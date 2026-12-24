@@ -84,6 +84,10 @@ func (t *ReviewResolveTool) Execute(ctx context.Context, input map[string]any) (
 	if rev.TargetKind == "memory" && rev.TargetID != "" && t.MemoryMgr != nil {
 		switch resolution {
 		case "forgotten", "done", "dropped":
+			if resolution != "forgotten" && t.MemoryMgr.HoldsHowto(rev.TargetID) {
+				applied = "review closed; the how-to was kept"
+				break
+			}
 			// ForgetFact, not Forget: the handle names a SUBJECT, and the
 			// operator answered a question about one item under it.
 			removed, derr := t.MemoryMgr.ForgetFact(ctx, rev.TargetID)

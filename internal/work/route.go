@@ -2,8 +2,10 @@ package work
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -21,6 +23,9 @@ type arrival struct {
 	chat     string
 }
 
+// maxKeys bounds how many map keys one arrival has.
+const maxKeys = 24
+
 func (t *tx) prepare(ev Event) (*arrival, error) {
 	a := &arrival{Event: ev}
 	a.ID = strings.TrimSpace(ev.ID)
@@ -34,14 +39,22 @@ func (t *tx) prepare(ev Event) (*arrival, error) {
 	default:
 		return nil, fmt.Errorf("%w: kind %q", ErrInvalid, a.Kind)
 	}
-	if a.Audience == "" {
+	if a.Audience = short(a.Audience); a.Audience == "" {
 		a.Audience = AudienceOperator
 	}
+	a.GoneWhen.Check = clip(a.GoneWhen.Check, 300)
 	if a.At.IsZero() {
 		a.At = t.now
 	}
 	if chats := cleanKeys(ev.Arrival.Chats); len(chats) > 0 {
 		a.chat = chats[0]
+	}
+	a.Arrival = cleanArrival(ev.Arrival)
+	if n := len(a.Arrival.Chats) + len(a.Arrival.Accounts) + len(a.Arrival.Owners); n > maxKeys {
+		return nil, fmt.Errorf("%w: an arrival has at most %d keys", ErrInvalid, maxKeys)
+	}
+	if t.e.checker == "" && (contains(ev.Arrival.Accounts, SelfAccount) || contains(ev.Arrival.Chats, SelfAccount) || contains(ev.Arrival.Owners, SelfAccount)) {
+		return nil, fmt.Errorf("%w: %s is where KARMAX's own faults arrive, and only their checker places them", ErrInvalid, SelfAccount)
 	}
 	var err error
 	if a.boundary, a.unmapped, err = t.place(ev.Arrival); err != nil {
@@ -102,11 +115,7 @@ func (t *tx) matches(a *arrival) ([]match, error) {
 			continue
 		}
 		m := match{ref: r, row: row, own: i < len(a.refs)}
-		it, err := t.current(row.ItemID)
-		switch {
-		case err == nil && it.Boundary == a.boundary:
-			m.item = it
-		case err != nil && !errors.Is(err, ErrNotFound):
+		if m.item, err = t.holder(row); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -121,7 +130,7 @@ func (t *tx) lapsed(it *Item) bool {
 
 // differs reports that the event's own system object is not the item's: two
 // PRs, or two alarms, are two pieces of work whatever else they share.
-func (t *tx) differs(a *arrival, it *Item) (bool, error) {
+func (t *tx) differs(refs []Ref, it *Item) (bool, error) {
 	rows, err := t.RefsOf(it.ID)
 	if err != nil {
 		return false, err
@@ -131,10 +140,10 @@ func (t *tx) differs(a *arrival, it *Item) (bool, error) {
 		for _, row := range rows {
 			if row.Kind == kind && How(row.How) != Judged {
 				has = true
-				same = same || contains(a.refs, Ref{Kind: kind, Key: row.Ref})
+				same = same || contains(refs, Ref{Kind: kind, Key: row.Ref})
 			}
 		}
-		for _, r := range a.refs {
+		for _, r := range refs {
 			if r.Kind == kind && has && !same {
 				return true, nil
 			}
@@ -163,36 +172,9 @@ func (e *Engine) Create(ctx context.Context, ev Event, related []Related) (Place
 
 func (e *Engine) AttachTo(ctx context.Context, ev Event, item string, p float64) (Placed, error) {
 	return e.arrive(ctx, ev, func(t *tx, a *arrival, ms []match) (Placed, error) {
-		it, err := t.current(item)
+		it, err := t.joinable(a, item, ms)
 		if err != nil {
 			return Placed{}, err
-		}
-		if it.Boundary != a.boundary {
-			return Placed{}, fmt.Errorf("%w: the event is in %s and %s is in %s", ErrBoundary, a.boundary, it.ID, it.Boundary)
-		}
-		if IsIsland(a.boundary) {
-			// Nobody knows what an island is, so only one chat vouches for
-			// two events in it being about one thing.
-			same, err := t.fromChat(it.ID, a.chat)
-			if err != nil {
-				return Placed{}, err
-			}
-			if !same {
-				return Placed{}, fmt.Errorf("%w: %s is unmapped, and the event is from another chat", ErrBoundary, a.boundary)
-			}
-		}
-		for _, m := range ms {
-			if m.item != nil && (contains(it.NotSame, m.item.ID) || contains(m.item.NotSame, it.ID)) {
-				return Placed{}, fmt.Errorf("%w: %s and %s", ErrNotSame, it.ID, m.item.ID)
-			}
-		}
-		if t.lapsed(it) {
-			return Placed{}, fmt.Errorf("%w: %s closed over 14 days ago", ErrState, it.ID)
-		}
-		if other, err := t.differs(a, it); err != nil {
-			return Placed{}, err
-		} else if other {
-			return Placed{}, fmt.Errorf("%w: the event is about another PR or alarm than %s", ErrNotSame, it.ID)
 		}
 		for _, r := range a.refs {
 			if !known(ms, r) {
@@ -203,6 +185,55 @@ func (e *Engine) AttachTo(ctx context.Context, ev Event, item string, p float64)
 		}
 		return t.record(a, it, Judged, Ref{}, p, false)
 	})
+}
+
+func (e *Engine) AttachUnsure(ctx context.Context, ev Event, item string, p float64) (Placed, error) {
+	return e.arrive(ctx, ev, func(t *tx, a *arrival, ms []match) (Placed, error) {
+		it, err := t.joinable(a, item, ms)
+		if err != nil {
+			return Placed{}, err
+		}
+		if !it.Status.Live() {
+			return Placed{}, fmt.Errorf("%w: %s is not live, and an unsure event never takes work up again", ErrState, it.ID)
+		}
+		return t.record(a, it, Unsure, Ref{}, p, false)
+	})
+}
+
+// joinable is the item a judged event may join, or why it may not.
+func (t *tx) joinable(a *arrival, item string, ms []match) (*Item, error) {
+	it, err := t.current(item)
+	if err != nil {
+		return nil, err
+	}
+	if it.Boundary != a.boundary {
+		return nil, fmt.Errorf("%w: the event is in %s and %s is in %s", ErrBoundary, a.boundary, it.ID, it.Boundary)
+	}
+	if IsIsland(a.boundary) {
+		// Nobody knows what an island is, so only one chat vouches for
+		// two events in it being about one thing.
+		same, err := t.fromChat(it.ID, a.chat)
+		if err != nil {
+			return nil, err
+		}
+		if !same {
+			return nil, fmt.Errorf("%w: %s is unmapped, and the event is from another chat", ErrBoundary, a.boundary)
+		}
+	}
+	for _, m := range ms {
+		if m.item != nil && t.apart(it, m.item) {
+			return nil, fmt.Errorf("%w: %s and %s", ErrNotSame, it.ID, m.item.ID)
+		}
+	}
+	if t.lapsed(it) {
+		return nil, fmt.Errorf("%w: %s closed over 14 days ago", ErrState, it.ID)
+	}
+	if other, err := t.differs(a.refs, it); err != nil {
+		return nil, err
+	} else if other {
+		return nil, fmt.Errorf("%w: the event is about another PR or alarm than %s", ErrNotSame, it.ID)
+	}
+	return it, nil
 }
 
 func (t *tx) fromChat(item, chat string) (bool, error) {
@@ -273,7 +304,7 @@ func (e *Engine) arrive(ctx context.Context, ev Event, unmatched func(*tx, *arri
 func (t *tx) byFact(a *arrival, ms, facts []match) (Placed, error) {
 	var best match
 	for _, m := range facts {
-		other, err := t.differs(a, m.item)
+		other, err := t.differs(a.refs, m.item)
 		if err != nil {
 			return Placed{}, err
 		}
@@ -357,7 +388,7 @@ func (t *tx) relateAll(it *Item, related []Related, event string) error {
 
 func (t *tx) create(a *arrival, ms []match, related []Related) (Placed, error) {
 	it := &Item{ID: newID("w_", t.now), Boundary: a.boundary, Audience: a.Audience, Kind: a.Kind,
-		Title: a.Title, Status: Open, GoneWhen: a.GoneWhen}
+		Title: a.Title, Status: Open, GoneWhen: a.GoneWhen, Arrival: a.Arrival}
 	if it.Kind != KindWork && it.GoneWhen == (GoneWhen{}) {
 		it.GoneWhen.QuietS = int64(defaultClear / time.Second)
 	}
@@ -403,7 +434,17 @@ func (t *tx) record(a *arrival, it *Item, how How, via Ref, p float64, created b
 	out := Placed{Boundary: a.boundary, How: how, Created: created}
 	row := store.WorkEventRow{EventID: a.ID, ItemID: it.ID, Boundary: a.boundary, Chat: a.chat, Audience: a.Audience,
 		At: a.At.Unix(), Placed: t.now.UnixMilli(), What: a.What, Title: a.Title, Severity: a.Severity, Outcome: a.Outcome,
-		How: string(how), P: p, Delivery: DeliveryPending}
+		How: string(how), P: p, Delivery: DeliveryPending, Place: a.Arrival.placeHash()}
+	if len(a.refs) > 0 {
+		b, err := json.Marshal(a.refs)
+		if err != nil {
+			return out, err
+		}
+		row.Refs = string(b)
+	}
+	if err := t.saw(place{Arrival: &a.Arrival}, a.boundary); err != nil {
+		return out, err
+	}
 	if via.Key != "" {
 		row.ViaKind, row.ViaHash, row.ViaRef = via.Kind, hashOf(via.Key), via.Key
 	}
@@ -414,17 +455,19 @@ func (t *tx) record(a *arrival, it *Item, how How, via Ref, p float64, created b
 		return out, err
 	}
 	it.Count++
-	if row.At >= it.LastEvent.At {
+	if row.At >= it.LastEvent.At || it.LastEvent.At > t.now.Add(maxLease).Unix() { // or the clock was ahead
 		it.LastEvent = LastEvent{Ref: a.ID, At: row.At, What: a.What}
 		if len(a.refs) > 0 {
 			it.LastEvent.Ref = a.refs[0].Kind + ":" + a.refs[0].Key
 		}
 	}
-	if a.Severity != "" {
+	if a.Severity != "" && how != Unsure {
 		it.Severity = a.Severity
 	}
 	t.touch(it)
 	switch {
+	case how == Unsure:
+		// It says nothing of the item until it is settled.
 	case a.Outcome != "":
 		// Proof that the work is finished. An alarm still has to be gone for
 		// long enough, which its own closing event never is.
@@ -435,8 +478,14 @@ func (t *tx) record(a *arrival, it *Item, how How, via Ref, p float64, created b
 			}
 			it.Outcome, it.ClosedBy, it.DeadOwners = a.Outcome, a.ID, 0
 		}
-	case !it.Status.Live():
+	case !it.Status.Live() && !a.Quiet:
+		if it.Dismissed != nil && !it.Dismissed.back(row.At, a.Severity) {
+			break // it is counted, and stays away
+		}
 		if err := t.reopen(it); err != nil {
+			return out, err
+		}
+		if err := t.claimFacts(it); err != nil {
 			return out, err
 		}
 		out.Reopened = true
@@ -455,10 +504,13 @@ func (t *tx) fill(out *Placed, it *Item) error {
 }
 
 func (t *tx) reopen(it *Item) error {
+	if err := t.notStray(it); err != nil {
+		return err
+	}
 	if err := t.move(it, Open); err != nil {
 		return err
 	}
-	it.Outcome, it.ClosedBy = "", ""
+	it.Outcome, it.ClosedBy, it.DeadOwners, it.Dismissed = "", "", 0, nil
 	if it.Owner.Kind != "" {
 		it.Owner, it.Epoch = Owner{}, it.Epoch+1
 	}
@@ -488,8 +540,9 @@ func (e *Engine) Confirm(ctx context.Context, item string, ref Ref, by Actor) (o
 	return
 }
 
-// absorb adds what an item knows to the one that replaces it.
-func (t *tx) absorb(into, from *Item) {
+// absorb adds what an item knows to the one that replaces it. as is the id its
+// owner knows it by.
+func (t *tx) absorb(into, from *Item, as string) {
 	into.Count += from.Count
 	if from.LastEvent.At > into.LastEvent.At {
 		into.LastEvent = from.LastEvent
@@ -512,14 +565,10 @@ func (t *tx) absorb(into, from *Item) {
 			into.Watching = append(into.Watching, w)
 		}
 	}
-	if into.Owner.Kind == "" && from.Owner.Kind != "" && from.Status.Live() {
-		into.Owner = from.Owner
-		into.Owner.Sessions = append([]string{}, from.Owner.Sessions...)
-		into.Epoch = max(into.Epoch, from.Epoch) + 1
-		if into.Status == Open {
-			into.Status = Active
-		}
+	if into.Summary == "" && into.NextStep == "" {
+		into.Summary, into.NextStep = from.Summary, from.NextStep
 	}
+	t.joinOwners(into, from, as)
 	t.touch(into)
 }
 
@@ -540,9 +589,24 @@ func (e *Engine) Join(ctx context.Context, from, into string, by Actor) (out Ite
 		}
 		if contains(src.NotSame, dst.ID) || contains(dst.NotSame, src.ID) {
 			if by.Kind != Operator {
-				return fmt.Errorf("%w: %s and %s", ErrNotSame, src.ID, dst.ID)
+				if undoes, err := t.splitBySession(src.ID, dst.ID); err != nil {
+					return err
+				} else if !undoes || !by.Signed {
+					return fmt.Errorf("%w: %s and %s", ErrNotSame, src.ID, dst.ID)
+				}
 			}
 			src.NotSame, dst.NotSame = without(src.NotSame, dst.ID), without(dst.NotSame, src.ID)
+		}
+		if err := t.e.closes(src); err != nil {
+			return err
+		}
+		for _, it := range []*Item{src, dst} {
+			if err := t.notStray(it); err != nil {
+				return err
+			}
+			if it.Dismissed != nil {
+				return fmt.Errorf("%w: the operator dismissed %s", ErrChecker, it.ID)
+			}
 		}
 		if err := t.authorise(src, by); err != nil {
 			return err
@@ -552,43 +616,157 @@ func (e *Engine) Join(ctx context.Context, from, into string, by Actor) (out Ite
 		if err := t.authorise(dst, into); err != nil {
 			return err
 		}
-		if src.Status.Live() && !dst.Status.Live() {
-			if err := t.reopen(dst); err != nil {
+		if live := src.Status.Live(); live != dst.Status.Live() {
+			closed, other := dst, src
+			if !live {
+				closed, other = src, dst
+			}
+			if err := t.superseded(closed, other); err != nil {
 				return err
 			}
 		}
-		t.absorb(dst, src)
-		keep := []Related{}
-		for _, r := range dst.Related {
-			if r.Item != src.ID {
-				keep = append(keep, r)
-			}
-		}
-		dst.Related = keep
-		refs, err := t.RefsOf(src.ID)
-		if err != nil {
-			return err
-		}
-		for _, r := range refs {
-			if err := t.setRef(dst, Ref{Kind: r.Kind, Key: r.Ref}, How(r.How), r.EventID, r); err != nil {
+		if by.Signed {
+			if err := t.noteJoin(src, dst, by); err != nil {
 				return err
 			}
 		}
-		events, err := t.WorkTx.Events(src.ID, "", 0)
-		if err != nil {
-			return err
-		}
-		for _, ev := range events {
-			if err := t.MoveEvent(ev.EventID, dst.Boundary, dst.ID); err != nil {
-				return err
-			}
-		}
-		if err := t.moveNotes(src.ID, dst.ID, func(string) bool { return true }); err != nil {
-			return err
-		}
-		return t.close(src, dst)
+		return t.join(src, dst)
 	})
 	return
+}
+
+// What it takes to undo a join or a split, by the join's own event or by the two
+// items of the split.
+const (
+	joinsKept  = "work.joins"
+	splitsKept = "work.splits"
+	undoKept   = 365 * 24 * time.Hour
+)
+
+// noteJoin writes on dst who joined src into it. Split takes the line's id for
+// everything src had, which undoes the join.
+func (t *tx) noteJoin(src, dst *Item, by Actor) error {
+	events, err := t.WorkTx.Events(src.ID, "", 0)
+	if err != nil {
+		return err
+	}
+	ids := []string{}
+	for _, ev := range events {
+		if How(ev.How) != Noted {
+			ids = append(ids, ev.EventID)
+		}
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	id := newID("joined_", t.now)
+	if err := t.KVSet(joinsKept, id, string(raw), undoKept); err != nil {
+		return err
+	}
+	return t.noted(dst, id, "joined "+src.ID+" into this, by "+by.name()+"; to undo it, split "+id)
+}
+
+// joined are the events a join brought, for the id of its line; else the one
+// event that is named.
+func (t *tx) joined(event string) ([]string, error) {
+	raw, ok, err := t.KVGet(joinsKept, event)
+	if err != nil || !ok {
+		return []string{event}, err
+	}
+	var ids []string
+	return ids, json.Unmarshal([]byte(raw), &ids)
+}
+
+// splitBySession reports that no person parted the two items: a session that
+// was proven to be one did, so such a session may join them again.
+func (t *tx) splitBySession(a, b string) (bool, error) {
+	for _, k := range []string{a + "|" + b, b + "|" + a} {
+		if _, ok, err := t.KVGet(splitsKept, k); err != nil || ok {
+			return ok, err
+		}
+	}
+	return false, nil
+}
+
+func (by Actor) name() string { return strings.Trim(string(by.Kind)+":"+short(by.Session), ":") }
+
+// noted writes a line on an item that is no arrival.
+func (t *tx) noted(it *Item, id, what string) error {
+	return t.AddEvent(store.WorkEventRow{EventID: id, ItemID: it.ID, Boundary: it.Boundary, Audience: AudienceOperator,
+		At: t.now.Unix(), Placed: t.now.UnixMilli(), What: what, How: string(Noted), Delivery: DeliveryDelivered})
+}
+
+// superseded refuses to bring a closed item back in a join when its PR, thread
+// or alarm has gone to another live item since it closed: there would be two for it.
+func (t *tx) superseded(it, src *Item) error {
+	events, err := t.WorkTx.Events(it.ID, "", 0)
+	if err != nil {
+		return err
+	}
+	for _, r := range alsoCarried(nil, events) {
+		row, ok, err := t.Ref(it.Boundary, r.Kind, r.Hash)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		has, err := t.holder(row)
+		if err != nil {
+			return err
+		}
+		if has != nil && has.ID != it.ID && has.ID != src.ID && has.Status.Live() && !t.apart(has, it) {
+			return fmt.Errorf("%w: %s is finished, and %s goes on with its %s; join into that one", ErrState, it.ID, has.ID, r.Kind)
+		}
+	}
+	return nil
+}
+
+// join puts all of src on dst, in the same boundary, and drops src.
+func (t *tx) join(src, dst *Item) error {
+	if src.Status.Live() && !dst.Status.Live() {
+		if err := t.reopen(dst); err != nil {
+			return err
+		}
+	}
+	if dst.PurgeAfter > 0 && !src.Status.Live() {
+		// Both are finished: what src knows is kept as long as before.
+		dst.PurgeAfter, dst.ClosedAt = max(dst.PurgeAfter, src.PurgeAfter), max(dst.ClosedAt, src.ClosedAt)
+	}
+	t.absorb(dst, src, src.ID)
+	keep := []Related{}
+	for _, r := range dst.Related {
+		if r.Item != src.ID {
+			keep = append(keep, r)
+		}
+	}
+	dst.Related = keep
+	refs, err := t.RefsOf(src.ID)
+	if err != nil {
+		return err
+	}
+	for _, r := range refs {
+		if err := t.setRef(dst, Ref{Kind: r.Kind, Key: r.Ref}, How(r.How), r.EventID, r); err != nil {
+			return err
+		}
+	}
+	events, err := t.WorkTx.Events(src.ID, "", 0)
+	if err != nil {
+		return err
+	}
+	for _, ev := range events {
+		if err := t.MoveEvent(ev.EventID, dst.Boundary, dst.ID); err != nil {
+			return err
+		}
+	}
+	if err := t.moveNotes(src.ID, dst.ID, func(string) bool { return true }); err != nil {
+		return err
+	}
+	if err := t.close(src, dst); err != nil {
+		return err
+	}
+	return t.claimFacts(dst)
 }
 
 func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out Item, err error) {
@@ -603,87 +781,15 @@ func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out
 		if it.Status == Folding {
 			return fmt.Errorf("%w: %s is being written to memory", ErrState, it.ID)
 		}
-		events, err := t.WorkTx.Events(it.ID, "", 0)
+		if it.Dismissed != nil {
+			return fmt.Errorf("%w: the operator dismissed %s", ErrChecker, it.ID)
+		}
+		if err := t.notStray(it); err != nil {
+			return err // the half split off would be live where it no longer belongs
+		}
+		apart, err := t.split(it, eventID, by)
 		if err != nil {
 			return err
-		}
-		refs, err := t.RefsOf(it.ID)
-		if err != nil {
-			return err
-		}
-		gone, goneRefs := through(eventID, events, refs)
-		var moved, kept []store.WorkEventRow
-		for _, ev := range events {
-			switch {
-			case gone[ev.EventID]:
-				moved = append(moved, ev)
-			case How(ev.How) != Noted:
-				kept = append(kept, ev)
-			}
-		}
-		if len(moved) == 0 {
-			return fmt.Errorf("%w: event %s on %s", ErrNotFound, eventID, it.ID)
-		}
-		if len(kept) == 0 {
-			return fmt.Errorf("%w: every event of %s came through %s, so there is nothing to split it from", ErrInvalid, it.ID, eventID)
-		}
-
-		var first store.WorkEventRow
-		for _, ev := range moved {
-			if ev.EventID == eventID {
-				first = ev
-			}
-		}
-		apart := &Item{ID: newID("w_", t.now), Boundary: it.Boundary, Audience: first.Audience, Kind: it.Kind,
-			Title: first.Title, Status: Open, GoneWhen: it.GoneWhen, NotSame: []string{it.ID}}
-		t.add(apart)
-		apart.tally(moved)
-		it.NotSame = append(it.NotSame, apart.ID)
-		it.tally(kept)
-		if oldest := kept[len(kept)-1]; it.startedBy(moved) && oldest.Title != "" {
-			it.Title, it.Audience = oldest.Title, oldest.Audience
-		}
-		t.touch(it)
-
-		for _, ev := range moved {
-			if err := t.MoveEvent(ev.EventID, apart.Boundary, apart.ID); err != nil {
-				return err
-			}
-		}
-		for _, r := range refs {
-			if !goneRefs[r.Kind+"/"+r.Hash] {
-				continue
-			}
-			// On its own item the event's ref is a plain fact.
-			if err := t.setRef(apart, Ref{Kind: r.Kind, Key: r.Ref}, Fact, r.EventID, r); err != nil {
-				return err
-			}
-		}
-		keep := []Related{}
-		for _, r := range it.Related {
-			if gone[r.Event] {
-				apart.Related = append(apart.Related, r)
-			} else {
-				keep = append(keep, r)
-			}
-		}
-		it.Related = keep
-		if err := t.moveNotes(it.ID, apart.ID, func(ev string) bool { return gone[ev] }); err != nil {
-			return err
-		}
-		// Each side is finished if its own newest event says so.
-		if last := moved[0]; last.Outcome != "" && t.gone(apart, Finish{}) == nil {
-			apart.Outcome, apart.ClosedBy = last.Outcome, last.EventID
-			if err := t.move(apart, Done); err != nil {
-				return err
-			}
-		}
-		if it.ClosedBy != "" && gone[it.ClosedBy] {
-			if last := kept[0]; last.Outcome != "" && How(last.How) != Judged {
-				it.Outcome, it.ClosedBy = last.Outcome, last.EventID
-			} else if err := t.reopen(it); err != nil {
-				return err
-			}
 		}
 		if err := t.flush(); err != nil {
 			return err
@@ -693,6 +799,127 @@ func (e *Engine) Split(ctx context.Context, item, eventID string, by Actor) (out
 		return nil
 	})
 	return
+}
+
+// split moves eventID, and what came through it, from it to a new item.
+func (t *tx) split(it *Item, eventID string, by Actor) (*Item, error) {
+	events, err := t.WorkTx.Events(it.ID, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	refs, err := t.RefsOf(it.ID)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := t.joined(eventID)
+	if err != nil {
+		return nil, err
+	}
+	gone, goneRefs := map[string]bool{}, map[string]bool{}
+	for _, id := range ids {
+		evs, brought := through(id, events, refs)
+		maps.Copy(gone, evs)
+		maps.Copy(goneRefs, brought)
+	}
+	var moved, kept []store.WorkEventRow
+	for _, ev := range events {
+		switch {
+		case gone[ev.EventID]:
+			moved = append(moved, ev)
+		case How(ev.How) != Noted:
+			kept = append(kept, ev)
+		}
+	}
+	if len(moved) == 0 {
+		return nil, fmt.Errorf("%w: event %s on %s", ErrNotFound, eventID, it.ID)
+	}
+	if len(kept) == 0 {
+		return nil, fmt.Errorf("%w: every event of %s came through %s, so there is nothing to split it from", ErrInvalid, it.ID, eventID)
+	}
+
+	var first store.WorkEventRow
+	for _, ev := range moved {
+		if contains(ids, ev.EventID) {
+			first = ev
+		}
+	}
+	apart := &Item{ID: newID("w_", t.now), Boundary: it.Boundary, Audience: first.Audience, Kind: it.Kind,
+		Title: first.Title, Status: Open, GoneWhen: it.GoneWhen, NotSame: []string{it.ID}}
+	if _, p, err := t.leads(first.Place); err != nil {
+		return nil, err
+	} else if p.Arrival != nil {
+		apart.Arrival = *p.Arrival
+	}
+	t.add(apart)
+	apart.tally(moved)
+	it.NotSame = append(it.NotSame, apart.ID)
+	if by.Signed {
+		if err := t.KVSet(splitsKept, it.ID+"|"+apart.ID, by.name(), undoKept); err != nil {
+			return nil, err
+		}
+		if err := t.noted(it, newID("split_", t.now), "split "+apart.ID+" off this, by "+by.name()+"; to undo it, join it again"); err != nil {
+			return nil, err
+		}
+	}
+	it.tally(kept)
+	stays := map[string]bool{}
+	for _, ev := range kept {
+		stays[ev.Place] = true
+	}
+	for _, ev := range moved {
+		if !stays[ev.Place] {
+			t.forget(it)
+			break
+		}
+	}
+	if err := t.named(it, kept); err != nil {
+		return nil, err
+	}
+	t.touch(it)
+
+	for _, ev := range moved {
+		if err := t.MoveEvent(ev.EventID, apart.Boundary, apart.ID); err != nil {
+			return nil, err
+		}
+	}
+	for _, r := range refs {
+		if !goneRefs[r.Kind+"/"+r.Hash] {
+			continue
+		}
+		// On its own item the event's ref is a plain fact.
+		if err := t.setRef(apart, Ref{Kind: r.Kind, Key: r.Ref}, Fact, r.EventID, r); err != nil {
+			return nil, err
+		}
+	}
+	keep := []Related{}
+	for _, r := range it.Related {
+		if gone[r.Event] {
+			apart.Related = append(apart.Related, r)
+		} else {
+			keep = append(keep, r)
+		}
+	}
+	it.Related = keep
+	if err := t.moveNotes(it.ID, apart.ID, func(ev string) bool { return gone[ev] }); err != nil {
+		return nil, err
+	}
+	// Each side is finished if its own newest event says so.
+	if last := moved[0]; last.Outcome != "" && t.gone(apart, Finish{}) == nil {
+		apart.Outcome, apart.ClosedBy = last.Outcome, last.EventID
+		if err := t.move(apart, Done); err != nil {
+			return nil, err
+		}
+	}
+	if it.ClosedBy != "" && gone[it.ClosedBy] {
+		if last := kept[0]; last.Outcome != "" && How(last.How) != Judged {
+			it.Outcome, it.ClosedBy = last.Outcome, last.EventID
+		} else if err := t.reopen(it); err != nil {
+			return nil, err
+		} else if err := t.claimFacts(it); err != nil {
+			return nil, err
+		}
+	}
+	return apart, nil
 }
 
 // through is the event and everything that reached the item because of it:
@@ -734,15 +961,6 @@ func (it *Item) tally(events []store.WorkEventRow) {
 			it.Severity = ev.Severity
 		}
 	}
-}
-
-func (it *Item) startedBy(events []store.WorkEventRow) bool {
-	for _, ev := range events {
-		if How(ev.How) == Started {
-			return true
-		}
-	}
-	return false
 }
 
 func (e *Engine) SetDelivery(ctx context.Context, eventID, delivery string) error {

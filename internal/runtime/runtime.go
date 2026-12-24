@@ -40,10 +40,12 @@ import (
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/integrations"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/mcp"
 	"github.com/MelloB1989/karmax/internal/memmerge"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/opsask"
+	"github.com/MelloB1989/karmax/internal/pack"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/policy/attention"
 	"github.com/MelloB1989/karmax/internal/recipes"
@@ -51,9 +53,11 @@ import (
 	"github.com/MelloB1989/karmax/internal/resources"
 	"github.com/MelloB1989/karmax/internal/review"
 	"github.com/MelloB1989/karmax/internal/scheduler"
+	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/internal/toolscope"
 	"github.com/MelloB1989/karmax/internal/tracker"
 	"github.com/MelloB1989/karmax/internal/voice"
 	"github.com/MelloB1989/karmax/internal/wasmloop"
@@ -94,6 +98,8 @@ type KarmaxRuntime struct {
 	who *identity.Directory
 	// people decides who a message is from by its sender, on every channel.
 	people *identity.People
+	// circles are the sessions of other people and groups (circlehost.go).
+	circles *circleHost
 	// operatorChats are the operator's own chats, as configured.
 	operatorChats []string
 	// labelSpeaker says who wrote each message of a WhatsApp thread.
@@ -195,9 +201,14 @@ type KarmaxRuntime struct {
 	messageOperator func(text string) error
 	// reportOperator delivers a turn's report there, as a notice.
 	reportOperator func(text string) error
+	// postOperator is both, for text that an answer has to be matched to.
+	postOperator func(producer, text string) (id string, err error)
 	// attention decides what reaches the operator now, what waits for the
 	// end of quiet hours or a digest, and learns from how they react.
 	attention *attention.Engine
+	// mirror takes approvals and notices to the operator's chat. Nil before it
+	// is installed.
+	mirror *operatorMirror
 
 	// voice holds the voice integrations this instance can place calls through.
 	voice *voice.Registry
@@ -214,6 +225,7 @@ type KarmaxRuntime struct {
 	// screened by before anything expensive looks at it. Nil-safe — an
 	// unconfigured reflex passes every event through untouched.
 	reflex *reflex.Evaluator
+	jev    *jevgate.Gate // what every paid call of reflex passes
 
 	// policy is how KARMAX acts for the operator and when it reaches them.
 	policy policy.Policy
@@ -228,6 +240,7 @@ type KarmaxRuntime struct {
 	sourceToolsMu sync.Mutex
 	sourceTools   map[string][]tools.Tool
 
+	work     workHost      // the one record of live work (workhost.go)
 	selfcare *selfcareHost // nil unless KARMAX_SELFCHECK (selfcarehost.go)
 }
 
@@ -630,7 +643,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 			*token = base64.RawURLEncoding.EncodeToString(raw)
 		}
 		apiBaseURL = fmt.Sprintf("http://localhost:%d", cfg.API.Port)
-		toolReg.Register(&builtin.ShellTool{SessionEnv: apiEnv(apiBaseURL, apiWorkerToken)})
+		toolReg.Register(&builtin.ShellTool{SessionEnv: func(from memory.Source) []string {
+			return apiEnv(apiBaseURL, sessiontoken.ForSource(apiWorkerToken, from))
+		}})
 	}
 
 	// One browser for the whole instance: the window the operator signs into is
@@ -1216,6 +1231,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		operatorChats:   operatorChats,
 		messageOperator: operatorSender(commsMgr, comms.ProducerLoop, operatorChat),
 		reportOperator:  operatorSender(commsMgr, comms.ProducerNotice, operatorChat),
+		postOperator:    operatorPoster(commsMgr, operatorChat),
 
 		voice:        voiceReg,
 		routedKinds:  routedKinds,
@@ -1284,9 +1300,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// System One. An error here is a misconfiguration worth refusing to start
 	// over; a missing key is not, and returns a nil evaluator that passes every
 	// event straight through.
-	rt.reflex, err = reflex.New(cfg.Reflex, log.Named("reflex"))
-	if err != nil {
-		return nil, fmt.Errorf("reflex: %w", err)
+	if err = rt.openReflex(); err != nil {
+		return nil, err
 	}
 	if rt.reflex != nil {
 		log.Info("reflex screening is on",
@@ -1304,6 +1319,14 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		return nil
 	})
 	rt.installOperatorMirror(s, waAgentID, rt.messageOperator)
+	peopleOn := people.Mode() == identity.ModeOn
+	strict := peopleOn || pack.FromEnv()
+	toolscope.Set(toolscope.Rules{Config: cfg.ForOthers, Memory: strict || memory.ScopesFromEnv() == memory.ScopesOn, People: peopleOn})
+	if apiSrv != nil {
+		apiSrv.SetSessionSource(rt.turnSource, strict)
+		apiSrv.SetSessionActor(rt.runActor)
+		apiSrv.SetOnPaired(rt.tellPaired)
+	}
 
 	// Event sources: each polls its accounts and publishes what happened as a
 	// webhook.fired event, and stays off — saying what to run — until its
@@ -1327,6 +1350,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	// Started before anything can ask for a session, and it reaps the previous
 	// process's orphans on the way up.
 	rt.harness = rt.startHarness()
+	rt.circles = rt.newCircleHost(rt.harness, rt.harnessRoot(), rt.cfg.Harness.Circles, rt.people != nil && rt.people.Mode() == identity.ModeOn)
 	// Which account the bridge is linked to — KARMAX's own sends and the
 	// operator typing on it. Asked in the background; the session brief is
 	// rewritten when it answers.
@@ -1347,9 +1371,10 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	// nobody has established is not a status, and one that resets on every
 	// restart is worse — it teaches people the column means nothing.
 	rt.connectors.StartProbing(ctx)
+	rt.startJev(ctx)
 	rt.startSelfcare(ctx) // before the recipes, whose versions it keeps
 	rt.startRecipes(ctx)
-	rt.startMemory(ctx, nil) // off unless switched on (memoryhost.go); nil: no judgement
+	rt.startMemory(ctx, rt.memoryDecider()) // off unless switched on (memoryhost.go)
 	rt.startAgentRouter(ctx)
 	rt.startCriticalAlertLoop(ctx)
 	rt.startAttentionSweep(ctx)
@@ -1404,6 +1429,8 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.log.Error("agent start error", zap.Error(err))
 		rt.publishCritical("", "agent start error", map[string]any{"error": err.Error()})
 	}
+
+	rt.startHowtos(ctx)
 
 	// Owned work is driven forward on its own clock, not by whoever happens to
 	// send the next message.
@@ -1508,6 +1535,8 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.api.SetLoopsChanged(rt.ReapplyRecipes)
 	}
 
+	rt.startWork(ctx) // off unless KARMAX_WORK is set
+
 	var wg sync.WaitGroup
 	errCh := make(chan error, 2)
 
@@ -1522,6 +1551,9 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	}
 
 	if rt.api != nil {
+		if err := rt.api.ResumeApprovals(); err != nil {
+			rt.log.Error("could not go on with what was approved before the restart", zap.Error(err))
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -1559,6 +1591,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.api.Stop()
 	}
 	rt.closeWasmLoops(context.Background())
+	rt.jev.Close()
 	rt.store.Close()
 
 	wg.Wait()

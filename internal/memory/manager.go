@@ -55,6 +55,8 @@ type Manager struct {
 	scopes       Scoping
 	// facts, when on, keeps what people said and what is so. See facts.go.
 	facts *facts
+	// howtos, when set, tells whether two how-tos are one procedure.
+	howtos HowtoJudge
 
 	// replaced are the memories that just changed what they say. See nowSays.
 	replaced map[string]replacement

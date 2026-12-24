@@ -768,6 +768,9 @@ func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) error 
 		"wacli_message_id": wacliMessageID,
 	}), Envelope(ch, msg))
 	evt.ID = InboundEventID(ch.ID(), msg.ID)
+	if msg.Forwarded != nil {
+		evt.Payload[PayloadForwarded] = *msg.Forwarded
+	}
 	if err := m.bus.Publish(evt); err != nil {
 		m.log.Error("an inbound message was stored but not published",
 			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.Error(err))

@@ -111,7 +111,7 @@ func TestAHardFloorApprovalReachesWhatsApp(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("sent %d, want 1", len(got))
 	}
-	for _, want := range []string{"Approval needed: Pay invoice", "pay 5", "payments or spending money", "Proposal id: p-1", "approve or reject"} {
+	for _, want := range []string{"Approval needed: Pay invoice", "pay 5", "payments or spending money", "Proposal id: p-1", "To approve it, write exactly: yes "} {
 		if !strings.Contains(got[0], want) {
 			t.Errorf("approval text %q missing %q", got[0], want)
 		}
@@ -370,9 +370,12 @@ func TestProposalDecideGateAndExecution(t *testing.T) {
 		t.Fatal(id, err)
 	}
 	var gotID, gotDec, gotBy string
-	tool := &proposalDecideTool{store: s, decide: func(i, d, n, by string) error {
-		gotID, gotDec, gotBy = i, d, by
-		return s.DecideProposalBy(i, "approved", n, by)
+	if p, _ := s.GetProposal(id); p != nil {
+		keepShown(t, s, *p)
+	}
+	tool := &proposalDecideTool{store: s, msg: said10("yes", time.Now()), decide: func(p store.StoredProposal, d, n, by string) error {
+		gotID, gotDec, gotBy = p.ID, d, by
+		return s.DecideProposalBy(p.ID, "approved", n, by)
 	}}
 	if r, _ := tool.Execute(context.Background(), map[string]any{"id": id, "decision": "maybe"}); !r.IsError {
 		t.Error("bad decision accepted")

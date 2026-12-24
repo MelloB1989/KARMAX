@@ -140,6 +140,8 @@ type wacliMessage struct {
 	// QuotedID is the WhatsApp id of the message this one replies to, when
 	// wacli sends it.
 	QuotedID string `json:"quoted_id"`
+	// IsForwarded is nil from a wacli that does not send it.
+	IsForwarded *bool `json:"is_forwarded"`
 	// MentionCount = how many JIDs the message @-mentioned, so the proxy loop
 	// can tell a direct mention from an "@all"-style blast.
 	MentionCount int `json:"mention_count"`
@@ -561,6 +563,9 @@ func (w *WhatsAppChannel) routeEventDone(env wacliWebhookEnvelope, done func(err
 		Content:       body,
 		Direction:     comms.Inbound,
 		ReplyToID:     replyTo(chatJID, msg.QuotedID),
+		Forwarded:     msg.IsForwarded,
+		// HandleWebhook refuses what is not signed with it.
+		SenderVerified: w.webhookSecret != "",
 		Metadata: map[string]any{
 			"wacli_message_id":  msg.ID,
 			"chat_jid":          chatJID,

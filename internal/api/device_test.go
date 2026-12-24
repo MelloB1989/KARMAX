@@ -162,9 +162,25 @@ func unseal(t *testing.T, pairKey, pid, cn string, out map[string]any) string {
 	return id
 }
 
-// pair runs the whole flow: the operator mints a pairing, the phone pairs
-// through its QR link. It returns the link, the device credential and id.
+// pair is pairNew for a phone that was paired long enough ago to approve.
 func pair(t *testing.T, srv *Server) (link, cred, id string) {
+	t.Helper()
+	link, cred, id = pairNew(t, srv)
+	age(t, srv, id, NewPhoneWait)
+	return link, cred, id
+}
+
+// age has a phone paired this long ago.
+func age(t *testing.T, srv *Server, id string, by time.Duration) {
+	t.Helper()
+	if _, err := srv.store.DB().Exec(`UPDATE devices SET created_at = ? WHERE id = ?`, time.Now().Add(-by).UTC(), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pairNew runs the whole flow: the operator mints a pairing, the phone pairs
+// through its QR link. It returns the link, the device credential and id.
+func pairNew(t *testing.T, srv *Server) (link, cred, id string) {
 	t.Helper()
 	w, out := do(t, srv, "POST", "/api/devices/pair", fullTok, map[string]any{"name": "test phone"})
 	if w.Code != 200 {

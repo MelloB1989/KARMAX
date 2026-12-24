@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -108,7 +110,8 @@ type Config struct {
 	Policies    map[string]Policy
 	Env         []string
 	// SessionEnv adds to Env what only one session is told, such as its name.
-	SessionEnv func(key, kind string) []string
+	// run names this one start of it; see TurnContext.
+	SessionEnv func(key, kind, run string) []string
 	// CheapModel is the tier every session drops to once KARMAX is past its
 	// share of the account's window. It is not a lesser engine to fall out to
 	// — it is the same one, thinking less hard, which is what keeps the agent
@@ -181,6 +184,9 @@ type Supervisor struct {
 
 	mu   sync.Mutex
 	live map[string]*Session
+	// runs is every process started that may still work, by its run; one that
+	// was let go of is no longer live but may be finishing a turn.
+	runs map[string]*Session
 
 	// opening serialises open per key: two callers resuming the same dead
 	// session at once (ReviveResident and a message, at daemon start) would
@@ -193,6 +199,8 @@ type Supervisor struct {
 	// spawns numbers them, so no two spawns share a unit name.
 	units  string
 	spawns atomic.Uint64
+	// started numbers the runs.
+	started atomic.Uint64
 }
 
 func (s *Supervisor) keyLock(key string) *sync.Mutex {
@@ -215,7 +223,7 @@ func New(cfg Config, st Store, br *Breaker, log Logger, audit func(string, ToolC
 	}
 	s := &Supervisor{
 		cfg: cfg, store: st, breaker: br, log: log, audit: audit,
-		live: map[string]*Session{},
+		live: map[string]*Session{}, runs: map[string]*Session{},
 	}
 	s.limiter = newLimiter(cfg.Limits, cfg.ScopeCheck, log)
 	s.units = cfg.UnitPrefix
@@ -295,6 +303,10 @@ type Options struct {
 	// final text, marked Late. Called off the session's reader, after the
 	// turn is accounted. Nil leaves such a turn to OnBackgroundTurn.
 	OnLate func(Turn)
+	// Confine starts the session confined to one circle (confine.go): its
+	// workdir is the confinement's, and Workdir, Instructions, MCPConfig and
+	// SessionEnv are not used. A key is confined or not for its whole life.
+	Confine *Confine
 }
 
 // Send is the whole caller-facing surface: give it a key and a message.
@@ -520,7 +532,7 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		resume = false
 		opt.SessionID = ""
 	}
-	if resume && len(pol.Launch) == 0 && s.cfg.TranscriptGone != nil && s.cfg.TranscriptGone(rec.HarnessSessionID) {
+	if resume && len(pol.Launch) == 0 && opt.Confine == nil && s.cfg.TranscriptGone != nil && s.cfg.TranscriptGone(rec.HarnessSessionID) {
 		s.log.Warn("harness: the session's transcript is gone; starting it over", "key", key, "session", rec.HarnessSessionID)
 		resume = false
 	}
@@ -534,11 +546,19 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		id = uuid.New().String()
 	}
 
+	if (opt.Confine != nil) != IsConfinedKey(key) {
+		return nil, fmt.Errorf("harness: %s: a confined key opens only confined, and only a confined key does", key)
+	}
 	workdir := strings.TrimSpace(opt.Workdir)
-	if workdir == "" {
+	if opt.Confine != nil {
+		if err := opt.Confine.prepare(); err != nil {
+			return nil, err
+		}
+		workdir = opt.Confine.Workdir()
+	} else if workdir == "" {
 		workdir = filepath.Join(s.cfg.WorkdirRoot, sanitize(key))
 	}
-	if isHome(workdir, s.cfg.Env) {
+	if opt.Confine == nil && isHome(workdir, s.cfg.Env) {
 		// Never the operator's home: its transcripts would pile up among theirs.
 		workdir = filepath.Join(s.cfg.WorkdirRoot, sanitize(kind))
 	}
@@ -548,6 +568,12 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 			Name: pol.Name, Launch: pol.Launch, InheritMCP: pol.InheritMCP, Ephemeral: pol.Ephemeral,
 			OnlyMCPConfig: s.cfg.OnlyMCPConfig, Limit: limit, Unit: unit, stopUnit: s.stopUnit}
 		s.customise(sess, pol)
+		if opt.Confine != nil {
+			// Nothing of the operator's: no plugins, skills, settings or servers.
+			sess.Confine, sess.MCPConfig, sess.OnlyMCPConfig = opt.Confine, "", ""
+			sess.Settings, sess.PluginDirs, sess.SkillsDir = "", nil, ""
+			sess.InheritMCP, sess.InheritUserConfig, sess.Launch = false, false, nil
+		}
 		sess.onBackground = func(t Turn, claim func(Turn)) { s.background(key, kind, t, claim) }
 		return sess
 	}
@@ -577,14 +603,18 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	s.evictIfFull()
 
 	// Written before the spawn, because the harness reads it as it starts.
+	if opt.Confine != nil {
+		opt.Instructions = "" // the confined CLI reads no project file
+	}
 	if err := writeInstructions(workdir, opt.Instructions); err != nil {
 		s.log.Warn("harness: could not write session instructions",
 			"key", key, "workdir", workdir, "err", err.Error())
 	}
 
 	env := slices.Clip(s.cfg.Env) // shared by every session, so appending must copy
-	if s.cfg.SessionEnv != nil {
-		env = append(env, s.cfg.SessionEnv(key, kind)...)
+	run := "run-" + strconv.FormatUint(s.started.Add(1), 10)
+	if s.cfg.SessionEnv != nil && opt.Confine == nil {
+		env = append(env, s.cfg.SessionEnv(key, kind, run)...)
 	}
 	err = spawn(ctx, s.cfg.Binary, sess, workdir, resume, env, s.cfg.FallbackModel)
 	if err == nil && sess.Limit != nil && sess.diedWithin(scopeSettle) {
@@ -622,6 +652,8 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 
 	s.mu.Lock()
 	sess.claim() // same reasoning as the reuse path above
+	maps.DeleteFunc(s.runs, func(_ string, old *Session) bool { return old.hasExited() })
+	s.runs[run] = sess
 	s.live[key] = sess
 	s.mu.Unlock()
 
@@ -824,8 +856,8 @@ func (s *Supervisor) ReviveResident(ctx context.Context) {
 	}
 	for _, r := range recs {
 		pol := s.policy(r.Kind)
-		if !pol.Resident {
-			continue
+		if !pol.Resident || IsConfinedKey(r.Key) {
+			continue // a confined session comes back only with its confinement, on its next turn
 		}
 		s.reviveOne(ctx, r, pol)
 	}
@@ -898,6 +930,32 @@ func (s *Supervisor) Live() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// TurnContext is the context of whoever asked for the turn one run of a session
+// is on, for its values alone: it may have ended. run is what Config.SessionEnv
+// was told. Nil when it is on none, or on one nobody asked for. A run that was
+// let go of while it still works keeps its own caller, whatever the session's
+// next run does.
+func (s *Supervisor) TurnContext(run string) context.Context {
+	s.mu.Lock()
+	sess := s.runs[run]
+	s.mu.Unlock()
+	if sess == nil || sess.hasExited() {
+		return nil
+	}
+	return sess.turnContext()
+}
+
+// Run is the session one run belongs to, false once its process has ended.
+func (s *Supervisor) Run(run string) (key, kind string, ok bool) {
+	s.mu.Lock()
+	sess := s.runs[run]
+	s.mu.Unlock()
+	if sess == nil || sess.hasExited() {
+		return "", "", false
+	}
+	return sess.Key, sess.Kind, true
 }
 
 // Shutdown closes every live session, so a daemon stop does not leak processes.

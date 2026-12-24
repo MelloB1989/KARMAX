@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/toolscope"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 )
 
@@ -130,6 +132,30 @@ func OnUsage(fn func(Usage)) {
 		return
 	}
 	usageMeter.Store(&fn)
+}
+
+// callMeter hears how every call to a provider's API ended, after its retries.
+var callMeter atomic.Pointer[func(provider string, err error)]
+
+// OnCall installs what hears of calls. Without it an outage shows only as each
+// caller's own failure, or not at all where a fallback answers.
+func OnCall(fn func(provider string, err error)) {
+	if fn == nil {
+		callMeter.Store(nil)
+		return
+	}
+	callMeter.Store(&fn)
+}
+
+func reportCall(ctx context.Context, provider string, err error) {
+	fn := callMeter.Load()
+	if fn == nil || ctx.Err() != nil {
+		return // given up by the caller, which says nothing of the provider
+	}
+	if isToolPassExhaustion(err) || errors.Is(err, ErrCutOff) {
+		err = nil // it answered
+	}
+	(*fn)(provider, err)
 }
 
 func reportUsage(cfg SessionConfig, provider, model string, t TokenInfo) {
@@ -293,7 +319,13 @@ func (c *callRecorder) spent() bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.said || (c.once && len(c.calls) > 0)
+	return c.said || (c.once && c.ran())
+}
+
+// ran reports whether a call since the last reset ran, not refused by a
+// guard. The caller holds c.mu.
+func (c *callRecorder) ran() bool {
+	return slices.ContainsFunc(c.calls, func(r ToolCallRecord) bool { return !r.refused })
 }
 
 // sends reports whether t is a tool that sends to people.
@@ -310,7 +342,7 @@ func (c *callRecorder) acted() bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.calls) > 0
+	return c.ran()
 }
 
 // take returns this turn's calls and clears them.
@@ -332,6 +364,9 @@ type ToolCallRecord struct {
 	Result tools.ToolResult
 	Error  error
 	said   bool // it sent something to somebody
+	// refused: a guard stopped it before it ran (scope or lease); it is
+	// recorded, and it never counts as the turn having acted.
+	refused bool
 }
 
 func NewSession(cfg SessionConfig, agentTools []tools.Tool) *Session {
@@ -455,6 +490,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 		retries = 3
 	}
 	resp, err := chatWithRetry(ctx, kai, &s.history, retries, s.rec, gate)
+	reportCall(ctx, s.cfg.Provider, err)
 	if err == nil {
 		// A gateway that pre-prompts the model with its OWN identity sometimes
 		// answers as that identity instead of as this agent. It arrives as a
@@ -544,6 +580,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 		sanitizeHistory(&s.history)
 
 		resp, err = chatWithRetry(ctx, fbKai, &s.history, 2, s.rec, gate)
+		reportCall(ctx, fb.Provider, err)
 		if err == nil {
 			log.Printf("[karmahelper] fallback model %s/%s succeeded", fb.Provider, fb.Model)
 			return s.processResponseAs(resp, fb.Provider, fb.Model)
@@ -1172,21 +1209,29 @@ func execTool(ctx context.Context, t tools.Tool, input map[string]any, rec *call
 			ctx = connectorkit.WithActor(ctx, who)
 		}
 	}
-	if err := rec.refuses(t); err != nil {
-		return "", err
+	// Scope first, then lease: a tool outside the reader's scope is refused
+	// whoever holds the turn, and a turn that lost its lease runs nothing.
+	var result tools.ToolResult
+	var err error
+	refused := true
+	if why := toolscope.Refuse(ctx, manifest.Name, input); why != "" {
+		result = tools.ErrorResult(fmt.Errorf("%s: %s", manifest.Name, why))
+	} else if err = rec.refuses(t); err == nil {
+		refused = false
+		result, err = t.Execute(ctx, input)
 	}
-	result, err := t.Execute(ctx, input)
 	// Recorded here because this is the only point that sees the call:
 	// karma runs the tool itself and its final response says nothing
 	// about what ran. Recorded on failure too — "it tried and the tool
 	// refused" is a different turn from "it did nothing".
 	if rec != nil {
 		rec.add(ToolCallRecord{
-			Name:   manifest.Name,
-			Input:  input,
-			Result: result,
-			Error:  err,
-			said:   err == nil && !result.IsError && sends(t),
+			Name:    manifest.Name,
+			Input:   input,
+			Result:  result,
+			Error:   err,
+			said:    err == nil && !result.IsError && sends(t),
+			refused: refused,
 		})
 	}
 	if err != nil {

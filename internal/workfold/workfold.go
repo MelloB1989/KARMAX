@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +70,9 @@ type Verdict struct {
 	Lasts bool
 	Fact  string
 	Why   string
+	// Howto is the procedure the item carried out, when it will be done again;
+	// nil for none. It is kept whether or not a fact lasts.
+	Howto *memory.Howto
 }
 
 // Judge decides whether anything about a finished item lasts. earlier is what
@@ -255,6 +259,7 @@ func (f *Folder) fold(ctx context.Context, it work.Item, res *Result) error {
 	if err != nil {
 		return err
 	}
+	events = slices.DeleteFunc(events, func(e work.EventLine) bool { return e.How == work.Unsure }) // nobody has said it is this work
 	old, earlier, err := f.earlier(ctx, it)
 	if err != nil {
 		return err
@@ -278,6 +283,11 @@ func (f *Folder) fold(ctx context.Context, it work.Item, res *Result) error {
 	if err := f.hit("after-claim"); err != nil {
 		return err
 	}
+	// Before the fact, whose memory is what tells a restart that this closing
+	// is written. Saved twice, a how-to is still one.
+	if err := f.howto(ctx, it, v.Howto); err != nil {
+		return err
+	}
 	if !v.Lasts || fact == "" || fact == earlier {
 		return f.done(ctx, it, res, earlier != "")
 	}
@@ -293,6 +303,43 @@ func (f *Folder) fold(ctx context.Context, it work.Item, res *Result) error {
 		return err
 	}
 	return f.finish(ctx, it, handle, res)
+}
+
+// HowtoMemory is a Memory that keeps procedures; ManagerMemory is one.
+type HowtoMemory interface {
+	SaveHowto(ctx context.Context, h memory.Howto, e memory.MemoryEntry) (memory.Saved, error)
+}
+
+// howto keeps the procedure an item carried out. One that memory refuses, or
+// that would hold a secret, is left out and does not stop the fold.
+func (f *Folder) howto(ctx context.Context, it work.Item, h *memory.Howto) error {
+	mem, ok := f.mem.(HowtoMemory)
+	if h == nil || !ok || !memory.HowtosFromEnv() {
+		return nil
+	}
+	if text := h.Text() + "\n" + strings.Join(h.Examples, "\n"); safety.Mask(text) != text || len(safety.Secrets(text)) > 0 {
+		f.log.Warn("workfold: the how-to would keep a secret; folding without it", zap.String("item", it.ID))
+		return nil
+	}
+	_, err := mem.SaveHowto(ctx, *h, f.entry(it, ""))
+	var refused *memory.HowtoError
+	if errors.As(err, &refused) {
+		f.log.Warn("workfold: how-to left out", zap.String("item", it.ID), zap.Error(err))
+		return nil
+	}
+	return err
+}
+
+// entry is what an item teaches, told by the item.
+func (f *Folder) entry(it work.Item, content string) memory.MemoryEntry {
+	at := time.Unix(it.ClosedAt, 0)
+	if it.ClosedAt == 0 {
+		at = f.cfg.Now()
+	}
+	return memory.MemoryEntry{Role: Channel, Content: content, Category: "project", Importance: 3, OccurredAt: at,
+		Tags: []string{Channel},
+		Source: memory.Source{Channel: Channel, Boundary: it.Boundary, Audience: it.Audience, Item: it.ID,
+			MessageID: it.ClosedBy, At: at, Operator: true}}
 }
 
 // earlier is the memory of the item's last closing and what it says there.
@@ -312,14 +359,8 @@ func (f *Folder) earlier(ctx context.Context, it work.Item) (handle, said string
 // write saves the item's fact, in the place of what it said when it was last
 // done. same means another memory already says it.
 func (f *Folder) write(ctx context.Context, it work.Item, old, earlier, fact, why string) (handle string, same bool, err error) {
-	at := time.Unix(it.ClosedAt, 0)
-	if it.ClosedAt == 0 {
-		at = f.cfg.Now()
-	}
-	e := memory.MemoryEntry{Role: Channel, Content: fact, Category: "project", Importance: 3, OccurredAt: at,
-		Tags: []string{Tag(it.ID), closingTag(it), Channel},
-		Source: memory.Source{Channel: Channel, Boundary: it.Boundary, Audience: it.Audience, Item: it.ID,
-			MessageID: it.ClosedBy, At: at, Operator: true}}
+	e := f.entry(it, fact)
+	e.Tags = []string{Tag(it.ID), closingTag(it), Channel}
 	var saved memory.Saved
 	if earlier != "" {
 		saved, err = f.mem.Replace(ctx, old, earlier, e)
@@ -410,6 +451,11 @@ func (m ManagerMemory) Said(ctx context.Context, handle, item string) (string, e
 		return "", err
 	}
 	return facts[len(facts)-1], nil
+}
+
+// SaveHowto keeps a procedure.
+func (m ManagerMemory) SaveHowto(ctx context.Context, h memory.Howto, e memory.MemoryEntry) (memory.Saved, error) {
+	return m.M.SaveHowto(ctx, h, e)
 }
 
 func (m ManagerMemory) Tagged(ctx context.Context, tag string) ([]Held, error) {

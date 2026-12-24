@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -55,7 +55,7 @@ func (t *WhatsAppSendMediaTool) Execute(ctx context.Context, input map[string]an
 	if strings.TrimSpace(caption) != "" {
 		args = append(args, "--text", caption)
 	}
-	out, err := exec.CommandContext(cctx, wacli, args...).CombinedOutput()
+	out, err := safety.Command(cctx, wacli, args...).CombinedOutput()
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("wacli send media: %w (%s)", err, strings.TrimSpace(string(out)))), nil
 	}
@@ -110,7 +110,7 @@ func (t *WhatsAppViewMediaTool) Execute(ctx context.Context, input map[string]an
 
 	// 1) Download the media via wacli → local path.
 	dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	out, err := exec.CommandContext(dctx, wacli, "media", "download", "--chat", chat, "--message-id", messageID).CombinedOutput()
+	out, err := safety.Command(dctx, wacli, "media", "download", "--chat", chat, "--message-id", messageID).CombinedOutput()
 	cancel()
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("wacli media download: %w (%s)", err, strings.TrimSpace(string(out)))), nil

@@ -14,6 +14,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -204,11 +205,16 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 		return
 	}
 
+	rt.workStamps(ctx, task.ID) // whose work this is, before the round starts
 	turnCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 
-	turn, err := rt.harness.SendWith(turnCtx, task.SessionKey, "task",
-		rt.taskWithPack(turnCtx, task, taskPrompt(task)), harness.Options{
+	who, known := rt.howtoAsker(task)
+	if !known {
+		who = memory.Asker{} // who may be told nothing
+	}
+	turn, err := rt.harness.SendWith(memory.WithSource(turnCtx, who.Source()), task.SessionKey, "task",
+		rt.taskWithPack(turnCtx, task, taskPrompt(task)+rt.taskHowto(turnCtx, task)), harness.Options{
 			Workdir:      task.Workdir,
 			Instructions: withMachines(taskBrief(task, rt.policy), rt.taskMachinesNote()),
 			// A round whose time ran out may still finish. What it did then is
@@ -236,6 +242,9 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 	}
 
 	rt.packArrived(task.SessionKey)
+	if rt.workReplaced(ctx, task, turn.Text) {
+		return
+	}
 	status, report, progress := parseTaskTurn(turn.Text)
 	files := parseTaskFiles(turn.Text)
 	rt.log.Info("task round finished",

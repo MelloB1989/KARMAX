@@ -98,6 +98,7 @@ func StandardDenies(dataDir string) []string {
 			filepath.Join(data, "browser"),
 			filepath.Join(data, "db"),
 			filepath.Join(data, "access.json"),
+			filepath.Join(data, ".env"), // the daemon's keys, and the token that opens its whole API
 		)
 	}
 	add(".config", "gogcli")

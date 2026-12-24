@@ -3,11 +3,14 @@ package builtin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/policy"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/google/uuid"
@@ -44,14 +47,26 @@ func (t *ProposeTool) Manifest() tools.ToolManifest {
 				"action": {"type": "string", "description": "The concrete action you will take on approval, including any draft text (e.g. the exact WhatsApp message)."},
 				"kind": {"type": "string", "description": "Optional category: message, schedule, purchase, task, other."},
 				"urgency": {"type": "string", "enum": ["low", "normal", "high"], "description": "How time-sensitive (default normal)."},
+				"withdraw": {"type": "string", "description": "Instead of proposing: the id of an approval that you asked for in this same conversation and that is not needed any more. It is withdrawn, not rejected; nothing else is read then."},
 				"floor": {"type": "string", "description": "Which hard-floor rule this falls under, in the policy's words (e.g. 'payments or spending money'). Required under act-then-report: a proposal that names none is declined, because the operator does not want to be asked about anything else."}
 			},
-			"required": ["title", "action"]
+			"required": []
 		}`),
 	}
 }
 
 func (t *ProposeTool) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
+	raiser := raisedBy(ctx)
+	if id, _ := input["withdraw"].(string); strings.TrimSpace(id) != "" {
+		done, err := t.Store.WithdrawProposal(strings.TrimSpace(id), raiser)
+		if err == nil && !done {
+			err = errors.New("nothing was withdrawn: it does not wait any more, or it was not asked for in this conversation")
+		}
+		if err != nil {
+			return tools.ErrorResult(err), nil
+		}
+		return tools.SuccessResult(map[string]any{"status": "withdrawn", "proposal_id": id}), nil
+	}
 	title, _ := input["title"].(string)
 	action, _ := input["action"].(string)
 	if strings.TrimSpace(title) == "" || strings.TrimSpace(action) == "" {
@@ -76,7 +91,7 @@ func (t *ProposeTool) Execute(ctx context.Context, input map[string]any) (tools.
 		}), nil
 	}
 
-	id, err := CreateProposalOnFloor(t.Store, t.AgentID, kind, title, summary, action, urgency, floor)
+	id, err := raise(t.Store, store.StoredProposal{AgentID: t.AgentID, Kind: kind, Title: title, Summary: summary, ProposedAction: action, Floor: floor, RaisedBy: raiser}, urgency)
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("create proposal: %w", err)), nil
 	}
@@ -84,7 +99,8 @@ func (t *ProposeTool) Execute(ctx context.Context, input map[string]any) (tools.
 	return tools.SuccessResult(map[string]any{
 		"status":      "pending_approval",
 		"proposal_id": id,
-		"message":     "Proposed to the operator for approval. Wait for their decision before acting.",
+		"message": "Proposed to the operator for approval. Wait for their decision before acting. " +
+			"They have the question in their chat: do not write to them about it, since a plain yes counts only for the last message they got.",
 	}), nil
 }
 
@@ -104,65 +120,83 @@ func CreateProposal(s *store.Store, agentID, kind, title, summary, action, urgen
 // CreateProposalOnFloor is CreateProposal for an approval its raiser knows is
 // on the hard floor, naming the rule. Empty floor means unknown.
 func CreateProposalOnFloor(s *store.Store, agentID, kind, title, summary, action, urgency, floor string) (string, error) {
+	return raise(s, store.StoredProposal{AgentID: agentID, Kind: kind, Title: title, Summary: summary, ProposedAction: action, Floor: floor}, urgency)
+}
+
+// raisedBy is the conversation a turn is in, "" when it is in none.
+func raisedBy(ctx context.Context) string {
+	from := memory.SourceFrom(ctx)
+	if from.Conversation == "" && from.Chat == "" {
+		return ""
+	}
+	return strings.Join([]string{from.Channel, from.Account, from.Conversation, from.Chat}, "|")
+}
+
+func raise(s *store.Store, p store.StoredProposal, urgency string) (string, error) {
 	// Drop empty decisions. The scan loops (chat-sweep/wa-monitor/gchat-watch)
 	// sometimes get a placeholder APPROVE line from the harness ("APPROVE: none",
 	// "APPROVE (none)", "APPROVE — none") that really means "nothing to approve".
 	// Those produced blank "Decision — (none)" approvals. If neither the title
 	// (minus the "Decision — " prefix) nor the action carries real content,
 	// there's nothing to decide — skip it.
-	titleTail := title
-	for _, p := range []string{"Decision — ", "Decision —", "Decision - ", "Decision – ", "Decision: "} {
-		if strings.HasPrefix(titleTail, p) {
-			titleTail = titleTail[len(p):]
+	titleTail := p.Title
+	for _, start := range []string{"Decision — ", "Decision —", "Decision - ", "Decision – ", "Decision: "} {
+		if strings.HasPrefix(titleTail, start) {
+			titleTail = titleTail[len(start):]
 			break
 		}
 	}
-	if meaningfulText(titleTail) == "" && meaningfulText(action) == "" {
+	if meaningfulText(titleTail) == "" && meaningfulText(p.ProposedAction) == "" {
 		return "", nil
 	}
 
 	// Dedup: if the same decision is already pending (or was raised in the last
 	// 12h), don't create another. The proxy/scan loops re-flag the same items on
 	// every run; without this the approvals inbox floods with duplicates.
-	if dup, _ := s.HasSimilarProposal(title, 12*time.Hour); dup {
+	if dup, _ := s.HasSimilarProposal(p.Title, 12*time.Hour); dup {
 		return "", nil
 	}
-	id := uuid.New().String()
-	if err := s.CreateProposal(store.StoredProposal{
-		ID:             id,
-		AgentID:        agentID,
-		Kind:           kind,
-		Title:          title,
-		Summary:        summary,
-		ProposedAction: action,
-		Status:         "pending",
-		Floor:          floor,
-	}); err != nil {
+	p.ID, p.Status = uuid.New().String(), "pending"
+	if err := s.CreateProposal(p); err != nil {
 		return "", err
 	}
+	AnnounceProposal(s, p, urgency, "")
+	return p.ID, nil
+}
 
+// ApprovalEvent is a stored proposal as the operator is told of it. The same
+// proposal always makes the same event, so what they were shown can be worked
+// out again when they answer. keep: see MirrorEvent.Keep.
+func ApprovalEvent(p store.StoredProposal, keep string) MirrorEvent {
+	body := p.ProposedAction
+	if strings.TrimSpace(p.Summary) != "" {
+		body = p.Summary + "\n\n" + body
+	}
+	return MirrorEvent{Kind: MirrorApproval, Title: p.Title, Body: body, Keep: keep, Summary: p.Summary, Action: p.ProposedAction,
+		Source: "proposal:" + p.Kind, ProposalID: p.ID, Floor: p.Floor}
+}
+
+// AnnounceProposal tells the operator of a proposal that was just stored. keep
+// is the start of its text that must not be cut, "" for none.
+func AnnounceProposal(s *store.Store, p store.StoredProposal, urgency, keep string) {
 	priority := "high"
 	if urgency == "low" {
 		priority = "default"
 	}
 	push := func() {
-		_, _, _ = SendExpoPush(s, "Approval needed", title, priority, map[string]any{
+		_, _, _ = SendExpoPush(s, "Approval needed", safety.MaskCommands(p.Title), priority, map[string]any{
 			"type":        "proposal",
-			"proposal_id": id,
+			"proposal_id": p.ID,
 		})
-	}
-	body := action
-	if strings.TrimSpace(summary) != "" {
-		body = summary + "\n\n" + action
 	}
 	// The observer applies the operating policy — a proposal it clears needs
 	// no one and is not announced — so the phone push is its to send. With no
 	// observer the approval waits, and the phone is told now.
-	if !notifyMirror(MirrorEvent{Kind: MirrorApproval, Title: title, Body: body, Summary: summary, Action: action, Source: "proposal:" + kind,
-		ProposalID: id, Floor: floor, Push: push}) {
+	ev := ApprovalEvent(p, keep)
+	ev.Push = push
+	if !notifyMirror(ev) {
 		push()
 	}
-	return id, nil
 }
 
 // meaningfulText returns the input with leading/trailing separator noise and

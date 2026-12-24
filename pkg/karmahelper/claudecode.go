@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/toolscope"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 )
 
@@ -340,11 +341,19 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 	if verr := tools.ValidateInput(t.Manifest(), input); verr != nil {
 		return tools.ErrorResult(verr), nil
 	}
-	if err := reg.guard.refuses(t); err != nil {
-		return tools.ErrorResult(err), nil
+	// Scope first, then lease; a refused call is recorded, and never acted.
+	var res tools.ToolResult
+	var err error
+	refused := true
+	if why := toolscope.Refuse(ctx, t.Manifest().Name, input); why != "" {
+		res = tools.ErrorResult(fmt.Errorf("%s: %s", name, why))
+	} else if gerr := reg.guard.refuses(t); gerr != nil {
+		res = tools.ErrorResult(gerr)
+	} else {
+		refused = false
+		res, err = t.Execute(ctx, input)
 	}
-	res, err := t.Execute(ctx, input)
-	rec := ToolCallRecord{Name: name, Input: input, Result: res, Error: err, said: err == nil && !res.IsError && sends(t)}
+	rec := ToolCallRecord{Name: name, Input: input, Result: res, Error: err, said: err == nil && !res.IsError && sends(t), refused: refused}
 	reg.mu.Lock()
 	reg.records = append(reg.records, rec)
 	reg.mu.Unlock()

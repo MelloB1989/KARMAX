@@ -16,7 +16,7 @@ type StoredProposal struct {
 	Summary        string
 	Context        string
 	ProposedAction string
-	Status         string // pending | approved | rejected | executed | failed
+	Status         string // pending | approved | rejected | withdrawn | executed | failed
 	DecisionNote   string
 	Result         string
 	DecidedBy      string
@@ -25,11 +25,19 @@ type StoredProposal struct {
 	Floor     string
 	CreatedAt time.Time
 	DecidedAt *time.Time
+
+	// See approvalMigrations.
+	RaisedHash string
+	RaisedBy   string
+	AgreedHash string
+	RunAction  string
+	RunState   string // one of the Run constants, "" when nothing was to be run
 }
 
 const proposalCols = `id, agent_id, COALESCE(kind,''), title, COALESCE(summary,''), ` +
 	`COALESCE(context,''), COALESCE(proposed_action,''), status, COALESCE(decision_note,''), ` +
-	`COALESCE(result,''), COALESCE(decided_by,''), COALESCE(floor,''), created_at, decided_at`
+	`COALESCE(result,''), COALESCE(decided_by,''), COALESCE(floor,''), created_at, decided_at, ` +
+	`raised_hash, raised_by, agreed_hash, COALESCE(run_action,''), run_state`
 
 // Proposal floor values. "" means unknown — no one has classified it — and a
 // paired phone may approve only a proposal recorded as FloorOff. A rule a
@@ -88,9 +96,9 @@ func (s *Store) CreateProposal(p StoredProposal) error {
 	}
 	p.Floor = floorRule(p.Floor)
 	_, err := s.exec(
-		`INSERT INTO proposals (id, agent_id, kind, title, summary, context, proposed_action, status, floor)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.AgentID, p.Kind, p.Title, p.Summary, p.Context, p.ProposedAction, p.Status, p.Floor,
+		`INSERT INTO proposals (id, agent_id, kind, title, summary, context, proposed_action, status, floor, raised_hash, raised_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.AgentID, p.Kind, p.Title, p.Summary, p.Context, p.ProposedAction, p.Status, p.Floor, p.Hash(), p.RaisedBy,
 	)
 	return err
 }
@@ -137,7 +145,8 @@ func (s *Store) DecideProposal(id, status, note string) error {
 
 // SetProposalResult records the outcome after execution.
 func (s *Store) SetProposalResult(id, status, result string) error {
-	_, err := s.exec(`UPDATE proposals SET status = ?, result = ? WHERE id = ?`, status, result, id)
+	_, err := s.exec(`UPDATE proposals SET status = ?, result = ?, run_state = CASE WHEN run_state = '' THEN '' WHEN ? = 'executed' THEN 'done' ELSE 'failed' END
+WHERE id = ?`, status, result, status, id)
 	return err
 }
 
@@ -148,7 +157,8 @@ func scanProposals(rows *sql.Rows) ([]StoredProposal, error) {
 		var p StoredProposal
 		var decided sql.NullTime
 		if err := rows.Scan(&p.ID, &p.AgentID, &p.Kind, &p.Title, &p.Summary, &p.Context,
-			&p.ProposedAction, &p.Status, &p.DecisionNote, &p.Result, &p.DecidedBy, &p.Floor, &p.CreatedAt, &decided); err != nil {
+			&p.ProposedAction, &p.Status, &p.DecisionNote, &p.Result, &p.DecidedBy, &p.Floor, &p.CreatedAt, &decided,
+			&p.RaisedHash, &p.RaisedBy, &p.AgreedHash, &p.RunAction, &p.RunState); err != nil {
 			return nil, err
 		}
 		if decided.Valid {

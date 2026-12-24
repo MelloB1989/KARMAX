@@ -36,6 +36,13 @@ var (
 	// ErrNotGone: an alarm or fault has not passed its GoneWhen yet.
 	ErrNotGone = errors.New("work: the condition has not been gone long enough")
 	ErrInvalid = errors.New("work: invalid request")
+	// ErrChecker: a fault's check, and nobody else, says when it is over.
+	ErrChecker = errors.New("work: only the check that opened it can close it; or the operator dismisses it, in their own chat")
+	// ErrOff: KARMAX_WORK is not set, so nothing is written.
+	ErrOff = errors.New("work: switched off")
+	// ErrInstall: another KARMAX keeps this record. Nothing is written here
+	// until TakeInstall moves it.
+	ErrInstall = errors.New("work: another KARMAX keeps this record")
 )
 
 // Mode is KARMAX_WORK. The zero value is off.
@@ -96,10 +103,15 @@ const (
 	Confirmed How = "confirmed"
 	// Started: the event started the item.
 	Started How = "new"
-	// Noted: not an arrival; a line that records why a non-owner acted.
+	// Noted: not an arrival; a line that records why a non-owner acted, or that
+	// a session joined or split the item.
 	Noted How = "noted"
 	// Unmatched: no fact places the event. Judge, then call AttachTo or Create.
 	Unmatched How = "unmatched"
+	// Unsure: the model was sure the event is not new work but not which item
+	// it is about. It is kept on the likeliest one and gives that item nothing:
+	// no refs, no reader, no summary and no outcome, until its owner settles it.
+	Unsure How = "unsure"
 )
 
 // Audience of a row nobody but the operator may be shown. A row that came
@@ -150,6 +162,42 @@ type Helper struct {
 	Role    string `json:"role"`
 }
 
+// EarlierOwners counts owners who are no longer named, and says between which
+// times (Unix seconds) they lost the work.
+type EarlierOwners struct {
+	Count int   `json:"count"`
+	From  int64 `json:"from"`
+	To    int64 `json:"to"`
+}
+
+func (e *EarlierOwners) add(o EarlierOwners) {
+	switch {
+	case o.Count == 0:
+	case e.Count == 0:
+		*e = o
+	default:
+		*e = EarlierOwners{Count: e.Count + o.Count, From: min(e.From, o.From), To: max(e.To, o.To)}
+	}
+}
+
+// OwnerMove is an owner whose item was joined into another one, by hand or by
+// a change of the company map.
+type OwnerMove struct {
+	// Item is the item they had, and Epoch its epoch.
+	Item  string `json:"item"`
+	Owner Owner  `json:"owner"`
+	Epoch int64  `json:"epoch"`
+	// Now is the epoch of the item they own now; their old one is accepted as
+	// long as that lasts. 0 means they lost the work and must be told to stop.
+	Now int64 `json:"now,omitempty"`
+	At  int64 `json:"at"`
+	// Told: MarkTold said they know.
+	Told bool `json:"told,omitempty"`
+}
+
+// Lost reports an owner that was displaced rather than moved.
+func (m OwnerMove) Lost() bool { return m.Now == 0 }
+
 // Related is a visible "possibly the same" link. It never joins anything.
 type Related struct {
 	Item string  `json:"item"`
@@ -196,6 +244,15 @@ type Item struct {
 	// JoinedInto is the item this one was joined to; calls naming this item
 	// act on that one.
 	JoinedInto string `json:"joined_into"`
+	// Moved: the map put this work in another boundary. JoinedInto leads
+	// there, and nothing of what it said is left here.
+	Moved bool `json:"moved,omitempty"`
+	// Arrival is where its first event came in.
+	Arrival Arrival `json:"arrival,omitzero"`
+	// OwnerMoves are the latest owners a join displaced or moved.
+	OwnerMoves []OwnerMove `json:"owner_moves,omitempty"`
+	// Earlier are the owners who lost the work and no longer fit there.
+	Earlier EarlierOwners `json:"earlier_owners,omitzero"`
 
 	NextStep   string    `json:"next_step"`
 	WaitingFor string    `json:"waiting_for"`
@@ -205,7 +262,7 @@ type Item struct {
 	LastEvent  LastEvent `json:"last_event"`
 	WriteID    string    `json:"write_id"`
 
-	// The rest is Unix seconds. PurgeAfter is 0 unless folded or dropped.
+	// The rest is Unix seconds. PurgeAfter is 0 while the work is live.
 	CreatedAt  int64 `json:"created_at"`
 	UpdatedAt  int64 `json:"updated_at"`
 	ClosedAt   int64 `json:"closed_at,omitempty"`
@@ -214,8 +271,21 @@ type Item struct {
 	DeadOwners int `json:"dead_owners,omitempty"`
 	// DeadTurns are those of them that were turns or loop runs.
 	DeadTurns int `json:"dead_turns,omitempty"`
+	// Told: MarkTold said somebody knows its last owner died.
+	Told bool `json:"told,omitempty"`
 	// ClosedBy is the event that finished the item, if one did.
 	ClosedBy string `json:"closed_by,omitempty"`
+	// Dismissed: the operator does not want to hear of this fault.
+	Dismissed *Dismissal `json:"dismissed,omitempty"`
+}
+
+// Dismissal is the operator's word that a fault may be left. Reason is theirs.
+// Until 7 days later the fault stays dropped however often it is seen, unless
+// it is Worse than Severity.
+type Dismissal struct {
+	At       int64  `json:"at"`
+	Severity string `json:"severity"`
+	Reason   string `json:"reason"`
 }
 
 // Status is what GET /api/work/status answers. It needs no database.
@@ -229,8 +299,11 @@ type Status struct {
 	Reason   string `json:"reason,omitempty"`
 	// The copy to GitLoom, as of the copier's last pass. StuckSince is when
 	// the oldest failure still going on began, 0 for none; an hour is a fault.
-	Pending    int   `json:"pending"`
-	StuckSince int64 `json:"stuck_since,omitempty"`
+	Pending int `json:"pending"`
+	// OtherInstall is the KARMAX that keeps this record instead; while it is
+	// set nothing is written here. See TakeInstall.
+	OtherInstall string `json:"other_install,omitempty"`
+	StuckSince   int64  `json:"stuck_since,omitempty"`
 	// CopyWaits: this GitLoom has no /v1/state yet; asked again hourly.
 	CopyWaits bool `json:"copy_waits,omitempty"`
 	// ComparePending: the two sides have yet to be compared since the start,
@@ -276,6 +349,10 @@ type Reader interface {
 	Status() Status
 	// Get returns the item itself, even when it was joined into another.
 	Get(ctx context.Context, id string) (Item, error)
+	// View is the item as one chat may see it: its own events, the status and
+	// the kind of owner. ErrNotFound means the item has nothing of that chat.
+	// Audience "" or AudienceOperator sees what Get answers.
+	View(ctx context.Context, id, audience string) (Item, error)
 	List(ctx context.Context, q Query) ([]Item, error)
 	// Lookup finds the item a ref belongs to within one boundary, following
 	// joins. A ref that is only judged is returned with How Judged.
@@ -289,14 +366,14 @@ type Reader interface {
 // with AccountKey, OwnerKey, ChatKey and DirKey. More than one key at a level
 // is fine; two that map to different boundaries mean unknown.
 type Arrival struct {
-	Chats    []string
-	Accounts []string
+	Chats    []string `json:"chats,omitempty"`
+	Accounts []string `json:"accounts,omitempty"`
 	// Owners own the source's object: a PR's repository owner, an alarm's
 	// account. They count only when ObjectIsEvent.
-	Owners []string
+	Owners []string `json:"owners,omitempty"`
 	// ObjectIsEvent: the object itself is the event (a GitHub notification,
 	// an alarm), so its owner decides before the chat or the login.
-	ObjectIsEvent bool
+	ObjectIsEvent bool `json:"object_is_event,omitempty"`
 }
 
 // Mention is an object the event talks about but is not about. It never sets
@@ -322,7 +399,9 @@ type Event struct {
 	At       time.Time
 	// Outcome is set when the event itself proves the work finished (the PR
 	// was merged). Such an event never reopens an item.
-	Outcome  string
+	Outcome string
+	// Quiet leaves a finished item finished: the event is only noted on it.
+	Quiet    bool
 	GoneWhen GoneWhen // for a new alarm or fault
 	// Related become visible links on whichever item the event lands on: the
 	// other items it is probably about too.
@@ -360,13 +439,23 @@ type Router interface {
 	// Confirm turns a judged ref into one that joins. by is recorded.
 	Confirm(ctx context.Context, item string, ref Ref, by Actor) (Item, error)
 	// Join drops item from and moves its refs, events and notes to into.
-	// by.Epoch, if set, is that of from.
+	// by.Epoch, if set, is that of from. If both were owned, into's owner keeps
+	// the work unless from's is the operator, and the other is displaced; if
+	// only from was, its owner moves along. OwnerMoves of the answer names
+	// them, and Sweep lists the displaced until MarkTold.
 	Join(ctx context.Context, from, into string, by Actor) (Item, error)
 	// Split moves an event, the refs it brought and everything that came
 	// through them to a new item, and records that the two are not the same.
 	Split(ctx context.Context, item, eventID string, by Actor) (Item, error)
 	// SetDelivery records whether an event reached the owner.
 	SetDelivery(ctx context.Context, eventID, delivery string) error
+	// AttachUnsure keeps an event on a live item as Unsure. It refuses where
+	// AttachTo does, and on an item that is not live (ErrState).
+	AttachUnsure(ctx context.Context, ev Event, item string, p float64) (Placed, error)
+	// Settle decides an Unsure event of item: into item itself keeps it there
+	// as judged, into another live item moves it there, and "" splits it off
+	// to a new item. It answers the item the event is on afterwards.
+	Settle(ctx context.Context, item, eventID, into string, by Actor) (Item, error)
 }
 
 // Actor is who is calling. Session is required except for the operator: a
@@ -378,13 +467,16 @@ type Actor struct {
 	Epoch int64 `json:"epoch,omitempty"`
 	// Reason lets someone who is not the owner act, and is recorded.
 	Reason string `json:"reason,omitempty"`
+	// Signed: the caller's token proves that this session is who calls. No
+	// request can say so itself.
+	Signed bool `json:"-"`
 }
 
 type Claim struct {
 	Item  string
 	By    Actor
 	Taken Taking        // default Taken
-	Lease time.Duration // default by owner kind, see Lease
+	Lease time.Duration // default by owner kind, see Lease; at most 24 h
 }
 
 // Claimed is a claim's answer. When Won is false, Item.Owner is who has it.
@@ -449,6 +541,12 @@ const (
 // Sweep is what the caller knows that this package cannot. Nil functions
 // answer "unknown", which never takes work from the operator.
 type Sweep struct {
+	// Every is how often the caller sweeps. Three times that without a sweep
+	// means the machine was asleep, and each lease that ran out meanwhile is
+	// excused once. 0 stands for five minutes.
+	Every time.Duration
+	// Alive is asked about tasks, fleet jobs, turns and loop runs. Of a turn
+	// or loop run, "unknown" means it is gone.
 	Alive    func(context.Context, Item) Liveness
 	Unpushed func(context.Context, Item) (unpushed, known bool)
 }
@@ -470,11 +568,19 @@ type Swept struct {
 	Quiet []Item
 	// Unfolded: a crashed fold went back to Done.
 	Unfolded []Item
+	// Ownerless are the live items whose owner died and that nobody has taken
+	// since, those just redelivered or stuck included. Every sweep lists them
+	// until they are claimed or passed to MarkTold.
+	Ownerless []Item
+	// Displaced are the items with an owner in OwnerMoves who lost the work to
+	// a join and is still to be told, on every sweep until MarkTold.
+	Displaced []Item
 }
 
 type Owners interface {
 	// Claim is one transaction on the item's epoch. Losing is not an error.
-	// The operator beats any machine; nobody else beats a live lease.
+	// The operator beats any machine; nobody else beats an owner, whose lease
+	// only Sweep ends: the machine may just have woken up.
 	Claim(ctx context.Context, c Claim) (Claimed, error)
 	// Release gives the item up: to the actor to, as a hand-off, or to nobody
 	// when to is zero. "karmax work give" hands it to the orchestrator.
@@ -483,10 +589,18 @@ type Owners interface {
 	Finish(ctx context.Context, f Finish) (Item, error)
 	// Drop closes an item nothing is owed on. reason is kept as the outcome.
 	Drop(ctx context.Context, item string, by Actor, reason string) (Item, error)
+	// Dismiss drops a fault though its check did not find it gone. It is the
+	// operator's alone: call it only for what they approved in their own chat.
+	// The fault's check cannot (ErrChecker). seen is the severity they were
+	// shown: a fault that is worse by now is refused (ErrState).
+	Dismiss(ctx context.Context, item, seen, reason string) (Item, error)
 	Heartbeat(ctx context.Context, b Beat) (Session, error)
 	Session(ctx context.Context, id string) (Session, error)
 	// Sweep applies expired leases, quiet items and crashed folds.
 	Sweep(ctx context.Context, s Sweep) (Swept, error)
+	// MarkTold says that what a sweep listed the item for has been passed on.
+	// Pass the item as it was listed: a later death or join is told again.
+	MarkTold(ctx context.Context, listed Item) error
 }
 
 // Note is a fact with an expiry, purged 7 days after it.
@@ -541,23 +655,31 @@ type Mapping struct {
 	SeenAt   int64  `json:"seen_at,omitempty"`
 }
 
-// Remapped is what mapping an island did: old item id to new.
+// Remapped is what a change of the map did to live items: old id to new. The
+// old id goes on leading to the new one.
 type Remapped struct {
 	Mapping Mapping           `json:"mapping"`
 	Items   map[string]string `json:"items"`
+	// Owners were displaced or moved because their item met the same work in
+	// the new boundary.
+	Owners []OwnerMove `json:"owners,omitempty"`
 }
 
 type Boundaries interface {
 	// Boundary is where an arrival belongs: a mapped boundary, else its
 	// island. An object that is the event and has an unmapped owner gives the
 	// owner's island even when the login is mapped, so that one PR never lands
-	// in two boundaries. It writes nothing.
+	// in two boundaries. It only remembers that it was asked.
 	Boundary(ctx context.Context, a Arrival) (string, error)
 	// SessionBoundary is the same for a session's directory and remote.
 	SessionBoundary(ctx context.Context, directory, remote string) (string, error)
-	// SetMapping is for a person: a model may only propose. Mapping an
-	// island recreates its open items in the boundary.
+	// SetMapping is for a person: a model may only propose. Everything whose
+	// arrival leads elsewhere now goes there, with its owner, notes and refs,
+	// and is joined to the same work if the boundary has it already.
 	SetMapping(ctx context.Context, ref, boundary string) (Remapped, error)
+	// PreviewMapping is what SetMapping would answer now, for asking first.
+	// It changes nothing.
+	PreviewMapping(ctx context.Context, ref, boundary string) (Remapped, error)
 	Mappings(ctx context.Context) ([]Mapping, error)
 	// Unmapped are the refs that have put events in an island.
 	Unmapped(ctx context.Context) ([]Mapping, error)
@@ -605,4 +727,12 @@ type Service interface {
 	Folder
 	Boundaries
 	Log
+	// TakeInstall makes this KARMAX the one that keeps the record; the other
+	// is refused from then on. It is the operator's to ask for. It happens
+	// when GitLoom is next reached.
+	TakeInstall(ctx context.Context) error
+	// AsChecker is the same record for the check that opens and closes
+	// KARMAX's own faults: no other caller can close those items or place
+	// events on SelfAccount.
+	AsChecker(check string) Service
 }

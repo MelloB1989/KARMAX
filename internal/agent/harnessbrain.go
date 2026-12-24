@@ -29,6 +29,10 @@ type HarnessTurn struct {
 	// TimedOut: the turn was written and its time ran out before it ended —
 	// the work is longer than a turn, not broken.
 	TimedOut bool
+	// NoFallback: the turn is not to be run on the brain's fallback, whatever
+	// failed. A session of another circle sets it: the fallback is the paid
+	// API, which the operator has not allowed for them.
+	NoFallback bool
 }
 
 // HarnessToolCall is a tool the harness invoked during a turn.
@@ -146,8 +150,8 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		if err == nil {
 			err = fmt.Errorf("harness unavailable: %s", turn.Reason)
 		}
-		if h.fallback == nil {
-			return "", nil, err
+		if h.fallback == nil || turn.NoFallback {
+			return "", harnessRecords(turn.ToolCalls), err
 		}
 		// The harness took the turn and acted before it failed — commands
 		// ran, messages may have gone. The fallback has none of that

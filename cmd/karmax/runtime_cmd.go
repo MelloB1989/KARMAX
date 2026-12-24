@@ -54,6 +54,11 @@ func newStartCmd() *cobra.Command {
 		SilenceErrors: true,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			loadDotEnv()
+			// For whatever the daemon starts that is not a session, which gets
+			// a name of its own.
+			if err := os.Setenv(runtime.WorkActorEnv, "orchestrator:daemon"); err != nil {
+				return err
+			}
 			cfgFile := findConfig()
 			cfg, err := config.Load(cfgFile)
 			if err != nil {
@@ -271,6 +276,13 @@ func newDoctorCmd() *cobra.Command {
 			}
 
 			if cfgErr == nil {
+				// Never shows the login, not even its first characters.
+				peopleOn := strings.EqualFold(strings.TrimSpace(os.Getenv("KARMAX_PEOPLE")), "on")
+				if problem := runtime.CircleProblem(peopleOn, cfg.Harness.Circles); problem != "" {
+					fmt.Printf("Other circles: MISSING (%s)\n", problem)
+				} else if peopleOn {
+					fmt.Println("Other circles: OK")
+				}
 				if lines := runtime.AlertChatReport(cfg.Comms.Channels); len(lines) > 0 {
 					fmt.Println()
 					fmt.Println("Alerts and other messages for you alone, on channels other than WhatsApp:")
@@ -279,6 +291,8 @@ func newDoctorCmd() *cobra.Command {
 					}
 				}
 			}
+			workDoctor(os.Stdout) // work_doctor.go; silent unless KARMAX_WORK is set
+			jevDoctor(os.Stdout)
 
 			if cfgErr == nil {
 				printSetupFaults(dsn)

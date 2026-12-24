@@ -173,6 +173,9 @@ func TestServeHTTPPublishesToBus(t *testing.T) {
 		if evt.AgentID != "nexus" {
 			t.Errorf("event addressed to %q, want nexus", evt.AgentID)
 		}
+		if evt.Payload[bus.PayloadSenderVerified] != true {
+			t.Errorf("a signed delivery does not say so: %v", evt.Payload)
+		}
 		summary, _ := evt.Payload["summary"].(string)
 		if !strings.Contains(summary, "#7") {
 			t.Errorf("summary missing the issue ref: %q", summary)

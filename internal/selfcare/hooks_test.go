@@ -12,9 +12,11 @@ func TestTheHooksAreInPlace(t *testing.T) {
 	for file, lines := range map[string][]string{
 		"internal/runtime/runtime.go":     {"rt.startSelfcare(ctx)"},
 		"internal/runtime/loophost.go":    {"rt.selfcare.recipesApplied(loaded)"},
+		"internal/runtime/looprun.go":     {"if rt.bus.Held() {"},
 		"internal/runtime/harnesshost.go": {`return selfcare.AppendPrompt("")`, "return selfcare.AppendPrompt(agentPromptPreamble"},
+		"internal/api/device.go":          {"full := s.auth(s.notASession(next))"},
 		"cmd/karmax/runtime_cmd.go":       {"log = selfcare.Tap(logtally.Attach(log))"},
-		"cmd/karmax/root.go":              {"probeCmd(),"},
+		"cmd/karmax/root.go":              {"probeCmd(),", "selfcareCmd(),"},
 	} {
 		b, err := os.ReadFile("../../" + file)
 		if err != nil {

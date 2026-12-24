@@ -38,6 +38,18 @@ ON CONFLICT(kind, id) DO UPDATE SET at = excluded.at, doc = excluded.doc`, r.Kin
 	return tx.Commit()
 }
 
+// DeleteSelfcare removes rows of one kind.
+func (s *Store) DeleteSelfcare(kind string, ids ...string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		if _, err := s.exec(`DELETE FROM selfcare_rows WHERE kind = ? AND id = ?`, kind, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SelfcareRows returns every row of one kind, oldest first.
 func (s *Store) SelfcareRows(kind string) ([]SelfcareRow, error) {
 	s.mu.RLock()
@@ -142,15 +154,11 @@ func scanOutcomes(rows *sql.Rows, err error) ([]PathOutcome, error) {
 // CopySQLite writes a consistent copy of the database at dsn, which may be in
 // use, to the file dst. The source is opened read only.
 func CopySQLite(dsn, dst string) error {
-	target, err := ParseDSN(dsn)
+	path, err := SQLiteFile(dsn)
 	if err != nil {
 		return err
 	}
-	if target.Kind != SQLite {
-		return fmt.Errorf("only an SQLite database can be copied to a file, not %s", target.Kind)
-	}
-	path, _, _ := strings.Cut(strings.TrimPrefix(target.Conn, "file:"), "?")
-	db, err := sql.Open(target.Driver, "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro&_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro&_busy_timeout=5000")
 	if err != nil {
 		return err
 	}
@@ -161,13 +169,95 @@ func CopySQLite(dsn, dst string) error {
 	return nil
 }
 
+// ApprovedProposals are those of one kind approved since then, whatever came of
+// carrying them out.
+func (s *Store) ApprovedProposals(kind string, since time.Time) ([]StoredProposal, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT `+proposalCols+` FROM proposals WHERE kind = ? AND status IN ('approved', 'executed', 'failed')
+AND decided_at IS NOT NULL ORDER BY decided_at DESC LIMIT 100`, kind)
+	if err != nil {
+		return nil, err
+	}
+	all, err := scanProposals(rows)
+	var out []StoredProposal
+	for _, p := range all {
+		if p.DecidedAt != nil && !p.DecidedAt.Before(since) {
+			out = append(out, p)
+		}
+	}
+	return out, err
+}
+
+// RunningNow counts what stopping the daemon would cut: turns, loop runs and
+// sub-agents.
+func (s *Store) RunningNow() (n int, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	err = s.queryRow(`SELECT (SELECT COUNT(*) FROM agent_turns WHERE status = 'running')
+	+ (SELECT COUNT(*) FROM loop_runs WHERE status = 'running')
+	+ (SELECT COUNT(*) FROM subagent_runs WHERE status = 'running')`).Scan(&n)
+	return n, err
+}
+
+// SQLiteFile is the path of an SQLite database.
+func SQLiteFile(dsn string) (string, error) {
+	target, err := ParseDSN(dsn)
+	if err != nil {
+		return "", err
+	}
+	if target.Kind != SQLite {
+		return "", fmt.Errorf("only an SQLite database can be copied to a file, not %s", target.Kind)
+	}
+	path, _, _ := strings.Cut(strings.TrimPrefix(target.Conn, "file:"), "?")
+	return path, nil
+}
+
+// SchemaOf is the schema of an SQLite database, as text to compare.
+func (s *Store) SchemaOf() (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return schemaOf(s.db)
+}
+
+func schemaOf(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}) (string, error) {
+	rows, err := db.Query(`SELECT COALESCE(sql, name) FROM sqlite_master ORDER BY type, name`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return "", err
+		}
+		b.WriteString(line + ";\n")
+	}
+	return b.String(), rows.Err()
+}
+
+// SQLiteSchema reads the schema of a database file without opening it as the
+// daemon does, which would migrate it.
+func SQLiteSchema(path string) (string, error) {
+	db, err := sql.Open("sqlite3", "file:"+(&url.URL{Path: path}).EscapedPath()+"?mode=ro")
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	return schemaOf(db)
+}
+
 // FirstRuns are the first runs of a loop that started after since and ended,
-// well or badly, in the order they started.
-func (s *Store) FirstRuns(loop string, since time.Time, limit int) ([]PathOutcome, error) {
+// well or badly, in the order they started. Those whose error contains except
+// are left out.
+func (s *Store) FirstRuns(loop string, since time.Time, except string, limit int) ([]PathOutcome, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.query(`SELECT loop, COALESCE(error,''), status, finished_at, started_at FROM loop_runs
 WHERE loop = ? AND started_at > ? AND status IN ('ok', 'failed', 'dead') AND finished_at IS NOT NULL
-ORDER BY started_at LIMIT ?`, loop, since, limit)
+AND COALESCE(error,'') NOT LIKE ? ORDER BY started_at LIMIT ?`, loop, since, "%"+except+"%", limit)
 	return scanOutcomes(rows, err)
 }

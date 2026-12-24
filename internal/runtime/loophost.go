@@ -18,6 +18,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/broker"
 	"github.com/MelloB1989/karmax/internal/browser"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/loopinstall"
@@ -173,17 +174,7 @@ func (rt *KarmaxRuntime) startLoopkitLoops(ctx context.Context) {
 				if rt.tooStaleForLoops(evt) {
 					return nil
 				}
-				payload := map[string]any{"event_kind": string(evt.Kind), "event_id": evt.ID}
-				for pk, pv := range evt.Payload {
-					payload[pk] = pv
-				}
-				// Carried so a trigger that waits in the queue can be judged
-				// again when it finally runs.
-				if !evt.Timestamp.IsZero() {
-					payload[payloadEventAt] = evt.Timestamp.UTC().Format(time.RFC3339Nano)
-				}
-				return rt.deliverToLoops(ctx, loopEvents[evt.Kind],
-					loopkit.Trigger{Kind: loopkit.TriggerEvent, Payload: payload})
+				return rt.deliverToLoops(ctx, loopEvents[evt.Kind], eventTrigger(evt))
 			})
 	}
 
@@ -586,6 +577,7 @@ func (k *loopKit) Observe(ctx context.Context, prompt string) (string, error) {
 // AskWithTools is Ask with tools lent to the agent for that turn — the way a
 // WASM workflow hands the agent its own tools to answer with.
 func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.Tool) (string, error) {
+	task := prompt
 	prompt = k.withIdentity(prompt)
 	ctx = memory.WithSource(ctx, k.source())
 	ag, ok := k.rt.agents.Get(k.agentID)
@@ -603,7 +595,7 @@ func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.
 		// and does not also replay the message into a second one.
 		k.rt.setTriggerOwner(k.loopName, k.trigger, req.ID)
 	}
-	out, calls, err := ag.ChatDetailed(ctx, prompt, lent)
+	out, calls, err := ag.ChatDetailed(ctx, k.howtoNote(ctx, task)+prompt, lent)
 	k.noteOwner(req)
 	if err != nil && req != nil && errors.Is(err, agent.ErrUnfinished) {
 		// The agent worked on it and could not finish, and no task could take
@@ -664,13 +656,17 @@ func isTransportFailure(err error) bool {
 }
 
 func (k *loopKit) Harness(ctx context.Context, prompt string) (string, error) {
-	return k.harness(ctx, k.withIdentity(prompt))
+	res, err := k.harnessWith(ctx, loopkit.HarnessSpec{Prompt: k.withIdentity(prompt), Ephemeral: true}, prompt)
+	if err != nil {
+		return "", err
+	}
+	return res.Output, nil
 }
 
 // harness runs a prompt that already carries the identity preamble — the
 // fallback path of Ask and Gateway, which added it themselves.
 func (k *loopKit) harness(ctx context.Context, prompt string) (string, error) {
-	res, err := k.harnessWith(ctx, loopkit.HarnessSpec{Prompt: prompt, Ephemeral: true})
+	res, err := k.harnessWith(ctx, loopkit.HarnessSpec{Prompt: prompt, Ephemeral: true}, "")
 	if err != nil {
 		return "", err
 	}
@@ -679,11 +675,14 @@ func (k *loopKit) harness(ctx context.Context, prompt string) (string, error) {
 
 // HarnessWith is Harness with a caller-chosen session and working directory.
 func (k *loopKit) HarnessWith(ctx context.Context, spec loopkit.HarnessSpec) (loopkit.HarnessResult, error) {
+	task := spec.Prompt
 	spec.Prompt = k.withIdentity(spec.Prompt)
-	return k.harnessWith(ctx, spec)
+	return k.harnessWith(ctx, spec, task)
 }
 
-func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec) (loopkit.HarnessResult, error) {
+// harnessWith runs a prompt. task is the work it asks for, "" for a question
+// that only fell back to the harness.
+func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec, task string) (loopkit.HarnessResult, error) {
 	if err := k.run.refusal("harness"); err != nil {
 		return loopkit.HarnessResult{}, err
 	}
@@ -698,7 +697,9 @@ func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec) (lo
 		// The run's own deadline is the limit, not a CLI turn's ten-minute
 		// default: a loop exists to do one job, and cutting its harness off
 		// with minutes of the run left only buys a retry of the same work.
-		Timeout: harnessBudget(ctx)}
+		Timeout: harnessBudget(ctx),
+		Task:    task, Question: task == ""}
+	ctx = memory.WithSource(ctx, k.source())
 	res, err := tool.Execute(ctx, map[string]any{
 		"prompt": spec.Prompt, "session_id": spec.SessionID,
 		"working_dir": spec.WorkingDir, "ephemeral": spec.Ephemeral,
@@ -1084,7 +1085,7 @@ func (k *loopKit) Summarize(ctx context.Context, prompt string) (string, error) 
 	// work a session is good at — short, frequent, and cheaper each time the
 	// same conversation handles it than a fresh process would be.
 	if k.rt.harness != nil {
-		if turn, err := k.rt.harness.Send(ctx, "loop-summarize/"+k.loopName, "summary", prompt); err == nil {
+		if turn, err := k.rt.harness.Send(memory.WithSource(ctx, k.source()), "loop-summarize/"+k.loopName, "summary", prompt); err == nil {
 			if strings.TrimSpace(turn.Text) != "" {
 				return turn.Text, nil
 			}
@@ -1380,14 +1381,14 @@ ACT. You are here to handle things, not to offer menus. If a routine action is c
 // passes "chat:<jid>" and this package never learns what a chat is — which is
 // the point: a use-case must not require a change to the kernel.
 func (k *loopKit) Session(key, kind string) loopkit.SessionHandle {
-	return &loopSession{rt: k.rt, loop: k.loopName, key: key, kind: kind}
+	return &loopSession{rt: k.rt, loop: k.loopName, key: key, kind: kind, from: k.source()}
 }
 
 // SessionIn is Session with a working directory and standing instructions the
 // workflow chooses.
 func (k *loopKit) SessionIn(key, kind, workdir, instructions string) loopkit.SessionHandle {
 	return &loopSession{
-		rt: k.rt, loop: k.loopName, key: key, kind: kind,
+		rt: k.rt, loop: k.loopName, key: key, kind: kind, from: k.source(),
 		workdir: workdir, instructions: instructions,
 	}
 }
@@ -1399,6 +1400,7 @@ type loopSession struct {
 	kind         string
 	workdir      string
 	instructions string
+	from         memory.Source // the run's
 }
 
 func (s *loopSession) Send(ctx context.Context, text string) (string, bool, error) {
@@ -1409,6 +1411,15 @@ func (s *loopSession) Send(ctx context.Context, text string) (string, bool, erro
 	// Namespaced by loop, so two workflows choosing the same key cannot end up
 	// talking into each other's conversation.
 	key := s.loop + "/" + s.key
+	ctx = memory.WithSource(ctx, s.from)
+	if c := circle.FromSource(ctx); !c.Own() && s.rt.circles != nil {
+		// A loop that answers a chat does it in that chat's session.
+		turn, ran, err := s.rt.circles.send(ctx, "loop:"+s.loop, text, s.instructions+circleBrief(c), c)
+		if !ran || err != nil {
+			return "", false, err
+		}
+		return turn.Text, true, nil
+	}
 	turn, err := s.rt.harness.SendWith(ctx, key, s.kind, text, harness.Options{
 		Workdir: s.workdir, Instructions: s.instructions,
 	})
@@ -1440,7 +1451,7 @@ func (k *loopKit) gatewayViaHarness(ctx context.Context, prompt string) (string,
 	// message — the highest-frequency call in the system and the one with the
 	// least judgement in it. Running it on the conversational model is how an
 	// afternoon of group chatter spends the window.
-	turn, err := k.rt.harness.Send(ctx, "loop-gateway/"+k.loopName, "gateway", prompt)
+	turn, err := k.rt.harness.Send(memory.WithSource(ctx, k.source()), "loop-gateway/"+k.loopName, "gateway", prompt)
 	if err != nil {
 		return "", err
 	}

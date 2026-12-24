@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"go.uber.org/zap"
@@ -319,7 +320,7 @@ func (s *Server) signedBaseline(deviceID string) (int64, error) {
 // answered signed. A device speaks as the operator it was paired by and
 // nothing else, so ?agent= and ?as= are refused from it on every route.
 func (s *Server) appAuth(next http.HandlerFunc) http.HandlerFunc {
-	full := s.auth(next)
+	full := s.auth(s.notASession(next))
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.token == "" || !isSigned(r) {
 			full(w, r)
@@ -339,6 +340,19 @@ func (s *Server) appAuth(next http.HandlerFunc) http.HandlerFunc {
 		ctx := context.WithValue(r.Context(), scopeCtxKey{}, scopeDevice)
 		ctx = context.WithValue(ctx, deviceCtxKey{}, d)
 		next(sw, r.WithContext(ctx))
+	}
+}
+
+// notASession keeps the browser token, which every Claude session KARMAX starts
+// is given, away from the operator's routes while KARMAX may ship itself: with
+// it a session could approve its own ship, or say so in the operator's chat.
+func (s *Server) notASession(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if selfcare.ShipsAllowed() && scopeFromContext(r.Context()) == scopeBrowserOnly {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "not available with the browser token"})
+			return
+		}
+		next(w, r)
 	}
 }
 
@@ -711,6 +725,14 @@ func (s *Server) handleDevicePairCode(w http.ResponseWriter, r *http.Request) {
 	s.answerPaired(w, r, d, store.PairCodeHash(req.Code), "code", req.Nonce, newServerNonce())
 }
 
+// NewPhoneWait is how long a phone is paired before it may approve anything:
+// time for the operator, who is told of it, to remove one they do not know.
+const NewPhoneWait = 24 * time.Hour
+
+// SetOnPaired hears of every phone that was paired, before the phone is given
+// its key. Call it before the server starts.
+func (s *Server) SetOnPaired(fn func(store.Device)) { s.onPaired = fn }
+
 // answerPaired hands a newly paired device its key, sealed and authenticated
 // under the pairing key and both nonces.
 func (s *Server) answerPaired(w http.ResponseWriter, r *http.Request, d store.Device, pairKey, pairID, clientNonce, serverNonce string) {
@@ -723,6 +745,9 @@ func (s *Server) answerPaired(w http.ResponseWriter, r *http.Request, d store.De
 	chat, private := s.deviceCfg().chat, s.deviceCfg().privateOnly
 	sealed, mac := sealDeviceKey(pairKey, pairID, clientNonce, serverNonce, devKey, d.ID, urls, chat, private)
 	s.log.Info("device paired", zap.String("device", d.ID), zap.String("name", d.Name), zap.Bool("primary", d.Primary))
+	if s.onPaired != nil {
+		s.onPaired(d)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device":       deviceJSON(d),
 		"urls":         urls,

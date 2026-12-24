@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
+	"time"
 )
 
 // Rows and one transaction primitive for internal/work, which owns the rules.
@@ -16,7 +18,11 @@ var ErrWorkRace = errors.New("store: work row changed underneath")
 type WorkItemRow struct {
 	ID, Boundary, Kind, Status, OwnerKind          string
 	Epoch, Rev, LastEventAt, UpdatedAt, PurgeAfter int64
-	Doc                                            string
+	// Place is the hash of where the item came from, "" when nobody knows.
+	Place string
+	// Tell: somebody has to be told about its owners.
+	Tell bool
+	Doc  string
 }
 
 type WorkRefRow struct {
@@ -37,6 +43,8 @@ type WorkEventRow struct {
 	ViaKind, ViaHash, ViaRef                  string
 	P                                         float64
 	Delivery                                  string
+	Place                                     string
+	Refs                                      string // JSON
 }
 
 type WorkSessionRow struct {
@@ -48,6 +56,20 @@ type WorkSessionRow struct {
 type WorkMapRow struct {
 	Hash, Ref, Boundary, Island string
 	Rev, SeenAt                 int64
+	Unsettled                   bool
+}
+
+// WorkPlaceRow says that a set of map keys has led to a boundary.
+type WorkPlaceRow struct {
+	Place, Boundary, Kind, Doc string
+	SeenAt                     int64
+}
+
+// WorkInstallRow is this database's install. Refused describes the other one
+// that keeps the record; Take asks to take it over.
+type WorkInstallRow struct {
+	Install, Refused string
+	Take             bool
 }
 
 type WorkReceiptRow struct {
@@ -103,6 +125,26 @@ type WorkTx struct{ q workQuerier }
 // WorkTx runs fn in one transaction and commits it if fn returns nil. fn may
 // run again after ErrWorkRace, so it must not act outside the database.
 func (s *Store) WorkTx(fn func(*WorkTx) error) error {
+	for began := time.Now(); ; {
+		err := s.workTx(fn)
+		if !errors.Is(err, errNoWriteLock) {
+			return err
+		}
+		if time.Since(began) > workLockWait {
+			return errors.New("store: another process holds the database: database is locked")
+		}
+		time.Sleep(time.Duration(1+rand.IntN(20)) * time.Millisecond)
+	}
+}
+
+// workLockWait is how long a work transaction waits for another process to be
+// done with SQLite. It waits without the connection: there is only one, and a
+// live message must not queue behind this record.
+const workLockWait = 5 * time.Second
+
+var errNoWriteLock = errors.New("store: the write lock is taken")
+
+func (s *Store) workTx(fn func(*WorkTx) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.begin()
@@ -112,6 +154,23 @@ func (s *Store) WorkTx(fn func(*WorkTx) error) error {
 	// Also when fn panics: SQLite has one connection, and a transaction left
 	// open on it would stop the whole daemon. After a commit this does nothing.
 	defer func() { _ = tx.Rollback() }()
+	if s.Kind() == SQLite {
+		// The write lock, before anything is read: a transaction that has read
+		// and finds another process wrote since can only fail.
+		if _, err := tx.Exec(`PRAGMA busy_timeout = 0`); err != nil {
+			return err
+		}
+		_, locked := tx.Exec(`UPDATE work_install SET id = id WHERE 1 = 0`)
+		if _, err := tx.Exec(`PRAGMA busy_timeout = ` + sqliteBusyMS); err != nil {
+			return err
+		}
+		if locked != nil {
+			if strings.Contains(locked.Error(), "database is locked") {
+				return errNoWriteLock
+			}
+			return locked
+		}
+	}
 	if err := fn(&WorkTx{q: tx}); err != nil {
 		return err
 	}
@@ -169,10 +228,10 @@ func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), "
 
 // ── items ───────────────────────────────────────────────────────────────────
 
-const workItemCols = `id, boundary, kind, status, owner_kind, epoch, rev, last_event_at, updated_at, purge_after, doc`
+const workItemCols = `id, boundary, kind, status, owner_kind, epoch, rev, last_event_at, updated_at, purge_after, place, tell, doc`
 
 func scanWorkItem(r *WorkItemRow) []any {
-	return []any{&r.ID, &r.Boundary, &r.Kind, &r.Status, &r.OwnerKind, &r.Epoch, &r.Rev, &r.LastEventAt, &r.UpdatedAt, &r.PurgeAfter, &r.Doc}
+	return []any{&r.ID, &r.Boundary, &r.Kind, &r.Status, &r.OwnerKind, &r.Epoch, &r.Rev, &r.LastEventAt, &r.UpdatedAt, &r.PurgeAfter, &r.Place, &r.Tell, &r.Doc}
 }
 
 func (t *WorkTx) Item(id string) (WorkItemRow, bool, error) {
@@ -182,27 +241,48 @@ func (t *WorkTx) Item(id string) (WorkItemRow, bool, error) {
 // PutItem inserts r when was is 0, and otherwise replaces revision was.
 func (t *WorkTx) PutItem(r WorkItemRow, was int64) error {
 	if was == 0 {
-		return wrote(t.q.Exec(`INSERT INTO work_items (`+workItemCols+`) VALUES (`+marks(11)+`) ON CONFLICT(id) DO NOTHING`,
-			r.ID, r.Boundary, r.Kind, r.Status, r.OwnerKind, r.Epoch, r.Rev, r.LastEventAt, r.UpdatedAt, r.PurgeAfter, r.Doc))
+		return wrote(t.q.Exec(`INSERT INTO work_items (`+workItemCols+`) VALUES (`+marks(13)+`) ON CONFLICT(id) DO NOTHING`,
+			r.ID, r.Boundary, r.Kind, r.Status, r.OwnerKind, r.Epoch, r.Rev, r.LastEventAt, r.UpdatedAt, r.PurgeAfter, r.Place, bit(r.Tell), r.Doc))
 	}
 	return wrote(t.q.Exec(`UPDATE work_items SET kind = ?, status = ?, owner_kind = ?, epoch = ?, rev = ?,
-		last_event_at = ?, updated_at = ?, purge_after = ?, doc = ? WHERE id = ? AND rev = ?`,
-		r.Kind, r.Status, r.OwnerKind, r.Epoch, r.Rev, r.LastEventAt, r.UpdatedAt, r.PurgeAfter, r.Doc, r.ID, was))
+		last_event_at = ?, updated_at = ?, purge_after = ?, place = ?, tell = ?, doc = ? WHERE id = ? AND rev = ?`,
+		r.Kind, r.Status, r.OwnerKind, r.Epoch, r.Rev, r.LastEventAt, r.UpdatedAt, r.PurgeAfter, r.Place, bit(r.Tell), r.Doc, r.ID, was))
+}
+
+func bit(on bool) int {
+	if on {
+		return 1
+	}
+	return 0
 }
 
 // WorkItemFilter selects items; zero fields do not filter.
 type WorkItemFilter struct {
 	Boundary, Kind, OwnerKind string
 	Statuses                  []string
-	Owned                     bool  // has an owner
+	OwnerKinds                []string
+	Tell                      bool  // somebody has to be told
 	QuietSince                int64 // no event since
 	Limit                     int   // 0 for all
 }
 
 // Items are newest activity first.
 func (t *WorkTx) Items(f WorkItemFilter) ([]WorkItemRow, error) {
+	q, args := f.sql()
+	rows, err := t.q.Query(q, args...)
+	return workRows(rows, err, scanWorkItem)
+}
+
+func (f WorkItemFilter) sql() (string, []any) {
 	q, args := `SELECT `+workItemCols+` FROM work_items WHERE 1 = 1`, []any{}
 	add := func(cond string, v ...any) { q += " AND " + cond; args = append(args, v...) }
+	in := func(col string, of []string) {
+		vals := make([]any, len(of))
+		for i, s := range of {
+			vals[i] = s
+		}
+		add(col+" IN ("+marks(len(vals))+")", vals...)
+	}
 	if f.Boundary != "" {
 		add("boundary = ?", f.Boundary)
 	}
@@ -212,48 +292,154 @@ func (t *WorkTx) Items(f WorkItemFilter) ([]WorkItemRow, error) {
 	if f.OwnerKind != "" {
 		add("owner_kind = ?", f.OwnerKind)
 	}
-	if f.Owned {
-		add("owner_kind <> ''")
+	if len(f.OwnerKinds) > 0 {
+		in("owner_kind", f.OwnerKinds)
+	}
+	if f.Tell {
+		add("tell = 1")
 	}
 	if f.QuietSince != 0 {
 		add("last_event_at < ?", f.QuietSince)
 	}
 	if len(f.Statuses) > 0 {
-		vals := make([]any, len(f.Statuses))
-		for i, s := range f.Statuses {
-			vals[i] = s
-		}
-		add("status IN ("+marks(len(vals))+")", vals...)
+		in("status", f.Statuses)
 	}
 	q += " ORDER BY last_event_at DESC, id DESC"
 	if f.Limit > 0 {
 		q += fmt.Sprintf(" LIMIT %d", f.Limit)
 	}
-	rows, err := t.q.Query(q, args...)
-	return workRows(rows, err, scanWorkItem)
+	return q, args
 }
 
-// PurgeWork removes what is past its purge time: items with their refs and
-// events, notes a week past their expiry, and sessions quiet for a week.
-func (t *WorkTx) PurgeWork(now int64) error {
-	const week = 7 * 24 * 3600
+// How long rows are kept, in seconds. Items say so themselves.
+const (
+	workWeek        = 7 * 24 * 3600
+	workReceiptKept = 30 * 24 * 3600
+	workRouteKept   = 180 * 24 * 3600
+	workPlaceKept   = 180 * 24 * 3600
+)
+
+type workStatement struct {
+	q string
+	v []any
+}
+
+// purges is every statement of PurgeWork. Each finds its rows by an index.
+func purges(now int64) []workStatement {
 	const gone = `(SELECT id FROM work_items WHERE purge_after > 0 AND purge_after < ?)`
-	for _, st := range []struct {
-		q string
-		v int64
-	}{
-		{`DELETE FROM work_refs WHERE item_id IN ` + gone, now},
-		{`DELETE FROM work_events WHERE item_id IN ` + gone, now},
-		{`DELETE FROM work_items WHERE purge_after > 0 AND purge_after < ?`, now},
-		{`DELETE FROM work_notes WHERE expires_at < ?`, now - week},
-		{`DELETE FROM work_sessions WHERE seen_at < ?`, now - week},
-	} {
-		if _, err := t.q.Exec(st.q, st.v); err != nil {
+	// A place is forgotten when nothing is left that came from it.
+	const idle = `DELETE FROM work_places WHERE seen_at < ?
+		AND NOT EXISTS (SELECT 1 FROM work_events e WHERE e.place = work_places.place)
+		AND NOT EXISTS (SELECT 1 FROM work_items i WHERE i.place = work_places.place)
+		AND NOT EXISTS (SELECT 1 FROM work_notes n WHERE n.boundary = work_places.boundary)`
+	return []workStatement{
+		{`DELETE FROM work_refs WHERE item_id IN ` + gone, []any{now}},
+		{`DELETE FROM work_events WHERE item_id IN ` + gone, []any{now}},
+		{`DELETE FROM work_notes WHERE item_id IN ` + gone, []any{now}},
+		{`DELETE FROM work_items WHERE purge_after > 0 AND purge_after < ?`, []any{now}},
+		{`DELETE FROM work_notes WHERE expires_at < ?`, []any{now - workWeek}},
+		{`DELETE FROM work_sessions WHERE seen_at < ?`, []any{now - workWeek}},
+		{`DELETE FROM work_receipts WHERE at < ?`, []any{now - workReceiptKept}},
+		{`DELETE FROM work_routes WHERE at < ?`, []any{now - workRouteKept}},
+		{idle, []any{now - workPlaceKept}},
+		// GitLoom removes its own copies by the purge time each was sent with.
+		{`DELETE FROM state_outbox WHERE purge_after > 0 AND purge_after < ? AND status <> ?`, []any{now * 1000, StatePending}},
+	}
+}
+
+// PurgeWork removes what is past its time: items with their refs and events,
+// notes a week past their expiry, sessions quiet for a week, and old receipts,
+// routes and places.
+func (t *WorkTx) PurgeWork(now int64) error {
+	for _, st := range purges(now) {
+		res, err := t.q.Exec(st.q, st.v...)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 && strings.HasPrefix(st.q, "DELETE FROM work_places") {
+			if _, err := t.q.Exec(`DELETE FROM work_place_keys WHERE place NOT IN (SELECT place FROM work_places)`); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ── places ──────────────────────────────────────────────────────────────────
+
+func scanWorkPlace(r *WorkPlaceRow) []any {
+	return []any{&r.Place, &r.Boundary, &r.Kind, &r.Doc, &r.SeenAt}
+}
+
+const workPlaceCols = `place, boundary, kind, doc, seen_at`
+
+// PlaceAt is when a place was last seen leading to a boundary, 0 for never.
+func (t *WorkTx) PlaceAt(place, boundary string) (at int64, err error) {
+	err = t.q.QueryRow(`SELECT COALESCE(MAX(seen_at), 0) FROM work_places WHERE place = ? AND boundary = ?`, place, boundary).Scan(&at)
+	return
+}
+
+func (t *WorkTx) PutPlace(r WorkPlaceRow, keys []string) error {
+	if _, err := t.q.Exec(`INSERT INTO work_places (`+workPlaceCols+`) VALUES (`+marks(5)+`)
+ON CONFLICT(place, boundary) DO UPDATE SET seen_at = excluded.seen_at`,
+		r.Place, r.Boundary, r.Kind, r.Doc, r.SeenAt); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if _, err := t.q.Exec(`INSERT INTO work_place_keys (key_hash, place) VALUES (?, ?) ON CONFLICT(key_hash, place) DO NOTHING`, k, r.Place); err != nil {
 			return err
 		}
 	}
-	// GitLoom removes its own copies by the purge time each was sent with.
-	_, err := t.q.Exec(`DELETE FROM state_outbox WHERE status <> ? AND purge_after > 0 AND purge_after < ?`, StatePending, now*1000)
+	return nil
+}
+
+func (t *WorkTx) places(where string, v ...any) ([]WorkPlaceRow, error) {
+	rows, err := t.q.Query(`SELECT `+workPlaceCols+` FROM work_places WHERE `+where+` ORDER BY place, seen_at`, v...)
+	return workRows(rows, err, scanWorkPlace)
+}
+
+// Place is one row of the place, whichever boundary it led to.
+func (t *WorkTx) Place(place string) (WorkPlaceRow, bool, error) {
+	rows, err := t.places(`place = ?`, place)
+	if err != nil || len(rows) == 0 {
+		return WorkPlaceRow{}, false, err
+	}
+	return rows[0], true, nil
+}
+
+// PlacesWith are the places that have a key.
+func (t *WorkTx) PlacesWith(keyHash string) ([]WorkPlaceRow, error) {
+	return t.places(`place IN (SELECT place FROM work_place_keys WHERE key_hash = ?)`, keyHash)
+}
+
+func (t *WorkTx) PlacesOfKind(kind string) ([]WorkPlaceRow, error) { return t.places(`kind = ?`, kind) }
+
+// PlacesIn are the places that have ever led to a boundary.
+func (t *WorkTx) PlacesIn(boundary string) ([]WorkPlaceRow, error) {
+	return t.places(`boundary = ?`, boundary)
+}
+
+// Misplaced are the items that came from a place, or have an event from it,
+// outside the boundary it leads to.
+func (t *WorkTx) Misplaced(place, boundary string) ([]string, error) {
+	rows, err := t.q.Query(`SELECT item_id FROM work_events WHERE place = ? AND boundary <> ?
+		UNION SELECT id FROM work_items WHERE place = ? AND boundary <> ?`, place, boundary, place, boundary)
+	return workRows(rows, err, func(s *string) []any { return []any{s} })
+}
+
+// ── the install ─────────────────────────────────────────────────────────────
+
+const installRow = "this"
+
+func (t *WorkTx) Install() (WorkInstallRow, bool, error) {
+	return workOne(t.q.QueryRow(`SELECT install, refused, take FROM work_install WHERE id = ?`, installRow),
+		func(r *WorkInstallRow) []any { return []any{&r.Install, &r.Refused, &r.Take} })
+}
+
+func (t *WorkTx) PutInstall(r WorkInstallRow) error {
+	_, err := t.q.Exec(`INSERT INTO work_install (id, install, refused, take) VALUES (?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET install = excluded.install, refused = excluded.refused, take = excluded.take`,
+		installRow, r.Install, r.Refused, bit(r.Take))
 	return err
 }
 
@@ -289,11 +475,11 @@ func (t *WorkTx) PutRef(r WorkRefRow, was int64) error {
 
 // ── events ──────────────────────────────────────────────────────────────────
 
-const workEventCols = `event_id, item_id, boundary, chat, audience, at, placed, what, title, severity, outcome, how, via_kind, via_hash, via_ref, p, delivery`
+const workEventCols = `event_id, item_id, boundary, chat, audience, at, placed, what, title, severity, outcome, how, via_kind, via_hash, via_ref, p, delivery, place, refs`
 
 func scanWorkEvent(r *WorkEventRow) []any {
 	return []any{&r.EventID, &r.ItemID, &r.Boundary, &r.Chat, &r.Audience, &r.At, &r.Placed, &r.What, &r.Title,
-		&r.Severity, &r.Outcome, &r.How, &r.ViaKind, &r.ViaHash, &r.ViaRef, &r.P, &r.Delivery}
+		&r.Severity, &r.Outcome, &r.How, &r.ViaKind, &r.ViaHash, &r.ViaRef, &r.P, &r.Delivery, &r.Place, &r.Refs}
 }
 
 func (t *WorkTx) Event(id string) (WorkEventRow, bool, error) {
@@ -301,9 +487,9 @@ func (t *WorkTx) Event(id string) (WorkEventRow, bool, error) {
 }
 
 func (t *WorkTx) AddEvent(r WorkEventRow) error {
-	return wrote(t.q.Exec(`INSERT INTO work_events (`+workEventCols+`) VALUES (`+marks(17)+`) ON CONFLICT(event_id) DO NOTHING`,
+	return wrote(t.q.Exec(`INSERT INTO work_events (`+workEventCols+`) VALUES (`+marks(19)+`) ON CONFLICT(event_id) DO NOTHING`,
 		r.EventID, r.ItemID, r.Boundary, r.Chat, r.Audience, r.At, r.Placed, r.What, r.Title,
-		r.Severity, r.Outcome, r.How, r.ViaKind, r.ViaHash, r.ViaRef, r.P, r.Delivery))
+		r.Severity, r.Outcome, r.How, r.ViaKind, r.ViaHash, r.ViaRef, r.P, r.Delivery, r.Place, r.Refs))
 }
 
 // Events are the item's, newest first. An empty audience sees all of them.
@@ -323,6 +509,12 @@ func (t *WorkTx) Events(item, audience string, limit int) ([]WorkEventRow, error
 
 func (t *WorkTx) MoveEvent(id, boundary, item string) error {
 	_, err := t.q.Exec(`UPDATE work_events SET item_id = ?, boundary = ? WHERE event_id = ?`, item, boundary, id)
+	return err
+}
+
+// SetEventHow changes how an event came to its item.
+func (t *WorkTx) SetEventHow(id, how string) error {
+	_, err := t.q.Exec(`UPDATE work_events SET how = ? WHERE event_id = ?`, how, id)
 	return err
 }
 
@@ -388,10 +580,10 @@ func (t *WorkTx) PutSession(r WorkSessionRow, was int64) error {
 
 // ── the boundary map ────────────────────────────────────────────────────────
 
-const workMapCols = `ref_hash, ref, boundary, island, rev, seen_at`
+const workMapCols = `ref_hash, ref, boundary, island, rev, seen_at, unsettled`
 
 func scanWorkMap(r *WorkMapRow) []any {
-	return []any{&r.Hash, &r.Ref, &r.Boundary, &r.Island, &r.Rev, &r.SeenAt}
+	return []any{&r.Hash, &r.Ref, &r.Boundary, &r.Island, &r.Rev, &r.SeenAt, &r.Unsettled}
 }
 
 func (t *WorkTx) Mapped(hash string) (WorkMapRow, bool, error) {
@@ -400,15 +592,21 @@ func (t *WorkTx) Mapped(hash string) (WorkMapRow, bool, error) {
 
 func (t *WorkTx) PutMapped(r WorkMapRow, was int64) error {
 	if was == 0 {
-		return wrote(t.q.Exec(`INSERT INTO work_map (`+workMapCols+`) VALUES (`+marks(6)+`) ON CONFLICT(ref_hash) DO NOTHING`,
-			r.Hash, r.Ref, r.Boundary, r.Island, r.Rev, r.SeenAt))
+		return wrote(t.q.Exec(`INSERT INTO work_map (`+workMapCols+`) VALUES (`+marks(7)+`) ON CONFLICT(ref_hash) DO NOTHING`,
+			r.Hash, r.Ref, r.Boundary, r.Island, r.Rev, r.SeenAt, bit(r.Unsettled)))
 	}
-	return wrote(t.q.Exec(`UPDATE work_map SET boundary = ?, rev = ?, seen_at = ? WHERE ref_hash = ? AND rev = ?`,
-		r.Boundary, r.Rev, r.SeenAt, r.Hash, was))
+	return wrote(t.q.Exec(`UPDATE work_map SET boundary = ?, rev = ?, seen_at = ?, unsettled = ? WHERE ref_hash = ? AND rev = ?`,
+		r.Boundary, r.Rev, r.SeenAt, bit(r.Unsettled), r.Hash, was))
 }
 
 func (t *WorkTx) MapRows() ([]WorkMapRow, error) {
 	rows, err := t.q.Query(`SELECT ` + workMapCols + ` FROM work_map ORDER BY seen_at DESC, ref_hash`)
+	return workRows(rows, err, scanWorkMap)
+}
+
+// UnsettledMap are the refs whose change may not have reached everything yet.
+func (t *WorkTx) UnsettledMap() ([]WorkMapRow, error) {
+	rows, err := t.q.Query(`SELECT ` + workMapCols + ` FROM work_map WHERE unsettled = 1 ORDER BY seen_at, ref_hash`)
 	return workRows(rows, err, scanWorkMap)
 }
 
@@ -525,19 +723,31 @@ func (t *WorkTx) StateRows(after string, limit int) ([]StateRow, error) {
 	return workRows(rows, err, scanState)
 }
 
-// StateQuarantine are the rows GitLoom refused for good.
-func (t *WorkTx) StateQuarantine() ([]StateRow, error) {
-	rows, err := t.q.Query(`SELECT `+stateCols+` FROM state_outbox WHERE status = ? ORDER BY skey`, StateQuarantined)
+// StateQuarantine are the first rows GitLoom refused for good, limit 0 for all.
+func (t *WorkTx) StateQuarantine(limit int) ([]StateRow, error) {
+	q := `SELECT ` + stateCols + ` FROM state_outbox WHERE status = ? ORDER BY skey`
+	if limit > 0 {
+		q += fmt.Sprintf(" LIMIT %d", limit)
+	}
+	rows, err := t.q.Query(q, StateQuarantined)
 	return workRows(rows, err, scanState)
+}
+
+// stateCounts are the statements of StateCounts. The copier runs them on every
+// step, so each reads only an index, and only the part that is not sent yet.
+var stateCounts = [3]workStatement{
+	{`SELECT COUNT(*) FROM state_outbox WHERE status = ?`, []any{StatePending}},
+	{`SELECT COUNT(*) FROM state_outbox WHERE status = ?`, []any{StateQuarantined}},
+	{`SELECT COALESCE(MIN(failing), 0) FROM state_outbox WHERE status = ? AND failing > 0`, []any{StatePending}},
 }
 
 // StateCounts are the rows waiting, those refused, and when the oldest
 // failure still going on began (0 for none).
 func (t *WorkTx) StateCounts() (pending, quarantined int, failing int64, err error) {
-	err = t.q.QueryRow(`SELECT
-		COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0),
-		COALESCE(MIN(CASE WHEN status = ? AND failing > 0 THEN failing END), 0) FROM state_outbox`,
-		StatePending, StateQuarantined, StatePending).Scan(&pending, &quarantined, &failing)
+	for i, to := range []any{&pending, &quarantined, &failing} {
+		if err = t.q.QueryRow(stateCounts[i].q, stateCounts[i].v...).Scan(to); err != nil {
+			return
+		}
+	}
 	return
 }
