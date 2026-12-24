@@ -92,6 +92,9 @@ func TestAGrantAheadOpensOnlyForTheGrantersTask(t *testing.T) {
 				if who != c.told && len(got) > 0 || who == c.told && len(got) != 1 {
 					t.Errorf("%s was told %q", who, got)
 				}
+				if held, err := f.db.Pending(who, time.Time{}); err != nil || (who == "karmax" && c.told == who) != (len(held) == 1) {
+					t.Errorf("%s has %d lines to be delivered, %v", who, len(held), err)
+				}
 				for _, s := range got {
 					if strings.Contains(s, "\n") || !strings.Contains(s, "openai") || !strings.Contains(s, "T9") || !strings.Contains(s, c.from) {
 						t.Errorf("the line: %q", s)
