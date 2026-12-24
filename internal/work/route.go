@@ -195,7 +195,6 @@ func (e *Engine) AttachUnsure(ctx context.Context, ev Event, item string, p floa
 		if !it.Status.Live() {
 			return Placed{}, fmt.Errorf("%w: %s is not live, and an unsure event never takes work up again", ErrState, it.ID)
 		}
-		a.Related = nil // a link would be a fact of the item
 		return t.record(a, it, Unsure, Ref{}, p, false)
 	})
 }
@@ -242,7 +241,7 @@ func (t *tx) fromChat(item, chat string) (bool, error) {
 	}
 	rows, err := t.WorkTx.Events(item, "", 0)
 	for _, r := range rows {
-		if r.Chat == chat && How(r.How) != Unsure {
+		if r.Chat == chat {
 			return true, nil
 		}
 	}

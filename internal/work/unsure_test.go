@@ -24,12 +24,13 @@ func twoInOneChat(t *testing.T) (e *work.Engine, c *worktest.Clock, a, b work.It
 func TestAnUnsureEventGivesItsItemNothing(t *testing.T) {
 	t.Parallel()
 	e, c, a, _, doubt := twoInOneChat(t)
+	doubt.Related = []work.Related{{Item: "w_elsewhere", P: 0.7}}
 	p := must(e.AttachUnsure(ctx, doubt, a.ID, 0.6))(t)
 	if p.How != work.Unsure || p.Item.ID != a.ID {
 		t.Fatalf("placed %+v", p)
 	}
 	it := must(e.Get(ctx, a.ID))(t)
-	if len(it.Refs) != 0 || it.Severity == "high" || it.Status != work.Open || it.Outcome != "" {
+	if len(it.Refs) != 0 || it.Severity == "high" || it.Status != work.Open || it.Outcome != "" || len(it.Related) != 0 {
 		t.Fatalf("an unsure event changed its item: %+v", it)
 	}
 	// A ref it carries leads nowhere: the next event with it is not matched.
@@ -106,4 +107,15 @@ func TestOnlyTheOwnerSettles(t *testing.T) {
 	_, err := e.Settle(ctx, a.ID, "doubt", "", task("t2"))
 	wantErr(t, err, work.ErrOwned)
 	must(e.Settle(ctx, a.ID, "doubt", a.ID, task("t1")))(t)
+}
+
+func TestAnUnsureRefNeverHoldsAFinishedItemBack(t *testing.T) {
+	t.Parallel()
+	e, _, a, b, doubt := twoInOneChat(t)
+	must(e.AttachUnsure(ctx, doubt, a.ID, 0.6))(t)
+	must(e.Finish(ctx, work.Finish{Item: a.ID, By: operator, Outcome: "done"}))(t)
+	// The thread the unsure event named goes on elsewhere, by a fact.
+	must(e.Create(ctx, inChat("thread", "room", work.Ref{Kind: work.RefThread, Key: "t-doubt"}), nil))(t)
+	// A was never on that thread, so it may come back into b.
+	must(e.Join(ctx, a.ID, b.ID, operator))(t)
 }

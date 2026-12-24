@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -101,6 +102,12 @@ type Decision struct {
 	// Again is how surely a message about finished work needs it taken up again.
 	Again  float64 `json:"again,omitempty"`
 	Reason string  `json:"reason,omitempty"`
+	// Others are the other live items of the chat, named to whoever settles
+	// an unsure join (How is work.Unsure).
+	Others []string `json:"others,omitempty"`
+	// OldPlace is the old item that is on the shortlist only by the place
+	// Policy.OldAfter keeps.
+	OldPlace string `json:"old_place,omitempty"`
 }
 
 const (
@@ -119,6 +126,7 @@ const (
 	ReasonUnusable = "the model could not use the question, or its answer was incomplete"
 	ReasonRefused  = "the record refused the join"
 	ReasonSticky   = "the last message of the item in this chat is recent"
+	ReasonUnsure   = "not new, not sure which: the likeliest item of this chat"
 	ReasonSystem   = "a system's event is not asked about"
 )
 
@@ -285,7 +293,11 @@ func (r *Router) finish(ctx context.Context, row store.WorkDecisionRow, d Decisi
 // refuses becomes a new item with a link.
 func (r *Router) apply(ctx context.Context, ev Event, d *Decision) (work.Placed, error) {
 	if d.Chosen != "" {
-		p, err := r.svc.AttachTo(ctx, ev.Event, d.Chosen, d.P)
+		attach := r.svc.AttachTo
+		if d.How == work.Unsure {
+			attach = r.svc.AttachUnsure
+		}
+		p, err := attach(ctx, ev.Event, d.Chosen, d.P)
 		if err == nil {
 			return p, nil
 		}
@@ -346,6 +358,9 @@ func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggeste
 		return Decision{}, err
 	}
 	d := Decision{How: work.Started}
+	if i := slices.IndexFunc(cands, func(c candidate) bool { return c.kept }); i >= 0 {
+		d.OldPlace = cands[i].item
+	}
 	if len(cands) == 0 {
 		return d, nil
 	}
@@ -394,6 +409,20 @@ func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggeste
 		d.Chosen, d.How = cands[v.join].item, work.Judged
 	} else if si = stuck(cands, first); si >= 0 {
 		d.Chosen, d.How, d.P, d.Reason = cands[si].item, work.Judged, first.p[si], ReasonSticky
+		if r.doubtful(ev, cands[si]) {
+			d.How = work.Unsure
+		}
+	} else if ui := r.unsure(ev, cands, first); ui >= 0 {
+		d.Chosen, d.How, d.P, d.Reason = cands[ui].item, work.Unsure, first.p[ui], ReasonUnsure
+	}
+	if d.How == work.Unsure {
+		// Nothing is linked through a message nobody has placed yet.
+		for _, c := range cands {
+			if c.item != d.Chosen && !c.linkOnly && !c.chatLast.IsZero() {
+				d.Others = append(d.Others, c.item)
+			}
+		}
+		v.links = nil
 	}
 	for _, l := range v.links {
 		if l.at == si {
@@ -405,6 +434,38 @@ func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggeste
 		d.Seen = append(d.Seen, work.Related{Item: c.item, P: first.p[i]})
 	}
 	return d, nil
+}
+
+// unsure is the candidate Policy.Unsure keeps a message on, -1 when none: the
+// model put a new item below UnsureNew, no candidate reached its cut, and the
+// likeliest one is a live item of this chat with a message of it at most
+// UnsureWithin before. Never for an unsigned sender or a system's object:
+// every candidate is link-only for them.
+func (r *Router) unsure(ev Event, cands []candidate, first answer) int {
+	p := r.o.Policy
+	if !p.Unsure || ev.Chat() == "" || math.IsNaN(first.pNew) || first.pNew >= p.UnsureNew {
+		return -1
+	}
+	best := -1
+	for i := range cands {
+		if i < len(first.p) && (best < 0 || first.p[i] > first.p[best]) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return -1
+	}
+	if c := cands[best]; c.linkOnly || c.chatLast.IsZero() || ev.At.Sub(c.chatLast) > p.UnsureWithin {
+		return -1
+	}
+	return best
+}
+
+// doubtful: a Sticky join of a long message that shares no rare word with
+// the item may be a new matter.
+func (r *Router) doubtful(ev Event, c candidate) bool {
+	n := r.o.Policy.StickyUnsureWords
+	return n > 0 && len(strings.FieldsFunc(ev.Text, notWord)) >= n && len(c.rare) == 0
 }
 
 // stuck is the sticky candidate when the model did not join another item and,

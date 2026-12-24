@@ -61,6 +61,12 @@ func (r *Router) shortlist(ctx context.Context, boundary string, ev Event, h hin
 	}
 	words := wordScores(ev.Title+" "+ev.Text, pool)
 	meaning := r.meaning(ctx, ev, pool)
+	pol := r.o.Policy
+	var rare rarity
+	q := tokens(ev.Text) // the title of a chat message is only who and where
+	if pol.StickyUnsureWords > 0 || pol.OldAfter > 0 {
+		rare = newRarity(pool)
+	}
 	out := make([]candidate, 0, len(pool))
 	for i, p := range pool {
 		c := candidate{item: p.it.ID, title: p.it.Title, kind: string(p.it.Kind), last: p.last,
@@ -78,10 +84,15 @@ func (r *Router) shortlist(ctx context.Context, boundary string, ev Event, h hin
 		if c.justBefore || c.hint != "" {
 			c.score += mustAsk
 		}
-		if r.o.Policy.Context || r.o.Policy.Sticky > 0 {
+		if pol.Context || pol.Sticky > 0 || pol.Unsure {
 			if c.chatLast, err = r.chatLast(ev, p.it.ID); err != nil {
 				return nil, err
 			}
+		}
+		if rare.n > 0 {
+			c.rare = rare.shared(q, i)
+			c.old = pol.OldAfter > 0 && age > pol.OldAfter
+			c.named = c.old && rare.names(q, i)
 		}
 		c.score = round(c.score)
 		for _, s := range p.news[:min(len(p.news), shownPerItem)] {
@@ -101,7 +112,17 @@ func (r *Router) shortlist(ctx context.Context, boundary string, ev Event, h hin
 		}
 		return out[i].item < out[j].item
 	})
-	return out[:min(len(out), r.o.Policy.Shortlist)], nil
+	n := min(len(out), pol.Shortlist)
+	named := func(c candidate) bool { return c.named }
+	if n > 0 && !slices.ContainsFunc(out[:n], named) {
+		// One place is kept for an old matter the event names, however many
+		// newer ones there are.
+		if i := slices.IndexFunc(out[n:], named); i >= 0 {
+			out[n-1] = out[n+i]
+			out[n-1].kept = true
+		}
+	}
+	return out[:n], nil
 }
 
 // pool is every item the event may be asked about.

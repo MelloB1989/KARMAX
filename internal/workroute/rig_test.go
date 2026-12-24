@@ -24,6 +24,7 @@ type step struct {
 	in, who, text string
 	after         time.Duration // since the step before
 	p             map[int]float64
+	pNew          float64 // how surely the model puts a new item; 0: it does not say
 	pick          int
 	quoteID       int
 	quoteText     int
@@ -57,6 +58,9 @@ func (s *step) scored(i int, p float64) *step {
 
 // chose is the item the model picks, and its P.
 func (s *step) chose(i int, p float64) *step { s.pick = i; return s.scored(i, p) }
+
+// newAt is how surely the model puts a new item.
+func (s *step) newAt(p float64) *step { s.pNew = p; return s }
 
 func (s *step) joins(i int) *step       { s.wantJoin, s.wantHow = i, work.Judged; return s }
 func (s *step) fact(i int) *step        { s.wantJoin, s.wantHow = i, work.Fact; return s }
@@ -179,6 +183,11 @@ func (g *rig) decide(ctx context.Context, state any, qs loopkit.Questions) (*loo
 			p += add
 		}
 		d.Answers[it.ID] = loopkit.Answer{Noul: p}
+	}
+	if g.cur != nil && g.cur.pNew > 0 {
+		a := d.Answers["item"]
+		a.Probabilities = map[string]float64{choseNew: g.cur.pNew}
+		d.Answers["item"] = a
 	}
 	if len(qs) != len(st.OpenItems)+1 {
 		g.t.Errorf("%d questions about %d items", len(qs), len(st.OpenItems))

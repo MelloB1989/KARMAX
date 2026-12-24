@@ -48,6 +48,23 @@ type Policy struct {
 	// NoAskSystem: system events (CI, monitoring, webhooks without people's
 	// words) are never asked about; facts join them or they stay alone.
 	NoAskSystem bool
+	// Unsure: "not new, not sure which". When the model puts a new item below
+	// UnsureNew and no candidate reaches its cut, a message whose likeliest
+	// candidate is a live item of its own chat, with a message of that chat at
+	// most UnsureWithin old, is kept on that item as unsure instead of
+	// starting a third one. Never for an unsigned sender or a system's object.
+	// It gives the item nothing until the owner settles it (internal/work).
+	Unsure       bool
+	UnsureNew    float64
+	UnsureWithin time.Duration
+	// StickyUnsureWords: a Sticky join of a message with at least this many
+	// words that shares no rare word with the item is kept as unsure: it may
+	// be a new matter. 0 is off.
+	StickyUnsureWords int
+	// OldAfter: one place of the shortlist is kept for an item whose last
+	// message is older than this, when the message names its number, a rare
+	// word of its title or a person only it has. 0 is off.
+	OldAfter time.Duration
 }
 
 const (
@@ -105,6 +122,18 @@ const (
 	// StickyClear is how low the model must put the sticky item, having chosen
 	// a new one, for a message not to go to it. Not measured yet.
 	StickyClear = 0.25
+
+	// UnsureNew and UnsureWithin are guesses made on the very answers the rule
+	// was found on: of 90 messages asked about that still became new items,
+	// they would have put 28 more right, 5 wrong and 22 not certain.
+	UnsureNew    = 0.30
+	UnsureWithin = 30 * time.Minute
+	// StickyUnsureWords: of 160 joins by Sticky, 119 were surely right and 24
+	// maybe; the long ones that share no rare word are the doubtful ones.
+	StickyUnsureWords = 8
+	// OldAfter: 17 follow-ups were missed because their item, over 17 hours
+	// old, was not offered or was cut off.
+	OldAfter = 12 * time.Hour
 )
 
 // Tuned is the policy the constants describe.
