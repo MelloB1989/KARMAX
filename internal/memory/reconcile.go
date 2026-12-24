@@ -101,7 +101,7 @@ type held struct {
 // reconciled applies the decider's answer. done is false when the fact is new
 // and is still to be written.
 func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileConfig, entry MemoryEntry) (saved Saved, done bool, err error) {
-	near := m.near(ctx, entry, cfg.Candidates)
+	near := m.near(ctx, entry, cfg.Candidates, func(of []Source) bool { return sameReach(of, entry.Source) })
 	if len(near) == 0 {
 		return Saved{}, false, nil
 	}
@@ -144,10 +144,11 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 	return Saved{}, false, nil
 }
 
-// near are the facts held closest to a new one that it may take the place of:
+// near are the facts held closest to a new one that it may take the place of,
+// as may says of where each came from: mostly
 // those for the same audience in the same boundary, so that nobody can rewrite
 // what was said somewhere else.
-func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held {
+func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int, may func(of []Source) bool) []held {
 	text := strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, ""))
 	found, err := m.semantic(text, limit, SearchOpts{})
 	if err != nil {
@@ -194,7 +195,7 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 			continue
 		}
 		for _, f := range splitFacts(e.Content) {
-			if rules.since(docKey(m.namespace, d), f.text()).IsZero() && sameReach(known[docKey(m.namespace, d)][factHash(f.text())], entry.Source) {
+			if rules.since(docKey(m.namespace, d), f.text()).IsZero() && may(known[docKey(m.namespace, d)][factHash(f.text())]) {
 				out = append(out, held{path: d, fact: f, at: EventTime(*e), queued: queued[d+factHash(f.text())]})
 			}
 		}

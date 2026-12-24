@@ -50,6 +50,7 @@ type FactsChange struct {
 	Values             []ValueRow
 	DropValues         []string
 	Names              []NameRow
+	DropNames          []string
 	Outbox             []OutboxChange
 }
 
@@ -83,6 +84,11 @@ func (s *Store) SaveFacts(c FactsChange) error {
 			}
 			if err := exec(`INSERT INTO memory_values (id, namespace, path, question, entry, at) VALUES (`+marks(6)+`)`,
 				r.ID, r.Namespace, r.Path, r.Question, r.Entry, r.At); err != nil {
+				return err
+			}
+		}
+		for _, id := range c.DropNames {
+			if err := exec(`DELETE FROM memory_names WHERE id = ?`, id); err != nil {
 				return err
 			}
 		}

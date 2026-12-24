@@ -109,7 +109,8 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 		find = m.phrase
 	}
 	k := q.TopK
-	if scopes == ScopesOn && !who.Operator {
+	f := m.rules()
+	if scopes == ScopesOn && !who.Operator || f.on() { // a question has a document for each of its values
 		if k <= 0 {
 			k = 10
 		}
@@ -125,7 +126,6 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	} else {
 		found, err = find(q.Text, k, q.SearchOpts)
 	}
-	f := m.rules()
 	if f.on() {
 		return m.recallFacts(ctx, f, q, who, scopes, found, since, err)
 	}
@@ -199,6 +199,7 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 				if marked {
 					r.set(joinFacts(facts), more, related)
 				}
+				r.past = allPast(facts)
 			}
 			out = append(out, r)
 			continue
@@ -237,6 +238,7 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 		}
 		r.Excerpt = truncate(r.Entry.Content, 200) // the store's may quote more
 		r.Entry.Source = Narrowest(from...)
+		r.past = rules != nil && allPast(told)
 		out = append(out, r)
 	}
 	return out, withheld, nil

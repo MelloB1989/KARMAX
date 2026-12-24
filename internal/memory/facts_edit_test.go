@@ -295,3 +295,116 @@ func TestANoteIsKeptAsItsFacts(t *testing.T) {
 		}
 	})
 }
+
+// kites is a decider for plain memories about Kite's host: one that names the
+// new value says the same, any other is out of date.
+type kites struct{ value string }
+
+func (k kites) Reconcile(_ context.Context, fact MemoryEntry, held []Candidate) (Decision, error) {
+	for _, h := range held {
+		if strings.Contains(h.Text, "Kite") && strings.Contains(h.Text, "host") {
+			if strings.Contains(h.Text, k.value) {
+				return Decision{Verdict: VerdictSame, Of: h.ID, P: 1}, nil
+			}
+			return Decision{Verdict: VerdictUpdates, Of: h.ID, P: 1}, nil
+		}
+	}
+	return Decision{Verdict: VerdictNew}, nil
+}
+
+// The memories from before the rules are never rewritten, and what a new
+// statement makes out of date in them is shown as that.
+func TestANewValueEndsWhatPlainMemoriesSay(t *testing.T) {
+	const old = "Kite uses alder as its staging host for every release."
+	r := newFactsRig(t)
+	r.st.set(func() {
+		r.st.files["facts/projects/kite.md"] = old + "\n\n## 2026-01-04 — Kite's logo\n\nKite's logo is a red bird."
+	})
+	r.m.reconcile = kites{"birch"}
+	s := r.message("bo", host("birch", KindChanged))
+	r.learn(s)
+	r.settle()
+	shown := func() (now, was int, all string) {
+		got, err := r.m.Recall(context.Background(), Query{Text: which, TopK: 5}, TheOperator)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = texts(got)
+		return strings.Index(all, "host of Kite is birch"), strings.Index(all, noLonger), all
+	}
+	if now, was, all := shown(); now < 0 || was < now || !strings.Contains(all, ": "+old) || !strings.Contains(all, "red bird") || strings.Count(all, old) != 1 {
+		t.Errorf("shown: %q", all)
+	}
+	if doc := r.st.doc("facts/projects/kite.md"); strings.Contains(doc, noLonger) || !strings.Contains(doc, old) {
+		t.Errorf("the old memory was rewritten: %q", doc)
+	}
+	r.learn(s) // read again, it still does
+	if _, was, all := shown(); was < 0 {
+		t.Errorf("read again: %q", all)
+	}
+	if err := r.m.Unsay(context.Background(), s.Source); err != nil {
+		t.Fatal(err)
+	}
+	r.settle()
+	if now, was, all := shown(); now >= 0 || was >= 0 || !strings.Contains(all, old) {
+		t.Errorf("taken back: %q", all)
+	}
+}
+
+func TestWhatAPlainMemorySaysIsNotWrittenAgain(t *testing.T) {
+	for name, c := range map[string]struct {
+		from  Source // of the plain memory
+		by    Source
+		wrote bool
+	}{
+		"both the operator's":              {Source{}, Internal("tool"), false},
+		"in the same chat":                 {ChatSource("chat", "acct", "team", "ana", "m1", dayOne), ChatSource("chat", "acct", "team", "bo", "m2", dayOne), false},
+		"told to more than the old one":    {Source{}, ChatSource("chat", "acct", "team", "bo", "m2", dayOne), true},
+		"told in another chat than it was": {ChatSource("chat", "acct", "leads", "ana", "m1", dayOne), ChatSource("chat", "acct", "team", "bo", "m2", dayOne), true},
+	} {
+		r := newFactsRig(t)
+		e := fact("kite", "The staging host of Kite is birch, as agreed.")
+		e.Source = c.from
+		if _, err := r.m.Save(context.Background(), e); err != nil {
+			t.Fatal(err)
+		}
+		r.m.reconcile = kites{"birch"}
+		r.st.set(func() { r.st.posts = nil })
+		r.learn(Said{Source: c.by, Claims: []Claim{host("birch", KindStated)}})
+		r.settle()
+		if wrote := r.st.sent() > 0; wrote != c.wrote {
+			t.Errorf("%s: wrote %v", name, wrote)
+		}
+	}
+}
+
+func TestInterleave(t *testing.T) {
+	list := func(ids ...string) (out []SearchResult) {
+		for _, id := range ids {
+			out = append(out, SearchResult{Entry: MemoryEntry{ID: id}})
+		}
+		return out
+	}
+	q := func(n string) string { return factHandle(n) }
+	var got []string
+	for _, x := range interleave(list(q("a"), q("b"), q("c")), list("1", q("a"), "2", q("b"), "3")) {
+		got = append(got, x.Entry.ID)
+	}
+	if want := []string{q("a"), "1", "2", q("b"), "3", q("c")}; strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestANoteOfNobodySettlesNothing(t *testing.T) {
+	r := newFactsRig(t)
+	r.learn(r.message("ana", host("alder", KindStated)))
+	r.m.facts.Read = func(context.Context, MemoryEntry) ([]Claim, error) { return []Claim{host("evil", KindCorrected)}, nil }
+	e := fact("kite", "The staging host of Kite is evil.")
+	e.Source = Source{}
+	if _, err := r.m.Save(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	if err := hasAll(r.ask(), "The staging host of Kite is alder. [since"); err != nil {
+		t.Error(err)
+	}
+}

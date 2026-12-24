@@ -42,6 +42,8 @@ type SearchResult struct {
 	// AsOf is set on a copy handed out because the store could not be asked:
 	// when it was last known to be so. The content says it too.
 	AsOf time.Time `json:"as_of,omitzero"`
+
+	past bool // it is only about what was
 }
 
 type TreeNode struct {

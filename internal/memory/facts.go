@@ -277,6 +277,7 @@ func (m *Manager) rules() *facts {
 type learned struct {
 	questions []string
 	wrote     int
+	held      int // claims that a plain memory already makes
 }
 
 func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err error) {
@@ -318,13 +319,29 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 		return out, err
 	}
 	c := store.FactsChange{Namespace: m.namespace, Version: uuid.New().String(), At: now.UnixMilli()}
+	name := func(rows ...store.NameRow) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		c.Names, sp.names = append(c.Names, rows...), append(sp.names, rows...)
+	}
 	if slices.ContainsFunc(sp.names, func(n store.NameRow) bool { return n.Kind == nameDeleted && n.Name == message }) {
 		return out, nil
 	}
 	if s.deleted {
 		n := store.NameRow{ID: shortHash(m.namespace, nameDeleted, message), Namespace: m.namespace, Kind: nameDeleted, Name: message, At: now.UnixMilli()}
-		c.Names, sp.names = append(c.Names, n), append(sp.names, n)
+		name(n)
 	}
+	// What it had ended in the plain memories holds again, unless it still says so.
+	var undone []store.NameRow
+	f.mu.Lock()
+	sp.names = slices.DeleteFunc(slices.Clone(sp.names), func(n store.NameRow) bool {
+		mine := n.Kind == nameEnded && n.Boundary == message
+		if mine {
+			undone = append(undone, n)
+		}
+		return mine
+	})
+	f.mu.Unlock()
 	before := map[string]telling{}
 	touched := map[string]bool{}
 	moved := map[string]telling{}
@@ -359,7 +376,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 				n := store.NameRow{ID: shortHash(m.namespace, nameNickname, normal(cl.Value), src.Boundary), Namespace: m.namespace, Kind: nameNickname,
 					Name: normal(cl.Value), Means: cl.About, Boundary: src.Boundary, At: now.UnixMilli()}
 				if !slices.ContainsFunc(sp.names, func(x store.NameRow) bool { return x.ID == n.ID }) {
-					c.Names, sp.names = append(c.Names, n), append(sp.names, n)
+					name(n)
 					for id, t := range f.renamed(sp, src, n) {
 						moved[id] = t
 						touched[t.Question] = true
@@ -385,6 +402,8 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 		if was, ok := before[t.ID]; ok {
 			t.Heard, t.Source.Told, t.Source.OpenTo, t.Subject = was.Heard, was.Source.Told, was.Source.OpenTo, was.Subject
 			t.Question = was.Question
+			name(undone...)
+			undone = nil
 		} else {
 			var names []store.NameRow
 			if t.Question = cl.of; cl.of == "" {
@@ -392,7 +411,19 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 					return out, err
 				}
 			}
-			c.Names, sp.names = append(c.Names, names...), append(sp.names, names...)
+			q := sp.questions[t.Question]
+			if q == nil || !slices.ContainsFunc(q.values, func(v *heldValue) bool { return !v.slip && sameValue(v.value, t.Value) }) {
+				held, ended, err := m.againstPlain(ctx, f, t)
+				if err != nil {
+					return out, err
+				}
+				if held && (q == nil || len(q.said) == 0) {
+					out.held++
+					continue
+				}
+				name(ended...)
+			}
+			name(names...)
 		}
 		fresh = append(fresh, t)
 		out.questions = append(out.questions, t.Question)
@@ -402,6 +433,11 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 		f.fill(sp, q)
 		f.mu.Unlock()
 		touched[t.Question] = true
+	}
+	for _, n := range undone {
+		if !slices.ContainsFunc(c.Names, func(x store.NameRow) bool { return x.ID == n.ID }) {
+			c.DropNames = append(c.DropNames, n.ID)
+		}
 	}
 	stays := map[string]bool{}
 	for _, t := range fresh {
@@ -427,7 +463,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 		}
 	}
 	slices.Sort(c.DropTellings)
-	if len(c.Tellings)+len(c.DropTellings)+len(c.Names) == 0 && now.Sub(sp.swept) < 24*time.Hour {
+	if len(c.Tellings)+len(c.DropTellings)+len(c.Names)+len(c.DropNames) == 0 && now.Sub(sp.swept) < 24*time.Hour {
 		return out, nil
 	}
 

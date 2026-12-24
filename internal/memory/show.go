@@ -130,11 +130,9 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 	}
 	// The plain memories go by their own rule, as ever.
 	var plain []SearchResult
-	var paths []string
 	for _, x := range found {
 		switch {
 		case IsFactPath(x.Entry.ID):
-			paths = append(paths, x.Entry.ID)
 		case IsLoopLogPath(x.Entry.ID) && f.off&RuleLoopLogs == 0:
 			// What a loop did is its own log, and no memory.
 		default:
@@ -167,7 +165,7 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 	if f.off&RuleNicknames == 0 {
 		text = sp.withNames(text)
 	}
-	var first, rest []SearchResult
+	var ours []SearchResult
 	seen := map[string]bool{}
 	add := func(to *[]SearchResult, x *question, score float64) {
 		if x == nil || seen[x.id] {
@@ -182,27 +180,66 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 	near := sp.rank(text, func(x *question) bool { return slices.ContainsFunc(x.said, r.may) })
 	for _, x := range near {
 		if x.named > 0 && f.off&RuleNamedFirst == 0 {
-			add(&first, x.q, 1+x.score)
-		}
-	}
-	for _, p := range paths {
-		if d, ok := sp.docs[p]; ok {
-			add(&rest, sp.questions[d.Question], 0.9)
+			add(&ours, x.q, 1+x.score)
 		}
 	}
 	for _, x := range near {
 		if x.score >= minMatch {
-			add(&rest, x.q, x.score)
+			add(&ours, x.q, x.score)
 		}
 	}
-	out.Results = slices.Concat(first, rest, out.Results)
+	// The store ranks by meaning, over every memory; the words and names above
+	// find what it does not have yet, or not by its name.
+	theirs, past := make([]SearchResult, 0, len(found)), []SearchResult(nil)
+	seen = map[string]bool{}
+	left := map[string][]SearchResult{}
+	for _, x := range out.Results {
+		left[x.Entry.ID] = append(left[x.Entry.ID], x)
+	}
+	for _, x := range found {
+		id := x.Entry.ID
+		if IsFactPath(id) {
+			add(&theirs, sp.at(id), x.Score)
+		} else if l := left[id]; len(l) > 0 {
+			if left[id] = l[1:]; l[0].past {
+				past = append(past, l[0])
+			} else {
+				theirs = append(theirs, l[0])
+			}
+		}
+	}
+	facts := len(ours)
+	out.Results = append(interleave(ours, theirs), past...)
 	if q.TopK > 0 && len(out.Results) > q.TopK {
 		out.Results = out.Results[:q.TopK]
 	}
-	if ferr != nil && len(first)+len(rest) == 0 {
+	if ferr != nil && facts == 0 {
 		return Recalled{}, ferr
 	}
 	return out, nil
+}
+
+// interleave takes one of ours, then two of theirs, each result once.
+func interleave(ours, theirs []SearchResult) []SearchResult {
+	var out []SearchResult
+	seen := map[string]bool{}
+	take := func(from *[]SearchResult, n int) {
+		for n > 0 && len(*from) > 0 {
+			x := (*from)[0]
+			*from = (*from)[1:]
+			if IsFactPath(x.Entry.ID) && seen[x.Entry.ID] {
+				continue
+			}
+			seen[x.Entry.ID] = true
+			out = append(out, x)
+			n--
+		}
+	}
+	for len(ours)+len(theirs) > 0 {
+		take(&ours, 1)
+		take(&theirs, 2)
+	}
+	return out
 }
 
 // asks applies a query's own filters to a question.
@@ -374,6 +411,9 @@ func focus(r *SearchResult, query string) {
 		order := make([]int, len(facts))
 		for i, x := range facts {
 			best[i], order[i] = matchScore(query, x.text()), i
+			if isPast(x) {
+				best[i] /= 2
+			}
 		}
 		slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(best[b], best[a]) })
 		if best[order[0]] == 0 {
