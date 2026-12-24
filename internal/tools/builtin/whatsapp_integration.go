@@ -8,12 +8,12 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/hostpaths"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -123,7 +123,7 @@ func intArg(v any, def int) int {
 func runReadTool(ctx context.Context, bin string, args ...string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, bin, args...).CombinedOutput()
+	out, err := safety.Command(cctx, bin, args...).CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if len(text) > 512<<10 {
 		text = text[:512<<10] + "\n…truncated"

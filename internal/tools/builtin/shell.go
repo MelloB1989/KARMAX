@@ -5,10 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -55,13 +55,12 @@ func (t *ShellTool) Execute(ctx context.Context, input map[string]any) (tools.To
 		}
 	}
 
-	cmd := exec.CommandContext(timeoutCtx, "bash", "-c", command)
+	cmd := safety.Command(timeoutCtx, "bash", "-c", command)
 	if len(args) > 0 {
-		cmd = exec.CommandContext(timeoutCtx, command, args...)
+		cmd = safety.Command(timeoutCtx, command, args...)
 	}
 
 	if envMap, ok := input["env"].(map[string]any); ok {
-		cmd.Env = os.Environ()
 		for k, v := range envMap {
 			if s, ok := v.(string); ok {
 				cmd.Env = append(cmd.Env, k+"="+s)

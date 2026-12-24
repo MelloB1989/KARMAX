@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"go.uber.org/zap"
 )
@@ -146,8 +147,7 @@ func (s *MCPServer) start(ctx context.Context) error {
 	srvCtx, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
 
-	cmd := exec.CommandContext(srvCtx, s.cfg.Command[0], s.cfg.Command[1:]...)
-	cmd.Env = os.Environ()
+	cmd := safety.Command(srvCtx, s.cfg.Command[0], s.cfg.Command[1:]...)
 	for k, v := range s.cfg.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
