@@ -595,7 +595,7 @@ func TestADismissedFaultStaysAway(t *testing.T) {
 
 		_, err := checker.Dismiss(ctx, it.ID, "so says the check")
 		wantErr(t, err, work.ErrChecker)
-		_, err = checker.Drop(ctx, it.ID, work.Actor{Kind: work.Loop, Session: check, Reason: "x"}, "so says the check")
+		_, err = checker.Drop(ctx, it.ID, operator, "so says the check")
 		wantErr(t, err, work.ErrChecker)
 		_, err = e.Drop(ctx, it.ID, operator, "no approval")
 		wantErr(t, err, work.ErrChecker)
@@ -626,4 +626,15 @@ func TestADismissedFaultStaysAway(t *testing.T) {
 	e, _ := worktest.New(t)
 	_, err := e.Dismiss(ctx, newItem(t, e, "x").ID, "not a fault")
 	wantErr(t, err, work.ErrInvalid)
+
+	// What its check drops is not dismissed: seen again, it is back at once.
+	checker := e.AsChecker(check)
+	ev := work.Event{ID: "d1", Title: "a fault", Kind: work.KindFault, GoneWhen: work.GoneWhen{Check: check},
+		Refs: []work.Ref{{Kind: "fault", Key: "g"}}, Arrival: work.Arrival{Accounts: []string{work.SelfAccount}}}
+	it := must(checker.Create(ctx, ev, nil))(t).Item
+	must(checker.Drop(ctx, it.ID, work.Actor{Kind: work.Loop, Session: check, Reason: "its loop was removed"}, "removed"))(t)
+	ev.ID = "d2"
+	if p := must(checker.Create(ctx, ev, nil))(t); p.Item.ID != it.ID || !p.Reopened {
+		t.Errorf("%+v", p)
+	}
 }

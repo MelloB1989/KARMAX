@@ -450,8 +450,15 @@ func (e *Engine) Drop(ctx context.Context, item string, by Actor, reason string)
 		if it.Status == Dropped {
 			return fmt.Errorf("%w: %s is already dropped", ErrState, it.ID)
 		}
-		if it.checked() && it.Status.Live() {
-			return fmt.Errorf("%w: %s is open until %q finds it gone", ErrChecker, it.ID, it.GoneWhen.Check)
+		if it.Status.Live() {
+			// Its check may, when what failed is no longer there. It comes back
+			// the next time it is seen: only Dismiss keeps it away.
+			if err := e.closes(it); err != nil {
+				return err
+			}
+			if it.checked() && by.Kind == Operator {
+				return fmt.Errorf("%w: %q does not speak for the operator", ErrChecker, e.checker)
+			}
 		}
 		if it.Status.Live() {
 			it.Outcome = reason
