@@ -82,6 +82,11 @@ func TestReview8TheirOwnQuestionAfterAnOkIsNoMisuse(t *testing.T) {
 	p := c.pending("p1", "pay 5", time.Hour)
 	code := shownCode(c, p)
 	c.history = append(c.history, comms.SentText{Text: "ok, and what is " + code + " for?", At: time.Now().Add(-time.Second)})
+	// agent-04 (approvals-9): who wrote it is known by how it reached the chat,
+	// not by its words: it came in to KARMAX from the operator.
+	if err := c.db.SaveChannelMessage(store.StoredChannelMessage{ID: "own-question", ChannelID: approvalChat, ChannelType: "whatsapp", Direction: "inbound", Content: "ok, and what is " + code + " for?"}); err != nil {
+		t.Fatal(err)
+	}
 	if ok, told := c.says(p, "yes "+code); !ok {
 		t.Errorf("their own question voided their yes: %s", told)
 	}
