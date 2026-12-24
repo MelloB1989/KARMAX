@@ -88,7 +88,7 @@ type Fleet struct {
 	// tick reading the state and writing it back.
 	locks  map[string]*sync.Mutex
 	mu     sync.Mutex // guards states
-	runMu  sync.Mutex // Run: pick and assign are one critical section
+	runMu  sync.Mutex // Run, Assign: pick and assign are one critical section
 	states map[string]reconcile.State
 
 	lastRetain time.Time
@@ -972,7 +972,7 @@ func (f *Fleet) known(name string) error {
 // Assign records that an agent was given a task. The orchestrator calls this
 // (fleetctl assign) when it messages an agent with work.
 func (f *Fleet) Assign(ctx context.Context, name, task, from, brief string, now time.Time) error {
-	return f.assignBy(ctx, name, task, from, brief, now, func() error { return f.assign(name, task, from, now) })
+	return f.assignBy(ctx, name, task, from, brief, now, nil)
 }
 
 // AssignFree is Assign for a caller who may not take an agent from anyone's
@@ -980,8 +980,6 @@ func (f *Fleet) Assign(ctx context.Context, name, task, from, brief string, now 
 // from's own. Its own open task on that agent may be assigned again.
 func (f *Fleet) AssignFree(ctx context.Context, name, task, from, brief string, now time.Time) error {
 	return f.assignBy(ctx, name, task, from, brief, now, func() error {
-		f.runMu.Lock() // as place: checked and taken in one step
-		defer f.runMu.Unlock()
 		t, err := f.db.Task(task)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -996,12 +994,14 @@ func (f *Fleet) AssignFree(ctx context.Context, name, task, from, brief string, 
 				}
 			}
 		}
-		return f.assign(name, task, from, now)
+		return nil
 	})
 }
 
-// assignBy checks and delivers an assignment that claim records.
-func (f *Fleet) assignBy(ctx context.Context, name, task, from, brief string, now time.Time, claim func() error) error {
+// assignBy records and delivers an assignment. free, when not nil, says
+// whether the agent and the id may be taken; it is asked and they are taken in
+// one step, as in place, so of two at once the operator's is what stays.
+func (f *Fleet) assignBy(ctx context.Context, name, task, from, brief string, now time.Time, free func() error) error {
 	if err := f.known(name); err != nil {
 		return err
 	}
@@ -1010,11 +1010,29 @@ func (f *Fleet) assignBy(ctx context.Context, name, task, from, brief string, no
 			return err
 		}
 	}
-	if err := claim(); err != nil {
+	if err := func() error {
+		f.runMu.Lock()
+		defer f.runMu.Unlock()
+		if free != nil {
+			if err := free(); err != nil {
+				return err
+			}
+		}
+		if err := f.assign(name, task, from, now); err != nil {
+			return err
+		}
+		// Only the full scope assigns: its task is admin work (adminWork).
+		return f.db.SetTaskAdminWork(task, f.adminWork(name, from))
+	}(); err != nil {
 		return err
 	}
-	// Only the full scope assigns: its task is admin work (adminWork).
-	if err := f.db.SetTaskAdminWork(task, f.adminWork(name, from)); err != nil {
+	superseded := func() error {
+		if t, err := f.db.Task(task); free != nil && (err != nil || t.Assigner != from || t.Agent != name || !t.Closed.IsZero()) {
+			return fmt.Errorf("%w: %s was given other work before this reached it", ErrConflict, name)
+		}
+		return nil
+	}
+	if err := superseded(); err != nil {
 		return err
 	}
 	// It gives no skills, so the previous task's go (giveSkills).
@@ -1023,6 +1041,9 @@ func (f *Fleet) assignBy(ctx context.Context, name, task, from, brief string, no
 	}
 	if strings.TrimSpace(brief) == "" {
 		return nil
+	}
+	if err := superseded(); err != nil { // its skills took a while
+		return err
 	}
 	return f.send(ctx, from, name, brief, task, now)
 }
