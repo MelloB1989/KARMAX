@@ -357,7 +357,8 @@ func retryLedger(write func() (bool, error)) (ok bool, err error) {
 }
 
 // unsettled is a send's outcome the ledger would not take: kept in memory and
-// in a file a restart reads (spool.go), written again by every sweep, and told from here when it is unknown.
+// in a file a restart reads (spool.go), written again by every sweep, and told
+// from here when it is unknown.
 type unsettled struct {
 	record SendRecord
 	ttl    time.Duration

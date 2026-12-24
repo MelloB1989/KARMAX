@@ -88,8 +88,16 @@ func TestTheModelNeverReadsADeletedMessageInASummary(t *testing.T) {
 
 // Every message's place in a batch's prompt is where it stands.
 func TestABatchKnowsWhereEachMessageStands(t *testing.T) {
+	words := []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"}
+	for _, n := range []int{3, len(words)} { // each in full, and a line each
+		batchStands(t, words[:n])
+	}
+}
+
+func batchStands(t *testing.T, said []string) {
+	t.Helper()
 	var events []bus.Event
-	for _, w := range []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"} {
+	for _, w := range said {
 		events = append(events, bus.NewEvent(bus.EventCommsMessage, "a", map[string]any{"channel_id": "C1", "sender_name": "ana", "content": "word " + w}))
 	}
 	prompt, places := batchPlaces(events, nil)
@@ -99,6 +107,9 @@ func TestABatchKnowsWhereEachMessageStands(t *testing.T) {
 	stored := strings.TrimSpace(prompt)
 	places = placesIn(withPlaces(context.Background(), prompt, places), stored)
 	for i, p := range places {
+		if before, after := stored[p.At-1], stored[p.At+p.Len:]; before != ' ' && before != '\n' || !strings.HasPrefix(after, "\n") || strings.Contains(stored[p.At:p.At+p.Len], "### ") {
+			t.Errorf("message %d of %d stands across other text: %q", i, len(said), stored[p.At:p.At+p.Len])
+		}
 		words, _ := events[i].Payload["content"].(string)
 		if at := stored[p.At : p.At+p.Len]; p.Event != events[i].ID || !strings.Contains(at, words) || strings.Count(at, "word ") != strings.Count(at, words) {
 			t.Errorf("message %d stands at %q", i, at)

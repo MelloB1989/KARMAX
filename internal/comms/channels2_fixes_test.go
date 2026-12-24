@@ -253,10 +253,8 @@ func TestOnlyKnownRefusalsAreRefusals(t *testing.T) {
 func TestADowngradeToBareIDsKnowsARedelivery(t *testing.T) {
 	chs, s, _ := accountsManager(t, false, "acct-a", "acct-b")
 	chs[0].perChat = true
-	again := said("100.1", "ana", "pay the invoice", 0)
-	again.Done = func(error) {} // the channel waits, so the provider may deliver it again
-	deliverAll(t, chs[0], again)
-	deliverAll(t, chs[1], again) // the other account's own copy
+	deliverAll(t, chs[0], said("100.1", "ana", "pay the invoice", 0))
+	deliverAll(t, chs[1], said("100.1", "ana", "pay the invoice", 0)) // the other account's own copy
 	if n := inboundEvents(t, s); n != 2 {
 		t.Errorf("%d turns, want one for each account", n)
 	}
@@ -279,13 +277,17 @@ func TestABareIDIsMarkedOnlyWhereNeededAndForAWeek(t *testing.T) {
 		}
 		return n
 	}
-	deliverAll(t, chs[0], said("1", "ana", "one", 0))
+	chs[0].inbox <- said("1", "ana", "one", 0) // no Done: the channel has answered its provider
+	for range 500 {
+		if rows, _ := s.ListChannelMessages("C1", 10); len(rows) == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if n := marks(); n != 0 {
 		t.Errorf("%d marks for a message the provider has done with", n)
 	}
-	waits := said("2", "ana", "two", 0)
-	waits.Done = func(error) {}
-	deliverAll(t, chs[0], waits)
+	deliverAll(t, chs[0], said("2", "ana", "two", 0))
 	if n := marks(); n != 1 {
 		t.Errorf("%d marks, want 1", n)
 	}
