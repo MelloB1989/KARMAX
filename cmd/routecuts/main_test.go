@@ -94,7 +94,7 @@ func TestCuts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	has("a dry run", out, "NOT asked: 4 questions", "missed    3 of    3")
+	has("a dry run", out, "5 of 5 events do not say", "NOT asked: 4 questions", "missed    3 of    3")
 	if _, err := os.Stat(o.cache); !errors.Is(err, os.ErrNotExist) {
 		t.Error("a dry run wrote answers")
 	}
