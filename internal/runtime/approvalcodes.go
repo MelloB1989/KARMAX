@@ -94,7 +94,7 @@ func (k *codeKeeper) codeFor(p store.StoredProposal, now time.Time) string {
 		for i := range code {
 			code[i] = codeLetters[int(sum[i])%len(codeLetters)]
 		}
-		if !taken[string(code)] && !isAnswerWord(strings.ToLower(string(code))) {
+		if !taken[string(code)] && hasDigitAndLetter(string(code)) {
 			k.by[p.ID] = &givenCode{code: string(code), text: text, at: now, asks: map[string]bool{}}
 			return string(code)
 		}
@@ -173,20 +173,26 @@ func (k *codeKeeper) take(p store.StoredProposal, own string) codeVerdict {
 	return codeWrong
 }
 
+// hasDigitAndLetter reports a word with both, as every code has: an ordinary
+// word, or a number, is never one.
+func hasDigitAndLetter(w string) bool {
+	return strings.ContainsFunc(w, unicode.IsDigit) && strings.ContainsFunc(w, unicode.IsLetter)
+}
+
 // looksLikeCode reports a word in own that is written as a code is: five of
-// its letters, with a digit or in capitals, and no word of an answer.
+// its letters, with a digit and a letter. Only such a word counts as a wrong
+// code; an ordinary word after a yes does not.
 func looksLikeCode(own string) bool {
 	for _, w := range strings.FieldsFunc(own, notInWord) {
-		if len([]rune(w)) != codeLength || isAnswerWord(strings.ToLower(w)) {
+		if len([]rune(w)) != codeLength || !hasDigitAndLetter(w) {
 			continue
 		}
-		code, digit := true, false
+		code := true
 		for _, r := range w {
 			l := unicode.ToUpper(looksLike(r))
 			code = code && l != 0 && strings.ContainsRune(codeLetters, l)
-			digit = digit || unicode.IsDigit(r)
 		}
-		if code && (digit || w == strings.ToUpper(w)) {
+		if code {
 			return true
 		}
 	}
