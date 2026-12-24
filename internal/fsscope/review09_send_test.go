@@ -158,7 +158,8 @@ func TestReview09OrdinaryNamesAreSent(t *testing.T) {
 	}
 	// These stay refused: the operator can send them themselves.
 	for _, rel := range []string{"code/app/.env.local", "code/design/tokens.json", "Documents/license.key"} {
-		if err := try(put(t, "x", home, rel)); !refusedErr(err) {
+		// files-rest-2: tokens.json is judged by what it holds.
+		if err := try(put(t, "x ghp_Xq8rT2vLm9KpZw4NbY7cHd3JfS6gUa1eRo0i", home, rel)); !refusedErr(err) {
 			t.Errorf("%s sent: %v", rel, err)
 		}
 	}

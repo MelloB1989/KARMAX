@@ -101,7 +101,15 @@ func TestSecretsAndKarmaxsOwnStateAreNeverSent(t *testing.T) {
 		".karmax/sessions/main/CLAUDE.md", ".karmax/sessions/main/.claude/x", ".karmax/sessions/.skills/x.md",
 		"state/karmax.log", "state/memory/a.md", "state/work/x/.mcp.json", "db.sqlite", "Private/diary.txt",
 	} {
-		paths = append(paths, put(t, "x", home, p))
+		// files-rest-2: an ambiguous name is judged by what the file holds.
+		text := "x"
+		switch filepath.Base(p) {
+		case "plan.txt", "token.json":
+			text = "github ghp_Xq8rT2vLm9KpZw4NbY7cHd3JfS6gUa1eRo0i"
+		case "server.pem":
+			text = "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n"
+		}
+		paths = append(paths, put(t, text, home, p))
 	}
 	link, dir := filepath.Join(home, "holiday.jpg"), filepath.Join(home, "album")
 	if err := errors.Join(os.Symlink(filepath.Join(home, ".env"), link), os.Symlink(filepath.Join(home, ".ssh"), dir)); err != nil {

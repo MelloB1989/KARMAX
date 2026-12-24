@@ -66,6 +66,9 @@ func TestHarmlessGoesAndSecretsDoNot(t *testing.T) {
 		{"a Keynote file", func() any {
 			return map[string]any{"file": zipOf(t, filepath.Join(home, "talks", "launch.key"), "Index.zip", "Data/image.png")}
 		}, true},
+		{"plain text in a folder named secrets", func() any {
+			return map[string]any{"file": put(t, "The plan for spring.", home, "app", "secrets", "plan.txt")}
+		}, true},
 		{"a code folder named secrets", func() any {
 			p := filepath.Join(home, "code", "app", "secrets")
 			put(t, "package secrets\n\nfunc Load() {}\n", p, "load.go")
@@ -81,7 +84,7 @@ func TestHarmlessGoesAndSecretsDoNot(t *testing.T) {
 		{"a private key in a .pem", func() any { return map[string]any{"file": put(t, private, home, "certs", "site-key.pem")} }, false},
 		{"a private key as .key", func() any { return map[string]any{"file": put(t, private, home, "certs", "server.key")} }, false},
 		{"tokens.json with a token", func() any {
-			return map[string]any{"file": put(t, `{"github":"ghp_abcdefghijklmnopqrstuvwxyz0123456789"}`, home, "conf", "tokens.json")}
+			return map[string]any{"file": put(t, `{"github":"ghp_Xq8rT2vLm9KpZw4NbY7cHd3JfS6gUa1eRo0i"}`, home, "conf", "tokens.json")}
 		}, false},
 		{"a link in a folder to a secret place", func() any {
 			p := filepath.Join(home, "share")
@@ -92,11 +95,7 @@ func TestHarmlessGoesAndSecretsDoNot(t *testing.T) {
 			}
 			return map[string]any{"path": p}
 		}, false},
-		{"a relative folder", func() any {
-			put(t, "k", home, "rel", "deep", ".env")
-			t.Chdir(home)
-			return map[string]any{"path": "rel"}
-		}, false},
+
 		{"a zip that lists a secret", func() any {
 			return map[string]any{"file": zipOf(t, filepath.Join(home, "out", "backup.zip"), "notes.txt", "home/.ssh/id_rsa")}
 		}, false},
@@ -104,8 +103,27 @@ func TestHarmlessGoesAndSecretsDoNot(t *testing.T) {
 			return map[string]any{"file": zipOf(t, filepath.Join(home, "out", "site.zip"), "site/index.html", "site/.env")}
 		}, false},
 	}
+	// A program KARMAX starts runs in its working folder, so a relative
+	// path there is that folder's.
+	cases = append(cases, struct {
+		name  string
+		make  func() any
+		allow bool
+	}{"a relative path to a program", func() any {
+		put(t, "API_KEY=1", home, "rel", "deep", ".env")
+		t.Chdir(home)
+		return []string{"drive", "upload", "rel/deep/../deep/.env"}
+	}, false}, struct {
+		name  string
+		make  func() any
+		allow bool
+	}{"an empty tokens.json", func() any { return map[string]any{"file": put(t, "", home, "conf", "token.json")} }, false})
 	for _, c := range cases {
-		err := CheckSent(c.make())
+		in := c.make()
+		err := CheckSent(in)
+		if args, ok := in.([]string); ok {
+			err = CheckFiles(args, false)
+		}
 		if c.allow && err != nil {
 			t.Errorf("%s: refused, but it holds no secret: %v", c.name, err)
 		}
