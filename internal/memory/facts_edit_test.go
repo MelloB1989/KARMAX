@@ -363,16 +363,21 @@ func TestWhatAPlainMemorySaysIsNotWrittenAgain(t *testing.T) {
 		from  Source // of the plain memory
 		by    Source
 		wrote bool
+		old   bool // written before sources were kept
 	}{
-		"both the operator's":              {Source{}, Internal("tool"), false},
-		"in the same chat":                 {ChatSource("chat", "acct", "team", "ana", "m1", dayOne), ChatSource("chat", "acct", "team", "bo", "m2", dayOne), false},
-		"told to more than the old one":    {Source{}, ChatSource("chat", "acct", "team", "bo", "m2", dayOne), true},
-		"told in another chat than it was": {ChatSource("chat", "acct", "leads", "ana", "m1", dayOne), ChatSource("chat", "acct", "team", "bo", "m2", dayOne), true},
+		"both the operator's":               {Source{}, Internal("tool"), false, false},
+		"in the same chat":                  {ChatSource("chat", "acct", "team", "ana", "m1", dayOne), ChatSource("chat", "acct", "team", "bo", "m2", dayOne), false, false},
+		"told to more than the old one":     {Source{}, ChatSource("chat", "acct", "team", "bo", "m2", dayOne), true, false},
+		"told in another chat than it was":  {ChatSource("chat", "acct", "leads", "ana", "m1", dayOne), ChatSource("chat", "acct", "team", "bo", "m2", dayOne), true, false},
+		"from before, the operator says it": {Source{}, Internal("tool"), false, true},
+		"from before, a chat says it":       {Source{}, ChatSource("chat", "acct", "team", "bo", "m2", dayOne), true, true},
 	} {
 		r := newFactsRig(t)
 		e := fact("kite", "The staging host of Kite is birch, as agreed.")
 		e.Source = c.from
-		if _, err := r.m.Save(context.Background(), e); err != nil {
+		if c.old {
+			r.st.files["facts/projects/kite.md"] = e.Content
+		} else if _, err := r.m.Save(context.Background(), e); err != nil {
 			t.Fatal(err)
 		}
 		r.m.reconcile = kites{"birch"}

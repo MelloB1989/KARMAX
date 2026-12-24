@@ -624,8 +624,8 @@ func TestNewsJoinsTwoQuestions(t *testing.T) {
 		b.start(new([]string))
 		check("after a restart")
 		b.later(day)
-		b.say("bo", "team", move("back", "Kite has moved again, its host is cedar."))
-		if got := b.ask("which host does Kite run on", direct("cy")); joined && lines(got, 1, "cedar. [since") != nil {
+		b.say("bo", "team", move("back", "Kite has moved again, to cedar."))
+		if got := b.ask("which host does Kite run on", direct("cy")); joined && lines(got, 1, "to cedar. [since", "Earlier, no longer so: done") != nil {
 			t.Errorf("news of a joined question: %q", got)
 		}
 	}
