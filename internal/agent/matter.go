@@ -47,7 +47,7 @@ func (a *Agent) matterContext(ctx context.Context, events []bus.Event) (_ contex
 	}
 	item := ""
 	for _, e := range events {
-		if a.InOperatorChat(e) || a.FromOperator(e) {
+		if a.FromOperator(e) {
 			return ctx, func() {}
 		}
 		if !a.circleOf(e).Own() {

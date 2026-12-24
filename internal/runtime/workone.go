@@ -83,7 +83,7 @@ func (rt *KarmaxRuntime) workActs(a *agent.Agent, evt bus.Event) bool {
 	if !rt.oneActor() || evt.Kind == bus.EventScheduledJob || evt.Kind == bus.EventTimerFired {
 		return true
 	}
-	if a != nil && (a.InOperatorChat(evt) || a.FromOperator(evt)) {
+	if a != nil && a.FromOperator(evt) {
 		return true
 	}
 	desk := rt.workDesk()

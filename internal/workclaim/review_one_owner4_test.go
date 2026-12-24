@@ -2,6 +2,7 @@ package workclaim
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,15 @@ func TestReview4AnAnswerByNameIsTheAnswer(t *testing.T) {
 	for name, target := range map[string]string{"by number": "15550100002", "by name": "Dana"} {
 		t.Run(name, func(t *testing.T) {
 			r := reviewRig(t)
+			// WhatsApp resolves a name to its JID before a send; the fake
+			// stands in for wacli so SameChat resolves it the same way.
+			comms.SetNameResolver(func(_ context.Context, service, _, target string) (string, bool) {
+				if service == "whatsapp" && strings.EqualFold(strings.TrimSpace(target), "Dana") {
+					return "15550100002@s.whatsapp.net", true
+				}
+				return "", false
+			})
+			t.Cleanup(func() { comms.SetNameResolver(nil) })
 			r.arrive(r.owned("e0", task), "q1", Arrival{Person: true, Chat: "wa/15550100002@s.whatsapp.net"})
 			went := 0
 			send := func(who, turn, to, text string) error {
