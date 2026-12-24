@@ -1062,6 +1062,27 @@ func (s *Server) handleAnswerReview(w http.ResponseWriter, r *http.Request) {
 	if req.Resolution == "dropped" || req.Resolution == "forgotten" {
 		status = "dismissed"
 	}
+	var mgr *memory.Manager
+	if rv.TargetKind == "memory" && rv.TargetID != "" {
+		mgr = s.memManager()
+	}
+	about := mgr != nil
+	kept := "" // why memory did not change, when it should have
+	if about && (req.Resolution == "forgotten" || req.Resolution == "done" || req.Resolution == "dropped") {
+		// Only when the handle names one fact — see ForgetFact. A staleness
+		// answer is not consent to erase a whole subject.
+		gone, err := mgr.ForgetFact(r.Context(), rv.TargetID)
+		switch {
+		case errors.Is(err, memory.ErrReplaced):
+			// The answer was about the fact before: the question stays open.
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "status": rv.Status})
+			return
+		case err != nil && !errors.Is(err, memory.ErrNotStored):
+			kept = "the memory could not be removed: " + err.Error()
+		case err == nil && !gone:
+			kept = "the memory was kept: it holds several facts and only one was asked about"
+		}
+	}
 	if err := s.store.ResolveReview(id, status, req.Answer, req.Resolution); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1071,23 +1092,18 @@ func (s *Server) handleAnswerReview(w http.ResponseWriter, r *http.Request) {
 	// Through the manager: the operator has just said this fact is no longer
 	// true, and deleting a row in a store nothing reads would answer "done"
 	// while leaving it to be recalled tomorrow.
-	if rv.TargetKind == "memory" && rv.TargetID != "" {
-		if mgr := s.memManager(); mgr != nil {
-			switch req.Resolution {
-			case "forgotten", "done", "dropped":
-				// Only when the handle names one fact — see ForgetFact. A
-				// staleness answer is not consent to erase a whole subject.
-				_, _ = mgr.ForgetFact(r.Context(), rv.TargetID)
-			case "updated":
-				if strings.TrimSpace(req.NewContent) != "" {
-					// Correct, not Update — see ForgetFact for why a handle that
-					// names a subject must not be replaced wholesale.
-					_, _ = mgr.Correct(r.Context(), rv.TargetID, strings.TrimSpace(req.NewContent))
-				}
-			}
+	if about && req.Resolution == "updated" && strings.TrimSpace(req.NewContent) != "" {
+		// Correct, not Update — see ForgetFact for why a handle that names a
+		// subject must not be replaced wholesale.
+		if _, err := mgr.Correct(r.Context(), rv.TargetID, strings.TrimSpace(req.NewContent)); err != nil {
+			kept = "the memory could not be updated: " + err.Error()
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": status, "resolution": req.Resolution})
+	out := map[string]any{"status": status, "resolution": req.Resolution}
+	if kept != "" {
+		out["memory"] = kept
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) memManager() *memory.Manager {
@@ -1174,7 +1190,10 @@ func (s *Server) handleDeleteMemoryEntry(w http.ResponseWriter, r *http.Request)
 	}
 	// The manager removes it from whichever store holds it. Deleting the row
 	// was the same thing only while the row WAS the memory.
-	if err := mgr.Forget(id); err != nil {
+	if err := mgr.Forget(id); errors.Is(err, memory.ErrReplaced) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	} else if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}

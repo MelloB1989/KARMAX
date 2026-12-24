@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/sources/gmail"
 )
 
@@ -530,38 +531,42 @@ func (c *Client) SendMail(ctx context.Context, account string, o Outgoing) (Sent
 		return SentMail{}, fmt.Errorf("an email needs at least one recipient")
 	}
 	out := SentMail{To: rendered(to), Cc: rendered(cc), Subject: oneLine(o.Subject)}
-	err = c.with(ctx, account, GmailSend, func(l Login) error {
-		if l.Path == Gws {
-			body := map[string]any{"raw": base64.URLEncoding.EncodeToString(rfc5322(to, cc, bcc, o))}
-			if o.ThreadID != "" {
-				body["threadId"] = o.ThreadID
+	err = comms.Guarded(ctx, comms.Outgoing{Service: "gmail", Account: account,
+		Target: strings.Join(append(append(rendered(to), rendered(cc)...), rendered(bcc)...), ","), Thread: o.ThreadID,
+		Text: oneLine(o.Subject) + "\n" + o.Body}, func() error {
+		return c.with(ctx, account, GmailSend, func(l Login) error {
+			if l.Path == Gws {
+				body := map[string]any{"raw": base64.URLEncoding.EncodeToString(rfc5322(to, cc, bcc, o))}
+				if o.ThreadID != "" {
+					body["threadId"] = o.ThreadID
+				}
+				var res gmailMessage
+				err := c.gws(ctx, l, "gmail send", &res, "gmail", "users", "messages", "send",
+					"--params", jsonArg(me(nil)), "--json", jsonArg(body))
+				out.ID, out.ThreadID = res.ID, res.ThreadID
+				return err
 			}
-			var res gmailMessage
-			err := c.gws(ctx, l, "gmail send", &res, "gmail", "users", "messages", "send",
-				"--params", jsonArg(me(nil)), "--json", jsonArg(body))
-			out.ID, out.ThreadID = res.ID, res.ThreadID
+			args := []string{"gmail", "send", "--subject", oneLine(o.Subject), "--body", o.Body}
+			if len(to) > 0 {
+				args = append(args, "--to", bare(to))
+			}
+			if len(cc) > 0 {
+				args = append(args, "--cc", bare(cc))
+			}
+			if len(bcc) > 0 {
+				args = append(args, "--bcc", bare(bcc))
+			}
+			if o.ReplyTo != "" {
+				args = append(args, "--reply-to-message-id", o.ReplyTo)
+			}
+			var res struct {
+				MessageID string `json:"messageId"`
+				ThreadID  string `json:"threadId"`
+			}
+			err := c.gog(ctx, l, "gmail send", &res, args...)
+			out.ID, out.ThreadID = res.MessageID, res.ThreadID
 			return err
-		}
-		args := []string{"gmail", "send", "--subject", oneLine(o.Subject), "--body", o.Body}
-		if len(to) > 0 {
-			args = append(args, "--to", bare(to))
-		}
-		if len(cc) > 0 {
-			args = append(args, "--cc", bare(cc))
-		}
-		if len(bcc) > 0 {
-			args = append(args, "--bcc", bare(bcc))
-		}
-		if o.ReplyTo != "" {
-			args = append(args, "--reply-to-message-id", o.ReplyTo)
-		}
-		var res struct {
-			MessageID string `json:"messageId"`
-			ThreadID  string `json:"threadId"`
-		}
-		err := c.gog(ctx, l, "gmail send", &res, args...)
-		out.ID, out.ThreadID = res.MessageID, res.ThreadID
-		return err
+		})
 	})
 	if out.ThreadID == "" {
 		out.ThreadID = o.ThreadID

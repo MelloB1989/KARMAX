@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"testing"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -20,6 +21,8 @@ func TestALoopAsksAsWhoeverStartedIt(t *testing.T) {
 	account := bus.WithConversation(bus.Event{Payload: map[string]any{
 		"event_kind": string(bus.EventWebhookFired), "source": "gchat", "account": "rowan@example.test"}},
 		bus.Conversation{Channel: "gchat", ID: "rowan@example.test/spaces/one"}).Payload
+	unverified := message("15550100001@s.whatsapp.net")
+	unverified["sender_unverified"] = true
 	for name, c := range map[string]struct {
 		trigger  loopkit.Trigger
 		operator bool
@@ -34,6 +37,8 @@ func TestALoopAsksAsWhoeverStartedIt(t *testing.T) {
 		"a web form":           {loopkit.Trigger{Kind: loopkit.TriggerWebhook, Payload: map[string]any{"route": "form"}}, false, ""},
 		"a form naming a chat": {loopkit.Trigger{Kind: loopkit.TriggerWebhook, Payload: map[string]any{"route": "form", "channel_id": "15550100001@s.whatsapp.net"}}, false, ""},
 		"a timer":              {loopkit.Trigger{Kind: loopkit.TriggerTimer}, false, ""},
+		"its own timer":        {loopkit.Trigger{Kind: loopkit.TriggerTimer, Payload: memory.CarrySource(memory.WithSource(context.Background(), memory.Internal("watch")), nil)}, true, ""},
+		"an unverified sender": {loopkit.Trigger{Kind: loopkit.TriggerEvent, Payload: unverified}, false, "whatsapp"},
 		"a retry":              {loopkit.Trigger{Kind: "retry"}, false, ""},
 	} {
 		k := &loopKit{loopName: "watch", trigger: c.trigger}

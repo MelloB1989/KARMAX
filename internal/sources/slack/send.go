@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/MelloB1989/karmax/internal/comms"
 )
 
 // Sent is a message KARMAX posted as the operator.
@@ -40,7 +42,8 @@ func (s *Source) Send(ctx context.Context, wss []Workspace, workspace, channel, 
 		Channel string `json:"channel"`
 		TS      string `json:"ts"`
 	}
-	if err := s.call(ctx, t.token, "chat.postMessage", form, &out); err != nil {
+	if err := comms.Guarded(ctx, comms.Outgoing{Service: "slack", Account: t.account, Target: channel, Thread: threadTS, Text: text},
+		func() error { return s.call(ctx, t.token, "chat.postMessage", form, &out) }); err != nil {
 		return Sent{}, err
 	}
 	ch := firstNonEmpty(out.Channel, channel)

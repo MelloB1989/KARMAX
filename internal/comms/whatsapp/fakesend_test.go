@@ -24,6 +24,7 @@ func scriptedWacli(t *testing.T, result commstest.SendResult) (bin, files string
 		commstest.SendRateLimited: `echo 'client is not connected'; exit 1`,
 		commstest.SendRejected:    `echo 'recipient is not on WhatsApp'; exit 1`,
 		commstest.SendTimeout:     `sleep 2; echo '{"ok": true}'`,
+		commstest.SendServerError: `exit 1`,
 	}[result]
 	script := "#!/bin/bash\nfor a in \"$@\"; do if [ \"$prev\" = --media ]; then echo \"$a\" >> " + files + "; fi; prev=$a; done\n" + answer + "\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
