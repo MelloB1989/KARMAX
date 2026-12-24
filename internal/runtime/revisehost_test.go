@@ -225,21 +225,128 @@ func TestABurstOfEditsCostsAFewReads(t *testing.T) {
 	}
 }
 
-// Past what may be held, the oldest chat's edits are let go: memory keeps
-// what it had.
+// Past what may be held, the fullest chat is read at once, every edit of
+// it in one re-read, rather than any being dropped; with chats that cannot
+// be read, past the ceiling the fullest chat's oldest edits go.
 func TestHeldEditsAreBounded(t *testing.T) {
 	bothOn(t)
 	now := time.Now()
-	m, _, _ := testReviser(t, &now)
-	m.Held = 10
-	for i := 0; i < 50; i++ {
+	m, log, pending := testReviser(t, &now)
+	m.Held, m.PerFlush = 10, 1
+	for i := 0; i < 11; i++ {
 		e := waEdit
-		e.Chat, e.MessageID = fmt.Sprintf("room%d@g.us", i/5), fmt.Sprintf("M%d", i)
+		e.Chat, e.MessageID = "big@g.us", fmt.Sprintf("M%d", i)
+		if i == 10 {
+			e.Chat = "small@g.us"
+		}
 		_ = m.Revise(context.Background(), e)
 	}
-	if m.count > 10 {
-		t.Errorf("%d edits held, bound 10", m.count)
+	runPending(pending)
+	if len(log.again) == 0 || len(log.again[0]) != 10 || log.chats[0].ID != "big@g.us" {
+		t.Fatalf("read again: %d calls, first %d messages", len(log.again), len(log.again[0]))
 	}
+	if m.count != 1 {
+		t.Errorf("%d edits still held, want the small chat's one", m.count)
+	}
+	// Nothing can be read: held up to the ceiling, then the oldest go.
+	down := &downOnce{fails: 1 << 30}
+	m.Attach("whatsapp", down)
+	for i := 0; i < 100; i++ {
+		e := waEdit
+		e.Chat, e.MessageID = fmt.Sprintf("room%d@g.us", i%3), fmt.Sprintf("N%d", i)
+		_ = m.Revise(context.Background(), e)
+	}
+	if ceiling := m.Held * (reviseCeiling / reviseHeld); m.count > ceiling {
+		t.Errorf("%d edits held, ceiling %d", m.count, ceiling)
+	}
+}
+
+// A chat whose re-read keeps failing waits on its own: a healthy chat is
+// read at the next flush, and the failing one does not use up the budget.
+func TestAFailingChatDoesNotHoldUpAHealthyOne(t *testing.T) {
+	bothOn(t)
+	now := time.Now()
+	m, _, pending := testReviser(t, &now)
+	m.PerFlush, m.PerHour = 1, 2
+	bad := &chatFails{chat: "bad@g.us"}
+	m.Attach("whatsapp", bad)
+	e := waEdit
+	e.Chat = "bad@g.us"
+	_ = m.Revise(context.Background(), e)
+	for i := 0; i < 5; i++ {
+		runPending(pending)
+	}
+	for i := 0; i < 3; i++ {
+		g := waEdit
+		g.Chat, g.MessageID = fmt.Sprintf("good%d@g.us", i), fmt.Sprintf("G%d", i)
+		_ = m.Revise(context.Background(), g)
+		runPending(pending)
+	}
+	if len(bad.again) != 2 {
+		t.Errorf("healthy chats read %d times, want 2 (the hourly budget)", len(bad.again))
+	}
+	if bad.tries > 2 {
+		t.Errorf("the failing chat was tried %d times before its wait was over", bad.tries)
+	}
+}
+
+// chatFails fails every re-read of one chat.
+type chatFails struct {
+	rereadLog
+	chat  string
+	tries int
+}
+
+func (c *chatFails) Again(ctx context.Context, chat chatmemory.Chat, ms ...chatmemory.Message) error {
+	if chat.ID == c.chat {
+		c.tries++
+		return errors.New("the model is busy")
+	}
+	return c.rereadLog.Again(ctx, chat, ms...)
+}
+
+// A deletion while a chat is read again, by a second flush that starts and
+// ends meanwhile, still keeps the deleted message's edit from being held
+// again when the first read fails.
+func TestASecondFlushKeepsWhatWasDeleted(t *testing.T) {
+	bothOn(t)
+	now := time.Now()
+	m, _, pending := testReviser(t, &now)
+	m.Store = testStore(t)
+	r := &flushInside{m: m}
+	m.Attach("whatsapp", r)
+	if err := m.Revise(context.Background(), waEdit); err != nil {
+		t.Fatal(err)
+	}
+	runPending(pending)
+	if r.calls == 0 {
+		t.Fatal("never read")
+	}
+	if m.count != 0 {
+		t.Errorf("a deleted message's edit is held again: %d", m.count)
+	}
+	if rows, _ := m.Store.KVList(heldEditsGroup); len(rows) != 0 {
+		t.Errorf("%d edits kept for a deleted message", len(rows))
+	}
+}
+
+// flushInside deletes the message, runs a second flush, then fails.
+type flushInside struct {
+	rereadLog
+	m     *memoryReviser
+	calls int
+}
+
+func (f *flushInside) Again(ctx context.Context, chat chatmemory.Chat, ms ...chatmemory.Message) error {
+	f.calls++
+	if f.calls == 1 {
+		del := waEdit
+		del.Kind, del.Text = comms.RevisionDeleted, ""
+		_ = f.m.Revise(ctx, del)
+		f.m.Flush(ctx)
+		return errors.New("the model is busy")
+	}
+	return f.rereadLog.Again(ctx, chat, ms...)
 }
 
 // fixedRoster says who is in a room, or that it cannot.

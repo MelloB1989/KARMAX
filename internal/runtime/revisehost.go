@@ -65,7 +65,12 @@ const (
 	reviseHoldFor  = time.Minute // edits are held this long before they are read again
 	revisePerFlush = 3           // chats read again per flush
 	revisePerHour  = 30          // chats read again per hour
-	reviseHeld     = 500         // edited messages held at most
+	reviseHeld     = 500         // edited messages held before the fullest chat is read at once
+	// reviseCeiling is how many edited messages are held at most, while
+	// chats cannot be read; past it the oldest edits of the fullest chat go.
+	reviseCeiling = 4 * reviseHeld
+	// reviseBackoffMax is the longest a chat whose re-read failed waits.
+	reviseBackoffMax = time.Hour
 )
 
 // memoryReviser is the comms.Reviser that keeps memory in step with edits
@@ -90,7 +95,21 @@ type memoryReviser struct {
 	count   int                                           // messages in held
 	calls   []time.Time                                   // Again calls in the last hour
 	timer   bool                                          // a flush is scheduled
+	reading map[string]bool                               // being read again now, by heldEditKey
 	gone    map[string]bool                               // deleted while being read again, by heldEditKey
+	urgent  bool                                          // past Held: the next flush is now, for the fullest chat
+	failing map[string]failing                            // chats whose re-read failed, by chatKey
+}
+
+// failing is a chat whose re-read failed: it waits on its own, and its
+// tries are not taken from the budget healthy chats share.
+type failing struct {
+	fails     int
+	notBefore time.Time
+}
+
+func chatKey(service string, chat chatmemory.Chat) string {
+	return service + "\x00" + chat.Account + "\x00" + chat.ID
 }
 
 // heldStore is where held edits are kept (the store's KV memory).
@@ -276,10 +295,12 @@ func (m *memoryReviser) drop(service string, chat chatmemory.Chat, id string) {
 			m.count--
 		}
 	}
-	if m.gone == nil {
-		m.gone = map[string]bool{}
+	if k := heldEditKey(service, chat, id); m.reading[k] {
+		if m.gone == nil {
+			m.gone = map[string]bool{}
+		}
+		m.gone[k] = true
 	}
-	m.gone[heldEditKey(service, chat, id)] = true
 	m.unkeep(service, chat, id)
 }
 
@@ -328,19 +349,43 @@ func (m *memoryReviser) put(service string, chat chatmemory.Chat, s rereader, ms
 	h.msgs[msg.ID], h.edited[msg.ID] = msg, edited
 }
 
-// bound drops the oldest chats' edits past Held; m.mu is held.
+// bound keeps the held edits within reach: past Held the fullest chat is
+// read first, at once, rather than any being dropped; past the ceiling
+// (chats that cannot be read) the oldest edits of the fullest chat go.
+// m.mu is held.
 func (m *memoryReviser) bound() {
-	for m.Held > 0 && m.count > m.Held && len(m.held) > 0 {
-		// Too many held: the oldest chat's edits are not read again. Memory
-		// keeps what they said before, which is what it had without them.
-		old := m.held[0]
-		m.held, m.count = m.held[1:], m.count-len(old.msgs)
-		for id := range old.msgs {
-			m.unkeep(old.service, old.chat, id)
-		}
-		m.Log.Warn("too many edits held; a chat's are not read again",
-			zap.String("service", old.service), zap.Int("messages", len(old.msgs)))
+	if m.Held <= 0 || m.count <= m.Held || len(m.held) == 0 {
+		return
 	}
+	full := 0
+	for i, h := range m.held {
+		if len(h.msgs) > len(m.held[full].msgs) {
+			full = i
+		}
+	}
+	h := m.held[full]
+	m.held = append(append([]*heldChat{h}, m.held[:full]...), m.held[full+1:]...)
+	if ceiling := m.Held * (reviseCeiling / reviseHeld); m.count > ceiling {
+		ids := make([]string, 0, len(h.msgs))
+		for id := range h.msgs {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return h.edited[ids[i]].Before(h.edited[ids[j]]) })
+		n := 0
+		for _, id := range ids {
+			if m.count <= ceiling {
+				break
+			}
+			delete(h.msgs, id)
+			delete(h.edited, id)
+			m.unkeep(h.service, h.chat, id)
+			m.count--
+			n++
+		}
+		m.Log.Warn("too many edits held while chats cannot be read; a chat's oldest are not read again",
+			zap.String("service", h.service), zap.Int("messages", n))
+	}
+	m.urgent = true
 }
 
 // schedule arranges one flush, if none is; m.mu is held.
@@ -349,22 +394,30 @@ func (m *memoryReviser) schedule() {
 		return
 	}
 	m.timer = true
+	wait := m.HoldFor
+	if m.urgent {
+		wait = 0
+	}
 	after := m.After
 	if after == nil {
 		after = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	}
-	after(m.HoldFor, func() {
+	after(wait, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		m.Flush(ctx)
 	})
 }
 
-// Flush reads again up to PerFlush of the held chats, oldest first, within
-// the hourly budget; the rest wait for the next flush.
+// Flush reads again up to PerFlush of the held chats, oldest first (the
+// fullest first when too many are held), within the hourly budget; the rest
+// wait for the next flush. A chat whose re-read failed waits on its own,
+// longer after each failure, and its tries do not use the shared budget.
 func (m *memoryReviser) Flush(ctx context.Context) {
 	m.mu.Lock()
-	m.timer, m.gone = false, nil
+	m.timer = false
+	urgent := m.urgent
+	m.urgent = false
 	now := m.now()
 	recent := m.calls[:0]
 	for _, at := range m.calls {
@@ -374,15 +427,35 @@ func (m *memoryReviser) Flush(ctx context.Context) {
 	}
 	m.calls = recent
 	var take []*heldChat
-	for len(m.held) > 0 && len(take) < m.PerFlush && (m.PerHour <= 0 || len(m.calls) < m.PerHour) {
+	var wait []*heldChat
+	for len(m.held) > 0 && (len(take) < m.PerFlush || (urgent && len(take) == 0)) {
 		h := m.held[0]
-		m.held, m.count = m.held[1:], m.count-len(h.msgs)
+		m.held = m.held[1:]
 		if len(h.msgs) == 0 {
 			continue
 		}
+		f, failed := m.failing[chatKey(h.service, h.chat)]
+		if failed && now.Before(f.notBefore) {
+			wait = append(wait, h)
+			continue
+		}
+		if !failed && m.PerHour > 0 && len(m.calls) >= m.PerHour {
+			wait = append(wait, h)
+			continue
+		}
+		m.count -= len(h.msgs)
 		take = append(take, h)
-		m.calls = append(m.calls, now)
+		if !failed {
+			m.calls = append(m.calls, now)
+		}
+		for id := range h.msgs {
+			if m.reading == nil {
+				m.reading = map[string]bool{}
+			}
+			m.reading[heldEditKey(h.service, h.chat, id)] = true
+		}
 	}
+	m.held = append(wait, m.held...)
 	if len(m.held) > 0 {
 		m.schedule()
 	}
@@ -393,32 +466,53 @@ func (m *memoryReviser) Flush(ctx context.Context) {
 			ms = append(ms, msg)
 		}
 		sort.Slice(ms, func(i, j int) bool { return ms[i].At.Before(ms[j].At) })
-		if err := h.syncer.Again(ctx, h.chat, ms...); err != nil {
+		err := h.syncer.Again(ctx, h.chat, ms...)
+		m.mu.Lock()
+		ck := chatKey(h.service, h.chat)
+		if err != nil {
 			// Held again, behind any newer edit of the same messages, and
-			// read on a later flush; the hourly budget bounds the tries.
-			m.Log.Warn("an edited chat could not be read again; its edits are held for the next flush",
-				zap.String("service", h.service), zap.Error(err))
-			m.mu.Lock()
+			// read when this chat's own wait is over.
+			// Its try goes back to the budget healthy chats share.
+			if _, was := m.failing[ck]; !was && len(m.calls) > 0 {
+				m.calls = m.calls[:len(m.calls)-1]
+			}
+			f := m.failing[ck]
+			f.fails++
+			backoff := m.HoldFor << min(f.fails, 12)
+			if backoff <= 0 || backoff > reviseBackoffMax {
+				backoff = reviseBackoffMax
+			}
+			f.notBefore = m.now().Add(backoff)
+			if m.failing == nil {
+				m.failing = map[string]failing{}
+			}
+			m.failing[ck] = f
+			m.Log.Warn("an edited chat could not be read again; its edits are held and read again later",
+				zap.String("service", h.service), zap.Duration("wait", backoff), zap.Error(err))
 			for _, msg := range ms {
 				if !m.gone[heldEditKey(h.service, h.chat, msg.ID)] {
 					m.put(h.service, h.chat, h.syncer, msg, h.edited[msg.ID])
 				}
 			}
 			m.bound()
-			m.schedule()
-			m.mu.Unlock()
-			continue
-		}
-		m.mu.Lock()
-		for _, msg := range ms {
-			// Let go only when no newer edit of it was held meanwhile.
-			if now := m.find(h.service, h.chat); now != nil {
-				if _, again := now.edited[msg.ID]; again {
-					continue
+		} else {
+			delete(m.failing, ck)
+			for _, msg := range ms {
+				// Let go only when no newer edit of it was held meanwhile.
+				if now := m.find(h.service, h.chat); now != nil {
+					if _, again := now.edited[msg.ID]; again {
+						continue
+					}
 				}
+				m.unkeep(h.service, h.chat, msg.ID)
 			}
-			m.unkeep(h.service, h.chat, msg.ID)
 		}
+		for _, msg := range ms {
+			k := heldEditKey(h.service, h.chat, msg.ID)
+			delete(m.reading, k)
+			delete(m.gone, k)
+		}
+		m.schedule()
 		m.mu.Unlock()
 	}
 }
