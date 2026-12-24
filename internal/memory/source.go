@@ -179,7 +179,7 @@ func SourceOf(evt bus.Event) Source {
 	c, ok := bus.ConversationOf(evt)
 	if evt.Kind == bus.EventCommsMessage {
 		s.Chat, s.Person, s.MessageID = str("channel_id"), str("sender_id"), str("message_id")
-		s.Direct = str("audience") == "dm"
+		s.Direct = str("audience") == "dm" && !SenderUnverified(evt.Payload)
 		if !ok && s.Chat != "" {
 			// A channel that does not name its conversation yet: the chat, on
 			// the account that received it, written as comms' envelope does.

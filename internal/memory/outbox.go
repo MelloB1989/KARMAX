@@ -644,6 +644,9 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, due store.Memo
 	open := map[string]bool{} // facts of rows that are not finished
 	for i, ok := range shown(rows, text) {
 		r := rows[i]
+		if r.Kind == rowAnswer && r.adds() && r.Status == store.OutboxPending {
+			ok = false // its expiry or its standing may have changed, and only a post says that
+		}
 		// In order: a row finished before an earlier one about the same fact
 		// would leave that one to undo it.
 		finished := ok && !o.early(r)

@@ -262,8 +262,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 	if s.Source.At.IsZero() || s.Source.At.After(now) {
 		s.Source.At = now // a clock that runs ahead makes nobody right for longer
 	}
-	// The same message through another login, or as an event names it, is one.
-	message := shortHash("message", s.Source.Chat, s.Source.MessageID)
+	message := shortHash("message", s.Source.Channel, s.Source.Account, s.Source.Chat, s.Source.MessageID)
 	if s.Source.MessageID == "" {
 		b, _ := json.Marshal(s.Claims)
 		message = shortHash("message", s.Source.Conversation, s.Source.At.String(), string(b))
@@ -800,7 +799,7 @@ func (m *Manager) teach(ctx context.Context, f *facts) {
 	for _, i := range todo {
 		n := sp.names[i]
 		cctx, cancel := context.WithTimeout(ctx, remote.cfg.Timeout)
-		_, err := remote.client.LearnTerms(cctx, []gitloom.Term{{Term: n.Means, Aliases: []string{n.Name}}}, remote.cfg.Namespace)
+		err := learnName(cctx, remote, n)
 		cancel()
 		if err == nil {
 			err = f.db.NameTaught(n.ID)
@@ -813,4 +812,25 @@ func (m *Manager) teach(ctx context.Context, f *facts) {
 		sp.names[i].Taught = 1
 		f.mu.Unlock()
 	}
+}
+
+// learnName adds a nickname to its term. Teaching a term writes it anew, so
+// what the vocabulary has of it goes along.
+func learnName(ctx context.Context, g *gitloomBackend, n store.NameRow) error {
+	term := gitloom.Term{Term: n.Means}
+	have, err := g.client.Vocabulary(ctx, &gitloom.VocabOptions{Namespace: g.cfg.Namespace, Like: n.Means})
+	if err != nil && !isAbsent(err) {
+		return err
+	}
+	for _, t := range have {
+		if normal(t.Term) == normal(n.Means) {
+			term = t
+		}
+	}
+	if slices.ContainsFunc(term.Aliases, func(a string) bool { return normal(a) == n.Name }) {
+		return nil
+	}
+	term.Aliases = append(term.Aliases, n.Name)
+	_, err = g.client.LearnTerms(ctx, []gitloom.Term{term}, g.cfg.Namespace)
+	return err
 }

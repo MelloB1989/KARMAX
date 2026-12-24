@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
@@ -28,6 +30,8 @@ type outStore struct {
 	refuse func(content string) int
 	posts  []string // paths, in order
 	bodies []string
+	last   map[string]gitloom.NewMemory // each document as it was last posted
+	terms  []gitloom.Term
 }
 
 // storedAt is one moment: a clock that ticks between two reads would order
@@ -76,9 +80,12 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"status": "ok"})
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/memories":
 		var body struct {
-			Memories []struct{ Path, Content string }
+			Memories []gitloom.NewMemory
 		}
 		_ = decodeJSON(r, &body)
+		if s.last == nil {
+			s.last = map[string]gitloom.NewMemory{}
+		}
 		for _, m := range body.Memories {
 			s.posts, s.bodies = append(s.posts, m.Path), append(s.bodies, m.Content)
 			if s.refuse != nil {
@@ -87,9 +94,19 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			s.last[m.Path] = m
 			s.accept(func() { s.files[m.Path] = m.Content })
 		}
 		writeJSON(w, map[string]any{"written": 1})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/vocab"):
+		writeJSON(w, map[string]any{"terms": s.terms})
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/vocab"):
+		var body struct{ Terms []gitloom.Term }
+		_ = decodeJSON(r, &body)
+		for _, t := range body.Terms { // a term it has is written anew
+			s.terms = append(slices.DeleteFunc(s.terms, func(x gitloom.Term) bool { return x.Term == t.Term }), t)
+		}
+		writeJSON(w, map[string]any{"status": "accepted"})
 	case r.Method == http.MethodDelete:
 		for _, p := range strings.Split(q.Get("path"), ",") {
 			s.posts = append(s.posts, "-"+p)
