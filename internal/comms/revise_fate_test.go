@@ -108,3 +108,39 @@ func revisionRigOn(t *testing.T, ch Channel) (*Manager, *store.Store, *reviserLo
 	mgr.SetReviser(log)
 	return mgr, s, log
 }
+
+// A deleted message delivered again after its row was purged is stored
+// without its words.
+func TestADeletedMessageDeliveredAfterAPurgeIsStoredBlank(t *testing.T) {
+	ch, s, _ := revisionRig(t)
+	deliverAll(t, ch, said("m1", "ana", "pin 1234", time.Minute), deletion("d1", "m1", "ana", 2*time.Minute))
+	if _, err := s.DB().Exec(`DELETE FROM channel_messages WHERE id = 'acct-a/m1'`); err != nil {
+		t.Fatal(err)
+	}
+	deliverAll(t, ch, said("m1", "ana", "pin 1234", time.Minute))
+	if got := rawText(t, s, "m1"); strings.Contains(got, "1234") {
+		t.Errorf("a deleted message's words were stored again: %q", got)
+	}
+}
+
+// An edit memory was not yet told of when the message was deleted is not
+// told after: the deletion takes its words too.
+func TestAnEditNotYetToldIsMootOnceDeleted(t *testing.T) {
+	ch, _, _ := revisionRig(t)
+	mgr := defaultManager.Load()
+	r := &downReviser{down: true}
+	mgr.SetReviser(r)
+	deliverAll(t, ch, said("m1", "ana", "at 4", time.Minute), edit("e1", "m1", "ana", "pin 5678", 2*time.Minute),
+		deletion("d1", "m1", "ana", 3*time.Minute))
+	r.set(false)
+	dueNow(t, mgr.store)
+	mgr.retryRevisions()
+	for _, x := range r.all() {
+		if strings.Contains(x.Text, "5678") {
+			t.Errorf("memory was told the words of a deleted message: %+v", x)
+		}
+	}
+	if got := r.all(); len(got) != 1 || got[0].Kind != RevisionDeleted {
+		t.Errorf("told %+v, want the deletion alone", got)
+	}
+}
