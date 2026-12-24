@@ -12,6 +12,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/chatmemory"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
+	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/internal/workfold"
@@ -29,6 +30,7 @@ import (
 //	KARMAX_MEMORY_CAPTURE=1       read ended and idle sessions every 20 minutes
 //	KARMAX_MEMORY_AUTOFILES=1     keep Claude's own memory files in memory; needs KARMAX_MEMORY_OUTBOX=1
 //	KARMAX_MEMORY_AUTOFILES_MAX   the most new files one sync may add (50)
+//	KARMAX_MEMORY_FACTS=1|told    the memory rules: who said what is kept, and what is so worked out from it
 //	KARMAX_WORK=on                fold finished work, and with KARMAX_MEMORY_OUTBOX, _SCOPES or _RECONCILE
 //	                              keep what expires as notes
 
@@ -95,8 +97,16 @@ func (h *memoryHost) jobs() (out []job) {
 	notes := folds && (compares || memory.OutboxFromEnv() || memory.ScopesFromEnv() != memory.ScopesOff)
 	captures := chatmemory.CaptureFromEnv()
 	files, most := chatmemory.AutoFilesFromEnv()
-	if !folds && !compares && !captures && !files || h.rt.memory == nil {
+	facts := memory.FactsFromEnv()
+	if !folds && !compares && !captures && !files && facts == memory.FactsOff || h.rt.memory == nil {
 		return nil
+	}
+	if facts != memory.FactsOff {
+		cfg := memory.FactsConfig{Mode: facts} // People: the directory of people, once there is one
+		if ask := h.turn("memory-facts"); ask != nil {
+			cfg.Read = chatmemory.NoteReader(ask, memory.OperatorLocation())
+		}
+		h.rt.memory.UseFacts(cfg)
 	}
 	if mode := work.ModeFromEnv(); mode != work.Off {
 		h.record = work.New(h.rt.store, work.Options{Mode: mode, Claims: work.ClaimsFromEnv(), Filter: safety.Mask, Log: h.log})
@@ -301,4 +311,29 @@ func (j factJudge) Reconcile(ctx context.Context, fact memory.MemoryEntry, held 
 		}
 	}
 	return best, nil
+}
+
+// chatBoundary is the company a chat of a service belongs to, by the record of
+// work's map; nil while that is off, and "" for a chat nobody has placed.
+func chatBoundary(st *store.Store, service string, log *zap.Logger) func(chatmemory.Chat) string {
+	mode := work.ModeFromEnv()
+	if mode == work.Off {
+		return nil
+	}
+	record := work.New(st, work.Options{Mode: mode, Filter: safety.Mask, Log: log})
+	return func(c chatmemory.Chat) string {
+		at := work.Arrival{Chats: []string{work.ChatKey(memory.ChatSource(service, c.Account, c.ID, "", "", time.Time{}).Conversation)}}
+		if c.Account != "" {
+			at.Accounts = []string{work.AccountKey(service, c.Account)}
+		}
+		b, err := record.Boundary(context.Background(), at)
+		if err != nil {
+			log.Warn("memory: whose a chat is could not be read", zap.Error(err))
+			return ""
+		}
+		if work.IsIsland(b) {
+			return ""
+		}
+		return b
+	}
 }

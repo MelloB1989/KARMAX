@@ -159,6 +159,9 @@ func (m chatMemory) start(d chatMemoryDeps, src chatmemory.Source, tune func(*ch
 	if m.Revises != "" {
 		src = d.Revisions.withRoster(m.Revises, src)
 	}
+	if memory.FactsFromEnv() != memory.FactsOff {
+		cfg.Facts, cfg.Boundary = true, chatBoundary(d.Store, m.Tag, d.Log)
+	}
 	syncer := chatmemory.New(cfg, src, d.Memory, m.cursors(d.Store), sent,
 		func(ctx context.Context, prompt string) (string, error) { return d.Extract(ctx, m.Loop, prompt) }, d.Log)
 	if m.Revises != "" {
