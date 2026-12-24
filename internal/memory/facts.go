@@ -36,15 +36,25 @@ const (
 	// FactsTold: a fact is used where every reader was told it, in whichever
 	// chat, or where all staff may read what was said.
 	FactsTold
+	// FactsMark: a note is kept as it is, as without the rules; only what it
+	// makes out of date is marked and ended, and a repeat in nearly the same
+	// words is not kept again. A fact is used where it was said, as FactsHere.
+	FactsMark
 )
 
-// FactsFromEnv is KARMAX_MEMORY_FACTS: 1, or told for the wider audience.
+// Learns reports the modes that keep facts apart from notes: Learn is for them.
+func (f FactsMode) Learns() bool { return f == FactsHere || f == FactsTold }
+
+// FactsFromEnv is KARMAX_MEMORY_FACTS: 1, told for the wider audience, or
+// mark to keep notes as they are and only mark what they make out of date.
 func FactsFromEnv() FactsMode {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_FACTS"))) {
 	case "1", "on":
 		return FactsHere
 	case "told":
 		return FactsTold
+	case "mark":
+		return FactsMark
 	}
 	return FactsOff
 }
@@ -100,18 +110,47 @@ type Claim struct {
 	// Asked are two or three ways to ask for it: what a search finds it by.
 	Asked []string
 
+	// From are the numbers of the note's sentences it comes from (see
+	// Sentences), and Words those sentences as they were written. Words are
+	// filled in by the memory from From; a reader need not.
+	From  []int
+	Words string
+
 	of     string // the question it answers, when that is known
 	ifHeld bool   // kept only if it ends or repeats something held
 }
 
 // LastDay is when something that is so until a day ends: with that day, where
-// loc is. It is zero for what is no day.
+// loc is, one second before the first instant of the next day there. It is
+// zero for what is no day. Where a clock change skips midnight the next day
+// starts later than its midnight would ("America/Santiago" on 2026-09-06 at
+// 01:00), and where it repeats an hour at midnight, at the first of the two.
 func LastDay(day string, loc *time.Location) time.Time {
-	t, err := time.ParseInLocation(time.DateOnly, strings.TrimSpace(day), loc)
+	t, err := time.Parse(time.DateOnly, strings.TrimSpace(day)) // the date as written, not as loc moves its midnight
 	if err != nil {
 		return time.Time{}
 	}
-	return t.AddDate(0, 0, 1).Add(-time.Second)
+	if loc == nil {
+		loc = time.UTC
+	}
+	y, m, d := t.Date()
+	next := time.Date(y, m, d+1, 0, 0, 0, 0, loc)
+	want := time.Date(y, m, d+1, 12, 0, 0, 0, time.UTC).Format(time.DateOnly)
+	dayOf := func(x time.Time) string { return x.In(loc).Format(time.DateOnly) }
+	// Clock changes move by minutes, at most a few hours: search by the minute.
+	for range 4 * 60 {
+		if dayOf(next) >= want {
+			break
+		}
+		next = next.Add(time.Minute)
+	}
+	for range 4 * 60 {
+		if dayOf(next.Add(-time.Minute)) < want {
+			break
+		}
+		next = next.Add(-time.Minute)
+	}
+	return next.Add(-time.Second)
 }
 
 // Reading is what a written note comes to: the claims in it, and what becomes
@@ -120,6 +159,15 @@ type Reading struct {
 	Claims []Claim
 	Drop   string    // why it is not worth keeping, but for a claim that ends one that is held
 	Note   time.Time // it tells more than the claims, and is kept until then
+	// Dropped are the sentences of the note that no claim holds, by number,
+	// each with why it is not kept.
+	Dropped []Dropped
+}
+
+// Dropped is a sentence a reader left out, and why.
+type Dropped struct {
+	N   int    `json:"n"`
+	Why string `json:"why"`
 }
 
 // Room is who reads a chat, by login.
@@ -272,7 +320,7 @@ func (sp *space) ids() []string {
 // Learn takes in what messages claim.
 func (m *Manager) Learn(ctx context.Context, said ...Said) error {
 	f := m.rules()
-	if !f.on() {
+	if !f.on() || f.Mode == FactsMark { // mark keeps what is said as it is
 		return ErrFactsOff
 	}
 	f.learning.Lock()
@@ -441,7 +489,7 @@ func (m *Manager) learnOnce(ctx context.Context, f *facts, s Said, again bool) (
 			at, cl.Kind, cl.Until = cl.Until, KindEnded, time.Time{}
 		}
 		t := telling{ID: shortHash(message, fmt.Sprint(i), string(cl.Kind), cl.What, cl.Value), Message: message, Kind: cl.Kind, About: cl.About, Handle: cl.Handle, What: cl.What, Value: cl.Value,
-			Text: cl.Text, Asked: cl.Asked, By: by.ID, ByName: s.Name, Place: s.Place, At: at, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
+			Text: cl.Text, Words: cl.Words, Asked: cl.Asked, By: by.ID, ByName: cmp.Or(s.Name, by.Name), Place: s.Place, At: at, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
 		t.Subject = f.subject(sp, src, cl)
 		t.Outsider = !known && t.Subject != by.ID // what they say of themselves is theirs to say
 		var ends []telling                        // what it makes out of date elsewhere
@@ -509,6 +557,14 @@ func (m *Manager) learnOnce(ctx context.Context, f *facts, s Said, again bool) (
 			q := sp.question(t.Question) // so that the next claim finds it
 			q.said = append(slices.DeleteFunc(slices.Clone(q.said), func(x telling) bool { return x.ID == t.ID }), t)
 			f.fill(sp, q)
+			if !t.Outsider { // an outsider's claim of the subject may now be acted on
+				for _, id := range sp.ids() {
+					if o := sp.questions[id]; o != q && len(o.said) > 0 && o.said[0].Subject == t.Subject && slices.ContainsFunc(o.values, func(v *heldValue) bool { return v.claim }) {
+						f.fill(sp, o)
+						touched[id] = true
+					}
+				}
+			}
 			f.mu.Unlock()
 			touched[t.Question] = true
 		}
@@ -816,6 +872,11 @@ func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, p
 			take(q, askedAbout)
 		}
 	}
+	if f.off&RuleLinkBySubject == 0 {
+		for _, q := range sp.linked(t) {
+			take(q, len(held)+1)
+		}
+	}
 	limit := len(held) + askedNear
 	near := sp.rank(clipText(t.About+" "+t.What+" "+t.Text, 300), nil)
 	if remote != nil {
@@ -977,7 +1038,8 @@ func (q *question) documents(now time.Time, loc *time.Location) []MemoryEntry {
 				continue
 			}
 			seen[b] = true
-			e := MemoryEntry{Role: "facts", Content: oneLine(t.Text), Tags: []string{t.About + " " + t.What}, Cues: t.Asked, Importance: 3, OccurredAt: v.from, Source: t.Source}
+			t.Words = wordsOf(v.said, func(x telling) bool { return x.Source.Boundary == b }, "")
+			e := MemoryEntry{Role: "facts", Content: oneLine(t.Text) + t.said(), Tags: []string{t.About + " " + t.What}, Cues: t.Asked, Importance: 3, OccurredAt: v.from, Source: t.Source}
 			if b != "" {
 				e.Tags = append(e.Tags, "boundary:"+b)
 			}

@@ -227,8 +227,11 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	rules := m.rules()
 	if rules.on() && rules.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
 		return rules.logOnly(m, entry)
-	} else if rules.on() && rules.Read != nil {
+	} else if rules.on() && rules.Read != nil && rules.Mode != FactsMark {
 		if saved, done, err := m.saveClaims(ctx, rules, entry); done {
+			if err == nil && saved.State != SaveDropped {
+				err = m.overNotes(ctx, entry)
+			}
 			return saved, err
 		}
 	}

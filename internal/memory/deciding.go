@@ -137,6 +137,16 @@ func (m *Manager) saveJudged(ctx context.Context, rules *facts, entry MemoryEntr
 	})
 }
 
+// overNotes forgets the notes in the words of a fact that is kept as claims.
+func (m *Manager) overNotes(ctx context.Context, entry MemoryEntry) error {
+	notes, newer, err := m.notesSaying(ctx, entry)
+	if err != nil || newer != nil || len(notes) == 0 {
+		return err
+	}
+	_, _, err = m.write(entry.Content, 0, false, func() (Saved, error) { return Saved{}, forgetNotes(ctx, m.noteStore(), notes) })
+	return err
+}
+
 // says is the verdict on a fact that is held as it is told, or was told later
 // than now: nothing is written.
 func says(handle, text string, e MemoryEntry) verdict {

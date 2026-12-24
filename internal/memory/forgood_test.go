@@ -22,7 +22,7 @@ func TestForGoodAndUntil(t *testing.T) {
 		return e
 	}
 	sharing := func(told, end time.Time) MemoryEntry { // in the document of its subject
-		e := dated(stall, told, end)
+		e := withEnd(stall, told, end)
 		e.Category, e.EndsApart = "task", false
 		return e
 	}
@@ -30,15 +30,15 @@ func TestForGoodAndUntil(t *testing.T) {
 		said []MemoryEntry
 		end  time.Time
 	}{
-		"until, for good":               {[]MemoryEntry{dated(stall, at(-50), at(90)), lasting(stall, at(-20))}, time.Time{}},
-		"until, for good as a task":     {[]MemoryEntry{dated(stall, at(-50), at(90)), task(at(-20))}, time.Time{}},
+		"until, for good":               {[]MemoryEntry{withEnd(stall, at(-50), at(90)), lasting(stall, at(-20))}, time.Time{}},
+		"until, for good as a task":     {[]MemoryEntry{withEnd(stall, at(-50), at(90)), task(at(-20))}, time.Time{}},
 		"until, for good, one document": {[]MemoryEntry{sharing(at(-50), at(90)), task(at(-20))}, time.Time{}},
 		"twice for good":                {[]MemoryEntry{sharing(at(-50), at(90)), task(at(-20)), task(at(-10))}, time.Time{}},
-		"until, for good before that":   {[]MemoryEntry{dated(stall, at(-20), at(90)), lasting(stall, at(-50))}, at(90)},
-		"for good, until":               {[]MemoryEntry{lasting(stall, at(-50)), dated(stall, at(-20), at(90))}, at(90)},
-		"for good as a task, until":     {[]MemoryEntry{task(at(-50)), dated(stall, at(-20), at(90))}, at(90)},
-		"for good, until before that":   {[]MemoryEntry{lasting(stall, at(-20)), dated(stall, at(-50), at(90))}, time.Time{}},
-		"back and forth":                {[]MemoryEntry{lasting(stall, at(-50)), dated(stall, at(-40), at(90)), lasting(stall, at(-30)), dated(stall, at(-20), at(60))}, at(60)},
+		"until, for good before that":   {[]MemoryEntry{withEnd(stall, at(-20), at(90)), lasting(stall, at(-50))}, at(90)},
+		"for good, until":               {[]MemoryEntry{lasting(stall, at(-50)), withEnd(stall, at(-20), at(90))}, at(90)},
+		"for good as a task, until":     {[]MemoryEntry{task(at(-50)), withEnd(stall, at(-20), at(90))}, at(90)},
+		"for good, until before that":   {[]MemoryEntry{lasting(stall, at(-20)), withEnd(stall, at(-50), at(90))}, time.Time{}},
+		"back and forth":                {[]MemoryEntry{lasting(stall, at(-50)), withEnd(stall, at(-40), at(90)), lasting(stall, at(-30)), withEnd(stall, at(-20), at(60))}, at(60)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			bothWays(t, "RECONCILE", func(t *testing.T, r *endRig) {
@@ -69,7 +69,7 @@ func TestAnEndForWhatWasHeldForGood(t *testing.T) {
 					if over {
 						end = now.Add(-time.Hour)
 					}
-					r.save(dated(stall, now.Add(-20*time.Hour), end))
+					r.save(withEnd(stall, now.Add(-20*time.Hour), end))
 					r.flush()
 					if over {
 						r.until("over", func() bool { return len(r.live(stall)) == 0 })
@@ -101,7 +101,7 @@ func TestForGoodAndUntilInANote(t *testing.T) {
 			}
 			r.save(lasting(stall, at(-50)))
 			r.ends("for good", stall, time.Time{})
-			if _, err := r.m.AddNote(context.Background(), dated(stall, at(-40), at(90))); err != nil {
+			if _, err := r.m.AddNote(context.Background(), withEnd(stall, at(-40), at(90))); err != nil {
 				t.Fatal(err)
 			}
 			r.flush()
@@ -145,7 +145,7 @@ func TestAnEndedRowOutlivesWhatItQueued(t *testing.T) {
 	r.m.reconcile = &decider{verdict: VerdictUpdates, of: "open", p: 1}
 	r.hold("incidents/2026/12/other-until-2026-12-28.md", stall, now.Add(-90*time.Hour), now.Add(90*time.Hour))
 	r.takesWrites(false)
-	if _, err := r.m.Save(context.Background(), dated("The stall in the yard closed on Monday.", now, time.Now().Add(700*time.Millisecond))); err != nil {
+	if _, err := r.m.Save(context.Background(), withEnd("The stall in the yard closed on Monday.", now, time.Now().Add(700*time.Millisecond))); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Second)

@@ -159,7 +159,7 @@ func (m chatMemory) start(d chatMemoryDeps, src chatmemory.Source, tune func(*ch
 	if m.Revises != "" {
 		src = d.Revisions.withRoster(m.Revises, src)
 	}
-	if memory.FactsFromEnv() != memory.FactsOff {
+	if memory.FactsFromEnv().Learns() { // else what is said is kept in notes
 		cfg.Facts, cfg.Boundary = true, chatBoundary(d.Store, m.Tag, d.Log)
 	}
 	syncer := chatmemory.New(cfg, src, d.Memory, m.cursors(d.Store), sent,

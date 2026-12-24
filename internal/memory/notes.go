@@ -103,7 +103,42 @@ func (m *Manager) AddNote(ctx context.Context, entry MemoryEntry) (work.Note, er
 		}
 		return v, nil
 	})
+	if f := m.rules(); err == nil && f.on() && f.Mode.Learns() {
+		err = m.answersEnd(ctx, f, entry)
+	}
 	return kept, err
+}
+
+// answersEnd tells the memory rules that what they hold in the words of a note
+// ends with it. One that was told after the note, or ends then, is left.
+func (m *Manager) answersEnd(ctx context.Context, f *facts, entry MemoryEntry) error {
+	hash := factHash(strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, "")))
+	at := EventTime(entry)
+	var claims []Claim
+	f.mu.Lock()
+	sp, err := f.space(m.namespace)
+	if err == nil {
+		for _, id := range sp.ids() {
+			for _, v := range sp.questions[id].values {
+				if !v.live() || len(v.said) == 0 || oneEnd(v.until, *entry.ExpiresAt) {
+					continue
+				}
+				t := v.said[len(v.said)-1]
+				if factHash(t.Text) != hash && factHash(t.Words) != hash || at.Before(t.At) {
+					continue
+				}
+				claims = append(claims, Claim{About: t.About, Handle: t.Handle, What: t.What, Value: t.Value, Text: t.Text, Asked: t.Asked,
+					Kind: KindStated, Until: *entry.ExpiresAt, of: id})
+			}
+		}
+	}
+	f.mu.Unlock()
+	if err != nil || len(claims) == 0 {
+		return err
+	}
+	s := entry.Source
+	s.MessageID, s.At = s.MessageID+":ends:"+hash, at
+	return m.Learn(ctx, Said{Source: s, Claims: claims})
 }
 
 // keepNote adds a note and remembers where it is and when it was told.

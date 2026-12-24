@@ -31,6 +31,7 @@ import (
 //	KARMAX_MEMORY_AUTOFILES=1     keep Claude's own memory files in memory; needs KARMAX_MEMORY_OUTBOX=1
 //	KARMAX_MEMORY_AUTOFILES_MAX   the most new files one sync may add (50)
 //	KARMAX_MEMORY_FACTS=1|told    the memory rules: who said what is kept, and what is so worked out from it
+//	KARMAX_MEMORY_FACTS=mark      notes stay as they are, and what they make out of date is marked
 //	KARMAX_WORK=on                fold finished work, and with KARMAX_MEMORY_OUTBOX, _SCOPES or _RECONCILE
 //	                              keep what expires as notes
 
@@ -111,7 +112,7 @@ func (h *memoryHost) jobs() (out []job) {
 	if mode := work.ModeFromEnv(); mode != work.Off {
 		h.record = work.New(h.rt.store, work.Options{Mode: mode, Claims: work.ClaimsFromEnv(), Filter: safety.Mask, Log: h.log})
 	}
-	if compares {
+	if compares || facts != memory.FactsOff { // the rules ask it too
 		h.rt.memory.UseReconciler(factJudge{h.decide}, memory.ReconcileConfig{Merge: merge})
 	}
 	if notes {

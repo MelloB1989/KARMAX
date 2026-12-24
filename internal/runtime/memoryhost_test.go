@@ -410,7 +410,7 @@ func TestFactJudge(t *testing.T) {
 // KARMAX_MEMORY_FACTS turns the memory rules on for the manager and for every
 // loop that reads chats, and unset it does for none.
 func TestMemoryFactsSwitch(t *testing.T) {
-	for v, want := range map[string]memory.FactsMode{"": memory.FactsOff, "1": memory.FactsHere, "told": memory.FactsTold} {
+	for v, want := range map[string]memory.FactsMode{"": memory.FactsOff, "1": memory.FactsHere, "told": memory.FactsTold, "mark": memory.FactsMark} {
 		rt := memoryRuntime(t)
 		t.Setenv("KARMAX_MEMORY_FACTS", v)
 		h := rt.newMemoryHost(nil)
@@ -479,12 +479,11 @@ func (quietKit) Logf(string, ...any) {}
 // A chat's messages reach memory as who said what only with the switch, and
 // under the company its account is mapped to.
 func TestChatMemoryLoopFollowsTheFactsSwitch(t *testing.T) {
-	for _, on := range []bool{false, true} {
+	for _, facts := range []string{"", "mark", "1"} { // mark keeps notes, as unset does
+		on := facts == "1"
 		rt := memoryRuntime(t)
 		t.Setenv("KARMAX_WORK", "shadow")
-		if on {
-			t.Setenv("KARMAX_MEMORY_FACTS", "1")
-		}
+		t.Setenv("KARMAX_MEMORY_FACTS", facts)
 		if _, err := work.New(rt.store, work.Options{Mode: work.Shadow}).SetMapping(context.Background(), work.AccountKey("gchat", "ops@acme.example"), "acme"); err != nil {
 			t.Fatal(err)
 		}
@@ -503,7 +502,7 @@ func TestChatMemoryLoopFollowsTheFactsSwitch(t *testing.T) {
 		}
 		switch {
 		case !on && (len(o.learned) != 0 || o.recalls == 0):
-			t.Errorf("unset: learned %+v after %d recalls, want the old way", o.learned, o.recalls)
+			t.Errorf("not on: learned %+v after %d recalls, want the old way", o.learned, o.recalls)
 		case on && (len(o.learned) != 1 || len(o.learned[0].Claims) != 1 || o.learned[0].Source.Boundary != "acme"):
 			t.Errorf("on: learned %+v, want one claim of acme's", o.learned)
 		}

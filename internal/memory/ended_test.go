@@ -55,7 +55,7 @@ func bothWays(t *testing.T, on string, run func(t *testing.T, r *endRig)) {
 	}
 }
 
-func dated(text string, told, end time.Time) MemoryEntry {
+func withEnd(text string, told, end time.Time) MemoryEntry {
 	return MemoryEntry{Content: text, Category: "context", Tags: []string{"stall"}, OccurredAt: told, ExpiresAt: &end, EndsApart: true, Source: Internal("t")}
 }
 
@@ -156,7 +156,7 @@ func TestAFactThatIsOverIsNotStored(t *testing.T) {
 		bothWays(t, on, func(t *testing.T, r *endRig) {
 			now := time.Now()
 			for _, apart := range []bool{true, false} {
-				e := dated(stall, now.Add(-70*time.Hour), now.Add(-time.Hour))
+				e := withEnd(stall, now.Add(-70*time.Hour), now.Add(-time.Hour))
 				e.EndsApart = apart
 				if got := r.save(e); got.State != SaveOver || got.ExpiryLost {
 					t.Errorf("%+v", got)
@@ -169,7 +169,7 @@ func TestAFactThatIsOverIsNotStored(t *testing.T) {
 	}
 	// Without a switch it is kept, as ever.
 	bothWays(t, "", func(t *testing.T, r *endRig) {
-		if got := r.save(dated(stall, time.Now(), time.Now().Add(-time.Hour))); got.State == SaveOver {
+		if got := r.save(withEnd(stall, time.Now(), time.Now().Add(-time.Hour))); got.State == SaveOver {
 			t.Errorf("%+v", got)
 		}
 		r.ends("no switch", stall, time.Time{})
@@ -181,7 +181,7 @@ func TestAFactThatIsOverIsNotStored(t *testing.T) {
 func TestAFactThatEndedOnItsWayIsDropped(t *testing.T) {
 	r := newEndRig(t, true, "CAPTURE")
 	r.takesWrites(false)
-	if _, err := r.m.Save(context.Background(), dated(stall, time.Now(), time.Now().Add(700*time.Millisecond))); err != nil {
+	if _, err := r.m.Save(context.Background(), withEnd(stall, time.Now(), time.Now().Add(700*time.Millisecond))); err != nil {
 		t.Fatal(err)
 	}
 	if !r.recalled(stall) {
@@ -235,7 +235,7 @@ func TestAFactThatIsOverStillCorrects(t *testing.T) {
 						end = time.Now().Add(700 * time.Millisecond)
 						r.takesWrites(false)
 					}
-					got, err := r.m.Save(context.Background(), dated(moved, now.Add(-2*time.Hour), end))
+					got, err := r.m.Save(context.Background(), withEnd(moved, now.Add(-2*time.Hour), end))
 					if err != nil || (got.State == SaveOver) == late {
 						t.Fatalf("%+v, %v", got, err)
 					}
@@ -261,15 +261,15 @@ func TestAFactThatIsOverStillCorrects(t *testing.T) {
 func TestAnEndThatIsPastEndsWhatIsHeld(t *testing.T) {
 	bothWays(t, "CAPTURE", func(t *testing.T, r *endRig) {
 		now := time.Now()
-		r.save(dated(stall, now.Add(-50*time.Hour), now.Add(90*time.Hour)))
+		r.save(withEnd(stall, now.Add(-50*time.Hour), now.Add(90*time.Hour)))
 		r.ends("held", stall, now.Add(90*time.Hour))
 		// An older telling is not the last word.
-		if got := r.save(dated(stall, now.Add(-60*time.Hour), now.Add(-time.Hour))); got.State != SaveOver {
+		if got := r.save(withEnd(stall, now.Add(-60*time.Hour), now.Add(-time.Hour))); got.State != SaveOver {
 			t.Errorf("%+v", got)
 		}
 		time.Sleep(50 * time.Millisecond)
 		r.ends("an older telling", stall, now.Add(90*time.Hour))
-		if got := r.save(dated(stall, now.Add(-40*time.Hour), now.Add(-time.Hour))); got.State != SaveOver || !r.outbox && got.Was != stall {
+		if got := r.save(withEnd(stall, now.Add(-40*time.Hour), now.Add(-time.Hour))); got.State != SaveOver || !r.outbox && got.Was != stall {
 			t.Errorf("%+v", got)
 		}
 		r.until("ended", func() bool { return len(r.live(stall)) == 0 })
@@ -329,7 +329,7 @@ func TestAWrongDayToComeDoesNotDelayTheEnd(t *testing.T) {
 			"a day ahead": now.Add(24 * time.Hour), "just now": now, "long ago": now.AddDate(-40, 0, 0), "no day": {}} {
 			text := "Seen " + name + "."
 			end := now.Add(5 * time.Hour)
-			e := dated(text, told, end)
+			e := withEnd(text, told, end)
 			e.Tags = []string{name} // a document each: every write of one may move its end by a second
 			r.save(e)
 			r.ends(name, text, end)
@@ -343,23 +343,23 @@ func TestAChangedEndMovesTheEnd(t *testing.T) {
 	bothWays(t, "CAPTURE", func(t *testing.T, r *endRig) {
 		now := time.Now()
 		at := func(h int) time.Time { return now.Add(time.Duration(h) * time.Hour) }
-		r.save(dated(stall, at(-60), at(200)))
+		r.save(withEnd(stall, at(-60), at(200)))
 		r.ends("first", stall, at(200))
-		r.save(dated(stall, at(-50), at(60)))
+		r.save(withEnd(stall, at(-50), at(60)))
 		r.ends("earlier", stall, at(60))
-		r.save(dated(stall, at(-40), at(300)))
+		r.save(withEnd(stall, at(-40), at(300)))
 		r.ends("later", stall, at(300))
-		r.save(dated(stall, at(-45), at(100)))
+		r.save(withEnd(stall, at(-45), at(100)))
 		time.Sleep(50 * time.Millisecond)
 		r.ends("an older telling", stall, at(300))
 		n := len(r.st.log)
-		r.save(dated(stall, at(-39), at(300)))
+		r.save(withEnd(stall, at(-39), at(300)))
 		time.Sleep(50 * time.Millisecond)
 		if len(r.st.log) != n {
 			t.Errorf("the same end was written again: %q", r.st.log)
 		}
 		// Told by another subject, in another month.
-		e := dated(stall, now.AddDate(0, 0, 40), now.AddDate(0, 0, 60))
+		e := withEnd(stall, now.AddDate(0, 0, 40), now.AddDate(0, 0, 60))
 		e.Tags = []string{"yard"}
 		r.save(e)
 		r.ends("another month", stall, now.AddDate(0, 0, 60))
@@ -376,17 +376,17 @@ func TestAnEndADayLaterIsAnotherEnd(t *testing.T) {
 			}
 			now := time.Now()
 			at := func(h int) time.Time { return now.Add(time.Duration(h) * time.Hour) }
-			r.save(dated(stall, at(-60), at(100)))
+			r.save(withEnd(stall, at(-60), at(100)))
 			r.ends("first", stall, at(100))
 			n := len(r.st.log)
-			r.save(dated(stall, at(-50), at(100).Add(30*time.Minute)))
+			r.save(withEnd(stall, at(-50), at(100).Add(30*time.Minute)))
 			time.Sleep(50 * time.Millisecond)
 			if len(r.st.log) != n {
 				t.Errorf("half an hour later was written: %q", r.st.log)
 			}
-			r.save(dated(stall, at(-40), at(124)))
+			r.save(withEnd(stall, at(-40), at(124)))
 			r.ends("a day later", stall, at(124))
-			r.save(dated(stall, at(-30), at(100)))
+			r.save(withEnd(stall, at(-30), at(100)))
 			r.ends("and back", stall, at(100))
 		})
 	}
@@ -412,7 +412,7 @@ func TestAChangedEndInOtherWords(t *testing.T) {
 				const old = "incidents/2026/12/stall.md"
 				r.hold(old, c.doc, now.Add(-90*time.Hour), now.Add(90*time.Hour))
 				r.m.reconcile = &decider{verdict: VerdictSame, of: "is open", p: 1}
-				e := dated(c.text, now.Add(-time.Hour), now.Add(200*time.Hour))
+				e := withEnd(c.text, now.Add(-time.Hour), now.Add(200*time.Hour))
 				if c.twin {
 					r.hold(PathFor(e, nil), c.text, e.OccurredAt, *e.ExpiresAt)
 				}
@@ -453,7 +453,7 @@ func TestAChangedEndMovesANote(t *testing.T) {
 			}
 			add := func(message string, told, end int) {
 				t.Helper()
-				in := dated(stall, now.Add(time.Duration(told)*time.Hour), now.Add(time.Duration(end)*time.Hour))
+				in := withEnd(stall, now.Add(time.Duration(told)*time.Hour), now.Add(time.Duration(end)*time.Hour))
 				in.Source.MessageID = message
 				if _, err := r.m.AddNote(context.Background(), in); err != nil {
 					t.Fatal(err)
@@ -483,7 +483,7 @@ func TestAChangedEndMovesANote(t *testing.T) {
 			if got := strings.Join(ends(), " "); got != want {
 				t.Errorf("after a sweep: ends %q, want %q", got, want)
 			}
-			if got := r.save(dated(stall, now.Add(-time.Hour), time.Now().Add(-time.Minute))); got.State != SaveOver || len(ends()) != 0 {
+			if got := r.save(withEnd(stall, now.Add(-time.Hour), time.Now().Add(-time.Minute))); got.State != SaveOver || len(ends()) != 0 {
 				t.Errorf("an end that is past: %+v, notes %q", got, ends())
 			}
 		})

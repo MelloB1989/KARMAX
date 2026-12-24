@@ -27,11 +27,12 @@ import (
 // edits costs a few model calls, not one each. The same switch gives the
 // loops a roster, so who was in a room decides who may be told what was said
 // in it. All of it runs only with KARMAX_COMMS_REVISIONS=1 and
-// KARMAX_MEMORY_FACTS on; with either off nothing here is wired.
+// KARMAX_MEMORY_FACTS=1 or told; otherwise nothing here is wired: with
+// =mark memory does not know which message a note came from.
 
 // memoryRevisions reports whether edits and deletions reach memory.
 func memoryRevisions() bool {
-	return comms.Revisions() && memory.FactsFromEnv() != memory.FactsOff
+	return comms.Revisions() && memory.FactsFromEnv().Learns()
 }
 
 // rereader is the part of a chat-memory syncer that revisions reach.

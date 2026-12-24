@@ -300,8 +300,13 @@ func TestANoteIsTakenApart(t *testing.T) {
 	if err != nil || len(got.Claims) != 2 || got.Claims[0].What != "role" || got.Claims[0].Asked[0] != "Who runs delivery?" || !got.Claims[1].Until.Equal(time.Date(2026, 11, 14, 23, 59, 59, 0, time.UTC)) {
 		t.Errorf("%+v, %v", got, err)
 	}
-	if p := ask.prompts[0]; !strings.Contains(p, "SUBJECT: omar\nWRITTEN: 2026-10-29\nNOTE:\nOmar leads") {
+	if p := ask.prompts[0]; !strings.Contains(p, "SUBJECT: omar\nWRITTEN: 2026-10-29\nNOTE:\n[1] Omar leads") {
 		t.Errorf("prompt: %s", p)
+	}
+	// The sentences a fact comes from, and those left out and why, are read.
+	if got, err := readNote(`{"note":"facts","facts":[{"fact":"Omar leads delivery.","about":"Omar","matter":"role","value":"leads delivery","kind":"stated","from":[1]}],"dropped":[{"n":2,"why":"small talk"}]}`,
+		"Omar leads delivery. Thanks all.", t0, time.UTC); err != nil || len(got.Claims) != 1 || !slices.Equal(got.Claims[0].From, []int{1}) || len(got.Dropped) != 1 || got.Dropped[0] != (memory.Dropped{N: 2, Why: "small talk"}) {
+		t.Errorf("sentences: %+v, %v", got, err)
 	}
 	for _, why := range []string{"more than facts", "a secret"} {
 		if got, err := read(context.Background(), note); len(got.Claims) != 0 || got.Drop != "" || !got.Note.IsZero() || err != nil {

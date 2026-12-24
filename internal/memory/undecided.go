@@ -373,12 +373,32 @@ func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparin
 	if near == nil {
 		near = m.near(ctx, e, cfg.Candidates, how.may)
 	}
-	near = slices.DeleteFunc(slices.Clone(near), func(h held) bool {
+	near = slices.Clone(near)
+	if f.off&RuleLinkBySubject == 0 { // and those that name what it names
+		if names := namedIn("", e.Content); len(names) > 0 {
+			by := e
+			by.Content = strings.Join(names, " ")
+			for _, h := range m.near(ctx, by, askedLinked, how.may) {
+				if !slices.ContainsFunc(near, func(x held) bool { return x.path == h.path && factHash(x.fact.text()) == factHash(h.fact.text()) }) {
+					near = append(near, h)
+				}
+			}
+		}
+	}
+	near = slices.DeleteFunc(near, func(h held) bool {
 		return docKey(m.namespace, h.path) == how.but.Name && factHash(h.fact.text()) == factHash(how.but.Means)
 	})
 	at := EventTime(e)
 	if at.IsZero() || at.After(f.now()) {
 		at = f.now()
+	}
+	if f.off&RuleNearRepeat == 0 { // a repeat word for word is known without a model
+		for i := range near {
+			if nearSame(e.Content, near[i].fact.text()) && (!endsAsAWhole(near[i].path) || how.ends) {
+				c.same = &near[i]
+				return c, nil
+			}
+		}
 	}
 	for len(near) > 0 && len(c.was) < 3 {
 		shown := make([]Candidate, len(near))
@@ -393,6 +413,8 @@ func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparin
 		switch {
 		case i < 0:
 			return c, nil
+		case d.Verdict == VerdictSame && f.off&RuleDistinctValues == 0 && addsNumber(e.Content, near[i].fact.text()):
+			return c, nil // another number, date or amount is never the same
 		case d.Verdict == VerdictSame && d.P >= cfg.Same && endsAsAWhole(near[i].path) && !how.ends:
 			return c, nil // that one is forgotten some day, this is to stay
 		case d.Verdict == VerdictSame && d.P >= cfg.Same:
@@ -427,7 +449,15 @@ func (m *Manager) besides(ctx context.Context, f *facts, e MemoryEntry) (v verdi
 			return says("", "", e), nil // it was so then, and is known to be over
 		}
 		how.marks = marks
-		if v := m.again(ctx, inTheWords(how.near, e), e); v.do != nil {
+		same := inTheWords(how.near, e)
+		if len(same) == 0 && f.off&RuleNearRepeat == 0 {
+			for _, h := range how.near {
+				if nearSame(e.Content, h.fact.text()) {
+					same = append(same, h)
+				}
+			}
+		}
+		if v := m.again(ctx, same, e); v.do != nil {
 			return f.holding(m, v, marks), nil
 		}
 	}
@@ -443,6 +473,11 @@ func (m *Manager) besides(ctx context.Context, f *facts, e MemoryEntry) (v verdi
 			c.was = nil
 		}
 		return m.ended(f, c.was, e), nil
+	}
+	if c.same != nil && len(c.was) == 0 && endsExactly() {
+		if v := m.again(ctx, []held{*c.same}, e); v.do != nil { // it may end otherwise now
+			return f.holding(m, v, how.marks), nil
+		}
 	}
 	if c.same != nil && len(c.was) == 0 {
 		return verdict{do: func() (Saved, error) {
@@ -607,6 +642,24 @@ func closest(text string, held []Candidate) []string {
 	var out []string
 	for _, h := range held[:min(len(held), aheadOf)] {
 		out = append(out, h.ID)
+	}
+	return out
+}
+
+// enders are, by plain document, the questions whose news ended it. f.mu is
+// held.
+func (sp *space) enders() map[string][]*question {
+	by := map[string]*question{}
+	for _, id := range sp.ids() {
+		for _, t := range sp.questions[id].said {
+			by[t.Message] = sp.questions[id]
+		}
+	}
+	out := map[string][]*question{}
+	for _, n := range sp.names {
+		if q := by[n.Boundary]; n.Kind == nameEnded && q != nil && !slices.Contains(out[n.Name], q) {
+			out[n.Name] = append(out[n.Name], q)
+		}
 	}
 	return out
 }
