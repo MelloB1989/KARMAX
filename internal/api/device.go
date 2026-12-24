@@ -375,7 +375,8 @@ func (s *Server) registerDeviceRoutes(mux *http.ServeMux) {
 }
 
 // requireFull refuses anything but the operator's full token (or auth
-// disabled). The browser token passes auth() but must not mint pairings.
+// disabled). auth() already refuses the browser token on these routes; this
+// holds even if one of them is ever added to browserScopedRoutes.
 func (s *Server) requireFull(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if scopeFromContext(r.Context()) != scopeFull {

@@ -41,8 +41,9 @@ type Server struct {
 	port  int
 	token string
 	// browserToken is a second, narrower credential: a caller authenticated
-	// with it may run ONLY the tools in browserScopedTools, never the full
-	// tool surface s.token grants. "" means no scoped token was configured —
+	// with it reaches ONLY the routes in browserScopedRoutes, and through them
+	// ONLY the tools in browserScopedTools, never the full surface s.token
+	// grants. "" means no scoped token was configured —
 	// scoped auth is simply unavailable, not silently widened.
 	browserToken string
 	agents       *agent.Registry
@@ -186,8 +187,9 @@ func (s *Server) SetChatTurn(fn func(ctx context.Context, conversationID, messag
 // New builds the API server. token (from KARMAX_API_TOKEN) gates everything
 // except /api/ping; an empty token disables auth (development only).
 // browserToken, when non-empty, is a second bearer credential accepted
-// alongside token — but a request authenticated with it may only call the
-// tools in browserScopedTools (see auth and handleCallTool). It exists so a
+// alongside token — but a request authenticated with it may only use the
+// routes in browserScopedRoutes and call the tools in browserScopedTools
+// (see auth and handleCallTool). It exists so a
 // harness KARMAX spawns can be handed something that reaches this engine's
 // API without also being able to drive every connector.
 func New(addr string, port int, token string, browserToken string, agents *agent.Registry, s *store.Store, sched *scheduler.Scheduler, mem *memory.ManagerFactory, cfg *config.KarmaxConfig, log *zap.Logger) *Server {
@@ -317,15 +319,27 @@ const (
 	// meant unrestricted, and stays that way.
 	scopeFull toolScope = iota
 	// scopeBrowserOnly is a request authenticated with s.browserToken: only
-	// the tools in browserScopedTools are permitted. See handleCallTool and
-	// handleListTools.
+	// the routes in browserScopedRoutes (see auth) and the tools in
+	// browserScopedTools (see handleCallTool and handleListTools) are
+	// permitted.
 	scopeBrowserOnly
 	// scopeDevice is a paired phone's own token: only the routes wrapped in
 	// appAuth, and no tool at all.
 	scopeDevice
 )
 
-// browserScopedTools is the entire grant a browser-scoped token carries.
+// browserScopedRoutes are the only routes a browser-scoped token may use, as
+// the mux patterns they are registered under. auth() refuses it on every other
+// one, so a new route is closed to it until somebody adds the route here. Both
+// of these check the tool against browserScopedTools themselves. Every
+// `karmax browser` command goes through them; /api/browser* is the desktop
+// app's, which holds the full token.
+var browserScopedRoutes = map[string]bool{
+	"GET /api/tools":         true,
+	"POST /api/tools/{name}": true,
+}
+
+// browserScopedTools is every tool a browser-scoped token may run.
 // Connectors (WhatsApp, email, ...), shell.exec, and every harness.* control
 // tool must stay out of it — widening this list beyond a tool that has been
 // checked this way is exactly the mistake a second token exists to prevent.
@@ -383,9 +397,15 @@ func scopeFromContext(ctx context.Context) toolScope {
 	return scopeBrowserOnly
 }
 
+// sessionTokenRefusal is what a browser-scoped token hears on a route it may
+// not use. The caller is a model that will read it, so it says what the token
+// is for.
+const sessionTokenRefusal = "this token belongs to a session KARMAX started and may only list and run the browser tool; this route needs the operator's own token"
+
 // auth wraps a handler with bearer-token authentication when a token is set,
 // and tags the request context with which of the two tokens (if either)
-// authenticated it — see toolScope.
+// authenticated it — see toolScope. The browser-scoped token is refused here,
+// for appAuth and chatAuth too, on any route not in browserScopedRoutes.
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.token == "" {
@@ -403,6 +423,12 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		case hasBearer && supplied == s.token:
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull)))
 		case hasBearer && s.browserToken != "" && supplied == s.browserToken:
+			// r.Pattern is what the mux matched, never what the caller wrote;
+			// it is empty, and so refused, for a request no mux routed.
+			if !browserScopedRoutes[r.Pattern] {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": sessionTokenRefusal})
+				return
+			}
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeBrowserOnly)))
 		case !hasBearer && isSigned(r):
 			// A paired phone's signed request on a route that is not one of
