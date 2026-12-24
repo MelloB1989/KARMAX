@@ -95,6 +95,10 @@ func TestReview09AFolderOfKeysIsChecked(t *testing.T) {
 	if err := CheckSent([]string{"drive", "upload", filepath.Join(home, "code")}); !refusedErr(err) {
 		t.Errorf("a folder two levels above .env passed: %v", err)
 	}
+	// files-rest: a folder is looked through at every depth, so the limit is
+	// higher than these 2,000; it is lowered here to keep the test small.
+	defer func(n int) { dirMost = n }(dirMost)
+	dirMost = 2000
 	for i := range 2001 {
 		put(t, "x", home, "big", "f"+strconv.Itoa(i))
 	}
