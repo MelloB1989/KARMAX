@@ -143,7 +143,7 @@ func TestDoneAgainKeepsTheRestOfTheDocument(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	f := memory.NewFactory(t.TempDir(), db, zap.NewNop())
 	f.UseGitLoom(memory.GitLoomConfig{APIKey: "test-key", BaseURL: srv.URL, Namespace: "ns"})
-	f.UseReconciler(updatesQueue{}, memory.ReconcileConfig{})
+	f.UseReconciler(updatesQueue{}, memory.ReconcileConfig{Merge: true})
 	m := f.For("test", "ns")
 	t.Cleanup(m.Stop)
 	r := newRig(t)

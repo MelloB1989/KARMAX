@@ -107,26 +107,30 @@ func TestMemoryOffIsOff(t *testing.T) {
 	}
 }
 
-// The switches reach the memory manager: a restated fact is kept and linked
-// when nobody can judge it and replaced when somebody can, and what expires is
-// a note only with the record of work.
+// The switches reach the memory manager: a fact that updates another is kept
+// beside it, and only "merge" puts it in its place; what expires is a note
+// only with the record of work.
 func TestMemorySwitchesReachTheManager(t *testing.T) {
 	ctx := context.Background()
 	calls := 0
 	for _, tc := range []struct {
 		name, reconcile, work string
+		outbox                string
 		decide                chatmemory.Decide
 		facts                 int
 		asked, notes          bool
 	}{
 		{name: "off", work: "on", decide: decided(&calls, "updates"), facts: 2},
 		{name: "nobody to ask", reconcile: "1", facts: 2},
-		{name: "judged", reconcile: "1", work: "on", decide: decided(&calls, "updates"), facts: 1, asked: true, notes: true},
+		{name: "judged", reconcile: "1", work: "on", decide: decided(&calls, "updates"), facts: 2, asked: true, notes: true},
+		{name: "merged", reconcile: "merge", decide: decided(&calls, "updates"), facts: 1, asked: true},
+		{name: "the outbox compares nothing", outbox: "1", work: "on", decide: decided(&calls, "updates"), facts: 2, notes: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rt := memoryRuntime(t)
 			t.Setenv("KARMAX_MEMORY_RECONCILE", tc.reconcile)
 			t.Setenv("KARMAX_WORK", tc.work)
+			t.Setenv("KARMAX_MEMORY_OUTBOX", tc.outbox)
 			calls = 0
 			h := rt.newMemoryHost(tc.decide)
 			h.jobs()

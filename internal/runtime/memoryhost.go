@@ -24,11 +24,13 @@ import (
 // learn, and what lasts of finished work. Each has its switch and none is on
 // by default:
 //
-//	KARMAX_MEMORY_RECONCILE=1     compare facts (also on with KARMAX_MEMORY_OUTBOX or KARMAX_MEMORY_SCOPES)
+//	KARMAX_MEMORY_RECONCILE=1     compare facts: skip repeats, mark what is out of date, keep everything else
+//	KARMAX_MEMORY_RECONCILE=merge also overwrite what is out of date; measured worse, see memory.ReconcileFromEnv
 //	KARMAX_MEMORY_CAPTURE=1       read ended and idle sessions every 20 minutes
 //	KARMAX_MEMORY_AUTOFILES=1     keep Claude's own memory files in memory; needs KARMAX_MEMORY_OUTBOX=1
 //	KARMAX_MEMORY_AUTOFILES_MAX   the most new files one sync may add (50)
-//	KARMAX_WORK=on                fold finished work, and keep what expires as notes
+//	KARMAX_WORK=on                fold finished work, and with KARMAX_MEMORY_OUTBOX, _SCOPES or _RECONCILE
+//	                              keep what expires as notes
 
 const (
 	captureEvery = 20 * time.Minute
@@ -89,7 +91,8 @@ type job struct {
 // jobs sets up what is switched on and returns what is to be repeated.
 func (h *memoryHost) jobs() (out []job) {
 	folds := work.ModeFromEnv() == work.On
-	compares := memory.OutboxFromEnv() || memory.ScopesFromEnv() != memory.ScopesOff || memory.ReconcileFromEnv()
+	compares, merge := memory.ReconcileFromEnv()
+	notes := folds && (compares || memory.OutboxFromEnv() || memory.ScopesFromEnv() != memory.ScopesOff)
 	captures := chatmemory.CaptureFromEnv()
 	files, most := chatmemory.AutoFilesFromEnv()
 	if !folds && !compares && !captures && !files || h.rt.memory == nil {
@@ -99,10 +102,10 @@ func (h *memoryHost) jobs() (out []job) {
 		h.record = work.New(h.rt.store, work.Options{Mode: mode, Claims: work.ClaimsFromEnv(), Filter: safety.Mask, Log: h.log})
 	}
 	if compares {
-		h.rt.memory.UseReconciler(factJudge{h.decide}, memory.ReconcileConfig{})
-		if folds {
-			h.rt.memory.UseNotes(h.record)
-		}
+		h.rt.memory.UseReconciler(factJudge{h.decide}, memory.ReconcileConfig{Merge: merge})
+	}
+	if notes {
+		h.rt.memory.UseNotes(h.record)
 	}
 	if pass := h.capturing(captures, files, most); pass != nil {
 		first := h.now().Add(captureFirst)

@@ -36,7 +36,7 @@ func TestDoneAgainTakesThePlaceOfTheOldFold(t *testing.T) {
 				t.Cleanup(f.StopAll)
 				f.UseGitLoom(memory.GitLoomConfig{APIKey: "test-key", BaseURL: srv.URL, Namespace: "ns"})
 				if shared {
-					f.UseReconciler(updatesQueue{}, memory.ReconcileConfig{})
+					f.UseReconciler(updatesQueue{}, memory.ReconcileConfig{Merge: true})
 				}
 				m := f.For("test", "ns")
 				flush := func() {

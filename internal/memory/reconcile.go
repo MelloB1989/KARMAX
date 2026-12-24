@@ -58,8 +58,15 @@ type Reconciler interface {
 	Reconcile(ctx context.Context, fact MemoryEntry, held []Candidate) (Decision, error)
 }
 
-// ReconcileFromEnv is KARMAX_MEMORY_RECONCILE.
-func ReconcileFromEnv() bool { return strings.TrimSpace(os.Getenv("KARMAX_MEMORY_RECONCILE")) == "1" }
+// ReconcileFromEnv is KARMAX_MEMORY_RECONCILE. 1 compares every new fact with
+// those held, skips what is held already and keeps the rest, marking what it
+// makes out of date. "merge" also puts it in the old one's place: measured on
+// real memory, that finds the right answer less often (62 to 71% of questions
+// against 81%), so it is for measuring and not for use.
+func ReconcileFromEnv() (on, merge bool) {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_RECONCILE")))
+	return v == "1" || v == "merge", v == "merge"
+}
 
 // ErrNoJudgement is a Reconciler's error when it has nobody to ask.
 var ErrNoJudgement = errors.New("memory: no model to compare facts with")
@@ -70,6 +77,10 @@ type ReconcileConfig struct {
 	// Same and Replace are the least P for dropping the new fact, and for
 	// putting it in an old one's place.
 	Same, Replace float64
+	// Merge puts a fact in the place of the one it updates or contradicts.
+	// Without it both stay, and the old one's document is superseded if it
+	// holds nothing else.
+	Merge bool
 	// Candidates is the most facts shown to the decider.
 	Candidates int
 	// Timeout bounds one decision; other writes wait for it.
@@ -113,6 +124,14 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 	if len(near) == 0 {
 		return Saved{}, false, nil
 	}
+	// What ends later than the same words held elsewhere is not a repeat.
+	repeats := func(h held) bool { return entry.ExpiresAt == nil || h.path == PathFor(*entry, nil) }
+	for _, h := range near {
+		if factHash(h.fact.text()) == factHash(entry.Content) && repeats(h) {
+			m.nowSays(h.path, h.fact.text())
+			return Saved{State: SaveSame, Of: h.path, Was: h.fact.text()}, true, nil
+		}
+	}
 	shown := make([]Candidate, len(near))
 	for i, h := range near {
 		shown[i] = Candidate{ID: strconv.Itoa(i + 1), Text: h.fact.text(), OccurredAt: h.at}
@@ -133,9 +152,15 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 	}
 	of := near[i]
 	switch {
-	case d.Verdict == VerdictSame && d.P >= cfg.Same:
+	case d.Verdict == VerdictSame && d.P >= cfg.Same && repeats(of):
 		m.nowSays(of.path, of.fact.text())
 		return Saved{State: SaveSame, Of: of.path, Was: of.fact.text()}, true, nil
+	case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace && !cfg.Merge:
+		if e, err := m.load(ctx, of.path); err == nil && e != nil && len(splitFacts(e.Content)) == 1 && of.path != PathFor(*entry, nil) {
+			entry.Supersedes = of.path
+		} else {
+			link(entry, []held{of})
+		}
 	case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace:
 		id, err := m.replace(ctx, of, *entry, string(d.Verdict))
 		return Saved{State: SaveReplaced, ID: id, Of: of.path, Was: of.fact.text()}, true, err
