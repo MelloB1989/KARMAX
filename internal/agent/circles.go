@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -123,6 +124,12 @@ func (a *Agent) chatForAnother(ctx context.Context, text string) (string, []karm
 	dyn := told(who, true, "buildIdentityContext", a.buildIdentityContext) + told(who, true, "buildTimeContext", a.buildTimeContext)
 	response, calls, err := a.brainForAnother().ProcessMessageWithheld(WithTurnContext(ctx, dyn), text, nil, nil)
 	if err != nil {
+		if ctx.Err() != nil && a.processStopping() && (errors.Is(err, ErrMayHaveActed) || !a.onlyRead(calls)) {
+			// No journal row and no task has it, so nobody else would say so.
+			builtin.PushAppNotification(a.store, a.def.ID, "abandoned", "Cut off by a restart",
+				"A workflow's question on behalf of someone else: "+truncateStr(text, 200)+"\n"+
+					turnFailedNotice(errTurnCut.Error(), describeCalls(calls, maxDoneLines), true, 1))
+		}
 		return "", calls, fmt.Errorf("chat: %w", err)
 	}
 	response = cleanOutboundResponse(response)
