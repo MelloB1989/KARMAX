@@ -289,12 +289,10 @@ func (m *operatorMirror) refused(p store.StoredProposal, word, why string) error
 	if now, err := m.db.GetProposal(p.ID); err == nil && now != nil {
 		p = *now
 	}
-	shown, err := shownOf(m.db, p)
-	if err != nil {
-		return err
-	}
 	open := p.Status == "pending"
-	if open && word == "yes" && !shown.Asked && p.Kind != api.WorkProposal {
+	// A code stands only under the whole request: a yes not taken is answered
+	// with the request again, why above it and its code under it.
+	if open && word == "yes" {
 		if !m.showApproval(shownEvent(p), why) {
 			return errNotSent
 		}
@@ -312,11 +310,6 @@ func (m *operatorMirror) refused(p store.StoredProposal, word, why string) error
 	case !open:
 	case word == "no":
 		text += "\nReply: no " + answerCode(p)
-	default:
-		if !shown.Whole {
-			text += " Its whole text is in the app."
-		}
-		text += "\nReply: yes " + answerCode(p)
 	}
 	return m.tell(p, text)
 }
@@ -509,12 +502,10 @@ func listLines(ps []store.StoredProposal) []string {
 }
 
 // askWhich asks the operator which of several approvals a plain answer was
-// to, each in a few words with its code.
+// to: a list without codes, then each whole with its code under it.
 func (m *operatorMirror) askWhich(ids []string) error {
 	m.asking.Lock()
 	defer m.asking.Unlock()
-	var b strings.Builder
-	b.WriteString("Which one? More than one approval waits for your answer:")
 	var asked []store.StoredProposal
 	for _, id := range ids {
 		p, err := m.db.GetProposal(id)
@@ -522,12 +513,24 @@ func (m *operatorMirror) askWhich(ids []string) error {
 			continue
 		}
 		asked = append(asked, *p)
-		fmt.Fprintf(&b, "\n\n%s\nReply: yes %s", clipRunes(comms.Plain(safety.MaskCommands(p.Title)), 60), answerCode(*p))
 	}
 	if len(asked) == 0 {
 		return nil
 	}
-	return m.sendAsking(asked, b.String())
+	var b strings.Builder
+	b.WriteString("Which one? More than one approval waits for your answer; each follows whole, with the code to write under it:\n")
+	for i, line := range listLines(asked) {
+		fmt.Fprintf(&b, "\n%d. %s", i+1, line)
+	}
+	if !m.deliver("proposal:which", m.clean(b.String(), "")) {
+		return errNotSent
+	}
+	for _, p := range asked {
+		if !m.showApproval(shownEvent(p), "your yes could be to this one or another, so write the code of the one you mean") {
+			return errNotSent
+		}
+	}
+	return nil
 }
 
 // sendAsking sends a text that asks for the codes of ps, and keeps that it

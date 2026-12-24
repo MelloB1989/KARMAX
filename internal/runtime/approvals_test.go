@@ -161,8 +161,9 @@ func TestAYesBelongsToTheApprovalShownLast(t *testing.T) {
 	if yes(a) == "" || yes(b) == "" {
 		t.Error("approved")
 	}
-	if c.status(a) != "pending" || c.status(b) != "pending" || len(c.sent) != 3 ||
-		!strings.Contains(c.sent[2], "Reply: yes "+answerCode(a)) || !strings.Contains(c.sent[2], "Reply: yes "+answerCode(b)) {
+	// Asked which: a list without codes, then each whole with its code.
+	if c.status(a) != "pending" || c.status(b) != "pending" || len(c.sent) != 5 || looksLikeCode(c.sent[2]) ||
+		!strings.HasSuffix(c.sent[3], "Reply: yes "+answerCode(a)) || !strings.HasSuffix(c.sent[4], "Reply: yes "+answerCode(b)) {
 		t.Errorf("%s %s, sent %q", c.status(a), c.status(b), c.sent)
 	}
 	// Each by its code from that question.
@@ -333,7 +334,8 @@ func TestTheOperatorIsToldWhyAnAnswerWasNotTaken(t *testing.T) {
 	yes := c.turn(said10("ok wait", time.Now()), "approve", nil)
 	yes(p)
 	yes(p)
-	if len(c.sent) != 1 || strings.Count(c.sent[0], "\n") != 1 || !strings.Contains(c.sent[0], "or to wait") || !strings.HasSuffix(c.sent[0], "\nReply: yes "+answerCode(p)) {
+	// Once, why first, then the whole request with its code under it.
+	if len(c.sent) != 1 || !strings.HasPrefix(c.sent[0], "Not approved yet: ") || !strings.Contains(c.sent[0], "or to wait") || !strings.Contains(c.sent[0], "pay 5") || !strings.HasSuffix(c.sent[0], "\nReply: yes "+answerCode(p)) {
 		t.Errorf("sent %q", c.sent)
 	}
 	for name, spoil := range map[string]func(*proposalDecideTool){
