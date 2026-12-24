@@ -24,7 +24,7 @@ func TestEachSessionGetsItsOwnEnvironment(t *testing.T) {
 	sup := homelessSupervisor(t, bin, newMemStore(), t.TempDir(), func(c *Config) {
 		c.Env = append(make([]string, 0, len(c.Env)+16), c.Env...) // room that an append would share
 		c.Env = append(c.Env, "ACTOR=nobody")
-		c.SessionEnv = func(key, kind string) []string { return []string{"ACTOR=" + kind + ":" + key} }
+		c.SessionEnv = func(key, kind, _ string) []string { return []string{"ACTOR=" + kind + ":" + key} }
 	})
 	var wg sync.WaitGroup
 	for i := range 8 {

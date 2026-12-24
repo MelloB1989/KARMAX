@@ -38,6 +38,20 @@ no raw HTTP is needed. `StoreSkills` is not used: it carries no `occurred_at` an
   telling wins) and its own file is forgotten; any other loses its mark. Only the judge says that how-tos of different
   names are one, even when their steps are the same words.
 
+## New phones
+
+`POST /api/devices/pair` needs the full token, and a paired phone speaks as the operator. So once a phone is paired the
+operator's own chat gets a notice with its name and `karmax device revoke <id>` (the app has it too), and for 24 hours
+(`api.NewPhoneWait`) that phone cannot approve anything. It may still say no.
+
+## Sessions and memory
+
+A session's token opens `/api/memory/entries`. Behind the shared token it carries a signed name (`internal/sessiontoken`):
+one run of a supervisor's session, which reads as whoever its running turn answers, or the source of the work a
+one-off process was started for. Between turns, without a name or with one that is not signed it reads as nobody known.
+With `KARMAX_PEOPLE=on` or `KARMAX_MEMORY_PACK=1` the rule of `KARMAX_MEMORY_SCOPES=on` holds for these reads even when
+scopes are off.
+
 ## Writers
 
 - `memory.ingest`: `kind=howto` with `name`, `when`, `steps`, `examples`.

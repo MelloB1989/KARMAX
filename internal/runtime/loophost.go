@@ -699,7 +699,7 @@ func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec, tas
 		MemoryMgr: k.mem, Browser: browser.Shared(k.rt.cfg.Karmax.DataDir),
 		DataDir: k.rt.cfg.Karmax.DataDir,
 		// Least privilege: this lets `karmax browser ...` inside the harness
-		// reach this engine's own API, and ONLY the browser tool — see
+		// reach this engine's own API: the browser tool and memory search only — see
 		// KarmaxRuntime.apiBrowserToken and internal/api's scope allowlist.
 		// Never the operator's full API token.
 		EngineAPIURL: k.rt.apiBaseURL, EngineBrowserToken: k.rt.apiBrowserToken,
@@ -708,9 +708,7 @@ func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec, tas
 		// with minutes of the run left only buys a retry of the same work.
 		Timeout: harnessBudget(ctx),
 		Task:    task, Question: task == ""}
-	if memory.HowtosFromEnv() {
-		ctx = memory.WithSource(ctx, k.source())
-	}
+	ctx = memory.WithSource(ctx, k.source())
 	res, err := tool.Execute(ctx, map[string]any{
 		"prompt": spec.Prompt, "session_id": spec.SessionID,
 		"working_dir": spec.WorkingDir, "ephemeral": spec.Ephemeral,
@@ -1089,7 +1087,7 @@ func (k *loopKit) Summarize(ctx context.Context, prompt string) (string, error) 
 	// work a session is good at — short, frequent, and cheaper each time the
 	// same conversation handles it than a fresh process would be.
 	if k.rt.harness != nil {
-		if turn, err := k.rt.harness.Send(ctx, "loop-summarize/"+k.loopName, "summary", prompt); err == nil {
+		if turn, err := k.rt.harness.Send(memory.WithSource(ctx, k.source()), "loop-summarize/"+k.loopName, "summary", prompt); err == nil {
 			if strings.TrimSpace(turn.Text) != "" {
 				return turn.Text, nil
 			}
@@ -1385,14 +1383,14 @@ ACT. You are here to handle things, not to offer menus. If a routine action is c
 // passes "chat:<jid>" and this package never learns what a chat is — which is
 // the point: a use-case must not require a change to the kernel.
 func (k *loopKit) Session(key, kind string) loopkit.SessionHandle {
-	return &loopSession{rt: k.rt, loop: k.loopName, key: key, kind: kind}
+	return &loopSession{rt: k.rt, loop: k.loopName, key: key, kind: kind, from: k.source()}
 }
 
 // SessionIn is Session with a working directory and standing instructions the
 // workflow chooses.
 func (k *loopKit) SessionIn(key, kind, workdir, instructions string) loopkit.SessionHandle {
 	return &loopSession{
-		rt: k.rt, loop: k.loopName, key: key, kind: kind,
+		rt: k.rt, loop: k.loopName, key: key, kind: kind, from: k.source(),
 		workdir: workdir, instructions: instructions,
 	}
 }
@@ -1404,6 +1402,7 @@ type loopSession struct {
 	kind         string
 	workdir      string
 	instructions string
+	from         memory.Source // the run's
 }
 
 func (s *loopSession) Send(ctx context.Context, text string) (string, bool, error) {
@@ -1414,7 +1413,7 @@ func (s *loopSession) Send(ctx context.Context, text string) (string, bool, erro
 	// Namespaced by loop, so two workflows choosing the same key cannot end up
 	// talking into each other's conversation.
 	key := s.loop + "/" + s.key
-	turn, err := s.rt.harness.SendWith(ctx, key, s.kind, text, harness.Options{
+	turn, err := s.rt.harness.SendWith(memory.WithSource(ctx, s.from), key, s.kind, text, harness.Options{
 		Workdir: s.workdir, Instructions: s.instructions,
 	})
 	if err != nil {
@@ -1445,7 +1444,7 @@ func (k *loopKit) gatewayViaHarness(ctx context.Context, prompt string) (string,
 	// message — the highest-frequency call in the system and the one with the
 	// least judgement in it. Running it on the conversational model is how an
 	// afternoon of group chatter spends the window.
-	turn, err := k.rt.harness.Send(ctx, "loop-gateway/"+k.loopName, "gateway", prompt)
+	turn, err := k.rt.harness.Send(memory.WithSource(ctx, k.source()), "loop-gateway/"+k.loopName, "gateway", prompt)
 	if err != nil {
 		return "", err
 	}

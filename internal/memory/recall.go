@@ -42,6 +42,8 @@ func ScopesFromEnv() Scoping {
 // Asker is who will see the answer. The zero Asker is nobody known, who is
 // told nothing.
 type Asker struct {
+	// Strict holds the rule for this asker although scopes are not on.
+	Strict bool
 	// Operator is the operator in their own chat, or KARMAX's own upkeep.
 	Operator bool
 	// Conversation is the key of the chat the answer goes to.
@@ -60,6 +62,13 @@ func AskerFrom(ctx context.Context) Asker { return SourceFrom(ctx).Asker() }
 func (s Source) Asker() Asker {
 	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary,
 		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation}}
+}
+
+// Source is where work comes from whose answer goes to this asker.
+func (a Asker) Source() Source {
+	s := a.at
+	s.Operator, s.Conversation, s.Boundary = a.Operator, a.Conversation, a.Boundary
+	return s
 }
 
 // may reports whether the asker may be told a fact from s.
@@ -122,6 +131,9 @@ func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	m.mu.Lock()
 	scopes, remote := m.scopes, m.remote
 	m.mu.Unlock()
+	if who.Strict {
+		scopes = ScopesOn
+	}
 	find := m.semantic
 	if q.Exact {
 		find = m.phrase

@@ -9,6 +9,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"go.uber.org/zap"
 )
 
@@ -40,6 +41,7 @@ func (rt *KarmaxRuntime) chatTurn(ctx context.Context, id, message string, opts 
 	// One dedupe set per turn, closed over by OnEvent below: a tool_update
 	// can repeat for the same call, and a ticket must not.
 	seenTickets := map[string]bool{}
+	ctx = memory.WithSource(ctx, memory.Internal("app"))
 	turn, err := rt.harness.SendWith(ctx, "chat:"+id, "chat", message, harness.Options{
 		OnLate: rt.requestLateHandler(req),
 		// Where chatlog reads (api chatDir). Left to the supervisor's default this lands in

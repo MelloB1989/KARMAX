@@ -20,53 +20,40 @@ func TestNoChildIsGivenWhatVouchesForAMessage(t *testing.T) {
 		t.Setenv(n, "s3cret-of-"+n)
 	}
 	Withhold("", "s3cret-of-MY_FORM_HMAC") // one the configuration names
-	t.Setenv("EMPTY", "")
+	unlisted := []string{"KARMAX_API_TOKEN", "SOME_SERVICE_KEY", "KARMAX_WEBHOOK_PORT", "EMPTY"}
+	for _, n := range unlisted {
+		t.Setenv(n, "")
+	}
 	t.Setenv("KARMAX_API_TOKEN", "tok")
 	t.Setenv("SOME_SERVICE_KEY", "k")
 	t.Setenv("KARMAX_WEBHOOK_PORT", "9090")
-	for _, mode := range []string{"", "strict", "Strict "} {
-		t.Setenv(SessionEnvVar, mode)
-		got := names(ChildEnv())
-		for _, n := range never {
-			if slices.Contains(got, n) {
-				t.Errorf("mode %q: a child is given %s", mode, n)
-			}
+	got := names(ChildEnv())
+	for _, n := range append(never, unlisted...) {
+		if slices.Contains(got, n) {
+			t.Errorf("a child is given %s", n)
 		}
-		if !slices.Contains(got, "PATH") || !slices.Contains(got, "HOME") {
-			t.Errorf("mode %q: a child has no PATH or HOME", mode)
-		}
-		// Today's sessions keep the rest until the strict list is chosen.
-		for _, n := range []string{"KARMAX_API_TOKEN", "SOME_SERVICE_KEY", "KARMAX_WEBHOOK_PORT", "EMPTY"} {
-			if slices.Contains(got, n) != (mode == "") {
-				t.Errorf("mode %q: %s given: %v", mode, n, mode != "")
-			}
-		}
+	}
+	if !slices.Contains(got, "PATH") || !slices.Contains(got, "HOME") {
+		t.Error("a child has no PATH or HOME")
 	}
 }
 
-func TestWhatStrictWouldTakeIsNamed(t *testing.T) {
-	t.Setenv(SessionEnvVar, "")
+func TestWhatIsTakenAwayIsNamed(t *testing.T) {
 	t.Setenv("SOME_SERVICE_KEY", "the-value")
 	t.Setenv("WHATSAPP_WEBHOOK_SECRET", "x")
 	t.Setenv("LC_TIME", "C")
 	t.Setenv("ANOTHER_KEY", "y")
 	t.Setenv("KARMAX_HARNESS_ENV_PASSTHROUGH", "ANOTHER_KEY, ")
-	got := UnlistedEnv()
-	if !slices.Contains(got, "SOME_SERVICE_KEY") || slices.Contains(got, "WHATSAPP_WEBHOOK_SECRET") || slices.Contains(got, "LC_TIME") ||
+	got := WithheldEnv()
+	if !slices.Contains(got, "SOME_SERVICE_KEY") || !slices.Contains(got, "WHATSAPP_WEBHOOK_SECRET") || slices.Contains(got, "LC_TIME") ||
 		slices.Contains(got, "ANOTHER_KEY") || slices.Contains(got, "PATH") || strings.Contains(strings.Join(got, " "), "the-value") {
 		t.Errorf("%v", got)
-	}
-	t.Setenv(SessionEnvVar, "strict")
-	if got := UnlistedEnv(); len(got) != 0 {
-		t.Errorf("strict still hands on %v", got)
 	}
 	if !slices.Contains(ChildEnv(), "ANOTHER_KEY=y") {
 		t.Error("what the operator lets through is taken away")
 	}
 }
 
-// Naming one in the passthrough list does not hand it out: the list is for
-// what a harness needs to run.
 func TestTheHarnessIsNotPassedASigningSecret(t *testing.T) {
 	t.Setenv("OUR_FORM_KEY", "s3cret-of-OUR_FORM_KEY")
 	t.Setenv("HARMLESS", "1")
@@ -80,9 +67,8 @@ func TestTheHarnessIsNotPassedASigningSecret(t *testing.T) {
 }
 
 // Losing this name would make a session's `karmax work` the operator's.
-func TestAStrictChildStillSaysWhoItIs(t *testing.T) {
+func TestAChildStillSaysWhoItIs(t *testing.T) {
 	t.Setenv("KARMAX_WORK_ACTOR", "orchestrator:daemon")
-	t.Setenv(SessionEnvVar, "strict")
 	if !slices.Contains(names(ChildEnv()), "KARMAX_WORK_ACTOR") {
 		t.Error("a child does not know whose it is")
 	}

@@ -37,14 +37,14 @@ func TestSessionsHoldNoSigningSecret(t *testing.T) {
 			t.Errorf("%s reaches a session or its shell", name)
 		}
 	}
-	if !strings.Contains(shell, "given") || !strings.Contains(shell, "PATH=") || !slices.Contains(env, "SOME_SERVICE_KEY=its-value") || slices.Contains(env, "ANTHROPIC_API_KEY=the-gateway") {
+	if !strings.Contains(shell, "given") || !strings.Contains(shell, "PATH=") || slices.Contains(env, "SOME_SERVICE_KEY=its-value") || slices.Contains(env, "ANTHROPIC_API_KEY=the-gateway") {
 		t.Error("the rest of the environment is not what it was")
 	}
 	line := ""
 	for _, l := range logs.All() {
 		line += fmt.Sprint(l.Message, l.ContextMap())
 	}
-	if !strings.Contains(line, "SOME_SERVICE_KEY") || strings.Contains(line, "its-value") || strings.Contains(line, "TYPESAFE_API_KEY") {
+	if !strings.Contains(line, "SOME_SERVICE_KEY") || !strings.Contains(line, "TYPESAFE_API_KEY") || strings.Contains(line, "its-value") || strings.Contains(line, "jev-pays") {
 		t.Errorf("logged %q", line)
 	}
 }

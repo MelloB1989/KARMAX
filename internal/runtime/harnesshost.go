@@ -15,8 +15,10 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/selfcare"
+	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"go.uber.org/zap"
@@ -117,7 +119,7 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		MaxLive:       hc.MaxLive,
 		Policies:      policies,
 		Env:           harnessEnviron(),
-		SessionEnv:    func(key, kind string) []string { return []string{WorkActorEnv + "=" + workActorOf(key, kind)} },
+		SessionEnv:    rt.sessionEnv,
 		CheapModel:    cheap,
 		FallbackModel: strings.TrimSpace(hc.FallbackModel),
 		OnlyMCPConfig: rt.harnessMCPConfig(),
@@ -261,8 +263,8 @@ func harnessEnviron() []string {
 }
 
 // withholdSecrets keeps from everything KARMAX starts what vouches for a
-// message, under whatever name it stands, and names the variables that are
-// still handed on although nothing is known to need them.
+// message, under whatever name it stands, and names the variables sessions and
+// tools do not get.
 func withholdSecrets(cfg *config.KarmaxConfig, webhook string, log *zap.Logger) {
 	safety.Withhold(webhook, cfg.Reflex.APIKey)
 	for _, r := range cfg.Webhooks.Routes {
@@ -271,10 +273,49 @@ func withholdSecrets(cfg *config.KarmaxConfig, webhook string, log *zap.Logger) 
 	for _, ch := range cfg.Comms.Channels {
 		safety.Withhold(ch.Settings["inbound_token"])
 	}
-	if names := safety.UnlistedEnv(); len(names) > 0 {
-		log.Info("sessions and tools inherit variables nothing is known to need; "+safety.SessionEnvVar+"=strict takes them away, "+
-			"and KARMAX_HARNESS_ENV_PASSTHROUGH keeps those you name", zap.Strings("names", names))
+	log.Info("sessions and tools do not get these variables; KARMAX_HARNESS_ENV_PASSTHROUGH hands on one you name, "+
+		"unless it is a secret of KARMAX's own", zap.Strings("names", safety.WithheldEnv()))
+}
+
+// workerKinds are the sessions that do the operator's work with KARMAX's tools.
+// The rest (a summary, a classification, a memory extraction, a call's lookup)
+// are asked one thing and get the token every other session gets.
+var workerKinds = map[string]bool{"orchestrator": true, "agent": true, "task": true, "hard": true, "chat": true}
+
+// sessionEnv is what one session is told beyond harnessEnviron: who it is
+// (WorkActorEnv), where the API is, and a token of its own, never the
+// operator's, with its run behind it. The token is set even when there is none to give, or the karmax command would read the operator's from
+// a file (safety.NoToken).
+//
+// karmahelper's sessions ("api/…": a review, a merge, the agent's own fallback)
+// run as a chat for want of a kind of their own. Their tools come with the turn
+// (--turn), which the narrow token carries.
+func (rt *KarmaxRuntime) sessionEnv(key, kind, run string) []string {
+	token := rt.apiBrowserToken
+	if workerKinds[kind] && !strings.HasPrefix(key, "api/") {
+		token = rt.apiWorkerToken
 	}
+	return append(apiEnv(rt.apiBaseURL, sessiontoken.ForSession(token, run)), WorkActorEnv+"="+workActorOf(key, kind))
+}
+
+// turnSource is where the work one run of a session does now comes from. Between turns, and
+// in one nobody asked for, it is nobody's: such a turn may be the end of what a
+// stranger's message began.
+func (rt *KarmaxRuntime) turnSource(run string) memory.Source {
+	if rt.harness == nil {
+		return memory.Source{}
+	}
+	if ctx := rt.harness.TurnContext(run); ctx != nil {
+		return memory.SourceFrom(ctx)
+	}
+	return memory.Source{}
+}
+
+func apiEnv(url, token string) []string {
+	if token == "" {
+		return safety.NoToken()
+	}
+	return []string{"KARMAX_API_URL=" + url, "KARMAX_API_TOKEN=" + token}
 }
 
 func parseDur(s string, def time.Duration) time.Duration {
@@ -427,7 +468,10 @@ session for a specific job — read the CLAUDE.md beside this one for what that 
 
 ## Reaching KARMAX
 
-Everything KARMAX can do is a shell call away. There is no API to learn:
+If your prompt lists the karmax commands this session may run, only those work for
+it, and the others named in this file are refused. A session asked only to sort,
+sum up or extract something has ` + "`karmax memory search`" + ` and no more. Otherwise, everything KARMAX
+can do is a shell call away. There is no API to learn:
 
     karmax tool list                     # every tool, with a short description
     karmax tool show <name>              # its parameters: name, type, required, enum
@@ -438,6 +482,10 @@ Run ` + "`karmax tool list`" + ` when you are unsure what exists. Guessing a too
 wastes a turn; the list is authoritative and cheap. Before calling a tool you have
 not used, run ` + "`karmax tool show <name>`" + `: argument names are not guessable, and a
 call with an unknown or missing argument is rejected with the names the tool takes.
+
+Approving, speaking as the operator, and changing a setting are the
+operator's. A command answered "this session may not do that" is one of those: say
+what is needed and leave it to them. Do not look for another way to do it.
 
 ## Memory — query it, and keep it
 

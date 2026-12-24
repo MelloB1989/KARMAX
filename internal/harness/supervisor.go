@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -108,7 +110,8 @@ type Config struct {
 	Policies    map[string]Policy
 	Env         []string
 	// SessionEnv adds to Env what only one session is told, such as its name.
-	SessionEnv func(key, kind string) []string
+	// run names this one start of it; see TurnContext.
+	SessionEnv func(key, kind, run string) []string
 	// CheapModel is the tier every session drops to once KARMAX is past its
 	// share of the account's window. It is not a lesser engine to fall out to
 	// — it is the same one, thinking less hard, which is what keeps the agent
@@ -181,6 +184,9 @@ type Supervisor struct {
 
 	mu   sync.Mutex
 	live map[string]*Session
+	// runs is every process started that may still work, by its run; one that
+	// was let go of is no longer live but may be finishing a turn.
+	runs map[string]*Session
 
 	// opening serialises open per key: two callers resuming the same dead
 	// session at once (ReviveResident and a message, at daemon start) would
@@ -193,6 +199,8 @@ type Supervisor struct {
 	// spawns numbers them, so no two spawns share a unit name.
 	units  string
 	spawns atomic.Uint64
+	// started numbers the runs.
+	started atomic.Uint64
 }
 
 func (s *Supervisor) keyLock(key string) *sync.Mutex {
@@ -215,7 +223,7 @@ func New(cfg Config, st Store, br *Breaker, log Logger, audit func(string, ToolC
 	}
 	s := &Supervisor{
 		cfg: cfg, store: st, breaker: br, log: log, audit: audit,
-		live: map[string]*Session{},
+		live: map[string]*Session{}, runs: map[string]*Session{},
 	}
 	s.limiter = newLimiter(cfg.Limits, cfg.ScopeCheck, log)
 	s.units = cfg.UnitPrefix
@@ -583,8 +591,9 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	}
 
 	env := slices.Clip(s.cfg.Env) // shared by every session, so appending must copy
+	run := "run-" + strconv.FormatUint(s.started.Add(1), 10)
 	if s.cfg.SessionEnv != nil {
-		env = append(env, s.cfg.SessionEnv(key, kind)...)
+		env = append(env, s.cfg.SessionEnv(key, kind, run)...)
 	}
 	err = spawn(ctx, s.cfg.Binary, sess, workdir, resume, env, s.cfg.FallbackModel)
 	if err == nil && sess.Limit != nil && sess.diedWithin(scopeSettle) {
@@ -622,6 +631,8 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 
 	s.mu.Lock()
 	sess.claim() // same reasoning as the reuse path above
+	maps.DeleteFunc(s.runs, func(_ string, old *Session) bool { return old.hasExited() })
+	s.runs[run] = sess
 	s.live[key] = sess
 	s.mu.Unlock()
 
@@ -898,6 +909,21 @@ func (s *Supervisor) Live() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// TurnContext is the context of whoever asked for the turn one run of a session
+// is on, for its values alone: it may have ended. run is what Config.SessionEnv
+// was told. Nil when it is on none, or on one nobody asked for. A run that was
+// let go of while it still works keeps its own caller, whatever the session's
+// next run does.
+func (s *Supervisor) TurnContext(run string) context.Context {
+	s.mu.Lock()
+	sess := s.runs[run]
+	s.mu.Unlock()
+	if sess == nil || sess.hasExited() {
+		return nil
+	}
+	return sess.turnContext()
 }
 
 // Shutdown closes every live session, so a daemon stop does not leak processes.

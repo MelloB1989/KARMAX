@@ -14,14 +14,9 @@ import (
 // text, so it must not hold what proves to KARMAX who is speaking: with a
 // webhook's secret it can sign a message of the operator's.
 //
-// This keeps the variables away. It is no wall: a process of the same user can
-// still read the file they came from.
-
-// KARMAX_SESSION_ENV=strict hands on only what is on the lists.
-const (
-	SessionEnvVar = "KARMAX_SESSION_ENV"
-	strictEnv     = "strict"
-)
+// It is made of what is on the lists here, so a secret nobody thought of stays
+// behind. It is no wall: a process of the same user can still read the file the
+// variables came from.
 
 // childAllowed is what the tools of a session need by name, on top of
 // harnessAllowed: gh, aws, git over ssh, gog, wacli, karmax and fleetctl keep
@@ -41,8 +36,37 @@ var childAllowed = map[string]bool{
 	"KARMAX_BIN": true, "KARMAX_DATA_DIR": true, "KARMAX_WORKDIR": true, "KARMAX_SRC": true, "KARMAX_API_URL": true, "KARMAX_API_PORT": true,
 	"KARMAX_WACLI_PATH": true, "KARMAX_WACLI_API_URL": true, "KARMAX_GWS_PATH": true, "KARMAX_GOG_PATH": true, "KARMAX_WORK": true,
 	// Without it `karmax work` takes a session for the operator at a terminal.
-	"KARMAX_WORK_ACTOR": true,
-	"WACLI_API":         true, "WACLI_HOME": true, "WACLI_PATH": true, "GOG_HOME": true, "GOG_PATH": true, "GWS_CONFIG_DIRS": true, "FLEET_NAME": true,
+	"KARMAX_WORK_ACTOR":               true,
+	"WACLI_API":                       true,
+	"GOOGLE_WORKSPACE_CLI_CONFIG_DIR": true, "GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND": true,
+	// Which model Claude Code means by its short names.
+	"ANTHROPIC_MODEL": true, "ANTHROPIC_SMALL_FAST_MODEL": true, "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION": true,
+	"ANTHROPIC_DEFAULT_OPUS_MODEL": true, "ANTHROPIC_DEFAULT_SONNET_MODEL": true, "ANTHROPIC_DEFAULT_HAIKU_MODEL": true,
+	"WACLI_HOME": true, "WACLI_PATH": true, "GOG_HOME": true, "GOG_PATH": true, "GWS_CONFIG_DIRS": true, "FLEET_NAME": true,
+}
+
+// cloudLogins is how Claude Code signs in when it is told to use a cloud
+// instead of an account of its own: the switch, and what that login reads.
+// Without the switch none of it is a session's.
+var cloudLogins = map[string][]string{
+	"CLAUDE_CODE_USE_BEDROCK": {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK",
+		"ANTHROPIC_BEDROCK_BASE_URL", "CLAUDE_CODE_SKIP_BEDROCK_AUTH"},
+	"CLAUDE_CODE_USE_VERTEX": {"ANTHROPIC_VERTEX_PROJECT_ID", "ANTHROPIC_VERTEX_BASE_URL", "CLOUD_ML_REGION",
+		"GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "CLAUDE_CODE_SKIP_VERTEX_AUTH"},
+}
+
+// cloudLogin: Claude Code signs in with this variable.
+func cloudLogin(name string) bool {
+	for on, needs := range cloudLogins {
+		switch strings.ToLower(strings.TrimSpace(os.Getenv(on))) {
+		case "", "0", "false", "no", "off":
+			continue
+		}
+		if name == on || slices.Contains(needs, name) {
+			return true
+		}
+	}
+	return false
 }
 
 var withheld struct {
@@ -65,16 +89,35 @@ func Withhold(secrets ...string) {
 	}
 }
 
-// mayInherit is false for what no child is given, whatever the setting: the
-// secrets that vouch for a message, and the key of the decision model, whose
-// calls have to pass KARMAX's own count.
-func mayInherit(name, value string) bool {
+// ownSecrets are KARMAX's own keys whose names ownSecret cannot tell by.
+var ownSecrets = map[string]bool{
+	"TYPESAFE_API_KEY": true, "GITLOOM_API_KEY": true, "SARVAM_API_KEY": true, "GOOGLE_API_KEY": true,
+	"ANTHROPIC_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true, "OPENAI_API_KEY": true, "AZURE_OPENAI_API_KEY": true, "KARMA_ANTHROPIC_BEDROCK": true,
+	"SLACK_APP_TOKEN": true, "SLACK_BOT_TOKEN": true, "SLACK_USER_TOKEN": true, "SMTP_PASS": true, "KARMAX_DB_URL": true,
+}
+
+// ownSecret: the variable is KARMAX's own credential, or vouches to it for a
+// message.
+func ownSecret(name string) bool {
 	up := strings.ToUpper(name)
-	if up == "TYPESAFE_API_KEY" {
+	return ownSecrets[up] || (strings.HasPrefix(up, "KARMAX_") || strings.Contains(up, "WEBHOOK")) &&
+		slices.ContainsFunc([]string{"SECRET", "TOKEN", "KEY", "PASSWORD"}, func(s string) bool { return strings.Contains(up, s) })
+}
+
+// mayInherit is false for what no child is given, whatever the operator lets
+// through by name: KARMAX's own secrets, under that name or another.
+func mayInherit(name, value string) bool {
+	if ownSecret(name) {
 		return false
 	}
-	if strings.Contains(up, "WEBHOOK") && slices.ContainsFunc([]string{"SECRET", "TOKEN", "KEY"}, func(s string) bool { return strings.Contains(up, s) }) {
-		return false
+	// Shorter is a switch or a number, not a secret. And Claude Code's Bedrock
+	// login may well be the key KARMAX uses for Bedrock itself.
+	if len(value) >= 8 && !cloudLogin(name) {
+		for _, kv := range os.Environ() {
+			if n, v, _ := strings.Cut(kv, "="); v == value && ownSecret(n) {
+				return false
+			}
+		}
 	}
 	withheld.RLock()
 	defer withheld.RUnlock()
@@ -83,7 +126,7 @@ func mayInherit(name, value string) bool {
 
 // listed: a child needs it by name.
 func listed(name string) bool {
-	return harnessAllowed[name] || childAllowed[name] || strings.HasPrefix(name, "LC_") || strings.HasPrefix(name, "XDG_") || slices.Contains(passed(), name)
+	return harnessAllowed[name] || childAllowed[name] || strings.HasPrefix(name, "LC_") || strings.HasPrefix(name, "XDG_") || cloudLogin(name) || slices.Contains(passed(), name)
 }
 
 // passed are the names the operator lets through.
@@ -96,29 +139,19 @@ func passed() (out []string) {
 	return out
 }
 
-func strict() bool { return strings.EqualFold(strings.TrimSpace(os.Getenv(SessionEnvVar)), strictEnv) }
-
 // ChildEnv is the environment for a process of a session, a task, a loop or a
 // tool.
 func ChildEnv() []string {
-	only := strict()
 	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, value, _ := strings.Cut(kv, "=")
-		return !mayInherit(name, value) || only && !listed(name)
+		return !mayInherit(name, value) || !listed(name)
 	})
 }
 
 // NoToken is for a session that is given no token of its own. The karmax
 // command reads the operator's from a file when the variable is not set, and
-// leaves one alone that is set to nothing. Strict only, and not when the
-// operator lets the variable through by name.
-func NoToken() []string {
-	const name = "KARMAX_API_TOKEN"
-	if !strict() || slices.Contains(passed(), name) {
-		return nil
-	}
-	return []string{name + "="}
-}
+// leaves one alone that is set to nothing.
+func NoToken() []string { return []string{"KARMAX_API_TOKEN="} }
 
 // Command is exec.CommandContext with ChildEnv.
 func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
@@ -127,11 +160,10 @@ func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// UnlistedEnv names what ChildEnv still hands on although no child is known to
-// need it: what the strict setting would take away. Never the values.
-func UnlistedEnv() (names []string) {
-	for _, kv := range ChildEnv() {
-		if name, _, _ := strings.Cut(kv, "="); name != "" && !listed(name) {
+// WithheldEnv names what KARMAX has and ChildEnv leaves out. Never the values.
+func WithheldEnv() (names []string) {
+	for _, kv := range os.Environ() {
+		if name, value, _ := strings.Cut(kv, "="); name != "" && (!listed(name) || !mayInherit(name, value)) {
 			names = append(names, name)
 		}
 	}

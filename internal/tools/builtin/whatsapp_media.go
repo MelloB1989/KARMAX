@@ -74,6 +74,8 @@ type WhatsAppViewMediaTool struct {
 	Store     *store.Store
 	AgentID   string
 	Namespace string
+	// EngineAPIURL and EngineBrowserToken are the reading session's (ClaudeCodeTool).
+	EngineAPIURL, EngineBrowserToken string
 }
 
 func (t *WhatsAppViewMediaTool) Manifest() tools.ToolManifest {
@@ -132,7 +134,8 @@ func (t *WhatsAppViewMediaTool) Execute(ctx context.Context, input map[string]an
 		"If it's an image: describe it and read any text in it. If it's a PDF or document: extract the key text/points. " +
 		"If it's a spreadsheet (xlsx/csv): summarize the sheets and pull out the important rows/figures. " +
 		"Be accurate and concise; end with a one-line summary."
-	cc := &ClaudeCodeTool{Store: t.Store, AgentID: t.AgentID, Namespace: t.Namespace}
+	cc := &ClaudeCodeTool{Store: t.Store, AgentID: t.AgentID, Namespace: t.Namespace,
+		EngineAPIURL: t.EngineAPIURL, EngineBrowserToken: t.EngineBrowserToken}
 	res, cerr := cc.Execute(ctx, map[string]any{"prompt": prompt, "ephemeral": true})
 	content := ""
 	if cerr == nil && !res.IsError {

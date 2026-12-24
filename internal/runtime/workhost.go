@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
@@ -206,6 +207,28 @@ func (rt *KarmaxRuntime) tellOperator(title, text string) error {
 		err = errors.New("the notification was not kept")
 	}
 	return err
+}
+
+// tellPaired tells the operator of a phone that was just paired, in their own
+// chat where one is known: whoever holds the full token can pair one, and it
+// speaks as the operator. No policy and no model decides whether it is worth
+// saying, and pairing does not wait for it.
+func (rt *KarmaxRuntime) tellPaired(d store.Device) {
+	id := d.ID[:min(8, len(d.ID))]
+	title := fmt.Sprintf("A new phone was paired with KARMAX: %q (%s).", d.Name, id)
+	text := "It can chat as you now, and can approve things from " + d.CreatedAt.Add(api.NewPhoneWait).Local().Format("2 Jan 15:04") +
+		". If it is not yours, remove it: karmax device revoke " + id
+	builtin.PushAppNotificationQuiet(rt.store, rt.loopDefaultAgent, "alert", title, text)
+	if rt.reportOperator == nil {
+		rt.log.Warn("a phone was paired and no chat of the operator's is known to say so in", zap.String("device", id))
+		return
+	}
+	go func() {
+		full := title + " " + text
+		if _, err := rt.deliverWith(store.Delivery{Key: "paired:" + d.ID, Content: full}, func() error { return rt.reportOperator(full) }); err != nil {
+			rt.log.Error("could not tell the operator of a new phone", zap.String("device", id), zap.Error(err))
+		}
+	}()
 }
 
 // wakeAgent gives the default agent a turn. What it is about is data from

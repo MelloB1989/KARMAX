@@ -389,7 +389,8 @@ func (s *Server) registerDeviceRoutes(mux *http.ServeMux) {
 }
 
 // requireFull refuses anything but the operator's full token (or auth
-// disabled). The browser token passes auth() but must not mint pairings.
+// disabled). auth() already refuses the browser token on these routes; this
+// holds even if one of them is ever added to browserScopedRoutes.
 func (s *Server) requireFull(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if scopeFromContext(r.Context()) != scopeFull {
@@ -724,6 +725,14 @@ func (s *Server) handleDevicePairCode(w http.ResponseWriter, r *http.Request) {
 	s.answerPaired(w, r, d, store.PairCodeHash(req.Code), "code", req.Nonce, newServerNonce())
 }
 
+// NewPhoneWait is how long a phone is paired before it may approve anything:
+// time for the operator, who is told of it, to remove one they do not know.
+const NewPhoneWait = 24 * time.Hour
+
+// SetOnPaired hears of every phone that was paired, before the phone is given
+// its key. Call it before the server starts.
+func (s *Server) SetOnPaired(fn func(store.Device)) { s.onPaired = fn }
+
 // answerPaired hands a newly paired device its key, sealed and authenticated
 // under the pairing key and both nonces.
 func (s *Server) answerPaired(w http.ResponseWriter, r *http.Request, d store.Device, pairKey, pairID, clientNonce, serverNonce string) {
@@ -736,6 +745,9 @@ func (s *Server) answerPaired(w http.ResponseWriter, r *http.Request, d store.De
 	chat, private := s.deviceCfg().chat, s.deviceCfg().privateOnly
 	sealed, mac := sealDeviceKey(pairKey, pairID, clientNonce, serverNonce, devKey, d.ID, urls, chat, private)
 	s.log.Info("device paired", zap.String("device", d.ID), zap.String("name", d.Name), zap.Bool("primary", d.Primary))
+	if s.onPaired != nil {
+		s.onPaired(d)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device":       deviceJSON(d),
 		"urls":         urls,

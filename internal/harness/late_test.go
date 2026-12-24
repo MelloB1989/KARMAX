@@ -14,6 +14,7 @@ import (
 // asked to close.
 const lateScript = `while IFS= read -r line; do
   case "$line" in
+    *slower*) ( sleep 3; ` + assistantLate + `; ` + resultLate + ` ) & ;;
     *slow*) ( sleep 0.4; ` + assistantLate + `; ` + resultLate + ` ) & ;;
     *) ` + resultOK + ` ;;
   esac

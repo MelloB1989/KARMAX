@@ -49,7 +49,7 @@ var ErrOperatorsOnly = errors.New("memory: this can only be read for the operato
 func (r Reader) closed() bool {
 	r.m.mu.Lock()
 	defer r.m.mu.Unlock()
-	return r.m.scopes == ScopesOn && !r.who.Operator
+	return (r.m.scopes == ScopesOn || r.who.Strict) && !r.who.Operator
 }
 
 // mixed reports a read that would show how-tos the asker may not see among
@@ -109,6 +109,9 @@ func (r Reader) listed(ctx context.Context, what string, list func() ([]MemoryEn
 	r.m.mu.Lock()
 	scopes := r.m.scopes
 	r.m.mu.Unlock()
+	if r.who.Strict {
+		scopes = ScopesOn
+	}
 	all, err := list()
 	if err == nil && scopes != ScopesOn && r.m.howtosClosed(r.who) {
 		var out []MemoryEntry

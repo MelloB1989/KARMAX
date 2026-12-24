@@ -109,9 +109,10 @@ type Session struct {
 	// event buffer with nobody reading it, stalled the process, and its result
 	// was handed to the next caller as their reply.
 	route   sync.Mutex
-	waiting bool    // a Send is reading events
-	bg      *bgTurn // an unsolicited (or abandoned) turn in progress
-	prelude []event // housekeeping lines seen between turns
+	waiting bool            // a Send is reading events
+	asked   context.Context // that Send's; see turnContext
+	bg      *bgTurn         // an unsolicited (or abandoned) turn in progress
+	prelude []event         // housekeeping lines seen between turns
 	// onBackground hears a finished background turn, with the OnLate of the
 	// caller that gave up on it when it is the rest of one (nil otherwise).
 	// Set before spawn; nil drops background turns.
@@ -347,6 +348,8 @@ type bgTurn struct {
 	// OnLate, which hears it instead of the background handler.
 	late  bool
 	claim func(Turn)
+	// asked is the context of that caller, nil for a turn nobody asked for.
+	asked context.Context
 }
 
 // maxPrelude caps the housekeeping lines kept between turns.
@@ -437,7 +440,7 @@ func (s *Session) giveUp(onLate func(Turn)) {
 	s.waiting = false
 	// A process whose output has ended has nothing more to say about it.
 	if s.bg == nil && !s.ended {
-		s.bg = &bgTurn{done: make(chan struct{}), late: true, claim: onLate}
+		s.bg = &bgTurn{done: make(chan struct{}), late: true, claim: onLate, asked: s.asked}
 	}
 	s.route.Unlock()
 	for {
@@ -463,6 +466,20 @@ func (s *Session) endBackground() {
 		close(s.bg.done)
 		s.bg = nil
 	}
+}
+
+// turnContext is the context of whoever asked for the turn that runs now, also
+// one they stopped waiting for. Nil between turns, and in one nobody asked for.
+func (s *Session) turnContext() context.Context {
+	s.route.Lock()
+	defer s.route.Unlock()
+	switch {
+	case s.bg != nil:
+		return s.bg.asked
+	case s.waiting:
+		return s.asked
+	}
+	return nil
 }
 
 // inBackground reports whether an unsolicited turn is in progress.
@@ -720,7 +737,7 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 	for {
 		s.route.Lock()
 		if s.bg == nil {
-			s.waiting = true
+			s.waiting, s.asked = true, ctx
 			for _, p := range s.prelude {
 				turn.absorb(p)
 			}
