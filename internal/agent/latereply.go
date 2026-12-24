@@ -76,7 +76,7 @@ func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string
 		}
 	}
 	if text != "" {
-		a.recordConversation(a.ctx, evt, prompt, text)
+		a.recordConversation(a.runCtx(), evt, prompt, text)
 		a.publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{
 			"response": text, "trigger_event": evt.ID, "late": true,
 		}))

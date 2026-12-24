@@ -48,7 +48,7 @@ func (a *Agent) tellOperatorTurnFailed(evt bus.Event, started time.Time, cause e
 	if evt.Kind != bus.EventCommsMessage || a.commsSend == nil {
 		return
 	}
-	if a.ctx != nil && a.ctx.Err() != nil {
+	if a.runCtx() != nil && a.runCtx().Err() != nil {
 		return // shutting down; the journal replays the turn on restart
 	}
 	channelID, _ := evt.Payload["karmax_channel_id"].(string)
