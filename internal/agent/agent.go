@@ -1249,7 +1249,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// argument, or the model could choose whose mailbox it reads.
 		turnCtx = connectorkit.WithActor(turnCtx, a.actingMember(evt))
 		turnCtx = memory.WithSource(turnCtx, a.memorySource(evt))
-		lent := a.lentToolsAll(in.events)
+		lent := a.lentToolsAll(evt, in.events)
 		// With the call, not parked on the brain: other conversations share it.
 		turnCtx = WithTurnContext(turnCtx, dynamicCtx)
 		// If the session finishes this turn after the call gives up on it,
@@ -1262,6 +1262,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			turnCtx = WithRequest(turnCtx, req)
 		}
 		turnCtx = WithLateReply(turnCtx, late)
+		turnCtx = a.laneContext(turnCtx, in.batch)
 		response, toolCalls, err := brain.ProcessMessageWithheld(turnCtx, userPrompt, lent, nil)
 		answered.Store(err == nil)
 		turnCancel()
@@ -1298,7 +1299,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 				"1. ACTUALLY DO IT — call the correct tool this turn (comms.send / reminder.add / scheduler.add / claude_code.call / etc.). Delegate to claude_code if it needs the shell, files, or research.\n" +
 				"2. If you literally CANNOT (you're missing information — e.g. you don't have the credentials/file/detail it needs), say so plainly in ONE sentence and ask the one specific thing you need. Never a vague \"standing by\".\n" +
 				"Do not just acknowledge again. Act or state the blocker."
-			rctx, rcancel := context.WithTimeout(a.ctx, turnBudget(brain))
+			rctx, rcancel := context.WithTimeout(a.laneContext(a.ctx, in.batch), turnBudget(brain))
 			resp2, tc2, err2 := brain.ProcessMessageWithheld(rctx, nudge, nil, nil)
 			rcancel()
 			if err2 == nil && strings.TrimSpace(resp2) != "" {
@@ -1306,6 +1307,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 				toolCalls = tc2
 			}
 		}
+		a.leaveSession(in.batch)
 
 		// Log response length for diagnostics
 		a.log.Debug("LLM response received",
@@ -1670,7 +1672,8 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	}
 
 	brain := a.thinkingBrain()
-	defer a.enterSession(ctx, req, brain)()
+	ctx, leave := a.enterSession(ctx, req, brain)
+	defer leave()
 	// With the call, not parked on the brain: other conversations share it.
 	response, toolCalls, err := brain.ProcessMessageWithheld(WithTurnContext(ctx, dynamicCtx), text, lent, withhold)
 	if err != nil {

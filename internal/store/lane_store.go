@@ -70,7 +70,9 @@ const (
 // TurnSend is one thing a turn sent, recorded before it went and after.
 type TurnSend struct {
 	ID, BatchID, ChannelID, Chat, Thread, Content, Status string
-	CreatedAt                                             time.Time
+	// Final is the turn's own answer, as opposed to something it sent on the way.
+	Final     bool
+	CreatedAt time.Time
 }
 
 func laneMillis(t time.Time) int64 {
@@ -161,10 +163,12 @@ INSERT INTO turn_batches (id, agent_id, lanes, event_ids, status, attempt, start
 			append([]any{b.ID, laneMillis(now)}, args...)...); err != nil {
 			return err
 		}
-		// The journal row the router opened, taken back from OwnLaneTurns.
+		// The journal row says the same, for a process without lanes to resume.
 		_, err = tx.Exec(`
-UPDATE agent_turns SET status = 'running', attempt = attempt + 1, started_at = ?, finished_at = NULL, error = ''
-WHERE status = 'interrupted' AND event_id IN (`+in+`)`, append([]any{now}, args...)...)
+UPDATE agent_turns SET status = 'running', started_at = ?, finished_at = NULL, error = '',
+	attempt = (SELECT attempts FROM lane_events WHERE lane_events.event_id = agent_turns.event_id)
+WHERE status IN ('running', 'interrupted') AND event_id IN (`+in+`)
+  AND event_id IN (SELECT event_id FROM lane_events WHERE status = 'open')`, append([]any{now}, args...)...)
 		return err
 	})
 }
@@ -185,11 +189,13 @@ func (s *Store) FinishTurnBatch(id, status, why string) error {
 }
 
 // SplitTurnBatch takes a turn apart: its events wait again, each remembering
-// how many turns it has been in.
-func (s *Store) SplitTurnBatch(id string) error {
+// how many turns it has been in. died is whether this one ended the process: a
+// turn that only failed does not count against them.
+func (s *Store) SplitTurnBatch(id string, died bool) error {
 	return s.laneTx(func(tx *Tx) error {
 		now := laneMillis(time.Time{})
-		if _, err := tx.Exec(`UPDATE lane_events SET batch_id = '', updated_at = ? WHERE batch_id = ? AND status = 'open'`, now, id); err != nil {
+		if _, err := tx.Exec(`UPDATE lane_events SET batch_id = '', attempts = attempts - ?, updated_at = ? WHERE batch_id = ? AND status = 'open'`,
+			boolInt(!died), now, id); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`UPDATE turn_batches SET status = ?, finished_at = ? WHERE id = ?`, laneSplit, now, id)
@@ -249,16 +255,21 @@ WHERE agent_id = ? AND status = 'open' ORDER BY started_at, id`, agentID)
 	return evs, bs, rows.Err()
 }
 
-// OwnLaneTurns marks the journal rows of an agent's open lane events
-// interrupted, so the start-up recovery that looks for running rows leaves
-// them to the lanes. StartTurnBatch takes them back.
-func (s *Store) OwnLaneTurns(agentID string) error {
+// CloseFinishedLanes closes the open events whose turn the journal says is
+// over, and reports how many. A process without lanes takes up what they had
+// waiting from the journal, and finishes it there.
+func (s *Store) CloseFinishedLanes(agentID string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.exec(`
-UPDATE agent_turns SET status = 'interrupted', error = 'waiting in its lane'
-WHERE status = 'running' AND event_id IN (SELECT event_id FROM lane_events WHERE agent_id = ? AND status = 'open')`, agentID)
-	return err
+	res, err := s.exec(`
+UPDATE lane_events SET status = ?, error = 'finished outside its lane', event_json = '', updated_at = ?
+WHERE agent_id = ? AND status = 'open'
+  AND event_id IN (SELECT event_id FROM agent_turns WHERE status NOT IN ('running', 'interrupted'))`,
+		LaneDone, laneMillis(time.Time{}), agentID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // ReleaseLanes gives an agent's open events back to the journal, as turns
@@ -318,8 +329,8 @@ func (s *Store) BeginTurnSend(t TurnSend) error {
 	defer s.mu.Unlock()
 	at := laneMillis(t.CreatedAt)
 	_, err := s.exec(`
-INSERT INTO turn_sends (id, batch_id, channel_id, chat, thread, content, status, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, 'sending', ?, ?)`, t.ID, t.BatchID, t.ChannelID, t.Chat, t.Thread, t.Content, at, at)
+INSERT INTO turn_sends (id, batch_id, channel_id, chat, thread, content, final, status, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?)`, t.ID, t.BatchID, t.ChannelID, t.Chat, t.Thread, t.Content, boolInt(t.Final), at, at)
 	return err
 }
 
@@ -335,20 +346,20 @@ func (s *Store) EndTurnSend(id string, sent bool) error {
 	return err
 }
 
-// OtherSends is what turns other than this one sent since a time.
+// OtherSends is what turns other than this one sent, or may have, since a time.
 func (s *Store) OtherSends(batchID string, since time.Time) ([]TurnSend, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.query(`SELECT batch_id, chat, content FROM turn_sends WHERE batch_id <> ? AND status = ? AND created_at >= ?`,
-		batchID, SendSent, laneMillis(since))
+	rows, err := s.query(`SELECT batch_id, chat, content, status FROM turn_sends WHERE batch_id <> ? AND status <> ? AND created_at >= ?`,
+		batchID, SendFailed, laneMillis(since))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []TurnSend
 	for rows.Next() {
-		t := TurnSend{Status: SendSent}
-		if err := rows.Scan(&t.BatchID, &t.Chat, &t.Content); err != nil {
+		var t TurnSend
+		if err := rows.Scan(&t.BatchID, &t.Chat, &t.Content, &t.Status); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -361,7 +372,7 @@ func (s *Store) TurnSends(batchID string) ([]TurnSend, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.query(`
-SELECT id, batch_id, channel_id, chat, thread, content, status, created_at FROM turn_sends WHERE batch_id = ? ORDER BY created_at, id`, batchID)
+SELECT id, batch_id, channel_id, chat, thread, content, final, status, created_at FROM turn_sends WHERE batch_id = ? ORDER BY created_at, id`, batchID)
 	if err != nil {
 		return nil, err
 	}
@@ -369,11 +380,12 @@ SELECT id, batch_id, channel_id, chat, thread, content, status, created_at FROM 
 	var out []TurnSend
 	for rows.Next() {
 		var t TurnSend
+		var final int
 		var at int64
-		if err := rows.Scan(&t.ID, &t.BatchID, &t.ChannelID, &t.Chat, &t.Thread, &t.Content, &t.Status, &at); err != nil {
+		if err := rows.Scan(&t.ID, &t.BatchID, &t.ChannelID, &t.Chat, &t.Thread, &t.Content, &final, &t.Status, &at); err != nil {
 			return nil, err
 		}
-		t.CreatedAt = time.UnixMilli(at)
+		t.Final, t.CreatedAt = final != 0, time.UnixMilli(at)
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -402,8 +414,8 @@ DELETE FROM turn_sends WHERE batch_id IN (SELECT id FROM turn_batches WHERE stat
 	return n, err
 }
 
-// closeLaneEvents ends events and their journal rows. A row a task took over
-// keeps saying so.
+// closeLaneEvents ends events and their journal rows. A row that is over
+// already, or that a task took over, keeps saying so.
 func closeLaneEvents(tx *Tx, ids []string, status, why string) error {
 	if len(ids) == 0 {
 		return nil
@@ -420,7 +432,7 @@ func closeLaneEvents(tx *Tx, ids []string, status, why string) error {
 	case LaneDead:
 		turn = TurnDead
 	}
-	_, err := tx.Exec(`UPDATE agent_turns SET status = ?, finished_at = ?, error = ? WHERE status <> 'handed_off' AND event_id IN (`+in+`)`,
+	_, err := tx.Exec(`UPDATE agent_turns SET status = ?, finished_at = ?, error = ? WHERE status IN ('running', 'interrupted') AND event_id IN (`+in+`)`,
 		append([]any{turn, time.Now(), why}, args...)...)
 	return err
 }

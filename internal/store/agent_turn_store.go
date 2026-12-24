@@ -119,7 +119,8 @@ UPDATE agent_turns SET status = ?, finished_at = ?, error = ? WHERE event_id = ?
 
 // ReapStaleTurns marks turns left running past a cutoff as interrupted and
 // returns them, newest first. This is what a restart calls: anything still
-// "running" when the process is starting up cannot be running.
+// "running" when the process is starting up cannot be running. What is open in
+// a lane is left out: the lanes run it themselves, and may be doing so by now.
 func (s *Store) ReapStaleTurns(olderThan time.Time, maxAttempts int) ([]AgentTurn, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -128,6 +129,7 @@ func (s *Store) ReapStaleTurns(olderThan time.Time, maxAttempts int) ([]AgentTur
 SELECT id, agent_id, event_id, event_kind, event_json, attempt, started_at
 FROM agent_turns
 WHERE status = 'running' AND started_at < ?
+  AND event_id NOT IN (SELECT event_id FROM lane_events WHERE status = 'open')
 ORDER BY started_at DESC`, olderThan)
 	if err != nil {
 		return nil, err

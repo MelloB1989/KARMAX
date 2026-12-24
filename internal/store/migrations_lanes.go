@@ -49,6 +49,7 @@ var laneMigrations = []string{
 		chat       TEXT NOT NULL DEFAULT '',
 		thread     TEXT NOT NULL DEFAULT '',
 		content    TEXT NOT NULL DEFAULT '',
+		final      INTEGER NOT NULL DEFAULT 0,
 		status     TEXT NOT NULL,
 		created_at INT8 NOT NULL,
 		updated_at INT8 NOT NULL

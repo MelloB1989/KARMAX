@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -13,7 +14,7 @@ import (
 
 // laneKey names what an event must stay in order with: its conversation on
 // its account; else the condition it reports; else the fleet task it is
-// about; else nothing but itself.
+// about; else the job or timer it is a run of; else nothing but itself.
 func laneKey(e bus.Event) string {
 	account, _ := e.Payload["account"].(string)
 	account = strings.ToLower(strings.TrimSpace(account))
@@ -33,7 +34,36 @@ func laneKey(e bus.Event) string {
 		route, _ := e.Payload["route"].(string)
 		return "task:" + route + "|" + task
 	}
+	for key, kind := range map[string]bus.EventKind{"job_id": bus.EventScheduledJob, "timer_id": bus.EventTimerFired} {
+		if id, _ := e.Payload[key].(string); id != "" && e.Kind == kind {
+			return key + ":" + id
+		}
+	}
 	return "event:" + e.ID
+}
+
+// runsAlone reports an event that never shares a turn: each run of a job or a
+// timer is its own.
+func runsAlone(e bus.Event) bool {
+	return e.Kind == bus.EventScheduledJob || e.Kind == bus.EventTimerFired
+}
+
+// partyOf is whose words an event carries, where, on which account and with
+// what rights. A turn over several events acts with the rights of all of them
+// and answers one chat, so only events of one party share it.
+func (a *Agent) partyOf(e bus.Event) string {
+	account, _ := e.Payload["account"].(string)
+	who := a.actingMember(e)
+	if a.isOperatorMessage(e) {
+		// What the operator may do is lent to the turn, and their chat may
+		// hold other people.
+		sender, _ := e.Payload["sender_id"].(string)
+		if in, ok := comms.InboundFromEvent(e); ok {
+			sender = fmt.Sprintf("%s %v", in.From.ID, in.From.Unverified)
+		}
+		who = "operator's chat, " + sender + ", " + who
+	}
+	return strings.Join([]string{chatOf(e), strings.ToLower(strings.TrimSpace(account)), who}, "\x00")
 }
 
 // webhookTask is the task a webhook's body says it is about, as fleetd's do.

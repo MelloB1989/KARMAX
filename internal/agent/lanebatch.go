@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -382,14 +383,27 @@ func redeliveredNote(b *turnBatch) string {
 	return s.String()
 }
 
-// lentToolsAll is every tool lent for any event in a turn, once each.
-func (a *Agent) lentToolsAll(events []bus.Event) []tools.Tool {
+// promptSize is how many runes an event adds to a prompt shown it in full.
+func promptSize(e bus.Event) int {
+	body := eventBody(e, eventView{rev: revisionOf(e), of: -1})
+	if at := rulesStart(body); at >= 0 {
+		body = body[:at]
+	}
+	return utf8.RuneCountInString(body)
+}
+
+// lentToolsAll is every tool lent for any event in a turn, once each. The
+// turn's own event is asked for first: it carries the words of all of them.
+func (a *Agent) lentToolsAll(lead bus.Event, events []bus.Event) []tools.Tool {
 	if len(events) == 1 {
 		return a.lentTools(events[0])
 	}
 	var out []tools.Tool
 	seen := map[string]bool{}
-	for _, e := range events {
+	for i, e := range append([]bus.Event{lead}, events...) {
+		if i > 0 && e.ID == lead.ID {
+			continue
+		}
 		for _, t := range a.lentTools(e) {
 			if n := t.Manifest().Name; !seen[n] {
 				seen[n] = true

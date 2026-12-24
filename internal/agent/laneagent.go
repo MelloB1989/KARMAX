@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -63,7 +64,7 @@ func (a *Agent) openLanes() *lanes {
 		clock = a.laneDeps.clock
 	}
 	l := newLanes(a.ctx, a, *cfg, st, clock)
-	l.step, l.loading = a.laneDeps.step, true
+	l.step, l.loading, l.unread = a.laneDeps.step, true, true
 	return l
 }
 
@@ -75,7 +76,12 @@ func (a *Agent) loadLanes() {
 		if a.store == nil {
 			return
 		}
-		if n, err := a.store.ReleaseLanes(a.def.ID); err != nil {
+		n, err := a.store.ReleaseLanes(a.def.ID)
+		for try := 0; err != nil && try < 3; try++ {
+			time.Sleep(200 * time.Millisecond)
+			n, err = a.store.ReleaseLanes(a.def.ID)
+		}
+		if err != nil {
 			a.log.Warn("could not hand back events left in lanes", zap.Error(err))
 		} else if n > 0 {
 			a.log.Info("lanes are off; the turn journal resumes what they had waiting", zap.Int("events", n))
@@ -150,7 +156,7 @@ func (a *Agent) CurrentBatch() (id string, eventIDs []string) {
 func (a *Agent) RecordSend(channelID, chat, thread, content string) func(sent bool) {
 	if l := a.laneSet(); l != nil {
 		if b := l.currentTurn(); b != nil {
-			return l.recordSend(b, channelID, chat, thread, content)
+			return l.recordSend(b, channelID, chat, thread, content, false)
 		}
 	}
 	return func(bool) {}
@@ -198,9 +204,12 @@ func (a *Agent) answerFrom(b *turnBatch, channelID, target, reply string) {
 		a.log.Warn("not sending an answer that may already have been sent", zap.String("turn", b.id), zap.String("chat", target))
 		builtin.PushAppNotification(a.store, a.def.ID, "undelivered", "An answer may not have been delivered",
 			fmt.Sprintf("KARMAX stopped while answering %s, and cannot tell whether that went. Its answer: %s", shortTarget(target), truncateStr(reply, 1500)))
+		if err := a.sendStatus(channelID, target, "I was cut off while answering this, and can't tell whether my answer reached you. If it isn't above, ask me again: it's in the app too."); err != nil {
+			a.log.Warn("could not say an answer may be missing", zap.String("chat", target), zap.Error(err))
+		}
 		return
 	}
-	done := l.recordSend(b, channelID, target, "", reply)
+	done := l.recordSend(b, channelID, target, "", reply, true)
 	done(a.deliverFallbackReply(channelID, target, reply))
 }
 
@@ -225,32 +234,72 @@ func (a *Agent) needsSession(ws []*waiting) bool {
 // without it and turned out to need it.
 func (a *Agent) takeSession(in turnInput, brain Brain) func() {
 	l := a.laneSet()
-	if in.batch == nil || in.batch.session || l == nil || brain != a.thinkingBrain() {
+	if in.batch == nil || in.batch.session || in.batch.past || l == nil || brain != a.thinkingBrain() {
 		return func() {}
 	}
-	leave := l.enter(a.ctx, rankOperator, turnBudget(brain))
-	l.setCurrent(nil, in.batch)
-	return func() {
-		l.setCurrent(in.batch, nil)
-		leave()
+	in.batch.past = !l.enter(a.ctx, rankOperator, a.sessionWait(brain), in.batch)
+	return func() { l.letGo(in.batch) }
+}
+
+// leaveSession lets the next turn have the session when the rest of this one
+// does not use it.
+func (a *Agent) leaveSession(b *turnBatch) {
+	if l := a.laneSet(); l != nil && b != nil {
+		l.letGo(b)
 	}
 }
 
-// enterSession waits for the session on behalf of a chat or an ask.
-func (a *Agent) enterSession(ctx context.Context, req *Request, brain Brain) (leave func()) {
+// laneContext tells a turn's calls what its lane has of the session.
+func (a *Agent) laneContext(ctx context.Context, b *turnBatch) context.Context {
+	if b == nil {
+		return ctx
+	}
+	return withSessionUse(ctx, sessionUse{skip: b.past, left: func() { a.leaveSession(b) }})
+}
+
+// enterSession waits for the session on behalf of a chat or an ask. The
+// context it returns is for the call that uses it.
+func (a *Agent) enterSession(ctx context.Context, req *Request, brain Brain) (_ context.Context, leave func()) {
 	l := a.laneSet()
 	if l == nil {
-		return func() {}
+		return ctx, func() {}
 	}
 	rank := rankOperator
 	if req != nil && req.Kind == RequestAsk {
 		rank = rankOther
 	}
-	return l.enter(ctx, rank, turnBudget(brain))
+	if !l.enter(ctx, rank, a.sessionWait(brain), nil) {
+		return withSessionUse(ctx, sessionUse{skip: true}), func() {}
+	}
+	leave = sync.OnceFunc(l.free)
+	return withSessionUse(ctx, sessionUse{left: leave}), leave
+}
+
+// sessionPatience is how long somebody waits for the session before going
+// ahead without it, as a turn that found it busy always has. ok is false when
+// there is nothing else to answer with.
+func (a *Agent) sessionPatience() (limit time.Duration, ok bool) {
+	b := a.thinkingBrain()
+	if h, is := b.(interface {
+		SessionPatience() (time.Duration, bool)
+	}); is {
+		return h.SessionPatience()
+	}
+	return turnBudget(b), true
+}
+
+func (a *Agent) sessionWait(brain Brain) time.Duration {
+	if limit, ok := a.sessionPatience(); ok {
+		return limit
+	}
+	return turnBudget(brain)
 }
 
 // errCut is a turn ended by the agent stopping rather than by itself.
 var errCut = errors.New("stopped during the turn")
+
+// errInParts is a turn that failed, whose events are tried again in smaller ones.
+var errInParts = errors.New("tried again in smaller turns")
 
 // runLaneTurn is handleOne for a lane's turn.
 func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
@@ -269,6 +318,12 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 	if err := a.handleTurn(in); err != nil {
 		if a.lanesStopped(b) {
 			return errCut
+		}
+		if l := a.laneSet(); l != nil && l.inParts(b, err) {
+			return errInParts
+		}
+		for _, w := range b.rest {
+			in.events = append(in.events, w.evt)
 		}
 		a.turnFailed(in, lead, started, err)
 		return err
