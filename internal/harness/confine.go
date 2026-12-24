@@ -63,6 +63,9 @@ func (c *Confine) environ(from []string) []string {
 		"TMPDIR="+filepath.Join(c.Home, "tmp"),
 		"XDG_CONFIG_HOME="+filepath.Join(c.Home, ".config"),
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+		// No telemetry, error reports or update checks: the only connection
+		// it makes is to the model.
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 		"KARMAX_SESSION=1",
 	)
 }

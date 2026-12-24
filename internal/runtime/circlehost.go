@@ -57,6 +57,8 @@ type circleHost struct {
 	record func(ctx context.Context, ckey string, c circle.Circle) string
 	told   sync.Once
 	log    *zap.Logger
+	// env is more for the CLI's environment; only a test sets it (a fake API).
+	env []string
 }
 
 // newCircleHost is nil with KARMAX_PEOPLE off: every turn goes where it went.
@@ -156,7 +158,7 @@ func (h *circleHost) confine(ckey string, c circle.Circle) (*harness.Confine, er
 		Home:      filepath.Join(h.root, "home", id),
 		MCPConfig: circle.MCPConfig(h.bin, tokenFile, h.url, only),
 		Tools:     names,
-		Env:       []string{circleLoginEnv + "=" + h.login},
+		Env:       append([]string{circleLoginEnv + "=" + h.login}, h.env...),
 	}, nil
 }
 
