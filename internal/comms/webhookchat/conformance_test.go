@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -176,11 +177,11 @@ func (*fakeChatApp) ThreadChannel(t *testing.T) (comms.Channel, func() []string)
 		if thread == "" {
 			thread = "key:" + r.URL.Query().Get("threadKey")
 		}
+		mu.Lock()
 		if r.URL.Query().Get("messageReplyOption") == "" {
 			// Google Chat ignores a thread it is not told to reply in.
-			thread = "new thread"
+			thread = fmt.Sprintf("new thread %d", len(landed)+1)
 		}
-		mu.Lock()
 		landed = append(landed, thread)
 		mu.Unlock()
 		_, _ = w.Write([]byte(`{}`))

@@ -359,6 +359,25 @@ func checkDurableAck(t *testing.T, h Harness) {
 	item := func(id string) Item { it := plain; it.ID = id; return it }
 	if c != nil {
 		r.startChat()
+		// The message cannot be stored, though the rest of the database
+		// works: nothing may be published before it is stored.
+		m0 := chatMessage(t, c, item("save-fails"))
+		if _, err := r.st.DB().Exec(`CREATE TRIGGER suite_save_fails BEFORE INSERT ON channel_messages
+			BEGIN SELECT RAISE(FAIL, 'suite: the message store is failing'); END`); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.push(m0); err == nil {
+			t.Error("message not stored: acknowledged anyway")
+		}
+		if n := r.appends.get(comms.InboundEventID("suite", m0.ID)); n != 0 {
+			t.Error("message not stored: published anyway")
+		}
+		if _, err := r.st.DB().Exec(`DROP TRIGGER suite_save_fails`); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.push(m0); err != nil {
+			t.Fatalf("message not stored, redelivered: %v", err)
+		}
 		// The store is lost.
 		m := chatMessage(t, c, item("store-fails"))
 		_ = r.st.Close()
@@ -392,7 +411,7 @@ func checkDurableAck(t *testing.T, h Harness) {
 		if err := r.push(m3); err != nil {
 			t.Fatalf("crash between, redelivered: %v", err)
 		}
-		for _, m := range []comms.Message{m, m2, m3} {
+		for _, m := range []comms.Message{m0, m, m2, m3} {
 			if n := r.count(comms.EventCommsMessage, comms.InboundEventID("suite", m.ID)); n != 1 {
 				t.Errorf("message %s: %d events, want 1", m.ID, n)
 			}
