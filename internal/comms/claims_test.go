@@ -100,6 +100,7 @@ func TestASlowLookupDoesNotLetTwoRunsSend(t *testing.T) {
 	}
 	_ = p.Sending()
 	p.Done(ErrUnknownOutcome)
+	pastTheWire(t, a.store)
 	o := owed
 	o.Check = func(context.Context, time.Time) (bool, error) {
 		time.Sleep(200 * time.Millisecond)

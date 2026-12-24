@@ -273,6 +273,9 @@ func (m *Manager) StartAll(ctx context.Context) error {
 
 	if m.store != nil {
 		go m.owedLoop(ctx)
+		if SendOnce() {
+			m.runID() // the run's entry and the ledger's sweep start with the daemon
+		}
 	}
 
 	if len(failures) > 0 {
