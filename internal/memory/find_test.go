@@ -144,7 +144,7 @@ func TestFindTheNewestNoteOfAWorkItem(t *testing.T) {
 // 3. A note of a file search does not show is shown whole, by itself.
 func TestFindTheBestSingleNotes(t *testing.T) {
 	r := findRig(t, true)
-	r.filler(8, "offsite budget team plan")
+	r.filler(8, "what offsite budget cap per team plan")
 	notes := []string{"The budget meeting is on Tuesday."}
 	for i := range 30 {
 		notes = append(notes, fmt.Sprintf("Unrelated line %d about parking.", i))
