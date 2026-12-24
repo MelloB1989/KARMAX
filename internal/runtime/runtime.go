@@ -96,6 +96,8 @@ type KarmaxRuntime struct {
 	who *identity.Directory
 	// people decides who a message is from by its sender, on every channel.
 	people *identity.People
+	// circles are the sessions of other people and groups (circlehost.go).
+	circles *circleHost
 	// operatorChats are the operator's own chats, as configured.
 	operatorChats []string
 	// labelSpeaker says who wrote each message of a WhatsApp thread.
@@ -1326,6 +1328,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	// Started before anything can ask for a session, and it reaps the previous
 	// process's orphans on the way up.
 	rt.harness = rt.startHarness()
+	rt.circles = rt.newCircleHost(rt.harness, rt.harnessRoot(), rt.cfg.Harness.Circles, rt.people != nil && rt.people.Mode() == identity.ModeOn)
 	// Which account the bridge is linked to — KARMAX's own sends and the
 	// operator typing on it. Asked in the background; the session brief is
 	// rewritten when it answers.

@@ -18,6 +18,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/broker"
 	"github.com/MelloB1989/karmax/internal/browser"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/loopinstall"
@@ -1413,7 +1414,16 @@ func (s *loopSession) Send(ctx context.Context, text string) (string, bool, erro
 	// Namespaced by loop, so two workflows choosing the same key cannot end up
 	// talking into each other's conversation.
 	key := s.loop + "/" + s.key
-	turn, err := s.rt.harness.SendWith(memory.WithSource(ctx, s.from), key, s.kind, text, harness.Options{
+	ctx = memory.WithSource(ctx, s.from)
+	if c := circle.FromSource(ctx); !c.Own() && s.rt.circles != nil {
+		// A loop that answers a chat does it in that chat's session.
+		turn, ran, err := s.rt.circles.send(ctx, "loop:"+s.loop, text, s.instructions+circleBrief(c), c)
+		if !ran || err != nil {
+			return "", false, err
+		}
+		return turn.Text, true, nil
+	}
+	turn, err := s.rt.harness.SendWith(ctx, key, s.kind, text, harness.Options{
 		Workdir: s.workdir, Instructions: s.instructions,
 	})
 	if err != nil {

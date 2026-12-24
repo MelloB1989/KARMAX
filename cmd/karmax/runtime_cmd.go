@@ -276,6 +276,13 @@ func newDoctorCmd() *cobra.Command {
 			}
 
 			if cfgErr == nil {
+				// Never shows the login, not even its first characters.
+				peopleOn := strings.EqualFold(strings.TrimSpace(os.Getenv("KARMAX_PEOPLE")), "on")
+				if problem := runtime.CircleProblem(peopleOn, cfg.Harness.Circles); problem != "" {
+					fmt.Printf("Other circles: MISSING (%s)\n", problem)
+				} else if peopleOn {
+					fmt.Println("Other circles: OK")
+				}
 				if lines := runtime.AlertChatReport(cfg.Comms.Channels); len(lines) > 0 {
 					fmt.Println()
 					fmt.Println("Alerts and other messages for you alone, on channels other than WhatsApp:")

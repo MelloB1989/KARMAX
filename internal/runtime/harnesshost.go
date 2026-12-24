@@ -85,11 +85,11 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		return nil
 	}
 
-	root := hc.WorkdirRoot
-	if root == "" {
-		root = filepath.Join(hostDataDir(), "sessions")
-	}
+	root := rt.harnessRoot()
 	policies := harnessPolicies(hc)
+	if _, ok := policies[circleKind]; !ok {
+		policies[circleKind] = circlePolicy(policies["agent"])
+	}
 
 	// The breaker announces both directions. A limiter that trips quietly is
 	// indistinguishable from a feature nobody uses.
@@ -344,6 +344,14 @@ func parseDur(s string, def time.Duration) time.Duration {
 	return d
 }
 
+// harnessRoot is where sessions run.
+func (rt *KarmaxRuntime) harnessRoot() string {
+	if root := rt.cfg.Harness.WorkdirRoot; root != "" {
+		return root
+	}
+	return filepath.Join(hostDataDir(), "sessions")
+}
+
 func hostDataDir() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".karmax")
@@ -370,6 +378,7 @@ func (rt *KarmaxRuntime) startHarnessReaper(ctx context.Context) {
 				return
 			case now := <-t.C:
 				rt.harness.Reap(now)
+				rt.circles.reap()
 				rt.harness.ReviveResident(ctx)
 			}
 		}
@@ -777,14 +786,29 @@ type harnessSenderFor struct {
 	browser browserConfigger
 	// prompts maps a session key to the agent brief it is spawned with.
 	prompts map[string]string
+	// circles takes the turns of other circles; nil with KARMAX_PEOPLE off.
+	circles *circleHost
 }
 
 func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (agent.HarnessTurn, error) {
+	if c, other := circleOf(ctx); other && h.circles != nil {
+		// Another person's or a group's: never the operator's session.
+		turn, ran, err := h.circles.send(ctx, key, text, h.prompts[key]+circleBrief(c), c)
+		if !ran {
+			return agent.HarnessTurn{Available: false, Reason: "no session of another circle can run"}, nil
+		}
+		return harnessTurnOf(turn, err)
+	}
 	turn, err := h.sup.SendWith(ctx, key, kind, text, harness.Options{
 		MCPConfig:    browserMCPConfig(ctx, h.browser, kind),
 		SystemPrompt: h.prompts[key],
 		OnLate:       lateReplyTo(agent.LateReplyFrom(ctx)),
 	})
+	return harnessTurnOf(turn, err)
+}
+
+// harnessTurnOf is a supervisor's turn as the agent takes it.
+func harnessTurnOf(turn harness.Turn, err error) (agent.HarnessTurn, error) {
 	calls := make([]agent.HarnessToolCall, 0, len(turn.ToolCalls))
 	for _, tc := range turn.ToolCalls {
 		calls = append(calls, agent.HarnessToolCall{Name: tc.Name, Input: tc.Input, Failed: tc.Failed})
@@ -831,7 +855,7 @@ func (rt *KarmaxRuntime) wireHarnessBrains() {
 	if rt.harness == nil {
 		return
 	}
-	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}}
+	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}, circles: rt.circles}
 	for _, a := range rt.agents.List() {
 		// No fallback means a declined turn has nowhere to go, and the agent
 		// answers nothing at all. The metered path is worse than the harness;
