@@ -52,6 +52,16 @@ type options struct {
 	policy                           workroute.Policy
 }
 
+// ruleFlags are the rules being measured, each off unless its flag is given.
+func ruleFlags(fs *flag.FlagSet, p *workroute.Policy) {
+	fs.BoolVar(&p.Context, "context", false, "show the model the chat's previous messages, and per item whether it has one of this chat")
+	fs.BoolVar(&p.ChatText, "chat-text", false, "read a chat message's words where its text field lacks them; say when there are none")
+	fs.BoolVar(&p.QuoteIDFact, "quote-fact", false, "a reply naming a message of an item joins it as a fact; quoted words are a hint")
+	fs.DurationVar(&p.Sticky, "sticky", 0, "in one chat, a message goes to the item last on in it within this time (0: off)")
+	fs.BoolVar(&p.NoAskSystem, "no-ask-system", false, "never ask about system events")
+	fs.IntVar(&p.Shortlist, "candidates", workroute.Shortlist, "how many items the question offers")
+}
+
 func main() {
 	o := options{policy: workroute.Tuned}
 	flag.StringVar(&o.events, "events", "", "events, one JSON object a line, oldest first")
@@ -62,12 +72,7 @@ func main() {
 	flag.Int64Var(&o.maxTokens, "max-tokens", 20_000_000, "stop before more tokens than this")
 	flag.Float64Var(&o.policy.Join, "join", workroute.Join, "the cut for a join")
 	flag.Float64Var(&o.policy.JoinJustBefore, "join-just-before", workroute.JoinJustBefore, "the cut right after a message of the item")
-	flag.BoolVar(&o.policy.Context, "context", false, "show the model the chat's previous messages, and per item whether it has one of this chat")
-	flag.BoolVar(&o.policy.ChatText, "chat-text", false, "read a chat message's words where its text field lacks them; say when there are none")
-	flag.BoolVar(&o.policy.QuoteIDFact, "quote-fact", false, "a reply naming a message of an item joins it as a fact; quoted words are a hint")
-	flag.DurationVar(&o.policy.Sticky, "sticky", 0, "in one chat, a message goes to the item last on in it within this time (0: off)")
-	flag.BoolVar(&o.policy.NoAskSystem, "no-ask-system", false, "never ask about system events")
-	flag.IntVar(&o.policy.Shortlist, "candidates", workroute.Shortlist, "how many items the question offers")
+	ruleFlags(flag.CommandLine, &o.policy)
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

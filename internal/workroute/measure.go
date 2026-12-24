@@ -214,11 +214,18 @@ func KindOf(ev Event) string {
 // on: whether the sender was verified, the text, the chat. A measurement
 // that went on without them would measure a rule that never fired.
 func Lacks(p Policy, e bus.Event) []string {
+	var out []string
+	// A chat message without its chat is not routed, or is read as a
+	// system's object: the chat rules would never see it.
+	src, isSrc := sources.FromBusEvent(e)
+	chatty := e.Kind == bus.EventCommsMessage || isSrc && (src.Source == "gchat" || src.Source == "slack")
+	if conv, ok := bus.ConversationOf(e); (p.Context || p.Sticky > 0 || p.QuoteIDFact) && chatty && (!ok || !conv.Valid()) {
+		out = append(out, "chat id")
+	}
 	ev, skip := FromBus(e)
 	if skip != "" || (ev.Object && !ev.comment) {
-		return nil
+		return out
 	}
-	var out []string
 	_, signed := e.Payload[bus.PayloadSenderVerified]
 	if (p.Sticky > 0 || p.QuoteIDFact) && !signed && (e.Kind == bus.EventCommsMessage || e.Kind == bus.EventWebhookFired && !isSource(e)) {
 		out = append(out, bus.PayloadSenderVerified)
@@ -232,9 +239,6 @@ func Lacks(p Policy, e bus.Event) []string {
 		} else if _, said := e.Payload["content"]; !said && e.Kind == bus.EventCommsMessage {
 			out = append(out, "text")
 		}
-	}
-	if (p.Context || p.Sticky > 0 || p.QuoteIDFact) && ev.Chat() == "" && !ev.Object {
-		out = append(out, "chat id")
 	}
 	return out
 }
