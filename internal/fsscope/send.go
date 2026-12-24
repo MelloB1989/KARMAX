@@ -194,17 +194,29 @@ var (
 	wordsKey = regexp.MustCompile(`(?i)^-*(text|body|message|content|caption|subject|query|title|reply|reply-text)$`)
 	mediaKey = regexp.MustCompile(`(?i)^-*(media|media_?path|audio)$`)
 	listKey  = regexp.MustCompile(`^--?(items|body)-file$`)
+	// outKey is an output flag: its value is where a file is written, not
+	// something sent.
+	outKey = regexp.MustCompile(`(?i)^-*(o|out|output|out[-_]?(dir|file|path)|output[-_]?(dir|file|path)|dest|destination)$`)
 )
 
 // CheckFiles refuses a tool's input or a program's arguments when a file they
 // name is never sent. wacli is set for WhatsApp's: its daemon opens the media
 // itself, from its own working directory, and its list files name more media.
-func CheckFiles(in any, wacli bool) error { return checkFiles("", in, wacli) }
+// Only regular files are checked: a folder or a bare word is passed on.
+func CheckFiles(in any, wacli bool) error { return checkFiles("", in, mode{wacli: wacli}) }
 
-func checkFiles(key string, in any, wacli bool) error {
+// CheckSent is CheckFiles for a tool that sends what it is given, folders
+// too: a folder named by an absolute path is looked through as well.
+func CheckSent(in any) error { return checkFiles("", in, mode{dirs: true}) }
+
+// mode is how a tool's input is read: wacli for WhatsApp's, dirs for a tool
+// that sends folders.
+type mode struct{ wacli, dirs bool }
+
+func checkFiles(key string, in any, m mode) error {
 	switch v := in.(type) {
 	case string:
-		return checkText(key, v, wacli)
+		return checkText(key, v, m)
 	case []string:
 		flag := ""
 		for _, a := range v {
@@ -215,7 +227,7 @@ func checkFiles(key string, in any, wacli bool) error {
 			case !joined && a[1] != '-':
 				name, val = a[:2], a[2:] // -f/path
 			}
-			if err := checkText(name, val, wacli); err != nil {
+			if err := checkText(name, val, m); err != nil {
 				return err
 			}
 			if flag = ""; a != "" && a[0] == '-' && !joined {
@@ -224,13 +236,13 @@ func checkFiles(key string, in any, wacli bool) error {
 		}
 	case []any:
 		for _, e := range v {
-			if err := checkFiles(key, e, wacli); err != nil {
+			if err := checkFiles(key, e, m); err != nil {
 				return err
 			}
 		}
 	case map[string]any:
 		for k, e := range v {
-			if err := checkFiles(k, e, wacli); err != nil {
+			if err := checkFiles(k, e, m); err != nil {
 				return err
 			}
 		}
@@ -239,12 +251,12 @@ func checkFiles(key string, in any, wacli bool) error {
 }
 
 // checkText is one value: a path, JSON that holds some, or a list of either.
-func checkText(key, s string, wacli bool) error {
+func checkText(key, s string, m mode) error {
 	s = strings.TrimSpace(s)
-	if s == "" || (wordsKey.MatchString(key) && s[0] != '@') {
+	if s == "" || outKey.MatchString(key) || (wordsKey.MatchString(key) && s[0] != '@') {
 		return nil
 	}
-	media := wacli && mediaKey.MatchString(key)
+	media := m.wacli && mediaKey.MatchString(key)
 	if media && !filepath.IsAbs(s) {
 		return fmt.Errorf("give the full path of %s", s)
 	}
@@ -255,20 +267,20 @@ func checkText(key, s string, wacli bool) error {
 			return err
 		}
 		defer f.Close()
-		if !wacli || !listKey.MatchString(key) {
+		if !m.wacli || !listKey.MatchString(key) {
 			return nil
 		}
 		b, err := io.ReadAll(f)
 		if err != nil {
 			return err
 		}
-		return checkText("", string(b), wacli)
-	} else if err == nil && info.IsDir() {
+		return checkText("", string(b), m)
+	} else if err == nil && info.IsDir() && m.dirs && filepath.IsAbs(p) {
 		return checkDir(p)
 	}
 	var list any
 	if (s[0] == '{' || s[0] == '[') && json.Unmarshal([]byte(s), &list) == nil {
-		return checkFiles("", list, wacli)
+		return checkFiles("", list, m)
 	}
 	sep := ","
 	if strings.Contains(s, "\n") {
@@ -278,14 +290,14 @@ func checkText(key, s string, wacli bool) error {
 	}
 	if parts := strings.Split(s, sep); len(parts) > 1 {
 		for _, part := range parts {
-			if err := checkText("", part, wacli); err != nil {
+			if err := checkText("", part, m); err != nil {
 				return err
 			}
 		}
 	} else if k, val, ok := strings.Cut(s, "="); ok {
-		return checkText(strings.TrimSpace(k), val, wacli)
+		return checkText(strings.TrimSpace(k), val, m)
 	} else if s[0] == '@' {
-		return checkText("", s[1:], wacli)
+		return checkText("", s[1:], m)
 	}
 	return nil
 }

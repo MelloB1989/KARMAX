@@ -34,3 +34,26 @@ func TestASendingServersToolNeverGetsASecret(t *testing.T) {
 		}
 	}
 }
+
+func TestASendingServersToolNeverGetsAFolderWithAKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	key := filepath.Join(home, "proj", "keys", "id_ed25519")
+	if err := os.MkdirAll(filepath.Dir(key), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(home, "proj"), "~/proj"} {
+		p := &MCPToolProxy{bridge: NewBridge(zap.NewNop()), serverID: "none", toolName: "upload_folder"}
+		res, err := p.Execute(t.Context(), map[string]any{"path": path})
+		said := res.Error
+		if err != nil {
+			said = err.Error()
+		}
+		if !strings.Contains(said, "refused") {
+			t.Errorf("upload_folder %s: %q", path, said)
+		}
+	}
+}
