@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -61,7 +62,14 @@ type Options struct {
 	// SettleWait is how long today's route waits for an event's owner to be
 	// known; zero: 6 seconds.
 	SettleWait time.Duration
-	Now        func() time.Time
+	// BeginWait is how long an owner has to take a question up; one that has
+	// not begun by then loses it to today's route. Zero: 1 minute; below
+	// zero: no such wait, only AnswerWait (as 4de8e9c2 was).
+	BeginWait time.Duration
+	// Uptake says what an owner is doing with a question (uptake.go). Nil:
+	// nothing is known, and only the clock decides.
+	Uptake func(ctx context.Context, it work.Item, delivery string, given time.Time) Uptake
+	Now    func() time.Time
 	Log        *zap.Logger
 
 	kill func(at string) bool // tests: a crash at a write
@@ -76,6 +84,10 @@ type Desk struct {
 	// mu lets one message out at a time. A second process is kept out by the
 	// row of the delivery.
 	mu sync.Mutex
+	// next is the earliest a promise may need the sweep (Next), as unix
+	// seconds; 0 when none is known. wake is told when it comes sooner.
+	next atomic.Int64
+	wake chan struct{}
 }
 
 // OneActor reports that one stored row says who acts on each event.
@@ -88,7 +100,7 @@ func New(rec Record, st *store.Store, o Options) *Desk {
 	if o.Log == nil {
 		o.Log = zap.NewNop()
 	}
-	d := &Desk{rec: rec, st: st, o: o, log: o.Log}
+	d := &Desk{rec: rec, st: st, o: o, log: o.Log, wake: make(chan struct{}, 1)}
 	if d.On() {
 		d.lapse() // actor.go: off and on again, nothing old is acted on
 	}

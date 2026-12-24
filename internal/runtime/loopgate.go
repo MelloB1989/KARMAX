@@ -68,11 +68,11 @@ func (rt *KarmaxRuntime) loopAnswering(ctx context.Context, name string, t loopk
 		if !c.answers {
 			return ctx
 		}
-		return comms.AnsweringFor(ctx, "route", id)
+		return comms.AnsweringIn(comms.AnsweringFor(ctx, "route", id), "loop:"+name)
 	}
 	kind, _ := t.Payload["event_kind"].(string)
 	if !answeringKind(bus.EventKind(kind)) {
 		return ctx
 	}
-	return comms.AnsweringFor(ctx, "route", id)
+	return comms.AnsweringIn(comms.AnsweringFor(ctx, "route", id), "loop:"+name)
 }

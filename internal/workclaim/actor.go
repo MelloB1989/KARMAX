@@ -36,6 +36,9 @@ const (
 	answerWait = 10 * time.Minute
 	urgentWait = 2 * time.Minute
 	settleWait = 6 * time.Second
+	// beginWait is how long an owner has to take a question up (uptake.go;
+	// KARMAX_WORK_BEGIN_WAIT).
+	beginWait = time.Minute
 )
 
 // ActorRow is who acts on one event.
@@ -64,6 +67,16 @@ type ActorRow struct {
 	Event string `json:"event,omitempty"`
 	// Lapsed: found too old when one actor was switched on; nobody acts on it.
 	Lapsed bool `json:"lapsed,omitempty"`
+	// At is when the owner was promised it, Given when it was given (by the
+	// delivery Sent), and Begun that the owner was seen working on it: the
+	// begin wait runs from Given, or At before that (uptake.go).
+	At    int64  `json:"at,omitempty"`
+	Given int64  `json:"given,omitempty"`
+	Sent  string `json:"sent,omitempty"`
+	Begun bool   `json:"begun,omitempty"`
+	// Turn is the turn of the speaker that answered (comms.Answering.Turn):
+	// another turn of the same speaker may not answer again.
+	Turn string `json:"turn,omitempty"`
 }
 
 // kept: an owner's promise that is still good at now.
@@ -217,9 +230,12 @@ func (d *Desk) promise(it work.Item, a Arrival) (ActorRow, error) {
 		if a.Urgent {
 			due = now.Add(d.urgentWait())
 		}
-		*r = ActorRow{Who: WhoOwner, Owner: named(it.Owner), Item: it.ID, Log: a.Log, Due: due.Unix(), Ask: a.Person, Held: it.Owner.Kind == work.Operator, Event: a.Event}
+		*r = ActorRow{Who: WhoOwner, Owner: named(it.Owner), Item: it.ID, Log: a.Log, Due: due.Unix(), Ask: a.Person, Held: it.Owner.Kind == work.Operator, Event: a.Event, At: now.Unix()}
 		return true
 	})
+	if err == nil {
+		d.soon(d.deadline(r))
+	}
 	return r, err
 }
 
@@ -306,7 +322,7 @@ func (d *Desk) took(m Message) (bool, ActorRow, error) {
 		case !found:
 			return false // decided before rows were kept: as it was
 		case r.Who == WhoOwner && r.kept(now) && !r.Took:
-			r.Took = true
+			r.Took, r.Given, r.Sent = true, now.Unix(), m.ID
 			return true
 		}
 		return false
@@ -328,13 +344,14 @@ func (d *Desk) Speak(ctx context.Context, event, who, text string) (ok bool, by,
 		return false, "", "", err
 	}
 	now := d.o.Now()
+	who, turn, _ := strings.Cut(who, "#") // "route#<turn>": which of its turns
 	r, _, err := d.change(event, func(r *ActorRow, found bool) bool {
 		if !found {
 			ok = true
 			return false
 		}
 		if r.Spoke != "" {
-			ok = r.Spoke == who
+			ok = r.Spoke == who && (r.Turn == "" || turn == "" || r.Turn == turn)
 			return false
 		}
 		mine := r.Who == who
@@ -344,7 +361,7 @@ func (d *Desk) Speak(ctx context.Context, event, who, text string) (ok bool, by,
 		if !mine {
 			return false
 		}
-		r.Spoke, r.Said, ok = who, clip(text, 400), true
+		r.Spoke, r.Turn, r.Said, ok = who, turn, clip(text, 400), true
 		return true
 	})
 	if err != nil {
@@ -358,6 +375,9 @@ func (d *Desk) Speak(ctx context.Context, event, who, text string) (ok bool, by,
 	if r.Spoke == WhoRoute || r.Spoke == "" && r.Who == WhoRoute {
 		by = "today's route"
 	}
+	if r.Spoke == who {
+		by += " in another turn"
+	}
 	return false, by, r.Said, nil
 }
 
@@ -370,6 +390,8 @@ func (d *Desk) overdue(ctx context.Context) error {
 	}
 	now := d.o.Now()
 	var failed []error
+	var next int64
+	defer func() { d.next.Store(next) }()
 	for _, kv := range rows {
 		var r ActorRow
 		if json.Unmarshal([]byte(kv.Value), &r) != nil || r.Lapsed {
@@ -385,14 +407,27 @@ func (d *Desk) overdue(ctx context.Context) error {
 			failed = append(failed, d.routeActs(ctx, r, kv.Key))
 			continue
 		}
-		if r.Who != WhoOwner || r.kept(now) {
+		if r.Who != WhoOwner {
 			continue
 		}
-		why := r.Owner + " did not take it up in time"
-		if r.Ask {
-			why = r.Owner + " did not answer in time"
+		why, force := "", false
+		if r.kept(now) {
+			var err error
+			if why, err = d.notTaken(ctx, kv.Key, &r, now); err != nil || why == "" {
+				failed = append(failed, err)
+				if at := d.deadline(r); at > 0 && (next == 0 || at < next) {
+					next = at
+				}
+				continue
+			}
+			force = true
+		} else {
+			why = r.Owner + " did not take it up in time"
+			if r.Ask {
+				why = r.Owner + " did not answer in time"
+			}
 		}
-		after, moved, err := d.routeHas(r.Item, kv.Key, "", why, false)
+		after, moved, err := d.routeHas(r.Item, kv.Key, "", why, force)
 		if err != nil || !moved {
 			failed = append(failed, err)
 			continue

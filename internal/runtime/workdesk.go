@@ -113,6 +113,14 @@ func (r *taskRounds) has(id string) bool {
 	return r.running[id]
 }
 
+// state is when a task's round began, whether one runs, and whether every
+// slot is busy.
+func (r *taskRounds) state(id string) (began time.Time, running, full bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.began[id], r.running[id], len(r.running) >= tasksPerRound
+}
+
 // giveLoop queues an event for the loop whose run has the item. A loop takes
 // only the events it listens for, so nothing else can be said to it.
 func (rt *KarmaxRuntime) giveLoop(to work.Owner, m workclaim.Message) error {

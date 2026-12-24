@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -172,5 +173,55 @@ func TestAFollowupIsNotGivenTwice(t *testing.T) {
 	m.ID = "wd_10"
 	if err := (workOwners{c.rt}).Give(t.Context(), to, m); err != nil || len(f.sent) != 2 {
 		t.Errorf("a first try waits for nothing: %v, sent %d", err, len(f.sent))
+	}
+}
+
+// The owner's own state says whether it has begun on a question: a turn of
+// the orchestrator that runs on the delivery has; one that ended has not
+// answered; none yet has not begun. A task that ended is gone.
+func TestWhatAnOwnerIsDoingWithAQuestion(t *testing.T) {
+	rt := workRuntime(t)
+	ctx := t.Context()
+	main := work.Item{Owner: work.Owner{Kind: work.Orchestrator, Sessions: []string{"main/a"}}}
+	if got := rt.workUptake(ctx, main, "wd_1", time.Now()); got != workclaim.NotBegun {
+		t.Errorf("no turn: %d", got)
+	}
+	if ok, err := rt.store.StartAgentTurn(store.AgentTurn{ID: "t-1", AgentID: "a", EventID: "work:wd_1", EventKind: "k", EventJSON: "{}", StartedAt: time.Now()}); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if got := rt.workUptake(ctx, main, "wd_1", time.Now()); got != workclaim.Working {
+		t.Errorf("running: %d", got)
+	}
+	if err := rt.store.FinishAgentTurn("work:wd_1", store.TurnOK, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.workUptake(ctx, main, "wd_1", time.Now()); got != workclaim.Gone {
+		t.Errorf("ended: %d", got)
+	}
+
+	made, err := rt.store.CreateTask(store.Task{AgentID: "a", Title: "x", Goal: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := work.Item{Owner: work.Owner{Kind: work.Task, Sessions: []string{made.ID}}}
+	given := time.Now()
+	if got := rt.workUptake(ctx, task, "wd_2", given); got != workclaim.NotBegun {
+		t.Errorf("task, no round: %d", got)
+	}
+	if !rt.taskRounds.start(made.ID) {
+		t.Fatal("no round")
+	}
+	if got := rt.workUptake(ctx, task, "wd_2", given); got != workclaim.Working {
+		t.Errorf("task, a round since: %d", got)
+	}
+	rt.taskRounds.done(made.ID)
+	if err := rt.store.SetTaskStatus(made.ID, store.TaskDone); err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.workUptake(ctx, task, "wd_2", given); got != workclaim.Gone {
+		t.Errorf("task, done: %d", got)
+	}
+	if workBeginWait(func(string) string { return "off" }) >= 0 || workBeginWait(func(string) string { return "90s" }) != 90*time.Second || workBeginWait(func(string) string { return "" }) != 0 {
+		t.Error("KARMAX_WORK_BEGIN_WAIT")
 	}
 }

@@ -77,7 +77,7 @@ func (d *Desk) Arrived(ctx context.Context, a Arrival) Decision {
 	}
 	role := Leaves
 	if a.Handler.Kind != "" && (a.Urgent && !(d.o.OneActor && d.atTheWire(it.Owner)) || a.FromOperator || a.Unsure && d.o.OneActor || a.Person && d.mustAnswer(ctx, it, a.What) ||
-		a.Person && d.o.OneActor && !d.atTheWire(it.Owner)) {
+		a.Person && d.o.OneActor && !d.atTheWire(it.Owner) || a.Person && d.o.OneActor && d.cannotBegin(ctx, it)) {
 		role = Answers
 	}
 	if d.o.OneActor {

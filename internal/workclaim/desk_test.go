@@ -35,6 +35,7 @@ type rig struct {
 	one    bool // Options.OneActor
 	wire   func(work.Owner) bool
 	routed []string // what today's route was given to act on, with why
+	uptake func(context.Context, work.Item, string, time.Time) Uptake
 }
 
 func (r *rig) RouteActs(_ context.Context, item, event, log, why string) error {
@@ -52,7 +53,7 @@ func rigOn(t *testing.T, path string) *rig {
 }
 
 func (r *rig) restart() {
-	r.Desk = New(r.rec, r.st, Options{Hands: r, Judge: r.judge, Now: r.clock.Now, OneActor: r.one, AtTheWire: r.wire})
+	r.Desk = New(r.rec, r.st, Options{Hands: r, Judge: r.judge, Now: r.clock.Now, OneActor: r.one, AtTheWire: r.wire, Uptake: r.uptake})
 }
 
 func (r *rig) Give(_ context.Context, to work.Owner, m Message) error {

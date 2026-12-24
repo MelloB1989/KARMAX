@@ -75,7 +75,7 @@ func (rt *KarmaxRuntime) workRecord() *work.Engine {
 		if h.engine.Status().Mode == work.On && h.engine.Status().Claims {
 			take, answer, sessions, unread := workOneOptions(os.Getenv)
 			h.desk = workclaim.New(h.engine, rt.store, workclaim.Options{Hands: workOwners{rt}, Handled: rt.turnOf, Busy: rt.workBusy, Log: log,
-				OneActor: true, TakeUp: take, AnswerWait: answer, UrgentWait: workUrgentWait(os.Getenv), AtTheWire: func(o work.Owner) bool { return o.Kind == work.Orchestrator }})
+				OneActor: true, TakeUp: take, AnswerWait: answer, UrgentWait: workUrgentWait(os.Getenv), BeginWait: workBeginWait(os.Getenv), Uptake: rt.workUptake, AtTheWire: func(o work.Owner) bool { return o.Kind == work.Orchestrator }})
 			h.fleet = fleetFollowupFor()
 			desk := h.desk
 			comms.SetAnswerCheck(func(ctx context.Context, event, who, text string) (bool, string, string, error) {
@@ -179,7 +179,7 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 		reader.placed = firsts.arrived
 		rt.work.place = workPlacer(router.Route, firsts.arrived)
 		rt.work.resolve = itemResolver(router.Route, log)
-		go everyMinute(ctx, func(ctx context.Context) {
+		go workBeat(ctx, desk, log, func(ctx context.Context) {
 			// In this order: a turn that ended well is no dead owner, and what a
 			// dead one was still to be told goes to the next.
 			err := firsts.tick(ctx)

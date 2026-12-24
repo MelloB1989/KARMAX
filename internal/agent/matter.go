@@ -274,11 +274,12 @@ func (a *Agent) answeringContext(ctx context.Context, events []bus.Event) contex
 		}
 		route = append(route, e.ID)
 	}
+	turn := "turn:" + events[0].ID
 	switch {
 	case len(owner) > 0 && len(route) == 0:
-		return comms.AnsweringFor(ctx, "owner", owner...)
+		return comms.AnsweringIn(comms.AnsweringFor(ctx, "owner", owner...), turn)
 	case len(route) > 0 && len(owner) == 0:
-		return comms.AnsweringFor(ctx, "route", route...)
+		return comms.AnsweringIn(comms.AnsweringFor(ctx, "route", route...), turn)
 	}
 	return ctx // both in one turn: lanes keep jobs apart, so this is not seen
 }

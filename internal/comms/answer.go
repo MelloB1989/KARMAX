@@ -14,10 +14,14 @@ import (
 // reminder, the operator's own request) carries no Answering and is not held.
 
 // Answering is what a send answers: the events (by the id the work record
-// knows them by) and who is speaking, "owner" or "route".
+// knows them by) and who is speaking, "owner" or "route". Turn tells one
+// turn of a speaker from another: two turns of today's route on one event
+// (the router's and a loop beside it) are two answers, and only the first
+// may send. A turn sends as many messages as it needs.
 type Answering struct {
 	Events []string
 	Who    string
+	Turn   string
 }
 
 type answeringKey struct{}
@@ -28,6 +32,16 @@ func AnsweringFor(ctx context.Context, who string, events ...string) context.Con
 		return ctx
 	}
 	return context.WithValue(ctx, answeringKey{}, Answering{Events: events, Who: who})
+}
+
+// AnsweringIn names the turn ctx's sends come from (Answering.Turn).
+func AnsweringIn(ctx context.Context, turn string) context.Context {
+	a, ok := AnsweringOf(ctx)
+	if !ok || turn == "" {
+		return ctx
+	}
+	a.Turn = turn
+	return context.WithValue(ctx, answeringKey{}, a)
 }
 
 // AnsweringOf is what AnsweringFor set; ok false when nothing.
@@ -67,9 +81,13 @@ func answerAtWire(ctx context.Context) error {
 	if p, _ := ctx.Value(wireKey{}).(*Pending); p != nil {
 		text = p.record.Text
 	}
+	who := a.Who
+	if a.Turn != "" {
+		who += "#" + a.Turn // the speaker and its turn (workclaim.Speak)
+	}
 	var lost []error
 	for _, ev := range a.Events {
-		may, by, said, err := (*f)(ctx, ev, a.Who, text)
+		may, by, said, err := (*f)(ctx, ev, who, text)
 		if err != nil {
 			lost = append(lost, err)
 			continue
