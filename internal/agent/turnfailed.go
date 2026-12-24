@@ -36,7 +36,7 @@ func (f *turnFailure) Unwrap() error { return f.err }
 // their own chat saying what happened, and, for any turn, the policy's report
 // of what it sent as them before it failed.
 func (a *Agent) afterFailedTurn(in turnInput, evt bus.Event, started time.Time, cause error) {
-	a.tellOperatorTurnFailed(evt, started, cause, in.older)
+	a.tellOperatorTurnFailed(in, evt, started, cause)
 	a.deliverReport(in, evt, started.Truncate(time.Second), "")
 }
 
@@ -44,7 +44,7 @@ func (a *Agent) afterFailedTurn(in turnInput, evt bus.Event, started time.Time, 
 // failed turn used to end in a log line and nothing else, so from the chat it
 // looked exactly like being ignored. Monitored chats get nothing: a stranger
 // should never see KARMAX's internals, and their loops decide replies anyway.
-func (a *Agent) tellOperatorTurnFailed(evt bus.Event, started time.Time, cause error, older map[string]bool) {
+func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time.Time, cause error) {
 	if evt.Kind != bus.EventCommsMessage || a.commsSend == nil {
 		return
 	}
@@ -56,31 +56,38 @@ func (a *Agent) tellOperatorTurnFailed(evt bus.Event, started time.Time, cause e
 	if channelID == "" || !a.isFromOperator(target) {
 		return
 	}
-	if a.repliedSince(target, started.Truncate(time.Second), older) {
+	if a.repliedSince(target, started.Truncate(time.Second), in.older) {
 		return
 	}
-	done := a.doneDuring(started, cause, older)
+	done := a.doneDuring(started, cause, in.older)
 	// What was done as the operator is told whatever the message was; only a
 	// turn that did nothing asks whether the failure is worth a word.
-	if len(done) == 0 && !a.shouldTellOperatorTurnFailed(evt, cause) {
+	if len(done) == 0 && !in.unsure && !a.shouldTellOperatorTurnFailed(evt, cause) {
 		return
 	}
-	if err := a.sendStatus(channelID, target, turnFailedNotice(rootCause(cause), done)); err != nil {
+	if err := a.sendStatus(channelID, target, turnFailedNotice(rootCause(cause), done, in.unsure, len(in.events))); err != nil {
 		a.log.Warn("could not tell the operator a turn failed", zap.Error(err))
 	}
 }
 
 // turnFailedNotice says what failed, what had already been done, and whether
-// to send the message again.
-func turnFailedNotice(why string, done []string) string {
+// to send the message again, or the messages, when the turn was about several.
+func turnFailedNotice(why string, done []string, unsure bool, messages int) string {
 	if why == "" {
 		why = "something failed on my side"
 	}
+	that := "that"
+	if messages > 1 {
+		that = fmt.Sprintf("those %d messages", messages)
+	}
+	if len(done) == 0 && unsure {
+		return fmt.Sprintf("I couldn't finish %s: %s. I can't tell whether any of it was done, so look before you send it again.", that, why)
+	}
 	if len(done) == 0 {
-		return fmt.Sprintf("I couldn't handle that: %s. Nothing was done yet, so it's safe to send it again.", why)
+		return fmt.Sprintf("I couldn't handle %s: %s. Nothing was done yet, so it's safe to send it again.", that, why)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "I couldn't finish that: %s.\nAlready done before it stopped:\n", why)
+	fmt.Fprintf(&b, "I couldn't finish %s: %s.\nAlready done before it stopped:\n", that, why)
 	for _, d := range done {
 		b.WriteString("• " + d + "\n")
 	}

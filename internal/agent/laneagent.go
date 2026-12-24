@@ -330,6 +330,7 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 		if !acted {
 			return l.failedIdle(b, in, lead, started, err)
 		}
+		in.unsure = did == nil || len(did.Sent)+len(did.Ran) == 0
 		l.remember(b, did)
 		a.turnFailed(in, lead, started, err)
 		return err

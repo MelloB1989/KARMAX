@@ -110,7 +110,8 @@ func TestAFailedTurnThatSentIsNeverRunAgain(t *testing.T) {
 				t.Fatalf("the client got %q", got)
 			}
 			said := h.all()
-			if len(said) != 1 || !strings.Contains(said[0], "the invoice (1)") || strings.Contains(said[0], "Nothing was done") {
+			if len(said) != 1 || !strings.Contains(said[0], "the invoice (1)") || strings.Contains(said[0], "Nothing was done") ||
+				!strings.Contains(said[0], "those 4 messages") {
 				t.Fatalf("the operator was told %q", said)
 			}
 			// What comes next in the chat is handled knowing what went out.
@@ -407,5 +408,34 @@ func TestAnOutageOnAFullDiskLosesNothing(t *testing.T) {
 	r.waitIdle()
 	if got := r.statuses(e); got[store.TurnOK] != 2 {
 		t.Fatalf("%v", got)
+	}
+}
+
+// noSends is a store that cannot say what a turn sent.
+type noSends struct{ laneStore }
+
+func (noSends) TurnSends(string) ([]store.TurnSend, error) { return nil, errors.New("disk I/O error") }
+
+// Without the record nobody knows what a failed turn did: it is not run again,
+// and the notice does not say that nothing was done.
+func TestAFailedTurnNobodyCanVouchForSaysSo(t *testing.T) {
+	var h heard
+	r := laneAgent(t, "", h.listen)
+	if err := r.a.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KARMAX_COALESCE", "0s")
+	r.a.laneDeps.store = noSends{r.st}
+	r.restart()
+	r.failOn("hello")
+	e := says(operatorChat, "hello")
+	r.send(e)
+	eventually(t, "it is closed", func() bool { return r.statuses([]bus.Event{e})[store.TurnFailed] == 1 })
+	eventually(t, "it is told", func() bool { return len(h.all()) == 1 })
+	if said := h.all()[0]; strings.Contains(said, "Nothing was done") || !strings.Contains(said, "can't tell") {
+		t.Fatalf("told %q", said)
+	}
+	if n := len(r.session.turns()); n != 1 {
+		t.Fatalf("%d turns", n)
 	}
 }
