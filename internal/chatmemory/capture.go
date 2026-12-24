@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -21,8 +20,11 @@ import (
 )
 
 // Capture keeps what the operator's own Claude Code sessions learn. Every
-// tick it reads the sessions that ended or sat idle, a cursor per session so
-// nothing is read twice, and asks the model for the facts in them that last.
+// tick it reads the sessions that ended or sat idle, the newest first, and
+// asks the model for the facts in them that last. What was read is known by
+// its content, so a copy or a fork of a session is read for what only it has.
+// How often the model is asked is bounded for a pass and for a day; Lookback
+// is the whole backlog, not a promise to read all of it.
 // Each is kept, kept until a date (as a note), or dropped, by the shared
 // decision call. Only prose is read: never tool calls, tool output or command
 // output, and never a turn the secret filter would touch. A fact is a
@@ -31,7 +33,7 @@ import (
 // KARMAX_MEMORY_CAPTURE=1 turns it on; it is off by default.
 
 // CaptureFromEnv is KARMAX_MEMORY_CAPTURE.
-func CaptureFromEnv() bool { return strings.TrimSpace(os.Getenv("KARMAX_MEMORY_CAPTURE")) == "1" }
+func CaptureFromEnv() bool { return memory.CaptureFromEnv() }
 
 // CaptureChannel is the Source.Channel of a captured fact.
 const CaptureChannel = "claude-code"
@@ -51,6 +53,9 @@ type CaptureConfig struct {
 	// MaxRead bounds the characters of a session read at once (100,000);
 	// the rest waits for the next pass.
 	MaxRead int
+	// MaxCalls bounds how often one pass asks the model (5). A session that
+	// needs more is read a part a pass.
+	MaxCalls int
 	// Lookback is how far back a session not read before is read (72h):
 	// what an old session said long ago is history, not news.
 	Lookback time.Duration
@@ -79,6 +84,10 @@ type Capturer struct {
 	cur   Cursors
 	log   *zap.Logger
 	kv    KV
+
+	heard  map[string]bool // the turns that were read, by key
+	asked  int             // times the model was asked in this pass
+	failed map[string]bool // the sessions the last pass failed on
 }
 
 type candidate struct {
@@ -94,6 +103,7 @@ type judged struct {
 	Facts   []judgedFact `json:"facts"`
 	At      time.Time    `json:"at"`
 	Turn    string       `json:"turn"`
+	Heard   []string     `json:"heard"` // the keys of the turns
 }
 
 type judgedFact struct {
@@ -113,6 +123,9 @@ func NewCapturer(cfg CaptureConfig, src *SessionSource, model CaptureModel, mem 
 	if cfg.MaxRead <= 0 {
 		cfg.MaxRead = 100_000
 	}
+	if cfg.MaxCalls <= 0 {
+		cfg.MaxCalls = 5
+	}
 	if cfg.Lookback <= 0 {
 		cfg.Lookback = captureRecent
 	}
@@ -126,7 +139,11 @@ func NewCapturer(cfg CaptureConfig, src *SessionSource, model CaptureModel, mem 
 	if cfg.State == nil {
 		cfg.State = &memKV{}
 	}
-	c := &Capturer{cfg: cfg, src: src, model: model, mem: mem, cur: cur, log: log, kv: cfg.State}
+	c := &Capturer{cfg: cfg, src: src, model: model, mem: mem, cur: cur, log: log, kv: cfg.State,
+		heard: map[string]bool{}, failed: map[string]bool{}}
+	if src != nil && cur != nil {
+		src.passed = c.passed
+	}
 	if src != nil && mem != nil && cur != nil { // else a dry run, which stores nothing
 		src.kept = c.placeOf
 	}
@@ -134,18 +151,70 @@ func NewCapturer(cfg CaptureConfig, src *SessionSource, model CaptureModel, mem 
 }
 
 // after is the cursor of a session, that of the oldest turn capture looks at
-// when it has none.
+// when it has none. It is never ahead of now, or all until then would be lost.
 func (c *Capturer) after(session string) (Cursor, error) {
 	if c.cur == nil {
 		return Cursor{}, nil
 	}
-	if got, known, err := c.cur.Get(session); err != nil || known {
+	now := c.cfg.Now()
+	got, known, err := c.cur.Get(session)
+	switch {
+	case err != nil:
 		return got, err
+	case !known:
+		return Cursor{At: now.Add(-c.cfg.Lookback)}, nil
+	case got.At.After(now):
+		return Cursor{At: now}, nil
 	}
-	return Cursor{At: c.cfg.Now().Add(-c.cfg.Lookback)}, nil
+	return got, nil
+}
+
+// passed reports a turn that was read, or that is behind the cursor and older
+// than capture looks. A younger one behind the cursor was not read: it is from
+// a fork that was at work when the cursor passed, or a clock was set back.
+func (c *Capturer) passed(t Turn, after Cursor) bool {
+	return c.heard[t.key] || after.Passed(Message{ID: t.ID, At: t.At}) && t.At.Before(c.cfg.Now().Add(-c.cfg.Lookback))
+}
+
+// recall loads which turns were read. What waits to be written was.
+func (c *Capturer) recall(left []judged) error {
+	if c.mem == nil {
+		return nil // a dry run knows its own
+	}
+	rows, err := c.kv.KVList(heardGroup)
+	if err != nil {
+		return err
+	}
+	clear(c.heard)
+	for _, r := range rows {
+		for v := r.Value; len(v) >= keySize; v = v[keySize:] {
+			c.heard[v[:keySize]] = true
+		}
+	}
+	for _, l := range left {
+		c.hears(l)
+	}
+	return nil
+}
+
+func (c *Capturer) hears(l judged) {
+	for _, k := range l.Heard {
+		c.heard[k] = true
+	}
+}
+
+// read stores that the turns of a reading were.
+func (c *Capturer) read(l judged) error {
+	c.hears(l)
+	if c.mem == nil || len(l.Heard) == 0 {
+		return nil
+	}
+	return c.kv.KVSet(heardGroup, placeKey(l.Session+"/"+strings.Join(l.Heard, "")), strings.Join(l.Heard, ""), placeKept)
 }
 
 const (
+	// heardGroup has a row for each reading of a session.
+	heardGroup = "memory-capture-heard"
 	placeGroup = "memory-capture-files"
 	// placeKept outlasts captureRecent, after which a file is not listed.
 	placeKept = 30 * 24 * time.Hour
@@ -229,7 +298,8 @@ func (c *Capturer) Run(ctx context.Context) (CaptureResult, error) {
 		return res, ErrNoModel
 	}
 	defer c.alarm()
-	if err := c.mayRead(0); errors.Is(err, errDayFull) {
+	c.asked = 0
+	if err := c.mayRead(0, 0); errors.Is(err, errDayFull) {
 		return res, nil
 	} else if err != nil {
 		return res, err
@@ -247,6 +317,9 @@ func (c *Capturer) Run(ctx context.Context) (CaptureResult, error) {
 	if err != nil {
 		return res, err
 	}
+	if err := c.recall(left); err != nil {
+		return res, err
+	}
 	waits := map[string]bool{}
 	for _, l := range left {
 		if err := c.writeAll(ctx, l, &res); err != nil {
@@ -260,19 +333,44 @@ func (c *Capturer) Run(ctx context.Context) (CaptureResult, error) {
 	if err != nil {
 		return res, errors.Join(append(errs, err)...)
 	}
-	for _, ch := range chats {
+	// What failed the last time comes last, or a few that always fail would use
+	// up every pass.
+	slices.SortStableFunc(chats, func(a, b Chat) int { return cmp.Compare(btoi(c.failed[a.ID]), btoi(c.failed[b.ID])) })
+	n := 0
+	for ; len(chats) > 0; chats = chats[1:] {
+		ch := chats[0]
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
-			break
+			return res, errors.Join(errs...)
 		}
 		if waits[ch.ID] {
 			continue
 		}
-		if err := c.session(ctx, ch, &res); err != nil && failed(ch.ID, err) {
+		err := c.session(ctx, ch, &res)
+		if errors.Is(err, errPassFull) || errors.Is(err, errDayFull) {
+			for _, ch := range chats {
+				if ts, _, err := c.unread(ch); err == nil && len(ts) > 0 && !waits[ch.ID] {
+					n++
+				}
+			}
 			break
 		}
+		delete(c.failed, ch.ID)
+		if err != nil {
+			c.failed[ch.ID] = true
+			if failed(ch.ID, err) {
+				return res, errors.Join(errs...)
+			}
+		}
 	}
-	return res, errors.Join(errs...)
+	return res, errors.Join(append(errs, c.leaves(n))...)
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // stored are the readings still to be written, oldest first.
@@ -301,28 +399,42 @@ func (c *Capturer) keep(l judged) error {
 	return c.kv.KVSet(leftGroup, l.Session, string(raw), 0)
 }
 
-// session reads one session's new turns, judges what they hold and writes
-// it, then moves the cursor. Nothing moves until every write is done.
-func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) error {
+// unread are the turns of a session to read now, and its cursor.
+func (c *Capturer) unread(ch Chat) ([]Turn, Cursor, error) {
 	after, err := c.after(ch.ID)
 	if err != nil {
-		return err
+		return nil, after, err
 	}
 	all := c.src.Turns(ch, after)
-	if len(all) == 0 {
-		c.done(ch.ID, after)
-		return nil
-	}
 	// In a session still open, what the assistant reports between two messages
 	// of the person is mostly overtaken by its next report: it is read with
 	// the person's next message, or when the session ends.
 	if c.src.live[ch.ID] && !slices.ContainsFunc(all, func(t Turn) bool { return t.Role == "user" }) {
+		all = nil
+	}
+	return all, after, nil
+}
+
+// session reads one session's new turns, judges what they hold and writes
+// it, then moves the cursor. Nothing moves until every write is done.
+func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) error {
+	all, after, err := c.unread(ch)
+	if err != nil {
+		return err
+	}
+	if len(all) == 0 {
 		c.done(ch.ID, after)
 		return nil
 	}
 	all = firstPart(all, c.cfg.MaxRead)
-	last := all[len(all)-1]
 	stretches := c.stretches(ctx, ch.ID, all)
+	// One call for each stretch and one to judge.
+	if most := max(1, min(c.cfg.MaxCalls, c.cfg.Limit.Calls)-1); c.mem != nil && len(stretches) > most {
+		next := stretches[most].Turns[0].key
+		all = all[:slices.IndexFunc(all, func(t Turn) bool { return t.key == next })]
+		stretches = stretches[:most]
+	}
+	last := all[len(all)-1]
 	size := 0
 	for _, st := range stretches {
 		for _, t := range st.Turns {
@@ -330,7 +442,7 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 		}
 	}
 	// Before the model is asked: one that always fails is paid for as well.
-	if err := c.mayRead(size); err != nil {
+	if err := c.mayRead(size, len(stretches)); err != nil {
 		return err
 	}
 	res.Sessions++
@@ -347,7 +459,7 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 			if p.Fact == "" {
 				continue
 			}
-			if why := refuse(p, st, c.cfg.Now()); why != "" {
+			if why := refuse(p, st); why != "" {
 				out = append(out, Captured{Session: ch.ID, Stretch: st.Key(), Boundary: st.Boundary,
 					Fact: safety.Mask(p.Fact), Outcome: Refused, Reason: why})
 				continue
@@ -355,13 +467,19 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 			cands = append(cands, candidate{p, st})
 		}
 	}
-	l := judged{Session: ch.ID, At: last.At, Turn: last.ID}
+	l := judged{Session: ch.ID, At: last.At, Turn: last.ID, Heard: make([]string, len(all))}
+	for i, t := range all {
+		l.Heard[i] = t.key
+	}
 	if len(cands) == 0 {
 		return c.settled(ctx, l, out, res)
 	}
 	ps := make([]Proposal, len(cands))
 	for i, cd := range cands {
 		ps[i] = cd.p
+	}
+	if err := c.judging(); err != nil {
+		return err
 	}
 	vs, err := c.model.Judge(ctx, ps)
 	if err != nil {
@@ -377,7 +495,11 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 		default:
 			return fmt.Errorf("decision: outcome %q", v.Outcome)
 		}
-		if v.Outcome == Until && cd.p.end().IsZero() {
+		end := cd.p.end()
+		if v.Outcome == Keep && !end.IsZero() && !end.After(c.cfg.Now()) {
+			v.Outcome = Until // it says itself that it is over: see write
+		}
+		if v.Outcome == Until && end.IsZero() {
 			v = Verdict{Outcome: Drop, Reason: "true for a while, with no day it ends"}
 		}
 		if v.Outcome != Drop && len(l.Facts) == c.cfg.MaxFacts {
@@ -401,7 +523,11 @@ func (c *Capturer) settled(ctx context.Context, l judged, out []Captured, res *C
 	if err := c.settle(ctx, l, out, res); err != nil {
 		return err
 	}
-	c.done(l.Session, Cursor{At: l.At, ID: l.Turn})
+	after, err := c.after(l.Session)
+	if err != nil {
+		return err
+	}
+	c.done(l.Session, after)
 	return nil
 }
 
@@ -412,6 +538,7 @@ func (c *Capturer) settle(ctx context.Context, l judged, out []Captured, res *Ca
 		if err := c.keep(l); err != nil {
 			return err
 		}
+		c.hears(l) // it is written however long that takes
 	}
 	res.add(out)
 	if err := c.wrote(out...); err != nil {
@@ -440,6 +567,9 @@ func (c *Capturer) writeAll(ctx context.Context, l judged, res *CaptureResult) e
 			return err
 		}
 	}
+	if err := c.read(l); err != nil {
+		return err
+	}
 	if err := c.move(l.Session, Turn{ID: l.Turn, At: l.At}); err != nil {
 		return err
 	}
@@ -449,11 +579,22 @@ func (c *Capturer) writeAll(ctx context.Context, l judged, res *CaptureResult) e
 	return nil
 }
 
+// move brings the cursor to the last turn read: never back, as a fork is read
+// after what it was forked from, and never past now.
 func (c *Capturer) move(session string, last Turn) error {
 	if c.cur == nil {
 		return nil
 	}
-	return c.cur.Set(session, Cursor{At: last.At, ID: last.ID})
+	to := Cursor{At: last.At, ID: last.ID}
+	if now := c.cfg.Now(); to.At.After(now) {
+		to.At = now
+	}
+	if got, known, err := c.cur.Get(session); err != nil {
+		return err
+	} else if known && to.before(got) && !got.At.After(c.cfg.Now()) {
+		return nil
+	}
+	return c.cur.Set(session, to)
 }
 
 // firstPart is the turns from the start that fit in limit characters, at
@@ -488,7 +629,7 @@ func (r *CaptureResult) add(fs []Captured) {
 }
 
 // refuse says why the code will not keep a fact, or "".
-func refuse(p Proposal, st Stretch, now time.Time) string {
+func refuse(p Proposal, st Stretch) string {
 	fact := p.Fact
 	if safety.Mask(fact) != fact || looksSecret(fact) {
 		return "holds a secret"
@@ -501,9 +642,6 @@ func refuse(p Proposal, st Stretch, now time.Time) string {
 	}
 	if p.Basis == BasisSaid && !slices.ContainsFunc(st.Turns, func(t Turn) bool { return t.Role == "user" }) {
 		return "said to be the person's word, who said nothing here"
-	}
-	if e := p.end(); !e.IsZero() && !e.After(now) {
-		return "already over"
 	}
 	norm := normal(fact)
 	for _, t := range st.Turns {
@@ -572,19 +710,20 @@ func (c *Capturer) write(ctx context.Context, session string, f judgedFact, at t
 	}
 	e := memory.MemoryEntry{Role: CaptureChannel, Content: p.Fact, Tags: tags, Category: "context", Importance: 2,
 		OccurredAt: at, Source: src}
+	over := false
 	if v.Outcome == Until {
 		end := p.end()
-		if !end.After(c.cfg.Now()) {
-			out.Outcome, out.Reason, out.back = Drop, "already over", true
-			return out, nil
-		}
 		e.ExpiresAt = &end
 		out.Ends = end.UTC().Format("2006-01-02")
+		if over = !end.After(c.cfg.Now()); over {
+			// Memory does not keep it, but what it ends or corrects there it does.
+			out.Outcome, out.Reason, out.back, e.EndsApart = Drop, "already over", true, true
+		}
 	}
 	if c.mem == nil {
 		return out, nil
 	}
-	if v.Outcome == Until {
+	if v.Outcome == Until && !over {
 		_, err := c.mem.AddNote(ctx, e)
 		if err == nil {
 			out.State = "note"
@@ -600,6 +739,10 @@ func (c *Capturer) write(ctx context.Context, session string, f judgedFact, at t
 	if err != nil {
 		return out, err
 	}
-	out.State, out.back = string(saved.State), saved.State == memory.SaveSame
+	out.State = string(saved.State)
+	if saved.State == memory.SaveOver { // or it ended just now
+		out.Outcome, out.Reason = Drop, "already over"
+	}
+	out.back = out.back || saved.State == memory.SaveSame || saved.State == memory.SaveOver
 	return out, nil
 }

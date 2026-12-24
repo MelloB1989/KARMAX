@@ -74,7 +74,7 @@ func (r *placeRig) hears() string {
 	r.t.Helper()
 	now := func() time.Time { return r.now }
 	m := &listener{}
-	c := NewCapturer(CaptureConfig{State: r.kv, MaxRead: r.max, Now: now},
+	c := NewCapturer(CaptureConfig{State: r.kv, MaxRead: r.max, MaxCalls: 1000, Now: now},
 		&SessionSource{Config: sessionconsult.Config{ClaudeDir: r.dir, Now: now, Alive: func(int) bool { return false }}}, m, &onceMemory{}, r.cur, nil)
 	if _, err := c.Run(context.Background()); err != nil {
 		r.t.Fatal(err)
@@ -121,10 +121,22 @@ func TestARestartGoesOnWhereAFileWasLeft(t *testing.T) {
 	r.put(p, text+half)
 	r.want("the rest of a line", "five")
 
-	// Without its cursor a file is not known to be read.
+	// Without its cursor a file is read from its start, and only what is new
+	// to capture is shown: here the turn that was given another time.
 	clear(r.cur)
+	r.want("the cursor is gone", "two")
+	clear(r.cur)
+	rows, err := r.kv.KVList(heardGroup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range rows {
+		if err := r.kv.KVDelete(heardGroup, e.Key); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if got := r.hears(); !strings.Contains(got, "one") || !strings.Contains(got, "five") {
-		t.Errorf("the cursor is gone: the model was shown %q", got)
+		t.Errorf("all that was known is gone: the model was shown %q", got)
 	}
 }
 
@@ -271,7 +283,7 @@ func TestManySessionsAtTheFirstStart(t *testing.T) {
 		t.Errorf("%d places and %d cursors, want 20 of each: two days of ten sessions", len(rows), len(cur))
 	}
 	// Without a limit to stop it, the next pass reaches every one of them.
-	r.limit = DayLimit{Facts: 1e6, Chars: 1e9, Read: 1e9}
+	r.limit = DayLimit{Facts: 1e6, Chars: 1e9, Read: 1e9, Calls: 1e6}
 	r.model.n = 0
 	if _, err := r.capturer(r.mem).Run(context.Background()); err != nil {
 		t.Fatal(err)

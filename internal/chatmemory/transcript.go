@@ -28,7 +28,18 @@ type Turn struct {
 	Cwd     string
 
 	off int64 // where its line starts in the file
+	// key is the same for one thing said, in whatever file and under whatever
+	// ids: a forked or copied session gives its turns new ones.
+	key string
 }
+
+// turnKey is of who said a text and when.
+func turnKey(t Turn) string {
+	h := sha256.Sum256([]byte(t.Role + "\n" + t.At.UTC().Format(time.RFC3339Nano) + "\n" + t.Text))
+	return hex.EncodeToString(h[:keySize/2])
+}
+
+const keySize = 16
 
 // Transcript is one session file, read.
 type Transcript struct {
@@ -135,11 +146,11 @@ func (r *reading) goOn(p place) {
 	r.tr.First, r.tr.Entrypoint = p.First, p.Entrypoint
 }
 
-// place is how far the file is done with once after has passed, false when
+// place is how far the file is done with once passed drops its turns, false when
 // there is nothing to store: it is stored already, or the file is not the one
 // that was read.
-func (r *reading) place(path, chat string, after Cursor) (place, bool) {
-	r.pass(after)
+func (r *reading) place(path, chat string, after Cursor, passed func(Turn) bool) (place, bool) {
+	r.pass(passed)
 	p := place{Path: path, Chat: chat, Off: r.off, Size: r.size, Mark: r.mark, After: after,
 		First: r.tr.First, Entrypoint: r.tr.Entrypoint, Cwd: r.cwd}
 	if len(r.tr.Turns) > 0 {
@@ -165,10 +176,8 @@ func (r *reading) place(path, chat string, after Cursor) (place, bool) {
 	return p, true
 }
 
-// pass drops the turns a cursor has passed.
-func (r *reading) pass(after Cursor) {
-	r.tr.Turns = slices.DeleteFunc(r.tr.Turns, func(t Turn) bool { return after.Passed(Message{ID: t.ID, At: t.At}) })
-}
+// pass drops the turns there is nothing more to do with.
+func (r *reading) pass(passed func(Turn) bool) { r.tr.Turns = slices.DeleteFunc(r.tr.Turns, passed) }
 
 // asIs reports a file nobody wrote to since it was read.
 func (r *reading) asIs(info os.FileInfo) bool {
@@ -278,7 +287,9 @@ func turnOf(rec transcriptRecord, file, cwd string) (Turn, bool) {
 	if session == "" {
 		session = file
 	}
-	return Turn{Session: session, ID: rec.UUID, Role: rec.Type, Text: text, At: at, Cwd: cwd}, true
+	t := Turn{Session: session, ID: rec.UUID, Role: rec.Type, Text: text, At: at, Cwd: cwd}
+	t.key = turnKey(t)
+	return t, true
 }
 
 // proseOf is a message's text parts. A string body is a person typing; a list

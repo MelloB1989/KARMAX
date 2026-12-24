@@ -39,6 +39,29 @@ type SessionSource struct {
 	at map[string]*reading
 	// kept is how far one was done with before a restart. Nil: nothing is.
 	kept func(path string) (place, bool)
+	// passed says of a turn that it is read already, or too old to be. Nil:
+	// the cursor says it.
+	passed func(t Turn, after Cursor) bool
+}
+
+// clockSlack is how far ahead of this clock a turn may be. One further ahead
+// was written by a clock that is wrong, and counts as now.
+const clockSlack = 5 * time.Minute
+
+func (s *SessionSource) now() time.Time {
+	if s.Config.Now != nil {
+		return s.Config.Now()
+	}
+	return time.Now()
+}
+
+func (s *SessionSource) passes(after Cursor) func(Turn) bool {
+	return func(t Turn) bool {
+		if s.passed != nil {
+			return s.passed(t, after)
+		}
+		return after.Passed(Message{ID: t.ID, At: t.At})
+	}
 }
 
 // Capture defaults: sessionconsult.List raised for capture, and the pause.
@@ -71,12 +94,13 @@ func (s *SessionSource) config() (sessionconsult.Config, time.Duration) {
 	return c, idle
 }
 
-// paused reports a session capture may read now.
+// paused reports a session capture may read now. One last heard of in the
+// future says nothing about how long it is idle.
 func paused(ss sessionconsult.Session, now time.Time, idle time.Duration) bool {
 	if !ss.Live {
 		return true
 	}
-	return ss.Status == sessionconsult.StatusIdle && !ss.Last.After(now.Add(-idle))
+	return ss.Status == sessionconsult.StatusIdle && (!ss.Last.After(now.Add(-idle)) || ss.Last.After(now.Add(clockSlack)))
 }
 
 // Chats lists the paused sessions, one chat per first session.
@@ -132,7 +156,7 @@ func (s *SessionSource) Chats(ctx context.Context) ([]Chat, error) {
 // stored yet, once after has passed.
 func (s *SessionSource) places(chat string, after Cursor) (out []place) {
 	for path, r := range s.read[chat] {
-		if p, ok := r.place(path, chat, after); ok {
+		if p, ok := r.place(path, chat, after, s.passes(after)); ok {
 			out = append(out, p)
 		}
 	}
@@ -159,18 +183,29 @@ func (s *SessionSource) listed(c sessionconsult.Config) []sessionconsult.Session
 // whole file's word).
 func programmaticEntry(e string) bool { return strings.HasPrefix(e, "sdk") }
 
-// Turns are a chat's turns the cursor has not passed, oldest first, each once
-// though several of its transcripts hold it. Those it has passed are not kept.
+// Turns are a chat's turns still to be read, oldest first, each once though
+// several of its transcripts hold it. The others are not kept.
 func (s *SessionSource) Turns(chat Chat, after Cursor) []Turn {
 	var out []Turn
 	for _, r := range s.read[chat.ID] {
-		r.pass(after)
+		r.pass(s.passes(after))
 		out = append(out, r.tr.Turns...)
+	}
+	now := s.now()
+	for i := range out {
+		if out[i].At.After(now.Add(clockSlack)) {
+			out[i].At = now
+		}
 	}
 	slices.SortStableFunc(out, func(a, b Turn) int {
 		return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Text, b.Text))
 	})
-	return slices.CompactFunc(out, func(a, b Turn) bool { return a.At.Equal(b.At) && a.ID == b.ID && a.Text == b.Text })
+	had := make(map[string]bool, len(out))
+	return slices.DeleteFunc(out, func(t Turn) bool {
+		again := had[t.key]
+		had[t.key] = true
+		return again
+	})
 }
 
 // Messages is Turns as messages.
