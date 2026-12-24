@@ -1558,6 +1558,9 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		if err := rt.api.ResumeApprovals(); err != nil {
 			rt.log.Error("could not go on with what was approved before the restart", zap.Error(err))
 		}
+		if rt.mirror != nil {
+			go rt.mirror.showAgainAfterStart(ctx)
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

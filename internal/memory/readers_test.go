@@ -36,11 +36,11 @@ var unmarkedReads = map[string]string{
 	"Manager.ProfilePath":         "a path",
 	"Manager.Namespace":           "a name",
 	"Manager.RemoteStatus":        "the state of the store",
-	"Reader.Closed":               "yes or no",
-	"Manager.HeldHowtos":          "how-tos, which near leaves out: they are never compared with a note, so no mark is on one",
-	"Manager.ShowHowto":           "the same",
-	"Manager.HowtoNote":           "the how-to just written, for the work record",
+	"Reader.Closed":               "yes or no, whether this reader is kept from anything",
 	"Manager.SaveHowto":           "what became of a write",
+	"Manager.HeldHowtos":          "what waits for the operator's yes and is no memory yet, word for word",
+	"Manager.HowtoNote":           "a how-to has no marks: a changed step takes the old one's place (TestAReplacedStepIsNotShown), and what only a fact contradicts is shown under a line that says to check it (TestAFactDoesNotMarkAHowto)",
+	"Manager.ShowHowto":           "the same document for the operator, who asked for it by its name; without that line",
 	"Manager.Export":              "a copy of the local rows for the operator, word for word",
 }
 
@@ -327,5 +327,58 @@ func TestAMarkIsNotWrittenBack(t *testing.T) {
 	}
 	if got := b.m.masked(shown); strings.Contains(got, earlierUntil) || strings.Contains(got, "now:") || !strings.Contains(got, onAlder) {
 		t.Errorf("written back as %q, from %q", got, shown)
+	}
+}
+
+// A step that was changed is not shown again, also while the change is still
+// on its way to GitLoom.
+func TestAReplacedStepIsNotShown(t *testing.T) {
+	a, b := deployHowto(), deployHowto()
+	b.Steps = []string{"Run make image", "Push the image to the registry", "Run kestrelctl deploy --env staging"}
+	r := howtoRig(t, recordedJudge{a.Name: {a.Name: VerdictUpdates}})
+	r.howto(a, Internal("test"))
+	r.settle()
+	if got := r.howto(b, Internal("test")); got.State != SaveReplaced {
+		t.Fatalf("%+v", got)
+	}
+	for _, when := range []string{"on its way", "delivered"} {
+		if there := strings.Contains(r.st.doc(deployPath), "rollout staging"); there != (when == "on its way") {
+			t.Fatalf("%s: the old step in GitLoom: %v", when, there)
+		}
+		shown, err := r.m.ShowHowto(context.Background(), deployPath, TheOperator)
+		if err != nil {
+			t.Fatal(err)
+		}
+		note := r.m.HowtoNote(context.Background(), "read: put kestrel on staging", TheOperator)
+		for name, got := range map[string]string{"ShowHowto": shown, "HowtoNote": note} {
+			if !strings.Contains(got, "kestrelctl deploy --env staging") || strings.Contains(got, "rollout staging") {
+				t.Errorf("%s, %s:\n%s", when, name, got)
+			}
+		}
+		r.settle()
+	}
+}
+
+// What a fact says later does not mark a how-to that says otherwise: both
+// readers show the old sentence, and the note says to check it.
+func TestAFactDoesNotMarkAHowto(t *testing.T) {
+	t.Setenv("KARMAX_MEMORY_SKILLS", "1")
+	b := newMarks(t)
+	b.m.howtos = recordedJudge{}
+	h := Howto{Name: "Stage Kite", When: "a Kite release candidate is ready", Steps: []string{"Build it", onAlder}, Examples: []string{kiteAsk, "put a Kite candidate on its stage", "try the next Kite release"}}
+	b.howto(h, Internal("test"))
+	b.say("m1", onAlder, b.clock.now().Add(-48*time.Hour))
+	b.settle()
+	b.say("m2", onBirch, b.clock.now())
+	b.settle()
+	if marks, err := b.m.Marks(time.Time{}, 10); err != nil || len(marks) != 1 {
+		t.Fatalf("the fact itself is not marked, so this proves nothing: %+v %v", marks, err)
+	}
+	shown, err := b.m.ShowHowto(context.Background(), h.Path(), TheOperator)
+	if err != nil || !strings.Contains(shown, onAlder) || strings.Contains(shown, earlierUntil) {
+		t.Errorf("shown as %q, %v", shown, err)
+	}
+	if note := b.m.HowtoNote(context.Background(), "read: "+kiteAsk, TheOperator); !strings.Contains(note, onAlder) || !strings.Contains(note, "check it still fits") {
+		t.Errorf("noted as %q", note)
 	}
 }

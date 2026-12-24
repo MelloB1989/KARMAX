@@ -111,13 +111,16 @@ func TestAPlainYesIsToTheLastThingSent(t *testing.T) {
 			msg.forwarded = &yes
 			return msg
 		}, false},
+		// Off the hard floor a chat that cannot say whether a message was
+		// forwarded is taken at its word, as before (the plan doc's limits).
 		"where nothing says whether it was forwarded": {func(*chatOf, store.StoredProposal) operatorAnswer {
 			msg := yesNow()
 			msg.forwarded = nil
 			return msg
-		}, false},
+		}, true},
 	} {
 		c := newChat(t)
+		c.floor = store.FloorOff
 		p := c.pending("p1", "delete the bucket", time.Hour)
 		c.m.handle(shownEvent(p))
 		c.ago(20 * time.Second)
@@ -143,33 +146,46 @@ func TestAYesWithinSecondsIsNotTakenForAnAnswer(t *testing.T) {
 	}
 }
 
-// The yes is to the one shown last, whatever became of that one.
+// A plain yes with two approvals shown since the operator last wrote is to
+// neither: they are asked which, with each one's code.
 func TestAYesBelongsToTheApprovalShownLast(t *testing.T) {
 	c := newChat(t)
+	c.floor = store.FloorOff
 	a := c.pending("a", "pay 5", 2*time.Hour)
 	c.m.handle(shownEvent(a))
 	c.ago(time.Minute)
 	b := c.pending("b", "delete it", time.Hour)
 	c.m.handle(shownEvent(b))
+	c.ago(20 * time.Second)
 	yes := c.turn(yesNow(), "approve", nil)
-	c.done(b) // in the app, meanwhile
 	if yes(a) == "" || yes(b) == "" {
 		t.Error("approved")
 	}
-	if c.status(a) != "pending" || len(c.sent) != 4 || !strings.Contains(c.sent[3], "already") || strings.Contains(c.sent[3], "write exactly") {
-		t.Errorf("%s, sent %q", c.status(a), c.sent)
+	// Asked which: a list without codes, then each whole with its code.
+	if c.status(a) != "pending" || c.status(b) != "pending" || len(c.sent) != 5 || looksLikeCode(c.sent[2]) ||
+		!strings.HasSuffix(c.sent[3], "Reply: yes "+answerCode(a)) || !strings.HasSuffix(c.sent[4], "Reply: yes "+answerCode(b)) {
+		t.Errorf("%s %s, sent %q", c.status(a), c.status(b), c.sent)
+	}
+	// Each by its code from that question.
+	if !approving(c, a, said10("yes "+answerCode(a), time.Now())) || c.status(b) != "pending" {
+		t.Errorf("its code: %s %s", c.status(a), c.status(b))
 	}
 
+	// One that was shown before the operator last wrote is not asked about.
 	c = newChat(t)
+	c.floor = store.FloorOff
 	a = c.pending("a", "pay 5", 2*time.Hour)
 	c.m.handle(shownEvent(a))
+	c.ago(time.Minute)
+	if err := c.db.SaveChannelMessage(store.StoredChannelMessage{ID: "in1", ChannelID: approvalChat, ChannelType: "whatsapp", Direction: "inbound", Content: "thanks"}); err != nil {
+		t.Fatal(err)
+	}
 	c.ago(time.Minute)
 	b = c.pending("b", "delete it", time.Hour)
 	c.m.handle(shownEvent(b))
 	c.ago(20 * time.Second)
-	yes = c.turn(said10("yes", time.Now().Add(-12*time.Second)), "approve", nil)
-	if yes(a) == "" || yes(b) != "" || yes(a) == "" { // what a refusal sends comes after their yes
-		t.Error(c.status(a), c.status(b))
+	if !approving(c, b, yesNow()) || c.status(a) != "pending" {
+		t.Errorf("the one shown since they wrote: %s %s, sent %q", c.status(a), c.status(b), c.sent)
 	}
 }
 
@@ -275,7 +291,7 @@ func TestOnlyTheOperatorsNoRejects(t *testing.T) {
 		told := c.answer(said10(strings.Replace(said, "CODE", answerCode(p), 1), time.Now()), "reject", nil, p)
 		q, _ := c.db.GetProposal("p1")
 		if want == "-" {
-			if told == "" || q.Status != "pending" || len(c.sent) != 1 || !strings.Contains(c.sent[0], "write exactly: no "+answerCode(p)) {
+			if told == "" || q.Status != "pending" || len(c.sent) != 1 || !strings.Contains(c.sent[0], "Reply: no "+answerCode(p)) {
 				t.Errorf("%q: %s, sent %q", said, q.Status, c.sent)
 			}
 		} else if q.Status != "rejected" || q.DecisionNote != want {
@@ -294,7 +310,8 @@ func TestOnlyTheOperatorsNoRejects(t *testing.T) {
 func TestASessionsNoteGoesNowhere(t *testing.T) {
 	c := newChat(t)
 	p := c.raised("p1", "pay 5", time.Hour)
-	tool := &proposalDecideTool{store: c.db, msg: yesNow(), refused: c.m.refused, decide: func(p store.StoredProposal, _, note, by string) error {
+	// On the hard floor: the yes names the code its message showed.
+	tool := &proposalDecideTool{store: c.db, msg: said10("yes "+answerCode(p), time.Now()), refused: c.m.refused, decide: func(p store.StoredProposal, _, note, by string) error {
 		if strings.Contains(note, "5000") {
 			t.Errorf("the note is %q", note)
 		}
@@ -317,7 +334,8 @@ func TestTheOperatorIsToldWhyAnAnswerWasNotTaken(t *testing.T) {
 	yes := c.turn(said10("ok wait", time.Now()), "approve", nil)
 	yes(p)
 	yes(p)
-	if len(c.sent) != 1 || strings.Contains(c.sent[0], "\n") || !strings.Contains(c.sent[0], "or to wait") || !strings.Contains(c.sent[0], "yes "+answerCode(p)) {
+	// Once, why first, then the whole request with its code under it.
+	if len(c.sent) != 1 || !strings.HasPrefix(c.sent[0], "Not approved yet: ") || !strings.Contains(c.sent[0], "or to wait") || !strings.Contains(c.sent[0], "pay 5") || !strings.HasSuffix(c.sent[0], "\nReply: yes "+answerCode(p)) {
 		t.Errorf("sent %q", c.sent)
 	}
 	for name, spoil := range map[string]func(*proposalDecideTool){
@@ -345,7 +363,6 @@ func TestAnApprovalsPasswordsAreMasked(t *testing.T) {
 	j := &judge{sure: []float64{1}}
 	c.m.decide = j.decide
 	c.m.classifyFloor(t.Context(), shownEvent(p))
-	judgedYes(t.Context(), j.decide, p, "fine by me")
 	for _, state := range j.asked {
 		seen = append(seen, state)
 	}
@@ -354,7 +371,7 @@ func TestAnApprovalsPasswordsAreMasked(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc, _ := json.Marshal([]any{seen, list.Output, c.sent})
-	if len(j.asked) != 3 || len(c.sent) != 1 || strings.Contains(string(doc), secret) {
+	if len(j.asked) != 1 || len(c.sent) != 1 || strings.Contains(string(doc), secret) {
 		t.Errorf("%d questions, %d sent: %s", len(j.asked), len(c.sent), doc)
 	}
 }
@@ -436,6 +453,7 @@ func TestWhatNothingSaysWasShownTakesItsCode(t *testing.T) {
 // second time takes the new text's code.
 func TestARunOfAnotherTextIsAskedForAgain(t *testing.T) {
 	c := newChat(t)
+	c.floor = store.FloorOff
 	p := c.raised("p1", "pay 5", time.Hour)
 	if ok, told := c.says(p, "yes"); !ok {
 		t.Fatal(told)

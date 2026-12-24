@@ -193,7 +193,7 @@ func (a *Agent) executeRecorded(ctx context.Context, t tools.Tool, input map[str
 	}
 	_, acts := t.(tools.SendsAsOperator)
 	if !acts && tools.CanonicalName(t.Manifest().Name) != "comms_send" {
-		return t.Execute(ctx, input)
+		return tools.Run(ctx, t, input)
 	}
 	first := func(keys ...string) string {
 		for _, k := range keys {
@@ -219,7 +219,7 @@ func (a *Agent) executeRecorded(ctx context.Context, t tools.Tool, input map[str
 		}
 		done = l.recordSend(b, channel, first("target", "to"), first("thread", "thread_id"), content, false)
 	}
-	res, err := t.Execute(ctx, input)
+	res, err := tools.Run(ctx, t, input)
 	done(err == nil && !res.IsError)
 	return res, err
 }

@@ -196,7 +196,7 @@ func (m *Manager) stillHeld(ctx context.Context, remote *gitloomBackend, r row) 
 // file, so writing just the corrected text would silently drop the tags, cues
 // and relationships that make the memory findable — leaving a memory that is
 // accurate and unreachable.
-func (m *Manager) Update(ctx context.Context, handle, content string) error {
+func (m *Manager) Update(ctx context.Context, handle, content string) (err error) {
 	if err := safety.CheckWrite(content); err != nil {
 		return err
 	}
@@ -206,6 +206,8 @@ func (m *Manager) Update(ctx context.Context, handle, content string) error {
 		return m.correctFact(ctx, f, handle, content)
 	}
 	src := m.sourceOfEdit(ctx, handle)
+	done := m.editing(ctx, handle, content, time.Time{}, nil, false)
+	defer func() { done(err) }()
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -373,6 +375,8 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 		return true, m.correctFact(ctx, f, handle, content)
 	}
 	src := m.sourceOfEdit(ctx, handle)
+	done := m.editing(ctx, handle, content, time.Now(), besideOthers, false)
+	defer func() { done(err) }()
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()

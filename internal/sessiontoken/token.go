@@ -64,9 +64,9 @@ func ForConfined(token string, s memory.Source, key string) string {
 	if !s.Operator && !s.Known() {
 		return token
 	}
-	// Only what decides who is asking; the rest is nobody's business.
-	return with(token, Bearer{Confined: key, Source: &memory.Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat,
-		Conversation: s.Conversation, Boundary: s.Boundary, Operator: s.Operator}})
+	// Only what decides who is asking, as memory has it; the rest is nobody's business.
+	from := s.Asker().Source()
+	return with(token, Bearer{Confined: key, Source: &from})
 }
 
 // Read takes the shared token and the name apart. A name that is not signed

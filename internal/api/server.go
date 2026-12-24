@@ -1074,6 +1074,10 @@ func (s *Server) OnApprovals(askAgain func(store.StoredProposal), tell func(p st
 // ResumeApprovals goes on with the approvals of a KARMAX that stopped: what was
 // agreed to and not begun is done now; what was begun is not done a second time.
 // Call it once, at the start, before anything can be approved.
+//
+// What was approved before KARMAX kept the state of a run, and is not done, is
+// not known to be done or not: the operator is told in one message, then it
+// becomes unknown, and it is not done. A how-to has no run.
 func (s *Server) ResumeApprovals() error {
 	begun, err := s.store.ProposalsRunning(store.RunRunning)
 	if err != nil {
@@ -1083,15 +1087,65 @@ func (s *Server) ResumeApprovals() error {
 	if err != nil {
 		return err
 	}
+	before, err := s.store.ProposalsRunning("")
+	if err != nil {
+		return err
+	}
 	go func() {
+		s.endBeforeRuns(before)
 		for _, p := range begun {
 			s.endUnknown(p, "KARMAX stopped while it was being done")
 		}
 		for _, p := range agreed {
-			s.carryOut(p.ID)
+			if p.Kind != WorkProposal { // the record of work carries its own out
+				s.carryOut(p.ID)
+			}
 		}
 	}()
 	return nil
+}
+
+// endBeforeRuns makes unknown what was approved before runs were kept and is
+// not done, and tells the operator of all of it in one message. They are told
+// first, then it is marked: a process that stops between the two tells again
+// at its next start, and told twice is better than never. What another process
+// has marked already is not told again.
+func (s *Server) endBeforeRuns(ps []store.StoredProposal) {
+	var open []store.StoredProposal
+	for _, p := range ps {
+		if p.Kind == HowtoProposal {
+			continue
+		}
+		if now, err := s.store.GetProposal(p.ID); err != nil || now == nil || now.Status != "approved" || now.RunState != "" {
+			continue
+		}
+		open = append(open, p)
+	}
+	if len(open) == 0 {
+		return
+	}
+	if s.tellOperator != nil {
+		var b strings.Builder
+		b.WriteString("Not known whether these were done. You approved them before KARMAX was updated, and KARMAX does not do them again by itself: look, and ask for any that is missing.")
+		for _, p := range open {
+			b.WriteString("\n- " + clipTitle(p.Title))
+		}
+		s.tellOperator(open[0], b.String())
+	}
+	for _, p := range open {
+		if _, err := s.store.MoveRun(p.ID, "", store.RunUnknown, "not known whether it was done: it was approved before KARMAX kept whether an approval was carried out, and was not done again"); err != nil {
+			s.log.Error("could not record that an approved action may or may not be done", zap.String("proposal", p.ID), zap.Error(err))
+		}
+	}
+}
+
+// clipTitle is a title short enough for a list.
+func clipTitle(t string) string {
+	t = safety.MaskCommands(strings.TrimSpace(t))
+	if r := []rune(t); len(r) > 80 {
+		return string(r[:80]) + "…"
+	}
+	return t
 }
 
 // approvalPrompt is what the agent is told to carry out. An action cleared by
@@ -2013,7 +2067,7 @@ func (s *Server) handleLoopHealth(w http.ResponseWriter, r *http.Request) {
 		} else if line := writes.Line(time.Now()); line != "" {
 			out["memory_writes"] = line
 		}
-		if line := memory.MarksLine(s.store); line != "" {
+		if line := memory.MarksLine(s.store, s.defaultNamespace()); line != "" {
 			out["memory_marks"] = line
 		}
 		if line := chatmemory.CaptureLine(s.store, time.Now()); line != "" {

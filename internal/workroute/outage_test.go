@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -404,15 +405,27 @@ func TestWhatTheModelMissedIsCounted(t *testing.T) {
 }
 
 // Twenty hours of silence are told once, whatever kind of silence it is, and
-// cost a probe every five minutes at most.
+// cost a probe every five minutes at most. The messages are of many companies,
+// each with an open item before the silence: in one company every message of
+// the silence starts an item that each later one is compared with, which took
+// most of this package's time and says nothing about the silence.
 func TestALongSilenceIsTold(t *testing.T) {
 	for name, fail := range map[string]error{"timeout": context.DeadlineExceeded, "429": &jev.APIError{StatusCode: 429, Message: "quota"}, "529": &jev.APIError{StatusCode: 529}} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t)
-			steps := outage(480)
-			g.route(steps, 0)
+			const companies = 24
+			steps := append(outage(companies), outage(480)[1:]...)
+			for i, s := range steps {
+				s.in = fmt.Sprintf("wa:c%d/ops", i%companies)
+			}
+			for i := range companies {
+				g.route(steps, i)
+			}
+			if g.asked != 0 {
+				t.Fatalf("%d calls before the silence", g.asked)
+			}
 			g.fail = fail
-			for i := 1; i < len(steps); i++ {
+			for i := companies; i < len(steps); i++ {
 				g.route(steps, i)
 				if err := g.gate.Notify(t.Context()); err != nil {
 					t.Fatal(err)
@@ -421,8 +434,8 @@ func TestALongSilenceIsTold(t *testing.T) {
 			if g.notices() != "S" || g.told[0].Reason != jevgate.NoAnswers {
 				t.Errorf("told %+v", g.told)
 			}
-			if g.asked > 260 {
-				t.Errorf("%d calls in 20 hours", g.asked)
+			if g.asked > 260 || g.asked < 200 {
+				t.Errorf("%d calls in 20 hours, want one in about five minutes", g.asked)
 			}
 		})
 	}

@@ -1221,7 +1221,7 @@ func execTool(ctx context.Context, t tools.Tool, input map[string]any, rec *call
 		result = tools.ErrorResult(fmt.Errorf("%s: %s", manifest.Name, why))
 	} else if err = rec.refuses(t); err == nil {
 		refused = false
-		result, err = t.Execute(ctx, input)
+		result, err = tools.Run(ctx, t, input)
 	}
 	// Recorded here because this is the only point that sees the call:
 	// karma runs the tool itself and its final response says nothing

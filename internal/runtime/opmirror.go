@@ -22,8 +22,10 @@ import (
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/internal/withheld"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -114,7 +116,7 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 		return
 	}
 	if ev.Kind != builtin.MirrorApproval {
-		m.deliver(ev.Source, m.withoutCodes(mirrorText(ev), ""))
+		m.deliver(ev.Source, comms.Plain(mirrorText(ev)))
 		return
 	}
 	m.showApproval(ev, "")
@@ -124,22 +126,27 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 // to it was not accepted. It reports whether it went.
 func (m *operatorMirror) showApproval(ev builtin.MirrorEvent, why string) bool {
 	how := byCode
-	if m.plainYesWillDo(ev) {
+	if why == "" && m.plainYesWillDo(ev) { // a refused plain yes is shown its code
 		how = byYes
 	}
 	if why != "" {
 		why = "Not approved yet: " + why + ".\n\n"
 	}
 	limit := mirrorApprovalLimit - len(why)
+	if oddScript(ev.Title + "\n" + ev.Summary + "\n" + ev.Action) {
+		how = byChange
+	}
 	text, cut := approvalText(ev, limit, how)
 	text = m.clean(why+text, ev.ProposalID)
-	if !cut && !verbatim(ev, text) {
+	if !cut && how != byChange && !verbatim(ev, approvalCodes.Mask(text)) {
 		how = byChange
 		text, _ = approvalText(ev, limit, how)
 		text = m.clean(why+text, ev.ProposalID)
 	}
-	sent := sentApproval{At: time.Now(), Text: textKey(text)}
+	approvalCodes.asks(ev.ProposalID, text)
+	sent := sentApproval{At: time.Now(), Text: textKey(approvalCodes.Mask(text))}
 	id, ok := m.deliverAs(comms.ProducerNotice, ev.Source, text)
+	approvalCodes.sentAs(id)
 	if sent.ID = id; !ok {
 		sent = sentApproval{}
 	}
@@ -159,9 +166,10 @@ func (m *operatorMirror) plainYesWillDo(ev builtin.MirrorEvent) bool {
 }
 
 // clean is a text about an approval as it may leave for a chat: as it is read,
-// with no password in it and no answer to another approval.
-func (m *operatorMirror) clean(text, of string) string {
-	return karmahelper.CleanContent(m.withoutCodes(safety.MaskCommands(comms.Plain(text)), of))
+// and with no password in it. A code of another approval in it is masked as it
+// is sent (withheld.Out).
+func (m *operatorMirror) clean(text, _ string) string {
+	return karmahelper.CleanContent(comms.Plain(safety.MaskCommands(comms.Plain(text))))
 }
 
 // verbatim reports whether text has every word of an approval byte for byte.
@@ -251,42 +259,9 @@ func wordsOf(text string) []string { return strings.FieldsFunc(strings.ToLower(t
 
 func notInWord(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
 
-// withoutCodes takes the answers to other approvals out of a text that is not
-// the operator's own: one that asks them to write such an answer would have
-// them approve what they are not reading about. The text comes back Plain: a
-// code can be hidden from this, and still be read, by what cannot be seen.
-func (m *operatorMirror) withoutCodes(text, of string) string {
-	if text = comms.Plain(text); m.db == nil {
-		return text
-	}
-	waiting, err := m.db.OpenProposals(time.Now())
-	if err != nil {
-		m.log.Warn("could not check a message for the codes of approvals", zap.Error(err))
-	}
-	codes := map[string]bool{}
-	for _, p := range waiting {
-		if p.ID != of {
-			codes[strings.ToLower(answerCode(p))] = true
-		}
-	}
-	var b strings.Builder
-	for {
-		from, to, found := codeSpan(text, codes)
-		if !found {
-			return b.String() + text
-		}
-		b.WriteString(text[:from] + "(removed)")
-		text = text[to:]
-	}
-}
-
 // answerCode is the code a yes to a stored approval has to name.
 func answerCode(p store.StoredProposal) string {
-	if p.Kind == api.WorkProposal {
-		c, _ := changeOf(p)
-		return c.Code
-	}
-	return approvalCode(shownEvent(p))
+	return approvalCodes.codeFor(p, time.Now())
 }
 
 var errNotSent = errors.New("it could not be sent to the operator's chat")
@@ -315,12 +290,10 @@ func (m *operatorMirror) refused(p store.StoredProposal, word, why string) error
 	if now, err := m.db.GetProposal(p.ID); err == nil && now != nil {
 		p = *now
 	}
-	shown, err := shownOf(m.db, p)
-	if err != nil {
-		return err
-	}
 	open := p.Status == "pending"
-	if open && word == "yes" && !shown.Asked && p.Kind != api.WorkProposal {
+	// A code stands only under the whole request: a yes not taken is answered
+	// with the request again, why above it and its code under it.
+	if open && word == "yes" {
 		if !m.showApproval(shownEvent(p), why) {
 			return errNotSent
 		}
@@ -334,24 +307,262 @@ func (m *operatorMirror) refused(p store.StoredProposal, word, why string) error
 		text = "Not rejected: "
 	}
 	text += fmt.Sprintf("%q. ", clipRunes(p.Title, 100)) + strings.ToUpper(why[:1]) + why[1:] + "."
-	switch code := answerCode(p); {
-	case !open || code == "":
+	switch {
+	case !open:
 	case word == "no":
-		text += " To reject it, write exactly: no " + code
-	default:
-		if !shown.Whole {
-			text += " Its whole text is in the app."
-		}
-		text += " To approve it, write exactly: yes " + code
+		text += "\nReply: no " + answerCode(p)
 	}
 	return m.tell(p, text)
 }
 
-// tell sends the operator a line about an approval.
-func (m *operatorMirror) tell(p store.StoredProposal, text string) error {
-	if _, ok := m.deliverAs(comms.ProducerStatus, "proposal:"+p.Kind, m.clean(text, p.ID)); !ok {
+const (
+	// startShownGroup holds when approvals were last shown again after a
+	// start; a start within startShownFor of that shows none.
+	startShownGroup = "approval-start"
+	startShownFor   = 30 * time.Minute
+	// startWait is how long a start gives the operator's chat to come up.
+	startWait = 20 * time.Second
+)
+
+// showAgainAfterStart shows what waits once more, with new codes: the codes
+// this process gives die with it. One that waits is shown whole. Of several,
+// a list without codes says how many wait, then the oldest is shown whole with
+// its code, and each next one once the one before is decided, or when the
+// operator asks for it by its number. A start soon after another shows
+// nothing; an answer then shows its approval again.
+func (m *operatorMirror) showAgainAfterStart(ctx context.Context) {
+	if m.db == nil {
+		return
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(startWait):
+	}
+	if !m.showWaiting() {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(nextWaitingEvery):
+		}
+		if !m.showNextWaiting() {
+			return
+		}
+	}
+}
+
+const (
+	// startListKey holds the ids of the list sent after a start, in its order.
+	startListKey = "list"
+	// startListCurrent holds the one of them shown whole last.
+	startListCurrent = "current"
+	// nextWaitingEvery is how often it is looked whether the one shown was
+	// decided, so that the next is shown.
+	nextWaitingEvery = 20 * time.Second
+	// startListLines is how many of the list are named in its message.
+	startListLines = 30
+	// startListFor is how long the list's numbers stand.
+	startListFor = 7 * 24 * time.Hour
+)
+
+// showWaiting shows what waits after a start, and reports whether more than
+// one is left to show.
+func (m *operatorMirror) showWaiting() bool {
+	waiting, err := m.db.ListProposals("pending", 1000)
+	if err != nil || len(waiting) == 0 {
+		return false
+	}
+	slices.Reverse(waiting) // oldest first
+	claim := uuid.NewString()
+	if won, _, err := m.db.KVClaim(startShownGroup, "last", claim, startShownFor); err != nil || !won {
+		return false
+	}
+	var sent error
+	if len(waiting) == 1 {
+		m.asking.Lock()
+		if !m.showApproval(shownEvent(waiting[0]), "") {
+			sent = errNotSent
+		}
+		m.asking.Unlock()
+	} else {
+		ids := make([]string, len(waiting))
+		var b strings.Builder
+		fmt.Fprintf(&b, "KARMAX restarted, and the codes it gave before are void. %d approvals wait for your answer. Each is shown again whole with a new code, oldest first, the next once you have answered the one before. To see one now, ask for it by its number:\n", len(waiting))
+		for i, line := range listLines(waiting) {
+			ids[i] = waiting[i].ID
+			if i < startListLines {
+				fmt.Fprintf(&b, "\n%d. %s", i+1, line)
+			}
+		}
+		if len(waiting) > startListLines {
+			fmt.Fprintf(&b, "\n… and %d more, numbers %d to %d.", len(waiting)-startListLines, startListLines+1, len(waiting))
+		}
+		list, _ := json.Marshal(ids)
+		_ = m.db.KVSet(startShownGroup, startListKey, string(list), startListFor)
+		_ = m.db.KVDelete(startShownGroup, startListCurrent)
+		if !m.deliver("proposal:list", m.clean(b.String(), "")) {
+			sent = errNotSent
+		} else if !m.showNextWaiting() {
+			return false
+		}
+	}
+	if sent != nil {
+		_, _ = m.db.KVDeleteIf(startShownGroup, "last", claim)
+		m.log.Warn("could not show the approvals that wait after a start; an answer shows its own again", zap.Error(sent))
+		return false
+	}
+	return len(waiting) > 1
+}
+
+// startList is the list sent after a start, "" ids when there is none.
+func (m *operatorMirror) startList() []string {
+	v, ok, err := m.db.KVGet(startShownGroup, startListKey)
+	var ids []string
+	if err == nil && ok {
+		_ = json.Unmarshal([]byte(v), &ids)
+	}
+	return ids
+}
+
+// showNextWaiting shows the oldest of the list sent after a start that still
+// waits, once the one shown before it is decided. It reports whether any of
+// the list still waits.
+func (m *operatorMirror) showNextWaiting() bool {
+	m.asking.Lock()
+	defer m.asking.Unlock()
+	if cur, ok, err := m.db.KVGet(startShownGroup, startListCurrent); err == nil && ok {
+		if p, err := m.db.GetProposal(cur); err == nil && p != nil && p.Status == "pending" {
+			return true
+		}
+	}
+	for _, id := range m.startList() {
+		p, err := m.db.GetProposal(id)
+		if err != nil || p == nil || p.Status != "pending" {
+			continue
+		}
+		if !m.showApproval(shownEvent(*p), "") {
+			return true // tried again at the next look
+		}
+		_ = m.db.KVSet(startShownGroup, startListCurrent, id, startListFor)
+		return true
+	}
+	return false
+}
+
+// showNumber shows the operator, whole with its code, the approval of that
+// number on the list sent after a start.
+func (m *operatorMirror) showNumber(n int) error {
+	ids := m.startList()
+	if n < 1 || n > len(ids) {
+		return fmt.Errorf("there is no number %d on the list", n)
+	}
+	m.asking.Lock()
+	defer m.asking.Unlock()
+	p, err := m.db.GetProposal(ids[n-1])
+	if err != nil || p == nil {
+		return fmt.Errorf("number %d is gone", n)
+	}
+	if p.Status != "pending" {
+		return fmt.Errorf("number %d is %s already", n, p.Status)
+	}
+	if !m.showApproval(shownEvent(*p), "") {
 		return errNotSent
 	}
+	return nil
+}
+
+// listLines are the titles of ps, one line each, marked where letters look
+// alike; two never read the same.
+func listLines(ps []store.StoredProposal) []string {
+	full := make([]string, len(ps))
+	for i, p := range ps {
+		full[i] = markScripts(comms.Plain(safety.MaskCommands(p.Title)))
+	}
+	lines := make([]string, len(ps))
+	for i := range ps {
+		lines[i] = clipRunes(full[i], 60)
+	}
+	for i := range lines {
+		for j := range lines {
+			if i != j && lines[i] == lines[j] {
+				lines[i] = clipRunes(full[i], approvalTitleMost)
+			}
+		}
+	}
+	for i := range lines {
+		for j := range lines {
+			if i != j && lines[i] == lines[j] {
+				lines[i] += " (proposal " + ps[i].ID + ")"
+			}
+		}
+	}
+	return lines
+}
+
+// askWhich asks the operator which of several approvals a plain answer was
+// to: a list without codes, then each whole with its code under it.
+func (m *operatorMirror) askWhich(ids []string) error {
+	m.asking.Lock()
+	defer m.asking.Unlock()
+	var asked []store.StoredProposal
+	for _, id := range ids {
+		p, err := m.db.GetProposal(id)
+		if err != nil || p == nil || p.Status != "pending" {
+			continue
+		}
+		asked = append(asked, *p)
+	}
+	if len(asked) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString("Which one? More than one approval waits for your answer; each follows whole, with the code to write under it:\n")
+	for i, line := range listLines(asked) {
+		fmt.Fprintf(&b, "\n%d. %s", i+1, line)
+	}
+	if !m.deliver("proposal:which", m.clean(b.String(), "")) {
+		return errNotSent
+	}
+	for _, p := range asked {
+		if !m.showApproval(shownEvent(p), "your yes could be to this one or another, so write the code of the one you mean") {
+			return errNotSent
+		}
+	}
+	return nil
+}
+
+// sendAsking sends a text that asks for the codes of ps, and keeps that it
+// asked.
+func (m *operatorMirror) sendAsking(ps []store.StoredProposal, text string) error {
+	text = m.clean(text, "")
+	for _, p := range ps {
+		approvalCodes.asks(p.ID, text)
+	}
+	sent := sentApproval{At: time.Now(), Text: textKey(approvalCodes.Mask(text))}
+	id, ok := m.deliverAs(comms.ProducerStatus, "proposal:"+ps[0].Kind, text)
+	approvalCodes.sentAs(id)
+	if !ok {
+		return errNotSent
+	}
+	sent.ID = id
+	for _, p := range ps {
+		m.showed(shownEvent(p), sent, false, true)
+	}
+	return nil
+}
+
+// tell sends the operator a line about an approval.
+func (m *operatorMirror) tell(p store.StoredProposal, text string) error {
+	text = m.clean(text, p.ID)
+	approvalCodes.asks(p.ID, text)
+	id, ok := m.deliverAs(comms.ProducerStatus, "proposal:"+p.Kind, text)
+	if !ok {
+		return errNotSent
+	}
+	approvalCodes.sentAs(id)
 	return nil
 }
 
@@ -370,7 +581,7 @@ func (m *operatorMirror) routeNotification(ctx context.Context, ev builtin.Mirro
 		return
 	}
 	it := notificationItem(ev, time.Now())
-	it.Title, it.Body = m.withoutCodes(it.Title, ""), m.withoutCodes(it.Body, "")
+	it.Title, it.Body = comms.Plain(it.Title), comms.Plain(it.Body)
 	r := m.attention.Route(it)
 	if !r.Page {
 		return
@@ -421,6 +632,7 @@ func (m *operatorMirror) deliver(source, text string) bool {
 // deliverAs is deliver for a message whose id matters; producer "" is the
 // mirror's own.
 func (m *operatorMirror) deliverAs(producer, source, text string) (id string, ok bool) {
+	text, _ = withheld.Out(text) // only a message that asks for a code carries it
 	send := func() (string, error) { return m.post(producer, text) }
 	if producer == "" || m.post == nil {
 		if m.send == nil {
@@ -654,21 +866,38 @@ func approvalText(ev builtin.MirrorEvent, limit int, how answerBy) (text string,
 		}
 		b.WriteString("\n\nProposal id: " + ev.ProposalID)
 		switch {
-		case keep != "": // it says how
 		case cut:
-			b.WriteString("\nRead it there. Then, to approve it, write exactly: yes " + approvalCode(ev))
-		case how == byCode:
-			b.WriteString("\nTo approve it, write exactly: yes " + approvalCode(ev))
-		default:
+			b.WriteString("\nRead it there, then answer here.")
+		case how == byYes:
 			b.WriteString("\nReply in this chat to approve or reject it.")
 		}
 		return b.String()
+	}
+	// The last line is what to write, word for word, wherever a plain yes will
+	// not do: room is kept for it.
+	last := "\n\nReply: yes " + approvalCode(ev)
+	defer func() {
+		if how != byYes || keep != "" || cut {
+			text += last
+		}
+	}()
+	limit -= len(last)
+	// A change raised before codes were given by this process still has its old
+	// line to write in its text: only the last line names a code.
+	body, keep = withoutOldCode(body), withoutOldCode(keep)
+	ev.Action, ev.Summary = withoutOldCode(ev.Action), withoutOldCode(ev.Summary)
+	if how == byChange && oddScript(ev.Title+"\n"+ev.Summary+"\n"+ev.Action) {
+		title, body = markScripts(title), markScripts(body)
+		ev.Action, ev.Summary = markScripts(ev.Action), markScripts(ev.Summary)
 	}
 	if whole := strings.TrimSpace(head(title, false) + "\n\n" + body); how != byChange && utf8.RuneCountInString(title) <= approvalTitleMost && len(whole) <= limit {
 		return whole, false
 	}
 	if how == byChange {
-		if note = changeNote; utf8.RuneCountInString(title) <= approvalTitleMost && len(head(title, true)+"\n\n"+body) <= limit {
+		if note = changeNote; oddScript(ev.Title + "\n" + ev.Summary + "\n" + ev.Action) {
+			note = scriptNote
+		}
+		if utf8.RuneCountInString(title) <= approvalTitleMost && len(head(title, true)+"\n\n"+body) <= limit {
 			return head(title, true) + "\n\n" + body, true
 		}
 		note = cutNote + " " + changeNote
@@ -686,29 +915,13 @@ func approvalText(ev builtin.MirrorEvent, limit int, how answerBy) (text string,
 
 const approvalTitleMost = 300 // letters
 
-// approvalCode is what a yes to a proposal whose text was cut has to name. It is
-// made of the whole text, so it stands for that text and no other.
+// approvalCode is what a yes to a proposal has to name when a plain one will
+// not do: given by this process, for this text (approvalcodes.go).
 func approvalCode(ev builtin.MirrorEvent) string {
-	return codeOf(ev.ProposalID, ev.Title, ev.Summary, ev.Action)
+	return approvalCodes.codeFor(store.StoredProposal{ID: ev.ProposalID, Title: ev.Title, Summary: ev.Summary, ProposedAction: ev.Action}, time.Now())
 }
 
-const codeLength = 5
-
-// codeOf is a short code for these texts, easy to read and to type.
-func codeOf(parts ...string) string {
-	const letters = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-	h := sha256.New()
-	for _, p := range parts {
-		fmt.Fprintf(h, "%d:%s", len(p), p)
-	}
-	b := h.Sum(nil)[:codeLength]
-	for i := range b {
-		b[i] = letters[int(b[i])%len(letters)]
-	}
-	return string(b)
-}
-
-// clip cuts s to n bytes, and never inside a letter.
+// clip cuts s to at most n bytes, on a letter, and says so.
 func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
