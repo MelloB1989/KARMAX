@@ -1,0 +1,414 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/pkg/karmahelper"
+)
+
+// "A turn that has acted is never run again", looked at from every way a turn
+// can act. The tests named WhatHolds pass; the others show what does not hold.
+
+// billTool sends an invoice, and notes what the journal said as it began.
+type billTool struct {
+	st    *store.Store
+	event string
+	runs  atomic.Int32
+	acted atomic.Value
+}
+
+func (b *billTool) Manifest() tools.ToolManifest { return tools.ToolManifest{Name: "billing.send"} }
+func (b *billTool) Execute(context.Context, map[string]any) (tools.ToolResult, error) {
+	b.runs.Add(1)
+	if b.st != nil {
+		what, _, err := b.st.TurnMayHaveActed(store.AgentTurn{EventID: b.event}, false)
+		b.acted.Store(fmt.Sprintf("%s%v", what, map[bool]any{true: "", false: err}[err == nil]))
+	}
+	return tools.SuccessResult("sent"), nil
+}
+
+func (b *billTool) marked() string { s, _ := b.acted.Load().(string); return s }
+
+// callAs calls a tool as a model under ctx does: past the guard of ctx.
+func callAs(ctx context.Context, tl tools.Tool) []karmahelper.ToolCallRecord {
+	token, done := karmahelper.OpenTurn(ctx, []tools.Tool{tl})
+	defer done()
+	res, err := karmahelper.CallTurnTool(ctx, token, tl.Manifest().Name, map[string]any{})
+	return []karmahelper.ToolCallRecord{{Name: tl.Manifest().Name, Result: res, Error: err}}
+}
+
+type ctxBrain struct {
+	fakeBrain
+	f func(ctx context.Context, p string) (string, []karmahelper.ToolCallRecord, error)
+}
+
+func (b *ctxBrain) ProcessMessageWithheld(ctx context.Context, p string, _ []tools.Tool, _ map[string]bool) (string, []karmahelper.ToolCallRecord, error) {
+	return b.f(ctx, p)
+}
+
+func (r *r10Rig) start() {
+	r.t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	r.t.Cleanup(stop)
+	if err := r.a.Start(ctx); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *r10Rig) stoppedNotes() (bodies []string) {
+	r.t.Helper()
+	ns, err := r.st.ListNotifications(100)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, n := range ns {
+		if strings.Contains(n.Title, "Stopped in the middle") {
+			bodies = append(bodies, n.Body)
+		}
+	}
+	return bodies
+}
+
+// The first call of a turn is marked before its tool runs.
+func TestWhatHoldsAToolOfTheFirstCallIsMarked(t *testing.T) {
+	r := newR10(t, "openai", nil)
+	bill := &billTool{st: r.st, event: "e"}
+	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+		return "The invoice went out at four.", callAs(ctx, bill), nil
+	}})
+	r.start()
+	if err := r.say("op-1", "e", "send the invoice"); err != nil {
+		t.Fatal(err)
+	}
+	if !r10Wait(10*time.Second, func() bool { return r.row("e") == store.TurnOK }) || bill.marked() != "billing.send" {
+		t.Errorf("as the tool ran the journal said %q", bill.marked())
+	}
+}
+
+// The model says "on it" and does nothing; it is asked once more, and then it
+// acts. A crash there finds a row that says nothing was begun.
+func TestAToolOfTheSecondAskingIsMarked(t *testing.T) {
+	r := newR10(t, "openai", nil)
+	bill := &billTool{st: r.st, event: "e"}
+	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, p string) (string, []karmahelper.ToolCallRecord, error) {
+		if !strings.Contains(p, "you called NO tool") {
+			return "on it", nil, nil
+		}
+		return "The invoice went out at four.", callAs(ctx, bill), nil
+	}})
+	r.start()
+	if err := r.say("op-1", "e", "send the invoice"); err != nil {
+		t.Fatal(err)
+	}
+	if !r10Wait(10*time.Second, func() bool { return r.row("e") == store.TurnOK }) || bill.runs.Load() != 1 {
+		t.Fatalf("the rig: row %q, %d runs", r.row("e"), bill.runs.Load())
+	}
+	if bill.marked() != "billing.send" {
+		t.Errorf("the invoice tool ran while the journal said the turn had begun %q: a crash here sends it twice", bill.marked())
+	}
+}
+
+// Most tools are only named to the model, which loads them (tools.load) and is
+// then called again with them.
+func TestAToolTheTurnLoadedIsMarked(t *testing.T) {
+	r := newR10(t, karmahelper.ProviderClaudeCode, nil)
+	bill := &billTool{st: r.st, event: "e"}
+	karmahelper.SetClaudeCodeRunner(func(ctx context.Context, turn karmahelper.ClaudeCodeTurn) (string, error) {
+		_, rest, ok := strings.Cut(turn.Prompt, "--turn ")
+		if !ok || !strings.Contains(turn.Prompt, "The tools you requested are now available") {
+			return "NONE", nil
+		}
+		if _, err := karmahelper.CallTurnTool(ctx, strings.Fields(rest)[0], "billing.send", map[string]any{}); err != nil {
+			return "", err
+		}
+		return "The invoice went out at four.", nil
+	})
+	t.Cleanup(func() { karmahelper.SetClaudeCodeRunner(nil) })
+	r.a.SetHarnessBrain(&ctxBrain{f: func(context.Context, string) (string, []karmahelper.ToolCallRecord, error) {
+		return "", []karmahelper.ToolCallRecord{{Name: "tools.load", Input: map[string]any{"names": []any{"billing.send"}}}}, nil
+	}})
+	r.start()
+	r.a.mu.Lock()
+	r.a.allTools = append(r.a.allTools, bill)
+	r.a.mu.Unlock()
+	if err := r.say("op-1", "e", "send the invoice"); err != nil {
+		t.Fatal(err)
+	}
+	if !r10Wait(10*time.Second, func() bool { return bill.runs.Load() > 0 && r.row("e") == store.TurnOK }) {
+		t.Fatalf("the rig: row %q, %d runs", r.row("e"), bill.runs.Load())
+	}
+	if bill.marked() != "billing.send" {
+		t.Errorf("the invoice tool ran while the journal said the turn had begun %q: a crash here sends it twice", bill.marked())
+	}
+}
+
+// blockedSender is the harness session: it runs a shell command and is cut.
+type blockedSender struct{ entered chan struct{} }
+
+func (s *blockedSender) Send(ctx context.Context, _, _, _ string) (HarnessTurn, error) {
+	s.entered <- struct{}{}
+	<-ctx.Done()
+	return HarnessTurn{ToolCalls: shellCalls(2)}, ctx.Err()
+}
+
+// A stop cuts a turn of the harness session after two shell commands. The
+// failure carries them; the row must not stay one the next process runs again.
+func TestShellCommandsOfASessionCutByAStopCountAsActing(t *testing.T) {
+	r := newR10(t, "openai", nil)
+	s := &blockedSender{entered: make(chan struct{}, 4)}
+	r.a.SetHarnessBrain(withFallback(s))
+	r.start()
+	if err := r.say("op-1", "deploy", "deploy the site"); err != nil {
+		t.Fatal(err)
+	}
+	<-s.entered
+	if err := r.a.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if st := r.row("deploy"); st == store.TurnRunning {
+		again, err := r.st.ReapStaleTurns(time.Now().Add(time.Second), 2)
+		if err != nil || len(again) != 1 {
+			t.Fatal(again, err)
+		}
+		t.Errorf("two shell commands ran, known to the failed turn, yet the row stayed %q; the next start finds it %q and runs \"deploy the site\" again (%d notices)",
+			st, again[0].Status, len(r.stoppedNotes()))
+	}
+}
+
+// toolSender is the harness session calling a KARMAX tool from its shell
+// (karmax tool call), which reaches the agent as ExecuteTool.
+type toolSender struct{ call func(context.Context) }
+
+func (s *toolSender) Send(ctx context.Context, _, _, _ string) (HarnessTurn, error) {
+	s.call(ctx)
+	return HarnessTurn{Available: true, Text: "It went out at four."}, nil
+}
+
+func TestAToolTheHarnessSessionCallsIsMarked(t *testing.T) {
+	r := newR10(t, "openai", nil)
+	bill := &billTool{st: r.st, event: "e"}
+	r.a.SetHarnessBrain(withFallback(&toolSender{call: func(ctx context.Context) {
+		if _, err := r.a.ExecuteTool(FromSession(context.Background(), "a"), "billing.send", map[string]any{}); err != nil {
+			t.Error(err)
+		}
+	}}))
+	r.start()
+	r.a.mu.Lock()
+	r.a.allTools = append(r.a.allTools, bill)
+	r.a.mu.Unlock()
+	if err := r.say("op-1", "e", "send the invoice"); err != nil {
+		t.Fatal(err)
+	}
+	if !r10Wait(10*time.Second, func() bool { return r.row("e") == store.TurnOK }) || bill.runs.Load() != 1 {
+		t.Fatalf("the rig: row %q, %d runs", r.row("e"), bill.runs.Load())
+	}
+	if bill.marked() != "billing.send" {
+		t.Errorf("the session's invoice tool ran while the journal said the turn had begun %q: a crash here sends it twice", bill.marked())
+	}
+}
+
+// One stop cuts the turns of two chats. The operator must hear of both.
+func TestEachTurnCutByOneStopIsToldOf(t *testing.T) {
+	r := newR10(t, "openai", nil)
+	entered := make(chan struct{}, 4)
+	bill := &billTool{}
+	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+		calls := callAs(ctx, bill)
+		entered <- struct{}{}
+		<-ctx.Done()
+		return "", calls, ctx.Err()
+	}})
+	r.start()
+	for chat, id := range map[string]string{"op-1": "north", "op-2": "south"} {
+		if err := r.say(chat, id, "send the invoice to "+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-entered
+	<-entered
+	if err := r.a.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	r10Wait(3*time.Second, func() bool { return r.row("north") == store.TurnDead && r.row("south") == store.TurnDead })
+	if a, b := r.row("north"), r.row("south"); a != store.TurnDead || b != store.TurnDead {
+		t.Fatalf("the rig: rows %q %q", a, b)
+	}
+	all := strings.Join(r.stoppedNotes(), "\n") + strings.Join(r.told, "\n")
+	for _, id := range []string{"north", "south"} {
+		if !strings.Contains(all, id) {
+			t.Errorf("the turn about %q is closed for ever and the operator is never told; told:\n%s", id, all)
+		}
+	}
+}
+
+// With the switch on: a lane's turn sent the invoice and the process died.
+func TestALaneTurnThatBeganToActIsNotRunAgainAfterACrash(t *testing.T) {
+	r, proc := mortalAgent(t, "0s")
+	m := proc()
+	bill := &billTool{}
+	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+		callAs(ctx, bill)
+		m.dead.Store(true)
+		m.park()
+		return "", nil, nil
+	}})
+	r.send(says(operatorChat, "send the invoice"))
+	eventually(t, "it died", m.dead.Load)
+	if bill.runs.Load() != 1 {
+		t.Fatalf("the rig: %d runs", bill.runs.Load())
+	}
+	r.reboot()
+	r.waitIdle()
+	if got := r.session.turns(); len(got) != 0 {
+		t.Errorf("the invoice went out, and the next process runs \"send the invoice\" again; is it told of billing.send: %v",
+			strings.Contains(got[0], "billing.send"))
+	}
+}
+
+// The screener goes down, comes back and goes down again within four hours.
+func TestASecondOutageOfTheScreenerIsToldToo(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE_MAX_LANE", "3")
+	t.Setenv("KARMAX_COALESCE_SCREEN_DOWN", "10m")
+	var down atomic.Bool
+	hold := make(chan struct{})
+	gate := atomic.Pointer[chan struct{}]{}
+	gate.Store(&hold)
+	down.Store(true)
+	r := laneAgent(t, "0s", func(a *Agent) {
+		a.SetScreener(func(ctx context.Context, e bus.Event) (bus.Event, bool) {
+			if down.Load() {
+				select {
+				case <-*gate.Load():
+				case <-ctx.Done():
+				}
+			}
+			return e, true
+		})
+	})
+	for outage := 1; outage <= 2; outage++ {
+		for i := 0; i < 8; i++ {
+			r.sendQuickly(posted("ops room", fmt.Sprintf("outage %d news %d.", outage, i)))
+		}
+		r.clock.advance(time.Hour)
+		if n := r.notesTitled("News waits unscreened"); n != outage {
+			t.Errorf("outage %d: told %d times in all that news waits unscreened", outage, n)
+		}
+		down.Store(false)
+		close(*gate.Load())
+		eventually(t, "all taken back", func() bool { return r.parked() == 0 })
+		r.waitIdle()
+		if n := r.notesTitled("News is screened again"); n != outage {
+			t.Errorf("outage %d: told %d times in all that news is screened again", outage, n)
+		}
+		next := make(chan struct{})
+		gate.Store(&next)
+		down.Store(true)
+	}
+}
+
+// A screener that answers "I could not judge" for hours, with much news in many
+// rooms: nothing is lost or read twice, and the operator and a person are
+// answered all the while.
+func TestWhatHoldsHoursOfAScreenerThatFailsWithMuchNews(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE_MAX_LANE", "4")
+	t.Setenv("KARMAX_COALESCE_MAX", "30")
+	var down atomic.Bool
+	down.Store(true)
+	r := laneAgent(t, "0s", func(a *Agent) {
+		a.SetScreener(func(_ context.Context, e bus.Event) (bus.Event, bool) {
+			if down.Load() {
+				e.Meta = map[string]string{bus.MetaReflexOpen: "timeout"}
+			}
+			return e, true
+		})
+	})
+	release := r.session.hold()
+	const rooms, each = 12, 12
+	for i := 0; i < each; i++ {
+		for room := 0; room < rooms; room++ {
+			r.sendQuickly(posted(fmt.Sprintf("room %d", room), fmt.Sprintf("item-%d-%d.", room, i)))
+		}
+	}
+	if r.parked() == 0 {
+		t.Fatal("the rig: nothing was parked")
+	}
+	release()
+	for h := 0; h < 6; h++ {
+		n := len(r.session.turns())
+		r.send(says(operatorChat, fmt.Sprintf("operator hour %d", h)))
+		r.waitTurns(n + 1)
+		eventually(t, "the operator is answered", func() bool {
+			return strings.Contains(strings.Join(r.session.turns(), "\n"), fmt.Sprintf("operator hour %d", h))
+		})
+		r.clock.advance(time.Hour)
+	}
+	down.Store(false)
+	r.sendQuickly(posted("room 0", "the last one"))
+	eventually(t, "all taken back", func() bool { r.clock.advance(time.Minute); return r.parked() == 0 })
+	r.waitIdle()
+	all := strings.Join(r.session.turns(), "\n")
+	// Shown to an earlier turn as what came after is not a reading.
+	var read strings.Builder
+	folded := 0
+	for _, p := range r.session.turns() {
+		if _, task, ok := strings.Cut(p, "## Current Task"); ok {
+			read.WriteString(task)
+		}
+		for _, line := range strings.Split(p, "\n") {
+			var n int
+			if strings.Contains(line, "older item(s) from") {
+				if _, err := fmt.Sscanf(line, "%d older", &n); err == nil {
+					folded += n
+				}
+			}
+		}
+	}
+	all = read.String()
+	twice, once := 0, 0
+	for room := 0; room < rooms; room++ {
+		for i := 0; i < each; i++ {
+			if strings.Count(all, fmt.Sprintf("item-%d-%d.", room, i)) > 1 {
+				twice++
+			}
+			if strings.Contains(all, fmt.Sprintf("item-%d-%d.", room, i)) {
+				once++
+			}
+		}
+	}
+	t.Logf("%d items read, %d counted in a line", once, folded)
+	if once+folded != rooms*each {
+		t.Errorf("%d items came; %d were read and %d counted", rooms*each, once, folded)
+	}
+	if twice > 0 {
+		t.Errorf("%d items were read more than once", twice)
+	}
+}
+
+// Two people write in one group while a turn there is cut off: each has their
+// own turn, and neither is shown as the other's.
+func TestWhatHoldsTwoPeopleOfOneLaneDoNotShareATurn(t *testing.T) {
+	r := laneAgent(t, "0s", nil)
+	release := r.busyWith()
+	for i, who := range []string{"dana", "lee", "dana"} {
+		e := says(operatorChat, fmt.Sprintf("words %d of %s", i, who))
+		e.Payload["sender_id"], e.Payload["sender_name"] = who, who
+		r.send(e)
+	}
+	r.waitScreened(3)
+	release()
+	r.waitIdle()
+	for _, p := range r.session.turns() {
+		if strings.Contains(p, "of dana") && strings.Contains(p, "of lee") {
+			t.Errorf("one turn has the words of both:\n%s", p)
+		}
+	}
+}
