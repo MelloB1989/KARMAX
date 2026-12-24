@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Starts the service, also after it failed too often.
+. "$(dirname "$(readlink -f "$0")")/common"
+systemctl --user reset-failed "$unit" 2> /dev/null || true
+exec systemctl --user start "$unit"

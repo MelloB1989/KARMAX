@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -52,8 +54,81 @@ func selfcareCmd() *cobra.Command {
 			}
 			return backupDatabase(cfg.DatabaseDSN(), args[0])
 		},
+	}, &cobra.Command{
+		Use:   "running",
+		Short: "Print how many turns, loop runs and sub-agents run now",
+		Args:  cobra.NoArgs,
+		RunE: withStore(func(st *store.Store, out io.Writer, _ []string) error {
+			n, err := st.RunningNow()
+			if err == nil {
+				fmt.Fprintln(out, n)
+			}
+			return err
+		}),
+	}, &cobra.Command{
+		Use:   "outbox",
+		Short: "Print how many writes of the work record wait to be sent",
+		Args:  cobra.NoArgs,
+		RunE: withStore(func(st *store.Store, out io.Writer, _ []string) error {
+			var n int
+			err := st.WorkRead(func(t *store.WorkTx) (err error) {
+				n, _, _, err = t.StateCounts()
+				return err
+			})
+			if err == nil {
+				fmt.Fprintln(out, n)
+			}
+			return err
+		}),
+	}, &cobra.Command{
+		Use:   "export <directory>",
+		Short: "Save the writes that wait to be sent, one JSON object a line",
+		Args:  cobra.ExactArgs(1),
+		RunE: withStore(func(st *store.Store, _ io.Writer, args []string) error {
+			return exportOutbox(st, filepath.Join(args[0], "state-outbox.jsonl"))
+		}),
 	})
 	return cmd
+}
+
+func withStore(do func(*store.Store, io.Writer, []string) error) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		st, err := openStore()
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		return do(st, cmd.OutOrStdout(), args)
+	}
+}
+
+func exportOutbox(st *store.Store, file string) error {
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	const page = 500
+	enc := json.NewEncoder(f)
+	err = st.WorkRead(func(t *store.WorkTx) error {
+		for after := ""; ; {
+			rows, err := t.StateRows(after, page)
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				after = r.Key
+				if r.Status == store.StatePending {
+					if err := enc.Encode(r); err != nil {
+						return err
+					}
+				}
+			}
+			if len(rows) < page {
+				return nil
+			}
+		}
+	})
+	return errors.Join(err, f.Sync(), f.Close())
 }
 
 func backupDatabase(db, file string) error {

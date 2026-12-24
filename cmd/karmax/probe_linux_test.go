@@ -436,3 +436,53 @@ func TestTheShipAsksThisBinaryForTheApproval(t *testing.T) {
 		t.Errorf("an API that anybody may call proves nothing\n%s", out)
 	}
 }
+
+func TestWhatTheShipHooksAskThisBinary(t *testing.T) {
+	cfg, db := busyInstall(t)
+	st, err := store.New(db, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	running, err := st.RunningNow()
+	if err != nil || running == 0 {
+		t.Fatalf("%d run, %v", running, err)
+	}
+	pending := func() (n int) {
+		if err := st.WorkRead(func(tx *store.WorkTx) (err error) {
+			n, _, _, err = tx.StateCounts()
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := pending()
+	put := func(key string) {
+		if err := st.WorkTx(func(tx *store.WorkTx) error {
+			return tx.QueueState(store.StateRow{Key: key, Boundary: "b", Rev: 1, Value: "{}", WriteID: key, WrittenAt: 1})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("work/a")
+	put("work/b")
+	dir := t.TempDir()
+	ask := func(args ...string) (string, int) {
+		_, out, code := watched(t, "probe", append(append([]string{"selfcare"}, args...), "--config", cfg), "KARMAX_DB_URL="+db, "HOME="+t.TempDir(),
+			"KARMAX_TEST_AGENT=main", "KARMAX_TEST_PORT=1")
+		return out, code
+	}
+	for what, want := range map[string]int{"running": running, "outbox": before + 2} {
+		if out, code := ask(what); code != 0 || !regexp.MustCompile(fmt.Sprintf(`(?m)^%d$`, want)).MatchString(out) {
+			t.Errorf("%s: want %d, exit %d\n%s", what, want, code, out)
+		}
+	}
+	if out, code := ask("export", dir); code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "state-outbox.jsonl"))
+	if err != nil || strings.Count(string(b), "\n") != before+2 || !strings.Contains(string(b), "work/b") {
+		t.Errorf("exported %d lines, want %d; %v", strings.Count(string(b), "\n"), before+2, err)
+	}
+}

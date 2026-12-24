@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Prints how many writes wait to be sent.
+. "$(dirname "$(readlink -f "$0")")/common"
+karmax selfcare outbox

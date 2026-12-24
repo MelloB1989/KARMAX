@@ -189,6 +189,17 @@ AND decided_at IS NOT NULL ORDER BY decided_at DESC LIMIT 100`, kind)
 	return out, err
 }
 
+// RunningNow counts what stopping the daemon would cut: turns, loop runs and
+// sub-agents.
+func (s *Store) RunningNow() (n int, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	err = s.queryRow(`SELECT (SELECT COUNT(*) FROM agent_turns WHERE status = 'running')
+	+ (SELECT COUNT(*) FROM loop_runs WHERE status = 'running')
+	+ (SELECT COUNT(*) FROM subagent_runs WHERE status = 'running')`).Scan(&n)
+	return n, err
+}
+
 // SQLiteFile is the path of an SQLite database.
 func SQLiteFile(dsn string) (string, error) {
 	target, err := ParseDSN(dsn)

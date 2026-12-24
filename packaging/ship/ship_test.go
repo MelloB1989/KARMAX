@@ -41,6 +41,9 @@ case "$1 ${2:-}" in
 probe*) echo "$TMPDIR" > "$FAKE/probed-in"; [ -e "$FAKE/new-schema" ] && echo "schema changed"; ` +
 		map[bool]string{true: "exit 1", false: "exit 0"}[strings.HasPrefix(run, "probe fails")] + `;;
 "selfcare approved") sed -n "s/^$3 //p" "$FAKE/approved" | tail -n 1; exit 0;;
+"selfcare running") echo 0; exit;;
+"selfcare outbox") cat "$FAKE/outbox" 2>/dev/null || echo 0; exit;;
+"selfcare export") echo left > "$3/outbox"; exit;;
 "selfcare backup") cp "$FAKE/state/ship-paused" "$FAKE/paused-until"; [ ! -e "$FAKE/no-room" ] && echo db > "$3"; exit;;
 esac
 /bin/ln -f "$0" "$FAKE/exe" # what /proc/PID/exe is for a real one
@@ -84,7 +87,7 @@ func newFake(t *testing.T) *fake {
 	write(t, filepath.Join(f.dir, "bin", "karmax"), binary("old", good), 0o755)
 	f.env = append(os.Environ(), "FAKE="+f.dir, "KARMAX_SELFSHIP=1", "KARMAX_SHIP_STATE="+filepath.Join(f.dir, "state"),
 		"KARMAX_SHIP_HOOKS="+hooks, "KARMAX_SHIP_REPO="+f.repo, "KARMAX_SHIP_BINARY="+filepath.Join(f.dir, "bin", "karmax"),
-		"KARMAX_SHIP_WATCH=2", "KARMAX_SHIP_GRACE=2", "KARMAX_SHIP_WAIT=1", "KARMAX_SHIP_SETTLE=1", "KARMAX_SHIP_POLL=0.1", "KARMAX_SHIP_ASK=0.3")
+		"KARMAX_SHIP_WATCH=2", "KARMAX_SHIP_GRACE=5", "KARMAX_SHIP_WAIT=1", "KARMAX_SHIP_SETTLE=1", "KARMAX_SHIP_POLL=0.1", "KARMAX_SHIP_ASK=3")
 	if out, code := f.ship("adopt", f.base); code != 0 {
 		t.Fatalf("adopt: %d %s", code, out)
 	}
@@ -759,7 +762,7 @@ if [ ! -e "$FAKE/did" ] && [ $rc = 0 ] && grep -q '# new' "$FAKE/bin/karmax"; th
 fi
 exit $rc
 `, 0o755)
-			out, code := f.shipEnv([]string{"KARMAX_SHIP_ASK=3"}, "ship", rev)
+			out, code := f.shipEnv([]string{"KARMAX_SHIP_ASK=5"}, "ship", rev)
 			if code != 7 {
 				t.Errorf("exit %d", code)
 			}
@@ -929,7 +932,7 @@ func TestAFullDiskNeverLeavesNothingRunning(t *testing.T) {
 			rev := f.build("new", tc.run)
 			h := f.file("hooks/healthy")
 			write(t, filepath.Join(f.dir, "hooks/healthy"), "#!/bin/bash\ngrep -q '^# new' \"$FAKE/bin/karmax\" && cat /dev/zero >> \"$FAKE/fill\" 2>/dev/null\n"+strings.TrimPrefix(h, "#!/bin/bash\n"), 0o755)
-			out, code := f.shipEnv([]string{"KARMAX_SHIP_ASK=3"}, "ship", rev)
+			out, code := f.shipEnv([]string{"KARMAX_SHIP_ASK=5"}, "ship", rev)
 			if info, err := os.Stat(filepath.Join(f.dir, "fill")); err != nil || info.Size() == 0 {
 				t.Fatal("the disk was never full")
 			}

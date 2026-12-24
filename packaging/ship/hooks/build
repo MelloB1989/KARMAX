@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Builds a revision on the build host, and writes the binary to a file.
+. "$(dirname "$(readlink -f "$0")")/common"
+# Inside .git, where it does not make the checkout differ from the revision.
+out=.git/ship-karmax
+check_out "$1"
+on_host "go build -trimpath -o $out ./cmd/karmax && go version -m $out | grep -q vcs.revision=$1 && go version -m $out | grep -q vcs.modified=false"
+on_host "cat $out" > "$2"
+[ "$(sha256sum < "$2")" = "$(on_host "sha256sum < $out")" ]
+chmod 755 "$2"

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Reaches the operator without the daemon, which may be down.
+. "$(dirname "$(readlink -f "$0")")/common"
+printf "%s %s\n" "$(date -Is)" "$1" >> "$KARMAX_SHIP_STATE/ship-told.log" || true
+exec "$KARMAX_SHIP_TELL" "$1"
