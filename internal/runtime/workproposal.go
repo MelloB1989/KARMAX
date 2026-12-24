@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,8 +61,10 @@ type workChange struct {
 	// Install is the KARMAX that keeps the record now.
 	Install string `json:"install,omitempty"`
 
-	// Code names the proposal in the operator's answer.
-	Code   string `json:"code"`
+	// Code named the proposal in the operator's answer before codes were the
+	// daemon's own (approvalcodes.go); new changes have none. An old one keeps
+	// it, so that its words read as they were shown.
+	Code   string `json:"code,omitempty"`
 	Caller string `json:"caller,omitempty"`
 	Asked  int64  `json:"asked"` // Unix milliseconds
 }
@@ -118,17 +119,15 @@ func (c workChange) change() string {
 
 // fixed is what the operator needs to answer; it is never cut from the message.
 func (c workChange) fixed() string {
-	return fmt.Sprintf("To agree, write exactly: yes %s\nWithout an answer it lapses on %s.\nAsked for by something that calls itself %s.", c.Code, c.expires().Format("2 Jan at 15:04"), c.Caller)
+	lapses := fmt.Sprintf("Without an answer it lapses on %s.\nAsked for by something that calls itself %s.", c.expires().Format("2 Jan at 15:04"), c.Caller)
+	if c.Code != "" {
+		return "To agree, write exactly: yes " + c.Code + "\n" + lapses
+	}
+	return lapses
 }
 
 // text is all of it, as the app has it.
 func (c workChange) text() string { return c.fixed() + "\n\n" + c.change() }
-
-// code stands for the whole text, so that a yes is to this change and no other.
-func (c workChange) code() string {
-	c.Code = ""
-	return codeOf(c.title(), c.text(), strconv.FormatInt(c.Asked, 10))
-}
 
 // changeOf reads a proposal's change back, and refuses one whose words are not
 // the ones that change was shown with.
@@ -136,7 +135,7 @@ func changeOf(p store.StoredProposal) (c workChange, err error) {
 	if err = json.Unmarshal([]byte(p.Context), &c); err != nil {
 		return c, errors.New("this proposal does not say what it changes")
 	}
-	if p.Kind != api.WorkProposal || c.Code != c.code() || p.Title != c.title() || p.ProposedAction != c.text() {
+	if p.Kind != api.WorkProposal || p.Title != c.title() || p.ProposedAction != c.text() {
 		return c, errors.New("this proposal is not what the operator was shown; ask again")
 	}
 	return c, nil
@@ -204,7 +203,6 @@ func (w *workProposals) ask(ctx context.Context, a api.WorkAsk) (api.WorkAsked, 
 			return api.WorkAsked{}, fmt.Errorf("%w: the operator said no to this today", work.ErrState)
 		}
 	}
-	c.Code = c.code()
 	doc, err := json.Marshal(c)
 	if err != nil {
 		return api.WorkAsked{}, err
@@ -329,7 +327,6 @@ func (w *workProposals) proposals(status string) ([]store.StoredProposal, error)
 // agrees reports a message that says yes to this proposal and nothing else: a
 // yes and the proposal's code. What else is in a message may be anything, a
 // page the operator passes on included.
-func (c workChange) agrees(text string) bool { return names("yes", c.Code, text) }
 
 // operatorSaid is the proof, or says what it lacks: a message that came in
 // through a channel that checks a signature, from an account of the operator's
@@ -396,14 +393,13 @@ func (w *workProposals) decide(ctx context.Context, evt bus.Event, id, decision,
 	if !evt.Timestamp.After(asked) || in.At.Before(asked.Truncate(time.Second)) {
 		return "", errors.New("the operator's message is older than this proposal, so it does not answer it; show it to them and wait for their next message")
 	}
-	if own, _, sure := comms.OwnWords(in.Text); !sure || !c.agrees(own) {
-		return "", errors.New("the operator's message does not agree to this proposal by its code, which is in the message they got about it; wait for that answer")
-	}
+	// That it names the code this process gave was read by proposal.decide,
+	// which took the code, before this was called.
 	if !w.now().Before(c.expires()) {
 		w.lapse(*p)
 		return "", errors.New("it lapsed after 24 hours without an answer; ask again")
 	}
-	if won, err := w.st.DecideProposalIfPending(id, "approved", note, workDecidedBy); err != nil || !won {
+	if won, err := w.st.AgreeProposal(*p, "", note, workDecidedBy); err != nil || !won {
 		return "", errors.Join(err, notWon(won))
 	}
 	return w.carryOut(ctx, *p, c)
@@ -416,12 +412,18 @@ func notWon(won bool) error {
 	return api.ErrAlreadyDecided
 }
 
-// carryOut does an approved change if things still are as they were shown.
-// Doing it again changes nothing.
+// carryOut does an approved change once, if things still are as they were
+// shown: agreed, running, then done or failed. What was running when KARMAX
+// stopped is not done again (api.ResumeApprovals makes it unknown).
 func (w *workProposals) carryOut(ctx context.Context, p store.StoredProposal, c workChange) (string, error) {
+	if won, err := w.st.MoveRun(p.ID, store.RunAgreed, store.RunRunning, ""); err != nil || !won {
+		return "", errors.Join(err, notWon(won))
+	}
 	did, err := w.apply(ctx, c)
 	if ctx.Err() != nil {
-		return "", ctx.Err() // still approved: tick goes on with it
+		// KARMAX stops: still running, and the next start makes it unknown and
+		// tells the operator.
+		return "", ctx.Err()
 	}
 	status, result := "executed", did
 	if err != nil {
@@ -523,7 +525,7 @@ func (w *workProposals) tick(ctx context.Context) {
 	}
 	approved, err2 := w.proposals("approved")
 	for _, p := range approved {
-		if c, bad := changeOf(p); bad == nil && p.DecidedBy == workDecidedBy {
+		if c, bad := changeOf(p); bad == nil && p.DecidedBy == workDecidedBy && p.RunState == store.RunAgreed {
 			_, _ = w.carryOut(ctx, p, c) // logged, and kept on the proposal
 		}
 	}

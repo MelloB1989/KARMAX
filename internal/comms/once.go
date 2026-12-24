@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/MelloB1989/karmax/internal/withheld"
 	"net"
 	"os"
 	"strings"
@@ -779,6 +780,9 @@ func (m *Manager) SendsOfTurn(turnID string) []SendRecord {
 // its provider (a paced channel) checks it again there through AtWire, and
 // Guarded checks it once more immediately before calling send.
 func Guarded(ctx context.Context, o Outgoing, send func(ctx context.Context) error) error {
+	if err := withheld.Check(o.Text); err != nil {
+		return err
+	}
 	p, err := Begin(ctx, o)
 	if err != nil {
 		return err

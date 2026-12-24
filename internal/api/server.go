@@ -1062,6 +1062,10 @@ func (s *Server) OnApprovals(askAgain func(store.StoredProposal), tell func(p st
 // ResumeApprovals goes on with the approvals of a KARMAX that stopped: what was
 // agreed to and not begun is done now; what was begun is not done a second time.
 // Call it once, at the start, before anything can be approved.
+//
+// What was approved before KARMAX kept the state of a run, and is not done, is
+// not known to be done or not: it becomes unknown, the operator is told once,
+// in one message, and it is not done. A how-to has no run.
 func (s *Server) ResumeApprovals() error {
 	begun, err := s.store.ProposalsRunning(store.RunRunning)
 	if err != nil {
@@ -1071,15 +1075,59 @@ func (s *Server) ResumeApprovals() error {
 	if err != nil {
 		return err
 	}
+	before, err := s.store.ProposalsRunning("")
+	if err != nil {
+		return err
+	}
 	go func() {
+		s.endBeforeRuns(before)
 		for _, p := range begun {
 			s.endUnknown(p, "KARMAX stopped while it was being done")
 		}
 		for _, p := range agreed {
-			s.carryOut(p.ID)
+			if p.Kind != WorkProposal { // the record of work carries its own out
+				s.carryOut(p.ID)
+			}
 		}
 	}()
 	return nil
+}
+
+// endBeforeRuns makes unknown what was approved before runs were kept and is
+// not done, and tells the operator of all of it in one message. Of two
+// processes, the one that moves a proposal tells of it.
+func (s *Server) endBeforeRuns(ps []store.StoredProposal) {
+	var ended []store.StoredProposal
+	for _, p := range ps {
+		if p.Kind == HowtoProposal {
+			continue
+		}
+		won, err := s.store.MoveRun(p.ID, "", store.RunUnknown, "not known whether it was done: it was approved before KARMAX kept whether an approval was carried out, and was not done again")
+		if err != nil {
+			s.log.Error("could not record that an approved action may or may not be done", zap.String("proposal", p.ID), zap.Error(err))
+		}
+		if won {
+			ended = append(ended, p)
+		}
+	}
+	if len(ended) == 0 || s.tellOperator == nil {
+		return
+	}
+	var b strings.Builder
+	b.WriteString("Not known whether these were done. You approved them before KARMAX was updated, and KARMAX does not do them again by itself: look, and ask for any that is missing.")
+	for _, p := range ended {
+		b.WriteString("\n- " + clipTitle(p.Title))
+	}
+	s.tellOperator(ended[0], b.String())
+}
+
+// clipTitle is a title short enough for a list.
+func clipTitle(t string) string {
+	t = safety.MaskCommands(strings.TrimSpace(t))
+	if r := []rune(t); len(r) > 80 {
+		return string(r[:80]) + "…"
+	}
+	return t
 }
 
 // approvalPrompt is what the agent is told to carry out. An action cleared by
