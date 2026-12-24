@@ -69,6 +69,9 @@ func (r Reader) Search(ctx context.Context, q Query) ([]SearchResult, error) {
 	if err == nil && !got.DegradedSince.IsZero() {
 		got.Results = append([]SearchResult{noticeResult(got.DegradedSince)}, got.Results...)
 	}
+	if err == nil {
+		got.Results = r.m.withLive(ctx, r.who, got.Results)
+	}
 	return got.Results, err
 }
 
@@ -87,6 +90,7 @@ func (r Reader) Ask(ctx context.Context, question string, topK int) (Answered, e
 	} else if old { // the caller searches itself, which tells what is outdated
 		return Answered{}, fmt.Errorf("%w that knows what is outdated", ErrNoAgent)
 	}
+	got.Sources = r.m.withLive(ctx, r.who, got.Sources)
 	return got, nil
 }
 
@@ -119,7 +123,7 @@ func (r Reader) Load(ctx context.Context, handle string) (*MemoryEntry, error) {
 	if err != nil || len(got) == 0 {
 		return nil, err
 	}
-	return &got[0], nil
+	return &r.m.withLive(ctx, r.who, []SearchResult{{Entry: got[0]}})[0].Entry, nil
 }
 
 // listed applies the rule to a list.
