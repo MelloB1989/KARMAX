@@ -180,3 +180,30 @@ func TestOneIsAskedForByItsNumber(t *testing.T) {
 		t.Errorf("%+v, sent %q", res, c.sent[n:])
 	}
 }
+
+// A code stands only under the whole request: when a yes is refused, and when
+// the operator is asked which one they answered.
+func TestACodeStandsOnlyUnderTheWholeRequest(t *testing.T) {
+	c := newChat(t)
+	p := c.raised("p1", "pay 5 to the landlord of the flat", time.Hour)
+	c.says(p, "yes")
+	if len(c.sent) != 1 || !strings.Contains(c.sent[0], "landlord of the flat") || !strings.HasSuffix(c.sent[0], "Reply: yes "+approvalCodes.given(p.ID)) {
+		t.Errorf("refused: %q", c.sent)
+	}
+	c = newChat(t)
+	a, b := c.pending("a", "pay 5 to the landlord", time.Hour), c.pending("b", "pay 6 to the plumber", time.Hour)
+	shownCode(c, a)
+	shownCode(c, b)
+	n := len(c.sent)
+	c.says(a, "yes")
+	for _, s := range c.sent[n:] {
+		for _, q := range []store.StoredProposal{a, b} {
+			if code := approvalCodes.given(q.ID); strings.Contains(s, code) && !strings.Contains(s, q.ProposedAction) {
+				t.Errorf("the code of %s stands under less than the request: %q", q.ID, s)
+			}
+		}
+	}
+	if len(c.sent) == n {
+		t.Error("nobody asked which")
+	}
+}
