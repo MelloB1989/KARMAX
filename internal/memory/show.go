@@ -166,12 +166,19 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 		text = sp.withNames(text)
 	}
 	var ours []SearchResult
-	seen := map[string]bool{}
-	add := func(to *[]SearchResult, x *question, score float64) {
+	seen, ahead := map[string]bool{}, sp.ahead(r)
+	var add func(to *[]SearchResult, x *question, score float64)
+	before := func(to *[]SearchResult, id string, score float64) {
+		for _, u := range ahead[id] {
+			add(to, u, score)
+		}
+	}
+	add = func(to *[]SearchResult, x *question, score float64) {
 		if x == nil || seen[x.id] {
 			return
 		}
 		seen[x.id] = true
+		before(to, x.id, score)
 		if !q.asks(x, r) {
 			return
 		}
@@ -204,6 +211,7 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 			if left[id] = l[1:]; l[0].past {
 				past = append(past, l[0])
 			} else {
+				before(&theirs, docKey(m.namespace, id), x.Score)
 				theirs = append(theirs, l[0])
 			}
 		}
@@ -328,6 +336,9 @@ func (q *question) lines(r readers, loc *time.Location, score float64) []SearchR
 			b.WriteString(" Earlier, no longer so: " + clipText(v.value, shownValue) + stamp + "]")
 		}
 	}
+	if q.open(r) {
+		b.WriteString(unsettled)
+	}
 	for i, v := range now {
 		switch {
 		case v.disputed && hidden: // they do not hear that others say otherwise
@@ -363,7 +374,7 @@ func (q *question) lines(r readers, loc *time.Location, score float64) []SearchR
 		}
 		add(prefix, v, " [since "+since(v)+"]")
 	}
-	if b.Len() == 0 {
+	if len(now)+len(past)+len(ideas) == 0 {
 		return nil
 	}
 	lead := slices.Concat(now, past, ideas)[0]

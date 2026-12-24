@@ -32,6 +32,7 @@ type ManagerFactory struct {
 	reconcileCfg ReconcileConfig
 	scopes       Scoping
 	facts        *facts
+	stopSettling func()
 }
 
 // UseFacts turns the memory rules on. Not called, or FactsOff, is off.
@@ -40,6 +41,12 @@ func (f *ManagerFactory) UseFacts(cfg FactsConfig) {
 		f.facts = &facts{FactsConfig: cfg, db: f.db, log: f.log, spaces: map[string]*space{}}
 		if f.facts.on() && f.out != nil {
 			f.runOutbox()
+		}
+		if f.facts.on() && f.stopSettling == nil {
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { defer close(done); f.settling(ctx) }()
+			f.stopSettling = func() { cancel(); <-done }
 		}
 	})
 }
@@ -230,11 +237,13 @@ func (f *ManagerFactory) For(agentID, namespace string) *Manager {
 
 func (f *ManagerFactory) StopAll() {
 	f.mu.Lock()
-	stop := f.stopOut
-	f.stopOut = nil
+	stops := []func(){f.stopSettling, f.stopOut}
+	f.stopOut, f.stopSettling = nil, nil
 	f.mu.Unlock()
-	if stop != nil {
-		stop() // not under the lock: the sender takes it
+	for _, stop := range stops {
+		if stop != nil {
+			stop() // not under the lock: they take it
+		}
 	}
 
 	f.mu.RLock()

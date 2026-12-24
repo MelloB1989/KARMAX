@@ -284,7 +284,12 @@ func TestANoteIsKeptAsItsFacts(t *testing.T) {
 		}
 	})
 	r.st.set(func() { r.st.last = nil })
-	save("a long story", SaveStored) // the reader found more than facts in it
+	save("a long story", SaveStored)       // the reader found more than facts in it
+	unsigned := fact("kite", "note birch") // nobody said it: it settles nothing
+	unsigned.Source = Source{}
+	if got, err := r.m.Save(context.Background(), unsigned); err != nil || got.State != SaveStored {
+		t.Errorf("nobody's note: %+v, %v", got, err)
+	}
 	broken = true
 	save("note cedar", SaveStored)
 	r.st.set(func() {
@@ -318,7 +323,8 @@ func TestANewValueEndsWhatPlainMemoriesSay(t *testing.T) {
 	const old = "Kite uses alder as its staging host for every release."
 	r := newFactsRig(t)
 	r.st.set(func() {
-		r.st.files["facts/projects/kite.md"] = old + "\n\n## 2026-01-04 — Kite's logo\n\nKite's logo is a red bird."
+		r.st.files["facts/projects/kite.md"] = old
+		r.st.files["facts/projects/logo.md"] = "The logo of Kite is a red bird."
 	})
 	r.m.reconcile = kites{"birch"}
 	s := r.message("bo", host("birch", KindChanged))
@@ -332,7 +338,7 @@ func TestANewValueEndsWhatPlainMemoriesSay(t *testing.T) {
 		all = texts(got)
 		return strings.Index(all, "host of Kite is birch"), strings.Index(all, noLonger), all
 	}
-	if now, was, all := shown(); now < 0 || was < now || !strings.Contains(all, ": "+old) || !strings.Contains(all, "red bird") || strings.Count(all, old) != 1 {
+	if now, was, all := shown(); now < 0 || was < strings.Index(all, "red bird") || !strings.Contains(all, ": "+old) || !strings.Contains(all, "red bird") || strings.Count(all, old) != 1 {
 		t.Errorf("shown: %q", all)
 	}
 	if doc := r.st.doc("facts/projects/kite.md"); strings.Contains(doc, noLonger) || !strings.Contains(doc, old) {
@@ -346,6 +352,7 @@ func TestANewValueEndsWhatPlainMemoriesSay(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.settle()
+	r.back()
 	if now, was, all := shown(); now >= 0 || was >= 0 || !strings.Contains(all, old) {
 		t.Errorf("taken back: %q", all)
 	}

@@ -101,7 +101,7 @@ type held struct {
 // reconciled applies the decider's answer. done is false when the fact is new
 // and is still to be written.
 func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileConfig, entry MemoryEntry) (saved Saved, done bool, err error) {
-	near := m.near(ctx, entry, cfg.Candidates, func(of []Source) bool { return sameReach(of, entry.Source) })
+	near := m.near(ctx, entry, cfg.Candidates, m.rules().replaces(entry.Source))
 	if len(near) == 0 {
 		return Saved{}, false, nil
 	}
@@ -109,9 +109,17 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 	for i, h := range near {
 		shown[i] = Candidate{ID: strconv.Itoa(i + 1), Text: h.fact.text(), OccurredAt: h.at}
 	}
-	dctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-	d, err := r.Reconcile(dctx, entry, shown)
-	cancel()
+	var d Decision
+	if f := m.rules(); f.on() {
+		var ok bool
+		if d, ok, err = m.ask(ctx, f, entry, shown, false); err == nil && !ok {
+			return Saved{}, false, errAway
+		}
+	} else {
+		dctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+		d, err = r.Reconcile(dctx, entry, shown)
+		cancel()
+	}
 	if err != nil {
 		m.log.Warn("memory: could not compare a fact with what is held; keeping it as new", zap.Error(err))
 		return Saved{}, false, nil

@@ -74,6 +74,9 @@ type FactsConfig struct {
 	// that the note holds more than facts, and it is kept as it is. nil keeps
 	// every note as it is.
 	Read func(ctx context.Context, note MemoryEntry) ([]Claim, error)
+	// Tell gives the operator a notice: once, when the model that compares
+	// facts has been away for a while. It must return soon and not use memory.
+	Tell func(ctx context.Context, text string)
 
 	off Rules
 }
@@ -140,6 +143,7 @@ type facts struct {
 	learning sync.Mutex // one message at a time
 	mu       sync.Mutex // guards spaces and what is in them
 	spaces   map[string]*space
+	away     away
 }
 
 // space is a namespace's facts, read from the database at every change.
@@ -283,9 +287,7 @@ type learned struct {
 func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err error) {
 	defer func() {
 		if err != nil {
-			f.mu.Lock()
-			delete(f.spaces, m.namespace) // half of it may be in there
-			f.mu.Unlock()
+			f.forgetSpace(m.namespace) // half of it may be in there
 		}
 	}()
 	now := f.now()
@@ -401,21 +403,26 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 		t.Outsider = !known && t.Subject != by.ID // what they say of themselves is theirs to say
 		if was, ok := before[t.ID]; ok {
 			t.Heard, t.Source.Told, t.Source.OpenTo, t.Subject = was.Heard, was.Source.Told, was.Source.OpenTo, was.Subject
-			t.Question = was.Question
+			t.Question, t.Open, t.Against = was.Question, was.Open, was.Against
 			name(undone...)
 			undone = nil
 		} else {
 			var names []store.NameRow
 			if t.Question = cl.of; cl.of == "" {
-				if t.Question, names, err = m.questionOf(ctx, f, sp, t); err != nil {
+				if t.Question, names, t.Against, err = m.questionOf(ctx, f, sp, t); err != nil {
 					return out, err
 				}
+				t.Open = openQuestion * b2i(len(t.Against) > 0)
 			}
 			q := sp.questions[t.Question]
 			if q == nil || !slices.ContainsFunc(q.values, func(v *heldValue) bool { return !v.slip && sameValue(v.value, t.Value) }) {
-				held, ended, err := m.againstPlain(ctx, f, t)
+				held, ended, near, err := m.againstPlain(ctx, f, t, false)
 				if err != nil {
 					return out, err
+				}
+				for _, h := range near[:min(len(near), aheadOf)] {
+					t.Open |= openPlain
+					t.Against = append(t.Against, docKey(m.namespace, h.path))
 				}
 				if held && (q == nil || len(q.said) == 0) {
 					out.held++
@@ -451,11 +458,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 	}
 	slices.SortFunc(fresh, func(a, b telling) int { return strings.Compare(a.ID, b.ID) })
 	for _, t := range fresh {
-		b, err := json.Marshal(t)
-		if err != nil {
-			return out, err
-		}
-		c.Tellings = append(c.Tellings, store.TellingRow{ID: t.ID, Namespace: m.namespace, Question: t.Question, Message: t.Message, SaidAt: t.At.UnixMilli(), Telling: string(b)})
+		c.Tellings = append(c.Tellings, t.row(m.namespace))
 	}
 	for id := range before {
 		if !stays[id] {
@@ -466,7 +469,18 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 	if len(c.Tellings)+len(c.DropTellings)+len(c.Names)+len(c.DropNames) == 0 && now.Sub(sp.swept) < 24*time.Hour {
 		return out, nil
 	}
+	out.wrote, err = m.commit(f, sp, now, &c, touched)
+	return out, err
+}
 
+func (t telling) row(ns string) store.TellingRow {
+	b, _ := json.Marshal(t) // plain fields only
+	return store.TellingRow{ID: t.ID, Namespace: ns, Question: t.Question, Message: t.Message, SaidAt: t.At.UnixMilli(), Telling: string(b)}
+}
+
+// commit works out the documents of the questions that changed and stores the
+// whole change. wrote is how many documents that takes.
+func (m *Manager) commit(f *facts, sp *space, now time.Time, c *store.FactsChange, touched map[string]bool) (wrote int, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if now.Sub(sp.swept) >= 24*time.Hour { // what is over leaves with the next change of any day
@@ -494,11 +508,11 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 		q.said = slices.DeleteFunc(q.said, func(t telling) bool { return gone[t.ID] })
 		f.fill(sp, q)
 	}
-	if err := m.documents(f, sp, sorted(touched), now, &c); err != nil {
-		return out, err
+	if err := m.documents(f, sp, sorted(touched), now, c); err != nil {
+		return 0, err
 	}
-	if err := f.db.SaveFacts(c); err != nil {
-		return out, err
+	if err := f.db.SaveFacts(*c); err != nil {
+		return 0, err
 	}
 	sp.version = c.Version
 	for _, id := range c.DropValues {
@@ -519,8 +533,7 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 	if len(c.Outbox) > 0 {
 		m.outboxOf().queuedNow()
 	}
-	out.wrote = len(c.Values)
-	return out, nil
+	return len(c.Values), nil
 }
 
 func sorted(in map[string]bool) []string {
@@ -637,29 +650,40 @@ func what(s string) string {
 	return strings.Join(slices.Compact(w), " ")
 }
 
+// questionName leads from one name of a question to another.
+func (f *facts) questionName(m *Manager, id, means string) store.NameRow {
+	return store.NameRow{ID: shortHash(m.namespace, nameQuestion, id), Namespace: m.namespace, Kind: nameQuestion, Name: id, Means: means, At: f.now().UnixMilli()}
+}
+
 // questionOf finds the question a claim answers: by its name, else by asking
-// whether it answers the same one as a fact that is held.
-func (m *Manager) questionOf(ctx context.Context, f *facts, sp *space, t telling) (id string, names []store.NameRow, err error) {
+// whether it answers the same one as a fact that is held. open are the
+// questions it might be, while nobody can tell.
+func (m *Manager) questionOf(ctx context.Context, f *facts, sp *space, t telling) (id string, names []store.NameRow, open []string, err error) {
 	id = t.Subject + "|" + what(t.What)
-	alias := func(means string) []store.NameRow {
-		return []store.NameRow{{ID: shortHash(m.namespace, nameQuestion, id), Namespace: m.namespace, Kind: nameQuestion, Name: id, Means: means, At: f.now().UnixMilli()}}
-	}
 	for _, n := range sp.names {
 		if n.Kind == nameQuestion && n.Name == id {
-			return n.Means, nil, nil
+			return n.Means, nil, nil, nil
 		}
 	}
-	if q := sp.questions[id]; q != nil && len(q.said) > 0 {
-		return id, nil, nil
+	if q := sp.questions[id]; q != nil && len(q.said) > 0 || f.off&RuleOneQuestion != 0 {
+		return id, nil, nil, nil
 	}
+	t.Question = id
+	of, open, err := m.compare(ctx, f, sp, t, false)
+	if err != nil || of == "" {
+		return id, nil, open, err
+	}
+	return of, []store.NameRow{f.questionName(m, id, of)}, nil, nil
+}
+
+// compare asks which question that is held a claim answers, "" for none. open
+// are the likeliest ones, given only when the model is away.
+func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, probe bool) (of string, open []string, err error) {
 	m.mu.Lock()
-	decide, remote := m.reconcile, m.remote
+	remote := m.remote
 	m.mu.Unlock()
-	if decide == nil || f.off&RuleOneQuestion != 0 {
-		return id, nil, nil
-	}
 	var held []Candidate
-	seen := map[string]bool{}
+	seen := map[string]bool{t.Question: true} // not itself
 	take := func(q *question, limit int) {
 		if len(held) >= limit || seen[q.id] || len(q.said) == 0 || twoPeople(t, q.said[0]) {
 			return
@@ -690,18 +714,18 @@ func (m *Manager) questionOf(ctx context.Context, f *facts, sp *space, t telling
 		take(r.q, limit)
 	}
 	if len(held) == 0 {
-		return id, nil, nil
+		return "", nil, nil
 	}
-	d, err := decide.Reconcile(ctx, MemoryEntry{Content: sp.explained(t, f.off), Source: t.Source, OccurredAt: t.At}, held)
-	if err != nil {
-		// The message stays unread and is read again; a second memory for one
-		// question would stay for good.
+	d, ok, err := m.ask(ctx, f, MemoryEntry{Content: sp.explained(t, f.off), Source: t.Source, OccurredAt: t.At}, held, probe)
+	switch {
+	case err != nil:
 		return "", nil, fmt.Errorf("memory: which question does it answer: %w", err)
+	case !ok:
+		return "", closest(t.Text, held), nil
+	case d.Verdict != VerdictNew && d.P >= sameQuestion && seen[d.Of]:
+		return d.Of, nil, nil
 	}
-	if d.Verdict != VerdictNew && d.P >= sameQuestion && seen[d.Of] {
-		return d.Of, alias(d.Of), nil
-	}
-	return id, nil, nil
+	return "", nil, nil
 }
 
 // twoPeople reports two claims about different people.

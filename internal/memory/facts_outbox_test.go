@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -432,31 +431,34 @@ func TestANicknameStaysHere(t *testing.T) {
 	}
 }
 
-// A decider that fails leaves the message to be read again: written as a new
-// question it would be a second memory for good.
-func TestADeciderThatFailsChangesNothing(t *testing.T) {
+// What was decided late ends as if it had been decided at once: in the store
+// too, where the value was filed under a question of its own meanwhile.
+func TestADecisionMadeLateMovesTheDocuments(t *testing.T) {
 	r := newFactsRig(t)
 	r.alderInStore()
-	broken := errors.New("no answer")
-	r.m.reconcile = deciderFunc(func() (Decision, error) { return Decision{}, broken })
-	s := r.message("bo", Claim{About: "Kite", What: "test server", Value: "birch", Text: "Kite's staging host is birch.", Kind: KindChanged})
-	if err := r.m.Learn(context.Background(), s); !errors.Is(err, broken) {
-		t.Fatalf("Learn: %v", err)
-	}
-	if err := lacks(r.ask(), "birch"); err != nil {
-		t.Error(err)
-	}
-	r.m.reconcile = sameWords{"host"}
+	d := &moody{Reconciler: sameWords{"host"}, away: true}
+	r.m.reconcile = d
+	s := r.message("bo", Claim{About: "Kite", What: "test server", Value: "birch", Text: "The staging host of Kite is birch.", Kind: KindChanged})
 	r.learn(s)
-	if err := lines(r.ask(), 1, "birch", "Earlier, no longer so: alder"); err != nil {
+	r.settle()
+	if err := hasAll(r.ask(), unsettled+"The staging host of Kite is birch.", "is alder"); err != nil {
 		t.Error(err)
 	}
-}
-
-type deciderFunc func() (Decision, error)
-
-func (f deciderFunc) Reconcile(context.Context, MemoryEntry, []Candidate) (Decision, error) {
-	return f()
+	r.learn(s) // read again, it is still open
+	if n, _, _ := r.m.Unsettled(); n != 1 {
+		t.Errorf("%d facts wait after the message was read again", n)
+	}
+	d.away = false
+	r.clock.advance(time.Hour)
+	if err := r.m.SettleFacts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.settle()
+	r.moved(t)
+	r.movedInStore(t)
+	if n, _, _ := r.m.Unsettled(); n != 0 {
+		t.Errorf("%d facts still wait", n)
+	}
 }
 
 // The rules send through the outbox with its switch unset, and other writes go

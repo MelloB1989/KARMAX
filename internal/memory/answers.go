@@ -85,7 +85,11 @@ type telling struct {
 	At       time.Time `json:"at"`    // when it was said
 	Heard    time.Time `json:"heard"` // when it arrived
 	Until    time.Time `json:"until,omitzero"`
-	Source   Source    `json:"source"`
+	// Open is what nobody could decide yet, and Against what it may repeat or
+	// replace: questions, and documents of plain memories. See undecided.go.
+	Open    int      `json:"open,omitempty"`
+	Against []string `json:"against,omitempty"`
+	Source  Source   `json:"source"`
 }
 
 // heldValue is one value of a question.

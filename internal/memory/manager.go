@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -228,15 +229,24 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	m.mu.Lock()
 	decider, cfg := m.reconcile, m.reconcileCfg.withDefaults()
 	m.mu.Unlock()
-	if decider != nil && !IsLoopLog(entry) {
+	rules, open := m.rules(), false
+	if (decider != nil || rules.on()) && !IsLoopLog(entry) {
 		// Held until the fact is written, or two at once would each be new.
 		m.deciding.Lock()
 		defer m.deciding.Unlock()
-		if saved, done, err := m.reconciled(ctx, decider, cfg, entry); done {
+		saved, done, err := m.reconciled(ctx, decider, cfg, entry)
+		if done {
 			return saved, err
 		}
+		open = errors.Is(err, errAway)
 	}
-	return m.add(entry)
+	saved, err := m.add(entry)
+	if err == nil && open {
+		if err := rules.opened(m, entry); err != nil {
+			m.log.Warn("memory: could not note that a fact is still to be compared", zap.Error(err))
+		}
+	}
+	return saved, err
 }
 
 // masked is a text without the credentials in it. What may be one and may as

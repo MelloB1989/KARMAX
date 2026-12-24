@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -158,50 +157,6 @@ func (f *facts) noteEnded(m *Manager, path, text string, at time.Time) error {
 		Names: []store.NameRow{f.endedRow(m, path, text, at, "")}})
 }
 
-// againstPlain sets a new statement against the plain memories, which know no
-// questions: held says that one of them already says it to the same people, and
-// ended are those that are no longer so.
-func (m *Manager) againstPlain(ctx context.Context, f *facts, t telling) (held bool, ended []store.NameRow, err error) {
-	m.mu.Lock()
-	decide, cfg := m.reconcile, m.reconcileCfg.withDefaults()
-	m.mu.Unlock()
-	if decide == nil || t.Outsider || t.Kind == KindPlan {
-		return false, nil, nil
-	}
-	settles := (t.Kind == KindStated || t.Kind == KindChanged || t.Kind == KindCorrected || t.Kind == KindEnded) && f.now().Sub(t.At) < 7*24*time.Hour
-	entry := MemoryEntry{Content: t.whole(), Tags: []string{t.About, t.What}, Source: t.Source, OccurredAt: t.At}
-	near := m.near(ctx, entry, cfg.Candidates, func(of []Source) bool {
-		// One that says nothing of where it came from is read by the operator only.
-		return len(of) == 0 || sameReach(of, t.Source) ||
-			t.Source.Operator && !slices.ContainsFunc(of, func(s Source) bool { return s.audience() != AudienceOperator })
-	})
-	for len(near) > 0 && len(ended) < 3 {
-		shown := make([]Candidate, len(near))
-		for i, h := range near {
-			shown[i] = Candidate{ID: strconv.Itoa(i + 1), Text: h.fact.text(), OccurredAt: h.at}
-		}
-		d, err := decide.Reconcile(ctx, entry, shown)
-		if err != nil {
-			return false, nil, fmt.Errorf("memory: is it held already: %w", err)
-		}
-		i := slices.IndexFunc(shown, func(c Candidate) bool { return c.ID == d.Of })
-		switch {
-		case i < 0:
-			return false, ended, nil
-		case d.Verdict == VerdictSame && d.P >= cfg.Same:
-			known, err := m.factSources([]string{near[i].path})
-			of := known[docKey(m.namespace, near[i].path)][factHash(near[i].fact.text())]
-			return len(ended) == 0 && (len(of) > 0 || t.Source.audience() == AudienceOperator), ended, err
-		case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace && settles:
-			ended = append(ended, f.endedRow(m, near[i].path, near[i].fact.text(), t.At, t.Message))
-			near = slices.Delete(near, i, i+1)
-		default:
-			return false, ended, nil
-		}
-	}
-	return false, ended, nil
-}
-
 func (f *facts) endedRow(m *Manager, path, text string, at time.Time, message string) store.NameRow {
 	doc := docKey(m.namespace, path)
 	return store.NameRow{ID: shortHash(nameEnded, doc, factHash(text)), Namespace: m.namespace, Kind: nameEnded, Name: doc, Means: text, Boundary: message, At: at.UnixMilli()}
@@ -212,6 +167,7 @@ type plain struct {
 	f     *facts
 	who   Asker
 	ended map[string][]store.NameRow // by document
+	open  map[string][]store.NameRow
 }
 
 func (f *facts) plain(m *Manager, who Asker) (*plain, error) {
@@ -224,10 +180,13 @@ func (f *facts) plain(m *Manager, who Asker) (*plain, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &plain{f: f, who: who, ended: map[string][]store.NameRow{}}
+	p := &plain{f: f, who: who, ended: map[string][]store.NameRow{}, open: map[string][]store.NameRow{}}
 	for _, n := range sp.names {
 		if n.Kind == nameEnded {
 			p.ended[n.Name] = append(p.ended[n.Name], n)
+		}
+		if n.Kind == nameOpen {
+			p.open[n.Name] = append(p.open[n.Name], n)
 		}
 	}
 	return p, nil
@@ -239,8 +198,13 @@ func (p *plain) since(doc, text string) (at time.Time) {
 	if p == nil {
 		return
 	}
+	return said(p.ended[doc], text)
+}
+
+// said is when one of these rows was made about a text.
+func said(rows []store.NameRow, text string) (at time.Time) {
 	start := strings.TrimRight(strings.TrimSpace(text), ".… ")
-	for _, n := range p.ended[doc] {
+	for _, n := range rows {
 		if factHash(n.Means) == factHash(text) || len(start) >= minCut && strings.HasPrefix(strings.TrimSpace(n.Means), start) {
 			at = time.UnixMilli(n.At)
 		}
@@ -257,6 +221,8 @@ func (p *plain) shown(doc string, x docFact, from []Source) (docFact, bool) {
 	mark := ""
 	if at := p.since(doc, x.text()); !at.IsZero() {
 		mark = noLonger + at.In(p.f.loc()).Format("2006-01-02") + ": "
+	} else if !said(p.open[doc], x.text()).IsZero() {
+		mark = unsettled
 	}
 	if len(from) > 0 && !slices.ContainsFunc(from, func(s Source) bool { return s.Person == "" || !p.f.outsider(s) }) {
 		if !p.who.Operator {
