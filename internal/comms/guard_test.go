@@ -133,6 +133,9 @@ func TestAnUnknownOutcomeOutlivesTheWindow(t *testing.T) {
 	if len(rows) != 1 || rows[0].ExpiresAt == nil || time.Until(*rows[0].ExpiresAt) < 29*24*time.Hour {
 		t.Fatalf("entry %+v, want one kept about 30 days", rows)
 	}
+	ch.sendErr = errors.New("the operator's channel is down")
+	pastTheWire(t, s)
+	rows, _ = s.KVList(sendsGroup)
 	m.SweepUnknown() // the notice fails: not marked told
 	if mustRecord(t, rows[0].Value).Told {
 		t.Fatal("marked told before any notice")
@@ -197,4 +200,20 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// pastTheWire moves every send in the ledger to before the provider's limit.
+func pastTheWire(t *testing.T, s *store.Store) {
+	t.Helper()
+	rows, err := s.KVList(sendsGroup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		r := mustRecord(t, row.Value)
+		r.At, r.WireAt = r.At.Add(-2*wireLimit), r.wireAt().Add(-2*wireLimit)
+		if err := s.KVSet(sendsGroup, row.Key, mustJSON(t, r), time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

@@ -177,6 +177,10 @@ type Config struct {
 	// Location is the operator's zone: messages are shown, and facts dated,
 	// by the operator's own day. Nil is the machine's zone.
 	Location *time.Location
+	// Facts reads for the memory rules (KARMAX_MEMORY_FACTS). See facts.go.
+	Facts bool
+	// Boundary is the company a chat belongs to, "" for none; nil is none.
+	Boundary func(Chat) string
 }
 
 // Result is what one tick did.
@@ -502,7 +506,12 @@ func (s *Syncer) batch(ctx context.Context, p pending, names map[string]string, 
 		if chat.Name == "" && !chat.IsGroup {
 			chat.Name = peer
 		}
-		if err := s.extract(ctx, chat, lines, next.At, res); err != nil {
+		if s.cfg.Facts {
+			err = s.learn(ctx, chat, take, names, res, false)
+		} else {
+			err = s.extract(ctx, chat, lines, next.At, res)
+		}
+		if err != nil {
 			return p.cur, false, err
 		}
 	}

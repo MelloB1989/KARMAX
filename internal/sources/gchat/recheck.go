@@ -72,7 +72,7 @@ func (r *Rechecker) Space(ctx context.Context, account, space string) error {
 		if seen && last == deletedMark {
 			continue // nothing follows a deletion
 		}
-		out := comms.Revised{Service: "gchat", Account: account, Chat: space, MessageID: v.Name}
+		out := comms.Revised{Service: "gchat", Account: account, Chat: space, MessageID: v.Name, Author: v.Sender, Sent: v.Created}
 		mark := ""
 		switch {
 		case v.Deleted:

@@ -22,7 +22,8 @@ type revisedMessage struct {
 
 // ChatRevisions lists a space's messages since a moment as they are now,
 // deleted ones included (gchat.RevisionAPI). Only the API login (gws) gives
-// an edit time and shows deletions; through gog it is unknown.
+// an edit time and shows deletions; through gog it is unknown. The newest
+// come first, so a busy space's recent edits are within max.
 func (c *Client) ChatRevisions(ctx context.Context, account, space string, since time.Time, max int) ([]gchat.Revision, bool, error) {
 	var out []gchat.Revision
 	known := false
@@ -31,7 +32,7 @@ func (c *Client) ChatRevisions(ctx context.Context, account, space string, since
 		if l.Path != Gws {
 			return nil
 		}
-		params := map[string]any{"parent": space, "pageSize": max, "showDeleted": true,
+		params := map[string]any{"parent": space, "pageSize": max, "showDeleted": true, "orderBy": "createTime desc",
 			"filter": fmt.Sprintf("createTime > %q", since.UTC().Format(time.RFC3339Nano))}
 		var raw struct {
 			Messages []json.RawMessage `json:"messages"`

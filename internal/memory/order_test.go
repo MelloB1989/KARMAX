@@ -181,7 +181,7 @@ func TestCandidatesComeInOneOrder(t *testing.T) {
 	r.save("one", "Kestrel release item one.")
 	r.save("two", "Kestrel release item two.")
 	ask := func() (out []string) {
-		for _, h := range r.m.near(context.Background(), fact("kestrel", "Kestrel release"), 5) {
+		for _, h := range r.m.near(context.Background(), fact("kestrel", "Kestrel release"), 5, func([]Source) bool { return true }) {
 			out = append(out, h.path)
 		}
 		return

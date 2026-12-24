@@ -78,15 +78,18 @@ type Manager struct {
 	// not have been published (KARMAX_COMMS_DURABLE_ACK=1).
 	durableAck bool
 	// idsSince is when stored message ids began to name their account.
-	reviser  Reviser // told of edits and deletions (revise.go)
-	run      run     // this process's run, for the send ledger (runs.go)
-	idsOnce  sync.Once
-	idsSince time.Time
-	bus      *bus.Log
-	store    *store.Store
-	log      *zap.Logger
-	guard    *sendGuard
-	mu       sync.RWMutex
+	reviser Reviser // told of edits and deletions (revise.go)
+	run     run     // this process's run, for the send ledger (runs.go)
+
+	unsettledMu sync.Mutex
+	unsettled   map[string]unsettled // sends whose outcome the ledger would not take (once.go)
+	idsOnce     sync.Once
+	idsSince    time.Time
+	bus         *bus.Log
+	store       *store.Store
+	log         *zap.Logger
+	guard       *sendGuard
+	mu          sync.RWMutex
 }
 
 // NewManager creates a Manager wired to the given bus, store, and logger.
@@ -365,6 +368,13 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		}
 	}
 
+	if m.store != nil {
+		go m.owedLoop(ctx)
+		if SendOnce() {
+			m.runID() // the run's entry and the ledger's sweep start with the daemon
+		}
+	}
+
 	if len(failures) > 0 {
 		err := fmt.Errorf("failed to start comms channels: %s", strings.Join(failures, "; "))
 		for id, entry := range entries {
@@ -412,11 +422,29 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			// An edit or deletion stands only when signed and made by the
 			// message's author or an admin of its room, and in order; one
 			// that came before its message waits for it.
-			if !m.admitRevision(ch, msg) {
+			// One that cannot be decided or applied yet is kept and taken
+			// again (revise.go); acknowledged only once it is kept.
+			if admitted, err := m.admitRevision(ch, msg); err != nil {
+				done(m.owe(ch, msg, err))
+				continue
+			} else if !admitted {
 				done(nil)
 				continue
 			}
-			m.applyHeld(ch, &msg)
+			if Revisions() && msg.Revision.Kind == RevisionEdited && m.store != nil {
+				if err := m.takeEdit(ch, msg); err != nil {
+					done(m.owe(ch, msg, err))
+					continue
+				}
+				done(nil)
+				continue
+			}
+			if err := m.applyHeld(ch, &msg); err != nil {
+				m.log.Error("could not apply an early edit or deletion; the provider must deliver the message again",
+					zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.Error(err))
+				done(err)
+				continue
+			}
 			pending := InboundEventID(ch.ID(), msg.ID)
 			wasPending := false
 			// Only a channel that waits for Done can have the provider
@@ -566,12 +594,27 @@ func (m *Manager) forget(ch Channel, msg Message) error {
 	if m.store == nil || msg.Revision.Of == "" {
 		return nil
 	}
-	err := m.store.BlankChannelMessage(msg.ChannelID, []string{ch.ID() + "/" + msg.Revision.Of, msg.Revision.Of}, "(deleted)")
-	if err != nil {
+	if err := m.blank(ch, msg); err != nil {
 		m.log.Error("could not take a deleted message out of the history",
 			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.Revision.Of), zap.Error(err))
+		if Revisions() && msg.Revision.Of != msg.ID {
+			return m.owe(ch, msg, err)
+		}
+		return err
 	}
-	return err
+	return nil
+}
+
+// blank empties a deleted message's stored text, then tells the Reviser.
+func (m *Manager) blank(ch Channel, msg Message) error {
+	err := m.store.BlankChannelMessage(msg.ChannelID, []string{ch.ID() + "/" + msg.Revision.Of, msg.Revision.Of}, "(deleted)")
+	if err != nil {
+		return err
+	}
+	if msg.Revision.Of != msg.ID { // a message deleted before it came was told of then (applyHeld)
+		return m.revised(ch, msg)
+	}
+	return nil
 }
 
 // storedMessageID is the row id of an inbound message: the provider's id on
@@ -1015,6 +1058,19 @@ func (m *Manager) DefaultChannelID() (string, bool) {
 	return any, true
 }
 
+// RosterOf is who is in a chat, from the first registered channel of this
+// type that can say; nil when none can.
+func (m *Manager) RosterOf(channelType string) Roster {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, entry := range m.channels {
+		if r, ok := entry.channel.(Roster); ok && entry.channel.Type() == channelType {
+			return r
+		}
+	}
+	return nil
+}
+
 // FindChannelIDByType returns the ID of the first registered channel of the
 // given type (e.g. "whatsapp"), so callers never hardcode channel IDs.
 func (m *Manager) FindChannelIDByType(channelType string) (string, bool) {
@@ -1167,7 +1223,7 @@ func (m *Manager) sendOnce(ctx context.Context, entry *channelEntry, producer, c
 		return err
 	}
 	if err = p.Sending(); err == nil {
-		err = m.deliver(ctx, entry, producer, channelID, target, content, alertOnFailure)
+		err = m.deliver(p.Wire(ctx), entry, producer, channelID, target, content, alertOnFailure)
 	}
 	p.Done(err)
 	return err
@@ -1180,6 +1236,11 @@ func (m *Manager) deliver(ctx context.Context, entry *channelEntry, producer, ch
 	// loop's post is not a person typing, and is delivered at once.
 	if !IsAnswerProducer(producer) && ctx.Value(conversationalKey{}) == nil {
 		ctx = WithoutPacing(ctx)
+	}
+	// A channel that paces checks again after its pause (Pacer.Deliver);
+	// this is the check for one that does not.
+	if err := AtWire(ctx); err != nil {
+		return err
 	}
 	var err error
 	if sent, _ := ctx.Value(sentIDKey{}).(*string); sent != nil {

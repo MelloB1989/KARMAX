@@ -1144,7 +1144,11 @@ func (a *Agent) handleTurn(in turnInput) error {
 	defer req.settle()
 
 	memCtx := memory.WithSource(a.ctx, a.memorySource(evt))
-	recentMem, _ := a.memory.As(memory.AskerFrom(memCtx)).Recent(memCtx, recentMemoryInPrompt)
+	var recentMem []memory.MemoryEntry
+	if who := memory.AskerFrom(memCtx); who.Operator || a.memory.Facts() == memory.FactsOff {
+		// What was filed last, whatever it is about, is for nobody else.
+		recentMem, _ = a.memory.As(who).Recent(memCtx, recentMemoryInPrompt)
+	}
 
 	// Build user prompt from event and context
 	userPrompt := buildPromptFromEvent(evt, recentMem)

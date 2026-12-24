@@ -85,6 +85,11 @@ func TestAnUnknownOutcomeIsNeverResentBlindly(t *testing.T) {
 		t.Fatalf("resend without a lookup: %v, want ErrUnknownOutcome", err)
 	}
 	looked := mail
+	looked.Check = func(context.Context, time.Time) (bool, error) { return false, nil }
+	if _, err := m.Begin(context.Background(), looked); !errors.Is(err, ErrUnknownOutcome) {
+		t.Fatalf("resend within the provider's limit: %v, want ErrUnknownOutcome", err)
+	}
+	pastTheWire(t, m.store)
 	looked.Check = func(context.Context, time.Time) (bool, error) { return true, nil }
 	if _, err := m.Begin(context.Background(), looked); !errors.Is(err, ErrDuplicateSend) {
 		t.Fatalf("resend the provider has: %v, want ErrDuplicateSend", err)
@@ -93,6 +98,7 @@ func TestAnUnknownOutcomeIsNeverResentBlindly(t *testing.T) {
 	m2, _, _ := onceManager(t)
 	p, _ = m2.Begin(context.Background(), mail)
 	p.Done(ErrUnknownOutcome)
+	pastTheWire(t, m2.store)
 	looked.Check = func(context.Context, time.Time) (bool, error) { return false, nil }
 	p, err := m2.Begin(context.Background(), looked)
 	if err != nil {

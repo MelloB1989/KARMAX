@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
@@ -28,6 +29,7 @@ type outStore struct {
 	refuse func(content string) int
 	posts  []string // paths, in order
 	bodies []string
+	last   map[string]gitloom.NewMemory // each document as it was last posted
 	// supersedes and related are what documents were written with. As in
 	// GitLoom, a write that leaves supersedes out keeps it.
 	supersedes map[string]string
@@ -80,12 +82,12 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"status": "ok"})
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/memories":
 		var body struct {
-			Memories []struct {
-				Path, Content, Supersedes string
-				Related                   []string
-			}
+			Memories []gitloom.NewMemory
 		}
 		_ = decodeJSON(r, &body)
+		if s.last == nil {
+			s.last = map[string]gitloom.NewMemory{}
+		}
 		for _, m := range body.Memories {
 			s.posts, s.bodies = append(s.posts, m.Path), append(s.bodies, m.Content)
 			if s.refuse != nil {
@@ -94,6 +96,7 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			s.last[m.Path] = m
 			s.accept(func() {
 				s.files[m.Path] = m.Content
 				if s.related == nil {

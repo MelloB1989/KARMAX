@@ -256,9 +256,9 @@ type factJudge struct{ decide chatmemory.Decide }
 const unrelated = "unrelated"
 
 var factOptions = map[string]string{
-	unrelated:                         "they are about different things, or both can be true beside each other; also whenever in doubt",
+	unrelated:                         "they are about different things, or both still hold today beside each other; also whenever in doubt",
 	string(memory.VerdictSame):        "the new fact says nothing that the held one does not say already",
-	string(memory.VerdictUpdates):     "the new fact is a later state of the very same thing, so the held one is out of date",
+	string(memory.VerdictUpdates):     "the new fact tells how the very same thing stands later on, or answers what the held one left open, so the held one is out of date now, although it was right when it was written",
 	string(memory.VerdictContradicts): "both are about the very same thing and only one of them can be true",
 }
 
