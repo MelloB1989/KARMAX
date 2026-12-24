@@ -164,6 +164,9 @@ func accountOf(ch ChatSender) string {
 // name is a new send and the same file again is not; its path when it cannot
 // be read.
 func fileKey(path string) string {
+	if !comms.SendOnce() {
+		return "" // the guard is off: nothing reads the file
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return path
