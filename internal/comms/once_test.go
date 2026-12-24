@@ -236,7 +236,7 @@ func TestAGuardedSendThatTimedOutIsNotResent(t *testing.T) {
 	m, _, _ := onceManager(t)
 	defaultManager.Store(m)
 	calls := 0
-	send := func() error { calls++; return fmt.Errorf("post: %w", netTimeout{}) }
+	send := func(context.Context) error { calls++; return fmt.Errorf("post: %w", netTimeout{}) }
 	if err := Guarded(context.Background(), mail, send); err == nil {
 		t.Fatal("the timeout was not returned")
 	}

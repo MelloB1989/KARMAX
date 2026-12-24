@@ -300,7 +300,7 @@ func operatorWhatsAppConfirmed(ch *whatsapp.WhatsAppChannel, target string) func
 		}
 		var answer []byte
 		err := comms.Guarded(ctx, comms.Outgoing{Service: "whatsapp", Account: ch.ID(), Target: target, Text: text,
-			Producer: comms.ProducerNotice}, func() (err error) {
+			Producer: comms.ProducerNotice}, func(ctx context.Context) (err error) {
 			answer, err = ch.SendReplying(ctx, target, text, "")
 			return err
 		})

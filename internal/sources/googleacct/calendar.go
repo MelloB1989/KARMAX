@@ -345,7 +345,7 @@ func (c *Client) Create(ctx context.Context, account string, n NewEvent) (gcal.E
 	send := sendUpdates(n.Notify)
 	var out gcal.Event
 	err := comms.Guarded(ctx, comms.Outgoing{Service: "gcal", Account: account, Target: cal + " " + strings.Join(n.Attendees, ","),
-		Text: n.Title + "\n" + n.Start.Format(time.RFC3339) + "\n" + n.End.Format(time.RFC3339)}, func() error {
+		Text: n.Title + "\n" + n.Start.Format(time.RFC3339) + "\n" + n.End.Format(time.RFC3339)}, func(ctx context.Context) error {
 		return c.create(ctx, account, cal, send, n, &out)
 	})
 	return out, err

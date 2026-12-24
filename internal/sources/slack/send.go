@@ -43,7 +43,7 @@ func (s *Source) Send(ctx context.Context, wss []Workspace, workspace, channel, 
 		TS      string `json:"ts"`
 	}
 	if err := comms.Guarded(ctx, comms.Outgoing{Service: "slack", Account: t.account, Target: channel, Thread: threadTS, Text: text},
-		func() error { return s.call(ctx, t.token, "chat.postMessage", form, &out) }); err != nil {
+		func(ctx context.Context) error { return s.call(ctx, t.token, "chat.postMessage", form, &out) }); err != nil {
 		return Sent{}, err
 	}
 	ch := firstNonEmpty(out.Channel, channel)

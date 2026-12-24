@@ -108,7 +108,9 @@ func (s *Store) ListChannelMessages(channelID string, limit int) ([]StoredChanne
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.query(`SELECT id, channel_id, channel_type, sender_id, sender_name, direction, content, reply_to_id, metadata, created_at FROM channel_messages WHERE channel_id = ? ORDER BY created_at DESC LIMIT ?`,
+	// A message whose fate says it is deleted reads as deleted, whatever its
+	// stored text still says (message_fates_store.go).
+	rows, err := s.query(`SELECT cm.id, cm.channel_id, cm.channel_type, cm.sender_id, cm.sender_name, cm.direction, `+shownContent+`, cm.reply_to_id, cm.metadata, cm.created_at FROM channel_messages cm WHERE cm.channel_id = ? ORDER BY cm.created_at DESC LIMIT ?`,
 		channelID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list channel messages: %w", err)

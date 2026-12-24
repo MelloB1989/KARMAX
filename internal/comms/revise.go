@@ -3,6 +3,8 @@ package comms
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -102,7 +104,17 @@ func (c *CachedRoster) Members(ctx context.Context, chat string) (Members, bool,
 	return m, true, nil
 }
 
-// heldRevision is an edit or deletion that came before its message.
+// What became of a message is one row, its fate (store.MessageFate), read and
+// written by compare-and-set in the one transaction that also stores the
+// message, changes its stored text and queues what memory is to be told. So
+// whatever the order edits, deletions and the message arrive in, a crash, a
+// redelivery, the retry loop or a second process, the end is the same: a
+// deletion once recorded wins, a deleted message's words are never stored
+// again, an early edit is applied when its message comes, and memory is told
+// from the queue (revision_outbox) of what was decided.
+
+// heldRevision is an edit or deletion not decided yet: its message has not
+// arrived, or who may make it could not be found out.
 type heldRevision struct {
 	Kind RevisionKind
 	Text string
@@ -111,190 +123,54 @@ type heldRevision struct {
 	Raw  string `json:",omitempty"` // the provider's id of the original
 }
 
-const (
-	// heldGroup keeps revisions whose message has not arrived yet, by the
-	// message's id on its account; lastRevisionGroup the time of the latest
-	// revision applied to each message.
-	heldGroup         = "comms.revisions.held"
-	lastRevisionGroup = "comms.revisions.last"
-	// applyingGroup keeps the edit being applied to a message until the
-	// Reviser was told of it; retryGroup revisions that could not be decided
-	// or applied, until they are.
-	applyingGroup = "comms.revisions.applying"
-	retryGroup    = "comms.revisions.retry"
-	revisionKept  = 7 * 24 * time.Hour
-	// revisionLookback is how many of a chat's latest stored messages are
-	// searched for a revision's original.
-	revisionLookback = 200
-	deletedMark      = "deleted"
-)
+// heldRevisions are a message's undecided revisions, one for each person:
+// a stranger's never stands in for the author's.
+type heldRevisions map[string]heldRevision
 
-// admitRevision decides whether an edit or deletion stands; the caller
-// applies one that does, then calls revised. It refuses one nothing vouches
-// for, an edit by anybody but the message's author, a deletion by somebody
-// who neither wrote the message nor runs its room, one older than a revision
-// already applied, and any after a deletion. One whose message has not
-// arrived is held until it does. An error is no answer: the revision is
-// neither refused nor held, and the caller keeps it owed.
-func (m *Manager) admitRevision(ch Channel, msg Message) (bool, error) {
-	if !Revisions() || m.store == nil || (msg.Revision.Kind != RevisionEdited && msg.Revision.Kind != RevisionDeleted) {
-		return true, nil
-	}
-	log := m.log.With(zap.String("channel_id", ch.ID()), zap.String("revision_of", msg.Revision.Of),
-		zap.String("kind", string(msg.Revision.Kind)), zap.String("by", msg.SenderID))
-	if msg.SenderUnverified {
-		log.Warn("dropped an edit or deletion nothing vouches for")
-		return false, nil
-	}
-	key := ch.ID() + "/" + msg.Revision.Of
-	orig, found, err := m.originalOf(ch, msg.ChannelID, msg.Revision.Of)
-	if err != nil {
-		return false, err
-	}
-	if !found {
-		if err := m.hold(key, msg); err != nil {
-			return false, err
-		}
-		log.Info("holding an edit or deletion until its message arrives")
-		return false, nil
-	}
-	if !m.mayRevise(ch, msg.Revision.Kind, msg.ChannelID, orig.SenderID, msg.SenderID) {
-		log.Warn("dropped an edit by somebody other than its author, or a deletion by somebody who neither wrote the message nor runs the room",
-			zap.String("author", orig.SenderID))
-		return false, nil
-	}
-	if !m.later(key, msg.Revision.Kind, msg.Timestamp) {
-		// Delivered again, perhaps because memory could not take it: what
-		// is owed for the message is handed on now.
-		m.retryOwed(key)
-		log.Info("dropped an edit or deletion older than one applied already, or after a deletion")
-		return false, nil
-	}
-	if msg.Revision.Kind == RevisionEdited && strings.TrimSpace(msg.Content) == strings.TrimSpace(orig.Content) &&
-		!m.applying(key, msg.Timestamp) {
-		log.Info("dropped an edit that leaves the words as they are (a link preview, say)")
-		return false, nil
-	}
-	return true, nil
-}
-
-// takeEdit applies an admitted edit and tells the Reviser. The edit is
-// written down as being applied first, so one delivered again after a crash
-// between the two is applied and told, not taken for an edit that changes
-// nothing.
-func (m *Manager) takeEdit(ch Channel, msg Message) error {
-	key := ch.ID() + "/" + msg.Revision.Of
-	if err := m.store.KVSet(applyingGroup, key, msg.Timestamp.UTC().Format(time.RFC3339Nano), revisionKept); err != nil {
-		return err
-	}
-	if err := m.applyEdit(ch, msg); err != nil {
-		return err
-	}
-	return m.revised(ch, msg)
-}
-
-// applying reports whether the edit made at at was being applied to the
-// message when its run stopped.
-func (m *Manager) applying(key string, at time.Time) bool {
-	v, found, err := m.store.KVGet(applyingGroup, key)
-	return err == nil && found && v == at.UTC().Format(time.RFC3339Nano)
-}
-
-// revised tells the Reviser of an edit or deletion once it is applied, and
-// only then records it as done: one the Reviser was not told of (or that
-// could not be kept owed) is taken again when it is delivered again.
-func (m *Manager) revised(ch Channel, msg Message) error {
-	if !Revisions() || m.store == nil {
-		return nil
-	}
-	key := ch.ID() + "/" + msg.Revision.Of
-	orig, _, err := m.originalOf(ch, msg.ChannelID, msg.Revision.Of)
-	if err != nil {
-		return err
-	}
-	if err := m.tellReviser(ch, msg, msg.Revision.Kind, msg.Content, msg.Timestamp, orig.SenderID, orig.CreatedAt); err != nil {
-		return err
-	}
-	m.mark(key, msg.Revision.Kind, msg.Timestamp)
-	_ = m.store.KVDelete(applyingGroup, key)
-	return nil
-}
-
-// applyHeld applies a revision that came before msg, its original: an edit
-// gives msg its current text; a deletion turns msg into its own deletion, so
-// it is stored blank and runs no turn. Early revisions are held by who made
-// them and decided now: those by anybody the message's author would not let
-// change it are dropped; of the rest a deletion wins, else the latest edit.
-func (m *Manager) applyHeld(ch Channel, msg *Message) error {
-	if !Revisions() || m.store == nil || msg.Revision.Kind == RevisionEdited || msg.Revision.Kind == RevisionDeleted {
-		return nil
-	}
-	key := ch.ID() + "/" + msg.ID
-	raw, found, err := m.store.KVGet(heldGroup, key)
-	if err != nil {
-		return err
-	}
-	if !found {
-		return nil
-	}
-	held := heldOf(raw)
-	var pick *heldRevision
-	for _, by := range sortedKeys(held.By) {
-		h := held.By[by]
-		if !m.mayRevise(ch, h.Kind, msg.ChannelID, msg.SenderID, h.By) {
-			m.log.Warn("dropped an early edit by somebody other than its author, or deletion by somebody who neither wrote the message nor runs the room",
-				zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.String("by", h.By))
-			continue
-		}
-		if pick == nil || h.replaces(*pick) {
-			pick = &h
-		}
-	}
-	if pick == nil || !m.later(key, pick.Kind, pick.At) {
-		_ = m.store.KVDelete(heldGroup, key)
-		return nil
-	}
-	h := *pick
-	orig := *msg
-	orig.SenderID = h.By
-	if h.Raw != "" {
-		orig.Metadata = map[string]any{"revision_of_id": h.Raw}
-	}
-	orig.Revision.Of = msg.ID
-	if err := m.tellReviser(ch, orig, h.Kind, h.Text, h.At, msg.SenderID, msg.Timestamp); err != nil {
-		return err
-	}
-	m.mark(key, h.Kind, h.At)
-	_ = m.store.KVDelete(heldGroup, key)
-	switch h.Kind {
-	case RevisionEdited:
-		msg.Content = h.Text
-	case RevisionDeleted:
-		msg.Revision = Revision{Kind: RevisionDeleted, Of: msg.ID}
-	}
-	return nil
-}
-
-// heldRevisions are the early revisions of one message, by who made them.
-type heldRevisions struct {
-	By map[string]heldRevision
-}
-
-// heldAuthors bounds how many people's early revisions one message holds.
+// heldAuthors bounds how many people's revisions one message holds.
 const heldAuthors = 16
 
-// heldOf reads a message's held revisions, in either form they were kept.
+// revisionKept is how long a revision is held or retried before it is
+// given up.
+const revisionKept = 7 * 24 * time.Hour
+
 func heldOf(raw string) heldRevisions {
-	var held heldRevisions
-	if json.Unmarshal([]byte(raw), &held) == nil && len(held.By) > 0 {
-		return held
+	h := heldRevisions{}
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &h)
 	}
-	held.By = map[string]heldRevision{}
-	var one heldRevision
-	if json.Unmarshal([]byte(raw), &one) == nil && one.Kind != "" {
-		held.By[one.By] = one
+	return h
+}
+
+func (h heldRevisions) String() string {
+	if len(h) == 0 {
+		return ""
 	}
-	return held
+	b, _ := json.Marshal(map[string]heldRevision(h))
+	return string(b)
+}
+
+func (h heldRevisions) deletion() bool {
+	for _, x := range h {
+		if x.Kind == RevisionDeleted {
+			return true
+		}
+	}
+	return false
+}
+
+// add keeps x unless the same person's held one decides over it; it reports
+// whether anything changed.
+func (h heldRevisions) add(x heldRevision) bool {
+	if prev, ok := h[x.By]; ok {
+		if !x.replaces(prev) {
+			return false
+		}
+	} else if len(h) >= heldAuthors {
+		return false
+	}
+	h[x.By] = x
+	return true
 }
 
 // replaces reports whether h decides over other: a deletion over an edit,
@@ -306,195 +182,516 @@ func (h heldRevision) replaces(other heldRevision) bool {
 	return h.At.After(other.At)
 }
 
-func sortedKeys(m map[string]heldRevision) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
+func (h heldRevisions) people() []string {
+	keys := make([]string, 0, len(h))
+	for k := range h {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	return keys
 }
 
-// hold keeps an early revision, apart for each person who made one; of a
-// person's several, a deletion, else the latest edit.
-func (m *Manager) hold(key string, msg Message) error {
+// fateKey is a message's key: its service, the account it came in on, its
+// chat and its id. The chat is part of it: one id in two chats is two
+// messages.
+func fateKey(ch Channel, chat, id string) store.MessageKey {
+	return store.MessageKey{Service: ch.Type(), Account: ch.ID(), Chat: chat, ID: id}
+}
+
+// rowIDs are the ids a message may be stored under: its account's, and the
+// provider's alone from before ids named their account.
+func rowIDs(ch Channel, id string) []string { return []string{ch.ID() + "/" + id, id} }
+
+// fateTries bounds how often a decision is made again after a race.
+const fateTries = 8
+
+// takeRevision decides an edit or deletion against its message's fate and
+// writes what comes of it. The error is that nothing could be written: the
+// caller keeps the revision and tries again.
+//
+// stands is that a deletion was applied to a message that is there now, so
+// the deletion itself is kept as a record of it; one held, refused or seen
+// before is not.
+func (m *Manager) takeRevision(ch Channel, msg Message) (stands bool, err error) {
+	if msg.SenderUnverified {
+		m.log.Warn("dropped an edit or deletion nothing vouches for", zap.String("channel_id", ch.ID()),
+			zap.String("revision_of", msg.Revision.Of), zap.String("by", msg.SenderID))
+		return false, nil
+	}
 	h := heldRevision{Kind: msg.Revision.Kind, Text: msg.Content, By: msg.SenderID, At: msg.Timestamp}
 	if raw, _ := msg.Metadata["revision_of_id"].(string); raw != "" {
 		h.Raw = raw
 	}
-	held := heldRevisions{By: map[string]heldRevision{}}
-	old, found, err := m.store.KVGet(heldGroup, key)
+	stands, err = m.decide(ch, msg.ChannelID, msg.Revision.Of, &h)
+	if err != nil && h.Kind == RevisionDeleted {
+		// Hidden at once, from the fate alone; the deletion is decided,
+		// and the words blanked, when the store answers again.
+		if herr := m.hideFirst(ch, msg.ChannelID, msg.Revision.Of, h); herr == nil {
+			m.log.Warn("could not apply a deletion yet; the message is hidden and the deletion decided later",
+				zap.String("channel_id", ch.ID()), zap.String("revision_of", msg.Revision.Of), zap.Error(err))
+			return false, nil
+		}
+	}
+	return stands && h.Kind == RevisionDeleted, err
+}
+
+// hideFirst records a deletion that could not be decided in the message's
+// fate alone, without reading or changing the stored message: readers show
+// the message deleted from now on, and the retry loop decides it.
+func (m *Manager) hideFirst(ch Channel, chat, id string, h heldRevision) error {
+	key := fateKey(ch, chat, id)
+	for try := 0; try < fateTries; try++ {
+		rd, err := m.store.ReadFate(key, nil)
+		if err != nil {
+			return err
+		}
+		f := rd.Fate
+		if f.Deleted {
+			return nil
+		}
+		held := heldOf(f.Held)
+		held.add(h)
+		if f.RowID == "" {
+			f.RowID = ch.ID() + "/" + id
+		}
+		if f.FirstAt == 0 {
+			f.FirstAt = time.Now().UnixNano()
+		}
+		f.Held, f.Hide, f.NextAt = held.String(), true, time.Now().UnixNano()
+		err = m.store.WriteFate(rd, nil, store.FateWrite{Fate: &f})
+		if !errors.Is(err, store.ErrFateRace) {
+			return err
+		}
+	}
+	return store.ErrFateRace
+}
+
+// decide reads a message's fate, decides its held revisions and h (when
+// given), and writes the outcome; on a race it reads and decides again.
+//
+// applied is that it was applied now to a message that is there.
+func (m *Manager) decide(ch Channel, chat, id string, h *heldRevision) (applied bool, err error) {
+	key, ids := fateKey(ch, chat, id), rowIDs(ch, id)
+	for try := 0; try < fateTries; try++ {
+		rd, err := m.store.ReadFate(key, ids)
+		if err != nil {
+			return false, err
+		}
+		out := m.plan(ch, rd, h, nil)
+		if !out.write {
+			// Delivered again, perhaps because memory could not take it:
+			// what it is owed for the message is handed on now.
+			m.tellMemory(&key)
+			return false, nil
+		}
+		err = m.store.WriteFate(rd, ids, out.w)
+		if errors.Is(err, store.ErrFateRace) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		m.tellMemory(&key)
+		return rd.Found && (out.deleted || out.edited != nil), nil
+	}
+	return false, store.ErrFateRace
+}
+
+// saveInbound stores an arriving message with its fate: an edit or deletion
+// that came first is decided now, and msg carries the outcome (its text
+// edited, or itself as its own deletion). A message stored already fails as
+// SaveChannelMessage does.
+func (m *Manager) saveInbound(ch Channel, msg *Message, row store.StoredChannelMessage) error {
+	if !Revisions() {
+		return m.store.SaveChannelMessage(row)
+	}
+	key, ids := fateKey(ch, msg.ChannelID, msg.ID), []string{row.ID}
+	for try := 0; try < fateTries; try++ {
+		rd, err := m.store.ReadFate(key, ids)
+		if err != nil {
+			return err
+		}
+		if rd.Found {
+			return fmt.Errorf("save channel message: %w", errDuplicateRow)
+		}
+		out := m.plan(ch, rd, nil, &arrival{msg: *msg, row: row})
+		err = m.store.WriteFate(rd, ids, out.w)
+		if errors.Is(err, store.ErrFateRace) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case out.deleted:
+			msg.Revision = Revision{Kind: RevisionDeleted, Of: msg.ID}
+			msg.Content = deletedText
+		case out.edited != nil:
+			msg.Content = *out.edited
+		}
+		m.tellMemory(&key)
+		return nil
+	}
+	return store.ErrFateRace
+}
+
+// errDuplicateRow is a message stored already.
+var errDuplicateRow = errors.New("duplicate message id")
+
+// deletedText is what a deleted message reads as.
+const deletedText = "(deleted)"
+
+// asStored gives a message delivered again what its fate made of it, so a
+// redelivery never publishes a deleted message's words, nor ones replaced.
+func (m *Manager) asStored(ch Channel, msg *Message) error {
+	if !Revisions() || m.store == nil || msg.Revision.Kind != "" {
+		return nil
+	}
+	rd, err := m.store.ReadFate(fateKey(ch, msg.ChannelID, msg.ID), rowIDs(ch, msg.ID))
 	if err != nil {
 		return err
 	}
-	if found {
-		held = heldOf(old)
+	switch {
+	case rd.Fate.Deleted || rd.Fate.Hide:
+		msg.Revision = Revision{Kind: RevisionDeleted, Of: msg.ID}
+		msg.Content = deletedText
+	case rd.Found && rd.Fate.EditAt != 0:
+		msg.Content = rd.Orig.Content
 	}
-	if prev, ok := held.By[h.By]; ok && !h.replaces(prev) {
-		return nil
-	} else if !ok && len(held.By) >= heldAuthors {
-		m.log.Warn("dropped an early edit or deletion: too many people revised a message that has not arrived",
-			zap.String("message", key))
-		return nil
-	}
-	held.By[h.By] = h
-	b, _ := json.Marshal(held)
-	return m.store.KVSet(heldGroup, key, string(b), revisionKept)
+	return nil
 }
 
-// later reports whether a revision made at at is later than every one
-// applied to the message before; nothing follows a deletion, and a deletion
-// made in the same instant as an edit follows it.
-func (m *Manager) later(key string, kind RevisionKind, at time.Time) bool {
-	last, found, _ := m.store.KVGet(lastRevisionGroup, key)
-	if !found {
-		return true
-	}
-	if last == deletedMark {
-		return false
-	}
-	t, err := time.Parse(time.RFC3339Nano, last)
-	return err != nil || at.After(t) || (kind == RevisionDeleted && at.Equal(t))
+// arrival is a message being stored.
+type arrival struct {
+	msg Message
+	row store.StoredChannelMessage
 }
 
-// mark records a revision made at at as applied to the message.
-func (m *Manager) mark(key string, kind RevisionKind, at time.Time) {
-	v := at.UTC().Format(time.RFC3339Nano)
-	if kind == RevisionDeleted {
-		v = deletedMark
-	}
-	if err := m.store.KVSet(lastRevisionGroup, key, v, revisionKept); err != nil {
-		m.log.Warn("could not record a revision", zap.Error(err))
-	}
+// outcome is what plan made of a fate.
+type outcome struct {
+	w       store.FateWrite
+	write   bool
+	deleted bool    // the message is deleted
+	edited  *string // the message's words now, when an edit was applied
 }
 
-// originalOf is a stored message, looked up by its id.
-func (m *Manager) originalOf(ch Channel, chat, id string) (store.StoredChannelMessage, bool, error) {
-	r, found, err := m.store.ChannelMessageByID(chat, []string{ch.ID() + "/" + id, id})
-	if err != nil {
-		m.log.Warn("could not look up the message an edit or deletion names", zap.Error(err))
-	}
-	return r, found, err
-}
+// verdict is whether a person may make a revision.
+type verdict int
 
-// applyEdit gives the stored original its edited text, so later turns read
-// what it says now. An edit runs no turn of its own: it never answers,
-// approves or starts anything a second time.
-func (m *Manager) applyEdit(ch Channel, msg Message) error {
-	return m.store.BlankChannelMessage(msg.ChannelID, []string{ch.ID() + "/" + msg.Revision.Of, msg.Revision.Of}, msg.Content)
-}
+const (
+	refused verdict = iota
+	allowed
+	undecided // the room's admins could not be found out
+)
 
-// mayRevise reports whether by may make this revision of author's message
-// in chat: only the author edits; the author or an admin of the room, when
-// the channel can say who that is, deletes. A deletion only takes words
-// away; an edit would put them in the author's mouth.
-func (m *Manager) mayRevise(ch Channel, kind RevisionKind, chat, author, by string) bool {
+// judge says whether by may make this revision of author's message in chat:
+// only the author edits; the author or an admin of the room, when the channel
+// can say who that is, deletes. A deletion only takes words away; an edit
+// would put them in the author's mouth. A roster that cannot be read is no
+// answer.
+func (m *Manager) judge(ch Channel, kind RevisionKind, chat, author, by string) verdict {
 	if by != "" && strings.EqualFold(author, by) {
-		return true
+		return allowed
 	}
 	r, ok := ch.(Roster)
 	if kind != RevisionDeleted || !ok || by == "" {
-		return false
+		return refused
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	members, known, err := r.Members(ctx, chat)
-	if err != nil || !known {
-		return false
+	if err != nil {
+		m.log.Warn("could not read who runs a room; the deletion is decided later", zap.String("channel_id", ch.ID()), zap.Error(err))
+		return undecided
+	}
+	if !known {
+		return refused
 	}
 	for _, a := range members.Admins {
 		if strings.EqualFold(a, by) {
-			return true
+			return allowed
 		}
 	}
-	return false
+	return refused
 }
 
-// tellReviser hands a revision on, if anyone takes them.
-func (m *Manager) tellReviser(ch Channel, msg Message, kind RevisionKind, text string, at time.Time, author string, sent time.Time) error {
-	m.mu.RLock()
-	r := m.reviser
-	m.mu.RUnlock()
-	if r == nil {
-		return nil
+// plan decides a fate: the revisions held for the message, h when given, and
+// the message itself when it is arriving.
+func (m *Manager) plan(ch Channel, rd store.FateRead, h *heldRevision, in *arrival) outcome {
+	f := rd.Fate
+	was := f
+	key := f.Key
+	log := m.log.With(zap.String("channel_id", ch.ID()), zap.String("chat", key.Chat), zap.String("message_id", key.ID))
+	switch {
+	case rd.Found:
+		f.RowID = rd.Orig.ID
+	case in != nil:
+		f.RowID = in.row.ID
+	case f.RowID == "":
+		f.RowID = ch.ID() + "/" + key.ID
 	}
-	id := msg.Revision.Of
-	if raw, _ := msg.Metadata["revision_of_id"].(string); raw != "" {
-		id = raw
+	var out outcome
+	if in != nil {
+		row := in.row
+		out.w.Insert, out.write = &row, true
 	}
-	rev := Revised{Service: ch.Type(), Account: ch.ID(), Chat: msg.ChannelID, MessageID: id, Kind: kind,
-		By: msg.SenderID, At: at, Author: author, Sent: sent}
-	if kind == RevisionEdited {
-		rev.Text = text
-	}
-	return m.handOn(ch.ID()+"/"+msg.Revision.Of, rev)
-}
-
-// owedGroup keeps revisions the Reviser could not take, by message, until it
-// does: the latest for each message.
-const owedGroup = "comms.revisions.owed"
-
-// handOn tells the Reviser of a revision; one it cannot take is owed. The
-// error is that it could be neither told nor kept owed.
-func (m *Manager) handOn(key string, rev Revised) error {
-	m.mu.RLock()
-	r := m.reviser
-	m.mu.RUnlock()
-	if r == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if err := r.Revise(ctx, rev); err != nil {
-		m.log.Warn("the reviser could not take a revision; it is owed", zap.String("channel_id", rev.Account),
-			zap.String("message_id", rev.MessageID), zap.Error(err))
-		b, _ := json.Marshal(rev)
-		if err := m.store.KVSet(owedGroup, key, string(b), revisionKept); err != nil {
-			m.log.Error("could not keep a revision the reviser owes", zap.Error(err))
-			return err
+	if f.Deleted {
+		// Nothing follows a deletion, and its words are never stored again.
+		if in != nil {
+			out.w.Insert.Content, out.deleted = deletedText, true
 		}
-		return nil
+		return out
 	}
-	// Whatever was owed for the message is older than this.
-	_ = m.store.KVDelete(owedGroup, key)
-	return nil
-}
-
-// retryOwed hands on again the revisions owed for these messages, or all.
-func (m *Manager) retryOwed(keys ...string) {
-	if m.store == nil {
-		return
+	held := heldOf(f.Held)
+	if h != nil && !held.add(*h) {
+		log.Info("dropped an edit or deletion older than one held from the same person")
 	}
-	if len(keys) == 0 {
-		rows, err := m.store.KVList(owedGroup)
-		if err != nil {
-			m.log.Warn("could not list owed revisions", zap.Error(err))
+	author, sent := "", time.Time{}
+	switch {
+	case in != nil:
+		author, sent = in.msg.SenderID, in.msg.Timestamp
+	case rd.Found:
+		author, sent = rd.Orig.SenderID, rd.Orig.CreatedAt
+	}
+	now := time.Now()
+	if author == "" {
+		// Its message has not arrived: held until it does.
+		if len(held) > 0 && f.FirstAt == 0 {
+			f.FirstAt = now.UnixNano()
+		}
+		f.Held, f.Hide = held.String(), held.deletion()
+		if f.Held != "" {
+			f.NextAt = now.Add(time.Hour).UnixNano()
+		}
+		if f.FirstAt != 0 && now.Sub(time.Unix(0, f.FirstAt)) > revisionKept {
+			log.Info("gave up edits or deletions whose message never arrived")
+			out.w.Drop, out.write = rd.Exists, rd.Exists
+			return out
+		}
+		if f != was {
+			out.w.Fate, out.write = &f, true
+		}
+		return out
+	}
+	var del, edit *heldRevision
+	rest := heldRevisions{}
+	for _, by := range held.people() {
+		x := held[by]
+		switch m.judge(ch, x.Kind, key.Chat, author, x.By) {
+		case refused:
+			log.Warn("dropped an edit by somebody other than its author, or a deletion by somebody who neither wrote the message nor runs the room",
+				zap.String("by", x.By), zap.String("author", author))
+			continue
+		case undecided:
+			rest[by] = x
+			continue
+		}
+		if x.Kind == RevisionDeleted {
+			if del == nil || x.At.Before(del.At) {
+				del = &x
+			}
+		} else if edit == nil || x.At.After(edit.At) {
+			edit = &x
+		}
+	}
+	tell := func(x heldRevision) {
+		rev := Revised{Service: ch.Type(), Account: ch.ID(), Chat: key.Chat, MessageID: key.ID, Kind: x.Kind,
+			By: x.By, At: x.At, Author: author, Sent: sent}
+		if x.Raw != "" {
+			rev.MessageID = x.Raw
+		}
+		if x.Kind == RevisionEdited {
+			rev.Text = x.Text
+		}
+		m.mu.RLock()
+		r := m.reviser
+		m.mu.RUnlock()
+		if r == nil {
 			return
 		}
-		for _, r := range rows {
-			keys = append(keys, r.Key)
+		b, _ := json.Marshal(rev)
+		out.w.Outbox = append(out.w.Outbox, store.RevisionOutboxRow{ID: newID(), Seq: now.UnixNano(), Body: string(b), CreatedAt: now.UnixNano()})
+	}
+	text := ""
+	switch {
+	case in != nil:
+		text = in.row.Content
+	case rd.Found:
+		text = rd.Orig.Content
+	}
+	switch {
+	case del != nil:
+		f.Deleted, f.Hide, f.Held, f.FirstAt, f.NextAt, f.Tries = true, false, "", 0, 0, 0
+		out.deleted, out.w.Clear = true, true
+		if in != nil {
+			out.w.Insert.Content = deletedText
+		} else {
+			c := deletedText
+			out.w.Content = &c
+		}
+		tell(*del)
+		out.w.Fate, out.write = &f, true
+		return out
+	case edit != nil && edit.At.UnixNano() > f.EditAt:
+		f.EditAt = edit.At.UnixNano()
+		if strings.TrimSpace(edit.Text) != strings.TrimSpace(text) {
+			t := edit.Text
+			out.edited = &t
+			if in != nil {
+				out.w.Insert.Content = t
+			} else {
+				out.w.Content = &t
+			}
+			tell(*edit)
+		} else {
+			log.Info("an edit leaves the words as they are (a link preview, say)")
+		}
+	case edit != nil:
+		log.Info("dropped an edit older than one applied already")
+	}
+	f.Held, f.Hide = rest.String(), rest.deletion()
+	switch {
+	case len(rest) == 0:
+		f.FirstAt, f.NextAt, f.Tries = 0, 0, 0
+	case f.FirstAt != 0 && now.Sub(time.Unix(0, f.FirstAt)) > revisionKept:
+		m.giveUp(ch, key, rest)
+		// A deletion given up keeps its message hidden: the words do not
+		// come back for want of an answer.
+		f.Held, f.FirstAt, f.NextAt, f.Tries = "", 0, 0, 0
+	default:
+		if f.FirstAt == 0 {
+			f.FirstAt = now.UnixNano()
+		}
+		f.Tries++
+		f.NextAt = now.Add(retryAfter(f.Tries)).UnixNano()
+	}
+	if !f.Deleted && !f.Hide && f.EditAt == 0 && f.Held == "" {
+		out.w.Drop = rd.Exists
+		out.write = out.write || rd.Exists || out.w.Content != nil || len(out.w.Outbox) > 0
+		return out
+	}
+	if f != was || !rd.Exists {
+		out.w.Fate, out.write = &f, true
+	}
+	if out.w.Content != nil || len(out.w.Outbox) > 0 {
+		out.write = true
+		if out.w.Fate == nil {
+			out.w.Fate = &f
 		}
 	}
-	for _, key := range keys {
-		raw, found, err := m.store.KVGet(owedGroup, key)
-		if err != nil || !found {
+	return out
+}
+
+// retryAfter is how long after its tries an undecided revision is decided
+// again: from a minute, doubling, to an hour.
+func retryAfter(tries int) time.Duration {
+	d := time.Minute
+	for i := 1; i < tries && d < time.Hour; i++ {
+		d *= 2
+	}
+	return min(d, time.Hour)
+}
+
+// giveUp tells the operator, once, of revisions that could not be decided
+// within revisionKept.
+func (m *Manager) giveUp(ch Channel, key store.MessageKey, rest heldRevisions) {
+	what := "an edit"
+	if rest.deletion() {
+		what = "a deletion (the message stays hidden)"
+	}
+	text := fmt.Sprintf("Could not check for %s whether %s of a message in %s on %s was made by someone allowed to; it was given up.",
+		humanAge(revisionKept), what, key.Chat, ch.ID())
+	if err := m.RequestEscalation("", ch.ID(), text); err != nil {
+		m.log.Warn("could not tell the operator of a revision given up", zap.Error(err))
+	}
+}
+
+// tellMemory hands memory what it is owed, for one message or (nil) all, in
+// the order it was decided; what it cannot take now is tried again later,
+// and given up (the operator told once) after revisionKept.
+func (m *Manager) tellMemory(only *store.MessageKey) {
+	m.mu.RLock()
+	r := m.reviser
+	m.mu.RUnlock()
+	if r == nil || m.store == nil {
+		return
+	}
+	now := time.Now()
+	rows, err := m.store.DueRevisionOutbox(now.UnixNano(), 1000)
+	if err != nil {
+		m.log.Warn("could not read what memory is owed", zap.Error(err))
+		return
+	}
+	blocked := map[store.MessageKey]bool{}
+	for _, o := range rows {
+		if only != nil && o.Key != *only {
+			continue
+		}
+		if o.GivenUp {
+			if m.RequestEscalation("", o.Key.Account, givenUpText(o)) == nil {
+				_ = m.store.SettleRevisionOutbox(o.ID)
+			}
+			continue
+		}
+		// A message named (it was just decided, or delivered again) is told
+		// at once when it failed before; the rest when due. One taken by a
+		// run that is telling it now (tries 0, due later) is left to it.
+		if blocked[o.Key] || (o.NextAt > now.UnixNano() && (only == nil || o.Tries == 0)) {
+			blocked[o.Key] = true
+			continue
+		}
+		// Taken for a while: a second run does not tell it too meanwhile.
+		won, err := m.store.ClaimRevisionOutbox(o.ID, o.NextAt, now.Add(tellLease).UnixNano())
+		if err != nil || !won {
+			blocked[o.Key] = true
 			continue
 		}
 		var rev Revised
-		if json.Unmarshal([]byte(raw), &rev) != nil {
-			_ = m.store.KVDelete(owedGroup, key)
+		if json.Unmarshal([]byte(o.Body), &rev) != nil {
+			_ = m.store.SettleRevisionOutbox(o.ID)
 			continue
 		}
-		m.handOn(key, rev)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		err = r.Revise(ctx, rev)
+		cancel()
+		if err == nil {
+			if err := m.store.SettleRevisionOutbox(o.ID); err != nil {
+				m.log.Warn("memory took a revision but it could not be marked; it is told again", zap.Error(err))
+			}
+			continue
+		}
+		blocked[o.Key] = true
+		tries := o.Tries + 1
+		if now.Sub(time.Unix(0, o.CreatedAt)) > revisionKept {
+			told := m.RequestEscalation("", o.Key.Account, givenUpText(o)) == nil
+			if told {
+				_ = m.store.SettleRevisionOutbox(o.ID)
+			} else {
+				_ = m.store.RetryRevisionOutbox(o.ID, tries, 0, true)
+			}
+			continue
+		}
+		m.log.Warn("memory could not take a revision; it is tried again", zap.String("message_id", rev.MessageID), zap.Error(err))
+		_ = m.store.RetryRevisionOutbox(o.ID, tries, now.Add(retryAfter(tries)).UnixNano(), false)
 	}
 }
 
-// retryOwedEvery is how often owed revisions are handed on again.
-const retryOwedEvery = 5 * time.Minute
+// tellLease is how long a run that took a revision to tell memory holds it.
+const tellLease = 2 * time.Minute
 
-// owedLoop hands owed revisions on until ctx ends.
-func (m *Manager) owedLoop(ctx context.Context) {
-	t := time.NewTicker(retryOwedEvery)
+func givenUpText(o store.RevisionOutboxRow) string {
+	return fmt.Sprintf("Memory could not take an edit or deletion of a message in %s for %s; it was given up, and memory may still hold the old words.",
+		o.Key.Chat, humanAge(revisionKept))
+}
+
+// retryRevisionsEvery is how often undecided revisions are decided again,
+// and memory told what it is owed.
+var retryRevisionsEvery = time.Minute
+
+// revisionLoop decides held revisions again and tells memory what it is
+// owed, until ctx ends.
+func (m *Manager) revisionLoop(ctx context.Context) {
+	t := time.NewTicker(retryRevisionsEvery)
 	defer t.Stop()
 	for {
 		select {
@@ -503,72 +700,64 @@ func (m *Manager) owedLoop(ctx context.Context) {
 		case <-t.C:
 			if Revisions() {
 				m.retryRevisions()
-				m.retryOwed()
 			}
 		}
 	}
 }
 
-// owedRevision is a revision kept to be taken again: its account and the
-// message that carried it.
-type owedRevision struct {
-	Channel string
-	Msg     Message
-}
-
-// owe keeps a revision that could not be decided or applied, to be taken
-// again by the owed loop; the error is that it could not be kept either.
-func (m *Manager) owe(ch Channel, msg Message, why error) error {
-	m.log.Warn("could not decide or apply an edit or deletion; it is kept and taken again",
-		zap.String("channel_id", ch.ID()), zap.String("revision_of", msg.Revision.Of), zap.Error(why))
-	msg.Done = nil
-	b, err := json.Marshal(owedRevision{Channel: ch.ID(), Msg: msg})
-	if err == nil {
-		err = m.store.KVSet(retryGroup, ch.ID()+"/"+msg.ID, string(b), revisionKept)
-	}
-	if err != nil {
-		m.log.Error("could not keep an edit or deletion to take again; the provider must deliver it again", zap.Error(err))
-	}
-	return err
-}
-
-// takeRevision decides and applies an edit or deletion; the error is that
-// it could not.
-func (m *Manager) takeRevision(ch Channel, msg Message) error {
-	ok, err := m.admitRevision(ch, msg)
-	if err != nil || !ok {
-		return err
-	}
-	if msg.Revision.Kind == RevisionEdited {
-		return m.takeEdit(ch, msg)
-	}
-	return m.blank(ch, msg)
-}
-
-// retryRevisions takes again every revision kept by owe; one taken, or
-// refused, is let go.
+// retryRevisions takes again what could not be written, decides again what
+// is due, and tells memory what it is owed.
 func (m *Manager) retryRevisions() {
-	rows, err := m.store.KVList(retryGroup)
-	if err != nil {
-		m.log.Warn("could not list edits and deletions to take again", zap.Error(err))
+	if m.store == nil {
 		return
 	}
-	for _, row := range rows {
-		var o owedRevision
-		if json.Unmarshal([]byte(row.Value), &o) != nil {
-			_ = m.store.KVDelete(retryGroup, row.Key)
-			continue
-		}
+	m.retryUnwritten()
+	due, err := m.store.DueFates(time.Now().UnixNano(), 200)
+	if err != nil {
+		m.log.Warn("could not read the revisions to decide again", zap.Error(err))
+	}
+	for _, f := range due {
 		m.mu.RLock()
-		entry := m.channels[o.Channel]
+		entry := m.channels[f.Key.Account]
 		m.mu.RUnlock()
 		if entry == nil {
 			continue
 		}
-		if err := m.takeRevision(entry.channel, o.Msg); err != nil {
-			m.log.Warn("an edit or deletion still cannot be taken", zap.String("channel_id", o.Channel), zap.Error(err))
-			continue
+		if _, err := m.decide(entry.channel, f.Key.Chat, f.Key.ID, nil); err != nil {
+			m.log.Warn("could not decide a held edit or deletion again", zap.Error(err))
 		}
-		_ = m.store.KVDelete(retryGroup, row.Key)
+	}
+	m.tellMemory(nil)
+}
+
+// unwrittenMax bounds the revisions kept here while the store takes none.
+const unwrittenMax = 1000
+
+// keepUnwritten keeps a revision the store would not take, to take again.
+func (m *Manager) keepUnwritten(ch Channel, msg Message) {
+	m.unwrittenMu.Lock()
+	defer m.unwrittenMu.Unlock()
+	if len(m.unwritten) >= unwrittenMax {
+		m.log.Error("too many edits and deletions could not be written; one is dropped", zap.String("channel_id", ch.ID()))
+		return
+	}
+	msg.Done = nil
+	m.unwritten = append(m.unwritten, unwrittenRevision{ch: ch, msg: msg})
+}
+
+type unwrittenRevision struct {
+	ch  Channel
+	msg Message
+}
+
+func (m *Manager) retryUnwritten() {
+	m.unwrittenMu.Lock()
+	todo := m.unwritten
+	m.unwritten = nil
+	m.unwrittenMu.Unlock()
+	for _, u := range todo {
+		if _, err := m.takeRevision(u.ch, u.msg); err != nil {
+			m.keepUnwritten(u.ch, u.msg)
+		}
 	}
 }

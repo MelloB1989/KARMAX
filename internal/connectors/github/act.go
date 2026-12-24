@@ -427,7 +427,7 @@ func (a *Actor) reply(ctx context.Context, _ connectorkit.Credentials, in map[st
 	if o.Thread == "" || o.Thread == "0" {
 		o.Thread, o.Check = "", commented(acc, tok, tg, body)
 	}
-	if err := comms.Guarded(ctx, o, func() error {
+	if err := comms.Guarded(ctx, o, func(ctx context.Context) error {
 		_, err := callAt(ctx, acc.APIBase(), tok, "POST", path, "", payload, &out)
 		return err
 	}); err != nil {
@@ -468,7 +468,7 @@ func (a *Actor) review(ctx context.Context, _ connectorkit.Credentials, in map[s
 		State   string `json:"state"`
 	}
 	if err := comms.Guarded(ctx, comms.Outgoing{Service: "github", Account: acc.Name(), Target: tg.ref(),
-		Text: "review " + event + " " + str(in, "sha") + "\n" + body}, func() error {
+		Text: "review " + event + " " + str(in, "sha") + "\n" + body}, func(ctx context.Context) error {
 		_, err := callAt(ctx, acc.APIBase(), tok, "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", tg.repo(), tg.number),
 			"", payload, &out)
 		return err

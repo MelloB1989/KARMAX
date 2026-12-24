@@ -45,6 +45,7 @@ func TestAFailedRereadKeepsTheEdit(t *testing.T) {
 	if len(down.again) != 0 {
 		t.Fatal("read while failing")
 	}
+	now = now.Add(reviseBackoffMax)
 	runPending(pending)
 	if len(down.again) != 1 || down.again[0][0].Content != "meet at 5" {
 		t.Fatalf("after the failure: %+v", down.again)

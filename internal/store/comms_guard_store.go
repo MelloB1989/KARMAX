@@ -87,7 +87,7 @@ func (s *Store) ChannelMessageByID(channelID string, ids []string) (StoredChanne
 	defer s.mu.RUnlock()
 	for _, id := range ids {
 		var m StoredChannelMessage
-		err := s.queryRow(`SELECT id, channel_id, channel_type, sender_id, sender_name, direction, content, reply_to_id, metadata, created_at FROM channel_messages WHERE channel_id = ? AND id = ?`,
+		err := s.queryRow(`SELECT cm.id, cm.channel_id, cm.channel_type, cm.sender_id, cm.sender_name, cm.direction, `+shownContent+`, cm.reply_to_id, cm.metadata, cm.created_at FROM channel_messages cm WHERE cm.channel_id = ? AND cm.id = ?`,
 			channelID, id).Scan(&m.ID, &m.ChannelID, &m.ChannelType, &m.SenderID, &m.SenderName, &m.Direction, &m.Content, &m.ReplyToID, &m.Metadata, &m.CreatedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue

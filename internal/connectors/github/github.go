@@ -331,7 +331,7 @@ func comment(ctx context.Context, cr connectorkit.Credentials, in map[string]any
 	}
 	payload, _ := json.Marshal(map[string]string{"body": body})
 	if err := comms.Guarded(ctx, comms.Outgoing{Service: "github", Account: cr.Account,
-		Target: fmt.Sprintf("%s#%d", repo, number), Text: body}, func() error {
+		Target: fmt.Sprintf("%s#%d", repo, number), Text: body}, func(ctx context.Context) error {
 		_, err := call(ctx, cr, http.MethodPost, fmt.Sprintf("/repos/%s/issues/%d/comments", repo, number), payload, &out)
 		return err
 	}); err != nil {

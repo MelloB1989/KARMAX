@@ -49,6 +49,12 @@ type SentChecker interface {
 	SentSince(ctx context.Context, target, content string, since time.Time) (bool, error)
 }
 
+// KeyedSentChecker is a SentChecker that can also tell a keyed send (a
+// reply to one message, a file) from another with the same words.
+type KeyedSentChecker interface {
+	SentSinceKeyed(ctx context.Context, target, key, content string, since time.Time) (bool, error)
+}
+
 // echoSettle is how long an echo waits before it is recorded: comms records
 // its own send just after the channel returns, and the echo of that same send
 // can arrive first.
