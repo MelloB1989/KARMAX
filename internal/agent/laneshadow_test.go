@@ -216,3 +216,27 @@ func TestAnEventThatNeverEndsDoesNotSilenceTheShadow(t *testing.T) {
 		t.Fatalf("%d notes are kept", len(s.notes))
 	}
 }
+
+// A turn that held the session and the one that waited for it may end in the
+// same instant. Whichever order the notes come in, the one that waited would
+// have started once the first was over.
+func TestTheShadowKnowsWhoHadTheSessionWhenTheyEndTogether(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE_SHADOW", "0s")
+	cfg, err := LaneShadowFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := laneAgent(t, "", nil)
+	at := r.clock.Now()
+	end := at.Add(time.Minute)
+	holder := &shadowNote{evt: posted("elsewhere", "occupying"), arrived: at, taken: at, began: at, ended: end, turn: true}
+	waiter := &shadowNote{evt: posted("room", "line"), arrived: at.Add(time.Second), taken: at.Add(time.Second), began: at.Add(time.Second), ended: end, turn: true}
+	for _, notes := range [][]*shadowNote{{holder, waiter}, {waiter, holder}} {
+		for _, row := range shadowLanes(r.a, *cfg, notes) {
+			if row.EventID == waiter.evt.ID && row.WouldStart.Before(end) {
+				t.Errorf("with the notes in order %s, %s: the waiter would have started at %v, before the holder ended at %v",
+					notes[0].evt.ID, notes[1].evt.ID, row.WouldStart, end)
+			}
+		}
+	}
+}

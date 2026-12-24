@@ -281,7 +281,15 @@ func (c *shadowClock) run(until time.Time) {
 // of those a turn was for. A turn of the lanes takes as long as the longest of
 // its events' own turns did, not counting what those waited for the session.
 func shadowLanes(a *Agent, cfg LaneConfig, notes []*shadowNote) []store.LaneShadow {
-	sort.SliceStable(notes, func(i, j int) bool { return notes[i].ended.Before(notes[j].ended) })
+	// Who had the session first is who ended first; on a tie, who began first.
+	// The notes come from a map, so without the second key a turn that held the
+	// session could come after the one that waited for it, and take no time.
+	sort.SliceStable(notes, func(i, j int) bool {
+		if !notes[i].ended.Equal(notes[j].ended) {
+			return notes[i].ended.Before(notes[j].ended)
+		}
+		return notes[i].began.Before(notes[j].began)
+	})
 	began, took := map[string]time.Time{}, map[string]time.Duration{}
 	var free time.Time // when the session was last let go
 	for _, n := range notes {
