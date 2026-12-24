@@ -1,0 +1,287 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/chatmemory"
+	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/safety"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/internal/workfold"
+	"github.com/MelloB1989/karmax/pkg/loopkit"
+	"go.uber.org/zap"
+)
+
+// The parts of long-term memory that run beside the turns: comparing a new
+// fact with those held, keeping what the operator's own Claude Code sessions
+// learn, and what lasts of finished work. Each has its switch and none is on
+// by default:
+//
+//	KARMAX_MEMORY_RECONCILE=1     compare facts (also on with KARMAX_MEMORY_OUTBOX or KARMAX_MEMORY_SCOPES)
+//	KARMAX_MEMORY_CAPTURE=1       read ended and idle sessions every 20 minutes
+//	KARMAX_MEMORY_AUTOFILES=1     keep Claude's own memory files in memory; needs KARMAX_MEMORY_OUTBOX=1
+//	KARMAX_MEMORY_AUTOFILES_MAX   the most new files one sync may add (50)
+//	KARMAX_WORK=on                fold finished work, and keep what expires as notes
+
+const (
+	captureEvery = 20 * time.Minute
+	captureFirst = 2 * time.Minute // after a start, which is busy enough
+	foldEvery    = time.Minute
+	captureName  = "memory-capture"
+)
+
+// memoryHost starts them. decide is the one gate to the paid decision model
+// and ask a turn of the model of memory; without both nothing that needs a
+// judgement starts, and facts are kept beside each other.
+type memoryHost struct {
+	rt     *KarmaxRuntime
+	decide chatmemory.Decide
+	ask    func(ctx context.Context, key, prompt string) (string, error)
+	now    func() time.Time
+	log    *zap.Logger
+	record *work.Engine // nil while the record of work is off
+	paused string       // why the memory files wait, as last logged
+}
+
+// startMemory starts what is switched on. A nil decide is no judgement.
+func (rt *KarmaxRuntime) startMemory(ctx context.Context, decide chatmemory.Decide) {
+	h := rt.newMemoryHost(decide)
+	for _, j := range h.jobs() {
+		go repeat(ctx, h.now, j)
+	}
+}
+
+func (rt *KarmaxRuntime) newMemoryHost(decide chatmemory.Decide) *memoryHost {
+	h := &memoryHost{rt: rt, decide: decide, now: time.Now, log: rt.log.Named("memory")}
+	if rt.harness != nil {
+		h.ask = rt.harnessExtract
+	}
+	return h
+}
+
+// turn is ask in a session named key, nil without a model.
+func (h *memoryHost) turn(key string) func(context.Context, string) (string, error) {
+	if h.ask == nil {
+		return nil
+	}
+	return func(ctx context.Context, prompt string) (string, error) { return h.ask(ctx, key, prompt) }
+}
+
+// job is something to do every so often, first at first.
+type job struct {
+	first time.Time
+	every time.Duration
+	do    func(context.Context)
+}
+
+// jobs sets up what is switched on and returns what is to be repeated.
+func (h *memoryHost) jobs() (out []job) {
+	folds := work.ModeFromEnv() == work.On
+	compares := memory.OutboxFromEnv() || memory.ScopesFromEnv() != memory.ScopesOff || memory.ReconcileFromEnv()
+	captures := chatmemory.CaptureFromEnv()
+	files, most := chatmemory.AutoFilesFromEnv()
+	if !folds && !compares && !captures && !files || h.rt.memory == nil {
+		return nil
+	}
+	if mode := work.ModeFromEnv(); mode != work.Off {
+		h.record = work.New(h.rt.store, work.Options{Mode: mode, Claims: work.ClaimsFromEnv(), Filter: safety.Mask, Log: h.log})
+	}
+	if compares {
+		h.rt.memory.UseReconciler(factJudge{h.decide}, memory.ReconcileConfig{})
+		if folds {
+			h.rt.memory.UseNotes(h.record)
+		}
+	}
+	if pass := h.capturing(captures, files, most); pass != nil {
+		first := h.now().Add(captureFirst)
+		if next := chatmemory.LastPass(h.rt.store).Add(captureEvery); next.After(first) {
+			first = next
+		}
+		out = append(out, job{first, captureEvery, pass})
+	}
+	if folds {
+		if step := h.folding(); step != nil {
+			out = append(out, job{h.now().Add(foldEvery), foldEvery, step})
+		}
+	}
+	return out
+}
+
+func (h *memoryHost) manager() *memory.Manager {
+	return h.rt.memory.For(h.rt.loopDefaultAgent, defaultNamespace(h.rt.cfg))
+}
+
+// capturing is one pass over the operator's sessions and Claude's memory
+// files, nil when neither can run.
+func (h *memoryHost) capturing(sessions, files bool, most int) func(context.Context) {
+	cfg := sessionsConsultTool(h.rt.cfg, nil).Consultant.Config
+	cfg.Now = h.now
+	var boundary func(context.Context, string) (string, error)
+	if h.record != nil {
+		boundary = func(ctx context.Context, dir string) (string, error) {
+			b, err := h.record.SessionBoundary(ctx, dir, "")
+			if work.IsIsland(b) {
+				b = "" // nobody has said whose this directory is
+			}
+			return b, err
+		}
+	}
+	st := h.rt.store
+	var capture *chatmemory.Capturer
+	if sessions {
+		model := chatmemory.NewCaptureModel(h.turn(captureName), h.decide)
+		if model == nil {
+			h.log.Warn("KARMAX_MEMORY_CAPTURE is on, but there is no model to judge with: sessions are not read")
+		} else {
+			capture = chatmemory.NewCapturer(chatmemory.CaptureConfig{Boundary: boundary, State: st, Alarm: h.alarm, Now: h.now},
+				&chatmemory.SessionSource{Config: cfg}, model, h.manager(), kvCursors{s: st, group: captureName + "-cursor"}, h.log)
+		}
+	}
+	var auto *chatmemory.AutoMemory
+	if files {
+		if !memory.OutboxFromEnv() {
+			h.log.Warn("KARMAX_MEMORY_AUTOFILES needs KARMAX_MEMORY_OUTBOX=1, which says where each file's memory is: the files are not read")
+		} else {
+			home, _ := os.UserHomeDir()
+			auto = &chatmemory.AutoMemory{ClaudeDir: filepath.Join(home, ".claude"), Exclude: cfg.Exclude, Boundary: boundary,
+				Mem: h.manager(), State: &chatmemory.KVState{KV: st}, MaxNew: most}
+		}
+	}
+	if capture == nil && auto == nil {
+		return nil
+	}
+	return func(ctx context.Context) {
+		if capture != nil {
+			res, err := capture.Run(ctx)
+			if res.Sessions > 0 || err != nil {
+				h.log.Info("capture: a pass", zap.Int("sessions", res.Sessions), zap.Any("facts", res.Counts), zap.Error(err))
+			}
+			h.noted(chatmemory.NotePass(st, h.now(), err))
+		}
+		if auto != nil && ctx.Err() == nil {
+			res, err := auto.Sync(ctx)
+			var many *chatmemory.TooManyError
+			switch waits := errors.As(err, &many); {
+			case waits && many.Error() != h.paused:
+				h.paused = many.Error()
+				h.log.Warn("Claude's memory files wait for a person: " + h.paused)
+			case !waits && (err != nil || res != chatmemory.AutoResult{Refused: res.Refused, Same: res.Same}):
+				h.log.Info("Claude's memory files", zap.Any("files", res), zap.Error(err))
+			}
+			h.noted(chatmemory.NoteFiles(st, h.now(), err))
+		}
+	}
+}
+
+func (h *memoryHost) noted(err error) {
+	if err != nil {
+		h.log.Warn("capture: how the pass ended could not be stored", zap.Error(err))
+	}
+}
+
+// alarm tells the operator that a day of capture reached its limit, which no
+// normal day does.
+func (h *memoryHost) alarm(d chatmemory.CaptureDay) error {
+	title := "Memory capture stopped for today"
+	builtin.PushAppNotification(h.rt.store, h.rt.loopDefaultAgent, "alert", title,
+		fmt.Sprintf("It kept %d facts (%d characters) from your sessions on %s, up to its limit; the rest waits for tomorrow. A normal day comes to a third of that, so look at what it keeps.",
+			d.Facts, d.Chars, d.Day))
+	there, err := h.rt.store.NotifiedRecently(h.rt.loopDefaultAgent, "alert", title, time.Hour)
+	if err == nil && !there {
+		err = errors.New("the notification was not kept")
+	}
+	return err
+}
+
+// folding is one step of folding finished work, nil without a model.
+func (h *memoryHost) folding() func(context.Context) {
+	judge := workfold.NewJudge(h.turn("work-fold"), workfold.Decide(h.decide))
+	if judge == nil {
+		h.log.Warn("KARMAX_WORK is on, but there is no model to judge with: finished work is not folded into memory")
+		return nil
+	}
+	f := workfold.New(workfold.Config{Now: h.now}, h.record, judge, workfold.ManagerMemory{M: h.manager()}, h.log)
+	return func(ctx context.Context) {
+		if res, err := f.Step(ctx); err != nil {
+			h.log.Warn("finished work was not folded; tried again later", zap.String("item", res.Item), zap.Error(err))
+		}
+	}
+}
+
+// repeat does a job until ctx ends, never twice at once, and stops one that
+// takes longer than it has.
+func repeat(ctx context.Context, now func() time.Time, j job) {
+	t := time.NewTimer(j.first.Sub(now()))
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		once, cancel := context.WithTimeout(ctx, max(j.every, 10*time.Minute))
+		j.do(once)
+		cancel()
+		t.Reset(j.every)
+	}
+}
+
+// factJudge compares a new fact with those held through the decision model.
+type factJudge struct{ decide chatmemory.Decide }
+
+const unrelated = "unrelated"
+
+var factOptions = map[string]string{
+	unrelated:                         "they are about different things, or both can be true beside each other; also whenever in doubt",
+	string(memory.VerdictSame):        "the new fact says nothing that the held one does not say already",
+	string(memory.VerdictUpdates):     "the new fact is a later state of the very same thing, so the held one is out of date",
+	string(memory.VerdictContradicts): "both are about the very same thing and only one of them can be true",
+}
+
+func (j factJudge) Reconcile(ctx context.Context, fact memory.MemoryEntry, held []memory.Candidate) (memory.Decision, error) {
+	if j.decide == nil {
+		return memory.Decision{}, memory.ErrNoJudgement
+	}
+	type shown struct {
+		Text string `json:"text"`
+		Day  string `json:"day,omitempty"`
+	}
+	day := func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.UTC().Format("2006-01-02")
+	}
+	state := map[string]any{"new_fact": shown{fact.Content, day(fact.OccurredAt)}}
+	qs := loopkit.Questions{}
+	for i, c := range held {
+		n := strconv.Itoa(i + 1)
+		state["held_"+n] = shown{c.Text, day(c.OccurredAt)}
+		qs[n] = loopkit.Choice("What is new_fact to held_"+n+"?", factOptions)
+	}
+	d, err := j.decide(ctx, state, qs)
+	if err != nil {
+		return memory.Decision{}, err
+	}
+	best := memory.Decision{Verdict: memory.VerdictNew}
+	for i, c := range held {
+		a, ok := d.Answers[strconv.Itoa(i+1)]
+		if !ok {
+			return memory.Decision{}, fmt.Errorf("decision: no answer for fact %d", i+1)
+		}
+		if _, known := factOptions[a.Choice]; !known {
+			return memory.Decision{}, fmt.Errorf("decision: answer %q", a.Choice)
+		}
+		if p := a.Probabilities[a.Choice]; a.Choice != unrelated && p > best.P {
+			best = memory.Decision{Verdict: memory.Verdict(a.Choice), Of: c.ID, P: p}
+		}
+	}
+	return best, nil
+}

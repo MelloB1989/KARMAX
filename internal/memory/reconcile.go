@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,6 +57,9 @@ type Decision struct {
 type Reconciler interface {
 	Reconcile(ctx context.Context, fact MemoryEntry, held []Candidate) (Decision, error)
 }
+
+// ReconcileFromEnv is KARMAX_MEMORY_RECONCILE.
+func ReconcileFromEnv() bool { return strings.TrimSpace(os.Getenv("KARMAX_MEMORY_RECONCILE")) == "1" }
 
 // ErrNoJudgement is a Reconciler's error when it has nobody to ask.
 var ErrNoJudgement = errors.New("memory: no model to compare facts with")

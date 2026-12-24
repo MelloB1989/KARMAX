@@ -1278,6 +1278,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	rt.connectors.StartProbing(ctx)
 	rt.startSelfcare(ctx) // before the recipes, whose versions it keeps
 	rt.startRecipes(ctx)
+	rt.startMemory(ctx, nil) // off unless switched on (memoryhost.go); nil: no judgement
 	rt.startAgentRouter(ctx)
 	rt.startCriticalAlertLoop(ctx)
 	rt.startAttentionSweep(ctx)
