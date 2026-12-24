@@ -628,3 +628,8 @@ func split(s string, n int) []string {
 	}
 	return append(out, string(r))
 }
+
+// ChatScopedIDs: a post's id is whatever its sender gives it (a Slack or
+// Mattermost timestamp, a relay's own number), which nothing makes unique
+// across chats. Google Chat's names its space (comms.ChatScopedIDs).
+func (c *Channel) ChatScopedIDs() bool { return c.preset != PresetGoogleChat }

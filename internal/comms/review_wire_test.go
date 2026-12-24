@@ -75,6 +75,7 @@ func TestReviewOneIDInTwoChatsIsTwoMessages(t *testing.T) {
 		t.Run("revisions="+on, func(t *testing.T) {
 			t.Setenv("KARMAX_COMMS_REVISIONS", on)
 			chs, s, _ := accountsManager(t, false, "acct-a")
+			chs[0].perChat = true
 			a, b := said("1700.0001", "ana", "first chat", 0), said("1700.0001", "bob", "second chat", 0)
 			b.ChannelID = "C2"
 			deliverAll(t, chs[0], a, b)

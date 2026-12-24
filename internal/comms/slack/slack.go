@@ -665,3 +665,7 @@ func short(s string) string {
 	}
 	return s
 }
+
+// ChatScopedIDs: a Slack message's id is its timestamp, unique in its
+// conversation only (comms.ChatScopedIDs).
+func (c *Channel) ChatScopedIDs() bool { return true }
