@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -43,8 +44,35 @@ type Options struct {
 	// runs. News for it then waits, and goes as one when the turn is over;
 	// nil: never busy.
 	Busy func(to work.Owner, item string) bool
-	Now  func() time.Time
-	Log  *zap.Logger
+	// OneActor: exactly one of the owner and today's route acts on an event,
+	// as one stored row says (see actor.go); false: as before, where both may.
+	OneActor bool
+	// AtTheWire says which owners answer only through KARMAX's send, where
+	// who may answer is asked; nil: none, and questions are today's route's.
+	AtTheWire func(work.Owner) bool
+	// TakeUp is how long an owner has to take up news that asks nothing, and
+	// AnswerWait how long a person who asked waits for the owner's answer;
+	// then today's route acts. Zero: 30 and 2 minutes. With AnswerWait set,
+	// a person who waits gives the owner that long even without a Judge.
+	TakeUp     time.Duration
+	AnswerWait time.Duration
+	// UrgentWait is how long an owner has for what the screen (reflex) or
+	// the source calls urgent; zero: 2 minutes.
+	UrgentWait time.Duration
+	// SettleWait is how long today's route waits for an event's owner to be
+	// known; zero: 6 seconds.
+	SettleWait time.Duration
+	// BeginWait is how long an owner has to take a question up; one that has
+	// not begun by then loses it to today's route. Zero: 1 minute; below
+	// zero: no such wait, only AnswerWait (as 4de8e9c2 was).
+	BeginWait time.Duration
+	// Uptake says what an owner is doing with a question (uptake.go). Nil:
+	// nothing is known, and only the clock decides.
+	Uptake func(ctx context.Context, it work.Item, delivery string, given time.Time) Uptake
+	Now    func() time.Time
+	Log    *zap.Logger
+
+	kill func(at string) bool // tests: a crash at a write
 }
 
 // Desk is safe for concurrent use.
@@ -56,7 +84,14 @@ type Desk struct {
 	// mu lets one message out at a time. A second process is kept out by the
 	// row of the delivery.
 	mu sync.Mutex
+	// next is the earliest a promise may need the sweep (Next), as unix
+	// seconds; 0 when none is known. wake is told when it comes sooner.
+	next atomic.Int64
+	wake chan struct{}
 }
+
+// OneActor reports that one stored row says who acts on each event.
+func (d *Desk) OneActor() bool { return d != nil && d.o.OneActor }
 
 func New(rec Record, st *store.Store, o Options) *Desk {
 	if o.Now == nil {
@@ -65,7 +100,11 @@ func New(rec Record, st *store.Store, o Options) *Desk {
 	if o.Log == nil {
 		o.Log = zap.NewNop()
 	}
-	return &Desk{rec: rec, st: st, o: o, log: o.Log}
+	d := &Desk{rec: rec, st: st, o: o, log: o.Log, wake: make(chan struct{}, 1)}
+	if d.On() {
+		d.lapse() // actor.go: off and on again, nothing old is acted on
+	}
+	return d
 }
 
 // On reports whether claims are enforced.

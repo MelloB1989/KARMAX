@@ -49,10 +49,13 @@ type Agent struct {
 	boxes *mailboxes
 	// lanes take the mailboxes' place when KARMAX_COALESCE is set, and itemFor
 	// names the item an event is about. See lanes.go.
-	lanes    *lanes
-	itemFor  func(context.Context, bus.Event) string
-	laneDeps laneDeps
-	shadow   *laneShadow // see laneshadow.go; nil is none
+	lanes     *lanes
+	itemFor   func(context.Context, bus.Event) string
+	matterOf  func(context.Context, bus.Event) string // matter.go
+	workNote  func(bus.Event) string                  // matter.go
+	answering bool                                    // matter.go
+	laneDeps  laneDeps
+	shadow    *laneShadow // see laneshadow.go; nil is none
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -92,7 +95,8 @@ type Agent struct {
 	conversations *Conversations
 
 	// Communication send function (injected to avoid circular imports)
-	commsSend func(channelID, target, content string) error
+	commsSend        func(channelID, target, content string) error
+	commsSendContext func(ctx context.Context, channelID, target, content string) error
 	// statusSend sends turn-status notices; see SetStatusSend.
 	statusSend func(channelID, target, content string) error
 	// Communication escalation function for permission requests and failures.
@@ -161,6 +165,21 @@ func NewAgent(def AgentDef, b *bus.Log, s *store.Store, mem *memory.Manager, age
 // to dispatch messages via communication channels.
 func (a *Agent) SetCommsSend(fn func(channelID, target, content string) error) {
 	a.commsSend = fn
+}
+
+// SetCommsSendContext injects the send a turn's own answer goes through,
+// with the turn's context: it says what the answer answers (comms' door).
+func (a *Agent) SetCommsSendContext(fn func(ctx context.Context, channelID, target, content string) error) {
+	a.commsSendContext = fn
+}
+
+// sendAnswer sends a turn's answer with its context.
+func (a *Agent) sendAnswer(ctx context.Context, channelID, target, content string) error {
+	if a.commsSendContext != nil {
+		return a.commsSendContext(ctx, channelID, target, content)
+	}
+	defer comms.Carry(ctx, target)()
+	return a.commsSend(channelID, target, content)
 }
 
 // SetStatusSend injects the send used for the agent's fixed turn-status
@@ -1090,13 +1109,13 @@ func (a *Agent) lentTools(evt bus.Event) []tools.Tool {
 // long for the chat's turn, or the caller gave up — is tried once more, and if
 // that is stopped too the operator is told it was not sent: a reply is never
 // dropped without a word.
-func (a *Agent) deliverFallbackReply(channelID, target, reply string) (sent bool) {
-	err := a.commsSend(channelID, target, reply)
+func (a *Agent) deliverFallbackReply(ctx context.Context, channelID, target, reply string) (sent bool) {
+	err := a.sendAnswer(ctx, channelID, target, reply)
 	var stopped *comms.StoppedError
 	if errors.As(err, &stopped) && (a.ctx == nil || a.ctx.Err() == nil) {
 		a.log.Info("reply stopped before it was sent; trying once more",
 			zap.String("channel", channelID), zap.Error(err))
-		err = a.commsSend(channelID, target, reply)
+		err = a.sendAnswer(ctx, channelID, target, reply)
 	}
 	if err == nil {
 		a.log.Info("delivered reply (model did not call comms.send)",
@@ -1185,7 +1204,8 @@ func (a *Agent) handleTurn(in turnInput) error {
 		userPrompt = batchPrompt(in.events, recentMem)
 		a.noteAccounts(in.events)
 	}
-	userPrompt = told(who, on, "beforeNote", func() string { return beforeNote(in.batch) }) + userPrompt +
+	userPrompt = told(who, on, "beforeNote", func() string { return beforeNote(in.batch) }) +
+		a.workNoteOf(in.events) + userPrompt +
 		told(who, on, "redeliveredNote", func() string { return redeliveredNote(in.batch) })
 
 	// Inject coding session context
@@ -1294,7 +1314,11 @@ func (a *Agent) handleTurn(in turnInput) error {
 		}
 		turnCtx = WithLateReply(turnCtx, late)
 		turnCtx = a.laneContext(turnCtx, in.batch)
+		turnCtx, leaveMatter := a.matterContext(turnCtx, in.events)
+		turnCtx, unCarry := a.answeringContext(turnCtx, in.events)
+		defer unCarry()
 		response, toolCalls, err := brain.ProcessMessageWithheld(turnCtx, userPrompt, lent, nil)
+		leaveMatter()
 		answered.Store(err == nil)
 		turnCancel()
 		ackCancel()
@@ -1389,7 +1413,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			}
 			reply := strings.TrimSpace(response)
 			if karmaxChannelID != "" && reply != "" && !alreadyAnswered {
-				a.answerFrom(in.batch, karmaxChannelID, target, reply)
+				a.answerFrom(context.WithoutCancel(turnCtx), in.batch, karmaxChannelID, target, reply)
 			}
 		}
 

@@ -153,6 +153,7 @@ func (rt *KarmaxRuntime) runDueTasks(ctx context.Context) {
 type taskRounds struct {
 	mu      sync.Mutex
 	running map[string]bool
+	began   map[string]time.Time
 }
 
 func (r *taskRounds) start(id string) bool {
@@ -165,12 +166,17 @@ func (r *taskRounds) start(id string) bool {
 		return false
 	}
 	r.running[id] = true
+	if r.began == nil {
+		r.began = map[string]time.Time{}
+	}
+	r.began[id] = time.Now()
 	return true
 }
 
 func (r *taskRounds) done(id string) {
 	r.mu.Lock()
 	delete(r.running, id)
+	delete(r.began, id)
 	r.mu.Unlock()
 }
 

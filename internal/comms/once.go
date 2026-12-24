@@ -796,7 +796,7 @@ func Guarded(ctx context.Context, o Outgoing, send func(ctx context.Context) err
 		p.Done(err)
 		return err
 	}
-	err = send(wired)
+	err = Door(wired, Exit{Way: WayTool, Service: o.Service, Account: o.Account, Target: o.Target, Thread: o.Thread, Text: o.Text, Producer: o.Producer}, send) // door.go
 	p.Done(err)
 	return err
 }
