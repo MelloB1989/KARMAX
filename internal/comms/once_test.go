@@ -3,6 +3,7 @@ package comms
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -214,5 +215,29 @@ func TestEveryManagerPathGoesThroughTheGuard(t *testing.T) {
 	}
 	if err := m.SendFile("task", "wa", "chat-1", path); !errors.Is(err, ErrDuplicateSend) {
 		t.Fatalf("same file twice: %v, want ErrDuplicateSend", err)
+	}
+}
+
+type netTimeout struct{}
+
+func (netTimeout) Error() string   { return "i/o timeout" }
+func (netTimeout) Timeout() bool   { return true }
+func (netTimeout) Temporary() bool { return true }
+
+// Guarded runs a path's send under the guard: a network timeout leaves the
+// outcome unknown, so the same send is not made again blindly.
+func TestAGuardedSendThatTimedOutIsNotResent(t *testing.T) {
+	m, _, _ := onceManager(t)
+	defaultManager.Store(m)
+	calls := 0
+	send := func() error { calls++; return fmt.Errorf("post: %w", netTimeout{}) }
+	if err := Guarded(context.Background(), mail, send); err == nil {
+		t.Fatal("the timeout was not returned")
+	}
+	if err := Guarded(context.Background(), mail, send); !errors.Is(err, ErrUnknownOutcome) {
+		t.Fatalf("second try: %v, want ErrUnknownOutcome", err)
+	}
+	if calls != 1 {
+		t.Fatalf("the provider was called %d times, want once", calls)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -82,7 +83,8 @@ func (t *EmailTool) Execute(ctx context.Context, input map[string]any) (tools.To
 	if send == nil {
 		send = smtp.SendMail
 	}
-	if err := send(smtpHost+":"+smtpPort, auth, fromAddr, recipients, []byte(msg)); err != nil {
+	if err := comms.Guarded(ctx, comms.Outgoing{Service: "email", Account: fromAddr, Target: to, Text: subject + "\n" + body},
+		func() error { return send(smtpHost+":"+smtpPort, auth, fromAddr, recipients, []byte(msg)) }); err != nil {
 		return tools.ErrorResult(err), nil
 	}
 	t.sent.Record(tools.SentAs{Service: "email", Account: fromAddr, To: to, Action: "emailed", Text: subject})

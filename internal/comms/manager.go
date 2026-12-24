@@ -334,6 +334,9 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				}
 			}
 
+			// An edit says what it replaces; a deletion is kept as a record.
+			msg.Content = revisedContent(msg)
+
 			// Persist to store.
 			metaJSON, _ := json.Marshal(msg.Metadata)
 			if err := m.store.SaveChannelMessage(store.StoredChannelMessage{
@@ -390,7 +393,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					m.mu.Lock()
 					intercept := m.intercept
 					m.mu.Unlock()
-					if intercept != nil && intercept(ch.ID(), msg) {
+					if intercept != nil && msg.Revision.Kind != RevisionDeleted && intercept(ch.ID(), msg) {
 						done(m.store.KVDelete(pendingGroup, pending))
 						continue
 					}
@@ -417,7 +420,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			m.lastIncomingTargets[agentID][ch.ID()] = msg.ChannelID
 			intercept := m.intercept
 			m.mu.Unlock()
-			if intercept != nil && intercept(ch.ID(), msg) {
+			if intercept != nil && msg.Revision.Kind != RevisionDeleted && intercept(ch.ID(), msg) {
 				if m.durableAck && waits {
 					_ = m.store.KVDelete(pendingGroup, pending)
 				}
@@ -433,6 +436,34 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			done(m.published(agentID, ch, msg, pending))
 		}
 	}
+}
+
+// revisedContent is the text an inbound message is stored and published
+// with: an edit says which message it replaces, and a deletion is a record
+// that one was deleted. Anything else is its own text.
+func revisedContent(msg Message) string {
+	switch msg.Revision.Kind {
+	case RevisionEdited:
+		return fmt.Sprintf("(edited: this replaces message %s) %s", msg.Revision.Of, msg.Content)
+	case RevisionDeleted:
+		return fmt.Sprintf("(message %s was deleted)", msg.Revision.Of)
+	}
+	return msg.Content
+}
+
+// forget takes a deleted message's text out of the stored history, on the
+// account that received it, under either row id it may be stored with.
+func (m *Manager) forget(ch Channel, msg Message) error {
+	if m.store == nil || msg.Revision.Of == "" {
+		return nil
+	}
+	_, err := m.store.DB().Exec(`UPDATE channel_messages SET content = ? WHERE channel_id = ? AND id IN (?, ?)`,
+		"(deleted)", msg.ChannelID, ch.ID()+"/"+msg.Revision.Of, msg.Revision.Of)
+	if err != nil {
+		m.log.Error("could not take a deleted message out of the history",
+			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.Revision.Of), zap.Error(err))
+	}
+	return err
 }
 
 // storedMessageID is the row id of an inbound message: the provider's id on
@@ -498,6 +529,11 @@ func InboundEventID(channelID, messageID string) string {
 
 // publishInbound publishes an inbound message's event.
 func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) error {
+	if msg.Revision.Kind == RevisionDeleted {
+		// A deletion runs no turn: the message it names is taken out of
+		// the history later turns read, and nothing is published.
+		return m.forget(ch, msg)
+	}
 	// Surface metadata fields the proactive proxy uses for routing: group
 	// vs 1:1, chat display name, and whether the bot is being directly
 	// addressed (@-mentioned or replied-to) — the latter computed

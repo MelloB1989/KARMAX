@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os/exec"
+	"sort"
 	"strconv"
 	"time"
 
@@ -49,6 +50,10 @@ const (
 	firstSweepAfter = 20 * time.Second
 	sweepEvery      = 5 * time.Minute
 	wacliTimeout    = 60 * time.Second
+	// stuckAfter is how long a delivery may sit pending or retrying before it
+	// counts as abandoned: wacli's own retries end within a few minutes, so a
+	// row older than this was left behind by a wacli restart.
+	stuckAfter = 10 * time.Minute
 )
 
 // delivery is one of wacli's webhook delivery records.
@@ -60,6 +65,20 @@ type delivery struct {
 	MessageID string    `json:"message_id"`
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// stuck reports whether d is pending or retrying but has not moved for so
+// long that nothing will deliver it any more.
+func (d delivery) stuck(now time.Time) bool {
+	if d.Status != "pending" && d.Status != "retrying" {
+		return false
+	}
+	last := d.UpdatedAt
+	if last.IsZero() {
+		last = d.CreatedAt
+	}
+	return now.Sub(last) > stuckAfter
 }
 
 // redeliverMissed sweeps for missed messages now and then until the channel
@@ -78,18 +97,30 @@ func (w *WhatsAppChannel) redeliverMissed(ctx context.Context) {
 }
 
 // sweepMissed has wacli redeliver every message event to this channel's
-// webhook, in the window, that no delivery has landed.
+// webhook, in the window, that no delivery has landed: those that failed, and
+// those a wacli restart left pending or retrying. They go oldest first, so the
+// conversation arrives in the order it was had.
 func (w *WhatsAppChannel) sweepMissed(ctx context.Context) {
-	failed, err := w.deliveries(ctx, "--status", "failed", "--limit", "1000")
-	if err != nil {
-		w.log.Warn("could not ask wacli which deliveries failed; missed messages wait for the next sweep",
-			zap.String("channel_id", w.id), zap.Error(err))
-		return
-	}
 	now := time.Now()
+	var missed []delivery
+	for _, status := range []string{"failed", "pending", "retrying"} {
+		found, err := w.deliveries(ctx, "--status", status, "--limit", "1000")
+		if err != nil {
+			w.log.Warn("could not ask wacli which deliveries were missed; they wait for the next sweep",
+				zap.String("channel_id", w.id), zap.String("status", status), zap.Error(err))
+			return
+		}
+		for _, d := range found {
+			if d.Status == "failed" || d.stuck(now) {
+				missed = append(missed, d)
+			}
+		}
+	}
+	// wacli numbers deliveries as it makes them: by id is oldest first.
+	sort.Slice(missed, func(i, j int) bool { return missed[i].ID < missed[j].ID })
 	tried := map[string]bool{}
 	redelivered, failedAgain := 0, 0
-	for _, d := range failed {
+	for _, d := range missed {
 		// Messages only: a call that rang while the daemon was down is over.
 		if d.Event != "incoming_message" && d.Event != "outgoing_message" {
 			continue
@@ -107,7 +138,7 @@ func (w *WhatsAppChannel) sweepMissed(ctx context.Context) {
 				zap.String("channel_id", w.id), zap.Int("cap", maxRedeliveries))
 			break
 		}
-		landed, err := w.landed(ctx, d)
+		landed, err := w.landed(ctx, d, now)
 		if err != nil || landed {
 			continue
 		}
@@ -127,16 +158,16 @@ func (w *WhatsAppChannel) sweepMissed(ctx context.Context) {
 
 // landed reports whether any delivery of d's event reached the webhook: a
 // retry, or an earlier redelivery.
-func (w *WhatsAppChannel) landed(ctx context.Context, d delivery) (bool, error) {
+func (w *WhatsAppChannel) landed(ctx context.Context, d delivery, now time.Time) (bool, error) {
 	all, err := w.deliveries(ctx, "--query", d.MessageID, "--limit", "100")
 	if err != nil {
 		return false, err
 	}
 	for _, o := range all {
 		if o.WebhookID == d.WebhookID && o.Event == d.Event && o.MessageID == d.MessageID &&
-			o.Status != "failed" {
+			o.Status != "failed" && !o.stuck(now) {
 			// Delivered, or wacli still retrying it: either way not ours to
-			// send again.
+			// send again. One a restart left behind is not on its way.
 			return true, nil
 		}
 	}

@@ -46,4 +46,19 @@ func checkThreadReply(t *testing.T, h Harness) {
 	if len(got) != 1 || got[0] != p.ThreadOf(it) {
 		t.Fatalf("reply landed in %v, want thread %q", got, p.ThreadOf(it))
 	}
+	// A thread KARMAX starts itself: a second post under the id it returned
+	// lands in that same thread.
+	started, err := mgr.PostThread(context.Background(), ch.ID(), msg.ChannelID, "", "a new topic")
+	if err != nil {
+		t.Fatalf("start a thread: %v", err)
+	}
+	if started == "" {
+		return // the provider names no thread for a new post; nothing to follow
+	}
+	if _, err := mgr.PostThread(context.Background(), ch.ID(), msg.ChannelID, started, "more on it"); err != nil {
+		t.Fatalf("post in the started thread: %v", err)
+	}
+	if got := landed(); len(got) != 3 || got[1] != got[2] {
+		t.Fatalf("posts in a thread KARMAX started landed in %v, want the last two in one thread", got)
+	}
 }
