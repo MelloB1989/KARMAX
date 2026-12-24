@@ -155,7 +155,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 
 	response, toolCalls, tokens, err := m.session.ChatWithTurnTools(ctx, userMessage, lent, withhold)
 	if err != nil {
-		return "", nil, fmt.Errorf("main model chat: %w", err)
+		return "", toolCalls, fmt.Errorf("main model chat: %w", err)
 	}
 	response = karmahelper.CleanContent(response)
 
@@ -178,7 +178,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 			zap.Int("output_tokens", tokens.OutputTokens),
 			zap.String("input_preview", truncateForLog(userMessage, 300)),
 		)
-		return "", nil, fmt.Errorf("main model returned empty response after retries and fallback")
+		return "", toolCalls, fmt.Errorf("main model returned empty response after retries and fallback")
 	}
 
 	// Use actual token counts from the provider when available,

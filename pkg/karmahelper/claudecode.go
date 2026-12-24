@@ -125,15 +125,12 @@ func (s *Session) chatViaClaudeCode(ctx context.Context, userMessage string, tur
 
 	text, err := run(ctx, ClaudeCodeTurn{Key: key, Kind: s.cfg.Kind, Prompt: prompt})
 	if err != nil {
-		return "", nil, TokenInfo{}, fmt.Errorf("claude-code: %w", err)
+		return "", reg.take(), TokenInfo{}, fmt.Errorf("claude-code: %w", err)
 	}
 	text = CleanContent(text)
 	s.history.Messages = append(s.history.Messages, models.AIMessage{Role: models.Assistant, Message: text})
 
-	var records []ToolCallRecord
-	if reg != nil {
-		records = reg.take()
-	}
+	records := reg.take()
 	// Token counts are the harness's own affair and are metered there. What
 	// is reported here is that a turn happened, and how long it took, so the
 	// meter still shows where the work went.
@@ -253,6 +250,9 @@ type turnRegistration struct {
 }
 
 func (r *turnRegistration) take() []ToolCallRecord {
+	if r == nil {
+		return nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := r.records
@@ -340,7 +340,7 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 		return tools.ErrorResult(verr), nil
 	}
 	res, err := t.Execute(ctx, input)
-	rec := ToolCallRecord{Name: name, Input: input, Result: res, Error: err}
+	rec := ToolCallRecord{Name: name, Input: input, Result: res, Error: err, said: err == nil && !res.IsError && sends(t)}
 	reg.mu.Lock()
 	reg.records = append(reg.records, rec)
 	reg.mu.Unlock()

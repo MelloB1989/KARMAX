@@ -205,6 +205,8 @@ func (s *Session) currentActor() string {
 type callRecorder struct {
 	mu    sync.Mutex
 	calls []ToolCallRecord
+	// said: a tool sent something to somebody during this turn.
+	said bool
 	// source is where the current turn came from.
 	source memory.Source
 }
@@ -232,16 +234,33 @@ func (c *callRecorder) sourced(ctx context.Context) context.Context {
 func (c *callRecorder) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.calls = nil
+	c.calls, c.said = nil, false
 }
 
 func (c *callRecorder) add(r ToolCallRecord) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.calls = append(c.calls, r)
+	c.calls, c.said = append(c.calls, r), c.said || r.said
 }
 
-// take returns this turn's calls and clears them.
+// sent reports whether a tool sent something to somebody since the last reset.
+// Such a turn is not started over when its model fails: what went out would go
+// out again.
+func (c *callRecorder) sent() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.said
+}
+
+// sends reports whether t is a tool that sends to people.
+func sends(t tools.Tool) bool {
+	_, as := t.(tools.SendsAsOperator)
+	return as || tools.CanonicalName(t.Manifest().Name) == "comms_send"
+}
+
 // acted reports whether any tool has run since the last reset, without
 // consuming the records.
 func (c *callRecorder) acted() bool {
@@ -253,7 +272,11 @@ func (c *callRecorder) acted() bool {
 	return len(c.calls) > 0
 }
 
+// take returns this turn's calls and clears them.
 func (c *callRecorder) take() []ToolCallRecord {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := c.calls
@@ -267,6 +290,7 @@ type ToolCallRecord struct {
 	Input  map[string]any
 	Result tools.ToolResult
 	Error  error
+	said   bool // it sent something to somebody
 }
 
 func NewSession(cfg SessionConfig, agentTools []tools.Tool) *Session {
@@ -389,15 +413,18 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 	if retries <= 0 {
 		retries = 3
 	}
-	resp, err := chatWithRetry(ctx, kai, &s.history, retries, s.rec.acted, gate)
+	resp, err := chatWithRetry(ctx, kai, &s.history, retries, s.rec, gate)
 	if err == nil {
 		// A gateway that pre-prompts the model with its OWN identity sometimes
 		// answers as that identity instead of as this agent. It arrives as a
 		// normal 200 with a well-formed body, so nothing on the error path sees
 		// it — caught here or it reaches the operator verbatim.
 		if isPersonaBreak(resp.AIResponse) && len(resp.ToolCalls) == 0 {
+			if s.rec.sent() {
+				return "", s.rec.take(), TokenInfo{}, errors.New("model answered out of character after it had sent something")
+			}
 			log.Printf("[karmahelper] the model answered as something other than this agent; retrying")
-			retry, rerr := chatWithRetry(ctx, kai, &s.history, 1, s.rec.acted, gate)
+			retry, rerr := chatWithRetry(ctx, kai, &s.history, 1, s.rec, gate)
 			switch {
 			case rerr == nil && !isPersonaBreak(retry.AIResponse):
 				return s.processResponse(retry)
@@ -409,7 +436,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 			}
 			// Returned as a failure rather than passed through: the operator
 			// reading "I'm <the gateway>" is the bug being fixed here.
-			return "", nil, TokenInfo{}, fmt.Errorf("model answered out of character and no path recovered it")
+			return "", s.rec.take(), TokenInfo{}, fmt.Errorf("model answered out of character and no path recovered it")
 		}
 		return s.processResponse(resp)
 	}
@@ -428,7 +455,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 	if isToolPassExhaustion(primaryErr) {
 		log.Printf("[karmahelper] tool passes exhausted; asking for an answer with tools off")
 		sanitizeHistory(&s.history)
-		if resp, ferr := chatWithRetry(ctx, buildEngine(s.cfg, nil, s.rec, s.currentActor), &s.history, 1, s.rec.acted, gate); ferr == nil {
+		if resp, ferr := chatWithRetry(ctx, buildEngine(s.cfg, nil, s.rec, s.currentActor), &s.history, 1, s.rec, gate); ferr == nil {
 			if strings.TrimSpace(CleanContent(resp.AIResponse)) != "" {
 				return s.processResponse(resp)
 			}
@@ -439,6 +466,9 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 
 	// --- Try fallback models ---
 	for i, fb := range s.cfg.FallbackModels {
+		if s.rec.sent() {
+			break
+		}
 		log.Printf("[karmahelper] trying fallback model %d: %s/%s", i+1, fb.Provider, fb.Model)
 
 		// A Claude Code fallback cannot be built as an API client: an unknown
@@ -455,6 +485,9 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 				return out, recs, info, nil
 			}
 			log.Printf("[karmahelper] fallback to claude-code failed: %v", ccErr)
+			for _, r := range recs {
+				s.rec.add(r)
+			}
 			continue
 		}
 		fbCfg := s.cfg
@@ -469,7 +502,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 		// Re-sanitize before each fallback attempt
 		sanitizeHistory(&s.history)
 
-		resp, err = chatWithRetry(ctx, fbKai, &s.history, 2, s.rec.acted, gate)
+		resp, err = chatWithRetry(ctx, fbKai, &s.history, 2, s.rec, gate)
 		if err == nil {
 			log.Printf("[karmahelper] fallback model %s/%s succeeded", fb.Provider, fb.Model)
 			return s.processResponseAs(resp, fb.Provider, fb.Model)
@@ -489,7 +522,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 	// not know about the harness, the store, or the CLI it shells out to.
 	// Tools are the one thing that cannot cross over, so a session that lent
 	// tools fails rather than quietly answering without them.
-	if fn := transportFallback(); fn != nil && len(turnTools) == 0 && isTransportFailure(primaryErr) {
+	if fn := transportFallback(); fn != nil && len(turnTools) == 0 && !s.rec.sent() && isTransportFailure(primaryErr) {
 		log.Printf("[karmahelper] every model shares a dead transport; trying the out-of-band fallback")
 		if out, ferr := fn(ctx, userMessage); ferr == nil {
 			return CleanContent(out), nil, TokenInfo{}, nil
@@ -498,7 +531,9 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 		}
 	}
 
-	return "", nil, TokenInfo{}, fmt.Errorf("all models failed, primary error: %w", primaryErr)
+	// With what the tools did before it failed, or the caller would think
+	// nothing was done and have it done again.
+	return "", s.rec.take(), TokenInfo{}, fmt.Errorf("all models failed, primary error: %w", primaryErr)
 }
 
 // TransportFallback answers a prompt over a path independent of the configured
@@ -862,10 +897,13 @@ func withEarlierPasses(streamed, final string) string {
 
 // chatWithRetry retries a completion that failed or came back empty. acted,
 // when set, says whether the attempt ran any tools: see the empty-response case.
-func chatWithRetry(ctx context.Context, kai engine, history *models.AIChatHistory, maxRetries int, acted func() bool, gate *streamGate) (*models.AIChatResponse, error) {
+func chatWithRetry(ctx context.Context, kai engine, history *models.AIChatHistory, maxRetries int, rec *callRecorder, gate *streamGate) (*models.AIChatResponse, error) {
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
+			if rec.sent() {
+				return nil, fmt.Errorf("not tried again, because something was already sent: %w", lastErr)
+			}
 			backoff := time.Duration(1<<uint(attempt-1)) * time.Second // 1s, 2s, 4s
 			log.Printf("[karmahelper] retry %d/%d after %v (last error: %v)", attempt, maxRetries, backoff, lastErr)
 
@@ -889,7 +927,7 @@ func chatWithRetry(ctx context.Context, kai engine, history *models.AIChatHistor
 			// times across three models, 52 seconds, and every retry ran the
 			// turn's tools again, so a hand-off would have been handed off
 			// five times.
-			if resp != nil && cleaned == "" && acted != nil && acted() {
+			if resp != nil && cleaned == "" && rec.acted() {
 				return resp, nil
 			}
 			if resp != nil && cleaned == "" {
@@ -1104,6 +1142,7 @@ func execTool(ctx context.Context, t tools.Tool, input map[string]any, rec *call
 			Input:  input,
 			Result: result,
 			Error:  err,
+			said:   err == nil && !result.IsError && sends(t),
 		})
 	}
 	if err != nil {
