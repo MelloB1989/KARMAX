@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
@@ -422,7 +423,14 @@ func (a *Actor) reply(ctx context.Context, _ connectorkit.Credentials, in map[st
 	var out struct {
 		HTMLURL string `json:"html_url"`
 	}
-	if _, err := callAt(ctx, acc.APIBase(), tok, "POST", path, "", payload, &out); err != nil {
+	o := comms.Outgoing{Service: "github", Account: acc.Name(), Target: tg.ref(), Thread: str(in, "in_reply_to"), Text: body}
+	if o.Thread == "" || o.Thread == "0" {
+		o.Thread, o.Check = "", commented(acc, tok, tg, body)
+	}
+	if err := comms.Guarded(ctx, o, func() error {
+		_, err := callAt(ctx, acc.APIBase(), tok, "POST", path, "", payload, &out)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	a.told(acc, action, tg, out.HTMLURL, body)
@@ -459,8 +467,12 @@ func (a *Actor) review(ctx context.Context, _ connectorkit.Credentials, in map[s
 		HTMLURL string `json:"html_url"`
 		State   string `json:"state"`
 	}
-	if _, err := callAt(ctx, acc.APIBase(), tok, "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", tg.repo(), tg.number),
-		"", payload, &out); err != nil {
+	if err := comms.Guarded(ctx, comms.Outgoing{Service: "github", Account: acc.Name(), Target: tg.ref(),
+		Text: "review " + event + " " + str(in, "sha") + "\n" + body}, func() error {
+		_, err := callAt(ctx, acc.APIBase(), tok, "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", tg.repo(), tg.number),
+			"", payload, &out)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	a.told(acc, action, tg, out.HTMLURL, body)
@@ -505,6 +517,31 @@ func (a *Actor) merge(ctx context.Context, _ connectorkit.Credentials, in map[st
 	a.told(acc, "merged", tg, link, "")
 	return map[string]any{"as": acc.Name(), "merged": out.Merged, "sha": out.SHA, "method": method,
 		"message": out.Message, "url": link}, nil
+}
+
+// commented asks GitHub whether the account left this comment on the issue
+// or pull request since a moment: how a comment whose post timed out is
+// settled instead of posted twice.
+func commented(acc Account, tok string, tg target, body string) func(context.Context, time.Time) (bool, error) {
+	return func(ctx context.Context, since time.Time) (bool, error) {
+		var got []struct {
+			Body string `json:"body"`
+			User struct {
+				Login string `json:"login"`
+			} `json:"user"`
+		}
+		path := fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100&since=%s", tg.repo(), tg.number,
+			url.QueryEscape(since.UTC().Format(time.RFC3339)))
+		if _, err := callAt(ctx, acc.APIBase(), tok, "GET", path, "", nil, &got); err != nil {
+			return false, err
+		}
+		for _, c := range got {
+			if strings.EqualFold(c.User.Login, acc.Login) && strings.TrimSpace(c.Body) == strings.TrimSpace(body) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
 }
 
 // allowedMethod is GitHub's own default among what the repository allows.
