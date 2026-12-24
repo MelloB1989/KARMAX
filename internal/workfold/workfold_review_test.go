@@ -154,7 +154,7 @@ func TestDoneAgainKeepsTheRestOfTheDocument(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mm := ManagerMemory{M: m, Shown: func(context.Context, string) (bool, error) { return true, nil }}
+	mm := ManagerMemory{M: m}
 	r.f = New(Config{Now: r.c.Now}, r.e, r.j, mm, nil)
 	r.j.lasts["pick the queue"] = "The retries go through two queues."
 	r.c.Add(11 * time.Minute)
