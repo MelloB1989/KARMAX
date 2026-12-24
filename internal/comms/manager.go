@@ -328,19 +328,29 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 			// An edit or deletion stands only when signed and made by the
 			// message's author or an admin of its room, and in order; one
 			// that came before its message waits for it.
-			if !m.admitRevision(ch, msg) {
+			// One that cannot be decided or applied yet is kept and taken
+			// again (revise.go); acknowledged only once it is kept.
+			if admitted, err := m.admitRevision(ch, msg); err != nil {
+				done(m.owe(ch, msg, err))
+				continue
+			} else if !admitted {
 				done(nil)
 				continue
 			}
 			if Revisions() && msg.Revision.Kind == RevisionEdited && m.store != nil {
-				err := m.applyEdit(ch, msg)
-				if err == nil {
-					m.revised(ch, msg)
+				if err := m.takeEdit(ch, msg); err != nil {
+					done(m.owe(ch, msg, err))
+					continue
 				}
+				done(nil)
+				continue
+			}
+			if err := m.applyHeld(ch, &msg); err != nil {
+				m.log.Error("could not apply an early edit or deletion; the provider must deliver the message again",
+					zap.String("channel_id", ch.ID()), zap.String("message_id", msg.ID), zap.Error(err))
 				done(err)
 				continue
 			}
-			m.applyHeld(ch, &msg)
 			pending := InboundEventID(ch.ID(), msg.ID)
 			wasPending := false
 			// Only a channel that waits for Done can have the provider
@@ -490,14 +500,25 @@ func (m *Manager) forget(ch Channel, msg Message) error {
 	if m.store == nil || msg.Revision.Of == "" {
 		return nil
 	}
-	err := m.store.BlankChannelMessage(msg.ChannelID, []string{ch.ID() + "/" + msg.Revision.Of, msg.Revision.Of}, "(deleted)")
-	if err != nil {
+	if err := m.blank(ch, msg); err != nil {
 		m.log.Error("could not take a deleted message out of the history",
 			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.Revision.Of), zap.Error(err))
+		if Revisions() && msg.Revision.Of != msg.ID {
+			return m.owe(ch, msg, err)
+		}
+		return err
+	}
+	return nil
+}
+
+// blank empties a deleted message's stored text, then tells the Reviser.
+func (m *Manager) blank(ch Channel, msg Message) error {
+	err := m.store.BlankChannelMessage(msg.ChannelID, []string{ch.ID() + "/" + msg.Revision.Of, msg.Revision.Of}, "(deleted)")
+	if err != nil {
 		return err
 	}
 	if msg.Revision.Of != msg.ID { // a message deleted before it came was told of then (applyHeld)
-		m.revised(ch, msg)
+		return m.revised(ch, msg)
 	}
 	return nil
 }

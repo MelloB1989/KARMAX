@@ -125,8 +125,8 @@ func TestADeletionWhileMemoryIsDown(t *testing.T) {
 	}
 }
 
-// Durable ack on: blanking the message fails once; the provider delivers
-// the deletion again, and this time it is applied.
+// Durable ack on: blanking the message fails once; the deletion is kept,
+// acknowledged, and applied when it is taken again.
 func TestADeletionRedeliveredAfterAFullDisk(t *testing.T) {
 	t.Setenv("KARMAX_COMMS_REVISIONS", "1")
 	chs, s, _ := accountsManager(t, true, "acct-a")
@@ -135,15 +135,16 @@ func TestADeletionRedeliveredAfterAFullDisk(t *testing.T) {
 	if _, err := s.DB().Exec("CREATE TRIGGER full BEFORE UPDATE ON channel_messages BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END"); err != nil {
 		t.Fatal(err)
 	}
-	if err := handledBy(ch, deletion("d1", "m1", "ana", 2*time.Minute)); err == nil {
-		t.Error("the deletion failed and was acknowledged")
+	if err := handledBy(ch, deletion("d1", "m1", "ana", 2*time.Minute)); err != nil {
+		t.Errorf("acknowledged only once kept, and it was kept: %v", err)
+	}
+	if rows, _ := s.KVList(retryGroup); len(rows) != 1 {
+		t.Fatalf("a deletion that failed is kept %d times, want once", len(rows))
 	}
 	if _, err := s.DB().Exec("DROP TRIGGER full"); err != nil {
 		t.Fatal(err)
 	}
-	if err := handledBy(ch, deletion("d1", "m1", "ana", 2*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	defaultManager.Load().retryRevisions()
 	if got := storedText(t, s, "m1"); got != "(deleted)" {
 		t.Errorf("the deleted text is still kept: %q", got)
 	}
