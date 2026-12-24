@@ -20,7 +20,7 @@ import (
 )
 
 var memorySwitches = []string{"KARMAX_MEMORY_OUTBOX", "KARMAX_MEMORY_SCOPES", "KARMAX_MEMORY_RECONCILE", "KARMAX_MEMORY_CAPTURE",
-	"KARMAX_MEMORY_AUTOFILES", "KARMAX_MEMORY_AUTOFILES_MAX", "KARMAX_WORK", "KARMAX_WORK_CLAIMS",
+	"KARMAX_MEMORY_FACTS", "KARMAX_MEMORY_AUTOFILES", "KARMAX_MEMORY_AUTOFILES_MAX", "KARMAX_WORK", "KARMAX_WORK_CLAIMS",
 	"GITLOOM_API_KEY", "GITLOOM_BASE_URL"}
 
 // memoryRuntime has a home of its own, a memory in its database, and every
@@ -85,7 +85,7 @@ func TestMemoryOffIsOff(t *testing.T) {
 	h := rt.newMemoryHost(decided(&calls, "keep"))
 	h.ask = func(context.Context, string, string) (string, error) { t.Error("a model was asked"); return "", nil }
 	for _, v := range []string{"", "0", "true"} {
-		for _, k := range []string{"KARMAX_MEMORY_OUTBOX", "KARMAX_MEMORY_RECONCILE", "KARMAX_MEMORY_CAPTURE", "KARMAX_MEMORY_AUTOFILES"} {
+		for _, k := range []string{"KARMAX_MEMORY_OUTBOX", "KARMAX_MEMORY_RECONCILE", "KARMAX_MEMORY_CAPTURE", "KARMAX_MEMORY_AUTOFILES", "KARMAX_MEMORY_FACTS"} {
 			t.Setenv(k, v)
 		}
 		if jobs := h.jobs(); len(jobs) != 0 || h.record != nil {
@@ -355,6 +355,24 @@ func TestMemoryFoldsFinishedWork(t *testing.T) {
 	}
 }
 
+// The days a fact and those held are compared by are the operator's.
+func TestFactJudgeReadsTheOperatorsDay(t *testing.T) {
+	at := time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC)
+	for zone, want := range map[string]string{"Pacific/Kiritimati": "2026-12-21", "Pacific/Pago_Pago": "2026-12-20", "Pacific/Honolulu": "2026-12-20"} {
+		t.Setenv("KARMAX_TIMEZONE", zone)
+		var got string
+		j := factJudge{func(_ context.Context, state any, _ loopkit.Questions) (*loopkit.Decision, error) {
+			b, err := json.Marshal(state)
+			got = string(b)
+			return nil, errors.Join(err, memory.ErrNoJudgement)
+		}}
+		_, _ = j.Reconcile(context.Background(), memory.MemoryEntry{Content: "new", OccurredAt: at}, []memory.Candidate{{ID: "1", Text: "held", OccurredAt: at}})
+		if strings.Count(got, want) != 2 {
+			t.Errorf("%s: %s, want %s twice", zone, got, want)
+		}
+	}
+}
+
 func TestFactJudge(t *testing.T) {
 	held := []memory.Candidate{{ID: "1", Text: "The shop opens at nine."}, {ID: "2", Text: "The shop has two doors."}}
 	fact := memory.MemoryEntry{Content: "The shop opens at ten.", Source: memory.Internal("test")}
@@ -386,5 +404,107 @@ func TestFactJudge(t *testing.T) {
 	}
 	if _, err := (factJudge{answer("maybe", "same")}).Reconcile(context.Background(), fact, held); err == nil {
 		t.Error("an answer nobody offered was taken")
+	}
+}
+
+// KARMAX_MEMORY_FACTS turns the memory rules on for the manager and for every
+// loop that reads chats, and unset it does for none.
+func TestMemoryFactsSwitch(t *testing.T) {
+	for v, want := range map[string]memory.FactsMode{"": memory.FactsOff, "1": memory.FactsHere, "told": memory.FactsTold, "mark": memory.FactsMark} {
+		rt := memoryRuntime(t)
+		t.Setenv("KARMAX_MEMORY_FACTS", v)
+		h := rt.newMemoryHost(nil)
+		if jobs := h.jobs(); len(jobs) != 0 {
+			t.Errorf("%q starts %d jobs", v, len(jobs))
+		}
+		if got := h.manager().Facts(); got != want {
+			t.Errorf("%q: the manager's rules are %v, want %v", v, got, want)
+		}
+	}
+}
+
+func TestChatBoundary(t *testing.T) {
+	rt := memoryRuntime(t)
+	if chatBoundary(rt.store, "whatsapp", zap.NewNop()) != nil {
+		t.Error("a boundary without the record of work")
+	}
+	t.Setenv("KARMAX_WORK", "shadow")
+	e := work.New(rt.store, work.Options{Mode: work.Shadow})
+	if _, err := e.SetMapping(context.Background(), work.AccountKey("gchat", "ops@acme.example"), "acme"); err != nil {
+		t.Fatal(err)
+	}
+	of := chatBoundary(rt.store, "gchat", zap.NewNop())
+	for account, want := range map[string]string{"ops@acme.example": "acme", "someone@other.example": "", "": ""} {
+		if got := of(chatmemory.Chat{ID: "spaces/A", Account: account}); got != want {
+			t.Errorf("%q: %q, want %q", account, got, want)
+		}
+	}
+}
+
+// oneChat is a service with one message in one group, and a memory that notes
+// how it was told of it.
+type oneChat struct {
+	at      time.Time
+	learned []memory.Said
+	recalls int
+}
+
+func (o *oneChat) Chats(context.Context) ([]chatmemory.Chat, error) {
+	return []chatmemory.Chat{{ID: "spaces/A", Name: "Harbour", IsGroup: true, Account: "ops@acme.example", LastMessageAt: o.at}}, nil
+}
+func (o *oneChat) Messages(_ context.Context, c chatmemory.Chat, after chatmemory.Cursor, _ int) ([]chatmemory.Message, error) {
+	if !after.At.Before(o.at) {
+		return nil, nil
+	}
+	return []chatmemory.Message{{ID: "m1", Chat: c.ID, Sender: "users/7", SenderName: "Robin", Content: "the harbour desk opens at nine", At: o.at}}, nil
+}
+func (o *oneChat) Name(context.Context, string) string { return "" }
+func (o *oneChat) Recall(context.Context, memory.Query, memory.Asker) (memory.Recalled, error) {
+	o.recalls++
+	return memory.Recalled{}, nil
+}
+func (o *oneChat) SourceOfFacts([]string) memory.Source             { return memory.Source{} }
+func (o *oneChat) Write(memory.MemoryEntry) error                   { return nil }
+func (o *oneChat) ForgetFact(context.Context, string) (bool, error) { return false, nil }
+func (o *oneChat) Unsay(context.Context, memory.Source) error       { return nil }
+func (o *oneChat) Learn(_ context.Context, s ...memory.Said) error {
+	o.learned = append(o.learned, s...)
+	return nil
+}
+
+type quietKit struct{ loopkit.Kit }
+
+func (quietKit) Logf(string, ...any) {}
+
+// A chat's messages reach memory as who said what only with the switch, and
+// under the company its account is mapped to.
+func TestChatMemoryLoopFollowsTheFactsSwitch(t *testing.T) {
+	for _, facts := range []string{"", "mark", "1"} { // mark keeps notes, as unset does
+		on := facts == "1"
+		rt := memoryRuntime(t)
+		t.Setenv("KARMAX_WORK", "shadow")
+		t.Setenv("KARMAX_MEMORY_FACTS", facts)
+		if _, err := work.New(rt.store, work.Options{Mode: work.Shadow}).SetMapping(context.Background(), work.AccountKey("gchat", "ops@acme.example"), "acme"); err != nil {
+			t.Fatal(err)
+		}
+		o := &oneChat{at: time.Now().Add(-2 * time.Hour)}
+		var loop loopkit.Loop
+		env := map[string]string{"KARMAX_GCHAT_MEMORY_SINCE": time.Now().AddDate(0, 0, -3).Format("2006-01-02")}
+		reply := `{"facts":[{"line":1,"fact":"The harbour desk opens at nine.","about":"harbour desk","matter":"opening hours","value":"nine","asked":[],"kind":"stated","until":""}]}`
+		if !on {
+			reply = `{"ops":[]}`
+		}
+		gchatMemory.start(chatMemoryDeps{Store: rt.store, Memory: o, Getenv: func(k string) string { return env[k] }, Home: t.TempDir(),
+			Extract: func(context.Context, string, string) (string, error) { return reply, nil },
+			Log:     zap.NewNop(), Covered: newMemorySync(), Register: func(l loopkit.Loop) { loop = l }}, o, nil, nil)
+		if err := loop.Run(context.Background(), quietKit{}); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case !on && (len(o.learned) != 0 || o.recalls == 0):
+			t.Errorf("not on: learned %+v after %d recalls, want the old way", o.learned, o.recalls)
+		case on && (len(o.learned) != 1 || len(o.learned[0].Claims) != 1 || o.learned[0].Source.Boundary != "acme"):
+			t.Errorf("on: learned %+v, want one claim of acme's", o.learned)
+		}
 	}
 }

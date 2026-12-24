@@ -16,40 +16,74 @@ import (
 )
 
 // endStore keeps documents and ends them as GitLoom does: a TTL counts from
-// the day the memory is about, and only without one from the write.
+// the day the memory is about, and only without one from the write, and a
+// write that leaves the TTL or the day out keeps the stored one.
 type endStore struct {
 	mu   sync.Mutex
+	down bool // takes no change
 	docs map[string]endDoc
 	ttls []string // as sent
+	log  []string // paths written, and "-" and those removed, in order
 }
 
 type endDoc struct {
 	content   string
 	from, end time.Time
+
+	Tags, Cues, Related []string
+	Confidence          float64
 }
 
 func (s *endStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.down && r.Method != http.MethodGet && r.URL.Path == "/v1/memories" {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		writeJSON(w, map[string]any{"error": map[string]any{"code": "down", "message": "down"}})
+		return
+	}
+	reply := func(p string, d endDoc) map[string]any {
+		out := map[string]any{"path": p, "content": d.content, "updated_at": time.Now().Unix(), "occurred_at": d.from.Unix(), "score": 0.5,
+			"user_tags": d.Tags, "cues": d.Cues, "related": d.Related, "confidence": d.Confidence}
+		if !d.end.IsZero() {
+			out["expires_at"] = d.end.Unix()
+		}
+		return out
+	}
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/memories":
 		var b struct {
 			Memories []struct {
-				Path, Content, TTL string
-				OccurredAt         int64 `json:"occurred_at"`
+				Path, Content, TTL  string
+				OccurredAt          int64 `json:"occurred_at"`
+				Tags, Cues, Related []string
+				Confidence          float64
 			}
 		}
 		_ = decodeJSON(r, &b)
 		for _, m := range b.Memories {
-			d := endDoc{content: m.Content, from: time.Now()}
-			if m.OccurredAt != 0 {
+			had, there := s.docs[m.Path]
+			d := endDoc{content: m.Content, from: time.Now(), Tags: m.Tags, Cues: m.Cues, Related: m.Related, Confidence: m.Confidence}
+			switch {
+			case m.OccurredAt != 0:
 				d.from = time.Unix(m.OccurredAt, 0)
+			case there:
+				d.from = had.from
 			}
 			d.end = ttlExpiry(m.TTL, d.from)
+			if m.TTL == "" && there && !had.end.IsZero() {
+				d.end = d.from.Add(had.end.Sub(had.from))
+			}
 			s.docs[m.Path] = d
-			s.ttls = append(s.ttls, m.TTL)
+			s.ttls, s.log = append(s.ttls, m.TTL), append(s.log, m.Path)
 		}
 		writeJSON(w, map[string]any{"written": len(b.Memories)})
+	case r.Method == http.MethodDelete:
+		for _, p := range strings.Split(r.URL.Query().Get("path"), ",") {
+			delete(s.docs, p)
+			s.log = append(s.log, "-"+p)
+		}
+		writeJSON(w, map[string]any{"status": "accepted"})
 	case strings.HasPrefix(r.URL.Path, "/v1/memories"):
 		p := r.URL.Query().Get("path")
 		d, ok := s.docs[p]
@@ -58,26 +92,32 @@ func (s *endStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, map[string]any{"error": map[string]any{"code": "not_found", "message": "none"}})
 			return
 		}
-		out := map[string]any{"path": p, "content": d.content, "updated_at": time.Now().Unix(), "occurred_at": d.from.Unix()}
-		if !d.end.IsZero() {
-			out["expires_at"] = d.end.Unix()
+		writeJSON(w, reply(p, d))
+	case strings.HasPrefix(r.URL.Path, "/v1/retrieve"):
+		hits := []any{}
+		for p, d := range s.docs {
+			if (d.end.IsZero() || d.end.After(time.Now())) && matchScore(r.URL.Query().Get("q"), d.content) > 0 {
+				hits = append(hits, reply(p, d))
+			}
 		}
-		writeJSON(w, out)
+		writeJSON(w, map[string]any{"memories": hits, "rank": "fused"})
 	default:
 		writeJSON(w, map[string]any{"status": "ok", "memories": []any{}})
 	}
 }
 
 // With nothing set a memory with an end is sent as it always was, in whole
-// days from now. With KARMAX_MEMORY_RECONCILE it ends when it was told to,
-// whatever day it is about, and stays so however often it is written again;
+// days from now. With KARMAX_MEMORY_RECONCILE or KARMAX_MEMORY_CAPTURE it ends
+// when it was told to, whatever day it is about, and stays so however often it is written again;
 // and so does one from before the switch.
 func TestWhenAMemoryEnds(t *testing.T) {
 	for _, outbox := range []string{"", "1"} {
-		for _, on := range []string{"", "1"} {
-			t.Run(fmt.Sprintf("outbox=%s/reconcile=%s", outbox, on), func(t *testing.T) {
+		for _, on := range []string{"", "RECONCILE", "CAPTURE"} {
+			t.Run(fmt.Sprintf("outbox=%s/%s", outbox, on), func(t *testing.T) {
 				t.Setenv("KARMAX_MEMORY_OUTBOX", outbox)
-				t.Setenv("KARMAX_MEMORY_RECONCILE", on)
+				if on != "" {
+					t.Setenv("KARMAX_MEMORY_"+on, "1")
+				}
 				st := &endStore{docs: map[string]endDoc{}}
 				srv := httptest.NewServer(st)
 				t.Cleanup(srv.Close)

@@ -92,6 +92,7 @@ type dayRig struct {
 	model  *eager
 	limit  DayLimit
 	alarms []CaptureDay
+	wrote  int
 }
 
 func newDayRig(t *testing.T) *dayRig {
@@ -102,13 +103,14 @@ func newDayRig(t *testing.T) *dayRig {
 // session writes one that ended a minute ago.
 func (r *dayRig) session(id string) {
 	r.t.Helper()
-	at := r.now.Add(-time.Minute)
+	r.wrote++ // no two at one moment, or the same words would be a copy
+	at := r.now.Add(-time.Minute - time.Duration(r.wrote)*time.Millisecond)
 	writeFixtures(r.t, r.dir, []session{{id: id, cwd: dirAcme, ended: at, lines: []rec{userLine(id, id+"-u", dirAcme, at, "something lasting")}}})
 }
 
 func (r *dayRig) capturer(mem CaptureMemory) *Capturer {
 	now := func() time.Time { return r.now }
-	return NewCapturer(CaptureConfig{Boundary: boundaryOf, State: r.kv, Limit: r.limit, Now: now,
+	return NewCapturer(CaptureConfig{Boundary: boundaryOf, State: r.kv, Limit: r.limit, MaxCalls: 1e6, Now: now,
 		Alarm: func(d CaptureDay) error { r.alarms = append(r.alarms, d); return nil }},
 		&SessionSource{Config: sessionconsult.Config{ClaudeDir: r.dir, Now: now, Alive: func(int) bool { return false }}},
 		r.model, mem, r.cur, nil)

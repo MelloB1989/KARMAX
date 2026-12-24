@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -214,11 +215,11 @@ func (m *Manager) settleOne(ctx context.Context, f *facts) (more bool, err error
 	if next == nil {
 		return m.settlePlain(ctx, f, sp)
 	}
-	t, now := *next, f.now()
+	t, now, since := *next, f.now(), m.writes()
 	c := store.FactsChange{Namespace: m.namespace, Version: uuid.New().String(), At: now.UnixMilli()}
 	touched := map[string]bool{t.Question: true}
 	if t.Open&openQuestion != 0 {
-		of, near, err := m.compare(ctx, f, sp, t, true)
+		of, _, near, err := m.compare(ctx, f, sp, t, true)
 		if err != nil || len(near) > 0 {
 			return false, err
 		}
@@ -256,7 +257,7 @@ func (m *Manager) settleOne(ctx context.Context, f *facts) (more bool, err error
 		f.fill(sp, from)
 		f.fill(sp, to)
 		f.mu.Unlock()
-		_, err = m.commit(f, sp, now, &c, touched)
+		_, _, err = m.commit(f, sp, now, &c, touched, since, false)
 		return true, err
 	}
 	held, ended, near, err := m.againstPlain(ctx, f, t, true)
@@ -274,7 +275,10 @@ func (m *Manager) settleOne(ctx context.Context, f *facts) (more bool, err error
 		c.Names, sp.names = append(c.Names, ended...), append(sp.names, ended...)
 	}
 	f.mu.Unlock()
-	_, err = m.commit(f, sp, now, &c, touched)
+	_, stale, err := m.commit(f, sp, now, &c, touched, since, true, t.Text)
+	if stale { // asked again in its turn
+		f.forgetSpace(m.namespace)
+	}
 	return true, err
 }
 
@@ -310,7 +314,7 @@ func (m *Manager) settlePlain(ctx context.Context, f *facts, sp *space) (more bo
 	if i < 0 {
 		return false, nil
 	}
-	n := sp.names[i]
+	n, from := sp.names[i], m.writes()
 	c := store.FactsChange{Namespace: m.namespace, Version: uuid.New().String(), At: f.now().UnixMilli(), DropNames: []string{n.ID}}
 	path := n.Boundary
 	doc, err := m.load(ctx, path)
@@ -333,7 +337,9 @@ func (m *Manager) settlePlain(ctx context.Context, f *facts, sp *space) (more bo
 		}
 		c.Names = got.rows
 	}
-	return true, f.db.SaveFacts(c)
+	// When something like it was written meanwhile, it is asked again in its turn.
+	_, _, err = m.write(n.Means, from, true, func() (Saved, error) { return Saved{}, f.db.SaveFacts(c) })
+	return true, err
 }
 
 // comparing says how a statement is set against the plain memories.
@@ -344,6 +350,8 @@ type comparing struct {
 	message string                   // that it came in
 	but     store.NameRow            // itself, when it is one of them
 	may     func(from []Source) bool // which of them it may be compared with
+	near    []held                   // the closest, when they were looked for already
+	marks   []string                 // that say it ended, and go when it is held again
 }
 
 // compared is what a statement makes of the plain memories: same already says
@@ -361,13 +369,36 @@ func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparin
 	m.mu.Lock()
 	cfg := m.reconcileCfg.withDefaults()
 	m.mu.Unlock()
-	near := m.near(ctx, e, cfg.Candidates, how.may)
+	near := how.near
+	if near == nil {
+		near = m.near(ctx, e, cfg.Candidates, how.may)
+	}
+	near = slices.Clone(near)
+	if f.off&RuleLinkBySubject == 0 { // and those that name what it names
+		if names := namedIn("", e.Content); len(names) > 0 {
+			by := e
+			by.Content = strings.Join(names, " ")
+			for _, h := range m.near(ctx, by, askedLinked, how.may) {
+				if !slices.ContainsFunc(near, func(x held) bool { return x.path == h.path && factHash(x.fact.text()) == factHash(h.fact.text()) }) {
+					near = append(near, h)
+				}
+			}
+		}
+	}
 	near = slices.DeleteFunc(near, func(h held) bool {
 		return docKey(m.namespace, h.path) == how.but.Name && factHash(h.fact.text()) == factHash(how.but.Means)
 	})
 	at := EventTime(e)
 	if at.IsZero() || at.After(f.now()) {
 		at = f.now()
+	}
+	if f.off&RuleNearRepeat == 0 { // a repeat word for word is known without a model
+		for i := range near {
+			if nearSame(e.Content, near[i].fact.text()) && (!endsAsAWhole(near[i].path) || how.ends) {
+				c.same = &near[i]
+				return c, nil
+			}
+		}
 	}
 	for len(near) > 0 && len(c.was) < 3 {
 		shown := make([]Candidate, len(near))
@@ -382,6 +413,8 @@ func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparin
 		switch {
 		case i < 0:
 			return c, nil
+		case d.Verdict == VerdictSame && f.off&RuleDistinctValues == 0 && addsNumber(e.Content, near[i].fact.text()):
+			return c, nil // another number, date or amount is never the same
 		case d.Verdict == VerdictSame && d.P >= cfg.Same && endsAsAWhole(near[i].path) && !how.ends:
 			return c, nil // that one is forgotten some day, this is to stay
 		case d.Verdict == VerdictSame && d.P >= cfg.Same:
@@ -398,35 +431,167 @@ func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparin
 	return c, nil
 }
 
-// besides adds a plain memory beside those it is set against: one that says it
-// already is enough, and those that are no longer so are marked, never changed.
-func (m *Manager) besides(ctx context.Context, f *facts, e MemoryEntry) (Saved, error) {
-	c, err := m.old(ctx, f, e, comparing{ends: e.ExpiresAt != nil, settles: !f.outsider(e.Source), may: f.replaces(e.Source)})
+// besides is what a plain memory makes of those it is set against: one that
+// says it already is enough, and those that are no longer so are marked, never
+// changed. It is then added beside them, unless it is over itself.
+func (m *Manager) besides(ctx context.Context, f *facts, e MemoryEntry) (v verdict, err error) {
+	how := comparing{ends: e.ExpiresAt != nil, settles: !f.outsider(e.Source), may: f.replaces(e.Source)}
+	m.mu.Lock()
+	cfg := m.reconcileCfg.withDefaults()
+	m.mu.Unlock()
+	how.near = append([]held{}, m.near(ctx, e, cfg.Candidates, how.may)...)
+	if endsExactly() {
+		marks, newer, err := f.endedAs(m, e, how.may)
+		if err != nil {
+			return v, err
+		}
+		if newer {
+			return says("", "", e), nil // it was so then, and is known to be over
+		}
+		how.marks = marks
+		same := inTheWords(how.near, e)
+		if len(same) == 0 && f.off&RuleNearRepeat == 0 {
+			for _, h := range how.near {
+				if nearSame(e.Content, h.fact.text()) {
+					same = append(same, h)
+				}
+			}
+		}
+		if v := m.again(ctx, same, e); v.do != nil {
+			return f.holding(m, v, marks), nil
+		}
+	}
+	c, err := m.old(ctx, f, e, how)
 	if err != nil {
-		return Saved{}, err
+		return v, err
+	}
+	if e.over() {
+		if c.same != nil {
+			c.was = append(c.was, *c.same)
+		}
+		if !how.settles {
+			c.was = nil
+		}
+		return m.ended(f, c.was, e), nil
+	}
+	if c.same != nil && len(c.was) == 0 && endsExactly() {
+		if v := m.again(ctx, []held{*c.same}, e); v.do != nil { // it may end otherwise now
+			return f.holding(m, v, how.marks), nil
+		}
 	}
 	if c.same != nil && len(c.was) == 0 {
-		m.nowSays(c.same.path, c.same.fact.text())
-		return Saved{State: SaveSame, Of: c.same.path, Was: c.same.fact.text()}, nil
+		return verdict{do: func() (Saved, error) {
+			m.nowSays(c.same.path, c.same.fact.text())
+			return Saved{State: SaveSame, Of: c.same.path, Was: c.same.fact.text()}, nil
+		}}, nil
 	}
-	saved, err := m.add(e)
-	if err != nil {
+	v.do = func() (Saved, error) {
+		saved, err := m.add(e)
+		if err == nil && len(c.near) == 0 && len(c.was) > 0 {
+			saved.State, saved.Of, saved.Was = SaveReplaced, c.was[0].path, c.was[0].fact.text()
+		}
 		return saved, err
 	}
-	if len(c.near) > 0 {
-		err = f.opened(m, e)
-	} else if len(c.was) > 0 {
-		saved.State, saved.Of, saved.Was = SaveReplaced, c.was[0].path, c.was[0].fact.text()
-		err = f.note(m, c.rows)
+	v.after = func() (err error) {
+		if len(c.near) > 0 {
+			err = f.opened(m, e)
+		} else if len(c.was) > 0 {
+			err = f.note(m, c.rows)
+		}
+		if err != nil { // it is kept: only what it does to others is lost
+			m.log.Warn("memory: could not note what a fact makes of those held", zap.Error(err))
+		}
+		return nil
 	}
-	if err != nil { // it is kept: only what it does to others is lost
-		m.log.Warn("memory: could not note what a fact makes of those held", zap.Error(err))
+	return f.holding(m, v, how.marks), nil
+}
+
+// ended is the verdict that ends what is held, by a fact that is over: it is
+// marked, and shown as what was.
+func (m *Manager) ended(f *facts, was []held, e MemoryEntry) verdict {
+	saved := Saved{State: SaveOver}
+	var rows []store.NameRow
+	for _, h := range was {
+		rows = append(rows, f.endedRow(m, h.path, h.fact.text(), *e.ExpiresAt, toldAt+strconv.FormatInt(EventTime(e).UnixMilli(), 10)))
 	}
-	return saved, nil
+	if len(was) > 0 {
+		saved.Of, saved.Was = was[0].path, was[0].fact.text()
+	}
+	v := verdict{do: func() (Saved, error) { return saved, nil }}
+	if len(rows) > 0 {
+		v.after = func() error { return f.note(m, rows) } // nothing else says it, so a failure is told
+	}
+	return v
+}
+
+// endedAs are the marks that a fact in the words of e is no longer so, on the
+// memories it may take the place of. newer says that one was made of news later
+// than e.
+func (f *facts) endedAs(m *Manager, e MemoryEntry, may func(of []Source) bool) (marks []string, newer bool, err error) {
+	f.mu.Lock()
+	sp, err := f.space(m.namespace)
+	var names []store.NameRow
+	if err == nil {
+		names = slices.Clone(sp.names)
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return nil, false, err
+	}
+	at, hash := EventTime(e), factHash(strings.TrimSpace(prefixRe.ReplaceAllString(e.Content, "")))
+	for _, n := range names {
+		if n.Kind != nameEnded || factHash(n.Means) != hash {
+			continue
+		}
+		known, err := m.sourcesOf([]string{n.Name})
+		if err != nil {
+			return nil, false, err
+		}
+		if !may(known[n.Name][hash]) {
+			continue
+		}
+		told := n.At
+		if s, ok := strings.CutPrefix(n.Boundary, toldAt); ok { // At is the end it was given
+			told, _ = strconv.ParseInt(s, 10, 64)
+		}
+		newer = newer || at.Before(time.UnixMilli(told))
+		marks = append(marks, n.ID)
+	}
+	return marks, newer, nil
+}
+
+// toldAt goes before the time that a mark's news was told, where a mark has the
+// message it came in.
+const toldAt = "told:"
+
+// holding has a verdict also take off the marks that say the fact ended.
+func (f *facts) holding(m *Manager, v verdict, marks []string) verdict {
+	if len(marks) == 0 {
+		return v
+	}
+	after := v.after
+	v.after = func() error {
+		if err := f.unmark(m, marks); err != nil {
+			return err
+		}
+		if after != nil {
+			return after()
+		}
+		return nil
+	}
+	return v
+}
+
+func (f *facts) unmark(m *Manager, marks []string) error {
+	return f.noted(m, store.FactsChange{DropNames: marks})
 }
 
 // note stores what was found out about plain memories.
 func (f *facts) note(m *Manager, rows []store.NameRow) error {
+	return f.noted(m, store.FactsChange{Names: rows})
+}
+
+func (f *facts) noted(m *Manager, c store.FactsChange) error {
 	f.learning.Lock()
 	defer f.learning.Unlock()
 	f.mu.Lock()
@@ -435,7 +600,8 @@ func (f *facts) note(m *Manager, rows []store.NameRow) error {
 	if err != nil {
 		return err
 	}
-	return f.db.SaveFacts(store.FactsChange{Namespace: m.namespace, Version: uuid.New().String(), At: f.now().UnixMilli(), Names: rows})
+	c.Namespace, c.Version, c.At = m.namespace, uuid.New().String(), f.now().UnixMilli()
+	return f.db.SaveFacts(c)
 }
 
 // againstPlain sets a new statement against the plain memories, which know no
@@ -446,7 +612,7 @@ func (m *Manager) againstPlain(ctx context.Context, f *facts, t telling, probe b
 		return false, nil, nil, nil
 	}
 	how := comparing{probe: probe, ends: !t.Until.IsZero() || !t.Fades.IsZero(), message: t.Message, may: func(of []Source) bool { return len(of) == 0 || f.replaces(t.Source)(of) }}
-	how.settles = (t.Kind == KindStated || t.Kind == KindChanged || t.Kind == KindCorrected || t.Kind == KindEnded) && t.Heard.Sub(t.At) < 7*24*time.Hour
+	how.settles = t.states() && t.Heard.Sub(t.At) < 7*24*time.Hour
 	c, err := m.old(ctx, f, MemoryEntry{Content: t.whole(), Tags: []string{t.About, t.What}, Cues: t.Asked, Source: t.Source, OccurredAt: t.At}, how)
 	if err != nil {
 		return false, nil, nil, fmt.Errorf("memory: is it held already: %w", err)
@@ -476,6 +642,24 @@ func closest(text string, held []Candidate) []string {
 	var out []string
 	for _, h := range held[:min(len(held), aheadOf)] {
 		out = append(out, h.ID)
+	}
+	return out
+}
+
+// enders are, by plain document, the questions whose news ended it. f.mu is
+// held.
+func (sp *space) enders() map[string][]*question {
+	by := map[string]*question{}
+	for _, id := range sp.ids() {
+		for _, t := range sp.questions[id].said {
+			by[t.Message] = sp.questions[id]
+		}
+	}
+	out := map[string][]*question{}
+	for _, n := range sp.names {
+		if q := by[n.Boundary]; n.Kind == nameEnded && q != nil && !slices.Contains(out[n.Name], q) {
+			out[n.Name] = append(out[n.Name], q)
+		}
 	}
 	return out
 }

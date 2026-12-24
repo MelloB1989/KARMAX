@@ -222,12 +222,16 @@ func (p *plain) shown(doc string, x docFact, from []Source) (docFact, bool) {
 	}
 	if mark != "" {
 		x.body = mark + cmp.Or(x.body, x.header)
+		if day, _, ok := strings.Cut(x.header, " — "); ok && p.f.off&RuleOnePlace == 0 {
+			x.header = day // the heading repeats the old words, unmarked
+		}
 	}
 	return x, true
 }
 
-// saveClaims keeps a written note as the facts it holds. done is false for one
-// that is kept as it is.
+// saveClaims keeps a written note as the facts it holds, and what of it they
+// do not hold and may not be dropped beside them. done is false for one that
+// is kept as it is.
 func (m *Manager) saveClaims(ctx context.Context, f *facts, e MemoryEntry) (saved Saved, done bool, err error) {
 	if !e.Source.Known() {
 		return Saved{}, false, nil // nobody said it: it settles nothing
@@ -237,31 +241,44 @@ func (m *Manager) saveClaims(ctx context.Context, f *facts, e MemoryEntry) (save
 	case err != nil:
 		f.log.Warn("memory: a note could not be taken apart; it is kept as it is", zap.Error(err))
 		return Saved{}, false, nil
-	case read.Drop != "" && !e.Pinned:
+	case e.Pinned || read.Drop == "" && len(read.Claims) == 0 && read.Note.IsZero():
+		return Saved{}, false, nil
+	}
+	if f.off&RuleOwnWords == 0 {
+		m.words(e, &read)
+	}
+	if read.Drop != "" {
 		for i := range read.Claims {
 			read.Claims[i].ifHeld = true
 		}
-		if len(read.Claims) > 0 {
-			if saved, err = m.saveFacts(ctx, f, e, read.Claims); err != nil || saved.State != SaveDropped {
-				return saved, true, err
-			}
-		}
-		saved, err := f.logOnly(m, e) // KARMAX's own log still has it
-		saved.State, saved.Why = SaveDropped, read.Drop
-		return saved, true, err
-	case len(read.Claims) == 0 && read.Note.IsZero() || e.Pinned:
-		return Saved{}, false, nil
 	}
 	if len(read.Claims) > 0 {
 		if saved, err = m.saveFacts(ctx, f, e, read.Claims); err != nil {
 			return saved, true, err
 		}
 	}
+	var left split
+	if f.off&RuleEverySentence == 0 {
+		left = rest(e, read, f.off)
+	}
 	if !read.Note.IsZero() {
 		note, err := m.saveStory(ctx, f, e, read.Note)
 		if err != nil || saved.State == "" || saved.State == SaveDropped {
 			return note, true, err
 		}
+		left = split{} // the whole note is kept
+	}
+	if len(left.keep)+len(left.status) > 0 {
+		got, err := m.keepRest(ctx, f, e, left)
+		if err != nil || saved.State == "" || saved.State == SaveDropped {
+			return got, true, err
+		}
+		return saved, true, nil
+	}
+	if saved.State == "" || saved.State == SaveDropped {
+		saved, err := f.logOnly(m, e) // KARMAX's own log still has it
+		saved.State, saved.Why = SaveDropped, cmp.Or(read.Drop, "nothing in it is kept")
+		return saved, true, err
 	}
 	return saved, true, nil
 }
@@ -273,9 +290,7 @@ func (m *Manager) saveStory(ctx context.Context, f *facts, e MemoryEntry, until 
 		until = earliest(until, *e.ExpiresAt)
 	}
 	e.EndsApart, e.ExpiresAt = true, &until
-	m.deciding.Lock()
-	defer m.deciding.Unlock()
-	return m.besides(ctx, f, e)
+	return m.saveJudged(ctx, f, e)
 }
 
 func (m *Manager) saveFacts(ctx context.Context, f *facts, e MemoryEntry, claims []Claim) (Saved, error) {

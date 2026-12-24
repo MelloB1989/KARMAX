@@ -103,6 +103,7 @@ type readers struct {
 	open   string // the company whose staff may read the answer too
 	left   bool   // one of them has left: nobody is told anything
 	now    time.Time
+	query  string // what is asked, if anything
 }
 
 func (f *facts) readers(a Asker, now time.Time) (readers, error) {

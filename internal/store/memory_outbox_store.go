@@ -12,6 +12,7 @@ const (
 	OutboxSaved       = "saved"
 	OutboxSettled     = "settled" // a later change made it moot
 	OutboxQuarantined = "quarantined"
+	OutboxEnded       = "ended" // it was over before it was sent
 )
 
 // MemoryOutboxRow is one change to one fact, on its way to GitLoom.
@@ -185,6 +186,14 @@ func (s *Store) WaitingMemory() (n int, err error) {
 	return
 }
 
+// EndedMemory counts the rows that were over before they were sent.
+func (s *Store) EndedMemory() (n int, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	err = s.queryRow(`SELECT COUNT(*) FROM memory_outbox WHERE status = ?`, OutboxEnded).Scan(&n)
+	return
+}
+
 // ReleaseMemoryOutbox makes every waiting row due, once an outage is over.
 func (s *Store) ReleaseMemoryOutbox(now int64) error {
 	s.mu.Lock()
@@ -193,11 +202,15 @@ func (s *Store) ReleaseMemoryOutbox(now int64) error {
 	return err
 }
 
-// PruneMemoryOutbox removes finished rows older than before.
+// PruneMemoryOutbox removes finished rows older than before. One that was over
+// before it was sent stays while a write of its memory from before it was done
+// is unsaved: that may be the one that ends what is held.
 func (s *Store) PruneMemoryOutbox(before int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.exec(`DELETE FROM memory_outbox WHERE status IN (?, ?) AND done_at < ?`, OutboxSaved, OutboxSettled, before)
+	_, err := s.exec(`DELETE FROM memory_outbox WHERE done_at < ? AND (status IN (?, ?) OR status = ? AND NOT EXISTS (
+		SELECT 1 FROM memory_outbox u WHERE u.namespace = memory_outbox.namespace AND u.status IN (?, ?, ?) AND u.created_at <= memory_outbox.done_at))`,
+		before, OutboxSaved, OutboxSettled, OutboxEnded, OutboxPending, OutboxPosted, OutboxQuarantined)
 	return err
 }
 

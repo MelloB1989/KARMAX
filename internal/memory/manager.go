@@ -44,7 +44,9 @@ type Manager struct {
 	// held. See reconcile.go; deciding serialises it.
 	reconcile    Reconciler
 	reconcileCfg ReconcileConfig
-	deciding     sync.Mutex
+	deciding     sync.Mutex // see deciding.go; it guards the two below
+	wroteN       int
+	lately       []wrote
 	scopes       Scoping
 	// facts, when on, keeps what people said and what is so. See facts.go.
 	facts *facts
@@ -172,6 +174,9 @@ const (
 	SaveLogged SaveState = "logged"
 	// SaveDropped: nothing in it is to be kept, a joke for one.
 	SaveDropped SaveState = "dropped"
+	// SaveOver: its end was past, so it was not stored. Of is the memory it
+	// ended or corrected all the same, if any.
+	SaveOver SaveState = "over"
 )
 
 // Saved is the outcome of a write.
@@ -189,7 +194,7 @@ type Saved struct {
 // Save stores one memory and says what became of it.
 func (m *Manager) Save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	saved, err := m.save(ctx, entry)
-	if err == nil && saved.State != SaveSame && entry.ExpiresAt != nil && !m.KeepsExpiry(entry) {
+	if err == nil && saved.State != SaveSame && saved.State != SaveOver && entry.ExpiresAt != nil && !m.KeepsExpiry(entry) {
 		saved.ExpiryLost = true
 		m.log.Warn("memory: the store does not keep an expiry here; this fact is stored for good",
 			zap.String("category", entry.Category), zap.Time("expiry", *entry.ExpiresAt))
@@ -222,25 +227,20 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	rules := m.rules()
 	if rules.on() && rules.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
 		return rules.logOnly(m, entry)
-	} else if rules.on() && rules.Read != nil {
+	} else if rules.on() && rules.Read != nil && rules.Mode != FactsMark {
 		if saved, done, err := m.saveClaims(ctx, rules, entry); done {
+			if err == nil && saved.State != SaveDropped {
+				err = m.overNotes(ctx, entry)
+			}
 			return saved, err
 		}
 	}
 
 	m.mu.Lock()
-	decider, cfg := m.reconcile, m.reconcileCfg.withDefaults()
+	compares := m.reconcile != nil || rules.on() || endsExactly()
 	m.mu.Unlock()
-	if !IsLoopLog(entry) && (decider != nil || rules.on()) {
-		// Held until the fact is written, or two at once would each be new.
-		m.deciding.Lock()
-		defer m.deciding.Unlock()
-		if rules.on() {
-			return m.besides(ctx, rules, entry)
-		}
-		if saved, done, err := m.reconciled(ctx, decider, cfg, &entry); done {
-			return saved, err
-		}
+	if compares && !IsLoopLog(entry) {
+		return m.saveJudged(ctx, rules, entry)
 	}
 	return m.add(entry)
 }
@@ -299,7 +299,7 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 			} else if n := m.remote.openLogPart(path); n > 1 {
 				kind, path = rowPart, logPart(path, n)
 			}
-			id, err := out.queue(m, kind, path, entry, nil, nil)
+			id, err := out.queue(m.namespace, m.agentID, kind, path, entry, nil, nil)
 			if err == nil {
 				return Saved{State: SaveQueued, ID: id}, nil
 			}

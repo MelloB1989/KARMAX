@@ -36,15 +36,25 @@ const (
 	// FactsTold: a fact is used where every reader was told it, in whichever
 	// chat, or where all staff may read what was said.
 	FactsTold
+	// FactsMark: a note is kept as it is, as without the rules; only what it
+	// makes out of date is marked and ended, and a repeat in nearly the same
+	// words is not kept again. A fact is used where it was said, as FactsHere.
+	FactsMark
 )
 
-// FactsFromEnv is KARMAX_MEMORY_FACTS: 1, or told for the wider audience.
+// Learns reports the modes that keep facts apart from notes: Learn is for them.
+func (f FactsMode) Learns() bool { return f == FactsHere || f == FactsTold }
+
+// FactsFromEnv is KARMAX_MEMORY_FACTS: 1, told for the wider audience, or
+// mark to keep notes as they are and only mark what they make out of date.
 func FactsFromEnv() FactsMode {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_FACTS"))) {
 	case "1", "on":
 		return FactsHere
 	case "told":
 		return FactsTold
+	case "mark":
+		return FactsMark
 	}
 	return FactsOff
 }
@@ -100,8 +110,47 @@ type Claim struct {
 	// Asked are two or three ways to ask for it: what a search finds it by.
 	Asked []string
 
+	// From are the numbers of the note's sentences it comes from (see
+	// Sentences), and Words those sentences as they were written. Words are
+	// filled in by the memory from From; a reader need not.
+	From  []int
+	Words string
+
 	of     string // the question it answers, when that is known
 	ifHeld bool   // kept only if it ends or repeats something held
+}
+
+// LastDay is when something that is so until a day ends: with that day, where
+// loc is, one second before the first instant of the next day there. It is
+// zero for what is no day. Where a clock change skips midnight the next day
+// starts later than its midnight would ("America/Santiago" on 2026-09-06 at
+// 01:00), and where it repeats an hour at midnight, at the first of the two.
+func LastDay(day string, loc *time.Location) time.Time {
+	t, err := time.Parse(time.DateOnly, strings.TrimSpace(day)) // the date as written, not as loc moves its midnight
+	if err != nil {
+		return time.Time{}
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	y, m, d := t.Date()
+	next := time.Date(y, m, d+1, 0, 0, 0, 0, loc)
+	want := time.Date(y, m, d+1, 12, 0, 0, 0, time.UTC).Format(time.DateOnly)
+	dayOf := func(x time.Time) string { return x.In(loc).Format(time.DateOnly) }
+	// Clock changes move by minutes, at most a few hours: search by the minute.
+	for range 4 * 60 {
+		if dayOf(next) >= want {
+			break
+		}
+		next = next.Add(time.Minute)
+	}
+	for range 4 * 60 {
+		if dayOf(next.Add(-time.Minute)) < want {
+			break
+		}
+		next = next.Add(-time.Minute)
+	}
+	return next.Add(-time.Second)
 }
 
 // Reading is what a written note comes to: the claims in it, and what becomes
@@ -110,6 +159,15 @@ type Reading struct {
 	Claims []Claim
 	Drop   string    // why it is not worth keeping, but for a claim that ends one that is held
 	Note   time.Time // it tells more than the claims, and is kept until then
+	// Dropped are the sentences of the note that no claim holds, by number,
+	// each with why it is not kept.
+	Dropped []Dropped
+}
+
+// Dropped is a sentence a reader left out, and why.
+type Dropped struct {
+	N   int    `json:"n"`
+	Why string `json:"why"`
 }
 
 // Room is who reads a chat, by login.
@@ -143,6 +201,7 @@ const (
 	nameNickname = "nickname"
 	nameDeleted  = "deleted" // a message that is gone, by its id
 	nameEnded    = "ended"   // a plain memory that is no longer so: its document, its text and since when
+	endsOther    = 0.7       // and that the news of one question makes the answer to another out of date
 	sameQuestion = 0.5       // how sure the decider must be that two facts answer one question
 	askedAbout   = 12        // questions of one subject it is shown
 	askedNear    = 6         // and others near by
@@ -261,7 +320,7 @@ func (sp *space) ids() []string {
 // Learn takes in what messages claim.
 func (m *Manager) Learn(ctx context.Context, said ...Said) error {
 	f := m.rules()
-	if !f.on() {
+	if !f.on() || f.Mode == FactsMark { // mark keeps what is said as it is
 		return ErrFactsOff
 	}
 	f.learning.Lock()
@@ -297,7 +356,23 @@ type learned struct {
 	held      int // claims that a plain memory already makes
 }
 
+// learn takes in one message. What it is set against is judged without the lock
+// on writes, so it is judged again when something like it was written meanwhile.
+// f.learning is held.
 func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err error) {
+	for try := 1; ; try++ {
+		out, err := m.learnOnce(ctx, f, s, try < judgeMost)
+		if !errors.Is(err, errStale) {
+			return out, err
+		}
+	}
+}
+
+// errStale: what a judgement was made of has changed.
+var errStale = errors.New("memory: something like it was written meanwhile")
+
+func (m *Manager) learnOnce(ctx context.Context, f *facts, s Said, again bool) (out learned, err error) {
+	from := m.writes()
 	defer func() {
 		if err != nil {
 			f.forgetSpace(m.namespace) // half of it may be in there
@@ -407,16 +482,26 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 		}
 		if f.off&RuleExpiry != 0 {
 			cl.Until = time.Time{}
-		} else if !cl.Until.IsZero() && !cl.Until.After(now) {
-			continue // over before it was heard
+		}
+		// Over before it was heard: nothing to keep, but what is held of it ends.
+		over, at := !cl.Until.IsZero() && !cl.Until.After(now), src.At
+		if over {
+			at, cl.Kind, cl.Until = cl.Until, KindEnded, time.Time{}
 		}
 		t := telling{ID: shortHash(message, fmt.Sprint(i), string(cl.Kind), cl.What, cl.Value), Message: message, Kind: cl.Kind, About: cl.About, Handle: cl.Handle, What: cl.What, Value: cl.Value,
-			Text: cl.Text, Asked: cl.Asked, By: by.ID, ByName: s.Name, Place: s.Place, At: src.At, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
+			Text: cl.Text, Words: cl.Words, Asked: cl.Asked, By: by.ID, ByName: cmp.Or(s.Name, by.Name), Place: s.Place, At: at, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
 		t.Subject = f.subject(sp, src, cl)
 		t.Outsider = !known && t.Subject != by.ID // what they say of themselves is theirs to say
+		var ends []telling                        // what it makes out of date elsewhere
 		if was, ok := before[t.ID]; ok {
 			t.Heard, t.Source.Told, t.Source.OpenTo, t.Subject = was.Heard, was.Source.Told, was.Source.OpenTo, was.Subject
 			t.Question, t.Open, t.Against = was.Question, was.Open, was.Against
+			t.At = saidAt(at, t.Heard, f.loc())
+			for _, x := range before {
+				if x.Ends == t.ID {
+					ends = append(ends, x)
+				}
+			}
 			name(undone...)
 			undone = nil
 		} else {
@@ -427,8 +512,22 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 				}
 				t.Open = openQuestion * b2i(len(t.Against) > 0)
 			}
+			t.At = saidAt(at, t.Heard, f.loc())
 			q := sp.questions[t.Question]
-			if q == nil || !slices.ContainsFunc(q.values, func(v *heldValue) bool { return !v.slip && sameValue(v.value, t.Value) }) {
+			news := q == nil || !slices.ContainsFunc(q.values, func(v *heldValue) bool { return !v.slip && sameValue(v.value, t.Value) })
+			if news && !over && q != nil && len(q.said) > 0 && cl.of == "" && len(names) == 0 && !t.Outsider && t.states() && f.off&RuleOneQuestion == 0 {
+				// What it is asked by was compared when it was first told, with
+				// what was held then. Its news may answer another question too:
+				// both keep what was said of them, and the old answer ends.
+				of, d, _, err := m.compare(ctx, f, sp, t, false)
+				if err != nil {
+					return out, err
+				}
+				if of != "" && d.Verdict == VerdictUpdates && d.P >= endsOther {
+					ends = append(ends, t.ending(sp.questions[of]))
+				}
+			}
+			if news {
 				held, ended, near, err := m.againstPlain(ctx, f, t, false)
 				if err != nil {
 					return out, err
@@ -445,17 +544,30 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 					continue // it is news of nothing that is remembered
 				}
 				name(ended...)
+				if over {
+					continue
+				}
 			}
 			name(names...)
 		}
-		fresh = append(fresh, t)
 		out.questions = append(out.questions, t.Question)
-		f.mu.Lock()
-		q := sp.question(t.Question) // so that the next claim finds it
-		q.said = append(slices.DeleteFunc(slices.Clone(q.said), func(x telling) bool { return x.ID == t.ID }), t)
-		f.fill(sp, q)
-		f.mu.Unlock()
-		touched[t.Question] = true
+		for _, t := range append([]telling{t}, ends...) {
+			fresh = append(fresh, t)
+			f.mu.Lock()
+			q := sp.question(t.Question) // so that the next claim finds it
+			q.said = append(slices.DeleteFunc(slices.Clone(q.said), func(x telling) bool { return x.ID == t.ID }), t)
+			f.fill(sp, q)
+			if !t.Outsider { // an outsider's claim of the subject may now be acted on
+				for _, id := range sp.ids() {
+					if o := sp.questions[id]; o != q && len(o.said) > 0 && o.said[0].Subject == t.Subject && slices.ContainsFunc(o.values, func(v *heldValue) bool { return v.claim }) {
+						f.fill(sp, o)
+						touched[id] = true
+					}
+				}
+			}
+			f.mu.Unlock()
+			touched[t.Question] = true
+		}
 	}
 	for _, n := range undone {
 		if !slices.ContainsFunc(c.Names, func(x store.NameRow) bool { return x.ID == n.ID }) {
@@ -485,7 +597,14 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 	if len(c.Tellings)+len(c.DropTellings)+len(c.Names)+len(c.DropNames) == 0 && now.Sub(sp.swept) < 24*time.Hour {
 		return out, nil
 	}
-	out.wrote, err = m.commit(f, sp, now, &c, touched)
+	var judged []string
+	for _, t := range fresh {
+		judged = append(judged, t.Text)
+	}
+	var stale bool
+	if out.wrote, stale, err = m.commit(f, sp, now, &c, touched, from, again, judged...); stale {
+		err = errStale
+	}
 	return out, err
 }
 
@@ -495,8 +614,19 @@ func (t telling) row(ns string) store.TellingRow {
 }
 
 // commit works out the documents of the questions that changed and stores the
-// whole change. wrote is how many documents that takes.
-func (m *Manager) commit(f *facts, sp *space, now time.Time, c *store.FactsChange, touched map[string]bool) (wrote int, err error) {
+// whole change. wrote is how many documents that takes. With again it stores
+// nothing, and is stale, when something like the texts was written since from.
+func (m *Manager) commit(f *facts, sp *space, now time.Time, c *store.FactsChange, touched map[string]bool, from int, again bool, texts ...string) (wrote int, stale bool, err error) {
+	m.deciding.Lock()
+	defer m.deciding.Unlock()
+	if again && slices.ContainsFunc(texts, func(t string) bool { return m.wroteLike(t, from) }) {
+		return 0, true, nil
+	}
+	wrote, err = m.store(f, sp, now, c, touched)
+	return wrote, false, err
+}
+
+func (m *Manager) store(f *facts, sp *space, now time.Time, c *store.FactsChange, touched map[string]bool) (wrote int, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if now.Sub(sp.swept) >= 24*time.Hour { // what is over leaves with the next change of any day
@@ -685,16 +815,44 @@ func (m *Manager) questionOf(ctx context.Context, f *facts, sp *space, t telling
 		return id, nil, nil, nil
 	}
 	t.Question = id
-	of, open, err := m.compare(ctx, f, sp, t, false)
+	of, _, open, err := m.compare(ctx, f, sp, t, false)
 	if err != nil || of == "" {
 		return id, nil, open, err
 	}
 	return of, []store.NameRow{f.questionName(m, id, of)}, nil, nil
 }
 
+// saidAt is when something was said that may have come with a day only: then as
+// late that day as it was heard, or the news of a day would seem older than
+// what its morning said.
+func saidAt(at, heard time.Time, loc *time.Location) time.Time {
+	day := at.In(loc)
+	if y, m, d := day.Date(); !day.Equal(time.Date(y, m, d, 0, 0, 0, 0, loc)) {
+		return at
+	}
+	if last := LastDay(day.Format(time.DateOnly), loc); heard.After(last) {
+		return last
+	}
+	return heard
+}
+
+// states reports a word on how things are, not one in passing.
+func (t telling) states() bool {
+	return t.Kind == KindStated || t.Kind == KindChanged || t.Kind == KindCorrected || t.Kind == KindEnded
+}
+
+// ending is the same word as the end of what another question was answered with.
+func (t telling) ending(q *question) telling {
+	of := q.said[0]
+	t.ID, t.Ends, t.Kind, t.Value = shortHash(t.ID, "ends", q.id), t.ID, KindEnded, ""
+	t.Question, t.Subject, t.About, t.Handle, t.What, t.Asked = q.id, of.Subject, of.About, of.Handle, of.What, nil
+	t.Open, t.Against = 0, nil
+	return t
+}
+
 // compare asks which question that is held a claim answers, "" for none. open
 // are the likeliest ones, given only when the model is away.
-func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, probe bool) (of string, open []string, err error) {
+func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, probe bool) (of string, d Decision, open []string, err error) {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -714,6 +872,11 @@ func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, p
 			take(q, askedAbout)
 		}
 	}
+	if f.off&RuleLinkBySubject == 0 {
+		for _, q := range sp.linked(t) {
+			take(q, len(held)+1)
+		}
+	}
 	limit := len(held) + askedNear
 	near := sp.rank(clipText(t.About+" "+t.What+" "+t.Text, 300), nil)
 	if remote != nil {
@@ -730,18 +893,18 @@ func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, p
 		take(r.q, limit)
 	}
 	if len(held) == 0 {
-		return "", nil, nil
+		return "", d, nil, nil
 	}
 	d, ok, err := m.ask(ctx, f, MemoryEntry{Content: sp.explained(t, f.off), Source: t.Source, OccurredAt: t.At}, held, probe)
 	switch {
 	case err != nil:
-		return "", nil, fmt.Errorf("memory: which question does it answer: %w", err)
+		return "", d, nil, fmt.Errorf("memory: which question does it answer: %w", err)
 	case !ok:
-		return "", closest(t.Text, held), nil
+		return "", d, closest(t.Text, held), nil
 	case d.Verdict != VerdictNew && d.P >= sameQuestion && seen[d.Of]:
-		return d.Of, nil, nil
+		return d.Of, d, nil, nil
 	}
-	return "", nil, nil
+	return "", d, nil, nil
 }
 
 // twoPeople reports two claims about different people.
@@ -800,7 +963,7 @@ func (m *Manager) documents(f *facts, sp *space, ids []string, now time.Time, c 
 		if out == nil {
 			return nil
 		}
-		row, moot, err := out.row(m, rowAnswer, path, e, was)
+		row, moot, err := out.row(m.namespace, m.agentID, rowAnswer, path, e, was)
 		if err != nil {
 			return err
 		}
@@ -875,7 +1038,8 @@ func (q *question) documents(now time.Time, loc *time.Location) []MemoryEntry {
 				continue
 			}
 			seen[b] = true
-			e := MemoryEntry{Role: "facts", Content: oneLine(t.Text), Tags: []string{t.About + " " + t.What}, Cues: t.Asked, Importance: 3, OccurredAt: v.from, Source: t.Source}
+			t.Words = wordsOf(v.said, func(x telling) bool { return x.Source.Boundary == b }, "")
+			e := MemoryEntry{Role: "facts", Content: oneLine(t.Text) + t.said(), Tags: []string{t.About + " " + t.What}, Cues: t.Asked, Importance: 3, OccurredAt: v.from, Source: t.Source}
 			if b != "" {
 				e.Tags = append(e.Tags, "boundary:"+b)
 			}

@@ -1,10 +1,12 @@
 package memory
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // What is so, worked out from what was said.
@@ -47,22 +49,30 @@ const (
 type Rules uint
 
 const (
-	RuleOneQuestion Rules = 1 << iota // a new wording is matched to the question it answers
-	RuleAudience                      // only who was told may see it
-	RuleLeaver                        // whoever left is told nothing
-	RuleRepeat                        // said again: nothing written, the audience grows
-	RuleUnsettled                     // jokes are dropped, plans marked
-	RuleOutsider                      // an outsider's word is only a claim
-	RuleExpiry                        // what ends on a date ends
-	RuleSaidOrder                     // order is by when it was said
-	RuleNicknames                     // a nickname is a name, not a fact
-	RuleDispute                       // two plain statements are a dispute
-	RuleLoopLogs                      // a loop's log is not a memory
-	RuleOneLine                       // one line a question, current first, dated
-	RuleOldTalk                       // a value said soon after its end is old talk
-	RuleEnd                           // a new value ends the old one
-	RuleNamedFirst                    // what the question names comes first
-	RuleIdentity                      // a person is a person, not a name
+	RuleOneQuestion    Rules = 1 << iota // a new wording is matched to the question it answers
+	RuleAudience                         // only who was told may see it
+	RuleLeaver                           // whoever left is told nothing
+	RuleRepeat                           // said again: nothing written, the audience grows
+	RuleUnsettled                        // jokes are dropped, plans marked
+	RuleOutsider                         // an outsider's word is only a claim
+	RuleExpiry                           // what ends on a date ends
+	RuleSaidOrder                        // order is by when it was said
+	RuleNicknames                        // a nickname is a name, not a fact
+	RuleDispute                          // two plain statements are a dispute
+	RuleLoopLogs                         // a loop's log is not a memory
+	RuleOneLine                          // one line a question, current first, dated
+	RuleOldTalk                          // a value said soon after its end is old talk
+	RuleEnd                              // a new value ends the old one
+	RuleNamedFirst                       // what the question names comes first
+	RuleIdentity                         // a person is a person, not a name
+	RuleOwnWords                         // a fact keeps the note's own words, and they are searched
+	RuleEverySentence                    // no sentence of a note is lost without a reason code accepts
+	RuleLinkBySubject                    // a change finds the old answer by what it is about and asks
+	RuleDistinctValues                   // different numbers, dates, names or amounts are never one value
+	RuleStatusKept                       // status news is kept for a while, not dropped
+	RuleOnePlace                         // one place a question in the top results
+	RuleNearRepeat                       // a repeat in nearly the same words is known in code
+	RuleClaimActed                       // an outsider's claim acted on is not dropped after 30 days
 )
 
 // telling is one claim of one message.
@@ -77,6 +87,7 @@ type telling struct {
 	What     string    `json:"what"`
 	Value    string    `json:"value"`
 	Text     string    `json:"text"`
+	Words    string    `json:"words,omitempty"` // the note's own words it comes from
 	Asked    []string  `json:"asked,omitempty"`
 	By       string    `json:"by"` // a person's id
 	ByName   string    `json:"by_name,omitempty"`
@@ -90,7 +101,9 @@ type telling struct {
 	// replace: questions, and documents of plain memories. See undecided.go.
 	Open    int      `json:"open,omitempty"`
 	Against []string `json:"against,omitempty"`
-	Source  Source   `json:"source"`
+	// Ends is the telling this one repeats for the question it makes out of date.
+	Ends   string `json:"ends,omitempty"`
+	Source Source `json:"source"`
 }
 
 // heldValue is one value of a question.
@@ -174,6 +187,9 @@ func add(all []*heldValue, t telling, off Rules) []*heldValue {
 	}
 	if t.Outsider && off&RuleOutsider == 0 || kind == KindPlan {
 		return addIdea(all, t, kind)
+	}
+	if kind == KindEnded && t.Value != "" && find(all, t.Value) == nil && slices.ContainsFunc(all, (*heldValue).live) {
+		kind = KindChanged // it says how things stand now
 	}
 	if kind == KindEnded {
 		for _, v := range all {
@@ -303,8 +319,14 @@ func wordsIn(s string) []string {
 func normal(s string) string { return strings.Join(wordsIn(s), " ") }
 
 // sameValue reports two ways to write one value: the same words, or all of one
-// within the other. Two numbers are the same only as a whole.
+// within the other. It is decided here, not by a model: values with other
+// numbers, dates, versions or amounts are never the same, nor is a name with
+// another name added to it ("Ilse" is "Ilse Varga", not "Ilse and Pavel").
 func sameValue(a, b string) bool {
+	if !slices.Equal(numbersIn(a), numbersIn(b)) {
+		return false
+	}
+	a, b = canonNumbers(a), canonNumbers(b)
 	x, y := normal(a), normal(b)
 	if x == y {
 		return true
@@ -312,12 +334,97 @@ func sameValue(a, b string) bool {
 	if x == "" || y == "" {
 		return false
 	}
+	short, long := a, b
 	if len(x) > len(y) {
-		x, y = y, x
+		x, y, short, long = y, x, b, a
 	}
 	if !strings.Contains(" "+y+" ", " "+x+" ") {
 		return false
 	}
-	rest := strings.Replace(" "+y+" ", " "+x+" ", " ", 1)
-	return !strings.ContainsFunc(rest, unicode.IsDigit) || strings.ContainsFunc(x, unicode.IsLetter)
+	// What the longer adds may not name anything else; only right after the
+	// shorter may it go on with the rest of a name.
+	extra := wordsIn(long)
+	for _, w := range wordsIn(short) {
+		if i := slices.Index(extra, w); i >= 0 {
+			extra = slices.Delete(extra, i, i+1)
+		}
+	}
+	goesOn := strings.HasPrefix(y+" ", x+" ")
+	for _, w := range strings.Fields(long) {
+		w = strings.Trim(w, ".,;:!?\"'()")
+		low := strings.ToLower(w)
+		i := slices.Index(extra, low)
+		if i < 0 {
+			continue
+		}
+		extra = slices.Delete(extra, i, i+1)
+		r, _ := utf8.DecodeRuneInString(w)
+		switch {
+		case low == "the" || low == "a" || low == "an":
+		case !unicode.IsUpper(r):
+			goesOn = false
+		case !goesOn:
+			return false
+		}
+	}
+	return true
 }
+
+// addsNumber reports a text with a number, date or amount another has not.
+func addsNumber(text, held string) bool {
+	have := numbersIn(held)
+	return slices.ContainsFunc(numbersIn(text), func(n string) bool { return !slices.Contains(have, n) })
+}
+
+// canonNumbers writes the numbers of a text one way, each as one word.
+func canonNumbers(s string) string {
+	return numberRe.ReplaceAllStringFunc(dated(s), func(n string) string {
+		return "n" + strings.Map(func(r rune) rune {
+			if unicode.IsDigit(r) {
+				return r
+			}
+			return 'x'
+		}, unthousand(n))
+	})
+}
+
+func unthousand(n string) string {
+	if thousands.MatchString(n) {
+		return strings.ReplaceAll(n, ",", "")
+	}
+	return n
+}
+
+// numberRe is a number as written: 4, 43,000, 2.1.3, 07:00, 2026-04-11.
+var numberRe = regexp.MustCompile(`\d+(?:[.,:/-]\d+)*`)
+
+// monthDate is a date with the month's name: "11 April 2026", "April 11, 2026".
+var monthDate = regexp.MustCompile(`(?i)\b(?:(\d{1,2})(?:st|nd|rd|th)? (january|february|march|april|may|june|july|august|september|october|november|december),? (\d{4})|(january|february|march|april|may|june|july|august|september|october|november|december) (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}))\b`)
+
+// numbersIn are the numbers of a value, dates written one way, thousands
+// without their commas, in order.
+func numbersIn(s string) []string {
+	var out []string
+	for _, n := range numberRe.FindAllString(dated(s), -1) {
+		out = append(out, unthousand(n))
+	}
+	return out
+}
+
+// dated writes a date with the month's name as YYYY-MM-DD.
+func dated(s string) string {
+	return monthDate.ReplaceAllStringFunc(s, func(d string) string {
+		m := monthDate.FindStringSubmatch(d)
+		day, month, year := m[1], m[2], m[3]
+		if day == "" {
+			day, month, year = m[5], m[4], m[6]
+		}
+		t, err := time.Parse("2 January 2006", day+" "+strings.ToUpper(month[:1])+strings.ToLower(month[1:])+" "+year)
+		if err != nil {
+			return d
+		}
+		return t.Format(time.DateOnly)
+	})
+}
+
+var thousands = regexp.MustCompile(`^\d{1,3}(,\d{3})+$`)

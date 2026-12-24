@@ -43,7 +43,8 @@ func (m *Manager) noteStore() Notes {
 
 // AddNote keeps a fact until entry.ExpiresAt. ErrNotesOff when notes are off.
 // The same fact from the same message is one note, so that a write that was
-// cut off can be made again.
+// cut off can be made again. With endsExactly the same fact is one note
+// whoever says it, with the end last told.
 func (m *Manager) AddNote(ctx context.Context, entry MemoryEntry) (work.Note, error) {
 	n := m.noteStore()
 	if n == nil {
@@ -55,6 +56,129 @@ func (m *Manager) AddNote(ctx context.Context, entry MemoryEntry) (work.Note, er
 	if err := m.checkText(&entry); err != nil {
 		return work.Note{}, err
 	}
+	note, err := noteOf(ctx, n, entry)
+	if err != nil {
+		return work.Note{}, err
+	}
+	if !endsExactly() {
+		if note.Event != "" {
+			held, err := n.Notes(ctx, work.NoteQuery{Item: note.Item, Boundary: note.Boundary, Limit: 200})
+			if err != nil {
+				return work.Note{}, err
+			}
+			for _, h := range held {
+				if h.Event == note.Event && h.Text == note.Text && h.ExpiresAt == note.ExpiresAt {
+					return h, nil
+				}
+			}
+		}
+		return m.keepNote(ctx, n, note, entry)
+	}
+	var kept work.Note
+	_, err = m.judged(entry.Content, func() (v verdict, err error) {
+		same, newer, err := m.sameNotes(ctx, n, note, EventTime(entry))
+		if err != nil {
+			return v, err
+		}
+		if newer != nil {
+			kept = *newer
+			return says(newer.ID, newer.Text, entry), nil
+		}
+		// What memory holds in these words now ends with the note, unless it
+		// was told after it.
+		old := inTheWords(m.near(ctx, entry, ReconcileConfig{}.withDefaults().Candidates, reachOf(entry)), entry)
+		old = slices.DeleteFunc(old, func(h held) bool { return h.newer(EventTime(entry)) })
+		v.do = func() (_ Saved, err error) {
+			if at := slices.IndexFunc(same, func(h work.Note) bool { return oneEnd(time.Unix(h.ExpiresAt, 0), *entry.ExpiresAt) }); at >= 0 {
+				kept, same = same[at], slices.Delete(same, at, at+1)
+			} else if kept, err = m.keepNote(ctx, n, note, entry); err != nil {
+				return Saved{}, err
+			}
+			for _, h := range old {
+				if err := m.retire(ctx, h, entry, WhyUpdated); err != nil {
+					return Saved{}, err
+				}
+			}
+			return Saved{}, forgetNotes(ctx, n, same)
+		}
+		return v, nil
+	})
+	if f := m.rules(); err == nil && f.on() && f.Mode.Learns() {
+		err = m.answersEnd(ctx, f, entry)
+	}
+	return kept, err
+}
+
+// answersEnd tells the memory rules that what they hold in the words of a note
+// ends with it. One that was told after the note, or ends then, is left.
+func (m *Manager) answersEnd(ctx context.Context, f *facts, entry MemoryEntry) error {
+	hash := factHash(strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, "")))
+	at := EventTime(entry)
+	var claims []Claim
+	f.mu.Lock()
+	sp, err := f.space(m.namespace)
+	if err == nil {
+		for _, id := range sp.ids() {
+			for _, v := range sp.questions[id].values {
+				if !v.live() || len(v.said) == 0 || oneEnd(v.until, *entry.ExpiresAt) {
+					continue
+				}
+				t := v.said[len(v.said)-1]
+				if factHash(t.Text) != hash && factHash(t.Words) != hash || at.Before(t.At) {
+					continue
+				}
+				claims = append(claims, Claim{About: t.About, Handle: t.Handle, What: t.What, Value: t.Value, Text: t.Text, Asked: t.Asked,
+					Kind: KindStated, Until: *entry.ExpiresAt, of: id})
+			}
+		}
+	}
+	f.mu.Unlock()
+	if err != nil || len(claims) == 0 {
+		return err
+	}
+	s := entry.Source
+	s.MessageID, s.At = s.MessageID+":ends:"+hash, at
+	return m.Learn(ctx, Said{Source: s, Claims: claims})
+}
+
+// keepNote adds a note and remembers where it is and when it was told.
+func (m *Manager) keepNote(ctx context.Context, n Notes, note work.Note, entry MemoryEntry) (work.Note, error) {
+	kept, err := n.AddNote(ctx, note)
+	if err != nil {
+		return kept, err
+	}
+	// The map lists only boundaries that events were placed in, so remember
+	// this one: a search has to know where to look.
+	s := entry.Source
+	s.Boundary = kept.Boundary
+	m.recordSource(notesDoc, kept.Boundary, s)
+	if endsExactly() {
+		s.At = EventTime(entry)
+		m.recordSource(kept.ID, kept.Text, s) // for sameNotes
+	}
+	return kept, nil
+}
+
+// notesSaying are the notes in the words of a fact that is for good, or that is
+// over: they go once it is saved. newer is one that was told after it. A fact
+// with an end to come leaves them: another note takes their place, not a memory.
+func (m *Manager) notesSaying(ctx context.Context, entry MemoryEntry) (same []work.Note, newer *work.Note, err error) {
+	n := m.noteStore()
+	if n == nil || !endsExactly() || entry.ExpiresAt != nil && !entry.over() {
+		return nil, nil, nil
+	}
+	note, err := noteOf(ctx, n, entry)
+	if err == nil {
+		same, newer, err = m.sameNotes(ctx, n, note, EventTime(entry))
+	}
+	if err != nil && !entry.over() {
+		m.log.Warn("memory: could not look for notes that say a fact", zap.Error(err))
+		return nil, nil, nil
+	}
+	return same, newer, err
+}
+
+func noteOf(ctx context.Context, n Notes, entry MemoryEntry) (work.Note, error) {
 	s := entry.Source
 	boundary := s.Boundary
 	if boundary == "" && s.Item == "" {
@@ -63,29 +187,49 @@ func (m *Manager) AddNote(ctx context.Context, entry MemoryEntry) (work.Note, er
 			return work.Note{}, err
 		}
 	}
-	note := work.Note{Boundary: boundary, Audience: s.audience(), Item: s.Item, Event: s.MessageID,
+	var ends int64
+	if entry.ExpiresAt != nil {
+		ends = entry.ExpiresAt.Unix()
+	}
+	return work.Note{Boundary: boundary, Audience: s.audience(), Item: s.Item, Event: s.MessageID,
 		Text: strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, "")), By: firstNonEmpty(s.Person, s.Channel, entry.AgentID),
-		ExpiresAt: entry.ExpiresAt.Unix()}
-	if s.MessageID != "" {
-		held, err := n.Notes(ctx, work.NoteQuery{Item: note.Item, Boundary: note.Boundary, Limit: 200})
-		if err != nil {
-			return work.Note{}, err
-		}
-		for _, h := range held {
-			if h.Event == note.Event && h.Text == note.Text && h.ExpiresAt == note.ExpiresAt {
-				return h, nil
-			}
-		}
-	}
-	kept, err := n.AddNote(ctx, note)
+		ExpiresAt: ends}, nil
+}
+
+// sameNotes are the live notes that say what note does to the same people, or
+// newer, one of them that was told after at.
+func (m *Manager) sameNotes(ctx context.Context, n Notes, note work.Note, at time.Time) (same []work.Note, newer *work.Note, err error) {
+	held, err := n.Notes(ctx, work.NoteQuery{Item: note.Item, Boundary: note.Boundary, Limit: 200})
 	if err != nil {
-		return kept, err
+		return nil, nil, err
 	}
-	// The map lists only boundaries that events were placed in, so remember
-	// this one: a search has to know where to look.
-	s.Boundary = kept.Boundary
-	m.recordSource(notesDoc, kept.Boundary, s)
-	return kept, nil
+	for _, h := range held {
+		if factHash(h.Text) != factHash(note.Text) || h.Audience != note.Audience || h.Item != note.Item {
+			continue
+		}
+		known, err := m.factSources([]string{h.ID})
+		if err != nil {
+			return nil, nil, err
+		}
+		told := time.Unix(h.CreatedAt, 0)
+		for _, s := range known[docKey(m.namespace, h.ID)][factHash(h.Text)] {
+			told = s.At
+		}
+		if at.Before(told) {
+			return nil, &h, nil
+		}
+		same = append(same, h)
+	}
+	return same, nil, nil
+}
+
+func forgetNotes(ctx context.Context, n Notes, old []work.Note) error {
+	for _, h := range old {
+		if err := n.ForgetNote(ctx, h.ID); err != nil && !errors.Is(err, work.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
 }
 
 // notesDoc is where memory_sources lists the boundaries that hold notes.

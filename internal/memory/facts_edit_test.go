@@ -338,7 +338,8 @@ func TestANewValueEndsWhatPlainMemoriesSay(t *testing.T) {
 		all = texts(got)
 		return strings.Index(all, "host of Kite is birch"), strings.Index(all, noLonger), all
 	}
-	if now, was, all := shown(); now < 0 || was < strings.Index(all, "red bird") || !strings.Contains(all, ": "+old) || !strings.Contains(all, "red bird") || strings.Count(all, old) != 1 {
+	// What was is shown in the line of what is now, not in a place of its own.
+	if now, was, all := shown(); now < 0 || was < now || strings.Contains(all[now:was], "\n") || !strings.Contains(all, ": "+old) || !strings.Contains(all, "red bird") || strings.Count(all, old) != 1 {
 		t.Errorf("shown: %q", all)
 	}
 	if doc := r.st.doc("facts/projects/kite.md"); strings.Contains(doc, noLonger) || !strings.Contains(doc, old) {
@@ -363,16 +364,21 @@ func TestWhatAPlainMemorySaysIsNotWrittenAgain(t *testing.T) {
 		from  Source // of the plain memory
 		by    Source
 		wrote bool
+		old   bool // written before sources were kept
 	}{
-		"both the operator's":              {Source{}, Internal("tool"), false},
-		"in the same chat":                 {ChatSource("chat", "acct", "team", "ana", "m1", dayOne), ChatSource("chat", "acct", "team", "bo", "m2", dayOne), false},
-		"told to more than the old one":    {Source{}, ChatSource("chat", "acct", "team", "bo", "m2", dayOne), true},
-		"told in another chat than it was": {ChatSource("chat", "acct", "leads", "ana", "m1", dayOne), ChatSource("chat", "acct", "team", "bo", "m2", dayOne), true},
+		"both the operator's":               {Source{}, Internal("tool"), false, false},
+		"in the same chat":                  {ChatSource("chat", "acct", "team", "ana", "m1", dayOne), ChatSource("chat", "acct", "team", "bo", "m2", dayOne), false, false},
+		"told to more than the old one":     {Source{}, ChatSource("chat", "acct", "team", "bo", "m2", dayOne), true, false},
+		"told in another chat than it was":  {ChatSource("chat", "acct", "leads", "ana", "m1", dayOne), ChatSource("chat", "acct", "team", "bo", "m2", dayOne), true, false},
+		"from before, the operator says it": {Source{}, Internal("tool"), false, true},
+		"from before, a chat says it":       {Source{}, ChatSource("chat", "acct", "team", "bo", "m2", dayOne), true, true},
 	} {
 		r := newFactsRig(t)
 		e := fact("kite", "The staging host of Kite is birch, as agreed.")
 		e.Source = c.from
-		if _, err := r.m.Save(context.Background(), e); err != nil {
+		if c.old {
+			r.st.files["facts/projects/kite.md"] = e.Content
+		} else if _, err := r.m.Save(context.Background(), e); err != nil {
 			t.Fatal(err)
 		}
 		r.m.reconcile = kites{"birch"}
@@ -397,7 +403,7 @@ func TestInterleave(t *testing.T) {
 	for _, x := range interleave(list(q("a"), q("b"), q("c")), list("1", q("a"), "2", q("b"), "3")) {
 		got = append(got, x.Entry.ID)
 	}
-	if want := []string{q("a"), "1", "2", q("b"), "3", q("c")}; strings.Join(got, " ") != strings.Join(want, " ") {
+	if want := []string{"1", q("a"), "2", q("b"), q("c"), "3"}; strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
