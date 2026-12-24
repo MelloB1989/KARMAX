@@ -321,13 +321,22 @@ func TestAFailedTurnThatActedIsNotRepeated(t *testing.T) {
 
 // A deletion says nothing worth a turn, but it changes one that is waiting.
 func TestADeletionTheScreenerDropsStillCounts(t *testing.T) {
+	for name, message := range map[string]func(string) bus.Event{
+		"in a chat":     func(s string) bus.Event { return says(operatorChat, s) },
+		"from a source": func(s string) bus.Event { return posted("room", s) },
+	} {
+		t.Run(name, func(t *testing.T) { deletionTheScreenerDrops(t, message) })
+	}
+}
+
+func deletionTheScreenerDrops(t *testing.T, message func(string) bus.Event) {
 	r := laneAgent(t, "0s", func(a *Agent) {
 		a.SetScreener(func(_ context.Context, e bus.Event) (bus.Event, bool) { return e, e.Payload["revision"] == nil })
 	})
 	release := r.busyWith()
-	e, d := says(operatorChat, "SECRET"), says(operatorChat, "")
+	e, d := message("SECRET"), message("")
 	d.Payload["revision"], d.Payload["revision_of"] = "deleted", messageID(e)
-	lone := says(operatorChat, "")
+	lone := message("")
 	lone.Payload["revision"], lone.Payload["revision_of"] = "deleted", "long-gone"
 	r.send(e, d, lone)
 	r.waitScreened(2)
