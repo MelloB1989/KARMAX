@@ -86,11 +86,13 @@ func TestADeletedWordIsNowhere(t *testing.T) {
 	}
 	const word = "quokka773"
 	first, edited := word+"1 is the door code", word+"2 is the new door code"
+	turn := InboundEventID("acct-a", ownID(ch, "C1", "1.1"))
 	late := func(when string) {
-		if err := s.AppendChatMessage(store.StoredChatMessage{ID: when, AgentID: "agent", Role: "user", Content: "ana wrote: " + first}); err != nil {
+		if err := s.AppendChatMessage(store.StoredChatMessage{ID: when, AgentID: "agent", Role: "user", Content: "ana wrote: " + first, TurnID: turn}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.KVSet("notes", when, `{"chat":"C1","text":"`+edited+`"}`, 0); err != nil {
+		if _, err := s.DB().Exec(`INSERT INTO work_notes (id, boundary, audience, event_id, rev, created_at, expires_at, doc) VALUES (?, 'acme', 'operator', ?, 1, 1, 1, ?)`,
+			when, turn, `{"text":"`+edited+`"}`); err != nil {
 			t.Fatal(err)
 		}
 	}

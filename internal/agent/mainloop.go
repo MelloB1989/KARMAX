@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -29,8 +30,9 @@ type MainModelSession struct {
 	model            string
 	log              *zap.Logger
 	mu               sync.Mutex
-	compactThreshold int // default 128000
-	keepRecent       int // default 20
+	compactThreshold int    // default 128000
+	keepRecent       int    // default 20
+	scrubbed         string // the store's mark when the history was read (Refresh)
 }
 
 // MainModelConfig configures how the main model session is created.
@@ -60,33 +62,13 @@ func NewMainModelSession(cfg MainModelConfig, agentTools []tools.Tool, s *store.
 		Once:           true,
 	}, agentTools)
 
-	// Load persisted chat history.
-	stored, err := s.LoadChatHistory(agentID, 0)
+	mark, err := s.ChatScrubbed(agentID)
 	if err != nil {
 		return nil, fmt.Errorf("load chat history: %w", err)
 	}
-
-	var history models.AIChatHistory
-	history.Messages = make([]models.AIMessage, 0, len(stored))
-	for _, m := range stored {
-		// Skip tool-role messages — they reference stale tool call IDs
-		// from a previous API connection and cause "400 input item ID" errors.
-		if m.Role == "tool" {
-			continue
-		}
-		role := models.User
-		switch m.Role {
-		case "assistant":
-			role = models.Assistant
-		case "system":
-			role = models.System
-		}
-		history.Messages = append(history.Messages, models.AIMessage{
-			Role:    role,
-			Message: karmahelper.CleanContent(m.Content),
-			// Deliberately omit ToolCalls and ToolCallId to avoid
-			// stale ID references from previous sessions.
-		})
+	history, err := loadHistory(s, agentID)
+	if err != nil {
+		return nil, err
 	}
 	sess.SetHistory(history)
 
@@ -113,12 +95,76 @@ func NewMainModelSession(cfg MainModelConfig, agentTools []tools.Tool, s *store.
 		totalTokens:      totalTokens,
 		store:            s,
 		agentID:          agentID,
+		scrubbed:         mark,
 		provider:         cfg.Provider,
 		model:            cfg.Model,
 		log:              log,
 		compactThreshold: compactThreshold,
 		keepRecent:       keepRecent,
 	}, nil
+}
+
+func loadHistory(s *store.Store, agentID string) (models.AIChatHistory, error) {
+	// Load persisted chat history.
+	stored, err := s.LoadChatHistory(agentID, 0)
+	if err != nil {
+		return models.AIChatHistory{}, fmt.Errorf("load chat history: %w", err)
+	}
+
+	var history models.AIChatHistory
+	history.Messages = make([]models.AIMessage, 0, len(stored))
+	for _, m := range stored {
+		// Skip tool-role messages — they reference stale tool call IDs
+		// from a previous API connection and cause "400 input item ID" errors.
+		if m.Role == "tool" {
+			continue
+		}
+		role := models.User
+		switch m.Role {
+		case "assistant":
+			role = models.Assistant
+		case "system":
+			role = models.System
+		}
+		history.Messages = append(history.Messages, models.AIMessage{
+			Role:    role,
+			Message: karmahelper.CleanContent(m.Content),
+			// Deliberately omit ToolCalls and ToolCallId to avoid
+			// stale ID references from previous sessions.
+		})
+	}
+	return history, nil
+}
+
+// Refresh reads the conversation again when a deletion has changed it since it
+// was read, so the session does not go on with a deleted message. It returns
+// the store's mark for what the session now holds.
+func (m *MainModelSession) Refresh() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.refresh()
+	return m.scrubbed
+}
+
+func (m *MainModelSession) refresh() {
+	mark, err := m.store.ChatScrubbed(m.agentID)
+	if err != nil {
+		m.log.Warn("could not ask whether a deletion changed the conversation", zap.Error(err))
+		return
+	}
+	if mark == m.scrubbed {
+		return
+	}
+	history, err := loadHistory(m.store, m.agentID)
+	if err != nil {
+		m.log.Error("could not read the conversation again after a deletion", zap.Error(err))
+		return
+	}
+	m.session.SetHistory(history)
+	m.history, m.scrubbed = history, mark
+	if n, err := m.store.GetChatTokenCount(m.agentID); err == nil {
+		m.totalTokens = n
+	}
 }
 
 // ProcessMessage sends a user message to the main model, persists the
@@ -143,6 +189,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.refresh() // before the context, which it clears
 	// Installed under the lock the whole turn holds, so no other
 	// conversation's context can land between setting it and using it.
 	if dyn, ok := turnContextFrom(ctx); ok && dyn != "" {
@@ -206,6 +253,8 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 		Role:    "user",
 		Content: userMessage,
 		Tokens:  userTokens,
+		TurnID:  comms.TurnOf(ctx),
+		Places:  placesIn(ctx, userMessage),
 	}); persistErr != nil {
 		m.log.Error("failed to persist user message", zap.Error(persistErr))
 	}
@@ -218,6 +267,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 		Content:   response,
 		Tokens:    assistantTokens,
 		ToolCalls: encodeToolCalls(toolCalls),
+		TurnID:    comms.TurnOf(ctx),
 	}); persistErr != nil {
 		m.log.Error("failed to persist assistant message", zap.Error(persistErr))
 	}

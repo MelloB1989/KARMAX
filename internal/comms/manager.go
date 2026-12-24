@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -92,6 +93,8 @@ type Manager struct {
 
 	unsettledMu sync.Mutex
 	unsettled   map[string]unsettled // sends whose outcome the ledger would not take (once.go)
+	spool       string               // the file they are kept in as well (spool.go)
+	marksPruned atomic.Int64         // when old id marks were last removed (revise.go)
 	idsOnce     sync.Once
 	idsSince    time.Time
 	bus         *bus.Log
@@ -506,7 +509,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					// Two accounts in one chat see one message under the
 					// provider's one id; each keeps its own copy. So does each
 					// of two chats a provider gives one id (ChatScopedIDs).
-					ID:          rowIDs(ch, msg.ChannelID, msg.ID)[0],
+					ID:          storedID(ch, msg.ID),
 					ChannelID:   msg.ChannelID,
 					ChannelType: msg.ChannelType,
 					SenderID:    msg.SenderID,

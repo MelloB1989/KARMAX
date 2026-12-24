@@ -90,6 +90,7 @@ var contextCircles = map[string][]circle.Kind{
 	// have gone to any chat, and the request's tasks are the operator's.
 	"beforeNote":      nil,
 	"redeliveredNote": nil,
+	"releaseSends":    nil,
 	"requestContext":  nil,
 	"TurnContext":     nil,
 	// The tools a child of the operator's turn holds.

@@ -48,7 +48,7 @@ func RepeatParam(tool string, params json.RawMessage) json.RawMessage {
 		props = map[string]any{}
 	}
 	props["repeat"] = map[string]any{"type": "boolean",
-		"description": "Set only when the person asked for this same message again, or wants it sent although an earlier try may have arrived: an identical message is otherwise refused as a double."}
+		"description": "Set only when the person asked for this same message again: an identical message is otherwise refused as a double. It does not repeat a send whose outcome is unknown; the refusal of that one says what the operator has to reply."}
 	props["repeat_reason"] = map[string]any{"type": "string", "description": "With repeat: who asked for it again, and why."}
 	schema["properties"] = props
 	raw, err := json.Marshal(schema)

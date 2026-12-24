@@ -40,8 +40,8 @@ func TestReviewAStoppedReplyIsSentOnTheRetry(t *testing.T) {
 	}
 }
 
-// Once told that an earlier try may have gone, the operator who asks for it
-// again gets it.
+// Once told that an earlier try may have gone, the operator who releases it
+// gets it.
 func TestReviewARepeatAskedForAfterAnUnknownOutcomeGoesOut(t *testing.T) {
 	m, s, _ := onceManager(t)
 	p, err := m.Begin(context.Background(), mail)
@@ -50,6 +50,7 @@ func TestReviewARepeatAskedForAfterAnUnknownOutcomeGoesOut(t *testing.T) {
 	}
 	p.Done(ErrUnknownOutcome)
 	pastTheWire(t, s)
+	released(t, m, mail)
 	if _, err := m.Begin(WithRepeat(context.Background()), mail); err != nil {
 		t.Errorf("asked for again on purpose, 30 minutes later: %v", err)
 	}

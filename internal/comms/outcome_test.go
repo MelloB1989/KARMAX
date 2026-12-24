@@ -98,10 +98,12 @@ func TestTheLedgerKeepsWhyARepeatWasSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Done(io.EOF)
+	pastTheWire(t, s)
+	released(t, m, mail)
 	ctx := WithTurn(WithRepeatFor(context.Background(), "the operator saw nothing arrive"), "turn-7")
 	p, err = m.Begin(ctx, mail)
 	if err != nil {
-		t.Fatalf("asked for again right after a lost send: %v", err)
+		t.Fatalf("released after a lost send: %v", err)
 	}
 	p.Done(nil)
 	rows, _ := s.KVList(sendsGroup)
