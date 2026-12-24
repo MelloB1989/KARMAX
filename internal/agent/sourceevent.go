@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -215,16 +216,23 @@ func (a *Agent) buildRelatedMemoryContext(ctx context.Context, evt bus.Event) st
 }
 
 // withoutRequestHeaders is a payload minus a webhook's HTTP headers, which can
-// carry the caller's credentials and say nothing about what happened.
+// carry the caller's credentials and say nothing about what happened, and minus
+// who set a job, which is for code.
 func withoutRequestHeaders(payload map[string]any) map[string]any {
-	if _, ok := payload["headers"]; !ok {
+	inner, _ := payload["payload"].(map[string]any)
+	_, headers := payload["headers"]
+	_, set := payload[memory.PayloadSource]
+	_, setInside := inner[memory.PayloadSource]
+	if !headers && !set && !setInside {
 		return payload
 	}
-	out := make(map[string]any, len(payload))
-	for k, v := range payload {
-		if k != "headers" {
-			out[k] = v
-		}
+	out := maps.Clone(payload)
+	delete(out, "headers")
+	delete(out, memory.PayloadSource)
+	if setInside {
+		inner = maps.Clone(inner)
+		delete(inner, memory.PayloadSource)
+		out["payload"] = inner
 	}
 	return out
 }

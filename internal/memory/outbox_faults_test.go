@@ -389,3 +389,25 @@ func TestWritesQueuedBeforeARollbackAreSentAfterIt(t *testing.T) {
 		t.Errorf("the chat is told %+v, %v", got, err)
 	}
 }
+
+// What the store will not take is kept here and can be read, but it is not in
+// memory: who waits to be told so must not be.
+func TestWhatTheStoreRefusedIsNotShown(t *testing.T) {
+	ctx := context.Background()
+	r := newOutRig(t)
+	r.st.refuse = func(c string) int {
+		if strings.Contains(c, "unacceptable") {
+			return http.StatusUnprocessableEntity
+		}
+		return 0
+	}
+	good := r.save("kestrel", kestrel)
+	bad := r.save("kestrel", "Something unacceptable about Kestrel.")
+	alone := r.save("osprey", "Something unacceptable about Osprey.")
+	r.settle()
+	for handle, want := range map[string]bool{good.ID: true, kpath: true, bad.ID: false, alone.ID: false, "facts/context/osprey.md": false} {
+		if got := r.m.Shown(ctx, handle); got != want {
+			t.Errorf("%s: shown = %v", handle, got)
+		}
+	}
+}
