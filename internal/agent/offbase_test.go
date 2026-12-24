@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -24,7 +26,13 @@ import (
 // (1c68709d): testdata/offbase.txt is what this file wrote there with
 // OFFBASE_WRITE=1.
 func TestSwitchOffIsAsTheBase(t *testing.T) {
-	got := offBaseDump(t)
+	// In a bubble whose clock starts at the same moment each time and stands
+	// still while anything runs, so no age and no date in the dump moves.
+	was := time.Local
+	time.Local = time.UTC
+	defer func() { time.Local = was }()
+	var got string
+	synctest.Test(t, func(t *testing.T) { got = offBaseDump(t) })
 	if os.Getenv("OFFBASE_WRITE") != "" {
 		if err := os.MkdirAll("testdata", 0o755); err != nil {
 			t.Fatal(err)
@@ -38,11 +46,11 @@ func TestSwitchOffIsAsTheBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	was, now := strings.Split(string(raw), "\n"), strings.Split(got, "\n")
-	for i := range max(len(was), len(now)) {
+	before, now := strings.Split(string(raw), "\n"), strings.Split(got, "\n")
+	for i := range max(len(before), len(now)) {
 		var w, n string
-		if i < len(was) {
-			w = was[i]
+		if i < len(before) {
+			w = before[i]
 		}
 		if i < len(now) {
 			n = now[i]
@@ -105,6 +113,7 @@ func offBaseDump(t *testing.T) string {
 				t.Fatal(err)
 			}
 			mem := memory.NewManager("nexus", "nexus", filepath.Join(t.TempDir(), "mem"), s, zap.NewNop())
+			t.Cleanup(func() { mem.Stop(); s.Close() }) // nothing may outlive the bubble
 			if err := mem.WriteProfile("# About me\n\n## Identity\nPROFILE\n"); err != nil {
 				t.Fatal(err)
 			}

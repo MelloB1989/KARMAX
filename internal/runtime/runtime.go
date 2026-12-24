@@ -1342,6 +1342,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	circle.SetGate(peopleOn, func(caller string, c circle.Circle, err error) {
 		log.Warn("a model call or a session was refused", zap.String("caller", caller), zap.String("circle", string(c.Kind)), zap.Error(err))
 	})
+	circle.SetRecheck(recheckDelivery(s, connHost))
 	if groups := sharedOperatorChats(chatsOn); peopleOn && len(groups) > 0 {
 		log.Warn("a group is listed among the operator's chats: with KARMAX_PEOPLE=on it is answered as a group, "+
 			"also when the operator writes there, and gets nothing of the operator's", zap.Int("groups", len(groups)))
@@ -1685,6 +1686,14 @@ func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
 	if !ok {
 		return nil
 	}
+	if circle.Gated() && circle.Unproven(evt) {
+		return rt.parkDelivery(evt)
+	}
+	return rt.giveToAgent(a, evt)
+}
+
+// giveToAgent is routeToAgent once the event is known to be worth a turn.
+func (rt *KarmaxRuntime) giveToAgent(a *agent.Agent, evt bus.Event) error {
 	rt.notePerson(a, evt)
 	if rt.peopleCommandMessage(evt) || rt.parkedMessage(evt) {
 		return nil
@@ -1840,6 +1849,13 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		}
 		a, ok := rt.agents.Get(t.AgentID)
 		if !ok {
+			continue
+		}
+		if circle.Gated() && circle.Unproven(evt) && !rt.turnAlreadySpoke(t) {
+			if err := rt.parkDelivery(evt); err != nil {
+				rt.log.Error("an interrupted delivery could not be parked", zap.String("event", evt.ID), zap.Error(err))
+			}
+			_ = rt.store.FinishAgentTurn(t.EventID, store.TurnFailed, "nothing proves who sent it; the operator is asked")
 			continue
 		}
 		// A turn that already spoke is finished, whatever the journal says.
