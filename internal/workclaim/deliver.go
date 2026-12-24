@@ -27,6 +27,8 @@ const (
 	// busyAgain is how soon news for an owner whose turn on the item still
 	// runs is looked at again. Whatever came meanwhile goes as one.
 	busyAgain = 20 * time.Second
+	// busyMost is how long news waits for a turn that does not end.
+	busyMost = 10 * time.Minute
 	// lost is how long the orchestrator may be out of reach before the
 	// operator is told.
 	lost = time.Hour
@@ -219,7 +221,7 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 		}
 	}
 
-	if m.Kind == Event && !m.Urgent && d.o.Busy != nil && d.o.Busy(to, it.ID) {
+	if m.Kind == Event && !m.Urgent && d.o.Busy != nil && now.Sub(time.Unix(row.Made, 0)) < busyMost && d.o.Busy(to, it.ID) {
 		// A turn on the item still runs: no second one beside it.
 		_, err := d.move(&row, waits, now.Add(busyAgain), m)
 		return err

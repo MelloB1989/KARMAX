@@ -361,7 +361,8 @@ func TestRuleCandidates(t *testing.T) {
 }
 
 func TestRulesOffAreTuned(t *testing.T) {
-	if Tuned.Context || Tuned.ChatText || Tuned.QuoteIDFact || Tuned.Sticky != 0 || Tuned.NoAskSystem || Tuned.Shortlist != 12 {
+	if Tuned.Context || Tuned.ChatText || Tuned.QuoteIDFact || Tuned.Sticky != 0 || Tuned.NoAskSystem || Tuned.Shortlist != 12 ||
+		Tuned.Unsure || Tuned.StickyUnsureWords != 0 || Tuned.OldAfter != 0 {
 		t.Fatalf("a rule being measured is on in Tuned: %+v", Tuned)
 	}
 }

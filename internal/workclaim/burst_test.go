@@ -48,9 +48,21 @@ func TestNewsForABusyOwnerGoesAsOne(t *testing.T) {
 	if len(m.Burst) != 2 {
 		t.Errorf("burst: %v", m.Burst)
 	}
+	// A turn that never ends holds news back for busyMost at most.
+	busy = true
+	r.Arrived(t.Context(), Arrival{Event: "e5", Item: it.ID, What: "said e5", Handler: task})
+	r.tick(busyMost - busyAgain)
+	if len(r.given) != 1 {
+		t.Fatalf("given beside a running turn: %s", r.to())
+	}
+	r.tick(busyAgain)
+	r.tick(busyAgain)
+	if len(r.given) != 2 {
+		t.Fatalf("held past busyMost: %s", r.to())
+	}
 	// Each of them is over: nothing is given again.
 	r.tick(time.Hour)
-	if len(r.given) != 1 {
+	if len(r.given) != 2 {
 		t.Errorf("given again: %s", r.to())
 	}
 }
