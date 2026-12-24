@@ -366,8 +366,11 @@ func (w *workProposals) operatorSaid(evt bus.Event) error {
 	if gap := w.gap(); gap != "" {
 		return fmt.Errorf("%w. Nobody can on this install: %s", api.ErrOwnChatOnly, gap)
 	}
+	if !in.From.Verified {
+		return fmt.Errorf("%w. This message came over a channel that checks no signature, so anybody can have written it; set the channel's secret", api.ErrOwnChatOnly)
+	}
 	from, _ := evt.Payload["sender_jid"].(string)
-	if !in.From.Verified || in.Audience != comms.AudienceDM || strings.HasPrefix(in.Channel, "webhook:") || !w.account(in.Channel, cmp.Or(from, in.From.ID)) {
+	if in.Revision.Kind != comms.RevisionNew || in.Audience != comms.AudienceDM || strings.HasPrefix(in.Channel, "webhook:") || !w.account(in.Channel, cmp.Or(from, in.From.ID)) {
 		return fmt.Errorf("%w, from an account of theirs that the channel itself vouches for", api.ErrOwnChatOnly)
 	}
 	return nil

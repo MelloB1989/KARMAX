@@ -655,6 +655,8 @@ func TestOnlyTheOperatorsOwnAccountApproves(t *testing.T) {
 		},
 		"an account of that name elsewhere": func(p map[string]any) { p["channel_type"] = "telegram" },
 		"nobody says who can read it":       func(p map[string]any) { delete(p, "audience") },
+		"taken back":                        func(p map[string]any) { p[comms.PayloadRevision] = "deleted" },
+		"written anew":                      func(p map[string]any) { p[comms.PayloadRevision] = "edited" },
 		"unsigned":                          func(p map[string]any) { delete(p, "sender_verified") },
 	} {
 		e := a.said(ownChat)
@@ -718,6 +720,13 @@ func TestAnInstallWithoutProofSaysSo(t *testing.T) {
 		if _, err := a.w.decide(t.Context(), a.said(ownChat), id, "approve", ""); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("the reply: %v", err)
 		}
+		unsigned := a.said(ownChat)
+		delete(unsigned.Payload, comms.PayloadSenderVerified)
+		t.Setenv(env, ownNumber)
+		if _, err := a.w.decide(t.Context(), unsigned, id, "approve", ""); err == nil || !strings.Contains(err.Error(), "secret") {
+			t.Errorf("the reply to an unsigned yes: %v", err)
+		}
+		t.Setenv(env, "")
 		r := httptest.NewRequest("GET", "/api/work/status", nil)
 		r.Header.Set("Authorization", "Bearer full")
 		w := httptest.NewRecorder()
