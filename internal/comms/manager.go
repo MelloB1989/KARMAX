@@ -905,6 +905,12 @@ func (m *Manager) sendFrom(ctx context.Context, producer, channelID, target, con
 // message ("[file] name"), so a delivery that was cut off can tell whether it
 // went out.
 func (m *Manager) SendFile(producer, channelID, target, path string) error {
+	return m.SendFileContext(context.Background(), producer, channelID, target, path)
+}
+
+// SendFileContext is SendFile with the turn's context, which says what the
+// file answers.
+func (m *Manager) SendFileContext(ctx context.Context, producer, channelID, target, path string) error {
 	entry, ok := m.getEntry(channelID)
 	if !ok {
 		return fmt.Errorf("channel %s not found", channelID)
@@ -923,12 +929,14 @@ func (m *Manager) SendFile(producer, channelID, target, path string) error {
 			return c.SentSince(ctx, target, FileMessage(path), since)
 		}
 	}
-	p, err := m.Begin(context.Background(), o)
+	p, err := m.Begin(ctx, o)
 	if err != nil {
 		return err
 	}
 	if err = p.Sending(); err == nil {
-		err = entry.channel.SendFile(context.Background(), target, name, data)
+		err = Door(p.Wire(ctx), Exit{Way: WayFile, Service: o.Service, Account: channelID, Target: target, Text: o.Text, Producer: producer}, func(ctx context.Context) error { // door.go
+			return entry.channel.SendFile(context.WithoutCancel(ctx), target, name, data)
+		})
 	}
 	p.Done(err)
 	if err != nil {
@@ -984,7 +992,10 @@ func (m *Manager) PostThreadID(ctx context.Context, channelID, target, thread, c
 			return "", "", gerr
 		}
 		if err = p.Sending(); err == nil {
-			threadID, err = t.PostThread(ctx, target, thread, content)
+			err = Door(p.Wire(ctx), Exit{Way: WayThread, Service: entry.channel.Type(), Account: channelID, Target: target, Thread: thread, Text: content, Producer: producerOf(ctx)}, func(ctx context.Context) (err error) { // door.go
+				threadID, err = t.PostThread(ctx, target, thread, content)
+				return err
+			})
 		}
 		p.Done(err)
 		if err == nil && SendOnce() {
@@ -1260,18 +1271,17 @@ func (m *Manager) deliver(ctx context.Context, entry *channelEntry, producer, ch
 	if err := AtWire(ctx); err != nil {
 		return err
 	}
-	var err error
-	if sent, _ := ctx.Value(sentIDKey{}).(*string); sent != nil {
-		if ids, ok := entry.channel.(idSender); ok {
-			var answer []byte
-			answer, err = ids.SendReplying(ctx, target, content, "")
-			*sent = sentMessageID(answer)
-		} else {
-			err = entry.channel.Send(ctx, target, content)
+	err := Door(ctx, Exit{Way: WayMessage, Service: entry.channel.Type(), Account: channelID, Target: target, Text: content, Producer: producer}, func(ctx context.Context) (err error) { // door.go
+		if sent, _ := ctx.Value(sentIDKey{}).(*string); sent != nil {
+			if ids, ok := entry.channel.(idSender); ok {
+				var answer []byte
+				answer, err = ids.SendReplying(ctx, target, content, "")
+				*sent = sentMessageID(answer)
+				return err
+			}
 		}
-	} else {
-		err = entry.channel.Send(ctx, target, content)
-	}
+		return entry.channel.Send(ctx, target, content)
+	})
 	if err != nil {
 		// A bad address is the caller's mistake and is returned to them to fix.
 		// Alerting on it woke the operator over a tool argument, and — because

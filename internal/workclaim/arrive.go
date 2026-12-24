@@ -73,6 +73,13 @@ func (d *Desk) Arrived(ctx context.Context, a Arrival) Decision {
 		it.Owner, it.Epoch = g.Owner, g.Epoch // somebody was faster
 	}
 	if it.Owner.Kind == "" || handles(it.Owner, a.Handler) {
+		if d.o.OneActor && a.Person && it.Owner.Kind != "" {
+			// The turn it arrives in is the owner's own: a row names it, so
+			// that a second speaker (a loop beside the router) is held back.
+			if _, _, err := d.routeHas(it.ID, a.Event, a.Log, "the owner's own turn has it", false); err != nil {
+				d.log.Warn("work: who answers could not be written; the turn acts", zap.String("event", a.Event), zap.Error(err))
+			}
+		}
 		return Decision{Role: Works, Epoch: it.Epoch, Owner: it.Owner}
 	}
 	role := Leaves

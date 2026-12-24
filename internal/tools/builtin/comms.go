@@ -19,6 +19,9 @@ type CommsSendTool struct {
 	// Accepts channelID, target, and content. Using a function type
 	// avoids circular imports with the comms package.
 	SendFunc func(channelID, target, content string) error
+	// SendContext, when set, is used instead of SendFunc: it takes the
+	// turn's context, which says what the message answers (comms' door).
+	SendContext func(ctx context.Context, channelID, target, content string) error
 	// DefaultChannelID resolves the channel to use when the caller omits
 	// channel_id (injected by the runtime; never a hardcoded name).
 	DefaultChannelID func() (string, bool)
@@ -148,11 +151,20 @@ func (t *CommsSendTool) Execute(ctx context.Context, input map[string]any) (tool
 		return tools.ErrorResult(fmt.Errorf("content is required")), nil
 	}
 
-	if t.SendFunc == nil {
+	if t.SendFunc == nil && t.SendContext == nil {
 		return tools.ErrorResult(fmt.Errorf("comms send function not configured")), nil
 	}
 
-	if err := t.SendFunc(channelID, target, content); err != nil {
+	send := func() error {
+		if t.SendContext != nil {
+			return t.SendContext(ctx, channelID, target, content)
+		}
+		// A send without the context is still the turn's: the door knows
+		// it by the chat (comms.Carry).
+		defer comms.Carry(ctx, target)()
+		return t.SendFunc(channelID, target, content)
+	}
+	if err := send(); err != nil {
 		// An ambiguous name is answerable — the candidates come back as data so
 		// the next call can name one, instead of the model re-sending to the same
 		// unresolvable string or giving up on a message it could deliver.

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
@@ -77,6 +78,16 @@ type ActorRow struct {
 	// Turn is the turn of the speaker that answered (comms.Answering.Turn):
 	// another turn of the same speaker may not answer again.
 	Turn string `json:"turn,omitempty"`
+	// Sending: Spoke is a promise, not yet an answer. The send was let out
+	// at SpokeAt and is settled as sent (Sending cleared), failed (Spoke
+	// cleared: the event is free again) or unknown (Unknown: never sent
+	// blindly again; the once-only ledger, under Ledger, looks first).
+	Sending bool   `json:"sending,omitempty"`
+	SpokeAt int64  `json:"spoke_at,omitempty"`
+	Ledger  string `json:"ledger,omitempty"`
+	Unknown bool   `json:"unknown,omitempty"`
+	Fails   int    `json:"fails,omitempty"`
+	Told    bool   `json:"told,omitempty"`
 }
 
 // kept: an owner's promise that is still good at now.
@@ -345,16 +356,31 @@ func (d *Desk) Speak(ctx context.Context, event, who, text string) (ok bool, by,
 	}
 	now := d.o.Now()
 	who, turn, _ := strings.Cut(who, "#") // "route#<turn>": which of its turns
+	along := comms.Along(ctx)
+	reserve := comms.AtDoor(ctx)
 	r, _, err := d.change(event, func(r *ActorRow, found bool) bool {
 		if !found {
+			// Nobody was promised it: whoever speaks first is its one
+			// speaker, and what becomes of the send is kept.
 			ok = true
-			return false
+			if !reserve {
+				return false
+			}
+			*r = ActorRow{Who: who, Log: event, Spoke: who, Turn: turn, Said: clip(text, 400), Sending: true, SpokeAt: now.Unix(), Ledger: comms.LedgerKeyOf(ctx)}
+			return true
 		}
 		if r.Spoke != "" {
-			ok = r.Spoke == who && (r.Turn == "" || turn == "" || r.Turn == turn)
+			// One speaker: the turn (or loop) that spoke, in as many parts as
+			// it needs. A speaker that names no turn cannot be told from
+			// another, so it speaks once.
+			// One still being sent was let out by a process that may have died
+			// with it: it is looked up first (died), never sent blindly again.
+			// The same words again from the same turn are a turn run again after
+			// a crash, not another part of its answer.
+			ok = r.Spoke == who && r.Turn == turn && turn != "" && !r.Sending && (text == "" || clip(text, 400) != r.Said)
 			return false
 		}
-		mine := r.Who == who
+		mine := r.Who == who || along // a burst's answer settles every event it answers
 		if who == WhoRoute && r.Who == WhoOwner && !r.kept(now) {
 			r.Who, r.Why, mine = WhoRoute, "the owner did not answer in time", true
 		}
@@ -362,8 +388,19 @@ func (d *Desk) Speak(ctx context.Context, event, who, text string) (ok bool, by,
 			return false
 		}
 		r.Spoke, r.Turn, r.Said, ok = who, turn, clip(text, 400), true
+		r.Sending, r.SpokeAt, r.Unknown, r.Told = reserve, now.Unix(), false, false
+		if reserve {
+			r.Ledger = comms.LedgerKeyOf(ctx)
+		}
 		return true
 	})
+	if err == nil && ok && reserve && r.Sending && r.Spoke == who && r.Turn == turn && r.SpokeAt == now.Unix() {
+		comms.WhenSettled(ctx, func(ctx context.Context, o comms.Outcome) {
+			if err := d.settled(ctx, event, who, turn, o); err != nil {
+				d.log.Warn("work: what became of an answer could not be written; the sweep looks again", zap.String("event", event), zap.Error(err))
+			}
+		})
+	}
 	if err != nil {
 		d.log.Warn("work: who may answer could not be read; nobody answers until it can", zap.String("event", event), zap.Error(err))
 		return false, "", "", err
@@ -395,6 +432,13 @@ func (d *Desk) overdue(ctx context.Context) error {
 	for _, kv := range rows {
 		var r ActorRow
 		if json.Unmarshal([]byte(kv.Value), &r) != nil || r.Lapsed {
+			continue
+		}
+		if r.Sending {
+			failed = append(failed, d.died(ctx, kv.Key, r, now))
+			if at := r.SpokeAt + int64(diedAfter/time.Second); next == 0 || at < next {
+				next = at
+			}
 			continue
 		}
 		if r.Spoke == "" && r.Event != "" {

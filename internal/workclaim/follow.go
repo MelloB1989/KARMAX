@@ -15,7 +15,9 @@ import (
 // settle or a join moves the event; its promise moves with it in one stored
 // step: to the new item's owner with what is left of the waiting time, or to
 // today's route when nobody owns it. An answer already given goes along as
-// such. The old owner, if it had the news, is told it is not theirs.
+// such, and one already being worked on, by today's route or by an owner
+// that took it up, stays with who works on it. The old owner, if it had the
+// news and loses it, is told it is not theirs.
 func (d *Desk) follow(ctx context.Context, key string) (ActorRow, error) {
 	r, err := d.storedRow(key)
 	if err != nil || r.Who == "" || r.Event == "" || r.Lapsed {
@@ -44,8 +46,12 @@ func (d *Desk) follow(ctx context.Context, key string) (ActorRow, error) {
 		switch {
 		case x.Spoke != "":
 			// answered: the answer goes along as such
+		case x.Who == WhoRoute:
+			// today's route is on it: it keeps it, whoever has the item now
 		case it.Owner.Kind == "" || !it.Status.Live():
 			x.Who, x.Why, x.Redo, x.Took = WhoRoute, "it moved to "+it.ID+", which nobody has", true, false
+		case x.Took && x.kept(d.o.Now()):
+			// the owner already working on it keeps it, though another has the item now
 		case named(it.Owner) != x.Owner || x.Who != WhoOwner:
 			x.Who, x.Owner, x.Took, x.Held, x.Why, x.Redo = WhoOwner, named(it.Owner), false, it.Owner.Kind == work.Operator, "", false
 		}
@@ -99,11 +105,11 @@ func (d *Desk) lapse() {
 	n := 0
 	for _, kv := range rows {
 		var r ActorRow
-		if json.Unmarshal([]byte(kv.Value), &r) != nil || r.Lapsed || r.Spoke != "" || r.Due >= cut || r.Who == WhoRoute && !r.Redo {
+		if json.Unmarshal([]byte(kv.Value), &r) != nil || r.Lapsed || r.Spoke != "" || r.last() >= cut || r.Who == WhoRoute && !r.Redo {
 			continue
 		}
 		if _, _, err := d.change(kv.Key, func(x *ActorRow, found bool) bool {
-			if !found || x.Lapsed || x.Spoke != "" || x.Due >= cut {
+			if !found || x.Lapsed || x.Spoke != "" || x.last() >= cut {
 				return false
 			}
 			x.Lapsed, x.Redo = true, false
@@ -117,3 +123,6 @@ func (d *Desk) lapse() {
 		d.log.Info("work: promises older than the longest wait lapsed at start; nobody acts on them", zap.Int("lapsed", n), zap.Duration("longest", longest))
 	}
 }
+
+// last is the latest a row was promised, spoken for or due.
+func (r ActorRow) last() int64 { return max(r.Due, r.At, r.SpokeAt) }

@@ -135,7 +135,7 @@ func TestTheOwnerAnswersOnce(t *testing.T) {
 	if w := r.given[0].m.Words(); !strings.Contains(w, "An answer is expected") || !strings.Contains(w, "thread t9") {
 		t.Errorf("told %q", w)
 	}
-	if !r.may("q1", WhoOwner) || !r.may("q1", WhoOwner) {
+	if !r.may("q1", WhoOwner+"#turn:1") || !r.may("q1", WhoOwner+"#turn:1") {
 		t.Fatal("the owner may not answer")
 	}
 	r.tick(time.Hour)

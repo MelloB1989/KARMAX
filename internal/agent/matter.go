@@ -256,13 +256,20 @@ func (a *Agent) SetAnswering(on bool) {
 	a.mu.Unlock()
 }
 
-func (a *Agent) answeringContext(ctx context.Context, events []bus.Event) context.Context {
+// A send in the turn that loses its context on the way is still known as
+// the turn's by its chat, until release (comms.Carry).
+func (a *Agent) answeringContext(ctx context.Context, events []bus.Event) (_ context.Context, release func()) {
 	a.mu.RLock()
 	on := a.answering
 	a.mu.RUnlock()
 	if !on || len(events) == 0 {
-		return ctx
+		return ctx, func() {}
 	}
+	var chats []string
+	for _, e := range events {
+		chats = append(chats, chatOf(e))
+	}
+	carry := func(ctx context.Context) (context.Context, func()) { return ctx, comms.Carry(ctx, chats...) }
 	var owner, route []string
 	for _, e := range events {
 		if k, _ := e.Payload[WorkAnswersKey].(string); k != "" {
@@ -277,9 +284,9 @@ func (a *Agent) answeringContext(ctx context.Context, events []bus.Event) contex
 	turn := "turn:" + events[0].ID
 	switch {
 	case len(owner) > 0 && len(route) == 0:
-		return comms.AnsweringIn(comms.AnsweringFor(ctx, "owner", owner...), turn)
+		return carry(comms.AnsweringIn(comms.AnsweringFor(ctx, "owner", owner...), turn))
 	case len(route) > 0 && len(owner) == 0:
-		return comms.AnsweringIn(comms.AnsweringFor(ctx, "route", route...), turn)
+		return carry(comms.AnsweringIn(comms.AnsweringFor(ctx, "route", route...), turn))
 	}
-	return ctx // both in one turn: lanes keep jobs apart, so this is not seen
+	return ctx, func() {} // both in one turn: lanes keep jobs apart, so this is not seen
 }

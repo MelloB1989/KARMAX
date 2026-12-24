@@ -671,6 +671,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	toolReg.Register(&builtin.CostTool{Store: s, BudgetUSDPerMonth: cfg.Karmax.BudgetUSDPerMonth})
 	toolReg.Register(&builtin.CommsSendTool{
 		SendFunc:         commsMgr.Send,
+		SendContext:      commsMgr.SendContext,
 		DefaultChannelID: commsMgr.DefaultChannelID,
 		KnownChannelID:   commsMgr.HasChannel,
 		SentToDefault:    commsMgr.SentToDefault,
@@ -1091,6 +1092,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 
 		// Wire comms send function into the agent
 		a.SetCommsSend(commsMgr.Send)
+		a.SetCommsSendContext(commsMgr.SendContext)
 		a.SetStatusSend(func(channelID, target, content string) error {
 			return commsMgr.SendFrom(comms.ProducerStatus, channelID, target, content)
 		})

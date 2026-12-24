@@ -217,9 +217,6 @@ func (p *Pending) Wire(ctx context.Context) context.Context {
 // under Pending.Wire goes ahead only while its claim is still this run's.
 // Anything else goes ahead.
 func AtWire(ctx context.Context) error {
-	if err := answerAtWire(ctx); err != nil { // answer.go
-		return err
-	}
 	p, _ := ctx.Value(wireKey{}).(*Pending)
 	return p.atWire()
 }
@@ -795,7 +792,7 @@ func Guarded(ctx context.Context, o Outgoing, send func(ctx context.Context) err
 		p.Done(err)
 		return err
 	}
-	err = send(wired)
+	err = Door(wired, Exit{Way: WayTool, Service: o.Service, Account: o.Account, Target: o.Target, Thread: o.Thread, Text: o.Text, Producer: o.Producer}, send) // door.go
 	p.Done(err)
 	return err
 }

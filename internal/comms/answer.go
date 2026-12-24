@@ -3,7 +3,6 @@ package comms
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync/atomic"
 )
 
@@ -68,34 +67,3 @@ func SetAnswerCheck(f AnswerCheck) {
 
 // ErrAnswered: the event this send answers was answered by the other one.
 var ErrAnswered = errors.New("comms: answered already")
-
-// answerAtWire holds back a send whose events are all another's to answer.
-// One event of a turn that is free, or the speaker's, lets it go.
-func answerAtWire(ctx context.Context) error {
-	a, ok := AnsweringOf(ctx)
-	f := answerCheck.Load()
-	if !ok || f == nil {
-		return nil
-	}
-	text := ""
-	if p, _ := ctx.Value(wireKey{}).(*Pending); p != nil {
-		text = p.record.Text
-	}
-	who := a.Who
-	if a.Turn != "" {
-		who += "#" + a.Turn // the speaker and its turn (workclaim.Speak)
-	}
-	var lost []error
-	for _, ev := range a.Events {
-		may, by, said, err := (*f)(ctx, ev, who, text)
-		if err != nil {
-			lost = append(lost, err)
-			continue
-		}
-		if may {
-			return nil
-		}
-		lost = append(lost, fmt.Errorf("%w: %s was answered by %s: %q. Send nothing about it", ErrAnswered, ev, by, said))
-	}
-	return errors.Join(lost...)
-}

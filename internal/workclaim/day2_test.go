@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -13,8 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/internal/voice"
 	"github.com/MelloB1989/karmax/internal/work"
+	"go.uber.org/zap"
 )
 
 // A day through the real send funnel. Nobody in the simulation decides who
@@ -90,6 +96,9 @@ type day2Result struct {
 	turns                            map[string]int // by cause
 	blocked                          int            // answers the funnel held back
 	kills                            int
+	told                             int // not answered: the send's outcome is unknown, and the operator was told
+	died, failed                     int // sends that died half way, and that failed
+	ways                             map[string]int
 }
 
 func (r day2Result) total() int {
@@ -112,8 +121,8 @@ func (r day2Result) String() string {
 	for _, k := range slices.Sorted(mapKeys(r.turns)) {
 		turns = append(turns, fmt.Sprintf("%s %d", k, r.turns[k]))
 	}
-	return fmt.Sprintf("%d events, %d questions; lost %d, doubled %d; per question [%s]; waits median/p95/worst: %s (worst %s); turns %d (%s); held at the wire %d",
-		r.events, r.questions, r.lost, r.doubled, strings.Join(dist, ", "), strings.Join(waits, ", "), r.worstEvent, r.total(), strings.Join(turns, ", "), r.blocked)
+	return fmt.Sprintf("%d events, %d questions; lost %d, unknown and told %d, doubled %d; per question [%s]; waits median/p95/worst: %s (worst %s); turns %d (%s); held at the door %d; sends failed %d, died %d; ways %v",
+		r.events, r.questions, r.lost, r.told, r.doubled, strings.Join(dist, ", "), strings.Join(waits, ", "), r.worstEvent, r.total(), strings.Join(turns, ", "), r.blocked, r.failed, r.died, r.ways)
 }
 
 func mapKeys(m map[string]int) func(func(string) bool) {
@@ -127,23 +136,35 @@ func mapKeys(m map[string]int) func(func(string) bool) {
 }
 
 type day2 struct {
-	t        *testing.T
-	r        *rig
-	mode     day2Mode
-	desks    [2]*Desk
-	beat     [2]time.Time // each process's last minute beat
-	swept    [2]time.Time // and its last sweep
-	rnd      *rand.Rand // arrivals; what an owner does comes from its own (owners), the same in every mode
-	seed     uint64
-	matters  []*day2Matter
-	events   map[string]*day2Event
-	sent     map[string][]day2Send
-	due      []day2Action
-	jobs     map[string]*day2Job // by delivery id
-	seenGive int
-	seenRout int
-	turns    map[string]int
-	blocked  int
+	t         *testing.T
+	r         *rig
+	mode      day2Mode
+	desks     [2]*Desk
+	beat      [2]time.Time // each process's last minute beat
+	swept     [2]time.Time // and its last sweep
+	rnd       *rand.Rand   // arrivals; what an owner does comes from its own (owners), the same in every mode
+	seed      uint64
+	matters   []*day2Matter
+	events    map[string]*day2Event
+	sent      map[string][]day2Send
+	due       []day2Action
+	jobs      map[string]*day2Job // by delivery id
+	seenGive  int
+	seenRout  int
+	turns     map[string]int
+	blocked   int
+	mgr       *comms.Manager
+	wire      day2Wire
+	tool      *builtin.CommsSendTool
+	voice     *voice.Registry
+	dir       string
+	plan      map[string]string // what the connector does with a text
+	files     map[string]string // a file's message, by the answer it carries
+	delivered map[string]bool
+	ways      map[string]int
+	tries     map[string]int
+	died      int
+	failed    int
 	// kills crashes a process at a write; both start again on what is stored.
 	kills  func(at string) bool
 	killed bool
@@ -163,7 +184,9 @@ func newDay2(t *testing.T, seed uint64, mode day2Mode, kills func(string) bool) 
 	r.one = mode.one
 	r.wire = func(o work.Owner) bool { return o.Kind == work.Task && !mode.noWire } // tasks answer through KARMAX's send; the fleet does not
 	d := &day2{t: t, r: r, mode: mode, seed: seed, rnd: rand.New(rand.NewPCG(seed, seed^0x5eed)), kills: kills,
-		events: map[string]*day2Event{}, sent: map[string][]day2Send{}, jobs: map[string]*day2Job{}, turns: map[string]int{}}
+		events: map[string]*day2Event{}, sent: map[string][]day2Send{}, jobs: map[string]*day2Job{}, turns: map[string]int{},
+		dir: t.TempDir(), plan: map[string]string{}, files: map[string]string{}, delivered: map[string]bool{}, ways: map[string]int{}, tries: map[string]int{}}
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1") // the once-only ledger is on: a send whose process died is looked up there
 	s := time.Second
 	m := time.Minute
 	d.matters = []*day2Matter{
@@ -248,6 +271,15 @@ func (d *day2) restart() {
 		d.desks[i] = New(d.r.rec, d.r.st, o)
 	}
 	d.r.Desk = d.desks[0]
+	d.mgr.Stopped() // the process that sent stops; its claims are no longer held
+	d.wire = day2Wire{d}
+	d.mgr = comms.NewManager(bus.NewLog(d.r.st, store.DefaultWorkspace, zap.NewNop()), d.r.st, zap.NewNop())
+	if err := d.mgr.Register(d.wire, "agent"); err != nil {
+		d.t.Fatal(err)
+	}
+	d.tool = &builtin.CommsSendTool{SendFunc: d.mgr.Send, SendContext: d.mgr.SendContext}
+	d.voice = voice.NewRegistry()
+	d.voice.Register(day2Line{d})
 	if d.mode.one {
 		desk := d.desks[0]
 		comms.SetAnswerCheck(func(ctx context.Context, event, who, text string) (bool, string, string, error) {
@@ -274,22 +306,141 @@ func (d *day2) try(step func() error) error {
 	return nil
 }
 
-// send is an answer through the funnel every channel and tool goes through.
+// day2Ways are the ways out an answer takes, by event: a comms.send tool
+// call, a file, a thread post, a call, an integration's own send.
+var day2Ways = []string{"tool", "file", "thread", "call", "integration"}
+
+// send is an answer through the real Manager and the real sending tools;
+// only the connectors are fakes (day2Wire). Some sends fail; some die half
+// way, before or after the person has it: that process stops, and the turn
+// with it.
 func (d *day2) send(who, key string) {
 	e := d.events[key]
-	err := d.try(func() error {
-		role, turn, _ := strings.Cut(who, "#")
-		ctx := comms.AnsweringIn(comms.AnsweringFor(context.Background(), role, key), turn)
-		return comms.Guarded(ctx, comms.Outgoing{Service: "sim", Target: e.chat, Text: who + " answers " + key}, func(context.Context) error {
-			d.sent[key] = append(d.sent[key], day2Send{who, d.now()})
-			return nil
-		})
-	})
-	if errors.Is(err, comms.ErrAnswered) {
-		d.blocked++
-	} else if err != nil {
-		d.t.Fatalf("send %s: %v", key, err)
+	role, turn, _ := strings.Cut(who, "#")
+	text := who + " answers " + key
+	h := fnv.New32a()
+	h.Write([]byte(key))
+	way := day2Ways[int(h.Sum32())%len(day2Ways)]
+	d.ways[way]++
+	d.tries[text]++
+	rnd := d.owners(key, MessageKind(fmt.Sprintf("send:%s:%d", who, d.tries[text])))
+	switch x := rnd.Float64(); {
+	case x < 0.05:
+		d.plan[text] = "fail"
+	case x < 0.08:
+		d.plan[text] = "die before"
+	case x < 0.10:
+		d.plan[text] = "die after"
+	default:
+		d.plan[text] = "ok"
 	}
+	var err error
+	died := false
+	try := func() error {
+		defer func() {
+			if p := recover(); p != nil {
+				if p != day2Died {
+					panic(p)
+				}
+				died = true
+			}
+		}()
+		ctx := comms.WithTurn(comms.AnsweringIn(comms.AnsweringFor(context.Background(), role, key), turn), turn)
+		switch way {
+		case "tool":
+			res, _ := d.tool.Execute(ctx, map[string]any{"channel_id": "wa", "target": e.chat, "content": text})
+			if res.IsError {
+				return errors.New(res.Error)
+			}
+			return nil
+		case "file":
+			path := filepath.Join(d.dir, strings.NewReplacer("#", "-", " ", "-", ":", "-").Replace(text)+".txt")
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				d.t.Fatal(err)
+			}
+			d.plan[comms.FileMessage(path)] = d.plan[text]
+			d.files[comms.FileMessage(path)] = text
+			return d.mgr.SendFileContext(ctx, "", "wa", e.chat, path)
+		case "thread":
+			_, err := d.mgr.PostThread(ctx, "wa", e.chat, "th-"+e.matter, text)
+			return err
+		case "call":
+			return d.voice.Place(ctx, "sim", e.chat, voice.CallOptions{Brief: text})
+		}
+		return comms.Guarded(ctx, comms.Outgoing{Service: "sim", Account: "mail", Target: e.chat, Text: text,
+			Check: func(_ context.Context, _ time.Time) (bool, error) { return d.reached(e.chat, text), nil }},
+			func(ctx context.Context) error { return d.wire.reach(e.chat, text) })
+	}
+	err = d.try(try)
+	switch {
+	case died:
+		d.died++
+		d.restart() // that process stopped; the turn with it
+	case err == nil:
+	case strings.Contains(err.Error(), "answered"), strings.Contains(err.Error(), "refusing to repeat"):
+		d.blocked++ // held at the door, or by the once-only ledger: a turn run again after a crash
+	case strings.Contains(err.Error(), "provider down"):
+		d.failed++
+	default:
+		d.t.Fatalf("send %s by %s (%s): %v", key, who, way, err)
+	}
+}
+
+// day2Died is a connector's process stopping half way.
+var day2Died = new(int)
+
+// day2Wire is the connectors: a chat channel that threads and files, a
+// voice line and an integration. What reaches a person is counted there.
+type day2Wire struct{ d *day2 }
+
+func (w day2Wire) reach(target, text string) error {
+	d := w.d
+	switch d.plan[text] {
+	case "fail":
+		return errors.New("provider down")
+	case "die before":
+		panic(day2Died)
+	}
+	key := text[strings.LastIndex(text, " ")+1:]
+	who, _, _ := strings.Cut(text, " ")
+	if orig, ok := d.files[text]; ok {
+		key = orig[strings.LastIndex(orig, " ")+1:]
+		who, _, _ = strings.Cut(orig, " ")
+	}
+	d.sent[key] = append(d.sent[key], day2Send{who, d.now()})
+	d.delivered[target+"\x00"+text] = true
+	if d.plan[text] == "die after" {
+		panic(day2Died)
+	}
+	return nil
+}
+
+func (d *day2) reached(target, text string) bool { return d.delivered[target+"\x00"+text] }
+
+func (w day2Wire) ID() string                                           { return "wa" }
+func (w day2Wire) Type() string                                         { return "whatsapp" }
+func (w day2Wire) Start(context.Context) error                          { return nil }
+func (w day2Wire) Stop() error                                          { return nil }
+func (w day2Wire) IncomingMessages() <-chan comms.Message               { return nil }
+func (w day2Wire) SendEmbed(context.Context, string, comms.Embed) error { return nil }
+func (w day2Wire) Send(_ context.Context, target, content string) error {
+	return w.reach(target, content)
+}
+func (w day2Wire) SendFile(_ context.Context, target, name string, _ []byte) error {
+	return w.reach(target, comms.FileMessage(name))
+}
+func (w day2Wire) PostThread(_ context.Context, target, _, text string) (string, error) {
+	return "th", w.reach(target, text)
+}
+func (w day2Wire) SentSince(_ context.Context, target, content string, _ time.Time) (bool, error) {
+	return w.d.reached(target, content), nil
+}
+
+type day2Line struct{ d *day2 }
+
+func (l day2Line) Name() string { return "sim" }
+func (l day2Line) Place(_ context.Context, to string, o voice.CallOptions) error {
+	return day2Wire{l.d}.reach(to, o.Brief)
 }
 
 func (d *day2) later(after time.Duration, who, key string) {
@@ -477,7 +628,8 @@ func runDay2(t *testing.T, seed uint64, mode day2Mode, n int, kills func(string)
 		d.until(d.now().Add(time.Minute + time.Duration(d.rnd.Int64N(int64(time.Minute)))))
 	}
 	d.until(d.now().Add(3 * time.Hour))
-	res := day2Result{events: n, perQuestion: map[int]int{}, waits: map[string]day2Wait{}, turns: d.turns, blocked: d.blocked, kills: d.nKills}
+	res := day2Result{events: n, perQuestion: map[int]int{}, waits: map[string]day2Wait{}, turns: d.turns, blocked: d.blocked, kills: d.nKills,
+		died: d.died, failed: d.failed, ways: d.ways}
 	byKind := map[string][]time.Duration{}
 	var worst time.Duration
 	for _, k := range slices.Sorted(func(yield func(string) bool) {
@@ -496,6 +648,10 @@ func runDay2(t *testing.T, seed uint64, mode day2Mode, n int, kills func(string)
 		res.perQuestion[len(s)]++
 		switch {
 		case len(s) == 0:
+			if row, _ := d.desks[0].storedRow(k); row.Unknown {
+				res.told++
+				break
+			}
 			res.lost++
 		case len(s) > 1:
 			res.doubled++
@@ -543,11 +699,13 @@ func TestADayThroughTheFunnel(t *testing.T) {
 			if !mode.one {
 				continue
 			}
-			if res.lost != 0 || res.doubled != 0 || res.perQuestion[1] != res.questions {
+			if res.lost != 0 || res.doubled != 0 || res.perQuestion[1]+res.told != res.questions {
 				t.Errorf("seed %d, %s: lost %d, doubled %d", seed, mode.name, res.lost, res.doubled)
 			}
-			if mode.uptake && res.waits["dead"].worst > 3*time.Minute {
-				t.Errorf("seed %d: a person of a dead owner waited %s", seed, res.waits["dead"].worst)
+			// The worst includes answers whose send failed or died and was
+			// answered again; the p95 is the owner's.
+			if mode.uptake && res.waits["dead"].p95 > 3*time.Minute {
+				t.Errorf("seed %d: a person of a dead owner waited %s (p95)", seed, res.waits["dead"].p95)
 			}
 		}
 	}
@@ -574,7 +732,7 @@ func TestADayThroughTheFunnelWithACrashAtEveryWrite(t *testing.T) {
 			}
 			return false
 		})
-		if res.kills != 1 || res.lost != 0 || res.doubled != 0 || res.perQuestion[1] != res.questions {
+		if res.kills != 1 || res.lost != 0 || res.doubled != 0 || res.perQuestion[1]+res.told != res.questions {
 			t.Fatalf("crash at write %d (%s): %d kills, lost %d, doubled %d", k, where, res.kills, res.lost, res.doubled)
 		}
 	}
