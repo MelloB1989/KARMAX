@@ -105,6 +105,13 @@ func TestWhatDoesNotSayWhoSetItIsHeldAndListedOnce(t *testing.T) {
 	if !fired("new") || fired("old") {
 		t.Errorf("fired: the new one %v, the old one %v", fired("new"), fired("old"))
 	}
+	if err := rt.scheduler.RunJobNow(oldJob); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if j := rt.scheduler.ListJobs(); len(j) != 1 || j[0].RunCount != 0 || !j[0].Enabled {
+		t.Errorf("the old job ran or is gone: %+v", j)
+	}
 	now := time.Now()
 	for _, at := range []time.Duration{0, time.Hour, 71 * time.Hour} {
 		if err := rt.tellParked(now.Add(at)); err != nil {
@@ -301,6 +308,8 @@ func TestThePreviewShowsWhatWouldChange(t *testing.T) {
 // with it once the operator says so.
 func TestARunThatWaitedFromBeforeIsHeldWithItsResult(t *testing.T) {
 	rt, _ := parkedRig(t)
+	base := loopRuntime(t)
+	rt.pending, rt.cfg, rt.memory, rt.loopDefaultAgent = base.pending, base.cfg, base.memory, base.loopDefaultAgent
 	seen := make(chan circle.Circle, 1)
 	rt.loopkitLoops = map[string]loopkit.Loop{"l": {Name: "l", Run: func(ctx context.Context, kit loopkit.Kit) error {
 		res, err := kit.Await(ctx, "w", loopkit.AwaitSpec{Event: "deploy.done"})
@@ -338,5 +347,32 @@ func TestATriggersOwnFieldsCannotBePosted(t *testing.T) {
 	k := &loopKit{rt: &KarmaxRuntime{log: zap.NewNop()}, loopName: "l", trigger: eventTrigger(evt)}
 	if _, waited := k.waited(); waited || k.triggerKind() != "form.sent" || k.circle().Kind != circle.Unknown {
 		t.Errorf("kind %q, circle %q", k.triggerKind(), k.circle().Kind)
+	}
+}
+
+// Without the login nothing can read a chat: that is no failure, and the next
+// run with it reads what was said meanwhile.
+func TestMemoryWaitsForTheLogin(t *testing.T) {
+	rt := memoryRuntime(t)
+	o := &oneChat{at: time.Now().Add(-time.Hour)}
+	env := map[string]string{"KARMAX_GCHAT_MEMORY_SINCE": time.Now().AddDate(0, 0, -2).Format("2006-01-02")}
+	asked, login := 0, false
+	var loop loopkit.Loop
+	gchatMemory.start(chatMemoryDeps{Store: rt.store, Memory: o, Getenv: func(k string) string { return env[k] }, Home: t.TempDir(),
+		Extract: func(ctx context.Context, key, _ string) (string, error) {
+			if !login {
+				_, err := (&circleHost{}).cut(circle.Own(ctx, circle.ByUpkeep), key, "extract", "x")
+				return "", err
+			}
+			asked++
+			return `{"ops":[]}`, nil
+		},
+		Log: zap.NewNop(), Covered: newMemorySync(), Register: func(l loopkit.Loop) { loop = l }}, o, nil, nil)
+	if err := loop.Run(t.Context(), quietKit{}); err != nil {
+		t.Fatalf("a missing login fails the loop: %v", err)
+	}
+	login = true
+	if err := loop.Run(t.Context(), quietKit{}); err != nil || asked == 0 {
+		t.Errorf("what was said was not read later: asked %d, %v", asked, err)
 	}
 }

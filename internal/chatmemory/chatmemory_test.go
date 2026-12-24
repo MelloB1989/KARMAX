@@ -315,10 +315,11 @@ func TestEachMessageIsReadOnce(t *testing.T) {
 func TestMessagesAreReadAgainWhenTheModelFails(t *testing.T) {
 	h := newHarness(t, Config{})
 	h.chat("111@s.whatsapp.net", "Omar", false, msg("a", "111@s.whatsapp.net", "111@s.whatsapp.net", "deadline moved to friday", t0, false))
-	h.ask.err = errors.New("harness down")
+	down := errors.New("harness down")
+	h.ask.err = down
 
-	if _, err := h.s.Tick(context.Background()); err == nil {
-		t.Error("a failed extraction was reported as success")
+	if _, err := h.s.Tick(context.Background()); !errors.Is(err, down) { // the host tells by it why
+		t.Errorf("a failed extraction was reported as %v", err)
 	}
 	h.ask.err = nil
 	if _, err := h.s.Tick(context.Background()); err != nil {
