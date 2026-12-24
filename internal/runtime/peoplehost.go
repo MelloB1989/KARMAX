@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/MelloB1989/karmax/internal/agent"
@@ -148,6 +149,76 @@ func operatorNotices(channels []config.ChannelConfig, on []operatorChannel, what
 		out = append(out, setupNotice{key: "operator-setup:no-private-chat", title: "KARMAX has no private WhatsApp chat with you",
 			body: "What is meant for you alone is not sent on WhatsApp, because every chat in WHATSAPP_OPERATOR_CHATS is a group or is not a number. " +
 				"To fix it: add your own number. Then restart KARMAX."})
+	}
+	return out
+}
+
+// alertsByName says whether a channel's alerts go to the chat its target_chat
+// names. WhatsApp's own ids show which chat is private; elsewhere the setting
+// is how the operator says so.
+func alertsByName(ch config.ChannelConfig) bool {
+	switch strings.ToLower(strings.TrimSpace(ch.Type)) {
+	case "whatsapp", "":
+		return false
+	}
+	return true
+}
+
+// setNamedAlertChats gives comms the chats named for alerts, and returns a
+// notice for each channel that now gets none. Before, an alert went to whoever
+// wrote there last, so an install may count on it.
+func setNamedAlertChats(mgr *comms.Manager, channels []config.ChannelConfig, log *zap.Logger) []setupNotice {
+	var out []setupNotice
+	for _, ch := range channels {
+		if !alertsByName(ch) {
+			continue
+		}
+		chat := strings.TrimSpace(ch.Settings["target_chat"])
+		if mgr.SetAlertChat(ch.ID, chat) {
+			out = append(out, sharedAlertNotice(ch.ID, chat))
+			log.Warn("the chat named for alerts is a group, so it gets none; name a private one in target_chat", zap.String("channel", ch.ID))
+			continue
+		}
+		if chat != "" || dndEnabled(ch.Settings) || slices.ContainsFunc(splitCSV(ch.Settings["operator_chats"]),
+			func(c string) bool { return comms.PrivateChat(ch.Type, c) }) {
+			continue
+		}
+		log.Warn("this channel gets no alerts, because no chat is named for them; set target_chat in its settings to a private chat of yours",
+			zap.String("channel", ch.ID))
+		out = append(out, setupNotice{key: "operator-setup:" + ch.ID + ":no-alert-chat", title: "No alerts on " + ch.ID,
+			body: "Alerts and other messages for you alone are no longer sent on " + ch.ID + ", because no chat is named for them there. " +
+				"To fix it: set target_chat in the channel's settings to a private chat of yours. " + alertChatMeaning + " Then restart KARMAX."})
+	}
+	return out
+}
+
+// alertChatMeaning is what naming a chat for alerts says.
+const alertChatMeaning = "Naming it is your statement that it is private: everybody in that chat reads the alerts."
+
+// sharedAlertNotice is the notice that a chat named for alerts is a group.
+func sharedAlertNotice(channel, chat string) setupNotice {
+	return setupNotice{key: "operator-setup:" + channel + ":shared-alert-chat:" + chat, title: "No more alerts on " + channel,
+		body: "Alerts are no longer sent to " + chat + " on " + channel + ", because it is a group and everybody in it would read them. " +
+			"To fix it: set target_chat in the channel's settings to a private chat of yours. Then restart KARMAX."}
+}
+
+// AlertChatReport says, for each channel whose alerts go to a named chat,
+// where they go.
+func AlertChatReport(channels []config.ChannelConfig) []string {
+	var out []string
+	for _, ch := range channels {
+		if !alertsByName(ch) {
+			continue
+		}
+		if chat := strings.TrimSpace(ch.Settings["target_chat"]); chat != "" {
+			out = append(out, ch.ID+": alerts go to "+chat+" (target_chat), unless it was seen to be a group. "+alertChatMeaning)
+			continue
+		}
+		if i := slices.IndexFunc(splitCSV(ch.Settings["operator_chats"]), func(c string) bool { return comms.PrivateChat(ch.Type, c) }); i >= 0 {
+			out = append(out, ch.ID+": alerts go to "+splitCSV(ch.Settings["operator_chats"])[i]+", a direct chat in operator_chats")
+			continue
+		}
+		out = append(out, ch.ID+": no alerts. Set target_chat in its settings to a private chat of yours. "+alertChatMeaning)
 	}
 	return out
 }

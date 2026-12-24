@@ -68,6 +68,8 @@ type Manager struct {
 	lastIncomingTargets map[string]map[string]string // agentID -> KARMAX channel ID -> target
 	operatorTargets     map[string]bool              // normalized targets that are the operator (never "proactive")
 	operatorChats       map[string][]string          // KARMAX channel ID -> the operator's chats there, preferred first
+	alertChats          map[string]string            // KARMAX channel ID -> the chat the operator named for alerts there
+	alertChatShared     func(channelID, chat string) // told once when that chat turns out to be a group; may be nil
 	operatorAccounts    func(target string) bool     // knows the operator's other ids; may be nil
 	proactiveNotify     func(target, content string) // fired when a message is sent to a NON-operator target
 	intercept           func(channelID string, msg Message) bool
@@ -147,7 +149,8 @@ func (m *Manager) SetOperatorChats(channelID string, chats []string) {
 }
 
 // alertTargetFor is where an alert on this channel goes, or "" for nowhere: the
-// first of the operator's chats known to be private, for others read a group.
+// chat they named for it, else the first of their chats known to be private, for
+// others read a group.
 func (m *Manager) alertTargetFor(channelID string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -155,6 +158,9 @@ func (m *Manager) alertTargetFor(channelID string) string {
 	e := m.channels[channelID]
 	if e == nil {
 		return ""
+	}
+	if chat := m.alertChats[channelID]; chat != "" {
+		return chat
 	}
 	for _, c := range m.operatorChats[channelID] {
 		if PrivateChat(e.channel.Type(), c) {
@@ -164,11 +170,75 @@ func (m *Manager) alertTargetFor(channelID string) string {
 	return ""
 }
 
+// sharedAlertChats is the store group of named alert chats seen to be groups.
+const sharedAlertChats = "comms.alertchat.shared"
+
+func sharedAlertKey(channelID, chat string) string { return channelID + " " + chat }
+
+// SetAlertChat names the chat a channel's alerts go to. The id need not show
+// that the chat is private: naming it is the operator's word for that. It is
+// not used, and shared is true, when the platform has shown it to be a group.
+func (m *Manager) SetAlertChat(channelID, chat string) (shared bool) {
+	chat = strings.TrimSpace(chat)
+	if chat != "" && m.store != nil {
+		_, seen, err := m.store.KVGet(sharedAlertChats, sharedAlertKey(channelID, chat))
+		if err != nil {
+			m.log.Warn("could not read whether the alert chat is a group", zap.String("channel_id", channelID), zap.Error(err))
+		}
+		shared = seen
+	}
+	if shared {
+		chat = ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.alertChats == nil {
+		m.alertChats = map[string]string{}
+	}
+	m.alertChats[channelID] = chat
+	return shared
+}
+
+// OnSharedAlertChat installs what is told when a named alert chat turns out to
+// be a group and stops getting alerts.
+func (m *Manager) OnSharedAlertChat(fn func(channelID, chat string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.alertChatShared = fn
+}
+
+// noteSharedAlertChat stops alerts to a named chat once the platform says it
+// is a group. A post nothing vouches for says nothing about a chat.
+func (m *Manager) noteSharedAlertChat(channelID string, msg Message) {
+	if to := audienceOf(msg); msg.SenderUnverified || to != AudienceGroup && to != AudiencePublic {
+		return
+	}
+	m.mu.Lock()
+	chat, tell := m.alertChats[channelID], m.alertChatShared
+	space, _, _ := strings.Cut(chat, "/threads/")
+	if chat == "" || strings.TrimSpace(msg.ChannelID) != space {
+		m.mu.Unlock()
+		return
+	}
+	m.alertChats[channelID] = ""
+	m.mu.Unlock()
+	m.log.Warn("the chat named for alerts is a group, so it gets no more alerts; name a private one in target_chat",
+		zap.String("channel_id", channelID))
+	if m.store != nil {
+		if err := m.store.KVSet(sharedAlertChats, sharedAlertKey(channelID, chat), "group", 0); err != nil {
+			m.log.Error("could not record that the alert chat is a group", zap.String("channel_id", channelID), zap.Error(err))
+		}
+	}
+	if tell != nil {
+		tell(channelID, chat)
+	}
+}
+
 // sendAlert is the only way an alert leaves, and refuses any chat that is not
 // one the operator configured. An empty target is refused too.
 func (m *Manager) sendAlert(channelID, target, content string) error {
 	m.mu.RLock()
-	allowed := slices.Contains(m.operatorChats[channelID], target)
+	allowed := slices.Contains(m.operatorChats[channelID], target) || target != "" && m.alertChats[channelID] == target
 	m.mu.RUnlock()
 	if !allowed {
 		m.log.Error("refusing an alert to a chat that is not the operator's", zap.String("channel_id", channelID))
@@ -204,6 +274,9 @@ func (m *Manager) isOperatorTarget(channelID, target string) bool {
 		if ChatKey(kind, c) == t {
 			return true
 		}
+	}
+	if chat := m.alertChats[channelID]; chat != "" && ChatKey(kind, chat) == t {
+		return true
 	}
 	// These are phone numbers and WhatsApp ids: on another channel the same
 	// text is somebody else's.
@@ -555,6 +628,7 @@ func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) error 
 		// the history later turns read, and nothing is published.
 		return m.forget(ch, msg)
 	}
+	m.noteSharedAlertChat(ch.ID(), msg)
 	// Surface metadata fields the proactive proxy uses for routing: group
 	// vs 1:1, chat display name, and whether the bot is being directly
 	// addressed (@-mentioned or replied-to) — the latter computed

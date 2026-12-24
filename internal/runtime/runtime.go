@@ -549,6 +549,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 			commsMgr.SetOperatorChats(on.channel, on.chats)
 		}
 	}
+	alertNotices := setNamedAlertChats(commsMgr, cfg.Comms.Channels, log)
 	commsMgr.SetProactiveNotifier(func(target, content string) {
 		body := content
 		if len(body) > 240 {
@@ -1208,7 +1209,11 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	if googleSrc != nil {
 		googleSrc.listens = rt.loopListens
 	}
-	rt.tellOperatorSetup(waAgentID, operatorNotices(cfg.Comms.Channels, chatsOn, operatorChats, waWebhookSecret, people.Mode()))
+	rt.tellOperatorSetup(waAgentID, append(alertNotices,
+		operatorNotices(cfg.Comms.Channels, chatsOn, operatorChats, waWebhookSecret, people.Mode())...))
+	commsMgr.OnSharedAlertChat(func(channel, chat string) {
+		rt.tellOperatorSetup(waAgentID, []setupNotice{sharedAlertNotice(channel, chat)})
+	})
 	recipeTool.Run, recipeTool.Test = rt.startRecipe, rt.testRecipe
 
 	// Every model call in the process reports here, so the tracker measures
