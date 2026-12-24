@@ -55,7 +55,6 @@ type verdict struct {
 	join  int
 	p     float64
 	links []link
-	ps    []float64 // each candidate's P, the median of the answers
 }
 
 const choseNew = "new"
@@ -92,7 +91,7 @@ func (p Policy) settle(cands []candidate, first answer, more func() []answer) ve
 		}
 	}
 
-	v := verdict{join: -1, ps: ps}
+	v := verdict{join: -1}
 	if joins && ps[pick] >= cut {
 		v.join, v.p = pick, ps[pick]
 	} else if pick >= 0 {

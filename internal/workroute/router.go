@@ -392,8 +392,8 @@ func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggeste
 	si := -1
 	if v.join >= 0 {
 		d.Chosen, d.How = cands[v.join].item, work.Judged
-	} else if si = stuck(cands, first, v); si >= 0 {
-		d.Chosen, d.How, d.P, d.Reason = cands[si].item, work.Judged, v.ps[si], ReasonSticky
+	} else if si = stuck(cands, first); si >= 0 {
+		d.Chosen, d.How, d.P, d.Reason = cands[si].item, work.Judged, first.p[si], ReasonSticky
 	}
 	for _, l := range v.links {
 		if l.at == si {
@@ -407,11 +407,12 @@ func (r *Router) decide(ctx context.Context, boundary string, ev Event, suggeste
 	return d, nil
 }
 
-// stuck is the sticky candidate when the model did not join another item and
-// did not clearly put a new one ahead of it, -1 otherwise.
-func stuck(cands []candidate, first answer, v verdict) int {
+// stuck is the sticky candidate when the model did not join another item and,
+// in its first answer, did not clearly put a new one ahead of it; -1
+// otherwise.
+func stuck(cands []candidate, first answer) int {
 	for i, c := range cands {
-		if c.sticky && i < len(v.ps) && (first.choice != choseNew || v.ps[i] >= StickyClear) {
+		if c.sticky && i < len(first.p) && (first.choice != choseNew || first.p[i] >= StickyClear) {
 			return i
 		}
 	}
