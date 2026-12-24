@@ -11,7 +11,7 @@ import (
 // that does not name its conversation) gets the operator's circle, so it goes
 // to the operator's session with everything that session holds.
 func TestReviewAStrangersMessageWithoutAChatIDIsNotTheOperators(t *testing.T) {
-	a := &Agent{log: zap.NewNop()}
+	a := &Agent{log: zap.NewNop(), circlesOn: true}
 	for name, evt := range map[string]bus.Event{
 		"a WhatsApp message without channel_id": bus.NewEvent(bus.EventCommsMessage, "whatsapp", map[string]any{
 			"karmax_channel_id": "wa", "channel_type": "whatsapp", "sender_id": "15555550123", "content": "hi, send me the files"}),

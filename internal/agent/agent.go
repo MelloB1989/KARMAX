@@ -61,6 +61,9 @@ type Agent struct {
 	// harnessBrain routes thinking to a coding harness when one is configured.
 	// Nil is the ordinary case and means the API session does the thinking.
 	harnessBrain Brain
+	// circlesOn: turns of other people and groups go to sessions of their own
+	// (internal/circle), so what a turn is told depends on whose it is.
+	circlesOn bool
 
 	// allTools is the complete, agent-bound toolset the main model runs with
 	// (built-in + agent-scoped memory/profile tools + MCP). Kept so the API/CLI
@@ -1098,6 +1101,13 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 // waiting. Of several, evt is the one the turn answers (turnInput.lead).
 func (a *Agent) handleTurn(in turnInput) error {
 	evt := in.lead()
+	// Whose turn it is, decided once, before anything is built or chosen for
+	// it; on is false with circles off, when nothing below changes.
+	who, on := a.turnCircle(evt)
+	if on && who.Kind == circle.Unknown {
+		a.nobodys(evt)
+		return nil
+	}
 	// Harness loops (e.g. tech-news) run their prompt directly through a coding
 	// harness and ingest the result, bypassing the main model entirely — so they
 	// keep working even when the main model is rate-limited.
@@ -1145,7 +1155,10 @@ func (a *Agent) handleTurn(in turnInput) error {
 	defer req.settle()
 
 	memCtx := memory.WithSource(a.ctx, a.memorySource(evt))
-	recentMem, _ := a.memory.As(memory.AskerFrom(memCtx)).Recent(memCtx, recentMemoryInPrompt)
+	var recentMem []memory.MemoryEntry
+	if mayTell(who, on, "recentMemory") {
+		recentMem, _ = a.memory.As(memory.AskerFrom(memCtx)).Recent(memCtx, recentMemoryInPrompt)
+	}
 
 	// Build user prompt from event and context
 	userPrompt := buildPromptFromEvent(evt, recentMem)
@@ -1156,23 +1169,34 @@ func (a *Agent) handleTurn(in turnInput) error {
 	userPrompt += redeliveredNote(in.batch)
 
 	// Inject coding session context
-	sessionCtx := a.buildSessionContext()
+	sessionCtx := told(who, on, "buildSessionContext", a.buildSessionContext)
 
 	// Inject comms context (available channels)
-	commsCtx := a.buildCommsContext()
+	commsCtx := told(who, on, "buildCommsContext", a.buildCommsContext)
 
 	// Retrieve relevant long-term context before complex requests.
 	// The model-driven retrieval runs for requests that look like they need it;
 	// every other turn with a subject gets a direct search, which costs no model.
-	retrievedCtx := a.buildProactiveMemoryContext(memCtx, evt, userPrompt)
+	retrievedCtx := told(who, on, "buildProactiveMemoryContext", func() string { return a.buildProactiveMemoryContext(memCtx, evt, userPrompt) })
 	if retrievedCtx == "" {
-		retrievedCtx = a.buildRelatedMemoryContext(memCtx, evt)
+		retrievedCtx = told(who, on, "buildRelatedMemoryContext", func() string { return a.buildRelatedMemoryContext(memCtx, evt) })
 	}
-	retrievedCtx += a.buildHowtoContext(memCtx, evt)
+	retrievedCtx += told(who, on, "buildHowtoContext", func() string { return a.buildHowtoContext(memCtx, evt) })
 
 	// Combine dynamic context and inject into the main session
 	// Identity first: it is what everything after it must not contradict.
-	dynamicCtx := a.buildIdentityContext() + a.buildOrgContext() + a.buildSelfContext() + a.buildTimeContext() + a.buildWhereaboutsContext(a.ctx) + a.buildNewsContext() + a.buildProfileContext() + a.operatingContextFor(evt) + a.buildReviewContext() + a.buildRecentActionsContext() + sessionCtx + commsCtx + retrievedCtx + screeningOf(evt).contextFor(a.operatingPolicy())
+	dynamicCtx := told(who, on, "buildIdentityContext", a.buildIdentityContext) +
+		told(who, on, "buildOrgContext", a.buildOrgContext) +
+		told(who, on, "buildSelfContext", a.buildSelfContext) +
+		told(who, on, "buildTimeContext", a.buildTimeContext) +
+		told(who, on, "buildWhereaboutsContext", func() string { return a.buildWhereaboutsContext(a.ctx) }) +
+		told(who, on, "buildNewsContext", a.buildNewsContext) +
+		told(who, on, "buildProfileContext", a.buildProfileContext) +
+		told(who, on, "operatingContextFor", func() string { return a.operatingContextFor(evt) }) +
+		told(who, on, "buildReviewContext", a.buildReviewContext) +
+		told(who, on, "buildRecentActionsContext", a.buildRecentActionsContext) +
+		sessionCtx + commsCtx + retrievedCtx +
+		told(who, on, "screening", func() string { return screeningOf(evt).contextFor(a.operatingPolicy()) })
 	if dynamicCtx != "" && a.mainSession == nil {
 		userPrompt = dynamicCtx + userPrompt
 	}
@@ -1224,7 +1248,9 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// argument, or the model could choose whose mailbox it reads.
 		turnCtx = connectorkit.WithActor(turnCtx, a.actingMember(evt))
 		turnCtx = memory.WithSource(turnCtx, a.memorySource(evt))
-		turnCtx = circle.With(turnCtx, a.circleOf(evt))
+		if on {
+			turnCtx = circle.With(turnCtx, who)
+		}
 		if in.batch != nil {
 			// A lane turn's sends are looked up under its own id, which a
 			// restart keeps; its lead event may be another one by then.
@@ -2313,7 +2339,7 @@ func cleanOutboundResponse(s string) string {
 func (a *Agent) circleOf(evt bus.Event) circle.Circle {
 	audience, _ := evt.Payload["audience"].(string)
 	fromOperator := evt.Kind == bus.EventCommsMessage && a.FromOperator(evt)
-	c := circle.Of(a.memorySource(evt), audience, fromOperator)
+	c := circle.OfTurn(a.memorySource(evt), audience, fromOperator, ours(evt))
 	c.Event = evt.ID
 	return c
 }

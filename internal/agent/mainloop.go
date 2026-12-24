@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 // MainModelSession holds the persistent main model session that processes
 // user messages, tracks token usage, and signals when compaction is needed.
 type MainModelSession struct {
+	cfg              MainModelConfig
 	session          *karmahelper.Session
 	history          models.AIChatHistory
 	totalTokens      int64
@@ -104,6 +106,7 @@ func NewMainModelSession(cfg MainModelConfig, agentTools []tools.Tool, s *store.
 	}
 
 	return &MainModelSession{
+		cfg:              cfg,
 		session:          sess,
 		history:          history,
 		totalTokens:      totalTokens,
@@ -370,4 +373,20 @@ func truncateForLog(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen] + "..."
+}
+
+// Bare is one call on the session's model with no history, no tools and the
+// system prompt given, not the agent's: for a turn of somebody other than the
+// operator, which may be told nothing of theirs. Nothing is kept.
+func (m *MainModelSession) Bare(ctx context.Context, system, text string) (string, error) {
+	if m.RunsOnClaudeCode() {
+		// A Claude Code call is a process with its own shell and files.
+		return "", errors.New("no call without a session: the API session runs on Claude Code")
+	}
+	sess := karmahelper.NewSession(karmahelper.SessionConfig{
+		Kind: "circle", AgentID: m.agentID, Provider: m.cfg.Provider, Model: m.cfg.Model, SystemPrompt: system,
+		Temperature: m.cfg.Temperature, MaxTokens: m.cfg.MaxTokens, FallbackModels: m.cfg.FallbackModels, MaxToolPasses: 1,
+	}, nil)
+	out, _, _, err := sess.Chat(ctx, text)
+	return out, err
 }

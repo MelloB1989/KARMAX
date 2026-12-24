@@ -56,6 +56,7 @@ func TestReviewAGroupsTurnCarriesTheOperatorsProfileAndActions(t *testing.T) {
 	a.mainSession = &MainModelSession{provider: "claude-code"} // never called: the harness brain takes the turn
 	send := &circleLog{}
 	a.SetHarnessBrain(NewHarnessBrain(send, "agent:nexus", "orchestrator", nil))
+	a.SetCircles(true)
 	if _, err := s.AppendLogEvent(store.LogEvent{ID: "tc1", Kind: string(bus.EventToolCalled), AgentID: "nexus", CreatedAt: time.Now(),
 		Payload: map[string]any{"tool": "comms.send", "input": map[string]any{"target": "15555550199@s.whatsapp.net",
 			"content": "OPERATOR-PRIVATE: the offer to the other bidder is 40k"}}}); err != nil {
@@ -97,6 +98,7 @@ func TestReviewATrivialGroupTurnGoesToTheOperatorsAPISession(t *testing.T) {
 	a.harnessBrain = NewHarnessBrain(&circleLog{}, "agent:nexus", "orchestrator", nil)
 	sess := &MainModelSession{}
 	a.mainSession = sess
+	a.SetCircles(true)
 	evt := slackGroup(map[string]string{bus.MetaReflexAction: "handle", bus.MetaReflexEffort: "trivial"})
 	if c := a.circleOf(evt); c.Own() {
 		t.Fatalf("not another circle: %+v", c)
@@ -125,7 +127,7 @@ func TestReviewAGroupTurnPastItsWaitRunsOnTheAPI(t *testing.T) {
 	fb := &fallbackSeen{}
 	send := &circleLog{}
 	b := NewHarnessBrain(send, "agent:nexus", "orchestrator", fb)
-	a := &Agent{log: zap.NewNop()}
+	a := &Agent{log: zap.NewNop(), circlesOn: true}
 	ctx := circle.With(context.Background(), a.circleOf(slackGroup(nil)))
 	ctx = withSessionUse(ctx, sessionUse{skip: true})
 	_, _, _ = b.ProcessMessageWithheld(ctx, "Ravi: what did we offer them?", nil, nil)

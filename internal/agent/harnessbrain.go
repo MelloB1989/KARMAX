@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"strings"
 	"sync"
 	"time"
@@ -139,7 +140,8 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 	}
 
 	use, _ := ctx.Value(sessionUseKey{}).(sessionUse)
-	if use.skip && h.fallback != nil {
+	other := colleague(ctx)
+	if use.skip && h.fallback != nil && !other {
 		return h.fallback.ProcessMessageWithheld(ctx, userMessage, lent, withhold)
 	}
 
@@ -152,6 +154,12 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		}
 		if h.fallback == nil || turn.NoFallback {
 			return "", harnessRecords(turn.ToolCalls), err
+		}
+		if other {
+			// Another circle's turn never reaches the fallback, which is the
+			// operator's session: at most a call with no history, no tools and
+			// none of the operator's context, when nothing ran yet.
+			return h.bare(ctx, turn, dyn, userMessage, err)
 		}
 		// The harness took the turn and acted before it failed — commands
 		// ran, messages may have gone. The fallback has none of that
@@ -309,3 +317,23 @@ func (h *harnessBrain) ResetTokenCount() {
 }
 
 var _ Brain = (*harnessBrain)(nil)
+
+// bareCaller is a brain that can make one call with no history and no tools.
+type bareCaller interface {
+	Bare(ctx context.Context, system, text string) (string, error)
+}
+
+// bare is another circle's turn when its session did not run and the paid API
+// is allowed: one call with no history and no tools, told only the context the
+// turn itself was given, which is already cut to the circle.
+func (h *harnessBrain) bare(ctx context.Context, turn HarnessTurn, dyn, userMessage string, err error) (string, []karmahelper.ToolCallRecord, error) {
+	b, ok := h.fallback.(bareCaller)
+	if len(turn.ToolCalls) > 0 || !ok || ctx.Err() != nil {
+		return "", harnessRecords(turn.ToolCalls), err
+	}
+	text, berr := b.Bare(ctx, circle.BareSystem, composeHarnessPrompt(dyn, userMessage, nil, nil))
+	if berr != nil {
+		return "", nil, fmt.Errorf("%w (and the call without a session failed: %v)", err, berr)
+	}
+	return text, nil, nil
+}

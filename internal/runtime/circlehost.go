@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,8 +39,8 @@ const circleLoginEnv = "CLAUDE_CODE_OAUTH_TOKEN"
 const circleKind = "circle"
 
 // circleCantNow is the whole answer of a turn of another circle that no
-// confined session can take.
-const circleCantNow = "Sorry, I can't answer this here right now. I've let them know."
+// session can take.
+const circleCantNow = circle.CantNow
 
 type circleHost struct {
 	sup   *harness.Supervisor
@@ -56,6 +57,10 @@ type circleHost struct {
 	// "" when there is nothing, or nothing new since it was last given.
 	record func(ctx context.Context, ckey string, c circle.Circle) string
 	told   sync.Once
+	// down: the last turn of another circle failed, and the operator was told;
+	// they are told again only after one has gone through.
+	downMu sync.Mutex
+	down   bool
 	log    *zap.Logger
 	// env is more for the CLI's environment; only a test sets it (a fake API).
 	env []string
@@ -100,6 +105,10 @@ func CircleProblem(peopleOn bool, cc config.HarnessCircles) string {
 
 // send runs one turn of circle c, of the agent's session key.
 func (h *circleHost) send(ctx context.Context, key, text, prompt string, c circle.Circle) (harness.Turn, bool, error) {
+	if c.Kind == circle.Unknown || c.Conversation == "" {
+		// Nobody's: never a session, not even a confined one under an empty key.
+		return harness.Turn{}, true, errNobodys
+	}
 	if h.login == "" {
 		if h.api {
 			return harness.Turn{}, false, nil // the brain's own fallback answers
@@ -276,4 +285,29 @@ func circlePack(ckey string, c circle.Circle, item string) pack.Session {
 	asker := c.Source.Asker()
 	asker.Operator = false
 	return pack.Session{ID: ckey, Kind: work.Orchestrator, Asker: asker, Boundary: c.Source.Boundary, Item: item}
+}
+
+// errNobodys is a turn whose readers cannot be named.
+var errNobodys = errors.New("a turn that names no chat is answered by no session")
+
+// failed is another circle's turn that its session could not take, when the
+// paid API may not answer for it: the fixed words to them, and the operator is
+// told once until one goes through again.
+func (h *circleHost) failed(err error) {
+	h.downMu.Lock()
+	tell := !h.down
+	h.down = true
+	h.downMu.Unlock()
+	h.log.Warn("a turn of another circle failed", zap.Error(err))
+	if tell && h.tell != nil {
+		h.tell("Other people's messages are not being answered", "A message from someone else could not be answered in its own session ("+
+			err.Error()+"). They were told I can't answer right now. You are told again only after one has gone through.")
+	}
+}
+
+// through is another circle's turn that went through: the next failure is news.
+func (h *circleHost) through() {
+	h.downMu.Lock()
+	h.down = false
+	h.downMu.Unlock()
 }
