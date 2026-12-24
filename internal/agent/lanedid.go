@@ -9,6 +9,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"go.uber.org/zap"
 )
 
@@ -66,7 +67,24 @@ func (l *lanes) whatItDid(b *turnBatch, started time.Time, older map[string]bool
 		}
 	}
 	did.Sent = made.sends
-	return did, len(f.calls) > 0 || len(did.Sent) > 0
+	return did, len(did.Sent) > 0 || !l.a.onlyRead(f.calls)
+}
+
+// onlyRead reports whether every call was to a tool whose manifest says it
+// only reads. A tool that does not say so, or that cannot be found, acted.
+func (a *Agent) onlyRead(calls []karmahelper.ToolCallRecord) bool {
+	for _, c := range calls {
+		found := a.lendNamed([]string{c.Name})
+		if len(found) == 0 {
+			return false
+		}
+		for _, t := range found {
+			if !t.Manifest().ReadOnly {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // sentDuring is what is on record as sent since a turn began, by any route, but
