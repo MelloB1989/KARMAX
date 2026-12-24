@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -52,6 +53,9 @@ type ActorRow struct {
 	// still to be given it. Cleared once given, so a crash in between gives
 	// it again (today's route opens one turn per event, so never twice).
 	Redo bool `json:"redo,omitempty"`
+	// Held: the operator holds the item. KARMAX stops acting on what does not
+	// ask anything; a person who asks still gets an answer in time.
+	Held bool `json:"held,omitempty"`
 }
 
 // kept: an owner's promise that is still good at now.
@@ -62,7 +66,7 @@ func (r ActorRow) kept(now time.Time) bool {
 	if r.Ask {
 		return r.Spoke == WhoOwner || now.Unix() < r.Due
 	}
-	return r.Took || now.Unix() < r.Due
+	return r.Took || r.Held || now.Unix() < r.Due
 }
 
 // Verdict is what today's route is to do with an event.
@@ -119,6 +123,14 @@ func (d *Desk) putActor(t *store.WorkTx, event string, r ActorRow) error {
 // change runs f on the row of an event in one transaction; f says whether to
 // write it back.
 func (d *Desk) change(event string, f func(r *ActorRow, found bool) bool) (out ActorRow, found bool, err error) {
+	if err := d.killed("actor"); err != nil {
+		return ActorRow{}, false, err
+	}
+	defer func() {
+		if err == nil {
+			err = d.killed("actor written")
+		}
+	}()
 	err = d.st.WorkTx(func(t *store.WorkTx) error {
 		r, ok, err := d.actor(t, event)
 		if err != nil {
@@ -174,7 +186,7 @@ func (d *Desk) promise(it work.Item, a Arrival) (ActorRow, error) {
 		if a.Person {
 			due = now.Add(answer)
 		}
-		*r = ActorRow{Who: WhoOwner, Owner: named(it.Owner), Item: it.ID, Log: a.Log, Due: due.Unix(), Ask: a.Person}
+		*r = ActorRow{Who: WhoOwner, Owner: named(it.Owner), Item: it.ID, Log: a.Log, Due: due.Unix(), Ask: a.Person, Held: it.Owner.Kind == work.Operator}
 		return true
 	})
 	return r, err
@@ -378,9 +390,20 @@ func (d *Desk) meanwhile(item string) int {
 	n := 0
 	for _, kv := range rows {
 		var r ActorRow
-		if json.Unmarshal([]byte(kv.Value), &r) == nil && r.Item == item && r.Owner == string(work.Operator) {
+		if json.Unmarshal([]byte(kv.Value), &r) == nil && r.Item == item && strings.HasPrefix(r.Owner, string(work.Operator)) {
 			n++
 		}
 	}
 	return n
+}
+
+// errKilled is a test's crash: the desk stops where it is, and a new one
+// carries on from what is stored.
+var errKilled = errors.New("workclaim: killed")
+
+func (d *Desk) killed(at string) error {
+	if d.o.kill != nil && d.o.kill(at) {
+		return errKilled
+	}
+	return nil
 }

@@ -74,7 +74,7 @@ func (rt *KarmaxRuntime) workRecord() *work.Engine {
 			take, answer, sessions, unread := workOneOptions(os.Getenv)
 			h.desk = workclaim.New(h.engine, rt.store, workclaim.Options{Hands: workOwners{rt}, Handled: rt.turnOf, Busy: rt.workBusy, Log: log,
 				OneActor: true, TakeUp: take, AnswerWait: answer})
-			h.fleet = newFleetFollowup()
+			h.fleet = fleetFollowupFor()
 			if rt.harness != nil {
 				h.matters = &matterSessions{max: sessions, close: rt.harness.CloseIfIdle}
 			}

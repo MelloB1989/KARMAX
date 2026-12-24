@@ -309,7 +309,15 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 			return err
 		}
 	} else {
+		if err = d.killed("give"); err != nil {
+			return err
+		}
 		err = d.o.Hands.Give(ctx, to, m)
+		if err == nil {
+			if err := d.killed("given"); err != nil {
+				return err
+			}
+		}
 	}
 	if errors.Is(err, ErrNoWay) && one {
 		m.Missed = named(to)
@@ -318,15 +326,32 @@ func (d *Desk) give(ctx context.Context, row store.WorkDeliveryRow) error {
 	if errors.Is(err, ErrNoWay) && to.Kind != work.Orchestrator {
 		m.Missed = named(to)
 		to = work.Owner{Kind: work.Orchestrator}
+		if err = d.killed("give"); err != nil {
+			return err
+		}
 		err = d.o.Hands.Give(ctx, to, m)
+		if err == nil {
+			if err := d.killed("given"); err != nil {
+				return err
+			}
+		}
 	}
 	switch {
 	case err == nil:
-		failed := []error{d.given(ctx, m), d.settle(ctx, &row, m)}
+		// The owner's taking it up is written before the delivery is over:
+		// a crash in between gives it again (by its id), never loses it.
+		if err := d.given(ctx, m); err != nil {
+			return err
+		}
+		failed := []error{d.settle(ctx, &row, m)}
 		for _, b := range burst {
 			var bm Message
 			if err := json.Unmarshal([]byte(b.Doc), &bm); err == nil {
-				failed = append(failed, d.given(ctx, bm), d.settle(ctx, &b, bm))
+				if err := d.given(ctx, bm); err != nil {
+					failed = append(failed, err)
+					continue
+				}
+				failed = append(failed, d.settle(ctx, &b, bm))
 			}
 		}
 		return errors.Join(failed...)

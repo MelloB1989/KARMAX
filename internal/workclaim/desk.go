@@ -57,6 +57,8 @@ type Options struct {
 	SettleWait time.Duration
 	Now        func() time.Time
 	Log        *zap.Logger
+
+	kill func(at string) bool // tests: a crash at a write
 }
 
 // Desk is safe for concurrent use.

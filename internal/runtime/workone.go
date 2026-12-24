@@ -211,6 +211,9 @@ func (f fleetctlFollowup) Followup(ctx context.Context, task, from, text string)
 	return err
 }
 
+// fleetFollowupFor is how the runtime finds the fleet; tests have none.
+var fleetFollowupFor = newFleetFollowup
+
 func newFleetFollowup() fleetFollowup {
 	d, ok := newFleetDesk().(*fleetDesk)
 	if !ok || d == nil {
@@ -222,7 +225,7 @@ func newFleetFollowup() fleetFollowup {
 // giveFleet gives a fleet owner its news as a follow-up of its task.
 func (rt *KarmaxRuntime) giveFleet(ctx context.Context, to work.Owner, m workclaim.Message) error {
 	f := rt.work.fleet
-	if f == nil || len(to.Sessions) == 0 || !rt.oneActor() {
+	if f == nil || len(to.Sessions) == 0 || m.Kind == workclaim.Stop {
 		return workclaim.ErrNoWay
 	}
 	text := m.Words() + "\n\nRead it first: `karmax work show " + m.Item + "`."
