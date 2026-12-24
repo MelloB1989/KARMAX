@@ -19,17 +19,21 @@ import (
 	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/comms/webhookchat"
 	"github.com/MelloB1989/karmax/internal/comms/whatsapp"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 const (
-	mapped  = "chat:conv:gchat:spaces/x"
-	ownChat = "op@chat"
+	mapped    = "chat:conv:gchat:spaces/x"
+	ownNumber = "15550100"
+	ownChat   = ownNumber + "@s.whatsapp.net"
 )
 
 // asks is a daemon with an operator who has a chat, and one open item of a
@@ -50,6 +54,9 @@ func newAsks(t *testing.T, mode string) *asks {
 	t.Setenv("KARMAX_WORK", mode)
 	t.Setenv("KARMAX_WORK_CLAIMS", "1")
 	rt := selfcareRuntime(t)
+	t.Setenv("WHATSAPP_WEBHOOK_SECRET", "s3cret")
+	t.Setenv("WHATSAPP_OPERATOR_CHATS", ownNumber)
+	rt.who = identity.New("Asha", []string{ownNumber})
 	rt.agents = agent.NewRegistry(rt.bus, rt.store, zap.NewNop())
 	ag, err := rt.agents.Register(agent.AgentDef{ID: "main", Name: "Test", Provider: "none", Model: "none"},
 		memory.NewFactory(t.TempDir(), rt.store, zap.NewNop()).For("main", ""), nil, nil)
@@ -119,7 +126,8 @@ func (a *asks) said(chat string, of ...string) bus.Event {
 		answer += " " + strings.ToLower(c.Code) + "."
 	}
 	e := bus.NewEvent(bus.EventCommsMessage, "main", map[string]any{"channel_id": chat, "karmax_channel_id": "wa",
-		"message_id": id, "content": answer, "timestamp": a.now, "sender_verified": true})
+		"message_id": id, "content": answer, "timestamp": a.now, "sender_verified": true,
+		"channel_type": "whatsapp", "audience": "dm", "sender_jid": chat, "sender_id": strings.Split(chat, "@")[0]})
 	e.ID, e.Timestamp = comms.InboundEventID("wa", id), a.now
 	return e
 }
@@ -628,4 +636,102 @@ func must1[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+// Who approves is settled by the account that wrote, as the channel vouches for
+// it, and by nothing that a chat is called or that a poster says.
+func TestOnlyTheOperatorsOwnAccountApproves(t *testing.T) {
+	a := newAsks(t, "shadow")
+	ag, _ := a.rt.agents.Get("main")
+	ag.SetOperatorChats([]string{ownChat, "1203@g.us", ownNumber})
+	id := a.askMap()
+	for name, change := range map[string]func(p map[string]any){
+		"somebody else in a group of theirs": func(p map[string]any) {
+			p["channel_id"], p["audience"], p["sender_jid"], p["sender_id"] = "1203@g.us", "group", "15550199@s.whatsapp.net", "15550199"
+		},
+		"the operator, in a group": func(p map[string]any) { p["channel_id"], p["audience"] = "1203@g.us", "group" },
+		"somebody else in their chat": func(p map[string]any) {
+			p["sender_jid"], p["sender_id"], p["sender_is_operator"] = "15550199@s.whatsapp.net", "15550199", true
+		},
+		"an account of that name elsewhere": func(p map[string]any) { p["channel_type"] = "telegram" },
+		"nobody says who can read it":       func(p map[string]any) { delete(p, "audience") },
+		"unsigned":                          func(p map[string]any) { delete(p, "sender_verified") },
+	} {
+		e := a.said(ownChat)
+		if change(e.Payload); a.approve(e, id) == "done" {
+			t.Fatalf("%s approved it", name)
+		}
+	}
+	if got := a.approve(a.said(ownChat), id); got != "done" {
+		t.Error(got)
+	}
+}
+
+// A room can be called anything, and a session may hold a bridge's token.
+func TestNoWebhookChannelApproves(t *testing.T) {
+	a := newAsks(t, "shadow")
+	ag, _ := a.rt.agents.Get("main")
+	ag.SetOperatorChats([]string{ownChat, ownNumber})
+	id := a.askMap()
+	c, _ := changeOf(*must1(a.rt.store.GetProposal(id)))
+	for _, preset := range []string{"mattermost", "googlechat"} {
+		ch := webhookchat.New("bridge", map[string]string{"preset": preset, "inbound_token": "tok"}, zap.NewNop())
+		m := comms.NewManager(a.rt.bus, a.rt.store, zap.NewNop())
+		if err := m.Register(ch, "main"); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		if err := m.StartAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("POST", "/comms/bridge", strings.NewReader(`{"text":"yes `+c.Code+`","channel":"`+ownNumber+`","user":"`+ownNumber+`","id":"`+preset+`"}`))
+		r.Header.Set("X-Karmax-Token", "tok")
+		ch.HandleInbound(httptest.NewRecorder(), r)
+		var evt bus.Event
+		eventually(t, "nothing arrived", func() bool {
+			recs, _ := a.rt.store.LogEventsAfter(store.DefaultWorkspace, 0, []string{string(bus.EventCommsMessage)}, 10)
+			for _, rec := range recs {
+				if e := loggedEvent(rec); e.Payload["message_id"] != nil && strings.HasSuffix(e.Payload["message_id"].(string), preset) {
+					evt = e
+				}
+			}
+			return evt.ID != ""
+		})
+		cancel()
+		if !isOperatorTurn(evt, a.w.own) {
+			t.Fatalf("%s: this room is not named like the operator's number: %+v", preset, evt.Payload)
+		}
+		a.now = time.Now().Add(2 * time.Second)
+		if got := a.approve(evt, id); got == "done" {
+			t.Errorf("%s approved it", preset)
+		}
+	}
+}
+
+// An install on which nobody can approve says why, where it is looked for.
+func TestAnInstallWithoutProofSaysSo(t *testing.T) {
+	for env, want := range map[string]string{"WHATSAPP_WEBHOOK_SECRET": "WHATSAPP_WEBHOOK_SECRET", "WHATSAPP_OPERATOR_CHATS": "WHATSAPP_OPERATOR_CHATS"} {
+		a := newAsks(t, "shadow")
+		id := a.askMap()
+		t.Setenv(env, "")
+		t.Setenv("WHATSAPP_TARGET", "")
+		if _, err := a.w.decide(t.Context(), a.said(ownChat), id, "approve", ""); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the reply: %v", err)
+		}
+		r := httptest.NewRequest("GET", "/api/work/status", nil)
+		r.Header.Set("Authorization", "Bearer full")
+		w := httptest.NewRecorder()
+		if a.api.ServeHTTP(w, r); !strings.Contains(w.Body.String(), want) || !strings.Contains(w.Body.String(), `"mode":"shadow"`) {
+			t.Errorf("status: %s", w.Body)
+		}
+		logged, seen := observer.New(zap.WarnLevel)
+		rt := workRuntime(t)
+		rt.log = zap.New(logged)
+		ctx, cancel := context.WithCancel(t.Context())
+		rt.startWork(ctx)
+		cancel()
+		if seen.FilterMessageSnippet(want).Len() != 1 {
+			t.Errorf("the start log does not name %s", want)
+		}
+	}
 }

@@ -3,15 +3,19 @@ package runtime
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/MelloB1989/karmax/internal/jevgate"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/api"
+	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/policy/attention"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -102,12 +106,18 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 		return
 	}
 	if ev.Kind != builtin.MirrorApproval {
-		m.deliver(ev.Source, mirrorText(ev))
+		m.deliver(ev.Source, m.withoutCodes(mirrorText(ev), ""))
 		return
 	}
-	text, cut := approvalText(ev, mirrorApprovalLimit, false)
-	if m.deliver(ev.Source, text) {
-		m.showed(ev, cut)
+	how := byYes
+	if m.db != nil {
+		if open, err := m.db.OpenProposals(time.Now()); err != nil || slices.ContainsFunc(open, func(p store.StoredProposal) bool { return p.ID != ev.ProposalID }) {
+			how = byQuote
+		}
+	}
+	text, cut := approvalText(ev, mirrorApprovalLimit, how)
+	if text = m.withoutCodes(text, ev.ProposalID); m.deliver(ev.Source, text) {
+		m.showed(ev, text, cut)
 	}
 }
 
@@ -118,11 +128,13 @@ const (
 	approvalShownFor   = 365 * 24 * time.Hour
 	approvalWhole      = "whole "
 	approvalByCode     = "code "
+	// Which approval a message to the operator was, by its words.
+	approvalMessageGroup = "approval-message"
 	// approvalOld: after so long a yes has to name what it is to.
 	approvalOld = 30 * 24 * time.Hour
 )
 
-func (m *operatorMirror) showed(ev builtin.MirrorEvent, asksCode bool) {
+func (m *operatorMirror) showed(ev builtin.MirrorEvent, text string, asksCode bool) {
 	if m.db == nil || ev.ProposalID == "" {
 		return
 	}
@@ -133,7 +145,122 @@ func (m *operatorMirror) showed(ev builtin.MirrorEvent, asksCode bool) {
 	if err := m.db.KVSet(approvalShownGroup, ev.ProposalID, state+approvalCode(ev), approvalShownFor); err != nil {
 		m.log.Warn("could not keep what was shown of an approval; a yes to it will be asked for again by code", zap.String("proposal", ev.ProposalID), zap.Error(err))
 	}
+	if err := m.db.KVSet(approvalMessageGroup, wordsKey(text), ev.ProposalID, approvalShownFor); err != nil {
+		m.log.Warn("could not keep which approval a message was; a reply that quotes it needs the code", zap.String("proposal", ev.ProposalID), zap.Error(err))
+	}
 }
+
+// wordsKey stands for a text's words. The marks between them change on the way
+// to a chat and back.
+func wordsKey(text string) string {
+	sum := sha256.Sum256([]byte(strings.Join(wordsOf(text), " ")))
+	return hex.EncodeToString(sum[:16])
+}
+
+func wordsOf(text string) []string { return strings.FieldsFunc(strings.ToLower(text), notInWord) }
+
+func notInWord(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
+
+// answerIn is what the operator wrote in a message, and the approval whose
+// message it replies to, "" for none known. Quoted text is no answer. Nothing
+// is own when it can't be told where the quote ends.
+func answerIn(db *store.Store, text string) (own, about string, err error) {
+	own, quoted, sure := comms.OwnWords(text)
+	if quoted != "" {
+		if about, _, err = db.KVGet(approvalMessageGroup, wordsKey(quoted)); err != nil {
+			return "", "", err
+		}
+	}
+	if !sure && about == "" {
+		own = ""
+	}
+	return own, about, nil
+}
+
+// withoutCodes takes the answers to other approvals out of a text that is not
+// the operator's own: one that asks them to write such an answer would have
+// them approve what they are not reading about.
+func (m *operatorMirror) withoutCodes(text, of string) string {
+	if m.db == nil {
+		return text
+	}
+	waiting, err := m.db.OpenProposals(time.Now())
+	if err != nil {
+		m.log.Warn("could not check a message for the codes of approvals", zap.Error(err))
+	}
+	codes := map[string]bool{}
+	for _, p := range waiting {
+		if p.ID != of {
+			codes[strings.ToLower(answerCode(p))] = true
+		}
+	}
+	var b strings.Builder
+	for text != "" {
+		n := strings.IndexFunc(text, notInWord)
+		if n < 0 {
+			n = len(text)
+		}
+		if codes[strings.ToLower(text[:n])] {
+			b.WriteString("(removed)")
+		} else {
+			b.WriteString(text[:n])
+		}
+		text = text[n:]
+		if n = strings.IndexFunc(text, func(r rune) bool { return !notInWord(r) }); n < 0 {
+			n = len(text)
+		}
+		b.WriteString(text[:n])
+		text = text[n:]
+	}
+	return b.String()
+}
+
+// answerCode is the code a yes to a stored approval has to name.
+func answerCode(p store.StoredProposal) string {
+	if p.Kind == api.WorkProposal {
+		c, _ := changeOf(p)
+		return c.Code
+	}
+	return approvalCode(shownEvent(p))
+}
+
+// listAtOnce is how many approvals one message lists.
+const listAtOnce = 5
+
+// askWhich lists the approvals that wait, each with its code, for a yes that
+// could be to any of them; first is the one it was taken for.
+func (m *operatorMirror) askWhich(first store.StoredProposal, open []store.StoredProposal) error {
+	rows := []store.StoredProposal{first}
+	for _, p := range open {
+		if p.ID != first.ID && p.Status == "pending" {
+			rows = append(rows, p)
+		}
+	}
+	var b strings.Builder
+	b.WriteString("A yes alone could be to more than one approval, so nothing was approved. Answer with the line under the one you mean:")
+	for _, p := range rows[:min(len(rows), listAtOnce)] {
+		what := strings.TrimSpace(p.ProposedAction)
+		if p.Kind == api.WorkProposal {
+			c, _ := changeOf(p)
+			what = c.change()
+		}
+		title, short := clipRunes(strings.TrimSpace(p.Title), 100), clipRunes(strings.Join(strings.Fields(what), " "), 200)
+		b.WriteString("\n\n• " + m.withoutCodes(title+": "+short, ""))
+		if len(short) < len(what) || strings.TrimSpace(p.Summary) != "" {
+			b.WriteString(" (more in the app)")
+		}
+		b.WriteString("\nyes " + answerCode(p))
+	}
+	if more := len(rows) - listAtOnce; more > 0 {
+		fmt.Fprintf(&b, "\n\n%d more wait in the app.", more)
+	}
+	if !m.deliver("proposal:which", b.String()) {
+		return errNotSent
+	}
+	return nil
+}
+
+var errNotSent = errors.New("it could not be sent to the operator's chat")
 
 // askByCode shows the operator an approval again, asking for its code. Once:
 // it does nothing when that was done.
@@ -144,20 +271,18 @@ func (m *operatorMirror) askByCode(p store.StoredProposal) error {
 		return err
 	}
 	ev := shownEvent(p)
-	text, _ := approvalText(ev, mirrorApprovalLimit, true)
-	if !m.deliver(ev.Source, text) {
-		return errors.New("it could not be sent to the operator's chat")
+	text, _ := approvalText(ev, mirrorApprovalLimit, byCode)
+	if text = m.withoutCodes(text, p.ID); !m.deliver(ev.Source, text) {
+		return errNotSent
 	}
-	m.showed(ev, true)
+	m.showed(ev, text, true)
 	return nil
 }
 
 // shownEvent is a stored approval as it was announced: what was found out about
 // its floor came after that.
 func shownEvent(p store.StoredProposal) builtin.MirrorEvent {
-	if p.Floor == store.FloorClassified || p.Floor == store.FloorOff {
-		p.Floor = ""
-	}
+	p.Floor = p.NamedFloor()
 	return builtin.ApprovalEvent(p, "")
 }
 
@@ -173,8 +298,7 @@ func needsCode(db *store.Store, p store.StoredProposal) (need, asked bool, err e
 	ev := shownEvent(p)
 	code := approvalCode(ev)
 	whole := state == approvalWhole+code || state == "" && len(ev.Body) <= mirrorBodyLimit
-	need = time.Since(p.CreatedAt) > approvalOld || p.Floor != store.FloorOff && !whole
-	return need, state == approvalByCode+code, nil
+	return time.Since(p.CreatedAt) > approvalOld || !whole, state == approvalByCode+code, nil
 }
 
 // routeNotification gives an urgent notification its attention level and
@@ -185,6 +309,7 @@ func (m *operatorMirror) routeNotification(ctx context.Context, ev builtin.Mirro
 		return
 	}
 	it := notificationItem(ev, time.Now())
+	it.Title, it.Body = m.withoutCodes(it.Title, ""), m.withoutCodes(it.Body, "")
 	r := m.attention.Route(it)
 	if !r.Page {
 		return
@@ -402,7 +527,7 @@ func (m *operatorMirror) Notifier(push func(target, content string)) func(target
 
 func mirrorText(ev builtin.MirrorEvent) string {
 	if ev.Kind == builtin.MirrorApproval {
-		text, _ := approvalText(ev, mirrorApprovalLimit, false)
+		text, _ := approvalText(ev, mirrorApprovalLimit, byYes)
 		return text
 	}
 	text := strings.TrimSpace(ev.Title)
@@ -412,6 +537,15 @@ func mirrorText(ev builtin.MirrorEvent) string {
 	return text
 }
 
+// answerBy is how an approval is answered.
+type answerBy int
+
+const (
+	byYes   answerBy = iota // nothing else waits
+	byQuote                 // by a reply that quotes it, or its code
+	byCode                  // by its code alone
+)
+
 const cutNote = "CUT: this is not all of it. The full text is in the app."
 
 // approvalText asks the operator for an approval in at most limit bytes, and
@@ -420,9 +554,8 @@ const cutNote = "CUT: this is not all of it. The full text is in the app."
 // room whatever the limit; the rest of the text is what gives way.
 //
 // Without all of the text in front of them a plain yes agrees to what they did
-// not see, so a cut one asks for the code of the whole text; byCode asks for it
-// though nothing is cut.
-func approvalText(ev builtin.MirrorEvent, limit int, byCode bool) (text string, cut bool) {
+// not see, so a cut one asks for the code of the whole text whatever how is.
+func approvalText(ev builtin.MirrorEvent, limit int, how answerBy) (text string, cut bool) {
 	title, floor, body := strings.TrimSpace(ev.Title), clipRunes(strings.TrimSpace(ev.Floor), 120), strings.TrimSpace(ev.Body)
 	keep := strings.TrimSpace(ev.Keep)
 	if rest, ok := strings.CutPrefix(body, keep); ok {
@@ -445,8 +578,10 @@ func approvalText(ev builtin.MirrorEvent, limit int, byCode bool) (text string, 
 		case keep != "": // it says how
 		case cut:
 			b.WriteString("\nRead it there. Then, to approve it, write exactly: yes " + approvalCode(ev))
-		case byCode:
+		case how == byCode:
 			b.WriteString("\nTo approve it, write exactly: yes " + approvalCode(ev))
+		case how == byQuote:
+			b.WriteString("\nTo approve it, reply to this message with yes, or write exactly: yes " + approvalCode(ev))
 		default:
 			b.WriteString("\nReply in this chat to approve or reject it.")
 		}

@@ -22,7 +22,7 @@ import (
 func logChat(t *testing.T, st *store.Store, id, text string, at time.Time) {
 	t.Helper()
 	e := bus.WithConversation(bus.NewEvent(bus.EventCommsMessage, "agent", map[string]any{
-		"provider": "gchat", "channel": "spaces/x", "content": text, "message_id": id,
+		"provider": "gchat", "channel": "spaces/x", "content": text, "message_id": id, "sender_verified": true,
 	}), bus.Conversation{Channel: "gchat", ID: "spaces/x", Person: "Asha"})
 	if _, err := st.AppendLogEvent(store.LogEvent{ID: id, Workspace: store.DefaultWorkspace, Kind: string(e.Kind),
 		AgentID: e.AgentID, Payload: e.Payload, Meta: e.Meta, CreatedAt: at}); err != nil {

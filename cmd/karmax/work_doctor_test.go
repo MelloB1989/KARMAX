@@ -33,6 +33,7 @@ func TestDoctorSaysWhatIsWrongWithWorkItems(t *testing.T) {
 	for want, a := range map[string]map[string]any{
 		"OK (shadow)":     {"mode": "shadow", "pending": 3},
 		"OFF":             {"mode": "off"},
+		"has no secret":   {"mode": "shadow", "no_approvals": "the webhook has no secret"},
 		"disk full":       {"mode": "shadow", "degraded": true, "reason": "disk full"},
 		"7 rows wait":     {"mode": "shadow", "stuck_since": 1700000000, "pending": 7},
 		"too old":         {"mode": "shadow", "copy_waits": true},

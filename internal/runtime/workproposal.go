@@ -159,6 +159,10 @@ type workProposals struct {
 	agent string
 	// own says whether a chat is known to be the operator's. A doubt is a no.
 	own func(agentID, chatID string) bool
+	// account says whether an id on a channel is an account of the operator's.
+	account func(channel, id string) bool
+	// gap is why nobody can approve on this install, "" when the operator can.
+	gap func() string
 
 	mu sync.Mutex // one change is asked for or carried out at a time
 }
@@ -326,8 +330,11 @@ func (w *workProposals) proposals(status string) ([]store.StoredProposal, error)
 func (c workChange) agrees(text string) bool { return agreesTo(c.Code, text) }
 
 func agreesTo(code, text string) bool {
+	if strings.ContainsAny(text, "?\"'`“”„‘’«»") {
+		return false // a question, or somebody's words
+	}
 	yes, named := false, false
-	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+	for _, w := range wordsOf(text) {
 		switch {
 		case w == strings.ToLower(code):
 			named = true
@@ -340,24 +347,37 @@ func agreesTo(code, text string) bool {
 	return yes && named && code != ""
 }
 
-// operatorSaid is the proof: a message that came in through a channel that
-// checks a secret or a signature, from its own account of who sent it, in a
-// chat known to be the operator's. Not a request to the API, not an event that
-// something made to look like one, and nothing over a channel anybody on this
-// machine can post to.
-func (w *workProposals) operatorSaid(evt bus.Event) bool {
+// operatorSaid is the proof, or says what it lacks: a message that came in
+// through a channel that checks a signature, from an account of the operator's
+// there, in a direct chat known to be theirs. Not a request to the API, not an
+// event that something made to look like one, nothing over a channel anybody on
+// this machine can post to, and nobody else who can write in a chat of theirs.
+//
+// A webhook channel's token vouches for who posts, and not for the sender the
+// post names; and sessions may hold it.
+func (w *workProposals) operatorSaid(evt bus.Event) error {
 	channel, _ := evt.Payload["karmax_channel_id"].(string)
 	message, _ := evt.Payload["message_id"].(string)
-	return evt.Kind == bus.EventCommsMessage && channel != "" && message != "" &&
-		evt.Payload[comms.PayloadSenderVerified] == true &&
-		evt.ID == comms.InboundEventID(channel, message) && isOperatorTurn(evt, w.own)
+	in, ok := comms.InboundFromEvent(evt)
+	if !ok || evt.Kind != bus.EventCommsMessage || channel == "" || message == "" ||
+		evt.ID != comms.InboundEventID(channel, message) || !isOperatorTurn(evt, w.own) {
+		return api.ErrOwnChatOnly
+	}
+	if gap := w.gap(); gap != "" {
+		return fmt.Errorf("%w. Nobody can on this install: %s", api.ErrOwnChatOnly, gap)
+	}
+	from, _ := evt.Payload["sender_jid"].(string)
+	if !in.From.Verified || in.Audience != comms.AudienceDM || strings.HasPrefix(in.Channel, "webhook:") || !w.account(in.Channel, cmp.Or(from, in.From.ID)) {
+		return fmt.Errorf("%w, from an account of theirs that the channel itself vouches for", api.ErrOwnChatOnly)
+	}
+	return nil
 }
 
 // decide carries out what the operator answered in evt's turn, and says what
 // was done.
 func (w *workProposals) decide(ctx context.Context, evt bus.Event, id, decision, note string) (string, error) {
-	if !w.operatorSaid(evt) {
-		return "", api.ErrOwnChatOnly
+	if err := w.operatorSaid(evt); err != nil {
+		return "", err
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -389,7 +409,14 @@ func (w *workProposals) decide(ctx context.Context, evt bus.Event, id, decision,
 	if !evt.Timestamp.After(asked) || in.At.Before(asked.Truncate(time.Second)) {
 		return "", errors.New("the operator's message is older than this proposal, so it does not answer it; show it to them and wait for their next message")
 	}
-	if !c.agrees(in.Text) {
+	own, about, err := answerIn(w.st, in.Text)
+	if err != nil {
+		return "", err
+	}
+	if about != "" && about != id {
+		return "", errors.New("the operator's message replies to another approval, not to this one")
+	}
+	if !c.agrees(own) {
 		return "", errors.New("the operator's message does not agree to this proposal by its code, which is in the message they got about it; wait for that answer")
 	}
 	if !w.now().Before(c.expires()) {
