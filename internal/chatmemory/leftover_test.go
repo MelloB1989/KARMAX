@@ -177,6 +177,51 @@ func TestAForkThatWasAtWorkForDays(t *testing.T) {
 	}
 }
 
+// A crash after the turns were counted and before it was stored how far the
+// transcript was read does not count them again. What is found later is added,
+// and not logged again.
+func TestAForksTurnsAreCountedOnce(t *testing.T) {
+	r := newLogRig(t)
+	core, logs := observer.New(zap.WarnLevel)
+	r.log = zap.New(core)
+	one := r.line("s1", "u1", 0, "one")
+	r.put("s1", one+r.line("s1", "u3", 50, "parent"))
+	fork := one + r.line("s2", "c2", 10, "child")
+	r.put("s2", fork)
+	r.opened("s2", "busy", r.now)
+	pass := func(want string) {
+		t.Helper()
+		if err := errors.Join(r.pass(), NotePass(r.kv, r.now, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if line := CaptureLine(r.kv, r.now); !strings.Contains(line, want) {
+			t.Errorf("status %q, want %q", line, want)
+		}
+	}
+	pass("")
+	r.now = r.now.Add(96 * time.Hour)
+	r.alive = false
+	r.put("s2", fork)
+	pass("1 turns of 1 forked sessions")
+	rows, err := r.kv.KVList(placeGroup)
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("%d places, %v", len(rows), err)
+	}
+	for _, row := range rows {
+		if err := r.kv.KVDelete(placeGroup, row.Key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.put("s2", fork)
+	pass("1 turns of 1 forked sessions")
+	r.put("s2", fork+r.line("s2", "c3", 11, "child 2"))
+	pass("2 turns of 1 forked sessions")
+	r.once("all along", "one", "parent")
+	if n := logs.FilterMessageSnippet("fork").Len(); n != 1 {
+		t.Errorf("logged %d times", n)
+	}
+}
+
 // The start of a session that is older than capture looks back when it first
 // sees it is no fork's, and nothing is told of it.
 func TestAnOldSessionIsNoFork(t *testing.T) {
