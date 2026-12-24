@@ -1,15 +1,21 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -19,6 +25,19 @@ import (
 type proposalDecideTool struct {
 	store  *store.Store
 	decide func(id, decision, note, by string) error
+	said   string    // the message this turn answers
+	at     time.Time // when it was written; now if zero
+	// show sends the operator an approval with the code to answer by, once, and
+	// which all they were shown lately with theirs. Both or neither.
+	show   func(store.StoredProposal) error
+	which  func(first store.StoredProposal, open []store.StoredProposal) error
+	listed bool
+	// work decides a change to the record of work, which only this turn's
+	// message can approve (workproposal.go). Nil while the record is off.
+	work func(ctx context.Context, id, decision, note string) (string, error)
+	// proven refuses a message that is not proven to be the operator's own, for
+	// what stays in use long after the yes.
+	proven func() error
 }
 
 func (t *proposalDecideTool) Manifest() tools.ToolManifest {
@@ -37,7 +56,7 @@ func (t *proposalDecideTool) Manifest() tools.ToolManifest {
 	}
 }
 
-func (t *proposalDecideTool) Execute(_ context.Context, in map[string]any) (tools.ToolResult, error) {
+func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
 	id, _ := in["id"].(string)
 	decision, _ := in["decision"].(string)
 	note, _ := in["note"].(string)
@@ -55,16 +74,139 @@ func (t *proposalDecideTool) Execute(_ context.Context, in map[string]any) (tool
 	if p.Status != "pending" {
 		return tools.ErrorResult(fmt.Errorf("proposal is already %s", p.Status)), nil
 	}
-	if err := t.decide(id, decision, note, "operator (whatsapp)"); err != nil {
+	if p.Kind == api.WorkProposal && t.work != nil {
+		done, err := t.work(ctx, id, decision, note)
+		if err != nil {
+			return tools.ErrorResult(err), nil
+		}
+		return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title, "done": done}), nil
+	}
+	if p.Kind == api.HowtoProposal && decision == "approve" {
+		if t.proven == nil {
+			return tools.ErrorResult(errors.New("nothing was approved: nobody can say who wrote this")), nil
+		}
+		if err := t.proven(); err != nil {
+			return tools.ErrorResult(err), nil
+		}
+	}
+	if err := t.agreed(*p, decision); err != nil {
+		return tools.ErrorResult(err), nil
+	}
+	if err := t.decide(id, decision, note, byOperatorsChat); err != nil {
 		return tools.ErrorResult(err), nil
 	}
 	return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title}), nil
 }
 
+// agreed refuses a decision that the operator's message does not make plain:
+// it has to be to this approval and no other, in their own words, and to a text
+// they were shown whole. Where it is not, they are asked in their chat, by code;
+// who asks here is not told the code.
+func (t *proposalDecideTool) agreed(p store.StoredProposal, decision string) error {
+	own, about, err := answerIn(t.store, t.said)
+	switch {
+	case err != nil:
+		return err
+	case about != "" && about != p.ID:
+		return errors.New("the operator's message replies to another approval, not to this one")
+	case decision != "approve":
+		return nil
+	case own == "" && t.said != "":
+		return errors.New("the operator's message only quotes something, which approves nothing; ask them to write their answer as a new message")
+	case agreesTo(approvalCode(shownEvent(p)), own):
+		return nil
+	}
+	shown, err := shownOf(t.store, p)
+	if err != nil {
+		return err
+	}
+	if !shown.Whole {
+		return t.asked("a plain yes does not approve this one: the operator was not shown all of it. ", func() error { return t.show(p) })
+	}
+	if about == p.ID {
+		return nil
+	}
+	at := cmp.Or(t.at, time.Now())
+	if !slices.ContainsFunc(shown.At, func(t time.Time) bool { return !t.After(at) }) {
+		return errors.New("this was raised after the operator's message, so that does not answer it; show it to them and wait for their next message")
+	}
+	if !shown.inMind(at) {
+		return t.asked("a plain yes does not approve this one: the operator was shown it more than a day before they wrote. ", func() error { return t.show(p) })
+	}
+	open, err := shownLately(t.store, at)
+	if err != nil {
+		return err
+	}
+	if len(open) > 1 {
+		return t.asked("the operator was shown more than one approval in the day before they wrote, so a plain yes approves none of them. ", func() error {
+			if t.listed {
+				return nil
+			}
+			err := t.which(p, open)
+			t.listed = err == nil
+			return err
+		})
+	}
+	return nil
+}
+
+// asked is why nothing was approved, once the operator is asked in their chat.
+func (t *proposalDecideTool) asked(why string, ask func() error) error {
+	if t.show == nil {
+		return errors.New(why + "They can approve it in the app")
+	}
+	if err := ask(); err != nil {
+		return fmt.Errorf("%s%w; they can approve it in the app", why, err)
+	}
+	return errors.New(why + "Their chat has a message that says what to answer; wait for that answer")
+}
+
+// byOperatorsChat is who decides through proposal.decide.
+const byOperatorsChat = "operator (whatsapp)"
+
+// ownWords is the one message an answer is read from. A turn over several of
+// the operator's messages has them all in its text, where what one of them
+// quotes would pass for their own words, and an earlier yes for a later one.
+func ownWords(evt bus.Event) bus.Event {
+	own, several := evt.Meta[bus.MetaOwnWords]
+	if !several {
+		return evt
+	}
+	evt.Payload = maps.Clone(evt.Payload)
+	evt.Payload["content"] = own
+	return evt
+}
+
+// saidIn is the text of the message a turn answers.
+func saidIn(evt bus.Event) string {
+	s, _ := evt.Payload["content"].(string)
+	return s
+}
+
+// writtenAt is when the message a turn answers was written, the turn's start if
+// nothing says.
+func writtenAt(evt bus.Event) time.Time {
+	at := evt.Timestamp
+	if in, ok := comms.InboundFromEvent(evt); ok && !in.At.IsZero() && (at.IsZero() || in.At.Before(at)) {
+		at = in.At
+	}
+	if at.IsZero() {
+		return time.Now()
+	}
+	return at
+}
+
 // proposalListTool reads the approvals KARMAX has asked for. Their titles and
 // summaries are the operator's business, so it is lent like proposal.decide, and
 // also to turns no person's message started (see operatorTurnTools).
-type proposalListTool struct{ store *store.Store }
+type proposalListTool struct {
+	store *store.Store
+	// show is proposalDecideTool's, in the operator's own turns only.
+	show func(store.StoredProposal) error
+}
+
+// showAtOnce is how many approvals one listing sends to the operator again.
+const showAtOnce = 3
 
 func (t *proposalListTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
@@ -110,7 +252,7 @@ func (t *proposalListTool) Execute(_ context.Context, in map[string]any) (tools.
 	if err != nil {
 		return tools.ErrorResult(err), nil
 	}
-	rows := make([]map[string]any, 0, len(found))
+	rows, sent := make([]map[string]any, 0, len(found)), 0
 	for _, p := range found {
 		row := map[string]any{
 			"id": p.ID, "status": p.Status, "title": p.Title, "summary": clipRunes(p.Summary, 300),
@@ -121,6 +263,20 @@ func (t *proposalListTool) Execute(_ context.Context, in map[string]any) (tools.
 		}
 		if p.DecidedAt != nil {
 			row["decided_at"] = p.DecidedAt.Format(time.RFC3339)
+		}
+		if p.Status == "pending" && p.Kind != api.WorkProposal {
+			shown, err := shownOf(t.store, p)
+			if err != nil {
+				return tools.ErrorResult(err), nil
+			}
+			if !shown.Whole {
+				row["needs_code"] = "a plain yes does not approve it; the operator answers with the code in the message about it"
+				if !shown.Asked && len(shown.At) > 0 && t.show != nil && sent < showAtOnce && t.show(p) == nil {
+					sent++
+				}
+			} else if !shown.inMind(now) {
+				row["needs_reply"] = "a plain yes does not approve it, since it was shown over a day ago; the operator replies to its message, or answers by its code"
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -188,7 +344,20 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 	}
 	list := &proposalListTool{store: rt.store}
 	if isOperatorTurn(evt, rt.fromOperator) {
-		return []tools.Tool{&proposalDecideTool{store: rt.store, decide: rt.api.DecideProposal}, list}
+		evt = ownWords(evt)
+		proven := func() error { return rt.provenOperator(evt) }
+		decide := &proposalDecideTool{store: rt.store, decide: rt.api.DecideProposal, said: saidIn(evt), at: writtenAt(evt), proven: proven}
+		if rt.mirror != nil {
+			decide.show, list.show, decide.which = rt.mirror.askByCode, rt.mirror.askByCode, rt.mirror.askWhich
+		}
+		if asks := rt.workAsks(); asks != nil {
+			decide.work = func(ctx context.Context, id, decision, note string) (string, error) {
+				return asks.decide(ctx, evt, id, decision, note)
+			}
+		}
+		// No people.confirm: integration took it out (1899d35a); only the
+		// operator's own words confirm a handle (peoplecommand.go).
+		return []tools.Tool{decide, list}
 	}
 	if startedByNobody(evt) {
 		return []tools.Tool{list}

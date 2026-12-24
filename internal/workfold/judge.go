@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/MelloB1989/karmax/internal/howto"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
@@ -23,7 +25,32 @@ func NewJudge(ask Ask, decide Decide) Judge {
 	if ask == nil || decide == nil {
 		return nil
 	}
-	return liveJudge{ask: ask, decide: decide}
+	j := liveJudge{ask: ask, decide: decide}
+	if memory.HowtosFromEnv() {
+		return teachingJudge{j, howto.New(howto.Decide(decide), howto.Ask(ask))}
+	}
+	return j
+}
+
+// teachingJudge also reads the procedure an item carried out.
+type teachingJudge struct {
+	Judge
+	howtos howto.Model
+}
+
+func (j teachingJudge) Lasts(ctx context.Context, it work.Item, events []work.EventLine, earlier string) (Verdict, error) {
+	v, err := j.Judge.Lasts(ctx, it, events, earlier)
+	if err != nil {
+		return v, err
+	}
+	// A how-to that cannot be read never holds up the fact.
+	h, err := howto.From(ctx, j.howtos, safety.Mask(describe(it, events, "")))
+	if err != nil {
+		v.Why = strings.TrimSpace(v.Why + " (no how-to read: " + err.Error() + ")")
+		return v, nil
+	}
+	v.Howto = h
+	return v, nil
 }
 
 type liveJudge struct {

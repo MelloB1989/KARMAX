@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Prints how many turns, loop runs and sub-agents run.
+. "$(dirname "$(readlink -f "$0")")/common"
+karmax selfcare running

@@ -54,7 +54,8 @@ func (t *MemoryForgetTool) Execute(ctx context.Context, input map[string]any) (t
 		return tools.ErrorResult(fmt.Errorf("provide 'id' or 'query'")), nil
 	}
 
-	found, err := t.MemoryMgr.Recall(ctx, memory.Query{Text: query, TopK: 5}, memory.AskerFrom(ctx))
+	who := memory.AskerFrom(ctx)
+	found, err := t.MemoryMgr.Recall(ctx, memory.Query{Text: query, TopK: 5}, who)
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("search: %w", err)), nil
 	}
@@ -64,10 +65,20 @@ func (t *MemoryForgetTool) Execute(ctx context.Context, input map[string]any) (t
 	// identity. Local rows and GitLoom hits both have one — a row id and a repo
 	// path respectively, and Forget takes either.
 	var top *memory.SearchResult
-	var others []string
+	var others, howtos []string
 	for i := range results {
 		r := results[i]
 		if r.Entry.ID == "" || r.Entry.Role == "memory" {
+			continue
+		}
+		if memory.IsHowto(r.Entry) {
+			// Only one asked for by its name goes: a search that was about
+			// something else must not take the way a thing is done with it.
+			if who.Operator && t.MemoryMgr.HowtoNamed(ctx, r.Entry.ID, query) {
+				top, others = &r, nil
+				break
+			}
+			howtos = append(howtos, r.Entry.ID)
 			continue
 		}
 		if top == nil {
@@ -81,6 +92,9 @@ func (t *MemoryForgetTool) Execute(ctx context.Context, input map[string]any) (t
 		return tools.ErrorResult(fmt.Errorf("nothing was forgotten. %s", found.Notice())), nil
 	}
 	if top == nil {
+		if len(howtos) > 0 {
+			return tools.SuccessResult("Nothing was forgotten. Only how-tos match, and one is forgotten by its id or its exact name: " + strings.Join(howtos, "; ")), nil
+		}
 		return tools.SuccessResult("No matching memory found to forget."), nil
 	}
 	if err := t.forgetOne(ctx, top.Entry.ID); err != nil {
@@ -100,6 +114,9 @@ func (t *MemoryForgetTool) Execute(ctx context.Context, input map[string]any) (t
 // refused rather than deleted: a document is everything known about a subject,
 // and retiring one wrong fact must not take the rest with it.
 func (t *MemoryForgetTool) forgetOne(ctx context.Context, id string) error {
+	if t.MemoryMgr.HoldsHowto(id) && !memory.SourceFrom(ctx).Operator {
+		return fmt.Errorf("%s is a how-to, which only the operator may have forgotten", id)
+	}
 	removed, err := t.MemoryMgr.ForgetFact(ctx, id)
 	if err != nil {
 		return fmt.Errorf("delete memory %s: %w", id, err)

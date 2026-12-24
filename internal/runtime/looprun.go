@@ -454,6 +454,9 @@ func (rt *KarmaxRuntime) retryWorker(ctx context.Context) {
 			// and unpair, so it is the tail, not the common case.
 			rt.pruneStaleLyznSessions(lyznSessionStaleCutoff(time.Now()))
 		case <-tick.C:
+			if rt.bus.Held() {
+				continue // they stay due
+			}
 			due, err := rt.store.DueLoopRetries(time.Now())
 			if err != nil {
 				rt.log.Warn("could not read due loop retries", zap.Error(err))

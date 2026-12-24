@@ -383,6 +383,13 @@ reflex:
   # Limit screening to certain event kinds. Empty screens everything.
   kinds: []
 
+# With KARMAX_PEOPLE=on, a turn that answers somebody else than you, in a chat or
+# a group, is refused your mail, calendar, tasks, files, approvals and place.
+# Allow single tools here, or name the accounts that are the company's.
+# for_others:
+#   tools: [cost.report]
+#   shared_accounts: [work, office@example.com]   # github.read@work, account: office@example.com
+
 # How KARMAX acts for you, and when it reaches you. Read by the agent's turn
 # (it is told this policy every turn), the propose tool, the WhatsApp mirror of
 # app notifications and approvals, and the daemon's own alerts. Everything that

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/chatmemory"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/memory"
-	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/internal/workfold"
@@ -50,6 +50,17 @@ type memoryHost struct {
 	log    *zap.Logger
 	record *work.Engine // nil while the record of work is off
 	paused string       // why the memory files wait, as last logged
+}
+
+// memoryDecider asks the decision model as memory's own use, whose share of the
+// day the gate keeps apart (jevhost.go). Nil, no judgement, without a model.
+func (rt *KarmaxRuntime) memoryDecider() chatmemory.Decide {
+	if rt.reflex == nil {
+		return nil
+	}
+	return func(ctx context.Context, state any, qs loopkit.Questions) (*loopkit.Decision, error) {
+		return rt.decide(jevgate.For(ctx, jevgate.Capture, 0), state, qs)
+	}
 }
 
 // startMemory starts what is switched on. A nil decide is no judgement.
@@ -99,7 +110,7 @@ func (h *memoryHost) jobs() (out []job) {
 		return nil
 	}
 	if mode := work.ModeFromEnv(); mode != work.Off {
-		h.record = work.New(h.rt.store, work.Options{Mode: mode, Claims: work.ClaimsFromEnv(), Filter: safety.Mask, Log: h.log})
+		h.record = h.rt.workRecord()
 	}
 	if compares {
 		h.rt.memory.UseReconciler(factJudge{h.decide}, memory.ReconcileConfig{Merge: merge})

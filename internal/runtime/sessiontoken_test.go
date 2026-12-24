@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
@@ -50,6 +51,16 @@ func sessionRuntime(t *testing.T) *KarmaxRuntime {
 	return &KarmaxRuntime{store: s, log: zap.NewNop(), cfg: cfg, who: identity.New("", nil),
 		memory:          memory.NewFactory(filepath.Join(home, "memory"), s, zap.NewNop()),
 		apiBrowserToken: madeUpSession, apiWorkerToken: madeUpWorker, apiBaseURL: "http://127.0.0.1:1"}
+}
+
+// tokenIn is the token of an environment, and whose it is.
+func tokenIn(env []string) (string, sessiontoken.Bearer) {
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "KARMAX_API_TOKEN="); ok {
+			return sessiontoken.Read(v)
+		}
+	}
+	return "", sessiontoken.Bearer{}
 }
 
 func readEnv(t *testing.T, dir string) []string {
@@ -93,7 +104,10 @@ func TestASupervisorSessionGetsItsOwnTokenAndNoSecret(t *testing.T) {
 					t.Errorf("the session holds the value of %s", name)
 				}
 			}
-			for _, want := range []string{"KARMAX_API_TOKEN=" + token, "KARMAX_API_URL=http://127.0.0.1:1", "CLAUDE_CODE_OAUTH_TOKEN=made-up-login", "HOME=" + os.Getenv("HOME")} {
+			if got, who := tokenIn(env); got != token || !strings.HasPrefix(who.Session, "run-") {
+				t.Errorf("the session's token is not its kind's, or names no run (%q)", who.Session)
+			}
+			for _, want := range []string{WorkActorEnv + "=" + workActorOf(key, kind), "KARMAX_API_URL=http://127.0.0.1:1", "CLAUDE_CODE_OAUTH_TOKEN=made-up-login", "HOME=" + os.Getenv("HOME")} {
 				if !slices.Contains(env, want) {
 					t.Errorf("the session lacks %s", want)
 				}
@@ -107,7 +121,7 @@ func TestASupervisorSessionGetsItsOwnTokenAndNoSecret(t *testing.T) {
 func TestWithoutAnAPIASessionsTokenIsEmptyNotUnset(t *testing.T) {
 	rt := &KarmaxRuntime{}
 	for _, kind := range []string{"orchestrator", "gateway"} {
-		if got := rt.sessionEnv("k", kind); !slices.Equal(got, []string{"KARMAX_API_TOKEN="}) {
+		if got := rt.sessionEnv("k", kind, "run-1"); !slices.Equal(got, []string{"KARMAX_API_TOKEN=", WorkActorEnv + "=" + workActorOf("k", kind)}) {
 			t.Errorf("%s: %q", kind, got)
 		}
 	}
@@ -168,7 +182,7 @@ func TestTheAPIKnowsTheSessionsTokens(t *testing.T) {
 		t.Errorf("shell.exec does not run with the worker token: %v", err)
 	}
 	for kind, route := range map[string]string{"orchestrator": "/api/memory/entries?limit=10000", "gateway": "/api/tools"} {
-		token, _ := strings.CutPrefix(rt.sessionEnv("k", kind)[1], "KARMAX_API_TOKEN=")
+		token, _ := strings.CutPrefix(rt.sessionEnv("k", kind, "run-1")[1], "KARMAX_API_TOKEN=")
 		if token == madeUpFull {
 			t.Fatalf("%s was given the operator's token", kind)
 		}

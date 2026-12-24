@@ -42,6 +42,9 @@ func (sqliteDialect) SerializeWrites() bool { return true }
 
 func (sqliteDialect) ReturnsInsertID() bool { return true }
 
+// sqliteBusyMS is how long a statement waits for another process's lock.
+const sqliteBusyMS = "5000"
+
 // sqliteConn appends the pragmas KARMAX depends on: WAL for concurrent reads, a
 // busy timeout so a contended write waits instead of failing, and foreign keys
 // on. Left alone if the caller already supplied query parameters.
@@ -49,5 +52,5 @@ func sqliteConn(path string) string {
 	if strings.Contains(path, "?") {
 		return path
 	}
-	return path + "?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=on"
+	return path + "?_journal_mode=WAL&_busy_timeout=" + sqliteBusyMS + "&_foreign_keys=on"
 }

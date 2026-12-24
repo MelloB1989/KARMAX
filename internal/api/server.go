@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 
@@ -26,8 +27,10 @@ import (
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/opsask"
 	"github.com/MelloB1989/karmax/internal/scheduler"
+	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -39,6 +42,7 @@ const Version = "0.2.0"
 // Server is the HTTP API the KARMAX phone app talks to. It binds to 0.0.0.0 so
 // it is reachable over both the LAN and Tailscale.
 type Server struct {
+	jev   func(days int) (jevgate.Status, error) // jev.go
 	addr  string
 	port  int
 	token string
@@ -50,22 +54,27 @@ type Server struct {
 	browserToken string
 	// workerToken is the credential of the sessions that do the operator's work
 	// (see workerscope.go).
-	workerToken  string
-	agents       *agent.Registry
-	store        *store.Store
-	scheduler    *scheduler.Scheduler
-	mem          *memory.ManagerFactory
-	cfg          *config.KarmaxConfig
-	log          *zap.Logger
-	httpSrv      *http.Server
-	mdns         *mdnsAd
-	runLoop      func(name string) (bool, error)                                                                                          // injected: run a loopkit loop by name
-	listLoops    func() []LoopInfo                                                                                                        // injected: the daemon's ACTIVE loops
-	loopsChanged func()                                                                                                                   // injected: re-apply what can change without a restart
-	loopHealth   func() (any, error)                                                                                                      // injected: per-loop run health
-	systemHealth func() (any, error)                                                                                                      // injected: what went wrong lately
-	chatTurn     func(ctx context.Context, conversationID, message string, opts ChatTurnOptions, onEvent func(ChatEvent)) (string, error) // injected: run one watched harness turn
-	chatCommand  func(message string) (string, bool)
+	workerToken string
+	// sessionSource and onPaired: see SetSessionSource and SetOnPaired.
+	sessionSource  func(run string) memory.Source
+	sessionActor   func(run string) (work.Actor, bool)
+	strictSessions bool
+	onPaired       func(store.Device)
+	agents         *agent.Registry
+	store          *store.Store
+	scheduler      *scheduler.Scheduler
+	mem            *memory.ManagerFactory
+	cfg            *config.KarmaxConfig
+	log            *zap.Logger
+	httpSrv        *http.Server
+	mdns           *mdnsAd
+	runLoop        func(name string) (bool, error)                                                                                          // injected: run a loopkit loop by name
+	listLoops      func() []LoopInfo                                                                                                        // injected: the daemon's ACTIVE loops
+	loopsChanged   func()                                                                                                                   // injected: re-apply what can change without a restart
+	loopHealth     func() (any, error)                                                                                                      // injected: per-loop run health
+	systemHealth   func() (any, error)                                                                                                      // injected: what went wrong lately
+	chatTurn       func(ctx context.Context, conversationID, message string, opts ChatTurnOptions, onEvent func(ChatEvent)) (string, error) // injected: run one watched harness turn
+	chatCommand    func(message string) (string, bool)
 	// registryCache holds the public loop registry's index for a few minutes
 	// at a time — see internal/loopregistry.IndexCache and loops_registry.go.
 	registryCache *loopregistry.IndexCache
@@ -298,6 +307,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	srv.registerDeviceRoutes(mux)
 	srv.registerAskRoutes(mux)
 	srv.registerWorkRoutes(mux)
+	mux.HandleFunc("GET /api/jev", srv.auth(srv.handleJev))
 
 	srv.httpSrv = &http.Server{
 		Addr:              addr,
@@ -437,6 +447,64 @@ func filterManifestsForScope(scope toolScope, manifests []tools.ToolManifest) []
 // scope under.
 type scopeCtxKey struct{}
 
+type sessionCtxKey struct{}
+
+// apiSession is who a session's request is from: whom the session answers now,
+// and its name in the record of live work, zero where the token names no run
+// that still goes on.
+type apiSession struct {
+	who memory.Asker
+	by  work.Actor
+}
+
+// SetSessionSource gives the server where the work of one of the supervisor's
+// sessions comes from, by its run. Call it before the server starts.
+// strict has a session read memory as its asker although memory scopes are off.
+func (s *Server) SetSessionSource(fn func(run string) memory.Source, strict bool) {
+	s.sessionSource, s.strictSessions = fn, strict
+}
+
+// SetSessionActor gives the server the name one run of a session has in the
+// record of live work, false when that run is over. Call it before the server
+// starts; without it no session may use the record.
+func (s *Server) SetSessionActor(fn func(run string) (work.Actor, bool)) { s.sessionActor = fn }
+
+// asSession keeps with a request who the session that makes it works for.
+func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.Context {
+	var from memory.Source
+	switch {
+	case b.Source != nil:
+		from = *b.Source
+	case b.Session != "" && s.sessionSource != nil:
+		from = s.sessionSource(b.Session)
+	}
+	is := apiSession{who: from.Asker()}
+	is.who.Strict = s.strictSessions
+	if b.Session != "" && s.sessionActor != nil {
+		if by, ok := s.sessionActor(b.Session); ok {
+			is.by = by
+		}
+	}
+	return context.WithValue(ctx, sessionCtxKey{}, is)
+}
+
+// asker is who reads memory with a request: the operator with their own token
+// or phone, and with a session's token whoever that session answers now. Nobody
+// known is told only what everybody may read.
+func asker(ctx context.Context) memory.Asker {
+	switch scopeFromContext(ctx) {
+	case scopeFull, scopeDevice:
+		return memory.TheOperator
+	}
+	return sessionOf(ctx).who
+}
+
+// sessionOf is the session a request is from, zero for the operator's.
+func sessionOf(ctx context.Context) apiSession {
+	is, _ := ctx.Value(sessionCtxKey{}).(apiSession)
+	return is
+}
+
 // scopeFromContext reports the scope a request was authenticated with.
 // Deny-by-default: a context nobody tagged — a handler reached some way
 // other than through auth() below, as a couple of tests do directly — comes
@@ -471,24 +539,28 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		header := r.Header.Get("Authorization")
 		supplied := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
 		hasBearer := strings.HasPrefix(header, "Bearer ")
+		// A session's token says behind it which session shows it.
+		shared, session := sessiontoken.Read(supplied)
 
 		switch {
 		case hasBearer && supplied == s.token:
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull)))
-		case hasBearer && s.browserToken != "" && supplied == s.browserToken:
+		case hasBearer && s.browserToken != "" && shared == s.browserToken:
 			// r.Pattern is what the mux matched, never what the caller wrote;
 			// it is empty, and so refused, for a request no mux routed.
-			if allows := browserScopedRoutes[r.Pattern]; allows == nil || !allows(r) {
+			ctx := s.asSession(r.Context(), session)
+			if allows := browserScopedRoutes[r.Pattern]; (allows == nil || !allows(r)) && !sessionMayWork(ctx, r.Pattern) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": sessionTokenRefusal})
 				return
 			}
-			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeBrowserOnly)))
-		case hasBearer && s.workerToken != "" && supplied == s.workerToken:
-			if allows := workerRoutes[r.Pattern]; allows == nil || !allows(r) {
+			next(w, r.WithContext(context.WithValue(ctx, scopeCtxKey{}, scopeBrowserOnly)))
+		case hasBearer && s.workerToken != "" && shared == s.workerToken:
+			ctx := s.asSession(r.Context(), session)
+			if allows := workerRoutes[r.Pattern]; (allows == nil || !allows(r)) && !sessionMayWork(ctx, r.Pattern) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": workerRefusal})
 				return
 			}
-			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeWorker)))
+			next(w, r.WithContext(context.WithValue(ctx, scopeCtxKey{}, scopeWorker)))
 		case !hasBearer && isSigned(r):
 			// A paired phone's signed request on a route that is not one of
 			// the app's: a signed 403 if the signature is good, so the phone
@@ -685,6 +757,9 @@ func (s *Server) handlePushRegister(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleProposals(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 	limit := 50
+	if status == "pending" {
+		limit = 10000 // what waits for an answer has to be there to be answered
+	}
 	if l := r.URL.Query().Get("limit"); l != "" {
 		if n, err := strconv.Atoi(l); err == nil && n > 0 {
 			limit = n
@@ -732,13 +807,31 @@ func (s *Server) handleProposalDecision(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "decision must be 'approve' or 'reject'"})
 		return
 	}
-	if _, isDevice := deviceFromContext(r.Context()); isDevice {
+	if p.Kind == WorkProposal && req.Decision == "approve" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": ErrOwnChatOnly.Error()})
+		return
+	}
+	device, isDevice := deviceFromContext(r.Context())
+	if isDevice && req.Decision == "approve" && time.Since(device.CreatedAt) < NewPhoneWait {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "this phone was paired less than a day ago and cannot approve anything yet; it can from " +
+			device.CreatedAt.Add(NewPhoneWait).Local().Format("2 Jan 15:04") + ". Approve it in your own chat"})
+		return
+	}
+	if p.Kind == HowtoProposal && req.Decision == "approve" && !isDevice {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": ErrProvenOnly.Error()})
+		return
+	}
+	if isDevice {
 		if status, msg := s.devicePolicyForDecision(*p, req.Decision, req.Edit, req.Note); status != 0 {
 			writeJSON(w, status, map[string]any{"error": msg})
 			return
 		}
 	}
-	if req.Decision == "approve" && !s.canRunApproval() {
+	if p.Kind == HowtoProposal && req.Decision == "approve" && strings.TrimSpace(req.Edit) != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "a how-to is approved as it stands; reject it and tell it anew to change it"})
+		return
+	}
+	if req.Decision == "approve" && p.Kind != HowtoProposal && !s.canRunApproval() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "no agent available"})
 		return
 	}
@@ -779,7 +872,7 @@ func (s *Server) devicePolicyForDecision(p store.StoredProposal, decision, edit,
 	if strings.TrimSpace(note) != "" && !cfg.chat {
 		return http.StatusForbidden, "a note reaches the agent as your words, and chat from a paired phone is off (api.device.chat)"
 	}
-	if decision == "approve" && !cfg.approveHardFloor && p.Floor != store.FloorOff {
+	if decision == "approve" && p.Kind != HowtoProposal && !cfg.approveHardFloor && p.Floor != store.FloorOff {
 		why := "it is on the hard floor (" + p.Floor + ")"
 		if p.Floor == "" {
 			why = "it has not been classified as off the hard floor"
@@ -813,8 +906,14 @@ func (s *Server) DecideProposal(id, decision, note, by string) error {
 	if decision != "approve" && decision != "reject" {
 		return errors.New("decision must be 'approve' or 'reject'")
 	}
+	if p.Kind == WorkProposal && decision == "approve" {
+		return ErrOwnChatOnly
+	}
+	if p.Kind == HowtoProposal && decision == "approve" && by == ByPolicy {
+		return errors.New("only the operator approves a how-to")
+	}
 	// Nothing to carry it out: left pending rather than approved and stuck.
-	if decision == "approve" && !s.canRunApproval() {
+	if decision == "approve" && p.Kind != HowtoProposal && !s.canRunApproval() {
 		return errors.New("no agent available")
 	}
 	won, err := s.store.DecideProposalIfPending(id, decidedStatus(decision), note, by)
@@ -840,6 +939,9 @@ func decidedStatus(decision string) string {
 // is who decided ("" for the app).
 func (s *Server) actOnDecision(p store.StoredProposal, decision, edit, note, by string) error {
 	id := p.ID
+	if p.Kind == HowtoProposal {
+		return nil // answerHowtos in the runtime acts on what is recorded
+	}
 	if decision == "reject" {
 		// Reject WITH feedback = revise, not drop: feed the feedback back to the
 		// agent so it reworks its approach and (if still sensible) submits a NEW
@@ -1153,7 +1255,9 @@ func (s *Server) handleAnswerReview(w http.ResponseWriter, r *http.Request) {
 	}
 	about := mgr != nil
 	kept := "" // why memory did not change, when it should have
-	if about && (req.Resolution == "forgotten" || req.Resolution == "done" || req.Resolution == "dropped") {
+	// That a matter is done says nothing about how it is done.
+	keep := about && req.Resolution != "forgotten" && mgr.HoldsHowto(rv.TargetID)
+	if about && !keep && (req.Resolution == "forgotten" || req.Resolution == "done" || req.Resolution == "dropped") {
 		// Only when the handle names one fact — see ForgetFact. A staleness
 		// answer is not consent to erase a whole subject.
 		gone, err := mgr.ForgetFact(r.Context(), rv.TargetID)
@@ -1230,7 +1334,7 @@ func (s *Server) handleMemoryEntries(w http.ResponseWriter, r *http.Request) {
 	// thing at all: the table still holds everything written before the move
 	// and nothing since, so the app would show a snapshot frozen at the cutover
 	// and look like memory had simply stopped working.
-	mgr := s.mem.For("", ns).As(memory.TheOperator)
+	mgr := s.mem.For("", ns).As(asker(r.Context()))
 	var (
 		results []memory.SearchResult
 		recent  []memory.MemoryEntry
@@ -1616,9 +1720,17 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	who := asker(r.Context())
+	if why := s.withheld(memory.WithAsker(r.Context(), who), name, input); why != "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": name + ": " + why})
+		return
+	}
+
 	// Tool runs can be slow (coding harness delegation) — allow a generous window.
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Minute)
 	defer cancel()
+	// What a tool reads from memory it reads as whoever the caller answers.
+	ctx = memory.WithAsker(ctx, who)
 	// Per-user connectors refuse to act for nobody. ?as= names the member, the
 	// same way an inbound message's sender would.
 	if member := strings.TrimSpace(r.URL.Query().Get("as")); member != "" {
@@ -1657,6 +1769,9 @@ func (s *Server) handleTurnTool(w http.ResponseWriter, r *http.Request, turn, na
 	defer cancel()
 	if member := strings.TrimSpace(r.URL.Query().Get("as")); member != "" {
 		ctx = connectorkit.WithActor(ctx, member)
+	}
+	if asker(ctx).Strict { // whom the turn answers is the turn's to say
+		ctx = memory.WithStrict(ctx)
 	}
 	res, err := karmahelper.CallTurnTool(ctx, turn, name, input)
 	switch {

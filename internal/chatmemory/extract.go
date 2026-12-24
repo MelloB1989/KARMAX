@@ -105,6 +105,9 @@ func (s *Syncer) recall(ctx context.Context, chat Chat, lines []string, src memo
 	seen := map[string]bool{}
 	var out []memory.SearchResult
 	for _, h := range got.Results {
+		if memory.IsHowto(h.Entry) {
+			continue // what is said in a chat never changes or forgets one
+		}
 		if h.Entry.ID == "" || seen[h.Entry.ID] || strings.TrimSpace(h.Entry.Content) == "" {
 			continue
 		}

@@ -130,7 +130,7 @@ func TestAThreadReplySentToTheChannelReachesKarmax(t *testing.T) {
 		InnerEvent: slackevents.EventsAPIInnerEvent{Data: ev}})
 	select {
 	case m := <-c.IncomingMessages():
-		if m.Content != "see above" || m.ReplyToID != "1.000001" {
+		if m.Content != "see above" || m.ReplyToID != "1.000001" || !m.SenderVerified {
 			t.Fatalf("got %+v", m)
 		}
 	default:

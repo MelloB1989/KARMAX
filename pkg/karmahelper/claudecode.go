@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/toolscope"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 )
 
@@ -339,7 +340,14 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 	if verr := tools.ValidateInput(t.Manifest(), input); verr != nil {
 		return tools.ErrorResult(verr), nil
 	}
-	res, err := t.Execute(ctx, input)
+	var res tools.ToolResult
+	var err error
+	// Granted or not: the turn may answer somebody it is not meant for.
+	if why := toolscope.Refuse(ctx, t.Manifest().Name, input); why != "" {
+		res = tools.ErrorResult(fmt.Errorf("%s: %s", name, why))
+	} else {
+		res, err = t.Execute(ctx, input)
+	}
 	rec := ToolCallRecord{Name: name, Input: input, Result: res, Error: err}
 	reg.mu.Lock()
 	reg.records = append(reg.records, rec)

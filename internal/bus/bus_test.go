@@ -104,6 +104,23 @@ func TestASubscriberResumesWhereItStopped(t *testing.T) {
 			t.Fatalf("only %d events arrived before the restart", i)
 		}
 	}
+	// Handled is not yet saved, and stopped in between the last one comes again.
+	head, err := s.LogHead(store.DefaultWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		at, _, err := s.ConsumerOffset("resumer", store.DefaultWorkspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at == head {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the position is %d after 5 seconds, want %d", at, head)
+		}
+	}
 	cancel1()
 
 	// A fresh Log over the same database is what a restart looks like.

@@ -28,6 +28,7 @@ type rig struct {
 	feed  []Outcome
 	told  []string
 	woken [][]work.Item
+	over  []Notice
 }
 
 func newRig(t *testing.T, change ...func(*Options)) *rig {
@@ -46,8 +47,12 @@ func newRig(t *testing.T, change ...func(*Options)) *rig {
 			}
 			return out, nil
 		}},
-		Tell: func(_ context.Context, title, text string) error {
-			r.told = append(r.told, title+"\n"+text)
+		Tell: func(_ context.Context, n Notice) error {
+			if n.Over {
+				r.over = append(r.over, n)
+				return nil
+			}
+			r.told = append(r.told, n.Title+"\n"+n.Text)
 			return nil
 		},
 		Wake: func(_ context.Context, items []work.Item) error {
@@ -318,8 +323,7 @@ func TestAProbeProvesWhatSilenceCannot(t *testing.T) {
 	r.want(work.Done)
 }
 
-// The record lets anyone finish or drop an item. The check puts back what it
-// did not close itself.
+// The record lets only the check finish or drop a fault.
 func TestOnlyTheCheckClosesAFault(t *testing.T) {
 	ctx := context.Background()
 	me := work.Actor{Kind: work.Orchestrator, Session: "s1"}
@@ -327,19 +331,12 @@ func TestOnlyTheCheckClosesAFault(t *testing.T) {
 	r.fail(KindLog, "internal/bus/bus.go", "could not deliver")
 	r.step()
 	id := r.one().ID
-	if _, err := r.w.Finish(ctx, work.Finish{Item: id, By: me, Outcome: "fixed"}); !errors.Is(err, work.ErrNotGone) {
+	r.clock.Add(2 * day)
+	if _, err := r.w.Finish(ctx, work.Finish{Item: id, By: me, Outcome: "fixed", CheckPassed: true, Successes: 9}); !errors.Is(err, work.ErrChecker) {
 		t.Errorf("finished by its owner: %v", err)
 	}
-	r.clock.Add(2 * day)
-	if _, err := r.w.Finish(ctx, work.Finish{Item: id, By: me, Outcome: "fixed", CheckPassed: true, Successes: 9}); err != nil {
-		t.Fatal(err)
-	}
-	r.step()
-	if it := r.want(work.Open); it.ID != id {
-		t.Errorf("a new item %s", it.ID)
-	}
-	if _, err := r.w.Drop(ctx, id, me, "not worth it"); err != nil {
-		t.Fatal(err)
+	if _, err := r.w.Drop(ctx, id, me, "not worth it"); !errors.Is(err, work.ErrChecker) {
+		t.Errorf("dropped by its owner: %v", err)
 	}
 	r.step()
 	r.want(work.Open)
@@ -380,10 +377,13 @@ func TestRecordingSurvivesACrash(t *testing.T) {
 	}
 }
 
-func (r *rig) change(files ...string) {
+func (r *rig) change(files ...string) { r.fix("", files...) }
+
+// fix is a change made for one item.
+func (r *rig) fix(item string, files ...string) {
 	r.t.Helper()
 	r.clock.Add(time.Minute)
-	if err := r.c.Changed(Change{Kind: "code", Files: files}); err != nil {
+	if err := r.c.Changed(Change{Kind: "code", Files: files, Item: item}); err != nil {
 		r.t.Fatal(err)
 	}
 	r.clock.Add(time.Minute)
@@ -393,11 +393,11 @@ func TestThreeFailedAttemptsStopAndTellTheOperatorOnce(t *testing.T) {
 	const path = "internal/bus/bus.go"
 	r := newRig(t)
 	broken := true
-	r.o.Tell = func(_ context.Context, title, text string) error {
+	r.o.Tell = func(_ context.Context, n Notice) error {
 		if broken {
 			return errors.New("no channel")
 		}
-		r.told = append(r.told, title+text)
+		r.told = append(r.told, n.Title+n.Text)
 		return nil
 	}
 	r.restart()
@@ -407,7 +407,7 @@ func TestThreeFailedAttemptsStopAndTellTheOperatorOnce(t *testing.T) {
 		if len(r.told) != 0 || r.one().Owner.Kind == work.Operator {
 			t.Fatalf("stopped after %d attempts", i)
 		}
-		r.change(path)
+		r.fix(r.one().ID, path)
 		r.fail(KindLog, path, "could not deliver")
 		r.fail(KindLog, path, "could not deliver") // one attempt fails once
 		r.step()
@@ -421,7 +421,7 @@ func TestThreeFailedAttemptsStopAndTellTheOperatorOnce(t *testing.T) {
 	r.restart()
 	r.fail(KindLog, path, "could not deliver")
 	r.step()
-	r.change(path)
+	r.fix(r.one().ID, path)
 	r.fail(KindLog, path, "could not deliver")
 	r.step()
 	if len(r.told) != 1 {
@@ -442,7 +442,7 @@ func TestTheOperatorIsToldWhileASessionHoldsTheItem(t *testing.T) {
 		t.Fatalf("claim: %+v, %v", won, err)
 	}
 	for i := 0; i < 3; i++ {
-		r.change(path)
+		r.fix(r.one().ID, path)
 		r.fail(KindLog, path, "could not deliver")
 		r.step()
 	}
@@ -491,7 +491,7 @@ func TestARunThatStartedBeforeTheChangeIsNotItsFailure(t *testing.T) {
 	r.step()
 	began := r.clock.Now()
 	for i := 0; i < 4; i++ {
-		r.change("recipe:brief")
+		r.fix(r.one().ID, "recipe:brief")
 		now := r.clock.Now()
 		r.feed = append(r.feed, Outcome{Kind: KindRun, Path: "recipe:brief", Message: "no route", At: now, Began: began})
 		r.step()
@@ -508,11 +508,11 @@ func TestANewFaultInAFixedFileIsLinkedAndInheritsTheAttempts(t *testing.T) {
 	r.step()
 	first := r.one().ID
 	for i := 0; i < 2; i++ {
-		r.change(path)
+		r.fix(first, path)
 		r.fail(KindLog, path, "could not deliver")
 		r.step()
 	}
-	r.change(path, "internal/bus/log.go")
+	r.fix(first, path, "internal/bus/log.go")
 	r.fail(KindLog, "internal/bus/log.go", "nil offset")
 	r.step()
 	var second work.Item
@@ -524,7 +524,7 @@ func TestANewFaultInAFixedFileIsLinkedAndInheritsTheAttempts(t *testing.T) {
 	if len(second.Related) != 1 || second.Related[0].Item != first {
 		t.Fatalf("not linked: %+v", second)
 	}
-	r.change("internal/bus/log.go")
+	r.fix(second.ID, "internal/bus/log.go")
 	r.fail(KindLog, "internal/bus/log.go", "nil offset")
 	r.step()
 	if len(r.told) != 1 {
@@ -778,5 +778,52 @@ func TestShipsAreReadFromTheirFile(t *testing.T) {
 	}
 	if got, err := ReadChanges(path); err != nil || len(got) != 1 || got[0].Files[0] != "internal/bus/bus.go" {
 		t.Errorf("read %+v, %v", got, err)
+	}
+}
+
+// A fault the operator dismissed is left alone while the check goes on seeing
+// it, and is back when it is seen a week later.
+func TestTheOperatorDismissesAFault(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	seen := func() {
+		r.fail(KindLog, "internal/bus/bus.go", "could not deliver")
+		r.step()
+	}
+	seen()
+	id := r.one().ID
+	if _, err := r.w.Dismiss(ctx, id, r.one().Severity, "known, harmless"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		r.clock.Add(day)
+		seen()
+		if it := r.want(work.Dropped); it.ID != id || it.Dismissed == nil || it.Dismissed.Reason != "known, harmless" {
+			t.Fatalf("%+v", it)
+		}
+	}
+	r.clock.Add(5 * day)
+	seen()
+	if it := r.want(work.Open); it.ID != id || it.Dismissed != nil {
+		t.Fatalf("%+v", it)
+	}
+
+	// Worse than it was, it does not wait for the week: the same message with
+	// a refused payment in it.
+	r = newRig(t)
+	answers := func(status string) {
+		r.clock.Add(time.Hour)
+		r.fail(KindRun, "recipe:brief", "the source answered status "+status)
+		r.step()
+	}
+	answers("503")
+	if _, err := r.w.Dismiss(ctx, r.one().ID, r.one().Severity, "known"); err != nil {
+		t.Fatal(err)
+	}
+	answers("503")
+	r.want(work.Dropped)
+	answers("402")
+	if it := r.want(work.Active); it.Dismissed != nil || it.Owner.Kind != work.Operator {
+		t.Fatalf("not back, or not with who can pay: %+v", it)
 	}
 }

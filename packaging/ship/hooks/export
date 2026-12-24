@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Saves the writes that wait, in the directory given.
+. "$(dirname "$(readlink -f "$0")")/common"
+karmax selfcare export "$1"

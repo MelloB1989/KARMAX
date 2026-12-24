@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Prints the process id of the service, when it runs.
+. "$(dirname "$(readlink -f "$0")")/common"
+pid=$(systemctl --user show --property MainPID --value "$unit")
+[ "${pid:-0}" != 0 ] && echo "$pid"

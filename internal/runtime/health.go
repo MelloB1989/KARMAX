@@ -49,6 +49,11 @@ func (rt *KarmaxRuntime) SystemHealthReport() (SystemHealth, error) {
 	if rt.comms != nil {
 		h.ChannelWarnings = rt.comms.ChannelWarnings()
 	}
+	if rt.circles != nil {
+		if problem := CircleProblem(true, rt.cfg.Harness.Circles); problem != "" {
+			h.ChannelWarnings = append(h.ChannelWarnings, "other people and groups: "+problem)
+		}
+	}
 	if rt.scheduler != nil {
 		h.FinishedOneShots = append(h.FinishedOneShots, rt.scheduler.FinishedOneShots()...)
 	}

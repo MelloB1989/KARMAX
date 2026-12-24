@@ -457,6 +457,9 @@ func (mg *Merger) listEntries(ctx context.Context) ([]store.StoredMemoryEntry, e
 		}
 		out := make([]store.StoredMemoryEntry, 0, len(remote))
 		for _, e := range remote {
+			if memory.IsHowto(e) {
+				continue // two procedures of one subject are not one fact
+			}
 			out = append(out, store.StoredMemoryEntry{
 				ID: e.ID, Content: e.Content, Category: e.Category,
 				Importance: e.Importance, Pinned: e.Pinned,

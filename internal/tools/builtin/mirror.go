@@ -9,9 +9,12 @@ const (
 
 // MirrorEvent is an operator-facing item that already reached the phone app.
 type MirrorEvent struct {
-	Kind       string
-	Title      string
-	Body       string
+	Kind  string
+	Title string
+	Body  string
+	// Keep is the start of Body that is always shown whole, however long the
+	// rest is: how to answer, and until when.
+	Keep       string
 	Source     string
 	ProposalID string
 	// Summary and Action are an approval's own text, whole, for whoever
