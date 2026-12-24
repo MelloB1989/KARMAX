@@ -20,6 +20,15 @@ type fakeChannel struct {
 	mu      sync.Mutex
 	sent    []sentMessage
 	sendErr error
+	members *Members // the room's roster, when the test gives one
+}
+
+// Members is the room's roster, unknown unless the test set one.
+func (f *fakeChannel) Members(context.Context, string) (Members, bool, error) {
+	if f.members == nil {
+		return Members{}, false, nil
+	}
+	return *f.members, true, nil
 }
 
 type sentMessage struct {
@@ -149,7 +158,7 @@ func TestManagerDNDAlertsAlternativeChannel(t *testing.T) {
 	if err := mgr.Register(alt, "agent-main"); err != nil {
 		t.Fatalf("Register alt: %v", err)
 	}
-	mgr.SetOperatorChats("whatsapp-main", []string{"operator-chat"})
+	mgr.SetOperatorChats("whatsapp-main", []string{"15550001111"})
 
 	if err := mgr.Send("discord-main", "discord-target", "needs attention"); err == nil {
 		t.Fatal("expected DND primary send to fail")

@@ -53,12 +53,15 @@ type chatMemory struct {
 	Covers      string
 	Every       string
 	Description string
+	// Revises is the comms service whose edits and deletions the loop takes,
+	// if any (revisehost.go).
+	Revises string
 }
 
 var (
-	waMemory = chatMemory{Loop: "wa-memory", Service: "WhatsApp", Tag: "whatsapp", Every: "20m",
+	waMemory = chatMemory{Loop: "wa-memory", Service: "WhatsApp", Tag: "whatsapp", Revises: "whatsapp", Every: "20m",
 		Description: "Reads every WhatsApp chat's new messages and keeps long-term memory in step with them: durable facts added under their person or project, outdated ones corrected, finished ones retired."}
-	gchatMemory = chatMemory{Loop: "gchat-memory", Service: "Google Chat", Tag: "gchat", Covers: gchat.SourceName, Every: "20m",
+	gchatMemory = chatMemory{Loop: "gchat-memory", Service: "Google Chat", Tag: "gchat", Revises: "gchat", Covers: gchat.SourceName, Every: "20m",
 		Description: "Reads every Google Chat space and direct message of every Workspace account signed in on this host — the operator's own messages included — and keeps long-term memory in step with them: durable facts added, outdated ones corrected, finished ones retired."}
 )
 
@@ -132,6 +135,9 @@ type chatMemoryDeps struct {
 	Covered *sources.MemorySync
 	// Register registers a loop; nil is loopkit.Register.
 	Register func(loopkit.Loop)
+	// Revisions takes edits and deletions to the loops; nil when they do
+	// not reach memory.
+	Revisions *memoryReviser
 }
 
 // start registers the loop when it is on, reading src. tune sets what only
@@ -150,8 +156,14 @@ func (m chatMemory) start(d chatMemoryDeps, src chatmemory.Source, tune func(*ch
 	if tune != nil {
 		tune(&cfg)
 	}
+	if m.Revises != "" {
+		src = d.Revisions.withRoster(m.Revises, src)
+	}
 	syncer := chatmemory.New(cfg, src, d.Memory, m.cursors(d.Store), sent,
 		func(ctx context.Context, prompt string) (string, error) { return d.Extract(ctx, m.Loop, prompt) }, d.Log)
+	if m.Revises != "" {
+		d.Revisions.Attach(m.Revises, syncer)
+	}
 	register := d.Register
 	if register == nil {
 		register = loopkit.Register

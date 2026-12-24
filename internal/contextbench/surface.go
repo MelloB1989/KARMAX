@@ -46,13 +46,3 @@ func (FleetSurface) Name() string { return "fleet" }
 func (FleetSurface) Build(context.Context, *World, Case) (string, error) {
 	return "", ErrSkip{Reason: "fleet recall lives in the separate fleet module and reads GitLoom over HTTP"}
 }
-
-// PackSurface is the pack a session is given (spec section 6).
-type PackSurface struct{}
-
-func (PackSurface) Name() string { return "packs" }
-
-// Build skips until internal/pack exists.
-func (PackSurface) Build(context.Context, *World, Case) (string, error) {
-	return "", ErrSkip{Reason: "not built yet (internal/pack)"}
-}

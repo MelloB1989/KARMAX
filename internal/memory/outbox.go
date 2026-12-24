@@ -69,6 +69,9 @@ const (
 	rowLog = "log"
 	// rowPart is a fact in a later part of a document that is full.
 	rowPart = "part"
+	// rowAnswer is the whole of a document that holds one value of a question,
+	// with everything the store keeps beside its text. See facts.go.
+	rowAnswer = "answer"
 )
 
 // ofDB is a failure of KARMAX's own database, such as a full disk: nothing the
@@ -178,6 +181,37 @@ func newOutbox(db *store.Store, log *zap.Logger, accept bool, backend func(agent
 // queue keeps one change until the store shows it. was are the facts it
 // removes; an entry without content only removes.
 func (o *outbox) queue(m *Manager, kind, path string, e MemoryEntry, was []string, hist *store.MemoryHistoryRow) (string, error) {
+	r, moot, err := o.row(m, kind, path, e, was)
+	if err != nil {
+		return "", err
+	}
+	later := readRows([]store.MemoryOutboxRow{r})[0]
+	var src []store.MemorySourceRow
+	if later.adds() {
+		src = sourceRows(m.namespace, path, later.body(), later.entry.Source, o.now())
+	}
+	err = o.db.AddMemoryOutbox(r, moot, src, hist)
+	o.some.Store(true)
+	o.changed()
+	if err != nil {
+		return "", err
+	}
+	o.queuedNow()
+	return r.ID, nil
+}
+
+// queuedNow tells the sender and the readers that something was queued.
+func (o *outbox) queuedNow() {
+	o.some.Store(true)
+	o.changed()
+	select {
+	case o.wake <- struct{}{}:
+	default:
+	}
+}
+
+// row is a change as it is queued, and the unsaved rows it makes moot.
+func (o *outbox) row(m *Manager, kind, path string, e MemoryEntry, was []string) (r store.MemoryOutboxRow, moot []string, err error) {
 	now := o.now()
 	// Increasing even within one nanosecond, as rows apply in this order.
 	seq := o.seq.Add(1)
@@ -187,12 +221,19 @@ func (o *outbox) queue(m *Manager, kind, path string, e MemoryEntry, was []strin
 	}
 	unsaved, err := o.unsaved(m.namespace)
 	if err != nil {
-		return "", err
+		return r, nil, err
 	}
 	later := row{entry: e, was: was}
-	var moot []string
 	for _, u := range unsaved {
-		if u.Path != path || !mootBy(u, later) {
+		if u.Path != path {
+			continue
+		}
+		if kind == rowAnswer { // it replaces or removes the document whole, whichever of these the store has
+			moot = append(moot, u.ID)
+			was = slices.Concat(was, u.was, u.added())
+			continue
+		}
+		if !mootBy(u, later) {
 			continue
 		}
 		moot = append(moot, u.ID)
@@ -203,29 +244,18 @@ func (o *outbox) queue(m *Manager, kind, path string, e MemoryEntry, was []strin
 			e, later.entry = full, full
 		}
 	}
+	if kind == rowAnswer && later.adds() {
+		now := hashesOf(later.added())
+		was = slices.DeleteFunc(was, func(t string) bool { return now[factHash(t)] })
+	}
 	entry, err := json.Marshal(e)
 	if err != nil {
-		return "", err
+		return r, nil, err
 	}
 	old, _ := json.Marshal(was)
-	r := store.MemoryOutboxRow{ID: outboxID + uuid.New().String(), Namespace: m.namespace, AgentID: m.agentID, Path: path, Kind: kind,
+	return store.MemoryOutboxRow{ID: outboxID + uuid.New().String(), Namespace: m.namespace, AgentID: m.agentID, Path: path, Kind: kind,
 		Seq: seq, Priority: priorityOf(e, now), Entry: string(entry), Old: string(old), Status: store.OutboxPending,
-		NextAt: now.UnixMilli(), CreatedAt: now.UnixMilli()}
-	var src []store.MemorySourceRow
-	if later.adds() {
-		src = sourceRows(m.namespace, path, later.body(), e.Source, now)
-	}
-	err = o.db.AddMemoryOutbox(r, moot, src, hist)
-	o.some.Store(true)
-	o.changed()
-	if err != nil {
-		return "", err
-	}
-	select {
-	case o.wake <- struct{}{}:
-	default:
-	}
-	return r.ID, nil
+		NextAt: now.UnixMilli(), CreatedAt: now.UnixMilli()}, moot, nil
 }
 
 // priorityOf sends live facts first, then a backfill's, then loops' logs.
@@ -372,6 +402,11 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 			continue
 		}
 		m := ToGitLoom(r.entry, path, nil)
+		if r.Kind == rowAnswer {
+			got := asStored(m, EventTime(r.entry), time.Now())
+			doc, supersedes = &got, r.entry.Supersedes
+			continue
+		}
 		if m.Supersedes != "" {
 			supersedes = m.Supersedes
 		}
@@ -616,6 +651,9 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, due store.Memo
 	open := map[string]bool{} // facts of rows that are not finished
 	for i, ok := range shown(rows, text) {
 		r := rows[i]
+		if r.Kind == rowAnswer && r.adds() && r.Status == store.OutboxPending {
+			ok = false // its expiry or its standing may have changed, and only a post says that
+		}
 		// In order: a row finished before an earlier one about the same fact
 		// would leave that one to undo it.
 		finished := ok && !o.early(r)
@@ -1036,6 +1074,9 @@ func queuedEntries(rows []row) []MemoryEntry {
 			gone[h] = true
 			e := r.entry
 			e.ID, e.Role, e.Content, e.CreatedAt = r.ID, RoleGitLoom, r.body(), time.UnixMilli(r.CreatedAt)
+			if r.Kind == rowAnswer {
+				e.ID = r.Path
+			}
 			out = append(out, e)
 		}
 		for h := range hashesOf(r.was) {

@@ -2,6 +2,7 @@ package chatmemory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -269,6 +270,23 @@ func TestCaptureCrashBetweenAnyTwoSteps(t *testing.T) {
 				break
 			}
 			steps++
+			// A file is done with only once all it gave is in memory.
+			places, _ := kv.KVList(placeGroup)
+			for _, e := range places {
+				var p place
+				if err := json.Unmarshal([]byte(e.Value), &p); err != nil {
+					t.Fatal(err)
+				}
+				had := 0
+				for _, x := range r.mem.all() {
+					if strings.HasPrefix(x, p.Chat+"/") {
+						had++
+					}
+				}
+				if had != 3 {
+					t.Errorf("step %d, after %v: the place in %s is stored with %d of its 3 facts", n, after, p.Chat, had)
+				}
+			}
 			// What was judged is not judged again once any of it was written.
 			written := map[string]bool{}
 			for _, x := range r.mem.all() {
@@ -312,7 +330,8 @@ func TestCaptureCrashBetweenAnyTwoSteps(t *testing.T) {
 func TestAnUnchangedTranscriptIsNotRead(t *testing.T) {
 	dir := t.TempDir()
 	at := capT0
-	writeFixtures(t, dir, []session{{id: "s1", cwd: dirAcme, ended: at, lines: []rec{userLine("s1", "u1", dirAcme, at, "the first words")}}})
+	pad := strings.Repeat("-", 2*markSize) // so that the change is not where a file is told by
+	writeFixtures(t, dir, []session{{id: "s1", cwd: dirAcme, ended: at, lines: []rec{userLine("s1", "u1", dirAcme, at, pad+"the first words"+pad)}}})
 	path := filepath.Join(dir, "projects", chatlog.Slug(dirAcme), "s1.jsonl")
 	src := &SessionSource{Config: sessionconsult.Config{ClaudeDir: dir, Now: func() time.Time { return at.Add(time.Hour) }, Alive: func(int) bool { return false }}}
 	read := func() string {
@@ -323,7 +342,7 @@ func TestAnUnchangedTranscriptIsNotRead(t *testing.T) {
 		}
 		var out []string
 		for _, x := range src.Turns(chats[0], Cursor{}) {
-			out = append(out, x.Text)
+			out = append(out, strings.Trim(x.Text, "-"))
 		}
 		return strings.Join(out, "|")
 	}

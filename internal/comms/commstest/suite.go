@@ -216,25 +216,38 @@ func checkRevisionPublished(t *testing.T, h Harness) {
 	if !ok {
 		return
 	}
+	// The message first, then its author's edit.
+	orig := chatMessage(t, c, Item{Account: "acct-a", Chat: "chat-1", ID: "200.1", Sender: "p1", Text: "meet at 3",
+		Audience: comms.AudienceDM})
 	m := chatMessage(t, c, Item{Account: "acct-a", Chat: "chat-1", ID: "200.2", Sender: "p1", Text: "meet at 4",
 		Audience: comms.AudienceDM, Edits: "200.1"})
 	r := newRig(t)
 	r.startChat()
-	if err := r.push(m); err != nil {
+	for _, msg := range []comms.Message{orig, m} {
+		if err := r.push(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An edit runs no turn of its own: it never answers, approves or starts
+	// anything twice. The history later turns read says what it says now.
+	if n := len(r.events(comms.EventCommsMessage)); n != 1 {
+		t.Fatalf("%d messages published, want 1: an edit runs no turn", n)
+	}
+	rows, err := r.st.ListChannelMessages(orig.ChannelID, 50)
+	if err != nil {
 		t.Fatal(err)
 	}
-	evs := r.events(comms.EventCommsMessage)
-	if len(evs) != 1 || evs[0].Payload[comms.PayloadRevision] != string(comms.RevisionEdited) ||
-		evs[0].Payload[comms.PayloadRevisionOf] == "" {
-		t.Fatalf("an edit was published without saying so: %+v", evs)
+	edited := false
+	for _, row := range rows {
+		if strings.HasSuffix(row.ID, "200.1") && row.Content == "meet at 4" {
+			edited = true
+		}
 	}
-	// The turn reads the text: it must say it is an edit, of which message.
-	if text, _ := evs[0].Payload["content"].(string); !strings.Contains(text, "edited") ||
-		!strings.Contains(text, evs[0].Payload[comms.PayloadRevisionOf].(string)) {
-		t.Errorf("an edit's text does not say it is an edit of %v: %q", evs[0].Payload[comms.PayloadRevisionOf], text)
+	if !edited {
+		t.Errorf("the history does not hold the edited text: %+v", rows)
 	}
 	// A deletion runs no turn, and takes the text out of the history.
-	orig := chatMessage(t, c, Item{Account: "acct-a", Chat: "chat-1", ID: "300.1", Sender: "p1", Text: "my pin is 1234",
+	orig = chatMessage(t, c, Item{Account: "acct-a", Chat: "chat-1", ID: "300.1", Sender: "p1", Text: "my pin is 1234",
 		Audience: comms.AudienceDM})
 	del := chatMessage(t, c, Item{Account: "acct-a", Chat: "chat-1", ID: "300.2", Sender: "p1",
 		Audience: comms.AudienceDM, Deletes: "300.1"})
@@ -246,7 +259,7 @@ func checkRevisionPublished(t *testing.T, h Harness) {
 	if n := len(r.events(comms.EventCommsMessage)); n != 2 {
 		t.Errorf("%d messages published, want 2: a deletion runs no turn", n)
 	}
-	rows, err := r.st.ListChannelMessages(orig.ChannelID, 50)
+	rows, err = r.st.ListChannelMessages(orig.ChannelID, 50)
 	if err != nil {
 		t.Fatal(err)
 	}

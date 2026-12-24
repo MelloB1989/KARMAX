@@ -270,6 +270,16 @@ func newDoctorCmd() *cobra.Command {
 				}
 			}
 
+			if cfgErr == nil {
+				if lines := runtime.AlertChatReport(cfg.Comms.Channels); len(lines) > 0 {
+					fmt.Println()
+					fmt.Println("Alerts and other messages for you alone, on channels other than WhatsApp:")
+					for _, l := range lines {
+						fmt.Println("  " + l)
+					}
+				}
+			}
+
 			fmt.Println()
 			fmt.Println("Loops & build environment (for `karmax loops`):")
 			checkLine("Go compiler", loopinstall.HaveGo(), "run `karmax setup` or install Go")

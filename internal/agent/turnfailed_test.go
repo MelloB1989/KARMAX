@@ -17,7 +17,7 @@ import (
 
 func failedTurnEvent(chat string) bus.Event {
 	return bus.NewEvent(bus.EventCommsMessage, "whatsapp", map[string]any{
-		"karmax_channel_id": "wa", "channel_id": chat, "content": "did the standup happen?",
+		"karmax_channel_id": "wa", "channel_type": "whatsapp", "channel_id": chat, "content": "did the standup happen?",
 	})
 }
 
@@ -213,7 +213,7 @@ func TestWhatAFailedEventTurnSentIsStillReported(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a.afterFailedTurn(accountEvent(false), started, errors.New("harness turn timed out after 3m0s"))
+	a.afterFailedTurn(turnInput{events: []bus.Event{accountEvent(false)}}, accountEvent(false), started, errors.New("harness turn timed out after 3m0s"))
 
 	if len(reports) != 1 || !strings.Contains(reports[0], "GitHub as octo-work") {
 		t.Errorf("reports = %v, want the review listed", reports)

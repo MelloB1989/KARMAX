@@ -76,16 +76,41 @@ type harnessBudget interface {
 // budget, so a turn the harness declines late still leaves the fallback a
 // whole turn of its own.
 func (h *harnessBrain) TurnBudget() time.Duration {
-	primary := defaultTurnBudget
-	if b, ok := h.send.(harnessBudget); ok {
-		if d := b.TurnBudget(h.kind); d > 0 {
-			primary = d
-		}
-	}
+	primary := h.sessionBudget()
 	if h.fallback == nil {
 		return primary
 	}
 	return primary + turnBudget(h.fallback)
+}
+
+func (h *harnessBrain) sessionBudget() time.Duration {
+	if b, ok := h.send.(harnessBudget); ok {
+		if d := b.TurnBudget(h.kind); d > 0 {
+			return d
+		}
+	}
+	return defaultTurnBudget
+}
+
+// SessionPatience is how long a turn waits for the session before the fallback
+// answers instead: as long as the harness itself would keep it waiting. ok is
+// false without a fallback.
+func (h *harnessBrain) SessionPatience() (limit time.Duration, ok bool) {
+	return h.sessionBudget(), h.fallback != nil
+}
+
+type sessionUseKey struct{}
+
+// sessionUse is what a turn does about the harness session. skip leaves it to
+// the turn that has it and goes to the fallback; left is told when the turn
+// no longer uses it.
+type sessionUse struct {
+	skip bool
+	left func()
+}
+
+func withSessionUse(ctx context.Context, u sessionUse) context.Context {
+	return context.WithValue(ctx, sessionUseKey{}, u)
 }
 
 func (h *harnessBrain) SetTurnContext(dynamicContext string) {
@@ -107,6 +132,11 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		dyn = h.turnCtx
 		h.turnCtx = ""
 		h.mu.Unlock()
+	}
+
+	use, _ := ctx.Value(sessionUseKey{}).(sessionUse)
+	if use.skip && h.fallback != nil {
+		return h.fallback.ProcessMessageWithheld(ctx, userMessage, lent, withhold)
 	}
 
 	prompt := composeHarnessPrompt(dyn, userMessage, lent, withhold)
@@ -142,6 +172,9 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		}
 		// Falling back is the normal case, not an incident: the account's
 		// windows are shared with the operator and run out routinely.
+		if use.left != nil {
+			use.left()
+		}
 		return h.fallback.ProcessMessageWithheld(ctx, userMessage, lent, withhold)
 	}
 

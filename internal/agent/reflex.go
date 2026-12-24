@@ -101,16 +101,28 @@ func screeningOf(evt bus.Event) Screening {
 // when there is an API session to redirect to. Anything unscreened, unsure or
 // unrouteable lands on the engine it always used.
 func (a *Agent) brainFor(evt bus.Event) Brain {
+	sess, ok := a.cheapBrain(evt)
+	if !ok {
+		return a.thinkingBrain()
+	}
+	a.log.Debug("reflex routed a trivial turn to the API session",
+		zap.String("kind", string(evt.Kind)), zap.String("reason", screeningOf(evt).Reason))
+	return sess
+}
+
+// cheapBrain is the API session, for a turn screened as trivial, when that is
+// not the engine every turn uses anyway.
+func (a *Agent) cheapBrain(evt bus.Event) (Brain, bool) {
 	s := screeningOf(evt)
 	if !s.Screened || s.Effort != effortTrivial {
-		return a.thinkingBrain()
+		return nil, false
 	}
 	a.mu.RLock()
 	sess := a.mainSession
 	hb := a.harnessBrain
 	a.mu.RUnlock()
 	if sess == nil || hb == nil {
-		return a.thinkingBrain()
+		return nil, false
 	}
 	// The redirect exists to reach something cheaper and faster than the
 	// harness. When the API session is itself Claude Code there is no such
@@ -119,11 +131,9 @@ func (a *Agent) brainFor(evt bus.Event) Brain {
 	// session that answered nothing for four days — and an operator's message
 	// routed there as "trivial" got no reply at all.
 	if sess.RunsOnClaudeCode() {
-		return a.thinkingBrain()
+		return nil, false
 	}
-	a.log.Debug("reflex routed a trivial turn to the API session",
-		zap.String("kind", string(evt.Kind)), zap.String("reason", s.Reason))
-	return sess
+	return sess, true
 }
 
 // effortTrivial mirrors reflex.EffortTrivial. Duplicated rather than imported

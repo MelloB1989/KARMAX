@@ -144,7 +144,7 @@ func TestAChannelWithNoOperatorChatIsSkippedForAlerts(t *testing.T) {
 		r := newAlertRig(t)
 		first, second := newFakeChannel("a", "whatsapp"), newFakeChannel("b", "slack")
 		r.add(t, first, ChannelOptions{})
-		r.add(t, second, ChannelOptions{}, "operator-dm")
+		r.add(t, second, ChannelOptions{}, "D0123456789")
 		r.start(t)
 		r.receive(t, first, "in-1", alertOutsider, "15550002222")
 		if err := r.mgr.RequestEscalation("agent-main", "a", "may I?"); err != nil {
@@ -153,7 +153,7 @@ func TestAChannelWithNoOperatorChatIsSkippedForAlerts(t *testing.T) {
 		if got := first.sentMessages(); len(got) != 0 {
 			t.Fatalf("the channel with no operator chat sent %+v", got)
 		}
-		onlyTarget(t, second, "operator-dm")
+		onlyTarget(t, second, "D0123456789")
 	}
 }
 

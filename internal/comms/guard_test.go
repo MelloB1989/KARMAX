@@ -114,40 +114,51 @@ func TestTwoProcessesSendOnce(t *testing.T) {
 	}
 }
 
-// An unknown outcome is never resent by time alone: when the sent-message
-// window has passed, the send is still refused, and the operator is told.
+// An unknown outcome is never resent by time alone: its entry outlives the
+// sent-message window by far, and the operator is told by the sweep, once,
+// with a notice that failed tried again.
 func TestAnUnknownOutcomeOutlivesTheWindow(t *testing.T) {
 	m, s, _ := onceManager(t)
 	ch := newFakeChannel("wa", "whatsapp")
 	if err := m.Register(ch, "agent"); err != nil {
 		t.Fatal(err)
 	}
+	m.SetOperatorChats("wa", []string{"15550001111"})
 	ch.sendErr = ErrUnknownOutcome
 	_ = m.Send("wa", "C1", "your order shipped")
+	if err := m.Send("wa", "C1", "your order shipped"); !errors.Is(err, ErrUnknownOutcome) {
+		t.Fatalf("again: %v, want ErrUnknownOutcome", err)
+	}
+	rows, _ := s.KVList(sendsGroup)
+	if len(rows) != 1 || rows[0].ExpiresAt == nil || time.Until(*rows[0].ExpiresAt) < 29*24*time.Hour {
+		t.Fatalf("entry %+v, want one kept about 30 days", rows)
+	}
+	ch.sendErr = errors.New("the operator's channel is down")
+	pastTheWire(t, s)
+	rows, _ = s.KVList(sendsGroup)
+	m.SweepUnknown() // the notice fails: not marked told
+	if mustRecord(t, rows[0].Value).Told {
+		t.Fatal("marked told before any notice")
+	}
+	if r, _ := m.ledger(rows[0].Key); r.Told {
+		t.Fatal("a failed notice was marked delivered")
+	}
 	ch.sendErr = nil
-	if err := s.KVClearGroup(sendsGroup); err != nil { // the window's entries lapse
-		t.Fatal(err)
+	m.SweepUnknown()
+	m.SweepUnknown()
+	notices := 0
+	for _, sm := range ch.sent {
+		if sm.target == "15550001111" {
+			notices++
+		} else {
+			t.Fatalf("resent blindly: %+v", sm)
+		}
 	}
-	if err := m.Send("wa", "C1", "your order shipped"); !errors.Is(err, ErrUnknownOutcome) {
-		t.Fatalf("after the window: %v, want ErrUnknownOutcome", err)
+	if notices != 1 {
+		t.Fatalf("%d notices, want one", notices)
 	}
-	// Long after: still refused, and the operator is told once.
-	rows, _ := s.KVList(unsettledGroup)
-	if len(rows) != 1 {
-		t.Fatalf("%d unsettled sends, want 1", len(rows))
-	}
-	r := mustRecord(t, rows[0].Value)
-	r.At = time.Now().Add(-unknownKeep - time.Hour)
-	_ = s.KVSet(unsettledGroup, rows[0].Key, mustJSON(t, r), 0)
-	if err := m.Send("wa", "C1", "your order shipped"); !errors.Is(err, ErrUnknownOutcome) {
-		t.Fatalf("long after: %v, want ErrUnknownOutcome", err)
-	}
-	rows, _ = s.KVList(unsettledGroup)
-	if len(rows) != 1 || !mustRecord(t, rows[0].Value).Told {
-		t.Fatalf("the operator was not marked told: %+v", rows)
-	}
-	if len(ch.sent) != 0 {
-		t.Fatalf("resent blindly: %+v", ch.sent)
+	if r, _ := m.ledger(rows[0].Key); !r.Told || r.State != SendUnknown {
+		t.Fatalf("entry %+v, want unknown and told", r)
 	}
 }
 
@@ -191,24 +202,18 @@ func mustJSON(t *testing.T, v any) string {
 	return string(b)
 }
 
-// An unsettled send is not kept for ever: its entry expires 30 days after
-// the send, and the store's purge then removes it.
-func TestAnUnsettledSendIsClosedAfterThirtyDays(t *testing.T) {
-	m, s, _ := onceManager(t)
-	ch := newFakeChannel("wa", "whatsapp")
-	if err := m.Register(ch, "agent"); err != nil {
+// pastTheWire moves every send in the ledger to before the provider's limit.
+func pastTheWire(t *testing.T, s *store.Store) {
+	t.Helper()
+	rows, err := s.KVList(sendsGroup)
+	if err != nil {
 		t.Fatal(err)
 	}
-	ch.sendErr = ErrUnknownOutcome
-	_ = m.Send("wa", "C1", "your order shipped")
-	rows, _ := s.KVList(unsettledGroup)
-	if len(rows) != 1 || rows[0].ExpiresAt == nil {
-		t.Fatalf("unsettled entries %+v, want one that expires", rows)
-	}
-	if left := time.Until(*rows[0].ExpiresAt); left < 29*24*time.Hour || left > 31*24*time.Hour {
-		t.Fatalf("expires in %v, want about 30 days", left)
-	}
-	if got := keptFor(time.Now().Add(-40 * 24 * time.Hour)); got != time.Minute {
-		t.Fatalf("a send 40 days old is kept %v more, want a minute", got)
+	for _, row := range rows {
+		r := mustRecord(t, row.Value)
+		r.At, r.WireAt = r.At.Add(-2*wireLimit), r.wireAt().Add(-2*wireLimit)
+		if err := s.KVSet(sendsGroup, row.Key, mustJSON(t, r), time.Hour); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

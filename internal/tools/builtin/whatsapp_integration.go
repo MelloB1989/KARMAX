@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"io"
 	"net/http"
 	"os"
@@ -77,7 +78,7 @@ func OperatorChats() []string {
 	var out []string
 	for _, p := range strings.Split(os.Getenv("WHATSAPP_OPERATOR_CHATS"), ",") {
 		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
+			out = append(out, comms.PlainNumber(p))
 		}
 	}
 	return out

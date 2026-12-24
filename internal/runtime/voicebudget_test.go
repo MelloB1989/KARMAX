@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/voice"
@@ -150,13 +152,25 @@ func (n namedTool) Execute(context.Context, map[string]any) (tools.ToolResult, e
 }
 
 func TestVoiceCallerIsOperator(t *testing.T) {
-	isOp := func(p string) bool { return p == "op" }
-	if voiceCallerIsOperator("", func(string) bool { return true }) {
+	if callIsOperators(voice.Call{}, func(bus.Event) bool { return true }) {
 		t.Fatal("empty peer must never be the operator")
 	}
-	if !voiceCallerIsOperator("op", isOp) || voiceCallerIsOperator("stranger", isOp) {
+	if !callIsOperators(voice.Call{Peer: "op"}, opPeer) || callIsOperators(voice.Call{Peer: "stranger"}, opPeer) {
 		t.Fatal("misjudged the peer")
 	}
+	for provider, want := range map[string]string{"": "whatsapp", "some-line": "phone"} {
+		callIsOperators(voice.Call{Peer: "op", Provider: provider}, func(evt bus.Event) bool {
+			if got := evt.Payload["channel_type"]; got != want {
+				t.Errorf("provider %q was judged on channel %v, want %s", provider, got, want)
+			}
+			return false
+		})
+	}
+}
+
+// opPeer is FromOperator where "op" is the operator's chat.
+func opPeer(evt bus.Event) bool {
+	return identity.FromOperator(evt, evt.Payload["channel_id"] == "op", nil)
 }
 
 // The judge is told how the call stands, not only the words: how long the
@@ -217,7 +231,7 @@ func TestAnUnheardReplyIsNotWhatTheJudgeReads(t *testing.T) {
 // A caller the integration cannot vouch for is never the operator, even on the
 // operator's own number: a telephone caller ID is whatever the caller set.
 func TestAnUnverifiedCallerIsNeverTheOperator(t *testing.T) {
-	isOp := func(p string) bool { return p == "op" }
+	isOp := opPeer
 	if !callIsOperators(voice.Call{Peer: "op"}, isOp) {
 		t.Fatal("the operator's own verified line is the operator")
 	}

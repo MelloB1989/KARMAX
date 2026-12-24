@@ -3,6 +3,8 @@ package chatmemory
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -124,7 +126,66 @@ func NewCapturer(cfg CaptureConfig, src *SessionSource, model CaptureModel, mem 
 	if cfg.State == nil {
 		cfg.State = &memKV{}
 	}
-	return &Capturer{cfg: cfg, src: src, model: model, mem: mem, cur: cur, log: log, kv: cfg.State}
+	c := &Capturer{cfg: cfg, src: src, model: model, mem: mem, cur: cur, log: log, kv: cfg.State}
+	if src != nil && mem != nil && cur != nil { // else a dry run, which stores nothing
+		src.kept = c.placeOf
+	}
+	return c
+}
+
+// after is the cursor of a session, that of the oldest turn capture looks at
+// when it has none.
+func (c *Capturer) after(session string) (Cursor, error) {
+	if c.cur == nil {
+		return Cursor{}, nil
+	}
+	if got, known, err := c.cur.Get(session); err != nil || known {
+		return got, err
+	}
+	return Cursor{At: c.cfg.Now().Add(-c.cfg.Lookback)}, nil
+}
+
+const (
+	placeGroup = "memory-capture-files"
+	// placeKept outlasts captureRecent, after which a file is not listed.
+	placeKept = 30 * 24 * time.Hour
+)
+
+func placeKey(path string) string {
+	h := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(h[:16])
+}
+
+// placeOf is how far a transcript was done with before a restart. In any doubt
+// it is read from its start: its cursor keeps what was read from being read
+// to the model again.
+func (c *Capturer) placeOf(path string) (p place, ok bool) {
+	raw, ok, err := c.kv.KVGet(placeGroup, placeKey(path))
+	if err != nil || !ok || json.Unmarshal([]byte(raw), &p) != nil || p.Path != path {
+		return place{}, false
+	}
+	after, err := c.after(p.Chat)
+	return p, err == nil && !after.before(p.After)
+}
+
+// done stores how far a session's transcripts are done with, now that all up
+// to after is in memory and the cursor has passed it. Not storing it costs a
+// second reading and no more.
+func (c *Capturer) done(session string, after Cursor) {
+	if c.src.kept == nil {
+		return
+	}
+	for _, p := range c.src.places(session, after) {
+		raw, err := json.Marshal(p)
+		if err == nil {
+			err = c.kv.KVSet(placeGroup, placeKey(p.Path), string(raw), placeKept)
+		}
+		if err != nil {
+			c.log.Warn("capture: how far a transcript was read is not stored", zap.String("session", session), zap.Error(err))
+			return
+		}
+		c.src.stored(p)
+	}
 }
 
 // CaptureCounts are a pass's outcomes. Keep, Until and Drop are the door's
@@ -243,24 +304,20 @@ func (c *Capturer) keep(l judged) error {
 // session reads one session's new turns, judges what they hold and writes
 // it, then moves the cursor. Nothing moves until every write is done.
 func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) error {
-	var after Cursor
-	if c.cur != nil {
-		got, known, err := c.cur.Get(ch.ID)
-		if err != nil {
-			return err
-		}
-		if after = got; !known {
-			after = Cursor{At: c.cfg.Now().Add(-c.cfg.Lookback)}
-		}
+	after, err := c.after(ch.ID)
+	if err != nil {
+		return err
 	}
 	all := c.src.Turns(ch, after)
 	if len(all) == 0 {
+		c.done(ch.ID, after)
 		return nil
 	}
 	// In a session still open, what the assistant reports between two messages
 	// of the person is mostly overtaken by its next report: it is read with
 	// the person's next message, or when the session ends.
 	if c.src.live[ch.ID] && !slices.ContainsFunc(all, func(t Turn) bool { return t.Role == "user" }) {
+		c.done(ch.ID, after)
 		return nil
 	}
 	all = firstPart(all, c.cfg.MaxRead)
@@ -300,7 +357,7 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 	}
 	l := judged{Session: ch.ID, At: last.At, Turn: last.ID}
 	if len(cands) == 0 {
-		return c.settle(ctx, l, out, res)
+		return c.settled(ctx, l, out, res)
 	}
 	ps := make([]Proposal, len(cands))
 	for i, cd := range cands {
@@ -336,7 +393,16 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 		}
 		l.Facts = append(l.Facts, f)
 	}
-	return c.settle(ctx, l, out, res)
+	return c.settled(ctx, l, out, res)
+}
+
+// settled is settle, after which the session is done with that far.
+func (c *Capturer) settled(ctx context.Context, l judged, out []Captured, res *CaptureResult) error {
+	if err := c.settle(ctx, l, out, res); err != nil {
+		return err
+	}
+	c.done(l.Session, Cursor{At: l.At, ID: l.Turn})
+	return nil
 }
 
 // settle ends one reading of a session: what is not kept is counted, and the
