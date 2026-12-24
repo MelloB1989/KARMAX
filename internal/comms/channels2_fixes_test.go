@@ -40,13 +40,13 @@ func nextNotice(t *testing.T, s *store.Store) {
 // it or instead of it, does not.
 func TestOnlyTheClosedFormReleases(t *testing.T) {
 	for said, no := range map[string]int{
-		"send again 2": 2, "Send again 2.": 2, "  SEND  AGAIN 2 ": 2, "send again 2 👍": 2, "👍 Send again 2": 2, "send again": 0, "Send again.": 0,
+		"send again 2": 2, "Send again 2.": 2, "  SEND  AGAIN 2 ": 2, "send again 2 👍": 2, "👍 Send again 2": 2,
 	} {
 		if got, ok := sendAgain(said); !ok || got != no {
 			t.Errorf("%q: %d, %v", said, got, ok)
 		}
 	}
-	for _, said := range []string{"", "No.", "Thanks", "yes", "👍", "send it again", "send again?", "do not send again 2", "don't send again 2", "send again 2 no",
+	for _, said := range []string{"", "send again", "Send again.", "No.", "Thanks", "yes", "👍", "send it again", "send again?", "do not send again 2", "don't send again 2", "send again 2 no",
 		"send again 2 and 3", "send again 2 👎", "send again 0", "send again -2", "> send again 2", "\"send again 2\"", "send again 2\nno wait", "resend 2", "sendagain 2"} {
 		if no, ok := sendAgain(said); ok {
 			t.Errorf("%q releases %d", said, no)
@@ -108,31 +108,37 @@ func TestARepeatAfterALostSendNeedsTheOperatorsReply(t *testing.T) {
 	}
 }
 
-// Without a number the reply means the one open send, and nothing when there
-// are two.
-func TestTheNumberMayBeLeftOutForOneSend(t *testing.T) {
-	m, _, _ := twoRuns(t)
+// The notice names the number, and only the number releases, also when one
+// send alone is open. After a day it is void, and the send gets a new one.
+func TestANumberIsNeededAndCountsForADay(t *testing.T) {
+	m, _, s := twoRuns(t)
 	op := operatorOf(t, m)
-	other := owed
-	other.Target = "spaces/B"
 	unknownSend(t, m, owed)
 	m.SweepUnknown()
 	if sent := op.sentSnapshot(); len(sent) != 1 || !strings.Contains(sent[0].content, "\n- 1: to spaces/A ") || !strings.HasSuffix(sent[0].content, "\nReply: send again 1") {
 		t.Fatalf("the notice says %+v", sent)
 	}
 	now := time.Now().Add(time.Second)
-	if r, ok := m.ReleaseSend("Send again", now); !ok || r.Target != owed.Target {
-		t.Errorf("the only one: %+v, %v", r, ok)
+	if _, ok := m.ReleaseSend("Send again", now); ok {
+		t.Error("released without its number")
 	}
-	unknownSend(t, m, other)
-	if _, err := m.Begin(context.Background(), other); err == nil {
-		t.Fatal("sent twice")
+	if _, ok := m.ReleaseSend("send again 1", now.Add(25*time.Hour)); ok {
+		t.Error("released by a reply of the day after")
 	}
-	if _, ok := m.ReleaseSend("send again", now); ok {
-		t.Error("with two open it releases one")
+	rows, _ := s.KVList(sendsGroup)
+	r := mustRecord(t, rows[0].Value)
+	r.Asked = r.Asked.Add(-25 * time.Hour)
+	if err := s.KVSet(sendsGroup, rows[0].Key, mustJSON(t, r), time.Hour); err != nil {
+		t.Fatal(err)
 	}
-	if r, ok := m.ReleaseSend("send again 2", now); !ok || r.Target != other.Target {
-		t.Errorf("by its number: %+v, %v", r, ok)
+	if _, ok := m.ReleaseSend("send again 1", r.Asked.Add(time.Hour)); ok {
+		t.Error("released by a day-old reply that comes only now")
+	}
+	if _, err := m.Begin(context.Background(), owed); err == nil || !strings.HasSuffix(err.Error(), "Reply: send again 2") {
+		t.Errorf("asked again: %v", err)
+	}
+	if r, ok := m.ReleaseSend("send again 2", now.Add(time.Second)); !ok || r.Target != owed.Target {
+		t.Errorf("by its new number: %+v, %v", r, ok)
 	}
 }
 

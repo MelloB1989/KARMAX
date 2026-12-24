@@ -1,17 +1,24 @@
 package store
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // A compaction's summary is linked to the turns it was made from, so that a
 // deleted message is not read on in it: the summary is undone at once and
 // made again from those turns, without the message (RemakeSummary).
+
+// revisionsOn is the switch (KARMAX_COMMS_REVISIONS) as comms reads it.
+func revisionsOn() bool { return os.Getenv("KARMAX_COMMS_REVISIONS") == "1" }
 
 // summarizedKept is how long the text of a summed-up turn is kept to make its
 // summary again; the link stays as long as the summary.
@@ -34,9 +41,8 @@ func readPlaces(s string) (ps []Place) {
 
 // keepSummarized links a compaction's summary to the messages it replaces, and
 // gives the messages it keeps their turns again, which the caller does not
-// have. It runs before the old history is cleared. The texts are kept only
-// while revisions are on (KARMAX_COMMS_REVISIONS): nothing else makes a
-// summary again.
+// have. It runs before the old history is cleared. Nothing is linked or kept
+// while revisions are off (KARMAX_COMMS_REVISIONS): no deletion is taken then.
 func keepSummarized(q workQuerier, agentID string, messages []StoredChatMessage) error {
 	rows, err := q.Query(`SELECT id, role, content, turn_id, places FROM chat_history WHERE agent_id = ? ORDER BY created_at ASC`, agentID)
 	if err != nil {
@@ -78,6 +84,7 @@ func keepSummarized(q workQuerier, agentID string, messages []StoredChatMessage)
 		}
 	}
 	// What an earlier summary was made from belongs to the one it went into.
+	keep := revisionsOn()
 	linked := map[string]bool{}
 	for _, w := range old {
 		if w.role != "system" {
@@ -91,8 +98,14 @@ func keepSummarized(q workQuerier, agentID string, messages []StoredChatMessage)
 		if err != nil {
 			return err
 		}
-		linked[w.id] = len(had) > 0
-		if into == "" {
+		if whole, err := summarizedTurns(q, w.id); err != nil {
+			return err
+		} else {
+			// Without its turns' texts the old summary stands for them.
+			linked[w.id] = len(had) > 0 && (len(whole) > 0 || w.content == "")
+		}
+		if into == "" || !keep && w.now < 0 {
+			// Kept links would say that the new summary is made of these alone.
 			_, err = q.Exec(`DELETE FROM chat_summarized WHERE summary_id = ?`, w.id)
 		} else {
 			_, err = q.Exec(`UPDATE chat_summarized SET summary_id = ? WHERE summary_id = ?`, into, w.id)
@@ -101,7 +114,7 @@ func keepSummarized(q workQuerier, agentID string, messages []StoredChatMessage)
 			return err
 		}
 	}
-	if summary == "" {
+	if summary == "" || !keep {
 		return nil
 	}
 	var from []*was
@@ -112,7 +125,7 @@ func keepSummarized(q workQuerier, agentID string, messages []StoredChatMessage)
 	}
 	if len(from) == 0 {
 		for _, w := range old { // the caller left nothing out: it may be made of any
-			if !linked[w.id] {
+			if w.content != "" && !linked[w.id] {
 				from = append(from, w)
 			}
 		}
@@ -125,21 +138,15 @@ func keepSummarized(q workQuerier, agentID string, messages []StoredChatMessage)
 	if len(last) > 0 {
 		pos, _ = strconv.Atoi(last[0])
 	}
-	keep := os.Getenv("KARMAX_COMMS_REVISIONS") == "1"
 	now := time.Now()
 	for _, w := range from {
 		pos++
-		if !keep {
-			w.content, w.places = "", ""
-		}
 		if _, err := q.Exec(`INSERT INTO chat_summarized (id, agent_id, summary_id, turn_id, pos, role, content, places, dropped, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
 			summary+"/"+w.id, agentID, summary, w.turn, pos, w.role, w.content, w.places, now.Unix()); err != nil {
 			return err
 		}
 	}
-	_, err = q.Exec(`UPDATE chat_summarized SET content = '', places = '' WHERE agent_id = ? AND at < ? AND content <> ''`,
-		agentID, now.Add(-summarizedKept).Unix())
-	return err
+	return nil
 }
 
 // chatScrubbedGroup marks, by agent, when a deletion last changed the stored
@@ -171,8 +178,9 @@ func (s *Store) UndoneSummaries(agentID string) ([]string, error) {
 AND EXISTS (SELECT 1 FROM chat_summarized c WHERE c.summary_id = h.id AND c.content <> '')`, agentID)
 }
 
-// SummarizedTurns are the messages a summary was made from, oldest first, as
-// deletions left them.
+// SummarizedTurns are what a summary can be made from again, oldest first, as
+// deletions left them: the messages, after the last earlier summary that
+// stands for older ones. None when a text of them is gone (summarizedKept).
 func (s *Store) SummarizedTurns(summaryID string) ([]StoredChatMessage, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -180,7 +188,7 @@ func (s *Store) SummarizedTurns(summaryID string) ([]StoredChatMessage, error) {
 }
 
 func summarizedTurns(q workQuerier, summaryID string) ([]StoredChatMessage, error) {
-	rows, err := q.Query(`SELECT id, agent_id, role, content FROM chat_summarized WHERE summary_id = ? AND content <> '' ORDER BY pos`, summaryID)
+	rows, err := q.Query(`SELECT id, agent_id, role, content, turn_id FROM chat_summarized WHERE summary_id = ? ORDER BY pos`, summaryID)
 	if err != nil {
 		return nil, fmt.Errorf("read what a summary was made from: %w", err)
 	}
@@ -188,10 +196,18 @@ func summarizedTurns(q workQuerier, summaryID string) ([]StoredChatMessage, erro
 	var out []StoredChatMessage
 	for rows.Next() {
 		var m StoredChatMessage
-		if err := rows.Scan(&m.ID, &m.AgentID, &m.Role, &m.Content); err != nil {
+		if err := rows.Scan(&m.ID, &m.AgentID, &m.Role, &m.Content, &m.TurnID); err != nil {
 			return nil, err
 		}
+		if m.Role == "system" && m.TurnID == "" {
+			out = nil
+		}
 		out = append(out, m)
+	}
+	for _, m := range out {
+		if m.Content == "" {
+			return nil, rows.Err()
+		}
 	}
 	return out, rows.Err()
 }
@@ -221,16 +237,17 @@ func (s *Store) RemakeSummary(summaryID, content string, from []StoredChatMessag
 }
 
 // scrubTurns takes a deleted message out of what the turns that read it left
-// in the conversation, and undoes the summaries made from them.
+// in the conversation. A summary made from them is undone, when it can be made
+// again; else only the words themselves are cut from it.
 func scrubTurns(q workQuerier, x *Scrub, events, turns []string) error {
 	agents := map[string]bool{}
-	undo := map[string]bool{}
+	undo := map[string][]string{} // summary: the rows of the message in it
 	for _, table := range []string{"chat_history", "chat_summarized"} {
 		for _, turn := range turns {
-			type row struct{ id, agent, content, places, summary, dropped string }
-			cols := `id, agent_id, content, places, '', ''`
+			type row struct{ id, agent, role, content, places, summary, dropped string }
+			cols := `id, agent_id, role, content, places, '', ''`
 			if table == "chat_summarized" {
-				cols = `id, agent_id, content, places, summary_id, dropped`
+				cols = `id, agent_id, role, content, places, summary_id, dropped`
 			}
 			rows, err := q.Query(`SELECT `+cols+` FROM `+table+` WHERE turn_id = ?`, turn)
 			if err != nil {
@@ -239,7 +256,7 @@ func scrubTurns(q workQuerier, x *Scrub, events, turns []string) error {
 			var all []row
 			for rows.Next() {
 				var r row
-				if err := rows.Scan(&r.id, &r.agent, &r.content, &r.places, &r.summary, &r.dropped); err != nil {
+				if err := rows.Scan(&r.id, &r.agent, &r.role, &r.content, &r.places, &r.summary, &r.dropped); err != nil {
 					rows.Close()
 					return err
 				}
@@ -249,8 +266,17 @@ func scrubTurns(q workQuerier, x *Scrub, events, turns []string) error {
 			if err := rows.Err(); err != nil {
 				return err
 			}
+			slices.SortStableFunc(all, func(a, b row) int { // what was said, before what was answered
+				return cmp.Compare(btoi(a.role == "assistant"), btoi(b.role == "assistant"))
+			})
+			said := ""
 			for _, r := range all {
 				content, places := x.cleanTurn(r.content, r.places, events, contains(events, turn))
+				if r.role == "assistant" {
+					content = x.cleanEcho(content, said)
+				} else {
+					said += content + "\n"
+				}
 				if content != r.content {
 					if _, err := q.Exec(`UPDATE `+table+` SET content = ?, places = ? WHERE id = ?`, content, places, r.id); err != nil {
 						return fmt.Errorf("take deleted words out of %s: %w", table, err)
@@ -264,7 +290,8 @@ func scrubTurns(q workQuerier, x *Scrub, events, turns []string) error {
 				for _, e := range events {
 					if !contains(dropped, e) {
 						dropped = append(dropped, e)
-						undo[r.summary], agents[r.agent] = true, true
+						undo[r.summary] = append(undo[r.summary], r.id)
+						agents[r.agent] = true
 					}
 				}
 				if now := strings.Join(dropped, " "); now != r.dropped {
@@ -275,7 +302,15 @@ func scrubTurns(q workQuerier, x *Scrub, events, turns []string) error {
 			}
 		}
 	}
-	for id := range undo {
+	for id, of := range undo {
+		if from, err := summarizedTurns(q, id); err != nil {
+			return err
+		} else if !madeOf(from, of) {
+			if err := x.cutSummary(q, id); err != nil {
+				return err
+			}
+			continue
+		}
 		if _, err := q.Exec(`UPDATE chat_history SET content = '', tokens = 0 WHERE id = ? AND role = 'system'`, id); err != nil {
 			return fmt.Errorf("undo a summary: %w", err)
 		}
@@ -286,6 +321,77 @@ func scrubTurns(q workQuerier, x *Scrub, events, turns []string) error {
 		}
 	}
 	return nil
+}
+
+// madeOf reports whether all the rows are among those a summary can be made
+// from again. One that is not is in the earlier summary these begin with.
+func madeOf(from []StoredChatMessage, rows []string) bool {
+	for _, id := range rows {
+		if !slices.ContainsFunc(from, func(m StoredChatMessage) bool { return m.ID == id }) {
+			return false
+		}
+	}
+	return true
+}
+
+// cutSummary takes the message's words out of a summary that cannot be made
+// again, and out of the earlier summaries it was made from.
+func (x *Scrub) cutSummary(q workQuerier, id string) error {
+	for _, at := range []string{`chat_history WHERE id = ? AND role = 'system'`, `chat_summarized WHERE summary_id = ? AND role = 'system' AND turn_id = ''`} {
+		rows, err := q.Query(`SELECT id, content FROM `+at, id)
+		if err != nil {
+			return fmt.Errorf("take deleted words out of a summary: %w", err)
+		}
+		found := map[string]string{}
+		for rows.Next() {
+			var row, content string
+			if err := rows.Scan(&row, &content); err != nil {
+				rows.Close()
+				return err
+			}
+			found[row] = content
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		table, _, _ := strings.Cut(at, " ")
+		for row, content := range found {
+			if now := x.cleanEcho(x.clean(content), ""); now != content {
+				if _, err := q.Exec(`UPDATE `+table+` SET content = ? WHERE id = ?`, now, row); err != nil {
+					return fmt.Errorf("take deleted words out of a summary: %w", err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// cleanEcho takes the message's telling pieces (a code, a number, an address)
+// out of a text that a link says was made from it, however it says the rest;
+// not one that is in kept too, for then another said it.
+func (x *Scrub) cleanEcho(text, kept string) string {
+	var find []string
+	for _, words := range x.Words {
+		for _, w := range strings.Fields(words) {
+			w = strings.TrimFunc(w, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+			if utf8.RuneCountInString(w) >= 4 && (strings.IndexFunc(w, unicode.IsDigit) >= 0 || strings.Contains(w, "@") || strings.Contains(w, "://")) &&
+				!strings.Contains(kept, w) {
+				find = append(find, w)
+			}
+		}
+	}
+	if len(find) == 0 {
+		return text
+	}
+	return cleanFields(text, "", find, true)
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // cleanTurn is a turn's text without the message's words. Where each event

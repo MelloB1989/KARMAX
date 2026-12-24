@@ -68,6 +68,9 @@ func releaseSends(said []saying) string {
 		if r.Thread != "" {
 			thread = fmt.Sprintf(", thread %s", r.Thread)
 		}
+		if r.Hidden != "" {
+			thread += fmt.Sprintf(", with a hidden copy (bcc) to %s, whom nobody else may see", r.Hidden)
+		}
 		fmt.Fprintf(&b, "\n\nKARMAX read the reply %q: it releases one message, once. Send exactly this text again now, to %s on %s (as %s%s):\n\n%s\n",
 			comms.AgainLine(r.No), r.Target, r.Service, r.Account, thread, r.Text)
 	}
@@ -91,7 +94,7 @@ func withPlaces(ctx context.Context, prompt string, places []store.Place) contex
 func placesIn(ctx context.Context, text string) []store.Place {
 	s, _ := ctx.Value(placesKey{}).(shown)
 	cut := strings.Index(s.prompt, text) // what is stored is trimmed
-	if len(s.places) == 0 || cut < 0 {
+	if len(s.places) == 0 || cut < 0 || !comms.Revisions() {
 		return nil
 	}
 	var out []store.Place

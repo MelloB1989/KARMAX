@@ -20,13 +20,16 @@ import (
 // releaseKept is how long a release waits for the send it lets through.
 const releaseKept = time.Hour
 
+// numberKept is how long the operator's reply to a number counts.
+const numberKept = 24 * time.Hour
+
 // refusals are the marks that turn an answer round, whatever words stand with
 // them; every other emoji is ignored.
 const refusals = "👎❌🚫🛑⛔✋✖"
 
-var againForm = regexp.MustCompile(`^send again(?: ([0-9]{1,9}))?$`)
+var againForm = regexp.MustCompile(`^send again ([0-9]{1,9})$`)
 
-// sendAgain reads the closed form: the number named, 0 for none.
+// sendAgain reads the closed form.
 func sendAgain(text string) (no int, ok bool) {
 	if strings.ContainsAny(text, refusals) {
 		return 0, false
@@ -43,7 +46,7 @@ func sendAgain(text string) (no int, ok bool) {
 		return 0, false
 	}
 	no, _ = strconv.Atoi(got[1])
-	return no, got[1] == "" || no > 0
+	return no, no > 0
 }
 
 // AgainLine is what the operator replies to have a send made again.
@@ -56,8 +59,7 @@ func ReleaseSend(text string, at time.Time) (SendRecord, bool) {
 
 // ReleaseSend lets one send of unknown outcome be made again, once, when text
 // is the operator's "send again <number>", said at a time after they were told
-// or asked of it. The number may be left out while only one is open. The
-// caller vouches that the operator wrote it, in their own direct chat or the
+// or asked of it and within a day (numberKept). The caller vouches that the operator wrote it, in their own direct chat or the
 // app.
 func (m *Manager) ReleaseSend(text string, at time.Time) (SendRecord, bool) {
 	if m == nil || m.store == nil || !SendOnce() {
@@ -77,13 +79,13 @@ func (m *Manager) ReleaseSend(text string, at time.Time) (SendRecord, bool) {
 	open := 0
 	for _, row := range rows {
 		var r SendRecord
-		if json.Unmarshal([]byte(row.Value), &r) != nil || r.No == 0 || r.State != SendUnknown || no != 0 && r.No != no {
+		if json.Unmarshal([]byte(row.Value), &r) != nil || r.No == 0 || r.State != SendUnknown || r.No != no {
 			continue
 		}
 		key, found = row.Key, r
 		open++
 	}
-	if open != 1 || !at.After(found.Asked) {
+	if open != 1 || !at.After(found.Asked) || at.Sub(found.Asked) > numberKept || time.Since(found.Asked) > numberKept {
 		return SendRecord{}, false
 	}
 	next := found
@@ -96,12 +98,13 @@ func (m *Manager) ReleaseSend(text string, at time.Time) (SendRecord, bool) {
 	return next, err == nil && won
 }
 
-// number gives a send of unknown outcome its number, unless it has one. A
-// number is never used twice while a send may still have it.
+// number gives a send of unknown outcome its number, unless it has one that
+// still counts. A number is never used twice while a send may still have it.
 func (m *Manager) number(r *SendRecord) {
-	if r.No != 0 {
+	if r.No != 0 && time.Since(r.Asked) < numberKept {
 		return
 	}
+	r.No = 0
 	type counter struct {
 		Claim string
 		N     int
