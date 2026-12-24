@@ -171,7 +171,6 @@ func TestWorkerManifestsAreWhatMayBeCalled(t *testing.T) {
 // refusedForWorker is every tool in the code a working session may not call, and
 // why. A tool that is in neither list fails the test below.
 var refusedForWorker = map[string]string{
-	"people.confirm":         "the operator says who somebody is",
 	"proposal.decide":        "approves",
 	"slack.send_as_operator": "speaks as the operator",
 	"linkedin.post":          "speaks as the operator in public; social posts have their own gate",

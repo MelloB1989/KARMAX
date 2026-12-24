@@ -95,7 +95,7 @@ var classes = func() map[string]Class {
 			lyzn.status lyzn.work.claim lyzn.work.list lyzn.work.report operator.whereabouts proposal.list recipe.write reminder.add
 			resources.status review.resolve scheduler.add sessions.list sessions.peek sessions.tell shell.exec subagent.spawn
 			task.create task.list task.progress task.start task.status task.update
-			attention.preferences linkedin.post people.confirm proposal.decide slack.send_as_operator x.post
+			attention.preferences linkedin.post proposal.decide slack.send_as_operator x.post
 			whatsapp.monitored whatsapp_monitor whatsapp_check_numbers whatsapp_create_group whatsapp_delete_message whatsapp_edit_message
 			whatsapp_get_contact whatsapp_group_invite_link whatsapp_join_group whatsapp_leave_group whatsapp_list_contacts
 			whatsapp_list_triggers whatsapp_rename_group whatsapp_resolve whatsapp_send_story whatsapp_status whatsapp_sync`,
