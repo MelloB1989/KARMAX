@@ -761,6 +761,17 @@ func (m *Manager) tellOne(r Reviser, o store.RevisionOutboxRow) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	err = r.Revise(ctx, rev)
 	cancel()
+	if err == nil && rev.Kind == RevisionEdited {
+		// Another run may have taken the message's deletion, and told memory
+		// of it, while this edit was on its way: the deletion is told last.
+		var rd store.FateRead
+		if rd, err = m.store.ReadFate(o.Key, nil); err == nil && rd.Fate.Deleted {
+			rev.Kind, rev.Text, rev.By, rev.At = RevisionDeleted, "", rev.Author, now
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			err = r.Revise(ctx, rev)
+			cancel()
+		}
+	}
 	if err == nil {
 		if err := m.store.SettleRevisionOutbox(o.ID); err != nil {
 			m.log.Warn("memory took a revision but it could not be marked; it is told again", zap.Error(err))

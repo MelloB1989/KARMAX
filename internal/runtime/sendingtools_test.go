@@ -34,6 +34,7 @@ var guardedPaths = map[string][]string{
 	"internal/tools/builtin/email.go":          {"email.send"},
 	"internal/tools/builtin/whatsapp_route.go": {"whatsapp_send_message"},
 	"internal/connectors/slack/notify.go":      nil, // a loop's notice, not a tool
+	"internal/runtime/brainmonitor.go":         nil, // the word that the brain is down, to the operator
 }
 
 // notGuarded are tools whose names read like a send but whose words do not go

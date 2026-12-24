@@ -205,3 +205,58 @@ func TestAGoneAccountIsParkedOnceAndComesBack(t *testing.T) {
 		t.Errorf("%d due after the account came back, want 3", due())
 	}
 }
+
+// deletesFirst is one run's way to memory, in which an edit is overtaken: the
+// message is deleted, and memory told, by another run before it arrives.
+type deletesFirst struct {
+	*reviserLog
+	meanwhile func()
+}
+
+func (d *deletesFirst) Revise(ctx context.Context, r Revised) error {
+	if r.Kind == RevisionEdited {
+		d.meanwhile()
+	}
+	return d.reviserLog.Revise(ctx, r)
+}
+
+func TestADeletionTakenWhileAnEditIsOnItsWayIsToldLast(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_REVISIONS", "1")
+	path := t.TempDir() + "/karmax.db"
+	a, b := startRun(t, path), startRun(t, path)
+	b.mgr.SetReviser(&deletesFirst{reviserLog: a.log, meanwhile: func() {
+		if err := handledBy(a.ch, deletion("d1", "m1", "ana", 3*time.Minute)); err != nil {
+			t.Error(err)
+		}
+	}})
+	for _, m := range []Message{said("m1", "ana", "pin 1234", time.Minute), edit("e1", "m1", "ana", "pin 5678", 2*time.Minute)} {
+		if err := handledBy(b.ch, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told := a.log.all()
+	if len(told) == 0 || told[len(told)-1].Kind != RevisionDeleted {
+		t.Errorf("memory heard %+v; want the deletion last", told)
+	}
+}
+
+// The same with revisions off, where only the ids tell a redelivery.
+func TestAnOlderDatabaseKeepsItsIDsWithTheSwitchOff(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_REVISIONS", "")
+	chs, s, _ := accountsManager(t, false, "acct-a")
+	chs[0].perChat = true
+	for _, id := range []string{"acct-a/100.1", "100.2"} {
+		if err := s.SaveChannelMessage(store.StoredChannelMessage{ID: id, ChannelID: "C1", ChannelType: "slack", SenderID: "ana",
+			Direction: string(Inbound), Content: "old " + id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliverAll(t, chs[0], said("100.1", "ana", "old acct-a/100.1", 0), said("100.2", "ana", "old 100.2", 0))
+	rows, err := s.ListChannelMessages("C1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := inboundEvents(t, s); n != 0 || len(rows) != 2 {
+		t.Errorf("%d events and %d rows after a redelivery; want 0 and the 2 old rows", n, len(rows))
+	}
+}
