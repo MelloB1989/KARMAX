@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/clock"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/google/uuid"
@@ -79,7 +80,7 @@ func (t *SelfRemindTool) Execute(ctx context.Context, input map[string]any) (too
 		// The prompt rides in the payload so the turn it wakes reads as an
 		// instruction rather than as raw machine state — extractLoopPrompt
 		// picks "prompt" up and renders it as the task.
-		Payload: map[string]any{"prompt": prompt, "source": "self.remind"},
+		Payload: memory.CarrySource(ctx, map[string]any{"prompt": prompt, "source": "self.remind"}),
 	}); err != nil {
 		return tools.ErrorResult(fmt.Errorf("could not arm the timer: %w", err)), nil
 	}

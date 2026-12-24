@@ -89,6 +89,27 @@ func splitRemote(remote string) (host, repo string) {
 	return strings.ToLower(m[1]), strings.ToLower(m[2])
 }
 
+// SelfBoundary holds the faults of KARMAX itself, and SelfAccount is where
+// they arrive. The account always leads there: it cannot be mapped, and only a
+// checker's events may name it (AsChecker).
+const SelfBoundary = "self"
+
+var SelfAccount = AccountKey("karmax", "self")
+
+// maxName bounds the names other systems give: sessions, chats, accounts.
+const maxName = 190
+
+const maxDir = 1000
+
+// short is a name that fits. A longer one keeps its start and is told apart
+// by a hash, so the same name is always the same short one.
+func short(s string) string {
+	if s = strings.TrimSpace(s); len(s) <= maxName {
+		return s
+	}
+	return strings.ToValidUTF8(s[:150], "") + "~" + hashOf(s)
+}
+
 const islandPrefix = "island-"
 
 // IsIsland reports whether a boundary stands for "unknown".

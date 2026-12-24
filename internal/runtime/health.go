@@ -27,6 +27,8 @@ type SystemHealth struct {
 	LogErrorsSince time.Time            `json:"log_errors_since"`
 	// FinishedOneShots already ran and are stored as yearly crons.
 	FinishedOneShots []scheduler.ScheduledJob `json:"finished_one_shots"`
+	// ChannelWarnings are channels set up unsafely, e.g. a webhook without a token.
+	ChannelWarnings []string `json:"channel_warnings"`
 }
 
 // SystemHealthReport reads the last day's failures. A count that cannot be
@@ -44,6 +46,9 @@ func (rt *KarmaxRuntime) SystemHealthReport() (SystemHealth, error) {
 		return h, err
 	}
 	h.LogErrors, h.LogErrorsSince = logtally.Since(h.Since)
+	if rt.comms != nil {
+		h.ChannelWarnings = rt.comms.ChannelWarnings()
+	}
 	if rt.scheduler != nil {
 		h.FinishedOneShots = append(h.FinishedOneShots, rt.scheduler.FinishedOneShots()...)
 	}

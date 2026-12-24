@@ -132,3 +132,20 @@ func TestAnUnverifiedSenderIsNeverTheOperator(t *testing.T) {
 		t.Fatalf("envelope %+v, want an unverified sender and no person", in)
 	}
 }
+
+// Only the channel says that a sender was checked: not the message, not its
+// metadata.
+func TestOnlyTheChannelVouchesForASender(t *testing.T) {
+	ch := newFakeChannel("bridge", "webhook:generic")
+	for _, verified := range []bool{false, true} {
+		msg := Message{ID: "u1", ChannelID: "room", SenderID: "raj", Content: "hi", SenderVerified: verified,
+			Metadata: map[string]any{PayloadSenderVerified: true}}
+		evt := envelopePayload(bus.NewEvent(EventCommsMessage, "agent", map[string]any{PayloadSenderVerified: true}), Envelope(ch, msg))
+		if got := evt.Payload[PayloadSenderVerified] == true; got != verified {
+			t.Errorf("verified %v is published as %v", verified, got)
+		}
+		if in, _ := InboundFromEvent(evt); in.From.Verified != verified {
+			t.Errorf("verified %v is read back as %v", verified, in.From.Verified)
+		}
+	}
+}

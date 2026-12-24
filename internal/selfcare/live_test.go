@@ -267,21 +267,12 @@ func TestAProbeCanAnswerForADirectory(t *testing.T) {
 	}
 }
 
-// dismiss is the operator's word that a fault may be left, whichever way the
-// record takes it: its own dismissal where it has one, else they take the item
-// and drop it.
+// dismiss is the operator's word that a fault may be left as it is.
 func (r *rig) dismiss(id string) {
 	r.t.Helper()
-	var err error
-	if d, ok := any(r.w).(interface {
-		Dismiss(ctx context.Context, item, reason string) (work.Item, error)
-	}); ok {
-		_, err = d.Dismiss(context.Background(), id, "I know")
-	} else {
-		me := work.Actor{Kind: work.Operator}
-		if _, err = r.w.Claim(context.Background(), work.Claim{Item: id, By: me}); err == nil {
-			_, err = r.w.Drop(context.Background(), id, me, "I know")
-		}
+	it, err := r.w.Get(context.Background(), id)
+	if err == nil {
+		_, err = r.w.Dismiss(context.Background(), id, it.Severity, "I know")
 	}
 	if err != nil {
 		r.t.Fatal(err)

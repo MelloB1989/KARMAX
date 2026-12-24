@@ -28,6 +28,9 @@ type Message struct {
 	Content     string
 	Direction   MessageDirection
 	ReplyToID   string
+	// ThreadID is set by channels with threads: the thread the message is in,
+	// by its own id or its first message's. A quote is not one.
+	ThreadID    string
 	Attachments []Attachment
 	Metadata    map[string]any
 	Timestamp   time.Time
@@ -42,11 +45,24 @@ type Message struct {
 	// in on a channel that checks no token. Such a sender is never the
 	// operator, nor any known person.
 	SenderUnverified bool
+	// SenderVerified is true when the channel checked a secret or a signature
+	// that only the provider has. The adapter sets it, never the message.
+	SenderVerified bool
+	// Revision says whether this is an edit or a deletion of an earlier
+	// message; zero for a new message.
+	Revision Revision
 	// Done, when set, is called once the manager has handled the message:
 	// nil when it is stored and published (or was already), an error when the
 	// provider must deliver it again. An adapter that acknowledges its
 	// provider only after Done(nil) loses nothing to a crash or a failure.
 	Done func(error) `json:"-"`
+}
+
+// Revisions reports whether an adapter that can tell passes on edits and
+// deletions as revisions of the original (KARMAX_COMMS_REVISIONS=1). Off,
+// they are dropped as before.
+func Revisions() bool {
+	return os.Getenv("KARMAX_COMMS_REVISIONS") == "1"
 }
 
 // DurableAck reports whether inbound messages are acknowledged only once
@@ -194,6 +210,8 @@ type Sender struct {
 	IsUs   bool // written by the account KARMAX speaks as
 	// Unverified: nothing vouches for ID; it names nobody known.
 	Unverified bool
+	// Verified: the channel checked a secret or a signature.
+	Verified bool
 }
 
 // RevisionKind says whether a message is new, an edit or a deletion.
@@ -219,6 +237,7 @@ type InboundMessage struct {
 	ID, Channel, Account string
 	Conversation         bus.Conversation
 	Thread               string
+	InThread             bool // Thread is a thread of the channel's own, not a quoted message
 	From                 Sender
 	Audience             Audience
 	AddressedToUs        bool
@@ -299,4 +318,10 @@ func Unsupported(reason string) Support { return Support{Reason: reason} }
 // CapabilityReporter is a channel that declares what it supports.
 type CapabilityReporter interface {
 	Capabilities() map[Capability]Support
+}
+
+// Warner is a channel with standing problems in how it is set up, each a
+// sentence for `karmax status`.
+type Warner interface {
+	Warnings() []string
 }

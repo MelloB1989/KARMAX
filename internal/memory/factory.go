@@ -1,7 +1,11 @@
 package memory
 
 import (
+	"context"
+	"fmt"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
@@ -18,6 +22,120 @@ type ManagerFactory struct {
 	// Cloud. Held here rather than passed to each call site so a namespace
 	// created later cannot quietly come up on a different backend from the rest.
 	gitloom *GitLoomConfig
+
+	// out is the one queue of writes to GitLoom. See outbox.go.
+	out     *outbox
+	stopOut func()
+
+	notes        Notes
+	reconcile    Reconciler
+	reconcileCfg ReconcileConfig
+	scopes       Scoping
+}
+
+// UseNotes keeps memories that expire as notes of the record of live work,
+// and has reads and forgets cover them. Not called, or nil, is off.
+func (f *ManagerFactory) UseNotes(n Notes) {
+	f.each(func() { f.notes = n })
+}
+
+// UseReconciler has r compare every new fact with the ones held. Not called,
+// or nil, is off.
+func (f *ManagerFactory) UseReconciler(r Reconciler, cfg ReconcileConfig) {
+	f.each(func() { f.reconcile, f.reconcileCfg = r, cfg })
+}
+
+// UseScopes sets how Recall applies its rule. It starts as ScopesFromEnv.
+func (f *ManagerFactory) UseScopes(s Scoping) {
+	f.each(func() { f.scopes = allowedScopes(s, f.log) })
+}
+
+// each changes a setting and gives it to every manager.
+func (f *ManagerFactory) each(set func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	set()
+	for _, m := range f.managers {
+		f.settle(m)
+	}
+}
+
+func (f *ManagerFactory) settle(m *Manager) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.notes, m.reconcile, m.reconcileCfg, m.scopes = f.notes, f.reconcile, f.reconcileCfg, f.scopes
+	if m.remote != nil {
+		m.remote.out = f.out
+	}
+}
+
+// startOutbox opens the queue and starts its sender if writes go through it or
+// some are left from when they did.
+func (f *ManagerFactory) startOutbox() {
+	if f.out != nil {
+		return
+	}
+	out, err := newOutbox(f.db, f.log, OutboxFromEnv(), func(agentID, namespace string) *gitloomBackend {
+		m := f.For(agentID, namespace)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.remote
+	})
+	if err != nil {
+		f.log.Warn("memory: could not read the outbox", zap.Error(err))
+	}
+	f.out = out
+	if !out.accept && !out.some.Load() {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); out.run(ctx) }()
+	f.stopOut = func() { cancel(); <-done }
+}
+
+// OutboxStatusOf is the condition of the writes queued in a database, for
+// whoever has it open.
+func OutboxStatusOf(db *store.Store) (OutboxStatus, error) {
+	return (&outbox{db: db, accept: OutboxFromEnv()}).status()
+}
+
+// Line is the condition as one line, empty when nothing is queued and nothing
+// would be.
+func (s OutboxStatus) Line(now time.Time) string {
+	if !s.On && s.Unsaved+s.Quarantined == 0 {
+		return ""
+	}
+	line := fmt.Sprintf("%d on their way", s.Unsaved)
+	if !s.StuckSince.IsZero() {
+		line += fmt.Sprintf(", failing for %s", now.Sub(s.StuckSince).Round(time.Minute))
+	}
+	if s.Quarantined > 0 {
+		line += fmt.Sprintf(", %d refused by GitLoom and kept here: %s", s.Quarantined, strings.Join(s.Quarantine, "; "))
+	}
+	return line
+}
+
+// OutboxStatus is the condition of the queue of writes; zero without GitLoom.
+func (f *ManagerFactory) OutboxStatus() (OutboxStatus, error) {
+	f.mu.RLock()
+	out := f.out
+	f.mu.RUnlock()
+	if out == nil {
+		return OutboxStatus{}, nil
+	}
+	return out.status()
+}
+
+// FlushOutbox sends every waiting write now, without the usual pace.
+func (f *ManagerFactory) FlushOutbox(ctx context.Context) error {
+	f.mu.RLock()
+	out := f.out
+	f.mu.RUnlock()
+	if out == nil {
+		return nil
+	}
+	return out.flush(ctx)
 }
 
 // UseGitLoom routes long-term memory through GitLoom Cloud for every namespace,
@@ -28,10 +146,12 @@ func (f *ManagerFactory) UseGitLoom(cfg GitLoomConfig) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.gitloom = &cfg
+	f.startOutbox()
 	for ns, m := range f.managers {
 		c := cfg
 		c.Namespace = f.namespaceFor(ns)
 		m.UseGitLoom(c)
+		f.settle(m)
 	}
 }
 
@@ -59,6 +179,7 @@ func NewFactory(baseDir string, db *store.Store, log *zap.Logger) *ManagerFactor
 		db:       db,
 		log:      log,
 		managers: make(map[string]*Manager),
+		scopes:   allowedScopes(ScopesFromEnv(), log),
 	}
 }
 
@@ -80,11 +201,20 @@ func (f *ManagerFactory) For(agentID, namespace string) *Manager {
 		cfg.Namespace = f.namespaceFor(namespace)
 		m.UseGitLoom(cfg)
 	}
+	f.settle(m)
 	f.managers[namespace] = m
 	return m
 }
 
 func (f *ManagerFactory) StopAll() {
+	f.mu.Lock()
+	stop := f.stopOut
+	f.stopOut = nil
+	f.mu.Unlock()
+	if stop != nil {
+		stop() // not under the lock: the sender takes it
+	}
+
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 

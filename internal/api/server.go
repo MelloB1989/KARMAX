@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 
@@ -38,6 +39,7 @@ const Version = "0.2.0"
 // Server is the HTTP API the KARMAX phone app talks to. It binds to 0.0.0.0 so
 // it is reachable over both the LAN and Tailscale.
 type Server struct {
+	jev   func(days int) (jevgate.Status, error) // jev.go
 	addr  string
 	port  int
 	token string
@@ -285,6 +287,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	srv.registerDeviceRoutes(mux)
 	srv.registerAskRoutes(mux)
 	srv.registerWorkRoutes(mux)
+	mux.HandleFunc("GET /api/jev", srv.auth(srv.handleJev))
 
 	srv.httpSrv = &http.Server{
 		Addr:              addr,
@@ -509,6 +512,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if strings.TrimSpace(req.As) == "" { // else it is a member's turn, not the operator's
+		ctx = memory.WithSource(ctx, memory.Internal("app"))
+	}
 	reply, err := ag.Chat(ctx, req.Message)
 	if err != nil {
 		s.log.Error("api chat failed", zap.String("agent", ag.Def().ID), zap.Error(err))
@@ -644,6 +650,10 @@ func (s *Server) handleProposalDecision(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "decision must be 'approve' or 'reject'"})
 		return
 	}
+	if p.Kind == WorkProposal && req.Decision == "approve" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": ErrOwnChatOnly.Error()})
+		return
+	}
 	if _, isDevice := deviceFromContext(r.Context()); isDevice {
 		if status, msg := s.devicePolicyForDecision(*p, req.Decision, req.Edit, req.Note); status != 0 {
 			writeJSON(w, status, map[string]any{"error": msg})
@@ -725,6 +735,9 @@ func (s *Server) DecideProposal(id, decision, note, by string) error {
 	if decision != "approve" && decision != "reject" {
 		return errors.New("decision must be 'approve' or 'reject'")
 	}
+	if p.Kind == WorkProposal && decision == "approve" {
+		return ErrOwnChatOnly
+	}
 	// Nothing to carry it out: left pending rather than approved and stuck.
 	if decision == "approve" && !s.canRunApproval() {
 		return errors.New("no agent available")
@@ -765,7 +778,7 @@ func (s *Server) actOnDecision(p store.StoredProposal, decision, edit, note, by 
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 					defer cancel()
-					if _, gerr := ag.Chat(ctx, prompt); gerr != nil {
+					if _, gerr := ag.Chat(memory.WithSource(ctx, memory.Internal("app")), prompt); gerr != nil {
 						s.log.Warn("proposal revision failed", zap.String("proposal", id), zap.Error(gerr))
 					}
 				}()
@@ -842,7 +855,7 @@ func (s *Server) runApproval(ctx context.Context, prompt string) (string, error)
 		return "", errors.New("no agent available")
 	}
 	since := time.Now().Truncate(time.Second)
-	reply, err := ag.Chat(ctx, prompt)
+	reply, err := ag.Chat(memory.WithSource(ctx, memory.Internal("app")), prompt)
 	ag.ReportTurn(since, reply)
 	return reply, err
 }
@@ -1059,6 +1072,27 @@ func (s *Server) handleAnswerReview(w http.ResponseWriter, r *http.Request) {
 	if req.Resolution == "dropped" || req.Resolution == "forgotten" {
 		status = "dismissed"
 	}
+	var mgr *memory.Manager
+	if rv.TargetKind == "memory" && rv.TargetID != "" {
+		mgr = s.memManager()
+	}
+	about := mgr != nil
+	kept := "" // why memory did not change, when it should have
+	if about && (req.Resolution == "forgotten" || req.Resolution == "done" || req.Resolution == "dropped") {
+		// Only when the handle names one fact — see ForgetFact. A staleness
+		// answer is not consent to erase a whole subject.
+		gone, err := mgr.ForgetFact(r.Context(), rv.TargetID)
+		switch {
+		case errors.Is(err, memory.ErrReplaced):
+			// The answer was about the fact before: the question stays open.
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "status": rv.Status})
+			return
+		case err != nil && !errors.Is(err, memory.ErrNotStored):
+			kept = "the memory could not be removed: " + err.Error()
+		case err == nil && !gone:
+			kept = "the memory was kept: it holds several facts and only one was asked about"
+		}
+	}
 	if err := s.store.ResolveReview(id, status, req.Answer, req.Resolution); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1068,23 +1102,18 @@ func (s *Server) handleAnswerReview(w http.ResponseWriter, r *http.Request) {
 	// Through the manager: the operator has just said this fact is no longer
 	// true, and deleting a row in a store nothing reads would answer "done"
 	// while leaving it to be recalled tomorrow.
-	if rv.TargetKind == "memory" && rv.TargetID != "" {
-		if mgr := s.memManager(); mgr != nil {
-			switch req.Resolution {
-			case "forgotten", "done", "dropped":
-				// Only when the handle names one fact — see ForgetFact. A
-				// staleness answer is not consent to erase a whole subject.
-				_, _ = mgr.ForgetFact(r.Context(), rv.TargetID)
-			case "updated":
-				if strings.TrimSpace(req.NewContent) != "" {
-					// Correct, not Update — see ForgetFact for why a handle that
-					// names a subject must not be replaced wholesale.
-					_, _ = mgr.Correct(r.Context(), rv.TargetID, strings.TrimSpace(req.NewContent))
-				}
-			}
+	if about && req.Resolution == "updated" && strings.TrimSpace(req.NewContent) != "" {
+		// Correct, not Update — see ForgetFact for why a handle that names a
+		// subject must not be replaced wholesale.
+		if _, err := mgr.Correct(r.Context(), rv.TargetID, strings.TrimSpace(req.NewContent)); err != nil {
+			kept = "the memory could not be updated: " + err.Error()
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": status, "resolution": req.Resolution})
+	out := map[string]any{"status": status, "resolution": req.Resolution}
+	if kept != "" {
+		out["memory"] = kept
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) memManager() *memory.Manager {
@@ -1098,7 +1127,10 @@ func (s *Server) memManager() *memory.Manager {
 func (s *Server) handleMemoryTree(w http.ResponseWriter, r *http.Request) {
 	ns := s.defaultNamespace()
 	// A missing tree (fresh namespace) is not an error — return an empty tree.
-	treeJSON, _, _ := s.store.LoadPageIndexTree(ns)
+	var treeJSON string
+	if s.mem != nil {
+		treeJSON, _ = s.mem.For("", ns).As(memory.TheOperator).Tree()
+	}
 	var tree any
 	if treeJSON != "" {
 		_ = json.Unmarshal([]byte(treeJSON), &tree)
@@ -1123,16 +1155,16 @@ func (s *Server) handleMemoryEntries(w http.ResponseWriter, r *http.Request) {
 	// thing at all: the table still holds everything written before the move
 	// and nothing since, so the app would show a snapshot frozen at the cutover
 	// and look like memory had simply stopped working.
-	mgr := s.mem.For("", ns)
+	mgr := s.mem.For("", ns).As(memory.TheOperator)
 	var (
 		results []memory.SearchResult
 		recent  []memory.MemoryEntry
 		err     error
 	)
 	if q != "" {
-		results, err = mgr.Search(q, limit)
+		results, err = mgr.Search(r.Context(), memory.Query{Text: q, TopK: limit, Exact: true})
 	} else {
-		recent, err = mgr.Recent(limit)
+		recent, err = mgr.Recent(r.Context(), limit)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -1168,7 +1200,10 @@ func (s *Server) handleDeleteMemoryEntry(w http.ResponseWriter, r *http.Request)
 	}
 	// The manager removes it from whichever store holds it. Deleting the row
 	// was the same thing only while the row WAS the memory.
-	if err := mgr.Forget(id); err != nil {
+	if err := mgr.Forget(id); errors.Is(err, memory.ErrReplaced) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	} else if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1622,6 +1657,13 @@ func (s *Server) handleLoopHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"loops": report}
+	if s.store != nil {
+		if writes, err := memory.OutboxStatusOf(s.store); err != nil {
+			out["memory_writes"] = "could not be read: " + err.Error()
+		} else if line := writes.Line(time.Now()); line != "" {
+			out["memory_writes"] = line
+		}
+	}
 	if s.systemHealth != nil {
 		if system, err := s.systemHealth(); err != nil {
 			out["system_error"] = err.Error()

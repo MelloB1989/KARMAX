@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -116,6 +117,7 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		MaxLive:       hc.MaxLive,
 		Policies:      policies,
 		Env:           harnessEnviron(),
+		SessionEnv:    func(key, kind string) []string { return []string{WorkActorEnv + "=" + workActorOf(key, kind)} },
 		CheapModel:    cheap,
 		FallbackModel: strings.TrimSpace(hc.FallbackModel),
 		OnlyMCPConfig: rt.harnessMCPConfig(),
@@ -219,7 +221,23 @@ func (rt *KarmaxRuntime) auditHarnessTool(sessionKey string, tc harness.ToolCall
 	}))
 }
 
-// harnessEnviron strips KARMAX's own model credentials from a session.
+// WorkActorEnv tells `karmax work` which session runs it, as "kind:session".
+// The command does not act for the operator where it is set.
+const WorkActorEnv = "KARMAX_WORK_ACTOR"
+
+// workActorOf names a session by its harness key, a task by its own id.
+func workActorOf(key, kind string) string {
+	switch {
+	case kind == "task":
+		return "task:" + strings.TrimPrefix(key, "task:")
+	case kind == "gateway" || strings.HasPrefix(kind, "loop"):
+		return "loop:" + key
+	}
+	return "orchestrator:" + key
+}
+
+// harnessEnviron is what a child may have (safety.ChildEnv) without KARMAX's
+// own model credentials.
 //
 // The harness authenticates as itself; leaking the daemon's provider keys in
 // would let it bill the operator's metered account instead of the subscription
@@ -231,14 +249,28 @@ func harnessEnviron() []string {
 		"AZURE_OPENAI_BASE_URL": true, "OPENAI_API_KEY": true,
 		"KARMA_ANTHROPIC_BEDROCK": true,
 	}
-	out := make([]string, 0, len(os.Environ()))
-	for _, kv := range os.Environ() {
+	out := []string{}
+	for _, kv := range safety.ChildEnv() {
 		if i := strings.IndexByte(kv, '='); i > 0 && drop[kv[:i]] {
 			continue
 		}
 		out = append(out, kv)
 	}
 	return out
+}
+
+// withholdSecrets keeps from everything KARMAX starts what vouches for a
+// message, under whatever name it stands, and names the variables that are
+// still handed on although nothing is known to need them.
+func withholdSecrets(cfg *config.KarmaxConfig, webhook string, log *zap.Logger) {
+	safety.Withhold(webhook, cfg.Reflex.APIKey)
+	for _, r := range cfg.Webhooks.Routes {
+		safety.Withhold(r.Secret)
+	}
+	if names := safety.UnlistedEnv(); len(names) > 0 {
+		log.Info("sessions and tools inherit variables nothing is known to need; "+safety.SessionEnvVar+"=strict takes them away, "+
+			"and KARMAX_HARNESS_ENV_PASSTHROUGH keeps those you name", zap.Strings("names", names))
+	}
 }
 
 func parseDur(s string, def time.Duration) time.Duration {

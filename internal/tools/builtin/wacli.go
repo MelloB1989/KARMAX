@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -65,7 +65,7 @@ func (t *WacliTool) Execute(ctx context.Context, input map[string]any) (tools.To
 	}
 	cmdCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(cmdCtx, wacli, args...).CombinedOutput()
+	out, err := safety.Command(cmdCtx, wacli, args...).CombinedOutput()
 	trimmed := strings.TrimSpace(string(out))
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("wacli %s failed: %w\n%s", strings.Join(args, " "), err, trimmed)), nil

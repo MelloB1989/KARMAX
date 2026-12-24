@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
 
@@ -318,7 +319,7 @@ func runDu(ctx context.Context, args []string, self string) ([]DirSize, error) {
 	if p, err := exec.LookPath("ionice"); err == nil {
 		argv = append([]string{p, "-c", "3"}, argv...)
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := safety.Command(ctx, argv[0], argv[1:]...)
 	ownGroup(cmd)
 	cmd.WaitDelay = time.Second
 	cmd.Stdout = &out

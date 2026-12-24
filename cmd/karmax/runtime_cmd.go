@@ -54,6 +54,11 @@ func newStartCmd() *cobra.Command {
 		SilenceErrors: true,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			loadDotEnv()
+			// For whatever the daemon starts that is not a session, which gets
+			// a name of its own.
+			if err := os.Setenv(runtime.WorkActorEnv, "orchestrator:daemon"); err != nil {
+				return err
+			}
 			cfgFile := findConfig()
 			cfg, err := config.Load(cfgFile)
 			if err != nil {
@@ -270,6 +275,9 @@ func newDoctorCmd() *cobra.Command {
 				}
 			}
 
+			workDoctor(os.Stdout) // work_doctor.go; silent unless KARMAX_WORK is set
+			jevDoctor(os.Stdout)
+
 			fmt.Println()
 			fmt.Println("Loops & build environment (for `karmax loops`):")
 			checkLine("Go compiler", loopinstall.HaveGo(), "run `karmax setup` or install Go")
@@ -282,6 +290,12 @@ func newDoctorCmd() *cobra.Command {
 			}
 			fmt.Printf("  %-18s %d registered, %d disabled\n", "loops",
 				len(loopkit.Registered()), len(loopinstall.LoadDisabledLoops()))
+			// The running daemon knows; one that is not running says nothing.
+			if res, err := apiGET("/api/loops/health"); err == nil {
+				if w := asStr(res["memory_writes"]); w != "" {
+					fmt.Printf("  %-18s %s\n", "memory writes", oneLineStr(w))
+				}
+			}
 		},
 	}
 }

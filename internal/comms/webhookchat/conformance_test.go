@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -56,13 +57,14 @@ func TestWebhookChatConforms(t *testing.T) {
 		comms.CapUnknownAudience: comms.Supported(),
 		comms.CapAttachments:     comms.Supported(),
 		comms.CapRedelivery:      comms.Supported(),
-		comms.CapDurableAck:      comms.Unsupported("the handler answers once the message is queued, before it is stored"),
+		comms.CapDurableAck:      comms.Supported(),
 		comms.CapOrdering:        comms.Supported(),
 		comms.CapNoSelfTurn:      comms.Supported(),
 		comms.CapFullInbox:       comms.Supported(),
 		comms.CapTypedSend:       comms.Supported(),
 		comms.CapSendRecorded:    comms.Supported(),
 		comms.CapThreadReply:     comms.Supported(),
+		comms.CapRevisions:       comms.Unsupported("the app event parser reads no edit or deletion events"),
 	}, commstest.NotChecked))
 }
 
@@ -80,12 +82,26 @@ func (p *fakeChatApp) Fill(t *testing.T) func() {
 
 // Offer posts the item to the channel's inbound address; accepted is a 200.
 func (p *fakeChatApp) Offer(t *testing.T, it commstest.Item) (bool, comms.Message) {
-	rec := httptest.NewRecorder()
-	p.full.HandleInbound(rec, httptest.NewRequest(http.MethodPost, "/comms/acct-a?token=tok", bytes.NewReader(chatEvent(it))))
-	if rec.Code != http.StatusOK {
+	post := func() int {
+		rec := httptest.NewRecorder()
+		p.full.HandleInbound(rec, httptest.NewRequest(http.MethodPost, "/comms/acct-a?token=tok", bytes.NewReader(chatEvent(it))))
+		return rec.Code
+	}
+	if len(p.full.in) == cap(p.full.in) {
+		return post() == http.StatusOK, comms.Message{}
+	}
+	got := make(chan comms.Message, 1)
+	go func() {
+		m := <-p.full.in
+		if m.Done != nil {
+			m.Done(nil)
+		}
+		got <- m
+	}()
+	if post() != http.StatusOK {
 		return false, comms.Message{}
 	}
-	return true, <-p.full.in
+	return true, <-got
 }
 
 // chatEvent is the app event Google Chat posts for the item.
@@ -123,6 +139,8 @@ func (*fakeChatApp) Send(t *testing.T, result commstest.SendResult) error {
 			w.WriteHeader(http.StatusBadRequest)
 		case commstest.SendTimeout:
 			time.Sleep(300 * time.Millisecond)
+		case commstest.SendServerError:
+			w.WriteHeader(http.StatusInternalServerError)
 		default:
 			_, _ = w.Write([]byte(`{"name":"spaces/A/messages/1"}`))
 		}
@@ -160,6 +178,10 @@ func (*fakeChatApp) ThreadChannel(t *testing.T) (comms.Channel, func() []string)
 			thread = "key:" + r.URL.Query().Get("threadKey")
 		}
 		mu.Lock()
+		if r.URL.Query().Get("messageReplyOption") == "" {
+			// Google Chat ignores a thread it is not told to reply in.
+			thread = fmt.Sprintf("new thread %d", len(landed)+1)
+		}
 		landed = append(landed, thread)
 		mu.Unlock()
 		_, _ = w.Write([]byte(`{}`))
@@ -175,4 +197,40 @@ func (*fakeChatApp) ThreadChannel(t *testing.T) (comms.Channel, func() []string)
 
 func (*fakeChatApp) ThreadOf(it commstest.Item) string {
 	return "spaces/" + it.Chat + "/threads/" + it.Thread
+}
+
+// Post posts the item while handle answers for the manager.
+func (*fakeChatApp) Post(t *testing.T, it commstest.Item, handle func(comms.Message)) bool {
+	old := durableAckWait
+	durableAckWait = 200 * time.Millisecond
+	defer func() { durableAckWait = old }()
+	ch := New(it.Account, map[string]string{"preset": "googlechat", "inbound_token": "tok"}, zap.NewNop())
+	go func() { handle(<-ch.in) }()
+	rec := httptest.NewRecorder()
+	ch.HandleInbound(rec, httptest.NewRequest(http.MethodPost, "/comms/acct-a?token=tok", bytes.NewReader(chatEvent(it))))
+	return rec.Code == http.StatusOK
+}
+
+// PostAs posts the item to a channel set up with configured as its token.
+func (*fakeChatApp) PostAs(t *testing.T, it commstest.Item, configured, sent string) (bool, comms.Message) {
+	settings := map[string]string{"preset": "googlechat"}
+	if configured != "" {
+		settings["inbound_token"] = configured
+	}
+	ch := New(it.Account, settings, zap.NewNop())
+	req := httptest.NewRequest(http.MethodPost, "/comms/acct-a", bytes.NewReader(chatEvent(it)))
+	if sent != "" {
+		req.Header.Set("X-Karmax-Token", sent)
+	}
+	rec := httptest.NewRecorder()
+	ch.HandleInbound(rec, req)
+	if rec.Code != http.StatusOK {
+		return false, comms.Message{}
+	}
+	select {
+	case m := <-ch.in:
+		return true, m
+	default:
+		return true, comms.Message{}
+	}
 }

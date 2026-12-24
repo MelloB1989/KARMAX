@@ -323,8 +323,7 @@ func TestAProbeProvesWhatSilenceCannot(t *testing.T) {
 	r.want(work.Done)
 }
 
-// The record lets anyone finish or drop an item. The check puts back what it
-// did not close itself.
+// The record lets only the check finish or drop a fault.
 func TestOnlyTheCheckClosesAFault(t *testing.T) {
 	ctx := context.Background()
 	me := work.Actor{Kind: work.Orchestrator, Session: "s1"}
@@ -332,19 +331,12 @@ func TestOnlyTheCheckClosesAFault(t *testing.T) {
 	r.fail(KindLog, "internal/bus/bus.go", "could not deliver")
 	r.step()
 	id := r.one().ID
-	if _, err := r.w.Finish(ctx, work.Finish{Item: id, By: me, Outcome: "fixed"}); !errors.Is(err, work.ErrNotGone) {
+	r.clock.Add(2 * day)
+	if _, err := r.w.Finish(ctx, work.Finish{Item: id, By: me, Outcome: "fixed", CheckPassed: true, Successes: 9}); !errors.Is(err, work.ErrChecker) {
 		t.Errorf("finished by its owner: %v", err)
 	}
-	r.clock.Add(2 * day)
-	if _, err := r.w.Finish(ctx, work.Finish{Item: id, By: me, Outcome: "fixed", CheckPassed: true, Successes: 9}); err != nil {
-		t.Fatal(err)
-	}
-	r.step()
-	if it := r.want(work.Open); it.ID != id {
-		t.Errorf("a new item %s", it.ID)
-	}
-	if _, err := r.w.Drop(ctx, id, me, "not worth it"); err != nil {
-		t.Fatal(err)
+	if _, err := r.w.Drop(ctx, id, me, "not worth it"); !errors.Is(err, work.ErrChecker) {
+		t.Errorf("dropped by its owner: %v", err)
 	}
 	r.step()
 	r.want(work.Open)
@@ -786,5 +778,52 @@ func TestShipsAreReadFromTheirFile(t *testing.T) {
 	}
 	if got, err := ReadChanges(path); err != nil || len(got) != 1 || got[0].Files[0] != "internal/bus/bus.go" {
 		t.Errorf("read %+v, %v", got, err)
+	}
+}
+
+// A fault the operator dismissed is left alone while the check goes on seeing
+// it, and is back when it is seen a week later.
+func TestTheOperatorDismissesAFault(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	seen := func() {
+		r.fail(KindLog, "internal/bus/bus.go", "could not deliver")
+		r.step()
+	}
+	seen()
+	id := r.one().ID
+	if _, err := r.w.Dismiss(ctx, id, r.one().Severity, "known, harmless"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		r.clock.Add(day)
+		seen()
+		if it := r.want(work.Dropped); it.ID != id || it.Dismissed == nil || it.Dismissed.Reason != "known, harmless" {
+			t.Fatalf("%+v", it)
+		}
+	}
+	r.clock.Add(5 * day)
+	seen()
+	if it := r.want(work.Open); it.ID != id || it.Dismissed != nil {
+		t.Fatalf("%+v", it)
+	}
+
+	// Worse than it was, it does not wait for the week: the same message with
+	// a refused payment in it.
+	r = newRig(t)
+	answers := func(status string) {
+		r.clock.Add(time.Hour)
+		r.fail(KindRun, "recipe:brief", "the source answered status "+status)
+		r.step()
+	}
+	answers("503")
+	if _, err := r.w.Dismiss(ctx, r.one().ID, r.one().Severity, "known"); err != nil {
+		t.Fatal(err)
+	}
+	answers("503")
+	r.want(work.Dropped)
+	answers("402")
+	if it := r.want(work.Active); it.Dismissed != nil || it.Owner.Kind != work.Operator {
+		t.Fatalf("not back, or not with who can pay: %+v", it)
 	}
 }

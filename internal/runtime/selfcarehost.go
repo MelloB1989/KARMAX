@@ -15,11 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/loopinstall"
 	"github.com/MelloB1989/karmax/internal/recipes"
-	"github.com/MelloB1989/karmax/internal/reflex"
-	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -68,24 +65,14 @@ func (rt *KarmaxRuntime) newSelfcare() *selfcareHost {
 	log := rt.log.Named("selfcare")
 	h := &selfcareHost{rt: rt, keeper: selfcare.NewKeeper(rt.store, filepath.Join(dir, "versions"), log), config: runningConfig(rt.stateDir()), now: time.Now}
 
-	// Every event is screened, so this hears of an outage at once. A verdict
-	// without a call (switched off, cooling down) says nothing about it.
-	rt.reflex.SetSink(func(_ bus.Event, v reflex.Verdict) {
-		switch {
-		case !v.FailedOpen:
-			selfcare.Called(decisionModel, nil)
-		case v.Elapsed > 0 && !strings.Contains(v.Reason, context.Canceled.Error()):
-			selfcare.Called(decisionModel, errors.New(strings.TrimPrefix(v.Reason, "evaluate: ")))
-		}
-	})
-
-	// The other models are called through sessions, which report here.
+	// The decision model's calls are reported by its gate (jevhost.go), and those
+	// of the other models, which go through sessions, here.
 	karmahelper.OnCall(func(provider string, err error) { selfcare.Called(provider+" models", err) })
 
 	build, code := thisBuild()
 	c, err := selfcare.New(selfcare.Options{
 		Store:   rt.store,
-		Work:    work.New(rt.store, work.Options{Mode: work.ModeFromEnv(), Claims: work.ClaimsFromEnv(), Log: log}),
+		Work:    rt.workRecord(),
 		Decide:  rt.decide,
 		Tell:    h.tell,
 		Wake:    h.wake,
@@ -144,10 +131,7 @@ func (h *selfcareHost) wake(_ context.Context, items []work.Item) error {
 	if len(items) > 1 {
 		prompt += " The items after the first show the same message: if they have the same cause, claim them too."
 	}
-	return h.rt.bus.Publish(bus.NewEvent(bus.EventScheduledJob, h.rt.loopDefaultAgent, map[string]any{
-		"job_id": "selfcheck", "job_name": "selfcheck", "agent_id": h.rt.loopDefaultAgent,
-		"payload": map[string]any{"loop": "selfcheck", "prompt": prompt + "\n\n" + safety.Fence("KARMAX's own log and run history", b.String())},
-	}))
+	return h.rt.wakeAgent("", "selfcheck", prompt, b.String())
 }
 
 // runs reports whether a loop, or the agent of a turn, is still set up to

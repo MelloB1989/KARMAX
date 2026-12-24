@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"runtime"
 
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -43,10 +44,10 @@ func (t *NotifyTool) Execute(ctx context.Context, input map[string]any) (tools.T
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "linux":
-		cmd = exec.CommandContext(ctx, "notify-send", "-u", urgency, title, body)
+		cmd = safety.Command(ctx, "notify-send", "-u", urgency, title, body)
 	case "darwin":
 		script := fmt.Sprintf(`display notification "%s" with title "%s"`, body, title)
-		cmd = exec.CommandContext(ctx, "osascript", "-e", script)
+		cmd = safety.Command(ctx, "osascript", "-e", script)
 	default:
 		return tools.SuccessResult(map[string]any{
 			"sent":    false,

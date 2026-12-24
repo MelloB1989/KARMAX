@@ -37,24 +37,30 @@ func (s *Store) KVSet(group, key, value string, ttl time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Formatted to the second, deliberately, and NOT passed as a time.Time.
-	// The reads below compare this column against datetime('now'), and SQLite
-	// compares those as text: a bound time.Time carries fractional seconds and
-	// a zone offset, which sort after the same second and made an expired key
-	// read back as live. Every backend accepts this literal for a timestamp.
 	var expires any
 	if ttl > 0 {
-		expires = time.Now().Add(ttl).UTC().Format("2006-01-02 15:04:05")
+		expires = kvExpiry(ttl)
 	}
-	_, err := s.exec(`
+	_, err := s.exec(kvUpsert, group, key, value, expires)
+	return err
+}
+
+// kvExpiry is formatted to the second, deliberately, and NOT passed as a
+// time.Time. The reads compare this column against datetime('now'), and SQLite
+// compares those as text: a bound time.Time carries fractional seconds and a
+// zone offset, which sort after the same second and made an expired key read
+// back as live. Every backend accepts this literal for a timestamp.
+func kvExpiry(ttl time.Duration) string {
+	return time.Now().Add(ttl).UTC().Format("2006-01-02 15:04:05")
+}
+
+const kvUpsert = `
 INSERT INTO kv_memory (grp, key, value, expires_at, created_at, updated_at)
 VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))
 ON CONFLICT(grp, key) DO UPDATE SET
 	value = excluded.value,
 	expires_at = excluded.expires_at,
-	updated_at = datetime('now')`, group, key, value, expires)
-	return err
-}
+	updated_at = datetime('now')`
 
 // KVGet returns a value, or found=false when it's absent or expired.
 func (s *Store) KVGet(group, key string) (value string, found bool, err error) {
