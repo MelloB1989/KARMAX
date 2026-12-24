@@ -16,8 +16,16 @@ import (
 func init() { fleetFollowupFor = func() fleetFollowup { return nil } }
 
 type fakeFleet struct {
-	sent []string
-	err  error
+	sent      []string
+	err       error
+	threadErr error
+}
+
+func (f *fakeFleet) Thread(context.Context, string) ([]string, error) {
+	if f.threadErr != nil {
+		return nil, f.threadErr
+	}
+	return f.sent, nil
 }
 
 func (f *fakeFleet) Followup(_ context.Context, task, from, text string) error {
@@ -48,7 +56,7 @@ func TestAFleetOwnerGetsAFollowup(t *testing.T) {
 			t.Errorf("no %q in %q", want, f.sent[0])
 		}
 	}
-	m.Info, m.Ask = true, false
+	m.Info, m.Ask, m.ID = true, false, "wd_2"
 	_ = (workOwners{c.rt}).Give(t.Context(), to, m)
 	if !strings.Contains(f.sent[1], "no answer is right") {
 		t.Errorf("for information: %q", f.sent[1])
@@ -138,5 +146,31 @@ func TestTodaysRouteAsksWhoActs(t *testing.T) {
 	}
 	if rows, err := off.rt.store.KVList("workactor"); err != nil || len(rows) != 0 {
 		t.Errorf("claims off wrote %d rows: %v", len(rows), err)
+	}
+}
+
+// A follow-up given again after a crash is looked for first: found, it is
+// not sent twice; when fleetd cannot say, it is not sent, and the route acts.
+func TestAFollowupIsNotGivenTwice(t *testing.T) {
+	c := newClaims(t, "on", "1")
+	f := &fakeFleet{}
+	c.rt.work.fleet = f
+	to := work.Owner{Kind: work.Fleet, Sessions: []string{"20261224-a"}}
+	m := workclaim.Message{ID: "wd_9", Kind: workclaim.Event, Item: "w_1", Event: "e1", Say: "news"}
+	for range 3 {
+		if err := (workOwners{c.rt}).Give(t.Context(), to, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.sent) != 1 || !strings.Contains(f.sent[0], "[karmax delivery wd_9]") {
+		t.Fatalf("sent %q", f.sent)
+	}
+	f.threadErr = errors.New("fleetd is down")
+	if err := (workOwners{c.rt}).Give(t.Context(), to, m); !errors.Is(err, workclaim.ErrNoWay) || len(f.sent) != 1 {
+		t.Errorf("fleetd down: %v, sent %d", err, len(f.sent))
+	}
+	m.ID = "wd_10"
+	if err := (workOwners{c.rt}).Give(t.Context(), to, m); err != nil || len(f.sent) != 2 {
+		t.Errorf("a first try waits for nothing: %v, sent %d", err, len(f.sent))
 	}
 }

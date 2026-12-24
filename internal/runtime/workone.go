@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -206,6 +208,8 @@ func (rt *KarmaxRuntime) matterOf(ctx context.Context, evt bus.Event) string {
 // turn that is typing or asking. nil without fleetctl.
 type fleetFollowup interface {
 	Followup(ctx context.Context, task, from, text string) error
+	// Thread is the texts of a task's messages so far.
+	Thread(ctx context.Context, task string) ([]string, error)
 }
 
 type fleetctlFollowup struct{ desk *fleetDesk }
@@ -214,6 +218,30 @@ func (f fleetctlFollowup) Followup(ctx context.Context, task, from, text string)
 	_, err := f.desk.run(ctx, "followup", "--from", from, "--", task, text)
 	return err
 }
+
+func (f fleetctlFollowup) Thread(ctx context.Context, task string) ([]string, error) {
+	raw, err := f.desk.run(ctx, "result", task, "--json")
+	if err != nil {
+		return nil, err
+	}
+	var r struct {
+		Reports []struct {
+			Text string `json:"text"`
+		} `json:"reports"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(r.Reports))
+	for _, m := range r.Reports {
+		out = append(out, m.Text)
+	}
+	return out, nil
+}
+
+// fleetTried is where a follow-up is written down before it is sent, so a
+// crash before the delivery is over does not send it twice.
+const fleetTried = "work-fleet-tried"
 
 // fleetFollowupFor is how the runtime finds the fleet; tests have none.
 var fleetFollowupFor = newFleetFollowup
@@ -232,11 +260,34 @@ func (rt *KarmaxRuntime) giveFleet(ctx context.Context, to work.Owner, m workcla
 	if f == nil || len(to.Sessions) == 0 || m.Kind == workclaim.Stop {
 		return workclaim.ErrNoWay
 	}
+	task := to.Sessions[len(to.Sessions)-1]
+	mark := "[karmax delivery " + m.ID + "]"
 	text := m.Words() + "\n\nRead it first: `karmax work show " + m.Item + "`."
 	if o := m.Origin(); o != "" {
 		text += "\n\n" + o
 	}
-	return f.Followup(ctx, to.Sessions[len(to.Sessions)-1], "karmax", text)
+	text += "\n\n" + mark
+	// Tried before (a crash came between the send and its record): look for
+	// it in the task's messages. If fleetd cannot say, once is better than
+	// twice: it is not sent again, and today's route acts, naming the owner.
+	if _, tried, err := rt.store.KVGet(fleetTried, m.ID); err != nil {
+		return err
+	} else if tried {
+		thread, err := f.Thread(ctx, task)
+		if err != nil {
+			rt.log.Warn("work: fleetd could not say whether a follow-up arrived; it is not sent twice", zap.String("delivery", m.ID), zap.Error(err))
+			return fmt.Errorf("%w: fleetd could not say whether %s arrived", workclaim.ErrNoWay, m.ID)
+		}
+		for _, t := range thread {
+			if strings.Contains(t, mark) {
+				return nil // it arrived
+			}
+		}
+	}
+	if err := rt.store.KVSet(fleetTried, m.ID, task, 7*24*time.Hour); err != nil {
+		return err
+	}
+	return f.Followup(ctx, task, "karmax", text)
 }
 
 // workOneLog says once at start what one actor runs with.
