@@ -145,6 +145,10 @@ type wacliMessage struct {
 	MentionCount int `json:"mention_count"`
 	// FileName names a media message's file.
 	FileName string `json:"file_name"`
+	// EditOf and RevokeOf name the message an edit replaces or a "delete for
+	// everyone" takes back, when wacli says (message_type edit or revoke).
+	EditOf   string `json:"edit_of"`
+	RevokeOf string `json:"revoke_of"`
 }
 
 // WhatsAppChannel implements comms.Channel for WhatsApp via the local wacli
@@ -493,6 +497,15 @@ func (w *WhatsAppChannel) routeEventDone(env wacliWebhookEnvelope, done func(err
 			body = body + "\n" + marker
 		}
 	}
+	rev, isRevision := whatsappRevision(chatJID, msg)
+	if isRevision {
+		if !comms.Revisions() {
+			return routeDropped // as before the switch: not a new message
+		}
+		if rev.Kind == comms.RevisionDeleted {
+			body = "(deleted)"
+		}
+	}
 	if body == "" {
 		return routeDropped // truly empty / non-actionable (reaction, protocol message)
 	}
@@ -557,6 +570,12 @@ func (w *WhatsAppChannel) routeEventDone(env wacliWebhookEnvelope, done func(err
 		Timestamp: ts,
 	}
 	who.metadata(cm.Metadata)
+	if isRevision {
+		cm.Revision = rev
+		cm.Metadata["revision_of_id"] = firstNonEmpty(msg.EditOf, msg.RevokeOf)
+		// Only a signed webhook vouches for who edited or deleted.
+		cm.SenderUnverified = w.webhookSecret == ""
+	}
 
 	cm.Done = done
 
@@ -1086,4 +1105,16 @@ func (w *WhatsAppChannel) routeIncomingCall(env wacliWebhookEnvelope) {
 	default:
 		w.log.Warn("dropped an incoming call: the inbox is full", zap.String("peer", peer))
 	}
+}
+
+// whatsappRevision reads an edit or a "delete for everyone" from wacli's
+// message, naming the original as messageKey does.
+func whatsappRevision(chatJID string, msg wacliMessage) (comms.Revision, bool) {
+	switch {
+	case strings.TrimSpace(msg.EditOf) != "":
+		return comms.Revision{Kind: comms.RevisionEdited, Of: messageKey(chatJID, msg.EditOf)}, true
+	case strings.TrimSpace(msg.RevokeOf) != "":
+		return comms.Revision{Kind: comms.RevisionDeleted, Of: messageKey(chatJID, msg.RevokeOf)}, true
+	}
+	return comms.Revision{}, false
 }
