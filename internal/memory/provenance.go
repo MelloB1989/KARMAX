@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -276,9 +277,18 @@ const (
 // sweepSources drops the records of documents that ended without KARMAX, such
 // as a task the store expired.
 func (m *Manager) sweepSources(ctx context.Context, remote *gitloomBackend) error {
-	live, before := map[string]bool{docKey(m.namespace, notesDoc): true}, remote.clock()
+	// The records are read before the memories, and a fact is stored before its
+	// record: one whose memory is not listed has lost it, however new it is. A
+	// clock cannot tell, as all this may happen within its smallest step.
+	live, before := map[string]bool{docKey(m.namespace, notesDoc): true}, int64(math.MaxInt64)
 	if remote != nil {
-		before = before.Add(-sweepAge)
+		before = remote.clock().Add(-sweepAge).UnixMilli()
+	}
+	rows, err := m.db.MemorySourcesBefore(m.namespace, before)
+	if err != nil {
+		return err
+	}
+	if remote != nil {
 		all, err := remote.survey(ctx, 0)
 		if err != nil || len(all) == 0 {
 			return err // nothing at all is more likely a fault than the truth
@@ -303,10 +313,6 @@ func (m *Manager) sweepSources(ctx context.Context, remote *gitloomBackend) erro
 		for _, e := range all {
 			live[docKey(m.namespace, e.ID)] = true
 		}
-	}
-	rows, err := m.db.MemorySourcesBefore(m.namespace, before.UnixMilli())
-	if err != nil {
-		return err
 	}
 	var gone []string
 	for _, r := range rows {
