@@ -88,6 +88,9 @@ func (r Reader) Older(ctx context.Context, cutoff time.Time, limit int) ([]Memor
 // Load is one memory in full, nil for none.
 func (r Reader) Load(ctx context.Context, handle string) (*MemoryEntry, error) {
 	got, err := r.listed(ctx, "load", func() ([]MemoryEntry, error) {
+		if r.m.facing(handle) != nil {
+			return []MemoryEntry{{ID: handle}}, nil // listed says what is there
+		}
 		e, err := r.m.load(ctx, handle)
 		if err != nil || e == nil {
 			return nil, err
@@ -103,11 +106,39 @@ func (r Reader) Load(ctx context.Context, handle string) (*MemoryEntry, error) {
 // listed applies the rule to a list.
 func (r Reader) listed(ctx context.Context, what string, list func() ([]MemoryEntry, error)) ([]MemoryEntry, error) {
 	r.m.mu.Lock()
-	scopes := r.m.scopes
+	scopes, f := r.m.scopes, r.m.facts
 	r.m.mu.Unlock()
 	all, err := list()
-	if err != nil || scopes == ScopesOff || r.who.Operator {
+	if err != nil {
 		return all, err
+	}
+	if !f.on() {
+		return r.within(ctx, what, scopes, all)
+	}
+	// Facts have their own rule, and keep their places in the list.
+	plain, err := r.within(ctx, what, scopes, slices.DeleteFunc(slices.Clone(all), func(e MemoryEntry) bool { return IsFactPath(e.ID) }))
+	if err != nil {
+		return nil, err
+	}
+	left := map[string][]MemoryEntry{}
+	for _, e := range plain {
+		left[e.ID] = append(left[e.ID], e)
+	}
+	kept := all[:0:0]
+	for _, e := range all {
+		if IsFactPath(e.ID) {
+			kept = append(kept, e)
+		} else if l := left[e.ID]; len(l) > 0 {
+			kept, left[e.ID] = append(kept, l[0]), l[1:]
+		}
+	}
+	return f.listed(r.m, r.who, kept)
+}
+
+// within are the plain memories of a list that the asker may read.
+func (r Reader) within(ctx context.Context, what string, scopes Scoping, all []MemoryEntry) ([]MemoryEntry, error) {
+	if scopes == ScopesOff || r.who.Operator {
+		return all, nil
 	}
 	found := make([]SearchResult, len(all))
 	for i, e := range all {
@@ -207,6 +238,12 @@ func (r Reader) Tree() (string, error) {
 func (m *Manager) Shown(ctx context.Context, handle string) bool {
 	if handle == "" {
 		return false
+	}
+	if f := m.facing(handle); f != nil {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		sp, err := f.space(m.namespace)
+		return err == nil && sp.at(handle) != nil
 	}
 	if isNote(handle) {
 		n := m.noteStore()
