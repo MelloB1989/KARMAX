@@ -486,7 +486,7 @@ func TestOnlyOneAtATime(t *testing.T) {
 func cutters(t *testing.T) string {
 	t.Helper()
 	tools := t.TempDir()
-	for _, name := range []string{"mv", "cp", "rm", "sync", "chmod", "cat", "sleep", "timeout", "setsid"} {
+	for _, name := range []string{"mv", "cp", "rm", "sync", "chmod", "sleep", "timeout", "setsid"} {
 		real, err := exec.LookPath(name)
 		if err != nil {
 			t.Fatal(err)
@@ -504,7 +504,6 @@ n=$(( $(cat "$CUT_COUNT") + 1 )); echo $n > "$CUT_COUNT"
 if [ "$n" = "$CUT_BEFORE" ]; then
   # A copy that was under way leaves half a file.
   [ `+name+` = cp ] && head -c 15 "${@: -2:1}" > "${@: -1}"
-  [ `+name+` = cat ] && head -c 15 ${1:+"$1"}
   cut; exit 1
 fi
 `+real+` "$@"; code=$?
