@@ -41,6 +41,33 @@ func TestATurnThatSentIsNotTriedAgain(t *testing.T) {
 	}
 }
 
+// With Once, any tool is enough: a shell can send too, and says nothing of it.
+func TestATurnThatRunsOnceIsNotTriedAgainAfterAnyTool(t *testing.T) {
+	for _, once := range []bool{true, false} {
+		f := newClaudeFake(t)
+		for range 6 {
+			f.replies = append(f.replies, calls("", "shell_exec", `{"command":"send it"}`), refuses(503, "overloaded"))
+		}
+		f.replies = append(f.replies, says("Done."))
+		cfg := f.cfg()
+		cfg.Once = once
+		cfg.FallbackModels = []FallbackModel{{Provider: "anthropic", Model: "claude-other"}}
+		tool := &fakeTool{name: "shell.exec", res: tools.SuccessResult("ok")}
+		_, recs, _, err := NewSession(cfg, []tools.Tool{tool}).Chat(context.Background(), "send the invoice")
+		if ran := len(recs) == 1 && err != nil; ran != once {
+			t.Errorf("once %v: it ran %d times, %v", once, len(recs), err)
+		}
+	}
+	// And one that ran nothing is tried again as ever.
+	f := newClaudeFake(t)
+	f.replies = append(f.replies, refuses(503, "overloaded"), says("Thursday."))
+	cfg := f.cfg()
+	cfg.Once = true
+	if out, _, _, err := NewSession(cfg, nil).Chat(context.Background(), "when"); err != nil || out != "Thursday." {
+		t.Fatalf("%q, %v", out, err)
+	}
+}
+
 // One that only looked something up, or whose send was refused, is tried again
 // as before, and still says what ran when every try failed.
 func TestATurnThatSentNothingIsTriedAgain(t *testing.T) {

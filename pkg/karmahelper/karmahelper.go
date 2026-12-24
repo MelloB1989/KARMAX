@@ -80,6 +80,10 @@ type SessionConfig struct {
 	// run without thinking is asked again with it, once, and remembered.
 	// ThinkingAdaptive lets the model think as much as the question needs.
 	Thinking string
+	// Once makes any tool call the end of trying: when the model fails after
+	// one, the turn fails with what ran, instead of being started over on this
+	// model or the next. Without it only a tool known to send does that.
+	Once bool
 	// Whole makes a reply cut off at the output cap an error instead of a
 	// reply: half an answer that is parsed is worse than none.
 	Whole bool
@@ -207,6 +211,7 @@ type callRecorder struct {
 	calls []ToolCallRecord
 	// said: a tool sent something to somebody during this turn.
 	said bool
+	once bool // see SessionConfig.Once
 	// source is where the current turn came from.
 	source memory.Source
 }
@@ -243,16 +248,16 @@ func (c *callRecorder) add(r ToolCallRecord) {
 	c.calls, c.said = append(c.calls, r), c.said || r.said
 }
 
-// sent reports whether a tool sent something to somebody since the last reset.
-// Such a turn is not started over when its model fails: what went out would go
-// out again.
-func (c *callRecorder) sent() bool {
+// spent reports a turn that must not be started over when its model fails: a
+// tool sent something to somebody since the last reset, and it would go out
+// again. A session with Once does not tell tools apart: a shell sends too.
+func (c *callRecorder) spent() bool {
 	if c == nil {
 		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.said
+	return c.said || (c.once && len(c.calls) > 0)
 }
 
 // sends reports whether t is a tool that sends to people.
@@ -294,7 +299,7 @@ type ToolCallRecord struct {
 }
 
 func NewSession(cfg SessionConfig, agentTools []tools.Tool) *Session {
-	rec := &callRecorder{}
+	rec := &callRecorder{once: cfg.Once}
 	s := &Session{
 		cfg:   cfg,
 		tools: agentTools,
@@ -420,8 +425,8 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 		// normal 200 with a well-formed body, so nothing on the error path sees
 		// it — caught here or it reaches the operator verbatim.
 		if isPersonaBreak(resp.AIResponse) && len(resp.ToolCalls) == 0 {
-			if s.rec.sent() {
-				return "", s.rec.take(), TokenInfo{}, errors.New("model answered out of character after it had sent something")
+			if s.rec.spent() {
+				return "", s.rec.take(), TokenInfo{}, errors.New("model answered out of character after it had acted")
 			}
 			log.Printf("[karmahelper] the model answered as something other than this agent; retrying")
 			retry, rerr := chatWithRetry(ctx, kai, &s.history, 1, s.rec, gate)
@@ -466,7 +471,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 
 	// --- Try fallback models ---
 	for i, fb := range s.cfg.FallbackModels {
-		if s.rec.sent() {
+		if s.rec.spent() {
 			break
 		}
 		log.Printf("[karmahelper] trying fallback model %d: %s/%s", i+1, fb.Provider, fb.Model)
@@ -522,7 +527,7 @@ func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turn
 	// not know about the harness, the store, or the CLI it shells out to.
 	// Tools are the one thing that cannot cross over, so a session that lent
 	// tools fails rather than quietly answering without them.
-	if fn := transportFallback(); fn != nil && len(turnTools) == 0 && !s.rec.sent() && isTransportFailure(primaryErr) {
+	if fn := transportFallback(); fn != nil && len(turnTools) == 0 && !s.rec.spent() && isTransportFailure(primaryErr) {
 		log.Printf("[karmahelper] every model shares a dead transport; trying the out-of-band fallback")
 		if out, ferr := fn(ctx, userMessage); ferr == nil {
 			return CleanContent(out), nil, TokenInfo{}, nil
@@ -901,8 +906,8 @@ func chatWithRetry(ctx context.Context, kai engine, history *models.AIChatHistor
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
-			if rec.sent() {
-				return nil, fmt.Errorf("not tried again, because something was already sent: %w", lastErr)
+			if rec.spent() {
+				return nil, fmt.Errorf("not tried again, because its tools have already run: %w", lastErr)
 			}
 			backoff := time.Duration(1<<uint(attempt-1)) * time.Second // 1s, 2s, 4s
 			log.Printf("[karmahelper] retry %d/%d after %v (last error: %v)", attempt, maxRetries, backoff, lastErr)

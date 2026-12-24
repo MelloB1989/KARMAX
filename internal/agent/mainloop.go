@@ -55,6 +55,7 @@ func NewMainModelSession(cfg MainModelConfig, agentTools []tools.Tool, s *store.
 		Temperature:    cfg.Temperature,
 		MaxTokens:      cfg.MaxTokens,
 		FallbackModels: cfg.FallbackModels,
+		Once:           true,
 	}, agentTools)
 
 	// Load persisted chat history.
