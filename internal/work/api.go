@@ -157,6 +157,24 @@ type Helper struct {
 	Role    string `json:"role"`
 }
 
+// EarlierOwners counts owners who are no longer named, and says between which
+// times (Unix seconds) they lost the work.
+type EarlierOwners struct {
+	Count int   `json:"count"`
+	From  int64 `json:"from"`
+	To    int64 `json:"to"`
+}
+
+func (e *EarlierOwners) add(o EarlierOwners) {
+	switch {
+	case o.Count == 0:
+	case e.Count == 0:
+		*e = o
+	default:
+		*e = EarlierOwners{Count: e.Count + o.Count, From: min(e.From, o.From), To: max(e.To, o.To)}
+	}
+}
+
 // OwnerMove is an owner whose item was joined into another one, by hand or by
 // a change of the company map.
 type OwnerMove struct {
@@ -228,6 +246,8 @@ type Item struct {
 	Arrival Arrival `json:"arrival,omitzero"`
 	// OwnerMoves are the latest owners a join displaced or moved.
 	OwnerMoves []OwnerMove `json:"owner_moves,omitempty"`
+	// Earlier are the owners who lost the work and no longer fit there.
+	Earlier EarlierOwners `json:"earlier_owners,omitzero"`
 
 	NextStep   string    `json:"next_step"`
 	WaitingFor string    `json:"waiting_for"`

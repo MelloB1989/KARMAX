@@ -41,8 +41,10 @@ const (
 
 // foundBefore are worlds that showed a fault, played every time. What they
 // showed has a test of its own too, since the interleaving is never the same:
-// TestUntoldOwnersDoNotEndAnEpoch and TestAJoinCarriesADeadOwner.
-var foundBefore = []uint64{1798075023016188207, 1798075023016188360}
+// TestUntoldOwnersDoNotEndAnEpoch, TestAJoinCarriesADeadOwner,
+// TestWorkOfTwoPullRequestsIsOneWithEither and
+// TestNothingIsMadeOfAnItemThatHasYetToMove.
+var foundBefore = []uint64{1798075023016188207, 1798075023016188360, 1798079415679713532, 1798081685411078871}
 
 func TestRandomWork(t *testing.T) {
 	if s := os.Getenv("KARMAX_WORK_SEED"); s != "" {
@@ -339,6 +341,7 @@ type world struct {
 	// held is what each living session believes to have.
 	held map[string]map[string]int64
 	won  map[holding]string
+	last map[string]work.Item // as the step before left them
 }
 
 func (w *world) fail(format string, a ...any) {
@@ -712,9 +715,17 @@ func (w *world) settle(ops []op, rs []result, died bool, mine int) {
 	// Answers.
 	named := map[string]bool{} // items whose owner this step says something about
 	name := func(id string) {
-		named[id] = true
-		if it, ok := follow(id); ok {
-			named[it.ID] = true
+		// An old id leads to the item as long as it is there. A sweep in this
+		// step may have purged it after somebody used it.
+		for range 100 {
+			named[id] = true
+			if it, ok := follow(id); ok {
+				named[it.ID] = true
+				return
+			}
+			if id = w.last[id].JoinedInto; id == "" {
+				return
+			}
 		}
 	}
 	anything := false
@@ -881,6 +892,7 @@ func (w *world) settle(ops []op, rs []result, died bool, mine int) {
 			}
 		}
 	}
+	w.last = items
 	// Nothing without an owner goes unmentioned.
 	for _, it := range items {
 		if it.Status.Live() && it.Owner.Kind == "" && it.DeadOwners > 0 && !it.Told {
