@@ -47,8 +47,11 @@ const (
 // app's inbox. approve carries it out through the operator's own approval
 // path, and what it sends is reported after, like any turn's.
 type operatorMirror struct {
-	log    *zap.Logger
-	send   func(text string) error
+	log  *zap.Logger
+	send func(text string) error
+	// ask sends an approval, as a notice: another one's words are mostly the
+	// same, and it must not be taken for a repeat of it. Nil is send.
+	ask    func(text string) error
 	decide func(ctx context.Context, state any, q loopkit.Questions) (*loopkit.Decision, error)
 	policy policy.Policy
 	// approve decides a proposal as the policy (see installOperatorMirror).
@@ -353,13 +356,20 @@ func notificationItem(ev builtin.MirrorEvent, now time.Time) attention.Item {
 // deliver sends text to the operator's WhatsApp, marked in flight so its
 // echo is not mirrored back. It reports whether it went.
 func (m *operatorMirror) deliver(source, text string) bool {
-	if m.send == nil {
+	send := m.send
+	if m.ask != nil && strings.HasPrefix(source, "proposal:") {
+		send = m.ask
+	}
+	if send == nil {
 		return false
 	}
 	m.mu.Lock()
 	m.inFlight[text]++
 	m.mu.Unlock()
-	err := m.send(text)
+	err := send(text)
+	if errors.Is(err, comms.ErrDuplicateSend) && strings.HasPrefix(source, "proposal:") {
+		err = nil // word for word, so they have it
+	}
 	m.mu.Lock()
 	if m.inFlight[text]--; m.inFlight[text] <= 0 {
 		delete(m.inFlight, text)
@@ -637,7 +647,7 @@ func clip(s string, n int) string {
 // installOperatorMirror wires the mirror and re-registers the proactive notifier behind its guard.
 func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, send func(string) error) {
 	m := newOperatorMirror(rt.log.Named("opmirror"), send, rt.decide, rt.policy)
-	m.attention, m.db = rt.attention, s
+	m.attention, m.db, m.ask = rt.attention, s, rt.reportOperator
 	rt.mirror = m
 	// A proposal the policy clears goes through the operator's own approval
 	// path: decided once (whoever is first), carried out as a turn of the

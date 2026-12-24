@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/comms/commstest"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -579,5 +581,33 @@ func TestAQuotedYesIsNoYes(t *testing.T) {
 	}
 	if ok, told := c.says(p, "[replying to: shall I?] yes"); !ok {
 		t.Error(told)
+	}
+}
+
+// The guard against saying a thing twice takes two approvals for one, since most
+// of their words are the frame's. None may be lost to it.
+func TestEveryApprovalIsSent(t *testing.T) {
+	c := newChat(t)
+	ch := commstest.New("wa", "whatsapp")
+	m := comms.NewManager(bus.NewLog(c.db, store.DefaultWorkspace, zap.NewNop()), c.db, zap.NewNop())
+	if err := m.Register(ch, "main"); err != nil {
+		t.Fatal(err)
+	}
+	rt := &KarmaxRuntime{store: c.db, comms: m, log: zap.NewNop(), policy: policy.Default(),
+		messageOperator: func(text string) error { return m.SendFrom(comms.ProducerLoop, "wa", "op", text) },
+		reportOperator:  func(text string) error { return m.SendFrom(comms.ProducerNotice, "wa", "op", text) }}
+	rt.installOperatorMirror(c.db, "main", rt.messageOperator)
+	t.Cleanup(func() { builtin.SetMirrorHook(nil) })
+	c.m = rt.mirror
+	rent, bucket := c.pending("rent", "pay 5 to the landlord", time.Hour), c.pending("bucket", "delete the old bucket", time.Hour)
+	c.m.handle(shownEvent(rent))
+	c.m.handle(shownEvent(bucket))
+	for range 2 { // the second time the list is there already
+		if _, told := c.says(rent, "yes"); !strings.Contains(told, "Their chat has a message") {
+			t.Error(told)
+		}
+	}
+	if sent := ch.Sent(); len(sent) != 3 {
+		t.Errorf("%d of 3 messages: %+v", len(sent), sent)
 	}
 }
