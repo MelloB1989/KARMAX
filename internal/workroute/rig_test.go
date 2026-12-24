@@ -94,6 +94,8 @@ type rig struct {
 	mapped  map[string]bool
 	wobble  []float64 // added to each successive answer about one event
 	thisAsk int
+	again   float64 // the answer about a message on finished work
+	agains  []againState
 }
 
 func newRig(t testing.TB) *rig {
@@ -144,6 +146,10 @@ func (g *rig) decide(ctx context.Context, state any, qs loopkit.Questions) (*loo
 	}
 	if g.fail != nil {
 		return nil, g.fail
+	}
+	if st, ok := state.(againState); ok {
+		g.agains = append(g.agains, st)
+		return &loopkit.Decision{Model: g.model, Answers: map[string]loopkit.Answer{againID: {Noul: g.again}}}, nil
 	}
 	st := state.(askState)
 	g.seen = append(g.seen, st)

@@ -91,10 +91,12 @@ type Decision struct {
 	How    work.How       `json:"how"`
 	Links  []work.Related `json:"links,omitempty"`
 	// Seen is every item asked about and what the model gave it.
-	Seen   []work.Related `json:"seen,omitempty"`
-	Model  string         `json:"model,omitempty"`
-	Asked  int            `json:"asked,omitempty"`
-	Reason string         `json:"reason,omitempty"`
+	Seen  []work.Related `json:"seen,omitempty"`
+	Model string         `json:"model,omitempty"`
+	Asked int            `json:"asked,omitempty"`
+	// Again is how surely a message about finished work needs it taken up again.
+	Again  float64 `json:"again,omitempty"`
+	Reason string  `json:"reason,omitempty"`
 }
 
 const (
@@ -160,6 +162,9 @@ func (r *Router) Route(ctx context.Context, ev Event) (Result, error) {
 			if p.Created {
 				d = Decision{How: work.Started}
 			}
+			if err := r.again(ctx, ev, &d, &p, CallsPerDay); err != nil {
+				return Result{}, err
+			}
 			return r.finish(ctx, row, d, p)
 		}
 		var kept bool
@@ -176,6 +181,9 @@ func (r *Router) Route(ctx context.Context, ev Event) (Result, error) {
 	}
 	p, err := r.apply(ctx, ev, &d)
 	if err != nil {
+		return Result{}, err
+	}
+	if err := r.again(ctx, ev, &d, &p, CallsPerDay); err != nil {
 		return Result{}, err
 	}
 	return r.finish(ctx, row, d, p)

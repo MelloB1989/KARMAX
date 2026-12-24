@@ -37,6 +37,8 @@ type Event struct {
 	// answers puts it on an item; it is linked at most. named is what it names.
 	Unverified bool
 	named      []work.Mention
+	// comment: what a person wrote on a system's object.
+	comment bool
 
 	Text, From, Where string
 }
@@ -111,6 +113,7 @@ func FromBus(evt bus.Event) (Event, Skip) {
 		// Whose repository it names is only its word, too.
 		ev.Mentions, ev.Refs, ev.Arrival.Owners = nil, nil, nil
 	}
+	ev.Quiet = ev.personal()
 	return ev, ""
 }
 
@@ -183,6 +186,8 @@ func fromAccount(evt bus.Event, src sources.Event) (Event, Skip) {
 	}
 	ev.Text = strings.TrimSpace(src.Title + "\n" + src.Summary)
 
+	ev.comment = str("comment_author") != ""
+
 	number, _ := strconv.Atoi(str("number"))
 	repo := str("repo")
 	switch {
@@ -250,7 +255,7 @@ func fromTracker(evt bus.Event) (Event, Skip) {
 	if source == "" || ref == "" {
 		return Event{}, SkipNoRef
 	}
-	ev := Event{Object: true, From: str("actor"), Where: source + " " + project,
+	ev := Event{Object: true, comment: str("kind") == "comment", From: str("actor"), Where: source + " " + project,
 		Text: strings.TrimSpace(str("title") + "\n" + first(str("body"), str("summary")))}
 	ev.Event = work.Event{At: evt.Timestamp, What: strings.TrimSpace(source + " " + str("kind") + " " + str("action")),
 		Title: strings.TrimSpace(str("title") + " (" + project + ref + ")"), Audience: work.AudienceOperator}
