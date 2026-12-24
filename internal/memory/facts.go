@@ -469,8 +469,12 @@ func (f *facts) subject(sp *space, src Source, c Claim) string {
 	}
 	name := sp.meant(c.About, f.off)
 	if f.People != nil && f.off&RuleIdentity == 0 {
-		if of := f.People.Named(name); len(of) == 1 {
+		switch of := f.People.Named(name); len(of) {
+		case 0:
+		case 1:
 			return of[0].ID
+		default:
+			return "one of:" + normal(name) // nobody can say which, so none of them
 		}
 	}
 	return "name:" + normal(name)

@@ -375,6 +375,7 @@ func lines(got string, n int, want ...string) error {
 
 func TestTwoPeopleWithOneName(t *testing.T) {
 	b := newFacts(t, FactsTold, 0)
+	b.m.reconcile = sameWords{"desk"} // to it, all are one question
 	desk := func(login, v string) Claim {
 		return Claim{About: "Sam Lee", Handle: login, What: "desk", Value: v, Text: "Sam Lee sits at desk " + v + ".", Kind: KindStated}
 	}

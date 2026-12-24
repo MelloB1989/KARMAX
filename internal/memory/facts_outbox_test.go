@@ -332,6 +332,56 @@ func TestALaterEndReachesTheStore(t *testing.T) {
 	})
 }
 
+// The store took a value and never its end. Its message is deleted: the value
+// must leave the store, and the queue.
+func TestADeletedFactLeavesWhateverWasRefused(t *testing.T) {
+	r := newFactsRig(t)
+	first := r.message("ana", host("alder", KindStated))
+	r.learn(first)
+	r.settle()
+	r.clock.advance(10 * day)
+	r.st.set(func() {
+		r.st.refuse = func(c string) int {
+			if strings.HasPrefix(c, "Earlier") {
+				return http.StatusUnprocessableEntity
+			}
+			return 0
+		}
+	})
+	r.learn(r.message("bo", host("birch", KindChanged)))
+	r.minutes(30)
+	if f := r.files(); !strings.HasPrefix(f["alder"], "The staging host") {
+		t.Fatalf("the store has %q; the test needs the end refused", f)
+	}
+	if err := r.m.Unsay(context.Background(), first.Source); err != nil {
+		t.Fatal(err)
+	}
+	r.minutes(30)
+	if f := r.files(); len(f) != 1 || f["birch"] == "" {
+		t.Errorf("the store has %q", f)
+	}
+	var left int
+	if err := r.db.DB().QueryRow(`SELECT COUNT(*) FROM memory_outbox WHERE status NOT IN ('saved', 'settled') AND entry LIKE '%alder%'`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d rows still hold it, %v", left, err)
+	}
+}
+
+// Two changes within a day: what is so goes first all the same.
+func TestTheEndGoesLastWithinADayToo(t *testing.T) {
+	r := newFactsRig(t)
+	r.learn(r.message("ana", host("alder", KindStated)))
+	r.settle()
+	r.st.set(func() { r.st.posts = nil })
+	r.clock.advance(time.Hour)
+	r.learn(r.message("bo", host("birch", KindChanged)))
+	r.settle()
+	r.st.set(func() {
+		if len(r.st.posts) < 2 || !strings.Contains(r.st.last[r.st.posts[0]].Content, "is birch") {
+			t.Errorf("sent %v", r.st.posts)
+		}
+	})
+}
+
 func TestARefusedFactIsStillKnown(t *testing.T) {
 	r := newFactsRig(t)
 	r.alderInStore()
@@ -396,9 +446,9 @@ func (f deciderFunc) Reconcile(context.Context, MemoryEntry, []Candidate) (Decis
 // The rules send through the outbox with its switch unset, and other writes go
 // as they did.
 func TestTheFactoryStartsTheSenderForFacts(t *testing.T) {
-	r := newOutRig(t)
 	t.Setenv("KARMAX_MEMORY_OUTBOX", "")
 	for _, before := range []bool{true, false} {
+		r := newOutRig(t)
 		f := NewFactory(t.TempDir(), r.db, zap.NewNop())
 		use := func() { f.UseFacts(FactsConfig{Mode: FactsTold, People: newOffice()}) }
 		if before {

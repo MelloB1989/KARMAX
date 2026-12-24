@@ -225,14 +225,18 @@ func (o *outbox) row(m *Manager, kind, path string, e MemoryEntry, was []string)
 	}
 	later := row{entry: e, was: was}
 	for _, u := range unsaved {
-		if u.Path != path || !(mootBy(u, later) || kind == rowAnswer && u.Kind == rowAnswer && later.adds()) {
+		if u.Path != path {
+			continue
+		}
+		if kind == rowAnswer { // it replaces or removes the document whole, whichever of these the store has
+			moot = append(moot, u.ID)
+			was = slices.Concat(was, u.was, u.added())
+			continue
+		}
+		if !mootBy(u, later) {
 			continue
 		}
 		moot = append(moot, u.ID)
-		if kind == rowAnswer { // the document is replaced whole, by the last one
-			was = append(was, u.was...)
-			was = append(was, u.added()...)
-		}
 		if e.Role == roleEdit {
 			// The fact it rewords was never stored, so it brings the rest too.
 			full := u.entry
