@@ -1661,6 +1661,10 @@ func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
 	if rt.delegationToTask(evt) {
 		return nil
 	}
+	if !rt.workActs(a, evt) {
+		// The matter's owner has it (workone.go): no turn here.
+		return nil
+	}
 	if !rt.openTurn(evt) {
 		// Already in flight — a redelivery of something still running.
 		return nil

@@ -51,6 +51,8 @@ type Agent struct {
 	// names the item an event is about. See lanes.go.
 	lanes    *lanes
 	itemFor  func(context.Context, bus.Event) string
+	matterOf func(context.Context, bus.Event) string // matter.go
+	workNote func(bus.Event) string                  // matter.go
 	laneDeps laneDeps
 	shadow   *laneShadow // see laneshadow.go; nil is none
 
@@ -1175,7 +1177,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		userPrompt = batchPrompt(in.events, recentMem)
 		a.noteAccounts(in.events)
 	}
-	userPrompt = beforeNote(in.batch) + userPrompt + redeliveredNote(in.batch)
+	userPrompt = beforeNote(in.batch) + a.workNoteOf(in.events) + userPrompt + redeliveredNote(in.batch)
 
 	// Inject coding session context
 	sessionCtx := a.buildSessionContext()
@@ -1270,7 +1272,9 @@ func (a *Agent) handleTurn(in turnInput) error {
 		}
 		turnCtx = WithLateReply(turnCtx, late)
 		turnCtx = a.laneContext(turnCtx, in.batch)
+		turnCtx, leaveMatter := a.matterContext(turnCtx, in.events)
 		response, toolCalls, err := brain.ProcessMessageWithheld(turnCtx, userPrompt, lent, nil)
+		leaveMatter()
 		answered.Store(err == nil)
 		turnCancel()
 		ackCancel()

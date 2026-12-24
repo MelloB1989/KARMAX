@@ -1,0 +1,409 @@
+package workclaim
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/work"
+	"go.uber.org/zap"
+)
+
+// Exactly one of two acts on an event: the item's owner, or today's route
+// (whoever the event went to before there were owners). Which one is one row,
+// written in one transaction of the work store and changed only by comparing
+// it first, so that a crash or a second process leaves one actor: never none,
+// for a promise to the owner ends at its deadline, and never two, for whoever
+// moves the row second sees that it moved.
+
+const (
+	actorGroup = "workactor"
+	actorKept  = 30 * 24 * time.Hour
+
+	// WhoOwner and WhoRoute are who acts on an event.
+	WhoOwner = "owner"
+	WhoRoute = "route"
+
+	// takeUp is how long the owner has to take up news that asks nothing;
+	// answerWait how long a person who asked waits for the owner's answer
+	// (harness: work.answer_wait; KARMAX_WORK_ANSWER_WAIT); settleWait how
+	// long today's route waits for the item's owner to be known.
+	takeUp     = 30 * time.Minute
+	answerWait = 10 * time.Minute
+	settleWait = 6 * time.Second
+)
+
+// ActorRow is who acts on one event.
+type ActorRow struct {
+	Who   string `json:"who"`
+	Owner string `json:"owner,omitempty"` // the owner as named when it was promised
+	Item  string `json:"item,omitempty"`
+	Log   string `json:"log,omitempty"`
+	Due   int64  `json:"due,omitempty"` // a promise to the owner ends then
+	Ask   bool   `json:"ask,omitempty"` // somebody waits for an answer
+	Took  bool   `json:"took,omitempty"`
+	Spoke string `json:"spoke,omitempty"` // who answered: WhoOwner or WhoRoute
+	Why   string `json:"why,omitempty"`   // why today's route has it
+	Late  bool   `json:"late,omitempty"`  // the owner was told it came too late
+	// Redo: today's route has it after its first turn was silent, and is
+	// still to be given it. Cleared once given, so a crash in between gives
+	// it again (today's route opens one turn per event, so never twice).
+	Redo bool `json:"redo,omitempty"`
+	// Held: the operator holds the item. KARMAX stops acting on what does not
+	// ask anything; a person who asks still gets an answer in time.
+	Held bool `json:"held,omitempty"`
+}
+
+// kept: an owner's promise that is still good at now.
+func (r ActorRow) kept(now time.Time) bool {
+	if r.Who != WhoOwner {
+		return false
+	}
+	if r.Ask {
+		return r.Spoke == WhoOwner || now.Unix() < r.Due
+	}
+	return r.Took || r.Held || now.Unix() < r.Due
+}
+
+// Verdict is what today's route is to do with an event.
+type Verdict string
+
+const (
+	// Acts: today's route acts on it, as it always has.
+	Acts Verdict = "act"
+	// Silent: the owner acts. Today's route reads, stores and remembers the
+	// event, and sends and does nothing.
+	Silent Verdict = "silent"
+	// Undecided: nobody has decided yet; ask again, or Claim it.
+	Undecided Verdict = "undecided"
+)
+
+// Router acts on an event by today's route after its first turn was silent:
+// the owner could not be reached, or did not take it up in time. Why names
+// the owner and what became of the promise; it is KARMAX's own words.
+type Router interface {
+	RouteActs(ctx context.Context, item, event, log, why string) error
+}
+
+// turnKey is what today's route knows an event by: its line in the event log
+// when it has one, else the event's own id.
+func turnKey(event, log string) string {
+	if log != "" {
+		return log
+	}
+	return event
+}
+
+func actorKey(event string) string { return event }
+
+func (d *Desk) actor(t *store.WorkTx, event string) (ActorRow, bool, error) {
+	raw, found, err := t.KVGet(actorGroup, actorKey(event))
+	if err != nil || !found {
+		return ActorRow{}, false, err
+	}
+	var r ActorRow
+	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+		return ActorRow{}, false, fmt.Errorf("workclaim: the actor of %s: %w", event, err)
+	}
+	return r, true, nil
+}
+
+func (d *Desk) putActor(t *store.WorkTx, event string, r ActorRow) error {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return t.KVSet(actorGroup, actorKey(event), string(b), actorKept)
+}
+
+// change runs f on the row of an event in one transaction; f says whether to
+// write it back.
+func (d *Desk) change(event string, f func(r *ActorRow, found bool) bool) (out ActorRow, found bool, err error) {
+	if err := d.killed("actor"); err != nil {
+		return ActorRow{}, false, err
+	}
+	defer func() {
+		if err == nil {
+			err = d.killed("actor written")
+		}
+	}()
+	err = d.st.WorkTx(func(t *store.WorkTx) error {
+		r, ok, err := d.actor(t, event)
+		if err != nil {
+			return err
+		}
+		found = ok
+		if f(&r, ok) {
+			if err := d.putActor(t, event, r); err != nil {
+				return err
+			}
+			found = true
+		}
+		out = r
+		return nil
+	})
+	return out, found, err
+}
+
+// Who is the row of an event as it is; no Who when nothing is decided.
+func (d *Desk) Who(event string) (ActorRow, error) {
+	var r ActorRow
+	if !d.On() || !d.o.OneActor || event == "" {
+		return r, nil
+	}
+	err := d.st.WorkRead(func(t *store.WorkTx) (err error) {
+		r, _, err = d.actor(t, event)
+		return err
+	})
+	return r, err
+}
+
+func (d *Desk) limits() (take, answer time.Duration) {
+	take, answer = d.o.TakeUp, d.o.AnswerWait
+	if take <= 0 {
+		take = takeUp
+	}
+	if answer <= 0 {
+		answer = answerWait
+	}
+	return take, answer
+}
+
+// promise gives an event to its owner, unless today's route has it already;
+// it returns the row as it is after.
+func (d *Desk) promise(it work.Item, a Arrival) (ActorRow, error) {
+	take, answer := d.limits()
+	now := d.o.Now()
+	r, _, err := d.change(turnKey(a.Event, a.Log), func(r *ActorRow, found bool) bool {
+		if found {
+			return false
+		}
+		due := now.Add(take)
+		if a.Person {
+			due = now.Add(answer)
+		}
+		*r = ActorRow{Who: WhoOwner, Owner: named(it.Owner), Item: it.ID, Log: a.Log, Due: due.Unix(), Ask: a.Person, Held: it.Owner.Kind == work.Operator}
+		return true
+	})
+	return r, err
+}
+
+// routeHas writes that today's route acts on an event, unless the owner's
+// promise holds; it returns the row as it is after.
+// With force the owner's promise ends whatever it says: the owner cannot be reached.
+func (d *Desk) routeHas(item, event, log, why string, force bool) (ActorRow, bool, error) {
+	now := d.o.Now()
+	moved := false
+	r, _, err := d.change(turnKey(event, log), func(r *ActorRow, found bool) bool {
+		switch {
+		case !found:
+			*r = ActorRow{Who: WhoRoute, Item: item, Log: log, Why: why}
+		case r.Who == WhoOwner && r.Spoke == "" && (force || !r.kept(now)):
+			r.Who, r.Why, r.Redo = WhoRoute, why, true
+		default:
+			return false
+		}
+		moved = true
+		return true
+	})
+	return r, moved, err
+}
+
+// Turn is asked by today's route before it acts on an event of the log.
+// With claims off it is always Acts, and nothing is read or written.
+func (d *Desk) Turn(ctx context.Context, event string) Verdict {
+	if !d.On() || !d.o.OneActor || event == "" {
+		return Acts
+	}
+	r, err := d.Who(event)
+	if err != nil {
+		d.log.Warn("work: who acts on an event could not be read; today's route acts", zap.String("event", event), zap.Error(err))
+		return Acts
+	}
+	switch {
+	case r.Who == "":
+		return Undecided
+	case r.Who == WhoRoute:
+		return Acts
+	case r.kept(d.o.Now()):
+		return Silent
+	}
+	return d.Claim(ctx, "", event, "", "the owner did not take it up in time")
+}
+
+// Claim makes today's route the actor of an event nobody decided on, or whose
+// owner let the promise lapse. Acts when it is today's route's now.
+func (d *Desk) Claim(ctx context.Context, item, event, log, why string) Verdict {
+	if !d.On() || !d.o.OneActor || event == "" {
+		return Acts
+	}
+	r, _, err := d.routeHas(item, event, log, why, false)
+	if err != nil {
+		d.log.Warn("work: today's route could not claim an event; it acts", zap.String("event", event), zap.Error(err))
+		return Acts
+	}
+	if r.Who == WhoRoute {
+		return Acts
+	}
+	return Silent
+}
+
+// Settle is how long today's route waits for an event's owner to be known
+// before it claims the event.
+func (d *Desk) Settle() time.Duration {
+	if d.o.SettleWait > 0 {
+		return d.o.SettleWait
+	}
+	return settleWait
+}
+
+// took marks that the owner has news in hand, once it was given: false when
+// today's route had the event by then.
+func (d *Desk) took(m Message) (bool, ActorRow, error) {
+	if m.Event == "" {
+		return true, ActorRow{}, nil
+	}
+	now := d.o.Now()
+	r, _, err := d.change(turnKey(m.Event, m.Log), func(r *ActorRow, found bool) bool {
+		switch {
+		case !found:
+			return false // decided before rows were kept: as it was
+		case r.Who == WhoOwner && r.kept(now) && !r.Took:
+			r.Took = true
+			return true
+		}
+		return false
+	})
+	if err != nil {
+		return false, r, err
+	}
+	return r.Who != WhoRoute, r, nil
+}
+
+// Speak is asked before an answer to an event goes out: true for the one
+// that may answer. who is WhoOwner or WhoRoute. The first to ask while it is
+// theirs answers; the same one may send more than one message.
+func (d *Desk) Speak(ctx context.Context, event, who string) bool {
+	if !d.On() || !d.o.OneActor || event == "" {
+		return true
+	}
+	now := d.o.Now()
+	ok := false
+	_, _, err := d.change(event, func(r *ActorRow, found bool) bool {
+		if !found {
+			ok = true
+			return false
+		}
+		if r.Spoke != "" {
+			ok = r.Spoke == who
+			return false
+		}
+		mine := r.Who == who
+		if who == WhoRoute && r.Who == WhoOwner && !r.kept(now) {
+			r.Who, r.Why, mine = WhoRoute, "the owner did not answer in time", true
+		}
+		if !mine {
+			return false
+		}
+		r.Spoke, ok = who, true
+		return true
+	})
+	if err != nil {
+		d.log.Warn("work: who may answer could not be read; nobody answers until it can", zap.String("event", event), zap.Error(err))
+		return false
+	}
+	return ok
+}
+
+// overdue hands to today's route the events whose owner let the promise
+// lapse, and tells the late owner.
+func (d *Desk) overdue(ctx context.Context) error {
+	rows, err := d.st.KVList(actorGroup)
+	if err != nil {
+		return err
+	}
+	now := d.o.Now()
+	var failed []error
+	for _, kv := range rows {
+		var r ActorRow
+		if json.Unmarshal([]byte(kv.Value), &r) != nil {
+			continue
+		}
+		if r.Who == WhoRoute && r.Redo {
+			failed = append(failed, d.routeActs(ctx, r, kv.Key))
+			continue
+		}
+		if r.Who != WhoOwner || r.kept(now) {
+			continue
+		}
+		why := r.Owner + " did not take it up in time"
+		if r.Ask {
+			why = r.Owner + " did not answer in time"
+		}
+		after, moved, err := d.routeHas(r.Item, kv.Key, "", why, false)
+		if err != nil || !moved {
+			failed = append(failed, err)
+			continue
+		}
+		failed = append(failed, d.routeActs(ctx, after, kv.Key))
+	}
+	return errors.Join(failed...)
+}
+
+// routeActs gives an event to today's route again, now that it is its own,
+// and tells the owner who had it, if they had taken it up.
+func (d *Desk) routeActs(ctx context.Context, r ActorRow, event string) error {
+	var failed []error
+	if router, ok := d.o.Hands.(Router); ok {
+		failed = append(failed, router.RouteActs(ctx, r.Item, event, r.Log, r.Why))
+	}
+	if len(failed) == 0 || failed[0] == nil {
+		_, _, err := d.change(event, func(r *ActorRow, found bool) bool {
+			if !found || !r.Redo {
+				return false
+			}
+			r.Redo = false
+			return true
+		})
+		failed = append(failed, err)
+	}
+	if r.Took && r.Item != "" {
+		failed = append(failed, d.keep(Message{ID: deliveryID("late", r.Item, event), Kind: Late, Item: r.Item, Event: event, Log: r.Log,
+			Say: "Today's route has answered this one (" + r.Why + "). For your information: do not answer it, and do not act on it."}))
+	}
+	return errors.Join(failed...)
+}
+
+// meanwhile counts the events of an item the operator had while they held it.
+func (d *Desk) meanwhile(item string) int {
+	if !d.o.OneActor {
+		return 0
+	}
+	rows, err := d.st.KVList(actorGroup)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, kv := range rows {
+		var r ActorRow
+		if json.Unmarshal([]byte(kv.Value), &r) == nil && r.Item == item && strings.HasPrefix(r.Owner, string(work.Operator)) {
+			n++
+		}
+	}
+	return n
+}
+
+// errKilled is a test's crash: the desk stops where it is, and a new one
+// carries on from what is stored.
+var errKilled = errors.New("workclaim: killed")
+
+func (d *Desk) killed(at string) error {
+	if d.o.kill != nil && d.o.kill(at) {
+		return errKilled
+	}
+	return nil
+}

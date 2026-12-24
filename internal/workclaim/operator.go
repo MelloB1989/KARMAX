@@ -77,8 +77,11 @@ func (d *Desk) GiveBack(ctx context.Context, item string) (work.Item, error) {
 	if err != nil || !d.On() {
 		return it, err
 	}
-	return it, d.send(ctx, Message{ID: deliveryID("yours", it.ID, fmt.Sprint(it.Epoch)), Kind: Yours, Item: it.ID, About: it.Title,
-		Say: "The operator gave this work back. Read the item, see what they changed, claim it and carry on."})
+	say := "The operator gave this work back. Read the item, see what they changed, claim it and carry on."
+	if n := d.meanwhile(it.ID); n > 0 {
+		say += fmt.Sprintf(" %d event(s) came while they had it; they are on the item, and none was answered by you.", n)
+	}
+	return it, d.send(ctx, Message{ID: deliveryID("yours", it.ID, fmt.Sprint(it.Epoch)), Kind: Yours, Item: it.ID, About: it.Title, Say: say})
 }
 
 // Act is something the operator was seen to do: a commit or push on a branch,
