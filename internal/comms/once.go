@@ -38,6 +38,10 @@ type Outgoing struct {
 	Thread   string // the thread within Target, when there is one
 	Text     string // what the person reads; for a file, its name
 	Producer string // who in KARMAX sends it (ProducerStatus, ProducerNotice, …)
+	// Key, when set, is what makes this send itself beyond its words: a
+	// file's content hash, a reminder's id. Two sends with different keys are
+	// two messages, and the near-duplicate check is skipped.
+	Key string
 	// Check, when set, asks the provider whether this message went out since
 	// a moment: how an unknown outcome is settled instead of resent blindly.
 	Check func(ctx context.Context, since time.Time) (delivered bool, err error)
@@ -58,11 +62,47 @@ type SendRecord struct {
 	Turn                                   string
 	State                                  SendState
 	At                                     time.Time
+	// Told is set once the operator has been told that this send's outcome
+	// is unknown and its entry ran out.
+	Told bool `json:",omitempty"`
 }
 
-// sendsGroup holds the ledger; an entry lives as long as an identical message
-// counts as a repeat.
+// sendsGroup holds the ledger. A sent entry lives as long as an identical
+// message counts as a repeat; a pending or unknown one for unknownKeep.
 const sendsGroup = "comms.sends"
+
+// unsettledGroup holds every send whose outcome is not known yet: pending at
+// the provider, or unknown. It outlives the sent-message window, so a send of
+// unknown outcome is not resent when that window passes; after six hours the
+// operator is told, and the entry expires after unsettledKept, when the
+// store's purge removes it (a later identical send is then a new message).
+const unsettledGroup = "comms.sends.unsettled"
+
+const (
+	// unknownKeep is how long a send whose outcome is unknown is refused
+	// quietly; after it the operator is told, once.
+	unknownKeep = 6 * time.Hour
+	// unsettledKept is how long an unsettled send is kept.
+	unsettledKept = 30 * 24 * time.Hour
+	// inFlight is how long a pending send is taken to be at the provider
+	// still, in this process or another, before it counts as unknown.
+	inFlight = 5 * time.Minute
+)
+
+type sendKeyKey struct{}
+
+// WithSendKey gives every send under ctx a key of its own (see
+// Outgoing.Key): a reminder or a scheduled post that repeats its words on
+// purpose names each occurrence, so it is not refused as a repeat.
+func WithSendKey(ctx context.Context, key string) context.Context {
+	return context.WithValue(ctx, sendKeyKey{}, key)
+}
+
+// SendKeyOf is the key WithSendKey set; "".
+func SendKeyOf(ctx context.Context) string {
+	k, _ := ctx.Value(sendKeyKey{}).(string)
+	return k
+}
 
 type turnKey struct{}
 
@@ -104,6 +144,7 @@ func (p *Pending) Done(err error) {
 	switch {
 	case err == nil:
 		p.write(SendSent)
+		p.settle()
 	case errors.Is(err, ErrUnknownOutcome) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 		timedOut(err):
 		p.write(SendUnknown)
@@ -111,6 +152,14 @@ func (p *Pending) Done(err error) {
 		if derr := p.m.store.KVDelete(sendsGroup, p.key); derr != nil {
 			p.m.log.Warn("could not clear a failed send from the ledger", zap.Error(derr))
 		}
+		p.settle()
+	}
+}
+
+// settle takes the send off the unsettled list: its outcome is known.
+func (p *Pending) settle() {
+	if err := p.m.store.KVDelete(unsettledGroup, p.key); err != nil {
+		p.m.log.Warn("could not settle a send in the ledger", zap.Error(err))
 	}
 }
 
@@ -126,6 +175,11 @@ func (p *Pending) write(state SendState) {
 	raw, _ := json.Marshal(p.record)
 	if err := p.m.store.KVSet(sendsGroup, p.key, string(raw), identicalWindow); err != nil {
 		p.m.log.Warn("could not write a send to the ledger", zap.String("state", string(state)), zap.Error(err))
+	}
+	if state != SendSent {
+		if err := p.m.store.KVSet(unsettledGroup, p.key, string(raw), keptFor(p.record.At)); err != nil {
+			p.m.log.Warn("could not write an unsettled send to the ledger", zap.Error(err))
+		}
 	}
 }
 
@@ -147,12 +201,18 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 	if m == nil || !SendOnce() {
 		return &Pending{}, nil
 	}
-	norm := normalizeMessage(o.Text)
-	if norm == "" || strings.TrimSpace(o.Target) == "" {
+	if o.Key == "" {
+		o.Key = SendKeyOf(ctx)
+	}
+	words := normalizeMessage(o.Text)
+	if o.Key != "" {
+		words = strings.TrimSpace(o.Text)
+	}
+	if words == "" || strings.TrimSpace(o.Target) == "" {
 		return &Pending{}, nil
 	}
 	sum := sha256.Sum256([]byte(strings.ToLower(o.Service) + "\x00" + strings.ToLower(o.Account) + "\x00" +
-		o.Target + "\x00" + o.Thread + "\x00" + norm))
+		o.Target + "\x00" + o.Thread + "\x00" + words + "\x00" + o.Key))
 	key := hex.EncodeToString(sum[:16])
 	if !m.guard.reserve(key, time.Now()) {
 		return nil, fmt.Errorf("%w: an identical message to %s is being sent right now", ErrDuplicateSend, o.Target)
@@ -169,27 +229,85 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 		p.key = ""
 		return p, nil
 	}
-	if prev, ok := m.ledger(key); ok {
-		switch prev.State {
-		case SendSent:
-			return refuse(fmt.Errorf("%w: an identical message went to %s %s ago", ErrDuplicateSend, o.Target, humanAge(time.Since(prev.At))))
-		case SendPending, SendUnknown:
+	// A send whose outcome is not known yet holds its key until it is.
+	if raw, found, _ := m.store.KVGet(unsettledGroup, key); found {
+		var prev SendRecord
+		if json.Unmarshal([]byte(raw), &prev) == nil {
+			if prev.State == SendPending && time.Since(prev.At) < inFlight {
+				// Another process is at the provider with it, or one
+				// stopped there: either way this one does not send it.
+				return refuse(fmt.Errorf("%w: an identical message to %s is being sent by another process, or was when one stopped, "+
+					"at %s; do not send it again yet", ErrUnknownOutcome, o.Target, prev.At.Format(time.RFC3339)))
+			}
 			delivered, known := m.lookUp(ctx, o, prev.At)
 			switch {
-			case !known:
-				return refuse(fmt.Errorf("%w: an identical message to %s may already have gone at %s, and there is no way to check; "+
-					"ask the person or look before sending it again", ErrUnknownOutcome, o.Target, prev.At.Format(time.RFC3339)))
-			case delivered:
+			case known && delivered:
 				p.write(SendSent)
+				p.settle()
 				return refuse(fmt.Errorf("%w: an identical message reached %s at %s", ErrDuplicateSend, o.Target, prev.At.Format(time.RFC3339)))
+			case known:
+				// The provider does not have it: settled as not sent.
+				p.settle()
+				_ = m.store.KVDelete(sendsGroup, key)
+			default:
+				if time.Since(prev.At) > unknownKeep && !prev.Told {
+					prev.Told = true
+					p.record = prev
+					p.write(prev.State)
+					m.tellUnknown(prev)
+				}
+				return refuse(fmt.Errorf("%w: an identical message to %s may already have gone at %s, and there is no way to check; "+
+					"ask the person or tell the operator before sending it again", ErrUnknownOutcome, o.Target, prev.At.Format(time.RFC3339)))
 			}
 		}
 	}
-	if why, dup := m.recentlySaid(o.Target, o.Text, o.Producer == ProducerNotice); dup {
-		return refuse(fmt.Errorf("%w: %s", ErrDuplicateSend, why))
+	// The claim is made in the database, so two processes sending the same
+	// message cannot both pass.
+	raw, _ := json.Marshal(p.record)
+	won, _, err := m.store.KVClaim(sendsGroup, key, string(raw), identicalWindow)
+	switch {
+	case err != nil:
+		m.log.Warn("could not claim a send in the ledger; sending as before", zap.Error(err))
+	case !won:
+		prev, _ := m.ledger(key)
+		if prev.State == SendSent {
+			return refuse(fmt.Errorf("%w: an identical message went to %s %s ago", ErrDuplicateSend, o.Target, humanAge(time.Since(prev.At))))
+		}
+		return refuse(fmt.Errorf("%w: an identical message to %s is being sent by another process", ErrUnknownOutcome, o.Target))
 	}
-	p.write(SendPending)
+	if err := m.store.KVSet(unsettledGroup, key, string(raw), unsettledKept); err != nil {
+		m.log.Warn("could not write an unsettled send to the ledger", zap.Error(err))
+	}
+	// Near-duplicates are words to a chat; a thread post or a keyed send is
+	// told apart by its thread and key alone.
+	if o.Key == "" && o.Thread == "" {
+		if why, dup := m.recentlySaid(o.Target, o.Text, o.Producer == ProducerNotice); dup {
+			_ = m.store.KVDelete(sendsGroup, key)
+			p.settle()
+			return refuse(fmt.Errorf("%w: %s", ErrDuplicateSend, why))
+		}
+	}
 	return p, nil
+}
+
+// tellUnknown tells the operator that a send's outcome stayed unknown, so a
+// person decides whether it goes again.
+func (m *Manager) tellUnknown(r SendRecord) {
+	text := fmt.Sprintf("A message to %s on %s may or may not have been sent at %s, and it could not be checked: %q. "+
+		"It has not been sent again; send it yourself if it is needed.", r.Target, r.Service, r.At.Format(time.RFC3339), clipText(r.Text, 200))
+	m.log.Warn("a send's outcome stayed unknown; telling the operator", zap.String("service", r.Service), zap.String("target", r.Target))
+	go func() {
+		if err := m.RequestEscalation("", r.Account, text); err != nil {
+			m.log.Warn("could not tell the operator about a send of unknown outcome", zap.Error(err))
+		}
+	}()
+}
+
+func clipText(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }
 
 // ledger reads one send.
@@ -261,4 +379,13 @@ func Guarded(ctx context.Context, o Outgoing, send func() error) error {
 	err = send()
 	p.Done(err)
 	return err
+}
+
+// keptFor is what is left of unsettledKept for a send made at at: counted
+// from the send, not from the last time its entry was written.
+func keptFor(at time.Time) time.Duration {
+	if left := unsettledKept - time.Since(at); left > time.Minute {
+		return left
+	}
+	return time.Minute
 }

@@ -133,3 +133,76 @@ func TestEverySendGoesThroughTheGuard(t *testing.T) {
 			strings.Join(found, "\n"))
 	}
 }
+
+// threadPosters are the calls that post in a thread, where a message may
+// repeat its words on purpose (a reminder, a case update).
+var threadPosters = map[string]bool{"PostThread": true, "PostThreadID": true, "postToCase": true}
+
+// unkeyedThreadPosts are thread posts allowed without comms.WithSendKey in
+// the same function, each with why.
+var unkeyedThreadPosts = map[string]string{
+	"comms/manager.go PostThread":                "a wrapper: its callers key their sends",
+	"opsask/opsask.go post":                      "a wrapper: create and broadcast key it by the ask",
+	"runtime/orgsupport.go postToCase":           "a wrapper: CaseSay keys it by the run",
+	"comms/commstest/thread.go checkThreadReply": "the conformance suite: distinct posts per thread",
+	"comms/manager.go PostThreadID":              "the channel call inside the manager; its callers key their sends",
+}
+
+// Every caller that posts in a thread names what makes each post its own, so
+// the send guard does not take a deliberate repeat for a duplicate.
+func TestEveryThreadPostIsKeyed(t *testing.T) {
+	root := filepath.Join("..")
+	fset := token.NewFileSet()
+	var found []string
+	listed := map[string]bool{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			keyed, posts := false, false
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+					keyed = keyed || sel.Sel.Name == "WithSendKey"
+					posts = posts || threadPosters[sel.Sel.Name]
+				}
+				return true
+			})
+			if !posts || keyed {
+				continue
+			}
+			key := rel + " " + fn.Name.Name
+			listed[key] = true
+			if _, ok := unkeyedThreadPosts[key]; !ok {
+				found = append(found, key)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key := range unkeyedThreadPosts {
+		if !listed[key] {
+			found = append(found, key+": listed, but no longer posts unkeyed; take it off the list")
+		}
+	}
+	sort.Strings(found)
+	if len(found) > 0 {
+		t.Errorf("thread posts without comms.WithSendKey (key them, or list them with a reason):\n%s", strings.Join(found, "\n"))
+	}
+}

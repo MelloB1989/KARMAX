@@ -73,7 +73,7 @@ func TestIngestSaysWhetherTheExpiryWasKept(t *testing.T) {
 		kept     bool
 	}{
 		"local":              {false, "context", true},
-		"remote":             {true, "context", false},
+		"remote":             {true, "context", true},
 		"remote, but a task": {true, "task", true},
 	} {
 		out := writesOn(t, c.remote).save(t, context.Background(), in(c.category))

@@ -327,7 +327,7 @@ func TestALaterEndReachesTheStore(t *testing.T) {
 		if len(r.st.posts) == 0 {
 			t.Fatal("the later end was not sent")
 		}
-		if d := r.st.last[r.st.posts[0]]; d.TTL != "16d" && d.TTL != "15d" {
+		if d := r.st.last[r.st.posts[0]]; d.TTL != "16d" && d.TTL != "17d" {
 			t.Errorf("it is kept for %q", d.TTL)
 		}
 	})

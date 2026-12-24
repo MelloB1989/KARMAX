@@ -67,7 +67,7 @@ func TestReconcile(t *testing.T) {
 				r.restart(on)
 				r.hold(kpath, stored, Internal("test"))
 				d := c.d
-				r.m.reconcile = &d
+				r.m.reconcile, r.m.reconcileCfg.Merge = &d, true
 				got, err := r.m.Save(context.Background(), fact("kestrel", monday))
 				if err != nil {
 					t.Fatal(err)
@@ -104,7 +104,7 @@ func TestReconcileOnTheLocalStore(t *testing.T) {
 	if err := m.Write(fact("kestrel", kestrel)); err != nil {
 		t.Fatal(err)
 	}
-	m.reconcile = &decider{verdict: VerdictUpdates, of: "Friday", p: 1}
+	m.reconcile, m.reconcileCfg.Merge = &decider{verdict: VerdictUpdates, of: "Friday", p: 1}, true
 	got, err := m.Save(context.Background(), fact("kestrel", monday))
 	if err != nil || got.State != SaveReplaced || got.Was != kestrel {
 		t.Fatalf("%+v, %v", got, err)
@@ -128,7 +128,7 @@ func TestAChatCannotReplaceAnothersFact(t *testing.T) {
 		r := newOutRig(t)
 		setup(r)
 		d := &decider{verdict: VerdictContradicts, of: "Kestrel", p: 1}
-		r.m.reconcile = d
+		r.m.reconcile, r.m.reconcileCfg.Merge = d, true
 		planted := fact("kestrel", "The Kestrel release is cancelled.")
 		planted.Source = chatSource("outsider")
 		if _, err := r.m.Save(context.Background(), planted); err != nil {
@@ -147,7 +147,7 @@ func TestAChatCannotReplaceAnothersFact(t *testing.T) {
 func TestReplacingAFactThatIsStillQueued(t *testing.T) {
 	r := newOutRig(t)
 	r.save("kestrel", kestrel)
-	r.m.reconcile = &decider{verdict: VerdictUpdates, of: "Friday", p: 1}
+	r.m.reconcile, r.m.reconcileCfg.Merge = &decider{verdict: VerdictUpdates, of: "Friday", p: 1}, true
 	r.save("kestrel", monday)
 	r.settle()
 	if doc := r.st.doc(kpath); doc != monday {
@@ -167,7 +167,7 @@ func TestATwinStillQueuedIsShownWhateverItsWords(t *testing.T) {
 	r.save("kestrel", kestrel)
 	r.save("osprey", "Osprey needs a new owner.")
 	d := &decider{verdict: VerdictSame, of: "Friday", p: 1}
-	r.m.reconcile = d
+	r.m.reconcile, r.m.reconcileCfg.Merge = d, true
 	got := r.save("shipping", "Shipping day for Kestrel is now the last weekday, says the team channel.")
 	if got.State != SaveSame || got.Was != kestrel {
 		t.Errorf("%+v; the decider was shown %+v", got, d.shown)
@@ -184,7 +184,7 @@ func TestALastingFactDoesNotReplaceOneThatEnds(t *testing.T) {
 	r := newOutRig(t)
 	r.hold("incidents/kestrel.md", kestrel, Internal("test"))
 	d := &decider{verdict: VerdictUpdates, of: "Friday", p: 1}
-	r.m.reconcile = d
+	r.m.reconcile, r.m.reconcileCfg.Merge = d, true
 	if got := r.save("kestrel", monday); got.State != SaveQueued {
 		t.Errorf("%+v", got)
 	}
@@ -197,7 +197,7 @@ func TestALastingFactDoesNotReplaceOneThatEnds(t *testing.T) {
 func TestLoopLogsAreNotReconciled(t *testing.T) {
 	r := newOutRig(t)
 	d := &decider{verdict: VerdictSame, p: 1}
-	r.m.reconcile = d
+	r.m.reconcile, r.m.reconcileCfg.Merge = d, true
 	for range 2 {
 		if err := r.m.Write(LoopLog("ticker", "tick done")); err != nil {
 			t.Fatal(err)
@@ -216,7 +216,7 @@ func TestForgettingTheHandleOfAFactThatWasReplacedKeepsItsReplacement(t *testing
 		r.restart(on)
 		r.save("kestrel", kestrel)
 		r.settle()
-		r.m.reconcile = &decider{verdict: VerdictUpdates, of: "Friday", p: 1}
+		r.m.reconcile, r.m.reconcileCfg.Merge = &decider{verdict: VerdictUpdates, of: "Friday", p: 1}, true
 		if got := r.save("kestrel", monday); got.State != SaveReplaced {
 			t.Fatalf("outbox %v: %+v", on, got)
 		}
@@ -232,7 +232,7 @@ func TestForgettingTheHandleOfAFactThatWasReplacedKeepsItsReplacement(t *testing
 		t.Fatal(err)
 	}
 	all, _ := m.Recent(1)
-	m.reconcile = &decider{verdict: VerdictUpdates, of: "Friday", p: 1}
+	m.reconcile, m.reconcileCfg.Merge = &decider{verdict: VerdictUpdates, of: "Friday", p: 1}, true
 	if _, err := m.Save(context.Background(), fact("kestrel", monday)); err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestOnlyTheOperatorReplacesTheOperatorsFact(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.settle()
-		r.m.reconcile = &decider{verdict: VerdictContradicts, of: "Friday", p: 1}
+		r.m.reconcile, r.m.reconcileCfg.Merge = &decider{verdict: VerdictContradicts, of: "Friday", p: 1}, true
 		e = fact("kestrel", "The Kestrel release is cancelled.")
 		e.Source = c.said
 		got, err := r.m.Save(context.Background(), e)
@@ -289,7 +289,7 @@ func TestForgetTellsOfAFactThatWasReplaced(t *testing.T) {
 		}
 		r.save("kestrel", kestrel)
 		r.settle()
-		r.m.reconcile = &decider{verdict: VerdictUpdates, of: "Friday", p: 1}
+		r.m.reconcile, r.m.reconcileCfg.Merge = &decider{verdict: VerdictUpdates, of: "Friday", p: 1}, true
 		if got := r.save("kestrel", monday); got.State != SaveReplaced {
 			t.Fatalf("%+v", got)
 		}

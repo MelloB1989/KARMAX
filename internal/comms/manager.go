@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -339,20 +340,24 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 
 			// Persist to store.
 			metaJSON, _ := json.Marshal(msg.Metadata)
-			if err := m.store.SaveChannelMessage(store.StoredChannelMessage{
-				// Two accounts in one chat see one message under the
-				// provider's one id; each keeps its own copy.
-				ID:          m.storedMessageID(ch.ID(), msg),
-				ChannelID:   msg.ChannelID,
-				ChannelType: msg.ChannelType,
-				SenderID:    msg.SenderID,
-				SenderName:  msg.SenderName,
-				Direction:   string(msg.Direction),
-				Content:     msg.Content,
-				ReplyToID:   msg.ReplyToID,
-				Metadata:    string(metaJSON),
-				CreatedAt:   msg.Timestamp,
-			}); err != nil {
+			err := m.storedBefore(msg)
+			if err == nil {
+				err = m.store.SaveChannelMessage(store.StoredChannelMessage{
+					// Two accounts in one chat see one message under the
+					// provider's one id; each keeps its own copy.
+					ID:          m.storedMessageID(ch.ID(), msg),
+					ChannelID:   msg.ChannelID,
+					ChannelType: msg.ChannelType,
+					SenderID:    msg.SenderID,
+					SenderName:  msg.SenderName,
+					Direction:   string(msg.Direction),
+					Content:     msg.Content,
+					ReplyToID:   msg.ReplyToID,
+					Metadata:    string(metaJSON),
+					CreatedAt:   msg.Timestamp,
+				})
+			}
+			if err != nil {
 				// A message id we have already stored is a REDELIVERY, not a
 				// failure. Slack resends when an ack is slow, and an agent turn
 				// takes longer than Slack waits — so this is the ordinary case
@@ -457,8 +462,7 @@ func (m *Manager) forget(ch Channel, msg Message) error {
 	if m.store == nil || msg.Revision.Of == "" {
 		return nil
 	}
-	_, err := m.store.DB().Exec(`UPDATE channel_messages SET content = ? WHERE channel_id = ? AND id IN (?, ?)`,
-		"(deleted)", msg.ChannelID, ch.ID()+"/"+msg.Revision.Of, msg.Revision.Of)
+	err := m.store.BlankChannelMessage(msg.ChannelID, []string{ch.ID() + "/" + msg.Revision.Of, msg.Revision.Of}, "(deleted)")
 	if err != nil {
 		m.log.Error("could not take a deleted message out of the history",
 			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.Revision.Of), zap.Error(err))
@@ -467,13 +471,35 @@ func (m *Manager) forget(ch Channel, msg Message) error {
 }
 
 // storedMessageID is the row id of an inbound message: the provider's id on
-// the account that received it. A message from before ids were kept per
-// account keeps the provider's id alone, so its redelivery is still known.
+// the account that received it.
 func (m *Manager) storedMessageID(channelID string, msg Message) string {
-	if since := m.perAccountSince(); !msg.Timestamp.IsZero() && msg.Timestamp.Before(since) {
-		return msg.ID
-	}
 	return channelID + "/" + msg.ID
+}
+
+// bareIDsKept is how long after ids began to name their account a message
+// stored under the provider's id alone, before the update, is still looked
+// for: a redelivery across the update is then known.
+const bareIDsKept = 14 * 24 * time.Hour
+
+// errStoredBefore marks a message stored before ids named their account.
+var errStoredBefore = errors.New("duplicate: stored before ids named their account")
+
+// storedBefore is errStoredBefore when msg was stored under the provider's id
+// alone in the last bareIDsKept, while that can still be the case.
+func (m *Manager) storedBefore(msg Message) error {
+	since := m.perAccountSince()
+	if time.Since(since) > bareIDsKept || msg.ID == "" {
+		return nil
+	}
+	found, err := m.store.ChannelMessageExists(msg.ID, since.Add(-bareIDsKept))
+	if err != nil {
+		m.log.Warn("could not look for a message under its bare id", zap.Error(err))
+		return nil
+	}
+	if found {
+		return errStoredBefore
+	}
+	return nil
 }
 
 // perAccountIDsGroup and perAccountIDsKey hold when stored message ids began
@@ -725,7 +751,7 @@ func (m *Manager) SendFile(producer, channelID, target, path string) error {
 	sum := sha256.Sum256(data)
 	o := Outgoing{Service: entry.channel.Type(), Account: channelID, Target: target, Producer: producer,
 		// The file's own bytes decide whether it is the same file.
-		Text: FileMessage(path) + " " + hex.EncodeToString(sum[:8])}
+		Text: FileMessage(path), Key: "sha256:" + hex.EncodeToString(sum[:])}
 	if c, ok := entry.channel.(SentChecker); ok {
 		o.Check = func(ctx context.Context, since time.Time) (bool, error) {
 			return c.SentSince(ctx, target, FileMessage(path), since)

@@ -31,8 +31,14 @@ type MemoryEntry struct {
 	// Cues are questions it answers, for the search. Without any they are made
 	// from its tags and its first sentence.
 	Cues []string `json:"cues,omitempty"`
-	// Supersedes is the document whose value this one took the place of.
+	// Related are the memories this one is to be read with.
+	Related []string `json:"related,omitempty"`
+	// Supersedes is the one memory this one makes out of date, as a whole: a
+	// search ranks that one lower from then on.
 	Supersedes string `json:"supersedes,omitempty"`
+	// EndsApart files a memory with an ExpiresAt in a document of its own
+	// kind and last day, where the store does end it (PathFor).
+	EndsApart bool `json:"ends_apart,omitempty"`
 }
 
 type SearchResult struct {

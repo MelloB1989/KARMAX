@@ -1201,6 +1201,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 		// argument, or the model could choose whose mailbox it reads.
 		turnCtx = connectorkit.WithActor(turnCtx, a.actingMember(evt))
 		turnCtx = memory.WithSource(turnCtx, a.memorySource(evt))
+		turnCtx = turnScoped(turnCtx, evt)
 		lent := a.lentTools(evt)
 		// With the call, not parked on the brain: other conversations share it.
 		turnCtx = WithTurnContext(turnCtx, dynamicCtx)

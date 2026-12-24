@@ -238,7 +238,7 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 		if rules.on() {
 			return m.besides(ctx, rules, entry)
 		}
-		if saved, done, err := m.reconciled(ctx, decider, cfg, entry); done {
+		if saved, done, err := m.reconciled(ctx, decider, cfg, &entry); done {
 			return saved, err
 		}
 	}

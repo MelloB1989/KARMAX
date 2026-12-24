@@ -217,6 +217,11 @@ func PathFor(e MemoryEntry, _ map[string]bool) string {
 		}
 		return fmt.Sprintf("facts/context/%s/%s.md", logSubject(e), when.Format("2006-01"))
 	}
+	if e.EndsApart && e.ExpiresAt != nil {
+		// GitLoom ends a document as a whole and only under incidents/, so
+		// what shares one must share its last day.
+		return fmt.Sprintf("%s/%s-until-%s.md", topicFor("task", EventTime(e)), subjectOf(e), e.ExpiresAt.UTC().Format("2006-01-02"))
+	}
 	return fmt.Sprintf("%s/%s.md", topicFor(e.Category, EventTime(e)), subjectOf(e))
 }
 
@@ -470,7 +475,10 @@ func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 		Tags:       tags,
 		Confidence: confidenceFor(e.Importance, e.Pinned),
 		Cues:       cuesFor(e),
-		Related:    related,
+		Related:    unionStrings(related, e.Related, 32),
+	}
+	if file, _, _ := strings.Cut(e.Supersedes, "#"); file != path {
+		m.Supersedes = file
 	}
 	if at := EventTime(e); !at.IsZero() {
 		// When the memory is ABOUT. Without it a migration stamps six months

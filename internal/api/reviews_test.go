@@ -54,7 +54,7 @@ func TestAnAnswerAboutAReplacedFactIsNotASuccess(t *testing.T) {
 		return got
 	}
 	save("The lamp order ships on Friday.")
-	srv.mem.UseReconciler(updates{}, memory.ReconcileConfig{})
+	srv.mem.UseReconciler(updates{}, memory.ReconcileConfig{Merge: true})
 	was := save("The lamp order ships on Monday.")
 	if was.State != memory.SaveReplaced {
 		t.Fatalf("%+v", was)

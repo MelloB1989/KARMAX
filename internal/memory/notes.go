@@ -42,6 +42,8 @@ func (m *Manager) noteStore() Notes {
 }
 
 // AddNote keeps a fact until entry.ExpiresAt. ErrNotesOff when notes are off.
+// The same fact from the same message is one note, so that a write that was
+// cut off can be made again.
 func (m *Manager) AddNote(ctx context.Context, entry MemoryEntry) (work.Note, error) {
 	n := m.noteStore()
 	if n == nil {
@@ -61,9 +63,21 @@ func (m *Manager) AddNote(ctx context.Context, entry MemoryEntry) (work.Note, er
 			return work.Note{}, err
 		}
 	}
-	kept, err := n.AddNote(ctx, work.Note{Boundary: boundary, Audience: s.audience(), Item: s.Item, Event: s.MessageID,
+	note := work.Note{Boundary: boundary, Audience: s.audience(), Item: s.Item, Event: s.MessageID,
 		Text: strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, "")), By: firstNonEmpty(s.Person, s.Channel, entry.AgentID),
-		ExpiresAt: entry.ExpiresAt.Unix()})
+		ExpiresAt: entry.ExpiresAt.Unix()}
+	if s.MessageID != "" {
+		held, err := n.Notes(ctx, work.NoteQuery{Item: note.Item, Boundary: note.Boundary, Limit: 200})
+		if err != nil {
+			return work.Note{}, err
+		}
+		for _, h := range held {
+			if h.Event == note.Event && h.Text == note.Text && h.ExpiresAt == note.ExpiresAt {
+				return h, nil
+			}
+		}
+	}
+	kept, err := n.AddNote(ctx, note)
 	if err != nil {
 		return kept, err
 	}

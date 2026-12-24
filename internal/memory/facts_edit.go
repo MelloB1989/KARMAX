@@ -272,12 +272,7 @@ func (m *Manager) saveStory(ctx context.Context, f *facts, e MemoryEntry, until 
 	if e.ExpiresAt != nil {
 		until = earliest(until, *e.ExpiresAt)
 	}
-	subject := "note"
-	if len(e.Tags) > 0 {
-		subject = e.Tags[0]
-	}
-	e.Category, e.ExpiresAt = "task", &until
-	e.Tags = append([]string{subject + " until " + until.UTC().Format("2006-01-02")}, e.Tags...)
+	e.EndsApart, e.ExpiresAt = true, &until
 	m.deciding.Lock()
 	defer m.deciding.Unlock()
 	return m.besides(ctx, f, e)

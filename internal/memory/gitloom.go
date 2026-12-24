@@ -156,7 +156,9 @@ func (g *gitloomBackend) put(ctx context.Context, m gitloom.NewMemory, occurred 
 		return err
 	}
 	sentAt := g.now()
-	err := g.client.Write(ctx, []gitloom.NewMemory{m}, &gitloom.WriteOptions{Namespace: g.cfg.Namespace, Timezone: g.cfg.Timezone})
+	sent := m
+	sent.TTL = ttlFrom(m, occurred, sentAt)
+	err := g.client.Write(ctx, []gitloom.NewMemory{sent}, &gitloom.WriteOptions{Namespace: g.cfg.Namespace, Timezone: g.cfg.Timezone})
 	if err != nil {
 		if isNamespaceMissing(err) {
 			g.nsReady.Store(false)
@@ -485,6 +487,18 @@ func ttlLeft(expires time.Time) string {
 		return ""
 	}
 	return fmt.Sprintf("%dd", int(left.Hours()/24)+1)
+}
+
+// ttlFrom is a memory's TTL as the store counts it: from the day the memory is
+// about, and only without one from now. KARMAX counts from now, so a fact
+// told late would end early or have ended before it was stored.
+func ttlFrom(m gitloom.NewMemory, occurred, now time.Time) string {
+	end := ttlExpiry(m.TTL, now)
+	if end.IsZero() || m.OccurredAt.IsZero() || occurred.IsZero() {
+		return m.TTL
+	}
+	const day = 24 * time.Hour
+	return fmt.Sprintf("%dd", max(1, int((end.Sub(occurred)+day-time.Second)/day)))
 }
 
 // ttlExpiry is when a TTL written now runs out; zero for one KARMAX does not write.

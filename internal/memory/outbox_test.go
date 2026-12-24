@@ -30,6 +30,10 @@ type outStore struct {
 	posts  []string // paths, in order
 	bodies []string
 	last   map[string]gitloom.NewMemory // each document as it was last posted
+	// supersedes and related are what documents were written with. As in
+	// GitLoom, a write that leaves supersedes out keeps it.
+	supersedes map[string]string
+	related    map[string][]string
 }
 
 // storedAt is one moment: a clock that ticks between two reads would order
@@ -93,7 +97,15 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			s.last[m.Path] = m
-			s.accept(func() { s.files[m.Path] = m.Content })
+			s.accept(func() {
+				s.files[m.Path] = m.Content
+				if s.related == nil {
+					s.supersedes, s.related = map[string]string{}, map[string][]string{}
+				}
+				if s.related[m.Path] = m.Related; m.Supersedes != "" {
+					s.supersedes[m.Path] = m.Supersedes
+				}
+			})
 		}
 		writeJSON(w, map[string]any{"written": 1})
 	case r.Method == http.MethodDelete:
@@ -125,7 +137,7 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusNotFound, "not_found")
 			return
 		}
-		writeJSON(w, map[string]any{"path": q.Get("path"), "title": title, "content": c, "updated_at": storedAt})
+		writeJSON(w, map[string]any{"path": q.Get("path"), "title": title, "content": c, "updated_at": storedAt, "related": s.related[file]})
 	case strings.HasPrefix(r.URL.Path, "/v1/tree"):
 		var leaves []any
 		for p := range s.files {

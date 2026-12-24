@@ -65,11 +65,22 @@ func (f *fakeMem) Tagged(_ context.Context, tag string) ([]Held, error) {
 	return out, nil
 }
 
-func (f *fakeMem) Update(_ context.Context, handle, content string) error {
+func (f *fakeMem) Said(_ context.Context, handle, _ string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.updates = append(f.updates, handle+"="+content)
-	return nil
+	return f.saves[handle[1]-'1'].Content, nil
+}
+
+func (f *fakeMem) Replace(_ context.Context, handle, was string, e memory.MemoryEntry) (memory.Saved, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	at := &f.saves[handle[1]-'1']
+	if at.Content != was {
+		return memory.Saved{}, errors.New("it does not say that")
+	}
+	f.updates = append(f.updates, was+" => "+e.Content)
+	*at = e
+	return memory.Saved{State: memory.SaveReplaced, ID: handle, Was: was}, nil
 }
 
 func (f *fakeMem) count() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.saves) }
@@ -79,10 +90,13 @@ type judge struct {
 	lasts map[string]string // title → fact; absent means nothing lasts
 	calls int
 	err   error
+	// earlier is what each call was shown of the last fold.
+	earlier []string
 }
 
-func (j *judge) Lasts(_ context.Context, it work.Item, _ []work.EventLine) (Verdict, error) {
+func (j *judge) Lasts(_ context.Context, it work.Item, _ []work.EventLine, earlier string) (Verdict, error) {
 	j.calls++
+	j.earlier = append(j.earlier, earlier)
 	if j.err != nil {
 		return Verdict{}, j.err
 	}
