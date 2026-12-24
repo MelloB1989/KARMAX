@@ -154,7 +154,7 @@ func (d *dayRun) routeTurn(e dayEvent, why string) {
 	d.actedOn(e, "today's route")
 	if e.ask {
 		var ok bool
-		d.try(func() error { ok = d.Speak(context.Background(), e.id, WhoRoute); return nil })
+		d.try(func() error { ok, _, _, _ = d.Speak(context.Background(), e.id, WhoRoute, ""); return nil })
 		if ok {
 			d.tally.answers[e.id]++
 		}
@@ -248,7 +248,7 @@ func (d *dayRun) step(by time.Duration) {
 		d.actedOn(e, p.who)
 		if p.ask {
 			var ok bool
-			d.try(func() error { ok = d.Speak(context.Background(), p.event, WhoOwner); return nil })
+			d.try(func() error { ok, _, _, _ = d.Speak(context.Background(), p.event, WhoOwner, ""); return nil })
 			if ok {
 				d.tally.answers[p.event]++
 			}

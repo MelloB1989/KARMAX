@@ -86,7 +86,7 @@ func TestWhenTodaysRouteActs(t *testing.T) {
 			if v := r.Turn(t.Context(), "e1"); v != Acts {
 				t.Errorf("at last today's route: %s", v)
 			}
-			if r.Speak(t.Context(), "e1", WhoOwner) || !r.Speak(t.Context(), "e1", WhoRoute) {
+			if r.may("e1", WhoOwner) || !r.may("e1", WhoRoute) {
 				t.Error("the wrong one may answer")
 			}
 			for _, g := range r.given {
@@ -118,11 +118,11 @@ func TestTheOwnerAnswersOnce(t *testing.T) {
 	if w := r.given[0].m.Words(); !strings.Contains(w, "An answer is expected") || !strings.Contains(w, "thread t9") {
 		t.Errorf("told %q", w)
 	}
-	if !r.Speak(t.Context(), "q1", WhoOwner) || !r.Speak(t.Context(), "q1", WhoOwner) {
+	if !r.may("q1", WhoOwner) || !r.may("q1", WhoOwner) {
 		t.Fatal("the owner may not answer")
 	}
 	r.tick(time.Hour)
-	if r.Speak(t.Context(), "q1", WhoRoute) || r.Turn(t.Context(), "q1") != Silent || len(r.routed) != 0 {
+	if r.may("q1", WhoRoute) || r.Turn(t.Context(), "q1") != Silent || len(r.routed) != 0 {
 		t.Errorf("today's route answered as well: %q", r.routed)
 	}
 }
@@ -136,7 +136,7 @@ func TestTheLateOwnerIsTold(t *testing.T) {
 	r.tick(time.Minute) // given to the owner
 	r.tick(15 * time.Minute)
 	r.tick(time.Minute)
-	if len(r.routed) != 1 || !r.Speak(t.Context(), "q1", WhoRoute) || r.Speak(t.Context(), "q1", WhoOwner) {
+	if len(r.routed) != 1 || !r.may("q1", WhoRoute) || r.may("q1", WhoOwner) {
 		t.Fatalf("routed %q", r.routed)
 	}
 	if r.to() != "task t1 event, task t1 late" {
@@ -179,4 +179,9 @@ func TestWithoutOneActorNothingIsWritten(t *testing.T) {
 	if err != nil || len(rows) != 0 {
 		t.Errorf("%v %v", rows, err)
 	}
+}
+
+func (r *rig) may(event, who string) bool {
+	ok, _, _, err := r.Speak(r.t.Context(), event, who, "")
+	return ok && err == nil
 }

@@ -77,7 +77,10 @@ func (rt *KarmaxRuntime) workRecord() *work.Engine {
 			h.desk = workclaim.New(h.engine, rt.store, workclaim.Options{Hands: workOwners{rt}, Handled: rt.turnOf, Busy: rt.workBusy, Log: log,
 				OneActor: true, TakeUp: take, AnswerWait: answer})
 			h.fleet = fleetFollowupFor()
-			comms.SetAnswerCheck(h.desk.SpeakAs)
+			desk := h.desk
+			comms.SetAnswerCheck(func(ctx context.Context, event, who, text string) (bool, string, string, error) {
+				return desk.Speak(ctx, event, who, text)
+			})
 			if rt.harness != nil {
 				h.matters = &matterSessions{max: sessions, close: rt.harness.CloseIfIdle}
 			}

@@ -82,7 +82,11 @@ func New(rec Record, st *store.Store, o Options) *Desk {
 	if o.Log == nil {
 		o.Log = zap.NewNop()
 	}
-	return &Desk{rec: rec, st: st, o: o, log: o.Log}
+	d := &Desk{rec: rec, st: st, o: o, log: o.Log}
+	if d.On() {
+		d.lapse() // actor.go: off and on again, nothing old is acted on
+	}
+	return d
 }
 
 // On reports whether claims are enforced.

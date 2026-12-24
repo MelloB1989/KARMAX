@@ -58,6 +58,11 @@ type ActorRow struct {
 	Held bool `json:"held,omitempty"`
 	// Said is the first answer's text, for the one who comes after it.
 	Said string `json:"said,omitempty"`
+	// Event is the work record's id of the event, by which the row follows
+	// it when it moves to another item (see follow).
+	Event string `json:"event,omitempty"`
+	// Lapsed: found too old when one actor was switched on; nobody acts on it.
+	Lapsed bool `json:"lapsed,omitempty"`
 }
 
 // kept: an owner's promise that is still good at now.
@@ -154,8 +159,17 @@ func (d *Desk) change(event string, f func(r *ActorRow, found bool) bool) (out A
 	return out, found, err
 }
 
-// Who is the row of an event as it is; no Who when nothing is decided.
+// Who is the row of an event, after it followed its event to the item it is
+// on now; no Who when nothing is decided.
 func (d *Desk) Who(event string) (ActorRow, error) {
+	if !d.On() || !d.o.OneActor || event == "" {
+		return ActorRow{}, nil
+	}
+	return d.follow(context.Background(), event)
+}
+
+// storedRow is the row of an event as it is stored.
+func (d *Desk) storedRow(event string) (ActorRow, error) {
 	var r ActorRow
 	if !d.On() || !d.o.OneActor || event == "" {
 		return r, nil
@@ -191,7 +205,7 @@ func (d *Desk) promise(it work.Item, a Arrival) (ActorRow, error) {
 		if a.Person {
 			due = now.Add(answer)
 		}
-		*r = ActorRow{Who: WhoOwner, Owner: named(it.Owner), Item: it.ID, Log: a.Log, Due: due.Unix(), Ask: a.Person, Held: it.Owner.Kind == work.Operator}
+		*r = ActorRow{Who: WhoOwner, Owner: named(it.Owner), Item: it.ID, Log: a.Log, Due: due.Unix(), Ask: a.Person, Held: it.Owner.Kind == work.Operator, Event: a.Event}
 		return true
 	})
 	return r, err
@@ -206,8 +220,8 @@ func (d *Desk) routeHas(item, event, log, why string, force bool) (ActorRow, boo
 	r, _, err := d.change(turnKey(event, log), func(r *ActorRow, found bool) bool {
 		switch {
 		case !found:
-			*r = ActorRow{Who: WhoRoute, Item: item, Log: log, Why: why}
-		case r.Who == WhoOwner && r.Spoke == "" && (force || !r.kept(now)):
+			*r = ActorRow{Who: WhoRoute, Item: item, Log: log, Why: why, Event: event}
+		case r.Who == WhoOwner && r.Spoke == "" && !r.Lapsed && (force || !r.kept(now)):
 			r.Who, r.Why, r.Redo = WhoRoute, why, true
 		default:
 			return false
@@ -224,12 +238,14 @@ func (d *Desk) Turn(ctx context.Context, event string) Verdict {
 	if !d.On() || !d.o.OneActor || event == "" {
 		return Acts
 	}
-	r, err := d.Who(event)
+	r, err := d.follow(ctx, event)
 	if err != nil {
 		d.log.Warn("work: who acts on an event could not be read; today's route acts", zap.String("event", event), zap.Error(err))
 		return Acts
 	}
 	switch {
+	case r.Lapsed:
+		return Silent
 	case r.Who == "":
 		return Undecided
 	case r.Who == WhoRoute:
@@ -289,20 +305,15 @@ func (d *Desk) took(m Message) (bool, ActorRow, error) {
 	return r.Who != WhoRoute, r, nil
 }
 
-// Speak is asked before an answer to an event goes out: true for the one
-// that may answer. who is WhoOwner or WhoRoute. The first to ask while it is
-// theirs answers; the same one may send more than one message.
-func (d *Desk) Speak(ctx context.Context, event, who string) bool {
-	ok, _, _, err := d.SpeakAs(ctx, event, who, "")
-	return ok && err == nil
-}
-
-// SpeakAs is Speak at the send: the first answer's text is kept, and one who
-// may not is told who answered and what. An error: nobody answers until the
-// record can be read.
-func (d *Desk) SpeakAs(ctx context.Context, event, who, text string) (ok bool, by, said string, err error) {
+// Speak is asked at the send (comms/answer.go) by whoever answers an event:
+// the first answer's text is kept, and one who may not is told who answered
+// and what. An error: nobody answers until the record can be read.
+func (d *Desk) Speak(ctx context.Context, event, who, text string) (ok bool, by, said string, err error) {
 	if !d.On() || !d.o.OneActor || event == "" {
 		return true, "", "", nil
+	}
+	if _, err := d.follow(ctx, event); err != nil {
+		return false, "", "", err
 	}
 	now := d.o.Now()
 	r, _, err := d.change(event, func(r *ActorRow, found bool) bool {
@@ -349,8 +360,14 @@ func (d *Desk) overdue(ctx context.Context) error {
 	var failed []error
 	for _, kv := range rows {
 		var r ActorRow
-		if json.Unmarshal([]byte(kv.Value), &r) != nil {
+		if json.Unmarshal([]byte(kv.Value), &r) != nil || r.Lapsed {
 			continue
+		}
+		if r.Spoke == "" && r.Event != "" {
+			if r, err = d.follow(ctx, kv.Key); err != nil || r.Lapsed {
+				failed = append(failed, err)
+				continue
+			}
 		}
 		if r.Who == WhoRoute && r.Redo {
 			failed = append(failed, d.routeActs(ctx, r, kv.Key))
