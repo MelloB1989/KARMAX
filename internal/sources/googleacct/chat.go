@@ -399,7 +399,7 @@ func (c *Client) Send(ctx context.Context, account, space, thread, text string) 
 	}
 	var out Sent
 	err := comms.Guarded(ctx, comms.Outgoing{Service: "gchat", Account: account, Target: space, Thread: thread, Text: text},
-		func() error {
+		func(ctx context.Context) error {
 			return c.with(ctx, account, "chat", func(l Login) error {
 				if l.Path == Gws {
 					m, err := c.gwsSend(ctx, l, space, thread, text)
@@ -433,7 +433,7 @@ func (c *Client) SendDirect(ctx context.Context, account, to, text string) (Sent
 	}
 	var out Sent
 	err := comms.Guarded(ctx, comms.Outgoing{Service: "gchat", Account: account, Target: to, Text: text},
-		func() error {
+		func(ctx context.Context) error {
 			return c.with(ctx, account, "chat", func(l Login) error {
 				if l.Path == Gog {
 					var wrapped struct {

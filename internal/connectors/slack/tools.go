@@ -98,7 +98,7 @@ func post(ctx context.Context, cr connectorkit.Credentials, in map[string]any) (
 	}
 	if err := comms.Guarded(ctx, comms.Outgoing{Service: "slack", Account: cr.Account, Target: channel,
 		Thread: strArg(in, "thread_ts"), Text: text},
-		func() error { return call(ctx, botToken(cr), "chat.postMessage", form, &res) }); err != nil {
+		func(ctx context.Context) error { return call(ctx, botToken(cr), "chat.postMessage", form, &res) }); err != nil {
 		return nil, err
 	}
 	return map[string]any{"posted": true, "channel": res.Channel, "ts": res.TS}, nil

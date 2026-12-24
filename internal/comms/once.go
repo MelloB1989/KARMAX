@@ -711,7 +711,11 @@ func (m *Manager) SendsOfTurn(turnID string) []SendRecord {
 // Guarded is Begin, send, Done in one call, for a path that sends outside the
 // manager: send runs only when the guard lets it, and its error is the send's
 // outcome. Off (KARMAX_COMMS_SEND_ONCE unset), send just runs.
-func Guarded(ctx context.Context, o Outgoing, send func() error) error {
+//
+// send gets ctx carrying the claim (Pending.Wire): a path that pauses before
+// its provider (a paced channel) checks it again there through AtWire, and
+// Guarded checks it once more immediately before calling send.
+func Guarded(ctx context.Context, o Outgoing, send func(ctx context.Context) error) error {
 	p, err := Begin(ctx, o)
 	if err != nil {
 		return err
@@ -720,7 +724,12 @@ func Guarded(ctx context.Context, o Outgoing, send func() error) error {
 		p.Done(err)
 		return err
 	}
-	err = send()
+	wired := p.Wire(ctx)
+	if err := AtWire(wired); err != nil {
+		p.Done(err)
+		return err
+	}
+	err = send(wired)
 	p.Done(err)
 	return err
 }

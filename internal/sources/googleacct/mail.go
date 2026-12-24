@@ -533,7 +533,7 @@ func (c *Client) SendMail(ctx context.Context, account string, o Outgoing) (Sent
 	out := SentMail{To: rendered(to), Cc: rendered(cc), Subject: oneLine(o.Subject)}
 	err = comms.Guarded(ctx, comms.Outgoing{Service: "gmail", Account: account,
 		Target: strings.Join(append(append(rendered(to), rendered(cc)...), rendered(bcc)...), ","), Thread: o.ThreadID,
-		Text: oneLine(o.Subject) + "\n" + o.Body}, func() error {
+		Text: oneLine(o.Subject) + "\n" + o.Body}, func(ctx context.Context) error {
 		return c.with(ctx, account, GmailSend, func(l Login) error {
 			if l.Path == Gws {
 				body := map[string]any{"raw": base64.URLEncoding.EncodeToString(rfc5322(to, cc, bcc, o))}

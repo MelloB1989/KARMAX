@@ -71,7 +71,7 @@ func (r *routedSend) Execute(ctx context.Context, input map[string]any) (tools.T
 		err := r.ch.Exclusive(ctx, to, func(ctx context.Context) error {
 			// Once only: the same file and caption to the same chat.
 			guardErr = comms.Guarded(ctx, comms.Outgoing{Service: "whatsapp", Account: accountOf(r.ch), Target: to,
-				Key: fileKey(str("media")) + " " + str("reply_to"), Text: "[" + filepath.Base(str("media")) + "] " + text}, func() error {
+				Key: fileKey(str("media")) + " " + str("reply_to"), Text: "[" + filepath.Base(str("media")) + "] " + text}, func(ctx context.Context) error {
 				res, innerErr = r.inner.Execute(ctx, input)
 				if innerErr == nil && res.IsError {
 					return errors.New("not sent")
@@ -91,7 +91,7 @@ func (r *routedSend) Execute(ctx context.Context, input map[string]any) (tools.T
 	rawText, _ := input["text"].(string) // as given: not trimmed
 	var answer []byte
 	err := comms.Guarded(ctx, comms.Outgoing{Service: "whatsapp", Account: accountOf(r.ch), Target: to, Key: str("reply_to"), Text: rawText},
-		func() (err error) {
+		func(ctx context.Context) (err error) {
 			answer, err = r.ch.SendReplying(ctx, to, rawText, str("reply_to"))
 			return err
 		})

@@ -397,7 +397,7 @@ func mailSend(ctx context.Context, cr connectorkit.Credentials, in map[string]an
 		ThreadID string `json:"threadId"`
 	}
 	if err := comms.Guarded(ctx, comms.Outgoing{Service: "gmail", Account: cr.Account, Target: to, Text: subject + "\n" + body},
-		func() error {
+		func(ctx context.Context) error {
 			return do(ctx, cr, http.MethodPost, gmailAPI+"/gmail/v1/users/me/messages/send", payload, &res)
 		}); err != nil {
 		return nil, err
@@ -512,7 +512,7 @@ func calendarCreate(ctx context.Context, cr connectorkit.Credentials, in map[str
 	}
 	if err := comms.Guarded(ctx, comms.Outgoing{Service: "gcal", Account: cr.Account, Target: "primary " + strArg(in, "attendees"),
 		Text: summary + "\n" + start + "\n" + end},
-		func() error { return do(ctx, cr, http.MethodPost, calendarAPI+"/calendars/primary/events", body, &res) }); err != nil {
+		func(ctx context.Context) error { return do(ctx, cr, http.MethodPost, calendarAPI+"/calendars/primary/events", body, &res) }); err != nil {
 		return nil, err
 	}
 	return map[string]any{"created": true, "id": res.ID, "link": res.HTMLLink, "on": cr.Account}, nil
@@ -687,7 +687,7 @@ func chatPost(ctx context.Context, cr connectorkit.Credentials, in map[string]an
 		Name string `json:"name"`
 	}
 	if err := comms.Guarded(ctx, comms.Outgoing{Service: "gchat", Account: cr.Account, Target: space, Text: text},
-		func() error {
+		func(ctx context.Context) error {
 			return do(ctx, cr, http.MethodPost, chatAPI+"/v1/"+space+"/messages", map[string]any{"text": text}, &res)
 		}); err != nil {
 		return nil, err
