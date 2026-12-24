@@ -38,7 +38,8 @@ type Policy struct {
 	// and says that there are none instead of showing the header.
 	ChatText bool
 	// QuoteIDFact: a reply that names a message already on an item joins it
-	// as a fact, whatever the age of the quote or the state of the item.
+	// as a fact, whatever the age of the quote, while the item is live and
+	// the sender verified. Quoted words without the id stay a hint.
 	QuoteIDFact bool
 	// Sticky: in one chat, a message goes to the item whose last message of
 	// that chat is at most this old, unless the model clearly puts another

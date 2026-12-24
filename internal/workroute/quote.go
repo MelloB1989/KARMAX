@@ -93,11 +93,11 @@ const noText = "(no text: the message has no words, only an attachment, a card o
 const placeholderText = "(no text: an attachment or card)"
 
 // chatWords reads the words of a chat event whose text field is empty: the
-// formatted text, the message in the summary, the text of cards
-// and the names of attachments. Quoted words are not among them.
+// formatted text, what Slack says was said, the message in the summary, the
+// text of cards and the names of attachments. Quoted words are not among them.
 func chatWords(summary string, data map[string]any, str func(...string) string) altWords {
 	var parts []string
-	if t := first(str("formatted_text"), summaryWords(summary)); t != "" {
+	if t := first(str("formatted_text", "said"), summaryWords(summary)); t != "" {
 		parts = append(parts, t)
 	}
 	if t := str("card_text"); t != "" {
