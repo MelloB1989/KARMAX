@@ -547,8 +547,8 @@ func TestAReplyMeansTheApprovalItQuotes(t *testing.T) {
 func TestAYesIsNotToWhatWasRaisedAfterIt(t *testing.T) {
 	c := newChat(t)
 	at := time.Now().Add(-time.Hour)
-	if told := c.turn("yes, delete it", at)(c.pending("p1", "delete it", time.Minute)); told == "" {
-		t.Error("the turn approved what it raised itself")
+	if told := c.turn("yes, delete it", at)(c.pending("p1", "delete it", time.Minute)); !strings.Contains(told, "raised after") || len(c.sent) != 0 {
+		t.Errorf("the turn approved what it raised itself, or had the operator asked again: %q, sent %d", told, len(c.sent))
 	}
 }
 

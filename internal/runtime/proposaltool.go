@@ -115,7 +115,7 @@ func (t *proposalDecideTool) agreed(p store.StoredProposal, decision string) err
 		return nil
 	}
 	at := cmp.Or(t.at, time.Now())
-	if p.CreatedAt.After(at) || !slices.ContainsFunc(shown.At, func(t time.Time) bool { return !t.After(at) }) {
+	if !slices.ContainsFunc(shown.At, func(t time.Time) bool { return !t.After(at) }) {
 		return errors.New("this was raised after the operator's message, so that does not answer it; show it to them and wait for their next message")
 	}
 	if !shown.inMind(at) {
