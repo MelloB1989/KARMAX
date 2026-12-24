@@ -785,7 +785,13 @@ files, rotate, restore or cleanup. It names no project but its own: a run's
 ones), a plan's import or dispatch, a merge, a view's file. It reaches only tasks it
 gave (assigned by `lead-<project>`, and filed under no other project): never
 the operator's, another project's, or fleetd's own merge reviews; its task
-list, inbox and threads are its own project's. A lead's runs, and its plan's
+list, inbox and threads are its own project's. What it reads is its project's
+too: diffs, events, past sessions, archives, jobs, artifacts, merges, the
+watch stream, and an agent's screen only while that agent is at work on the
+project; finished tasks of the project stay readable, whoever gave them. Of
+the rest of the fleet it sees which agents are busy, their quota and usage,
+never with what. One function decides this for leads, guests and agents
+(`internal/server/sight.go`). A lead's runs, and its plan's
 tasks, are never admin work: their agents get no memory and no gateway, and
 of secrets only what is granted to the project or the task
 (`fleetctl secret grant --project`), never a grant to the agent. The lead's
