@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -95,4 +96,61 @@ func TestTwoAtOnceAreKeptOnce(t *testing.T) {
 			t.Errorf("saved %+v", got)
 		}
 	})
+}
+
+// Two facts that end on one day share a document. An end that comes sooner for
+// one of them does not take the other with it.
+func TestASoonerEndLeavesItsNeighbour(t *testing.T) {
+	bothWays(t, "CAPTURE", func(t *testing.T, r *endRig) {
+		const other = "The yard gate is shut."
+		now := time.Now()
+		day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).Add(5 * 24 * time.Hour)
+		r.save(withEnd(other, now.Add(-2*time.Hour), day.Add(20*time.Hour)))
+		r.save(withEnd(stall, now.Add(-time.Hour), day.Add(2*time.Hour)))
+		r.ends("the neighbour", other, day.Add(20*time.Hour))
+		if len(r.live(stall)) != 1 {
+			t.Errorf("the stall is held as %v", r.live(stall))
+		}
+	})
+}
+
+// With the memory rules a fact that is over marks what is held, which is then
+// told as what was. Later news in the same words holds it again, and older news
+// does not.
+func TestWhatIsOverIsMarkedAndMayComeBack(t *testing.T) {
+	r := newEndRig(t, true, "RECONCILE")
+	t.Setenv("KARMAX_MEMORY_RECONCILE", "")
+	t.Setenv("KARMAX_MEMORY_FACTS", "mark")
+	r.f.UseFacts(FactsConfig{Mode: FactsMark})
+	r.m = r.f.For("agent", "agent")
+	r.m.reconcile = &decider{verdict: VerdictNew, p: 1}
+	now := time.Now()
+	at := func(h int) time.Time { return now.Add(time.Duration(h) * time.Hour) }
+	told := func(want bool, when string) {
+		t.Helper()
+		got, err := r.m.Recall(context.Background(), Query{Text: stall}, Asker{Operator: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		is, was := false, false
+		for _, x := range got.Results {
+			for _, l := range strings.Split(x.Entry.Content, "\n") {
+				is = is || strings.HasPrefix(l, stall)
+				was = was || strings.HasPrefix(l, noLonger) && strings.Contains(l, stall)
+			}
+		}
+		if is != want || was == want {
+			t.Errorf("%s: told as so %v, as what was %v: %+v", when, is, was, got.Results)
+		}
+	}
+	r.save(lasting(stall, at(-50)))
+	told(true, "held")
+	if got := r.save(withEnd(stall, at(-40), at(-30))); got.State != SaveOver {
+		t.Errorf("over: %+v", got)
+	}
+	told(false, "over")
+	r.save(lasting(stall, at(-45)))
+	told(false, "older news")
+	r.save(lasting(stall, at(-20)))
+	told(true, "later news")
 }
