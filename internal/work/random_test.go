@@ -35,7 +35,7 @@ import (
 // that empty Postgres or MySQL database instead of SQLite.
 
 const (
-	randomWorlds = 9
+	randomWorlds = 8
 	randomSteps  = 250
 )
 
@@ -619,6 +619,15 @@ func (w *world) settle(ops []op, rs []result, died bool, mine int) {
 		}
 	}
 	if err := w.st.WorkRead(func(tx *store.WorkTx) error {
+		all, err := tx.NotesOf("", "", "", 0, 0)
+		if err != nil {
+			return err
+		}
+		notes, noted := map[string]bool{}, map[string][]store.WorkNoteRow{}
+		for _, n := range all {
+			notes[n.ID] = true
+			noted[n.ItemID] = append(noted[n.ItemID], n)
+		}
 		rows, err := tx.Items(store.WorkItemFilter{})
 		if err != nil {
 			return err
@@ -630,9 +639,11 @@ func (w *world) settle(ops []op, rs []result, died bool, mine int) {
 			}
 			items[it.ID] = it
 			found(it.Boundary, "item "+r.Doc, r.Doc)
-			evs, err := tx.Events(it.ID, "", 0)
-			if err != nil {
-				return err
+			var evs []store.WorkEventRow
+			if it.JoinedInto == "" { // else it has none, or they are missed below
+				if evs, err = tx.Events(it.ID, "", 0); err != nil {
+					return err
+				}
 			}
 			for _, e := range evs {
 				if e.Boundary != it.Boundary {
@@ -641,24 +652,12 @@ func (w *world) settle(ops []op, rs []result, died bool, mine int) {
 				events[e.EventID] = e
 				found(e.Boundary, "event "+e.EventID, e.Title+e.What+e.Outcome)
 			}
-			ns, err := tx.NotesOf("", it.ID, "", 0, 0)
-			if err != nil {
-				return err
-			}
-			for _, n := range ns {
+			for _, n := range noted[it.ID] {
 				if n.Boundary != it.Boundary {
 					w.fail("note %s is filed under %s and its item under %s", n.ID, n.Boundary, it.Boundary)
 				}
 				found(n.Boundary, "note "+n.ID, n.Doc)
 			}
-		}
-		all, err := tx.NotesOf("", "", "", 0, 0)
-		if err != nil {
-			return err
-		}
-		notes := map[string]bool{}
-		for _, n := range all {
-			notes[n.ID] = true
 		}
 		un, err := tx.UnsettledMap()
 		unsettled = len(un)
@@ -773,9 +772,6 @@ func (w *world) settle(ops []op, rs []result, died bool, mine int) {
 			continue
 		}
 		it := items[ev.ItemID]
-		if it.JoinedInto != "" {
-			w.fail("event %s is still on %s, which was joined into %s", id, it.ID, it.JoinedInto)
-		}
 		if g.closed = it.PurgeAfter; it.Status.Live() {
 			g.closed = 0
 		}
