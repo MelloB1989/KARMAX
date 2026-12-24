@@ -111,6 +111,7 @@ type Session struct {
 	route   sync.Mutex
 	waiting bool    // a Send is reading events
 	bg      *bgTurn // an unsolicited (or abandoned) turn in progress
+	after   aftermath
 	prelude []event // housekeeping lines seen between turns
 	// onBackground hears a finished background turn, with the OnLate of the
 	// caller that gave up on it when it is the rest of one (nil otherwise).
@@ -308,6 +309,9 @@ func spawn(ctx context.Context, bin string, s *Session, workdir string, resume b
 				return
 			}
 		}
+		if sc.Err() != nil {
+			s.missed()
+		}
 	}()
 	return nil
 }
@@ -349,6 +353,50 @@ type bgTurn struct {
 	claim func(Turn)
 }
 
+// aftermath is what became known of a given-up turn after its caller left.
+type aftermath struct {
+	calls []ToolCall // begun by the turn after that
+	// unsure: the session may have done more than was read of it. It was
+	// killed, its output was not read to the end, or it finished the turn.
+	unsure bool
+}
+
+// afterClose is the aftermath of the turn given up on last, once Close has
+// returned.
+func (s *Session) afterClose() aftermath {
+	exited := s.hasExited()
+	s.route.Lock()
+	defer s.route.Unlock()
+	out := s.after
+	out.calls = append([]ToolCall(nil), out.calls...)
+	if !exited {
+		out.unsure = true
+		return out
+	}
+	// What the reader had queued for the caller as it left.
+	var rest Turn
+	for {
+		select {
+		case ev, ok := <-s.events:
+			if ok {
+				rest.absorb(ev)
+				continue
+			}
+		case <-time.After(time.Second): // the reader closes it as it ends
+			out.unsure = true
+		}
+		out.calls = append(out.calls, rest.ToolCalls...)
+		return out
+	}
+}
+
+// missed notes that some of the session's output was not read.
+func (s *Session) missed() {
+	s.route.Lock()
+	s.after.unsure = true
+	s.route.Unlock()
+}
+
 // maxPrelude caps the housekeeping lines kept between turns.
 const maxPrelude = 32
 
@@ -373,6 +421,7 @@ func (s *Session) dispatch(ev event) bool {
 		case s.events <- ev:
 			return true
 		case <-s.closed:
+			s.missed()
 			return false
 		}
 	}
@@ -408,6 +457,9 @@ func (s *Session) dispatch(ev event) bool {
 		return true
 	}
 	s.bg = nil
+	if b.late {
+		s.after.unsure = true
+	}
 	s.route.Unlock()
 	if ev.Result == "" {
 		b.turn.Text = strings.TrimSpace(b.text.String())
@@ -460,6 +512,9 @@ func (s *Session) endBackground() {
 	defer s.route.Unlock()
 	s.ended = true
 	if s.bg != nil {
+		if s.bg.late {
+			s.after.calls = append(s.after.calls, s.bg.turn.ToolCalls...)
+		}
 		close(s.bg.done)
 		s.bg = nil
 	}
@@ -889,6 +944,7 @@ func (s *Session) Close() {
 			case <-time.After(killGrace):
 				// Anything started while it was being asked to stop.
 				tree = append(tree, descendants(pid)...)
+				s.missed()
 				_ = signalGroup(pid, syscall.SIGKILL)
 			}
 		}

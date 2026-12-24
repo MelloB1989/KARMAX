@@ -175,19 +175,144 @@ func TestACutTurnThatActedGoesOnAsATask(t *testing.T) {
 	}
 }
 
-// Its answer had gone out: it is over, not told of and not run again.
-func TestACutTurnThatHadAnsweredIsOver(t *testing.T) {
+// sendInTurn records a send to the turn's own chat, made while it works.
+func (r *cutRig) sendInTurn(text string) {
+	time.Sleep(1100 * time.Millisecond) // sends are recorded to the second
+	if err := r.st.SaveChannelMessage(store.StoredChannelMessage{ID: "m-" + text, ChannelID: "op-1", ChannelType: "whatsapp",
+		Direction: "outbound", Content: text}); err != nil {
+		r.t.Error(err)
+	}
+}
+
+const halfWay = "Half way, sent by the tool."
+
+// What a turn sent while its model still worked is not its answer: the task
+// goes on with it, and knows what was sent, by whatever route it went.
+func TestACutTurnThatHadSentSomethingGoesOnAsATask(t *testing.T) {
+	for name, calls := range map[string][]karmahelper.ToolCallRecord{
+		"comms.send": {{Name: "comms.send", Input: map[string]any{"target": "op-1", "content": halfWay}}},
+		"harness shell": {{Name: "Bash", Input: map[string]any{
+			"command": "cd /home/op/code/some/deep/directory/of/the/work && ./bin/karmax tool call comms.send '{}'"}}},
+		"a shell nobody reported": nil,
+	} {
+		for _, owned := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, owner %v", name, owned), func(t *testing.T) {
+				in := make(chan struct{}, 1)
+				var r *cutRig
+				r = newCutRig(t, func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+					r.sendInTurn(halfWay)
+					in <- struct{}{}
+					<-ctx.Done()
+					return "", calls, ctx.Err()
+				})
+				o := &cutOwner{}
+				if owned {
+					r.a.SetTaskOwner(o)
+				}
+				r.mustStart()
+				r.say("op-1", "cut", "make the report")
+				<-in
+				r.stopProcess()
+				if !owned {
+					if r.row("cut") != store.TurnFailed || len(r.notices()) != 1 {
+						t.Errorf("row %s, notices %q", r.row("cut"), r.notices())
+					}
+					return
+				}
+				if len(o.taken) != 1 || len(r.notices()) != 0 {
+					t.Fatalf("%d tasks, row %s, notices %q", len(o.taken), r.row("cut"), r.notices())
+				}
+				if done := strings.Join(o.taken[0].Done, "\n"); !strings.Contains(done, halfWay) {
+					t.Errorf("the task is not told what was sent: %q", done)
+				}
+			})
+		}
+	}
+}
+
+// The same for a turn that does not end when it is told to.
+func TestATurnThatDoesNotEndGoesOnAsATask(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
 	in := make(chan struct{}, 1)
 	var r *cutRig
 	r = newCutRig(t, func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
-		time.Sleep(1100 * time.Millisecond) // sends are recorded to the second
-		if err := r.st.SaveChannelMessage(store.StoredChannelMessage{ID: "m", ChannelID: "op-1", ChannelType: "whatsapp",
-			Direction: "outbound", Content: "here it is"}); err != nil {
-			t.Error(err)
-		}
+		r.sendInTurn(halfWay)
 		in <- struct{}{}
-		<-ctx.Done()
-		return "", []karmahelper.ToolCallRecord{{Name: "comms.send"}}, ctx.Err()
+		<-release
+		return "", nil, ctx.Err()
+	})
+	o := &cutOwner{}
+	r.a.SetTaskOwner(o)
+	r.mustStart()
+	r.say("op-1", "cut", "make the report")
+	<-in
+	r.stopProcess()
+	if len(o.taken) != 1 || !strings.Contains(strings.Join(o.taken[0].Done, "\n"), halfWay) || len(r.notices()) != 0 {
+		t.Errorf("tasks %+v, row %s, notices %q", o.taken, r.row("cut"), r.notices())
+	}
+}
+
+// A workflow's turn has no message to take up again: cut by a stop, it goes on
+// as a task whatever it had done. One its caller gave up on does not.
+func TestAWorkflowsCutTurnGoesOnAsATask(t *testing.T) {
+	for _, stops := range []bool{true, false} {
+		for name, sends := range map[string]bool{"sent": true, "idle": false} {
+			t.Run(fmt.Sprintf("%s, process stops %v", name, stops), func(t *testing.T) {
+				in := make(chan struct{}, 1)
+				var r *cutRig
+				r = newCutRig(t, func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+					if sends {
+						r.sendInTurn(halfWay)
+					}
+					in <- struct{}{}
+					<-ctx.Done()
+					return "", nil, ctx.Err()
+				})
+				o := &cutOwner{}
+				r.a.SetTaskOwner(o)
+				r.mustStart()
+				req := NewRequest("ask-1", RequestAsk)
+				req.ChannelID, req.Target, req.Loop = "wa", "op-1", "digest"
+				ctx, giveUp := context.WithCancel(r.ctx)
+				defer giveUp()
+				ended := make(chan error, 1)
+				go func() {
+					_, _, err := r.a.ChatDetailed(WithRequest(ctx, req), "make the digest", nil)
+					ended <- err
+				}()
+				<-in
+				if !stops {
+					giveUp()
+					if err := <-ended; err == nil || len(o.taken) != 0 || r.row("ask-1") != store.TurnFailed {
+						t.Errorf("err %v, tasks %d, row %s", err, len(o.taken), r.row("ask-1"))
+					}
+					return
+				}
+				r.stopProcess()
+				if err := <-ended; err != nil || len(o.taken) != 1 || req.TaskID() != "task-1" {
+					t.Fatalf("err %v, tasks %d", err, len(o.taken))
+				}
+				if done := strings.Join(o.taken[0].Done, "\n"); strings.Contains(done, halfWay) != sends {
+					t.Errorf("the task is told %q", done)
+				}
+			})
+		}
+	}
+}
+
+// Its model had finished and its answer was going out: it is over, not told
+// of, not handed over and not run again.
+func TestACutTurnThatHadAnsweredIsOver(t *testing.T) {
+	in := make(chan struct{}, 1)
+	r := newCutRig(t, func(context.Context, string) (string, []karmahelper.ToolCallRecord, error) {
+		return "here it is", []karmahelper.ToolCallRecord{{Name: "slow.tool"}}, nil
+	})
+	r.a.SetCommsSend(func(_, _, text string) error {
+		r.sendInTurn(text)
+		in <- struct{}{}
+		<-r.ctx.Done()
+		return nil
 	})
 	o := &cutOwner{}
 	r.a.SetTaskOwner(o)
@@ -195,8 +320,8 @@ func TestACutTurnThatHadAnsweredIsOver(t *testing.T) {
 	r.say("op-1", "cut", "hello")
 	<-in
 	r.stopProcess()
-	if r.row("cut") != store.TurnOK || len(o.taken)+len(r.notices())+len(r.told()) != 0 {
-		t.Errorf("row %s, tasks %d, notices %q, told %q", r.row("cut"), len(o.taken), r.notices(), r.told())
+	if r.row("cut") != store.TurnOK || len(o.taken)+len(r.notices()) != 0 {
+		t.Errorf("row %s, tasks %d, notices %q", r.row("cut"), len(o.taken), r.notices())
 	}
 }
 

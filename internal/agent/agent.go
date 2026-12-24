@@ -1345,6 +1345,23 @@ func (a *Agent) handleTurn(in turnInput) error {
 		}
 		turnCtx = WithLateReply(turnCtx, late)
 		turnCtx = in.work.watch(a.laneContext(turnCtx, in.batch))
+		goOn := func(calls []karmahelper.ToolCallRecord, cause error) (HandoffResult, bool) {
+			return a.goOnAsTask(a.runCtx(), req, dynamicCtx, calls, cause)
+		}
+		if req != nil {
+			in.work.canGoOn(func() bool { _, ok := goOn(nil, &unsureError{errTurnCut}); return ok })
+		}
+		// Cut while its model was still at work: if it had done anything, a
+		// task goes on with it (cutturn.go).
+		cutShort := func(calls []karmahelper.ToolCallRecord, cause error) error {
+			if req != nil && a.cutAfterActing(in.work, calls, cause) {
+				if res, ok := goOn(calls, cause); ok {
+					return a.afterHandOff(in, evt, userPrompt, turnStart, res)
+				}
+			}
+			return &turnFailure{calls: calls, err: cause}
+		}
+		in.work.modelAsked()
 		response, toolCalls, err := brain.ProcessMessageWithheld(turnCtx, userPrompt, lent, nil)
 		answered.Store(err == nil)
 		turnCancel()
@@ -1352,13 +1369,10 @@ func (a *Agent) handleTurn(in turnInput) error {
 		if err != nil {
 			// A request the turn could not finish is not a failure to report:
 			// it continues as a task, and the operator is told it is underway.
-			if req != nil && in.work.cut() {
-				if a.cutAfterActing(in.work, toolCalls) && !a.answeredBeforeCut(in.work) {
-					if res, ok := a.handOff(a.runCtx(), req, dynamicCtx, toolCalls, err, errTurnCut.Error()); ok {
-						return a.afterHandOff(in, evt, userPrompt, turnStart, res)
-					}
-				}
-			} else if req != nil && unfinished(err) {
+			if in.work.cut() {
+				return cutShort(toolCalls, fmt.Errorf("main model: %w", err))
+			}
+			if req != nil && unfinished(err) {
 				if res, ok := a.handOff(a.runCtx(), req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
 					return a.afterHandOff(in, evt, userPrompt, turnStart, res)
 				}
@@ -1376,7 +1390,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// otherwise loop; after the last round it continues with what it has.
 		response, toolCalls = a.loadRequestedTools(in.work.watch(a.runCtx()), set.main, response, toolCalls, nil)
 		if in.work.cut() && stillAsksForTools(toolCalls) {
-			return &turnFailure{calls: toolCalls, err: errTurnCut}
+			return cutShort(toolCalls, errTurnCut)
 		}
 
 		// Act-evidence guard: weak models fabricate "done" — they claim they
@@ -1394,7 +1408,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			resp2, tc2, err2 := brain.ProcessMessageWithheld(rctx, nudge, nil, nil)
 			rcancel()
 			if err2 != nil && in.work.cut() {
-				return &turnFailure{calls: tc2, err: errTurnCut}
+				return cutShort(tc2, errTurnCut)
 			}
 			if err2 == nil && strings.TrimSpace(resp2) != "" {
 				response = cleanOutboundResponse(resp2)
@@ -1402,6 +1416,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			}
 		}
 		a.leaveSession(in.batch)
+		in.work.modelDone()
 
 		// Log response length for diagnostics
 		a.log.Debug("LLM response received",
@@ -1586,15 +1601,20 @@ func (a *Agent) sentTo(chat string) map[string]bool {
 // repliedSince is repliedDuringTurn, leaving out messages known to be older
 // than the turn: the record's times are kept to the second.
 func (a *Agent) repliedSince(target string, since time.Time, older map[string]bool) bool {
+	return len(a.repliesSince(target, since, older)) > 0
+}
+
+// repliesSince is the text of each message repliedSince counts, newest first.
+func (a *Agent) repliesSince(target string, since time.Time, older map[string]bool) (said []string) {
 	if a.store == nil || target == "" {
-		return false
+		return nil
 	}
 	rows, err := a.store.ListChannelMessages(target, 10)
 	if err != nil {
 		// An unreadable history is not evidence of an answer: ghosting the
 		// operator is worse than repeating KARMAX.
 		a.log.Warn("could not check what already went to this chat", zap.Error(err))
-		return false
+		return nil
 	}
 	for _, r := range rows {
 		if !strings.EqualFold(r.Direction, "outbound") {
@@ -1612,9 +1632,9 @@ func (a *Agent) repliedSince(target string, since time.Time, older map[string]bo
 		if !comms.IsAnswerProducer(r.SenderID) {
 			continue
 		}
-		return true
+		said = append(said, r.Content)
 	}
-	return false
+	return said
 }
 
 // lateEcho reports a send known only by its echo, made in the second a turn
@@ -1777,7 +1797,21 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	defer leave()
 	// With the call, not parked on the brain: other conversations share it.
 	response, toolCalls, err := brain.ProcessMessageWithheld(WithTurnContext(ctx, dynamicCtx), text, lent, withhold)
+	// A stop of the process cut it off: its caller stops too, so a task goes on
+	// with it now, or, with its row left open, from the next start.
+	cutOff := func() bool { return req != nil && ctx.Err() != nil && a.processStopping() }
+	cutShort := func(cause error) (string, []karmahelper.ToolCallRecord, error) {
+		res, ok := a.goOnAsTask(ctx, req, dynamicCtx, toolCalls, cause)
+		if !ok {
+			return "", nil, fmt.Errorf("chat: %w", errTurnCut)
+		}
+		a.recordConversation(ctx, evt, text, res.Ack)
+		return res.Ack, toolCalls, nil
+	}
 	if err != nil {
+		if cutOff() {
+			return cutShort(err)
+		}
 		if req != nil && unfinished(err) {
 			if res, ok := a.handOff(ctx, req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
 				a.recordConversation(ctx, evt, text, res.Ack)
@@ -1787,13 +1821,16 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 		a.finishRequest(req, err)
 		return "", nil, fmt.Errorf("chat: %w", err)
 	}
-	defer a.finishRequest(req, nil)
 
 	// The same tool-loading round-trip the event path does. Without it a chat
 	// turn could ask for a tool, be told it was available, and then call
 	// something the model never actually held — which surfaces as an error from
 	// deep inside the provider rather than as the missing capability it is.
 	response, toolCalls = a.loadRequestedTools(ctx, session, response, toolCalls, withhold)
+	if cutOff() && stillAsksForTools(toolCalls) {
+		return cutShort(errTurnCut)
+	}
+	defer a.finishRequest(req, nil)
 	response = cleanOutboundResponse(response)
 
 	// Act-evidence guard (same as the event path): re-prompt once if the reply

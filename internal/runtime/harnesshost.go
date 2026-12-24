@@ -754,7 +754,7 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 		// turn that was written and ran out of time says so: for a request,
 		// that is work longer than a turn, which a task continues.
 		return agent.HarnessTurn{Available: false, Reason: err.Error(), ToolCalls: calls,
-			TimedOut: turnRanOutOfTime(err)}, err
+			TimedOut: turnRanOutOfTime(err), Unsure: turn.Unsure}, err
 	}
 	return agent.HarnessTurn{Available: true, Text: turn.Text, ToolCalls: calls}, nil
 }

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -22,7 +23,9 @@ import (
 // nothing, its journal row stays open and its event goes back to the head of
 // its mailbox: the next run takes it up, and if the process ends first, the
 // next start does (resumeInterruptedTurns). One that acted is not run again: a
-// task goes on with it, or the operator is told once.
+// task goes on with it, or the operator is told once. What it sent to its own
+// chat before its model had finished is such an act, not its answer. In doubt
+// it acted: only a turn known to have done nothing is run again.
 
 // errTurnCut is why a cut turn ended, in the words the operator reads.
 var errTurnCut = errors.New("KARMAX was stopped in the middle of it")
@@ -38,9 +41,41 @@ type turnWork struct {
 	started time.Time
 	acted   atomic.Bool // a tool that may change something was begun
 	settled atomic.Bool
+	asked   atomic.Bool // its model was given the message
+	replied atomic.Bool // its model has finished; what is left is to deliver
 
 	mu    sync.Mutex
 	older map[string]bool // turnInput.older, as the turn itself refined it
+	goOn  func() bool     // hands the turn over to a task; nil when none can have it
+}
+
+func (w *turnWork) modelAsked() {
+	if w != nil {
+		w.asked.Store(true)
+	}
+}
+
+func (w *turnWork) modelDone() {
+	if w != nil {
+		w.replied.Store(true)
+	}
+}
+
+func (w *turnWork) canGoOn(as func() bool) {
+	if w != nil {
+		w.mu.Lock()
+		w.goOn = as
+		w.mu.Unlock()
+	}
+}
+
+// handOver has a task go on with a turn that does not end. One whose model had
+// finished has nothing left to go on with.
+func (w *turnWork) handOver() bool {
+	w.mu.Lock()
+	goOn := w.goOn
+	w.mu.Unlock()
+	return goOn != nil && !w.replied.Load() && goOn()
 }
 
 // settle reports whether the caller is the first to decide what becomes of the
@@ -80,17 +115,36 @@ func (w *turnWork) watch(ctx context.Context) context.Context {
 func onlyLoads(name string) bool { return tools.CanonicalName(name) == "tools_load" }
 
 // cutAfterActing reports whether the turn was cut and may have done something.
-func (a *Agent) cutAfterActing(w *turnWork, calls []karmahelper.ToolCallRecord) bool {
+// cause is what it ended with.
+func (a *Agent) cutAfterActing(w *turnWork, calls []karmahelper.ToolCallRecord, cause error) bool {
 	if !w.cut() {
 		return false
 	}
 	calls = slices.DeleteFunc(slices.Clone(calls), func(c karmahelper.ToolCallRecord) bool { return onlyLoads(c.Name) })
-	return w.acted.Load() || !a.onlyRead(calls)
+	return w.acted.Load() || errors.Is(cause, ErrMayHaveActed) || !a.onlyRead(calls) || a.spokeInChat(w)
 }
 
-// answeredBeforeCut reports whether the message had its answer before the cut.
-func (a *Agent) answeredBeforeCut(w *turnWork) bool {
+// spokeInChat reports whether something went to the message's own chat since
+// its turn began, by whatever route. Only for a turn whose model had finished
+// is that its answer.
+func (a *Agent) spokeInChat(w *turnWork) bool {
 	return w.evt.Kind == bus.EventCommsMessage && a.repliedSince(chatOf(w.evt), w.started.Truncate(time.Second), w.olderSends())
+}
+
+// goOnAsTask hands a cut turn's request to a task. The task is also told what
+// went to the request's own chat since the turn began, which listSent leaves
+// out, and whether there may be more than that.
+func (a *Agent) goOnAsTask(ctx context.Context, req *Request, turnCtx string, calls []karmahelper.ToolCallRecord, cause error) (HandoffResult, bool) {
+	said := a.repliesSince(req.Target, req.Started.Truncate(time.Second), req.older)
+	slices.Reverse(said)
+	var out []string
+	for _, text := range said {
+		out = append(out, fmt.Sprintf("sent to the chat the result goes to, so do not say it again: %q", truncateStr(text, 300)))
+	}
+	if errors.Is(cause, ErrMayHaveActed) {
+		out = append(out, "perhaps something nobody saw: it was cut off at work, so look before repeating anything that sends or changes something")
+	}
+	return a.handOff(ctx, req, turnCtx, calls, cause, errTurnCut.Error(), out...)
 }
 
 // cutTurn decides what becomes of a turn that ended because its run did. It
@@ -104,13 +158,9 @@ func (a *Agent) cutTurn(in turnInput, cause error) *letter {
 		a.finishTurn(evt, store.TurnOK, "")
 		return nil
 	}
-	if a.answeredBeforeCut(w) {
-		a.finishTurn(evt, store.TurnOK, "")
-		return nil
-	}
 	var f *turnFailure
 	known := errors.As(cause, &f)
-	if known && !a.cutAfterActing(w, f.calls) {
+	if known && !a.cutAfterActing(w, f.calls, cause) {
 		a.log.Info("a turn was cut off by a stop before it did anything; it will be taken up again",
 			zap.String("event", evt.ID), zap.String("kind", string(evt.Kind)))
 		return &letter{evt: evt, cut: true}
@@ -197,18 +247,26 @@ func (a *Agent) openTurns() []*turnWork {
 }
 
 // endTurns waits for the turns a stop cut off to end. What has not ended by
-// then and may have done something is closed here, or the next start would run
-// it again; the rest stays open for that start.
+// then and may have done something, as any whose model was given the message
+// may, is handed over or closed here, or the next start would run it again;
+// the rest stays open for that start.
 func (a *Agent) endTurns(until time.Time) {
 	for len(a.openTurns()) > 0 && time.Now().Before(until) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	for _, w := range a.openTurns() {
-		if !w.acted.Load() || a.store == nil || a.answeredBeforeCut(w) {
+		if a.store == nil {
+			continue
+		}
+		spoke := a.spokeInChat(w)
+		if !w.acted.Load() && !w.asked.Load() && !spoke || spoke && w.replied.Load() {
 			continue
 		}
 		if row, found, err := a.store.AgentTurnByEvent(w.evt.ID); err == nil && found && row.Status != store.TurnRunning {
 			continue // a task has it by now
+		}
+		if w.handOver() {
+			continue
 		}
 		if !w.settle() {
 			continue
