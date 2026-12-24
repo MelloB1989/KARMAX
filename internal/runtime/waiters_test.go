@@ -65,7 +65,7 @@ func TestAWaiterIsResolvedByTheEventItMatches(t *testing.T) {
 	arm("w-other-ticket", "await-other", "jira.issue.updated", `{"key":"PROJ-2","status":"Prioritized"}`)
 	arm("w-other-kind", "await-pr", "github.pr.opened", `{"repo":"acme/api"}`)
 
-	rt.resolveWaiters(context.Background(), "jira.issue.updated", map[string]any{
+	rt.resolveWaiters(context.Background(), "evt-1", "jira.issue.updated", map[string]any{
 		"key": "PROJ-1", "status": "Prioritized", "summary": "Fix the retry ladder",
 	})
 

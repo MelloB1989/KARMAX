@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -203,6 +204,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 		Role:    "user",
 		Content: userMessage,
 		Tokens:  userTokens,
+		TurnID:  comms.TurnOf(ctx),
 	}); persistErr != nil {
 		m.log.Error("failed to persist user message", zap.Error(persistErr))
 	}
@@ -215,6 +217,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 		Content:   response,
 		Tokens:    assistantTokens,
 		ToolCalls: encodeToolCalls(toolCalls),
+		TurnID:    comms.TurnOf(ctx),
 	}); persistErr != nil {
 		m.log.Error("failed to persist assistant message", zap.Error(persistErr))
 	}

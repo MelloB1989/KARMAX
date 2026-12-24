@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -10,164 +11,212 @@ import (
 	"unicode/utf8"
 )
 
-// Scrub is the words of a deleted message, to be taken out of every table
-// that may have copied them: the event that carried it, the turns and lanes
-// that hold that event, and whatever was written from it since (a prompt, an
-// answer that quotes it, a notice). What memory learnt from it is memory's own
-// to forget (it is told through revision_outbox).
+// Scrub is a deleted message, to be taken out of the rows that say they came
+// from it: its event, the turns and lanes that hold that event, and what was
+// written down under them. A row is found by that link alone, never by its
+// text: the same words elsewhere are somebody else's. What memory learnt from
+// it is memory's own to forget (it is told through revision_outbox).
 type Scrub struct {
 	Chat     string    // the conversation it was said in
 	EventIDs []string  // the ids its event may have
 	Words    []string  // its texts; those its event still holds are added
-	Since    time.Time // when it was stored: nothing older can quote it
+	Since    time.Time // when it was stored; nothing is looked for by time
 }
 
 // scrubbed is what stands where the words were.
 const scrubbed = "(deleted)"
 
-// scrubPrefix is how much of long words is looked for: a copy cut short is
-// found by its beginning and taken out as far as it goes.
+// scrubPrefix is the least of long words that is taken for a copy cut short.
 const scrubPrefix = 40
+
+// scrubLink is what a table's link column names.
+type scrubLink int
+
+const (
+	linkEvent scrubLink = iota // the message's event
+	linkTurn                   // the turn that read it: its event, or its lane's batch
+	linkItem                   // a work item the event started
+	linkState                  // the copy of such an item, or of a note on the event
+)
 
 type scrubTable struct {
 	name  string
-	at    string // the DATETIME column the row's time is in; "" to look at every row
-	event string // the column with the id of the event the row holds
-	cols  []string
-	where string
+	link  string // the column that says where the row came from
+	to    scrubLink
+	event string   // the column with the event itself, blanked whatever it says
+	cols  []string // texts that may quote the message: only its words are taken out
 }
 
-// scrubTables is every table whose text can come from a message somebody
-// sent, besides channel_messages' own row and memory's tables (memory is told
-// of the deletion). scrub_store_test.go names the rest and why.
+// scrubTables is every table with a link to the message its words came from,
+// besides channel_messages' own row and memory's tables. A record of what
+// KARMAX decided, sent or was asked is never among them, linked or not;
+// scrub_store_test.go names the rest and why.
 var scrubTables = []scrubTable{
-	{name: "event_log", at: "created_at", event: "event_id", cols: []string{"payload", "meta"}},
-	{name: "agent_turns", at: "started_at", event: "event_id", cols: []string{"event_json", "error"}},
-	{name: "lane_events", event: "event_id", cols: []string{"event_json", "error"}},
-	{name: "event_dead_letters", at: "created_at", cols: []string{"last_error"}},
-	{name: "events", at: "created_at", cols: []string{"payload", "meta"}},
-	{name: "chat_history", at: "created_at", cols: []string{"content", "tool_calls", "metadata"}},
-	{name: "app_messages", at: "created_at", cols: []string{"content"}},
-	{name: "notifications", at: "created_at", cols: []string{"title", "body", "data"}},
-	{name: "attention_items", at: "created_at", cols: []string{"title", "body"}},
-	{name: "ops_asks", at: "created_at", cols: []string{"title", "body"}},
-	{name: "case_events", at: "created_at", cols: []string{"payload"}},
-	{name: "tasks", at: "updated_at", cols: []string{"title", "goal", "progress", "reported", "last_error"}},
-	{name: "reviews", at: "created_at", cols: []string{"question", "context"}},
-	{name: "deliveries", at: "created_at", cols: []string{"content"}},
-	{name: "turn_sends", cols: []string{"content"}},
-	{name: "chat_summaries", at: "summarized_at", cols: []string{"summary"}},
-	{name: "agent_snapshots", at: "updated_at", cols: []string{"state_json", "last_err"}},
-	{name: "channel_messages", at: "created_at", cols: []string{"content"}, where: "direction = 'outbound'"},
-	{name: "attention_flushes", cols: []string{"content"}},
-	{name: "subagent_runs", at: "started_at", cols: []string{"task", "result"}},
-	{name: "loop_steps", at: "completed_at", cols: []string{"result"}},
-	{name: "loop_triggers", cols: []string{"payload"}},
-	{name: "timers", cols: []string{"payload"}},
-	{name: "waiters", cols: []string{"match_json", "result_json"}},
-	{name: "webhook_events", at: "received_at", cols: []string{"body"}},
-	{name: "webhook_deliveries", at: "received_at", cols: []string{"detail", "body_sample"}},
-	{name: "outreach_ledger", cols: []string{"detail"}},
-	{name: "proposals", cols: []string{"title", "summary", "context", "proposed_action", "decision_note", "result"}},
-	{name: "sandbox_runs", at: "started_at", cols: []string{"task", "error", "log_tail"}},
-	{name: "coding_sessions", cols: []string{"description", "output"}},
-	{name: "audit_events", at: "created_at", cols: []string{"detail"}},
-	{name: "work_events", cols: []string{"title", "outcome"}},
-	{name: "state_outbox", cols: []string{"value"}},
-	{name: "lane_state", cols: []string{"value"}},
-	{name: "work_notes", cols: []string{"doc"}},
-	{name: "work_items", cols: []string{"doc"}},
-	{name: "work_sessions", cols: []string{"doc"}},
-	{name: "scheduled_jobs", cols: []string{"payload"}},
-	{name: "cases", cols: []string{"title"}},
-	{name: "device_actions", cols: []string{"payload", "result"}},
-	{name: "mesh_messages", cols: []string{"body"}},
-	{name: "attention_pages", cols: []string{"title", "reason", "outcome"}},
-	{name: "loop_runs", at: "started_at", cols: []string{"error"}},
-	{name: "kv_memory", cols: []string{"value"}},
-	{name: "harness_sessions", cols: []string{"last_error"}},
+	{name: "event_log", link: "event_id", event: "payload", cols: []string{"meta"}},
+	{name: "events", link: "id", event: "payload", cols: []string{"meta"}},
+	{name: "agent_turns", link: "event_id", event: "event_json", cols: []string{"error"}},
+	{name: "lane_events", link: "event_id", event: "event_json", cols: []string{"error"}},
+	{name: "loop_triggers", link: "event_id", event: "payload"},
+	{name: "waiters", link: "event_id", event: "result_json"},
+	{name: "event_dead_letters", link: "event_id", cols: []string{"last_error"}},
+	{name: "chat_history", link: "turn_id", to: linkTurn, cols: []string{"content"}},
+	{name: "work_events", link: "event_id", cols: []string{"what", "title", "outcome"}},
+	{name: "work_notes", link: "event_id", cols: []string{"doc"}},
+	{name: "work_items", link: "id", to: linkItem, cols: []string{"doc"}},
+	{name: "state_outbox", link: "skey", to: linkState, cols: []string{"value"}},
 }
 
-// ScrubWords takes the words out of every table again: a turn under way when
-// the message was deleted may have written them since.
+// ScrubWords takes a deleted message out of the rows linked to it again: a
+// turn under way when it was deleted may have written them since.
 func (s *Store) ScrubWords(x Scrub) error {
-	if err := s.EnsureOpsAsks(); err != nil { // made on first use
-		return err
-	}
 	return s.inTx(func(q workQuerier) error { return scrub(q, &x) })
 }
 
 func scrub(q workQuerier, x *Scrub) error {
-	if err := scrubEvent(q, x); err != nil {
-		return err
+	links := map[scrubLink][]string{}
+	for _, id := range x.EventIDs {
+		ours, err := x.ours(q, id)
+		if err != nil {
+			return err
+		}
+		if ours {
+			links[linkEvent] = append(links[linkEvent], id)
+		}
 	}
-	since := time.Now().Add(-30 * 24 * time.Hour)
-	if !x.Since.IsZero() {
-		since = x.Since
-	}
-	// Some rows' times were written in local time: a day's margin covers
-	// every zone, and a row too many is only looked at.
-	since = since.Add(-24 * time.Hour)
-	var find []string
-	for _, w := range x.Words {
-		find = append(find, spellings(w)...)
-	}
-	if len(find) == 0 {
+	if len(links[linkEvent]) == 0 {
 		return nil
 	}
+	// The events first: they still hold the words the message was first said
+	// with, which an edit has replaced elsewhere.
 	for _, t := range scrubTables {
-		if err := scrubText(q, t, x, find, since); err != nil {
-			return fmt.Errorf("take deleted words out of %s: %w", t.name, err)
+		if t.event == "" {
+			continue
+		}
+		if err := rewrite(q, t, t.event, links[t.to], func(raw string) string {
+			clean, words := blankEvent(raw)
+			for _, w := range words {
+				if !contains(x.Words, w) {
+					x.Words = append(x.Words, w)
+				}
+			}
+			return clean
+		}); err != nil {
+			return err
+		}
+	}
+	if err := findLinks(q, links); err != nil {
+		return err
+	}
+	for _, t := range scrubTables {
+		for _, c := range t.cols {
+			if err := rewrite(q, t, c, links[t.to], x.clean); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// scrubEvent blanks the message's own event, whatever its words, and learns
-// from it the words it was first said with: an edit replaced them elsewhere.
-func scrubEvent(q workQuerier, x *Scrub) error {
+// ours reports whether an event id is this message's. One of the older forms
+// names no chat, so it may be another chat's message: what is kept of that
+// event says which.
+func (x *Scrub) ours(q workQuerier, id string) (bool, error) {
 	chat, _ := json.Marshal(x.Chat)
-	for _, id := range x.EventIDs {
-		for _, t := range []struct{ table, col string }{{"event_log", "payload"}, {"agent_turns", "event_json"}, {"lane_events", "event_json"}} {
-			rows, err := q.Query(`SELECT `+t.col+` FROM `+t.table+` WHERE event_id = ?`, id)
+	other := false
+	for _, t := range scrubTables {
+		if t.event == "" {
+			continue
+		}
+		raws, err := column(q, `SELECT `+t.event+` FROM `+t.name+` WHERE `+t.link+` = ?`, id)
+		if err != nil {
+			return false, fmt.Errorf("read a deleted message's event in %s: %w", t.name, err)
+		}
+		for _, raw := range raws {
+			if strings.Contains(raw, string(chat)) {
+				return true, nil
+			}
+			other = other || strings.TrimSpace(raw) != "" && raw != "{}"
+		}
+	}
+	return !other, nil
+}
+
+// findLinks adds what the message's events lead to: turns, work items and the
+// copies of those.
+func findLinks(q workQuerier, links map[scrubLink][]string) error {
+	links[linkTurn] = append(links[linkTurn], links[linkEvent]...)
+	for _, id := range links[linkEvent] {
+		for _, l := range []struct {
+			to    scrubLink
+			query string
+		}{
+			{linkTurn, `SELECT batch_id FROM lane_events WHERE event_id = ? AND batch_id <> ''`},
+			// An item the event only joined was named by somebody else.
+			{linkItem, `SELECT item_id FROM work_events WHERE event_id = ? AND how = 'new'`},
+		} {
+			found, err := column(q, l.query, id)
 			if err != nil {
-				return err
+				return fmt.Errorf("find what came from a deleted message: %w", err)
 			}
-			var raws []string
-			for rows.Next() {
-				var raw string
-				if err := rows.Scan(&raw); err != nil {
-					rows.Close()
-					return err
-				}
-				raws = append(raws, raw)
-			}
-			err = rows.Err()
-			rows.Close()
+			links[l.to] = append(links[l.to], found...)
+		}
+		// The keys internal/work gives the copies (itemKey, noteKey).
+		for _, c := range []struct{ kind, from string }{
+			{"/item/", `FROM work_items WHERE id IN (SELECT item_id FROM work_events WHERE event_id = ? AND how = 'new') ORDER BY id`},
+			{"/note/", `FROM work_notes WHERE event_id = ? ORDER BY id`},
+		} {
+			ids, err := column(q, `SELECT id `+c.from, id)
 			if err != nil {
-				return err
+				return fmt.Errorf("find what came from a deleted message: %w", err)
 			}
-			for _, raw := range raws {
-				// An id without its chat may be another chat's message.
-				if !strings.Contains(raw, string(chat)) {
-					continue
-				}
-				clean, words := blankEvent(raw)
-				for _, w := range words {
-					if !contains(x.Words, w) {
-						x.Words = append(x.Words, w)
-					}
-				}
-				if clean == raw {
-					continue
-				}
-				if _, err := q.Exec(`UPDATE `+t.table+` SET `+t.col+` = ? WHERE event_id = ? AND `+t.col+` = ?`, clean, id, raw); err != nil {
-					return err
-				}
+			in, err := column(q, `SELECT boundary `+c.from, id)
+			if err != nil {
+				return fmt.Errorf("find what came from a deleted message: %w", err)
+			}
+			for i := range min(len(ids), len(in)) {
+				links[linkState] = append(links[linkState], in[i]+c.kind+ids[i])
 			}
 		}
 	}
 	return nil
+}
+
+// rewrite passes one column of the linked rows through clean.
+func rewrite(q workQuerier, t scrubTable, col string, ids []string, clean func(string) string) error {
+	for _, id := range ids {
+		olds, err := column(q, `SELECT DISTINCT `+col+` FROM `+t.name+` WHERE `+t.link+` = ?`, id)
+		if err != nil {
+			return fmt.Errorf("take deleted words out of %s: %w", t.name, err)
+		}
+		for _, old := range olds {
+			now := clean(old)
+			if now == old {
+				continue
+			}
+			if _, err := q.Exec(`UPDATE `+t.name+` SET `+col+` = ? WHERE `+t.link+` = ? AND `+col+` = ?`, now, id, old); err != nil {
+				return fmt.Errorf("take deleted words out of %s: %w", t.name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// column is a query's one text column; NULL reads as "".
+func column(q workQuerier, query string, args ...any) ([]string, error) {
+	rows, err := q.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v sql.NullString
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v.String)
+	}
+	return out, rows.Err()
 }
 
 // saidIn are the fields of an event that hold what its sender wrote.
@@ -219,74 +268,6 @@ func blankEvent(raw string) (string, []string) {
 	return strings.TrimSpace(b.String()), words
 }
 
-func scrubText(q workQuerier, t scrubTable, x *Scrub, find []string, since time.Time) error {
-	event := t.event
-	if event == "" {
-		event = `''`
-	}
-	for _, c := range t.cols {
-		cond, args := likeAny(c, find)
-		query := `SELECT ` + event + `, ` + c + ` FROM ` + t.name + ` WHERE (` + cond + `)`
-		if t.at != "" {
-			query += ` AND ` + t.at + ` >= ?`
-			args = append(args, since.UTC().Format("2006-01-02 15:04:05"))
-		}
-		if t.where != "" {
-			query += ` AND ` + t.where
-		}
-		rows, err := q.Query(query, args...)
-		if err != nil {
-			return err
-		}
-		var hits [][2]string
-		for rows.Next() {
-			var h [2]string
-			if err := rows.Scan(&h[0], &h[1]); err != nil {
-				rows.Close()
-				return err
-			}
-			// Another message with the same words is that message's own.
-			if strings.HasPrefix(h[0], "comms:") && !contains(x.EventIDs, h[0]) {
-				continue
-			}
-			hits = append(hits, h)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		for _, h := range hits {
-			clean := x.clean(h[1])
-			if clean == h[1] {
-				continue
-			}
-			set, args := `UPDATE `+t.name+` SET `+c+` = ? WHERE `+c+` = ?`, []any{clean, h[1]}
-			if t.event != "" {
-				set, args = set+` AND `+t.event+` = ?`, append(args, h[0])
-			}
-			if t.where != "" {
-				set += ` AND ` + t.where
-			}
-			if _, err := q.Exec(set, args...); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func likeAny(col string, find []string) (string, []any) {
-	var conds []string
-	var args []any
-	esc := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
-	for _, f := range find {
-		conds = append(conds, col+` LIKE ? ESCAPE '!'`)
-		args = append(args, "%"+esc.Replace(firstRunes(f, scrubPrefix))+"%")
-	}
-	return strings.Join(conds, " OR "), args
-}
-
 // spellings are the ways words stand in a text: as they are, and as JSON
 // writes them, once and twice over.
 func spellings(words string) []string {
@@ -302,6 +283,9 @@ func spellings(words string) []string {
 		return strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(b.String()), `"`), `"`)
 	}
 	out := []string{words}
+	if line := strings.Join(strings.Fields(words), " "); line != words {
+		out = append(out, line) // as a title has it
+	}
 	for _, html := range []bool{true, false} {
 		once := quote(words, html)
 		for _, s := range []string{once, quote(once, html)} {
@@ -314,9 +298,7 @@ func spellings(words string) []string {
 }
 
 // distinct reports whether words are unlikely to stand in a text by chance:
-// a long phrase, or a code of letters and digits. Others are taken out only of
-// a row that names the message's conversation or its event, so that deleting
-// "see you at 10" leaves everybody else's "see you at 10" alone.
+// a long phrase, or a code of letters and digits.
 func distinct(words string) bool {
 	words = strings.TrimSpace(words)
 	n := utf8.RuneCountInString(words)
@@ -326,15 +308,11 @@ func distinct(words string) bool {
 	return n >= 8 && strings.IndexFunc(words, unicode.IsDigit) >= 0 && strings.IndexFunc(words, unicode.IsLetter) >= 0
 }
 
-// clean is a row's text with the message's words taken out.
+// clean is a linked row's text with the message's words taken out.
 func (x *Scrub) clean(text string) string {
-	linked := x.Chat != "" && strings.Contains(text, x.Chat)
-	for _, id := range x.EventIDs {
-		linked = linked || strings.Contains(text, id)
-	}
 	var words []string
 	for _, w := range x.Words {
-		if w = strings.TrimSpace(w); w != "" && w != scrubbed && (linked || distinct(w)) {
+		if w = strings.TrimSpace(w); w != "" && w != scrubbed {
 			words = append(words, w)
 		}
 	}
@@ -408,7 +386,9 @@ func anyDistinct(words []string) bool {
 }
 
 // without is text with every one of find taken out, as whole words; a copy
-// cut short is found by its first scrubPrefix characters.
+// cut short is found by its first scrubPrefix characters, and is one only where
+// the text ends or says that it is cut: a text that goes on otherwise is
+// another message with the same beginning.
 func without(text string, find []string) string {
 	for _, f := range find {
 		head := firstRunes(f, scrubPrefix)
@@ -420,7 +400,7 @@ func without(text string, find []string) string {
 				break
 			}
 			// The spelling that goes on longest from here is the one written.
-			end := i + len(head)
+			end, whole := i+len(head), false
 			for _, g := range find {
 				if !strings.HasPrefix(g, head) {
 					continue
@@ -429,12 +409,14 @@ func without(text string, find []string) string {
 				for n < len(g) && i+n < len(rest) && rest[i+n] == g[n] {
 					n++
 				}
-				end = max(end, i+n)
+				if at := i + n; at > end || at == end && n == len(g) {
+					end, whole = at, n == len(g)
+				}
 			}
 			for end < len(rest) && !utf8.RuneStart(rest[end]) {
 				end-- // never inside a character
 			}
-			if edge(rest[:i], true) && (edge(rest[end:], false) || end-i > len(head)) {
+			if edge(rest[:i], true) && (whole && (edge(rest[end:], false) || end-i > len(head)) || !whole && cutAt(rest[end:])) {
 				b.WriteString(rest[:i] + scrubbed)
 			} else {
 				b.WriteString(rest[:end])
@@ -444,6 +426,16 @@ func without(text string, find []string) string {
 		text = b.String() + rest
 	}
 	return text
+}
+
+// cutAt reports whether a text was cut where rest begins.
+func cutAt(rest string) bool {
+	for _, e := range []string{"…", "...", `"`, `\"`} {
+		if strings.HasPrefix(rest, e) {
+			return true
+		}
+	}
+	return rest == ""
 }
 
 // edge reports whether a word can begin after (or end before) s.

@@ -132,11 +132,6 @@ func (s *Store) ReadFate(k MessageKey, ids []string) (FateRead, error) {
 // already fails as SaveChannelMessage does, and nothing is written either.
 func (s *Store) WriteFate(read FateRead, ids []string, w FateWrite) error {
 	k := read.Fate.Key
-	if w.Scrub != nil {
-		if err := s.EnsureOpsAsks(); err != nil { // made on first use
-			return err
-		}
-	}
 	return s.inTx(func(q workQuerier) error {
 		now, exists, err := readFate(q, k)
 		if err != nil {

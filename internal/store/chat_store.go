@@ -16,15 +16,17 @@ type StoredChatMessage struct {
 	ToolCallID string
 	Tokens     int
 	Metadata   string
-	CreatedAt  time.Time
+	// TurnID is the turn it was written in; "" when not known.
+	TurnID    string
+	CreatedAt time.Time
 }
 
 func (s *Store) AppendChatMessage(msg StoredChatMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	_, err := s.exec(`INSERT INTO chat_history (id, agent_id, role, content, tool_calls, tool_call_id, tokens, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		msg.ID, msg.AgentID, msg.Role, msg.Content, msg.ToolCalls, msg.ToolCallID, msg.Tokens, msg.Metadata)
+	_, err := s.exec(`INSERT INTO chat_history (id, agent_id, role, content, tool_calls, tool_call_id, tokens, metadata, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		msg.ID, msg.AgentID, msg.Role, msg.Content, msg.ToolCalls, msg.ToolCallID, msg.Tokens, msg.Metadata, msg.TurnID)
 	if err != nil {
 		return fmt.Errorf("append chat message: %w", err)
 	}
@@ -88,25 +90,56 @@ func (s *Store) ReplaceChatHistory(agentID string, messages []StoredChatMessage)
 	}
 	defer tx.Rollback()
 
+	turns, err := turnsOf(tx, agentID)
+	if err != nil {
+		return err
+	}
 	_, err = tx.Exec(`DELETE FROM chat_history WHERE agent_id = ?`, agentID)
 	if err != nil {
 		return fmt.Errorf("clear chat history in tx: %w", err)
 	}
 
-	stmt, err := tx.Prepare(`INSERT INTO chat_history (id, agent_id, role, content, tool_calls, tool_call_id, tokens, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	stmt, err := tx.Prepare(`INSERT INTO chat_history (id, agent_id, role, content, tool_calls, tool_call_id, tokens, metadata, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("prepare chat insert: %w", err)
 	}
 	defer stmt.Close()
 
 	for _, m := range messages {
-		_, err = stmt.Exec(m.ID, m.AgentID, m.Role, m.Content, m.ToolCalls, m.ToolCallID, m.Tokens, m.Metadata)
+		if m.TurnID == "" {
+			m.TurnID = turns[m.Role+"\x00"+m.Content]
+		}
+		_, err = stmt.Exec(m.ID, m.AgentID, m.Role, m.Content, m.ToolCalls, m.ToolCallID, m.Tokens, m.Metadata, m.TurnID)
 		if err != nil {
 			return fmt.Errorf("insert chat message in tx: %w", err)
 		}
 	}
 
 	return tx.Commit()
+}
+
+// turnsOf is the turn of each stored message, by its role and content: a
+// compaction writes the messages it keeps again, without their turns. One said
+// in two turns is left out, since nothing tells which is which.
+func turnsOf(q workQuerier, agentID string) (map[string]string, error) {
+	rows, err := q.Query(`SELECT role, content, turn_id FROM chat_history WHERE agent_id = ?`, agentID)
+	if err != nil {
+		return nil, fmt.Errorf("read the turns of the chat history: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var role, content, turn string
+		if err := rows.Scan(&role, &content, &turn); err != nil {
+			return nil, fmt.Errorf("read the turns of the chat history: %w", err)
+		}
+		k := role + "\x00" + content
+		if was, seen := out[k]; seen && was != turn {
+			turn = ""
+		}
+		out[k] = turn
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) GetChatTokenCount(agentID string) (int64, error) {
