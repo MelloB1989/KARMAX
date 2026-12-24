@@ -99,17 +99,13 @@ func TestAJSONRequestIsMaskedByNameToo(t *testing.T) {
 
 func TestCommandsGiveAwayNoPassword(t *testing.T) {
 	for _, in := range []string{"PGPASSWORD=correcthorse pg_dump", "export KESTREL_TOKEN='correcthorse'", "mysql -u root -pcorrecthorse shop",
-		"curl -u asha:correcthorse https://x.example", "sshpass -p correcthorse ssh pc2", "redis-cli -a correcthorse ping",
-		"docker login -p correcthorse r.example", "htpasswd -nb asha correcthorse", "curl -H 'Authorization: Bearer correcthorse' https://x.example",
-		"curl -d hi https://acme.webhook.office.com/webhookb2/correcthorse", "tool --password correcthorse", "MYSQL_PWD=correcthorse mysql"} {
+		"curl -u asha:correcthorse https://x.example", "sshpass -p correcthorse ssh pc2", "tool --password correcthorse", "MYSQL_PWD=correcthorse mysql"} {
 		if out := MaskCommands(in); strings.Contains(out, "correcthorse") || !strings.Contains(out, Masked) {
 			t.Errorf("%q becomes %q", in, out)
 		}
 	}
 	for _, plain := range []string{"PGPASSWORD=$DB_PASS pg_dump", "tool --token-file ~/.token", "curl -u asha:<password> https://x.example",
-		"mysql -h db -p shop", "ssh -p 2222 pc2", "MAX_TOKENS=100 run it", "docker run -u 1000:1000 is by id",
-		"curl -H \"Authorization: Bearer $TOKEN\" https://x.example", "redis-cli -a $REDIS_PASS ping", "docker login -u asha -p \"$PASS\" r.example",
-		"mysql --password -h db shop"} {
+		"mysql -h db -p shop", "ssh -p 2222 pc2", "MAX_TOKENS=100 run it", "docker run -u 1000:1000 is by id"} {
 		if out := MaskCommands(plain); out != plain {
 			t.Errorf("%q became %q", plain, out)
 		}

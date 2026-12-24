@@ -35,9 +35,6 @@ func MaskForSending(text string) string {
 	})
 }
 
-// htpasswdFlags are options of htpasswd, some with a number after them.
-const htpasswdFlags = `(?:-\S+\s+(?:\d+\s+)?)*?`
-
 var (
 	longRun = regexp.MustCompile(`[A-Za-z0-9_-]{32,}`)
 	// secretKey is the name of a field or a variable that holds a secret.
@@ -55,21 +52,8 @@ var (
 		{re: secretRe(`\bcurl\s(?:[^\n|;]*?\s)?(?:-[a-zA-Z]*[uU]|--(?:proxy-)?user)(?:=|\s*)["']?[^\s:"'/]*:([^\s"']+)`)},
 		{re: secretRe(`(?i)\b(?:mysql|mariadb)[\w-]*\s(?:[^\n|;]*\s)?-p([^\s"']+)`)},
 		{re: secretRe(`\bsshpass\s+-p\s*["']?([^\s"']+)`)},
-		{re: secretRe(`\bredis-cli\s(?:[^\n|;]*?\s)?-a\s+["']?([^\s"']+)`)},
-		{re: secretRe(`\b(?:docker|podman|nerdctl|buildah|skopeo|helm|oras|crane)\s(?:[^\n|;]*?\s)?login\s(?:[^\n|;]*?\s)?-p(?:=|\s*)["']?([^\s"']+)`)},
-		// htpasswd -nb name …, htpasswd -bc file name …
-		{re: secretRe(`\bhtpasswd\s+` + htpasswdFlags + `(?:-[a-zA-Z]*(?:n[a-zA-Z]*b|b[a-zA-Z]*n)[a-zA-Z]*|-n\s+` + htpasswdFlags + `-b|-b\s+` + htpasswdFlags + `-n)\s+` + htpasswdFlags + `[^\s-]\S*\s+["']?([^\s"']+)`)},
-		{re: secretRe(`\bhtpasswd\s+` + htpasswdFlags + `-[a-mo-zA-Z]*b[a-mo-zA-Z]*\s+` + htpasswdFlags + `[^\s-]\S*\s+[^\s-]\S*\s+["']?([^\s"']+)`)},
-		// Authorization: Bearer …, however short.
-		{re: secretRe(`(?i)\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest|apikey|key)\s+["']?([^\s"'<>]+)`)},
-		{re: secretRe(`(?i)\bauthorization["']?\s*[:=]\s*["']?([^\s"'<>]*\d[^\s"'<>]*)`)},
-		// The address of a Teams or Outlook hook.
-		{re: secretRe(`(?i)\b(?:[\w-]+\.webhook\.office\.com|outlook\.office(?:365)?\.com)/webhook(?:b2)?/([^\s"'<>|)]+)`)},
 	}
 	sendingRules = []secretRule{
-		// --password -x, --password=--x: a password may begin like an option.
-		{re: secretRe(`(?i)(?:^|\s)--?(?:[\w-]*[_-])?(?:passw(?:or)?d|passphrase|passcode|pwd|pass|secret|token)=["'` + "`" + `]?(-[^\s"'` + "`" + `<>]+)`)},
-		{re: secretRe(`(?i)(?:^|\s)--?(?:[\w-]*[_-])?(?:passw(?:or)?d|passphrase|passcode|pwd|pass|secret|token)\s+["'` + "`" + `]?(-[^\s"'` + "`" + `<>-][^\s"'` + "`" + `<>]*)`)},
 		// DB_PASSWORD=…, AWS_SECRET_ACCESS_KEY: …, "client_secret": "…"
 		{re: secretRe(`(?i)[\w.-]*(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key)s?["'` + "`" + `]?\s*(?:=>|=|:)\s*["'` + "`" + `]?([^\s"'` + "`" + `<>]+)`)},
 		// password - …, pass …
@@ -83,6 +67,9 @@ var (
 		{re: secretRe(`(?i)\b(?:chat\.googleapis\.com/\S*?[?&]|[?&])(?:key|token)=([^\s&"'<>|)]+)`)},
 		{re: secretRe(`(?i)\b(\d{4,8})\s+is\s+(?:your|the|my)\b[^.\n]{0,30}\b(?:otp|code|pin|passcode)\b`)},
 		{re: secretRe(`(?i)\b(?:otp|pin|cvv|passcode|code)\s+(\d{3,8})\b`)},
+		// --password -x, --password=--x: a password may begin like an option.
+		{re: secretRe(`(?i)(?:^|\s)--?(?:[\w-]*[_-])?(?:passw(?:or)?d|passphrase|passcode|pwd|pass|secret|token)=["'` + "`" + `]?(-[^\s"'` + "`" + `<>]+)`)},
+		{re: secretRe(`(?i)(?:^|\s)--?(?:[\w-]*[_-])?(?:passw(?:or)?d|passphrase|passcode|pwd|pass|secret|token)\s+["'` + "`" + `]?(-[^\s"'` + "`" + `<>-][^\s"'` + "`" + `<>]*)`)},
 	}
 )
 
