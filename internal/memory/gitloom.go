@@ -158,7 +158,7 @@ func (g *gitloomBackend) put(ctx context.Context, m gitloom.NewMemory, occurred 
 	sentAt := g.now()
 	sent := m
 	if endsExactly() {
-		sent.TTL = ttlFrom(m, occurred, sentAt)
+		occurred = endAsTold(&sent, occurred, sentAt)
 	}
 	err := g.client.Write(ctx, []gitloom.NewMemory{sent}, &gitloom.WriteOptions{Namespace: g.cfg.Namespace, Timezone: g.cfg.Timezone})
 	if err != nil {
@@ -390,7 +390,20 @@ func (g *gitloomBackend) foldOntoStored(ctx context.Context, m gitloom.NewMemory
 
 // foldOnto is the document existing with one more fact in it, in place of the
 // facts in was, and whether that changes anything.
+//
+// With endsExactly, a document that is over gives nothing to what is written in
+// its place, and the newest telling says when a document ends.
 func foldOnto(existing *gitloom.StoredMemory, m gitloom.NewMemory, at time.Time, loc *time.Location, was []string, src Source) (merged gitloom.NewMemory, occurred time.Time, changed bool) {
+	if hasEnded(existing.ExpiresAt) {
+		m.Tags = settleAudience(m.Tags, nil, src)
+		if m.TTL == "" {
+			m.TTL = forGood
+		}
+		return m, at, true
+	}
+	if endsExactly() && m.TTL != "" && endStands(existing.ExpiresAt, existing.OccurredAt, ttlExpiry(m.TTL, time.Now()), at) {
+		m.TTL = ""
+	}
 	ownTTL := m.TTL
 	body := strings.TrimSpace(m.Content)
 	doc, replaced := removeFacts(existing.Content, was)
@@ -414,11 +427,15 @@ func foldOnto(existing *gitloom.StoredMemory, m gitloom.NewMemory, at time.Time,
 		// less certain: saying a fact again is not news, and dating the file by
 		// the repeat made a loop's every run look like fresh information.
 		merged.Confidence = max(merged.Confidence, existing.Confidence)
-		merged.OccurredAt = gitloom.When{}
-		if !existing.OccurredAt.IsZero() {
-			merged.OccurredAt = gitloom.At(existing.OccurredAt)
+		occurred = existing.OccurredAt
+		if endsExactly() && ownTTL != "" {
+			occurred = laterOf(occurred, at) // another end is
 		}
-		return merged, existing.OccurredAt, !holds(existing, merged, ownTTL)
+		merged.OccurredAt = gitloom.When{}
+		if !occurred.IsZero() {
+			merged.OccurredAt = gitloom.At(occurred)
+		}
+		return merged, occurred, !holds(existing, merged, ownTTL)
 	}
 	// The file is dated by its newest fact.
 	latest := laterOf(existing.OccurredAt, at)
@@ -478,37 +495,62 @@ func keepExpiry(m *gitloom.NewMemory, existing *gitloom.StoredMemory) {
 	m.TTL = ttlLeft(existing.ExpiresAt)
 }
 
-// endsExactly reports KARMAX_MEMORY_RECONCILE: a memory written with an end
-// ends then, and one written again keeps the end it had. Without it a TTL is
+// CaptureFromEnv is KARMAX_MEMORY_CAPTURE: see chatmemory.Capture.
+func CaptureFromEnv() bool { return strings.TrimSpace(os.Getenv("KARMAX_MEMORY_CAPTURE")) == "1" }
+
+// endsExactly reports KARMAX_MEMORY_RECONCILE or KARMAX_MEMORY_CAPTURE: a
+// memory written with an end ends then, one written again keeps the end it had,
+// and one that is over is not written. Without it a TTL is
 // sent as it always was, in days from now, which the store counts from the day
 // the memory is about: one about the past ends early, one about a day to come
 // ends late.
 func endsExactly() bool {
 	on, _ := ReconcileFromEnv()
-	return on
+	return on || CaptureFromEnv()
 }
 
-// sameEnd reports a TTL that would end a memory when it ends already, as near
-// as somebody who says it in days means it.
+// hasEnded reports an end that is past, where ends are exact.
+func hasEnded(end time.Time) bool { return !end.IsZero() && endsExactly() && !end.After(time.Now()) }
+
+func (e MemoryEntry) over() bool { return e.ExpiresAt != nil && hasEnded(*e.ExpiresAt) }
+
+// nearEnough is how far two ends may be apart and still be one: somebody who
+// says "for a week" again an hour later means the same day.
+const nearEnough = time.Hour
+
+func oneEnd(a, b time.Time) bool { return !a.IsZero() && a.Sub(b).Abs() < nearEnough }
+
+// endStands reports that a document which ends at has, by what was last told of
+// it, does not end otherwise for a telling that it ends at end.
+func endStands(has, told, end, at time.Time) bool {
+	return !has.IsZero() && (oneEnd(has, end) || at.Before(told))
+}
+
+// forGood is the TTL of a memory that stays, written where the store has one
+// that ended: without a TTL it would keep that one's.
+const forGood = "36500d"
+
+// sameEnd reports a TTL that would end a memory when it ends already.
 func sameEnd(ttl string, expires time.Time) bool {
 	if !endsExactly() {
 		return ttl == ttlLeft(expires)
 	}
-	return !expires.IsZero() && ttlExpiry(ttl, time.Now()).Sub(expires).Abs() < 24*time.Hour
+	return oneEnd(expires, ttlExpiry(ttl, time.Now()))
 }
 
-// ttlLeft restates an expiry as a TTL: the whole days left, rounded up, or to
-// the second with endsExactly. Empty for none, or one already past.
+// ttlLeft restates an expiry as a TTL: the whole days left, rounded up, and
+// empty for one already past. With endsExactly it is to the second, and one
+// already past is over at once: without a TTL it would be for good.
 func ttlLeft(expires time.Time) string {
 	if expires.IsZero() {
 		return ""
 	}
 	left := time.Until(expires)
-	if left <= 0 {
-		return ""
-	}
 	if endsExactly() {
 		return ttlOf(left)
+	}
+	if left <= 0 {
+		return ""
 	}
 	return fmt.Sprintf("%dd", int(left.Hours()/24)+1)
 }
@@ -523,15 +565,21 @@ func ttlOf(d time.Duration) string {
 	return fmt.Sprintf("%dd%s", d/day, d%day)
 }
 
-// ttlFrom is a memory's TTL as the store counts it: from the day the memory is
-// about, and only without one from now. What ends before the day it is about
-// stays for that day.
-func ttlFrom(m gitloom.NewMemory, occurred, now time.Time) string {
+// endAsTold makes a memory end when it was told to. The store counts a TTL from
+// the day the memory is about, and only without one from now. A day that is not
+// before the end is wrong, and counts as now: the memory would outlive its end.
+// It returns the day.
+func endAsTold(m *gitloom.NewMemory, occurred, now time.Time) time.Time {
 	end := ttlExpiry(m.TTL, now)
 	if end.IsZero() || m.OccurredAt.IsZero() || occurred.IsZero() {
-		return m.TTL
+		return occurred
 	}
-	return ttlOf(max(24*time.Hour, end.Sub(occurred)))
+	if !occurred.Before(end) {
+		occurred = now
+		m.OccurredAt = gitloom.At(now)
+	}
+	m.TTL = ttlOf(end.Sub(occurred))
+	return occurred
 }
 
 // ttlExpiry is when a TTL written now runs out; zero for one KARMAX does not write.

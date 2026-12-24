@@ -90,6 +90,9 @@ type OutboxStatus struct {
 	Unsaved     int       `json:"unsaved"`
 	StuckSince  time.Time `json:"stuck_since,omitzero"`
 	Quarantined int       `json:"quarantined"`
+	// Ended counts the writes of the last days that were over before they were
+	// sent, and so were not.
+	Ended int `json:"ended,omitempty"`
 	// Quarantine names the first few refused writes and why, without their text.
 	Quarantine []string `json:"quarantine,omitempty"`
 }
@@ -143,7 +146,17 @@ type row struct {
 	was   []string
 }
 
-func (r row) adds() bool { return strings.TrimSpace(r.entry.Content) != "" }
+// adds is false for a fact that is over: it only removes.
+func (r row) adds() bool { return strings.TrimSpace(r.entry.Content) != "" && !r.entry.over() }
+
+// takes are the facts a row removes from a document last told of at told: with
+// was, for a fact that is over, the same words, unless they were told since.
+func (r row) takes(told time.Time) []string {
+	if !r.entry.over() || EventTime(r.entry).Before(told) {
+		return r.was
+	}
+	return append(slices.Clone(r.was), textsOf(r.body())...)
+}
 
 // body is the fact as it is written into the document.
 func (r row) body() string { return strings.TrimSpace(prefixRe.ReplaceAllString(r.entry.Content, "")) }
@@ -177,7 +190,7 @@ func newOutbox(db *store.Store, log *zap.Logger, accept bool, backend func(agent
 
 // queue keeps one change until the store shows it. was are the facts it
 // removes; an entry without content only removes.
-func (o *outbox) queue(m *Manager, kind, path string, e MemoryEntry, was []string, hist *store.MemoryHistoryRow) (string, error) {
+func (o *outbox) queue(namespace, agentID, kind, path string, e MemoryEntry, was []string, hist *store.MemoryHistoryRow) (string, error) {
 	now := o.now()
 	// Increasing even within one nanosecond, as rows apply in this order.
 	seq := o.seq.Add(1)
@@ -185,7 +198,7 @@ func (o *outbox) queue(m *Manager, kind, path string, e MemoryEntry, was []strin
 		o.seq.CompareAndSwap(seq, t)
 		seq = max(t, o.seq.Load())
 	}
-	unsaved, err := o.unsaved(m.namespace)
+	unsaved, err := o.unsaved(namespace)
 	if err != nil {
 		return "", err
 	}
@@ -208,12 +221,12 @@ func (o *outbox) queue(m *Manager, kind, path string, e MemoryEntry, was []strin
 		return "", err
 	}
 	old, _ := json.Marshal(was)
-	r := store.MemoryOutboxRow{ID: outboxID + uuid.New().String(), Namespace: m.namespace, AgentID: m.agentID, Path: path, Kind: kind,
+	r := store.MemoryOutboxRow{ID: outboxID + uuid.New().String(), Namespace: namespace, AgentID: agentID, Path: path, Kind: kind,
 		Seq: seq, Priority: priorityOf(e, now), Entry: string(entry), Old: string(old), Status: store.OutboxPending,
 		NextAt: now.UnixMilli(), CreatedAt: now.UnixMilli()}
 	var src []store.MemorySourceRow
 	if later.adds() {
-		src = sourceRows(m.namespace, path, later.body(), e.Source, now)
+		src = sourceRows(namespace, path, later.body(), e.Source, now)
 	}
 	err = o.db.AddMemoryOutbox(r, moot, src, hist)
 	o.some.Store(true)
@@ -246,7 +259,7 @@ func mootBy(u, later row) bool {
 	if !u.adds() && later.adds() {
 		// A forget of what is now said again.
 		again := factHash(later.body())
-		return !slices.ContainsFunc(u.was, func(t string) bool { return factHash(t) != again })
+		return !slices.ContainsFunc(u.takes(time.Time{}), func(t string) bool { return factHash(t) != again })
 	}
 	gone, back := hashesOf(later.was), hashesOf(later.added())
 	return u.adds() && len(u.was) == 0 && (u.Kind == rowFact || u.Kind == rowPart) &&
@@ -364,7 +377,7 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 	for _, r := range rows {
 		if !r.adds() {
 			if doc != nil {
-				doc.Content, _ = removeFacts(doc.Content, r.was)
+				doc.Content, _ = removeFacts(doc.Content, r.takes(doc.OccurredAt))
 				if strings.TrimSpace(doc.Content) == "" {
 					doc = nil
 				}
@@ -409,14 +422,15 @@ const roleEdit = "edit"
 
 // touches are the facts a row adds or removes.
 func (r row) touches() map[string]bool {
-	out := hashesOf(r.was)
+	out := hashesOf(r.takes(time.Time{}))
 	maps.Copy(out, hashesOf(r.added()))
 	return out
 }
 
 // shown reports which rows of one document the store's copy already agrees
-// with, counting only what no later row changes again. doc is "" for none.
-func shown(rows []row, doc string) []bool {
+// with, counting only what no later row changes again. doc is "" for none;
+// ends is when it ends, and told of when its newest fact is.
+func shown(rows []row, doc string, ends, told time.Time) []bool {
 	stored := map[string]bool{}
 	for _, f := range splitFacts(doc) {
 		stored[factHash(f.text())] = true
@@ -424,8 +438,16 @@ func shown(rows []row, doc string) []bool {
 	type want struct{ present, last bool }
 	out := make([]bool, len(rows))
 	settled := map[string]bool{} // facts a later row decides
+	last := -1                   // the row that says when the document ends: see foldOnto
+	for i, r := range rows {
+		if r.adds() && r.entry.ExpiresAt != nil && endsExactly() && endsAsAWhole(r.Path) &&
+			(last < 0 || !EventTime(r.entry).Before(EventTime(rows[last].entry))) {
+			last = i
+		}
+	}
 	for i := len(rows) - 1; i >= 0; i-- {
-		r, ok := rows[i], true
+		r := rows[i]
+		ok := i != last || endStands(ends, told, *r.entry.ExpiresAt, EventTime(r.entry))
 		for _, text := range r.added() {
 			h := factHash(text)
 			if !settled[h] && !stored[h] && !saidWithin(doc, text, r.entry.Source) {
@@ -433,7 +455,7 @@ func shown(rows []row, doc string) []bool {
 			}
 			settled[h] = true
 		}
-		for h := range hashesOf(r.was) {
+		for h := range hashesOf(r.takes(told)) {
 			if !settled[h] && stored[h] {
 				ok = false
 			}
@@ -604,17 +626,27 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, due store.Memo
 	if err != nil && !isAbsent(err) {
 		return o.failed(rows, err)
 	}
+	for i := range rows {
+		if err := o.outdate(&rows[i]); err != nil {
+			return err
+		}
+	}
 	text := ""
+	var ends, told time.Time
 	if err == nil && raw != nil {
+		ends, told = raw.ExpiresAt, raw.OccurredAt
 		if text = raw.Content; strings.TrimSpace(text) == "" {
 			return o.failed(rows, fmt.Errorf("%s read back empty; refusing to overwrite what is there", due.Path))
+		}
+		if hasEnded(ends) {
+			text = "" // what it says is said no more
 		}
 	}
 	now := o.now().UnixMilli()
 	var left, done []row
 	post := false
 	open := map[string]bool{} // facts of rows that are not finished
-	for i, ok := range shown(rows, text) {
+	for i, ok := range shown(rows, text, ends, told) {
 		r := rows[i]
 		// In order: a row finished before an earlier one about the same fact
 		// would leave that one to undo it.
@@ -627,7 +659,12 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, due store.Memo
 		}
 		switch {
 		case finished:
-			r.Status, r.DoneAt, r.Failing, r.Reason = store.OutboxSaved, now, 0, ""
+			if r.dropped() {
+				r.Status, r.Reason = store.OutboxEnded, ""
+			} else {
+				r.Status, r.Reason = store.OutboxSaved, ""
+			}
+			r.DoneAt, r.Failing = now, 0
 			done = append(done, r)
 			continue
 		case ok:
@@ -666,7 +703,32 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, due store.Memo
 // early reports a row that removes facts and has not waited long enough for a
 // late write to bring them back.
 func (o *outbox) early(r row) bool {
-	return !r.adds() && o.now().Sub(time.UnixMilli(r.CreatedAt)) < pendingCap
+	return !r.adds() && !r.dropped() && o.now().Sub(time.UnixMilli(r.CreatedAt)) < pendingCap
+}
+
+// dropped reports a fact that was over before it was sent and takes nothing
+// along.
+func (r row) dropped() bool {
+	return r.entry.over() && r.Status == store.OutboxPending && len(r.was) == 0
+}
+
+// outdate removes what a fact that ended on its way was to supersede: only a
+// stored fact can do that itself.
+func (o *outbox) outdate(r *row) error {
+	if r.entry.Outdates == "" || !r.entry.over() || r.Status != store.OutboxPending {
+		return nil
+	}
+	hist := historyRow(r.Namespace, r.entry.Supersedes, r.entry.Outdates, r.body(), WhyUpdated, r.entry.Source)
+	if _, err := o.queue(r.Namespace, r.AgentID, rowFact, r.entry.Supersedes, MemoryEntry{ID: r.entry.Supersedes}, []string{r.entry.Outdates}, hist); err != nil {
+		return ofDB{err}
+	}
+	r.entry.Supersedes, r.entry.Outdates = "", ""
+	entry, err := json.Marshal(r.entry)
+	if err != nil {
+		return err
+	}
+	r.Entry = string(entry)
+	return o.save([]row{*r})
 }
 
 // post sends a document with rows folded in.
@@ -687,17 +749,7 @@ func (o *outbox) post(ctx context.Context, g *gitloomBackend, due store.MemoryOu
 	}
 	m, occurred := foldRows(base, due.Path, send, g.loc)
 	o.posts = append(o.posts, o.now())
-	if strings.TrimSpace(m.Content) == "" {
-		err = g.client.Forget(ctx, []string{due.Path}, &gitloom.WriteOptions{Namespace: g.cfg.Namespace})
-		if isAbsent(err) {
-			err = nil
-		}
-		if err == nil {
-			g.forgotten(due.Path, nil, "", due.Path)
-		}
-	} else {
-		err = g.put(ctx, m, occurred)
-	}
+	err = g.putOrForget(ctx, m, occurred)
 	if refusedForGood(err) {
 		return o.refused(ctx, g, send, rows, due, base, err)
 	}
@@ -717,6 +769,19 @@ func (o *outbox) post(ctx context.Context, g *gitloomBackend, due store.MemoryOu
 		return o.failed(send, err)
 	}
 	return o.sent(send, rows, due)
+}
+
+// putOrForget writes a document, or removes one with no fact left in it.
+func (g *gitloomBackend) putOrForget(ctx context.Context, m gitloom.NewMemory, occurred time.Time) error {
+	if strings.TrimSpace(m.Content) != "" {
+		return g.put(ctx, m, occurred)
+	}
+	err := g.client.Forget(ctx, []string{m.Path}, &gitloom.WriteOptions{Namespace: g.cfg.Namespace})
+	if err != nil && !isAbsent(err) {
+		return err
+	}
+	g.forgotten(m.Path, nil, "", m.Path)
+	return nil
 }
 
 // sent notes that the store accepted rows. rows are all of the document.
@@ -963,6 +1028,9 @@ func (o *outbox) status() (OutboxStatus, error) {
 		return st, err
 	}
 	st.Unsaved, st.Quarantined = unsaved, refused
+	if st.Ended, err = o.db.EndedMemory(); err != nil {
+		return st, err
+	}
 	if failing > 0 {
 		st.StuckSince = time.UnixMilli(failing)
 	}
@@ -1086,7 +1154,7 @@ func (m *Manager) forgetQueued(ctx context.Context, g *gitloomBackend, out *outb
 	if err != nil || path == "" {
 		return err != nil, err
 	}
-	_, err = out.queue(m, rowFact, path, MemoryEntry{ID: handle}, was, nil)
+	_, err = out.queue(m.namespace, m.agentID, rowFact, path, MemoryEntry{ID: handle}, was, nil)
 	return true, err
 }
 

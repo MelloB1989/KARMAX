@@ -64,7 +64,8 @@ type Reconciler interface {
 // real memory, that finds the right answer less often (62 to 71% of questions
 // against 81%), so it is for measuring and not for use.
 //
-// With either, a memory written with an end ends then: see endsExactly.
+// With either, a memory written with an end ends then (see endsExactly), and
+// one told again with another end has that one (see again).
 func ReconcileFromEnv() (on, merge bool) {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_RECONCILE")))
 	return v == "1" || v == "merge", v == "merge"
@@ -110,14 +111,20 @@ const (
 	WhyUpdated      = string(VerdictUpdates)
 	WhyContradicted = string(VerdictContradicts)
 	WhyCorrected    = "corrected"
+	WhyEnded        = "ended"
 )
 
 type held struct {
 	path   string
 	fact   docFact
 	at     time.Time
+	ends   time.Time // its document, zero for never
 	queued bool
 }
+
+// newer reports that a fact held with an end was told after at, so that a
+// telling from then says nothing about when it ends.
+func (h held) newer(at time.Time) bool { return !h.ends.IsZero() && at.Before(h.at) }
 
 // reconciled applies the decider's answer. done is false when the fact is new
 // and is still to be written, linked to what it may disagree with.
@@ -126,13 +133,14 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 	if len(near) == 0 {
 		return Saved{}, false, nil
 	}
-	// What ends later than the same words held elsewhere is not a repeat.
-	repeats := func(h held) bool { return entry.ExpiresAt == nil || h.path == PathFor(*entry, nil) }
+	var same []held
 	for _, h := range near {
-		if factHash(h.fact.text()) == factHash(entry.Content) && repeats(h) {
-			m.nowSays(h.path, h.fact.text())
-			return Saved{State: SaveSame, Of: h.path, Was: h.fact.text()}, true, nil
+		if factHash(h.fact.text()) == factHash(entry.Content) {
+			same = append(same, h)
 		}
+	}
+	if saved, done, err := m.again(ctx, same, *entry); done {
+		return saved, true, err
 	}
 	shown := make([]Candidate, len(near))
 	for i, h := range near {
@@ -153,23 +161,161 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 		return Saved{}, false, nil
 	}
 	of := near[i]
+	if d.Verdict == VerdictSame && d.P >= cfg.Same {
+		if saved, done, err := m.again(ctx, []held{of}, *entry); done {
+			return saved, true, err
+		}
+	}
+	replaces := (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace
 	switch {
-	case d.Verdict == VerdictSame && d.P >= cfg.Same && repeats(of):
-		m.nowSays(of.path, of.fact.text())
-		return Saved{State: SaveSame, Of: of.path, Was: of.fact.text()}, true, nil
-	case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace && !cfg.Merge:
+	case replaces && entry.over():
+		// What it corrects is wrong all the same.
+		return Saved{State: SaveOver, Of: of.path, Was: of.fact.text()}, true, m.retire(ctx, of, *entry, string(d.Verdict))
+	case replaces && !cfg.Merge:
 		if e, err := m.load(ctx, of.path); err == nil && e != nil && len(splitFacts(e.Content)) == 1 && of.path != PathFor(*entry, nil) {
-			entry.Supersedes = of.path
+			entry.Supersedes, entry.Outdates = of.path, of.fact.text()
 		} else {
 			link(entry, []held{of})
 		}
-	case (d.Verdict == VerdictUpdates || d.Verdict == VerdictContradicts) && d.P >= cfg.Replace:
+	case replaces:
 		id, err := m.replace(ctx, of, *entry, string(d.Verdict))
 		return Saved{State: SaveReplaced, ID: id, Of: of.path, Was: of.fact.text()}, true, err
 	case d.Verdict != VerdictNew:
 		link(entry, []held{of}) // too unsure to act on
 	}
 	return Saved{}, false, nil
+}
+
+// again saves a fact that memory holds already, in the documents of same. done
+// is false when it is not a repeat and is still to be written.
+//
+// With endsExactly it is held once, with the end last told: another end is
+// written first and what is left of the old one removed after, so that a crash
+// between the two leaves it twice, until it is told again.
+func (m *Manager) again(ctx context.Context, same []held, entry MemoryEntry) (saved Saved, done bool, err error) {
+	own := PathFor(entry, nil)
+	says := func(h held) (Saved, bool, error) {
+		m.nowSays(h.path, h.fact.text())
+		return Saved{State: SaveSame, Of: h.path, Was: h.fact.text()}, true, nil
+	}
+	if !endsExactly() && entry.ExpiresAt != nil {
+		same = slices.DeleteFunc(slices.Clone(same), func(h held) bool { return h.path != own })
+	}
+	if len(same) == 0 {
+		return Saved{}, false, nil
+	}
+	if !endsExactly() || entry.ExpiresAt == nil {
+		return says(same[0])
+	}
+	var stands *held
+	var old []held
+	for _, h := range same {
+		switch {
+		case hasEnded(h.ends): // still there, and nothing to anybody
+		case h.newer(EventTime(entry)):
+			if entry.over() {
+				return Saved{State: SaveOver}, true, nil
+			}
+			return says(h)
+		case oneEnd(h.ends, *entry.ExpiresAt):
+			stands = &h
+		default:
+			old = append(old, h)
+		}
+	}
+	switch {
+	case entry.over():
+		if len(old) == 0 {
+			return Saved{}, false, nil
+		}
+		saved = Saved{State: SaveOver, Of: old[0].path, Was: old[0].fact.text()}
+	case stands != nil:
+		saved, _, _ = says(*stands)
+	default:
+		if saved, err = m.add(entry); err != nil {
+			return saved, true, err
+		}
+		old = slices.DeleteFunc(old, func(h held) bool { return h.path == own }) // it has the new end now
+	}
+	for _, h := range old {
+		why := WhyUpdated
+		if entry.over() {
+			why = WhyEnded
+		}
+		if err := m.retire(ctx, h, entry, why); err != nil {
+			return saved, true, err
+		}
+	}
+	return saved, true, nil
+}
+
+// saveOver ends what is held in the words of a fact that is over. The fact
+// itself is not stored.
+func (m *Manager) saveOver(ctx context.Context, entry MemoryEntry) (Saved, error) {
+	if err := m.endNotes(ctx, entry); err != nil {
+		return Saved{}, err
+	}
+	m.mu.Lock()
+	remote := m.remote
+	m.mu.Unlock()
+	path := PathFor(entry, nil)
+	if out := remote.queueing(); out != nil {
+		// It does the same when its turn comes, and is counted (see row.takes).
+		if _, err := out.queue(m.namespace, m.agentID, rowFact, path, entry, nil, nil); err == nil {
+			return Saved{State: SaveOver}, nil
+		}
+	}
+	e, err := m.load(ctx, path)
+	if err != nil || e == nil || hasEnded(e.ends) {
+		return Saved{State: SaveOver}, err
+	}
+	for _, f := range splitFacts(e.Content) {
+		h := held{path: path, fact: f, at: EventTime(*e), ends: e.ends}
+		if factHash(f.text()) == factHash(entry.Content) && !h.newer(EventTime(entry)) {
+			return Saved{State: SaveOver, Of: path, Was: f.text()}, m.retire(ctx, h, entry, WhyEnded)
+		}
+	}
+	return Saved{State: SaveOver}, nil
+}
+
+// retire removes a held fact for what by says of it.
+func (m *Manager) retire(ctx context.Context, h held, by MemoryEntry, why string) error {
+	defer m.answers.drop()
+	m.mu.Lock()
+	remote := m.remote
+	m.mu.Unlock()
+	was, now := h.fact.text(), strings.TrimSpace(prefixRe.ReplaceAllString(by.Content, ""))
+	var past *store.MemoryHistoryRow
+	if factHash(was) != factHash(now) { // the same words say nothing new
+		past = historyRow(m.namespace, h.path, was, now, why, by.Source)
+	}
+	if out := remote.queueing(); out != nil {
+		// As urgent as by, which was queued first.
+		_, err := out.queue(m.namespace, m.agentID, rowFact, h.path, MemoryEntry{ID: h.path, OccurredAt: by.OccurredAt}, []string{was}, past)
+		if err == nil {
+			return nil
+		}
+		m.log.Warn("memory: could not queue a write; sending it now", zap.Error(err))
+	}
+	if past != nil {
+		if err := m.db.AddMemoryHistory(*past); err != nil {
+			return err
+		}
+	}
+	var err error
+	if remote != nil {
+		err = remote.remove(ctx, h.path, was)
+	} else {
+		err = m.db.DeleteMemoryEntry(h.path)
+	}
+	if err != nil {
+		if past != nil {
+			err = errors.Join(err, m.db.DropMemoryHistory(past.ID))
+		}
+		return err
+	}
+	m.factsLeft(h.path)
+	return nil
 }
 
 const (
@@ -291,7 +437,7 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 		}
 		for _, f := range splitFacts(e.Content) {
 			if sameReach(known[docKey(m.namespace, d)][factHash(f.text())], entry.Source) {
-				out = append(out, held{path: d, fact: f, at: EventTime(*e), queued: queued[d+factHash(f.text())]})
+				out = append(out, held{path: d, fact: f, at: EventTime(*e), ends: e.ends, queued: queued[d+factHash(f.text())]})
 			}
 		}
 	}
@@ -372,14 +518,14 @@ func (m *Manager) replace(ctx context.Context, of held, entry MemoryEntry, why s
 	remote := m.remote
 	m.mu.Unlock()
 	text := strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, ""))
-	past := m.historyRow(of.path, of.fact.text(), text, why, entry.Source)
+	past := historyRow(m.namespace, of.path, of.fact.text(), text, why, entry.Source)
 	defer func() {
 		if err == nil {
 			m.nowSays(of.path, text)
 		}
 	}()
 	if out := remote.queueing(); out != nil {
-		id, err := out.queue(m, rowFact, of.path, entry, []string{of.fact.text()}, past)
+		id, err := out.queue(m.namespace, m.agentID, rowFact, of.path, entry, []string{of.fact.text()}, past)
 		if err == nil {
 			return id, nil
 		}
@@ -422,17 +568,37 @@ func (g *gitloomBackend) replace(ctx context.Context, e MemoryEntry, path, was s
 	return g.put(cctx, merged, occurred)
 }
 
-func (m *Manager) historyRow(handle, was, now, why string, s Source) *store.MemoryHistoryRow {
+// remove takes one fact out of a document.
+func (g *gitloomBackend) remove(ctx context.Context, path, was string) error {
+	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
+	defer cancel()
+	defer g.lockPath(path)()
+	existing, err := g.current(cctx, path)
+	if isAbsent(err) {
+		return nil
+	}
+	if err != nil {
+		g.setHealth(false, err)
+		return err
+	}
+	if _, found := removeFacts(existing.Content, []string{was}); !found {
+		return nil
+	}
+	m, occurred := foldRows(existing, path, []row{{was: []string{was}}}, g.loc)
+	return g.putOrForget(cctx, m, occurred)
+}
+
+func historyRow(namespace, handle, was, now, why string, s Source) *store.MemoryHistoryRow {
 	s.Audience = s.audience()
 	raw, _ := json.Marshal(s)
-	return &store.MemoryHistoryRow{ID: uuid.New().String(), Doc: docKey(m.namespace, handle), Old: was, New: now, Why: why,
+	return &store.MemoryHistoryRow{ID: uuid.New().String(), Doc: docKey(namespace, handle), Old: was, New: now, Why: why,
 		Source: string(raw), At: time.Now().UnixMilli()}
 }
 
 // Past is what a fact said before it was replaced.
 type Past struct {
 	Was, Became string
-	// Why is WhyUpdated, WhyContradicted or WhyCorrected.
+	// Why is WhyUpdated, WhyContradicted, WhyCorrected or WhyEnded.
 	Why    string
 	Source Source
 	At     time.Time

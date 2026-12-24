@@ -166,6 +166,9 @@ const (
 	SaveSame SaveState = "same"
 	// SaveReplaced: it took the place of the memory named by Of.
 	SaveReplaced SaveState = "replaced"
+	// SaveOver: its end was past, so it was not stored. Of is the memory it
+	// ended or corrected all the same, if any.
+	SaveOver SaveState = "over"
 )
 
 // Saved is the outcome of a write.
@@ -181,7 +184,7 @@ type Saved struct {
 // Save stores one memory and says what became of it.
 func (m *Manager) Save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	saved, err := m.save(ctx, entry)
-	if err == nil && saved.State != SaveSame && entry.ExpiresAt != nil && !m.KeepsExpiry(entry) {
+	if err == nil && saved.State != SaveSame && saved.State != SaveOver && entry.ExpiresAt != nil && !m.KeepsExpiry(entry) {
 		saved.ExpiryLost = true
 		m.log.Warn("memory: the store does not keep an expiry here; this fact is stored for good",
 			zap.String("category", entry.Category), zap.Time("expiry", *entry.ExpiresAt))
@@ -221,6 +224,9 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 		if saved, done, err := m.reconciled(ctx, decider, cfg, &entry); done {
 			return saved, err
 		}
+	}
+	if entry.over() {
+		return m.saveOver(ctx, entry)
 	}
 	return m.add(entry)
 }
@@ -279,7 +285,7 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 			} else if n := m.remote.openLogPart(path); n > 1 {
 				kind, path = rowPart, logPart(path, n)
 			}
-			id, err := out.queue(m, kind, path, entry, nil, nil)
+			id, err := out.queue(m.namespace, m.agentID, kind, path, entry, nil, nil)
 			if err == nil {
 				return Saved{State: SaveQueued, ID: id}, nil
 			}

@@ -215,9 +215,13 @@ func PathFor(e MemoryEntry, _ map[string]bool) string {
 		return fmt.Sprintf("facts/context/%s/%s.md", logSubject(e), when.Format("2006-01"))
 	}
 	if e.EndsApart && e.ExpiresAt != nil {
-		// GitLoom ends a document as a whole and only under incidents/, so
-		// what shares one must share its last day.
-		return fmt.Sprintf("%s/%s-until-%s.md", topicFor("task", EventTime(e)), subjectOf(e), e.ExpiresAt.UTC().Format("2006-01-02"))
+		// GitLoom ends a document as a whole and only under incidents/, so the
+		// fact has one to itself, named by its words: told again with another
+		// end it is found there, whenever and by whatever subject.
+		body := strings.TrimSpace(prefixRe.ReplaceAllString(e.Content, ""))
+		words := strings.Fields(body)
+		name := slugify(strings.Join(words[:min(6, len(words))], " "))
+		return fmt.Sprintf("incidents/until/%s.md", strings.Trim(name[:min(60, len(name))]+"-"+factHash(body)[:12], "-"))
 	}
 	return fmt.Sprintf("%s/%s.md", topicFor(e.Category, EventTime(e)), subjectOf(e))
 }

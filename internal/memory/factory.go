@@ -110,6 +110,9 @@ func (s OutboxStatus) Line(now time.Time) string {
 	if !s.StuckSince.IsZero() {
 		line += fmt.Sprintf(", failing for %s", now.Sub(s.StuckSince).Round(time.Minute))
 	}
+	if s.Ended > 0 {
+		line += fmt.Sprintf(", %d over before they were sent and not stored", s.Ended)
+	}
 	if s.Quarantined > 0 {
 		line += fmt.Sprintf(", %d refused by GitLoom and kept here: %s", s.Quarantined, strings.Join(s.Quarantine, "; "))
 	}

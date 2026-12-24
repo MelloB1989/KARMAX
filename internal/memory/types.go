@@ -33,9 +33,13 @@ type MemoryEntry struct {
 	// Supersedes is the one memory this one makes out of date, as a whole: a
 	// search ranks that one lower from then on.
 	Supersedes string `json:"supersedes,omitempty"`
-	// EndsApart files a memory with an ExpiresAt in a document of its own
-	// kind and last day, where the store does end it (PathFor).
+	// Outdates is the fact Supersedes is about, as it was said there.
+	Outdates string `json:"outdates,omitempty"`
+	// EndsApart files a memory with an ExpiresAt in a document of its own,
+	// where the store does end it (PathFor).
 	EndsApart bool `json:"ends_apart,omitempty"`
+
+	ends time.Time // when the document it was read from ends
 }
 
 type SearchResult struct {
