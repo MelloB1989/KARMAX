@@ -1,0 +1,390 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/chatmemory"
+	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/pkg/loopkit"
+	"go.uber.org/zap"
+)
+
+var memorySwitches = []string{"KARMAX_MEMORY_OUTBOX", "KARMAX_MEMORY_SCOPES", "KARMAX_MEMORY_RECONCILE", "KARMAX_MEMORY_CAPTURE",
+	"KARMAX_MEMORY_AUTOFILES", "KARMAX_MEMORY_AUTOFILES_MAX", "KARMAX_WORK", "KARMAX_WORK_CLAIMS",
+	"GITLOOM_API_KEY", "GITLOOM_BASE_URL"}
+
+// memoryRuntime has a home of its own, a memory in its database, and every
+// switch unset.
+func memoryRuntime(t *testing.T) *KarmaxRuntime {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	for _, k := range memorySwitches {
+		t.Setenv(k, "")
+	}
+	rt := selfcareRuntime(t)
+	rt.memory = memory.NewFactory(filepath.Join(t.TempDir(), "memory"), rt.store, zap.NewNop())
+	t.Cleanup(rt.memory.StopAll)
+	return rt
+}
+
+// decided answers every question with the first of its options that is named.
+func decided(calls *int, choices ...string) chatmemory.Decide {
+	return func(_ context.Context, _ any, qs loopkit.Questions) (*loopkit.Decision, error) {
+		*calls++
+		out := &loopkit.Decision{Answers: map[string]loopkit.Answer{}}
+		for name, q := range qs {
+			raw, err := json.Marshal(q)
+			if err != nil {
+				return nil, err
+			}
+			for _, c := range choices {
+				if strings.Contains(string(raw), `"`+c+`"`) {
+					out.Answers[name] = loopkit.Answer{Choice: c, Probabilities: map[string]float64{c: 0.95}}
+					break
+				}
+			}
+		}
+		return out, nil
+	}
+}
+
+// endedSession writes one of the operator's sessions, which ended at at.
+func endedSession(t *testing.T, id string, at time.Time, text string) string {
+	t.Helper()
+	home, _ := os.UserHomeDir()
+	dir := filepath.Join(home, ".claude", "projects", "-work-app")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(map[string]any{"type": "user", "uuid": id + "-u", "sessionId": id, "cwd": "/work/app", "entrypoint": "cli",
+		"timestamp": at.UTC().Format(time.RFC3339Nano), "message": map[string]any{"role": "user", "content": text}})
+	path := filepath.Join(dir, id+".jsonl")
+	if err := os.WriteFile(path, append(b, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestMemoryOffIsOff(t *testing.T) {
+	rt := memoryRuntime(t)
+	endedSession(t, "s1", time.Now().Add(-time.Hour), "we keep one queue")
+	calls := 0
+	h := rt.newMemoryHost(decided(&calls, "keep"))
+	h.ask = func(context.Context, string, string) (string, error) { t.Error("a model was asked"); return "", nil }
+	for _, v := range []string{"", "0", "true"} {
+		for _, k := range []string{"KARMAX_MEMORY_OUTBOX", "KARMAX_MEMORY_RECONCILE", "KARMAX_MEMORY_CAPTURE", "KARMAX_MEMORY_AUTOFILES"} {
+			t.Setenv(k, v)
+		}
+		if jobs := h.jobs(); len(jobs) != 0 || h.record != nil {
+			t.Fatalf("switches at %q start %d jobs", v, len(jobs))
+		}
+	}
+	before := goruntime.NumGoroutine()
+	rt.startMemory(context.Background(), decided(&calls, "keep"))
+	if n := goruntime.NumGoroutine(); n > before {
+		t.Errorf("%d goroutines started", n-before)
+	}
+	for _, table := range []string{"kv_memory", "memory_entries", "work_items", "work_notes", "notifications"} {
+		if n := rows(t, rt, table); n != 0 {
+			t.Errorf("%d rows in %s", n, table)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("%d decisions", calls)
+	}
+}
+
+// The switches reach the memory manager: a fact that updates another is kept
+// beside it, and only "merge" puts it in its place; what expires is a note
+// only with the record of work.
+func TestMemorySwitchesReachTheManager(t *testing.T) {
+	ctx := context.Background()
+	calls := 0
+	for _, tc := range []struct {
+		name, reconcile, work string
+		outbox                string
+		decide                chatmemory.Decide
+		facts                 int
+		asked, notes          bool
+	}{
+		{name: "off", work: "on", decide: decided(&calls, "updates"), facts: 2},
+		{name: "nobody to ask", reconcile: "1", facts: 2},
+		{name: "judged", reconcile: "1", work: "on", decide: decided(&calls, "updates"), facts: 2, asked: true, notes: true},
+		{name: "merged", reconcile: "merge", decide: decided(&calls, "updates"), facts: 1, asked: true},
+		{name: "the outbox compares nothing", outbox: "1", work: "on", decide: decided(&calls, "updates"), facts: 2, notes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := memoryRuntime(t)
+			t.Setenv("KARMAX_MEMORY_RECONCILE", tc.reconcile)
+			t.Setenv("KARMAX_WORK", tc.work)
+			t.Setenv("KARMAX_MEMORY_OUTBOX", tc.outbox)
+			calls = 0
+			h := rt.newMemoryHost(tc.decide)
+			h.jobs()
+			m := h.manager()
+			for _, s := range []string{"The corner shop opens at nine in the morning.", "The corner shop opens at ten in the morning."} {
+				if _, err := m.Save(ctx, memory.MemoryEntry{Content: s, Category: "context", Source: memory.Internal("test")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if n := rows(t, rt, "memory_entries"); n != tc.facts || calls > 0 != tc.asked {
+				t.Errorf("%d facts after %d decisions, want %d", n, calls, tc.facts)
+			}
+			end := time.Now().Add(time.Hour)
+			_, err := m.AddNote(ctx, memory.MemoryEntry{Content: "The shop is shut this hour.", ExpiresAt: &end, Source: memory.Internal("test")})
+			if errors.Is(err, memory.ErrNotesOff) == tc.notes || tc.notes && err != nil {
+				t.Errorf("a note: %v", err)
+			}
+		})
+	}
+}
+
+// Without a judgement nothing that needs one starts, and no transcript is read.
+func TestMemoryWithoutAModelReadsNothing(t *testing.T) {
+	rt := memoryRuntime(t)
+	t.Setenv("KARMAX_MEMORY_CAPTURE", "1")
+	t.Setenv("KARMAX_MEMORY_AUTOFILES", "1") // and no outbox
+	t.Setenv("KARMAX_WORK", "on")
+	h := rt.newMemoryHost(nil)
+	h.ask = func(context.Context, string, string) (string, error) { return `{"facts":[]}`, nil }
+	if jobs := h.jobs(); len(jobs) != 0 {
+		t.Fatalf("%d jobs", len(jobs))
+	}
+	calls := 0
+	h = rt.newMemoryHost(decided(&calls, "keep")) // the harness is off
+	if jobs := h.jobs(); len(jobs) != 0 {
+		t.Fatalf("%d jobs", len(jobs))
+	}
+	t.Setenv("KARMAX_WORK", "shadow")
+	h.ask = func(context.Context, string, string) (string, error) { return `{"facts":[]}`, nil }
+	if jobs := h.jobs(); len(jobs) != 1 || jobs[0].every != captureEvery {
+		t.Fatalf("%+v: finished work is folded only with KARMAX_WORK=on", jobs)
+	}
+}
+
+// A day through the real memory and database: a pass every 20 minutes over
+// sessions that never stop giving facts, with restarts in the middle, a crash
+// of the model now and then, and an operator told once.
+func TestMemoryDayStaysInsideItsLimit(t *testing.T) {
+	rt := memoryRuntime(t)
+	t.Setenv("KARMAX_MEMORY_CAPTURE", "1")
+	now := time.Date(2026, 12, 21, 0, 5, 0, 0, time.UTC)
+	calls, asked := 0, 0
+	start := func() job {
+		h := rt.newMemoryHost(decided(&calls, "keep"))
+		h.now = func() time.Time { return now }
+		h.ask = func(_ context.Context, key, prompt string) (string, error) {
+			if key != "memory-capture" {
+				t.Errorf("asked in session %q", key)
+			}
+			if asked++; asked%5 == 0 {
+				return "", errors.New("the model is away")
+			}
+			i := strings.LastIndex(prompt, "topic ")
+			topic, _, _ := strings.Cut(prompt[i:], "\n")
+			return fmt.Sprintf(`{"facts":[{"fact":"%[1]s belongs to Asha","basis":"said"},{"fact":"%[1]s is closed on Sundays","basis":"said"},{"fact":"%[1]s has two doors","basis":"said"}]}`, topic), nil
+		}
+		jobs := h.jobs()
+		if len(jobs) != 1 {
+			t.Fatalf("%d jobs", len(jobs))
+		}
+		return jobs[0]
+	}
+	j := start()
+	for i := range 72 {
+		endedSession(t, fmt.Sprintf("s%02d", i), now.Add(-time.Minute), fmt.Sprintf("remember topic %02d", i))
+		if i%9 == 4 {
+			j = start()
+		}
+		j.do(context.Background())
+		now = now.Add(20 * time.Minute)
+	}
+	facts := 0
+	for _, topic := range []string{"belongs to Asha", "is closed on Sundays", "has two doors"} {
+		var n int
+		if err := rt.store.DB().QueryRow("SELECT COUNT(*) FROM memory_entries WHERE content LIKE ?", "%"+topic+"%").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		facts += n
+	}
+	if facts == 0 || facts > 30 {
+		t.Errorf("%d facts in a day", facts)
+	}
+	if n := rows(t, rt, "notifications"); n != 1 {
+		t.Errorf("the operator was told %d times", n)
+	}
+	if line := chatmemory.CaptureLine(rt.store, now.Add(-time.Hour)); !strings.HasPrefix(line, "ALARM") || !strings.Contains(line, "30 of at most 30 facts") {
+		t.Errorf("status says %q", line)
+	}
+	if asked > 20 {
+		t.Errorf("the model was asked %d times: a full day reads nothing", asked)
+	}
+}
+
+// A restart does not run a pass sooner than the one before it allows.
+func TestMemoryRestartKeepsThePace(t *testing.T) {
+	rt := memoryRuntime(t)
+	t.Setenv("KARMAX_MEMORY_CAPTURE", "1")
+	calls := 0
+	h := rt.newMemoryHost(decided(&calls, "keep"))
+	h.ask = func(context.Context, string, string) (string, error) { return `{"facts":[]}`, nil }
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	h.now = func() time.Time { return now }
+	for last, want := range map[time.Duration]time.Duration{time.Minute: 19 * time.Minute, time.Hour: 2 * time.Minute} {
+		if err := chatmemory.NotePass(rt.store, now.Add(-last), nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.jobs()[0].first.Sub(now); got != want {
+			t.Errorf("last pass %s ago: next in %s, want %s", last, got, want)
+		}
+	}
+}
+
+// A job is repeated until its context ends, and one that hangs is ended.
+func TestRepeat(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ran, ended := 0, make(chan struct{})
+	go func() {
+		defer close(ended)
+		repeat(ctx, time.Now, job{first: time.Now(), every: time.Millisecond, do: func(once context.Context) {
+			if _, bounded := once.Deadline(); !bounded {
+				t.Error("a job without an end")
+			}
+			if ran++; ran == 3 {
+				cancel()
+			}
+		}})
+	}()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("it did not stop")
+	}
+	if ran != 3 {
+		t.Errorf("ran %d times", ran)
+	}
+}
+
+func TestMemoryFilesWaitForAPerson(t *testing.T) {
+	rt := memoryRuntime(t)
+	t.Setenv("KARMAX_MEMORY_AUTOFILES", "1")
+	t.Setenv("KARMAX_MEMORY_OUTBOX", "1")
+	path := endedSession(t, "s1", time.Now().Add(-time.Hour), "hello")
+	dir := filepath.Join(filepath.Dir(path), "memory")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 51 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%d.md", i)), fmt.Appendf(nil, "Shop number %d has its own till.", i), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass := func() string {
+		t.Helper()
+		jobs := rt.newMemoryHost(nil).jobs() // files need no judgement
+		if len(jobs) != 1 {
+			t.Fatalf("%d jobs", len(jobs))
+		}
+		jobs[0].do(context.Background())
+		return chatmemory.CaptureLine(rt.store, time.Now())
+	}
+	if line := pass(); rows(t, rt, "memory_entries") != 0 || !strings.Contains(line, "KARMAX_MEMORY_AUTOFILES_MAX=51") {
+		t.Fatalf("%d written; status says %q", rows(t, rt, "memory_entries"), line)
+	}
+	t.Setenv("KARMAX_MEMORY_AUTOFILES_MAX", "51")
+	if line := pass(); rows(t, rt, "memory_entries") == 0 || !strings.Contains(line, "in step") {
+		t.Fatalf("%d written; status says %q", rows(t, rt, "memory_entries"), line)
+	}
+}
+
+// Finished work is folded through the real record and memory.
+func TestMemoryFoldsFinishedWork(t *testing.T) {
+	rt := memoryRuntime(t)
+	t.Setenv("KARMAX_WORK", "on")
+	calls := 0
+	h := rt.newMemoryHost(decided(&calls, "lasts"))
+	h.ask = func(_ context.Context, key, _ string) (string, error) {
+		if key != "work-fold" {
+			t.Errorf("asked in session %q", key)
+		}
+		return "The shop keeps one queue for retries.", nil
+	}
+	jobs := h.jobs()
+	if len(jobs) != 1 || jobs[0].every != foldEvery {
+		t.Fatalf("%+v", jobs)
+	}
+	ctx := context.Background()
+	p, err := h.record.Create(ctx, work.Event{ID: "e1", Title: "pick the queue", What: "message",
+		Arrival: work.Arrival{Chats: []string{work.ChatKey("conv:test:e1")}, Accounts: []string{work.AccountKey("test", "bot")}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := work.Actor{Kind: work.Orchestrator, Session: "s"}
+	if _, err := h.record.Claim(ctx, work.Claim{Item: p.Item.ID, By: by}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.record.Finish(ctx, work.Finish{Item: p.Item.ID, By: by, Outcome: "one queue"}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	h.now = func() time.Time { return at }
+	jobs = h.jobs() // with the clock the test moves
+	for range 4 {
+		at = at.Add(11 * time.Minute)
+		jobs[0].do(ctx)
+	}
+	it, err := h.record.Get(ctx, p.Item.ID)
+	if err != nil || it.Status != work.Folded {
+		t.Fatalf("%s %v", it.Status, err)
+	}
+	if n := rows(t, rt, "memory_entries"); n != 1 {
+		t.Errorf("%d memories", n)
+	}
+}
+
+func TestFactJudge(t *testing.T) {
+	held := []memory.Candidate{{ID: "1", Text: "The shop opens at nine."}, {ID: "2", Text: "The shop has two doors."}}
+	fact := memory.MemoryEntry{Content: "The shop opens at ten.", Source: memory.Internal("test")}
+	if _, err := (factJudge{}).Reconcile(context.Background(), fact, held); !errors.Is(err, memory.ErrNoJudgement) {
+		t.Fatalf("without a model: %v", err)
+	}
+	answer := func(a, b string) chatmemory.Decide {
+		return func(_ context.Context, _ any, qs loopkit.Questions) (*loopkit.Decision, error) {
+			if len(qs) != 2 {
+				t.Errorf("%d questions", len(qs))
+			}
+			return &loopkit.Decision{Answers: map[string]loopkit.Answer{
+				"1": {Choice: a, Probabilities: map[string]float64{a: 0.95}}, "2": {Choice: b, Probabilities: map[string]float64{b: 0.6}}}}, nil
+		}
+	}
+	for _, tc := range []struct {
+		a, b string
+		want memory.Decision
+	}{
+		{"updates", "unrelated", memory.Decision{Verdict: memory.VerdictUpdates, Of: "1", P: 0.95}},
+		{"unrelated", "same", memory.Decision{Verdict: memory.VerdictSame, Of: "2", P: 0.6}},
+		{"unrelated", "unrelated", memory.Decision{Verdict: memory.VerdictNew}},
+		{"contradicts", "same", memory.Decision{Verdict: memory.VerdictContradicts, Of: "1", P: 0.95}},
+	} {
+		got, err := factJudge{answer(tc.a, tc.b)}.Reconcile(context.Background(), fact, held)
+		if err != nil || got != tc.want {
+			t.Errorf("%s/%s: %+v %v", tc.a, tc.b, got, err)
+		}
+	}
+	if _, err := (factJudge{answer("maybe", "same")}).Reconcile(context.Background(), fact, held); err == nil {
+		t.Error("an answer nobody offered was taken")
+	}
+}

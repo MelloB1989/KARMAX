@@ -201,9 +201,15 @@ func TestAFoldKeepsAnIncidentsExpiry(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if ttl != "10d" && ttl != "11d" {
-		t.Errorf("ttl written = %q, want the ten days the incident had left", ttl)
+	if left := leftOf(ttl, time.Date(2026, 8, 3, 0, 0, 0, 0, time.UTC)); left < 10 || left > 12 {
+		t.Errorf("ttl written = %q, %.1f days from now; want the ten days the incident had left", ttl, left)
 	}
+}
+
+// leftOf is how many days GitLoom still keeps an incident: it counts a TTL
+// from the day the incident is about.
+func leftOf(ttl string, occurred time.Time) float64 {
+	return time.Until(ttlExpiry(ttl, occurred)).Hours() / 24
 }
 
 // The store's readers do not all see a change at once: one can answer that a

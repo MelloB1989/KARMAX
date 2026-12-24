@@ -70,6 +70,9 @@ func TestStatusTellsOfMemoryWritesOnlyWhenThereIsSomethingToTell(t *testing.T) {
 	if out := statusText(t, `{`+loops+cleanSystem+`}`); strings.Contains(out, "memory") {
 		t.Errorf("status:\n%s", out)
 	}
+	if out := statusText(t, `{`+loops+`"memory_capture":"today 3 of at most 30 facts",`+cleanSystem+`}`); !strings.Contains(out, "\nmemory capture: today 3 of at most 30 facts\n") {
+		t.Errorf("status:\n%s", out)
+	}
 	out := statusText(t, `{`+loops+`"memory_writes":"3 on their way, failing for 1h0m0s",`+cleanSystem+`}`)
 	if !strings.Contains(out, "\nmemory writes: 3 on their way, failing for 1h0m0s\n") || !strings.Contains(out, "\n1 loops, all healthy\n") {
 		t.Errorf("status:\n%s", out)

@@ -232,7 +232,7 @@ func TestAQuickSecondFactKeepsAnIncidentsExpiry(t *testing.T) {
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if ttl := st.meta[path].TTL; ttl != "10d" && ttl != "11d" {
+	if ttl := st.meta[path].TTL; leftOf(ttl, aug) < 10 || leftOf(ttl, aug) > 12 {
 		t.Errorf("ttl = %q, want the ten days the incident had left", ttl)
 	}
 }

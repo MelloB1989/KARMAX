@@ -295,6 +295,9 @@ func newDoctorCmd() *cobra.Command {
 				if w := asStr(res["memory_writes"]); w != "" {
 					fmt.Printf("  %-18s %s\n", "memory writes", oneLineStr(w))
 				}
+				if c := asStr(res["memory_capture"]); c != "" {
+					fmt.Printf("  %-18s %s\n", "memory capture", oneLineStr(c))
+				}
 			}
 		},
 	}
