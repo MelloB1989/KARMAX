@@ -15,6 +15,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/broker"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -471,7 +472,9 @@ func (h *Host) publish(id string, src connectorkit.EventSource, payload map[stri
 	if _, chat := bus.ConversationOf(bus.Event{Payload: fenced}); chat && cause == bus.CauseOperator {
 		cause = bus.CauseSource // somebody's words in a chat: the chat decides
 	}
-	bus.DropReserved(fenced) // the connector's fields are data, never KARMAX's own marks
+	if circle.Gated() {
+		bus.DropReserved(fenced) // the connector's fields are data, never KARMAX's own marks
+	}
 	fenced["connector"] = id
 	fenced["source"] = src.ID
 
