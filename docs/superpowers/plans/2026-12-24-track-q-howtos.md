@@ -62,16 +62,16 @@ else, and has the extraction model write the form of each procedure. `--recorded
 It opens no outbox and has no way to write:
 `store.OpenReadOnly` has SQLite refuse writes, applies no migration, and calls an older schema by its name. SQLite only.
 
-## For the host of capture and folding (`fleet/session/memory-wiring`)
+## Capture and folding
 
-- Decision model: `rt.startHowtos(ctx)` sets it (`ManagerFactory.UseHowtos`); the host does nothing.
-- Capture: `chatmemory.HowtoMemory`. `*memory.Manager` is one, so `NewCapturer(..., h.manager(), ...)` is enough.
-- Folding: `workfold.HowtoMemory`; `workfold.ManagerMemory` is one. `Verdict.Howto` is what the judge returns. The live
-  judge fills it with `howto.From(ctx, howto.New(decide, ask), text)`: nil for no procedure, an error to try again.
-- Its day limit counts facts; a how-to is to count as one. Both branches change `capture.go`, `capturemodel.go` and
-  `workfold.go`, so the second to merge resolves those by hand.
+- Decision model: `rt.startHowtos(ctx)` sets it (`ManagerFactory.UseHowtos`); the host does nothing else.
+- Capture: `chatmemory.HowtoMemory`, which `*memory.Manager` is. A how-to counts as one toward the day's limit, and one
+  whose write failed waits with the session's other judged facts and is written later.
+- Folding: `workfold.HowtoMemory`, which `workfold.ManagerMemory` is. With the switch on, the live judge also reads the
+  procedure in a finished item (`howto.From`). One it cannot read never holds up the fact.
 
 ## Tests
 
 Three tellings, one file; similar names, two files; changed step; missing parts; switch off; store down (write and
-read); password; audience; one a pause; dry run writes nothing. Then eight deliberate breaks, each caught.
+read); password; audience; one a pause; a failed write is written later; a refusal is held for a yes; an older telling;
+a version brought back; dry run writes nothing. Each guard also has a deliberate break that a test catches.

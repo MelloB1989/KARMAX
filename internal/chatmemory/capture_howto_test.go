@@ -15,9 +15,14 @@ type howtoMem struct {
 	*capMemory
 	howtos []memory.Howto
 	from   []memory.Source
+	fail   error // of the next SaveHowto
 }
 
 func (m *howtoMem) SaveHowto(_ context.Context, h memory.Howto, e memory.MemoryEntry) (memory.Saved, error) {
+	if err := m.fail; err != nil {
+		m.fail = nil
+		return memory.Saved{}, err
+	}
 	m.howtos, m.from = append(m.howtos, h), append(m.from, e.Source)
 	return memory.Saved{State: memory.SaveStored}, nil
 }
@@ -97,5 +102,30 @@ func TestCaptureAsksForAHowtoOnlyWithTheSwitchOn(t *testing.T) {
 		if strings.Contains(prompt, "how-to") != want {
 			t.Errorf("switch %q: asked for a how-to: %v", on, !want)
 		}
+	}
+}
+
+func TestAHowtoThatCouldNotBeWrittenIsWrittenLater(t *testing.T) {
+	t.Setenv("KARMAX_MEMORY_SKILLS", "1")
+	r := newCapRig(t, []session{{id: "p1", cwd: dirAcme, ended: capNow.Add(-time.Hour),
+		lines: []rec{userLine("p1", "u1", dirAcme, capT0, "this is how we deploy the shop")}}})
+	mem := &howtoMem{capMemory: r.mem, fail: context.DeadlineExceeded}
+	state := &memKV{} // what the first pass judged waits here for the second
+	run := func() error {
+		c := NewCapturer(CaptureConfig{State: state, Boundary: boundaryOf, Now: func() time.Time { return capNow }}, r.src, twoHowtos{"Run make deploy"}, mem, r.cur, nil)
+		_, err := c.Run(context.Background())
+		return err
+	}
+	if err := run(); err == nil {
+		t.Fatal("a failed write was not reported")
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if len(mem.howtos) != 1 || mem.howtos[0].Name != "Deploy acme-shop" || len(mem.howtos[0].Steps) != 1 || len(mem.howtos[0].Examples) != 3 {
+		t.Errorf("written later: %+v", mem.howtos)
+	}
+	if len(mem.saved) != 1 {
+		t.Errorf("%d facts saved, want the one", len(mem.saved))
 	}
 }

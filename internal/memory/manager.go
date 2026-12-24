@@ -220,7 +220,7 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 		// Held until the fact is written, or two at once would each be new.
 		m.deciding.Lock()
 		defer m.deciding.Unlock()
-		if saved, done, err := m.reconciled(ctx, decider, cfg, entry); done {
+		if saved, done, err := m.reconciled(ctx, decider, cfg, &entry); done {
 			return saved, err
 		}
 	}

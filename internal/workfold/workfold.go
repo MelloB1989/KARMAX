@@ -8,8 +8,12 @@
 //
 // A crash at any step leaves one memory, never two: before judging, the
 // folder looks for a memory tagged with this closing of the item, and
-// finishes from there. An item reopened during the fold stops it; when it is
-// done again, the next fold updates the same memory.
+// finishes from there. An item reopened during the fold stops it. When it is
+// done again its fact is written anew, in the place of the earlier one: what
+// it said before is not true beside what it says now.
+//
+// An item that cannot be finished, as memory refuses it or does not show it,
+// is tried less and less often and never holds up the others.
 package workfold
 
 import (
@@ -50,7 +54,12 @@ type Held struct {
 // Memory is the part of memory the folder writes through.
 type Memory interface {
 	Save(ctx context.Context, e memory.MemoryEntry) (memory.Saved, error)
-	Update(ctx context.Context, handle, content string) error
+	// Said is the item's own fact in the memory at a handle, "" when it cannot
+	// be told from the others.
+	Said(ctx context.Context, handle, item string) (string, error)
+	// Replace puts e in the place of the fact was in the memory at a handle,
+	// and keeps the memory's other facts.
+	Replace(ctx context.Context, handle, was string, e memory.MemoryEntry) (memory.Saved, error)
 	// Tagged is every memory held or queued with this tag.
 	Tagged(ctx context.Context, tag string) ([]Held, error)
 }
@@ -65,9 +74,11 @@ type Verdict struct {
 	Howto *memory.Howto
 }
 
-// Judge decides whether anything about a finished item lasts.
+// Judge decides whether anything about a finished item lasts. earlier is what
+// memory says of the item from the last time it was done, "" for nothing: then
+// Fact takes its place, and Lasts false leaves it as it is.
 type Judge interface {
-	Lasts(ctx context.Context, it work.Item, events []work.EventLine) (Verdict, error)
+	Lasts(ctx context.Context, it work.Item, events []work.EventLine, earlier string) (Verdict, error)
 }
 
 // Config tunes the folder. Zero fields take the defaults.
@@ -95,9 +106,21 @@ type Folder struct {
 	mem   Memory
 	log   *zap.Logger
 	last  time.Time
+	// waits are the items that could not be finished, and when to try again.
+	waits map[string]wait
 	// crash, in tests, fails a named step as a crash would.
 	crash func(step string) error
 }
+
+type wait struct {
+	until time.Time
+	after time.Duration
+}
+
+const (
+	firstWait = 10 * time.Minute
+	lastWait  = 6 * time.Hour
+)
 
 // New makes a folder. A nil judge folds nothing.
 func New(cfg Config, items Items, judge Judge, mem Memory, log *zap.Logger) *Folder {
@@ -113,7 +136,7 @@ func New(cfg Config, items Items, judge Judge, mem Memory, log *zap.Logger) *Fol
 	if log == nil {
 		log = zap.NewNop()
 	}
-	return &Folder{cfg: cfg, items: items, judge: judge, mem: mem, log: log}
+	return &Folder{cfg: cfg, items: items, judge: judge, mem: mem, log: log, waits: map[string]wait{}}
 }
 
 // Tag is the tag of an item's memory, in small letters as the store keeps
@@ -151,8 +174,24 @@ func (f *Folder) Step(ctx context.Context) (Result, error) {
 	}
 	res.Item = it.ID
 	f.last = now
-	return res, f.fold(ctx, it, &res)
+	err = f.fold(ctx, it, &res)
+	if err == nil && res.Waiting == 0 {
+		delete(f.waits, it.ID)
+		return res, nil
+	}
+	w := f.waits[it.ID]
+	if err == nil && w.after == 0 {
+		// Only on its way to the store: a minute is enough the first time.
+		f.waits[it.ID] = wait{until: now.Add(f.cfg.Every), after: firstWait / 2}
+		return res, nil
+	}
+	w.after = min(max(2*w.after, firstWait), lastWait)
+	w.until = now.Add(w.after)
+	f.waits[it.ID] = w
+	return res, err
 }
+
+func (f *Folder) waiting(item string, now time.Time) bool { return now.Before(f.waits[item].until) }
 
 // next is the item to work on: one already folding (ours, from before a
 // crash or still waiting for its read) first, then the oldest quiet done one.
@@ -162,6 +201,9 @@ func (f *Folder) next(ctx context.Context, now time.Time) (work.Item, bool, erro
 		return work.Item{}, false, err
 	}
 	for _, it := range folding {
+		if f.waiting(it.ID, now) {
+			continue
+		}
 		held, err := f.held(ctx, it)
 		if err != nil {
 			return work.Item{}, false, err
@@ -178,7 +220,7 @@ func (f *Folder) next(ctx context.Context, now time.Time) (work.Item, bool, erro
 	cut := now.Add(-f.cfg.Quiet).Unix()
 	for i := range done {
 		it := &done[i]
-		if it.UpdatedAt > cut {
+		if it.UpdatedAt > cut || f.waiting(it.ID, now) {
 			continue
 		}
 		if pick == nil || it.UpdatedAt < pick.UpdatedAt {
@@ -216,7 +258,11 @@ func (f *Folder) fold(ctx context.Context, it work.Item, res *Result) error {
 	if err != nil {
 		return err
 	}
-	v, err := f.judge.Lasts(ctx, it, events)
+	old, earlier, err := f.earlier(ctx, it)
+	if err != nil {
+		return err
+	}
+	v, err := f.judge.Lasts(ctx, it, events, earlier)
 	if err != nil {
 		return fmt.Errorf("workfold: judging %s: %w", it.ID, err)
 	}
@@ -240,10 +286,10 @@ func (f *Folder) fold(ctx context.Context, it work.Item, res *Result) error {
 	if err := f.howto(ctx, it, v.Howto); err != nil {
 		return err
 	}
-	if !v.Lasts || fact == "" {
-		return f.done(ctx, it, res, false)
+	if !v.Lasts || fact == "" || fact == earlier {
+		return f.done(ctx, it, res, earlier != "")
 	}
-	handle, already, err := f.write(ctx, it, fact, v.Why)
+	handle, already, err := f.write(ctx, it, old, earlier, fact, v.Why)
 	if err != nil {
 		return err
 	}
@@ -294,24 +340,31 @@ func (f *Folder) entry(it work.Item, content string) memory.MemoryEntry {
 			MessageID: it.ClosedBy, At: at, Operator: true}}
 }
 
-// write saves the item's fact: an update of the item's memory from an
-// earlier closing, else a new one. same means another memory already says it.
-func (f *Folder) write(ctx context.Context, it work.Item, fact, why string) (handle string, same bool, err error) {
-	earlier, err := f.mem.Tagged(ctx, Tag(it.ID))
+// earlier is the memory of the item's last closing and what it says there.
+func (f *Folder) earlier(ctx context.Context, it work.Item) (handle, said string, err error) {
+	hs, err := f.mem.Tagged(ctx, Tag(it.ID))
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
-	if len(earlier) > 0 {
-		h := earlier[0].Handle
-		if err := f.mem.Update(ctx, h, fact); err != nil {
-			return "", false, err
+	for _, h := range hs {
+		if said, err := f.mem.Said(ctx, h.Handle, it.ID); err != nil || said != "" {
+			return h.Handle, said, err
 		}
-		// The update is this closing's memory now.
-		return h, false, nil
 	}
+	return "", "", nil
+}
+
+// write saves the item's fact, in the place of what it said when it was last
+// done. same means another memory already says it.
+func (f *Folder) write(ctx context.Context, it work.Item, old, earlier, fact, why string) (handle string, same bool, err error) {
 	e := f.entry(it, fact)
 	e.Tags = []string{Tag(it.ID), closingTag(it), Channel}
-	saved, err := f.mem.Save(ctx, e)
+	var saved memory.Saved
+	if earlier != "" {
+		saved, err = f.mem.Replace(ctx, old, earlier, e)
+	} else {
+		saved, err = f.mem.Save(ctx, e)
+	}
 	if err != nil {
 		return "", false, err
 	}
@@ -379,23 +432,23 @@ func (f *Folder) done(ctx context.Context, it work.Item, res *Result, remembered
 	return nil
 }
 
-// ManagerMemory is Memory over the memory manager. Shown says whether an
-// exact read of the store shows a handle; the manager does not export one
-// yet, so the host passes it.
-type ManagerMemory struct {
-	M     *memory.Manager
-	Shown func(ctx context.Context, handle string) (bool, error)
-}
+// ManagerMemory is Memory over the memory manager.
+type ManagerMemory struct{ M *memory.Manager }
 
 func (m ManagerMemory) Save(ctx context.Context, e memory.MemoryEntry) (memory.Saved, error) {
 	return m.M.Save(ctx, e)
 }
 
-// Update gives a memory of one fact new words. A memory that is a document of
-// several facts keeps the others: the new words are added beside them.
-func (m ManagerMemory) Update(ctx context.Context, handle, content string) error {
-	_, err := m.M.Correct(ctx, handle, content)
-	return err
+func (m ManagerMemory) Replace(ctx context.Context, handle, was string, e memory.MemoryEntry) (memory.Saved, error) {
+	return m.M.ReplaceFact(ctx, handle, was, e)
+}
+
+func (m ManagerMemory) Said(ctx context.Context, handle, item string) (string, error) {
+	facts, err := m.M.FactsFrom(ctx, handle, func(s memory.Source) bool { return s.Channel == Channel && s.Item == item })
+	if err != nil || len(facts) == 0 {
+		return "", err
+	}
+	return facts[len(facts)-1], nil
 }
 
 // SaveHowto keeps a procedure.
@@ -411,13 +464,7 @@ func (m ManagerMemory) Tagged(ctx context.Context, tag string) ([]Held, error) {
 	}
 	var out []Held
 	for _, r := range got.Results {
-		h := Held{Handle: r.Entry.ID, Tags: r.Entry.Tags}
-		if m.Shown != nil {
-			if h.Shown, err = m.Shown(ctx, h.Handle); err != nil {
-				return nil, err
-			}
-		}
-		out = append(out, h)
+		out = append(out, Held{Handle: r.Entry.ID, Tags: r.Entry.Tags, Shown: m.M.Shown(ctx, r.Entry.ID)})
 	}
 	return out, nil
 }

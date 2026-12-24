@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/chatmemory"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/loopregistry"
@@ -1652,6 +1653,9 @@ func (s *Server) handleLoopHealth(w http.ResponseWriter, r *http.Request) {
 			out["memory_writes"] = "could not be read: " + err.Error()
 		} else if line := writes.Line(time.Now()); line != "" {
 			out["memory_writes"] = line
+		}
+		if line := chatmemory.CaptureLine(s.store, time.Now()); line != "" {
+			out["memory_capture"] = line
 		}
 	}
 	if s.systemHealth != nil {

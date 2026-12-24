@@ -58,8 +58,6 @@ type Proposal struct {
 
 	// Howto, when set, is a procedure instead of a fact, and Fact its name.
 	Howto *memory.Howto `json:"howto,omitempty"`
-
-	verdict Verdict
 }
 
 const (

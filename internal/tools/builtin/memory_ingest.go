@@ -244,6 +244,8 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		if !errors.Is(err, memory.ErrNotesOff) {
 			noNote = fmt.Sprintf(" (a temporary note could not be kept: %v)", err)
 		}
+		// Then a memory, filed where the store ends it.
+		entry.EndsApart = true
 	}
 
 	saved, err := mgr.Save(ctx, entry)
