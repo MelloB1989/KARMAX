@@ -26,7 +26,7 @@ func (c *Channel) PostThread(ctx context.Context, channel, threadTS, text string
 		opts = append(opts, slack.MsgOptionTS(threadTS))
 	}
 	_, ts, err := c.api.PostMessageContext(ctx, channel, opts...)
-	return ts, err
+	return ts, sendError(err)
 }
 
 // ThreadReply is one message read back from a thread.

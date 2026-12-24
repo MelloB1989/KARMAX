@@ -239,6 +239,12 @@ func (rt *KarmaxRuntime) deliverWith(d store.Delivery, send func() error) (bool,
 			_ = rt.store.FinishDelivery(d.Key)
 			return false, nil
 		}
+		if errors.Is(err, comms.ErrRejected) {
+			// Refused for good: trying again would only repeat whatever the
+			// channel said instead, so it is owed no longer.
+			rt.log.Warn("a delivery was refused for good", zap.String("key", d.Key), zap.Error(err))
+			_ = rt.store.FinishDelivery(d.Key)
+		}
 		return false, err
 	}
 	if err := rt.store.FinishDelivery(d.Key); err != nil {

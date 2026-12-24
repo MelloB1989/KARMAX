@@ -61,7 +61,7 @@ func main() {
 			return v
 		}
 		body := ""
-		if e, err := m.Load(context.Background(), path); err == nil && e != nil {
+		if e, err := m.As(memory.TheOperator).Load(context.Background(), path); err == nil && e != nil {
 			body = strings.ToLower(e.Content)
 		}
 		docs[path] = body
