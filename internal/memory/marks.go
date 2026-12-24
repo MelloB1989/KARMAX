@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"go.uber.org/zap"
 
@@ -42,6 +42,7 @@ type Judge interface {
 const (
 	markSure    = 0.9 // what either question must be answered with
 	markMost    = 3   // marks one note may make
+	markAlikes  = 8   // sentences that say the same, asked of when one is over
 	markSaid    = 10  // sentences shown with the first question
 	markDepth   = 8   // how far a chain of changes is followed
 	markText    = 220 // of a sentence in another's line
@@ -120,7 +121,7 @@ func (m *Manager) marked(ctx context.Context, f *facts, e MemoryEntry, near []he
 			}
 			c.Said = append(c.Said, m.saidRows(m.markPath(e), e.Content, at, endOf(e), waiting)...)
 			saved, err = m.addWith(e, c)
-			if i := slices.IndexFunc(j.marks, func(r store.MarkRow) bool { return r.Old.At <= r.New.At }); i >= 0 {
+			if i := slices.IndexFunc(j.marks, func(r store.MarkRow) bool { return r.Kind == store.MarkOutdated && r.Old.At <= r.New.At }); i >= 0 {
 				saved.State, saved.Of, saved.Was = SaveReplaced, j.marks[i].Old.Path, j.marks[i].Old.Text
 			}
 		}
@@ -193,8 +194,13 @@ func (m *Manager) toldAgain(h held, e MemoryEntry) error {
 		return err
 	}
 	r := m.saidOf(f, known, h)
+	h.at = time.UnixMilli(r.At)
+	why, err := m.heldBack(f, store.MarkRow{Kind: store.MarkSame, Old: store.MarkSide{Text: h.fact.text()}, New: store.MarkSide{Text: prefixRe.ReplaceAllString(e.Content, "")}}, h, e, f.saidAt(e))
+	if err != nil {
+		return err
+	}
 	r.At = max(r.At, f.saidAt(e).UnixMilli())
-	return m.saveNoted(&store.NoteChange{Namespace: m.namespace, Seen: -1, At: f.now().UnixMilli(), Said: []store.SaidRow{r}, Free: e.frees})
+	return m.saveNoted(&store.NoteChange{Namespace: m.namespace, Seen: -1, At: f.now().UnixMilli(), Said: []store.SaidRow{r}, Marks: []store.MarkRow{why}, Free: e.frees})
 }
 
 // saidOf is the row of a held note. One from before the marks is dated by its
@@ -267,7 +273,9 @@ func (m *Manager) arrivals(ctx context.Context, f *facts) error {
 		}
 		switch {
 		case err == nil && doc != nil && hashesOf(textsOf(prefixRe.ReplaceAllString(doc.Content, "")))[r.Fact]:
-			err = m.db.ArrivedSaid([]string{r.ID}, -r.Open)
+			if err = m.db.ArrivedSaid([]string{r.ID}, -r.Open); err == nil {
+				m.saidLeft(ctx, r.Path) // it may be an edit that was cut off
+			}
 		case f.now().Sub(time.UnixMilli(-r.Open)) > pendingCap: // the store may show it late
 			err = m.db.DropSaid([]string{r.ID})
 		default:
@@ -295,9 +303,10 @@ type judgement struct {
 	open  bool
 }
 
-// opinion sets a note against those held near it. self is its document when it
+// opinion sets a note against those held near it, and those that a mark set
+// against it before it was edited. self is its document when it
 // is one of them already. It changes nothing.
-func (m *Manager) opinion(ctx context.Context, f *facts, e MemoryEntry, near []held, at time.Time, self string, probe bool) (j judgement, err error) {
+func (m *Manager) opinion(ctx context.Context, f *facts, e MemoryEntry, near []held, at time.Time, self string, probe bool, edited ...held) (j judgement, err error) {
 	m.mu.Lock()
 	judge, _ := m.reconcile.(Judge)
 	m.mu.Unlock()
@@ -317,17 +326,30 @@ func (m *Manager) opinion(ctx context.Context, f *facts, e MemoryEntry, near []h
 	if err != nil {
 		return j, err
 	}
+	known, err := m.db.MarksOn(append(slices.Clone(docs), docKey(m.namespace, cmp.Or(self, m.markPath(e)))))
+	if err != nil {
+		return j, err
+	}
+	again := saidAgain(known)
 	said := func(h held) store.SaidRow { return m.saidOf(f, rows, h) }
+	saidAt := func(h held, s string) int64 {
+		r := said(h)
+		return max(r.At, again[sentence{r.Doc, r.Fact, factHash(s)}])
+	}
 	ends := endOf(e)
 	stays := func(h held) bool { return said(h).Until == 0 || ends != 0 } // it is there as long as the new one would be
 	if self == "" {
-		for i := range near {
-			if saysAgain(text, near[i].fact.text()) && stays(near[i]) {
-				r := said(near[i])
-				r.At = max(r.At, at.UnixMilli())
-				j.same, j.held = &near[i], []store.SaidRow{r}
-				return j, nil
+		if of, by := repeats(text, near, stays); len(of) > 0 {
+			j.same = &of[0]
+			for i, h := range of {
+				h.at = time.UnixMilli(said(h).At)
+				r, err := m.heldBack(f, by[i], h, e, at)
+				if err != nil {
+					return judgement{}, err
+				}
+				j.marks, j.held = append(j.marks, r), append(j.held, said(h))
 			}
+			return j, nil
 		}
 	}
 	if blind {
@@ -336,7 +358,7 @@ func (m *Manager) opinion(ctx context.Context, f *facts, e MemoryEntry, near []h
 	if judge == nil {
 		return j, nil
 	}
-	of, shown := sentencesOf(near, text, func(h held) time.Time { return time.UnixMilli(said(h).At) })
+	of, shown := sentencesOf(near, text, func(h held, s string) time.Time { return time.UnixMilli(saidAt(h, s)) })
 	fact := e
 	fact.Content, fact.OccurredAt = text, at
 	var got []Decision
@@ -352,44 +374,40 @@ func (m *Manager) opinion(ctx context.Context, f *facts, e MemoryEntry, near []h
 	}
 	side := func(h held, s string) store.MarkSide {
 		r := said(h)
-		return store.MarkSide{Doc: r.Doc, Path: r.Path, Fact: r.Fact, Text: s, At: r.At}
+		return store.MarkSide{Doc: r.Doc, Path: r.Path, Fact: r.Fact, Text: s, At: saidAt(h, s)}
 	}
-	// What says the new thing: the note itself, or the one that said it before.
 	mine := store.MarkSide{Path: cmp.Or(self, m.markPath(e)), Fact: factHash(text), Text: text, At: at.UnixMilli()}
 	mine.Doc = docKey(m.namespace, mine.Path)
-	for _, d := range got {
-		i := find(d)
-		if i < 0 || d.Verdict != VerdictSame || self != "" || !stays(near[of[i]]) || addsAnything(text, near[of[i]].fact.text()) {
-			continue
-		}
-		h := near[of[i]]
-		r := store.MarkRow{Namespace: m.namespace, Kind: store.MarkSame, Old: side(h, shown[i].Text), New: mine, P: d.P, Question: string(d.Verdict), At: f.now().UnixMilli()}
-		r.ID = markID(r)
-		if was, err := m.db.MarksByID([]string{r.ID}); err != nil {
-			return judgement{}, err
-		} else if len(was) > 0 {
-			continue // undone: this one is to be kept
-		}
-		entry, err := json.Marshal(e)
-		if err != nil {
-			return judgement{}, err
-		}
-		r.Entry = string(entry)
-		j.same, j.held, j.marks = &near[of[i]], []store.SaidRow{said(h)}, []store.MarkRow{r}
-		mine = side(h, h.fact.text())
-		mine.At = max(mine.At, at.UnixMilli())
-		ends = said(h).Until
-		break
-	}
 	asked := 0
+	// pair asks whether both can be so. It is less than sure of nothing when
+	// nobody answered.
+	pair := func(ctx context.Context, r store.MarkRow) (both bool, sure float64, err error) {
+		ok, err := m.consult(ctx, f, probe, func(ctx context.Context) (err error) {
+			both, sure, err = judge.BothTrue(ctx, Candidate{Text: r.Old.Text, OccurredAt: time.UnixMilli(r.Old.At)}, Candidate{Text: r.New.Text, OccurredAt: time.UnixMilli(r.New.At)})
+			return err
+		})
+		if err != nil || !ok {
+			return true, -1, err
+		}
+		return both, sure, nil
+	}
+	both, ended := true, []store.MarkRow(nil)
 	for _, d := range got {
 		i := find(d)
-		if i < 0 || d.Verdict != VerdictUpdates && d.Verdict != VerdictContradicts || asked == markMost || f.outsider(e.Source) {
+		if i >= 0 && d.Verdict == VerdictSame { // both stay
+			h := near[of[i]]
+			r := store.MarkRow{Namespace: m.namespace, Kind: store.MarkAlike, Old: side(h, shown[i].Text), New: mine, P: d.P, Question: string(d.Verdict), At: f.now().UnixMilli()}
+			r.New.Text = likest(mine.Text, r.Old.Text)
+			r.ID = markID(r)
+			j.marks, j.held = append(j.marks, r), append(j.held, said(h))
+			continue
+		}
+		if i < 0 || d.Verdict != VerdictUpdates && d.Verdict != VerdictContradicts || asked == markMost {
 			continue
 		}
 		h := near[of[i]]
-		if j.same != nil && mine.Path == h.path && mine.Fact == factHash(h.fact.text()) {
-			continue
+		if f.outsider(e.Source) && !slices.ContainsFunc(edited, func(x held) bool { return x.path == h.path && factHash(x.fact.text()) == factHash(h.fact.text()) }) {
+			continue // but who edits a note need not be known for what it was marked for
 		}
 		r := store.MarkRow{Namespace: m.namespace, Kind: store.MarkOutdated, Old: side(h, shown[i].Text), New: mine, P: d.P, Question: string(d.Verdict), At: f.now().UnixMilli()}
 		r.New.Text = likest(mine.Text, r.Old.Text)
@@ -402,23 +420,42 @@ func (m *Manager) opinion(ctx context.Context, f *facts, e MemoryEntry, near []h
 			continue // what is for a while ends nothing that is not
 		}
 		r.ID = markID(r)
-		if was, err := m.db.MarksByID([]string{r.ID}); err != nil {
-			return judgement{}, err
-		} else if len(was) > 0 {
-			continue // made before, and undone maybe
+		if i := slices.IndexFunc(known, func(x store.MarkRow) bool { return x.Kind == store.MarkOutdated && samePair(x, r) }); i >= 0 {
+			// Made before, and undone maybe. It may be on what a note was
+			// before the rest of it changed.
+			if x := onNow(known[i], r); x.Undone == 0 && (x.Old.Fact != known[i].Old.Fact || x.New.Fact != known[i].New.Fact) {
+				j.marks, j.held = append(j.marks, x), append(j.held, said(h))
+			}
+			continue
 		}
 		asked++
-		both := true
-		if ok, err := m.consult(ctx, f, probe, func(ctx context.Context) (err error) {
-			both, r.Sure, err = judge.BothTrue(ctx, Candidate{Text: r.Old.Text, OccurredAt: time.UnixMilli(r.Old.At)}, Candidate{Text: r.New.Text, OccurredAt: time.UnixMilli(r.New.At)})
-			return err
-		}); err != nil || !ok {
+		if both, r.Sure, err = pair(ctx, r); err != nil || r.Sure < 0 {
 			return judgement{open: true}, err
 		}
 		if both || r.Sure < markSure {
 			continue
 		}
 		j.marks, j.held = append(j.marks, r), append(j.held, said(h))
+		ended = append(ended, r)
+	}
+	for _, r := range ended { // what else says the same is over too, if it cannot be so either
+		alike, err := m.alikeTo(f, r.Old, e)
+		if err != nil {
+			return judgement{}, err
+		}
+		for _, x := range alike {
+			r := r
+			if r.Old = x; r.New.Doc == x.Doc && r.New.Fact == x.Fact || slices.ContainsFunc(append(slices.Clone(known), j.marks...), func(k store.MarkRow) bool { return k.Kind == store.MarkOutdated && samePair(k, r) }) {
+				continue
+			}
+			r.ID = markID(r)
+			if both, r.Sure, err = pair(ctx, r); err != nil || r.Sure < 0 {
+				return judgement{open: true}, err
+			}
+			if !both && r.Sure >= markSure {
+				j.marks = append(j.marks, r)
+			}
+		}
 	}
 	return j, nil
 }
@@ -445,12 +482,15 @@ func markID(r store.MarkRow) string {
 	if r.Kind == store.MarkOutdated && b < a {
 		a, b = b, a
 	}
+	if r.Kind == store.MarkSame { // two notes may repeat one sentence
+		b += r.New.Fact
+	}
 	return shortHash(r.Namespace, r.Kind, a, b)[:16]
 }
 
 // sentencesOf are the sentences of the notes held that are closest to a text,
 // and which note each is of. Every note has one at least, while there is room.
-func sentencesOf(near []held, text string, at func(held) time.Time) (of []int, out []Candidate) {
+func sentencesOf(near []held, text string, at func(held, string) time.Time) (of []int, out []Candidate) {
 	type one struct {
 		note, rank int
 		text       string
@@ -476,7 +516,7 @@ func sentencesOf(near []held, text string, at func(held) time.Time) (of []int, o
 	}
 	slices.SortStableFunc(all, func(a, b one) int { return cmp.Compare(a.rank, b.rank) })
 	for i, s := range all[:min(len(all), markSaid)] {
-		c := Candidate{ID: fmt.Sprint(i + 1), Text: s.text, OccurredAt: at(near[s.note])}
+		c := Candidate{ID: fmt.Sprint(i + 1), Text: s.text, OccurredAt: at(near[s.note], s.text)}
 		if whole := near[s.note].fact.text(); factHash(whole) != factHash(s.text) {
 			c.Note = clipText(oneLine(whole), 400)
 		}
@@ -507,56 +547,14 @@ func plainWords(s string) []string {
 	return out
 }
 
-// saysAgain reports that every sentence of a note stands in another already,
-// word for word: no word of it is lost if it is not kept.
-func saysAgain(note, held string) bool {
-	ss, have := Sentences(note), Sentences(held)
-	return len(ss) > 0 && !slices.ContainsFunc(ss, func(s string) bool {
-		words := plainWords(s)
-		return !slices.ContainsFunc(have, func(h string) bool { return slices.Equal(words, plainWords(h)) })
-	})
+// wordForWord reports two notes that are the same but for punctuation and capitals.
+func wordForWord(a, b string) bool {
+	return slices.Equal(plainWords(prefixRe.ReplaceAllString(a, "")), plainWords(prefixRe.ReplaceAllString(b, "")))
 }
 
-var (
-	denials = strings.Fields("no not never none nobody nothing neither nor without cannot")
-	openers = strings.Fields("a an the as at by for from in on of to and but or so if when while we you our your it its this that these there they please note reminder remember also just now put tell use ask let you'll we'll it's that's")
-	amounts = strings.Fields("one two three four five six seven eight nine ten eleven twelve twenty thirty forty fifty sixty hundred thousand million half third quarter dozen double twice first second last both all every each only")
-)
-
-// addsAnything reports that a note has a number, a name, a date or an amount
-// that another lacks, or says no where it says yes. Sentence by sentence for
-// the last, as a long note has a "not" about something else.
-func addsAnything(note, held string) bool {
-	if addsNumber(note, held) {
-		return true
-	}
-	one := func(w string) string { return strings.TrimSuffix(strings.TrimSuffix(w, "'s"), "s") } // Friday, Fridays
-	have := map[string]bool{}
-	for _, w := range plainWords(held) {
-		have[one(w)] = true
-	}
-	for _, s := range Sentences(note) {
-		for i, w := range strings.Fields(s) {
-			w = strings.Trim(w, ".,;:!?\"'()[]…“”‘’")
-			low := strings.ToLower(w)
-			name := strings.ContainsFunc(w, unicode.IsUpper) && (i > 0 || !slices.Contains(openers, low))
-			if (name || slices.Contains(amounts, low)) && !have[one(low)] {
-				return true
-			}
-		}
-		if denies(s) != denies(likest(held, s)) {
-			return true
-		}
-	}
-	return false
-}
-
-func denies(s string) bool {
-	n := 0
-	for _, w := range plainWords(s) {
-		n += b2i(slices.Contains(denials, w) || strings.HasSuffix(w, "n't") || strings.HasSuffix(w, "n’t"))
-	}
-	return n%2 == 1
+func jsonOf(v any) (string, error) {
+	b, err := json.Marshal(v)
+	return string(b), err
 }
 
 // ---- reading ----
@@ -580,7 +578,7 @@ func (m *Manager) endings(paths []string, who Asker) (map[sentence]ending, error
 			more = append(more, d)
 		}
 	}
-	rows, said := map[string]store.MarkRow{}, map[string]store.SaidRow{}
+	rows := map[string]store.MarkRow{}
 	for range markDepth { // what took a sentence's place may be outdated itself
 		if len(more) == 0 {
 			break
@@ -606,19 +604,13 @@ func (m *Manager) endings(paths []string, who Asker) (map[sentence]ending, error
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	var docs, handles []string
+	var handles []string
 	for _, r := range rows {
-		docs, handles = append(docs, r.Old.Doc, r.New.Doc), append(handles, r.Old.Path, r.New.Path)
+		handles = append(handles, r.Old.Path, r.New.Path)
 	}
-	slices.Sort(docs)
-	got, err := m.db.SaidIn(slices.Compact(docs))
+	said, again, err := m.saidFor(slices.Collect(maps.Values(rows)))
 	if err != nil {
 		return nil, err
-	}
-	for _, r := range got {
-		if r.Open >= 0 { // else nobody knows yet that it is there
-			said[r.ID] = r
-		}
 	}
 	from := factSources{}
 	if !who.Operator {
@@ -626,24 +618,14 @@ func (m *Manager) endings(paths []string, who Asker) (map[sentence]ending, error
 			return nil, err
 		}
 	}
-	for _, r := range rows { // said again in a note that was not kept
-		if s, ok := said[saidID(r.Old.Doc, r.Old.Fact)]; ok && r.Kind == store.MarkSame {
-			s.At = max(s.At, r.New.At)
-			said[s.ID] = s
-		}
-	}
 	now := m.rules().now().UnixMilli()
 	out := map[sentence]ending{}
 	for _, r := range rows {
-		a, ok := said[saidID(r.Old.Doc, r.Old.Fact)]
-		b, ok2 := said[saidID(r.New.Doc, r.New.Fact)]
-		if r.Kind != store.MarkOutdated || !ok || !ok2 || a.Until > 0 && a.Until <= now || b.Until > 0 && b.Until <= now || !over(a.At, a.Until, b.At, b.Until) {
+		r, ok := inOrder(r, said, again, now)
+		if !ok {
 			continue
 		}
 		was, is := r.Old, r.New
-		if was.At, is.At = a.At, b.At; is.At < was.At {
-			was, is = is, was
-		}
 		// One who may not read what is said now is not told that it changed.
 		if !who.Operator && !slices.ContainsFunc(from[is.Doc][is.Fact], who.may) {
 			continue
@@ -837,15 +819,20 @@ func (m *Manager) restsOnOld(a Answered, who Asker) (bool, error) {
 		return false, nil
 	}
 	if len(a.Sources) == 0 { // it does not say
-		outdated, _, _, _, err := m.db.CountMarks()
-		return outdated > 0, err
+		return m.db.AnyOutdated(m.namespace)
 	}
-	paths := make([]string, len(a.Sources))
+	paths, docs := make([]string, len(a.Sources)), map[string]bool{}
 	for i, s := range a.Sources {
 		paths[i], _, _ = strings.Cut(s.Entry.ID, "#")
+		docs[docKey(m.namespace, paths[i])] = true
 	}
 	ended, err := m.endings(paths, who)
-	return len(ended) > 0, err
+	for k := range ended { // some are of the notes that took a place, not of these
+		if docs[k.doc] {
+			return true, nil
+		}
+	}
+	return false, err
 }
 
 var earlierRe = regexp.MustCompile(`Earlier \(until \d{4}-\d{2}-\d{2}\), now: .*? Before: `)
@@ -901,7 +888,7 @@ func (m *Manager) saidLeft(ctx context.Context, handle string) {
 			}
 			var gone []string
 			for _, r := range rows {
-				if !held[r.Fact] {
+				if !held[r.Fact] && r.Open >= 0 { // else an edit is under way
 					gone = append(gone, r.ID)
 				}
 			}
@@ -955,17 +942,26 @@ func (m *Manager) settleMarked(ctx context.Context, f *facts) (more bool, err er
 	}
 	m.mu.Lock()
 	cfg := m.reconcileCfg.withDefaults()
+	_, able := m.reconcile.(Judge)
 	m.mu.Unlock()
-	j, err := m.opinion(ctx, f, e, m.near(ctx, e, 2*cfg.Candidates, f.replaces(e.Source)), e.OccurredAt, n.Path, true)
+	edits, stay, with, err := m.editsOf(ctx, f, n)
+	if err != nil {
+		return false, err
+	}
+	near := andHeld(m.near(ctx, e, 2*cfg.Candidates, f.replaces(e.Source)), with)
+	j, err := m.opinion(ctx, f, e, near, e.OccurredAt, n.Path, true, with...)
 	if err != nil || j.open {
 		return false, err
+	}
+	if !able {
+		edits, stay = nil, nil // nobody to ask: what was known holds
 	}
 	_, stale, err := m.write(e.Content, from, true, func() (Saved, error) {
 		c, err := m.change(f, others)
 		if err != nil {
 			return Saved{}, err
 		}
-		c.Said, c.Marks, c.Settled = j.held, j.marks, []string{n.ID}
+		c.Said, c.Marks, c.Settled, c.Drop = j.held, append(stay, j.marks...), []string{n.ID}, edits
 		return Saved{}, m.saveNoted(c)
 	})
 	if stale || errors.Is(err, store.ErrMarksMoved) {
@@ -1033,36 +1029,47 @@ func (m *Manager) UndoMarks(ctx context.Context, id string, since time.Time) (n 
 	if err != nil {
 		return 0, err
 	}
+	done := map[string]bool{}
 	for _, r := range rows {
-		if r.Undone != 0 {
+		if r.Undone != 0 || done[r.ID] {
 			continue
 		}
-		var e MemoryEntry
+		ids := []string{r.ID}
 		if r.Kind == store.MarkSame {
-			if err := json.Unmarshal([]byte(r.Entry), &e); err != nil {
+			var e MemoryEntry
+			if err = json.Unmarshal([]byte(r.Entry), &e); err == nil {
+				ids, err = m.keptBack(ctx, r, e)
+			}
+		} else {
+			with := ids
+			var on []store.MarkRow // what an edit made of it
+			if on, err = m.db.MarksOn([]string{r.Old.Doc, r.New.Doc}); err != nil {
 				return n, err
 			}
-		}
-		_, _, err := m.write(cmp.Or(e.Content, r.New.Text), 0, false, func() (Saved, error) {
-			c := &store.NoteChange{Namespace: m.namespace, Seen: -1, Undo: []string{r.ID}, At: time.Now().UnixMilli()}
-			if r.Kind != store.MarkSame {
-				return Saved{}, m.saveNoted(c)
+			for _, x := range on {
+				if x.Kind == store.MarkEdited && x.Entry == r.ID {
+					with = append(with, x.ID)
+				}
 			}
-			c.Said = m.saidRows(m.markPath(e), e.Content, time.UnixMilli(r.New.At), endOf(e), 0)
-			return m.addWith(e, c)
-		})
+			_, _, err = m.write(r.New.Text, 0, false, func() (Saved, error) {
+				return Saved{}, m.saveNoted(&store.NoteChange{Namespace: m.namespace, Seen: -1, Undo: with, At: time.Now().UnixMilli()})
+			})
+		}
 		if err != nil {
 			return n, err
 		}
-		m.log.Info("memory: a mark was undone", zap.String("mark", r.ID), zap.String("kind", r.Kind))
-		n++
+		for _, id := range ids {
+			done[id] = true
+			m.log.Info("memory: a mark was undone", zap.String("mark", id), zap.String("kind", r.Kind))
+			n++
+		}
 	}
 	return n, nil
 }
 
-// MarksLine is the condition of the marks as one line, empty without any.
-func MarksLine(db *store.Store) string {
-	outdated, same, undone, open, err := db.CountMarks()
+// MarksLine is the condition of the marks of a namespace as one line, empty without any.
+func MarksLine(db *store.Store, namespace string) string {
+	outdated, same, undone, open, err := db.CountMarks(namespace)
 	if err != nil {
 		return "could not be read: " + err.Error()
 	}

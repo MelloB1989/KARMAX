@@ -276,24 +276,26 @@ func TestEdgeCases(t *testing.T) {
 	if len(edges) != 70 {
 		t.Errorf("%d cases, want 70", len(edges))
 	}
+	// Every case begins with eight open items per company that have nothing to
+	// do with it. They are routed once, and each case gets a copy.
+	begun := newRig(t)
+	begun.prefix = "other-"
+	var others []*step
+	for _, company := range []string{"acme", "globex"} {
+		for i := range 8 {
+			others = append(others, say(fmt.Sprintf("wa:%s/other%d", company, i), "Omar",
+				fmt.Sprintf("unrelated matter %d: order %d boxes of paper", i, 10+i), 3*minute))
+		}
+	}
+	for i := range others {
+		begun.route(others, i)
+	}
+	begun.clock.Add(30 * minute)
+	db := begun.dump()
 	known := 0
 	for _, e := range edges {
 		t.Run(e.kind+"/"+e.name, func(t *testing.T) {
-			g := newRig(t)
-			// Eight open items per company that have nothing to do with it.
-			var others []*step
-			for _, company := range []string{"acme", "globex"} {
-				for i := range 8 {
-					others = append(others, say(fmt.Sprintf("wa:%s/other%d", company, i), "Omar",
-						fmt.Sprintf("unrelated matter %d: order %d boxes of paper", i, 10+i), 3*minute))
-				}
-			}
-			for i := range others {
-				g.prefix = "other-"
-				g.route(others, i)
-			}
-			g.prefix, g.keys = "", map[string][]int{}
-			g.clock.Add(30 * minute)
+			g := begun.on(t, db)
 			run(t, g, e.steps)
 		})
 		for _, s := range e.steps {

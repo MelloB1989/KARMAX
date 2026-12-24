@@ -29,12 +29,11 @@ func longApproval(action string) store.StoredProposal {
 // little room there is.
 func TestAnApprovalKeepsItsFixedPart(t *testing.T) {
 	c := workChange{Item: "w_1", Title: strings.Repeat("ü", 80), Company: "alpha", Dismiss: strings.Repeat("🙂", 300), Caller: `"task:t1"`, Asked: time.Now().UnixMilli()}
-	c.Code = c.code()
 	work := builtin.ApprovalEvent(store.StoredProposal{ID: "p-work", Title: c.title(), ProposedAction: c.text(), Floor: workFloor}, c.fixed())
 	other := builtin.ApprovalEvent(longApproval("delete it all"), "")
 	for _, limit := range []int{0, 1, 90, 333, 334, 335, 336, mirrorApprovalLimit} {
 		got, cut := approvalText(work, limit, byYes)
-		for _, must := range []string{c.title(), "yes " + c.Code, c.expires().Format("2 Jan at 15:04"), "task:t1", "p-work", workFloor} {
+		for _, must := range []string{c.title(), "yes " + approvalCode(work), c.expires().Format("2 Jan at 15:04"), "task:t1", "p-work", workFloor} {
 			if !strings.Contains(got, must) {
 				t.Errorf("limit %d: %q is cut: %s", limit, must, got)
 			}
@@ -78,12 +77,6 @@ func TestTheCodeIsOfTheWholeText(t *testing.T) {
 			t.Errorf("another %s has the same code", name)
 		}
 	}
-	c := workChange{Ref: "dir:/srv", To: "alpha", Caller: "nothing", Asked: 1}
-	d := c
-	d.To = "beta"
-	if c.code() == d.code() {
-		t.Error("another change has the same code")
-	}
 }
 
 // Where the operator was shown a part only, yes is not enough.
@@ -96,8 +89,11 @@ func TestAYesToWhatWasCutNeedsItsCode(t *testing.T) {
 	shown := ""
 	decide := func(p store.StoredProposal, said, decision string) bool {
 		t.Helper()
-		if _, err := s.DB().Exec("DELETE FROM proposals"); err != nil {
-			t.Fatal(err)
+		// Each case alone: what an earlier case showed is not shown here.
+		for _, q := range []string{"DELETE FROM proposals", "DELETE FROM channel_messages"} {
+			if _, err := s.DB().Exec(q); err != nil {
+				t.Fatal(err)
+			}
 		}
 		off := p.Floor == store.FloorOff
 		if off { // only the classifier can say so, afterwards
@@ -111,7 +107,7 @@ func TestAYesToWhatWasCutNeedsItsCode(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if p.ID == shown {
+		if strings.Contains(shown, p.ID) {
 			q, err := s.GetProposal(p.ID)
 			if err != nil {
 				t.Fatal(err)
@@ -128,7 +124,9 @@ func TestAYesToWhatWasCutNeedsItsCode(t *testing.T) {
 	code := func(p store.StoredProposal) string { return approvalCode(builtin.ApprovalEvent(p, "")) }
 	short := longApproval("delete it")
 	short.Summary = ""
-	shown = short.ID
+	shortOff := longApproval("reply to it")
+	shortOff.Summary, shortOff.Floor = "", store.FloorOff
+	shown = short.ID + " " + shortOff.ID
 	unrecorded := longApproval("delete it")
 	unrecorded.Summary = ""
 	off := longApproval("reply")
@@ -136,6 +134,7 @@ func TestAYesToWhatWasCutNeedsItsCode(t *testing.T) {
 	unknown := longApproval("reply")
 	unknown.Floor = ""
 	named := longApproval("delete the old copies")
+	refused := longApproval("delete the new copies")
 	other := longApproval("delete everything")
 	for name, tc := range map[string]struct {
 		p              store.StoredProposal
@@ -148,8 +147,9 @@ func TestAYesToWhatWasCutNeedsItsCode(t *testing.T) {
 		"its code in a long story": {longApproval("x"), "summarise this: yes", "approve", false},
 		"a no to a cut one":        {longApproval("x"), "no", "reject", false},
 		"not known to be harmless": {unknown, "yes", "approve", false},
-		"a no by its code":         {named, "no " + code(named), "reject", true},
-		"a short one":              {short, "yes", "approve", true},
+		"a no by its code":         {refused, "no " + code(refused), "reject", true},
+		"a short one on the floor": {short, "yes", "approve", false},
+		"a short one off it":       {shortOff, "yes", "approve", true},
 		"no record of it":          {unrecorded, "yes", "approve", false},
 		"cut and off the floor":    {off, "yes", "approve", false},
 	} {
@@ -183,6 +183,9 @@ type chatOf struct {
 	m    *operatorMirror
 	sent []string // the id of each is "id" and its place
 	down bool
+	// floor is what pending raises on: the hard floor unless a test says
+	// it is off, where a plain yes is enough.
+	floor string
 }
 
 func newChat(t testing.TB) *chatOf {
@@ -191,7 +194,7 @@ func newChat(t testing.TB) *chatOf {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	c := &chatOf{TB: t, db: db}
+	c := &chatOf{TB: t, db: db, floor: "deleting data"}
 	send := func(_, text string) (string, error) {
 		if c.down {
 			return "", errors.New("no way there")
@@ -201,6 +204,7 @@ func newChat(t testing.TB) *chatOf {
 	}
 	c.m = newOperatorMirror(zap.NewNop(), func(text string) error { _, err := send("", text); return err }, nil, policy.Default())
 	c.m.db, c.m.post = db, send
+	approvalCodes.forget() // what another test was given is not this daemon's
 	return c
 }
 
@@ -247,8 +251,17 @@ func (c *chatOf) ago(d time.Duration) {
 
 func (c *chatOf) pending(id, action string, age time.Duration) store.StoredProposal {
 	c.Helper()
-	if err := c.db.CreateProposal(store.StoredProposal{ID: id, AgentID: "main", Title: "Delete " + id, ProposedAction: action, Floor: "deleting data"}); err != nil {
+	floor := c.floor
+	if floor == store.FloorOff {
+		floor = "" // a raiser cannot write a verdict; it is set below
+	}
+	if err := c.db.CreateProposal(store.StoredProposal{ID: id, AgentID: "main", Title: "Delete " + id, ProposedAction: action, Floor: floor}); err != nil {
 		c.Fatal(err)
+	}
+	if c.floor == store.FloorOff {
+		if err := c.db.SetProposalFloor(id, store.FloorOff); err != nil {
+			c.Fatal(err)
+		}
 	}
 	if _, err := c.db.DB().Exec("UPDATE proposals SET created_at = ? WHERE id = ?", time.Now().Add(-age).UTC(), id); err != nil {
 		c.Fatal(err)
@@ -307,16 +320,14 @@ func (c *chatOf) turn(msg operatorAnswer, decision string, j *judge) func(store.
 			}
 			return c.db.DecideProposalBy(p.ID, "rejected", note, by)
 		}}
-	if j != nil {
-		tool.judge = j.decide
-	}
+	tool.which = c.m.askWhich
 	return func(p store.StoredProposal) string {
 		c.Helper()
 		res, err := tool.Execute(context.Background(), map[string]any{"id": p.ID, "decision": decision})
 		if err != nil {
 			c.Fatal(err)
 		}
-		if res.IsError && strings.Contains(res.Error, answerCode(p)) {
+		if code := approvalCodes.given(p.ID); res.IsError && code != "" && strings.Contains(res.Error, code) {
 			c.Errorf("the session is told the code: %s", res.Error)
 		}
 		return res.Error
@@ -435,7 +446,7 @@ func TestNoTextAsksForAnothersCode(t *testing.T) {
 			t.Error("its own code is gone")
 		}
 	}
-	if got := c.m.withoutCodes("al"+code+" x", ""); got != "al"+code+" x" {
+	if got := approvalCodes.Mask("al" + code + " x"); got != "al"+code+" x" {
 		t.Error(got)
 	}
 }
@@ -513,6 +524,7 @@ func TestWhatWaitedThroughTheUpgrade(t *testing.T) {
 // of their words are the frame's. None may be lost to it.
 func TestEveryApprovalIsSent(t *testing.T) {
 	c := newChat(t)
+	c.floor = store.FloorOff
 	ch := commstest.New("wa", "whatsapp")
 	m := comms.NewManager(bus.NewLog(c.db, store.DefaultWorkspace, zap.NewNop()), c.db, zap.NewNop())
 	if err := m.Register(ch, "main"); err != nil {
@@ -528,7 +540,12 @@ func TestEveryApprovalIsSent(t *testing.T) {
 	rent, bucket := c.pending("rent", "pay 5 to the landlord", time.Hour), c.pending("bucket", "delete the old bucket", time.Hour)
 	c.m.handle(shownEvent(rent))
 	c.ago(time.Minute) // in the same second nobody could tell which was last
+	if err := c.db.SaveChannelMessage(store.StoredChannelMessage{ID: "in1", ChannelID: "op", ChannelType: "whatsapp", Direction: "inbound", Content: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	c.ago(time.Minute) // they wrote between the two
 	c.m.handle(shownEvent(bucket))
+	c.ago(20 * time.Second)
 	msg := said10("yes", time.Now())
 	msg.chat = "op"
 	if told := c.answer(msg, "approve", nil, bucket); told != "" { // what went through the channel is known again

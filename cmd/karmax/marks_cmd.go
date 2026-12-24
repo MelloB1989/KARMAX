@@ -9,6 +9,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// marksNotApplied is said by the commands that read memory past the daemon.
+const marksNotApplied = "memories are read word for word here: the marks (karmax memory marks) are not applied, so an outdated one looks current"
+
 // memoryMarksCmd shows and takes back what KARMAX_MEMORY_FACTS=mark noted
 // beside the notes.
 func memoryMarksCmd() *cobra.Command {
