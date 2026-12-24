@@ -939,6 +939,19 @@ func (m *Manager) DefaultChannelID() (string, bool) {
 	return any, true
 }
 
+// RosterOf is who is in a chat, from the first registered channel of this
+// type that can say; nil when none can.
+func (m *Manager) RosterOf(channelType string) Roster {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, entry := range m.channels {
+		if r, ok := entry.channel.(Roster); ok && entry.channel.Type() == channelType {
+			return r
+		}
+	}
+	return nil
+}
+
 // FindChannelIDByType returns the ID of the first registered channel of the
 // given type (e.g. "whatsapp"), so callers never hardcode channel IDs.
 func (m *Manager) FindChannelIDByType(channelType string) (string, bool) {

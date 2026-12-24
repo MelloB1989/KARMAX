@@ -115,12 +115,12 @@ func TestWhenAProcessDecidesARun(t *testing.T) {
 		taken bool
 	}{
 		"this process under another run (a restart that kept its PID)": {runInfo{PID: me.PID, Boot: me.Boot, NS: me.NS, Start: me.Start}, true},
-		"a process that has ended":                                      {runInfo{PID: gone.Process.Pid, Boot: me.Boot, NS: me.NS}, true},
-		"a reused PID: another process started at another time":         {runInfo{PID: os.Getppid(), Boot: me.Boot, NS: me.NS, Start: parent + "0"}, true},
-		"a live process":                                                {runInfo{PID: os.Getppid(), Boot: me.Boot, NS: me.NS, Start: parent}, false},
-		"another PID namespace (a container sharing the host name)":     {runInfo{PID: gone.Process.Pid, Boot: me.Boot, NS: "pid:[1]"}, false},
-		"another boot":                                                  {runInfo{PID: gone.Process.Pid, Boot: "another", NS: me.NS}, false},
-		"a PID alone":                                                   {runInfo{Host: "pc2", PID: gone.Process.Pid}, false},
+		"a process that has ended":                                     {runInfo{PID: gone.Process.Pid, Boot: me.Boot, NS: me.NS}, true},
+		"a reused PID: another process started at another time":        {runInfo{PID: os.Getppid(), Boot: me.Boot, NS: me.NS, Start: parent + "0"}, true},
+		"a live process": {runInfo{PID: os.Getppid(), Boot: me.Boot, NS: me.NS, Start: parent}, false},
+		"another PID namespace (a container sharing the host name)": {runInfo{PID: gone.Process.Pid, Boot: me.Boot, NS: "pid:[1]"}, false},
+		"another boot": {runInfo{PID: gone.Process.Pid, Boot: "another", NS: me.NS}, false},
+		"a PID alone":  {runInfo{Host: "pc2", PID: gone.Process.Pid}, false},
 	} {
 		a, b, s := twoRuns(t)
 		if _, err := a.Begin(context.Background(), owed); err != nil {
@@ -287,7 +287,9 @@ type checked struct {
 	has bool
 }
 
-func (f *checked) SentSince(context.Context, string, string, time.Time) (bool, error) { return f.has, nil }
+func (f *checked) SentSince(context.Context, string, string, time.Time) (bool, error) {
+	return f.has, nil
+}
 
 // A send the provider has after all is settled, not reported.
 func TestTheSweepAsksTheProviderFirst(t *testing.T) {
