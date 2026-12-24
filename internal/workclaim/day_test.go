@@ -326,7 +326,10 @@ func TestASimulatedDay(t *testing.T) {
 			t.Errorf("doubled %d, questions without one answer %d", doubled, wrong)
 		}
 		for i, m := range d.m {
-			if n := len(d.tally.acted[i]); n > 1 && m.owner.Kind != work.Operator && !m.noWay && m.delay < 30*time.Minute {
+			// An owner outside the send funnel (a task, a fleet session) gets
+			// questions as news, and today's route answers them: two may act on
+			// a matter, never on one event.
+			if n := len(d.tally.acted[i]); n > 1 && m.owner.Kind == work.Orchestrator && !m.noWay && m.delay < 30*time.Minute {
 				t.Errorf("%s: %d sessions acted", m.name, n)
 			}
 		}

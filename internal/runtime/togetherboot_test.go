@@ -97,7 +97,7 @@ func TestEverythingOffIsAsIntegrationWas(t *testing.T) {
 
 	for route, answer := range got.Answers {
 		t.Logf("with all off, %s answers %s", route, answer)
-		if route != "GET /api/jev" && strings.HasPrefix(answer, "2") && !strings.Contains(answer, `"mode":"off"`) {
+		if route != "GET /api/jev" && route != "GET /api/memory/marks" && strings.HasPrefix(answer, "2") && !strings.Contains(answer, `"mode":"off"`) {
 			t.Errorf("with all off, %s works: %s", route, answer)
 		}
 	}
@@ -123,6 +123,8 @@ var mergedRoutes = []string{
 	"POST /api/work/install/take", // work API; off with KARMAX_WORK
 	"POST /api/work/routes/mark",  // routing review; off with KARMAX_WORK
 	"POST /api/work/settle",       // routing-3: where an unsure event belongs; off with KARMAX_WORK
+	"GET /api/memory/marks",       // integration-next5 (memory marks): read only
+	"POST /api/memory/marks/undo", // integration-next5 (memory marks); off with KARMAX_MEMORY_FACTS
 }
 
 func minus(a, b []string) []string {

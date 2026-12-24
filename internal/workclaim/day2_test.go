@@ -34,8 +34,8 @@ type day2Matter struct {
 
 type day2Event struct {
 	key, matter, source, chat string
-	ask, urgent                bool
-	at                         time.Time
+	ask, urgent               bool
+	at                        time.Time
 }
 
 type day2Send struct {

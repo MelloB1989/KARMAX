@@ -78,7 +78,6 @@ func TestWhenTodaysRouteActs(t *testing.T) {
 		"no way":     {Arrival{}, ErrNoWay, "task t1 could not be reached"},
 		"not taken":  {Arrival{}, errBusy, "task t1 could not be reached"},
 		"unsure":     {Arrival{Unsure: true}, nil, ""},
-		"urgent":     {Arrival{Urgent: true}, nil, ""},
 		"no answer":  {Arrival{Person: true}, errBusy, "task t1 could not be reached"},
 		"operator's": {Arrival{FromOperator: true}, nil, ""},
 	} {
@@ -202,4 +201,29 @@ func TestWithoutOneActorNothingIsWritten(t *testing.T) {
 func (r *rig) may(event, who string) bool {
 	ok, _, _, err := r.Speak(r.t.Context(), event, who, "")
 	return ok && err == nil
+}
+
+// Urgent, to an owner who answers through the send: it keeps it, for a short
+// wait only; one outside the send never has it.
+func TestAnUrgentEventHasAShortWait(t *testing.T) {
+	r := oneRig(t)
+	it := r.owned("e0", task)
+	r.fail["task t1"] = errBusy
+	if d := r.arrive(it, "u1", Arrival{Urgent: true}); d.Role != Leaves {
+		t.Fatalf("%+v", d)
+	}
+	r.tick(time.Minute)
+	if r.Turn(t.Context(), "u1") != Silent {
+		t.Fatal("before the wait")
+	}
+	r.tick(2 * time.Minute)
+	r.tick(time.Minute)
+	if r.Turn(t.Context(), "u1") != Acts {
+		t.Error("after the urgent wait, today's route does not act")
+	}
+	r.wire = func(work.Owner) bool { return false }
+	r.restart()
+	if d := r.arrive(it, "u2", Arrival{Urgent: true}); d.Role != Answers || r.Turn(t.Context(), "u2") != Acts {
+		t.Errorf("an owner outside the send: %+v", d)
+	}
 }
