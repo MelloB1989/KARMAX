@@ -92,7 +92,7 @@ func TestATurnReportsWhatWasSentAsTheOperator(t *testing.T) {
 	}
 
 	report := a.turnReport(accountEvent(false), since,
-		"Approved the fix and told Dana.\nSENT: github/octo-work → acme/api#12: approving review")
+		"Approved the fix and told Dana.\nSENT: github/octo-work → acme/api#12: approving review", nil)
 	for _, want := range []string{"Sent as you", "Dana Reyes", "Reviewing it now", "github/octo-work → acme/api#12: approving review",
 		"GitHub as octo-work → contoso/app#12: “commented on: LGTM”"} {
 		if !strings.Contains(report, want) {
@@ -105,7 +105,7 @@ func TestATurnReportsWhatWasSentAsTheOperator(t *testing.T) {
 		}
 	}
 	// Reported once: the next turn does not repeat it.
-	if again := a.turnReport(accountEvent(false), since, "nothing more"); again != "" {
+	if again := a.turnReport(accountEvent(false), since, "nothing more", nil); again != "" {
 		t.Errorf("a send was reported twice:\n%s", again)
 	}
 }
@@ -127,7 +127,7 @@ func TestSendsFromEveryActingToolAreReported(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	report := a.turnReport(accountEvent(false), since, "Answered Alice, the chat, and the invitation.")
+	report := a.turnReport(accountEvent(false), since, "Answered Alice, the chat, and the invitation.", nil)
 	for _, want := range []string{
 		"Slack as northwind-labs → Alice Example: “Reviewed, looks good.”",
 		"Google Chat as me@example.org → spaces/AAAA: “On it.”",
@@ -150,7 +150,7 @@ func TestASendIsReportedOnceWhenTheModelAlsoDeclaresIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := a.turnReport(accountEvent(false), since,
-		"Approved it.\nSENT: github:octo-work → contoso/app#12: approving review\nSENT: email → dana@example.com: the release notes")
+		"Approved it.\nSENT: github:octo-work → contoso/app#12: approving review\nSENT: email → dana@example.com: the release notes", nil)
 	if n := strings.Count(report, "contoso/app#12"); n != 1 {
 		t.Errorf("the review is listed %d times, want once:\n%s", n, report)
 	}
@@ -162,7 +162,7 @@ func TestASendIsReportedOnceWhenTheModelAlsoDeclaresIt(t *testing.T) {
 // An urgent event reaches the operator with what was done about it.
 func TestAnUrgentTurnIsReported(t *testing.T) {
 	a := policyAgent(t, policy.Default())
-	report := a.turnReport(accountEvent(true), time.Now(), "Looked at the PR; it blocks the release, so I asked Dana for an ETA.")
+	report := a.turnReport(accountEvent(true), time.Now(), "Looked at the PR; it blocks the release, so I asked Dana for an ETA.", nil)
 	for _, want := range []string{"Urgent", "Review requested on acme/api#12", "github", "octo-work", "asked Dana for an ETA"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("report omits %q:\n%s", want, report)
@@ -172,7 +172,7 @@ func TestAnUrgentTurnIsReported(t *testing.T) {
 	evt := accountEvent(false)
 	evt.Meta[bus.MetaReflexAction] = "escalate"
 	evt.Meta[bus.MetaReflexUrgency] = "0.95"
-	if !strings.Contains(a.turnReport(evt, time.Now(), "Handled."), "Urgent") {
+	if !strings.Contains(a.turnReport(evt, time.Now(), "Handled.", nil), "Urgent") {
 		t.Error("an event screened at the urgency threshold was not reported as urgent")
 	}
 }
@@ -186,12 +186,12 @@ func TestBacklogAndStaleItemsNeverPage(t *testing.T) {
 	backlog := sources.Event{Source: "github", Account: "octo-work", Title: "Review requested on acme/api#12",
 		At: time.Now().Add(-20 * time.Minute), Urgent: true, Backlog: true}.BusEvent("nexus")
 	backlog.Meta[bus.MetaReflexUrgency] = "0.95"
-	if got := a.turnReport(backlog, time.Now(), "Checked it; already reviewed."); got != "" {
+	if got := a.turnReport(backlog, time.Now(), "Checked it; already reviewed.", nil); got != "" {
 		t.Errorf("a backlog item paged the operator:\n%s", got)
 	}
 	stale := sources.Event{Source: "aws", Account: "prod", Title: "api-5xx in ALARM",
 		At: time.Now().Add(-5 * time.Hour), Urgent: true}.BusEvent("nexus")
-	if got := a.turnReport(stale, time.Now(), "It recovered an hour later."); got != "" {
+	if got := a.turnReport(stale, time.Now(), "It recovered an hour later.", nil); got != "" {
 		t.Errorf("a five-hour-old item paged the operator:\n%s", got)
 	}
 }
@@ -200,18 +200,18 @@ func TestBacklogAndStaleItemsNeverPage(t *testing.T) {
 // report (they are in it); and a policy that keeps WhatsApp quiet is obeyed.
 func TestRoutineAndConversationalTurnsAreNotReported(t *testing.T) {
 	a := policyAgent(t, policy.Default())
-	if got := a.turnReport(accountEvent(false), time.Now(), "Filed it."); got != "" {
+	if got := a.turnReport(accountEvent(false), time.Now(), "Filed it.", nil); got != "" {
 		t.Errorf("a routine turn was reported:\n%s", got)
 	}
 	outbound(t, a, "m5", "15555550123@s.whatsapp.net", "", "Sure, booked")
 	op := bus.NewEvent(bus.EventCommsMessage, "nexus", map[string]any{"channel_id": testOperatorChat, "content": "tell Dana yes"})
-	if got := a.turnReport(op, time.Now().Add(-time.Minute), "Told Dana."); got != "" {
+	if got := a.turnReport(op, time.Now().Add(-time.Minute), "Told Dana.", nil); got != "" {
 		t.Errorf("the operator's own conversation was reported back to them:\n%s", got)
 	}
 
 	quiet := policyAgent(t, policy.New(policy.Config{WhatsApp: []string{"approvals"}}))
 	outbound(t, quiet, "m6", "15555550123@s.whatsapp.net", "", "Sure, booked")
-	if got := quiet.turnReport(accountEvent(true), time.Now().Add(-time.Minute), "Done."); got != "" {
+	if got := quiet.turnReport(accountEvent(true), time.Now().Add(-time.Minute), "Done.", nil); got != "" {
 		t.Errorf("reported against the policy:\n%s", got)
 	}
 }
@@ -221,7 +221,7 @@ func TestTheReportIsDelivered(t *testing.T) {
 	a := policyAgent(t, policy.Default())
 	var got []string
 	a.SetOperatorReport(func(text string) error { got = append(got, text); return nil })
-	a.deliverTurnReport(accountEvent(true), time.Now(), "Checked it.")
+	a.deliverTurnReport(accountEvent(true), time.Now(), "Checked it.", nil)
 	if len(got) != 1 || !strings.Contains(got[0], "Urgent") {
 		t.Errorf("delivered %v", got)
 	}

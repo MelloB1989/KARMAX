@@ -39,7 +39,7 @@ func TestAnUrgentTurnInQuietHoursIsHeldButSendsAreReported(t *testing.T) {
 	a, s := attentionAgent(t, quietNow())
 	since := time.Now().Add(-time.Minute)
 	outbound(t, a, "q1", "Dana Example", "", "Looking at it now")
-	report := a.turnReport(accountEvent(true), since, "Asked Dana for an ETA.")
+	report := a.turnReport(accountEvent(true), since, "Asked Dana for an ETA.", nil)
 	if strings.Contains(report, "Urgent") {
 		t.Errorf("an urgent event paged during quiet hours:\n%s", report)
 	}
@@ -60,14 +60,14 @@ func TestAnUrgentTurnByDayPagesAndIsRecordedWhenSent(t *testing.T) {
 	var got []string
 	a.SetOperatorReport(func(text string) error { got = append(got, text); return nil })
 	evt := accountEvent(true)
-	a.deliverTurnReport(evt, time.Now(), "Looked at it.")
+	a.deliverTurnReport(evt, time.Now(), "Looked at it.", nil)
 	if len(got) != 1 || !strings.Contains(got[0], "Urgent") {
 		t.Fatalf("an urgent event by day did not page: %q", got)
 	}
 	if open, _ := s.OpenAttentionPages(time.Now().Add(-time.Hour)); len(open) != 1 {
 		t.Errorf("the page was not recorded: %+v", open)
 	}
-	if late := a.reportFor(evt, time.Now(), "Finished: Dana replied.", lateHeader); !strings.Contains(late, "Finished late") {
+	if late := a.reportFor(evt, time.Now(), "Finished: Dana replied.", lateHeader, nil); !strings.Contains(late, "Finished late") {
 		t.Errorf("a follow-up to a page was dropped:\n%s", late)
 	}
 }
@@ -77,7 +77,7 @@ func TestAnUrgentTurnByDayPagesAndIsRecordedWhenSent(t *testing.T) {
 func TestAReportThatFailedIsHeldNotRecorded(t *testing.T) {
 	a, s := attentionAgent(t, policy.New(policy.Config{Quiet: &policy.QuietHours{Off: true}}))
 	a.SetOperatorReport(func(string) error { return errors.New("whatsapp is down") })
-	a.deliverTurnReport(accountEvent(true), time.Now(), "Looked at it.")
+	a.deliverTurnReport(accountEvent(true), time.Now(), "Looked at it.", nil)
 	if open, _ := s.OpenAttentionPages(time.Time{}); len(open) != 0 {
 		t.Errorf("a page that never went was recorded: %+v", open)
 	}
@@ -89,7 +89,7 @@ func TestAReportThatFailedIsHeldNotRecorded(t *testing.T) {
 // What was done is in the held line, whether or not it was answered.
 func TestAHeldTurnKeepsWhatWasDone(t *testing.T) {
 	a, s := attentionAgent(t, quietNow())
-	a.turnReport(accountEvent(true), time.Now(), "Asked Dana for an ETA; she says Friday.")
+	a.turnReport(accountEvent(true), time.Now(), "Asked Dana for an ETA; she says Friday.", nil)
 	held, _ := s.HeldAttentionItems()
 	if len(held) != 1 || !strings.Contains(held[0].Title, "she says Friday") {
 		t.Errorf("the held line lost what was done: %+v", held)
@@ -101,7 +101,7 @@ func TestAnAlarmFiringPagesInQuietHours(t *testing.T) {
 	a, _ := attentionAgent(t, quietNow())
 	alarm := sources.Event{Source: "aws", Account: "prod", Type: "alarm.ALARM", Title: "AWS alarm api-5xx is ALARM in prod",
 		At: time.Now(), Urgent: true, Critical: true, Data: map[string]any{"alarm": "api-5xx"}}.BusEvent("nexus")
-	if report := a.turnReport(alarm, time.Now(), "Checked the API; restarting the pods."); !strings.Contains(report, "api-5xx") {
+	if report := a.turnReport(alarm, time.Now(), "Checked the API; restarting the pods.", nil); !strings.Contains(report, "api-5xx") {
 		t.Errorf("a firing alarm did not page in quiet hours:\n%s", report)
 	}
 }
@@ -114,10 +114,10 @@ func TestARetriedTurnConfirmsItsPage(t *testing.T) {
 	a, s := attentionAgent(t, p)
 	evt := accountEvent(true)
 	// The first attempt routed it and died before sending.
-	a.turnReport(evt, time.Now(), "Looking.")
+	a.turnReport(evt, time.Now(), "Looking.", nil)
 	var got []string
 	a.SetOperatorReport(func(text string) error { got = append(got, text); return nil })
-	a.deliverTurnReport(evt, time.Now(), "Looked at it; Dana has it.")
+	a.deliverTurnReport(evt, time.Now(), "Looked at it; Dana has it.", nil)
 	if len(got) != 1 || !strings.Contains(got[0], "Urgent") {
 		t.Fatalf("the retried turn did not page: %q", got)
 	}

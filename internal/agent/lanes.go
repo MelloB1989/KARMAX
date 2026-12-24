@@ -1363,7 +1363,7 @@ func (l *lanes) readOutcome(b *turnBatch, took []string) error {
 		}
 	}
 	// The outbound record knows of sends made by any route.
-	rows, err := l.a.store.ListOutboundSince(b.started.Truncate(time.Second).Add(-time.Second), 50)
+	rows, err := l.a.store.ListOutboundSince(b.started, 50)
 	if err != nil {
 		return err
 	}
@@ -1380,9 +1380,6 @@ func (l *lanes) readOutcome(b *turnBatch, took []string) error {
 		theirs[s.Chat+"\x00"+s.Content]++
 	}
 	for _, r := range rows {
-		if r.CreatedAt.Unix() < b.started.Unix() {
-			continue // asked for only because times compare as text, "05" before "05+00:00"
-		}
 		if k := r.ChannelID + "\x00" + truncateStr(r.Content, laneSendLength); theirs[k] > 0 {
 			theirs[k]--
 			continue

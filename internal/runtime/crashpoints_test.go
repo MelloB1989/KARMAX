@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -269,4 +270,30 @@ func TestCrashBetweenTheAcknowledgementAndItsRecord(t *testing.T) {
 
 	f := restart(t, path)
 	exactlyOnce(t, f, teamChat, false)
+}
+
+// What the turn had sent before it died is told to the task that goes on with
+// it, also when it went out in the second the request began.
+func TestATaskIsToldWhatWentOutInTheRequestsFirstSecond(t *testing.T) {
+	db, path := beforeCrash(t)
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+	req := agent.NewRequest("ask-crash-2", agent.RequestAsk)
+	req.Text, req.Asked, req.AgentID = "Send the client the invoice, then the summary.", "send both", "nexus"
+	if _, err := db.StartAgentTurn(store.AgentTurn{ID: "turn-" + req.ID, AgentID: "nexus", EventID: req.ID,
+		EventKind: req.Kind, EventJSON: req.JSON(), Attempt: 1, StartedAt: req.Started}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveChannelMessage(store.StoredChannelMessage{ID: "o1", ChannelID: "a-client", ChannelType: "whatsapp",
+		Direction: "outbound", Content: "here is the invoice"}); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	f := restart(t, path)
+	task, found, err := f.db.GetTaskForRequest(req.ID)
+	if err != nil || !found {
+		t.Fatalf("no task: %v", err)
+	}
+	if !strings.Contains(fmt.Sprintf("%+v", task), "here is the invoice") {
+		t.Errorf("the task is not told of the invoice: %+v", task)
+	}
 }

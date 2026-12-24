@@ -32,6 +32,8 @@ type turnInput struct {
 	events []bus.Event
 	// batch is the lane turn this is; nil without lanes.
 	batch *turnBatch
+	// older is what was on record as sent when the turn began (sentInSecond).
+	older map[string]bool
 }
 
 // lead is the event a turn answers and is named after. One event is its own.
@@ -418,7 +420,7 @@ func (a *Agent) lentToolsAll(lead bus.Event, events []bus.Event) []tools.Tool {
 // over several events it is one message, with a line for each that pages.
 func (a *Agent) deliverReport(in turnInput, lead bus.Event, since time.Time, response string) {
 	if len(in.events) == 1 {
-		a.deliverTurnReport(lead, since, response)
+		a.deliverTurnReport(lead, since, response, in.older)
 		return
 	}
 	if lead.Kind == bus.EventCommsMessage {
@@ -429,7 +431,7 @@ func (a *Agent) deliverReport(in turnInput, lead bus.Event, since time.Time, res
 	p := a.operatingPolicy()
 	var sent []string
 	if p.ToWhatsApp(policy.Sent) {
-		recorded, dests := a.sentSince(since)
+		recorded, dests := a.sentSince(since, in.older)
 		sent = append(recorded, newDeclarations(declaredSends(response), dests)...)
 	}
 	var heads []string

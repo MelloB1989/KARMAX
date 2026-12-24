@@ -37,7 +37,7 @@ func TestAFailedOperatorTurnIsAnswered(t *testing.T) {
 	a.SetOperatorChats([]string{"100000000000001@lid"})
 	sent := recordSends(a)
 
-	a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), time.Now().Add(-time.Second), errors.New("harness error"))
+	a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), time.Now().Add(-time.Second), errors.New("harness error"), nil)
 
 	if len(*sent) != 1 || !strings.HasPrefix((*sent)[0], "100000000000001@lid: ") || !strings.Contains((*sent)[0], "harness error") {
 		t.Fatalf("operator was not told the turn failed: %v", *sent)
@@ -50,7 +50,7 @@ func TestAFailedMonitoredTurnStaysQuiet(t *testing.T) {
 	a.SetOperatorChats([]string{"100000000000001@lid"})
 	sent := recordSends(a)
 
-	a.tellOperatorTurnFailed(failedTurnEvent("15555550102@s.whatsapp.net"), time.Now().Add(-time.Second), errors.New("harness error"))
+	a.tellOperatorTurnFailed(failedTurnEvent("15555550102@s.whatsapp.net"), time.Now().Add(-time.Second), errors.New("harness error"), nil)
 
 	if len(*sent) != 0 {
 		t.Fatalf("a monitored chat was told about a failure: %v", *sent)
@@ -65,7 +65,7 @@ func TestAFailedTurnThatAlreadyRepliedSendsNothingMore(t *testing.T) {
 	started := time.Now().Add(-time.Minute).Truncate(time.Second)
 	saveOutbound(t, a, "100000000000001@lid", "Yes, it happened at 10.")
 
-	a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), started, errors.New("harness error"))
+	a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), started, errors.New("harness error"), nil)
 
 	if len(*sent) != 0 {
 		t.Fatalf("a turn that replied was followed by a failure notice: %v", *sent)
@@ -86,7 +86,7 @@ func TestTheFailureNoticeGoesOutAsATurnStatus(t *testing.T) {
 	})
 
 	for range 2 {
-		a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), time.Now().Add(-time.Second), errors.New("harness error"))
+		a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), time.Now().Add(-time.Second), errors.New("harness error"), nil)
 	}
 
 	if len(status) != 2 {
@@ -106,7 +106,7 @@ func TestJevCanDecideAFailedTurnNeedsNoNotice(t *testing.T) {
 		return &loopkit.Decision{Answers: map[string]loopkit.Answer{"tell": {Noul: 0.1}}}, nil
 	})
 
-	a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), time.Now().Add(-time.Second), errors.New("harness error"))
+	a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), time.Now().Add(-time.Second), errors.New("harness error"), nil)
 
 	if len(*sent) != 0 {
 		t.Fatalf("sent despite Jev saying no: %v", *sent)
@@ -136,7 +136,7 @@ func TestAFailedTurnThatActedSaysWhatWasDoneAndNotToResend(t *testing.T) {
 		err: fmt.Errorf("main model: %w", fmt.Errorf("harness turn failed after 3 tool call(s): %w", errors.New("harness turn timed out after 3m0s"))),
 	}
 
-	a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), started, cause)
+	a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), started, cause, nil)
 
 	if len(*sent) != 1 {
 		t.Fatalf("notices = %v, want one", *sent)
@@ -168,7 +168,7 @@ func TestAFailedTurnThatDidNothingSaysItIsSafeToResend(t *testing.T) {
 	sent := recordSends(a)
 
 	a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), time.Now().Add(-time.Second),
-		fmt.Errorf("main model: %w", errors.New("the harness is not available: the account's window is used up")))
+		fmt.Errorf("main model: %w", errors.New("the harness is not available: the account's window is used up")), nil)
 
 	if len(*sent) != 1 {
 		t.Fatalf("notices = %v, want one", *sent)
@@ -193,7 +193,7 @@ func TestAFailedTurnThatActedIsToldEvenIfJevWouldNot(t *testing.T) {
 	cause := &turnFailure{calls: []karmahelper.ToolCallRecord{{Name: "Bash", Input: map[string]any{"command": "fleetctl run agent-03 x"}}},
 		err: errors.New("harness exited mid-turn")}
 
-	a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), time.Now().Add(-time.Second), cause)
+	a.tellOperatorTurnFailed(failedTurnEvent("100000000000001@lid"), time.Now().Add(-time.Second), cause, nil)
 
 	if len(*sent) != 1 {
 		t.Fatalf("a failed turn that acted was not reported: %v", *sent)

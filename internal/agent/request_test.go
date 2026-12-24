@@ -192,7 +192,7 @@ func TestASendSeenByItsEchoIsNotReportedAsTheTurns(t *testing.T) {
 	a := policyAgent(t, policy.Default())
 	since := time.Now().Add(-time.Minute)
 	outbound(t, a, "e1", "15555550123@s.whatsapp.net", comms.ProducerWacli, "Sure, Thursday works.")
-	if got, _ := a.sentSince(since); len(got) != 0 {
+	if got, _ := a.sentSince(since, nil); len(got) != 0 {
 		t.Errorf("an echo was reported as the turn's send: %v", got)
 	}
 	if !a.repliedDuringTurn("15555550123@s.whatsapp.net", since) {
@@ -224,7 +224,7 @@ func TestASendToAPhoneNamedContactIsListedOnce(t *testing.T) {
 	}
 	since := time.Now().Add(-time.Minute)
 	outbound(t, a, "s1", "15555550124@s.whatsapp.net", "karmax", "See you Thursday.")
-	got, dests := a.sentSince(since)
+	got, dests := a.sentSince(since, nil)
 	if len(got) != 1 || !strings.Contains(got[0], "Dana"+store.DeviceNameMarker) {
 		t.Fatalf("report = %v; the phone-supplied name should be marked for the model", got)
 	}

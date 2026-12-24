@@ -1010,9 +1010,10 @@ func (a *Agent) handleOne(evt bus.Event) {
 	evt = screened
 
 	started := time.Now()
-	if err := a.handleEvent(evt); err != nil {
+	in := turnInput{events: []bus.Event{evt}, older: a.sentInSecond(started)}
+	if err := a.handleTurn(in); err != nil {
 		a.finishTurn(evt, store.TurnFailed, err.Error())
-		a.turnFailed(turnInput{events: []bus.Event{evt}}, evt, started, err)
+		a.turnFailed(in, evt, started, err)
 		return
 	}
 	a.finishTurn(evt, store.TurnOK, "")
@@ -1211,18 +1212,21 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// finer mark would place an in-turn send before the turn began.
 		turnStart := time.Now().Truncate(time.Second)
 		// That second may also hold the answer of the turn before, sent as this
-		// one began. What the chat already had is not this turn's.
-		var before map[string]bool
+		// one began. What was already on record is not this turn's.
+		before := a.sentInSecond(turnStart)
 		if evt.Kind == bus.EventCommsMessage {
 			chat, _ := evt.Payload["channel_id"].(string)
-			before = a.sentTo(chat)
+			for id := range a.sentTo(chat) {
+				before[id] = true
+			}
 		}
+		in.older = before
 		// Acknowledge slow turns: if we're still thinking after a few seconds,
 		// send a lightweight "on it" to the originating chat so the operator
 		// knows the message landed and isn't dropped (high-effort turns take a
 		// while). Cancelled the moment the turn finishes.
 		if req != nil {
-			req.Text, req.Started = userPrompt, turnStart
+			req.Text, req.Started, req.older = userPrompt, turnStart, before
 			defer a.working(req)()
 			req.setTurnContext(dynamicCtx)
 			dynamicCtx += a.requestContext(req)

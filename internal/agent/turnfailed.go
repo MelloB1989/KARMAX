@@ -36,7 +36,7 @@ func (f *turnFailure) Unwrap() error { return f.err }
 // their own chat saying what happened, and, for any turn, the policy's report
 // of what it sent as them before it failed.
 func (a *Agent) afterFailedTurn(in turnInput, evt bus.Event, started time.Time, cause error) {
-	a.tellOperatorTurnFailed(evt, started, cause)
+	a.tellOperatorTurnFailed(evt, started, cause, in.older)
 	a.deliverReport(in, evt, started.Truncate(time.Second), "")
 }
 
@@ -44,7 +44,7 @@ func (a *Agent) afterFailedTurn(in turnInput, evt bus.Event, started time.Time, 
 // failed turn used to end in a log line and nothing else, so from the chat it
 // looked exactly like being ignored. Monitored chats get nothing: a stranger
 // should never see KARMAX's internals, and their loops decide replies anyway.
-func (a *Agent) tellOperatorTurnFailed(evt bus.Event, started time.Time, cause error) {
+func (a *Agent) tellOperatorTurnFailed(evt bus.Event, started time.Time, cause error, older map[string]bool) {
 	if evt.Kind != bus.EventCommsMessage || a.commsSend == nil {
 		return
 	}
@@ -56,10 +56,10 @@ func (a *Agent) tellOperatorTurnFailed(evt bus.Event, started time.Time, cause e
 	if channelID == "" || !a.isFromOperator(target) {
 		return
 	}
-	if a.repliedDuringTurn(target, started) {
+	if a.repliedSince(target, started.Truncate(time.Second), older) {
 		return
 	}
-	done := a.doneDuring(started, cause)
+	done := a.doneDuring(started, cause, older)
 	// What was done as the operator is told whatever the message was; only a
 	// turn that did nothing asks whether the failure is worth a word.
 	if len(done) == 0 && !a.shouldTellOperatorTurnFailed(evt, cause) {
@@ -96,8 +96,8 @@ const maxDoneLines = 5
 // sending tool writes, whichever brain or tool sent it), then the actions it
 // took — commands run by name, anything else counted. Calls that themselves
 // failed did nothing and are left out.
-func (a *Agent) doneDuring(started time.Time, cause error) []string {
-	sent, _ := a.sentSince(started.Truncate(time.Second))
+func (a *Agent) doneDuring(started time.Time, cause error, older map[string]bool) []string {
+	sent, _ := a.sentSince(started, older)
 	done := append([]string(nil), sent...)
 
 	var f *turnFailure

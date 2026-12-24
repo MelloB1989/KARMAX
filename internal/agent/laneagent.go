@@ -315,6 +315,7 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 	a.mu.Unlock()
 
 	started := time.Now()
+	in.older = a.sentInSecond(started)
 	if err := a.handleTurn(in); err != nil {
 		if a.lanesStopped(b) {
 			return errCut

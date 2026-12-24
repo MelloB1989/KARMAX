@@ -47,7 +47,7 @@ const lateHeader = "Finished late — "
 // finished after the agent stopped waiting for it, to where the turn's answer
 // would have gone. answered: the turn was answered anyway (the fallback took
 // it), so this is not a second answer — only what it sent is reported. older is
-// what the chat had been sent before the turn.
+// what had been sent before the turn.
 func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string, t HarnessTurn, answered bool, older map[string]bool) {
 	text := strings.TrimSpace(cleanOutboundResponse(t.Text))
 	a.log.Info("a turn finished after its caller gave up; delivering it to its conversation",
@@ -60,7 +60,7 @@ func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string
 		}))
 	}
 	if answered {
-		a.sendReport(a.reportFor(bus.Event{Kind: bus.EventHarnessBackgroundTurn, AgentID: a.def.ID}, started, "", lateHeader))
+		a.sendReport(a.reportFor(bus.Event{Kind: bus.EventHarnessBackgroundTurn, AgentID: a.def.ID}, started, "", lateHeader, older))
 		return
 	}
 
@@ -83,7 +83,7 @@ func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string
 	}
 	// An event's turn is reported as it would have been: an urgent one's
 	// result follows up its page; what was sent as the operator is listed.
-	a.sendReport(a.reportFor(evt, started, text, lateHeader))
+	a.sendReport(a.reportFor(evt, started, text, lateHeader, older))
 }
 
 // publish puts an event on the bus, when the agent has one.
@@ -113,5 +113,5 @@ func (a *Agent) ReportBackgroundTurn(since time.Time, text string) {
 		// notice with the same title: each such turn is its own news.
 		builtin.PushAppNotification(a.store, a.def.ID, "info", truncateStr(firstLineOf(text), 80), truncateStr(text, 1500))
 	}
-	a.deliverTurnReport(bus.Event{Kind: bus.EventHarnessBackgroundTurn, AgentID: a.def.ID}, since, text)
+	a.deliverTurnReport(bus.Event{Kind: bus.EventHarnessBackgroundTurn, AgentID: a.def.ID}, since, text, nil)
 }
