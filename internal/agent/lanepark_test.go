@@ -94,7 +94,9 @@ func TestParkedNewsNeitherStallsAPersonNorIsCountedUnread(t *testing.T) {
 	eventually(t, "everything parked is taken back", func() bool { return r.parked() == 0 })
 	r.waitIdle()
 	all := strings.Join(r.session.turns(), "\n")
-	if n := strings.Count(all, "server is down"); n != 1 {
+	// Its own turn once; a turn of the news before it may also show it under
+	// "What came after", which is not a reading of it.
+	if n := strings.Count(all, "Detail: the payment server is down"); n != 1 {
 		t.Errorf("the outage, parked unscreened, was read %d times:\n%s", n, all)
 	}
 	if !strings.Contains(all, "news 19.") {
