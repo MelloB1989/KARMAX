@@ -80,6 +80,7 @@ func (r *r10Rig) stoppedNotes() (bodies []string) {
 // The first call of a turn is marked before its tool runs.
 func TestWhatHoldsAToolOfTheFirstCallIsMarked(t *testing.T) {
 	r := newR10(t, "openai", nil)
+	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	bill := &billTool{st: r.st, event: "e"}
 	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
 		return "The invoice went out at four.", callAs(ctx, bill), nil
@@ -97,6 +98,7 @@ func TestWhatHoldsAToolOfTheFirstCallIsMarked(t *testing.T) {
 // acts. A crash there finds a row that says nothing was begun.
 func TestAToolOfTheSecondAskingIsMarked(t *testing.T) {
 	r := newR10(t, "openai", nil)
+	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	bill := &billTool{st: r.st, event: "e"}
 	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, p string) (string, []karmahelper.ToolCallRecord, error) {
 		if !strings.Contains(p, "you called NO tool") {
@@ -120,6 +122,7 @@ func TestAToolOfTheSecondAskingIsMarked(t *testing.T) {
 // then called again with them.
 func TestAToolTheTurnLoadedIsMarked(t *testing.T) {
 	r := newR10(t, karmahelper.ProviderClaudeCode, nil)
+	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	bill := &billTool{st: r.st, event: "e"}
 	karmahelper.SetClaudeCodeRunner(func(ctx context.Context, turn karmahelper.ClaudeCodeTurn) (string, error) {
 		_, rest, ok := strings.Cut(turn.Prompt, "--turn ")
@@ -163,6 +166,7 @@ func (s *blockedSender) Send(ctx context.Context, _, _, _ string) (HarnessTurn, 
 // failure carries them; the row must not stay one the next process runs again.
 func TestShellCommandsOfASessionCutByAStopCountAsActing(t *testing.T) {
 	r := newR10(t, "openai", nil)
+	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	s := &blockedSender{entered: make(chan struct{}, 4)}
 	r.a.SetHarnessBrain(withFallback(s))
 	r.start()
@@ -173,14 +177,14 @@ func TestShellCommandsOfASessionCutByAStopCountAsActing(t *testing.T) {
 	if err := r.a.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
-	if st := r.row("deploy"); st == store.TurnRunning {
-		again, err := r.st.ReapStaleTurns(time.Now().Add(time.Second), 2)
-		if err != nil || len(again) != 1 {
-			t.Fatal(again, err)
-		}
-		t.Errorf("two shell commands ran, known to the failed turn, yet the row stayed %q; the next start finds it %q and runs \"deploy the site\" again (%d notices)",
-			st, again[0].Status, len(r.stoppedNotes()))
+	r.start()
+	if !r10Wait(5*time.Second, func() bool { return len(r.stoppedNotes()) > 0 }) {
+		t.Error("the next start says nothing of the cut deploy")
+	}
+	select {
+	case <-s.entered:
+		t.Error("two shell commands ran, known to the failed turn, and the next start runs \"deploy the site\" again")
+	case <-time.After(500 * time.Millisecond):
 	}
 }
 
@@ -195,6 +199,7 @@ func (s *toolSender) Send(ctx context.Context, _, _, _ string) (HarnessTurn, err
 
 func TestAToolTheHarnessSessionCallsIsMarked(t *testing.T) {
 	r := newR10(t, "openai", nil)
+	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	bill := &billTool{st: r.st, event: "e"}
 	r.a.SetHarnessBrain(withFallback(&toolSender{call: func(ctx context.Context) {
 		if _, err := r.a.ExecuteTool(FromSession(context.Background(), ctx), "billing.send", map[string]any{}); err != nil {
@@ -216,14 +221,22 @@ func TestAToolTheHarnessSessionCallsIsMarked(t *testing.T) {
 	}
 }
 
-// One stop cuts the turns of two chats. The operator must hear of both.
+// One stop cuts the turns of two chats. The operator must hear of both. With
+// lanes one turn holds the session at a time: the one that began to act is
+// told of, the one that waited is taken up again; neither is silent.
 func TestEachTurnCutByOneStopIsToldOf(t *testing.T) {
 	r := newR10(t, "openai", nil)
-	entered := make(chan struct{}, 4)
+	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
+	entered := make(chan string, 4)
+	var restarted atomic.Bool
 	bill := &billTool{}
-	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+	r.a.SetHarnessBrain(&ctxBrain{f: func(ctx context.Context, p string) (string, []karmahelper.ToolCallRecord, error) {
+		if restarted.Load() {
+			entered <- p
+			return "Done.", nil, nil
+		}
 		calls := callAs(ctx, bill)
-		entered <- struct{}{}
+		entered <- p
 		<-ctx.Done()
 		return "", calls, ctx.Err()
 	}})
@@ -233,20 +246,37 @@ func TestEachTurnCutByOneStopIsToldOf(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	<-entered
-	<-entered
+	first := <-entered
 	if err := r.a.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	r10Wait(3*time.Second, func() bool { return r.row("north") == store.TurnDead && r.row("south") == store.TurnDead })
-	if a, b := r.row("north"), r.row("south"); a != store.TurnDead || b != store.TurnDead {
-		t.Fatalf("the rig: rows %q %q", a, b)
-	}
-	all := strings.Join(r.stoppedNotes(), "\n") + strings.Join(r.told, "\n")
-	for _, id := range []string{"north", "south"} {
-		if !strings.Contains(all, id) {
-			t.Errorf("the turn about %q is closed for ever and the operator is never told; told:\n%s", id, all)
+	restarted.Store(true)
+	r.start()
+	r10Wait(5*time.Second, func() bool { return len(r.stoppedNotes()) > 0 })
+	var again []string
+	for done := false; !done; {
+		select {
+		case p := <-entered:
+			again = append(again, p)
+		case <-time.After(time.Second):
+			done = true
 		}
+	}
+	notes := r.stoppedNotes()
+	told, ran := strings.Join(notes, "\n"), strings.Join(again, "\n")
+	for _, id := range []string{"north", "south"} {
+		began := strings.Contains(first, "invoice to "+id)
+		switch {
+		case began && strings.Contains(ran, "invoice to "+id):
+			t.Errorf("the turn about %q began to act and is run again", id)
+		case began && !strings.Contains(told, id):
+			t.Errorf("the turn about %q began to act, is closed for ever and the operator is never told; told:\n%s", id, told)
+		case !began && !strings.Contains(ran, "invoice to "+id) && !strings.Contains(told, id):
+			t.Errorf("the turn about %q waited, and is neither taken up nor told of", id)
+		}
+	}
+	if len(notes) > 1 {
+		t.Errorf("one restart, %d messages: %q", len(notes), notes)
 	}
 }
 

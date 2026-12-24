@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -375,6 +376,14 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 	}
 	if err != nil {
 		if a.lanesStopped(b) {
+			// Left for the next start, which does not run it again if it had
+			// begun to act: what a cut session ran is known only from here.
+			var f *turnFailure
+			if errors.As(err, &f) && !a.onlyRead(b.refusals.without(f.calls)) {
+				if merr := a.store.MarkBatchActed(b.id, eventIDs(in.events), ranNames(b.refusals.without(f.calls))); merr != nil {
+					a.log.Warn("could not write down what a cut turn ran", zap.String("turn", b.id), zap.Error(merr))
+				}
+			}
 			return errCut
 		}
 		did, acted := l.whatItDid(b, started, in.older, err)
@@ -451,6 +460,17 @@ func (a *Agent) ackFor(in turnInput, evt bus.Event) func() {
 			stop()
 		}
 	}
+}
+
+// ranNames names the tools of calls, each once.
+func ranNames(calls []karmahelper.ToolCallRecord) string {
+	var names []string
+	for _, c := range calls {
+		if !slices.Contains(names, c.Name) {
+			names = append(names, c.Name)
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 func eventIDs(events []bus.Event) []string {
