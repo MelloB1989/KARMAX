@@ -52,3 +52,15 @@ func TestTheSendToolWritesItsSendsUnderTheChannel(t *testing.T) {
 		}
 	}
 }
+
+// With the guard off, a media file is not read to name it.
+func TestMediaIsNotReadWithTheGuardOff(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "")
+	if k := fileKey("/nonexistent/but/would/be/read.png"); k != "" {
+		t.Fatalf("key %q with the guard off, want none", k)
+	}
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	if k := fileKey("/nonexistent/x.png"); k == "" {
+		t.Fatal("no key with the guard on")
+	}
+}

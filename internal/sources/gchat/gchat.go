@@ -136,7 +136,13 @@ type Watcher struct {
 	store Store
 	seen  sources.Seen
 	now   func() time.Time
+	// recheck finds edits and deletions after each space is read; nil, none.
+	recheck *Rechecker
 }
+
+// Recheck has every tick re-read each space it reads for edits and
+// deletions (recheck.go). Nil turns it off.
+func (w *Watcher) Recheck(r *Rechecker) { w.recheck = r }
 
 // New builds a watcher.
 func New(cfg Config, api API, store Store, seen sources.Seen) *Watcher {
@@ -258,6 +264,8 @@ func (w *Watcher) Tick(ctx context.Context, account string, publish func(sources
 			continue
 		}
 		res.Read++
+		// A failed re-read is tried on the next tick; it never stops the read.
+		_ = w.recheck.Space(ctx, account, sp.Name)
 		newest := after
 		for _, m := range msgs {
 			if m.Created.After(newest) {

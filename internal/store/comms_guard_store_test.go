@@ -111,3 +111,27 @@ func TestABlankedMessageLeavesTheHistory(t *testing.T) {
 		t.Fatal("found a message never stored")
 	}
 }
+
+// Only the holder of a claim may change or drop it.
+func TestOnlyTheClaimsHolderChangesIt(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "k.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if won, _, _ := s.KVClaim("g", "k", `{"Claim":"aa01"}`, time.Hour); !won {
+		t.Fatal("not claimed")
+	}
+	if ok, _ := s.KVReplaceIf("g", "k", "bb02", `{"Claim":"bb02"}`, time.Hour); ok {
+		t.Fatal("another claim replaced it")
+	}
+	if ok, _ := s.KVDeleteIf("g", "k", "bb02"); ok {
+		t.Fatal("another claim deleted it")
+	}
+	if ok, _ := s.KVReplaceIf("g", "k", "aa01", `{"Claim":"aa01","State":"sent"}`, time.Hour); !ok {
+		t.Fatal("the holder could not replace it")
+	}
+	if ok, _ := s.KVDeleteIf("g", "k", "aa01"); !ok {
+		t.Fatal("the holder could not delete it")
+	}
+}

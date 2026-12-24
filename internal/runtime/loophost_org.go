@@ -105,9 +105,7 @@ func (k *loopKit) CaseSay(ctx context.Context, caseID, channel, text string) err
 
 	// Each run speaks for itself: two runs may say the same words in the
 	// case's thread, while a retried attempt of one run is a repeat.
-	if k.executionID != "" {
-		ctx = comms.WithSendKey(ctx, "case:"+c.ID+":"+k.executionID)
-	}
+	ctx = caseSendCtx(ctx, c.ID, k.executionID)
 	ts, err := k.rt.postToCase(ctx, channel, c.ThreadTS, text)
 	if err != nil {
 		return err
@@ -230,4 +228,13 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+// caseSendCtx keys a case post by its case and run (comms.WithSendKey).
+// Outside a run there is no key, and a repeat is refused as one.
+func caseSendCtx(ctx context.Context, caseID, executionID string) context.Context {
+	if executionID == "" {
+		return ctx
+	}
+	return comms.WithSendKey(ctx, "case:"+caseID+":"+executionID)
 }

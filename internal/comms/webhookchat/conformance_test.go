@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -138,7 +139,13 @@ func (*fakeChatApp) Send(t *testing.T, result commstest.SendResult) error {
 		case commstest.SendRejected:
 			w.WriteHeader(http.StatusBadRequest)
 		case commstest.SendTimeout:
-			time.Sleep(300 * time.Millisecond)
+			// Answers only once the client gave up. The body is read first,
+			// or the server cannot see the client go.
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(10 * time.Second):
+			}
 		case commstest.SendServerError:
 			w.WriteHeader(http.StatusInternalServerError)
 		default:
@@ -147,7 +154,11 @@ func (*fakeChatApp) Send(t *testing.T, result commstest.SendResult) error {
 	}))
 	defer srv.Close()
 	ch := New("acct-a", map[string]string{"preset": "googlechat", "url": srv.URL}, zap.NewNop())
-	ch.http.Timeout = 100 * time.Millisecond
+	// Only a timeout waits for the clock: under load an answer may be slow.
+	ch.http.Timeout = 30 * time.Second
+	if result == commstest.SendTimeout {
+		ch.http.Timeout = 100 * time.Millisecond
+	}
 	return ch.Send(context.Background(), "", "hello")
 }
 

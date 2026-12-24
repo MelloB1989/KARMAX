@@ -75,6 +75,8 @@ type Manager struct {
 	// not have been published (KARMAX_COMMS_DURABLE_ACK=1).
 	durableAck bool
 	// idsSince is when stored message ids began to name their account.
+	reviser  Reviser // told of edits and deletions (revise.go)
+	run      run     // this process's run, for the send ledger (runs.go)
 	idsOnce  sync.Once
 	idsSince time.Time
 	bus      *bus.Log
@@ -313,6 +315,14 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					msg.Done(err)
 				}
 			}
+			// An edit or deletion stands only when signed and made by the
+			// message's author or an admin of its room, and in order; one
+			// that came before its message waits for it.
+			if !m.admitRevision(ch, msg) {
+				done(nil)
+				continue
+			}
+			m.applyHeld(ch, &msg)
 			pending := InboundEventID(ch.ID(), msg.ID)
 			wasPending := false
 			// Only a channel that waits for Done can have the provider
@@ -761,7 +771,9 @@ func (m *Manager) SendFile(producer, channelID, target, path string) error {
 	if err != nil {
 		return err
 	}
-	err = entry.channel.SendFile(context.Background(), target, name, data)
+	if err = p.Sending(); err == nil {
+		err = entry.channel.SendFile(context.Background(), target, name, data)
+	}
 	p.Done(err)
 	if err != nil {
 		return err
@@ -815,7 +827,9 @@ func (m *Manager) PostThreadID(ctx context.Context, channelID, target, thread, c
 		if gerr != nil {
 			return "", "", gerr
 		}
-		threadID, err = t.PostThread(ctx, target, thread, content)
+		if err = p.Sending(); err == nil {
+			threadID, err = t.PostThread(ctx, target, thread, content)
+		}
 		p.Done(err)
 		if err == nil && SendOnce() {
 			m.recordThreadPost(entry, producerOf(ctx), channelID, target, threadID, content)
@@ -1057,7 +1071,9 @@ func (m *Manager) sendOnce(ctx context.Context, entry *channelEntry, producer, c
 		m.log.Info("refusing a message the guard holds", zap.String("target", target), zap.Error(err))
 		return err
 	}
-	err = m.deliver(ctx, entry, producer, channelID, target, content, alertOnFailure)
+	if err = p.Sending(); err == nil {
+		err = m.deliver(ctx, entry, producer, channelID, target, content, alertOnFailure)
+	}
 	p.Done(err)
 	return err
 }

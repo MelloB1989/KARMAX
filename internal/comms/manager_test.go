@@ -20,6 +20,15 @@ type fakeChannel struct {
 	mu      sync.Mutex
 	sent    []sentMessage
 	sendErr error
+	members *Members // the room's roster, when the test gives one
+}
+
+// Members is the room's roster, unknown unless the test set one.
+func (f *fakeChannel) Members(context.Context, string) (Members, bool, error) {
+	if f.members == nil {
+		return Members{}, false, nil
+	}
+	return *f.members, true, nil
 }
 
 type sentMessage struct {
