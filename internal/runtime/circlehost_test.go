@@ -469,3 +469,28 @@ func TestTheMissingLoginIsSaid(t *testing.T) {
 		t.Error("said though the login is there")
 	}
 }
+
+// A loop that answers a chat runs in that chat's confined session, not its own.
+func TestALoopSessionAnsweringAChatIsThatChats(t *testing.T) {
+	r := newCircleRig(t, fakeLogin, false)
+	rt := &KarmaxRuntime{log: zap.NewNop(), harness: r.host.sup, circles: r.host}
+	s := &loopSession{rt: rt, loop: "triage", key: "chat:colleague", kind: circleKind, from: colleague}
+	if _, ok, err := s.Send(context.Background(), "hello"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	got := spawnsIn(t, r.spawns)
+	if len(got) != 1 || !slices.Contains(got[0].argv, "--restricted") {
+		t.Fatalf("%d sessions, confined %v", len(got), len(got) > 0 && slices.Contains(got[0].argv, "--restricted"))
+	}
+	// Its token is in a file only KARMAX's user may read.
+	files, _ := filepath.Glob(filepath.Join(r.host.root, "tokens", "*"))
+	if len(files) == 0 {
+		t.Fatal("no token file")
+	}
+	for _, f := range files {
+		st, err := os.Stat(f)
+		if err != nil || st.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v %v", f, st.Mode().Perm(), err)
+		}
+	}
+}
