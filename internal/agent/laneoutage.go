@@ -268,6 +268,16 @@ func (l *lanes) back() {
 	}
 }
 
+// modelBack is the news that the model answers, from outside the lanes.
+func (l *lanes) modelBack() {
+	l.mu.Lock()
+	down := l.out != nil && !l.out.ByTurns && !l.closed
+	l.mu.Unlock()
+	if down {
+		l.back()
+	}
+}
+
 // worked notes a turn that went through: turns are not what fails.
 func (l *lanes) worked(b *turnBatch) {
 	l.dealtWith(b)

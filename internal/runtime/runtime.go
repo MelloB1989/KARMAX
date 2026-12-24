@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -954,6 +955,14 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	}
 
 	agentReg := agent.NewRegistry(b, s, log)
+	brainW.covered = func() bool {
+		return slices.ContainsFunc(agentReg.List(), (*agent.Agent).OutageTold)
+	}
+	brainW.onBack = func() {
+		for _, a := range agentReg.List() {
+			a.ModelBack()
+		}
+	}
 
 	for _, agentCfg := range cfg.Agents {
 		def := configToAgentDef(agentCfg)

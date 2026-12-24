@@ -24,16 +24,21 @@ import (
 )
 
 type Agent struct {
-	def       AgentDef
-	status    AgentStatus
-	restarts  int
-	startedAt time.Time
-	lastEvent time.Time
-	lastErr   error
-	log       *zap.Logger
-	bus       *bus.Log
-	store     *store.Store
-	memory    *memory.Manager
+	def      AgentDef
+	status   AgentStatus
+	restarts int
+	// restartsInRow counts the restarts since a turn last worked, and paused
+	// restarts end early when wakeRestart is closed (health.go).
+	restartsInRow int
+	wakeRestart   chan struct{}
+	after         func(time.Duration) <-chan time.Time // tests only
+	startedAt     time.Time
+	lastEvent     time.Time
+	lastErr       error
+	log           *zap.Logger
+	bus           *bus.Log
+	store         *store.Store
+	memory        *memory.Manager
 	// scopes resolves the org's memory and, while helping somebody, theirs.
 	scopes   *memory.Scopes
 	tools    []tools.Tool
@@ -1936,6 +1941,7 @@ func (a *Agent) resetEventErrors() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.errorStreak = 0
+	a.restartsInRow = 0
 	a.lastErr = nil
 }
 
