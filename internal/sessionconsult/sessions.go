@@ -38,6 +38,7 @@ type Session struct {
 
 	pid        int
 	transcript string
+	copies     []string // the other files of its name, with Config.Copies
 	tail       chatlog.Tail
 }
 
@@ -52,6 +53,10 @@ type Config struct {
 	TailBytes int64         // how much of a transcript is read (256 KiB)
 	Alive     func(pid int) bool
 	Now       func() time.Time
+	// Copies lists a session by its newest transcript and keeps the others of
+	// its name (see Session.Transcripts), as one that went on in another
+	// directory has several. Without it any one of them is taken.
+	Copies bool
 	// Cache, when set, spares a List what an earlier one read.
 	Cache *Cache
 }
@@ -103,13 +108,13 @@ func List(c Config) []Session {
 	c = c.withDefaults()
 	c.Cache.begin()
 	defer c.Cache.end()
-	paths := transcripts(c)
+	paths, copies := transcripts(c)
 	live := liveSessions(c)
 	byID := map[string]bool{}
 	var cands []Session
 	for _, s := range live {
 		byID[s.ID] = true
-		s.transcript = paths[s.ID]
+		s.transcript, s.copies = paths[s.ID], copies[s.ID]
 		cands = append(cands, s)
 	}
 	cutoff := c.Now().Add(-c.Recent)
@@ -122,7 +127,7 @@ func List(c Config) []Session {
 		if err != nil || info.ModTime().Before(cutoff) || programmatic(c.Cache.entrypoint(f, info)) {
 			continue
 		}
-		ended = append(ended, Session{ID: id, Status: StatusEnded, Last: info.ModTime(), transcript: f})
+		ended = append(ended, Session{ID: id, Status: StatusEnded, Last: info.ModTime(), transcript: f, copies: copies[id]})
 	}
 	sort.Slice(ended, func(i, j int) bool { return ended[i].Last.After(ended[j].Last) })
 	cands = append(cands, ended...)
@@ -207,8 +212,9 @@ func normStatus(s string) string {
 	return s
 }
 
-// transcripts maps session id to file, leaving out the project folders of excluded directories.
-func transcripts(c Config) map[string]string {
+// transcripts maps session id to file, leaving out the project folders of excluded directories,
+// and, with Copies, the other files of its name.
+func transcripts(c Config) (out map[string]string, copies map[string][]string) {
 	var skip []string
 	for _, d := range c.Exclude {
 		if d = strings.TrimSpace(d); d != "" {
@@ -216,15 +222,32 @@ func transcripts(c Config) map[string]string {
 		}
 	}
 	files, _ := filepath.Glob(filepath.Join(c.ClaudeDir, "projects", "*", "*.jsonl"))
-	out := make(map[string]string, len(files))
+	out, copies = make(map[string]string, len(files)), map[string][]string{}
 	for _, f := range files {
 		dir := filepath.Base(filepath.Dir(f))
 		if slugUnder(dir, skip) {
 			continue
 		}
-		out[strings.TrimSuffix(filepath.Base(f), ".jsonl")] = f
+		id := strings.TrimSuffix(filepath.Base(f), ".jsonl")
+		if had := out[id]; had != "" && c.Copies {
+			if newer(had, f) {
+				had, f = f, had
+			}
+			copies[id] = append(copies[id], had)
+		}
+		out[id] = f
 	}
-	return out
+	return out, copies
+}
+
+// newer reports that file a was written to after b.
+func newer(a, b string) bool {
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err != nil || x.ModTime().After(y.ModTime())
 }
 
 // projectSlug is the folder name Claude Code gives a working directory.
@@ -374,6 +397,15 @@ func clip(s string, n int) string {
 
 // Transcript is the session's file, or "" when none was found.
 func (s Session) Transcript() string { return s.transcript }
+
+// Transcripts are all files of the session's name (Config.Copies), the newest
+// first.
+func (s Session) Transcripts() []string {
+	if s.transcript == "" {
+		return nil
+	}
+	return append([]string{s.transcript}, s.copies...)
+}
 
 // Ended is a session known only by its transcript file, as if it had ended.
 func Ended(transcript string) Session {
