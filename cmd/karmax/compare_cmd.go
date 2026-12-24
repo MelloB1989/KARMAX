@@ -142,6 +142,7 @@ func runCompare(ctx context.Context, namespace string, limit int, verbose bool, 
 		localTime, remoteTime   time.Duration
 	)
 
+	fmt.Println(marksNotApplied)
 	fmt.Printf("%-52s %-18s %-18s\n", "QUESTION", "LOCAL (sqlite)", "GITLOOM")
 	fmt.Println(strings.Repeat("─", 90))
 

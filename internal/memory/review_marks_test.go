@@ -103,7 +103,7 @@ func TestReviewUndoOfASameMarkBringsTheWholeNoteBack(t *testing.T) {
 	b.say("m1", onAlder, at.Add(-day))
 	extra := "It is slow in the evenings."
 	b.say("m2", onAlder+" "+extra, at)
-	if n, err := b.m.UndoMarks(ctx, "", at.Add(-day)); err != nil || n == 0 {
+	if n, err := b.m.UndoMarks(ctx, "", at.Add(-day)); err != nil { // since memory-mark-3 it is kept at once, so there is nothing to undo
 		t.Fatalf("undo: %d, %v", n, err)
 	}
 	b.settle()

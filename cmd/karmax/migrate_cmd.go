@@ -158,6 +158,7 @@ func runMigration(ctx context.Context, o migrateOptions) error {
 		entries = entries[:o.Limit]
 	}
 	fmt.Printf("%d memory entries in namespace %q → GitLoom namespace %q\n", len(entries), localNS, ns)
+	fmt.Println(marksNotApplied)
 
 	// Oldest first, so a memory that supersedes another is written after it and
 	// wins. Reversed order would have the correction overwritten by the stale
