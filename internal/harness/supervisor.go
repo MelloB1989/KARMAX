@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -106,6 +107,8 @@ type Config struct {
 	MaxLive     int
 	Policies    map[string]Policy
 	Env         []string
+	// SessionEnv adds to Env what only one session is told, such as its name.
+	SessionEnv func(key, kind string) []string
 	// CheapModel is the tier every session drops to once KARMAX is past its
 	// share of the account's window. It is not a lesser engine to fall out to
 	// — it is the same one, thinking less hard, which is what keeps the agent
@@ -579,7 +582,11 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 			"key", key, "workdir", workdir, "err", err.Error())
 	}
 
-	err = spawn(ctx, s.cfg.Binary, sess, workdir, resume, s.cfg.Env, s.cfg.FallbackModel)
+	env := slices.Clip(s.cfg.Env) // shared by every session, so appending must copy
+	if s.cfg.SessionEnv != nil {
+		env = append(env, s.cfg.SessionEnv(key, kind)...)
+	}
+	err = spawn(ctx, s.cfg.Binary, sess, workdir, resume, env, s.cfg.FallbackModel)
 	if err == nil && sess.Limit != nil && sess.diedWithin(scopeSettle) {
 		// The scope could not be made: run this session unlimited. Only when
 		// the scope mechanism itself failed is it set aside for every
@@ -588,7 +595,7 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		why := sess.stderr.String()
 		sess.Close()
 		plain := build(nil, "")
-		if err = spawn(ctx, s.cfg.Binary, plain, workdir, resume, s.cfg.Env, s.cfg.FallbackModel); err == nil {
+		if err = spawn(ctx, s.cfg.Binary, plain, workdir, resume, env, s.cfg.FallbackModel); err == nil {
 			if plain.diedWithin(scopeSettle) {
 				// It was not the scope: the session dies either way, and says
 				// so on its first turn as it always has.

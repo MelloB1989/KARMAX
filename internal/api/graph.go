@@ -136,7 +136,8 @@ func (s *Server) graphLinkResponse(ctx context.Context, entriesBlock string) str
 	}
 	if agentID != "" {
 		cc := &builtin.ClaudeCodeTool{Store: s.store, AgentID: agentID, Namespace: ns,
-			MemoryMgr: s.mem.For("", ns)}
+			MemoryMgr:    s.mem.For("", ns),
+			EngineAPIURL: s.BaseURL(), EngineBrowserToken: s.browserToken}
 		prompt := graphLinkPrompt + "\n\n" + body +
 			"\n\nOutput ONLY the JSON array described above — nothing else."
 		hctx, cancel := context.WithTimeout(ctx, 120*time.Second)

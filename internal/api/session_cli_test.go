@@ -55,13 +55,16 @@ type statusWriter struct {
 
 func (w *statusWriter) WriteHeader(code int) { w.status = code; w.ResponseWriter.WriteHeader(code) }
 
-func TestSessionRunsTheRealCLI(t *testing.T) {
+// newSessionCLI builds karmax and serves it a server holding every token.
+func newSessionCLI(t *testing.T) *sessionCLI {
+	t.Helper()
 	bin := filepath.Join(t.TempDir(), "karmax")
 	// Before the server's setup, which takes PATH and HOME away.
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "github.com/MelloB1989/karmax/cmd/karmax").CombinedOutput(); err != nil {
 		t.Fatalf("building karmax: %v\n%s", err, out)
 	}
 	srv := newSessionTokenServer(t, fullTok)
+	srv.SetWorkerToken(workerTok)
 	orig := executeAgentTool
 	t.Cleanup(func() { executeAgentTool = orig })
 	executeAgentTool = func(_ context.Context, _ *agent.Agent, name string, input map[string]any) (tools.ToolResult, error) {
@@ -77,7 +80,7 @@ func TestSessionRunsTheRealCLI(t *testing.T) {
 			c.mu.Unlock()
 		}
 	}))
-	defer ts.Close()
+	t.Cleanup(ts.Close)
 	c.url = ts.URL
 	if err := os.MkdirAll(filepath.Join(c.home, ".karmax"), 0o755); err != nil {
 		t.Fatal(err)
@@ -85,6 +88,11 @@ func TestSessionRunsTheRealCLI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(c.home, ".karmax", ".env"), []byte("KARMAX_API_TOKEN="+fullTok+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return c
+}
+
+func TestSessionRunsTheRealCLI(t *testing.T) {
+	c := newSessionCLI(t)
 	session := []string{"KARMAX_API_URL=" + c.url, "KARMAX_API_TOKEN=" + sessionTok}
 
 	t.Run("allowed", func(t *testing.T) {

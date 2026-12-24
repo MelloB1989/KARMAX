@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/google/uuid"
@@ -506,6 +507,8 @@ func (t *ClaudeCodeTool) runCLIOnce(ctx context.Context, workingDir, prompt, ses
 			"KARMAX_API_URL="+t.EngineAPIURL,
 			"KARMAX_API_TOKEN="+t.EngineBrowserToken,
 		)
+	} else {
+		cmd.Env = append(cmd.Env, safety.NoToken()...)
 	}
 	setupProcessGroup(cmd)
 

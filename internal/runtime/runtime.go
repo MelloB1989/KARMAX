@@ -100,6 +100,9 @@ type KarmaxRuntime struct {
 	// when the API server is disabled (cfg.API.Enabled == false).
 	apiBrowserToken string
 	apiBaseURL      string
+	// apiWorkerToken is what the sessions doing the operator's work get instead
+	// (sessionEnv; internal/api's workerscope.go).
+	apiWorkerToken string
 
 	// broker decides what each loop, peer and connector may do.
 	broker *broker.Broker
@@ -380,6 +383,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// CLI), so no chat is hardcoded. The optional HMAC secret must match the
 	// wacli webhook's --secret (set WHATSAPP_WEBHOOK_SECRET; empty = no verify).
 	waWebhookSecret := os.Getenv("WHATSAPP_WEBHOOK_SECRET")
+	withholdSecrets(cfg, waWebhookSecret, log)
 	var waChannel *whatsapp.WhatsAppChannel
 
 	// Channel credentials come through the integration layer, so a token can be
@@ -563,13 +567,15 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// ClaudeCodeTool registration in this function needs them — and threaded
 	// through to the API server itself further down, when cfg.API.Enabled.
 	// See the KarmaxRuntime field doc above for what this is for.
-	var apiBrowserToken, apiBaseURL string
+	var apiBrowserToken, apiWorkerToken, apiBaseURL string
 	if cfg.API.Enabled {
-		raw := make([]byte, 32)
-		if _, err := rand.Read(raw); err != nil {
-			return nil, fmt.Errorf("mint browser-scoped API token: %w", err)
+		for _, token := range []*string{&apiBrowserToken, &apiWorkerToken} {
+			raw := make([]byte, 32)
+			if _, err := rand.Read(raw); err != nil {
+				return nil, fmt.Errorf("mint a session's API token: %w", err)
+			}
+			*token = base64.RawURLEncoding.EncodeToString(raw)
 		}
-		apiBrowserToken = base64.RawURLEncoding.EncodeToString(raw)
 		apiBaseURL = fmt.Sprintf("http://localhost:%d", cfg.API.Port)
 	}
 
@@ -632,7 +638,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// are third parties rather than the operator's own. wacli knows the
 	// webhooks; the subtraction is ours.
 	toolReg.Register(&builtin.WhatsAppMonitoredTool{Watch: s})
-	toolReg.Register(&builtin.WhatsAppViewMediaTool{WacliPath: waCLIPath, Store: s, AgentID: waAgentID})
+	toolReg.Register(&builtin.WhatsAppViewMediaTool{WacliPath: waCLIPath, Store: s, AgentID: waAgentID,
+		EngineAPIURL: apiBaseURL, EngineBrowserToken: apiBrowserToken})
 	// The memory model and the loop host each built one of these privately, so
 	// the agent that actually talks to the operator was the only caller without
 	// a way to read a chat — it had forty-six wacli tools it was never given and
@@ -1094,6 +1101,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	if cfg.API.Enabled {
 		apiAddr := fmt.Sprintf("%s:%d", cfg.API.Host, cfg.API.Port)
 		apiSrv = api.New(apiAddr, cfg.API.Port, os.Getenv("KARMAX_API_TOKEN"), apiBrowserToken, agentReg, s, sched, memFactory, cfg, log)
+		apiSrv.SetWorkerToken(apiWorkerToken)
 	}
 
 	// Wire bus events to agent inboxes (webhooks, scheduled jobs, user-defined,
@@ -1172,6 +1180,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		memorySynced:    memorySynced,
 		apiBrowserToken: apiBrowserToken,
 		apiBaseURL:      apiBaseURL,
+		apiWorkerToken:  apiWorkerToken,
 	}
 	if googleSrc != nil {
 		googleSrc.listens = rt.loopListens
@@ -1409,24 +1418,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	// because karmahelper must not know about the harness; it only knows there
 	// is a last resort. Without this the configured "fallback models" are not
 	// redundancy at all: they share one base URL and die with one process.
-	karmahelper.SetTransportFallback(func(c context.Context, prompt string) (string, error) {
-		tool := &builtin.ClaudeCodeTool{Store: rt.store, AgentID: rt.loopDefaultAgent,
-			MemoryMgr: rt.memory.For(rt.loopDefaultAgent, rt.loopNamespace()),
-			Browser:   browser.Shared(rt.cfg.Karmax.DataDir),
-			DataDir:   rt.cfg.Karmax.DataDir}
-		res, err := tool.Execute(c, map[string]any{"prompt": prompt, "ephemeral": true})
-		if err != nil {
-			return "", err
-		}
-		if res.IsError {
-			return "", fmt.Errorf("harness: %s", res.Error)
-		}
-		out := loopToolField(res, "output")
-		if strings.TrimSpace(out) == "" {
-			return "", fmt.Errorf("harness returned nothing")
-		}
-		return out, nil
-	})
+	karmahelper.SetTransportFallback(rt.transportFallback)
 
 	// Let the API run any loop on demand (manual trigger) and report the live
 	// loop list (the daemon's truth — includes runtime-registered loops).
@@ -1496,6 +1488,27 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 
 	wg.Wait()
 	return nil
+}
+
+// transportFallback asks a one-off Claude Code run what no provider answered.
+func (rt *KarmaxRuntime) transportFallback(c context.Context, prompt string) (string, error) {
+	tool := &builtin.ClaudeCodeTool{Store: rt.store, AgentID: rt.loopDefaultAgent,
+		MemoryMgr:    rt.memory.For(rt.loopDefaultAgent, rt.loopNamespace()),
+		Browser:      browser.Shared(rt.cfg.Karmax.DataDir),
+		DataDir:      rt.cfg.Karmax.DataDir,
+		EngineAPIURL: rt.apiBaseURL, EngineBrowserToken: rt.apiBrowserToken}
+	res, err := tool.Execute(c, map[string]any{"prompt": prompt, "ephemeral": true})
+	if err != nil {
+		return "", err
+	}
+	if res.IsError {
+		return "", fmt.Errorf("harness: %s", res.Error)
+	}
+	out := loopToolField(res, "output")
+	if strings.TrimSpace(out) == "" {
+		return "", fmt.Errorf("harness returned nothing")
+	}
+	return out, nil
 }
 
 // startAgentRouter delivers routed events to agent inboxes. No agent means

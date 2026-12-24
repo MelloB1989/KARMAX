@@ -46,6 +46,9 @@ type Server struct {
 	// grants. "" means no scoped token was configured —
 	// scoped auth is simply unavailable, not silently widened.
 	browserToken string
+	// workerToken is the credential of the sessions that do the operator's work
+	// (see workerscope.go).
+	workerToken  string
 	agents       *agent.Registry
 	store        *store.Store
 	scheduler    *scheduler.Scheduler
@@ -323,6 +326,9 @@ const (
 	// browserScopedTools (see handleCallTool and handleListTools) are
 	// permitted.
 	scopeBrowserOnly
+	// scopeWorker is a request authenticated with s.workerToken: the routes in
+	// workerRoutes and the tools in workerTools.
+	scopeWorker
 	// scopeDevice is a paired phone's own token: only the routes wrapped in
 	// appAuth, and no tool at all.
 	scopeDevice
@@ -378,6 +384,10 @@ func scopeAllowsTool(scope toolScope, name string) bool {
 	if scope == scopeDevice {
 		return false
 	}
+	if scope == scopeWorker {
+		_, ok := workerTools[tools.CanonicalName(name)]
+		return ok
+	}
 	return browserScopedTools[tools.CanonicalName(name)]
 }
 
@@ -393,9 +403,13 @@ func filterManifestsForScope(scope toolScope, manifests []tools.ToolManifest) []
 		return out
 	}
 	for _, m := range manifests {
-		if browserScopedTools[tools.CanonicalName(m.Name)] {
-			out = append(out, m)
+		if !scopeAllowsTool(scope, m.Name) {
+			continue
 		}
+		if scope == scopeWorker {
+			m = workerManifest(m)
+		}
+		out = append(out, m)
 	}
 	return out
 }
@@ -450,6 +464,12 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeBrowserOnly)))
+		case hasBearer && s.workerToken != "" && supplied == s.workerToken:
+			if allows := workerRoutes[r.Pattern]; allows == nil || !allows(r) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": workerRefusal})
+				return
+			}
+			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeWorker)))
 		case !hasBearer && isSigned(r):
 			// A paired phone's signed request on a route that is not one of
 			// the app's: a signed 403 if the signature is good, so the phone
@@ -1532,6 +1552,12 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+
+	if scopeFromContext(r.Context()) == scopeWorker && !workerAllowsInput(name, input) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": fmt.Sprintf("%s: only action %s here; %s",
+			name, strings.Join(workerTools[tools.CanonicalName(name)], " or "), workerRefusal)})
+		return
 	}
 
 	// Tool runs can be slow (coding harness delegation) — allow a generous window.

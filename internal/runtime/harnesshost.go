@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"go.uber.org/zap"
@@ -115,6 +116,7 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		MaxLive:       hc.MaxLive,
 		Policies:      policies,
 		Env:           harnessEnviron(),
+		SessionEnv:    rt.sessionEnv,
 		CheapModel:    cheap,
 		FallbackModel: strings.TrimSpace(hc.FallbackModel),
 		OnlyMCPConfig: rt.harnessMCPConfig(),
@@ -218,7 +220,8 @@ func (rt *KarmaxRuntime) auditHarnessTool(sessionKey string, tc harness.ToolCall
 	}))
 }
 
-// harnessEnviron strips KARMAX's own model credentials from a session.
+// harnessEnviron is what a child may have (safety.ChildEnv) without KARMAX's
+// own model credentials.
 //
 // The harness authenticates as itself; leaking the daemon's provider keys in
 // would let it bill the operator's metered account instead of the subscription
@@ -230,14 +233,50 @@ func harnessEnviron() []string {
 		"AZURE_OPENAI_BASE_URL": true, "OPENAI_API_KEY": true,
 		"KARMA_ANTHROPIC_BEDROCK": true,
 	}
-	out := make([]string, 0, len(os.Environ()))
-	for _, kv := range os.Environ() {
+	out := []string{}
+	for _, kv := range safety.ChildEnv() {
 		if i := strings.IndexByte(kv, '='); i > 0 && drop[kv[:i]] {
 			continue
 		}
 		out = append(out, kv)
 	}
 	return out
+}
+
+// withholdSecrets keeps from everything KARMAX starts what vouches for a
+// message, under whatever name it stands, and names the variables sessions and
+// tools do not get.
+func withholdSecrets(cfg *config.KarmaxConfig, webhook string, log *zap.Logger) {
+	safety.Withhold(webhook, cfg.Reflex.APIKey)
+	for _, r := range cfg.Webhooks.Routes {
+		safety.Withhold(r.Secret)
+	}
+	for _, ch := range cfg.Comms.Channels {
+		safety.Withhold(ch.Settings["inbound_token"])
+	}
+	log.Info("sessions and tools do not get these variables; KARMAX_HARNESS_ENV_PASSTHROUGH hands on one you name, "+
+		"unless it is a secret of KARMAX's own", zap.Strings("names", safety.WithheldEnv()))
+}
+
+// workerKinds are the sessions that do the operator's work with KARMAX's tools.
+// The rest (a summary, a classification, a memory extraction, a call's lookup)
+// are asked one thing: they get the token every other session gets, which
+// carries the tools of their own turn.
+var workerKinds = map[string]bool{"orchestrator": true, "agent": true, "task": true, "hard": true, "chat": true}
+
+// sessionEnv is what one session is told beyond harnessEnviron: where the API
+// is and a token of its own, never the operator's. The token is set even when
+// there is none to give, or the karmax command would read the operator's from
+// a file (safety.NoToken).
+func (rt *KarmaxRuntime) sessionEnv(_, kind string) []string {
+	token := rt.apiBrowserToken
+	if workerKinds[kind] {
+		token = rt.apiWorkerToken
+	}
+	if token == "" {
+		return safety.NoToken()
+	}
+	return []string{"KARMAX_API_URL=" + rt.apiBaseURL, "KARMAX_API_TOKEN=" + token}
 }
 
 func parseDur(s string, def time.Duration) time.Duration {
@@ -403,6 +442,10 @@ Run ` + "`karmax tool list`" + ` when you are unsure what exists. Guessing a too
 wastes a turn; the list is authoritative and cheap. Before calling a tool you have
 not used, run ` + "`karmax tool show <name>`" + `: argument names are not guessable, and a
 call with an unknown or missing argument is rejected with the names the tool takes.
+
+Approving, speaking as the operator, and changing the profile or a setting are the
+operator's. A command answered "this session may not do that" is one of those: say
+what is needed and leave it to them. Do not look for another way to do it.
 
 ## Memory — query it, and keep it
 

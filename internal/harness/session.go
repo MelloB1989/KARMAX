@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -251,7 +252,7 @@ func spawn(ctx context.Context, bin string, s *Session, workdir string, resume b
 	setProcessGroup(cmd)
 	if s.Thinking {
 		// Extended thinking is off unless the child is given a budget for it.
-		cmd.Env = append(cmd.Env, "MAX_THINKING_TOKENS=8000")
+		cmd.Env = append(slices.Clip(cmd.Env), "MAX_THINKING_TOKENS=8000")
 	}
 
 	stdin, err := cmd.StdinPipe()
