@@ -387,12 +387,36 @@ func TestFactJudge(t *testing.T) {
 	if _, err := (factJudge{answer("maybe", "same")}).Reconcile(context.Background(), fact, held); err == nil {
 		t.Error("an answer nobody offered was taken")
 	}
+	if all, err := (factJudge{answer("updates", "same")}).Judge(context.Background(), fact, held); err != nil || len(all) != 2 {
+		t.Errorf("of every fact held: %+v %v", all, err)
+	}
+}
+
+func TestFactJudgeOnTwoSentences(t *testing.T) {
+	one, other := memory.Candidate{Text: "The shop opens at nine."}, memory.Candidate{Text: "The shop opens at ten."}
+	for choice, both := range map[string]bool{"both": true, "one": false} {
+		ask := func(_ context.Context, state any, _ loopkit.Questions) (*loopkit.Decision, error) {
+			if s, _ := state.(map[string]any); len(s) != 2 || s["sentence_a"] != one.Text || s["sentence_b"] != other.Text {
+				t.Errorf("it is shown %+v", state)
+			}
+			return &loopkit.Decision{Answers: map[string]loopkit.Answer{"pair": {Choice: choice, Probabilities: map[string]float64{choice: 0.95}}}}, nil
+		}
+		if got, p, err := (factJudge{ask}).BothTrue(context.Background(), one, other); got != both || p != 0.95 || err != nil {
+			t.Errorf("%s: %v %v %v", choice, got, p, err)
+		}
+	}
+	bad := func(context.Context, any, loopkit.Questions) (*loopkit.Decision, error) {
+		return &loopkit.Decision{Answers: map[string]loopkit.Answer{"pair": {Choice: "maybe"}}}, nil
+	}
+	if both, _, err := (factJudge{bad}).BothTrue(context.Background(), one, other); err == nil || !both {
+		t.Error("an answer nobody offered was taken")
+	}
 }
 
 // KARMAX_MEMORY_FACTS turns the memory rules on for the manager and for every
 // loop that reads chats, and unset it does for none.
 func TestMemoryFactsSwitch(t *testing.T) {
-	for v, want := range map[string]memory.FactsMode{"": memory.FactsOff, "1": memory.FactsHere, "told": memory.FactsTold} {
+	for v, want := range map[string]memory.FactsMode{"": memory.FactsOff, "1": memory.FactsHere, "told": memory.FactsTold, "mark": memory.FactsMark} {
 		rt := memoryRuntime(t)
 		t.Setenv("KARMAX_MEMORY_FACTS", v)
 		h := rt.newMemoryHost(nil)

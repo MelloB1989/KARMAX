@@ -138,7 +138,7 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 	for _, x := range found {
 		switch {
 		case IsFactPath(x.Entry.ID):
-		case IsLoopLogPath(x.Entry.ID) && f.off&RuleLoopLogs == 0:
+		case IsLoopLogPath(x.Entry.ID) && f.Mode != FactsMark && f.off&RuleLoopLogs == 0:
 			// What a loop did is its own log, and no memory.
 		default:
 			plain = append(plain, x)

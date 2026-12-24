@@ -247,3 +247,22 @@ func (s *Store) AddMemoryEntry(e StoredMemoryEntry, src []MemorySourceRow, with 
 		return addMemorySources(q, src)
 	})
 }
+
+// MoveSaid follows a note to another document, with the marks on it and by it.
+func (s *Store) MoveSaid(id, newID, from, to, path, fact string) error {
+	return s.inTx(func(q workQuerier) error {
+		for _, c := range []struct {
+			query string
+			args  []any
+		}{
+			{`UPDATE memory_said SET id = ?, doc = ?, path = ? WHERE id = ?`, []any{newID, to, path, id}},
+			{`UPDATE memory_marks SET old_doc = ?, old_path = ? WHERE old_doc = ? AND old_fact = ?`, []any{to, path, from, fact}},
+			{`UPDATE memory_marks SET new_doc = ?, new_path = ? WHERE new_doc = ? AND new_fact = ?`, []any{to, path, from, fact}},
+		} {
+			if _, err := q.Exec(c.query, c.args...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

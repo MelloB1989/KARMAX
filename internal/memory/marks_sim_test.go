@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/rand"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -61,6 +62,7 @@ func (w *wrongJudge) BothTrue(ctx context.Context, a, b Candidate) (bool, float6
 
 // TestWrongJudge is the table of a model that is wrong, for today and mark:
 // NOTES_WRONG=today,mark,blind, NOTES_FILES=notes80/testdata/open.json,…
+// and NOTES_RATE=5 for one rate only.
 func TestWrongJudge(t *testing.T) {
 	names, files := os.Getenv("NOTES_WRONG"), os.Getenv("NOTES_FILES")
 	if names == "" || files == "" {
@@ -74,6 +76,9 @@ func TestWrongJudge(t *testing.T) {
 		for _, file := range strings.Split(files, ",") {
 			w := loadNotes60(t, file)
 			for _, pc := range []int{0, 5, 10, 20} {
+				if only := os.Getenv("NOTES_RATE"); only != "" && only != strconv.Itoa(pc) {
+					continue
+				}
 				seeds := 6
 				if pc == 0 {
 					seeds = 1
@@ -98,6 +103,19 @@ func TestWrongJudge(t *testing.T) {
 				t.Logf("RESULT %-5s %-36s wrong %2d%%: right %.1f of %.0f, outdated %.1f of %.0f, told over %.1f; per 100 notes: %.0f entries, %.0f + %.0f calls",
 					name, file, pc, right/n, asked/n, old/n, olds/n, over/n, kept*per, first*per, pair*per)
 			}
+		}
+	}
+}
+
+// TestNotes80 holds the marks to the open half of what notes60 lacks, with a
+// model that makes no mistake: nothing outdated is told as current, and nothing
+// that holds is told to be over.
+func TestNotes80(t *testing.T) {
+	w := loadNotes60(t, "notes80/testdata/open.json")
+	got, _ := newNotes60(t, w, FactsMark).play()
+	for _, q := range w.Questions {
+		if g := got[q.ID]; len(q.Must) > 0 && !g.right || g.old || g.over {
+			t.Errorf("%s: %s: right %v, outdated as current %v, told to be over %v", q.Kind, q.Text, g.right, g.old, g.over)
 		}
 	}
 }

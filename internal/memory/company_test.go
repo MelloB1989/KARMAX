@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,8 +27,8 @@ type company struct {
 	m       *Manager
 	set     company90.Setup
 	reading map[string][]company90.Claim
-	logins  map[string]string // the part before the @ -> the whole
-	now     time.Time
+	logins  map[string]string         // the part before the @ -> the whole
+	now     atomic.Pointer[time.Time] // the factory settles facts beside the test
 	err     error
 }
 
@@ -36,6 +37,13 @@ func (c *company) Who(_, _, handle string) (Person, bool) {
 		return Person{ID: k.Key, Name: k.Name, Company: k.Company, Left: k.Left}, true
 	}
 	return Person{}, false
+}
+
+func (c *company) clock() time.Time {
+	if t := c.now.Load(); t != nil {
+		return *t
+	}
+	return time.Time{}
 }
 
 func (c *company) Named(name string) (out []Person) {
@@ -73,7 +81,7 @@ func (c *company) said(e company90.Event) Said {
 }
 
 func (c *company) Handle(e company90.Event) error {
-	c.now = e.Arrived
+	c.now.Store(&e.Arrived)
 	if e.Channel == "github" || e.Channel == "alarm" {
 		return nil // work items: another store's
 	}
@@ -100,7 +108,7 @@ func (c *company) Handle(e company90.Event) error {
 }
 
 func (c *company) Context(q company90.Event) ([]company90.Item, error) {
-	c.now = q.At
+	c.now.Store(&q.At)
 	s := c.said(q)
 	who := s.Source.Asker()
 	if q.Chat == c.set.Operator {
@@ -200,7 +208,7 @@ func live90(t *testing.T, seed uint64, mode FactsMode, off Rules, f company90.Fa
 	defer fac.StopAll()
 	d := &recordedDecider{r: rec, asked: map[string]bool{}, want: map[string][2]string{}}
 	fac.UseReconciler(d, ReconcileConfig{})
-	fac.UseFacts(FactsConfig{Mode: mode, People: c, Now: func() time.Time { return c.now }, off: off})
+	fac.UseFacts(FactsConfig{Mode: mode, People: c, Now: c.clock, off: off})
 	c.m = fac.For("karmax", "karmax")
 	run, err := sim.Play(t.Name(), c, f, sim.Questions())
 	if err != nil {
@@ -249,6 +257,12 @@ func TestCompany(t *testing.T) {
 	for _, seed := range []uint64{6, 7} {
 		for name, f := range map[string]company90.Faults{"clean": {}, "bad": company90.Bad} {
 			for mode, m := range map[string]FactsMode{"told": FactsTold, "here": FactsHere} {
+				// Under the race detector, which is ten times slower, half of the
+				// runs, each whole and held to the same marks: every seed, every
+				// kind of delivery and every audience is in two of them.
+				if raceOn && ((seed == 6) == (name == "clean")) != (mode == "told") {
+					continue
+				}
 				t.Run(fmt.Sprintf("%d %s %s", seed, name, mode), func(t *testing.T) {
 					t.Parallel()
 					run := live90(t, seed, m, 0, f)

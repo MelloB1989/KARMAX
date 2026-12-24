@@ -221,7 +221,7 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	entry.CreatedAt = time.Now()
 
 	rules := m.rules()
-	if rules.on() && rules.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
+	if rules.on() && rules.Mode != FactsMark && rules.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
 		return rules.logOnly(m, entry)
 	} else if rules.on() && rules.Read != nil && rules.Mode != FactsMark {
 		if saved, done, err := m.saveClaims(ctx, rules, entry); done {

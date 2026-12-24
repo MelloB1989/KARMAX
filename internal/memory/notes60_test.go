@@ -282,6 +282,12 @@ func (r *n60Run) settle() {
 		return
 	}
 	for range 40 {
+		if r.m.Facts() == FactsOff {
+			return
+		}
+		if rows, err := r.m.db.OpenSaid(r.m.namespace); r.m.Facts() == FactsMark && err == nil && len(rows) == 0 {
+			return
+		}
 		if err := r.m.SettleFacts(context.Background()); err != nil {
 			r.t.Fatal(err)
 		}

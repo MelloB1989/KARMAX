@@ -924,6 +924,12 @@ func (o *outbox) makeRoom(ctx context.Context, g *gitloomBackend, r row, all []r
 		if err := o.db.MoveMemoryOutbox(u.MemoryOutboxRow, rest, sourceRows(u.Namespace, next, u.body(), u.entry.Source, o.now())); err != nil {
 			return true, ofDB{err}
 		}
+		for fact := range hashesOf(textsOf(u.body())) { // its marks go with it
+			from, to := docKey(u.Namespace, due.Path), docKey(u.Namespace, next)
+			if err := o.db.MoveSaid(saidID(from, fact), saidID(to, fact), from, to, next, fact); err != nil {
+				return true, ofDB{err}
+			}
+		}
 	}
 	o.changed()
 	o.log.Info("memory: a document is full; its new facts go to a new part", zap.String("path", due.Path), zap.String("part", next))
