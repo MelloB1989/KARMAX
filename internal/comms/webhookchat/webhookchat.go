@@ -33,7 +33,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -63,22 +62,7 @@ type Channel struct {
 	http       *http.Client
 	in         chan comms.Message
 	log        *zap.Logger
-
-	// lastThread is the named thread each space's latest message arrived in,
-	// so an ordinary reply to it lands there rather than in a new thread.
-	mu         sync.Mutex
-	lastThread map[string]heardIn
 }
-
-// heardIn is the thread a space's latest message arrived in, and when.
-type heardIn struct {
-	thread string
-	at     time.Time
-}
-
-// replyWindow is how long after a message an ordinary send to its space
-// still answers it in its thread; later, a send starts a thread of its own.
-const replyWindow = 15 * time.Minute
 
 // New builds a channel from its karmax.yaml settings.
 func New(id string, settings map[string]string, log *zap.Logger) *Channel {
@@ -207,41 +191,20 @@ func (c *Channel) urlFor(target string) (string, error) {
 }
 
 func (c *Channel) Send(ctx context.Context, target, content string) error {
-	_, err := c.post(ctx, target, c.replyThread(target), content)
+	space, thread := splitThread(target)
+	_, err := c.post(ctx, space, thread, content)
 	return err
 }
 
-// replyThread is the named thread the target space's latest message arrived
-// in, if that was recent: an ordinary send then answers in it. Elsewhere, or
-// later, it is empty and the send starts a thread as before.
-func (c *Channel) replyThread(target string) string {
-	if c.preset != PresetGoogleChat {
-		return ""
+// splitThread reads a target that names a Google Chat thread
+// (spaces/…/threads/…), as the asker's message reported it, as its space and
+// that thread: a reply then lands in the asker's thread. Any other target is
+// a space, posted to as before.
+func splitThread(target string) (space, thread string) {
+	if !isThreadName(target) {
+		return target, ""
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	h, ok := c.lastThread[target]
-	if !ok || time.Since(h.at) > replyWindow {
-		return ""
-	}
-	return h.thread
-}
-
-// heard notes the thread a space's message arrived in.
-func (c *Channel) heard(msg comms.Message) {
-	if c.preset != PresetGoogleChat || msg.ChannelID == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.lastThread == nil {
-		c.lastThread = map[string]heardIn{}
-	}
-	if !isThreadName(msg.ReplyToID) {
-		delete(c.lastThread, msg.ChannelID)
-		return
-	}
-	c.lastThread[msg.ChannelID] = heardIn{thread: msg.ReplyToID, at: time.Now()}
+	return target[:strings.Index(target, "/threads/")], target
 }
 
 // PostThread keeps a case in one thread where the platform can (Google Chat
@@ -415,9 +378,6 @@ func (c *Channel) HandleInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg, ok, reason := c.parse(raw, r.Header.Get("Content-Type"))
-	if ok {
-		c.heard(msg)
-	}
 	w.Header().Set("Content-Type", "application/json")
 	if !ok {
 		// Platform pings (Google Chat ADDED_TO_SPACE, Slack url_verification) are not messages.

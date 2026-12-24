@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"go.uber.org/zap"
@@ -347,9 +346,9 @@ func TestATokenInTheAddressNeedsTheSettingOnceTokensAreRequired(t *testing.T) {
 	}
 }
 
-// An ordinary reply to a Google Chat message lands in the thread the message
-// came in, not in a new one; a send long after it starts its own thread.
-func TestAnOrdinaryReplyStaysInThePersonsThread(t *testing.T) {
+// A send names the asker's thread to answer in it; a send to the space alone
+// starts a thread as before, never guessing from whoever spoke last.
+func TestAReplyGoesToTheAskersThreadOnlyWhenNamed(t *testing.T) {
 	var got []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -361,21 +360,20 @@ func TestAnOrdinaryReplyStaysInThePersonsThread(t *testing.T) {
 	}))
 	defer srv.Close()
 	ch := New("gchat", map[string]string{"preset": "googlechat", "url": srv.URL}, zap.NewNop())
-	event := `{"type":"MESSAGE","message":{"name":"spaces/S1/messages/m1","text":"hi","sender":{"name":"users/1","displayName":"Raj"},` +
-		`"space":{"name":"spaces/S1","type":"ROOM"},"thread":{"name":"spaces/S1/threads/T1"}}}`
-	ch.HandleInbound(httptest.NewRecorder(), httptest.NewRequest("POST", "/comms/gchat", strings.NewReader(event)))
-	<-ch.in
-	if err := ch.Send(context.Background(), "spaces/S1", "hello back"); err != nil {
+	for _, ask := range []string{"T-ana", "T-raj"} {
+		event := `{"type":"MESSAGE","message":{"name":"spaces/S1/messages/` + ask + `","text":"hi","sender":{"name":"users/1","displayName":"P"},` +
+			`"space":{"name":"spaces/S1","type":"ROOM"},"thread":{"name":"spaces/S1/threads/` + ask + `"}}}`
+		ch.HandleInbound(httptest.NewRecorder(), httptest.NewRequest("POST", "/comms/gchat", strings.NewReader(event)))
+		<-ch.in
+	}
+	if err := ch.Send(context.Background(), "spaces/S1/threads/T-ana", "for Ana"); err != nil {
 		t.Fatal(err)
 	}
-	if want := "spaces/S1/threads/T1|REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"; len(got) != 1 || got[0] != want {
-		t.Fatalf("reply posted as %v, want %s", got, want)
-	}
-	ch.lastThread["spaces/S1"] = heardIn{thread: "spaces/S1/threads/T1", at: time.Now().Add(-time.Hour)}
-	if err := ch.Send(context.Background(), "spaces/S1", "later"); err != nil {
+	if err := ch.Send(context.Background(), "spaces/S1", "a notice"); err != nil {
 		t.Fatal(err)
 	}
-	if strings.HasPrefix(got[1], "spaces/S1/threads/T1") {
-		t.Fatalf("a send an hour later went to the old thread: %v", got)
+	want := []string{"spaces/S1/threads/T-ana|REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD", "|"}
+	if len(got) != 2 || got[0] != want[0] || strings.Contains(got[1], "threads/") {
+		t.Fatalf("posts %v, want Ana's answer in her thread and the notice in no named thread", got)
 	}
 }
