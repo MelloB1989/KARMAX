@@ -106,7 +106,7 @@ func main() {
 		entry := memory.MemoryEntry{
 			Namespace: ns, Role: "system",
 			Content:  fmt.Sprintf("[%s][%s] %s", l.Category, strings.ToLower(nonEmpty(l.Importance, "medium")), l.Content),
-			Category: l.Category, Importance: importance, Tags: l.Tags, Pinned: l.Pinned,
+			Category: l.Category, Importance: importance, Tags: l.Tags, Pinned: l.Pinned, Source: memory.Internal("memingest"),
 		}
 		if err := mgr.Write(entry); err != nil {
 			fmt.Fprintf(os.Stderr, "write failed: %v: %.80s\n", err, l.Content)
@@ -130,6 +130,13 @@ func main() {
 		ok++
 		fmt.Printf("  + %.90s\n", l.Content)
 	}
+	// With the outbox on, what was confirmed may be only queued here. Send it
+	// before leaving; what cannot go now, the daemon sends.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	if err := factory.FlushOutbox(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "still queued; KARMAX sends the rest: %v\n", err)
+	}
+	cancel()
 	fmt.Printf("ingested %d, failed %d\n", ok, failed)
 	if failed > 0 {
 		os.Exit(1)
@@ -147,7 +154,7 @@ func nonEmpty(s, def string) string {
 func confirm(mgr *memory.Manager, path, content string) bool {
 	probe := strings.ToLower(firstWords(content, 9))
 	for attempt := 0; attempt < 45; attempt++ {
-		if e, err := mgr.Load(context.Background(), path); err == nil && e != nil {
+		if e, err := mgr.As(memory.TheOperator).Load(context.Background(), path); err == nil && e != nil {
 			if strings.Contains(strings.ToLower(e.Content), probe) {
 				return true
 			}

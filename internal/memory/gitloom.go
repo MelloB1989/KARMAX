@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,7 +59,9 @@ type gitloomBackend struct {
 	// reported once rather than on every query.
 	mu      sync.RWMutex
 	healthy bool
-	lastErr string
+	// downSince is when the failures still going on began.
+	downSince time.Time
+	lastErr   string
 
 	loc *time.Location
 	// nsReady is set once the namespace is known to exist.
@@ -73,6 +76,11 @@ type gitloomBackend struct {
 	logFull map[string]int
 	// now is the pending cache's clock; a test moves it.
 	now func() time.Time
+
+	// out holds what is not in the store yet, under local, KARMAX's own name
+	// for this namespace. Nil when nothing was ever queued. See outbox.go.
+	out   *outbox
+	local string
 }
 
 // GitLoomConfigFromEnv reads the remote memory settings. Returns ok=false when
@@ -205,7 +213,7 @@ func (g *gitloomBackend) write(ctx context.Context, e MemoryEntry, path string, 
 func (g *gitloomBackend) writeAt(ctx context.Context, e MemoryEntry, path string, related []string, limit int) (full bool, err error) {
 	defer g.lockPath(path)()
 	m := ToGitLoom(e, path, related)
-	merged, occurred, changed, err := g.foldOntoStored(ctx, m, EventTime(e))
+	merged, occurred, changed, err := g.foldOntoStored(ctx, m, EventTime(e), e.Source)
 	if err != nil {
 		g.setHealth(false, err)
 		return false, err
@@ -361,23 +369,43 @@ const forgetPoll = 100 * time.Millisecond
 // then nothing should be sent. The comparison is with the document as KARMAX
 // knows it (see current), so a fact just written counts as held before the
 // store has caught up, and a fact just forgotten does not.
-func (g *gitloomBackend) foldOntoStored(ctx context.Context, m gitloom.NewMemory, at time.Time) (merged gitloom.NewMemory, occurred time.Time, changed bool, err error) {
+func (g *gitloomBackend) foldOntoStored(ctx context.Context, m gitloom.NewMemory, at time.Time, src Source) (merged gitloom.NewMemory, occurred time.Time, changed bool, err error) {
 	existing, err := g.current(ctx, m.Path)
 	switch {
 	case isAbsent(err):
+		m.Tags = settleAudience(m.Tags, nil, src)
 		return m, at, true, nil // first memory about this subject
 	case err != nil:
 		return m, at, false, fmt.Errorf("gitloom: could not read %s to preserve it: %w", m.Path, err)
 	case existing == nil || strings.TrimSpace(existing.Content) == "":
 		return m, at, false, fmt.Errorf("gitloom: %s read back empty; refusing to overwrite what is there", m.Path)
 	}
+	merged, occurred, changed = foldOnto(existing, m, at, g.loc, nil, src)
+	return merged, occurred, changed, nil
+}
+
+// foldOnto is the document existing with one more fact in it, in place of the
+// facts in was, and whether that changes anything.
+func foldOnto(existing *gitloom.StoredMemory, m gitloom.NewMemory, at time.Time, loc *time.Location, was []string, src Source) (merged gitloom.NewMemory, occurred time.Time, changed bool) {
 	ownTTL := m.TTL
-	merged = AppendSection(existing.Content, m, at, g.loc)
-	merged.Tags = unionTags(userTags(existing), merged.Tags)
+	body := strings.TrimSpace(m.Content)
+	doc, replaced := removeFacts(existing.Content, was)
+	if replaced && !strings.Contains(doc, body) {
+		doc, _ = replaceFacts(existing.Content, was, body, sectionHeader(body, at, loc))
+	}
+	if strings.TrimSpace(doc) != "" && body != "" && !saidWithin(doc, body, src) {
+		merged = addSection(doc, m, at, loc)
+	} else {
+		merged = AppendSection(doc, m, at, loc)
+	}
+	merged.Tags = settleAudience(unionTags(userTags(existing), merged.Tags), existing, src)
 	merged.Cues = unionStrings(existing.Cues, merged.Cues, 5)
 	merged.Related = unionStrings(existing.Related, merged.Related, 32)
 	keepExpiry(&merged, existing)
-	if sameText(merged.Content, existing.Content) {
+	if m.Confidence == 0 {
+		merged.Confidence = existing.Confidence
+	}
+	if !replaced && sameText(merged.Content, existing.Content) {
 		// No fact was added, so the document is no newer than it was, and no
 		// less certain: saying a fact again is not news, and dating the file by
 		// the repeat made a loop's every run look like fresh information.
@@ -386,14 +414,14 @@ func (g *gitloomBackend) foldOntoStored(ctx context.Context, m gitloom.NewMemory
 		if !existing.OccurredAt.IsZero() {
 			merged.OccurredAt = gitloom.At(existing.OccurredAt)
 		}
-		return merged, existing.OccurredAt, !holds(existing, merged, ownTTL), nil
+		return merged, existing.OccurredAt, !holds(existing, merged, ownTTL)
 	}
 	// The file is dated by its newest fact.
 	latest := laterOf(existing.OccurredAt, at)
 	if !latest.IsZero() {
 		merged.OccurredAt = gitloom.At(latest)
 	}
-	return merged, latest, true, nil
+	return merged, latest, true
 }
 
 // sameText reports two bodies that differ at most in surrounding whitespace.
@@ -493,11 +521,23 @@ func isNamespaceMissing(err error) bool {
 // isAbsent is either: for a read, nothing there is nothing there.
 func isAbsent(err error) bool { return isNotFound(err) || isNamespaceMissing(err) }
 
+func (g *gitloomBackend) clock() time.Time {
+	if g == nil || g.now == nil {
+		return time.Now()
+	}
+	return g.now()
+}
+
 func (g *gitloomBackend) setHealth(ok bool, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	was := g.healthy
 	g.healthy = ok
+	if ok {
+		g.downSince = time.Time{}
+	} else if g.downSince.IsZero() {
+		g.downSince = g.clock()
+	}
 	if err != nil {
 		g.lastErr = err.Error()
 	} else {
@@ -585,6 +625,7 @@ func (g *gitloomBackend) list(ctx context.Context, limit int, until time.Time) (
 			CreatedAt: updated, OccurredAt: m.OccurredAt,
 		})
 	}
+	slices.SortStableFunc(out, func(a, b MemoryEntry) int { return newestFirst(a.CreatedAt, b.CreatedAt, a.ID, b.ID) })
 	return out, nil
 }
 
@@ -797,7 +838,7 @@ func (g *gitloomBackend) hits(cctx context.Context, mems []gitloom.Memory) []Sea
 				if _, ok := g.asKnown(r.Path, r.Snippet, time.Time{}); !ok {
 					continue
 				}
-				b.WriteString("\n  ↳ ")
+				b.WriteString(relationMark)
 				if r.Label != "" {
 					b.WriteString(r.Label + ": ")
 				}
@@ -815,6 +856,7 @@ func (g *gitloomBackend) hits(cctx context.Context, mems []gitloom.Memory) []Sea
 			Excerpt: truncate(excerpt, 200),
 		})
 	}
+	settleTies(out)
 	return out
 }
 

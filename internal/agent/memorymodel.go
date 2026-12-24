@@ -76,8 +76,8 @@ func (mm *MemoryModel) retrievalTools() []tools.Tool {
 		&profileReadTool{mem: mm.memMgr},
 		&memSearchTool{mem: mm.memMgr, scopes: mm.scopes},
 		&memRecentTool{mem: mm.memMgr},
-		&treeNavigateTool{store: mm.store, namespace: mm.namespace},
-		&pageIndexTool{store: mm.store, namespace: mm.namespace},
+		&treeNavigateTool{mem: mm.memMgr},
+		&pageIndexTool{mem: mm.memMgr},
 		&chatSummaryTool{store: mm.store},
 		&builtin.WhatsAppReadTool{WacliPath: mm.cfg.WacliPath, Store: mm.store},
 	}

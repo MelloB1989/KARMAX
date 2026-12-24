@@ -100,7 +100,7 @@ func (t *memSearchTool) Execute(ctx context.Context, in map[string]any) (tools.T
 	var firstErr error
 
 	for _, m := range managers {
-		res, err := m.SearchSemanticWith(q, limit, opts)
+		res, err := m.As(memory.AskerFrom(ctx)).Search(ctx, memory.Query{Text: q, TopK: limit, SearchOpts: opts})
 		if err != nil {
 			// One tier failing must not hide the other. A member namespace that
 			// has never been written to is the ordinary case, not an error
@@ -170,8 +170,8 @@ func (t *memRecentTool) Manifest() tools.ToolManifest {
 	}
 }
 
-func (t *memRecentTool) Execute(_ context.Context, in map[string]any) (tools.ToolResult, error) {
-	entries, err := t.mem.Recent(intOr(in["limit"], 15))
+func (t *memRecentTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
+	entries, err := t.mem.As(memory.AskerFrom(ctx)).Recent(ctx, intOr(in["limit"], 15))
 	if err != nil {
 		return tools.ErrorResult(err), nil
 	}
@@ -186,10 +186,7 @@ func (t *memRecentTool) Execute(_ context.Context, in map[string]any) (tools.Too
 }
 
 // pageIndexTool — search the structured page-index tree of memory.
-type pageIndexTool struct {
-	store     *store.Store
-	namespace string
-}
+type pageIndexTool struct{ mem *memory.Manager }
 
 func (t *pageIndexTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
@@ -199,9 +196,9 @@ func (t *pageIndexTool) Manifest() tools.ToolManifest {
 	}
 }
 
-func (t *pageIndexTool) Execute(_ context.Context, in map[string]any) (tools.ToolResult, error) {
+func (t *pageIndexTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
 	q, _ := in["query"].(string)
-	nodes, err := t.store.SearchPageIndexNodes(t.namespace, q, intOr(in["limit"], 10))
+	nodes, err := t.mem.As(memory.AskerFrom(ctx)).Nodes(q, intOr(in["limit"], 10))
 	if err != nil {
 		return tools.ErrorResult(err), nil
 	}
@@ -224,10 +221,7 @@ func (t *pageIndexTool) Execute(_ context.Context, in map[string]any) (tools.Too
 // leaf), reading summaries at each level and drilling into the relevant branch,
 // instead of relying only on flat keyword search. This is precise when the
 // topic maps to a category (project/relationship/task/decision/…).
-type treeNavigateTool struct {
-	store     *store.Store
-	namespace string
-}
+type treeNavigateTool struct{ mem *memory.Manager }
 
 func (t *treeNavigateTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
@@ -241,12 +235,13 @@ func (t *treeNavigateTool) Manifest() tools.ToolManifest {
 	}
 }
 
-func (t *treeNavigateTool) Execute(_ context.Context, in map[string]any) (tools.ToolResult, error) {
+func (t *treeNavigateTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
 	nodeID := strings.TrimSpace(strOr(in["node_id"], ""))
+	index := t.mem.As(memory.AskerFrom(ctx))
 
 	// Root: list the top-level categories.
 	if nodeID == "" || strings.EqualFold(nodeID, "root") {
-		cats, err := t.store.PageIndexChildren(t.namespace, "root")
+		cats, err := index.NodesUnder("root")
 		if err != nil {
 			return tools.ErrorResult(err), nil
 		}
@@ -262,7 +257,7 @@ func (t *treeNavigateTool) Execute(_ context.Context, in map[string]any) (tools.
 	}
 
 	// Non-root: does it have children? If so it's an internal (category) node.
-	children, err := t.store.PageIndexChildren(t.namespace, nodeID)
+	children, err := index.NodesUnder(nodeID)
 	if err != nil {
 		return tools.ErrorResult(err), nil
 	}
@@ -276,7 +271,7 @@ func (t *treeNavigateTool) Execute(_ context.Context, in map[string]any) (tools.
 	}
 
 	// Leaf (or unknown): return the node's full content.
-	node, found, err := t.store.GetPageIndexNode(t.namespace, nodeID)
+	node, found, err := index.Node(nodeID)
 	if err != nil {
 		return tools.ErrorResult(err), nil
 	}

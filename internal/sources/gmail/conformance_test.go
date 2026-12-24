@@ -56,5 +56,5 @@ func TestGmailSourceConforms(t *testing.T) {
 		comms.CapNoSelfTurn:      comms.Unsupported("the own-mail filter is in the poll, which the suite cannot drive yet"),
 		comms.CapFullInbox:       comms.Unsupported(sources.NoInbox),
 		comms.CapRevisions:       comms.Unsupported("the cursor is by creation time, so an edit or withdrawal is never seen"),
-	}, commstest.NotChecked))
+	}, sources.ReadOnly))
 }

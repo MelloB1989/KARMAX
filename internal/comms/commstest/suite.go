@@ -27,6 +27,9 @@ type Item struct {
 	// File names a file the item carries; with no Text, the item is the
 	// file alone.
 	File string
+	// Edits or Deletes names, by provider id, an earlier item this one edits
+	// or deletes.
+	Edits, Deletes string
 }
 
 // Harness drives one channel through a fake of its provider.
@@ -80,6 +83,27 @@ var checks = map[comms.Capability]func(*testing.T, Harness){
 	comms.CapSendRecorded:    checkSendRecorded,
 	comms.CapThreadReply:     checkThreadReply,
 	comms.CapAttachments:     checkAttachments,
+	comms.CapRevisions:       checkRevisions,
+}
+
+// An edit and a deletion reach KARMAX as revisions naming the original.
+func checkRevisions(t *testing.T, h Harness) {
+	t.Setenv("KARMAX_COMMS_REVISIONS", "1")
+	orig := deliver(t, h, Item{Account: "acct-a", Chat: "chat-1", ID: "100.1", Sender: "p1", Text: "meet at 3",
+		Audience: comms.AudienceDM})
+	edited := deliver(t, h, Item{Account: "acct-a", Chat: "chat-1", ID: "100.2", Sender: "p1", Text: "meet at 4",
+		Audience: comms.AudienceDM, Edits: "100.1"})
+	if edited.Revision.Kind != comms.RevisionEdited || edited.Revision.Of != orig.ID || edited.ID == orig.ID {
+		t.Errorf("edit: %+v (id %s), want edited of %s under an id of its own", edited.Revision, edited.ID, orig.ID)
+	}
+	deleted := deliver(t, h, Item{Account: "acct-a", Chat: "chat-1", ID: "100.3", Sender: "p1", Text: "meet at 4",
+		Audience: comms.AudienceDM, Deletes: "100.1"})
+	if deleted.Revision.Kind != comms.RevisionDeleted || deleted.Revision.Of != orig.ID || deleted.ID == orig.ID {
+		t.Errorf("deletion: %+v (id %s), want deleted of %s under an id of its own", deleted.Revision, deleted.ID, orig.ID)
+	}
+	if orig.Revision.Kind != comms.RevisionNew {
+		t.Errorf("original: %+v, want new", orig.Revision)
+	}
 }
 
 // A file sent without text still reaches KARMAX as an entry that says so.

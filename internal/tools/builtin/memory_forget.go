@@ -54,10 +54,11 @@ func (t *MemoryForgetTool) Execute(ctx context.Context, input map[string]any) (t
 		return tools.ErrorResult(fmt.Errorf("provide 'id' or 'query'")), nil
 	}
 
-	results, err := t.MemoryMgr.SearchSemantic(query, 5)
+	found, err := t.MemoryMgr.Recall(ctx, memory.Query{Text: query, TopK: 5}, memory.AskerFrom(ctx))
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("search: %w", err)), nil
 	}
+	results := found.Results
 
 	// Pageindex nodes (role "memory") are a derived index with no deletable
 	// identity. Local rows and GitLoom hits both have one — a row id and a repo
@@ -76,6 +77,9 @@ func (t *MemoryForgetTool) Execute(ctx context.Context, input map[string]any) (t
 		}
 		others = append(others, fmt.Sprintf("%s — %s", r.Entry.ID, truncateStr(stripTagPrefix(r.Entry.Content), 70)))
 	}
+	if top == nil && found.Notice() != "" {
+		return tools.ErrorResult(fmt.Errorf("nothing was forgotten. %s", found.Notice())), nil
+	}
 	if top == nil {
 		return tools.SuccessResult("No matching memory found to forget."), nil
 	}
@@ -83,6 +87,9 @@ func (t *MemoryForgetTool) Execute(ctx context.Context, input map[string]any) (t
 		return tools.ErrorResult(err), nil
 	}
 	msg := fmt.Sprintf("Forgot: %q (id %s).", truncateStr(stripTagPrefix(top.Entry.Content), 100), top.Entry.ID)
+	if n := found.Notice(); n != "" {
+		msg += " " + n
+	}
 	if len(others) > 0 {
 		msg += " Other close matches were NOT deleted (pass their id to forget too): " + strings.Join(others, "; ")
 	}

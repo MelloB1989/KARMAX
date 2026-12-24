@@ -116,14 +116,23 @@ func (k *loopKit) triggerFromOperator() bool {
 	if triggerChat(k.trigger) == "" {
 		return false
 	}
-	evt := bus.Event{Kind: bus.EventCommsMessage, AgentID: k.agentID, Payload: k.trigger.Payload}
 	byChat, _ := k.trigger.Payload["sender_is_operator"].(bool)
-	if k.rt.agents != nil {
-		if a, ok := k.rt.agents.Get(k.agentID); ok && a != nil {
-			byChat = byChat || a.InOperatorChat(evt)
-		}
+	return identity.FromOperator(k.triggerMessage(), byChat || k.inOperatorsOwnChat(), k.rt.people)
+}
+
+// inOperatorsOwnChat reports a run's message being in one of the chats named as
+// the operator's own, on its channel: who reads an answer there, not who wrote.
+func (k *loopKit) inOperatorsOwnChat() bool {
+	if triggerChat(k.trigger) == "" || k.rt == nil || k.rt.agents == nil {
+		return false
 	}
-	return identity.FromOperator(evt, byChat, k.rt.people)
+	a, ok := k.rt.agents.Get(k.agentID)
+	return ok && a != nil && a.InOperatorChat(k.triggerMessage())
+}
+
+// triggerMessage is the chat message behind the run, as an event.
+func (k *loopKit) triggerMessage() bus.Event {
+	return bus.Event{Kind: bus.EventCommsMessage, AgentID: k.agentID, Payload: k.trigger.Payload}
 }
 
 // noteOwner records, after an ask, whether a task now owns its request —

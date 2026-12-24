@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -139,11 +140,11 @@ func TestRelatedMemoryComesWithAnEvent(t *testing.T) {
 	}
 	a := &Agent{memory: mem, log: zap.NewNop()}
 
-	got := a.buildRelatedMemoryContext(calendarEvent())
+	got := a.buildRelatedMemoryContext(context.Background(), calendarEvent())
 	if !strings.Contains(got, "shared with the Contoso team") {
 		t.Errorf("related memory missing:\n%s", got)
 	}
-	if a.buildRelatedMemoryContext(bus.NewEvent(bus.EventScheduledJob, "nexus", nil)) != "" {
+	if a.buildRelatedMemoryContext(context.Background(), bus.NewEvent(bus.EventScheduledJob, "nexus", nil)) != "" {
 		t.Error("an event with no subject searched memory")
 	}
 }
@@ -180,13 +181,13 @@ func TestRelatedMemoryComesWithAMessage(t *testing.T) {
 	a := &Agent{memory: mem, log: zap.NewNop()}
 
 	msg := bus.NewEvent(bus.EventCommsMessage, "nexus", map[string]any{"content": "Contoso pilot", "channel_id": "x"})
-	if got := a.buildRelatedMemoryContext(msg); !strings.Contains(got, "starts on Monday") {
+	if got := a.buildRelatedMemoryContext(context.Background(), msg); !strings.Contains(got, "starts on Monday") {
 		t.Errorf("related memory missing for a message:\n%s", got)
 	}
 	// A turn asked for through Chat is about something too: 126 of 126 such
 	// turns once ran with no memory at all.
 	chat := bus.Event{Kind: chatTurn, AgentID: "nexus", Payload: map[string]any{"content": "Contoso pilot"}}
-	if got := a.buildRelatedMemoryContext(chat); !strings.Contains(got, "starts on Monday") {
+	if got := a.buildRelatedMemoryContext(context.Background(), chat); !strings.Contains(got, "starts on Monday") {
 		t.Errorf("related memory missing for a chat turn:\n%s", got)
 	}
 	asks := bus.Event{Kind: chatTurn, AgentID: "nexus", Payload: map[string]any{"content": "why did we decide on the Contoso pilot"}}
@@ -194,7 +195,7 @@ func TestRelatedMemoryComesWithAMessage(t *testing.T) {
 		t.Error("a chat turn that asks about a decision should reach the retrieval model")
 	}
 	ack := bus.NewEvent(bus.EventCommsMessage, "nexus", map[string]any{"content": "ok thanks", "channel_id": "x"})
-	if got := a.buildRelatedMemoryContext(ack); got != "" {
+	if got := a.buildRelatedMemoryContext(context.Background(), ack); got != "" {
 		t.Errorf("an acknowledgement searched memory:\n%s", got)
 	}
 }

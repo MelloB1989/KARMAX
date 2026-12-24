@@ -64,5 +64,5 @@ func TestSlackSourceConforms(t *testing.T) {
 		comms.CapOrdering:        comms.Supported(),
 		comms.CapNoSelfTurn:      comms.Supported(),
 		comms.CapFullInbox:       comms.Unsupported(sources.NoInbox),
-	}, commstest.NotChecked))
+	}, sources.ReadOnly))
 }

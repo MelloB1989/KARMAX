@@ -56,13 +56,14 @@ func TestWebhookChatConforms(t *testing.T) {
 		comms.CapUnknownAudience: comms.Supported(),
 		comms.CapAttachments:     comms.Supported(),
 		comms.CapRedelivery:      comms.Supported(),
-		comms.CapDurableAck:      comms.Unsupported("the handler answers once the message is queued, before it is stored"),
+		comms.CapDurableAck:      comms.Supported(),
 		comms.CapOrdering:        comms.Supported(),
 		comms.CapNoSelfTurn:      comms.Supported(),
 		comms.CapFullInbox:       comms.Supported(),
 		comms.CapTypedSend:       comms.Supported(),
 		comms.CapSendRecorded:    comms.Supported(),
 		comms.CapThreadReply:     comms.Supported(),
+		comms.CapRevisions:       comms.Unsupported("the app event parser reads no edit or deletion events"),
 	}, commstest.NotChecked))
 }
 
@@ -80,12 +81,26 @@ func (p *fakeChatApp) Fill(t *testing.T) func() {
 
 // Offer posts the item to the channel's inbound address; accepted is a 200.
 func (p *fakeChatApp) Offer(t *testing.T, it commstest.Item) (bool, comms.Message) {
-	rec := httptest.NewRecorder()
-	p.full.HandleInbound(rec, httptest.NewRequest(http.MethodPost, "/comms/acct-a?token=tok", bytes.NewReader(chatEvent(it))))
-	if rec.Code != http.StatusOK {
+	post := func() int {
+		rec := httptest.NewRecorder()
+		p.full.HandleInbound(rec, httptest.NewRequest(http.MethodPost, "/comms/acct-a?token=tok", bytes.NewReader(chatEvent(it))))
+		return rec.Code
+	}
+	if len(p.full.in) == cap(p.full.in) {
+		return post() == http.StatusOK, comms.Message{}
+	}
+	got := make(chan comms.Message, 1)
+	go func() {
+		m := <-p.full.in
+		if m.Done != nil {
+			m.Done(nil)
+		}
+		got <- m
+	}()
+	if post() != http.StatusOK {
 		return false, comms.Message{}
 	}
-	return true, <-p.full.in
+	return true, <-got
 }
 
 // chatEvent is the app event Google Chat posts for the item.
