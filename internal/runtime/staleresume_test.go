@@ -15,7 +15,7 @@ import (
 func TestARestartTakesUpNothingTooOldToAnswer(t *testing.T) {
 	rt, _ := laneRuntime(t)
 	left := func(id string, kind bus.EventKind, age time.Duration, text string) {
-		e := bus.NewEvent(kind, "a", map[string]any{"channel_id": "op", "content": text})
+		e := bus.NewEvent(kind, "a", map[string]any{"channel_id": "op", "channel_type": "whatsapp", "content": text})
 		e.ID, e.Timestamp = id, time.Now().Add(-age)
 		raw, _ := json.Marshal(e)
 		_, err := rt.store.StartAgentTurn(store.AgentTurn{ID: "t-" + id, AgentID: "a", EventID: id, EventKind: string(kind),

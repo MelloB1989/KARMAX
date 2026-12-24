@@ -104,3 +104,28 @@ func TestAFailedClaudeCodeTurnReturnsWhatItRan(t *testing.T) {
 		t.Fatalf("%v, %+v", err, recs)
 	}
 }
+
+// What a claude-code fallback did before it failed too is still told: the
+// caller would otherwise take the turn for one that did nothing.
+func TestAFailedClaudeCodeFallbackSaysWhatRan(t *testing.T) {
+	t.Setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+	t.Setenv("ANTHROPIC_API_KEY", "test")
+	tool := &fakeTool{name: "shell.exec", res: tools.SuccessResult("ok")}
+	installRunner(t, func(ctx context.Context, _ ClaudeCodeTurn) (string, error) {
+		turnMu.Lock()
+		var token string
+		for k := range turnRegs {
+			token = k
+		}
+		turnMu.Unlock()
+		if _, err := CallTurnTool(ctx, token, "shell.exec", nil); err != nil {
+			t.Errorf("the tool: %v", err)
+		}
+		return "", errors.New("it died")
+	})
+	_, recs, _, err := NewSession(SessionConfig{Provider: "anthropic", Model: "claude-haiku-4-5", Kind: "voice", MaxRetries: 1,
+		FallbackModels: []FallbackModel{{Provider: ProviderClaudeCode, Model: "haiku"}}}, []tools.Tool{tool}).Chat(context.Background(), "send the invoice")
+	if err == nil || tool.ran != 1 || len(recs) != 1 || recs[0].Name != "shell.exec" {
+		t.Errorf("ran %d, told %+v (%v)", tool.ran, recs, err)
+	}
+}
