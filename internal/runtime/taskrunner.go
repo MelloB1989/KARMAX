@@ -207,7 +207,7 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 	defer cancel()
 
 	turn, err := rt.harness.SendWith(turnCtx, task.SessionKey, "task",
-		taskPrompt(task), harness.Options{
+		taskPrompt(task)+rt.taskHowto(turnCtx, task), harness.Options{
 			Workdir:      task.Workdir,
 			Instructions: withMachines(taskBrief(task, rt.policy), rt.taskMachinesNote()),
 			// A round whose time ran out may still finish. What it did then is

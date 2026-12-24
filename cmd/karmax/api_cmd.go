@@ -234,7 +234,7 @@ func newMemoryCmd() *cobra.Command {
 	add.Flags().StringVar(&tags, "tags", "", "comma-separated tags")
 	add.Flags().BoolVar(&pinned, "pinned", false, "never auto-forget this fact")
 	add.Flags().IntVar(&ttlDays, "ttl-days", 0, "auto-expire after N days")
-	cmd.AddCommand(add)
+	cmd.AddCommand(add, memoryHowtosCmd())
 
 	// --ids shows each hit's id, which is what memory.correct and memory.forget
 	// take: a wrong fact found by search could otherwise only be removed by

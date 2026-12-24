@@ -46,6 +46,8 @@ type Manager struct {
 	reconcileCfg ReconcileConfig
 	deciding     sync.Mutex
 	scopes       Scoping
+	// howtos, when set, tells whether two how-tos are one procedure.
+	howtos HowtoJudge
 
 	// replaced are the memories that just changed what they say. See nowSays.
 	replaced map[string]replacement

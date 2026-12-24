@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 )
 
@@ -54,6 +55,9 @@ type Proposal struct {
 	// Basis is what the fact rests on: BasisSaid, BasisChecked, or anything
 	// else for a guess, a plan or a proposal, which is never kept.
 	Basis string `json:"basis,omitempty"`
+
+	// Howto, when set, is a procedure instead of a fact, and Fact its name.
+	Howto *memory.Howto `json:"howto,omitempty"`
 
 	verdict Verdict
 }
@@ -145,12 +149,23 @@ func (m liveModel) Propose(ctx context.Context, s Stretch) ([]Proposal, error) {
 		}
 		fmt.Fprintf(&b, "%s %s: %s\n", t.At.UTC().Format("2006-01-02 15:04"), who, oneLine(t.Text, maxTurn))
 	}
-	reply, err := m.ask(ctx, b.String())
+	prompt := b.String()
+	if memory.HowtosFromEnv() {
+		prompt = strings.Replace(prompt, "\nCONVERSATION:\n", howtoInstructions+"\nCONVERSATION:\n", 1)
+	}
+	reply, err := m.ask(ctx, prompt)
 	if err != nil {
 		return nil, err
 	}
 	return parseProposals(reply)
 }
+
+// howtoInstructions ask for a procedure beside the facts.
+const howtoInstructions = `
+Besides the facts, at most one how-to: a procedure the conversation carried out or explained from start to end, that will be done again (how to deploy X, how to renew Y). Usually there is none. Add it to "facts" as
+{"basis":"said|checked","howto":{"name":"what it is called, telling it from similar ones","when":"one sentence, when to use it","steps":["each step, with its exact commands, none that was not there"],"examples":["three requests it answers","each in","different words"]}}
+Only steps that worked, never a guess, and never a password, key, token or any other secret in it.
+`
 
 func parseProposals(reply string) ([]Proposal, error) {
 	i := strings.Index(reply, "{")
@@ -177,9 +192,20 @@ var doorOptions = map[string]string{
 		"a fact that does not say which project, system or person it is about, or one that another fact here already says",
 }
 
+// howtoOptions are the door's choice for a procedure.
+var howtoOptions = map[string]string{
+	string(Keep): "a procedure that will be done again, with steps somebody could follow without having read the conversation",
+	string(Drop): "anything else, and whenever in doubt: something done once, steps that are missing or were not seen to work, " +
+		"or what any manual of the tool already says",
+}
+
 func (m liveModel) Judge(ctx context.Context, ps []Proposal) ([]Verdict, error) {
 	qs := loopkit.Questions{}
 	for i, p := range ps {
+		if p.Howto != nil {
+			qs[strconv.Itoa(i)] = loopkit.Choice("Should memory keep this procedure? "+p.Howto.Text(), howtoOptions)
+			continue
+		}
 		qs[strconv.Itoa(i)] = loopkit.Choice("Should memory keep this fact? "+p.Fact, doorOptions)
 	}
 	d, err := m.decide(ctx, map[string]any{"facts": ps}, qs)
@@ -192,7 +218,11 @@ func (m liveModel) Judge(ctx context.Context, ps []Proposal) ([]Verdict, error) 
 		if !ok {
 			return nil, fmt.Errorf("decision: no answer for fact %d", i)
 		}
-		out[i] = Verdict{Outcome: Outcome(a.Choice), Reason: fmt.Sprintf("%s (p=%.2f)", doorOptions[a.Choice], a.Probabilities[a.Choice])}
+		why := doorOptions
+		if ps[i].Howto != nil {
+			why = howtoOptions
+		}
+		out[i] = Verdict{Outcome: Outcome(a.Choice), Reason: fmt.Sprintf("%s (p=%.2f)", why[a.Choice], a.Probabilities[a.Choice])}
 	}
 	return out, nil
 }

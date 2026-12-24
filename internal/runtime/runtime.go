@@ -1333,6 +1333,8 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.publishCritical("", "agent start error", map[string]any{"error": err.Error()})
 	}
 
+	rt.startHowtos()
+
 	// Owned work is driven forward on its own clock, not by whoever happens to
 	// send the next message.
 	rt.startTaskRunner(ctx)

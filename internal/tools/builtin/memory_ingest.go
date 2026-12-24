@@ -44,7 +44,7 @@ func (t *MemoryIngestTool) managerFor(ctx context.Context, input map[string]any)
 }
 
 func (t *MemoryIngestTool) Manifest() tools.ToolManifest {
-	return tools.ToolManifest{
+	m := tools.ToolManifest{
 		Name:        "memory.ingest",
 		Description: "Save durable information to long-term memory: facts about the operator, decisions, project state, preferences, people, commitments — anything worth recalling across conversations. Duplicates are detected automatically. Set 'importance' so it ranks correctly, 'pinned' for facts that must never be forgotten, and 'ttl_days' for facts that expire (e.g. a temporary plan).",
 		Parameters: json.RawMessage(`{
@@ -62,6 +62,10 @@ func (t *MemoryIngestTool) Manifest() tools.ToolManifest {
 			"required": ["content", "category"]
 		}`),
 	}
+	if memory.HowtosFromEnv() {
+		return withHowto(m)
+	}
+	return m
 }
 
 func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
@@ -71,6 +75,9 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 	importance, _ := input["importance"].(string)
 	pinned, _ := input["pinned"].(bool)
 
+	if kind, _ := input["kind"].(string); memory.HowtosFromEnv() && strings.EqualFold(strings.TrimSpace(kind), memory.CategoryHowto) {
+		return t.howto(ctx, input)
+	}
 	if content == "" {
 		return tools.ErrorResult(fmt.Errorf("content is required")), nil
 	}

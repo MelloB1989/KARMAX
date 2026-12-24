@@ -46,6 +46,11 @@ type ClaudeCodeTool struct {
 	// with an explicit stop and parent-context cancellation, and all three
 	// go through the same process-group kill in runCLIOnce.
 	Timeout time.Duration
+	// Task is what the work is, for finding how it was done before; "" is the
+	// prompt. Question marks a prompt that only asks something, for which it is
+	// not looked up.
+	Task     string
+	Question bool
 	// EngineAPIURL and EngineBrowserToken, when both set, are handed to the
 	// spawned harness as KARMAX_API_URL/KARMAX_API_TOKEN (see runCLIOnce), so
 	// `karmax browser ...` run from inside it can reach this engine's own
@@ -154,6 +159,14 @@ func (t *ClaudeCodeTool) memoryContext(ctx context.Context, prompt string) strin
 		}
 	}
 
+	if !t.Question {
+		task := t.Task
+		if task == "" {
+			task = prompt
+		}
+		sb.WriteString(t.MemoryMgr.HowtoNote(ctx, task, memory.AskerFrom(ctx)))
+	}
+
 	karmaxBin := hostpaths.KarmaxBin()
 	sb.WriteString("## KARMAX CLI — full harness access\n" +
 		"You can reach EVERYTHING the KARMAX harness can do through its CLI at `" + karmaxBin + "` (talks to the running daemon; auth is picked up from the environment):\n" +
@@ -219,6 +232,11 @@ func (t *ClaudeCodeTool) Execute(ctx context.Context, input map[string]any) (too
 	// inline, it holds the agent's session for ten minutes and every other chat
 	// waits. Backgrounding it is what keeps the agent answering meanwhile.
 	if bg, _ := input["background"].(bool); bg && t.Publish != nil {
+		if memory.HowtosFromEnv() {
+			// The run outlives this context, and what it may be told of how
+			// things were done depends on whose work it is.
+			input = memory.CarrySource(ctx, input)
+		}
 		return t.startBackground(input, prompt), nil
 	}
 	return t.run(ctx, input, prompt)

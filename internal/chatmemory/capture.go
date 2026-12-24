@@ -40,6 +40,12 @@ type CaptureMemory interface {
 	AddNote(ctx context.Context, e memory.MemoryEntry) (wk.Note, error)
 }
 
+// HowtoMemory is the part of the memory manager that keeps procedures. A
+// CaptureMemory that is one is given at most one how-to a pause.
+type HowtoMemory interface {
+	SaveHowto(ctx context.Context, h memory.Howto, e memory.MemoryEntry) (memory.Saved, error)
+}
+
 // CaptureConfig tunes a Capturer. Zero fields take defaults.
 type CaptureConfig struct {
 	// MaxFacts bounds the facts one session's pause may keep (3).
@@ -201,6 +207,12 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 			return err
 		}
 		for _, p := range ps {
+			if p.Howto != nil {
+				if !memory.HowtosFromEnv() {
+					continue
+				}
+				p.Fact = "how-to: " + strings.TrimSpace(p.Howto.Name)
+			}
 			p.Fact = strings.TrimSpace(p.Fact)
 			if p.Fact == "" {
 				continue
@@ -228,6 +240,7 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 		return fmt.Errorf("decision: %d verdicts for %d facts", len(vs), len(ps))
 	}
 	l := judged{last: last}
+	facts, howtos := 0, 0
 	for i, cd := range cands {
 		v := vs[i]
 		switch v.Outcome {
@@ -238,8 +251,15 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 		if v.Outcome == Until && cd.p.end().IsZero() {
 			v = Verdict{Outcome: Drop, Reason: "true for a while, with no day it ends"}
 		}
-		if v.Outcome != Drop && len(l.facts) == c.cfg.MaxFacts {
-			v = Verdict{Outcome: Drop, Reason: "over the limit for one pause"}
+		if n, most := &facts, c.cfg.MaxFacts; v.Outcome != Drop {
+			if cd.p.Howto != nil {
+				n, most = &howtos, 1
+			}
+			if *n == most {
+				v = Verdict{Outcome: Drop, Reason: "over the limit for one pause"}
+			} else {
+				*n++
+			}
 		}
 		if v.Outcome == Drop {
 			res.add([]Captured{{Session: ch.ID, Stretch: cd.st.Key(), Boundary: cd.st.Boundary, Fact: cd.p.Fact, Outcome: Drop, Reason: v.Reason}})
@@ -248,8 +268,8 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 		cd.p.verdict = v
 		l.facts = append(l.facts, cd)
 	}
-	facts, err := c.writeAll(ctx, ch.ID, l)
-	res.add(facts)
+	done, err := c.writeAll(ctx, ch.ID, l)
+	res.add(done)
 	return err
 }
 
@@ -314,6 +334,12 @@ func (r *CaptureResult) add(fs []Captured) {
 // refuse says why the code will not keep a fact, or "".
 func refuse(p Proposal, st Stretch, now time.Time) string {
 	fact := p.Fact
+	if p.Howto != nil {
+		if err := p.Howto.Check(); err != nil {
+			return err.Error()
+		}
+		fact = p.Howto.Text() + "\n" + strings.Join(p.Howto.Examples, "\n")
+	}
 	if safety.Mask(fact) != fact || looksSecret(fact) {
 		return "holds a secret"
 	}
@@ -407,6 +433,21 @@ func (c *Capturer) write(ctx context.Context, p Proposal, st Stretch, last Turn)
 	}
 	if c.mem == nil {
 		return out, nil
+	}
+	if p.Howto != nil {
+		mem, ok := c.mem.(HowtoMemory)
+		if !ok {
+			out.Outcome, out.Reason = Refused, "this memory keeps no how-tos"
+			return out, nil
+		}
+		saved, err := mem.SaveHowto(ctx, *p.Howto, e)
+		var refused *memory.HowtoError
+		if errors.As(err, &refused) {
+			out.Outcome, out.Reason = Refused, refused.Error()
+			return out, nil
+		}
+		out.State = string(saved.State)
+		return out, err
 	}
 	if v.Outcome == Until {
 		_, err := c.mem.AddNote(ctx, e)

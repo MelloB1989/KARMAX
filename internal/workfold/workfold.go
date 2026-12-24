@@ -60,6 +60,9 @@ type Verdict struct {
 	Lasts bool
 	Fact  string
 	Why   string
+	// Howto is the procedure the item carried out, when it will be done again;
+	// nil for none. It is kept whether or not a fact lasts.
+	Howto *memory.Howto
 }
 
 // Judge decides whether anything about a finished item lasts.
@@ -232,6 +235,11 @@ func (f *Folder) fold(ctx context.Context, it work.Item, res *Result) error {
 	if err := f.hit("after-claim"); err != nil {
 		return err
 	}
+	// Before the fact, whose memory is what tells a restart that this closing
+	// is written. Saved twice, a how-to is still one.
+	if err := f.howto(ctx, it, v.Howto); err != nil {
+		return err
+	}
 	if !v.Lasts || fact == "" {
 		return f.done(ctx, it, res, false)
 	}
@@ -249,6 +257,43 @@ func (f *Folder) fold(ctx context.Context, it work.Item, res *Result) error {
 	return f.finish(ctx, it, handle, res)
 }
 
+// howtoMemory is a Memory that keeps procedures.
+type howtoMemory interface {
+	SaveHowto(ctx context.Context, h memory.Howto, e memory.MemoryEntry) (memory.Saved, error)
+}
+
+// howto keeps the procedure an item carried out. One that memory refuses, or
+// that would hold a secret, is left out and does not stop the fold.
+func (f *Folder) howto(ctx context.Context, it work.Item, h *memory.Howto) error {
+	mem, ok := f.mem.(howtoMemory)
+	if h == nil || !ok || !memory.HowtosFromEnv() {
+		return nil
+	}
+	if text := h.Text() + "\n" + strings.Join(h.Examples, "\n"); safety.Mask(text) != text || len(safety.Secrets(text)) > 0 {
+		f.log.Warn("workfold: the how-to would keep a secret; folding without it", zap.String("item", it.ID))
+		return nil
+	}
+	_, err := mem.SaveHowto(ctx, *h, f.entry(it, ""))
+	var refused *memory.HowtoError
+	if errors.As(err, &refused) {
+		f.log.Warn("workfold: how-to left out", zap.String("item", it.ID), zap.Error(err))
+		return nil
+	}
+	return err
+}
+
+// entry is what an item teaches, told by the item.
+func (f *Folder) entry(it work.Item, content string) memory.MemoryEntry {
+	at := time.Unix(it.ClosedAt, 0)
+	if it.ClosedAt == 0 {
+		at = f.cfg.Now()
+	}
+	return memory.MemoryEntry{Role: Channel, Content: content, Category: "project", Importance: 3, OccurredAt: at,
+		Tags: []string{Channel},
+		Source: memory.Source{Channel: Channel, Boundary: it.Boundary, Audience: it.Audience, Item: it.ID,
+			MessageID: it.ClosedBy, At: at, Operator: true}}
+}
+
 // write saves the item's fact: an update of the item's memory from an
 // earlier closing, else a new one. same means another memory already says it.
 func (f *Folder) write(ctx context.Context, it work.Item, fact, why string) (handle string, same bool, err error) {
@@ -264,14 +309,8 @@ func (f *Folder) write(ctx context.Context, it work.Item, fact, why string) (han
 		// The update is this closing's memory now.
 		return h, false, nil
 	}
-	at := time.Unix(it.ClosedAt, 0)
-	if it.ClosedAt == 0 {
-		at = f.cfg.Now()
-	}
-	e := memory.MemoryEntry{Role: Channel, Content: fact, Category: "project", Importance: 3, OccurredAt: at,
-		Tags: []string{Tag(it.ID), closingTag(it), Channel},
-		Source: memory.Source{Channel: Channel, Boundary: it.Boundary, Audience: it.Audience, Item: it.ID,
-			MessageID: it.ClosedBy, At: at, Operator: true}}
+	e := f.entry(it, fact)
+	e.Tags = []string{Tag(it.ID), closingTag(it), Channel}
 	saved, err := f.mem.Save(ctx, e)
 	if err != nil {
 		return "", false, err
@@ -357,6 +396,11 @@ func (m ManagerMemory) Save(ctx context.Context, e memory.MemoryEntry) (memory.S
 func (m ManagerMemory) Update(ctx context.Context, handle, content string) error {
 	_, err := m.M.Correct(ctx, handle, content)
 	return err
+}
+
+// SaveHowto keeps a procedure.
+func (m ManagerMemory) SaveHowto(ctx context.Context, h memory.Howto, e memory.MemoryEntry) (memory.Saved, error) {
+	return m.M.SaveHowto(ctx, h, e)
 }
 
 func (m ManagerMemory) Tagged(ctx context.Context, tag string) ([]Held, error) {

@@ -25,6 +25,9 @@ type MemoryEntry struct {
 	// OccurredAt is when what the memory is about happened, when that differs
 	// from when it was recorded. Zero means CreatedAt.
 	OccurredAt time.Time `json:"occurred_at,omitempty"`
+	// Cues are requests this memory answers. Set, they replace the ones worked
+	// out from its text.
+	Cues []string `json:"cues,omitempty"`
 	// Source is where the memory came from. Every writer sets it: see SourceOf,
 	// SourceFrom and Internal. Without one it is the operator's only.
 	Source Source `json:"source,omitzero"`

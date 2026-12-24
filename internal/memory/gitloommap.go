@@ -174,6 +174,9 @@ func subjectOf(e MemoryEntry) string {
 // the phrasings a later question is matched against, which is how a memory
 // about "Omar Haddad" is found by someone asking "who runs delivery at Contoso".
 func cuesFor(e MemoryEntry) []string {
+	if len(e.Cues) > 0 {
+		return e.Cues
+	}
 	seen := map[string]bool{}
 	var cues []string
 	add := func(s string) {

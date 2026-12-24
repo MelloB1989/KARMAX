@@ -31,6 +31,7 @@ type ManagerFactory struct {
 	reconcile    Reconciler
 	reconcileCfg ReconcileConfig
 	scopes       Scoping
+	howtos       HowtoJudge
 }
 
 // UseNotes keeps memories that expire as notes of the record of live work,
@@ -43,6 +44,12 @@ func (f *ManagerFactory) UseNotes(n Notes) {
 // or nil, is off.
 func (f *ManagerFactory) UseReconciler(r Reconciler, cfg ReconcileConfig) {
 	f.each(func() { f.reconcile, f.reconcileCfg = r, cfg })
+}
+
+// UseHowtos has j tell whether a how-to is one memory already holds. Without
+// one only the same name is the same procedure.
+func (f *ManagerFactory) UseHowtos(j HowtoJudge) {
+	f.each(func() { f.howtos = j })
 }
 
 // UseScopes sets how Recall applies its rule. It starts as ScopesFromEnv.
@@ -64,6 +71,7 @@ func (f *ManagerFactory) settle(m *Manager) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.notes, m.reconcile, m.reconcileCfg, m.scopes = f.notes, f.reconcile, f.reconcileCfg, f.scopes
+	m.howtos = f.howtos
 	if m.remote != nil {
 		m.remote.out = f.out
 	}

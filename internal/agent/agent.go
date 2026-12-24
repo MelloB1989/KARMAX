@@ -1150,6 +1150,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 	if retrievedCtx == "" {
 		retrievedCtx = a.buildRelatedMemoryContext(memCtx, evt)
 	}
+	retrievedCtx += a.buildHowtoContext(memCtx, evt)
 
 	// Combine dynamic context and inject into the main session
 	// Identity first: it is what everything after it must not contradict.
@@ -2175,6 +2176,9 @@ func (a *Agent) runHarnessLoop(evt bus.Event) (bool, error) {
 	a.log.Info("running harness loop", zap.String("loop", loopName), zap.String("harness", harness))
 	ctx, cancel := context.WithTimeout(a.ctx, 9*time.Minute)
 	defer cancel()
+	if memory.HowtosFromEnv() {
+		ctx = memory.WithSource(ctx, a.memorySource(evt))
+	}
 
 	res, err := tool.Execute(ctx, map[string]any{"prompt": prompt})
 	if err != nil {

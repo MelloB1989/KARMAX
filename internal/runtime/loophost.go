@@ -586,6 +586,7 @@ func (k *loopKit) Observe(ctx context.Context, prompt string) (string, error) {
 // AskWithTools is Ask with tools lent to the agent for that turn — the way a
 // WASM workflow hands the agent its own tools to answer with.
 func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.Tool) (string, error) {
+	task := prompt
 	prompt = k.withIdentity(prompt)
 	ctx = memory.WithSource(ctx, k.source())
 	ag, ok := k.rt.agents.Get(k.agentID)
@@ -603,7 +604,7 @@ func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.
 		// and does not also replay the message into a second one.
 		k.rt.setTriggerOwner(k.loopName, k.trigger, req.ID)
 	}
-	out, calls, err := ag.ChatDetailed(ctx, prompt, lent)
+	out, calls, err := ag.ChatDetailed(ctx, k.howtoNote(ctx, task)+prompt, lent)
 	k.noteOwner(req)
 	if err != nil && req != nil && errors.Is(err, agent.ErrUnfinished) {
 		// The agent worked on it and could not finish, and no task could take
@@ -664,13 +665,17 @@ func isTransportFailure(err error) bool {
 }
 
 func (k *loopKit) Harness(ctx context.Context, prompt string) (string, error) {
-	return k.harness(ctx, k.withIdentity(prompt))
+	res, err := k.harnessWith(ctx, loopkit.HarnessSpec{Prompt: k.withIdentity(prompt), Ephemeral: true}, prompt)
+	if err != nil {
+		return "", err
+	}
+	return res.Output, nil
 }
 
 // harness runs a prompt that already carries the identity preamble — the
 // fallback path of Ask and Gateway, which added it themselves.
 func (k *loopKit) harness(ctx context.Context, prompt string) (string, error) {
-	res, err := k.harnessWith(ctx, loopkit.HarnessSpec{Prompt: prompt, Ephemeral: true})
+	res, err := k.harnessWith(ctx, loopkit.HarnessSpec{Prompt: prompt, Ephemeral: true}, "")
 	if err != nil {
 		return "", err
 	}
@@ -679,11 +684,14 @@ func (k *loopKit) harness(ctx context.Context, prompt string) (string, error) {
 
 // HarnessWith is Harness with a caller-chosen session and working directory.
 func (k *loopKit) HarnessWith(ctx context.Context, spec loopkit.HarnessSpec) (loopkit.HarnessResult, error) {
+	task := spec.Prompt
 	spec.Prompt = k.withIdentity(spec.Prompt)
-	return k.harnessWith(ctx, spec)
+	return k.harnessWith(ctx, spec, task)
 }
 
-func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec) (loopkit.HarnessResult, error) {
+// harnessWith runs a prompt. task is the work it asks for, "" for a question
+// that only fell back to the harness.
+func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec, task string) (loopkit.HarnessResult, error) {
 	if err := k.run.refusal("harness"); err != nil {
 		return loopkit.HarnessResult{}, err
 	}
@@ -698,7 +706,11 @@ func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec) (lo
 		// The run's own deadline is the limit, not a CLI turn's ten-minute
 		// default: a loop exists to do one job, and cutting its harness off
 		// with minutes of the run left only buys a retry of the same work.
-		Timeout: harnessBudget(ctx)}
+		Timeout: harnessBudget(ctx),
+		Task:    task, Question: task == ""}
+	if memory.HowtosFromEnv() {
+		ctx = memory.WithSource(ctx, k.source())
+	}
 	res, err := tool.Execute(ctx, map[string]any{
 		"prompt": spec.Prompt, "session_id": spec.SessionID,
 		"working_dir": spec.WorkingDir, "ephemeral": spec.Ephemeral,
