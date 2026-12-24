@@ -14,7 +14,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
-	"github.com/MelloB1989/karmax/internal/webhook/tracker"
+	"github.com/MelloB1989/karmax/internal/tracker"
 )
 
 // Review 6: a tracker webhook, checked against the operator's secret, is stored
