@@ -430,14 +430,6 @@ func (m *MainModelSession) ProcessMessageWithContextAndTools(ctx context.Context
 	return m.ProcessMessageWithTools(ctx, userMessage, lent)
 }
 
-// truncateForLog truncates a string for safe logging output.
-func truncateForLog(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + "..."
-}
-
 // Bare is one call on the session's model with no history, no tools and the
 // system prompt given, not the agent's: for a turn of somebody other than the
 // operator, which may be told nothing of theirs. Nothing is kept.

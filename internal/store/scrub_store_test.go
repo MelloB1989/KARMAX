@@ -77,7 +77,7 @@ var notScrubbed = map[string]string{
 	"memory_history":             "memory's own: it is told of the deletion",
 	"memory_links":               "memory's own: it is told of the deletion",
 	"memory_names":               "memory's own: it is told of the deletion",
-	"memory_outbox":              "memory's own: it is told of the deletion, but keeps a settled row for a week",
+	"memory_outbox":              "memory's own: it is told of the deletion, and a row that is done has no words",
 	"memory_rooms":               "memory's own: it is told of the deletion",
 	"memory_said":                "ids, paths and dates of notes; no words",
 	"memory_marks":               "memory's own, and only written with KARMAX_MEMORY_FACTS=mark, where memory is not told of a deletion: the words stay",

@@ -139,13 +139,22 @@ func changedOne(res sql.Result, err error) (bool, error) {
 // SentBetween is every message sent in that time, both ends included, oldest
 // first. Messages are dated in whole seconds.
 func (s *Store) SentBetween(from, to time.Time) ([]StoredChannelMessage, error) {
+	return s.messagesBetween("outbound", from, to)
+}
+
+// ReceivedBetween is SentBetween for the messages that came in.
+func (s *Store) ReceivedBetween(from, to time.Time) ([]StoredChannelMessage, error) {
+	return s.messagesBetween("inbound", from, to)
+}
+
+func (s *Store) messagesBetween(direction string, from, to time.Time) ([]StoredChannelMessage, error) {
 	from, to = from.UTC().Truncate(time.Second), to.UTC().Truncate(time.Second)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	// A second more at each end: how a time is compared with a date that was
 	// written as text is the driver's.
 	rows, err := s.query(`SELECT channel_id, channel_type, content, created_at FROM channel_messages
-WHERE direction = 'outbound' AND created_at >= ? AND created_at <= ? ORDER BY created_at`, from.Add(-time.Second), to.Add(time.Second))
+WHERE direction = ? AND created_at >= ? AND created_at <= ? ORDER BY created_at`, direction, from.Add(-time.Second), to.Add(time.Second))
 	if err != nil {
 		return nil, err
 	}

@@ -111,7 +111,7 @@ func TestAHardFloorApprovalReachesWhatsApp(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("sent %d, want 1", len(got))
 	}
-	for _, want := range []string{"Approval needed: Pay invoice", "pay 5", "payments or spending money", "Proposal id: p-1", "To approve it, write exactly: yes "} {
+	for _, want := range []string{"Approval needed: Pay invoice", "pay 5", "payments or spending money", "Proposal id: p-1", "\n\nReply: yes "} {
 		if !strings.Contains(got[0], want) {
 			t.Errorf("approval text %q missing %q", got[0], want)
 		}
@@ -370,10 +370,14 @@ func TestProposalDecideGateAndExecution(t *testing.T) {
 		t.Fatal(id, err)
 	}
 	var gotID, gotDec, gotBy string
-	if p, _ := s.GetProposal(id); p != nil {
-		keepShown(t, s, *p)
+	p, _ := s.GetProposal(id)
+	if p == nil {
+		t.Fatal("no proposal")
 	}
-	tool := &proposalDecideTool{store: s, msg: said10("yes", time.Now()), decide: func(p store.StoredProposal, d, n, by string) error {
+	keepShown(t, s, *p)
+	// Nothing classified it off the hard floor, so the yes names the code its
+	// message showed.
+	tool := &proposalDecideTool{store: s, msg: said10("yes "+answerCode(*p), time.Now()), decide: func(p store.StoredProposal, d, n, by string) error {
 		gotID, gotDec, gotBy = p.ID, d, by
 		return s.DecideProposalBy(p.ID, "approved", n, by)
 	}}

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/MelloB1989/karmax/internal/withheld"
 	"math"
 	"strings"
 	"time"
@@ -149,12 +150,12 @@ func (s *Store) WriteFate(read FateRead, ids []string, w FateWrite) error {
 		}
 		if m := w.Insert; m != nil {
 			if _, err := q.Exec(`INSERT INTO channel_messages (id, channel_id, channel_type, sender_id, sender_name, direction, content, reply_to_id, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				m.ID, m.ChannelID, m.ChannelType, m.SenderID, m.SenderName, m.Direction, m.Content, m.ReplyToID, m.Metadata); err != nil {
+				m.ID, m.ChannelID, m.ChannelType, m.SenderID, m.SenderName, m.Direction, withheld.Stored(m.Content, m.Direction == "outbound"), m.ReplyToID, m.Metadata); err != nil {
 				return fmt.Errorf("save channel message: %w", err)
 			}
 		}
 		if w.Content != nil && found {
-			if _, err := q.Exec(`UPDATE channel_messages SET content = ? WHERE channel_id = ? AND id = ?`, *w.Content, k.Chat, orig.ID); err != nil {
+			if _, err := q.Exec(`UPDATE channel_messages SET content = ? WHERE channel_id = ? AND id = ?`, withheld.Stored(*w.Content, orig.Direction == "outbound"), k.Chat, orig.ID); err != nil {
 				return err
 			}
 		}
