@@ -3,6 +3,7 @@ package work_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -638,5 +639,32 @@ func TestADismissedFaultStaysAway(t *testing.T) {
 	ev.ID = "d2"
 	if p := must(checker.Create(ctx, ev, nil))(t); p.Item.ID != it.ID || !p.Reopened {
 		t.Errorf("%+v", p)
+	}
+}
+
+// A person joined the work of two pull requests, and it was finished. When it
+// comes back it is one with the live work on either of them.
+func TestWorkOfTwoPullRequestsIsOneWithEither(t *testing.T) {
+	t.Parallel()
+	pr := func(id, account string, n int) work.Event {
+		ev := mailOn(id, account, id)
+		ev.Refs = []work.Ref{{Kind: work.RefPR, Key: fmt.Sprintf("org/repo#%d", n)}}
+		return ev
+	}
+	for _, live := range []int{1, 2} {
+		e, _ := worktest.New(t)
+		must(e.SetMapping(ctx, work.AccountKey("mail", "a"), "alpha"))(t)
+		both := attachOrCreate(t, e, pr("m1", "b", 1)).Item
+		must(e.Join(ctx, attachOrCreate(t, e, pr("m2", "b", 2)).Item.ID, both.ID, operator))(t)
+		must(e.Finish(ctx, work.Finish{Item: both.ID, By: operator, Outcome: "merged"}))(t)
+		on := attachOrCreate(t, e, pr("m3", "a", live)).Item
+		must(e.Claim(ctx, work.Claim{Item: on.ID, By: task("t1")}))(t)
+		must(e.SetMapping(ctx, work.AccountKey("mail", "b"), "alpha"))(t)
+
+		p := attachOrCreate(t, e, pr("m4", "a", 3-live))
+		its := liveIn(t, e, "alpha")
+		if len(its) != 1 || its[0].Count != 4 || its[0].ID != follow(t, e, p.Item.ID).ID || !slices.Contains(its[0].Owner.Sessions, "t1") {
+			t.Errorf("PR %d is live, and two items stand for it: %+v", live, its)
+		}
 	}
 }

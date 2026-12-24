@@ -41,8 +41,9 @@ const (
 
 // foundBefore are worlds that showed a fault, played every time. What they
 // showed has a test of its own too, since the interleaving is never the same:
-// TestUntoldOwnersDoNotEndAnEpoch and TestAJoinCarriesADeadOwner.
-var foundBefore = []uint64{1798075023016188207, 1798075023016188360}
+// TestUntoldOwnersDoNotEndAnEpoch, TestAJoinCarriesADeadOwner and
+// TestWorkOfTwoPullRequestsIsOneWithEither.
+var foundBefore = []uint64{1798075023016188207, 1798075023016188360, 1798079415679713532}
 
 func TestRandomWork(t *testing.T) {
 	if s := os.Getenv("KARMAX_WORK_SEED"); s != "" {

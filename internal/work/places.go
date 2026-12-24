@@ -734,7 +734,10 @@ func (t *tx) bring(into *Item, r store.WorkRefRow, from string) error {
 		}
 	case fact && How(row.How) != Judged && into.Status.Live() && has.Status != Folding && !t.lapsed(has):
 		same := !t.apart(into, has)
-		if same {
+		if same && r.Kind != RefPR && r.Kind != RefAlarm {
+			// A thread can have the work of two PRs in it. The same PR is the
+			// same work, whatever else either of them stands for: into may not
+			// have got back all its refs yet.
 			theirs, err := t.refsOf(has)
 			if err != nil {
 				return err
