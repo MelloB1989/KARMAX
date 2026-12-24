@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"github.com/google/uuid"
@@ -489,7 +490,12 @@ func (m *Manager) SendFile(producer, channelID, target, path string) error {
 	if !ok {
 		return fmt.Errorf("channel %s not found", channelID)
 	}
-	data, err := os.ReadFile(path)
+	f, err := fsscope.OpenToSend(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}

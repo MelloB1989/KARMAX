@@ -235,6 +235,9 @@ type KarmaxCoreConfig struct {
 	// OAuthCallbackHost is the host in that URL. Defaults to 127.0.0.1; set it
 	// to "localhost" for a provider that refuses the bare-IP form.
 	OAuthCallbackHost string `yaml:"oauth_callback_host"`
+	// NeverSend are files and folders that are never sent to anybody, on top
+	// of credentials and KARMAX's own state (internal/fsscope/send.go).
+	NeverSend []string `yaml:"never_send"`
 }
 
 // VoiceConfig says which voice integrations place and hold calls. With none
