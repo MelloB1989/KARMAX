@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/toolscope"
@@ -244,6 +245,7 @@ type turnRegistration struct {
 	tools   map[string]tools.Tool
 	actor   func() string
 	source  memory.Source
+	circle  *circle.Circle // whom the turn answers, when it says
 	guard   Guard
 	expires time.Time
 
@@ -285,6 +287,9 @@ func registerTurnTools(ctx context.Context, ts []tools.Tool, actor func() string
 	_, _ = rand.Read(buf)
 	token := hex.EncodeToString(buf)
 	reg := &turnRegistration{tools: map[string]tools.Tool{}, actor: actor, source: memory.SourceFrom(ctx), guard: guardFrom(ctx), expires: time.Now().Add(turnTTL)}
+	if c, ok := circle.From(ctx); ok {
+		reg.circle = &c
+	}
 	// Keyed canonically, so a model that writes comms_send for comms.send
 	// still reaches it — and still cannot reach anything it was not granted.
 	for _, t := range ts {
@@ -338,6 +343,9 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 		ctx = connectorkit.WithActor(ctx, actor)
 	}
 	ctx = memory.WithSource(ctx, reg.source)
+	if reg.circle != nil {
+		ctx = circle.With(ctx, *reg.circle)
+	}
 	if verr := tools.ValidateInput(t.Manifest(), input); verr != nil {
 		return tools.ErrorResult(verr), nil
 	}
@@ -345,7 +353,7 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 	var res tools.ToolResult
 	var err error
 	refused := true
-	if why := toolscope.Refuse(ctx, t.Manifest().Name, input); why != "" {
+	if why := toolscope.RefuseTool(ctx, t.Manifest(), input); why != "" {
 		res = tools.ErrorResult(fmt.Errorf("%s: %s", name, why))
 	} else if gerr := reg.guard.refuses(t); gerr != nil {
 		res = tools.ErrorResult(gerr)
@@ -376,7 +384,12 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 func (s *Session) PrimeTurn(note string) func(context.Context) error {
 	if e, ok := s.eng.(*anthropicEngine); ok {
 		// Nothing to start, but a connection to open and a prompt to cache.
-		return e.warm
+		return func(ctx context.Context) error {
+			if err := circle.Allow(ctx, "model "+s.cfg.Kind, s.reach(nil)); err != nil {
+				return err
+			}
+			return e.warm(ctx)
+		}
 	}
 	if !IsClaudeCode(s.cfg.Provider) {
 		return nil
@@ -385,6 +398,9 @@ func (s *Session) PrimeTurn(note string) func(context.Context) error {
 	prompt := s.composeClaudeCodePrompt(key, note, "", nil)
 	kind := s.cfg.Kind
 	return func(ctx context.Context) error {
+		if err := circle.Allow(ctx, "model "+kind, circle.Whole); err != nil {
+			return err
+		}
 		run := claudeCodeRunner()
 		if run == nil {
 			return errors.New("claude-code provider is not available in this process")

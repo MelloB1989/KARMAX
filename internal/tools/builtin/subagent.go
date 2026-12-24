@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/google/uuid"
@@ -121,7 +122,7 @@ func (t *SubagentTool) Execute(ctx context.Context, input map[string]any) (tools
 
 	if background {
 		for _, task := range tasks {
-			t.start(task, true, grant)
+			t.start(ctx, task, true, grant)
 		}
 		return tools.SuccessResult(map[string]any{
 			"status": "started",
@@ -160,12 +161,15 @@ func (t *SubagentTool) Execute(ctx context.Context, input map[string]any) (tools
 }
 
 // start launches a child in the background, detached from the caller's turn.
-func (t *SubagentTool) start(task string, announce bool, grant []tools.Tool) {
+func (t *SubagentTool) start(caller context.Context, task string, announce bool, grant []tools.Tool) {
 	go func() {
 		// Not the turn's context: the turn ends long before this does, which is
 		// the entire point of running it in the background.
 		ctx, cancel := context.WithTimeout(context.Background(), childTimeout)
 		defer cancel()
+		if c, ok := circle.From(caller); ok {
+			ctx = circle.With(ctx, c)
+		}
 
 		answer, err := t.run(ctx, task, grant)
 		if !announce || t.Publish == nil {
@@ -181,7 +185,7 @@ func (t *SubagentTool) start(task string, announce bool, grant []tools.Tool) {
 		} else {
 			payload["status"], payload["output"] = "completed", answer
 		}
-		_ = t.Publish(bus.NewEvent(bus.EventDelegationDone, t.AgentID, payload))
+		_ = t.Publish(bus.NewEvent(bus.EventDelegationDone, t.AgentID, circle.Carry(ctx, payload)).By(bus.CauseSetter))
 	}()
 }
 

@@ -30,7 +30,7 @@ type LoadToolTool struct {
 
 func (t *LoadToolTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "tools.load",
+		Name: "tools.load", StartsNothing: true,
 		Description: "Request the full definition of a tool listed in your tool index so you can call it. " +
 			"Use this the moment you decide a task needs a tool you do not already have: name it here, and it becomes available immediately. " +
 			"You can ask for several at once. Tools you already hold do not need loading.",

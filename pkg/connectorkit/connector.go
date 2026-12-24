@@ -207,7 +207,10 @@ type Tool struct {
 	Description string
 	// Parameters is a JSON Schema object.
 	Parameters json.RawMessage
-	Call       func(ctx context.Context, c Credentials, input map[string]any) (any, error)
+	// StartsNothing is tools.ToolManifest's: no call can start code, a model,
+	// a session or a shell.
+	StartsNothing bool
+	Call          func(ctx context.Context, c Credentials, input map[string]any) (any, error)
 }
 
 // SourceKind says how a source learns that something happened.

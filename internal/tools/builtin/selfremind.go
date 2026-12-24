@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/clock"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -35,7 +36,7 @@ type SelfRemindTool struct {
 
 func (t *SelfRemindTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "self.remind",
+		Name: "self.remind", StartsNothing: true,
 		Description: "Wake YOURSELF later with an instruction — the note comes back to you, not to the operator's phone. " +
 			"Use it to follow up on something you are waiting for: 'in 2h, check whether Omer replied about the APK'. " +
 			"It survives a restart and fires once. For a reminder the OPERATOR should see on their phone, use reminder.add instead; " +
@@ -80,7 +81,7 @@ func (t *SelfRemindTool) Execute(ctx context.Context, input map[string]any) (too
 		// The prompt rides in the payload so the turn it wakes reads as an
 		// instruction rather than as raw machine state — extractLoopPrompt
 		// picks "prompt" up and renders it as the task.
-		Payload: memory.CarrySource(ctx, map[string]any{"prompt": prompt, "source": "self.remind"}),
+		Payload: circle.Carry(ctx, memory.CarrySource(ctx, map[string]any{"prompt": prompt, "source": "self.remind"})),
 	}); err != nil {
 		return tools.ErrorResult(fmt.Errorf("could not arm the timer: %w", err)), nil
 	}

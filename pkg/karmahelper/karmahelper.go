@@ -14,6 +14,7 @@ import (
 
 	"github.com/MelloB1989/karma/ai"
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/toolscope"
@@ -89,6 +90,10 @@ type SessionConfig struct {
 	// Whole makes a reply cut off at the output cap an error instead of a
 	// reply: half an answer that is parsed is worse than none.
 	Whole bool
+	// Cut says that nothing of the operator's is in the session's prompt or its
+	// conversation: what is there is of whoever it answers. Only such a session,
+	// with tools that start nothing, may answer somebody else (internal/circle).
+	Cut bool
 	// OnUsage sees this session's own model calls with the model that actually
 	// answered, in addition to the package meter.
 	OnUsage func(Usage)
@@ -240,6 +245,7 @@ type callRecorder struct {
 	once bool // see SessionConfig.Once
 	// source is where the current turn came from.
 	source memory.Source
+	circle *circle.Circle
 	// guard is asked before each of the current turn's tools (WithGuard).
 	guard Guard
 }
@@ -285,7 +291,10 @@ func (c *callRecorder) from(ctx context.Context) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.source, c.guard = memory.SourceFrom(ctx), guardFrom(ctx)
+	c.source, c.guard, c.circle = memory.SourceFrom(ctx), guardFrom(ctx), nil
+	if who, ok := circle.From(ctx); ok {
+		c.circle = &who
+	}
 }
 
 // sourced is a tool's context with the turn's source put back.
@@ -295,6 +304,9 @@ func (c *callRecorder) sourced(ctx context.Context) context.Context {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.circle != nil {
+		ctx = circle.With(ctx, *c.circle)
+	}
 	return memory.WithSource(ctx, c.source)
 }
 
@@ -450,6 +462,9 @@ func (s *Session) ChatWithExtraTools(ctx context.Context, userMessage string, ex
 // eventually use, whatever the instructions around it say. A pass that must not
 // speak is handed no way to speak.
 func (s *Session) ChatWithTurnTools(ctx context.Context, userMessage string, extra []tools.Tool, withhold map[string]bool) (string, []ToolCallRecord, TokenInfo, error) {
+	if err := circle.Allow(ctx, "model "+s.cfg.Kind, s.reach(extra)); err != nil {
+		return "", nil, TokenInfo{}, err
+	}
 	if IsClaudeCode(s.cfg.Provider) {
 		return s.chatViaClaudeCode(ctx, userMessage, turnToolSet(s.tools, extra, withhold))
 	}
@@ -458,6 +473,20 @@ func (s *Session) ChatWithTurnTools(ctx context.Context, userMessage string, ext
 	}
 	turnTools := turnToolSet(s.tools, extra, withhold)
 	return s.chat(ctx, userMessage, buildEngine(s.cfg, turnTools, s.rec, s.currentActor), turnTools)
+}
+
+// reach is what a turn of this session lets its model touch. A Claude Code
+// session has a shell, whatever its caller says.
+func (s *Session) reach(extra []tools.Tool) circle.Reach {
+	if !s.cfg.Cut || IsClaudeCode(s.cfg.Provider) {
+		return circle.Whole
+	}
+	for _, t := range append(append([]tools.Tool(nil), s.tools...), extra...) {
+		if !t.Manifest().StartsNothing {
+			return circle.Whole
+		}
+	}
+	return circle.Cut
 }
 
 func (s *Session) chat(ctx context.Context, userMessage string, kai engine, turnTools []tools.Tool) (string, []ToolCallRecord, TokenInfo, error) {
@@ -1214,7 +1243,7 @@ func execTool(ctx context.Context, t tools.Tool, input map[string]any, rec *call
 	var result tools.ToolResult
 	var err error
 	refused := true
-	if why := toolscope.Refuse(ctx, manifest.Name, input); why != "" {
+	if why := toolscope.RefuseTool(ctx, manifest, input); why != "" {
 		result = tools.ErrorResult(fmt.Errorf("%s: %s", manifest.Name, why))
 	} else if err = rec.refuses(t); err == nil {
 		refused = false

@@ -15,6 +15,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/broker"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/safety"
@@ -345,7 +346,7 @@ type connectorTool struct {
 
 func (t *connectorTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name:        t.tool.Name,
+		Name: t.tool.Name, StartsNothing: t.tool.StartsNothing,
 		Description: t.tool.Description,
 		Parameters:  comms.RepeatParam(t.tool.Name, t.tool.Parameters),
 	}
@@ -445,7 +446,7 @@ func (h *Host) deliveryHandler(id string, src connectorkit.EventSource) http.Han
 			return
 		}
 		for _, p := range payloads {
-			if err := h.publish(id, src, p); err != nil {
+			if err := h.publish(id, src, p, bus.Signed(src.Verify != nil)); err != nil {
 				http.Error(w, "could not record the event", http.StatusInternalServerError)
 				return
 			}
@@ -460,7 +461,7 @@ func (h *Host) deliveryHandler(id string, src connectorkit.EventSource) http.Han
 // Anything a stranger typed — an issue body, a comment, a commit message —
 // reaches a prompt eventually, so it is marked as data here rather than at
 // every place that later reads it.
-func (h *Host) publish(id string, src connectorkit.EventSource, payload map[string]any) error {
+func (h *Host) publish(id string, src connectorkit.EventSource, payload map[string]any, cause bus.Cause) error {
 	fenced := make(map[string]any, len(payload)+2)
 	source := fmt.Sprintf("%s (%v)", id, payload["url"])
 	for k, v := range payload {
@@ -469,6 +470,12 @@ func (h *Host) publish(id string, src connectorkit.EventSource, payload map[stri
 			continue
 		}
 		fenced[k] = v
+	}
+	if _, chat := bus.ConversationOf(bus.Event{Payload: fenced}); chat && cause == bus.CauseOperator {
+		cause = bus.CauseSource // somebody's words in a chat: the chat decides
+	}
+	if circle.Gated() {
+		bus.DropReserved(fenced) // the connector's fields are data, never KARMAX's own marks
 	}
 	fenced["connector"] = id
 	fenced["source"] = src.ID
@@ -483,7 +490,7 @@ func (h *Host) publish(id string, src connectorkit.EventSource, payload map[stri
 		kind = k
 	}
 
-	if err := h.bus.Publish(bus.NewEvent(bus.EventKind(kind), "", fenced)); err != nil {
+	if err := h.bus.Publish(bus.NewEvent(bus.EventKind(kind), "", fenced).By(cause)); err != nil {
 		h.log.Error("connector event could not be recorded",
 			zap.String("connector", id), zap.Error(err))
 		return err
@@ -543,7 +550,8 @@ func (h *Host) poll(ctx context.Context, id string, src connectorkit.EventSource
 		}
 		published := true
 		for _, p := range events {
-			if err := h.publish(id, src, p); err != nil {
+			// Fetched with the operator's own credentials.
+			if err := h.publish(id, src, p, bus.CauseOperator); err != nil {
 				published = false
 				break
 			}

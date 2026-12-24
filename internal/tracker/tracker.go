@@ -165,7 +165,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if memory.LiveFromEnv() {
 		payload[PayloadStateAt], payload[PayloadState] = n.StateAt, n.State
 	}
-	if err := h.bus.Publish(bus.NewEvent(EventKind, h.cfg.AgentID, payload)); err != nil {
+	if err := h.bus.Publish(bus.NewEvent(EventKind, h.cfg.AgentID, payload).By(bus.Signed(h.cfg.Secret != ""))); err != nil {
 		h.log.Error("tracker event could not be recorded",
 			zap.String("source", n.Source), zap.Error(err))
 	}

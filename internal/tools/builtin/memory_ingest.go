@@ -45,7 +45,7 @@ func (t *MemoryIngestTool) managerFor(ctx context.Context, input map[string]any)
 
 func (t *MemoryIngestTool) Manifest() tools.ToolManifest {
 	m := tools.ToolManifest{
-		Name:        "memory.ingest",
+		Name: "memory.ingest", StartsNothing: true,
 		Description: "Save durable information to long-term memory: facts about the operator, decisions, project state, preferences, people, commitments — anything worth recalling across conversations. Duplicates are detected automatically. Set 'importance' so it ranks correctly, 'pinned' for facts that must never be forgotten, and 'ttl_days' for facts that expire (e.g. a temporary plan).",
 		Parameters: json.RawMessage(`{
 			"type": "object",

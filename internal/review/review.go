@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -163,7 +164,7 @@ func (r *Reviewer) Tick(ctx context.Context) error {
 
 	var resp string
 	if r.cfg.Ask != nil {
-		if reply, ok := r.cfg.Ask(ctx, "review", judgePrompt+"\n\n"+question); ok {
+		if reply, ok := r.cfg.Ask(circle.Own(ctx, circle.ByUpkeep), "review", judgePrompt+"\n\n"+question); ok {
 			resp = reply
 		}
 	}
@@ -173,7 +174,7 @@ func (r *Reviewer) Tick(ctx context.Context) error {
 			Provider: r.cfg.Provider, Model: r.cfg.Model, MaxTokens: 400,
 			SystemPrompt: judgePrompt, FallbackModels: r.cfg.Fallbacks,
 		}, nil)
-		resp, _, _, err = sess.Chat(ctx, question)
+		resp, _, _, err = sess.Chat(circle.Own(ctx, circle.ByUpkeep), question)
 		if err != nil {
 			return fmt.Errorf("review judge: %w", err)
 		}

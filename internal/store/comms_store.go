@@ -30,6 +30,27 @@ type StoredChannelMessage struct {
 	CreatedAt   time.Time
 }
 
+// ChatsSince are the chats with a message since then, by type and id alone.
+func (s *Store) ChatsSince(since time.Time) ([]StoredChannelMessage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT DISTINCT channel_type, channel_id FROM channel_messages WHERE created_at >= ? ORDER BY channel_type, channel_id`,
+		since.UTC().Truncate(time.Second))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StoredChannelMessage
+	for rows.Next() {
+		var m StoredChannelMessage
+		if err := rows.Scan(&m.ChannelType, &m.ChannelID); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) SaveChannel(ch StoredChannel) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

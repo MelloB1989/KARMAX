@@ -57,7 +57,16 @@ func (a *Agent) IsOperatorChat(channel, kind, chat string) bool {
 // InOperatorChat is IsOperatorChat for the chat an event names.
 func (a *Agent) InOperatorChat(evt bus.Event) bool {
 	str := func(k string) string { v, _ := evt.Payload[k].(string); return v }
+	if a.circles() && !directChat(evt) {
+		return false // with KARMAX_PEOPLE on a group is a group, listed or not
+	}
 	return a.IsOperatorChat(str("karmax_channel_id"), str("channel_type"), str("channel_id"))
+}
+
+// directChat reports whether an event's chat is known to be with one person.
+func directChat(evt bus.Event) bool {
+	str := func(k string) string { v, _ := evt.Payload[k].(string); return v }
+	return str("audience") == "dm" || comms.PrivateChat(str("channel_type"), str("channel_id"))
 }
 
 // SetPeople installs the directory that decides who a message is from by its

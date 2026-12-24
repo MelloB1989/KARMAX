@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -196,13 +197,13 @@ func (mg *Merger) Tick(ctx context.Context) (int, error) {
 	question := fmt.Sprintf("Subject: %s\nEntries:\n%s", bestKey, sb.String())
 	var resp string
 	if mg.cfg.Ask != nil {
-		if reply, ok := mg.cfg.Ask(ctx, "memory-merge", mergePrompt+"\n\n"+question); ok {
+		if reply, ok := mg.cfg.Ask(circle.Own(ctx, circle.ByUpkeep), "memory-merge", mergePrompt+"\n\n"+question); ok {
 			resp = reply
 		}
 	}
 	if strings.TrimSpace(resp) == "" {
 		var err error
-		resp, _, _, err = sess.Chat(ctx, question)
+		resp, _, _, err = sess.Chat(circle.Own(ctx, circle.ByUpkeep), question)
 		if err != nil {
 			return 0, fmt.Errorf("merge model: %w", err)
 		}

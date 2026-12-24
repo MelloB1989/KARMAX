@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karma/models"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -150,7 +151,7 @@ func (sm *SummaryModel) summarize(ctx context.Context, transcript string) (strin
 		before.Messages = append([]models.AIMessage(nil), before.Messages...)
 		defer func() { sm.session.SetHistory(before) }()
 	}
-	summary, _, _, err := sm.session.Chat(ctx, "Summarize the following conversation history:\n\n"+transcript)
+	summary, _, _, err := sm.session.Chat(circle.Own(ctx, circle.ByUpkeep), "Summarize the following conversation history:\n\n"+transcript)
 	return summary, err
 }
 

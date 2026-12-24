@@ -62,7 +62,7 @@ func (t *memSearchTool) searchIn(ctx context.Context) []*memory.Manager {
 
 func (t *memSearchTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "mem_search",
+		Name: "mem_search", StartsNothing: true,
 		Description: "Semantic search over the operator's long-term memory (facts, decisions, projects, people, tasks, preferences). " +
 			"Run several focused queries with different keywords to be thorough.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","description":"default 12"},"since":{"type":"string","description":"Only memories whose subject happened on or after this date or RFC 3339 time."},"until":{"type":"string","description":"Only memories whose subject happened on or before this date or RFC 3339 time."},"chat":{"type":"string","description":"Only memories learned in this chat id."},"person":{"type":"string","description":"Only memories learned from this person id."}},"required":["query"]}`),
@@ -165,7 +165,7 @@ type memRecentTool struct{ mem *memory.Manager }
 
 func (t *memRecentTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name:        "mem_recent",
+		Name: "mem_recent", StartsNothing: true,
 		Description: "Return the most recently stored memory entries — the freshest 'hot' context about what's currently going on.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer","description":"default 15"}}}`),
 	}
@@ -191,7 +191,7 @@ type pageIndexTool struct{ mem *memory.Manager }
 
 func (t *pageIndexTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name:        "tree_search",
+		Name: "tree_search", StartsNothing: true,
 		Description: "Search the page-index tree (the structured/categorized index of memory) for matching nodes and their summaries.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","description":"default 10"}},"required":["query"]}`),
 	}
@@ -226,7 +226,7 @@ type treeNavigateTool struct{ mem *memory.Manager }
 
 func (t *treeNavigateTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "tree_navigate",
+		Name: "tree_navigate", StartsNothing: true,
 		Description: "Traverse the memory TREE one level at a time to reach a specific memory. " +
 			"Call with node_id empty or 'root' to see the top-level categories (with how many memories each holds). " +
 			"Call with a category node_id (e.g. 'cat:project') to list the memories under it. " +

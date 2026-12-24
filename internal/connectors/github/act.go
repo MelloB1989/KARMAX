@@ -73,14 +73,14 @@ const (
 func (a *Actor) Tools() []connectorkit.Tool {
 	return []connectorkit.Tool{
 		{
-			Name: "github.accounts",
+			Name: "github.accounts", StartsNothing: true,
 			Description: "The GitHub accounts the operator is logged in to on this machine (through gh), and whether each works. " +
 				"With a repo, also which account would act there.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{` + repoParam + `,` + accountParam + `}}`),
 			Call:       a.accountsTool,
 		},
 		{
-			Name: "github.read",
+			Name: "github.read", StartsNothing: true,
 			Description: "Read an issue or pull request as the right account: state, labels, the latest comments, and for a pull request " +
 				"its head, mergeability, reviews, failing checks and review-thread comments (with ids to reply to). diff=true adds the diff.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{` + repoParam + `,` + numberParam + `,` + accountParam + `,
@@ -89,7 +89,7 @@ func (a *Actor) Tools() []connectorkit.Tool {
 			Call: a.read,
 		},
 		{
-			Name: "github.reply",
+			Name: "github.reply", StartsNothing: true,
 			Description: "Comment on an issue or pull request as the operator, from the right account. With in_reply_to (a review " +
 				"comment id from github.read), replies in that review thread instead.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{` + repoParam + `,` + numberParam + `,` + accountParam + `,
@@ -98,7 +98,7 @@ func (a *Actor) Tools() []connectorkit.Tool {
 			Call: a.reply,
 		},
 		{
-			Name:        "github.review",
+			Name: "github.review", StartsNothing: true,
 			Description: "Submit a pull request review as the operator, from the right account: APPROVE, REQUEST_CHANGES or COMMENT.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{` + repoParam + `,` + numberParam + `,` + accountParam + `,
 				"event":{"type":"string","enum":["APPROVE","REQUEST_CHANGES","COMMENT"]},
@@ -107,7 +107,7 @@ func (a *Actor) Tools() []connectorkit.Tool {
 			Call: a.review,
 		},
 		{
-			Name: "github.merge",
+			Name: "github.merge", StartsNothing: true,
 			Description: "Merge a pull request as the operator, from the right account. Uses a method the repository allows unless one " +
 				"is given; pass sha (the head you reviewed) so nothing pushed since is merged unseen. It never deletes the branch.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{` + repoParam + `,` + numberParam + `,` + accountParam + `,

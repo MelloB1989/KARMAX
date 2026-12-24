@@ -13,6 +13,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/browser"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -188,7 +189,7 @@ func backgroundTurnEvent(key, kind string, t harness.Turn) bus.Event {
 	if t.Err != nil {
 		payload["error"] = t.Err.Error()
 	}
-	return bus.NewEvent(bus.EventHarnessBackgroundTurn, strings.TrimPrefix(key, "agent:"), payload)
+	return bus.NewEvent(bus.EventHarnessBackgroundTurn, strings.TrimPrefix(key, "agent:"), payload).By(bus.CauseRecord)
 }
 
 // harnessPolicies turns the configured kinds into the supervisor's policies.
@@ -221,7 +222,7 @@ func (rt *KarmaxRuntime) auditHarnessTool(sessionKey string, tc harness.ToolCall
 		"tool":    "harness:" + tc.Name,
 		"session": sessionKey,
 		"command": tc.Command,
-	}))
+	}).By(bus.CauseRecord))
 }
 
 // WorkActorEnv tells `karmax work` which session runs it, as "kind:session".
@@ -807,6 +808,7 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 		got, err := harnessTurnOf(turn, err)
 		if err == nil && got.Available {
 			h.circles.through()
+			h.circles.words.Over()
 			return got, nil
 		}
 		// Never the agent's fallback, whatever failed (unavailable, a crash,
@@ -824,7 +826,16 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 		if cause == nil {
 			cause = errors.New(got.Reason)
 		}
-		h.circles.failed(cause)
+		if !errors.Is(cause, circle.ErrCantNow) { // that one was told as it is
+			h.circles.failed(cause)
+		}
+		if circle.IsAsking(ctx) {
+			got.Available = false
+			return got, fmt.Errorf("%w: %v", circle.ErrCantNow, cause)
+		}
+		if !h.circles.words.First(c) {
+			return agent.HarnessTurn{Available: true}, nil // they were told
+		}
 		return agent.HarnessTurn{Available: true, Text: circleCantNow}, nil
 	}
 	prompt := h.prompts[key]
@@ -960,6 +971,11 @@ func harnessKindOf(def agent.AgentDef) string {
 func (rt *KarmaxRuntime) harnessAnswer(ctx context.Context, key, prompt string) (string, bool) {
 	if rt == nil || rt.harness == nil {
 		return "", false
+	}
+	if rt.circles != nil {
+		// What it reads may quote anybody, so it has no tool.
+		turn, err := rt.circles.cut(circle.Own(ctx, circle.ByUpkeep), key, "summary", prompt)
+		return turn.Text, err == nil && strings.TrimSpace(turn.Text) != ""
 	}
 	turn, err := rt.harness.Send(ctx, key, "summary", prompt)
 	if err != nil || strings.TrimSpace(turn.Text) == "" {

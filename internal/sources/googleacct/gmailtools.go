@@ -42,7 +42,7 @@ type mailReadTool struct{ base }
 
 func (t *mailReadTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "gmail.read",
+		Name: "gmail.read", StartsNothing: true,
 		Description: "Read an email, or a whole thread, with its text, from one of the operator's Gmail accounts. A gmail " +
 			"event carries only the sender, subject and Gmail's snippet; read the body here before answering or acting " +
 			"on it. Pass message_id for one message or thread_id for the conversation (both are in the event's data).",
@@ -128,7 +128,7 @@ type mailReplyTool struct{ base }
 
 func (t *mailReplyTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "gmail.reply",
+		Name: "gmail.reply", StartsNothing: true,
 		Description: "Reply to an email AS THE OPERATOR, from the Gmail account it arrived on, inside its thread (Gmail " +
 			"shows it as part of the conversation). Pass the message_id answered (or the thread_id, to answer its latest " +
 			"message). It goes to whoever the message asks replies to go to; reply_all also writes to everyone else on " +
@@ -170,7 +170,7 @@ type mailSendTool struct{ base }
 
 func (t *mailSendTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "gmail.send",
+		Name: "gmail.send", StartsNothing: true,
 		Description: "Send a new email AS THE OPERATOR from one of their Gmail accounts. To answer an email, use " +
 			"gmail.reply instead, which keeps the thread. Plain text, in the operator's own voice. The operator is " +
 			"told afterwards what was sent.",
@@ -215,7 +215,7 @@ type mailLabelTool struct{ base }
 
 func (t *mailLabelTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "gmail.label",
+		Name: "gmail.label", StartsNothing: true,
 		Description: "Organise the operator's mail: add or remove labels (by name; one that does not exist is made), " +
 			"archive (out of the inbox) and mark read or unread — on one message or a whole thread. It cannot trash, " +
 			"delete or mark spam: those are the operator's call, so ask them.",

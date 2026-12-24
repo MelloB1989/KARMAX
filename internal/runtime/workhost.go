@@ -310,7 +310,7 @@ func (rt *KarmaxRuntime) wakeAgentOn(id, job, prompt, about, answers string) err
 	if answers != "" {
 		payload[agent.WorkAnswersKey] = answers
 	}
-	ev := bus.NewEvent(bus.EventScheduledJob, rt.loopDefaultAgent, payload)
+	ev := bus.NewEvent(bus.EventScheduledJob, rt.loopDefaultAgent, payload).By(bus.CauseSetter)
 	if id != "" {
 		ev.ID = id
 	}

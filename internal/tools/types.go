@@ -18,6 +18,11 @@ type ToolManifest struct {
 	// reaches nobody. A turn that failed having called only such tools may
 	// run again. Unset, the tool counts as acting.
 	ReadOnly bool `json:"read_only,omitempty"`
+	// StartsNothing says that no call of the tool can start code, a model, a
+	// session, a shell or a phone call that a model speaks in. Only such a tool
+	// may be used for somebody other than the operator (internal/toolscope): one
+	// that does not say it is the operator's alone. Not part of the API.
+	StartsNothing bool `json:"-"`
 }
 
 type ToolResult struct {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/sources"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
@@ -379,7 +380,7 @@ func (a *Agent) probeModel(b *turnBatch) error {
 	if brain == nil {
 		return errors.New("there is no model")
 	}
-	ctx, cancel := context.WithTimeout(a.ctx, laneProbeTime)
+	ctx, cancel := context.WithTimeout(circle.Own(a.runCtx(), circle.ByUpkeep), laneProbeTime)
 	defer cancel()
 	l := a.laneSet()
 	l.mu.Lock()

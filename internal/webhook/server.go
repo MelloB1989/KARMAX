@@ -161,7 +161,7 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		"body":       string(body),
 
 		bus.PayloadSenderVerified: signed,
-	})
+	}).By(bus.Signed(signed))
 
 	if route.BusEvent != "" {
 		evt.Kind = bus.EventKind(route.BusEvent)

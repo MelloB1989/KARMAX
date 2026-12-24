@@ -23,7 +23,7 @@ type WhatsAppSendMediaTool struct {
 
 func (t *WhatsAppSendMediaTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "whatsapp.send_media",
+		Name: "whatsapp.send_media", StartsNothing: true,
 		Description: "Send a file (image, PDF, Excel/CSV, doc, video, audio) as a WhatsApp media message to a chat. " +
 			"Provide a LOCAL file path (e.g. one you created via claude_code.call, or downloaded). Optionally include a caption. " +
 			"Use this to deliver documents, screenshots, reports, or generated files to the operator or a contact.",

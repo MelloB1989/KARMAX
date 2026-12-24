@@ -22,7 +22,7 @@ import (
 func (c *Connector) Tools() []connectorkit.Tool {
 	return []connectorkit.Tool{
 		{
-			Name: "slack.post",
+			Name: "slack.post", StartsNothing: true,
 			Description: "Post a message to a Slack channel the agent was NOT spoken to in. " +
 				"To reply where you were addressed, answer normally instead — that goes back to " +
 				"the right thread on its own.",
@@ -38,7 +38,7 @@ func (c *Connector) Tools() []connectorkit.Tool {
 			Call: post,
 		},
 		{
-			Name:        "slack.channels",
+			Name: "slack.channels", StartsNothing: true,
 			Description: "List Slack channels the bot can see. Use to turn a channel name into an id.",
 			Parameters: json.RawMessage(`{
 				"type":"object",
@@ -47,7 +47,7 @@ func (c *Connector) Tools() []connectorkit.Tool {
 			Call: channels,
 		},
 		{
-			Name:        "slack.user",
+			Name: "slack.user", StartsNothing: true,
 			Description: "Look up a Slack user by id, returning their real name and email where visible.",
 			Parameters: json.RawMessage(`{
 				"type":"object",
@@ -57,7 +57,7 @@ func (c *Connector) Tools() []connectorkit.Tool {
 			Call: user,
 		},
 		{
-			Name: "slack.history",
+			Name: "slack.history", StartsNothing: true,
 			Description: "Read recent messages from a Slack channel, oldest last. Use to catch up on " +
 				"what was said somewhere before answering about it.",
 			Parameters: json.RawMessage(`{

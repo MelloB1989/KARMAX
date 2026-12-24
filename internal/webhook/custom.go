@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tracker"
 	"go.uber.org/zap"
@@ -107,6 +108,10 @@ func (d *CustomDispatcher) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	payload := decode(body)
+	wrapped := circle.Gated()
+	if wrapped {
+		payload = map[string]any{bus.PayloadPosted: payload}
+	}
 	payload["_webhook"] = ep.Slug
 	payload[bus.PayloadSenderVerified] = ep.Secret != "" // verify checked it; the body has no say
 	payload["_received_at"] = time.Now().UTC().Format(time.RFC3339)
@@ -117,7 +122,11 @@ func (d *CustomDispatcher) serve(w http.ResponseWriter, r *http.Request) {
 	// Published as the operator's chosen kind, which is the point: the recipe
 	// subscriber matches on kind and fires the workflow, and no agent is woken
 	// to read a payload a workflow can handle on its own.
-	if err := d.bus.Publish(bus.NewEvent(bus.EventKind(ep.EventKind), ep.AgentID, payload)); err != nil {
+	evt := bus.NewEvent(bus.EventKind(ep.EventKind), ep.AgentID, payload).By(bus.Signed(ep.Secret != ""))
+	if wrapped {
+		evt = evt.Wrap()
+	}
+	if err := d.bus.Publish(evt); err != nil {
 		d.record(ep, r, "error", "could not publish the event: "+err.Error(), body)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -137,7 +146,7 @@ func (d *CustomDispatcher) serve(w http.ResponseWriter, r *http.Request) {
 			agentPayload[k] = v
 		}
 		agentPayload["event_kind"] = ep.EventKind
-		if err := d.bus.Publish(bus.NewEvent(bus.EventUserDefined, ep.AgentID, agentPayload)); err != nil {
+		if err := d.bus.Publish(bus.NewEvent(bus.EventUserDefined, ep.AgentID, agentPayload).By(bus.Signed(ep.Secret != ""))); err != nil {
 			d.log.Warn("webhook event published but not delivered to the agent",
 				zap.String("slug", ep.Slug), zap.String("agent", ep.AgentID), zap.Error(err))
 		}

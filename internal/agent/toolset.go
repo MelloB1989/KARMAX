@@ -172,6 +172,9 @@ const maxToolLoadRounds = 2
 func (a *Agent) loadRequestedTools(ctx context.Context, session *MainModelSession,
 	response string, calls []karmahelper.ToolCallRecord, withhold map[string]bool) (string, []karmahelper.ToolCallRecord) {
 
+	if colleague(ctx) {
+		return response, calls // session is the operator's
+	}
 	for round := 0; round < maxToolLoadRounds; round++ {
 		want := requestedTools(calls)
 		if len(want) == 0 {

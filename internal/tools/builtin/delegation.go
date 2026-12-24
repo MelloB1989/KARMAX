@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/google/uuid"
@@ -103,6 +104,9 @@ func (t *ClaudeCodeTool) runDelegation(jobID string, input map[string]any, promp
 	// point of running this after the turn is over.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
+	if c, ok := circle.Carried(input); ok {
+		ctx = circle.With(ctx, c)
+	}
 	if memory.HowtosFromEnv() {
 		if _, ok := input[memory.PayloadSource]; ok {
 			ctx = memory.WithSource(ctx, memory.SourceOf(bus.Event{Kind: bus.EventTimerFired, Payload: input}))
@@ -140,10 +144,11 @@ func (t *ClaudeCodeTool) runDelegation(jobID string, input map[string]any, promp
 		}
 	}
 	payload["status"] = status
+	payload = circle.Carry(ctx, payload)
 	if t.Publish == nil {
 		return
 	}
-	evt := bus.NewEvent(bus.EventDelegationDone, t.AgentID, payload)
+	evt := bus.NewEvent(bus.EventDelegationDone, t.AgentID, payload).By(bus.CauseSetter)
 	evt.ID = DelegationEventID(jobID)
 	if err := t.Publish(evt); err != nil {
 		// The work happened; only the announcement failed. The row stays open,
@@ -190,6 +195,9 @@ func ResumeDelegations(base ClaudeCodeTool) int {
 	}
 	n := 0
 	for _, row := range rows {
+		if base.Hold != nil && base.Hold(row) {
+			continue
+		}
 		jobID := strings.TrimPrefix(row.ID, "delegation-")
 		t := base
 		t.AgentID = row.AgentID
@@ -200,6 +208,9 @@ func ResumeDelegations(base ClaudeCodeTool) int {
 		var input map[string]any
 		if err := json.Unmarshal([]byte(row.Progress), &input); err != nil || input == nil {
 			input = map[string]any{"prompt": row.Goal}
+		}
+		if c, ok := circle.Decode(row.Circle); ok {
+			input = circle.Carry(circle.With(context.Background(), c), input)
 		}
 		prompt := row.Goal
 		if sid := row.SessionKey; looksLikeUUID(sid) && sessionCreated(sid) {

@@ -53,7 +53,7 @@ type CapabilitiesTool struct {
 
 func (t *CapabilitiesTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "karmax.capabilities",
+		Name: "karmax.capabilities", StartsNothing: true,
 		Description: "List what you can actually do: your tools (which you hold and which you must load first), " +
 			"the loops and recipes running on this instance, and any that have gone quiet. " +
 			"Check here before telling the operator you cannot do something — you may have the tool and not be holding it.",

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/comms/whatsapp"
 	"github.com/MelloB1989/karmax/internal/harness"
@@ -109,7 +110,7 @@ func (w *brainWatch) onTurn(key, kind string, err error) {
 
 // probe pings the harness on the cheapest kind, for when nothing else is talking to it.
 func (w *brainWatch) probe(ctx context.Context, h brainMonitorSender) {
-	turn, err := h.Send(ctx, brainMonitorKey, brainMonitorKind, brainMonitorPrompt)
+	turn, err := h.Send(circle.Own(ctx, circle.ByUpkeep), brainMonitorKey, brainMonitorKind, brainMonitorPrompt)
 	if err == nil && strings.TrimSpace(turn.Text) == "" {
 		err = errors.New("the harness returned an empty reply")
 	}
