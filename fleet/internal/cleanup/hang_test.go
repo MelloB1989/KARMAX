@@ -175,3 +175,44 @@ func TestAHungDockerEndsTheScript(t *testing.T) {
 		t.Error("docker still runs")
 	}
 }
+
+// The end of a script leaves its helper the time to kill a git that does not
+// end as asked: a helper killed first leaves that git running, and nobody to stop it.
+func TestTheScriptsEndEndsAGitThatIgnoresIt(t *testing.T) {
+	repo, dir := hangingGit(t, stubborn)
+	limits(t, safegit.Options{MaxTime: 2 * time.Second}) // git's grace too
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for !exists(filepath.Join(dir, "child")) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if _, err := RunHost(ctx, HostGit+`sgit -C "$1" status`, repo); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error %v", err)
+	}
+	for _, f := range []string{"git", "child"} {
+		if runs(t, filepath.Join(dir, f)) {
+			b, _ := os.ReadFile(filepath.Join(dir, f))
+			if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); pid > 1 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+			t.Errorf("the %s still runs", f)
+		}
+	}
+}
+
+// A git the box itself stopped at its limit ends the script as one stopped here does.
+func TestAGitTheBoxStoppedEndsTheScript(t *testing.T) {
+	repo, dir := hangingGit(t, "exit 0")
+	docker := filepath.Join(dir, "docker")
+	if err := os.WriteFile(docker, []byte("#!/bin/sh\ncase $1 in inspect) exit 1 ;; exec) echo half; exit 137 ;; esac\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	limits(t, safegit.Options{Untrusted: []string{dir}, Box: safegit.Box{Docker: []string{docker}, Image: "img-stopped", User: "1000:1000"}})
+	_, err := RunHost(context.Background(), HostGit+`sgit -C "$1" status; sleep 0.3; touch "$2/later"`, repo, dir)
+	if !errors.As(err, new(*safegit.LimitError)) || !strings.Contains(err.Error(), "git status in "+repo) || exists(dir+"/later") {
+		t.Errorf("error %v, went on: %v", err, exists(dir+"/later"))
+	}
+}
