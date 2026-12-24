@@ -1,0 +1,326 @@
+package memory
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/store"
+	"go.uber.org/zap"
+)
+
+// Every way to read memory says what is outdated of it. A new method of Reader
+// or Manager that hands out memory fails TestEveryReaderIsListed until it is
+// here: under a probe, or in unmarkedReads with the reason it needs none.
+
+// unmarkedReads are the methods that hand out something of a memory without the marks.
+var unmarkedReads = map[string]string{
+	"Reader.AsStored":             "word for word, for comparing notes; the scan test lists its callers",
+	"Reader.History":              "what a memory used to say, which is its whole point; the scan test lists its callers",
+	"Manager.Marks":               "the marks themselves, both sentences with their days",
+	"Manager.FactsFrom":           "the facts of one source, to be forgotten",
+	"Manager.FindDuplicates":      "compares notes; nothing outside this package calls it",
+	"Manager.Save":                "what became of a write",
+	"Manager.ReplaceFact":         "what became of a write",
+	"Manager.AddNote":             "the note just written, for the work record",
+	"Manager.SourceOfFacts":       "where facts came from, not what they say",
+	"Manager.ReadProfile":         "the profile, which is no note and is never marked",
+	"Manager.ProfileSections":     "the same",
+	"Manager.ProfileSectionNamed": "the same",
+	"Manager.ProfilePath":         "a path",
+	"Manager.Namespace":           "a name",
+	"Manager.RemoteStatus":        "the state of the store",
+	"Manager.Export":              "a copy of the local rows for the operator, word for word",
+}
+
+// asNobody are the methods of Manager that are the Reader's of another name.
+var asNobody = map[string]string{"Search": "Search", "SearchWith": "Search", "SearchSemantic": "Search", "SearchSemanticWith": "Search",
+	"Answer": "Ask", "Recent": "Recent", "Survey": "Survey", "Older": "Older", "Load": "Load", "Graph": "Graph", "History": "History"}
+
+type probe func(ctx context.Context, m *Manager, handles []string) (string, error)
+
+func shownOf[T any](all []T, err error, of func(T) string) (string, error) {
+	var out []string
+	for _, x := range all {
+		out = append(out, of(x))
+	}
+	return strings.Join(out, "\n"), err
+}
+
+func entryText(e MemoryEntry) string           { return e.Content }
+func hitText(r SearchResult) string            { return r.Entry.Content + "\n" + r.Excerpt }
+func rowText(e store.StoredMemoryEntry) string { return e.Content }
+func nodeText(n store.PageIndexNode) string    { return n.Title + "\n" + n.Summary + "\n" + n.SearchText }
+func plainOf(m *Manager) Reader                { return m.As(TheOperator) }
+
+// remoteReads are the probes with GitLoom as the store, and localReads those
+// of the local rows.
+var remoteReads = map[string]probe{
+	"Manager.Recall": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		got, err := m.Recall(ctx, Query{Text: kiteAsk, TopK: 5}, TheOperator)
+		return shownOf(got.Results, err, hitText)
+	},
+	"Reader.Search": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).Search(ctx, Query{Text: "Kite stages", TopK: 5, Exact: true})
+		return shownOf(got, err, hitText)
+	},
+	"Reader.Ask": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).Ask(ctx, kiteAsk, 5)
+		if errors.Is(err, ErrNoAgent) { // the caller searches instead
+			return "", nil
+		}
+		return got.Answer, err
+	},
+	"Reader.Recent": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).Recent(ctx, 5)
+		return shownOf(got, err, entryText)
+	},
+	"Reader.Survey": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).Survey(ctx, 5)
+		return shownOf(got, err, entryText)
+	},
+	"Reader.Older": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).Older(ctx, time.Now().Add(1000*time.Hour), 5)
+		return shownOf(got, err, entryText)
+	},
+	"Reader.Load": func(ctx context.Context, m *Manager, handles []string) (string, error) {
+		var all []MemoryEntry
+		for _, h := range handles {
+			e, err := plainOf(m).Load(ctx, h)
+			if err != nil {
+				return "", err
+			}
+			if e != nil {
+				all = append(all, *e)
+			}
+		}
+		return shownOf(all, nil, entryText)
+	},
+	"Reader.Graph": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		g, err := plainOf(m).Graph(ctx, 5)
+		if err != nil || g == nil {
+			return "", err
+		}
+		out := ""
+		for _, n := range g.Nodes {
+			out += n.Title + "\n" + n.Content + "\n"
+		}
+		return out, nil
+	},
+}
+
+var localReads = map[string]probe{
+	"Reader.Rows": func(_ context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).Rows(5)
+		return shownOf(got, err, rowText)
+	},
+	"Reader.FindRows": func(_ context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).FindRows("alder", 5)
+		return shownOf(got, err, rowText)
+	},
+	"Reader.Nodes": func(_ context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).Nodes("alder", 5)
+		return shownOf(got, err, nodeText)
+	},
+	"Reader.NodesUnder": func(_ context.Context, m *Manager, _ []string) (string, error) {
+		var out string
+		seen := map[string]bool{}
+		var walk func(id string) error
+		walk = func(id string) error {
+			if seen[id] {
+				return nil
+			}
+			seen[id] = true
+			got, err := plainOf(m).NodesUnder(id)
+			for _, n := range got {
+				out += nodeText(n) + "\n"
+				if err := walk(n.NodeID); err != nil {
+					return err
+				}
+			}
+			return err
+		}
+		err := walk("root")
+		return out, err
+	},
+	"Reader.Node": func(_ context.Context, m *Manager, handles []string) (string, error) {
+		out := ""
+		for _, h := range handles {
+			n, _, err := plainOf(m).Node(h)
+			if err != nil {
+				return "", err
+			}
+			out += nodeText(n) + "\n"
+		}
+		return out, nil
+	},
+	"Reader.Tree": func(_ context.Context, m *Manager, _ []string) (string, error) {
+		tree, err := plainOf(m).Tree()
+		return strings.ReplaceAll(tree, `","`, "\n"), err
+	},
+}
+
+func TestEveryReaderIsListed(t *testing.T) {
+	have := map[string]bool{}
+	for _, typ := range []reflect.Type{reflect.TypeFor[Reader](), reflect.TypeFor[*Manager]()} {
+		for i := range typ.NumMethod() {
+			fn := typ.Method(i)
+			name := strings.TrimPrefix(typ.String(), "*")
+			name = strings.TrimPrefix(name, "memory.") + "." + fn.Name
+			hands := typ == reflect.TypeFor[Reader]() || fn.Name == "Export"
+			for j := range fn.Type.NumOut() {
+				hands = hands || handsText(fn.Type.Out(j), nil)
+			}
+			if !hands || fn.Name == "As" {
+				continue
+			}
+			have[name] = true
+			_, remote := remoteReads[name]
+			_, local := localReads[name]
+			same := typ != reflect.TypeFor[Reader]() && asNobody[fn.Name] != ""
+			if !remote && !local && !same && unmarkedReads[name] == "" {
+				t.Errorf("%s hands out memory and is not known here: go through markEntries and give it a probe, or say in unmarkedReads why it needs neither", name)
+			}
+		}
+	}
+	for name := range unmarkedReads {
+		if !have[name] {
+			t.Errorf("unmarkedReads lists %s, which is no reader any more", name)
+		}
+	}
+}
+
+// handsText reports a type that can carry the text of a memory.
+func handsText(t reflect.Type, seen []reflect.Type) bool {
+	if t == reflect.TypeFor[error]() || t == reflect.TypeFor[time.Time]() || slices.Contains(seen, t) {
+		return false
+	}
+	seen = append(seen, t)
+	switch t.Kind() {
+	case reflect.String, reflect.Interface:
+		return true
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+		return handsText(t.Elem(), seen)
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if t.Field(i).IsExported() && handsText(t.Field(i).Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// leaks are the lines that tell the outdated sentence as if it were so.
+func leaks(text string) (out []string) {
+	for _, l := range strings.Split(text, "\n") {
+		if i := strings.Index(l, "on alder"); i >= 0 && !strings.Contains(l[:i], earlierUntil) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func TestEveryReaderTellsWhatIsOutdated(t *testing.T) {
+	ctx := context.Background()
+	b := newMarks(t)
+	b.say("m1", onAlder, b.clock.now().Add(-48*time.Hour))
+	b.settle()
+	b.say("m2", onBirch, b.clock.now())
+	b.settle()
+	var handles []string
+	older := ""
+	b.st.set(func() {
+		for p, doc := range b.st.files {
+			handles = append(handles, p)
+			if strings.Contains(doc, onAlder) {
+				older = p
+			}
+		}
+	})
+	b.st.extra = func(w http.ResponseWriter, r *http.Request) bool {
+		q := r.URL.Query()
+		var nodes, hits []any
+		for p, doc := range b.st.files {
+			title := "Kite"
+			if p == older {
+				title = onAlder
+			}
+			nodes = append(nodes, map[string]any{"path": p, "tier": "facts", "kind": "context", "title": title})
+			hits = append(hits, map[string]any{"path": p, "content": doc, "score": 0.5,
+				"related": []any{map[string]any{"path": older, "label": "about", "snippet": onAlder}}})
+		}
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1/graph"):
+			writeJSON(w, map[string]any{"nodes": nodes})
+		case q.Get("mode") == "agentic":
+			writeJSON(w, map[string]any{"answer": onAlder, "memories": hits})
+		case strings.HasPrefix(r.URL.Path, "/v1/retrieve") && q.Get("q") != "":
+			writeJSON(w, map[string]any{"memories": hits, "rank": "fused"})
+		default:
+			return false
+		}
+		return true
+	}
+	run := func(m *Manager, probes map[string]probe, handles []string) {
+		for name, read := range probes {
+			got, err := read(ctx, m, handles)
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			if name != "Reader.Ask" && !strings.Contains(got, "alder") {
+				t.Errorf("%s does not show the outdated sentence at all, so this proves nothing:\n%s", name, got)
+			}
+			if l := leaks(got); len(l) > 0 {
+				t.Errorf("%s tells what is outdated as if it were so: %q", name, l)
+			}
+		}
+	}
+	run(b.m, remoteReads, handles)
+
+	m := localManager(t)
+	m.facts = &facts{FactsConfig: FactsConfig{Mode: FactsMark, People: newOffice(), Now: b.clock.now}, db: m.db, log: zap.NewNop(), spaces: map[string]*space{}}
+	m.reconcile = &slotJudge{}
+	handles = nil
+	for i, text := range []string{onAlder, onBirch} {
+		if _, err := m.Save(ctx, b.note(fmt.Sprint("l", i), text, b.clock.now().Add(time.Duration(i-2)*time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := m.db.ListMemoryEntries(m.namespace, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		handles = append(handles, r.ID)
+	}
+	m.rebuildTree()
+	run(m, localReads, handles)
+}
+
+// What a reader was shown and writes back is the note again, without what was
+// said about it.
+func TestAMarkIsNotWrittenBack(t *testing.T) {
+	b := newMarks(t)
+	b.say("m1", onAlder, b.clock.now().Add(-48*time.Hour))
+	b.say("m2", onBirch, b.clock.now())
+	b.settle()
+	var shown string
+	for _, r := range b.outRig.recall(kiteAsk, TheOperator).Results {
+		if strings.Contains(r.Entry.Content, earlierUntil) {
+			shown = r.Entry.Content
+		}
+	}
+	if shown == "" {
+		t.Fatal("nothing is shown as outdated")
+	}
+	if got := b.m.masked(shown); strings.Contains(got, earlierUntil) || strings.Contains(got, "now:") || !strings.Contains(got, onAlder) {
+		t.Errorf("written back as %q, from %q", got, shown)
+	}
+}

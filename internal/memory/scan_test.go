@@ -35,6 +35,12 @@ var exempt = []string{
 	"cmd/karmax/migrate_cmd.go runMigration", // moves the rows themselves
 }
 
+// asStored may read memory without what the marks say of it (Reader.AsStored
+// and History). None of them may tell it to anybody as what is so.
+var asStored = []string{
+	"internal/memmerge/merge.go listEntries", // compares notes with one another
+}
+
 // sourceless build a MemoryEntry with content and no Source, and are not
 // writes of something new.
 var sourceless = []string{
@@ -46,8 +52,8 @@ var sourceless = []string{
 
 // scan type-checks every package that uses memory and reports, by file and
 // function, the calls that read a Manager directly and the entries built
-// without a source.
-func scan(t *testing.T) (readers, unsourced []string) {
+// without a source, and those that read memory word for word.
+func scan(t *testing.T) (readers, unsourced, raw []string) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +98,7 @@ func scan(t *testing.T) (readers, unsourced []string) {
 	}
 	database := types.NewPointer(st.Scope().Lookup("Store").Type())
 	manager := types.NewPointer(mem.Scope().Lookup("Manager").Type())
+	reader := mem.Scope().Lookup("Reader").Type()
 	entry := mem.Scope().Lookup("MemoryEntry").Type()
 	reads := readMethods(mem, manager)
 
@@ -126,6 +133,9 @@ func scan(t *testing.T) (readers, unsourced []string) {
 						if types.Identical(s.Recv(), database) && slices.Contains(storeReads, n.Sel.Name) {
 							readers = append(readers, where)
 						}
+						if types.Identical(s.Recv(), reader) && slices.Contains([]string{"AsStored", "History"}, n.Sel.Name) {
+							raw = append(raw, where)
+						}
 						if !reads[n.Sel.Name] {
 							return true
 						}
@@ -143,7 +153,7 @@ func scan(t *testing.T) (readers, unsourced []string) {
 			}
 		}
 	}
-	return readers, unsourced
+	return readers, unsourced, raw
 }
 
 type mapped struct {
@@ -213,7 +223,8 @@ func TestMemoryIsReadThroughRecallAndWrittenWithASource(t *testing.T) {
 	if testing.Short() {
 		t.Skip("lists and type-checks the repository")
 	}
-	readers, unsourced := scan(t)
+	readers, unsourced, raw := scan(t)
 	check(t, readers, append(exempt, memory.Unconverted...), "reads memory without saying who asks: use Manager.As or Manager.Recall")
 	check(t, unsourced, sourceless, "builds a memory without a Source: use memory.SourceFrom, SourceOf, ChatSource or Internal")
+	check(t, raw, asStored, "reads memory without what the marks say of it: use another method of Reader, or say in asStored why not")
 }

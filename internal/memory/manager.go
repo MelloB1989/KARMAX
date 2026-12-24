@@ -253,7 +253,7 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 // masked is a text without the credentials in it. What may be one and may as
 // well be ordinary stays, and is only told of.
 func (m *Manager) masked(text string) string {
-	text = safety.Mask(text)
+	text = safety.Mask(m.asWritten(text))
 	if found := safety.Suspected(text); len(found) > 0 {
 		m.log.Info("memory: a fact holds what may be a credential; it is kept as it is", zap.Strings("rules", found))
 	}

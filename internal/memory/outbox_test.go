@@ -19,6 +19,7 @@ import (
 
 // outStore is a GitLoom that can be slow, down, forgetful or picky, by hand.
 type outStore struct {
+	extra func(w http.ResponseWriter, r *http.Request) bool // answers what the rest of this does not
 	mu    sync.Mutex
 	files map[string]string
 	// held keeps accepted writes back until apply; lose drops the next n.
@@ -74,6 +75,9 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.down {
 		fail(http.StatusServiceUnavailable, "down")
+		return
+	}
+	if s.extra != nil && s.extra(w, r) {
 		return
 	}
 	q := r.URL.Query()

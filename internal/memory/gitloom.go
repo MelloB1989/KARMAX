@@ -944,6 +944,7 @@ func (g *gitloomBackend) hits(cctx context.Context, mems []gitloom.Memory) []Sea
 		entry.CreatedAt, entry.OccurredAt = stamp(m.CreatedAt, m.Created), m.OccurredAt
 		// Relationships come back with the memory, so the agent sees the
 		// cluster (a person → their employer → the deal) without another call.
+		var related []string
 		if len(m.Related) > 0 {
 			var b strings.Builder
 			b.WriteString(entry.Content)
@@ -956,6 +957,7 @@ func (g *gitloomBackend) hits(cctx context.Context, mems []gitloom.Memory) []Sea
 				if _, ok := g.asKnown(r.Path, r.Snippet, time.Time{}); !ok {
 					continue
 				}
+				related = append(related, r.Path)
 				b.WriteString(relationMark)
 				if r.Label != "" {
 					b.WriteString(r.Label + ": ")
@@ -972,6 +974,7 @@ func (g *gitloomBackend) hits(cctx context.Context, mems []gitloom.Memory) []Sea
 			Entry:   entry,
 			Score:   m.Score,
 			Excerpt: truncate(excerpt, 200),
+			related: related,
 		})
 	}
 	settleTies(out)

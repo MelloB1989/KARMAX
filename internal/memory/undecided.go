@@ -459,7 +459,6 @@ func (m *Manager) besides(ctx context.Context, f *facts, e MemoryEntry) (v verdi
 	m.mu.Unlock()
 	if f.Mode == FactsMark { // a note is a few sentences, and each is compared
 		cfg.Candidates *= 2
-		how.may = reachOf(e)
 	}
 	how.near = append([]held{}, m.near(ctx, e, cfg.Candidates, how.may)...)
 	if endsExactly() {

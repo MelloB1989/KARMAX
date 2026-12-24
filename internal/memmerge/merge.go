@@ -450,21 +450,7 @@ func (mg *Merger) listEntries(ctx context.Context) ([]store.StoredMemoryEntry, e
 	if mg.mem == nil {
 		return nil, errors.New("no memory to merge")
 	}
-	if mg.mem.HasRemote() {
-		remote, err := mg.mem.As(memory.TheOperator).Survey(ctx, 2000)
-		if err != nil {
-			return nil, fmt.Errorf("survey memory: %w", err)
-		}
-		out := make([]store.StoredMemoryEntry, 0, len(remote))
-		for _, e := range remote {
-			out = append(out, store.StoredMemoryEntry{
-				ID: e.ID, Content: e.Content, Category: e.Category,
-				Importance: e.Importance, Pinned: e.Pinned,
-			})
-		}
-		return out, nil
-	}
-	entries, err := mg.mem.As(memory.TheOperator).Rows(2000)
+	entries, err := mg.mem.As(memory.TheOperator).AsStored(ctx, 2000)
 	if err != nil {
 		return nil, fmt.Errorf("list entries: %w", err)
 	}
