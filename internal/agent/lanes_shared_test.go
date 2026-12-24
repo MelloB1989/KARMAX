@@ -274,33 +274,6 @@ func TestOneBadEventFailsAlone(t *testing.T) {
 	}
 }
 
-// When nothing works, taking the burst apart stops early and fails it whole.
-func TestABurstThatCannotWorkFailsWithoutARunEach(t *testing.T) {
-	var told atomic.Int32
-	r := laneAgent(t, "0s", func(a *Agent) {
-		a.SetStatusSend(func(_, _, _ string) error { told.Add(1); return nil })
-	})
-	release := r.busyWith()
-	var evs []bus.Event
-	for i := range 64 {
-		evs = append(evs, says(operatorChat, fmt.Sprintf("part %d", i)))
-	}
-	r.send(evs...)
-	r.waitScreened(64)
-	r.failOn("")
-	release()
-	r.waitIdle()
-	if got := r.statuses(evs); got[store.TurnFailed] != 64 {
-		t.Fatalf("%v", got)
-	}
-	if n := len(r.session.turns()); n > 10 {
-		t.Fatalf("%d turns to find out", n)
-	}
-	if n := told.Load(); n < 1 || n > 2 {
-		t.Fatalf("the operator was told %d times", n)
-	}
-}
-
 // A turn that did something before it failed is not run again.
 func TestAFailedTurnThatActedIsNotRepeated(t *testing.T) {
 	r := laneAgent(t, "0s", nil)

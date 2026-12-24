@@ -1,0 +1,223 @@
+package agent
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/store"
+	"go.uber.org/zap"
+)
+
+// What a failed turn had done.
+//
+// A turn that sent or changed anything is not run again, whole or in part:
+// doing it over is worse than leaving it. What it did is kept with its lane,
+// and the next turn there starts with that in front of it.
+
+// turnDid is what one failed turn had done, and what it was about.
+type turnDid struct {
+	At    time.Time        `json:"at"`
+	About []string         `json:"about"`
+	Sent  []store.TurnSend `json:"sent,omitempty"`
+	Ran   []string         `json:"ran,omitempty"`
+}
+
+const (
+	laneDidState = "did:" // and the lane
+	laneDidKept  = 3      // failed turns remembered per lane
+)
+
+// whatItDid finds what a turn that failed had done since started. acted is also
+// true when there is no telling: only a turn known to have done nothing may
+// run again. older is what was on record as sent when it began.
+func (l *lanes) whatItDid(b *turnBatch, started time.Time, older map[string]bool, cause error) (did *turnDid, acted bool) {
+	var f *turnFailure
+	if !errors.As(cause, &f) {
+		return nil, true
+	}
+	did = &turnDid{At: started, Ran: describeCalls(f.calls, maxDoneLines)}
+	for _, w := range b.events[:min(len(b.events), 10)] {
+		did.About = append(did.About, truncateStr(eventHeadline(w.evt), 200))
+	}
+	recorded, err := l.st.TurnSends(b.id)
+	if err != nil {
+		return did, true
+	}
+	for _, s := range recorded {
+		if s.Status != store.SendFailed && s.CreatedAt.UnixMilli() >= started.UnixMilli() {
+			did.Sent = append(did.Sent, s)
+		}
+	}
+	made := &turnBatch{id: b.id, sends: did.Sent}
+	rows, err := l.sentDuring(b.id, started)
+	if err != nil {
+		return did, true
+	}
+	for _, r := range rows {
+		if older[r.ID] {
+			continue
+		}
+		if confirmed, _ := made.confirm(r); !confirmed {
+			made.sends = append(made.sends, sendOf(r))
+		}
+	}
+	did.Sent = made.sends
+	return did, len(f.calls) > 0 || len(did.Sent) > 0
+}
+
+// sentDuring is what is on record as sent since a turn began, by any route, but
+// for what other turns are on record as sending, and what is no agent's.
+func (l *lanes) sentDuring(batchID string, started time.Time) ([]store.StoredChannelMessage, error) {
+	rows, err := l.a.store.ListOutboundSince(started, 50)
+	if err != nil {
+		return nil, err
+	}
+	// The record is kept to the second, so it can show the answer of the turn
+	// before, which went out as this one began, and it shows what turns beside
+	// this one said. What other turns are on record as sending is theirs. A
+	// turn records a send just before it makes it, hence the second of grace.
+	others, err := l.st.OtherSends(batchID, started.Truncate(time.Second).Add(-time.Second))
+	if err != nil {
+		return nil, err
+	}
+	theirs := map[string]int{}
+	for _, s := range others {
+		theirs[s.Chat+"\x00"+s.Content]++
+	}
+	var out []store.StoredChannelMessage
+	for _, r := range rows {
+		if k := r.ChannelID + "\x00" + truncateStr(r.Content, laneSendLength); theirs[k] > 0 {
+			theirs[k]--
+			continue
+		}
+		if comms.IsAnswerProducer(r.SenderID) && strings.TrimSpace(r.Content) != ackMessage {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func sendOf(r store.StoredChannelMessage) store.TurnSend {
+	return store.TurnSend{ChannelID: strings.TrimSpace(channelLabel(r.ChannelType) + " " + r.SenderName),
+		Chat: r.ChannelID, Content: truncateStr(r.Content, laneSendLength), Status: store.SendSent}
+}
+
+// remember keeps what a failed turn did for the next turn of its lanes.
+func (l *lanes) remember(b *turnBatch, d *turnDid) {
+	if d == nil {
+		return
+	}
+	l.mu.Lock()
+	for _, q := range b.lanes {
+		kept := append(l.did[q.key][:len(l.did[q.key]):len(l.did[q.key])], d)
+		l.did[q.key] = kept[max(0, len(kept)-laneDidKept):]
+	}
+	l.mu.Unlock()
+	l.saveDid(b.lanes)
+}
+
+// remembered hands a turn that starts what its lanes remember. Held under mu.
+func (l *lanes) remembered(b *turnBatch) {
+	seen := map[*turnDid]bool{}
+	b.before = nil
+	for _, q := range b.lanes {
+		for _, d := range l.did[q.key] {
+			if !seen[d] {
+				seen[d] = true
+				b.before = append(b.before, d)
+			}
+		}
+	}
+}
+
+// dealtWith forgets what a turn that worked had been told.
+func (l *lanes) dealtWith(b *turnBatch) {
+	if len(b.before) == 0 {
+		return
+	}
+	told := map[*turnDid]bool{}
+	for _, d := range b.before {
+		told[d] = true
+	}
+	l.mu.Lock()
+	for _, q := range b.lanes {
+		var left []*turnDid
+		for _, d := range l.did[q.key] {
+			if !told[d] {
+				left = append(left, d)
+			}
+		}
+		if l.did[q.key] = left; len(left) == 0 {
+			delete(l.did, q.key)
+		}
+	}
+	l.mu.Unlock()
+	l.saveDid(b.lanes)
+}
+
+func (l *lanes) saveDid(qs []*laneQueue) {
+	for _, q := range qs {
+		value := ""
+		l.mu.Lock()
+		if ds := l.did[q.key]; len(ds) > 0 {
+			raw, _ := json.Marshal(ds)
+			value = string(raw)
+		}
+		l.mu.Unlock()
+		l.saveState(laneDidState+q.key, value)
+	}
+}
+
+func (l *lanes) saveState(name, value string) {
+	if err := l.st.SetLaneState(l.a.def.ID, name, value); err != nil {
+		l.log.Warn("could not write down what lanes must remember; it is kept until a restart", zap.String("what", name), zap.Error(err))
+	}
+}
+
+// readDid takes up what the last process remembered, but for what is too old
+// to matter.
+func readDid(state map[string]string, now time.Time) map[string][]*turnDid {
+	out := map[string][]*turnDid{}
+	for k, v := range state {
+		lane, ok := strings.CutPrefix(k, laneDidState)
+		if !ok {
+			continue
+		}
+		var ds []*turnDid
+		_ = json.Unmarshal([]byte(v), &ds)
+		for _, d := range ds {
+			if d != nil && now.Sub(d.At) < laneStale {
+				out[lane] = append(out[lane], d)
+			}
+		}
+	}
+	return out
+}
+
+// beforeNote tells a turn what the failed turns before it had done.
+func beforeNote(b *turnBatch) string {
+	if b == nil || len(b.before) == 0 {
+		return ""
+	}
+	var s strings.Builder
+	for _, d := range b.before {
+		fmt.Fprintf(&s, "## A turn here failed part-way, at %s\n\nIt was about:\n", d.At.Local().Format("15:04"))
+		for _, h := range d.About {
+			s.WriteString("- " + h + "\n")
+		}
+		if len(d.Sent) > 0 {
+			listSends(&s, "Already sent by it. Do not send these again:", d.Sent, store.SendSent)
+			listSends(&s, "May or may not have been sent. Look at the conversation first, and send one only if it is not there:", d.Sent, store.SendUnknown)
+		}
+		if len(d.Ran) > 0 {
+			s.WriteString("\n\nAlready done by it:\n- " + strings.Join(d.Ran, "\n- ") + "\n")
+		}
+		s.WriteString("\nIt was not run again, and whoever asked was told it failed. Something else may have been done without a record: " +
+			"check before you repeat an action, and do what it left undone only if you are asked for it below.\n\n")
+	}
+	return s.String()
+}

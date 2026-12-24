@@ -1181,7 +1181,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		userPrompt = batchPrompt(in.events, recentMem)
 		a.noteAccounts(in.events)
 	}
-	userPrompt += redeliveredNote(in.batch)
+	userPrompt = beforeNote(in.batch) + userPrompt + redeliveredNote(in.batch)
 
 	// Inject coding session context
 	sessionCtx := a.buildSessionContext()

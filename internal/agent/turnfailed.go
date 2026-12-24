@@ -104,9 +104,16 @@ func (a *Agent) doneDuring(started time.Time, cause error, older map[string]bool
 	if !errors.As(cause, &f) {
 		return done
 	}
+	return append(done, describeCalls(f.calls, maxDoneLines-len(done))...)
+}
+
+// describeCalls says what a turn's calls did: at most room of them by name, and
+// the rest counted.
+func describeCalls(calls []karmahelper.ToolCallRecord, room int) []string {
+	var done []string
 	others := map[string]int{}
 	seen := map[string]bool{}
-	for _, tc := range f.calls {
+	for _, tc := range calls {
 		if tc.Error != nil || tc.Result.IsError {
 			continue
 		}
@@ -116,7 +123,7 @@ func (a *Agent) doneDuring(started time.Time, cause error, older map[string]bool
 				line = "ran `" + truncateStr(firstLineOf(cmd), 80) + "`"
 			}
 		}
-		if line == "" || len(done) >= maxDoneLines {
+		if line == "" || len(done) >= room {
 			others[tc.Name]++
 			continue
 		}

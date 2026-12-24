@@ -224,6 +224,18 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 	return response, toolCalls, nil
 }
 
+// Probe asks the model for one word, and leaves no trace of it in the
+// conversation.
+func (m *MainModelSession) Probe(ctx context.Context, prompt string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	before := m.session.GetHistory()
+	before.Messages = append([]models.AIMessage(nil), before.Messages...)
+	defer func() { m.session.SetHistory(before) }()
+	said, _, _, err := m.session.Chat(ctx, prompt)
+	return answered(said, err)
+}
+
 // maxStoredToolInput bounds one tool's recorded arguments. A file write or a
 // long WhatsApp body would otherwise put the whole payload in the transcript
 // twice — once as the call, once as whatever it produced.

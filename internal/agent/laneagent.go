@@ -320,15 +320,16 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 		if a.lanesStopped(b) {
 			return errCut
 		}
-		if l := a.laneSet(); l != nil && l.inParts(b, err) {
-			return errInParts
+		l := a.laneSet()
+		did, acted := l.whatItDid(b, started, in.older, err)
+		if !acted {
+			return l.failedIdle(b, in, lead, started, err)
 		}
-		for _, w := range b.rest {
-			in.events = append(in.events, w.evt)
-		}
+		l.remember(b, did)
 		a.turnFailed(in, lead, started, err)
 		return err
 	}
+	a.laneSet().worked(b)
 	a.resetEventErrors()
 	return nil
 }

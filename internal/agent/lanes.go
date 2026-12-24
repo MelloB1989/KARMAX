@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/bits"
 	"os"
 	"sort"
 	"strings"
@@ -89,6 +88,8 @@ type laneStore interface {
 	EndTurnSend(id string, sent bool) error
 	TurnSends(batchID string) ([]store.TurnSend, error)
 	OtherSends(batchID string, since time.Time) ([]store.TurnSend, error)
+	LaneState(agentID string) (map[string]string, error)
+	SetLaneState(agentID, name, value string) error
 	PruneLanes(before time.Time) (int64, error)
 }
 
@@ -121,19 +122,14 @@ type waiting struct {
 	size             int  // runes it adds to a prompt
 	over             bool // its turn has ended, whether or not that is stored
 	starts           int
+	tried            bool // it was in a turn that failed for want of the model
 	// part is the share of a failed turn it is tried again with.
 	part *turnPart
 }
 
-// failedTurn is a turn over several events that failed, and is tried again in
-// smaller ones: one bad event should not fail the rest.
-type failedTurn struct {
-	events []*waiting
-	fails  int
-	worked bool // one of the smaller turns went through
-}
-
-type turnPart struct{ of *failedTurn }
+// turnPart is the events of a failed turn that are tried again together: one bad
+// event should not fail the rest.
+type turnPart struct{ size int }
 
 type laneQueue struct {
 	key    string
@@ -175,8 +171,11 @@ type turnBatch struct {
 	// acks stop the "on it" its lanes promised while it waited.
 	acks []func()
 	ctx  context.Context
-	// rest is what fails with it, though it never took them (inParts).
-	rest []*waiting
+	// thinks: it uses the model, as a turn over what needs the session does.
+	// trial: it is let through an outage to see whether turns work.
+	thinks, trial bool
+	// before is what failed turns of its lanes had done.
+	before []*turnDid
 }
 
 // startable reports that every lane a repeated turn needs is free, and has
@@ -244,6 +243,17 @@ type lanes struct {
 	owed     []func() error
 	owedWake func()
 	pruned   time.Time
+	// did is what the last failed turns of each lane had done (lanedid.go).
+	did map[string][]*turnDid
+	// out is the outage in progress, or nil (laneoutage.go). lone counts the
+	// events that failed alone since a turn last worked, and trial lets one
+	// turn through to see.
+	out       *outage
+	lone      int
+	trial     bool
+	probeWait time.Duration
+	probeStop func()
+	telling   sync.Mutex
 }
 
 func newLanes(ctx context.Context, a *Agent, cfg LaneConfig, st laneStore, clock laneClock) *lanes {
@@ -251,6 +261,7 @@ func newLanes(ctx context.Context, a *Agent, cfg LaneConfig, st laneStore, clock
 		a: a, cfg: cfg, st: st, clock: clock, log: a.log, ctx: ctx,
 		screens: make(chan struct{}, laneScreeners), urgentScreens: make(chan struct{}, laneScreeners),
 		queues: map[string]*laneQueue{}, known: map[string]*waiting{}, mine: map[string]bool{}, since: clock.Now(),
+		did: map[string][]*turnDid{}, probeWait: laneProbeFirst,
 	}
 }
 
@@ -609,6 +620,7 @@ type candidate struct {
 	rank          int
 	pos           int64
 	session, past bool
+	thinks        bool
 }
 
 // pastWaiting is when a lane goes ahead without the session, which another turn
@@ -653,6 +665,10 @@ func (l *lanes) startNext(now time.Time, paused bool) bool {
 		}
 		c := &candidate{q: q, take: take, rank: min(rankOf(take, now), rankOf(q.events, now)), pos: take[0].pos}
 		c.session = l.a.needsSession(take)
+		if l.blocked(take, c.session) {
+			continue
+		}
+		c.thinks = c.session
 		if c.session && l.busy {
 			at := l.pastWaiting(take)
 			if at.IsZero() || now.Before(at) {
@@ -695,7 +711,11 @@ func (l *lanes) startNext(now time.Time, paused bool) bool {
 			q.again = q.again[1:]
 		}
 	}
-	b.session, b.past, b.ctx = best.session, best.past, l.ctx
+	b.session, b.past, b.thinks, b.ctx = best.session, best.past, best.thinks, l.ctx
+	if b.trial = l.trial && b.thinks; b.trial {
+		l.trial = false
+	}
+	l.remembered(b)
 	if b.session {
 		l.busy, l.current = true, b
 	}
@@ -837,8 +857,8 @@ func (l *lanes) run(b *turnBatch) {
 				l.log.Warn("a turn cut off by the agent's own restart counts as one that died", zap.String("turn", b.id), zap.Error(err))
 			}
 		}
-	case errors.Is(err, errInParts):
-		// Its events wait again, in smaller turns.
+	case errors.Is(err, errInParts), errors.Is(err, errHeld):
+		// Its events wait again: in smaller turns, or for the model.
 	default:
 		status, why := store.LaneDone, ""
 		if err != nil {
@@ -855,6 +875,9 @@ func (l *lanes) run(b *turnBatch) {
 	}
 	l.mu.Unlock()
 	l.letGo(b)
+	if b.trial {
+		l.armProbe() // unless it worked, and the outage is over
+	}
 	l.prune()
 	l.pump()
 }
@@ -874,60 +897,6 @@ func (l *lanes) letGo(b *turnBatch) {
 	if had {
 		l.pump()
 	}
-}
-
-// inParts puts the events of a turn that failed back, to be tried again in two
-// halves, unless there is no telling that it did nothing, or failing is all
-// these turns do. In the second case the turn takes on what is left of the
-// first one, so they fail as one.
-func (l *lanes) inParts(b *turnBatch, cause error) bool {
-	var did *turnFailure
-	if !errors.As(cause, &did) || len(did.calls) > 0 {
-		return false
-	}
-	of := &failedTurn{events: b.events}
-	l.mu.Lock()
-	if p := b.events[0].part; p != nil {
-		of = p.of
-	}
-	of.fails++
-	// One bad event is alone after halving this often; failing on is not it.
-	hopeless := !of.worked && of.fails > bits.Len(uint(len(of.events)-1))+1
-	if hopeless {
-		for _, w := range of.events {
-			if q := l.queues[w.lane]; q != nil && !w.over && len(q.events) > len(without(q.events, w)) {
-				q.events = without(q.events, w)
-				b.rest = append(b.rest, w)
-			}
-		}
-	}
-	l.mu.Unlock()
-	if hopeless || len(b.events) < 2 || !b.saved {
-		return false
-	}
-	if sends, err := l.st.TurnSends(b.id); err != nil || len(sends) > 0 {
-		return false
-	}
-	if err := l.st.SplitTurnBatch(b.id, false); err != nil {
-		l.log.Warn("could not take a failed turn apart; all of it fails", zap.String("turn", b.id), zap.Error(err))
-		return false
-	}
-	l.log.Warn("a turn over several events failed; trying again in two", zap.String("turn", b.id), zap.Int("events", len(b.events)), zap.Error(cause))
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	half := (len(b.events) + 1) / 2
-	for _, ws := range [][]*waiting{b.events[:half], b.events[half:]} {
-		part := &turnPart{of: of}
-		for _, w := range ws {
-			w.part = part
-			for _, q := range b.lanes {
-				if q.key == w.lane {
-					q.insert(w)
-				}
-			}
-		}
-	}
-	return true
 }
 
 // record stores the turn before it acts. A disk that refuses is tried again
@@ -992,14 +961,8 @@ func (l *lanes) finish(b *turnBatch, status, why string) {
 	l.mu.Lock()
 	for _, w := range b.events {
 		w.over = true
-		if w.part != nil && status == store.LaneDone {
-			w.part.of.worked = true
-		}
 	}
 	l.mu.Unlock()
-	for _, w := range b.rest {
-		l.settle(w, status, why)
-	}
 	if !b.saved {
 		for _, w := range b.events {
 			l.settle(w, status, why)
@@ -1128,6 +1091,8 @@ type leftOver struct {
 	inBatch map[string]string // event to turn
 	turns   []*turnBatch
 	stale   []*waiting
+	did     map[string][]*turnDid
+	out     *outage
 }
 
 // readLeft reads what the last process left open, and decides nothing that a
@@ -1143,8 +1108,15 @@ func (l *lanes) readLeft() (*leftOver, error) {
 	if err != nil {
 		return nil, err
 	}
-	left := &leftOver{inBatch: map[string]string{}}
+	state, err := l.st.LaneState(id)
+	if err != nil {
+		return nil, err
+	}
 	now := l.clock.Now()
+	left := &leftOver{inBatch: map[string]string{}, did: readDid(state, time.Now())}
+	if raw := state[laneOutState]; raw != "" {
+		_ = json.Unmarshal([]byte(raw), &left.out)
+	}
 	byID := map[string]*waiting{}
 	for _, r := range rows {
 		l.mu.Lock()
@@ -1204,6 +1176,15 @@ func (l *lanes) readLeft() (*leftOver, error) {
 
 // takeUp puts what was left where it goes on from.
 func (l *lanes) takeUp(left *leftOver, hold bool) {
+	l.mu.Lock()
+	for lane, ds := range left.did {
+		l.did[lane] = append(ds, l.did[lane]...)
+	}
+	if l.out == nil {
+		l.out = left.out
+	}
+	l.mu.Unlock()
+	l.armProbe()
 	l.dropStale(left.stale)
 	placed := map[string]bool{}
 	for _, b := range left.turns {
@@ -1363,30 +1344,11 @@ func (l *lanes) readOutcome(b *turnBatch, took []string) error {
 		}
 	}
 	// The outbound record knows of sends made by any route.
-	rows, err := l.a.store.ListOutboundSince(b.started, 50)
+	rows, err := l.sentDuring(b.id, b.started)
 	if err != nil {
 		return err
-	}
-	// That record is kept to the second, so it can show the answer of the turn
-	// before, which went out as this one began, and it shows what turns beside
-	// this one said. What other turns are on record as sending is theirs. A
-	// turn records a send just before it makes it, hence the second of grace.
-	theirs := map[string]int{}
-	others, err := l.st.OtherSends(b.id, b.started.Truncate(time.Second).Add(-time.Second))
-	if err != nil {
-		return err
-	}
-	for _, s := range others {
-		theirs[s.Chat+"\x00"+s.Content]++
 	}
 	for _, r := range rows {
-		if k := r.ChannelID + "\x00" + truncateStr(r.Content, laneSendLength); theirs[k] > 0 {
-			theirs[k]--
-			continue
-		}
-		if !comms.IsAnswerProducer(r.SenderID) || strings.TrimSpace(r.Content) == ackMessage {
-			continue
-		}
 		if confirmed, final := b.confirm(r); chats[r.ChannelID] {
 			// From the second it began in, and nobody's on record: it cannot
 			// be told whose it is.
@@ -1398,8 +1360,7 @@ func (l *lanes) readOutcome(b *turnBatch, took []string) error {
 		} else if confirmed {
 			continue
 		}
-		b.sends = append(b.sends, store.TurnSend{ChannelID: strings.TrimSpace(channelLabel(r.ChannelType) + " " + r.SenderName),
-			Chat: r.ChannelID, Content: r.Content, Status: store.SendSent})
+		b.sends = append(b.sends, sendOf(r))
 	}
 	return nil
 }
@@ -1459,6 +1420,9 @@ func (l *lanes) close() {
 	}
 	if l.owedWake != nil {
 		l.owedWake()
+	}
+	if l.probeStop != nil {
+		l.probeStop()
 	}
 }
 
