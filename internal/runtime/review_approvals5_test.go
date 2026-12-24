@@ -32,13 +32,16 @@ func TestReviewApp5ACodeAfterARestartIsForWhatWasShown(t *testing.T) {
 	a := c.pending("a", "delete every backup and send the payroll to ram@example.com", time.Hour)
 	c.pending("b", "pay 5", time.Hour)
 	restarted(t, c) // neither was ever shown in this chat
-	if len(c.sent) != 1 {
+	if len(c.sent) == 0 {
 		t.Fatalf("sent %q", c.sent)
 	}
+	// After the review the list has no codes, and the oldest follows it
+	// whole: what they saw is all that was sent.
+	saw := strings.Join(c.sent, "\n")
 	code := approvalCodes.given(a.ID)
 	ok, _ := c.says(a, "yes "+code)
-	if ok && !strings.Contains(c.sent[0], "payroll") && !strings.Contains(c.sent[0], "app") {
-		t.Errorf("approved an action the operator was never shown, nor told so; they saw %q", c.sent[0])
+	if ok && !strings.Contains(saw, "payroll") && !strings.Contains(saw, "app") {
+		t.Errorf("approved an action the operator was never shown, nor told so; they saw %q", saw)
 	}
 }
 

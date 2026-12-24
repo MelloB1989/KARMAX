@@ -831,3 +831,9 @@ func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, s
 		builtin.PushAppNotificationQuiet(s, agentID, "update", "Sent to "+target, clip(content, 240))
 	}))
 }
+
+// showNextWaiting shows the next approval of the list sent after a start.
+func (m *operatorMirror) showNextWaiting() {}
+
+// showNumber shows the approval of that number on the list sent after a start.
+func (m *operatorMirror) showNumber(int) error { return errors.New("not yet") }

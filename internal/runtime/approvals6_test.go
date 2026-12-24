@@ -104,3 +104,63 @@ func TestAnOrdinaryWordIsNoWrongCode(t *testing.T) {
 		t.Error("ordinary words used up the code")
 	}
 }
+
+// After a restart: a list without codes that says how many wait, then the
+// whole request of the oldest with its code; the next once that one is
+// decided, or any by its number.
+func TestAfterARestartOneIsShownWholeAtATime(t *testing.T) {
+	c := newChat(t)
+	old, mid, last := c.pending("old", "pay 5 to the old one", 3*time.Hour), c.pending("mid", "pay 6", 2*time.Hour), c.pending("new", "pay 7", time.Hour)
+	restarted(t, c)
+	if len(c.sent) != 2 {
+		t.Fatalf("sent %q", c.sent)
+	}
+	if !strings.Contains(c.sent[0], "3 approvals wait") || looksLikeCode(c.sent[0]) {
+		t.Errorf("the list: %q", c.sent[0])
+	}
+	if code := approvalCodes.given(old.ID); code == "" || !strings.Contains(c.sent[1], "pay 5 to the old one") || !strings.HasSuffix(c.sent[1], "Reply: yes "+code) {
+		t.Errorf("the oldest: %q", c.sent[1])
+	}
+	if approvalCodes.given(mid.ID)+approvalCodes.given(last.ID) != "" {
+		t.Error("a code was given for what was not shown whole")
+	}
+	c.m.showNextWaiting()
+	if len(c.sent) != 2 {
+		t.Errorf("the next was shown before the oldest was decided: %q", c.sent[2:])
+	}
+	if ok, told := c.says(old, "yes "+approvalCodes.given(old.ID)); !ok {
+		t.Fatal(told)
+	}
+	n := len(c.sent)
+	c.m.showNextWaiting()
+	if len(c.sent) != n+1 || !strings.Contains(c.sent[n], "pay 6") || !strings.HasSuffix(c.sent[n], "Reply: yes "+approvalCodes.given(mid.ID)) {
+		t.Errorf("the next: %q", c.sent[n:])
+	}
+	if err := c.m.showNumber(3); err != nil || !strings.Contains(c.sent[len(c.sent)-1], "pay 7") {
+		t.Errorf("number 3: %v, %q", err, c.sent[len(c.sent)-1])
+	}
+	if c.m.showNumber(1) == nil || c.m.showNumber(9) == nil {
+		t.Error("a decided one, or one not on the list, was shown")
+	}
+}
+
+// Two lines of the list never read the same, and look-alike letters are marked.
+func TestTheListAfterARestartTellsItsLinesApart(t *testing.T) {
+	c := newChat(t)
+	long := strings.Repeat("Send the monthly statement ", 3)
+	for _, id := range []string{"x", "y"} {
+		if err := c.db.CreateProposal(store.StoredProposal{ID: id, AgentID: "main", Title: long + "to " + id + "@ex\u0430mple.com", ProposedAction: "send " + id, Floor: "money"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restarted(t, c)
+	var lines []string
+	for _, l := range strings.Split(c.sent[0], "\n") {
+		if _, title, ok := strings.Cut(l, ". "); ok && strings.Contains(title, "Send") {
+			lines = append(lines, title)
+		}
+	}
+	if len(lines) != 2 || lines[0] == lines[1] || !strings.Contains(lines[0], scriptMark) {
+		t.Errorf("the list: %q", c.sent[0])
+	}
+}
