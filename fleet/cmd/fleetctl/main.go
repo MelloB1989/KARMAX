@@ -176,7 +176,7 @@ Secrets (fleetd; a value is never listed, logged or put in an event):
                                       or the file as it is; replaces one of that name. One under 8
                                       bytes is refused unless --allow-short, and then never redacted
   secret ls [--json]                  names, grants and last read; never values
-  secret grant <name> --task T | --agent A | --project P [--ttl 2h]
+  secret grant <name> --task T | --agent A | --project P [--ttl 2h] [--from me]
                                       let that task's agent, that agent, or the agent of any open
                                       task of that project read it; a task's grant ends when the
                                       task closes, any grant at its ttl

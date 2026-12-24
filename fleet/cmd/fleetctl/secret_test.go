@@ -176,14 +176,14 @@ func TestSecretGrantTakesOneOfTaskAgentOrProject(t *testing.T) {
 	t.Setenv("FLEETD_URL", srv.URL)
 	t.Setenv("FLEET_TOKEN", "full")
 	for _, args := range [][]string{
-		{"grant", "openai", "--project", "karmax", "--ttl", "2h"},
+		{"grant", "openai", "--project", "karmax", "--ttl", "2h", "--from", "cc-1"},
 		{"revoke", "openai", "--project", "karmax"},
 	} {
 		if _, err := stdout(t, func() error { return secretCmd(args) }); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(got) != 2 || got[0]["project"] != "karmax" || got[0]["ttl"] != "2h" || got[0]["path"] != "/v1/secrets/openai/grant" ||
+	if len(got) != 2 || got[0]["project"] != "karmax" || got[0]["ttl"] != "2h" || got[0]["from"] != "cc-1" || got[0]["path"] != "/v1/secrets/openai/grant" ||
 		got[1]["project"] != "karmax" || got[1]["path"] != "/v1/secrets/openai/revoke" {
 		t.Fatalf("sent %v", got)
 	}

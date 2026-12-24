@@ -1183,7 +1183,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		return ops.Secrets(time.Now())
 	}, fullOnly...)
 	route("POST /v1/secrets/{name}/grant", func(w http.ResponseWriter, r *http.Request) (any, error) {
-		var in struct{ Task, Agent, Project, TTL string }
+		var in struct{ Task, Agent, Project, TTL, From string }
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
@@ -1197,6 +1197,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		by := ledger.Operator
 		if c := callerOf(r); c != nil {
 			by = c.Login
+		} else if in.From != "" && !strings.Contains(in.From, "@") { // a session or the orchestrator: a person is their device
+			by = in.From
 		}
 		if in.Project != "" {
 			if in.Task != "" || in.Agent != "" {

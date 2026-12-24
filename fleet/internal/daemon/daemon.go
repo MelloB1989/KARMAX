@@ -1047,7 +1047,11 @@ func (f *Fleet) assign(name, task, from string, now time.Time) error {
 		return err
 	}
 	f.event(name, "fleet.assign", st.SessionID, map[string]string{"task": task, "from": from})
-	return f.db.OpenTask(task, name, from, now)
+	if err := f.db.OpenTask(task, name, from, now); err != nil {
+		return err
+	}
+	f.endGrantsAhead(task, from, now) // secrets.go
+	return nil
 }
 
 // Done records a task's end; the agent's session is archived and replaced

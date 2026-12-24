@@ -262,3 +262,15 @@ func TestAShortSecretIsPutOnlyWhenAllowedAndEveryGrantOfItWarns(t *testing.T) {
 		}
 	}
 }
+
+// A grant is made by whoever says so with the token; a person is only ever their device.
+func TestAGrantRemembersWhoGaveIt(t *testing.T) {
+	t.Parallel()
+	f, h := setup(t)
+	for _, from := range []string{"cc-1", "karmax", "", "ram@example.com"} {
+		do(t, h, "POST", "/v1/secrets/openai/grant", "full", `{"task":"T1","from":"`+from+`"}`)
+	}
+	if got, want := strings.Join(f.calls, "|"), "grant openai T1  cc-1 0s|grant openai T1  karmax 0s|grant openai T1  operator 0s|grant openai T1  operator 0s"; got != want {
+		t.Errorf("calls %q, want %q", got, want)
+	}
+}

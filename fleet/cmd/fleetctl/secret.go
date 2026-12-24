@@ -68,12 +68,14 @@ func secretCmd(args []string) error {
 
 	case "grant", "revoke":
 		var task, agent, project, ttl string
+		from := sessionName()
 		_, pos, err := flags("secret "+sub, args, func(fs *flag.FlagSet) {
 			fs.StringVar(&task, "task", "", "")
 			fs.StringVar(&agent, "agent", "", "")
 			fs.StringVar(&project, "project", "", "")
 			if sub == "grant" {
 				fs.StringVar(&ttl, "ttl", "", "")
+				fs.StringVar(&from, "from", from, "")
 			}
 		})
 		if err != nil {
@@ -81,7 +83,7 @@ func secretCmd(args []string) error {
 		}
 		use := "secret revoke <name> --task T | --agent A | --project P"
 		if sub == "grant" {
-			use = "secret grant <name> --task T | --agent A | --project P [--ttl 2h]"
+			use = "secret grant <name> --task T | --agent A | --project P [--ttl 2h] [--from me]"
 		}
 		if err := need(pos, 1, use); err != nil {
 			return err
@@ -92,6 +94,9 @@ func secretCmd(args []string) error {
 		body := map[string]string{"task": task, "agent": agent, "project": project}
 		if ttl != "" {
 			body["ttl"] = ttl
+		}
+		if sub == "grant" {
+			body["from"] = from
 		}
 		return post("/v1/secrets/"+url.PathEscape(pos[0])+"/"+sub, body)
 

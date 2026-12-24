@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"cmp"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -102,7 +103,8 @@ func (f *Fleet) SecretWarning(name string) string {
 func (f *Fleet) Secrets(now time.Time) ([]ledger.SecretInfo, error) { return f.db.Secrets(now) }
 
 // SecretGrant lets an agent, or whoever works a task, read a secret; for
-// ttl when it is not 0. A task's grant ends when the task closes.
+// ttl when it is not 0. A task's grant ends when the task closes. One given
+// ahead, to an id no task has yet, opens only for a task of the granter's side.
 func (f *Fleet) SecretGrant(name, task, agent, by string, ttl time.Duration, now time.Time) error {
 	if (task == "") == (agent == "") {
 		return fmt.Errorf("%w: grant to a task or an agent, one of them", ErrBadInput)
@@ -112,13 +114,87 @@ func (f *Fleet) SecretGrant(name, task, agent, by string, ttl time.Duration, now
 			return fmt.Errorf("%w: %v", ErrBadInput, err)
 		}
 	}
+	ahead := false
 	if task != "" {
+		f.runMu.Lock() // no run takes the id between the look and the grant
+		defer f.runMu.Unlock()
 		// A task not yet run may be granted ahead; a closed one is over.
-		if t, err := f.db.Task(task); err == nil && !t.Closed.IsZero() {
+		t, err := f.db.Task(task)
+		if ahead = errors.Is(err, sql.ErrNoRows); err != nil && !ahead {
+			return err
+		}
+		if !ahead && !t.Closed.IsZero() {
 			return fmt.Errorf("%w: task %s is closed", ErrConflict, task)
 		}
 	}
-	return f.addGrant(ledger.Grant{Secret: name, Task: task, Agent: agent, By: by, Granted: now}, ttl)
+	return f.addGrant(ledger.Grant{Secret: name, Task: task, Agent: agent, By: by, Granted: now, Ahead: ahead}, ttl)
+}
+
+// sameSide says a task given by from is one the granter by meant when it
+// granted ahead: the operator's side (the operator, their sessions, the
+// orchestrator) is one, and each project's lead its own.
+func (f *Fleet) sameSide(by, from string) (bool, error) {
+	if strings.Contains(from, "@") {
+		return ledger.OwnedBy(from, by), nil
+	}
+	giver, err := f.leadProject(from)
+	if err != nil {
+		return false, err
+	}
+	granter, err := f.leadProject(by)
+	return err == nil && from != "" && giver == granter, err
+}
+
+// endGrantsAhead ends the grants given ahead to a task's id that somebody
+// not of the granter's side took, and tells each granter. checkGrant refuses
+// them anyway, so one it could not end stays shut.
+func (f *Fleet) endGrantsAhead(task, from string, now time.Time) {
+	gs, err := f.db.GrantsAhead(task)
+	if err != nil {
+		f.Log("ledger: grants to %s: %v", task, err)
+		return
+	}
+	for _, g := range gs {
+		if ok, err := f.sameSide(g.By, from); err != nil || ok {
+			if err != nil {
+				f.Log("ledger: grant of %s to %s: %v", g.Secret, task, err)
+			}
+			continue
+		}
+		if ok, err := f.db.Revoke(g.Secret, task, "", ""); err != nil || !ok {
+			if err != nil {
+				f.Log("ledger: grant of %s to %s: %v", g.Secret, task, err)
+			}
+			continue
+		}
+		f.event("", "fleet.secret.revoke", "", map[string]any{"secret": g.Secret, "id": task, "taken_by": from}) // no "task": who took it does not see this
+		f.tellGranter(g.By, fmt.Sprintf("Your grant of secret %s to task %s has ended unused: %s took that task id first. Grant it again under another id.", g.Secret, task, from), now)
+	}
+}
+
+// tellGranter leaves a line for whoever made a grant: in their inbox, or
+// held for the orchestrator until the next tick, for this runs under an
+// agent's lock.
+func (f *Fleet) tellGranter(by, text string, now time.Time) {
+	r := ledger.Relay{From: fleetdAgent, To: by, Text: f.redactSecrets(text), At: now, Delivered: true}
+	if by == f.cfg.Orchestrator.Name {
+		id, err := f.db.BeginRelay(r)
+		if err == nil {
+			err = f.db.HoldRelay(id)
+		}
+		f.logErr("tell "+by, err)
+		return
+	}
+	if !f.inbox(by) {
+		r.To = ledger.Operator
+	}
+	f.logErr("tell "+r.To, f.db.AddRelay(r))
+}
+
+func (f *Fleet) logErr(what string, err error) {
+	if err != nil {
+		f.Log("ledger: %s: %v", what, err)
+	}
 }
 
 // SecretGrantProject lets whoever works an open task of a project read a
@@ -249,11 +325,30 @@ func (f *Fleet) secretScope(agent string) (task, project string, err error) {
 // checkGrant is nil when a secret is granted to the agent, task or project
 // now.
 func (f *Fleet) checkGrant(name, agent, task, project string, now time.Time) error {
-	grantee := agent
-	if t, err := f.db.Task(task); err == nil && !t.AdminWork {
+	grantee, granted := agent, task
+	t, err := f.db.Task(task)
+	if err == nil && !t.AdminWork {
 		grantee = "" // a lead's task: a grant to its agent is for the operator's work, not this
 	}
-	ok, err := f.db.Granted(name, grantee, task, project, now)
+	ahead, aerr := f.db.GrantsAhead(task)
+	if aerr != nil {
+		return aerr
+	}
+	for _, g := range ahead {
+		if g.Secret != name {
+			continue
+		}
+		same := false
+		if err == nil {
+			if same, err = f.sameSide(g.By, t.Assigner); err != nil {
+				return err
+			}
+		}
+		if !same {
+			granted = "" // given ahead for somebody else's task of this id
+		}
+	}
+	ok, err := f.db.Granted(name, grantee, granted, project, now)
 	if err != nil {
 		return err
 	}
