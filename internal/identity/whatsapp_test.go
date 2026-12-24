@@ -117,3 +117,19 @@ func TestTheOperatorsChatterIsTheirsAndNoCommand(t *testing.T) {
 		t.Error("with the switch off, the chat's answer changed")
 	}
 }
+
+// Nothing is kept about how WhatsApp addresses anybody else.
+func TestOnlyTheOperatorsPairIsKept(t *testing.T) {
+	s := testStore(t)
+	p := peopleWith(ModeShadow, s, opPhone)
+	for _, m := range [][2]string{{stranger, "77@lid"}, {stranger, stranger}, {opPhone + "@s.whatsapp.net", opLID + "@lid"}} {
+		if err := p.NoteWhatsApp(m[0], m[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pairs, _ := s.KVList(AliasGroup)
+	seen, _ := s.KVList(seenGroup)
+	if len(pairs) != 1 || pairs[0].Key != opLID+"@lid" || len(seen) != 0 {
+		t.Errorf("kept %v %v", pairs, seen)
+	}
+}

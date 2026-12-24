@@ -160,6 +160,11 @@ func TestNewJudgesBySenderWhenTheSwitchIsOn(t *testing.T) {
 	if owner, ok, err := rt.store.HandleOwner("whatsapp", "", identity.Bare(testOutsider)); err != nil || !ok || owner.PersonID != asha.ID {
 		t.Errorf("a routed message taught nothing: %+v %v %v", owner, ok, err)
 	}
+	// A message under an internal id nobody knows is told: it may be a lock-out.
+	_ = rt.routeToAgent(wrote("whatsapp", "wa", "77@lid", "77@lid"))
+	if open, _ := OpenSetupNotices(rt.store); !strings.Contains(strings.Join(open, " "), "77@lid") {
+		t.Errorf("a possible lock-out is not told: %v", open)
+	}
 	// The operator's own direct message decides a proposal, before any model.
 	_, key := proposal(t, rt.store, "U0ONE")
 	confirm := wrote("whatsapp", "wa", ownJID, ownJID)
