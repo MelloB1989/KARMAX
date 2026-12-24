@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -380,11 +382,37 @@ func (rt *KarmaxRuntime) deliverOwed(d store.Delivery) error {
 		return err
 	}
 	if d.FilePath != "" {
-		_, err := rt.deliverWith(d, func() error { return rt.sendFileTo(d.ChannelID, d.Target, d.FilePath) })
+		_, err := rt.deliverWith(d, func() error {
+			err := rt.sendFileTo(rt.whoseTask(d), d.ChannelID, d.Target, d.FilePath)
+			if errors.Is(err, fsscope.ErrRefused) {
+				// It would be refused every time, so it is said once and not owed.
+				rt.log.Warn("a task's file was refused", zap.String("key", d.Key), zap.Error(err))
+				builtin.PushAppNotification(rt.store, rt.loopDefaultAgent, "info", "A file was not sent", err.Error())
+				return rt.sendConversation(comms.ProducerLoop, d.ChannelID, d.Target,
+					"I could not send you the file "+filepath.Base(d.FilePath)+".")
+			}
+			return err
+		})
 		return err
 	}
 	_, err := rt.deliverWith(d, func() error { return rt.sendConversation(comms.ProducerLoop, d.ChannelID, d.Target, d.Content) })
 	return err
+}
+
+// whoseTask is the context a task's file is sent under: somebody else's when
+// the chat it answers is not the operator's.
+func (rt *KarmaxRuntime) whoseTask(d store.Delivery) context.Context {
+	ctx := context.Background()
+	if rt.agents == nil || rt.isOperatorChat(rt.loopDefaultAgent, d.Target) {
+		return ctx
+	}
+	since := time.Now()
+	if parts := strings.SplitN(d.Key, ":", 3); len(parts) >= 2 {
+		if t, found, _ := rt.store.GetTask(parts[1]); found {
+			since = t.CreatedAt
+		}
+	}
+	return fsscope.WithOther(ctx, d.Target, since)
 }
 
 // appendLate gives a task what a turn of its, or the turn it was taken over

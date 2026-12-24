@@ -322,7 +322,7 @@ func (rt *KarmaxRuntime) executeLoop(parent context.Context, l loopkit.Loop, tri
 	}
 	rt.log.Info("running loopkit loop",
 		zap.String("loop", l.Name), zap.String("trigger", trigger.Kind))
-	return l.Run(ctx, k)
+	return l.Run(k.startedBy(ctx), k)
 }
 
 // resumeInterruptedRuns reschedules work the daemon was killed in the middle

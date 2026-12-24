@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/google/uuid"
@@ -121,7 +122,7 @@ func (t *SubagentTool) Execute(ctx context.Context, input map[string]any) (tools
 
 	if background {
 		for _, task := range tasks {
-			t.start(task, true, grant)
+			t.start(ctx, task, true, grant)
 		}
 		return tools.SuccessResult(map[string]any{
 			"status": "started",
@@ -160,11 +161,11 @@ func (t *SubagentTool) Execute(ctx context.Context, input map[string]any) (tools
 }
 
 // start launches a child in the background, detached from the caller's turn.
-func (t *SubagentTool) start(task string, announce bool, grant []tools.Tool) {
+func (t *SubagentTool) start(turn context.Context, task string, announce bool, grant []tools.Tool) {
 	go func() {
 		// Not the turn's context: the turn ends long before this does, which is
 		// the entire point of running it in the background.
-		ctx, cancel := context.WithTimeout(context.Background(), childTimeout)
+		ctx, cancel := context.WithTimeout(fsscope.SameTurn(context.Background(), turn), childTimeout)
 		defer cancel()
 
 		answer, err := t.run(ctx, task, grant)

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/MelloB1989/karma/ai"
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -80,6 +81,21 @@ func (g *goFunctionTool) Execute(ctx context.Context, input map[string]any) (too
 	params := ai.FuncParams{}
 	for k, v := range input {
 		params[k] = v
+	}
+
+	if strings.HasPrefix(g.inner.Name, "whatsapp_") {
+		var files fsscope.Outgoing
+		defer files.Close()
+		// Only a send is over when the call returns; a trigger or a call reads
+		// the file later.
+		copied := strings.Contains(g.inner.Name, "send")
+		for k, v := range params {
+			checked, err := outgoingValue(ctx, k, v, &files, copied)
+			if err != nil {
+				return tools.ErrorResult(err), nil
+			}
+			params[k] = checked
+		}
 	}
 
 	out, err := g.inner.Handler(ctx, params)

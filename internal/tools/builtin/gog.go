@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -74,7 +75,15 @@ func (t *GogTool) Execute(ctx context.Context, input map[string]any) (tools.Tool
 		account = t.DefaultAccount
 	}
 
+	var files fsscope.Outgoing
+	defer files.Close()
 	full := append([]string{}, args...)
+	if args[0] != "auth" { // its files are gog's own sign-in, and go to nobody
+		var err error
+		if full, err = outgoingArgs(ctx, args, &files, true); err != nil {
+			return tools.ErrorResult(err), nil
+		}
+	}
 	if account != "" && !hasFlag(args, "--account", "-a") {
 		full = append(full, "--account", account)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/sources"
@@ -202,6 +203,22 @@ func (a *Agent) isFromOperator(chatID string) bool {
 		return true
 	}
 	return a.operatorChats[n]
+}
+
+// StartedByOther reports whether an event is somebody other than the
+// operator's doing, and the chat it came from if any: a message in a chat that
+// is not the operator's, or whatever arrived at a webhook or on an account.
+func StartedByOther(kind string, payload map[string]any, isOperator func(chat string) bool) (chat string, other bool) {
+	_, hooked := payload["_webhook"]     // webhook/custom.go
+	_, connected := payload["connector"] // connectors/host.go
+	if hooked || connected || kind == string(bus.EventWebhookFired) {
+		return "", true
+	}
+	if kind != string(bus.EventCommsMessage) {
+		return "", false
+	}
+	chat, _ = payload["channel_id"].(string)
+	return chat, !isOperator(chat)
 }
 
 // IsOperatorChat reports whether a chat belongs to the operator.
@@ -1189,7 +1206,12 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 		// configured turn timeout, and a shorter one here cut off turns it was
 		// still entitled to finish.
 		brain := a.brainFor(evt)
-		turnCtx, turnCancel := context.WithTimeout(a.ctx, turnBudget(brain))
+		// Whose turn it is decides which files it may send, follow-ups included.
+		whose := a.ctx
+		if chat, other := StartedByOther(string(evt.Kind), evt.Payload, a.isFromOperator); other {
+			whose = fsscope.WithOther(whose, chat, time.Now())
+		}
+		turnCtx, turnCancel := context.WithTimeout(whose, turnBudget(brain))
 		// Mark whose behalf this turn acts on, for connectors that authenticate
 		// as an individual rather than as the install. Established from WHO SENT
 		// the message, before the model sees anything — never from a tool
@@ -1232,7 +1254,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 		//
 		// Bounded because a model that keeps asking instead of acting would
 		// otherwise loop; after the last round it continues with what it has.
-		response, toolCalls = a.loadRequestedTools(a.ctx, a.mainSession, response, toolCalls, nil)
+		response, toolCalls = a.loadRequestedTools(whose, a.mainSession, response, toolCalls, nil)
 
 		// Act-evidence guard: weak models fabricate "done" — they claim they
 		// sent/removed/scheduled something while calling zero tools. If the reply
@@ -1245,7 +1267,7 @@ func (a *Agent) handleEvent(evt bus.Event) error {
 				"1. ACTUALLY DO IT — call the correct tool this turn (comms.send / reminder.add / scheduler.add / claude_code.call / etc.). Delegate to claude_code if it needs the shell, files, or research.\n" +
 				"2. If you literally CANNOT (you're missing information — e.g. you don't have the credentials/file/detail it needs), say so plainly in ONE sentence and ask the one specific thing you need. Never a vague \"standing by\".\n" +
 				"Do not just acknowledge again. Act or state the blocker."
-			rctx, rcancel := context.WithTimeout(a.ctx, turnBudget(brain))
+			rctx, rcancel := context.WithTimeout(whose, turnBudget(brain))
 			resp2, tc2, err2 := brain.ProcessMessageWithheld(rctx, nudge, nil, nil)
 			rcancel()
 			if err2 == nil && strings.TrimSpace(resp2) != "" {

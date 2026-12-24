@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -88,6 +89,9 @@ func (t *FileWriteTool) Execute(ctx context.Context, input map[string]any) (tool
 	n, err := f.WriteString(content)
 	if err != nil {
 		return tools.ErrorResult(err), nil
+	}
+	if mode != "append" {
+		fsscope.Made(ctx, path)
 	}
 
 	return tools.SuccessResult(map[string]any{

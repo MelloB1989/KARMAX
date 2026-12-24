@@ -293,14 +293,14 @@ func (rt *KarmaxRuntime) sendFrom(producer, channelID, target, text string) erro
 }
 
 // sendFileTo sends a file through comms, or the task runner's test seam.
-func (rt *KarmaxRuntime) sendFileTo(channelID, target, path string) error {
+func (rt *KarmaxRuntime) sendFileTo(ctx context.Context, channelID, target, path string) error {
 	if rt.taskHooks.sendFile != nil {
 		return rt.taskHooks.sendFile(channelID, target, path)
 	}
 	if rt.comms == nil {
 		return fmt.Errorf("no comms")
 	}
-	return rt.comms.SendFile("", channelID, target, path)
+	return rt.comms.SendFile(ctx, "", channelID, target, path)
 }
 
 // notifyOnce puts a notice in the app at most once under key.

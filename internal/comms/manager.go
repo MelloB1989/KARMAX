@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"github.com/google/uuid"
@@ -457,12 +458,17 @@ func (m *Manager) sendFrom(ctx context.Context, producer, channelID, target, con
 // SendFile sends a file through a channel and records it as an outbound
 // message ("[file] name"), so a delivery that was cut off can tell whether it
 // went out.
-func (m *Manager) SendFile(producer, channelID, target, path string) error {
+func (m *Manager) SendFile(ctx context.Context, producer, channelID, target, path string) error {
 	entry, ok := m.getEntry(channelID)
 	if !ok {
 		return fmt.Errorf("channel %s not found", channelID)
 	}
-	data, err := os.ReadFile(path)
+	f, _, err := fsscope.OpenToSend(ctx, path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	data, err := io.ReadAll(f)
+	f.Close()
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}

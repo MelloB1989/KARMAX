@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -44,6 +45,12 @@ func (t *WhatsAppSendMediaTool) Execute(ctx context.Context, input map[string]an
 	if strings.TrimSpace(to) == "" || strings.TrimSpace(path) == "" {
 		return tools.ErrorResult(fmt.Errorf("to and path are required")), nil
 	}
+	var files fsscope.Outgoing
+	defer files.Close()
+	media, err := files.Add(ctx, path)
+	if err != nil {
+		return tools.ErrorResult(err), nil
+	}
 	wacli := t.WacliPath
 	if wacli == "" {
 		wacli = defaultWacliPath()
@@ -51,7 +58,7 @@ func (t *WhatsAppSendMediaTool) Execute(ctx context.Context, input map[string]an
 	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 
-	args := []string{"send", "--to", to, "--media", path}
+	args := []string{"send", "--to", to, "--media", media}
 	if strings.TrimSpace(caption) != "" {
 		args = append(args, "--text", caption)
 	}
