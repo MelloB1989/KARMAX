@@ -3,11 +3,11 @@ package runtime
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -87,7 +87,8 @@ func (c workChange) title() string {
 	return c.Ref + " belongs to " + c.To
 }
 
-func (c workChange) text() string {
+// change says what happens, whole.
+func (c workChange) change() string {
 	var b strings.Builder
 	switch {
 	case c.Install != "":
@@ -112,8 +113,21 @@ func (c workChange) text() string {
 			fmt.Fprintf(&b, "Sessions that lose their work to another one that has the same there: %d.\n", c.Lost)
 		}
 	}
-	fmt.Fprintf(&b, "To agree, write exactly: yes %s\nWithout an answer it lapses on %s.\nAsked for by something that calls itself %s.", c.Code, c.expires().Format("2 Jan at 15:04"), c.Caller)
-	return b.String()
+	return strings.TrimSpace(b.String())
+}
+
+// fixed is what the operator needs to answer; it is never cut from the message.
+func (c workChange) fixed() string {
+	return fmt.Sprintf("To agree, write exactly: yes %s\nWithout an answer it lapses on %s.\nAsked for by something that calls itself %s.", c.Code, c.expires().Format("2 Jan at 15:04"), c.Caller)
+}
+
+// text is all of it, as the app has it.
+func (c workChange) text() string { return c.fixed() + "\n\n" + c.change() }
+
+// code stands for the whole text, so that a yes is to this change and no other.
+func (c workChange) code() string {
+	c.Code = ""
+	return codeOf(c.title(), c.text(), strconv.FormatInt(c.Asked, 10))
 }
 
 // changeOf reads a proposal's change back, and refuses one whose words are not
@@ -122,7 +136,7 @@ func changeOf(p store.StoredProposal) (c workChange, err error) {
 	if err = json.Unmarshal([]byte(p.Context), &c); err != nil {
 		return c, errors.New("this proposal does not say what it changes")
 	}
-	if p.Kind != api.WorkProposal || p.Title != c.title() || p.ProposedAction != c.text() {
+	if p.Kind != api.WorkProposal || c.Code != c.code() || p.Title != c.title() || p.ProposedAction != c.text() {
 		return c, errors.New("this proposal is not what the operator was shown; ask again")
 	}
 	return c, nil
@@ -186,7 +200,7 @@ func (w *workProposals) ask(ctx context.Context, a api.WorkAsk) (api.WorkAsked, 
 			return api.WorkAsked{}, fmt.Errorf("%w: the operator said no to this today", work.ErrState)
 		}
 	}
-	c.Code = newCode()
+	c.Code = c.code()
 	doc, err := json.Marshal(c)
 	if err != nil {
 		return api.WorkAsked{}, err
@@ -196,7 +210,7 @@ func (w *workProposals) ask(ctx context.Context, a api.WorkAsk) (api.WorkAsked, 
 	if err := w.st.CreateProposal(p); err != nil {
 		return api.WorkAsked{}, err
 	}
-	builtin.AnnounceProposal(w.st, p, "high")
+	builtin.AnnounceProposal(w.st, p, "high", c.fixed())
 	w.log.Info("work: the operator was asked", zap.String("proposal", p.ID), zap.String("change", p.Title))
 	return api.WorkAsked{Proposal: p.ID, Change: p.ProposedAction, Expires: c.expires().Unix()}, nil
 }
@@ -308,25 +322,16 @@ func (w *workProposals) proposals(status string) ([]store.StoredProposal, error)
 	return mine, err
 }
 
-// newCode is easy to read and to type, and is written by nobody by chance.
-func newCode() string {
-	const letters = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-	b := make([]byte, 5)
-	_, _ = rand.Read(b) // never fails
-	for i := range b {
-		b[i] = letters[int(b[i])%len(letters)]
-	}
-	return string(b)
-}
-
 // agrees reports a message that says yes to this proposal and nothing else: a
 // yes and the proposal's code. What else is in a message may be anything, a
 // page the operator passes on included.
-func (c workChange) agrees(text string) bool {
+func (c workChange) agrees(text string) bool { return agreesTo(c.Code, text) }
+
+func agreesTo(code, text string) bool {
 	yes, named := false, false
 	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 		switch {
-		case w == strings.ToLower(c.Code):
+		case w == strings.ToLower(code):
 			named = true
 		case slices.Contains([]string{"yes", "ok", "okay", "approve", "approved", "agree", "agreed"}, w):
 			yes = true
@@ -334,7 +339,7 @@ func (c workChange) agrees(text string) bool {
 			return false
 		}
 	}
-	return yes && named && c.Code != ""
+	return yes && named && code != ""
 }
 
 // operatorSaid is the proof: a message that came in through a channel that

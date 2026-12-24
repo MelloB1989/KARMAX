@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/policy"
@@ -22,6 +23,8 @@ import (
 const (
 	mirrorJevTimeout = 15 * time.Second
 	mirrorBodyLimit  = 600
+	// mirrorApprovalLimit is for the whole message of an approval, in bytes.
+	mirrorApprovalLimit = 1500
 )
 
 // operatorMirror carries app notifications and approvals to the operator's
@@ -321,26 +324,97 @@ func (m *operatorMirror) Notifier(push func(target, content string)) func(target
 }
 
 func mirrorText(ev builtin.MirrorEvent) string {
-	var b strings.Builder
 	if ev.Kind == builtin.MirrorApproval {
-		b.WriteString("Approval needed: ")
+		text, _ := approvalText(ev, mirrorApprovalLimit)
+		return text
 	}
-	b.WriteString(strings.TrimSpace(ev.Title))
+	text := strings.TrimSpace(ev.Title)
 	if body := strings.TrimSpace(clip(ev.Body, mirrorBodyLimit)); body != "" {
-		b.WriteString("\n\n" + body)
+		text += "\n\n" + body
 	}
-	if ev.Kind == builtin.MirrorApproval {
-		if f := strings.TrimSpace(ev.Floor); f != "" {
-			b.WriteString("\n\nAsked because it is on your hard floor: " + f + ".")
-		}
-		b.WriteString("\n\nProposal id: " + ev.ProposalID + "\nReply in this chat to approve or reject it.")
-	}
-	return b.String()
+	return text
 }
 
+const cutNote = "CUT: this is not all of it. The full text is in the app."
+
+// approvalText asks the operator for an approval in at most limit bytes, and
+// says whether anything was left out. What they need to answer it (what is
+// asked, why, its id, how to say yes, that it is cut) comes first and has its
+// room whatever the limit; the rest of the text is what gives way.
+//
+// Without all of the text in front of them a plain yes agrees to what they did
+// not see, so a cut one asks for the code of the whole text.
+func approvalText(ev builtin.MirrorEvent, limit int) (text string, cut bool) {
+	title, floor, body := strings.TrimSpace(ev.Title), clipRunes(strings.TrimSpace(ev.Floor), 120), strings.TrimSpace(ev.Body)
+	keep := strings.TrimSpace(ev.Keep)
+	if rest, ok := strings.CutPrefix(body, keep); ok {
+		body = strings.TrimSpace(rest)
+	}
+	head := func(title string, cut bool) string {
+		var b strings.Builder
+		b.WriteString("Approval needed: " + title)
+		if cut {
+			b.WriteString("\n\n" + cutNote)
+		}
+		if keep != "" {
+			b.WriteString("\n\n" + keep)
+		}
+		if floor != "" {
+			b.WriteString("\n\nAsked because it is on your hard floor: " + floor + ".")
+		}
+		b.WriteString("\n\nProposal id: " + ev.ProposalID)
+		switch {
+		case keep != "": // it says how
+		case cut:
+			b.WriteString("\nRead it there. Then, to approve it, write exactly: yes " + approvalCode(ev))
+		default:
+			b.WriteString("\nReply in this chat to approve or reject it.")
+		}
+		return b.String()
+	}
+	if whole := strings.TrimSpace(head(title, false) + "\n\n" + body); utf8.RuneCountInString(title) <= approvalTitleMost && len(whole) <= limit {
+		return whole, false
+	}
+	if action := strings.TrimSpace(ev.Action); keep == "" && action != "" {
+		// What would be done matters more than the talk around it.
+		body = strings.TrimSpace(action + "\n\n" + strings.TrimSpace(ev.Summary))
+	}
+	text = head(clipRunes(title, approvalTitleMost), true)
+	if room := limit - len(text) - len("\n\n…"); room > 0 && body != "" {
+		text += "\n\n" + clip(body, room)
+	}
+	return text, true
+}
+
+const approvalTitleMost = 300 // letters
+
+// approvalCode is what a yes to a proposal whose text was cut has to name. It is
+// made of the whole text, so it stands for that text and no other.
+func approvalCode(ev builtin.MirrorEvent) string {
+	return codeOf(ev.ProposalID, ev.Title, ev.Summary, ev.Action)
+}
+
+// codeOf is a short code for these texts, easy to read and to type.
+func codeOf(parts ...string) string {
+	const letters = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+	h := sha256.New()
+	for _, p := range parts {
+		fmt.Fprintf(h, "%d:%s", len(p), p)
+	}
+	b := h.Sum(nil)[:5]
+	for i := range b {
+		b[i] = letters[int(b[i])%len(letters)]
+	}
+	return string(b)
+}
+
+// clip cuts s to n bytes, and never inside a letter.
 func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n] + "…"
 }

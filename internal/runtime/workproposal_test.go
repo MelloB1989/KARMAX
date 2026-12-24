@@ -174,6 +174,9 @@ func TestTheOperatorApprovesAMappingInTheirChat(t *testing.T) {
 			t.Errorf("the operator is not shown %q: %s", must, body)
 		}
 	}
+	if keep := a.shown[0].Keep; !strings.Contains(keep, "yes ") || !strings.Contains(keep, "lapses") {
+		t.Errorf("how to answer may be cut: %q", keep)
+	}
 	if a.shown[0].Floor == "" {
 		t.Error("the policy may clear it without the operator")
 	}
@@ -329,7 +332,25 @@ func TestOnlyWhatWasShownIsApplied(t *testing.T) {
 			t.Errorf("%s: %s, %s", column, got, a.boundary())
 		}
 	}
+	// Rewritten whole, so that it agrees with itself: the code they were shown
+	// is still that of the text they were shown.
 	id := a.askMap()
+	p, _ := a.rt.store.GetProposal(id)
+	was, err := changeOf(*p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := was
+	c.To = "beta"
+	doc, _ := json.Marshal(c)
+	if _, err := a.rt.store.DB().Exec("UPDATE proposals SET context = ?, title = ?, proposed_action = ? WHERE id = ?", string(doc), c.title(), c.text(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.approve(a.said(ownChat, id), id); got != "refused" || a.boundary() == "beta" {
+		t.Errorf("rewritten: %s, %s", got, a.boundary())
+	}
+
+	id = a.askMap()
 	if _, err := a.rt.workRecord().SetMapping(t.Context(), mapped, "gamma"); err != nil {
 		t.Fatal(err)
 	}

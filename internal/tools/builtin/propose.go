@@ -140,12 +140,25 @@ func CreateProposalOnFloor(s *store.Store, agentID, kind, title, summary, action
 	if err := s.CreateProposal(p); err != nil {
 		return "", err
 	}
-	AnnounceProposal(s, p, urgency)
+	AnnounceProposal(s, p, urgency, "")
 	return p.ID, nil
 }
 
-// AnnounceProposal tells the operator of a proposal that was just stored.
-func AnnounceProposal(s *store.Store, p store.StoredProposal, urgency string) {
+// ApprovalEvent is a stored proposal as the operator is told of it. The same
+// proposal always makes the same event, so what they were shown can be worked
+// out again when they answer. keep: see MirrorEvent.Keep.
+func ApprovalEvent(p store.StoredProposal, keep string) MirrorEvent {
+	body := p.ProposedAction
+	if strings.TrimSpace(p.Summary) != "" {
+		body = p.Summary + "\n\n" + body
+	}
+	return MirrorEvent{Kind: MirrorApproval, Title: p.Title, Body: body, Keep: keep, Summary: p.Summary, Action: p.ProposedAction,
+		Source: "proposal:" + p.Kind, ProposalID: p.ID, Floor: p.Floor}
+}
+
+// AnnounceProposal tells the operator of a proposal that was just stored. keep
+// is the start of its text that must not be cut, "" for none.
+func AnnounceProposal(s *store.Store, p store.StoredProposal, urgency, keep string) {
 	priority := "high"
 	if urgency == "low" {
 		priority = "default"
@@ -156,15 +169,12 @@ func AnnounceProposal(s *store.Store, p store.StoredProposal, urgency string) {
 			"proposal_id": p.ID,
 		})
 	}
-	body := p.ProposedAction
-	if strings.TrimSpace(p.Summary) != "" {
-		body = p.Summary + "\n\n" + body
-	}
 	// The observer applies the operating policy — a proposal it clears needs
 	// no one and is not announced — so the phone push is its to send. With no
 	// observer the approval waits, and the phone is told now.
-	if !notifyMirror(MirrorEvent{Kind: MirrorApproval, Title: p.Title, Body: body, Summary: p.Summary, Action: p.ProposedAction,
-		Source: "proposal:" + p.Kind, ProposalID: p.ID, Floor: p.Floor, Push: push}) {
+	ev := ApprovalEvent(p, keep)
+	ev.Push = push
+	if !notifyMirror(ev) {
 		push()
 	}
 }
