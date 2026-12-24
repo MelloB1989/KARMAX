@@ -380,7 +380,7 @@ func (a *Agent) probeModel(b *turnBatch) error {
 	if brain == nil {
 		return errors.New("there is no model")
 	}
-	ctx, cancel := context.WithTimeout(circle.Own(a.ctx, circle.ByUpkeep), laneProbeTime)
+	ctx, cancel := context.WithTimeout(circle.Own(a.runCtx(), circle.ByUpkeep), laneProbeTime)
 	defer cancel()
 	l := a.laneSet()
 	l.mu.Lock()

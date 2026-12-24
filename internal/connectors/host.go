@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/broker"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/circle"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -347,7 +348,7 @@ func (t *connectorTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
 		Name: t.tool.Name, StartsNothing: t.tool.StartsNothing,
 		Description: t.tool.Description,
-		Parameters:  t.tool.Parameters,
+		Parameters:  comms.RepeatParam(t.tool.Name, t.tool.Parameters),
 	}
 }
 
@@ -360,6 +361,7 @@ func (t *connectorTool) Execute(ctx context.Context, input map[string]any) (tool
 	if err != nil {
 		return tools.ErrorResult(err), nil
 	}
+	ctx, input = comms.AskedAgain(ctx, t.tool.Name, input)
 	out, err := t.tool.Call(ctx, cr, input)
 	if err != nil {
 		return tools.ErrorResult(err), nil

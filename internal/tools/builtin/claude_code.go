@@ -153,7 +153,7 @@ func (t *ClaudeCodeTool) memoryContext(ctx context.Context, prompt string) strin
 					continue
 				}
 				seen[r.Entry.ID] = true
-				hits = append(hits, "- "+truncate(r.Entry.Content, 200))
+				hits = append(hits, "- "+memory.CutBesideLive(r.Entry.Content, func(s string) string { return truncate(s, 200) }))
 			}
 		}
 		if len(hits) > 8 {

@@ -55,7 +55,7 @@ func review4Resume(t *testing.T, first loopkit.Trigger, wait time.Duration, wake
 // decides whose the rest is, though its steps replay the stranger's words.
 func TestReview4AStrangersRunIsNotTheOperatorsAfterItsWait(t *testing.T) {
 	before, after := review4Resume(t, review2Kit(nil, friend).trigger, time.Hour, func(rt *KarmaxRuntime) {
-		rt.resolveWaiters(t.Context(), "deploy.done", map[string]any{
+		rt.resolveWaiters(t.Context(), "evt-1", "deploy.done", map[string]any{
 			"_webhook": "deploys", bus.PayloadSenderVerified: true}) // a signed webhook of the operator's
 	})
 	if before.Own() {

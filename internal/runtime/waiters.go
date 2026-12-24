@@ -33,7 +33,7 @@ func (rt *KarmaxRuntime) startWaiters(ctx context.Context) {
 		if evt.Wrapped() && circle.Gated() {
 			payload = bus.Unwrap(payload)
 		}
-		rt.resolveWaiters(ctx, string(evt.Kind), payload)
+		rt.resolveWaiters(ctx, evt.ID, string(evt.Kind), payload)
 		return nil
 	})
 
@@ -52,7 +52,7 @@ func (rt *KarmaxRuntime) startWaiters(ctx context.Context) {
 }
 
 // resolveWaiters wakes every parked run whose match this event satisfies.
-func (rt *KarmaxRuntime) resolveWaiters(ctx context.Context, kind string, payload map[string]any) {
+func (rt *KarmaxRuntime) resolveWaiters(ctx context.Context, eventID, kind string, payload map[string]any) {
 	pending, err := rt.store.PendingWaiters(kind)
 	if err != nil {
 		rt.log.Warn("could not read pending waiters", zap.String("kind", kind), zap.Error(err))
@@ -68,7 +68,7 @@ func (rt *KarmaxRuntime) resolveWaiters(ctx context.Context, kind string, payloa
 		}
 		// Compare-and-set: two events arriving together must not resume the
 		// same run twice.
-		won, err := rt.store.ResolveWaiter(w.ID, string(body))
+		won, err := rt.store.ResolveWaiter(w.ID, eventID, string(body))
 		if err != nil || !won {
 			continue
 		}

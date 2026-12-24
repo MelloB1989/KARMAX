@@ -54,7 +54,7 @@ func (o workOwners) Give(_ context.Context, to work.Owner, m workclaim.Message) 
 		if m.Missed != "" {
 			id += ":missed"
 		}
-		if err := o.rt.wakeAgent(id, "work-item", m.Words()+"\n\nRead it first: `karmax work show "+m.Item+"`.", about); err != nil {
+		if err := o.rt.wakeAgentOn(id, "work-item", m.Words()+"\n\nRead it first: `karmax work show "+m.Item+"`.", about, answersOf(m)); err != nil {
 			return err
 		}
 		o.rt.work.turns.gave(m.Item, id, time.Now())
@@ -63,6 +63,8 @@ func (o workOwners) Give(_ context.Context, to work.Owner, m workclaim.Message) 
 		return o.rt.giveTask(to, m, about)
 	case work.Loop:
 		return o.rt.giveLoop(to, m)
+	case work.Fleet:
+		return o.rt.giveFleet(o.rt.workCtx(), to, m)
 	}
 	return workclaim.ErrNoWay // the fleet: fleetd has no call for it that the daemon may make
 }
@@ -109,6 +111,14 @@ func (r *taskRounds) has(id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.running[id]
+}
+
+// state is when a task's round began, whether one runs, and whether every
+// slot is busy.
+func (r *taskRounds) state(id string) (began time.Time, running, full bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.began[id], r.running[id], len(r.running) >= tasksPerRound
 }
 
 // giveLoop queues an event for the loop whose run has the item. A loop takes
@@ -202,8 +212,12 @@ func (f *workFirsts) arrived(ctx context.Context, ev workroute.Event, got workro
 		f.mu.Unlock()
 		return
 	}
-	f.desk.Arrived(ctx, workclaim.Arrival{Event: ev.ID, Log: ev.BusID, Item: it.ID, What: ev.What,
-		Unsure: got.Placed.How == work.Unsure, Others: got.Decision.Others})
+	a := workclaim.Arrival{Event: ev.ID, Log: ev.BusID, Item: it.ID, What: ev.What,
+		Unsure: got.Placed.How == work.Unsure, Others: got.Decision.Others}
+	if f.desk.OneActor() {
+		f.rt.arrivalOf(&a, ev)
+	}
+	f.desk.Arrived(ctx, a)
 }
 
 func (f *workFirsts) tick(ctx context.Context) error {

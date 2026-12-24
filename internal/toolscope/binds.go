@@ -40,28 +40,28 @@ var binds = func() map[string]map[string]Bind {
 call.hangup
 memory.lookup query
 gmail.read max_chars account=checked message_id=checked thread_id=checked
-gmail.reply text reply_all cc=sends account=checked message_id=checked thread_id=checked
-gmail.send to=sends cc=sends bcc=sends subject text account=checked
+gmail.reply text reply_all cc=sends account=checked message_id=checked thread_id=checked repeat repeat_reason
+gmail.send to=sends cc=sends bcc=sends subject text account=checked repeat repeat_reason
 gmail.label add remove archive mark_read account=checked message_id=checked thread_id=checked
-gchat.send space=sends thread=sends to=sends text account=shared
+gchat.send space=sends thread=sends to=sends text account=shared repeat repeat_reason
 gchat.messages space=checked max account=checked
 gcal.respond event_id=checked calendar_id=checked response comment account=checked
 gcal.reschedule event_id=checked calendar_id=checked start end notify account=checked
-gcal.create title start end attendees=sends description location meet notify calendar_id=checked account=checked
+gcal.create title start end attendees=sends description location meet notify calendar_id=checked account=checked repeat repeat_reason
 github.accounts repo=checked account=checked
 github.read comments diff repo=checked number=checked account=checked
-github.reply body in_reply_to=checked repo=checked number=checked account=checked
-github.review event body sha repo=checked number=checked account=checked
+github.reply body in_reply_to=checked repo=checked number=checked account=checked repeat repeat_reason
+github.review event body sha repo=checked number=checked account=checked repeat repeat_reason
 github.merge method sha commit_title commit_message repo=checked number=checked account=checked
 google.mail.search query limit
 google.mail.read id=checked
-google.mail.send to=sends subject body reply_to_id=checked
+google.mail.send to=sends subject body reply_to_id=checked repeat repeat_reason
 google.calendar.list from to limit
-google.calendar.create summary start end description attendees=sends
+google.calendar.create summary start end description attendees=sends repeat repeat_reason
 google.drive.search query limit
 google.drive.read id=checked
-google.chat.post space=sends text
-slack.post channel=sends text thread_ts=sends
+google.chat.post space=sends text repeat repeat_reason
+slack.post channel=sends text thread_ts=sends repeat repeat_reason
 slack.user user=self
 slack.history channel=checked limit
 mem_search query limit since until chat=checked person=checked
@@ -76,7 +76,7 @@ whatsapp.read chat=checked limit list_chats
 karmax.capabilities section
 memory.correct id=unbound content
 app.push title body kind data priority urgent
-comms.send channel_id=sends target=sends to=sends content
+comms.send channel_id=sends target=sends to=sends content repeat repeat_reason
 tools.load names name
 tools.search query limit
 google.schema command

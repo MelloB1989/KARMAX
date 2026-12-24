@@ -81,6 +81,8 @@ type gitloomBackend struct {
 	// for this namespace. Nil when nothing was ever queued. See outbox.go.
 	out   *outbox
 	local string
+	// touched, when set, is told of each document KARMAX wrote or forgot.
+	touched func(path string)
 }
 
 // GitLoomConfigFromEnv reads the remote memory settings. Returns ok=false when
@@ -171,6 +173,9 @@ func (g *gitloomBackend) put(ctx context.Context, m gitloom.NewMemory, occurred 
 	g.log.Debug("gitloom: wrote", zap.String("path", m.Path), zap.Int("bytes", len(m.Content)))
 	g.remember(m, occurred, sentAt)
 	g.setHealth(true, nil)
+	if g.touched != nil {
+		g.touched(m.Path)
+	}
 	return nil
 }
 

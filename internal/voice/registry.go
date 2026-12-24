@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/MelloB1989/karmax/internal/comms"
 )
 
 // Registry holds the voice integrations this instance can place calls through.
@@ -59,7 +61,9 @@ func (r *Registry) Place(ctx context.Context, provider, to string, opts CallOpti
 		return fmt.Errorf("no voice integration named %q — this instance has: %s",
 			provider, strings.Join(known, ", "))
 	}
-	return p.Place(ctx, to, opts)
+	return comms.Door(ctx, comms.Exit{Way: comms.WayCall, Service: "voice:" + name, Target: to, Text: opts.Brief}, func(ctx context.Context) error { // comms/door.go
+		return p.Place(ctx, to, opts)
+	})
 }
 
 // Names lists the registered integrations, sorted, default first.

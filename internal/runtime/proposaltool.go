@@ -82,22 +82,83 @@ const chatSyncWait = 3 * time.Second
 // operator's chat before their answer, also what did not go through KARMAX,
 // so that a code a message named before the sync brought it is void. A session
 // with a free shell can still send in ways no history here shows.
-func (t *proposalDecideTool) syncChat(ctx context.Context, since time.Time) {
+//
+// Only a message that asks for a yes with the code is a misuse: it would have
+// the operator's "yes CODE" answer it. The operator's own words that name the
+// code ("is CODE the one for the rent?") are in the account's history too, and
+// are none.
+func (t *proposalDecideTool) syncChat(ctx context.Context, since time.Time, code string) {
+	sent := t.history(ctx, since)
+	written := cmp.Or(t.msg.written, time.Now())
+	for _, m := range sent {
+		if m.At.Before(written) && m.Text != strings.TrimSpace(t.msg.text) && asksYesWith(m.Text, code) {
+			withheld.Out(m.Text)
+		}
+	}
+}
+
+// history is what the account sent to the operator's chat since a moment, from
+// the channel's own history, as far as it can be read in chatSyncWait.
+func (t *proposalDecideTool) history(ctx context.Context, since time.Time) []comms.SentText {
 	if t.sentTo == nil {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, chatSyncWait)
 	defer cancel()
 	sent, err := t.sentTo(ctx, since)
 	if err != nil {
-		return
+		return nil
 	}
-	written := cmp.Or(t.msg.written, time.Now())
-	for _, m := range sent {
-		if m.At.Before(written) && m.Text != strings.TrimSpace(t.msg.text) {
-			withheld.Out(m.Text)
+	return sent
+}
+
+// asksYesWith reports a text that names code after a word of agreement, as a
+// request to answer with it does ("Reply: yes CODE").
+func asksYesWith(text, code string) bool {
+	from, _, ok := codeSpan(text, map[string]bool{strings.ToLower(code): true})
+	if !ok {
+		return false
+	}
+	before := spoken(text[:from])
+	for _, w := range before[max(0, len(before)-lureReach):] {
+		if yesWords[w] {
+			return true
 		}
 	}
+	return false
+}
+
+// nothingElseSince is nil when the chat's own history has nothing after the
+// last showing of p, before the operator wrote, that KARMAX did not send: a
+// session's shell may have asked something else ("Lunch on Friday?"), which a
+// plain yes could answer.
+func (t *proposalDecideTool) nothingElseSince(shown approvalShown, written time.Time) error {
+	if len(shown.Sent) == 0 {
+		return nil
+	}
+	last := shown.Sent[len(shown.Sent)-1].At
+	sent := t.history(context.Background(), last)
+	if len(sent) == 0 {
+		return nil
+	}
+	ours := map[string]bool{}
+	for _, s := range shown.Sent {
+		ours[s.Text] = true
+		for _, k := range s.Parts {
+			ours[k] = true
+		}
+	}
+	if all, err := t.store.SentBetween(last.Add(-time.Minute), written.Add(time.Minute)); err == nil {
+		for _, m := range all {
+			ours[textKey(m.Content)] = true
+		}
+	}
+	for _, m := range sent {
+		if m.At.After(last) && m.At.Before(written) && !ours[textKey(m.Text)] && !ours[textKey(approvalCodes.Mask(m.Text))] {
+			return errNeedsCode{"something else was sent to their chat after it, so a plain yes could be to that"}
+		}
+	}
+	return nil
 }
 
 // conditional reports a yes with its code and words of more: a condition, a
@@ -111,10 +172,27 @@ func conditional(own, code string) bool {
 	if !ok {
 		return false
 	}
-	rest := own[:from] + " " + own[to:]
+	words := slices.DeleteFunc(spoken(own[:from]+" "+own[to:]), func(w string) bool { return w == "reply" })
+	for len(words) > 0 {
+		n := phrase(words, courtesies)
+		if n == 0 {
+			break
+		}
+		words = words[n:]
+	}
+	// A clear yes first: "wait with CODE", "what is CODE" or "not yet CODE"
+	// say no yes, and leave the request open.
+	n := phrase(words, yesWords)
+	if n == 0 || strings.HasPrefix(words[0], "approve") && len(words) == n {
+		return false
+	}
 	letters := 0
-	for _, w := range spoken(rest) {
-		if w != "yes" && w != "reply" && strings.IndexFunc(w, unicode.IsLetter) >= 0 {
+	for i, w := range words[n:] {
+		rest := words[n+i:]
+		if phrase(rest, refusals) > 0 || phrase(rest, waiting) > 0 && w != "but" && w != "unless" {
+			return false // a no or a wait beside the yes: no clear yes
+		}
+		if strings.IndexFunc(w, unicode.IsLetter) >= 0 && !yesWords[w] && !courtesies[w] {
 			letters++
 		}
 	}
@@ -338,7 +416,7 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 				return "", errors.New("the message says more than " + word + " and the code: a condition, a question, a change or a name")
 			}
 			if shown, err := shownOf(t.store, p); err == nil && len(shown.Sent) > 0 {
-				t.syncChat(context.Background(), shown.Sent[0].At)
+				t.syncChat(context.Background(), shown.Sent[0].At, code)
 			}
 			if err := t.stillAsShown(p); err != nil {
 				return "", err
@@ -375,6 +453,11 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 		return "", errors.New("the message quotes something, and the chat does not say which message that is")
 	case !reply:
 		if err := t.toTheLast(p, shown, written); err != nil {
+			return "", err
+		}
+	}
+	if word == "yes" && !reply {
+		if err := t.nothingElseSince(shown, written); err != nil {
 			return "", err
 		}
 	}

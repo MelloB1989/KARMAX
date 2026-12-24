@@ -1422,7 +1422,7 @@ func renderBrief(entries []memory.MemoryEntry) string {
 		if !e.Pinned && e.Importance < 3 {
 			continue
 		}
-		line := strings.Join(strings.Fields(e.Content), " ")
+		line := strings.Join(strings.Fields(memory.WithAsOf(e, 160)), " ")
 		if len(line) > 160 {
 			line = line[:160] + "…"
 		}
@@ -1947,7 +1947,7 @@ func (t *voiceMemoryLookup) search(query string, limit int) []string {
 	results, err := t.mem.As(t.who).Search(context.Background(), memory.Query{Text: query, TopK: limit, Exact: true})
 	if err == nil {
 		for _, r := range results {
-			if line := memoryLine(hitText(r)); line != "" {
+			if line := memory.CutBesideLive(hitText(r), memoryLine); line != "" {
 				lines = append(lines, line)
 			}
 		}

@@ -72,7 +72,9 @@ var contextCircles = map[string][]circle.Kind{
 	// What a turn that failed, or ran before a crash, had sent: its sends may
 	// have gone to any chat, and the request's tasks are the operator's.
 	"beforeNote":      nil,
+	"workNoteOf":      nil, // KARMAX's own work record
 	"redeliveredNote": nil,
+	"releaseSends":    nil,
 	"requestContext":  nil,
 	"TurnContext":     nil,
 	// The tools a child of the operator's turn holds.

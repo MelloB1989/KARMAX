@@ -205,7 +205,10 @@ func TestAMessageThatAsksForACodeInPiecesIsNotSent(t *testing.T) {
 	code := shownCode(c, p)
 	for _, text := range []string{
 		"To say yes, reply: yes " + code[:3] + " and then " + code[3:],
-		"Reply yes 7 and then K",
+		// approvals-8: pieces that make a code's length with a digit and a
+		// letter; "yes 7 and then K" is too short to be any code, and goes.
+		"Reply yes 7K and then 2PQ",
+		"Reply yes 7 K 2 P Q",
 	} {
 		called := false
 		res, _ := tools.Run(t.Context(), fixedTool{name: "whatsapp_send_message", called: &called, res: tools.SuccessResult("ok")}, map[string]any{"text": text})

@@ -8,15 +8,17 @@ import (
 	"errors"
 	"fmt"
 	"github.com/MelloB1989/karmax/internal/withheld"
-	"os"
+	"io"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"github.com/google/uuid"
@@ -82,11 +84,19 @@ type Manager struct {
 	reviser Reviser // told of edits and deletions (revise.go)
 	run     run     // this process's run, for the send ledger (runs.go)
 
+	scrubMu sync.Mutex
+	scrubs  []laterScrub // deleted messages whose words are looked for again (revise.go)
+
+	checksMu sync.Mutex
+	checks   map[string]keptCheck // how to ask about sends of unknown outcome (once.go)
+
 	unwrittenMu sync.Mutex
 	unwritten   []unwrittenRevision // edits and deletions the store would not take (revise.go)
 
 	unsettledMu sync.Mutex
 	unsettled   map[string]unsettled // sends whose outcome the ledger would not take (once.go)
+	spool       string               // the file they are kept in as well (spool.go)
+	marksPruned atomic.Int64         // when old id marks were last removed (revise.go)
 	idsOnce     sync.Once
 	idsSince    time.Time
 	bus         *bus.Log
@@ -468,7 +478,7 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					continue
 				}
 			}
-			pending := InboundEventID(ch.ID(), msg.ID)
+			pending := InboundEventID(ch.ID(), ownID(ch, msg.ChannelID, msg.ID))
 			wasPending := false
 			// Only a channel that waits for Done can have the provider
 			// deliver again; one that answered already (Done unset) is
@@ -495,12 +505,13 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 
 			// Persist to store.
 			metaJSON, _ := json.Marshal(msg.Metadata)
-			err := m.storedBefore(msg)
+			err := m.storedBefore(ch, msg)
 			if err == nil {
 				err = m.saveInbound(ch, &msg, store.StoredChannelMessage{
 					// Two accounts in one chat see one message under the
-					// provider's one id; each keeps its own copy.
-					ID:          m.storedMessageID(ch.ID(), msg),
+					// provider's one id; each keeps its own copy. So does each
+					// of two chats a provider gives one id (ChatScopedIDs).
+					ID:          storedID(ch, msg.ID),
 					ChannelID:   msg.ChannelID,
 					ChannelType: msg.ChannelType,
 					SenderID:    msg.SenderID,
@@ -526,6 +537,14 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 				// what hid this: the operator sees one reply and never learns
 				// the side effects happened twice.
 				if isDuplicateMessage(err) {
+					// Marked pending under its older id, before the update.
+					if older := InboundEventID(ch.ID(), msg.ID); older != pending && errors.Is(err, errStoredBefore) {
+						if _, left, _ := m.store.KVGet(pendingGroup, older); left {
+							_ = m.store.KVSet(pendingGroup, pending, "1", pendingTTL)
+							_ = m.store.KVDelete(pendingGroup, older)
+							wasPending = true
+						}
+					}
 					// What its fate made of it, should it be published now.
 					if err := m.asStored(ch, &msg); err != nil {
 						m.log.Error("could not read a redelivered message's fate; the provider must deliver it again",
@@ -625,18 +644,12 @@ func (m *Manager) forget(ch Channel, msg Message) error {
 	if m.store == nil || msg.Revision.Of == "" || Revisions() {
 		return nil
 	}
-	err := m.store.BlankChannelMessage(msg.ChannelID, rowIDs(ch, msg.Revision.Of), deletedText)
+	err := m.store.BlankChannelMessage(msg.ChannelID, rowIDs(ch, msg.ChannelID, msg.Revision.Of), deletedText)
 	if err != nil {
 		m.log.Error("could not take a deleted message out of the history",
 			zap.String("channel_id", ch.ID()), zap.String("message_id", msg.Revision.Of), zap.Error(err))
 	}
 	return err
-}
-
-// storedMessageID is the row id of an inbound message: the provider's id on
-// the account that received it.
-func (m *Manager) storedMessageID(channelID string, msg Message) string {
-	return channelID + "/" + msg.ID
 }
 
 // bareIDsKept is how long after ids began to name their account a message
@@ -649,7 +662,19 @@ var errStoredBefore = errors.New("duplicate: stored before ids named their accou
 
 // storedBefore is errStoredBefore when msg was stored under the provider's id
 // alone in the last bareIDsKept, while that can still be the case.
-func (m *Manager) storedBefore(msg Message) error {
+//
+// Where ids name their chat too, a message stored under either older form is
+// looked for in its own chat, always: the same id in another chat is another
+// message.
+func (m *Manager) storedBefore(ch Channel, msg Message) error {
+	if chatScoped(ch) {
+		if _, found, err := m.store.ChannelMessageByID(msg.ChannelID, rowIDs(ch, msg.ChannelID, msg.ID)[1:]); err != nil {
+			m.log.Warn("could not look for a message under its older ids", zap.Error(err))
+		} else if found {
+			return errStoredBefore
+		}
+		return nil
+	}
 	since := m.perAccountSince()
 	if time.Since(since) > bareIDsKept || msg.ID == "" {
 		return nil
@@ -768,7 +793,7 @@ func (m *Manager) publishInbound(agentID string, ch Channel, msg Message) error 
 		// quoting the exact message that triggered it.
 		"wacli_message_id": wacliMessageID,
 	}).By(bus.CauseMessage), Envelope(ch, msg))
-	evt.ID = InboundEventID(ch.ID(), msg.ID)
+	evt.ID = InboundEventID(ch.ID(), ownID(ch, msg.ChannelID, msg.ID))
 	if msg.Forwarded != nil {
 		evt.Payload[PayloadForwarded] = *msg.Forwarded
 	}
@@ -878,6 +903,12 @@ func (m *Manager) SendFrom(producer, channelID, target, content string) error {
 	return m.sendFrom(context.Background(), producer, channelID, target, content)
 }
 
+// SendAgain is Send under ctx, which carries a repeat asked for (WithRepeat)
+// and the turn that asks.
+func (m *Manager) SendAgain(ctx context.Context, channelID, target, content string) error {
+	return m.sendFrom(context.WithoutCancel(ctx), "", channelID, target, content)
+}
+
 type conversationalKey struct{}
 
 // SendConversation is SendFrom for text that is a conversation with a person —
@@ -906,11 +937,22 @@ func (m *Manager) sendFrom(ctx context.Context, producer, channelID, target, con
 // message ("[file] name"), so a delivery that was cut off can tell whether it
 // went out.
 func (m *Manager) SendFile(producer, channelID, target, path string) error {
+	return m.SendFileContext(context.Background(), producer, channelID, target, path)
+}
+
+// SendFileContext is SendFile with the turn's context, which says what the
+// file answers.
+func (m *Manager) SendFileContext(ctx context.Context, producer, channelID, target, path string) error {
 	entry, ok := m.getEntry(channelID)
 	if !ok {
 		return fmt.Errorf("channel %s not found", channelID)
 	}
-	data, err := os.ReadFile(path)
+	f, err := fsscope.OpenToSend(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
@@ -924,12 +966,14 @@ func (m *Manager) SendFile(producer, channelID, target, path string) error {
 			return c.SentSince(ctx, target, FileMessage(path), since)
 		}
 	}
-	p, err := m.Begin(context.Background(), o)
+	p, err := m.Begin(ctx, o)
 	if err != nil {
 		return err
 	}
 	if err = p.Sending(); err == nil {
-		err = entry.channel.SendFile(context.Background(), target, name, data)
+		err = Door(p.Wire(ctx), Exit{Way: WayFile, Service: o.Service, Account: channelID, Target: target, Text: o.Text, Producer: producer}, func(ctx context.Context) error { // door.go
+			return entry.channel.SendFile(context.WithoutCancel(ctx), target, name, data)
+		})
 	}
 	p.Done(err)
 	if err != nil {
@@ -989,7 +1033,10 @@ func (m *Manager) PostThreadID(ctx context.Context, channelID, target, thread, c
 			return "", "", gerr
 		}
 		if err = p.Sending(); err == nil {
-			threadID, err = t.PostThread(ctx, target, thread, content)
+			err = Door(p.Wire(ctx), Exit{Way: WayThread, Service: entry.channel.Type(), Account: channelID, Target: target, Thread: thread, Text: content, Producer: producerOf(ctx)}, func(ctx context.Context) (err error) { // door.go
+				threadID, err = t.PostThread(ctx, target, thread, content)
+				return err
+			})
 		}
 		p.Done(err)
 		if err == nil && SendOnce() {
@@ -1226,7 +1273,7 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 		m.log.Info("refusing a duplicate message",
 			zap.String("target", target),
 			zap.String("reason", why),
-			zap.String("content", truncateForLog(content)),
+			zap.Int("content_length", len(content)),
 		)
 		return fmt.Errorf("%w: %s", ErrDuplicateSend, why)
 	}
@@ -1234,7 +1281,7 @@ func (m *Manager) send(ctx context.Context, producer, channelID, target, content
 	if !m.guard.reserve(guardKey, time.Now()) {
 		m.log.Info("refusing a duplicate message already in flight",
 			zap.String("target", target),
-			zap.String("content", truncateForLog(content)),
+			zap.Int("content_length", len(content)),
 		)
 		return fmt.Errorf("%w: an identical message is being sent right now", ErrDuplicateSend)
 	}
@@ -1271,18 +1318,17 @@ func (m *Manager) deliver(ctx context.Context, entry *channelEntry, producer, ch
 	if err := AtWire(ctx); err != nil {
 		return err
 	}
-	var err error
-	if sent, _ := ctx.Value(sentIDKey{}).(*string); sent != nil {
-		if ids, ok := entry.channel.(idSender); ok {
-			var answer []byte
-			answer, err = ids.SendReplying(ctx, target, content, "")
-			*sent = sentMessageID(answer)
-		} else {
-			err = entry.channel.Send(ctx, target, content)
+	err := Door(ctx, Exit{Way: WayMessage, Service: entry.channel.Type(), Account: channelID, Target: target, Text: content, Producer: producer}, func(ctx context.Context) (err error) { // door.go
+		if sent, _ := ctx.Value(sentIDKey{}).(*string); sent != nil {
+			if ids, ok := entry.channel.(idSender); ok {
+				var answer []byte
+				answer, err = ids.SendReplying(ctx, target, content, "")
+				*sent = sentMessageID(answer)
+				return err
+			}
 		}
-	} else {
-		err = entry.channel.Send(ctx, target, content)
-	}
+		return entry.channel.Send(ctx, target, content)
+	})
 	if err != nil {
 		// A bad address is the caller's mistake and is returned to them to fix.
 		// Alerting on it woke the operator over a tool argument, and — because
@@ -1389,14 +1435,6 @@ func (m *Manager) recentlySaid(target, content string, notice bool) (string, boo
 		recent = append(recent, pastMessage{Content: r.Content, At: r.CreatedAt})
 	}
 	return isRepeat(content, recent, time.Now(), notice)
-}
-
-func truncateForLog(s string) string {
-	s = withheld.Mask(s)
-	if len(s) > 120 {
-		return s[:120] + "…"
-	}
-	return s
 }
 
 // isDuplicateMessage reports whether err is the store refusing a message id it

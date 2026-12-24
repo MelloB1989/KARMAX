@@ -46,11 +46,7 @@ func (t *NotifyTool) Execute(ctx context.Context, input map[string]any) (tools.T
 	case "linux":
 		cmd = safety.Command(ctx, "notify-send", "-u", urgency, "--", title, body)
 	case "darwin":
-		// The words are arguments and never part of the script: a quote in
-		// them would end the string and run the rest as AppleScript.
-		cmd = safety.Command(ctx, "osascript", "-e", "on run argv",
-			"-e", "display notification (item 1 of argv) with title (item 2 of argv)",
-			"-e", "end run", "--", body, title)
+		cmd = safety.Command(ctx, "osascript", macNotification(title, body)...)
 	default:
 		return tools.SuccessResult(map[string]any{
 			"sent":    false,
@@ -63,4 +59,16 @@ func (t *NotifyTool) Execute(ctx context.Context, input map[string]any) (tools.T
 	}
 
 	return tools.SuccessResult(map[string]any{"sent": true}), nil
+}
+
+// macNotification is osascript's arguments for a notification. The words are
+// arguments to the script and never part of it: AppleScript can run a shell.
+// The "--" keeps words that begin with a dash from being read as options.
+func macNotification(title, body string) []string {
+	return []string{
+		"-e", "on run argv",
+		"-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+		"-e", "end run",
+		"--", body, title,
+	}
 }

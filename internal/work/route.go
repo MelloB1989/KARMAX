@@ -436,7 +436,11 @@ func (t *tx) record(a *arrival, it *Item, how How, via Ref, p float64, created b
 		At: a.At.Unix(), Placed: t.now.UnixMilli(), What: a.What, Title: a.Title, Severity: a.Severity, Outcome: a.Outcome,
 		How: string(how), P: p, Delivery: DeliveryPending, Place: a.Arrival.placeHash()}
 	if len(a.refs) > 0 {
-		b, err := json.Marshal(a.refs)
+		refs := make([]SaidRef, len(a.refs))
+		for i, r := range a.refs {
+			refs[i] = SaidRef{Ref: r, Said: a.Said}
+		}
+		b, err := json.Marshal(refs)
 		if err != nil {
 			return out, err
 		}

@@ -35,6 +35,7 @@ type mailboxes struct {
 	ctx     context.Context
 	handler func(bus.Event)
 	log     *zap.Logger
+	open    chan struct{} // nothing is handled before it closes; nil is open
 
 	mu    sync.Mutex
 	boxes map[string]chan bus.Event
@@ -55,10 +56,10 @@ func (m *mailboxes) deliver(e bus.Event) bool {
 	key := conversationKey(e)
 
 	m.mu.Lock()
+	defer m.mu.Unlock() // to the end: a worker drops its mailbox only while it is empty
 	ch, ok := m.boxes[key]
 	if !ok {
 		if len(m.boxes) >= maxConversations {
-			m.mu.Unlock()
 			m.log.Warn("too many active conversations to start another",
 				zap.String("conversation", key), zap.Int("active", maxConversations))
 			return false
@@ -67,7 +68,6 @@ func (m *mailboxes) deliver(e bus.Event) bool {
 		m.boxes[key] = ch
 		go m.work(key, ch)
 	}
-	m.mu.Unlock()
 
 	select {
 	case ch <- e:
@@ -81,10 +81,20 @@ func (m *mailboxes) work(key string, ch chan bus.Event) {
 	idle := time.NewTimer(idleTimeout)
 	defer idle.Stop()
 
-	for {
+	if m.open != nil {
 		select {
 		case <-m.ctx.Done():
-			m.retire(key)
+		case <-m.open:
+		}
+	}
+	for {
+		if m.ctx.Err() != nil {
+			m.leave(key, ch)
+			return
+		}
+		select {
+		case <-m.ctx.Done():
+			m.leave(key, ch)
 			return
 
 		case e := <-ch:
@@ -114,10 +124,29 @@ func (m *mailboxes) work(key string, ch chan bus.Event) {
 	}
 }
 
-func (m *mailboxes) retire(key string) {
+// leave drops the mailbox of a run that ended, unless something is left in it:
+// that is the next run's (takeOver).
+func (m *mailboxes) leave(key string, ch chan bus.Event) {
 	m.mu.Lock()
-	delete(m.boxes, key)
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	if len(ch) == 0 && m.boxes[key] == ch {
+		delete(m.boxes, key)
+	}
+}
+
+// takeOver works on what the mailboxes of an ended run still hold.
+func (m *mailboxes) takeOver(last *mailboxes) {
+	if last == nil {
+		return
+	}
+	last.mu.Lock()
+	defer last.mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, ch := range last.boxes {
+		m.boxes[key] = ch
+		go m.work(key, ch)
+	}
 }
 
 // active reports how many conversations are in flight, for the status view.

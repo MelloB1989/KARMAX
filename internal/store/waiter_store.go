@@ -99,13 +99,13 @@ ORDER BY created_at ASC`, eventKind, time.Now())
 // two events matching the same waiter concurrently cannot both resume the run.
 // The single UPDATE...WHERE is what makes that atomic — read-then-write would
 // let both callers see "unresolved".
-func (s *Store) ResolveWaiter(id, resultJSON string) (bool, error) {
+func (s *Store) ResolveWaiter(id, eventID, resultJSON string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	res, err := s.exec(`
-UPDATE waiters SET resolved_at = ?, result_json = ? WHERE id = ? AND resolved_at IS NULL`,
-		time.Now(), resultJSON, id)
+UPDATE waiters SET resolved_at = ?, result_json = ?, event_id = ? WHERE id = ? AND resolved_at IS NULL`,
+		time.Now(), resultJSON, eventID, id)
 	if err != nil {
 		return false, err
 	}

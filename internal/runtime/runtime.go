@@ -37,6 +37,7 @@ import (
 	lyznconn "github.com/MelloB1989/karmax/internal/connectors/lyzn"
 	slackconn "github.com/MelloB1989/karmax/internal/connectors/slack"
 	xconn "github.com/MelloB1989/karmax/internal/connectors/x"
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/identity"
@@ -256,6 +257,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	os.MkdirAll(filepath.Join(dataDir, "memory"), 0755)
 	os.MkdirAll(filepath.Join(dataDir, "db"), 0755)
 
+	fsscope.SetSendRules(sendRules(cfg))
+
 	s, err := store.New(cfg.DatabaseDSN(), log)
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
@@ -397,6 +400,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 
 	// Create comms manager
 	commsMgr := comms.NewManager(b, s, log)
+	commsMgr.SetSpool(filepath.Join(dataDir, "db"))
 
 	// Capture WhatsApp settings so the whatsapp.read tool can reuse them.
 	waCLIPath := hostpaths.Wacli()
@@ -677,6 +681,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	toolReg.Register(&builtin.CostTool{Store: s, BudgetUSDPerMonth: cfg.Karmax.BudgetUSDPerMonth})
 	toolReg.Register(&builtin.CommsSendTool{
 		SendFunc:         commsMgr.Send,
+		SendContext:      commsMgr.SendContext,
+		SendAgain:        commsMgr.SendAgain,
 		DefaultChannelID: commsMgr.DefaultChannelID,
 		KnownChannelID:   commsMgr.HasChannel,
 		SentToDefault:    commsMgr.SentToDefault,
@@ -1097,6 +1103,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 
 		// Wire comms send function into the agent
 		a.SetCommsSend(commsMgr.Send)
+		a.SetCommsSendContext(commsMgr.SendContext)
 		a.SetStatusSend(func(channelID, target, content string) error {
 			return commsMgr.SendFrom(comms.ProducerStatus, channelID, target, content)
 		})
@@ -1681,6 +1688,10 @@ func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
 	if rt.delegationToTask(evt) {
 		return nil
 	}
+	if !rt.workActs(a, evt) {
+		// The matter's owner has it (workone.go): no turn here.
+		return nil
+	}
 	if !rt.openTurn(evt) {
 		// Already in flight — a redelivery of something still running.
 		return nil
@@ -1739,6 +1750,27 @@ func (rt *KarmaxRuntime) openTurn(evt bus.Event) bool {
 		// losing the turn is strictly worse than losing its crash-safety.
 		rt.log.Warn("could not journal agent turn; delivering anyway",
 			zap.String("event", evt.ID), zap.Error(err))
+		return true
+	}
+	if !owned {
+		owned = rt.openAgain(evt, string(payload))
+	}
+	return owned
+}
+
+// openAgain opens the turn of an event again when its own turn ran (or still
+// runs) but the event was given back to today's route since: its answer
+// failed, and somebody must be able to take it. Once per giving back
+// (Desk.TakeAgain); the journal's row of the event is reused.
+func (rt *KarmaxRuntime) openAgain(evt bus.Event, payload string) bool {
+	if !rt.oneActor() || !rt.workDesk().TakeAgain(evt.ID) {
+		return false
+	}
+	_ = rt.store.FinishAgentTurn(evt.ID, store.TurnFailed, "its answer failed; given back to today's route")
+	owned, err := rt.store.StartAgentTurn(store.AgentTurn{ID: uuid.New().String(), AgentID: evt.AgentID,
+		EventID: evt.ID, EventKind: string(evt.Kind), EventJSON: payload, Attempt: 1})
+	if err != nil {
+		rt.log.Warn("could not journal a turn given back; delivering anyway", zap.String("event", evt.ID), zap.Error(err))
 		return true
 	}
 	return owned

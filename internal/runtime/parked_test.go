@@ -322,7 +322,7 @@ func TestARunThatWaitedFromBeforeIsHeldWithItsResult(t *testing.T) {
 	if err := rt.store.ArmWaiter(store.Waiter{ID: "w1", ExecutionID: "e1", Loop: "l", Step: "w", EventKind: "deploy.done"}); err != nil {
 		t.Fatal(err)
 	}
-	rt.resolveWaiters(t.Context(), "deploy.done", map[string]any{"title": "x"})
+	rt.resolveWaiters(t.Context(), "evt-1", "deploy.done", map[string]any{"title": "x"})
 	time.Sleep(100 * time.Millisecond)
 	if got := parkedKinds(t, rt); got != "timer job task wait" || len(seen) != 0 {
 		t.Fatalf("parked %q, ran %d", got, len(seen))

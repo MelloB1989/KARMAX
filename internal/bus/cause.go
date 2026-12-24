@@ -78,7 +78,8 @@ const (
 )
 
 var reserved = []string{"event_kind", "event_id", "event_at", "memory_source", "karmax_circle", PayloadCause, PayloadRun, PayloadWrapped,
-	PayloadPosted, PayloadSenderVerified, "sender_is_operator", "_webhook", "webhook_id", "job_id", "timer_id"}
+	PayloadPosted, PayloadSenderVerified, "sender_is_operator", "_webhook", "webhook_id", "job_id", "timer_id",
+	"work_item", "work_answers"}
 
 // DropReserved takes out of a payload somebody else wrote what only KARMAX may say.
 func DropReserved(payload map[string]any) {
