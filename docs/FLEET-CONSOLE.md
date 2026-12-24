@@ -229,7 +229,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/activity` | full, console, guest | `fleetctl activity` | event counts per agent in time buckets; a guest's lent agents' only |
 | `GET /v1/today` | full, console | `fleetctl today` | tasks closed and spend since local midnight |
 | `GET /v1/pick` | full, console, guest | `fleetctl pick` | which agent a new task would go to, and why each other was passed over (each candidate with its `week_room_per_day`) |
-| `GET /v1/peek` | full, console, guest | `fleetctl peek` | the last lines of an agent's pane; a guest's only on a lent agent not at work on someone else's task |
+| `GET /v1/peek` | full, console, guest | `fleetctl peek` | the last lines of an agent's pane; a guest's only on a lent agent not at work on someone else's task, a project lead's only on one at work on its project |
 | `POST /v1/prompt` | full, console | `fleetctl prompt` | type into an agent's session as the operator |
 | `GET /v1/archives` | full, console | `fleetctl archive ls` | list archived sessions |
 | `GET /v1/archives/{id...}` | full | `fleetctl archive show` | one archive |
