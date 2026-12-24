@@ -11,7 +11,12 @@
 # Off unless KARMAX_SELFSHIP is 1. README.md has the settings and the hooks.
 #
 # Exit: 0 done, 1 set up wrongly, 2 off, 3 refused, 4 failed before anything
-# changed, 5 the old binary was put back, 6 it was and does not run either.
+# changed, 5 the old binary was put back, 6 it was and does not run either, 7 a
+# binary somebody installed meanwhile was left alone.
+#
+# All that needs room on the disk is written before the service is stopped.
+# From then on files are only renamed and removed, which a full disk allows,
+# and every way out starts the service.
 set -uo pipefail
 umask 077
 
@@ -20,20 +25,23 @@ state=${KARMAX_SHIP_STATE:-} hooks=${KARMAX_SHIP_HOOKS:-} repo=${KARMAX_SHIP_REP
 watch=${KARMAX_SHIP_WATCH:-600}   # seconds the new binary has to hold
 grace=${KARMAX_SHIP_GRACE:-90}    # and to answer for the first time
 wait=${KARMAX_SHIP_WAIT:-1800}    # for running turns to end
+settle=${KARMAX_SHIP_SETTLE:-120} # for turns to end once no new ones begin
 poll=${KARMAX_SHIP_POLL:-5}       # between two looks
 ask=${KARMAX_SHIP_ASK:-10}        # for one answer
-a_day=3 rollbacks_freeze=2 misses=3
+a_day=3 rollbacks_freeze=2 misses=3 keep_exports=3 keep_databases=2 keep_lines=200
+journal=$state/ship-journal ledger=$state/ships.jsonl current=$state/ship-current
+frozen=$state/ship-frozen paused=$state/ship-paused
 export KARMAX_SHIP_PID=$$
 
 say() { printf 'karmax-ship: %s\n' "$*" >&2; }
 fail() { local code=$1; shift; say "$*"; exit "$code"; }
-sum() { sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1; }
+sum() { sha256sum -- "$1" 2> /dev/null | cut -d' ' -f1; }
 now() { date +%s%3N; }
 
 # hook LIMIT NAME ARGS... : without the lock, which a service would keep.
 hook() {
   local limit=$1 name=$2; shift 2
-  timeout -k 5 "$limit" "$hooks/$name" "$@" 9>&- </dev/null
+  timeout -k 5 "$limit" "$hooks/$name" "$@" 9>&- < /dev/null
 }
 tell() { say "$*"; hook 60 tell "$*" || say "the operator could not be told"; }
 
@@ -44,29 +52,26 @@ put() {
 
 json() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "${s//[[:cntrl:]]/?}"; }
 
-# record ID RESTORED ITEM WHAT FILES... : a line of ships.jsonl, which the
-# daemon's checker reads. Written once per id and kind.
-record() {
+# line ID RESTORED ITEM WHAT FILES... : one of ships.jsonl, which the daemon's
+# checker reads.
+line() {
   local id=$1 restored=$2 item=$3 what=$4 files='' f; shift 4
-  grep -qF "{\"id\":\"$id\"," "$state/ships.jsonl" 2>/dev/null && return 0
   for f in "$@"; do files+="${files:+,}$(json "$f")"; done
-  { cat "$state/ships.jsonl" 2>/dev/null
-    printf '{"id":"%s","at":%s,"restored":%s,"kind":"code","item":%s,"what":%s,"files":[%s]}\n' \
-      "$id" "$(now)" "$restored" "$(json "$item")" "$(json "$what")" "$files"
-  } | put "$state/ships.jsonl" 600
+  printf '{"id":"%s","at":%s,"restored":%s,"kind":"code","item":%s,"what":%s,"files":[%s]}\n' \
+    "$id" "$(now)" "$restored" "$(json "$item")" "$(json "$what")" "$files"
 }
 
 # lately true|false : how many ships, or restores, in the last 24 hours.
 lately() {
-  [ -e "$state/ships.jsonl" ] || { echo 0; return; }
-  sed -n "s/^{\"id\":\"[^\"]*\",\"at\":\([0-9]*\),\"restored\":$1,.*/\1/p" "$state/ships.jsonl" |
+  [ -e "$ledger" ] || { echo 0; return; }
+  sed -n "s/^{\"id\":\"[^\"]*\",\"at\":\([0-9]*\),\"restored\":$1,.*/\1/p" "$ledger" |
     awk -v since="$(($(now) - 86400000))" '$1 > since { n++ } END { print n + 0 }'
 }
 
 lock() {
   mkdir -p "$state" || exit 1
   exec 9> "$state/ship-lock"
-  flock -n 9 || fail 3 "another ship is under way"
+  flock -w 2 9 || fail 3 "another ship is under way"
 }
 
 ready() {
@@ -77,22 +82,31 @@ ready() {
   for h in test build turns outbox export stop start pid healthy tell; do
     [ -x "$hooks/$h" ] || fail 1 "the hook $hooks/$h is missing"
   done
-  [ -f "$bin" ] || fail 1 "there is no binary at $bin"
-}
-
-installed() { # FILE : becomes the binary, in one step
-  cp -- "$1" "$bin.new" && chmod 755 "$bin.new" && sync "$bin.new" &&
-    [ "$(sum "$bin.new")" = "$2" ] && mv -fT "$bin.new" "$bin" && sync "$(dirname "$bin")"
 }
 
 answers() { hook "$ask" healthy > /dev/null 2>&1; }
+process() { hook "$ask" pid 2> /dev/null || true; }
 
-# comes_up OLDPID : a new process that answers, within the grace. Sets pid.
+# running PID : the hash of the file that process was started from, which need
+# not be the one that is configured here.
+running() {
+  if [ -x "$hooks/exe" ]; then sum "$(hook "$ask" exe 2> /dev/null)"; else sum "/proc/$1/exe"; fi
+}
+
+# comes_up OLDPID HASH : a new process of that file answers, within the grace.
+# Sets pid, or why.
 comes_up() {
   local until=$((SECONDS + grace))
   while :; do
-    pid=$(hook "$ask" pid 2> /dev/null) || pid=''
-    [ -n "$pid" ] && [ "$pid" != "$1" ] && answers && return 0
+    pid=$(process)
+    if [ -z "$pid" ] || [ "$pid" = "$1" ] || ! answers; then
+      why="it does not answer"
+    elif [ "$(running "$pid")" != "$2" ]; then
+      why="the service runs another file than $bin"
+    else
+      why=''
+      return 0
+    fi
     [ "$SECONDS" -ge "$until" ] && return 1
     sleep "$poll"
   done
@@ -100,92 +114,168 @@ comes_up() {
 
 # holds : the same process keeps answering for as long as it is watched.
 holds() {
-  local until=$((SECONDS + watch)) missed=0 p
+  local until=$((SECONDS + watch)) missed=0
   while [ "$SECONDS" -lt "$until" ]; do
+    [ -z "$stopped" ] || return 1
     sleep "$poll"
-    p=$(hook "$ask" pid 2> /dev/null) || p=''
-    [ "$p" = "$pid" ] || { why="its process ended"; return 1; }
+    [ "$(process)" = "$pid" ] || { why="its process ended"; return 1; }
     if answers; then missed=0; else missed=$((missed + 1)); fi
     [ "$missed" -lt "$misses" ] || { why="it stopped answering"; return 1; }
   done
 }
 
-# put_back WHY : the journal says what was there before. Every step can be
-# done twice, for a power cut in the middle of this one.
-put_back() {
-  trap '' INT TERM
-  local id old_rev old_sum new_rev new_sum item was
-  read -r id old_rev old_sum new_rev new_sum item < "$state/ship-journal" || fail 1 "the journal cannot be read; nothing was changed"
-  say "putting $old_rev back: $1"
-  was=$(hook "$ask" pid 2> /dev/null) || was=''
-  hook 120 stop || say "the stop hook failed"
-  if [ "$(sum "$bin")" != "$old_sum" ] && ! installed "$state/ship-old" "$old_sum"; then
-    : > "$state/ship-frozen"
-    tell "KARMAX could not put its old binary back after $1. It is $state/ship-old. Shipping is frozen."
-    exit 6
-  fi
-  echo "$old_rev $old_sum" | put "$state/ship-current" 600
-  if grep -qF "{\"id\":\"$id\"," "$state/ships.jsonl" 2> /dev/null; then
-    record "$id-back" true "$item" "put back: $1"
-    if [ "$(lately true)" -ge "$rollbacks_freeze" ] && [ ! -e "$state/ship-frozen" ]; then
-      : > "$state/ship-frozen"
-      tell "KARMAX put its old binary back $rollbacks_freeze times in a day. Shipping is frozen until $state/ship-frozen is removed."
-    fi
-  fi
-  hook 120 start || say "the start hook failed"
-  if ! comes_up "$was"; then
-    : > "$state/ship-frozen"
-    tell "KARMAX put its old binary $old_rev back after $1, and it does not answer. Shipping is frozen."
-    exit 6 # the journal stays, so recover tries again
-  fi
-  rm -f "$state/ship-journal"
-  sync "$state"
-  tell "A new KARMAX binary ($new_rev) did not hold: $1. The old one was put back and runs."
+# leftovers : what a ship put beside things, once its journal is gone. Only
+# with the lock held.
+leftovers() {
+  local f
+  rm -f "$bin.next" "$bin.last" "$paused" "$paused.new" "$journal.new"
+  for f in "$current.next" "$current.last" "$ledger.next" "$ledger.back" "$frozen.next"; do rm -f "$f" "$f.new"; done
+  find "$state" -mindepth 1 -maxdepth 1 -type d -name 'ship-work.*' -exec rm -rf -- {} +
 }
 
-protected() { # the paths on standard input, NUL between, that are protected
+# put_back WHY : the journal says what was there before. Every step can be
+# done twice, for a power cut in the middle of this one, and none of them
+# needs room on the disk.
+put_back() {
+  trap '' HUP INT QUIT TERM PIPE
+  swapping=''
+  local id old_rev old_sum new_rev new_sum item was here_now cause=$1 kept=''
+  read -r id old_rev old_sum new_rev new_sum item < "$journal" || fail 1 "the journal cannot be read; nothing was changed"
+  here_now=$(sum "$bin")
+  if [ -n "$here_now" ] && [ "$here_now" != "$old_sum" ] && [ "$here_now" != "$new_sum" ]; then
+    # Somebody installed a third one, and knows better.
+    rm -f "$paused"
+    [ -n "$(process)" ] || hook 120 start || say "the start hook failed"
+    rm -f "$journal"
+    leftovers
+    tell "A ship of KARMAX ended early ($cause), and the binary there now is neither the old one nor the new. It was left as it is. Record it with karmax-ship adopt before the next ship."
+    exit 7
+  fi
+  say "putting $old_rev back: $cause"
+  was=$(process)
+  hook 120 stop || say "the stop hook failed"
+  [ "$here_now" = "$old_sum" ] || { [ "$(sum "$bin.last")" = "$old_sum" ] && mv -fT "$bin.last" "$bin"; }
+  [ -e "$current.last" ] && mv -fT "$current.last" "$current"
+  if grep -qF "{\"id\":\"$id\"," "$ledger" 2> /dev/null && [ -e "$ledger.back" ]; then
+    mv -fT "$ledger.back" "$ledger"
+  fi
+  if [ "$(lately true)" -ge "$rollbacks_freeze" ] && [ ! -e "$frozen" ]; then
+    mv -fT "$frozen.next" "$frozen"
+    kept=" Shipping is frozen after $rollbacks_freeze of these in a day, until $frozen is removed."
+  fi
+  sync "$(dirname "$bin")" "$state"
+  rm -f "$paused"
+  hook 120 start || say "the start hook failed"
+  [ -s "$state/ship-db/$id.db" ] && kept+=" The database as it was before is $state/ship-db/$id.db."
+  if ! comes_up "$was" "$old_sum"; then
+    [ -e "$frozen" ] || mv -fT "$frozen.next" "$frozen"
+    tell "KARMAX put its old binary $old_rev back ($cause), and now $why. Shipping is frozen.$kept"
+    exit 6 # the journal stays, so recover tries again
+  fi
+  rm -f "$journal"
+  sync "$state"
+  leftovers
+  tell "A new KARMAX binary ($new_rev) did not hold: $cause. The old one was put back and runs.$kept"
+}
+
+# protected : the paths on standard input, NUL between, that are protected.
+protected() {
   local f p
   while IFS= read -r -d '' f; do
     while IFS= read -r p; do
       case $p in
         '' | '#'*) ;;
-        */) [[ $f == "$p"* ]] && printf '%s ' "$f" ;;
-        *) [ "$f" = "$p" ] && printf '%s ' "$f" ;;
+        */) [[ $f == "$p"* ]] && printf '%s ' "$f" && break ;;
+        *) [ "$f" = "$p" ] && printf '%s ' "$f" && break ;;
       esac
     done < "$here/protected"
   done
 }
 
+# idle HOOK SECONDS : 0 when it counts nothing within that time, 1 when it
+# still does, 2 when it cannot say.
 idle() {
-  local until=$((SECONDS + wait)) n
+  local until=$((SECONDS + $2)) n
   while :; do
     n=$(hook "$ask" "$1") || n=''
     [[ $n =~ ^[0-9]+$ ]] || { say "the $1 hook gave no number"; return 2; }
     [ "$n" -eq 0 ] && return 0
-    [ "$SECONDS" -ge "$until" ] && { say "$1: $n left after $wait seconds"; return 1; }
+    [ "$SECONDS" -ge "$until" ] && return 1
     sleep "$poll"
   done
 }
 
+# pause SECONDS : the daemon delivers no event for so long. They wait in its log.
+pause() { echo "$(($(date +%s) + $1))" | put "$paused" 600; }
+
+# quiet : no turn runs and none can begin. The pause ends by itself if this
+# script does.
+quiet() {
+  local until=$((SECONDS + wait))
+  while :; do
+    idle turns "$((until > SECONDS ? until - SECONDS : 0))" || return 1
+    pause "$((settle + 300))" || return 1
+    # Twice: an event may have been on its way when the pause began.
+    if idle turns "$settle" && sleep "$poll" && idle turns 0; then return 0; fi
+    rm -f "$paused"
+    [ "$SECONDS" -ge "$until" ] && return 1
+    sleep "$poll"
+  done
+}
+
+# room BYTES DIR
+room() {
+  local free
+  free=$(df --output=avail -B1 -- "$2" | tail -n 1) || return 1
+  [ "$free" -ge "$1" ]
+}
+
+# newest N DIR : removes all but the last N of what a ship named by its time.
+newest() {
+  [ -d "$2" ] || return 0
+  find "$2" -mindepth 1 -maxdepth 1 -name 'ship-*' -printf '%f\n' | sort | head -n "-$1" |
+    while IFS= read -r f; do rm -rf -- "${2:?}/$f"; done
+}
+
+# outside PID : this does not end when the service is stopped.
+outside() {
+  local p=$$ mine its
+  while [ "${p:-0}" -gt 1 ]; do
+    [ "$p" = "$1" ] && return 1
+    p=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$p/status" 2> /dev/null)
+  done
+  mine=$(tail -n 1 /proc/self/cgroup 2> /dev/null) its=$(tail -n 1 "/proc/$1/cgroup" 2> /dev/null)
+  [[ $its != *.service || $mine != "$its" ]]
+}
+
 ship() {
-  local rev=$1 item=$2 cur_rev cur_sum new_sum touched id was files=() code
-  [ -e "$state/ship-journal" ] && fail 3 "the last ship did not end; run recover"
-  [ -e "$state/ship-frozen" ] && fail 3 "shipping is frozen; the operator removes $state/ship-frozen"
+  local rev=$1 item=$2 cur_rev cur_sum new_sum touched id files=() code approved last size
+  [ -e "$journal" ] && fail 3 "the last ship did not end; run recover"
+  [ -e "$frozen" ] && fail 3 "shipping is frozen; the operator removes $frozen"
   [ "$(lately false)" -lt "$a_day" ] || fail 3 "$a_day ships in the last day already"
   [ -s "$here/protected" ] || fail 1 "the list of protected files is missing"
+  [ -f "$bin" ] || fail 1 "there is no binary at $bin"
 
-  read -r cur_rev cur_sum < "$state/ship-current" 2> /dev/null || fail 3 "what runs is not recorded; see adopt"
+  read -r cur_rev cur_sum < "$current" 2> /dev/null || fail 3 "what runs is not recorded; see adopt"
   if [ "$(sum "$bin")" != "$cur_sum" ]; then
     tell "The KARMAX binary changed with no record of it. Nothing will be shipped over it until it is adopted."
     exit 3
   fi
+  pid=$(process)
+  [ -n "$pid" ] || fail 3 "KARMAX does not run, so nothing could tell whether the new one is better"
+  [ "$(running "$pid")" = "$cur_sum" ] || fail 3 "the service runs another file than $bin, or it cannot be read"
+  outside "$pid" || fail 3 "this runs inside the service and would be stopped with it"
   rev=$(git -C "$repo" rev-parse --verify --quiet "$rev^{commit}") || fail 3 "there is no such revision"
   git -C "$repo" merge-base --is-ancestor "$cur_rev" "$rev" || fail 3 "$rev does not contain what runs now ($cur_rev)"
 
+  # Nothing from an earlier ship is of use: the journal is gone.
+  leftovers
+  newest "$keep_exports" "$state/ship-export"
+  newest "$keep_databases" "$state/ship-db"
+  work=$(mktemp -d "$state/ship-work.XXXXXX") || exit 1
+
   # What runs against what would: a commit in between cannot hide a change,
   # and a file moved away counts as changed.
-  work=$(mktemp -d "$state/ship-work.XXXXXX") || exit 1
-  trap 'rm -rf "$work"' EXIT
   git -C "$repo" diff --no-renames --name-only -z "$cur_rev" "$rev" > "$work/files" || fail 1 "the change cannot be read"
   mapfile -d '' -t files < "$work/files"
   [ "${#files[@]}" -gt 0 ] || fail 3 "nothing changed"
@@ -195,47 +285,95 @@ ship() {
     exit 3
   fi
 
+  # Asked of the binary that runs, not of the new one. One approval, one ship.
+  approved=$(timeout 60 "$bin" selfcare approved "$rev" ${KARMAX_SHIP_CONFIG:+--config "$KARMAX_SHIP_CONFIG"} 9>&- < /dev/null)
+  [[ $approved =~ ^[0-9]+$ ]] || fail 3 "the operator has not approved $rev; propose it (README.md)"
+  last=$(sed -n "s/^{\"id\":\"[^\"]*\",\"at\":\([0-9]*\),\"restored\":false,.*\"what\":\"shipped $rev\".*/\1/p" "$ledger" 2> /dev/null | tail -n 1)
+  [ "$approved" -gt "${last:-0}" ] || fail 3 "the approval of $rev was used; it needs another"
+
   say "testing $rev"
   hook 7200 test "$rev" || fail 4 "the tests fail"
   hook 3600 build "$rev" "$work/karmax" && [ -s "$work/karmax" ] || fail 4 "it does not build"
-  say "probing it"
-  timeout -k 5 900 "$work/karmax" probe ${KARMAX_SHIP_CONFIG:+--config "$KARMAX_SHIP_CONFIG"} 9>&- < /dev/null || fail 4 "the probe fails"
   new_sum=$(sum "$work/karmax")
+  say "probing it"
+  # Its copy of the database is made in here, so it goes with the rest.
+  TMPDIR=$work timeout -k 5 900 "$work/karmax" probe ${KARMAX_SHIP_CONFIG:+--config "$KARMAX_SHIP_CONFIG"} 9>&- < /dev/null > "$work/probe" || {
+    cat "$work/probe" >&2
+    fail 4 "the probe fails"
+  }
 
   id="ship-$(now)"
-  idle outbox; code=$?
+  idle outbox "$wait"; code=$?
   [ "$code" -eq 2 ] && exit 4
   if [ "$code" -eq 1 ]; then
     mkdir -p "$state/ship-export/$id" && hook 300 export "$state/ship-export/$id" || fail 4 "what is left in the outbox could not be exported"
   fi
-  idle turns || fail 4 "it is never idle; nothing was changed"
+  quiet || fail 4 "it is never idle; nothing was changed"
+  if grep -q '^schema changed$' "$work/probe"; then
+    say "it changes the database; keeping a copy"
+    mkdir -p "$state/ship-db" && pause 2100 && # longer than the copy may take
+      timeout -k 5 1800 "$bin" selfcare backup "$state/ship-db/$id.db" ${KARMAX_SHIP_CONFIG:+--config "$KARMAX_SHIP_CONFIG"} 9>&- < /dev/null ||
+      fail 4 "the database could not be kept; is there room?"
+  fi
 
-  # From the journal on, whatever ends this script puts the old one back.
-  cp -- "$bin" "$state/ship-old" && sync "$state/ship-old" && [ "$(sum "$state/ship-old")" = "$cur_sum" ] || fail 4 "the running binary could not be kept"
-  echo "$id $cur_rev $cur_sum $rev $new_sum $item" | put "$state/ship-journal" 600 || fail 4 "the journal could not be written"
+  # Everything the swap and its undoing need, in place before it begins.
+  size=$(($(stat -Lc %s "$bin") + $(stat -Lc %s "$work/karmax")))
+  room "$((size + 16777216))" "$(dirname "$bin")" && room 1048576 "$state" || fail 4 "there is not enough room on the disk"
+  cp -- "$work/karmax" "$bin.next" && chmod 755 "$bin.next" && sync "$bin.next" && [ "$(sum "$bin.next")" = "$new_sum" ] || fail 4 "the new binary could not be put beside the old one"
+  cp -p -- "$bin" "$bin.last" && sync "$bin.last" && [ "$(sum "$bin.last")" = "$cur_sum" ] || fail 4 "the running binary could not be kept"
+  { tail -n "$keep_lines" "$ledger" 2> /dev/null; line "$id" false "$item" "shipped $rev" "${files[@]}"; } | put "$ledger.next" 600 &&
+    { cat "$ledger.next"; line "$id-back" true "$item" "put back"; } | put "$ledger.back" 600 &&
+    echo "$rev $new_sum" | put "$current.next" 600 &&
+    echo "$cur_rev $cur_sum" | put "$current.last" 600 &&
+    echo "the operator removes this file" | put "$frozen.next" 600 || fail 4 "the ship could not be prepared"
+
+  # From the journal on, whatever ends this script puts the old one back: the
+  # trap when it can still run, and else the guard, which waits for the lock.
+  # It is there before the journal is.
+  read -r _ < <(exec setsid "$here/karmax-ship" guard "$state" "$id" 9>&- < /dev/null 2> /dev/null) || fail 4 "the guard does not start"
   why='' stopped=''
-  trap 'stopped=1' INT TERM
+  trap 'stopped=1' HUP INT QUIT TERM
+  trap '' PIPE
+  swapping=1
+  echo "$id $cur_rev $cur_sum $rev $new_sum $item" | put "$journal" 600 || { rm -f "$journal"; swapping=''; fail 4 "the journal could not be written"; }
   if swap; then
-    echo "$rev $new_sum" | put "$state/ship-current" 600 && rm -f "$state/ship-journal" && sync "$state"
-    [ -e "$state/ship-journal" ] || { say "shipped $rev"; return 0; }
+    mv -fT "$current.next" "$current" && rm -f "$journal" && sync "$state" && swapping=''
+    [ -z "$swapping" ] && { say "shipped $rev"; return 0; }
     why="the ship could not be recorded"
   fi
-  put_back "$why"
+  put_back "${why:-the ship was stopped}"
   exit 5
 }
 
 swap() {
-  was=$(hook "$ask" pid 2> /dev/null) || was=''
+  local was
+  was=$(process)
   # The record comes first: a new binary is never there without one.
-  record "$id" false "$item" "shipped $rev" "${files[@]}" || { why="the ship could not be recorded"; return 1; }
+  mv -fT "$ledger.next" "$ledger" && sync "$state" || { why="the ship could not be recorded"; return 1; }
   hook 120 stop || { why="the running one could not be stopped"; return 1; }
-  installed "$work/karmax" "$new_sum" || { why="it could not be put in place"; return 1; }
+  [ "$(sum "$bin")" = "$cur_sum" ] || { why="the binary was changed meanwhile"; return 1; }
+  mv -fT "$bin.next" "$bin" && sync "$(dirname "$bin")" || { why="it could not be put in place"; return 1; }
+  rm -f "$paused"
+  [ -z "$stopped" ] || return 1
   hook 120 start || { why="it does not start"; return 1; }
-  comes_up "$was" || { why="it does not answer"; return 1; }
-  [ -z "$stopped" ] && holds || { why=${why:-the ship was stopped}; return 1; }
-  [ -z "$stopped" ] || { why="the ship was stopped"; return 1; }
+  comes_up "$was" "$new_sum" && holds || return 1
+  [ -z "$stopped" ] || return 1
+  [ "$(sum "$bin")" = "$new_sum" ] || { why="the binary was changed meanwhile"; return 1; }
 }
 
+# done_with : on every way out.
+done_with() {
+  local code=$?
+  if [ -n "$swapping" ] && [ -e "$journal" ]; then
+    put_back "the ship failed"
+    code=5
+  fi
+  [ -n "$work" ] && rm -rf "$work"
+  [ -n "$state" ] && [ ! -e "$journal" ] && [ "$cmd" = ship ] && leftovers
+  exit "$code"
+}
+
+work='' swapping='' stopped='' why='' pid=''
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 case $cmd in
@@ -251,26 +389,38 @@ case $cmd in
       [[ $item =~ ^[A-Za-z0-9_-]+$ ]] || fail 1 "that is not an item"
     fi
     if [ "$cmd" = ship ]; then
+      trap done_with EXIT
       ship "$rev" "$item"
     else
-      [ -e "$state/ship-journal" ] && fail 3 "the last ship did not end; run recover"
+      [ -e "$journal" ] && fail 3 "the last ship did not end; run recover"
       rev=$(git -C "$repo" rev-parse --verify --quiet "$rev^{commit}") || fail 3 "there is no such revision"
-      echo "$rev $(sum "$bin")" | put "$state/ship-current" 600 || exit 1
+      echo "$rev $(sum "$bin")" | put "$current" 600 || exit 1
     fi
     ;;
   recover)
     # Not behind the switch: it only ends what was begun while that was on.
-    [ -n "$state" ] && [ -e "$state/ship-journal" ] || { say "nothing to recover"; exit 0; }
+    [ -d "$state" ] || { say "nothing to recover"; exit 0; }
     ready
     lock
+    # None, or the guard was first.
+    [ -e "$journal" ] || { leftovers; say "nothing to recover"; exit 0; }
     put_back "the ship was cut short"
+    ;;
+  guard)
+    # Started by ship. Gets the lock when that has ended, however it did.
+    exec 9> "$state/ship-lock"
+    echo ready
+    exec > /dev/null
+    flock 9
+    [ -e "$journal" ] && read -r id _ < "$journal" && [ "$id" = "${2:-}" ] && put_back "the ship was cut short"
+    exit 0
     ;;
   status)
     [ "${KARMAX_SELFSHIP:-}" = 1 ] && echo "on" || echo "off"
     [ -n "$state" ] || exit 0
-    [ -e "$state/ship-current" ] && echo "runs $(cut -d' ' -f1 "$state/ship-current")"
-    [ -e "$state/ship-journal" ] && echo "a ship did not end; run recover"
-    [ -e "$state/ship-frozen" ] && echo "frozen"
+    [ -e "$current" ] && echo "runs $(cut -d' ' -f1 "$current")"
+    [ -e "$journal" ] && echo "a ship did not end; run recover"
+    [ -e "$frozen" ] && echo "frozen"
     echo "$(lately false) of $a_day ships and $(lately true) rollbacks in the last day"
     ;;
   *) fail 1 "usage: karmax-ship adopt REV | ship REV [--item ID] | recover | status" ;;

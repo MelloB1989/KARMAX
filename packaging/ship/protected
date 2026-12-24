@@ -1,14 +1,38 @@
 # What KARMAX may not change in itself. A ship that touches one of these is
-# refused and the operator is told. A directory ends in "/".
-# Its checker, prompt, versions and switches.
+# refused and the operator is told, approved or not. A path ending in "/" is a
+# whole directory, so a file added to it is protected from the start.
+
+# Its checker, prompt, versions and switches; this step and its limits.
 internal/selfcare/
-internal/runtime/selfcarehost.go
-internal/store/selfcare_store.go
-internal/store/migrations_selfcare.go
-cmd/karmax/probe_cmd.go
-# This step and its limits.
 packaging/ship/
-# The secret filter and what is fenced as untrusted.
+cmd/karmax/probe_cmd.go
+cmd/karmax/selfcare_cmd.go
+
+# The secret filter; the operating policy; who is who; the record of work,
+# with gone_when, ownership and the company map; and everything stored, which
+# is where approvals, the map and the faults are.
 internal/safety/
-# The record of work: gone_when, who owns what, and the company map.
+internal/policy/
+internal/identity/
 internal/work/
+internal/store/
+
+# The lines that start all this, and what they call.
+internal/runtime/selfcarehost.go
+internal/runtime/runtime.go
+internal/runtime/loophost.go
+internal/runtime/looprun.go
+internal/runtime/harnesshost.go
+internal/runtime/providedtools.go
+cmd/karmax/runtime_cmd.go
+cmd/karmax/root.go
+internal/bus/bus.go
+
+# How the operator is asked, answers, and is told.
+internal/api/
+internal/runtime/opmirror.go
+internal/runtime/proposaltool.go
+internal/tools/builtin/propose.go
+internal/tools/builtin/mirror.go
+internal/tools/builtin/app_push.go
+internal/tools/builtin/expo_push.go

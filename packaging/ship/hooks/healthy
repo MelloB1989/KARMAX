@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Succeeds when the API answers.
+. "$(dirname "$(readlink -f "$0")")/common"
+exec curl --noproxy "*" -fsS --max-time 5 -o /dev/null "${KARMAX_SHIP_URL:-http://127.0.0.1:9091}/api/ping"

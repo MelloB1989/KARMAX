@@ -1,0 +1,21 @@
+# Read by the hooks beside it.
+set -euo pipefail
+unit=${KARMAX_SHIP_UNIT:-karmax.service}
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} # systemctl --user needs it
+
+# karmax ARGS... : the installed binary, which knows its own database.
+karmax() { "$KARMAX_SHIP_BINARY" "$@" ${KARMAX_SHIP_CONFIG:+--config "$KARMAX_SHIP_CONFIG"}; }
+
+# on_host COMMAND : in the checkout on the build host. Nothing is compiled here.
+on_host() {
+  # shellcheck disable=SC2029,SC2016 # what is quoted is for the host to expand
+  ssh -o BatchMode=yes -- "$KARMAX_SHIP_BUILD_HOST" 'PATH=$PATH:/usr/local/go/bin:$HOME/go/bin; cd '"$(printf %q "$KARMAX_SHIP_BUILD_DIR") && $1"
+}
+
+# check_out REV : that revision, on the build host, and nothing else.
+check_out() {
+  # shellcheck disable=SC2029
+  ssh -o BatchMode=yes -- "$KARMAX_SHIP_BUILD_HOST" "git init -q $(printf %q "$KARMAX_SHIP_BUILD_DIR")"
+  git -C "$KARMAX_SHIP_REPO" push -q --force "$KARMAX_SHIP_BUILD_HOST:$KARMAX_SHIP_BUILD_DIR" "$1:refs/heads/ship"
+  on_host "git checkout -q --detach $1"
+}
