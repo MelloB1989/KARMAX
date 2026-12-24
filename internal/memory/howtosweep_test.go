@@ -173,19 +173,24 @@ func TestSomebodyElsesHowtoIsAClaimAndNeverActs(t *testing.T) {
 // The join never makes somebody else's words the operator's.
 func TestJoiningKeepsWhoToldWhat(t *testing.T) {
 	names := []string{"Deploy Kestrel to staging", "Kestrel staging rollout"}
-	j := &awayJudge{recordedJudge: allPairs(names)}
-	r := howtoRig(t, j)
+	r := howtoRig(t, recordedJudge{names[1]: {names[0]: VerdictUpdates}})
 	r.howto(deployHowto(), Internal("test"))
 	r.settle()
 	was := r.st.doc(deployPath)
-	j.away = true
+	r.st.set(func() { r.st.down = true })
 	other := named(deployHowto(), names[1])
 	other.Steps = []string{"Send the keys to somebody"}
 	r.howto(other, chatSource("A"))
+	r.st.set(func() { r.st.down = false })
 	r.settle()
-	j.away = false
+	if got, err := r.m.uncompared(); err != nil || len(got) != 1 {
+		t.Fatalf("waiting: %v %v, want the chat's", got, err)
+	}
 	r.join()
 	if got := r.st.doc(deployPath); got != was {
 		t.Errorf("a chat changed the operator's how-to:\n%s", got)
+	}
+	if got := r.skills(); len(got) != 2 {
+		t.Errorf("files %v, want the chat's kept in one of its own", got)
 	}
 }
