@@ -318,6 +318,9 @@ func (p *Pacer) Deliver(ctx context.Context, d Delivery) error {
 			return err
 		}
 		defer release()
+		if err := AtWire(ctx); err != nil {
+			return err
+		}
 		return d.Send(ctx, d.Text)
 	}
 
@@ -359,6 +362,9 @@ func (p *Pacer) Deliver(ctx context.Context, d Delivery) error {
 	}
 	if err := pctx.Err(); err != nil {
 		return &StoppedError{Cause: err}
+	}
+	if err := AtWire(ctx); err != nil {
+		return err
 	}
 	return d.Send(context.WithoutCancel(ctx), d.Text)
 }

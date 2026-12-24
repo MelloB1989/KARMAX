@@ -75,15 +75,18 @@ type Manager struct {
 	// not have been published (KARMAX_COMMS_DURABLE_ACK=1).
 	durableAck bool
 	// idsSince is when stored message ids began to name their account.
-	reviser  Reviser // told of edits and deletions (revise.go)
-	run      run     // this process's run, for the send ledger (runs.go)
-	idsOnce  sync.Once
-	idsSince time.Time
-	bus      *bus.Log
-	store    *store.Store
-	log      *zap.Logger
-	guard    *sendGuard
-	mu       sync.RWMutex
+	reviser Reviser // told of edits and deletions (revise.go)
+	run     run     // this process's run, for the send ledger (runs.go)
+
+	unsettledMu sync.Mutex
+	unsettled   map[string]unsettled // sends whose outcome the ledger would not take (once.go)
+	idsOnce     sync.Once
+	idsSince    time.Time
+	bus         *bus.Log
+	store       *store.Store
+	log         *zap.Logger
+	guard       *sendGuard
+	mu          sync.RWMutex
 }
 
 // NewManager creates a Manager wired to the given bus, store, and logger.
@@ -1104,7 +1107,7 @@ func (m *Manager) sendOnce(ctx context.Context, entry *channelEntry, producer, c
 		return err
 	}
 	if err = p.Sending(); err == nil {
-		err = m.deliver(ctx, entry, producer, channelID, target, content, alertOnFailure)
+		err = m.deliver(p.Wire(ctx), entry, producer, channelID, target, content, alertOnFailure)
 	}
 	p.Done(err)
 	return err
@@ -1117,6 +1120,11 @@ func (m *Manager) deliver(ctx context.Context, entry *channelEntry, producer, ch
 	// loop's post is not a person typing, and is delivered at once.
 	if !IsAnswerProducer(producer) && ctx.Value(conversationalKey{}) == nil {
 		ctx = WithoutPacing(ctx)
+	}
+	// A channel that paces checks again after its pause (Pacer.Deliver);
+	// this is the check for one that does not.
+	if err := AtWire(ctx); err != nil {
+		return err
 	}
 	var err error
 	if sent, _ := ctx.Value(sentIDKey{}).(*string); sent != nil {
