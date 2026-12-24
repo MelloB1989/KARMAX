@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -125,6 +126,13 @@ func (c workChange) fixed() string {
 	}
 	return lapses
 }
+
+// oldCodeLine is the line a change raised before the upgrade still has in its
+// text; that code names nothing any more.
+var oldCodeLine = regexp.MustCompile(`(?m)^To agree, write exactly: yes \S*\n?`)
+
+// withoutOldCode is text without the old line to write.
+func withoutOldCode(text string) string { return oldCodeLine.ReplaceAllString(text, "") }
 
 // text is all of it, as the app has it.
 func (c workChange) text() string { return c.fixed() + "\n\n" + c.change() }

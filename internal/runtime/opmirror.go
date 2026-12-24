@@ -745,6 +745,10 @@ func approvalText(ev builtin.MirrorEvent, limit int, how answerBy) (text string,
 		}
 	}()
 	limit -= len(last)
+	// A change raised before codes were given by this process still has its old
+	// line to write in its text: only the last line names a code.
+	body, keep = withoutOldCode(body), withoutOldCode(keep)
+	ev.Action, ev.Summary = withoutOldCode(ev.Action), withoutOldCode(ev.Summary)
 	if how == byChange && oddScript(ev.Title+"\n"+ev.Summary+"\n"+ev.Action) {
 		title, body = markScripts(title), markScripts(body)
 		ev.Action, ev.Summary = markScripts(ev.Action), markScripts(ev.Summary)
