@@ -300,8 +300,9 @@ func (w *WhatsAppChannel) speakerOf(chatJID string, isGroup bool, senderJID stri
 	w.mu.RLock()
 	dir, names := w.who, w.names
 	w.mu.RUnlock()
-	if !isGroup {
-		// Learns only when chatJID is one of the operator's own accounts.
+	if !isGroup && w.webhookSecret != "" {
+		// Learns only when chatJID is one of the operator's own accounts, and
+		// only from a signed post: anybody could write an unsigned one.
 		dir.LearnAlias(chatJID, senderJID)
 	}
 	role := dir.RoleOf(senderJID)
@@ -371,6 +372,10 @@ func (w *WhatsAppChannel) HandleWebhook(rw http.ResponseWriter, r *http.Request)
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		http.Error(rw, "read body", http.StatusBadRequest)
+		return
+	}
+	if w.webhookSecret == "" && comms.RequireToken() {
+		http.Error(rw, "no webhook secret is configured for this channel", http.StatusUnauthorized)
 		return
 	}
 	if w.webhookSecret != "" && !verifyWacliSignature(body, w.webhookSecret, r.Header.Get("X-WACLI-Signature")) {
@@ -568,6 +573,8 @@ func (w *WhatsAppChannel) routeEventDone(env wacliWebhookEnvelope, done func(err
 			"mention_count":     msg.MentionCount,
 		},
 		Timestamp: ts,
+		// Unsigned, the body is whatever the caller wrote.
+		SenderUnverified: w.webhookSecret == "",
 	}
 	who.metadata(cm.Metadata)
 	if isRevision {
@@ -1086,8 +1093,10 @@ func (w *WhatsAppChannel) routeIncomingCall(env wacliWebhookEnvelope) {
 		SenderID:    normalizeJID(peer),
 		SenderName:  who,
 		Content:     body,
-		Direction:   comms.Inbound,
-		Timestamp:   time.Now(),
+		// As for a message: unsigned, anybody could have written it.
+		SenderUnverified: w.webhookSecret == "",
+		Direction:        comms.Inbound,
+		Timestamp:        time.Now(),
 		Metadata: map[string]any{
 			"call_id":   call.CallID,
 			"is_call":   true,

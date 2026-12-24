@@ -89,22 +89,25 @@ func (rt *KarmaxRuntime) agentIgnores(evt bus.Event) (string, bool) {
 	if evt.Kind != bus.EventCommsMessage {
 		return "", false
 	}
-	chatID, _ := evt.Payload["channel_id"].(string)
-	if rt.isOperatorChat(evt.AgentID, chatID) {
+	if rt.fromOperator(evt) {
 		return "", false
 	}
 	return "a monitored chat, handled by the event loops", true
 }
 
 // hintFor is what the router knows that the event does not. Operator status is
-// established from the chat the message arrived on and nothing else.
+// established by fromOperator, or for a message KARMAX sent, by where it went.
 func (rt *KarmaxRuntime) hintFor(evt bus.Event) reflex.Hint {
 	h := reflex.Hint{}
 	switch evt.Kind {
 	case bus.EventCommsMessage, bus.EventCommsSent:
 		chatID, _ := evt.Payload["channel_id"].(string)
 		h.Channel = chatID
-		h.Operator = rt.isOperatorChat(evt.AgentID, chatID)
+		if evt.Kind == bus.EventCommsSent {
+			h.Operator = rt.sentToOperator(evt)
+		} else {
+			h.Operator = rt.fromOperator(evt)
+		}
 		if name, _ := evt.Payload["sender_name"].(string); name != "" {
 			h.Sender = name
 		} else if name, _ := evt.Payload["chat_name"].(string); name != "" {
@@ -129,21 +132,11 @@ func (rt *KarmaxRuntime) hintFor(evt bus.Event) reflex.Hint {
 	return h
 }
 
-// isOperatorChat asks the agent, which is the only thing that knows.
-//
-// The operator floor is a safety property, so it is answered from one place.
-// A bare WHATSAPP_OPERATOR_CHATS lookup here would miss the WHATSAPP_TARGET
-// fallback the agent was configured with, and would disagree with the routing
-// decision the agent itself makes about the same chat.
-//
-// No agent, or no answer, means the operator: an unrecognised chat is never
-// silently screened away.
-func (rt *KarmaxRuntime) isOperatorChat(agentID, chatID string) bool {
-	a, ok := rt.agents.Get(agentID)
-	if !ok || a == nil {
-		return true
-	}
-	return a.IsOperatorChat(chatID)
+// sentToOperator reports whether a message KARMAX sent went to one of the
+// operator's own chats.
+func (rt *KarmaxRuntime) sentToOperator(evt bus.Event) bool {
+	a, ok := rt.agents.Get(evt.AgentID)
+	return ok && a != nil && a.InOperatorChat(evt)
 }
 
 // annotate writes the verdict onto the event so the turn can read it.

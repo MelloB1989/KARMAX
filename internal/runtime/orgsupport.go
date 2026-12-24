@@ -73,8 +73,16 @@ func (rt *KarmaxRuntime) askRole(ctx context.Context, role string, members []sto
 	body := fmt.Sprintf("*%s*\n%s\n\n_approval %s — first answer decides_", title, summary, id)
 	for _, m := range members {
 		target := m.Member
-		if dm, found, err := rt.store.MemberByExternal("slack", m.Member); err == nil && found {
-			target = dm.ExternalID
+		id, found, err := rt.store.ExternalForMember("slack", m.Org, m.Member)
+		if err != nil {
+			rt.log.Warn("could not look up a member's Slack id", zap.String("member", m.Member), zap.Error(err))
+		}
+		if found {
+			target = id
+			// Said outright: the default channel may not be Slack.
+			if slack, ok := rt.comms.FindChannelIDByType("slack"); ok {
+				target = slack + ":" + id
+			}
 		}
 		if err := rt.sendToChannel(ctx, target, "", body); err != nil {
 			rt.log.Warn("could not ask a role member for approval",

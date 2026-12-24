@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -48,6 +50,46 @@ func (a identityAliases) LoadAliases() (map[string]string, error) {
 
 func (a identityAliases) SaveAlias(alias, account string) error {
 	return a.s.KVSet(identityAliasGroup, alias, account, 0)
+}
+
+// LearnedAlias is a WhatsApp id KARMAX learned as the operator's: it wrote in
+// their own chat, From.
+type LearnedAlias struct{ ID, From string }
+
+// LearnedAliases are the ids learned as the operator's.
+func LearnedAliases(s *store.Store) ([]LearnedAlias, error) {
+	saved, err := identityAliases{s: s}.LoadAliases()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]LearnedAlias, 0, len(saved))
+	for id, from := range saved {
+		out = append(out, LearnedAlias{ID: id, From: from})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// ForgetAlias removes a learned id, reporting whether it was there. A running
+// daemon keeps it until it restarts.
+func ForgetAlias(s *store.Store, id string) (bool, error) {
+	all, err := LearnedAliases(s)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range all {
+		if a.ID == strings.TrimSpace(id) || identity.Bare(a.ID) == identity.Bare(id) {
+			return true, s.KVDelete(identityAliasGroup, a.ID)
+		}
+	}
+	return false, nil
+}
+
+// learnedAliases are the learned ids the configuration does not list.
+func learnedAliases(s *store.Store, operatorChats []string) []LearnedAlias {
+	all, _ := LearnedAliases(s)
+	configured := identity.New("", operatorChats)
+	return slices.DeleteFunc(all, func(a LearnedAlias) bool { return configured.IsOperator(a.ID) })
 }
 
 // speakerLabeller labels one message of a thread with who wrote it.

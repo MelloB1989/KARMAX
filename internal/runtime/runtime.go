@@ -90,6 +90,10 @@ type KarmaxRuntime struct {
 	// who is the one answer to "who is speaking": the operator's name and
 	// accounts and the linked account KARMAX sends from. See internal/identity.
 	who *identity.Directory
+	// people decides who a message is from by its sender, on every channel.
+	people *identity.People
+	// operatorChats are the operator's own chats, as configured.
+	operatorChats []string
 	// labelSpeaker says who wrote each message of a WhatsApp thread.
 	labelSpeaker builtin.SpeakerLabeller
 
@@ -474,13 +478,13 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		}
 	}
 
-	// Now that the channel exists, the dry run has somewhere to send a draft.
-	socialLimit.Preview = socialPreview(commsMgr, waTarget, log)
-
 	// Operator identity: the operator's own chats (commands to KARMAX) vs
 	// monitored third-party chats (proactive proxy). Comma-separated
 	// phone/JID/@lid in WHATSAPP_OPERATOR_CHATS; falls back to WHATSAPP_TARGET.
 	operatorChats := splitCSV(os.Getenv("WHATSAPP_OPERATOR_CHATS"))
+	for i, c := range operatorChats {
+		operatorChats[i] = comms.PlainNumber(c)
+	}
 	operatorFromFallback := false
 	if len(operatorChats) == 0 && waTarget != "" {
 		operatorChats = []string{waTarget}
@@ -512,11 +516,46 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		zap.Bool("from_whatsapp_target_fallback", operatorFromFallback),
 		zap.Bool("operator_named", who.Name() != ""))
 
+	people, err := newPeople(os.Getenv, who, s, log.Named("people"))
+	if err != nil {
+		return nil, err
+	}
+	chatsOn := operatorChatsByChannel(cfg.Comms.Channels, operatorChats)
+	if len(chatsOn) == 0 && people.Mode() != identity.ModeOn {
+		log.Warn("no operator chat is configured, so KARMAX takes commands from nobody but the app; " +
+			"set WHATSAPP_OPERATOR_CHATS to your own number, or operator_chats in another channel's settings")
+	}
+	if waChannel != nil && waWebhookSecret == "" && len(operatorChats) > 0 {
+		log.Warn("WHATSAPP_WEBHOOK_SECRET is not set, so anybody who can reach the WhatsApp webhook could write as you; " +
+			"until it is set, to the wacli webhook's --secret, no WhatsApp message is taken for the operator's")
+	}
+	// What is meant for the operator goes to this chat, or nowhere.
+	operatorChat := operatorChatOf(operatorChats, waTarget)
+	if operatorChat == "" && len(operatorChats) > 0 {
+		log.Warn("none of WHATSAPP_OPERATOR_CHATS is known to be a private chat, so what is meant for the operator alone " +
+			"is not sent on WhatsApp; add your own number")
+	}
+	for _, a := range learnedAliases(s, operatorChats) {
+		log.Info("identity: a WhatsApp id learned as the operator's, not configured; if it is not yours, run "+
+			"`karmax people forget-alias "+a.ID+"` and restart", zap.String("learned_from", a.From))
+	}
+	// Now that the channel exists, the dry run has somewhere to send a draft.
+	socialLimit.Preview = socialPreview(commsMgr, operatorChat, log)
+
 	// Act-and-inform: messages KARMAX sends to people OTHER than the operator
 	// don't need approval, but the operator is shown every one via an app push.
 	// Replies to the operator's own chats are skipped (they see those directly).
-	commsMgr.RegisterOperatorTarget(waTarget)
+	for _, chat := range operatorChats {
+		commsMgr.RegisterOperatorTarget(chat)
+	}
+	commsMgr.SetOperatorAccounts(who.IsOperator)
 	setAlertChats(commsMgr, operatorChats, waTarget)
+	for _, on := range chatsOn {
+		if on.kind != "whatsapp" {
+			commsMgr.SetOperatorChats(on.channel, on.chats)
+		}
+	}
+	alertNotices := setNamedAlertChats(commsMgr, cfg.Comms.Channels, log)
 	commsMgr.SetProactiveNotifier(func(target, content string) {
 		body := content
 		if len(body) > 240 {
@@ -691,7 +730,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	toolReg.Register(&builtin.ProposeTool{Store: s, Policy: &operating})
 	// Its sender is installed once the operator's channel is known, below.
 	attn := attention.New(s, operating, nil, log.Named("attention"))
-	brainW := newBrainWatch(s, operatorWhatsAppConfirmed(waChannel, waTarget), func(kind, title, body string) {
+	brainW := newBrainWatch(s, operatorWhatsAppConfirmed(waChannel, operatorChat), func(kind, title, body string) {
 		builtin.PushAppNotificationQuiet(s, waAgentID, kind, title, body)
 	}, log.Named("brain"))
 	toolReg.Register(&builtin.CalendarAddTool{Store: s})
@@ -1015,7 +1054,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		})
 		a.SetCommsEscalate(commsMgr.RequestEscalation)
 
-		a.SetOperatorChats(operatorChats)
+		for _, on := range chatsOn {
+			a.AddOperatorChats(on.channel, on.kind, on.chats)
+		}
 		a.SetIdentity(who)
 		// Nil when GitLoom is not configured, which the agent treats as "do not
 		// archive" rather than as an error.
@@ -1142,20 +1183,12 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		waChannel:    waChannel,
 		who:          who,
 		labelSpeaker: labelSpeaker,
-		messageOperator: func() func(string) error {
-			chID, _ := commsMgr.FindChannelIDByType("whatsapp")
-			if chID == "" || waTarget == "" {
-				return nil
-			}
-			return func(text string) error { return commsMgr.SendFrom(comms.ProducerLoop, chID, waTarget, text) }
-		}(),
-		reportOperator: func() func(string) error {
-			chID, _ := commsMgr.FindChannelIDByType("whatsapp")
-			if chID == "" || waTarget == "" {
-				return nil
-			}
-			return func(text string) error { return commsMgr.SendFrom(comms.ProducerNotice, chID, waTarget, text) }
-		}(),
+
+		people:          people,
+		operatorChats:   operatorChats,
+		messageOperator: operatorSender(commsMgr, comms.ProducerLoop, operatorChat),
+		reportOperator:  operatorSender(commsMgr, comms.ProducerNotice, operatorChat),
+
 		voice:        voiceReg,
 		routedKinds:  routedKinds,
 		policy:       operating,
@@ -1182,6 +1215,11 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	if googleSrc != nil {
 		googleSrc.listens = rt.loopListens
 	}
+	rt.tellOperatorSetup(waAgentID, append(alertNotices,
+		operatorNotices(cfg.Comms.Channels, chatsOn, operatorChats, waWebhookSecret, people.Mode())...))
+	commsMgr.OnSharedAlertChat(func(channel, chat string) {
+		rt.tellOperatorSetup(waAgentID, []setupNotice{sharedAlertNotice(channel, chat)})
+	})
 	recipeTool.Run, recipeTool.Test = rt.startRecipe, rt.testRecipe
 
 	// Every model call in the process reports here, so the tracker measures
@@ -1202,6 +1240,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// closes over the runtime and the runtime does not exist until now.
 	for _, a := range agentReg.List() {
 		a.SetLentTools(rt.lentToolsForEvent)
+		a.SetPeople(people)
 		a.SetScreener(rt.screenEvent)
 		a.SetDecider(rt.decide)
 		rt.applyOperatingPolicy(a)
@@ -1546,6 +1585,7 @@ func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
 	if !ok {
 		return nil
 	}
+	rt.notePerson(a, evt)
 	// A delegation started for a request a task now owns reports to that
 	// task, not to a turn that no longer knows who asked.
 	if rt.delegationToTask(evt) {
