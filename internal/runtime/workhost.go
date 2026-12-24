@@ -75,7 +75,7 @@ func (rt *KarmaxRuntime) workRecord() *work.Engine {
 		if h.engine.Status().Mode == work.On && h.engine.Status().Claims {
 			take, answer, sessions, unread := workOneOptions(os.Getenv)
 			h.desk = workclaim.New(h.engine, rt.store, workclaim.Options{Hands: workOwners{rt}, Handled: rt.turnOf, Busy: rt.workBusy, Log: log,
-				OneActor: true, TakeUp: take, AnswerWait: answer})
+				OneActor: true, TakeUp: take, AnswerWait: answer, AtTheWire: func(o work.Owner) bool { return o.Kind == work.Orchestrator }})
 			h.fleet = fleetFollowupFor()
 			desk := h.desk
 			comms.SetAnswerCheck(func(ctx context.Context, event, who, text string) (bool, string, string, error) {

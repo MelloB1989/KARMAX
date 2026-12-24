@@ -46,6 +46,9 @@ type Options struct {
 	// OneActor: exactly one of the owner and today's route acts on an event,
 	// as one stored row says (see actor.go); false: as before, where both may.
 	OneActor bool
+	// AtTheWire says which owners answer only through KARMAX's send, where
+	// who may answer is asked; nil: none, and questions are today's route's.
+	AtTheWire func(work.Owner) bool
 	// TakeUp is how long an owner has to take up news that asks nothing, and
 	// AnswerWait how long a person who asked waits for the owner's answer;
 	// then today's route acts. Zero: 30 and 10 minutes. With AnswerWait set,

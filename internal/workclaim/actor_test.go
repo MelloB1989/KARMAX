@@ -14,8 +14,26 @@ import (
 func oneRig(t *testing.T) *rig {
 	r := rigOn(t, filepath.Join(t.TempDir(), "w.db"))
 	r.one = true
+	r.wire = func(work.Owner) bool { return true }
 	r.restart()
 	return r
+}
+
+// A question on a matter whose owner can answer by other ways than KARMAX's
+// send: today's route answers at once, and the owner gets it as news only.
+func TestAQuestionToAnOwnerOutsideTheWire(t *testing.T) {
+	r := oneRig(t)
+	r.wire = func(o work.Owner) bool { return o.Kind == work.Orchestrator }
+	r.restart()
+	it := r.owned("e0", fleet)
+	if d := r.arrive(it, "q1", Arrival{Person: true, Chat: "conv:wa:g"}); d.Role != Answers {
+		t.Fatalf("%+v", d)
+	}
+	r.tick(time.Minute)
+	r.tick(time.Minute)
+	if len(r.given) != 1 || !r.given[0].m.Info || r.may("q1", WhoOwner) || !r.may("q1", WhoRoute) {
+		t.Errorf("given %+v", r.given)
+	}
 }
 
 func (r *rig) arrive(it work.Item, event string, a Arrival) Decision {

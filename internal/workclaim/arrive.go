@@ -76,7 +76,8 @@ func (d *Desk) Arrived(ctx context.Context, a Arrival) Decision {
 		return Decision{Role: Works, Epoch: it.Epoch, Owner: it.Owner}
 	}
 	role := Leaves
-	if a.Handler.Kind != "" && (a.Urgent || a.FromOperator || a.Unsure && d.o.OneActor || a.Person && d.mustAnswer(ctx, it, a.What)) {
+	if a.Handler.Kind != "" && (a.Urgent || a.FromOperator || a.Unsure && d.o.OneActor || a.Person && d.mustAnswer(ctx, it, a.What) ||
+		a.Person && d.o.OneActor && !d.atTheWire(it.Owner)) {
 		role = Answers
 	}
 	if d.o.OneActor {
@@ -143,3 +144,9 @@ func unsureSay(item, event string, others []string) string {
 	return say + ". Until it is settled it adds nothing to the item. Settle it: `karmax work settle " + item + " " + event +
 		" <item>` puts it on that item (this one or another), `karmax work settle " + item + " " + event + " new` splits it off."
 }
+
+// atTheWire: an owner whose answers pass KARMAX's send, where it is asked
+// who may answer (comms/answer.go); Options.AtTheWire says which. Any other
+// can answer by other ways (its own tools, its own container), so it is given
+// questions as news only, and today's route answers the person.
+func (d *Desk) atTheWire(o work.Owner) bool { return d.o.AtTheWire != nil && d.o.AtTheWire(o) }

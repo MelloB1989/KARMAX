@@ -33,6 +33,7 @@ type rig struct {
 	noPage error
 	judge  Judge
 	one    bool     // Options.OneActor
+	wire   func(work.Owner) bool
 	routed []string // what today's route was given to act on, with why
 }
 
@@ -51,7 +52,7 @@ func rigOn(t *testing.T, path string) *rig {
 }
 
 func (r *rig) restart() {
-	r.Desk = New(r.rec, r.st, Options{Hands: r, Judge: r.judge, Now: r.clock.Now, OneActor: r.one})
+	r.Desk = New(r.rec, r.st, Options{Hands: r, Judge: r.judge, Now: r.clock.Now, OneActor: r.one, AtTheWire: r.wire})
 }
 
 func (r *rig) Give(_ context.Context, to work.Owner, m Message) error {
