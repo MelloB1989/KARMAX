@@ -40,26 +40,22 @@ var harnessAllowed = map[string]bool{
 //
 // Extra variables can be let through with KARMAX_HARNESS_ENV_PASSTHROUGH, a
 // comma-separated list, so a harness needing something unusual does not require
-// a code change — but it is the operator naming it, not a default.
+// a code change — but it is the operator naming it, not a default. KARMAX's own
+// secrets do not pass even so (mayInherit).
 func HarnessEnv() []string {
 	allowed := make(map[string]bool, len(harnessAllowed))
 	for k := range harnessAllowed {
 		allowed[k] = true
 	}
-	for _, extra := range strings.Split(os.Getenv("KARMAX_HARNESS_ENV_PASSTHROUGH"), ",") {
-		if extra = strings.TrimSpace(extra); extra != "" {
-			allowed[extra] = true
-		}
+	for _, extra := range passed() {
+		allowed[extra] = true
 	}
 
 	env := os.Environ()
 	out := make([]string, 0, len(allowed))
 	for _, kv := range env {
-		key := kv
-		if i := strings.IndexByte(kv, '='); i >= 0 {
-			key = kv[:i]
-		}
-		if allowed[key] {
+		key, value, _ := strings.Cut(kv, "=")
+		if allowed[key] && mayInherit(key, value) {
 			out = append(out, kv)
 		}
 	}

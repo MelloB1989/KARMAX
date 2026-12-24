@@ -65,12 +65,11 @@ func withExecuteAgentToolSpy(t *testing.T) *int {
 
 func callTool(srv *Server, token, name string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, "/api/tools/"+name, nil)
-	r.SetPathValue("name", name)
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
 	w := httptest.NewRecorder()
-	srv.auth(srv.handleCallTool)(w, r)
+	srv.httpSrv.Handler.ServeHTTP(w, r)
 	return w
 }
 
@@ -80,7 +79,7 @@ func listTools(srv *Server, token string) *httptest.ResponseRecorder {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
 	w := httptest.NewRecorder()
-	srv.auth(srv.handleListTools)(w, r)
+	srv.httpSrv.Handler.ServeHTTP(w, r)
 	return w
 }
 

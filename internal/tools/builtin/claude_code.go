@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/google/uuid"
@@ -48,9 +49,9 @@ type ClaudeCodeTool struct {
 	Timeout time.Duration
 	// EngineAPIURL and EngineBrowserToken, when both set, are handed to the
 	// spawned harness as KARMAX_API_URL/KARMAX_API_TOKEN (see runCLIOnce), so
-	// `karmax browser ...` run from inside it can reach this engine's own
-	// API. EngineBrowserToken must always be a token scoped server-side to
-	// the browser tool only (internal/api's browserScopedTools) — NEVER the
+	// `karmax browser ...` and `karmax memory search` run from inside it can
+	// reach this engine's own API. EngineBrowserToken must always be a token
+	// scoped server-side to those (internal/api's browserScopedRoutes) — NEVER the
 	// operator's full API token, which authorizes every connector
 	// (WhatsApp, email, ...) and would hand a model-driven task the ability
 	// to send messages through the user's own accounts. Leaving either empty
@@ -155,14 +156,25 @@ func (t *ClaudeCodeTool) memoryContext(ctx context.Context, prompt string) strin
 	}
 
 	karmaxBin := hostpaths.KarmaxBin()
-	sb.WriteString("## KARMAX CLI — full harness access\n" +
-		"You can reach EVERYTHING the KARMAX harness can do through its CLI at `" + karmaxBin + "` (talks to the running daemon; auth is picked up from the environment):\n" +
-		"- `" + karmaxBin + " memory search \"<query>\"` — search the operator's long-term memory. Use before acting when you need context about people, projects, commitments, or preferences.\n" +
-		"- `" + karmaxBin + " memory add \"<fact>\" [--category <c>] [--importance <i>]` — save a durable fact you learned while working.\n" +
-		"- `" + karmaxBin + " notify \"<title>\" \"<body>\"` — notify the operator via their phone app (feed + push). Use for results, alerts, or anything they should see.\n" +
-		"- `" + karmaxBin + " send \"<target>\" \"<message>\"` — send a WhatsApp message through the operator's account.\n" +
-		"- `" + karmaxBin + " ask \"<prompt>\"` — ask the orchestrator agent (it has the operator's full context and judgement).\n" +
-		"- `" + karmaxBin + " tool list` and `" + karmaxBin + " tool call <name> --json '<input>'` — list and invoke ANY harness tool (calendar.add, reminder.add, propose, google, whatsapp.read, scheduler.add, …).\n")
+	search := "- `" + karmaxBin + " memory search \"<query>\"` — search the operator's long-term memory. Use before acting when you need context about people, projects, commitments, or preferences.\n"
+	if t.EngineBrowserToken != "" {
+		// Only what that token opens (internal/api's browserScopedRoutes): a
+		// command named here and refused there costs the session a turn.
+		sb.WriteString("## KARMAX CLI\n" +
+			"You can reach part of KARMAX through its CLI at `" + karmaxBin + "` (talks to the running daemon; auth is picked up from the environment). This session may run only these; any other KARMAX command you read about, in a CLAUDE.md too, is refused:\n" +
+			search +
+			"- `" + karmaxBin + " tool list` and `" + karmaxBin + " tool call browser --json '<input>'` — the shared browser, the one harness tool this session may run.\n" +
+			"What should be sent, saved or asked goes in your answer.\n")
+	} else {
+		sb.WriteString("## KARMAX CLI — full harness access\n" +
+			"You can reach EVERYTHING the KARMAX harness can do through its CLI at `" + karmaxBin + "` (talks to the running daemon; auth is picked up from the environment):\n" +
+			search +
+			"- `" + karmaxBin + " memory add \"<fact>\" [--category <c>] [--importance <i>]` — save a durable fact you learned while working.\n" +
+			"- `" + karmaxBin + " notify \"<title>\" \"<body>\"` — notify the operator via their phone app (feed + push). Use for results, alerts, or anything they should see.\n" +
+			"- `" + karmaxBin + " send \"<target>\" \"<message>\"` — send a WhatsApp message through the operator's account.\n" +
+			"- `" + karmaxBin + " ask \"<prompt>\"` — ask the orchestrator agent (it has the operator's full context and judgement).\n" +
+			"- `" + karmaxBin + " tool list` and `" + karmaxBin + " tool call <name> --json '<input>'` — list and invoke ANY harness tool (calendar.add, reminder.add, propose, google, whatsapp.read, scheduler.add, …).\n")
+	}
 	sb.WriteString("\n----\n\n# TASK\n\n")
 	return sb.String()
 }
@@ -487,14 +499,16 @@ func (t *ClaudeCodeTool) runCLIOnce(ctx context.Context, workingDir, prompt, ses
 	cmd.Env = t.harnessCmdEnv() // use claude's own auth, not KARMAX's gateway; karmax itself resolvable on PATH
 	if t.EngineBrowserToken != "" {
 		// Least privilege, not a sandbox widening: this token is scoped
-		// server-side to the browser tool only (internal/api's
-		// browserScopedTools), so handing it to the harness does not grant
+		// server-side to the browser tool and memory search (internal/api's
+		// browserScopedRoutes), so handing it to the harness does not grant
 		// anything harnessEnv() otherwise withholds. Deliberately never the
 		// full engine token — see the field doc on EngineBrowserToken.
 		cmd.Env = append(cmd.Env,
 			"KARMAX_API_URL="+t.EngineAPIURL,
 			"KARMAX_API_TOKEN="+t.EngineBrowserToken,
 		)
+	} else {
+		cmd.Env = append(cmd.Env, safety.NoToken()...)
 	}
 	setupProcessGroup(cmd)
 

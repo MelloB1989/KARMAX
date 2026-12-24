@@ -43,10 +43,14 @@ type Server struct {
 	port  int
 	token string
 	// browserToken is a second, narrower credential: a caller authenticated
-	// with it may run ONLY the tools in browserScopedTools, never the full
-	// tool surface s.token grants. "" means no scoped token was configured —
+	// with it reaches ONLY the routes in browserScopedRoutes, and through them
+	// ONLY the tools in browserScopedTools, never the full surface s.token
+	// grants. "" means no scoped token was configured —
 	// scoped auth is simply unavailable, not silently widened.
 	browserToken string
+	// workerToken is the credential of the sessions that do the operator's work
+	// (see workerscope.go).
+	workerToken  string
 	agents       *agent.Registry
 	store        *store.Store
 	scheduler    *scheduler.Scheduler
@@ -203,8 +207,9 @@ func (s *Server) SetChatCommand(fn func(message string) (reply string, handled b
 // New builds the API server. token (from KARMAX_API_TOKEN) gates everything
 // except /api/ping; an empty token disables auth (development only).
 // browserToken, when non-empty, is a second bearer credential accepted
-// alongside token — but a request authenticated with it may only call the
-// tools in browserScopedTools (see auth and handleCallTool). It exists so a
+// alongside token — but a request authenticated with it may only use the
+// routes in browserScopedRoutes and call the tools in browserScopedTools
+// (see auth and handleCallTool). It exists so a
 // harness KARMAX spawns can be handed something that reaches this engine's
 // API without also being able to drive every connector.
 func New(addr string, port int, token string, browserToken string, agents *agent.Registry, s *store.Store, sched *scheduler.Scheduler, mem *memory.ManagerFactory, cfg *config.KarmaxConfig, log *zap.Logger) *Server {
@@ -336,15 +341,50 @@ const (
 	// meant unrestricted, and stays that way.
 	scopeFull toolScope = iota
 	// scopeBrowserOnly is a request authenticated with s.browserToken: only
-	// the tools in browserScopedTools are permitted. See handleCallTool and
-	// handleListTools.
+	// the routes in browserScopedRoutes (see auth) and the tools in
+	// browserScopedTools (see handleCallTool and handleListTools) are
+	// permitted.
 	scopeBrowserOnly
+	// scopeWorker is a request authenticated with s.workerToken: the routes in
+	// workerRoutes and the tools in workerTools.
+	scopeWorker
 	// scopeDevice is a paired phone's own token: only the routes wrapped in
 	// appAuth, and no tool at all.
 	scopeDevice
 )
 
-// browserScopedTools is the entire grant a browser-scoped token carries.
+// browserScopedRoutes are the only routes a browser-scoped token may use, as
+// the mux patterns they are registered under, each with what it may ask there.
+// auth() refuses it on every other one, so a new route is closed to it until
+// somebody adds the route here.
+//
+// Every `karmax browser` command goes through the tool routes, which check the
+// tool against browserScopedTools themselves; /api/browser* is the desktop
+// app's, which holds the full token. The third is `karmax memory search`:
+// every session may read the operator's memory.
+//
+// What a session is told it may run (ClaudeCodeTool's prompt) has to match.
+var browserScopedRoutes = map[string]func(*http.Request) bool{
+	"GET /api/tools":          func(*http.Request) bool { return true },
+	"POST /api/tools/{name}":  func(*http.Request) bool { return true },
+	"GET /api/memory/entries": isMemorySearch,
+}
+
+// sessionSearchLimit is how many memories one search from a session returns:
+// what `karmax memory search` asks for.
+const sessionSearchLimit = 25
+
+// isMemorySearch reports whether a request for the memory entries is a search
+// and no more. Without a query the same route lists the whole store, which is
+// `karmax memory export`; without a limit it uses a larger one of its own.
+func isMemorySearch(r *http.Request) bool {
+	q := r.URL.Query()
+	limit, err := strconv.Atoi(q.Get("limit"))
+	return r.Method == http.MethodGet && len(q) == 2 && len(q["q"]) == 1 && len(q["limit"]) == 1 &&
+		strings.TrimSpace(q.Get("q")) != "" && err == nil && limit > 0 && limit <= sessionSearchLimit
+}
+
+// browserScopedTools is every tool a browser-scoped token may run.
 // Connectors (WhatsApp, email, ...), shell.exec, and every harness.* control
 // tool must stay out of it — widening this list beyond a tool that has been
 // checked this way is exactly the mistake a second token exists to prevent.
@@ -363,6 +403,10 @@ func scopeAllowsTool(scope toolScope, name string) bool {
 	if scope == scopeDevice {
 		return false
 	}
+	if scope == scopeWorker {
+		_, ok := workerActions(name)
+		return ok
+	}
 	return browserScopedTools[tools.CanonicalName(name)]
 }
 
@@ -378,9 +422,13 @@ func filterManifestsForScope(scope toolScope, manifests []tools.ToolManifest) []
 		return out
 	}
 	for _, m := range manifests {
-		if browserScopedTools[tools.CanonicalName(m.Name)] {
-			out = append(out, m)
+		if !scopeAllowsTool(scope, m.Name) {
+			continue
 		}
+		if scope == scopeWorker {
+			m = workerManifest(m)
+		}
+		out = append(out, m)
 	}
 	return out
 }
@@ -402,9 +450,15 @@ func scopeFromContext(ctx context.Context) toolScope {
 	return scopeBrowserOnly
 }
 
+// sessionTokenRefusal is what a browser-scoped token hears on a route it may
+// not use. The caller is a model that will read it, so it says what the token
+// is for.
+const sessionTokenRefusal = "a session KARMAX started may only search memory and use the browser tool; this needs the operator"
+
 // auth wraps a handler with bearer-token authentication when a token is set,
 // and tags the request context with which of the two tokens (if either)
-// authenticated it — see toolScope.
+// authenticated it — see toolScope. The browser-scoped token is refused here,
+// for appAuth and chatAuth too, on anything browserScopedRoutes does not allow.
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.token == "" {
@@ -422,7 +476,19 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		case hasBearer && supplied == s.token:
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull)))
 		case hasBearer && s.browserToken != "" && supplied == s.browserToken:
+			// r.Pattern is what the mux matched, never what the caller wrote;
+			// it is empty, and so refused, for a request no mux routed.
+			if allows := browserScopedRoutes[r.Pattern]; allows == nil || !allows(r) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": sessionTokenRefusal})
+				return
+			}
 			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeBrowserOnly)))
+		case hasBearer && s.workerToken != "" && supplied == s.workerToken:
+			if allows := workerRoutes[r.Pattern]; allows == nil || !allows(r) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": workerRefusal})
+				return
+			}
+			next(w, r.WithContext(context.WithValue(r.Context(), scopeCtxKey{}, scopeWorker)))
 		case !hasBearer && isSigned(r):
 			// A paired phone's signed request on a route that is not one of
 			// the app's: a signed 403 if the signature is good, so the phone
@@ -1541,6 +1607,13 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+
+	if scopeFromContext(r.Context()) == scopeWorker && !workerAllowsInput(name, input) {
+		actions, _ := workerActions(name)
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": fmt.Sprintf("%s: only action %s here; %s",
+			name, strings.Join(actions, " or "), workerRefusal)})
+		return
 	}
 
 	// Tool runs can be slow (coding harness delegation) — allow a generous window.

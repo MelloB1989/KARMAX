@@ -5,15 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
 // ShellTool runs any command; KARMAX is unrestricted by the operator's choice.
-type ShellTool struct{}
+type ShellTool struct {
+	// SessionEnv is what a session is told of KARMAX's API (its own token). A
+	// command here may run `karmax`, which without a token of its own would
+	// read the operator's from a file.
+	SessionEnv []string
+}
 
 func (t *ShellTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
@@ -55,13 +60,14 @@ func (t *ShellTool) Execute(ctx context.Context, input map[string]any) (tools.To
 		}
 	}
 
-	cmd := exec.CommandContext(timeoutCtx, "bash", "-c", command)
+	cmd := safety.Command(timeoutCtx, "bash", "-c", command)
 	if len(args) > 0 {
-		cmd = exec.CommandContext(timeoutCtx, command, args...)
+		cmd = safety.Command(timeoutCtx, command, args...)
 	}
 
+	cmd.Env = append(cmd.Env, safety.NoToken()...)
+	cmd.Env = append(cmd.Env, t.SessionEnv...)
 	if envMap, ok := input["env"].(map[string]any); ok {
-		cmd.Env = os.Environ()
 		for k, v := range envMap {
 			if s, ok := v.(string); ok {
 				cmd.Env = append(cmd.Env, k+"="+s)

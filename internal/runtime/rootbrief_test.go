@@ -59,3 +59,12 @@ func TestTheBriefIsUnchangedWithoutAnIdentity(t *testing.T) {
 		t.Errorf("brief changed with no identity configured:\n%s", got)
 	}
 }
+
+// A one-shot session sits under this file too, with a token that opens a few
+// commands only. It is told so before the first command here is named.
+func TestTheBriefYieldsToASessionsOwnCommands(t *testing.T) {
+	rule := strings.Index(rootBrief, "If your prompt lists the karmax commands this session may run, only those work")
+	if first := strings.Index(rootBrief, "karmax tool "); rule < 0 || first < rule {
+		t.Fatalf("the rule is at %d and the first command at %d; want the rule first", rule, first)
+	}
+}
