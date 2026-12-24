@@ -122,9 +122,9 @@ type held struct {
 	queued bool
 }
 
-// newer reports that a fact held with an end was told after at, so that a
-// telling from then says nothing about when it ends.
-func (h held) newer(at time.Time) bool { return !h.ends.IsZero() && at.Before(h.at) }
+// newer reports that a held fact was told after at, so that a telling from then
+// says nothing about when it ends.
+func (h held) newer(at time.Time) bool { return at.Before(h.at) }
 
 // reconciled applies the decider's answer. done is false when the fact is new
 // and is still to be written, linked to what it may disagree with.
@@ -133,14 +133,14 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 	if len(near) == 0 {
 		return Saved{}, false, nil
 	}
-	var same []held
-	for _, h := range near {
-		if factHash(h.fact.text()) == factHash(entry.Content) {
-			same = append(same, h)
-		}
-	}
-	if saved, done, err := m.again(ctx, same, *entry); done {
+	if saved, done, err := m.again(ctx, sameWords(near, *entry), *entry); done {
 		return saved, true, err
+	}
+	// Only the same words are looked for in documents of both kinds.
+	ends := endsAsAWhole(PathFor(*entry, nil))
+	near = slices.DeleteFunc(near, func(h held) bool { return endsAsAWhole(h.path) != ends })
+	if len(near) == 0 {
+		return Saved{}, false, nil
 	}
 	shown := make([]Candidate, len(near))
 	for i, h := range near {
@@ -186,6 +186,28 @@ func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileCon
 	return Saved{}, false, nil
 }
 
+func sameWords(hs []held, entry MemoryEntry) (same []held) {
+	for _, h := range hs {
+		if factHash(h.fact.text()) == factHash(entry.Content) {
+			same = append(same, h)
+		}
+	}
+	return same
+}
+
+// otherwise saves, without a Reconciler, a fact that is held in the same words
+// for good and now has an end, or the other way round.
+func (m *Manager) otherwise(ctx context.Context, entry MemoryEntry) (saved Saved, done bool, err error) {
+	if entry.ExpiresAt != nil && !endsAsAWhole(PathFor(entry, nil)) {
+		return Saved{}, false, nil // the store would not end it
+	}
+	same := sameWords(m.near(ctx, entry, ReconcileConfig{}.withDefaults().Candidates), entry)
+	if !slices.ContainsFunc(same, func(h held) bool { return !hasEnded(h.ends) && h.ends.IsZero() == (entry.ExpiresAt != nil) }) {
+		return Saved{}, false, nil
+	}
+	return m.again(ctx, same, entry)
+}
+
 // again saves a fact that memory holds already, in the documents of same. done
 // is false when it is not a repeat and is still to be written.
 //
@@ -204,7 +226,7 @@ func (m *Manager) again(ctx context.Context, same []held, entry MemoryEntry) (sa
 	if len(same) == 0 {
 		return Saved{}, false, nil
 	}
-	if !endsExactly() || entry.ExpiresAt == nil {
+	if !endsExactly() {
 		return says(same[0])
 	}
 	var stands *held
@@ -217,7 +239,7 @@ func (m *Manager) again(ctx context.Context, same []held, entry MemoryEntry) (sa
 				return Saved{State: SaveOver}, true, nil
 			}
 			return says(h)
-		case oneEnd(h.ends, *entry.ExpiresAt):
+		case entry.ExpiresAt == nil && h.ends.IsZero(), entry.ExpiresAt != nil && oneEnd(h.ends, *entry.ExpiresAt):
 			stands = &h
 		default:
 			old = append(old, h)
@@ -231,7 +253,10 @@ func (m *Manager) again(ctx context.Context, same []held, entry MemoryEntry) (sa
 		saved = Saved{State: SaveOver, Of: old[0].path, Was: old[0].fact.text()}
 	case stands != nil:
 		saved, _, _ = says(*stands)
+	case len(old) == 0: // all that is held is over
+		return Saved{}, false, nil
 	default:
+		entry.ForGood = entry.ExpiresAt == nil
 		if saved, err = m.add(entry); err != nil {
 			return saved, true, err
 		}
@@ -247,6 +272,14 @@ func (m *Manager) again(ctx context.Context, same []held, entry MemoryEntry) (sa
 		}
 	}
 	return saved, true, nil
+}
+
+// lastTold is when a fact was last told, by where it came from.
+func lastTold(from []Source) (at time.Time) {
+	for _, s := range from {
+		at = laterOf(at, s.At)
+	}
+	return at
 }
 
 // saveOver ends what is held in the words of a fact that is over. The fact
@@ -401,11 +434,11 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 		m.log.Warn("memory: could not look for what is already held", zap.Error(err))
 		return nil
 	}
-	ends := endsAsAWhole(PathFor(entry, nil))
+	ends, exact := endsAsAWhole(PathFor(entry, nil)), endsExactly()
 	var docs []string
 	add := func(path string) {
 		file, _, _ := strings.Cut(path, "#")
-		if file != "" && !isNote(file) && !IsLoopLogPath(file) && endsAsAWhole(file) == ends && !slices.Contains(docs, file) {
+		if file != "" && !isNote(file) && !IsLoopLogPath(file) && (exact || endsAsAWhole(file) == ends) && !slices.Contains(docs, file) {
 			docs = append(docs, file)
 		}
 	}
@@ -435,9 +468,20 @@ func (m *Manager) near(ctx context.Context, entry MemoryEntry, limit int) []held
 		if err != nil || e == nil {
 			continue
 		}
+		if staysFor(e.ends) {
+			e.ends = time.Time{}
+		}
 		for _, f := range splitFacts(e.Content) {
-			if sameReach(known[docKey(m.namespace, d)][factHash(f.text())], entry.Source) {
-				out = append(out, held{path: d, fact: f, at: EventTime(*e), ends: e.ends, queued: queued[d+factHash(f.text())]})
+			if endsAsAWhole(d) != ends && factHash(f.text()) != factHash(entry.Content) {
+				continue
+			}
+			from := known[docKey(m.namespace, d)][factHash(f.text())]
+			if sameReach(from, entry.Source) {
+				at := EventTime(*e)
+				if told := lastTold(from); e.ends.IsZero() && !told.IsZero() {
+					at = told // the document is dated by the newest of its facts
+				}
+				out = append(out, held{path: d, fact: f, at: at, ends: e.ends, queued: queued[d+factHash(f.text())]})
 			}
 		}
 	}

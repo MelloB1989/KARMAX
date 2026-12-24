@@ -277,7 +277,7 @@ func (j factJudge) Reconcile(ctx context.Context, fact memory.MemoryEntry, held 
 		if t.IsZero() {
 			return ""
 		}
-		return t.UTC().Format("2006-01-02")
+		return t.In(memory.OperatorLocation()).Format("2006-01-02")
 	}
 	state := map[string]any{"new_fact": shown{fact.Content, day(fact.OccurredAt)}}
 	qs := loopkit.Questions{}

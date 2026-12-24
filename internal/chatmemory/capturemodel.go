@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 )
 
@@ -64,13 +65,7 @@ const (
 )
 
 // end is the end of the last day the fact holds, zero when it gives none.
-func (p Proposal) end() time.Time {
-	d, err := time.Parse("2006-01-02", strings.TrimSpace(p.Ends))
-	if err != nil {
-		return time.Time{}
-	}
-	return d.Add(24*time.Hour - time.Second)
-}
+func (p Proposal) end() time.Time { return memory.LastDay(p.Ends, memory.OperatorLocation()) }
 
 // Verdict is the door's answer for one proposal.
 type Verdict struct {
@@ -136,12 +131,13 @@ CONVERSATION:
 func (m liveModel) Propose(ctx context.Context, s Stretch) ([]Proposal, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, proposeInstructions, s.Dir)
+	loc := memory.OperatorLocation() // "tomorrow" is by the person's clock
 	for _, t := range s.Turns {
 		who := "person"
 		if t.Role == "assistant" {
 			who = "assistant"
 		}
-		fmt.Fprintf(&b, "%s %s: %s\n", t.At.UTC().Format("2006-01-02 15:04"), who, oneLine(t.Text, maxTurn))
+		fmt.Fprintf(&b, "%s %s: %s\n", t.At.In(loc).Format("2006-01-02 15:04"), who, oneLine(t.Text, maxTurn))
 	}
 	reply, err := m.ask(ctx, b.String())
 	if err != nil {

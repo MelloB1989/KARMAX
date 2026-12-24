@@ -530,6 +530,9 @@ func endStands(has, told, end, at time.Time) bool {
 // that ended: without a TTL it would keep that one's.
 const forGood = "36500d"
 
+// staysFor reports an end that forGood gave: too far off to be one.
+func staysFor(end time.Time) bool { return end.IsZero() || time.Until(end) > 50*365*24*time.Hour }
+
 // sameEnd reports a TTL that would end a memory when it ends already.
 func sameEnd(ttl string, expires time.Time) bool {
 	if !endsExactly() {

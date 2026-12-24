@@ -490,6 +490,8 @@ func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 	// noise by August, while a fact about a person is not.
 	if e.ExpiresAt != nil && strings.HasPrefix(path, "incidents/") {
 		m.TTL = ttlLeft(*e.ExpiresAt)
+	} else if e.ForGood && endsAsAWhole(path) {
+		m.TTL = forGood
 	}
 	return m
 }

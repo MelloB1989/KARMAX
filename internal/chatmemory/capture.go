@@ -143,6 +143,7 @@ func NewCapturer(cfg CaptureConfig, src *SessionSource, model CaptureModel, mem 
 		heard: map[string]bool{}, failed: map[string]bool{}}
 	if src != nil && cur != nil {
 		src.passed = c.passed
+		src.heard = func(t Turn) bool { return c.heard[t.key] }
 	}
 	if src != nil && mem != nil && cur != nil { // else a dry run, which stores nothing
 		src.kept = c.placeOf
@@ -406,6 +407,7 @@ func (c *Capturer) unread(ch Chat) ([]Turn, Cursor, error) {
 		return nil, after, err
 	}
 	all := c.src.Turns(ch, after)
+	c.tellForks(ch.ID)
 	// In a session still open, what the assistant reports between two messages
 	// of the person is mostly overtaken by its next report: it is read with
 	// the person's next message, or when the session ends.
@@ -714,7 +716,7 @@ func (c *Capturer) write(ctx context.Context, session string, f judgedFact, at t
 	if v.Outcome == Until {
 		end := p.end()
 		e.ExpiresAt = &end
-		out.Ends = end.UTC().Format("2006-01-02")
+		out.Ends = end.In(memory.OperatorLocation()).Format("2006-01-02")
 		if over = !end.After(c.cfg.Now()); over {
 			// Memory does not keep it, but what it ends or corrects there it does.
 			out.Outcome, out.Reason, out.back, e.EndsApart = Drop, "already over", true, true

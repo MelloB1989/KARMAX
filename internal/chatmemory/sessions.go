@@ -39,6 +39,9 @@ type SessionSource struct {
 	at map[string]*reading
 	// kept is how far one was done with before a restart. Nil: nothing is.
 	kept func(path string) (place, bool)
+	// heard says of a turn that it was read, here or in another transcript.
+	// Nil: nothing is known.
+	heard func(Turn) bool
 	// passed says of a turn that it is read already, or too old to be. Nil:
 	// the cursor says it.
 	passed func(t Turn, after Cursor) bool
@@ -156,7 +159,7 @@ func (s *SessionSource) Chats(ctx context.Context) ([]Chat, error) {
 // stored yet, once after has passed.
 func (s *SessionSource) places(chat string, after Cursor) (out []place) {
 	for path, r := range s.read[chat] {
-		if p, ok := r.place(path, chat, after, s.passes(after)); ok {
+		if p, ok := r.place(path, chat, after, s.passes(after), s.heard); ok {
 			out = append(out, p)
 		}
 	}
@@ -188,7 +191,7 @@ func programmaticEntry(e string) bool { return strings.HasPrefix(e, "sdk") }
 func (s *SessionSource) Turns(chat Chat, after Cursor) []Turn {
 	var out []Turn
 	for _, r := range s.read[chat.ID] {
-		r.pass(s.passes(after))
+		r.pass(s.passes(after), s.heard)
 		out = append(out, r.tr.Turns...)
 	}
 	now := s.now()

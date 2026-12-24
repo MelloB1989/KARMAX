@@ -38,6 +38,9 @@ type MemoryEntry struct {
 	// EndsApart files a memory with an ExpiresAt in a document of its own,
 	// where the store does end it (PathFor).
 	EndsApart bool `json:"ends_apart,omitempty"`
+	// ForGood takes the end off the document it is written to: it says for good
+	// what was held until a date.
+	ForGood bool `json:"for_good,omitempty"`
 
 	ends time.Time // when the document it was read from ends
 }

@@ -15,6 +15,8 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/chatlog"
 	"github.com/MelloB1989/karmax/internal/sessionconsult"
+
+	"go.uber.org/zap"
 )
 
 // each finds one fact in every turn and counts how often it is shown one.
@@ -67,6 +69,7 @@ type logRig struct {
 	read   int
 	alive  bool // the sessions in busy are at work
 	alarms []CaptureDay
+	log    *zap.Logger
 }
 
 var logStart = time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
@@ -80,7 +83,7 @@ func (r *logRig) capturer(mem CaptureMemory, kv KV, cur Cursors) *Capturer {
 	now := func() time.Time { return r.now }
 	return NewCapturer(CaptureConfig{State: kv, Limit: r.limit, Now: now, MaxFacts: 100, MaxRead: r.read, MaxCalls: r.calls, Boundary: boundaryOf,
 		Alarm: func(d CaptureDay) error { r.alarms = append(r.alarms, d); return nil }},
-		&SessionSource{Config: sessionconsult.Config{ClaudeDir: r.dir, Now: now, Alive: func(int) bool { return r.alive }}}, r.model, mem, cur, nil)
+		&SessionSource{Config: sessionconsult.Config{ClaudeDir: r.dir, Now: now, Alive: func(int) bool { return r.alive }}}, r.model, mem, cur, r.log)
 }
 
 // pass restarts KARMAX and runs one pass, 20 minutes after the last.

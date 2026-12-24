@@ -106,7 +106,11 @@ type reading struct {
 	off  int64       // after the last whole line
 	mark string      // markOf the file at off
 	cwd  string
-	kept place // as last stored
+	// copied: a turn before here was read already. lost are the offsets of
+	// turns that were passed unread since.
+	copied bool
+	lost   []int64
+	kept   place // as last stored
 }
 
 // place is how far a transcript is done with, for the next start of KARMAX:
@@ -125,6 +129,7 @@ type place struct {
 	First      string `json:"first,omitempty"`
 	Entrypoint string `json:"entrypoint,omitempty"`
 	Cwd        string `json:"cwd,omitempty"`
+	Copied     bool   `json:"copied,omitempty"`
 }
 
 const markSize = 4 << 10
@@ -143,16 +148,16 @@ func markOf(f io.ReaderAt, off int64) (string, error) {
 // goOn is the reading of a file that was read up to p before a restart.
 func (r *reading) goOn(p place) {
 	r.off, r.size, r.mark, r.cwd, r.kept = p.Off, p.Size, p.Mark, p.Cwd, p
-	r.tr.First, r.tr.Entrypoint = p.First, p.Entrypoint
+	r.tr.First, r.tr.Entrypoint, r.copied = p.First, p.Entrypoint, p.Copied
 }
 
 // place is how far the file is done with once passed drops its turns, false when
 // there is nothing to store: it is stored already, or the file is not the one
 // that was read.
-func (r *reading) place(path, chat string, after Cursor, passed func(Turn) bool) (place, bool) {
-	r.pass(passed)
+func (r *reading) place(path, chat string, after Cursor, passed, heard func(Turn) bool) (place, bool) {
+	r.pass(passed, heard)
 	p := place{Path: path, Chat: chat, Off: r.off, Size: r.size, Mark: r.mark, After: after,
-		First: r.tr.First, Entrypoint: r.tr.Entrypoint, Cwd: r.cwd}
+		First: r.tr.First, Entrypoint: r.tr.Entrypoint, Cwd: r.cwd, Copied: r.copied}
 	if len(r.tr.Turns) > 0 {
 		// Cwd is the turn's own, which is that of the lines before it or newer.
 		p.Off, p.Cwd = r.tr.Turns[0].off, r.tr.Turns[0].Cwd
@@ -177,7 +182,22 @@ func (r *reading) place(path, chat string, after Cursor, passed func(Turn) bool)
 }
 
 // pass drops the turns there is nothing more to do with.
-func (r *reading) pass(passed func(Turn) bool) { r.tr.Turns = slices.DeleteFunc(r.tr.Turns, passed) }
+//
+// One that is passed and was never read, after some that were, was a fork's own
+// and is too old: it is counted in lost.
+func (r *reading) pass(passed, heard func(Turn) bool) {
+	r.tr.Turns = slices.DeleteFunc(r.tr.Turns, func(t Turn) bool {
+		gone := passed(t)
+		switch {
+		case heard == nil:
+		case heard(t):
+			r.copied = true
+		case gone && r.copied:
+			r.lost = append(r.lost, t.off)
+		}
+		return gone
+	})
+}
 
 // asIs reports a file nobody wrote to since it was read.
 func (r *reading) asIs(info os.FileInfo) bool {

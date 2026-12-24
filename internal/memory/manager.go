@@ -193,6 +193,13 @@ func (m *Manager) Save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 }
 
 func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
+	if n := m.noteStore(); n != nil && endsExactly() && entry.ExpiresAt == nil && !IsLoopLog(entry) {
+		return m.saveOverNotes(ctx, n, entry)
+	}
+	return m.saveEntry(ctx, entry)
+}
+
+func (m *Manager) saveEntry(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	// The choke point for every write path, which is where this belongs:
 	// poisoned memory is recalled later as trusted context, so a crafted message
 	// that gets remembered is worth more to an attacker than one that is read.
@@ -222,6 +229,12 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 		m.deciding.Lock()
 		defer m.deciding.Unlock()
 		if saved, done, err := m.reconciled(ctx, decider, cfg, &entry); done {
+			return saved, err
+		}
+	} else if endsExactly() && !IsLoopLog(entry) {
+		m.deciding.Lock()
+		defer m.deciding.Unlock()
+		if saved, done, err := m.otherwise(ctx, entry); done {
 			return saved, err
 		}
 	}

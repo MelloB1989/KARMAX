@@ -440,14 +440,15 @@ func shown(rows []row, doc string, ends, told time.Time) []bool {
 	settled := map[string]bool{} // facts a later row decides
 	last := -1                   // the row that says when the document ends: see foldOnto
 	for i, r := range rows {
-		if r.adds() && r.entry.ExpiresAt != nil && endsExactly() && endsAsAWhole(r.Path) &&
+		if r.adds() && (r.entry.ExpiresAt != nil || r.entry.ForGood) && endsExactly() && endsAsAWhole(r.Path) &&
 			(last < 0 || !EventTime(r.entry).Before(EventTime(rows[last].entry))) {
 			last = i
 		}
 	}
 	for i := len(rows) - 1; i >= 0; i-- {
 		r := rows[i]
-		ok := i != last || endStands(ends, told, *r.entry.ExpiresAt, EventTime(r.entry))
+		ok := i != last || r.entry.ForGood && (staysFor(ends) || EventTime(r.entry).Before(told)) ||
+			r.entry.ExpiresAt != nil && endStands(ends, told, *r.entry.ExpiresAt, EventTime(r.entry))
 		for _, text := range r.added() {
 			h := factHash(text)
 			if !settled[h] && !stored[h] && !saidWithin(doc, text, r.entry.Source) {

@@ -281,6 +281,67 @@ func errText(err error) string {
 	return oneLine(err.Error(), 200)
 }
 
+// forkGroup has a row for each transcript whose own turns were too old to read.
+const forkGroup = "memory-capture-forks"
+
+// lostTurns are the turns of a transcript that were not read, up to an offset.
+type lostTurns struct {
+	Turns int   `json:"turns"`
+	Upto  int64 `json:"upto"`
+}
+
+// tellForks stores how many turns of a session's transcripts were too old when
+// they could first be read, and logs it once for each transcript.
+func (c *Capturer) tellForks(session string) {
+	for path, r := range c.src.read[session] {
+		if len(r.lost) == 0 || c.src.kept == nil {
+			continue
+		}
+		var l lostTurns
+		raw, known, err := c.kv.KVGet(forkGroup, placeKey(path))
+		if err == nil && known {
+			err = json.Unmarshal([]byte(raw), &l)
+		}
+		if err == nil {
+			had := l
+			for _, off := range r.lost {
+				if !known || off > had.Upto { // else counted before a restart
+					l.Turns, l.Upto = l.Turns+1, max(l.Upto, off)
+				}
+			}
+			if l != had {
+				b, _ := json.Marshal(l)
+				err = c.kv.KVSet(forkGroup, placeKey(path), string(b), placeKept)
+			}
+		}
+		if err != nil {
+			c.log.Warn("capture: turns that were not read are not counted; tried again next pass", zap.String("session", session), zap.Error(err))
+			continue
+		}
+		r.lost = nil
+		if !known {
+			c.log.Warn("capture: a forked session's own turns are older than capture looks back and are not read",
+				zap.String("transcript", r.tr.ID), zap.Int("turns", l.Turns), zap.Duration("lookback", c.cfg.Lookback))
+		}
+	}
+}
+
+// forksLine is what the status says of them, "" when there are none.
+func forksLine(kv KV) string {
+	rows, err := kv.KVList(forkGroup)
+	if err != nil || len(rows) == 0 {
+		return ""
+	}
+	n := 0
+	for _, r := range rows {
+		var l lostTurns
+		if json.Unmarshal([]byte(r.Value), &l) == nil {
+			n += l.Turns
+		}
+	}
+	return fmt.Sprintf("; %d turns of %d forked sessions were too old and are not read", n, len(rows))
+}
+
 // CaptureLine is the condition of capture as one line, "" when it never ran.
 func CaptureLine(kv KV, now time.Time) string {
 	var parts []string
@@ -308,6 +369,7 @@ func CaptureLine(kv KV, now time.Time) string {
 		if left, err := kv.KVList(leftGroup); err == nil && len(left) > 0 {
 			line += fmt.Sprintf("; facts of %d sessions wait to be written", len(left))
 		}
+		line += forksLine(kv)
 		if p.Err != "" {
 			line += "; it failed: " + p.Err
 		}

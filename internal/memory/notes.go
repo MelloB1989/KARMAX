@@ -62,6 +62,8 @@ func (m *Manager) AddNote(ctx context.Context, entry MemoryEntry) (work.Note, er
 	}
 	var old []work.Note
 	if endsExactly() {
+		m.deciding.Lock()
+		defer m.deciding.Unlock()
 		same, newer, err := m.sameNotes(ctx, n, note, EventTime(entry))
 		if err != nil {
 			return work.Note{}, err
@@ -72,7 +74,7 @@ func (m *Manager) AddNote(ctx context.Context, entry MemoryEntry) (work.Note, er
 		at := slices.IndexFunc(same, func(h work.Note) bool { return oneEnd(time.Unix(h.ExpiresAt, 0), *entry.ExpiresAt) })
 		if at >= 0 {
 			stands := same[at]
-			return stands, forgetNotes(ctx, n, slices.Delete(same, at, at+1))
+			return stands, errors.Join(forgetNotes(ctx, n, slices.Delete(same, at, at+1)), m.notForGood(ctx, entry))
 		}
 		old = same
 	} else if note.Event != "" {
@@ -98,8 +100,54 @@ func (m *Manager) AddNote(ctx context.Context, entry MemoryEntry) (work.Note, er
 	if endsExactly() {
 		s.At = EventTime(entry)
 		m.recordSource(kept.ID, kept.Text, s) // for toldAt
+		if err := m.notForGood(ctx, entry); err != nil {
+			return kept, err
+		}
 	}
 	return kept, forgetNotes(ctx, n, old)
+}
+
+// notForGood removes the memories in the words of a fact that a note now holds
+// until its end, unless they were told after it.
+func (m *Manager) notForGood(ctx context.Context, entry MemoryEntry) error {
+	for _, h := range sameWords(m.near(ctx, entry, ReconcileConfig{}.withDefaults().Candidates), entry) {
+		if hasEnded(h.ends) || h.newer(EventTime(entry)) {
+			continue
+		}
+		if err := m.retire(ctx, h, entry, WhyUpdated); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// saveOverNotes saves a fact that is for good, and forgets the notes that held
+// it until a date. One told later than it stands instead.
+func (m *Manager) saveOverNotes(ctx context.Context, n Notes, entry MemoryEntry) (Saved, error) {
+	if err := m.checkText(&entry); err != nil {
+		return Saved{}, err
+	}
+	if entry.OccurredAt.IsZero() && entry.CreatedAt.IsZero() {
+		entry.CreatedAt = time.Now()
+	}
+	note, err := noteOf(ctx, n, entry)
+	if err != nil {
+		m.log.Warn("memory: could not look for notes that say a fact", zap.Error(err))
+		return m.saveEntry(ctx, entry)
+	}
+	same, newer, err := m.sameNotes(ctx, n, note, EventTime(entry))
+	if err != nil {
+		m.log.Warn("memory: could not look for notes that say a fact", zap.Error(err))
+		return m.saveEntry(ctx, entry)
+	}
+	if newer != nil {
+		return Saved{State: SaveSame, Of: newer.ID, Was: newer.Text}, nil
+	}
+	saved, err := m.saveEntry(ctx, entry)
+	if err != nil {
+		return saved, err
+	}
+	return saved, forgetNotes(ctx, n, same)
 }
 
 func noteOf(ctx context.Context, n Notes, entry MemoryEntry) (work.Note, error) {
@@ -111,9 +159,13 @@ func noteOf(ctx context.Context, n Notes, entry MemoryEntry) (work.Note, error) 
 			return work.Note{}, err
 		}
 	}
+	var ends int64
+	if entry.ExpiresAt != nil {
+		ends = entry.ExpiresAt.Unix()
+	}
 	return work.Note{Boundary: boundary, Audience: s.audience(), Item: s.Item, Event: s.MessageID,
 		Text: strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, "")), By: firstNonEmpty(s.Person, s.Channel, entry.AgentID),
-		ExpiresAt: entry.ExpiresAt.Unix()}, nil
+		ExpiresAt: ends}, nil
 }
 
 // sameNotes are the live notes that say what note does to the same people, or
