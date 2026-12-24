@@ -83,3 +83,45 @@ func (s *Store) ChannelMessageExists(id string, since time.Time) (bool, error) {
 		id, since.UTC().Format("2006-01-02 15:04:05")).Scan(&n)
 	return n > 0, err
 }
+
+// claimLike is the pattern of a value that carries a claim id. Claim ids are
+// hex, so they hold no pattern characters.
+func claimLike(claim string) string { return `%"Claim":"` + claim + `"%` }
+
+// KVReplaceIf overwrites a key only while it still holds the given claim,
+// checked in the same statement, and reports whether it did. A claim another
+// process has taken over is left alone.
+func (s *Store) KVReplaceIf(group, key, claim, value string, ttl time.Duration) (bool, error) {
+	if claim == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var expires any
+	if ttl > 0 {
+		expires = time.Now().Add(ttl).UTC().Format("2006-01-02 15:04:05")
+	}
+	res, err := s.exec(`UPDATE kv_memory SET value = ?, expires_at = ?, updated_at = datetime('now')
+WHERE grp = ? AND key = ? AND value LIKE ?`, value, expires, group, key, claimLike(claim))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// KVDeleteIf deletes a key only while it still holds the given claim, checked
+// in the same statement.
+func (s *Store) KVDeleteIf(group, key, claim string) (bool, error) {
+	if claim == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.exec(`DELETE FROM kv_memory WHERE grp = ? AND key = ? AND value LIKE ?`, group, key, claimLike(claim))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
