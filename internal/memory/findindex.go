@@ -28,6 +28,9 @@ const (
 	findSyncEvery = 10 * time.Minute
 	// findFetchPause spaces the reads of a fill, so the store is not flooded.
 	findFetchPause = 50 * time.Millisecond
+	// findCommonFrom is the size of index from which the commonest words are
+	// not scored.
+	findCommonFrom = 1000
 	// bm25 constants.
 	bm25K1, bm25B = 1.2, 0.75
 )
@@ -72,22 +75,25 @@ type finder struct {
 	log *zap.Logger
 
 	mu      sync.RWMutex
-	notes   map[string]*findNote      // by key
-	docs    map[string][]string       // doc → note keys
-	updated map[string]time.Time      // doc → when the store said it changed
-	post    map[string]map[string]int // word → note key → count
-	nums    map[string][]string       // number → note keys
-	items   map[string][]string       // work item → note keys
-	scopes  map[string]bool           // scopes some number names explicitly
-	total   int                       // words in all notes
-	ready   bool                      // loaded from the database
+	notes   map[string]*findNote         // by key
+	docs    map[string][]string          // doc → note keys
+	updated map[string]time.Time         // doc → when the store said it changed
+	post    map[string]map[*findNote]int // word → note → count
+	nums    map[string][]string          // number → note keys
+	items   map[string][]string          // work item → note keys
+	scopes  map[string]bool              // scopes some number names explicitly
+	total   int                          // words in all notes
+	ready   bool                         // loaded from the database
 
 	dirty chan string
+	// filling holds one load or sync at a time: the background's and a
+	// measurement's.
+	filling sync.Mutex
 }
 
 func newFinder(db *store.Store, namespace string, log *zap.Logger) *finder {
 	return &finder{db: db, ns: namespace, log: log, dirty: make(chan string, 256), notes: map[string]*findNote{},
-		docs: map[string][]string{}, updated: map[string]time.Time{}, post: map[string]map[string]int{},
+		docs: map[string][]string{}, updated: map[string]time.Time{}, post: map[string]map[*findNote]int{},
 		nums: map[string][]string{}, items: map[string][]string{}, scopes: map[string]bool{}}
 }
 
@@ -104,6 +110,8 @@ func (f *finder) touched(doc string) {
 
 // load reads the index from the database.
 func (f *finder) load() error {
+	f.filling.Lock()
+	defer f.filling.Unlock()
 	docs, err := f.db.FindDocs(f.ns)
 	if err != nil {
 		return err
@@ -174,12 +182,13 @@ func (f *finder) set(doc string, updated time.Time, rows []store.FindNote) {
 		return
 	}
 	f.updated[doc] = updated
+	loc := OperatorLocation()
 	for _, r := range rows {
 		n := &findNote{doc: doc, fact: r.Fact, header: r.Header, body: r.Body, seq: r.Seq, docUpdated: updated}
 		if _, dup := f.notes[n.key()]; dup {
 			continue
 		}
-		n.headerDay = headerDay(r.Header)
+		n.headerDay = headerDay(r.Header, loc)
 		n.words = map[string]int{}
 		for _, w := range findWords(n.text()) {
 			n.words[w]++
@@ -204,9 +213,9 @@ func (f *finder) post1(n *findNote) {
 	k := n.key()
 	for w, c := range n.words {
 		if f.post[w] == nil {
-			f.post[w] = map[string]int{}
+			f.post[w] = map[*findNote]int{}
 		}
-		f.post[w][k] = c
+		f.post[w][n] = c
 	}
 	f.total += n.length
 	for _, r := range n.refs {
@@ -227,7 +236,7 @@ func (f *finder) unpost(n *findNote) {
 	}
 	k := n.key()
 	for w := range n.words {
-		if delete(f.post[w], k); len(f.post[w]) == 0 {
+		if delete(f.post[w], n); len(f.post[w]) == 0 {
 			delete(f.post, w)
 		}
 	}
@@ -254,7 +263,7 @@ func (f *finder) sourcesOf(doc string) map[string][]Source {
 			continue
 		}
 		if s.At.IsZero() && r.At > 0 {
-			s.At = time.Unix(r.At, 0)
+			s.At = time.UnixMilli(r.At) // when it was written
 		}
 		out[r.Fact] = append(out[r.Fact], s)
 	}
@@ -264,12 +273,12 @@ func (f *finder) sourcesOf(doc string) map[string][]Source {
 var headerDayRe = regexp.MustCompile(`^\s*(\d{4}-\d{2}-\d{2})`)
 
 // headerDay is the day a section's header starts with, as KARMAX writes it.
-func headerDay(header string) time.Time {
+func headerDay(header string, loc *time.Location) time.Time {
 	m := headerDayRe.FindStringSubmatch(strings.TrimLeft(header, "# "))
 	if m == nil {
 		return time.Time{}
 	}
-	d, err := time.ParseInLocation("2006-01-02", m[1], OperatorLocation())
+	d, err := time.ParseInLocation("2006-01-02", m[1], loc)
 	if err != nil {
 		return time.Time{}
 	}
@@ -311,40 +320,61 @@ func (f *finder) best(words []string, n int, skip func(*findNote) bool) []*findN
 		return nil
 	}
 	words = slices.Compact(slices.Sorted(slices.Values(words)))
-	avg := float64(f.total) / float64(len(f.notes))
-	score, hits := map[string]float64{}, map[string]int{}
+	all := float64(len(f.notes))
+	avg := float64(f.total) / all
+	// In a large index a word in more than half the notes tells them apart
+	// hardly at all, and costs a pass over most of them: it is not scored.
+	var used []string
 	for _, w := range words {
+		if p := len(f.post[w]); p > 0 && (all < findCommonFrom || float64(p) <= all/2) {
+			used = append(used, w)
+		}
+	}
+	type scored struct {
+		n     *findNote
+		score float64
+		hits  int
+	}
+	score := map[*findNote]*scored{}
+	for _, w := range used {
 		p := f.post[w]
-		if len(p) == 0 {
+		idf := math.Log(1 + (all-float64(len(p))+0.5)/(float64(len(p))+0.5))
+		for x, c := range p {
+			s := score[x]
+			if s == nil {
+				s = &scored{n: x}
+				score[x] = s
+			}
+			tf := float64(c)
+			s.score += idf * tf * (bm25K1 + 1) / (tf + bm25K1*(1-bm25B+bm25B*float64(x.length)/avg))
+			s.hits++
+		}
+	}
+	need := max(1, (len(used)+2)/3)
+	better := func(a, b *scored) bool {
+		if a.score != b.score {
+			return a.score > b.score
+		}
+		return a.n.key() < b.n.key()
+	}
+	// The n best, kept in order as they come: n is a handful.
+	top := make([]*scored, 0, n+1)
+	for _, s := range score {
+		if s.hits < need || len(top) == n && !better(s, top[n-1]) || skip(s.n) {
 			continue
 		}
-		idf := math.Log(1 + (float64(len(f.notes))-float64(len(p))+0.5)/(float64(len(p))+0.5))
-		for k, c := range p {
-			l := float64(f.notes[k].length)
-			tf := float64(c)
-			score[k] += idf * tf * (bm25K1 + 1) / (tf + bm25K1*(1-bm25B+bm25B*l/avg))
-			hits[k]++
+		at := len(top)
+		for at > 0 && better(s, top[at-1]) {
+			at--
+		}
+		top = slices.Insert(top, at, s)
+		if len(top) > n {
+			top = top[:n]
 		}
 	}
-	need := max(1, (len(words)+2)/3)
-	var keys []string
-	for k := range score {
-		if hits[k] >= need && !skip(f.notes[k]) {
-			keys = append(keys, k)
-		}
-	}
-	slices.SortFunc(keys, func(a, b string) int {
-		if score[a] != score[b] {
-			if score[a] > score[b] {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a, b)
-	})
 	out := make([]*findNote, 0, n)
-	for _, k := range keys[:min(n, len(keys))] {
-		out = append(out, f.notes[k])
+	for _, s := range top {
+		out = append(out, s.n)
 	}
 	return out
 }
@@ -469,6 +499,8 @@ func (f *finder) fetch(ctx context.Context, g *gitloomBackend, doc string) {
 // sync brings the index level with the store: what is new or changed since it
 // was indexed is read again, and what the store no longer has is dropped.
 func (f *finder) sync(ctx context.Context, g *gitloomBackend) error {
+	f.filling.Lock()
+	defer f.filling.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
 	tree, err := g.client.Tree(cctx, &gitloom.TreeOptions{Namespace: g.cfg.Namespace, Depth: 8})
 	cancel()

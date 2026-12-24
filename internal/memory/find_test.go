@@ -6,11 +6,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/withheld"
+	"go.uber.org/zap"
 )
 
 // findRig is a store whose search shows only its best files, as the real one
 // does, with KARMAX_MEMORY_FIND on and its index filled.
-func findRig(t *testing.T, on bool) *outRig {
+func findRig(t testing.TB, on bool) *outRig {
 	t.Helper()
 	if on {
 		t.Setenv("KARMAX_MEMORY_FIND", "1")
@@ -229,4 +233,122 @@ func TestFindAForgottenNoteIsNotShown(t *testing.T) {
 	if got := r.read("kiwi launch code word", TheOperator, 8); strings.Contains(got, "papaya") {
 		t.Errorf("a deleted note was shown: %q", got)
 	}
+}
+
+// wordKeeper withholds one word.
+type wordKeeper string
+
+func (w wordKeeper) Mask(text string) string { return strings.ReplaceAll(text, string(w), "(removed)") }
+func (w wordKeeper) Out(text string) (string, bool) {
+	out := w.Mask(text)
+	return out, out != text
+}
+
+// Break: a withheld word in a note only the index adds is masked, as in every
+// read.
+func TestFindAWithheldWordIsMaskedInWhatIsAdded(t *testing.T) {
+	withheld.Set(wordKeeper("7QK4M"))
+	t.Cleanup(func() { withheld.Set(nil) })
+	r := findRig(t, true)
+	r.filler(8, "kiwi rollout approved plan")
+	r.put("facts/context/key.md", []string{"Kiwi rollout was approved with 7QK4M."}, nil)
+	r.filled()
+	got := r.read("kiwi rollout approved", TheOperator, 8)
+	if !strings.Contains(got, "key.md") || !strings.Contains(got, "filler07") {
+		t.Fatalf("the index added nothing: %q", got)
+	}
+	if strings.Contains(got, "7QK4M") {
+		t.Errorf("a withheld word was shown: %q", got)
+	}
+}
+
+// Break: an edit KARMAX makes is followed; the old text is not shown.
+func TestFindAnEditIsFollowed(t *testing.T) {
+	r := findRig(t, true)
+	r.filler(8, "plum office move")
+	r.put("facts/context/plum.md", []string{"The plum office move is on Monday."}, nil)
+	r.filled()
+	r.put("facts/context/plum.md", []string{"The plum office move is on Friday."}, nil)
+	r.m.find.fetch(context.Background(), r.m.remote, "facts/context/plum.md") // what touched queues
+	got := r.read("when is the plum office move", TheOperator, 8)
+	if strings.Contains(got, "Monday") || !strings.Contains(got, "Friday") {
+		t.Errorf("the edit was not followed: %q", got)
+	}
+}
+
+// The measuring command's reads: off is today's read, on adds, through the
+// same Reader, and a colleague is kept to the rule.
+func TestFindMeasureReadsOffAndOn(t *testing.T) {
+	r := findRig(t, false)
+	r.filler(8, "review status acme web")
+	r.put("facts/projects/web.md", []string{"PR #412 in acme/web was approved.", "PR #412 in acme/web was merged."}, nil)
+	cfg := GitLoomConfig{APIKey: "test-key", BaseURL: r.url, Namespace: "test-ns"}
+	reads, err := FindMeasure(context.Background(), r.db, cfg, ScopesOn, TheOperator, []string{"review status of acme/web PR #412"}, 8, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reads) != 1 || len(reads[0].On.Shown) <= len(reads[0].Off.Shown) {
+		t.Fatalf("on added nothing: %+v", reads)
+	}
+	for i, x := range reads[0].Off.Shown {
+		if reads[0].On.Shown[i] != x {
+			t.Errorf("on changed what off shows at %d: %+v", i, reads[0])
+		}
+	}
+	for _, a := range reads[0].Added {
+		if a.Day == "" || !strings.HasPrefix(a.Day, "20") {
+			t.Errorf("an added note has no day: %+v", a)
+		}
+	}
+	reads, err = FindMeasure(context.Background(), r.db, cfg, ScopesOn, chatSource("C").Asker(), []string{"review status of acme/web PR #412"}, 8, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reads[0].Added) != 0 {
+		t.Errorf("a colleague was shown the operator's notes: %+v", reads[0].Added)
+	}
+}
+
+// Time per search on 20,000 notes: what the index adds to a read, and what it
+// takes to load. Run: go test ./internal/memory -run '^$' -bench BenchmarkFind20k
+func BenchmarkFind20k(b *testing.B) {
+	r := findRig(b, true)
+	f := r.m.find
+	words := []string{"invoice", "budget", "deploy", "migration", "review", "office", "travel", "hiring", "billing", "release"}
+	var docs []string
+	for d := range 2000 {
+		doc := fmt.Sprintf("facts/context/doc%04d.md", d)
+		var rows []store.FindNote
+		for i := range 10 {
+			body := fmt.Sprintf("Note %d of %s: the %s of team %d moved, see PR #%d in acme/repo%d and ticket OPS-%d.",
+				i, doc, words[(d+i)%len(words)], d%50, d*10+i, d%20, d*10+i)
+			rows = append(rows, store.FindNote{Doc: doc, Fact: factHash(body), Seq: i, Header: noteHeader(i % 28), Body: body})
+		}
+		docs = append(docs, doc)
+		f.set(doc, time.Now(), rows)
+	}
+	f.mu.Lock()
+	f.ready = true
+	f.mu.Unlock()
+	qs := []string{"What is the status of PR #4021 in acme/repo2?", "When was the billing migration of team 7?", "ticket OPS-15003 status", "who is hiring for the office move"}
+	b.Run("added", func(b *testing.B) {
+		for i := range b.N {
+			_ = r.m.findMore(qs[i%len(qs)], nil)
+		}
+	})
+	b.Run("load", func(b *testing.B) {
+		for range b.N {
+			g := newFinder(r.db, "bench", zap.NewNop())
+			for _, doc := range docs[:200] {
+				f.mu.RLock()
+				var rows []store.FindNote
+				for _, k := range f.docs[doc] {
+					n := f.notes[k]
+					rows = append(rows, store.FindNote{Doc: n.doc, Fact: n.fact, Header: n.header, Body: n.body})
+				}
+				f.mu.RUnlock()
+				g.set(doc, time.Now(), rows)
+			}
+		}
+	})
 }
