@@ -597,13 +597,13 @@ func (d surely) Reconcile(ctx context.Context, e MemoryEntry, held []Candidate) 
 	return out, err
 }
 
-// Two questions that looked apart when each was first told are one when the
-// news of the one answers the other: what it said is out of date then.
-func TestNewsJoinsTwoQuestions(t *testing.T) {
+// Two questions that looked apart when each was first told: when the news of
+// the one answers the other, what that one said is out of date.
+func TestNewsEndsTheAnswerToAnotherQuestion(t *testing.T) {
 	move := func(value, text string) Claim {
 		return Claim{About: "Kite", What: "move", Value: value, Text: text, Kind: KindChanged}
 	}
-	for p, joined := range map[float64]bool{0.9: true, 0.6: false} {
+	for p, ends := range map[float64]bool{0.9: true, 0.6: false} {
 		b := newFacts(t, FactsTold, 0)
 		b.f.UseReconciler(surely{sameWords{"host"}, p}, ReconcileConfig{})
 		b.start(new([]string))
@@ -611,23 +611,56 @@ func TestNewsJoinsTwoQuestions(t *testing.T) {
 		b.later(day)
 		b.say("ana", "team", move("planned", "The move of Kite is planned."))
 		b.later(day)
-		b.say("bo", "team", move("done", "Kite has moved, its host is birch."))
-		check := func(when string) {
+		news := b.message("bo", "team", move("done", "Kite has moved, its host is birch."))
+		b.learn(news)
+		check := func(when string, ends bool) {
 			t.Helper()
 			got := b.ask("which host does Kite run on", direct("cy"))
-			err := first(lines(got, 1, "Kite has moved, its host is birch. [since", "Earlier, no longer so:", "alder"))
-			if (err == nil) != joined {
-				t.Errorf("sure %.1f, %s: joined %v, want %v: %q", p, when, err == nil, joined, got)
+			if err := first(hasAll(got, "Earlier, no longer so"), lacks(got, "alder. [since")); (err == nil) != ends {
+				t.Errorf("sure %.1f, %s: %v: %q", p, when, err, got)
 			}
 		}
-		check("told")
+		check("told", ends)
 		b.start(new([]string))
-		check("after a restart")
-		b.later(day)
-		b.say("bo", "team", move("back", "Kite has moved again, to cedar."))
-		if got := b.ask("which host does Kite run on", direct("cy")); joined && lines(got, 1, "to cedar. [since", "Earlier, no longer so: done") != nil {
-			t.Errorf("news of a joined question: %q", got)
+		check("after a restart", ends)
+		if err := b.m.Unsay(context.Background(), news.Source); err != nil {
+			t.Fatal(err)
 		}
+		check("taken back", false)
+	}
+}
+
+// A date without a time is not midnight: the news of a day is newer than what
+// was said that morning, and older than what is said the day after.
+func TestTheNewsOfADayIsNotOlderThanItsMorning(t *testing.T) {
+	b := newFacts(t, FactsTold, 0)
+	b.say("ana", "team", host("alder", KindStated))
+	b.later(3 * time.Hour)
+	at := func(day time.Time, c Claim) {
+		s := b.message("ana", "team", c)
+		s.Source.At = day
+		b.learn(s)
+	}
+	y, m, d := b.now.Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, b.now.Location())
+	at(today, host("birch", KindChanged))
+	if got := b.ask("which host does Kite run on", direct("ana")); lacks(got, "Earlier, no longer so: birch") != nil || hasAll(got, "Earlier, no longer so: alder") != nil {
+		t.Errorf("of the same day: %q", got)
+	}
+	at(today.AddDate(0, 0, -1), host("cedar", KindChanged))
+	if got := b.ask("which host does Kite run on", direct("ana")); first(hasAll(got, "birch. [since"), lacks(got, "cedar. [since")) != nil {
+		t.Errorf("of the day before: %q", got)
+	}
+}
+
+// "Closed without merging" ends a thing and says how it stands.
+func TestAnEndThatSaysHowThingsStand(t *testing.T) {
+	b := newFacts(t, FactsTold, 0)
+	b.say("ana", "team", host("alder", KindStated))
+	b.later(day)
+	b.say("bo", "team", Claim{About: "Kite", What: "staging host", Value: "shut down", Text: "Kite was shut down and has no server.", Kind: KindEnded})
+	if got := b.ask("which host does Kite run on", direct("cy")); hasAll(got, "Kite was shut down and has no server. [since", "Earlier, no longer so: alder") != nil {
+		t.Errorf("%q", got)
 	}
 }
 

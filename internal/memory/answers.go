@@ -90,7 +90,9 @@ type telling struct {
 	// replace: questions, and documents of plain memories. See undecided.go.
 	Open    int      `json:"open,omitempty"`
 	Against []string `json:"against,omitempty"`
-	Source  Source   `json:"source"`
+	// Ends is the telling this one repeats for the question it makes out of date.
+	Ends   string `json:"ends,omitempty"`
+	Source Source `json:"source"`
 }
 
 // heldValue is one value of a question.
@@ -174,6 +176,9 @@ func add(all []*heldValue, t telling, off Rules) []*heldValue {
 	}
 	if t.Outsider && off&RuleOutsider == 0 || kind == KindPlan {
 		return addIdea(all, t, kind)
+	}
+	if kind == KindEnded && t.Value != "" && find(all, t.Value) == nil && slices.ContainsFunc(all, (*heldValue).live) {
+		kind = KindChanged // it says how things stand now
 	}
 	if kind == KindEnded {
 		for _, v := range all {
