@@ -90,12 +90,12 @@ func asked(t *testing.T, rt *KarmaxRuntime, id, chat string, change ...func(bus.
 	return task
 }
 
-// itemOf puts an item on record that a task works on.
-func itemOf(t *testing.T, st *store.Store, task, title, chat string) string {
+// itemFor puts an item on record that a task's request was filed under.
+func itemFor(t *testing.T, st *store.Store, task store.Task, title, chat string) string {
 	t.Helper()
 	conv := memory.ChatSource("test", "me", chat, chat, "1", time.Time{}).Conversation
-	got, err := work.New(st, work.Options{Mode: work.On}).Create(context.Background(), work.Event{ID: "e-" + task, Title: title, What: "said in " + chat, Audience: conv,
-		Refs: []work.Ref{{Kind: work.RefTask, Key: task}}, Arrival: work.Arrival{Chats: []string{work.ChatKey(conv)}}}, nil)
+	got, err := work.New(st, work.Options{Mode: work.On}).Create(context.Background(), work.Event{ID: task.RequestID, Title: title, What: "said in " + chat, Audience: conv,
+		Arrival: work.Arrival{Chats: []string{work.ChatKey(conv)}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestPacksChangeNothingUnlessWorkIsOnAndPacksAreSet(t *testing.T) {
 	st, f := packStore(t)
 	rt, _ := packRig(t, st, f)
 	task := asked(t, rt, "1", "chat-op")
-	itemOf(t, st, task.ID, "The roof", "chat-op")
+	itemFor(t, st, task, "The roof", "chat-op")
 	for _, env := range [][2]string{{"", ""}, {"on", ""}, {"", "1"}, {"off", "1"}, {"on", "0"}, {"shadow", "1"}} {
 		t.Setenv("KARMAX_WORK", env[0])
 		t.Setenv("KARMAX_MEMORY_PACK", env[1])
@@ -156,6 +156,7 @@ func TestATaskIsToldOnlyWhatItsAskerMaySee(t *testing.T) {
 		"the operator":                {task("chat-op"), "chat-op", true},
 		"the operator, another's":     {task("chat-op"), "chat-b", true},
 		"the operator, in the app":    {inApp(true), "chat-b", true},
+		"the operator, elsewhere":     {with(inApp(true), func(t *store.Task) { t.Workdir = "/src/not-mapped" }), "chat-b", true},
 		"a member, in the app":        {inApp(false), "chat-op", false},
 		"a person":                    {task("chat-b"), "chat-b", true},
 		"a person, another's":         {task("chat-b"), "chat-op", false},
@@ -168,7 +169,9 @@ func TestATaskIsToldOnlyWhatItsAskerMaySee(t *testing.T) {
 		"it reports to another chat":  {with(task("chat-op"), func(t *store.Task) { t.Target = "chat-b" }), "chat-op", false},
 		"a session that others share": {with(task("chat-op"), func(t *store.Task) { t.SessionKey = "agent:a" }), "chat-op", false},
 	} {
-		itemOf(t, st, c.task.ID, "The roof", c.item)
+		if c.task.RequestID != "" {
+			itemFor(t, st, c.task, "The roof", c.item)
+		}
 		got := rt.taskWithPack(context.Background(), c.task, "go")
 		if strings.Contains(got, "The roof") != c.want || !c.want && got != "go" {
 			t.Errorf("%s: %s", name, got)
@@ -176,10 +179,31 @@ func TestATaskIsToldOnlyWhatItsAskerMaySee(t *testing.T) {
 	}
 	// With no operator chat configured, every chat would pass for theirs.
 	op := task("chat-op")
-	itemOf(t, st, op.ID, "The roof", "chat-b")
+	itemFor(t, st, op, "The roof", "chat-b")
 	a.SetOperatorChats(nil)
 	if got := rt.taskWithPack(context.Background(), op, "go"); got != "go" {
 		t.Errorf("no operator is configured: %s", got)
+	}
+}
+
+// Only what is known to be a task's work is called that.
+func TestATaskIsNotToldAGuess(t *testing.T) {
+	st, f := packStore(t)
+	rt, _ := packRig(t, st, f)
+	setPacks(t)
+	first, task := asked(t, rt, "1", "chat-op"), asked(t, rt, "2", "chat-op")
+	item := itemFor(t, st, first, "The roof", "chat-op")
+	if got := rt.taskWithPack(context.Background(), task, "go"); got != "go" {
+		t.Errorf("filed under nothing: %s", got)
+	}
+	rec := work.New(st, work.Options{Mode: work.On})
+	conv := memory.ChatSource("test", "me", "chat-op", "chat-op", "1", time.Time{}).Conversation
+	if _, err := rec.AttachTo(context.Background(), work.Event{ID: task.RequestID, What: "and the wall", Audience: conv,
+		Arrival: work.Arrival{Chats: []string{work.ChatKey(conv)}}}, item, 0.9); err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.taskWithPack(context.Background(), task, "go"); got != "go" {
+		t.Errorf("a judgement: %s", got)
 	}
 }
 
@@ -234,7 +258,7 @@ func TestATaskIsToldOnceAndThenWhatChanged(t *testing.T) {
 		harnessStore{st}, harness.NewBreaker(0.95, nil), harnessLog{zap.NewNop()}, nil)
 	t.Cleanup(rt.harness.Shutdown)
 	task := asked(t, rt, "1", "chat-op")
-	item := itemOf(t, st, task.ID, "The roof", "chat-op")
+	item := itemFor(t, st, task, "The roof", "chat-op")
 	round := func() string {
 		t.Helper()
 		rt.runTaskRound(context.Background(), task)
@@ -283,7 +307,7 @@ func TestARoundThatDidNotRunIsToldAgain(t *testing.T) {
 	rt, _ := packRig(t, st, f)
 	setPacks(t)
 	task := asked(t, rt, "1", "chat-op")
-	itemOf(t, st, task.ID, "The roof", "chat-op")
+	itemFor(t, st, task, "The roof", "chat-op")
 	for range 2 {
 		if got := rt.taskWithPack(context.Background(), task, "go"); !strings.Contains(got, packHeading) {
 			t.Errorf("%s", got)

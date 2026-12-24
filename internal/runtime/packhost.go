@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -129,11 +128,7 @@ func (rt *KarmaxRuntime) taskWithPack(ctx context.Context, t store.Task, prompt 
 	}
 	ctx, cancel := context.WithTimeout(ctx, packWait)
 	defer cancel()
-	s := pack.Session{ID: t.SessionKey, Kind: work.Task, Asker: asker, AllCompanies: t.Workdir == "", Directory: t.Workdir,
-		Refs: []work.Ref{{Kind: work.RefTask, Key: t.ID}}}
-	if t.Workdir != "" {
-		s.Remote, s.Branch = checkoutOf(ctx, t.Workdir)
-	}
+	s := pack.Session{ID: t.SessionKey, Kind: work.Task, Asker: asker, AllCompanies: true, Item: rt.itemOf(t.RequestID)}
 	rt.packs.mu.Lock()
 	was, told := rt.packs.told[s.ID]
 	rt.packs.mu.Unlock()
@@ -168,6 +163,12 @@ func (rt *KarmaxRuntime) taskWithPack(ctx context.Context, t store.Task, prompt 
 
 // packArrived notes that a session answered a round that began with a pack.
 func (rt *KarmaxRuntime) packArrived(session string) {
+	rt.packs.mu.Lock()
+	_, ok := rt.packs.sent[session]
+	rt.packs.mu.Unlock()
+	if !ok {
+		return
+	}
 	in := rt.transcriptOf(session)
 	rt.packs.mu.Lock()
 	p, ok := rt.packs.sent[session]
@@ -204,6 +205,22 @@ func (rt *KarmaxRuntime) transcriptOf(session string) string {
 	return s.HarnessSessionID
 }
 
+// itemOf is the item on record that a request was filed under, "" when it was
+// not, or when that was only a judgement: a task is not told a guess is its work.
+func (rt *KarmaxRuntime) itemOf(request string) (item string) {
+	err := rt.store.WorkRead(func(w *store.WorkTx) error {
+		row, ok, err := w.Event(request)
+		if ok && work.How(row.How) != work.Judged {
+			item = row.ItemID
+		}
+		return err
+	})
+	if err != nil {
+		rt.log.Warn("a task's work item could not be read", zap.Error(err))
+	}
+	return item
+}
+
 // taskAsker is who a task answers, by the request it continues as the journal
 // has it. Without one nobody is known to have asked: any turn can make a task,
 // also one that a stranger's message started.
@@ -225,7 +242,7 @@ func (rt *KarmaxRuntime) taskAsker(t store.Task) (memory.Asker, bool) {
 		return nobody, false
 	}
 	src := memory.SourceOf(evt)
-	if unverified, _ := evt.Payload[comms.PayloadSenderUnverified].(bool); unverified || src.Conversation == "" || src.Chat != t.Target {
+	if memory.SenderUnverified(evt.Payload) || src.Conversation == "" || src.Chat != t.Target {
 		return nobody, false
 	}
 	asker := memory.Asker{Conversation: src.Conversation}
@@ -243,23 +260,4 @@ func (rt *KarmaxRuntime) operatorsChat(agentID, chat string) bool {
 	// An agent told of no operator takes every chat for the operator's: one
 	// that cannot exist shows it.
 	return ok && chat != "" && a.IsOperatorChat(chat) && !a.IsOperatorChat("no chat has this id")
-}
-
-// checkoutOf is the remote and branch of a directory, "" for either not known.
-func checkoutOf(ctx context.Context, dir string) (remote, branch string) {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	git := func(args ...string) string {
-		c := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-		c.WaitDelay = 50 * time.Millisecond
-		out, err := c.Output()
-		if err != nil {
-			return ""
-		}
-		return strings.TrimSpace(string(out))
-	}
-	if remote = git("config", "--get", "remote.origin.url"); remote == "" {
-		return "", ""
-	}
-	return remote, git("symbolic-ref", "--short", "-q", "HEAD")
 }
