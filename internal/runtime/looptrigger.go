@@ -103,7 +103,11 @@ func (rt *KarmaxRuntime) markTrigger(loop string, t loopkit.Trigger, status stri
 	if key == "" || rt.store == nil {
 		return
 	}
-	if err := rt.store.SetLoopTriggerStatus(key, status, attempt); err != nil {
+	set := func() error { return rt.store.SetLoopTriggerStatus(key, status, attempt) }
+	if status == store.LoopTriggerQueued {
+		set = func() error { return rt.store.QueueLoopTrigger(key) }
+	}
+	if err := set(); err != nil {
 		rt.log.Warn("could not record a loop trigger's progress", zap.String("loop", loop), zap.Error(err))
 	}
 }

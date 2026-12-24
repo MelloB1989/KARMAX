@@ -292,6 +292,98 @@ func TestTwoSpacesWritingToABusyLoopBothRun(t *testing.T) {
 	})
 }
 
+// Whoever queues a message for a busy loop notes so after the loop could take
+// it. That note must not undo the run's own: the message would run again at the
+// next start.
+func TestALateQueuedNoteDoesNotReopenAMessage(t *testing.T) {
+	for _, now := range []string{store.LoopTriggerPending, store.LoopTriggerRetry, store.LoopTriggerRunning, store.LoopTriggerDone} {
+		t.Run(now, func(t *testing.T) {
+			rt := loopRuntime(t)
+			trig := sourceEvent("1", "gchat", "me@example.com/spaces/A", nil)
+			if err := rt.ownLoopTrigger("chat", trig); err != nil {
+				t.Fatal(err)
+			}
+			rt.markTrigger("chat", trig, now, false)
+			rt.markTrigger("chat", trig, store.LoopTriggerQueued, false)
+			want := store.LoopTriggerQueued
+			if now == store.LoopTriggerRunning || now == store.LoopTriggerDone {
+				want = now
+			}
+			if got := triggerStatus(t, rt, "chat", "1").Status; got != want {
+				t.Errorf("%s, then queued: %s, want %s", now, got, want)
+			}
+		})
+	}
+}
+
+// The run that kept a loop busy may end at any moment while the next message is
+// being queued. Whenever it does, the message runs once, soon, and is closed.
+func TestAMessageQueuedAsTheLoopEndsRunsOnceAndCloses(t *testing.T) {
+	for _, at := range []string{"busy", "queued"} {
+		t.Run("ends when "+at, func(t *testing.T) {
+			rt := loopRuntime(t)
+			release, started := make(chan struct{}), make(chan struct{}, 1)
+			var mu sync.Mutex
+			ran := map[string]int{}
+			l := loopkit.Loop{Name: "chat", Run: func(_ context.Context, k loopkit.Kit) error {
+				id, _ := k.Trigger().Payload["event_id"].(string)
+				if id == "first" {
+					started <- struct{}{}
+					<-release
+				}
+				mu.Lock()
+				ran[id]++
+				mu.Unlock()
+				return nil
+			}}
+			rt.loopkitLoops = map[string]loopkit.Loop{l.Name: l}
+			free := func() bool {
+				got, err := rt.store.AcquireLoopLease(l.Name, "test", time.Minute)
+				if err != nil || !got {
+					return false
+				}
+				return rt.store.ReleaseLoopLease(l.Name, "test") == nil
+			}
+			var once sync.Once
+			old := queueStep
+			t.Cleanup(func() { queueStep = old })
+			queueStep = func(step string) {
+				if step != at {
+					return
+				}
+				once.Do(func() {
+					close(release)
+					waitUntil(t, "the first run ends", free)
+					if at == "queued" {
+						waitUntil(t, "the second has run", func() bool {
+							return triggerStatus(t, rt, l.Name, "second").Status == store.LoopTriggerDone
+						})
+					}
+					time.Sleep(50 * time.Millisecond) // the end of a run empties the queue
+				})
+			}
+			for _, id := range []string{"first", "second"} {
+				if err := rt.deliverToLoops(context.Background(), []string{l.Name}, sourceEvent(id, "gchat", "me@example.com/spaces/"+id, nil)); err != nil {
+					t.Fatal(err)
+				}
+				if id == "first" {
+					<-started
+				}
+			}
+			waitUntil(t, "both rows close", func() bool {
+				return triggerStatus(t, rt, l.Name, "first").Status == store.LoopTriggerDone &&
+					triggerStatus(t, rt, l.Name, "second").Status == store.LoopTriggerDone
+			})
+			time.Sleep(100 * time.Millisecond)
+			mu.Lock()
+			defer mu.Unlock()
+			if ran["first"] != 1 || ran["second"] != 1 || triggerStatus(t, rt, l.Name, "second").Status != store.LoopTriggerDone {
+				t.Errorf("ran %v, the second is %s", ran, triggerStatus(t, rt, l.Name, "second").Status)
+			}
+		})
+	}
+}
+
 func TestFinishingATriggerClosesOnlyItsOwnConversation(t *testing.T) {
 	const a, b = "me@example.com/spaces/A", "me@example.com/spaces/B"
 	for name, tc := range map[string]struct {
