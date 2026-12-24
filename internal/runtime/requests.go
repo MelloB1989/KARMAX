@@ -239,10 +239,12 @@ func (rt *KarmaxRuntime) deliverWith(d store.Delivery, send func() error) (bool,
 			_ = rt.store.FinishDelivery(d.Key)
 			return false, nil
 		}
-		if errors.Is(err, comms.ErrRejected) {
-			// Refused for good: trying again would only repeat whatever the
-			// channel said instead, so it is owed no longer.
-			rt.log.Warn("a delivery was refused for good", zap.String("key", d.Key), zap.Error(err))
+		if d.FilePath != "" && errors.Is(err, comms.ErrRejected) {
+			// A file the channel cannot take: trying again would only repeat
+			// the notice it posts instead, so it is owed no longer. Text
+			// refused stays owed, so the result still reaches the person or
+			// the operator hears of it.
+			rt.log.Warn("an owed file was refused for good", zap.String("key", d.Key), zap.Error(err))
 			_ = rt.store.FinishDelivery(d.Key)
 		}
 		return false, err

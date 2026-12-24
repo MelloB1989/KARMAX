@@ -37,3 +37,29 @@ func TestAnOwedFileAChannelRefusesIsSaidOnce(t *testing.T) {
 		t.Errorf("%d posts to the chat, want 1", n)
 	}
 }
+
+// Text a channel refuses (a 403, say) stays owed: the task's result is not
+// dropped, and a later round tries it again.
+func TestRefusedOwedTextStaysOwed(t *testing.T) {
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	rt, _ := criticalRuntime(t, policy.Default())
+	if err := rt.comms.Register(webhookchat.New("gchat", map[string]string{"preset": "googlechat", "url": srv.URL}, zap.NewNop()), "nexus"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rt.store.BeginDelivery(store.Delivery{Key: "task:t2:result", ChannelID: "gchat", Target: "spaces/A", Content: "The report is ready."}); err != nil {
+		t.Fatal(err)
+	}
+	rt.deliverOwedResults()
+	owed, err := rt.store.OwedDeliveries("task:t2:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posts.Load() == 0 || len(owed) != 1 {
+		t.Fatalf("%d posts, %d owed: want the refused text tried and still owed", posts.Load(), len(owed))
+	}
+}

@@ -46,6 +46,7 @@ var chatChecksAllowed = map[string]string{
 	"internal/comms/manager.go Manager":                            "the configured chats",
 	"internal/comms/manager.go NewManager":                         "makes the map",
 	"internal/comms/manager.go SetOperatorChats":                   "sets them",
+	"internal/comms/commstest/suite.go checkTokens":                "a test: the claim must be refused",
 	"internal/comms/manager.go isOperatorTarget":                   "where a message goes",
 	"internal/runtime/loopask.go triggerFromOperator":              "hands the chat's answer to identity.FromOperator",
 	"internal/runtime/reflexhost.go sentToOperator":                "where a message went",

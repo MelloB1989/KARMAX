@@ -95,3 +95,35 @@ func TestATurnsToolsTellOnlyItsAsker(t *testing.T) {
 		}
 	}
 }
+
+// A channel that vouches for nobody can be told it speaks for the operator.
+func TestAnUnverifiedSenderIsNotTheOperator(t *testing.T) {
+	a := &Agent{}
+	a.SetOperatorChats([]string{"15550100001"})
+	evt := bus.Event{Kind: bus.EventCommsMessage, Payload: map[string]any{
+		"channel_type": "webhook", "channel_id": "15550100001", "sender_unverified": true}}
+	if a.memorySource(evt).Asker().Operator {
+		t.Error("taken for the operator")
+	}
+}
+
+// Who set a job is for code: the turn asks as them and is not shown it.
+func TestAJobsTurnAsksAsWhoeverSetItAndIsNotShownThat(t *testing.T) {
+	a := &Agent{}
+	ctx := memory.WithSource(context.Background(), memory.Internal("app"))
+	for _, evt := range []bus.Event{
+		{Kind: bus.EventScheduledJob, Payload: map[string]any{"job_id": "once:a:b", "payload": memory.CarrySource(ctx, map[string]any{"task": "look"})}},
+		{Kind: bus.EventTimerFired, Payload: memory.CarrySource(ctx, map[string]any{"task": "look"})},
+	} {
+		if !a.memorySource(evt).Asker().Operator {
+			t.Errorf("%s: not the operator's", evt.Kind)
+		}
+		shown := fmt.Sprint(withoutRequestHeaders(evt.Payload))
+		if strings.Contains(shown, memory.PayloadSource) || !strings.Contains(shown, "look") {
+			t.Errorf("%s: shown %s", evt.Kind, shown)
+		}
+		if a.memorySource(evt); !strings.Contains(fmt.Sprint(evt.Payload), memory.PayloadSource) {
+			t.Errorf("%s: the event was changed", evt.Kind)
+		}
+	}
+}

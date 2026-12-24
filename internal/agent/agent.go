@@ -2214,7 +2214,9 @@ func cleanOutboundResponse(s string) string {
 // what it may be told.
 func (a *Agent) memorySource(evt bus.Event) memory.Source {
 	s := memory.SourceOf(evt)
-	s.Operator = evt.Kind == bus.EventCommsMessage && a.InOperatorChat(evt) && a.FromOperator(evt)
+	if evt.Kind == bus.EventCommsMessage {
+		s.Operator = a.InOperatorChat(evt) && a.FromOperator(evt)
+	}
 	return s
 }
 

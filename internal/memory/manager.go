@@ -411,8 +411,14 @@ func (m *Manager) search(query string, topK int, opts SearchOpts) ([]SearchResul
 // Forget removes a memory from the store that holds it.
 //
 // The handle is a GitLoom path when GitLoom is the store, and a local row id
-// otherwise, because retrieval returns whichever the store deals in.
-func (m *Manager) Forget(handle string) error { return m.forget(context.Background(), handle) }
+// otherwise, because retrieval returns whichever the store deals in. ErrReplaced
+// when a newer fact has just taken the place of the one that was there.
+func (m *Manager) Forget(handle string) error {
+	if err := m.mayForget(context.Background(), handle); err != nil {
+		return err
+	}
+	return m.forget(context.Background(), handle)
+}
 
 func (m *Manager) forget(ctx context.Context, handle string) error {
 	err := m.forgetFrom(ctx, handle)

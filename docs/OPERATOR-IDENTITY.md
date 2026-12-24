@@ -1,0 +1,70 @@
+# Who KARMAX takes commands from
+
+KARMAX obeys the operator and nobody else. From this version, a message counts as the operator's only when its channel
+can show who sent it, and an install with no operator set has none: only the app can give commands. Check the settings
+below **before** you upgrade, or your own messages stop being commands.
+
+## What to set
+
+**WhatsApp** (the daemon's environment):
+
+```sh
+WHATSAPP_OPERATOR_CHATS=15550001111        # your own number, never a group; several are comma-separated
+WHATSAPP_WEBHOOK_SECRET=<a long random string>
+```
+
+Give the wacli webhook the same string as its `--secret`. If only one side has it, no message of yours is a command. If
+`WHATSAPP_OPERATOR_CHATS` is unset, the WhatsApp channel's `target_chat` is used.
+
+**Slack and webhook channels** (`karmax.yaml`): name your own chat on each channel you give commands from.
+
+```yaml
+comms:
+  channels:
+    - id: work-slack
+      type: slack
+      agent_id: assistant
+      settings:
+        operator_chats: "D0123456789"      # your direct chat with the bot
+    - id: team-bridge
+      type: webhook
+      agent_id: assistant
+      settings:
+        inbound_token: "<a long random string>"   # without it, no post is taken as yours
+        operator_chats: "ram-direct"
+```
+
+Name direct chats only: everybody who writes in a named chat counts as you, unless `KARMAX_PEOPLE=on`.
+
+**Or go by the sender.** With `KARMAX_PEOPLE=on`, your account counts in every chat and nobody else's does. Set yourself
+first, once for each channel. `KARMAX_PEOPLE=shadow` changes nothing and only logs where the answer would differ.
+
+```sh
+karmax people set-operator whatsapp 15550001111 --name Ram
+karmax people set-operator slack U0123456789
+```
+
+The webhook secret and `inbound_token` are needed in this mode too.
+
+## How to check
+
+- **The daemon's start log** is the only place that shows the WhatsApp secret and the operator chats. Look for
+  `whatsapp channel started (webhook consumer)` with `hmac` true, `operator identity resolved` with `operator_chats` at
+  least 1 (WhatsApp chats only), and none of the warnings below.
+- **`karmax status`** lists webhook channels without a token under `channels set up unsafely`. It does not show a
+  missing WhatsApp secret or missing operator chats.
+- **`karmax people list`** shows who has the role `operator`, and `karmax people show <person>` their accounts. It does
+  not show chats that come from the settings.
+- Then send KARMAX a message from your own chat on each channel.
+
+## Warnings at start
+
+| Log line begins | Do |
+|---|---|
+| `no operator chat is configured, so KARMAX takes commands from nobody but the app` | set `WHATSAPP_OPERATOR_CHATS` or `operator_chats` |
+| `WHATSAPP_WEBHOOK_SECRET is not set, so anybody who can reach the WhatsApp webhook could write as you` | set the secret on both sides |
+| `webhook channel has no inbound_token` | set `inbound_token` |
+| `KARMAX_PEOPLE=on, but no operator is set` (an error: KARMAX does not start) | `karmax people set-operator` |
+
+The first appears only when **no** channel has an operator chat. A Slack channel without `operator_chats` beside a
+WhatsApp that has one gives no warning.

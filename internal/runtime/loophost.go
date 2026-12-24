@@ -782,12 +782,17 @@ func (k *loopKit) source() memory.Source {
 		return memory.Internal(k.loopName)
 	}
 	kind, _ := k.trigger.Payload["event_kind"].(string)
+	if k.trigger.Kind == loopkit.TriggerTimer {
+		kind = string(bus.EventTimerFired)
+	}
 	if kind == "" {
 		kind = string(bus.EventWebhookFired)
 	}
 	evt := bus.Event{Kind: bus.EventKind(kind), Payload: k.trigger.Payload}
 	s := memory.SourceOf(evt)
-	s.Operator = evt.Kind == bus.EventCommsMessage && k.inOperatorsOwnChat() && k.triggerFromOperator()
+	if evt.Kind == bus.EventCommsMessage {
+		s.Operator = k.inOperatorsOwnChat() && k.triggerFromOperator()
+	}
 	return s
 }
 
@@ -1198,7 +1203,7 @@ func (k *loopKit) After(id string, d time.Duration, payload map[string]any) erro
 		Kind:    string(bus.EventTimerFired),
 		AgentID: k.agentID,
 		Loop:    k.loopName,
-		Payload: payload,
+		Payload: memory.CarrySource(memory.WithSource(context.Background(), k.source()), payload),
 	}, d)
 }
 
