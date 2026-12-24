@@ -85,6 +85,9 @@ func (f *Fleet) watchItem(ctx context.Context, t ledger.Task, w ledger.TaskWork,
 	own, epoch, text := w.Own, w.Epoch, ""
 	switch {
 	case !it.Live():
+		if f.reported(t) {
+			return // nothing to stop; a follow-up that wakes it is when it hears of this
+		}
 		own = ledger.OwnOther
 		if w.Own != ledger.OwnOther || (outbound.WorkItem{Status: old.Status}).Live() {
 			text = fmt.Sprintf("Work item %s is finished (%s): %s. Stop work on it, push what you have, and ask %s before you do more.",
@@ -145,6 +148,23 @@ func (f *Fleet) changed(old, cur seen, notes []outbound.WorkNote) []string {
 		out = append(out[:maxNews], fmt.Sprintf("> and %d more", more))
 	}
 	return out
+}
+
+// reported says a task's agent has handed in its result and been told nothing
+// since. A question or a word on its progress is no result: it is at work.
+func (f *Fleet) reported(t ledger.Task) bool {
+	thread, err := f.db.TaskThread(t.ID)
+	f.logWork(t.ID, err)
+	done := false
+	for _, m := range thread {
+		switch {
+		case m.From == t.Agent && m.Kind == ledger.KindReport:
+			done = true
+		case m.From != t.Agent && m.Kind != ledger.KindNote && m.Delivered:
+			done = false
+		}
+	}
+	return done
 }
 
 // tellAgent sends a task's agent one message in the session it has, unless it
