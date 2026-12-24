@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/identity"

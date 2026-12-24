@@ -29,7 +29,7 @@ var errOnlyReading = errors.New("this turn may only read: later messages could n
 // lookAfter finds what came after a turn's events in its lanes, from the same
 // party. Held under mu.
 func (l *lanes) lookAfter(b *turnBatch) {
-	b.after, b.reading = nil, false
+	b.after, b.afterAt, b.reading = nil, nil, false
 	head, last := b.events[0], b.events[len(b.events)-1]
 	if head.alone {
 		return // a job's runs are not one burst
@@ -38,8 +38,9 @@ func (l *lanes) lookAfter(b *turnBatch) {
 	add := func(ws []*waiting) {
 		for _, w := range ws {
 			if w.pos > last.pos && w.party == head.party && !w.over {
-				b.after = append(b.after, w)
-				runes += utf8.RuneCountInString(afterLine(w.evt))
+				line := afterLine(w.evt)
+				b.after, b.afterAt = append(b.after, w), append(b.afterAt, line)
+				runes += utf8.RuneCountInString(line)
 			}
 		}
 	}
@@ -98,8 +99,8 @@ func afterNote(b *turnBatch) string {
 	var s strings.Builder
 	s.WriteString("## What came after\n\nThese came after what is below, from the same place. Read them first: when one of them stops, changes or corrects what is asked below, go by it. " +
 		"Do not do or answer what they ask by themselves; they have a turn of their own next.\n\n")
-	for _, w := range b.after {
-		s.WriteString(afterLine(w.evt))
+	for _, line := range b.afterAt {
+		s.WriteString(line)
 	}
 	s.WriteString("\n")
 	return s.String()
@@ -130,6 +131,16 @@ func (l *lanes) ageOf(w *waiting) time.Duration {
 	return age
 }
 
+// operatorsOwnChat reports a turn on the operator's own direct chat.
+func (a *Agent) operatorsOwnChat(b *turnBatch) bool {
+	if len(b.events) == 0 {
+		return false
+	}
+	lead := b.events[0].evt
+	group, _ := lead.Payload["is_group"].(bool)
+	return lead.Kind == bus.EventCommsMessage && !group && a.InOperatorChat(lead) && a.isOperatorMessage(lead)
+}
+
 // laneNotes is what a lane's turn is told before its events.
 // Each note is for the circles contextCircles names.
 func (a *Agent) laneNotes(b *turnBatch, who circle.Circle, on bool) string {
@@ -138,7 +149,9 @@ func (a *Agent) laneNotes(b *turnBatch, who circle.Circle, on bool) string {
 		return ""
 	}
 	return told(who, on, "beforeNote", func() string { return beforeNote(b) }) +
-		told(who, on, "openNote", func() string { return openNote(b.open, len(b.open)+countOpen(b.before)) }) +
+		told(who, on, "openNote", func() string {
+			return openNote(b.open, len(b.open)+countOpen(b.before), b.openHere, a.operatorsOwnChat(b))
+		}) +
 		told(who, on, "foldedNote", func() string { return foldedNote(b) }) +
 		told(who, on, "ageNote", func() string { return l.ageNote(b) }) +
 		told(who, on, "afterNote", func() string { return afterNote(b) })

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"go.uber.org/zap"
@@ -121,9 +122,8 @@ func (a *Agent) handleRestart(ctx context.Context) (again bool) {
 	if ctx.Err() != nil {
 		return false
 	}
-	// An error is that it runs already: somebody else started it meanwhile.
-	_ = a.Start(ctx)
-	return true
+	// Another error is that it runs already: somebody else started it meanwhile.
+	return !errors.Is(a.Start(ctx), errStartCut)
 }
 
 // ModelBack tells the agent that the model answers again, whoever found out: a

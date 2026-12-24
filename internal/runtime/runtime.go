@@ -1756,6 +1756,19 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		}
 	}()
 	for _, t := range turns {
+		if t.Status == store.TurnDead && t.Acted != "" {
+			// Begun, so never begun again: the operator decides what is left.
+			where, head := t.EventKind, ""
+			var evt bus.Event
+			if a, ok := rt.agents.Get(t.AgentID); ok && json.Unmarshal([]byte(t.EventJSON), &evt) == nil {
+				where, head = a.FromWhere(evt), " ("+agent.EventHeadline(evt)+")"
+			}
+			rt.log.Warn("not resuming a turn that had begun to act", zap.String("event", t.EventID), zap.String("acted", t.Acted))
+			builtin.PushAppNotification(rt.store, t.AgentID, "alert", "Stopped in the middle of a task",
+				fmt.Sprintf("KARMAX stopped while it worked on %s%s, after it had begun: %s. It will not do it again by itself; check what was done, and ask again for the rest.",
+					where, head, t.Acted))
+			continue
+		}
 		if t.Status == store.TurnDead {
 			rt.log.Error("giving up on a turn that keeps dying",
 				zap.String("event", t.EventID), zap.String("kind", t.EventKind),
@@ -1833,9 +1846,10 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 	}
 }
 
-// maxTurnAttempts bounds how many restarts one event may survive. An event that
-// crashes the daemon three times is not going to work the fourth.
-const maxTurnAttempts = 3
+// maxTurnAttempts bounds how many restarts one event may survive: a turn that
+// surely did nothing is run again once, and one that began to act never
+// (store.MarkTurnActed).
+const maxTurnAttempts = 2
 
 // startDeadLetterAlerts: a dead letter means something that should have
 // happened did not, so it gets the same alert a dead loop run does.

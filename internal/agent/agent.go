@@ -60,6 +60,9 @@ type Agent struct {
 	// before they are built; tests only.
 	ready    chan struct{}
 	building func()
+	// heldOver tells of turns that failed after their run ended and before
+	// another began (failTurn); the next Start runs them.
+	heldOver []func()
 	mu       sync.RWMutex
 	paused   bool
 
@@ -89,6 +92,7 @@ type Agent struct {
 	// screener is System One: the cheap pass that decides whether an event is
 	// worth a turn at all. Nil means every event gets one.
 	screener Screener
+	screens  atomic.Bool // a screener is installed; read under the lanes' lock too
 	decider  Decider
 
 	// conversations archives the OPERATOR's conversations in GitLoom. Nil when
@@ -235,6 +239,13 @@ func (a *Agent) Start(ctx context.Context) error {
 		a.log.Error("failed to initialize models, falling back to legacy mode", zap.Error(err))
 	}
 	a.mu.Lock()
+	if a.ctx != started || a.status != StatusRunning {
+		// Stopped while it built, and perhaps started again: what it built is
+		// nobody's, and the run in place now is not this one.
+		a.mu.Unlock()
+		close(ready)
+		return fmt.Errorf("agent %s: %w", a.def.ID, errStartCut)
+	}
 	a.memoryModel = built.memory
 	if err == nil {
 		a.mainSession, a.summaryModel, a.allTools = built.main, built.summary, built.tools
@@ -243,9 +254,14 @@ func (a *Agent) Start(ctx context.Context) error {
 	// is never this one's, and one of this one is never lost.
 	a.errorStreak = 0
 	a.restartPending = false
+	held := a.heldOver
+	a.heldOver = nil
 	a.mu.Unlock()
 	close(ready)
 	a.loadLanes()
+	for _, tell := range held {
+		go tell()
+	}
 
 	go a.run(started)
 
@@ -1063,12 +1079,74 @@ func (a *Agent) handleOne(evt bus.Event) {
 	started := time.Now()
 	in := turnInput{events: []bus.Event{evt}, older: a.sentInSecond(started), set: set}
 	if err := a.handleTurn(in); err != nil {
-		a.finishTurn(evt, store.TurnFailed, err.Error())
-		a.turnFailed(in, evt, started, err)
+		a.failTurn(in, evt, started, err)
 		return
 	}
 	a.finishTurn(evt, store.TurnOK, "")
 	a.resetEventErrors()
+}
+
+// errStartCut is a Start that a Stop, or another Start, overtook while it built.
+var errStartCut = errors.New("stopped while it started")
+
+// failTurn closes a failed turn and tells of it in a run that lives: its own,
+// or the one a restart put in its place. With none, the agent is stopping or
+// between runs: the turn's journal row stays open, and the next Start tells of
+// it, or, when the process ends first, the next process takes the turn up
+// again. Told or taken up again, never both and never neither.
+//
+// A turn that has begun to act, or may have, is never run again: it is closed
+// at once and the operator told what it began (cutAfterActing).
+func (a *Agent) failTurn(in turnInput, evt bus.Event, started time.Time, err error) {
+	if in.set.ctx != nil && in.set.ctx.Err() != nil {
+		if a.cutAfterActing(evt, started) {
+			return
+		}
+		a.mu.Lock()
+		if a.ctx == nil || a.ctx.Err() != nil {
+			a.heldOver = append(a.heldOver, func() { a.failTurn(in, evt, started, err) })
+			a.mu.Unlock()
+			return
+		}
+		a.mu.Unlock()
+		in.outlived = true // told in the run that lives; its error stays its own run's
+	}
+	a.finishTurn(evt, store.TurnFailed, err.Error())
+	a.turnFailed(in, evt, started, err)
+}
+
+// cutAfterActing closes a turn its run's end cut after it began to act, so
+// that no restart runs it again, and tells the operator what it began. It
+// reports false for a turn that surely did nothing: that one may run again.
+func (a *Agent) cutAfterActing(evt bus.Event, started time.Time) bool {
+	if a.store == nil || evt.ID == "" {
+		return false
+	}
+	what, acted, err := a.store.TurnMayHaveActed(store.AgentTurn{EventID: evt.ID, StartedAt: started}, true)
+	if !acted {
+		return false
+	}
+	if err != nil {
+		what = "it could not be read: " + err.Error()
+	}
+	a.finishTurn(evt, store.TurnDead, store.CutAfterActing(what))
+	builtin.PushAppNotification(a.store, a.def.ID, "alert", "Stopped in the middle of a task",
+		fmt.Sprintf("KARMAX stopped while it worked on %s (%s), after it had begun: %s. It will not do it again by itself; check what was done, and ask again for the rest.",
+			a.fromWhere(evt), eventHeadline(evt), what))
+	return true
+}
+
+// markingGuard writes down, before it runs, each tool of a turn that does
+// more than read: a turn that has begun one is never run again.
+func (a *Agent) markingGuard(eventID string) karmahelper.Guard {
+	return func(t tools.Tool) error {
+		if m := t.Manifest(); !m.ReadOnly && a.store != nil && eventID != "" {
+			if err := a.store.MarkTurnActed(eventID, m.Name); err != nil {
+				return fmt.Errorf("could not write down that %s begins, so it does not run: %w", m.Name, err)
+			}
+		}
+		return a.mayRun(t)
+	}
 }
 
 // panicked records a panic while an event was handled.
@@ -1366,6 +1444,9 @@ func (a *Agent) handleTurn(in turnInput) error {
 			turnCtx = WithRequest(turnCtx, req)
 		}
 		turnCtx = WithLateReply(turnCtx, late)
+		if in.batch == nil {
+			turnCtx = karmahelper.WithGuard(turnCtx, a.markingGuard(evt.ID))
+		}
 		turnCtx = a.laneContext(turnCtx, in.batch)
 		response, toolCalls, err := brain.ProcessMessageWithheld(turnCtx, userPrompt, lent, nil)
 		answered.Store(err == nil)

@@ -194,7 +194,10 @@ func TestARefusedCallIsNotActing(t *testing.T) {
 // News that is not screened yet waits for that, however much waits: one of it
 // may be urgent. One circle's news is never counted in another's.
 func TestOnlyScreenedNewsOfOneCircleIsFolded(t *testing.T) {
-	r := laneAgent(t, "0s", withCircles(&heard{}))
+	r := laneAgent(t, "0s", func(a *Agent) {
+		withCircles(&heard{})(a)
+		a.SetScreener(func(_ context.Context, e bus.Event) (bus.Event, bool) { return e, true })
+	})
 	l := r.a.laneSet()
 	l.cfg.MostInLane, l.cfg.MostInAll = 100, 4
 	news := func(n int, screened bool, rooms ...string) {
@@ -238,39 +241,19 @@ func TestOnlyScreenedNewsOfOneCircleIsFolded(t *testing.T) {
 	if n, counted := left(); n != 4 || counted != 6 {
 		t.Errorf("%d left, %d counted; want 4 and 6", n, counted)
 	}
+	// Two circles fold into two lines, so room for one line and one more is none.
+	for most, want := range map[int]bool{2: false, 3: true} {
+		l.cfg.MostInAll = most
+		l.mu.Lock()
+		w := l.newWaiting(posted("hall", "one more"), r.clock.Now())
+		if got := l.hasRoom(w); got != want {
+			t.Errorf("at most %d: room %v", most, got)
+		}
+		l.mu.Unlock()
+	}
 	l.mu.Lock()
 	l.queues = map[string]*laneQueue{}
 	l.mu.Unlock()
-}
-
-// The bound holds again once what waited is screened.
-func TestNewsIsFoldedOnceScreened(t *testing.T) {
-	t.Setenv("KARMAX_COALESCE_MAX_LANE", "5")
-	r := laneAgent(t, "0s", (&heard{}).listen)
-	if err := r.a.Pause(); err != nil {
-		t.Fatal(err)
-	}
-	urgent := posted("room", "the roof is on fire")
-	urgent.Meta = map[string]string{bus.MetaReflexAction: "handle", bus.MetaReflexUrgency: "1"}
-	r.send(urgent)
-	for i := range 20 {
-		r.send(posted("room", fmt.Sprintf("news %d.", i)))
-	}
-	l := r.a.laneSet()
-	l.mu.Lock()
-	for _, q := range l.queues {
-		if len(q.events) != 21 {
-			t.Errorf("%d wait, want all 21 until they are screened", len(q.events))
-		}
-	}
-	l.mu.Unlock()
-	if err := r.a.Resume(); err != nil {
-		t.Fatal(err)
-	}
-	r.waitIdle()
-	if all := strings.Join(r.session.turns(), "\n"); !strings.Contains(all, "the roof is on fire") || !strings.Contains(all, "news 19.") {
-		t.Errorf("read:\n%s", all)
-	}
 }
 
 // A turn cut off before turns were kept to one circle is taken apart.

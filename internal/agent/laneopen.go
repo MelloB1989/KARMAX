@@ -127,8 +127,9 @@ func readOpen(state map[string]string, now time.Time) map[string]*turnDid {
 }
 
 // openNote tells a turn of the operator's what is open. all counts what is
-// open in the notes before this one too.
-func openNote(open []*turnDid, all int) string {
+// open in the notes before this one too, here what of it came from this chat.
+// direct is the operator's own direct chat or the app.
+func openNote(open []*turnDid, all, here int, direct bool) string {
 	if all == 0 {
 		return ""
 	}
@@ -139,8 +140,12 @@ func openNote(open []*turnDid, all int) string {
 	s.WriteString("## What is open\n\n")
 	if all > 1 {
 		fmt.Fprintf(&s, "%d things above are open. If you are asked to \"do it\" or to go on and it is not plain which is meant, ask which, and do none of them until you know. ", all)
-	} else {
+	} else if here == 1 {
 		s.WriteString("\"Do it\" or \"go on\", with nothing else it could mean, is about the open one above. ")
+	} else if direct {
+		s.WriteString("The open one above came from another chat. \"Do it\" or \"go on\", with nothing else it could mean, may be about it only if your answer first names it and what you are about to do. ")
+	} else {
+		s.WriteString("The open one above came from another chat. If you are asked to \"do it\" or to go on, ask which is meant, and do nothing until you know. ")
 	}
 	s.WriteString("When one has been dealt with, or is not wanted any more, call " + leftCloseName + " with its id. Say nothing of them when they are not asked about.\n\n")
 	return s.String()
@@ -240,7 +245,7 @@ func (a *Agent) appChatNotes(ctx context.Context) (string, []tools.Tool) {
 	if len(open) == 0 {
 		return "", nil
 	}
-	return "\n" + openNote(open, len(open)), []tools.Tool{&leftCloseTool{agent: a}}
+	return "\n" + openNote(open, len(open), 0, true), []tools.Tool{&leftCloseTool{agent: a}}
 }
 
 // leftCloseTool closes what a failed turn left open.

@@ -86,29 +86,54 @@ func mayBeDirect(e bus.Event) bool {
 func (l *lanes) bound(lane string) {
 	type fold struct{ from, into *waiting }
 	var folds []fold
-	// What is not screened yet may turn out urgent, so it waits for that, and
-	// one circle's news is never counted in a message of another's.
-	oldestTwo := func(qs map[string]*laneQueue) (into, from *waiting) {
-		oldest := map[string][2]*waiting{}
+	// What is not screened yet may turn out urgent, so it is never folded:
+	// more of it is parked on disk instead (lanepark.go). One circle's news is
+	// never counted in a message of another's.
+	oldest := func(qs map[string]*laneQueue) (into, from *waiting) {
+		first := map[string][2]*waiting{}
 		for _, q := range qs {
 			for _, w := range q.events {
-				if !w.screened || !w.isNews() {
+				if !l.foldable(w) {
 					continue
 				}
-				switch two := oldest[w.circle]; {
+				switch two := first[w.circle]; {
 				case two[0] == nil || w.pos < two[0].pos:
-					oldest[w.circle] = [2]*waiting{w, two[0]}
+					first[w.circle] = [2]*waiting{w, two[0]}
 				case two[1] == nil || w.pos < two[1].pos:
-					oldest[w.circle] = [2]*waiting{two[0], w}
+					first[w.circle] = [2]*waiting{two[0], w}
 				}
 			}
 		}
-		for _, two := range oldest {
+		for _, two := range first {
 			if two[1] != nil && (into == nil || two[0].pos < into.pos) {
 				into, from = two[0], two[1]
 			}
 		}
 		return into, from
+	}
+	merge := func(into, from *waiting) {
+		f := folded{N: 1, Since: from.at, Until: from.at}
+		if from.folded != nil {
+			f.N, f.Since, f.Until = f.N+from.folded.N, from.folded.Since, maxTime(f.Until, from.folded.Until)
+		}
+		if o := into.folded; o != nil {
+			f.N, f.Since, f.Until = f.N+o.N, minTime(f.Since, o.Since), maxTime(f.Until, o.Until)
+		}
+		for _, o := range []*folded{from.folded, into.folded, {From: []string{l.a.fromWhere(from.evt)}}} {
+			if o == nil {
+				continue
+			}
+			for _, where := range o.From {
+				if len(f.From) < 6 && !slices.Contains(f.From, where) {
+					f.From = append(f.From, where)
+				}
+			}
+		}
+		into.folded, from.over = &f, true
+		q := l.queues[from.lane]
+		q.events = without(q.events, from)
+		l.drop(q)
+		folds = append(folds, fold{from, into})
 	}
 	l.mu.Lock()
 	all := 0
@@ -117,33 +142,28 @@ func (l *lanes) bound(lane string) {
 	}
 	shrink := func(qs map[string]*laneQueue, n, most int) {
 		for ; n > most; n-- {
-			into, from := oldestTwo(qs)
+			into, from := oldest(qs)
 			if from == nil {
-				return // people's messages, jobs, and what is not screened yet: they wait
+				return // people's messages and jobs: they wait
 			}
-			f := folded{N: 1, Since: from.at, Until: from.at}
-			if from.folded != nil {
-				f.N, f.Since, f.Until = f.N+from.folded.N, from.folded.Since, maxTime(f.Until, from.folded.Until)
-			}
-			if o := into.folded; o != nil {
-				f.N, f.Since, f.Until = f.N+o.N, minTime(f.Since, o.Since), maxTime(f.Until, o.Until)
-			}
-			for _, o := range []*folded{from.folded, into.folded, {From: []string{l.a.fromWhere(from.evt)}}} {
-				if o == nil {
-					continue
-				}
-				for _, where := range o.From {
-					if len(f.From) < 6 && !slices.Contains(f.From, where) {
-						f.From = append(f.From, where)
-					}
-				}
-			}
-			into.folded, from.over = &f, true
-			q := l.queues[from.lane]
-			q.events = without(q.events, from)
-			l.drop(q)
+			merge(into, from)
 			all--
-			folds = append(folds, fold{from, into})
+		}
+	}
+	// What was screened only after it got too old is counted, not read, when
+	// there is other news in its lane to count it in.
+	for _, q := range l.queues {
+		for _, from := range slices.Clone(q.events) {
+			if !from.old || !l.foldable(from) {
+				continue
+			}
+			for _, into := range q.events {
+				if into != from && into.circle == from.circle && l.foldable(into) {
+					merge(into, from)
+					all--
+					break
+				}
+			}
 		}
 	}
 	over := all > l.mostInAll()
@@ -177,6 +197,11 @@ func (l *lanes) bound(lane string) {
 		builtin.PushAppNotification(l.a.store, l.a.def.ID, "alert", "More came in than KARMAX can read",
 			fmt.Sprintf("%d things wait for a turn. From now on the oldest news is folded into one line with a count, until this is over. Your messages, what people write to you directly, and scheduled jobs all wait their turn.", all))
 	}
+}
+
+// foldable is news that screening found not urgent.
+func (l *lanes) foldable(w *waiting) bool {
+	return w.isNews() && !w.unjudged && (w.screened || !l.a.hasScreener())
 }
 
 // longest is how many events the fullest lane has. Held under mu.
