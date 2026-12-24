@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,8 @@ import (
 
 // A second review of KARMAX_MEMORY_LIVE. Each test states what should hold, so
 // one that fails is a finding. All names and numbers are made up.
+
+var day06 = regexp.MustCompile(`\d+ \w+ \d{4} \d\d:\d\d`)
 
 // told06 puts events about one ref in the record, an hour apart from the
 // note's time on, and returns what a note about it is shown as.
@@ -170,9 +173,17 @@ func TestReview06TheTrackersOwnTimeDecides(t *testing.T) {
 		if c.ref != "" {
 			kind, ref, text = work.RefTask, c.ref, ticket
 		}
+		// The table's days are in UTC, the lines in the operator's own zone.
+		want := day06.ReplaceAllStringFunc(c.want, func(d string) string {
+			at, err := time.Parse("2 Jan 2006 15:04", d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return at.In(OperatorLocation()).Format("2 Jan 2006 15:04")
+		})
 		got := toldOf06(t, kind, ref, text, c.evs...)
-		if c.want == "" && got != text || !strings.Contains(got, c.want) {
-			t.Errorf("%s: %q, want %q", name, got, c.want)
+		if want == "" && got != text || !strings.Contains(got, want) {
+			t.Errorf("%s: %q, want %q", name, got, want)
 		}
 	}
 }
