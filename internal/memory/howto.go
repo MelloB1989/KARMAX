@@ -560,7 +560,7 @@ func (m *Manager) HowtoNote(ctx context.Context, task string, who Asker) string 
 	}
 	opts := SearchOpts{Tiers: []string{skillsTier}}
 	got, err := m.Recall(ctx, Query{Text: task, TopK: howtoNotes, SearchOpts: opts}, who)
-	if err != nil || !got.DegradedSince.IsZero() {
+	if _, up, _ := m.RemoteStatus(); err != nil || !up || !got.DegradedSince.IsZero() {
 		return ""
 	}
 	const head = "## A note on how this was done before; check it still fits\n\n"

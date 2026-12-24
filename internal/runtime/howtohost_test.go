@@ -1,0 +1,81 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/pkg/loopkit"
+	"go.uber.org/zap"
+)
+
+// howtoRuntime is a runtime over a store that holds one how-to.
+func howtoRuntime(t *testing.T) *KarmaxRuntime {
+	t.Helper()
+	t.Setenv("KARMAX_MEMORY_SKILLS", "1")
+	t.Setenv("WHATSAPP_OPERATOR_CHATS", opChat)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"memories":[{"path":"skills/howto/a.md","content":"# Deploy Kestrel\n\n1. Run make image","score":0.9}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	db, err := store.New(filepath.Join(t.TempDir(), "k.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	f := memory.NewFactory(t.TempDir(), db, zap.NewNop())
+	t.Cleanup(f.StopAll)
+	f.UseScopes(memory.ScopesOn)
+	f.UseGitLoom(memory.GitLoomConfig{APIKey: "k", BaseURL: srv.URL, Namespace: "ns"})
+	return &KarmaxRuntime{store: db, log: zap.NewNop(), memory: f, cfg: &config.KarmaxConfig{}}
+}
+
+func TestATaskRoundStartsWithTheNoteOfWhoItIsFor(t *testing.T) {
+	rt := howtoRuntime(t)
+	evt := bus.Event{ID: "e1", Kind: bus.EventCommsMessage, Payload: map[string]any{"channel_type": "whatsapp",
+		"karmax_channel_id": "main", "channel_id": teamChat, "sender_id": "someone", "sender_is_operator": true}}
+	raw, _ := json.Marshal(evt)
+	if _, err := rt.store.StartAgentTurn(store.AgentTurn{ID: "t1", AgentID: "nexus", EventID: "e1", EventKind: string(evt.Kind), EventJSON: string(raw)}); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		task store.Task
+		note bool
+	}{
+		"in the app":             {store.Task{}, true},
+		"in the operator's chat": {store.Task{ChannelID: "main", Target: opChat}, true},
+		"for a team chat":        {store.Task{ChannelID: "main", Target: teamChat, RequestID: "e1"}, false},
+		"for a chat not known":   {store.Task{ChannelID: "main", Target: teamChat}, false},
+	} {
+		c.task.AgentID, c.task.Title, c.task.Goal = "nexus", "Deploy Kestrel", "get it live"
+		if got := rt.taskHowto(context.Background(), c.task); strings.Contains(got, "Run make image") != c.note {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	if who := rt.taskAsker(store.Task{ChannelID: "main", Target: teamChat, RequestID: "e1"}); who.Operator || who.Conversation == "" {
+		t.Errorf("a team chat's task asks as %+v", who)
+	}
+	t.Setenv("KARMAX_MEMORY_SKILLS", "")
+	if got := rt.taskHowto(context.Background(), store.Task{AgentID: "nexus", Title: "Deploy Kestrel"}); got != "" {
+		t.Errorf("a note with the switch off: %q", got)
+	}
+}
+
+func TestALoopIsGivenTheNoteOnlyWhenNoMessageStartedIt(t *testing.T) {
+	rt := howtoRuntime(t)
+	for kind, want := range map[string]bool{loopkit.TriggerSchedule: true, loopkit.TriggerManual: true, loopkit.TriggerEvent: false} {
+		k := &loopKit{rt: rt, loopName: "watch", mem: rt.memory.For("nexus", "nexus"), trigger: loopkit.Trigger{Kind: kind}}
+		if got := k.howtoNote(context.Background(), "deploy kestrel"); (got != "") != want {
+			t.Errorf("%s: %q", kind, got)
+		}
+	}
+}

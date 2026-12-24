@@ -13,21 +13,15 @@ import (
 	"github.com/MelloB1989/karmax/internal/safety"
 )
 
-// Source is the reading half of memory (memory.Reader), and all a dry run is
-// given: it has nothing to write with.
-type Source interface {
-	Older(ctx context.Context, cutoff time.Time, limit int) ([]memory.MemoryEntry, error)
-	Load(ctx context.Context, handle string) (*memory.MemoryEntry, error)
-}
-
 const (
 	page  = 200 // memories in one listing
 	asked = 20  // memories in one decision
 )
 
 // DryRun prints which of the newest limit memories (0: all) are procedures and
-// the how-to each would become. It writes nothing.
-func DryRun(ctx context.Context, mem Source, model Model, limit int, w io.Writer) error {
+// the how-to each would become. It writes nothing: a Reader has nothing to write
+// with.
+func DryRun(ctx context.Context, mem memory.Reader, model Model, limit int, w io.Writer) error {
 	all, err := list(ctx, mem, limit)
 	if err != nil {
 		return err
@@ -86,7 +80,7 @@ func DryRun(ctx context.Context, mem Source, model Model, limit int, w io.Writer
 }
 
 // list is the newest memories, without the how-tos and the loops' logs.
-func list(ctx context.Context, mem Source, limit int) ([]memory.MemoryEntry, error) {
+func list(ctx context.Context, mem memory.Reader, limit int) ([]memory.MemoryEntry, error) {
 	var out []memory.MemoryEntry
 	seen := map[string]bool{}
 	cutoff := time.Now().Add(time.Minute)
