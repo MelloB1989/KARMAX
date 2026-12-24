@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,10 +18,20 @@ import (
 // what started them. So the whole of it runs in a systemd scope with a limit on
 // processes, memory and time, which ends all of it even when this process, or
 // the connection it was started from, is gone. Where there is no systemd, the
-// number of processes of this user is limited instead.
+// number of processes of this user is limited instead. Without a limit that is
+// seen to be there, nothing runs.
+const (
+	limitName  = "SHIP_TEST_LIMIT" // what was set: "scope", or a number for RLIMIT_NPROC
+	limitTasks = 500
+	nproc      = 6 // RLIMIT_NPROC
+)
+
 func TestMain(m *testing.M) {
-	const inside = "SHIP_TEST_INSIDE"
-	if os.Getenv(inside) != "" || os.Getenv("SHIP_TEST_DISK") != "" {
+	if set := os.Getenv(limitName); set != "" { // by the process that started this one, or so it says
+		if err := limited(set); err != nil {
+			fmt.Fprintln(os.Stderr, "these tests do not run without a limit:", err)
+			os.Exit(1)
+		}
 		os.Exit(m.Run())
 	}
 	if os.Getenv("XDG_RUNTIME_DIR") == "" {
@@ -28,15 +39,15 @@ func TestMain(m *testing.M) {
 	}
 	scope := func(unit string, args ...string) *exec.Cmd {
 		return exec.Command("systemd-run", append([]string{"--user", "--scope", "--quiet", "--collect", "--unit=" + unit,
-			"-p", "TasksMax=500", "-p", "MemoryMax=4G", "-p", "RuntimeMaxSec=660", "--"}, args...)...)
+			"-p", fmt.Sprintf("TasksMax=%d", limitTasks), "-p", "MemoryMax=4G", "-p", "RuntimeMaxSec=660", "--"}, args...)...)
 	}
 	unit := fmt.Sprintf("ship-test-%d", os.Getpid())
 	out, err := scope(unit+"-try", "/bin/true").CombinedOutput()
 	if err == nil {
-		fmt.Fprintln(os.Stderr, "limit in force: a systemd scope of its own, 500 processes, 4G, 660 s")
+		fmt.Fprintf(os.Stderr, "limit in force: a systemd scope of its own, %d processes, 4G, 660 s\n", limitTasks)
 		runtime.LockOSThread() // Pdeathsig is for the thread
 		cmd := scope(unit, os.Args...)
-		cmd.Env = append(os.Environ(), inside+"=1")
+		cmd.Env = append(os.Environ(), limitName+"=scope")
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 		err := cmd.Run()
@@ -50,14 +61,39 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(1)
 	}
-	const nproc = 6 // RLIMIT_NPROC: of the whole user, so those there are count
-	limit := uint64(mine() + 500)
-	if err := syscall.Setrlimit(nproc, &syscall.Rlimit{Cur: limit, Max: limit}); err != nil {
-		fmt.Fprintln(os.Stderr, "the number of processes cannot be limited, so these tests do not run:", err)
+	limit := uint64(mine() + limitTasks) // of the whole user, so those there are count
+	set := strconv.FormatUint(limit, 10)
+	if err := syscall.Setrlimit(nproc, &syscall.Rlimit{Cur: limit, Max: limit}); err != nil || limited(set) != nil {
+		fmt.Fprintln(os.Stderr, "these tests do not run without a limit:", err, limited(set))
 		os.Exit(1)
 	}
-	fmt.Fprintf(os.Stderr, "limit in force: RLIMIT_NPROC %d, which other packages' tests count towards too; no systemd scope: %v %s\n", limit, err, out)
+	os.Setenv(limitName, set)
+	fmt.Fprintf(os.Stderr, "limit in force: RLIMIT_NPROC %s, which other packages' tests count towards too; no systemd scope: %v %s\n", set, err, out)
 	os.Exit(m.Run())
+}
+
+// limited looks whether the limit that was set is there.
+func limited(set string) error {
+	if set != "scope" {
+		var l syscall.Rlimit
+		if err := syscall.Getrlimit(nproc, &l); err != nil || strconv.FormatUint(l.Cur, 10) != set {
+			return fmt.Errorf("RLIMIT_NPROC is %d, not %q: %v", l.Cur, set, err)
+		}
+		return nil
+	}
+	group, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return err
+	}
+	_, path, _ := strings.Cut(strings.TrimSpace(string(group)), "::")
+	tasks, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", path, "pids.max"))
+	if err != nil {
+		return err
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(string(tasks))); err != nil || n > limitTasks {
+		return fmt.Errorf("%s may have %s processes", path, strings.TrimSpace(string(tasks)))
+	}
+	return nil
 }
 
 // mine counts the threads of this user.
@@ -72,20 +108,12 @@ func mine() (n int) {
 }
 
 func TestTheseTestsAreLimited(t *testing.T) {
-	group, err := os.ReadFile("/proc/self/cgroup")
-	if err != nil {
-		t.Fatal(err)
+	set := os.Getenv(limitName)
+	t.Logf("%s=%s", limitName, set)
+	if err := limited(set); set == "" || err != nil {
+		t.Errorf("no limit: %v", err)
 	}
-	t.Logf("in %s", strings.TrimSpace(string(group)))
-	_, path, _ := strings.Cut(strings.TrimSpace(string(group)), "::")
-	if tasks, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", path, "pids.max")); strings.Contains(path, "/ship-test-") && err == nil {
-		if strings.TrimSpace(string(tasks)) != "500" {
-			t.Errorf("%s tasks", tasks)
-		}
-		return
-	}
-	var l syscall.Rlimit
-	if err := syscall.Getrlimit(6, &l); err != nil || l.Cur > 1<<20 {
-		t.Errorf("no limit: %+v, %v", l, err)
+	if limited("1") == nil || limited("") == nil {
+		t.Error("a limit that is not there is believed")
 	}
 }
