@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +60,86 @@ type AutoMemory struct {
 	Boundary func(ctx context.Context, dir string) (string, error)
 	Mem      AutoMemoryStore
 	State    AutoState
+	// MaxNew is the most files one sync may add (50). A sync that would add
+	// more writes nothing and returns a TooManyError: that many need a person's
+	// yes, which is a higher number here.
+	MaxNew int
+}
+
+// maxNewFiles is MaxNew's default.
+const maxNewFiles = 50
+
+// AutoFilesMaxEnv is the setting a person says yes with.
+const AutoFilesMaxEnv = "KARMAX_MEMORY_AUTOFILES_MAX"
+
+// TooManyError is a sync that waits for a person.
+type TooManyError struct{ Files, Chars, Max int }
+
+func (e *TooManyError) Error() string {
+	return fmt.Sprintf("%d new files with %d characters are more than the %d one sync may add; nothing was written. If you want them, set %s=%d",
+		e.Files, e.Chars, e.Max, AutoFilesMaxEnv, e.Files)
+}
+
+// AutoFilesFromEnv is KARMAX_MEMORY_AUTOFILES, and the most files one sync may
+// add.
+func AutoFilesFromEnv() (on bool, most int) {
+	most, _ = strconv.Atoi(strings.TrimSpace(os.Getenv(AutoFilesMaxEnv)))
+	return strings.TrimSpace(os.Getenv("KARMAX_MEMORY_AUTOFILES")) == "1", most
+}
+
+// KVState is an AutoState with one row for each file, so that storing after
+// every file writes that file's row alone.
+type KVState struct {
+	KV  KV
+	was map[string]AutoFile
+}
+
+const autoGroup = "memory-autofiles"
+
+func (k *KVState) Load() (map[string]AutoFile, error) {
+	rows, err := k.KV.KVList(autoGroup)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]AutoFile{}
+	for _, r := range rows {
+		var f AutoFile
+		if err := json.Unmarshal([]byte(r.Value), &f); err != nil {
+			return nil, fmt.Errorf("the state of a memory file: %w", err)
+		}
+		out[f.Tag] = f
+	}
+	k.was = maps.Clone(out)
+	return out, nil
+}
+
+func (k *KVState) Store(files map[string]AutoFile) error {
+	key := func(tag string) string { sum := sha256.Sum256([]byte(tag)); return hex.EncodeToString(sum[:16]) }
+	if k.was == nil {
+		k.was = map[string]AutoFile{}
+	}
+	for tag, f := range files {
+		if was, ok := k.was[tag]; ok && was == f {
+			continue
+		}
+		raw, err := json.Marshal(f)
+		if err != nil {
+			return err
+		}
+		if err := k.KV.KVSet(autoGroup, key(tag), string(raw), 0); err != nil {
+			return err
+		}
+		k.was[tag] = f
+	}
+	for tag := range k.was {
+		if _, ok := files[tag]; !ok {
+			if err := k.KV.KVDelete(autoGroup, key(tag)); err != nil {
+				return err
+			}
+			delete(k.was, tag)
+		}
+	}
+	return nil
 }
 
 // AutoResult is one sync.
@@ -124,20 +206,43 @@ func (a *AutoMemory) Sync(ctx context.Context) (AutoResult, error) {
 	for tag, k := range known {
 		byPath[k.Path], byHash[k.Hash] = tag, tag
 	}
+	// The same memory: by tag (its name), else by path, else by text.
+	same := func(s autoSeen) (AutoFile, bool) {
+		for _, tag := range []string{s.tag, byPath[s.path], byHash[s.hash]} {
+			if was, ok := known[tag]; ok {
+				return was, true
+			}
+		}
+		return AutoFile{}, false
+	}
+	many := TooManyError{Max: a.MaxNew}
+	if many.Max <= 0 {
+		many.Max = maxNewFiles
+	}
+	for _, s := range seen {
+		if was, ok := same(s); !ok || was.Handle == "" && was.Hash != s.hash {
+			many.Files, many.Chars = many.Files+1, many.Chars+len([]rune(s.text))
+		}
+	}
+	if many.Files > many.Max {
+		return res, &many
+	}
+	// After every write, or a crash would leave memories no file is known to
+	// have, and the next sync would write them again.
+	store := func() error {
+		all := maps.Clone(known)
+		maps.Copy(all, next)
+		return a.State.Store(all)
+	}
 	var errs []error
 	for _, s := range seen {
+		if ctx.Err() != nil {
+			return res, errors.Join(append(errs, ctx.Err())...)
+		}
 		if _, dup := next[s.tag]; dup {
 			continue
 		}
-		// The same memory: by tag (its name), else by path, else by text.
-		was, ok := known[s.tag]
-		if !ok {
-			if t, found := byPath[s.path]; found {
-				was, ok = known[t], true
-			} else if t, found := byHash[s.hash]; found {
-				was, ok = known[t], true
-			}
-		}
+		was, ok := same(s)
 		if ok {
 			delete(known, was.Tag)
 			if was.Hash != s.hash && was.Handle == "" {
@@ -154,6 +259,9 @@ func (a *AutoMemory) Sync(ctx context.Context) (AutoResult, error) {
 				res.Changed++
 			}
 			next[s.tag] = AutoFile{Path: s.path, Tag: s.tag, Hash: s.hash, Handle: was.Handle}
+			if err := store(); err != nil {
+				return res, errors.Join(append(errs, err)...)
+			}
 			continue
 		}
 		e, err := a.entry(ctx, s)
@@ -174,6 +282,9 @@ func (a *AutoMemory) Sync(ctx context.Context) (AutoResult, error) {
 			res.Added++
 		}
 		next[s.tag] = AutoFile{Path: s.path, Tag: s.tag, Hash: s.hash, Handle: h}
+		if err := store(); err != nil {
+			return res, errors.Join(append(errs, err)...)
+		}
 	}
 	// What is left of known has no file any more.
 	for tag, k := range known {

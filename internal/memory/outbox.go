@@ -356,6 +356,7 @@ func (o *outbox) over(g *gitloomBackend, path string, existing *gitloom.StoredMe
 // result is a document with no fact left in it.
 func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time.Location) (gitloom.NewMemory, time.Time) {
 	var doc *gitloom.StoredMemory
+	supersedes := ""
 	if existing != nil {
 		c := *existing
 		doc = &c
@@ -371,6 +372,9 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 			continue
 		}
 		m := ToGitLoom(r.entry, path, nil)
+		if m.Supersedes != "" {
+			supersedes = m.Supersedes
+		}
 		if r.entry.Role == roleEdit {
 			// Only the words change: the rest is the document's own.
 			m.Tags, m.Cues, m.Confidence = nil, nil, 0
@@ -393,7 +397,7 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 		return gitloom.NewMemory{Path: path}, time.Time{}
 	}
 	m := gitloom.NewMemory{Path: path, Content: doc.Content, Tags: userTags(doc), Cues: doc.Cues, Related: doc.Related,
-		Confidence: doc.Confidence, TTL: ttlLeft(doc.ExpiresAt)}
+		Confidence: doc.Confidence, TTL: ttlLeft(doc.ExpiresAt), Supersedes: supersedes}
 	if !doc.OccurredAt.IsZero() {
 		m.OccurredAt = gitloom.At(doc.OccurredAt)
 	}
