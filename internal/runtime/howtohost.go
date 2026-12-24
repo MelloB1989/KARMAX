@@ -114,16 +114,16 @@ func (rt *KarmaxRuntime) taskHowto(ctx context.Context, t store.Task) string {
 	if rt.memory == nil || rt.cfg == nil || !memory.HowtosFromEnv() {
 		return ""
 	}
-	note := rt.memory.For(t.AgentID, defaultNamespace(rt.cfg)).HowtoNote(ctx, t.Title+"\n"+t.Goal, rt.taskAsker(t))
+	note := rt.memory.For(t.AgentID, defaultNamespace(rt.cfg)).HowtoNote(ctx, t.Title+"\n"+t.Goal, rt.howtoAsker(t))
 	if note == "" {
 		return ""
 	}
 	return "\n\n" + note
 }
 
-// taskAsker is who a task's result goes to: the operator, in the app or their
+// howtoAsker is who a task's result goes to: the operator, in the app or their
 // own chat, else the chat whose request it is.
-func (rt *KarmaxRuntime) taskAsker(t store.Task) memory.Asker {
+func (rt *KarmaxRuntime) howtoAsker(t store.Task) memory.Asker {
 	if t.ChannelID == "" || t.Target == "" || operatorsOwnChat(t.Target) {
 		return memory.TheOperator
 	}

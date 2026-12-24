@@ -77,7 +77,7 @@ func TestATaskRoundStartsWithTheNoteOfWhoItIsFor(t *testing.T) {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
-	if who := rt.taskAsker(store.Task{ChannelID: "main", Target: teamChat, RequestID: "e1"}); who.Operator || who.Conversation == "" {
+	if who := rt.howtoAsker(store.Task{ChannelID: "main", Target: teamChat, RequestID: "e1"}); who.Operator || who.Conversation == "" {
 		t.Errorf("a team chat's task asks as %+v", who)
 	}
 	t.Setenv("KARMAX_MEMORY_SKILLS", "")
