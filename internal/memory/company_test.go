@@ -90,7 +90,7 @@ func (c *company) Handle(e company90.Event) error {
 		if strings.Contains(strings.ToLower(x.Matter), "nickname") { // the readings are from before it was a kind
 			y.Kind = KindNickname
 		}
-		y.Until, _ = time.ParseInLocation("2006-01-02", x.Until, company90.Start.Location())
+		y.Until = LastDay(x.Until, company90.Start.Location())
 		s.Claims = append(s.Claims, y)
 	}
 	if len(s.Claims) == 0 {

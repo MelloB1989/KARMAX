@@ -584,3 +584,120 @@ func TestTheOrderOfArrivalDoesNotMatter(t *testing.T) {
 		}
 	}
 }
+
+// surely is a decider with a certainty of its own.
+type surely struct {
+	Reconciler
+	p float64
+}
+
+func (d surely) Reconcile(ctx context.Context, e MemoryEntry, held []Candidate) (Decision, error) {
+	out, err := d.Reconciler.Reconcile(ctx, e, held)
+	out.P = d.p
+	return out, err
+}
+
+// Two questions that looked apart when each was first told: when the news of
+// the one answers the other, what that one said is out of date.
+func TestNewsEndsTheAnswerToAnotherQuestion(t *testing.T) {
+	move := func(value, text string) Claim {
+		return Claim{About: "Kite", What: "move", Value: value, Text: text, Kind: KindChanged}
+	}
+	for p, ends := range map[float64]bool{0.9: true, 0.6: false} {
+		b := newFacts(t, FactsTold, 0)
+		b.f.UseReconciler(surely{sameWords{"host"}, p}, ReconcileConfig{})
+		b.start(new([]string))
+		b.say("ana", "team", host("alder", KindStated))
+		b.later(day)
+		b.say("ana", "team", move("planned", "The move of Kite is planned."))
+		b.later(day)
+		news := b.message("bo", "team", move("done", "Kite has moved, its host is birch."))
+		b.learn(news)
+		check := func(when string, ends bool) {
+			t.Helper()
+			got := b.ask("which host does Kite run on", direct("cy"))
+			if err := first(hasAll(got, "Earlier, no longer so"), lacks(got, "alder. [since")); (err == nil) != ends {
+				t.Errorf("sure %.1f, %s: %v: %q", p, when, err, got)
+			}
+		}
+		check("told", ends)
+		b.start(new([]string))
+		check("after a restart", ends)
+		if err := b.m.Unsay(context.Background(), news.Source); err != nil {
+			t.Fatal(err)
+		}
+		check("taken back", false)
+	}
+}
+
+// A date without a time is not midnight: the news of a day is newer than what
+// was said that morning, and older than what is said the day after.
+func TestTheNewsOfADayIsNotOlderThanItsMorning(t *testing.T) {
+	b := newFacts(t, FactsTold, 0)
+	b.say("ana", "team", host("alder", KindStated))
+	b.later(3 * time.Hour)
+	at := func(day time.Time, c Claim) {
+		s := b.message("ana", "team", c)
+		s.Source.At = day
+		b.learn(s)
+	}
+	y, m, d := b.now.Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, b.now.Location())
+	at(today, host("birch", KindChanged))
+	if got := b.ask("which host does Kite run on", direct("ana")); lacks(got, "Earlier, no longer so: birch") != nil || hasAll(got, "Earlier, no longer so: alder") != nil {
+		t.Errorf("of the same day: %q", got)
+	}
+	at(today.AddDate(0, 0, -1), host("cedar", KindChanged))
+	if got := b.ask("which host does Kite run on", direct("ana")); first(hasAll(got, "birch. [since"), lacks(got, "cedar. [since")) != nil {
+		t.Errorf("of the day before: %q", got)
+	}
+}
+
+// "Closed without merging" ends a thing and says how it stands.
+func TestAnEndThatSaysHowThingsStand(t *testing.T) {
+	b := newFacts(t, FactsTold, 0)
+	b.say("ana", "team", host("alder", KindStated))
+	b.later(day)
+	b.say("bo", "team", Claim{About: "Kite", What: "staging host", Value: "shut down", Text: "Kite was shut down and has no server.", Kind: KindEnded})
+	if got := b.ask("which host does Kite run on", direct("cy")); hasAll(got, "Kite was shut down and has no server. [since", "Earlier, no longer so: alder") != nil {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestWhatEndsWithADayIsSoAllThatDay(t *testing.T) {
+	for _, zone := range []*time.Location{time.FixedZone("ahead", 14*3600), time.FixedZone("behind", -10*3600)} {
+		b := newFacts(t, FactsTold, 0)
+		b.now = b.now.In(zone)
+		c := Claim{About: "office", What: "opening", Value: "closed", Text: "The office is closed until 2026-03-06.", Kind: KindStated, Until: LastDay("2026-03-06", zone)}
+		b.say("ana", "team", c)
+		b.now = time.Date(2026, 3, 6, 23, 30, 0, 0, zone)
+		if got := b.ask("is the office closed", direct("cy")); hasAll(got, "The office is closed") != nil || lacks(got, "Earlier") != nil {
+			t.Errorf("%s, on its last evening: %q", zone, got)
+		}
+		b.now = time.Date(2026, 3, 7, 0, 30, 0, 0, zone)
+		if got := b.ask("is the office closed", direct("cy")); hasAll(got, "Earlier, no longer so:") != nil || hasAll(got, "2026-03-06]") != nil {
+			t.Errorf("%s, the morning after: %q", zone, got)
+		}
+	}
+}
+
+// What was over before it was heard is not kept, and ends what is held of it.
+func TestWhatIsOverWhenHeardEndsWhatIsHeld(t *testing.T) {
+	leave := func(value, text string, until time.Time) Claim {
+		return Claim{About: "Omar", What: "whereabouts", Value: value, Text: text, Kind: KindStated, Until: until}
+	}
+	b := newFacts(t, FactsTold, 0)
+	over := leave("away", "Omar was away until 2026-03-05.", LastDay("2026-03-05", time.UTC))
+	b.say("ana", "team", leave("away", "Omar is away.", time.Time{}))
+	b.later(8 * day)
+	b.say("bo", "team", over)
+	if got := b.ask("where is Omar", direct("cy")); hasAll(got, "Earlier, no longer so", "to 2026-03-05]") != nil || lacks(got, "Omar is away. [since") != nil {
+		t.Errorf("what is held: %q", got)
+	}
+	b.say("ana", "team", leave("in Pune", "Omar is in Pune.", time.Time{}))
+	b.later(4 * day)
+	b.say("bo", "team", leave("ill", "Omar was ill until 2026-03-12.", LastDay("2026-03-12", time.UTC)))
+	if got := b.ask("where is Omar", direct("cy")); hasAll(got, "Omar is in Pune. [since") != nil || lacks(got, "ill") != nil {
+		t.Errorf("another value: %q", got)
+	}
+}

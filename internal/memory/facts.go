@@ -104,6 +104,16 @@ type Claim struct {
 	ifHeld bool   // kept only if it ends or repeats something held
 }
 
+// LastDay is when something that is so until a day ends: with that day, where
+// loc is. It is zero for what is no day.
+func LastDay(day string, loc *time.Location) time.Time {
+	t, err := time.ParseInLocation(time.DateOnly, strings.TrimSpace(day), loc)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.AddDate(0, 0, 1).Add(-time.Second)
+}
+
 // Reading is what a written note comes to: the claims in it, and what becomes
 // of the note itself. With none of them it is kept as it is.
 type Reading struct {
@@ -143,6 +153,7 @@ const (
 	nameNickname = "nickname"
 	nameDeleted  = "deleted" // a message that is gone, by its id
 	nameEnded    = "ended"   // a plain memory that is no longer so: its document, its text and since when
+	endsOther    = 0.7       // and that the news of one question makes the answer to another out of date
 	sameQuestion = 0.5       // how sure the decider must be that two facts answer one question
 	askedAbout   = 12        // questions of one subject it is shown
 	askedNear    = 6         // and others near by
@@ -407,16 +418,26 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 		}
 		if f.off&RuleExpiry != 0 {
 			cl.Until = time.Time{}
-		} else if !cl.Until.IsZero() && !cl.Until.After(now) {
-			continue // over before it was heard
+		}
+		// Over before it was heard: nothing to keep, but what is held of it ends.
+		over, at := !cl.Until.IsZero() && !cl.Until.After(now), src.At
+		if over {
+			at, cl.Kind, cl.Until = cl.Until, KindEnded, time.Time{}
 		}
 		t := telling{ID: shortHash(message, fmt.Sprint(i), string(cl.Kind), cl.What, cl.Value), Message: message, Kind: cl.Kind, About: cl.About, Handle: cl.Handle, What: cl.What, Value: cl.Value,
-			Text: cl.Text, Asked: cl.Asked, By: by.ID, ByName: s.Name, Place: s.Place, At: src.At, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
+			Text: cl.Text, Asked: cl.Asked, By: by.ID, ByName: s.Name, Place: s.Place, At: at, Heard: now, Until: cl.Until, Fades: cl.Fades, Source: src}
 		t.Subject = f.subject(sp, src, cl)
 		t.Outsider = !known && t.Subject != by.ID // what they say of themselves is theirs to say
+		var ends []telling                        // what it makes out of date elsewhere
 		if was, ok := before[t.ID]; ok {
 			t.Heard, t.Source.Told, t.Source.OpenTo, t.Subject = was.Heard, was.Source.Told, was.Source.OpenTo, was.Subject
 			t.Question, t.Open, t.Against = was.Question, was.Open, was.Against
+			t.At = saidAt(at, t.Heard, f.loc())
+			for _, x := range before {
+				if x.Ends == t.ID {
+					ends = append(ends, x)
+				}
+			}
 			name(undone...)
 			undone = nil
 		} else {
@@ -427,8 +448,22 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 				}
 				t.Open = openQuestion * b2i(len(t.Against) > 0)
 			}
+			t.At = saidAt(at, t.Heard, f.loc())
 			q := sp.questions[t.Question]
-			if q == nil || !slices.ContainsFunc(q.values, func(v *heldValue) bool { return !v.slip && sameValue(v.value, t.Value) }) {
+			news := q == nil || !slices.ContainsFunc(q.values, func(v *heldValue) bool { return !v.slip && sameValue(v.value, t.Value) })
+			if news && !over && q != nil && len(q.said) > 0 && cl.of == "" && len(names) == 0 && !t.Outsider && t.states() && f.off&RuleOneQuestion == 0 {
+				// What it is asked by was compared when it was first told, with
+				// what was held then. Its news may answer another question too:
+				// both keep what was said of them, and the old answer ends.
+				of, d, _, err := m.compare(ctx, f, sp, t, false)
+				if err != nil {
+					return out, err
+				}
+				if of != "" && d.Verdict == VerdictUpdates && d.P >= endsOther {
+					ends = append(ends, t.ending(sp.questions[of]))
+				}
+			}
+			if news {
 				held, ended, near, err := m.againstPlain(ctx, f, t, false)
 				if err != nil {
 					return out, err
@@ -445,17 +480,22 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) (out learned, err
 					continue // it is news of nothing that is remembered
 				}
 				name(ended...)
+				if over {
+					continue
+				}
 			}
 			name(names...)
 		}
-		fresh = append(fresh, t)
 		out.questions = append(out.questions, t.Question)
-		f.mu.Lock()
-		q := sp.question(t.Question) // so that the next claim finds it
-		q.said = append(slices.DeleteFunc(slices.Clone(q.said), func(x telling) bool { return x.ID == t.ID }), t)
-		f.fill(sp, q)
-		f.mu.Unlock()
-		touched[t.Question] = true
+		for _, t := range append([]telling{t}, ends...) {
+			fresh = append(fresh, t)
+			f.mu.Lock()
+			q := sp.question(t.Question) // so that the next claim finds it
+			q.said = append(slices.DeleteFunc(slices.Clone(q.said), func(x telling) bool { return x.ID == t.ID }), t)
+			f.fill(sp, q)
+			f.mu.Unlock()
+			touched[t.Question] = true
+		}
 	}
 	for _, n := range undone {
 		if !slices.ContainsFunc(c.Names, func(x store.NameRow) bool { return x.ID == n.ID }) {
@@ -685,16 +725,44 @@ func (m *Manager) questionOf(ctx context.Context, f *facts, sp *space, t telling
 		return id, nil, nil, nil
 	}
 	t.Question = id
-	of, open, err := m.compare(ctx, f, sp, t, false)
+	of, _, open, err := m.compare(ctx, f, sp, t, false)
 	if err != nil || of == "" {
 		return id, nil, open, err
 	}
 	return of, []store.NameRow{f.questionName(m, id, of)}, nil, nil
 }
 
+// saidAt is when something was said that may have come with a day only: then as
+// late that day as it was heard, or the news of a day would seem older than
+// what its morning said.
+func saidAt(at, heard time.Time, loc *time.Location) time.Time {
+	day := at.In(loc)
+	if y, m, d := day.Date(); !day.Equal(time.Date(y, m, d, 0, 0, 0, 0, loc)) {
+		return at
+	}
+	if last := LastDay(day.Format(time.DateOnly), loc); heard.After(last) {
+		return last
+	}
+	return heard
+}
+
+// states reports a word on how things are, not one in passing.
+func (t telling) states() bool {
+	return t.Kind == KindStated || t.Kind == KindChanged || t.Kind == KindCorrected || t.Kind == KindEnded
+}
+
+// ending is the same word as the end of what another question was answered with.
+func (t telling) ending(q *question) telling {
+	of := q.said[0]
+	t.ID, t.Ends, t.Kind, t.Value = shortHash(t.ID, "ends", q.id), t.ID, KindEnded, ""
+	t.Question, t.Subject, t.About, t.Handle, t.What, t.Asked = q.id, of.Subject, of.About, of.Handle, of.What, nil
+	t.Open, t.Against = 0, nil
+	return t
+}
+
 // compare asks which question that is held a claim answers, "" for none. open
 // are the likeliest ones, given only when the model is away.
-func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, probe bool) (of string, open []string, err error) {
+func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, probe bool) (of string, d Decision, open []string, err error) {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -730,18 +798,18 @@ func (m *Manager) compare(ctx context.Context, f *facts, sp *space, t telling, p
 		take(r.q, limit)
 	}
 	if len(held) == 0 {
-		return "", nil, nil
+		return "", d, nil, nil
 	}
 	d, ok, err := m.ask(ctx, f, MemoryEntry{Content: sp.explained(t, f.off), Source: t.Source, OccurredAt: t.At}, held, probe)
 	switch {
 	case err != nil:
-		return "", nil, fmt.Errorf("memory: which question does it answer: %w", err)
+		return "", d, nil, fmt.Errorf("memory: which question does it answer: %w", err)
 	case !ok:
-		return "", closest(t.Text, held), nil
+		return "", d, closest(t.Text, held), nil
 	case d.Verdict != VerdictNew && d.P >= sameQuestion && seen[d.Of]:
-		return d.Of, nil, nil
+		return d.Of, d, nil, nil
 	}
-	return "", nil, nil
+	return "", d, nil, nil
 }
 
 // twoPeople reports two claims about different people.

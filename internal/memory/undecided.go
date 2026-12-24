@@ -218,7 +218,7 @@ func (m *Manager) settleOne(ctx context.Context, f *facts) (more bool, err error
 	c := store.FactsChange{Namespace: m.namespace, Version: uuid.New().String(), At: now.UnixMilli()}
 	touched := map[string]bool{t.Question: true}
 	if t.Open&openQuestion != 0 {
-		of, near, err := m.compare(ctx, f, sp, t, true)
+		of, _, near, err := m.compare(ctx, f, sp, t, true)
 		if err != nil || len(near) > 0 {
 			return false, err
 		}
@@ -446,7 +446,7 @@ func (m *Manager) againstPlain(ctx context.Context, f *facts, t telling, probe b
 		return false, nil, nil, nil
 	}
 	how := comparing{probe: probe, ends: !t.Until.IsZero() || !t.Fades.IsZero(), message: t.Message, may: func(of []Source) bool { return len(of) == 0 || f.replaces(t.Source)(of) }}
-	how.settles = (t.Kind == KindStated || t.Kind == KindChanged || t.Kind == KindCorrected || t.Kind == KindEnded) && t.Heard.Sub(t.At) < 7*24*time.Hour
+	how.settles = t.states() && t.Heard.Sub(t.At) < 7*24*time.Hour
 	c, err := m.old(ctx, f, MemoryEntry{Content: t.whole(), Tags: []string{t.About, t.What}, Cues: t.Asked, Source: t.Source, OccurredAt: t.At}, how)
 	if err != nil {
 		return false, nil, nil, fmt.Errorf("memory: is it held already: %w", err)
