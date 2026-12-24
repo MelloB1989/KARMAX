@@ -1,8 +1,11 @@
 package runtime
 
 import (
+	"cmp"
+	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -14,7 +17,8 @@ import (
 // operator's own messages came in to KARMAX from them (stored inbound in
 // their chat, or the message this turn answers); KARMAX's are the ones it
 // sent (stored outbound); anything else in the account's history (a session's
-// shell, another device) is somebody else's.
+// shell, another device, another member of a group) is somebody else's, and
+// so is a message that cannot be matched to one stored (writerOf).
 //
 //	who        what        code named   open      outcome
 //	operator   clear yes   yes          any       approve (the code picks it)
@@ -117,13 +121,17 @@ func sayingOf(own, code string) saying {
 	return otherWords
 }
 
-// writerOf is who wrote a message of the account's history in the operator's
-// chat, by how it reached the chat: in to KARMAX from the operator, out from
-// KARMAX, or neither.
-func (t *proposalDecideTool) writerOf(text string) writer {
-	text = strings.TrimSpace(text)
-	if text == strings.TrimSpace(t.msg.text) {
-		return byOperator
+// writerOf is who wrote m, a message of the account's history in the
+// operator's chat, by how it reached the chat: in to KARMAX from the operator,
+// out from KARMAX, or neither. A stored message is the same as m by the
+// provider's id where both have one; else by channel, chat, direction, sender
+// and time: stored after the request was first shown (shown), and within
+// writerClock of m. Equal words are never enough. What matches nothing is
+// unknown, which counts as somebody else's (byOther).
+func (t *proposalDecideTool) writerOf(m comms.SentText, shown time.Time) writer {
+	text := strings.TrimSpace(m.Text)
+	if text == strings.TrimSpace(t.msg.text) && near(m.At, cmp.Or(t.msg.written, time.Now())) {
+		return byOperator // the message this turn answers
 	}
 	// The chat as the event names it, and as a store of another channel may
 	// (without the platform's domain).
@@ -135,16 +143,61 @@ func (t *proposalDecideTool) writerOf(text string) writer {
 		}
 		stored = append(stored, got...)
 	}
-	key, masked := textKey(text), textKey(approvalCodes.Mask(text))
-	for _, m := range stored {
-		if k := textKey(m.Content); k == key || k == masked {
-			if m.Direction == "inbound" {
-				return byOperator
+	stored = slices.DeleteFunc(stored, func(s store.StoredChannelMessage) bool {
+		return t.msg.kind != "" && s.ChannelType != t.msg.kind
+	})
+	if m.ID != "" {
+		for _, s := range stored {
+			if s.ID == m.ID || strings.HasSuffix(s.ID, "/"+m.ID) || echoOf(s) == m.ID {
+				return t.writerOfStored(s)
 			}
-			return byKarmax
+		}
+	}
+	key, masked := textKey(text), textKey(approvalCodes.Mask(text))
+	for _, s := range stored {
+		k := textKey(s.Content)
+		if (k == key || k == masked) && near(s.CreatedAt, m.At) && !s.CreatedAt.Before(shown.Add(-writerClock)) {
+			if w := t.writerOfStored(s); w != byOther {
+				return w
+			}
 		}
 	}
 	return byOther
+}
+
+// writerOfStored is who wrote a stored message of the operator's chat: the
+// operator, when it came in from them (in a group, from them alone); KARMAX,
+// when KARMAX sent it. A send seen only by its echo is somebody else's.
+func (t *proposalDecideTool) writerOfStored(s store.StoredChannelMessage) writer {
+	switch {
+	case s.Direction == "inbound" && (t.msg.sender == "" || s.SenderID == t.msg.sender):
+		return byOperator
+	case s.Direction == "outbound" && echoOf(s) == "" && s.SenderID != comms.ProducerWacli:
+		return byKarmax
+	}
+	return byOther
+}
+
+// echoOf is the provider's id of a send recorded only by its echo, or "".
+func echoOf(s store.StoredChannelMessage) string {
+	var meta struct {
+		Source    string `json:"source"`
+		MessageID string `json:"message_id"`
+	}
+	if json.Unmarshal([]byte(s.Metadata), &meta) != nil || meta.Source != "echo" {
+		return ""
+	}
+	return cmp.Or(meta.MessageID, "echo")
+}
+
+// writerClock is how far apart the provider's clock and the time a message was
+// stored may be for the two to be one message.
+const writerClock = 30 * time.Second
+
+// near reports two times within writerClock of each other.
+func near(a, b time.Time) bool {
+	d := a.Sub(b)
+	return d <= writerClock && d >= -writerClock
 }
 
 // writerLook is how many of the chat's last messages say who wrote one.

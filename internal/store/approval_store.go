@@ -153,7 +153,7 @@ func (s *Store) messagesBetween(direction string, from, to time.Time) ([]StoredC
 	defer s.mu.RUnlock()
 	// A second more at each end: how a time is compared with a date that was
 	// written as text is the driver's.
-	rows, err := s.query(`SELECT channel_id, channel_type, content, created_at FROM channel_messages
+	rows, err := s.query(`SELECT channel_id, channel_type, sender_id, content, metadata, created_at FROM channel_messages
 WHERE direction = ? AND created_at >= ? AND created_at <= ? ORDER BY created_at`, direction, from.Add(-time.Second), to.Add(time.Second))
 	if err != nil {
 		return nil, err
@@ -162,7 +162,7 @@ WHERE direction = ? AND created_at >= ? AND created_at <= ? ORDER BY created_at`
 	var out []StoredChannelMessage
 	for rows.Next() {
 		var m StoredChannelMessage
-		if err := rows.Scan(&m.ChannelID, &m.ChannelType, &m.Content, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ChannelID, &m.ChannelType, &m.SenderID, &m.Content, &m.Metadata, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		if at := m.CreatedAt.Truncate(time.Second); !at.Before(from) && !at.After(to) {
