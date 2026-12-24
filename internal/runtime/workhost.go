@@ -133,7 +133,7 @@ func (rt *KarmaxRuntime) newSweeper() *workSweeper {
 	svc := rt.workRecord()
 	s := &workSweeper{svc: svc, alive: rt.workAlive, log: rt.log.Named("work")}
 	if st := svc.Status(); st.Mode == work.On && st.Claims {
-		s.hands = &workHands{told: svc.MarkTold, wake: rt.wakeAgent, tell: rt.tellOperator}
+		s.hands = &workHands{told: svc.MarkTold, wake: rt.wakeAgent, tell: rt.tellOperator, stop: rt.workDesk().Displaced}
 	}
 	return s
 }

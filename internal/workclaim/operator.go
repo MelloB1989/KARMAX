@@ -24,15 +24,41 @@ func (d *Desk) Took(ctx context.Context, got work.Claimed) error {
 	if !d.On() || !got.Won || got.Previous == nil || got.Previous.Kind == "" {
 		return nil
 	}
-	return d.stop(ctx, got.Item, *got.Previous)
+	return d.stop(ctx, got.Item, *got.Previous, got.Item.ID, fmt.Sprint(got.Item.Epoch))
 }
 
-// stop tells an owner that the item is somebody else's.
-func (d *Desk) stop(ctx context.Context, it work.Item, was work.Owner) error {
-	who := named(it.Owner)
-	return d.sendTo(ctx, Message{ID: deliveryID("stop", it.ID, fmt.Sprint(it.Epoch), named(was)), Kind: Stop, Item: it.ID, About: it.Title, Urgent: was.Kind != work.Operator,
-		Say: fmt.Sprintf("Stop working on %s: %s has it now. Change and send nothing more. Write down where you stopped, what is unfinished and what is not pushed: "+
-			"karmax work note %s \"…\".", it.ID, who, it.ID)}, was)
+// Displaced tells the owners an item lost without a claim, by a join or because
+// it was dismissed, to stop. A sweep lists such an item until this has worked;
+// one stop is one message, however often it is asked for.
+func (d *Desk) Displaced(ctx context.Context, listed work.Item) error {
+	if !d.On() {
+		return nil
+	}
+	for _, m := range listed.OwnerMoves {
+		if !m.Lost() || m.Told {
+			continue
+		}
+		if err := d.stop(ctx, listed, m.Owner, m.Item, fmt.Sprint(m.Epoch), fmt.Sprint(m.At)); err != nil {
+			return err
+		}
+	}
+	listed.Epoch = 0 // of no owner: that the item may need a new one is not settled here
+	return d.rec.MarkTold(ctx, listed)
+}
+
+// stop tells an owner that the item is somebody else's. had is the item as they
+// knew it; with when it was lost, it makes the message one.
+func (d *Desk) stop(ctx context.Context, it work.Item, was work.Owner, had string, when ...string) error {
+	what, why := it.ID, "it is not yours any more"
+	if had != it.ID {
+		what = had + ", which is part of " + it.ID + " now"
+	}
+	if it.Owner.Kind != "" {
+		why = named(it.Owner) + " has it now"
+	}
+	return d.sendTo(ctx, Message{ID: deliveryID(append([]string{"stop", had, named(was)}, when...)...), Kind: Stop, Item: it.ID, About: it.Title, Urgent: was.Kind != work.Operator,
+		Say: fmt.Sprintf("Stop working on %s: %s. Change and send nothing more. Write down where you stopped, what is unfinished and what is not pushed: "+
+			"karmax work note %s \"…\".", what, why, it.ID)}, was)
 }
 
 // Take makes an item the operator's: taken when they said so, inferred when it

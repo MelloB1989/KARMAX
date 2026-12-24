@@ -366,3 +366,26 @@ func TestARoundWhoseWorkWasTakenGoesToNobody(t *testing.T) {
 		}
 	}
 }
+
+// A task that a join left without its work reads so in its next round, once.
+func TestATaskThatLostItsWorkToAJoinIsStopped(t *testing.T) {
+	c := newClaims(t, "on", "1")
+	loser, winner := c.task(store.TaskOpen), c.task(store.TaskOpen)
+	a := c.item(work.Actor{Kind: work.Task, Session: loser.ID})
+	b := c.item(work.Actor{Kind: work.Task, Session: winner.ID})
+	if _, err := c.rt.workRecord().Join(t.Context(), a.ID, b.ID, work.Actor{Kind: work.Operator}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		c.rt.newSweeper().sweep(t.Context())
+	}
+	if got := c.taskNow(loser.ID).Progress; strings.Count(got, "Stop working on "+a.ID) != 1 {
+		t.Errorf("told %q", got)
+	}
+	if got := c.taskNow(winner.ID).Progress; strings.Contains(got, "Stop") {
+		t.Errorf("the one who has it is told %q", got)
+	}
+	if out, err := c.rt.workRecord().Sweep(t.Context(), work.Sweep{}); err != nil || len(out.Displaced) != 0 {
+		t.Errorf("%+v %v", out.Displaced, err)
+	}
+}

@@ -425,6 +425,99 @@ func TestAJoinedItemsOwnerIsNotStale(t *testing.T) {
 	}
 }
 
+// A join leaves one owner. The other is stopped, however often the sweep lists
+// the item, and the one who stays goes on under the epoch it had.
+func TestAJoinStopsOneOwnerAndKeepsTheOther(t *testing.T) {
+	r := newRig(t)
+	a, b := r.owned("e1", task), r.owned("e22", loop)
+	joined, err := r.rec.Join(t.Context(), a.ID, b.ID, work.Actor{Kind: work.Operator})
+	if err != nil {
+		t.Fatal(err)
+	}
+	displaced := func() []work.Item {
+		t.Helper()
+		out, err := r.rec.Sweep(t.Context(), work.Sweep{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Displaced
+	}
+	list := displaced()
+	if len(list) != 1 {
+		t.Fatalf("%+v", list)
+	}
+	for range 2 { // the second as if the first had died before the record was told
+		if err := r.Displaced(t.Context(), list[0]); err != nil {
+			t.Fatal(err)
+		}
+		r.restart()
+	}
+	if r.to() != "task t1 stop" || !strings.Contains(r.given[0].m.Say, a.ID) || !strings.Contains(r.given[0].m.Say, joined.ID) {
+		t.Errorf("given %s %+v", r.to(), r.given)
+	}
+	if left := displaced(); len(left) != 0 {
+		t.Errorf("still listed: %+v", left)
+	}
+	if err := r.Fresh(t.Context(), Stamp{a.ID, work.Actor{Kind: work.Task, Session: "t1", Epoch: a.Epoch}}); !errors.Is(err, work.ErrStale) {
+		t.Errorf("the stopped one's result goes out: %v", err)
+	}
+	if err := r.Fresh(t.Context(), Stamp{b.ID, work.Actor{Kind: work.Loop, Session: "l1", Epoch: b.Epoch}}); err != nil {
+		t.Errorf("the other's does not: %v", err)
+	}
+}
+
+// The owner that moves along learns its new epoch when it next asks.
+func TestAMovedOwnerGetsItsNewEpoch(t *testing.T) {
+	r := newRig(t)
+	a, b := r.owned("e1", task), r.item("e22")
+	joined, err := r.rec.Join(t.Context(), a.ID, b.ID, work.Actor{Kind: work.Operator})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := r.Begin(t.Context(), a.ID, work.Actor{Kind: work.Task, Session: "t1", Epoch: a.Epoch})
+	if err != nil || !g.Owns || g.Item != joined.ID || g.Epoch != joined.Epoch {
+		t.Errorf("%+v %v, want epoch %d of %s", g, err, joined.Epoch, joined.ID)
+	}
+	if len(r.given) != 0 {
+		t.Errorf("given %s", r.to())
+	}
+}
+
+// Stopping one owner says nothing about the item having none.
+func TestAStopDoesNotSettleANewOwner(t *testing.T) {
+	r := newRig(t)
+	a, b := r.owned("e1", task), r.owned("e22", loop)
+	if _, err := r.rec.Join(t.Context(), a.ID, b.ID, work.Actor{Kind: work.Operator}); err != nil {
+		t.Fatal(err)
+	}
+	dead := func() (out work.Swept) {
+		t.Helper()
+		var err error
+		if out, err = r.rec.Sweep(t.Context(), work.Sweep{Every: time.Minute, Alive: func(context.Context, work.Item) work.Liveness { return work.Dead }}); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	dead()
+	var out work.Swept
+	for i := 0; len(out.Ownerless) == 0 && i < 300; i++ {
+		r.clock.Add(time.Minute)
+		out = dead()
+	}
+	if len(out.Ownerless) != 1 || len(out.Displaced) != 1 {
+		t.Fatalf("%+v", out)
+	}
+	if err := r.Displaced(t.Context(), out.Displaced[0]); err != nil {
+		t.Fatal(err)
+	}
+	if out = dead(); len(out.Ownerless) != 1 || len(out.Displaced) != 0 {
+		t.Errorf("%d ownerless, %d displaced", len(out.Ownerless), len(out.Displaced))
+	}
+	if strings.Contains(r.given[0].m.Say, "nobody") {
+		t.Error(r.given[0].m.Say)
+	}
+}
+
 func TestTheOperatorTakesOver(t *testing.T) {
 	r := newRig(t)
 	it := r.owned("e1", task)
