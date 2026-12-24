@@ -31,6 +31,9 @@ ask=${KARMAX_SHIP_ASK:-10}        # for one answer
 a_day=3 rollbacks_freeze=2 misses=3 keep_exports=3 keep_databases=2 keep_lines=200
 journal=$state/ship-journal ledger=$state/ships.jsonl current=$state/ship-current
 frozen=$state/ship-frozen paused=$state/ship-paused
+# Its hooks inherit these. One that starts this script again, by a wrong
+# setting, would go round without end; only the guard is started from here.
+within=${KARMAX_SHIP_PID:+${KARMAX_SHIP_GUARD:-ship}}
 export KARMAX_SHIP_PID=$$
 
 say() { printf 'karmax-ship: %s\n' "$*" >&2; }
@@ -376,6 +379,10 @@ done_with() {
 work='' swapping='' stopped='' why='' pid=''
 cmd=${1:-}
 [ $# -gt 0 ] && shift
+case $within:$cmd in
+  :* | ship:guard) ;;
+  *) fail 1 "this was started by karmax-ship itself, from one of its hooks" ;;
+esac
 case $cmd in
   ship | adopt)
     [ "${KARMAX_SELFSHIP:-}" = 1 ] || fail 2 "off; KARMAX_SELFSHIP is not 1"
@@ -408,6 +415,7 @@ case $cmd in
     ;;
   guard)
     # Started by ship. Gets the lock when that has ended, however it did.
+    export KARMAX_SHIP_GUARD=guard
     exec 9> "$state/ship-lock"
     echo ready
     exec > /dev/null

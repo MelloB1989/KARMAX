@@ -1,3 +1,5 @@
+//go:build linux
+
 package ship
 
 import (
@@ -8,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The hooks that are supplied, tried against commands that only pretend: no
@@ -102,6 +105,22 @@ func TestTheSuppliedHooksBringTheOldOneBack(t *testing.T) {
 	}
 }
 
+// The hook that tells, set as the program that it calls.
+func TestAHookThatIsSetToCallItselfStops(t *testing.T) {
+	t.Parallel()
+	f := supplied(t)
+	tell := filepath.Join(f.dir, "supplied/tell")
+	w, err := os.Create(filepath.Join(f.dir, "said"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	code, inTime := alone(5*time.Second, append(f.env, "KARMAX_SHIP_TELL="+tell), w, tell, "hello")
+	if code == 0 || !inTime || strings.Count(f.file("state/ship-told.log"), "hello") != 1 || !strings.Contains(f.file("said"), "look at the settings") {
+		t.Errorf("exit %d, in time %v, said %q, logged %q", code, inTime, f.file("said"), f.file("state/ship-told.log"))
+	}
+}
+
 // A checkout that is not exactly the revision is not built from.
 func TestABuildFromAChangedCheckoutIsRefused(t *testing.T) {
 	t.Parallel()
@@ -147,7 +166,7 @@ func TestTheUnitAndThePageFitTheFiles(t *testing.T) {
 	names, _ := filepath.Glob("hooks/*")
 	for _, name := range names {
 		for _, m := range regexp.MustCompile(`\$\{?(KARMAX_\w+)`).FindAllStringSubmatch(read(name), -1) {
-			if !settings[m[1]] {
+			if !settings[m[1]] && m[1] != "KARMAX_SHIP_HOOK" { // the hooks' own mark
 				t.Errorf("%s reads %s, which the example does not have", name, m[1])
 			}
 		}

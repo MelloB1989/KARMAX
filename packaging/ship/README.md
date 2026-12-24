@@ -96,6 +96,9 @@ place.
 |`healthy`|succeeds when it answers|
 |`tell TEXT`|reaches the operator without the daemon, which may be down|
 
+No hook may start `karmax-ship`, which refuses, and the hooks in `hooks/` refuse
+to start each other: a wrong setting could otherwise go round without end.
+
 Run it outside the daemon's own process group: a ship started from a turn would
 wait for that turn. In a systemd unit, set `KillMode=process`, or the second
 process ends with the first. After a power cut run `karmax-ship recover` before the
