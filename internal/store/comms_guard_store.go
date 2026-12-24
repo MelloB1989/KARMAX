@@ -8,6 +8,12 @@ import (
 	"time"
 )
 
+// claimEnd is when a claim of ttl made now ends, in the whole seconds the
+// store keeps: rounded up, so a claim never ends sooner than it was asked for.
+func claimEnd(ttl time.Duration) string {
+	return time.Now().Add(ttl + time.Second - time.Nanosecond).UTC().Format("2006-01-02 15:04:05")
+}
+
 // KVClaim takes a key for the caller alone: it writes value only when the key
 // is absent or its time has passed, and reports whether this caller won. Two
 // processes claiming one key over one database never both win: the claim is a
@@ -37,7 +43,7 @@ WHERE grp = ? AND key = ? AND expires_at IS NOT NULL AND expires_at <= datetime(
 	}
 	var expires any
 	if ttl > 0 {
-		expires = time.Now().Add(ttl).UTC().Format("2006-01-02 15:04:05")
+		expires = claimEnd(ttl)
 	}
 	res, err := s.exec(`
 INSERT OR IGNORE INTO kv_memory (grp, key, value, expires_at, created_at, updated_at)
@@ -120,7 +126,7 @@ func (s *Store) KVReplaceIf(group, key, claim, value string, ttl time.Duration) 
 	defer s.mu.Unlock()
 	var expires any
 	if ttl > 0 {
-		expires = time.Now().Add(ttl).UTC().Format("2006-01-02 15:04:05")
+		expires = claimEnd(ttl)
 	}
 	res, err := s.exec(`UPDATE kv_memory SET value = ?, expires_at = ?, updated_at = datetime('now')
 WHERE grp = ? AND key = ? AND value LIKE ?`, value, expires, group, key, claimLike(claim))

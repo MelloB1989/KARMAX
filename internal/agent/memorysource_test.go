@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
@@ -32,6 +33,11 @@ func TestATurnIsTheOperatorsOnlyInTheirOwnChat(t *testing.T) {
 	}
 	if a.memorySource(bus.Event{Kind: bus.EventWebhookFired, Payload: map[string]any{"channel_id": "15550100001"}}).Asker().Operator {
 		t.Error("an event that only names their chat")
+	}
+	unproven := msg("15550100001@s.whatsapp.net")
+	unproven.Payload[comms.PayloadSenderUnverified] = true
+	if a.memorySource(unproven).Asker().Operator {
+		t.Error("a sender nobody proved")
 	}
 }
 

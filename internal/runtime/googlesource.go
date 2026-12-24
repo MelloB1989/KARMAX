@@ -630,7 +630,7 @@ func (rt *KarmaxRuntime) googleToolsForEvent(evt bus.Event) []tools.Tool {
 		}
 		return nil
 	}
-	if isOperatorTurn(evt, rt.isOperatorChat) {
+	if isOperatorTurn(evt, rt.fromOperator) {
 		return googleacct.Tools(g.client, g.loc, "", g.sent)
 	}
 	return nil

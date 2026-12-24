@@ -2,11 +2,14 @@ package chatmemory
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -23,6 +26,8 @@ type Turn struct {
 	Text    string
 	At      time.Time
 	Cwd     string
+
+	off int64 // where its line starts in the file
 }
 
 // Transcript is one session file, read.
@@ -81,13 +86,88 @@ func ReadTranscript(path string) (Transcript, error) {
 }
 
 // reading is how far a transcript was read. Claude Code only adds to the end
-// of one, so a file that grew is read on from there.
+// of one, so a file that grew is read on from there. tr.Turns loses those that
+// were used.
 type reading struct {
 	tr   Transcript
-	info os.FileInfo // the file when it was read; nil: never
+	info os.FileInfo // the file when this process read it; nil: it did not
+	size int64       // the file's then
 	off  int64       // after the last whole line
+	mark string      // markOf the file at off
 	cwd  string
-	seen int // turns found so far; tr.Turns loses those that were used
+	kept place // as last stored
+}
+
+// place is how far a transcript is done with, for the next start of KARMAX:
+// every turn before Off is in memory, dropped, or older than capture looks.
+type place struct {
+	Path string `json:"path"`
+	Chat string `json:"chat"`
+	Off  int64  `json:"off"`
+	// Size and Mark tell that it is still the same file: shorter, or with
+	// other words at its start or before Off, it is read from the start.
+	Size int64  `json:"size"`
+	Mark string `json:"mark"`
+	// After is the cursor all before Off had passed.
+	After Cursor `json:"after"`
+	// What was read before Off and still counts after it.
+	First      string `json:"first,omitempty"`
+	Entrypoint string `json:"entrypoint,omitempty"`
+	Cwd        string `json:"cwd,omitempty"`
+}
+
+const markSize = 4 << 10
+
+// markOf is a hash of the first bytes of a file and of those before off.
+func markOf(f io.ReaderAt, off int64) (string, error) {
+	h := sha256.New()
+	for _, from := range []int64{0, max(0, off-markSize)} {
+		if _, err := io.Copy(h, io.NewSectionReader(f, from, min(off, markSize))); err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// goOn is the reading of a file that was read up to p before a restart.
+func (r *reading) goOn(p place) {
+	r.off, r.size, r.mark, r.cwd, r.kept = p.Off, p.Size, p.Mark, p.Cwd, p
+	r.tr.First, r.tr.Entrypoint = p.First, p.Entrypoint
+}
+
+// place is how far the file is done with once after has passed, false when
+// there is nothing to store: it is stored already, or the file is not the one
+// that was read.
+func (r *reading) place(path, chat string, after Cursor) (place, bool) {
+	r.pass(after)
+	p := place{Path: path, Chat: chat, Off: r.off, Size: r.size, Mark: r.mark, After: after,
+		First: r.tr.First, Entrypoint: r.tr.Entrypoint, Cwd: r.cwd}
+	if len(r.tr.Turns) > 0 {
+		// Cwd is the turn's own, which is that of the lines before it or newer.
+		p.Off, p.Cwd = r.tr.Turns[0].off, r.tr.Turns[0].Cwd
+	}
+	if p.Off == 0 || p.Off == r.kept.Off && p.Size == r.kept.Size && p.Chat == r.kept.Chat && (p.Off != r.off || p.Mark == r.kept.Mark) {
+		return p, false
+	}
+	if p.Off != r.off {
+		f, err := os.Open(path)
+		if err != nil {
+			return p, false
+		}
+		defer f.Close()
+		if now, err := markOf(f, r.off); err != nil || now != r.mark {
+			return p, false
+		}
+		if p.Mark, err = markOf(f, p.Off); err != nil {
+			return p, false
+		}
+	}
+	return p, true
+}
+
+// pass drops the turns a cursor has passed.
+func (r *reading) pass(after Cursor) {
+	r.tr.Turns = slices.DeleteFunc(r.tr.Turns, func(t Turn) bool { return after.Passed(Message{ID: t.ID, At: t.At}) })
 }
 
 // asIs reports a file nobody wrote to since it was read.
@@ -98,9 +178,8 @@ func (r *reading) asIs(info os.FileInfo) bool {
 // next is the reading to go on with: this one if the file only grew, else a
 // new one from its start.
 func (r *reading) next(f *os.File, info os.FileInfo) *reading {
-	last := []byte{0}
-	if r.info != nil && r.off > 0 && os.SameFile(r.info, info) && info.Size() > r.info.Size() {
-		if _, err := f.ReadAt(last, r.off-1); err == nil && last[0] == '\n' {
+	if r.off > 0 && info.Size() >= r.size {
+		if now, err := markOf(f, r.off); err == nil && now == r.mark {
 			return r
 		}
 	}
@@ -127,13 +206,17 @@ func (r *reading) more(path string) error {
 		line, size, err := readLine(b)
 		if errors.Is(err, io.EOF) {
 			n.tr.Cut = len(strings.TrimSpace(string(line))) > 0
-			n.info = info
+			n.info, n.size = info, info.Size()
+			if n.mark, err = markOf(f, n.off); err != nil {
+				return err
+			}
 			*r = *n
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+		at := n.off
 		n.off += size
 		var rec transcriptRecord
 		if len(line) > maxLine || json.Unmarshal(line, &rec) != nil {
@@ -146,8 +229,8 @@ func (r *reading) more(path string) error {
 			n.tr.Entrypoint = rec.Entrypoint
 		}
 		if t, ok := turnOf(rec, n.tr.ID, n.cwd); ok {
+			t.off = at
 			n.tr.Turns = append(n.tr.Turns, t)
-			n.seen++
 			if n.tr.First == "" {
 				n.tr.First = t.Session
 			}

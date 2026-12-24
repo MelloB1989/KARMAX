@@ -11,7 +11,7 @@ import (
 )
 
 func chatEvent(chat string, n int) bus.Event {
-	return bus.NewEvent(bus.EventCommsMessage, "a", map[string]any{"channel_id": chat, "n": n})
+	return bus.NewEvent(bus.EventCommsMessage, "a", map[string]any{"channel_id": chat, "channel_type": "whatsapp", "n": n})
 }
 
 // The bug: one slow event made the agent deaf to every other chat.

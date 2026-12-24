@@ -14,7 +14,8 @@ Everything stays off until its switch is set, and with none set nothing is read,
   questions against 81%), so it is there to measure with.
 - `UseNotes` with `KARMAX_WORK=on` and the outbox, scopes or reconcile switch. Without notes, what `memory.ingest` is told
   to keep for some days goes under `incidents/`, one document for each subject and last day: GitLoom ends nothing
-  elsewhere, ends a document as a whole, and counts a TTL from the day the memory is about.
+  elsewhere, ends a document as a whole, and counts a TTL from the day the memory is about. That, and counting the TTL so
+  that a memory ends when it was told to and keeps its end when written again, is with `KARMAX_MEMORY_RECONCILE` only.
 - Capture: `KARMAX_MEMORY_CAPTURE=1`, every 20 minutes. Auto-memory files: `KARMAX_MEMORY_AUTOFILES=1`, in the same loop.
 - Folding: `KARMAX_WORK=on`, one step a minute.
 
@@ -32,6 +33,10 @@ Everything stays off until its switch is set, and with none set nothing is read,
 ## 3. An unchanged transcript costs a stat
 
 - `SessionSource` keeps an offset for each file; `sessionconsult.Config.Cache` does the same for listing.
+- Across restarts it is in the database (`place`, group `memory-capture-files`, 30 days), stored after the facts and the
+  cursor. A file that is shorter, or whose first or last 4 KiB before the offset changed, is read from its start, as is one
+  whose cursor is gone. The model was never asked twice: the cursor of each session, in the database too, prevents that.
+- All files of one name are read, and every session of the last 72 hours is listed, not only the newest 200.
 
 ## 4. Folding again replaces
 

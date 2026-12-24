@@ -791,7 +791,7 @@ func (k *loopKit) source() memory.Source {
 	evt := bus.Event{Kind: bus.EventKind(kind), Payload: k.trigger.Payload}
 	s := memory.SourceOf(evt)
 	if evt.Kind == bus.EventCommsMessage {
-		s.Operator = operatorsOwnChat(s.Chat) && !memory.SenderUnverified(evt.Payload)
+		s.Operator = k.inOperatorsOwnChat() && k.triggerFromOperator()
 	}
 	return s
 }

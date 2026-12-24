@@ -135,3 +135,19 @@ func TestOnlyTheClaimsHolderChangesIt(t *testing.T) {
 		t.Fatal("the holder could not delete it")
 	}
 }
+
+// The store keeps whole seconds: a claim lasts at least as long as was asked
+// for, whatever part of a second it was made in.
+func TestAClaimNeverEndsEarly(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		before := time.Now()
+		end, err := time.Parse("2006-01-02 15:04:05", claimEnd(time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lasts := end.Sub(before); lasts < time.Second || lasts > 2*time.Second+100*time.Millisecond {
+			t.Fatalf("a claim of 1s made at %s lasts %s", before.Format("05.000"), lasts)
+		}
+		time.Sleep(23 * time.Millisecond)
+	}
+}

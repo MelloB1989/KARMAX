@@ -123,7 +123,7 @@ func TestAnUnknownOutcomeOutlivesTheWindow(t *testing.T) {
 	if err := m.Register(ch, "agent"); err != nil {
 		t.Fatal(err)
 	}
-	m.SetOperatorChats("wa", []string{"operator-chat"})
+	m.SetOperatorChats("wa", []string{"15550001111"})
 	ch.sendErr = ErrUnknownOutcome
 	_ = m.Send("wa", "C1", "your order shipped")
 	if err := m.Send("wa", "C1", "your order shipped"); !errors.Is(err, ErrUnknownOutcome) {
@@ -148,7 +148,7 @@ func TestAnUnknownOutcomeOutlivesTheWindow(t *testing.T) {
 	m.SweepUnknown()
 	notices := 0
 	for _, sm := range ch.sent {
-		if sm.target == "operator-chat" {
+		if sm.target == "15550001111" {
 			notices++
 		} else {
 			t.Fatalf("resent blindly: %+v", sm)

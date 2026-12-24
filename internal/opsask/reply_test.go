@@ -96,6 +96,8 @@ func TestFromOperator(t *testing.T) {
 		{"channel vouches", wa, comms.Message{ChannelID: "elsewhere", Metadata: map[string]any{"sender_is_operator": true}}, true},
 		{"operator's own chat", wa, comms.Message{ChannelID: "15550100001@s.whatsapp.net", SenderID: "15550100001"}, true},
 		{"someone else's chat", wa, comms.Message{ChannelID: "15550100009@s.whatsapp.net", SenderID: "15550100009"}, false},
+		{"no token on the channel", gchat, comms.Message{ChannelID: "spaces/DDDD", SenderID: "users/1001", SenderUnverified: true}, false},
+		{"no token, the operator's own chat", wa, comms.Message{ChannelID: "15550100001", SenderUnverified: true}, false},
 		{"a group never vouches", wa, comms.Message{ChannelID: "15550100001", Metadata: map[string]any{"is_group": true, "sender_is_operator": true}}, false},
 	}
 	for _, tt := range tests {

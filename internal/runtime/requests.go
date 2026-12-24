@@ -394,6 +394,7 @@ func (rt *KarmaxRuntime) chatRequest(conversationID, message string) *agent.Requ
 	req := agent.NewRequest("chat-"+uuid.New().String(), agent.RequestChat)
 	req.Text, req.Asked, req.AgentID = message, message, rt.loopDefaultAgent
 	req.Where = "the operator, in the KARMAX app (conversation " + conversationID + ")"
+	req.Operator = true
 	if _, err := rt.store.StartAgentTurn(store.AgentTurn{
 		ID: "turn-" + req.ID, AgentID: req.AgentID, EventID: req.ID, EventKind: req.Kind,
 		EventJSON: req.JSON(), Attempt: 1, StartedAt: req.Started,
