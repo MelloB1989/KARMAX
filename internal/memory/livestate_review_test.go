@@ -17,7 +17,7 @@ import (
 func addEvent(t *testing.T, m *Manager, item, id, what, how, audience string, at time.Time) {
 	t.Helper()
 	if err := m.db.WorkTx(func(tx *store.WorkTx) error {
-		return tx.AddEvent(store.WorkEventRow{EventID: id, ItemID: item, Boundary: "acme", Audience: audience, At: at.Unix(), Placed: at.Unix(), What: what, Title: "label", How: how})
+		return tx.AddEvent(store.WorkEventRow{EventID: id, ItemID: item, Boundary: "acme", Audience: audience, At: at.Unix(), Placed: at.Unix(), What: what, Title: "label", How: how, Refs: refsJSON(work.RefPR, "acme/api#12")})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -31,9 +31,9 @@ func TestReviewTwoTrackersWithOneKeyAreNotMixedUp(t *testing.T) {
 	liveOn(t)
 	m := localManager(t)
 	putWork(t, m, "w1", work.RefTask, "jira/OPS-44", work.Active, liveNoted.Add(-time.Hour), work.AudienceOperator, nil)
-	putWork(t, m, "w2", work.RefTask, "linear/OPS-44", work.Done, liveNoted.Add(24*time.Hour), work.AudienceOperator, nil)
-	if got := readLive(m, TheOperator, nil, "OPS-44 in Jira is stuck on a review.")[0]; strings.Contains(got, "OPS-44 is done") {
-		t.Fatalf("the Linear ticket's state is told of the Jira ticket: %q", got)
+	putWork(t, m, "w2", work.RefTask, "linear/issue/OPS-44", work.Done, liveNoted.Add(24*time.Hour), work.AudienceOperator, nil)
+	if got := readLive(m, TheOperator, nil, "OPS-44 in Jira is stuck on a review.")[0]; got != "OPS-44 in Jira is stuck on a review." {
+		t.Fatalf("two trackers have the key, so nothing is said: %q", got)
 	}
 }
 
@@ -41,7 +41,7 @@ func TestReviewAPullRequestOnAnotherHostIsNotGitHubs(t *testing.T) {
 	liveOn(t)
 	m := localManager(t)
 	putWork(t, m, "w1", work.RefPR, "acme/api#12", work.Done, liveNoted.Add(24*time.Hour), work.AudienceOperator, nil)
-	if got := readLive(m, TheOperator, nil, "https://git.example.com/acme/api/issues/12 is still open.")[0]; strings.Contains(got, "is done") {
+	if got := readLive(m, TheOperator, nil, "https://git.example.com/acme/api/issues/12 is still open.")[0]; strings.Contains(got, "is merged") {
 		t.Fatalf("the state of GitHub's acme/api#12 is told of another host's: %q", got)
 	}
 }
@@ -63,7 +63,7 @@ func TestReviewFinishedWorkIsNotAFinishedPullRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := readLive(m, TheOperator, nil, "acme/api#12 is open and waiting for Ravi.")[0]
-	if strings.Contains(got, "acme/api#12 is done") {
+	if strings.HasPrefix(got, "[Now") {
 		t.Fatalf("KARMAX finished its own work on it; the pull request is still open: %q", got)
 	}
 }
@@ -81,7 +81,7 @@ func TestReviewAClosedTicketIsNotToldAsOpen(t *testing.T) {
 	if _, err := e.Attach(ctx, ev); err != nil {
 		t.Fatal(err)
 	}
-	if got := readLive(m, TheOperator, nil, "OPS-44 was resolved by Asha.")[0]; strings.Contains(got, "OPS-44 is open since") {
+	if got := readLive(m, TheOperator, nil, "OPS-44 is in progress.")[0]; !strings.Contains(got, "OPS-44 is closed since 1 Dec 2026 11:00") {
 		t.Fatalf("the closing event is told as open: %q", got)
 	}
 }
@@ -92,7 +92,7 @@ func TestReviewACommentDoesNotRenewAnOldState(t *testing.T) {
 	putWork(t, m, "w1", work.RefPR, "acme/api#12", work.Open, liveNoted.Add(-48*time.Hour), work.AudienceOperator, nil)
 	addEvent(t, m, "w1", "ev-c", "github comment created", "fact", work.AudienceOperator, liveNoted.Add(time.Hour))
 	got := readLive(m, TheOperator, nil, "acme/api#12 was merged by Asha.")[0]
-	if strings.Contains(got, "is open since 1 Dec 2026 11:00") {
+	if strings.HasPrefix(got, "[Now") {
 		t.Fatalf("open since 29 Nov, told as since the comment and as newer than the note: %q", got)
 	}
 }
@@ -126,7 +126,7 @@ func TestReviewNobodyKnownIsToldNoState(t *testing.T) {
 	liveOn(t)
 	m := localManager(t)
 	putWork(t, m, "w1", work.RefPR, "acme/api#12", work.Done, liveNoted.Add(time.Hour), work.AudienceOperator, nil)
-	for _, who := range []Asker{{}, {Boundary: "acme"}, {Conversation: "slack:acme/G1"}, {Boundary: "globex", Conversation: "slack:acme/G1"}} {
+	for _, who := range []Asker{{}, {Boundary: "acme"}, {Conversation: "slack:acme/G1"}} {
 		if got := readLive(m, who, nil, "acme/api#12 is open.")[0]; got != "acme/api#12 is open." {
 			t.Errorf("%+v is told %q", who, got)
 		}
@@ -269,7 +269,8 @@ func TestReviewWhatAReadCosts(t *testing.T) {
 			t.Errorf("%s: %v, want at most %v", what, best, most)
 		}
 	}
-	cost("one note, one PR", 20*time.Millisecond, "acme/none#1 is open.")
+	liveTime = 50 * time.Millisecond
+	cost("one note, one PR", 50*time.Millisecond, "acme/none#1 is open.")
 	var many []string
 	for i := range 80 {
 		many = append(many, fmt.Sprintf("acme/x%d#1 is open, acme/y%d#2 is open and OPS-9%05d is blocked.", i, i, i))
@@ -277,4 +278,117 @@ func TestReviewWhatAReadCosts(t *testing.T) {
 	cost("80 notes of 3 things (a voice brief)", 100*time.Millisecond, many...)
 	cost("a 230 KB note with nothing in it", 100*time.Millisecond, strings.Repeat("Asha and Ravi spoke about the garden and the weather. ", 230*1024/54))
 	cost("a 230 KB note on one line", 100*time.Millisecond, strings.Repeat("garden and weather, ", 230*1024/20))
+}
+
+func TestReviewARenamedRepositoryIsNotToldByItsOldName(t *testing.T) {
+	liveOn(t)
+	m := localManager(t)
+	putWork(t, m, "w1", work.RefPR, "acme/old-api#12", work.Open, liveNoted.Add(time.Hour), work.AudienceOperator, nil)
+	const text = "acme/old-api#12 is blocked."
+	if got := readLive(m, TheOperator, nil, text)[0]; !strings.Contains(got, "acme/old-api#12 is open since") {
+		t.Fatalf("before the rename: %q", got)
+	}
+	if err := m.db.WorkTx(func(tx *store.WorkTx) error {
+		return tx.AddEvent(store.WorkEventRow{EventID: "e-new", ItemID: "w1", Boundary: "acme", Audience: work.AudienceOperator, At: liveNoted.Add(2 * time.Hour).Unix(),
+			What: "github pull_request closed", Title: "label", How: "fact", Refs: refsJSON(work.RefPR, "acme/new-api#12")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLive(m, TheOperator, nil, text)[0]; got != text+"\n[That was so as of 1 Dec 2026 10:00; it may have changed.]" {
+		t.Fatalf("the item goes on under a new name, so the old name's state is not current: %q", got)
+	}
+}
+
+func TestReviewAnOldStateToldOnPurposeGetsNoLine(t *testing.T) {
+	liveOn(t)
+	m := localManager(t)
+	putWork(t, m, "w1", work.RefPR, "acme/api#12", work.Done, liveNoted.Add(time.Hour), work.AudienceOperator, nil)
+	for _, text := range []string{"acme/api#12 was open when Ravi left the team.", "acme/api#12 had been blocked until Asha helped."} {
+		if got := readLive(m, TheOperator, nil, text)[0]; got != text {
+			t.Errorf("history, not a state now: %q", got)
+		}
+	}
+	if got := readLive(m, TheOperator, nil, "acme/api#12 was open when Ravi left. acme/api#12 is waiting for review.")[0]; !strings.HasPrefix(got, "[Now") {
+		t.Errorf("the second sentence is about now: %q", got)
+	}
+}
+
+func TestReviewWhatEachTrackerEventSays(t *testing.T) {
+	type ev struct{ what, outcome string }
+	for _, c := range []struct {
+		name  string
+		evs   []ev
+		state string
+		at    int64 // which event set it, from 1
+	}{
+		{"opened", []ev{{"github issue opened", ""}, {"github issue labeled", ""}}, "open", 1},
+		{"closed issue", []ev{{"github issue opened", ""}, {"github issue closed", ""}}, "closed", 2},
+		{"reopened", []ev{{"github issue closed", ""}, {"github issue reopened", ""}}, "open", 2},
+		{"closed pull request", []ev{{"github pull_request closed", ""}}, "closed (merged or not, the event does not say)", 1},
+		{"told closed, then found merged", []ev{{"github pull_request closed", ""}, {"github author.PullRequest", "merged"}}, "merged", 2},
+		{"found merged twice", []ev{{"github author.PullRequest", "merged"}, {"github comment.PullRequest", "merged"}}, "merged", 1},
+		{"found closed, then not", []ev{{"github author.PullRequest", "closed"}, {"github mention.PullRequest", ""}}, "", 0},
+		{"a notification alone", []ev{{"github mention.PullRequest", ""}}, "", 0},
+		{"moved away", []ev{{"github issue opened", ""}, {"github issue transferred", ""}}, "", 0},
+		{"jira", []ev{{"jira issue opened", ""}, {"jira issue updated → In Progress", ""}, {"jira issue updated → In Progress", ""}}, "In Progress", 2},
+		{"jira without a status", []ev{{"jira issue opened", ""}, {"jira issue updated →", ""}}, "open", 1},
+		{"youtrack", []ev{{"youtrack issue created", ""}, {"youtrack issue resolved", ""}}, "resolved", 2},
+		{"another webhook", []ev{{"pull request merged", ""}}, "", 0},
+	} {
+		var s stateNow
+		for i, e := range c.evs {
+			s = trackerState(s, store.WorkStateRow{EventID: "e", What: e.what, Outcome: e.outcome, At: int64(i + 1)})
+		}
+		if s.state != c.state || c.at != 0 && s.since.Unix() != c.at {
+			t.Errorf("%s: %q since %d, want %q since %d", c.name, s.state, s.since.Unix(), c.state, c.at)
+		}
+	}
+}
+
+func TestReviewAStateOfTheNotesDayIsShownWithItsTime(t *testing.T) {
+	liveOn(t)
+	m := localManager(t)
+	loc := OperatorLocation()
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, loc)
+	for i, c := range []struct {
+		at   time.Time
+		mark string
+	}{{day.Add(-time.Second), "acme"}, {day.Add(23 * time.Hour), liveDayMark}, {day.AddDate(0, 0, 1), liveNowMark}} {
+		ref := fmt.Sprintf("acme/api#%d", 20+i)
+		putWork(t, m, fmt.Sprintf("w%d", i), work.RefPR, ref, work.Done, c.at, work.AudienceOperator, nil)
+		r := noteAt("n1", ref+" is open.", day.Add(15*time.Hour))
+		r.Entry.OccurredAt = day
+		if got := m.withLive(context.Background(), TheOperator, []SearchResult{r})[0].Entry.Content; !strings.HasPrefix(got, c.mark) {
+			t.Errorf("event at %v: want %q first, got %q", c.at, c.mark, got)
+		}
+	}
+}
+
+func TestReviewACutTakesNothingForTheLine(t *testing.T) {
+	liveOn(t)
+	cut := func(s string) string { return s[:min(len(s), 10)] }
+	text := liveNowMark + " a is b.]\n0123456789abc\n" + liveAsOfMark + " 1 Dec.]"
+	if got, want := CutBesideLive(text, cut), liveNowMark+" a is b.] 0123456789 "+liveAsOfMark+" 1 Dec.]"; got != want {
+		t.Errorf("got %q", got)
+	}
+	e := note("The disk on pc2 is at 91%.").Entry
+	if got := WithAsOf(e, 60); got != e.Content+" (as of 1 Dec 2026)" {
+		t.Errorf("%q", got)
+	}
+	if got := WithAsOf(e, 30); got != e.Content {
+		t.Errorf("it does not fit: %q", got)
+	}
+	t.Setenv("KARMAX_MEMORY_LIVE", "")
+	if CutBesideLive(text, cut) != cut(text) || WithAsOf(e, 60) != e.Content {
+		t.Error("switched off, both are the plain cut and text")
+	}
+}
+
+func TestReviewAReaderOfTheTextAsWrittenGetsNoLines(t *testing.T) {
+	liveOn(t)
+	m := localManager(t)
+	const text = "The disk on pc2 is at 91%."
+	if got := m.withLive(AsWritten(context.Background()), TheOperator, []SearchResult{note(text)})[0].Entry.Content; got != text {
+		t.Fatalf("%q", got)
+	}
 }

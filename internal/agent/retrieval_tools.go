@@ -115,7 +115,7 @@ func (t *memSearchTool) Execute(ctx context.Context, in map[string]any) (tools.T
 			found++
 			sb.WriteString(fmt.Sprintf("- [%s | stored %s] (%.0f%%) %s\n",
 				scopeLabel(t.scopes, m), humanAge(r.Entry.CreatedAt), r.Score*100,
-				oneLine(r.Entry.Content, 260)))
+				memory.CutBesideLive(r.Entry.Content, func(s string) string { return oneLine(s, 260) })))
 		}
 	}
 
@@ -181,7 +181,7 @@ func (t *memRecentTool) Execute(ctx context.Context, in map[string]any) (tools.T
 	}
 	var sb strings.Builder
 	for _, e := range entries {
-		sb.WriteString(fmt.Sprintf("- [stored %s] %s\n", humanAge(e.CreatedAt), oneLine(e.Content, 240)))
+		sb.WriteString(fmt.Sprintf("- [stored %s] %s\n", humanAge(e.CreatedAt), oneLine(memory.WithAsOf(e, 240), 240)))
 	}
 	return tools.SuccessResult(sb.String()), nil
 }

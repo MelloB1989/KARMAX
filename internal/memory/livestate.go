@@ -4,22 +4,27 @@ package memory
 //
 // Memory rightly holds what was said then. When a memory a reader returns
 // speaks of the state of something that keeps changing, the reader puts one
-// line beside it:
+// line beside it. A wrong state is worse than none, so:
 //
-//   - a work item with a number (a PR or issue, a ticket, the item the memory
-//     came from) that KARMAX's own record knows something newer about: that
-//     state, since when and from which event, before the memory;
+//   - the state of a pull request, an issue or a ticket is told only when its
+//     tracker told KARMAX's own record: a settled event about exactly that
+//     ref which says the state (trackerState). Where KARMAX's own work on it
+//     stands is not its state. When it is newer than the memory it comes
+//     before it, with since when and from which event;
 //   - otherwise, and for a measured value (a number with a unit: a disk, a
 //     balance), a line after it that it was so as of then, naming the tools
-//     this session has that only read and can look it up now.
+//     this session has that only read and can look it up now;
+//   - a key that several trackers have, or a state of the past told on
+//     purpose, gets no line.
 //
 // What counts is decided by structure only, never by a model or by names: a
-// ref the record knows or a GitHub repository#number in a sentence that
-// speaks of a state, a value with a unit where it stands or when. A sentence
-// that states a decision, a rule, a limit or something recurring is lasting
-// and gets no line. The lines obey the same audience rule as memories do, whatever the
-// scopes: the state of an item is told only to whoever may see its newest
-// event. Nothing here calls outside KARMAX.
+// ref the record knows or a repository#number in a sentence that speaks of a
+// state, a value with a unit where it stands or when. A sentence that states
+// a decision, a rule, a limit or something recurring is lasting and gets no
+// line. An event is told only to whoever may see it, whatever the scopes, and
+// what is hidden looks like what is unknown. Nothing here calls outside
+// KARMAX, and all of it has liveTime: a read that is out of time is answered
+// without lines.
 
 import (
 	"context"
@@ -49,17 +54,24 @@ func LiveFromEnv() bool {
 	return false
 }
 
-// The limits of one read: lines, and characters (about 4 to a token).
+// The limits of one read: lines, characters (about 4 to a token), and refs
+// looked up. A sentence longer than liveSentenceMost is no sentence.
 const (
 	liveThingsPerMemory = 3
 	liveLinesMost       = 6
 	liveLineChars       = 240
 	liveCharsMost       = 1000
+	liveLookedUpMost    = 24
+	liveSentenceMost    = 2000
 )
+
+// liveTime is the most one read spends on its lines. Tests change it.
+var liveTime = 50 * time.Millisecond
 
 // How the added lines begin, so a memory read twice gets them once.
 const (
 	liveNowMark  = "[Now, from KARMAX's own record, newer than the memory below:"
+	liveDayMark  = "[From KARMAX's own record, of the same day as the memory below:"
 	liveAsOfMark = "[That was so as of"
 )
 
@@ -77,9 +89,18 @@ func readersFrom(ctx context.Context) []string {
 	return names
 }
 
+type asWrittenKey struct{}
+
+// AsWritten makes reads under ctx return memories without added lines, for a
+// reader that works on their text.
+func AsWritten(ctx context.Context) context.Context {
+	return context.WithValue(ctx, asWrittenKey{}, true)
+}
+
 var (
-	// A GitHub pull request or issue: owner/name#12, or its URL.
-	livePR = regexp.MustCompile(`(?i)(?:\bgithub\.com/)?\b([a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9._-]{0,99})(?:#|/pull/|/issues/)([0-9]{1,7})\b`)
+	// A pull request or issue: owner/name#12, or its URL. A host makes it that
+	// host's; without one it is GitHub's.
+	livePR = regexp.MustCompile(`(?i)(?:\b([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::[0-9]+)?/)?\b([a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9._-]{0,99})(?:#|/pull/|/issues/)([0-9]{1,7})\b`)
 	// A tracker's key, ABC-123. Counted only when the record knows it.
 	liveTicket = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,9}-[0-9]{1,7})\b`)
 	// A value with a unit: a share, a size, a temperature or money.
@@ -91,24 +112,24 @@ var (
 	liveReading = regexp.MustCompile(`(?i)\b(?:at|was|were|came to|reached|hit|rose to|fell to|dropped to|down to|up to|stands at|now|currently|today|yesterday|tonight|this (?:morning|afternoon|evening|week)|on (?:mon|tues|wednes|thurs|fri|satur|sun)day|used|free|left|remaining|full)\b|\b[0-9]{1,2}:[0-9]{2}\b|\b20[0-9]{2}-[0-9]{2}-[0-9]{2}\b`)
 	// What makes a mention of a work item speak of its state.
 	liveStateWord = regexp.MustCompile(`(?i)\b(?:open|opened|closed|merged|review\w*|waiting|blocked|stuck|fail\w*|pass\w*|approved|draft|pending|done|progress|still|fixed|resolved|reopened|landed|shipped|broken)\b`)
-	liveSentence  = regexp.MustCompile(`[.!?;\n]+(?:\s|$)`)
+	// What tells of a state of the past on purpose: "was open when Ravi left".
+	livePast = regexp.MustCompile(`(?i)\b(?:was|were|had been|used to be)\b.*\b(?:when|while|before|until|at the time|back then|in those days)\b`)
 )
 
 // liveThing is one changing thing a memory speaks of.
 type liveThing struct {
 	kind   string // work.RefPR, work.RefTask, "item" or "measure"
-	key    string // the ref, the item id, or the value as written
+	key    string // the ref, the item id, or the memory and the value
 	system string // whose tools can look it up: "github", a tracker, a channel
 }
 
-// stateNow is the newest the record knows about an item.
+// stateNow is what the tracker last said of a thing.
 type stateNow struct {
-	name   string
-	status work.State
-	since  time.Time
-	what   string
-	event  string
-	system string // whose tools can look it up
+	state    string // "" when the record holds none
+	since    time.Time
+	reported bool // since is when it was first seen so, not when it was made so
+	what     string
+	event    string
 }
 
 type liveRead struct {
@@ -119,31 +140,38 @@ type liveRead struct {
 	*liveBudget
 }
 
-// liveBudget is what one read may still add, shared by every search and list
-// of that read: WithLiveRead.
+// liveBudget is what one read may still add, shared by every search of that
+// read: WithLiveRead.
 type liveBudget struct {
-	mu    sync.Mutex
-	seen  map[string]bool
-	lines int
-	chars int
+	mu     sync.Mutex
+	seen   map[liveThing]bool
+	lines  int
+	chars  int
+	looked int
+	spent  time.Duration
 }
 
 type liveReadKey struct{}
 
 // WithLiveRead makes everything read from memory under ctx one read: the
 // limit on added lines and characters is for all of it together, and a thing
-// gets its line once. Without it each search or list is a read of its own.
+// gets its line once. Without it each search is a read of its own.
 func WithLiveRead(ctx context.Context) context.Context {
-	return context.WithValue(ctx, liveReadKey{}, &liveBudget{seen: map[string]bool{}})
+	return context.WithValue(ctx, liveReadKey{}, &liveBudget{seen: map[liveThing]bool{}})
 }
 
+// liveRead is nil when nothing is to be added: switched off, a reader of the
+// text as written, or a caller nobody knows.
 func (m *Manager) liveRead(ctx context.Context, who Asker) *liveRead {
-	if !LiveFromEnv() || m == nil || m.db == nil {
+	if !LiveFromEnv() || m == nil || m.db == nil || ctx.Value(asWrittenKey{}) != nil {
+		return nil
+	}
+	if !who.Operator && (who.Boundary == "" || who.Conversation == "") {
 		return nil
 	}
 	b, _ := ctx.Value(liveReadKey{}).(*liveBudget)
 	if b == nil {
-		b = &liveBudget{seen: map[string]bool{}}
+		b = &liveBudget{seen: map[liveThing]bool{}}
 	}
 	return &liveRead{m: m, who: who, readers: readersFrom(ctx), loc: OperatorLocation(), liveBudget: b}
 }
@@ -152,39 +180,27 @@ func (m *Manager) liveRead(ctx context.Context, who Asker) *liveRead {
 // while KARMAX_MEMORY_LIVE is unset.
 func (m *Manager) withLive(ctx context.Context, who Asker, got []SearchResult) []SearchResult {
 	l := m.liveRead(ctx, who)
-	if l == nil {
+	if l == nil || len(got) == 0 {
 		return got
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for i := range got {
-		if got[i].Entry.ID == "" {
-			continue // a notice of KARMAX's own, not a memory
-		}
-		before, after := l.linesFor(got[i].Entry)
-		if len(before)+len(after) == 0 {
+	began := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, liveTime-l.spent)
+	defer cancel()
+	lines, err := l.linesFor(ctx, got)
+	l.spent += time.Since(began)
+	if err != nil {
+		m.log.Debug("memory: read without live lines: " + err.Error())
+		return got
+	}
+	for i, a := range lines {
+		if len(a.before)+len(a.after) == 0 {
 			continue
 		}
-		got[i].Entry.Content = besides(before, got[i].Entry.Content, after)
+		got[i].Entry.Content = besides(a.before, got[i].Entry.Content, a.after)
 		if got[i].Excerpt != "" {
-			got[i].Excerpt = besides(before, got[i].Excerpt, after)
-		}
-	}
-	return got
-}
-
-// listedLive is withLive for a list, the newest last: the newest are served
-// first.
-func (m *Manager) listedLive(ctx context.Context, who Asker, got []MemoryEntry) []MemoryEntry {
-	l := m.liveRead(ctx, who)
-	if l == nil {
-		return got
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for i := len(got) - 1; i >= 0; i-- {
-		if before, after := l.linesFor(got[i]); len(before)+len(after) > 0 {
-			got[i].Content = besides(before, got[i].Content, after)
+			got[i].Excerpt = besides(a.before, got[i].Excerpt, a.after)
 		}
 	}
 	return got
@@ -195,59 +211,133 @@ func besides(before []string, text string, after []string) string {
 	return strings.Join(parts, "\n")
 }
 
-// linesFor is what goes before and after one memory.
-func (l *liveRead) linesFor(e MemoryEntry) (before, after []string) {
-	if strings.Contains(e.Content, liveNowMark) || strings.Contains(e.Content, liveAsOfMark) {
-		return nil, nil // it has its lines already: read twice in one turn
+// CutBesideLive cuts a memory's text with cut and keeps the lines added to it
+// whole beside it, so that a line never takes the memory's own room.
+func CutBesideLive(text string, cut func(string) string) string {
+	if !LiveFromEnv() {
+		return cut(text)
 	}
-	noted := e.OccurredAt
-	if noted.IsZero() {
-		noted = e.CreatedAt
+	var before, after []string
+	for strings.HasPrefix(text, liveNowMark) || strings.HasPrefix(text, liveDayMark) {
+		line, rest, _ := strings.Cut(text, "\n")
+		before, text = append(before, line), rest
 	}
-	var tools []string
-	asOf := false
-	for _, t := range liveThings(e) {
-		if l.seen[t.kind+" "+t.key] {
-			continue
+	if i := strings.LastIndex(text, "\n"+liveAsOfMark); i >= 0 && !strings.Contains(text[i+1:], "\n") {
+		text, after = text[:i], []string{text[i+1:]}
+	}
+	return strings.Join(append(append(before, cut(text)), after...), " ")
+}
+
+// WithAsOf is a memory's text for a short list, which gives it most bytes and
+// has no room for a line: the day it was so is added when the text speaks of
+// something that changes and both fit whole.
+func WithAsOf(e MemoryEntry, most int) string {
+	if !LiveFromEnv() {
+		return e.Content
+	}
+	from, _, _ := notedAt(e, OperatorLocation())
+	mark := " (as of " + from.In(OperatorLocation()).Format("2 Jan 2006") + ")"
+	if from.IsZero() || len(e.Content)+len(mark) > most || strings.Contains(e.Content, liveAsOfMark) ||
+		!slices.ContainsFunc(liveThings(context.Background(), e), func(t liveThing) bool { return t.kind != work.RefTask }) {
+		return e.Content // a ticket's key alone may be anything: UTF-8
+	}
+	return strings.TrimRight(e.Content, " \n") + mark
+}
+
+// notedAt is when a memory was so. One that has only a day may be of any time
+// of it: from is where the day starts for the operator and to where it ends.
+func notedAt(e MemoryEntry, loc *time.Location) (from, to time.Time, day bool) {
+	at := EventTime(e)
+	if e.OccurredAt.IsZero() {
+		return at, at, false
+	}
+	for _, z := range []*time.Location{loc, time.UTC} {
+		if t := at.In(z); t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 && t.Nanosecond() == 0 {
+			y, m, d := t.Date()
+			return time.Date(y, m, d, 0, 0, 0, 0, loc), time.Date(y, m, d+1, 0, 0, 0, 0, loc), true
 		}
-		l.seen[t.kind+" "+t.key] = true
-		if t.kind != "measure" {
-			now, known, hidden := l.state(t)
-			if hidden {
-				continue // neither its state nor a tool to look it up
-			}
-			if known && now.since.After(noted) {
-				if line, ok := l.take(l.stateLine(now)); ok {
-					before = append(before, line)
-				}
+	}
+	return at, at, false
+}
+
+type linesOf struct{ before, after []string }
+
+// linesFor is what goes before and after each memory. States come first for
+// the read's limit, then what was so as of then.
+func (l *liveRead) linesFor(ctx context.Context, got []SearchResult) ([]linesOf, error) {
+	if l.full() {
+		return nil, nil
+	}
+	things := make([][]liveThing, len(got))
+	var ask []liveThing
+	for i := range got {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		e := got[i].Entry
+		if e.ID == "" || strings.Contains(e.Content, liveNowMark) || strings.Contains(e.Content, liveDayMark) || strings.Contains(e.Content, liveAsOfMark) {
+			continue // a notice of KARMAX's own, or it has its lines already
+		}
+		for _, t := range liveThings(ctx, e) {
+			if l.seen[t] {
 				continue
 			}
-			if !known && t.kind != work.RefPR {
-				continue // a key nobody knows the source of
+			if t.kind == work.RefPR || t.kind == work.RefTask {
+				if l.looked >= liveLookedUpMost {
+					continue
+				}
+				l.looked++
+				ask = append(ask, t)
 			}
-			if !known && !l.who.Operator {
-				// A PR the record does not know may be a private repo's:
-				// only the operator is pointed at a tool for it.
-				t.system = ""
-			}
-			if known {
-				t.system = now.system
-			}
-		}
-		asOf = true
-		for _, name := range l.readers {
-			if t.system != "" && strings.HasPrefix(strings.ToLower(name), t.system+".") && !slices.Contains(tools, name) {
-				tools = append(tools, name)
-			}
+			l.seen[t] = true
+			things[i] = append(things[i], t)
 		}
 	}
-	if asOf && !noted.IsZero() {
-		if line, ok := l.take(l.asOfLine(noted, tools)); ok {
-			after = append(after, line)
+	rows, err := l.ask(ctx, ask)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]linesOf, len(got))
+	asOf := make([][]liveThing, len(got))
+	for i, ts := range things {
+		from, to, day := notedAt(got[i].Entry, l.loc)
+		for _, t := range ts {
+			if t.kind == work.RefPR || t.kind == work.RefTask {
+				now, one := l.state(&t, rows)
+				if !one {
+					continue
+				}
+				mark := ""
+				switch {
+				case now.state == "" || from.IsZero():
+				case day && !now.since.Before(to), !day && now.since.After(to):
+					mark = liveNowMark
+				case day && !now.since.Before(from):
+					mark = liveDayMark
+				}
+				if mark != "" {
+					if line, ok := l.take(l.stateLine(mark, t, now)); ok {
+						out[i].before = append(out[i].before, line)
+					}
+					continue
+				}
+			}
+			asOf[i] = append(asOf[i], t)
 		}
 	}
-	return before, after
+	for i, ts := range asOf {
+		from, _, day := notedAt(got[i].Entry, l.loc)
+		if len(ts) == 0 || from.IsZero() {
+			continue
+		}
+		if line, ok := l.take(l.asOfLine(from, day, ts)); ok {
+			out[i].after = []string{line}
+		}
+	}
+	return out, ctx.Err()
 }
+
+func (l *liveRead) full() bool { return l.lines >= liveLinesMost || l.chars >= liveCharsMost }
 
 // take counts a line against the limits of the read.
 func (l *liveRead) take(line string) (string, bool) {
@@ -262,28 +352,29 @@ func (l *liveRead) take(line string) (string, bool) {
 	return line, true
 }
 
-func (l *liveRead) when(t time.Time) string {
-	return t.In(l.loc).Format("2 Jan 2006 15:04")
+func (l *liveRead) stateLine(mark string, t liveThing, s stateNow) string {
+	since := " since "
+	if s.reported {
+		since = ", first reported "
+	}
+	return fmt.Sprintf("%s %s is %s%s%s, from event %q (%s).]", mark, t.key, s.state, since, s.since.In(l.loc).Format("2 Jan 2006 15:04"), s.what, s.event)
 }
 
-func (l *liveRead) stateLine(s stateNow) string {
-	line := fmt.Sprintf(liveNowMark+" %s is %s since %s", s.name, s.status, l.when(s.since))
-	if s.what != "" {
-		line += fmt.Sprintf(", from event %q (%s)", s.what, s.event)
+func (l *liveRead) asOfLine(noted time.Time, day bool, ts []liveThing) string {
+	form := "2 Jan 2006 15:04"
+	if day {
+		form = "2 Jan 2006"
 	}
-	return line + ".]"
-}
-
-func (l *liveRead) asOfLine(noted time.Time, tools []string) string {
-	line := fmt.Sprintf(liveAsOfMark+" %s; KARMAX knows nothing newer.", l.when(noted))
-	if len(tools) > 2 {
-		tools = tools[:2]
+	var tools []string
+	for _, t := range ts {
+		for _, name := range l.readers {
+			if t.system != "" && strings.HasPrefix(strings.ToLower(name), t.system+".") && !slices.Contains(tools, name) && len(tools) < 2 {
+				tools = append(tools, name)
+			}
+		}
 	}
-	switch len(tools) {
-	case 0:
-	case 1:
-		line += " " + tools[0] + " can look it up now."
-	default:
+	line := fmt.Sprintf(liveAsOfMark+" %s; it may have changed.", noted.In(l.loc).Format(form))
+	if len(tools) > 0 {
 		line += " " + strings.Join(tools, " or ") + " can look it up now."
 	}
 	return line + "]"
@@ -291,24 +382,28 @@ func (l *liveRead) asOfLine(noted time.Time, tools []string) string {
 
 // liveThings finds the changing things a memory speaks of, in the order
 // written, at most liveThingsPerMemory. A sentence that is lasting is left out.
-func liveThings(e MemoryEntry) []liveThing {
+func liveThings(ctx context.Context, e MemoryEntry) []liveThing {
 	var out []liveThing
 	add := func(t liveThing) {
 		if len(out) < liveThingsPerMemory && !slices.Contains(out, t) {
 			out = append(out, t)
 		}
 	}
-	if id := strings.TrimSpace(e.Source.Item); id != "" && !liveLasting.MatchString(e.Content) && liveStateWord.MatchString(e.Content) {
+	if id := strings.TrimSpace(e.Source.Item); id != "" && len(e.Content) <= liveSentenceMost &&
+		!liveLasting.MatchString(e.Content) && !livePast.MatchString(e.Content) && liveStateWord.MatchString(e.Content) {
 		add(liveThing{kind: "item", key: id})
 	}
-	for _, s := range liveSentence.Split(e.Content, -1) {
-		if strings.TrimSpace(s) == "" || liveLasting.MatchString(s) {
-			continue
+	liveSentences(e.Content, func(s string) bool {
+		if ctx.Err() != nil || len(out) >= liveThingsPerMemory {
+			return false
 		}
-		if liveStateWord.MatchString(s) {
-			for _, m := range livePR.FindAllStringSubmatch(s, -1) {
-				if n, err := strconv.Atoi(m[2]); err == nil {
-					add(liveThing{kind: work.RefPR, key: work.PRRef(m[1], n).Key, system: "github"})
+		if !strings.ContainsAny(s, "0123456789") || liveLasting.MatchString(s) {
+			return true
+		}
+		if liveStateWord.MatchString(s) && !livePast.MatchString(s) {
+			for _, m := range livePR.FindAllStringSubmatchIndex(s, -1) {
+				if t, ok := prThing(s, m); ok {
+					add(t)
 				}
 			}
 			for _, m := range liveTicket.FindAllStringSubmatch(s, -1) {
@@ -316,61 +411,173 @@ func liveThings(e MemoryEntry) []liveThing {
 			}
 		}
 		if liveMeasure.MatchString(s) && liveReading.MatchString(s) {
-			add(liveThing{kind: "measure", key: strings.TrimSpace(liveMeasure.FindString(s)), system: strings.ToLower(e.Source.Channel)})
+			add(liveThing{kind: "measure", key: e.ID + " " + strings.TrimSpace(liveMeasure.FindString(s)), system: strings.ToLower(e.Source.Channel)})
 		}
-	}
+		return true
+	})
 	return out
 }
 
-// state is the newest the record knows about t that the asker may be told.
-// hidden: the record knows t, but not as anything the asker may see; then
-// nothing at all is said of it.
-func (l *liveRead) state(t liveThing) (out stateNow, known, hidden bool) {
-	err := l.m.db.WorkRead(func(tx *store.WorkTx) error {
-		var ids []string
-		switch t.kind {
-		case "item":
-			ids = []string{t.key}
-		case work.RefPR:
-			refs, err := tx.RefsNamed(work.RefPR, t.key, "", 4)
-			if err != nil {
-				return err
-			}
-			for _, r := range refs {
-				ids = append(ids, r.ItemID)
-			}
-		case work.RefTask:
-			refs, err := tx.RefsNamed(work.RefTask, t.key, t.key, 4)
-			if err != nil {
-				return err
-			}
-			for _, r := range refs {
-				ids = append(ids, r.ItemID)
-			}
-		}
-		for _, id := range ids {
-			s, ok, err := l.itemNow(tx, id, t)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				hidden = true
-			} else if !known || s.since.After(out.since) {
-				out, known = s, true
-			}
-		}
-		return nil
-	})
+// prThing is the ref a match of livePR names, as workroute writes it. False
+// for the end of a longer path, whose host or owner is not known.
+func prThing(s string, m []int) (liveThing, bool) {
+	n, err := strconv.Atoi(s[m[6]:m[7]])
 	if err != nil {
-		l.m.log.Debug("memory: live state unread: " + err.Error())
-		return stateNow{}, false, true // unread is not "nothing newer"
+		return liveThing{}, false
 	}
-	if hidden {
-		// One ref may name items in several places; if any is shut to the
-		// asker, its line could speak of it.
-		return stateNow{}, false, true
+	repo := s[m[4]:m[5]]
+	if m[2] < 0 {
+		if m[0] > 0 && strings.IndexByte("/.@-_", s[m[0]-1]) >= 0 {
+			return liveThing{}, false
+		}
+	} else if h := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(s[m[2]:m[3]]), "api."), "www."); h != "github.com" {
+		return liveThing{kind: work.RefPR, key: work.PRRef(h+"/"+repo, n).Key}, true
 	}
-	return out, known, false
+	return liveThing{kind: work.RefPR, key: work.PRRef(repo, n).Key, system: "github"}, true
+}
+
+// liveSentences gives each sentence of text to use until it returns false. A
+// sentence ends at .!?; or a new line with a space or the end after it. One
+// that is too long is taken by its lines, and a line too long is left out.
+func liveSentences(text string, use func(string) bool) {
+	const ends, space = ".!?;\n", " \t\n\r\f"
+	give := func(s string) bool {
+		if len(s) <= liveSentenceMost {
+			return use(s)
+		}
+		for line := range strings.SplitSeq(s, "\n") {
+			if len(line) <= liveSentenceMost && !use(line) {
+				return false
+			}
+		}
+		return true
+	}
+	start := 0
+	for i := 0; i < len(text); i++ {
+		if strings.IndexByte(ends, text[i]) >= 0 && (i+1 == len(text) || strings.IndexByte(space, text[i+1]) >= 0) {
+			if !give(text[start:i]) {
+				return
+			}
+			start = i + 1
+		}
+	}
+	give(text[start:])
+}
+
+// ask reads what trackers said of ts, all in one query.
+func (l *liveRead) ask(ctx context.Context, ts []liveThing) ([]store.WorkStateRow, error) {
+	if len(ts) == 0 {
+		return nil, nil
+	}
+	q := store.WorkStateQuery{All: l.who.Operator}
+	if !q.All {
+		q.Boundary, q.Audience = l.who.Boundary, workAudience(l.who.Conversation)
+	}
+	for _, t := range ts {
+		if t.kind == work.RefPR {
+			q.PRs = append(q.PRs, t.key)
+		} else {
+			q.Tasks = append(q.Tasks, t.key)
+		}
+	}
+	return l.m.db.WorkStates(ctx, q)
+}
+
+// state is what the tracker last said of t, from rows, the oldest first. one
+// is false when nothing at all is to be said: a key that no tracker is known
+// to have, or that several have.
+func (l *liveRead) state(t *liveThing, rows []store.WorkStateRow) (out stateNow, one bool) {
+	type place struct{ boundary, ref string }
+	var from *place
+	seen := l.who.Operator // others are pointed at no tool for what may be private
+	repo, number, _ := strings.Cut(t.key, "#")
+	for _, r := range rows {
+		ref := strings.ToLower(r.Ref)
+		if r.Kind != t.kind || t.kind == work.RefPR && ref != t.key || t.kind == work.RefTask && !strings.HasSuffix(ref, "/"+strings.ToLower(t.key)) {
+			continue
+		}
+		if r.EventID == "" && !l.who.Operator {
+			continue // what the asker may not see is as if it were not there
+		}
+		if p := (place{r.Boundary, ref}); t.kind == work.RefTask {
+			if from != nil && *from != p {
+				return stateNow{}, false
+			}
+			from = &p
+			t.system, _, _ = strings.Cut(ref, "/")
+		}
+		if r.EventID == "" {
+			continue
+		}
+		var refs []work.Ref
+		_ = json.Unmarshal([]byte(r.EventRefs), &refs)
+		about := false
+		for _, e := range refs {
+			if e.Kind != t.kind {
+				continue
+			}
+			about = about || strings.EqualFold(e.Key, r.Ref)
+			if other, n, ok := strings.Cut(strings.ToLower(e.Key), "#"); ok && t.kind == work.RefPR && n == number && other != repo {
+				out = stateNow{} // the same number under a newer name: renamed
+			}
+		}
+		if about {
+			seen = true
+			out = trackerState(out, r)
+		}
+	}
+	if !seen {
+		t.system = ""
+	}
+	return out, t.kind == work.RefPR || from != nil
+}
+
+// trackerState is the state after r, an event about the ref itself. Only these
+// say one: "github issue|pull_request", "jira issue" and "youtrack issue" with
+// the action below, and a GitHub notification that found it merged or closed.
+// One that leaves the state in doubt makes it unknown; any other changes nothing.
+func trackerState(was stateNow, r store.WorkStateRow) stateNow {
+	set := func(state string, reported bool) stateNow {
+		if state == was.state {
+			return was // since the first that said so
+		}
+		return stateNow{state: state, since: time.Unix(r.At, 0), reported: reported, what: r.What, event: r.EventID}
+	}
+	source, rest, _ := strings.Cut(r.What, " ")
+	kind, action, _ := strings.Cut(rest, " ")
+	if kind != "issue" && kind != "pull_request" {
+		switch {
+		case source != "github":
+			return was
+		case r.Outcome == "merged":
+			return set("merged", true)
+		case r.Outcome == "closed" && !strings.HasPrefix(was.state, "closed"):
+			return set("closed", true)
+		case r.Outcome == "" && strings.HasPrefix(was.state, "closed"):
+			return stateNow{} // it did not find it closed: reopened, or not read
+		}
+		return was
+	}
+	switch action {
+	case "opened", "created", "reopened":
+		return set("open", false)
+	case "closed":
+		if kind == "pull_request" {
+			return set("closed (merged or not, the event does not say)", false)
+		}
+		return set("closed", false)
+	case "resolved":
+		return set("resolved", false)
+	case "deleted", "transferred":
+		return stateNow{}
+	}
+	if to, ok := strings.CutPrefix(action, "updated → "); ok && source == "jira" {
+		if to = strings.Join(strings.Fields(to), " "); to == "" || utf8.RuneCountInString(to) > 40 {
+			return stateNow{}
+		}
+		return set(to, false)
+	}
+	return was
 }
 
 // workAudience is the audience key the record stores for a conversation: a
@@ -382,57 +589,4 @@ func workAudience(conversation string) string {
 		sum := sha256.Sum256([]byte(c))
 		return strings.ToValidUTF8(c[:150], "") + "~" + hex.EncodeToString(sum[:16])
 	}
-}
-
-// itemNow reads one item, following joins, and its newest event. Nothing
-// unless the asker may see that event.
-func (l *liveRead) itemNow(tx *store.WorkTx, id string, t liveThing) (stateNow, bool, error) {
-	var it work.Item
-	for hops := 0; ; hops++ {
-		row, ok, err := tx.Item(id)
-		if err != nil || !ok {
-			return stateNow{}, false, err
-		}
-		if err := json.Unmarshal([]byte(row.Doc), &it); err != nil {
-			return stateNow{}, false, nil
-		}
-		if it.JoinedInto == "" || hops >= 4 {
-			break
-		}
-		id = it.JoinedInto
-	}
-	// The item's own check, apart from the note's: the operator sees all of
-	// it; anyone else only an item of their own company, and of it only
-	// what was said in their own chat, as the record's View does.
-	audience := ""
-	if !l.who.Operator {
-		if l.who.Boundary == "" || it.Boundary != l.who.Boundary || l.who.Conversation == "" {
-			return stateNow{}, false, nil
-		}
-		audience = workAudience(l.who.Conversation)
-	}
-	evs, err := tx.Events(it.ID, audience, 1)
-	if err != nil || len(evs) == 0 {
-		return stateNow{}, false, err
-	}
-	ev := evs[0]
-	s := stateNow{name: t.key, status: it.Status, since: time.Unix(ev.At, 0), what: ev.What, event: ev.EventID, system: t.system}
-	if !it.Status.Live() && it.ClosedAt > 0 {
-		s.since = time.Unix(it.ClosedAt, 0)
-	}
-	if t.kind == "item" {
-		s.name = "the work item it came from"
-	}
-	for _, r := range it.Refs {
-		if t.kind == "item" && (r.Kind == work.RefPR || r.Kind == work.RefTask) {
-			s.name = r.Key
-		}
-		if r.Kind == work.RefPR && s.system == "" {
-			s.system = "github"
-		}
-		if before, _, ok := strings.Cut(r.Key, "/"); r.Kind == work.RefTask && ok && s.system == "" {
-			s.system = strings.ToLower(before)
-		}
-	}
-	return s, true, nil
 }

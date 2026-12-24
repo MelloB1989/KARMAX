@@ -155,6 +155,9 @@ func (g *gate) RLock() {
 	}
 }
 
+// TryRLock is RLock for a reader that has a deadline: false means not now.
+func (g *gate) TryRLock() bool { return !g.on || g.mu.TryRLock() }
+
 func (g *gate) RUnlock() {
 	if g.on {
 		g.mu.RUnlock()

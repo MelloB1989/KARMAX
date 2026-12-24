@@ -2076,7 +2076,7 @@ func buildPromptFromEvent(evt bus.Event, recentMem []memory.MemoryEntry) string 
 	if len(recentMem) > 0 {
 		prompt += "## Recent Context\n\n_What was filed in memory most recently — not necessarily related to this task._\n\n"
 		for _, m := range recentMem {
-			prompt += fmt.Sprintf("[%s] %s: %s\n\n", m.CreatedAt.Format("15:04"), m.Role, truncateStr(m.Content, recentMemoryRunes))
+			prompt += fmt.Sprintf("[%s] %s: %s\n\n", m.CreatedAt.Format("15:04"), m.Role, truncateStr(memory.WithAsOf(m, recentMemoryRunes), recentMemoryRunes))
 		}
 		prompt += "---\n\n"
 	}

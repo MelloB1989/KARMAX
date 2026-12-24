@@ -54,10 +54,10 @@ func reviewMemory(t *testing.T) *memory.Manager {
 func TestReviewThePromptKeepsTheNoteBesideTheLine(t *testing.T) {
 	m := reviewMemory(t)
 	got, err := m.As(memory.TheOperator).Recent(context.Background(), recentMemoryInPrompt)
-	if err != nil || len(got) != 1 || !strings.HasPrefix(got[0].Content, "[Now") {
+	if err != nil || len(got) != 1 {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if p := buildPromptFromEvent(bus.Event{}, got); !strings.Contains(p, "ask Ravi for the letter") {
+	if p := buildPromptFromEvent(bus.Event{}, got); !strings.Contains(p, "ask Ravi for the letter before you touch it. (as of ") {
 		t.Fatalf("the line took the note's room (%d) in the prompt before a turn:\n%s", recentMemoryRunes, p[:min(len(p), 520)])
 	}
 }
@@ -74,8 +74,8 @@ func TestReviewMemRecentKeepsTheNoteBesideTheLine(t *testing.T) {
 	off, _ := tool.Execute(ctx, map[string]any{})
 	a, _ := json.Marshal(on)
 	b, _ := json.Marshal(off)
-	if !strings.Contains(string(a), "[Now") {
-		t.Fatalf("no line at all: %s", a)
+	if !strings.Contains(string(a), "(as of ") {
+		t.Fatalf("no date at all: %s", a)
 	}
 	if !strings.Contains(string(b), "ask Ravi for the letter") {
 		t.Fatalf("switched off, the note is whole: %s", b)

@@ -32,6 +32,13 @@ func putWorkIn(t *testing.T, m *Manager, boundary, id, kind, ref string, status 
 		extra(&it)
 	}
 	doc, _ := json.Marshal(it)
+	what, outcome := "github pull_request opened", ""
+	switch {
+	case kind == work.RefTask:
+		what = "jira issue updated → " + string(status)
+	case status == work.Done:
+		what, outcome = "github author.PullRequest", "merged"
+	}
 	err := m.db.WorkTx(func(tx *store.WorkTx) error {
 		if err := tx.PutItem(store.WorkItemRow{ID: id, Boundary: boundary, Kind: "pr", Status: string(status), Rev: 1, LastEventAt: at.Unix(), UpdatedAt: at.Unix(), Doc: string(doc)}, 0); err != nil {
 			return err
@@ -42,18 +49,29 @@ func putWorkIn(t *testing.T, m *Manager, boundary, id, kind, ref string, status 
 			}
 		}
 		return tx.AddEvent(store.WorkEventRow{EventID: "ev-" + id, ItemID: id, Boundary: boundary, Audience: audience, At: at.Unix(), Placed: at.Unix(),
-			What: "pr.merged", Title: "label", How: "fact", ViaRef: ref})
+			What: what, Outcome: outcome, Title: "label", How: "fact", ViaRef: ref, Refs: refsJSON(kind, ref)})
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-func note(text string) SearchResult {
-	return SearchResult{Entry: MemoryEntry{ID: "n-" + fmt.Sprint(len(text)), Content: text, CreatedAt: liveNoted, Source: Internal("test")}}
+func refsJSON(kind, ref string) string {
+	b, _ := json.Marshal([]work.Ref{{Kind: kind, Key: ref}})
+	return string(b)
 }
 
-func liveOn(t *testing.T) { t.Setenv("KARMAX_MEMORY_LIVE", "1") }
+func note(text string) SearchResult {
+	return SearchResult{Entry: MemoryEntry{ID: "n-" + text, Content: text, CreatedAt: liveNoted, Source: Internal("test")}}
+}
+
+// liveOn switches it on, with time enough for a busy test machine.
+func liveOn(t *testing.T) {
+	t.Setenv("KARMAX_MEMORY_LIVE", "1")
+	was := liveTime
+	liveTime = 20 * time.Second
+	t.Cleanup(func() { liveTime = was })
+}
 
 func readLive(m *Manager, who Asker, readers []string, texts ...string) []string {
 	var got []SearchResult
@@ -87,19 +105,31 @@ func TestNewerStateFromTheRecordIsSaidFirst(t *testing.T) {
 	const text = "acme/api#12 is waiting for review."
 	got := readLive(m, TheOperator, nil, text)[0]
 	first, rest, _ := strings.Cut(got, "\n")
-	if !strings.Contains(first, "acme/api#12 is done since 3 Dec 2026") || !strings.Contains(first, `"pr.merged" (ev-w1)`) || rest != text {
+	if !strings.Contains(first, "acme/api#12 is merged, first reported 3 Dec 2026") || !strings.Contains(first, `"github author.PullRequest" (ev-w1)`) || rest != text {
 		t.Fatalf("the record's newer state comes first, with since when and the event: %q", got)
 	}
 }
 
+// A join moves the refs and the events to the item joined into.
 func TestAJoinedItemIsFollowed(t *testing.T) {
 	liveOn(t)
 	m := localManager(t)
-	putWork(t, m, "w2", work.RefPR, "", work.Active, liveNoted.Add(72*time.Hour), work.AudienceOperator, nil)
-	putWork(t, m, "w1", work.RefPR, "acme/api#12", work.Open, liveNoted.Add(-time.Hour), work.AudienceOperator, func(it *work.Item) { it.JoinedInto = "w2" })
-	got := readLive(m, TheOperator, nil, "acme/api#12 is open.")[0]
-	if !strings.HasPrefix(got, "[Now") || !strings.Contains(got, "is active since 4 Dec 2026") {
-		t.Fatalf("the item it was joined into says what is now: %q", got)
+	e, ctx := record(m, liveNoted.Add(72*time.Hour)), context.Background()
+	in := work.Arrival{Accounts: []string{work.AccountKey("github", "acme")}}
+	a, err := e.Create(ctx, work.Event{ID: "e1", At: liveNoted.Add(time.Hour), Arrival: in, Refs: []work.Ref{work.PRRef("acme/api", 12)}, What: "github pull_request closed", Title: "a"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := e.Create(ctx, work.Event{ID: "e2", At: liveNoted.Add(2 * time.Hour), Arrival: in, Refs: []work.Ref{work.PRRef("acme/api", 13)}, What: "github pull_request opened", Title: "b"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Join(ctx, a.Item.ID, b.Item.ID, work.Actor{Kind: work.Operator, Session: "s1"}); err != nil {
+		t.Fatal(err)
+	}
+	got := readLive(m, TheOperator, nil, "acme/api#12 is open.", "acme/api#13 is a draft.")
+	if !strings.Contains(got[0], "acme/api#12 is closed") || !strings.Contains(got[1], "acme/api#13 is open") {
+		t.Fatalf("each ref of a joined item keeps its own state: %q", got)
 	}
 }
 
@@ -109,7 +139,7 @@ func TestOlderStateGetsAnAsOfLineNamingOnlyAReadingToolThatIsThere(t *testing.T)
 	putWork(t, m, "w1", work.RefPR, "acme/api#12", work.Open, liveNoted.Add(-48*time.Hour), work.AudienceOperator, nil)
 	const text = "acme/api#12 is waiting for review."
 	got := readLive(m, TheOperator, []string{"slack.history", "github.read"}, text)[0]
-	want := text + "\n[That was so as of 1 Dec 2026 10:00; KARMAX knows nothing newer. github.read can look it up now.]"
+	want := text + "\n[That was so as of 1 Dec 2026 10:00; it may have changed. github.read can look it up now.]"
 	if got != want {
 		t.Fatalf("nothing newer: as of when, and the reading tool for it:\n got %q\nwant %q", got, want)
 	}
@@ -128,8 +158,8 @@ func TestAPullRequestTheRecordDoesNotKnowIsAsOfAndAnUnknownKeyIsNothing(t *testi
 	if got := readLive(m, TheOperator, nil, text)[0]; got != text {
 		t.Fatalf("a key the record does not know has no known source: %q", got)
 	}
-	putWork(t, m, "w3", work.RefTask, "tracker/OPS-44", work.Blocked, liveNoted.Add(24*time.Hour), work.AudienceOperator, nil)
-	got := readLive(m, TheOperator, []string{"tracker.read"}, text)[0]
+	putWork(t, m, "w3", work.RefTask, "jira/OPS-44", work.Blocked, liveNoted.Add(24*time.Hour), work.AudienceOperator, nil)
+	got := readLive(m, TheOperator, []string{"jira.read"}, text)[0]
 	if !strings.Contains(got, "OPS-44 is blocked since 2 Dec 2026") {
 		t.Fatalf("once the record knows the key, its state is said: %q", got)
 	}
@@ -141,7 +171,7 @@ func TestAMeasuredValueIsAsOfAndNamesTheToolOfItsSource(t *testing.T) {
 	r := note("The disk on pc2 is at 91%.")
 	r.Entry.Source = Internal("monitor")
 	got := m.withLive(WithReaders(context.Background(), []string{"monitor.query", "github.read"}), TheOperator, []SearchResult{r})[0].Entry.Content
-	if !strings.HasSuffix(got, "[That was so as of 1 Dec 2026 10:00; KARMAX knows nothing newer. monitor.query can look it up now.]") {
+	if !strings.HasSuffix(got, "[That was so as of 1 Dec 2026 10:00; it may have changed. monitor.query can look it up now.]") {
 		t.Fatalf("a reading of a value is as of then, and its source's reading tool can look now: %q", got)
 	}
 }
@@ -178,8 +208,8 @@ func TestTheStateOfAnItemIsToldOnlyToWhoMaySeeTheItem(t *testing.T) {
 			if tool := strings.Contains(text, "github.read"); tool != c.tool[i] {
 				t.Errorf("%s, %q: tool named %v, want %v", c.name, notes[i], tool, c.tool[i])
 			}
-			if !c.now[i] && i < 3 && text != notes[i] {
-				t.Errorf("%s may not see %q's item: nothing is added, got %q", c.name, notes[i], text)
+			if unknown := strings.TrimPrefix(got[3], notes[3]); !c.now[i] && text != notes[i]+unknown {
+				t.Errorf("%s may not see %q's item: it looks like one nobody knows, got %q", c.name, notes[i], text)
 			}
 		}
 	}
@@ -210,20 +240,13 @@ func TestTheLimitIsForTheWholeRead(t *testing.T) {
 	}
 }
 
-func TestRecentAndAskSourcesCarryTheLines(t *testing.T) {
+func TestAMemoryThatHasItsLineGetsNoSecondOne(t *testing.T) {
 	liveOn(t)
 	m := localManager(t)
-	putWork(t, m, "w1", work.RefPR, "acme/api#12", work.Done, time.Now().Add(time.Hour), work.AudienceOperator, nil)
-	if err := m.Write(fact("api", "acme/api#12 is waiting for review.")); err != nil {
-		t.Fatal(err)
-	}
-	got, err := m.As(TheOperator).Recent(context.Background(), 5)
-	if err != nil || len(got) == 0 || !strings.HasPrefix(got[len(got)-1].Content, "[Now, from KARMAX's own record") {
-		t.Fatalf("a list of memories carries the line too: %+v %v", got, err)
-	}
-	src := m.withLive(context.Background(), TheOperator, []SearchResult{{Entry: got[len(got)-1]}})
-	if strings.Count(src[0].Entry.Content, "[Now") != 1 {
-		t.Fatalf("a memory that has its line gets no second one: %q", src[0].Entry.Content)
+	putWork(t, m, "w1", work.RefPR, "acme/api#12", work.Done, liveNoted.Add(time.Hour), work.AudienceOperator, nil)
+	got := m.withLive(context.Background(), TheOperator, []SearchResult{note("acme/api#12 is waiting for review.")})
+	if again := m.withLive(context.Background(), TheOperator, got)[0].Entry.Content; strings.Count(again, "[Now") != 1 {
+		t.Fatalf("%q", again)
 	}
 }
 
