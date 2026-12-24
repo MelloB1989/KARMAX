@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ func workHooksCmd() *cobra.Command {
 		Long: "Edits the Claude Code settings file named by --settings so that each session starts with its company's memory\n" +
 			"and hears what changes. Nothing is edited until you run install, and remove puts the file back."}
 	cmd.PersistentFlags().StringVar(&file, "settings", "", "the settings file to edit; there is no default")
+	var yes bool
 	cmd.PersistentFlags().StringVar(&binary, "binary", "", "the karmax the hooks run (default: this one)")
 	_ = cmd.MarkPersistentFlagRequired("settings")
 
@@ -73,6 +75,15 @@ func workHooksCmd() *cobra.Command {
 					fmt.Fprintf(c.OutOrStdout(), "The hooks are already in %s.\n", file)
 					return nil
 				}
+				fmt.Fprintf(c.OutOrStdout(), "This changes %s:\n%s", file, changedLines(f.text, next))
+				if !yes {
+					fmt.Fprint(c.OutOrStdout(), "Add the hooks? Type yes: ")
+					said, _ := bufio.NewReader(c.InOrStdin()).ReadString('\n')
+					if strings.TrimSpace(strings.ToLower(said)) != "yes" {
+						fmt.Fprintln(c.OutOrStdout(), "\nNothing was changed.")
+						return nil
+					}
+				}
 				kept, err := f.backup()
 				if err != nil {
 					return err
@@ -117,6 +128,8 @@ func workHooksCmd() *cobra.Command {
 				return nil
 			}},
 	)
+	install, _, _ := cmd.Find([]string{"install"})
+	install.Flags().BoolVar(&yes, "yes", false, "do not ask")
 	return cmd
 }
 

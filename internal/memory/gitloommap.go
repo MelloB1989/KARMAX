@@ -459,7 +459,7 @@ func unionStrings(a, b []string, max int) []string {
 func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 	body := strings.TrimSpace(prefixRe.ReplaceAllString(e.Content, ""))
 
-	tags := unionTags(nil, slices.Concat(e.Tags, []string{e.Category}, e.Source.tags()))
+	tags := unionTags(nil, slices.Concat(e.Tags, []string{e.Category}, e.Source.tags(), packTags(e)))
 
 	m := gitloom.NewMemory{
 		Path:       path,

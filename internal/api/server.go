@@ -501,6 +501,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	// cannot finish it; the result reaches them in the app.
 	request := agent.NewRequest("chat-"+uuid.New().String(), agent.RequestChat)
 	request.Asked, request.Where = req.Message, "the operator, in the KARMAX app"
+	request.Operator = strings.TrimSpace(req.As) == ""
 	ctx = agent.WithRequest(ctx, request)
 	if isDevice {
 		// So revoking the phone also cancels a task this request becomes.

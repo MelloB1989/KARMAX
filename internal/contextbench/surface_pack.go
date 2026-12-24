@@ -10,8 +10,9 @@ import (
 	"github.com/MelloB1989/karmax/internal/work"
 )
 
-// PackSurface is the pack a session is given (spec section 6), for a session
-// answering the asker in the case's chat.
+// PackSurface is a pack with every part (spec section 6), for a session
+// answering the asker in the case's chat. Sessions are given less, pack.Lean:
+// see TestBenchPackParts in internal/runtime for what each part brings.
 //
 // It is read by key and never searched for the question, so what it holds of
 // this world is what is pinned, and what is tagged with an open item: a set
@@ -28,6 +29,7 @@ func (PackSurface) Build(ctx context.Context, w *World, c Case) (string, error) 
 	}
 	src := memory.ChatSource(firstNonEmpty(c.Channel, "whatsapp"), firstNonEmpty(c.Account, "bench"), chat, p.Chat, c.ID, time.Time{})
 	b := pack.New(work.New(w.Store, work.Options{Mode: work.On}), w.Org, pack.Options{
+		Parts:    pack.Every,
 		Location: time.UTC,
 		// A search in the bench may start a store of its own; waiting for it is
 		// not what is measured.

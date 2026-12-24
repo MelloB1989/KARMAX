@@ -75,6 +75,7 @@ func (b *Builder) look(ctx context.Context, s *Session) (v view, err error) {
 // items only, whatever company those are in.
 func (b *Builder) lookFor(ctx context.Context, s *Session) (v view, err error) {
 	chat := s.Asker.Conversation
+	s.Boundary = s.Asker.Boundary
 	if chat == "" {
 		return v, nil
 	}
@@ -91,6 +92,11 @@ func (b *Builder) lookFor(ctx context.Context, s *Session) (v view, err error) {
 	if err != nil {
 		return v, err
 	}
+	if item == nil {
+		if item, err = b.byRef(ctx, *s, v.open); err != nil {
+			return v, err
+		}
+	}
 	if item != nil {
 		if v.events, err = b.rec.Events(ctx, item.ID, chat, shownEvents); err != nil {
 			return v, err
@@ -99,26 +105,11 @@ func (b *Builder) lookFor(ctx context.Context, s *Session) (v view, err error) {
 			item = nil // another chat's
 		}
 	}
-	if item == nil && len(v.open) > 0 {
-		item = &v.open[0]
-		if v.events, err = b.rec.Events(ctx, item.ID, chat, shownEvents); err != nil {
-			return v, err
-		}
-	}
 	if v.item = item; item != nil {
 		if v.whole, err = b.onlyFrom(ctx, *item, chat); err != nil {
 			return v, err
 		}
 	}
-	if s.Boundary = s.Asker.Boundary; s.Boundary == "" && item != nil {
-		s.Boundary = item.Boundary
-	} else if s.Boundary == "" {
-		s.Boundary, err = b.rec.Boundary(ctx, work.Arrival{Chats: []string{work.ChatKey(chat)}})
-		if err != nil && !errors.Is(err, work.ErrInvalid) {
-			return v, err
-		}
-	}
-	s.Asker.Boundary = s.Boundary
 	return v, nil
 }
 
@@ -154,21 +145,40 @@ func (b *Builder) named(ctx context.Context, id string) (*work.Item, error) {
 	return nil, nil
 }
 
-// found works out which open item one of the operator's sessions is on.
-func (b *Builder) found(ctx context.Context, s Session, open []work.Item) (*work.Item, error) {
+// byRef is the item a session's refs or branch stand for, nil when none does.
+// open are the items looked through when it may be any company's.
+func (b *Builder) byRef(ctx context.Context, s Session, open []work.Item) (*work.Item, error) {
 	refs := slices.Clone(s.Refs)
 	if repo := work.RemoteRepo(s.Remote); repo != "" && s.Branch != "" {
 		// Only looked up: a branch that identifies no work was never recorded.
 		refs = append(refs, work.Ref{Kind: work.RefBranch, Key: repo + "@" + s.Branch})
 	}
 	for _, r := range refs {
-		it, how, err := b.rec.Lookup(ctx, s.Boundary, r)
-		if errors.Is(err, work.ErrNotFound) || errors.Is(err, work.ErrInvalid) || err == nil && how == work.Judged {
-			continue
-		} else if err != nil {
-			return nil, err
+		if s.Boundary != "" {
+			it, how, err := b.rec.Lookup(ctx, s.Boundary, r)
+			if err == nil && how != work.Judged {
+				return &it, nil
+			} else if err != nil && !errors.Is(err, work.ErrNotFound) && !errors.Is(err, work.ErrInvalid) {
+				return nil, err
+			}
 		}
-		return &it, nil
+		if s.Boundary != "" && !s.everywhere() {
+			continue
+		}
+		for i, it := range open {
+			if slices.ContainsFunc(it.Refs, func(x work.Ref) bool { return x.Kind == r.Kind && x.Key == r.Key && x.How != work.Judged }) {
+				return &open[i], nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+// found works out which open item one of the operator's sessions is on. What a
+// chat talked of last is not known to be what is asked now, so it does not say.
+func (b *Builder) found(ctx context.Context, s Session, open []work.Item) (*work.Item, error) {
+	if it, err := b.byRef(ctx, s, open); it != nil || err != nil {
+		return it, err
 	}
 	if s.ID != "" {
 		for i, it := range open {
@@ -177,18 +187,11 @@ func (b *Builder) found(ctx context.Context, s Session, open []work.Item) (*work
 			}
 		}
 	}
-	if c := s.Asker.Conversation; c != "" {
-		for i, it := range open {
-			if it.Audience == c {
-				return &open[i], nil
-			}
-		}
-	}
 	return nil, nil
 }
 
 // shownEvents is how many of an item's events a pack lists.
-const shownEvents = 10
+const shownEvents = 6
 
 func (b *Builder) item(s Session, v view) Part {
 	if v.item == nil {
@@ -199,13 +202,16 @@ func (b *Builder) item(s Session, v view) Part {
 	if v.whole {
 		title = " " + line(it.Title, 200)
 	}
-	lines := []string{"- " + it.ID + " [" + stateOf(*it) + "]" + title, "Owner: " + b.owner(s, it.Owner)}
+	lines := []string{"- " + it.ID + " [" + stateOf(*it) + "]" + title}
+	if who := b.owner(s, it.Owner); who != "nobody" {
+		lines = append(lines, "Owner: "+who)
+	}
 	add := func(name, text string, max int) {
 		if text != "" {
 			lines = append(lines, name+": "+line(text, max))
 		}
 	}
-	if s.everywhere() {
+	if s.everywhere() && !work.IsIsland(it.Boundary) {
 		add("Company", it.Boundary, 80)
 	}
 	if v.whole {
@@ -227,7 +233,7 @@ func (b *Builder) item(s Session, v view) Part {
 		if e.What == "" {
 			continue
 		}
-		events = append(events, "- "+b.stamp(e.At)+" "+line(e.What, 70))
+		events = append(events, "- "+b.stamp(e.At)+" "+line(e.What, 220))
 	}
 	heading := "## This session's work\n"
 	tail := ""
@@ -356,7 +362,7 @@ func (b *Builder) notes(ctx context.Context, s Session, v view) (Part, error) {
 	var list []work.Note
 	seen := map[string]bool{}
 	for _, q := range []work.NoteQuery{{Item: idOf(v.item)}, {Boundary: s.Boundary}} {
-		if q.Item == "" && q.Boundary == "" {
+		if q.Item == "" && (q.Boundary == "" || !b.has(PartNotes)) {
 			continue
 		}
 		q.Audience, q.Limit = audience, maxNotes

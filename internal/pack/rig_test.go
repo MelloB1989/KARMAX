@@ -43,7 +43,7 @@ func newRig(t testing.TB, scopes memory.Scoping) *rig {
 }
 
 func (r *rig) options() Options {
-	return Options{Now: r.clock.Now, Location: time.UTC,
+	return Options{Parts: Every, Now: r.clock.Now, Location: time.UTC,
 		Rules: func() string { return rulesText }, About: func() string { return "Runs a small studio." }}
 }
 

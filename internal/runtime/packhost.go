@@ -2,11 +2,9 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os/exec"
-	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,108 +16,90 @@ import (
 	"github.com/MelloB1989/karmax/internal/pack"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
-	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
 
-// Packs for KARMAX's own sessions, and the routes the operator's ask at. All
-// of it does nothing until KARMAX_WORK and KARMAX_MEMORY_PACK are set.
+// Packs for the sessions of KARMAX's tasks, and the routes the operator's own
+// sessions ask at. A pack changes nothing until KARMAX_WORK is on and
+// KARMAX_MEMORY_PACK is set.
+//
+// An agent's turns get none. All of an agent's turns, whoever they answer,
+// share one transcript, and what one of them is told the others can repeat. A
+// task has a transcript of its own and answers one person.
 
-// packWait bounds what a pack may add to a turn. A pack that takes longer is
-// left out, and the turn is as it was without packs.
+// packWait bounds what a pack may add to a round. A pack that takes longer is
+// left out, and the round is as it was without packs.
 const packWait = 2 * time.Second
 
 type packHost struct {
-	mu sync.Mutex
-	h  *pack.Handler
-	// sent is the pack each session was last given and has not yet answered to.
-	sent map[string]work.Receipt
-	// own are the operator's own messages of late, oldest first.
-	own []string
+	mu  sync.Mutex
+	rec *work.Engine
+	h   *pack.Handler
+	// told is the pack each session has, and sent the one it was given and has
+	// not answered to yet.
+	told map[string]toldPack
+	sent map[string]givenPack
 }
 
-// watch notes which messages are the operator's own, from the event a turn is
-// about to answer: afterwards only the chat is known, and a chat id proves
-// neither who wrote in it nor who reads it. next is the hook it sits on.
-func (p *packHost) watch(rt *KarmaxRuntime, next func(bus.Event) []tools.Tool) func(bus.Event) []tools.Tool {
-	return func(evt bus.Event) []tools.Tool {
-		if evt.Kind == bus.EventCommsMessage {
-			keys := []string{ownRequest(evt.ID), ownMessage(memory.SourceOf(evt))}
-			own := isOperatorTurn(evt, rt.operatorsChat) && evt.Payload[comms.PayloadAudience] == string(comms.AudienceDM)
-			p.mu.Lock()
-			// A later message under the same id is judged by itself.
-			p.own = slices.DeleteFunc(p.own, func(k string) bool { return slices.Contains(keys, k) })
-			if own {
-				p.own = append(p.own, keys...)
-				p.own = p.own[max(0, len(p.own)-1000):]
-			}
-			p.mu.Unlock()
-		}
-		return next(evt)
+type givenPack struct {
+	pack.Pack
+	whole bool // not only what changed
+}
+
+type toldPack struct {
+	transcript string // the conversation it was told in
+	pack.Pack
+}
+
+// maxTold is how many sessions' packs are kept. One that is dropped is told
+// the whole pack again.
+const maxTold = 200
+
+// workRecord is the record of live work, nil while KARMAX_WORK is off.
+func (rt *KarmaxRuntime) workRecord() *work.Engine {
+	mode := work.ModeFromEnv()
+	if mode == work.Off || rt.store == nil {
+		return nil
 	}
-}
-
-func ownRequest(id string) string { return "request " + id }
-
-// ownMessage is a message by its chat and id, "" when it has no id.
-func ownMessage(s memory.Source) string {
-	if s.Conversation == "" || s.MessageID == "" {
-		return ""
+	rt.packs.mu.Lock()
+	defer rt.packs.mu.Unlock()
+	if rt.packs.rec == nil {
+		rt.packs.rec = work.New(rt.store, work.Options{Mode: mode, Claims: work.ClaimsFromEnv(), Filter: safety.Mask, Log: rt.log})
 	}
-	return "message " + s.Conversation + " " + s.MessageID
+	return rt.packs.rec
 }
 
-func (p *packHost) isOwn(key string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return key != "" && slices.Contains(p.own, key)
-}
+// packsOn: in shadow the record is kept and nobody is told of it.
+func packsOn() bool { return pack.FromEnv() && work.ModeFromEnv() == work.On }
 
 // packHandler is what builds packs, nil while they are off.
 func (rt *KarmaxRuntime) packHandler() *pack.Handler {
-	mode := work.ModeFromEnv()
-	if !pack.FromEnv() || mode == work.Off || rt.store == nil || rt.memory == nil {
+	if !packsOn() || rt.memory == nil {
+		return nil
+	}
+	rec := rt.workRecord()
+	if rec == nil {
 		return nil
 	}
 	rt.packs.mu.Lock()
 	defer rt.packs.mu.Unlock()
 	if rt.packs.h == nil {
-		svc := work.New(rt.store, work.Options{Mode: mode, Claims: work.ClaimsFromEnv(), Filter: safety.Mask, Log: rt.log})
 		ns := defaultNamespace(rt.cfg)
 		mem := rt.memory.For(ns, ns)
 		if len(rt.cfg.Agents) > 0 {
 			mem = rt.memory.For(rt.cfg.Agents[0].ID, ns)
 		}
-		rt.packs.h = &pack.Handler{Work: svc, Log: rt.log, Packs: pack.New(svc, mem, pack.Options{
-			Rules: func() string {
-				t := strings.TrimPrefix(operatorRules(hostDataDir(), rt.log), "## The operator's rules\n\n")
-				return strings.TrimSpace(t)
-			},
-			About: func() string { return aboutOperator(mem) },
-			Log:   rt.log})}
+		rt.packs.h = &pack.Handler{Work: rec, On: packsOn, Log: rt.log, Packs: pack.New(rec, mem, pack.Options{Log: rt.log})}
 	}
 	return rt.packs.h
 }
 
-// aboutOperator is the start of the operator's profile.
-func aboutOperator(m *memory.Manager) string {
-	sections, err := m.ProfileSections()
-	if err != nil {
-		return ""
-	}
-	var b strings.Builder
-	for _, s := range sections {
-		if body := strings.TrimSpace(s.Body); body != "" {
-			b.WriteString(s.Title + ": " + body + "\n")
-		}
-	}
-	return b.String()
-}
-
-// servePacks wires the two routes. They answer "off" while packs are.
-func (rt *KarmaxRuntime) servePacks() {
-	if rt.api == nil {
+// serveWork wires the API to the record of live work, and the two routes for
+// packs. They answer "off" while packs are.
+func (rt *KarmaxRuntime) serveWork() {
+	rec := rt.workRecord()
+	if rt.api == nil || rec == nil {
 		return
 	}
 	route := func(serve func(*pack.Handler) http.HandlerFunc) http.HandlerFunc {
@@ -131,122 +111,130 @@ func (rt *KarmaxRuntime) servePacks() {
 			serve(h)(w, r)
 		}
 	}
+	rt.api.SetWork(rec)
 	rt.api.SetWorkPack(route(func(h *pack.Handler) http.HandlerFunc { return h.ServePack }))
 	rt.api.SetWorkRecall(route(func(h *pack.Handler) http.HandlerFunc { return h.ServeRecall }))
 }
 
-// packFor is the pack for one round of a session, "" when there is none.
-func (rt *KarmaxRuntime) packFor(ctx context.Context, s pack.Session) string {
+// taskWithPack is a round of a task with what its session has yet to be told
+// in front: the pack the first time, then only what changed.
+func (rt *KarmaxRuntime) taskWithPack(ctx context.Context, t store.Task, prompt string) string {
 	h := rt.packHandler()
-	if h == nil {
-		return ""
+	if h == nil || t.SessionKey != store.TaskSessionKey(t.ID) {
+		return prompt // a session it shares is read by others too
+	}
+	asker, known := rt.taskAsker(t)
+	if !known {
+		return prompt
 	}
 	ctx, cancel := context.WithTimeout(ctx, packWait)
 	defer cancel()
-	p, err := h.Give(ctx, s, "")
-	if err != nil {
-		rt.log.Warn("a session starts without its pack", zap.String("session", s.ID), zap.Error(err))
-		return ""
+	s := pack.Session{ID: t.SessionKey, Kind: work.Task, Asker: asker, AllCompanies: t.Workdir == "", Directory: t.Workdir,
+		Refs: []work.Ref{{Kind: work.RefTask, Key: t.ID}}}
+	if t.Workdir != "" {
+		s.Remote, s.Branch = checkoutOf(ctx, t.Workdir)
 	}
 	rt.packs.mu.Lock()
-	defer rt.packs.mu.Unlock()
-	if rt.packs.sent == nil {
-		rt.packs.sent = map[string]work.Receipt{}
+	was, told := rt.packs.told[s.ID]
+	rt.packs.mu.Unlock()
+	told = told && was.transcript == rt.transcriptOf(s.ID)
+	have := ""
+	if told {
+		have = was.Hash
 	}
-	rt.packs.sent[s.ID] = work.Receipt{Session: s.ID, Item: p.Item, Hash: p.Hash, State: pack.Given}
-	return p.Text
+	p, err := h.Give(ctx, s, have)
+	if err != nil {
+		rt.log.Warn("a task's round starts without its pack", zap.String("session", s.ID), zap.Error(err))
+		return prompt
+	}
+	if p == nil {
+		return prompt
+	}
+	rt.packs.mu.Lock()
+	if rt.packs.sent == nil {
+		rt.packs.sent, rt.packs.told = map[string]givenPack{}, map[string]toldPack{}
+	}
+	rt.packs.sent[s.ID] = givenPack{*p, !told}
+	rt.packs.mu.Unlock()
+	text := p.Text
+	if told {
+		text = pack.Diff(was.Pack, *p)
+	}
+	if text == "" {
+		return prompt
+	}
+	return strings.TrimRight(text, "\n") + "\n\n" + prompt
 }
 
 // packArrived notes that a session answered a round that began with a pack.
 func (rt *KarmaxRuntime) packArrived(session string) {
+	in := rt.transcriptOf(session)
 	rt.packs.mu.Lock()
-	r, ok := rt.packs.sent[session]
+	p, ok := rt.packs.sent[session]
 	h := rt.packs.h
 	delete(rt.packs.sent, session)
+	if was, told := rt.packs.told[session]; told && was.transcript != in && !p.whole {
+		// It started over in this round, which gave it only what had changed.
+		delete(rt.packs.told, session)
+	} else if ok && in != "" {
+		for k := range rt.packs.told {
+			if len(rt.packs.told) < maxTold {
+				break
+			}
+			delete(rt.packs.told, k)
+		}
+		rt.packs.told[session] = toldPack{in, p.Pack}
+	}
 	rt.packs.mu.Unlock()
-	if !ok || h == nil {
+	if !ok || h == nil || p.Text == "" {
 		return
 	}
-	if err := h.Work.AddReceipt(context.Background(), r); err != nil {
+	if err := h.Work.AddReceipt(context.Background(), work.Receipt{Session: session, Item: p.Item, Hash: p.Hash, State: pack.Given}); err != nil {
 		rt.log.Warn("a pack's receipt could not be kept", zap.Error(err))
 	}
 }
 
-// turnWithPack is an agent's turn with the pack of whoever it answers in
-// front, and without what the turn says for the same purpose. Whose turn it is
-// comes from the event that started it. When that is not known the turn stays
-// as it is: a pack might tell somebody what is not theirs.
-func (rt *KarmaxRuntime) turnWithPack(ctx context.Context, key, text string) string {
-	src := memory.SourceFrom(ctx)
-	if rt.packHandler() == nil || src.Conversation == "" && !src.Operator {
-		return text
+// transcriptOf is the conversation a session is in, "" for none. A session that
+// starts over has forgotten what it was told.
+func (rt *KarmaxRuntime) transcriptOf(session string) string {
+	s, err := rt.store.GetHarnessSession(session)
+	if err != nil || s == nil {
+		return ""
 	}
-	s := pack.Session{ID: key, Kind: work.Orchestrator, Boundary: src.Boundary, Item: src.Item, HasRules: true, HasAbout: true,
-		AllCompanies: src.Operator && src.Conversation == ""}
-	if src.Conversation == "" || rt.packs.isOwn(ownMessage(src)) {
-		s.Asker = memory.Asker{Operator: true, Conversation: src.Conversation}
-	} else {
-		s.Asker = memory.Asker{Conversation: src.Conversation, Boundary: src.Boundary}
-		if src.Person != "" {
-			s.People = []string{src.Person}
-		}
-	}
-	p := rt.packFor(ctx, s)
-	if p == "" {
-		return text
-	}
-	return p + withoutPacked(text, agent.TurnContextFrom(ctx), p, s.Asker.Operator)
+	return s.HarnessSessionID
 }
 
-// taskWithPack is a round of a task with its pack in front.
-func (rt *KarmaxRuntime) taskWithPack(ctx context.Context, t store.Task, prompt string) string {
-	if rt.packHandler() == nil {
-		return prompt
+// taskAsker is who a task answers, by the request it continues as the journal
+// has it. Without one nobody is known to have asked: any turn can make a task,
+// also one that a stranger's message started.
+func (rt *KarmaxRuntime) taskAsker(t store.Task) (memory.Asker, bool) {
+	nobody := memory.Asker{}
+	if t.RequestID == "" {
+		return nobody, false
 	}
-	s := pack.Session{ID: t.SessionKey, Kind: work.Task, Directory: t.Workdir, Refs: []work.Ref{{Kind: work.RefTask, Key: t.ID}},
-		// A session under the data directory reads the shared brief, which has
-		// the rules.
-		HasRules: t.Workdir == "" || strings.HasPrefix(filepath.Clean(t.Workdir)+"/", hostDataDir()+"/")}
-	if t.Workdir != "" {
-		s.Remote, s.Branch = checkoutOf(ctx, t.Workdir)
+	turn, ok, err := rt.store.AgentTurnByEvent(t.RequestID)
+	if err != nil || !ok {
+		return nobody, false
 	}
-	conversation := ""
-	if t.Target != "" {
-		conversation = bus.Conversation{Channel: rt.channelType(t.ChannelID), ID: t.ChannelID + "/" + t.Target}.Key()
+	if turn.EventKind == agent.RequestChat {
+		req, err := agent.RequestFromJSON(turn.EventJSON)
+		return memory.Asker{Operator: true}, err == nil && req.Operator && t.Target == ""
 	}
-	switch {
-	case t.Target == "":
-		// It reports to the app. That does not say the operator asked for it:
-		// a turn that somebody else's message started makes tasks too.
-		if !rt.askedInTheApp(t.RequestID) {
-			return prompt
-		}
-		s.Asker.Operator = true
-	case t.RequestID != "" && rt.packs.isOwn(ownRequest(t.RequestID)):
-		s.Asker = memory.Asker{Operator: true, Conversation: conversation}
-	default:
-		s.Asker.Conversation = conversation
+	var evt bus.Event
+	if turn.EventKind != string(bus.EventCommsMessage) || json.Unmarshal([]byte(turn.EventJSON), &evt) != nil {
+		return nobody, false
 	}
-	return rt.packFor(ctx, s) + prompt
-}
-
-// askedInTheApp reports a request the operator made in the app.
-func (rt *KarmaxRuntime) askedInTheApp(request string) bool {
-	if request == "" {
-		return false
+	src := memory.SourceOf(evt)
+	if unverified, _ := evt.Payload[comms.PayloadSenderUnverified].(bool); unverified || src.Conversation == "" || src.Chat != t.Target {
+		return nobody, false
 	}
-	turn, ok, err := rt.store.AgentTurnByEvent(request)
-	return err == nil && ok && turn.EventKind == agent.RequestChat
-}
-
-// channelType is the kind of channel a configured channel is.
-func (rt *KarmaxRuntime) channelType(id string) string {
-	for _, c := range rt.cfg.Comms.Channels {
-		if c.ID == id {
-			return c.Type
-		}
+	asker := memory.Asker{Conversation: src.Conversation}
+	if rt.operatorsChat(turn.AgentID, src.Chat) {
+		// Theirs alone, or others read it too.
+		asker.Operator = true
+		return asker, evt.Payload[comms.PayloadAudience] == string(comms.AudienceDM)
 	}
-	return ""
+	return asker, true
 }
 
 // operatorsChat reports whether chat is one the operator is known to write in.
@@ -262,7 +250,9 @@ func checkoutOf(ctx context.Context, dir string) (remote, branch string) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	git := func(args ...string) string {
-		out, err := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Output()
+		c := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+		c.WaitDelay = 50 * time.Millisecond
+		out, err := c.Output()
 		if err != nil {
 			return ""
 		}
@@ -272,97 +262,4 @@ func checkoutOf(ctx context.Context, dir string) (remote, branch string) {
 		return "", ""
 	}
 	return remote, git("symbolic-ref", "--short", "-q", "HEAD")
-}
-
-// What a turn says that a pack says too: see internal/agent, which builds it.
-const (
-	headProfile   = "## Operator profile "
-	headRecalled  = "## What memory already holds about this\n"
-	headRetrieved = "## Retrieved Memory Context\n"
-	headRecent    = "## Recent Context\n"
-	endOfRecent   = "---\n\n## Current Task\n"
-)
-
-var reFactID = regexp.MustCompile(`\(id: ([^)\s]+)\)$`)
-
-// withoutPacked is a turn less what p says already, or decides somebody may
-// not be told. dyn is the part of the turn the agent built, at its start; the
-// message itself is never touched.
-func withoutPacked(text, dyn, p string, operator bool) string {
-	msg, ok := strings.CutPrefix(text, dyn)
-	if !ok {
-		dyn, msg = "", text
-	}
-	if operator {
-		at, end := section(dyn, headRecalled)
-		var kept []string
-		facts := 0
-		for _, l := range strings.Split(dyn[at:end], "\n") {
-			if strings.HasPrefix(l, "- ") {
-				if m := reFactID.FindStringSubmatch(l); m != nil && strings.Contains(p, "(id: "+m[1]+")") {
-					continue
-				}
-				facts++
-			}
-			kept = append(kept, l)
-		}
-		if facts == 0 {
-			kept = nil
-		}
-		dyn = dyn[:at] + strings.Join(kept, "\n") + dyn[end:]
-	} else {
-		for _, h := range []string{headProfile, headRecalled, headRetrieved} {
-			at, end := section(dyn, h)
-			dyn = dyn[:at] + dyn[end:]
-		}
-	}
-	// The newest memories of any kind. The operator keeps those the pack lacks.
-	if at := strings.Index(msg, headRecent); at == 0 || at > 0 && msg[at-1] == '\n' {
-		if n := strings.Index(msg[at:], endOfRecent); n >= 0 {
-			recent := ""
-			if operator {
-				recent = lacking(msg[at:at+n+len("---\n\n")], p)
-			}
-			msg = msg[:at] + recent + msg[at+n+len("---\n\n"):]
-		}
-	}
-	return dyn + msg
-}
-
-// lacking is the block of recent memories without those p holds, "" when it
-// holds them all.
-func lacking(block, p string) string {
-	var kept []string
-	facts := 0
-	for _, e := range strings.Split(block, "\n\n") {
-		if strings.HasPrefix(e, "[") {
-			_, said, _ := strings.Cut(e, ": ")
-			if r := []rune(strings.Join(strings.Fields(said), " ")); strings.Contains(p, string(r[:min(len(r), 80)])) {
-				continue
-			}
-			facts++
-		}
-		kept = append(kept, e)
-	}
-	if facts == 0 {
-		return ""
-	}
-	return strings.Join(kept, "\n\n")
-}
-
-// section is where the part of text under a heading begins and ends, both 0
-// when it has none.
-func section(text, heading string) (from, to int) {
-	from = 0
-	if !strings.HasPrefix(text, heading) {
-		i := strings.Index(text, "\n"+heading)
-		if i < 0 {
-			return 0, 0
-		}
-		from = i + 1
-	}
-	if i := strings.Index(text[from+3:], "\n## "); i >= 0 {
-		return from, from + 3 + i + 1
-	}
-	return from, len(text)
 }

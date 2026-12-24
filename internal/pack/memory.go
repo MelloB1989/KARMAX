@@ -3,20 +3,21 @@ package pack
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/memory"
-	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
 
 // TagPinned marks a memory every session of its company starts with. Both
 // stores find a memory by its tags; neither can be asked for its pin.
-const TagPinned = "pinned"
+const TagPinned = memory.TagPinned
 
 // Tags are what a memory about an item, a repository and people is filed
 // under: "work:" and the item, the item's own refs, "repo:" and "person:".
@@ -38,11 +39,13 @@ func Tags(it *work.Item, remote string, people []string) []string {
 			out = append(out, t)
 		}
 	}
-	for i := range out {
-		out[i] = strings.ToLower(out[i])
+	var uniq []string
+	for _, t := range out {
+		if t = strings.ToLower(t); !slices.Contains(uniq, t) {
+			uniq = append(uniq, t)
+		}
 	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	return uniq // the item's own first: a read takes only so many
 }
 
 // maxTags bounds one read: a store takes at most 32 tags.
@@ -63,6 +66,13 @@ type held struct {
 func (b *Builder) memories(ctx context.Context, s Session, v view) (out memories) {
 	if b.mem == nil || !s.Asker.Operator && s.Asker.Conversation == "" {
 		return out
+	}
+	about := Tags(v.item, s.Remote, s.People)
+	if v.item == nil && !b.has(PartOthers) {
+		about = nil // a repository or a person is not what the session is on
+	}
+	if !b.has(PartMemories) {
+		about = nil
 	}
 	wait := b.o.MemoryWait
 	if s.wait > 0 {
@@ -85,9 +95,11 @@ func (b *Builder) memories(ctx context.Context, s Session, v view) (out memories
 		}
 		return got
 	}
-	out.pinned = get([]string{TagPinned})
-	out.about = slices.DeleteFunc(get(Tags(v.item, s.Remote, s.People)), func(r memory.SearchResult) bool {
-		return slices.ContainsFunc(out.pinned, func(p memory.SearchResult) bool { return p.Entry.ID == r.Entry.ID })
+	if b.has(PartRules) {
+		out.pinned = slices.DeleteFunc(get([]string{TagPinned}), func(r memory.SearchResult) bool { return !s.owns(r) })
+	}
+	out.about = slices.DeleteFunc(get(about), func(r memory.SearchResult) bool {
+		return !s.owns(r) || slices.ContainsFunc(out.pinned, func(p memory.SearchResult) bool { return p.Entry.ID == r.Entry.ID })
 	})
 	return out
 }
@@ -98,34 +110,23 @@ func (b *Builder) memories(ctx context.Context, s Session, v view) (out memories
 // answer was given.
 func (b *Builder) tagged(ctx context.Context, s Session, tags []string) (res []memory.SearchResult, since, from time.Time) {
 	key := fmt.Sprintf("%v|%s", s.Asker, strings.Join(tags, "\x00"))
-	b.mu.Lock()
-	asked := b.busy[key]
-	b.busy[key] = true
-	b.mu.Unlock()
-
-	type answer struct {
+	q := b.question(ctx, key, func(ctx context.Context) (memory.Recalled, error) { return b.ask(ctx, s.Asker, tags) })
+	var got struct {
 		rec memory.Recalled
 		err error
 	}
-	done := make(chan answer, 1)
-	if !asked { // else an earlier read of it still hangs: do not add another
-		go func() {
-			rec, err := b.ask(ctx, s.Asker, tags)
-			b.mu.Lock()
-			delete(b.busy, key)
-			b.mu.Unlock()
-			done <- answer{rec, err}
-		}()
-	}
-	var got answer
-	if asked {
-		got.err = errBusy
-	} else {
-		select {
-		case got = <-done:
-		case <-ctx.Done():
-			got.err = ctx.Err()
-		}
+	// Whoever comes while one hangs does not wait as long again.
+	late := time.NewTimer(max(0, time.Until(q.began.Add(b.o.MemoryWait))))
+	defer late.Stop()
+	select {
+	case <-q.done:
+		// Others may wait for the same answer: this one's is its own to change.
+		got.rec, got.err = q.rec, q.err
+		got.rec.Results = slices.Clone(q.rec.Results)
+	case <-late.C:
+		got.err = errLate
+	case <-ctx.Done():
+		got.err = ctx.Err()
 	}
 
 	b.mu.Lock()
@@ -160,7 +161,40 @@ func (b *Builder) tagged(ctx context.Context, s Session, tags []string) (res []m
 	return b.settle(s, last.res), b.down, last.at
 }
 
-var errBusy = fmt.Errorf("memory has not answered the last read yet")
+// question is one read of memory. Sessions that ask the same at once share it,
+// and a store that hangs is not asked again until it lets go.
+type question struct {
+	began time.Time
+	done  chan struct{}
+	rec   memory.Recalled
+	err   error
+}
+
+var errLate = errors.New("memory did not answer in time")
+
+// questionLimit is when a read is given up, whoever still waits for it.
+const questionLimit = 10 * time.Second
+
+func (b *Builder) question(ctx context.Context, key string, read func(context.Context) (memory.Recalled, error)) *question {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if q := b.asked[key]; q != nil {
+		return q
+	}
+	q := &question{began: time.Now(), done: make(chan struct{})}
+	b.asked[key] = q
+	// The first to ask may leave before the others do.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), questionLimit)
+	go func() {
+		defer cancel()
+		q.rec, q.err = read(ctx)
+		b.mu.Lock()
+		delete(b.asked, key)
+		b.mu.Unlock()
+		close(q.done)
+	}()
+	return q
+}
 
 // maxHeld bounds the answers kept.
 const maxHeld = 500
@@ -237,7 +271,7 @@ func (b *Builder) keep(s Session, in []memory.SearchResult) []memory.SearchResul
 			continue
 		}
 		// One company's memory stays out of a session of another's.
-		if src.Boundary != "" && src.Boundary != s.Boundary && !s.everywhere() {
+		if s.Asker.Operator && src.Boundary != "" && src.Boundary != s.Boundary && !s.everywhere() {
 			continue
 		}
 		seen[r.Entry.ID] = true
@@ -246,14 +280,49 @@ func (b *Builder) keep(s Session, in []memory.SearchResult) []memory.SearchResul
 	return out
 }
 
+// owns reports a memory that may be of the session's company: not one whose
+// store does not say where it came from, as with scopes off, unless it is filed
+// under the session's own item.
+func (s Session) owns(r memory.SearchResult) bool {
+	return s.everywhere() || !s.Asker.Operator || s.onItem(r) || s.Boundary != "" && r.Entry.Source.Known()
+}
+
+func (s Session) onItem(r memory.SearchResult) bool {
+	return s.itemTag != "" && slices.ContainsFunc(r.Entry.Tags, func(t string) bool { return strings.EqualFold(t, s.itemTag) })
+}
+
+// company names whose a memory is where that does not go without saying.
+func (s Session) company(r memory.SearchResult) string {
+	switch b := r.Entry.Source.Boundary; {
+	case !s.Asker.Operator || s.onItem(r) && !s.everywhere():
+		return ""
+	case b == "":
+		return "(company not known) "
+	case s.everywhere():
+		return "(" + b + ") "
+	}
+	return ""
+}
+
+// pinnedLine is a pinned memory with all it says: which of a document's facts
+// was pinned is not known, and its last one may be about something else.
+func (b *Builder) pinnedLine(s Session, r memory.SearchResult) string {
+	own, _, _ := strings.Cut(r.Entry.Content, relatedMark)
+	t := "- " + s.company(r) + line(reSection.ReplaceAllString("\n"+own, "\n"), 500)
+	if s.Asker.Operator {
+		t += " (id: " + r.Entry.ID + ")"
+	}
+	return t
+}
+
+var reSection = regexp.MustCompile(`\n## [^\n]*`)
+
 func (b *Builder) memoryLine(s Session, r memory.SearchResult) string {
 	t := "- "
 	if at := memory.EventTime(r.Entry); !at.IsZero() {
 		t += at.In(b.o.Location).Format(time.DateOnly) + " "
 	}
-	if s.everywhere() && r.Entry.Source.Boundary != "" {
-		t += "(" + r.Entry.Source.Boundary + ") "
-	}
+	t += s.company(r)
 	own, _, _ := strings.Cut(r.Entry.Content, relatedMark)
 	text, earlier := newestFact(own)
 	t += line(text, 240)
@@ -311,7 +380,7 @@ const (
 // rules is the second part: the operator's rules, who they are, and pinned
 // memories. Only what a session may see: for somebody else, the last.
 func (b *Builder) rules(s Session, pinned []memory.SearchResult) Part {
-	pins := fill(PartRules, "Always true", capPinned, len(pinned), func(i int) string { return b.memoryLine(s, pinned[i]) }, searchHint(s, len(pinned)))
+	pins := fill(PartRules, "Always true", capPinned, len(pinned), func(i int) string { return b.pinnedLine(s, pinned[i]) }, searchHint(s, len(pinned)))
 	out := Part{Name: PartRules, Left: pins.Left}
 	about := ""
 	if s.Asker.Operator && !s.HasAbout {
@@ -338,7 +407,7 @@ func (b *Builder) rules(s Session, pinned []memory.SearchResult) Part {
 // blank lines.
 func prose(s string) string {
 	var out []string
-	for _, l := range strings.Split(safety.Mask(strings.ToValidUTF8(s, "")), "\n") {
+	for _, l := range strings.Split(plain(s), "\n") {
 		l = strings.TrimRight(l, " \t\r")
 		if h := strings.TrimLeft(l, "#"); h != l && strings.HasPrefix(h, " ") {
 			l = "**" + strings.TrimSpace(h) + "**"

@@ -228,7 +228,7 @@ func TestDegradedUsesWhatMemoryLastSaid(t *testing.T) {
 	f := &fakeStore{rows: []memory.SearchResult{row("a", "The gate code changed.", t0), row("b", "## old\n\nfirst\n\n## new\n\nsecond\n  ↳ of: ANOTHER", t0.Add(-time.Hour))}}
 	r.b = New(r.rec, f, r.options())
 	whole := r.build(desk("acme"))
-	if whole.State != Full || !strings.Contains(whole.Text, "The gate code changed. (id: a)") || !strings.Contains(whole.Text, "second (+1 earlier) (id: b)") || strings.Contains(whole.Text, "ANOTHER") {
+	if whole.State != Full || !strings.Contains(whole.Text, "The gate code changed. (id: a)") || !strings.Contains(whole.Text, "first second (id: b)") || strings.Contains(whole.Text, "ANOTHER") {
 		t.Fatalf("%s\n%s", whole.State, whole.Text)
 	}
 	for _, q := range f.asked {
@@ -305,11 +305,11 @@ func TestRecallRoute(t *testing.T) {
 	}
 	code, a = call(t, h.ServeRecall, Request{Session: "s", Kind: work.Loop, Conversation: member, Keywords: []string{"pinned"}})
 	for _, l := range a.Hits {
-		if !strings.Contains(l, "MEM-MEMBER") && !strings.Contains(l, "MEM-EVERYONE") {
+		if !strings.Contains(l, "MEM-MEMBER") {
 			t.Errorf("a member is told %q", l)
 		}
 	}
-	if code != 200 || len(a.Hits) != 2 {
+	if code != 200 || len(a.Hits) != 1 {
 		t.Errorf("%d %+v", code, a)
 	}
 }

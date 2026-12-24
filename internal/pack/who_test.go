@@ -35,7 +35,8 @@ func company(r *rig) {
 		{"w_op", work.AudienceOperator, "OPERATOR"}, {"w_shared", outsider, "SHARED"},
 	} {
 		r.item(work.Item{ID: c.id, Boundary: "acme", Audience: c.audience, Title: "TITLE-" + c.name, NextStep: "NEXT-" + c.name, WaitingFor: "WAIT-" + c.name,
-			Summary: "SUMMARY-" + c.name, Owner: work.Owner{Kind: work.Task, Sessions: []string{"SESSION-" + c.name}}, LastEvent: work.LastEvent{At: ago(time.Duration(i) * time.Hour)}, Count: 1})
+			Summary: "SUMMARY-" + c.name, Owner: work.Owner{Kind: work.Task, Sessions: []string{"SESSION-" + c.name}}, LastEvent: work.LastEvent{At: ago(time.Duration(i) * time.Hour)}, Count: 1,
+			Refs: []work.Ref{{Kind: work.RefTask, Key: "t-" + strings.ToLower(c.name)}}})
 		r.event(c.id, "ev-"+c.id, c.audience, "EVENT-"+c.name, ago(0))
 		r.note(work.Note{ID: "n_i" + c.id, Boundary: "acme", Audience: c.audience, Item: c.id, Text: "INOTE-" + c.name, CreatedAt: ago(0), ExpiresAt: ago(-time.Hour)})
 		if c.id != "w_shared" {
@@ -76,7 +77,7 @@ func TestAPackHoldsOnlyWhatItsAskerMaySee(t *testing.T) {
 	item := func(id string) func(*Session) { return func(s *Session) { s.Item = id } }
 	op := Session{ID: "agent", Kind: work.Orchestrator, Asker: memory.Asker{Operator: true, Conversation: operator}}
 	mine := func(who string) string {
-		return "TITLE-" + who + " NEXT-" + who + " SUMMARY-" + who + " EVENT-" + who + " INOTE-" + who + " BNOTE-" + who
+		return "TITLE-" + who + " NEXT-" + who + " SUMMARY-" + who + " EVENT-" + who + " INOTE-" + who
 	}
 	for name, c := range map[string]struct {
 		s Session
@@ -85,15 +86,19 @@ func TestAPackHoldsOnlyWhatItsAskerMaySee(t *testing.T) {
 		want, mem string
 	}{
 		"the operator, in the company": {with(desk("acme"), item("w_op")),
-			"TITLE-MEMBER TITLE-OUTSIDER TITLE-GROUP TITLE-SHARED SESSION-MEMBER SESSION-OUTSIDER SESSION-GROUP SESSION-OPERATOR SESSION-SHARED " + mine("OPERATOR") + " BNOTE-MEMBER BNOTE-OUTSIDER BNOTE-GROUP INOTE-MEMBER INOTE-OUTSIDER INOTE-GROUP INOTE-SHARED", ""},
-		"a member":                                {asks(member), mine("MEMBER"), "MEM-MEMBER MEM-EVERYONE"},
-		"a member, said to ask about all":         {with(asks(member), func(s *Session) { s.AllCompanies = true }), mine("MEMBER"), "MEM-MEMBER MEM-EVERYONE"},
-		"an outsider":                             {with(asks(outsider), item("w_outsider")), mine("OUTSIDER") + " INOTE-SHARED", "MEM-OUTSIDER MEM-EVERYONE"},
-		"a group":                                 {asks(group), mine("GROUP"), "MEM-GROUP MEM-EVERYONE"},
-		"a member asking about another chat's":    {with(asks(member), item("w_outsider")), mine("MEMBER"), "MEM-MEMBER MEM-EVERYONE"},
-		"a member asking about the operator's":    {with(asks(member), item("w_op")), mine("MEMBER"), "MEM-MEMBER MEM-EVERYONE"},
-		"a member asking about one two chats fed": {with(asks(member), item("w_shared")), "EVENT-MEMBER-SHARED BNOTE-MEMBER INOTE-MEMBER", "MEM-MEMBER MEM-EVERYONE"},
-		"its first chat asking about it":          {with(asks(outsider), item("w_shared")), "EVENT-SHARED INOTE-SHARED BNOTE-OUTSIDER INOTE-OUTSIDER", "MEM-OUTSIDER MEM-EVERYONE"},
+			"TITLE-MEMBER TITLE-OUTSIDER TITLE-GROUP TITLE-SHARED SESSION-MEMBER SESSION-OUTSIDER SESSION-GROUP SESSION-OPERATOR SESSION-SHARED " + mine("OPERATOR") + " BNOTE-OPERATOR BNOTE-MEMBER BNOTE-OUTSIDER BNOTE-GROUP INOTE-MEMBER INOTE-OUTSIDER INOTE-GROUP INOTE-SHARED", ""},
+		"a member":                                {with(asks(member), item("w_member")), mine("MEMBER"), "MEM-MEMBER"},
+		"one of the company's people":             {with(asks(member), func(s *Session) { s.Asker.Boundary, s.Item = "acme", "w_member" }), mine("MEMBER") + " BNOTE-MEMBER", "MEM-MEMBER MEM-EVERYONE"},
+		"a member, of nothing known":              {asks(member), "", "MEM-MEMBER"},
+		"a member, by the item's task":            {with(asks(member), func(s *Session) { s.Refs = []work.Ref{{Kind: work.RefTask, Key: "t-member"}} }), mine("MEMBER"), "MEM-MEMBER"},
+		"a member, by another chat's task":        {with(asks(member), func(s *Session) { s.Refs = []work.Ref{{Kind: work.RefTask, Key: "t-outsider"}} }), "", "MEM-MEMBER"},
+		"a member, said to ask about all":         {with(asks(member), func(s *Session) { s.AllCompanies = true }), "", "MEM-MEMBER"},
+		"an outsider":                             {with(asks(outsider), item("w_outsider")), mine("OUTSIDER"), "MEM-OUTSIDER"},
+		"a group":                                 {with(asks(group), item("w_group")), mine("GROUP"), "MEM-GROUP"},
+		"a member asking about another chat's":    {with(asks(member), item("w_outsider")), "", "MEM-MEMBER"},
+		"a member asking about the operator's":    {with(asks(member), item("w_op")), "", "MEM-MEMBER"},
+		"a member asking about one two chats fed": {with(asks(member), item("w_shared")), "EVENT-MEMBER-SHARED", "MEM-MEMBER"},
+		"its first chat asking about it":          {with(asks(outsider), item("w_shared")), "EVENT-SHARED INOTE-SHARED", "MEM-OUTSIDER"},
 		"nobody known":                            {asks(""), "", ""},
 		"nobody known, asking by name":            {with(asks(""), item("w_member")), "", ""},
 		"a chat called operator":                  {with(asks(work.AudienceOperator), item("w_op")), "", ""},

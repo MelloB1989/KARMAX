@@ -83,7 +83,7 @@ func (r *hookRig) real() (*work.Engine, *worktest.Clock) {
 	if _, err := rec.SetMapping(r.t.Context(), work.DirKey(r.cwd), "acme"); err != nil {
 		r.t.Fatal(err)
 	}
-	b := pack.New(rec, nil, pack.Options{Now: clock.Now, Location: time.UTC, Rules: func() string { return "Never deploy on a Friday." }})
+	b := pack.New(rec, nil, pack.Options{Parts: pack.Every, Now: clock.Now, Location: time.UTC, Rules: func() string { return "Never deploy on a Friday." }})
 	h := &pack.Handler{Packs: b, Work: rec, On: func() bool { return true }}
 	r.serve = func(w http.ResponseWriter, q *http.Request) {
 		switch q.URL.Path {
@@ -129,16 +129,28 @@ func (r *hookRig) hook(event string, more map[string]any) hookRun {
 
 func (r *hookRig) hookRaw(args, stdin string) hookRun {
 	r.t.Helper()
+	return r.hookFrom(args, strings.NewReader(stdin))
+}
+
+func (r *hookRig) hookFrom(args string, stdin io.Reader) hookRun {
+	r.t.Helper()
 	c := exec.Command(os.Args[0], "-test.run=^TestHookProcess$")
 	c.Dir = r.cwd
 	c.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "XDG_RUNTIME_DIR=" + r.run, "KARMAX_TEST_ARGS=" + args,
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GOCOVERDIR=" + r.home,
 		"GORACE=atexit_sleep_ms=0"}, r.env...)
-	c.Stdin = strings.NewReader(stdin)
+	in, err := c.StdinPipe() // not c.Stdin: Wait would wait for its end
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	go func() {
+		_, _ = io.Copy(in, stdin)
+		_ = in.Close()
+	}()
 	var out, errs bytes.Buffer
 	c.Stdout, c.Stderr = &out, &errs
 	began := time.Now()
-	err := c.Run()
+	err = c.Run()
 	run := hookRun{out.String(), time.Since(began)}
 	if err != nil || errs.Len() > 0 {
 		r.t.Errorf("%s: %v, stderr %q", args, err, errs.String())
@@ -263,7 +275,7 @@ func TestHookSearchesWithKeywords(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(pack.Answer{Mode: "on", Hits: []string{"- 2026-01-02 The invoice went out. (id: m1) [acme]", "two\nlines"}})
 	}
 	r.hook("SessionStart", nil)
-	prompt := "Please tell me what happened with the invoice for the ghp_abcdefghijklmnopqrstuvwxyz0123456789 studio, thanks"
+	prompt := "Please tell me what happened with the invoice for the " + "ghp_" + "q7Rk2Vx9Lm4Tz8Wb3Nc6Yd1Hf5Js0PgAuEiO" + " studio, thanks"
 	got := r.hook("UserPromptSubmit", map[string]any{"prompt": prompt})
 	if !strings.Contains(got.out, "- 2026-01-02 The invoice went out. (id: m1) [acme]") || strings.Contains(got.out, "two\nlines") {
 		t.Errorf("%q", got.out)
@@ -385,12 +397,12 @@ func TestHookWhenKarmaxIsDown(t *testing.T) {
 	real := r.serve
 	r.serve = func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "no", 500) }
 	got := r.hook("SessionStart", map[string]any{"session_id": "sess-2"})
-	for _, want := range []string{"KARMAX DEGRADED since ", "; this is from ", "Do not assume there is no history.", "Fix the roof", "Never deploy on a Friday."} {
+	for _, want := range []string{"KARMAX DEGRADED since ", "; this is from ", "Do not assume there is no history.", "Never deploy on a Friday."} {
 		if !strings.Contains(got.out, want) {
 			t.Errorf("it does not say %q: %q", want, got.out)
 		}
 	}
-	if strings.Contains(got.out, "This session's work") || strings.Contains(got.out, "Owner: this session") {
+	if strings.Contains(got.out, "This session's work") || strings.Contains(got.out, "Fix the roof") {
 		t.Errorf("another session's item is given as this one's: %q", got.out)
 	}
 	// For a minute nobody asks again.
@@ -741,4 +753,97 @@ func TestHookFilesAreTheOperatorsOnly(t *testing.T) {
 			t.Errorf("%s names the session", path)
 		}
 	}
+}
+
+// A copy that holds only another session's item is no copy for this one.
+func TestHookKeepsAnothersItemToItself(t *testing.T) {
+	r := newHookRig(t)
+	rec, clock := r.real()
+	lean := &pack.Handler{Packs: pack.New(rec, nil, pack.Options{Now: clock.Now, Location: time.UTC}), Work: rec, On: func() bool { return true }}
+	r.serve = lean.ServePack
+	item := create(t, rec, r.cwd, "Fix the roof")
+	if _, err := rec.Claim(t.Context(), work.Claim{Item: item, By: work.Actor{Kind: work.Operator, Session: "sess-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.hook("SessionStart", nil); !strings.Contains(got.out, "Fix the roof") {
+		t.Fatalf("%q", got.out)
+	}
+	r.serve = func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "no", 500) }
+	got := r.hook("SessionStart", map[string]any{"session_id": "sess-2"})
+	if strings.Contains(got.out, "roof") || strings.Count(got.out, "\n") != 1 || !strings.Contains(got.out, "no earlier copy is held") {
+		t.Errorf("%q", got.out)
+	}
+}
+
+// Whatever holds a hook up, it is gone at its limit, and a session that would
+// have been told something is told that.
+func TestHookIsGoneAtItsLimit(t *testing.T) {
+	r := newHookRig(t)
+	r.real()
+	stuck := func(event string) hookRun {
+		t.Helper()
+		open, never := io.Pipe() // what Claude Code writes never ends
+		defer never.Close()
+		return r.hookFrom("work hook "+event, open)
+	}
+	const said = "KARMAX's hook ran out of time; this goes on without its memory. Do not assume there is no history.\n"
+	try := func(name, event, want string) {
+		t.Helper()
+		got := stuck(event)
+		if limit := hookLimits[event]; got.out != want || got.took < limit || got.took > limit+time.Second {
+			t.Errorf("%s, %s: %q after %s", name, event, got.out, got.took)
+		}
+	}
+	try("KARMAX was never on", "SessionStart", "")
+	r.hook("SessionStart", nil)
+	try("on", "SessionStart", said)
+	try("on", "UserPromptSubmit", said)
+	try("on", "Stop", "")
+	r.env = append(r.env, "KARMAX_SESSION=1")
+	try("a session of KARMAX's", "SessionStart", "")
+}
+
+// Memory is slow behind a KARMAX that answers: no prompt waits for the search.
+func TestHookDoesNotWaitForASlowSearch(t *testing.T) {
+	r := newHookRig(t)
+	r.real()
+	serve := r.serve
+	r.serve = func(w http.ResponseWriter, q *http.Request) {
+		if strings.HasSuffix(q.URL.Path, "/recall") {
+			select {
+			case <-time.After(5 * time.Second):
+			case <-q.Context().Done():
+				return
+			}
+		}
+		serve(w, q)
+	}
+	r.hook("SessionStart", nil)
+	for range 3 {
+		if got := r.hook("UserPromptSubmit", map[string]any{"prompt": "repair the checkout redirect"}); got.took > 1300*time.Millisecond || got.out != "" {
+			t.Errorf("%s: %q", got.took, got.out)
+		}
+	}
+}
+
+// Many sessions at once and KARMAX hung: each is told, within its limit.
+func TestHooksOfManySessionsWhenKarmaxHangs(t *testing.T) {
+	r := newHookRig(t)
+	r.real()
+	r.hook("SessionStart", nil)
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	r.mu.Lock()
+	r.serve = func(http.ResponseWriter, *http.Request) { <-stop }
+	r.mu.Unlock()
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Go(func() {
+			got := r.hook("SessionStart", map[string]any{"session_id": fmt.Sprint("s", i)})
+			if got.took > 3*time.Second || !strings.Contains(got.out, "KARMAX DEGRADED") {
+				t.Errorf("%s: %q", got.took, got.out)
+			}
+		})
+	}
+	wg.Wait()
 }

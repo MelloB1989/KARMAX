@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/memory"
-	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
@@ -146,6 +145,11 @@ func (h *Handler) read(w http.ResponseWriter, r *http.Request) (Request, Session
 		answer(w, http.StatusBadRequest, Answer{Error: err.Error()})
 		return in, Session{}, false
 	}
+	if h.Log != nil && (!in.Operator || in.Kind != work.Operator) {
+		// Whoever holds the token is believed about whom a session answers.
+		h.Log.Info("pack: asked for by the operator's token", zap.String("path", r.URL.Path), zap.String("session", in.Session),
+			zap.String("kind", string(in.Kind)), zap.Bool("operator", in.Operator), zap.String("conversation", in.Conversation))
+	}
 	return in, Session{ID: in.Session, Kind: in.Kind, Asker: memory.Asker{Operator: in.Operator, Conversation: in.Conversation},
 		Directory: in.Directory, Remote: in.Remote, Branch: in.Branch, Item: in.Item, Refs: in.Refs, People: in.People, HasRules: in.HasRules,
 		wait: time.Duration(in.WaitMS) * time.Millisecond}, true
@@ -197,7 +201,7 @@ func (h *Handler) Give(ctx context.Context, s Session, have string) (*Pack, erro
 	if have != "" && p.Hash == have && p.State == Full {
 		return nil, nil
 	}
-	if p.Hash != have {
+	if p.Hash != have && p.Text != "" {
 		state := Sent
 		if p.State != Full {
 			state += ", " + string(p.State)
@@ -216,24 +220,27 @@ func (h *Handler) receipt(ctx context.Context, r work.Receipt) {
 // maxHits is how many search results a prompt is given.
 const maxHits = 5
 
-// recallWait bounds a search for a prompt.
-const recallWait = 1500 * time.Millisecond
+// recallWait is how long a prompt waits for its own search. What comes later is
+// given with the next prompt.
+const recallWait = 250 * time.Millisecond
+
+// maxSearches is how many searches may run at once, for all sessions.
+const maxSearches = 4
 
 // ServeRecall answers a few keywords with what memory finds, each result
-// saying whose it is and from when. Empty when memory does not answer.
+// saying whose it is and from when. It does not wait for a slow search. Without
+// PartSearch, which is not in Lean, there are none.
 func (h *Handler) ServeRecall(w http.ResponseWriter, r *http.Request) {
 	in, s, ok := h.read(w, r)
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), recallWait)
-	defer cancel()
-	answer(w, http.StatusOK, Answer{Mode: "on", Hits: h.Packs.hits(ctx, s, in.Keywords)})
+	answer(w, http.StatusOK, Answer{Mode: "on", Hits: h.Packs.hits(r.Context(), s, in.Keywords)})
 }
 
 func (b *Builder) hits(ctx context.Context, s Session, keywords []string) []string {
-	text := cut(safety.Mask(strings.Join(keywords, " ")), 200)
-	if b.mem == nil || strings.TrimSpace(text) == "" {
+	text := cut(plain(strings.Join(keywords, " ")), 200)
+	if b.mem == nil || !b.has(PartSearch) || strings.TrimSpace(text) == "" {
 		return nil
 	}
 	if s.Asker.Operator && (s.Directory != "" || s.Remote != "") {
@@ -242,41 +249,78 @@ func (b *Builder) hits(ctx context.Context, s Session, keywords []string) []stri
 			return nil
 		}
 		s.Boundary = at
-	} else if !s.Asker.Operator {
-		if _, err := b.lookFor(ctx, &s); err != nil {
-			return nil
-		}
 	}
-	const busy = "search"
-	b.mu.Lock()
-	hung := b.busy[busy]
-	b.busy[busy] = true
-	b.mu.Unlock()
-	if hung {
-		return nil
-	}
-	done := make(chan []memory.SearchResult, 1)
-	go func() {
-		rec, err := b.mem.Recall(ctx, memory.Query{Text: text, TopK: 3 * maxHits}, s.Asker)
-		b.mu.Lock()
-		delete(b.busy, busy)
-		b.mu.Unlock()
-		if err != nil || !rec.DegradedSince.IsZero() {
-			rec.Results = nil
-		}
-		done <- rec.Results
-	}()
-	var out []string
-	select {
-	case found := <-done:
-		for _, r := range b.keep(s, found) {
-			if len(out) < maxHits && r.AsOf.IsZero() {
-				out = append(out, b.memoryLine(s, r)+whose(r.Entry.Source))
+	var found []memory.SearchResult
+	take := func(q *question) bool {
+		select {
+		case <-q.done:
+			if q.err == nil && q.rec.DegradedSince.IsZero() {
+				found = append(found, q.rec.Results...)
 			}
+			return true
+		default:
+			return false
 		}
-	case <-ctx.Done():
+	}
+	b.mu.Lock()
+	last := b.late[s.ID]
+	b.mu.Unlock()
+	if last == nil || take(last) {
+		if q := b.search(ctx, s, text); q != nil {
+			wait := time.NewTimer(recallWait)
+			defer wait.Stop()
+			select {
+			case <-q.done:
+			case <-wait.C:
+			case <-ctx.Done():
+			}
+			if take(q) {
+				q = nil
+			}
+			b.await(s.ID, q)
+		}
+	}
+	var out []string
+	for _, r := range b.keep(s, found) {
+		if len(out) < maxHits && r.AsOf.IsZero() {
+			out = append(out, b.memoryLine(s, r)+whose(r.Entry.Source))
+		}
 	}
 	return out
+}
+
+// search starts a search in the background, nil when enough run already.
+func (b *Builder) search(ctx context.Context, s Session, text string) *question {
+	b.mu.Lock()
+	n := 0
+	for k := range b.asked {
+		if strings.HasPrefix(k, "search|") {
+			n++
+		}
+	}
+	b.mu.Unlock()
+	if n >= maxSearches {
+		return nil
+	}
+	return b.question(ctx, fmt.Sprintf("search|%v|%s", s.Asker, text), func(ctx context.Context) (memory.Recalled, error) {
+		return b.mem.Recall(ctx, memory.Query{Text: text, TopK: 3 * maxHits}, s.Asker)
+	})
+}
+
+// await notes the search a session has yet to hear of, nil for none.
+func (b *Builder) await(session string, q *question) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if delete(b.late, session); q == nil {
+		return
+	}
+	for k := range b.late { // of sessions that never asked again
+		if len(b.late) < maxHeld {
+			break
+		}
+		delete(b.late, k)
+	}
+	b.late[session] = q
 }
 
 // whose labels a search result: what it is about was guessed, not known.

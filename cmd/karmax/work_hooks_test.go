@@ -109,7 +109,7 @@ func TestHooksInstallAndRemove(t *testing.T) {
 				t.Fatal("show left a file")
 			}
 
-			mustHooks(t, "install", "--settings", path)
+			mustHooks(t, "install", "--yes", "--settings", path)
 			got := readFile(t, path)
 			var was, now map[string]any
 			if err := json.Unmarshal([]byte(got), &now); err != nil {
@@ -157,7 +157,7 @@ func TestHooksInstallAndRemove(t *testing.T) {
 			}
 
 			// Twice is once, with one backup.
-			if out := mustHooks(t, "install", "--settings", path); readFile(t, path) != got || !strings.Contains(out, "already") {
+			if out := mustHooks(t, "install", "--yes", "--settings", path); readFile(t, path) != got || !strings.Contains(out, "already") {
 				t.Errorf("the second install changed it: %s", out)
 			}
 			backups, _ := filepath.Glob(path + ".karmax-*")
@@ -190,7 +190,7 @@ func TestHooksRemoveAfterAnEdit(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			path := settingsOf(t, text)
-			mustHooks(t, "install", "--settings", path)
+			mustHooks(t, "install", "--yes", "--settings", path)
 			edit := func(s string) string { return strings.Replace(s, "{", `{"added":[1, 2],`, 1) }
 			if err := os.WriteFile(path, []byte(edit(readFile(t, path))), 0o600); err != nil {
 				t.Fatal(err)
@@ -234,11 +234,11 @@ func TestHooksRemoveFromASharedEntry(t *testing.T) {
 func TestHooksInstallUpdatesTheBinary(t *testing.T) {
 	text := settingsFiles["everything"]
 	path := settingsOf(t, text)
-	mustHooks(t, "install", "--settings", path, "--binary", "/old/kar max's")
+	mustHooks(t, "install", "--yes", "--settings", path, "--binary", "/old/kar max's")
 	if got := readFile(t, path); !strings.Contains(got, `'/old/kar max'\\''s' work hook Stop`) {
 		t.Errorf("%s", got)
 	}
-	mustHooks(t, "install", "--settings", path, "--binary", "/new/karmax")
+	mustHooks(t, "install", "--yes", "--settings", path, "--binary", "/new/karmax")
 	got := readFile(t, path)
 	if strings.Contains(got, "/old/") || strings.Count(got, "/new/karmax") != len(hookLimits) {
 		t.Errorf("%s", got)
@@ -254,7 +254,7 @@ func TestHooksWithoutAFile(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	mustHooks(t, "install", "--settings", path)
+	mustHooks(t, "install", "--yes", "--settings", path)
 	if !json.Valid([]byte(readFile(t, path))) {
 		t.Error("not JSON")
 	}
@@ -287,7 +287,7 @@ func TestHooksThroughALink(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	mustHooks(t, "install", "--settings", link)
+	mustHooks(t, "install", "--yes", "--settings", link)
 	if st, err := os.Lstat(link); err != nil || st.Mode()&os.ModeSymlink == 0 {
 		t.Error("the link became a file")
 	}
@@ -325,6 +325,31 @@ func TestHooksRefuseWhatTheyCannotRead(t *testing.T) {
 	for _, verb := range []string{"install", "remove", "show"} {
 		if _, err := hooksRun(t, verb); err == nil || !strings.Contains(err.Error(), "settings") {
 			t.Errorf("%s without a file: %v", verb, err)
+		}
+	}
+}
+
+// install shows what it would change and waits for a yes.
+func TestHooksInstallAsks(t *testing.T) {
+	text := settingsFiles["everything"]
+	for said, want := range map[string]bool{"": false, "\n": false, "no\n": false, "y\n": false, "yes\n": true, " YES": true} {
+		path := settingsOf(t, text)
+		root := newRootCmd()
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetIn(strings.NewReader(said))
+		root.SetArgs([]string{"work", "hooks", "install", "--settings", path})
+		if err := root.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, path) != text; got != want {
+			t.Errorf("%q: changed %v", said, got)
+		}
+		if !strings.Contains(out.String(), "+") || !strings.Contains(out.String(), "work hook SessionStart") {
+			t.Errorf("%q: it does not show the change: %s", said, out.String())
+		}
+		if list, _ := os.ReadDir(filepath.Dir(path)); !want && len(list) != 1 {
+			t.Errorf("%q: it left a file", said)
 		}
 	}
 }

@@ -58,7 +58,7 @@ var reportLine = regexp.MustCompile(`(?ims)^\s*REPORT:\s*(.+?)\s*$`)
 // A ticker rather than a goroutine per task: timers die with the process, and
 // the entire point of a task is that it survives one.
 func (rt *KarmaxRuntime) startTaskRunner(ctx context.Context) {
-	rt.servePacks()
+	rt.serveWork()
 	if rt.harness == nil {
 		rt.log.Info("task runner: not started — the harness is the only engine that can work a task")
 		return

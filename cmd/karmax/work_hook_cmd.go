@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -54,6 +55,11 @@ const (
 	hookChanges = 800 * time.Millisecond
 	// hookPause is how long KARMAX is left alone after it failed.
 	hookPause = time.Minute
+	// hookSearch is how long a prompt waits for what a search finds, once the
+	// rest of its answer is there. KARMAX gives what comes later next time.
+	hookSearch = 100 * time.Millisecond
+	// hookFound is how long after the hook began a search is always waited for.
+	hookFound = 600 * time.Millisecond
 	// hookOutput is the most a hook prints: Claude Code cuts at 10,000.
 	hookOutput = 9900
 )
@@ -73,10 +79,43 @@ func workHookCmd() *cobra.Command {
 				return
 			}
 			limit := hookLimits[args[0]]
-			time.AfterFunc(limit, func() { os.Exit(0) })
+			out := &hookOut{w: os.Stdout}
+			time.AfterFunc(limit, func() { out.leave(args[0]); os.Exit(0) })
 			defer func() { _ = recover() }()
-			runHook(args[0], limit, os.Stdin, os.Stdout)
+			runHook(args[0], limit, os.Stdin, out)
 		},
+	}
+}
+
+// hookOut is a hook's output. A hook that runs out of time says so, unless it
+// has said something already.
+type hookOut struct {
+	w  io.Writer
+	mu sync.Mutex
+	on bool // KARMAX was on when it last answered
+	n  int
+}
+
+func (o *hookOut) Write(b []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.n += len(b)
+	return o.w.Write(b)
+}
+
+func (o *hookOut) karmaxIsOn() {
+	o.mu.Lock()
+	o.on = true
+	o.mu.Unlock()
+}
+
+// leave is the last thing written: nothing follows it.
+func (o *hookOut) leave(event string) {
+	if !o.mu.TryLock() { // and is not let go
+		return // it is saying something
+	}
+	if o.on && o.n == 0 && (event == "SessionStart" || event == "UserPromptSubmit") {
+		_, _ = io.WriteString(o.w, "KARMAX's hook ran out of time; this goes on without its memory. Do not assume there is no history.\n")
 	}
 }
 
@@ -105,7 +144,11 @@ func runHook(event string, limit time.Duration, stdin io.Reader, stdout io.Write
 	began := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), limit-hookSpare)
 	defer cancel()
-	h := &hook{ctx: ctx, out: stdout, began: began}
+	h := &hook{ctx: ctx, out: stdout, began: began, files: openHookFiles()}
+	h.files.read("link.json", &h.link)
+	if o, ok := stdout.(*hookOut); ok && h.link.Answer == "on" && !startedByAProgram() {
+		o.karmaxIsOn()
+	}
 	raw, err := io.ReadAll(io.LimitReader(stdin, 16<<20))
 	if err != nil || json.Unmarshal(raw, &h.hookInput) != nil || h.Session == "" || len(h.Session) > 190 || h.notTheOperators() {
 		return
@@ -113,9 +156,7 @@ func runHook(event string, limit time.Duration, stdin io.Reader, stdout io.Write
 	if event == "PostToolUse" && !reUsesGit.Match(h.Input) {
 		return
 	}
-	h.files = openHookFiles()
 	h.files.read(h.stateFile(), &h.st)
-	h.files.read("link.json", &h.link)
 	if event != "SessionEnd" {
 		h.files.remove(h.endFile()) // it goes on after all
 	}
@@ -141,11 +182,11 @@ func runHook(event string, limit time.Duration, stdin io.Reader, stdout io.Write
 // notTheOperators: KARMAX's own sessions get their pack from KARMAX, and a
 // program that runs Claude did not ask for one.
 func (h *hook) notTheOperators() bool {
-	if os.Getenv("KARMAX_SESSION") != "" {
+	if startedByAProgram() {
 		return true
 	}
-	if e := os.Getenv("CLAUDE_CODE_ENTRYPOINT"); e != "" {
-		return strings.HasPrefix(e, "sdk")
+	if os.Getenv("CLAUDE_CODE_ENTRYPOINT") != "" {
+		return false
 	}
 	f, err := os.Open(h.Transcript)
 	if err != nil {
@@ -154,6 +195,10 @@ func (h *hook) notTheOperators() bool {
 	defer f.Close()
 	head, _ := io.ReadAll(io.LimitReader(f, 64<<10))
 	return bytes.Contains(head, []byte(`"entrypoint":"sdk`))
+}
+
+func startedByAProgram() bool {
+	return os.Getenv("KARMAX_SESSION") != "" || strings.HasPrefix(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "sdk")
 }
 
 // ── what each hook does ─────────────────────────────────────────────────────
@@ -245,6 +290,7 @@ func (h *hook) related(hits chan []string, text string) string {
 	var found []string
 	select {
 	case found = <-hits:
+	case <-time.After(max(hookSearch, time.Until(h.began.Add(hookFound)))):
 	case <-h.ctx.Done():
 	}
 	const heading = "\n## May be related (found by searching, not known to be about this)\n"
@@ -321,7 +367,11 @@ func (h *hook) degraded(missed bool) {
 		if h.st.Warned.Equal(since) {
 			return
 		}
-		if _, err := io.WriteString(h.out, tell("what you were given is from "+clock(h.st.Pack.At))); err == nil {
+		from := "what you were given is from " + clock(h.st.Pack.At)
+		if h.st.Pack.Text == "" {
+			from = "it had nothing to tell you yet"
+		}
+		if _, err := io.WriteString(h.out, tell(from)); err == nil {
 			h.st.Warned = since
 			h.files.write(h.stateFile(), h.st)
 		}
@@ -335,7 +385,10 @@ func (h *hook) degraded(missed bool) {
 			break
 		}
 	}
-	if !p.Valid() {
+	if p.Valid() && p.Session != h.Session {
+		p = p.ForAnother()
+	}
+	if !p.Valid() || p.Text == "" {
 		if h.st.Warned.Equal(since) {
 			return
 		}
@@ -344,13 +397,7 @@ func (h *hook) degraded(missed bool) {
 		h.files.write(h.stateFile(), h.st)
 		return
 	}
-	text := p.Text
-	if p.Session != h.Session {
-		text = strings.Replace(text, "## This session's work\n", "## What another session of the operator's was on\n", 1)
-		text = strings.Replace(text, "\nOwner: this session\n", "\nOwner: that session\n", 1)
-		text = strings.ReplaceAll(text, "; this session\n", "; another session\n")
-	}
-	if _, err := io.WriteString(h.out, tell("this is from "+clock(p.At))+"\n"+text); err != nil {
+	if _, err := io.WriteString(h.out, tell("this is from "+clock(p.At))+"\n"+p.Text); err != nil {
 		return
 	}
 	// It has this copy, and was warned. The next answer is told as changes.

@@ -2,6 +2,7 @@ package pack
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -41,8 +42,17 @@ func cut(s string, max int) string {
 // line is free text on one line of at most max characters, without any
 // credential. Masked first: half a credential is no longer recognised.
 func line(s string, max int) string {
-	return cut(strings.Join(strings.Fields(safety.Mask(strings.ToValidUTF8(s, ""))), " "), max)
+	return cut(strings.Join(strings.Fields(plain(s)), " "), max)
 }
+
+// plain is a text that holds no credential and no tag. Claude Code tells its
+// own words from other people's by tags, a new one every few versions, so none
+// is let through: a "<" that could begin one is written as another character.
+func plain(s string) string {
+	return reTag.ReplaceAllString(safety.Mask(strings.ToValidUTF8(s, "")), "‹$1")
+}
+
+var reTag = regexp.MustCompile(`<(\s*(?:[/!?]|\pL))`)
 
 // fill is a part: its heading and as many of its n lines as fit in max
 // characters. When some do not, the last line says how many and where they are.
@@ -83,9 +93,15 @@ const moreMark = "- and "
 // a change that was cut off would never be told.
 const maxDiff = 3000
 
-// Diff is what a session that was given was has to be told to know now.
-// Empty when nothing it was told has changed.
+// Diff is what a session that was given was has to be told to know now: what is
+// new, and what no longer holds. Empty when nothing it was told has changed.
 func Diff(was, now Pack) string {
+	if was.Item != now.Item || len(was.Parts) == 0 {
+		if was.Text != "" && now.Text == "" {
+			return "KARMAX memory: the work you were told of is no longer known to be this session's. Do not rely on it.\n"
+		}
+		return replaces(was, now)
+	}
 	var b strings.Builder
 	if was.State != now.State {
 		for _, p := range now.Parts {
@@ -117,14 +133,8 @@ func Diff(was, now Pack) string {
 			b.WriteString(heading + "\n" + strings.Join(fresh, "\n") + "\n")
 		}
 	}
-	var gone []string
-	for _, id := range itemIDs(was) {
-		if !strings.Contains(now.Text, id) {
-			gone = append(gone, id)
-		}
-	}
-	if len(gone) > 0 {
-		b.WriteString("No longer listed: " + strings.Join(gone, ", ") + "\n")
+	if gone := withdrawn(was, now); len(gone) > 0 {
+		b.WriteString("No longer listed; do not rely on:\n" + strings.Join(gone, "\n") + "\n")
 	}
 	if b.Len() == 0 {
 		return ""
@@ -132,22 +142,70 @@ func Diff(was, now Pack) string {
 	if t := "KARMAX memory, changed since you were last told:\n" + b.String(); size(t) <= maxDiff {
 		return t
 	}
-	return now.Text
+	return replaces(was, now)
 }
 
-// itemIDs are the items a pack lists, in its order.
-func itemIDs(p Pack) []string {
-	var out []string
-	for _, part := range p.Parts {
-		if part.Name != PartItem && part.Name != PartOthers {
+// replaces is the whole of now for a session that was told was.
+func replaces(was, now Pack) string {
+	if was.Text == "" || now.Text == "" {
+		return now.Text
+	}
+	return "This replaces all that KARMAX memory told you before.\n\n" + now.Text
+}
+
+// withdrawn are the lines of was that now neither has nor says anew. An item
+// or a memory that is still there under its id was changed, not withdrawn, and
+// an event that scrolled off still happened.
+func withdrawn(was, now Pack) []string {
+	labels := map[string]bool{}
+	have := map[string]bool{}
+	for _, l := range strings.Split(now.Text, "\n") {
+		have[l] = true
+		if k := labelOf(l); k != "" {
+			labels[k] = true
+		}
+	}
+	var gone []string
+	for _, p := range was.Parts {
+		if p.Name == PartHead {
 			continue
 		}
-		for _, l := range strings.Split(part.Text, "\n") {
-			if rest, ok := strings.CutPrefix(l, "- w_"); ok {
-				id, _, _ := strings.Cut(rest, " ")
-				out = append(out, "w_"+id)
+		for i, l := range strings.Split(strings.TrimSpace(p.Text), "\n") {
+			if i == 0 || l == "" || have[l] || strings.HasPrefix(l, moreMark) {
+				continue
+			}
+			id := idIn(l)
+			switch k := labelOf(l); {
+			case id != "" && strings.Contains(now.Text, id):
+			case p.Name == PartItem && id == "" && (k == "" || labels[k]):
+			case id != "":
+				gone = append(gone, "- "+id+": "+cut(strings.TrimPrefix(l, "- "), 120))
+			default:
+				gone = append(gone, "- "+cut(strings.TrimPrefix(l, "- "), 160))
 			}
 		}
 	}
-	return out
+	return gone
+}
+
+// labels are what the lines about an item begin with.
+var itemLabels = []string{"Owner: ", "Company: ", "Waiting for: ", "Next step: ", "Outcome: ", "About: ", "Summary: "}
+
+func labelOf(l string) string {
+	for _, k := range itemLabels {
+		if strings.HasPrefix(l, k) {
+			return k
+		}
+	}
+	return ""
+}
+
+var reID = regexp.MustCompile(`^- (w_\S+)|\(id: ([^)\s]+)\)$`)
+
+func idIn(l string) string {
+	m := reID.FindStringSubmatch(l)
+	if m == nil {
+		return ""
+	}
+	return m[1] + m[2]
 }

@@ -292,7 +292,7 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 		return Saved{State: SaveStored}, nil
 	}
 
-	tagsJSON, _ := json.Marshal(entry.Tags)
+	tagsJSON, _ := json.Marshal(unionTags(entry.Tags, packTags(entry)))
 	if err := m.db.InsertMemoryEntry(store.StoredMemoryEntry{
 		ID:         entry.ID,
 		AgentID:    entry.AgentID,
