@@ -381,6 +381,10 @@ func revision(inner *slackevents.MessageEvent) (slackRevision, bool) {
 // slackTime is when Slack says a message was written, from its ts
 // ("1717171700.000100"); now when the ts does not read.
 func slackTime(ts string) time.Time {
+	// An edit's or deletion's id ends in the ts of the event that made it.
+	if i := strings.LastIndex(ts, "/"); i >= 0 {
+		ts = ts[i+1:]
+	}
 	sec, frac, _ := strings.Cut(ts, ".")
 	n, err := strconv.ParseInt(sec, 10, 64)
 	if err != nil || n <= 0 {

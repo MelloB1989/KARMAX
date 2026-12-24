@@ -75,6 +75,7 @@ type Manager struct {
 	// not have been published (KARMAX_COMMS_DURABLE_ACK=1).
 	durableAck bool
 	// idsSince is when stored message ids began to name their account.
+	reviser  Reviser // told of edits and deletions (revise.go)
 	idsOnce  sync.Once
 	idsSince time.Time
 	bus      *bus.Log
@@ -313,6 +314,14 @@ func (m *Manager) readLoop(ctx context.Context, entry *channelEntry) {
 					msg.Done(err)
 				}
 			}
+			// An edit or deletion stands only when signed and made by the
+			// message's author or an admin of its room, and in order; one
+			// that came before its message waits for it.
+			if !m.admitRevision(ch, msg) {
+				done(nil)
+				continue
+			}
+			m.applyHeld(ch, &msg)
 			pending := InboundEventID(ch.ID(), msg.ID)
 			wasPending := false
 			// Only a channel that waits for Done can have the provider
