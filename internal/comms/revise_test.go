@@ -163,3 +163,18 @@ func TestAnAdminMayDelete(t *testing.T) {
 		t.Fatalf("reviser told %+v", got)
 	}
 }
+
+// An edit that leaves the words as they were (a link preview) runs no turn
+// and tells nobody.
+func TestAnEditWithTheSameWordsDoesNothing(t *testing.T) {
+	ch, s, log := revisionRig(t)
+	before := inboundEvents(t, s)
+	deliverAll(t, ch, said("m1", "ana", "see https://example.com", time.Minute),
+		edit("e1", "m1", "ana", "see https://example.com", 2*time.Minute))
+	if got := log.all(); len(got) != 0 {
+		t.Fatalf("reviser told %+v", got)
+	}
+	if n := inboundEvents(t, s) - before; n != 1 {
+		t.Fatalf("%d turns, want 1: the preview is not a message", n)
+	}
+}

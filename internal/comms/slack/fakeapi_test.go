@@ -120,3 +120,13 @@ func TestAThreadReplySentToTheChannelReachesKarmax(t *testing.T) {
 		t.Fatal("a thread reply sent to the channel was dropped")
 	}
 }
+
+// A link preview arrives as message_changed with the same words: no message.
+func TestALinkPreviewIsNotAnEdit(t *testing.T) {
+	ev := &slackevents.MessageEvent{SubType: "message_changed", TimeStamp: "2.000002",
+		Message:         &slack.Msg{User: "U1", Text: "see <https://example.com>", Timestamp: "2.000001"},
+		PreviousMessage: &slack.Msg{User: "U1", Text: "see <https://example.com>", Timestamp: "2.000001"}}
+	if r, ok := revision(ev); !ok || r.msg != nil {
+		t.Fatalf("a link preview became a revision: %+v", r)
+	}
+}

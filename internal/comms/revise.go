@@ -135,7 +135,7 @@ func (m *Manager) admitRevision(ch Channel, msg Message) bool {
 		return false
 	}
 	key := ch.ID() + "/" + msg.Revision.Of
-	author, found := m.authorOf(ch, msg.ChannelID, msg.Revision.Of)
+	author, said, found := m.authorOf(ch, msg.ChannelID, msg.Revision.Of)
 	if !found {
 		m.hold(key, msg)
 		log.Info("holding an edit or deletion until its message arrives")
@@ -144,6 +144,10 @@ func (m *Manager) admitRevision(ch Channel, msg Message) bool {
 	if !m.mayRevise(ch, msg.ChannelID, author, msg.SenderID) {
 		log.Warn("dropped an edit or deletion by somebody who neither wrote the message nor runs the room",
 			zap.String("author", author))
+		return false
+	}
+	if msg.Revision.Kind == RevisionEdited && strings.TrimSpace(msg.Content) == strings.TrimSpace(said) {
+		log.Info("dropped an edit that leaves the words as they were (a link preview, say)")
 		return false
 	}
 	if !m.newest(key, msg.Revision.Kind, msg.Timestamp) {
@@ -232,18 +236,19 @@ func (m *Manager) newest(key string, kind RevisionKind, at time.Time) bool {
 	return true
 }
 
-// authorOf is who wrote a stored message, found among the chat's latest.
-func (m *Manager) authorOf(ch Channel, chat, id string) (string, bool) {
+// authorOf is who wrote a stored message, and what it says, found among
+// the chat's latest.
+func (m *Manager) authorOf(ch Channel, chat, id string) (author, said string, found bool) {
 	rows, err := m.store.ListChannelMessages(chat, revisionLookback)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	for _, r := range rows {
 		if r.ID == ch.ID()+"/"+id || r.ID == id {
-			return r.SenderID, true
+			return r.SenderID, r.Content, true
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 // mayRevise reports whether by may change author's message in chat: the

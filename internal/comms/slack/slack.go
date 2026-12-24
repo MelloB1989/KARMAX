@@ -365,6 +365,11 @@ func revision(inner *slackevents.MessageEvent) (slackRevision, bool) {
 		if inner.Message == nil {
 			return slackRevision{}, true
 		}
+		// A link preview or an unfurl changes the message but not its words:
+		// nothing was edited.
+		if inner.PreviousMessage != nil && strings.TrimSpace(inner.PreviousMessage.Text) == strings.TrimSpace(inner.Message.Text) {
+			return slackRevision{}, true
+		}
 		return slackRevision{msg: inner.Message, text: inner.Message.Text, id: inner.Message.Timestamp + "/edit/" + inner.TimeStamp,
 			rev: comms.Revision{Kind: comms.RevisionEdited, Of: inner.Message.Timestamp}}, true
 	case "message_deleted":
