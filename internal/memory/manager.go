@@ -46,6 +46,8 @@ type Manager struct {
 	reconcileCfg ReconcileConfig
 	deciding     sync.Mutex
 	scopes       Scoping
+	// facts, when on, keeps what people said and what is so. See facts.go.
+	facts *facts
 
 	// replaced are the memories that just changed what they say. See nowSays.
 	replaced map[string]replacement
@@ -166,6 +168,10 @@ const (
 	SaveSame SaveState = "same"
 	// SaveReplaced: it took the place of the memory named by Of.
 	SaveReplaced SaveState = "replaced"
+	// SaveLogged: it is a loop's log line, kept in the session log only.
+	SaveLogged SaveState = "logged"
+	// SaveDropped: nothing in it is to be kept, a joke for one.
+	SaveDropped SaveState = "dropped"
 )
 
 // Saved is the outcome of a write.
@@ -174,6 +180,8 @@ type Saved struct {
 	// ID is the queued write's handle. Of is the memory that already said the
 	// same, or that this one replaced, and Was what that one said.
 	ID, Of, Was string
+	// Why it was dropped.
+	Why string
 	// ExpiryLost: the entry was to end, and is stored for good.
 	ExpiryLost bool
 }
@@ -211,14 +219,26 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	}
 	entry.CreatedAt = time.Now()
 
+	rules := m.rules()
+	if rules.on() && rules.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
+		return rules.logOnly(m, entry)
+	} else if rules.on() && rules.Read != nil {
+		if saved, done, err := m.saveClaims(ctx, rules, entry); done {
+			return saved, err
+		}
+	}
+
 	m.mu.Lock()
 	decider, cfg := m.reconcile, m.reconcileCfg.withDefaults()
 	m.mu.Unlock()
-	if decider != nil && !IsLoopLog(entry) {
+	if !IsLoopLog(entry) && (decider != nil || rules.on()) {
 		// Held until the fact is written, or two at once would each be new.
 		m.deciding.Lock()
 		defer m.deciding.Unlock()
-		if saved, done, err := m.reconciled(ctx, decider, cfg, entry); done {
+		if rules.on() {
+			return m.besides(ctx, rules, entry)
+		}
+		if saved, done, err := m.reconciled(ctx, decider, cfg, &entry); done {
 			return saved, err
 		}
 	}
@@ -292,7 +312,11 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 		return Saved{State: SaveStored}, nil
 	}
 
-	tagsJSON, _ := json.Marshal(entry.Tags)
+	tags := entry.Tags
+	if more := packTags(entry); len(more) > 0 {
+		tags = unionTags(tags, more)
+	}
+	tagsJSON, _ := json.Marshal(tags)
 	if err := m.db.InsertMemoryEntry(store.StoredMemoryEntry{
 		ID:         entry.ID,
 		AgentID:    entry.AgentID,
@@ -437,6 +461,9 @@ func (m *Manager) forgetFrom(ctx context.Context, handle string) error {
 
 	if isNote(handle) {
 		return m.forgetNote(ctx, handle)
+	}
+	if f := m.facing(handle); f != nil {
+		return m.forgetFacts(ctx, f, handle)
 	}
 	if out := remote.outboxed(); out != nil {
 		if done, err := m.forgetQueued(ctx, remote, out, handle); done {

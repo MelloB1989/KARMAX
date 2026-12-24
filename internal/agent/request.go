@@ -59,6 +59,9 @@ type Request struct {
 	// Where says where the request came from in words, for the task and the
 	// operator: "the operator's chat", "the WhatsApp group Lakeside".
 	Where string `json:"where,omitempty"`
+	// Operator says the operator asked, in the app. A member who asks there
+	// makes the same request without it.
+	Operator bool `json:"operator,omitempty"`
 	// Loop is the workflow that proxied the request, when one did.
 	Loop    string    `json:"loop,omitempty"`
 	AgentID string    `json:"agent_id,omitempty"`

@@ -102,7 +102,9 @@ type Agent struct {
 	// own (their command chats). Messages from these are commands to KARMAX;
 	// messages from any other monitored chat are third parties the agent acts
 	// for (proactive proxy mode).
-	operatorChats map[string]bool
+	operatorChats []operatorChatSet
+	// people decides by the sender instead, when it is on; see people.go.
+	people *identity.People
 
 	// who says who the operator is and which accounts are theirs; see
 	// identity.go. Nil means nothing is configured.
@@ -179,19 +181,6 @@ func (a *Agent) SetCommsEscalate(fn func(agentID, primaryChannelID, content stri
 	a.commsEscalate = fn
 }
 
-// SetOperatorChats registers the operator's own chat identifiers (phone/JID/
-// "@lid"). Messages from these are treated as commands; messages from any other
-// monitored chat trigger proactive proxy handling.
-func (a *Agent) SetOperatorChats(chats []string) {
-	set := make(map[string]bool)
-	for _, c := range chats {
-		if n := normalizeChat(c); n != "" {
-			set[n] = true
-		}
-	}
-	a.operatorChats = set
-}
-
 // normalizeChat reduces a chat id/phone to comparable digits/id, stripping any
 // "@domain" and ":device" suffix.
 func normalizeChat(s string) string {
@@ -201,28 +190,6 @@ func normalizeChat(s string) string {
 	}
 	return s
 }
-
-// isFromOperator reports whether a chat id belongs to the operator (a command
-// chat). Unknown/empty chats default to true (treat as operator/command) so we
-// never accidentally auto-proxy an unrecognized chat.
-func (a *Agent) isFromOperator(chatID string) bool {
-	if len(a.operatorChats) == 0 {
-		return true
-	}
-	n := normalizeChat(chatID)
-	if n == "" {
-		return true
-	}
-	return a.operatorChats[n]
-}
-
-// IsOperatorChat reports whether a chat belongs to the operator.
-//
-// Exported because the screener needs exactly this answer and must not compute
-// its own: the operator floor is a safety property, and two derivations of
-// "is this the operator" is one too many. The agent's set carries the
-// WHATSAPP_TARGET fallback that a bare environment lookup does not.
-func (a *Agent) IsOperatorChat(chatID string) bool { return a.isFromOperator(chatID) }
 
 // SetCommsChannels injects available channel info so the agent can build
 // context about which channels are available for sending messages.
@@ -1169,7 +1136,12 @@ func (a *Agent) handleTurn(in turnInput) error {
 		}
 		isGroup, _ := evt.Payload["is_group"].(bool)
 
-		if !a.isFromOperator(chatID) {
+		if !a.FromOperator(evt) {
+			if unverified, _ := evt.Payload[comms.PayloadSenderUnverified].(bool); unverified {
+				a.log.Warn("left a message unanswered: its channel checks no token, so anybody could have sent it; set one on the channel",
+					zap.String("channel", fmt.Sprint(evt.Payload["karmax_channel_id"])))
+				return nil
+			}
 			// MONITORED (non-operator) chat: the agent core does NOT handle it.
 			// The event-triggered wa-monitor marketplace loop subscribes to
 			// comms.message and runs the proactive proxy — event-driven, no
@@ -1190,7 +1162,11 @@ func (a *Agent) handleTurn(in turnInput) error {
 	defer req.settle()
 
 	memCtx := memory.WithSource(a.ctx, a.memorySource(evt))
-	recentMem, _ := a.memory.As(memory.AskerFrom(memCtx)).Recent(memCtx, recentMemoryInPrompt)
+	var recentMem []memory.MemoryEntry
+	if who := memory.AskerFrom(memCtx); who.Operator || a.memory.Facts() == memory.FactsOff {
+		// What was filed last, whatever it is about, is for nobody else.
+		recentMem, _ = a.memory.As(who).Recent(memCtx, recentMemoryInPrompt)
+	}
 
 	// Build user prompt from event and context
 	userPrompt := buildPromptFromEvent(evt, recentMem)
@@ -1271,6 +1247,12 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// argument, or the model could choose whose mailbox it reads.
 		turnCtx = connectorkit.WithActor(turnCtx, a.actingMember(evt))
 		turnCtx = memory.WithSource(turnCtx, a.memorySource(evt))
+		if in.batch != nil {
+			// A lane turn's sends are looked up under its own id, which a
+			// restart keeps; its lead event may be another one by then.
+			turnCtx = comms.WithTurn(turnCtx, in.batch.id)
+		}
+		turnCtx = turnScoped(turnCtx, evt)
 		lent := a.lentToolsAll(evt, in.events)
 		// With the call, not parked on the brain: other conversations share it.
 		turnCtx = WithTurnContext(turnCtx, dynamicCtx)
@@ -2358,7 +2340,7 @@ func cleanOutboundResponse(s string) string {
 func (a *Agent) memorySource(evt bus.Event) memory.Source {
 	s := memory.SourceOf(evt)
 	if evt.Kind == bus.EventCommsMessage {
-		s.Operator = a.isKnownOperatorChat(s.Chat) && !memory.SenderUnverified(evt.Payload)
+		s.Operator = a.InOperatorChat(evt) && a.FromOperator(evt)
 	}
 	return s
 }

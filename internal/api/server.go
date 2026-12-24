@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/chatmemory"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/loopregistry"
@@ -60,6 +61,7 @@ type Server struct {
 	loopHealth   func() (any, error)                                                                                                      // injected: per-loop run health
 	systemHealth func() (any, error)                                                                                                      // injected: what went wrong lately
 	chatTurn     func(ctx context.Context, conversationID, message string, opts ChatTurnOptions, onEvent func(ChatEvent)) (string, error) // injected: run one watched harness turn
+	chatCommand  func(message string) (string, bool)
 	// registryCache holds the public loop registry's index for a few minutes
 	// at a time — see internal/loopregistry.IndexCache and loops_registry.go.
 	registryCache *loopregistry.IndexCache
@@ -190,6 +192,12 @@ func (s *Server) SetListLoops(fn func() []LoopInfo) { s.listLoops = fn }
 // needs to import the harness for it.
 func (s *Server) SetChatTurn(fn func(ctx context.Context, conversationID, message string, opts ChatTurnOptions, onEvent func(ChatEvent)) (string, error)) {
 	s.chatTurn = fn
+}
+
+// SetChatCommand installs what answers a chat message in code, before any
+// model reads it. It gets only what the operator wrote in the app.
+func (s *Server) SetChatCommand(fn func(message string) (reply string, handled bool)) {
+	s.chatCommand = fn
 }
 
 // New builds the API server. token (from KARMAX_API_TOKEN) gates everything
@@ -485,6 +493,16 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.chatCommand != nil && strings.TrimSpace(req.As) == "" {
+		if reply, ok := s.chatCommand(req.Message); ok {
+			aid := ag.Def().ID
+			_ = s.store.AppendAppMessage(store.StoredAppMessage{ID: uuid.New().String(), AgentID: aid, Role: "user", Content: req.Message})
+			_ = s.store.AppendAppMessage(store.StoredAppMessage{ID: uuid.New().String(), AgentID: aid, Role: "assistant", Content: reply})
+			writeJSON(w, http.StatusOK, map[string]any{"reply": reply, "agent": aid})
+			return
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
 	if isDevice {
@@ -501,6 +519,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	// cannot finish it; the result reaches them in the app.
 	request := agent.NewRequest("chat-"+uuid.New().String(), agent.RequestChat)
 	request.Asked, request.Where = req.Message, "the operator, in the KARMAX app"
+	request.Operator = strings.TrimSpace(req.As) == ""
 	ctx = agent.WithRequest(ctx, request)
 	if isDevice {
 		// So revoking the phone also cancels a task this request becomes.
@@ -1652,6 +1671,9 @@ func (s *Server) handleLoopHealth(w http.ResponseWriter, r *http.Request) {
 			out["memory_writes"] = "could not be read: " + err.Error()
 		} else if line := writes.Line(time.Now()); line != "" {
 			out["memory_writes"] = line
+		}
+		if line := chatmemory.CaptureLine(s.store, time.Now()); line != "" {
+			out["memory_capture"] = line
 		}
 	}
 	if s.systemHealth != nil {

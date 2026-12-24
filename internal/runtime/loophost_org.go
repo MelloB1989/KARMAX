@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"github.com/google/uuid"
@@ -102,6 +103,9 @@ func (k *loopKit) CaseSay(ctx context.Context, caseID, channel, text string) err
 		return fmt.Errorf("case %s has no channel to speak in", c.Key)
 	}
 
+	// Each run speaks for itself: two runs may say the same words in the
+	// case's thread, while a retried attempt of one run is a repeat.
+	ctx = caseSendCtx(ctx, c.ID, k.executionID)
 	ts, err := k.rt.postToCase(ctx, channel, c.ThreadTS, text)
 	if err != nil {
 		return err
@@ -224,4 +228,13 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+// caseSendCtx keys a case post by its case and run (comms.WithSendKey).
+// Outside a run there is no key, and a repeat is refused as one.
+func caseSendCtx(ctx context.Context, caseID, executionID string) context.Context {
+	if executionID == "" {
+		return ctx
+	}
+	return comms.WithSendKey(ctx, "case:"+caseID+":"+executionID)
 }

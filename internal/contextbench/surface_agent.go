@@ -73,7 +73,8 @@ func startAgent(ctx context.Context, w *World, c Case) (*agent.Agent, *capture, 
 	a.SetHarnessBrain(b)
 	a.SetScopes(w.Scopes)
 	if op, ok := w.Set.person(w.Set.Operator); ok && op.Chat != "" {
-		a.SetOperatorChats([]string{op.Chat})
+		// Their chat on whichever channel the case arrives.
+		a.AddOperatorChats(firstNonEmpty(c.Account, "bench"), firstNonEmpty(c.Channel, "whatsapp"), []string{op.Chat})
 	}
 	if err := a.Start(ctx); err != nil {
 		return nil, nil, err

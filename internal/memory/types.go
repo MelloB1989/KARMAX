@@ -28,6 +28,17 @@ type MemoryEntry struct {
 	// Source is where the memory came from. Every writer sets it: see SourceOf,
 	// SourceFrom and Internal. Without one it is the operator's only.
 	Source Source `json:"source,omitzero"`
+	// Cues are questions it answers, for the search. Without any they are made
+	// from its tags and its first sentence.
+	Cues []string `json:"cues,omitempty"`
+	// Related are the memories this one is to be read with.
+	Related []string `json:"related,omitempty"`
+	// Supersedes is the one memory this one makes out of date, as a whole: a
+	// search ranks that one lower from then on.
+	Supersedes string `json:"supersedes,omitempty"`
+	// EndsApart files a memory with an ExpiresAt in a document of its own
+	// kind and last day, where the store does end it (PathFor).
+	EndsApart bool `json:"ends_apart,omitempty"`
 }
 
 type SearchResult struct {
@@ -37,6 +48,8 @@ type SearchResult struct {
 	// AsOf is set on a copy handed out because the store could not be asked:
 	// when it was last known to be so. The content says it too.
 	AsOf time.Time `json:"as_of,omitzero"`
+
+	past bool // it is only about what was
 }
 
 type TreeNode struct {

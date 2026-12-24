@@ -156,7 +156,11 @@ func (g *gitloomBackend) put(ctx context.Context, m gitloom.NewMemory, occurred 
 		return err
 	}
 	sentAt := g.now()
-	err := g.client.Write(ctx, []gitloom.NewMemory{m}, &gitloom.WriteOptions{Namespace: g.cfg.Namespace, Timezone: g.cfg.Timezone})
+	sent := m
+	if endsExactly() {
+		sent.TTL = ttlFrom(m, occurred, sentAt)
+	}
+	err := g.client.Write(ctx, []gitloom.NewMemory{sent}, &gitloom.WriteOptions{Namespace: g.cfg.Namespace, Timezone: g.cfg.Timezone})
 	if err != nil {
 		if isNamespaceMissing(err) {
 			g.nsReady.Store(false)
@@ -436,7 +440,7 @@ func holds(existing *gitloom.StoredMemory, m gitloom.NewMemory, ownTTL string) b
 		sameSet(existing.Cues, m.Cues, foldKey) &&
 		sameSet(existing.Related, m.Related, foldKey) &&
 		(m.Confidence == 0 || m.Confidence == existing.Confidence) &&
-		(ownTTL == "" || ownTTL == ttlLeft(existing.ExpiresAt))
+		(ownTTL == "" || sameEnd(ownTTL, existing.ExpiresAt))
 }
 
 func foldKey(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
@@ -474,8 +478,27 @@ func keepExpiry(m *gitloom.NewMemory, existing *gitloom.StoredMemory) {
 	m.TTL = ttlLeft(existing.ExpiresAt)
 }
 
-// ttlLeft restates an expiry as a TTL: the whole days left, rounded up. Empty
-// for none, or one already past.
+// endsExactly reports KARMAX_MEMORY_RECONCILE: a memory written with an end
+// ends then, and one written again keeps the end it had. Without it a TTL is
+// sent as it always was, in days from now, which the store counts from the day
+// the memory is about: one about the past ends early, one about a day to come
+// ends late.
+func endsExactly() bool {
+	on, _ := ReconcileFromEnv()
+	return on
+}
+
+// sameEnd reports a TTL that would end a memory when it ends already, as near
+// as somebody who says it in days means it.
+func sameEnd(ttl string, expires time.Time) bool {
+	if !endsExactly() {
+		return ttl == ttlLeft(expires)
+	}
+	return !expires.IsZero() && ttlExpiry(ttl, time.Now()).Sub(expires).Abs() < 24*time.Hour
+}
+
+// ttlLeft restates an expiry as a TTL: the whole days left, rounded up, or to
+// the second with endsExactly. Empty for none, or one already past.
 func ttlLeft(expires time.Time) string {
 	if expires.IsZero() {
 		return ""
@@ -484,20 +507,51 @@ func ttlLeft(expires time.Time) string {
 	if left <= 0 {
 		return ""
 	}
+	if endsExactly() {
+		return ttlOf(left)
+	}
 	return fmt.Sprintf("%dd", int(left.Hours()/24)+1)
+}
+
+// ttlOf writes a duration as the store reads one: "9d23h59m58s".
+func ttlOf(d time.Duration) string {
+	const day = 24 * time.Hour
+	d = max(d.Round(time.Second), time.Second) // none would be for good
+	if d%day == 0 {
+		return fmt.Sprintf("%dd", d/day)
+	}
+	return fmt.Sprintf("%dd%s", d/day, d%day)
+}
+
+// ttlFrom is a memory's TTL as the store counts it: from the day the memory is
+// about, and only without one from now. What ends before the day it is about
+// stays for that day.
+func ttlFrom(m gitloom.NewMemory, occurred, now time.Time) string {
+	end := ttlExpiry(m.TTL, now)
+	if end.IsZero() || m.OccurredAt.IsZero() || occurred.IsZero() {
+		return m.TTL
+	}
+	return ttlOf(max(24*time.Hour, end.Sub(occurred)))
 }
 
 // ttlExpiry is when a TTL written now runs out; zero for one KARMAX does not write.
 func ttlExpiry(ttl string, from time.Time) time.Time {
-	days, ok := strings.CutSuffix(strings.TrimSpace(ttl), "d")
+	days, rest, ok := strings.Cut(strings.TrimSpace(ttl), "d")
 	if !ok {
 		return time.Time{}
 	}
+	var more time.Duration
+	if rest != "" {
+		var err error
+		if more, err = time.ParseDuration(rest); err != nil || more < 0 {
+			return time.Time{}
+		}
+	}
 	n, err := strconv.Atoi(days)
-	if err != nil || n <= 0 {
+	if err != nil || n < 0 || n == 0 && more == 0 {
 		return time.Time{}
 	}
-	return from.Add(time.Duration(n) * 24 * time.Hour)
+	return from.Add(time.Duration(n)*24*time.Hour + more)
 }
 
 // isNotFound reports the API's "no memory at that path", which is the normal

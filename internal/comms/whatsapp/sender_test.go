@@ -126,7 +126,7 @@ func TestADirectChatFallsBackToTheChatName(t *testing.T) {
 // them, so the id it carries is theirs, and the next group message from it is
 // theirs too.
 func TestTheOperatorsDirectChatTeachesTheLIDTheySpeakUnderInGroups(t *testing.T) {
-	w := New("wa", "/nonexistent/wacli", "", "", zap.NewNop())
+	w := New("wa", "/nonexistent/wacli", "", "s3cret", zap.NewNop())
 	w.SetIdentity(identity.New("Priya", []string{"15550001111"}))
 
 	route(t, w, `{"event":"incoming_message","payload":{

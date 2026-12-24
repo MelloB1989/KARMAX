@@ -191,10 +191,8 @@ const urgentHeader = "⚠️ Urgent — "
 // the page itself, or a follow-up to one already sent.
 func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header string, older map[string]bool) string {
 	// The operator's own conversation reports itself: they are in it.
-	if evt.Kind == bus.EventCommsMessage {
-		if chat, _ := evt.Payload["channel_id"].(string); a.isFromOperator(chat) {
-			return ""
-		}
+	if evt.Kind == bus.EventCommsMessage && a.FromOperator(evt) {
+		return ""
 	}
 	p := a.operatingPolicy()
 	var sent []string
@@ -351,7 +349,7 @@ func (a *Agent) sentSince(since time.Time, older map[string]bool) (out, dests []
 		if r.SenderID == comms.ProducerWacli {
 			continue
 		}
-		if older[r.ID] || a.isKnownOperatorChat(r.ChannelID) || a.ops.reported[r.ID] != (time.Time{}) {
+		if older[r.ID] || a.IsOperatorChat("", r.ChannelType, r.ChannelID) || a.ops.reported[r.ID] != (time.Time{}) {
 			continue
 		}
 		a.ops.reported[r.ID] = time.Now()
@@ -409,13 +407,6 @@ func newDeclarations(declared, dests []string) []string {
 		}
 	}
 	return out
-}
-
-// isKnownOperatorChat is a strict "this chat is the operator's": unlike
-// isFromOperator, an unknown chat is not assumed to be theirs.
-func (a *Agent) isKnownOperatorChat(chatID string) bool {
-	n := normalizeChat(chatID)
-	return n != "" && a.operatorChats[n]
 }
 
 // recipientName is who a chat is, as the operator would say it: a saved

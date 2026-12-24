@@ -237,6 +237,9 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		if !errors.Is(err, memory.ErrNotesOff) {
 			noNote = fmt.Sprintf(" (a temporary note could not be kept: %v)", err)
 		}
+		// Then a memory, filed with KARMAX_MEMORY_RECONCILE where the store
+		// ends it, and else as it always was.
+		entry.EndsApart, _ = memory.ReconcileFromEnv()
 	}
 
 	saved, err := mgr.Save(ctx, entry)

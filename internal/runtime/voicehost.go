@@ -1168,7 +1168,7 @@ func pickVoiceModel(a *agent.Agent) voiceModel {
 
 func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Factory {
 	return func(call voice.Call) voice.Brain {
-		operator := callIsOperators(call, a.IsOperatorChat)
+		operator := callIsOperators(call, a.FromOperator)
 		// One name on every call, whoever is calling: the configured one, else the integration's name for its voice.
 		voiceName := strings.TrimSpace(rt.voiceManner().Name)
 		if voiceName == "" {
@@ -1346,10 +1346,14 @@ func (rt *KarmaxRuntime) operatorDM() (channelID, target string) {
 	channelID, _ = rt.comms.FindChannelIDByType("whatsapp")
 	for _, ch := range rt.cfg.Comms.Channels {
 		if strings.EqualFold(ch.Type, "whatsapp") && ch.Settings["target_chat"] != "" {
-			return channelID, ch.Settings["target_chat"]
+			target = ch.Settings["target_chat"]
+			break
 		}
 	}
-	return "", ""
+	if target = operatorChatOf(rt.operatorChats, target); target == "" {
+		return "", ""
+	}
+	return channelID, target
 }
 
 // memoryBrief is what the brain knows before the caller says anything: the

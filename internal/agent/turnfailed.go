@@ -56,7 +56,11 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	}
 	channelID, _ := evt.Payload["karmax_channel_id"].(string)
 	target, _ := evt.Payload["channel_id"].(string)
-	if channelID == "" || !a.isFromOperator(target) {
+	if channelID == "" || !a.FromOperator(evt) {
+		return
+	}
+	// Others read a group that is not listed as the operator's.
+	if group, _ := evt.Payload["is_group"].(bool); target == "" || (group && !a.InOperatorChat(evt)) {
 		return
 	}
 	if a.repliedSince(target, started.Truncate(time.Second), in.older) {

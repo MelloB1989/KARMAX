@@ -17,7 +17,7 @@ import (
 
 func failedTurnEvent(chat string) bus.Event {
 	return bus.NewEvent(bus.EventCommsMessage, "whatsapp", map[string]any{
-		"karmax_channel_id": "wa", "channel_id": chat, "content": "did the standup happen?",
+		"karmax_channel_id": "wa", "channel_type": "whatsapp", "channel_id": chat, "content": "did the standup happen?",
 	})
 }
 

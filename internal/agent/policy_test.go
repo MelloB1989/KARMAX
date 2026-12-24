@@ -204,7 +204,7 @@ func TestRoutineAndConversationalTurnsAreNotReported(t *testing.T) {
 		t.Errorf("a routine turn was reported:\n%s", got)
 	}
 	outbound(t, a, "m5", "15555550123@s.whatsapp.net", "", "Sure, booked")
-	op := bus.NewEvent(bus.EventCommsMessage, "nexus", map[string]any{"channel_id": testOperatorChat, "content": "tell Dana yes"})
+	op := bus.NewEvent(bus.EventCommsMessage, "nexus", map[string]any{"channel_type": "whatsapp", "channel_id": testOperatorChat, "content": "tell Dana yes"})
 	if got := a.turnReport(op, time.Now().Add(-time.Minute), "Told Dana.", nil); got != "" {
 		t.Errorf("the operator's own conversation was reported back to them:\n%s", got)
 	}

@@ -13,7 +13,8 @@ import (
 // operator's, a web form could have a loop read out the operator's memory, or
 // replace what is in it.
 func TestALoopAsksAsWhoeverStartedIt(t *testing.T) {
-	t.Setenv("WHATSAPP_OPERATOR_CHATS", "15550100001@s.whatsapp.net")
+	f := newSourceFlow(t, "handle", 0.5)
+	f.a.SetOperatorChats([]string{"15550100001@s.whatsapp.net"})
 	message := func(chat string) map[string]any {
 		return map[string]any{"event_kind": string(bus.EventCommsMessage), "channel_type": "whatsapp",
 			"karmax_channel_id": "main", "channel_id": chat, "sender_is_operator": true}
@@ -41,7 +42,7 @@ func TestALoopAsksAsWhoeverStartedIt(t *testing.T) {
 		"an unverified sender": {loopkit.Trigger{Kind: loopkit.TriggerEvent, Payload: unverified}, false, "whatsapp"},
 		"a retry":              {loopkit.Trigger{Kind: "retry"}, false, ""},
 	} {
-		k := &loopKit{loopName: "watch", trigger: c.trigger}
+		k := &loopKit{rt: f.rt, agentID: "nexus", loopName: "watch", trigger: c.trigger}
 		s := k.source()
 		who := s.Asker()
 		if who.Operator != c.operator || (who.Conversation != "") != (c.chat != "") || c.chat != "" && s.Channel != c.chat {

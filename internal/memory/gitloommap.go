@@ -184,6 +184,9 @@ func cuesFor(e MemoryEntry) []string {
 		seen[strings.ToLower(s)] = true
 		cues = append(cues, s)
 	}
+	for _, c := range e.Cues {
+		add(c)
+	}
 	for _, t := range e.Tags {
 		if !genericTags[strings.ToLower(strings.TrimSpace(t))] && !saysWhoOrWhere(t) {
 			add(t)
@@ -213,6 +216,11 @@ func PathFor(e MemoryEntry, _ map[string]bool) string {
 			when = time.Now()
 		}
 		return fmt.Sprintf("facts/context/%s/%s.md", logSubject(e), when.Format("2006-01"))
+	}
+	if e.EndsApart && e.ExpiresAt != nil {
+		// GitLoom ends a document as a whole and only under incidents/, so
+		// what shares one must share its last day.
+		return fmt.Sprintf("%s/%s-until-%s.md", topicFor("task", EventTime(e)), subjectOf(e), e.ExpiresAt.UTC().Format("2006-01-02"))
 	}
 	return fmt.Sprintf("%s/%s.md", topicFor(e.Category, EventTime(e)), subjectOf(e))
 }
@@ -459,7 +467,7 @@ func unionStrings(a, b []string, max int) []string {
 func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 	body := strings.TrimSpace(prefixRe.ReplaceAllString(e.Content, ""))
 
-	tags := unionTags(nil, slices.Concat(e.Tags, []string{e.Category}, e.Source.tags()))
+	tags := unionTags(nil, slices.Concat(e.Tags, []string{e.Category}, e.Source.tags(), packTags(e)))
 
 	m := gitloom.NewMemory{
 		Path:       path,
@@ -467,7 +475,10 @@ func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 		Tags:       tags,
 		Confidence: confidenceFor(e.Importance, e.Pinned),
 		Cues:       cuesFor(e),
-		Related:    related,
+		Related:    unionStrings(related, e.Related, 32),
+	}
+	if file, _, _ := strings.Cut(e.Supersedes, "#"); file != path {
+		m.Supersedes = file
 	}
 	if at := EventTime(e); !at.IsZero() {
 		// When the memory is ABOUT. Without it a migration stamps six months
@@ -477,9 +488,7 @@ func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 	// Only incidents can expire, and only they should: a task from March is
 	// noise by August, while a fact about a person is not.
 	if e.ExpiresAt != nil && strings.HasPrefix(path, "incidents/") {
-		if d := time.Until(*e.ExpiresAt); d > 0 {
-			m.TTL = fmt.Sprintf("%dd", int(d.Hours()/24)+1)
-		}
+		m.TTL = ttlLeft(*e.ExpiresAt)
 	}
 	return m
 }

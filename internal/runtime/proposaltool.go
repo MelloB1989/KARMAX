@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
-	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -158,20 +157,15 @@ func roughAge(d time.Duration) string {
 	return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
 }
 
-// isOperatorTurn is the deterministic gate: only the operator's own chat or the app.
-func isOperatorTurn(evt bus.Event, isOperatorChat func(agentID, chatID string) bool) bool {
-	switch evt.Kind {
-	case bus.EventCommsMessage:
-		// A channel that checks no token takes any chat id a caller writes.
-		if unverified, _ := evt.Payload[comms.PayloadSenderUnverified].(bool); unverified {
+// isOperatorTurn is the deterministic gate: only a message the operator sent,
+// or the app. A message that names no chat holds no rights either.
+func isOperatorTurn(evt bus.Event, fromOperator func(bus.Event) bool) bool {
+	if evt.Kind == bus.EventCommsMessage {
+		if chatID, _ := evt.Payload["channel_id"].(string); chatID == "" {
 			return false
 		}
-		chatID, _ := evt.Payload["channel_id"].(string)
-		return chatID != "" && isOperatorChat(evt.AgentID, chatID)
-	case "api.chat":
-		return true
 	}
-	return false
+	return fromOperator(evt)
 }
 
 // startedByNobody reports a turn that no message from a person began: a timer, a
@@ -194,7 +188,7 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 		return nil
 	}
 	list := &proposalListTool{store: rt.store}
-	if isOperatorTurn(evt, rt.isOperatorChat) {
+	if isOperatorTurn(evt, rt.fromOperator) {
 		return []tools.Tool{&proposalDecideTool{store: rt.store, decide: rt.api.DecideProposal}, list}
 	}
 	if startedByNobody(evt) {

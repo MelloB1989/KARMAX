@@ -2,8 +2,12 @@ package builtin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -66,8 +70,8 @@ func (r *routedSend) Execute(ctx context.Context, input map[string]any) (tools.T
 		var innerErr, guardErr error
 		err := r.ch.Exclusive(ctx, to, func(ctx context.Context) error {
 			// Once only: the same file and caption to the same chat.
-			guardErr = comms.Guarded(ctx, comms.Outgoing{Service: "whatsapp", Target: to, Thread: str("reply_to"),
-				Text: "[" + str("media") + "] " + text}, func() error {
+			guardErr = comms.Guarded(ctx, comms.Outgoing{Service: "whatsapp", Account: accountOf(r.ch), Target: to,
+				Key: fileKey(str("media")) + " " + str("reply_to"), Text: "[" + filepath.Base(str("media")) + "] " + text}, func() error {
 				res, innerErr = r.inner.Execute(ctx, input)
 				if innerErr == nil && res.IsError {
 					return errors.New("not sent")
@@ -86,7 +90,7 @@ func (r *routedSend) Execute(ctx context.Context, input map[string]any) (tools.T
 	}
 	rawText, _ := input["text"].(string) // as given: not trimmed
 	var answer []byte
-	err := comms.Guarded(ctx, comms.Outgoing{Service: "whatsapp", Target: to, Thread: str("reply_to"), Text: rawText},
+	err := comms.Guarded(ctx, comms.Outgoing{Service: "whatsapp", Account: accountOf(r.ch), Target: to, Key: str("reply_to"), Text: rawText},
 		func() (err error) {
 			answer, err = r.ch.SendReplying(ctx, to, rawText, str("reply_to"))
 			return err
@@ -144,4 +148,29 @@ func refused(res tools.ToolResult, err error) (tools.ToolResult, error) {
 		reason = "wacli did not send it"
 	}
 	return tools.ToolResult{Output: res.Output, Error: reason, IsError: true}, nil
+}
+
+// accountOf is the channel's id, which the manager's own sends on it are
+// written down under, so the tool's sends and the manager's are one ledger.
+// A quoted reply is told apart by the message it quotes (Outgoing.Key).
+func accountOf(ch ChatSender) string {
+	if c, ok := ch.(interface{ ID() string }); ok {
+		return c.ID()
+	}
+	return ""
+}
+
+// fileKey names a file by its content, so an updated file under the same
+// name is a new send and the same file again is not; its path when it cannot
+// be read.
+func fileKey(path string) string {
+	if !comms.SendOnce() {
+		return "" // the guard is off: nothing reads the file
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return path
+	}
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
 }

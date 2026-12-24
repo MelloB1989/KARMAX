@@ -8,10 +8,11 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
-	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -108,27 +109,30 @@ func (k *loopKit) askRequest(prompt string) *agent.Request {
 	return req
 }
 
-// triggerFromOperator reports whether the run's message was the operator's:
-// the channel's word for it (from the account it came from), or the chat
-// being one of the operator's own.
+// triggerFromOperator reports whether the run's message was the operator's.
+// While the chat decides, the channel's word for the sender's account counts
+// too. A webhook's body is its poster's, so it says nothing.
 func (k *loopKit) triggerFromOperator() bool {
-	if fromOp, _ := k.trigger.Payload["sender_is_operator"].(bool); fromOp {
-		return true
-	}
-	return operatorsOwnChat(triggerChat(k.trigger))
-}
-
-// operatorsOwnChat reports one of the chats named as the operator's own.
-func operatorsOwnChat(chat string) bool {
-	if chat = normalizeChat(chat); chat == "" {
+	if triggerChat(k.trigger) == "" {
 		return false
 	}
-	for _, c := range builtin.OperatorChats() {
-		if normalizeChat(c) == chat {
-			return true
-		}
+	byChat, _ := k.trigger.Payload["sender_is_operator"].(bool)
+	return identity.SentByOperator(k.triggerMessage(), byChat || k.inOperatorsOwnChat(), k.rt.people)
+}
+
+// inOperatorsOwnChat reports a run's message being in one of the chats named as
+// the operator's own, on its channel: who reads an answer there, not who wrote.
+func (k *loopKit) inOperatorsOwnChat() bool {
+	if triggerChat(k.trigger) == "" || k.rt == nil || k.rt.agents == nil {
+		return false
 	}
-	return false
+	a, ok := k.rt.agents.Get(k.agentID)
+	return ok && a != nil && a.InOperatorChat(k.triggerMessage())
+}
+
+// triggerMessage is the chat message behind the run, as an event.
+func (k *loopKit) triggerMessage() bus.Event {
+	return bus.Event{Kind: bus.EventCommsMessage, AgentID: k.agentID, Payload: k.trigger.Payload}
 }
 
 // noteOwner records, after an ask, whether a task now owns its request —

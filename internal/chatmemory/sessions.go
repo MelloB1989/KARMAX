@@ -1,7 +1,12 @@
 package chatmemory
 
 import (
+	"cmp"
 	"context"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,14 +30,20 @@ type SessionSource struct {
 	// sessions, paused or not: a dry run over a directory.
 	Files []string
 
-	files map[string]string // chat ID → transcript, from the last Chats
-	live  map[string]bool   // chat ID → the session is still open
-	read  map[string]Transcript
+	live map[string]bool // chat ID → the session is still open
+	// read is the transcripts of a chat by path, from the last Chats: several
+	// when a session was resumed, or went on in another directory.
+	read map[string]map[string]*reading
+	// at is every listed transcript as far as it was read, by path, so that
+	// one nobody wrote to costs a stat.
+	at map[string]*reading
+	// kept is how far one was done with before a restart. Nil: nothing is.
+	kept func(path string) (place, bool)
 }
 
 // Capture defaults: sessionconsult.List raised for capture, and the pause.
 const (
-	captureListed = 200
+	captureListed = 10_000 // so that captureRecent is what bounds them
 	captureRecent = 72 * time.Hour
 	captureIdle   = 15 * time.Minute
 )
@@ -45,8 +56,13 @@ func (s *SessionSource) config() (sessionconsult.Config, time.Duration) {
 	if c.Recent <= 0 {
 		c.Recent = captureRecent
 	}
+	c.Copies = true
 	if c.Now == nil {
 		c.Now = time.Now
+	}
+	if c.Cache == nil {
+		s.Config.Cache = &sessionconsult.Cache{}
+		c.Cache = s.Config.Cache
 	}
 	idle := s.Idle
 	if idle <= 0 {
@@ -67,37 +83,64 @@ func paused(ss sessionconsult.Session, now time.Time, idle time.Duration) bool {
 func (s *SessionSource) Chats(ctx context.Context) ([]Chat, error) {
 	c, idle := s.config()
 	now := c.Now()
-	s.files, s.read, s.live = map[string]string{}, map[string]Transcript{}, map[string]bool{}
+	s.read, s.live = map[string]map[string]*reading{}, map[string]bool{}
+	was := s.at
+	s.at = map[string]*reading{}
 	var out []Chat
 	for _, ss := range s.listed(c) {
 		if ctx.Err() != nil {
+			maps.Copy(s.at, was)
 			return out, ctx.Err()
 		}
-		path := ss.Transcript()
-		if path == "" || s.Files == nil && !paused(ss, now, idle) {
-			continue
-		}
-		tr, err := ReadTranscript(path)
-		if err != nil || programmaticEntry(tr.Entrypoint) {
-			continue
-		}
-		id := tr.ID
-		if len(tr.Turns) > 0 && tr.Turns[0].Session != "" {
-			id = tr.Turns[0].Session
-		}
-		if _, seen := s.files[id]; seen {
-			// The same first session twice: read the longer file, which
-			// holds the other's turns.
-			if len(s.read[id].Turns) >= len(tr.Turns) {
+		for _, path := range ss.Transcripts() {
+			tr := was[path]
+			if tr == nil {
+				tr = &reading{tr: Transcript{ID: strings.TrimSuffix(filepath.Base(path), ".jsonl")}}
+				if s.kept != nil {
+					if p, ok := s.kept(path); ok {
+						tr.goOn(p)
+					}
+				}
+			}
+			s.at[path] = tr
+			if s.Files == nil && !paused(ss, now, idle) {
 				continue
 			}
-		} else {
-			out = append(out, Chat{ID: id, Name: ss.Title, Kind: "coding session", LastMessageAt: ss.Last})
+			info, err := os.Stat(path)
+			if err == nil && !tr.asIs(info) {
+				err = tr.more(path)
+			}
+			if err != nil || programmaticEntry(tr.tr.Entrypoint) {
+				continue
+			}
+			id := tr.tr.ID
+			if tr.tr.First != "" {
+				id = tr.tr.First
+			}
+			if s.read[id] == nil {
+				s.read[id] = map[string]*reading{}
+				out = append(out, Chat{ID: id, Name: ss.Title, Kind: "coding session", LastMessageAt: ss.Last})
+			}
+			s.read[id][path] = tr
+			s.live[id] = s.live[id] || ss.Live
 		}
-		s.files[id], s.read[id], s.live[id] = path, tr, ss.Live
 	}
 	return out, nil
 }
+
+// places are how far a chat's transcripts are done with, those that are not
+// stored yet, once after has passed.
+func (s *SessionSource) places(chat string, after Cursor) (out []place) {
+	for path, r := range s.read[chat] {
+		if p, ok := r.place(path, chat, after); ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// stored notes that p is.
+func (s *SessionSource) stored(p place) { s.at[p.Path].kept = p }
 
 // listed are the sessions to read: Files as ended sessions, or List's.
 func (s *SessionSource) listed(c sessionconsult.Config) []sessionconsult.Session {
@@ -116,16 +159,18 @@ func (s *SessionSource) listed(c sessionconsult.Config) []sessionconsult.Session
 // whole file's word).
 func programmaticEntry(e string) bool { return strings.HasPrefix(e, "sdk") }
 
-// Turns are a chat's turns the cursor has not passed, oldest first, and
-// whether the file ends in a half-written line.
+// Turns are a chat's turns the cursor has not passed, oldest first, each once
+// though several of its transcripts hold it. Those it has passed are not kept.
 func (s *SessionSource) Turns(chat Chat, after Cursor) []Turn {
 	var out []Turn
-	for _, t := range s.read[chat.ID].Turns {
-		if !after.Passed(Message{ID: t.ID, At: t.At}) {
-			out = append(out, t)
-		}
+	for _, r := range s.read[chat.ID] {
+		r.pass(after)
+		out = append(out, r.tr.Turns...)
 	}
-	return out
+	slices.SortStableFunc(out, func(a, b Turn) int {
+		return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Text, b.Text))
+	})
+	return slices.CompactFunc(out, func(a, b Turn) bool { return a.At.Equal(b.At) && a.ID == b.ID && a.Text == b.Text })
 }
 
 // Messages is Turns as messages.

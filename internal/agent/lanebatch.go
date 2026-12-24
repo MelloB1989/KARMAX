@@ -427,10 +427,8 @@ func (a *Agent) deliverReport(in turnInput, lead bus.Event, since time.Time, res
 		a.deliverTurnReport(lead, since, response, in.older)
 		return
 	}
-	if lead.Kind == bus.EventCommsMessage {
-		if chat, _ := lead.Payload["channel_id"].(string); a.isFromOperator(chat) {
-			return
-		}
+	if lead.Kind == bus.EventCommsMessage && a.FromOperator(lead) {
+		return // as turnReport: they read the answer itself
 	}
 	p := a.operatingPolicy()
 	var sent []string
