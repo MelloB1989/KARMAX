@@ -129,7 +129,7 @@ func (s *Store) ReapStaleTurns(olderThan time.Time, maxAttempts int) ([]AgentTur
 SELECT id, agent_id, event_id, event_kind, event_json, attempt, started_at
 FROM agent_turns
 WHERE status = 'running' AND started_at < ?
-  AND event_id NOT IN (SELECT event_id FROM lane_events WHERE status = 'open')
+  AND event_id NOT IN (SELECT event_id FROM lane_events WHERE status IN ('open', 'parked'))
 ORDER BY started_at DESC`, olderThan)
 	if err != nil {
 		return nil, err

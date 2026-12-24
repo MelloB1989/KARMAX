@@ -129,13 +129,23 @@ func (l *lanes) ageOf(w *waiting) time.Duration {
 	return age
 }
 
+// operatorsOwnChat reports a turn on the operator's own direct chat.
+func (a *Agent) operatorsOwnChat(b *turnBatch) bool {
+	if len(b.events) == 0 {
+		return false
+	}
+	lead := b.events[0].evt
+	group, _ := lead.Payload["is_group"].(bool)
+	return lead.Kind == bus.EventCommsMessage && !group && a.InOperatorChat(lead) && a.isOperatorMessage(lead)
+}
+
 // laneNotes is what a lane's turn is told before its events.
 func (a *Agent) laneNotes(b *turnBatch) string {
 	l := a.laneSet()
 	if b == nil || l == nil {
 		return ""
 	}
-	return beforeNote(b) + openNote(b.open, len(b.open)+countOpen(b.before)) + foldedNote(b) + l.ageNote(b) + afterNote(b)
+	return beforeNote(b) + openNote(b.open, len(b.open)+countOpen(b.before), b.openHere, a.operatorsOwnChat(b)) + foldedNote(b) + l.ageNote(b) + afterNote(b)
 }
 
 // guardOf is the guard of the tools of a turn (mayRun), which refuses one that

@@ -59,6 +59,9 @@ type Agent struct {
 	// before they are built; tests only.
 	ready    chan struct{}
 	building func()
+	// heldOver tells of turns that failed after their run ended and before
+	// another began (failTurn); the next Start runs them.
+	heldOver []func()
 	mu       sync.RWMutex
 	paused   bool
 
@@ -231,6 +234,13 @@ func (a *Agent) Start(ctx context.Context) error {
 		a.log.Error("failed to initialize models, falling back to legacy mode", zap.Error(err))
 	}
 	a.mu.Lock()
+	if a.ctx != started || a.status != StatusRunning {
+		// Stopped while it built, and perhaps started again: what it built is
+		// nobody's, and the run in place now is not this one.
+		a.mu.Unlock()
+		close(ready)
+		return fmt.Errorf("agent %s: %w", a.def.ID, errStartCut)
+	}
 	a.memoryModel = built.memory
 	if err == nil {
 		a.mainSession, a.summaryModel, a.allTools = built.main, built.summary, built.tools
@@ -239,9 +249,14 @@ func (a *Agent) Start(ctx context.Context) error {
 	// is never this one's, and one of this one is never lost.
 	a.errorStreak = 0
 	a.restartPending = false
+	held := a.heldOver
+	a.heldOver = nil
 	a.mu.Unlock()
 	close(ready)
 	a.loadLanes()
+	for _, tell := range held {
+		go tell()
+	}
 
 	go a.run(started)
 
@@ -1059,12 +1074,34 @@ func (a *Agent) handleOne(evt bus.Event) {
 	started := time.Now()
 	in := turnInput{events: []bus.Event{evt}, older: a.sentInSecond(started), set: set}
 	if err := a.handleTurn(in); err != nil {
-		a.finishTurn(evt, store.TurnFailed, err.Error())
-		a.turnFailed(in, evt, started, err)
+		a.failTurn(in, evt, started, err)
 		return
 	}
 	a.finishTurn(evt, store.TurnOK, "")
 	a.resetEventErrors()
+}
+
+// errStartCut is a Start that a Stop, or another Start, overtook while it built.
+var errStartCut = errors.New("stopped while it started")
+
+// failTurn closes a failed turn and tells of it in a run that lives: its own,
+// or the one a restart put in its place. With none, the agent is stopping or
+// between runs: the turn's journal row stays open, and the next Start tells of
+// it, or, when the process ends first, the next process takes the turn up
+// again. Told or taken up again, never both and never neither.
+func (a *Agent) failTurn(in turnInput, evt bus.Event, started time.Time, err error) {
+	if in.set.ctx != nil && in.set.ctx.Err() != nil {
+		a.mu.Lock()
+		if a.ctx == nil || a.ctx.Err() != nil {
+			a.heldOver = append(a.heldOver, func() { a.failTurn(in, evt, started, err) })
+			a.mu.Unlock()
+			return
+		}
+		a.mu.Unlock()
+		in.outlived = true // told in the run that lives; its error stays its own run's
+	}
+	a.finishTurn(evt, store.TurnFailed, err.Error())
+	a.turnFailed(in, evt, started, err)
 }
 
 // panicked records a panic while an event was handled.

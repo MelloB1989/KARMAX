@@ -42,6 +42,8 @@ type turnInput struct {
 	told bool
 	// acted: a lane turn that did something before it failed.
 	acted bool
+	// outlived: a turn whose run ended before it failed; it is told all the same.
+	outlived bool
 }
 
 // lead is the event a turn answers and is named after. One event is its own.

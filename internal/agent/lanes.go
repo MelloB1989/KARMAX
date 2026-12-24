@@ -87,6 +87,9 @@ type laneStore interface {
 	LeaveLaneLease(owner string) error
 	Clock() (time.Time, error)
 	PruneLanes(before time.Time) (int64, error)
+	ParkedLaneEvents(agentID string, limit int) ([]store.LaneEvent, error)
+	ParkedLanes(agentID string) (int, time.Time, error)
+	UnparkLaneEvent(eventID string) (bool, error)
 }
 
 // laneClock is time, replaceable in tests.
@@ -124,6 +127,8 @@ type waiting struct {
 	part *turnPart
 	// folded is the older news it stands for (lanebound.go).
 	folded *folded
+	// old: it waited longer than staleAfter before anything screened it.
+	old bool
 }
 
 // turnPart is the events of a failed turn that are tried again together: one bad
@@ -181,6 +186,8 @@ type turnBatch struct {
 	// before is what failed turns of its lanes had done, and open what else is
 	// open that the operator may ask about (laneopen.go).
 	before, open []*turnDid
+	// openHere counts what is open from the turn's own lanes, not elsewhere.
+	openHere int
 	// after is what came after its events. reading: it could not be shown, so
 	// the turn may not act (lanewhole.go).
 	after   []*waiting
@@ -260,6 +267,15 @@ type lanes struct {
 	// operator has been told.
 	open map[string]*turnDid
 	full bool
+	// parked counts news kept on disk only, the oldest since parkedSince
+	// (lanepark.go). screenedAt is when a screening last ended; downTold: the
+	// operator has heard that nothing is screened.
+	parked      int
+	parkedSince time.Time
+	screenedAt  time.Time
+	downTold    bool
+	downWake    func()
+	takingBack  sync.Mutex
 	// out is the outage in progress, or nil (laneoutage.go). lone counts the
 	// events that failed alone since a turn last worked, and trial lets one
 	// turn through to see.
@@ -289,7 +305,7 @@ func newLanes(ctx context.Context, a *Agent, cfg LaneConfig, st laneStore, clock
 		leaseTime: func() (time.Time, error) { return st.Clock() },
 		a:         a, cfg: cfg, st: st, clock: clock, log: a.log, ctx: ctx,
 		screens: make(chan struct{}, laneScreeners), urgentScreens: make(chan struct{}, laneScreeners),
-		queues: map[string]*laneQueue{}, known: map[string]*waiting{}, mine: map[string]bool{}, since: clock.Now(),
+		queues: map[string]*laneQueue{}, known: map[string]*waiting{}, mine: map[string]bool{}, since: clock.Now(), screenedAt: clock.Now(),
 		did: map[string][]*turnDid{}, open: map[string]*turnDid{}, probeWait: laneProbeFirst,
 		holder: thisProcess, owner: uuid.New().String(),
 	}
@@ -302,8 +318,8 @@ func (l *lanes) at(step string) {
 }
 
 // accept takes an event for good: it is on disk when this returns nil, or in
-// memory with the write owed when the disk refuses it. It never refuses an
-// event for being behind.
+// memory with the write owed when the disk refuses it, or parked on disk
+// (lanepark.go). It never refuses an event for being behind.
 func (l *lanes) accept(e bus.Event) error {
 	if e.ID == "" {
 		e.ID = uuid.New().String()
@@ -328,6 +344,13 @@ func (l *lanes) accept(e bus.Event) error {
 		return nil // waiting, or in a turn right now
 	}
 	w.pos = l.nextPos()
+	if l.mustPark(w) {
+		l.mu.Unlock()
+		if done, err := l.park(w); done {
+			return err
+		}
+		l.mu.Lock()
+	}
 	l.known[e.ID] = w
 	l.mu.Unlock()
 
@@ -483,6 +506,7 @@ func (l *lanes) screenLane(q *laneQueue) {
 		if l.ctx.Err() != nil {
 			continue // cut off, not decided: it is screened again at start
 		}
+		l.screenEnded()
 		l.at("screened")
 		if err != nil || !proceed {
 			status, why := store.LaneDone, ""
@@ -512,6 +536,9 @@ func (l *lanes) screenLane(q *laneQueue) {
 			}
 		}
 		l.at("screened-saved")
+		if w.old {
+			l.bound(q.key)
+		}
 		l.pump()
 	}
 }
@@ -632,6 +659,7 @@ func rankOf(ws []*waiting, now time.Time) int {
 // pump starts whatever can start. It is called whenever something changed:
 // an event, a verdict, a turn ending, a wait running out.
 func (l *lanes) pump() {
+	l.takeBack()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed || l.loading || !l.leased || l.ctx.Err() != nil {
@@ -1210,6 +1238,7 @@ func (l *lanes) readLeft() (*leftOver, error) {
 		}
 		w := l.newWaiting(e, at)
 		w.lane, w.item, w.pos, w.screened, w.saved, w.starts = r.Lane, r.Item, r.Pos, r.Screened, true, r.Attempts
+		w.old = now.Sub(w.at).Truncate(time.Millisecond) > staleAfter(w.evt)
 		w.size = promptSize(e)
 		if raw := state[laneFoldState+e.ID]; raw != "" {
 			_ = json.Unmarshal([]byte(raw), &w.folded)
@@ -1251,7 +1280,7 @@ func (l *lanes) readLeft() (*leftOver, error) {
 		if err != nil {
 			return nil, err
 		}
-		if state != LeftTooOld {
+		if state != LeftTooOld || (b == nil && !w.screened && w.isNews()) { // news nobody saw yet: folded once screened (lanepark.go)
 			left.events = append(left.events, w)
 			continue
 		}
@@ -1296,6 +1325,7 @@ func (l *lanes) takeUp(left *leftOver, hold bool) {
 	}
 	var early []*waiting
 	defer func() {
+		l.countParked()
 		for _, w := range early { // on disk before, and not open now: accept knows whether it is over
 			if err := l.accept(w.evt); err != nil {
 				l.log.Warn("could not take up an event again", zap.String("event", w.evt.ID), zap.Error(err))
@@ -1549,6 +1579,9 @@ func (l *lanes) close() {
 	}
 	if l.renewStop != nil {
 		l.renewStop()
+	}
+	if l.downWake != nil {
+		l.downWake()
 	}
 }
 

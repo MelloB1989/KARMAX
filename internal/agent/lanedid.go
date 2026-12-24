@@ -206,9 +206,12 @@ func (l *lanes) remembered(b *turnBatch) {
 			}
 		}
 	}
-	b.open = nil
+	b.open, b.openHere = nil, 0
 	if b.operators() {
 		b.open = l.stillOpen(b.before)
+		for _, q := range b.lanes {
+			b.openHere += countOpen(l.did[q.key])
+		}
 	}
 }
 
