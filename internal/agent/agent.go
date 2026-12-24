@@ -1281,6 +1281,9 @@ func (a *Agent) handleTurn(in turnInput) error {
 		}
 		turnCtx = turnScoped(turnCtx, evt)
 		lent := a.lentToolsAll(evt, in.events)
+		if memory.LiveFromEnv() {
+			turnCtx = memory.WithReaders(turnCtx, readOnlyNames(a.ToolManifests(), lent))
+		}
 		// With the call, not parked on the brain: other conversations share it.
 		turnCtx = WithTurnContext(turnCtx, dynamicCtx)
 		// If the session finishes this turn after the call gives up on it,

@@ -69,6 +69,9 @@ func (r Reader) Search(ctx context.Context, q Query) ([]SearchResult, error) {
 	if err == nil && !got.DegradedSince.IsZero() {
 		got.Results = append([]SearchResult{noticeResult(got.DegradedSince)}, got.Results...)
 	}
+	if err == nil {
+		got.Results = r.m.withLive(ctx, r.who, got.Results)
+	}
 	return got.Results, err
 }
 
