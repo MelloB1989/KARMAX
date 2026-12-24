@@ -14,6 +14,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
 )
 
 // proposalDecideTool approves or rejects a pending approval on the operator's say-so.
@@ -21,6 +22,7 @@ import (
 type proposalDecideTool struct {
 	store  *store.Store
 	decide func(id, decision, note, by string) error
+	said   string // the message this turn answers
 	// work decides a change to the record of work, which only this turn's
 	// message can approve (workproposal.go). Nil while the record is off.
 	work func(ctx context.Context, id, decision, note string) (string, error)
@@ -67,10 +69,36 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 		}
 		return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title, "done": done}), nil
 	}
+	if err := t.showed(*p, decision); err != nil {
+		return tools.ErrorResult(err), nil
+	}
 	if err := t.decide(id, decision, note, "operator (whatsapp)"); err != nil {
 		return tools.ErrorResult(err), nil
 	}
 	return tools.SuccessResult(map[string]any{"id": id, "decision": decision, "title": p.Title}), nil
+}
+
+// showed refuses a yes to an approval on the hard floor, or not known to be off
+// it, that the operator was shown a part of only, unless they name its code.
+func (t *proposalDecideTool) showed(p store.StoredProposal, decision string) error {
+	if decision != "approve" || p.Floor == store.FloorOff {
+		return nil
+	}
+	if p.Floor == store.FloorClassified {
+		p.Floor = "" // found out while it was announced, so not in the message
+	}
+	ev := builtin.ApprovalEvent(p, "")
+	if _, cut := approvalText(ev, mirrorApprovalLimit); !cut || agreesTo(approvalCode(ev), t.said) {
+		return nil
+	}
+	return fmt.Errorf("the operator was shown a part of this approval only, so a yes is not enough. Ask them to read the whole text, in the app or here, "+
+		"and then to write exactly: yes %s", approvalCode(ev))
+}
+
+// saidIn is the text of the message a turn answers.
+func saidIn(evt bus.Event) string {
+	s, _ := evt.Payload["content"].(string)
+	return s
 }
 
 // proposalListTool reads the approvals KARMAX has asked for. Their titles and
@@ -205,7 +233,7 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 	}
 	list := &proposalListTool{store: rt.store}
 	if isOperatorTurn(evt, rt.isOperatorChat) {
-		decide := &proposalDecideTool{store: rt.store, decide: rt.api.DecideProposal}
+		decide := &proposalDecideTool{store: rt.store, decide: rt.api.DecideProposal, said: saidIn(evt)}
 		if asks := rt.workAsks(); asks != nil {
 			decide.work = func(ctx context.Context, id, decision, note string) (string, error) {
 				return asks.decide(ctx, evt, id, decision, note)
