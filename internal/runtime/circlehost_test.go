@@ -12,6 +12,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/circle"
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -434,4 +435,37 @@ func newCircleStore(t *testing.T) *store.Store {
 	}
 	t.Cleanup(func() { db.Close() })
 	return db
+}
+
+// With KARMAX_PEOPLE off there are no circles: every turn goes where it went.
+func TestWithPeopleOffThereAreNoCircles(t *testing.T) {
+	rt := &KarmaxRuntime{log: zap.NewNop()}
+	sup := harness.New(harness.Config{Binary: "/nonexistent", WorkdirRoot: t.TempDir()}, harnessStore{newCircleStore(t)},
+		harness.NewBreaker(0.95, nil), harnessLog{zap.NewNop()}, nil)
+	t.Cleanup(sup.Shutdown)
+	t.Setenv(circleLoginEnv, fakeLogin)
+	if rt.newCircleHost(sup, t.TempDir(), config.HarnessCircles{}, false) != nil {
+		t.Fatal("circles with KARMAX_PEOPLE off")
+	}
+	if rt.newCircleHost(sup, t.TempDir(), config.HarnessCircles{}, true) == nil {
+		t.Fatal("no circles with KARMAX_PEOPLE on")
+	}
+}
+
+// The doctor and the status say what is missing, and only when it is.
+func TestTheMissingLoginIsSaid(t *testing.T) {
+	t.Setenv(circleLoginEnv, "")
+	if CircleProblem(false, config.HarnessCircles{}) != "" {
+		t.Error("said with KARMAX_PEOPLE off")
+	}
+	if p := CircleProblem(true, config.HarnessCircles{}); !strings.Contains(p, "claude setup-token") || !strings.Contains(p, circleLoginEnv) {
+		t.Errorf("said %q", p)
+	}
+	if CircleProblem(true, config.HarnessCircles{APIFallback: true}) != "" {
+		t.Error("said though the API may answer them")
+	}
+	t.Setenv(circleLoginEnv, fakeLogin)
+	if CircleProblem(true, config.HarnessCircles{}) != "" {
+		t.Error("said though the login is there")
+	}
 }
