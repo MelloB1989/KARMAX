@@ -262,7 +262,8 @@ func (m *Manager) learn(ctx context.Context, f *facts, s Said) error {
 	if s.Source.At.IsZero() || s.Source.At.After(now) {
 		s.Source.At = now // a clock that runs ahead makes nobody right for longer
 	}
-	message := shortHash("message", s.Source.Channel, s.Source.Account, s.Source.Chat, s.Source.MessageID)
+	// The same message through another login, or as an event names it, is one.
+	message := shortHash("message", s.Source.Chat, s.Source.MessageID)
 	if s.Source.MessageID == "" {
 		b, _ := json.Marshal(s.Claims)
 		message = shortHash("message", s.Source.Conversation, s.Source.At.String(), string(b))
