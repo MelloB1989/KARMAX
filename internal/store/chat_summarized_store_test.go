@@ -91,28 +91,68 @@ func TestADeletionUndoesTheSummaryMadeFromTheMessage(t *testing.T) {
 	}
 }
 
-// With revisions off a compaction keeps no text it had not kept before, and a
-// deletion still drops the summary.
-func TestASummarysTurnsAreKeptOnlyWithRevisions(t *testing.T) {
+// A summary made while revisions were off is linked to nothing: a deletion
+// leaves it. Once a later one is made of it, it stands for its turns there.
+func TestAnEarlierSummaryIsNotLostToADeletion(t *testing.T) {
 	t.Setenv("KARMAX_COMMS_REVISIONS", "")
 	s := reviewStore(t)
 	conversation(t, s)
-	compactTo(t, s, StoredChatMessage{ID: "s1", Role: "system", Content: "ana gave 4471B"})
-	if got := reviewText(t, s, `SELECT MAX(content) FROM chat_summarized`); got != "" {
-		t.Errorf("kept %q", got)
+	compactTo(t, s, StoredChatMessage{ID: "s1", Role: "system", Content: "cat arrives friday"})
+	if got := reviewText(t, s, `SELECT COUNT(*) FROM chat_summarized`); got != "0" {
+		t.Errorf("%s rows with revisions off", got)
 	}
-	deleteM1(t, s)
-	if ms, _ := s.LoadChatHistory("a", 0); len(ms) != 0 {
-		t.Errorf("the model still reads %+v", ms)
-	}
-	if ids, _ := s.UndoneSummaries("a"); len(ids) != 0 {
-		t.Errorf("%v is to be made again from nothing", ids)
-	}
-	if err := s.ClearChatHistory("a"); err != nil {
+	t.Setenv("KARMAX_COMMS_REVISIONS", "1")
+	if err := s.AppendChatMessage(StoredChatMessage{ID: "u3", AgentID: "a", Role: "user", Content: "ana: the code is 4471B", TurnID: "m1", CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if got := reviewText(t, s, `SELECT COUNT(*) FROM chat_summarized`); got != "0" {
-		t.Errorf("%s turns left of a cleared conversation", got)
+	compactTo(t, s, StoredChatMessage{ID: "s2", Role: "system", Content: "cat friday, code 4471B"})
+	deleteM1(t, s)
+	from, _ := s.SummarizedTurns("s2")
+	if ids, _ := s.UndoneSummaries("a"); len(ids) != 1 || len(from) != 2 || from[0].Content != "cat arrives friday" || strings.Contains(from[1].Content, "4471B") {
+		t.Errorf("to make again: %v, from %+v", ids, from)
+	}
+}
+
+// The texts are over a month old: the summary cannot be made again, so it
+// stays, and loses the message's words and telling pieces alone.
+func TestASummaryThatCannotBeMadeAgainIsCut(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_REVISIONS", "1")
+	s := reviewStore(t)
+	conversation(t, s)
+	compactTo(t, s, StoredChatMessage{ID: "s1", Role: "system", Content: "ana gave 4471B; ben eats at 1"})
+	reviewExec(t, s, `UPDATE chat_summarized SET at = 1`)
+	if _, err := s.KVPurgeExpired(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendChatMessage(StoredChatMessage{ID: "u3", AgentID: "a", Role: "user", Content: "ben: and 2", TurnID: "m3", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	compactTo(t, s, StoredChatMessage{ID: "s2", Role: "system", Content: "4471B from ana; ben eats at 1 and 2"})
+	deleteM1(t, s)
+	if ms, _ := s.LoadChatHistory("a", 0); len(ms) != 1 || ms[0].Content != "(deleted) from ana; ben eats at 1 and 2" {
+		t.Errorf("the model reads %+v", ms)
+	}
+	if from, _ := s.SummarizedTurns("s2"); len(from) != 2 || from[0].Content != "ana gave (deleted); ben eats at 1" {
+		t.Errorf("a later one would be made from %+v", from)
+	}
+}
+
+// The assistant's repeat of a code goes with the message; a code that another
+// message of the turn also has stays, and so do a loop's other values.
+func TestAnEchoIsCutByItsTellingPieces(t *testing.T) {
+	x := &Scrub{Words: []string{"the code is 4471B, call 5550001"}}
+	for text, want := range map[string]string{
+		"Noted, 4471B.":                      "Noted, (deleted).",
+		"the code is noted":                  "the code is noted",
+		`{"door":"4471B","n":5550001,"x":7}`: `{"door":"(deleted)","n":null,"x":7}`,
+		"14471B":                             "14471B",
+	} {
+		if got := x.cleanEcho(text, ""); got != want {
+			t.Errorf("%q becomes %q, want %q", text, got, want)
+		}
+	}
+	if got := x.cleanEcho("Noted, 4471B.", "me: mine is 4471B too"); got != "Noted, 4471B." {
+		t.Errorf("another's words are cut: %q", got)
 	}
 }
 
@@ -167,6 +207,7 @@ func TestADeletionDropsTheChatsSummary(t *testing.T) {
 
 // A loop's short-term value loses the words of the message it was written for.
 func TestADeletionCleansWhatALoopKept(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_REVISIONS", "1")
 	s := reviewStore(t)
 	conversation(t, s)
 	for _, k := range [][2]string{{"for m1", "m1"}, {"for m2", "m2"}, {"on a timer", ""}} {

@@ -154,7 +154,7 @@ func scrubShort(q workQuerier, x *Scrub, events []string) error {
 			return err
 		}
 		for _, r := range found {
-			if now := x.clean(r[2]); now != r[2] {
+			if now := x.cleanEcho(x.clean(r[2]), ""); now != r[2] {
 				if _, err := q.Exec(`UPDATE kv_memory SET value = ? WHERE grp = ? AND key = ?`, now, r[0], r[1]); err != nil {
 					return fmt.Errorf("take deleted words out of kv_memory: %w", err)
 				}
@@ -404,6 +404,12 @@ var proseIn = map[string]bool{"content": true, "text": true, "body": true, "titl
 // document. A JSON string that is one bare word under a field that does not
 // hold text is a name or a state ("whatsapp", "done"), never touched.
 func cleanText(text, field string, words []string) string {
+	return cleanFields(text, field, words, false)
+}
+
+// cleanFields is cleanText; with every, no field is spared, and a number that
+// is one of the words becomes null.
+func cleanFields(text, field string, words []string, every bool) string {
 	if t := strings.TrimSpace(text); strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") {
 		dec := json.NewDecoder(strings.NewReader(t))
 		dec.UseNumber()
@@ -414,9 +420,14 @@ func cleanText(text, field string, words []string) string {
 			walk = func(v any, field string) any {
 				switch v := v.(type) {
 				case string:
-					c := cleanText(v, field, words)
+					c := cleanFields(v, field, words, every)
 					changed = changed || c != v
 					return c
+				case json.Number:
+					if every && contains(words, v.String()) {
+						changed = true
+						return nil
+					}
 				case map[string]any:
 					for k := range v {
 						v[k] = walk(v[k], k)
@@ -439,7 +450,7 @@ func cleanText(text, field string, words []string) string {
 			return strings.TrimSpace(b.String())
 		}
 	}
-	if field != "" && !proseIn[strings.ToLower(field)] && strings.IndexFunc(strings.TrimSpace(text), unicode.IsSpace) < 0 &&
+	if !every && field != "" && !proseIn[strings.ToLower(field)] && strings.IndexFunc(strings.TrimSpace(text), unicode.IsSpace) < 0 &&
 		!(len(words) > 0 && anyDistinct(words)) {
 		return text
 	}

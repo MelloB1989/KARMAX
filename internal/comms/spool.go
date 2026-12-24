@@ -31,6 +31,13 @@ func (m *Manager) SetSpool(dir string) {
 	m.unsettledMu.Lock()
 	defer m.unsettledMu.Unlock()
 	m.spool = filepath.Join(dir, spoolPrefix+newID()+".json")
+	// A file cut short holds nothing that can be read, but people's words.
+	parts, _ := filepath.Glob(filepath.Join(dir, spoolPrefix+"*.part"))
+	for _, part := range parts {
+		if err := os.Remove(part); err != nil {
+			m.log.Warn("could not remove a half-written file of send outcomes", zap.Error(err))
+		}
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		m.log.Warn("could not look for send outcomes an earlier run kept", zap.Error(err))

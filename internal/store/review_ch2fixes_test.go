@@ -11,6 +11,7 @@ import (
 // deleted message's words in that summary are never looked for, and the
 // model reads the summary on every turn after.
 func TestReviewCh2FixesACompactionsSummaryKeepsADeletedMessage(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_REVISIONS", "1") // no deletion is taken, and nothing linked, without
 	s := reviewStore(t)
 	const id, said = "comms:wa:m41", "my door code is 4471B"
 	event, _ := json.Marshal(map[string]string{"channel_id": "C1", "content": said})
