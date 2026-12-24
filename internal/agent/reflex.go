@@ -54,7 +54,7 @@ func (a *Agent) screen(evt bus.Event) (bus.Event, bool) {
 	if s == nil {
 		return evt, true
 	}
-	return s(a.ctx, evt)
+	return s(a.runCtx(), evt)
 }
 
 // Screening is the verdict carried on an event's metadata.

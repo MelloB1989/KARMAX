@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/policy"
@@ -397,7 +399,17 @@ func (rt *KarmaxRuntime) deliverOwed(d store.Delivery) error {
 		return err
 	}
 	if d.FilePath != "" {
-		_, err := rt.deliverWith(d, func() error { return rt.sendFileTo(d.ChannelID, d.Target, d.FilePath) })
+		_, err := rt.deliverWith(d, func() error {
+			err := rt.sendFileTo(d.ChannelID, d.Target, d.FilePath)
+			if errors.Is(err, fsscope.ErrRefused) {
+				// It would be refused every time, so it is said once and not owed.
+				builtin.PushAppNotification(rt.store, rt.loopDefaultAgent, "info", "A file was not sent", err.Error())
+				return rt.sendConversation(comms.ProducerLoop, d.ChannelID, d.Target,
+					"I did not send the file "+filepath.Base(d.FilePath)+": secrets and my own state are never sent. "+
+						"The operator can send it themselves.")
+			}
+			return err
+		})
 		return err
 	}
 	_, err := rt.deliverWith(d, func() error { return rt.sendConversation(comms.ProducerLoop, d.ChannelID, d.Target, d.Content) })

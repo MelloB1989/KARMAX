@@ -233,7 +233,12 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.parentCtx = ctx
 	// Built before run() so an event arriving between Start and the goroutine
 	// scheduling has somewhere to go.
-	a.boxes = newMailboxes(a.ctx, a.log, a.handleOne)
+	// They keep what arrives until the models are in place, and begin with what
+	// the last run left unread.
+	started, ready, last := a.ctx, make(chan struct{}), a.boxes
+	a.boxes = newMailboxes(started, a.log, a.handleOne)
+	a.boxes.open = ready
+	a.boxes.takeOver(last)
 	a.lanes = a.openLanes()
 	a.shadow = a.openShadow()
 	a.startedAt = time.Now()
@@ -241,13 +246,26 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.paused = false
 	a.errorStreak = 0
 	a.restartPending = false
-	started := a.ctx // a restart replaces a.ctx, perhaps before run gets to read it
 	a.mu.Unlock()
 
 	// Initialize multi-model architecture
-	if err := a.initModels(); err != nil {
+	built, err := a.buildModels()
+	if err != nil {
 		a.log.Error("failed to initialize models, falling back to legacy mode", zap.Error(err))
 	}
+	a.mu.Lock()
+	if a.ctx != started || started.Err() != nil {
+		// Stopped while it built, and perhaps started again: what it built is
+		// nobody's, and the run in place now is not this one.
+		a.mu.Unlock()
+		return fmt.Errorf("agent %s was stopped while it started", a.def.ID)
+	}
+	a.memoryModel = built.memory
+	if err == nil {
+		a.mainSession, a.summaryModel, a.allTools = built.main, built.summary, built.tools
+	}
+	a.mu.Unlock()
+	close(ready)
 	a.loadLanes()
 
 	go a.run(started)
@@ -260,8 +278,32 @@ func (a *Agent) Start(ctx context.Context) error {
 	return nil
 }
 
-// initModels sets up the main, memory, and summary model sessions.
-func (a *Agent) initModels() error {
+// modelSet is what a run thinks with.
+type modelSet struct {
+	main    *MainModelSession
+	memory  *MemoryModel
+	summary *SummaryModel
+	tools   []tools.Tool
+}
+
+// modelSet is the set in place. A Start replaces it while a turn of the run
+// before may still be at work.
+func (a *Agent) modelSet() modelSet {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return modelSet{main: a.mainSession, memory: a.memoryModel, summary: a.summaryModel, tools: a.allTools}
+}
+
+// runCtx is the context of the run in place, nil before the first.
+func (a *Agent) runCtx() context.Context {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.ctx
+}
+
+// buildModels makes the main, memory, and summary model sessions. Start puts
+// them in place; until then nothing sees them.
+func (a *Agent) buildModels() (set modelSet, err error) {
 	// Resolve memory model config — fall back to agent's own model/provider
 	memProvider := a.def.MemoryModelCfg.Provider
 	if memProvider == "" {
@@ -301,7 +343,7 @@ func (a *Agent) initModels() error {
 		})
 	}
 
-	a.memoryModel = NewMemoryModel(MemoryModelConfig{
+	set.memory = NewMemoryModel(MemoryModelConfig{
 		Provider:  memProvider,
 		Model:     memModel,
 		Namespace: namespace,
@@ -400,15 +442,12 @@ func (a *Agent) initModels() error {
 
 	mainSession, err := NewMainModelSession(mainCfg, sessionTools, a.store, a.def.ID, a.log)
 	if err != nil {
-		return fmt.Errorf("init main model session: %w", err)
+		return set, fmt.Errorf("init main model session: %w", err)
 	}
-	a.mainSession = mainSession
-	a.mu.Lock()
-	a.allTools = allTools
-	a.mu.Unlock()
+	set.main, set.tools = mainSession, allTools
 
 	// Initialize summary model with same fallback models
-	a.summaryModel = NewSummaryModel(SummaryModelConfig{
+	set.summary = NewSummaryModel(SummaryModelConfig{
 		Provider:       sumProvider,
 		Model:          sumModel,
 		FallbackModels: fallbackModels,
@@ -419,10 +458,10 @@ func (a *Agent) initModels() error {
 		zap.String("memory_model", memModel),
 		zap.String("summary_model", sumModel),
 		zap.Int("fallback_models", len(fallbackModels)),
-		zap.Int64("current_tokens", a.mainSession.GetTotalTokens()),
+		zap.Int64("current_tokens", mainSession.GetTotalTokens()),
 	)
 
-	return nil
+	return set, nil
 }
 
 // buildMemoryRetrieveTool is memory.retrieve over this agent's memory: the
@@ -443,10 +482,11 @@ func (a *Agent) buildMemoryRetrieveTool() tools.Tool {
 			return out
 		},
 		retriever: func(ctx context.Context, query string) (string, error) {
-			if a.memoryModel == nil {
+			mm := a.modelSet().memory
+			if mm == nil {
 				return "", errors.New("memory model not initialized")
 			}
-			return a.memoryModel.Retrieve(ctx, query)
+			return mm.Retrieve(ctx, query)
 		},
 	}
 }
@@ -859,13 +899,15 @@ func (a *Agent) buildCommsContext() string {
 func (a *Agent) Stop() error {
 	a.mu.Lock()
 	if a.status != StatusRunning && a.status != StatusPaused {
+		status := a.status
 		a.mu.Unlock()
-		return fmt.Errorf("agent %s not running (status: %s)", a.def.ID, a.status)
+		return fmt.Errorf("agent %s not running (status: %s)", a.def.ID, status)
 	}
 	a.status = StatusStopping
+	stopping, cancel := a.ctx, a.cancel
 	a.mu.Unlock()
 
-	a.cancel()
+	cancel()
 	if l := a.laneSet(); l != nil {
 		l.close()
 	}
@@ -877,6 +919,10 @@ func (a *Agent) Stop() error {
 	}
 
 	a.mu.Lock()
+	if a.ctx != stopping {
+		a.mu.Unlock()
+		return nil // started again meanwhile: that run is not stopped
+	}
 	a.status = StatusStopped
 	a.mu.Unlock()
 
@@ -917,15 +963,15 @@ func (a *Agent) Resume() error {
 // dropped, so the event log retries rather than losing it.
 func (a *Agent) Send(e bus.Event) error {
 	a.mu.RLock()
-	boxes, l := a.boxes, a.lanes
-	a.mu.RUnlock()
-	if l != nil {
+	if l := a.lanes; l != nil {
+		a.mu.RUnlock() // accept reads the lanes in place itself
 		return l.accept(e)
 	}
+	defer a.mu.RUnlock() // held to the end, or a Start could take the mailboxes over before e is in them
+	boxes, shadow := a.boxes, a.shadow
 	if boxes == nil {
 		return fmt.Errorf("agent %s is not running", a.def.ID)
 	}
-	shadow := a.laneShadow()
 	shadow.arrived(e)
 	if !boxes.deliver(e) {
 		shadow.refused(e)
@@ -994,7 +1040,7 @@ func (a *Agent) handleOne(evt bus.Event) {
 	// is for.
 	for a.isPaused() {
 		select {
-		case <-a.ctx.Done():
+		case <-a.runCtx().Done():
 			return
 		case <-time.After(500 * time.Millisecond):
 		}
@@ -1113,7 +1159,7 @@ func (a *Agent) lentTools(evt bus.Event) []tools.Tool {
 func (a *Agent) deliverFallbackReply(ctx context.Context, channelID, target, reply string) (sent bool) {
 	err := a.sendAnswer(ctx, channelID, target, reply)
 	var stopped *comms.StoppedError
-	if errors.As(err, &stopped) && (a.ctx == nil || a.ctx.Err() == nil) {
+	if errors.As(err, &stopped) && (a.runCtx() == nil || a.runCtx().Err() == nil) {
 		a.log.Info("reply stopped before it was sent; trying once more",
 			zap.String("channel", channelID), zap.Error(err))
 		err = a.sendAnswer(ctx, channelID, target, reply)
@@ -1192,7 +1238,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// Whatever happens below, the turn's outcome is known when it returns.
 	defer req.settle()
 
-	memCtx := memory.WithSource(a.ctx, a.memorySource(evt))
+	memCtx := memory.WithSource(a.runCtx(), a.memorySource(evt))
 	var recentMem []memory.MemoryEntry
 	if asker := memory.AskerFrom(memCtx); mayTell(who, on, "recentMemory") && (asker.Operator || a.memory.Facts() == memory.FactsOff) {
 		// What was filed last, whatever it is about, is for nobody else.
@@ -1225,6 +1271,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// Retrieve relevant long-term context before complex requests.
 	// The model-driven retrieval runs for requests that look like they need it;
 	// every other turn with a subject gets a direct search, which costs no model.
+	set := a.modelSet()
 	retrievedCtx := told(who, on, "buildProactiveMemoryContext", func() string { return a.buildProactiveMemoryContext(memCtx, evt, userPrompt) })
 	if retrievedCtx == "" {
 		retrievedCtx = told(who, on, "buildRelatedMemoryContext", func() string { return a.buildRelatedMemoryContext(memCtx, evt) })
@@ -1237,7 +1284,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		told(who, on, "buildOrgContext", a.buildOrgContext) +
 		told(who, on, "buildSelfContext", a.buildSelfContext) +
 		told(who, on, "buildTimeContext", a.buildTimeContext) +
-		told(who, on, "buildWhereaboutsContext", func() string { return a.buildWhereaboutsContext(a.ctx) }) +
+		told(who, on, "buildWhereaboutsContext", func() string { return a.buildWhereaboutsContext(a.runCtx()) }) +
 		told(who, on, "buildNewsContext", a.buildNewsContext) +
 		told(who, on, "buildProfileContext", a.buildProfileContext) +
 		told(who, on, "operatingContextFor", func() string { return a.operatingContextFor(evt) }) +
@@ -1245,12 +1292,12 @@ func (a *Agent) handleTurn(in turnInput) error {
 		told(who, on, "buildRecentActionsContext", a.buildRecentActionsContext) +
 		sessionCtx + commsCtx + retrievedCtx +
 		told(who, on, "screening", func() string { return screeningOf(evt).contextFor(a.operatingPolicy()) })
-	if dynamicCtx != "" && a.mainSession == nil {
+	if dynamicCtx != "" && set.main == nil {
 		userPrompt = dynamicCtx + userPrompt
 	}
 
 	// Use multi-model session if available; otherwise fall back to legacy
-	if a.mainSession != nil {
+	if set.main != nil {
 		// Marked before anything can send, so the fallback delivery below can
 		// ask what actually reached the chat during this turn. Truncated to the
 		// second because that is the resolution the store records at, and a
@@ -1278,7 +1325,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// Screened as heavy work: it goes to a task now rather than
 			// spending a turn's whole budget finding out it does not fit.
 			if s := screeningOf(evt); s.Screened && s.Effort == effortHeavy {
-				if res, ok := a.handOff(a.ctx, req, dynamicCtx, nil, nil, "the screen judged it heavy work"); ok {
+				if res, ok := a.handOff(a.runCtx(), req, dynamicCtx, nil, nil, "the screen judged it heavy work"); ok {
 					return a.afterHandOff(in, evt, userPrompt, turnStart, res)
 				}
 			}
@@ -1290,10 +1337,10 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// The bound is the brain's own (turnBudget): a harness session has a
 		// configured turn timeout, and a shorter one here cut off turns it was
 		// still entitled to finish.
-		a.remakeSummaries(a.ctx)
+		a.remakeSummaries(a.runCtx())
 		brain := a.brainFor(evt)
 		defer a.takeSession(in, brain)()
-		turnCtx, turnCancel := context.WithTimeout(a.ctx, turnBudget(brain))
+		turnCtx, turnCancel := context.WithTimeout(a.runCtx(), turnBudget(brain))
 		// Mark whose behalf this turn acts on, for connectors that authenticate
 		// as an individual rather than as the install. Established from WHO SENT
 		// the message, before the model sees anything — never from a tool
@@ -1338,7 +1385,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// A request the turn could not finish is not a failure to report:
 			// it continues as a task, and the operator is told it is underway.
 			if req != nil && unfinished(err) {
-				if res, ok := a.handOff(a.ctx, req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
+				if res, ok := a.handOff(a.runCtx(), req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
 					return a.afterHandOff(in, evt, userPrompt, turnStart, res)
 				}
 			}
@@ -1353,7 +1400,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		//
 		// Bounded because a model that keeps asking instead of acting would
 		// otherwise loop; after the last round it continues with what it has.
-		response, toolCalls = a.loadRequestedTools(a.ctx, a.mainSession, response, toolCalls, nil)
+		response, toolCalls = a.loadRequestedTools(a.runCtx(), set.main, response, toolCalls, nil)
 
 		// Act-evidence guard: weak models fabricate "done" — they claim they
 		// sent/removed/scheduled something while calling zero tools. If the reply
@@ -1366,7 +1413,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 				"1. ACTUALLY DO IT — call the correct tool this turn (comms.send / reminder.add / scheduler.add / claude_code.call / etc.). Delegate to claude_code if it needs the shell, files, or research.\n" +
 				"2. If you literally CANNOT (you're missing information — e.g. you don't have the credentials/file/detail it needs), say so plainly in ONE sentence and ask the one specific thing you need. Never a vague \"standing by\".\n" +
 				"Do not just acknowledge again. Act or state the blocker."
-			rctx, rcancel := context.WithTimeout(a.laneContext(a.ctx, in.batch), turnBudget(brain))
+			rctx, rcancel := context.WithTimeout(a.laneContext(a.runCtx(), in.batch), turnBudget(brain))
 			resp2, tc2, err2 := brain.ProcessMessageWithheld(rctx, nudge, nil, nil)
 			rcancel()
 			if err2 == nil && strings.TrimSpace(resp2) != "" {
@@ -1385,7 +1432,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// Archived after the reply is settled, so what is stored is what was
 		// actually said rather than a first draft the act-evidence guard
 		// replaced.
-		a.recordConversation(a.ctx, evt, userPrompt, response)
+		a.recordConversation(a.runCtx(), evt, userPrompt, response)
 
 		sentViaComms := false
 		for _, tc := range toolCalls {
@@ -1434,18 +1481,18 @@ func (a *Agent) handleTurn(in turnInput) error {
 		a.deliverReport(in, evt, turnStart, response)
 
 		// Check if compaction is needed
-		if a.mainSession.NeedsCompaction() && a.summaryModel != nil {
+		if set.main.NeedsCompaction() && set.summary != nil {
 			a.log.Info("compaction threshold reached, compacting chat history",
-				zap.Int64("total_tokens", a.mainSession.GetTotalTokens()),
+				zap.Int64("total_tokens", set.main.GetTotalTokens()),
 			)
 
-			mark := a.mainSession.Refresh()
-			history := a.mainSession.GetHistory()
-			compacted, err := a.summaryModel.Compact(
-				a.ctx,
+			mark := set.main.Refresh()
+			history := set.main.GetHistory()
+			compacted, err := set.summary.Compact(
+				a.runCtx(),
 				history,
 				mark,
-				a.mainSession.GetKeepRecent(),
+				set.main.GetKeepRecent(),
 				a.store,
 				a.def.ID,
 				a.memory,
@@ -1453,13 +1500,13 @@ func (a *Agent) handleTurn(in turnInput) error {
 			if err != nil {
 				a.log.Error("compaction failed", zap.Error(err))
 			} else {
-				a.mainSession.SetHistory(*compacted)
-				a.mainSession.ResetTokenCount()
+				set.main.SetHistory(*compacted)
+				set.main.ResetTokenCount()
 				a.log.Info("chat history compacted successfully")
 			}
 		}
 
-		a.ingestInteractionMemory(a.ctx, evt, userPrompt, response)
+		a.ingestInteractionMemory(a.runCtx(), evt, userPrompt, response)
 
 		// Publish response event
 		payload := map[string]any{
@@ -1480,7 +1527,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		return nil
 	}
 
-	// Legacy fallback: this path is only used if initModels() failed
+	// Legacy fallback: this path is only used if buildModels() failed
 	return a.handleEventLegacy(evt, userPrompt)
 }
 
@@ -1510,7 +1557,7 @@ func (a *Agent) messageRequest(evt bus.Event) *Request {
 // recorded and reported like any other. Its journal row already says
 // handed_off, which the turn finishing does not change.
 func (a *Agent) afterHandOff(in turnInput, evt bus.Event, prompt string, started time.Time, res HandoffResult) error {
-	a.recordConversation(a.ctx, evt, prompt, res.Ack)
+	a.recordConversation(a.runCtx(), evt, prompt, res.Ack)
 	a.publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{
 		"response": res.Ack, "trigger_event": evt.ID, "task_id": res.TaskID, "handed_off": true,
 	}))
@@ -1686,9 +1733,8 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 		return "", nil, fmt.Errorf("empty message")
 	}
 
-	a.mu.RLock()
-	session := a.mainSession
-	a.mu.RUnlock()
+	set := a.modelSet()
+	session := set.main
 	if session == nil {
 		return "", nil, fmt.Errorf("agent %s is not ready", a.def.ID)
 	}
@@ -1796,10 +1842,10 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	// Keep memory updated on every interaction.
 	a.ingestInteractionMemory(ctx, evt, text, response)
 
-	if session.NeedsCompaction() && a.summaryModel != nil {
+	if session.NeedsCompaction() && set.summary != nil {
 		mark := session.Refresh()
 		history := session.GetHistory()
-		if compacted, cerr := a.summaryModel.Compact(ctx, history, mark, session.GetKeepRecent(), a.store, a.def.ID, a.memory); cerr == nil {
+		if compacted, cerr := set.summary.Compact(ctx, history, mark, session.GetKeepRecent(), a.store, a.def.ID, a.memory); cerr == nil {
 			session.SetHistory(*compacted)
 			session.ResetTokenCount()
 		} else {
@@ -1860,7 +1906,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, name string, input map[string]a
 }
 
 func (a *Agent) buildProactiveMemoryContext(ctx context.Context, evt bus.Event, userPrompt string) string {
-	if a.memoryModel == nil || !shouldRetrieveMemory(evt, userPrompt) {
+	if a.modelSet().memory == nil || !shouldRetrieveMemory(evt, userPrompt) {
 		return ""
 	}
 
@@ -2071,7 +2117,7 @@ func (a *Agent) handleEventLegacy(evt bus.Event, userPrompt string) error {
 		Once:         true,
 	}, allTools)
 
-	response, toolCalls, _, err := session.Chat(karmahelper.WithGuard(a.ctx, a.mayRun), userPrompt)
+	response, toolCalls, _, err := session.Chat(karmahelper.WithGuard(a.runCtx(), a.mayRun), userPrompt)
 	if err != nil {
 		return &turnFailure{calls: toolCalls, err: fmt.Errorf("chat inference: %w", err)}
 	}
@@ -2087,7 +2133,7 @@ func (a *Agent) handleEventLegacy(evt bus.Event, userPrompt string) error {
 	}
 
 	// No auto-reply — LLM handles it via comms_send tool.
-	a.ingestInteractionMemory(a.ctx, evt, userPrompt, response)
+	a.ingestInteractionMemory(a.runCtx(), evt, userPrompt, response)
 
 	a.bus.Publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{
 		"response":      response,
@@ -2338,7 +2384,7 @@ func (a *Agent) runHarnessLoop(evt bus.Event) (bool, error) {
 	}
 
 	a.log.Info("running harness loop", zap.String("loop", loopName), zap.String("harness", harness))
-	ctx, cancel := context.WithTimeout(a.ctx, 9*time.Minute)
+	ctx, cancel := context.WithTimeout(a.runCtx(), 9*time.Minute)
 	defer cancel()
 	if memory.HowtosFromEnv() {
 		ctx = memory.WithSource(ctx, a.memorySource(evt))
@@ -2466,8 +2512,8 @@ func (a *Agent) actingMember(evt bus.Event) string {
 // as a single-namespace install always has.
 func (a *Agent) SetScopes(sc *memory.Scopes) {
 	a.scopes = sc
-	if a.memoryModel != nil {
-		a.memoryModel.SetScopes(sc)
+	if mm := a.modelSet().memory; mm != nil {
+		mm.SetScopes(sc)
 	}
 }
 
