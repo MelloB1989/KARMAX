@@ -267,7 +267,56 @@ var _ karmahelper.ToolCallRecord
 // A call without a session is never a Claude Code process, which has a shell.
 func TestABareCallIsNeverClaudeCode(t *testing.T) {
 	m := &MainModelSession{provider: "claude-code"}
-	if _, err := m.Bare(context.Background(), "s", "t"); err == nil {
-		t.Fatal("a bare call ran on Claude Code")
+	_, err := m.Bare(context.Background(), "s", "t")
+	if err == nil || !strings.Contains(err.Error(), "runs on Claude Code") {
+		t.Fatalf("a bare call was tried on Claude Code: %v", err)
 	}
+}
+
+// The API session is the operator's: whoever asks, a trivial turn of another
+// circle is never cheap enough to go there.
+func TestATrivialColleaguesTurnIsNeverCheap(t *testing.T) {
+	a := &Agent{log: zap.NewNop(), circlesOn: true}
+	a.harnessBrain = NewHarnessBrain(&circleLog{}, "agent:nexus", "orchestrator", nil)
+	a.mainSession = &MainModelSession{}
+	evt := slackGroup(map[string]string{bus.MetaReflexAction: "handle", bus.MetaReflexEffort: "trivial"})
+	if _, cheap := a.cheapBrain(evt); cheap {
+		t.Error("a group's trivial turn is sent to the API session")
+	}
+	a.circlesOn = false
+	if _, cheap := a.cheapBrain(evt); !cheap {
+		t.Error("with circles off a trivial turn is no longer cheap")
+	}
+}
+
+// With circles off no turn carries a circle, so nothing downstream confines it.
+func TestWithCirclesOffNoTurnCarriesACircle(t *testing.T) {
+	s, err := store.New(filepath.Join(t.TempDir(), "t.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := memory.NewManager("nexus", "nexus", filepath.Join(t.TempDir(), "mem"), s, zap.NewNop())
+	a := NewAgent(AgentDef{ID: "nexus"}, bus.NewLog(s, "", zap.NewNop()), s, mem, nil, nil, zap.NewNop())
+	a.ctx = context.Background()
+	a.mainSession = &MainModelSession{provider: "claude-code"}
+	send := &circleSeen{}
+	a.SetHarnessBrain(NewHarnessBrain(send, "agent:nexus", "orchestrator", nil))
+	_ = a.handleEvent(slackGroup(nil))
+	if send.turns != 1 || send.set {
+		t.Fatalf("with circles off: %d turns, circle set %v", send.turns, send.set)
+	}
+}
+
+// circleSeen records whether a turn's ctx carried a circle at all.
+type circleSeen struct {
+	turns int
+	set   bool
+}
+
+func (c *circleSeen) Send(ctx context.Context, _, _, _ string) (HarnessTurn, error) {
+	c.turns++
+	if _, set := circle.From(ctx); set {
+		c.set = true
+	}
+	return HarnessTurn{Available: true, Text: "ok"}, nil
 }
