@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -238,4 +239,125 @@ func beforeNote(b *turnBatch) string {
 			"check before you repeat an action, and do what it left undone only if you are asked for it below.\n\n")
 	}
 	return s.String()
+}
+
+// laneLeftNamed bounds the unanswered messages a notice names one by one.
+const laneLeftNamed = 5
+
+// tellActed tells the operator about a turn over several messages that did
+// something and then failed. Its messages are closed and not run again on
+// their own, so the notice says what went out and names each message left
+// unanswered: the operator can say "do it" for them.
+func (l *lanes) tellActed(in turnInput, lead bus.Event, started time.Time, did *turnDid, cause error) {
+	a := l.a
+	if a.ctx != nil && a.ctx.Err() != nil {
+		return // shutting down
+	}
+	text := actedNotice(rootCause(cause), a.doneDuring(started, cause, in.older), in.unsure, len(in.events), a.unanswered(in.events, did))
+	to := lead
+	for _, e := range in.events {
+		if !a.isOperatorMessage(to) && a.isOperatorMessage(e) {
+			to = e
+		}
+	}
+	channelID, _ := to.Payload["karmax_channel_id"].(string)
+	if target := chatOf(to); a.isOperatorMessage(to) && channelID != "" && a.commsSend != nil {
+		if err := a.sendStatus(channelID, target, text); err == nil {
+			return
+		} else {
+			a.log.Warn("could not tell the operator a turn failed; sending it as a report", zap.Error(err))
+		}
+	}
+	a.sendReport(text)
+}
+
+// unanswered is each message of a turn that cannot be shown to have had its
+// answer: who it was from and its first words. Only the one message of its
+// chat in the turn, when something on record went to that chat, had one; of
+// several in a chat, one reply cannot be told to answer each. Without a
+// record, all of them.
+func (a *Agent) unanswered(evs []bus.Event, did *turnDid) []string {
+	answered, many := map[string]bool{}, map[string]int{}
+	if did != nil {
+		for _, s := range did.Sent {
+			if s.Status == store.SendSent {
+				answered[s.Chat] = true
+			}
+		}
+	}
+	own := func(e bus.Event) bool {
+		k := revisionOf(e).Kind
+		return k != comms.RevisionEdited && k != comms.RevisionDeleted // not an edit or a deletion of another
+	}
+	for _, e := range evs {
+		if own(e) {
+			many[chatOf(e)]++
+		}
+	}
+	var out []string
+	for _, e := range evs {
+		if !own(e) {
+			continue
+		}
+		if chat := chatOf(e); chat != "" && answered[chat] && many[chat] == 1 {
+			continue
+		}
+		words, _ := e.Payload["content"].(string)
+		if e.Kind != bus.EventCommsMessage || strings.TrimSpace(words) == "" {
+			words = eventHeadline(e)
+		}
+		out = append(out, fmt.Sprintf("%s: “%s”", a.fromWhere(e), firstWords(words, 8)))
+	}
+	return out
+}
+
+// firstWords is the start of a message, cut at n words or 60 characters.
+func firstWords(s string, n int) string {
+	f := strings.Fields(s)
+	cut := len(f) > n
+	if cut {
+		f = f[:n]
+	}
+	out := strings.Join(f, " ")
+	if r := []rune(out); len(r) > 60 {
+		out, cut = string(r[:60]), true
+	}
+	if cut {
+		out += "…"
+	}
+	return out
+}
+
+// actedNotice is what the operator hears of a turn over several messages that
+// acted and then failed.
+func actedNotice(why string, done []string, unsure bool, messages int, left []string) string {
+	if why == "" {
+		why = "something failed on my side"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "I couldn't finish those %d messages: %s.\n", messages, why)
+	switch {
+	case len(done) > 0:
+		b.WriteString("Already done before it stopped:\n")
+		for _, d := range done {
+			b.WriteString("• " + d + "\n")
+		}
+	case unsure:
+		b.WriteString("I can't tell whether any of it was done, so look before asking again.\n")
+	default:
+		b.WriteString("Nothing is on record as sent, but a tool was used that may have changed something.\n")
+	}
+	if len(left) == 0 {
+		b.WriteString("Every one of them had an answer. Don't send them again — that would do these twice.")
+		return b.String()
+	}
+	b.WriteString("Not answered, and not tried again on their own:\n")
+	for _, s := range left[:min(len(left), laneLeftNamed)] {
+		b.WriteString("• " + s + "\n")
+	}
+	if n := len(left) - laneLeftNamed; n > 0 {
+		fmt.Fprintf(&b, "and %d more\n", n)
+	}
+	b.WriteString("Say \"do it\" and I'll handle these, without repeating what already went out.")
+	return b.String()
 }

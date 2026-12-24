@@ -51,6 +51,9 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	if a.ctx != nil && a.ctx.Err() != nil {
 		return // shutting down; the journal replays the turn on restart
 	}
+	if in.acted && len(in.events) > 1 {
+		return // the lanes tell of it, naming each message (tellActed)
+	}
 	channelID, _ := evt.Payload["karmax_channel_id"].(string)
 	target, _ := evt.Payload["channel_id"].(string)
 	if channelID == "" || !a.isFromOperator(target) {

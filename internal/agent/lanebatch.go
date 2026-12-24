@@ -36,6 +36,8 @@ type turnInput struct {
 	unsure bool
 	// older is what was on record as sent when the turn began (sentInSecond).
 	older map[string]bool
+	// acted: a lane turn that did something before it failed.
+	acted bool
 }
 
 // lead is the event a turn answers and is named after. One event is its own.

@@ -332,7 +332,11 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 		}
 		in.unsure = did == nil || len(did.Sent)+len(did.Ran) == 0
 		l.remember(b, did)
+		in.acted = true
 		a.turnFailed(in, lead, started, err)
+		if len(in.events) > 1 {
+			l.tellActed(in, lead, started, did, err)
+		}
 		return err
 	}
 	a.laneSet().worked(b)

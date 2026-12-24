@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -79,5 +81,56 @@ func TestATurnThatOnlyReadWaitsAndOneThatMayHaveActedIsClosed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A shared turn over seven of the operator's messages sent once, to someone
+// else, and failed. Its messages are closed, not run again, and the notice
+// says what went out and names those left: five, then how many more.
+func TestAFailedSharedTurnNamesWhatItLeft(t *testing.T) {
+	var h heard
+	r := laneAgent(t, "0s", h.listen)
+	r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", &brainFunc{f: func(p string) (string, []karmahelper.ToolCallRecord, error) {
+		_ = r.a.commsSend("wa", "a-client", "the quote you asked for")
+		return "", nil, errors.New("all models failed")
+	}}))
+	release := r.busyWith()
+	var evs []bus.Event
+	for i := range 7 {
+		evs = append(evs, says(operatorChat, fmt.Sprintf("operator question number %d about the roof and the gutters", i)))
+	}
+	r.send(evs...)
+	r.waitScreened(len(evs))
+	r.failOn("operator question")
+	release()
+	eventually(t, "all closed", func() bool { return r.statuses(evs)[store.TurnFailed] == len(evs) })
+	r.waitIdle()
+	if n := len(r.ledger("a-client")); n != 1 {
+		t.Fatalf("the quote went %d times", n)
+	}
+	said := h.all()
+	if len(said) != 1 {
+		t.Fatalf("the operator was told %d things: %q", len(said), said)
+	}
+	got := said[0]
+	for _, want := range []string{"those 7 messages", "the quote you asked for", "operator question number 0 about the roof and…", "operator question number 4", "and 2 more", "do it"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the notice lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "number 5") || strings.Contains(got, "gutters") {
+		t.Errorf("more than five, or more than their first words:\n%s", got)
+	}
+}
+
+func TestFirstWords(t *testing.T) {
+	for in, want := range map[string]string{
+		"short one": "short one",
+		"one two three four five six seven eight nine": "one two three four five six seven eight…",
+		strings.Repeat("x", 70):                        strings.Repeat("x", 60) + "…",
+	} {
+		if got := firstWords(in, 8); got != want {
+			t.Errorf("firstWords(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
