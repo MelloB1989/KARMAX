@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -84,65 +83,32 @@ func TestAMattersTurnsGoToItsSession(t *testing.T) {
 	}
 }
 
-// A person's question goes before news; one that waits past its limit goes
-// ahead in a one-off session, never the agent's main one.
-func TestAQuestionGoesFirstAndNeverWaitsPastItsLimit(t *testing.T) {
+// A person's question is their circle's (circles.go), never a matter's: it
+// does not wait behind a slow turn of the matter, and goes to no matter's
+// session. (The question-first order and the one-off session past
+// MatterQuestionWait are for a matter's own questions, which the circles
+// leave to nobody since integration-next5.)
+func TestAQuestionNeverWaitsBehindAMatter(t *testing.T) {
 	a := matterAgent(t)
-	was := MatterQuestionWait
-	MatterQuestionWait = 300 * time.Millisecond
-	t.Cleanup(func() { MatterQuestionWait = was })
-	question := bus.NewEvent(bus.EventCommsMessage, "m", map[string]any{"item": "w1"})
+	question := bus.NewEvent(bus.EventCommsMessage, "m", map[string]any{"item": "w1", "channel_id": "15550100002@s.whatsapp.net",
+		"channel_type": "whatsapp", "from": "15550100002@s.whatsapp.net", "sender_name": "dana"})
 	if !a.asksSomebody(question) || a.asksSomebody(ownerWake("w1")) || a.asksSomebody(news("w1")) {
 		t.Fatal("what asks somebody")
 	}
 	_, leave := a.matterContext(t.Context(), []bus.Event{news("w1")}) // a slow turn
-	var mu sync.Mutex
-	var order []string
-	var wg sync.WaitGroup
-	enter := func(name string, e bus.Event) {
-		defer wg.Done()
-		c, l := a.matterContext(context.Background(), []bus.Event{e})
-		mu.Lock()
-		order = append(order, name)
-		mu.Unlock()
-		if name == "question" && MatterOnce(c) {
-			mu.Lock()
-			order = append(order, "once")
-			mu.Unlock()
-		}
+	defer leave()
+	done := make(chan string, 1)
+	go func() {
+		c, l := a.matterContext(context.Background(), []bus.Event{question})
+		done <- MatterOf(c)
 		l()
+	}()
+	select {
+	case got := <-done:
+		if got != "" {
+			t.Errorf("a person's question went into the matter's session %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a person's question waited behind the matter's slow turn")
 	}
-	wg.Add(1)
-	go enter("news", news("w1"))
-	time.Sleep(50 * time.Millisecond)
-	wg.Add(1)
-	go enter("question", question)
-	time.Sleep(500 * time.Millisecond) // past the question's limit
-	mu.Lock()
-	got := append([]string(nil), order...)
-	mu.Unlock()
-	if len(got) != 2 || got[0] != "question" || got[1] != "once" {
-		t.Fatalf("while the slow turn runs: %q", got)
-	}
-	leave()
-	wg.Wait()
-	if len(order) != 3 || order[2] != "news" {
-		t.Errorf("after: %q", order)
-	}
-
-	// Within its limit the question goes before the news that came first.
-	_, leave = a.matterContext(t.Context(), []bus.Event{news("w2")})
-	order = nil
-	wg.Add(1)
-	go enter("news", news("w2"))
-	time.Sleep(50 * time.Millisecond)
-	wg.Add(1)
-	go enter("question", bus.NewEvent(bus.EventCommsMessage, "m", map[string]any{"item": "w2"}))
-	time.Sleep(50 * time.Millisecond)
-	leave()
-	wg.Wait()
-	if len(order) != 2 || order[0] != "question" {
-		t.Errorf("order %q", order)
-	}
-	eventually(t, "queues dropped", func() bool { return matterQueuesLive() == 0 })
 }
