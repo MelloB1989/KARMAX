@@ -39,6 +39,9 @@ type Manager struct {
 	// than a layer over one. Nil means SQLite holds the memory — the
 	// self-hosted default for an install with no GitLoom at all.
 	remote *gitloomBackend
+	// find, when KARMAX_MEMORY_FIND is on, is the index reading adds notes
+	// from. See find.go.
+	find *finder
 
 	// notes, when set, holds facts that expire. See notes.go.
 	notes Notes
@@ -83,6 +86,9 @@ func (m *Manager) UseGitLoom(cfg GitLoomConfig) {
 	}
 	m.remote = newGitLoomBackend(cfg, m.log)
 	m.remote.local = m.namespace
+	if FindFromEnv() {
+		m.startFind()
+	}
 	m.log.Info("memory: GitLoom is the store for this namespace",
 		zap.String("namespace", cfg.Namespace))
 }

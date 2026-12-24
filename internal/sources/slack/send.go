@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
 )
@@ -42,7 +43,11 @@ func (s *Source) Send(ctx context.Context, wss []Workspace, workspace, channel, 
 		Channel string `json:"channel"`
 		TS      string `json:"ts"`
 	}
-	if err := comms.Guarded(ctx, comms.Outgoing{Service: "slack", Account: t.account, Target: channel, Thread: threadTS, Text: text},
+	o := comms.Outgoing{Service: "slack", Account: t.account, Target: channel, Thread: threadTS, Text: text}
+	if threadTS == "" {
+		o.Check = s.said(t, channel, text)
+	}
+	if err := comms.Guarded(ctx, o,
 		func(ctx context.Context) error { return s.call(ctx, t.token, "chat.postMessage", form, &out) }); err != nil {
 		return Sent{}, err
 	}
@@ -51,6 +56,33 @@ func (s *Source) Send(ctx context.Context, wss []Workspace, workspace, channel, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Sent{Workspace: t.account, Channel: ch, Where: where, TS: out.TS, URL: permalink(t.base, ch, out.TS, threadTS)}, nil
+}
+
+// said asks Slack whether the operator posted text in a channel since a
+// moment. A thread's replies are not in the channel's history, so only a
+// message outside a thread is looked up.
+func (s *Source) said(t *team, channel, text string) func(context.Context, time.Time) (bool, error) {
+	return func(ctx context.Context, since time.Time) (bool, error) {
+		var out struct {
+			Messages []message `json:"messages"`
+			HasMore  bool      `json:"has_more"`
+		}
+		form := url.Values{"channel": {channel}, "oldest": {timeTS(since)}, "limit": {"200"}}
+		if err := s.call(ctx, t.token, "conversations.history", form, &out); err != nil {
+			return false, err
+		}
+		var own []string
+		for _, m := range out.Messages {
+			if m.User == t.self || m.User == "" {
+				own = append(own, m.Text)
+			}
+		}
+		found, err := comms.SaidIn(own, text)
+		if !found && err == nil && out.HasMore {
+			err = comms.ErrCannotTell
+		}
+		return found, err
+	}
 }
 
 // where names a conversation as the operator would: its channel name, the

@@ -291,6 +291,10 @@ func turnIsUrgent(evt bus.Event, p policy.Policy) bool {
 	return p.IsUrgent(flagged, s.Urgency)
 }
 
+// Urgent reports what the screen (reflex) or the event's source says of its
+// urgency, under the agent's policy.
+func (a *Agent) Urgent(evt bus.Event) bool { return turnIsUrgent(evt, a.operatingPolicy()) }
+
 // EventHeadline is eventHeadline for the runtime's notices.
 func EventHeadline(evt bus.Event) string { return eventHeadline(evt) }
 

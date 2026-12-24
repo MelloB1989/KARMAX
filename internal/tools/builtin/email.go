@@ -27,7 +27,7 @@ func (t *EmailTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
 		Name:        "email.send",
 		Description: "Send an email via SMTP",
-		Parameters: json.RawMessage(`{
+		Parameters: comms.RepeatParam("email.send", json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"to": {"type": "string"},
@@ -36,11 +36,12 @@ func (t *EmailTool) Manifest() tools.ToolManifest {
 				"html": {"type": "boolean"}
 			},
 			"required": ["to", "subject", "body"]
-		}`),
+		}`)),
 	}
 }
 
 func (t *EmailTool) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
+	ctx, input = comms.AskedAgain(ctx, "email.send", input)
 	to, _ := input["to"].(string)
 	subject, _ := input["subject"].(string)
 	body, _ := input["body"].(string)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -137,6 +138,9 @@ func (m *operatorMirror) showApproval(ev builtin.MirrorEvent, why string) bool {
 		how = byChange
 	}
 	text, cut := approvalText(ev, limit, how)
+	if cut && how != byChange {
+		return m.showLong(ev, why)
+	}
 	text = m.clean(why+text, ev.ProposalID)
 	if !cut && how != byChange && !verbatim(ev, approvalCodes.Mask(text)) {
 		how = byChange
@@ -152,6 +156,105 @@ func (m *operatorMirror) showApproval(ev builtin.MirrorEvent, why string) bool {
 	}
 	m.showed(ev, sent, !cut && how != byChange, cut || how != byYes)
 	return ok
+}
+
+// longParts is how many messages a request too long for one may take. Its code
+// stands only at the end of the last, and only once all of them went.
+const longParts = 3
+
+// showLong shows a request too long for one message whole, in up to longParts
+// messages with its code at the end of the last. One longer than that, or one
+// that cannot be shown word for word, has no code in the chat: it is answered
+// in the app, where the whole text stands above the button. A code must not
+// stand for what the operator was not shown.
+func (m *operatorMirror) showLong(ev builtin.MirrorEvent, why string) bool {
+	full, cut := approvalText(ev, math.MaxInt32, byCode)
+	full = m.clean(why+full, ev.ProposalID)
+	var parts []string
+	if !cut && verbatim(ev, approvalCodes.Mask(full)) {
+		parts = inParts(full, mirrorApprovalLimit, longParts)
+	}
+	if parts == nil {
+		text, _ := approvalText(ev, mirrorApprovalLimit-len(why), byApp)
+		text = m.clean(why+text, ev.ProposalID)
+		id, ok := m.deliverAs(comms.ProducerNotice, ev.Source, text)
+		approvalCodes.sentAs(id)
+		if ok {
+			m.showed(ev, sentApproval{At: time.Now(), ID: id, Text: textKey(approvalCodes.Mask(text)), App: true}, false, false)
+		}
+		return ok
+	}
+	last := parts[len(parts)-1]
+	approvalCodes.asks(ev.ProposalID, last)
+	sent := sentApproval{At: time.Now()}
+	for i, part := range parts {
+		id, ok := m.deliverAs(comms.ProducerNotice, ev.Source, part)
+		approvalCodes.sentAs(id)
+		if !ok {
+			// A code stands for all of it or for nothing.
+			approvalCodes.void(ev.ProposalID)
+			return false
+		}
+		if i < len(parts)-1 {
+			sent.Parts = append(sent.Parts, textKey(part))
+			continue
+		}
+		sent.ID, sent.Text = id, textKey(approvalCodes.Mask(part))
+	}
+	m.showed(ev, sent, false, true)
+	return true
+}
+
+// inParts is text in at most most messages of at most limit bytes each, cut
+// between paragraphs, lines or words and numbered; nil when it does not fit.
+// The last line, which names the code, is never cut from the last part.
+func inParts(text string, limit, most int) []string {
+	if len(text) <= limit {
+		return []string{text}
+	}
+	body, lastLine := text, ""
+	if i := strings.LastIndex(text, "\n\n"); i >= 0 {
+		body, lastLine = text[:i], text[i:]
+	}
+	const mark = "(9/9)\n\n"
+	room := limit - len(mark)
+	var parts []string
+	for rest := body; rest != ""; {
+		if len(parts) == most {
+			return nil
+		}
+		if len(rest)+len(lastLine) <= room {
+			parts, rest = append(parts, rest+lastLine), ""
+			lastLine = ""
+			break
+		}
+		at := min(room, len(rest))
+		cutAt := -1
+		for _, sep := range []string{"\n\n", "\n", " "} {
+			if i := strings.LastIndex(rest[:at], sep); i > room/2 {
+				cutAt = i
+				break
+			}
+		}
+		if cutAt < 0 {
+			for cutAt = at; cutAt > 0 && cutAt < len(rest) && !utf8.RuneStart(rest[cutAt]); cutAt-- {
+			}
+			if cutAt == 0 {
+				return nil
+			}
+		}
+		parts, rest = append(parts, rest[:cutAt]), strings.TrimLeft(rest[cutAt:], " \n")
+	}
+	if lastLine != "" {
+		if len(parts) == most {
+			return nil
+		}
+		parts = append(parts, strings.TrimLeft(lastLine, "\n"))
+	}
+	for i := range parts {
+		parts[i] = fmt.Sprintf("(%d/%d)\n\n", i+1, len(parts)) + parts[i]
+	}
+	return parts
 }
 
 // plainYesWillDo reports an approval that is known to be off the hard floor. For
@@ -203,6 +306,12 @@ type sentApproval struct {
 	At   time.Time `json:"at"`
 	ID   string    `json:"id,omitempty"` // on the channel
 	Text string    `json:"text"`         // a textKey
+	// Parts are the textKeys of the messages before this one that showed the
+	// rest of a request too long for one; its code stands only while all are
+	// as they went.
+	Parts []string `json:"parts,omitempty"`
+	// App is a request with no code in the chat, answered in the app alone.
+	App bool `json:"app,omitempty"`
 }
 
 func textKey(text string) string {
@@ -378,7 +487,7 @@ func (m *operatorMirror) showWaiting() bool {
 	slices.Reverse(waiting) // oldest first
 	claim := uuid.NewString()
 	if won, _, err := m.db.KVClaim(startShownGroup, "last", claim, startShownFor); err != nil || !won {
-		return false
+		return m.goOnWithList()
 	}
 	var sent error
 	if len(waiting) == 1 {
@@ -415,6 +524,21 @@ func (m *operatorMirror) showWaiting() bool {
 		return false
 	}
 	return len(waiting) > 1
+}
+
+// goOnWithList goes on, after a start soon after another, with the list the
+// store holds from that one: the one shown whole last had a code of the process
+// before, so it is shown again with a new one, and the rest follow as promised.
+// It reports whether any of the list still waits.
+func (m *operatorMirror) goOnWithList() bool {
+	if len(m.startList()) == 0 {
+		return false
+	}
+	// Shown by this process, its code still stands: nothing to show again.
+	if cur, ok, err := m.db.KVGet(startShownGroup, startListCurrent); err == nil && ok && approvalCodes.given(cur) == "" {
+		_ = m.db.KVDelete(startShownGroup, startListCurrent)
+	}
+	return m.showNextWaiting()
 }
 
 // startList is the list sent after a start, "" ids when there is none.
@@ -831,6 +955,7 @@ const (
 	byYes    answerBy = iota // by a plain yes
 	byCode                   // by its code
 	byChange                 // by its code, since the text is not shown as it is
+	byApp                    // in the app alone: it is too long for the chat
 )
 
 const (
@@ -866,6 +991,8 @@ func approvalText(ev builtin.MirrorEvent, limit int, how answerBy) (text string,
 		}
 		b.WriteString("\n\nProposal id: " + ev.ProposalID)
 		switch {
+		case how == byApp:
+			b.WriteString("\nIt is too long for this chat, so it has no code here: open it in the app, where the whole text stands above the button, and answer it there.")
 		case cut:
 			b.WriteString("\nRead it there, then answer here.")
 		case how == byYes:
@@ -875,7 +1002,10 @@ func approvalText(ev builtin.MirrorEvent, limit int, how answerBy) (text string,
 	}
 	// The last line is what to write, word for word, wherever a plain yes will
 	// not do: room is kept for it.
-	last := "\n\nReply: yes " + approvalCode(ev)
+	last := ""
+	if how != byApp {
+		last = "\n\nReply: yes " + approvalCode(ev)
+	}
 	defer func() {
 		if how != byYes || keep != "" || cut {
 			text += last
@@ -890,7 +1020,7 @@ func approvalText(ev builtin.MirrorEvent, limit int, how answerBy) (text string,
 		title, body = markScripts(title), markScripts(body)
 		ev.Action, ev.Summary = markScripts(ev.Action), markScripts(ev.Summary)
 	}
-	if whole := strings.TrimSpace(head(title, false) + "\n\n" + body); how != byChange && utf8.RuneCountInString(title) <= approvalTitleMost && len(whole) <= limit {
+	if whole := strings.TrimSpace(head(title, false) + "\n\n" + body); how != byChange && how != byApp && utf8.RuneCountInString(title) <= approvalTitleMost && len(whole) <= limit {
 		return whole, false
 	}
 	if how == byChange {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/MelloB1989/karma/ai"
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -76,6 +77,11 @@ func (g *goFunctionTool) Manifest() tools.ToolManifest {
 func (g *goFunctionTool) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
 	if g.inner.Handler == nil {
 		return tools.ErrorResult(fmt.Errorf("%s has no implementation", g.inner.Name)), nil
+	}
+	if strings.HasPrefix(g.inner.Name, "whatsapp_") {
+		if err := fsscope.CheckFiles(input, true); err != nil {
+			return tools.ErrorResult(err), nil
+		}
 	}
 	params := ai.FuncParams{}
 	for k, v := range input {

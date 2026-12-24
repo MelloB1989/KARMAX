@@ -99,6 +99,7 @@ var contextCircles = map[string][]circle.Kind{
 	"foldedNote":     {circle.Person, circle.Group},
 	"ageNote":        {circle.Person, circle.Group},
 	"afterNote":      {circle.Person, circle.Group},
+	"releaseSends":   nil,
 	"requestContext": nil,
 	"TurnContext":    nil,
 	// The tools a child of the operator's turn holds.

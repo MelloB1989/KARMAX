@@ -805,6 +805,8 @@ type harnessSenderFor struct {
 	prompts map[string]string
 	// circles takes the turns of other circles; nil with KARMAX_PEOPLE off.
 	circles *circleHost
+	// matter is the session of a matter's turn (workone.go); nil: key.
+	matter func(ctx context.Context, key string) string
 }
 
 func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (agent.HarnessTurn, error) {
@@ -842,9 +844,16 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 		h.circles.failed(cause)
 		return agent.HarnessTurn{Available: true, Text: circleCantNow}, nil
 	}
+	prompt := h.prompts[key]
+	if h.matter != nil {
+		key = h.matter(ctx, key) // a matter's own session has the agent's brief
+		if oneOff(key) {
+			defer h.sup.CloseIfIdle(key)
+		}
+	}
 	turn, err := h.sup.SendWith(ctx, key, kind, text, harness.Options{
 		MCPConfig:    browserMCPConfig(ctx, h.browser, kind),
-		SystemPrompt: h.prompts[key],
+		SystemPrompt: prompt,
 		OnLate:       lateReplyTo(agent.LateReplyFrom(ctx)),
 	})
 	return harnessTurnOf(turn, err)
@@ -909,7 +918,7 @@ func (rt *KarmaxRuntime) wireHarnessBrains() {
 	if rt.harness == nil {
 		return
 	}
-	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}, circles: rt.circles}
+	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}, circles: rt.circles, matter: rt.matterSession}
 	for _, a := range rt.agents.List() {
 		a.SetCircles(rt.circles != nil)
 		// No fallback means a declined turn has nowhere to go, and the agent

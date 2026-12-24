@@ -119,6 +119,7 @@ type heldStore interface {
 	KVSet(group, key, value string, ttl time.Duration) error
 	KVDelete(group, key string) error
 	KVList(group string) ([]store.KVEntry, error)
+	KVGet(group, key string) (string, bool, error)
 }
 
 // heldEditsGroup keeps each held edit, by service, account, chat and
@@ -147,6 +148,17 @@ func (m *memoryReviser) keep(service string, chat chatmemory.Chat, msg chatmemor
 	}
 	b, _ := json.Marshal(heldEdit{Service: service, Chat: chat, Msg: msg, Edited: edited})
 	return m.Store.KVSet(heldEditsGroup, heldEditKey(service, chat, msg.ID), string(b), heldEditsKept)
+}
+
+// dropElsewhere reports a held edit that is no longer kept: another process on
+// this database took its message's deletion. Memory's own refusal of a deleted
+// message is read once per process, so it may not know of it here.
+func (m *memoryReviser) dropElsewhere(service string, chat chatmemory.Chat, id string) bool {
+	if m.Store == nil {
+		return false
+	}
+	_, kept, err := m.Store.KVGet(heldEditsGroup, heldEditKey(service, chat, id))
+	return err == nil && !kept
 }
 
 // unkeep lets a held edit go from the store; m.mu is held.
@@ -465,8 +477,19 @@ func (m *memoryReviser) Flush(ctx context.Context) {
 	m.mu.Unlock()
 	for _, h := range take {
 		ms := make([]chatmemory.Message, 0, len(h.msgs))
-		for _, msg := range h.msgs {
+		for id, msg := range h.msgs {
+			if m.dropElsewhere(h.service, h.chat, id) {
+				m.mu.Lock()
+				delete(m.reading, heldEditKey(h.service, h.chat, id))
+				m.mu.Unlock()
+				delete(h.msgs, id)
+				delete(h.edited, id)
+				continue
+			}
 			ms = append(ms, msg)
+		}
+		if len(ms) == 0 {
+			continue
 		}
 		sort.Slice(ms, func(i, j int) bool { return ms[i].At.Before(ms[j].At) })
 		err := h.syncer.Again(ctx, h.chat, ms...)

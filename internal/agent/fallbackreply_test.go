@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -26,7 +27,7 @@ func TestAReplyStoppedBeforeItWasSentIsTriedOnceMore(t *testing.T) {
 	var reports []string
 	a.SetOperatorReport(func(s string) error { reports = append(reports, s); return nil })
 
-	a.deliverFallbackReply("wa", "15550100002@s.whatsapp.net", "on it")
+	a.deliverFallbackReply(context.Background(), "wa", "15550100002@s.whatsapp.net", "on it")
 	if calls != 2 || len(reports) != 0 {
 		t.Errorf("sends = %d, reports = %d; want a retry that succeeds and no report", calls, len(reports))
 	}
@@ -40,7 +41,7 @@ func TestAReplyStoppedTwiceIsReportedToTheOperatorNotDropped(t *testing.T) {
 	var reports []string
 	a.SetOperatorReport(func(s string) error { reports = append(reports, s); return nil })
 
-	a.deliverFallbackReply("wa", "15550100002@s.whatsapp.net", "the invoice went out")
+	a.deliverFallbackReply(context.Background(), "wa", "15550100002@s.whatsapp.net", "the invoice went out")
 	if calls != 2 {
 		t.Errorf("sends = %d, want 2 (one retry only)", calls)
 	}
@@ -55,7 +56,7 @@ func TestAnOrdinaryReplyFailureIsNotRetriedOrReported(t *testing.T) {
 	a.commsSend = func(_, _, _ string) error { calls++; return errors.New("bridge down") }
 	var reports []string
 	a.SetOperatorReport(func(s string) error { reports = append(reports, s); return nil })
-	a.deliverFallbackReply("wa", "15550100002@s.whatsapp.net", "hi")
+	a.deliverFallbackReply(context.Background(), "wa", "15550100002@s.whatsapp.net", "hi")
 	if calls != 1 || len(reports) != 0 {
 		t.Errorf("sends = %d, reports = %d; other failures keep their behaviour", calls, len(reports))
 	}

@@ -6,6 +6,7 @@ karmax:
   data_dir: "~/.karmax"        # Where KARMAX stores its database, memory, and logs
   log_level: "info"            # Options: debug, info, warn, error
   log_format: "pretty"         # Options: pretty, json
+  # never_send: ["~/Private"]  # Files and folders never sent to anybody, besides credentials and KARMAX's own state
 
 # Database — where KARMAX's durable state lives. Leave url empty for the
 # default: a SQLite file under data_dir/db, which is what every existing

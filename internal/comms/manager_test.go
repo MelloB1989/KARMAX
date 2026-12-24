@@ -21,7 +21,10 @@ type fakeChannel struct {
 	sent    []sentMessage
 	sendErr error
 	members *Members // the room's roster, when the test gives one
+	perChat bool     // ids are unique in a chat only, as Slack's
 }
+
+func (f *fakeChannel) ChatScopedIDs() bool { return f.perChat }
 
 // Members is the room's roster, unknown unless the test set one.
 func (f *fakeChannel) Members(context.Context, string) (Members, bool, error) {

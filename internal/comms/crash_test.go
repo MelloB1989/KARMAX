@@ -212,6 +212,7 @@ func TestTwoRunsTakeOneDay(t *testing.T) {
 	t.Setenv("KARMAX_COMMS_REVISIONS", "1")
 	path := filepath.Join(t.TempDir(), "karmax.db")
 	a, b := startRun(t, path), startRun(t, path)
+	b.mgr.SetReviser(a.log) // one log: what memory heard, in the order it did
 	var wg sync.WaitGroup
 	for _, r := range []*aRun{a, b} {
 		wg.Add(1)
@@ -233,7 +234,7 @@ func TestTwoRunsTakeOneDay(t *testing.T) {
 	dueNow(t, a.mgr.store)
 	a.mgr.retryRevisions()
 	b.mgr.retryRevisions()
-	checkTheDay(t, -1, a.mgr.store, append(a.log.all(), b.log.all()...))
+	checkTheDay(t, -1, a.mgr.store, a.log.all())
 }
 
 // Every write of a send is a crash point: after a restart and the same

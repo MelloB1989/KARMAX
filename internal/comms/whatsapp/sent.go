@@ -60,23 +60,12 @@ func (w *WhatsAppChannel) SentSince(ctx context.Context, target, content string,
 	if strings.TrimSpace(target) == "" || content == "" {
 		return false, nil
 	}
-	args := []string{"messages", "--chat", target, "--from-me", "yes", "--limit", "50"}
-	if !since.IsZero() {
-		// A little before, for clocks that disagree by a second or two.
-		args = append(args, "--after", since.Add(-time.Minute).UTC().Format(time.RFC3339))
-	}
-	out, err := exec.CommandContext(ctx, w.wacliPath, args...).Output()
+	sent, err := w.sentMessages(ctx, target, since)
 	if err != nil {
-		return false, fmt.Errorf("wacli messages: %w", err)
-	}
-	var res struct {
-		Messages []wacliMessage `json:"messages"`
-	}
-	if err := json.Unmarshal(out, &res); err != nil {
-		return false, fmt.Errorf("wacli messages: %w", err)
+		return false, err
 	}
 	wantFile := strings.HasPrefix(content, comms.FileMessagePrefix)
-	for _, m := range res.Messages {
+	for _, m := range sent {
 		if strings.TrimSpace(m.Content) == content {
 			return true, nil
 		}
@@ -85,4 +74,44 @@ func (w *WhatsAppChannel) SentSince(ctx context.Context, target, content string,
 		}
 	}
 	return false, nil
+}
+
+// SentTo is comms.SentLister.SentTo: what the account sent to target since a
+// moment, from wacli's own history, whatever sent it.
+func (w *WhatsAppChannel) SentTo(ctx context.Context, target string, since time.Time) ([]comms.SentText, error) {
+	if strings.TrimSpace(target) == "" {
+		return nil, nil
+	}
+	sent, err := w.sentMessages(ctx, target, since)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]comms.SentText, 0, len(sent))
+	for _, m := range sent {
+		if text := strings.TrimSpace(m.Content); text != "" {
+			out = append(out, comms.SentText{Text: text, At: m.Timestamp})
+		}
+	}
+	return out, nil
+}
+
+// sentMessages are the account's last messages to target from wacli's history,
+// from a little before since on.
+func (w *WhatsAppChannel) sentMessages(ctx context.Context, target string, since time.Time) ([]wacliMessage, error) {
+	args := []string{"messages", "--chat", target, "--from-me", "yes", "--limit", "50"}
+	if !since.IsZero() {
+		// A little before, for clocks that disagree by a second or two.
+		args = append(args, "--after", since.Add(-time.Minute).UTC().Format(time.RFC3339))
+	}
+	out, err := exec.CommandContext(ctx, w.wacliPath, args...).Output()
+	if err != nil {
+		return nil, fmt.Errorf("wacli messages: %w", err)
+	}
+	var res struct {
+		Messages []wacliMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return nil, fmt.Errorf("wacli messages: %w", err)
+	}
+	return res.Messages, nil
 }

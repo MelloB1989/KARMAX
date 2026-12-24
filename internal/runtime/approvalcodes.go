@@ -156,6 +156,64 @@ func (k *codeKeeper) Carries(id string) bool {
 	return k.carried[id]
 }
 
+// lureReach is how many words after a yes may hold a piece of a code.
+const lureReach = 12
+
+// Lures is withheld.Lurer.Lures: while a code is open, text other than an
+// approval's own request that asks for a yes with letters or digits after it
+// that could make a code, in one piece or several ("yes PQB and then M3"). A
+// word in capitals or with a digit, of code letters only and no longer than a
+// code, is such a piece.
+func (k *codeKeeper) Lures(text string) bool {
+	k.mu.Lock()
+	open := false
+	for _, g := range k.by {
+		open = open || g.named.IsZero()
+	}
+	k.mu.Unlock()
+	if !open {
+		return false
+	}
+	key := k.keyOf(text)
+	k.mu.Lock()
+	for _, g := range k.by {
+		if g.asks[key] {
+			k.mu.Unlock()
+			return false
+		}
+	}
+	k.mu.Unlock()
+	words := strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	for i, w := range words {
+		if !strings.EqualFold(w, "yes") {
+			continue
+		}
+		for _, next := range words[i+1 : min(len(words), i+1+lureReach)] {
+			if codePiece(next) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// codePiece reports a word that could be all or part of a code as written.
+func codePiece(w string) bool {
+	if w == "" || len(w) > codeLength {
+		return false
+	}
+	digit := strings.ContainsAny(w, "0123456789")
+	if !digit && strings.ToUpper(w) != w {
+		return false
+	}
+	for _, r := range strings.ToUpper(w) {
+		if !strings.ContainsRune(codeLetters, r) {
+			return false
+		}
+	}
+	return true
+}
+
 // void makes the code given for id void, as a message naming it does.
 func (k *codeKeeper) void(id string) {
 	k.mu.Lock()
@@ -246,7 +304,10 @@ func looksLikeCode(own string) bool {
 
 // mask masks the codes given here in text, but for those that keep says may
 // stay, and reports the ones it masked.
-func (k *codeKeeper) mask(text string, keep func(*givenCode) bool) (string, []*givenCode) {
+//
+// anywhere masks a code also where it is part of a longer word: what a session
+// reads must not hold it at all, whatever stands before or after it.
+func (k *codeKeeper) mask(text string, keep func(*givenCode) bool, anywhere bool) (string, []*givenCode) {
 	codes, set := map[string]*givenCode{}, map[string]bool{}
 	for _, g := range k.by {
 		codes[strings.ToLower(g.code)] = g
@@ -258,7 +319,7 @@ func (k *codeKeeper) mask(text string, keep func(*givenCode) bool) (string, []*g
 	var b strings.Builder
 	var found []*givenCode
 	for {
-		from, to, ok := codeSpan(text, set)
+		from, to, ok := codeSpanIn(text, set, anywhere)
 		if !ok {
 			return b.String() + text, found
 		}
@@ -285,8 +346,14 @@ func (k *codeKeeper) mask(text string, keep func(*givenCode) bool) (string, []*g
 func (k *codeKeeper) Mask(text string) string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	out, _ := k.mask(text, func(*givenCode) bool { return false })
+	out, _ := k.mask(text, func(*givenCode) bool { return false }, true)
 	return out
+}
+
+// Cut is withheld.Cutter.Cut: every code is cut out.
+func (k *codeKeeper) Cut(text string) string {
+	out, _ := k.mask(text, func(*givenCode) bool { return false }, true)
+	return strings.ReplaceAll(out, codeMask, "")
 }
 
 // Out is withheld.Keeper.Out: a message keeps the codes it asks for; any other
@@ -295,7 +362,7 @@ func (k *codeKeeper) Out(text string) (string, bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	key := k.keyOf(text)
-	out, found := k.mask(text, func(g *givenCode) bool { return g.asks[key] })
+	out, found := k.mask(text, func(g *givenCode) bool { return g.asks[key] }, false)
 	now := time.Now()
 	for _, g := range found {
 		g.named = now
@@ -306,7 +373,7 @@ func (k *codeKeeper) Out(text string) (string, bool) {
 // keyOf is the key of a message by its words without any code, so that one
 // masked on the way is still the message that asked.
 func (k *codeKeeper) keyOf(text string) string {
-	all, _ := k.mask(text, func(*givenCode) bool { return false })
+	all, _ := k.mask(text, func(*givenCode) bool { return false }, false)
 	return textKey(all)
 }
 

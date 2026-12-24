@@ -48,14 +48,7 @@ func laneConfig(name string) (*LaneConfig, error) {
 	if d < 0 {
 		return nil, fmt.Errorf("%s: %s is negative", name, raw)
 	}
-	cfg := &LaneConfig{Quiet: d, MaxWait: max(laneMaxWait, d)}
-	if cfg.MostInLane, err = laneBound("KARMAX_COALESCE_MAX_LANE"); err != nil {
-		return nil, err
-	}
-	if cfg.MostInAll, err = laneBound("KARMAX_COALESCE_MAX"); err != nil {
-		return nil, err
-	}
-	return cfg, nil
+	return &LaneConfig{Quiet: d, MaxWait: max(laneMaxWait, d)}, nil
 }
 
 // shadowNote is one event as it really went.

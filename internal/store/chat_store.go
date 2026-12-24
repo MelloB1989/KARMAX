@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -16,15 +17,27 @@ type StoredChatMessage struct {
 	ToolCallID string
 	Tokens     int
 	Metadata   string
-	CreatedAt  time.Time
+	// TurnID is the turn it was written in; "" when not known.
+	TurnID string
+	// Places say which part of Content came from which of the turn's events;
+	// nil when not known.
+	Places    []Place
+	CreatedAt time.Time
+}
+
+// Place is the part of a turn's text that one event was shown in, in bytes.
+type Place struct {
+	Event string `json:"e"`
+	At    int    `json:"a"`
+	Len   int    `json:"n"`
 }
 
 func (s *Store) AppendChatMessage(msg StoredChatMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	_, err := s.exec(`INSERT INTO chat_history (id, agent_id, role, content, tool_calls, tool_call_id, tokens, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		msg.ID, msg.AgentID, msg.Role, msg.Content, msg.ToolCalls, msg.ToolCallID, msg.Tokens, msg.Metadata)
+	_, err := s.exec(`INSERT INTO chat_history (id, agent_id, role, content, tool_calls, tool_call_id, tokens, metadata, turn_id, places) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		msg.ID, msg.AgentID, msg.Role, msg.Content, msg.ToolCalls, msg.ToolCallID, msg.Tokens, msg.Metadata, msg.TurnID, writePlaces(msg.Places))
 	if err != nil {
 		return fmt.Errorf("append chat message: %w", err)
 	}
@@ -62,6 +75,9 @@ func (s *Store) LoadChatHistory(agentID string, limit int) ([]StoredChatMessage,
 		if err := rows.Scan(&m.ID, &m.AgentID, &m.Role, &m.Content, &m.ToolCalls, &m.ToolCallID, &m.Tokens, &m.Metadata, &m.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan chat message: %w", err)
 		}
+		if m.Role == "system" && m.Content == "" {
+			continue // a summary undone by a deletion, not made again yet
+		}
 		messages = append(messages, m)
 	}
 	return messages, nil
@@ -71,6 +87,9 @@ func (s *Store) ClearChatHistory(agentID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if _, err := s.exec(`DELETE FROM chat_summarized WHERE agent_id = ?`, agentID); err != nil {
+		return fmt.Errorf("clear chat history: %w", err)
+	}
 	_, err := s.exec(`DELETE FROM chat_history WHERE agent_id = ?`, agentID)
 	if err != nil {
 		return fmt.Errorf("clear chat history: %w", err)
@@ -78,7 +97,21 @@ func (s *Store) ClearChatHistory(agentID string) error {
 	return nil
 }
 
+// ErrChatScrubbed says a deletion changed a stored conversation meanwhile.
+var ErrChatScrubbed = errors.New("a message was deleted from the conversation")
+
 func (s *Store) ReplaceChatHistory(agentID string, messages []StoredChatMessage) error {
+	return s.replaceChatHistory(agentID, nil, messages)
+}
+
+// ReplaceChatHistoryAt is ReplaceChatHistory for messages read when
+// ChatScrubbed was mark: ErrChatScrubbed, and nothing replaced, if it is not
+// any more.
+func (s *Store) ReplaceChatHistoryAt(agentID, mark string, messages []StoredChatMessage) error {
+	return s.replaceChatHistory(agentID, &mark, messages)
+}
+
+func (s *Store) replaceChatHistory(agentID string, mark *string, messages []StoredChatMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -88,19 +121,31 @@ func (s *Store) ReplaceChatHistory(agentID string, messages []StoredChatMessage)
 	}
 	defer tx.Rollback()
 
+	if mark != nil {
+		now, err := column(tx, `SELECT value FROM kv_memory WHERE grp = ? AND key = ?`, chatScrubbedGroup, agentID)
+		if err != nil {
+			return fmt.Errorf("ask whether a deletion changed the conversation: %w", err)
+		}
+		if strings.Join(now, "") != *mark {
+			return ErrChatScrubbed
+		}
+	}
+	if err := keepSummarized(tx, agentID, messages); err != nil {
+		return fmt.Errorf("keep what a summary was made from: %w", err)
+	}
 	_, err = tx.Exec(`DELETE FROM chat_history WHERE agent_id = ?`, agentID)
 	if err != nil {
 		return fmt.Errorf("clear chat history in tx: %w", err)
 	}
 
-	stmt, err := tx.Prepare(`INSERT INTO chat_history (id, agent_id, role, content, tool_calls, tool_call_id, tokens, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	stmt, err := tx.Prepare(`INSERT INTO chat_history (id, agent_id, role, content, tool_calls, tool_call_id, tokens, metadata, turn_id, places) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("prepare chat insert: %w", err)
 	}
 	defer stmt.Close()
 
 	for _, m := range messages {
-		_, err = stmt.Exec(m.ID, m.AgentID, m.Role, m.Content, m.ToolCalls, m.ToolCallID, m.Tokens, m.Metadata)
+		_, err = stmt.Exec(m.ID, m.AgentID, m.Role, m.Content, m.ToolCalls, m.ToolCallID, m.Tokens, m.Metadata, m.TurnID, writePlaces(m.Places))
 		if err != nil {
 			return fmt.Errorf("insert chat message in tx: %w", err)
 		}

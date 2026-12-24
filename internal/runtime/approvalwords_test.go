@@ -103,6 +103,10 @@ func TestAGroupDoesNotShowWhoApproves(t *testing.T) {
 	ag, _ := a.rt.agents.Get("main")
 	const group = "1203630@g.us"
 	ag.SetOperatorChats([]string{ownChat, group})
+	// approvals-7: the turn's own message decides first, with the turn's decide.
+	a.rt.decideShown = func(p store.StoredProposal, _, _, by string) error {
+		return a.rt.store.DecideProposalBy(p.ID, "approved", "", by)
+	}
 	n := 0
 	decide := func(evt bus.Event) (found bool, status, told string) {
 		n++
@@ -191,8 +195,9 @@ func TestAnothersCodeIsFoundHoweverItIsWritten(t *testing.T) {
 		}
 		c.done(p)
 	}
-	// Ordinary words stay, and what is shown is what is read.
-	if got := comms.Plain(approvalCodes.Mask("Grüße: pay\u200b 5 — ठीक है\n\nal" + code)); got != "Grüße: pay 5 — ठीक है\n\nal"+code {
+	// Ordinary words stay, and what is shown is what is read. approvals-7: a
+	// code inside a longer word is masked too.
+	if got := comms.Plain(approvalCodes.Mask("Grüße: pay\u200b 5 — ठीक है\n\nal" + code)); got != "Grüße: pay 5 — ठीक है\n\nal"+codeMask {
 		t.Errorf("%q", got)
 	}
 }

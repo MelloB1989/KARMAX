@@ -31,7 +31,7 @@ func (rt *KarmaxRuntime) sendToChannel(ctx context.Context, channel, thread, con
 	if thread != "" {
 		target = target + ":" + thread
 	}
-	return rt.comms.SendFrom(comms.ProducerLoop, id, target, content)
+	return rt.comms.SendFromContext(context.WithoutCancel(ctx), comms.ProducerLoop, id, target, content)
 }
 
 // routeChannel splits "<channel-id>:<target>" into a registered channel and the

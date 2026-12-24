@@ -531,8 +531,11 @@ func (c *Client) SendMail(ctx context.Context, account string, o Outgoing) (Sent
 		return SentMail{}, fmt.Errorf("an email needs at least one recipient")
 	}
 	out := SentMail{To: rendered(to), Cc: rendered(cc), Subject: oneLine(o.Subject)}
-	err = comms.Guarded(ctx, comms.Outgoing{Service: "gmail", Account: account,
-		Target: strings.Join(append(append(rendered(to), rendered(cc)...), rendered(bcc)...), ","), Thread: o.ThreadID,
+	seen, hidden := strings.Join(append(rendered(to), rendered(cc)...), ","), strings.Join(rendered(bcc), ",")
+	if seen == "" {
+		seen = hidden
+	}
+	err = comms.Guarded(ctx, comms.Outgoing{Service: "gmail", Account: account, Target: seen, Hidden: hidden, Thread: o.ThreadID,
 		Text: oneLine(o.Subject) + "\n" + o.Body}, func(ctx context.Context) error {
 		return c.with(ctx, account, GmailSend, func(l Login) error {
 			if l.Path == Gws {

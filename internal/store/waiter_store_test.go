@@ -12,14 +12,14 @@ func TestResolveWaiterIsCompareAndSet(t *testing.T) {
 		t.Fatalf("arm: %v", err)
 	}
 
-	ok, err := s.ResolveWaiter("w1", `{"status":"Prioritized"}`)
+	ok, err := s.ResolveWaiter("w1", "", `{"status":"Prioritized"}`)
 	if err != nil || !ok {
 		t.Fatalf("first resolve: %v %v", ok, err)
 	}
 
 	// Two events arriving at once must not both resume the run — the second
 	// resolve has to see it is already done.
-	ok, err = s.ResolveWaiter("w1", `{"status":"Prioritized"}`)
+	ok, err = s.ResolveWaiter("w1", "", `{"status":"Prioritized"}`)
 	if err != nil {
 		t.Fatalf("second resolve: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestConcurrentResolveHasExactlyOneWinner(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok, err := s.ResolveWaiter("w1", "{}")
+			ok, err := s.ResolveWaiter("w1", "", "{}")
 			if err == nil && ok {
 				mu.Lock()
 				wins++
@@ -106,7 +106,7 @@ func TestPendingWaitersFiltersByEventKind(t *testing.T) {
 		t.Fatalf("PendingWaiters: %+v, %v", got, err)
 	}
 
-	if _, err := s.ResolveWaiter("w1", "{}"); err != nil {
+	if _, err := s.ResolveWaiter("w1", "", "{}"); err != nil {
 		t.Fatal(err)
 	}
 	got, err = s.PendingWaiters("jira.issue.updated")
@@ -155,7 +155,7 @@ func TestExpireWaiters(t *testing.T) {
 
 	// A waiter already resolved by ResolveWaiter must not later be reported as
 	// expired.
-	if ok, err := s.ResolveWaiter("w2", "{}"); err != nil || !ok {
+	if ok, err := s.ResolveWaiter("w2", "", "{}"); err != nil || !ok {
 		t.Fatal(err)
 	}
 	expired, err = s.ExpireWaiters(future.Add(time.Hour))

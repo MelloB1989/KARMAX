@@ -42,6 +42,7 @@ func TestTheSweepTellsTwoRepliesApart(t *testing.T) {
 	}
 	unknownSend(t, a, Outgoing{Service: "whatsapp", Account: "wa", Target: "C1", Key: "B", Text: "yes"})
 	pastTheWire(t, s)
+	nextNotice(t, s)
 	a.SweepUnknown()
 	rows, _ = s.KVList(sendsGroup)
 	if r := mustRecord(t, rows[0].Value); r.State != SendSent {

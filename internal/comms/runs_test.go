@@ -255,6 +255,7 @@ func TestANoticeWhoseAnswerIsLost(t *testing.T) {
 	r := mustRecord(t, rows[0].Value)
 	r.NoticeAt = r.NoticeAt.Add(-noticeAgain)
 	_ = s.KVSet(sendsGroup, rows[0].Key, mustJSON(t, r), time.Hour)
+	nextNotice(t, s)
 	a.SweepUnknown()
 	if op.tries != 2 {
 		t.Fatalf("a day later the notice was tried %d times, want twice", op.tries)
@@ -276,7 +277,7 @@ func TestManyUnknownSendsMakeOneNotice(t *testing.T) {
 	a.SweepUnknown()
 	a.SweepUnknown()
 	sent := op.sentSnapshot()
-	if len(sent) != 1 || !strings.Contains(sent[0].content, "40 messages") || !strings.Contains(sent[0].content, "30 more") {
+	if len(sent) != 1 || !strings.Contains(sent[0].content, "40 messages") || !strings.Contains(sent[0].content, "37 more") {
 		t.Fatalf("notices %+v, want one naming 40", sent)
 	}
 }

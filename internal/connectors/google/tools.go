@@ -32,7 +32,7 @@ func get(ctx context.Context, cr connectorkit.Credentials, endpoint string, q ur
 
 func do(ctx context.Context, cr connectorkit.Credentials, method, full string, body any, out any) error {
 	if cr.AccessToken == "" {
-		return fmt.Errorf("google: nobody's account is connected for this call")
+		return comms.NotSent(fmt.Errorf("google: nobody's account is connected for this call"))
 	}
 
 	var reader io.Reader
@@ -62,7 +62,11 @@ func do(ctx context.Context, cr connectorkit.Credentials, method, full string, b
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 8<<20))
 
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return apiError(res.StatusCode, raw, cr)
+		err := apiError(res.StatusCode, raw, cr)
+		if comms.RefusedStatus(res.StatusCode) {
+			return comms.NotSent(err)
+		}
+		return err
 	}
 	if out == nil {
 		return nil

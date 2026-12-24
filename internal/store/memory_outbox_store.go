@@ -1,5 +1,6 @@
 package store
 
+import "encoding/json"
 import "database/sql"
 
 // Rows for internal/memory's writes, which owns the rules.
@@ -110,10 +111,32 @@ func addOutbox(q workQuerier, r MemoryOutboxRow) error {
 	return err
 }
 
+// DoneEntry is the entry of a row that is done: where it came from, and none
+// of its words.
+func DoneEntry(entry string) string {
+	var e struct {
+		Source json.RawMessage `json:"source,omitempty"`
+	}
+	_ = json.Unmarshal([]byte(entry), &e)
+	out, err := json.Marshal(e)
+	if err != nil {
+		return "{}"
+	}
+	return string(out)
+}
+
+// settleOutbox marks rows as made moot, and empties them.
 func settleOutbox(q workQuerier, ids []string, now int64) error {
 	for _, id := range ids {
-		if _, err := q.Exec(`UPDATE memory_outbox SET status = ?, done_at = ? WHERE id = ? AND status IN (?, ?, ?)`,
-			OutboxSettled, now, id, OutboxPending, OutboxPosted, OutboxQuarantined); err != nil {
+		entries, err := column(q, `SELECT entry FROM memory_outbox WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if len(entries) == 0 {
+			continue
+		}
+		if _, err := q.Exec(`UPDATE memory_outbox SET status = ?, done_at = ?, entry = ?, was = '[]' WHERE id = ? AND status IN (?, ?, ?)`,
+			OutboxSettled, now, DoneEntry(entries[0]), id, OutboxPending, OutboxPosted, OutboxQuarantined); err != nil {
 			return err
 		}
 	}
@@ -128,8 +151,8 @@ func (s *Store) UpdateMemoryOutbox(rows ...MemoryOutboxRow) error {
 	}
 	return s.inTx(func(q workQuerier) error {
 		for _, r := range rows {
-			if _, err := q.Exec(`UPDATE memory_outbox SET path = ?, kind = ?, entry = ?, status = ?, attempts = ?, alone = ?, next_at = ?, failing = ?, done_at = ?, reason = ?
-				WHERE id = ? AND status IN (?, ?)`, r.Path, r.Kind, r.Entry, r.Status, r.Attempts, r.Alone, r.NextAt, r.Failing,
+			if _, err := q.Exec(`UPDATE memory_outbox SET path = ?, kind = ?, entry = ?, was = ?, status = ?, attempts = ?, alone = ?, next_at = ?, failing = ?, done_at = ?, reason = ?
+				WHERE id = ? AND status IN (?, ?)`, r.Path, r.Kind, r.Entry, r.Old, r.Status, r.Attempts, r.Alone, r.NextAt, r.Failing,
 				r.DoneAt, r.Reason, r.ID, OutboxPending, OutboxPosted); err != nil {
 				return err
 			}

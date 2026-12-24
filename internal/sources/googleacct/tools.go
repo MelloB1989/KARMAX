@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/sources/gcal"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -211,21 +212,22 @@ func (t *sendTool) Manifest() tools.ToolManifest {
 		Description: "Send a Google Chat message as the operator, from a named Google account. To reply to a message, " +
 			"pass its space and thread (both are in the gchat event's data). To write to a person directly, pass their " +
 			"address as `to` instead of a space. Write in the operator's own voice.",
-		Parameters: json.RawMessage(`{
+		Parameters: comms.RepeatParam("gchat.send", json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				` + accountParam + `,
+				`+accountParam+`,
 				"space": {"type": "string", "description": "The space, e.g. spaces/AAAA."},
 				"thread": {"type": "string", "description": "The thread to reply in, e.g. spaces/AAAA/threads/BBBB."},
 				"to": {"type": "string", "description": "A person's address, for a direct message instead of a space."},
 				"text": {"type": "string"}
 			},
 			"required": ["text"]
-		}`),
+		}`)),
 	}
 }
 
 func (t *sendTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
+	ctx, in = comms.AskedAgain(ctx, "gchat.send", in)
 	account, err := t.account(ctx, in)
 	if err != nil {
 		return tools.ErrorResult(err), nil
@@ -409,10 +411,10 @@ func (t *createTool) Manifest() tools.ToolManifest {
 		Description: "Create an event on one of the operator's Google Calendars, optionally inviting guests and adding a Meet link. " +
 			"Guests are sent Google's invitation unless notify is false. Times are ISO-8601; one without an offset is in " +
 			"the operator's timezone; without an end the event lasts 30 minutes.",
-		Parameters: json.RawMessage(`{
+		Parameters: comms.RepeatParam("gcal.create", json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				` + accountParam + `,
+				`+accountParam+`,
 				"title": {"type": "string"},
 				"start": {"type": "string"},
 				"end": {"type": "string"},
@@ -424,11 +426,12 @@ func (t *createTool) Manifest() tools.ToolManifest {
 				"calendar_id": {"type": "string", "description": "Defaults to primary."}
 			},
 			"required": ["title", "start"]
-		}`),
+		}`)),
 	}
 }
 
 func (t *createTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
+	ctx, in = comms.AskedAgain(ctx, "gcal.create", in)
 	account, err := t.account(ctx, in)
 	if err != nil {
 		return tools.ErrorResult(err), nil

@@ -141,6 +141,10 @@ func messageID(e bus.Event) string {
 	return in.ID
 }
 
+// inChat is a message id with its conversation: a provider may give messages
+// in two conversations one id.
+func inChat(e bus.Event, id string) string { return chatOf(e) + "\x00" + id }
+
 // isOperatorMessage reports whether the operator wrote this in one of their
 // own chats. Nothing without a chat is ever theirs.
 func (a *Agent) isOperatorMessage(e bus.Event) bool {

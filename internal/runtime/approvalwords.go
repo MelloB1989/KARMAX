@@ -265,6 +265,11 @@ var (
 // with gaps, signs or strokes in it, or with letters that only look the same;
 // ok is false when there is none. The run is whole words.
 func codeSpan(text string, codes map[string]bool) (from, to int, ok bool) {
+	return codeSpanIn(text, codes, false)
+}
+
+// codeSpanIn is codeSpan; anywhere finds a code also inside a longer word.
+func codeSpanIn(text string, codes map[string]bool, anywhere bool) (from, to int, ok bool) {
 	type letter struct {
 		r        rune
 		from, to int
@@ -283,13 +288,13 @@ func codeSpan(text string, codes map[string]bool) (from, to int, ok bool) {
 		gap = l == 0
 	}
 	for i, first := range letters {
-		if !first.starts {
+		if !first.starts && !anywhere {
 			continue
 		}
 		read := ""
 		for j := i; j < len(letters) && len(read) < codeLength; j++ {
 			read += string(letters[j].r)
-			if codes[read] && (j+1 == len(letters) || letters[j+1].starts) {
+			if codes[read] && (anywhere || j+1 == len(letters) || letters[j+1].starts) {
 				return first.from, letters[j].to, true
 			}
 		}

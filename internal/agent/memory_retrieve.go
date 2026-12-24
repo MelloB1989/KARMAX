@@ -91,6 +91,9 @@ func (t *memoryRetrieveTool) Execute(ctx context.Context, input map[string]any) 
 		w.Until = v
 	}
 	ranged := !w.Since.IsZero() || !w.Until.IsZero()
+	// One call is one read: the limit on lines of state now is for all the
+	// memories it searches together (KARMAX_MEMORY_LIVE).
+	ctx = memory.WithLiveRead(ctx)
 	stores := t.read(ctx)
 
 	out := map[string]any{"mode": "search"}

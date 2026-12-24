@@ -22,17 +22,20 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
-// shownCode shows p to the operator and is the code its message asks for.
+// shownCode shows p to the operator and is the code its message asks for. A
+// request too long for one message goes in up to longParts, the code at the
+// end of the last.
 func shownCode(c *chatOf, p store.StoredProposal) string {
 	c.Helper()
 	n := len(c.sent)
 	c.m.handle(shownEvent(p))
-	if len(c.sent) != n+1 {
+	if len(c.sent) < n+1 || len(c.sent) > n+longParts {
 		c.Fatalf("not shown: %q", c.sent[n:])
 	}
+	last := c.sent[len(c.sent)-1]
 	code := approvalCodes.given(p.ID)
-	if code == "" || !strings.HasSuffix(c.sent[n], "\nReply: yes "+code) {
-		c.Fatalf("the last line is not what to write: %q", c.sent[n])
+	if code == "" || !strings.HasSuffix(last, "\nReply: yes "+code) {
+		c.Fatalf("the last line is not what to write: %q", last)
 	}
 	return code
 }

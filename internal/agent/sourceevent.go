@@ -191,7 +191,9 @@ func (a *Agent) buildRelatedMemoryContext(ctx context.Context, evt bus.Event) st
 				continue
 			}
 			seen[content] = true
-			line := "- " + truncateStr(strings.ReplaceAll(content, "\n", " "), 400)
+			line := "- " + memory.CutBesideLive(content, func(s string) string {
+				return truncateStr(strings.ReplaceAll(s, "\n", " "), 400)
+			})
 			if !r.Entry.CreatedAt.IsZero() {
 				line += " [stored " + r.Entry.CreatedAt.Format("2006-01-02") + "]"
 			}

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 )
 
@@ -85,7 +86,7 @@ func appToken(cr connectorkit.Credentials) string {
 // status code says almost nothing and the body has to be checked every time.
 func call(ctx context.Context, token, method string, form url.Values, out any) error {
 	if token == "" {
-		return fmt.Errorf("slack: no bot token configured")
+		return comms.NotSent(fmt.Errorf("slack: no bot token configured"))
 	}
 	if form == nil {
 		form = url.Values{}
@@ -116,10 +117,17 @@ func call(ctx context.Context, token, method string, form url.Values, out any) e
 		return err
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
+		if comms.RefusedStatus(res.StatusCode) {
+			return comms.NotSent(fmt.Errorf("slack: %s returned something that is not JSON", method))
+		}
 		return fmt.Errorf("slack: %s returned something that is not JSON", method)
 	}
 	if !envelope.OK {
-		return slackError(method, envelope.Error, envelope.Needed)
+		err := slackError(method, envelope.Error, envelope.Needed)
+		if comms.SlackRefused(envelope.Error) {
+			return comms.NotSent(err)
+		}
+		return err
 	}
 	if out == nil {
 		return nil

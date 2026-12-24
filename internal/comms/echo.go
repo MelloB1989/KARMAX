@@ -3,6 +3,8 @@ package comms
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -47,6 +49,35 @@ type EchoSender interface {
 // send happens, before anything here records it.
 type SentChecker interface {
 	SentSince(ctx context.Context, target, content string, since time.Time) (bool, error)
+}
+
+// SentText is one message the account sent, as the channel's own history has it.
+type SentText struct {
+	Text string
+	At   time.Time
+}
+
+// SentLister is a channel that can list, from its own history, what the
+// account sent to a target since a moment, whatever in or outside KARMAX sent
+// it.
+type SentLister interface {
+	SentTo(ctx context.Context, target string, since time.Time) ([]SentText, error)
+}
+
+// ErrNoHistory is a channel that keeps no history of what was sent.
+var ErrNoHistory = errors.New("the channel keeps no history of what was sent")
+
+// SentTo is SentLister.SentTo on channelID; ErrNoHistory for a channel without.
+func (m *Manager) SentTo(ctx context.Context, channelID, target string, since time.Time) ([]SentText, error) {
+	entry, ok := m.getEntry(channelID)
+	if !ok {
+		return nil, fmt.Errorf("channel %s not found", channelID)
+	}
+	l, ok := entry.channel.(SentLister)
+	if !ok {
+		return nil, ErrNoHistory
+	}
+	return l.SentTo(ctx, target, since)
 }
 
 // KeyedSentChecker is a SentChecker that can also tell a keyed send (a

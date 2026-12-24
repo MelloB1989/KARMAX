@@ -492,17 +492,17 @@ func (c *Channel) userName(ctx context.Context, userID string) string {
 // the message it answers rather than at the bottom of the channel.
 func (c *Channel) Send(ctx context.Context, target, content string) error {
 	if c.api == nil {
-		return fmt.Errorf("slack: not connected")
+		return comms.NotSent(fmt.Errorf("slack: not connected"))
 	}
 	channel, thread := splitTarget(target)
 	if channel == "" {
-		return fmt.Errorf("slack: no channel to send to")
+		return comms.NotSent(fmt.Errorf("slack: no channel to send to"))
 	}
 
 	// Split rather than truncated. A long answer cut at 3800 characters is an
 	// answer that stops mid-sentence, and the operator has no way to ask for
 	// the rest — so it goes as several messages, broken on line boundaries.
-	for _, part := range chunks(content, maxMessage) {
+	for i, part := range chunks(content, maxMessage) {
 		opts := []slack.MsgOption{
 			slack.MsgOptionText(part, false),
 			slack.MsgOptionDisableLinkUnfurl(),
@@ -511,7 +511,10 @@ func (c *Channel) Send(ctx context.Context, target, content string) error {
 			opts = append(opts, slack.MsgOptionTS(thread))
 		}
 		if _, _, err := c.api.PostMessageContext(ctx, channel, opts...); err != nil {
-			return sendError(err)
+			if err = sendError(err); i > 0 {
+				err = comms.PartlySent(err)
+			}
+			return err
 		}
 	}
 	return nil
@@ -531,9 +534,11 @@ func sendError(err error) error {
 	switch {
 	case errors.As(err, &limited):
 		return fmt.Errorf("slack: %w", comms.ErrRateLimited{After: limited.RetryAfter})
+	case errors.As(err, &refused) && comms.SendOnce() && !comms.SlackRefused(refused.Err):
+		// Slack failed itself, perhaps after posting.
 	case errors.As(err, &refused):
 		return fmt.Errorf("slack: %v: %w", err, comms.ErrRejected)
-	case errors.As(err, &status) && status.Code/100 == 4:
+	case errors.As(err, &status) && status.Code/100 == 4 && (comms.RefusedStatus(status.Code) || !comms.SendOnce()):
 		return fmt.Errorf("slack: %v: %w", err, comms.ErrRejected)
 	}
 	return fmt.Errorf("slack: %w: %w", comms.ErrUnknownOutcome, err)
@@ -542,7 +547,7 @@ func sendError(err error) error {
 // SendEmbed renders an embed as a Slack attachment.
 func (c *Channel) SendEmbed(ctx context.Context, target string, embed comms.Embed) error {
 	if c.api == nil {
-		return fmt.Errorf("slack: not connected")
+		return comms.NotSent(fmt.Errorf("slack: not connected"))
 	}
 	channel, thread := splitTarget(target)
 	att := slack.Attachment{
@@ -570,7 +575,7 @@ func (c *Channel) SendEmbed(ctx context.Context, target string, embed comms.Embe
 // SendFile uploads a file to a channel.
 func (c *Channel) SendFile(ctx context.Context, target, filename string, data []byte) error {
 	if c.api == nil {
-		return fmt.Errorf("slack: not connected")
+		return comms.NotSent(fmt.Errorf("slack: not connected"))
 	}
 	channel, thread := splitTarget(target)
 	_, err := c.api.UploadFileContext(ctx, slack.UploadFileParameters{
@@ -663,3 +668,7 @@ func short(s string) string {
 	}
 	return s
 }
+
+// ChatScopedIDs: a Slack message's id is its timestamp, unique in its
+// conversation only (comms.ChatScopedIDs).
+func (c *Channel) ChatScopedIDs() bool { return true }

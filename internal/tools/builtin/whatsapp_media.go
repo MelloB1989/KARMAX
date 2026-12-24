@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/fsscope"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
@@ -43,6 +45,14 @@ func (t *WhatsAppSendMediaTool) Execute(ctx context.Context, input map[string]an
 	caption, _ := input["caption"].(string)
 	if strings.TrimSpace(to) == "" || strings.TrimSpace(path) == "" {
 		return tools.ErrorResult(fmt.Errorf("to and path are required")), nil
+	}
+	// wacli's daemon opens it, from a working directory of its own.
+	path, err := filepath.Abs(strings.TrimSpace(path))
+	if err == nil {
+		err = fsscope.CheckFiles(map[string]any{"media": path}, true)
+	}
+	if err != nil {
+		return tools.ErrorResult(err), nil
 	}
 	wacli := t.WacliPath
 	if wacli == "" {

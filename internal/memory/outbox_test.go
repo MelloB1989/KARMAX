@@ -191,7 +191,7 @@ type outRig struct {
 	url   string
 }
 
-func newOutRig(t *testing.T) *outRig {
+func newOutRig(t testing.TB) *outRig {
 	st := &outStore{files: map[string]string{}}
 	srv := httptest.NewServer(st)
 	t.Cleanup(srv.Close)

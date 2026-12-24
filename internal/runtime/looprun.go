@@ -302,6 +302,7 @@ func (rt *KarmaxRuntime) executeLoop(parent context.Context, l loopkit.Loop, tri
 
 	ctx, cancel := context.WithTimeout(parent, loopRunTimeout)
 	defer cancel()
+	ctx = rt.loopAnswering(ctx, l.Name, trigger) // loopgate.go
 
 	agentID := rt.loopDefaultAgent
 	ns := agentID
