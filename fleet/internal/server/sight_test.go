@@ -74,6 +74,8 @@ type sightFake struct {
 	rotating string            // the agent whose last task is done, its session not yet gone
 	reading  func()            // runs while a screen or a file is read
 	extra    []ledger.Event
+	looked   int   // times Holding was asked
+	statuses int   // times the ledger's Status was
 	broken   error // what the ledger answers for a worker's tasks
 }
 
@@ -81,6 +83,24 @@ func (f *sightFake) did(format string, a ...any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, fmt.Sprintf(format, a...))
+}
+
+func (f *sightFake) Holding(agent string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.looked++
+	return f.now[agent]
+}
+
+func (f *sightFake) SessionTasks(worker, session string) ([]string, error) {
+	var out []string
+	for _, e := range f.extra {
+		var d struct{ Task string }
+		if e.Agent == worker && e.Kind == "fleet.assign" && e.Session == session && json.Unmarshal([]byte(e.Detail), &d) == nil {
+			out = append(out, d.Task)
+		}
+	}
+	return out, nil
 }
 
 func (f *sightFake) KnockCount() int { return 4 }
@@ -102,6 +122,9 @@ func (f *sightFake) move(agent, task string) {
 }
 
 func (f *sightFake) Status(time.Time) []daemon.Row {
+	f.mu.Lock()
+	f.statuses++
+	f.mu.Unlock()
 	rows := []daemon.Row{}
 	for _, a := range []string{"agent-03", "agent-05", "agent-09", "agent-10"} {
 		if a == f.rotating {
@@ -1254,5 +1277,53 @@ func TestARefusalNamesNobodyElsesTask(t *testing.T) {
 	}
 	if b := do(t, h, "POST", "/v1/run", "full", `{"brief":"x"}`).Body.String(); !strings.Contains(b, "working on T-web") {
 		t.Errorf("the operator: %s", b)
+	}
+}
+
+// An open stream looks at memory; the ledger is asked again only when the agent's work has changed.
+func TestAnOpenStreamAsksTheLedgerOnlyOnAChange(t *testing.T) {
+	t.Parallel()
+	f := newSightFake()
+	long := make(chan struct{})
+	f.reading = func() { close(long) }
+	asGuest := sightHandlers(t, f)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tdo(t, asGuest, "GET", "/v1/agents/agent-10/files?path=/work/long", friendIP, "", "")
+	}()
+	<-long
+	count := func() (int, int) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.looked, f.statuses
+	}
+	until := func(n int) {
+		t.Helper()
+		for range 100 {
+			if l, _ := count(); l >= n {
+				return
+			}
+			time.Sleep(sightEvery / 5)
+		}
+		t.Fatal("the stream looks no more")
+	}
+	until(2)
+	l, before := count()
+	until(l + 4)
+	if _, after := count(); after != before {
+		t.Errorf("the ledger was asked %d times with nothing changed", after-before)
+	}
+	f.move("agent-10", "T-friend-old") // its own still
+	l, _ = count()
+	until(l + 3)
+	if _, after := count(); after != before+1 {
+		t.Errorf("after one change it was asked %d times", after-before)
+	}
+	f.move("agent-10", "T-pal")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream goes on")
 	}
 }

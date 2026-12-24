@@ -460,6 +460,26 @@ type EventQuery struct {
 	Newest bool
 }
 
+// AssignedIn is the details of the assignments a worker got in a session. The
+// agent is matched as it is, not as EventsWhere's optional one, so that the
+// events_agent index serves it.
+func (db *DB) AssignedIn(agent, session string) ([]string, error) {
+	rows, err := db.sql.Query(`SELECT COALESCE(detail,'') FROM events WHERE agent=? AND kind='fleet.assign' AND session=?`, agent, session)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // EventsWhere is the events a query selects, ascending by id.
 func (db *DB) EventsWhere(q EventQuery) ([]Event, error) {
 	where := []string{"(?='' OR agent=?)", "at >= ?", "id > ?"}

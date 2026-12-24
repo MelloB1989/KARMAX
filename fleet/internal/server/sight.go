@@ -193,16 +193,15 @@ func (s *sight) session(worker string) error {
 	if i < 0 || s.rows[i].Session == "" {
 		return nil
 	}
-	evs, err := s.ops.Events(daemon.EventsQuery{Agent: worker, Kinds: []string{"fleet.assign"}, Newest: true, Limit: defaultPage})
+	given, err := s.ops.SessionTasks(worker, s.rows[i].Session)
 	if err != nil {
 		return err
 	}
-	for _, e := range evs {
-		var d struct{ Task string }
-		if e.Kind != "fleet.assign" || e.Session != s.rows[i].Session || json.Unmarshal([]byte(e.Detail), &d) != nil || d.Task == "" || s.seesTask(d.Task) {
+	for _, task := range given {
+		if s.seesTask(task) {
 			continue
 		}
-		if t, err := s.ops.TaskAgent(d.Task); err == nil && t.Outcome == "undelivered" {
+		if t, err := s.ops.TaskAgent(task); err == nil && t.Outcome == "undelivered" {
 			continue // its brief never reached the session
 		}
 		return forbidden{fmt.Errorf("%s's session still holds a task that is not yours: it shows once the session is a fresh one", worker)}
@@ -583,7 +582,7 @@ func (s *sight) refusal(err error) error {
 // errMovedOn ends an open stream of an agent that went on to work the caller may not see.
 var errMovedOn = errors.New("the agent went on to a task that is not yours")
 
-// sightEvery is how often an open stream's right to show its agent is checked.
+// sightEvery is how often an open stream looks whether its agent went on to other work.
 const sightEvery = 250 * time.Millisecond
 
 // whileSeen is ctx for a stream of an agent's screen or files: it ends, with
@@ -594,6 +593,7 @@ func whileSeen(ctx context.Context, r *http.Request, ops Ops, x subject) (contex
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	go func() {
+		was, asked := "", false
 		t := time.NewTicker(sightEvery)
 		defer t.Stop()
 		for {
@@ -601,6 +601,12 @@ func whileSeen(ctx context.Context, r *http.Request, ops Ops, x subject) (contex
 			case <-ctx.Done():
 				return
 			case <-t.C:
+				// From memory; the ledger is asked when what the agent holds has changed.
+				now := ops.Holding(x.Agent + x.Screen) // one of them is set
+				if asked && now == was {
+					continue
+				}
+				was, asked = now, true
 				if maySee(r, ops, x) != nil {
 					cancel(errMovedOn)
 					return

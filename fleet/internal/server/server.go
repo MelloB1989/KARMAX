@@ -62,6 +62,10 @@ type Ops interface {
 	Assign(ctx context.Context, name, task, from, brief string, now time.Time) error
 	// AssignFree is Assign to an agent that is free, by the rule of a run.
 	AssignFree(ctx context.Context, name, task, from, brief string, now time.Time) error
+	// Holding changes whenever what a worker or a slot beside it works on
+	// does; it is read from memory. SessionTasks is what a session was given.
+	Holding(worker string) string
+	SessionTasks(worker, session string) ([]string, error)
 	Followup(ctx context.Context, task, from, text string, now time.Time) error
 	Brief(ctx context.Context, task, from, repo, brief string, now time.Time) error
 	Cancel(ctx context.Context, task, from, reason string, now time.Time) error

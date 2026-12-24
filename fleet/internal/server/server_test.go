@@ -69,6 +69,8 @@ func (f *fake) Assign(_ context.Context, name, task, from, brief string, _ time.
 	f.calls = append(f.calls, "assign "+name+" "+task+" "+from+" "+brief)
 	return nil
 }
+func (f *fake) Holding(string) string                         { return "" }
+func (f *fake) SessionTasks(string, string) ([]string, error) { return nil, nil }
 func (f *fake) AssignFree(_ context.Context, name, task, from, brief string, _ time.Time) error {
 	f.calls = append(f.calls, "assign to the free "+name+" "+task+" "+from+" "+brief)
 	return nil
