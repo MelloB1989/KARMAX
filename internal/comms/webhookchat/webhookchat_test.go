@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"go.uber.org/zap"
@@ -307,5 +308,74 @@ func TestAPostIsAnsweredOnlyOnceTheMessageIsHandled(t *testing.T) {
 		if rec.Code != tc.want {
 			t.Errorf("handled with %v: answered %d, want %d", tc.err, rec.Code, tc.want)
 		}
+	}
+}
+
+// A token in the address is kept by proxies and access logs. With tokens
+// required it is refused unless the channel allows it; without, it is
+// accepted as before. A header always works, and a wrong token never does.
+func TestATokenInTheAddressNeedsTheSettingOnceTokensAreRequired(t *testing.T) {
+	post := func(ch *Channel, target string, header string) int {
+		req := httptest.NewRequest("POST", target, strings.NewReader(`{"text":"hello","user":"raj"}`))
+		if header != "" {
+			req.Header.Set("X-Karmax-Token", header)
+		}
+		rec := httptest.NewRecorder()
+		ch.HandleInbound(rec, req)
+		return rec.Code
+	}
+	strict := New("bridge", map[string]string{"inbound_token": "tok"}, zap.NewNop())
+	allowed := New("bridge", map[string]string{"inbound_token": "tok", "allow_query_token": "true"}, zap.NewNop())
+	if code := post(strict, "/comms/bridge?token=tok", ""); code != http.StatusOK {
+		t.Fatalf("switch off, token in the address: answered %d, want 200 as before", code)
+	}
+	t.Setenv("KARMAX_COMMS_REQUIRE_TOKEN", "1")
+	if code := post(strict, "/comms/bridge?token=tok", ""); code != http.StatusUnauthorized {
+		t.Fatalf("token in the address without the setting: answered %d, want 401", code)
+	}
+	if code := post(allowed, "/comms/bridge?token=tok", ""); code != http.StatusOK {
+		t.Fatalf("token in the address with the setting: answered %d, want 200", code)
+	}
+	if code := post(strict, "/comms/bridge", "tok"); code != http.StatusOK {
+		t.Fatalf("token in a header: answered %d, want 200", code)
+	}
+	if code := post(allowed, "/comms/bridge?token=tok2", "tok3"); code != http.StatusUnauthorized {
+		t.Fatalf("wrong token: answered %d, want 401", code)
+	}
+	if w := allowed.Warnings(); len(w) != 1 || !strings.Contains(w[0], "allow_query_token") {
+		t.Fatalf("warnings %v, want one about allow_query_token", w)
+	}
+}
+
+// An ordinary reply to a Google Chat message lands in the thread the message
+// came in, not in a new one; a send long after it starts its own thread.
+func TestAnOrdinaryReplyStaysInThePersonsThread(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		th, _ := body["thread"].(map[string]any)
+		name, _ := th["name"].(string)
+		got = append(got, name+"|"+r.URL.Query().Get("messageReplyOption"))
+		_, _ = io.WriteString(w, `{"name":"spaces/S1/messages/x"}`)
+	}))
+	defer srv.Close()
+	ch := New("gchat", map[string]string{"preset": "googlechat", "url": srv.URL}, zap.NewNop())
+	event := `{"type":"MESSAGE","message":{"name":"spaces/S1/messages/m1","text":"hi","sender":{"name":"users/1","displayName":"Raj"},` +
+		`"space":{"name":"spaces/S1","type":"ROOM"},"thread":{"name":"spaces/S1/threads/T1"}}}`
+	ch.HandleInbound(httptest.NewRecorder(), httptest.NewRequest("POST", "/comms/gchat", strings.NewReader(event)))
+	<-ch.in
+	if err := ch.Send(context.Background(), "spaces/S1", "hello back"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "spaces/S1/threads/T1|REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"; len(got) != 1 || got[0] != want {
+		t.Fatalf("reply posted as %v, want %s", got, want)
+	}
+	ch.lastThread["spaces/S1"] = heardIn{thread: "spaces/S1/threads/T1", at: time.Now().Add(-time.Hour)}
+	if err := ch.Send(context.Background(), "spaces/S1", "later"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(got[1], "spaces/S1/threads/T1") {
+		t.Fatalf("a send an hour later went to the old thread: %v", got)
 	}
 }
