@@ -395,6 +395,15 @@ func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt O
 		// A failed turn leaves a process that may still be mid-thought. Drop it
 		// and let the next call resume the transcript instead.
 		s.kill(key, HarnessDead, err.Error())
+		// It may have gone on until it was closed.
+		after := sess.afterClose()
+		if s.audit != nil {
+			for _, tc := range after.calls {
+				s.audit(key, tc)
+			}
+		}
+		turn.ToolCalls = append(turn.ToolCalls, after.calls...)
+		turn.Unsure = after.unsure
 		return turn, err
 	}
 

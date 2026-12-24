@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -84,6 +85,10 @@ func (r *Registry) StopAll() error {
 				r.log.Error("failed to stop agent", zap.String("agent", a.def.ID), zap.Error(err))
 			}
 		}
+	}
+	until := time.Now().Add(turnsEndWithin)
+	for _, a := range r.agents {
+		a.endTurns(until)
 	}
 	return nil
 }

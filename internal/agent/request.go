@@ -320,8 +320,8 @@ func unfinished(err error) bool { return errors.Is(err, ErrUnfinished) }
 
 // handOff passes a request whose turn cannot finish it to the task owner.
 // ok is false when there is no owner or it refused; the turn then fails as
-// it would have.
-func (a *Agent) handOff(ctx context.Context, req *Request, turnCtx string, calls []karmahelper.ToolCallRecord, cause error, why string) (HandoffResult, bool) {
+// it would have. said is what the task must know was sent besides.
+func (a *Agent) handOff(ctx context.Context, req *Request, turnCtx string, calls []karmahelper.ToolCallRecord, cause error, why string, said ...string) (HandoffResult, bool) {
 	if colleague(ctx) {
 		// A task is a session with a shell that outlives the turn. What another
 		// person or a group asked for stays in their own session.
@@ -335,6 +335,7 @@ func (a *Agent) handOff(ctx context.Context, req *Request, turnCtx string, calls
 		cause = errors.New(why)
 	}
 	done, known := a.doneDuring(req.Started, &turnFailure{calls: calls, err: cause}, req.older)
+	done = append(said, done...)
 	if !known {
 		done = append(done, "perhaps something else: what was sent could not be read, so look before repeating a send")
 	}

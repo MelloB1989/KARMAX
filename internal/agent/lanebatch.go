@@ -38,6 +38,8 @@ type turnInput struct {
 	older map[string]bool
 	// acted: a lane turn that did something before it failed.
 	acted bool
+	// work is what is known of a turn without lanes while it is at work.
+	work *turnWork
 }
 
 // lead is the event a turn answers and is named after. One event is its own.

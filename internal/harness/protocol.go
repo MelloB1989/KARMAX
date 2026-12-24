@@ -184,6 +184,9 @@ type Turn struct {
 	// stopped waiting for it (its time or its context ran out): it belongs to
 	// that caller's conversation, not to nobody.
 	Late bool
+	// Unsure: the call failed, and the session may have done more than
+	// ToolCalls says before it was closed.
+	Unsure bool
 }
 
 // userEvent is the single line written to stdin to ask a question.
