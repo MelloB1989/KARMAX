@@ -500,6 +500,7 @@ func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.C
 	// Whom the session answers. A name that proves nothing leaves the request
 	// without a circle, and so without a model or a session to start.
 	switch {
+	case !circle.Gated(): // with KARMAX_PEOPLE off no request has one
 	case b.Source != nil && b.Source.Operator:
 		ctx = circle.With(ctx, circle.TheOperator)
 	case b.Source != nil && b.Source.Conversation != "":

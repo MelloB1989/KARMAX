@@ -30,10 +30,10 @@ func TestAModelCallWithoutACircleIsRefused(t *testing.T) {
 		tool tools.Tool
 		want circle.Reach
 	}{
-		"cut, no tool":           {SessionConfig{Cut: true}, nil, circle.Cut},
-		"cut, on Claude Code":    {SessionConfig{Cut: true, Provider: ProviderClaudeCode}, nil, circle.Whole},
+		"cut, no tool":            {SessionConfig{Cut: true}, nil, circle.Cut},
+		"cut, on Claude Code":     {SessionConfig{Cut: true, Provider: ProviderClaudeCode}, nil, circle.Whole},
 		"cut, a tool that is not": {SessionConfig{Cut: true}, &fakeTool{name: "do.it"}, circle.Whole},
-		"not cut":                {SessionConfig{}, nil, circle.Whole},
+		"not cut":                 {SessionConfig{}, nil, circle.Whole},
 	} {
 		var extra []tools.Tool
 		if c.tool != nil {
