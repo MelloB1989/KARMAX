@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -12,12 +13,16 @@ import (
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/reflex"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
 )
 
 // joinHowtosEvery is how often how-tos kept apart by an outage are compared.
 const joinHowtosEvery = 10 * time.Minute
+
+// answerHowtosEvery is how often the operator's yes to a how-to is looked for.
+const answerHowtosEvery = time.Minute
 
 // startHowtos gives memory the decision model that tells whether two how-tos
 // are one procedure, and has it join, a few at a time, those that were told
@@ -30,12 +35,16 @@ func (rt *KarmaxRuntime) startHowtos(ctx context.Context) {
 	go func() {
 		t := time.NewTicker(joinHowtosEvery)
 		defer t.Stop()
+		answers := time.NewTicker(answerHowtosEvery)
+		defer answers.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
 				rt.joinHowtos(ctx)
+			case <-answers.C:
+				rt.answerHowtos(ctx)
 			}
 		}
 	}()
@@ -52,6 +61,27 @@ func (rt *KarmaxRuntime) joinHowtos(ctx context.Context) {
 			rt.log.Warn("how-tos kept apart are not compared yet", zap.Int("waiting", done.Waiting), zap.Error(err))
 		} else if done.Joined+done.Alone > 0 {
 			rt.log.Info("how-tos compared", zap.Any("result", done))
+		}
+	}
+}
+
+// answerHowtos does what the operator has said about how-tos that waited, and
+// tells them once of each that waits now.
+func (rt *KarmaxRuntime) answerHowtos(ctx context.Context) {
+	for _, m := range rt.memory.Managers() {
+		once, cancel := context.WithTimeout(ctx, joinHowtosEvery)
+		_, err := m.AnsweredHowtos(once)
+		cancel()
+		if err != nil {
+			rt.log.Warn("what the operator said about a how-to is not done yet", zap.Error(err))
+		}
+		held, err := m.NewlyHeldHowtos()
+		if err != nil {
+			rt.log.Warn("could not read which how-tos wait", zap.Error(err))
+		}
+		for _, h := range held {
+			builtin.PushAppNotificationQuiet(rt.store, rt.loopDefaultAgent, "alert", "A how-to waits for your yes",
+				fmt.Sprintf("%s: %s. See `karmax memory howtos waiting`.", h.Howto.Name, h.Why))
 		}
 	}
 }

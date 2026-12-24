@@ -30,8 +30,12 @@ func (m twoHowtos) Propose(context.Context, Stretch) ([]Proposal, error) {
 		return &memory.Howto{Name: name, When: "a change is ready", Steps: []string{m.steps},
 			Examples: []string{"ship acme-shop", "put the shop live", "release the new version"}}
 	}
+	fact := Proposal{Fact: "acme-shop deploys need a changelog entry.", Subject: "acme-shop", Basis: BasisSaid}
+	if !memory.HowtosFromEnv() {
+		fact.Howto = how("not asked for") // a model may send one all the same
+	}
 	return []Proposal{
-		{Fact: "acme-shop deploys need a changelog entry.", Subject: "acme-shop", Basis: BasisSaid},
+		fact,
 		{Howto: how("Deploy acme-shop"), Basis: BasisSaid}, {Howto: how("Renew the acme-shop certificate"), Basis: BasisSaid},
 	}, nil
 }

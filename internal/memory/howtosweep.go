@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
 
@@ -31,19 +30,17 @@ type uncomparedHowto struct {
 	Tried int64 `json:"tried,omitempty"`
 }
 
-func (m *Manager) uncomparedGroup() string { return "howtos-uncompared:" + m.namespace }
-
 func (m *Manager) setUncompared(u uncomparedHowto) error {
 	raw, err := json.Marshal(u)
 	if err != nil {
 		return err
 	}
-	return m.db.KVSet(m.uncomparedGroup(), shortHash(u.Path), string(raw), 0)
+	return m.db.KVSet(m.howtoGroup("uncompared"), shortHash(u.Path), string(raw), 0)
 }
 
 // uncompared are the how-tos that wait, the longest untried first.
 func (m *Manager) uncompared() ([]uncomparedHowto, error) {
-	rows, err := m.db.KVList(m.uncomparedGroup())
+	rows, err := m.db.KVList(m.howtoGroup("uncompared"))
 	if err != nil {
 		return nil, err
 	}
@@ -74,12 +71,12 @@ func (m *Manager) howtoApart(ctx context.Context, remote *gitloomBackend, h Howt
 		return Saved{State: SaveSame, Of: path, Was: h.Text()}, nil
 	}
 	m.log.Warn("memory: a how-to is kept apart until it can be compared", zap.String("path", path), zap.Error(why))
-	if err := m.setUncompared(uncomparedHowto{Path: path, Told: e.CreatedAt.UnixMilli()}); err != nil {
+	if err := m.setUncompared(uncomparedHowto{Path: path, Told: saidAt(e).UnixMilli()}); err != nil {
 		return Saved{}, err
 	}
 	saved, err := m.putHowto(ctx, remote, path, h.text("", true), h.cues(), nil, e, "not compared yet")
 	if err != nil {
-		return Saved{}, errors.Join(err, m.db.KVDelete(m.uncomparedGroup(), shortHash(path)))
+		return Saved{}, errors.Join(err, m.db.KVDelete(m.howtoGroup("uncompared"), shortHash(path)))
 	}
 	return saved, nil
 }
@@ -137,9 +134,12 @@ const howtoLost = 24 * time.Hour
 func (m *Manager) joinHowto(ctx context.Context, remote *gitloomBackend, judge HowtoJudge, u uncomparedHowto) (joined, settled bool, err error) {
 	// One at a time, so that a how-to told meanwhile waits for one comparison
 	// and not for all.
-	m.deciding.Lock()
-	defer m.deciding.Unlock()
-	drop := func() error { return m.db.KVDelete(m.uncomparedGroup(), shortHash(u.Path)) }
+	unlock, err := m.lockHowtos(ctx, remote)
+	if err != nil {
+		return false, false, err
+	}
+	defer unlock()
+	drop := func() error { return m.db.KVDelete(m.howtoGroup("uncompared"), shortHash(u.Path)) }
 
 	if out := remote.outboxed(); out != nil {
 		rows, err := out.unsaved(m.namespace)
@@ -163,7 +163,7 @@ func (m *Manager) joinHowto(ctx context.Context, remote *gitloomBackend, judge H
 		return false, false, err
 	}
 	h := parseHowto(text)
-	e := MemoryEntry{Role: "system", CreatedAt: told, OccurredAt: firstTime(from.At, told), Source: from}
+	e := MemoryEntry{Role: "system", OccurredAt: told, Source: from}
 	held, err := m.howtoBySearch(ctx, remote, judge, h, from, u.Path)
 	if err != nil {
 		return false, false, err
@@ -176,16 +176,11 @@ func (m *Manager) joinHowto(ctx context.Context, remote *gitloomBackend, judge H
 		}
 		return false, true, drop()
 	}
-	// The other takes what this one says, unless it was told later. What the
-	// operator said is never given up for what somebody else did.
-	later, err := m.toldAt(held.path)
-	if err != nil {
+	// The other takes what this one says, unless it was told later. What waits
+	// for the operator is kept there, and needs no document meanwhile.
+	var refused *HowtoError
+	if _, err := m.takeHowto(ctx, remote, h, held, e, false); errors.As(err, &refused) && refused.Held == "" || err != nil && refused == nil {
 		return false, false, err
-	}
-	if from.Operator && !held.from.Operator || !told.Before(later) {
-		if _, err := m.takeHowto(ctx, remote, h, held, e); err != nil {
-			return false, false, err
-		}
 	}
 	if err := m.forget(ctx, u.Path); err != nil && !errors.Is(err, ErrNotStored) {
 		return false, false, err
@@ -195,14 +190,3 @@ func (m *Manager) joinHowto(ctx context.Context, remote *gitloomBackend, judge H
 
 // whyAlone is the history of a how-to that only lost its mark.
 const whyAlone = "compared: a procedure of its own"
-
-// toldAt is when what a document says now was told, zero when it was not
-// written from here.
-func (m *Manager) toldAt(path string) (time.Time, error) {
-	rows, err := m.db.MemoryHistory(docKey(m.namespace, path), 20)
-	i := slices.IndexFunc(rows, func(r store.MemoryHistoryRow) bool { return r.Why != whyAlone })
-	if err != nil || i < 0 {
-		return time.Time{}, err
-	}
-	return time.UnixMilli(rows[i].At), nil
-}

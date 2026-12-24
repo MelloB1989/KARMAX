@@ -207,10 +207,10 @@ func (c *Capturer) session(ctx context.Context, ch Chat, res *CaptureResult) err
 			return err
 		}
 		for _, p := range ps {
+			if !memory.HowtosFromEnv() {
+				p.Howto = nil // not asked for; the fact beside it counts
+			}
 			if p.Howto != nil {
-				if !memory.HowtosFromEnv() {
-					continue
-				}
 				p.Fact = "how-to: " + strings.TrimSpace(p.Howto.Name)
 			}
 			p.Fact = strings.TrimSpace(p.Fact)

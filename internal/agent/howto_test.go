@@ -22,6 +22,10 @@ func TestOnlyAJobsTurnIsGivenTheHowto(t *testing.T) {
 	var asked []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/memories" {
+			_, _ = w.Write([]byte(`{"path":"skills/howto/a.md","content":"# Send the digest\n\n1. Collect it"}`))
+			return
+		}
 		if r.URL.Path == "/v1/retrieve" {
 			asked = append(asked, r.URL.Query().Get("q"))
 		}
@@ -36,7 +40,7 @@ func TestOnlyAJobsTurnIsGivenTheHowto(t *testing.T) {
 	f := memory.NewFactory(t.TempDir(), db, zap.NewNop())
 	defer f.StopAll()
 	f.UseGitLoom(memory.GitLoomConfig{APIKey: "k", BaseURL: srv.URL, Namespace: "ns", PrimaryLocal: "nexus"})
-	f.UseHowtos(&howto.Recorded{Acting: map[string]bool{"send the digest": false}})
+	f.UseHowtos(&howto.Recorded{Tasks: map[string]howto.RecordedTask{"send the digest": {Fits: true}}})
 	a := &Agent{def: AgentDef{ID: "nexus"}, log: zap.NewNop(), memory: f.For("nexus", "nexus")}
 	ctx := memory.WithSource(context.Background(), memory.Internal("test"))
 

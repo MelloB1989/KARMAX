@@ -22,11 +22,11 @@ func (j *awayJudge) Compare(ctx context.Context, told string, held []string) ([]
 	return j.recordedJudge.Compare(ctx, told, held)
 }
 
-func (j *awayJudge) Acts(ctx context.Context, task, howto string) (bool, error) {
+func (j *awayJudge) Fits(ctx context.Context, task, howto string) (bool, bool, error) {
 	if j.away {
-		return false, errors.New("out of credits")
+		return false, false, errors.New("out of credits")
 	}
-	return j.recordedJudge.Acts(ctx, task, howto)
+	return j.recordedJudge.Fits(ctx, task, howto)
 }
 
 // allPairs has every name of one group be the same procedure, and of two

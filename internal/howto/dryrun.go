@@ -15,43 +15,112 @@ import (
 
 const (
 	page  = 200 // memories in one listing
-	asked = 20  // memories in one decision
+	asked = 5   // passages in one decision
+
+	// maxPassage is well inside what one decision is shown of a text.
+	maxPassage = 3000
 )
 
-// DryRun prints which of the newest limit memories (0: all) are procedures and
-// the how-to each would become. It writes nothing: a Reader has nothing to write
-// with.
+// Passages are the parts of a memory that are judged each by itself: its
+// sections, and a long section in pieces of whole paragraphs. A subject's
+// document holds many facts, and judged as one it is none of them. A piece
+// begins with the last paragraph of the one before, so that what introduces a
+// procedure is not cut from it.
+func Passages(text string) (out []string) {
+	var sections []string
+	for _, l := range strings.Split(strings.TrimSpace(text), "\n") {
+		if len(sections) == 0 || strings.HasPrefix(l, "## ") {
+			sections = append(sections, l)
+		} else {
+			sections[len(sections)-1] += "\n" + l
+		}
+	}
+	for _, s := range sections {
+		head := ""
+		if first, _, ok := strings.Cut(s, "\n"); ok && strings.HasPrefix(first, "#") {
+			head = first + "\n\n"
+		}
+		now, last, fresh := "", "", false
+		add := func(p string) {
+			if now != "" && len(now)+len(p) > maxPassage {
+				out = append(out, now)
+				now, fresh = head, false
+				if len(head)+len(last)+len(p) <= maxPassage {
+					now += last + "\n\n"
+				}
+			}
+			now, last, fresh = now+p+"\n\n", p, true
+		}
+		for _, p := range strings.Split(s, "\n\n") {
+			for len(p) > maxPassage { // no paragraph is this long but a list or a log
+				cut := maxPassage
+				if i := strings.LastIndexAny(p[:cut], "\n "); i > 0 {
+					cut = i
+				}
+				add(strings.ToValidUTF8(p[:cut], ""))
+				p = p[cut:]
+			}
+			if strings.TrimSpace(p) != "" {
+				add(p)
+			}
+		}
+		if fresh {
+			out = append(out, now)
+		}
+	}
+	for i := range out {
+		out[i] = strings.TrimSpace(out[i])
+	}
+	return out
+}
+
+// DryRun prints which of the newest limit memories (0: all) hold procedures
+// and the how-to each would become. It writes nothing: a Reader has nothing to
+// write with.
 func DryRun(ctx context.Context, mem memory.Reader, model Model, limit int, w io.Writer) error {
 	all, err := list(ctx, mem, limit)
 	if err != nil {
 		return err
 	}
-	found, incomplete := 0, 0
-	for batch := range slices.Chunk(all, asked) {
-		texts := make([]string, len(batch))
-		for i, e := range batch {
-			texts[i] = safety.Mask(e.Content)
-		}
-		is, err := model.Procedures(ctx, texts)
+	type part struct{ id, text string }
+	var parts []part
+	for _, e := range all {
+		// A listing has only the first few hundred characters of a memory.
+		full, err := mem.Load(ctx, e.ID)
 		if err != nil {
 			return err
 		}
-		for i, e := range batch {
-			if !is[i] {
+		if full != nil {
+			e.Content = full.Content
+		}
+		for _, p := range Passages(safety.Mask(e.Content)) {
+			parts = append(parts, part{e.ID, p})
+		}
+	}
+	found, incomplete := 0, 0
+	var open []part
+	for batch := range slices.Chunk(parts, asked) {
+		texts := make([]string, len(batch))
+		for i, p := range batch {
+			texts[i] = p.text
+		}
+		is, err := model.Kinds(ctx, texts)
+		if err != nil {
+			return err
+		}
+		for i, p := range batch {
+			if is[i] == Unfinished {
+				open = append(open, p)
+			}
+			if is[i] != Procedure {
 				continue
 			}
 			found++
-			// A listing cuts a long memory short.
-			if full, err := mem.Load(ctx, e.ID); err != nil {
-				return err
-			} else if full != nil {
-				texts[i] = safety.Mask(full.Content)
-			}
-			h, err := model.Form(ctx, texts[i])
+			h, err := model.Form(ctx, p.text)
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
 			}
-			fmt.Fprintf(w, "%s\n", e.ID)
+			fmt.Fprintf(w, "%s\n  from: %s\n", p.id, firstLine(p.text))
 			if err != nil {
 				incomplete++
 				fmt.Fprintf(w, "  not worked out: %v\n\n", err)
@@ -75,7 +144,15 @@ func DryRun(ctx context.Context, mem memory.Reader, model Model, limit int, w io
 			fmt.Fprintln(w)
 		}
 	}
-	_, err = fmt.Fprintf(w, "%d memories read, %d are procedures, %d of them not ready; nothing was written\n", len(all), found, incomplete)
+	if len(open) > 0 {
+		fmt.Fprintln(w, "Half-finished: about a procedure, but a step is missing")
+		for _, p := range open {
+			fmt.Fprintf(w, "  %s: %s\n", p.id, firstLine(p.text))
+		}
+		fmt.Fprintln(w)
+	}
+	_, err = fmt.Fprintf(w, "%d memories read in %d passages, %d are procedures, %d of them not ready, %d half-finished; nothing was written\n",
+		len(all), len(parts), found, incomplete, len(open))
 	return err
 }
 
@@ -83,7 +160,7 @@ func DryRun(ctx context.Context, mem memory.Reader, model Model, limit int, w io
 func list(ctx context.Context, mem memory.Reader, limit int) ([]memory.MemoryEntry, error) {
 	var out []memory.MemoryEntry
 	seen := map[string]bool{}
-	cutoff := time.Now().Add(time.Minute)
+	cutoff, barren := time.Now().Add(time.Minute), 0
 	for {
 		got, err := mem.Older(ctx, cutoff, page)
 		if err != nil {
@@ -105,10 +182,19 @@ func list(ctx context.Context, mem memory.Reader, limit int) ([]memory.MemoryEnt
 				return out, nil
 			}
 		}
-		if !news {
+		if barren++; news {
+			barren = 0
+		}
+		if len(got) == 0 || barren == 2 {
 			return out, nil
 		}
-		// Inclusive, for the others of the same second; seen drops repeats.
-		cutoff = cutoff.Add(time.Second)
+		// Inclusive, for the others of the same second; seen drops repeats. A
+		// page of nothing but repeats is a second with more than a page: go on
+		// below it.
+		if news {
+			cutoff = cutoff.Add(time.Second)
+		} else {
+			cutoff = cutoff.Add(-time.Second)
+		}
 	}
 }

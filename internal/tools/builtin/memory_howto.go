@@ -27,7 +27,7 @@ func withHowto(m tools.ToolManifest) tools.ToolManifest {
 			"It then needs name, when, steps and examples, and no content or category. Saving the same procedure again updates it.",
 		"name":     "For a howto: what the procedure is called, telling it from similar ones (which system, which environment).",
 		"when":     "For a howto: one sentence, when to use it.",
-		"steps":    "For a howto: all its steps in order, one a line, with exact commands. Never a password, key or token.",
+		"steps":    "For a howto: all its steps in order, one a line, with exact commands; one clear step is enough. Never a password, key or token.",
 		"examples": "For a howto: three requests it answers, one a line, each in different words.",
 	} {
 		p := map[string]any{"type": "string", "description": about}
@@ -48,20 +48,10 @@ func withHowto(m tools.ToolManifest) tools.ToolManifest {
 // howto saves a procedure in the one document it has.
 func (t *MemoryIngestTool) howto(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
 	str := func(k string) string { s, _ := input[k].(string); return s }
-	lines := func(k string) []string {
-		list, ok := input[k].([]any)
-		if !ok {
-			return memory.HowtoLines(str(k))
-		}
-		var out []string
-		for _, v := range list {
-			if s, ok := v.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
+	h := memory.Howto{Name: str("name"), When: str("when"), Steps: memory.HowtoItems(input["steps"]), Examples: memory.HowtoItems(input["examples"])}
+	if len(h.Steps) == 0 {
+		h.Steps = memory.HowtoItems(input["content"]) // told as a fact is
 	}
-	h := memory.Howto{Name: str("name"), When: str("when"), Steps: lines("steps"), Examples: lines("examples")}
 
 	mgr, _ := t.managerFor(ctx, input)
 	if mgr == nil {

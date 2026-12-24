@@ -107,7 +107,11 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 		return got, err
 	}
 	for i, r := range got.Results {
-		if isHowto(r.Entry) && !m.operatorTold(ctx, r.Entry) {
+		if !isHowto(r.Entry) {
+			continue
+		}
+		r.Entry.Content, r.Excerpt = plainHowto(r.Entry.Content), plainHowto(r.Excerpt)
+		if got.Results[i] = r; !m.operatorTold(ctx, r.Entry) {
 			got.Results[i] = marked(r, "["+howtoClaim+"] ")
 		}
 	}

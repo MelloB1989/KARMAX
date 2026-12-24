@@ -14,9 +14,17 @@ no raw HTTP is needed. `StoreSkills` is not used: it carries no `occurred_at` an
 
 - `Manager.SaveHowto(ctx, Howto, MemoryEntry) (Saved, error)`. A how-to without a name, a when, steps or three
   different examples is refused, and the message names what is missing. Every field is masked before the path is made.
-- Which file: an exact read of the path its name gives, then a search of `tiers=skills`. `HowtoJudge` (the decision
-  model) says for each one found: the same, the same with changed steps, or another procedure.
-- A change replaces the document in one write. A step that differs carries the date; the old text goes to the history.
+- Which file: an exact read of the path its name gives (with a hash of the name when the path loses part of it: "C++"),
+  then a search of `tiers=skills`. `HowtoJudge` says for each one found, with both texts in view, whether the goal and
+  the named system are the same, each at 0.8 or more; else it is another procedure and gets a second file.
+- An update replaces only when it shares at least half of the old steps, whatever the judge says. A telling that drops a
+  step waits for the operator and names the step; one told earlier than the document never replaces it.
+- What a document said before stays in the local history. `karmax memory howtos versions <id>` lists it and
+  `restore <id> <version>` brings it back. `show <id>` prints a how-to in full.
+- What reads like an attack is not lost either: it waits (`howtos waiting`, `yes <id>`, `no <id>`). The scan's rule
+  against naming a command to run is not asked of a how-to. The commands leave an answer in the database, on which the
+  running KARMAX acts within a minute; it tells the operator once, in the app, of each that waits.
+- One writer at a time on a database, across processes (`KVClaim`), and each write knows what the last one said.
 - Who may replace: the operator, or a writer with the same audience and boundary (the reconciler's rule). Anyone else's
   gets a path of its own, so a chat can neither rewrite nor learn of a how-to it may not see.
 - What an outage leaves apart (`howtosweep.go`): when the judge or GitLoom does not answer, the how-to gets a file of its
@@ -33,19 +41,25 @@ no raw HTTP is needed. `StoreSkills` is not used: it carries no `occurred_at` an
 
 ## Reading
 
-`Manager.HowtoNote(ctx, task, asker)`: at most 2 results and 1,500 characters under a heading of its own. Used by task
-rounds, `claude_code.call` (delegations, harness loops, a loop's Harness step), and scheduled or timer turns. Never for a
-message, a chat, or a loop's classification.
+`Manager.HowtoNote(ctx, task, asker)`: the best match only, under a heading of its own, in at most 1,500 characters: the
+whole how-to, or, when it is longer, its name and the command that prints it, never a part. It is shown when the judge
+says that it is for this task (0.7 or more). With no judge: when GitLoom's score is 0.5 or more and the task names more
+than half of what its name, or one of its examples, is about; else nothing. Used by task rounds, `claude_code.call`
+(delegations, harness loops, a loop's Harness step), and scheduled or timer turns. Never for a message, a chat, or a
+loop's classification.
 
 - With the switch on, audience and source are enforced for how-tos in every read, whatever `KARMAX_MEMORY_SCOPES` says.
   Reads that cannot be told apart (the store's agent, the graph, a how-to's history) are then the operator's only.
 - A how-to the operator did not tell is shown as a claim to check, in the note and in a plain search. The note leaves it
-  out of work that sends, pays, deletes or gives access (`HowtoJudge.Acts`), and when the judge cannot say.
+  out of work that sends, pays, deletes or gives access (`HowtoJudge.Fits`), and when the judge cannot say.
+- No tag and no heading of a how-to's own reaches a prompt.
 
 ## Dry run (`internal/howto`, `karmax memory howtos --dry-run`)
 
-Lists memories, asks the decision model which are procedures, has the extraction model write each one's form, prints
-both. `--recorded FILE` replays answers. It opens no outbox and has no way to write:
+Reads each memory whole (a listing has only its first few hundred characters, which is what limited the first version),
+splits it into its sections, asks the decision model of each whether it is a procedure, half of one, a story or something
+else, and has the extraction model write the form of each procedure. `--recorded FILE` replays answers.
+It opens no outbox and has no way to write:
 `store.OpenReadOnly` has SQLite refuse writes, applies no migration, and calls an older schema by its name. SQLite only.
 
 ## For the host of capture and folding (`fleet/session/memory-wiring`)

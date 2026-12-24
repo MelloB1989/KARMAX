@@ -66,3 +66,51 @@ func TestTheHowtosDryRunLeavesTheDatabaseAsItIs(t *testing.T) {
 		})
 	}
 }
+
+func TestTheOperatorAnswersForHowtosFromTheCommandLine(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, k := range []string{"GITLOOM_API_KEY", "KARMAX_DATA_DIR", "KARMAX_DATABASE_URL", "DATABASE_URL"} {
+		t.Setenv(k, "")
+	}
+	before := cfgPath
+	t.Cleanup(func() { cfgPath = before })
+	cfgPath = filepath.Join(home, "karmax.yaml")
+	if err := os.WriteFile(cfgPath, []byte("karmax:\n  data_dir: "+home+"\nagents:\n  - id: nexus\n    name: Test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "db"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.New(filepath.Join(home, "db", "karmax.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.KVSet("howtos-held:nexus", "abc12345", `{"id":"abc12345","why":"it would leave out: \"Ask\"","howto":{"name":"Deploy Kestrel","when":"always","steps":["Run make"],"examples":["a b"]}}`, 0); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	run := func(args ...string) (string, error) {
+		cmd, out := memoryHowtosCmd(), &bytes.Buffer{}
+		cmd.SetOut(out)
+		cmd.SetErr(out)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	for _, step := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"waiting"}, "abc12345"}, {[]string{"waiting"}, "somebody else"}, {[]string{"yes", "abc12345"}, "within a minute"},
+		{[]string{"waiting"}, "you said yes"}, {[]string{"no", "abc12345"}, ""}, {[]string{"waiting"}, "0 waiting"},
+		{[]string{"versions", "skills/howto/x.md"}, "0 earlier versions"}, {[]string{"--help"}, "While that is off nothing is"},
+	} {
+		if out, err := run(step.args...); err != nil || !strings.Contains(out, step.want) {
+			t.Errorf("%v: %v, no %q in:\n%s", step.args, err, step.want, out)
+		}
+	}
+	if _, err := run("restore", "skills/howto/x.md", "v1"); err == nil {
+		t.Error("a version that is not there was promised")
+	}
+}

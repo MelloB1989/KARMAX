@@ -25,6 +25,10 @@ func howtoRuntime(t *testing.T) *KarmaxRuntime {
 	t.Setenv("WHATSAPP_OPERATOR_CHATS", opChat)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/memories" {
+			_, _ = w.Write([]byte(`{"path":"skills/howto/a.md","content":"# Deploy Kestrel\n\n1. Run make image"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"memories":[{"path":"skills/howto/a.md","content":"# Deploy Kestrel\n\n1. Run make image","score":0.9}]}`))
 	}))
 	t.Cleanup(srv.Close)
@@ -37,7 +41,7 @@ func howtoRuntime(t *testing.T) *KarmaxRuntime {
 	t.Cleanup(f.StopAll)
 	f.UseScopes(memory.ScopesOn)
 	f.UseGitLoom(memory.GitLoomConfig{APIKey: "k", BaseURL: srv.URL, Namespace: "ns"})
-	f.UseHowtos(&howto.Recorded{Acting: map[string]bool{"Deploy Kestrel": false, "deploy kestrel": false}})
+	f.UseHowtos(&howto.Recorded{Tasks: map[string]howto.RecordedTask{"Deploy Kestrel": {Fits: true}, "deploy kestrel": {Fits: true}}})
 	return &KarmaxRuntime{store: db, log: zap.NewNop(), memory: f, cfg: &config.KarmaxConfig{}}
 }
 
@@ -49,14 +53,24 @@ func TestATaskRoundStartsWithTheNoteOfWhoItIsFor(t *testing.T) {
 	if _, err := rt.store.StartAgentTurn(store.AgentTurn{ID: "t1", AgentID: "nexus", EventID: "e1", EventKind: string(evt.Kind), EventJSON: string(raw)}); err != nil {
 		t.Fatal(err)
 	}
+	// The operator's own job, whose result goes to a team's chat.
+	own := bus.Event{ID: "e2", Kind: bus.EventScheduledJob, Payload: memory.CarrySource(memory.WithSource(context.Background(), memory.Internal("app")), nil)}
+	raw, _ = json.Marshal(own)
+	if !memory.SourceOf(own).Operator {
+		t.Fatal("the job is not the operator's")
+	}
+	if _, err := rt.store.StartAgentTurn(store.AgentTurn{ID: "t2", AgentID: "nexus", EventID: "e2", EventKind: string(own.Kind), EventJSON: string(raw)}); err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string]struct {
 		task store.Task
 		note bool
 	}{
-		"in the app":             {store.Task{}, true},
-		"in the operator's chat": {store.Task{ChannelID: "main", Target: opChat}, true},
-		"for a team chat":        {store.Task{ChannelID: "main", Target: teamChat, RequestID: "e1"}, false},
-		"for a chat not known":   {store.Task{ChannelID: "main", Target: teamChat}, false},
+		"in the app":                {store.Task{}, true},
+		"in the operator's chat":    {store.Task{ChannelID: "main", Target: opChat}, true},
+		"for a team chat":           {store.Task{ChannelID: "main", Target: teamChat, RequestID: "e1"}, false},
+		"the operator's for a team": {store.Task{ChannelID: "main", Target: teamChat, RequestID: "e2"}, false},
+		"for a chat not known":      {store.Task{ChannelID: "main", Target: teamChat}, false},
 	} {
 		c.task.AgentID, c.task.Title, c.task.Goal = "nexus", "Deploy Kestrel", "get it live"
 		if got := rt.taskHowto(context.Background(), c.task); strings.Contains(got, "Run make image") != c.note {
