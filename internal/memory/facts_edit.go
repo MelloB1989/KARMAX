@@ -256,7 +256,7 @@ func (m *Manager) saveClaims(ctx context.Context, f *facts, e MemoryEntry) (save
 	}
 	var left split
 	if f.off&RuleEverySentence == 0 {
-		left = rest(e, read, saved.State != "" && saved.State != SaveDropped, f.off)
+		left = rest(e, read, f.off)
 	}
 	if !read.Note.IsZero() {
 		note, err := m.saveStory(ctx, f, e, read.Note)

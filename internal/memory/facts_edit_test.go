@@ -338,7 +338,8 @@ func TestANewValueEndsWhatPlainMemoriesSay(t *testing.T) {
 		all = texts(got)
 		return strings.Index(all, "host of Kite is birch"), strings.Index(all, noLonger), all
 	}
-	if now, was, all := shown(); now < 0 || was < strings.Index(all, "red bird") || !strings.Contains(all, ": "+old) || !strings.Contains(all, "red bird") || strings.Count(all, old) != 1 {
+	// What was is shown in the line of what is now, not in a place of its own.
+	if now, was, all := shown(); now < 0 || was < now || strings.Contains(all[now:was], "\n") || !strings.Contains(all, ": "+old) || !strings.Contains(all, "red bird") || strings.Count(all, old) != 1 {
 		t.Errorf("shown: %q", all)
 	}
 	if doc := r.st.doc("facts/projects/kite.md"); strings.Contains(doc, noLonger) || !strings.Contains(doc, old) {

@@ -89,15 +89,22 @@ func (m *Manager) words(e MemoryEntry, read *Reading) {
 	}
 }
 
-// rest is what of a note no claim holds and may not be dropped. kept says
-// whether the claims were kept; if not, their sentences are dropped only for
-// a reason this code accepts, like any other.
-func rest(e MemoryEntry, read Reading, kept bool, off Rules) split {
+// rest is what of a note no claim holds and may not be dropped. A claim the
+// rules do not keep (a joke, news of nothing held) was named and decided in
+// code, and holds its sentences all the same.
+func rest(e MemoryEntry, read Reading, off Rules) split {
+	numbered := len(read.Dropped) > 0
+	for _, c := range read.Claims {
+		numbered = numbered || len(c.From) > 0
+	}
+	if !numbered {
+		return split{} // a reader that does not number the sentences cannot be checked
+	}
 	sents := Sentences(e.Content)
 	held := make([]bool, len(sents))
 	for _, c := range read.Claims {
 		for _, k := range c.From {
-			if k >= 1 && k <= len(sents) && kept {
+			if k >= 1 && k <= len(sents) {
 				held[k-1] = true
 			}
 		}

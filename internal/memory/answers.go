@@ -1,10 +1,12 @@
 package memory
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // What is so, worked out from what was said.
@@ -315,8 +317,14 @@ func wordsIn(s string) []string {
 func normal(s string) string { return strings.Join(wordsIn(s), " ") }
 
 // sameValue reports two ways to write one value: the same words, or all of one
-// within the other. Two numbers are the same only as a whole.
+// within the other. It is decided here, not by a model: values with other
+// numbers, dates, versions or amounts are never the same, nor is a name with
+// another name added to it ("Ilse" is "Ilse Varga", not "Ilse and Pavel").
 func sameValue(a, b string) bool {
+	if !slices.Equal(numbersIn(a), numbersIn(b)) {
+		return false
+	}
+	a, b = canonNumbers(a), canonNumbers(b)
 	x, y := normal(a), normal(b)
 	if x == y {
 		return true
@@ -324,12 +332,97 @@ func sameValue(a, b string) bool {
 	if x == "" || y == "" {
 		return false
 	}
+	short, long := a, b
 	if len(x) > len(y) {
-		x, y = y, x
+		x, y, short, long = y, x, b, a
 	}
 	if !strings.Contains(" "+y+" ", " "+x+" ") {
 		return false
 	}
-	rest := strings.Replace(" "+y+" ", " "+x+" ", " ", 1)
-	return !strings.ContainsFunc(rest, unicode.IsDigit) || strings.ContainsFunc(x, unicode.IsLetter)
+	// What the longer adds may not name anything else; only right after the
+	// shorter may it go on with the rest of a name.
+	extra := wordsIn(long)
+	for _, w := range wordsIn(short) {
+		if i := slices.Index(extra, w); i >= 0 {
+			extra = slices.Delete(extra, i, i+1)
+		}
+	}
+	goesOn := strings.HasPrefix(y+" ", x+" ")
+	for _, w := range strings.Fields(long) {
+		w = strings.Trim(w, ".,;:!?\"'()")
+		low := strings.ToLower(w)
+		i := slices.Index(extra, low)
+		if i < 0 {
+			continue
+		}
+		extra = slices.Delete(extra, i, i+1)
+		r, _ := utf8.DecodeRuneInString(w)
+		switch {
+		case low == "the" || low == "a" || low == "an":
+		case !unicode.IsUpper(r):
+			goesOn = false
+		case !goesOn:
+			return false
+		}
+	}
+	return true
 }
+
+// addsNumber reports a text with a number, date or amount another has not.
+func addsNumber(text, held string) bool {
+	have := numbersIn(held)
+	return slices.ContainsFunc(numbersIn(text), func(n string) bool { return !slices.Contains(have, n) })
+}
+
+// canonNumbers writes the numbers of a text one way, each as one word.
+func canonNumbers(s string) string {
+	return numberRe.ReplaceAllStringFunc(dated(s), func(n string) string {
+		return "n" + strings.Map(func(r rune) rune {
+			if unicode.IsDigit(r) {
+				return r
+			}
+			return 'x'
+		}, unthousand(n))
+	})
+}
+
+func unthousand(n string) string {
+	if thousands.MatchString(n) {
+		return strings.ReplaceAll(n, ",", "")
+	}
+	return n
+}
+
+// numberRe is a number as written: 4, 43,000, 2.1.3, 07:00, 2026-04-11.
+var numberRe = regexp.MustCompile(`\d+(?:[.,:/-]\d+)*`)
+
+// monthDate is a date with the month's name: "11 April 2026", "April 11, 2026".
+var monthDate = regexp.MustCompile(`(?i)\b(?:(\d{1,2})(?:st|nd|rd|th)? (january|february|march|april|may|june|july|august|september|october|november|december),? (\d{4})|(january|february|march|april|may|june|july|august|september|october|november|december) (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}))\b`)
+
+// numbersIn are the numbers of a value, dates written one way, thousands
+// without their commas, in order.
+func numbersIn(s string) []string {
+	var out []string
+	for _, n := range numberRe.FindAllString(dated(s), -1) {
+		out = append(out, unthousand(n))
+	}
+	return out
+}
+
+// dated writes a date with the month's name as YYYY-MM-DD.
+func dated(s string) string {
+	return monthDate.ReplaceAllStringFunc(s, func(d string) string {
+		m := monthDate.FindStringSubmatch(d)
+		day, month, year := m[1], m[2], m[3]
+		if day == "" {
+			day, month, year = m[5], m[4], m[6]
+		}
+		t, err := time.Parse("2 January 2006", day+" "+strings.ToUpper(month[:1])+strings.ToLower(month[1:])+" "+year)
+		if err != nil {
+			return d
+		}
+		return t.Format(time.DateOnly)
+	})
+}
+
+var thousands = regexp.MustCompile(`^\d{1,3}(,\d{3})+$`)

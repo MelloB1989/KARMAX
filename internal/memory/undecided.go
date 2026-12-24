@@ -382,6 +382,8 @@ func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparin
 		switch {
 		case i < 0:
 			return c, nil
+		case d.Verdict == VerdictSame && f.off&RuleDistinctValues == 0 && addsNumber(e.Content, near[i].fact.text()):
+			return c, nil // another number, date or amount is never the same
 		case d.Verdict == VerdictSame && d.P >= cfg.Same && endsAsAWhole(near[i].path) && !how.ends:
 			return c, nil // that one is forgotten some day, this is to stay
 		case d.Verdict == VerdictSame && d.P >= cfg.Same:
