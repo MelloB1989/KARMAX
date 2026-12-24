@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/comms/whatsapp"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/sources/gchat"
+	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
 
@@ -77,6 +79,9 @@ type memoryReviser struct {
 	// After runs f after d; nil is time.AfterFunc.
 	After func(d time.Duration, f func())
 	Log   *zap.Logger
+	// Store keeps held edits until memory has read them again, so neither a
+	// failed re-read nor a restart loses one; nil keeps them only here.
+	Store heldStore
 
 	mu      sync.Mutex
 	routes  map[string]reviseRoute                        // by comms service
@@ -85,6 +90,81 @@ type memoryReviser struct {
 	count   int                                           // messages in held
 	calls   []time.Time                                   // Again calls in the last hour
 	timer   bool                                          // a flush is scheduled
+	gone    map[string]bool                               // deleted while being read again, by heldEditKey
+}
+
+// heldStore is where held edits are kept (the store's KV memory).
+type heldStore interface {
+	KVSet(group, key, value string, ttl time.Duration) error
+	KVDelete(group, key string) error
+	KVList(group string) ([]store.KVEntry, error)
+}
+
+// heldEditsGroup keeps each held edit, by service, account, chat and
+// message, for at most heldEditsKept.
+const (
+	heldEditsGroup = "memory.revisions.held"
+	heldEditsKept  = 7 * 24 * time.Hour
+)
+
+// heldEdit is one held edit as kept in the store.
+type heldEdit struct {
+	Service string
+	Chat    chatmemory.Chat
+	Msg     chatmemory.Message
+	Edited  time.Time
+}
+
+func heldEditKey(service string, chat chatmemory.Chat, id string) string {
+	return service + "\x00" + chat.Account + "\x00" + chat.ID + "\x00" + id
+}
+
+// keep writes a held edit down; m.mu is held.
+func (m *memoryReviser) keep(service string, chat chatmemory.Chat, msg chatmemory.Message, edited time.Time) error {
+	if m.Store == nil {
+		return nil
+	}
+	b, _ := json.Marshal(heldEdit{Service: service, Chat: chat, Msg: msg, Edited: edited})
+	return m.Store.KVSet(heldEditsGroup, heldEditKey(service, chat, msg.ID), string(b), heldEditsKept)
+}
+
+// unkeep lets a held edit go from the store; m.mu is held.
+func (m *memoryReviser) unkeep(service string, chat chatmemory.Chat, id string) {
+	if m.Store == nil {
+		return
+	}
+	if err := m.Store.KVDelete(heldEditsGroup, heldEditKey(service, chat, id)); err != nil {
+		m.Log.Warn("could not let a held edit go; it is read again after a restart", zap.Error(err))
+	}
+}
+
+// restore holds again the edits a service's syncer had not read when the
+// process stopped; Attach calls it.
+func (m *memoryReviser) restore(service string, s rereader) {
+	if m.Store == nil {
+		return
+	}
+	rows, err := m.Store.KVList(heldEditsGroup)
+	if err != nil {
+		m.Log.Warn("could not read the held edits back", zap.Error(err))
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, row := range rows {
+		var e heldEdit
+		if json.Unmarshal([]byte(row.Value), &e) != nil || e.Service != service || e.Msg.ID == "" {
+			continue
+		}
+		m.put(service, e.Chat, s, e.Msg, e.Edited)
+		n++
+	}
+	if n > 0 {
+		m.Log.Info("edits held before a restart are read again", zap.String("service", service), zap.Int("messages", n))
+		m.bound()
+		m.schedule()
+	}
 }
 
 type heldChat struct {
@@ -112,8 +192,9 @@ func (m *memoryReviser) Attach(service string, s rereader) {
 	}
 	r.Syncer = s
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.routes[service] = r
+	m.mu.Unlock()
+	m.restore(service, s)
 }
 
 // SetRoster says who is in a service's chats.
@@ -170,7 +251,7 @@ func (m *memoryReviser) Revise(ctx context.Context, r comms.Revised) error {
 		m.drop(r.Service, chat, r.MessageID)
 		return route.Syncer.Gone(ctx, chat, r.MessageID) // no model call
 	case comms.RevisionEdited:
-		m.hold(r.Service, chat, route.Syncer, r)
+		return m.hold(r.Service, chat, route.Syncer, r)
 	}
 	return nil
 }
@@ -195,9 +276,14 @@ func (m *memoryReviser) drop(service string, chat chatmemory.Chat, id string) {
 			m.count--
 		}
 	}
+	if m.gone == nil {
+		m.gone = map[string]bool{}
+	}
+	m.gone[heldEditKey(service, chat, id)] = true
+	m.unkeep(service, chat, id)
 }
 
-func (m *memoryReviser) hold(service string, chat chatmemory.Chat, s rereader, r comms.Revised) {
+func (m *memoryReviser) hold(service string, chat chatmemory.Chat, s rereader, r comms.Revised) error {
 	author, sent := r.Author, r.Sent
 	if author == "" {
 		author = r.By
@@ -208,29 +294,53 @@ func (m *memoryReviser) hold(service string, chat chatmemory.Chat, s rereader, r
 	msg := chatmemory.Message{ID: r.MessageID, Chat: r.Chat, Sender: author, Content: r.Text, At: sent}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if h := m.find(service, chat); h != nil {
+		if was, ok := h.edited[r.MessageID]; ok && r.At.Before(was) {
+			return nil // an older edit after a newer one
+		}
+	}
+	// Written down first: an edit not kept is refused, and the comms
+	// manager keeps it owed.
+	if err := m.keep(service, chat, msg, r.At); err != nil {
+		return err
+	}
+	m.put(service, chat, s, msg, r.At)
+	m.bound()
+	m.schedule()
+	return nil
+}
+
+// put holds an edit unless a newer one of the message is held; m.mu is held.
+func (m *memoryReviser) put(service string, chat chatmemory.Chat, s rereader, msg chatmemory.Message, edited time.Time) {
 	h := m.find(service, chat)
 	if h == nil {
 		h = &heldChat{service: service, chat: chat, syncer: s,
 			msgs: map[string]chatmemory.Message{}, edited: map[string]time.Time{}}
 		m.held = append(m.held, h)
 	}
-	if was, ok := h.edited[r.MessageID]; ok {
-		if r.At.Before(was) {
-			return // an older edit after a newer one
+	if was, ok := h.edited[msg.ID]; ok {
+		if edited.Before(was) {
+			return
 		}
 	} else {
 		m.count++
 	}
-	h.msgs[r.MessageID], h.edited[r.MessageID] = msg, r.At
+	h.msgs[msg.ID], h.edited[msg.ID] = msg, edited
+}
+
+// bound drops the oldest chats' edits past Held; m.mu is held.
+func (m *memoryReviser) bound() {
 	for m.Held > 0 && m.count > m.Held && len(m.held) > 0 {
 		// Too many held: the oldest chat's edits are not read again. Memory
 		// keeps what they said before, which is what it had without them.
 		old := m.held[0]
 		m.held, m.count = m.held[1:], m.count-len(old.msgs)
+		for id := range old.msgs {
+			m.unkeep(old.service, old.chat, id)
+		}
 		m.Log.Warn("too many edits held; a chat's are not read again",
 			zap.String("service", old.service), zap.Int("messages", len(old.msgs)))
 	}
-	m.schedule()
 }
 
 // schedule arranges one flush, if none is; m.mu is held.
@@ -254,7 +364,7 @@ func (m *memoryReviser) schedule() {
 // the hourly budget; the rest wait for the next flush.
 func (m *memoryReviser) Flush(ctx context.Context) {
 	m.mu.Lock()
-	m.timer = false
+	m.timer, m.gone = false, nil
 	now := m.now()
 	recent := m.calls[:0]
 	for _, at := range m.calls {
@@ -284,8 +394,32 @@ func (m *memoryReviser) Flush(ctx context.Context) {
 		}
 		sort.Slice(ms, func(i, j int) bool { return ms[i].At.Before(ms[j].At) })
 		if err := h.syncer.Again(ctx, h.chat, ms...); err != nil {
-			m.Log.Warn("an edited chat could not be read again", zap.String("service", h.service), zap.Error(err))
+			// Held again, behind any newer edit of the same messages, and
+			// read on a later flush; the hourly budget bounds the tries.
+			m.Log.Warn("an edited chat could not be read again; its edits are held for the next flush",
+				zap.String("service", h.service), zap.Error(err))
+			m.mu.Lock()
+			for _, msg := range ms {
+				if !m.gone[heldEditKey(h.service, h.chat, msg.ID)] {
+					m.put(h.service, h.chat, h.syncer, msg, h.edited[msg.ID])
+				}
+			}
+			m.bound()
+			m.schedule()
+			m.mu.Unlock()
+			continue
 		}
+		m.mu.Lock()
+		for _, msg := range ms {
+			// Let go only when no newer edit of it was held meanwhile.
+			if now := m.find(h.service, h.chat); now != nil {
+				if _, again := now.edited[msg.ID]; again {
+					continue
+				}
+			}
+			m.unkeep(h.service, h.chat, msg.ID)
+		}
+		m.mu.Unlock()
 	}
 }
 
@@ -394,11 +528,12 @@ func (l *limitedRevisions) ChatRevisions(ctx context.Context, account, space str
 // startRevisions wires edits and deletions into memory, when both switches
 // are on: the comms manager's Reviser, and the roster of the WhatsApp chats
 // KARMAX speaks in. Off, it returns nil and nothing is wired.
-func startRevisions(mgr *comms.Manager, log *zap.Logger) *memoryReviser {
+func startRevisions(mgr *comms.Manager, st heldStore, log *zap.Logger) *memoryReviser {
 	if mgr == nil || !memoryRevisions() {
 		return nil
 	}
 	m := newMemoryReviser(log)
+	m.Store = st
 	mgr.SetReviser(m)
 	m.SetRoster("whatsapp", func(chatmemory.Chat) comms.Roster { return mgr.RosterOf("whatsapp") })
 	m.Log.Info("edits and deletions reach memory, and rooms have rosters")

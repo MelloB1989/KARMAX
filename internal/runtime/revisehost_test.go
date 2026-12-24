@@ -77,7 +77,7 @@ func TestRevisionsReachMemoryOnlyWithBothSwitches(t *testing.T) {
 		t.Setenv("KARMAX_MEMORY_FACTS", c.facts)
 		s := testStore(t)
 		mgr := comms.NewManager(bus.NewLog(s, store.DefaultWorkspace, zap.NewNop()), s, zap.NewNop())
-		if r := startRevisions(mgr, zap.NewNop()); r != nil {
+		if r := startRevisions(mgr, nil, zap.NewNop()); r != nil {
 			t.Errorf("%+v: wired", c)
 		}
 		var none *memoryReviser
@@ -115,7 +115,7 @@ func TestALoopTakesItsServicesRevisions(t *testing.T) {
 	bothOn(t)
 	s := testStore(t)
 	mgr := comms.NewManager(bus.NewLog(s, store.DefaultWorkspace, zap.NewNop()), s, zap.NewNop())
-	r := startRevisions(mgr, zap.NewNop())
+	r := startRevisions(mgr, nil, zap.NewNop())
 	if r == nil {
 		t.Fatal("not wired with both switches on")
 	}

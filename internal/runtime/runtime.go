@@ -897,7 +897,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		// The configured accounts, and the directory's answer, which includes
 		// the LIDs it has learned.
 		operatorIs := func(c *chatmemory.Config) { c.OperatorIDs, c.IsOperator = operatorChats, who.IsOperator }
-		chatMem.Revisions = startRevisions(commsMgr, log) // edits and deletions → memory; see revisehost.go
+		chatMem.Revisions = startRevisions(commsMgr, s, log) // edits and deletions → memory; see revisehost.go
 		waMemory.start(chatMem, waNames, operatorIs,
 			func(c chatmemory.Chat, text string, at time.Time) bool { return s.SentWhatsApp(c.ID, text, at) })
 		// The operator's other WhatsApp accounts, which KARMAX reads into
