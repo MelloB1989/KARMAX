@@ -137,8 +137,10 @@ func TestAQuietConversationRetiresItsWorker(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	m := newMailboxes(ctx, zap.NewNop(), func(bus.Event) {})
+	handled := make(chan struct{})
+	m := newMailboxes(ctx, zap.NewNop(), func(bus.Event) { close(handled) })
 	m.deliver(chatEvent("one", 0))
+	<-handled // what is unread at the end stays, for the next run
 	if m.active() != 1 {
 		t.Fatalf("active = %d, want 1", m.active())
 	}
