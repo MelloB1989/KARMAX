@@ -53,11 +53,14 @@ func scanMemoryRows(rows *sql.Rows) ([]StoredMemoryEntry, error) {
 func (s *Store) InsertMemoryEntry(e StoredMemoryEntry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return insertMemoryEntry(storeQuerier{s}, e)
+}
 
+func insertMemoryEntry(q workQuerier, e StoredMemoryEntry) error {
 	if e.Importance == 0 {
 		e.Importance = 2 // medium
 	}
-	_, err := s.exec(`INSERT INTO memory_entries
+	_, err := q.Exec(`INSERT INTO memory_entries
 		(id, agent_id, namespace, role, content, tags, category, importance, pinned, access_count, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, e.AgentID, e.Namespace, e.Role, e.Content, e.Tags, e.Category,

@@ -3,12 +3,14 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/safety"
@@ -47,6 +49,9 @@ type Manager struct {
 	deciding     sync.Mutex // see deciding.go; it guards the two below
 	wroteN       int
 	lately       []wrote
+	rejudged     atomic.Int64 // how often a fact was judged again: see judged
+	noted        int64        // the NoteChanges of this manager; deciding is held
+	others       int64        // and those of others, when it last looked
 	scopes       Scoping
 	// facts, when on, keeps what people said and what is so. See facts.go.
 	facts *facts
@@ -225,7 +230,7 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	entry.CreatedAt = time.Now()
 
 	rules := m.rules()
-	if rules.on() && rules.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
+	if rules.on() && rules.Mode != FactsMark && rules.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
 		return rules.logOnly(m, entry)
 	} else if rules.on() && rules.Read != nil && rules.Mode != FactsMark {
 		if saved, done, err := m.saveClaims(ctx, rules, entry); done {
@@ -269,11 +274,31 @@ func (m *Manager) checkText(e *MemoryEntry) error {
 }
 
 // add files a new fact beside what is held.
-func (m *Manager) add(entry MemoryEntry) (Saved, error) {
+func (m *Manager) add(entry MemoryEntry) (Saved, error) { return m.addWith(entry, nil) }
+
+// addWith files it together with what it makes of the notes held, in one
+// transaction. Only a direct write to GitLoom has none to share: there the fact
+// is noted as on its way, and what it says of others holds once it arrived. A
+// crash in between is made good by arrivals. With marks on, a fact that was not
+// judged is noted too, to be compared later.
+func (m *Manager) addWith(entry MemoryEntry, with *store.NoteChange) (saved Saved, err error) {
+	if rules := m.rules(); with == nil && rules.on() && rules.Mode == FactsMark && !IsLoopLog(entry) {
+		with = m.unjudged(rules, entry)
+	}
+	if with != nil {
+		defer func() {
+			if err == nil {
+				m.noted++
+			}
+		}()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	out := m.remote.queueing()
+	if with != nil && m.remote != nil {
+		out = m.remote.out
+	}
 	if err := m.appendToMarkdown(entry); err != nil {
 		if out == nil {
 			return Saved{}, fmt.Errorf("write markdown: %w", err)
@@ -298,17 +323,37 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 				kind = rowLog
 			} else if n := m.remote.openLogPart(path); n > 1 {
 				kind, path = rowPart, logPart(path, n)
+				m.filedIn(with, entry, path)
 			}
-			id, err := out.queue(m.namespace, m.agentID, kind, path, entry, nil, nil)
+			id, err := out.queueWith(m.namespace, m.agentID, kind, path, entry, nil, nil, with)
 			if err == nil {
 				return Saved{State: SaveQueued, ID: id}, nil
 			}
+			if errors.Is(err, store.ErrMarksMoved) {
+				return Saved{}, err
+			}
 			m.log.Warn("memory: could not queue a write; sending it now", zap.Error(err))
 		}
+		var sent []string
+		waiting := int64(0)
+		if with != nil {
+			path = PathFor(entry, nil) // it goes to the document itself
+			m.filedIn(with, entry, path)
+			sent, waiting = onItsWay(with, docKey(m.namespace, path), entry)
+			if err := m.db.SaveNoteChange(*with); errors.Is(err, store.ErrMarksMoved) {
+				return Saved{}, err
+			} else if err != nil {
+				m.log.Warn("memory: could not note what a fact makes of those held", zap.Error(err))
+				sent = nil
+			}
+		}
 		if err := m.remote.write(context.Background(), entry, path, nil); err != nil {
-			return Saved{}, err
+			return Saved{}, err // it may have arrived all the same: see arrivals
 		}
 		m.recordSource(path, entry.Content, entry.Source)
+		if err := m.db.ArrivedSaid(sent, waiting); err != nil {
+			m.log.Warn("memory: could not note that a fact arrived; it is looked for later", zap.Error(err))
+		}
 		return Saved{State: SaveStored}, nil
 	}
 
@@ -317,7 +362,11 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 		tags = unionTags(tags, more)
 	}
 	tagsJSON, _ := json.Marshal(tags)
-	if err := m.db.InsertMemoryEntry(store.StoredMemoryEntry{
+	var src []store.MemorySourceRow
+	if with != nil {
+		src = sourceRows(m.namespace, entry.ID, entry.Content, entry.Source, time.Now())
+	}
+	if err := m.db.AddMemoryEntry(store.StoredMemoryEntry{
 		ID:         entry.ID,
 		AgentID:    entry.AgentID,
 		Namespace:  entry.Namespace,
@@ -328,10 +377,10 @@ func (m *Manager) add(entry MemoryEntry) (Saved, error) {
 		Importance: entry.Importance,
 		Pinned:     entry.Pinned,
 		ExpiresAt:  entry.ExpiresAt,
-	}); err != nil {
+	}, src, with); err != nil {
 		return Saved{}, fmt.Errorf("insert memory entry: %w", err)
 	}
-	if !IsLoopLog(entry) {
+	if with == nil && !IsLoopLog(entry) {
 		m.recordSource(entry.ID, entry.Content, entry.Source)
 	}
 	m.dirty = true

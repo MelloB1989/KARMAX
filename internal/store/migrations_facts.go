@@ -49,6 +49,46 @@ var factsMigrations = []string{
 		last_seen  INT8 NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_memory_rooms_room ON memory_rooms(room, first_seen)`,
+
+	// The marks of KARMAX_MEMORY_FACTS=mark: memory_said is which notes there
+	// are and when each was said, memory_marks what one says of another.
+	`CREATE TABLE IF NOT EXISTS memory_said (
+		id        TEXT PRIMARY KEY,
+		namespace TEXT NOT NULL,
+		doc       TEXT NOT NULL,
+		path      TEXT NOT NULL,
+		fact      TEXT NOT NULL,
+		at        INT8 NOT NULL,
+		ends      INT8 NOT NULL,
+		waiting   INT8 NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_memory_said_doc ON memory_said(doc)`,
+	`CREATE INDEX IF NOT EXISTS idx_memory_said_waiting ON memory_said(namespace, waiting)`,
+
+	`CREATE TABLE IF NOT EXISTS memory_marks (
+		id        TEXT PRIMARY KEY,
+		namespace TEXT NOT NULL,
+		kind      TEXT NOT NULL,
+		old_doc   TEXT NOT NULL,
+		old_path  TEXT NOT NULL,
+		old_fact  TEXT NOT NULL,
+		old_text  TEXT NOT NULL,
+		old_at    INT8 NOT NULL,
+		new_doc   TEXT NOT NULL,
+		new_path  TEXT NOT NULL,
+		new_fact  TEXT NOT NULL,
+		new_text  TEXT NOT NULL,
+		new_at    INT8 NOT NULL,
+		p         REAL NOT NULL,
+		sure      REAL NOT NULL,
+		question  TEXT NOT NULL,
+		entry     TEXT NOT NULL,
+		at        INT8 NOT NULL,
+		undone    INT8 NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_memory_marks_old ON memory_marks(old_doc)`,
+	`CREATE INDEX IF NOT EXISTS idx_memory_marks_new ON memory_marks(new_doc)`,
+	`CREATE INDEX IF NOT EXISTS idx_memory_marks_at ON memory_marks(namespace, at)`,
 }
 
 func init() { migrations = append(migrations, factsMigrations...) }

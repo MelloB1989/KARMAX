@@ -19,6 +19,17 @@ func (a asking) Reconcile(_ context.Context, fact MemoryEntry, held []Candidate)
 	return a.say(fact, held), nil
 }
 
+// Judge and BothTrue are for the marks, which ask of every fact held.
+func (a asking) Judge(_ context.Context, fact MemoryEntry, held []Candidate) ([]Decision, error) {
+	a.during()
+	return []Decision{a.say(fact, held)}, nil
+}
+
+func (a asking) BothTrue(context.Context, Candidate, Candidate) (bool, float64, error) {
+	a.during()
+	return false, 1, nil
+}
+
 // updates takes the first held fact for an older state of the new one.
 func updates(_ MemoryEntry, held []Candidate) Decision {
 	return Decision{Verdict: VerdictUpdates, Of: held[0].ID, P: 1}

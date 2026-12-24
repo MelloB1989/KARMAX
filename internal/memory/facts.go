@@ -782,7 +782,7 @@ func (sp *space) nickname(name string) (string, bool) {
 	have := normal(name)
 	for _, n := range sp.names {
 		// "the boat thing" is "boat thing"; "the app" is not "the spice app".
-		if n.Kind == nameNickname && sameValue(n.Name, have) && 2*min(len(n.Name), len(have)) >= max(len(n.Name), len(have)) {
+		if n.Kind == nameNickname && 2*min(len(n.Name), len(have)) >= max(len(n.Name), len(have)) && sameValue(n.Name, have) {
 			return n.Means, true
 		}
 	}

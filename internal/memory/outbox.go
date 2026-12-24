@@ -194,6 +194,10 @@ func newOutbox(db *store.Store, log *zap.Logger, accept bool, backend func(agent
 // queue keeps one change until the store shows it. was are the facts it
 // removes; an entry without content only removes.
 func (o *outbox) queue(namespace, agentID, kind, path string, e MemoryEntry, was []string, hist *store.MemoryHistoryRow) (string, error) {
+	return o.queueWith(namespace, agentID, kind, path, e, was, hist, nil)
+}
+
+func (o *outbox) queueWith(namespace, agentID, kind, path string, e MemoryEntry, was []string, hist *store.MemoryHistoryRow, with *store.NoteChange) (string, error) {
 	r, moot, err := o.row(namespace, agentID, kind, path, e, was)
 	if err != nil {
 		return "", err
@@ -203,7 +207,7 @@ func (o *outbox) queue(namespace, agentID, kind, path string, e MemoryEntry, was
 	if later.adds() {
 		src = sourceRows(namespace, path, later.body(), later.entry.Source, o.now())
 	}
-	err = o.db.AddMemoryOutbox(r, moot, src, hist)
+	err = o.db.AddMemoryOutbox(r, moot, src, hist, with)
 	o.some.Store(true)
 	o.changed()
 	if err != nil {
@@ -986,6 +990,12 @@ func (o *outbox) makeRoom(ctx context.Context, g *gitloomBackend, r row, all []r
 		u.Alone, u.Attempts, u.NextAt = together, 0, o.now().UnixMilli()
 		if err := o.db.MoveMemoryOutbox(u.MemoryOutboxRow, rest, sourceRows(u.Namespace, next, u.body(), u.entry.Source, o.now())); err != nil {
 			return true, ofDB{err}
+		}
+		for fact := range hashesOf(textsOf(u.body())) { // its marks go with it
+			from, to := docKey(u.Namespace, due.Path), docKey(u.Namespace, next)
+			if err := o.db.MoveSaid(saidID(from, fact), saidID(to, fact), from, to, next, fact); err != nil {
+				return true, ofDB{err}
+			}
 		}
 	}
 	o.changed()

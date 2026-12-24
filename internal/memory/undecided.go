@@ -66,25 +66,34 @@ type away struct {
 // ask puts one decision to the model. ok is false when it is away. Only a
 // probe asks a model that did not answer last time.
 func (m *Manager) ask(ctx context.Context, f *facts, fact MemoryEntry, held []Candidate, probe bool) (d Decision, ok bool, err error) {
+	m.mu.Lock()
+	decide := m.reconcile
+	m.mu.Unlock()
+	ok, err = m.consult(ctx, f, probe, func(ctx context.Context) (err error) { d, err = decide.Reconcile(ctx, fact, held); return err })
+	return d, ok, err
+}
+
+// consult is one call of the model, whatever is asked.
+func (m *Manager) consult(ctx context.Context, f *facts, probe bool, call func(context.Context) error) (ok bool, err error) {
 	f.mu.Lock()
 	gone := f.away.fails > 0 && !probe
 	f.mu.Unlock()
 	if gone {
-		return d, false, nil
+		return false, nil
 	}
 	m.mu.Lock()
 	decide, cfg := m.reconcile, m.reconcileCfg.withDefaults()
 	m.mu.Unlock()
 	if err = errNoDecider; decide != nil {
 		dctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-		d, err = decide.Reconcile(dctx, fact, held)
+		err = call(dctx)
 		cancel()
 	}
 	if err != nil && ctx.Err() != nil {
-		return d, false, ctx.Err() // stopped, which says nothing of the model
+		return false, ctx.Err() // stopped, which says nothing of the model
 	}
 	f.answered(ctx, err)
-	return d, err == nil, nil
+	return err == nil, nil
 }
 
 // answered notes that the model did or did not, and tells the operator once.
@@ -181,7 +190,11 @@ func (m *Manager) SettleFacts(ctx context.Context) error {
 		if wait {
 			return nil
 		}
-		if more, err := m.settleOne(ctx, f); err != nil || !more {
+		settle := m.settleOne
+		if f.Mode == FactsMark {
+			settle = m.settleMarked
+		}
+		if more, err := settle(ctx, f); err != nil || !more {
 			return err
 		}
 	}
@@ -364,6 +377,22 @@ type compared struct {
 	near []held
 }
 
+// nearby adds to the plain memories near a statement those that name what it
+// names.
+func (m *Manager) nearby(ctx context.Context, f *facts, e MemoryEntry, near []held, may func(of []Source) bool) []held {
+	near = slices.Clone(near)
+	if names := namedIn("", e.Content); f.off&RuleLinkBySubject == 0 && len(names) > 0 {
+		by := e
+		by.Content = strings.Join(names, " ")
+		for _, h := range m.near(ctx, by, askedLinked, may) {
+			if !slices.ContainsFunc(near, func(x held) bool { return x.path == h.path && factHash(x.fact.text()) == factHash(h.fact.text()) }) {
+				near = append(near, h)
+			}
+		}
+	}
+	return near
+}
+
 // old sets a statement against the plain memories.
 func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparing) (c compared, err error) {
 	m.mu.Lock()
@@ -373,18 +402,7 @@ func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparin
 	if near == nil {
 		near = m.near(ctx, e, cfg.Candidates, how.may)
 	}
-	near = slices.Clone(near)
-	if f.off&RuleLinkBySubject == 0 { // and those that name what it names
-		if names := namedIn("", e.Content); len(names) > 0 {
-			by := e
-			by.Content = strings.Join(names, " ")
-			for _, h := range m.near(ctx, by, askedLinked, how.may) {
-				if !slices.ContainsFunc(near, func(x held) bool { return x.path == h.path && factHash(x.fact.text()) == factHash(h.fact.text()) }) {
-					near = append(near, h)
-				}
-			}
-		}
-	}
+	near = m.nearby(ctx, f, e, near, how.may)
 	near = slices.DeleteFunc(near, func(h held) bool {
 		return docKey(m.namespace, h.path) == how.but.Name && factHash(h.fact.text()) == factHash(how.but.Means)
 	})
@@ -394,7 +412,7 @@ func (m *Manager) old(ctx context.Context, f *facts, e MemoryEntry, how comparin
 	}
 	if f.off&RuleNearRepeat == 0 { // a repeat word for word is known without a model
 		for i := range near {
-			if nearSame(e.Content, near[i].fact.text()) && (!endsAsAWhole(near[i].path) || how.ends) {
+			if saysAgain(prefixRe.ReplaceAllString(e.Content, ""), near[i].fact.text()) && (!endsAsAWhole(near[i].path) || how.ends) {
 				c.same = &near[i]
 				return c, nil
 			}
@@ -439,6 +457,10 @@ func (m *Manager) besides(ctx context.Context, f *facts, e MemoryEntry) (v verdi
 	m.mu.Lock()
 	cfg := m.reconcileCfg.withDefaults()
 	m.mu.Unlock()
+	if f.Mode == FactsMark { // a note is a few sentences, and each is compared
+		cfg.Candidates *= 2
+		how.may = reachOf(e)
+	}
 	how.near = append([]held{}, m.near(ctx, e, cfg.Candidates, how.may)...)
 	if endsExactly() {
 		marks, newer, err := f.endedAs(m, e, how.may)
@@ -449,10 +471,13 @@ func (m *Manager) besides(ctx context.Context, f *facts, e MemoryEntry) (v verdi
 			return says("", "", e), nil // it was so then, and is known to be over
 		}
 		how.marks = marks
+		if f.Mode == FactsMark {
+			e.frees = marks
+		}
 		same := inTheWords(how.near, e)
 		if len(same) == 0 && f.off&RuleNearRepeat == 0 {
 			for _, h := range how.near {
-				if nearSame(e.Content, h.fact.text()) {
+				if slices.Equal(plainWords(prefixRe.ReplaceAllString(e.Content, "")), plainWords(h.fact.text())) {
 					same = append(same, h)
 				}
 			}
@@ -460,6 +485,12 @@ func (m *Manager) besides(ctx context.Context, f *facts, e MemoryEntry) (v verdi
 		if v := m.again(ctx, same, e); v.do != nil {
 			return f.holding(m, v, marks), nil
 		}
+	}
+	if f.Mode == FactsMark {
+		if e.over() { // what is over ends its own words only
+			return says("", "", e), nil
+		}
+		return m.marked(ctx, f, e, how.near)
 	}
 	c, err := m.old(ctx, f, e, how)
 	if err != nil {
@@ -566,7 +597,7 @@ const toldAt = "told:"
 
 // holding has a verdict also take off the marks that say the fact ended.
 func (f *facts) holding(m *Manager, v verdict, marks []string) verdict {
-	if len(marks) == 0 {
+	if len(marks) == 0 || f.Mode == FactsMark { // there it is part of what is written: see frees
 		return v
 	}
 	after := v.after

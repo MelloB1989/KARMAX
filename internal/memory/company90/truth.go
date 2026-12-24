@@ -394,6 +394,9 @@ var endRe = regexp.MustCompile(`(?i)\b(back (at work|from)|was back|returned|aga
 // finds reports whether a value stands in a text, and whether every place it
 // stands is marked as not current.
 func (sl *Slot) finds(text, v string) (found, marked bool) {
+	if _, err := time.Parse("2006-01-02", v); err != nil && !strings.Contains(strings.ToLower(text), strings.ToLower(strings.TrimSuffix(v, " lakh"))) {
+		return false, false // most texts, and the searches are slow
+	}
 	text = strip(text)
 	locs := pattern(v).FindAllStringIndex(text, -1)
 	if len(locs) == 0 {

@@ -276,6 +276,8 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("GET /api/memory/entries", srv.appAuth(srv.handleMemoryEntries))
 	mux.HandleFunc("GET /api/memory/cleanup/question", srv.auth(srv.handleCleanupQuestion))
 	mux.HandleFunc("POST /api/memory/cleanup/answer", srv.auth(srv.handleCleanupAnswer))
+	mux.HandleFunc("GET /api/memory/marks", srv.auth(srv.handleMemoryMarks))
+	mux.HandleFunc("POST /api/memory/marks/undo", srv.auth(srv.handleUndoMarks))
 	mux.HandleFunc("GET /api/memory/graph", srv.appAuth(srv.handleMemoryGraph))
 	mux.HandleFunc("POST /api/memory/graph/rebuild", srv.auth(srv.handleRebuildGraph))
 	mux.HandleFunc("POST /api/contacts/sync", srv.appAuth(srv.handleSyncContacts))
@@ -1285,6 +1287,51 @@ func (s *Server) handleDeleteMemoryEntry(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
+// handleMemoryMarks lists what the decision model thinks of the notes, the last
+// first. Only for the operator: a mark quotes both notes.
+func (s *Server) handleMemoryMarks(w http.ResponseWriter, r *http.Request) {
+	mgr := s.memManager()
+	if mgr == nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "memory is not configured"})
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 50
+	}
+	marks, err := mgr.Marks(time.Time{}, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"marks": marks})
+}
+
+func (s *Server) handleUndoMarks(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID    string    `json:"id"`
+		Since time.Time `json:"since"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || (req.ID == "") == req.Since.IsZero() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "give an id or a time, and not both"})
+		return
+	}
+	mgr := s.memManager()
+	if mgr == nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "memory is not configured"})
+		return
+	}
+	n, err := mgr.UndoMarks(r.Context(), req.ID, req.Since)
+	if errors.Is(err, memory.ErrNoMark) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	} else if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "undone": n})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"undone": n})
+}
+
 func (s *Server) handleGetProfile(w http.ResponseWriter, r *http.Request) {
 	mgr := s.memManager()
 	if mgr == nil {
@@ -1744,6 +1791,9 @@ func (s *Server) handleLoopHealth(w http.ResponseWriter, r *http.Request) {
 			out["memory_writes"] = "could not be read: " + err.Error()
 		} else if line := writes.Line(time.Now()); line != "" {
 			out["memory_writes"] = line
+		}
+		if line := memory.MarksLine(s.store); line != "" {
+			out["memory_marks"] = line
 		}
 		if line := chatmemory.CaptureLine(s.store, time.Now()); line != "" {
 			out["memory_capture"] = line

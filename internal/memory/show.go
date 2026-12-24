@@ -138,7 +138,7 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 	for _, x := range found {
 		switch {
 		case IsFactPath(x.Entry.ID):
-		case IsLoopLogPath(x.Entry.ID) && f.off&RuleLoopLogs == 0:
+		case IsLoopLogPath(x.Entry.ID) && f.Mode != FactsMark && f.off&RuleLoopLogs == 0:
 			// What a loop did is its own log, and no memory.
 		default:
 			plain = append(plain, x)
@@ -254,6 +254,11 @@ func (m *Manager) recallFacts(ctx context.Context, f *facts, q Query, who Asker,
 				line += " (" + clipText(oneLine(w), shownText) + ")"
 			}
 			out.Results[i].set(line, "", false)
+		}
+	}
+	if f.Mode == FactsMark {
+		if err := m.mark(out.Results, who, q.Text, q.TopK); err != nil { // the notes stand without their marks
+			f.log.Warn("memory: could not read the marks", zap.Error(err))
 		}
 	}
 	if q.TopK > 0 && len(out.Results) > q.TopK {

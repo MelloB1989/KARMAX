@@ -57,9 +57,13 @@ func (s *Store) inTx(fn func(q workQuerier) error) error {
 }
 
 // AddMemoryOutbox queues a change, settles the unsaved rows it makes moot and
-// records where the fact came from and what it replaced, all or nothing.
-func (s *Store) AddMemoryOutbox(r MemoryOutboxRow, settle []string, src []MemorySourceRow, was *MemoryHistoryRow) error {
+// records where the fact came from, what it replaced and what it makes of the
+// other notes, all or nothing.
+func (s *Store) AddMemoryOutbox(r MemoryOutboxRow, settle []string, src []MemorySourceRow, was *MemoryHistoryRow, with *NoteChange) error {
 	return s.inTx(func(q workQuerier) error {
+		if err := saveNoteChange(q, with); err != nil {
+			return err
+		}
 		if err := settleOutbox(q, settle, r.CreatedAt); err != nil {
 			return err
 		}
