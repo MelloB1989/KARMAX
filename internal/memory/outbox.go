@@ -465,6 +465,51 @@ func going(rows []row) []row {
 	return slices.DeleteFunc(slices.Clone(rows), func(r row) bool { return r.Status == store.OutboxQuarantined })
 }
 
+// waits reports a removal whose fact has to stay until what takes its place is
+// in the store: a cut between the two would leave neither there. refused says
+// that it never will be.
+func (o *outbox) waits(r row) (wait, refused bool, err error) {
+	if r.entry.After == "" || r.went() {
+		return false, false, nil
+	}
+	by, err := o.db.MemoryOutboxByID(r.entry.After)
+	if err != nil || len(by) == 0 {
+		return false, false, err
+	}
+	switch by[0].Status {
+	case store.OutboxPending, store.OutboxPosted:
+		// Seen there is enough: it may take an hour more to be settled, and
+		// until then it is sent again if it goes.
+		l := o.byLocal[r.Namespace]
+		return l == nil || !l.right[r.entry.After], false, nil
+	case store.OutboxQuarantined:
+		return true, true, nil
+	}
+	return false, false, nil
+}
+
+// unheld are the rows that need not wait, and those that do, to be saved with
+// when they are looked at again.
+func (o *outbox) unheld(rows []row) (free, later []row, err error) {
+	for _, r := range rows {
+		wait, refused, err := o.waits(r)
+		switch {
+		case err != nil:
+			return nil, nil, err
+		case !wait:
+			free = append(free, r)
+			continue
+		case refused:
+			r.Status, r.DoneAt = store.OutboxQuarantined, o.now().UnixMilli()
+			r.Reason = "GitLoom refused what takes its place"
+		default:
+			r.NextAt = o.now().Add(tries(1)).UnixMilli()
+		}
+		later = append(later, r)
+	}
+	return free, later, nil
+}
+
 func forPath(rows []row, path string) []row {
 	return slices.DeleteFunc(slices.Clone(rows), func(r row) bool { return r.Path != path })
 }
@@ -795,6 +840,21 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 		return nil, err
 	}
 	rows := going(unsaved)
+	var held []row
+	if rows, held, err = o.unheld(rows); err != nil {
+		return nil, ofDB{err}
+	}
+	if len(held) > 0 {
+		if err := o.save(held); err != nil {
+			return nil, err
+		}
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	if due.ID != rows[0].ID && slices.ContainsFunc(held, func(r row) bool { return r.ID == due.ID }) {
+		due = rows[0].MemoryOutboxRow
+	}
 	raw, err := g.client.Get(cctx, due.Path, &gitloom.RecallOptions{Namespace: g.cfg.Namespace})
 	if err != nil && !isAbsent(err) {
 		return nil, o.failed(rows, err)
@@ -1524,8 +1584,57 @@ func (o *outbox) status() (OutboxStatus, error) {
 	return st, err
 }
 
-// flush sends everything that waits, now. Posted rows are left to be checked.
+// holding counts the pending removals that wait for their replacement. look
+// makes those replacements due, so that the next pass looks for them.
+func (o *outbox) holding(look bool) (n int, err error) {
+	o.step.Lock()
+	defer o.step.Unlock()
+	queues, err := o.db.MemoryOutboxQueues()
+	if err != nil {
+		return 0, err
+	}
+	for _, q := range queues {
+		rows, err := o.unsaved(q.Namespace)
+		if err != nil {
+			return 0, err
+		}
+		by := map[string]bool{}
+		for _, r := range rows {
+			if r.Status != store.OutboxPending {
+				continue
+			}
+			wait, _, err := o.waits(r)
+			if err != nil {
+				return 0, err
+			}
+			if wait {
+				n++
+				by[r.entry.After] = true
+			}
+		}
+		if !look {
+			continue
+		}
+		var due []row
+		for _, r := range rows {
+			if by[r.ID] && r.Status == store.OutboxPosted {
+				r.NextAt = o.now().UnixMilli()
+				due = append(due, r)
+			}
+		}
+		if len(due) > 0 {
+			if err := o.save(due); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return n, nil
+}
+
+// flush sends everything that waits, now. Posted rows are left to be checked,
+// and so is a removal until its replacement is: it keeps in the database.
 func (o *outbox) flush(ctx context.Context) error {
+	looked := false
 	for last, idle := -1, 0; ctx.Err() == nil; {
 		n, err := o.db.WaitingMemory()
 		if err != nil || n == 0 {
@@ -1533,6 +1642,10 @@ func (o *outbox) flush(ctx context.Context) error {
 		}
 		if idle++; n != last {
 			last, idle = n, 0
+		} else if held, err := o.holding(!looked); err != nil || held == n && looked {
+			return err
+		} else if held == n {
+			looked = true
 		}
 		if idle > flushTries+n { // rows sent one by one take a pass each
 			return fmt.Errorf("memory: %d writes are still waiting and none can be sent", n)

@@ -48,6 +48,10 @@ type MemoryEntry struct {
 	// what was held until a date.
 	ForGood bool `json:"for_good,omitempty"`
 
+	// After is the outbox row of what takes a removed fact's place: the fact
+	// stays in the store until that is seen there.
+	After string `json:"after,omitempty"`
+
 	ends  time.Time // when the document it was read from ends
 	frees []string  // the names that say it is over, which go when it is held again
 }

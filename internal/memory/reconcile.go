@@ -281,12 +281,19 @@ func (m *Manager) again(ctx context.Context, same []held, entry MemoryEntry) ver
 			}
 			old = slices.DeleteFunc(old, func(h held) bool { return h.path == own }) // it has the new end now
 		}
+		after := ""
+		switch {
+		case saved.State == SaveQueued:
+			after = saved.ID
+		case stands != nil:
+			after = m.queuedWith(stands.path, stands.fact.text())
+		}
 		for _, h := range old {
 			why := WhyUpdated
 			if entry.over() {
 				why = WhyEnded
 			}
-			if err := m.retire(ctx, h, entry, why); err != nil {
+			if err := m.retireAfter(ctx, h, entry, why, after); err != nil {
 				return saved, err
 			}
 		}
@@ -304,6 +311,34 @@ func lastTold(from []Source) (at time.Time) {
 
 // retire removes a held fact for what by says of it.
 func (m *Manager) retire(ctx context.Context, h held, by MemoryEntry, why string) error {
+	return m.retireAfter(ctx, h, by, why, "")
+}
+
+// queuedWith is the outbox row that is still to bring a fact to a document.
+func (m *Manager) queuedWith(path, text string) string {
+	m.mu.Lock()
+	remote := m.remote
+	m.mu.Unlock()
+	out := remote.outboxed()
+	if out == nil {
+		return ""
+	}
+	rows, err := out.unsavedOf(m.namespace, path)
+	if err != nil {
+		return ""
+	}
+	for _, r := range slices.Backward(rows) {
+		if r.adds() && hashesOf(r.added())[factHash(text)] {
+			return r.ID
+		}
+	}
+	return ""
+}
+
+// retireAfter is retire for a fact that another takes the place of, in a
+// document of its own: after is the outbox row that brings that one, and the
+// old one stays until the store has it.
+func (m *Manager) retireAfter(ctx context.Context, h held, by MemoryEntry, why, after string) error {
 	defer m.answers.drop()
 	m.mu.Lock()
 	remote := m.remote
@@ -315,7 +350,7 @@ func (m *Manager) retire(ctx context.Context, h held, by MemoryEntry, why string
 	}
 	if out := remote.queueing(); out != nil {
 		// As urgent as by, which was queued first.
-		_, err := out.queue(m.namespace, m.agentID, rowFact, h.path, MemoryEntry{ID: h.path, OccurredAt: by.OccurredAt}, []string{was}, past)
+		_, err := out.queue(m.namespace, m.agentID, rowFact, h.path, MemoryEntry{ID: h.path, OccurredAt: by.OccurredAt, After: after}, []string{was}, past)
 		if err == nil {
 			return nil
 		}

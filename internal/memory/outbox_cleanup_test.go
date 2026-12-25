@@ -101,6 +101,46 @@ func TestAStoreThatAppliesNothingIsToldOf(t *testing.T) {
 	t.Error("nothing arrived for two hours, and nobody was told")
 }
 
+// A fact stays until what takes its place is in the store, however long that
+// one is lost, and though removals are due: a cut in between leaves one of them.
+func TestARemovalWaitsForItsReplacement(t *testing.T) {
+	live(t)
+	l := newTrue(t)
+	r := l.r
+	const old, now = "facts/context/old.md", "facts/context/new.md"
+	l.docs[old] = &tdoc{content: kestrel}
+	l.lose = func() bool { return true }
+	id, err := r.o.queue("test-ns", "test", rowFact, now, MemoryEntry{ID: now, Role: "system", Content: "Kestrel is in Rust.", CreatedAt: r.clock.now()}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.o.queue("test-ns", "test", rowFact, old, MemoryEntry{ID: old, After: id}, []string{kestrel}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 90 {
+		r.pass()
+		r.clock.advance(time.Minute)
+		if l.get(old) == nil && l.get(now) == nil {
+			t.Fatalf("after %d minutes neither is in the store", i)
+		}
+		if i == 45 {
+			if l.get(old) == nil {
+				t.Fatal("removed while its replacement was lost")
+			}
+			l.mu.Lock()
+			l.lose = nil
+			l.mu.Unlock()
+		}
+	}
+	for range 90 {
+		r.pass()
+		r.clock.advance(time.Minute)
+	}
+	if l.get(old) != nil || l.get(now) == nil {
+		t.Errorf("the store has the old %v and the new %v", l.get(old), l.get(now))
+	}
+}
+
 // bulkLoom is a GitLoom on a clock of its own: every call takes time, a write
 // is applied later, one after the other, and a path that was removed is not
 // removed again within 5 minutes.
@@ -169,11 +209,14 @@ func (l *bulkLoom) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 	if q.Method != http.MethodGet {
 		took = time.Second
 	}
-	if !l.beside {
+	l.mu.Lock()
+	beside, during := l.beside, l.during
+	l.mu.Unlock()
+	if !beside {
 		l.clock.advance(took)
 	}
-	if l.during != nil {
-		l.during()
+	if during != nil {
+		during()
 	}
 	l.apply()
 	l.mu.Lock()
@@ -454,8 +497,11 @@ func TestACleanUpLeavesRoomForOrdinaryWrites(t *testing.T) {
 		// over while the outbox works, so they take none of its own.
 		share := max(1, int(r.clock.now().Sub(last)/(160*time.Millisecond)))
 		last = r.clock.now()
-		during, ahead := l.during, r.clock.now()
+		ahead := r.clock.now()
+		l.mu.Lock()
+		during := l.during
 		l.during, l.beside = nil, true
+		l.mu.Unlock()
 		c := cpu()
 		if feed > 0 { // no more than that wait to be sent
 			waiting, err := r.db.WaitingMemory()
@@ -472,7 +518,9 @@ func TestACleanUpLeavesRoomForOrdinaryWrites(t *testing.T) {
 			}
 		}
 		handCPU += cpu() - c
+		l.mu.Lock()
 		l.during, l.beside = during, false
+		l.mu.Unlock()
 		if rows := count(); rows > most+most/20 {
 			most, mostBytes = size()
 		}
