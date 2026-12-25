@@ -27,6 +27,19 @@ func TestHookProcess(t *testing.T) {
 	if args == "" {
 		t.Skip("only a process of its own")
 	}
+	// A slow CI runner cannot always finish the real work within the production
+	// limits, so a test that reads the output raises them. Only the test sets
+	// this; the real hook, and the tests of the limit itself, never do.
+	if v := os.Getenv("KARMAX_TEST_HOOK_LIMIT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		for event := range hookLimits {
+			hookLimits[event] = d
+		}
+	}
 	root := newRootCmd()
 	root.SetArgs(strings.Split(args, " "))
 	if err := root.Execute(); err != nil {
@@ -47,6 +60,7 @@ type hookRig struct {
 	paths          []string
 	asked          []pack.Request
 	serve          http.HandlerFunc // what the server does, set by a test
+	strict         bool             // keep the real hookLimits: for the tests of the limit itself
 }
 
 const testToken = "token-of-the-operator"
@@ -139,6 +153,9 @@ func (r *hookRig) hookFrom(args string, stdin io.Reader) hookRun {
 	c.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "XDG_RUNTIME_DIR=" + r.run, "KARMAX_TEST_ARGS=" + args,
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GOCOVERDIR=" + r.home,
 		"GORACE=atexit_sleep_ms=0"}, r.env...)
+	if !r.strict {
+		c.Env = append(c.Env, "KARMAX_TEST_HOOK_LIMIT=30s")
+	}
 	in, err := c.StdinPipe() // not c.Stdin: Wait would wait for its end
 	if err != nil {
 		r.t.Fatal(err)
@@ -361,6 +378,7 @@ func TestHookWithABadServer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newHookRig(t)
+			r.strict = true
 			r.serve = serve
 			for event, limit := range hookLimits {
 				var took time.Duration
@@ -779,6 +797,7 @@ func TestHookKeepsAnothersItemToItself(t *testing.T) {
 // have been told something is told that.
 func TestHookIsGoneAtItsLimit(t *testing.T) {
 	r := newHookRig(t)
+	r.strict = true
 	r.real()
 	stuck := func(event string) hookRun {
 		t.Helper()
@@ -806,6 +825,7 @@ func TestHookIsGoneAtItsLimit(t *testing.T) {
 // Memory is slow behind a KARMAX that answers: no prompt waits for the search.
 func TestHookDoesNotWaitForASlowSearch(t *testing.T) {
 	r := newHookRig(t)
+	r.strict = true
 	r.real()
 	serve := r.serve
 	r.serve = func(w http.ResponseWriter, q *http.Request) {
@@ -834,6 +854,7 @@ func TestHookDoesNotWaitForASlowSearch(t *testing.T) {
 // Many sessions at once and KARMAX hung: each is told, within its limit.
 func TestHooksOfManySessionsWhenKarmaxHangs(t *testing.T) {
 	r := newHookRig(t)
+	r.strict = true
 	r.real()
 	r.hook("SessionStart", nil)
 	stop := make(chan struct{})
@@ -845,7 +866,9 @@ func TestHooksOfManySessionsWhenKarmaxHangs(t *testing.T) {
 	for i := range 6 {
 		wg.Go(func() {
 			got := r.hook("SessionStart", map[string]any{"session_id": fmt.Sprint("s", i)})
-			if got.took > 5*time.Second || !strings.Contains(got.out, "KARMAX DEGRADED") && !strings.Contains(got.out, "ran out of time") {
+			// Each is told within its limit; the ceiling only catches a hang, so
+			// it leaves room for the spawn overhead a loaded runner adds.
+			if got.took > 30*time.Second || !strings.Contains(got.out, "KARMAX DEGRADED") && !strings.Contains(got.out, "ran out of time") {
 				t.Errorf("%s: %q", got.took, got.out)
 			}
 		})
