@@ -8,7 +8,8 @@ import (
 )
 
 func TestDoctorNamesTheOtherInstall(t *testing.T) {
-	got := strings.Join(workProblems(work.Status{Mode: work.Shadow, OtherInstall: "abc, since Monday"}), "\n")
+	problems, _ := workProblems(work.Status{Mode: work.Shadow, OtherInstall: "abc, since Monday"}, "")
+	got := strings.Join(problems, "\n")
 	if !strings.Contains(got, "abc, since Monday") || !strings.Contains(got, "karmax work install take") {
 		t.Errorf("%q", got)
 	}

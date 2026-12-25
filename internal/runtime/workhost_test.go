@@ -224,3 +224,16 @@ func TestEventsOfAnotherInstallArePassedOver(t *testing.T) {
 		t.Errorf("tried %d times", tried)
 	}
 }
+
+func TestNobodyToApproveIsRaisedOnlyWithWhatsApp(t *testing.T) {
+	t.Setenv("WHATSAPP_WEBHOOK_SECRET", "")
+	rt := &KarmaxRuntime{cfg: &config.KarmaxConfig{}}
+	rt.cfg.Comms.Channels = []config.ChannelConfig{{ID: "hook", Type: "webhook"}}
+	if gap := rt.approvalGap(); gap != "" {
+		t.Errorf("no WhatsApp channel, and it says %q", gap)
+	}
+	rt.cfg.Comms.Channels = append(rt.cfg.Comms.Channels, config.ChannelConfig{ID: "wa", Type: "whatsapp"})
+	if gap := rt.approvalGap(); !strings.Contains(gap, "WHATSAPP_WEBHOOK_SECRET") {
+		t.Errorf("WhatsApp without a secret, and it says %q", gap)
+	}
+}
