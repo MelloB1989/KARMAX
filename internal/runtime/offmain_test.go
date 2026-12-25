@@ -41,7 +41,7 @@ func afterRestart(t *testing.T, rt *KarmaxRuntime, id, about string) string {
 		}
 	}
 	switch {
-	case row.Attempt == 2 && told == 0:
+	case (row.Attempt == 2 || reachedLane(t, rt, id)) && told == 0:
 		return "resumed"
 	case row.Status == store.TurnOK && told == 0:
 		return "closed"
@@ -94,7 +94,7 @@ func TestOffRestartIsMainsForEveryKindOfCutTurn(t *testing.T) {
 			rt, _ := laneRuntime(t)
 			c.setup(t, rt)
 			time.Sleep(5 * time.Millisecond)
-			rt.resumeInterruptedTurns()
+			resumeStarted(t, rt)
 			for id, want := range c.want {
 				if got := afterRestart(t, rt, id, "turn "+id); got != want {
 					t.Errorf("%s: %s, main's is %s", id, got, want)
@@ -115,7 +115,7 @@ func TestTheSwitchTurnedOverOpenRows(t *testing.T) {
 		saidAt(t, rt.store, "out", "op-2", "Ten past nine.", time.Now().Add(-30*time.Second))
 		cutRow(t, rt, "fresh", "op-3", "what is on today", "")
 		time.Sleep(5 * time.Millisecond)
-		rt.resumeInterruptedTurns()
+		resumeStarted(t, rt)
 		for id, want := range map[string]string{"began": "told", "replied": "closed", "fresh": "resumed"} {
 			if got := afterRestart(t, rt, id, "turn "+id); got != want {
 				t.Errorf("%s: %s, want %s", id, got, want)
@@ -129,7 +129,7 @@ func TestTheSwitchTurnedOverOpenRows(t *testing.T) {
 		cutRow(t, rt, "replied", "op-2", "what time is it in Tokyo", "")
 		saidAt(t, rt.store, "out", "op-2", "Ten past nine.", time.Now().Add(-30*time.Second))
 		time.Sleep(5 * time.Millisecond)
-		rt.resumeInterruptedTurns()
+		resumeStarted(t, rt)
 		for id, want := range map[string]string{"fresh": "resumed", "replied": "closed"} {
 			if got := afterRestart(t, rt, id, "turn "+id); got != want {
 				t.Errorf("%s: %s, want %s", id, got, want)

@@ -552,6 +552,7 @@ func (rt *KarmaxRuntime) retryWorker(ctx context.Context) {
 			if rt.bus.Held() {
 				continue // they stay due
 			}
+			rt.tellCutShort()
 			due, err := rt.store.DueLoopRetries(time.Now())
 			if err != nil {
 				rt.log.Warn("could not read due loop retries", zap.Error(err))

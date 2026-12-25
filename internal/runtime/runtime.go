@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1476,6 +1477,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	rt.startTaskRunner(ctx)
 	rt.tellNoLogin()
 	rt.startParked(ctx)
+	rt.startOneShots(ctx)
 
 	// Now that every agent has its API session, the harness can be given one
 	// to fall back to. Wired before this point, the fallback is nil and a
@@ -1713,10 +1715,18 @@ func (rt *KarmaxRuntime) giveToAgent(a *agent.Agent, evt bus.Event) error {
 	if rt.delegationToTask(evt) {
 		return nil
 	}
+	// Deciding who acts may take a while; a turn of the same chat waits for it.
+	decided := a.Coming(evt)
+	defer decided()
 	if !rt.workActs(a, evt) {
 		// The matter's owner has it (workone.go): no turn here.
 		return nil
 	}
+	return rt.handTo(a, evt)
+}
+
+// handTo opens the turn of an event and hands the event to its agent.
+func (rt *KarmaxRuntime) handTo(a *agent.Agent, evt bus.Event) error {
 	if !rt.openTurn(evt) {
 		// Already in flight — a redelivery of something still running.
 		return nil
@@ -1724,8 +1734,9 @@ func (rt *KarmaxRuntime) giveToAgent(a *agent.Agent, evt bus.Event) error {
 	if err := a.Send(evt); err != nil {
 		// It never reached the agent, so nothing will ever finish this
 		// row. Close it here or the next restart would "resume" a turn
-		// that never started.
-		_ = rt.store.FinishAgentTurn(evt.ID, store.TurnFailed, err.Error())
+		// that never started. The bus hands it over again, and that is not
+		// another attempt at a turn that never began.
+		_ = rt.store.RefuseAgentTurn(evt.ID, err.Error())
 		return err
 	}
 	return nil
@@ -1819,9 +1830,20 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		rt.log.Warn("could not reap interrupted turns", zap.Error(err))
 		return
 	}
+	inOrder(turns)
 	tooOld := map[string][]string{} // headlines, by agent
 	cut := map[string][]string{}    // turns cut after they began to act, by agent
+	lost := map[string][]string{}   // headlines the agent could not take, by agent
+	var handOn []handing
 	defer func() {
+		for id, heads := range lost {
+			if more := len(heads) - 10; more > 0 {
+				heads = append(heads[:10], fmt.Sprintf("and %d more", more))
+			}
+			builtin.PushAppNotification(rt.store, id, "abandoned", "Not taken up again after a restart",
+				fmt.Sprintf("KARMAX stopped while these were open, and could not take them up again. Ask again for what you still want:\n%s", strings.Join(heads, "\n")))
+		}
+		rt.tellCutShort()
 		for id, lines := range cut {
 			builtin.PushAppNotification(rt.store, id, "abandoned", "Stopped in the middle of a task",
 				fmt.Sprintf("KARMAX stopped after it had begun %d turn(s). They will not be done again by themselves; check what was done, and ask again for the rest:\n%s",
@@ -1841,6 +1863,7 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 			// Only the lanes write it (agent.actsOnce), but a row of theirs is
 			// read here whichever way the switch is now.
 			if rt.turnAlreadySpoke(t) {
+				rt.leftShort(t)
 				_ = rt.store.FinishAgentTurn(t.EventID, store.TurnOK, "")
 				continue
 			}
@@ -1854,6 +1877,9 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 			continue
 		}
 		if t.Status == store.TurnDead {
+			if rt.turnAlreadySpoke(t) || t.EventKind == string(bus.EventScheduledJob) {
+				rt.leftShort(t)
+			}
 			rt.log.Error("giving up on a turn that keeps dying",
 				zap.String("event", t.EventID), zap.String("kind", t.EventKind),
 				zap.Int("attempts", t.Attempt))
@@ -1915,6 +1941,7 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 			return stale && lanesOn
 		})
 		if state == agent.LeftAnswered {
+			rt.leftShort(t)
 			rt.log.Info("not resuming a turn that already replied",
 				zap.String("event", t.EventID), zap.String("kind", t.EventKind))
 			_ = rt.store.FinishAgentTurn(t.EventID, store.TurnOK, "")
@@ -1929,12 +1956,61 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		}
 		rt.log.Info("resuming a turn the daemon died during",
 			zap.String("event", t.EventID), zap.String("kind", t.EventKind), zap.Int("attempt", t.Attempt+1))
-		if rt.openTurn(evt) {
-			if err := a.Send(evt); err != nil {
-				_ = rt.store.FinishAgentTurn(evt.ID, store.TurnFailed, err.Error())
-			}
+		handOn = append(handOn, handing{a, evt})
+	}
+	// Only once every cut turn is judged are they handed on: an answer the
+	// first of them gives, or the new start a hold writes, must not be taken
+	// for one a later turn gave before the stop (turnAlreadySpoke).
+	for _, h := range handOn {
+		// It waits its turn in the agent, behind what came before it; its row
+		// stays interrupted until then, and is marked running as it begins.
+		if err := rt.store.HoldAgentTurn(h.evt.ID); err != nil {
+			rt.log.Warn("could not journal a turn handed on", zap.String("event", h.evt.ID), zap.Error(err))
 		}
 	}
+	for _, h := range handOn {
+		evt := h.evt
+		if err := h.a.SendResumed(evt, func() bool { return rt.takeUpTurn(evt) }); err != nil {
+			rt.log.Warn("could not hand on a turn the daemon died during", zap.String("event", evt.ID), zap.Error(err))
+			_ = rt.store.FinishAgentTurn(evt.ID, store.TurnFailed, err.Error())
+			lost[h.a.Def().ID] = append(lost[h.a.Def().ID], "• "+h.a.FromWhere(evt)+": "+agent.EventHeadline(evt))
+		}
+	}
+}
+
+// handing is a cut turn a restart hands on to its agent.
+type handing struct {
+	a   *agent.Agent
+	evt bus.Event
+}
+
+// takeUpTurn marks the turn of an event a restart handed on running, as it
+// begins.
+func (rt *KarmaxRuntime) takeUpTurn(evt bus.Event) bool {
+	ok, err := rt.store.TakeUpAgentTurn(evt.ID)
+	if err != nil {
+		// As openTurn: losing the turn is worse than losing its crash-safety.
+		rt.log.Warn("could not journal a turn taken up; delivering anyway", zap.String("event", evt.ID), zap.Error(err))
+		return true
+	}
+	return ok
+}
+
+// inOrder sorts cut turns by when their events came. The journal's order is
+// when each turn last began, and a turn that waited behind others through a
+// second kill began later than the one cut while it waited, though its event
+// came after.
+func inOrder(turns []store.AgentTurn) {
+	at := make(map[string]time.Time, len(turns))
+	for _, t := range turns {
+		var evt bus.Event
+		if json.Unmarshal([]byte(t.EventJSON), &evt) == nil && !evt.Timestamp.IsZero() {
+			at[t.EventID] = evt.Timestamp
+		} else {
+			at[t.EventID] = t.StartedAt
+		}
+	}
+	sort.SliceStable(turns, func(i, j int) bool { return at[turns[i].EventID].Before(at[turns[j].EventID]) })
 }
 
 // maxTurnAttempts bounds how many restarts one event may survive: a turn that
@@ -2219,6 +2295,33 @@ func unconfiguredChannel(log *zap.Logger, id, kind string, tokens ...string) boo
 		return true
 	}
 	return false
+}
+
+// leftShort notes a cut turn that had spoken and is not run again, so that its
+// asker is told if that was no answer (agent.LeftShort).
+func (rt *KarmaxRuntime) leftShort(t store.AgentTurn) {
+	var evt bus.Event
+	err := json.Unmarshal([]byte(t.EventJSON), &evt)
+	if err == nil {
+		err = agent.LeftShort(rt.store, t.AgentID, []bus.Event{evt})
+	}
+	if err != nil {
+		rt.log.Warn("could not note a question that was cut off", zap.String("event", t.EventID), zap.Error(err))
+	}
+}
+
+// tellCutShort tells those whose question a restart cut off, or has today's
+// route take up what an owner left.
+func (rt *KarmaxRuntime) tellCutShort() {
+	if rt.agents == nil {
+		return
+	}
+	agent.TellCutShort(rt.store, rt.agents.Get, func(event string, turns []string) error {
+		if !rt.oneActor() {
+			return nil
+		}
+		return rt.workDesk().CutShort(rt.workCtx(), event, turns)
+	}, rt.log)
 }
 
 // turnAlreadySpoke reports whether this turn put a message in the chat it was

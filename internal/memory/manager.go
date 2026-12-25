@@ -261,7 +261,7 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 // masked is a text without the credentials in it. What may be one and may as
 // well be ordinary stays, and is only told of.
 func (m *Manager) masked(text string) string {
-	text = safety.Mask(m.asWritten(text))
+	text = safety.Mask(withoutLive(m.asWritten(text)))
 	if found := safety.Suspected(text); len(found) > 0 {
 		m.log.Info("memory: a fact holds what may be a credential; it is kept as it is", zap.Strings("rules", found))
 	}
@@ -273,7 +273,11 @@ func (m *Manager) checkText(e *MemoryEntry) error {
 	if err := safety.CheckWrite(e.Content); err != nil {
 		return err
 	}
-	e.Content = m.masked(e.Content)
+	text := m.masked(e.Content)
+	if text == "" && e.Content != "" {
+		return errOnlyLive
+	}
+	e.Content = text
 	e.Tags = slices.Clone(e.Tags)
 	for i := range e.Tags {
 		e.Tags[i] = safety.Mask(e.Tags[i])

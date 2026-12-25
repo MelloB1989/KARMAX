@@ -15,4 +15,6 @@ type ScheduledJob struct {
 	NextRun  *time.Time     `json:"next_run,omitempty"`
 	RunCount int64          `json:"run_count"`
 	CatchUp  bool           `json:"catch_up"`
+	// Mark is what is known of a job whose cron names one date (Mark*).
+	Mark string `json:"mark,omitempty"`
 }

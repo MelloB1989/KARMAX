@@ -274,6 +274,8 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("POST /api/notifications/{id}/read", srv.appAuth(srv.handleReadNotification))
 	mux.HandleFunc("GET /api/activity", srv.appAuth(srv.handleActivity))
 	mux.HandleFunc("POST /api/jobs/{id}/run", srv.auth(srv.handleRunJob))
+	mux.HandleFunc("POST /api/jobs/{id}/yearly", srv.auth(srv.handleSettleJob((*scheduler.Scheduler).KeepYearly)))
+	mux.HandleFunc("POST /api/jobs/{id}/retire", srv.auth(srv.handleSettleJob((*scheduler.Scheduler).Retire)))
 	mux.HandleFunc("POST /api/loops/{name}/run", srv.auth(srv.handleRunLoop))
 	mux.HandleFunc("POST /api/loops/{name}/enable", srv.auth(srv.handleEnableLoop))
 	mux.HandleFunc("POST /api/loops/{name}/disable", srv.auth(srv.handleDisableLoop))
@@ -1354,6 +1356,18 @@ func (s *Server) handleRunJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ran": id})
+}
+
+// handleSettleJob takes the operator's word on a job that names one date.
+func (s *Server) handleSettleJob(settle func(*scheduler.Scheduler, string) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if err := settle(s.scheduler, id); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"job": id})
+	}
 }
 
 // handleListLoops returns the loops actually running in this daemon.

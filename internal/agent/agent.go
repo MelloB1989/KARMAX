@@ -1028,6 +1028,30 @@ func (a *Agent) Send(e bus.Event) error {
 	return nil
 }
 
+// SendResumed hands this agent a turn a restart took up. It waits its turn
+// behind what came before it, however many there are, and newer messages wait
+// behind it; open is called as its turn begins (it marks the journal's row
+// running), and the event is let go when open says no. Its row stays as the
+// restart left it until then, so another kill takes it up again.
+func (a *Agent) SendResumed(e bus.Event, open func() bool) error {
+	a.mu.RLock()
+	if l := a.lanes; l != nil {
+		a.mu.RUnlock()
+		if !open() {
+			return nil
+		}
+		return l.accept(e)
+	}
+	defer a.mu.RUnlock()
+	boxes, shadow := a.boxes, a.shadow
+	if boxes == nil {
+		return fmt.Errorf("agent %s is not running", a.def.ID)
+	}
+	shadow.arrived(e)
+	boxes.deliverResumed(e, open)
+	return nil
+}
+
 func (a *Agent) Snapshot() AgentSnapshot {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -1241,6 +1265,7 @@ func (a *Agent) turnFailed(in turnInput, evt bus.Event, started time.Time, err e
 	streak := a.recordEventError(in.set.ctx, err)
 	a.log.Error("event handling failed", zap.Error(err))
 	a.afterFailedTurn(in, evt, started, err)
+	a.cutOwner(evt, in.events)
 	_ = a.bus.Publish(bus.NewEvent(bus.EventAgentFailed, a.def.ID, map[string]any{
 		"error":              err.Error(),
 		"consecutive_errors": streak,
@@ -1635,6 +1660,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		}
 		a.leaveSession(in.batch)
 		in.work.modelDone()
+		a.saidAll(evt, in.events)
 
 		// Log response length for diagnostics
 		a.log.Debug("LLM response received",

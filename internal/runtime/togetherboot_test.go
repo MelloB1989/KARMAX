@@ -120,12 +120,14 @@ func TestEverythingOffIsAsIntegrationWas(t *testing.T) {
 }
 
 // mergedRoutes are the routes own-sessions brings, from track Q, the one
-// routing-3 brings (settle) and the two of the memory marks, that the runtime registers whatever its switches say. With them off each answers
+// routing-3 brings (settle), the two of the memory marks and the two that settle a job on one date, that the runtime registers whatever its switches say. With them off each answers
 // that it is off or not wired, and changes nothing (see the report).
 var mergedRoutes = []string{
 	"GET /api/jev",                // the decision model's statistics, read only
 	"GET /api/memory/marks",       // memory marks: the operator's list, empty when none was ever made
 	"POST /api/memory/marks/undo", // memory marks: takes one back, 404 when there is none; the operator's token only
+	"POST /api/jobs/{id}/retire",  // one-time jobs: ends one, 400 when there is none
+	"POST /api/jobs/{id}/yearly",  // one-time jobs: keeps one as yearly, 400 when there is none
 	"GET /api/work/routes",        // routing review; behind workAuth, off with KARMAX_WORK
 	"POST /api/work/dismiss",      // work API; off with KARMAX_WORK
 	"POST /api/work/install/take", // work API; off with KARMAX_WORK

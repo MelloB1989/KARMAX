@@ -155,8 +155,26 @@ func newSchedulerCmd() *cobra.Command {
 				return nil
 			},
 		},
+		settleJobCmd("yearly", "Keep a job that names one date: it is meant to run every year"),
+		settleJobCmd("retire", "End a job that names one date: it was meant to run once"),
 	)
 	return cmd
+}
+
+func settleJobCmd(what, short string) *cobra.Command {
+	return &cobra.Command{
+		Use:   what + " <id>",
+		Short: short,
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			out, err := apiPOST("/api/jobs/" + url.PathEscape(args[0]) + "/" + what)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%s: %s\n", what, asStr(out["job"]))
+			return nil
+		},
+	}
 }
 
 func newWebhookCmd() *cobra.Command {

@@ -221,7 +221,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 - **On:** KARMAX keeps who said what as separate claims and works out what is true from them. Values: `on` (or `1`, `true`, `yes`); `told` (also uses a fact wherever every reader was told it); `mark` (notes stay as written, but notes they make out of date are marked and ended, and near repeats are not kept). Unset or the off words are off; any other value is off, with the start warning. Restart.
 - **First:** A model to read notes, and GitLoom (facts go through the outbox). The `memory_tellings`, `memory_values`, `memory_names`, `memory_rooms`, `memory_said` and `memory_marks` tables come from migrations and stay empty until this is on.
-- **With:** Turns on the same fact comparing as `KARMAX_MEMORY_RECONCILE`, exact ends, and the outbox sender even when `KARMAX_MEMORY_OUTBOX` is off. In `on` and `told`, chat memory learns claims instead of notes. Needed by `KARMAX_COMMS_REVISIONS` to revise memory.
+- **With:** Turns on the same fact comparing as `KARMAX_MEMORY_RECONCILE`, exact ends, and the outbox sender even when `KARMAX_MEMORY_OUTBOX` is off. In `on` and `told`, chat memory learns claims instead of notes, and the memory rule is strict whatever `KARMAX_MEMORY_SCOPES` says; `mark` leaves that as it is set. Needed by `KARMAX_COMMS_REVISIONS` to revise memory.
 - **Check:** `karmax memory marks` (and `karmax memory marks undo`). Logs `memory: a claim is not kept` and `memory: could not settle open facts`.
 - **Open rows:** When on, the six tables, `memory_outbox` and `memory_history` fill. When turned off, the tables stay, notes already ended stay ended, and rows left in the outbox are still sent.
 - **Back:** Unset and restart. Tables and ends already written stay.

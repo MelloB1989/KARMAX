@@ -3,11 +3,13 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
@@ -18,7 +20,9 @@ func laneRuntime(t *testing.T) (*KarmaxRuntime, *agent.Agent) {
 	t.Helper()
 	rt := loopRuntime(t)
 	rt.agents = agent.NewRegistry(bus.NewLog(rt.store, "", zap.NewNop()), rt.store, zap.NewNop())
-	a, err := rt.agents.Register(agent.AgentDef{ID: "a"}, nil, nil, nil)
+	// A memory, or a turn it takes (resumeStarted) dies on the nil one.
+	mem := memory.NewManager("a", "a", filepath.Join(t.TempDir(), "memory"), rt.store, zap.NewNop())
+	a, err := rt.agents.Register(agent.AgentDef{ID: "a"}, mem, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +54,7 @@ func must(t *testing.T, err error) {
 
 // Switched off and started once: what waited in a lane is resumed.
 func TestWhatLanesHandBackIsResumed(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "")
 	rt, _ := laneRuntime(t)
 	e, raw := answeredAnHourBefore(t, rt, "e1")
 	_, err := rt.store.StartAgentTurn(store.AgentTurn{ID: "t", AgentID: "a", EventID: e.ID, EventKind: string(e.Kind), EventJSON: raw, Attempt: 1})
@@ -60,7 +65,7 @@ func TestWhatLanesHandBackIsResumed(t *testing.T) {
 		t.Fatal(n, err)
 	}
 	time.Sleep(5 * time.Millisecond)
-	rt.resumeInterruptedTurns()
+	resumeStarted(t, rt)
 	if row, _, _ := rt.store.AgentTurnByEvent(e.ID); row.Attempt != 2 {
 		t.Fatalf("not resumed: %+v", row)
 	}

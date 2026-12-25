@@ -37,19 +37,23 @@ const (
 const turnOverWait = time.Minute
 
 // letter is an event in a mailbox. cut: a turn over it began and was cut off,
-// so taking it up is another attempt.
+// so taking it up is another attempt. open, when set, is called as its turn
+// is about to begin, and the letter is let go when it says no: a turn a
+// restart took up waits in the journal until then (Agent.SendResumed).
 type letter struct {
-	evt bus.Event
-	cut bool
+	evt  bus.Event
+	cut  bool
+	open func() bool
 }
 
 // mailbox is one conversation. It outlives a run: the next one takes it over
 // with what is in it and with the turn still at work on it.
 type mailbox struct {
-	mu    sync.Mutex
-	queue []letter
-	wake  chan struct{} // something is in the queue
-	turn  chan struct{} // full while a turn of this conversation is at work
+	mu      sync.Mutex
+	queue   []letter
+	resumed int           // letters in the queue with open set: they do not count against mailboxDepth
+	wake    chan struct{} // something is in the queue
+	turn    chan struct{} // full while a turn of this conversation is at work
 }
 
 func newMailbox() *mailbox {
@@ -66,12 +70,22 @@ func (b *mailbox) signal() {
 func (b *mailbox) add(e bus.Event) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(b.queue) >= mailboxDepth {
+	if len(b.queue)-b.resumed >= mailboxDepth {
 		return false
 	}
 	b.queue = append(b.queue, letter{evt: e})
 	b.signal()
 	return true
+}
+
+// addResumed puts a turn a restart took up at the end of the queue, however
+// full it is: the journal holds it already, and a later message waits behind it.
+func (b *mailbox) addResumed(e bus.Event, open func() bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.queue = append(b.queue, letter{evt: e, open: open})
+	b.resumed++
+	b.signal()
 }
 
 // putBack returns an event to the head of the queue: it came before the rest.
@@ -90,6 +104,9 @@ func (b *mailbox) next() (letter, bool) {
 	}
 	w := b.queue[0]
 	b.queue = b.queue[1:]
+	if w.open != nil {
+		b.resumed--
+	}
 	return w, true
 }
 
@@ -147,6 +164,23 @@ func (m *mailboxes) deliver(e bus.Event) bool {
 	return box.add(e)
 }
 
+// deliverResumed is deliver for a turn a restart took up. It is never refused:
+// how many there are is bounded by what the journal held, and the cap on
+// conversations is no reason to drop one.
+func (m *mailboxes) deliverResumed(e bus.Event, open func() bool) {
+	key := conversationKey(e)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	box, ok := m.boxes[key]
+	if !ok {
+		box = newMailbox()
+		m.boxes[key] = box
+		go m.work(key, box)
+	}
+	box.addResumed(e, open)
+}
+
 func (m *mailboxes) work(key string, box *mailbox) {
 	idle := time.NewTimer(idleTimeout)
 	defer idle.Stop()
@@ -202,7 +236,8 @@ func (m *mailboxes) work(key string, box *mailbox) {
 			}
 		}
 		if m.ctx.Err() == nil {
-			if w, ok := box.next(); ok {
+			if w, ok := box.next(); ok && (w.open == nil || w.open()) {
+				w.open = nil
 				if back := m.handler(w); back != nil {
 					box.putBack(*back)
 				}

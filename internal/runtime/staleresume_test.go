@@ -28,13 +28,13 @@ func TestARestartTakesUpNothingTooOldToAnswer(t *testing.T) {
 	left("older", bus.EventCommsMessage, 5*time.Hour, "asked before that")
 	left("job", bus.EventScheduledJob, 3*time.Hour, "a job of this morning")
 
-	rt.resumeInterruptedTurns()
+	resumeStarted(t, rt)
 
 	for id, resumed := range map[string]bool{"fresh": true, "job": true, "old": false, "older": false} {
 		row, _, err := rt.store.AgentTurnByEvent(id)
 		must(t, err)
-		if got := row.Attempt == 2; got != resumed {
-			t.Errorf("%s resumed: %v, want %v", id, got, resumed)
+		if got := row.Attempt == 2 || reachedLane(t, rt, id); got != resumed {
+			t.Errorf("%s resumed: %v, want %v: %+v", id, got, resumed, row)
 		}
 		if !resumed && (row.Status != store.TurnFailed || !strings.Contains(row.Error, "too old")) {
 			t.Errorf("%s is closed as %s: %q", id, row.Status, row.Error)
@@ -71,7 +71,7 @@ func TestWithoutLanesARestartTakesUpAnOldMessage(t *testing.T) {
 				EventJSON: string(raw), Attempt: 1, StartedAt: e.Timestamp})
 			must(t, err)
 
-			rt.resumeInterruptedTurns()
+			resumeStarted(t, rt)
 
 			row, _, err := rt.store.AgentTurnByEvent(e.ID)
 			must(t, err)

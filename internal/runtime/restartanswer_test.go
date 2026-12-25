@@ -72,13 +72,13 @@ func TestARestartClosesOnlyWhatWasAnswered(t *testing.T) {
 					saidAt(t, rt.store, chat+at(s).String(), chat, "an answer", at(s))
 				}
 			}
-			rt.resumeInterruptedTurns()
+			resumeStarted(t, rt)
 			for id, want := range c.resumed {
 				row, _, err := rt.store.AgentTurnByEvent(id)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := row.Attempt == 2; got != want {
+				if got := row.Attempt == 2 || reachedLane(t, rt, id); got != want {
 					t.Errorf("%s resumed: %v, want %v (its row says %q)", id, got, want, row.Status)
 				}
 			}

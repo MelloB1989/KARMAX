@@ -180,6 +180,8 @@ func viewsOf(events []bus.Event) []eventView {
 			if id := messageID(e); id != "" {
 				byID[inChat(e, id)] = i
 			}
+		} else if v.rev.Kind == comms.RevisionDeleted && v.rev.Of != "" && v.rev.Of == messageID(e) {
+			v.deleted = true // deleted while it waited: see standing
 		} else if at, ok := byID[inChat(e, v.rev.Of)]; ok && v.rev.Of != "" {
 			v.of = at
 			switch v.rev.Kind {
@@ -199,7 +201,7 @@ func viewsOf(events []bus.Event) []eventView {
 func nothingLeft(events []bus.Event) bool {
 	undone := false
 	for _, v := range viewsOf(events) {
-		if v.live() || (v.of < 0 && v.rev.Kind != comms.RevisionNew) {
+		if v.live() || (!v.deleted && v.of < 0 && v.rev.Kind != comms.RevisionNew) {
 			return false
 		}
 		undone = undone || v.deleted

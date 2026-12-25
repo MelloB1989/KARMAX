@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/recipes"
+	"github.com/MelloB1989/karmax/internal/scheduler"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -95,6 +96,7 @@ func (t *RecipeTool) Manifest() tools.ToolManifest {
 				"action": {"type": "string", "enum": ["list", "read", "check", "write", "run", "test", "delete"], "description": "'check' validates without saving; 'write' validates AND saves; 'test' executes an installed recipe once, for real (it sends what it sends), waits, and reports what happened; 'run' only starts it."},
 				"name": {"type": "string", "description": "Recipe name, e.g. 'morning-brief'. Becomes <name>.yaml."},
 				"content": {"type": "string", "description": "For 'check' and 'write': the full recipe YAML."},
+				"yearly": {"type": "boolean", "description": "For 'check' and 'write': true says that a schedule naming one day of one month is meant to come back every year."},
 				"timeout_seconds": {"type": "integer", "description": "For 'test': stop the run after this long. Default 300, at most 840."}
 			},
 			"required": ["action"]
@@ -150,6 +152,10 @@ func (t *RecipeTool) Execute(ctx context.Context, input map[string]any) (tools.T
 		r, err := recipes.Parse(filepath.Join(dir, name+".yaml"), []byte(content))
 		if err != nil {
 			return tools.ErrorResult(fmt.Errorf("%s is not a valid recipe: %s", name, describeRecipeError(err))), nil
+		}
+		if yearly, _ := input["yearly"].(bool); !yearly && scheduler.PinnedToOneDate(r.On.Schedule) {
+			return tools.ErrorResult(fmt.Errorf("nothing was saved: the schedule %q names one date, so the recipe would run every year on it. "+
+				"For a single run use scheduler.add with at; if every year is meant, call again with yearly: true", r.On.Schedule)), nil
 		}
 		if action == "check" {
 			return tools.SuccessResult(map[string]any{

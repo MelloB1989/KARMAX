@@ -91,8 +91,8 @@ func (f *ManagerFactory) settle(m *Manager) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.notes, m.reconcile, m.reconcileCfg, m.scopes, m.facts = f.notes, f.reconcile, f.reconcileCfg, f.scopes, f.facts
-	if f.facts.on() {
-		m.scopes = ScopesOn // who was told is part of these rules, for every memory
+	if f.facts.on() && f.facts.Mode.Learns() {
+		m.scopes = ScopesOn // who was told is part of these rules, for every memory; mark only adds to notes
 	}
 	m.howtos = f.howtos
 	if m.remote != nil {
