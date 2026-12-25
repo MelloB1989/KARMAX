@@ -1,0 +1,272 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karma/ai/jev"
+	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/reflex"
+	"github.com/MelloB1989/karmax/internal/store"
+	"go.uber.org/zap"
+)
+
+// unanswered is a word the fake decision model never answers about.
+const unanswered = "zulu"
+
+// fakeModel is the decision model behind a real reflex client. As it is set:
+// "down", every call fails; "mixed", a message with the word unanswered gets
+// no answer and any other is new work; "back", every message joins the first
+// item it is shown.
+type fakeModel struct {
+	mu   sync.Mutex
+	mode string
+}
+
+func (m *fakeModel) set(mode string) {
+	m.mu.Lock()
+	m.mode = mode
+	m.mu.Unlock()
+}
+
+func (m *fakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		State     json.RawMessage            `json:"state"`
+		Questions map[string]json.RawMessage `json:"questions"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	m.mu.Lock()
+	mode := m.mode
+	m.mu.Unlock()
+	if mode == "down" || mode == "mixed" && strings.Contains(string(req.State), unanswered) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	join := mode == "back" && req.Questions["A"] != nil
+	answers := jev.Answers{}
+	for id := range req.Questions {
+		switch {
+		case id == "item" && join:
+			answers[id] = jev.Answer{Type: jev.TypeChoice, Choice: "A", Confidence: 0.95, Probabilities: map[string]float64{"A": 0.95, "new": 0.05}}
+		case id == "item":
+			answers[id] = jev.Answer{Type: jev.TypeChoice, Choice: "new", Confidence: 0.95, Probabilities: map[string]float64{"new": 0.95}}
+		case id == "A" && join:
+			answers[id] = jev.Answer{Type: jev.TypeNoul, Noul: 0.95}
+		default:
+			answers[id] = jev.Answer{Type: jev.TypeNoul, Noul: 0.02}
+		}
+	}
+	body, _ := json.Marshal(jev.Result{Model: "jev-test", Answers: answers})
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(body)
+}
+
+// burst is the real router, record of work (one actor, claims enforced) and
+// one agent, with the decision model as model says: "no key" (none set), or
+// a fakeModel's mode.
+type burst struct {
+	rt    *KarmaxRuntime
+	s     *hookSender
+	model *fakeModel
+	a     *agent.Agent
+	end   context.CancelFunc
+	ids   map[string]string // by text
+}
+
+func newBurst(t *testing.T, model string) *burst {
+	t.Helper()
+	t.Setenv("KARMAX_COALESCE", "2s")
+	t.Setenv("KARMAX_WORK_SESSIONS", "2")
+	b := &burst{rt: newClaims(t, "on", "1").rt, s: &hookSender{in: make(chan struct{}, 50)}, ids: map[string]string{}}
+	if model != "no key" {
+		b.model = &fakeModel{mode: model}
+		srv := httptest.NewServer(b.model)
+		t.Cleanup(srv.Close)
+		ev, err := reflex.New(reflex.Config{Enabled: true, APIKey: "test-key", BaseURL: srv.URL, Timeout: 2 * time.Second}, zap.NewNop())
+		must(t, err)
+		b.rt.reflex = ev
+	}
+	b.rt.routedKinds = []bus.EventKind{bus.EventCommsMessage}
+	b.start(t)
+	return b
+}
+
+// start is a start of KARMAX: its agent, the record's router and the agents'.
+func (b *burst) start(t *testing.T) {
+	t.Helper()
+	ctx, end := context.WithCancel(t.Context())
+	b.end = end
+	b.rt.agents = agent.NewRegistry(b.rt.bus, b.rt.store, zap.NewNop())
+	a, err := b.rt.agents.Register(agent.AgentDef{ID: "a", Name: "A", Provider: "none", Model: "none"},
+		memory.NewManager("a", "a", filepath.Join(t.TempDir(), "memory"), b.rt.store, zap.NewNop()), nil, nil)
+	must(t, err)
+	a.SetHarnessBrain(agent.NewHarnessBrain(b.s, "agent:a", "orchestrator", nil))
+	b.a = a
+	b.rt.startWork(ctx)
+	must(t, a.Start(ctx))
+	t.Cleanup(func() { _ = a.Stop() })
+	b.rt.startAgentRouter(ctx)
+}
+
+func (b *burst) stop(t *testing.T) {
+	t.Helper()
+	must(t, b.a.Stop())
+	b.end()
+}
+
+var burstN int
+
+// say publishes a message of one person in one chat, a group when the chat is
+// not the person's own.
+func (b *burst) say(t *testing.T, chat, who, text string) {
+	t.Helper()
+	burstN++
+	audience := comms.AudienceDM
+	if chat != who {
+		audience = comms.AudienceGroup
+	}
+	e := bus.WithConversation(bus.NewEvent(bus.EventCommsMessage, "a", map[string]any{
+		"karmax_channel_id": "wa", "channel_type": "whatsapp", "channel_id": chat, "is_group": chat != who,
+		"sender_id": who, "sender_name": who, "content": text, "message_id": fmt.Sprintf("m%d", burstN),
+		comms.PayloadAccount: "wa", comms.PayloadAudience: string(audience),
+	}), bus.Conversation{Channel: "whatsapp", ID: "wa/" + chat, Person: who})
+	b.ids[text] = e.ID
+	must(t, b.rt.bus.Publish(e))
+}
+
+// turns waits until no turn has started for quiet, and returns them all.
+func (b *burst) turns(t *testing.T, quiet time.Duration) []string {
+	t.Helper()
+	for {
+		select {
+		case <-b.s.in:
+		case <-time.After(quiet):
+			b.s.mu.Lock()
+			defer b.s.mu.Unlock()
+			return append([]string(nil), b.s.turns...)
+		}
+	}
+}
+
+// heldAs checks the turns are these groups of messages: each group one turn
+// of its own (one batch) and nothing else, and every message done with: its
+// turn ended well and its lane holds nothing open.
+func (b *burst) heldAs(t *testing.T, turns []string, groups ...[]string) {
+	t.Helper()
+	if len(turns) != len(groups) {
+		t.Errorf("%d turns, want %d", len(turns), len(groups))
+	}
+	seen := map[string]int{} // a batch, by the group it holds
+	for i, g := range groups {
+		for _, text := range g {
+			id := b.ids[text]
+			var batch string
+			var open int
+			must(t, b.rt.store.DB().QueryRow(`SELECT batch_id, status = 'open' FROM lane_events WHERE event_id = ?`, id).Scan(&batch, &open))
+			if open != 0 || batch == "" {
+				t.Errorf("%q is still open in its lane (batch %q)", text, batch)
+			}
+			if j, ok := seen[batch]; ok && j != i {
+				t.Errorf("%q is in the turn of group %d, want group %d", text, j, i)
+			}
+			seen[batch] = i
+			if tn, found, err := b.rt.store.AgentTurnByEvent(id); err != nil || !found || tn.Status != store.TurnOK {
+				t.Errorf("%q: its turn is %q (found %v, %v)", text, tn.Status, found, err)
+			}
+		}
+	}
+	if len(seen) != len(groups) {
+		t.Errorf("the messages are in %d turns, want %d", len(seen), len(groups))
+	}
+}
+
+// Three quick messages of one person while the decision model does not
+// answer: each is put on an item of its own, as nothing says they are one
+// matter, yet they are one turn, as they are with the record of work off.
+// When the model is back and puts them on one item later, nobody answers
+// them again.
+func TestAModelThatDoesNotAnswerSplitsNoBurst(t *testing.T) {
+	for _, model := range []string{"no key", "down"} {
+		t.Run(model, func(t *testing.T) {
+			b := newBurst(t, model)
+			texts := []string{"the alpha part", "the bravo part", "the charlie part"}
+			for _, text := range texts {
+				b.say(t, "p1", "p1", text)
+				time.Sleep(300 * time.Millisecond)
+			}
+			b.heldAs(t, b.turns(t, 6*time.Second), texts)
+			if b.model == nil {
+				return
+			}
+			b.model.set("back")
+			b.heldAs(t, b.turns(t, 45*time.Second), texts)
+		})
+	}
+}
+
+// What the model did put on other work keeps a turn of its own; a message it
+// did not answer about parts no burst, before or after one it did.
+func TestOnlyADecidedMessageHasATurnOfItsOwn(t *testing.T) {
+	undecided := func(s string) string { return s + " " + unanswered }
+	for name, c := range map[string]struct {
+		texts  []string
+		groups [][]string
+	}{
+		"undecided, then decided": {[]string{undecided("the alpha part"), "the bravo part"},
+			[][]string{{undecided("the alpha part"), "the bravo part"}}},
+		"decided, then undecided": {[]string{"the alpha part", undecided("the bravo part")},
+			[][]string{{"the alpha part", undecided("the bravo part")}}},
+		"decided, undecided, decided": {[]string{"the alpha part", undecided("the bravo part"), "the charlie part"},
+			[][]string{{"the alpha part", undecided("the bravo part")}, {"the charlie part"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBurst(t, "mixed")
+			for _, text := range c.texts {
+				b.say(t, "p1", "p1", text)
+				time.Sleep(300 * time.Millisecond)
+			}
+			b.heldAs(t, b.turns(t, 6*time.Second), c.groups...)
+		})
+	}
+}
+
+// Two people writing at once in one group while the model does not answer:
+// each gets one turn, of their own messages.
+func TestTwoPeopleInOneGroupEachGetOneTurnWithoutTheModel(t *testing.T) {
+	b := newBurst(t, "down")
+	for _, s := range [][2]string{{"p1", "the alpha part"}, {"p2", "the bravo part"}, {"p1", "the charlie part"}, {"p2", "the delta part"}} {
+		b.say(t, "group-1", s[0], s[1])
+		time.Sleep(300 * time.Millisecond)
+	}
+	turns := b.turns(t, 6*time.Second)
+	first, second := []string{"the alpha part", "the charlie part"}, []string{"the bravo part", "the delta part"}
+	if len(turns) == 2 && !strings.Contains(turns[0], "the alpha part") {
+		first, second = second, first
+	}
+	b.heldAs(t, turns, first, second)
+}
+
+// A burst that a restart cuts in two, while the model does not answer: what
+// came before the stop and what came after are one turn, answered once.
+func TestABurstAcrossARestartWithoutTheModelIsAnsweredOnce(t *testing.T) {
+	b := newBurst(t, "down")
+	b.say(t, "p1", "p1", "the alpha part")
+	time.Sleep(300 * time.Millisecond)
+	b.stop(t)
+	b.start(t)
+	b.say(t, "p1", "p1", "the bravo part")
+	time.Sleep(300 * time.Millisecond)
+	b.say(t, "p1", "p1", "the charlie part")
+	b.heldAs(t, b.turns(t, 6*time.Second), []string{"the alpha part", "the bravo part", "the charlie part"})
+}
