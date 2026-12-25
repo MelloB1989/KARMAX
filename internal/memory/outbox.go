@@ -269,8 +269,37 @@ func (o *outbox) queueWith(namespace, agentID, kind, path string, e MemoryEntry,
 		return "", err
 	}
 	o.add(later, moot)
+	if len(moot) > 0 {
+		if err := o.waitFor(namespace, moot, r.ID); err != nil {
+			o.log.Warn("memory: a removal may not wait for what now takes its place", zap.Error(err))
+		}
+	}
 	o.wakeUp()
 	return r.ID, nil
+}
+
+// waitFor has the removals that wait for one of the rows id makes moot wait
+// for id instead: it brings their fact now (see waits). Were they left to wait
+// for a row that is settled, they would go before anything takes their place.
+func (o *outbox) waitFor(namespace string, moot []string, id string) error {
+	rows, err := o.unsaved(namespace)
+	if err != nil {
+		return err
+	}
+	var redo []row
+	for _, u := range rows {
+		if u.entry.After == "" || !slices.Contains(moot, u.entry.After) {
+			continue
+		}
+		u.entry.After = id
+		entry, err := json.Marshal(u.entry)
+		if err != nil {
+			return err
+		}
+		u.Entry = string(entry)
+		redo = append(redo, u)
+	}
+	return o.save(redo)
 }
 
 // queuedNow tells the sender and the readers that something was queued.
