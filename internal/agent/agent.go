@@ -60,6 +60,7 @@ type Agent struct {
 	answering bool                                    // matter.go
 	laneDeps  laneDeps
 	shadow    *laneShadow // see laneshadow.go; nil is none
+	early     comingEarly // lanecoming.go
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -260,6 +261,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.status = StatusRunning
 	a.paused = false
 	a.mu.Unlock()
+	a.takeEarly()
 
 	// Initialize multi-model architecture
 	built, err := a.buildModels()
