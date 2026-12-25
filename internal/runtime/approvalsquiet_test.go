@@ -124,12 +124,12 @@ func TestNoRecentQuestionNoMessageButTheOneLine(t *testing.T) {
 // told how many.
 func TestTheOperatorDropsTheOldQuestions(t *testing.T) {
 	c, recent := quietStore(t)
-	c.m.dropOld("drop old ones please")
+	c.m.dropOld(operatorAnswer{text: "drop old ones please"})
 	if p := c.get("q000"); p.Status != "pending" {
 		t.Fatalf("other words closed them: %s", p.Status)
 	}
 	c.sent = nil
-	if n := c.m.dropOld("Drop the old questions."); n != 143 {
+	if n := c.m.dropOld(operatorAnswer{text: "Drop the old questions."}); n != 143 {
 		t.Errorf("dropped %d", n)
 	}
 	if len(c.sent) != 1 || !strings.Contains(c.sent[0], "143") {

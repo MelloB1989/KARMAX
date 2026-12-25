@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,7 +28,6 @@ import (
 	"github.com/MelloB1989/karmax/internal/withheld"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
-	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -80,11 +80,18 @@ type operatorMirror struct {
 
 	mu       sync.Mutex
 	inFlight map[string]int
+	// here holds the approvals this process has in hand: shown as they were
+	// raised, being shown, or kept off the chat by the policy. What a start
+	// or the look every nextWaitingEvery finds pending, recent and not here
+	// is asked again.
+	here map[string]bool
+	// listedHere is set once this process sent a list of approvals.
+	listedHere bool
 }
 
 func newOperatorMirror(log *zap.Logger, send func(string) error,
 	decide func(context.Context, any, loopkit.Questions) (*loopkit.Decision, error), p policy.Policy) *operatorMirror {
-	return &operatorMirror{log: log, send: send, decide: decide, policy: p, inFlight: map[string]int{}}
+	return &operatorMirror{log: log, send: send, decide: decide, policy: p, inFlight: map[string]int{}, here: map[string]bool{}}
 }
 
 // Hook is the builtin mirror hook; it never blocks the caller.
@@ -98,6 +105,7 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 
 	var worth bool
 	if ev.Kind == builtin.MirrorApproval {
+		m.inHand(ev.ProposalID, true)
 		waits := m.waitsForOperator(ctx, ev)
 		if !waits && m.actOn(ev) {
 			return // carried out (or already decided); its turn reports what it sent
@@ -121,7 +129,33 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 		m.deliver(ev.Source, comms.Plain(mirrorText(ev)))
 		return
 	}
-	m.showApproval(ev, "")
+	if !m.showApproval(ev, "") {
+		m.inHand(ev.ProposalID, false) // asked again once the chat works
+	}
+}
+
+// inHand marks the approval id as in this process's hand, or not.
+func (m *operatorMirror) inHand(id string, yes bool) {
+	if id == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.here == nil {
+		m.here = map[string]bool{}
+	}
+	if yes {
+		m.here[id] = true
+	} else {
+		delete(m.here, id)
+	}
+}
+
+// isInHand reports the approval id in this process's hand.
+func (m *operatorMirror) isInHand(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.here[id]
 }
 
 // showApproval sends the operator an approval, with why under it when an answer
@@ -440,9 +474,6 @@ const (
 	// oldToldKey is set once in the life of a database, when the operator is
 	// told that older questions wait in the app.
 	oldToldKey = "old-told"
-	// listSentKey is set when the list of a start was sent: it is not sent
-	// again within askedOnce.
-	listSentKey = "list-sent"
 )
 
 // askedRecently reports an approval raised within askedWithin: one a start
@@ -464,17 +495,15 @@ func (m *operatorMirror) showAgainAfterStart(ctx context.Context) {
 		return
 	case <-time.After(startWait):
 	}
-	if !m.showWaiting() {
-		return
-	}
+	// It looks again every nextWaitingEvery for as long as the process runs:
+	// a recent approval that could not be sent, or that came while another
+	// waits for its answer, is shown once the chat works.
 	for {
+		m.showWaiting()
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(nextWaitingEvery):
-		}
-		if !m.showNextWaiting() {
-			return
 		}
 	}
 }
@@ -493,12 +522,16 @@ const (
 	startListFor = 7 * 24 * time.Hour
 )
 
-// showWaiting asks again after a start what is due, and reports whether more
-// than one of it is left to show.
+// showWaiting asks again what is due: pending, recent, not in this process's
+// hand, and neither asked again nor listed within askedOnce. One is shown
+// whole at once, whatever else waits; several are named in a list at once,
+// numbered on from the list before while any of that one still waits. Then
+// the list goes on. It reports whether anything is left to show: one of the
+// list still waits, or what was due could not be sent.
 func (m *operatorMirror) showWaiting() bool {
 	waiting, err := m.db.ListProposals("pending", 10000)
-	if err != nil || len(waiting) == 0 {
-		return false
+	if err != nil {
+		return true // looked at again
 	}
 	slices.Reverse(waiting) // oldest first
 	var due []store.StoredProposal
@@ -507,51 +540,86 @@ func (m *operatorMirror) showWaiting() bool {
 		switch {
 		case !askedRecently(p):
 			old++
-		case !m.askedAgain(p.ID) && !m.listed(p.ID):
+		case !m.isInHand(p.ID) && !m.askedAgain(p.ID) && !m.listed(p.ID):
 			due = append(due, p)
 		}
 	}
 	m.tellOld(old)
+	unsent := false
 	switch len(due) {
 	case 0:
-		return m.showNextWaiting() // the list of a start before goes on
 	case 1:
 		m.asking.Lock()
-		defer m.asking.Unlock()
-		m.askAgain(due[0])
-		return false
+		unsent = !m.askAgain(due[0]) && !m.askedAgain(due[0].ID)
+		m.asking.Unlock()
+	default:
+		unsent = !m.listDue(due)
+	}
+	return m.showNextWaiting() || unsent
+}
+
+// listDue names due in a list without codes, and keeps them on the list sent
+// after a start, after the ones of it that still wait. Each is claimed, so
+// that two processes never list the same one. It reports whether the list
+// went, or there was nothing left to list.
+func (m *operatorMirror) listDue(due []store.StoredProposal) bool {
+	m.asking.Lock()
+	defer m.asking.Unlock()
+	var mine []store.StoredProposal
+	for _, p := range due {
+		if won, _, err := m.db.KVClaim(startShownGroup, "listed:"+p.ID, "1", askedOnce); err == nil && won {
+			mine = append(mine, p)
+		}
+	}
+	if len(mine) == 0 {
+		return true
 	}
 	ids := m.startList()
-	for _, p := range due {
-		if !slices.Contains(ids, p.ID) {
-			ids = append(ids, p.ID)
+	goesOn := slices.ContainsFunc(ids, func(id string) bool {
+		p, err := m.db.GetProposal(id)
+		return err == nil && p != nil && p.Status == "pending" && askedRecently(*p)
+	})
+	if !goesOn {
+		ids = nil
+	}
+	at := make([]int, len(mine)) // the number of each on the list
+	for i, p := range mine {
+		if at[i] = slices.Index(ids, p.ID); at[i] < 0 {
+			at[i], ids = len(ids), append(ids, p.ID)
 		}
 	}
-	claim := uuid.NewString()
-	if won, _, err := m.db.KVClaim(startShownGroup, listSentKey, claim, askedOnce); err == nil && won {
-		ids = ids[:0]
-		var b strings.Builder
-		fmt.Fprintf(&b, "KARMAX restarted, and the codes it gave before are void. %d approvals wait for your answer (asked in the last two days). Each is shown again whole with a new code, oldest first, the next once you have answered the one before. To see one now, ask for it by its number:\n", len(due))
-		for i, line := range m.listLines(due) {
-			ids = append(ids, due[i].ID)
-			_ = m.db.KVSet(startShownGroup, "listed:"+due[i].ID, "1", askedOnce)
-			if i < startListLines {
-				fmt.Fprintf(&b, "\n%d. %s", i+1, line)
-			}
+	var b strings.Builder
+	if !m.listedHere {
+		b.WriteString("KARMAX restarted, and the codes it gave before are void. ")
+	}
+	fmt.Fprintf(&b, "%d approvals wait for your answer (asked in the last two days). Each is shown again whole with a new code, oldest first, the next once you have answered the one before. To see one now, ask for it by its number:\n", len(mine))
+	for i, line := range m.listLines(mine) {
+		if i < startListLines {
+			fmt.Fprintf(&b, "\n%d. %s", at[i]+1, line)
 		}
-		if len(due) > startListLines {
-			fmt.Fprintf(&b, "\n… and %d more, numbers %d to %d.", len(due)-startListLines, startListLines+1, len(due))
+	}
+	if len(mine) > startListLines {
+		fmt.Fprintf(&b, "\n… and %d more, numbers %d to %d.", len(mine)-startListLines, at[startListLines]+1, at[len(mine)-1]+1)
+	}
+	if !m.deliver("proposal:list", m.clean(b.String(), "")) {
+		for _, p := range mine {
+			_ = m.db.KVDelete(startShownGroup, "listed:"+p.ID)
 		}
+		m.log.Warn("could not list the approvals that wait; they are listed again once the chat works")
+		return false
+	}
+	m.listedHere = true
+	// The one shown whole before goes on only if this process showed it: the
+	// code of one shown before a start is void.
+	if cur, ok, err := m.db.KVGet(startShownGroup, startListCurrent); err == nil && ok && (!goesOn || !m.isInHand(cur)) {
 		_ = m.db.KVDelete(startShownGroup, startListCurrent)
-		if !m.deliver("proposal:list", m.clean(b.String(), "")) {
-			_, _ = m.db.KVDeleteIf(startShownGroup, listSentKey, claim)
-			m.log.Warn("could not show the approvals that wait after a start; an answer shows its own again")
-			return false
-		}
+	}
+	for _, p := range mine {
+		m.inHand(p.ID, true)
 	}
 	list, _ := json.Marshal(ids)
 	_ = m.db.KVSet(startShownGroup, startListKey, string(list), startListFor)
-	return m.showNextWaiting()
+	return true
 }
 
 // askedAgain reports p asked again after a start within the last askedOnce.
@@ -580,16 +648,19 @@ func (m *operatorMirror) askAgain(p store.StoredProposal) bool {
 		m.log.Warn("could not ask again after a start; an answer shows its own again", zap.String("proposal", p.ID))
 		return false
 	}
+	m.inHand(p.ID, true)
 	return true
 }
 
 // tellOld tells the operator, once in the life of the database, that older
-// questions wait in the app, and how to close them.
+// questions wait in the app, and how to close them. It keeps when they were
+// old by: what that line counted is all "drop the old questions" closes.
 func (m *operatorMirror) tellOld(n int) {
 	if n == 0 {
 		return
 	}
-	if won, _, err := m.db.KVClaim(startShownGroup, oldToldKey, "1", 0); err != nil || !won {
+	oldBy := time.Now().Add(-askedWithin).UTC().Format(time.RFC3339Nano)
+	if won, _, err := m.db.KVClaim(startShownGroup, oldToldKey, oldBy, 0); err != nil || !won {
 		return
 	}
 	what := fmt.Sprintf("%d older questions are in the app", n)
@@ -604,12 +675,25 @@ func (m *operatorMirror) tellOld(n int) {
 // dropOldWords is what the operator writes to close the old questions.
 var dropOldWords = regexp.MustCompile(`(?i)^\W*drop\s+the\s+old\s+questions\W*$`)
 
-// dropOld closes, when own (the operator's own words) says so, every waiting
-// approval older than askedWithin as expired: neither approved nor rejected.
-// It tells them how many, and reports it.
-func (m *operatorMirror) dropOld(own string) int {
-	if m.db == nil || !dropOldWords.MatchString(strings.TrimSpace(own)) {
+// dropOld closes, when the operator's message says so in their own words,
+// every waiting approval that was old (raised before askedWithin) when they
+// wrote it, and was old when the one line about old questions was sent. It is
+// expired: neither approved nor rejected. It tells them how many, and reports
+// it. A forwarded message, or one whose quote has no sure end, closes nothing,
+// as it answers no approval.
+func (m *operatorMirror) dropOld(msg operatorAnswer) int {
+	if m.db == nil || (msg.forwarded != nil && *msg.forwarded) {
 		return 0
+	}
+	own, _, sure := comms.OwnWords(msg.text)
+	if !sure || !dropOldWords.MatchString(strings.TrimSpace(own)) {
+		return 0
+	}
+	oldBy := cmp.Or(msg.written, time.Now()).Add(-askedWithin)
+	if v, ok, err := m.db.KVGet(startShownGroup, oldToldKey); err == nil && ok {
+		if told, err := time.Parse(time.RFC3339Nano, v); err == nil && told.Before(oldBy) {
+			oldBy = told
+		}
 	}
 	waiting, err := m.db.ListProposals("pending", 10000)
 	if err != nil {
@@ -617,7 +701,7 @@ func (m *operatorMirror) dropOld(own string) int {
 	}
 	n := 0
 	for _, p := range waiting {
-		if askedRecently(p) {
+		if p.CreatedAt.After(oldBy) {
 			continue
 		}
 		if won, err := m.db.DecideProposalIfPending(p.ID, "expired", "closed unanswered: the operator dropped the old questions", "operator"); err == nil && won {
