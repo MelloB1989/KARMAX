@@ -27,6 +27,17 @@ func routedLate(t *testing.T, item string) (r *laneRig, routed func()) {
 	return r, func() { close(gate) }
 }
 
+// busyQuiet is busyWith for lanes that wait for quiet.
+func busyQuiet(r *laneRig) (release func()) {
+	release = r.session.hold()
+	n := len(r.session.turns())
+	r.send(posted("elsewhere", "occupying"))
+	r.waitScreened(1)
+	r.clock.advance(3 * time.Second)
+	r.waitTurns(n + 1)
+	return release
+}
+
 // neverMore gives the lanes time to start a turn they should not.
 func neverMore(t *testing.T, r *laneRig, n int) {
 	t.Helper()
@@ -41,7 +52,7 @@ func neverMore(t *testing.T, r *laneRig, n int) {
 func TestATurnWaitsForAMessageBeingRouted(t *testing.T) {
 	for _, item := range []string{"item-1", ""} {
 		r, routed := routedLate(t, item)
-		release := r.busyWith()
+		release := busyQuiet(r)
 		r.send(says(operatorChat, "the second"), says(operatorChat, "the third"))
 		r.waitScreened(1)
 		release()
@@ -58,7 +69,7 @@ func TestATurnWaitsForAMessageBeingRouted(t *testing.T) {
 // One that lands on another item goes its own way.
 func TestAMessageOnAnotherItemGoesItsOwnWay(t *testing.T) {
 	r, routed := routedLate(t, "item-2")
-	release := r.busyWith()
+	release := busyQuiet(r)
 	r.send(says(operatorChat, "the second"), says(operatorChat, "the third"))
 	r.waitScreened(1)
 	release()
@@ -74,14 +85,21 @@ func TestAMessageOnAnotherItemGoesItsOwnWay(t *testing.T) {
 // operator's first message starts at once.
 func TestAWaitForRoutingEnds(t *testing.T) {
 	r, routed := routedLate(t, "item-1")
-	defer routed()
 	r.send(says(operatorChat, "the first"))
 	r.waitTurns(1)
 	r.waitIdle()
-	r.send(says(operatorChat, "the third"))
-	r.clock.advance(time.Second)
-	neverMore(t, r, 1)
-	r.send(says("friend", "from somebody else"))
-	r.clock.advance(5 * time.Second)
-	r.waitScreened(0)
+	release := busyQuiet(r)
+	r.send(says(operatorChat, "the second"), says(operatorChat, "the third"))
+	r.waitScreened(1)
+	release()
+	neverMore(t, r, 2)
+	r.clock.advance(1900 * time.Millisecond)
+	neverMore(t, r, 2)
+	r.clock.advance(200 * time.Millisecond)
+	if got := r.waitTurns(3); !strings.Contains(got[2], "the second") || strings.Contains(got[2], "the third") {
+		t.Fatalf("after the quiet time:\n%s", got[2])
+	}
+	routed()
+	r.waitTurns(4)
+	r.waitIdle()
 }
