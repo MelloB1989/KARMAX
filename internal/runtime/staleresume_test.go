@@ -13,7 +13,7 @@ import (
 // What a restart takes up again is as old as what the router would still hand
 // over, and no older. The rest is closed, and the operator is told which it was.
 func TestARestartTakesUpNothingTooOldToAnswer(t *testing.T) {
-	t.Setenv("KARMAX_COALESCE", "0s")
+	t.Setenv("KARMAX_COALESCE", "1ns")
 	rt, _ := laneRuntime(t)
 	left := func(id string, kind bus.EventKind, age time.Duration, text string) {
 		e := bus.NewEvent(kind, "a", map[string]any{"channel_id": "op", "channel_type": "whatsapp", "content": text})

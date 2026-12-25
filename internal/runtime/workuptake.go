@@ -2,10 +2,10 @@ package runtime
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/internal/workclaim"
 	"go.uber.org/zap"
@@ -15,15 +15,7 @@ import (
 // today's route has it (KARMAX_WORK_BEGIN_WAIT): zero for the desk's own
 // minute, below zero ("off") for no such wait.
 func workBeginWait(get func(string) string) time.Duration {
-	v := strings.TrimSpace(get("KARMAX_WORK_BEGIN_WAIT"))
-	if v == "off" {
-		return -1
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil || d <= 0 {
-		return 0
-	}
-	return d
+	return switches.Env(get).Duration("KARMAX_WORK_BEGIN_WAIT")
 }
 
 // workUptake says, from the owner's own state, what it is doing with a

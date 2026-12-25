@@ -12,15 +12,20 @@ import (
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"go.uber.org/zap"
 )
 
-// newPeople builds the directory of people from KARMAX_PEOPLE. An error means
-// KARMAX must not start: the setting is unreadable, or it is on and nobody is
-// the operator.
+// newPeople builds the directory of people from KARMAX_PEOPLE
+// (internal/switches): a value it does not know is off, and said. An error
+// means KARMAX must not start: it is on and nobody is the operator.
 func newPeople(getenv func(string) string, who *identity.Directory, s *store.Store, log *zap.Logger) (*identity.People, error) {
-	mode, err := identity.ParseMode(getenv("KARMAX_PEOPLE"))
+	env := switches.Env(getenv)
+	if w := env.Warning("KARMAX_PEOPLE"); w != "" {
+		log.Warn(w)
+	}
+	mode, err := identity.ParseMode(env.Level("KARMAX_PEOPLE"))
 	if err != nil {
 		return nil, err
 	}

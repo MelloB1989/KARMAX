@@ -573,7 +573,7 @@ func (r *turnRoom) take(w *waiting) bool {
 // long enough. What is ahead of something urgent does not wait either.
 func (l *lanes) due(q *laneQueue, ready []*waiting) time.Time {
 	first := ready[0].at
-	if l.cfg.Quiet <= 0 {
+	if l.cfg.Quiet < time.Millisecond { // none: KARMAX_COALESCE=1ns in tests, as 0 is off
 		return first
 	}
 	for _, w := range q.events {

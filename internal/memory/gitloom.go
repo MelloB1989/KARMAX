@@ -13,6 +13,7 @@ import (
 	"time"
 
 	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"go.uber.org/zap"
 )
 
@@ -504,7 +505,7 @@ func keepExpiry(m *gitloom.NewMemory, existing *gitloom.StoredMemory) {
 }
 
 // CaptureFromEnv is KARMAX_MEMORY_CAPTURE: see chatmemory.Capture.
-func CaptureFromEnv() bool { return strings.TrimSpace(os.Getenv("KARMAX_MEMORY_CAPTURE")) == "1" }
+func CaptureFromEnv() bool { return switches.On("KARMAX_MEMORY_CAPTURE") }
 
 // endsExactly reports KARMAX_MEMORY_RECONCILE,
 // KARMAX_MEMORY_CAPTURE or KARMAX_MEMORY_FACTS: a

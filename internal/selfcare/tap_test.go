@@ -93,7 +93,7 @@ func TestAStormOfLinesIsBounded(t *testing.T) {
 func TestTheTapIsOffUnlessSwitchedOn(t *testing.T) {
 	core, _ := observer.New(zapcore.InfoLevel)
 	log := zap.New(core)
-	for _, v := range []string{"", "0", "true", "on", " "} {
+	for _, v := range []string{"", "0", "no", "maybe", " "} { // switches-same: on and true are on
 		t.Setenv("KARMAX_SELFCHECK", v)
 		if Tap(log) != log {
 			t.Errorf("KARMAX_SELFCHECK=%q changed the logger", v)

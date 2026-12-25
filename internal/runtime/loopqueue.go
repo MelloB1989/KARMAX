@@ -2,13 +2,13 @@ package runtime
 
 import (
 	"context"
-	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -73,14 +73,8 @@ func newPendingTriggers() *pendingTriggers {
 const maxLoopQuiet = time.Minute
 
 // loopQuiet reads KARMAX_COALESCE_LOOPS: how long a chat must be silent before
-// a loop runs for it. Unset, or anything but a positive duration, is off.
-func loopQuiet() time.Duration {
-	d, err := time.ParseDuration(strings.TrimSpace(os.Getenv("KARMAX_COALESCE_LOOPS")))
-	if err != nil || d < 0 {
-		return 0
-	}
-	return d
-}
+// a loop runs for it, 0 for off (internal/switches).
+func loopQuiet() time.Duration { return switches.Duration("KARMAX_COALESCE_LOOPS") }
 
 // startWhenQuiet runs a loop for an event it has recorded. With
 // KARMAX_COALESCE_LOOPS set, a chat's messages wait until the chat has been

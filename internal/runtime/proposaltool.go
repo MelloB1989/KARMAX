@@ -264,8 +264,16 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 		}
 	}
 	own, why := t.answers(*p, word)
+	if errors.Is(why, errLate) && t.namesCode(*p) && t.msg.arrived.After(t.msg.written) {
+		// The phone's clock may be minutes behind. The right code, from the
+		// operator's own account (proven above), is read by when KARMAX
+		// received the message instead.
+		t.msg.written = t.msg.arrived
+		own, why = t.answers(*p, word)
+	}
 	if errors.Is(why, errLate) {
-		return tools.ErrorResult(why), nil
+		// Never silence: they are asked once again, with the code.
+		return t.refuse(*p, word, why.Error()), nil
 	}
 	if which := (errWhich{}); errors.As(why, &which) && t.which != nil && !t.settled[p.ID] {
 		if err := t.which(which.ids); err != nil {
@@ -381,6 +389,17 @@ func messageOf(evt bus.Event) operatorAnswer {
 		m.forwarded = &f
 	}
 	return m
+}
+
+// namesCode reports the operator's message naming the code this process gave p.
+func (t *proposalDecideTool) namesCode(p store.StoredProposal) bool {
+	own, _, _ := comms.OwnWords(t.msg.text)
+	code := approvalCodes.given(p.ID)
+	if own == "" || code == "" {
+		return false
+	}
+	_, _, named := codeSpan(own, map[string]bool{strings.ToLower(code): true})
+	return named
 }
 
 var errLate = errors.New("this was asked after the operator's message was written, so that does not answer it; wait for their next message")

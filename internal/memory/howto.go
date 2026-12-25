@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
@@ -42,7 +42,7 @@ const (
 )
 
 // HowtosFromEnv is KARMAX_MEMORY_SKILLS.
-func HowtosFromEnv() bool { return strings.TrimSpace(os.Getenv("KARMAX_MEMORY_SKILLS")) == "1" }
+func HowtosFromEnv() bool { return switches.On("KARMAX_MEMORY_SKILLS") }
 
 // IsHowtoPath reports a how-to's document.
 func IsHowtoPath(path string) bool { return strings.HasPrefix(path, howtoDir) }

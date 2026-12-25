@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 )
 
 // The daemon's side of packaging/ship/karmax-ship.
@@ -44,7 +45,7 @@ func ShipApproved(st *store.Store, revision string, now time.Time) (at time.Time
 }
 
 // ShipsAllowed reports whether KARMAX_SELFSHIP is on.
-func ShipsAllowed() bool { return os.Getenv("KARMAX_SELFSHIP") == "1" }
+func ShipsAllowed() bool { return switches.On("KARMAX_SELFSHIP") }
 
 // longestPause is the most a ship may hold the daemon's events back, whatever
 // its file says.

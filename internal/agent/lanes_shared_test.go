@@ -54,7 +54,7 @@ func TestOneItemIsSharedOnlyWithinOneChatAccountAndRights(t *testing.T) {
 		"the operator and a stranger": {says(operatorChat, "invoice one"), posted("room", "invoice two"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := laneAgent(t, "0s", func(a *Agent) {
+			r := laneAgent(t, "1ns", func(a *Agent) {
 				a.SetItemResolver(aboutInvoices)
 				a.SetOperatorChats([]string{operatorChat, "op2"})
 			})
@@ -77,7 +77,7 @@ func TestOneItemIsSharedOnlyWithinOneChatAccountAndRights(t *testing.T) {
 // Another person in the operator's own chat gets no share of a turn the
 // operator's tools are lent to.
 func TestTwoPeopleInTheOperatorsChatShareNoTurn(t *testing.T) {
-	r := laneAgent(t, "0s", func(a *Agent) {
+	r := laneAgent(t, "1ns", func(a *Agent) {
 		a.lentToolsFor = func(e bus.Event) []tools.Tool {
 			if who, _ := e.Payload["sender_id"].(string); who == "p-op" {
 				return []tools.Tool{&boundTool{"proposal.decide", "the operator"}}
@@ -105,7 +105,7 @@ func TestTwoPeopleInTheOperatorsChatShareNoTurn(t *testing.T) {
 
 // The tools of a turn are those of every event in it.
 func TestEveryEventsToolsAreLent(t *testing.T) {
-	r := laneAgent(t, "0s", func(a *Agent) {
+	r := laneAgent(t, "1ns", func(a *Agent) {
 		a.lentToolsFor = func(e bus.Event) []tools.Tool {
 			s, _ := e.Payload["summary"].(string)
 			return []tools.Tool{&boundTool{"common", "all"}, &boundTool{"for-" + s, s}}
@@ -130,7 +130,7 @@ func TestEveryEventsToolsAreLent(t *testing.T) {
 // Every urgent event a turn took is in what the operator is told.
 func TestTheReportNamesEveryEvent(t *testing.T) {
 	var told []string
-	r := laneAgent(t, "0s", func(a *Agent) {
+	r := laneAgent(t, "1ns", func(a *Agent) {
 		a.SetOperatorReport(func(s string) error { told = append(told, s); return nil })
 	})
 	release := r.busyWith()
@@ -171,7 +171,7 @@ func TestAJobsRunsFollowEachOther(t *testing.T) {
 	if laneKey(run("1", "news")) != laneKey(run("2", "news")) || laneKey(run("1", "news")) == laneKey(run("1", "other")) || laneKey(timer) != "timer_id:t" {
 		t.Fatalf("lanes %q %q %q %q", laneKey(run("1", "news")), laneKey(run("2", "news")), laneKey(run("1", "other")), laneKey(timer))
 	}
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
 	r.send(run("r1", "news"), run("r2", "news"))
 	r.waitScreened(2)
@@ -184,7 +184,7 @@ func TestAJobsRunsFollowEachOther(t *testing.T) {
 
 // A burst past what one turn may hold is the next turn's.
 func TestALongBurstIsSeveralTurns(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
 	var evs []bus.Event
 	for i := range 250 {
@@ -253,7 +253,7 @@ func (r *laneRig) statuses(evs []bus.Event) map[string]int {
 // One event no turn can take fails alone, wherever it is in the burst.
 func TestOneBadEventFailsAlone(t *testing.T) {
 	for _, bad := range []int{0, 5, 12} {
-		r := laneAgent(t, "0s", nil)
+		r := laneAgent(t, "1ns", nil)
 		release := r.busyWith()
 		var evs []bus.Event
 		for i := range 13 {
@@ -276,7 +276,7 @@ func TestOneBadEventFailsAlone(t *testing.T) {
 
 // A turn that did something before it failed is not run again.
 func TestAFailedTurnThatActedIsNotRepeated(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
 	a, b := posted("room", "x"), posted("room", "y")
 	r.send(a, b)
@@ -303,7 +303,7 @@ func TestADeletionTheScreenerDropsStillCounts(t *testing.T) {
 }
 
 func deletionTheScreenerDrops(t *testing.T, message func(string) bus.Event) {
-	r := laneAgent(t, "0s", func(a *Agent) {
+	r := laneAgent(t, "1ns", func(a *Agent) {
 		a.SetScreener(func(_ context.Context, e bus.Event) (bus.Event, bool) { return e, e.Payload["revision"] == nil })
 	})
 	release := r.busyWith()
@@ -378,7 +378,7 @@ func TestWhatIsAheadOfAnUrgentEventDoesNotWait(t *testing.T) {
 // While one turn has the session for too long, the operator's other chats are
 // answered by the engine behind it.
 func TestAStuckTurnDoesNotHoldTheOtherChats(t *testing.T) {
-	r := laneAgent(t, "0s", func(a *Agent) { a.SetOperatorChats([]string{operatorChat, "op2", "op3"}) })
+	r := laneAgent(t, "1ns", func(a *Agent) { a.SetOperatorChats([]string{operatorChat, "op2", "op3"}) })
 	r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", &fakeBrain{reply: "from the fallback"}))
 	release := r.session.hold()
 	r.send(says(operatorChat, "the stuck one"))
@@ -423,7 +423,7 @@ func (s *slowBrain) ProcessMessageWithheld(ctx context.Context, m string, l []to
 
 // A turn the session turned away leaves it to the next while the fallback works.
 func TestATurnOnTheFallbackLeavesTheSession(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	slow := &slowBrain{fakeBrain: fakeBrain{reply: "from the fallback"}, in: make(chan struct{}, 1), out: make(chan struct{})}
 	r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", slow))
 	r.failOn("out of quota")
@@ -442,7 +442,7 @@ func TestATurnOnTheFallbackLeavesTheSession(t *testing.T) {
 
 // What is done after the answer keeps nobody from the session.
 func TestDeliveringAnAnswerDoesNotHoldTheSession(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	sending, sent := make(chan struct{}, 1), make(chan struct{})
 	r.a.SetCommsSend(func(_, _, _ string) error { sending <- struct{}{}; <-sent; return nil })
 	r.send(says(operatorChat, "one question"))
@@ -456,7 +456,7 @@ func TestDeliveringAnAnswerDoesNotHoldTheSession(t *testing.T) {
 // Work judged heavy starts without the session; when no task takes it, it
 // waits for the session like any other.
 func TestHeavyWorkNoTaskTakesWaitsForTheSession(t *testing.T) {
-	r := laneAgent(t, "0s", func(a *Agent) {
+	r := laneAgent(t, "1ns", func(a *Agent) {
 		a.SetTaskOwner(&fakeOwner{err: errors.New("no room for another")})
 		a.SetScreener(func(_ context.Context, e bus.Event) (bus.Event, bool) {
 			if e.Kind == bus.EventCommsMessage {
@@ -479,7 +479,7 @@ func TestHeavyWorkNoTaskTakesWaitsForTheSession(t *testing.T) {
 
 // Granted at the moment the caller gave up: the session is not lost.
 func TestASessionGrantedTooLateIsGivenBack(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	l := r.a.laneSet()
 	gone, stop := context.WithCancel(context.Background())
 	stop()
@@ -498,7 +498,7 @@ func TestASessionGrantedTooLateIsGivenBack(t *testing.T) {
 
 // An ask that has waited ten minutes goes ahead of what is merely urgent.
 func TestAnOldAskIsUrgent(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", nil))
 	release := r.busyWith()
 	l := r.a.laneSet()
@@ -535,7 +535,7 @@ func (f *failingTool) Execute(context.Context, map[string]any) (tools.ToolResult
 
 // What a turn sends with a tool is on record as its own, and as what became of it.
 func TestAToolsSendsAreRecorded(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	send, look := &failingTool{boundTool: boundTool{name: "comms.send"}}, &failingTool{boundTool: boundTool{name: "clock.now"}}
 	r.a.mu.Lock()
 	r.a.allTools = []tools.Tool{send, look}
@@ -569,7 +569,7 @@ func TestAToolsSendsAreRecorded(t *testing.T) {
 // turn's own.
 func TestAnAnswersRecordSaysWhetherItWent(t *testing.T) {
 	for _, works := range []bool{true, false} {
-		r := laneAgent(t, "0s", nil)
+		r := laneAgent(t, "1ns", nil)
 		if !works {
 			r.a.SetCommsSend(func(_, _, _ string) error { return errors.New("no route") })
 		}

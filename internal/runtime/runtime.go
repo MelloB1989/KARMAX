@@ -57,6 +57,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/scheduler"
 	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/toolscope"
@@ -258,6 +259,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	os.MkdirAll(filepath.Join(dataDir, "db"), 0755)
 
 	fsscope.SetSendRules(sendRules(cfg))
+	for _, w := range switches.Check() {
+		log.Warn(w) // the switch, and the values it knows; never the value
+	}
 
 	s, err := store.New(cfg.DatabaseDSN(), log)
 	if err != nil {

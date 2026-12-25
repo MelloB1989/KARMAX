@@ -179,7 +179,7 @@ func TestRecallOnTheLocalStore(t *testing.T) {
 }
 
 func TestScopesFromEnv(t *testing.T) {
-	for v, want := range map[string]Scoping{"": ScopesOff, "1": ScopesOff, "shadow": ScopesShadow, " On ": ScopesOn} {
+	for v, want := range map[string]Scoping{"": ScopesOff, "1": ScopesOn, "maybe": ScopesOff, "shadow": ScopesShadow, " On ": ScopesOn} {
 		t.Setenv("KARMAX_MEMORY_SCOPES", v)
 		if got := ScopesFromEnv(); got != want {
 			t.Errorf("%q = %v, want %v", v, got, want)

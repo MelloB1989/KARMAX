@@ -97,7 +97,7 @@ func TestSessionsOfMattersAreBounded(t *testing.T) {
 func TestWorkOneOptions(t *testing.T) {
 	env := map[string]string{"KARMAX_WORK_TAKE_UP": "45m", "KARMAX_WORK_ANSWER_WAIT": "soon", "KARMAX_WORK_SESSIONS": "0"}
 	take, answer, n, unread := workOneOptions(func(k string) string { return env[k] })
-	if take.Minutes() != 45 || answer != 0 || n != 0 || len(unread) != 1 || unread[0] != "KARMAX_WORK_ANSWER_WAIT" {
+	if take.Minutes() != 45 || answer != 2*time.Minute || n != 0 || len(unread) != 1 || unread[0] != "KARMAX_WORK_ANSWER_WAIT" {
 		t.Errorf("%v %v %d %q", take, answer, n, unread)
 	}
 	if _, _, n, _ := workOneOptions(func(string) string { return "" }); n != workSessionsDefault {
@@ -221,7 +221,7 @@ func TestWhatAnOwnerIsDoingWithAQuestion(t *testing.T) {
 	if got := rt.workUptake(ctx, task, "wd_2", given); got != workclaim.Gone {
 		t.Errorf("task, done: %d", got)
 	}
-	if workBeginWait(func(string) string { return "off" }) >= 0 || workBeginWait(func(string) string { return "90s" }) != 90*time.Second || workBeginWait(func(string) string { return "" }) != 0 {
+	if workBeginWait(func(string) string { return "off" }) >= 0 || workBeginWait(func(string) string { return "90s" }) != 90*time.Second || workBeginWait(func(string) string { return "" }) != time.Minute {
 		t.Error("KARMAX_WORK_BEGIN_WAIT")
 	}
 }

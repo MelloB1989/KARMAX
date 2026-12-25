@@ -40,7 +40,7 @@ func TestATurnThatOnlyReadWaitsAndOneThatMayHaveActedIsClosed(t *testing.T) {
 		"a tool that says it reads, yet it sent": {calls: []string{"look.up"}, sends: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := laneAgent(t, "0s", nil)
+			r := laneAgent(t, "1ns", nil)
 			r.a.mu.Lock()
 			r.a.allTools = []tools.Tool{&lookTool{name: "look.up", readOnly: true}, &lookTool{name: "look.around", readOnly: true}, &lookTool{name: "do.it"}}
 			r.a.mu.Unlock()
@@ -90,7 +90,7 @@ func TestATurnThatOnlyReadWaitsAndOneThatMayHaveActedIsClosed(t *testing.T) {
 // says what went out and names those left: five, then how many more.
 func TestAFailedSharedTurnNamesWhatItLeft(t *testing.T) {
 	var h heard
-	r := laneAgent(t, "0s", h.listen)
+	r := laneAgent(t, "1ns", h.listen)
 	r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", &brainFunc{f: func(p string) (string, []karmahelper.ToolCallRecord, error) {
 		_ = r.a.commsSend("wa", "a-client", "the quote you asked for")
 		return "", nil, errors.New("all models failed")
@@ -140,7 +140,7 @@ func TestFirstWords(t *testing.T) {
 // tools may have acted; a send recorded in the very millisecond the turn began
 // is the turn's.
 func TestWhatItDidAtItsEdges(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	l := r.a.laneSet()
 	started := time.UnixMilli(r.clock.Now().UnixMilli())
 	b := &turnBatch{id: "edge-turn"}
@@ -166,7 +166,7 @@ func TestWhatItDidAtItsEdges(t *testing.T) {
 // is not.
 func TestOneReplyDoesNotAnswerSeveralMessages(t *testing.T) {
 	var h heard
-	r := laneAgent(t, "0s", h.listen)
+	r := laneAgent(t, "1ns", h.listen)
 	r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", &brainFunc{f: func(p string) (string, []karmahelper.ToolCallRecord, error) {
 		_ = r.a.commsSend("wa", operatorChat, "an answer to one of them")
 		return "", nil, errors.New("all models failed")

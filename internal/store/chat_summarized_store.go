@@ -4,13 +4,14 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/MelloB1989/karmax/internal/switches"
 )
 
 // A compaction's summary is linked to the turns it was made from, so that a
@@ -18,7 +19,7 @@ import (
 // made again from those turns, without the message (RemakeSummary).
 
 // revisionsOn is the switch (KARMAX_COMMS_REVISIONS) as comms reads it.
-func revisionsOn() bool { return os.Getenv("KARMAX_COMMS_REVISIONS") == "1" }
+func revisionsOn() bool { return switches.On("KARMAX_COMMS_REVISIONS") }
 
 // summarizedKept is how long the text of a summed-up turn is kept to make its
 // summary again; the link stays as long as the summary. Those of a summary that

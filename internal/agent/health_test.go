@@ -84,7 +84,7 @@ func TestTheModelsRecoveryWakesAPausedAgent(t *testing.T) {
 // Only its answer ends the outage: a turn that worked elsewhere is not one here.
 func TestTheModelsRecoveryEndsAnOutage(t *testing.T) {
 	var h heard
-	r := laneAgent(t, "0s", h.listen)
+	r := laneAgent(t, "1ns", h.listen)
 	r.failOn("")
 	e := says(operatorChat, "hello")
 	r.send(e)

@@ -55,7 +55,7 @@ func TestAProbeIsNotPartOfTheConversation(t *testing.T) {
 
 // Once the model is down nothing is "on it" any more.
 func TestAnOutageStopsTheOnItMessages(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	l, stopped := r.a.laneSet(), 0
 	l.mu.Lock()
 	l.queues["slow"] = &laneQueue{key: "slow", ack: func() { stopped++ }}
@@ -72,7 +72,7 @@ func TestAnOutageStopsTheOnItMessages(t *testing.T) {
 // A turn run again after a crash and then held back for want of the model did
 // not start: that start is not counted towards giving its event up.
 func TestATurnHeldBackAgainDoesNotCountAsAStart(t *testing.T) {
-	r, proc := mortalAgent(t, "0s")
+	r, proc := mortalAgent(t, "1ns")
 	proc().arm("claimed", 0)
 	r.send(says(operatorChat, "one question"))
 	eventually(t, "it died", proc().dead.Load)
@@ -99,7 +99,7 @@ func TestATurnHeldBackAgainDoesNotCountAsAStart(t *testing.T) {
 // What another turn recorded in the second before this one began is that
 // turn's, though the ledger shows it in this one's first second.
 func TestASendRecordedJustBeforeIsTheOtherTurns(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	began := time.Now().Truncate(time.Second).Add(300 * time.Millisecond)
 	if err := r.st.BeginTurnSend(store.TurnSend{ID: "theirs", BatchID: "the turn before", ChannelID: "wa", Chat: "a-client", Content: "the quote",
 		CreatedAt: began.Add(-500 * time.Millisecond)}); err != nil {
@@ -118,7 +118,7 @@ func TestASendRecordedJustBeforeIsTheOtherTurns(t *testing.T) {
 // Half of a failed turn is tried by itself: it takes nothing else along, not
 // even the other half.
 func TestTheHalvesOfAFailedTurnDoNotJoinAgain(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	l := r.a.laneSet()
 	b := &turnBatch{id: "whole"}
 	for _, w := range []string{"a", "b", "c", "d"} {

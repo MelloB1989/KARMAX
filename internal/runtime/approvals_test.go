@@ -461,7 +461,7 @@ func TestWhatNothingSaysWasShownTakesItsCode(t *testing.T) {
 		t.Error(told)
 	}
 	raisedAfter := c.pending("after", "pay 6", 0)
-	if told := c.answer(said10("yes, pay 6", time.Now().Add(-time.Hour)), "approve", nil, raisedAfter); !strings.Contains(told, "asked after") || len(c.sent) != 1 {
+	if told := c.answer(said10("yes, pay 6", time.Now().Add(-time.Hour)), "approve", nil, raisedAfter); !strings.Contains(told, "asked after") || len(c.sent) != 2 || !strings.Contains(c.sent[1], "yes "+answerCode(raisedAfter)) { // never silence: asked again with its code (review 10)
 		t.Errorf("%q, sent %q", told, c.sent)
 	}
 }

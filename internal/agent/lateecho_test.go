@@ -43,7 +43,7 @@ func TestAnEchoOfTheLastTurnsSendIsNotThisTurnsAnswer(t *testing.T) {
 
 // The same in lanes: the echo arrives while the next turn thinks.
 func TestAnEchoDuringTheNextTurnDoesNotSilenceIt(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	r.session.during = func(string) {
 		sent := time.Now().Add(-2 * time.Second)
 		if err := r.st.SaveChannelMessage(store.StoredChannelMessage{ID: bus.NewEvent("x", "a", nil).ID, ChannelID: operatorChat,

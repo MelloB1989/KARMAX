@@ -2,10 +2,10 @@ package memory
 
 import (
 	"context"
-	"os"
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/switches"
 	"go.uber.org/zap"
 )
 
@@ -29,7 +29,7 @@ const (
 
 // ScopesFromEnv is KARMAX_MEMORY_SCOPES: shadow or on, anything else is off.
 func ScopesFromEnv() Scoping {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_SCOPES"))) {
+	switch switches.Level("KARMAX_MEMORY_SCOPES") {
 	case "shadow":
 		return ScopesShadow
 	case "on":

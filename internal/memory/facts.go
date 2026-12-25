@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
@@ -48,8 +48,8 @@ func (f FactsMode) Learns() bool { return f == FactsHere || f == FactsTold }
 // FactsFromEnv is KARMAX_MEMORY_FACTS: 1, told for the wider audience, or
 // mark to keep notes as they are and only mark what they make out of date.
 func FactsFromEnv() FactsMode {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_FACTS"))) {
-	case "1", "on":
+	switch switches.Level("KARMAX_MEMORY_FACTS") {
+	case "on":
 		return FactsHere
 	case "told":
 		return FactsTold

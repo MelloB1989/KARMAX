@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
@@ -68,8 +68,8 @@ type Reconciler interface {
 // With either, a memory written with an end ends then (see endsExactly), and
 // one told again with another end has that one (see again).
 func ReconcileFromEnv() (on, merge bool) {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_RECONCILE")))
-	return v == "1" || v == "merge", v == "merge"
+	v := switches.Level("KARMAX_MEMORY_RECONCILE")
+	return v != "", v == "merge"
 }
 
 // ErrNoJudgement is a Reconciler's error when it has nobody to ask.

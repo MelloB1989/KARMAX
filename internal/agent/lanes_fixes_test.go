@@ -34,7 +34,7 @@ func (c *fakeClock) setTo(by time.Duration) {
 func TestAnAnsweredMessageIsNeverTooOld(t *testing.T) {
 	for step, answered := range map[string]bool{"send-made": true, "claimed": false} {
 		t.Run(step, func(t *testing.T) {
-			r, proc := mortalAgent(t, "0s")
+			r, proc := mortalAgent(t, "1ns")
 			proc().arm(step, 0)
 			r.send(says(operatorChat, "please book the table"))
 			eventually(t, "it died", proc().dead.Load)
@@ -73,7 +73,7 @@ func (r *laneRig) sentAndFailed(failing string, evs ...bus.Event) {
 // messages by chat without their words, and "do it" finds them.
 func TestAFailedSharedTurnOverSourceMessagesCanBeTakenUp(t *testing.T) {
 	var h heard
-	r := laneAgent(t, "0s", h.listen)
+	r := laneAgent(t, "1ns", h.listen)
 	at := time.Date(2026, 12, 24, 10, 2, 0, 0, time.Local)
 	var evs []bus.Event
 	for i, w := range []string{"order forty widgets", "cancel the van", "call the plumber", "zebra crossing"} {
@@ -115,7 +115,7 @@ func TestAFailedSharedTurnOverSourceMessagesCanBeTakenUp(t *testing.T) {
 
 // A colleague's next message is not told what others wrote elsewhere.
 func TestOnlyTheOperatorIsToldOfAFailureElsewhere(t *testing.T) {
-	r := laneAgent(t, "0s", (&heard{}).listen)
+	r := laneAgent(t, "1ns", (&heard{}).listen)
 	r.sentAndFailed("zebra", posted("room", "order forty widgets"), posted("room", "zebra crossing"))
 	r.recovered()
 	n := len(r.session.turns())
@@ -138,7 +138,7 @@ func postedAt(conv, person, text string, at time.Time) bus.Event {
 
 // A record of sends that cannot be read is not one with nothing in it.
 func TestAnUnreadableRecordIsNotNothingSent(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	l := r.a.laneSet()
 	b := &turnBatch{id: "unread", events: []*waiting{{evt: says(operatorChat, "a")}}, started: time.Now()}
 	cause := &turnFailure{err: errors.New("down")}
@@ -173,7 +173,7 @@ func TestAnUnreadableRecordIsNotNothingSent(t *testing.T) {
 // database's time.
 func TestAClockThatJumpsGivesNobodyASecondTurn(t *testing.T) {
 	db := newFakeClock()
-	r := laneAgent(t, "0s", func(a *Agent) { a.laneDeps.leaseTime = func() (time.Time, error) { return db.Now(), nil } })
+	r := laneAgent(t, "1ns", func(a *Agent) { a.laneDeps.leaseTime = func() (time.Time, error) { return db.Now(), nil } })
 	release := r.session.hold()
 	r.send(says(operatorChat, "one question"))
 	r.waitTurns(1)
@@ -192,7 +192,7 @@ func TestAClockThatJumpsGivesNobodyASecondTurn(t *testing.T) {
 // taken: nothing of that turn goes out any more, and it closes nothing.
 func TestAfterAPauseOnlyOneProcessActs(t *testing.T) {
 	db := newFakeClock()
-	r := laneAgent(t, "0s", func(a *Agent) { a.laneDeps.leaseTime = func() (time.Time, error) { return db.Now(), nil } })
+	r := laneAgent(t, "1ns", func(a *Agent) { a.laneDeps.leaseTime = func() (time.Time, error) { return db.Now(), nil } })
 	release := r.session.hold()
 	r.send(says(operatorChat, "one question"))
 	r.waitTurns(1)

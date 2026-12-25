@@ -9,13 +9,13 @@ import (
 	"fmt"
 	"github.com/MelloB1989/karmax/internal/withheld"
 	"net"
-	"os"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"go.uber.org/zap"
 )
 
@@ -30,7 +30,7 @@ import (
 // SendOnce reports whether every send goes through the one guard
 // (KARMAX_COMMS_SEND_ONCE=1). Off, Begin lets every send through untouched.
 func SendOnce() bool {
-	return os.Getenv("KARMAX_COMMS_SEND_ONCE") == "1"
+	return switches.On("KARMAX_COMMS_SEND_ONCE")
 }
 
 // Outgoing is one send, in words every path shares.

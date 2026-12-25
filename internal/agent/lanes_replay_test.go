@@ -51,7 +51,7 @@ func replayShape() []shapeEvent {
 func TestReplayingAShapeOfEventsTakesFewerTurns(t *testing.T) {
 	shape := replayShape()
 	turns := map[string]int{}
-	for _, setting := range []string{"", "0s", "5s"} {
+	for _, setting := range []string{"", "1ns", "5s"} {
 		r := laneAgent(t, setting, nil)
 		if setting == "" {
 			for i, e := range shape {
@@ -128,8 +128,8 @@ func TestReplayingAShapeOfEventsTakesFewerTurns(t *testing.T) {
 	}
 	saved := func(s string) float64 { return 100 * float64(turns[""]-turns[s]) / float64(turns[""]) }
 	t.Logf("%d events: off %d turns, 0s %d (%.0f%% fewer), 5s %d (%.0f%% fewer)",
-		len(shape), turns[""], turns["0s"], saved("0s"), turns["5s"], saved("5s"))
-	if turns[""] != len(shape) || turns["0s"] != 24 || turns["5s"] != 22 {
+		len(shape), turns[""], turns["1ns"], saved("1ns"), turns["5s"], saved("5s"))
+	if turns[""] != len(shape) || turns["1ns"] != 24 || turns["5s"] != 22 {
 		t.Errorf("turns %v", turns)
 	}
 }

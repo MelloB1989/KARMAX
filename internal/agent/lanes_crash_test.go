@@ -127,13 +127,13 @@ func TestAProcessKilledAtAnyStepLosesNothingAndAnswersOnce(t *testing.T) {
 		{name: "claimed"}, {name: "in the turn"}, {name: "send-recorded", unknown: true}, {name: "send-made"}, {name: "send-closed"},
 		{name: "turn-over", skip: 1}, {name: "finished", skip: 1},
 	}
-	for _, coalesce := range []string{"0s", "5s"} {
+	for _, coalesce := range []string{"1ns", "5s"} {
 		for _, s := range steps {
 			t.Run(coalesce+" "+s.name, func(t *testing.T) {
 				r, proc := mortalAgent(t, coalesce)
 				r.session.reply = answer
 				var release func()
-				if coalesce == "0s" {
+				if coalesce == "1ns" {
 					release = r.busyWith()
 				} else {
 					release = r.session.hold()
@@ -213,7 +213,7 @@ func TestAProcessKilledAtAnyStepLosesNothingAndAnswersOnce(t *testing.T) {
 // The same second, across a crash: the answer to the message before is not
 // this one's.
 func TestAfterACrashTheLastTurnsAnswerIsNotTakenForThisOnes(t *testing.T) {
-	r, proc := mortalAgent(t, "0s")
+	r, proc := mortalAgent(t, "1ns")
 	startOfASecond()
 	r.send(says(operatorChat, "the first question"))
 	eventually(t, "the first answer", func() bool { return len(r.chats.all()) == 1 })
@@ -234,7 +234,7 @@ func TestAfterACrashTheLastTurnsAnswerIsNotTakenForThisOnes(t *testing.T) {
 // Delivered, and the process died before anything recorded it: not even the
 // outbound record knows.
 func TestASendNobodyRecordedIsNotRepeated(t *testing.T) {
-	r, proc := mortalAgent(t, "0s")
+	r, proc := mortalAgent(t, "1ns")
 	m := proc()
 	r.a.SetCommsSend(func(_, target, content string) error {
 		r.chats.mu.Lock()
@@ -258,7 +258,7 @@ func TestASendNobodyRecordedIsNotRepeated(t *testing.T) {
 
 // What a turn did for somebody else before it died is shown to its next run.
 func TestTheNextRunIsToldWhatTheFirstSent(t *testing.T) {
-	r, proc := mortalAgent(t, "0s")
+	r, proc := mortalAgent(t, "1ns")
 	m := proc()
 	r.session.during = func(string) {
 		done := r.a.RecordSend("wa", "someone-else", "", "the figures you wanted")
@@ -283,7 +283,7 @@ func TestTheNextRunIsToldWhatTheFirstSent(t *testing.T) {
 
 // An event that kills the process takes nobody else with it.
 func TestAnEventThatKeepsKillingTheProcessIsGivenUpAlone(t *testing.T) {
-	r, proc := mortalAgent(t, "0s")
+	r, proc := mortalAgent(t, "1ns")
 	deadly := func() {
 		m := proc()
 		r.session.mu.Lock()
@@ -354,7 +354,7 @@ func waitFor(d time.Duration, ok func() bool) bool {
 // Stopping and starting the agent inside the process is not a crash, but its
 // turn is cut off all the same.
 func TestARestartMidTurnRunsItOnceMore(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	r.session.hold()
 	r.send(says(operatorChat, "carry on"))
 	r.waitTurns(1)
@@ -378,7 +378,7 @@ func TestARestartMidTurnRunsItOnceMore(t *testing.T) {
 func TestTheAgentsOwnRestartsAreNotHeldAgainstATurn(t *testing.T) {
 	for _, own := range []bool{true, false} {
 		t.Run(fmt.Sprint("its own ", own), func(t *testing.T) {
-			r := laneAgent(t, "0s", nil)
+			r := laneAgent(t, "1ns", nil)
 			release := r.session.hold()
 			e := says(operatorChat, "a long piece of work")
 			r.send(e)
@@ -409,7 +409,7 @@ func TestTheAgentsOwnRestartsAreNotHeldAgainstATurn(t *testing.T) {
 // A turn that takes its time to stop is waited for: starting beside it would
 // run its events again while it still answers them.
 func TestARestartWaitsForTheTurnThatIsEnding(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	ending := make(chan struct{})
 	r.session.during = func(string) { <-ending }
 	r.send(says(operatorChat, "nearly there"))
@@ -435,7 +435,7 @@ func TestARestartWaitsForTheTurnThatIsEnding(t *testing.T) {
 // With lanes switched off, what they had waiting goes to the recovery every
 // other turn uses.
 func TestSwitchingOffHandsBackWhatWaits(t *testing.T) {
-	r, proc := mortalAgent(t, "0s")
+	r, proc := mortalAgent(t, "1ns")
 	release := r.busyWith()
 	defer release()
 	e := says(operatorChat, "still here")
@@ -518,7 +518,7 @@ func TestAFullDiskLosesNothingAndRepeatsNothing(t *testing.T) {
 	for _, from := range []string{"arrival", "claim", "finish"} {
 		t.Run(from, func(t *testing.T) {
 			var d *fullDisk
-			r := laneAgent(t, "0s", func(a *Agent) {
+			r := laneAgent(t, "1ns", func(a *Agent) {
 				d = &fullDisk{laneStore: a.store}
 				a.laneDeps.store = d
 			})
@@ -564,7 +564,7 @@ func TestAFullDiskLosesNothingAndRepeatsNothing(t *testing.T) {
 // The agent restarts itself after errors, minutes later when they keep coming.
 // The bus gives up on an event within seconds.
 func TestWhatArrivesWhileTheAgentIsStoppedRunsWhenItStarts(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	if err := r.a.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -580,7 +580,7 @@ func TestWhatArrivesWhileTheAgentIsStoppedRunsWhenItStarts(t *testing.T) {
 // After a crash, what was left waits for the agent's own engine rather than
 // being answered by the fallback, but not for ever.
 func TestWhatIsLeftWaitsForTheEngine(t *testing.T) {
-	r, proc := mortalAgent(t, "0s")
+	r, proc := mortalAgent(t, "1ns")
 	r.session.hold()
 	r.send(says(operatorChat, "before the crash"))
 	r.waitTurns(1)
