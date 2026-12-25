@@ -114,6 +114,9 @@ func outcomeOf(err error) SendState {
 	return SendUnknown
 }
 
+// DidNotSend reports whether err, from a send, says that surely nothing went.
+func DidNotSend(err error) bool { return err != nil && outcomeOf(err) == "" }
+
 // ErrCannotTell is a lookup that found neither the message nor its absence.
 var ErrCannotTell = errors.New("the provider's history does not say whether it was sent")
 

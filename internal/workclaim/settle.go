@@ -3,6 +3,7 @@ package workclaim
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -66,6 +67,33 @@ func (d *Desk) free(r *ActorRow, why string) bool {
 	r.Redo = r.Fails <= failsBeforePage
 	r.Page = !r.Redo // too often: the operator is told instead, until that goes
 	return true
+}
+
+// CutShort is told that an owner's turn ended before it finished: what it had
+// said was on the way to an answer, so the event is today's route's to answer.
+// An error: its last word is not settled yet, ask again. One that may or may
+// not have gone (Unknown) stays as it is, never answered again blindly.
+func (d *Desk) CutShort(ctx context.Context, event string, turns []string) error {
+	var redo, wait bool
+	r, _, err := d.change(event, func(r *ActorRow, found bool) bool {
+		if !found || r.Spoke != WhoOwner || r.Unknown || !slices.Contains(turns, r.Turn) {
+			return false
+		}
+		if wait = r.Sending; wait {
+			return false
+		}
+		redo = d.free(r, "it was cut off after a first word, before it answered")
+		return true
+	})
+	switch {
+	case err != nil:
+		return err
+	case wait:
+		return errors.New("work: the owner's last word is still being sent")
+	case redo:
+		return d.answerAgain(ctx, event, r)
+	}
+	return nil
 }
 
 // answerAgain has today's route answer an event whose answer failed, or
