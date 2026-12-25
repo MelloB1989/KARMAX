@@ -349,7 +349,7 @@ func (l *lanes) back() {
 	l.log.Info("turns work again", zap.Int("waiting", len(waited)), zap.Duration("down", l.clock.Now().Sub(o.Since)))
 	l.saveState(laneOutState, "")
 	l.pump()
-	if o.Told || len(o.Failed)+len(o.Unsure) > 0 {
+	if o.Told {
 		if err := l.a.tellOutage(o, outageOver(o, l.clock.Now(), l.a.whatWaits(waited))); err != nil {
 			l.log.Warn("could not say that the model is back", zap.Error(err))
 		}
