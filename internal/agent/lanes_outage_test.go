@@ -545,7 +545,7 @@ func TestWhatWaitsNamesSixChatsAndCountsTheRest(t *testing.T) {
 		for range 9 - i {
 			e := says(fmt.Sprintf("room%d", i), "hello")
 			e.Payload["sender_name"] = fmt.Sprintf("Person %d", i)
-			ws = append(ws, &waiting{evt: e})
+			ws = append(ws, &waiting{id: e.ID, evt: e})
 		}
 	}
 	got := r.a.whatWaits(ws)

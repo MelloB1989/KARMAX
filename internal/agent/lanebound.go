@@ -169,7 +169,7 @@ func (l *lanes) bound(lane string) {
 	l.mu.Unlock()
 	for _, f := range folds {
 		l.saveFold(f.into)
-		l.settle(f.from, store.LaneDone, "too much waited; counted in "+f.into.evt.ID)
+		l.settle(f.from, store.LaneDone, "too much waited; counted in "+f.into.id)
 	}
 	if changed {
 		value := ""
@@ -216,14 +216,17 @@ func (l *lanes) saveFold(w *waiting) {
 	l.mu.Lock()
 	raw, _ := json.Marshal(w.folded)
 	l.mu.Unlock()
-	l.saveState(laneFoldState+w.evt.ID, string(raw))
+	l.saveState(laneFoldState+w.id, string(raw))
 }
 
 // dropFolds forgets the counts of events that are over.
 func (l *lanes) dropFolds(ws ...*waiting) {
 	for _, w := range ws {
-		if w.folded != nil {
-			l.saveState(laneFoldState+w.evt.ID, "")
+		l.mu.Lock()
+		stands := w.folded != nil
+		l.mu.Unlock()
+		if stands {
+			l.saveState(laneFoldState+w.id, "")
 		}
 	}
 }

@@ -182,7 +182,7 @@ func (a *Agent) CurrentBatch() (id string, eventIDs []string) {
 		return "", nil
 	}
 	for _, w := range b.events {
-		eventIDs = append(eventIDs, w.evt.ID)
+		eventIDs = append(eventIDs, w.id)
 	}
 	return b.id, eventIDs
 }
