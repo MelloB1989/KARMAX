@@ -22,6 +22,7 @@ type actsThenIsCut struct {
 
 func (s *actsThenIsCut) Send(ctx context.Context, _, _, _ string) (agent.HarnessTurn, error) {
 	s.sent.Add(1)
+	written(ctx)
 	c, _ := circle.From(ctx)
 	s.in <- c
 	<-ctx.Done()

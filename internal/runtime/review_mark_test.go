@@ -42,7 +42,9 @@ func TestReviewAQuestionKilledWhileItWaitsForASessionIsAskedAgain(t *testing.T) 
 	rec := &recordingLoop{}
 	next := restartWith(t, rt, rec.loop("chat-monitor"))
 	next.replayLoopTriggers(t.Context())
-	time.Sleep(500 * time.Millisecond)
+	for until := time.Now().Add(15 * time.Second); len(rec.got()) == 0 && abandoned(t, rt) == 0 && time.Now().Before(until); {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if n, told := len(rec.got()), abandoned(t, rt); n != 1 || told != 0 {
 		t.Errorf("answered again %d times, told %d times that it may have acted", n, told)
 	}

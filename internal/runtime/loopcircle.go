@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -55,10 +56,20 @@ func (k *loopKit) whose(ctx context.Context) context.Context {
 	return circle.Own(ctx, circle.ByLoop)
 }
 
+type writingKey struct{}
+
+// writingFrom is what to call right before the turn of ctx is written to its
+// session, nil when nobody asked.
+func writingFrom(ctx context.Context) func() {
+	f, _ := ctx.Value(writingKey{}).(func())
+	return f
+}
+
 // asking is around a question the run puts to a session of another circle,
-// which may act in that chat by itself. The trigger counts as acted from before
-// the question until it is known to have done nothing: a process killed at any
-// moment between does not put it again.
+// which may act in that chat by itself. The trigger counts as acted from right
+// before the question is written to the session until it is known to have done
+// nothing: a process killed at any moment between does not put it again, and one
+// killed while the question still waits for a session does.
 func (k *loopKit) asking(ctx context.Context) (context.Context, func(acted bool)) {
 	key := triggerKey(k.loopName, k.trigger)
 	if key == "" || k.rt.store == nil {
@@ -69,15 +80,21 @@ func (k *loopKit) asking(ctx context.Context) (context.Context, func(acted bool)
 			k.rt.log.Warn("could not record that a loop's question may act", zap.String("loop", k.loopName), zap.Error(err))
 		}
 	}
-	if k.run != nil {
-		k.run.mu.Lock()
-		defer k.run.mu.Unlock()
-		k.run.asking++
-	}
-	note(k.rt.store.AskForLoopTrigger(key))
-	return agent.CallerTells(ctx), func(acted bool) {
-		last := true
+	var put atomic.Bool
+	writing := func() {
+		if put.Swap(true) {
+			return
+		}
 		if k.run != nil {
+			k.run.mu.Lock()
+			defer k.run.mu.Unlock()
+			k.run.asking++
+		}
+		note(k.rt.store.AskForLoopTrigger(key))
+	}
+	return context.WithValue(agent.CallerTells(ctx), writingKey{}, writing), func(acted bool) {
+		last := put.Load()
+		if last && k.run != nil {
 			k.run.mu.Lock()
 			defer k.run.mu.Unlock()
 			k.run.asking--
