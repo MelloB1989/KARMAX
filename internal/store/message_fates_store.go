@@ -160,8 +160,19 @@ func (s *Store) WriteFate(read FateRead, ids []string, w FateWrite) error {
 			}
 		}
 		if w.Clear {
-			if _, err := q.Exec(`DELETE FROM revision_outbox WHERE service = ? AND account = ? AND chat = ? AND message_id = ?`,
-				k.Service, k.Account, k.Chat, k.ID); err != nil {
+			// A row taken by a run (due later, with no failed try) may be on its
+			// way to memory now, and arrive after the deletion: it says the deletion
+			// from here on, so that whoever took it, or the next run, tells that
+			// last.
+			if len(w.Outbox) > 0 {
+				o := w.Outbox[len(w.Outbox)-1]
+				if _, err := q.Exec(`UPDATE revision_outbox SET body = ?, seq = ?, created_at = ? WHERE service = ? AND account = ? AND chat = ? AND message_id = ?
+					AND next_at > 0 AND tries = 0 AND given_up = 0`, o.Body, o.Seq+1, o.CreatedAt, k.Service, k.Account, k.Chat, k.ID); err != nil {
+					return err
+				}
+			}
+			if _, err := q.Exec(`DELETE FROM revision_outbox WHERE service = ? AND account = ? AND chat = ? AND message_id = ?
+				AND (next_at = 0 OR tries > 0 OR given_up = 1 OR ? = 0)`, k.Service, k.Account, k.Chat, k.ID, len(w.Outbox)); err != nil {
 				return err
 			}
 		}
@@ -364,27 +375,47 @@ func (s *Store) outbox(where string, args ...any) ([]RevisionOutboxRow, error) {
 }
 
 // ClaimRevisionOutbox takes a row for the caller until next, only while its
-// due time is still the one read: two runs never both take it.
-func (s *Store) ClaimRevisionOutbox(id string, was, next int64) (bool, error) {
-	var won bool
-	err := s.inTx(func(q workQuerier) error {
-		res, err := q.Exec(`UPDATE revision_outbox SET next_at = ? WHERE id = ? AND next_at = ?`, next, id, was)
+// due time is still the one read: two runs never both take it. body is what
+// the row says now, which a deletion may have changed since it was read. Its
+// tries start again, which is how others see that it is being told.
+func (s *Store) ClaimRevisionOutbox(id string, was, next int64) (body string, won bool, err error) {
+	err = s.inTx(func(q workQuerier) error {
+		body, won = "", false
+		res, err := q.Exec(`UPDATE revision_outbox SET next_at = ?, tries = 0 WHERE id = ? AND next_at = ?`, next, id, was)
 		if err != nil {
 			return err
 		}
 		n, err := res.RowsAffected()
-		won = n == 1
-		return err
+		if err != nil || n != 1 {
+			return err
+		}
+		won = true
+		return q.QueryRow(`SELECT body FROM revision_outbox WHERE id = ?`, id).Scan(&body)
 	})
-	return won, err
+	return body, won && err == nil, err
 }
 
-// SettleRevisionOutbox removes a row memory took.
-func (s *Store) SettleRevisionOutbox(id string) error {
-	return s.inTx(func(q workQuerier) error {
+// SettleRevisionOutbox removes a row memory took, only while it still says
+// what memory was told. Otherwise now is what it says, to be told next and
+// held until next, or "" when the row is gone.
+func (s *Store) SettleRevisionOutbox(id, told string, next int64) (settled bool, now string, err error) {
+	err = s.inTx(func(q workQuerier) error {
+		settled, now = false, ""
+		switch err := q.QueryRow(`SELECT body FROM revision_outbox WHERE id = ?`, id).Scan(&now); {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return err
+		}
+		if now != told {
+			_, err := q.Exec(`UPDATE revision_outbox SET next_at = ? WHERE id = ?`, next, id)
+			return err
+		}
+		settled = true
 		_, err := q.Exec(`DELETE FROM revision_outbox WHERE id = ?`, id)
 		return err
 	})
+	return settled && err == nil, now, err
 }
 
 // RetryRevisionOutbox records a failed try of a row: tried again at next, or
