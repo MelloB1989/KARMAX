@@ -25,10 +25,14 @@ import (
 // unanswered is a word the fake decision model never answers about.
 const unanswered = "zulu"
 
+// slowFor is how long the slow decision model takes to answer: longer than
+// the quiet time of the tests that use it, within the client's timeout.
+const slowFor = 1500 * time.Millisecond
+
 // fakeModel is the decision model behind a real reflex client. As it is set:
 // "down", every call fails; "mixed", a message with the word unanswered gets
 // no answer and any other is new work; "back", every message joins the first
-// item it is shown.
+// item it is shown; "slow", no answer of use, after slowFor.
 type fakeModel struct {
 	mu   sync.Mutex
 	mode string
@@ -55,6 +59,11 @@ func (m *fakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} `json:"new_event"`
 	}
 	_ = json.Unmarshal(req.State, &st)
+	if mode == "slow" { // an answer of no use, which is no outage
+		time.Sleep(slowFor)
+		http.Error(w, "no use", http.StatusBadRequest)
+		return
+	}
 	if mode == "down" || mode == "mixed" && strings.Contains(st.New.Says, unanswered) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
@@ -129,6 +138,39 @@ func (b *burst) start(t *testing.T) {
 	must(t, a.Start(ctx))
 	t.Cleanup(func() { _ = a.Stop() })
 	b.rt.startAgentRouter(ctx)
+}
+
+// startInOrder is start in the order of KarmaxRuntime.Start: the agents'
+// router, then the agent after late (never, when late is negative), then the
+// record's router.
+func (b *burst) startInOrder(t *testing.T, late time.Duration) {
+	t.Helper()
+	ctx, end := context.WithCancel(t.Context())
+	b.end = end
+	b.rt.agents = agent.NewRegistry(b.rt.bus, b.rt.store, zap.NewNop())
+	a, err := b.rt.agents.Register(agent.AgentDef{ID: "a", Name: "A", Provider: "none", Model: "none"},
+		memory.NewManager("a", "a", filepath.Join(t.TempDir(), "memory"), b.rt.store, zap.NewNop()), nil, nil)
+	must(t, err)
+	a.SetHarnessBrain(agent.NewHarnessBrain(b.s, "agent:a", "orchestrator", nil))
+	b.a = a
+	b.rt.startAgentRouter(ctx)
+	if late < 0 {
+		return
+	}
+	time.Sleep(late)
+	must(t, a.Start(ctx))
+	t.Cleanup(func() { _ = a.Stop() })
+	b.rt.startWork(ctx)
+}
+
+// leave publishes messages while no router runs, as the process before left
+// them in the log.
+func (b *burst) leave(t *testing.T, texts ...string) {
+	t.Helper()
+	b.rt.bus.OnPublish(nil)
+	for _, text := range texts {
+		b.say(t, "p1", "p1", text)
+	}
 }
 
 func (b *burst) stop(t *testing.T) {
@@ -309,4 +351,109 @@ func TestABurstAcrossARestartWithoutTheModelIsAnsweredOnce(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	b.say(t, "p1", "p1", "the charlie part")
 	b.heldAs(t, b.turns(t, 6*time.Second), []string{"the alpha part", "the bravo part", "the charlie part"})
+}
+
+// Messages the process before left unread, with a restart in KARMAX's own
+// order: the agents' router starts, and announces them, before the agent.
+// The model takes longer than the quiet time to place each. The agent that
+// starts a second later takes them as one turn; one that never starts
+// leaves no announcement behind once the router is done.
+func TestMessagesLeftInTheLogReachAnAgentThatStartsLate(t *testing.T) {
+	for _, late := range []time.Duration{time.Second, -1} {
+		t.Run(fmt.Sprint(late), func(t *testing.T) {
+			b := newBurst(t, "back")
+			b.say(t, "p1", "p1", "the zero part")
+			b.turns(t, 4*time.Second)
+			b.stop(t)
+			b.model.set("slow")
+			t.Setenv("KARMAX_COALESCE", "1s")
+			texts := []string{"the alpha part", "the bravo part", "the charlie part", "the delta part"}
+			b.leave(t, texts...)
+			b.startInOrder(t, late)
+			if late < 0 {
+				// Each is given to an agent not running three times, then
+				// dead-lettered.
+				within(t, time.Minute, "all routed", func() bool { return b.rt.reviewRouted(bus.SubAgentRouter) >= b.seqOf(t, "the delta part") })
+				if n := b.rt.announced(); n != 0 {
+					t.Errorf("%d announcements left behind", n)
+				}
+				return
+			}
+			got := b.turns(t, 12*time.Second) // placing them takes 6s
+			b.heldAs(t, got, []string{"the zero part"}, texts)
+			if n := b.rt.announced(); n != 0 {
+				t.Errorf("%d announcements left behind", n)
+			}
+		})
+	}
+}
+
+// seqOf is where the message with text is in the log.
+func (b *burst) seqOf(t *testing.T, text string) int64 {
+	t.Helper()
+	var seq int64
+	must(t, b.rt.store.DB().QueryRow(`SELECT seq FROM event_log WHERE event_id = ?`, b.ids[text]).Scan(&seq))
+	return seq
+}
+
+// A burst the process stops in while the router, the model slower than the
+// quiet time, is still placing it: the messages announced and not routed
+// are routed after the restart, and the burst is one turn, answered once.
+func TestARestartBetweenAnnouncingAndRoutingAnswersTheBurstOnce(t *testing.T) {
+	b := newBurst(t, "back")
+	b.say(t, "p1", "p1", "the zero part")
+	b.turns(t, 4*time.Second)
+	b.model.set("slow")
+	t.Setenv("KARMAX_COALESCE", "1s")
+	texts := []string{"the alpha part", "the bravo part", "the charlie part"}
+	for _, text := range texts {
+		b.say(t, "p1", "p1", text)
+	}
+	if b.rt.announced() == 0 {
+		t.Fatal("nothing announced: the router was not behind")
+	}
+	b.stop(t)
+	b.rt.bus.OnPublish(nil)
+	b.startInOrder(t, 0)
+	b.heldAs(t, b.turns(t, 6*time.Second), []string{"the zero part"}, texts)
+	if n := b.rt.announced(); n != 0 {
+		t.Errorf("%d announcements left behind", n)
+	}
+}
+
+// More messages left unread than are announced at a start: those past the
+// first unreadAtStart are routed unannounced. None of them is left
+// announced, none is in two turns, and none lingers open.
+func TestABurstOverTheUnreadAnnouncedAtAStart(t *testing.T) {
+	b := newBurst(t, "no key")
+	b.stop(t)
+	var texts []string
+	for i := range unreadAtStart + 44 {
+		texts = append(texts, fmt.Sprintf("part %d", i))
+	}
+	b.leave(t, texts...)
+	b.startInOrder(t, 0)
+	last := b.seqOf(t, texts[len(texts)-1])
+	within(t, 2*time.Minute, "all routed", func() bool { return b.rt.reviewRouted(bus.SubAgentRouter) >= last })
+	b.turns(t, 6*time.Second)
+	if n := b.rt.announced(); n != 0 {
+		t.Errorf("%d announcements left behind", n)
+	}
+	for _, text := range texts {
+		var open, turns int
+		must(t, b.rt.store.DB().QueryRow(`SELECT COUNT(*) FROM lane_events WHERE event_id = ? AND status = 'open'`, b.ids[text]).Scan(&open))
+		must(t, b.rt.store.DB().QueryRow(`SELECT COUNT(DISTINCT batch_id) FROM lane_events WHERE event_id = ?`, b.ids[text]).Scan(&turns))
+		if open != 0 || turns != 1 {
+			t.Errorf("%q: %d open, in %d turns", text, open, turns)
+		}
+	}
+}
+
+func within(t *testing.T, d time.Duration, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(d); !ok(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("never: " + what)
+		}
+	}
 }
