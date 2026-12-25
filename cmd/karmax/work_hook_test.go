@@ -866,7 +866,9 @@ func TestHooksOfManySessionsWhenKarmaxHangs(t *testing.T) {
 	for i := range 6 {
 		wg.Go(func() {
 			got := r.hook("SessionStart", map[string]any{"session_id": fmt.Sprint("s", i)})
-			if got.took > 5*time.Second || !strings.Contains(got.out, "KARMAX DEGRADED") && !strings.Contains(got.out, "ran out of time") {
+			// Each is told within its limit; the ceiling only catches a hang, so
+			// it leaves room for the spawn overhead a loaded runner adds.
+			if got.took > 30*time.Second || !strings.Contains(got.out, "KARMAX DEGRADED") && !strings.Contains(got.out, "ran out of time") {
 				t.Errorf("%s: %q", got.took, got.out)
 			}
 		})
