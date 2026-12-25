@@ -48,7 +48,6 @@ import (
 	"github.com/MelloB1989/karmax/internal/memmerge"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/opsask"
-	"github.com/MelloB1989/karmax/internal/pack"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/policy/attention"
 	"github.com/MelloB1989/karmax/internal/recipes"
@@ -1355,8 +1354,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		log.Warn("a group is listed among the operator's chats: with KARMAX_PEOPLE=on it is answered as a group, "+
 			"also when the operator writes there, and gets nothing of the operator's", zap.Int("groups", len(groups)))
 	}
-	strict := peopleOn || pack.FromEnv()
-	toolscope.Set(toolscope.Rules{Config: cfg.ForOthers, Memory: strict || memory.ScopesFromEnv() == memory.ScopesOn, People: peopleOn})
+	strict, uncut := memoryRules(peopleOn)
+	toolscope.Set(toolscope.Rules{Config: cfg.ForOthers, Memory: uncut, People: peopleOn})
 	if apiSrv != nil {
 		apiSrv.SetSessionSource(rt.turnSource, strict)
 		apiSrv.SetSessionActor(rt.runActor)
