@@ -232,7 +232,7 @@ func (o *outbox) namespace(ctx context.Context, ns string, due []store.MemoryOut
 				// or stuck, and has what it was sent. One document finds out
 				// when it goes on; all of them would only be more to apply.
 				if o.now().Before(l.probe) {
-					later = append(later, o.putOff(it)...)
+					later = append(later, o.putOff(it, l.probe)...)
 					it.done()
 					continue
 				}
@@ -323,12 +323,12 @@ func chosen(rows []row, due store.MemoryOutboxRow) []row {
 }
 
 // putOff are the rows of a document that was sent and not seen, to be looked at
-// again in a while.
-func (o *outbox) putOff(it *item) (later []row) {
+// again when the store is next tried: reading them all sooner finds nothing.
+func (o *outbox) putOff(it *item, probe time.Time) (later []row) {
 	now := o.now()
 	for _, r := range it.rows {
 		if r.Status == store.OutboxPosted && r.NextAt <= now.UnixMilli() {
-			r.NextAt = now.Add(tries(2)).UnixMilli()
+			r.NextAt = probe.UnixMilli()
 			later = append(later, r)
 		}
 	}
