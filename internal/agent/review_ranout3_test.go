@@ -48,7 +48,7 @@ func (r *laneRig) settledOrProbed(e bus.Event) map[string]int {
 // not be closed with nobody answered and nobody told.
 func TestReviewRanOut3ALateAnswerThatCouldNotBeSentIsNotLost(t *testing.T) {
 	for name, evt := range map[string]func() bus.Event{
-		"the operator":  func() bus.Event { return says(operatorChat, "alpha") },
+		"the operator": func() bus.Event { return says(operatorChat, "alpha") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, h, s := lateRig(t, HarnessTurn{Available: true, Text: "the late answer"},
@@ -77,7 +77,7 @@ func TestReviewRanOut3AnEmptyLateAnswerIsNotTakenForAnAnswer(t *testing.T) {
 		"only a reminder set": {Available: true, ToolCalls: []HarnessToolCall{{Name: "reminder.add", Input: []byte(`{"text":"x"}`)}}},
 	} {
 		for who, evt := range map[string]func() bus.Event{
-			"the operator":  func() bus.Event { return says(operatorChat, "alpha") },
+			"the operator": func() bus.Event { return says(operatorChat, "alpha") },
 		} {
 			t.Run(fmt.Sprintf("%s/%s", name, who), func(t *testing.T) {
 				r, h, s := lateRig(t, late, nil)
