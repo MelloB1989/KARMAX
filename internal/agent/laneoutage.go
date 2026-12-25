@@ -269,7 +269,7 @@ func (l *lanes) back() {
 		l.probeStop()
 		l.probeStop = nil
 	}
-	waited := l.waitingEvents()
+	waited := asTheyAre(l.waitingEvents())
 	l.mu.Unlock()
 	l.log.Info("turns work again", zap.Int("waiting", len(waited)), zap.Duration("down", l.clock.Now().Sub(o.Since)))
 	l.saveState(laneOutState, "")
@@ -316,7 +316,7 @@ func (l *lanes) tellDown() {
 		l.mu.Unlock()
 		return
 	}
-	o, waits := *l.out, l.waitingEvents()
+	o, waits := *l.out, asTheyAre(l.waitingEvents())
 	l.mu.Unlock()
 	for _, w := range waits {
 		if w.operator {
@@ -457,6 +457,17 @@ func outageLength(d time.Duration) string {
 		return "less than a minute"
 	}
 	return strings.TrimSuffix(d.Round(time.Minute).String(), "0s")
+}
+
+// asTheyAre copies events to be read outside mu: a screening rewrites those
+// that still wait. Held under mu.
+func asTheyAre(ws []*waiting) []*waiting {
+	out := make([]*waiting, len(ws))
+	for i, w := range ws {
+		c := *w
+		out[i] = &c
+	}
+	return out
 }
 
 // whatWaits says how many events wait and from where.

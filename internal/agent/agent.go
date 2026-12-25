@@ -1241,6 +1241,7 @@ func (a *Agent) turnFailed(in turnInput, evt bus.Event, started time.Time, err e
 	streak := a.recordEventError(in.set.ctx, err)
 	a.log.Error("event handling failed", zap.Error(err))
 	a.afterFailedTurn(in, evt, started, err)
+	a.cutOwner(evt, in.events)
 	_ = a.bus.Publish(bus.NewEvent(bus.EventAgentFailed, a.def.ID, map[string]any{
 		"error":              err.Error(),
 		"consecutive_errors": streak,
@@ -1635,6 +1636,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		}
 		a.leaveSession(in.batch)
 		in.work.modelDone()
+		a.saidAll(evt, in.events)
 
 		// Log response length for diagnostics
 		a.log.Debug("LLM response received",

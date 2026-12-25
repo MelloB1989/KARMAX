@@ -188,6 +188,10 @@ type turnBatch struct {
 	// what it had said when that was not its answer.
 	outcome, unfinished string
 	final               bool
+	// changed is its messages as they read when it began (standing), by id.
+	changed map[string]bus.Event
+	// spoke: its own chat heard from it. owned: a task has its request.
+	spoke, owned bool
 	// acks stop the "on it" its lanes promised while it waited.
 	acks []func()
 	ctx  context.Context
@@ -226,10 +230,22 @@ func (b *turnBatch) startable() bool {
 	return true
 }
 
+func (b *turnBatch) ids() []string {
+	out := make([]string, len(b.events))
+	for i, w := range b.events {
+		out[i] = w.id
+	}
+	return out
+}
+
+// evts is the turn's own to read, once standing has.
 func (b *turnBatch) evts() []bus.Event {
 	out := make([]bus.Event, len(b.events))
 	for i, w := range b.events {
 		out[i] = w.evt
+		if e, ok := b.changed[w.id]; ok {
+			out[i] = e
+		}
 	}
 	return out
 }
@@ -997,18 +1013,21 @@ func (l *lanes) run(b *turnBatch) {
 }
 
 // standing gives a turn's messages the words they have now: nothing is
-// published when one is edited or deleted while it waits.
+// published when one is edited or deleted while it waits. They are the turn's
+// own: what waited is read elsewhere, and is never changed under a reader.
 func (l *lanes) standing(b *turnBatch) {
+	changed := map[string]bus.Event{}
 	for _, w := range b.events {
 		now, err := comms.Standing(l.a.store, w.evt)
 		if err != nil {
 			l.log.Warn("could not read whether a waiting message was changed; it is answered as it came", zap.String("event", w.id), zap.Error(err))
 			continue
 		}
-		l.mu.Lock()
-		w.evt = now
-		l.mu.Unlock()
+		changed[w.id] = now
 	}
+	l.mu.Lock()
+	b.changed = changed
+	l.mu.Unlock()
 }
 
 // letGo gives up the session, once: when the turn is over, or before that when
@@ -1499,6 +1518,7 @@ func (l *lanes) recover(b *turnBatch) (cut string) {
 				fmt.Sprintf("It had already said %q, so it was not started again. Whatever that does not cover may be undone:\n%s",
 					truncateStr(b.unfinished, 500), strings.Join(heads, "\n")))
 		}
+		l.leftShort(b)
 		l.finish(b, store.LaneDone, b.outcome)
 		return cut
 	}
@@ -1551,21 +1571,31 @@ func (l *lanes) recover(b *turnBatch) (cut string) {
 // what the turn sent, for the run that follows when neither is so. took is every
 // event it took, open or not: a request a task took over stands for them all.
 func (l *lanes) readOutcome(b *turnBatch, took []string) error {
+	if err := l.readAnswer(b, took); err != nil {
+		if b.acted == "" {
+			return err
+		}
+		l.log.Warn("could not read what a cut turn had said; only the operator is told of it", zap.String("turn", b.id), zap.Error(err))
+		b.owned = true
+	}
 	if b.acted != "" {
 		b.outcome = "it had begun " + b.acted
-		return nil
 	}
+	return nil
+}
+
+func (l *lanes) readAnswer(b *turnBatch, took []string) error {
 	for _, id := range took {
 		if row, ok, err := l.a.store.AgentTurnByEvent(id); err != nil {
 			return err
 		} else if ok && row.Status == store.TurnHandedOff {
-			b.outcome = "a task owns the request"
+			b.outcome, b.owned = "a task owns the request", true
 			return nil
 		}
 		if t, ok, err := l.a.store.GetTaskForRequest(id); err != nil {
 			return err
 		} else if ok {
-			b.outcome = "task " + t.ID + " owns the request"
+			b.outcome, b.owned = "task "+t.ID+" owns the request", true
 			return nil
 		}
 	}
@@ -1616,7 +1646,7 @@ func (l *lanes) readOutcome(b *turnBatch, took []string) error {
 // answered notes that a turn's chat heard from it. Unless that was the turn's
 // own answer, there may have been more to come.
 func (b *turnBatch) answered(said string, final bool) {
-	b.outcome, b.unfinished = "its chat was answered", said
+	b.outcome, b.unfinished, b.spoke = "its chat was answered", said, true
 	if b.final = b.final || final; b.final {
 		b.unfinished = ""
 	}
@@ -1831,7 +1861,7 @@ func (l *lanes) stillAtWork() {
 	}
 	l.mu.Unlock()
 	for _, b := range left {
-		if err := l.st.MarkBatchActed(b.id, eventIDs(b.evts()), stillAtWorkMark); err != nil {
+		if err := l.st.MarkBatchActed(b.id, b.ids(), stillAtWorkMark); err != nil {
 			l.log.Warn("could not write down a turn still at work", zap.String("turn", b.id), zap.Error(err))
 		}
 	}
