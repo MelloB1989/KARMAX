@@ -1414,7 +1414,9 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	rt.startSelfcare(ctx) // before the recipes, whose versions it keeps
 	rt.startRecipes(ctx)
 	rt.startMemory(ctx, rt.memoryDecider()) // off unless switched on (memoryhost.go)
-	rt.startAgentRouter(ctx)
+	// The agents' router starts once they run (startRouting); what comes
+	// meanwhile waits in the log for it.
+	rt.bus.Reserve(bus.SubAgentRouter)
 	rt.startCriticalAlertLoop(ctx)
 	rt.startAttentionSweep(ctx)
 	rt.startCallArchive(ctx)
@@ -1493,6 +1495,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 			a.SetTaskOwner(owner)
 		}
 	}
+	rt.startRouting(ctx)
 
 	// Start health checks for all agents
 	for _, a := range rt.agents.List() {
@@ -1578,8 +1581,6 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.api.SetLoopsChanged(rt.ReapplyRecipes)
 	}
 
-	rt.startWork(ctx) // off unless KARMAX_WORK is set
-
 	var wg sync.WaitGroup
 	errCh := make(chan error, 2)
 
@@ -1663,6 +1664,18 @@ func (rt *KarmaxRuntime) transportFallback(c context.Context, prompt string) (st
 		return "", fmt.Errorf("harness returned nothing")
 	}
 	return out, nil
+}
+
+// startRouting starts the record of work (off unless KARMAX_WORK is set),
+// then the agents' router. Start calls it once the agents run, with their
+// harness and task owner: until then routed events wait in the log (its
+// starting point is reserved early, bus.Log.Reserve). Given to an agent not
+// yet running, they were tried again and given up on, and its lanes could not
+// be told they come. An agent that does not start, or starts later by itself,
+// holds no one up.
+func (rt *KarmaxRuntime) startRouting(ctx context.Context) {
+	rt.startWork(ctx) // sets the placer the router uses
+	rt.startAgentRouter(ctx)
 }
 
 // startAgentRouter delivers routed events to agent inboxes. No agent means
