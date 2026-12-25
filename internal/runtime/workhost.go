@@ -200,6 +200,7 @@ const itemWait = 8 * time.Second
 // itemResolver tells the lanes which item an event is on: the one the router
 // chose, by asking the router itself. The reader comes to the event later and
 // gets the same answer without a question. In shadow no turn waits for this.
+// An event the router could not decide about is on no item here.
 func itemResolver(route func(context.Context, workroute.Event) (workroute.Result, error), log *zap.Logger) func(context.Context, bus.Event) string {
 	return func(ctx context.Context, evt bus.Event) string {
 		ev, skip := workroute.FromBus(evt)
@@ -219,6 +220,12 @@ func itemResolver(route func(context.Context, workroute.Event) (workroute.Result
 			r, err := route(ctx, ev)
 			if err != nil {
 				log.Warn("a turn starts without its event's work item", zap.String("event", evt.ID), zap.Error(err))
+			}
+			if r.Decision.How == workroute.Undecided {
+				// Nothing said which work it is on: its new item is no reason
+				// to part it from the messages it came with.
+				got <- ""
+				return
 			}
 			got <- r.Placed.Item.ID
 		}()
