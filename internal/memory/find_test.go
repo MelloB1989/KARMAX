@@ -22,7 +22,16 @@ func findRig(t testing.TB, on bool) *outRig {
 		t.Setenv("KARMAX_MEMORY_FIND", "1")
 	}
 	r := newOutRig(t)
-	r.st.limited = true
+	r.st.set(func() { r.st.limited = true })
+	if on {
+		// The first fill in the background holds the namespace; one that runs
+		// beside the test's own leaves that with part of the notes.
+		select {
+		case <-r.m.find.first:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the first fill does not end")
+		}
+	}
 	return r
 }
 
