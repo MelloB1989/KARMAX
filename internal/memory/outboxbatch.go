@@ -42,6 +42,9 @@ const (
 	maxBatchBytes = 200 << 10
 	// maxForgetBytes bounds the paths of one forget, which go in its URL.
 	maxForgetBytes = 4000
+	// maxLooks is how many documents one pass looks for before it sends what
+	// is new.
+	maxLooks = 200
 	// lostShift is how much smaller a request gets each time its documents
 	// were accepted and never seen: a quarter.
 	lostShift = 2
@@ -76,6 +79,8 @@ type lane struct {
 	out   bool
 	tried int
 	run   int
+	// forgot says that the last request removed documents.
+	forgot bool
 	// suspect is a request that failed when the store may have been down. Once
 	// it is up, that is halved.
 	suspect []string
@@ -284,6 +289,10 @@ func (s *sender) arrivals(ctx context.Context, posted []store.MemoryOutboxRow) (
 	o, l := s.o, s.l
 	misses := 0
 	var later []row
+	if len(posted) > maxLooks && !s.all {
+		// The rest stays due, and what is new goes out in between.
+		posted = posted[:maxLooks]
+	}
 	for _, r := range posted {
 		s.done[r.Path] = true
 		it, err := s.read(ctx, r)
@@ -385,7 +394,11 @@ func (s *sender) next(pending []store.MemoryOutboxRow) (next []store.MemoryOutbo
 func (s *sender) request(ctx context.Context, rows []store.MemoryOutboxRow, one bool) (ok bool) {
 	var items []*item
 	size, misses := 0, 0
+	forgets := len(rows) > 0 && s.forgets(rows)
 	for _, r := range rows {
+		if !one && likelyForget(r) != forgets {
+			continue // it goes with its like, in the next request
+		}
 		it, err := s.read(ctx, r)
 		if !s.note(ctx, err) {
 			return false
@@ -418,6 +431,24 @@ func (s *sender) request(ctx context.Context, rows []store.MemoryOutboxRow, one 
 		}
 	}
 	return len(items) == 0 || s.send(ctx, items)
+}
+
+// forgets says whether the next request removes documents or writes them, as
+// one cannot do both: by turns, when there are both.
+func (s *sender) forgets(rows []store.MemoryOutboxRow) bool {
+	first := likelyForget(rows[0])
+	if first == s.l.forgot && slices.ContainsFunc(rows, func(r store.MemoryOutboxRow) bool { return likelyForget(r) != first }) {
+		first = !first
+	}
+	s.l.forgot = first
+	return first
+}
+
+// likelyForget reports a row that removes a whole document, as far as that
+// shows without reading the document.
+func likelyForget(r store.MemoryOutboxRow) bool {
+	v := readRows([]store.MemoryOutboxRow{r})
+	return len(v) == 1 && !v[0].adds() && !strings.Contains(v[0].entry.ID, "#")
 }
 
 // send sends documents in one request, and in smaller ones where that fails.
@@ -697,7 +728,7 @@ func request(ctx context.Context, items []*item) error {
 	if !items[0].forget {
 		docs := make([]datedMemory, len(items))
 		for i, it := range items {
-			docs[i] = datedMemory{it.m, it.occurred}
+			docs[i] = datedMemory{it.m, it.occurred, hasEdit(it.send)}
 		}
 		return g.putAll(ctx, docs)
 	}

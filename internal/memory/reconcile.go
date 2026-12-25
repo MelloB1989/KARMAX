@@ -714,7 +714,7 @@ func (g *gitloomBackend) remove(ctx context.Context, path, was string) error {
 		return nil
 	}
 	m, occurred := foldRows(existing, path, []row{{was: []string{was}}}, g.loc)
-	return g.putOrForget(cctx, m, occurred)
+	return g.putOrForget(cctx, m, occurred, true)
 }
 
 func historyRow(namespace, handle, was, now, why string, s Source) *store.MemoryHistoryRow {
