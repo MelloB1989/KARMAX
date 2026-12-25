@@ -848,6 +848,13 @@ func (e *Engine) lapse(ctx context.Context, was Item, life Liveness, unpushed bo
 		case turn:
 			if it.DeadTurns++; it.DeadTurns == 1 {
 				list = &out.Redeliver
+			} else {
+				// Named by nothing now, only by the sweep's last read, which
+				// a join from another process may come before: the owner's
+				// loss is kept where a join keeps it.
+				o := it.Owner
+				o.Sessions = append([]string{}, tail(o.Sessions, 3)...)
+				it.OwnerMoves = append(it.OwnerMoves, OwnerMove{Item: it.ID, Owner: o, Epoch: it.Epoch, At: t.now.Unix()})
 			}
 			return t.letGo(it)
 		}
