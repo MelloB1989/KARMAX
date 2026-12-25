@@ -266,7 +266,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 - **On:** A Claude session started for a KARMAX task gets a pack in front of its prompt: whose work it is, the rules, the item, what else is open, notes and the newest memories, up to 9,000 characters. Later rounds get only what changed. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
 - **First:** `KARMAX_WORK=on`.
-- **With:** Needs `KARMAX_WORK=on` for packs. Even without it, it adds pack tags to every memory write and makes the memory rule strict for others, whatever `KARMAX_MEMORY_SCOPES` says.
+- **With:** Needs `KARMAX_WORK=on` for packs. Even without it, it adds pack tags to every memory write. It does not change who may read what: that is `KARMAX_MEMORY_SCOPES`. Only what a pack itself carries to somebody other than you is always strict.
 - **Check:** Rows in `work_receipts`, one per pack. Log `a task's round starts without its pack` when one fails.
 - **Open rows:** When on, receipts and tags are written. Which pack each session got is kept in memory only, so after a restart the whole pack is sent again. When turned off, receipts and tags stay.
 - **Back:** Unset and restart. Tags already on memories stay; they are harmless.
@@ -284,7 +284,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 - **On:** `on`: anyone but you sees only memories said in their own chat or marked for everyone in their boundary. `shadow`: nothing is held back, but the log shows what would be. `1`, `true` and `yes` are `on` too. Unset or the off words are off; any other value is off, with the start warning. Restart.
 - **First:** For `on`, every reader in the code must say who asks; otherwise `on` stays shadow and logs `memory: scopes stay in shadow: some code still reads memory without saying who asks`. Run `shadow` first.
-- **With:** Filters what `KARMAX_MEMORY_FIND` adds. `KARMAX_PEOPLE=on` and `KARMAX_MEMORY_PACK=1` make the rule strict whatever this says. With `KARMAX_WORK=on`, any value but off turns on notes.
+- **With:** Filters what `KARMAX_MEMORY_FIND` adds. `KARMAX_PEOPLE=on` makes the rule strict whatever this says; `KARMAX_MEMORY_PACK` does not. With `KARMAX_WORK=on`, any value but off turns on notes.
 - **Check:** Log `memory: scopes: would withhold` with the memory ids.
 - **Open rows:** No state; it only filters reads.
 - **Back:** Unset and restart. Nothing is left behind.
@@ -535,7 +535,7 @@ Values are no longer one of these: every switch reads on, off and its levels the
 - `KARMAX_MEMORY_LIVE`: also changes tracker events and work routing, not only memory reads.
 - `KARMAX_MEMORY_OUTBOX`: turning it off does not stop sending what is already queued.
 - `KARMAX_MEMORY_OUTBOX_PACE`: off is not "do not send"; it only takes the wait away.
-- `KARMAX_MEMORY_PACK`: even without `KARMAX_WORK=on` it tags every memory write and makes the memory rule strict for others.
+- `KARMAX_MEMORY_PACK`: even without `KARMAX_WORK=on` it tags every memory write.
 - `KARMAX_MEMORY_RECONCILE`: `merge` gives worse answers; the code says it is for measuring, not for use.
 - `KARMAX_MEMORY_SCOPES`: `on` can silently stay shadow.
 - `KARMAX_MEMORY_SKILLS`: the code calls them how-tos. Turning it off removes a protection: how-tos become visible to others.
