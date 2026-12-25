@@ -121,7 +121,7 @@ func (l *Log) Publish(e Event) error {
 	if e.Timestamp.IsZero() {
 		e.Timestamp = time.Now()
 	}
-	if _, err := l.journal.AppendLogEvent(store.LogEvent{
+	seq, err := l.journal.AppendLogEvent(store.LogEvent{
 		ID:        e.ID,
 		Workspace: l.workspace,
 		Kind:      string(e.Kind),
@@ -129,23 +129,54 @@ func (l *Log) Publish(e Event) error {
 		Payload:   e.Payload,
 		Meta:      e.Meta,
 		CreatedAt: e.Timestamp,
-	}); err != nil {
+	})
+	if err != nil {
 		l.log.Error("event could not be recorded; no subscriber will see it",
 			zap.String("kind", string(e.Kind)), zap.Error(err))
 		return fmt.Errorf("bus: append %s: %w", e.Kind, err)
 	}
-	l.wake()
+	e.Seq = seq
 	l.mu.Lock()
 	told := l.published
 	l.mu.Unlock()
 	if told != nil {
-		told(e)
+		told(e) // before the wake, so that it is told before it is read
 	}
+	l.wake()
 	return nil
 }
 
-// OnPublish installs what is told of each event once it is recorded, in the
-// publisher's goroutine, before Publish returns. It must not block.
+// Passed reports that the subscriber name has read past the event at seq.
+func (l *Log) Passed(name string, seq int64) bool {
+	if seq <= 0 {
+		return false
+	}
+	offset, known, err := l.journal.ConsumerOffset(name, l.workspace)
+	return err == nil && known && offset >= seq
+}
+
+// Unread is up to limit events of these kinds the subscriber name has not read,
+// oldest first; none for a subscriber that never ran.
+func (l *Log) Unread(name string, kinds []EventKind, limit int) ([]Event, error) {
+	offset, known, err := l.journal.ConsumerOffset(name, l.workspace)
+	if err != nil || !known {
+		return nil, err
+	}
+	filter := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		filter = append(filter, string(k))
+	}
+	recs, err := l.journal.LogEventsAfter(l.workspace, offset, filter, limit)
+	events := make([]Event, 0, len(recs))
+	for _, rec := range recs {
+		events = append(events, eventFrom(rec))
+	}
+	return events, err
+}
+
+// OnPublish installs what is told of each event once it is recorded, with its
+// Seq, in the publisher's goroutine, before Publish returns and before any
+// subscriber is woken for it. It must not block.
 func (l *Log) OnPublish(fn func(Event)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

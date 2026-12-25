@@ -56,6 +56,22 @@ func (l *lanes) moreComing(q *laneQueue, ready []*waiting) (until time.Time) {
 			next = append(slices.Clone(q.events[len(ready):]), l.coming...)
 		}
 	}
+	if placing && head.operator {
+		// The operator's own messages are not placed before their turn
+		// (workActs): one still announced is behind other people's in the
+		// router, which the operator does not wait for longer than the
+		// quiet time. Those here and being placed it waits for as before.
+		queued := next[:0:0]
+		for _, w := range next {
+			if !slices.Contains(l.coming, w) {
+				queued = append(queued, w)
+			}
+		}
+		if l.burst(q, ready, queued) {
+			return head.at.Add(l.cfg.MaxWait)
+		}
+		placing = false
+	}
 	if placing {
 		if l.burst(q, ready, next) {
 			until = head.at.Add(l.cfg.MaxWait)

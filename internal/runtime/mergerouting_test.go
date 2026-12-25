@@ -84,25 +84,36 @@ func TestATurnOverSeveralMessagesApprovesByOneOfThem(t *testing.T) {
 }
 
 // A turn's lane is keyed by the item the router chose, and the reader that
-// comes to the event later neither moves it nor asks again.
+// comes to the event later neither moves it nor asks again. An event the
+// model did not answer about is on an item of its own in the record, and on
+// none in its lane.
 func TestLanesUseTheItemRoutingChose(t *testing.T) {
 	t.Setenv("KARMAX_WORK", "on")
 	rt := workRuntime(t)
-	asked := 0
-	router := workroute.New(rt.workRecord(), rt.store, workroute.Options{Decide: func(context.Context, any, loopkit.Questions) (*loopkit.Decision, error) {
+	asked, down := 0, false
+	router := workroute.New(rt.workRecord(), rt.store, workroute.Options{Decide: func(_ context.Context, _ any, qs loopkit.Questions) (*loopkit.Decision, error) {
 		asked++
-		return nil, http.ErrServerClosed
+		if down {
+			return nil, http.ErrServerClosed
+		}
+		d := &loopkit.Decision{Answers: map[string]loopkit.Answer{}}
+		for id := range qs {
+			d.Answers[id] = loopkit.Answer{Noul: 0.02}
+		}
+		d.Answers["item"] = loopkit.Answer{Choice: "new"}
+		return d, nil
 	}})
 	resolve := itemResolver(router.Route, zap.NewNop())
-	one, two := message("chat-a", "m1", "the lift is broken"), message("chat-a", "m2", "is the lift fixed")
-	for _, evt := range []bus.Event{one, two} {
+	one, two, three := message("chat-a", "m1", "the lift is broken"), message("chat-a", "m2", "is the lift fixed"), message("chat-a", "m3", "and the door")
+	for _, evt := range []bus.Event{one, two, three} {
+		down = evt.ID == three.ID
 		item := resolve(t.Context(), evt)
-		if item == "" || item != rt.itemOf(evt.ID) {
-			t.Fatalf("the lane's item is %q, on record %q", item, rt.itemOf(evt.ID))
+		if want := rt.itemOf(evt.ID); want == "" || down && item != "" || !down && item != want {
+			t.Fatalf("the lane's item is %q, on record %q", item, want)
 		}
 		before := asked
 		ev, _ := workroute.FromBus(evt)
-		if r, err := router.Route(t.Context(), ev); err != nil || !r.Repeat || r.Placed.Item.ID != item || asked != before {
+		if r, err := router.Route(t.Context(), ev); err != nil || !r.Repeat || r.Placed.Item.ID != rt.itemOf(evt.ID) || asked != before {
 			t.Errorf("placed again: %+v %v, asked %d times more", r, err, asked-before)
 		}
 	}

@@ -1675,13 +1675,14 @@ func (rt *KarmaxRuntime) transportFallback(c context.Context, prompt string) (st
 // it and nothing redelivers it. The row is what a restart finds and retries.
 func (rt *KarmaxRuntime) startAgentRouter(ctx context.Context) {
 	rt.bus.OnPublish(rt.announce)
+	rt.announceUnread()
 	rt.bus.Consume(ctx, bus.SubAgentRouter, rt.routedKinds,
 		func(_ context.Context, evt bus.Event) error { return rt.routeToAgent(evt) })
 }
 
 // routeToAgent is the router's handler for one event.
 func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
-	defer rt.letGo(evt.ID)
+	defer rt.letGo(evt)
 	if evt.AgentID == "" {
 		return nil
 	}
