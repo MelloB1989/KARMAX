@@ -682,12 +682,11 @@ func (m *Manager) reindexWorker() {
 		case <-m.stopCh:
 			return
 		case <-ticker.C:
-			if !m.dirty {
-				continue
-			}
 			m.mu.Lock()
-			m.rebuildTree()
-			m.dirty = false
+			if m.dirty {
+				m.rebuildTree()
+				m.dirty = false
+			}
 			m.mu.Unlock()
 		}
 	}

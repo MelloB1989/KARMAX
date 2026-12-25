@@ -96,20 +96,23 @@ func waitForOperator(f *sourceFlow, n int) []string {
 
 // lateClaude answers "slow" from a subshell that outlives stdin closing — a
 // launched (docker exec) session finishing its turn after the caller gave up
-// and the session was asked to close.
-func lateClaude(t *testing.T) string {
+// and the session was asked to close. The file got is there once a turn has
+// reached it.
+func lateClaude(t *testing.T) (bin, got string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "late.sh")
+	got = path + ".got"
 	body := "#!/bin/bash\n" +
 		"while IFS= read -r line; do\n" +
-		"  ( sleep 0.4\n" +
+		"  : > '" + got + "'\n" +
+		"  ( sleep 1\n" +
 		"    echo '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Shipped the export page.\"}]}}'\n" +
 		"    echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Shipped the export page.\",\"usage\":{}}' ) &\n" +
 		"done\nwait\n"
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	return path, got
 }
 
 // The whole way: an agent's call carries its late-reply handler, the sender
@@ -123,8 +126,9 @@ func TestTheRestOfATurnComesBackThroughTheSender(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	var mu sync.Mutex
 	var bg []harness.Turn
+	bin, arrived := lateClaude(t)
 	sup := harness.New(harness.Config{
-		Binary: lateClaude(t), WorkdirRoot: t.TempDir(), MaxLive: 4, Env: os.Environ(),
+		Binary: bin, WorkdirRoot: t.TempDir(), MaxLive: 4, Env: os.Environ(),
 		Policies: map[string]harness.Policy{"orchestrator": {TurnTimeout: 5 * time.Second, Launch: []string{"env"}}},
 		OnBackgroundTurn: func(_, _ string, t harness.Turn) {
 			mu.Lock()
@@ -135,12 +139,21 @@ func TestTheRestOfATurnComesBackThroughTheSender(t *testing.T) {
 	t.Cleanup(sup.Shutdown)
 
 	got := make(chan agent.HarnessTurn, 2)
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	// The call gives up once the session has the turn, however long it took to start.
+	given, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ctx = agent.WithLateReply(ctx, func(t agent.HarnessTurn) { got <- t })
+	go func() {
+		for given.Err() == nil {
+			if _, err := os.Stat(arrived); err == nil {
+				cancel()
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	ctx := agent.WithLateReply(given, func(t agent.HarnessTurn) { got <- t })
 	send := harnessSenderFor{sup: sup, prompts: map[string]string{}}
 	if _, err := send.Send(ctx, "agent:nexus", "orchestrator", "build the export page"); err == nil {
-		t.Fatal("the call outlived its deadline")
+		t.Fatal("the call did not end when its caller gave up")
 	}
 	select {
 	case turn := <-got:
