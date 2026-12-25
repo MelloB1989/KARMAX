@@ -161,10 +161,28 @@ func (s *Store) UpdateMemoryOutbox(rows ...MemoryOutboxRow) error {
 	})
 }
 
-// MemoryOutboxDue are the unsaved rows to look at now, most urgent first.
-func (s *Store) MemoryOutboxDue(now int64, limit int) ([]MemoryOutboxRow, error) {
-	return s.outboxRows(`SELECT `+outboxCols+` FROM memory_outbox WHERE status IN (?, ?) AND next_at <= ?
-		ORDER BY priority, seq LIMIT ?`, OutboxPending, OutboxPosted, now, limit)
+// MemoryOutboxQueue is a namespace with unsaved rows: when the first of them
+// is due, and how urgent the most urgent is.
+type MemoryOutboxQueue struct {
+	Namespace string
+	Next      int64
+	Priority  int
+}
+
+// MemoryOutboxQueues are the namespaces with unsaved rows.
+func (s *Store) MemoryOutboxQueues() ([]MemoryOutboxQueue, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT namespace, MIN(next_at), MIN(priority) FROM memory_outbox WHERE status IN (?, ?)
+		GROUP BY namespace ORDER BY namespace`, OutboxPending, OutboxPosted)
+	return workRows(rows, err, func(q *MemoryOutboxQueue) []any { return []any{&q.Namespace, &q.Next, &q.Priority} })
+}
+
+// MemoryOutboxDue are a namespace's unsaved rows to look at now, most urgent
+// first.
+func (s *Store) MemoryOutboxDue(namespace string, now int64, limit int) ([]MemoryOutboxRow, error) {
+	return s.outboxRows(`SELECT `+outboxCols+` FROM memory_outbox WHERE namespace = ? AND status IN (?, ?) AND next_at <= ?
+		ORDER BY priority, seq LIMIT ?`, namespace, OutboxPending, OutboxPosted, now, limit)
 }
 
 // UnsavedMemory are a namespace's unsaved rows, oldest first.

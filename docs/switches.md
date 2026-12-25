@@ -1,6 +1,6 @@
 # KARMAX switches
 
-This page covers the 45 environment switches added since the first round.
+This page covers the 46 environment switches added since the first round.
 Each one changes how a running KARMAX behaves. The plan is to start with all
 of them off and turn them on one at a time.
 
@@ -252,6 +252,15 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **Check:** `karmax doctor` shows a `memory writes` line. Logs `memory: writes go out again`, `memory: GitLoom refused a write for good; it is kept in quarantine` and `memory: writes have not reached GitLoom for over an hour`. Rows in `memory_outbox`.
 - **Open rows:** When on, new writes queue as rows; saved rows are pruned hourly. When turned off, new writes go straight to GitLoom, but rows already queued are still sent. Rows in quarantine stay and are never sent.
 - **Back:** Unset and restart. Pending rows drain by themselves. Quarantined rows stay until removed by hand.
+
+### KARMAX_MEMORY_OUTBOX_PACE
+
+- **On:** The least time between two write requests to one GitLoom namespace. GitLoom stores its whole index and archive again for every request, so the outbox puts what is due in one request (up to 500 memories and 200 KiB) and then waits this long. The first request after a quiet time goes at once. A time such as `30s` or `5m`; unset, and `1`, `true`, `on` or `yes`, are `60s`. `0` and the off words are no wait, and only the older limit of two requests a minute is left. Restart.
+- **First:** `KARMAX_MEMORY_OUTBOX=1`, or `KARMAX_MEMORY_FACTS`.
+- **With:** Does nothing for writes that do not go through the outbox. A flush (`memingest`) does not wait.
+- **Check:** `karmax doctor` shows a `memory writes` line with how many are on their way. When GitLoom answers with a fault or a full disk, the outbox tries again after 1, 2, 4, 8 and then every 10 minutes, and tells you once: `Memories are waiting to be saved`.
+- **Open rows:** None of its own; rows wait in `memory_outbox` and are read as memory meanwhile.
+- **Back:** Unset and restart.
 
 ### KARMAX_MEMORY_PACK
 
@@ -525,6 +534,7 @@ Values are no longer one of these: every switch reads on, off and its levels the
 - `KARMAX_MEMORY_FIND`: does nothing without GitLoom, and says nothing.
 - `KARMAX_MEMORY_LIVE`: also changes tracker events and work routing, not only memory reads.
 - `KARMAX_MEMORY_OUTBOX`: turning it off does not stop sending what is already queued.
+- `KARMAX_MEMORY_OUTBOX_PACE`: off is not "do not send"; it only takes the wait away.
 - `KARMAX_MEMORY_PACK`: even without `KARMAX_WORK=on` it tags every memory write and makes the memory rule strict for others.
 - `KARMAX_MEMORY_RECONCILE`: `merge` gives worse answers; the code says it is for measuring, not for use.
 - `KARMAX_MEMORY_SCOPES`: `on` can silently stay shadow.

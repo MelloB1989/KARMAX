@@ -316,6 +316,11 @@ func (g *gitloomBackend) with(ctx context.Context, path string, refused bool) (*
 // known is Get, reconciled with what KARMAX last did there. See reconcile.
 func (g *gitloomBackend) known(ctx context.Context, path string) (*gitloom.StoredMemory, error) {
 	existing, err := g.client.Get(ctx, path, &gitloom.RecallOptions{Namespace: g.cfg.Namespace})
+	return g.knownFrom(path, existing, err)
+}
+
+// knownFrom is known for what the store has just answered.
+func (g *gitloomBackend) knownFrom(path string, existing *gitloom.StoredMemory, err error) (*gitloom.StoredMemory, error) {
 	w, ok := g.pendingFor(path)
 	if !ok {
 		return existing, err

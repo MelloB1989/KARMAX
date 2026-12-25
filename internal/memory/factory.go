@@ -26,6 +26,8 @@ type ManagerFactory struct {
 	// out is the one queue of writes to GitLoom. See outbox.go.
 	out     *outbox
 	stopOut func()
+	// tellOperator is told when writes cannot be saved.
+	tellOperator func(title, body string)
 
 	notes        Notes
 	reconcile    Reconciler
@@ -98,6 +100,14 @@ func (f *ManagerFactory) settle(m *Manager) {
 	}
 }
 
+// TellOperator has tell called when writes cannot be saved, once for each
+// trouble. It is called before UseGitLoom.
+func (f *ManagerFactory) TellOperator(tell func(title, body string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tellOperator = tell
+}
+
 // startOutbox opens the queue and starts its sender if writes go through it or
 // some are left from when they did.
 func (f *ManagerFactory) startOutbox() {
@@ -113,6 +123,7 @@ func (f *ManagerFactory) startOutbox() {
 	if err != nil {
 		f.log.Warn("memory: could not read the outbox", zap.Error(err))
 	}
+	out.notify = f.tellOperator
 	f.out = out
 	if out.accept || out.some.Load() || f.facts.on() {
 		f.runOutbox()
