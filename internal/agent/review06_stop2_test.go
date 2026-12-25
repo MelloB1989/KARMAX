@@ -37,6 +37,7 @@ func TestReview06ADoubtInTheSecondQuestionIsKept(t *testing.T) {
 
 // Many chats at work when the process stops: still in time for systemd.
 func TestReview06AStopWithManyTurnsIsInTime(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: twenty turns at once on the per-message path; with lanes the session runs one turn at a time
 	in, end := make(chan struct{}, 99), make(chan struct{})
 	r := newCutRig(t, func(context.Context, string) (string, []karmahelper.ToolCallRecord, error) {
 		in <- struct{}{}

@@ -126,7 +126,7 @@ func TestASessionsSendBelongsToTheTurnOfItsToken(t *testing.T) {
 // With lanes on the agents know of circles before they start: what the last run
 // left is sorted by them. Off, nothing is set before the sessions are wired.
 func TestAgentsKnowOfCirclesBeforeTheirLanesLoad(t *testing.T) {
-	for lanes, want := range map[string]bool{"": false, "0s": true} {
+	for lanes, want := range map[string]bool{"": false, "0s": false, "1ns": true} {
 		t.Setenv("KARMAX_COALESCE", lanes)
 		rt := sessionRuntime(t)
 		b := bus.NewLog(rt.store, "test", zap.NewNop())

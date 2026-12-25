@@ -268,6 +268,7 @@ func TestAStartDuringAStopIsNotCalledStopped(t *testing.T) {
 // What waited behind the failures that restart the agent, and what comes while
 // it is down, is worked on by the next run, in order.
 func TestWhatWaitedBehindARestartIsTakenUpInOrder(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: failures restart the agent on the per-message path; with lanes they wait for the model
 	hold := make(chan struct{})
 	r := newStartRig(t, "openai", func(p string) (string, error) {
 		if strings.Contains(p, "break it") {
