@@ -39,6 +39,7 @@ type loopRunState struct {
 	mu     sync.Mutex
 	taskID string // a task owns the request now
 	failed string // the full agent worked on it and could not finish
+	asking int    // questions put for another circle, and not answered yet
 }
 
 func (s *loopRunState) handedTo(taskID string) {

@@ -33,7 +33,10 @@ type LoopTrigger struct {
 	Owner string
 	// Acted: the run already sent, called or posted something. A replay
 	// would re-compose and send again, so it is not replayed.
-	Acted                bool
+	Acted bool
+	// Asked: Acted because a question that can act was put for the run, and
+	// what it did is not known yet.
+	Asked                bool
 	Attempts             int
 	CreatedAt, UpdatedAt time.Time
 }
@@ -50,7 +53,7 @@ func scanLoopTrigger(r rowScanner) (LoopTrigger, error) {
 	var acted int
 	err := r.Scan(&t.Key, &t.Loop, &t.EventID, &t.Conversation, &t.Kind, &t.Payload, &t.Status, &t.Owner,
 		&acted, &t.Attempts, &t.CreatedAt, &t.UpdatedAt)
-	t.Acted = acted != 0
+	t.Acted, t.Asked = acted != 0, acted == triggerAsked
 	return t, err
 }
 
@@ -104,6 +107,26 @@ func (s *Store) MarkLoopTriggerActed(key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.exec(`UPDATE loop_triggers SET acted = 1, updated_at = ? WHERE trigger_key = ?`, time.Now(), key)
+	return err
+}
+
+// triggerAsked is the acted of a trigger whose run is waiting for an answer.
+const triggerAsked = 2
+
+// AskForLoopTrigger counts a trigger as acted while a question is put for its
+// run. A run that already acted stays so.
+func (s *Store) AskForLoopTrigger(key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`UPDATE loop_triggers SET acted = ?, updated_at = ? WHERE trigger_key = ? AND acted = 0`, triggerAsked, time.Now(), key)
+	return err
+}
+
+// AnsweredLoopTrigger ends AskForLoopTrigger for a question that did nothing.
+func (s *Store) AnsweredLoopTrigger(key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`UPDATE loop_triggers SET acted = 0, updated_at = ? WHERE trigger_key = ? AND acted = ?`, time.Now(), key, triggerAsked)
 	return err
 }
 
