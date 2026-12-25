@@ -890,9 +890,8 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 		// No people.confirm: integration took it out (1899d35a); only the
 		// operator's own words confirm a handle (peoplecommand.go).
 		if decidedFirst(evt.ID) {
-			if rt.mirror != nil && proven() == nil {
-				own, _, _ := comms.OwnWords(decide.msg.text)
-				rt.mirror.dropOld(own)
+			if rt.mirror != nil && decide.unproven == "" && proven() == nil {
+				rt.mirror.dropOld(decide.msg)
 			}
 			decide.first(context.Background())
 		}

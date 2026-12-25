@@ -290,9 +290,12 @@ func TestARestartShowsWhatWaitsOnceWithNewCodes(t *testing.T) {
 	c := newChat(t)
 	a, b := c.pending("a", "pay 5", time.Hour), c.pending("b", "delete it", 2*time.Hour)
 	old := shownCode(c, a)
-	approvalCodes = newCodeKeeper() // the restart
+	approvalCodes = newCodeKeeper() // the restart: new codes, a new mirror
 	withheld.Set(approvalCodes)
 	t.Cleanup(func() { withheld.Set(approvalCodes) })
+	m := newOperatorMirror(zap.NewNop(), c.m.send, nil, c.m.policy)
+	m.db, m.post = c.db, c.m.post
+	c.m = m
 	c.sent = nil
 	c.m.showWaiting()
 	c.m.showWaiting()     // a second start within the window
