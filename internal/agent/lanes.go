@@ -67,7 +67,7 @@ func LaneConfigFromEnv() (*LaneConfig, error) {
 // laneStore is the part of the store lanes live in.
 type laneStore interface {
 	AddLaneEvent(store.LaneEvent) (string, error)
-	SetLaneEventScreened(eventID, eventJSON, item string) error
+	SetLaneEventScreened(eventID, eventJSON, item string, at time.Time) error
 	CloseLaneEvent(eventID, status, why string) error
 	StartTurnBatch(store.TurnBatch) error
 	FinishTurnBatch(id, status, why string) error
@@ -567,7 +567,7 @@ func (l *lanes) screenLane(q *laneQueue) {
 		l.mu.Unlock()
 		if saved {
 			raw, _ := json.Marshal(evt)
-			if err := l.st.SetLaneEventScreened(evt.ID, string(raw), item); err != nil {
+			if err := l.st.SetLaneEventScreened(evt.ID, string(raw), item, l.clock.Now()); err != nil {
 				l.log.Warn("could not store a screening; a restart asks again", zap.String("event", evt.ID), zap.Error(err))
 			}
 		}
@@ -1257,6 +1257,7 @@ func (l *lanes) readLeft() (*leftOver, error) {
 		return nil, err
 	}
 	now := l.clock.Now()
+	lately := map[*waiting]bool{} // screened within its staleAfter
 	left := &leftOver{inBatch: map[string]string{}, did: readDid(state, time.Now()), open: readOpen(state, time.Now()), full: state[laneFullState] != ""}
 	if raw := state[laneOutState]; raw != "" {
 		_ = json.Unmarshal([]byte(raw), &left.out)
@@ -1283,6 +1284,9 @@ func (l *lanes) readLeft() (*leftOver, error) {
 		w := l.newWaiting(e, at)
 		w.lane, w.item, w.pos, w.screened, w.saved, w.starts = r.Lane, r.Item, r.Pos, r.Screened, true, r.Attempts
 		w.old = now.Sub(w.at).Truncate(time.Millisecond) > staleAfter(w.evt)
+		if r.Screened && now.Sub(r.UpdatedAt).Truncate(time.Millisecond) <= staleAfter(w.evt) {
+			lately[w] = true
+		}
 		w.size = promptSize(e)
 		if raw := state[laneFoldState+e.ID]; raw != "" {
 			_ = json.Unmarshal([]byte(raw), &w.folded)
@@ -1324,7 +1328,9 @@ func (l *lanes) readLeft() (*leftOver, error) {
 		if err != nil {
 			return nil, err
 		}
-		if state != LeftTooOld || (b == nil && !w.screened && w.isNews() && l.a.hasScreener()) { // news nobody saw yet: folded once screened (lanepark.go)
+		// News nobody saw yet is folded once screened (lanepark.go), and so is
+		// news screened lately, however old: the stop came before its fold.
+		if state != LeftTooOld || (b == nil && w.isNews() && (lately[w] || !w.screened && l.a.hasScreener())) {
 			left.events = append(left.events, w)
 			continue
 		}

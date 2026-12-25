@@ -1805,14 +1805,18 @@ func (rt *KarmaxRuntime) openAgain(evt bus.Event, payload string) bool {
 // startup cannot be running — this process has only just begun — so it is reaped
 // and handed back to its agent.
 func (rt *KarmaxRuntime) resumeInterruptedTurns() {
-	turns, err := rt.store.ReapStaleTurns(time.Now(), maxTurnAttempts)
+	// Without lanes it is taken up however old it is, as it always was.
+	laneCfg, _ := agent.LaneConfigFromEnv()
+	lanesOn := laneCfg != nil
+	attempts := maxTurnAttemptsOff
+	if lanesOn {
+		attempts = maxTurnAttempts
+	}
+	turns, err := rt.store.ReapStaleTurns(time.Now(), attempts)
 	if err != nil {
 		rt.log.Warn("could not reap interrupted turns", zap.Error(err))
 		return
 	}
-	// Without lanes it is taken up however old it is, as it always was.
-	laneCfg, _ := agent.LaneConfigFromEnv()
-	lanesOn := laneCfg != nil
 	tooOld := map[string][]string{} // headlines, by agent
 	cut := map[string][]string{}    // turns cut after they began to act, by agent
 	defer func() {
@@ -1935,6 +1939,10 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 // surely did nothing is run again once, and one that began to act never
 // (store.MarkTurnActed).
 const maxTurnAttempts = 2
+
+// maxTurnAttemptsOff is the bound without lanes, as it was before them: an
+// event that crashes the daemon three times is not going to work the fourth.
+const maxTurnAttemptsOff = 3
 
 // startDeadLetterAlerts: a dead letter means something that should have
 // happened did not, so it gets the same alert a dead loop run does.

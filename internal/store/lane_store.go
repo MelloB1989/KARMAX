@@ -52,6 +52,9 @@ type LaneEvent struct {
 	// it could be stored is stored closed.
 	Status    string
 	CreatedAt time.Time
+	// UpdatedAt is when it was last changed, as when it was screened
+	// (OpenLanes only).
+	UpdatedAt time.Time
 }
 
 // TurnBatch is one turn and the events it took, in order.
@@ -132,12 +135,12 @@ WHERE event_id = ? AND status = ?`, e.Lane, e.Item, e.Pos, e.EventJSON, boolInt(
 }
 
 // SetLaneEventScreened keeps the screener's verdict, and the item the event
-// was found to be about.
-func (s *Store) SetLaneEventScreened(eventID, eventJSON, item string) error {
+// was found to be about, at the time it was screened (zero: now).
+func (s *Store) SetLaneEventScreened(eventID, eventJSON, item string, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.exec(`UPDATE lane_events SET event_json = ?, item = ?, screened = 1, updated_at = ? WHERE event_id = ? AND status = 'open'`,
-		eventJSON, item, laneMillis(time.Time{}), eventID)
+		eventJSON, item, laneMillis(at), eventID)
 	return err
 }
 
@@ -229,7 +232,7 @@ func (s *Store) OpenLanes(agentID string) ([]LaneEvent, []TurnBatch, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.query(`
-SELECT event_id, agent_id, lane, item, pos, event_json, screened, batch_id, attempts, created_at
+SELECT event_id, agent_id, lane, item, pos, event_json, screened, batch_id, attempts, created_at, updated_at
 FROM lane_events WHERE agent_id = ? AND status = 'open' ORDER BY pos, event_id`, agentID)
 	if err != nil {
 		return nil, nil, err
@@ -238,12 +241,12 @@ FROM lane_events WHERE agent_id = ? AND status = 'open' ORDER BY pos, event_id`,
 	for rows.Next() {
 		var e LaneEvent
 		var screened int
-		var at int64
-		if err := rows.Scan(&e.EventID, &e.AgentID, &e.Lane, &e.Item, &e.Pos, &e.EventJSON, &screened, &e.BatchID, &e.Attempts, &at); err != nil {
+		var at, up int64
+		if err := rows.Scan(&e.EventID, &e.AgentID, &e.Lane, &e.Item, &e.Pos, &e.EventJSON, &screened, &e.BatchID, &e.Attempts, &at, &up); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
-		e.Screened, e.CreatedAt = screened != 0, time.UnixMilli(at)
+		e.Screened, e.CreatedAt, e.UpdatedAt = screened != 0, time.UnixMilli(at), time.UnixMilli(up)
 		evs = append(evs, e)
 	}
 	rows.Close()

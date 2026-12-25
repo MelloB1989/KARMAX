@@ -280,6 +280,15 @@ func (a *Agent) lateReplyIn(in turnInput, answered func() bool, late func(Harnes
 		return late
 	}
 	return func(t HarnessTurn) {
+		if t.Failed {
+			// Its session ended with an error: no answer, so it neither settles
+			// nor closes anything, cut or not; what it had run is still heard.
+			if a.lanesStopped(b) {
+				a.markLateActed(in, t)
+			}
+			late(t)
+			return
+		}
 		if a.lanesStopped(b) {
 			a.lateOfCut(in, t, late)
 			return
@@ -308,6 +317,11 @@ func (a *Agent) lateReplyIn(in turnInput, answered func() bool, late func(Harnes
 // answered twice.
 func (a *Agent) lateOfCut(in turnInput, t HarnessTurn, late func(HarnessTurn)) {
 	l, b := a.laneSet(), in.batch
+	if t.Failed {
+		a.markLateActed(in, t)
+		late(t) // no answer: nothing is written down, and the message stays open
+		return
+	}
 	l.mu.Lock()
 	over := b.over
 	l.mu.Unlock()
@@ -326,4 +340,18 @@ func (a *Agent) lateOfCut(in turnInput, t HarnessTurn, late func(HarnessTurn)) {
 	done := l.recordSend(b, channelID, chat, "", text, true)
 	late(t)
 	done(true)
+}
+
+// markLateActed writes down what a cut lane turn's session ran that only its
+// late result tells of, as when it acts while it stops: the next start must
+// not run the turn again.
+func (a *Agent) markLateActed(in turnInput, t HarnessTurn) {
+	b := in.batch
+	calls := b.refusals.without(harnessRecords(t.ToolCalls))
+	if len(calls) == 0 || a.onlyRead(calls) || a.store == nil {
+		return
+	}
+	if err := a.store.MarkBatchActed(b.id, eventIDs(in.events), ranNames(calls)); err != nil {
+		a.log.Warn("could not write down what a cut turn ran", zap.String("turn", b.id), zap.Error(err))
+	}
 }

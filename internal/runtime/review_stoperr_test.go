@@ -46,6 +46,7 @@ const (
 // Whatever becomes of the message, it is not closed as answered, and one that
 // acted is never left to be run again.
 func TestReviewStopErrThroughARealSession(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: the per-message path; a lane closes a cut turn's row at the next start and hands it to no task (TestALaneTurnThatActsWhileItStopsIsNotRunAgain)
 	for name, c := range map[string]struct {
 		before, onInt string
 		acted, owned  bool

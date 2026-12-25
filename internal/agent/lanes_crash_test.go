@@ -56,9 +56,9 @@ func (m *mortal) AddLaneEvent(e store.LaneEvent) (string, error) {
 	m.park()
 	return m.laneStore.AddLaneEvent(e)
 }
-func (m *mortal) SetLaneEventScreened(a, b, c string) error {
+func (m *mortal) SetLaneEventScreened(a, b, c string, at time.Time) error {
 	m.park()
-	return m.laneStore.SetLaneEventScreened(a, b, c)
+	return m.laneStore.SetLaneEventScreened(a, b, c, at)
 }
 func (m *mortal) CloseLaneEvent(a, b, c string) error {
 	m.park()
@@ -478,11 +478,11 @@ func (d *fullDisk) AddLaneEvent(e store.LaneEvent) (string, error) {
 	}
 	return d.laneStore.AddLaneEvent(e)
 }
-func (d *fullDisk) SetLaneEventScreened(a, b, c string) error {
+func (d *fullDisk) SetLaneEventScreened(a, b, c string, at time.Time) error {
 	if err := d.refuse(); err != nil {
 		return err
 	}
-	return d.laneStore.SetLaneEventScreened(a, b, c)
+	return d.laneStore.SetLaneEventScreened(a, b, c, at)
 }
 func (d *fullDisk) CloseLaneEvent(a, b, c string) error {
 	if err := d.refuse(); err != nil {

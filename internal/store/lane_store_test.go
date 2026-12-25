@@ -66,7 +66,7 @@ func TestABatchOpensAndClosesWithItsEvents(t *testing.T) {
 	for i := int64(1); i <= 3; i++ {
 		addLane(t, s, fmt.Sprintf("e%d", i), "l", i)
 	}
-	if err := s.SetLaneEventScreened("e1", `{"id":"e1","meta":{"x":"y"}}`, "item-1"); err != nil {
+	if err := s.SetLaneEventScreened("e1", `{"id":"e1","meta":{"x":"y"}}`, "item-1", time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	b := TurnBatch{ID: "b1", AgentID: "a", EventIDs: []string{"e1", "e2"}, Lanes: []string{"l"}, StartedAt: time.Now()}
@@ -261,8 +261,8 @@ func TestMovingAnItemMovesOnlyWhatWaits(t *testing.T) {
 	s := laneStore(t)
 	addLane(t, s, "e1", "l", 1)
 	addLane(t, s, "e2", "l", 2)
-	_ = s.SetLaneEventScreened("e1", "{}", "old")
-	_ = s.SetLaneEventScreened("e2", "{}", "old")
+	_ = s.SetLaneEventScreened("e1", "{}", "old", time.Time{})
+	_ = s.SetLaneEventScreened("e2", "{}", "old", time.Time{})
 	_ = s.CloseLaneEvent("e1", LaneDone, "")
 	if n, err := s.MoveLaneItem("a", "old", "new"); err != nil || n != 1 {
 		t.Fatalf("%d %v", n, err)
