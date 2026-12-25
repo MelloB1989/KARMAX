@@ -109,12 +109,14 @@ func (rt *KarmaxRuntime) resumeWaiter(ctx context.Context, w store.Waiter, paylo
 	if !found {
 		rt.log.Warn("a waiter names a loop that is no longer installed",
 			zap.String("loop", w.Loop))
+		_ = rt.store.SetLoopTriggerStatus(store.LoopTriggerKey(w.Loop, store.ResumeEventID(w.ID)), store.LoopTriggerDone, false)
 		return
 	}
 	trigger := loopkit.Trigger{Kind: loopkit.TriggerEvent, Payload: map[string]any{}}
 	for k, v := range payload {
 		trigger.Payload[k] = v
 	}
+	trigger.Payload["event_id"] = store.ResumeEventID(w.ID) // its row, made as the waiter resolved
 	trigger.Payload["event_kind"] = w.EventKind
 	trigger.Payload["resumed"] = true
 	if circle.Gated() {

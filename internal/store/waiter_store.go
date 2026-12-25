@@ -2,6 +2,8 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -103,17 +105,66 @@ func (s *Store) ResolveWaiter(id, eventID, resultJSON string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	res, err := s.exec(`
+	tx, err := s.begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	won, err := resolveWaiterTx(tx, id, eventID, resultJSON, time.Now())
+	if err != nil || !won {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// ResumeEventID names the run a resolved waiter wakes, as an event id: that
+// run is owned by a loop trigger like any message's.
+func ResumeEventID(waiterID string) string { return resumePrefix + waiterID }
+
+// IsResumeEventID reports an id made by ResumeEventID.
+func IsResumeEventID(id string) bool { return strings.HasPrefix(id, resumePrefix) }
+
+const resumePrefix = "resume:"
+
+// resolveWaiterTx resolves a waiter and records the run it wakes, together: a
+// resolved waiter wakes nobody again, so without its trigger a restart before
+// that run ended would lose the run.
+func resolveWaiterTx(tx *Tx, id, eventID, resultJSON string, now time.Time) (bool, error) {
+	res, err := tx.Exec(`
 UPDATE waiters SET resolved_at = ?, result_json = ?, event_id = ? WHERE id = ? AND resolved_at IS NULL`,
-		time.Now(), resultJSON, eventID, id)
+		now, resultJSON, eventID, id)
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	w, err := scanWaiter(tx.QueryRow(`SELECT `+waiterColumns+` FROM waiters WHERE id = ?`, id))
 	if err != nil {
 		return false, err
 	}
-	return n > 0, nil
+	payload := map[string]any{}
+	if err := json.Unmarshal([]byte(resultJSON), &payload); err != nil || payload == nil {
+		payload = map[string]any{}
+	}
+	event := ResumeEventID(id)
+	payload["event_id"], payload["event_kind"], payload["resumed"] = event, w.EventKind, true
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return false, err
+	}
+	// The run that parked may not have closed its own trigger yet. The woken
+	// run carries on its execution, so a restart must not replay both.
+	if _, err := tx.Exec(`UPDATE loop_triggers SET status = 'done', updated_at = ? WHERE loop_name = ? AND execution = ?`,
+		now, w.Loop, w.ExecutionID); err != nil {
+		return false, err
+	}
+	// One attempt is spent: the run that parked.
+	_, err = tx.Exec(`
+INSERT OR IGNORE INTO loop_triggers (`+loopTriggerColumns+`)
+VALUES (?, ?, ?, ?, 'event', ?, 'pending', '', 0, 1, ?, ?, ?)`,
+		LoopTriggerKey(w.Loop, event), w.Loop, event, "event:"+event, string(raw), now, now, w.ExecutionID)
+	return err == nil, err
 }
 
 // WaiterResult returns a step's result once its waiter has resolved. The bool
@@ -148,7 +199,12 @@ func (s *Store) ExpireWaiters(now time.Time) ([]Waiter, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.query(`
+	tx, err := s.begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`
 SELECT `+waiterColumns+`
 FROM waiters WHERE resolved_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`, now)
 	if err != nil {
@@ -172,18 +228,15 @@ FROM waiters WHERE resolved_at IS NULL AND expires_at IS NOT NULL AND expires_at
 	}
 
 	const timeoutResult = `{"timeout":true}`
-	if _, err := s.exec(`
-UPDATE waiters SET resolved_at = ?, result_json = ?
-WHERE resolved_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`,
-		now, timeoutResult, now); err != nil {
-		return nil, err
-	}
 	for i := range out {
+		if _, err := resolveWaiterTx(tx, out[i].ID, "", timeoutResult, now); err != nil {
+			return nil, err
+		}
 		t := now
 		out[i].ResolvedAt = &t
 		out[i].ResultJSON = timeoutResult
 	}
-	return out, nil
+	return out, tx.Commit()
 }
 
 // WaiterHeld is the circle of a wait that ended before anybody said whose the

@@ -13,6 +13,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -103,13 +104,39 @@ func (rt *KarmaxRuntime) markTrigger(loop string, t loopkit.Trigger, status stri
 	if key == "" || rt.store == nil {
 		return
 	}
-	set := func() error { return rt.store.SetLoopTriggerStatus(key, status, attempt) }
-	if status == store.LoopTriggerQueued {
-		set = func() error { return rt.store.QueueLoopTrigger(key) }
-	}
-	if err := set(); err != nil {
+	if err := rt.store.SetLoopTriggerStatus(key, status, attempt); err != nil {
 		rt.log.Warn("could not record a loop trigger's progress", zap.String("loop", loop), zap.Error(err))
 	}
+}
+
+// beginTrigger claims a run's trigger and says which execution the run belongs
+// to. False when the trigger is done, or this attempt of it has begun: a copy
+// that waited in memory while a later pass answered it, say.
+func (rt *KarmaxRuntime) beginTrigger(loop string, t loopkit.Trigger, attempt int, execution string) (string, bool) {
+	if key := triggerKey(loop, t); key != "" && rt.store != nil {
+		id := execution
+		if id == "" && attempt > 1 {
+			id, _ = rt.store.LoopExecution(loop) // a row begun before rows kept their own
+		}
+		if id == "" {
+			id = uuid.New().String()
+		}
+		shared, begun, err := rt.store.BeginLoopTrigger(key, attempt, id)
+		if err != nil {
+			rt.log.Warn("could not record a loop trigger's start", zap.String("loop", loop), zap.Error(err))
+			return id, true
+		}
+		if !begun {
+			return "", false
+		}
+		if shared != "" {
+			return shared, true
+		}
+	}
+	if execution != "" {
+		return execution, true
+	}
+	return rt.executionFor(loop, attempt), true
 }
 
 // finishTrigger closes a run's trigger, and with it the triggers that waited

@@ -167,15 +167,34 @@ WHERE id = ?`, status, now, errMsg, now, id); err != nil {
 		return err
 	}
 
+	// A loop has one retry time for all its messages: a run that sets none
+	// leaves the time another message's retry still waits for.
+	if nextRetry == nil {
+		var waiting int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM loop_triggers WHERE loop_name = ? AND status = ?`,
+			loop, LoopTriggerRetry).Scan(&waiting); err != nil {
+			return err
+		}
+		if waiting > 0 {
+			var at sql.NullTime
+			if err := tx.QueryRow(`SELECT next_retry_at FROM loop_state WHERE loop = ?`, loop).Scan(&at); err != nil && err != sql.ErrNoRows {
+				return err
+			}
+			if at.Valid {
+				nextRetry = &at.Time
+			}
+		}
+	}
+
 	if status == "ok" {
 		// Clearing the failure counters on success is what stops a loop that
 		// recovered from being reported as broken forever.
 		_, err = tx.Exec(`
 INSERT INTO loop_state (loop, last_success_at, consec_fails, next_retry_at, retry_attempt, last_error)
-VALUES (?, ?, 0, NULL, 0, '')
+VALUES (?, ?, 0, ?, 0, '')
 ON CONFLICT(loop) DO UPDATE SET
   last_success_at = excluded.last_success_at, consec_fails = 0,
-  next_retry_at = NULL, retry_attempt = 0, last_error = ''`, loop, now)
+  next_retry_at = excluded.next_retry_at, retry_attempt = 0, last_error = ''`, loop, now, nextRetry)
 	} else {
 		_, err = tx.Exec(`
 INSERT INTO loop_state (loop, last_failure_at, consec_fails, next_retry_at, retry_attempt, last_error)

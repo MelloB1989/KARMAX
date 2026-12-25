@@ -33,8 +33,10 @@ type LoopTrigger struct {
 	Owner string
 	// Acted: the run already sent, called or posted something. A replay
 	// would re-compose and send again, so it is not replayed.
-	Acted                bool
-	Attempts             int
+	Acted    bool
+	Attempts int
+	// Execution is what the finished steps of its runs are kept under.
+	Execution            string
 	CreatedAt, UpdatedAt time.Time
 }
 
@@ -43,13 +45,13 @@ type LoopTrigger struct {
 func LoopTriggerKey(loop, eventID string) string { return loop + "|" + eventID }
 
 const loopTriggerColumns = `trigger_key, loop_name, event_id, conversation, kind, payload, status, owner,
-	acted, attempts, created_at, updated_at`
+	acted, attempts, created_at, updated_at, execution`
 
 func scanLoopTrigger(r rowScanner) (LoopTrigger, error) {
 	var t LoopTrigger
 	var acted int
 	err := r.Scan(&t.Key, &t.Loop, &t.EventID, &t.Conversation, &t.Kind, &t.Payload, &t.Status, &t.Owner,
-		&acted, &t.Attempts, &t.CreatedAt, &t.UpdatedAt)
+		&acted, &t.Attempts, &t.CreatedAt, &t.UpdatedAt, &t.Execution)
 	t.Acted = acted != 0
 	return t, err
 }
@@ -65,7 +67,7 @@ func (s *Store) RecordLoopTrigger(t LoopTrigger) (created bool, err error) {
 	defer s.mu.Unlock()
 	res, err := s.exec(`
 INSERT OR IGNORE INTO loop_triggers (`+loopTriggerColumns+`)
-VALUES (?, ?, ?, ?, ?, ?, 'pending', '', 0, 0, ?, ?)`,
+VALUES (?, ?, ?, ?, ?, ?, 'pending', '', 0, 0, ?, ?, '')`,
 		t.Key, t.Loop, t.EventID, t.Conversation, t.Kind, t.Payload, now, now)
 	if err != nil {
 		return false, err
@@ -86,15 +88,42 @@ func (s *Store) SetLoopTriggerStatus(key, status string, attempt bool) error {
 	return err
 }
 
-// QueueLoopTrigger marks a trigger as waiting for its loop, unless its run has
-// begun meanwhile: whoever queues it notes so afterwards, and by then the loop
-// may have taken it, and be done with it. A row that said "queued" again would
-// be run once more at the next start.
-func (s *Store) QueueLoopTrigger(key string) error {
+// BeginLoopTrigger claims a trigger for its given attempt and marks it running.
+// begun is false when the trigger is done, or when this attempt or a later one
+// has already begun: the caller held an old copy and must not run it. It
+// returns the execution the row's runs share, which is the given one when the
+// row has none yet, and "" when there is no such row.
+func (s *Store) BeginLoopTrigger(key string, attempt int, execution string) (shared string, begun bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.exec(`UPDATE loop_triggers SET status = ?, updated_at = ? WHERE trigger_key = ? AND status NOT IN (?, ?)`,
-		LoopTriggerQueued, time.Now(), key, LoopTriggerRunning, LoopTriggerDone)
+	t, err := scanLoopTrigger(s.queryRow(`SELECT `+loopTriggerColumns+` FROM loop_triggers WHERE trigger_key = ?`, key))
+	if err == sql.ErrNoRows {
+		return "", true, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if t.Status == LoopTriggerDone || t.Attempts >= attempt {
+		return "", false, nil
+	}
+	if t.Execution != "" {
+		execution = t.Execution
+	}
+	_, err = s.exec(`UPDATE loop_triggers SET status = ?, attempts = attempts + 1, execution = ?, updated_at = ? WHERE trigger_key = ?`,
+		LoopTriggerRunning, execution, time.Now(), key)
+	return execution, err == nil, err
+}
+
+// QueueLoopTrigger marks a trigger as waiting for its loop to run the given
+// attempt, unless that attempt has begun meanwhile: whoever queues it notes so
+// afterwards, and by then the loop may have taken it, and be done with it or
+// have failed. A row that said "queued" again would be run once more at the
+// next start, or be missed by its own retry.
+func (s *Store) QueueLoopTrigger(key string, attempt int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`UPDATE loop_triggers SET status = ?, updated_at = ? WHERE trigger_key = ? AND status <> ? AND attempts < ?`,
+		LoopTriggerQueued, time.Now(), key, LoopTriggerDone, attempt)
 	return err
 }
 
