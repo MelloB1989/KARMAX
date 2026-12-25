@@ -68,6 +68,7 @@ func note(text string) SearchResult {
 // liveOn switches it on, with time enough for a busy test machine.
 func liveOn(t *testing.T) {
 	t.Setenv("KARMAX_MEMORY_LIVE", "1")
+	t.Setenv("TZ", "UTC") // the times below are; the host may be elsewhere
 	was := liveTime
 	liveTime = 20 * time.Second
 	t.Cleanup(func() { liveTime = was })

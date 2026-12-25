@@ -97,20 +97,23 @@ func waitForOperator(f *sourceFlow, n int) []string {
 
 // lateClaude answers "slow" from a subshell that outlives stdin closing — a
 // launched (docker exec) session finishing its turn after the caller gave up
-// and the session was asked to close.
-func lateClaude(t *testing.T) string {
+// and the session was asked to close. The file got is there once a turn has
+// reached it.
+func lateClaude(t *testing.T) (bin, got string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "late.sh")
+	got = path + ".got"
 	body := "#!/bin/bash\n" +
 		"while IFS= read -r line; do\n" +
-		"  ( sleep 0.4\n" +
+		"  : > '" + got + "'\n" +
+		"  ( sleep 1\n" +
 		"    echo '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Shipped the export page.\"}]}}'\n" +
 		"    echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Shipped the export page.\",\"usage\":{}}' ) &\n" +
 		"done\nwait\n"
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	return path, got
 }
 
 // The whole way: an agent's call carries its late-reply handler, the sender
@@ -124,8 +127,9 @@ func TestTheRestOfATurnComesBackThroughTheSender(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	var mu sync.Mutex
 	var bg []harness.Turn
+	bin, arrived := lateClaude(t)
 	sup := harness.New(harness.Config{
-		Binary: lateClaude(t), WorkdirRoot: t.TempDir(), MaxLive: 4, Env: os.Environ(),
+		Binary: bin, WorkdirRoot: t.TempDir(), MaxLive: 4, Env: os.Environ(),
 		Policies: map[string]harness.Policy{"orchestrator": {TurnTimeout: 5 * time.Second, Launch: []string{"env"}}},
 		OnBackgroundTurn: func(_, _ string, t harness.Turn) {
 			mu.Lock()
@@ -136,12 +140,21 @@ func TestTheRestOfATurnComesBackThroughTheSender(t *testing.T) {
 	t.Cleanup(sup.Shutdown)
 
 	got := make(chan agent.HarnessTurn, 2)
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	// The call gives up once the session has the turn, however long it took to start.
+	given, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ctx = agent.WithLateReply(ctx, func(t agent.HarnessTurn) { got <- t })
+	go func() {
+		for given.Err() == nil {
+			if _, err := os.Stat(arrived); err == nil {
+				cancel()
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	ctx := agent.WithLateReply(given, func(t agent.HarnessTurn) { got <- t })
 	send := harnessSenderFor{sup: sup, prompts: map[string]string{}}
 	if _, err := send.Send(ctx, "agent:nexus", "orchestrator", "build the export page"); err == nil {
-		t.Fatal("the call outlived its deadline")
+		t.Fatal("the call did not end when its caller gave up")
 	}
 	select {
 	case turn := <-got:
@@ -167,8 +180,12 @@ func TestTheLateReplyHandlerCrossesToTheHarness(t *testing.T) {
 	var got []agent.HarnessTurn
 	fn := lateReplyTo(func(t agent.HarnessTurn) { got = append(got, t) })
 	fn(harness.Turn{Text: "done", Late: true, ToolCalls: []harness.ToolCall{{Name: "Bash"}}})
-	if len(got) != 1 || got[0].Text != "done" || !got[0].Available || len(got[0].ToolCalls) != 1 {
+	if len(got) != 1 || got[0].Text != "done" || !got[0].Available || len(got[0].ToolCalls) != 1 || got[0].Failed {
 		t.Errorf("the agent got %+v", got)
+	}
+	fn(harness.Turn{Late: true, Err: errors.New("harness error: error_during_execution")})
+	if len(got) != 2 || !got[1].Failed {
+		t.Errorf("a stopped session's error reached the agent as %+v", got[1:])
 	}
 }
 
@@ -204,5 +221,28 @@ func TestABackgroundTurnEventSaysWhetherItIsLate(t *testing.T) {
 	}
 	if ev := backgroundTurnEvent("agent:nexus", "agent", harness.Turn{Text: "x"}); ev.Payload["late"] != false {
 		t.Errorf("payload = %v, want not late", ev.Payload)
+	}
+}
+
+// A task is told what the stopped turn before it had done, not that it finished.
+func TestATaskIsNotToldThatAStoppedTurnFinished(t *testing.T) {
+	db, err := store.New(filepath.Join(t.TempDir(), "t.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rt := &KarmaxRuntime{store: db, log: zap.NewNop()}
+	task, _, err := db.TakeOverRequest(store.Task{RequestID: "r1", AgentID: "a", Title: "x", Goal: "x"}, "cut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.lateTaskResult(task.ID, agentTurn(harness.Turn{Text: "Let me", Err: errors.New("harness error: error_during_execution"),
+		ToolCalls: []harness.ToolCall{{Name: "Bash"}}}))
+	got, _, err := db.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got.Progress, "finished after all") || !strings.Contains(got.Progress, "ended with an error") || !strings.Contains(got.Progress, "It ran: Bash") {
+		t.Errorf("the task reads %q", got.Progress)
 	}
 }

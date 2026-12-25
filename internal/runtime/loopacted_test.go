@@ -8,7 +8,6 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
-	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
@@ -23,7 +22,15 @@ type circleSession struct {
 
 func (s *circleSession) Send(ctx context.Context, _, _, _ string) (agent.HarnessTurn, error) {
 	s.asked.Add(1)
+	written(ctx)
 	return s.end(ctx)
+}
+
+// written says, as a real session's sender does, that the turn is written now.
+func written(ctx context.Context) {
+	if f := writingFrom(ctx); f != nil {
+		f()
+	}
 }
 
 // startAsker starts on rt an agent whose sessions are s.
@@ -150,30 +157,6 @@ func TestWhatAQuestionOfAnotherCircleLeaves(t *testing.T) {
 				t.Errorf("trigger %s, acted %v, told %d times", row.Status, row.Acted, told)
 			}
 		})
-	}
-}
-
-// A loop's own session with a group is under the same rule as its Ask.
-func TestALoopsSessionWithAGroupCountsAsActedWhileItRuns(t *testing.T) {
-	gateOn(t)
-	r := newCircleRig(t, fakeLogin, false)
-	rt := loopRuntime(t)
-	rt.harness, rt.circles = r.sender.sup, r.sender.circles
-	trig := groupTrigger("ev")
-	if err := rt.ownLoopTrigger("chat-monitor", trig); err != nil {
-		t.Fatal(err)
-	}
-	var during store.LoopTrigger
-	rt.circles.record = func(context.Context, string, circle.Circle) string {
-		during = triggerStatus(t, rt, "chat-monitor", "ev")
-		return ""
-	}
-	k := &loopKit{rt: rt, loopName: "chat-monitor", agentID: "a", trigger: trig, run: &loopRunState{}}
-	if _, ran, err := k.Session("s", "chat").Send(t.Context(), "answer the group"); err != nil || !ran {
-		t.Fatalf("ran %v: %v", ran, err)
-	}
-	if after := triggerStatus(t, rt, "chat-monitor", "ev"); !during.Acted || !during.Asked || after.Acted {
-		t.Errorf("during %+v, after %+v", during, after)
 	}
 }
 

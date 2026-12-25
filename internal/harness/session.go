@@ -761,12 +761,30 @@ func resultError(ev event) error {
 // The result event is the only reliable delimiter: text arrives in pieces, tool
 // calls interleave, and nothing else says "this exchange is over".
 func (s *Session) Send(ctx context.Context, text string, timeout time.Duration, sink func(Event)) (Turn, error) {
-	return s.send(ctx, text, timeout, sink, nil)
+	return s.send(ctx, text, timeout, sink, nil, nil)
+}
+
+// ErrNothingWritten is in the error of a turn whose write failed before a byte
+// of it reached the session: the session did nothing of it.
+var ErrNothingWritten = errors.New("nothing of the turn was written")
+
+// nothingWritten is an error that is also ErrNothingWritten, in its own words.
+type nothingWritten struct{ error }
+
+func (e nothingWritten) Unwrap() error        { return e.error }
+func (e nothingWritten) Is(target error) bool { return target == ErrNothingWritten }
+
+// unwritten is err, the failure of a write that took n bytes of a turn.
+func unwritten(n int, err error) error {
+	if n > 0 {
+		return err
+	}
+	return nothingWritten{err}
 }
 
 // send is Send, with onLate to hear the rest of the turn if the caller stops
 // waiting for it once it has been written (see giveUp).
-func (s *Session) send(ctx context.Context, text string, timeout time.Duration, sink func(Event), onLate func(Turn)) (Turn, error) {
+func (s *Session) send(ctx context.Context, text string, timeout time.Duration, sink func(Event), onLate func(Turn), onWrite func()) (Turn, error) {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 
@@ -850,21 +868,25 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 		<-deadline.C
 	}
 	deadline.Reset(timeout)
+	if onWrite != nil {
+		onWrite()
+	}
 
 	// Held only around the write itself, not the turn that follows: a Close
 	// racing in here waits a few instructions, never minutes.
 	s.writeMu.Lock()
-	_, writeErr := s.stdin.Write(line)
+	n, writeErr := s.stdin.Write(line)
 	var flushErr error
 	if writeErr == nil {
 		flushErr = s.stdin.Flush()
+		n -= s.stdin.Buffered()
 	}
 	s.writeMu.Unlock()
 	if writeErr != nil {
-		return Turn{}, fmt.Errorf("harness stdin closed: %w", writeErr)
+		return Turn{}, unwritten(n, fmt.Errorf("harness stdin closed: %w", writeErr))
 	}
 	if flushErr != nil {
-		return Turn{}, fmt.Errorf("harness stdin flush: %w", flushErr)
+		return Turn{}, unwritten(n, fmt.Errorf("harness stdin flush: %w", flushErr))
 	}
 
 	var sb strings.Builder

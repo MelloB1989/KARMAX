@@ -173,6 +173,7 @@ func TestStopsChild(t *testing.T) {
 		}
 		log.add("acked", id)
 	}
+	quiet := false
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(3 * time.Millisecond) {
 		waits := 0
 		for _, id := range stopMessages {
@@ -206,12 +207,16 @@ func TestStopsChild(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if waits+len(due)+len(open) > 0 {
+		if waits+len(due)+len(open) > 0 || stopBusy(t, db, "") {
+			quiet = false
 			continue
 		}
-		if !stopBusy(t, db, "") {
+		// A run may have parked between the look at the waits and the one at
+		// the open messages. Nothing runs now, so a second look sees it.
+		if quiet {
 			return
 		}
+		quiet = true
 	}
 	t.Fatal("work was still open after 20 s")
 }

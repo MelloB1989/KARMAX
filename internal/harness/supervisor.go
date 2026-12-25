@@ -304,6 +304,10 @@ type Options struct {
 	// final text, marked Late. Called off the session's reader, after the
 	// turn is accounted. Nil leaves such a turn to OnBackgroundTurn.
 	OnLate func(Turn)
+	// OnWrite is called right before the turn is written to the session, after
+	// every wait for it: until then the turn has done nothing. A turn that goes
+	// to a second process calls it again.
+	OnWrite func()
 	// Confine starts the session confined to one circle (confine.go): its
 	// workdir is the confinement's, and Workdir, Instructions, MCPConfig and
 	// SessionEnv are not used. A key is confined or not for its whole life.
@@ -347,7 +351,7 @@ func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt O
 		return Turn{}, err
 	}
 
-	turn, err := sess.send(ctx, text, pol.TurnTimeout, opt.OnEvent, opt.OnLate)
+	turn, err := sess.send(ctx, text, pol.TurnTimeout, opt.OnEvent, opt.OnLate, opt.OnWrite)
 	if conversationGone(sess, err) {
 		// The CLI cleans old transcripts up; resuming one it no longer has failed on every turn after.
 		s.log.Warn("harness: the conversation it resumed is gone; starting it over", "key", key,
@@ -357,7 +361,7 @@ func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt O
 		if sess, err = s.open(ctx, key, kind, pol, opt); err != nil {
 			return Turn{}, err
 		}
-		turn, err = sess.send(ctx, text, pol.TurnTimeout, opt.OnEvent, opt.OnLate)
+		turn, err = sess.send(ctx, text, pol.TurnTimeout, opt.OnEvent, opt.OnLate, opt.OnWrite)
 	}
 
 	// Quota is reported per turn, so the breaker learns from every call
