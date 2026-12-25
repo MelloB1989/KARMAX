@@ -129,7 +129,7 @@ var plainColumns = map[string]string{
 	"events":             "id kind agent_id",
 	"chat_history":       "id agent_id role tool_call_id tool_calls metadata places",
 	"chat_summarized":    "id agent_id summary_id role places dropped",
-	"loop_triggers":      "trigger_key loop_name event_id conversation kind status owner",
+	"loop_triggers":      "trigger_key loop_name event_id conversation kind status owner execution",
 	"waiters":            "id execution_id loop step case_id event_kind match_json circle", // circle: ids and kinds, no words
 	"work_events":        "event_id item_id boundary chat audience severity how via_kind via_hash via_ref delivery place",
 	"state_outbox":       "skey boundary write_id status reason",

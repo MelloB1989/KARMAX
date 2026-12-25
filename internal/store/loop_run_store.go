@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Durable state for loop runs.
@@ -65,11 +67,7 @@ func (s *Store) AcquireLoopLease(loop, owner string, ttl time.Duration) (bool, e
 	// than a blind overwrite. Rows affected is therefore the answer — zero
 	// means the condition was false and somebody else holds the lease.
 	// The MySQL form spends the guard twice, once per assignment.
-	args := []any{loop, until, owner, now}
-	if s.Kind() == MySQL {
-		args = append(args, now)
-	}
-	res, err := s.exec(leaseSQL(s.Kind()), args...)
+	res, err := s.exec(leaseSQL(s.Kind()), leaseArgs(s.Kind(), loop, owner, until, now)...)
 	if err != nil {
 		return false, err
 	}
@@ -78,6 +76,89 @@ func (s *Store) AcquireLoopLease(loop, owner string, ttl time.Duration) (bool, e
 		return false, err
 	}
 	return n > 0, nil
+}
+
+func leaseArgs(k Kind, loop, owner string, until, now time.Time) []any {
+	args := []any{loop, until, owner, now}
+	if k == MySQL {
+		args = append(args, now)
+	}
+	return args
+}
+
+// BegunRun is what BeginLoopRun found. Without Leased the loop is busy; Over
+// says the run's trigger is done or this attempt of it has begun, so there is
+// nothing to run.
+type BegunRun struct {
+	Leased, Over bool
+	Execution    string
+}
+
+// BeginLoopRun takes the loop's lease for a run, records the run, claims its
+// trigger and settles its execution, all or nothing: a stop between two of
+// them would leave a lease no run accounts for, or a trigger nobody comes for.
+// key is "" for a run no event triggered; execution is "" unless pinned.
+func (s *Store) BeginLoopRun(r LoopRun, ttl time.Duration, key, execution string) (BegunRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.begin()
+	if err != nil {
+		return BegunRun{}, err
+	}
+	defer tx.Rollback()
+	now := time.Now()
+	res, err := tx.Exec(leaseSQL(s.Kind()), leaseArgs(s.Kind(), r.Loop, r.ID, now.Add(ttl), now)...)
+	if err != nil {
+		return BegunRun{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return BegunRun{}, err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO loop_runs (id, loop, trigger_kind, status, attempt, started_at)
+VALUES (?, ?, ?, 'running', ?, ?)`, r.ID, r.Loop, r.Trigger, r.Attempt, r.StartedAt); err != nil {
+		return BegunRun{}, err
+	}
+	shared := ""
+	if key != "" {
+		var begun bool
+		if shared, begun, err = beginTriggerTx(tx, key, r.Attempt, execution); err != nil {
+			return BegunRun{}, err
+		} else if !begun {
+			return BegunRun{Leased: true, Over: true}, nil // rolled back, the lease too
+		}
+	}
+	if shared != "" {
+		execution = shared
+	} else if execution == "" {
+		// No row keeps it, so the loop does.
+		if r.Attempt > 1 {
+			id, free, err := loopExecutionTx(tx, r.Loop)
+			if err != nil {
+				return BegunRun{}, err
+			}
+			if free {
+				execution = id
+			}
+		}
+		if execution == "" {
+			execution = uuid.New().String()
+		}
+		if err := setExecutionTx(tx, r.Loop, execution); err != nil {
+			return BegunRun{}, err
+		}
+	}
+	return BegunRun{Leased: true, Execution: execution}, tx.Commit()
+}
+
+// ReleaseLeasesFrom frees every lease taken or renewed before a time, for
+// leases of the given length: those of a process that is gone, whether or not
+// it had recorded a run for them.
+func (s *Store) ReleaseLeasesFrom(before time.Time, ttl time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`UPDATE loop_state SET lease_until = NULL, lease_owner = '' WHERE lease_until < ?`, before.Add(ttl))
+	return err
 }
 
 // leaseSQL is the compare-and-set behind AcquireLoopLease.
@@ -167,15 +248,41 @@ WHERE id = ?`, status, now, errMsg, now, id); err != nil {
 		return err
 	}
 
+	// The lease goes with the record. Left behind by a stop, a lease whose run
+	// is over keeps the release before this one waiting until it runs out.
+	if _, err := tx.Exec(`UPDATE loop_state SET lease_until = NULL, lease_owner = '' WHERE loop = ? AND lease_owner = ?`,
+		loop, id); err != nil {
+		return err
+	}
+
+	// A loop has one retry time for all its messages: a run that sets none
+	// leaves the time another message's retry still waits for.
+	if nextRetry == nil {
+		var waiting int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM loop_triggers WHERE loop_name = ? AND status = ?`,
+			loop, LoopTriggerRetry).Scan(&waiting); err != nil {
+			return err
+		}
+		if waiting > 0 {
+			var at sql.NullTime
+			if err := tx.QueryRow(`SELECT next_retry_at FROM loop_state WHERE loop = ?`, loop).Scan(&at); err != nil && err != sql.ErrNoRows {
+				return err
+			}
+			if at.Valid {
+				nextRetry = &at.Time
+			}
+		}
+	}
+
 	if status == "ok" {
 		// Clearing the failure counters on success is what stops a loop that
 		// recovered from being reported as broken forever.
 		_, err = tx.Exec(`
 INSERT INTO loop_state (loop, last_success_at, consec_fails, next_retry_at, retry_attempt, last_error)
-VALUES (?, ?, 0, NULL, 0, '')
+VALUES (?, ?, 0, ?, 0, '')
 ON CONFLICT(loop) DO UPDATE SET
   last_success_at = excluded.last_success_at, consec_fails = 0,
-  next_retry_at = NULL, retry_attempt = 0, last_error = ''`, loop, now)
+  next_retry_at = excluded.next_retry_at, retry_attempt = 0, last_error = ''`, loop, now, nextRetry)
 	} else {
 		_, err = tx.Exec(`
 INSERT INTO loop_state (loop, last_failure_at, consec_fails, next_retry_at, retry_attempt, last_error)

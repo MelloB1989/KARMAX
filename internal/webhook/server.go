@@ -142,7 +142,7 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	eventID := uuid.New().String()
+	eventID := deliveryID(path, r.Header, body)
 
 	s.store.SaveWebhookEvent(store.StoredWebhookEvent{
 		ID:         eventID,
@@ -162,6 +162,7 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 		bus.PayloadSenderVerified: signed,
 	}).By(bus.Signed(signed))
+	evt.ID = eventID // a resend is the same event, which the log keeps once
 
 	if route.BusEvent != "" {
 		evt.Kind = bus.EventKind(route.BusEvent)
@@ -187,6 +188,21 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			"id":     eventID,
 		})
 	}
+}
+
+// deliveryHeaders carry an id a sender repeats when it sends a webhook again.
+var deliveryHeaders = []string{"Idempotency-Key", "Webhook-Id", "Svix-Id", "X-GitHub-Delivery", "X-Shopify-Webhook-Id"}
+
+// deliveryID names a delivery: the same for a resend, and new for one whose
+// sender gives it no id. The body counts too, so that two events sent under
+// one id stay two.
+func deliveryID(path string, h http.Header, body []byte) string {
+	for _, name := range deliveryHeaders {
+		if id := strings.TrimSpace(h.Get(name)); id != "" {
+			return uuid.NewSHA1(uuid.NameSpaceURL, []byte(path+"\x00"+name+"\x00"+id+"\x00"+string(body))).String()
+		}
+	}
+	return uuid.New().String()
 }
 
 func verifyHMAC(body []byte, secret, signature string) bool {

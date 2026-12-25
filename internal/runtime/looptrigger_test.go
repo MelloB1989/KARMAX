@@ -296,21 +296,30 @@ func TestTwoSpacesWritingToABusyLoopBothRun(t *testing.T) {
 // it. That note must not undo the run's own: the message would run again at the
 // next start.
 func TestALateQueuedNoteDoesNotReopenAMessage(t *testing.T) {
-	for _, now := range []string{store.LoopTriggerPending, store.LoopTriggerRetry, store.LoopTriggerRunning, store.LoopTriggerDone} {
-		t.Run(now, func(t *testing.T) {
+	for name, tc := range map[string]struct {
+		begun   int // runs begun when the note is made
+		now     string
+		attempt int // the run the note is about
+		want    string
+	}{
+		"not begun":                  {0, store.LoopTriggerPending, 1, store.LoopTriggerQueued},
+		"begun":                      {1, store.LoopTriggerRunning, 1, store.LoopTriggerRunning},
+		"failed":                     {1, store.LoopTriggerRetry, 1, store.LoopTriggerRetry},
+		"done":                       {1, store.LoopTriggerDone, 1, store.LoopTriggerDone},
+		"its retry waits":            {1, store.LoopTriggerRetry, 2, store.LoopTriggerQueued},
+		"its replay waits":           {1, store.LoopTriggerRunning, 2, store.LoopTriggerQueued},
+		"answered while retry waits": {1, store.LoopTriggerDone, 2, store.LoopTriggerDone},
+	} {
+		t.Run(name, func(t *testing.T) {
 			rt := loopRuntime(t)
 			trig := sourceEvent("1", "gchat", "me@example.com/spaces/A", nil)
 			if err := rt.ownLoopTrigger("chat", trig); err != nil {
 				t.Fatal(err)
 			}
-			rt.markTrigger("chat", trig, now, false)
-			rt.markTrigger("chat", trig, store.LoopTriggerQueued, false)
-			want := store.LoopTriggerQueued
-			if now == store.LoopTriggerRunning || now == store.LoopTriggerDone {
-				want = now
-			}
-			if got := triggerStatus(t, rt, "chat", "1").Status; got != want {
-				t.Errorf("%s, then queued: %s, want %s", now, got, want)
+			rt.markTrigger("chat", trig, tc.now, tc.begun > 0)
+			rt.noteQueued("chat", trig, tc.attempt)
+			if got := triggerStatus(t, rt, "chat", "1").Status; got != tc.want {
+				t.Errorf("%s, want %s", got, tc.want)
 			}
 		})
 	}
@@ -345,9 +354,7 @@ func TestAMessageQueuedAsTheLoopEndsRunsOnceAndCloses(t *testing.T) {
 				return rt.store.ReleaseLoopLease(l.Name, "test") == nil
 			}
 			var once sync.Once
-			old := queueStep
-			t.Cleanup(func() { queueStep = old })
-			queueStep = func(step string) {
+			onQueueStep(t, func(step string) {
 				if step != at {
 					return
 				}
@@ -361,7 +368,7 @@ func TestAMessageQueuedAsTheLoopEndsRunsOnceAndCloses(t *testing.T) {
 					}
 					time.Sleep(50 * time.Millisecond) // the end of a run empties the queue
 				})
-			}
+			})
 			for _, id := range []string{"first", "second"} {
 				if err := rt.deliverToLoops(context.Background(), []string{l.Name}, sourceEvent(id, "gchat", "me@example.com/spaces/"+id, nil)); err != nil {
 					t.Fatal(err)
@@ -423,7 +430,7 @@ func TestRowsWithTheOldSharedKeyDoNotSupersedeEachOther(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p.add("chat", trig)
+		p.add("chat", queuedRun{Trigger: trig})
 	}
 	if got := queuedIDs(p.take("chat")); got != "1,2" {
 		t.Errorf("replayed rows queued as %q, want both", got)
