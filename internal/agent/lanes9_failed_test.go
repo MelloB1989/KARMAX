@@ -147,6 +147,12 @@ func TestOldNewsScreenedJustBeforeAStopIsNotDropped(t *testing.T) {
 	s := newStuckScreener()
 	defer s.release()
 	r := laneAgent(t, "10m", func(a *Agent) { a.SetScreener(s.screen) })
+	// Another turn goes on until the stop, which so comes before theirs.
+	release := r.session.hold()
+	r.send(posted("elsewhere", "occupying"))
+	r.waitScreened(1)
+	r.clock.advance(time.Hour)
+	r.waitTurns(1)
 	for i := 0; i < 3; i++ {
 		r.sendQuickly(posted("ops room", "news "+string(rune('a'+i))+"."))
 	}
@@ -159,18 +165,19 @@ func TestOldNewsScreenedJustBeforeAStopIsNotDropped(t *testing.T) {
 		}
 		n := 0
 		for _, row := range rows {
-			if row.Screened {
+			if row.Screened && strings.Contains(row.EventJSON, "ops room") {
 				n++
 			}
 		}
 		return n == 3
 	})
 	r.rebootStopped()
+	release()
 	r.clock.advance(time.Hour)
 	r.waitIdle()
 	notes, _ := r.st.ListNotifications(20)
 	for _, n := range notes {
-		if strings.Contains(n.Title, "waited too long") {
+		if strings.Contains(n.Body, "too old to act on") && strings.Contains(n.Body, "ops room") {
 			t.Errorf("news screened just before the stop was dropped: %s", n.Body)
 		}
 	}

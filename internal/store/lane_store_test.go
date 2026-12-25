@@ -161,6 +161,9 @@ func TestTheOldRecoveryDoesNotSeeWhatLanesOwn(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].EventID != "other" {
 		t.Fatalf("reaped %+v %v, want only the other", got, err)
 	}
+	if err := s.FinishAgentTurn("other", TurnOK, ""); err != nil { // handed on, and done
+		t.Fatal(err)
+	}
 	n, err := s.ReleaseLanes("a")
 	if err != nil || n != 1 {
 		t.Fatalf("released %d %v", n, err)

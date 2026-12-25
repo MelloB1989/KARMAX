@@ -29,3 +29,41 @@ func TestInterruptedTurnsComeBackOldestFirst(t *testing.T) {
 		t.Fatalf("reaped in the order %v, not as they came", order)
 	}
 }
+
+// A process killed after it marked the turns it found and before it handed them
+// on leaves them to the next one. One marked long ago is history.
+func TestTurnsMarkedByAStartThatDiedAreTakenUpByTheNext(t *testing.T) {
+	s := newTestStore(t)
+	for _, id := range []string{"a", "b", "old"} {
+		if _, err := s.StartAgentTurn(AgentTurn{ID: "t-" + id, AgentID: "x", EventID: id, EventKind: "comms.message", EventJSON: "{}", Attempt: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reap := func() (ids string) {
+		t.Helper()
+		turns, err := s.ReapStaleTurns(time.Now().Add(time.Second), 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, turn := range turns {
+			if turn.Status != TurnInterrupted || turn.Attempt != 1 {
+				t.Errorf("%s is %s after %d attempts", turn.EventID, turn.Status, turn.Attempt)
+			}
+			ids += turn.EventID + " "
+		}
+		return ids
+	}
+	if got := reap(); got != "a b old " {
+		t.Fatalf("the first start found %q", got)
+	}
+	if _, err := s.DB().Exec(`UPDATE agent_turns SET finished_at = ? WHERE event_id = 'old'`, time.Now().Add(-25*time.Hour).UTC()); err != nil {
+		t.Fatal(err)
+	}
+	// It died before it handed b on.
+	if err := s.FinishAgentTurn("a", TurnOK, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := reap(); got != "b " {
+		t.Errorf("the next start found %q", got)
+	}
+}
