@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -316,18 +317,17 @@ func eventHeadline(evt bus.Event) string {
 		}
 	}
 	if route, _ := evt.Payload["route"].(string); route != "" {
-		head := string(evt.Kind) + " " + route
-		if about := webhookAbout(evt.Payload["body"]); about != "" {
-			head += ": “" + about + "”" // the sender's words, quoted
-		}
-		return head
+		// Not the body's own words: the operator's rules match on this line, and
+		// a sender must not page or mute with them (askedIn quotes them).
+		return string(evt.Kind) + " " + route
 	}
 	return string(evt.Kind)
 }
 
 // webhookAbout is what a webhook's body says it is about, in a few words: its
 // subject, title, task or the like when it is JSON, else its first line.
-// Secrets in it are masked.
+// Secrets in it are masked, and it has no quotation marks that could end the
+// ones it is put in.
 func webhookAbout(body any) string {
 	raw, _ := body.(string)
 	raw = strings.TrimSpace(raw)
@@ -346,8 +346,14 @@ func webhookAbout(body any) string {
 			}
 		}
 	}
-	about = strings.Join(strings.Fields(comms.Plain(safety.Mask(about))), " ")
-	return firstWords(about, 10)
+	// Made plain first: a character nobody sees must not hide a secret.
+	about = strings.Map(func(r rune) rune {
+		if r == '"' || unicode.In(r, unicode.Quotation_Mark) {
+			return '\''
+		}
+		return r
+	}, safety.Mask(comms.Plain(about)))
+	return firstWords(strings.Join(strings.Fields(about), " "), 10)
 }
 
 // webhookAboutKeys are the fields a body's subject is looked for in, in order.

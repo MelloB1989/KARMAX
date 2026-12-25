@@ -548,6 +548,9 @@ func (a *Agent) askedIn(e bus.Event) string {
 	}
 	if strings.TrimSpace(words) == "" {
 		words = eventHeadline(e)
+		if about := webhookAbout(e.Payload["body"]); e.Kind == bus.EventWebhookFired && about != "" {
+			words += ": “" + about + "”" // the sender's words, quoted
+		}
 	}
 	where, who := a.chatAndWriter(e)
 	if who != "" && who != where {
