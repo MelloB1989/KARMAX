@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -245,6 +246,34 @@ func TestAStalledRequestTaskSaysSoOnce(t *testing.T) {
 	got := f.sentTo(teamChat)
 	if len(got) != 1 || !strings.Contains(got[0].text, "retrying") || !strings.Contains(got[0].text, "rejected") {
 		t.Errorf("the requester got %+v, want one honest notice", got)
+	}
+}
+
+// While the notice is on its way it is on record as owed: whoever sends what is
+// owed just then, another task having ended, does not send it as well.
+func TestAStalledNoticeOnItsWayIsNotSentTwice(t *testing.T) {
+	f := newLongWorkFlow(t, "")
+	going, goOn := make(chan struct{}, 9), make(chan struct{})
+	record := f.rt.taskHooks.send
+	f.rt.taskHooks.send = func(channel, target, text string) error {
+		going <- struct{}{}
+		<-goOn
+		return record(channel, target, text)
+	}
+	task := store.Task{ID: "req-ask-s", RequestID: "ask-s", Title: "Northwind onboarding deck", ChannelID: waID, Target: teamChat}
+	var both sync.WaitGroup
+	both.Add(2)
+	go func() { defer both.Done(); f.rt.tellStalled(task, errFor("rejected")) }()
+	<-going
+	go func() { defer both.Done(); f.rt.deliverOwedResults() }()
+	select {
+	case <-going:
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(goOn)
+	both.Wait()
+	if got := f.sentTo(teamChat); len(got) != 1 {
+		t.Errorf("the requester got it %d times", len(got))
 	}
 }
 

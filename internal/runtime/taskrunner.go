@@ -382,6 +382,8 @@ func (rt *KarmaxRuntime) tellStalled(task store.Task, cause error) {
 		rt.notifyOnce(d.Key, task.AgentID, "alert", task.Title, text)
 		return
 	}
+	rt.owedMu.Lock() // until it has gone it is owed, and would be sent as such too
+	defer rt.owedMu.Unlock()
 	if _, err := rt.deliverOnce(d, comms.ProducerStatus); err != nil {
 		rt.log.Warn("could not tell a requester their task is stalled", zap.String("task", task.ID), zap.Error(err))
 	}
