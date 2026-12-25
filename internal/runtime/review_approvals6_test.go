@@ -132,8 +132,10 @@ func TestReview6TenAfterARestart(t *testing.T) {
 		}
 		c.m.showNextWaiting()
 	}
-	if len(c.sent) != 11 {
-		t.Errorf("%d messages, want the list and ten requests", len(c.sent))
+	// At most mostAnHour messages about approvals an hour: the list and nine
+	// requests; the tenth is given its code, and waits for the next hour.
+	if len(c.sent) != mostAnHour {
+		t.Errorf("%d messages, want the list and nine requests", len(c.sent))
 	}
 	t.Logf("%d messages sent, 10 answers", len(c.sent))
 }

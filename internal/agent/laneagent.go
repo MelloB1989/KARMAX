@@ -29,6 +29,9 @@ type laneDeps struct {
 	holder *laneHolder
 	// leaseTime is the time processes share.
 	leaseTime func() (time.Time, error)
+	// noQuiet starts each turn at once: a test's lanes, for which the
+	// switch cannot say a quiet of 0, which is off.
+	noQuiet bool
 }
 
 func (a *Agent) laneSet() *lanes {
@@ -61,6 +64,9 @@ func (a *Agent) openLanes() *lanes {
 	}
 	if cfg == nil || a.store == nil {
 		return nil
+	}
+	if a.laneDeps.noQuiet {
+		cfg.Quiet = 0
 	}
 	st, clock := laneStore(a.store), laneClock(wallClock{})
 	if a.laneDeps.store != nil {

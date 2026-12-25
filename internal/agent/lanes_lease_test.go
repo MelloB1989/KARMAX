@@ -38,7 +38,7 @@ func (r *laneRig) alongside(who laneHolder) (first laneRig) {
 }
 
 func TestASecondProcessWaitsForTheFirst(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.session.hold()
 	r.send(says(operatorChat, "one question"))
 	r.waitTurns(1)
@@ -69,7 +69,7 @@ func TestASecondProcessWaitsForTheFirst(t *testing.T) {
 
 // An event both were given runs in the first, and not again in the second.
 func TestAnEventTwoProcessesAreGivenRunsOnce(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.session.hold()
 	e := says(operatorChat, "one question")
 	r.send(e)
@@ -116,7 +116,7 @@ func TestADeadProcessHoldsNothing(t *testing.T) {
 				t.Fatal(ok, err)
 			}
 			_ = r.a.Stop()
-			t.Setenv("KARMAX_COALESCE", "0s")
+			t.Setenv("KARMAX_COALESCE", "1ns")
 			r.reboot()
 			r.send(says(operatorChat, "hello"))
 			if ran := waitFor(200*time.Millisecond, func() bool { return len(r.session.turns()) == 1 }); ran == c.waits {
@@ -134,7 +134,7 @@ func TestADeadProcessHoldsNothing(t *testing.T) {
 // A process that lost its hold to another, having slept through it, starts
 // nothing more until it has it again, and then goes by what is on disk.
 func TestAProcessThatLostItsHoldStartsNothing(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	r.a.after = func(time.Duration) <-chan time.Time { c := make(chan time.Time); close(c); return c }
 	other := store.LaneLease{AgentID: "a", Owner: "q/1", Process: "q", Host: "elsewhere", PID: 1, Until: r.clock.Now().Add(time.Hour)}
 	if ok, _, err := r.st.TakeLaneLease(other, r.clock.Now().Add(2*laneLease), ""); err != nil || !ok {

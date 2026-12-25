@@ -325,8 +325,10 @@ func (d *day2) send(who, key string) {
 	d.tries[text]++
 	rnd := d.owners(key, MessageKind(fmt.Sprintf("send:%s:%d", who, d.tries[text])))
 	switch x := rnd.Float64(); {
+	case x < 0.025:
+		d.plan[text] = "never left" // nothing went; the send is made again
 	case x < 0.05:
-		d.plan[text] = "fail"
+		d.plan[text] = "outcome unknown" // the provider may have taken it: held, not doubled, the operator told
 	case x < 0.08:
 		d.plan[text] = "die before"
 	case x < 0.10:
@@ -381,6 +383,8 @@ func (d *day2) send(who, key string) {
 		d.blocked++ // held at the door, or by the once-only ledger: a turn run again after a crash
 	case strings.Contains(err.Error(), "provider down"):
 		d.failed++
+	case strings.Contains(err.Error(), "send outcome unknown"):
+		d.blocked++ // the once-only ledger holds a send whose earlier try's outcome is unknown; not sent twice
 	default:
 		d.t.Fatalf("send %s by %s (%s): %v", key, who, way, err)
 	}
@@ -396,8 +400,10 @@ type day2Wire struct{ d *day2 }
 func (w day2Wire) reach(target, text string) error {
 	d := w.d
 	switch d.plan[text] {
-	case "fail":
-		return errors.New("provider down")
+	case "never left":
+		return comms.NotSent(errors.New("provider down: nothing went"))
+	case "outcome unknown":
+		return fmt.Errorf("%w: provider down, it may have been taken", comms.ErrUnknownOutcome)
 	case "die before":
 		panic(day2Died)
 	}

@@ -80,7 +80,7 @@ func (r *r10Rig) stoppedNotes() (bodies []string) {
 // The first call of a turn is marked before its tool runs.
 func TestWhatHoldsAToolOfTheFirstCallIsMarked(t *testing.T) {
 	r := newR10(t, "openai", nil)
-	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
+	t.Setenv("KARMAX_COALESCE", "1ns") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	bill := &billTool{st: r.st, event: "e"}
 	r.a.SetHarnessBrain(&callsBrain{f: func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
 		return "The invoice went out at four.", callAs(ctx, bill), nil
@@ -98,7 +98,7 @@ func TestWhatHoldsAToolOfTheFirstCallIsMarked(t *testing.T) {
 // acts. A crash there finds a row that says nothing was begun.
 func TestAToolOfTheSecondAskingIsMarked(t *testing.T) {
 	r := newR10(t, "openai", nil)
-	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
+	t.Setenv("KARMAX_COALESCE", "1ns") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	bill := &billTool{st: r.st, event: "e"}
 	r.a.SetHarnessBrain(&callsBrain{f: func(ctx context.Context, p string) (string, []karmahelper.ToolCallRecord, error) {
 		if !strings.Contains(p, "you called NO tool") {
@@ -122,7 +122,7 @@ func TestAToolOfTheSecondAskingIsMarked(t *testing.T) {
 // then called again with them.
 func TestAToolTheTurnLoadedIsMarked(t *testing.T) {
 	r := newR10(t, karmahelper.ProviderClaudeCode, nil)
-	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
+	t.Setenv("KARMAX_COALESCE", "1ns") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	bill := &billTool{st: r.st, event: "e"}
 	karmahelper.SetClaudeCodeRunner(func(ctx context.Context, turn karmahelper.ClaudeCodeTurn) (string, error) {
 		_, rest, ok := strings.Cut(turn.Prompt, "--turn ")
@@ -166,7 +166,7 @@ func (s *blockedSender) Send(ctx context.Context, _, _, _ string) (HarnessTurn, 
 // failure carries them; the row must not stay one the next process runs again.
 func TestShellCommandsOfASessionCutByAStopCountAsActing(t *testing.T) {
 	r := newR10(t, "openai", nil)
-	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
+	t.Setenv("KARMAX_COALESCE", "1ns") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	s := &blockedSender{entered: make(chan struct{}, 4)}
 	r.a.SetHarnessBrain(withFallback(s))
 	r.start()
@@ -199,7 +199,7 @@ func (s *toolSender) Send(ctx context.Context, _, _, _ string) (HarnessTurn, err
 
 func TestAToolTheHarnessSessionCallsIsMarked(t *testing.T) {
 	r := newR10(t, "openai", nil)
-	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
+	t.Setenv("KARMAX_COALESCE", "1ns") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	bill := &billTool{st: r.st, event: "e"}
 	r.a.SetHarnessBrain(withFallback(&toolSender{call: func(ctx context.Context) {
 		if _, err := r.a.ExecuteTool(FromSession(context.Background(), ctx), "billing.send", map[string]any{}); err != nil {
@@ -226,7 +226,7 @@ func TestAToolTheHarnessSessionCallsIsMarked(t *testing.T) {
 // told of, the one that waited is taken up again; neither is silent.
 func TestEachTurnCutByOneStopIsToldOf(t *testing.T) {
 	r := newR10(t, "openai", nil)
-	t.Setenv("KARMAX_COALESCE", "0s") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
+	t.Setenv("KARMAX_COALESCE", "1ns") // after newR10, which sets it off: the rule is the lanes' (actsOnce)
 	entered := make(chan string, 4)
 	var restarted atomic.Bool
 	bill := &billTool{}

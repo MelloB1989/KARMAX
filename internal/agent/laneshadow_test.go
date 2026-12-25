@@ -16,7 +16,7 @@ import (
 func TestTheShadowDecidesAsTheLanesDo(t *testing.T) {
 	r := laneAgent(t, "", nil)
 	at := r.clock.Now()
-	for setting, want := range map[string]int{"0s": 24, "5s": 22} {
+	for setting, want := range map[string]int{"1ns": 24, "5s": 22} {
 		t.Setenv("KARMAX_COALESCE_SHADOW", setting)
 		cfg, err := LaneShadowFromEnv()
 		if err != nil {
@@ -119,7 +119,7 @@ func TestTheShadowChangesNothing(t *testing.T) {
 		return seen{fmt.Sprint(len(r.session.turns())), strings.Join(r.chats.all(), "\n"), strings.Join(j, "\n")}, r
 	}
 	off, _ := run("")
-	on, r := run("0s")
+	on, r := run("1ns")
 	if on != off {
 		t.Errorf("with the shadow:\n%+v\nwithout:\n%+v", on, off)
 	}
@@ -132,7 +132,7 @@ func TestTheShadowChangesNothing(t *testing.T) {
 // Events that were each a turn of their own, though they came while the session
 // was busy, are what lanes would have joined. That is written down.
 func TestTheShadowWritesDownWhatWouldHaveJoined(t *testing.T) {
-	t.Setenv("KARMAX_COALESCE_SHADOW", "0s")
+	t.Setenv("KARMAX_COALESCE_SHADOW", "1ns")
 	r := laneAgent(t, "", nil)
 	release := r.busyWith()
 	var evs []bus.Event
@@ -174,7 +174,7 @@ func TestWhenThereIsNoShadow(t *testing.T) {
 	for _, c := range []struct {
 		shadow, coalesce string
 		lanes            bool
-	}{{"", "", false}, {"soon", "", false}, {"-1s", "", false}, {"0s", "0s", true}} {
+	}{{"", "", false}, {"soon", "", false}, {"-1s", "", false}, {"0", "", false}, {"1ns", "1ns", true}} {
 		t.Setenv("KARMAX_COALESCE_SHADOW", c.shadow)
 		r := laneAgent(t, c.coalesce, nil)
 		if r.a.laneShadow() != nil || (r.a.laneSet() != nil) != c.lanes {
@@ -186,7 +186,7 @@ func TestWhenThereIsNoShadow(t *testing.T) {
 // An event that never ends, its mailbox having been dropped with it, does not
 // keep the rest from being written down, and is forgotten in time.
 func TestAnEventThatNeverEndsDoesNotSilenceTheShadow(t *testing.T) {
-	t.Setenv("KARMAX_COALESCE_SHADOW", "0s")
+	t.Setenv("KARMAX_COALESCE_SHADOW", "1ns")
 	r := laneAgent(t, "", nil)
 	s := r.a.laneShadow()
 	s.arrived(posted("room", "lost"))
@@ -221,7 +221,7 @@ func TestAnEventThatNeverEndsDoesNotSilenceTheShadow(t *testing.T) {
 // same instant. Whichever order the notes come in, the one that waited would
 // have started once the first was over.
 func TestTheShadowKnowsWhoHadTheSessionWhenTheyEndTogether(t *testing.T) {
-	t.Setenv("KARMAX_COALESCE_SHADOW", "0s")
+	t.Setenv("KARMAX_COALESCE_SHADOW", "1ns")
 	cfg, err := LaneShadowFromEnv()
 	if err != nil {
 		t.Fatal(err)

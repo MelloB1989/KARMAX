@@ -5,14 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
-	"strings"
 	"time"
 
 	"go.uber.org/zap"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 )
 
@@ -42,7 +41,7 @@ const (
 // screenDownAfter is how long nothing may be screened, while news waits for it,
 // before the operator hears of it.
 func screenDownAfter() time.Duration {
-	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv("KARMAX_COALESCE_SCREEN_DOWN"))); err == nil && d > 0 {
+	if d := switches.Duration("KARMAX_COALESCE_SCREEN_DOWN"); d > 0 {
 		return d
 	}
 	return laneScreenDown

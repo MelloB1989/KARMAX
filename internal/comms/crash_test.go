@@ -212,7 +212,7 @@ func TestTwoRunsTakeOneDay(t *testing.T) {
 	t.Setenv("KARMAX_COMMS_REVISIONS", "1")
 	path := filepath.Join(t.TempDir(), "karmax.db")
 	a, b := startRun(t, path), startRun(t, path)
-	b.mgr.SetReviser(a.log) // one log: what memory heard, in the order it did
+	b.mgr.SetReviser(a.log) // one memory: what it heard last is what counts
 	var wg sync.WaitGroup
 	for _, r := range []*aRun{a, b} {
 		wg.Add(1)

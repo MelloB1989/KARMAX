@@ -168,15 +168,41 @@ func shortRuns(t *testing.T) {
 	t.Cleanup(func() { runBeat, runLapse, sweepEvery = beat, lapse, sweep })
 }
 
+// runWrittenAt is when the run's ledger entry was last written, and whether it
+// is there at all.
+func runWrittenAt(t *testing.T, s *store.Store, id string) (time.Time, bool) {
+	t.Helper()
+	es, err := s.KVList(runsGroup)
+	if err != nil {
+		t.Fatalf("list runs: %v", err)
+	}
+	for _, e := range es {
+		if e.Key == id {
+			return e.UpdatedAt, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // A live run renews its entry, so it outlives its lapse.
 func TestARunRenewsItsEntry(t *testing.T) {
 	shortRuns(t)
 	a, _, s := twoRuns(t)
 	id := a.runID()
-	time.Sleep(4 * time.Second)
-	if _, found, _ := s.KVGet(runsGroup, id); !found {
-		t.Fatal("a live run's entry lapsed: it was not renewed")
+	first, ok := runWrittenAt(t, s, id)
+	if !ok {
+		t.Fatal("a live run wrote no entry")
 	}
+	// Wait for a renewal to land — a write later than the first — rather than
+	// for the entry to be present at one exact moment past its lapse, which a
+	// beat delayed under load would fail. A run that stopped renewing never
+	// writes again, so this times out for it.
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if at, ok := runWrittenAt(t, s, id); ok && at.After(first) {
+			return
+		}
+	}
+	t.Fatal("a live run's entry was not renewed")
 }
 
 // The ledger's sweep starts with the daemon, with no send needed, and tells

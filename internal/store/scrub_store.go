@@ -90,6 +90,16 @@ func scrub(q workQuerier, x *Scrub) error {
 	if len(links[linkEvent]) == 0 {
 		return dropFoundWords(q, x)
 	}
+	// A run the message woke has a trigger of its own, with the message in it.
+	for _, id := range links[linkEvent] {
+		waits, err := column(q, `SELECT id FROM waiters WHERE event_id = ?`, id)
+		if err != nil {
+			return fmt.Errorf("find what came from a deleted message: %w", err)
+		}
+		for _, w := range waits {
+			links[linkEvent] = append(links[linkEvent], ResumeEventID(w))
+		}
+	}
 	// The events first: they still hold the words the message was first said
 	// with, which an edit has replaced elsewhere.
 	for _, t := range scrubTables {

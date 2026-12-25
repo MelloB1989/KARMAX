@@ -1217,6 +1217,12 @@ var migrations = []string{
 	// accepted from each device, so a request accepted before a restart is
 	// refused after it (the nonce cache is memory only).
 	`ALTER TABLE devices ADD COLUMN last_signed_at INTEGER NOT NULL DEFAULT 0`,
+
+	// 045_loop_trigger_execution — the execution a trigger's run began under,
+	// so its retry, its replay and a run woken from a wait find their own
+	// finished steps. loop_state holds one per loop, which another message's
+	// run overwrites.
+	`ALTER TABLE loop_triggers ADD COLUMN execution TEXT NOT NULL DEFAULT ''`,
 }
 
 // schema is the translated form of `migrations` for the backend in use, built

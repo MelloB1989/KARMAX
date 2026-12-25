@@ -3,9 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -46,18 +44,6 @@ func boundOr(n, def int) int {
 		return n
 	}
 	return def
-}
-
-func laneBound(name string) (int, error) {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return 0, nil
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 2 {
-		return 0, fmt.Errorf("%s: %q is not a number of 2 or more", name, raw)
-	}
-	return n, nil
 }
 
 // isNews reports an event that may be counted instead of read: not the

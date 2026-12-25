@@ -472,9 +472,7 @@ func (h *Host) publish(id string, src connectorkit.EventSource, payload map[stri
 		}
 		fenced[k] = v
 	}
-	if _, chat := bus.ConversationOf(bus.Event{Payload: fenced}); chat && cause == bus.CauseOperator {
-		cause = bus.CauseSource // somebody's words in a chat: the chat decides
-	}
+	cause = causeIn(fenced, cause)
 	if circle.Gated() {
 		bus.DropReserved(fenced) // the connector's fields are data, never KARMAX's own marks
 	}
@@ -497,6 +495,31 @@ func (h *Host) publish(id string, src connectorkit.EventSource, payload map[stri
 		return err
 	}
 	return nil
+}
+
+// causeIn is cause for a payload: somebody's words in a chat are the chat's.
+func causeIn(payload map[string]any, cause bus.Cause) bus.Cause {
+	if _, chat := bus.ConversationOf(bus.Event{Payload: payload}); chat && cause == bus.CauseOperator {
+		return bus.CauseSource
+	}
+	return cause
+}
+
+// CauseOf is the cause of an event publish stored before causes were said, by
+// the connector and the source publish wrote into it; "" when neither is known.
+func (h *Host) CauseOf(evt bus.Event) bus.Cause {
+	id, _ := evt.Payload["connector"].(string)
+	from, _ := evt.Payload["source"].(string)
+	c, ok := h.registry[id]
+	if !ok {
+		return ""
+	}
+	for _, src := range c.Sources() {
+		if src.ID == from {
+			return causeIn(evt.Payload, bus.Signed(src.Kind == connectorkit.SourcePoll || src.Verify != nil))
+		}
+	}
+	return ""
 }
 
 // isFreeText names the fields a stranger controls.

@@ -57,6 +57,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/scheduler"
 	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/toolscope"
@@ -258,6 +259,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	os.MkdirAll(filepath.Join(dataDir, "db"), 0755)
 
 	fsscope.SetSendRules(sendRules(cfg))
+	for _, w := range switches.Check() {
+		log.Warn(w) // the switch, and the values it knows; never the value
+	}
 
 	s, err := store.New(cfg.DatabaseDSN(), log)
 	if err != nil {
@@ -506,6 +510,12 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 			log.Warn("unknown comms channel type", zap.String("type", chCfg.Type))
 		}
 	}
+
+	// An answer addressed by a contact's name is matched to the chat it goes to
+	// by asking the channel of its account to resolve the name the way a send
+	// does (WhatsApp: resolveTarget); without this, a route answer sent by name
+	// would not be seen as already in that chat, so a second would go.
+	commsMgr.UseChannelNameResolver()
 
 	// Operator identity: the operator's own chats (commands to KARMAX) vs
 	// monitored third-party chats (proactive proxy). Comma-separated
@@ -1338,6 +1348,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	circle.SetGate(peopleOn, func(caller string, c circle.Circle, err error) {
 		log.Warn("a model call or a session was refused", zap.String("caller", caller), zap.String("circle", string(c.Kind)), zap.Error(err))
 	})
+	circle.SetRecheck(recheckDelivery(s, connHost))
 	if groups := sharedOperatorChats(chatsOn); peopleOn && len(groups) > 0 {
 		log.Warn("a group is listed among the operator's chats: with KARMAX_PEOPLE=on it is answered as a group, "+
 			"also when the operator writes there, and gets nothing of the operator's", zap.Int("groups", len(groups)))
@@ -1683,6 +1694,14 @@ func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
 	if !ok {
 		return nil
 	}
+	if circle.Gated() && circle.Unproven(evt) {
+		return rt.parkDelivery(evt)
+	}
+	return rt.giveToAgent(a, evt)
+}
+
+// giveToAgent is routeToAgent once the event is known to be worth a turn.
+func (rt *KarmaxRuntime) giveToAgent(a *agent.Agent, evt bus.Event) error {
 	rt.notePerson(a, evt)
 	if rt.peopleCommandMessage(evt) || rt.parkedMessage(evt) {
 		return nil
@@ -1861,6 +1880,13 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		}
 		a, ok := rt.agents.Get(t.AgentID)
 		if !ok {
+			continue
+		}
+		if circle.Gated() && circle.Unproven(evt) && !rt.turnAlreadySpoke(t) {
+			if err := rt.parkDelivery(evt); err != nil {
+				rt.log.Error("an interrupted delivery could not be parked", zap.String("event", evt.ID), zap.Error(err))
+			}
+			_ = rt.store.FinishAgentTurn(t.EventID, store.TurnFailed, "nothing proves who sent it; the operator is asked")
 			continue
 		}
 		// A turn that already spoke is finished, whatever the journal says.

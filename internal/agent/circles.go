@@ -122,6 +122,20 @@ func colleague(ctx context.Context) bool {
 	return ok && !c.Own()
 }
 
+type callerTellsKey struct{}
+
+// CallerTells marks a question whose caller tells the operator itself when it
+// was cut off after it may have acted.
+func CallerTells(ctx context.Context) context.Context {
+	return context.WithValue(ctx, callerTellsKey{}, true)
+}
+
+// MayHaveActed reports whether a turn that made these calls and ended in err,
+// if any, may have done more than read.
+func (a *Agent) MayHaveActed(calls []karmahelper.ToolCallRecord, err error) bool {
+	return errors.Is(err, ErrMayHaveActed) || !a.onlyRead(calls)
+}
+
 // chatForAnother is a chat turn (a loop's ask) that answers another person or
 // group: in a session of their own, told only what they may be, with no tools
 // lent, nothing journalled as the operator's request and nothing kept in the
@@ -133,7 +147,7 @@ func (a *Agent) chatForAnother(ctx context.Context, text string) (string, []karm
 	dyn := told(who, true, "buildIdentityContext", a.buildIdentityContext) + told(who, true, "buildTimeContext", a.buildTimeContext)
 	response, calls, err := a.brainForAnother().ProcessMessageWithheld(WithTurnContext(ctx, dyn), text, nil, nil)
 	if err != nil {
-		if ctx.Err() != nil && a.processStopping() && (errors.Is(err, ErrMayHaveActed) || !a.onlyRead(calls)) {
+		if ctx.Err() != nil && a.processStopping() && ctx.Value(callerTellsKey{}) == nil && a.MayHaveActed(calls, err) {
 			// No journal row and no task has it, so nobody else would say so.
 			builtin.PushAppNotification(a.store, a.def.ID, "abandoned", "Cut off by a restart",
 				"A workflow's question on behalf of someone else: "+truncateStr(text, 200)+"\n"+

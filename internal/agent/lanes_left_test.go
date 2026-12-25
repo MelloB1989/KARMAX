@@ -17,7 +17,7 @@ import (
 // A process without lanes finished what they had waiting. With lanes again,
 // it is not run a second time.
 func TestWhatRanWhileLanesWereOffDoesNotRunAgain(t *testing.T) {
-	r, proc := mortalAgent(t, "0s")
+	r, proc := mortalAgent(t, "1ns")
 	release := r.busyWith()
 	defer release()
 	done, open := says(operatorChat, "asked before the rollback"), says(operatorChat, "and never answered")
@@ -37,7 +37,7 @@ func TestWhatRanWhileLanesWereOffDoesNotRunAgain(t *testing.T) {
 
 // What waited more than a day is not acted on, and that is said.
 func TestWhatWaitedTooLongIsSaidNotDone(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	if err := r.a.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func (f *failingReads) TurnSends(id string) ([]store.TurnSend, error) {
 // A locked database at the start strands nothing: the read is made again, and
 // what comes in meanwhile runs, once.
 func TestAReadThatFailsAtTheStartIsMadeAgain(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	if err := r.a.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestAReadThatFailsAtTheStartIsMadeAgain(t *testing.T) {
 // An event that had its answer, handed over again while what was left is
 // still unread, is left to that reading: only it knows of the answer.
 func TestARepeatDuringTheReadIsNotNews(t *testing.T) {
-	r, proc := mortalAgent(t, "0s")
+	r, proc := mortalAgent(t, "1ns")
 	proc().arm("send-made", 0)
 	e := says(operatorChat, "one question")
 	r.send(e)
@@ -136,7 +136,7 @@ func TestARepeatDuringTheReadIsNotNews(t *testing.T) {
 
 // Not knowing what a cut-off turn sent is no reason to answer twice.
 func TestWhatATurnSentIsReadAgainToo(t *testing.T) {
-	r, proc := mortalAgent(t, "0s")
+	r, proc := mortalAgent(t, "1ns")
 	proc().arm("send-made", 0)
 	r.send(says(operatorChat, "one question"))
 	eventually(t, "it died", proc().dead.Load)
@@ -177,7 +177,7 @@ func TestAClockSetBackHoldsNothing(t *testing.T) {
 
 // Urgency outlives a restart: what the screener found is on disk.
 func TestUrgencyOutlivesARestart(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
 	defer release()
 	urgent := posted("boss", "the real one")
@@ -195,7 +195,7 @@ func TestUrgencyOutlivesARestart(t *testing.T) {
 // The agent was stopped as an event reached it, and started again before the
 // event was on disk: the new lanes take it.
 func TestAnEventCaughtBetweenAStopAndAStartRuns(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	old := r.a.laneSet()
 	if err := r.a.Stop(); err != nil {
 		t.Fatal(err)
@@ -223,7 +223,7 @@ func (d *noClose) CloseLaneEvent(string, string, string) error { return errLocke
 // for a crash right then would run it again.
 func TestAnEventStoredAfterItsTurnIsStoredFinished(t *testing.T) {
 	var d *noClose
-	r := laneAgent(t, "0s", func(a *Agent) {
+	r := laneAgent(t, "1ns", func(a *Agent) {
 		d = &noClose{fullDisk{laneStore: a.store}}
 		a.laneDeps.store = d
 	})
@@ -252,7 +252,7 @@ func TestAnEventStoredAfterItsTurnIsStoredFinished(t *testing.T) {
 func TestARequestATaskOwnsIsNotRunAgain(t *testing.T) {
 	for _, by := range []string{"the journal", "the task"} {
 		t.Run(by, func(t *testing.T) {
-			r, proc := mortalAgent(t, "0s")
+			r, proc := mortalAgent(t, "1ns")
 			release := r.busyWith()
 			one, two := says(operatorChat, "make the deck"), says(operatorChat, "with a cover")
 			r.send(one, two)
@@ -288,7 +288,7 @@ func TestARequestATaskOwnsIsNotRunAgain(t *testing.T) {
 // Another turn's message in the chat, on record as that turn's, is no answer
 // to this one, however long after it began.
 func TestAnothersSendIsNoAnswer(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	if err := r.a.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -321,13 +321,20 @@ func TestAnothersSendIsNoAnswer(t *testing.T) {
 // It said something on the way and died: it is not run again, and the
 // operator is told what may be left.
 func TestATurnCutOffAfterAnInterimMessageIsTold(t *testing.T) {
-	r, proc := mortalAgent(t, "0s")
+	r, proc := mortalAgent(t, "1ns")
 	release := r.busyWith()
+	// The occupying turn runs alongside this one when the gate opens. Its batch
+	// is open now; the crash below must not freeze the process before it has
+	// finished and persisted, or a reboot would run it again.
+	occupying := openBatches(t, r)
 	r.send(says(operatorChat, "book the table"), says(operatorChat, "and cancel the flight"))
 	r.waitScreened(2)
 	m := proc()
 	r.session.mu.Lock()
 	r.session.during = func(string) {
+		// Let the unrelated occupying turn finish and persist first, so the
+		// crash cuts off only this turn.
+		eventually(t, "the occupying turn finished", func() bool { return !anyOpen(r, occupying) })
 		done := r.a.RecordSend("wa", operatorChat, "", "booking the table now")
 		_ = r.a.commsSend("wa", operatorChat, "booking the table now")
 		done(true)
@@ -360,7 +367,7 @@ func TestARestartDropsAMessageAfterFifteenMinutesAndNamesItsChat(t *testing.T) {
 		"something else, a day old":      {waited: laneStale + time.Second, other: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := laneAgent(t, "0s", nil)
+			r := laneAgent(t, "1ns", nil)
 			if err := r.a.Stop(); err != nil {
 				t.Fatal(err)
 			}

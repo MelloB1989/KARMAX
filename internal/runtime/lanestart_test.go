@@ -68,7 +68,7 @@ func TestWhatLanesHandBackIsResumed(t *testing.T) {
 
 // Killed between the router's row and the lane's: it reaches a lane.
 func TestAnEventKilledShortOfItsLaneReachesIt(t *testing.T) {
-	t.Setenv("KARMAX_COALESCE", "0s")
+	t.Setenv("KARMAX_COALESCE", "1ns")
 	rt, a := laneRuntime(t)
 	e, _ := answeredAnHourBefore(t, rt, "e2")
 	if !rt.openTurn(e) { // and the process dies here

@@ -12,19 +12,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
 
 // FromEnv is KARMAX_MEMORY_PACK: whether sessions are given packs.
-func FromEnv() bool { return strings.TrimSpace(os.Getenv("KARMAX_MEMORY_PACK")) == "1" }
+func FromEnv() bool { return switches.On("KARMAX_MEMORY_PACK") }
 
 // Max is the most a pack may hold, in characters as Claude Code counts them.
 // It cuts a hook's output at 10,000.

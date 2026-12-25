@@ -87,7 +87,7 @@ func TestAFailedTurnThatSentIsNeverRunAgain(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var h heard
-			r := laneAgent(t, "0s", h.listen)
+			r := laneAgent(t, "1ns", h.listen)
 			r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", &brainFunc{f: func(p string) (string, []karmahelper.ToolCallRecord, error) {
 				if !strings.Contains(p, "part 0") || strings.Contains(p, "is it done") {
 					return "It went out once.", nil, nil
@@ -140,7 +140,7 @@ func TestAFailedTurnThatSentIsNeverRunAgain(t *testing.T) {
 // is run once, and knows.
 func TestTheOtherHalfKnowsWhatTheFirstDid(t *testing.T) {
 	var h heard
-	r := laneAgent(t, "0s", h.listen)
+	r := laneAgent(t, "1ns", h.listen)
 	r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", &brainFunc{f: func(p string) (string, []karmahelper.ToolCallRecord, error) {
 		if p := own(p); strings.Contains(p, "part 0") && !strings.Contains(p, "part 3") {
 			_ = r.a.commsSend("wa", "a-client", "the first half")
@@ -166,7 +166,7 @@ func TestTheOtherHalfKnowsWhatTheFirstDid(t *testing.T) {
 
 // What a failed turn did outlives a restart.
 func TestWhatAFailedTurnDidOutlivesARestart(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	r.session.during = func(string) { r.a.RecordSend("wa", "someone", "", "the figures")(true) }
 	r.failOn("send the figures")
 	r.send(says(operatorChat, "send the figures"))
@@ -186,7 +186,7 @@ func TestMessagesWaitWhileTheModelIsDown(t *testing.T) {
 	for _, c := range []struct{ n, words int }{{12, 1}, {300, 1}, {300, 300}} {
 		t.Run(fmt.Sprintf("%d of %d words", c.n, c.words), func(t *testing.T) {
 			var h heard
-			r := laneAgent(t, "0s", h.listen)
+			r := laneAgent(t, "1ns", h.listen)
 			release := r.busyWith()
 			var evs []bus.Event
 			for i := range c.n {
@@ -265,7 +265,7 @@ func (r *laneRig) probes() int {
 // An outage goes on through a restart, without a second word about it.
 func TestAnOutageOutlivesARestart(t *testing.T) {
 	var h heard
-	r := laneAgent(t, "0s", h.listen)
+	r := laneAgent(t, "1ns", h.listen)
 	r.failOn("")
 	e := says(operatorChat, "hello")
 	r.send(e)
@@ -295,7 +295,7 @@ func TestAnOutageIsToldWhenItCanBe(t *testing.T) {
 	var h heard
 	var broken sync.Mutex
 	refuse := true
-	r := laneAgent(t, "0s", func(a *Agent) {
+	r := laneAgent(t, "1ns", func(a *Agent) {
 		h.listen(a)
 		say := a.statusSend
 		a.SetStatusSend(func(c, to, s string) error {
@@ -325,7 +325,7 @@ func TestAnOutageIsToldWhenItCanBe(t *testing.T) {
 // alone; the good ones are all handled.
 func TestOnlyTheBadOnesFail(t *testing.T) {
 	var h heard
-	r := laneAgent(t, "0s", h.listen)
+	r := laneAgent(t, "1ns", h.listen)
 	release := r.busyWith()
 	var good, bad []bus.Event
 	for i := range 40 {
@@ -357,7 +357,7 @@ func TestOnlyTheBadOnesFail(t *testing.T) {
 // and one thing is said, not one each.
 func TestTurnsThatAllFailAreTriedSlowly(t *testing.T) {
 	var h heard
-	r := laneAgent(t, "0s", h.listen)
+	r := laneAgent(t, "1ns", h.listen)
 	r.failOn("part")
 	var evs []bus.Event
 	for i := range 6 {
@@ -394,7 +394,7 @@ func TestTurnsThatAllFailAreTriedSlowly(t *testing.T) {
 // Two disks' worth of trouble: the database refuses while the model is down.
 func TestAnOutageOnAFullDiskLosesNothing(t *testing.T) {
 	var d *fullDisk
-	r := laneAgent(t, "0s", func(a *Agent) {
+	r := laneAgent(t, "1ns", func(a *Agent) {
 		d = &fullDisk{laneStore: a.store}
 		a.laneDeps.store = d
 	})
@@ -425,7 +425,7 @@ func TestAFailedTurnNobodyCanVouchForSaysSo(t *testing.T) {
 	if err := r.a.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("KARMAX_COALESCE", "0s")
+	t.Setenv("KARMAX_COALESCE", "1ns")
 	r.a.laneDeps.store = noSends{r.st}
 	r.restart()
 	r.failOn("hello")
@@ -445,7 +445,7 @@ func TestAFailedTurnNobodyCanVouchForSaysSo(t *testing.T) {
 // one outage, told once, and its end told once.
 func TestAnOutageThatChangesItsCauseIsToldOnce(t *testing.T) {
 	var h heard
-	r := laneAgent(t, "0s", h.listen)
+	r := laneAgent(t, "1ns", h.listen)
 	r.failOn("boom")
 	var evs []bus.Event
 	for i := range laneLoneFails + 2 {
@@ -493,7 +493,7 @@ func TestAnOutageThatChangesItsCauseIsToldOnce(t *testing.T) {
 // failed in it, ten are named.
 func TestTheEndOfAnOutageIsToldOnlyWhenItsStartWas(t *testing.T) {
 	var h heard
-	r := laneAgent(t, "0s", h.listen)
+	r := laneAgent(t, "1ns", h.listen)
 	l := r.a.laneSet()
 	failed := make([]string, 300)
 	for i := range failed {
@@ -519,7 +519,7 @@ func TestTheEndOfAnOutageIsToldOnlyWhenItsStartWas(t *testing.T) {
 // An outage that ended is over for the next process too.
 func TestAnOutageThatEndedStaysEnded(t *testing.T) {
 	var h heard
-	r := laneAgent(t, "0s", h.listen)
+	r := laneAgent(t, "1ns", h.listen)
 	r.failOn("")
 	r.send(says(operatorChat, "hello"))
 	r.waitOut(true)
@@ -539,7 +539,7 @@ func TestAnOutageThatEndedStaysEnded(t *testing.T) {
 
 // What waits is counted by chat: the six with most by name, the rest together.
 func TestWhatWaitsNamesSixChatsAndCountsTheRest(t *testing.T) {
-	r := laneAgent(t, "0s", nil)
+	r := laneAgent(t, "1ns", nil)
 	var ws []*waiting
 	for i := range 9 {
 		for range 9 - i {

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -48,6 +50,16 @@ var (
 	leaseTTL       = 15 * time.Minute
 )
 
+// stepHook lets a test stop at a named step of a run: finding its loop busy,
+// queueing its event, noting so, and each write as it ends.
+var stepHook atomic.Pointer[func(step string)]
+
+func queueStep(step string) {
+	if f := stepHook.Load(); f != nil {
+		(*f)(step)
+	}
+}
+
 // retryDelay is how long to wait before attempt n+1.
 func retryDelay(attempt int) time.Duration {
 	d := retryBase << (attempt - 1)
@@ -85,72 +97,125 @@ func (rt *KarmaxRuntime) runLoopDurable(parent context.Context, l loopkit.Loop, 
 // in flight: that column holds a single id per loop, so the ticket that woke up
 // would replay the other ticket's checkpoints.
 func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigger loopkit.Trigger, attempt int, execution string) {
-	runID := uuid.New().String()
-	owner := runID
-
-	// Single-flight. A loop that is already running is not run again: the old
-	// behaviour let a 4-minute run on a 2-minute schedule pile up, which is how
-	// the same WhatsApp message got answered twice.
-	got, err := rt.store.AcquireLoopLease(l.Name, owner, leaseTTL)
-	if err != nil {
-		rt.log.Warn("loop lease failed; running anyway", zap.String("loop", l.Name), zap.Error(err))
-	} else if !got {
-		// A schedule may safely skip a tick; an event may not. The trigger
-		// carries a message that exists nowhere else — the bus offset has
-		// already moved past it — so it waits for the loop instead of being
-		// thrown away. See loopqueue.go.
-		if trigger.Kind == loopkit.TriggerEvent && rt.pending.add(l.Name, trigger) {
-			rt.log.Info("loop is busy; queued this event for when it finishes",
-				zap.String("loop", l.Name),
-				zap.String("conversation", conversationOf(trigger)),
-				zap.Int("waiting", rt.pending.waiting(l.Name)))
-			// The queue is memory; the trigger's row is what outlives a crash.
-			rt.markTrigger(l.Name, trigger, store.LoopTriggerQueued, false)
+	r := queuedRun{Trigger: trigger, attempt: attempt, execution: execution}
+	if trigger.Kind != loopkit.TriggerEvent && triggerKey(l.Name, trigger) == "" {
+		// A schedule may safely skip a tick: the next does the same work.
+		run, began := rt.beginRun(l, r)
+		if began != runBegan {
+			rt.log.Info("loop already running; skipping this trigger",
+				zap.String("loop", l.Name), zap.String("trigger", trigger.Kind))
 			return
 		}
-		rt.log.Info("loop already running; skipping this trigger",
+		rt.finishRun(parent, l, r, run)
+		return
+	}
+	// An event may not. The trigger carries a message that exists nowhere else
+	// — the bus offset has already moved past it — so it takes its place among
+	// those waiting for the loop, and the oldest of them runs. See loopqueue.go.
+	r = rt.waitingRun(l.Name, trigger, attempt, execution)
+	if !rt.pending.add(l.Name, r) {
+		rt.log.Warn("too much waits for this loop; an event is left for the next start",
 			zap.String("loop", l.Name), zap.String("trigger", trigger.Kind))
 		return
 	}
+	if rt.startOldest(parent, l) {
+		return
+	}
+	queueStep("busy")
+	rt.log.Info("loop is busy; queued this event for when it finishes",
+		zap.String("loop", l.Name),
+		zap.String("conversation", conversationOf(trigger)),
+		zap.Int("waiting", rt.pending.waiting(l.Name)))
+	// The queue is memory; the trigger's row is what outlives a crash.
+	queueStep("queued")
+	rt.noteQueued(l.Name, trigger, attempt)
+	// Whoever held the loop may be no run of this process, and then does not
+	// come for the queue as it ends.
+	rt.startOldest(parent, l)
+}
+
+// loopRun is a run that has its loop.
+type loopRun struct {
+	id, execution string
+	leased        bool
+	started       time.Time
+}
+
+type began int
+
+const (
+	runBegan began = iota
+	loopBusy       // another run has the loop
+	runOver        // its trigger was handled meanwhile
+)
+
+// beginRun takes the loop for a run and claims its trigger.
+//
+// Single-flight. A loop that is already running is not run again: the old
+// behaviour let a 4-minute run on a 2-minute schedule pile up, which is how
+// the same WhatsApp message got answered twice.
+func (rt *KarmaxRuntime) beginRun(l loopkit.Loop, r queuedRun) (loopRun, began) {
+	run := loopRun{id: uuid.New().String(), started: time.Now()}
+	row := store.LoopRun{ID: run.id, Loop: l.Name, Trigger: r.Kind, Attempt: r.attempt, StartedAt: run.started}
+	got, err := rt.store.BeginLoopRun(row, leaseTTL, triggerKey(l.Name, r.Trigger), r.execution)
+	switch {
+	case err == nil && got.Over:
+		return run, runOver
+	case err == nil && !got.Leased:
+		return run, loopBusy
+	case err == nil:
+		run.leased, run.execution = true, got.Execution
+		return run, runBegan
+	}
+	rt.log.Warn("loop lease failed; running anyway", zap.String("loop", l.Name), zap.Error(err))
+	var begun bool
+	if run.execution, begun = rt.beginTrigger(l.Name, r.Trigger, r.attempt, r.execution); !begun {
+		return run, runOver
+	}
+	if err := rt.store.StartLoopRun(row); err != nil {
+		rt.log.Warn("could not record loop run", zap.String("loop", l.Name), zap.Error(err))
+	}
+	return run, runBegan
+}
+
+// finishRun runs a loop that beginRun began, and records how it ended.
+//
+// The order at the end is what a stop in between leaves: the trigger closes
+// and the run is recorded first, and the finished steps go last, for whatever
+// is still open then runs again and must find them.
+func (rt *KarmaxRuntime) finishRun(parent context.Context, l loopkit.Loop, r queuedRun, run loopRun) {
+	trigger, attempt, runID, executionID, started := r.Trigger, r.attempt, run.id, run.execution, run.started
 	// The lease lasts as long as the run, not a fixed term. See holdLease.
 	stopHolding := func() {}
-	if got {
-		stopHolding = rt.holdLease(l.Name, owner, time.Now())
+	if run.leased {
+		stopHolding = rt.holdLease(l.Name, runID, time.Now())
 	}
 	defer func() {
 		stopHolding()
-		if err := rt.store.ReleaseLoopLease(l.Name, owner); err != nil {
+		if err := rt.store.ReleaseLoopLease(l.Name, runID); err != nil {
 			rt.log.Warn("could not release loop lease", zap.String("loop", l.Name), zap.Error(err))
 		}
+		queueStep("released")
 		// After the lease is gone, so a queued event can take it.
 		rt.drainPending(parent, l)
 	}()
-
-	executionID := execution
-	if executionID == "" {
-		executionID = rt.executionFor(l.Name, attempt)
-	}
-
-	started := time.Now()
-	rt.markTrigger(l.Name, trigger, store.LoopTriggerRunning, true)
-	if err := rt.store.StartLoopRun(store.LoopRun{
-		ID: runID, Loop: l.Name, Trigger: trigger.Kind,
-		Attempt: attempt, StartedAt: started,
-	}); err != nil {
-		rt.log.Warn("could not record loop run", zap.String("loop", l.Name), zap.Error(err))
-	}
+	queueStep("begun")
 
 	// One write to the loop's log for the whole run, made however it ends.
 	runLog := rt.beginRunLog(l.Name)
 	runErr := rt.executeLoop(parent, l, trigger, executionID)
 	rt.endRunLog(runLog, runErr != nil)
+	queueStep("ran")
 
 	if runErr == nil {
-		rt.finishExecution(l.Name, executionID)
 		rt.finishTrigger(l.Name, trigger)
+		queueStep("closed")
 		if err := rt.store.FinishLoopRun(runID, l.Name, "ok", "", attempt, nil); err != nil {
 			rt.log.Warn("could not record loop success", zap.String("loop", l.Name), zap.Error(err))
 		}
+		queueStep("recorded")
+		rt.finishExecution(l.Name, executionID)
+		queueStep("cleared")
 		rt.log.Info("loopkit loop done",
 			zap.String("loop", l.Name), zap.Duration("took", time.Since(started)))
 		return
@@ -163,6 +228,10 @@ func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigg
 	if loopkit.Suspended(runErr) {
 		// Its waiter, not a replay, resumes it.
 		rt.finishTrigger(l.Name, trigger)
+		if err := rt.store.ParkLoopExecution(l.Name, executionID); err != nil {
+			rt.log.Warn("could not park the loop execution", zap.String("loop", l.Name), zap.Error(err))
+		}
+		queueStep("parked")
 		if err := rt.store.FinishLoopRun(runID, l.Name, "waiting", runErr.Error(), attempt, nil); err != nil {
 			rt.log.Warn("could not record a suspended run", zap.String("loop", l.Name), zap.Error(err))
 		}
@@ -184,7 +253,6 @@ func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigg
 		// ladder. The failure is reported instead of retried: the operator can
 		// redo what was genuinely lost, which is recoverable, where a triple
 		// send to a third party is not.
-		rt.finishExecution(l.Name, executionID)
 		rt.finishTrigger(l.Name, trigger)
 		rt.log.Error("loop failed after acting; NOT retried to avoid repeating its sends",
 			zap.String("loop", l.Name), zap.Int("sends", partial.sends), zap.Error(runErr))
@@ -195,6 +263,18 @@ func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigg
 		if err := rt.store.FinishLoopRun(runID, l.Name, "failed", msg, attempt, nil); err != nil {
 			rt.log.Warn("could not record loop failure", zap.String("loop", l.Name), zap.Error(err))
 		}
+		rt.finishExecution(l.Name, executionID)
+		return
+	}
+	if row, ok := rt.actedTrigger(l.Name, trigger); ok {
+		// A session of another circle acted for the run: the same rule.
+		rt.finishTrigger(l.Name, trigger)
+		rt.tellLoopActed(l.Name, row.Key, row.Conversation, row.Asked)
+		rt.log.Error("loop failed after it may have acted; NOT retried", zap.String("loop", l.Name), zap.Error(runErr))
+		if err := rt.store.FinishLoopRun(runID, l.Name, "failed", msg, attempt, nil); err != nil {
+			rt.log.Warn("could not record loop failure", zap.String("loop", l.Name), zap.Error(err))
+		}
+		rt.finishExecution(l.Name, executionID)
 		return
 	}
 	if wait, ok := rt.harnessWait(runErr); ok {
@@ -211,8 +291,6 @@ func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigg
 	}
 	if attempt >= maxAttempts {
 		status = "dead"
-		// Nothing will resume this, so the checkpoints are just clutter.
-		rt.finishExecution(l.Name, executionID)
 		rt.log.Error("loop failed permanently; work was NOT done",
 			zap.String("loop", l.Name), zap.Int("attempts", attempt), zap.Error(runErr))
 		// A dead loop is the one thing here worth interrupting someone about:
@@ -226,6 +304,7 @@ func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigg
 		next = &t
 		// Retried with its message, not as a bare "retry" that has none.
 		rt.markTrigger(l.Name, trigger, store.LoopTriggerRetry, false)
+		queueStep("failed")
 		rt.log.Warn("loop failed; retry scheduled",
 			zap.String("loop", l.Name), zap.Int("attempt", attempt),
 			zap.Time("retry_at", t), zap.Error(runErr))
@@ -233,6 +312,20 @@ func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigg
 	if err := rt.store.FinishLoopRun(runID, l.Name, status, msg, attempt, next); err != nil {
 		rt.log.Warn("could not record loop failure", zap.String("loop", l.Name), zap.Error(err))
 	}
+	if status == "dead" {
+		// Nothing will resume this, so the checkpoints are just clutter.
+		rt.finishExecution(l.Name, executionID)
+	}
+}
+
+// actedTrigger is the run's trigger when its run acted, with KARMAX_PEOPLE on.
+func (rt *KarmaxRuntime) actedTrigger(loop string, t loopkit.Trigger) (store.LoopTrigger, bool) {
+	key := triggerKey(loop, t)
+	if key == "" || !circle.Gated() {
+		return store.LoopTrigger{}, false
+	}
+	row, found, err := rt.store.GetLoopTrigger(key)
+	return row, err == nil && found && row.Acted
 }
 
 // harnessWait reports whether a failure is the harness being unavailable, and how long to wait for it.
@@ -280,11 +373,8 @@ func (rt *KarmaxRuntime) finishExecution(loop, executionID string) {
 	if executionID == "" {
 		return
 	}
-	if err := rt.store.ClearLoopSteps(executionID); err != nil {
+	if err := rt.store.EndLoopExecution(loop, executionID); err != nil {
 		rt.log.Warn("could not clear loop checkpoints", zap.String("loop", loop), zap.Error(err))
-	}
-	if err := rt.store.SetLoopExecution(loop, ""); err != nil {
-		rt.log.Warn("could not clear the loop execution", zap.String("loop", loop), zap.Error(err))
 	}
 }
 
@@ -336,6 +426,10 @@ func (rt *KarmaxRuntime) resumeInterruptedRuns() {
 	cutoff := rt.startedAt
 	if cutoff.IsZero() {
 		cutoff = time.Now().Add(-leaseTTL)
+	}
+	// So did every lease from before, with a run to its name or not.
+	if err := rt.store.ReleaseLeasesFrom(cutoff, leaseTTL); err != nil {
+		rt.log.Warn("could not release the leases the daemon died with", zap.Error(err))
 	}
 	runs, err := rt.store.ReapStaleLoopRuns(cutoff)
 	if err != nil {

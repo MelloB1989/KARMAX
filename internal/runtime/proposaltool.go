@@ -264,8 +264,16 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 		}
 	}
 	own, why := t.answers(*p, word)
+	if errors.Is(why, errLate) && t.namesCode(*p) && t.msg.arrived.After(t.msg.written) {
+		// The phone's clock may be minutes behind. The right code, from the
+		// operator's own account (proven above), is read by when KARMAX
+		// received the message instead.
+		t.msg.written = t.msg.arrived
+		own, why = t.answers(*p, word)
+	}
 	if errors.Is(why, errLate) {
-		return tools.ErrorResult(why), nil
+		// Never silence: they are asked once again, with the code.
+		return t.refuse(*p, word, why.Error()), nil
 	}
 	if which := (errWhich{}); errors.As(why, &which) && t.which != nil && !t.settled[p.ID] {
 		if err := t.which(which.ids); err != nil {
@@ -383,6 +391,17 @@ func messageOf(evt bus.Event) operatorAnswer {
 	return m
 }
 
+// namesCode reports the operator's message naming the code this process gave p.
+func (t *proposalDecideTool) namesCode(p store.StoredProposal) bool {
+	own, _, _ := comms.OwnWords(t.msg.text)
+	code := approvalCodes.given(p.ID)
+	if own == "" || code == "" {
+		return false
+	}
+	_, _, named := codeSpan(own, map[string]bool{strings.ToLower(code): true})
+	return named
+}
+
 var errLate = errors.New("this was asked after the operator's message was written, so that does not answer it; wait for their next message")
 
 // answers is nil when the operator's message says word (yes or no) to exactly
@@ -444,6 +463,8 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 	}
 	reply := t.msg.replyTo != ""
 	switch {
+	case word == "yes" && !askedRecently(p):
+		return "", errNeedsCode{"it was asked more than two days ago"}
 	case word == "yes" && !shown.Whole:
 		return "", errNeedsCode{"not all of it was shown word for word"}
 	case reply && !shown.repliedTo(t.msg.replyTo):
@@ -629,7 +650,7 @@ func (t *proposalDecideTool) shownSince(p store.StoredProposal, chat string, wri
 	}
 	which := []string{p.ID}
 	for _, o := range waiting {
-		if o.ID == p.ID {
+		if o.ID == p.ID || !askedRecently(o) { // an old one takes its own code
 			continue
 		}
 		s, err := shownOf(t.store, o)
@@ -701,7 +722,7 @@ func (t *proposalListTool) Manifest() tools.ToolManifest {
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"status": {"type": "string", "enum": ["pending", "approved", "rejected", "withdrawn", "executed", "failed", "all"], "description": "Default pending."},
+				"status": {"type": "string", "enum": ["pending", "approved", "rejected", "withdrawn", "expired", "executed", "failed", "all"], "description": "Default pending."},
 				"older_than": {"type": "string", "description": "Only those raised at least this long ago, e.g. '36h' or '7d'."},
 				"newer_than": {"type": "string", "description": "Only those raised within this long, e.g. '24h' or '30d'."},
 				"limit": {"type": "integer", "description": "Most to return. Default 50, at most 200."},
@@ -727,7 +748,7 @@ func (t *proposalListTool) Execute(_ context.Context, in map[string]any) (tools.
 		status = "pending"
 	case "all":
 		status = ""
-	case "pending", "approved", "rejected", "withdrawn", "executed", "failed":
+	case "pending", "approved", "rejected", "withdrawn", "expired", "executed", "failed":
 	default:
 		return tools.ErrorResult(fmt.Errorf("unknown status %q (use pending, approved, rejected, withdrawn, executed, failed or all)", status)), nil
 	}
@@ -869,6 +890,9 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 		// No people.confirm: integration took it out (1899d35a); only the
 		// operator's own words confirm a handle (peoplecommand.go).
 		if decidedFirst(evt.ID) {
+			if rt.mirror != nil && decide.unproven == "" && proven() == nil {
+				rt.mirror.dropOld(decide.msg)
+			}
 			decide.first(context.Background())
 		}
 		return []tools.Tool{decide, list}

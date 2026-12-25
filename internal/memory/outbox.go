@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
@@ -84,7 +84,7 @@ func (e ofDB) Unwrap() error { return e.error }
 const outboxID = "mo_"
 
 // OutboxFromEnv is KARMAX_MEMORY_OUTBOX.
-func OutboxFromEnv() bool { return strings.TrimSpace(os.Getenv("KARMAX_MEMORY_OUTBOX")) == "1" }
+func OutboxFromEnv() bool { return switches.On("KARMAX_MEMORY_OUTBOX") }
 
 // OutboxStatus is the condition of memory writes. StuckSince is when the
 // oldest failure still going on began, zero for none; an hour is a fault.

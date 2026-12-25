@@ -3,14 +3,18 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
+	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
+	"go.uber.org/zap"
 )
 
 // Whose a loop's run is, with KARMAX_PEOPLE=on.
@@ -49,6 +53,80 @@ func (k *loopKit) whose(ctx context.Context) context.Context {
 		return circle.With(ctx, c)
 	}
 	return circle.Own(ctx, circle.ByLoop)
+}
+
+// asking is around a question the run puts to a session of another circle,
+// which may act in that chat by itself. The trigger counts as acted from before
+// the question until it is known to have done nothing: a process killed at any
+// moment between does not put it again.
+func (k *loopKit) asking(ctx context.Context) (context.Context, func(acted bool)) {
+	key := triggerKey(k.loopName, k.trigger)
+	if key == "" || k.rt.store == nil {
+		return ctx, func(bool) {}
+	}
+	note := func(err error) {
+		if err != nil {
+			k.rt.log.Warn("could not record that a loop's question may act", zap.String("loop", k.loopName), zap.Error(err))
+		}
+	}
+	if k.run != nil {
+		k.run.mu.Lock()
+		defer k.run.mu.Unlock()
+		k.run.asking++
+	}
+	note(k.rt.store.AskForLoopTrigger(key))
+	return agent.CallerTells(ctx), func(acted bool) {
+		last := true
+		if k.run != nil {
+			k.run.mu.Lock()
+			defer k.run.mu.Unlock()
+			k.run.asking--
+			last = k.run.asking == 0
+		}
+		switch {
+		case acted:
+			note(k.rt.store.MarkLoopTriggerActed(key))
+			if ctx.Err() != nil {
+				k.rt.tellLoopActed(k.loopName, key, conversationOf(k.trigger), false)
+			}
+		case last:
+			note(k.rt.store.AnsweredLoopTrigger(key))
+		}
+	}
+}
+
+// mayHaveActed is agent.MayHaveActed of a turn a loop had of a session itself.
+func (rt *KarmaxRuntime) mayHaveActed(k *loopKit, turn harness.Turn, err error) bool {
+	if err != nil && turn.Unsure {
+		return true
+	}
+	if len(turn.ToolCalls) == 0 {
+		return false
+	}
+	if k == nil || rt.agents == nil {
+		return true
+	}
+	ag, ok := rt.agents.Get(k.agentID)
+	if !ok || ag == nil {
+		return true
+	}
+	calls := make([]karmahelper.ToolCallRecord, len(turn.ToolCalls))
+	for i, c := range turn.ToolCalls {
+		calls[i].Name = c.Name
+	}
+	return ag.MayHaveActed(calls, nil)
+}
+
+// tellLoopActed tells the operator, once for a trigger, that its run was cut
+// off or failed after it acted, or may have, and is not run again.
+func (rt *KarmaxRuntime) tellLoopActed(loop, key, conversation string, unsure bool) {
+	did := "after it had already acted there"
+	if unsure {
+		did = "and may already have acted there"
+	}
+	rt.notifyOnce("loop-acted:"+key, rt.loopDefaultAgent, "abandoned",
+		fmt.Sprintf("Loop %q was cut off mid-way", loop),
+		fmt.Sprintf("%s stopped while handling a message (%s) %s, so it is not run again. Check that conversation.", loop, conversation, did))
 }
 
 // warm answers a loop's classification or summary from a warm session. What it
@@ -158,7 +236,7 @@ func markTriggerCause(evt bus.Event, payload map[string]any) {
 		payload[bus.PayloadWrapped] = true
 	}
 	payload["event_kind"], payload["event_id"] = string(evt.Kind), evt.ID
-	if c := evt.Cause(); c != "" {
+	if c := circle.CauseOf(evt); c != "" {
 		payload[bus.PayloadCause] = string(c)
 	}
 }

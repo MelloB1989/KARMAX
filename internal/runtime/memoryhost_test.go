@@ -84,7 +84,7 @@ func TestMemoryOffIsOff(t *testing.T) {
 	calls := 0
 	h := rt.newMemoryHost(decided(&calls, "keep"))
 	h.ask = func(context.Context, string, string) (string, error) { t.Error("a model was asked"); return "", nil }
-	for _, v := range []string{"", "0", "true"} {
+	for _, v := range []string{"", "0", "off", "no", "maybe"} {
 		for _, k := range []string{"KARMAX_MEMORY_OUTBOX", "KARMAX_MEMORY_RECONCILE", "KARMAX_MEMORY_CAPTURE", "KARMAX_MEMORY_AUTOFILES", "KARMAX_MEMORY_FACTS"} {
 			t.Setenv(k, v)
 		}

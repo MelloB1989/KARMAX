@@ -7,19 +7,19 @@
 package selfcare
 
 import (
-	"os"
 	"path"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/switches"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
 
 // Enabled is KARMAX_SELFCHECK. Only 1 switches it on.
-func Enabled() bool { return os.Getenv("KARMAX_SELFCHECK") == "1" }
+func Enabled() bool { return switches.On("KARMAX_SELFCHECK") }
 
 // Kinds of outcome.
 const (

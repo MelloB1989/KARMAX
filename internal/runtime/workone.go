@@ -14,6 +14,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/internal/workclaim"
 	"github.com/MelloB1989/karmax/internal/workroute"
@@ -35,38 +36,19 @@ const workSessionsDefault = 4
 // workOneOptions are the limits above. A value that cannot be read is left at
 // its default and named.
 func workOneOptions(get func(string) string) (take, answer time.Duration, sessions int, unread []string) {
-	dur := func(k string) time.Duration {
-		v := strings.TrimSpace(get(k))
-		if v == "" {
-			return 0
-		}
-		d, err := time.ParseDuration(v)
-		if err != nil || d <= 0 {
-			unread = append(unread, k)
-			return 0
-		}
-		return d
-	}
-	take, answer, sessions = dur("KARMAX_WORK_TAKE_UP"), dur("KARMAX_WORK_ANSWER_WAIT"), workSessionsDefault
-	if v := strings.TrimSpace(get("KARMAX_WORK_SESSIONS")); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 {
-			unread = append(unread, "KARMAX_WORK_SESSIONS")
-		} else {
-			sessions = n
+	env := switches.Env(get)
+	for _, n := range []string{"KARMAX_WORK_TAKE_UP", "KARMAX_WORK_ANSWER_WAIT", "KARMAX_WORK_SESSIONS"} {
+		if !env.Known(n) {
+			unread = append(unread, n)
 		}
 	}
-	return take, answer, sessions, unread
+	return env.Duration("KARMAX_WORK_TAKE_UP"), env.Duration("KARMAX_WORK_ANSWER_WAIT"), env.Number("KARMAX_WORK_SESSIONS"), unread
 }
 
 // workUrgentWait is KARMAX_WORK_URGENT_WAIT (default 2m): how long an owner
 // has for what the screen or the source calls urgent.
 func workUrgentWait(get func(string) string) time.Duration {
-	d, err := time.ParseDuration(strings.TrimSpace(get("KARMAX_WORK_URGENT_WAIT")))
-	if err != nil || d <= 0 {
-		return 0
-	}
-	return d
+	return switches.Env(get).Duration("KARMAX_WORK_URGENT_WAIT")
 }
 
 // oneActor reports that the router asks who acts.

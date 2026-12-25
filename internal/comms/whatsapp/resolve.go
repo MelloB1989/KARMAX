@@ -79,6 +79,19 @@ func (w *WhatsAppChannel) resolveTarget(ctx context.Context, ref string) (string
 	return ref, nil
 }
 
+// ResolveChat turns a target given as a contact's name into the chat (JID) it
+// names, the same way a send resolves it (resolveTarget). ok is false when the
+// name is unknown, fits more than one chat, or could not be resolved: it stays
+// the name, which names no single chat. It is how comms.SetNameResolver matches
+// an answer addressed by name to the chat it goes to.
+func (w *WhatsAppChannel) ResolveChat(ctx context.Context, target string) (string, bool) {
+	resolved, err := w.resolveTarget(ctx, target)
+	if err != nil || resolved == "" || resolved == strings.TrimSpace(target) {
+		return "", false
+	}
+	return resolved, true
+}
+
 type resolvedMatch struct {
 	JID     string `json:"jid"`
 	Name    string `json:"name"`

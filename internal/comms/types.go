@@ -3,11 +3,11 @@ package comms
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/switches"
 )
 
 // MessageDirection indicates whether a message was received or sent.
@@ -65,19 +65,19 @@ type Message struct {
 // deletions as revisions of the original (KARMAX_COMMS_REVISIONS=1). Off,
 // they are dropped as before.
 func Revisions() bool {
-	return os.Getenv("KARMAX_COMMS_REVISIONS") == "1"
+	return switches.On("KARMAX_COMMS_REVISIONS")
 }
 
 // DurableAck reports whether inbound messages are acknowledged only once
 // stored and published (KARMAX_COMMS_DURABLE_ACK=1). Off by default.
 func DurableAck() bool {
-	return os.Getenv("KARMAX_COMMS_DURABLE_ACK") == "1"
+	return switches.On("KARMAX_COMMS_DURABLE_ACK")
 }
 
 // RequireToken reports whether a channel that can't check who posts to it (no
 // token, no signing secret) refuses posts (KARMAX_COMMS_REQUIRE_TOKEN=1). Off,
 // it accepts them and marks their sender unverified.
-func RequireToken() bool { return os.Getenv("KARMAX_COMMS_REQUIRE_TOKEN") == "1" }
+func RequireToken() bool { return switches.On("KARMAX_COMMS_REQUIRE_TOKEN") }
 
 // Attachment holds file data associated with a message.
 type Attachment struct {

@@ -123,7 +123,7 @@ func TestTheSwitchTurnedOverOpenRows(t *testing.T) {
 		}
 	})
 	t.Run("on, over rows the off path left", func(t *testing.T) {
-		t.Setenv("KARMAX_COALESCE", "0s")
+		t.Setenv("KARMAX_COALESCE", "1ns")
 		rt, _ := laneRuntime(t)
 		cutRow(t, rt, "fresh", "op", "what is on today", "")
 		cutRow(t, rt, "replied", "op-2", "what time is it in Tokyo", "")

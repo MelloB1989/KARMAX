@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
@@ -48,8 +48,8 @@ func (f FactsMode) Learns() bool { return f == FactsHere || f == FactsTold }
 // FactsFromEnv is KARMAX_MEMORY_FACTS: 1, told for the wider audience, or
 // mark to keep notes as they are and only mark what they make out of date.
 func FactsFromEnv() FactsMode {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("KARMAX_MEMORY_FACTS"))) {
-	case "1", "on":
+	switch switches.Level("KARMAX_MEMORY_FACTS") {
+	case "on":
 		return FactsHere
 	case "told":
 		return FactsTold
@@ -417,7 +417,11 @@ func (m *Manager) learnOnce(ctx context.Context, f *facts, s Said, again bool) (
 	if slices.ContainsFunc(sp.names, func(n store.NameRow) bool { return n.Kind == nameDeleted && n.Name == message }) {
 		return out, nil
 	}
-	if s.deleted {
+	// Another process may take the message's deletion while this one judges:
+	// what is stored for it is stored only if none did.
+	if !s.deleted {
+		c.Unless = shortHash(m.namespace, nameDeleted, message)
+	} else {
 		n := store.NameRow{ID: shortHash(m.namespace, nameDeleted, message), Namespace: m.namespace, Kind: nameDeleted, Name: message, At: now.UnixMilli()}
 		name(n)
 	}
@@ -597,12 +601,25 @@ func (m *Manager) learnOnce(ctx context.Context, f *facts, s Said, again bool) (
 	if len(c.Tellings)+len(c.DropTellings)+len(c.Names)+len(c.DropNames) == 0 && now.Sub(sp.swept) < 24*time.Hour {
 		return out, nil
 	}
+	if s.deleted {
+		f.mu.Lock()
+		was := sp.version // and a deletion takes back all that was stored before it
+		f.mu.Unlock()
+		c.Was = &was
+	}
 	var judged []string
 	for _, t := range fresh {
 		judged = append(judged, t.Text)
 	}
 	var stale bool
 	if out.wrote, stale, err = m.commit(f, sp, now, &c, touched, from, again, judged...); stale {
+		err = errStale
+	}
+	switch {
+	case errors.Is(err, store.ErrFactsGone):
+		f.forgetSpace(m.namespace)
+		return learned{}, nil
+	case errors.Is(err, store.ErrFactsRace):
 		err = errStale
 	}
 	return out, err

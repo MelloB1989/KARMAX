@@ -290,17 +290,22 @@ func TestARestartShowsWhatWaitsOnceWithNewCodes(t *testing.T) {
 	c := newChat(t)
 	a, b := c.pending("a", "pay 5", time.Hour), c.pending("b", "delete it", 2*time.Hour)
 	old := shownCode(c, a)
-	approvalCodes = newCodeKeeper() // the restart
+	approvalCodes = newCodeKeeper() // the restart: new codes, a new mirror
 	withheld.Set(approvalCodes)
 	t.Cleanup(func() { withheld.Set(approvalCodes) })
+	m := newOperatorMirror(zap.NewNop(), c.m.send, nil, c.m.policy)
+	m.db, m.post = c.db, c.m.post
+	c.m = m
 	c.sent = nil
 	c.m.showWaiting()
-	c.m.showWaiting()     // a second start within the window
-	if len(c.sent) != 2 { // the list, then the oldest whole
+	c.m.showWaiting() // a second start within the window
+	// a was sent whole just before the restart: one message per approval a
+	// day, so only b is shown again. A yes to a gets a again, by code.
+	if len(c.sent) != 1 {
 		t.Fatalf("sent %q", c.sent)
 	}
 	cb := approvalCodes.given(b.ID)
-	if cb == "" || approvalCodes.given(a.ID) != "" || looksLikeCode(c.sent[0]) || !strings.HasSuffix(c.sent[1], "Reply: yes "+cb) {
+	if cb == "" || approvalCodes.given(a.ID) != "" || !strings.HasSuffix(c.sent[0], "Reply: yes "+cb) {
 		t.Errorf("sent %q", c.sent)
 	}
 	if ok, _ := c.says(a, "yes "+old); ok {

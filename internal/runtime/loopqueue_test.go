@@ -21,7 +21,7 @@ func event(chat, body string) loopkit.Trigger {
 // the assistant in arrived while a pass was running and was thrown away.
 func TestAQueuedEventIsNotLost(t *testing.T) {
 	p := newPendingTriggers()
-	if !p.add("wa-monitor", event("group@g.us", "@karmax find my cab costs")) {
+	if !p.add("wa-monitor", queuedRun{Trigger: event("group@g.us", "@karmax find my cab costs")}) {
 		t.Fatal("the event was refused")
 	}
 	got := p.take("wa-monitor")
@@ -37,9 +37,9 @@ func TestAQueuedEventIsNotLost(t *testing.T) {
 // lease was protecting, and the queue has to keep protecting it.
 func TestSameChatCoalescesToTheLatest(t *testing.T) {
 	p := newPendingTriggers()
-	p.add("wa-monitor", event("group@g.us", "first"))
-	p.add("wa-monitor", event("group@g.us", "second"))
-	p.add("wa-monitor", event("group@g.us", "third"))
+	p.add("wa-monitor", queuedRun{Trigger: event("group@g.us", "first")})
+	p.add("wa-monitor", queuedRun{Trigger: event("group@g.us", "second")})
+	p.add("wa-monitor", queuedRun{Trigger: event("group@g.us", "third")})
 
 	got := p.take("wa-monitor")
 	if len(got) != 1 {
@@ -55,9 +55,9 @@ func TestAMentionIsNotReplacedByLaterChatter(t *testing.T) {
 	p := newPendingTriggers()
 	tagged := event("group@g.us", "@ava where's the brief?")
 	tagged.Payload["mentions_me"], tagged.Payload["sender_id"] = true, "15550100003"
-	p.add("wa-monitor", tagged)
-	p.add("wa-monitor", event("group@g.us", "lunch?"))
-	p.add("wa-monitor", event("group@g.us", "yes"))
+	p.add("wa-monitor", queuedRun{Trigger: tagged})
+	p.add("wa-monitor", queuedRun{Trigger: event("group@g.us", "lunch?")})
+	p.add("wa-monitor", queuedRun{Trigger: event("group@g.us", "yes")})
 
 	got := p.take("wa-monitor")
 	if len(got) != 2 || got[0].Payload["content"] != "@ava where's the brief?" || got[1].Payload["content"] != "yes" {
@@ -68,9 +68,9 @@ func TestAMentionIsNotReplacedByLaterChatter(t *testing.T) {
 // Different chats have no ordering relationship and must all survive.
 func TestDifferentChatsAllSurvive(t *testing.T) {
 	p := newPendingTriggers()
-	p.add("wa-monitor", event("a@g.us", "one"))
-	p.add("wa-monitor", event("b@s.whatsapp.net", "two"))
-	p.add("wa-monitor", event("c@g.us", "three"))
+	p.add("wa-monitor", queuedRun{Trigger: event("a@g.us", "one")})
+	p.add("wa-monitor", queuedRun{Trigger: event("b@s.whatsapp.net", "two")})
+	p.add("wa-monitor", queuedRun{Trigger: event("c@g.us", "three")})
 
 	got := p.take("wa-monitor")
 	if len(got) != 3 {
@@ -86,9 +86,9 @@ func TestDifferentChatsAllSurvive(t *testing.T) {
 // chats queued after it.
 func TestCoalescingKeepsTheOriginalPlace(t *testing.T) {
 	p := newPendingTriggers()
-	p.add("wa-monitor", event("a@g.us", "one"))
-	p.add("wa-monitor", event("b@g.us", "two"))
-	p.add("wa-monitor", event("a@g.us", "one-again"))
+	p.add("wa-monitor", queuedRun{Trigger: event("a@g.us", "one")})
+	p.add("wa-monitor", queuedRun{Trigger: event("b@g.us", "two")})
+	p.add("wa-monitor", queuedRun{Trigger: event("a@g.us", "one-again")})
 
 	got := p.take("wa-monitor")
 	if len(got) != 2 {
@@ -101,7 +101,7 @@ func TestCoalescingKeepsTheOriginalPlace(t *testing.T) {
 
 func TestTakeEmptiesTheQueue(t *testing.T) {
 	p := newPendingTriggers()
-	p.add("wa-monitor", event("a@g.us", "one"))
+	p.add("wa-monitor", queuedRun{Trigger: event("a@g.us", "one")})
 	p.take("wa-monitor")
 	if got := p.take("wa-monitor"); len(got) != 0 {
 		t.Errorf("took %d events from a drained queue", len(got))
@@ -115,24 +115,24 @@ func TestTakeEmptiesTheQueue(t *testing.T) {
 func TestQueueIsBounded(t *testing.T) {
 	p := newPendingTriggers()
 	for i := 0; i < maxPendingPerLoop; i++ {
-		if !p.add("wa-monitor", event(string(rune('a'+i%26))+string(rune('a'+i/26))+"@g.us", "x")) {
+		if !p.add("wa-monitor", queuedRun{Trigger: event(string(rune('a'+i%26))+string(rune('a'+i/26))+"@g.us", "x")}) {
 			t.Fatalf("event %d was refused below the limit", i)
 		}
 	}
-	if p.add("wa-monitor", event("overflow@g.us", "x")) {
+	if p.add("wa-monitor", queuedRun{Trigger: event("overflow@g.us", "x")}) {
 		t.Error("the queue accepted an event past its limit")
 	}
 	// A chat already queued is still accepted at the limit, because it
 	// replaces rather than grows.
-	if !p.add("wa-monitor", event("aa@g.us", "replacement")) {
+	if !p.add("wa-monitor", queuedRun{Trigger: event("aa@g.us", "replacement")}) {
 		t.Error("an already-queued chat should still coalesce at the limit")
 	}
 }
 
 func TestLoopsDoNotShareAQueue(t *testing.T) {
 	p := newPendingTriggers()
-	p.add("wa-monitor", event("a@g.us", "one"))
-	p.add("gchat-watch", event("a@g.us", "two"))
+	p.add("wa-monitor", queuedRun{Trigger: event("a@g.us", "one")})
+	p.add("gchat-watch", queuedRun{Trigger: event("a@g.us", "two")})
 
 	if got := p.take("wa-monitor"); len(got) != 1 || got[0].Payload["content"] != "one" {
 		t.Errorf("wa-monitor got %v", got)
@@ -215,7 +215,7 @@ func sourceEvent(id, source, conv string, data map[string]any) loopkit.Trigger {
 	return loopkit.Trigger{Kind: loopkit.TriggerEvent, Payload: p}
 }
 
-func queuedIDs(ts []loopkit.Trigger) string {
+func queuedIDs(ts []queuedRun) string {
 	var ids []string
 	for _, t := range ts {
 		id, _ := t.Payload["event_id"].(string)
@@ -244,7 +244,7 @@ func TestSourceEventsCoalescePerConversation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := newPendingTriggers()
 			for _, trig := range tc.in {
-				p.add("chat", trig)
+				p.add("chat", queuedRun{Trigger: trig})
 			}
 			if got := queuedIDs(p.take("chat")); got != tc.want {
 				t.Errorf("queued %q, want %q", got, tc.want)
@@ -255,8 +255,8 @@ func TestSourceEventsCoalescePerConversation(t *testing.T) {
 
 func TestTriggersWithNothingToNameThemNeverCoalesce(t *testing.T) {
 	p := newPendingTriggers()
-	p.add("chat", loopkit.Trigger{Kind: loopkit.TriggerEvent})
-	p.add("chat", loopkit.Trigger{Kind: loopkit.TriggerEvent})
+	p.add("chat", queuedRun{Trigger: loopkit.Trigger{Kind: loopkit.TriggerEvent}})
+	p.add("chat", queuedRun{Trigger: loopkit.Trigger{Kind: loopkit.TriggerEvent}})
 	if got := p.take("chat"); len(got) != 2 {
 		t.Errorf("%d triggers left of 2", len(got))
 	}

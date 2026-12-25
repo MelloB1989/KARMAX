@@ -782,37 +782,45 @@ func (m *Manager) tellMemory(only *store.MessageKey) {
 	m.tellGivenUp()
 }
 
-// tellOne tells memory one revision, and reports whether it took it.
+// tellOne tells memory one revision, and reports whether it took it. The row
+// is read as it is taken, and again once memory took it: a deletion made
+// meanwhile, by any run, has changed what it says, and is told last.
 func (m *Manager) tellOne(r Reviser, o store.RevisionOutboxRow) bool {
 	now := time.Now()
 	// Taken for a while: a second run does not tell it too meanwhile.
-	won, err := m.store.ClaimRevisionOutbox(o.ID, o.NextAt, now.Add(tellLease).UnixNano())
+	body, won, err := m.store.ClaimRevisionOutbox(o.ID, o.NextAt, now.Add(tellLease).UnixNano())
 	if err != nil || !won {
 		return false
 	}
 	var rev Revised
-	if json.Unmarshal([]byte(o.Body), &rev) != nil {
-		_ = m.store.SettleRevisionOutbox(o.ID)
-		return true
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	err = r.Revise(ctx, rev)
-	cancel()
-	if err == nil && rev.Kind == RevisionEdited {
-		// Another run may have taken the message's deletion, and told memory
-		// of it, while this edit was on its way: the deletion is told last.
-		var rd store.FateRead
-		if rd, err = m.store.ReadFate(o.Key, nil); err == nil && rd.Fate.Deleted {
-			rev.Kind, rev.Text, rev.By, rev.At = RevisionDeleted, "", rev.Author, now
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			err = r.Revise(ctx, rev)
-			cancel()
+	for {
+		rev = Revised{}
+		if json.Unmarshal([]byte(body), &rev) != nil {
+			break // nobody can read it: it goes
 		}
+		if err = reviseWithin(r, rev); err != nil {
+			break
+		}
+		settled, next, serr := m.store.SettleRevisionOutbox(o.ID, body, time.Now().Add(tellLease).UnixNano())
+		switch {
+		case serr != nil:
+			m.log.Warn("memory took a revision but it could not be marked; it is told again", zap.Error(serr))
+			return true
+		case settled:
+			return true
+		case next == "":
+			// Held longer than its lease: another run told it, and perhaps
+			// what came after it.
+			err = m.tellStanding(r, o.Key, rev)
+			if err != nil {
+				m.log.Warn("memory may hold an older edit than the last", zap.String("message_id", rev.MessageID), zap.Error(err))
+			}
+			return err == nil
+		}
+		body = next
 	}
 	if err == nil {
-		if err := m.store.SettleRevisionOutbox(o.ID); err != nil {
-			m.log.Warn("memory took a revision but it could not be marked; it is told again", zap.Error(err))
-		}
+		_, _, _ = m.store.SettleRevisionOutbox(o.ID, body, 0)
 		return true
 	}
 	tries := o.Tries + 1
@@ -822,6 +830,36 @@ func (m *Manager) tellOne(r Reviser, o store.RevisionOutboxRow) bool {
 	}
 	_ = m.store.RetryRevisionOutbox(o.ID, tries, now.Add(retryAfter(tries)).UnixNano(), givenUp)
 	return false
+}
+
+// reviseWithin hands memory one revision, and waits a minute at most.
+func reviseWithin(r Reviser, rev Revised) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return r.Revise(ctx, rev)
+}
+
+// tellStanding tells memory what a message says now, when that is later than
+// told.
+func (m *Manager) tellStanding(r Reviser, key store.MessageKey, told Revised) error {
+	if told.Kind == RevisionDeleted {
+		return nil
+	}
+	rd, err := m.store.ReadFate(key, nil)
+	if err == nil && rd.Fate.RowID != "" {
+		rd, err = m.store.ReadFate(key, []string{rd.Fate.RowID})
+	}
+	switch {
+	case err != nil:
+		return err
+	case rd.Fate.Deleted:
+		told.Kind, told.Text, told.By, told.At = RevisionDeleted, "", told.Author, time.Now()
+	case rd.Found && rd.Fate.EditAt > told.At.UnixNano():
+		told.Text, told.At = rd.Orig.Content, time.Unix(0, rd.Fate.EditAt)
+	default:
+		return nil
+	}
+	return reviseWithin(r, told)
 }
 
 // tellGivenUp tells the operator, in one notice per account, of what memory
@@ -848,7 +886,7 @@ func (m *Manager) tellGivenUp() {
 			continue
 		}
 		for _, o := range mine {
-			_ = m.store.SettleRevisionOutbox(o.ID)
+			_, _, _ = m.store.SettleRevisionOutbox(o.ID, o.Body, 0)
 		}
 	}
 }

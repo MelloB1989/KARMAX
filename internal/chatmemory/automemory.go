@@ -12,12 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
+	"github.com/MelloB1989/karmax/internal/switches"
 )
 
 // Claude Code keeps its own memory as files: <claude>/projects/<project>/memory/*.md,
@@ -83,8 +83,7 @@ func (e *TooManyError) Error() string {
 // AutoFilesFromEnv is KARMAX_MEMORY_AUTOFILES, and the most files one sync may
 // add.
 func AutoFilesFromEnv() (on bool, most int) {
-	most, _ = strconv.Atoi(strings.TrimSpace(os.Getenv(AutoFilesMaxEnv)))
-	return strings.TrimSpace(os.Getenv("KARMAX_MEMORY_AUTOFILES")) == "1", most
+	return switches.On("KARMAX_MEMORY_AUTOFILES"), switches.Number(AutoFilesMaxEnv)
 }
 
 // KVState is an AutoState with one row for each file, so that storing after

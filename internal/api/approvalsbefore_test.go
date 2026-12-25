@@ -79,8 +79,10 @@ func TestWhatWasApprovedBeforeRunsWereKeptIsUnknown(t *testing.T) {
 	if len(told) == 0 {
 		t.Error("the operator was never told")
 	}
-	for _, text := range told {
-		if !strings.Contains(text, "Pay a") || !strings.Contains(text, "Pay b") {
+	// The first telling names all. One that read while another was marking
+	// names what it still found open.
+	for i, text := range told {
+		if i == 0 && (!strings.Contains(text, "Pay a") || !strings.Contains(text, "Pay b")) || !strings.Contains(text, "Pay ") {
 			t.Errorf("told %q", told)
 		}
 	}
@@ -90,5 +92,46 @@ func TestWhatWasApprovedBeforeRunsWereKeptIsUnknown(t *testing.T) {
 			t.Errorf("ran %q", r.prompts)
 		}
 		r.mu.Unlock()
+	}
+}
+
+// Only what was approved within the last 7 days is named in the one message;
+// all of it becomes unknown, and none is told twice.
+func TestOnlyARecentApprovalOfUnknownOutcomeIsTold(t *testing.T) {
+	db, err := store.New(filepath.Join(t.TempDir(), "k.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := New("127.0.0.1:0", 0, "", "", nil, db, nil, nil, &config.KarmaxConfig{}, zap.NewNop())
+	for id, ago := range map[string]time.Duration{"old": 40 * 24 * time.Hour, "new": 2 * 24 * time.Hour} {
+		raised(t, s, id, "pay "+id)
+		if won, err := db.DecideProposalIfPending(id, "approved", "", "operator"); err != nil || !won {
+			t.Fatal(won, err)
+		}
+		if _, err := db.DB().Exec("UPDATE proposals SET decided_at = ? WHERE id = ?", time.Now().Add(-ago).UTC(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	var told []string
+	s.OnApprovals(func(store.StoredProposal) {}, func(_ store.StoredProposal, text string) {
+		mu.Lock()
+		defer mu.Unlock()
+		told = append(told, text)
+	})
+	for range 2 {
+		if err := s.ResumeApprovals(); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"old", "new"} {
+			approvalNow(t, s, id, func(p store.StoredProposal) bool { return p.RunState == store.RunUnknown })
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(told) != 1 || !strings.Contains(told[0], "Pay new") || strings.Contains(told[0], "Pay old") {
+		t.Errorf("told %q", told)
 	}
 }

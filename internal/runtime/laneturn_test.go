@@ -33,7 +33,7 @@ func (quietSend) Execute(context.Context, map[string]any) (tools.ToolResult, err
 // takes it for what it was, and what the session sends is its turn's. The bare
 // token, and the token of another session, send for nobody.
 func TestASessionsSendBelongsToTheTurnOfItsToken(t *testing.T) {
-	t.Setenv("KARMAX_COALESCE", "0s")
+	t.Setenv("KARMAX_COALESCE", "1ns")
 	rt := sessionRuntime(t)
 	gate := filepath.Join(t.TempDir(), "go")
 	script := "#!/bin/bash\n/usr/bin/env > \"$PWD/env\"\nwhile IFS= read -r line; do\n" +
