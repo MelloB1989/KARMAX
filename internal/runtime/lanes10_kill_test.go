@@ -44,6 +44,9 @@ import (
 
 var killWords = []string{"alpha", "bravo", "charlie"}
 
+// killTurn is how long a kill session's turn takes.
+var killTurn = 15 * time.Millisecond
+
 const killChat = "op"
 
 // killSender is a session that answers what it is asked about, in a few
@@ -52,7 +55,7 @@ type killSender struct{}
 
 func (killSender) Send(ctx context.Context, _, _, text string) (agent.HarnessTurn, error) {
 	select {
-	case <-time.After(15 * time.Millisecond):
+	case <-time.After(killTurn):
 	case <-ctx.Done():
 		return agent.HarnessTurn{}, ctx.Err()
 	}
@@ -110,6 +113,12 @@ func TestKilledDaemon(t *testing.T) {
 	if dir == "" {
 		t.Skip("run by TestAProcessKilledTwiceAtRandomMomentsLosesNothing")
 	}
+	if words := os.Getenv("KARMAX_KILL_WORDS"); words != "" {
+		withKillWords(t, strings.Split(words, ","))
+	}
+	if d, err := time.ParseDuration(os.Getenv("KARMAX_KILL_TURN")); err == nil {
+		killTurn = d
+	}
 	raw, err := os.ReadFile(filepath.Join(dir, "events.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -154,9 +163,16 @@ func TestKilledDaemon(t *testing.T) {
 			ChannelType: "whatsapp", Direction: "outbound", Content: content})
 	})
 	a.SetHarnessBrain(agent.NewHarnessBrain(killSender{}, "agent:a", "agent", nil))
-	// Killed that long after it starts.
-	if ms, err := strconv.Atoi(os.Getenv("KARMAX_KILL_AFTER")); err == nil {
-		time.AfterFunc(time.Duration(ms)*time.Millisecond, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGKILL) })
+	// Killed that long after it starts, or after it has handed on what it took
+	// up (KARMAX_KILL_FROM=resume).
+	killLater := func() {
+		if ms, err := strconv.Atoi(os.Getenv("KARMAX_KILL_AFTER")); err == nil {
+			time.AfterFunc(time.Duration(ms)*time.Millisecond, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGKILL) })
+		}
+	}
+	fromResume := os.Getenv("KARMAX_KILL_FROM") == "resume"
+	if !fromResume {
+		killLater()
 	}
 	began := time.Now()
 	ctx, stop := context.WithCancel(context.Background())
@@ -166,6 +182,12 @@ func TestKilledDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt.resumeInterruptedTurns()
+	var held int
+	_ = s.DB().QueryRow(`SELECT COUNT(*) FROM agent_turns WHERE status IN ('interrupted', 'running')`).Scan(&held)
+	_ = appendSynced(filepath.Join(dir, "held"), strconv.Itoa(held))
+	if fromResume {
+		killLater()
+	}
 	accepted := map[string]bool{}
 	for _, id := range readLines(filepath.Join(dir, "accepted")) {
 		accepted[id] = true
@@ -176,16 +198,23 @@ func TestKilledDaemon(t *testing.T) {
 		if accepted[e.ID] {
 			continue
 		}
-		if rt.openTurn(e) {
-			if err := a.Send(e); err != nil {
-				_ = s.FinishAgentTurn(e.ID, store.TurnFailed, err.Error())
+		// A refusal (a chat too far behind) is retried, as the bus does.
+		for try := 1; ; try++ {
+			err := rt.handTo(a, e)
+			if err == nil {
+				break
+			}
+			if try == 50 {
 				t.Fatal(err)
 			}
+			time.Sleep(20 * time.Millisecond)
 		}
 		if err := appendSynced(filepath.Join(dir, "accepted"), e.ID); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(time.Duration(rand.Intn(20)) * time.Millisecond)
+		if len(evs) <= 3 {
+			time.Sleep(time.Duration(rand.Intn(20)) * time.Millisecond)
+		}
 	}
 	lanes, _ := agent.LaneConfigFromEnv()
 	for end := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
@@ -199,7 +228,7 @@ func TestKilledDaemon(t *testing.T) {
 			if lanes != nil {
 				q = `SELECT status FROM lane_events WHERE event_id = ?`
 			}
-			if err := s.DB().QueryRow(q, e.ID).Scan(&status); err == nil && status != "open" && status != store.TurnRunning {
+			if err := s.DB().QueryRow(q, e.ID).Scan(&status); err == nil && status != "open" && status != store.TurnRunning && status != store.TurnInterrupted {
 				done++
 			}
 		}
@@ -223,13 +252,26 @@ func TestAProcessKilledTwiceAtRandomMomentsLosesNothing(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts many processes")
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	runs := 32
 	if n, err := strconv.Atoi(os.Getenv("KARMAX_KILLS")); err == nil && n > 0 {
 		runs = n
+	}
+	t.Run("3 messages", func(t *testing.T) { killTwice(t, killWords, runs, killTurn, 1) })
+	// More than a mailbox holds (32), with slow turns. One process has at most
+	// 33 open (a chat too far behind is refused); the one after it takes up
+	// those and is handed the rest, so a second kill soon after it starts
+	// leaves the next start more cut turns of the chat than its mailbox takes.
+	t.Run("45 messages", func(t *testing.T) { killTwice(t, killWordsN(45), max(runs/4, 4), 100*time.Millisecond, 2) })
+}
+
+// killTwice kills a process at a random moment of its work, then the one
+// taking up after it in the first 1/soon of its; with soon above 1, counted
+// from when it has handed on what it took up.
+func killTwice(t *testing.T, words []string, runs int, turn time.Duration, soon int) {
+	withKillWords(t, words)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
 	// The children have lanes as this process has them; on, they wait long
 	// enough to bundle.
@@ -240,7 +282,8 @@ func TestAProcessKilledTwiceAtRandomMomentsLosesNothing(t *testing.T) {
 	t.Logf("lanes in the children: KARMAX_COALESCE=%s", coalesce)
 	daemon := func(dir string, env ...string) (killed bool, out []byte, err error) {
 		c := exec.Command(self, "-test.run", "^TestKilledDaemon$", "-test.timeout", "60s")
-		c.Env = append(append(os.Environ(), "KARMAX_KILL_DIR="+dir, "KARMAX_COALESCE="+coalesce), env...)
+		c.Env = append(append(os.Environ(), "KARMAX_KILL_DIR="+dir, "KARMAX_COALESCE="+coalesce,
+			"KARMAX_KILL_WORDS="+strings.Join(killWords, ","), "KARMAX_KILL_TURN="+turn.String()), env...)
 		out, err = c.CombinedOutput()
 		if ee, ok := err.(*exec.ExitError); ok && ee.Sys().(syscall.WaitStatus).Signaled() {
 			return true, out, nil
@@ -282,15 +325,21 @@ func TestAProcessKilledTwiceAtRandomMomentsLosesNothing(t *testing.T) {
 	again := middle(agains)
 	t.Logf("an untouched run takes up to %d ms, one after a kill up to %d ms", span, again)
 
+	mostHeld := 0
 	var kills, twice, answers, lost, repeatedRecorded, repeatedInSecond, repeatedUnrecorded, unrecorded, outOfOrder, told int
 	for i := range runs {
 		dir := t.TempDir()
 		writeKillEvents(t, dir)
-		first, second := rand.Intn(span+1), rand.Intn(again+1)
+		first, second := rand.Intn(span+1), rand.Intn(again/soon+1)
 		at := fmt.Sprintf("killed after %d ms, then %d ms", first, second)
+		_ = os.Remove(filepath.Join(dir, "held"))
 		inRun := 0
-		for _, ms := range []int{first, second} {
-			killed, out, err := daemon(dir, "KARMAX_KILL_AFTER="+strconv.Itoa(ms))
+		for k, ms := range []int{first, second} {
+			env := []string{"KARMAX_KILL_AFTER=" + strconv.Itoa(ms)}
+			if k == 1 && soon > 1 {
+				env = append(env, "KARMAX_KILL_FROM=resume")
+			}
+			killed, out, err := daemon(dir, env...)
 			if err != nil {
 				t.Fatalf("run %d (%s): a process failed: %v\n%s", i, at, err, out)
 			}
@@ -304,6 +353,11 @@ func TestAProcessKilledTwiceAtRandomMomentsLosesNothing(t *testing.T) {
 		}
 		if _, out, err := daemon(dir); err != nil {
 			t.Fatalf("run %d (%s): the last process failed: %v\n%s", i, at, err, out)
+		}
+		for _, l := range readLines(filepath.Join(dir, "held")) {
+			if n, _ := strconv.Atoi(l); n > mostHeld {
+				mostHeld = n
+			}
 		}
 
 		var sent, ids []string
@@ -385,7 +439,7 @@ func TestAProcessKilledTwiceAtRandomMomentsLosesNothing(t *testing.T) {
 				continue
 			case len(lines) == 0:
 				lost++
-				t.Errorf("run %d (%s): %s was never answered: sent %q, notices %v", i, at, w, sent, noteBodies(notes))
+				t.Errorf("run %d (%s): %s was never answered: sent %q, notices %v\n%s\n%s", i, at, w, sent, noteBodies(notes), journal, killLogs(dir))
 				continue
 			}
 			firstAt[w] = lines[0]
@@ -410,8 +464,8 @@ func TestAProcessKilledTwiceAtRandomMomentsLosesNothing(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d runs, %d kills, %d runs killed twice, %d answers sent, %d lost, %d said again though recorded, %d sent and not recorded, %d said again after one of those, %d said again for one second, %d out of order, %d told in the app as unsure",
-		runs, kills, twice, answers, lost, repeatedRecorded, unrecorded, repeatedUnrecorded, repeatedInSecond, outOfOrder, told)
+	t.Logf("%d runs, %d kills, %d runs killed twice, %d answers sent, %d lost, %d said again though recorded, %d sent and not recorded, %d said again after one of those, %d said again for one second, %d out of order, %d told in the app as unsure; at most %d cut turns at one start",
+		runs, kills, twice, answers, lost, repeatedRecorded, unrecorded, repeatedUnrecorded, repeatedInSecond, outOfOrder, told, mostHeld)
 	if kills < runs || twice < runs/4 {
 		t.Errorf("only %d kills, %d runs killed twice, in %d runs: the moments are too late", kills, twice, runs)
 	}

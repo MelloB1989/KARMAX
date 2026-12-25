@@ -15,7 +15,7 @@ func TestReviewLanes9OffAMessageCutTwiceIsTakenUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(5 * time.Millisecond)
-	rt.resumeInterruptedTurns()
+	resumeStarted(t, rt)
 	row, _, err := rt.store.AgentTurnByEvent("e")
 	if err != nil {
 		t.Fatal(err)
