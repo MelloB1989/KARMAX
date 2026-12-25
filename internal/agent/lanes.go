@@ -1862,6 +1862,9 @@ func (l *lanes) acting(b *turnBatch) func() {
 		return func() {}
 	}
 	if err := l.st.RunIn(id, l.a.def.ID, l.owner); err != nil {
+		if b != nil {
+			b.unrecorded.Store(true) // it would count as a dead process's
+		}
 		l.log.Warn("could not record where a call runs", zap.String("turn", who), zap.Error(err))
 	}
 	return func() {

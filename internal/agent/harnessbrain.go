@@ -205,7 +205,15 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		if use.left != nil {
 			use.left()
 		}
-		return h.fallback.ProcessMessageWithheld(ctx, userMessage, lent, withhold)
+		text, calls, fell := h.fallback.ProcessMessageWithheld(ctx, userMessage, lent, withhold)
+		// What the harness may have done stands, whatever the fallback failed of.
+		if fell != nil && turn.Unsure {
+			fell = &unsureError{fell}
+		}
+		if fell != nil && turn.TimedOut {
+			fell = fmt.Errorf("%w: %w", ErrRanOutOfTime, fell)
+		}
+		return text, calls, fell
 	}
 
 	// Tool calls are mapped back because half of KARMAX reads them: the
