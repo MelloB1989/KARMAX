@@ -94,6 +94,8 @@ func TestAKilledQuestionOfAnotherCircleIsNotAskedAgain(t *testing.T) {
 	for range 2 { // and not at the start after that either
 		rt := restartWith(t, before, l)
 		startAsker(t, t.Context(), rt, s)
+		rt.startedAt = time.Now()
+		rt.resumeInterruptedRuns() // the dead run's lease goes with it
 		rt.replayLoopTriggers(t.Context())
 	}
 	time.Sleep(300 * time.Millisecond)
