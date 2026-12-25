@@ -33,6 +33,11 @@ type outStore struct {
 	down   bool
 	refuse func(content string) int
 	posts  []string // paths, in order
+	calls  int      // requests that write, whatever they hold and however they end
+	writes int      // those the store took: each is a new copy of its index and archive
+	// drop is a document the store accepts and then fails to apply, which
+	// loses everything that came in the same request.
+	drop   func(content string) bool
 	bodies []string
 	last   map[string]gitloom.NewMemory // each document as it was last posted
 	// supersedes and related are what documents were written with. As in
@@ -96,6 +101,10 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.last == nil {
 			s.last = map[string]gitloom.NewMemory{}
 		}
+		s.calls++
+		// Whole or not at all, as GitLoom: it checks every memory before it
+		// takes any, and publishes what a request wrote in one go.
+		dropped := false
 		for _, m := range body.Memories {
 			s.posts, s.bodies = append(s.posts, m.Path), append(s.bodies, m.Content)
 			if s.refuse != nil {
@@ -104,8 +113,18 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			dropped = dropped || s.drop != nil && s.drop(m.Content)
+		}
+		s.writes++
+		for _, m := range body.Memories {
 			s.last[m.Path] = m
-			s.accept(func() {
+		}
+		if dropped {
+			writeJSON(w, map[string]any{"written": 1})
+			return
+		}
+		s.accept(func() {
+			for _, m := range body.Memories {
 				s.files[m.Path] = m.Content
 				if s.related == nil {
 					s.supersedes, s.related = map[string]string{}, map[string][]string{}
@@ -113,10 +132,12 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if s.related[m.Path] = m.Related; m.Supersedes != "" {
 					s.supersedes[m.Path] = m.Supersedes
 				}
-			})
-		}
+			}
+		})
 		writeJSON(w, map[string]any{"written": 1})
 	case r.Method == http.MethodDelete:
+		s.calls++
+		s.writes++
 		for _, p := range strings.Split(q.Get("path"), ",") {
 			s.posts = append(s.posts, "-"+p)
 			s.accept(func() {
@@ -329,9 +350,9 @@ func TestABacklogOutlivesAnOutageAndKeepsThePace(t *testing.T) {
 	r.st.set(func() { r.st.down = false })
 	start := r.clock.now()
 	for r.o.some.Load() {
-		before := r.st.sent()
+		before := r.st.calls
 		r.pass()
-		if n := r.st.sent() - before; n > postsAMinute {
+		if n := r.st.calls - before; n > postsAMinute {
 			t.Fatalf("%d posts in one minute", n)
 		}
 		r.clock.advance(time.Minute)
