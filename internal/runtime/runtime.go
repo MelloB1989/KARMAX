@@ -249,6 +249,7 @@ type KarmaxRuntime struct {
 	sourceTools   map[string][]tools.Tool
 
 	work     workHost      // the one record of live work (workhost.go)
+	arrivals arrivals      // messages announced as they are recorded (arrivals.go)
 	selfcare *selfcareHost // nil unless KARMAX_SELFCHECK (selfcarehost.go)
 }
 
@@ -1673,12 +1674,14 @@ func (rt *KarmaxRuntime) transportFallback(c context.Context, prompt string) (st
 // the turn loses the work AND the event, because the subscriber resumes past
 // it and nothing redelivers it. The row is what a restart finds and retries.
 func (rt *KarmaxRuntime) startAgentRouter(ctx context.Context) {
+	rt.bus.OnPublish(rt.announce)
 	rt.bus.Consume(ctx, bus.SubAgentRouter, rt.routedKinds,
 		func(_ context.Context, evt bus.Event) error { return rt.routeToAgent(evt) })
 }
 
 // routeToAgent is the router's handler for one event.
 func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
+	defer rt.letGo(evt.ID)
 	if evt.AgentID == "" {
 		return nil
 	}
@@ -1715,7 +1718,7 @@ func (rt *KarmaxRuntime) giveToAgent(a *agent.Agent, evt bus.Event) error {
 		return nil
 	}
 	// Deciding who acts may take a while; a turn of the same chat waits for it.
-	decided := a.Coming(evt)
+	decided := rt.arrived(a, evt)
 	defer decided()
 	if !rt.workActs(a, evt) {
 		// The matter's owner has it (workone.go): no turn here.

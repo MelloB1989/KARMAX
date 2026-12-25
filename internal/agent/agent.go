@@ -54,6 +54,7 @@ type Agent struct {
 	// names the item an event is about. See lanes.go.
 	lanes     *lanes
 	itemFor   func(context.Context, bus.Event) string
+	places    atomic.Bool                             // itemFor is set; read under the lanes' lock too
 	matterOf  func(context.Context, bus.Event) string // matter.go
 	workNote  func(bus.Event) string                  // matter.go
 	answering bool                                    // matter.go
