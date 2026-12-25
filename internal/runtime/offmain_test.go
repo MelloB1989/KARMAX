@@ -85,7 +85,7 @@ func TestOffRestartIsMainsForEveryKindOfCutTurn(t *testing.T) {
 			e.ID, e.Timestamp = "e", time.Now().Add(-time.Minute)
 			raw, _ := json.Marshal(e)
 			_, err := rt.store.DB().Exec(`INSERT INTO agent_turns (id, agent_id, event_id, event_kind, event_json, status, attempt, started_at) VALUES ('t-e', 'a', 'e', ?, ?, 'running', 1, ?)`,
-				string(e.Kind), string(raw), e.Timestamp)
+				string(e.Kind), string(raw), e.Timestamp.UTC()) // as the store writes it
 			must(t, err)
 		}, map[string]string{"e": "resumed"}},
 	} {
