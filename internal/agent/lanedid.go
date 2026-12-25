@@ -139,10 +139,19 @@ func (l *lanes) sentDuring(batchID string, started time.Time) ([]store.StoredCha
 	for _, s := range others {
 		theirs[s.Chat+"\x00"+s.Content]++
 	}
+	// A send no turn has on record was written by a call: if only calls of
+	// others ran in its second, it is theirs, or nobody's.
+	runs, err := l.st.TurnRuns(started.Truncate(time.Second).Add(-time.Second))
+	if err != nil {
+		return nil, err
+	}
 	var out []store.StoredChannelMessage
 	for _, r := range rows {
 		if k := r.ChannelID + "\x00" + truncateStr(r.Content, laneSendLength); theirs[k] > 0 {
 			theirs[k]--
+			continue
+		}
+		if othersOnly(runs, batchID, r.CreatedAt) {
 			continue
 		}
 		if comms.IsAnswerProducer(r.SenderID) && !lateEcho(r, started) && strings.TrimSpace(r.Content) != ackMessage {
@@ -150,6 +159,22 @@ func (l *lanes) sentDuring(batchID string, started time.Time) ([]store.StoredCha
 		}
 	}
 	return out, nil
+}
+
+// othersOnly reports whether a call ran in the second of at, and none of them
+// was batchID's. The record of messages is kept to the second.
+func othersOnly(runs []store.TurnRun, batchID string, at time.Time) bool {
+	others := false
+	for _, r := range runs {
+		if at.Unix() < r.Started.Unix() || !r.Ended.IsZero() && at.Unix() > r.Ended.Unix() {
+			continue
+		}
+		if r.BatchID == batchID {
+			return false
+		}
+		others = true
+	}
+	return others
 }
 
 func sendOf(r store.StoredChannelMessage) store.TurnSend {

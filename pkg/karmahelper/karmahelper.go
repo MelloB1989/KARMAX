@@ -248,6 +248,8 @@ type callRecorder struct {
 	circle *circle.Circle
 	// guard is asked before each of the current turn's tools (WithGuard).
 	guard Guard
+	// around runs each of them (WithAround).
+	around Around
 }
 
 // Guard says why a tool may not run now, or nil.
@@ -264,6 +266,29 @@ func WithGuard(ctx context.Context, g Guard) context.Context {
 func guardFrom(ctx context.Context) Guard {
 	g, _ := ctx.Value(guardKey{}).(Guard)
 	return g
+}
+
+// Around is called as each of a turn's tools starts, and what it returns as
+// the tool ends.
+type Around func(tools.Tool) func()
+
+type aroundKey struct{}
+
+// WithAround has every tool a turn under ctx calls run inside a.
+func WithAround(ctx context.Context, a Around) context.Context {
+	return context.WithValue(ctx, aroundKey{}, a)
+}
+
+func aroundFrom(ctx context.Context) Around {
+	a, _ := ctx.Value(aroundKey{}).(Around)
+	return a
+}
+
+func (a Around) run(t tools.Tool, fn func()) {
+	if a != nil {
+		defer a(t)()
+	}
+	fn()
 }
 
 func (g Guard) refuses(t tools.Tool) error {
@@ -284,6 +309,16 @@ func (c *callRecorder) refuses(t tools.Tool) error {
 	return g.refuses(t)
 }
 
+// arounds is the current turn's Around.
+func (c *callRecorder) arounds() Around {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.around
+}
+
 // from notes where the turn that starts now came from, by its context.
 func (c *callRecorder) from(ctx context.Context) {
 	if c == nil {
@@ -291,7 +326,7 @@ func (c *callRecorder) from(ctx context.Context) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.source, c.guard, c.circle = memory.SourceFrom(ctx), guardFrom(ctx), nil
+	c.source, c.guard, c.around, c.circle = memory.SourceFrom(ctx), guardFrom(ctx), aroundFrom(ctx), nil
 	if who, ok := circle.From(ctx); ok {
 		c.circle = &who
 	}
@@ -1250,7 +1285,7 @@ func execTool(ctx context.Context, t tools.Tool, input map[string]any, rec *call
 		result = tools.ErrorResult(fmt.Errorf("%s: %s", manifest.Name, why))
 	} else if err = rec.refuses(t); err == nil {
 		refused = false
-		result, err = tools.Run(ctx, t, input)
+		rec.arounds().run(t, func() { result, err = tools.Run(ctx, t, input) })
 	}
 	// Recorded here because this is the only point that sees the call:
 	// karma runs the tool itself and its final response says nothing

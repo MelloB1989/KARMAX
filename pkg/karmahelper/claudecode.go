@@ -247,6 +247,7 @@ type turnRegistration struct {
 	source  memory.Source
 	circle  *circle.Circle // whom the turn answers, when it says
 	guard   Guard
+	around  Around
 	expires time.Time
 
 	mu      sync.Mutex
@@ -286,7 +287,7 @@ func registerTurnTools(ctx context.Context, ts []tools.Tool, actor func() string
 	buf := make([]byte, 16)
 	_, _ = rand.Read(buf)
 	token := hex.EncodeToString(buf)
-	reg := &turnRegistration{tools: map[string]tools.Tool{}, actor: actor, source: memory.SourceFrom(ctx), guard: guardFrom(ctx), expires: time.Now().Add(turnTTL)}
+	reg := &turnRegistration{tools: map[string]tools.Tool{}, actor: actor, source: memory.SourceFrom(ctx), guard: guardFrom(ctx), around: aroundFrom(ctx), expires: time.Now().Add(turnTTL)}
 	if c, ok := circle.From(ctx); ok {
 		reg.circle = &c
 	}
@@ -359,7 +360,7 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 		res = tools.ErrorResult(gerr)
 	} else {
 		refused = false
-		res, err = tools.Run(ctx, t, input)
+		reg.around.run(t, func() { res, err = tools.Run(ctx, t, input) })
 	}
 	rec := ToolCallRecord{Name: name, Input: input, Result: res, Error: err, said: err == nil && !res.IsError && sends(t), refused: refused}
 	reg.mu.Lock()

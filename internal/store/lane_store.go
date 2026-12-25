@@ -505,6 +505,9 @@ DELETE FROM turn_sends WHERE batch_id IN (SELECT id FROM turn_batches WHERE stat
 		if _, err := tx.Exec(`DELETE FROM turn_batches WHERE status <> 'open' AND finished_at < ?`, cut); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM turn_runs WHERE started_at < ?`, cut); err != nil {
+			return err
+		}
 		res, err := tx.Exec(`DELETE FROM lane_events WHERE status NOT IN ('open', 'parked', 'dead') AND updated_at < ?`, cut)
 		if err != nil {
 			return err

@@ -214,6 +214,9 @@ func (a *Agent) executeRecorded(ctx context.Context, t tools.Tool, input map[str
 			}
 		}
 	}
+	if l != nil && !t.Manifest().ReadOnly {
+		defer l.acting(b)()
+	}
 	_, acts := t.(tools.SendsAsOperator)
 	if !acts && tools.CanonicalName(t.Manifest().Name) != "comms_send" {
 		return tools.Run(ctx, t, input)
@@ -323,6 +326,14 @@ func (a *Agent) laneContext(ctx context.Context, b *turnBatch) context.Context {
 	}
 	ctx = context.WithValue(ctx, laneTurnKey{}, b)
 	ctx = karmahelper.WithGuard(ctx, a.guardOf(b))
+	if l := a.laneSet(); l != nil {
+		ctx = karmahelper.WithAround(ctx, func(t tools.Tool) func() {
+			if t.Manifest().ReadOnly {
+				return func() {}
+			}
+			return l.acting(b)
+		})
+	}
 	// The harness has a shell of its own that nothing here can refuse it, so a
 	// turn that may only read goes to the model behind it.
 	return withSessionUse(ctx, sessionUse{skip: b.past || b.reading, left: func() { a.leaveSession(b) }})

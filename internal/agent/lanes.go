@@ -81,6 +81,9 @@ type laneStore interface {
 	EndTurnSend(id string, sent bool) error
 	TurnSends(batchID string) ([]store.TurnSend, error)
 	OtherSends(batchID string, since time.Time) ([]store.TurnSend, error)
+	BeginTurnRun(id, batchID string) error
+	EndTurnRun(id string) error
+	TurnRuns(since time.Time) ([]store.TurnRun, error)
 	LaneState(agentID string) (map[string]string, error)
 	SetLaneState(agentID, name, value string) error
 	LaneLeaseOf(agentID string) (store.LaneLease, bool, error)
@@ -1836,6 +1839,27 @@ func (l *lanes) recordSend(b *turnBatch, channelID, chat, thread, content string
 
 // leaveToLoad gives up an event that was on disk already while load has yet to
 // read it: load knows what turn it was in. It reports false once load is over.
+// acting writes down that a call that may act runs for a turn, or for
+// nobody, until the function it returns is called: what the call puts in the
+// record of messages is not another turn's (sentDuring).
+func (l *lanes) acting(b *turnBatch) func() {
+	who := nobodysTurn
+	if b != nil {
+		who = b.id
+	}
+	id := uuid.New().String()
+	if err := l.st.BeginTurnRun(id, who); err != nil {
+		l.log.Warn("could not record a call before it runs", zap.String("turn", who), zap.Error(err))
+		return func() {}
+	}
+	return func() {
+		if err := l.st.EndTurnRun(id); err != nil {
+			l.log.Warn("could not record that a call is over", zap.String("turn", who), zap.Error(err))
+			l.owe(func() error { return l.st.EndTurnRun(id) })
+		}
+	}
+}
+
 func (l *lanes) leaveToLoad(w *waiting) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
