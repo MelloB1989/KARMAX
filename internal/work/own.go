@@ -87,6 +87,7 @@ func (t *tx) own(it *Item, by Actor, how Taking, lease time.Duration) {
 	}
 	it.Epoch++
 	it.Told = false
+	it.Lapsed = nil
 	t.touch(it)
 }
 
@@ -157,6 +158,22 @@ func (it *Item) displaced() bool {
 // machine beats. Both sides are remembered: one loses the work and goes on
 // working until told, the other holds an epoch of an item that is gone.
 func (t *tx) joinOwners(into, from *Item, as string) {
+	// A dead turn's owner was only to be heard of through the ownerless item.
+	// Once the work has an owner, or from is gone without its death carried
+	// over, the loss goes on record, and the sweep names the owner.
+	if from.Lapsed != nil {
+		if from.ownerless() && into.Owner.Kind == "" && into.Lapsed == nil {
+			into.Lapsed = from.Lapsed
+		} else {
+			into.OwnerMoves = append(into.OwnerMoves, *from.Lapsed)
+		}
+		from.Lapsed = nil
+	}
+	defer func() {
+		if into.Lapsed != nil && into.Owner.Kind != "" {
+			into.OwnerMoves, into.Lapsed = append(into.OwnerMoves, *into.Lapsed), nil
+		}
+	}()
 	for _, m := range from.OwnerMoves {
 		if m.Lost() {
 			into.OwnerMoves = append(into.OwnerMoves, m)
@@ -790,7 +807,7 @@ func (e *Engine) awake(now time.Time, every time.Duration) func(Item) bool {
 func (e *Engine) MarkTold(ctx context.Context, listed Item) error {
 	return e.onItem(ctx, listed.ID, new(Item), func(t *tx, it *Item) error {
 		if it.ID == listed.ID && it.Epoch == listed.Epoch && it.ownerless() {
-			it.Told = true
+			it.Told, it.Lapsed = true, nil
 			t.touch(it)
 		}
 		for i := range it.OwnerMoves {
@@ -848,14 +865,12 @@ func (e *Engine) lapse(ctx context.Context, was Item, life Liveness, unpushed bo
 		case turn:
 			if it.DeadTurns++; it.DeadTurns == 1 {
 				list = &out.Redeliver
-			} else {
-				// Named by nothing now, only by the sweep's last read, which
-				// a join from another process may come before: the owner's
-				// loss is kept where a join keeps it.
-				o := it.Owner
-				o.Sessions = append([]string{}, tail(o.Sessions, 3)...)
-				it.OwnerMoves = append(it.OwnerMoves, OwnerMove{Item: it.ID, Owner: o, Epoch: it.Epoch, At: t.now.Unix()})
 			}
+			// Until the item is owned again or what was said of it is told,
+			// a join that gives it to an owner keeps the loss (joinOwners).
+			o := it.Owner
+			o.Sessions = append([]string{}, tail(o.Sessions, 3)...)
+			it.Lapsed = &OwnerMove{Item: it.ID, Owner: o, Epoch: it.Epoch, At: t.now.Unix()}
 			return t.letGo(it)
 		}
 		list = &out.TakenOver
