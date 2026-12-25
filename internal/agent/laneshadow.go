@@ -312,10 +312,10 @@ func shadowLanes(a *Agent, cfg LaneConfig, notes []*shadowNote) []store.LaneShad
 	l.start = func(b *turnBatch) { // under l.mu
 		id, long := uuid.New().String(), time.Duration(0)
 		for _, w := range b.events {
-			n := real[w.evt.ID]
-			long = max(long, took[w.evt.ID])
-			rows = append(rows, store.LaneShadow{EventID: w.evt.ID, AgentID: a.def.ID, Lane: w.lane, Turn: id,
-				Size: len(b.events), Arrived: n.arrived, RanAt: began[w.evt.ID], Ran: took[w.evt.ID], WouldStart: clock.now})
+			n := real[w.id]
+			long = max(long, took[w.id])
+			rows = append(rows, store.LaneShadow{EventID: w.id, AgentID: a.def.ID, Lane: w.lane, Turn: id,
+				Size: len(b.events), Arrived: n.arrived, RanAt: began[w.id], Ran: took[w.id], WouldStart: clock.now})
 		}
 		clock.AfterFunc(long, func() {
 			l.mu.Lock()

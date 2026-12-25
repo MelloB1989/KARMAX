@@ -90,7 +90,7 @@ func (l *lanes) park(w *waiting) (done bool, err error) {
 	state, err := l.st.AddLaneEvent(row)
 	switch {
 	case err != nil:
-		l.log.Warn("could not park news; it waits in memory", zap.String("event", w.evt.ID), zap.Error(err))
+		l.log.Warn("could not park news; it waits in memory", zap.String("event", w.id), zap.Error(err))
 		return false, nil
 	case state == store.LaneOpen:
 		return false, nil // here already and open: the usual way knows what to do
