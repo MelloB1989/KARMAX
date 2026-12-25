@@ -273,7 +273,8 @@ func (o *outbox) row(namespace, agentID, kind, path string, e MemoryEntry, was [
 	}
 	later := row{entry: e, was: was}
 	for _, u := range unsaved {
-		if u.Path != path {
+		if u.Path != path || kind != rowAnswer && u.went() && (e.Role == roleEdit || !u.adds()) {
+			// What went out may still land after this, which then has to undo it.
 			continue
 		}
 		if kind == rowAnswer { // it replaces or removes the document whole, whichever of these the store has
@@ -310,6 +311,12 @@ func (o *outbox) row(namespace, agentID, kind, path string, e MemoryEntry, was [
 	return store.MemoryOutboxRow{ID: outboxID + uuid.New().String(), Namespace: namespace, AgentID: agentID, Path: path, Kind: kind,
 		Seq: seq, Priority: priorityOf(e, now), Entry: string(entry), Old: string(old), Status: store.OutboxPending,
 		NextAt: now.UnixMilli(), CreatedAt: now.UnixMilli()}, moot, nil
+}
+
+// went reports a row that the store may have: it was sent, or tried.
+func (r row) went() bool {
+	_, sent := left(r)
+	return sent || r.Status == store.OutboxPosted || r.Status == store.OutboxPending && r.Attempts > 0
 }
 
 // priorityOf sends live facts first, then a backfill's, then loops' logs.
@@ -753,7 +760,15 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 	var rest, done []row
 	post := false
 	open := map[string]bool{} // facts of rows that are not finished
-	for i, ok := range shown(rows, text, ends, told) {
+	oks := shown(rows, text, ends, told)
+	later := map[string]bool{} // facts that a later row decides, with their tags and date
+	for i := len(rows) - 1; i >= 0; i-- {
+		decided := slices.ContainsFunc(rows[i].added(), func(t string) bool { return later[factHash(t)] })
+		oks[i] = oks[i] && (text == "" || decided || o.keeps(l, raw, rows[i], g.loc))
+		maps.Copy(later, rows[i].touches())
+	}
+	sound := o.sound(rows, oks)
+	for i, ok := range oks {
 		r := rows[i]
 		if r.Kind == rowAnswer && r.adds() && r.Status == store.OutboxPending {
 			ok = false // its expiry or its standing may have changed, and only a post says that
@@ -784,7 +799,7 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 		}
 		// In order: a row finished before an earlier one about the same fact
 		// would leave that one to undo it.
-		finished := ok && !o.early(r)
+		finished := ok && sound[i]
 		for h := range r.touches() {
 			finished = finished && !open[h]
 		}
@@ -844,6 +859,51 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 	return o.ready(g, l, due, rest, raw, err), nil
 }
 
+// sound are the rows that nothing on its way can undo: those the store agrees
+// with, and has had the time to. A fact that a later row takes away again shows
+// nothing of whether its own row arrived, and with it what that row removes, so
+// it is as sound as the later one.
+func (o *outbox) sound(rows []row, ok []bool) []bool {
+	out := make([]bool, len(rows))
+	next := map[string]int{} // the row after this one that decides a fact
+	for i := len(rows) - 1; i >= 0; i-- {
+		out[i] = ok[i] && !o.early(rows[i])
+		for _, text := range rows[i].added() {
+			if j, again := next[factHash(text)]; again {
+				out[i] = out[i] && out[j]
+			}
+		}
+		for h := range rows[i].touches() {
+			next[h] = i
+		}
+	}
+	return out
+}
+
+// keeps reports that the store's copy of a document has the tags of a fact
+// whose words it has, and the date it was corrected to. The words may have been
+// there before. What the store applied several times and does not keep is
+// let go: the fact itself is there.
+func (o *outbox) keeps(l *lane, raw *gitloom.StoredMemory, r row, loc *time.Location) bool {
+	if !r.adds() || r.Kind == rowAnswer || r.Kind == rowWhole {
+		return true
+	}
+	stored := hashesOf(textsOf(raw.Content))
+	if slices.ContainsFunc(r.added(), func(t string) bool { return !stored[factHash(t)] && !saidWithin(raw.Content, t, r.entry.Source) }) {
+		return true // a later row took it away again
+	}
+	m, occurred := foldRows(raw, r.Path, []row{r}, loc)
+	dated := r.entry.Role == roleEdit && !r.entry.OccurredAt.IsZero()
+	if (!dated || occurred.Unix() == raw.OccurredAt.Unix() && sameText(m.Content, raw.Content)) && hasTags(raw, m.Tags) {
+		return true
+	}
+	if o.changedByStore(l, raw, r) < maxChanged {
+		return false
+	}
+	o.log.Warn("memory: GitLoom keeps a fact without all its tags or its date", zap.String("id", r.ID), zap.String("path", r.Path))
+	return true
+}
+
 // mayBeThere reports a row whose request got no answer, and may still arrive.
 func mayBeThere(r row, now time.Time) bool {
 	at, ok := left(r)
@@ -866,7 +926,7 @@ func holdsAnswer(raw *gitloom.StoredMemory, rows []row, loc *time.Location) bool
 		if endsExactly() {
 			occurred = endAsTold(&m, occurred, now)
 		}
-		if holdsSentTags(raw, m.Tags) && holdsSentEnd(raw, m, occurred, EventTime(rows[0].entry), now) {
+		if holdsSentTags(raw, m.Tags) && holdsSentEnd(raw, m, occurred, now) {
 			return true
 		}
 	}
@@ -879,21 +939,25 @@ func holdsSentTags(raw *gitloom.StoredMemory, sent []string) bool {
 	if raw.Tags == nil && raw.UserTags == nil || len(sent) == 0 {
 		return true // nothing is said of tags, or they are left as they were
 	}
-	has := func(in []string, t string) bool {
-		return slices.ContainsFunc(in, func(x string) bool { return cleanTag(x) == cleanTag(t) })
-	}
-	return !slices.ContainsFunc(sent, func(t string) bool { return !has(raw.Tags, t) && !has(raw.UserTags, t) }) &&
-		!slices.ContainsFunc(raw.UserTags, func(t string) bool { return !has(sent, t) })
+	return hasTags(raw, sent) && !slices.ContainsFunc(raw.UserTags, func(t string) bool { return !hasTag(sent, t) })
 }
 
-// holdsSentEnd reports that the store's copy ends as m, made now, has it, or as
-// something told later than at has it.
-func holdsSentEnd(raw *gitloom.StoredMemory, m gitloom.NewMemory, occurred, at, now time.Time) bool {
+// hasTags reports that the store's copy has all of these tags, or says nothing
+// of tags: GitLoom always lists them.
+func hasTags(raw *gitloom.StoredMemory, tags []string) bool {
+	return raw.Tags == nil && raw.UserTags == nil ||
+		!slices.ContainsFunc(tags, func(t string) bool { return !hasTag(raw.Tags, t) && !hasTag(raw.UserTags, t) })
+}
+
+func hasTag(in []string, t string) bool {
+	return slices.ContainsFunc(in, func(x string) bool { return cleanTag(x) == cleanTag(t) })
+}
+
+// holdsSentEnd reports that the store's copy ends as m, made now, has it.
+func holdsSentEnd(raw *gitloom.StoredMemory, m gitloom.NewMemory, occurred, now time.Time) bool {
 	switch {
 	case !endsAsAWhole(m.Path) || m.TTL == "":
 		return true // it has no end, or the store's is left as it was
-	case at.Before(raw.OccurredAt):
-		return true // see endStands
 	case m.TTL == forGood || staysFor(ttlExpiry(m.TTL, now)):
 		return staysFor(raw.ExpiresAt)
 	case raw.ExpiresAt.IsZero():
