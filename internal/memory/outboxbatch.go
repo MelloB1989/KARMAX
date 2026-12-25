@@ -43,8 +43,8 @@ const (
 	// maxForgetBytes bounds the paths of one forget, which go in its URL.
 	maxForgetBytes = 4000
 	// lostShift is how much smaller a request gets each time its documents
-	// were accepted and never seen: an eighth.
-	lostShift = 3
+	// were accepted and never seen: a quarter.
+	lostShift = 2
 	// maxProbes is how many documents are tried alone, at once, before the
 	// store is taken to be down.
 	maxProbes = 3
@@ -59,6 +59,7 @@ const (
 	outboxPaceEnv = "KARMAX_MEMORY_OUTBOX_PACE"
 	outboxKV      = "memory-outbox"
 	toldKey       = "told"
+	changedKey    = "told-changed"
 )
 
 // lane is what the sender knows of one GitLoom namespace. It is kept in memory
@@ -89,6 +90,16 @@ type lane struct {
 	// document again, after probes of them in a row.
 	probe  time.Time
 	probes int
+	// with is how many documents the last request had that a document went in.
+	with map[string]int
+	// changed are answers that GitLoom applied and did not keep as sent, by
+	// their rows: how often, and the time of its copy when that was last seen.
+	changed map[string]changedAnswer
+}
+
+type changedAnswer struct {
+	n  int
+	at time.Time
 }
 
 // arrived notes that a write was seen in the store.
@@ -135,7 +146,7 @@ func pathsOf(items []*item) []string {
 func (o *outbox) laneOf(g *gitloomBackend, local string) *lane {
 	l := o.lanes[g.cfg.Namespace]
 	if l == nil {
-		l = &lane{group: map[string]int{}, bad: map[string]bool{}}
+		l = &lane{group: map[string]int{}, bad: map[string]bool{}, changed: map[string]changedAnswer{}, with: map[string]int{}}
 		o.lanes[g.cfg.Namespace] = l
 	}
 	o.byLocal[local] = l
@@ -317,7 +328,10 @@ func (s *sender) lostLimit(lost []*item) int {
 		if it.single || it.forget || s.l.out {
 			return 1
 		}
-		return max(1, maxBatch>>(lostShift*it.lost))
+		if n := s.l.with[it.due.Path]; n > 0 {
+			return max(1, n>>lostShift)
+		}
+		return max(1, maxBatch>>(lostShift*it.lost)) // sent before a restart
 	}
 	limit, size, n := most(lost[0]), lost[0].size, 1
 	for n < len(lost) {
@@ -750,6 +764,7 @@ func (o *outbox) took(l *lane, paths []string) {
 	l.sent, l.took, l.hold = o.now(), o.now(), time.Time{}
 	l.out, l.tried, l.run, l.fails, l.suspect = false, 0, 0, 0, nil
 	for _, p := range paths {
+		l.with[p] = len(paths)
 		delete(l.group, p)
 		delete(l.bad, p)
 	}
@@ -811,6 +826,21 @@ func (o *outbox) tellOnce(why string) {
 		o.log.Warn("memory: could not note that the operator was told", zap.Error(err))
 	}
 	o.notify("Memories are waiting to be saved", fmt.Sprintf("%s. %d changes to memory are kept on this machine and go out once it takes them again.", why, n))
+}
+
+// tellQuarantine tells the operator, once a day, that GitLoom changes what it
+// is given.
+func (o *outbox) tellQuarantine() {
+	if o.notify == nil {
+		return
+	}
+	if _, told, err := o.db.KVGet(outboxKV, changedKey); err != nil || told {
+		return
+	}
+	if err := o.db.KVSet(outboxKV, changedKey, "1", 24*time.Hour); err != nil {
+		o.log.Warn("memory: could not note that the operator was told", zap.Error(err))
+	}
+	o.notify("A memory was not saved as it should be", "GitLoom does not keep the tags or the end it was sent for at least one memory. It is set aside on this machine and not counted as saved.")
 }
 
 // wasTold reports that the operator knows of the trouble going on.

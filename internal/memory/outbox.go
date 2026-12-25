@@ -744,8 +744,23 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 		if r.Kind == rowAnswer && r.adds() && r.Status == store.OutboxPending {
 			ok = false // its expiry or its standing may have changed, and only a post says that
 		}
-		if r.Kind == rowAnswer && r.adds() && r.Attempts <= 2 && !holdsTags(raw, r) {
-			ok = false // the words were there before
+		if r.Kind == rowAnswer && r.adds() && raw != nil && !(ok && holdsAnswer(raw, r, i == len(rows)-1)) {
+			ok = false // the words may have been there before
+			switch n := o.changedByStore(l, raw, r); {
+			case n >= maxChanged:
+				delete(l.changed, r.ID)
+				r.Status, r.DoneAt, r.Failing = store.OutboxQuarantined, now, 0
+				r.Reason = "GitLoom applied it, and does not keep its tags or its end"
+				o.log.Error("memory: GitLoom does not keep the tags or the end of an answer; it is kept in quarantine",
+					zap.String("id", r.ID), zap.String("path", r.Path))
+				o.tellQuarantine()
+				done = append(done, r)
+				continue
+			case n > 0:
+				// It was applied, so there is nothing to wait for: once more.
+				r.Status, r.Attempts, r.NextAt, r.Failing, r.Reason = store.OutboxPending, 0, now, 0, ""
+				done = append(done, r)
+			}
 		}
 		// In order: a row finished before an earlier one about the same fact
 		// would leave that one to undo it.
@@ -760,6 +775,8 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 		case finished:
 			if r.Status == store.OutboxPosted {
 				l.arrived(o.now())
+				delete(l.changed, r.ID)
+				delete(l.with, r.Path)
 			}
 			if r.dropped() {
 				r.Status, r.Reason = store.OutboxEnded, ""
@@ -813,13 +830,81 @@ func mayBeThere(r row, now time.Time) bool {
 	return ok && now.Before(at.Add(tries(1)+tries(2)))
 }
 
-// holdsTags reports that the store's copy of an answer has the tags of its row, as
-// far as the store says which it has.
-func holdsTags(raw *gitloom.StoredMemory, r row) bool {
-	if raw == nil || len(raw.UserTags) == 0 {
-		return true
+// holdsAnswer reports that the store's copy of an answer has the tags and the
+// end of its row, as far as the store says which it has. alone is false when a
+// later row may have added tags to it.
+func holdsAnswer(raw *gitloom.StoredMemory, r row, alone bool) bool {
+	if raw == nil {
+		return true // its words are not there either
 	}
-	return !slices.ContainsFunc(ToGitLoom(r.entry, r.Path, nil).Tags, func(t string) bool { return !slices.Contains(raw.UserTags, t) })
+	fold := func(tags []string) map[string]bool {
+		out := map[string]bool{}
+		for _, t := range tags {
+			out[strings.ToLower(strings.Join(strings.Fields(t), " "))] = true
+		}
+		return out
+	}
+	sent := ToGitLoom(r.entry, r.Path, nil)
+	// A store that says nothing of tags leaves both nil; an empty list says
+	// that there are none. A tag GitLoom had found by itself stays among Tags.
+	if raw.Tags != nil || raw.UserTags != nil {
+		want, users := fold(sent.Tags), fold(raw.UserTags)
+		has := fold(slices.Concat(raw.Tags, raw.UserTags))
+		for t := range want {
+			if !has[t] {
+				return false
+			}
+		}
+		for t := range users {
+			if alone && len(want) > 0 && !want[t] {
+				return false
+			}
+		}
+	}
+	switch {
+	case !endsAsAWhole(r.Path):
+		return true
+	case r.entry.ForGood:
+		return staysFor(raw.ExpiresAt)
+	case r.entry.ExpiresAt == nil:
+		return true
+	case endsExactly():
+		return oneEnd(raw.ExpiresAt, *r.entry.ExpiresAt)
+	}
+	// Sent as whole days, which GitLoom counts from when it happened.
+	const days = 48 * time.Hour
+	counted := ttlExpiry(sent.TTL, EventTime(r.entry))
+	return !raw.ExpiresAt.IsZero() && (raw.ExpiresAt.Sub(*r.entry.ExpiresAt).Abs() < days || raw.ExpiresAt.Sub(counted).Abs() < days)
+}
+
+// maxChanged is how often GitLoom may apply an answer and not keep it as sent.
+const maxChanged = 3
+
+// changedByStore is how often GitLoom has applied an answer and not kept it as
+// it was sent, 0 when its last write does not show that. Only a write that was
+// applied counts, which the document's own time shows: one lost with its
+// request, or held up by a store that is stuck, is sent again for as long as it
+// takes.
+func (o *outbox) changedByStore(l *lane, raw *gitloom.StoredMemory, r row) int {
+	if r.Status != store.OutboxPosted || r.Attempts == 2 { // the second is only a look
+		return 0
+	}
+	var end time.Time
+	if r.entry.ExpiresAt != nil {
+		end = *r.entry.ExpiresAt
+	}
+	if !shown([]row{r}, raw.Content, end, raw.OccurredAt)[0] {
+		return 0 // not even its words are there
+	}
+	sent := time.UnixMilli(r.NextAt).Add(-tries(r.Attempts))
+	was := l.changed[r.ID]
+	if raw.UpdatedAt.Unix() < sent.Unix() || !raw.UpdatedAt.After(was.at) {
+		return 0
+	}
+	l.arrived(o.now())
+	was.n, was.at = was.n+1, raw.UpdatedAt
+	l.changed[r.ID] = was
+	return was.n
 }
 
 // early reports a row that removes facts and has not waited long enough for a
