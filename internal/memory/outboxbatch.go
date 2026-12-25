@@ -550,8 +550,13 @@ func (o *outbox) hold(ns string, items []*item) (still []*item, release func(), 
 		release()
 		return nil, nil, ofDB{err}
 	}
+	free, _, err := o.unheld(going(rows)) // a removal that waits is not in it.rows
+	if err != nil {
+		release()
+		return nil, nil, ofDB{err}
+	}
 	now := map[string][]string{}
-	for _, r := range going(rows) {
+	for _, r := range free {
 		now[r.Path] = append(now[r.Path], r.ID)
 	}
 	return slices.DeleteFunc(slices.Clone(items), func(it *item) bool {

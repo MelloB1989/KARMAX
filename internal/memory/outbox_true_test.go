@@ -80,6 +80,11 @@ func (l *trueLoom) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 		lost := l.lose != nil && l.lose()
 		var fs []func()
 		for _, m := range body.Memories {
+			var p string
+			_ = json.Unmarshal(m["path"], &p)
+			lost = lost || zlose != nil && zlose(p)
+		}
+		for _, m := range body.Memories {
 			var path, content, ttl string
 			var tags []string
 			var occ int64
@@ -148,6 +153,18 @@ func (l *trueLoom) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 			}
 		}
 		writeJSON(w, map[string]any{"status": "accepted"})
+	case strings.HasPrefix(q.URL.Path, "/v1/retrieve"):
+		hits := []any{}
+		for p, d := range l.docs {
+			if matchScore(q.URL.Query().Get("q"), d.content) > 0 {
+				h := map[string]any{"path": p, "content": d.content, "score": 0.9, "tags": d.tags, "user_tags": d.tags, "occurred_at": d.occ, "updated_at": d.upd}
+				if d.end != 0 {
+					h["expires_at"] = d.end
+				}
+				hits = append(hits, h)
+			}
+		}
+		writeJSON(w, map[string]any{"memories": hits, "rank": "fused"})
 	case strings.HasPrefix(q.URL.Path, "/v1/memories"):
 		d := l.docs[q.URL.Query().Get("path")]
 		if d == nil {
