@@ -29,7 +29,7 @@ func lateReplyTo(fn func(agent.HarnessTurn)) func(harness.Turn) {
 		for _, tc := range t.ToolCalls {
 			calls = append(calls, agent.HarnessToolCall{Name: tc.Name, Input: tc.Input, Failed: tc.Failed})
 		}
-		fn(agent.HarnessTurn{Available: true, Text: t.Text, ToolCalls: calls})
+		fn(agent.HarnessTurn{Available: true, Text: t.Text, ToolCalls: calls, Failed: t.Err != nil})
 	}
 }
 

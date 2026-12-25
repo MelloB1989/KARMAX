@@ -179,8 +179,12 @@ func TestTheLateReplyHandlerCrossesToTheHarness(t *testing.T) {
 	var got []agent.HarnessTurn
 	fn := lateReplyTo(func(t agent.HarnessTurn) { got = append(got, t) })
 	fn(harness.Turn{Text: "done", Late: true, ToolCalls: []harness.ToolCall{{Name: "Bash"}}})
-	if len(got) != 1 || got[0].Text != "done" || !got[0].Available || len(got[0].ToolCalls) != 1 {
+	if len(got) != 1 || got[0].Text != "done" || !got[0].Available || len(got[0].ToolCalls) != 1 || got[0].Failed {
 		t.Errorf("the agent got %+v", got)
+	}
+	fn(harness.Turn{Late: true, Err: errors.New("harness error: error_during_execution")})
+	if len(got) != 2 || !got[1].Failed {
+		t.Errorf("a stopped session's error reached the agent as %+v", got[1:])
 	}
 }
 

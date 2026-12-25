@@ -1408,7 +1408,10 @@ func (a *Agent) handleTurn(in turnInput) error {
 		if w := in.work; w != nil {
 			inTime := late
 			late = func(t HarnessTurn) {
-				if w.settle() {
+				// Stopped in the turn, the session ends it with an error. That
+				// answers nobody, so it decides nothing (cutTurn does).
+				stopped := t.Failed && w.cut()
+				if !stopped && w.settle() {
 					inTime(t)
 					return
 				}
