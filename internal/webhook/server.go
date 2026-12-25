@@ -30,6 +30,8 @@ type WebhookServer struct {
 	addr   string
 	server *http.Server
 	mu     sync.RWMutex
+	once   map[string]bool // paths given to SameBodyOnce
+	now    func() time.Time
 }
 
 func New(addr string, b *bus.Log, s *store.Store, log *zap.Logger) *WebhookServer {
@@ -44,6 +46,7 @@ func New(addr string, b *bus.Log, s *store.Store, log *zap.Logger) *WebhookServe
 		store:  s,
 		log:    log,
 		addr:   addr,
+		now:    time.Now,
 	}
 }
 
@@ -63,6 +66,22 @@ func (s *WebhookServer) AddRoute(route WebhookRoute) error {
 	s.router.HandleFunc(route.Path, s.handleWebhook)
 	s.log.Info("webhook route registered", zap.String("path", route.Path), zap.String("method", route.Method))
 	return nil
+}
+
+// sameBodyWindow is how long the same body again is a resend, on a route that
+// opted in.
+const sameBodyWindow = time.Minute
+
+// SameBodyOnce opts routes in, by path: there a webhook without a delivery id
+// is a resend when the same body came within the last minute. Anywhere else it
+// is always a new event. Whoever adds the route, config or loop, it counts.
+func (s *WebhookServer) SameBodyOnce(paths []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.once = make(map[string]bool, len(paths))
+	for _, p := range paths {
+		s.once[p] = true
+	}
 }
 
 // AddHandler mounts a raw HTTP handler at pattern (all methods). Used by comms
@@ -106,6 +125,7 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.RLock()
 	route, ok := s.routes[path]
+	once := s.once[path]
 	s.mu.RUnlock()
 
 	if !ok {
@@ -142,7 +162,16 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	eventID := deliveryID(path, r.Header, body)
+	eventID, named := deliveryID(path, r.Header, body)
+	if !named && once {
+		sum := sha256.Sum256([]byte(path + "\x00" + r.URL.RawQuery + "\x00" + r.Method + "\x00" + string(body)))
+		eventID, err = s.store.WebhookBodyEvent(hex.EncodeToString(sum[:]), eventID, s.now(), sameBodyWindow)
+		if err != nil {
+			s.log.Error("webhook could not be checked for a resend", zap.String("path", path), zap.Error(err))
+			http.Error(w, "could not record the event", http.StatusInternalServerError)
+			return
+		}
+	}
 
 	s.store.SaveWebhookEvent(store.StoredWebhookEvent{
 		ID:         eventID,
@@ -194,15 +223,15 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 var deliveryHeaders = []string{"Idempotency-Key", "Webhook-Id", "Svix-Id", "X-GitHub-Delivery", "X-Shopify-Webhook-Id"}
 
 // deliveryID names a delivery: the same for a resend, and new for one whose
-// sender gives it no id. The body counts too, so that two events sent under
-// one id stay two.
-func deliveryID(path string, h http.Header, body []byte) string {
+// sender gives it no id (named is false). The body counts too, so that two
+// events sent under one id stay two.
+func deliveryID(path string, h http.Header, body []byte) (id string, named bool) {
 	for _, name := range deliveryHeaders {
 		if id := strings.TrimSpace(h.Get(name)); id != "" {
-			return uuid.NewSHA1(uuid.NameSpaceURL, []byte(path+"\x00"+name+"\x00"+id+"\x00"+string(body))).String()
+			return uuid.NewSHA1(uuid.NameSpaceURL, []byte(path+"\x00"+name+"\x00"+id+"\x00"+string(body))).String(), true
 		}
 	}
-	return uuid.New().String()
+	return uuid.New().String(), false
 }
 
 func verifyHMAC(body []byte, secret, signature string) bool {

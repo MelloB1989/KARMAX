@@ -343,6 +343,11 @@ type WebhooksConfig struct {
 	// single proxy fronts both.
 	PublicURL string               `yaml:"public_url"`
 	Routes    []WebhookRouteConfig `yaml:"routes"`
+
+	// SameBodyOnce lists the paths, of routes here or of a loop's webhook,
+	// where the same body again within a minute is a resend and not a second
+	// event, for senders that give a delivery no id. Empty by default.
+	SameBodyOnce []string `yaml:"same_body_once"`
 }
 
 // APIConfig configures the HTTP API the phone app talks to. It binds to

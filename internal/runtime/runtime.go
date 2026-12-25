@@ -1190,6 +1190,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	// mux-registered routes below can only ever be set up at boot.
 	webhook.NewCustomDispatcher(s, b, log).Mount(wh.AddHandler)
 
+	wh.SameBodyOnce(cfg.Webhooks.SameBodyOnce)
 	for _, route := range cfg.Webhooks.Routes {
 		wh.AddRoute(webhook.WebhookRoute{
 			Path:            route.Path,

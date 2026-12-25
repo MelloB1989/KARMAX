@@ -59,6 +59,7 @@ var notScrubbed = map[string]string{
 	"comms_cursors":              "names, ids, settings, counters or states",
 	"communication_channels":     "names, ids, settings, counters or states",
 	"connector_credentials":      "names, ids, settings, counters or states",
+	"webhook_bodies":             "names, ids, settings, counters or states",
 	"connector_cursors":          "names, ids, settings, counters or states",
 	"connector_health":           "names, ids, settings, counters or states",
 	"connector_user_credentials": "names, ids, settings, counters or states",

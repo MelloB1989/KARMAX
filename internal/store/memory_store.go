@@ -368,6 +368,23 @@ func (s *Store) SaveWebhookEvent(e StoredWebhookEvent) error {
 	return err
 }
 
+// WebhookBodyEvent is the event a request with this hash became within the
+// window before now, or else eventID, which it is from now on. The window runs
+// from the first request: a resend does not extend it.
+func (s *Store) WebhookBodyEvent(hash, eventID string, now time.Time, window time.Duration) (string, error) {
+	err := s.laneTx(func(tx *Tx) error {
+		// A row from well ahead of now was written before the clock was set back.
+		if _, err := tx.Exec(`DELETE FROM webhook_bodies WHERE at <= ? OR at > ?`, now.Add(-window), now.Add(window)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO webhook_bodies (hash, event_id, at) VALUES (?, ?, ?)`, hash, eventID, now); err != nil {
+			return err
+		}
+		return tx.QueryRow(`SELECT event_id FROM webhook_bodies WHERE hash = ?`, hash).Scan(&eventID)
+	})
+	return eventID, err
+}
+
 func (s *Store) ListWebhookEvents(limit int) ([]StoredWebhookEvent, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
