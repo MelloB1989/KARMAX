@@ -632,6 +632,7 @@ func shown(rows []row, doc string, ends, told time.Time) []bool {
 	stored := map[string]bool{}
 	for _, f := range splitFacts(doc) {
 		stored[factHash(f.text())] = true
+		stored[sectionKey(f.header, f.text())] = true
 	}
 	type want struct{ present, last bool }
 	out := make([]bool, len(rows))
@@ -655,8 +656,14 @@ func shown(rows []row, doc string, ends, told time.Time) []bool {
 			}
 			settled[h] = true
 		}
-		for h := range hashesOf(r.takes(told)) {
-			if !settled[h] && stored[h] {
+		for _, t := range r.takes(told) {
+			// One section of several with these words is gone when no
+			// section has them under its header.
+			h := factHash(t)
+			if header, _ := sectionOf(t); header != "" {
+				h = sectionKey(header, t)
+			}
+			if !settled[h] && !settled[factHash(t)] && stored[h] {
 				ok = false
 			}
 			settled[h] = true
@@ -1786,10 +1793,18 @@ func (m *Manager) queuedTarget(ctx context.Context, g *gitloomBackend, out *outb
 	if e == nil {
 		return "", nil, fmt.Errorf("%w: %s", ErrNotStored, handle)
 	}
-	for _, f := range splitFacts(e.Content) {
-		was = append(was, f.text())
+	file, _, isSection := strings.Cut(handle, "#")
+	header := ""
+	if isSection {
+		// The section the handle names, by its header: another section may
+		// say the same words, and it is not this one.
+		if sec, err := g.client.Get(ctx, handle, &gitloom.RecallOptions{Namespace: g.cfg.Namespace}); err == nil && sec != nil {
+			header = sec.Title
+		}
 	}
-	file, _, _ := strings.Cut(handle, "#")
+	for _, f := range splitFacts(e.Content) {
+		was = append(was, sectionFact(header, f.text()))
+	}
 	doc, err := g.load(ctx, file)
 	if err != nil {
 		return "", nil, err

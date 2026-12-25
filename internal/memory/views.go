@@ -457,7 +457,7 @@ func (m *Manager) CorrectOn(ctx context.Context, handle, content string, about D
 		if len(was) > 1 {
 			was = nil // several facts: added beside them
 		} else if factHash(was[0]) != factHash(content) {
-			hist = historyRow(m.namespace, path, was[0], content, WhyCorrected, src)
+			hist = historyRow(m.namespace, path, plainFacts(was)[0], content, WhyCorrected, src)
 		}
 		_, err := out.queue(m.namespace, m.agentID, rowFact, path, e, was, hist)
 		if err == nil {
