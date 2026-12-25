@@ -13,6 +13,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/sources/gchat"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -120,6 +121,8 @@ type heldStore interface {
 	KVDelete(group, key string) error
 	KVList(group string) ([]store.KVEntry, error)
 	KVGet(group, key string) (string, bool, error)
+	KVClaim(group, key, value string, ttl time.Duration) (won bool, lapsed string, err error)
+	KVDeleteIf(group, key, claim string) (bool, error)
 }
 
 // heldEditsGroup keeps each held edit, by service, account, chat and
@@ -127,6 +130,11 @@ type heldStore interface {
 const (
 	heldEditsGroup = "memory.revisions.held"
 	heldEditsKept  = 7 * 24 * time.Hour
+	// readingGroup names, by chat, the process that reads its edits again: one
+	// at a time, or a slow one would tell memory an older edit last. A process
+	// that stopped lets go after readingFor, which is longer than any flush.
+	readingGroup = "memory.revisions.reading"
+	readingFor   = 6 * time.Minute
 )
 
 // heldEdit is one held edit as kept in the store.
@@ -135,6 +143,7 @@ type heldEdit struct {
 	Chat    chatmemory.Chat
 	Msg     chatmemory.Message
 	Edited  time.Time
+	Claim   string // new with every edit: one read is let go only while no other took its place
 }
 
 func heldEditKey(service string, chat chatmemory.Chat, id string) string {
@@ -146,19 +155,53 @@ func (m *memoryReviser) keep(service string, chat chatmemory.Chat, msg chatmemor
 	if m.Store == nil {
 		return nil
 	}
-	b, _ := json.Marshal(heldEdit{Service: service, Chat: chat, Msg: msg, Edited: edited})
+	b, _ := json.Marshal(heldEdit{Service: service, Chat: chat, Msg: msg, Edited: edited, Claim: uuid.New().String()})
 	return m.Store.KVSet(heldEditsGroup, heldEditKey(service, chat, msg.ID), string(b), heldEditsKept)
 }
 
-// dropElsewhere reports a held edit that is no longer kept: another process on
-// this database took its message's deletion. Memory's own refusal of a deleted
-// message is read once per process, so it may not know of it here.
-func (m *memoryReviser) dropElsewhere(service string, chat chatmemory.Chat, id string) bool {
-	if m.Store == nil {
-		return false
+// kept is the edit the store holds for a message. Another process on this
+// database may have taken a later edit, or the message's deletion: then it is
+// not the one held here, or there is none.
+func (m *memoryReviser) kept(service string, chat chatmemory.Chat, id string) (e heldEdit, found bool, err error) {
+	raw, found, err := m.Store.KVGet(heldEditsGroup, heldEditKey(service, chat, id))
+	if err != nil || !found {
+		return e, false, err
 	}
-	_, kept, err := m.Store.KVGet(heldEditsGroup, heldEditKey(service, chat, id))
-	return err == nil && !kept
+	return e, true, json.Unmarshal([]byte(raw), &e)
+}
+
+// asKept brings the edits taken for reading to what the store holds, and
+// reports whether they may be read now: another process may be reading the
+// chat, or the store may not answer. done lets the chat go.
+func (m *memoryReviser) asKept(h *heldChat) (ok bool, done func()) {
+	if m.Store == nil {
+		return true, func() {}
+	}
+	key, me := chatKey(h.service, h.chat), uuid.New().String()
+	if won, _, err := m.Store.KVClaim(readingGroup, key, `{"Claim":"`+me+`"}`, readingFor); err != nil || !won {
+		return false, func() {}
+	}
+	done = func() { _, _ = m.Store.KVDeleteIf(readingGroup, key, me) }
+	h.claims = map[string]string{}
+	for id := range h.msgs {
+		switch e, found, err := m.kept(h.service, h.chat, id); {
+		case err != nil:
+			done()
+			return false, func() {}
+		case !found:
+			delete(h.msgs, id)
+			delete(h.edited, id)
+			m.mu.Lock()
+			delete(m.reading, heldEditKey(h.service, h.chat, id))
+			m.mu.Unlock()
+		default:
+			h.claims[id] = e.Claim
+			if e.Edited.After(h.edited[id]) {
+				h.msgs[id], h.edited[id] = e.Msg, e.Edited
+			}
+		}
+	}
+	return true, done
 }
 
 // unkeep lets a held edit go from the store; m.mu is held.
@@ -206,6 +249,7 @@ type heldChat struct {
 	syncer  rereader
 	msgs    map[string]chatmemory.Message // by message id; the newest edit wins
 	edited  map[string]time.Time
+	claims  map[string]string // what the store held of each when it was read (heldEdit.Claim)
 }
 
 func newMemoryReviser(log *zap.Logger) *memoryReviser {
@@ -332,6 +376,15 @@ func (m *memoryReviser) hold(service string, chat chatmemory.Chat, s rereader, r
 	if h := m.find(service, chat); h != nil {
 		if was, ok := h.edited[r.MessageID]; ok && r.At.Before(was) {
 			return nil // an older edit after a newer one
+		}
+	}
+	if m.Store != nil {
+		e, found, err := m.kept(service, chat, r.MessageID)
+		if err != nil {
+			return err
+		}
+		if found && r.At.Before(e.Edited) {
+			return nil // another process holds a newer one
 		}
 	}
 	// Written down first: an edit not kept is refused, and the comms
@@ -476,19 +529,17 @@ func (m *memoryReviser) Flush(ctx context.Context) {
 	}
 	m.mu.Unlock()
 	for _, h := range take {
+		ok, done := m.asKept(h)
+		if !ok {
+			m.holdAgain(h)
+			continue
+		}
 		ms := make([]chatmemory.Message, 0, len(h.msgs))
-		for id, msg := range h.msgs {
-			if m.dropElsewhere(h.service, h.chat, id) {
-				m.mu.Lock()
-				delete(m.reading, heldEditKey(h.service, h.chat, id))
-				m.mu.Unlock()
-				delete(h.msgs, id)
-				delete(h.edited, id)
-				continue
-			}
+		for _, msg := range h.msgs {
 			ms = append(ms, msg)
 		}
 		if len(ms) == 0 {
+			done()
 			continue
 		}
 		sort.Slice(ms, func(i, j int) bool { return ms[i].At.Before(ms[j].At) })
@@ -530,7 +581,11 @@ func (m *memoryReviser) Flush(ctx context.Context) {
 						continue
 					}
 				}
-				m.unkeep(h.service, h.chat, msg.ID)
+				if c := h.claims[msg.ID]; c == "" {
+					m.unkeep(h.service, h.chat, msg.ID)
+				} else if _, err := m.Store.KVDeleteIf(heldEditsGroup, heldEditKey(h.service, h.chat, msg.ID), c); err != nil {
+					m.Log.Warn("could not let a held edit go; it is read again after a restart", zap.Error(err))
+				}
 			}
 		}
 		for _, msg := range ms {
@@ -540,7 +595,28 @@ func (m *memoryReviser) Flush(ctx context.Context) {
 		}
 		m.schedule()
 		m.mu.Unlock()
+		done()
 	}
+}
+
+// holdAgain holds a chat's edits that could not be read now for the next
+// flush, behind any newer edit of the same messages. The try is not counted.
+func (m *memoryReviser) holdAgain(h *heldChat) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, failed := m.failing[chatKey(h.service, h.chat)]; !failed && len(m.calls) > 0 {
+		m.calls = m.calls[:len(m.calls)-1]
+	}
+	for id, msg := range h.msgs {
+		k := heldEditKey(h.service, h.chat, id)
+		if !m.gone[k] {
+			m.put(h.service, h.chat, h.syncer, msg, h.edited[id])
+		}
+		delete(m.reading, k)
+		delete(m.gone, k)
+	}
+	m.bound()
+	m.schedule()
 }
 
 // rosterSource is a chat-memory Source that knows who is in a chat

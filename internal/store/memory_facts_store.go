@@ -1,8 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 // Rows for the memory rules in internal/memory, which owns what they mean.
@@ -52,6 +54,8 @@ type FactsChange struct {
 	Names              []NameRow
 	DropNames          []string
 	Outbox             []OutboxChange
+	Unless             string  // the change is refused when there is a name row with this id
+	Was                *string // and when this is no longer the facts' version
 }
 
 // factsVersion is the row by which a process sees that another changed facts.
@@ -69,10 +73,32 @@ func saveFactsVersion(q workQuerier, namespace, version string, at int64) error 
 	return err
 }
 
+// ErrFactsGone is a change to what a message says whose deletion was taken
+// meanwhile, by another process, and ErrFactsRace one made of facts that
+// changed since. Nothing is written.
+var (
+	ErrFactsGone = errors.New("the message was deleted meanwhile")
+	ErrFactsRace = errors.New("the facts changed meanwhile")
+)
+
 // SaveFacts applies a change, all or nothing: a value never ends in one place
 // and lives on in another.
 func (s *Store) SaveFacts(c FactsChange) error {
 	return s.inTx(func(q workQuerier) error {
+		if c.Unless != "" {
+			if ids, err := column(q, `SELECT id FROM memory_names WHERE id = ?`, c.Unless); err != nil || len(ids) > 0 {
+				return cmp.Or(err, ErrFactsGone)
+			}
+		}
+		if c.Was != nil {
+			vs, err := column(q, `SELECT means FROM memory_names WHERE id = ?`, "version:"+c.Namespace)
+			if err != nil {
+				return err
+			}
+			if strings.Join(vs, "") != *c.Was {
+				return ErrFactsRace
+			}
+		}
 		exec := func(stmt string, args ...any) (err error) { _, err = q.Exec(stmt, args...); return }
 		for _, id := range c.DropTellings {
 			if err := exec(`DELETE FROM memory_tellings WHERE id = ?`, id); err != nil {
