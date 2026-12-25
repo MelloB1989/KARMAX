@@ -55,3 +55,29 @@ func TestALapseIsOnRecordWhenAJoinTakesTheItemBeforeTheSweepEnds(t *testing.T) {
 		t.Fatalf("s39 held %s at epoch %d, and nothing says that it does not any more: epoch %d, owner %+v, moves %+v", it.ID, run.Epoch, it.Epoch, it.Owner, it.OwnerMoves)
 	}
 }
+
+// A turn dies on an item, and the process that swept dies before it passes
+// the redelivery on. Another joins an item with an owner into it: that the
+// turn lost the work is on record, and the next sweep names it.
+func TestARedeliveryLostWithItsProcessIsNotErasedByAJoin(t *testing.T) {
+	t.Parallel()
+	e, c := worktest.New(t)
+	x := newItem(t, e, "x")
+	dead := turn("t0")
+	dead.Epoch = must(e.Claim(ctx, work.Claim{Item: x.ID, By: dead}))(t).Item.Epoch
+	c.Add(11 * time.Minute)
+	if s := must(e.Sweep(ctx, work.Sweep{}))(t); len(s.Redeliver) != 1 {
+		t.Fatalf("%+v", s) // and nobody hears of it: the process is gone
+	}
+	n := newItem(t, e, "n")
+	must(e.Claim(ctx, work.Claim{Item: n.ID, By: work.Actor{Kind: work.Loop, Session: "s11"}}))(t)
+	joinIn(t, e, n, x)
+	c.Add(time.Minute)
+	s := must(e.Sweep(ctx, work.Sweep{Alive: func(contextT, work.Item) work.Liveness { return work.Alive }}))(t)
+	it := follow(t, e, x.ID)
+	if !slices.ContainsFunc(s.Displaced, func(i work.Item) bool {
+		return i.ID == it.ID && slices.ContainsFunc(i.OwnerMoves, func(m work.OwnerMove) bool { return m.Lost() && slices.Contains(m.Owner.Sessions, "t0") })
+	}) {
+		t.Fatalf("t0 held %s at epoch %d, and nothing says that it does not any more: epoch %d, owner %+v, moves %+v", it.ID, dead.Epoch, it.Epoch, it.Owner, it.OwnerMoves)
+	}
+}
