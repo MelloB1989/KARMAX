@@ -68,7 +68,14 @@ type Event struct {
 	// Recurs marks a key that comes again once its seen mark lapses (a spike
 	// of the same issue): each time, at At, is an item of its own.
 	Recurs bool
-	Data   map[string]any
+	// NoOutsideText says that every text in the item was written by the
+	// provider or by whoever runs the operator's own account, so nobody outside
+	// can put words in it. Its turn may then read memory as the operator's
+	// although it can also send. It is said where the item is made, after going
+	// through its fields one by one; left out, the item is strict. A new place
+	// that makes items has to be listed in TestEverySourceSaysWhoWritesItsText.
+	NoOutsideText bool
+	Data          map[string]any
 }
 
 // BusEvent is the event as the agent router delivers it.
@@ -121,7 +128,21 @@ func (e Event) BusEvent(agentID string) bus.Event {
 	// its seen mark failed, or a crash between the two, is a no-op.
 	ev.ID = EventID(e)
 	ev.Meta = map[string]string{"source": e.Source, "account": e.Account}
+	if e.NoOutsideText {
+		ev.Meta[metaNoOutsideText] = "true"
+	}
 	return ev.By(bus.CauseSource)
+}
+
+// metaNoOutsideText carries NoOutsideText in Meta and never in the payload,
+// which for a webhook is written by whoever posted it.
+const metaNoOutsideText = "source.no_outside_text"
+
+// NoOutsideText reports an event whose source says that nobody outside wrote
+// any of it.
+func NoOutsideText(evt bus.Event) bool {
+	_, is := FromBusEvent(evt)
+	return is && evt.Meta[metaNoOutsideText] == "true"
 }
 
 // NoInbox is why a polling source has no full-inbox check: it has no inbox;

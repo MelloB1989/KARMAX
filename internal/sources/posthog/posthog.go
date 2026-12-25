@@ -424,6 +424,8 @@ func (s *Source) checkErrors(ctx context.Context, a Account, p project, res *Res
 		}
 		e := sources.Event{
 			Source: Name, Account: p.Name, URL: link, At: s.Now(),
+			// The exception's type and message are whatever a client sent.
+			NoOutsideText: false,
 			Data: map[string]any{"project_id": p.ID, "project": p.Name, "issue": issue, "issue_id": r.str("issue_id"),
 				"recent": recent, "before": before, "usual_per_window": usual, "window": window.String(),
 				"first_seen": r.str("first_seen"), "new": fresh},
@@ -557,6 +559,10 @@ func (s *Source) checkAlerts(ctx context.Context, a Account, p project, st *acco
 		}
 		e := sources.Event{Source: Name, Account: p.Name, Type: typ, Key: "alert:" + key + ":" + since,
 			Title: title, Summary: title, URL: link, At: s.Now(), Urgent: urgent,
+			// The names of the project, the alert and the insight are given in the
+			// project. One PostHog derives itself quotes event names, which
+			// anybody with the public key can make up.
+			NoOutsideText: ins.Name != "" || ins.Derived == "",
 			Data: map[string]any{"project_id": p.ID, "project": p.Name, "alert_id": al.ID, "alert": al.Name,
 				"state": al.State, "insight": insight, "insight_short_id": ins.ShortID}}
 		if err := s.offer(s.seenOnce, e, res); err != nil {
@@ -621,6 +627,7 @@ func (s *Source) checkAnomalies(ctx context.Context, a Account, p project, res *
 			math.Abs(change)*100, int(y), usual)
 		e := sources.Event{Source: Name, Account: p.Name, Type: "metric.anomaly", Key: "anomaly:" + p.ID + ":" + event + ":" + day,
 			Title: title, Summary: title, URL: a.Host + "/project/" + p.ID + "/events", At: s.Now(),
+			NoOutsideText: false, // an event's name is whatever a client sent
 			Data: map[string]any{"project_id": p.ID, "project": p.Name, "event": event, "yesterday": y,
 				"usual": usual, "change": change}}
 		if err := s.offer(s.seenOnce, e, res); err != nil {

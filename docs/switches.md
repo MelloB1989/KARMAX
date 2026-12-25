@@ -275,7 +275,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 - **On:** `on`: anyone but you sees only memories said in their own chat or marked for everyone in their boundary. `shadow`: nothing is held back, but the log shows what would be. `1`, `true` and `yes` are `on` too. Unset or the off words are off; any other value is off, with the start warning. Restart.
 - **First:** For `on`, every reader in the code must say who asks; otherwise `on` stays shadow and logs `memory: scopes stay in shadow: some code still reads memory without saying who asks`. Run `shadow` first.
-- **With:** Filters what `KARMAX_MEMORY_FIND` adds. `KARMAX_PEOPLE=on` makes the rule strict whatever this says; `KARMAX_MEMORY_PACK` does not. With `KARMAX_WORK=on`, any value but off turns on notes.
+- **With:** Filters what `KARMAX_MEMORY_FIND` adds. `KARMAX_PEOPLE=on` makes the rule strict whatever this says; `KARMAX_MEMORY_PACK` does not. A turn about an event nobody outside wrote (an AWS alarm on a metric, spend or a budget, a PostHog alert) reads as yours; one about mail, GitHub, Slack, Chat or a calendar does not. With `KARMAX_WORK=on`, any value but off turns on notes.
 - **Check:** Log `memory: scopes: would withhold` with the memory ids.
 - **Open rows:** No state; it only filters reads.
 - **Back:** Unset and restart. Nothing is left behind.

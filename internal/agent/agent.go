@@ -1431,7 +1431,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// Whatever happens below, the turn's outcome is known when it returns.
 	defer req.settle()
 
-	memCtx := memory.WithSource(run(), a.memorySource(evt))
+	memCtx := a.readingAs(run(), evt, in)
 	var recentMem []memory.MemoryEntry
 	if asker := memory.AskerFrom(memCtx); mayTell(who, on, "recentMemory") && (asker.Operator || a.memory.Facts() == memory.FactsOff) {
 		// What was filed last, whatever it is about, is for nobody else.
@@ -1542,7 +1542,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// the message, before the model sees anything — never from a tool
 		// argument, or the model could choose whose mailbox it reads.
 		turnCtx = connectorkit.WithActor(turnCtx, a.actingMember(evt))
-		turnCtx = memory.WithSource(turnCtx, a.memorySource(evt))
+		turnCtx = a.readingAs(turnCtx, evt, in)
 		if in.batch != nil {
 			// A lane turn's sends are looked up under its own id, which a
 			// restart keeps; its lead event may be another one by then.
@@ -2759,6 +2759,33 @@ func (a *Agent) memorySource(evt bus.Event) memory.Source {
 		s.Operator = a.InOperatorChat(evt) && a.FromOperator(evt)
 	}
 	return s
+}
+
+// readingAs is ctx with where the turn came from and who reads memory in it. A
+// turn that was shown nothing anybody outside could have written reads as the
+// operator's, though it can also send: nobody but the operator's own accounts
+// told it what to do. What it writes and sets still says where it came from.
+func (a *Agent) readingAs(ctx context.Context, evt bus.Event, in turnInput) context.Context {
+	ctx = memory.WithSource(ctx, a.memorySource(evt))
+	if in.noOutsideText() {
+		return memory.WithAsker(ctx, memory.TheOperator)
+	}
+	return ctx
+}
+
+// noOutsideText reports that nobody outside wrote any of what the turn is shown
+// of its events, and of what a lane shows it beside them.
+func (in turnInput) noOutsideText() bool {
+	if len(in.events) == 0 {
+		return false
+	}
+	for _, e := range in.events {
+		if !sources.NoOutsideText(e) {
+			return false
+		}
+	}
+	// What other turns left open quotes what they were about.
+	return in.batch == nil || len(in.batch.before)+len(in.batch.open)+len(in.batch.after) == 0
 }
 
 // actingMember resolves the org member an event is on behalf of.

@@ -265,6 +265,9 @@ func TestAFiringAlertIsUrgentOncePerEpisode(t *testing.T) {
 		t.Fatalf("%d firing events, want 1", len(firing))
 	}
 	e := firing[0]
+	if !e.NoOutsideText {
+		t.Error("an alert and an insight named in the project are strict")
+	}
 	if !e.Urgent || !strings.Contains(e.Title, "Checkout conversion below 2%") || e.Account != "Storefront" {
 		t.Errorf("alert event %+v", e)
 	}
