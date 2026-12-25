@@ -66,4 +66,16 @@ func TestTurnsMarkedByAStartThatDiedAreTakenUpByTheNext(t *testing.T) {
 	if got := reap(); got != "b " {
 		t.Errorf("the next start found %q", got)
 	}
+	// Nobody takes b: the day counts from the first mark, however many starts
+	// there are in it.
+	if _, err := s.DB().Exec(`UPDATE agent_turns SET finished_at = ? WHERE event_id = 'b'`, time.Now().Add(-23*time.Hour).UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if got := reap(); got != "b " {
+		t.Errorf("within the day a start found %q", got)
+	}
+	var marked time.Time
+	if err := s.DB().QueryRow(`SELECT finished_at FROM agent_turns WHERE event_id = 'b'`).Scan(&marked); err != nil || time.Since(marked) < 22*time.Hour {
+		t.Errorf("marked again at %v (%v)", marked, err)
+	}
 }

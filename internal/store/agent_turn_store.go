@@ -184,11 +184,13 @@ ORDER BY started_at`, olderThan, time.Now().Add(-markedFor))
 			status = TurnDead
 			reason = fmt.Sprintf("abandoned after %d attempts across restarts", out[i].Attempt)
 		}
+		// One marked before keeps its time, or it would be looked for for ever.
 		// The reason is written, not just the status. A row reading "dead" with
 		// an empty error tells whoever finds it months later only that
 		// something was lost — which is how 97 of them sat unexplained.
-		if _, err := s.exec(`UPDATE agent_turns SET status = ?, finished_at = ?, error = ? WHERE event_id = ?`,
-			status, time.Now(), reason, out[i].EventID); err != nil {
+		if _, err := s.exec(`UPDATE agent_turns SET status = ?, error = ?,
+	finished_at = CASE WHEN status = 'interrupted' THEN finished_at ELSE ? END WHERE event_id = ?`,
+			status, reason, time.Now(), out[i].EventID); err != nil {
 			return nil, err
 		}
 		out[i].Status = status
