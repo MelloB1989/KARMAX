@@ -323,11 +323,18 @@ func TestAnothersSendIsNoAnswer(t *testing.T) {
 func TestATurnCutOffAfterAnInterimMessageIsTold(t *testing.T) {
 	r, proc := mortalAgent(t, "0s")
 	release := r.busyWith()
+	// The occupying turn runs alongside this one when the gate opens. Its batch
+	// is open now; the crash below must not freeze the process before it has
+	// finished and persisted, or a reboot would run it again.
+	occupying := openBatches(t, r)
 	r.send(says(operatorChat, "book the table"), says(operatorChat, "and cancel the flight"))
 	r.waitScreened(2)
 	m := proc()
 	r.session.mu.Lock()
 	r.session.during = func(string) {
+		// Let the unrelated occupying turn finish and persist first, so the
+		// crash cuts off only this turn.
+		eventually(t, "the occupying turn finished", func() bool { return !anyOpen(r, occupying) })
 		done := r.a.RecordSend("wa", operatorChat, "", "booking the table now")
 		_ = r.a.commsSend("wa", operatorChat, "booking the table now")
 		done(true)
