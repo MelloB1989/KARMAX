@@ -123,7 +123,7 @@ type outbox struct {
 	step     sync.Mutex       // one step at a time; guards what follows, up to seq
 	lanes    map[string]*lane // by GitLoom's name for the namespace
 	byLocal  map[string]*lane // by KARMAX's own
-	told     bool             // the operator knows of the trouble going on
+	told     map[string]bool  // the troubles going on that the operator knows of: see tellTrouble
 	toldRead bool             // told is what the database says too
 	trouble  string           // what was last told to be wrong
 	posts    []time.Time
@@ -1556,11 +1556,11 @@ func (o *outbox) tidy(now time.Time) {
 		case stuck >= stuckTime && now.Sub(seen) >= stuckTime:
 			o.toldAt = now
 			o.log.Error("memory: writes have not reached GitLoom for over an hour", zap.Time("since", since))
-			o.tellOnce("Writes to GitLoom have not arrived for over an hour")
+			o.tellTrouble(troubleDown, "Writes to GitLoom have not arrived for over an hour")
 		case stuck >= stuckRow:
 			o.toldAt = now
 			o.log.Error("memory: a write has not reached GitLoom for over a day, though others do", zap.Time("since", since))
-			o.tellOnce("A change to memory has not arrived at GitLoom for over a day, though others do")
+			o.tellTrouble(troubleStuck, "A change to memory has not arrived at GitLoom for over a day, though others do")
 		}
 	}
 	if now.Sub(o.pruned) >= time.Hour {
