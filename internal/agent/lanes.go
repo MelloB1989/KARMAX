@@ -945,6 +945,7 @@ func (l *lanes) run(b *turnBatch) {
 		zap.Bool("again", b.again), zap.Duration("waited", l.clock.Now().Sub(b.events[0].at)))
 
 	var err error
+	l.standing(b)
 	if !nothingLeft(b.evts()) {
 		err = l.a.runLaneTurn(b)
 	}
@@ -993,6 +994,21 @@ func (l *lanes) run(b *turnBatch) {
 	}
 	l.prune()
 	l.pump()
+}
+
+// standing gives a turn's messages the words they have now: nothing is
+// published when one is edited or deleted while it waits.
+func (l *lanes) standing(b *turnBatch) {
+	for _, w := range b.events {
+		now, err := comms.Standing(l.a.store, w.evt)
+		if err != nil {
+			l.log.Warn("could not read whether a waiting message was changed; it is answered as it came", zap.String("event", w.id), zap.Error(err))
+			continue
+		}
+		l.mu.Lock()
+		w.evt = now
+		l.mu.Unlock()
+	}
 }
 
 // letGo gives up the session, once: when the turn is over, or before that when

@@ -231,6 +231,9 @@ func (m *Manager) Update(ctx context.Context, handle, content string) (err error
 		return err
 	}
 	defer m.answers.drop()
+	if withoutLive(content) == "" && content != "" {
+		return errOnlyLive
+	}
 	content = m.masked(content)
 	if f := m.facing(handle); f != nil {
 		return m.correctFact(ctx, f, handle, content)
@@ -400,6 +403,9 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 		return false, err
 	}
 	defer m.answers.drop()
+	if withoutLive(content) == "" && content != "" {
+		return false, errOnlyLive
+	}
 	content = m.masked(content)
 	if f := m.facing(handle); f != nil {
 		return true, m.correctFact(ctx, f, handle, content)
