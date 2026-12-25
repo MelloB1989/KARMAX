@@ -378,6 +378,7 @@ func (l *lanes) accept(e bus.Event) error {
 	}
 	w := l.newWaiting(e, l.clock.Now())
 	l.mu.Lock()
+	l.cameAt(w)
 	if l.closed {
 		w.pos = l.nextPos()
 		l.mu.Unlock()

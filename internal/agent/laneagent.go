@@ -147,6 +147,7 @@ func (a *Agent) releaseLanes() {
 func (a *Agent) SetItemResolver(f func(context.Context, bus.Event) string) {
 	a.mu.Lock()
 	a.itemFor = f
+	a.places.Store(f != nil)
 	a.mu.Unlock()
 }
 
