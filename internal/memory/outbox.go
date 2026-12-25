@@ -377,17 +377,64 @@ func (r row) went() bool {
 	return sent || r.Status == store.OutboxPosted || r.Status == store.OutboxPending && r.Attempts > 0
 }
 
-// priorityOf sends live facts first, then a backfill's and what only takes away
-// or rewords, which KARMAX itself reads as done already, then loops' logs. A
-// clean-up of thousands of facts must not hold up what is being said.
+// priorityOf sends live facts first (0); then what a person asks for now that
+// only takes away or rewords, which KARMAX itself reads as done already, and,
+// as before, a fact about a day long past (1); then a bulk job's (2); then
+// loops' logs (3). A clean-up of thousands of facts must not hold up what is
+// being said, nor the operator's own correction or forget.
+//
+// A clean-up comes through the same API, with the same token, as the operator
+// does: what tells them apart is the caller. One that sends in bulk says so
+// (WithLowPriority; ?priority=low on POST /api/tools/{name}); a forget or a
+// correction through the manager is otherwise asked for now (urgencyNow). A
+// removal queued with neither, and that waits for nothing (After), is taken to
+// be bulk.
 func priorityOf(e MemoryEntry, now time.Time) int {
+	removes := strings.TrimSpace(e.Content) == ""
 	switch {
 	case IsLoopLog(e):
+		return 3
+	case e.Urgency == urgencyLow:
 		return 2
-	case e.Role == roleEdit || strings.TrimSpace(e.Content) == "", !e.OccurredAt.IsZero() && now.Sub(e.OccurredAt) > 24*time.Hour:
+	case e.Urgency == urgencyNow:
+		if e.Role == roleEdit || removes {
+			return 1
+		}
+		return 0
+	case removes && e.After == "":
+		return 2
+	case e.Role == roleEdit || removes, !e.OccurredAt.IsZero() && now.Sub(e.OccurredAt) > 24*time.Hour:
 		return 1
 	}
 	return 0
+}
+
+// The urgencies a caller gives (MemoryEntry.Urgency).
+const (
+	urgencyNow = "now"
+	urgencyLow = "low"
+)
+
+type lowPriorityKey struct{}
+
+// WithLowPriority marks a call that sends in bulk, a clean-up or a backfill:
+// what it queues goes after what anyone asks for now.
+func WithLowPriority(ctx context.Context) context.Context {
+	return context.WithValue(ctx, lowPriorityKey{}, true)
+}
+
+// LowPriority reports a call that WithLowPriority marked.
+func LowPriority(ctx context.Context) bool {
+	low, _ := ctx.Value(lowPriorityKey{}).(bool)
+	return low
+}
+
+// asked is the urgency of a forget or a correction made through the manager.
+func asked(ctx context.Context) string {
+	if LowPriority(ctx) {
+		return urgencyLow
+	}
+	return urgencyNow
 }
 
 // mootBy reports that nothing of u is left to do once later applies: the fact
@@ -1244,7 +1291,11 @@ func (o *outbox) outdate(r *row) error {
 		return nil
 	}
 	hist := historyRow(r.Namespace, r.entry.Supersedes, r.entry.Outdates, r.body(), WhyUpdated, r.entry.Source)
-	if _, err := o.queue(r.Namespace, r.AgentID, rowFact, r.entry.Supersedes, MemoryEntry{ID: r.entry.Supersedes}, []string{r.entry.Outdates}, hist); err != nil {
+	urgency := urgencyNow // as urgent as what outdates it
+	if r.Priority >= 2 {
+		urgency = urgencyLow
+	}
+	if _, err := o.queue(r.Namespace, r.AgentID, rowFact, r.entry.Supersedes, MemoryEntry{ID: r.entry.Supersedes, Urgency: urgency}, []string{r.entry.Outdates}, hist); err != nil {
 		return ofDB{err}
 	}
 	r.entry.Supersedes, r.entry.Outdates = "", ""
@@ -1836,7 +1887,7 @@ func (m *Manager) forgetQueued(ctx context.Context, g *gitloomBackend, out *outb
 	if err != nil || path == "" {
 		return err != nil, err
 	}
-	_, err = out.queue(m.namespace, m.agentID, rowFact, path, MemoryEntry{ID: handle}, was, nil)
+	_, err = out.queue(m.namespace, m.agentID, rowFact, path, MemoryEntry{ID: handle, Urgency: asked(ctx)}, was, nil)
 	return true, err
 }
 

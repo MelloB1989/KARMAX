@@ -1991,6 +1991,11 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 	} else if s.ownToken(r) && ownTokenTools[tools.CanonicalName(name)] {
 		ctx = memory.WithOwnToken(ctx)
 	}
+	// A caller that sends in bulk (a clean-up, a backfill) says so, and what
+	// it changes in memory goes after what anyone asks for now.
+	if r.URL.Query().Get("priority") == "low" {
+		ctx = memory.WithLowPriority(ctx)
+	}
 
 	res, err := executeAgentTool(ctx, ag, name, input)
 	if err != nil {
