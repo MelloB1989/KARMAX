@@ -1615,7 +1615,8 @@ func (a *Agent) handleTurn(in turnInput) error {
 			if in.work.cut() {
 				return cutShort(toolCalls, fmt.Errorf("main model: %w", err))
 			}
-			if req != nil && unfinished(err) {
+			// Or the session gave it to a task before it ended: that one has it.
+			if req != nil && (unfinished(err) || (in.batch != nil && req.TaskID() != "")) {
 				if res, ok := a.handOff(run(), req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
 					return a.afterHandOff(run(), in, evt, userPrompt, turnStart, res)
 				}

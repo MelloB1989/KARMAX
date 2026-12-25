@@ -360,3 +360,120 @@ func TestALateAnswerAndAnotherRunExcludeEachOther(t *testing.T) {
 		}
 	}
 }
+
+// closingSession runs out of time, and its late answer is on its way to the
+// chat, which takes a while, when the process stops or dies.
+type closingSession struct{ *timedOut }
+
+// The process stops, or dies, while a late answer is being said: the chat has
+// that one answer, and the message is not run again.
+func TestARestartWhileALateAnswerIsSaidDoesNotRunItAgain(t *testing.T) {
+	for _, how := range []string{"stopped as it is sent", "killed after it was sent", "killed before it was sent"} {
+		t.Run(how, func(t *testing.T) {
+			var sends atomic.Int32
+			sending, goOn := make(chan struct{}, 1), make(chan struct{})
+			r := laneAgent(t, "0s", nil)
+			first := &mortal{laneStore: r.st}
+			r.a.laneSet().st = first
+			old := r.a
+			r.a.SetCommsSend(func(_, chat, text string) error {
+				time.Sleep(1100 * time.Millisecond) // no turn runs out of time in the second it began
+				if how == "killed before it was sent" {
+					sending <- struct{}{}
+					<-goOn
+					return errors.New("the process is dead")
+				}
+				sends.Add(1)
+				m := store.StoredChannelMessage{ID: "late-1", ChannelID: chat, ChannelType: "whatsapp", SenderID: "a",
+					Content: text, Direction: "outbound", CreatedAt: time.Now()}
+				if err := r.st.SaveChannelMessage(m); err != nil {
+					return err
+				}
+				sending <- struct{}{}
+				<-goOn
+				return nil
+			})
+			s := &timedOut{slow: true, late: &HarnessTurn{Available: true, Text: "the late answer"}}
+			r.a.SetHarnessBrain(NewHarnessBrain(closingSession{s}, "k", "agent", nil))
+			e := says(operatorChat, "alpha")
+			r.send(e)
+			<-sending
+			if strings.HasPrefix(how, "stopped") {
+				stopped := make(chan error, 1)
+				go func() { stopped <- old.Stop() }()
+				time.Sleep(100 * time.Millisecond)
+				close(goOn)
+				if err := <-stopped; err != nil {
+					t.Fatal(err)
+				}
+				old.laneSet().wait(5 * time.Second)
+			} else {
+				first.dead.Store(true)
+				defer close(goOn)
+			}
+			s.works()
+			r.boot()
+			r.a.SetCommsSend(func(_, _, _ string) error { sends.Add(1); return nil })
+			r.a.SetHarnessBrain(NewHarnessBrain(s, "k", "agent", nil))
+			for range 5 {
+				r.clock.advance(laneProbeMax)
+				time.Sleep(20 * time.Millisecond)
+			}
+			r.waitIdle()
+			if n := sends.Load(); n != 1 {
+				t.Errorf("answered %d times", n)
+			}
+			want := 1
+			if how == "killed before it was sent" {
+				want = 2 // nothing had left: the next process answers
+			}
+			if n := s.times(); n != want {
+				t.Errorf("run %d times, want %d", n, want)
+			}
+		})
+	}
+}
+
+// The session hands the request to a task as its time runs out, and then
+// finishes: one task has it, and gets the rest of the turn.
+func TestARequestThatBecameATaskAsItsSessionClosedHasOneOwner(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fallback %v", fallback), func(t *testing.T) {
+			o := &fakeOwner{late: map[string][]HarnessTurn{}}
+			r, h := timedOutRig(t, &timedOut{})
+			r.a.SetTaskOwner(o)
+			var fell atomic.Int32
+			var back Brain
+			if fallback {
+				back = &brainFunc{f: func(string) (string, []karmahelper.ToolCallRecord, error) { fell.Add(1); return "again", nil, nil }}
+			}
+			r.a.SetHarnessBrain(NewHarnessBrain(handsOver{}, "k", "agent", back))
+			e := says(operatorChat, "write the report")
+			r.send(e)
+			r.waitIdle()
+			eventually(t, "the task has the rest", func() bool { o.mu.Lock(); defer o.mu.Unlock(); return len(o.late) > 0 })
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			for _, x := range o.handoffs {
+				if x.Request.ID != e.ID {
+					t.Errorf("handed over as %q, which would be another task", x.Request.ID)
+				}
+			}
+			if fell.Load() != 0 || len(h.all()) != 0 || len(o.late) != 1 {
+				t.Errorf("the fallback ran %d times, told %q, late results %v", fell.Load(), h.all(), o.late)
+			}
+			if st := r.statuses([]bus.Event{e}); st[store.TurnFailed] != 0 {
+				t.Errorf("it is %v", st)
+			}
+		})
+	}
+}
+
+// handsOver has a task take the request while its session closes.
+type handsOver struct{}
+
+func (handsOver) Send(ctx context.Context, _, _, _ string) (HarnessTurn, error) {
+	RequestFrom(ctx).TakenBy("req-" + RequestFrom(ctx).ID)
+	go LateReplyFrom(ctx)(HarnessTurn{Available: true, Text: "I am on it"})
+	return HarnessTurn{TimedOut: true, Unsure: true}, errors.New("harness turn timed out after 10m")
+}

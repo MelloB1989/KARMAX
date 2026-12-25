@@ -8,6 +8,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/circle"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karma/models"
@@ -152,7 +153,18 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 
 	prompt := composeHarnessPrompt(dyn, userMessage, lent, withhold)
 
-	turn, err := h.send.Send(ctx, h.sessionKey, h.kind, prompt)
+	// With lanes: whether the turn was finished after the call gave up on it.
+	var finished atomic.Bool
+	send := ctx
+	if late := LateReplyFrom(ctx); lanes && late != nil {
+		send = WithLateReply(ctx, func(t HarnessTurn) {
+			if !t.Failed {
+				finished.Store(true)
+			}
+			late(t)
+		})
+	}
+	turn, err := h.send.Send(send, h.sessionKey, h.kind, prompt)
 	if err != nil || !turn.Available {
 		if err == nil {
 			err = fmt.Errorf("harness unavailable: %s", turn.Reason)
@@ -193,6 +205,11 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		// could not; the request continues as a task instead.
 		if turn.TimedOut && RequestFrom(ctx) != nil {
 			return "", nil, &unfinishedError{err}
+		}
+		// It was finished while its session closed, and that answer was said:
+		// the fallback would do all of it again.
+		if finished.Load() {
+			return "", nil, err
 		}
 		// Nothing left to answer with: the fallback would only start a
 		// process to fail in the same instant, and its "deadline exceeded"
