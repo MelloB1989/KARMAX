@@ -154,7 +154,7 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		if err == nil {
 			err = fmt.Errorf("harness unavailable: %s", turn.Reason)
 		}
-		if turn.Unsure && ctx.Err() != nil {
+		if turn.Unsure && (ctx.Err() != nil || other) {
 			err = &unsureError{err}
 		}
 		if h.fallback == nil || turn.NoFallback {

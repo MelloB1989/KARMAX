@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/sources/gchat"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -272,6 +273,9 @@ func (rt *KarmaxRuntime) replayLoopTriggers(ctx context.Context) {
 func (rt *KarmaxRuntime) replayBlocked(row store.LoopTrigger) (bool, string) {
 	trig, _ := triggerFromRow(row)
 	switch {
+	case row.Acted && circle.Gated():
+		rt.tellLoopActed(row.Loop, row.Key, row.Conversation, row.Asked)
+		return true, "its run had already acted, or may have"
 	case row.Acted:
 		// The loop tier never retries a run that has messaged somebody: the
 		// retry re-composes and sends again, in other words. Told instead.

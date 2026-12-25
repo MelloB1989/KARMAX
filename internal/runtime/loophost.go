@@ -602,7 +602,12 @@ func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.
 		// and does not also replay the message into a second one.
 		k.rt.setTriggerOwner(k.loopName, k.trigger, req.ID)
 	}
+	answered := func(bool) {}
+	if _, other := circleOf(ctx); other {
+		ctx, answered = k.asking(ctx)
+	}
 	out, calls, err := ag.ChatDetailed(ctx, k.howtoNote(ctx, task)+prompt, lent)
+	answered(ag.MayHaveActed(calls, err))
 	k.noteOwner(req)
 	if err != nil && req != nil && errors.Is(err, agent.ErrUnfinished) {
 		// The agent worked on it and could not finish, and no task could take
@@ -1399,14 +1404,14 @@ ACT. You are here to handle things, not to offer menus. If a routine action is c
 // passes "chat:<jid>" and this package never learns what a chat is — which is
 // the point: a use-case must not require a change to the kernel.
 func (k *loopKit) Session(key, kind string) loopkit.SessionHandle {
-	return &loopSession{rt: k.rt, loop: k.loopName, key: key, kind: kind, from: k.source(), whose: k.whose}
+	return &loopSession{rt: k.rt, loop: k.loopName, key: key, kind: kind, from: k.source(), whose: k.whose, kit: k}
 }
 
 // SessionIn is Session with a working directory and standing instructions the
 // workflow chooses.
 func (k *loopKit) SessionIn(key, kind, workdir, instructions string) loopkit.SessionHandle {
 	return &loopSession{
-		rt: k.rt, loop: k.loopName, key: key, kind: kind, from: k.source(), whose: k.whose,
+		rt: k.rt, loop: k.loopName, key: key, kind: kind, from: k.source(), whose: k.whose, kit: k,
 		workdir: workdir, instructions: instructions,
 	}
 }
@@ -1420,6 +1425,7 @@ type loopSession struct {
 	instructions string
 	from         memory.Source // the run's
 	whose        func(context.Context) context.Context
+	kit          *loopKit
 }
 
 func (s *loopSession) Send(ctx context.Context, text string) (string, bool, error) {
@@ -1436,7 +1442,12 @@ func (s *loopSession) Send(ctx context.Context, text string) (string, bool, erro
 	}
 	if c := circle.FromSource(ctx); !c.Own() && s.rt.circles != nil {
 		// A loop that answers a chat does it in that chat's session.
+		answered := func(bool) {}
+		if s.kit != nil {
+			ctx, answered = s.kit.asking(ctx)
+		}
 		turn, ran, err := s.rt.circles.send(ctx, "loop:"+s.loop, text, s.instructions+circleBrief(c), c)
+		answered(s.rt.mayHaveActed(s.kit, turn, err))
 		if !ran || err != nil {
 			return "", false, err // also ErrCantNow: never the fixed words as an answer
 		}

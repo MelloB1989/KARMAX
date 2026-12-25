@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -213,6 +214,17 @@ func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigg
 		}
 		return
 	}
+	if row, ok := rt.actedTrigger(l.Name, trigger); ok {
+		// A session of another circle acted for the run: the same rule.
+		rt.finishExecution(l.Name, executionID)
+		rt.finishTrigger(l.Name, trigger)
+		rt.tellLoopActed(l.Name, row.Key, row.Conversation, row.Asked)
+		rt.log.Error("loop failed after it may have acted; NOT retried", zap.String("loop", l.Name), zap.Error(runErr))
+		if err := rt.store.FinishLoopRun(runID, l.Name, "failed", msg, attempt, nil); err != nil {
+			rt.log.Warn("could not record loop failure", zap.String("loop", l.Name), zap.Error(err))
+		}
+		return
+	}
 	if wait, ok := rt.harnessWait(runErr); ok {
 		// Quota is not the loop's fault: wait for the window without spending an attempt; the floor of 1 keeps checkpoints.
 		t := time.Now().Add(wait)
@@ -249,6 +261,16 @@ func (rt *KarmaxRuntime) runLoopOn(parent context.Context, l loopkit.Loop, trigg
 	if err := rt.store.FinishLoopRun(runID, l.Name, status, msg, attempt, next); err != nil {
 		rt.log.Warn("could not record loop failure", zap.String("loop", l.Name), zap.Error(err))
 	}
+}
+
+// actedTrigger is the run's trigger when its run acted, with KARMAX_PEOPLE on.
+func (rt *KarmaxRuntime) actedTrigger(loop string, t loopkit.Trigger) (store.LoopTrigger, bool) {
+	key := triggerKey(loop, t)
+	if key == "" || !circle.Gated() {
+		return store.LoopTrigger{}, false
+	}
+	row, found, err := rt.store.GetLoopTrigger(key)
+	return row, err == nil && found && row.Acted
 }
 
 // harnessWait reports whether a failure is the harness being unavailable, and how long to wait for it.
