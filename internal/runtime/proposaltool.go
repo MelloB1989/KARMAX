@@ -463,6 +463,8 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 	}
 	reply := t.msg.replyTo != ""
 	switch {
+	case word == "yes" && !askedRecently(p):
+		return "", errNeedsCode{"it was asked more than two days ago"}
 	case word == "yes" && !shown.Whole:
 		return "", errNeedsCode{"not all of it was shown word for word"}
 	case reply && !shown.repliedTo(t.msg.replyTo):
@@ -648,7 +650,7 @@ func (t *proposalDecideTool) shownSince(p store.StoredProposal, chat string, wri
 	}
 	which := []string{p.ID}
 	for _, o := range waiting {
-		if o.ID == p.ID {
+		if o.ID == p.ID || !askedRecently(o) { // an old one takes its own code
 			continue
 		}
 		s, err := shownOf(t.store, o)
@@ -720,7 +722,7 @@ func (t *proposalListTool) Manifest() tools.ToolManifest {
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"status": {"type": "string", "enum": ["pending", "approved", "rejected", "withdrawn", "executed", "failed", "all"], "description": "Default pending."},
+				"status": {"type": "string", "enum": ["pending", "approved", "rejected", "withdrawn", "expired", "executed", "failed", "all"], "description": "Default pending."},
 				"older_than": {"type": "string", "description": "Only those raised at least this long ago, e.g. '36h' or '7d'."},
 				"newer_than": {"type": "string", "description": "Only those raised within this long, e.g. '24h' or '30d'."},
 				"limit": {"type": "integer", "description": "Most to return. Default 50, at most 200."},
@@ -746,7 +748,7 @@ func (t *proposalListTool) Execute(_ context.Context, in map[string]any) (tools.
 		status = "pending"
 	case "all":
 		status = ""
-	case "pending", "approved", "rejected", "withdrawn", "executed", "failed":
+	case "pending", "approved", "rejected", "withdrawn", "expired", "executed", "failed":
 	default:
 		return tools.ErrorResult(fmt.Errorf("unknown status %q (use pending, approved, rejected, withdrawn, executed, failed or all)", status)), nil
 	}
@@ -888,6 +890,10 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 		// No people.confirm: integration took it out (1899d35a); only the
 		// operator's own words confirm a handle (peoplecommand.go).
 		if decidedFirst(evt.ID) {
+			if rt.mirror != nil && proven() == nil {
+				own, _, _ := comms.OwnWords(decide.msg.text)
+				rt.mirror.dropOld(own)
+			}
 			decide.first(context.Background())
 		}
 		return []tools.Tool{decide, list}
