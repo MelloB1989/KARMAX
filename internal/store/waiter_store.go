@@ -121,6 +121,17 @@ func (s *Store) ResolveWaiter(id, eventID, resultJSON string) (bool, error) {
 // run is owned by a loop trigger like any message's.
 func ResumeEventID(waiterID string) string { return resumePrefix + waiterID }
 
+// WaiterOfResume is the waiter whose run a ResumeEventID names.
+func (s *Store) WaiterOfResume(eventID string) (Waiter, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	w, err := scanWaiter(s.queryRow(`SELECT `+waiterColumns+` FROM waiters WHERE id = ?`, strings.TrimPrefix(eventID, resumePrefix)))
+	if err == sql.ErrNoRows {
+		return Waiter{}, false, nil
+	}
+	return w, err == nil, err
+}
+
 // IsResumeEventID reports an id made by ResumeEventID.
 func IsResumeEventID(id string) bool { return strings.HasPrefix(id, resumePrefix) }
 
@@ -164,7 +175,10 @@ UPDATE waiters SET resolved_at = ?, result_json = ?, event_id = ? WHERE id = ? A
 INSERT OR IGNORE INTO loop_triggers (`+loopTriggerColumns+`)
 VALUES (?, ?, ?, ?, 'event', ?, 'pending', '', 0, 1, ?, ?, ?)`,
 		LoopTriggerKey(w.Loop, event), w.Loop, event, "event:"+event, string(raw), now, now, w.ExecutionID)
-	return err == nil, err
+	if err != nil {
+		return false, err
+	}
+	return true, nameExecutionTx(tx, w.Loop)
 }
 
 // WaiterResult returns a step's result once its waiter has resolved. The bool

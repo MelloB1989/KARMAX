@@ -122,6 +122,12 @@ func park(t *testing.T, rt *KarmaxRuntime, s *sender, l loopkit.Loop) (event str
 	return store.ResumeEventID(w[0].ID)
 }
 
+func onQueueStep(t *testing.T, f func(step string)) {
+	t.Helper()
+	was := stepHook.Swap(&f)
+	t.Cleanup(func() { stepHook.Store(was) })
+}
+
 // A woken run that finds its loop busy and a new message of the same chat both
 // wait, whichever came first, and each runs on its own execution.
 func TestAWokenRunAndANewMessageBothWait(t *testing.T) {
@@ -227,10 +233,8 @@ func TestALateQueuedNoteLeavesTheRetry(t *testing.T) {
 	s.setFail("m", true)
 	own(t, rt, inChat("m"))
 	holdLoop(t, rt)
-	old := queueStep
-	t.Cleanup(func() { queueStep = old })
 	var once sync.Once
-	queueStep = func(step string) {
+	onQueueStep(t, func(step string) {
 		if step == "queued" {
 			once.Do(func() {
 				freeLoop(t, rt, l)
@@ -240,7 +244,7 @@ func TestALateQueuedNoteLeavesTheRetry(t *testing.T) {
 				})
 			})
 		}
-	}
+	})
 	rt.runLoopDurable(context.Background(), l, inChat("m"), 1)
 	if got := triggerStatus(t, rt, l.Name, "m").Status; got != store.LoopTriggerRetry {
 		t.Fatalf("after the late note the message is %q", got)

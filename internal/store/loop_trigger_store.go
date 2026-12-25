@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Loop triggers: the event a loop was woken by, owned until its run ends.
@@ -99,7 +101,20 @@ func (s *Store) SetLoopTriggerStatus(key, status string, attempt bool) error {
 func (s *Store) BeginLoopTrigger(key string, attempt int, execution string) (shared string, begun bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := scanLoopTrigger(s.queryRow(`SELECT `+loopTriggerColumns+` FROM loop_triggers WHERE trigger_key = ?`, key))
+	tx, err := s.begin()
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback()
+	shared, begun, err = beginTriggerTx(tx, key, attempt, execution)
+	if err != nil || !begun {
+		return "", false, err
+	}
+	return shared, true, tx.Commit()
+}
+
+func beginTriggerTx(tx *Tx, key string, attempt int, execution string) (shared string, begun bool, err error) {
+	t, err := scanLoopTrigger(tx.QueryRow(`SELECT `+loopTriggerColumns+` FROM loop_triggers WHERE trigger_key = ?`, key))
 	if err == sql.ErrNoRows {
 		return "", true, nil
 	}
@@ -111,10 +126,79 @@ func (s *Store) BeginLoopTrigger(key string, attempt int, execution string) (sha
 	}
 	if t.Execution != "" {
 		execution = t.Execution
+	} else if execution == "" && t.Attempts > 0 {
+		if execution, err = unnamedExecutionTx(tx, t); err != nil {
+			return "", false, err
+		}
 	}
-	_, err = s.exec(`UPDATE loop_triggers SET status = ?, attempts = attempts + 1, execution = ?, updated_at = ? WHERE trigger_key = ?`,
-		LoopTriggerRunning, execution, time.Now(), key)
-	return execution, err == nil, err
+	if execution == "" {
+		execution = uuid.New().String()
+	}
+	if _, err := tx.Exec(`UPDATE loop_triggers SET status = ?, attempts = attempts + 1, execution = ?, updated_at = ? WHERE trigger_key = ?`,
+		LoopTriggerRunning, execution, time.Now(), key); err != nil {
+		return "", false, err
+	}
+	return execution, true, nameExecutionTx(tx, t.Loop)
+}
+
+// unnamedExecutionTx is the execution of a trigger a release from before rows
+// kept their own began: the loop's, when it is no other trigger's and no later
+// message of the loop was begun by that release too, for the last to begin is
+// the one the loop's names.
+func unnamedExecutionTx(tx *Tx, t LoopTrigger) (string, error) {
+	id, free, err := loopExecutionTx(tx, t.Loop)
+	if err != nil || !free {
+		return "", err
+	}
+	var later int
+	err = tx.QueryRow(`SELECT COUNT(*) FROM loop_triggers
+WHERE loop_name = ? AND trigger_key <> ? AND status <> 'done' AND attempts > 0 AND execution = '' AND created_at > ?`,
+		t.Loop, t.Key, t.CreatedAt).Scan(&later)
+	if err != nil || later > 0 {
+		return "", err
+	}
+	return id, nil
+}
+
+// loopExecutionTx is the execution loop_state names, and whether it is no
+// trigger's: a run no message triggered began it, or an older release did.
+func loopExecutionTx(tx *Tx, loop string) (id string, free bool, err error) {
+	var got sql.NullString
+	if err := tx.QueryRow(`SELECT execution_id FROM loop_state WHERE loop = ?`, loop).Scan(&got); err != nil && err != sql.ErrNoRows {
+		return "", false, err
+	}
+	if got.String == "" {
+		return "", false, nil
+	}
+	var owned int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM loop_triggers WHERE loop_name = ? AND execution = ?`, loop, got.String).Scan(&owned); err != nil {
+		return "", false, err
+	}
+	return got.String, owned == 0, nil
+}
+
+// nameExecutionTx keeps loop_state naming the execution of the loop's oldest
+// message still under way. This release reads it from the message's own row;
+// the one before knows only loop_state, and repeats finished steps without it.
+// The execution of a run no message triggered stays: it has no other place.
+func nameExecutionTx(tx *Tx, loop string) error {
+	if _, free, err := loopExecutionTx(tx, loop); err != nil || free {
+		return err
+	}
+	var id string
+	err := tx.QueryRow(`SELECT execution FROM loop_triggers
+WHERE loop_name = ? AND status <> 'done' AND attempts > 0 AND execution <> '' ORDER BY created_at, trigger_key LIMIT 1`, loop).Scan(&id)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	return setExecutionTx(tx, loop, id)
+}
+
+func setExecutionTx(tx *Tx, loop, id string) error {
+	_, err := tx.Exec(`
+INSERT INTO loop_state (loop, execution_id) VALUES (?, ?)
+ON CONFLICT(loop) DO UPDATE SET execution_id = excluded.execution_id`, loop, id)
+	return err
 }
 
 // QueueLoopTrigger marks a trigger as waiting for its loop to run the given

@@ -354,9 +354,7 @@ func TestAMessageQueuedAsTheLoopEndsRunsOnceAndCloses(t *testing.T) {
 				return rt.store.ReleaseLoopLease(l.Name, "test") == nil
 			}
 			var once sync.Once
-			old := queueStep
-			t.Cleanup(func() { queueStep = old })
-			queueStep = func(step string) {
+			onQueueStep(t, func(step string) {
 				if step != at {
 					return
 				}
@@ -370,7 +368,7 @@ func TestAMessageQueuedAsTheLoopEndsRunsOnceAndCloses(t *testing.T) {
 					}
 					time.Sleep(50 * time.Millisecond) // the end of a run empties the queue
 				})
-			}
+			})
 			for _, id := range []string{"first", "second"} {
 				if err := rt.deliverToLoops(context.Background(), []string{l.Name}, sourceEvent(id, "gchat", "me@example.com/spaces/"+id, nil)); err != nil {
 					t.Fatal(err)

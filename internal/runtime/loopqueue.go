@@ -41,7 +41,12 @@ const maxPendingPerLoop = 256
 type pendingTriggers struct {
 	mu     sync.Mutex
 	byLoop map[string]map[string]queuedRun
-	order  map[string][]string
+	added  int
+
+	// start is held from choosing the run to start next until it has its
+	// loop's lease or is back in the queue. A run that ends asks for the next
+	// one under it, so none is out of sight when it does.
+	start sync.Mutex
 
 	// quiet holds the conversations waiting to go quiet (startWhenQuiet).
 	quiet map[string]*quietWait
@@ -56,11 +61,23 @@ type queuedRun struct {
 	attempt   int
 	execution string
 	at        time.Time // when its trigger was recorded
+	// since and nth are its place: its conversation has waited since the first
+	// trigger of it that is still unanswered.
+	since time.Time
+	nth   int
+	fresh bool // has not waited yet
+}
+
+func (r queuedRun) before(o queuedRun) bool {
+	if !r.since.Equal(o.since) {
+		return r.since.Before(o.since)
+	}
+	return r.nth < o.nth
 }
 
 // waitingRun is a run as the queue keeps it.
 func (rt *KarmaxRuntime) waitingRun(loop string, t loopkit.Trigger, attempt int, execution string) queuedRun {
-	r := queuedRun{Trigger: t, attempt: attempt, execution: execution, at: time.Now()}
+	r := queuedRun{Trigger: t, attempt: attempt, execution: execution, at: time.Now(), fresh: true}
 	if key := triggerKey(loop, t); key != "" && rt.store != nil {
 		if row, found, err := rt.store.GetLoopTrigger(key); err == nil && found {
 			r.at = row.CreatedAt
@@ -90,7 +107,6 @@ type quietWait struct {
 func newPendingTriggers() *pendingTriggers {
 	return &pendingTriggers{
 		byLoop: make(map[string]map[string]queuedRun),
-		order:  make(map[string][]string),
 		quiet:  make(map[string]*quietWait),
 		clock:  time.Now,
 		after: func(d time.Duration, f func()) func() {
@@ -186,53 +202,84 @@ func (p *pendingTriggers) dropQuiet(loop, key string) {
 // kept. Of two triggers for one conversation the later recorded stays, whichever
 // asks last: finishing it closes the earlier one, and not the reverse.
 func (p *pendingTriggers) add(loop string, r queuedRun) bool {
-	key := conversationOf(r.Trigger)
-
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if _, already := p.byLoop[loop][conversationOf(r.Trigger)]; !already && len(p.byLoop[loop]) >= maxPendingPerLoop {
+		return false
+	}
+	p.added++
+	r.since, r.nth = r.at, p.added
+	p.put(loop, r)
+	return true
+}
 
+// put is add for a run that has its place, which it brings to its conversation.
+func (p *pendingTriggers) put(loop string, r queuedRun) {
 	queue, ok := p.byLoop[loop]
 	if !ok {
 		queue = make(map[string]queuedRun)
 		p.byLoop[loop] = queue
 	}
+	key := conversationOf(r.Trigger)
 	if have, already := queue[key]; already {
+		first := have
+		if r.before(have) {
+			first = r
+		}
 		if have.at.After(r.at) {
-			return true
+			r = have
 		}
-	} else {
-		if len(queue) >= maxPendingPerLoop {
-			return false
-		}
-		p.order[loop] = append(p.order[loop], key)
+		r.since, r.nth = first.since, first.nth
 	}
 	// Latest wins: the newer message is the one worth answering, and the pass
 	// re-reads the thread anyway.
 	queue[key] = r
-	return true
 }
 
-// take removes and returns everything waiting for a loop, oldest conversation
-// first so a chat that has waited longest is not starved by a busier one.
-func (p *pendingTriggers) take(loop string) []queuedRun {
+// next removes and returns the run that has waited longest for a loop, so a
+// chat is not starved by a busier one.
+func (p *pendingTriggers) next(loop string) (queuedRun, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
-	queue := p.byLoop[loop]
-	if len(queue) == 0 {
-		delete(p.byLoop, loop)
-		delete(p.order, loop)
-		return nil
-	}
-	out := make([]queuedRun, 0, len(queue))
-	for _, key := range p.order[loop] {
-		if t, ok := queue[key]; ok {
-			out = append(out, t)
+	var oldest queuedRun
+	found := ""
+	for key, r := range p.byLoop[loop] {
+		if found == "" || r.before(oldest) {
+			oldest, found = r, key
 		}
 	}
-	delete(p.byLoop, loop)
-	delete(p.order, loop)
-	return out
+	if found == "" {
+		return queuedRun{}, false
+	}
+	delete(p.byLoop[loop], found)
+	if len(p.byLoop[loop]) == 0 {
+		delete(p.byLoop, loop)
+	}
+	return oldest, true
+}
+
+// putBack returns a run whose loop is busy to its place. Everything in the
+// loop's queue has waited now.
+func (p *pendingTriggers) putBack(loop string, r queuedRun) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.put(loop, r)
+	for key, r := range p.byLoop[loop] {
+		r.fresh = false
+		p.byLoop[loop][key] = r
+	}
+}
+
+// take removes and returns everything waiting for a loop, oldest first.
+func (p *pendingTriggers) take(loop string) []queuedRun {
+	var out []queuedRun
+	for {
+		r, ok := p.next(loop)
+		if !ok {
+			return out
+		}
+		out = append(out, r)
+	}
 }
 
 // waiting reports how many conversations are queued, for the status view.
@@ -301,36 +348,65 @@ func payloadString(p map[string]any, field string) string {
 	return s
 }
 
-// drainPending runs whatever queued up while a loop held the lease.
-//
-// Recursion is deliberate and safe: each drained trigger takes the lease in
-// turn, and anything arriving during THAT run queues behind it again. The
-// queue is emptied before the runs start, so a loop that is permanently busy
-// cannot build a chain that never unwinds.
+// drainPending starts the run that has waited longest for a loop, now that it
+// is free. The end of that run starts the next, so they keep their order.
 func (rt *KarmaxRuntime) drainPending(parent context.Context, l loopkit.Loop) {
-	waiting := rt.pending.take(l.Name)
-	if len(waiting) == 0 {
-		return
-	}
 	if parent.Err() != nil {
-		rt.log.Warn("dropping queued events because the daemon is shutting down",
-			zap.String("loop", l.Name), zap.Int("events", len(waiting)))
+		rt.pending.start.Lock()
+		waiting := rt.pending.take(l.Name)
+		rt.pending.start.Unlock()
+		if len(waiting) > 0 {
+			rt.log.Warn("dropping queued events because the daemon is shutting down",
+				zap.String("loop", l.Name), zap.Int("events", len(waiting)))
+		}
 		return
 	}
-	rt.log.Info("running events that arrived while the loop was busy",
-		zap.String("loop", l.Name), zap.Int("events", len(waiting)))
+	go rt.startOldest(parent, l)
+}
 
-	for _, r := range waiting {
-		t := r.Trigger
+// startOldest runs whatever has waited longest for a loop, to its end. False
+// when nothing waits or the loop is busy: then the run that has it starts the
+// next as it ends.
+func (rt *KarmaxRuntime) startOldest(parent context.Context, l loopkit.Loop) bool {
+	for {
+		rt.pending.start.Lock()
+		r, ok := rt.pending.next(l.Name)
+		if !ok {
+			rt.pending.start.Unlock()
+			return false
+		}
 		// Waiting behind long runs can age a message past the point where
 		// answering it helps anyone.
-		if queuedTooLong(t) {
+		if !r.fresh && queuedTooLong(r.Trigger) {
+			rt.pending.start.Unlock()
 			rt.log.Warn("dropped a queued event that went stale while waiting",
-				zap.String("loop", l.Name), zap.String("conversation", conversationOf(t)))
-			rt.markTrigger(l.Name, t, store.LoopTriggerDone, false)
+				zap.String("loop", l.Name), zap.String("conversation", conversationOf(r.Trigger)))
+			rt.markTrigger(l.Name, r.Trigger, store.LoopTriggerDone, false)
 			continue
 		}
-		go rt.runLoopOn(parent, l, t, r.attempt, r.execution)
+		run, began := rt.beginRun(l, r)
+		if began == loopBusy {
+			rt.pending.putBack(l.Name, r)
+		}
+		rt.pending.start.Unlock()
+		switch began {
+		case loopBusy:
+			return false
+		case runOver:
+			rt.log.Info("not running a trigger that was handled while it waited",
+				zap.String("loop", l.Name), zap.String("conversation", conversationOf(r.Trigger)))
+			continue
+		}
+		rt.finishRun(parent, l, r, run)
+		return true
+	}
+}
+
+// queueRow puts a recorded trigger in its loop's queue for its next attempt,
+// without starting it.
+func (rt *KarmaxRuntime) queueRow(row store.LoopTrigger, t loopkit.Trigger) {
+	if rt.pending.add(row.Loop, queuedRun{Trigger: t, attempt: row.Attempts + 1, at: row.CreatedAt}) {
+		rt.noteQueued(row.Loop, t, row.Attempts+1)
 	}
 }
 

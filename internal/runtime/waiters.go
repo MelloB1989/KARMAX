@@ -72,6 +72,7 @@ func (rt *KarmaxRuntime) resolveWaiters(ctx context.Context, eventID, kind strin
 		if err != nil || !won {
 			continue
 		}
+		queueStep("resolved")
 		rt.log.Info("resuming a run that was waiting",
 			zap.String("loop", w.Loop), zap.String("event", kind))
 		rt.resumeWaiter(ctx, w, payload)

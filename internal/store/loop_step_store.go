@@ -70,13 +70,51 @@ ON CONFLICT(loop) DO UPDATE SET execution_id = excluded.execution_id`,
 	return err
 }
 
-// EndLoopExecution forgets the loop's execution if it is still this one:
-// another run's is not this run's to end.
+// EndLoopExecution ends an execution in one step: its trigger closes, its
+// steps go, and the loop no longer names it. A stop between the first two
+// would replay the trigger without them, and do them again.
 func (s *Store) EndLoopExecution(loop, executionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.exec(`UPDATE loop_state SET execution_id = '' WHERE loop = ? AND execution_id = ?`, loop, executionID)
-	return err
+	tx, err := s.begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE loop_triggers SET status = 'done', updated_at = ? WHERE loop_name = ? AND execution = ? AND status <> 'done'`,
+		time.Now(), loop, executionID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM loop_steps WHERE execution_id = ?`, executionID); err != nil {
+		return err
+	}
+	if err := releaseExecutionTx(tx, loop, executionID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ParkLoopExecution stops the loop naming an execution that waits for an
+// event: its waiter keeps it, with its steps.
+func (s *Store) ParkLoopExecution(loop, executionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := releaseExecutionTx(tx, loop, executionID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func releaseExecutionTx(tx *Tx, loop, executionID string) error {
+	if _, err := tx.Exec(`UPDATE loop_state SET execution_id = '' WHERE loop = ? AND execution_id = ?`, loop, executionID); err != nil {
+		return err
+	}
+	return nameExecutionTx(tx, loop)
 }
 
 // LoopExecution returns the execution a loop is part-way through, or "".

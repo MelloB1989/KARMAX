@@ -71,6 +71,7 @@ func (rt *KarmaxRuntime) deliverToLoops(ctx context.Context, loops []string, t l
 			start = append(start, l)
 		}
 	}
+	queueStep("owned")
 	for _, l := range start {
 		rt.startWhenQuiet(ctx, l, t)
 	}
@@ -245,6 +246,7 @@ func (rt *KarmaxRuntime) replayLoopTriggers(ctx context.Context) {
 		rt.log.Warn("could not read the loop triggers the daemon died with", zap.Error(err))
 		return
 	}
+	start := map[string]loopkit.Loop{}
 	for _, row := range open {
 		l, ok := rt.loopkitLoops[row.Loop]
 		if !ok {
@@ -257,7 +259,10 @@ func (rt *KarmaxRuntime) replayLoopTriggers(ctx context.Context) {
 			_ = rt.store.SetLoopTriggerStatus(row.Key, store.LoopTriggerDone, false)
 			continue
 		}
-		trig, err := triggerFromRow(row)
+		trig, held, err := rt.replayedTrigger(row)
+		if held {
+			continue
+		}
 		if err != nil {
 			rt.log.Warn("a loop trigger is unreadable", zap.String("loop", row.Loop), zap.Error(err))
 			_ = rt.store.SetLoopTriggerStatus(row.Key, store.LoopTriggerDone, false)
@@ -265,8 +270,41 @@ func (rt *KarmaxRuntime) replayLoopTriggers(ctx context.Context) {
 		}
 		rt.log.Info("replaying an event a loop never finished with",
 			zap.String("loop", row.Loop), zap.String("event", row.EventID), zap.Int("attempt", row.Attempts+1))
-		go rt.runLoopDurable(ctx, l, trig, row.Attempts+1)
+		rt.queueRow(row, trig)
+		start[l.Name] = l
 	}
+	// All of them wait before any starts, so the oldest is first.
+	for _, l := range start {
+		go rt.startOldest(ctx, l)
+	}
+}
+
+// replayedTrigger is triggerFromRow for a run about to start. A run woken from
+// a wait is whose its waiter says; held means nobody has said yet, and the
+// operator starts it (parked.go).
+func (rt *KarmaxRuntime) replayedTrigger(row store.LoopTrigger) (t loopkit.Trigger, held bool, err error) {
+	t, err = triggerFromRow(row)
+	if err != nil || !circle.Gated() || !store.IsResumeEventID(row.EventID) {
+		return t, false, err
+	}
+	w, found, err := rt.store.WaiterOfResume(row.EventID)
+	if err != nil {
+		rt.log.Error("could not read whose a woken run is; it stays parked", zap.String("loop", row.Loop), zap.Error(err))
+		return t, true, nil
+	}
+	if !found {
+		return t, false, fmt.Errorf("the wait that woke it is gone")
+	}
+	if w.Circle == "" {
+		if _, err := rt.store.SetWaiterCircle(w.ID, "", store.WaiterHeld); err != nil {
+			rt.log.Error("could not park a run that waited", zap.String("loop", w.Loop), zap.Error(err))
+		}
+	}
+	if w.Circle == "" || w.Circle == store.WaiterHeld {
+		return t, true, nil
+	}
+	t.Payload[bus.PayloadRun] = w.Circle
+	return t, false, nil
 }
 
 // replayBlocked reports whether a recorded trigger must not be replayed.
@@ -318,12 +356,16 @@ func (rt *KarmaxRuntime) retryLoopTriggers(ctx context.Context, l loopkit.Loop) 
 			_ = rt.store.SetLoopTriggerStatus(row.Key, store.LoopTriggerDone, false)
 			continue
 		}
-		trig, err := triggerFromRow(row)
+		trig, held, err := rt.replayedTrigger(row)
+		if held {
+			continue
+		}
 		if err != nil {
 			_ = rt.store.SetLoopTriggerStatus(row.Key, store.LoopTriggerDone, false)
 			continue
 		}
-		go rt.runLoopDurable(ctx, l, trig, row.Attempts+1)
+		rt.queueRow(row, trig)
 	}
+	go rt.startOldest(ctx, l)
 	return true
 }

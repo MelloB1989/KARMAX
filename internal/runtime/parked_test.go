@@ -327,6 +327,12 @@ func TestARunThatWaitedFromBeforeIsHeldWithItsResult(t *testing.T) {
 	if got := parkedKinds(t, rt); got != "timer job task wait" || len(seen) != 0 {
 		t.Fatalf("parked %q, ran %d", got, len(seen))
 	}
+	// Nor does a restart start it, though its trigger is open.
+	rt.replayLoopTriggers(t.Context())
+	time.Sleep(100 * time.Millisecond)
+	if got := parkedKinds(t, rt); got != "timer job task wait" || len(seen) != 0 {
+		t.Fatalf("after a restart: parked %q, ran %d", got, len(seen))
+	}
 	if err := rt.unpark(Parked{Kind: parkedWait, ID: "w1"}); err != nil {
 		t.Fatal(err)
 	}
