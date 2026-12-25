@@ -697,7 +697,7 @@ func request(ctx context.Context, items []*item) error {
 	if !items[0].forget {
 		docs := make([]datedMemory, len(items))
 		for i, it := range items {
-			docs[i] = datedMemory{it.m, it.occurred}
+			docs[i] = datedMemory{it.m, it.occurred, hasEdit(it.send)}
 		}
 		return g.putAll(ctx, docs)
 	}

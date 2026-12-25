@@ -288,7 +288,10 @@ func (o *outbox) row(namespace, agentID, kind, path string, e MemoryEntry, was [
 		if e.Role == roleEdit {
 			// The fact it rewords was never stored, so it brings the rest too.
 			full := u.entry
-			full.Content, full.Source, full.OccurredAt = e.Content, e.Source, e.OccurredAt
+			full.Content, full.Source = e.Content, e.Source
+			if !e.OccurredAt.IsZero() {
+				full.OccurredAt, full.DayOnly = e.OccurredAt, e.DayOnly
+			}
 			e, later.entry = full, full
 		}
 	}
@@ -437,13 +440,14 @@ func (o *outbox) over(g *gitloomBackend, path string, existing *gitloom.StoredMe
 // result is a document with no fact left in it.
 func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time.Location) (gitloom.NewMemory, time.Time) {
 	var doc *gitloom.StoredMemory
-	supersedes := ""
+	supersedes, edits := "", false
 	if existing != nil {
 		c := *existing
 		doc = &c
 	}
 	for _, r := range rows {
 		if !r.adds() {
+			edits = true
 			if doc != nil {
 				doc.Content, _ = removeFacts(doc.Content, r.takes(doc.OccurredAt))
 				if strings.TrimSpace(doc.Content) == "" {
@@ -462,8 +466,15 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 			supersedes = m.Supersedes
 		}
 		if r.entry.Role == roleEdit {
+			edits = true
 			// Only the words change: the rest is the document's own.
 			m.Tags, m.Cues, m.Confidence = nil, nil, 0
+			if doc != nil {
+				merged, occurred := foldEdit(doc, m, r, loc)
+				got := asStored(merged, occurred, time.Now())
+				doc = &got
+				continue
+			}
 		}
 		at := EventTime(r.entry)
 		var got gitloom.StoredMemory
@@ -472,9 +483,6 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 			got = asStored(m, at, time.Now())
 		} else {
 			merged, occurred, _ := foldOnto(doc, m, at, loc, r.was, r.entry.Source)
-			if r.Kind == rowWhole {
-				merged.Content = m.Content
-			}
 			got = asStored(merged, occurred, time.Now())
 		}
 		doc = &got
@@ -486,6 +494,12 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 		Confidence: doc.Confidence, TTL: ttlLeft(doc.ExpiresAt), Supersedes: supersedes}
 	if !doc.OccurredAt.IsZero() {
 		m.OccurredAt = gitloom.At(doc.OccurredAt)
+		if slices.ContainsFunc(rows, func(r row) bool { return r.adds() && r.entry.DayOnly && r.entry.OccurredAt.Equal(doc.OccurredAt) }) {
+			m.OccurredAt = gitloom.Day(doc.OccurredAt.UTC().Date())
+		} else if edits && existing != nil && existing.OccurredAt.Equal(doc.OccurredAt) && existing.OccurredSource+existing.OccurredPrecision != "" {
+			// Left out, the store keeps how it knows the date and how exactly.
+			m.OccurredAt = gitloom.When{}
+		}
 	}
 	return m, doc.OccurredAt
 }
@@ -973,7 +987,7 @@ func (o *outbox) post(ctx context.Context, g *gitloomBackend, due store.MemoryOu
 			return false, err
 		}
 	}
-	err = g.putOrForget(ctx, m, occurred)
+	err = g.putOrForget(ctx, m, occurred, hasEdit(send))
 	if !bundle || err == nil || unknown(err) {
 		o.posts = append(o.posts, o.now())
 	}
@@ -1010,9 +1024,9 @@ func (o *outbox) post(ctx context.Context, g *gitloomBackend, due store.MemoryOu
 }
 
 // putOrForget writes a document, or removes one with no fact left in it.
-func (g *gitloomBackend) putOrForget(ctx context.Context, m gitloom.NewMemory, occurred time.Time) error {
+func (g *gitloomBackend) putOrForget(ctx context.Context, m gitloom.NewMemory, occurred time.Time, edited bool) error {
 	if strings.TrimSpace(m.Content) != "" {
-		return g.put(ctx, m, occurred)
+		return g.putAll(ctx, []datedMemory{{m, occurred, edited}})
 	}
 	err := g.client.Forget(ctx, []string{m.Path}, &gitloom.WriteOptions{Namespace: g.cfg.Namespace})
 	if err != nil && !isAbsent(err) {
@@ -1460,7 +1474,9 @@ func (m *Manager) forgetQueued(ctx context.Context, g *gitloomBackend, out *outb
 // queuedTarget is the document a handle is in and the facts it names there.
 // path is empty when they cannot be told apart by their text.
 func (m *Manager) queuedTarget(ctx context.Context, g *gitloomBackend, out *outbox, handle string) (path string, was []string, err error) {
-	if r, ok, err := out.byID(handle); err != nil {
+	if out == nil {
+		// Nothing is queued, and so no handle is a row's.
+	} else if r, ok, err := out.byID(handle); err != nil {
 		return "", nil, err
 	} else if ok && r.empty() {
 		e, err := g.savedAs(ctx, r)

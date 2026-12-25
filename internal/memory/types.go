@@ -25,6 +25,9 @@ type MemoryEntry struct {
 	// OccurredAt is when what the memory is about happened, when that differs
 	// from when it was recorded. Zero means CreatedAt.
 	OccurredAt time.Time `json:"occurred_at,omitempty"`
+	// DayOnly says OccurredAt is a calendar day: noon UTC on it, as the store
+	// holds one.
+	DayOnly bool `json:"day_only,omitempty"`
 	// Source is where the memory came from. Every writer sets it: see SourceOf,
 	// SourceFrom and Internal. Without one it is the operator's only.
 	Source Source `json:"source,omitzero"`

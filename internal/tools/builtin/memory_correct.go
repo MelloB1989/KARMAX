@@ -27,12 +27,13 @@ type MemoryCorrectTool struct {
 func (t *MemoryCorrectTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
 		Name: "memory.correct", StartsNothing: true,
-		Description: "Replace a long-term memory that is wrong or out of date with its correction, in one step. Pass the memory's 'id' as memory.retrieve shows it (a section id, file.md#..., names one fact) and the full corrected fact as 'content', standalone and dated. Use it whenever the operator says a remembered fact is wrong or has changed.",
+		Description: "Replace a long-term memory that is wrong or out of date with its correction, in one step. Pass the memory's 'id' as memory.retrieve shows it (a section id, file.md#..., names one fact) and the full corrected fact as 'content', standalone and dated. Use it whenever the operator says a remembered fact is wrong or has changed. The memory stays about the date it was about, with its tags and where it came from; give 'date' only if that date itself was wrong, or if what changed is a new event.",
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"id": {"type": "string", "description": "The memory to correct, exactly as memory.retrieve shows it."},
-				"content": {"type": "string", "description": "The corrected fact, standalone: who, what, and when."}
+				"content": {"type": "string", "description": "The corrected fact, standalone: who, what, and when."},
+				"date": {"type": "string", "description": "Optional: the right date, YYYY-MM-DD or an RFC 3339 time. Leave it out when only the words were wrong: the date is kept."}
 			},
 			"required": ["id", "content"]
 		}`),
@@ -46,7 +47,15 @@ func (t *MemoryCorrectTool) Execute(ctx context.Context, input map[string]any) (
 	if id == "" || content == "" {
 		return tools.ErrorResult(fmt.Errorf("provide the memory 'id' and the corrected 'content'")), nil
 	}
-	replaced, err := t.MemoryMgr.Correct(ctx, id, content)
+	var about memory.Date
+	if raw, given := input["date"]; given && raw != nil {
+		var err error
+		s, _ := raw.(string)
+		if about, err = memory.ParseDate(s); err != nil {
+			return tools.ErrorResult(fmt.Errorf("date: %w", err)), nil
+		}
+	}
+	replaced, err := t.MemoryMgr.CorrectOn(ctx, id, content, about)
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("correct memory %s: %w", id, err)), nil
 	}
