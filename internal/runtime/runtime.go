@@ -1712,6 +1712,9 @@ func (rt *KarmaxRuntime) giveToAgent(a *agent.Agent, evt bus.Event) error {
 	if rt.delegationToTask(evt) {
 		return nil
 	}
+	// Deciding who acts may take a while; a turn of the same chat waits for it.
+	decided := a.Coming(evt)
+	defer decided()
 	if !rt.workActs(a, evt) {
 		// The matter's owner has it (workone.go): no turn here.
 		return nil

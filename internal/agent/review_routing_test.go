@@ -43,7 +43,7 @@ func neverMore(t *testing.T, r *laneRig, n int) {
 	t.Helper()
 	time.Sleep(150 * time.Millisecond)
 	if got := r.session.turns(); len(got) != n {
-		t.Fatalf("%d turns, want %d:\n%s", len(got), n, got[len(got)-1])
+		t.Fatalf("%d turns, want %d:\n%s", len(got), n, strings.Join(got, "\n"))
 	}
 }
 
@@ -75,7 +75,7 @@ func TestAMessageOnAnotherItemGoesItsOwnWay(t *testing.T) {
 	release()
 	neverMore(t, r, 1)
 	routed()
-	if got := r.waitTurns(3); strings.Contains(got[1], "the third") || !strings.Contains(got[2], "the third") {
+	if got := r.waitTurns(3); strings.Contains(own(got[1]), "the third") || !strings.Contains(own(got[2]), "the third") {
 		t.Fatalf("shared a turn:\n%s", got[1])
 	}
 	r.waitIdle()
@@ -96,10 +96,49 @@ func TestAWaitForRoutingEnds(t *testing.T) {
 	r.clock.advance(1900 * time.Millisecond)
 	neverMore(t, r, 2)
 	r.clock.advance(200 * time.Millisecond)
-	if got := r.waitTurns(3); !strings.Contains(got[2], "the second") || strings.Contains(got[2], "the third") {
+	if got := r.waitTurns(3); !strings.Contains(got[2], "the second") || strings.Contains(own(got[2]), "the third") {
 		t.Fatalf("after the quiet time:\n%s", got[2])
 	}
 	routed()
 	r.waitTurns(4)
 	r.waitIdle()
+}
+
+// The router has it and is still deciding who acts on it: the lane has not
+// seen it, and its chat's turn waits all the same.
+func TestATurnWaitsForAMessageNotYetInItsLane(t *testing.T) {
+	for _, sent := range []bool{true, false} {
+		r := laneAgent(t, "2s", nil)
+		second, third := posted("friend", "the second"), posted("friend", "the third")
+		r.send(second)
+		r.waitScreened(1)
+		r.clock.advance(1500 * time.Millisecond)
+		decided := r.a.Coming(third)
+		other := r.a.Coming(posted("somebody", "elsewhere"))
+		r.clock.advance(600 * time.Millisecond)
+		neverMore(t, r, 0)
+		if sent {
+			r.send(third)
+			r.waitScreened(2)
+		}
+		decided()
+		r.clock.advance(2 * time.Second)
+		if got := r.waitTurns(1); strings.Contains(own(got[0]), "the third") != sent {
+			t.Fatalf("sent %v:\n%s", sent, got[0])
+		}
+		other()
+		r.waitIdle()
+		neverMore(t, r, 1)
+	}
+}
+
+// Nor does it wait for one whose placing never ends.
+func TestAMessageNeverDecidedHoldsNothingUp(t *testing.T) {
+	r := laneAgent(t, "2s", nil)
+	r.send(posted("friend", "the second"))
+	r.waitScreened(1)
+	r.clock.advance(1500 * time.Millisecond)
+	defer r.a.Coming(posted("friend", "the third"))()
+	r.clock.advance(2100 * time.Millisecond)
+	r.waitTurns(1)
 }

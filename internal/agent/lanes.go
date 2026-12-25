@@ -279,6 +279,7 @@ type lanes struct {
 	mu      sync.Mutex
 	queues  map[string]*laneQueue
 	known   map[string]*waiting
+	coming  []*waiting // announced, and not here yet (lanecoming.go)
 	asks    []*sessionAsk
 	current *turnBatch // the turn holding the session
 	busy    bool       // the session is taken, by current or by an ask
@@ -639,7 +640,13 @@ func (l *lanes) drop(q *laneQueue) {
 // one party, as much as one turn may hold.
 func (q *laneQueue) ready() []*waiting {
 	var room turnRoom
+	item := ""
 	for i, w := range q.events {
+		if item == "" {
+			item = w.item
+		} else if w.item != "" && w.item != item && revisionOf(w.evt).Kind == comms.RevisionNew {
+			return q.events[:i] // other work: a turn of its own
+		}
 		if head := q.events[0]; !w.screened || w.party != head.party || w.part != head.part ||
 			(i > 0 && (w.solo() || head.solo())) || !room.take(w) {
 			return q.events[:i]
@@ -677,16 +684,20 @@ func (l *lanes) due(q *laneQueue, ready []*waiting) time.Time {
 	if l.cfg.Quiet < time.Millisecond { // none: KARMAX_COALESCE=1ns in tests, as 0 is off
 		return first
 	}
+	at, limit := q.events[len(q.events)-1].at.Add(l.cfg.Quiet), first.Add(l.cfg.MaxWait)
 	for _, w := range q.events {
 		if w.screened && (w.operator || w.urgent) {
-			return first
+			at = first
+			break
 		}
 	}
-	quiet, limit := q.events[len(q.events)-1].at.Add(l.cfg.Quiet), first.Add(l.cfg.MaxWait)
-	if limit.Before(quiet) {
+	if more := l.moreComing(q, ready); more.After(at) {
+		at = more
+	}
+	if limit.Before(at) {
 		return limit
 	}
-	return quiet
+	return at
 }
 
 // Ranks, best first.
