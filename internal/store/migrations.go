@@ -1223,6 +1223,15 @@ var migrations = []string{
 	// finished steps. loop_state holds one per loop, which another message's
 	// run overwrites.
 	`ALTER TABLE loop_triggers ADD COLUMN execution TEXT NOT NULL DEFAULT ''`,
+
+	// 046_webhook_bodies — the event a webhook without a delivery id became, by
+	// a hash of the request, on the routes where the same body again within a
+	// minute is a resend. Rows older than that go as new ones come.
+	`CREATE TABLE IF NOT EXISTS webhook_bodies (
+		hash     TEXT PRIMARY KEY,
+		event_id TEXT NOT NULL,
+		at       DATETIME NOT NULL
+	)`,
 }
 
 // schema is the translated form of `migrations` for the backend in use, built
