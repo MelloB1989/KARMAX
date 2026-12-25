@@ -33,6 +33,8 @@ import (
 // second restart is by that release. It loses a woken run whose loop is still
 // busy without any stop, so there the answers come once the loop is free.
 // Nor does it get a retry in the second it starts.
+// KARMAX_STOPS_MIXED keeps all messages in one loop for that release too, to see
+// what it loses there.
 // KARMAX_STOPS is how many random stops to make, KARMAX_STOPS_SHARD=i/n which
 // part of all the stops to run.
 
@@ -279,7 +281,7 @@ func TestStops(t *testing.T) {
 		if old := os.Getenv("KARMAX_STOPS_OLD"); old != "" {
 			// The older release loses its place among several messages of one
 			// loop whoever ran before it, so each has its own loop here.
-			stops = append(stops, stop{at: at, after: after, next: old, each: true})
+			stops = append(stops, stop{at: at, after: after, next: old, each: os.Getenv("KARMAX_STOPS_MIXED") == ""})
 		}
 	}
 	times := 1
