@@ -132,6 +132,11 @@ func TestReviewStopErrThroughARealSession(t *testing.T) {
 			for _, h := range o.taken {
 				done = append(done, h.Done...)
 			}
+			for _, l := range o.late { // begun after the cut: it hears of it from the rest of the turn
+				for _, tc := range l.ToolCalls {
+					done = append(done, string(tc.Input))
+				}
+			}
 			t.Logf("row %s, tasks %d (told %q), late results to it %d, notices %d, said %q", row.Status, len(o.taken), done, len(o.late), len(notes), said)
 			if row.Status == store.TurnOK && len(o.taken) == 0 {
 				t.Error("closed as answered, though nobody answered")

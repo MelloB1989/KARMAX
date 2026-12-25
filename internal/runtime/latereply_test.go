@@ -222,3 +222,26 @@ func TestABackgroundTurnEventSaysWhetherItIsLate(t *testing.T) {
 		t.Errorf("payload = %v, want not late", ev.Payload)
 	}
 }
+
+// A task is told what the stopped turn before it had done, not that it finished.
+func TestATaskIsNotToldThatAStoppedTurnFinished(t *testing.T) {
+	db, err := store.New(filepath.Join(t.TempDir(), "t.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rt := &KarmaxRuntime{store: db, log: zap.NewNop()}
+	task, _, err := db.TakeOverRequest(store.Task{RequestID: "r1", AgentID: "a", Title: "x", Goal: "x"}, "cut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.lateTaskResult(task.ID, agentTurn(harness.Turn{Text: "Let me", Err: errors.New("harness error: error_during_execution"),
+		ToolCalls: []harness.ToolCall{{Name: "Bash"}}}))
+	got, _, err := db.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got.Progress, "finished after all") || !strings.Contains(got.Progress, "ended with an error") || !strings.Contains(got.Progress, "It ran: Bash") {
+		t.Errorf("the task reads %q", got.Progress)
+	}
+}
