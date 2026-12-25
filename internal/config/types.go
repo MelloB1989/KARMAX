@@ -345,8 +345,10 @@ type WebhooksConfig struct {
 	Routes    []WebhookRouteConfig `yaml:"routes"`
 
 	// SameBodyOnce lists the paths, of routes here or of a loop's webhook,
-	// where the same body again within a minute is a resend and not a second
-	// event, for senders that give a delivery no id. Empty by default.
+	// where the same request again within a minute is a resend and not a second
+	// event, for senders that give a delivery no id. A real event that repeats
+	// one of the last minute is lost: of open, shut and open again, the third.
+	// Empty by default.
 	SameBodyOnce []string `yaml:"same_body_once"`
 }
 

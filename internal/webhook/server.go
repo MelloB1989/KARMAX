@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -73,8 +75,10 @@ func (s *WebhookServer) AddRoute(route WebhookRoute) error {
 const sameBodyWindow = time.Minute
 
 // SameBodyOnce opts routes in, by path: there a webhook without a delivery id
-// is a resend when the same body came within the last minute. Anywhere else it
-// is always a new event. Whoever adds the route, config or loop, it counts.
+// is a resend when the same request (requestHash) came within the last minute.
+// Anywhere else it is always a new event. Whoever adds the route, config or
+// loop, it counts. A real event that repeats one of the last minute is dropped
+// too: of open, shut and open again, the third is lost.
 func (s *WebhookServer) SameBodyOnce(paths []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -164,8 +168,7 @@ func (s *WebhookServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	eventID, named := deliveryID(path, r.Header, body)
 	if !named && once {
-		sum := sha256.Sum256([]byte(path + "\x00" + r.URL.RawQuery + "\x00" + r.Method + "\x00" + string(body)))
-		eventID, err = s.store.WebhookBodyEvent(hex.EncodeToString(sum[:]), eventID, s.now(), sameBodyWindow)
+		eventID, err = s.store.WebhookBodyEvent(requestHash(r, body), eventID, s.now(), sameBodyWindow)
 		if err != nil {
 			s.log.Error("webhook could not be checked for a resend", zap.String("path", path), zap.Error(err))
 			http.Error(w, "could not record the event", http.StatusInternalServerError)
@@ -232,6 +235,49 @@ func deliveryID(path string, h http.Header, body []byte) (id string, named bool)
 		}
 	}
 	return uuid.New().String(), false
+}
+
+// redeliveryHeaders are those a mere redelivery changes: the connection and the
+// address it came from, the date, tracing, the count of tries, and signatures
+// made over the time of sending, with that time. Every other header tells
+// events apart, X-Request-Id among them, for it may be the sender's only id: in
+// doubt an event runs twice and is never dropped.
+var redeliveryHeaders = map[string]bool{
+	"Connection": true, "Keep-Alive": true, "Proxy-Connection": true, "Content-Length": true, "Transfer-Encoding": true,
+	"Via": true, "X-Forwarded-For": true, "X-Real-Ip": true, "True-Client-Ip": true, "Cf-Connecting-Ip": true, "Cf-Ray": true,
+	"Date": true,
+
+	"Traceparent": true, "Tracestate": true, "B3": true, "X-B3-Traceid": true, "X-B3-Spanid": true, "X-B3-Parentspanid": true,
+	"X-B3-Sampled": true, "X-Amzn-Trace-Id": true, "X-Cloud-Trace-Context": true, "Uber-Trace-Id": true, "Sentry-Trace": true,
+	"X-Datadog-Trace-Id": true, "X-Datadog-Parent-Id": true, "X-Datadog-Sampling-Priority": true,
+
+	"X-Slack-Retry-Num": true, "X-Slack-Retry-Reason": true,
+
+	"Webhook-Timestamp": true, "Webhook-Signature": true, "Svix-Timestamp": true, "Svix-Signature": true,
+	"X-Slack-Request-Timestamp": true, "X-Slack-Signature": true, "Stripe-Signature": true, "Paddle-Signature": true,
+	"X-Signature-Timestamp": true, "X-Signature-Ed25519": true, "X-Zm-Request-Timestamp": true, "X-Zm-Signature": true,
+}
+
+// requestHash is the same for two requests that differ in nothing but
+// redeliveryHeaders.
+func requestHash(r *http.Request, body []byte) string {
+	h := sha256.New()
+	// Each part goes in with its length, so that no two requests read alike.
+	add := func(part string) { fmt.Fprintf(h, "%d:%s", len(part), part) }
+	for _, part := range []string{r.Method, r.Host, r.URL.Path, r.URL.RawQuery, string(body)} {
+		add(part)
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.Header)) {
+		if redeliveryHeaders[name] {
+			continue
+		}
+		add(name)
+		fmt.Fprintf(h, "%d:", len(r.Header[name]))
+		for _, v := range r.Header[name] {
+			add(v)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func verifyHMAC(body []byte, secret, signature string) bool {

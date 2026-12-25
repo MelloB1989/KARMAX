@@ -34,9 +34,13 @@ webhooks:
   #   signature_header: "X-Hub-Signature-256"
   #
   # Paths, of routes here or of a loop's webhook, whose sender repeats a
-  # delivery without giving it an id: there the same body again within a minute
-  # is one event. Two real events with the same body would be one too, so list
-  # only paths where that cannot happen. Not for /hooks/in/ endpoints.
+  # delivery without giving it an id: there the same request again within a
+  # minute is one event (same body and headers, but for those a redelivery
+  # changes, such as Date).
+  # WARNING: this loses real events that repeat. If a door sends open, shut and
+  # open again within a minute, the third is dropped and KARMAX believes it is
+  # shut. List only paths whose body differs for every event, by a time or an
+  # id in it. Not for /hooks/in/ endpoints.
   # same_body_once: ["/hooks/deploy"]
 
 # API the phone app talks to (auth: KARMAX_API_TOKEN for you; a paired phone

@@ -1,6 +1,8 @@
 package webhook
 
 import (
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -130,4 +132,52 @@ func TestAResendOfAnUnrecordedWebhookIsRecorded(t *testing.T) {
 	r.send("POST", "/once", "{}")
 	r.send("POST", "/once", "{}")
 	r.want(1)
+}
+
+// What only a redelivery changes does not make another event.
+func TestARedeliveryWithNewTransportHeadersIsOneEvent(t *testing.T) {
+	r := newSameBodyRig(t)
+	r.send("POST", "/once", "{}", "X-Event-Key", "push")
+	for name := range redeliveryHeaders {
+		if http.CanonicalHeaderKey(name) != name {
+			t.Errorf("%s is not how a request names it", name)
+		}
+		for _, v := range []string{"1", "2"} {
+			r.send("POST", "/once", "{}", "X-Event-Key", "push", name, v)
+		}
+	}
+	r.want(1)
+}
+
+// Any other difference is another event: a header nobody listed, one that is
+// there or not, a second value, another host, or the same bytes split
+// elsewhere.
+func TestAnyOtherDifferenceIsAnotherEvent(t *testing.T) {
+	r := newSameBodyRig(t)
+	n := 0
+	other := func(host string, h http.Header) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/once", strings.NewReader("{}"))
+		req.Host, req.Header = host, h
+		for range 2 {
+			req.Body = io.NopCloser(strings.NewReader("{}"))
+			r.s.handleWebhook(httptest.NewRecorder(), req)
+		}
+		n++
+		r.want(n)
+	}
+	other("a.example.com", http.Header{})
+	other("b.example.com", http.Header{})
+	other("a.example.com", http.Header{"X-Unheard-Of": {""}})
+	other("a.example.com", http.Header{"X-Unheard-Of": {"1"}})
+	other("a.example.com", http.Header{"X-Unheard-Of": {"1", "2"}})
+	other("a.example.com", http.Header{"X-Unheard-Of": {"2", "1"}})
+	other("a.example.com", http.Header{"X-Unheard-Of": {"12"}})
+	other("a.example.com", http.Header{"X-Unheard-Of": {"1", "3"}})
+	other("a.example.com", http.Header{"X-Unheard-Of": {"12", ""}})
+	other("a.example.com", http.Header{"X-Never-Seen": {"1"}})
+	other("a.example.com", http.Header{"X-Unheard-Of": {"1"}, "X-Request-Id": {"r1"}})
+	other("a.example.com", http.Header{"X-Unheard-Of": {"1"}, "X-Request-Id": {"r2"}})
+	other("a.example.com", http.Header{"X-A": {"X-B"}, "X-C": {}})
+	other("a.example.com", http.Header{"X-A": {}, "X-B": {"X-C"}})
 }
