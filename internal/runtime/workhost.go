@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -99,9 +100,14 @@ func (rt *KarmaxRuntime) operatorAccount(channel, id string) bool {
 }
 
 // approvalGap is why no message can prove to be the operator's, which a change
-// to the record of work needs; "" when one can.
+// to the record of work needs; "" when one can, and "" on an install with no
+// WhatsApp channel, where no message is taken for an approval at all.
 func (rt *KarmaxRuntime) approvalGap() string {
 	switch {
+	case rt.cfg == nil || !slices.ContainsFunc(rt.cfg.Comms.Channels, func(ch config.ChannelConfig) bool {
+		return ch.Type == "whatsapp"
+	}):
+		return ""
 	case os.Getenv("WHATSAPP_WEBHOOK_SECRET") == "":
 		return "WHATSAPP_WEBHOOK_SECRET is not set, so anybody who reaches the webhook can write as the operator; set it for KARMAX and as the bridge's --secret"
 	case !slices.ContainsFunc(builtin.OperatorChats(), func(chat string) bool {
