@@ -125,7 +125,8 @@ func TestAFailedTurnThatSentIsNeverRunAgain(t *testing.T) {
 			if !inOrder(asked, "failed part-way", "part 0", "Do not send these again", "the invoice (1)", "## Current Task", "is it done") {
 				t.Fatalf("the next turn is asked:\n%s", asked)
 			}
-			// And told once: the turn after that has nothing to know.
+			// And until it is closed: the turn after that has nothing to know.
+			r.closeAllOpen()
 			r.send(says(operatorChat, "thank you"))
 			r.waitIdle()
 			if strings.Contains(asked, "failed part-way") {
@@ -141,7 +142,7 @@ func TestTheOtherHalfKnowsWhatTheFirstDid(t *testing.T) {
 	var h heard
 	r := laneAgent(t, "1ns", h.listen)
 	r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", &brainFunc{f: func(p string) (string, []karmahelper.ToolCallRecord, error) {
-		if strings.Contains(p, "part 0") && !strings.Contains(p, "part 3") {
+		if p := own(p); strings.Contains(p, "part 0") && !strings.Contains(p, "part 3") {
 			_ = r.a.commsSend("wa", "a-client", "the first half")
 		}
 		return "", nil, errors.New("cannot take this")

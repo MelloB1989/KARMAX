@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +33,7 @@ func (b *gaveUpBrain) ProcessMessageWithheld(ctx context.Context, _ string, _ []
 	b.late = agent.LateReplyFrom(ctx)
 	b.mu.Unlock()
 	b.done <- struct{}{}
-	return "", nil, errors.New("harness turn timed out after 3m0s")
+	return "", nil, fmt.Errorf("%w: %w", agent.ErrRanOutOfTime, errors.New("harness turn timed out after 3m0s")) // as HarnessBrain says it
 }
 func (b *gaveUpBrain) SetTurnContext(string)             {}
 func (b *gaveUpBrain) NeedsCompaction() bool             { return false }

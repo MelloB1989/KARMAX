@@ -25,6 +25,9 @@ func (a *Agent) SetCircles(on bool) {
 	a.mu.Unlock()
 }
 
+// Circles reports what SetCircles said.
+func (a *Agent) Circles() bool { return a.circles() }
+
 func (a *Agent) circles() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -75,9 +78,15 @@ var contextCircles = map[string][]circle.Kind{
 	"beforeNote":      nil,
 	"workNoteOf":      nil, // KARMAX's own work record
 	"redeliveredNote": nil,
-	"releaseSends":    nil,
-	"requestContext":  nil,
-	"TurnContext":     nil,
+	// What failed turns left open, in whatever chat.
+	"openNote": nil,
+	// About the turn's own messages, and what else waits from the same party.
+	"foldedNote":     {circle.Person, circle.Group},
+	"ageNote":        {circle.Person, circle.Group},
+	"afterNote":      {circle.Person, circle.Group},
+	"releaseSends":   nil,
+	"requestContext": nil,
+	"TurnContext":    nil,
 	// The tools a child of the operator's turn holds.
 	"childToolNote": nil,
 }

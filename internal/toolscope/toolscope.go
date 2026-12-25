@@ -91,7 +91,7 @@ var classes = func() map[string]Class {
 			file.list file.read file.write gcal.create gcal.read gcal.reschedule gcal.respond
 			github.accounts github.comment github.issue github.issues github.merge github.read github.reply github.review
 			gmail.label gmail.read gmail.reply gmail.send google google.accounts
-			harness.close harness.list harness.model harness.prune harness.send harness.show harness.stop http.request
+			harness.close harness.list harness.model harness.prune harness.send harness.show harness.stop http.request left.close
 			lyzn.status lyzn.work.claim lyzn.work.list lyzn.work.report operator.whereabouts proposal.list recipe.write reminder.add
 			resources.status review.resolve scheduler.add sessions.list sessions.peek sessions.tell shell.exec subagent.spawn
 			task.create task.list task.progress task.start task.status task.update

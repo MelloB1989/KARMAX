@@ -62,8 +62,15 @@ type Agent struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	mu     sync.RWMutex
-	paused bool
+	// ready is closed once this run's models are in place. building is called
+	// before they are built; tests only.
+	ready    chan struct{}
+	building func()
+	// heldOver tells of turns that failed after their run ended and before
+	// another began (failTurn); the next Start runs them.
+	heldOver []func()
+	mu       sync.RWMutex
+	paused   bool
 
 	// Multi-model architecture
 	mainSession  *MainModelSession
@@ -94,6 +101,7 @@ type Agent struct {
 	// screener is System One: the cheap pass that decides whether an event is
 	// worth a turn at all. Nil means every event gets one.
 	screener Screener
+	screens  atomic.Bool // a screener is installed; read under the lanes' lock too
 	decider  Decider
 
 	// conversations archives the OPERATOR's conversations in GitLoom. Nil when
@@ -227,7 +235,7 @@ func (a *Agent) SetCommsChannels(channels []CommsChannelInfo) {
 }
 
 func (a *Agent) Start(ctx context.Context) error {
-	a.settleLanes()
+	prior := a.settleLanes()
 	a.mu.Lock()
 	if a.status == StatusRunning {
 		a.mu.Unlock()
@@ -241,7 +249,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	// They keep what arrives until the models are in place, and begin with what
 	// the last run left unread.
 	started, ready, last := a.ctx, make(chan struct{}), a.boxes
-	a.boxes = newMailboxes(started, a.log, nil)
+	a.boxes, a.ready = newMailboxes(started, a.log, nil), ready
 	a.boxes.handler = func(w letter) *letter { return a.handleOne(started, w) }
 	a.boxes.open = ready
 	a.boxes.takeOver(last)
@@ -250,8 +258,6 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.startedAt = time.Now()
 	a.status = StatusRunning
 	a.paused = false
-	a.errorStreak = 0
-	a.restartPending = false
 	a.mu.Unlock()
 
 	// Initialize multi-model architecture
@@ -260,19 +266,33 @@ func (a *Agent) Start(ctx context.Context) error {
 		a.log.Error("failed to initialize models, falling back to legacy mode", zap.Error(err))
 	}
 	a.mu.Lock()
-	if a.ctx != started || started.Err() != nil {
+	if a.ctx != started || a.status != StatusRunning {
 		// Stopped while it built, and perhaps started again: what it built is
 		// nobody's, and the run in place now is not this one.
 		a.mu.Unlock()
-		return fmt.Errorf("agent %s was stopped while it started", a.def.ID)
+		close(ready)
+		return fmt.Errorf("agent %s: %w", a.def.ID, errStartCut)
 	}
 	a.memoryModel = built.memory
 	if err == nil {
 		a.mainSession, a.summaryModel, a.allTools = built.main, built.summary, built.tools
 	}
+	// In the step that puts the new run in place, so an error of the old one
+	// is never this one's, and one of this one is never lost.
+	a.errorStreak = 0
+	a.restartPending = false
+	held := a.heldOver
+	a.heldOver = nil
 	a.mu.Unlock()
 	close(ready)
-	a.loadLanes()
+	if prior != nil && a.laneSet() != nil {
+		go a.loadAfter(prior, started)
+	} else {
+		a.loadLanes()
+	}
+	for _, tell := range held {
+		go tell()
+	}
 
 	go a.run(started)
 
@@ -284,32 +304,52 @@ func (a *Agent) Start(ctx context.Context) error {
 	return nil
 }
 
-// modelSet is what a run thinks with.
-type modelSet struct {
+// runSet is what one run of the agent works with: how long it lasts, and its
+// models. Start builds the models whole and puts them in place in one step. A
+// turn keeps the set it began with, whatever a restart puts in its place.
+type runSet struct {
+	ctx     context.Context
 	main    *MainModelSession
 	memory  *MemoryModel
 	summary *SummaryModel
 	tools   []tools.Tool
 }
 
-// modelSet is the set in place. A Start replaces it while a turn of the run
-// before may still be at work.
-func (a *Agent) modelSet() modelSet {
+func (a *Agent) runSet() runSet {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return modelSet{main: a.mainSession, memory: a.memoryModel, summary: a.summaryModel, tools: a.allTools}
+	return runSet{ctx: a.ctx, main: a.mainSession, memory: a.memoryModel, summary: a.summaryModel, tools: a.allTools}
 }
 
-// runCtx is the context of the run in place, nil before the first.
+// runCtx ends with the run the agent is in now.
 func (a *Agent) runCtx() context.Context {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.ctx
 }
 
-// buildModels makes the main, memory, and summary model sessions. Start puts
-// them in place; until then nothing sees them.
-func (a *Agent) buildModels() (set modelSet, err error) {
+// awaitReady waits while the agent is starting and has no models yet.
+func (a *Agent) awaitReady(ctx context.Context) error {
+	a.mu.RLock()
+	ready := a.ready
+	a.mu.RUnlock()
+	if ready == nil {
+		return nil
+	}
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// buildModels makes the main, memory, and summary model sessions. It changes
+// nothing of the agent's. With an error, the set has the memory model only.
+func (a *Agent) buildModels() (set runSet, err error) {
+	if a.building != nil {
+		a.building()
+	}
 	// Resolve memory model config — fall back to agent's own model/provider
 	memProvider := a.def.MemoryModelCfg.Provider
 	if memProvider == "" {
@@ -357,7 +397,7 @@ func (a *Agent) buildModels() (set modelSet, err error) {
 	}, a.store, a.memory, a.log)
 
 	// Add the memory.retrieve tool wrapper
-	allTools = append(allTools, a.buildMemoryRetrieveTool())
+	allTools = append(allTools, a.buildMemoryRetrieveTool(set.memory))
 
 	// Add the memory.ingest tool (agent-scoped, needs the memory manager)
 	allTools = append(allTools, &builtin.MemoryIngestTool{
@@ -405,6 +445,9 @@ func (a *Agent) buildModels() (set modelSet, err error) {
 
 	if a.commsEscalate != nil {
 		allTools = append(allTools, &commsEscalateTool{agent: a})
+	}
+	if a.laneSet() != nil {
+		allTools = append(allTools, &leftCloseTool{agent: a})
 	}
 
 	// The model is given the core tools in full and told about the rest by name.
@@ -472,7 +515,7 @@ func (a *Agent) buildModels() (set modelSet, err error) {
 
 // buildMemoryRetrieveTool is memory.retrieve over this agent's memory: the
 // org's and, while helping somebody, theirs.
-func (a *Agent) buildMemoryRetrieveTool() tools.Tool {
+func (a *Agent) buildMemoryRetrieveTool(mm *MemoryModel) tools.Tool {
 	return &memoryRetrieveTool{
 		read: func(ctx context.Context) []recallIn {
 			if a.scopes == nil {
@@ -488,7 +531,6 @@ func (a *Agent) buildMemoryRetrieveTool() tools.Tool {
 			return out
 		},
 		retriever: func(ctx context.Context, query string) (string, error) {
-			mm := a.modelSet().memory
 			if mm == nil {
 				return "", errors.New("memory model not initialized")
 			}
@@ -910,18 +952,18 @@ func (a *Agent) Stop() error {
 		return fmt.Errorf("agent %s not running (status: %s)", a.def.ID, status)
 	}
 	a.status = StatusStopping
-	stopping, cancel := a.ctx, a.cancel
+	stopping, cancel, l := a.ctx, a.cancel, a.lanes
 	a.mu.Unlock()
 
 	cancel()
-	if l := a.laneSet(); l != nil {
+	if l != nil {
 		l.close()
 	}
 
 	// Wait briefly for goroutine to exit
 	time.Sleep(100 * time.Millisecond)
-	if l := a.laneSet(); l != nil {
-		l.leave()
+	if l != nil {
+		l.leave() // this run's lanes: a Start meanwhile has lanes of its own
 	}
 
 	a.mu.Lock()
@@ -1036,6 +1078,7 @@ func (a *Agent) run(ctx context.Context) {
 // It returns the event when run ended before the event was dealt with.
 func (a *Agent) handleOne(run context.Context, w letter) (back *letter) {
 	evt := w.evt
+	set := a.runSet()
 	defer func() {
 		if r := recover(); r != nil {
 			// A panicking turn is over, not running. Left open, the next restart
@@ -1082,8 +1125,12 @@ func (a *Agent) handleOne(run context.Context, w letter) (back *letter) {
 	work := &turnWork{run: run, evt: evt, started: started, older: older}
 	defer a.atWork(work)()
 	evt = screened
-	in := turnInput{events: []bus.Event{evt}, older: older, work: work}
+	in := turnInput{events: []bus.Event{evt}, older: older, work: work, set: set}
 	if err := a.handleTurn(in); err != nil {
+		if a.actsOnce() {
+			a.failTurn(in, evt, started, err)
+			return nil
+		}
 		if work.cut() {
 			return a.cutTurn(in, err)
 		}
@@ -1093,6 +1140,84 @@ func (a *Agent) handleOne(run context.Context, w letter) (back *letter) {
 	}
 	a.finishTurn(evt, store.TurnOK, "")
 	a.resetEventErrors()
+	return nil
+}
+
+// errStartCut is a Start that a Stop, or another Start, overtook while it built.
+var errStartCut = errors.New("stopped while it started")
+
+// failTurn closes a failed turn and tells of it in a run that lives: its own,
+// or the one a restart put in its place. With none, the agent is stopping or
+// between runs: the turn's journal row stays open, and the next Start tells of
+// it, or, when the process ends first, the next process takes the turn up
+// again. Told or taken up again, never both and never neither.
+//
+// A turn that has begun to act, or may have, is never run again: it is closed
+// at once and the operator told what it began (cutAfterActing).
+func (a *Agent) failTurn(in turnInput, evt bus.Event, started time.Time, err error) {
+	if !a.actsOnce() {
+		a.finishTurn(evt, store.TurnFailed, err.Error())
+		a.turnFailed(in, evt, started, err)
+		return
+	}
+	if in.set.ctx != nil && in.set.ctx.Err() != nil {
+		if a.closeCutAfterActing(evt, started) {
+			return
+		}
+		a.mu.Lock()
+		if a.ctx == nil || a.ctx.Err() != nil {
+			a.heldOver = append(a.heldOver, func() { a.failTurn(in, evt, started, err) })
+			a.mu.Unlock()
+			return
+		}
+		a.mu.Unlock()
+		in.outlived = true // told in the run that lives; its error stays its own run's
+	}
+	a.finishTurn(evt, store.TurnFailed, err.Error())
+	a.turnFailed(in, evt, started, err)
+}
+
+// closeCutAfterActing closes a turn its run's end cut after it began to act, so
+// that no restart runs it again, and tells the operator what it began. It
+// reports false for a turn that surely did nothing: that one may run again.
+func (a *Agent) closeCutAfterActing(evt bus.Event, started time.Time) bool {
+	if a.store == nil || evt.ID == "" {
+		return false
+	}
+	what, acted, err := a.store.TurnMayHaveActed(store.AgentTurn{EventID: evt.ID, StartedAt: started}, true)
+	if !acted {
+		return false
+	}
+	if err != nil {
+		what = "it could not be read: " + err.Error()
+	}
+	a.finishTurn(evt, store.TurnDead, store.CutAfterActing(what))
+	builtin.PushAppNotification(a.store, a.def.ID, "abandoned", "Stopped in the middle of a task",
+		fmt.Sprintf("KARMAX stopped while it worked on %s (%s), after it had begun: %s. It will not do it again by itself; check what was done, and ask again for the rest.",
+			a.fromWhere(evt), eventHeadline(evt), what))
+	return true
+}
+
+// actsOnce decides, in one place, whether a turn cut after it began to act is
+// never run again: with lanes (KARMAX_COALESCE) on. Off, the restart path is
+// main's: what a cut turn did is not written down, and the journal replays it.
+func (a *Agent) actsOnce() bool { return a.laneSet() != nil }
+
+// markActed writes down, before it runs, a tool of a lane's turn that does more
+// than read, under each of the turn's events: a turn that has begun one is
+// never run again. A mark that cannot be written refuses the tool.
+func (a *Agent) markActed(b *turnBatch, t tools.Tool) error {
+	m := t.Manifest()
+	if b == nil || m.ReadOnly || a.store == nil {
+		return nil
+	}
+	ids := make([]string, 0, len(b.events))
+	for _, w := range b.events {
+		ids = append(ids, w.evt.ID)
+	}
+	if err := a.store.MarkBatchActed(b.id, ids, m.Name); err != nil {
+		return fmt.Errorf("could not write down that %s begins, so it does not run: %w", m.Name, err)
+	}
 	return nil
 }
 
@@ -1113,7 +1238,7 @@ func (a *Agent) panicked(evt bus.Event, r any) error {
 // turnFailed tells whoever should know that a turn ended in an error. evt is
 // the event it answered.
 func (a *Agent) turnFailed(in turnInput, evt bus.Event, started time.Time, err error) {
-	streak := a.recordEventError(err)
+	streak := a.recordEventError(in.set.ctx, err)
 	a.log.Error("event handling failed", zap.Error(err))
 	a.afterFailedTurn(in, evt, started, err)
 	_ = a.bus.Publish(bus.NewEvent(bus.EventAgentFailed, a.def.ID, map[string]any{
@@ -1214,16 +1339,24 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// whom the turn answers.
 	// The run is read at each call, since a Start may replace it meanwhile.
 	run := func() context.Context {
-		if ctx := a.runCtx(); on {
-			return circle.With(ctx, who)
-		} else {
-			return ctx
+		ctx := a.runCtx()
+		if in.batch != nil && in.set.ctx != nil {
+			ctx = in.set.ctx // a lane's batch keeps to the run it was taken up in
 		}
+		if on {
+			return circle.With(ctx, who)
+		}
+		return ctx
 	}
 	ctx := run()
 	if on && who.Kind == circle.Unknown {
 		a.nobodys(evt)
 		return nil
+	}
+	in.other = on && !who.Own()
+	set := in.set
+	if set.ctx == nil {
+		set = a.runSet()
 	}
 	// Harness loops (e.g. tech-news) run their prompt directly through a coding
 	// harness and ingest the result, bypassing the main model entirely — so they
@@ -1266,7 +1399,9 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// handle it — its own tools for things it can do directly, or
 		// claude_code.call when IT judges the task complex/multi-step. No
 		// hardcoded routing: the intelligence is the model's, not a keyword list.
-		req = a.messageRequest(evt)
+		if !in.onlyReads() { // a task would act
+			req = a.messageRequest(evt)
+		}
 	}
 	// Whatever happens below, the turn's outcome is known when it returns.
 	defer req.settle()
@@ -1285,7 +1420,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		userPrompt, places = batchPlaces(in.events, recentMem)
 		a.noteAccounts(in.events)
 	}
-	before := told(who, on, "beforeNote", func() string { return beforeNote(in.batch) }) +
+	before := a.laneNotes(in.batch, who, on) +
 		told(who, on, "workNoteOf", func() string { return a.workNoteOf(in.events) })
 	userPrompt = before + userPrompt + told(who, on, "redeliveredNote", func() string { return redeliveredNote(in.batch) }) +
 		told(who, on, "releaseSends", func() string { return releaseSends(a.saidByOperator(in.events)) })
@@ -1305,8 +1440,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// Retrieve relevant long-term context before complex requests.
 	// The model-driven retrieval runs for requests that look like they need it;
 	// every other turn with a subject gets a direct search, which costs no model.
-	set := a.modelSet()
-	retrievedCtx := told(who, on, "buildProactiveMemoryContext", func() string { return a.buildProactiveMemoryContext(memCtx, evt, userPrompt) })
+	retrievedCtx := told(who, on, "buildProactiveMemoryContext", func() string { return a.buildProactiveMemoryContext(memCtx, set.memory, evt, userPrompt) })
 	if retrievedCtx == "" {
 		retrievedCtx = told(who, on, "buildRelatedMemoryContext", func() string { return a.buildRelatedMemoryContext(memCtx, evt) })
 	}
@@ -1361,7 +1495,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// spending a turn's whole budget finding out it does not fit.
 			if s := screeningOf(evt); s.Screened && s.Effort == effortHeavy {
 				if res, ok := a.handOff(run(), req, dynamicCtx, nil, nil, "the screen judged it heavy work"); ok {
-					return a.afterHandOff(in, evt, userPrompt, turnStart, res)
+					return a.afterHandOff(run(), in, evt, userPrompt, turnStart, res)
 				}
 			}
 		}
@@ -1375,7 +1509,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		if !colleague(ctx) { // the summaries are of the operator's own conversation
 			a.remakeSummaries(run())
 		}
-		brain := a.brainFor(evt)
+		brain := a.brainWith(set.main, evt, in.other)
 		defer a.takeSession(in, brain)()
 		turnCtx, turnCancel := context.WithTimeout(run(), turnBudget(brain))
 		// Mark whose behalf this turn acts on, for connectors that authenticate
@@ -1391,6 +1525,9 @@ func (a *Agent) handleTurn(in turnInput) error {
 		}
 		turnCtx = withPlaces(turnScoped(turnCtx, evt), userPrompt, places)
 		lent := a.lentToolsAll(evt, in.events)
+		if in.batch != nil && mayTell(who, on, "openNote") && len(in.batch.open)+countOpen(in.batch.before) > 0 {
+			lent = append(lent[:len(lent):len(lent)], &leftCloseTool{agent: a})
+		}
 		if memory.LiveFromEnv() && !colleague(ctx) { // another's turn is not told what the operator's tools are
 			turnCtx = memory.WithReaders(turnCtx, readOnlyNames(a.ToolManifests(), lent))
 		}
@@ -1399,7 +1536,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// If the session finishes this turn after the call gives up on it,
 		// the rest comes back to this conversation (latereply.go).
 		var answered atomic.Bool
-		late := a.lateReplyFor(evt, turnStart, userPrompt, answered.Load, before)
+		late := a.lateReplyIn(in, answered.Load, a.lateReplyFor(evt, turnStart, userPrompt, answered.Load, before))
 		if req != nil {
 			// The rest of a turn a task took over belongs to the task.
 			late = a.requestLate(req, late)
@@ -1435,7 +1572,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		cutShort := func(calls []karmahelper.ToolCallRecord, cause error) error {
 			if req != nil && a.cutAfterActing(in.work, calls, cause) {
 				if res, ok := goOn(calls, cause); ok {
-					return a.afterHandOff(in, evt, userPrompt, turnStart, res)
+					return a.afterHandOff(run(), in, evt, userPrompt, turnStart, res)
 				}
 			}
 			return &turnFailure{calls: calls, err: cause}
@@ -1454,7 +1591,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			}
 			if req != nil && unfinished(err) {
 				if res, ok := a.handOff(run(), req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
-					return a.afterHandOff(in, evt, userPrompt, turnStart, res)
+					return a.afterHandOff(run(), in, evt, userPrompt, turnStart, res)
 				}
 			}
 			// With what it had already done, so the operator is told that
@@ -1468,7 +1605,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		//
 		// Bounded because a model that keeps asking instead of acting would
 		// otherwise loop; after the last round it continues with what it has.
-		response, toolCalls = a.loadRequestedTools(in.work.watch(run()), set.main, response, toolCalls, nil)
+		response, toolCalls = a.loadRequestedTools(in.work.watch(a.laneContext(run(), in.batch)), set, response, toolCalls, nil)
 		if in.work.cut() && stillAsksForTools(toolCalls) {
 			return cutShort(toolCalls, errTurnCut)
 		}
@@ -1477,7 +1614,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// sent/removed/scheduled something while calling zero tools. If the reply
 		// asserts a completed action but nothing actually ran this turn, re-prompt
 		// ONCE to force a real tool call (or an honest "here's what's blocking").
-		if demandsAction(evt) && response != circle.CantNow && len(toolCalls) == 0 && (claimsCompletedAction(response) || looksPassiveStall(response)) {
+		if demandsAction(evt) && !in.onlyReads() && response != circle.CantNow && len(toolCalls) == 0 && (claimsCompletedAction(response) || looksPassiveStall(response)) {
 			a.log.Warn("act-evidence: reply asserts/defers action with no tool call; re-prompting",
 				zap.String("agent", a.def.ID), zap.String("reply", truncateStr(response, 80)))
 			nudge := "SYSTEM: Your last reply either claimed to do something or promised to (\"on it\", \"standing by\", \"I'll send it\", etc.) but you called NO tool — so NOTHING actually happened. This is unacceptable: the operator gave you an instruction and you did nothing. Right now, do ONE of exactly these:\n" +
@@ -1605,7 +1742,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 
 	// Legacy fallback: this path is only used if buildModels() failed
 	in.work.modelAsked()
-	return a.handleEventLegacy(run(), evt, userPrompt)
+	return a.handleEventLegacy(run(), in.batch, evt, userPrompt)
 }
 
 // effortHeavy mirrors reflex.EffortHeavy, as effortTrivial does.
@@ -1633,8 +1770,8 @@ func (a *Agent) messageRequest(evt bus.Event) *Request {
 // operator was told it is underway (by the hand-off), and the turn is
 // recorded and reported like any other. Its journal row already says
 // handed_off, which the turn finishing does not change.
-func (a *Agent) afterHandOff(in turnInput, evt bus.Event, prompt string, started time.Time, res HandoffResult) error {
-	a.recordConversation(a.runCtx(), evt, prompt, res.Ack)
+func (a *Agent) afterHandOff(ctx context.Context, in turnInput, evt bus.Event, prompt string, started time.Time, res HandoffResult) error {
+	a.recordConversation(ctx, evt, prompt, res.Ack)
 	a.publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{
 		"response": res.Ack, "trigger_event": evt.ID, "task_id": res.TaskID, "handed_off": true,
 	}).By(bus.CauseRecord))
@@ -1784,7 +1921,7 @@ func (a *Agent) startAckWatchdog(evt bus.Event) func() {
 // (per the operator's requirement) and runs compaction when needed. This is the
 // path used by the HTTP API so the phone app can talk to the agent directly.
 func (a *Agent) Chat(ctx context.Context, text string) (string, error) {
-	return a.ChatWithTools(ctx, text, nil)
+	return a.ChatWithTools(context.WithValue(ctx, appChatKey{}, true), text, nil)
 }
 
 // ChatWithTools is Chat with tools lent for the turn.
@@ -1819,7 +1956,10 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 		return a.chatForAnother(ctx, text)
 	}
 
-	set := a.modelSet()
+	if err := a.awaitReady(ctx); err != nil {
+		return "", nil, fmt.Errorf("agent %s is not ready: %w", a.def.ID, err)
+	}
+	set := a.runSet()
 	session := set.main
 	if session == nil {
 		return "", nil, fmt.Errorf("agent %s is not ready", a.def.ID)
@@ -1837,7 +1977,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	ac, sc, cc := a.buildRecentActionsContext(), a.buildSessionContext(), a.buildCommsContext()
 	// The same two steps an event turn takes: the retrieval model when the
 	// text warrants one, else a direct search for what the text is about.
-	mc := a.buildProactiveMemoryContext(ctx, evt, text)
+	mc := a.buildProactiveMemoryContext(ctx, set.memory, evt, text)
 	if mc == "" {
 		mc = a.buildRelatedMemoryContext(ctx, evt)
 	}
@@ -1845,6 +1985,10 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	opc := a.buildOperatingContext()
 	selfc, wc, nc := a.buildSelfContext(), a.buildWhereaboutsContext(ctx), a.buildNewsContext()
 	dynamicCtx := ic + oc + selfc + tc + wc + nc + pc + opc + rc + ac + sc + cc + mc
+	if note, closer := a.appChatNotes(ctx); note != "" {
+		dynamicCtx += note
+		lent = append(lent[:len(lent):len(lent)], closer...)
+	}
 	// What the turn actually pays for, block by block. A total cannot say which
 	// block grew, and a block repeating what another already said is invisible
 	// in a single number.
@@ -1886,7 +2030,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	}
 
 	a.remakeSummaries(ctx)
-	brain := a.thinkingBrain()
+	brain := a.thinkingWith(session)
 	ctx, leave := a.enterSession(ctx, req, brain)
 	defer leave()
 	// With the call, not parked on the brain: other conversations share it.
@@ -1920,7 +2064,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	// turn could ask for a tool, be told it was available, and then call
 	// something the model never actually held — which surfaces as an error from
 	// deep inside the provider rather than as the missing capability it is.
-	response, toolCalls = a.loadRequestedTools(ctx, session, response, toolCalls, withhold)
+	response, toolCalls = a.loadRequestedTools(ctx, set, response, toolCalls, withhold)
 	if cutOff() && stillAsksForTools(toolCalls) {
 		return cutShort(errTurnCut)
 	}
@@ -2015,8 +2159,8 @@ func (a *Agent) ExecuteTool(ctx context.Context, name string, input map[string]a
 	return tools.ToolResult{}, fmt.Errorf("unknown tool: %s", name)
 }
 
-func (a *Agent) buildProactiveMemoryContext(ctx context.Context, evt bus.Event, userPrompt string) string {
-	if a.modelSet().memory == nil || !shouldRetrieveMemory(evt, userPrompt) {
+func (a *Agent) buildProactiveMemoryContext(ctx context.Context, mm *MemoryModel, evt bus.Event, userPrompt string) string {
+	if mm == nil || !shouldRetrieveMemory(evt, userPrompt) {
 		return ""
 	}
 
@@ -2025,7 +2169,7 @@ func (a *Agent) buildProactiveMemoryContext(ctx context.Context, evt bus.Event, 
 		return ""
 	}
 
-	result, err := a.buildMemoryRetrieveTool().Execute(ctx, map[string]any{"query": query})
+	result, err := a.buildMemoryRetrieveTool(mm).Execute(ctx, map[string]any{"query": query})
 	if err != nil || result.IsError {
 		if err != nil {
 			a.log.Warn("proactive memory retrieval failed", zap.Error(err))
@@ -2155,10 +2299,18 @@ func classifyMemoryCategory(content string) string {
 	}
 }
 
-func (a *Agent) recordEventError(err error) int {
+// ctx is the run the turn was in: a turn of a run that a restart has already
+// replaced says nothing of the new one.
+func (a *Agent) recordEventError(ctx context.Context, err error) int {
+	if !a.actsOnce() {
+		ctx = nil // main's: every error counts, whichever run it was of
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.lastErr = err
+	if ctx != nil && ctx != a.ctx {
+		return a.errorStreak
+	}
 	a.errorStreak++
 	return a.errorStreak
 }
@@ -2181,6 +2333,9 @@ func (a *Agent) triggerCleanRestart(reason error) bool {
 		return false
 	}
 	a.restartPending = true
+	if reason != nil {
+		a.lastErr = reason
+	}
 	parentCtx := a.parentCtx
 	a.mu.Unlock()
 
@@ -2188,13 +2343,12 @@ func (a *Agent) triggerCleanRestart(reason error) bool {
 		if parentCtx == nil {
 			parentCtx = context.Background()
 		}
-		a.handleRestart(parentCtx)
+		if a.handleRestart(parentCtx) {
+			return // the new run settled it as it began
+		}
 		a.mu.Lock()
 		a.restartPending = false
 		a.errorStreak = 0
-		if reason != nil {
-			a.lastErr = reason
-		}
 		a.mu.Unlock()
 	}()
 	return true
@@ -2214,7 +2368,7 @@ func (a *Agent) publishCritical(message string, fields map[string]any) {
 
 // handleEventLegacy is the original single-session event handler, used
 // as a fallback when multi-model initialization fails.
-func (a *Agent) handleEventLegacy(ctx context.Context, evt bus.Event, userPrompt string) error {
+func (a *Agent) handleEventLegacy(ctx context.Context, b *turnBatch, evt bus.Event, userPrompt string) error {
 	allTools := append(a.bindAgentTools(a.tools), a.mcpTools...)
 
 	session := karmahelper.NewSession(karmahelper.SessionConfig{
@@ -2227,7 +2381,7 @@ func (a *Agent) handleEventLegacy(ctx context.Context, evt bus.Event, userPrompt
 		Once:         true,
 	}, allTools)
 
-	response, toolCalls, _, err := session.Chat(karmahelper.WithGuard(ctx, a.mayRun), userPrompt)
+	response, toolCalls, _, err := session.Chat(karmahelper.WithGuard(ctx, a.guardOf(b)), userPrompt)
 	if err != nil {
 		return &turnFailure{calls: toolCalls, err: fmt.Errorf("chat inference: %w", err)}
 	}
@@ -2621,7 +2775,7 @@ func (a *Agent) actingMember(evt bus.Event) string {
 // as a single-namespace install always has.
 func (a *Agent) SetScopes(sc *memory.Scopes) {
 	a.scopes = sc
-	if mm := a.modelSet().memory; mm != nil {
+	if mm := a.runSet().memory; mm != nil {
 		mm.SetScopes(sc)
 	}
 }
@@ -2642,10 +2796,12 @@ func (a *Agent) SetHarnessBrain(b Brain) {
 
 // thinkingBrain is the engine for this turn: the harness when one is wired,
 // the API session otherwise.
-func (a *Agent) thinkingBrain() Brain {
+func (a *Agent) thinkingBrain() Brain { return a.thinkingWith(a.runSet().main) }
+
+// thinkingWith is thinkingBrain for a turn whose API session is sess.
+func (a *Agent) thinkingWith(sess *MainModelSession) Brain {
 	a.mu.RLock()
 	hb := a.harnessBrain
-	sess := a.mainSession
 	a.mu.RUnlock()
 	if hb != nil {
 		return hb

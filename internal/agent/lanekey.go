@@ -3,9 +3,11 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/sources"
 )
@@ -63,7 +65,24 @@ func (a *Agent) partyOf(e bus.Event) string {
 		}
 		who = "with the operator, " + sender + ", " + who
 	}
-	return strings.Join([]string{chatOf(e), strings.ToLower(strings.TrimSpace(account)), who}, "\x00")
+	parts := []string{chatOf(e), strings.ToLower(strings.TrimSpace(account)), who}
+	if c, on := a.turnCircle(e); on {
+		parts = append(parts, circleKey(c)) // one turn, one circle
+	}
+	return strings.Join(parts, "\x00")
+}
+
+// circleKey tells circles apart, nobody's from the operator's too, which share
+// circle.Circle.Key.
+func circleKey(c circle.Circle) string {
+	if c.Own() {
+		return "own"
+	}
+	return string(c.Kind) + ":" + c.Conversation
+}
+
+func oneCircle(ws []*waiting) bool {
+	return !slices.ContainsFunc(ws, func(w *waiting) bool { return w.circle != ws[0].circle })
 }
 
 // webhookTask is the task a webhook's body says it is about, as fleetd's do.

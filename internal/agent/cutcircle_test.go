@@ -38,6 +38,7 @@ func newCircleCutRig(t *testing.T, end HarnessTurn) (*cutRig, *cutOwner, chan ci
 // A turn of another circle's session follows the same rule when a stop cuts
 // it: run again if it did nothing, else told of once. It never becomes a task.
 func TestACutTurnOfAnotherCircle(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: the journal row and notice at the Stop are the per-message path's; with lanes the next start tells once (lanes.recover)
 	for name, c := range map[string]struct {
 		end   HarnessTurn
 		row   string
@@ -115,6 +116,7 @@ func (s stuckHarness) Execute(context.Context, map[string]any) (tools.ToolResult
 // A loop's prompt goes to its harness past the main model. One still at work
 // when the process ends is not run again by the next start.
 func TestAHarnessLoopThatDoesNotEndIsClosed(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: the journal row and notice at the Stop are the per-message path's; with lanes the next start tells once (lanes.stillAtWork)
 	r := newCutRig(t, nil)
 	h := stuckHarness{make(chan struct{}, 1), make(chan struct{})}
 	defer close(h.release)

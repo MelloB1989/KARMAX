@@ -27,6 +27,7 @@ type Screener func(ctx context.Context, evt bus.Event) (bus.Event, bool)
 func (a *Agent) SetScreener(s Screener) {
 	a.mu.Lock()
 	a.screener = s
+	a.screens.Store(s != nil)
 	a.mu.Unlock()
 }
 
@@ -47,6 +48,9 @@ func (a *Agent) SetDecider(d Decider) {
 // a time, so a network call there would put every screening in series behind
 // every other. Here they run concurrently across conversations, and stay
 // ordered within one.
+// hasScreener reports whether System One looks at events before a turn.
+func (a *Agent) hasScreener() bool { return a.screens.Load() }
+
 func (a *Agent) screen(evt bus.Event) (bus.Event, bool) {
 	a.mu.RLock()
 	s := a.screener
@@ -101,12 +105,19 @@ func screeningOf(evt bus.Event) Screening {
 // when there is an API session to redirect to. Anything unscreened, unsure or
 // unrouteable lands on the engine it always used.
 func (a *Agent) brainFor(evt bus.Event) Brain {
-	if c, on := a.turnCircle(evt); on && !c.Own() {
+	c, on := a.turnCircle(evt)
+	return a.brainWith(a.runSet().main, evt, on && !c.Own())
+}
+
+// brainWith is brainFor for a turn whose API session is main, and whose circle
+// is decided already: other is a turn of another person or a group.
+func (a *Agent) brainWith(main *MainModelSession, evt bus.Event, other bool) Brain {
+	if other {
 		return a.brainForAnother()
 	}
-	sess, ok := a.cheapBrain(evt)
+	sess, ok := a.cheapWith(main, evt)
 	if !ok {
-		return a.thinkingBrain()
+		return a.thinkingWith(main)
 	}
 	a.log.Debug("reflex routed a trivial turn to the API session",
 		zap.String("kind", string(evt.Kind)), zap.String("reason", screeningOf(evt).Reason))
@@ -119,12 +130,15 @@ func (a *Agent) cheapBrain(evt bus.Event) (Brain, bool) {
 	if c, on := a.turnCircle(evt); on && !c.Own() {
 		return nil, false // the API session is the operator's: another circle has its own
 	}
+	return a.cheapWith(a.runSet().main, evt)
+}
+
+func (a *Agent) cheapWith(sess *MainModelSession, evt bus.Event) (Brain, bool) {
 	s := screeningOf(evt)
 	if !s.Screened || s.Effort != effortTrivial {
 		return nil, false
 	}
 	a.mu.RLock()
-	sess := a.mainSession
 	hb := a.harnessBrain
 	a.mu.RUnlock()
 	if sess == nil || hb == nil {

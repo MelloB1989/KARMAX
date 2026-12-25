@@ -16,6 +16,7 @@ import (
 // with an error. The fallback has the event when KARMAX stops: nobody answered
 // it, so it must not be closed as answered.
 func TestReviewStopErrAfterATimeoutThenAStop(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: the per-message path; a lane hands its fallback no late reply (TestReviewStopErrInALane, lanes9_failed_test.go)
 	in := make(chan struct{}, 9)
 	r := newCutRig(t, nil)
 	r.a.SetHarnessBrain(NewHarnessBrain(sendFunc(func(ctx context.Context) (HarnessTurn, error) {
@@ -51,6 +52,7 @@ func TestReviewStopErrAfterATimeoutThenAStop(t *testing.T) {
 // Given up on without a stop: what the session said before it was stopped is
 // not the answer to the message.
 func TestReviewStopErrOfATimedOutTurnIsNotSaid(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: the per-message path; a lane hands its fallback no late reply (TestReviewStopErrInALane, lanes9_failed_test.go)
 	r := newCutRig(t, func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
 		go LateReplyFrom(ctx)(HarnessTurn{Available: true, Text: "Let me look at the", Failed: true})
 		return "", nil, errors.New("harness turn timed out after 10m")

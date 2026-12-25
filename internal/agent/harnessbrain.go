@@ -144,7 +144,7 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		h.mu.Unlock()
 	}
 
-	use, _ := ctx.Value(sessionUseKey{}).(sessionUse)
+	use, lanes := ctx.Value(sessionUseKey{}).(sessionUse)
 	other := colleague(ctx)
 	if use.skip && h.fallback != nil && !other {
 		return h.fallback.ProcessMessageWithheld(ctx, userMessage, lent, withhold)
@@ -160,10 +160,13 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		if turn.Unsure && (ctx.Err() != nil || other) {
 			err = &unsureError{err}
 		}
-		if h.fallback == nil || turn.NoFallback {
+		if turn.TimedOut {
+			err = fmt.Errorf("%w: %w", ErrRanOutOfTime, err)
+		}
+		if turn.NoFallback || (h.fallback == nil && !lanes) { // without lanes, as it always was
 			return "", harnessRecords(turn.ToolCalls), err
 		}
-		if other {
+		if other && h.fallback != nil {
 			// Another circle's turn never reaches the fallback, which is the
 			// operator's session: at most a call with no history, no tools and
 			// none of the operator's context, when nothing ran yet.
@@ -175,8 +178,15 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		// gets done twice. What it did goes back with the failure, so the
 		// operator can be told it rather than asked to send it again — or,
 		// for a request, so the work continues as a task (ErrUnfinished).
-		if n := len(turn.ToolCalls); n > 0 {
+		// Without lanes, and with no fallback, it goes back as it always did.
+		if n := len(turn.ToolCalls); n > 0 && (lanes || h.fallback != nil) {
 			return "", harnessRecords(turn.ToolCalls), fmt.Errorf("harness turn failed after %d tool call(s), so it is not run again on the fallback: %w", n, &unfinishedError{err})
+		}
+		if h.fallback == nil {
+			if other {
+				return "", harnessRecords(turn.ToolCalls), err
+			}
+			return "", nil, err
 		}
 		// A request whose turn simply ran out of time is longer than a turn.
 		// A lighter, shorter model will not do in less time what this one
@@ -239,6 +249,11 @@ type unfinishedError struct{ err error }
 
 func (e *unfinishedError) Error() string   { return e.err.Error() }
 func (e *unfinishedError) Unwrap() []error { return []error{e.err, ErrUnfinished} }
+
+// ErrRanOutOfTime marks a turn that was written and whose time ran out: its
+// session may still finish it, and its rest comes as a late reply. It is not
+// a sign that the model is down.
+var ErrRanOutOfTime = errors.New("the turn ran out of time")
 
 // ErrMayHaveActed marks a turn that was cut off, and of which nobody can say
 // that it had done nothing.

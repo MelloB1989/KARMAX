@@ -44,6 +44,8 @@ type AgentTurn struct {
 	StartedAt  time.Time
 	FinishedAt *time.Time
 	Error      string
+	// Acted is what the turn began that a read does not (MarkTurnActed).
+	Acted string
 }
 
 // StartAgentTurn records a turn as running.
@@ -82,11 +84,11 @@ func startTurnSQL(k Kind) string {
 INSERT INTO agent_turns (id, agent_id, event_id, event_kind, event_json, status, attempt, started_at)
 VALUES (?, ?, ?, ?, ?, 'running', ?, ?)
 ON CONFLICT(event_id) DO UPDATE SET
-	attempt     = CASE WHEN agent_turns.status IN ('interrupted', 'failed') THEN agent_turns.attempt + 1 ELSE agent_turns.attempt END,
-	started_at  = CASE WHEN agent_turns.status IN ('interrupted', 'failed') THEN excluded.started_at ELSE agent_turns.started_at END,
-	finished_at = CASE WHEN agent_turns.status IN ('interrupted', 'failed') THEN NULL ELSE agent_turns.finished_at END,
-	error       = CASE WHEN agent_turns.status IN ('interrupted', 'failed') THEN '' ELSE agent_turns.error END,
-	status      = CASE WHEN agent_turns.status IN ('interrupted', 'failed') THEN 'running' ELSE agent_turns.status END`
+	attempt     = CASE WHEN agent_turns.status IN ('interrupted', 'failed') AND agent_turns.acted = '' THEN agent_turns.attempt + 1 ELSE agent_turns.attempt END,
+	started_at  = CASE WHEN agent_turns.status IN ('interrupted', 'failed') AND agent_turns.acted = '' THEN excluded.started_at ELSE agent_turns.started_at END,
+	finished_at = CASE WHEN agent_turns.status IN ('interrupted', 'failed') AND agent_turns.acted = '' THEN NULL ELSE agent_turns.finished_at END,
+	error       = CASE WHEN agent_turns.status IN ('interrupted', 'failed') AND agent_turns.acted = '' THEN '' ELSE agent_turns.error END,
+	status      = CASE WHEN agent_turns.status IN ('interrupted', 'failed') AND agent_turns.acted = '' THEN 'running' ELSE agent_turns.status END`
 	}
 	return `
 INSERT INTO agent_turns (id, agent_id, event_id, event_kind, event_json, status, attempt, started_at)
@@ -101,7 +103,7 @@ ON CONFLICT(event_id) DO UPDATE SET
 	-- complete" from that timestamp got the wrong answer.
 	finished_at = NULL,
 	error       = ''
-WHERE agent_turns.status IN ('interrupted', 'failed')`
+WHERE agent_turns.status IN ('interrupted', 'failed') AND agent_turns.acted = ''`
 }
 
 // FinishAgentTurn closes a turn. A turn whose request was handed to a task
@@ -143,10 +145,10 @@ func (s *Store) ReapStaleTurns(olderThan time.Time, maxAttempts int) ([]AgentTur
 	defer s.mu.Unlock()
 
 	rows, err := s.query(`
-SELECT id, agent_id, event_id, event_kind, event_json, attempt, started_at
+SELECT id, agent_id, event_id, event_kind, event_json, attempt, started_at, acted
 FROM agent_turns
 WHERE status = 'running' AND started_at < ?
-  AND event_id NOT IN (SELECT event_id FROM lane_events WHERE status = 'open')
+  AND event_id NOT IN (SELECT event_id FROM lane_events WHERE status IN ('open', 'parked'))
 ORDER BY started_at DESC`, olderThan)
 	if err != nil {
 		return nil, err
@@ -154,7 +156,7 @@ ORDER BY started_at DESC`, olderThan)
 	var out []AgentTurn
 	for rows.Next() {
 		var t AgentTurn
-		if err := rows.Scan(&t.ID, &t.AgentID, &t.EventID, &t.EventKind, &t.EventJSON, &t.Attempt, &t.StartedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.AgentID, &t.EventID, &t.EventKind, &t.EventJSON, &t.Attempt, &t.StartedAt, &t.Acted); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -169,7 +171,11 @@ ORDER BY started_at DESC`, olderThan)
 	// otherwise a poisonous event resurrects itself on every boot forever.
 	for i := range out {
 		status, reason := TurnInterrupted, "the daemon stopped mid-turn; it will be retried"
-		if out[i].Attempt >= maxAttempts {
+		switch {
+		case out[i].Acted != "":
+			// Begun is never begun again (agent_turn_acted.go).
+			status, reason = TurnDead, cutAfterActing(out[i].Acted, out[i].StartedAt)
+		case out[i].Attempt >= maxAttempts:
 			status = TurnDead
 			reason = fmt.Sprintf("abandoned after %d attempts across restarts", out[i].Attempt)
 		}

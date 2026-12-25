@@ -179,6 +179,8 @@ type laneRig struct {
 	prepare func(*Agent)
 	// noEngine leaves the agent as the runtime has it just after the start.
 	noEngine bool
+	// noQuiet: lanes on with no quiet wait (laneAgent "0s").
+	noQuiet bool
 	// fallback answers what the session does not; nil is none.
 	fallback Brain
 	stop     context.CancelFunc
@@ -190,8 +192,12 @@ const operatorChat = "op"
 // own. prepare runs before it starts.
 func laneAgent(t *testing.T, coalesce string, prepare func(*Agent)) *laneRig {
 	t.Helper()
+	noQuiet := coalesce == "0s" // lanes on, each turn at once; the switch reads 0s as off
+	if noQuiet {
+		coalesce = "on"
+	}
 	t.Setenv("KARMAX_COALESCE", coalesce)
-	r := &laneRig{t: t, path: filepath.Join(t.TempDir(), "k.db"), clock: newFakeClock(), session: &session{}, chats: &chats{}, prepare: prepare}
+	r := &laneRig{t: t, path: filepath.Join(t.TempDir(), "k.db"), clock: newFakeClock(), session: &session{}, chats: &chats{}, prepare: prepare, noQuiet: noQuiet}
 	r.boot()
 	return r
 }
@@ -219,7 +225,7 @@ func (r *laneRig) boot() {
 		return s.SaveChannelMessage(store.StoredChannelMessage{ID: fmt.Sprintf("out-%s-%d", dir, n), ChannelID: target,
 			ChannelType: "whatsapp", Direction: "outbound", Content: content})
 	})
-	a.laneDeps.clock = r.clock
+	a.laneDeps.clock, a.laneDeps.noQuiet = r.clock, r.noQuiet
 	if r.prepare != nil {
 		r.prepare(a)
 	}
@@ -335,8 +341,44 @@ func says(chat, text string) bus.Event {
 		"channel_id": chat, "karmax_channel_id": "wa", "channel_type": "whatsapp", "sender_id": "p-" + chat, "sender_name": "P",
 		"content": text, "message_id": fmt.Sprintf("m%d", msgN), "id": fmt.Sprintf("m%d", msgN),
 	})
+	if chat == operatorChat {
+		e.Payload["audience"] = "dm" // the operator's own chat is with one person; with circles a group is never theirs
+	}
 	e.ID = fmt.Sprintf("ev-%d", msgN)
 	return e
+}
+
+// own is a prompt without what it says came after the turn's events.
+func own(p string) string {
+	from := strings.Index(p, "## What came after")
+	if from < 0 {
+		return p
+	}
+	rest := p[from+3:]
+	return p[:from] + rest[strings.Index(rest, "\n## ")+1:]
+}
+
+// closeAllOpen is a turn having dealt with what was open.
+func (r *laneRig) closeAllOpen() {
+	r.t.Helper()
+	l := r.a.laneSet()
+	l.mu.Lock()
+	open := l.stillOpen(nil)
+	l.mu.Unlock()
+	if len(open) == 0 {
+		r.t.Fatal("nothing is open")
+	}
+	for _, d := range open {
+		if res, err := r.a.ExecuteTool(context.Background(), "left.close", map[string]any{"id": d.ID}); err != nil || res.IsError {
+			r.t.Fatalf("%v %+v", err, res)
+		}
+	}
+}
+
+// inTurn is the context of a call by the session, during its turn.
+func (r *laneRig) inTurn() context.Context {
+	l := r.a.laneSet()
+	return FromSession(context.Background(), r.a.laneContext(context.Background(), l.currentTurn()))
 }
 
 // posted is a message in a conversation read from a source: not the
@@ -354,7 +396,9 @@ func posted(conv, text string) bus.Event {
 // hook is a webhook about a task: in no chat, and on nobody's account.
 func hook(task, text string) bus.Event {
 	msgN++
-	e := bus.NewEvent(bus.EventWebhookFired, "a", map[string]any{"route": "fleet", "body": fmt.Sprintf(`{"task":%q,"text":%q}`, task, text)})
+	// Signed, as KARMAX's own fleet route is: an unsigned one is nobody's.
+	e := bus.NewEvent(bus.EventWebhookFired, "a", map[string]any{"route": "fleet", "body": fmt.Sprintf(`{"task":%q,"text":%q}`, task, text),
+		bus.PayloadSenderVerified: true})
 	e.ID = fmt.Sprintf("ev-%d", msgN)
 	return e
 }
@@ -669,7 +713,8 @@ func TestADuplicateDuringTheTurnRunsNothing(t *testing.T) {
 }
 
 // When the turns of a burst all fail though the model answers, each event is
-// tried once with the others and once alone, and no more.
+// tried once with the others, once alone with what came after it, and once
+// without, and no more.
 func TestAFailedTurnFailsEveryEventInIt(t *testing.T) {
 	r := laneAgent(t, "1ns", nil)
 	release := r.busyWith()
@@ -685,8 +730,8 @@ func TestAFailedTurnFailsEveryEventInIt(t *testing.T) {
 			t.Fatalf("%s: %+v", e.ID, row)
 		}
 	}
-	if n := len(r.session.turns()); n != 4 {
-		t.Fatalf("%d turns, want the one before, the shared one and one each", n)
+	if n := len(r.session.turns()); n != 5 {
+		t.Fatalf("%d turns, want the one before, the shared one, two for the first and one for the last", n)
 	}
 }
 

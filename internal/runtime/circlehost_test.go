@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/toolscope"
@@ -224,6 +225,9 @@ func TestAnotherCirclesSessionGetsOnlyItsOwn(t *testing.T) {
 	raw, _ := os.ReadFile(file)
 	if strings.TrimSpace(string(raw)) == "worker-token" || !strings.HasPrefix(string(raw), "worker-token.") {
 		t.Errorf("the token is not bound to the chat")
+	}
+	if _, b := sessiontoken.Read(strings.TrimSpace(string(raw))); !strings.HasPrefix(b.Confined, "agent:a"+harness.ConfinedMark) {
+		t.Errorf("the token does not say which session has it: %q", b.Confined)
 	}
 }
 

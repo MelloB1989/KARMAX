@@ -53,6 +53,10 @@ var specs = map[string]spec{
 	"KARMAX_COALESCE":        {kind: duration, on: "2s", offIs: "0s"},
 	"KARMAX_COALESCE_SHADOW": {kind: duration, on: "2s", offIs: "0s"},
 	"KARMAX_COALESCE_LOOPS":  {kind: duration, on: "30s", offIs: "0s"},
+	// What news may wait in lanes, and how long the screener may be silent.
+	"KARMAX_COALESCE_MAX":         {kind: number, unset: "2000", least: 2},
+	"KARMAX_COALESCE_MAX_LANE":    {kind: number, unset: "500", least: 2},
+	"KARMAX_COALESCE_SCREEN_DOWN": {kind: duration, unset: "10m", on: "10m"},
 
 	"KARMAX_COMMS_DURABLE_ACK":   {kind: flag},
 	"KARMAX_COMMS_REQUIRE_TOKEN": {kind: flag},

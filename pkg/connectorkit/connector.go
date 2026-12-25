@@ -211,6 +211,9 @@ type Tool struct {
 	// a session or a shell.
 	StartsNothing bool
 	Call          func(ctx context.Context, c Credentials, input map[string]any) (any, error)
+	// ReadOnly says the tool only looks: it sends, changes and deletes
+	// nothing. A tool that does not say so counts as acting.
+	ReadOnly bool
 }
 
 // SourceKind says how a source learns that something happened.

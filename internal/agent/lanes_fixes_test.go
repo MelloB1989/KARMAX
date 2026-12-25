@@ -106,6 +106,7 @@ func TestAFailedSharedTurnOverSourceMessagesCanBeTakenUp(t *testing.T) {
 		t.Errorf("the turn is asked:\n%s", p)
 	}
 	r.waitIdle()
+	r.closeAllOpen()
 	r.send(says(operatorChat, "thank you"))
 	if p := r.waitTurns(n + 2)[n+1]; strings.Contains(p, "failed part-way") {
 		t.Errorf("told again:\n%s", p)
@@ -217,6 +218,17 @@ func TestAfterAPauseOnlyOneProcessActs(t *testing.T) {
 		t.Error("a tool that only reads was refused")
 	}
 	release()
+	// Both processes write at once here, so a close may meet "database is
+	// locked"; it is owed and made again after laneRetry, on the rig's clock.
+	eventually(t, "the turn closed", func() bool {
+		second.mu.Lock()
+		owed, quiet := len(second.owed), len(second.known) == 0 && !second.busy
+		second.mu.Unlock()
+		if owed > 0 {
+			r.clock.advance(laneRetry)
+		}
+		return quiet
+	})
 	r.waitIdle()
 	time.Sleep(50 * time.Millisecond)
 	if got := r.chats.all(); len(got) != 1 {

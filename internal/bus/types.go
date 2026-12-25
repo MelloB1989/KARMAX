@@ -88,4 +88,8 @@ const (
 	// MetaOwnWords is, on the event of a turn over several messages, what its
 	// own message says; its text then has the words of all of them.
 	MetaOwnWords = "turn.own_words"
+
+	// MetaReflexOpen marks an event the screener could not judge (it is down)
+	// and let through: no verdict was given on it.
+	MetaReflexOpen = "reflex.open"
 )

@@ -62,6 +62,7 @@ type Server struct {
 	sessionSource  func(run string) memory.Source
 	sessionCircle  func(run string) (circle.Circle, bool)
 	sessionActor   func(run string) (work.Actor, bool)
+	sessionTurn    func(sessiontoken.Bearer) context.Context
 	strictSessions bool
 	onPaired       func(store.Device)
 	agents         *agent.Registry
@@ -482,6 +483,11 @@ func (s *Server) SetSessionCircle(fn func(run string) (circle.Circle, bool)) { s
 // starts; without it no session may use the record.
 func (s *Server) SetSessionActor(fn func(run string) (work.Actor, bool)) { s.sessionActor = fn }
 
+// SetSessionTurn gives the server the context of the turn a session of an
+// agent's is on now, nil for none: what that session sends is that turn's. It
+// changes no rights. Call it before the server starts.
+func (s *Server) SetSessionTurn(fn func(sessiontoken.Bearer) context.Context) { s.sessionTurn = fn }
+
 // asSession keeps with a request who the session that makes it works for.
 func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.Context {
 	var from memory.Source
@@ -511,7 +517,13 @@ func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.C
 			ctx = circle.With(ctx, c)
 		}
 	}
-	return context.WithValue(ctx, sessionCtxKey{}, is)
+	ctx = context.WithValue(ctx, sessionCtxKey{}, is)
+	if s.sessionTurn != nil {
+		if turn := s.sessionTurn(b); turn != nil {
+			ctx = agent.FromSession(ctx, turn)
+		}
+	}
+	return ctx
 }
 
 // asker is who reads memory with a request: the operator with their own token
@@ -1948,6 +1960,7 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 
 	who := asker(r.Context())
 	if why := s.withheld(memory.WithAsker(r.Context(), who), name, input); why != "" {
+		agent.NoteRefused(r.Context(), name)
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": name + ": " + why})
 		return
 	}

@@ -98,6 +98,7 @@ func untilCut(calls ...karmahelper.ToolCallRecord) (func(context.Context, string
 // The process stops while a message is being answered: nothing was done, so
 // the row stays open for the next start, and nobody is told of a failure.
 func TestAStoppedProcessLeavesItsTurnOpen(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: the turn journal is the per-message path's; with lanes the lane rows keep a cut turn
 	brain, in := untilCut()
 	r := newCutRig(t, brain)
 	r.mustStart()
@@ -118,6 +119,7 @@ func TestAStoppedProcessLeavesItsTurnOpen(t *testing.T) {
 
 // One that acted is not left for the next start, and the operator hears it once.
 func TestAStoppedProcessTellsOfATurnThatActed(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: told at the Stop on the per-message path; with lanes the next start tells once
 	brain, in := untilCut(karmahelper.ToolCallRecord{Name: "slow.tool"})
 	r := newCutRig(t, brain)
 	r.mustStart()
@@ -152,6 +154,7 @@ func (o *cutOwner) InFlight(string) []string       { return nil }
 // With somebody to go on with it, one that acted becomes a task, and one that
 // did not is taken up again as a message.
 func TestACutTurnThatActedGoesOnAsATask(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: a cut turn goes on as a task on the per-message path; with lanes it is told once and not run again
 	for name, calls := range map[string][]karmahelper.ToolCallRecord{
 		"acted": {{Name: "slow.tool"}}, "only asked for a tool": {{Name: "tools.load"}}, "idle": nil,
 	} {
@@ -189,6 +192,7 @@ const halfWay = "Half way, sent by the tool."
 // What a turn sent while its model still worked is not its answer: the task
 // goes on with it, and knows what was sent, by whatever route it went.
 func TestACutTurnThatHadSentSomethingGoesOnAsATask(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: a cut turn goes on as a task on the per-message path; with lanes it is told once and not run again
 	for name, calls := range map[string][]karmahelper.ToolCallRecord{
 		"comms.send": {{Name: "comms.send", Input: map[string]any{"target": "op-1", "content": halfWay}}},
 		"harness shell": {{Name: "Bash", Input: map[string]any{
@@ -232,6 +236,7 @@ func TestACutTurnThatHadSentSomethingGoesOnAsATask(t *testing.T) {
 
 // The same for a turn that does not end when it is told to.
 func TestATurnThatDoesNotEndGoesOnAsATask(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: a cut turn goes on as a task on the per-message path; with lanes it is told once and not run again
 	release := make(chan struct{})
 	defer close(release)
 	in := make(chan struct{}, 1)
@@ -328,6 +333,7 @@ func TestACutTurnThatHadAnsweredIsOver(t *testing.T) {
 // A turn that does not end with its context, in the middle of a tool: the stop
 // does not wait for good, and the next start does not run it again.
 func TestATurnThatDoesNotEndIsClosedWhenItActed(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: closed at the Stop on the per-message path; with lanes the next start tells once (lanes.stillAtWork)
 	release := make(chan struct{})
 	defer close(release)
 	in := make(chan struct{}, 1)
@@ -397,6 +403,7 @@ func TestACutTurnRunsAgainFirst(t *testing.T) {
 
 // A message whose turn is cut every time is given up on, and told of once.
 func TestACutTurnIsNotTriedForGood(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: given up on in its chat on the per-message path; with lanes after laneMaxStarts with one notice
 	brain, in := untilCut()
 	r := newCutRig(t, brain)
 	r.mustStart()

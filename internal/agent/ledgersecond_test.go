@@ -26,6 +26,7 @@ func (b *brainFunc) ProcessMessageWithheld(_ context.Context, prompt string, _ [
 }
 
 func TestAFailedTurnTellsWhatItSentInItsFirstSecondAndNotWhatTheLastOneSent(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: a turn that did nothing fails alone on the per-message path; with lanes it waits for the model
 	a, ask, sent := answering(t, echoOf)
 	var mu sync.Mutex
 	var told []string

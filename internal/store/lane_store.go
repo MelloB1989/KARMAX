@@ -23,6 +23,9 @@ const (
 	LaneDead       = "dead"   // it kept killing the process, or its turn
 	laneSplit      = "split"  // a batch taken apart; its events are open again
 	laneReleased   = "released"
+	// LaneParkedStatus is news that came while more waited than may, and
+	// before anything screened it: kept here, not in memory, until there is room.
+	LaneParkedStatus = "parked"
 )
 
 // What AddLaneEvent found.
@@ -30,6 +33,7 @@ const (
 	LaneAdded  = "added"
 	LaneOpen   = "open"   // already here and not finished
 	LaneClosed = "closed" // already here and over
+	LaneParked = "parked" // already here, parked
 )
 
 // LaneEvent is one event waiting for, or in, an agent turn.
@@ -48,6 +52,9 @@ type LaneEvent struct {
 	// it could be stored is stored closed.
 	Status    string
 	CreatedAt time.Time
+	// UpdatedAt is when it was last changed, as when it was screened
+	// (OpenLanes only).
+	UpdatedAt time.Time
 }
 
 // TurnBatch is one turn and the events it took, in order.
@@ -57,6 +64,8 @@ type TurnBatch struct {
 	Attempt         int
 	// StartedAt is when its first attempt began.
 	StartedAt time.Time
+	// Acted is what the turn began that a read does not (MarkBatchActed).
+	Acted string
 }
 
 // Turn send states. A send found unknown after a crash may or may not have
@@ -73,6 +82,9 @@ type TurnSend struct {
 	// Final is the turn's own answer, as opposed to something it sent on the way.
 	Final     bool
 	CreatedAt time.Time
+	// Kind is the type of its channel when the send was read from the record
+	// of messages; the table of sends does not have it.
+	Kind string `json:",omitempty"`
 }
 
 func laneMillis(t time.Time) int64 {
@@ -109,6 +121,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	switch status {
 	case LaneOpenStatus:
 		return LaneOpen, nil
+	case LaneParkedStatus:
+		return LaneParked, nil
 	case laneReleased:
 		// Given back while lanes were off, and still not finished.
 		if _, err := s.exec(`UPDATE lane_events SET lane = ?, item = ?, pos = ?, event_json = ?, screened = ?, status = ?, batch_id = '', updated_at = ?
@@ -121,12 +135,12 @@ WHERE event_id = ? AND status = ?`, e.Lane, e.Item, e.Pos, e.EventJSON, boolInt(
 }
 
 // SetLaneEventScreened keeps the screener's verdict, and the item the event
-// was found to be about.
-func (s *Store) SetLaneEventScreened(eventID, eventJSON, item string) error {
+// was found to be about, at the time it was screened (zero: now).
+func (s *Store) SetLaneEventScreened(eventID, eventJSON, item string, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.exec(`UPDATE lane_events SET event_json = ?, item = ?, screened = 1, updated_at = ? WHERE event_id = ? AND status = 'open'`,
-		eventJSON, item, laneMillis(time.Time{}), eventID)
+		eventJSON, item, laneMillis(at), eventID)
 	return err
 }
 
@@ -218,7 +232,7 @@ func (s *Store) OpenLanes(agentID string) ([]LaneEvent, []TurnBatch, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := s.query(`
-SELECT event_id, agent_id, lane, item, pos, event_json, screened, batch_id, attempts, created_at
+SELECT event_id, agent_id, lane, item, pos, event_json, screened, batch_id, attempts, created_at, updated_at
 FROM lane_events WHERE agent_id = ? AND status = 'open' ORDER BY pos, event_id`, agentID)
 	if err != nil {
 		return nil, nil, err
@@ -227,12 +241,12 @@ FROM lane_events WHERE agent_id = ? AND status = 'open' ORDER BY pos, event_id`,
 	for rows.Next() {
 		var e LaneEvent
 		var screened int
-		var at int64
-		if err := rows.Scan(&e.EventID, &e.AgentID, &e.Lane, &e.Item, &e.Pos, &e.EventJSON, &screened, &e.BatchID, &e.Attempts, &at); err != nil {
+		var at, up int64
+		if err := rows.Scan(&e.EventID, &e.AgentID, &e.Lane, &e.Item, &e.Pos, &e.EventJSON, &screened, &e.BatchID, &e.Attempts, &at, &up); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
-		e.Screened, e.CreatedAt = screened != 0, time.UnixMilli(at)
+		e.Screened, e.CreatedAt, e.UpdatedAt = screened != 0, time.UnixMilli(at), time.UnixMilli(up)
 		evs = append(evs, e)
 	}
 	rows.Close()
@@ -240,7 +254,7 @@ FROM lane_events WHERE agent_id = ? AND status = 'open' ORDER BY pos, event_id`,
 		return nil, nil, err
 	}
 	rows, err = s.query(`
-SELECT id, agent_id, lanes, event_ids, attempt, started_at FROM turn_batches
+SELECT id, agent_id, lanes, event_ids, attempt, started_at, acted FROM turn_batches
 WHERE agent_id = ? AND status = 'open' ORDER BY started_at, id`, agentID)
 	if err != nil {
 		return nil, nil, err
@@ -251,7 +265,7 @@ WHERE agent_id = ? AND status = 'open' ORDER BY started_at, id`, agentID)
 		var b TurnBatch
 		var lanes, ids string
 		var at int64
-		if err := rows.Scan(&b.ID, &b.AgentID, &lanes, &ids, &b.Attempt, &at); err != nil {
+		if err := rows.Scan(&b.ID, &b.AgentID, &lanes, &ids, &b.Attempt, &at, &b.Acted); err != nil {
 			return nil, nil, err
 		}
 		if err := json.Unmarshal([]byte(ids), &b.EventIDs); err != nil {
@@ -264,6 +278,84 @@ WHERE agent_id = ? AND status = 'open' ORDER BY started_at, id`, agentID)
 	return evs, bs, rows.Err()
 }
 
+// ParkedLaneEvents is the oldest of an agent's parked events, at most limit.
+//
+// Each chat's oldest first, the chats in turns: the oldest of every chat,
+// then the second of every chat, so that one chat's many never hold another's.
+func (s *Store) ParkedLaneEvents(agentID string, limit int) ([]LaneEvent, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`
+SELECT event_id, agent_id, lane, pos, event_json, created_at FROM (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY lane ORDER BY pos, event_id) AS turn
+  FROM lane_events WHERE agent_id = ? AND status = 'parked')
+ORDER BY turn, pos, event_id LIMIT ?`, agentID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var evs []LaneEvent
+	for rows.Next() {
+		var e LaneEvent
+		var at int64
+		if err := rows.Scan(&e.EventID, &e.AgentID, &e.Lane, &e.Pos, &e.EventJSON, &at); err != nil {
+			return nil, err
+		}
+		e.Status, e.CreatedAt = LaneParkedStatus, time.UnixMilli(at)
+		evs = append(evs, e)
+	}
+	return evs, rows.Err()
+}
+
+// ParkedLanes counts an agent's parked events, and says when the oldest came.
+func (s *Store) ParkedLanes(agentID string) (n int, since time.Time, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var at int64
+	if err := s.queryRow(`SELECT COUNT(*), COALESCE(MIN(created_at), 0) FROM lane_events WHERE agent_id = ? AND status = 'parked'`,
+		agentID).Scan(&n, &at); err != nil {
+		return 0, time.Time{}, err
+	}
+	if n > 0 {
+		since = time.UnixMilli(at)
+	}
+	return n, since, nil
+}
+
+// ParkedByLane counts an agent's parked events in each lane.
+func (s *Store) ParkedByLane(agentID string) (map[string]int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT lane, COUNT(*) FROM lane_events WHERE agent_id = ? AND status = 'parked' GROUP BY lane`, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var lane string
+		var n int
+		if err := rows.Scan(&lane, &n); err != nil {
+			return nil, err
+		}
+		out[lane] = n
+	}
+	return out, rows.Err()
+}
+
+// UnparkLaneEvent opens a parked event, and reports whether it was parked.
+func (s *Store) UnparkLaneEvent(eventID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.exec(`UPDATE lane_events SET status = 'open', updated_at = ? WHERE event_id = ? AND status = 'parked'`,
+		laneMillis(time.Time{}), eventID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // CloseFinishedLanes closes the open events whose turn the journal says is
 // over, and reports how many. A process without lanes takes up what they had
 // waiting from the journal, and finishes it there.
@@ -272,7 +364,7 @@ func (s *Store) CloseFinishedLanes(agentID string) (int64, error) {
 	defer s.mu.Unlock()
 	res, err := s.exec(`
 UPDATE lane_events SET status = ?, error = 'finished outside its lane', event_json = '', updated_at = ?
-WHERE agent_id = ? AND status = 'open'
+WHERE agent_id = ? AND status IN ('open', 'parked')
   AND event_id IN (SELECT event_id FROM agent_turns WHERE status NOT IN ('running', 'interrupted'))`,
 		LaneDone, laneMillis(time.Time{}), agentID)
 	if err != nil {
@@ -288,24 +380,24 @@ WHERE agent_id = ? AND status = 'open'
 func (s *Store) ReleaseLanes(agentID string) (int, error) {
 	n := 0
 	var open bool
-	if err := s.queryRow(`SELECT EXISTS (SELECT 1 FROM lane_events WHERE agent_id = ? AND status = 'open')
+	if err := s.queryRow(`SELECT EXISTS (SELECT 1 FROM lane_events WHERE agent_id = ? AND status IN ('open', 'parked'))
 OR EXISTS (SELECT 1 FROM turn_batches WHERE agent_id = ? AND status = 'open')`, agentID, agentID).Scan(&open); err != nil || !open {
 		return 0, err
 	}
 	err := s.laneTx(func(tx *Tx) error {
 		if _, err := tx.Exec(`
 UPDATE agent_turns SET status = 'running', finished_at = NULL, error = ''
-WHERE status = 'interrupted' AND event_id IN (SELECT event_id FROM lane_events WHERE agent_id = ? AND status = 'open')`, agentID); err != nil {
+WHERE status = 'interrupted' AND event_id IN (SELECT event_id FROM lane_events WHERE agent_id = ? AND status IN ('open', 'parked'))`, agentID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`
 UPDATE agent_turns SET attempt = 1, started_at = ?
-WHERE status = 'running' AND event_id IN (SELECT event_id FROM lane_events WHERE agent_id = ? AND status = 'open' AND batch_id = '')`,
+WHERE status = 'running' AND event_id IN (SELECT event_id FROM lane_events WHERE agent_id = ? AND status IN ('open', 'parked') AND batch_id = '')`,
 			time.Now(), agentID); err != nil {
 			return err
 		}
 		now := laneMillis(time.Time{})
-		res, err := tx.Exec(`UPDATE lane_events SET status = ?, event_json = '', updated_at = ? WHERE agent_id = ? AND status = 'open'`,
+		res, err := tx.Exec(`UPDATE lane_events SET status = ?, event_json = '', updated_at = ? WHERE agent_id = ? AND status IN ('open', 'parked')`,
 			laneReleased, now, agentID)
 		if err != nil {
 			return err
@@ -413,7 +505,7 @@ DELETE FROM turn_sends WHERE batch_id IN (SELECT id FROM turn_batches WHERE stat
 		if _, err := tx.Exec(`DELETE FROM turn_batches WHERE status <> 'open' AND finished_at < ?`, cut); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`DELETE FROM lane_events WHERE status NOT IN ('open', 'dead') AND updated_at < ?`, cut)
+		res, err := tx.Exec(`DELETE FROM lane_events WHERE status NOT IN ('open', 'parked', 'dead') AND updated_at < ?`, cut)
 		if err != nil {
 			return err
 		}

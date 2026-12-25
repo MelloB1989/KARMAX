@@ -168,7 +168,7 @@ const (
 // remakeSummaries makes the summaries a deletion undid again from their turns
 // as they are now. Until then the conversation goes on without them.
 func (a *Agent) remakeSummaries(ctx context.Context) {
-	model := a.modelSet().summary
+	model := a.runSet().summary
 	if model == nil || a.store == nil || !comms.Revisions() || time.Now().UnixNano() < a.remakeAfter.Load() {
 		return
 	}

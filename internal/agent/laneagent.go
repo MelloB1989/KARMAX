@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,9 @@ type laneDeps struct {
 	holder *laneHolder
 	// leaseTime is the time processes share.
 	leaseTime func() (time.Time, error)
+	// noQuiet starts each turn at once: a test's lanes, for which the
+	// switch cannot say a quiet of 0, which is off.
+	noQuiet bool
 }
 
 func (a *Agent) laneSet() *lanes {
@@ -37,18 +41,34 @@ func (a *Agent) laneSet() *lanes {
 }
 
 // settleLanes waits, on a restart within the process, for the turn the stopped
-// agent was in: starting beside it would run its events twice.
-func (a *Agent) settleLanes() {
+// agent was in: starting beside it would run its events twice. When it has not
+// ended in time it returns those lanes, and the new ones take up nothing until
+// they are done (Start).
+func (a *Agent) settleLanes() (prior *lanes) {
 	a.mu.RLock()
 	l, running := a.lanes, a.status == StatusRunning
 	a.mu.RUnlock()
 	if l == nil || running {
-		return
+		return nil
 	}
 	l.close()
 	if !l.wait(laneCloseWait) {
-		a.log.Warn("the last turn has not ended; starting anyway", zap.Duration("waited", laneCloseWait))
+		a.log.Warn("the last turn has not ended; the lanes wait for it", zap.Duration("waited", laneCloseWait))
+		return l
 	}
+	return nil
+}
+
+// loadAfter loads this run's lanes once the last run's turns are over: the
+// turn left at work is still open on disk, and taken up beside itself it
+// would be done twice at once.
+func (a *Agent) loadAfter(prior *lanes, run context.Context) {
+	prior.wg.Wait()
+	if a.runCtx() != run {
+		return // stopped, or started again, meanwhile: that run loads its own
+	}
+	a.log.Info("the last turn has ended; the lanes take up what waits")
+	a.loadLanes()
 }
 
 // openLanes builds the lanes KARMAX_COALESCE asks for, or nil. They hold what
@@ -60,6 +80,9 @@ func (a *Agent) openLanes() *lanes {
 	}
 	if cfg == nil || a.store == nil {
 		return nil
+	}
+	if a.laneDeps.noQuiet {
+		cfg.Quiet = 0
 	}
 	st, clock := laneStore(a.store), laneClock(wallClock{})
 	if a.laneDeps.store != nil {
@@ -177,10 +200,18 @@ func (a *Agent) RecordSend(channelID, chat, thread, content string) func(sent bo
 }
 
 // executeRecorded runs a tool, recording it first when it sends something.
+// Without lanes, or outside a turn, it only runs it: a send belongs to the
+// turn whose session made it (callingTurn), and any other is nobody's.
 func (a *Agent) executeRecorded(ctx context.Context, t tools.Tool, input map[string]any) (tools.ToolResult, error) {
-	if l := a.laneSet(); l != nil && l.currentTurn() != nil {
-		if err := a.mayRun(t); err != nil {
-			return tools.ErrorResult(err), nil
+	l := a.laneSet()
+	var b *turnBatch
+	if l != nil {
+		b = l.callingTurn(ctx)
+		if b != nil || l.currentTurn() != nil {
+			if err := a.guardOf(b)(t); err != nil {
+				l.noteRefused(b, t.Manifest().Name)
+				return tools.ErrorResult(err), nil
+			}
 		}
 	}
 	_, acts := t.(tools.SendsAsOperator)
@@ -204,7 +235,13 @@ func (a *Agent) executeRecorded(ctx context.Context, t tools.Tool, input map[str
 	if acts {
 		channel = t.Manifest().Name
 	}
-	done := a.RecordSend(channel, first("target", "to"), first("thread", "thread_id"), content)
+	done := func(bool) {}
+	if l != nil {
+		if b == nil {
+			b = &turnBatch{id: nobodysTurn} // on record, so that no turn takes it for its own
+		}
+		done = l.recordSend(b, channel, first("target", "to"), first("thread", "thread_id"), content, false)
+	}
 	res, err := tools.Run(ctx, t, input)
 	done(err == nil && !res.IsError)
 	return res, err
@@ -220,6 +257,9 @@ func (a *Agent) answerFrom(ctx context.Context, b *turnBatch, channelID, target,
 	if err := l.stillHeld(); err != nil {
 		a.log.Warn("not sending an answer", zap.String("turn", b.id), zap.String("chat", target), zap.Error(err))
 		return
+	}
+	if b.reading && !b.events[0].operator {
+		return // it says what was not done, which is for the operator
 	}
 	if b.maybeAnswered {
 		// The run that was cut off may have answered already. Nobody can tell
@@ -260,13 +300,11 @@ func (a *Agent) needsSession(ws []*waiting) bool {
 // without it and turned out to need it.
 func (a *Agent) takeSession(in turnInput, brain Brain) func() {
 	l := a.laneSet()
-	if in.batch == nil || in.batch.session || in.batch.past || l == nil || brain != a.thinkingBrain() {
+	if in.other || in.batch == nil || in.batch.session || in.batch.past || l == nil || brain != a.thinkingBrain() {
+		// Another circle's turn never uses the agent's session.
 		return func() {}
 	}
-	if c, on := a.turnCircle(in.lead()); on && !c.Own() {
-		return func() {} // it never uses the agent's session, so it never waits for it
-	}
-	in.batch.past = !l.enter(a.ctx, rankOperator, a.sessionWait(brain), in.batch)
+	in.batch.past = !l.enter(in.set.ctx, rankOperator, a.sessionWait(brain), in.batch)
 	return func() { l.letGo(in.batch) }
 }
 
@@ -283,8 +321,11 @@ func (a *Agent) laneContext(ctx context.Context, b *turnBatch) context.Context {
 	if b == nil {
 		return ctx
 	}
-	ctx = karmahelper.WithGuard(ctx, a.mayRun)
-	return withSessionUse(ctx, sessionUse{skip: b.past, left: func() { a.leaveSession(b) }})
+	ctx = context.WithValue(ctx, laneTurnKey{}, b)
+	ctx = karmahelper.WithGuard(ctx, a.guardOf(b))
+	// The harness has a shell of its own that nothing here can refuse it, so a
+	// turn that may only read goes to the model behind it.
+	return withSessionUse(ctx, sessionUse{skip: b.past || b.reading, left: func() { a.leaveSession(b) }})
 }
 
 // enterSession waits for the session on behalf of a chat or an ask. The
@@ -333,7 +374,7 @@ var errInParts = errors.New("tried again in smaller turns")
 
 // runLaneTurn is handleOne for a lane's turn.
 func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
-	in := turnInput{events: b.evts(), batch: b}
+	in := turnInput{events: b.evts(), batch: b, set: a.runSet()}
 	lead := in.lead()
 	defer func() {
 		if r := recover(); r != nil {
@@ -345,6 +386,7 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 	a.mu.Unlock()
 
 	started := time.Now()
+	b.refusals.reset()
 	in.older = a.sentInSecond(started)
 	l := a.laneSet()
 	err = a.handleTurn(in)
@@ -356,6 +398,14 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 	}
 	if err != nil {
 		if a.lanesStopped(b) {
+			// Left for the next start, which does not run it again if it had
+			// begun to act: what a cut session ran is known only from here.
+			var f *turnFailure
+			if errors.As(err, &f) && !a.onlyRead(b.refusals.without(f.calls)) {
+				if merr := a.store.MarkBatchActed(b.id, eventIDs(in.events), ranNames(b.refusals.without(f.calls))); merr != nil {
+					a.log.Warn("could not write down what a cut turn ran", zap.String("turn", b.id), zap.Error(merr))
+				}
+			}
 			return errCut
 		}
 		did, acted := l.whatItDid(b, started, in.older, err)
@@ -363,10 +413,22 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 			return l.failedIdle(b, in, lead, started, err)
 		}
 		in.unsure = did == nil || did.Unread || len(did.Sent)+len(did.Ran) == 0
-		l.remember(b, did)
+		l.mu.Lock()
+		ended := b.ended
+		l.mu.Unlock()
+		if !ended {
+			if did == nil {
+				did = l.aboutTurn(b, started, err)
+				did.Unread = true
+			}
+			l.leaveOpen(b, did, a.leftLines(a.unanswered(in.events, did)))
+			l.remember(b, did)
+		}
 		in.acted = true
+		// An event nobody reads is told of here too, once.
+		in.told = len(in.events) == 1 && !a.isOperatorMessage(lead)
 		var text string
-		if len(in.events) > 1 {
+		if (len(in.events) > 1 || in.told) && !ended {
 			// Before turnFailed: its report marks what was sent as told.
 			text = l.actedText(in, started, did, err)
 		}
@@ -377,8 +439,27 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 		return err
 	}
 	l.worked(b)
+	if b.reading {
+		l.onlyRead(b, in, started)
+	}
 	a.resetEventErrors()
 	return nil
+}
+
+// nobodysTurn is the turn of a send no turn made.
+const nobodysTurn = "nobody"
+
+// onlyRead writes down what a turn that might only read has left undone.
+func (l *lanes) onlyRead(b *turnBatch, in turnInput, started time.Time) {
+	d := l.aboutTurn(b, started, nil)
+	d.Read = true
+	left := l.a.leftLines(in.events)
+	l.leaveOpen(b, d, left)
+	l.remember(b, d)
+	if !b.events[0].operator {
+		l.a.sendReport("I read these and did nothing about them, because what came after could not be read with them:\n• " +
+			strings.Join(left, "\n• ") + "\nSay \"do it\" if I should.")
+	}
 }
 
 // startingAfresh reports whether the agent is restarting itself after errors.
@@ -401,6 +482,17 @@ func (a *Agent) ackFor(in turnInput, evt bus.Event) func() {
 			stop()
 		}
 	}
+}
+
+// ranNames names the tools of calls, each once.
+func ranNames(calls []karmahelper.ToolCallRecord) string {
+	var names []string
+	for _, c := range calls {
+		if !slices.Contains(names, c.Name) {
+			names = append(names, c.Name)
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 func eventIDs(events []bus.Event) []string {

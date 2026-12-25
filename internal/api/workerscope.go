@@ -65,7 +65,7 @@ var workerTools = func() map[string][]string {
 		github.accounts github.comment github.issue github.issues github.merge github.read github.reply github.review gmail.label gmail.read gmail.reply gmail.send
 		google google.accounts google.calendar.create google.calendar.list google.chat.post google.chat.spaces google.drive.read
 		google.drive.search google.mail.read google.mail.search google.mail.send google.schema
-		harness.close harness.list harness.model harness.prune harness.send harness.show harness.stop harness.transcript
+		harness.close harness.list harness.model harness.prune harness.send harness.show harness.stop harness.transcript left.close
 		http.request karmax.capabilities lyzn.status lyzn.work.claim lyzn.work.list lyzn.work.report
 		mem_recent mem_search memory.correct memory.forget memory.ingest memory.retrieve notify.push notify.send
 		operator.whereabouts profile_read proposal.list propose recipe.write reminder.add resources.status review.resolve

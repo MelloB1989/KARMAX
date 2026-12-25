@@ -349,6 +349,7 @@ func (t *connectorTool) Manifest() tools.ToolManifest {
 		Name: t.tool.Name, StartsNothing: t.tool.StartsNothing,
 		Description: t.tool.Description,
 		Parameters:  comms.RepeatParam(t.tool.Name, t.tool.Parameters),
+		ReadOnly:    t.tool.ReadOnly,
 	}
 }
 

@@ -972,6 +972,25 @@ func (s *Supervisor) TurnContext(run string) context.Context {
 	return sess.turnContext()
 }
 
+// TurnContextOf is TurnContext for the only run of a session, by its key. Nil
+// also while a run that was let go of still works beside the next one: which of
+// the two asks cannot be told from the key.
+func (s *Supervisor) TurnContextOf(key string) context.Context {
+	s.mu.Lock()
+	var runs []*Session
+	for _, sess := range s.runs {
+		if sess.Key == key {
+			runs = append(runs, sess)
+		}
+	}
+	s.mu.Unlock()
+	runs = slices.DeleteFunc(runs, func(sess *Session) bool { return sess.hasExited() })
+	if len(runs) != 1 {
+		return nil
+	}
+	return runs[0].turnContext()
+}
+
 // Run is the session one run belongs to, false once its process has ended.
 func (s *Supervisor) Run(run string) (key, kind string, ok bool) {
 	s.mu.Lock()

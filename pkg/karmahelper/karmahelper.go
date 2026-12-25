@@ -381,6 +381,9 @@ type ToolCallRecord struct {
 	refused bool
 }
 
+// Refused reports a call that a guard stopped before it ran.
+func (r ToolCallRecord) Refused() bool { return r.refused }
+
 func NewSession(cfg SessionConfig, agentTools []tools.Tool) *Session {
 	rec := &callRecorder{once: cfg.Once}
 	s := &Session{

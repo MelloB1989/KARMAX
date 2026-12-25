@@ -30,14 +30,22 @@ const (
 // turnInput is what one turn works on: one event, or a lane's batch.
 type turnInput struct {
 	events []bus.Event
+	// other: it is another person's or a group's (handleTurn).
+	other bool
 	// batch is the lane turn this is; nil without lanes.
 	batch *turnBatch
+	// set is the run it is in; the zero one is the agent's now.
+	set runSet
 	// unsure: it failed, and there is no telling whether it had done anything.
 	unsure bool
 	// older is what was on record as sent when the turn began (sentInSecond).
 	older map[string]bool
+	// told: the operator is told of its failure by the lanes, and not again.
+	told bool
 	// acted: a lane turn that did something before it failed.
 	acted bool
+	// outlived: a turn whose run ended before it failed; it is told all the same.
+	outlived bool
 	// work is what is known of a turn without lanes while it is at work.
 	work *turnWork
 }

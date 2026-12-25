@@ -56,6 +56,14 @@ var errHeld = errors.New("waits for the model")
 // failedIdle decides what becomes of a turn that failed having done nothing.
 func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started time.Time, cause error) error {
 	a := l.a
+	if errors.Is(cause, ErrRanOutOfTime) {
+		// Its session goes on with it, and what it ends with comes as a late
+		// reply (lateReplyIn): held back or tried in parts, it would be done
+		// twice, and asking the busy session whether the model is up says no.
+		a.log.Error("event handling failed", zap.Error(cause))
+		a.afterFailedTurn(in, lead, started, cause)
+		return cause
+	}
 	l.mu.Lock()
 	down := l.out != nil && !l.out.ByTurns
 	l.mu.Unlock()
@@ -76,7 +84,7 @@ func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started t
 		l.armProbe()
 		return errHeld
 	}
-	if len(b.sends) == 0 && l.inHalves(b, cause) {
+	if len(b.sends) == 0 && (l.withoutTheRest(b, cause) || l.inHalves(b, cause)) {
 		return errInParts
 	}
 	l.mu.Lock()
@@ -168,18 +176,22 @@ func (l *lanes) inHalves(b *turnBatch, cause error) bool {
 	if len(b.events) < 2 {
 		return false
 	}
+	half := (len(b.events) + 1) / 2
+	return l.inParts(b, cause, false, b.events[:half], b.events[half:])
+}
+
+func (l *lanes) inParts(b *turnBatch, cause error, unshown bool, parts ...[]*waiting) bool {
 	if b.saved {
 		if err := l.st.SplitTurnBatch(b.id, false); err != nil {
 			l.log.Warn("could not take a failed turn apart; all of it fails", zap.String("turn", b.id), zap.Error(err))
 			return false
 		}
 	}
-	l.log.Warn("a turn over several events failed; trying again in two", zap.String("turn", b.id), zap.Int("events", len(b.events)), zap.Error(cause))
+	l.log.Warn("a turn failed; trying again in parts", zap.String("turn", b.id), zap.Int("events", len(b.events)), zap.Int("parts", len(parts)), zap.Error(cause))
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	half := (len(b.events) + 1) / 2
-	for _, ws := range [][]*waiting{b.events[:half], b.events[half:]} {
-		part := &turnPart{size: len(ws)}
+	for _, ws := range parts {
+		part := &turnPart{size: len(ws), unshown: unshown}
 		for _, w := range ws {
 			w.part = part
 		}

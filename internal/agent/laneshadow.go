@@ -41,7 +41,8 @@ func laneConfig(name string) (*LaneConfig, error) {
 	if d <= 0 {
 		return nil, nil
 	}
-	return &LaneConfig{Quiet: d, MaxWait: max(laneMaxWait, d)}, nil
+	return &LaneConfig{Quiet: d, MaxWait: max(laneMaxWait, d),
+		MostInLane: switches.Number("KARMAX_COALESCE_MAX_LANE"), MostInAll: switches.Number("KARMAX_COALESCE_MAX")}, nil
 }
 
 // shadowNote is one event as it really went.
@@ -304,7 +305,7 @@ func shadowLanes(a *Agent, cfg LaneConfig, notes []*shadowNote) []store.LaneShad
 	}
 
 	clock := &shadowClock{now: notes[0].arrived}
-	l := newLanes(a.ctx, a, cfg, nil, clock)
+	l := newLanes(a.runCtx(), a, cfg, nil, clock)
 	l.shadow, l.leased = true, true
 	var rows []store.LaneShadow
 	real := map[string]*shadowNote{}

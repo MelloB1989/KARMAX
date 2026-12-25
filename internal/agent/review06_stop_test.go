@@ -13,6 +13,7 @@ import (
 // did is known only when its call returns, so its row stays open and the next
 // start runs the message again.
 func TestReview06ASessionSlowToCloseThatActedIsNotLeftOpen(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: the journal row at the Stop is the per-message path's; with lanes: TestALaneTurnStillAtWorkAtTheEndIsNotRunAgain
 	in, end := make(chan struct{}, 1), make(chan struct{})
 	r := newCutRig(t, func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
 		in <- struct{}{}

@@ -67,7 +67,7 @@ func TestATurnsToolsTellOnlyItsAsker(t *testing.T) {
 		"what is put in the prompt": func(ctx context.Context) string { return a.buildRelatedMemoryContext(ctx, message) },
 	}
 	for name, tool := range map[string]tools.Tool{
-		"memory.retrieve": a.buildMemoryRetrieveTool(),
+		"memory.retrieve": a.buildMemoryRetrieveTool(a.memoryModel),
 		"mem_search":      &memSearchTool{mem: m},
 		"mem_recent":      &memRecentTool{mem: m},
 	} {

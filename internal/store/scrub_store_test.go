@@ -123,7 +123,7 @@ var notScrubbed = map[string]string{
 // below until it is here or in its table's cols.
 var plainColumns = map[string]string{
 	"event_log":          "event_id workspace kind agent_id",
-	"agent_turns":        "id agent_id event_id event_kind status",
+	"agent_turns":        "id agent_id event_id event_kind status acted",
 	"lane_events":        "event_id agent_id lane item status batch_id",
 	"event_dead_letters": "subscriber event_id kind",
 	"events":             "id kind agent_id",

@@ -1280,6 +1280,8 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		apiBaseURL:      apiBaseURL,
 		apiWorkerToken:  apiWorkerToken,
 	}
+	if apiSrv != nil {
+	}
 	if googleSrc != nil {
 		googleSrc.listens = rt.loopListens
 	}
@@ -1356,6 +1358,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	if apiSrv != nil {
 		apiSrv.SetSessionSource(rt.turnSource, strict)
 		apiSrv.SetSessionActor(rt.runActor)
+		apiSrv.SetSessionTurn(rt.sessionTurn)
 		apiSrv.SetSessionCircle(rt.sessionCircle)
 		apiSrv.SetOnPaired(rt.tellPaired)
 	}
@@ -1458,6 +1461,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.log.Info("agent has no triggers.run_on_start but a comms channel or webhook route delivers to it; starting it so messages are not dead-lettered",
 			zap.String("agent", id))
 	}
+	rt.circlesBeforeLanes()
 	if err := rt.agents.StartAll(ctx); err != nil {
 		rt.log.Error("agent start error", zap.Error(err))
 		rt.publishCritical("", "agent start error", map[string]any{"error": err.Error()})
@@ -1801,16 +1805,26 @@ func (rt *KarmaxRuntime) openAgain(evt bus.Event, payload string) bool {
 // startup cannot be running — this process has only just begun — so it is reaped
 // and handed back to its agent.
 func (rt *KarmaxRuntime) resumeInterruptedTurns() {
-	turns, err := rt.store.ReapStaleTurns(time.Now(), maxTurnAttempts)
+	// Without lanes it is taken up however old it is, as it always was.
+	laneCfg, _ := agent.LaneConfigFromEnv()
+	lanesOn := laneCfg != nil
+	attempts := maxTurnAttemptsOff
+	if lanesOn {
+		attempts = maxTurnAttempts
+	}
+	turns, err := rt.store.ReapStaleTurns(time.Now(), attempts)
 	if err != nil {
 		rt.log.Warn("could not reap interrupted turns", zap.Error(err))
 		return
 	}
-	// Without lanes it is taken up however old it is, as it always was.
-	laneCfg, _ := agent.LaneConfigFromEnv()
-	lanesOn := laneCfg != nil
 	tooOld := map[string][]string{} // headlines, by agent
+	cut := map[string][]string{}    // turns cut after they began to act, by agent
 	defer func() {
+		for id, lines := range cut {
+			builtin.PushAppNotification(rt.store, id, "abandoned", "Stopped in the middle of a task",
+				fmt.Sprintf("KARMAX stopped after it had begun %d turn(s). They will not be done again by themselves; check what was done, and ask again for the rest:\n%s",
+					len(lines), strings.Join(lines, "\n")))
+		}
 		for id, heads := range tooOld {
 			if more := len(heads) - 10; more > 0 {
 				heads = append(heads[:10], fmt.Sprintf("and %d more", more))
@@ -1820,6 +1834,23 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		}
 	}()
 	for _, t := range turns {
+		if t.Status == store.TurnDead && t.Acted != "" {
+			// Begun, so never begun again: the operator decides what is left.
+			// Only the lanes write it (agent.actsOnce), but a row of theirs is
+			// read here whichever way the switch is now.
+			if rt.turnAlreadySpoke(t) {
+				_ = rt.store.FinishAgentTurn(t.EventID, store.TurnOK, "")
+				continue
+			}
+			where, head := t.EventKind, ""
+			var evt bus.Event
+			if a, ok := rt.agents.Get(t.AgentID); ok && json.Unmarshal([]byte(t.EventJSON), &evt) == nil {
+				where, head = a.FromWhere(evt), ": "+agent.EventHeadline(evt)
+			}
+			rt.log.Warn("not resuming a turn that had begun to act", zap.String("event", t.EventID), zap.String("acted", t.Acted))
+			cut[t.AgentID] = append(cut[t.AgentID], "• "+where+head+" (turn "+t.EventID+", it had begun: "+t.Acted+")")
+			continue
+		}
 		if t.Status == store.TurnDead {
 			rt.log.Error("giving up on a turn that keeps dying",
 				zap.String("event", t.EventID), zap.String("kind", t.EventKind),
@@ -1904,9 +1935,14 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 	}
 }
 
-// maxTurnAttempts bounds how many restarts one event may survive. An event that
-// crashes the daemon three times is not going to work the fourth.
-const maxTurnAttempts = 3
+// maxTurnAttempts bounds how many restarts one event may survive: a turn that
+// surely did nothing is run again once, and one that began to act never
+// (store.MarkTurnActed).
+const maxTurnAttempts = 2
+
+// maxTurnAttemptsOff is the bound without lanes, as it was before them: an
+// event that crashes the daemon three times is not going to work the fourth.
+const maxTurnAttemptsOff = 3
 
 // startDeadLetterAlerts: a dead letter means something that should have
 // happened did not, so it gets the same alert a dead loop run does.

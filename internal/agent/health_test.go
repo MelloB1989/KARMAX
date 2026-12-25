@@ -48,6 +48,7 @@ func failThrice(t *testing.T, a *Agent, ask func(chat, text string), pauses chan
 // The pause before a restart doubles while restarts do not help. One turn that
 // works is the end of that: the next trouble is met as the first was.
 func TestATurnThatWorksResetsTheRestartPause(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: failures restart the agent on the per-message path; with lanes they wait for the model
 	a, ask, works, pauses, over := restarting(t)
 	for i, want := range []time.Duration{2, 4, 8} {
 		if d := failThrice(t, a, ask, pauses); d != want*time.Second {
@@ -71,6 +72,7 @@ func TestATurnThatWorksResetsTheRestartPause(t *testing.T) {
 
 // The model answering again ends the pause.
 func TestTheModelsRecoveryWakesAPausedAgent(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: failures restart the agent on the per-message path; with lanes they wait for the model
 	a, ask, works, pauses, _ := restarting(t)
 	failThrice(t, a, ask, pauses)
 	eventually(t, "it is stopped", func() bool { return a.Status() == StatusStopped })
@@ -108,6 +110,7 @@ func TestTheModelsRecoveryEndsAnOutage(t *testing.T) {
 // A pause the news cut short is not held against the agent: the news may be of
 // a turn elsewhere, and the restarts it may have are counted.
 func TestAPauseCutShortIsNotCounted(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "") // off: failures restart the agent on the per-message path; with lanes they wait for the model
 	a, ask, _, pauses, _ := restarting(t)
 	a.def.MaxRestarts = 2
 	for i := range 4 {

@@ -37,6 +37,9 @@ func (f *turnFailure) Unwrap() error { return f.err }
 // of what it sent as them before it failed.
 func (a *Agent) afterFailedTurn(in turnInput, evt bus.Event, started time.Time, cause error) {
 	a.tellOperatorTurnFailed(in, evt, started, cause)
+	if in.told {
+		return
+	}
 	a.deliverReport(in, evt, started.Truncate(time.Second), "")
 }
 
@@ -49,8 +52,12 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	if evt.Kind != bus.EventCommsMessage || a.commsSend == nil {
 		return false
 	}
-	if !in.work.cut() && a.runCtx() != nil && a.runCtx().Err() != nil {
-		return false // shutting down; the journal replays the turn on restart
+	if !a.actsOnce() {
+		if !in.work.cut() && a.runCtx() != nil && a.runCtx().Err() != nil {
+			return false // shutting down; the journal replays the turn on restart
+		}
+	} else if !in.outlived && in.set.ctx != nil && in.set.ctx.Err() != nil {
+		return false // its run ended: failTurn tells of it in the next, and lanes keep theirs for the next start
 	}
 	if in.acted && len(in.events) > 1 {
 		return false // the lanes tell of it, naming each message (tellActed)

@@ -126,7 +126,8 @@ func (c *Connector) Tools() []connectorkit.Tool {
 					"limit":{"type":"integer","description":"default 10, max 50"}
 				}
 			}`),
-			Call: mailSearch,
+			Call:     mailSearch,
+			ReadOnly: true,
 		},
 		{
 			Name: "google.mail.read", StartsNothing: true,
@@ -136,7 +137,8 @@ func (c *Connector) Tools() []connectorkit.Tool {
 				"properties":{"id":{"type":"string","description":"Message id from google.mail.search."}},
 				"required":["id"]
 			}`),
-			Call: mailRead,
+			Call:     mailRead,
+			ReadOnly: true,
 		},
 		{
 			Name: "google.mail.send", StartsNothing: true,
@@ -166,7 +168,8 @@ func (c *Connector) Tools() []connectorkit.Tool {
 					"limit":{"type":"integer","description":"default 20, max 100"}
 				}
 			}`),
-			Call: calendarList,
+			Call:     calendarList,
+			ReadOnly: true,
 		},
 		{
 			Name: "google.calendar.create", StartsNothing: true,
@@ -196,7 +199,8 @@ func (c *Connector) Tools() []connectorkit.Tool {
 				},
 				"required":["query"]
 			}`),
-			Call: driveSearch,
+			Call:     driveSearch,
+			ReadOnly: true,
 		},
 		{
 			Name: "google.drive.read", StartsNothing: true,
@@ -207,13 +211,15 @@ func (c *Connector) Tools() []connectorkit.Tool {
 				"properties":{"id":{"type":"string","description":"File id."}},
 				"required":["id"]
 			}`),
-			Call: driveRead,
+			Call:     driveRead,
+			ReadOnly: true,
 		},
 		{
 			Name: "google.chat.spaces", StartsNothing: true,
 			Description: "List Google Chat spaces the acting person is in.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
 			Call:        chatSpaces,
+			ReadOnly:    true,
 		},
 		{
 			Name: "google.chat.post", StartsNothing: true,
