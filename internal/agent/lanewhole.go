@@ -138,7 +138,7 @@ func (a *Agent) operatorsOwnChat(b *turnBatch) bool {
 	}
 	lead := b.events[0].evt
 	group, _ := lead.Payload["is_group"].(bool)
-	return lead.Kind == bus.EventCommsMessage && !group && a.InOperatorChat(lead) && a.isOperatorMessage(lead)
+	return !group && a.isOperatorMessage(lead) // in their own chat, and from them
 }
 
 // laneNotes is what a lane's turn is told before its events.

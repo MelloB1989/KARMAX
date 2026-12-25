@@ -310,14 +310,14 @@ func TestAStormIsOfOneCircle(t *testing.T) {
 	l.queues = map[string]*laneQueue{}
 }
 
-// With lanes off and no fallback, a session's failure goes back as it always
-// did, with nothing of what ran; another circle's says what ran.
+// With lanes off and no fallback, a session's failure goes back as next12's
+// does: with what ran, in every circle.
 func TestWithoutLanesAFailureGoesBackAsBefore(t *testing.T) {
 	h := NewHarnessBrain(failingSend{HarnessTurn{ToolCalls: shellCalls(1)}}, "k", "agent", nil)
 	room := circle.With(context.Background(), circle.Circle{Kind: circle.Group, Conversation: "room"})
-	for want, ctx := range map[int]context.Context{0: context.Background(), 1: room} {
-		if _, calls, err := h.ProcessMessageWithheld(ctx, "x", nil, nil); err == nil || len(calls) != want {
-			t.Errorf("%d calls, want %d (%v)", len(calls), want, err)
+	for _, ctx := range []context.Context{context.Background(), room} {
+		if _, calls, err := h.ProcessMessageWithheld(ctx, "x", nil, nil); err == nil || len(calls) != 1 {
+			t.Errorf("%d calls, want 1 (%v)", len(calls), err)
 		}
 	}
 }

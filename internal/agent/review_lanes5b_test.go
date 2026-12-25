@@ -453,10 +453,14 @@ func TestWhatHoldsTwoPeopleOfOneLaneDoNotShareATurn(t *testing.T) {
 //     loaded by tools.load, a harness session's ExecuteTool).
 //   - A crash after a harness session's shell commands: run again.
 //   - Several turns cut by one crash: each taken up again, none told of.
+//   - A Stop that cuts an API-session turn after it sent a message, when the
+//     turn's own records show no tool call: the row stays 'running' and the
+//     next process runs it again (TestATurnThatActedAndIsCutByTheStopIsNotRunAgain).
 var offStillMissing = []string{
 	"crash after a tool that acts",
 	"crash after a session's shell commands",
 	"several turns cut by one crash are told of",
+	"a Stop after a send its records do not show",
 }
 
 // With the switch off nothing is written down while a turn runs: the restart

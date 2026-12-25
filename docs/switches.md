@@ -1,6 +1,6 @@
 # KARMAX switches
 
-This page covers the 42 environment switches added since the first round.
+This page covers the 45 environment switches added since the first round.
 Each one changes how a running KARMAX behaves. The plan is to start with all
 of them off and turn them on one at a time.
 
@@ -86,6 +86,24 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **Check:** Log `lane turn` with `turn`, `events` and `lanes`. A bad value logs `events are not coalesced`. Tables `lane_events` and `turn_batches`, rows with `status = 'open'`.
 - **Open rows:** When on, events and turns are kept in `lane_events`, `turn_batches` and `turn_sends`, and rows older than 14 days are pruned. When turned off, the next start hands open lane events back to the turn journal as interrupted turns and logs `lanes are off; the turn journal resumes what they had waiting`.
 - **Back:** Unset and restart. Open work goes back to the turn journal. Closed lane rows stay; the 14-day prune runs only while lanes are on. If the hand-back keeps failing, the log says `could not hand back events left in lanes` and those events stay open.
+
+### KARMAX_COALESCE_MAX and KARMAX_COALESCE_MAX_LANE
+
+- **On:** How much news may wait in lanes: `KARMAX_COALESCE_MAX` for an agent (default 2000), `KARMAX_COALESCE_MAX_LANE` for one chat (default 500). Past the bound the oldest news becomes one line with a count, and the operator is told once; with a screener, news over it is parked on disk and taken back as room frees. A whole number of 2 or more; unset is the default. A bad value leaves lanes off and logs `events are not coalesced`. Read when an agent starts: restart.
+- **First:** `KARMAX_COALESCE`, without which neither does anything.
+- **With:** The operator's own messages, direct messages and anything urgent are never news and wait however many they are.
+- **Check:** Log `too much waits; the oldest news is counted, not read`. Table `lane_state`, keys `full` and `folded:`.
+- **Open rows:** Parked news stays in `lane_events` and is taken back after a restart.
+- **Back:** Unset and restart.
+
+### KARMAX_COALESCE_SCREEN_DOWN
+
+- **On:** How long nothing may be screened, while news waits for the screener, before the operator is told it is down (default 10 minutes). A duration such as `15m`; unset, zero, negative or unreadable is the default. Read each time it is checked.
+- **First:** `KARMAX_COALESCE`, and a screener.
+- **With:** The operator is told once that it is down and once that it is back, across restarts.
+- **Check:** A notice of kind `outage`. Table `lane_state`, key `screen-down`.
+- **Open rows:** none of its own.
+- **Back:** Unset; no restart needed.
 
 ### KARMAX_COALESCE_LOOPS
 
