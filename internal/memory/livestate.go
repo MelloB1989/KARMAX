@@ -34,6 +34,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -209,6 +210,29 @@ func (m *Manager) withLive(ctx context.Context, who Asker, got []SearchResult) [
 func besides(before []string, text string, after []string) string {
 	parts := append(append(slices.Clone(before), text), after...)
 	return strings.Join(parts, "\n")
+}
+
+// liveLine is an added line wherever it stands in a text: to where it ends
+// itself, else to where take cut it short, else to the end of the text's line.
+var liveLine = regexp.MustCompile(`\s*(?:(?:` + regexp.QuoteMeta(liveNowMark) + `|` + regexp.QuoteMeta(liveDayMark) + `)` +
+	`(?:[^\n]{0,240}?\([^()\n]*\)\.\]|[^\n]{0,240}?…|[^\n]*)|` +
+	regexp.QuoteMeta(liveAsOfMark) + `(?:[^\n\]]{0,240}\.\]|[^\n]{0,240}?…|[^\n]*))\s*`)
+
+// errOnlyLive refuses a text that is nothing but added lines.
+var errOnlyLive = errors.New("memory: this is only KARMAX's own record beside a memory, not a memory")
+
+// withoutLive takes the added lines out of a text that is written back, with
+// the switch off too: they were true of one read, and would be kept for good.
+func withoutLive(text string) string {
+	if !liveLine.MatchString(text) {
+		return text
+	}
+	return strings.TrimSpace(liveLine.ReplaceAllStringFunc(text, func(line string) string {
+		if strings.Contains(line, "\n") {
+			return "\n"
+		}
+		return " "
+	}))
 }
 
 // CutBesideLive cuts a memory's text with cut and keeps the lines added to it

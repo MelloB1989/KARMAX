@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
@@ -443,6 +445,36 @@ func (m *Manager) asStored(ch Channel, msg *Message) error {
 		msg.Content = rd.Orig.Content
 	}
 	return nil
+}
+
+// Standing is a message's event as the message reads now: one that waited may
+// have been edited or deleted since it was published. A deleted one is its own
+// deletion, without its words.
+func Standing(st *store.Store, evt bus.Event) (bus.Event, error) {
+	if !Revisions() || st == nil || evt.Kind != EventCommsMessage {
+		return evt, nil
+	}
+	str := func(k string) string { v, _ := evt.Payload[k].(string); return v }
+	account, chat, id := str("karmax_channel_id"), str("channel_id"), str("message_id")
+	if account == "" || id == "" {
+		return evt, nil
+	}
+	rd, err := st.ReadFate(store.MessageKey{Service: str("channel_type"), Account: account, Chat: chat, ID: id},
+		[]string{account + "/" + chat + "/" + id, account + "/" + id, id})
+	if err != nil {
+		return evt, err
+	}
+	p := maps.Clone(evt.Payload)
+	switch {
+	case rd.Fate.Deleted || rd.Fate.Hide:
+		p["content"], p[PayloadRevision], p[PayloadRevisionOf] = deletedText, string(RevisionDeleted), id
+	case rd.Found && rd.Fate.EditAt != 0:
+		p["content"] = rd.Orig.Content
+	default:
+		return evt, nil
+	}
+	evt.Payload = p
+	return evt, nil
 }
 
 // arrival is a message being stored.

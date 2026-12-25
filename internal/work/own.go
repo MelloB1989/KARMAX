@@ -685,6 +685,37 @@ func (e *Engine) Session(ctx context.Context, id string) (out Session, err error
 
 // ── sweeping ────────────────────────────────────────────────────────────────
 
+// dropQuiet closes what went quiet in shadow, where nobody finishes an item: it
+// is then forgotten as any closed one is, counted from when it went quiet.
+func (e *Engine) dropQuiet(ctx context.Context, quiet []Item) error {
+	if e.o.Mode != Shadow {
+		return nil
+	}
+	const atOnce = 200 // one transaction; the store has one writer
+	for ; len(quiet) > 0; quiet = quiet[min(atOnce, len(quiet)):] {
+		if err := e.change(ctx, func(t *tx) error {
+			for _, was := range quiet[:min(atOnce, len(quiet))] {
+				it, err := t.current(was.ID)
+				if err != nil {
+					return err
+				}
+				if it.Rev != was.Rev || !it.Status.Live() || it.Owner.Kind != "" {
+					continue
+				}
+				it.ClosedAt = was.UpdatedAt + int64(quietAfter/time.Second)
+				if err := t.move(it, Dropped); err != nil {
+					return err
+				}
+				it.PurgeAfter = it.ClosedAt + int64(keepClosed/time.Second)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (e *Engine) Sweep(ctx context.Context, s Sweep) (out Swept, err error) {
 	now := e.o.Now().UTC()
 	pass := e.awake(now, s.Every)
@@ -756,6 +787,9 @@ func (e *Engine) Sweep(ctx context.Context, s Sweep) (out Swept, err error) {
 		if it.UpdatedAt < now.Add(-quietAfter).Unix() {
 			out.Quiet = append(out.Quiet, it)
 		}
+	}
+	if err = e.dropQuiet(ctx, out.Quiet); err != nil {
+		return
 	}
 	for _, was := range folding {
 		if was.UpdatedAt >= now.Add(-foldTimeout).Unix() {

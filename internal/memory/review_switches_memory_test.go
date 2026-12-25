@@ -61,3 +61,26 @@ func TestReviewSwitchesALiveLineIsNotWrittenBack(t *testing.T) {
 		t.Errorf("the line of one read is stored for good: %q", now[0].Content)
 	}
 }
+
+// However the lines come back, the memory's own words stay and they go.
+func TestReviewSwitchesOnlyTheLiveLinesAreTaken(t *testing.T) {
+	now := liveNowMark + ` acme/api#12 is closed since 2 Jan 2026 15:04, from event "merged (at last)" (ev-1).]`
+	asOf := liveAsOfMark + " 2 Jan 2026; it may have changed. github.pr can look it up now.]"
+	cut := liveNowMark + ` acme/api#12 is closed, from event "a long ti…`
+	for _, c := range [][2]string{
+		{now + "\nIt waits [see docs].\n" + asOf, "It waits [see docs]."},
+		{now + " It waits (for Asha). " + asOf + " Ram too.", "It waits (for Asha). Ram too."},
+		{cut + "\nIt waits.", "It waits."},
+		{cut + " It waits.", "It waits."},
+		{"One.\n" + now + "\nTwo.", "One.\nTwo."},
+		{"[Now, it waits.] a (b).]", "[Now, it waits.] a (b).]"},
+		{now, ""},
+	} {
+		if got := withoutLive(c[0]); got != c[1] {
+			t.Errorf("%q\n  became %q, not %q", c[0], got, c[1])
+		}
+	}
+	if err := localManager(t).Write(MemoryEntry{Role: "system", Content: now}); err == nil {
+		t.Error("a line of one read is stored as a memory of its own")
+	}
+}
