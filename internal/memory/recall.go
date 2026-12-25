@@ -216,6 +216,9 @@ func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, err
 
 // scoped applies the rule to what a search found.
 func (m *Manager) scoped(ctx context.Context, q Query, who Asker, scopes Scoping, found []SearchResult, since time.Time) (Recalled, error) {
+	if scopes == ScopesOff && !who.Operator {
+		return Recalled{Results: found, DegradedSince: since}, nil // facts have their own rule, and bring no other
+	}
 	allowed, withheld, err := m.allowed(ctx, found, who)
 	if scopes == ScopesShadow {
 		if err != nil {
