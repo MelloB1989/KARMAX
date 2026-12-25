@@ -120,9 +120,9 @@ func reworded(doc string, r row, body string, loc *time.Location) string {
 	if !found || strings.Contains(left, body) {
 		return left
 	}
-	at, gone := r.entry.OccurredAt, hashesOf(r.was)
+	at := r.entry.OccurredAt
 	facts := splitFacts(doc)
-	i := slices.IndexFunc(facts, func(f docFact) bool { return gone[factHash(f.text())] })
+	i := slices.IndexFunc(facts, factsNamed(r.was))
 	header, day := facts[i].header, at
 	if at.IsZero() {
 		day = headerDay(header, cmp.Or(loc, time.UTC))

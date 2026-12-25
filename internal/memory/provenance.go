@@ -57,6 +57,7 @@ func factHash(text string) string {
 	if h, ok := strings.CutPrefix(text, hashedFact); ok {
 		return h
 	}
+	_, text = sectionOf(text)
 	return shortHash(strings.Join(strings.Fields(prefixRe.ReplaceAllString(text, "")), " "))
 }
 
@@ -121,14 +122,71 @@ func hashesOf(texts []string) map[string]bool {
 	return out
 }
 
+// inSection is a fact named by its section: it means that section, the one
+// with this header, and not every section of the document with the same
+// words. A handle that names a section ("file.md#slug") names it this way.
+// factHash is the hash of its words alone, so everything that only counts
+// facts still sees it as its words.
+const inSection = "\x00in:"
+
+// sectionFact is body named by the section header it stands under; a fact
+// without a header is named by its words alone.
+func sectionFact(header, body string) string {
+	if header = strings.TrimSpace(header); header == "" || strings.HasPrefix(body, hashedFact) {
+		return body
+	}
+	return inSection + header + "\n" + body
+}
+
+// sectionOf is the header a fact is named by ("" for none) and its words.
+func sectionOf(text string) (header, body string) {
+	rest, ok := strings.CutPrefix(text, inSection)
+	if !ok {
+		return "", text
+	}
+	header, body, _ = strings.Cut(rest, "\n")
+	return header, body
+}
+
+// plainFacts are facts as words, without the section any of them names.
+func plainFacts(was []string) []string {
+	out := make([]string, len(was))
+	for i, t := range was {
+		_, out[i] = sectionOf(t)
+	}
+	return out
+}
+
+// factsNamed matches a document's facts against was: a fact named by its
+// words takes every section with them, and one named by its section takes the
+// sections with that header and those words only. Two sections the same in
+// header and words are one fact told twice about one day, and go together.
+func factsNamed(was []string) func(docFact) bool {
+	all, one := map[string]bool{}, map[string]bool{}
+	for _, t := range was {
+		if header, _ := sectionOf(t); header != "" {
+			one[sectionKey(header, t)] = true
+		} else {
+			all[factHash(t)] = true
+		}
+	}
+	return func(f docFact) bool {
+		return all[factHash(f.text())] || one[sectionKey(f.header, f.text())]
+	}
+}
+
+// sectionKey is a fact under a header, as factsNamed tells it.
+func sectionKey(header, text string) string {
+	return strings.TrimSpace(header) + "\x00" + factHash(text)
+}
+
 // removeFacts is doc without these facts, and whether any was there.
 func removeFacts(doc string, was []string) (string, bool) {
 	if len(was) == 0 {
 		return doc, false
 	}
-	gone := hashesOf(was)
 	facts := splitFacts(doc)
-	kept := slices.DeleteFunc(slices.Clone(facts), func(f docFact) bool { return gone[factHash(f.text())] })
+	kept := slices.DeleteFunc(slices.Clone(facts), factsNamed(was))
 	if len(kept) == len(facts) {
 		return doc, false
 	}
@@ -138,21 +196,23 @@ func removeFacts(doc string, was []string) (string, bool) {
 // replaceFacts puts body where the first of these facts stands and removes the
 // rest; false when none is there.
 func replaceFacts(doc string, was []string, body, header string) (string, bool) {
-	gone := hashesOf(was)
-	facts := splitFacts(doc)
-	at := slices.IndexFunc(facts, func(f docFact) bool { return gone[factHash(f.text())] })
+	gone, at := factsNamed(was), -1
+	var out []docFact
+	for i, f := range splitFacts(doc) {
+		switch {
+		case !gone(f):
+			out = append(out, f)
+		case at < 0:
+			at = i
+			now := docFact{header, body}
+			if f.header == "" {
+				now.header = ""
+			}
+			out = append(out, now)
+		}
+	}
 	if at < 0 {
 		return doc, false
-	}
-	now := docFact{header, body}
-	if facts[at].header == "" {
-		now.header = ""
-	}
-	out := append(slices.Clone(facts[:at]), now)
-	for _, f := range facts[at+1:] {
-		if !gone[factHash(f.text())] {
-			out = append(out, f)
-		}
 	}
 	return joinFacts(out), true
 }
