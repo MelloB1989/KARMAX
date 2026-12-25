@@ -251,7 +251,9 @@ func (m *Manager) Update(ctx context.Context, handle, content string) (err error
 			if strings.HasPrefix(handle, outboxID) {
 				kind = rowFact
 			}
-			if _, err = out.queue(m.namespace, m.agentID, kind, path, edit(handle, content, src, Date{}), was, nil); err == nil {
+			e := edit(handle, content, src, Date{})
+			e.Urgency = asked(ctx)
+			if _, err = out.queue(m.namespace, m.agentID, kind, path, e, was, nil); err == nil {
 				m.saidLeft(ctx, path)
 			}
 		}
@@ -469,6 +471,7 @@ func (m *Manager) CorrectOn(ctx context.Context, handle, content string, about D
 	e := edit(handle, content, src, about)
 	if path != "" && out != nil {
 		asTheNote(ctx, remote, path, &e)
+		e.Urgency = asked(ctx)
 		var hist *store.MemoryHistoryRow
 		if len(was) > 1 {
 			was = nil // several facts: added beside them

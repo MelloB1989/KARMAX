@@ -350,7 +350,7 @@ func (m *Manager) retireAfter(ctx context.Context, h held, by MemoryEntry, why, 
 	}
 	if out := remote.queueing(); out != nil {
 		// As urgent as by, which was queued first.
-		_, err := out.queue(m.namespace, m.agentID, rowFact, h.path, MemoryEntry{ID: h.path, OccurredAt: by.OccurredAt, After: after}, []string{was}, past)
+		_, err := out.queue(m.namespace, m.agentID, rowFact, h.path, MemoryEntry{ID: h.path, OccurredAt: by.OccurredAt, After: after, Urgency: by.Urgency}, []string{was}, past)
 		if err == nil {
 			return nil
 		}
