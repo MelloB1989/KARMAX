@@ -76,8 +76,9 @@ func (l *lanes) whatItDid(b *turnBatch, started time.Time, older map[string]bool
 	// Sure: every call it made is known, and none could send. A harness that
 	// may have done more than it says, or ran out of time, may have sent from
 	// its own shell, and that would be on record as nobody's.
-	sure := l.a.onlyRead(calls) && !errors.Is(cause, ErrMayHaveActed) && !errors.Is(cause, ErrRanOutOfTime)
-	rows, err := l.sentDuringBy(b.id, started, sure)
+	mine := ownCalls{batch: b.id, sure: l.a.onlyRead(calls) && !errors.Is(cause, ErrMayHaveActed) && !errors.Is(cause, ErrRanOutOfTime),
+		unrecorded: b.unrecorded.Load()}
+	rows, err := l.sentDuringBy(started, mine)
 	if err != nil {
 		did.Unread = true
 		return did, true
@@ -126,15 +127,11 @@ func (a *Agent) onlyRead(calls []karmahelper.ToolCallRecord) bool {
 
 // sentDuring is what is on record as sent since a turn began, by any route, but
 // for what other turns are on record as sending, and what is no agent's.
-//
-// A send that no turn has on record is the turn's, unless sure (the turn made
-// no call that could have sent it unseen) and only other sessions' calls ran
-// in its second: when in doubt, the turn sent it.
 func (l *lanes) sentDuring(batchID string, started time.Time) ([]store.StoredChannelMessage, error) {
-	return l.sentDuringBy(batchID, started, false)
+	return l.sentDuringBy(started, ownCalls{batch: batchID})
 }
 
-func (l *lanes) sentDuringBy(batchID string, started time.Time, sure bool) ([]store.StoredChannelMessage, error) {
+func (l *lanes) sentDuringBy(started time.Time, mine ownCalls) ([]store.StoredChannelMessage, error) {
 	rows, err := l.a.store.ListOutboundSince(started, 50)
 	if err != nil {
 		return nil, err
@@ -143,7 +140,8 @@ func (l *lanes) sentDuringBy(batchID string, started time.Time, sure bool) ([]st
 	// before, which went out as this one began, and it shows what turns beside
 	// this one said. What other turns are on record as sending is theirs. A
 	// turn records a send just before it makes it, hence the second of grace.
-	others, err := l.st.OtherSends(batchID, started.Truncate(time.Second).Add(-time.Second))
+	since := started.Truncate(time.Second).Add(-time.Second)
+	others, err := l.st.OtherSends(mine.batch, since)
 	if err != nil {
 		return nil, err
 	}
@@ -151,13 +149,19 @@ func (l *lanes) sentDuringBy(batchID string, started time.Time, sure bool) ([]st
 	for _, s := range others {
 		theirs[s.Chat+"\x00"+s.Content]++
 	}
-	// A send no turn has on record was written by a call: if only calls of
-	// others ran in its second, it is theirs, or nobody's.
+	own, err := l.st.TurnSends(mine.batch)
+	if err != nil {
+		return nil, err
+	}
+	ours := map[string]int{}
+	for _, s := range own {
+		ours[s.Chat+"\x00"+s.Content]++
+	}
 	var runs []store.TurnRun
-	if sure {
+	if mine.sure && !mine.unrecorded {
 		leaseNow, err := l.leaseTime()
 		if err == nil {
-			runs, err = l.st.TurnRuns(started.Truncate(time.Second).Add(-time.Second), leaseNow)
+			runs, err = l.st.TurnRunsAt(since, leaseNow)
 		}
 		if err != nil {
 			return nil, err
@@ -165,11 +169,17 @@ func (l *lanes) sentDuringBy(batchID string, started time.Time, sure bool) ([]st
 	}
 	var out []store.StoredChannelMessage
 	for _, r := range rows {
-		if k := r.ChannelID + "\x00" + truncateStr(r.Content, laneSendLength); theirs[k] > 0 {
+		k := r.ChannelID + "\x00" + truncateStr(r.Content, laneSendLength)
+		if theirs[k] > 0 {
 			theirs[k]--
 			continue
 		}
-		if othersOnly(runs, batchID, r.CreatedAt) {
+		m := mine
+		if ours[k] > 0 {
+			ours[k]--
+			m.onRecord = true
+		}
+		if anothers(r.CreatedAt, m, runs) {
 			continue
 		}
 		if comms.IsAnswerProducer(r.SenderID) && !lateEcho(r, started) && strings.TrimSpace(r.Content) != ackMessage {
@@ -179,18 +189,57 @@ func (l *lanes) sentDuringBy(batchID string, started time.Time, sure bool) ([]st
 	return out, nil
 }
 
-// othersOnly reports whether a call ran in the second of at, and none of them
-// was batchID's. The record of messages is kept to the second.
-func othersOnly(runs []store.TurnRun, batchID string, at time.Time) bool {
+// ownCalls is what is known of a failed turn's calls, for anothers.
+type ownCalls struct {
+	batch string
+	// sure: every call it made is known, and none could send unseen (a
+	// harness that may have done more than it says, or ran out of time, may
+	// have sent from its own shell).
+	sure bool
+	// unrecorded: a call of it could not be written down.
+	unrecorded bool
+	// onRecord: the message is one the turn has on record as its own send.
+	onRecord bool
+}
+
+// anothers reports whether a message on record at at, which no other turn's
+// record of sends claims, is another session's and not the failed turn's.
+//
+// The rule: a message is somebody else's only when that is proven. Missing,
+// failed or stale records never prove it, and when in doubt the turn sent it:
+// rather a message wrongly marked failed, and told to the operator, than one
+// sent twice. It is proven only when the turn could not have sent it unseen
+// (sure), all its calls are on record, the turn has no record of sending it,
+// no call of the turn ran within a second of it (the services' clocks and the
+// record's seconds), and a call of another turn or of nobody ran in its
+// second. An open call of a process that holds the lanes no more has ended,
+// at a moment not known: it proves nothing.
+func anothers(at time.Time, mine ownCalls, runs []store.TurnRun) bool {
+	if !mine.sure || mine.unrecorded || mine.onRecord {
+		return false
+	}
 	others := false
 	for _, r := range runs {
-		if at.Unix() < r.Started.Unix() || !r.Ended.IsZero() && at.Unix() > r.Ended.Unix() {
+		open := r.Ended.IsZero()
+		if r.BatchID == mine.batch {
+			end := r.Ended
+			if open {
+				end = r.Started
+				if r.Live {
+					return false
+				}
+			}
+			if at.Unix() >= r.Started.Unix()-1 && at.Unix() <= end.Unix()+1 {
+				return false
+			}
 			continue
 		}
-		if r.BatchID == batchID {
-			return false
+		if open && !r.Live {
+			continue
 		}
-		others = true
+		if at.Unix() >= r.Started.Unix() && (open || at.Unix() <= r.Ended.Unix()) {
+			others = true
+		}
 	}
 	return others
 }

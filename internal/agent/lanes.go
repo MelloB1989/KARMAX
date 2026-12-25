@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -81,10 +82,11 @@ type laneStore interface {
 	EndTurnSend(id string, sent bool) error
 	TurnSends(batchID string) ([]store.TurnSend, error)
 	OtherSends(batchID string, since time.Time) ([]store.TurnSend, error)
-	BeginTurnRun(r store.TurnRun) error
+	BeginTurnRun(id, batchID string) error
+	RunIn(id, agentID, owner string) error
 	EndTurnRun(id string) error
 	CloseDeadTurnRuns(agentID, owner string) error
-	TurnRuns(since, leaseNow time.Time) ([]store.TurnRun, error)
+	TurnRunsAt(since, leaseNow time.Time) ([]store.TurnRun, error)
 	LaneState(agentID string) (map[string]string, error)
 	SetLaneState(agentID, name, value string) error
 	LaneLeaseOf(agentID string) (store.LaneLease, bool, error)
@@ -171,12 +173,14 @@ type laneQueue struct {
 
 // turnBatch is one turn and the events it took.
 type turnBatch struct {
-	id      string
-	lanes   []*laneQueue
-	events  []*waiting
-	started time.Time
-	saved   bool
-	session bool // it holds the session
+	id string
+	// unrecorded: a call of it could not be written down (acting).
+	unrecorded atomic.Bool
+	lanes      []*laneQueue
+	events     []*waiting
+	started    time.Time
+	saved      bool
+	session    bool // it holds the session
 	// past: the session has been taken too long for a person to wait for, so
 	// this goes ahead without it, as every turn did before there were lanes.
 	past bool
@@ -1847,9 +1851,15 @@ func (l *lanes) acting(b *turnBatch) func() {
 		who = b.id
 	}
 	id := uuid.New().String()
-	if err := l.st.BeginTurnRun(store.TurnRun{ID: id, AgentID: l.a.def.ID, Owner: l.owner, BatchID: who}); err != nil {
+	if err := l.st.BeginTurnRun(id, who); err != nil {
+		if b != nil {
+			b.unrecorded.Store(true) // nothing is another's then (others)
+		}
 		l.log.Warn("could not record a call before it runs", zap.String("turn", who), zap.Error(err))
 		return func() {}
+	}
+	if err := l.st.RunIn(id, l.a.def.ID, l.owner); err != nil {
+		l.log.Warn("could not record where a call runs", zap.String("turn", who), zap.Error(err))
 	}
 	return func() {
 		if err := l.st.EndTurnRun(id); err != nil {
