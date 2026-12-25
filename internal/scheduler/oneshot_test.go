@@ -152,6 +152,7 @@ func TestOnlyASurelyFinishedOneShotIsRetired(t *testing.T) {
 		"the call failed":                 func(d *delayed) { d.calls[0]["error"] = "no" },
 		"it ran twice":                    func(d *delayed) { d.job.RunCount = 2 },
 		"it was run by hand another time": func(d *delayed) { at := d.ran.Add(3 * time.Hour); d.job.LastRun = &at },
+		"its date is another":             func(d *delayed) { d.job.Cron = "0 30 9 3 3 *" },
 		"it did not run":                  func(d *delayed) { d.job.RunCount, d.job.LastRun = 0, nil },
 		"said to be yearly":               func(d *delayed) { d.job.Mark = MarkYearly },
 	} {
