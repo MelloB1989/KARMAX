@@ -837,6 +837,9 @@ func holdsAnswer(raw *gitloom.StoredMemory, r row, alone bool) bool {
 	if raw == nil {
 		return true // its words are not there either
 	}
+	if raw.Tags == nil && raw.UserTags == nil && raw.ExpiresAt.IsZero() {
+		return true // the store says neither; GitLoom always lists the tags
+	}
 	fold := func(tags []string) map[string]bool {
 		out := map[string]bool{}
 		for _, t := range tags {
