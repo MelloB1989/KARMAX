@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1716,6 +1717,11 @@ func (rt *KarmaxRuntime) giveToAgent(a *agent.Agent, evt bus.Event) error {
 		// The matter's owner has it (workone.go): no turn here.
 		return nil
 	}
+	return rt.handTo(a, evt)
+}
+
+// handTo opens the turn of an event and hands the event to its agent.
+func (rt *KarmaxRuntime) handTo(a *agent.Agent, evt bus.Event) error {
 	if !rt.openTurn(evt) {
 		// Already in flight — a redelivery of something still running.
 		return nil
@@ -1723,8 +1729,9 @@ func (rt *KarmaxRuntime) giveToAgent(a *agent.Agent, evt bus.Event) error {
 	if err := a.Send(evt); err != nil {
 		// It never reached the agent, so nothing will ever finish this
 		// row. Close it here or the next restart would "resume" a turn
-		// that never started.
-		_ = rt.store.FinishAgentTurn(evt.ID, store.TurnFailed, err.Error())
+		// that never started. The bus hands it over again, and that is not
+		// another attempt at a turn that never began.
+		_ = rt.store.RefuseAgentTurn(evt.ID, err.Error())
 		return err
 	}
 	return nil
@@ -1818,9 +1825,18 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		rt.log.Warn("could not reap interrupted turns", zap.Error(err))
 		return
 	}
+	inOrder(turns)
 	tooOld := map[string][]string{} // headlines, by agent
 	cut := map[string][]string{}    // turns cut after they began to act, by agent
+	lost := map[string][]string{}   // headlines the agent could not take, by agent
 	defer func() {
+		for id, heads := range lost {
+			if more := len(heads) - 10; more > 0 {
+				heads = append(heads[:10], fmt.Sprintf("and %d more", more))
+			}
+			builtin.PushAppNotification(rt.store, id, "abandoned", "Not taken up again after a restart",
+				fmt.Sprintf("KARMAX stopped while these were open, and could not take them up again. Ask again for what you still want:\n%s", strings.Join(heads, "\n")))
+		}
 		for id, lines := range cut {
 			builtin.PushAppNotification(rt.store, id, "abandoned", "Stopped in the middle of a task",
 				fmt.Sprintf("KARMAX stopped after it had begun %d turn(s). They will not be done again by themselves; check what was done, and ask again for the rest:\n%s",
@@ -1928,12 +1944,46 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		}
 		rt.log.Info("resuming a turn the daemon died during",
 			zap.String("event", t.EventID), zap.String("kind", t.EventKind), zap.Int("attempt", t.Attempt+1))
-		if rt.openTurn(evt) {
-			if err := a.Send(evt); err != nil {
-				_ = rt.store.FinishAgentTurn(evt.ID, store.TurnFailed, err.Error())
-			}
+		// It waits its turn in the agent, behind what came before it; its row
+		// stays interrupted until then, and is marked running as it begins.
+		if err := rt.store.HoldAgentTurn(evt.ID); err != nil {
+			rt.log.Warn("could not journal a turn handed on", zap.String("event", evt.ID), zap.Error(err))
+		}
+		if err := a.SendResumed(evt, func() bool { return rt.takeUpTurn(evt) }); err != nil {
+			rt.log.Warn("could not hand on a turn the daemon died during", zap.String("event", evt.ID), zap.Error(err))
+			_ = rt.store.FinishAgentTurn(evt.ID, store.TurnFailed, err.Error())
+			lost[t.AgentID] = append(lost[t.AgentID], "• "+a.FromWhere(evt)+": "+agent.EventHeadline(evt))
 		}
 	}
+}
+
+// takeUpTurn marks the turn of an event a restart handed on running, as it
+// begins.
+func (rt *KarmaxRuntime) takeUpTurn(evt bus.Event) bool {
+	ok, err := rt.store.TakeUpAgentTurn(evt.ID)
+	if err != nil {
+		// As openTurn: losing the turn is worse than losing its crash-safety.
+		rt.log.Warn("could not journal a turn taken up; delivering anyway", zap.String("event", evt.ID), zap.Error(err))
+		return true
+	}
+	return ok
+}
+
+// inOrder sorts cut turns by when their events came. The journal's order is
+// when each turn last began, and a turn that waited behind others through a
+// second kill began later than the one cut while it waited, though its event
+// came after.
+func inOrder(turns []store.AgentTurn) {
+	at := make(map[string]time.Time, len(turns))
+	for _, t := range turns {
+		var evt bus.Event
+		if json.Unmarshal([]byte(t.EventJSON), &evt) == nil && !evt.Timestamp.IsZero() {
+			at[t.EventID] = evt.Timestamp
+		} else {
+			at[t.EventID] = t.StartedAt
+		}
+	}
+	sort.SliceStable(turns, func(i, j int) bool { return at[turns[i].EventID].Before(at[turns[j].EventID]) })
 }
 
 // maxTurnAttempts bounds how many restarts one event may survive: a turn that

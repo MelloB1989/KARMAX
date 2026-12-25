@@ -119,6 +119,47 @@ UPDATE agent_turns SET status = ?, finished_at = ?, error = ? WHERE event_id = ?
 	return err
 }
 
+// RefuseAgentTurn closes a turn its agent did not take, as failed, and takes
+// back the attempt opening it counted: it never began.
+func (s *Store) RefuseAgentTurn(eventID, errMsg string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.exec(`
+UPDATE agent_turns SET status = ?, finished_at = ?, error = ?, attempt = MAX(attempt - 1, 0)
+WHERE event_id = ? AND status = 'running'`, TurnFailed, time.Now(), errMsg, eventID)
+	return err
+}
+
+// HoldAgentTurn hands on a turn a restart found: it stays interrupted, so
+// another kill finds it again, and it begins as of now, as a message arriving
+// now would, which is what tells its answer from those of the turns before it
+// (KarmaxRuntime.turnAlreadySpoke).
+func (s *Store) HoldAgentTurn(eventID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.exec(`UPDATE agent_turns SET started_at = ? WHERE event_id = ? AND status = 'interrupted'`, time.Now(), eventID)
+	return err
+}
+
+// TakeUpAgentTurn marks a held turn running as its turn comes, one attempt
+// more, and keeps when it was handed on. It reports false, and changes nothing,
+// when the turn is no longer interrupted: something else has it.
+func (s *Store) TakeUpAgentTurn(eventID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	res, err := s.exec(`
+UPDATE agent_turns SET status = 'running', attempt = attempt + 1, finished_at = NULL, error = ''
+WHERE event_id = ? AND status = 'interrupted' AND acted = ''`, eventID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // RetakeAgentTurn counts one more attempt at a turn that was cut off while the
 // process went on. It reports false, and changes nothing, when the turn has had
 // its attempts or is not open.
