@@ -38,3 +38,30 @@ func TestAnOwnerWhoLostWorkToAJoinGetsItBackWithTheirOwnItem(t *testing.T) {
 		t.Errorf("s2 at epoch %d of %s, now epoch %d: %v; moves %+v", s2.Epoch, a.ID, it.Epoch, err, it.OwnerMoves)
 	}
 }
+
+// As above, and the item the task lost had come to it by a join: the epoch it
+// had before that join counts again too.
+func TestAnOwnerWhoGetsWorkBackKeepsTheEpochThatLedToTheLostOne(t *testing.T) {
+	t.Parallel()
+	e, _ := worktest.New(t)
+	a, b, c, d := newItem(t, e, "a"), newItem(t, e, "b"), newItem(t, e, "c"), newItem(t, e, "d")
+	s1 := task("s1")
+	s1.Epoch = must(e.Claim(ctx, work.Claim{Item: a.ID, By: s1}))(t).Item.Epoch
+	if got := joinIn(t, e, a, b); got.Epoch == s1.Epoch || got.Owner.Kind != work.Task {
+		t.Fatalf("epoch %d, owner %+v", got.Epoch, got.Owner)
+	}
+	must(e.Claim(ctx, work.Claim{Item: c.ID, By: work.Actor{Kind: work.Fleet, Session: "s5"}}))(t)
+	joinIn(t, e, b, c) // s1 loses the work to s5
+	s9 := task("s9")
+	s9.Epoch = must(e.Claim(ctx, work.Claim{Item: d.ID, By: s9}))(t).Item.Epoch
+	must(e.Release(ctx, d.ID, s9, work.Actor{}))(t)
+	must(e.Claim(ctx, work.Claim{Item: d.ID, By: task("s1")}))(t)
+	it := joinIn(t, e, c, d)
+	if !slices.Contains(it.Owner.Sessions, "s1") || it.Epoch == s1.Epoch {
+		t.Fatalf("epoch %d, owner %+v", it.Epoch, it.Owner)
+	}
+	step := "x"
+	if _, err := e.Update(ctx, a.ID, s1, work.Change{NextStep: &step}); err != nil {
+		t.Errorf("s1 at epoch %d of %s, now epoch %d: %v; moves %+v", s1.Epoch, a.ID, it.Epoch, err, it.OwnerMoves)
+	}
+}
