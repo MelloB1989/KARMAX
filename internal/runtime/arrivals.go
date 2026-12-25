@@ -17,11 +17,13 @@ import (
 // each of them would get a turn and an answer of its own.
 
 // arrivals holds what announced each event that the router has not reached,
-// and when the router was done with one before it was announced.
+// when the router was done with one before it was announced, and how often
+// it failed to hand one over.
 type arrivals struct {
 	mu      sync.Mutex
 	decided map[string]func()
 	done    map[string]time.Time
+	failed  map[string]int // the router's failed tries, by event
 }
 
 // doneFor is how long the router's being done with an event that was not
@@ -93,6 +95,9 @@ func (rt *KarmaxRuntime) arrived(a *agent.Agent, evt bus.Event) (decided func())
 // took it over. Not announced yet, it is noted, so that its announcement ends
 // as it is made.
 func (rt *KarmaxRuntime) letGo(evt bus.Event) {
+	rt.arrivals.mu.Lock()
+	delete(rt.arrivals.failed, evt.ID)
+	rt.arrivals.mu.Unlock()
 	if d := rt.takeArrival(evt.ID); d != nil {
 		d()
 		return
@@ -120,4 +125,38 @@ func (rt *KarmaxRuntime) takeArrival(id string) func() {
 	d := rt.arrivals.decided[id]
 	delete(rt.arrivals.decided, id)
 	return d
+}
+
+// keepArrival puts back the announcement of an event the router failed to
+// hand over, and will again.
+func (rt *KarmaxRuntime) keepArrival(id string, decided func()) {
+	rt.arrivals.mu.Lock()
+	if rt.arrivals.decided == nil {
+		rt.arrivals.decided = map[string]func(){}
+	}
+	if rt.arrivals.decided[id] == nil {
+		rt.arrivals.decided[id], decided = decided, nil
+	}
+	rt.arrivals.mu.Unlock()
+	if decided != nil { // announced again meanwhile: that one stands
+		decided()
+	}
+}
+
+// failedOnce is told the router failed to hand an event over. Its
+// announcement stands while the router tries again, and ends when it gives up.
+func (rt *KarmaxRuntime) failedOnce(evt bus.Event) {
+	rt.arrivals.mu.Lock()
+	if rt.arrivals.failed == nil {
+		rt.arrivals.failed = map[string]int{}
+	}
+	rt.arrivals.failed[evt.ID]++
+	last := rt.arrivals.failed[evt.ID] >= bus.Attempts
+	if last {
+		delete(rt.arrivals.failed, evt.ID)
+	}
+	rt.arrivals.mu.Unlock()
+	if last {
+		rt.letGo(evt)
+	}
 }

@@ -28,6 +28,10 @@ const (
 	maxAttempts = 3
 )
 
+// Attempts is how many times a subscriber is handed an event before the event
+// is given up on (dead-lettered).
+const Attempts = maxAttempts
+
 // Handler processes one event. Returning nil advances the subscriber's offset;
 // returning an error retries, and then dead-letters.
 type Handler func(context.Context, Event) error

@@ -1681,8 +1681,14 @@ func (rt *KarmaxRuntime) startAgentRouter(ctx context.Context) {
 }
 
 // routeToAgent is the router's handler for one event.
-func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
-	defer rt.letGo(evt)
+func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) (err error) {
+	defer func() {
+		if err != nil {
+			rt.failedOnce(evt)
+			return
+		}
+		rt.letGo(evt)
+	}()
 	if evt.AgentID == "" {
 		return nil
 	}
@@ -1720,12 +1726,20 @@ func (rt *KarmaxRuntime) giveToAgent(a *agent.Agent, evt bus.Event) error {
 	}
 	// Deciding who acts may take a while; a turn of the same chat waits for it.
 	decided := rt.arrived(a, evt)
-	defer decided()
+	var err error
+	defer func() {
+		if err != nil { // the router may hand it over again (failedOnce)
+			rt.keepArrival(evt.ID, decided)
+			return
+		}
+		decided()
+	}()
 	if !rt.workActs(a, evt) {
 		// The matter's owner has it (workone.go): no turn here.
 		return nil
 	}
-	return rt.handTo(a, evt)
+	err = rt.handTo(a, evt)
+	return err
 }
 
 // handTo opens the turn of an event and hands the event to its agent.
