@@ -25,6 +25,19 @@ func reviewUntil(t *testing.T, what string, ok func() bool) {
 	t.Fatal("never: " + what)
 }
 
+// reviewAgentRuns starts the agent the review's messages are for.
+func reviewAgentRuns(t *testing.T, rt *KarmaxRuntime) {
+	t.Helper()
+	a, ok := rt.agents.Get("a")
+	if !ok {
+		t.Fatal("no agent")
+	}
+	if err := a.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Stop() })
+}
+
 func (rt *KarmaxRuntime) reviewRouted(name string) int64 {
 	n, _, _ := rt.store.ConsumerOffset(name, "default")
 	return n
@@ -35,6 +48,7 @@ func (rt *KarmaxRuntime) reviewRouted(name string) int64 {
 // announcement.
 func TestReviewAMessagePublishedAgainAfterItsTurnIsNotAnnouncedForEver(t *testing.T) {
 	rt := arrivalsRuntime(t, "on", "1")
+	reviewAgentRuns(t, rt) // else the router is done only once it gives up, after its retries
 	rt.startAgentRouter(t.Context())
 	e := reviewMessage("op", "hello")
 	if err := rt.bus.Publish(e); err != nil {
@@ -55,6 +69,7 @@ func TestReviewAMessagePublishedAgainAfterItsTurnIsNotAnnouncedForEver(t *testin
 // may be done with an event before it is announced.
 func TestReviewAnAnnouncementAfterTheRouterIsDoneIsNotLeftBehind(t *testing.T) {
 	rt := arrivalsRuntime(t, "on", "1")
+	reviewAgentRuns(t, rt) // else the router is done only once it gives up, after its retries
 	rt.startAgentRouter(t.Context())
 	rt.bus.OnPublish(func(e bus.Event) { // a publisher descheduled between the two
 		reviewUntil(t, "routed", func() bool { return rt.reviewRouted(bus.SubAgentRouter) > 0 })
