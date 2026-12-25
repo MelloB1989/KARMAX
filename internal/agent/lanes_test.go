@@ -306,6 +306,9 @@ func says(chat, text string) bus.Event {
 		"channel_id": chat, "karmax_channel_id": "wa", "channel_type": "whatsapp", "sender_id": "p-" + chat, "sender_name": "P",
 		"content": text, "message_id": fmt.Sprintf("m%d", msgN), "id": fmt.Sprintf("m%d", msgN),
 	})
+	if chat == operatorChat {
+		e.Payload["audience"] = "dm" // the operator's own chat is with one person; with circles a group is never theirs
+	}
 	e.ID = fmt.Sprintf("ev-%d", msgN)
 	return e
 }
@@ -358,7 +361,9 @@ func posted(conv, text string) bus.Event {
 // hook is a webhook about a task: in no chat, and on nobody's account.
 func hook(task, text string) bus.Event {
 	msgN++
-	e := bus.NewEvent(bus.EventWebhookFired, "a", map[string]any{"route": "fleet", "body": fmt.Sprintf(`{"task":%q,"text":%q}`, task, text)})
+	// Signed, as KARMAX's own fleet route is: an unsigned one is nobody's.
+	e := bus.NewEvent(bus.EventWebhookFired, "a", map[string]any{"route": "fleet", "body": fmt.Sprintf(`{"task":%q,"text":%q}`, task, text),
+		bus.PayloadSenderVerified: true})
 	e.ID = fmt.Sprintf("ev-%d", msgN)
 	return e
 }
