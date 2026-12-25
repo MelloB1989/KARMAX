@@ -175,12 +175,17 @@ func (t *tx) joinOwners(into, from *Item, as string) {
 		}
 		// An owner who lost part of the work, and has not been told, has all of
 		// it again: the epoch they lost leads to the one there is.
+		var led []OwnerMove
 		for i, m := range into.OwnerMoves {
 			if m.Lost() && !m.Told && into.Owner.Kind == m.Owner.Kind &&
 				slices.ContainsFunc(m.Owner.Sessions, func(s string) bool { return contains(into.Owner.Sessions, s) }) {
-				into.OwnerMoves[i].Now = into.Epoch
+				for _, b := range m.Before {
+					led = append(led, OwnerMove{Item: m.Item, Owner: m.Owner, Epoch: b, Now: into.Epoch, At: m.At})
+				}
+				into.OwnerMoves[i].Now, into.OwnerMoves[i].Before = into.Epoch, nil
 			}
 		}
+		into.OwnerMoves = append(into.OwnerMoves, led...)
 	}()
 	for _, m := range from.OwnerMoves {
 		if m.Lost() {
@@ -200,6 +205,16 @@ func (t *tx) joinOwners(into, from *Item, as string) {
 		o.Sessions = append([]string{}, tail(o.Sessions, 3)...)
 		return OwnerMove{Item: item, Owner: o, Epoch: epoch, Now: now, At: t.now.Unix()}
 	}
+	// lost records that it lost the work, with the epochs that led to the one it had.
+	lost := func(it *Item, item string) OwnerMove {
+		m := entry(item, it.Owner, it.Epoch, 0)
+		for _, l := range it.OwnerMoves {
+			if !l.Lost() && l.Now == it.Epoch {
+				m.Before = append(m.Before, l.Epoch)
+			}
+		}
+		return m
+	}
 	same := into.Owner.Kind == from.Owner.Kind && (into.Owner.Kind == Operator || len(into.Owner.Sessions) == 0 || len(from.Owner.Sessions) == 0)
 	for _, s := range from.Owner.Sessions {
 		same = same || into.Owner.Kind == from.Owner.Kind && contains(into.Owner.Sessions, s)
@@ -215,7 +230,7 @@ func (t *tx) joinOwners(into, from *Item, as string) {
 		into.Owner.Held = into.Owner.Held && from.Owner.Held
 	case into.Owner.Kind == "" || from.Owner.Kind == Operator:
 		if into.Owner.Kind != "" {
-			into.OwnerMoves = append(into.OwnerMoves, entry(into.ID, into.Owner, into.Epoch, 0))
+			into.OwnerMoves = append(into.OwnerMoves, lost(into, into.ID))
 		}
 		into.Owner = from.Owner
 		into.Owner.Sessions = append([]string{}, from.Owner.Sessions...)
@@ -225,7 +240,7 @@ func (t *tx) joinOwners(into, from *Item, as string) {
 			into.Status = Active
 		}
 	default:
-		into.OwnerMoves = append(into.OwnerMoves, entry(as, from.Owner, from.Epoch, 0))
+		into.OwnerMoves = append(into.OwnerMoves, lost(from, as))
 		return
 	}
 	// The epochs that led to from lead to into now.

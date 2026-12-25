@@ -190,7 +190,10 @@ type OwnerMove struct {
 	// Now is the epoch of the item they own now; their old one is accepted as
 	// long as that lasts. 0 means they lost the work and must be told to stop.
 	Now int64 `json:"now,omitempty"`
-	At  int64 `json:"at"`
+	// Before are the epochs that led to Epoch when the work was lost: they
+	// count again if the owner gets it back.
+	Before []int64 `json:"before,omitempty"`
+	At     int64   `json:"at"`
 	// Told: MarkTold said they know.
 	Told bool `json:"told,omitempty"`
 }
