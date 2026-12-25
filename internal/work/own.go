@@ -173,6 +173,14 @@ func (t *tx) joinOwners(into, from *Item, as string) {
 		if into.Lapsed != nil && into.Owner.Kind != "" {
 			into.OwnerMoves, into.Lapsed = append(into.OwnerMoves, *into.Lapsed), nil
 		}
+		// An owner who lost part of the work, and has not been told, has all of
+		// it again: the epoch they lost leads to the one there is.
+		for i, m := range into.OwnerMoves {
+			if m.Lost() && !m.Told && into.Owner.Kind == m.Owner.Kind &&
+				slices.ContainsFunc(m.Owner.Sessions, func(s string) bool { return contains(into.Owner.Sessions, s) }) {
+				into.OwnerMoves[i].Now = into.Epoch
+			}
+		}
 	}()
 	for _, m := range from.OwnerMoves {
 		if m.Lost() {
