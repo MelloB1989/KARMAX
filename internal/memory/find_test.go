@@ -392,10 +392,18 @@ func TestFindTheFirstFillReadsTheListing(t *testing.T) {
 // One process fills a namespace: another, meanwhile, takes what it wrote.
 func TestFindOneProcessFillsANamespace(t *testing.T) {
 	r := findRig(t, true)
-	r.put("facts/context/a.md", []string{"Alpaca shearing is in May."}, nil)
-	if won, _, err := r.db.KVClaim(findFillGroup, r.m.find.ns, "another", time.Minute); err != nil || !won {
-		t.Fatal(won, err)
+	// The manager's own first fill may hold the claim still: the other process
+	// takes it after that, before there is a note.
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		won, _, err := r.db.KVClaim(findFillGroup, r.m.find.ns, "another", time.Minute)
+		if err != nil || (!won && time.Now().After(end)) {
+			t.Fatal(won, err)
+		}
+		if won {
+			break
+		}
 	}
+	r.put("facts/context/a.md", []string{"Alpaca shearing is in May."}, nil)
 	if err := r.m.find.sync(context.Background(), r.m.remote); err != nil {
 		t.Fatal(err)
 	}
