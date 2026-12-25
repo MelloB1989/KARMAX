@@ -744,7 +744,13 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 		if r.Kind == rowAnswer && r.adds() && r.Status == store.OutboxPending {
 			ok = false // its expiry or its standing may have changed, and only a post says that
 		}
-		if r.Kind == rowAnswer && r.adds() && raw != nil && !(ok && holdsAnswer(raw, r, i == len(rows)-1)) {
+		if r.Kind == rowAnswer && r.adds() && r.Status == store.OutboxPosted && r.entry.over() && text == "" {
+			// It ended on its way, and the store has nothing that is still said.
+			r.Status, r.Reason, r.DoneAt, r.Failing = store.OutboxEnded, "", now, 0
+			done = append(done, r.emptied())
+			continue
+		}
+		if r.Kind == rowAnswer && r.adds() && raw != nil && !(ok && holdsAnswer(raw, rows[i:], g.loc)) {
 			ok = false // the words may have been there before
 			switch n := o.changedByStore(l, raw, r); {
 			case n >= maxChanged:
@@ -830,54 +836,63 @@ func mayBeThere(r row, now time.Time) bool {
 	return ok && now.Before(at.Add(tries(1)+tries(2)))
 }
 
-// holdsAnswer reports that the store's copy of an answer has the tags and the
-// end of its row, as far as the store says which it has. alone is false when a
-// later row may have added tags to it.
-func holdsAnswer(raw *gitloom.StoredMemory, r row, alone bool) bool {
-	if raw == nil {
-		return true // its words are not there either
-	}
+// holdsAnswer reports that the store's copy of a document has the tags and the
+// end that were sent for its answer, as far as the store says which it has.
+// rows start with the answer; the later ones may have gone with it or not.
+func holdsAnswer(raw *gitloom.StoredMemory, rows []row, loc *time.Location) bool {
 	if raw.Tags == nil && raw.UserTags == nil && raw.ExpiresAt.IsZero() {
 		return true // the store says neither; GitLoom always lists the tags
 	}
-	fold := func(tags []string) map[string]bool {
-		out := map[string]bool{}
-		for _, t := range tags {
-			out[strings.ToLower(strings.Join(strings.Fields(t), " "))] = true
+	for n := 1; n <= len(rows); n++ {
+		// What is sent is made here as it is for sending, so that there is one
+		// rule for what a document's end and tags are. Its TTL is what is left
+		// by the real clock: see ttlLeft.
+		now := time.Now()
+		m, occurred := foldRows(raw, rows[0].Path, rows[:n], loc)
+		if endsExactly() {
+			occurred = endAsTold(&m, occurred, now)
 		}
-		return out
-	}
-	sent := ToGitLoom(r.entry, r.Path, nil)
-	// A store that says nothing of tags leaves both nil; an empty list says
-	// that there are none. A tag GitLoom had found by itself stays among Tags.
-	if raw.Tags != nil || raw.UserTags != nil {
-		want, users := fold(sent.Tags), fold(raw.UserTags)
-		has := fold(slices.Concat(raw.Tags, raw.UserTags))
-		for t := range want {
-			if !has[t] {
-				return false
-			}
-		}
-		for t := range users {
-			if alone && len(want) > 0 && !want[t] {
-				return false
-			}
+		if holdsSentTags(raw, m.Tags) && holdsSentEnd(raw, m, occurred, EventTime(rows[0].entry), now) {
+			return true
 		}
 	}
+	return false
+}
+
+// holdsSentTags reports that the store's copy has the tags that were sent. One
+// that GitLoom had found by itself stays among Tags.
+func holdsSentTags(raw *gitloom.StoredMemory, sent []string) bool {
+	if raw.Tags == nil && raw.UserTags == nil || len(sent) == 0 {
+		return true // nothing is said of tags, or they are left as they were
+	}
+	has := func(in []string, t string) bool {
+		return slices.ContainsFunc(in, func(x string) bool { return cleanTag(x) == cleanTag(t) })
+	}
+	return !slices.ContainsFunc(sent, func(t string) bool { return !has(raw.Tags, t) && !has(raw.UserTags, t) }) &&
+		!slices.ContainsFunc(raw.UserTags, func(t string) bool { return !has(sent, t) })
+}
+
+// holdsSentEnd reports that the store's copy ends as m, made now, has it, or as
+// something told later than at has it.
+func holdsSentEnd(raw *gitloom.StoredMemory, m gitloom.NewMemory, occurred, at, now time.Time) bool {
 	switch {
-	case !endsAsAWhole(r.Path):
-		return true
-	case r.entry.ForGood:
+	case !endsAsAWhole(m.Path) || m.TTL == "":
+		return true // it has no end, or the store's is left as it was
+	case at.Before(raw.OccurredAt):
+		return true // see endStands
+	case m.TTL == forGood || staysFor(ttlExpiry(m.TTL, now)):
 		return staysFor(raw.ExpiresAt)
-	case r.entry.ExpiresAt == nil:
-		return true
-	case endsExactly():
-		return oneEnd(raw.ExpiresAt, *r.entry.ExpiresAt)
+	case raw.ExpiresAt.IsZero():
+		return false
 	}
-	// Sent as whole days, which GitLoom counts from when it happened.
-	const days = 48 * time.Hour
-	counted := ttlExpiry(sent.TTL, EventTime(r.entry))
-	return !raw.ExpiresAt.IsZero() && (raw.ExpiresAt.Sub(*r.entry.ExpiresAt).Abs() < days || raw.ExpiresAt.Sub(counted).Abs() < days)
+	near := nearEnough
+	if !endsExactly() {
+		near += 24 * time.Hour // it goes in whole days
+	}
+	// GitLoom counts from when it happened, and from the write without that.
+	return slices.ContainsFunc([]time.Time{occurred, now}, func(from time.Time) bool {
+		return raw.ExpiresAt.Sub(ttlExpiry(m.TTL, from)).Abs() < near
+	})
 }
 
 // maxChanged is how often GitLoom may apply an answer and not keep it as sent.
