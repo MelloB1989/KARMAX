@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
 )
 
 // many queues n notes, each a document of its own with about size bytes.
@@ -350,4 +352,69 @@ func peek(q *http.Request) string {
 	b, _ := io.ReadAll(q.Body)
 	q.Body = io.NopCloser(bytes.NewReader(b))
 	return string(b)
+}
+
+// Ten documents that the store answers with a fault, wherever they are among
+// three hundred: the others are saved within the hour, in a bounded number of
+// requests, and the bad ones are kept.
+func TestTheGoodOnesAreSavedWithinTheHour(t *testing.T) {
+	for name, at := range map[string]func(i int) int{
+		"spread": func(i int) int { return i*30 + 7 }, "first": func(i int) int { return i },
+		"last": func(i int) int { return 299 - i }, "sevenths": func(i int) int { return i * 7 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newOutRig(t)
+			var bad []int
+			for i := range 10 {
+				bad = append(bad, at(i))
+			}
+			r.st.refuse = func(c string) int {
+				for _, i := range bad {
+					if strings.Contains(c, fmt.Sprintf("Note %03d ", i)) {
+						return http.StatusInternalServerError
+					}
+				}
+				return 0
+			}
+			r.many(300, 50)
+			start := r.clock.now()
+			for r.clock.now().Sub(start) < time.Hour && len(r.st.files) < 290 {
+				r.run(1)
+			}
+			calls, writes := r.count()
+			t.Logf("%d saved in %v: %d requests, %d of them writes", len(r.st.files), r.clock.now().Sub(start).Round(time.Minute), calls, writes)
+			r.all(300, bad...)
+			if writes > 60 || calls > 200 {
+				t.Error("too many requests")
+			}
+			r.run(24 * 60)
+			if later, _ := r.count(); later-calls > 10*30 {
+				t.Errorf("%d more requests in a day for the ten", later-calls)
+			}
+			if st, _ := r.o.status(); st.Unsaved != 10 {
+				t.Errorf("%+v", st)
+			}
+		})
+	}
+}
+
+// What a direct write adds while a batch is read is not written over by it.
+func TestADirectWriteDuringABatchIsKept(t *testing.T) {
+	r := newOutRig(t)
+	r.many(20, 50)
+	once := false
+	r.st.extra = func(w http.ResponseWriter, q *http.Request) bool {
+		if !once && q.Method == http.MethodGet && strings.Contains(q.URL.RawQuery, "file010") {
+			once = true
+			// As a direct write does, once it has the store's answer.
+			r.st.files["facts/context/file003.md"] = "Written directly."
+			r.m.remote.remember(gitloom.NewMemory{Path: "facts/context/file003.md", Content: "Written directly."}, time.Time{}, r.clock.now())
+		}
+		return false
+	}
+	r.settle()
+	r.all(20)
+	if r.stored("Written directly") != 1 {
+		t.Error("the direct write is lost")
+	}
 }

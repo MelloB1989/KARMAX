@@ -43,6 +43,7 @@ func (f *ManagerFactory) UseFacts(cfg FactsConfig) {
 	f.each(func() {
 		f.facts = &facts{FactsConfig: cfg, db: f.db, log: f.log, spaces: map[string]*space{}}
 		if f.facts.on() && f.out != nil {
+			f.out.bundle.Store(true)
 			f.runOutbox()
 		}
 		if f.facts.on() && f.stopSettling == nil {
@@ -124,6 +125,9 @@ func (f *ManagerFactory) startOutbox() {
 		f.log.Warn("memory: could not read the outbox", zap.Error(err))
 	}
 	out.notify = f.tellOperator
+	if f.facts.on() {
+		out.bundle.Store(true)
+	}
 	f.out = out
 	if out.accept || out.some.Load() || f.facts.on() {
 		f.runOutbox()

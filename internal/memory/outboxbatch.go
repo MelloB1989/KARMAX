@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"regexp"
@@ -27,7 +28,11 @@ import (
 //
 // GitLoom takes a request whole or not at all. It refuses one for a single bad
 // memory, and one it accepted and cannot apply is lost whole, without a word.
-// So a request that fails is made smaller until the bad document is by itself.
+// So a request that fails is halved until the bad documents are by themselves.
+// First one document is sent alone: when that fails too it is the store that is
+// down, and then nothing is halved, and one document at a time asks after it.
+// With b bad documents among n this takes at most about b*log2(n/b)+3b requests
+// that write and as many that fail: 56 and 75 for 10 among 300.
 
 const (
 	// maxBatch and maxBatchBytes bound one request. GitLoom takes 500
@@ -40,9 +45,14 @@ const (
 	// lostShift is how much smaller a request gets each time its documents
 	// were accepted and never seen: an eighth.
 	lostShift = 3
-	// maxSolo is how many documents may fail by themselves before it is the
-	// store that fails and not they.
-	maxSolo = 8
+	// maxProbes is how many documents are tried alone, at once, before the
+	// store is taken to be down.
+	maxProbes = 3
+	// maxRun is how many requests may fail in a row while a request is halved
+	// before that is asked again.
+	maxRun = 20
+	// provenFor is how long after a write the store is taken to be up.
+	provenFor = 10 * time.Minute
 	// maxMisses is how many reads in a row may fail before a pass gives up.
 	maxMisses = 3
 
@@ -54,13 +64,27 @@ const (
 // lane is what the sender knows of one GitLoom namespace. It is kept in memory
 // only: after a restart it starts with a whole request, sent at once.
 type lane struct {
-	last time.Time // the last request that the store took, or may have
+	sent time.Time // the last request that the store took, or may have
 	// hold is when the store is tried again after fails failures in a row.
 	hold  time.Time
 	fails int
-	size  int             // the most documents a request may hold, 0 for maxBatch
-	solo  map[string]bool // documents that failed by themselves, and are sent so
-	seen  time.Time       // when a write was last seen to have arrived
+	// took is when the store last took a request, out that it seems to be down,
+	// tried how many documents were sent alone since, and run how many requests
+	// failed in a row since it took one.
+	took  time.Time
+	out   bool
+	tried int
+	run   int
+	// suspect is a request that failed when the store may have been down. Once
+	// it is up, that is halved.
+	suspect []string
+	// group sets apart the documents of a request that failed: only those with
+	// the same number go together. 0 is none.
+	group map[string]int
+	last  int
+	// bad are documents that failed alone while the store was up.
+	bad  map[string]bool
+	seen time.Time // when a write was last seen to have arrived
 	// probe is when a store that shows nothing of what it took is next sent one
 	// document again, after probes of them in a row.
 	probe  time.Time
@@ -70,10 +94,16 @@ type lane struct {
 // arrived notes that a write was seen in the store.
 func (l *lane) arrived(now time.Time) { l.seen, l.probe, l.probes = now, time.Time{}, 0 }
 
-// limit is the most documents for the next request.
-func (l *lane) limit() int { return cmp.Or(l.size, maxBatch) }
+// split halves a request that failed.
+func (l *lane) split(paths []string) {
+	for i, p := range paths {
+		l.group[p] = l.last + 1 + min(1, i/max(1, len(paths)/2))
+	}
+	l.last += 2
+}
 
-// item is one document ready to be sent. Its path stays locked until done.
+// item is one document ready to be sent. Its path is not locked meanwhile, so
+// before it goes it is looked at again: see hold.
 type item struct {
 	g        *gitloomBackend
 	due      store.MemoryOutboxRow
@@ -89,26 +119,15 @@ type item struct {
 	since time.Time
 	// single has the document sent as it always was, by itself: see post.
 	single bool
-	done   func()
+	seq    uint64 // KARMAX's own last write to it when it was read
 }
 
-// batch is one request in the making, all writes or all forgets.
-type batch struct {
-	items []*item
-	size  int
-}
-
-func (b *batch) most() int {
-	if b.items[0].forget {
-		return maxForgetBytes
+func pathsOf(items []*item) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.due.Path
 	}
-	return maxBatchBytes
-}
-
-func release(items []*item) {
-	for _, it := range items {
-		it.done()
-	}
+	return out
 }
 
 // laneOf is the lane of a backend's namespace. Two of KARMAX's own namespaces
@@ -116,7 +135,7 @@ func release(items []*item) {
 func (o *outbox) laneOf(g *gitloomBackend, local string) *lane {
 	l := o.lanes[g.cfg.Namespace]
 	if l == nil {
-		l = &lane{solo: map[string]bool{}}
+		l = &lane{group: map[string]int{}, bad: map[string]bool{}}
 		o.lanes[g.cfg.Namespace] = l
 	}
 	o.byLocal[local] = l
@@ -127,71 +146,140 @@ func (o *outbox) laneOf(g *gitloomBackend, local string) *lane {
 func (o *outbox) held(l *lane) time.Duration {
 	now := o.now()
 	wait := o.wait(now)
-	if l != nil {
+	if l != nil && o.bundle.Load() {
 		wait = max(wait, l.hold.Sub(now))
-		if !l.last.IsZero() {
-			wait = max(wait, l.last.Add(o.pace).Sub(now))
+		if !l.sent.IsZero() {
+			wait = max(wait, l.sent.Add(o.pace).Sub(now))
 		}
 	}
 	return max(wait, 0)
 }
 
+// sender is one pass over the due rows of one namespace.
+type sender struct {
+	o   *outbox
+	ns  string
+	l   *lane
+	all bool
+	err error // the last thing that went wrong
+	// done are the documents this pass is through with.
+	done map[string]bool
+}
+
+func (s *sender) blocked() bool { return !s.all && s.o.held(s.l) > 0 }
+
+// note keeps what went wrong, and says whether to go on.
+func (s *sender) note(ctx context.Context, err error) bool {
+	if err != nil && ctx.Err() == nil {
+		s.err = err
+	}
+	return ctx.Err() == nil && !errors.As(err, &ofDB{})
+}
+
 // namespace looks at the due rows of one namespace and sends what is missing,
 // together where it can. looked is false when there was nothing to look at.
 func (o *outbox) namespace(ctx context.Context, ns string, due []store.MemoryOutboxRow, all bool) (looked bool, err error) {
-	var waiting []*batch // in the order of their first documents
-	defer func() {
-		for _, b := range waiting {
-			release(b.items)
-		}
-	}()
-	var l *lane
-	blocked := func() bool { return !all && o.held(l) > 0 }
-	// note keeps the last thing that went wrong, and says whether to go on.
-	note := func(e error) bool {
-		if e != nil && ctx.Err() == nil {
-			err = e
-		}
-		return ctx.Err() == nil && !errors.As(e, &ofDB{})
-	}
-	flush := func(b *batch) bool {
-		waiting = slices.DeleteFunc(waiting, func(w *batch) bool { return w == b })
-		defer release(b.items)
-		if blocked() {
-			return true
-		}
-		_, e := o.sendBatch(ctx, ns, l, b.items, all)
-		return note(e)
-	}
-	seen := map[string]bool{}
-	misses := 0
-	var later []row
-	defer func() {
-		if serr := o.save(later); serr != nil && err == nil {
-			err = serr
-		}
-	}()
+	s := &sender{o: o, ns: ns, all: all, done: map[string]bool{}}
+	first := map[string]bool{}
+	var posted, pending []store.MemoryOutboxRow // the first row of each document
+	var g *gitloomBackend
 	for _, r := range due {
-		if ctx.Err() != nil {
-			return looked, err
-		}
-		if seen[r.Path] {
+		if first[r.Path] {
 			continue
 		}
-		g := o.backend(r.AgentID, r.Namespace)
+		b := o.backend(r.AgentID, r.Namespace)
+		if b == nil {
+			continue
+		}
+		g, first[r.Path] = b, true
+		if r.Status == store.OutboxPosted {
+			posted = append(posted, r)
+		} else {
+			pending = append(pending, r)
+		}
+	}
+	if g == nil {
+		return false, nil
+	}
+	s.l = o.laneOf(g, ns)
+	if !o.bundle.Load() {
+		return s.oneByOne(ctx, due), s.err
+	}
+	looked = len(posted) > 0 || !s.blocked()
+	lost, ok := s.arrivals(ctx, posted)
+	for ok && !s.blocked() {
+		next, one := s.next(pending)
+		if len(next) == 0 {
+			break
+		}
+		ok = s.request(ctx, next, one)
+	}
+	for ok && len(lost) > 0 && !s.blocked() {
+		n := s.lostLimit(lost)
+		ok = s.send(ctx, lost[:n])
+		lost = lost[n:]
+	}
+	return looked, s.err
+}
+
+// oneByOne sends what is left in the queue when nothing goes through it any
+// more, as it was before documents were sent together.
+func (s *sender) oneByOne(ctx context.Context, due []store.MemoryOutboxRow) (looked bool) {
+	for _, r := range due {
+		if ctx.Err() != nil {
+			return looked
+		}
+		if s.done[r.Path] || r.Status == store.OutboxPending && s.blocked() {
+			continue
+		}
+		g := s.o.backend(r.AgentID, r.Namespace)
 		if g == nil {
 			continue
 		}
-		l = o.laneOf(g, ns)
-		if r.Status == store.OutboxPending && blocked() {
-			continue
+		s.done[r.Path], looked = true, true
+		unlock := func() {}
+		if r.Kind != rowLog {
+			unlock = g.lockPath(r.Path)
 		}
-		seen[r.Path], looked = true, true
-		it, derr := o.document(ctx, g, l, r, all)
-		if !note(derr) {
-			return looked, err
+		it, err := s.o.document(ctx, g, s.l, r, s.all)
+		if err == nil && it != nil {
+			cctx, cancel := context.WithTimeout(ctx, 2*g.cfg.Timeout)
+			_, err = s.o.post(cctx, g, r, it.rows)
+			cancel()
 		}
-		if derr != nil {
+		unlock()
+		if !s.note(ctx, err) {
+			return looked
+		}
+	}
+	return looked
+}
+
+// read is document with the path locked while it reads.
+func (s *sender) read(ctx context.Context, r store.MemoryOutboxRow) (*item, error) {
+	g := s.o.backend(r.AgentID, r.Namespace)
+	if g == nil {
+		return nil, nil
+	}
+	if r.Kind != rowLog {
+		defer g.lockPath(r.Path)()
+	}
+	return s.o.document(ctx, g, s.l, r, s.all)
+}
+
+// arrivals looks for the documents that the store took, and returns those to be
+// sent again.
+func (s *sender) arrivals(ctx context.Context, posted []store.MemoryOutboxRow) (lost []*item, ok bool) {
+	o, l := s.o, s.l
+	misses := 0
+	var later []row
+	for _, r := range posted {
+		s.done[r.Path] = true
+		it, err := s.read(ctx, r)
+		if !s.note(ctx, err) {
+			return nil, false
+		}
+		if err != nil {
 			if misses++; misses == maxMisses { // it is not this document
 				o.holdOff(l)
 				break
@@ -202,74 +290,327 @@ func (o *outbox) namespace(ctx context.Context, ns string, due []store.MemoryOut
 		if it == nil {
 			continue
 		}
-		if it.single {
-			// What came before it goes first.
-			for _, b := range slices.Clone(waiting) {
-				if !flush(b) {
-					it.done()
-					return looked, err
-				}
+		if it.lost > 0 && !l.seen.After(it.since) {
+			// Nothing has arrived since it was sent, so the store is behind or
+			// stuck, and has what it was sent. One document finds out when it
+			// goes on; all of them would only be more to apply.
+			if o.now().Before(l.probe) || s.blocked() {
+				later = append(later, o.putOff(it, l.probe)...)
+				continue
 			}
-			ok := true
-			if !blocked() {
-				_, e := o.sendOne(ctx, l, it)
-				ok = note(e)
-			}
-			it.done()
-			if !ok {
-				return looked, err
+			l.probe = o.now().Add(min(time.Hour, 5*time.Minute<<min(l.probes, 4)))
+			l.probes++
+			if !s.send(ctx, []*item{it}) {
+				return nil, false
 			}
 			continue
 		}
-		most := l.limit()
-		if it.lost > 0 {
-			most = min(most, max(1, maxBatch>>(lostShift*it.lost)))
-			if it.forget {
-				most = 1
-			}
-			if !l.seen.After(it.since) {
-				// Nothing has arrived since it was sent, so the store is behind
-				// or stuck, and has what it was sent. One document finds out
-				// when it goes on; all of them would only be more to apply.
-				if o.now().Before(l.probe) {
-					later = append(later, o.putOff(it, l.probe)...)
-					it.done()
-					continue
-				}
-				l.probe = o.now().Add(min(time.Hour, 5*time.Minute<<min(l.probes, 4)))
-				l.probes++
-				most = 1
-			}
-		}
-		var b *batch
-		for _, w := range waiting {
-			if first := w.items[0]; first.forget == it.forget && (first.lost > 0) == (it.lost > 0) {
-				b = w
-			}
-		}
-		if b != nil && (len(b.items)+1 > most || b.size+it.size > b.most()) {
-			if !flush(b) {
-				it.done()
-				return looked, err
-			}
-			b = nil
-			if blocked() {
-				it.done()
-				continue
-			}
-		}
-		if b == nil {
-			b = &batch{}
-			waiting = append(waiting, b)
-		}
-		b.items, b.size = append(b.items, it), b.size+it.size
+		lost = append(lost, it)
 	}
-	for _, b := range slices.Clone(waiting) {
-		if !flush(b) {
+	return lost, s.note(ctx, o.save(later))
+}
+
+// lostLimit is how many of the documents sent again may go together: fewer
+// each time, as one of them may be why the others were lost.
+func (s *sender) lostLimit(lost []*item) int {
+	most := func(it *item) int {
+		if it.single || it.forget || s.l.out {
+			return 1
+		}
+		return max(1, maxBatch>>(lostShift*it.lost))
+	}
+	limit, size, n := most(lost[0]), lost[0].size, 1
+	for n < len(lost) {
+		limit, size = min(limit, most(lost[n])), size+lost[n].size
+		if n+1 > limit || size > maxBatchBytes {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// next picks the documents for the next request: those with no trouble first,
+// then the largest half of one that failed, then the bad ones. one says that
+// only one of them may go, with the others to choose from after it.
+func (s *sender) next(pending []store.MemoryOutboxRow) (next []store.MemoryOutboxRow, one bool) {
+	groups := map[int][]store.MemoryOutboxRow{}
+	var bad []store.MemoryOutboxRow
+	for _, r := range pending {
+		switch {
+		case s.done[r.Path]:
+		case s.l.bad[r.Path]:
+			bad = append(bad, r)
+		case s.l.out:
+			groups[0] = append(groups[0], r)
+		default:
+			groups[s.l.group[r.Path]] = append(groups[s.l.group[r.Path]], r)
+		}
+	}
+	if next = groups[0]; len(next) == 0 {
+		for id := range groups {
+			if len(groups[id]) > len(next) || len(groups[id]) == len(next) && next != nil && s.l.group[next[0].Path] > id {
+				next = groups[id]
+			}
+		}
+	}
+	if len(next) == 0 {
+		return bad, true
+	}
+	if !s.l.out {
+		return next, false
+	}
+	// Any one of them, but not always the first few: those may be the bad ones.
+	least := slices.MinFunc(next, func(a, b store.MemoryOutboxRow) int { return cmp.Compare(a.Attempts, b.Attempts) }).Attempts
+	next = slices.DeleteFunc(next, func(r store.MemoryOutboxRow) bool { return r.Attempts > least })
+	at := int(float64(len(next)) * math.Mod(0.5+0.618*float64(s.l.tried), 1))
+	return append(slices.Clone(next[at:]), next[:at]...), true
+}
+
+// request reads documents until a request is full, and sends it.
+func (s *sender) request(ctx context.Context, rows []store.MemoryOutboxRow, one bool) (ok bool) {
+	var items []*item
+	size, misses := 0, 0
+	for _, r := range rows {
+		it, err := s.read(ctx, r)
+		if !s.note(ctx, err) {
+			return false
+		}
+		if err != nil {
+			s.done[r.Path] = true
+			if misses++; misses == maxMisses { // it is not this document
+				s.o.holdOff(s.l)
+				return true
+			}
+			continue
+		}
+		misses = 0
+		if it == nil {
+			s.done[r.Path] = true
+			continue
+		}
+		if len(items) > 0 {
+			most := maxBatchBytes
+			if it.forget {
+				most = maxForgetBytes
+			}
+			if it.single || it.forget != items[0].forget || size+it.size > most {
+				break // it goes next
+			}
+		}
+		items, size = append(items, it), size+it.size
+		if one || it.single || len(items) == maxBatch {
 			break
 		}
 	}
-	return looked, err
+	return len(items) == 0 || s.send(ctx, items)
+}
+
+// send sends documents in one request, and in smaller ones where that fails.
+func (s *sender) send(ctx context.Context, items []*item) (ok bool) {
+	for _, it := range items {
+		s.done[it.due.Path] = true
+	}
+	for todo := [][]*item{items}; len(todo) > 0; {
+		if ctx.Err() != nil {
+			return false
+		}
+		if s.blocked() {
+			return true
+		}
+		next := todo[0]
+		todo = todo[1:]
+		more, err := s.try(ctx, next)
+		if !s.note(ctx, err) {
+			return false
+		}
+		if s.l.out {
+			// Whatever is left is still due, and one of it is sent alone.
+			for _, b := range append(more, todo...) {
+				for _, it := range b {
+					delete(s.done, it.due.Path)
+				}
+			}
+			if len(next) > 1 {
+				for _, it := range next {
+					delete(s.done, it.due.Path)
+				}
+			}
+			return true
+		}
+		todo = append(more, todo...)
+	}
+	return true
+}
+
+// hold locks the paths of documents and returns those that are still as they
+// were read. KARMAX may have written one meanwhile, or queued another change to
+// it; that one stays due. Everything else that writes holds one path at most,
+// so taking them in order is safe.
+func (o *outbox) hold(ns string, items []*item) (still []*item, release func(), err error) {
+	g := items[0].g
+	paths := pathsOf(items)
+	slices.Sort(paths)
+	var unlock []func()
+	for _, p := range slices.Compact(paths) {
+		unlock = append(unlock, g.lockPath(p))
+	}
+	release = func() {
+		for _, u := range unlock {
+			u()
+		}
+	}
+	o.changed() // other processes write rows too
+	rows, err := o.unsaved(ns)
+	if err != nil {
+		release()
+		return nil, nil, ofDB{err}
+	}
+	now := map[string][]string{}
+	for _, r := range going(rows) {
+		now[r.Path] = append(now[r.Path], r.ID)
+	}
+	return slices.DeleteFunc(slices.Clone(items), func(it *item) bool {
+		ids := make([]string, len(it.rows))
+		for i, r := range it.rows {
+			ids[i] = r.ID
+		}
+		return g.written(it.due.Path) != it.seq || !slices.Equal(ids, now[it.due.Path])
+	}), release, nil
+}
+
+// written is the number of KARMAX's own last write to a document, 0 for none
+// that is still remembered.
+func (g *gitloomBackend) written(path string) uint64 {
+	w, _ := g.pendingFor(path)
+	return w.seq
+}
+
+// try sends one request. more are the parts to send instead of it.
+func (s *sender) try(ctx context.Context, items []*item) (more [][]*item, err error) {
+	o, l := s.o, s.l
+	items, release, err := o.hold(s.ns, items)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if len(items) == 1 {
+		return nil, o.sendOne(ctx, l, items[0])
+	}
+	var before, after []row
+	for _, it := range items {
+		before = append(before, it.send...)
+		after = append(after, o.accepted(it.send, it.due)...)
+	}
+	// Were KARMAX to stop before it hears the answer, it looks for the
+	// documents first, and sends them again only if they do not arrive.
+	if err := o.save(o.leaving(before)); err != nil {
+		return nil, err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*items[0].g.cfg.Timeout)
+	defer cancel()
+	err = request(cctx, items)
+	half := func() [][]*item {
+		l.split(pathsOf(items))
+		return [][]*item{items[:len(items)/2], items[len(items)/2:]}
+	}
+	switch {
+	case err == nil:
+		o.posts = append(o.posts, o.now())
+		o.failures = 0
+		o.took(l, pathsOf(items))
+		return nil, o.save(after)
+	case unknown(err):
+		o.posts = append(o.posts, o.now())
+		l.sent = o.now()
+		if o.proven(l) {
+			l.split(pathsOf(items))
+		} else {
+			l.suspect = pathsOf(items)
+		}
+		l.out = true
+		o.holdOff(l)
+		if serr := o.save(o.failing(o.leaving(before), err)); serr != nil {
+			return nil, serr
+		}
+		return nil, err
+	case refusedForGood(err):
+		if err := o.save(before); err != nil {
+			return nil, err
+		}
+		// A refusal writes nothing, so the next try need not wait.
+		i, ok := refusedPlace(err, len(items))
+		if !ok {
+			return half(), nil
+		}
+		l.split([]string{items[i].due.Path})
+		return [][]*item{slices.Delete(slices.Clone(items), i, i+1), {items[i]}}, nil
+	}
+	o.failures++
+	before = o.failing(before, err)
+	if statusOf(err) < 500 {
+		l.out = true
+		o.holdOff(l)
+	} else if o.proven(l) && l.run < maxRun {
+		l.run++
+		more = half()
+	} else {
+		l.out, l.tried, l.suspect = true, 0, pathsOf(items)
+	}
+	if serr := o.save(before); serr != nil {
+		return nil, serr
+	}
+	return more, err
+}
+
+// proven reports that the store took a request not long ago.
+func (o *outbox) proven(l *lane) bool {
+	return !l.out && !l.took.IsZero() && o.now().Sub(l.took) < provenFor+2*o.pace
+}
+
+// failing are rows that did not go, still due when they were.
+func (o *outbox) failing(rows []row, cause error) []row {
+	rows = slices.Clone(rows)
+	for i := range rows {
+		r := &rows[i]
+		r.Failing = cmp.Or(r.Failing, o.now().UnixMilli())
+		if _, ok := left(*r); !ok {
+			r.Reason = clipText(cause.Error(), 300)
+		}
+	}
+	return rows
+}
+
+// leftMark starts the reason of a row that is not known to have been accepted
+// and may have been: its request was on its way.
+const leftMark = "sent, with no answer yet, at "
+
+// leaving are rows as they are while their request is on its way.
+func (o *outbox) leaving(rows []row) []row {
+	now := o.now()
+	rows = slices.Clone(rows)
+	for i := range rows {
+		r := &rows[i]
+		if r.Status == store.OutboxPosted {
+			r.NextAt = now.Add(tries(2)).UnixMilli()
+			continue
+		}
+		r.Reason, r.NextAt = leftMark+strconv.FormatInt(now.UnixMilli(), 10), now.Add(tries(1)).UnixMilli()
+	}
+	return rows
+}
+
+// left is when a row went out with no answer.
+func left(r row) (at time.Time, ok bool) {
+	text, ok := strings.CutPrefix(r.Reason, leftMark)
+	if !ok || r.Status != store.OutboxPending {
+		return at, false
+	}
+	ms, err := strconv.ParseInt(text, 10, 64)
+	return time.UnixMilli(ms), err == nil
 }
 
 // ready is a document that has to be sent, with rows folded onto the store's
@@ -285,7 +626,8 @@ func (o *outbox) ready(g *gitloomBackend, l *lane, due store.MemoryOutboxRow, ro
 			}
 		}
 	}
-	if due.Alone != together || l.solo[due.Path] {
+	it.seq = g.written(due.Path)
+	if due.Alone != together {
 		return it
 	}
 	base, err := g.knownFrom(due.Path, raw, err)
@@ -335,97 +677,6 @@ func (o *outbox) putOff(it *item, probe time.Time) (later []row) {
 	return later
 }
 
-// unchanged are the items whose rows are still the ones they were made from:
-// another change may have been queued, or one settled, while the others were
-// read. One that changed stays due.
-func (o *outbox) unchanged(ns string, items []*item) ([]*item, error) {
-	o.changed() // other processes write rows too
-	rows, err := o.unsaved(ns)
-	if err != nil {
-		return nil, ofDB{err}
-	}
-	now := map[string][]string{}
-	for _, r := range going(rows) {
-		now[r.Path] = append(now[r.Path], r.ID)
-	}
-	return slices.DeleteFunc(slices.Clone(items), func(it *item) bool {
-		ids := make([]string, len(it.rows))
-		for i, r := range it.rows {
-			ids[i] = r.ID
-		}
-		return !slices.Equal(ids, now[it.due.Path])
-	}), nil
-}
-
-// sendBatch sends documents in one request, and in smaller ones when the store
-// refuses it. wrote reports that the store took something.
-func (o *outbox) sendBatch(ctx context.Context, ns string, l *lane, items []*item, all bool) (wrote bool, err error) {
-	if items, err = o.unchanged(ns, items); err != nil || len(items) == 0 {
-		return false, err
-	}
-	if len(items) == 1 {
-		return o.sendOne(ctx, l, items[0])
-	}
-	// Noted before it is sent: were KARMAX to stop in between, it looks for
-	// the documents first, and sends them again only if they never arrive.
-	var before, after []row
-	for _, it := range items {
-		before = append(before, it.send...)
-		after = append(after, o.accepted(it.send, it.due)...)
-	}
-	if err := o.save(after); err != nil {
-		return false, err
-	}
-	cctx, cancel := context.WithTimeout(ctx, 2*items[0].g.cfg.Timeout)
-	defer cancel()
-	err = request(cctx, items)
-	switch {
-	case err == nil:
-		o.posts = append(o.posts, o.now())
-		o.took(l)
-		return true, o.recovered()
-	case unknown(err):
-		// It may have arrived, so it stays as noted.
-		o.posts = append(o.posts, o.now())
-		l.last = o.now()
-		o.holdOff(l)
-		return true, err
-	case refusedForGood(err):
-		if err := o.save(before); err != nil {
-			return false, err
-		}
-		if i, ok := refusedPlace(err, len(items)); ok {
-			rest := slices.Delete(slices.Clone(items), i, i+1)
-			if wrote, err = o.sendBatch(ctx, ns, l, rest, all); err != nil || wrote && !all {
-				return wrote, err
-			}
-			more, err := o.sendBatch(ctx, ns, l, items[i:i+1], all)
-			return wrote || more, err
-		}
-		// A refusal writes nothing, so the next try need not wait.
-		half := len(items) / 2
-		if wrote, err = o.sendBatch(ctx, ns, l, items[:half], all); err != nil || wrote && !all {
-			return wrote, err
-		}
-		more, err := o.sendBatch(ctx, ns, l, items[half:], all)
-		return wrote || more, err
-	}
-	if statusOf(err) >= 500 {
-		l.size = max(1, len(items)/2)
-	}
-	o.holdOff(l)
-	now := o.now().UnixMilli()
-	for i := range before {
-		r := &before[i]
-		r.NextAt, r.Reason, r.Failing = l.hold.UnixMilli(), clipText(err.Error(), 300), cmp.Or(r.Failing, now)
-	}
-	o.failures++
-	if serr := o.save(before); serr != nil {
-		return false, serr
-	}
-	return false, err
-}
-
 // request sends the documents of one batch.
 func request(ctx context.Context, items []*item) error {
 	g := items[0].g
@@ -450,59 +701,64 @@ func request(ctx context.Context, items []*item) error {
 	return nil
 }
 
-// sendOne sends one document by itself. wrote is as in sendBatch.
-func (o *outbox) sendOne(ctx context.Context, l *lane, it *item) (wrote bool, err error) {
+// sendOne sends one document by itself. Its path is locked.
+func (o *outbox) sendOne(ctx context.Context, l *lane, it *item) error {
 	cctx, cancel := context.WithTimeout(ctx, 2*it.g.cfg.Timeout)
 	defer cancel()
-	wrote, err = o.post(cctx, it.g, it.due, it.rows)
+	wrote, err := o.post(cctx, it.g, it.due, it.rows)
 	path := it.due.Path
 	switch {
-	case err == nil && !wrote:
-		// Refused, and set aside or changed.
+	case err == nil && wrote:
+		o.took(l, []string{path})
 	case err == nil:
-		delete(l.solo, path)
-		o.took(l)
+		// Refused, and set aside or changed.
+		l.run = 0
+		delete(l.group, path)
 	case unknown(err):
-		l.last = o.now()
+		l.sent, l.out = o.now(), true
 		o.holdOff(l)
-	case statusOf(err) >= 500 && l.solo[path] && l.fails == 0:
-		// The store took others since it failed, so this says nothing of them.
-		if at := o.now().Add(time.Minute); at.After(l.hold) {
-			l.hold = at
+	case statusOf(err) >= 500 && o.proven(l):
+		l.bad[path] = true
+		delete(l.group, path)
+		if l.run++; l.run >= maxRun {
+			l.out, l.tried = true, 0
 		}
 	case statusOf(err) >= 500:
-		if len(l.solo) >= maxSolo {
-			clear(l.solo)
+		l.out = true
+		if l.tried++; l.tried >= maxProbes {
+			o.holdOff(l)
 		}
-		l.solo[path] = true
-		o.holdOff(l)
 	case !errors.As(err, &ofDB{}):
+		l.out = true
 		o.holdOff(l)
 	}
-	return wrote, err
+	return err
 }
 
-// took notes that the store takes writes.
-func (o *outbox) took(l *lane) {
-	l.last, l.hold, l.fails, l.size = o.now(), time.Time{}, 0, 0
+// took notes that the store took these documents, and so is up.
+func (o *outbox) took(l *lane, paths []string) {
+	if l.fails > 0 {
+		// It was an outage, and it is over.
+		if err := o.db.ReleaseMemoryOutbox(o.now().UnixMilli()); err != nil {
+			o.log.Warn("memory: outbox", zap.Error(err))
+		}
+		o.changed()
+	}
+	if len(l.suspect) > 1 {
+		l.split(l.suspect)
+	}
+	l.sent, l.took, l.hold = o.now(), o.now(), time.Time{}
+	l.out, l.tried, l.run, l.fails, l.suspect = false, 0, 0, 0, nil
+	for _, p := range paths {
+		delete(l.group, p)
+		delete(l.bad, p)
+	}
 }
 
 // holdOff waits longer after each failure in a row, ten minutes at most.
 func (o *outbox) holdOff(l *lane) {
 	l.fails++
 	l.hold = o.now().Add(min(10*time.Minute, time.Minute<<min(l.fails-1, 4)))
-}
-
-// recovered makes the waiting rows due after an outage.
-func (o *outbox) recovered() error {
-	if o.failures > 1 {
-		if err := o.db.ReleaseMemoryOutbox(o.now().UnixMilli()); err != nil {
-			o.log.Warn("memory: outbox", zap.Error(err))
-		}
-		o.changed()
-	}
-	o.failures = 0
-	return nil
 }
 
 // unknown reports a request that may have arrived although it failed.
