@@ -496,13 +496,15 @@ func TestALaneTurnStillAtWorkAtTheEndIsNotRunAgain(t *testing.T) {
 		<-end
 		return "", []karmahelper.ToolCallRecord{{Name: "Bash"}}, ctx.Err()
 	})
-	defer close(end)
 	r.mustStart()
 	r.say("op-1", "acted", "send the letter")
 	<-in
 	r.end()
 	_ = r.reg.StopAll()
 	r.mustStart()
+	// The next start takes up nothing until the old session returns.
+	close(end)
+	eventually(t, "told", func() bool { return len(r.notices()) > 0 })
 	time.Sleep(500 * time.Millisecond)
 	if len(in) != 0 {
 		t.Error("the next start ran again a turn whose session was still at work")

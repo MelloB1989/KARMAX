@@ -212,8 +212,10 @@ func TestOldParkedNewsIsFoldedOnlyAfterScreening(t *testing.T) {
 	}
 	r.sendQuickly(posted("ops room", "the payment server is down"))
 	r.clock.advance(48 * time.Hour)
-	s.release()
+	// Released only once stopped: news the old process screened in its last
+	// moments is not news nobody saw, and this is about the latter.
 	r.rebootStopped()
+	s.release()
 	eventually(t, "all taken back", func() bool { return r.parked() == 0 })
 	r.waitIdle()
 	all := strings.Join(r.session.turns(), "\n")
