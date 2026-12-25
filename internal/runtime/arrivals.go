@@ -3,9 +3,11 @@ package runtime
 import (
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"go.uber.org/zap"
 )
 
 // Messages are announced to their agent's lanes when they are recorded, not
@@ -14,17 +16,34 @@ import (
 // this a chat's turn would not know of the messages queued behind it, and
 // each of them would get a turn and an answer of its own.
 
-// arrivals holds what announced each event that the router has not reached.
+// arrivals holds what announced each event that the router has not reached,
+// and when the router was done with one before it was announced.
 type arrivals struct {
 	mu      sync.Mutex
 	decided map[string]func()
+	done    map[string]time.Time
 }
 
-// announce is told of each recorded event (bus.Log.OnPublish). Only people's
-// messages: what an agent publishes itself may be published under its lanes'
-// lock.
+// doneFor is how long the router's being done with an event that was not
+// announced yet is kept for its announcement: the time between the two.
+const doneFor = time.Minute
+
+// unreadAtStart is how many messages left in the log by the process before are
+// announced when the router starts.
+const unreadAtStart = 256
+
+// announces reports an event that is announced: a person's message, with one
+// actor. Not what an agent publishes itself, which may be published under its
+// lanes' lock.
+func (rt *KarmaxRuntime) announces(evt bus.Event) bool {
+	return evt.AgentID != "" && evt.Kind == bus.EventCommsMessage && slices.Contains(rt.routedKinds, evt.Kind) && rt.oneActor()
+}
+
+// announce is told of each recorded event (bus.Log.OnPublish), and of those
+// the router had not read when it started. One the router is done with
+// already, or reads past while it is announced, is not left announced.
 func (rt *KarmaxRuntime) announce(evt bus.Event) {
-	if evt.AgentID == "" || evt.Kind != bus.EventCommsMessage || !slices.Contains(rt.routedKinds, evt.Kind) || !rt.oneActor() {
+	if !rt.announces(evt) {
 		return
 	}
 	a, ok := rt.agents.Get(evt.AgentID)
@@ -36,13 +55,29 @@ func (rt *KarmaxRuntime) announce(evt bus.Event) {
 	if rt.arrivals.decided == nil {
 		rt.arrivals.decided = map[string]func(){}
 	}
-	if rt.arrivals.decided[evt.ID] != nil {
+	if _, done := rt.arrivals.done[evt.ID]; done || rt.arrivals.decided[evt.ID] != nil {
+		delete(rt.arrivals.done, evt.ID)
 		rt.arrivals.mu.Unlock()
-		decided() // published twice: the first one stands
+		decided() // routed already, or published twice: the first one stands
 		return
 	}
 	rt.arrivals.decided[evt.ID] = decided
 	rt.arrivals.mu.Unlock()
+	if rt.bus.Passed(bus.SubAgentRouter, evt.Seq) { // published again after it was routed
+		rt.letGo(evt)
+	}
+}
+
+// announceUnread announces the messages the router has not read yet, as the
+// process before stopped before it did.
+func (rt *KarmaxRuntime) announceUnread() {
+	events, err := rt.bus.Unread(bus.SubAgentRouter, rt.routedKinds, unreadAtStart)
+	if err != nil {
+		rt.log.Warn("could not announce the messages left in the log", zap.Error(err))
+	}
+	for _, evt := range events {
+		rt.announce(evt)
+	}
 }
 
 // arrived is what says that who acts on an event is decided: the announcement
@@ -55,11 +90,28 @@ func (rt *KarmaxRuntime) arrived(a *agent.Agent, evt bus.Event) (decided func())
 }
 
 // letGo ends the announcement of an event the router is done with, if no turn
-// took it over.
-func (rt *KarmaxRuntime) letGo(id string) {
-	if d := rt.takeArrival(id); d != nil {
+// took it over. Not announced yet, it is noted, so that its announcement ends
+// as it is made.
+func (rt *KarmaxRuntime) letGo(evt bus.Event) {
+	if d := rt.takeArrival(evt.ID); d != nil {
 		d()
+		return
 	}
+	if !rt.announces(evt) {
+		return
+	}
+	now := time.Now()
+	rt.arrivals.mu.Lock()
+	defer rt.arrivals.mu.Unlock()
+	if rt.arrivals.done == nil {
+		rt.arrivals.done = map[string]time.Time{}
+	}
+	for id, at := range rt.arrivals.done {
+		if now.Sub(at) > doneFor {
+			delete(rt.arrivals.done, id)
+		}
+	}
+	rt.arrivals.done[evt.ID] = now
 }
 
 func (rt *KarmaxRuntime) takeArrival(id string) func() {

@@ -58,9 +58,9 @@ func TestQuickMessagesAreAnnouncedWhenTheyCome(t *testing.T) {
 	a, _ := rt.agents.Get("a")
 	decided := rt.arrived(a, evs[0])
 	decided()
-	rt.letGo(evs[0].ID) // the router's own end: nothing more
+	rt.letGo(evs[0]) // the router's own end: nothing more
 	for _, e := range evs[1:] {
-		rt.letGo(e.ID) // dropped before a turn
+		rt.letGo(e) // dropped before a turn
 	}
 	if n := rt.announced(); n != 0 {
 		t.Fatalf("%d still announced", n)
