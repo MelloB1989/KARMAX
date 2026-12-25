@@ -54,6 +54,7 @@ func must(t *testing.T, err error) {
 
 // Switched off and started once: what waited in a lane is resumed.
 func TestWhatLanesHandBackIsResumed(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "")
 	rt, _ := laneRuntime(t)
 	e, raw := answeredAnHourBefore(t, rt, "e1")
 	_, err := rt.store.StartAgentTurn(store.AgentTurn{ID: "t", AgentID: "a", EventID: e.ID, EventKind: string(e.Kind), EventJSON: raw, Attempt: 1})

@@ -1829,6 +1829,7 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 	tooOld := map[string][]string{} // headlines, by agent
 	cut := map[string][]string{}    // turns cut after they began to act, by agent
 	lost := map[string][]string{}   // headlines the agent could not take, by agent
+	var handOn []handing
 	defer func() {
 		for id, heads := range lost {
 			if more := len(heads) - 10; more > 0 {
@@ -1944,17 +1945,32 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 		}
 		rt.log.Info("resuming a turn the daemon died during",
 			zap.String("event", t.EventID), zap.String("kind", t.EventKind), zap.Int("attempt", t.Attempt+1))
+		handOn = append(handOn, handing{a, evt})
+	}
+	// Only once every cut turn is judged are they handed on: an answer the
+	// first of them gives, or the new start a hold writes, must not be taken
+	// for one a later turn gave before the stop (turnAlreadySpoke).
+	for _, h := range handOn {
 		// It waits its turn in the agent, behind what came before it; its row
 		// stays interrupted until then, and is marked running as it begins.
-		if err := rt.store.HoldAgentTurn(evt.ID); err != nil {
-			rt.log.Warn("could not journal a turn handed on", zap.String("event", evt.ID), zap.Error(err))
-		}
-		if err := a.SendResumed(evt, func() bool { return rt.takeUpTurn(evt) }); err != nil {
-			rt.log.Warn("could not hand on a turn the daemon died during", zap.String("event", evt.ID), zap.Error(err))
-			_ = rt.store.FinishAgentTurn(evt.ID, store.TurnFailed, err.Error())
-			lost[t.AgentID] = append(lost[t.AgentID], "• "+a.FromWhere(evt)+": "+agent.EventHeadline(evt))
+		if err := rt.store.HoldAgentTurn(h.evt.ID); err != nil {
+			rt.log.Warn("could not journal a turn handed on", zap.String("event", h.evt.ID), zap.Error(err))
 		}
 	}
+	for _, h := range handOn {
+		evt := h.evt
+		if err := h.a.SendResumed(evt, func() bool { return rt.takeUpTurn(evt) }); err != nil {
+			rt.log.Warn("could not hand on a turn the daemon died during", zap.String("event", evt.ID), zap.Error(err))
+			_ = rt.store.FinishAgentTurn(evt.ID, store.TurnFailed, err.Error())
+			lost[h.a.Def().ID] = append(lost[h.a.Def().ID], "• "+h.a.FromWhere(evt)+": "+agent.EventHeadline(evt))
+		}
+	}
+}
+
+// handing is a cut turn a restart hands on to its agent.
+type handing struct {
+	a   *agent.Agent
+	evt bus.Event
 }
 
 // takeUpTurn marks the turn of an event a restart handed on running, as it

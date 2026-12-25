@@ -127,10 +127,16 @@ func answeredInOrder(t *testing.T, sent func() []string, words []string, within 
 // More cut turns of one chat than its mailbox holds (32): the rest wait their
 // turn, in order, rather than being marked failed with no word to anyone.
 func TestMoreCutTurnsThanAMailboxHoldsAreAllTakenUpInOrder(t *testing.T) {
-	words := killWordsN(45)
+	// All 46 words are known before the agent starts: its session reads them.
+	words := killWordsN(46)
 	withKillWords(t, words)
 	rt, a, sent := mailboxRuntime(t)
-	cutTurns(t, rt.store, killMessages(words, time.Now().Add(-time.Minute)))
+	cutTurns(t, rt.store, killMessages(words[:45], time.Now().Add(-time.Minute)))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(dumpTables(rt.store, "agent_turns"))
+		}
+	})
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	if err := a.Start(ctx); err != nil {
@@ -143,8 +149,6 @@ func TestMoreCutTurnsThanAMailboxHoldsAreAllTakenUpInOrder(t *testing.T) {
 		t.Errorf("the start waited %v for the cut turns", took)
 	}
 	// A message that comes now, as the router hands it over, waits behind them.
-	words = append(words, "w46")
-	withKillWords(t, words)
 	late := killMessages(words, time.Now())[45]
 	if !rt.openTurn(late) {
 		t.Fatal("the new message's turn was not opened")
@@ -152,7 +156,7 @@ func TestMoreCutTurnsThanAMailboxHoldsAreAllTakenUpInOrder(t *testing.T) {
 	if err := a.Send(late); err != nil {
 		t.Fatalf("a new message was refused behind turns a restart took up: %v", err)
 	}
-	answeredInOrder(t, sent, words, 20*time.Second)
+	answeredInOrder(t, sent, words, time.Minute) // slow under -race
 	var failed int
 	if err := rt.store.DB().QueryRow(`SELECT COUNT(*) FROM agent_turns WHERE status <> 'ok'`).Scan(&failed); err != nil || failed != 0 {
 		t.Errorf("%d turns not ok (%v):\n%s", failed, err, dumpTables(rt.store, "agent_turns"))

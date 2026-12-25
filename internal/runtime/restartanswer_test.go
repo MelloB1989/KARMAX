@@ -78,7 +78,7 @@ func TestARestartClosesOnlyWhatWasAnswered(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := row.Attempt == 2; got != want {
+				if got := row.Attempt == 2 || reachedLane(t, rt, id); got != want {
 					t.Errorf("%s resumed: %v, want %v (its row says %q)", id, got, want, row.Status)
 				}
 			}
