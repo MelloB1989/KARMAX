@@ -4,6 +4,7 @@ import (
 	"errors"
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/jevgate"
+	"slices"
 
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 
@@ -1134,13 +1135,17 @@ func (s *Server) endBeforeRuns(ps []store.StoredProposal) {
 	if len(open) == 0 {
 		return
 	}
-	if s.tellOperator != nil {
+	// Only what was approved in the last week is named; all of it is marked.
+	recent := slices.DeleteFunc(slices.Clone(open), func(p store.StoredProposal) bool {
+		return p.DecidedAt != nil && time.Since(*p.DecidedAt) > unknownToldWithin
+	})
+	if s.tellOperator != nil && len(recent) > 0 {
 		var b strings.Builder
 		b.WriteString("Not known whether these were done. You approved them before KARMAX was updated, and KARMAX does not do them again by itself: look, and ask for any that is missing.")
-		for _, p := range open {
+		for _, p := range recent {
 			b.WriteString("\n- " + clipTitle(p.Title))
 		}
-		s.tellOperator(open[0], b.String())
+		s.tellOperator(recent[0], b.String())
 	}
 	for _, p := range open {
 		if _, err := s.store.MoveRun(p.ID, "", store.RunUnknown, "not known whether it was done: it was approved before KARMAX kept whether an approval was carried out, and was not done again"); err != nil {
@@ -1148,6 +1153,10 @@ func (s *Server) endBeforeRuns(ps []store.StoredProposal) {
 		}
 	}
 }
+
+// unknownToldWithin is how recently an approval of unknown outcome must have
+// been approved for the operator to be told of it.
+const unknownToldWithin = 7 * 24 * time.Hour
 
 // clipTitle is a title short enough for a list.
 func clipTitle(t string) string {

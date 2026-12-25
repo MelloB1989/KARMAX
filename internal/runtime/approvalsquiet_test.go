@@ -13,8 +13,7 @@ import (
 // quietStore is a store as a live one may be after months: 145 approvals
 // wait, the oldest from months ago, 9 of the last 7 days, 2 of the last two.
 func quietStore(t *testing.T) (*chatOf, []string) {
-	c := newChat(t)
-	c.floor = store.FloorOff
+	c := newChat(t) // on the hard floor: each is shown with its code
 	var recent []string
 	for i := range 145 {
 		age := time.Duration(150-i) * 24 * time.Hour // months old
@@ -165,6 +164,7 @@ func TestAnOldQuestionTakesItsCode(t *testing.T) {
 	c.floor = store.FloorOff
 	stale := c.pending("stale", "pay 5", 5*24*time.Hour)
 	c.m.handle(shownEvent(stale))
+	c.ago(time.Hour)
 	fresh := c.pending("fresh", "pay 6", time.Second)
 	c.m.handle(shownEvent(fresh))
 	c.ago(time.Minute)
