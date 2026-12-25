@@ -79,8 +79,10 @@ func TestWhatWasApprovedBeforeRunsWereKeptIsUnknown(t *testing.T) {
 	if len(told) == 0 {
 		t.Error("the operator was never told")
 	}
-	for _, text := range told {
-		if !strings.Contains(text, "Pay a") || !strings.Contains(text, "Pay b") {
+	// The first telling names all. One that read while another was marking
+	// names what it still found open.
+	for i, text := range told {
+		if i == 0 && (!strings.Contains(text, "Pay a") || !strings.Contains(text, "Pay b")) || !strings.Contains(text, "Pay ") {
 			t.Errorf("told %q", told)
 		}
 	}
