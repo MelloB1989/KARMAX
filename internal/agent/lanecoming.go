@@ -2,7 +2,6 @@ package agent
 
 import (
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
@@ -14,28 +13,12 @@ import (
 
 // Coming announces an event the agent may be sent once it is known who acts on
 // it. The returned func says that this is decided; call it after Send.
-//
-// One announced before the agent has started, as the messages the router left
-// unread are, is kept until it starts, and its lanes take it over then.
 func (a *Agent) Coming(e bus.Event) (decided func()) {
 	l := a.laneSet()
-	if l == nil {
-		if chatOf(e) == "" || runsAlone(e) {
-			return func() {}
-		}
-		if c, ok := a.comeEarly(e); ok {
-			return c.decided
-		}
-		l = a.laneSet() // it started meanwhile
-	}
 	if l == nil || l.cfg.Quiet < time.Millisecond || chatOf(e) == "" || runsAlone(e) {
 		return func() {}
 	}
-	return l.come(l.newWaiting(e, l.clock.Now()))
-}
-
-// come puts an announced event among those coming, until decided.
-func (l *lanes) come(w *waiting) (decided func()) {
+	w := l.newWaiting(e, l.clock.Now())
 	l.mu.Lock()
 	l.coming = append(l.coming, w)
 	l.mu.Unlock()
@@ -44,68 +27,6 @@ func (l *lanes) come(w *waiting) (decided func()) {
 		l.coming = slices.DeleteFunc(l.coming, func(c *waiting) bool { return c == w })
 		l.mu.Unlock()
 		l.pump()
-	}
-}
-
-// comingEarly are the events announced before the agent's lanes were open.
-type comingEarly struct {
-	mu   sync.Mutex
-	list []*earlyOne
-}
-
-// earlyOne is an event announced early: decided before the lanes open, or
-// decided there once they took it over.
-type earlyOne struct {
-	evt     bus.Event
-	over    bool   // decided before the lanes took it over
-	decide  func() // the lanes' own, once they took it over
-	decided func()
-}
-
-// comeEarly keeps an event announced while the agent has no lanes, unless
-// they are open by now.
-func (a *Agent) comeEarly(e bus.Event) (*earlyOne, bool) {
-	c := &earlyOne{evt: e}
-	c.decided = func() {
-		a.early.mu.Lock()
-		decide := c.decide
-		if decide == nil {
-			c.over = true
-			a.early.list = slices.DeleteFunc(a.early.list, func(o *earlyOne) bool { return o == c })
-		}
-		a.early.mu.Unlock()
-		if decide != nil {
-			decide()
-		}
-	}
-	a.early.mu.Lock()
-	defer a.early.mu.Unlock()
-	if a.laneSet() != nil {
-		return nil, false // takeEarly has run, or is waiting for this lock
-	}
-	a.early.list = append(a.early.list, c)
-	return c, true
-}
-
-// takeEarly gives the lanes just opened the events announced before. Called
-// by Start once they are in place, not under mu.
-func (a *Agent) takeEarly() {
-	l := a.laneSet()
-	a.early.mu.Lock()
-	defer a.early.mu.Unlock()
-	list := a.early.list
-	a.early.list = nil
-	for _, c := range list {
-		if c.over {
-			continue
-		}
-		if l == nil || l.cfg.Quiet < time.Millisecond {
-			c.decide = func() {} // nothing waits for it here
-			continue
-		}
-		// Dated now: the agent could not see it before, and the others it
-		// is handed at its start are dated by then.
-		c.decide = l.come(l.newWaiting(c.evt, l.clock.Now()))
 	}
 }
 

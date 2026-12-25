@@ -228,6 +228,13 @@ func (l *Log) Consume(ctx context.Context, name string, kinds []EventKind, h Han
 	go l.consume(ctx, name, kinds, h, offset)
 }
 
+// Reserve fixes where a subscriber that has never run begins, as Consume
+// would, for one that starts consuming later: what is published meanwhile
+// waits for it rather than being behind its head.
+func (l *Log) Reserve(name string) {
+	l.startingPoint(name)
+}
+
 // startingPoint fixes where a subscriber begins.
 func (l *Log) startingPoint(name string) (int64, bool) {
 	offset, known, err := l.journal.ConsumerOffset(name, l.workspace)
