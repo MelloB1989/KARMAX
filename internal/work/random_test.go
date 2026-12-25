@@ -279,18 +279,20 @@ func (o *other) stop() { _ = o.in.Close(); _ = o.cmd.Wait() }
 // run is nil when the process died before it answered.
 func (o *other) run(b batch) []result {
 	line, _ := json.Marshal(b)
-	if _, err := o.in.Write(append(line, '\n')); err != nil {
-		o.t.Error(err)
+	died := func() []result {
+		if err := o.cmd.Wait(); b.Crash == 0 {
+			o.t.Errorf("the other process ended by itself: %v", err)
+		}
+		o.start()
 		return nil
+	}
+	if _, err := o.in.Write(append(line, '\n')); err != nil {
+		return died() // it had the batch, and crashed before the write came back
 	}
 	for {
 		s, err := o.out.ReadString('\n')
 		if err != nil {
-			if err := o.cmd.Wait(); b.Crash == 0 {
-				o.t.Errorf("the other process ended by itself: %v", err)
-			}
-			o.start()
-			return nil
+			return died()
 		}
 		if rest, ok := strings.CutPrefix(s, "answer "); ok {
 			var out []result

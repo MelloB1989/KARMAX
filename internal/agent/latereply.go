@@ -96,8 +96,10 @@ func (a *Agent) publish(e bus.Event) {
 // lateReplyFor is the handler a turn for evt hands its harness call.
 // answered reports, when the rest arrives, whether the turn was answered
 // anyway.
+// One the session ended with an error, as when it is stopped, says nothing:
+// only what it sent is reported.
 func (a *Agent) lateReplyFor(evt bus.Event, started time.Time, prompt string, answered func() bool, older map[string]bool) func(HarnessTurn) {
-	return func(t HarnessTurn) { a.deliverLateReply(evt, started, prompt, t, answered(), older) }
+	return func(t HarnessTurn) { a.deliverLateReply(evt, started, prompt, t, t.Failed || answered(), older) }
 }
 
 // ReportBackgroundTurn tells the operator, per the policy, about a turn this

@@ -45,11 +45,14 @@ func TestTheRestOfATurnItsCallerGaveUpOnReachesThatCaller(t *testing.T) {
 	sup := lateSupervisor(t, func(_, _ string, t Turn) { bg <- t })
 	late := make(chan Turn, 4)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	// Given up as the turn is written: a time limit could run out while the
+	// process still starts, and then there is no turn to hear the rest of.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, err := sup.SendWith(ctx, "agent:nexus", "agent", "slow: build the export page", Options{OnLate: func(t Turn) { late <- t }})
-	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("SendWith = %v, want the caller's deadline", err)
+	_, err := sup.SendWith(ctx, "agent:nexus", "agent", "slow: build the export page",
+		Options{OnLate: func(t Turn) { late <- t }, OnWrite: cancel})
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrTurnNotSent) {
+		t.Fatalf("SendWith = %v, want the caller's own end after the turn was written", err)
 	}
 
 	select {
@@ -76,10 +79,10 @@ func TestALateTurnNobodyClaimedGoesToTheBackgroundHandlerMarkedLate(t *testing.T
 	bg := make(chan Turn, 4)
 	sup := lateSupervisor(t, func(_, _ string, t Turn) { bg <- t })
 
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if _, err := sup.SendWith(ctx, "agent:nexus", "agent", "slow", Options{}); err == nil {
-		t.Fatal("the caller's deadline passed unnoticed")
+	if _, err := sup.SendWith(ctx, "agent:nexus", "agent", "slow", Options{OnWrite: cancel}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SendWith = %v, want the caller's own end", err)
 	}
 	select {
 	case got := <-bg:

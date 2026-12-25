@@ -171,13 +171,30 @@ func (m *operatorMirror) waitingLocked() bool {
 func (m *operatorMirror) roomFor(n int) bool {
 	if m.db != nil {
 		taken, err := m.db.KVList(sendsGroup)
-		return err == nil && len(taken)+n <= mostAnHour
+		return err == nil && len(m.dropFarSlots(taken))+n <= mostAnHour
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	hourAgo := m.clock().Add(-time.Hour)
 	m.sentAt = slices.DeleteFunc(m.sentAt, func(at time.Time) bool { return !at.After(hourAgo) })
 	return len(m.sentAt)+n <= mostAnHour
+}
+
+// dropFarSlots frees the slots that end more than an hour from now, as kept
+// while the clock was ahead: a slot is for an hour, and one set right must
+// not keep the chat quiet for longer. It gives back the rest.
+func (m *operatorMirror) dropFarSlots(taken []store.KVEntry) []store.KVEntry {
+	latest := time.Now().Add(time.Hour + time.Minute) // the store keeps ends to the second
+	return slices.DeleteFunc(taken, func(e store.KVEntry) bool {
+		if e.ExpiresAt == nil || !e.ExpiresAt.After(latest) {
+			return false
+		}
+		var held struct{ Claim string }
+		if json.Unmarshal([]byte(e.Value), &held) == nil {
+			_, _ = m.db.KVDeleteIf(sendsGroup, e.Key, held.Claim)
+		}
+		return true
+	})
 }
 
 // takeSlot holds one of the hour's mostAnHour messages about approvals for a
@@ -198,6 +215,9 @@ func (m *operatorMirror) takeSlot() (free func(), ok bool) {
 				m.sentAt = slices.Delete(m.sentAt, at, at+1)
 			}
 		}, true
+	}
+	if taken, err := m.db.KVList(sendsGroup); err == nil {
+		m.dropFarSlots(taken)
 	}
 	claim := uuid.NewString()
 	held := fmt.Sprintf(`{"Claim":%q}`, claim) // as KVDeleteIf reads it
@@ -256,6 +276,9 @@ func (m *operatorMirror) handle(ev builtin.MirrorEvent) {
 	}
 	if m.db != nil { // not asked again within the day, a start or not
 		_ = m.db.KVSet(startShownGroup, "asked:"+ev.ProposalID, "1", askedOnce)
+		// The mark holds it from here: once it ends, a look asks again what
+		// still waits, such as a send that timed out and never arrived.
+		m.inHand(ev.ProposalID, false)
 	}
 }
 
