@@ -483,3 +483,31 @@ func TestWithTheSwitchOffNothingIsMarked(t *testing.T) {
 		t.Errorf("off, the journal says the turn had begun %q", m)
 	}
 }
+
+// With lanes on, a session that has not returned when the process ends may
+// have done anything: the next start tells of its turn once and does not run
+// it again (lanes.stillAtWork).
+func TestALaneTurnStillAtWorkAtTheEndIsNotRunAgain(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE", "1ns")
+	in, end := make(chan struct{}, 9), make(chan struct{})
+	r := newCutRig(t, func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+		in <- struct{}{}
+		<-ctx.Done()
+		<-end
+		return "", []karmahelper.ToolCallRecord{{Name: "Bash"}}, ctx.Err()
+	})
+	defer close(end)
+	r.mustStart()
+	r.say("op-1", "acted", "send the letter")
+	<-in
+	r.end()
+	_ = r.reg.StopAll()
+	r.mustStart()
+	time.Sleep(500 * time.Millisecond)
+	if len(in) != 0 {
+		t.Error("the next start ran again a turn whose session was still at work")
+	}
+	if n := r.notices(); len(n) != 1 || !strings.Contains(n[0], "Stopped in the middle") {
+		t.Errorf("notices %q", n)
+	}
+}

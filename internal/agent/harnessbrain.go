@@ -157,6 +157,9 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		if turn.Unsure && (ctx.Err() != nil || other) {
 			err = &unsureError{err}
 		}
+		if turn.TimedOut {
+			err = fmt.Errorf("%w: %w", ErrRanOutOfTime, err)
+		}
 		if turn.NoFallback || (h.fallback == nil && !lanes) { // without lanes, as it always was
 			return "", harnessRecords(turn.ToolCalls), err
 		}
@@ -243,6 +246,11 @@ type unfinishedError struct{ err error }
 
 func (e *unfinishedError) Error() string   { return e.err.Error() }
 func (e *unfinishedError) Unwrap() []error { return []error{e.err, ErrUnfinished} }
+
+// ErrRanOutOfTime marks a turn that was written and whose time ran out: its
+// session may still finish it, and its rest comes as a late reply. It is not
+// a sign that the model is down.
+var ErrRanOutOfTime = errors.New("the turn ran out of time")
 
 // ErrMayHaveActed marks a turn that was cut off, and of which nobody can say
 // that it had done nothing.

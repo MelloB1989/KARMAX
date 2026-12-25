@@ -56,6 +56,14 @@ var errHeld = errors.New("waits for the model")
 // failedIdle decides what becomes of a turn that failed having done nothing.
 func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started time.Time, cause error) error {
 	a := l.a
+	if errors.Is(cause, ErrRanOutOfTime) {
+		// Its session goes on with it, and what it ends with comes as a late
+		// reply (lateReplyIn): held back or tried in parts, it would be done
+		// twice, and asking the busy session whether the model is up says no.
+		a.log.Error("event handling failed", zap.Error(cause))
+		a.afterFailedTurn(in, lead, started, cause)
+		return cause
+	}
 	l.mu.Lock()
 	down := l.out != nil && !l.out.ByTurns
 	l.mu.Unlock()

@@ -205,6 +205,9 @@ type turnBatch struct {
 	reading bool
 	// ended: it finished after it was given up. Held under mu.
 	ended bool
+	// over: its turn has returned. A late answer after it, when the turn was
+	// cut, is not said: the next start runs the turn again.
+	over bool
 	// of is the agent whose turn it is, and refusals what its tools were
 	// refused (laneopen.go).
 	of       string
@@ -311,8 +314,9 @@ type lanes struct {
 	holder    laneHolder
 	owner     string
 	leased    bool
-	lost      bool      // another process took them while this one had them
-	heldUntil time.Time // how long the hold lasts at least, by this process's own clock
+	lost      bool                // another process took them while this one had them
+	atWork    map[*turnBatch]bool // turns begun and not yet returned
+	heldUntil time.Time           // how long the hold lasts at least, by this process's own clock
 	leaseTime func() (time.Time, error)
 	refused   bool
 	renewStop func()
@@ -815,6 +819,10 @@ func (l *lanes) startNext(now time.Time, paused bool) bool {
 		l.start(b)
 		return true
 	}
+	if l.atWork == nil {
+		l.atWork = map[*turnBatch]bool{}
+	}
+	l.atWork[b] = true
 	l.wg.Add(1)
 	go l.run(b)
 	return true
@@ -942,6 +950,10 @@ func (l *lanes) run(b *turnBatch) {
 	for _, stop := range b.acks {
 		stop()
 	}
+	l.mu.Lock()
+	b.over = true
+	delete(l.atWork, b)
+	l.mu.Unlock()
 	l.at("turn-over")
 	switch {
 	case errors.Is(err, errCut):
@@ -1777,3 +1789,30 @@ func (l *lanes) currentTurn() *turnBatch {
 	defer l.mu.Unlock()
 	return l.current
 }
+
+// stillAtWork writes down, for each turn a stop cut that has not returned by
+// the time the process ends, that its session was at work: it may have done
+// anything, and what it did comes back only with its return. The next start
+// tells of it once rather than running it again (recover).
+func (l *lanes) stillAtWork() {
+	l.mu.Lock()
+	if !l.closed {
+		l.mu.Unlock()
+		return
+	}
+	var left []*turnBatch
+	for b := range l.atWork {
+		if !b.over && b.saved {
+			left = append(left, b)
+		}
+	}
+	l.mu.Unlock()
+	for _, b := range left {
+		if err := l.st.MarkBatchActed(b.id, eventIDs(b.evts()), stillAtWorkMark); err != nil {
+			l.log.Warn("could not write down a turn still at work", zap.String("turn", b.id), zap.Error(err))
+		}
+	}
+}
+
+// stillAtWorkMark is what a turn that had not returned is said to have begun.
+const stillAtWorkMark = "its session, still at work when KARMAX stopped"

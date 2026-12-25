@@ -256,6 +256,14 @@ func (a *Agent) endTurns(until time.Time) {
 	for len(a.openTurns()) > 0 && time.Now().Before(until) {
 		time.Sleep(10 * time.Millisecond)
 	}
+	if a.actsOnce() {
+		a.mu.RLock()
+		l := a.lanes
+		a.mu.RUnlock()
+		if l != nil && !l.wait(time.Until(until)) {
+			l.stillAtWork()
+		}
+	}
 	for _, w := range a.openTurns() {
 		if a.store == nil {
 			continue

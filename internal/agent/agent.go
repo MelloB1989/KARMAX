@@ -235,7 +235,7 @@ func (a *Agent) SetCommsChannels(channels []CommsChannelInfo) {
 }
 
 func (a *Agent) Start(ctx context.Context) error {
-	a.settleLanes()
+	prior := a.settleLanes()
 	a.mu.Lock()
 	if a.status == StatusRunning {
 		a.mu.Unlock()
@@ -285,7 +285,11 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.heldOver = nil
 	a.mu.Unlock()
 	close(ready)
-	a.loadLanes()
+	if prior != nil && a.laneSet() != nil {
+		go a.loadAfter(prior, started)
+	} else {
+		a.loadLanes()
+	}
 	for _, tell := range held {
 		go tell()
 	}

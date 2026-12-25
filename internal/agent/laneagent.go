@@ -41,18 +41,34 @@ func (a *Agent) laneSet() *lanes {
 }
 
 // settleLanes waits, on a restart within the process, for the turn the stopped
-// agent was in: starting beside it would run its events twice.
-func (a *Agent) settleLanes() {
+// agent was in: starting beside it would run its events twice. When it has not
+// ended in time it returns those lanes, and the new ones take up nothing until
+// they are done (Start).
+func (a *Agent) settleLanes() (prior *lanes) {
 	a.mu.RLock()
 	l, running := a.lanes, a.status == StatusRunning
 	a.mu.RUnlock()
 	if l == nil || running {
-		return
+		return nil
 	}
 	l.close()
 	if !l.wait(laneCloseWait) {
-		a.log.Warn("the last turn has not ended; starting anyway", zap.Duration("waited", laneCloseWait))
+		a.log.Warn("the last turn has not ended; the lanes wait for it", zap.Duration("waited", laneCloseWait))
+		return l
 	}
+	return nil
+}
+
+// loadAfter loads this run's lanes once the last run's turns are over: the
+// turn left at work is still open on disk, and taken up beside itself it
+// would be done twice at once.
+func (a *Agent) loadAfter(prior *lanes, run context.Context) {
+	prior.wg.Wait()
+	if a.runCtx() != run {
+		return // stopped, or started again, meanwhile: that run loads its own
+	}
+	a.log.Info("the last turn has ended; the lanes take up what waits")
+	a.loadLanes()
 }
 
 // openLanes builds the lanes KARMAX_COALESCE asks for, or nil. They hold what

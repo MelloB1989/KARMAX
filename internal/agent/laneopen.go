@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/MelloB1989/karmax/internal/bus"
 	"maps"
 	"slices"
 	"strings"
@@ -279,6 +280,10 @@ func (a *Agent) lateReplyIn(in turnInput, answered func() bool, late func(Harnes
 		return late
 	}
 	return func(t HarnessTurn) {
+		if a.lanesStopped(b) {
+			a.lateOfCut(in, t, late)
+			return
+		}
 		if answered() || t.TimedOut || (!t.Available && strings.TrimSpace(t.Text) == "") {
 			late(t)
 			return
@@ -294,4 +299,31 @@ func (a *Agent) lateReplyIn(in turnInput, answered func() bool, late func(Harnes
 		a.log.Info("a turn said to have failed has finished", zap.String("turn", b.id))
 		l.tellActed(in, in.lead(), "What I said I couldn't finish has finished after all, so nothing of it is left to do:\n• "+strings.Join(d.Left, "\n• "))
 	}
+}
+
+// lateOfCut is the late answer of a lane's turn that a stop cut. Before the
+// turn has returned it is said, and written down as the turn's answer, so the
+// next start closes the turn instead of running it again. After, the turn is
+// left for the next start, which runs it again: said as well, it would be
+// answered twice.
+func (a *Agent) lateOfCut(in turnInput, t HarnessTurn, late func(HarnessTurn)) {
+	l, b := a.laneSet(), in.batch
+	l.mu.Lock()
+	over := b.over
+	l.mu.Unlock()
+	if over {
+		a.log.Info("a cut turn's late answer is not said; the next start runs the turn again", zap.String("turn", b.id))
+		return
+	}
+	lead := in.lead()
+	text := strings.TrimSpace(cleanOutboundResponse(t.Text))
+	if lead.Kind != bus.EventCommsMessage || text == "" {
+		late(t)
+		return
+	}
+	channelID, _ := lead.Payload["karmax_channel_id"].(string)
+	chat, _ := lead.Payload["channel_id"].(string)
+	done := l.recordSend(b, channelID, chat, "", text, true)
+	late(t)
+	done(true)
 }
