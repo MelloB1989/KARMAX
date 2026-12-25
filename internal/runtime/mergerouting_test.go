@@ -43,12 +43,20 @@ func TestAnApprovalAsksWhoSentIt(t *testing.T) {
 	if _, err := a.w.decide(t.Context(), guest, id, "approve", ""); err == nil {
 		t.Error("somebody else in the operator's chat changed the record")
 	}
+	// The record is decided before the operator's turn is lent its tools:
+	// lending them decides from the message at once (proposalDecideTool.first)
+	// the first time an event id is seen in this process, and the ids of
+	// said() repeat across tests, so the other order passed or failed by
+	// which tests ran before.
 	own := a.said(ownChat)
+	if _, err := a.w.decide(t.Context(), own, id, "approve", ""); err != nil {
+		t.Errorf("the operator: %v", err)
+	}
 	if names := lentNames(a.rt, own); !slices.Contains(names, "proposal.decide") {
 		t.Errorf("the operator is lent only %v", names)
 	}
-	if _, err := a.w.decide(t.Context(), own, id, "approve", ""); err != nil {
-		t.Errorf("the operator: %v", err)
+	if got := a.status(id); got != "executed" {
+		t.Errorf("the operator's yes: %s", got)
 	}
 }
 
