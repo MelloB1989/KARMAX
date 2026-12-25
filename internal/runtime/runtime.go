@@ -811,6 +811,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 
 	memFactory := memory.NewFactory(filepath.Join(dataDir, "memory"), s, log)
 	forbidden.attach(memFactory)
+	memFactory.TellOperator(func(title, body string) { builtin.PushAppNotification(s, "", "alert", title, body) })
 
 	// Long-term memory IS GitLoom when a key is configured. Without one KARMAX
 	// stays entirely local, which is the self-hosted default and what an

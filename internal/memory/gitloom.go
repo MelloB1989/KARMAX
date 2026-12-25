@@ -152,18 +152,32 @@ func (g *gitloomBackend) ensureNamespace(ctx context.Context) error {
 	return nil
 }
 
-// put writes formed memories, creating the namespace first.
+// datedMemory is a memory to write and when what it says happened.
+type datedMemory struct {
+	m        gitloom.NewMemory
+	occurred time.Time
+}
+
+// put writes a formed memory, creating the namespace first.
 func (g *gitloomBackend) put(ctx context.Context, m gitloom.NewMemory, occurred time.Time) error {
+	return g.putAll(ctx, []datedMemory{{m, occurred}})
+}
+
+// putAll writes formed memories in one request, creating the namespace first.
+func (g *gitloomBackend) putAll(ctx context.Context, docs []datedMemory) error {
 	if err := g.ensureNamespace(ctx); err != nil {
 		g.setHealth(false, err)
 		return err
 	}
 	sentAt := g.now()
-	sent := m
-	if endsExactly() {
-		occurred = endAsTold(&sent, occurred, sentAt)
+	sent, docs := make([]gitloom.NewMemory, len(docs)), slices.Clone(docs)
+	for i, d := range docs {
+		sent[i] = d.m
+		if endsExactly() {
+			docs[i].occurred = endAsTold(&sent[i], d.occurred, sentAt)
+		}
 	}
-	err := g.client.Write(ctx, []gitloom.NewMemory{sent}, &gitloom.WriteOptions{Namespace: g.cfg.Namespace, Timezone: g.cfg.Timezone})
+	err := g.client.Write(ctx, sent, &gitloom.WriteOptions{Namespace: g.cfg.Namespace, Timezone: g.cfg.Timezone})
 	if err != nil {
 		if isNamespaceMissing(err) {
 			g.nsReady.Store(false)
@@ -171,11 +185,15 @@ func (g *gitloomBackend) put(ctx context.Context, m gitloom.NewMemory, occurred 
 		g.setHealth(false, err)
 		return err
 	}
-	g.log.Debug("gitloom: wrote", zap.String("path", m.Path), zap.Int("bytes", len(m.Content)))
-	g.remember(m, occurred, sentAt)
+	for _, d := range docs {
+		g.log.Debug("gitloom: wrote", zap.String("path", d.m.Path), zap.Int("bytes", len(d.m.Content)))
+		g.remember(d.m, d.occurred, sentAt)
+	}
 	g.setHealth(true, nil)
 	if g.touched != nil {
-		g.touched(m.Path)
+		for _, d := range docs {
+			g.touched(d.m.Path)
+		}
 	}
 	return nil
 }

@@ -173,7 +173,7 @@ func (l *lanes) takeBack() {
 func (l *lanes) takeBackNow() {
 	for {
 		l.mu.Lock()
-		idle := l.parked == 0 || l.closed || l.loading || l.unread || l.ctx.Err() != nil
+		idle := l.parked == 0 || l.closed || l.loading || l.holding || l.unread || l.ctx.Err() != nil
 		down := l.unjudged > 0
 		wait := down && l.clock.Now().Before(l.probeAt)
 		noRoom := !idle && !l.roomForParked()

@@ -300,7 +300,9 @@ type lanes struct {
 	mine     map[string]bool
 	early    []*waiting // see leaveToLoad
 	released bool
-	wake     func()
+	// holding: what the last process left, parked news too, waits for release.
+	holding bool
+	wake    func()
 	// owed are writes the disk refused, oldest first.
 	owed     []func() error
 	owedWake func()
@@ -1445,6 +1447,7 @@ func (l *lanes) takeUp(left *leftOver, hold bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	hold = hold && !l.released
+	l.holding = hold
 	for _, w := range left.events {
 		seen[w.id] = true
 		l.lastPos = max(l.lastPos, w.pos)
@@ -1700,7 +1703,7 @@ func chatOf(e bus.Event) string {
 // release lets what was loaded at start run.
 func (l *lanes) release() {
 	l.mu.Lock()
-	l.released = true
+	l.released, l.holding = true, false
 	for _, q := range l.queues {
 		q.held = false
 	}

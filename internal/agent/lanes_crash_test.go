@@ -602,3 +602,47 @@ func TestWhatIsLeftWaitsForTheEngine(t *testing.T) {
 	r.waitTurns(1)
 	r.waitIdle()
 }
+
+// So does what was parked: taken back early, it was answered by the fallback,
+// and where that has no key the model was held to be down and all news waited.
+func TestWhatIsParkedWaitsForTheEngine(t *testing.T) {
+	t.Setenv("KARMAX_COALESCE_MAX_LANE", "2")
+	open := make(chan struct{})
+	r := laneAgent(t, "0s", func(a *Agent) {
+		a.SetScreener(func(ctx context.Context, e bus.Event) (bus.Event, bool) {
+			select {
+			case <-open:
+			case <-ctx.Done():
+			}
+			return e, true
+		})
+	})
+	for n := 1; n <= 12; n++ {
+		r.send(posted("room", fmt.Sprintf("item %d.", n)))
+	}
+	eventually(t, "news is parked", func() bool { return r.parked() >= 8 })
+	if err := r.a.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	r.a.laneSet().wait(5 * time.Second)
+	parked := r.parked()
+	if parked < 8 {
+		t.Fatalf("%d are parked after the stop", parked)
+	}
+	close(open)
+
+	r.session = &session{}
+	r.noEngine = true
+	r.boot()
+	l := r.a.laneSet()
+	time.Sleep(50 * time.Millisecond)
+	l.mu.Lock()
+	busy, out := l.busy, l.out
+	l.mu.Unlock()
+	if now := r.parked(); now != parked || busy || out != nil {
+		t.Fatalf("before the engine was there: %d of %d still parked, a turn ran: %v, the model held down: %v", now, parked, busy, out != nil)
+	}
+	r.a.SetHarnessBrain(NewHarnessBrain(r.session, "k", "agent", nil))
+	r.waitTurns(1)
+	r.waitIdle()
+}
