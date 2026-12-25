@@ -132,9 +132,9 @@ type outbox struct {
 	// some is false when no row is unsaved, so that a read need not ask.
 	some atomic.Bool
 
-	// cache is each namespace's unsaved rows, dropped at every change.
+	// cache is each namespace's unsaved rows by document.
 	cmu   sync.Mutex
-	cache map[string][]row
+	cache map[string]map[string][]row
 	epoch int
 }
 
@@ -214,7 +214,7 @@ func readRows(in []store.MemoryOutboxRow) []row {
 }
 
 func newOutbox(db *store.Store, log *zap.Logger, accept bool, backend func(agentID, namespace string) *gitloomBackend) (*outbox, error) {
-	o := &outbox{db: db, log: log, backend: backend, accept: accept, now: time.Now, wake: make(chan struct{}, 1), cache: map[string][]row{},
+	o := &outbox{db: db, log: log, backend: backend, accept: accept, now: time.Now, wake: make(chan struct{}, 1), cache: map[string]map[string][]row{},
 		pace: outboxPace(), lanes: map[string]*lane{}, byLocal: map[string]*lane{}}
 	o.bundle.Store(accept)
 	unsaved, refused, _, _, err := db.MemoryOutboxCounts()
@@ -240,11 +240,12 @@ func (o *outbox) queueWith(namespace, agentID, kind, path string, e MemoryEntry,
 	}
 	err = o.db.AddMemoryOutbox(r, moot, src, hist, with)
 	o.some.Store(true)
-	o.changed()
 	if err != nil {
+		o.changed()
 		return "", err
 	}
-	o.queuedNow()
+	o.add(later, moot)
+	o.wakeUp()
 	return r.ID, nil
 }
 
@@ -252,6 +253,10 @@ func (o *outbox) queueWith(namespace, agentID, kind, path string, e MemoryEntry,
 func (o *outbox) queuedNow() {
 	o.some.Store(true)
 	o.changed()
+	o.wakeUp()
+}
+
+func (o *outbox) wakeUp() {
 	select {
 	case o.wake <- struct{}{}:
 	default:
@@ -267,13 +272,13 @@ func (o *outbox) row(namespace, agentID, kind, path string, e MemoryEntry, was [
 		o.seq.CompareAndSwap(seq, t)
 		seq = max(t, o.seq.Load())
 	}
-	unsaved, err := o.unsaved(namespace)
+	unsaved, err := o.unsavedOf(namespace, path)
 	if err != nil {
 		return r, nil, err
 	}
 	later := row{entry: e, was: was}
 	for _, u := range unsaved {
-		if u.Path != path || kind != rowAnswer && u.went() && (e.Role == roleEdit || !u.adds()) {
+		if kind != rowAnswer && u.went() && (e.Role == roleEdit || !u.adds()) {
 			// What went out may still land after this, which then has to undo it.
 			continue
 		}
@@ -319,12 +324,14 @@ func (r row) went() bool {
 	return sent || r.Status == store.OutboxPosted || r.Status == store.OutboxPending && r.Attempts > 0
 }
 
-// priorityOf sends live facts first, then a backfill's, then loops' logs.
+// priorityOf sends live facts first, then a backfill's and what only takes away
+// or rewords, which KARMAX itself reads as done already, then loops' logs. A
+// clean-up of thousands of facts must not hold up what is being said.
 func priorityOf(e MemoryEntry, now time.Time) int {
 	switch {
 	case IsLoopLog(e):
 		return 2
-	case !e.OccurredAt.IsZero() && now.Sub(e.OccurredAt) > 24*time.Hour:
+	case e.Role == roleEdit || strings.TrimSpace(e.Content) == "", !e.OccurredAt.IsZero() && now.Sub(e.OccurredAt) > 24*time.Hour:
 		return 1
 	}
 	return 0
@@ -347,44 +354,93 @@ func mootBy(u, later row) bool {
 // unsaved are a namespace's rows the store does not show, oldest first: those
 // on their way, and those it refused.
 func (o *outbox) unsaved(namespace string) ([]row, error) {
+	at, err := o.byPath(namespace)
+	if err != nil {
+		return nil, err
+	}
+	var out []row
+	o.cmu.Lock()
+	for _, rows := range at {
+		out = append(out, rows...)
+	}
+	o.cmu.Unlock()
+	slices.SortFunc(out, bySeq)
+	return out, nil
+}
+
+// unsavedOf are those of one document. With thousands queued, reading them all
+// for each document costs more than the rest of its write.
+func (o *outbox) unsavedOf(namespace, path string) ([]row, error) {
+	at, err := o.byPath(namespace)
+	if err != nil {
+		return nil, err
+	}
+	o.cmu.Lock()
+	defer o.cmu.Unlock()
+	return slices.Clone(at[path]), nil
+}
+
+func bySeq(a, b row) int { return cmp.Or(cmp.Compare(a.Seq, b.Seq), strings.Compare(a.ID, b.ID)) }
+
+// byPath are a namespace's unsaved rows by document, to be read under cmu.
+func (o *outbox) byPath(namespace string) (map[string][]row, error) {
 	if !o.some.Load() {
 		return nil, nil
 	}
 	o.cmu.Lock()
-	rows, ok := o.cache[namespace]
+	at, ok := o.cache[namespace]
 	epoch := o.epoch
 	o.cmu.Unlock()
 	if ok {
-		return slices.Clone(rows), nil
+		return at, nil
 	}
 	stored, err := o.db.HeldMemory(namespace)
 	if err != nil {
 		return nil, err
 	}
-	rows = readRows(stored)
+	at = map[string][]row{}
+	for _, r := range readRows(stored) {
+		at[r.Path] = append(at[r.Path], r)
+	}
 	o.cmu.Lock()
 	if o.epoch == epoch {
-		o.cache[namespace] = rows
+		o.cache[namespace] = at
 	}
 	o.cmu.Unlock()
-	return slices.Clone(rows), nil
+	return at, nil
+}
+
+// add brings the cache up to date with a row just queued and those it made
+// moot, which are of the same document.
+func (o *outbox) add(r row, moot []string) {
+	o.cmu.Lock()
+	defer o.cmu.Unlock()
+	o.epoch++ // a read under way may be from before
+	at, ok := o.cache[r.Namespace]
+	if !ok {
+		return
+	}
+	rows := slices.DeleteFunc(slices.Clone(at[r.Path]), func(u row) bool { return slices.Contains(moot, u.ID) })
+	rows = append(rows, r)
+	slices.SortFunc(rows, bySeq)
+	at[r.Path] = rows
 }
 
 func (o *outbox) changed() {
 	o.cmu.Lock()
-	o.cache = map[string][]row{}
+	o.cache = map[string]map[string][]row{}
 	o.epoch++
 	o.cmu.Unlock()
 }
 
 // removed are the facts queued to leave one document.
 func (o *outbox) removed(namespace, path string) []string {
-	rows, err := o.unsaved(namespace)
+	rows, err := o.unsavedOf(namespace, path)
 	if err != nil {
 		return nil // over and overlay say so
 	}
 	var was []string
-	for _, r := range forPath(rows, path) {
+	for _, r := range rows {
 		was = append(was, r.was...)
 		back := hashesOf(r.added()) // said again since
 		was = slices.DeleteFunc(was, func(t string) bool { return back[factHash(t)] })
@@ -418,7 +474,7 @@ func (o *outbox) over(g *gitloomBackend, path string, existing *gitloom.StoredMe
 	if strings.Contains(path, "#") {
 		return existing, err
 	}
-	rows, rerr := o.unsaved(g.local)
+	rows, rerr := o.unsavedOf(g.local, path)
 	if rerr != nil {
 		o.log.Warn("memory: could not read what is queued; showing what is stored", zap.Error(rerr))
 		return existing, err
@@ -426,7 +482,7 @@ func (o *outbox) over(g *gitloomBackend, path string, existing *gitloom.StoredMe
 	if !refused {
 		rows = going(rows)
 	}
-	if rows = forPath(rows, path); len(rows) == 0 {
+	if len(rows) == 0 {
 		return existing, err
 	}
 	if err != nil {
@@ -731,11 +787,11 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 	if due.Kind == rowLog {
 		return nil, o.place(cctx, g, due)
 	}
-	unsaved, err := o.unsaved(due.Namespace)
+	unsaved, err := o.unsavedOf(due.Namespace, due.Path)
 	if err != nil {
 		return nil, err
 	}
-	rows := forPath(going(unsaved), due.Path)
+	rows := going(unsaved)
 	raw, err := g.client.Get(cctx, due.Path, &gitloom.RecallOptions{Namespace: g.cfg.Namespace})
 	if err != nil && !isAbsent(err) {
 		return nil, o.failed(rows, err)
@@ -822,11 +878,19 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 			done = append(done, r.emptied())
 			continue
 		case ok:
-			// Right, but a write from before may still be on its way in.
-			if r.Status == store.OutboxPending || r.NextAt <= now {
+			// Right, but a write from before may still be on its way in. What
+			// the store shows right is not failing, whatever it took.
+			look := r.Status == store.OutboxPending || r.NextAt <= now
+			if look {
 				r.Status = store.OutboxPosted
 				r.Attempts++
 				r.NextAt = o.now().Add(tries(r.Attempts)).UnixMilli()
+				if o.early(r) { // until then no look can finish it
+					r.NextAt = max(r.NextAt, time.UnixMilli(r.CreatedAt).Add(pendingCap).UnixMilli())
+				}
+			}
+			if look || r.Failing != 0 || r.Reason != "" {
+				r.Failing, r.Reason = 0, ""
 				done = append(done, r)
 			}
 		case r.Status == store.OutboxPosted && r.NextAt > now && !all:
@@ -849,7 +913,7 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 		return nil, err
 	}
 	if len(rest) == 0 {
-		if rows, err := o.unsaved(due.Namespace); err == nil && len(forPath(rows, due.Path)) == 0 {
+		if rows, err := o.unsavedOf(due.Namespace, due.Path); err == nil && len(rows) == 0 {
 			pruneSources(o.db, o.log, due.Namespace, due.Path, text, time.UnixMilli(now))
 		}
 	}
@@ -892,6 +956,9 @@ func (o *outbox) keeps(l *lane, raw *gitloom.StoredMemory, r row, loc *time.Loca
 	if slices.ContainsFunc(r.added(), func(t string) bool { return !stored[factHash(t)] && !saidWithin(raw.Content, t, r.entry.Source) }) {
 		return true // a later row took it away again
 	}
+	// A fact it removes that is there was said again since.
+	mine := hashesOf(r.added())
+	r.was = slices.DeleteFunc(slices.Clone(r.was), func(t string) bool { return stored[factHash(t)] && !mine[factHash(t)] })
 	m, occurred := foldRows(raw, r.Path, []row{r}, loc)
 	dated := r.entry.Role == roleEdit && !r.entry.OccurredAt.IsZero()
 	if (!dated || occurred.Unix() == raw.OccurredAt.Unix() && sameText(m.Content, raw.Content)) && hasTags(raw, m.Tags) {
@@ -1324,34 +1391,51 @@ func (o *outbox) save(rows []row) error {
 func (o *outbox) patch(rows []store.MemoryOutboxRow) {
 	o.cmu.Lock()
 	defer o.cmu.Unlock()
-	o.epoch++ // a read under way may be from before
-	at := map[string]map[string]store.MemoryOutboxRow{}
+	o.epoch++                                                      // a read under way may be from before
+	at := map[string]map[string]map[string]store.MemoryOutboxRow{} // by namespace, document and id
 	for _, r := range rows {
 		if at[r.Namespace] == nil {
-			at[r.Namespace] = map[string]store.MemoryOutboxRow{}
+			at[r.Namespace] = map[string]map[string]store.MemoryOutboxRow{}
 		}
-		at[r.Namespace][r.ID] = r
+		if at[r.Namespace][r.Path] == nil {
+			at[r.Namespace][r.Path] = map[string]store.MemoryOutboxRow{}
+		}
+		at[r.Namespace][r.Path][r.ID] = r
 	}
-	for ns, now := range at {
-		var kept []row
-		for _, c := range o.cache[ns] {
-			r, ok := now[c.ID]
-			if !ok {
-				kept = append(kept, c)
-				continue
+	for ns, docs := range at {
+		held, ok := o.cache[ns]
+		if !ok {
+			continue
+		}
+		for path, now := range docs {
+			var kept []row
+			for _, c := range held[path] {
+				r, ok := now[c.ID]
+				if !ok {
+					kept = append(kept, c)
+					continue
+				}
+				delete(now, c.ID)
+				if r.Kind != c.Kind || r.Entry != c.Entry || r.Old != c.Old {
+					switch r.Status {
+					case store.OutboxPending, store.OutboxPosted, store.OutboxQuarantined:
+						o.cache = map[string]map[string][]row{}
+						return
+					}
+				}
+				switch r.Status {
+				case store.OutboxPending, store.OutboxPosted, store.OutboxQuarantined:
+					c.MemoryOutboxRow = r
+					kept = append(kept, c)
+				}
 			}
-			if r.Path != c.Path || r.Kind != c.Kind || r.Entry != c.Entry || r.Old != c.Old {
-				o.cache = map[string][]row{}
+			if len(now) > 0 { // a row that was in another document, or is new here
+				o.cache = map[string]map[string][]row{}
 				return
 			}
-			switch r.Status {
-			case store.OutboxPending, store.OutboxPosted, store.OutboxQuarantined:
-				c.MemoryOutboxRow = r
-				kept = append(kept, c)
+			if held[path] = kept; len(kept) == 0 {
+				delete(held, path)
 			}
-		}
-		if _, ok := o.cache[ns]; ok {
-			o.cache[ns] = kept
 		}
 	}
 }
