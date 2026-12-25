@@ -330,6 +330,21 @@ func (m *Manager) wasReplaced(handle, says string) bool {
 	return true
 }
 
+// asTheNote gives a correction that waits in the outbox the note's end, tags
+// and date, as they are now: the note may end, or the store drop it, before
+// the correction goes, and the correction says the same note differently. A
+// note that ends while it waits is over, its correction with it.
+func asTheNote(ctx context.Context, remote *gitloomBackend, path string, e *MemoryEntry) {
+	doc, err := remote.known(ctx, path)
+	if err != nil || doc == nil {
+		return
+	}
+	if end := doc.ExpiresAt; endsExactly() && !staysFor(end) {
+		e.ExpiresAt = &end
+	}
+	e.Tags, e.NoteAt = userTags(doc), doc.OccurredAt
+}
+
 // mayForget is ErrReplaced when what a handle names was just replaced.
 func (m *Manager) mayForget(ctx context.Context, handle string) error {
 	file, _, _ := strings.Cut(handle, "#")
@@ -453,6 +468,7 @@ func (m *Manager) CorrectOn(ctx context.Context, handle, content string, about D
 	}
 	e := edit(handle, content, src, about)
 	if path != "" && out != nil {
+		asTheNote(ctx, remote, path, &e)
 		var hist *store.MemoryHistoryRow
 		if len(was) > 1 {
 			was = nil // several facts: added beside them

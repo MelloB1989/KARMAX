@@ -165,6 +165,27 @@ type row struct {
 }
 
 // adds is false for a fact that is over: it only removes.
+// correctsGone reports a correction that knows nothing of the note it
+// corrects but its words (it was queued before NoteAt was kept): where the
+// store no longer has that note, or has it ended, the correction cannot be
+// that note, and is not written as a new one of today: see endWithNote.
+func (r row) correctsGone() bool {
+	return r.entry.Role == roleEdit && len(r.was) > 0 && r.adds() && r.entry.NoteAt.IsZero()
+}
+
+// endWithNote has a correction end when the note it corrects did (ends; long
+// ago where that is not known): ended is ended, and it takes the note's words
+// and its own from what is left.
+func (r *row) endWithNote(ends time.Time) {
+	if !endsExactly() {
+		return
+	}
+	if !hasEnded(ends) {
+		ends = time.Unix(0, 0)
+	}
+	r.entry.ExpiresAt = &ends
+}
+
 func (r row) adds() bool { return strings.TrimSpace(r.entry.Content) != "" && !r.entry.over() }
 
 // takes are the facts a row removes from a document last told of at told: with
@@ -557,6 +578,9 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 		doc = &c
 	}
 	for _, r := range rows {
+		if r.correctsGone() && (doc == nil || hasEnded(doc.ExpiresAt)) {
+			r.endWithNote(time.Time{})
+		}
 		if !r.adds() {
 			edits = true
 			if doc != nil {
@@ -583,6 +607,14 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 			if doc != nil {
 				merged, occurred := foldEdit(doc, m, r, loc)
 				got := asStored(merged, occurred, wallNow())
+				doc = &got
+				continue
+			}
+			if !r.entry.NoteAt.IsZero() {
+				// The store no longer has the note: the correction is the
+				// note, about its day, with its tags and its end.
+				m.Tags = settleAudience(r.entry.Tags, nil, r.entry.Source)
+				got := asStored(m, firstTime(r.entry.OccurredAt, r.entry.NoteAt), wallNow())
 				doc = &got
 				continue
 			}
@@ -882,11 +914,26 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 			text = "" // what it says is said no more
 		}
 	}
+	var endedWith []int
+	for i := range rows {
+		if rows[i].correctsGone() && text == "" && !slices.ContainsFunc(rows[:i], row.adds) {
+			rows[i].endWithNote(ends)
+			endedWith = append(endedWith, i)
+		}
+	}
 	now := o.now().UnixMilli()
 	var rest, done []row
 	post := false
 	open := map[string]bool{} // facts of rows that are not finished
 	oks := shown(rows, text, ends, told)
+	for _, i := range endedWith {
+		if raw == nil {
+			continue
+		}
+		if _, there := removeFacts(raw.Content, rows[i].was); there {
+			oks[i] = false // the store still shows the ended note: it goes
+		}
+	}
 	later := map[string]bool{} // facts that a later row decides, with their tags and date
 	for i := len(rows) - 1; i >= 0; i-- {
 		decided := slices.ContainsFunc(rows[i].added(), func(t string) bool { return later[factHash(t)] })
