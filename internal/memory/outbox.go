@@ -996,6 +996,9 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 			rows[i].endWithNote(ends)
 			endedWith = append(endedWith, i)
 		}
+		if raw != nil && text == "" && !rows[i].adds() && !slices.ContainsFunc(rows[:i], row.adds) {
+			endedWith = append(endedWith, i) // not read any more is not removed
+		}
 	}
 	now := o.now().UnixMilli()
 	var rest, done []row
