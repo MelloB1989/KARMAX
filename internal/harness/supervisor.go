@@ -406,7 +406,7 @@ func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt O
 				s.audit(key, tc)
 			}
 		}
-		turn.ToolCalls = append(turn.ToolCalls, after.calls...)
+		turn.ToolCalls = append(append(turn.ToolCalls, after.told...), after.calls...)
 		turn.Unsure = after.unsure
 		return turn, err
 	}

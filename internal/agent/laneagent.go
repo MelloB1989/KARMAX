@@ -147,6 +147,7 @@ func (a *Agent) releaseLanes() {
 func (a *Agent) SetItemResolver(f func(context.Context, bus.Event) string) {
 	a.mu.Lock()
 	a.itemFor = f
+	a.places.Store(f != nil)
 	a.mu.Unlock()
 }
 
@@ -398,8 +399,11 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 
 	started := time.Now()
 	b.refusals.reset()
-	in.older = a.sentInSecond(started)
 	l := a.laneSet()
+	l.mu.Lock()
+	b.ended, b.waits = false, false
+	l.mu.Unlock()
+	in.older = a.sentInSecond(started)
 	err = a.handleTurn(in)
 	if herr := l.stillHeld(); errors.Is(herr, errNotHeld) {
 		// Its events are another process's now: what became of them is for
@@ -419,13 +423,23 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 			}
 			return errCut
 		}
+		l.mu.Lock()
+		ended := b.ended
+		l.mu.Unlock()
+		if ended {
+			// It finished while its session closed, and its answer was said.
+			a.log.Info("a turn that ran out of time finished after all", zap.String("turn", b.id))
+			l.worked(b)
+			a.resetEventErrors()
+			return nil
+		}
 		did, acted := l.whatItDid(b, started, in.older, err)
-		if !acted {
+		if !acted && !(errors.Is(err, ErrRanOutOfTime) && errors.Is(err, ErrMayHaveActed)) {
 			return l.failedIdle(b, in, lead, started, err)
 		}
 		in.unsure = did == nil || did.Unread || len(did.Sent)+len(did.Ran) == 0
 		l.mu.Lock()
-		ended := b.ended
+		ended = b.ended
 		l.mu.Unlock()
 		if !ended {
 			if did == nil {
