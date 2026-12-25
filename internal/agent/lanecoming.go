@@ -57,7 +57,6 @@ type comingEarly struct {
 // decided there once they took it over.
 type earlyOne struct {
 	evt     bus.Event
-	at      time.Time
 	over    bool   // decided before the lanes took it over
 	decide  func() // the lanes' own, once they took it over
 	decided func()
@@ -66,11 +65,7 @@ type earlyOne struct {
 // comeEarly keeps an event announced while the agent has no lanes, unless
 // they are open by now.
 func (a *Agent) comeEarly(e bus.Event) (*earlyOne, bool) {
-	at := time.Now()
-	if a.laneDeps.clock != nil {
-		at = a.laneDeps.clock.Now()
-	}
-	c := &earlyOne{evt: e, at: at}
+	c := &earlyOne{evt: e}
 	c.decided = func() {
 		a.early.mu.Lock()
 		decide := c.decide
@@ -108,7 +103,9 @@ func (a *Agent) takeEarly() {
 			c.decide = func() {} // nothing waits for it here
 			continue
 		}
-		c.decide = l.come(l.newWaiting(c.evt, c.at))
+		// Dated now: the agent could not see it before, and the others it
+		// is handed at its start are dated by then.
+		c.decide = l.come(l.newWaiting(c.evt, l.clock.Now()))
 	}
 }
 
