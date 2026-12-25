@@ -24,13 +24,7 @@ func lateReplyTo(fn func(agent.HarnessTurn)) func(harness.Turn) {
 	if fn == nil {
 		return nil
 	}
-	return func(t harness.Turn) {
-		calls := make([]agent.HarnessToolCall, 0, len(t.ToolCalls))
-		for _, tc := range t.ToolCalls {
-			calls = append(calls, agent.HarnessToolCall{Name: tc.Name, Input: tc.Input, Failed: tc.Failed})
-		}
-		fn(agent.HarnessTurn{Available: true, Text: t.Text, ToolCalls: calls})
-	}
+	return func(t harness.Turn) { fn(agentTurn(t)) }
 }
 
 // backgroundSendWindow is how far back a background turn's sends are looked

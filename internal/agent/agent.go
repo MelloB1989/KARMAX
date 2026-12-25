@@ -1408,7 +1408,9 @@ func (a *Agent) handleTurn(in turnInput) error {
 		if w := in.work; w != nil {
 			inTime := late
 			late = func(t HarnessTurn) {
-				if w.settle() {
+				// One the session ended with an error answers nobody and decides
+				// nothing; what it did is still heard.
+				if t.Failed || w.settle() {
 					inTime(t)
 					return
 				}
@@ -1873,7 +1875,11 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 		ctx = WithLateReply(ctx, a.requestLate(req, func(t HarnessTurn) {
 			// The call gave up and no task took the request: what the session
 			// went on to say reaches the operator rather than nobody.
-			a.ReportBackgroundTurn(req.Started.Truncate(time.Second), t.Text)
+			text := t.Text
+			if t.Failed {
+				text = "" // no answer; what it sent is still told
+			}
+			a.ReportBackgroundTurn(req.Started.Truncate(time.Second), text)
 		}))
 	} else {
 		ctx = WithRequest(ctx, nil)

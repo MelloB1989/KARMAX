@@ -436,7 +436,7 @@ func (rt *KarmaxRuntime) requestLateHandler(req *agent.Request) func(harness.Tur
 		return nil
 	}
 	late := agent.LateForRequest(req, rt.requestOwner, func(t agent.HarnessTurn) {
-		if text := strings.TrimSpace(t.Text); text != "" {
+		if text := strings.TrimSpace(t.Text); text != "" && !t.Failed {
 			rt.notifyOnce("late:"+req.ID, req.AgentID, "info", "Finished late: "+requestTitle(req), clip(text, 1500))
 		}
 	})

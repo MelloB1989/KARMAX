@@ -441,6 +441,55 @@ func TestALateAnswerToACutTurnIsTheOnlyOne(t *testing.T) {
 	}
 }
 
+// A session that is stopped in a turn says so with an error of its own. That
+// is no answer: the message is taken up again, and nobody is told anything
+// before.
+func TestTheErrorOfAStoppedSessionIsNoAnswer(t *testing.T) {
+	in, first := make(chan struct{}, 9), true
+	r := newCutRig(t, func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+		if !first {
+			return "fine", nil, nil
+		}
+		first = false
+		in <- struct{}{}
+		<-ctx.Done()
+		LateReplyFrom(ctx)(HarnessTurn{Available: true, Text: "Working on", Failed: true})
+		return "", nil, ctx.Err()
+	})
+	r.mustStart()
+	r.say("op-1", "cut", "hello")
+	<-in
+	if err := r.a.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if told, st := r.told(), r.row("cut"); st != store.TurnRunning || len(told) != 0 {
+		t.Errorf("after the stop: row %s, told %q", st, told)
+	}
+	r.mustStart()
+	r.until("answered", func() bool { return r.row("cut") == store.TurnOK })
+	if told := r.told(); len(told) != 1 || !strings.Contains(told[0], "fine") {
+		t.Errorf("told %q", told)
+	}
+}
+
+// The same when the whole process stops: the row stays open for the next one.
+func TestTheErrorOfAStoppedSessionLeavesTheTurnToTheNextProcess(t *testing.T) {
+	in := make(chan struct{}, 9)
+	r := newCutRig(t, func(ctx context.Context, _ string) (string, []karmahelper.ToolCallRecord, error) {
+		in <- struct{}{}
+		<-ctx.Done()
+		LateReplyFrom(ctx)(HarnessTurn{Available: true, Failed: true})
+		return "", nil, ctx.Err()
+	})
+	r.mustStart()
+	r.say("op-1", "cut", "hello")
+	<-in
+	r.stopProcess()
+	if st, told := r.row("cut"), r.told(); st != store.TurnRunning || len(told) != 0 {
+		t.Errorf("its row says %s, told %q", st, told)
+	}
+}
+
 // The other way round: put back first, what the old session says late is not
 // a second answer.
 func TestALateAnswerAfterThePutBackIsNotSaid(t *testing.T) {

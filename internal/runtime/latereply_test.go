@@ -179,8 +179,12 @@ func TestTheLateReplyHandlerCrossesToTheHarness(t *testing.T) {
 	var got []agent.HarnessTurn
 	fn := lateReplyTo(func(t agent.HarnessTurn) { got = append(got, t) })
 	fn(harness.Turn{Text: "done", Late: true, ToolCalls: []harness.ToolCall{{Name: "Bash"}}})
-	if len(got) != 1 || got[0].Text != "done" || !got[0].Available || len(got[0].ToolCalls) != 1 {
+	if len(got) != 1 || got[0].Text != "done" || !got[0].Available || len(got[0].ToolCalls) != 1 || got[0].Failed {
 		t.Errorf("the agent got %+v", got)
+	}
+	fn(harness.Turn{Late: true, Err: errors.New("harness error: error_during_execution")})
+	if len(got) != 2 || !got[1].Failed {
+		t.Errorf("a stopped session's error reached the agent as %+v", got[1:])
 	}
 }
 
@@ -216,5 +220,28 @@ func TestABackgroundTurnEventSaysWhetherItIsLate(t *testing.T) {
 	}
 	if ev := backgroundTurnEvent("agent:nexus", "agent", harness.Turn{Text: "x"}); ev.Payload["late"] != false {
 		t.Errorf("payload = %v, want not late", ev.Payload)
+	}
+}
+
+// A task is told what the stopped turn before it had done, not that it finished.
+func TestATaskIsNotToldThatAStoppedTurnFinished(t *testing.T) {
+	db, err := store.New(filepath.Join(t.TempDir(), "t.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rt := &KarmaxRuntime{store: db, log: zap.NewNop()}
+	task, _, err := db.TakeOverRequest(store.Task{RequestID: "r1", AgentID: "a", Title: "x", Goal: "x"}, "cut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.lateTaskResult(task.ID, agentTurn(harness.Turn{Text: "Let me", Err: errors.New("harness error: error_during_execution"),
+		ToolCalls: []harness.ToolCall{{Name: "Bash"}}}))
+	got, _, err := db.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got.Progress, "finished after all") || !strings.Contains(got.Progress, "ended with an error") || !strings.Contains(got.Progress, "It ran: Bash") {
+		t.Errorf("the task reads %q", got.Progress)
 	}
 }

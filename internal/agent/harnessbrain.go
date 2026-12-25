@@ -36,6 +36,9 @@ type HarnessTurn struct {
 	NoFallback bool
 	// Unsure: it failed, and may have done more than ToolCalls says.
 	Unsure bool
+	// Failed: the session itself ended it as an error, as the CLI does with a
+	// turn it is stopped in. What it says then is no answer.
+	Failed bool
 }
 
 // HarnessToolCall is a tool the harness invoked during a turn.

@@ -455,6 +455,9 @@ func (rt *KarmaxRuntime) appendLate(taskID, heading string, t agent.HarnessTurn)
 	if text == "" && len(did) == 0 {
 		return
 	}
+	if t.Failed {
+		heading = "The turn before this ended with an error, not finished"
+	}
 	note := "\n\n## " + heading + "\n\n"
 	if text != "" {
 		note += clip(text, 2000) + "\n"
@@ -476,7 +479,7 @@ func agentTurn(t harness.Turn) agent.HarnessTurn {
 	for _, tc := range t.ToolCalls {
 		calls = append(calls, agent.HarnessToolCall{Name: tc.Name, Input: tc.Input, Failed: tc.Failed})
 	}
-	return agent.HarnessTurn{Available: true, Text: t.Text, ToolCalls: calls}
+	return agent.HarnessTurn{Available: true, Text: t.Text, ToolCalls: calls, Failed: t.Err != nil}
 }
 
 // sendCommand recognises a shell command that sends a message: wacli's send,

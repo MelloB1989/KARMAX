@@ -87,13 +87,14 @@ type finder struct {
 	ready   bool                         // loaded from the database
 
 	dirty chan string
+	first chan struct{} // closed once the background's first sync is over
 	// filling holds one load or sync at a time: the background's and a
 	// measurement's.
 	filling sync.Mutex
 }
 
 func newFinder(db *store.Store, namespace string, log *zap.Logger) *finder {
-	return &finder{db: db, ns: namespace, log: log, dirty: make(chan string, 256), notes: map[string]*findNote{},
+	return &finder{db: db, ns: namespace, log: log, dirty: make(chan string, 256), first: make(chan struct{}), notes: map[string]*findNote{},
 		docs: map[string][]string{}, updated: map[string]time.Time{}, post: map[string]map[*findNote]int{},
 		nums: map[string][]string{}, items: map[string][]string{}, scopes: map[string]bool{}}
 }
@@ -545,6 +546,7 @@ func (f *finder) run(ctx context.Context, g *gitloomBackend) {
 	}
 	sync := time.NewTimer(0)
 	defer sync.Stop()
+	begun := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -554,6 +556,10 @@ func (f *finder) run(ctx context.Context, g *gitloomBackend) {
 		case <-sync.C:
 			if err := f.sync(ctx, g); err != nil {
 				f.log.Warn("memory: find: could not sync the index", zap.Error(err))
+			}
+			if !begun {
+				begun = true
+				close(f.first)
 			}
 			sync.Reset(findSyncEvery)
 		}
