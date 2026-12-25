@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -296,6 +297,34 @@ func (r *laneRig) waitIdle() {
 		evs, bs, err := r.st.OpenLanes("a")
 		return err == nil && len(evs) == 0 && len(bs) == 0
 	})
+}
+
+// openBatches is the id of every turn batch open now.
+func openBatches(t *testing.T, r *laneRig) []string {
+	t.Helper()
+	_, bs, err := r.st.OpenLanes("a")
+	if err != nil {
+		t.Fatalf("open lanes: %v", err)
+	}
+	ids := make([]string, len(bs))
+	for i, b := range bs {
+		ids[i] = b.ID
+	}
+	return ids
+}
+
+// anyOpen reports whether any of the named batches is still open.
+func anyOpen(r *laneRig, ids []string) bool {
+	_, bs, err := r.st.OpenLanes("a")
+	if err != nil {
+		return true
+	}
+	for _, b := range bs {
+		if slices.Contains(ids, b.ID) {
+			return true
+		}
+	}
+	return false
 }
 
 var msgN int
