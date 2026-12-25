@@ -382,10 +382,14 @@ type aftermath struct {
 const lateAnswerGrace = 10 * time.Second
 
 // afterClose is the aftermath of the turn given up on last, once Close has
-// returned.
-func (s *Session) afterClose() aftermath {
+// returned. whole is Options.ToldEnd.
+func (s *Session) afterClose(whole bool) aftermath {
 	out := s.readAftermath()
-	if out.heard != nil {
+	switch {
+	case out.heard == nil:
+	case !whole:
+		out.told, out.unsure = nil, true
+	default:
 		select {
 		case <-out.heard:
 		case <-time.After(lateAnswerGrace):

@@ -434,7 +434,13 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 			return nil
 		}
 		did, acted := l.whatItDid(b, started, in.older, err)
-		if !acted && !(errors.Is(err, ErrRanOutOfTime) && errors.Is(err, ErrMayHaveActed)) {
+		if !acted {
+			if errors.Is(err, ErrRanOutOfTime) && errors.Is(err, ErrMayHaveActed) {
+				// Before anything else: a start after a crash must not run it again.
+				if merr := a.store.MarkBatchActed(b.id, eventIDs(in.events), "a session that ran out of time"); merr != nil {
+					a.log.Warn("could not write down that a turn may have acted", zap.String("turn", b.id), zap.Error(merr))
+				}
+			}
 			return l.failedIdle(b, in, lead, started, err)
 		}
 		in.unsure = did == nil || did.Unread || len(did.Sent)+len(did.Ran) == 0

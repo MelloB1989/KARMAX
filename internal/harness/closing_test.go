@@ -34,7 +34,7 @@ func TestATurnThatEndsWhileItsSessionClosesIsKnownWhole(t *testing.T) {
 			}, newMemStore(), NewBreaker(0.95, nil), testLog{t}, func(_ string, tc ToolCall) { audited <- tc.Name })
 			t.Cleanup(sup.Shutdown)
 			heard := make(chan Turn, 1)
-			turn, err := sup.SendWith(context.Background(), "agent:a", "agent", "go", Options{OnLate: func(t Turn) {
+			turn, err := sup.SendWith(context.Background(), "agent:a", "agent", "go", Options{ToldEnd: true, OnLate: func(t Turn) {
 				time.Sleep(200 * time.Millisecond) // a chat takes a moment
 				heard <- t
 			}})

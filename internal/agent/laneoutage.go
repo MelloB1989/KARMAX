@@ -48,6 +48,8 @@ type outage struct {
 	Chat    string `json:"chat,omitempty"`
 	// Failed is what was given up on during it, to be told with its end.
 	Failed []string `json:"failed,omitempty"`
+	// Unsure is what was given up on that may have been done all the same.
+	Unsure []string `json:"unsure,omitempty"`
 }
 
 // errHeld is a turn that failed because the model is down. Its events wait.
@@ -70,55 +72,95 @@ func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started t
 			down = true
 		}
 	}
-	l.mu.Lock()
-	ended := b.ended // since it failed: its answer was said
-	b.waits = !ended
-	l.mu.Unlock()
-	if ended {
-		return nil
-	}
-	if down {
+	// Out of time and nobody can say what it did: also with the model down it is
+	// not run again.
+	ranOut := errors.Is(cause, ErrRanOutOfTime)
+	doubt := ranOut && errors.Is(cause, ErrMayHaveActed)
+	if down && !doubt {
+		if !l.toRunAgain(b) {
+			l.armProbe() // the others wait all the same
+			return nil
+		}
 		l.holdBack(b)
 		l.tellDown()
 		l.armProbe()
 		return errHeld
 	}
-	if len(b.sends) == 0 && (l.withoutTheRest(b, cause) || l.inHalves(b, cause)) {
-		return errInParts
-	}
-	l.mu.Lock()
-	b.waits = false
-	l.mu.Unlock()
-	if errors.Is(cause, ErrRanOutOfTime) {
-		// The model works, and the turn is longer than its time: run again it
-		// would run out again. Its session is ended, so whoever sent it, the
-		// operator hears of it here or nowhere.
-		a.log.Error("event handling failed", zap.Error(cause))
-		if a.isOperatorMessage(lead) {
-			a.afterFailedTurn(in, lead, started, cause)
-			return cause
+	// One that ran out of time is not tried in parts: each would take as long.
+	if !ranOut && len(b.sends) == 0 {
+		if !l.toRunAgain(b) {
+			return nil
 		}
-		did, left := l.aboutTurn(b, started, cause), a.leftLines(in.events)
+		if l.withoutTheRest(b, cause) || l.inHalves(b, cause) {
+			return errInParts
+		}
+		l.mu.Lock()
+		b.waits = false
+		l.mu.Unlock()
+	}
+	var did *turnDid
+	left := a.leftLines(in.events)
+	if ranOut {
+		did = l.aboutTurn(b, started, cause)
+		did.Unread = doubt
+		l.at("given-up")
 		l.leaveOpen(b, did, left)
 		l.remember(b, did)
-		l.tellActed(in, lead, ranOutNotice(rootCause(cause), left))
-		return cause
+		a.cutOwner(lead, in.events)
 	}
 	l.mu.Lock()
+	if b.ended { // since it failed: its answer was said
+		l.mu.Unlock()
+		if ranOut {
+			l.closeOpen(did.ID)
+		}
+		l.armProbe()
+		return nil
+	}
 	l.lone++
-	if l.out != nil {
-		l.out.Failed = append(l.out.Failed, truncateStr(eventHeadline(lead), 200))
+	// With the model down no other turn starts, so these are few: each is told
+	// of at once, for the news of an outage says that nothing is lost.
+	now := doubt && l.out != nil && !l.out.ByTurns
+	if l.out != nil && !now {
+		gaveUp := &l.out.Failed
+		if doubt {
+			gaveUp = &l.out.Unsure
+		}
+		if ranOut {
+			for _, e := range in.events {
+				*gaveUp = append(*gaveUp, truncateStr(eventHeadline(e), 200))
+			}
+		} else {
+			*gaveUp = append(*gaveUp, truncateStr(eventHeadline(lead), 200))
+		}
 	}
 	quiet, enough := l.out != nil, l.lone >= laneLoneFails
 	l.mu.Unlock()
+	if now {
+		in.unsure = true
+		l.tellActed(in, lead, l.actedText(in, started, did, cause))
+		l.armProbe() // which tells of the outage
+		return cause
+	}
 	if quiet {
 		l.log.Warn("an event failed alone while turns are failing", zap.String("event", lead.ID), zap.Error(cause))
 		l.saveOutage()
+		l.tellDown()
 		l.armProbe()
 		return cause
 	}
 	a.log.Error("event handling failed", zap.Error(cause))
-	a.afterFailedTurn(in, lead, started, cause)
+	switch {
+	case doubt:
+		in.unsure = true
+		l.tellActed(in, lead, l.actedText(in, started, did, cause))
+	case ranOut:
+		// The model works, and the turn is longer than its time. Its session is
+		// ended, so whoever sent it, the operator hears of it here or nowhere.
+		l.tellActed(in, lead, ranOutNotice(rootCause(cause), left))
+	default:
+		a.afterFailedTurn(in, lead, started, cause)
+	}
 	if enough {
 		l.goDown(rootCause(cause), true)
 		l.tellDown()
@@ -127,8 +169,17 @@ func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started t
 	return cause
 }
 
-// ranOutNotice is what the operator hears of a turn over something that came in
-// which did nothing in the time it had.
+// toRunAgain claims a failed turn's messages for another run: a late answer to
+// them is not said from here on. It reports false when one was said already.
+func (l *lanes) toRunAgain(b *turnBatch) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b.waits = !b.ended
+	return b.waits
+}
+
+// ranOutNotice is what the operator hears of a turn which did nothing in the
+// time it had.
 func ranOutNotice(why string, left []string) string {
 	return "I couldn't finish something that came in: " + why + ".\nNothing was done, and it is not tried again on its own:\n• " +
 		strings.Join(left, "\n• ") + "\nSay \"do it\" and I'll handle it."
@@ -298,7 +349,7 @@ func (l *lanes) back() {
 	l.log.Info("turns work again", zap.Int("waiting", len(waited)), zap.Duration("down", l.clock.Now().Sub(o.Since)))
 	l.saveState(laneOutState, "")
 	l.pump()
-	if o.Told {
+	if o.Told || len(o.Failed)+len(o.Unsure) > 0 {
 		if err := l.a.tellOutage(o, outageOver(o, l.clock.Now(), l.a.whatWaits(waited))); err != nil {
 			l.log.Warn("could not say that the model is back", zap.Error(err))
 		}
@@ -472,6 +523,9 @@ func outageOver(o *outage, now time.Time, waits string) string {
 	s := fmt.Sprintf("✅ It works again, after %s. %s", outageLength(now.Sub(o.Since)), waits)
 	if n := len(o.Failed); n > 0 {
 		s += fmt.Sprintf("\nI could not handle %d of them, and nothing was done for these:\n• %s", n, strings.Join(o.Failed[:min(n, 10)], "\n• "))
+	}
+	if n := len(o.Unsure); n > 0 {
+		s += fmt.Sprintf("\nI can't tell whether %d of them were done, so look before asking again:\n• %s", n, strings.Join(o.Unsure[:min(n, 10)], "\n• "))
 	}
 	return s
 }

@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,7 +72,8 @@ func ranOutEvents() map[string]func() bus.Event {
 		"the operator":  func() bus.Event { return says(operatorChat, "alpha") },
 		"somebody else": func() bus.Event { return posted("ana", "alpha") },
 		"a webhook":     func() bus.Event { return hook("one", "alpha") },
-		"a loop": func() bus.Event {
+		"an alert":      func() bus.Event { return alarm("cpu", false) },
+		"a job": func() bus.Event {
 			return bus.NewEvent(bus.EventScheduledJob, "a", map[string]any{"job_id": "j", "prompt": "alpha"})
 		},
 	}
@@ -204,5 +207,156 @@ func TestATurnThatRanOutOfTimeAndMayHaveActedIsNotRunAgainBehindAFallback(t *tes
 				t.Errorf("told %q, want one notice", said)
 			}
 		})
+	}
+}
+
+// Turn after turn runs out of time, though the model answers: that is an
+// outage like any other, so the operator is not told of each.
+func TestTurnsThatKeepRunningOutOfTimeAreNotEachToldOf(t *testing.T) {
+	for _, unsure := range []bool{false, true} {
+		s := &timedOut{slow: true, unsure: unsure}
+		r, h := timedOutRig(t, s)
+		const events = 8
+		var evs []bus.Event
+		for i := range events {
+			e := posted(fmt.Sprintf("chat-%d", i), "alpha")
+			evs = append(evs, e)
+			r.send(e)
+			for range 200 { // closed, or left to wait
+				if r.statuses([]bus.Event{e})[store.TurnFailed] == 1 || r.a.laneSet().outNow() {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		r.waitOut(true)
+		if n := len(h.all()); n > laneLoneFails+1 {
+			t.Errorf("unsure %v: told %d times of %d events: %q", unsure, n, events, h.all())
+		}
+		s.works()
+		for range 20 {
+			r.clock.advance(laneProbeMax)
+			time.Sleep(20 * time.Millisecond)
+		}
+		r.waitOut(false)
+		r.waitIdle()
+		if n := len(h.all()); n > laneLoneFails+2 {
+			t.Errorf("unsure %v: told %d times in all: %q", unsure, n, h.all())
+		}
+		all := strings.Join(h.all(), "\n")
+		st := r.statuses(evs)
+		if st[store.TurnOK]+st[store.TurnFailed] != events || st[store.TurnFailed] < laneLoneFails {
+			t.Errorf("unsure %v: %v", unsure, st)
+		}
+		if !strings.Contains(all, "It works again") {
+			t.Errorf("not told of the end: %q", all)
+		}
+	}
+}
+
+func (l *lanes) outNow() bool { l.mu.Lock(); defer l.mu.Unlock(); return l.out != nil }
+
+// The process dies at a step of a turn that runs out of time. At the next
+// start its event is handled, or the operator hears that it was not; and one
+// that may have acted, once that is known, is not run again.
+func TestARestartAroundATurnThatRanOutOfTimeLosesNothing(t *testing.T) {
+	for _, step := range []string{"in the turn", "in the check", "given-up", "told", "turn-over", "finished"} {
+		for _, down := range []bool{false, true} {
+			for _, unsure := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, down %v, unsure %v", step, down, unsure), func(t *testing.T) {
+					var h heard
+					var m atomic.Pointer[mortal]
+					r := laneAgent(t, "0s", func(a *Agent) {
+						mine := &mortal{laneStore: a.store}
+						m.Store(mine)
+						a.laneDeps.store, a.laneDeps.step = mine, mine.at
+						hear := func(text string) error {
+							mine.at("told")
+							h.mu.Lock()
+							defer h.mu.Unlock()
+							h.said = append(h.said, text)
+							return nil
+						}
+						a.SetOperatorReport(hear)
+						a.SetStatusSend(func(_, _, text string) error { return hear(text) })
+					})
+					first := m.Load()
+					s := &timedOut{slow: true, down: down, unsure: unsure}
+					dies := &dyingSession{timedOut: s, m: first}
+					r.a.SetHarnessBrain(NewHarnessBrain(dies, "k", "agent", nil))
+					first.arm(step, 0)
+					e := posted("ana", "alpha")
+					r.send(e)
+					died := false
+					for range 150 {
+						if died = first.dead.Load(); died {
+							break
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					if !died { // this step is not one of this case
+						first.dead.Store(true)
+					}
+					before := s.times()
+					told := len(h.all())
+					r.reboot()
+					s.works()
+					r.a.SetHarnessBrain(NewHarnessBrain(s, "k", "agent", nil))
+					_ = r.a.Send(e) // the bus may hand it over again
+					for range 10 {
+						r.clock.advance(laneProbeMax)
+						time.Sleep(20 * time.Millisecond)
+					}
+					r.waitIdle()
+					again := s.times() - before
+					notes, _ := r.st.ListNotifications(20)
+					if again > 1 {
+						t.Errorf("run %d times after the restart", again)
+					}
+					if again == 0 && told == 0 && len(h.all()) == 0 && len(notes) == 0 {
+						t.Error("not run again, and nobody told")
+					}
+					if known := step != "in the turn" && step != "in the check"; unsure && known && again != 0 {
+						t.Error("it may have acted, and was run again")
+					}
+					t.Logf("died %v, again %d, told %d+%d, notes %d", died, again, told, len(h.all())-told, len(notes))
+				})
+			}
+		}
+	}
+}
+
+// dyingSession is a session whose process can die while it runs, or is asked.
+type dyingSession struct {
+	*timedOut
+	m *mortal
+}
+
+func (d *dyingSession) Send(ctx context.Context, a, b, p string) (HarnessTurn, error) {
+	if p == laneProbePrompt {
+		d.m.at("in the check")
+	} else {
+		d.m.at("in the turn")
+	}
+	return d.timedOut.Send(ctx, a, b, p)
+}
+
+// A late answer and the decision to run its message again come at the same
+// moment: exactly one of the two happens.
+func TestALateAnswerAndAnotherRunExcludeEachOther(t *testing.T) {
+	r, _ := timedOutRig(t, &timedOut{})
+	l := r.a.laneSet()
+	for i := range 2000 {
+		b := &turnBatch{id: fmt.Sprintf("batch-%d", i)}
+		var said atomic.Bool
+		late := r.a.lateReplyIn(turnInput{batch: b}, func() bool { return false }, func(t HarnessTurn) { said.Store(!t.Failed) })
+		var again bool
+		var wg sync.WaitGroup
+		wg.Go(func() { late(HarnessTurn{Available: true, Text: "the late answer"}) })
+		wg.Go(func() { again = l.toRunAgain(b) })
+		wg.Wait()
+		if said.Load() == again {
+			t.Fatalf("said %v, run again %v", said.Load(), again)
+		}
 	}
 }

@@ -295,6 +295,10 @@ func (a *Agent) lateReplyIn(in turnInput, answered func() bool, late func(Harnes
 		}
 		l.mu.Lock()
 		waits := b.waits
+		ends := !waits && !answered() && !t.TimedOut && (t.Available || strings.TrimSpace(t.Text) != "")
+		if ends { // with the look at waits: failedIdle decides under the same lock
+			b.ended = true
+		}
 		l.mu.Unlock()
 		if waits {
 			a.log.Info("a late answer is not said; its messages are to run again", zap.String("turn", b.id))
@@ -302,13 +306,10 @@ func (a *Agent) lateReplyIn(in turnInput, answered func() bool, late func(Harnes
 			late(t)
 			return
 		}
-		if answered() || t.TimedOut || (!t.Available && strings.TrimSpace(t.Text) == "") {
+		if !ends {
 			late(t)
 			return
 		}
-		l.mu.Lock()
-		b.ended = true
-		l.mu.Unlock()
 		d, was := l.closeOpen(b.id[:min(8, len(b.id))])
 		late(t)
 		if !was {
