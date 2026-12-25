@@ -313,6 +313,20 @@ func (rt *KarmaxRuntime) turnSource(run string) memory.Source {
 	return memory.Source{}
 }
 
+// turnReader is who one run of a session reads memory for now, false between
+// turns. It is the asker of turnSource but for a turn nobody outside had a word
+// in (agent.readingAs), and it gives no right but to read memory.
+func (rt *KarmaxRuntime) turnReader(run string) (memory.Asker, bool) {
+	if rt.harness == nil {
+		return memory.Asker{}, false
+	}
+	ctx := rt.harness.TurnContext(run)
+	if ctx == nil {
+		return memory.Asker{}, false
+	}
+	return memory.AskerFrom(ctx), true
+}
+
 // runActor is whom the record of live work knows one run of a session as, false
 // when that run is over.
 func (rt *KarmaxRuntime) runActor(run string) (work.Actor, bool) {
