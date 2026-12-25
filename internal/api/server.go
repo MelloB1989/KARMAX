@@ -64,6 +64,7 @@ type Server struct {
 	sessionActor   func(run string) (work.Actor, bool)
 	sessionTurn    func(sessiontoken.Bearer) context.Context
 	strictSessions bool
+	sessionReader  func(run string) (memory.Asker, bool)
 	onPaired       func(store.Device)
 	agents         *agent.Registry
 	store          *store.Store
@@ -467,6 +468,9 @@ type sessionCtxKey struct{}
 type apiSession struct {
 	who memory.Asker
 	by  work.Actor
+	// reads is whom it reads memory for, which may be more than who: see
+	// SetSessionReader.
+	reads memory.Asker
 }
 
 // SetSessionSource gives the server where the work of one of the supervisor's
@@ -475,6 +479,12 @@ type apiSession struct {
 func (s *Server) SetSessionSource(fn func(run string) memory.Source, strict bool) {
 	s.sessionSource, s.strictSessions = fn, strict
 }
+
+// SetSessionReader gives the server whom one run of a session reads memory for
+// now, false when no turn is on. It is for memory and the tools only: in the
+// record of live work the session stays whom its source says. Call it before the
+// server starts; without it the source says both.
+func (s *Server) SetSessionReader(fn func(run string) (memory.Asker, bool)) { s.sessionReader = fn }
 
 // SetSessionCircle gives the server whom one run of a session answers now, false
 // when that is not known. Call it before the server starts.
@@ -500,7 +510,13 @@ func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.C
 		from = s.sessionSource(b.Session)
 	}
 	is := apiSession{who: from.Asker()}
-	is.who.Strict = s.strictSessions
+	is.reads = is.who
+	if b.Source == nil && b.Session != "" && s.sessionReader != nil {
+		if who, ok := s.sessionReader(b.Session); ok {
+			is.reads = who
+		}
+	}
+	is.who.Strict, is.reads.Strict = s.strictSessions, s.strictSessions
 	if b.Session != "" && s.sessionActor != nil {
 		if by, ok := s.sessionActor(b.Session); ok {
 			is.by = by
@@ -536,7 +552,7 @@ func asker(ctx context.Context) memory.Asker {
 	case scopeFull, scopeDevice:
 		return memory.TheOperator
 	}
-	return sessionOf(ctx).who
+	return sessionOf(ctx).reads
 }
 
 // sessionOf is the session a request is from, zero for the operator's.

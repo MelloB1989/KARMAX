@@ -185,3 +185,20 @@ func TestNoSessionSeesOrUndoesAMark(t *testing.T) {
 		t.Errorf("the operator: %d %s, want no such mark", w.Code, w.Body)
 	}
 }
+
+// A turn may read memory for the operator and still be nobody in the record of
+// live work.
+func TestASessionsReaderIsForMemoryAlone(t *testing.T) {
+	srv := newWorkerServer(t)
+	srv.SetSessionSource(func(string) memory.Source { return memory.Source{Channel: "aws"} }, true)
+	srv.SetSessionReader(func(run string) (memory.Asker, bool) { return memory.TheOperator, run == "s-alarm" })
+	for run, reads := range map[string]bool{"s-alarm": true, "s-idle": false} {
+		ctx := srv.asSession(t.Context(), sessiontoken.Bearer{Session: run})
+		if got := asker(ctx); got.Operator != reads || !got.Strict {
+			t.Errorf("%s reads as %+v", run, got)
+		}
+		if sessionOf(ctx).who.Operator {
+			t.Errorf("%s has the operator's rights in the record of work", run)
+		}
+	}
+}

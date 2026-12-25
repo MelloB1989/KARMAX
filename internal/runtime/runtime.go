@@ -1358,6 +1358,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	toolscope.Set(toolscope.Rules{Config: cfg.ForOthers, Memory: uncut, People: peopleOn})
 	if apiSrv != nil {
 		apiSrv.SetSessionSource(rt.turnSource, strict)
+		apiSrv.SetSessionReader(rt.turnReader)
 		apiSrv.SetSessionActor(rt.runActor)
 		apiSrv.SetSessionTurn(rt.sessionTurn)
 		apiSrv.SetSessionCircle(rt.sessionCircle)

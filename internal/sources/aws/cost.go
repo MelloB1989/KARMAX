@@ -327,6 +327,8 @@ func (s *Source) spike(r reader, st costState, date string, soFar bool) (sources
 		URL:     "https://us-east-1.console.aws.amazon.com/costmanagement/home#/cost-explorer",
 		At:      s.now(),
 		Urgent:  true,
+		// Figures, dates and the names of the profile and the account.
+		NoOutsideText: true,
 		Data: map[string]any{
 			"kind": "spike", "profile": r.profile.Name, "account_id": r.account, "date": date, "so_far": soFar,
 			"amount": amount, "mean": mean, "factor": s.cfg.SpikeFactor, "floor": s.cfg.SpikeFloor, "unit": unit,
@@ -375,6 +377,8 @@ func (s *Source) dailySummary(r reader, st costState, now time.Time) (sources.Ev
 		Summary: summary,
 		URL:     "https://us-east-1.console.aws.amazon.com/costmanagement/home#/cost-explorer",
 		At:      now,
+		// Figures, dates and the names of the profile and the account.
+		NoOutsideText: true,
 		Data: map[string]any{
 			"kind": "summary", "profile": r.profile.Name, "account_id": r.account, "date": date,
 			"amount": amount, "mean": mean, "month_to_date": mtd, "unit": unit, "days": week,
@@ -418,6 +422,9 @@ func (s *Source) anomalyEvent(r reader, a Anomaly, now time.Time) sources.Event 
 		URL:     "https://us-east-1.console.aws.amazon.com/costmanagement/home#/anomaly-detection/overview",
 		At:      now,
 		Urgent:  a.Impact >= s.cfg.SpikeFloor,
+		// The dimension and the root causes may be the values of cost tags, which
+		// an application can take from its users.
+		NoOutsideText: false,
 		Data: map[string]any{
 			"kind": "detector", "profile": r.profile.Name, "account_id": r.account, "id": a.ID,
 			"start": a.Start, "end": a.End, "dimension": a.Dimension, "root_causes": a.RootCauses,
@@ -449,6 +456,8 @@ func (s *Source) budgetEvent(r reader, b Budget, n BudgetNotification, now time.
 		URL:     "https://us-east-1.console.aws.amazon.com/costmanagement/home#/budgets",
 		At:      now,
 		Urgent:  true,
+		// Besides figures only the budget's name, given in the account itself.
+		NoOutsideText: true,
 		Data: map[string]any{
 			"kind": "budget", "profile": r.profile.Name, "account_id": r.account, "budget": b.Name, "notification": n.Type,
 			"threshold": n.Threshold, "threshold_type": n.ThresholdType, "limit": b.Limit, "actual": b.Actual,

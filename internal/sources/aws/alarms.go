@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -317,10 +318,21 @@ func (s *Source) alarmEvent(r reader, t Transition, a *Alarm, urgent bool) sourc
 		Critical: urgent && t.To == "ALARM",
 		// One alarm in one account and region is one condition: a flap
 		// pages once, and its return to OK ends it.
-		Condition: fmt.Sprintf("aws-alarm/%s/%s/%s", r.account, r.region, t.Alarm),
-		Clears:    t.To == "OK",
-		Data:      data,
+		Condition:     fmt.Sprintf("aws-alarm/%s/%s/%s", r.account, r.region, t.Alarm),
+		Clears:        t.To == "OK",
+		NoOutsideText: a.noOutsideText(),
+		Data:          data,
 	}
+}
+
+// noOutsideText: an alarm's name, description, rule and metric are written in
+// the account itself, and its reason by CloudWatch from figures. Not so for a
+// query that groups: its reason may name the groups, whose values an
+// application can take from its users. A deleted alarm cannot be checked.
+func (a *Alarm) noOutsideText() bool {
+	return a != nil && !slices.ContainsFunc(a.Expressions, func(q string) bool {
+		return strings.Contains(strings.Join(strings.Fields(strings.ToUpper(q)), " "), "GROUP BY")
+	})
 }
 
 // describeMetric says what an alarm watches and where it trips.
