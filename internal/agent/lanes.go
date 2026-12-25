@@ -81,9 +81,10 @@ type laneStore interface {
 	EndTurnSend(id string, sent bool) error
 	TurnSends(batchID string) ([]store.TurnSend, error)
 	OtherSends(batchID string, since time.Time) ([]store.TurnSend, error)
-	BeginTurnRun(id, batchID string) error
+	BeginTurnRun(r store.TurnRun) error
 	EndTurnRun(id string) error
-	TurnRuns(since time.Time) ([]store.TurnRun, error)
+	CloseDeadTurnRuns(agentID, owner string) error
+	TurnRuns(since, leaseNow time.Time) ([]store.TurnRun, error)
 	LaneState(agentID string) (map[string]string, error)
 	SetLaneState(agentID, name, value string) error
 	LaneLeaseOf(agentID string) (store.LaneLease, bool, error)
@@ -1636,7 +1637,7 @@ func (l *lanes) readAnswer(b *turnBatch, took []string) error {
 		}
 	}
 	// The outbound record knows of sends made by any route.
-	rows, err := l.sentDuring(b.id, b.started)
+	rows, err := l.sentDuring(b.id, b.started) // a cut turn's calls are not all known: nothing is others' but by record
 	if err != nil {
 		return err
 	}
@@ -1837,8 +1838,6 @@ func (l *lanes) recordSend(b *turnBatch, channelID, chat, thread, content string
 	}
 }
 
-// leaveToLoad gives up an event that was on disk already while load has yet to
-// read it: load knows what turn it was in. It reports false once load is over.
 // acting writes down that a call that may act runs for a turn, or for
 // nobody, until the function it returns is called: what the call puts in the
 // record of messages is not another turn's (sentDuring).
@@ -1848,7 +1847,7 @@ func (l *lanes) acting(b *turnBatch) func() {
 		who = b.id
 	}
 	id := uuid.New().String()
-	if err := l.st.BeginTurnRun(id, who); err != nil {
+	if err := l.st.BeginTurnRun(store.TurnRun{ID: id, AgentID: l.a.def.ID, Owner: l.owner, BatchID: who}); err != nil {
 		l.log.Warn("could not record a call before it runs", zap.String("turn", who), zap.Error(err))
 		return func() {}
 	}
@@ -1860,6 +1859,8 @@ func (l *lanes) acting(b *turnBatch) func() {
 	}
 }
 
+// leaveToLoad gives up an event that was on disk already while load has yet to
+// read it: load knows what turn it was in. It reports false once load is over.
 func (l *lanes) leaveToLoad(w *waiting) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

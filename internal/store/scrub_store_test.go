@@ -111,6 +111,7 @@ var notScrubbed = map[string]string{
 	"selfcare_rows":              "names, ids, settings, counters or states",
 	"social_posts":               "the operator's own public posts",
 	"turn_batches":               "names, ids, settings, counters or states",
+	"turn_runs":                  "names, ids, settings, counters or states",
 	"voice_spend":                "names, ids, settings, counters or states",
 	"webhook_endpoints":          "names, ids, settings, counters or states",
 	"work_map":                   "names, ids, settings, counters or states",

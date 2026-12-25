@@ -144,6 +144,9 @@ func (l *lanes) lease() bool {
 				by.PID, by.Host, l.holder.pid, l.holder.host))
 	case l.leased:
 		l.refused = false
+		if err := l.st.CloseDeadTurnRuns(l.a.def.ID, l.owner); err != nil {
+			l.log.Warn("could not end the calls of a process that has ended", zap.Error(err))
+		}
 		l.renewStop = l.clock.AfterFunc(laneLeaseRenew, l.renew)
 	}
 	return held

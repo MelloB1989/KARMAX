@@ -73,7 +73,11 @@ func (l *lanes) whatItDid(b *turnBatch, started time.Time, older map[string]bool
 		}
 	}
 	made := &turnBatch{id: b.id, sends: did.Sent}
-	rows, err := l.sentDuring(b.id, started)
+	// Sure: every call it made is known, and none could send. A harness that
+	// may have done more than it says, or ran out of time, may have sent from
+	// its own shell, and that would be on record as nobody's.
+	sure := l.a.onlyRead(calls) && !errors.Is(cause, ErrMayHaveActed) && !errors.Is(cause, ErrRanOutOfTime)
+	rows, err := l.sentDuringBy(b.id, started, sure)
 	if err != nil {
 		did.Unread = true
 		return did, true
@@ -122,7 +126,15 @@ func (a *Agent) onlyRead(calls []karmahelper.ToolCallRecord) bool {
 
 // sentDuring is what is on record as sent since a turn began, by any route, but
 // for what other turns are on record as sending, and what is no agent's.
+//
+// A send that no turn has on record is the turn's, unless sure (the turn made
+// no call that could have sent it unseen) and only other sessions' calls ran
+// in its second: when in doubt, the turn sent it.
 func (l *lanes) sentDuring(batchID string, started time.Time) ([]store.StoredChannelMessage, error) {
+	return l.sentDuringBy(batchID, started, false)
+}
+
+func (l *lanes) sentDuringBy(batchID string, started time.Time, sure bool) ([]store.StoredChannelMessage, error) {
 	rows, err := l.a.store.ListOutboundSince(started, 50)
 	if err != nil {
 		return nil, err
@@ -141,9 +153,15 @@ func (l *lanes) sentDuring(batchID string, started time.Time) ([]store.StoredCha
 	}
 	// A send no turn has on record was written by a call: if only calls of
 	// others ran in its second, it is theirs, or nobody's.
-	runs, err := l.st.TurnRuns(started.Truncate(time.Second).Add(-time.Second))
-	if err != nil {
-		return nil, err
+	var runs []store.TurnRun
+	if sure {
+		leaseNow, err := l.leaseTime()
+		if err == nil {
+			runs, err = l.st.TurnRuns(started.Truncate(time.Second).Add(-time.Second), leaseNow)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	var out []store.StoredChannelMessage
 	for _, r := range rows {
