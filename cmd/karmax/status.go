@@ -116,7 +116,7 @@ func renderSystem(b *strings.Builder, res map[string]any) (trouble int, known bo
 		}
 	}
 	if jobs := asList(sys["finished_one_shots"]); len(jobs) > 0 {
-		fmt.Fprintf(b, "\njobs that already ran but repeat every year: %d (kept; remove the ones meant to run once)\n", len(jobs))
+		fmt.Fprintf(b, "\njobs that already ran but repeat every year: %d (end one with karmax scheduler retire <id>, keep one with karmax scheduler yearly <id>)\n", len(jobs))
 		for _, j := range jobs {
 			fmt.Fprintf(b, "  %s  %q  cron %s\n", asStr(j["id"]), asStr(j["name"]), asStr(j["cron"]))
 		}

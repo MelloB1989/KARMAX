@@ -143,13 +143,13 @@ FROM timers WHERE id = ?`, id)
 }
 
 // MarkTimerFired records that a timer went off; the guard makes a second
-// attempt a no-op.
+// attempt a no-op. One moved to a later time while it was going off stays armed.
 func (s *Store) MarkTimerFired(id string, at time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	res, err := s.exec(
-		`UPDATE timers SET fired_at = ? WHERE id = ? AND fired_at IS NULL`, at, id)
+		`UPDATE timers SET fired_at = ? WHERE id = ? AND fired_at IS NULL AND fire_at <= ?`, at, id, at)
 	if err != nil {
 		return false, err
 	}

@@ -19,6 +19,7 @@ type Scheduler struct {
 	// Hold reports a job that stays scheduled and does not run. Set before Start.
 	Hold func(ScheduledJob) bool
 
+	zone  *time.Location // the crons are read in it
 	cron  *cron.Cron
 	store *store.Store
 	bus   *bus.Log
@@ -34,6 +35,7 @@ type jobEntry struct {
 
 func New(s *store.Store, b *bus.Log, log *zap.Logger) *Scheduler {
 	return &Scheduler{
+		zone:  time.Local,
 		cron:  cron.New(cron.WithSeconds()),
 		store: s,
 		bus:   b,
@@ -121,6 +123,7 @@ func (s *Scheduler) AddJob(j ScheduledJob) error {
 		NextRun:  j.NextRun,
 		RunCount: j.RunCount,
 		CatchUp:  j.CatchUp,
+		Mark:     j.Mark,
 	})
 }
 
@@ -150,30 +153,15 @@ func (s *Scheduler) Start(ctx context.Context) error {
 			continue
 		}
 
-		var payload map[string]any
-		json.Unmarshal([]byte(sj.Payload), &payload)
-
-		j := ScheduledJob{
-			ID:       sj.ID,
-			Name:     sj.Name,
-			Cron:     sj.Cron,
-			AgentID:  sj.AgentID,
-			Payload:  payload,
-			Enabled:  sj.Enabled,
-			LastRun:  sj.LastRun,
-			NextRun:  sj.NextRun,
-			RunCount: sj.RunCount,
-			CatchUp:  sj.CatchUp,
-		}
-
+		j := fromStored(sj)
 		if err := s.AddJob(j); err != nil {
 			s.log.Error("failed to load job", zap.String("job", sj.Name), zap.Error(err))
 		}
 	}
 
+	s.RetireFinished()
 	s.cron.Start()
 	s.log.Info("scheduler started", zap.Int("jobs", len(s.jobs)))
-	s.reportFinishedOneShots()
 
 	go func() {
 		<-ctx.Done()
@@ -181,6 +169,24 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	}()
 
 	return nil
+}
+
+func fromStored(sj store.StoredJob) ScheduledJob {
+	var payload map[string]any
+	json.Unmarshal([]byte(sj.Payload), &payload)
+	return ScheduledJob{
+		ID:       sj.ID,
+		Name:     sj.Name,
+		Cron:     sj.Cron,
+		AgentID:  sj.AgentID,
+		Payload:  payload,
+		Enabled:  sj.Enabled,
+		LastRun:  sj.LastRun,
+		NextRun:  sj.NextRun,
+		RunCount: sj.RunCount,
+		CatchUp:  sj.CatchUp,
+		Mark:     sj.Mark,
+	}
 }
 
 func (s *Scheduler) Stop() {

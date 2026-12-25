@@ -1475,6 +1475,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	rt.startTaskRunner(ctx)
 	rt.tellNoLogin()
 	rt.startParked(ctx)
+	rt.startOneShots(ctx)
 
 	// Now that every agent has its API session, the harness can be given one
 	// to fall back to. Wired before this point, the fallback is nil and a
