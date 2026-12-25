@@ -44,7 +44,14 @@ func TestReview5SwitchOffIsAsTheBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	was, now := strings.Split(string(raw), "\n"), strings.Split(got, "\n")
+	base := string(raw)
+	for _, c := range review5Meant {
+		if n := strings.Count(base, c.was); n != 1 {
+			t.Fatalf("the base has %q %d times, want once", c.was, n)
+		}
+		base = strings.Replace(base, c.was, c.is, 1)
+	}
+	was, now := strings.Split(base, "\n"), strings.Split(got, "\n")
 	left := map[string]int{}
 	for _, l := range was {
 		left[l]++
@@ -61,6 +68,16 @@ func TestReview5SwitchOffIsAsTheBase(t *testing.T) {
 			t.Errorf("before: %s", l)
 		}
 	}
+}
+
+// review5Meant are the changes since that base that were meant, word for word.
+var review5Meant = []struct{ was, is string }{
+	// scheduler.add: a single run has its own field, and a cron on one date
+	// says that it is yearly.
+	{`Use this OR cron, not both."},"cron":`,
+		`Use this OR cron, not both."},"at":{"type":"string","description":"Run once at this time, RFC3339 with the offset, e.g. '2027-03-03T09:00:00+05:30'. Use this for a reminder on a date. Use this OR delay_minutes OR cron."},"cron":`},
+	{`Use this OR delay_minutes, not both."},"payload":`,
+		`Use this OR delay_minutes, not both. A cron that names one day of one month comes back every year: for a single run use at."},"yearly":{"type":"boolean","description":"Required with a cron that names one day of one month: true says that it is meant to come back every year (a birthday, a renewal)."},"payload":`},
 }
 
 func review5Dump(t *testing.T) string {
