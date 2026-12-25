@@ -141,7 +141,10 @@ func (h *circleHost) send(ctx context.Context, key, text, prompt string, c circl
 			text = strings.TrimRight(r, "\n") + "\n\n" + text
 		}
 	}
-	turn, err := h.sup.SendWith(ctx, ckey, circleKind, text, harness.Options{Confine: conf, SystemPrompt: prompt})
+	turn, err := h.sup.SendWith(ctx, ckey, circleKind, text, harness.Options{Confine: conf, SystemPrompt: prompt, OnWrite: writingFrom(ctx)})
+	if errors.Is(err, harness.ErrNothingWritten) {
+		turn.Unsure = false // the session never had this turn
+	}
 	return turn, true, err
 }
 
