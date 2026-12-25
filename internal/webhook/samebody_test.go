@@ -135,7 +135,7 @@ func TestAResendOfAnUnrecordedWebhookIsRecorded(t *testing.T) {
 }
 
 // What only a redelivery changes does not make another event.
-func TestARedeliveryWithNewTransportHeadersIsOneEvent(t *testing.T) {
+func TestAResendThatChangesOnlyTheConnectionIsOneEvent(t *testing.T) {
 	r := newSameBodyRig(t)
 	r.send("POST", "/once", "{}", "X-Event-Key", "push")
 	for name := range redeliveryHeaders {
