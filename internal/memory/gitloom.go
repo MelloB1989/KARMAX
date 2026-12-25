@@ -428,11 +428,14 @@ func foldOnto(existing *gitloom.StoredMemory, m gitloom.NewMemory, at time.Time,
 		}
 		return m, at, true
 	}
-	if endsExactly() && m.TTL != "" && endStands(existing.ExpiresAt, existing.OccurredAt, ttlExpiry(m.TTL, time.Now()), at) {
+	body := strings.TrimSpace(m.Content)
+	if end := ttlExpiry(m.TTL, wallNow()); endsExactly() && m.TTL != "" && endStands(existing.ExpiresAt, existing.OccurredAt, end, at) &&
+		// What is new here is no older telling of what the document says, and
+		// must not be over before it was told to.
+		(len(was) > 0 || !end.After(existing.ExpiresAt) || saidWithin(existing.Content, body, src)) {
 		m.TTL = ""
 	}
-	body := strings.TrimSpace(m.Content)
-	if endsExactly() && m.TTL != "" && endsSooner(existing.Content, existing.ExpiresAt, ttlExpiry(m.TTL, time.Now()), append(textsOf(body), was...)) {
+	if endsExactly() && m.TTL != "" && endsSooner(existing.Content, existing.ExpiresAt, ttlExpiry(m.TTL, wallNow()), append(textsOf(body), was...)) {
 		m.TTL = ""
 	}
 	ownTTL := m.TTL
@@ -544,8 +547,11 @@ func endsExactly() bool {
 	return on || CaptureFromEnv() || FactsFromEnv() != FactsOff
 }
 
+// wallNow is the time that ends are counted by; a test may have another.
+var wallNow = time.Now
+
 // hasEnded reports an end that is past, where ends are exact.
-func hasEnded(end time.Time) bool { return !end.IsZero() && endsExactly() && !end.After(time.Now()) }
+func hasEnded(end time.Time) bool { return !end.IsZero() && endsExactly() && !end.After(wallNow()) }
 
 func (e MemoryEntry) over() bool { return e.ExpiresAt != nil && hasEnded(*e.ExpiresAt) }
 
@@ -575,14 +581,14 @@ func endsSooner(doc string, has, end time.Time, texts []string) bool {
 }
 
 // staysFor reports an end that forGood gave: too far off to be one.
-func staysFor(end time.Time) bool { return end.IsZero() || time.Until(end) > 50*365*24*time.Hour }
+func staysFor(end time.Time) bool { return end.IsZero() || end.Sub(wallNow()) > 50*365*24*time.Hour }
 
 // sameEnd reports a TTL that would end a memory when it ends already.
 func sameEnd(ttl string, expires time.Time) bool {
 	if !endsExactly() {
 		return ttl == ttlLeft(expires)
 	}
-	return oneEnd(expires, ttlExpiry(ttl, time.Now()))
+	return oneEnd(expires, ttlExpiry(ttl, wallNow()))
 }
 
 // ttlLeft restates an expiry as a TTL: the whole days left, rounded up, and
@@ -592,7 +598,7 @@ func ttlLeft(expires time.Time) string {
 	if expires.IsZero() {
 		return ""
 	}
-	left := time.Until(expires)
+	left := expires.Sub(wallNow())
 	if endsExactly() {
 		return ttlOf(left)
 	}

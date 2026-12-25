@@ -39,12 +39,14 @@ func TestZCorrectedTwiceBeforeItLands(t *testing.T) {
 
 // Answers whose standing and end change, with loss and lag, facts on.
 func TestZAnswerSim(t *testing.T) {
+	t.Cleanup(func() { wallNow = time.Now })
 	live(t)
 	t.Setenv("KARMAX_MEMORY_FACTS", "on")
 	for seed := range int64(25) {
 		rnd := rand.New(rand.NewSource(seed))
 		l := newTrue(t)
 		faults := true
+		wallNow = l.r.clock.now // hours pass here, and ends are counted by it
 		l.held = true
 		l.lose = func() bool { return faults && rnd.Intn(6) == 0 }
 		l.fail = func() int {

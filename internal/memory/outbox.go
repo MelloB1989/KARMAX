@@ -47,7 +47,10 @@ const (
 	// keepDone is how long a finished row stays, to answer "did it land".
 	keepDone  = 7 * 24 * time.Hour
 	stuckTime = time.Hour
-	dueBatch  = 1000 // of one namespace
+	// stuckRow is how long one write may be lost again and again while others
+	// arrive.
+	stuckRow = 24 * time.Hour
+	dueBatch = 1000 // of one namespace
 	// aloneAfter is how many times a document is refused with a fault of the
 	// store before its rows are sent one by one, to find the one it chokes on.
 	aloneAfter = 3
@@ -521,7 +524,7 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 		}
 		m := ToGitLoom(r.entry, path, nil)
 		if r.Kind == rowAnswer {
-			got := asStored(m, EventTime(r.entry), time.Now())
+			got := asStored(m, EventTime(r.entry), wallNow())
 			doc, supersedes = &got, r.entry.Supersedes
 			continue
 		}
@@ -534,7 +537,7 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 			m.Tags, m.Cues, m.Confidence = nil, nil, 0
 			if doc != nil {
 				merged, occurred := foldEdit(doc, m, r, loc)
-				got := asStored(merged, occurred, time.Now())
+				got := asStored(merged, occurred, wallNow())
 				doc = &got
 				continue
 			}
@@ -543,10 +546,10 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 		var got gitloom.StoredMemory
 		if doc == nil {
 			m.Tags = settleAudience(m.Tags, nil, r.entry.Source)
-			got = asStored(m, at, time.Now())
+			got = asStored(m, at, wallNow())
 		} else {
 			merged, occurred, _ := foldOnto(doc, m, at, loc, r.was, r.entry.Source)
-			got = asStored(merged, occurred, time.Now())
+			got = asStored(merged, occurred, wallNow())
 		}
 		doc = &got
 	}
@@ -865,7 +868,10 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 		switch {
 		case finished:
 			if r.Status == store.OutboxPosted {
-				l.arrived(o.now())
+				if !l.right[r.ID] {
+					l.arrived(o.now())
+				}
+				delete(l.right, r.ID)
 				delete(l.changed, r.ID)
 				delete(l.with, r.Path)
 			}
@@ -882,6 +888,12 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 			// the store shows right is not failing, whatever it took.
 			look := r.Status == store.OutboxPending || r.NextAt <= now
 			if look {
+				if r.Status == store.OutboxPosted && !l.right[r.ID] {
+					// A removal is saved an hour later, and arrived all the
+					// same. Later looks at it tell of no other arrival.
+					l.right[r.ID] = true
+					l.arrived(o.now())
+				}
 				r.Status = store.OutboxPosted
 				r.Attempts++
 				r.NextAt = o.now().Add(tries(r.Attempts)).UnixMilli()
@@ -988,7 +1000,7 @@ func holdsAnswer(raw *gitloom.StoredMemory, rows []row, loc *time.Location) bool
 		// What is sent is made here as it is for sending, so that there is one
 		// rule for what a document's end and tags are. Its TTL is what is left
 		// by the real clock: see ttlLeft.
-		now := time.Now()
+		now := wallNow()
 		m, occurred := foldRows(raw, rows[0].Path, rows[:n], loc)
 		if endsExactly() {
 			occurred = endAsTold(&m, occurred, now)
@@ -1464,12 +1476,25 @@ func (o *outbox) place(ctx context.Context, g *gitloomBackend, due store.MemoryO
 	return o.failed(rows, fmt.Errorf("%s has %d full parts; refusing to start another", r.Path, maxLogParts))
 }
 
-// tidy tells of a write stuck for an hour, once an hour, and drops old rows.
+// tidy tells, once an hour, of a store that has taken nothing for an hour, or
+// of a write that is stuck for a day while others arrive, and drops old rows.
 func (o *outbox) tidy(now time.Time) {
-	if _, _, failing, _, err := o.db.MemoryOutboxCounts(); err == nil && failing > 0 && now.Sub(time.UnixMilli(failing)) >= stuckTime && now.Sub(o.toldAt) >= stuckTime {
-		o.toldAt = now
-		o.log.Error("memory: writes have not reached GitLoom for over an hour", zap.Time("since", time.UnixMilli(failing)))
-		o.tellOnce("Writes to GitLoom have not arrived for over an hour")
+	if _, _, failing, _, err := o.db.MemoryOutboxCounts(); err == nil && failing > 0 && now.Sub(o.toldAt) >= stuckTime {
+		since := time.UnixMilli(failing)
+		var seen time.Time
+		for _, l := range o.lanes {
+			seen = laterOf(seen, l.seen)
+		}
+		switch stuck := now.Sub(since); {
+		case stuck >= stuckTime && now.Sub(seen) >= stuckTime:
+			o.toldAt = now
+			o.log.Error("memory: writes have not reached GitLoom for over an hour", zap.Time("since", since))
+			o.tellOnce("Writes to GitLoom have not arrived for over an hour")
+		case stuck >= stuckRow:
+			o.toldAt = now
+			o.log.Error("memory: a write has not reached GitLoom for over a day, though others do", zap.Time("since", since))
+			o.tellOnce("A change to memory has not arrived at GitLoom for over a day, though others do")
+		}
 	}
 	if now.Sub(o.pruned) >= time.Hour {
 		o.pruned = now

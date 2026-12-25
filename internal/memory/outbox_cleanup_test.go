@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -62,6 +63,44 @@ func TestARowTheStoreShowsRightIsNotFailing(t *testing.T) {
 	}
 }
 
+// A store that takes writes and applies none is an outage, whatever arrived
+// before it and is still being looked at.
+func TestAStoreThatAppliesNothingIsToldOf(t *testing.T) {
+	live(t)
+	l := newTrue(t)
+	r := l.r
+	core, logs := observer.New(zap.ErrorLevel)
+	r.o.log = zap.New(core)
+	remove := func(i int) {
+		p := fmt.Sprintf("facts/context/old-%d.md", i)
+		l.mu.Lock()
+		l.docs[p] = &tdoc{content: kestrel}
+		l.mu.Unlock()
+		if _, err := r.o.queue("test-ns", "test", rowFact, p, MemoryEntry{ID: p}, []string{kestrel}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 20 {
+		remove(i)
+		r.pass()
+		r.clock.advance(3 * time.Minute)
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("told while all went well: %v", logs.All())
+	}
+	l.lose = func() bool { return true }
+	remove(99)
+	for i := range 120 {
+		r.pass()
+		r.clock.advance(time.Minute)
+		if logs.Len() > 0 {
+			t.Logf("told after %d minutes", i)
+			return
+		}
+	}
+	t.Error("nothing arrived for two hours, and nobody was told")
+}
+
 // bulkLoom is a GitLoom on a clock of its own: every call takes time, a write
 // is applied later, one after the other, and a path that was removed is not
 // removed again within 5 minutes.
@@ -78,11 +117,15 @@ type bulkLoom struct {
 	forgets   int
 	lost      int
 	dropped   int
+	sunk      int // forgets refused whole over a path that is not there
 	worstLag  time.Duration
 	during    func()            // called while a request is under way
 	onWrite   func(path string) // called for each document accepted
 	cancelAt  int
 	cancelNow func()
+	looks     map[string]int // GETs by path
+	beside    bool           // what asks does so while the outbox works, and takes none of its time
+	trace     func(format string, args ...any)
 }
 
 type bulkJob struct {
@@ -126,7 +169,9 @@ func (l *bulkLoom) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 	if q.Method != http.MethodGet {
 		took = time.Second
 	}
-	l.clock.advance(took)
+	if !l.beside {
+		l.clock.advance(took)
+	}
 	if l.during != nil {
 		l.during()
 	}
@@ -147,6 +192,9 @@ func (l *bulkLoom) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 		}
 		_ = decodeJSON(q, &body)
 		l.writes++
+		if l.trace != nil {
+			l.trace("write %d docs, first %s", len(body.Memories), body.Memories[0].Path)
+		}
 		upd := l.clock.now().Unix()
 		docs := map[string]*tdoc{}
 		for _, m := range body.Memories {
@@ -176,6 +224,9 @@ func (l *bulkLoom) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 		writeJSON(w, map[string]any{"written": len(docs)})
 	case q.Method == http.MethodDelete:
 		l.forgets++
+		if l.trace != nil {
+			l.trace("forget %d paths, first %.40s", strings.Count(path, ",")+1, path)
+		}
 		now := l.clock.now()
 		var gone []string
 		for _, p := range strings.Split(path, ",") {
@@ -187,6 +238,13 @@ func (l *bulkLoom) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 			gone = append(gone, p)
 		}
 		l.later(func() {
+			// All or nothing, as GitLoom's engine.Forget.
+			for _, p := range gone {
+				if l.docs[p] == nil {
+					l.sunk++
+					return
+				}
+			}
 			for _, p := range gone {
 				delete(l.docs, p)
 			}
@@ -197,6 +255,9 @@ func (l *bulkLoom) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 		writeJSON(w, map[string]any{"status": "accepted"})
 	case strings.HasPrefix(q.URL.Path, "/v1/memories"):
 		l.gets++
+		if l.looks != nil {
+			l.looks[path]++
+		}
 		file, slug, section := strings.Cut(path, "#")
 		d, content := l.docs[file], ""
 		if d != nil {
@@ -236,6 +297,11 @@ func TestACleanUpLeavesRoomForOrdinaryWrites(t *testing.T) {
 	if os.Getenv("KARMAX_TRIAL") != "" {
 		scale = 1
 	}
+	limit := 24 * time.Hour
+	if d, err := time.ParseDuration(os.Getenv("KARMAX_TRIAL_STOP")); err == nil {
+		limit = d // for a profile of the busy part
+	}
+	feed, _ := strconv.Atoi(os.Getenv("KARMAX_TRIAL_FEED"))
 	const sections = 50
 	single, many := 6400/scale, 100/scale
 	r := newOutRig(t)
@@ -294,6 +360,20 @@ func TestACleanUpLeavesRoomForOrdinaryWrites(t *testing.T) {
 		r.o.notify = func(a, b string) { told++; t.Logf("told: %s: %s", a, b) }
 	}
 	ready()
+	if os.Getenv("KARMAX_TRIAL_TRACE") != "" {
+		t0 := r.clock.now()
+		l.looks = map[string]int{}
+		l.trace = func(f string, a ...any) {
+			fmt.Fprintf(os.Stderr, "%8.0fs %s\n", r.clock.now().Sub(t0).Seconds(), fmt.Sprintf(f, a...))
+		}
+		defer func() {
+			n := map[int]int{}
+			for _, c := range l.looks {
+				n[c]++
+			}
+			fmt.Fprintln(os.Stderr, "documents by GETs:", n)
+		}()
+	}
 
 	// KARMAX's ordinary writes go on, about one every two minutes.
 	queuedAt, waited, slowest := map[string]time.Time{}, []time.Duration{}, ""
@@ -347,6 +427,13 @@ func TestACleanUpLeavesRoomForOrdinaryWrites(t *testing.T) {
 			t.Fatalf("%+v: %v", o, err)
 		}
 	}
+	count := func() int {
+		n, refused, _, _, err := r.db.MemoryOutboxCounts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n + refused
+	}
 	size := func() (rows int, bytes int64) {
 		held, err := r.db.HeldMemory("test-ns")
 		if err != nil {
@@ -362,13 +449,21 @@ func TestACleanUpLeavesRoomForOrdinaryWrites(t *testing.T) {
 	most, mostBytes, restarted, passes := 0, int64(0), false, 0
 	wall := time.Now()
 	last := r.clock.now()
-	for r.clock.now().Sub(start) < 24*time.Hour {
-		// As many as the reads of that time allow, in one go.
-		share := max(1, int(r.clock.now().Sub(last)/(80*time.Millisecond)))
+	for r.clock.now().Sub(start) < limit {
+		// As many as the two reads of each allow in that time. They are handed
+		// over while the outbox works, so they take none of its own.
+		share := max(1, int(r.clock.now().Sub(last)/(160*time.Millisecond)))
 		last = r.clock.now()
 		during, ahead := l.during, r.clock.now()
-		l.during = nil
+		l.during, l.beside = nil, true
 		c := cpu()
+		if feed > 0 { // no more than that wait to be sent
+			waiting, err := r.db.WaitingMemory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			share = min(share, max(0, feed-waiting))
+		}
 		for range min(share, len(ops)) {
 			hand(ops[0])
 			ops = ops[1:]
@@ -377,9 +472,9 @@ func TestACleanUpLeavesRoomForOrdinaryWrites(t *testing.T) {
 			}
 		}
 		handCPU += cpu() - c
-		l.during = during
-		if rows, b := size(); rows > most {
-			most, mostBytes = rows, b
+		l.during, l.beside = during, false
+		if rows := count(); rows > most+most/20 {
+			most, mostBytes = size()
 		}
 		if !restarted && l.writes+l.forgets > 40/scale {
 			// It stops in the middle of a request.
@@ -402,18 +497,18 @@ func TestACleanUpLeavesRoomForOrdinaryWrites(t *testing.T) {
 		passes++
 		r.clock.advance(min(max(next, time.Second), 5*time.Second))
 		l.apply()
-		if rows, _ := size(); rows == 0 && len(ops) == 0 && len(l.jobs) == 0 {
+		if rows := count(); rows == 0 && len(ops) == 0 && len(l.jobs) == 0 {
 			lastSaved = r.clock.now().Sub(start)
 			break
 		}
 		if busy && len(ops) == 0 {
-			if left, _ := size(); left < most/20 {
+			if count() < most/20 {
 				busy = false // the rest of it is only looks
 			}
 		}
 	}
 
-	rows, _ := size()
+	rows := count()
 	wrong := 0
 	for p, facts := range want {
 		d, have := l.docs[p], map[string]bool{}
@@ -441,9 +536,9 @@ func TestACleanUpLeavesRoomForOrdinaryWrites(t *testing.T) {
 	}
 	t.Logf("all saved after %v, handed over in %v; %d write and %d forget requests, %d GETs; %d passes, %v real",
 		lastSaved.Round(time.Second), handedFor.Round(time.Second), l.writes, l.forgets, l.gets, passes, time.Since(wall).Round(time.Second))
-	t.Logf("ordinary: %d, slowest %v (%s), mean %v; CPU handing over %v, sending %v (with the fake store's); at most %d rows, %d KB; lost %d, dropped %d, the store at most %v behind",
+	t.Logf("ordinary: %d, slowest %v (%s), mean %v; CPU handing over %v, sending %v (with the fake store's); at most %d rows, %d KB; lost %d, dropped %d, sunk %d, the store at most %v behind",
 		len(waited), slowestOf(waited).Round(time.Second), slowest, (sum / time.Duration(max(1, len(waited)))).Round(time.Second),
-		handCPU.Round(time.Millisecond), passCPU.Round(time.Millisecond), most, mostBytes>>10, l.lost, l.dropped, l.worstLag)
+		handCPU.Round(time.Millisecond), passCPU.Round(time.Millisecond), most, mostBytes>>10, l.lost, l.dropped, l.sunk, l.worstLag)
 	if rows != 0 || len(queuedAt) != 0 || !restarted {
 		t.Errorf("%d rows left, %d ordinary writes never sent, restarted %v", rows, len(queuedAt), restarted)
 	}
