@@ -87,7 +87,7 @@ func TestReviewLanes9ALateErrorHasNotFinished(t *testing.T) {
 	}
 	r.send(says(operatorChat, "do it"))
 	r.waitIdle()
-	if ps := s.turns(); !strings.Contains(ps[len(ps)-1], "Open, with the id") {
+	if ps := s.turns(); !strings.Contains(ps[len(ps)-1], "The open one above") {
 		t.Errorf("no longer open, though it never finished:\n%s", ps[len(ps)-1])
 	}
 }

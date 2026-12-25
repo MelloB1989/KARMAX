@@ -1,16 +1,20 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/policy/attention"
+	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/sources"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
@@ -313,9 +317,79 @@ func eventHeadline(evt bus.Event) string {
 		}
 	}
 	if route, _ := evt.Payload["route"].(string); route != "" {
+		// Not the body's own words: the operator's rules match on this line, and
+		// a sender must not page or mute with them (askedIn quotes them).
 		return string(evt.Kind) + " " + route
 	}
 	return string(evt.Kind)
+}
+
+// webhookAbout is what a webhook's body says it is about, in a few words: its
+// subject, title, task or the like when it is JSON, else its first line.
+// Secrets in it are masked, and it has no quotation marks that could end the
+// ones it is put in.
+func webhookAbout(body any) string {
+	raw, _ := body.(string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	about := ""
+	var obj map[string]any
+	if json.Unmarshal([]byte(raw), &obj) == nil {
+		about = aboutIn(obj, 2)
+	} else if !strings.HasPrefix(raw, "{") && !strings.HasPrefix(raw, "[") {
+		for _, line := range strings.Split(raw, "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				about = line
+				break
+			}
+		}
+	}
+	// Made plain first: a character nobody sees must not hide a secret.
+	about = strings.Map(func(r rune) rune {
+		if r == '"' || unicode.In(r, unicode.Quotation_Mark) {
+			return '\''
+		}
+		return r
+	}, safety.Mask(comms.Plain(about)))
+	return firstWords(strings.Join(strings.Fields(about), " "), 10)
+}
+
+// webhookAboutKeys are the fields a body's subject is looked for in, in order.
+var webhookAboutKeys = []string{"subject", "title", "task", "summary", "name", "message", "text", "description"}
+
+// aboutIn finds the first of webhookAboutKeys that holds words, in obj or, up
+// to depth levels down, in what it holds.
+func aboutIn(obj map[string]any, depth int) string {
+	for _, k := range webhookAboutKeys {
+		if s, _ := obj[k].(string); strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	if depth == 0 {
+		return ""
+	}
+	for _, k := range webhookAboutKeys {
+		if in, ok := obj[k].(map[string]any); ok {
+			if s := aboutIn(in, depth-1); s != "" {
+				return s
+			}
+		}
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if in, ok := obj[k].(map[string]any); ok {
+			if s := aboutIn(in, depth-1); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
 }
 
 // sentSince lists what went to other people since the turn began, once each,

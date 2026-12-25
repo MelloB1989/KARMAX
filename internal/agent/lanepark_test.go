@@ -121,8 +121,10 @@ func TestParkedNewsOutlivesARestartOnce(t *testing.T) {
 	r.rebootStopped()
 	eventually(t, "the parked news is taken back after the restart", func() bool { return r.parked() == 0 })
 	r.waitIdle()
-	if n := strings.Count(strings.Join(r.session.turns(), "\n"), "server is down"); n != 1 {
-		t.Errorf("after a restart the parked outage was read %d times", n)
+	all := strings.Join(r.session.turns(), "\n")
+	// A turn of the news before it may also show it under "What came after".
+	if n := strings.Count(all, "Detail: the payment server is down"); n != 1 {
+		t.Errorf("after a restart the parked outage was read %d times:\n%s", n, all)
 	}
 }
 

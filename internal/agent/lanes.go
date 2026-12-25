@@ -110,6 +110,7 @@ func (wallClock) AfterFunc(d time.Duration, f func()) func() {
 
 // waiting is one event in a lane.
 type waiting struct {
+	id         string // evt.ID, which screening leaves as it is: read without mu
 	evt        bus.Event
 	lane, item string
 	// party is whose words it carries and with what rights: only events of
@@ -424,13 +425,13 @@ func (l *lanes) newWaiting(e bus.Event, at time.Time) *waiting {
 	if c, on := l.a.turnCircle(e); on {
 		whose = circleKey(c)
 	}
-	return &waiting{evt: e, lane: laneKey(e), at: at, party: l.a.partyOf(e), circle: whose, alone: runsAlone(e),
+	return &waiting{id: e.ID, evt: e, lane: laneKey(e), at: at, party: l.a.partyOf(e), circle: whose, alone: runsAlone(e),
 		operator: l.a.isOperatorMessage(e), urgent: turnIsUrgent(e, l.a.operatingPolicy())}
 }
 
 func (w *waiting) row(agentID string) store.LaneEvent {
 	raw, _ := json.Marshal(w.evt)
-	return store.LaneEvent{EventID: w.evt.ID, AgentID: agentID, Lane: w.lane, Item: w.item, Pos: w.pos,
+	return store.LaneEvent{EventID: w.id, AgentID: agentID, Lane: w.lane, Item: w.item, Pos: w.pos,
 		EventJSON: string(raw), Screened: w.screened, CreatedAt: w.at}
 }
 
@@ -1017,7 +1018,7 @@ func (l *lanes) letGo(b *turnBatch) {
 func (l *lanes) record(b *turnBatch) {
 	row := store.TurnBatch{ID: b.id, AgentID: l.a.def.ID, StartedAt: b.started}
 	for _, w := range b.events {
-		row.EventIDs = append(row.EventIDs, w.evt.ID)
+		row.EventIDs = append(row.EventIDs, w.id)
 	}
 	for _, q := range b.lanes {
 		row.Lanes = append(row.Lanes, q.key)
@@ -1104,7 +1105,7 @@ func (l *lanes) settle(w *waiting, status, why string) {
 		if err := l.saveWaiting(w); err != nil {
 			return err
 		}
-		if err := l.st.CloseLaneEvent(w.evt.ID, status, why); err != nil {
+		if err := l.st.CloseLaneEvent(w.id, status, why); err != nil {
 			return err
 		}
 		l.forget(w)
@@ -1112,7 +1113,7 @@ func (l *lanes) settle(w *waiting, status, why string) {
 		return nil
 	}
 	if err := done(); err != nil {
-		l.log.Warn("could not close an event; it is tried again", zap.String("event", w.evt.ID), zap.Error(err))
+		l.log.Warn("could not close an event; it is tried again", zap.String("event", w.id), zap.Error(err))
 		l.owe(done)
 	}
 }
@@ -1121,7 +1122,7 @@ func (l *lanes) settle(w *waiting, status, why string) {
 func (l *lanes) forget(ws ...*waiting) {
 	l.mu.Lock()
 	for _, w := range ws {
-		delete(l.known, w.evt.ID)
+		delete(l.known, w.id)
 	}
 	l.mu.Unlock()
 }
@@ -1375,14 +1376,14 @@ func (l *lanes) takeUp(left *leftOver, hold bool) {
 	l.tellCut(cut)
 	seen := map[string]bool{}
 	for _, w := range left.stale {
-		seen[w.evt.ID] = true
+		seen[w.id] = true
 	}
 	var early []*waiting
 	defer func() {
 		l.countParked()
 		for _, w := range early { // on disk before, and not open now: accept knows whether it is over
 			if err := l.accept(w.evt); err != nil {
-				l.log.Warn("could not take up an event again", zap.String("event", w.evt.ID), zap.Error(err))
+				l.log.Warn("could not take up an event again", zap.String("event", w.id), zap.Error(err))
 			}
 		}
 	}()
@@ -1390,10 +1391,10 @@ func (l *lanes) takeUp(left *leftOver, hold bool) {
 	defer l.mu.Unlock()
 	hold = hold && !l.released
 	for _, w := range left.events {
-		seen[w.evt.ID] = true
+		seen[w.id] = true
 		l.lastPos = max(l.lastPos, w.pos)
-		if !placed[left.inBatch[w.evt.ID]] && l.known[w.evt.ID] == nil && !l.mine[w.evt.ID] {
-			l.known[w.evt.ID] = w
+		if !placed[left.inBatch[w.id]] && l.known[w.id] == nil && !l.mine[w.id] {
+			l.known[w.id] = w
 			l.enqueue(w)
 		}
 		if q := l.queues[w.lane]; q != nil {
@@ -1401,7 +1402,7 @@ func (l *lanes) takeUp(left *leftOver, hold bool) {
 		}
 	}
 	for _, w := range l.early {
-		if !seen[w.evt.ID] && l.known[w.evt.ID] == nil {
+		if !seen[w.id] && l.known[w.id] == nil {
 			early = append(early, w)
 		}
 	}
@@ -1495,7 +1496,7 @@ func (l *lanes) recover(b *turnBatch) (cut string) {
 		}
 		l.mu.Lock()
 		for _, w := range b.events {
-			l.known[w.evt.ID] = w
+			l.known[w.id] = w
 			l.enqueue(w)
 		}
 		l.mu.Unlock()
@@ -1503,7 +1504,7 @@ func (l *lanes) recover(b *turnBatch) (cut string) {
 	case starts >= laneMaxStarts:
 		w := b.events[0]
 		why := fmt.Sprintf("abandoned after %d turns that never ended", starts)
-		l.log.Error("giving up on an event that keeps ending the process", zap.String("event", w.evt.ID), zap.String("kind", string(w.evt.Kind)))
+		l.log.Error("giving up on an event that keeps ending the process", zap.String("event", w.id), zap.String("kind", string(w.evt.Kind)))
 		l.finish(b, store.LaneDead, why)
 		builtin.PushAppNotification(l.a.store, l.a.def.ID, "abandoned", "A task was abandoned",
 			fmt.Sprintf("%s: KARMAX stopped %d times while working on it, and will not try again.", eventHeadline(w.evt), starts))
@@ -1513,7 +1514,7 @@ func (l *lanes) recover(b *turnBatch) (cut string) {
 	defer l.mu.Unlock()
 	seen := map[string]bool{}
 	for _, w := range b.events {
-		l.known[w.evt.ID] = w
+		l.known[w.id] = w
 		if seen[w.lane] {
 			continue
 		}
@@ -1785,7 +1786,7 @@ func (l *lanes) leaveToLoad(w *waiting) bool {
 	if !l.unread {
 		return false
 	}
-	delete(l.known, w.evt.ID)
+	delete(l.known, w.id)
 	l.early = append(l.early, w)
 	return true
 }
