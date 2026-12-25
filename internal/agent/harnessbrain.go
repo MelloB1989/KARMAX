@@ -207,11 +207,10 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		}
 		text, calls, fell := h.fallback.ProcessMessageWithheld(ctx, userMessage, lent, withhold)
 		// What the harness may have done stands, whatever the fallback failed of.
-		if fell != nil && turn.Unsure {
+		// Not ErrRanOutOfTime for one that ran out of time: its session was ended
+		// with it, so nothing goes on with the message, which waits for the model.
+		if fell != nil && (turn.Unsure || turn.TimedOut) {
 			fell = &unsureError{fell}
-		}
-		if fell != nil && turn.TimedOut {
-			fell = fmt.Errorf("%w: %w", ErrRanOutOfTime, fell)
 		}
 		return text, calls, fell
 	}
