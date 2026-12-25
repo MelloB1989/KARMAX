@@ -55,7 +55,7 @@ func rows(t *testing.T, rt *KarmaxRuntime, table string) int {
 
 func TestSelfcareOffIsOff(t *testing.T) {
 	t.Setenv("KARMAX_WORK", "on")
-	for _, v := range []string{"", "0", "true", "on"} {
+	for _, v := range []string{"", "0", "off", "false", "No", "maybe"} {
 		t.Setenv("KARMAX_SELFCHECK", v)
 		rt := selfcareRuntime(t)
 		rt.startSelfcare(context.Background())
