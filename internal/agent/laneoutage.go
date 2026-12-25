@@ -56,14 +56,6 @@ var errHeld = errors.New("waits for the model")
 // failedIdle decides what becomes of a turn that failed having done nothing.
 func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started time.Time, cause error) error {
 	a := l.a
-	if errors.Is(cause, ErrRanOutOfTime) {
-		// Its session goes on with it, and what it ends with comes as a late
-		// reply (lateReplyIn): held back or tried in parts, it would be done
-		// twice, and asking the busy session whether the model is up says no.
-		a.log.Error("event handling failed", zap.Error(cause))
-		a.afterFailedTurn(in, lead, started, cause)
-		return cause
-	}
 	l.mu.Lock()
 	down := l.out != nil && !l.out.ByTurns
 	l.mu.Unlock()
@@ -78,6 +70,13 @@ func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started t
 			down = true
 		}
 	}
+	l.mu.Lock()
+	ended := b.ended // since it failed: its answer was said
+	b.waits = !ended
+	l.mu.Unlock()
+	if ended {
+		return nil
+	}
 	if down {
 		l.holdBack(b)
 		l.tellDown()
@@ -86,6 +85,24 @@ func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started t
 	}
 	if len(b.sends) == 0 && (l.withoutTheRest(b, cause) || l.inHalves(b, cause)) {
 		return errInParts
+	}
+	l.mu.Lock()
+	b.waits = false
+	l.mu.Unlock()
+	if errors.Is(cause, ErrRanOutOfTime) {
+		// The model works, and the turn is longer than its time: run again it
+		// would run out again. Its session is ended, so whoever sent it, the
+		// operator hears of it here or nowhere.
+		a.log.Error("event handling failed", zap.Error(cause))
+		if a.isOperatorMessage(lead) {
+			a.afterFailedTurn(in, lead, started, cause)
+			return cause
+		}
+		did, left := l.aboutTurn(b, started, cause), a.leftLines(in.events)
+		l.leaveOpen(b, did, left)
+		l.remember(b, did)
+		l.tellActed(in, lead, ranOutNotice(rootCause(cause), left))
+		return cause
 	}
 	l.mu.Lock()
 	l.lone++
@@ -108,6 +125,13 @@ func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started t
 		l.armProbe()
 	}
 	return cause
+}
+
+// ranOutNotice is what the operator hears of a turn over something that came in
+// which did nothing in the time it had.
+func ranOutNotice(why string, left []string) string {
+	return "I couldn't finish something that came in: " + why + ".\nNothing was done, and it is not tried again on its own:\n• " +
+		strings.Join(left, "\n• ") + "\nSay \"do it\" and I'll handle it."
 }
 
 // goDown notes that turns stopped working.

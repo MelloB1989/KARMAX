@@ -218,6 +218,9 @@ type turnBatch struct {
 	reading bool
 	// ended: it finished after it was given up. Held under mu.
 	ended bool
+	// waits: its events were put back to run again, so a late answer to them is
+	// not said. Held under mu.
+	waits bool
 	// over: its turn has returned. A late answer after it, when the turn was
 	// cut, is not said: the next start runs the turn again.
 	over bool

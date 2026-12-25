@@ -368,14 +368,33 @@ type bgTurn struct {
 // aftermath is what became known of a given-up turn after its caller left.
 type aftermath struct {
 	calls []ToolCall // begun by the turn after that
+	// told are those of a turn that ended after that: they are accounted with
+	// its late answer. heard is closed once that answer's handler is done.
+	told  []ToolCall
+	heard chan struct{}
 	// unsure: the session may have done more than was read of it. It was
-	// killed, its output was not read to the end, or it finished the turn.
+	// killed, or its output was not read to the end.
 	unsure bool
 }
+
+// lateAnswerGrace is how long a caller that gave up on a turn waits for the
+// handler of its late answer, so that it knows of it before it goes on.
+const lateAnswerGrace = 10 * time.Second
 
 // afterClose is the aftermath of the turn given up on last, once Close has
 // returned.
 func (s *Session) afterClose() aftermath {
+	out := s.readAftermath()
+	if out.heard != nil {
+		select {
+		case <-out.heard:
+		case <-time.After(lateAnswerGrace):
+		}
+	}
+	return out
+}
+
+func (s *Session) readAftermath() aftermath {
 	exited := s.hasExited()
 	s.route.Lock()
 	defer s.route.Unlock()
@@ -469,8 +488,11 @@ func (s *Session) dispatch(ev event) bool {
 		return true
 	}
 	s.bg = nil
+	heard := func() {}
 	if b.late {
-		s.after.unsure = true
+		done := make(chan struct{})
+		s.after.told, s.after.heard = append(s.after.told, b.turn.ToolCalls...), done
+		heard = func() { close(done) }
 	}
 	s.route.Unlock()
 	if ev.Result == "" {
@@ -483,9 +505,11 @@ func (s *Session) dispatch(ev event) bool {
 	// otherwise wait on events nobody is left to read.
 	switch {
 	case s.onBackground != nil:
-		go s.onBackground(b.turn, b.claim)
+		go func() { defer heard(); s.onBackground(b.turn, b.claim) }()
 	case b.claim != nil:
-		go b.claim(b.turn)
+		go func() { defer heard(); b.claim(b.turn) }()
+	default:
+		heard()
 	}
 	return true
 }

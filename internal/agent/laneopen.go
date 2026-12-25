@@ -293,6 +293,15 @@ func (a *Agent) lateReplyIn(in turnInput, answered func() bool, late func(Harnes
 			a.lateOfCut(in, t, late)
 			return
 		}
+		l.mu.Lock()
+		waits := b.waits
+		l.mu.Unlock()
+		if waits {
+			a.log.Info("a late answer is not said; its messages are to run again", zap.String("turn", b.id))
+			t.Failed = true // what it sent is still reported
+			late(t)
+			return
+		}
 		if answered() || t.TimedOut || (!t.Available && strings.TrimSpace(t.Text) == "") {
 			late(t)
 			return
