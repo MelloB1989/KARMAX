@@ -60,6 +60,9 @@ type Log struct {
 	notify chan struct{}
 	// published is told of each event once it is recorded; nil is nobody.
 	published func(Event)
+	// read is how far each subscriber running in this process has read, so
+	// that Passed asks no database on every publish.
+	read map[string]int64
 }
 
 func NewLog(j Journal, workspace string, log *zap.Logger) *Log {
@@ -151,8 +154,27 @@ func (l *Log) Passed(name string, seq int64) bool {
 	if seq <= 0 {
 		return false
 	}
-	offset, known, err := l.journal.ConsumerOffset(name, l.workspace)
-	return err == nil && known && offset >= seq
+	l.mu.Lock()
+	offset, known := l.read[name]
+	l.mu.Unlock()
+	if !known { // not running here: what it recorded
+		var err error
+		offset, known, err = l.journal.ConsumerOffset(name, l.workspace)
+		known = known && err == nil
+	}
+	return known && offset >= seq
+}
+
+// readTo notes that the subscriber name has read up to seq.
+func (l *Log) readTo(name string, seq int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.read == nil {
+		l.read = map[string]int64{}
+	}
+	if seq > l.read[name] {
+		l.read[name] = seq
+	}
 }
 
 // Unread is up to limit events of these kinds the subscriber name has not read,
@@ -198,6 +220,7 @@ func (l *Log) Consume(ctx context.Context, name string, kinds []EventKind, h Han
 	if !ok {
 		return
 	}
+	l.readTo(name, offset)
 	go l.consume(ctx, name, kinds, h, offset)
 }
 
@@ -261,6 +284,7 @@ func (l *Log) consume(ctx context.Context, name string, kinds []EventKind, h Han
 				return // cancelled mid-event; it stays unacked and is redelivered
 			}
 			offset = rec.Seq
+			l.readTo(name, offset)
 			if err := l.journal.SetConsumerOffset(name, l.workspace, offset); err != nil {
 				l.log.Warn("could not record subscriber progress",
 					zap.String("subscriber", name), zap.Error(err))
