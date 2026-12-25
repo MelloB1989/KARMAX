@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,7 +47,7 @@ const (
 	// keepDone is how long a finished row stays, to answer "did it land".
 	keepDone  = 7 * 24 * time.Hour
 	stuckTime = time.Hour
-	dueBatch  = 200
+	dueBatch  = 1000 // of one namespace
 	// aloneAfter is how many times a document is refused with a fault of the
 	// store before its rows are sent one by one, to find the one it chokes on.
 	aloneAfter = 3
@@ -108,9 +109,20 @@ type outbox struct {
 	wake    chan struct{}
 	// accept is the switch. Off, rows left from when it was on still go out.
 	accept bool
+	// bundle has documents sent together and paced. It is set while writes go
+	// through the queue; one that is only being emptied goes one by one.
+	bundle atomic.Bool
+	// pace is the least time between two requests to one namespace.
+	pace time.Duration
+	// notify tells the operator, when set.
+	notify func(title, body string)
 
-	step     sync.Mutex // one step at a time; guards the next five
-	trouble  string     // what was last told to be wrong
+	step     sync.Mutex       // one step at a time; guards what follows, up to seq
+	lanes    map[string]*lane // by GitLoom's name for the namespace
+	byLocal  map[string]*lane // by KARMAX's own
+	told     bool             // the operator knows of the trouble going on
+	toldRead bool             // told is what the database says too
+	trouble  string           // what was last told to be wrong
 	posts    []time.Time
 	failures int
 	toldAt   time.Time
@@ -202,7 +214,9 @@ func readRows(in []store.MemoryOutboxRow) []row {
 }
 
 func newOutbox(db *store.Store, log *zap.Logger, accept bool, backend func(agentID, namespace string) *gitloomBackend) (*outbox, error) {
-	o := &outbox{db: db, log: log, backend: backend, accept: accept, now: time.Now, wake: make(chan struct{}, 1), cache: map[string][]row{}}
+	o := &outbox{db: db, log: log, backend: backend, accept: accept, now: time.Now, wake: make(chan struct{}, 1), cache: map[string][]row{},
+		pace: outboxPace(), lanes: map[string]*lane{}, byLocal: map[string]*lane{}}
+	o.bundle.Store(accept)
 	unsaved, refused, _, _, err := db.MemoryOutboxCounts()
 	o.some.Store(unsaved+refused > 0 || err != nil)
 	return o, err
@@ -575,31 +589,39 @@ func (o *outbox) pass(ctx context.Context, all bool) (next time.Duration, err er
 			o.log.Warn("memory: outbox", zap.Error(err))
 		}
 	}
-	got, err := o.db.MemoryOutboxDue(due, dueBatch)
+	queues, err := o.db.MemoryOutboxQueues()
 	if err != nil {
 		o.tell(ofDB{err})
 		return time.Minute, err
 	}
+	// The most urgent first, and then the one that has waited longest.
+	slices.SortStableFunc(queues, func(a, b store.MemoryOutboxQueue) int {
+		sent := func(q store.MemoryOutboxQueue) (t time.Time) {
+			if l := o.byLocal[q.Namespace]; l != nil {
+				t = l.sent
+			}
+			return t
+		}
+		return cmp.Or(cmp.Compare(a.Priority, b.Priority), sent(a).Compare(sent(b)))
+	})
 	looked := false
-	type doc struct{ agent, ns, path string }
-	seen := map[doc]bool{}
-	for _, r := range got {
+	for _, q := range queues {
+		if q.Next > due {
+			continue
+		}
+		got, gerr := o.db.MemoryOutboxDue(q.Namespace, due, dueBatch)
+		if gerr != nil {
+			o.tell(ofDB{gerr})
+			return time.Minute, gerr
+		}
+		did, nerr := o.namespace(ctx, q.Namespace, got, all)
 		if ctx.Err() != nil {
 			return time.Minute, ctx.Err()
 		}
-		d := doc{r.AgentID, r.Namespace, r.Path}
-		if seen[d] || r.Status == store.OutboxPending && !all && o.wait(now) > 0 {
-			continue
-		}
-		seen[d] = true
-		g := o.backend(r.AgentID, r.Namespace)
-		if g == nil {
-			continue
-		}
-		looked = true
-		if derr := o.document(ctx, g, r, all); derr != nil && ctx.Err() == nil {
-			err = derr
-			if errors.As(derr, &ofDB{}) {
+		looked = looked || did
+		if nerr != nil {
+			err = nerr
+			if errors.As(nerr, &ofDB{}) {
 				break
 			}
 		}
@@ -608,15 +630,24 @@ func (o *outbox) pass(ctx context.Context, all bool) (next time.Duration, err er
 		o.tell(err)
 	}
 	o.tidy(now)
-	unsaved, _, _, at, cerr := o.db.MemoryOutboxCounts()
+	unsaved, _, failing, _, cerr := o.db.MemoryOutboxCounts()
 	if cerr != nil {
 		return time.Minute, cerr
+	}
+	if err == nil && failing == 0 {
+		o.tellAgain()
 	}
 	if unsaved == 0 {
 		o.settle()
 		return time.Minute, err
 	}
-	next = max(time.UnixMilli(at).Sub(o.now()), o.wait(o.now()))
+	if queues, cerr = o.db.MemoryOutboxQueues(); cerr != nil {
+		return time.Minute, cerr
+	}
+	next = time.Minute
+	for _, q := range queues {
+		next = min(next, max(time.UnixMilli(q.Next).Sub(o.now()), o.held(o.byLocal[q.Namespace])))
+	}
 	if err != nil {
 		next = max(next, time.Minute)
 	}
@@ -642,6 +673,7 @@ func (o *outbox) settle() {
 
 // tell logs what holds writes up, once when it starts and once when it ends.
 func (o *outbox) tell(err error) {
+	o.tellFault(err)
 	is := ""
 	switch {
 	case errors.As(err, &ofDB{}):
@@ -670,26 +702,26 @@ func (o *outbox) wait(now time.Time) time.Duration {
 }
 
 // document settles the rows of one document against an exact read of it, and
-// posts what is missing. due is the row that brought it here.
-func (o *outbox) document(ctx context.Context, g *gitloomBackend, due store.MemoryOutboxRow, all bool) error {
+// returns what is missing in it, nil for nothing. due is the row that brought it
+// here, and its path is locked.
+func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due store.MemoryOutboxRow, all bool) (missing *item, err error) {
 	cctx, cancel := context.WithTimeout(ctx, 2*g.cfg.Timeout)
 	defer cancel()
 	if due.Kind == rowLog {
-		return o.place(cctx, g, due)
+		return nil, o.place(cctx, g, due)
 	}
-	defer g.lockPath(due.Path)()
 	unsaved, err := o.unsaved(due.Namespace)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	rows := forPath(going(unsaved), due.Path)
 	raw, err := g.client.Get(cctx, due.Path, &gitloom.RecallOptions{Namespace: g.cfg.Namespace})
 	if err != nil && !isAbsent(err) {
-		return o.failed(rows, err)
+		return nil, o.failed(rows, err)
 	}
 	for i := range rows {
 		if err := o.outdate(&rows[i]); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	text := ""
@@ -697,20 +729,38 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, due store.Memo
 	if err == nil && raw != nil {
 		ends, told = raw.ExpiresAt, raw.OccurredAt
 		if text = raw.Content; strings.TrimSpace(text) == "" {
-			return o.failed(rows, fmt.Errorf("%s read back empty; refusing to overwrite what is there", due.Path))
+			return nil, o.failed(rows, fmt.Errorf("%s read back empty; refusing to overwrite what is there", due.Path))
 		}
 		if hasEnded(ends) {
 			text = "" // what it says is said no more
 		}
 	}
 	now := o.now().UnixMilli()
-	var left, done []row
+	var rest, done []row
 	post := false
 	open := map[string]bool{} // facts of rows that are not finished
 	for i, ok := range shown(rows, text, ends, told) {
 		r := rows[i]
 		if r.Kind == rowAnswer && r.adds() && r.Status == store.OutboxPending {
 			ok = false // its expiry or its standing may have changed, and only a post says that
+		}
+		if r.Kind == rowAnswer && r.adds() && raw != nil && !(ok && holdsAnswer(raw, r, i == len(rows)-1)) {
+			ok = false // the words may have been there before
+			switch n := o.changedByStore(l, raw, r); {
+			case n >= maxChanged:
+				delete(l.changed, r.ID)
+				r.Status, r.DoneAt, r.Failing = store.OutboxQuarantined, now, 0
+				r.Reason = "GitLoom applied it, and does not keep its tags or its end"
+				o.log.Error("memory: GitLoom does not keep the tags or the end of an answer; it is kept in quarantine",
+					zap.String("id", r.ID), zap.String("path", r.Path))
+				o.tellQuarantine()
+				done = append(done, r)
+				continue
+			case n > 0:
+				// It was applied, so there is nothing to wait for: once more.
+				r.Status, r.Attempts, r.NextAt, r.Failing, r.Reason = store.OutboxPending, 0, now, 0, ""
+				done = append(done, r)
+			}
 		}
 		// In order: a row finished before an earlier one about the same fact
 		// would leave that one to undo it.
@@ -723,6 +773,11 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, due store.Memo
 		}
 		switch {
 		case finished:
+			if r.Status == store.OutboxPosted {
+				l.arrived(o.now())
+				delete(l.changed, r.ID)
+				delete(l.with, r.Path)
+			}
 			if r.dropped() {
 				r.Status, r.Reason = store.OutboxEnded, ""
 			} else {
@@ -745,23 +800,111 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, due store.Memo
 			// before sending it again.
 			r.Attempts, r.NextAt = 2, o.now().Add(tries(2)).UnixMilli()
 			done = append(done, r)
+		case mayBeThere(r, o.now()) && !all:
+			// Its request may have arrived, and the store is not that quick.
+			at, _ := left(r)
+			r.NextAt = at.Add(tries(1) + tries(2)).UnixMilli()
+			done = append(done, r)
 		default:
 			post = true
 		}
-		left = append(left, r)
+		rest = append(rest, r)
 	}
 	if err := o.save(done); err != nil {
-		return err
+		return nil, err
 	}
-	if len(left) == 0 {
+	if len(rest) == 0 {
 		if rows, err := o.unsaved(due.Namespace); err == nil && len(forPath(rows, due.Path)) == 0 {
 			pruneSources(o.db, o.log, due.Namespace, due.Path, text, time.UnixMilli(now))
 		}
 	}
-	if !post || !all && o.wait(o.now()) > 0 {
-		return nil
+	if !post || !all && o.held(l) > 0 {
+		return nil, nil
 	}
-	return o.post(cctx, g, due, left)
+	return o.ready(g, l, due, rest, raw, err), nil
+}
+
+// mayBeThere reports a row whose request got no answer, and may still arrive.
+func mayBeThere(r row, now time.Time) bool {
+	at, ok := left(r)
+	return ok && now.Before(at.Add(tries(1)+tries(2)))
+}
+
+// holdsAnswer reports that the store's copy of an answer has the tags and the
+// end of its row, as far as the store says which it has. alone is false when a
+// later row may have added tags to it.
+func holdsAnswer(raw *gitloom.StoredMemory, r row, alone bool) bool {
+	if raw == nil {
+		return true // its words are not there either
+	}
+	fold := func(tags []string) map[string]bool {
+		out := map[string]bool{}
+		for _, t := range tags {
+			out[strings.ToLower(strings.Join(strings.Fields(t), " "))] = true
+		}
+		return out
+	}
+	sent := ToGitLoom(r.entry, r.Path, nil)
+	// A store that says nothing of tags leaves both nil; an empty list says
+	// that there are none. A tag GitLoom had found by itself stays among Tags.
+	if raw.Tags != nil || raw.UserTags != nil {
+		want, users := fold(sent.Tags), fold(raw.UserTags)
+		has := fold(slices.Concat(raw.Tags, raw.UserTags))
+		for t := range want {
+			if !has[t] {
+				return false
+			}
+		}
+		for t := range users {
+			if alone && len(want) > 0 && !want[t] {
+				return false
+			}
+		}
+	}
+	switch {
+	case !endsAsAWhole(r.Path):
+		return true
+	case r.entry.ForGood:
+		return staysFor(raw.ExpiresAt)
+	case r.entry.ExpiresAt == nil:
+		return true
+	case endsExactly():
+		return oneEnd(raw.ExpiresAt, *r.entry.ExpiresAt)
+	}
+	// Sent as whole days, which GitLoom counts from when it happened.
+	const days = 48 * time.Hour
+	counted := ttlExpiry(sent.TTL, EventTime(r.entry))
+	return !raw.ExpiresAt.IsZero() && (raw.ExpiresAt.Sub(*r.entry.ExpiresAt).Abs() < days || raw.ExpiresAt.Sub(counted).Abs() < days)
+}
+
+// maxChanged is how often GitLoom may apply an answer and not keep it as sent.
+const maxChanged = 3
+
+// changedByStore is how often GitLoom has applied an answer and not kept it as
+// it was sent, 0 when its last write does not show that. Only a write that was
+// applied counts, which the document's own time shows: one lost with its
+// request, or held up by a store that is stuck, is sent again for as long as it
+// takes.
+func (o *outbox) changedByStore(l *lane, raw *gitloom.StoredMemory, r row) int {
+	if r.Status != store.OutboxPosted || r.Attempts == 2 { // the second is only a look
+		return 0
+	}
+	var end time.Time
+	if r.entry.ExpiresAt != nil {
+		end = *r.entry.ExpiresAt
+	}
+	if !shown([]row{r}, raw.Content, end, raw.OccurredAt)[0] {
+		return 0 // not even its words are there
+	}
+	sent := time.UnixMilli(r.NextAt).Add(-tries(r.Attempts))
+	was := l.changed[r.ID]
+	if raw.UpdatedAt.Unix() < sent.Unix() || !raw.UpdatedAt.After(was.at) {
+		return 0
+	}
+	l.arrived(o.now())
+	was.n, was.at = was.n+1, raw.UpdatedAt
+	l.changed[r.ID] = was
+	return was.n
 }
 
 // early reports a row that removes facts and has not waited long enough for a
@@ -795,27 +938,40 @@ func (o *outbox) outdate(r *row) error {
 	return o.save([]row{*r})
 }
 
-// post sends a document with rows folded in.
-func (o *outbox) post(ctx context.Context, g *gitloomBackend, due store.MemoryOutboxRow, rows []row) error {
-	send := rows
-	if due.Alone != 0 {
-		// Refused together, so each is tried on its own, over what GitLoom took.
-		send = slices.DeleteFunc(slices.Clone(rows), func(r row) bool { return r.ID != due.ID && r.Status != store.OutboxPosted })
-	} else {
-		send = slices.DeleteFunc(slices.Clone(rows), func(r row) bool { return r.Alone != together && r.Status != store.OutboxPosted })
-	}
+// post sends a document with rows folded in. wrote reports that the store took it.
+func (o *outbox) post(ctx context.Context, g *gitloomBackend, due store.MemoryOutboxRow, rows []row) (wrote bool, err error) {
+	send := chosen(rows, due)
 	base, err := g.known(ctx, due.Path)
 	if err != nil && !isAbsent(err) {
-		return o.failed(send, err)
+		return false, o.failed(send, err)
 	}
 	if err != nil {
 		base = nil
 	}
 	m, occurred := foldRows(base, due.Path, send, g.loc)
-	o.posts = append(o.posts, o.now())
+	bundle := o.bundle.Load()
+	if bundle { // see try
+		if err := o.save(o.leaving(send)); err != nil {
+			return false, err
+		}
+	}
 	err = g.putOrForget(ctx, m, occurred)
+	if !bundle || err == nil || unknown(err) {
+		o.posts = append(o.posts, o.now())
+	}
+	if bundle && unknown(err) {
+		if serr := o.save(o.failing(o.leaving(send), err)); serr != nil {
+			return false, serr
+		}
+		return false, err
+	}
 	if refusedForGood(err) {
-		return o.refused(ctx, g, send, rows, due, base, err)
+		if bundle {
+			if err := o.save(send); err != nil {
+				return false, err
+			}
+		}
+		return false, o.refused(ctx, g, send, rows, due, base, err)
 	}
 	if err != nil {
 		if statusOf(err) >= 500 {
@@ -830,9 +986,9 @@ func (o *outbox) post(ctx context.Context, g *gitloomBackend, due store.MemoryOu
 				}
 			}
 		}
-		return o.failed(send, err)
+		return false, o.failed(send, err)
 	}
-	return o.sent(send, rows, due)
+	return true, o.sent(send, rows, due)
 }
 
 // putOrForget writes a document, or removes one with no fact left in it.
@@ -860,6 +1016,22 @@ func (o *outbox) sent(send, rows []row, due store.MemoryOutboxRow) error {
 			}
 		}
 	}
+	send = o.accepted(send, due)
+	if o.failures > 1 && !o.bundle.Load() {
+		// It was an outage, and it is over.
+		if err := o.db.ReleaseMemoryOutbox(now.UnixMilli()); err != nil {
+			o.log.Warn("memory: outbox", zap.Error(err))
+		}
+		o.changed()
+	}
+	o.failures = 0
+	return o.save(send)
+}
+
+// accepted are rows as they are once the store has accepted them.
+func (o *outbox) accepted(send []row, due store.MemoryOutboxRow) []row {
+	now := o.now()
+	send = slices.Clone(send)
 	for i := range send {
 		r := &send[i]
 		if r.Status == store.OutboxPending && due.Alone != together && r.ID != due.ID {
@@ -877,14 +1049,7 @@ func (o *outbox) sent(send, rows []row, due store.MemoryOutboxRow) error {
 			r.Failing, r.Reason = 0, ""
 		}
 	}
-	if o.failures > 1 {
-		// It was an outage, and it is over.
-		if err := o.db.ReleaseMemoryOutbox(now.UnixMilli()); err != nil {
-			o.log.Warn("memory: outbox", zap.Error(err))
-		}
-	}
-	o.failures = 0
-	return o.save(send)
+	return send
 }
 
 // refusedForGood reports an answer that no retry changes.
@@ -1042,15 +1207,57 @@ func (o *outbox) failed(rows []row, cause error) error {
 }
 
 func (o *outbox) save(rows []row) error {
+	if len(rows) == 0 {
+		return nil
+	}
 	out := make([]store.MemoryOutboxRow, len(rows))
 	for i, r := range rows {
 		out[i] = r.MemoryOutboxRow
 	}
-	defer o.changed()
 	if err := o.db.UpdateMemoryOutbox(out...); err != nil {
+		o.changed()
 		return ofDB{err}
 	}
+	o.patch(out)
 	return nil
+}
+
+// patch brings the cache up to date with rows just written, so that a pass over
+// hundreds of documents does not read every row again after each. Where a row
+// is not as the cache has it but for its state, the cache is dropped.
+func (o *outbox) patch(rows []store.MemoryOutboxRow) {
+	o.cmu.Lock()
+	defer o.cmu.Unlock()
+	o.epoch++ // a read under way may be from before
+	at := map[string]map[string]store.MemoryOutboxRow{}
+	for _, r := range rows {
+		if at[r.Namespace] == nil {
+			at[r.Namespace] = map[string]store.MemoryOutboxRow{}
+		}
+		at[r.Namespace][r.ID] = r
+	}
+	for ns, now := range at {
+		var kept []row
+		for _, c := range o.cache[ns] {
+			r, ok := now[c.ID]
+			if !ok {
+				kept = append(kept, c)
+				continue
+			}
+			if r.Path != c.Path || r.Kind != c.Kind || r.Entry != c.Entry || r.Old != c.Old {
+				o.cache = map[string][]row{}
+				return
+			}
+			switch r.Status {
+			case store.OutboxPending, store.OutboxPosted, store.OutboxQuarantined:
+				c.MemoryOutboxRow = r
+				kept = append(kept, c)
+			}
+		}
+		if _, ok := o.cache[ns]; ok {
+			o.cache[ns] = kept
+		}
+	}
 }
 
 // place gives a loop's line the first part of its log with room for it, as
@@ -1082,6 +1289,7 @@ func (o *outbox) tidy(now time.Time) {
 	if _, _, failing, _, err := o.db.MemoryOutboxCounts(); err == nil && failing > 0 && now.Sub(time.UnixMilli(failing)) >= stuckTime && now.Sub(o.toldAt) >= stuckTime {
 		o.toldAt = now
 		o.log.Error("memory: writes have not reached GitLoom for over an hour", zap.Time("since", time.UnixMilli(failing)))
+		o.tellOnce("Writes to GitLoom have not arrived for over an hour")
 	}
 	if now.Sub(o.pruned) >= time.Hour {
 		o.pruned = now
