@@ -49,7 +49,13 @@ func (m *fakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	mode := m.mode
 	m.mu.Unlock()
-	if mode == "down" || mode == "mixed" && strings.Contains(string(req.State), unanswered) {
+	var st struct {
+		New struct {
+			Says string `json:"says"`
+		} `json:"new_event"`
+	}
+	_ = json.Unmarshal(req.State, &st)
+	if mode == "down" || mode == "mixed" && strings.Contains(st.New.Says, unanswered) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -86,9 +92,15 @@ type burst struct {
 
 func newBurst(t *testing.T, model string) *burst {
 	t.Helper()
+	return newBurstOf(t, "on", model)
+}
+
+// newBurstOf is newBurst with KARMAX_WORK as mode.
+func newBurstOf(t *testing.T, mode, model string) *burst {
+	t.Helper()
 	t.Setenv("KARMAX_COALESCE", "2s")
 	t.Setenv("KARMAX_WORK_SESSIONS", "2")
-	b := &burst{rt: newClaims(t, "on", "1").rt, s: &hookSender{in: make(chan struct{}, 50)}, ids: map[string]string{}}
+	b := &burst{rt: newClaims(t, mode, "1").rt, s: &hookSender{in: make(chan struct{}, 50)}, ids: map[string]string{}}
 	if model != "no key" {
 		b.model = &fakeModel{mode: model}
 		srv := httptest.NewServer(b.model)
@@ -216,7 +228,9 @@ func TestAModelThatDoesNotAnswerSplitsNoBurst(t *testing.T) {
 }
 
 // What the model did put on other work keeps a turn of its own; a message it
-// did not answer about parts no burst, before or after one it did.
+// did not answer about parts no burst, before or after one it did. The first
+// message of a chat with no work open is put on new work without a question,
+// so one comes before, in a turn of its own.
 func TestOnlyADecidedMessageHasATurnOfItsOwn(t *testing.T) {
 	undecided := func(s string) string { return s + " " + unanswered }
 	for name, c := range map[string]struct {
@@ -232,29 +246,55 @@ func TestOnlyADecidedMessageHasATurnOfItsOwn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBurst(t, "mixed")
+			b.say(t, "p1", "p1", "the zero part")
+			b.turns(t, 4*time.Second)
 			for _, text := range c.texts {
 				b.say(t, "p1", "p1", text)
 				time.Sleep(300 * time.Millisecond)
 			}
-			b.heldAs(t, b.turns(t, 6*time.Second), c.groups...)
+			b.heldAs(t, b.turns(t, 6*time.Second), append([][]string{{"the zero part"}}, c.groups...)...)
 		})
 	}
 }
 
 // Two people writing at once in one group while the model does not answer:
-// each gets one turn, of their own messages.
-func TestTwoPeopleInOneGroupEachGetOneTurnWithoutTheModel(t *testing.T) {
-	b := newBurst(t, "down")
-	for _, s := range [][2]string{{"p1", "the alpha part"}, {"p2", "the bravo part"}, {"p1", "the charlie part"}, {"p2", "the delta part"}} {
-		b.say(t, "group-1", s[0], s[1])
-		time.Sleep(300 * time.Millisecond)
+// no turn holds both, and their messages make the turns they make with the
+// record of work off. Each is a member of the directory: without that the
+// lanes cannot tell people of one group apart, the record on or off.
+func TestTwoPeopleInOneGroupWithoutTheModelAsWithoutTheRecord(t *testing.T) {
+	batches := map[string][]string{}
+	for _, mode := range []string{"off", "on"} {
+		b := newBurstOf(t, mode, "down")
+		for _, who := range []string{"p1", "p2"} {
+			must(t, b.rt.store.MapMember(store.Member{ExternalKind: "whatsapp", ExternalID: who, Member: "member-" + who, Org: "org", Name: who}))
+		}
+		texts := []string{"the alpha part", "the bravo part", "the charlie part", "the delta part"}
+		for i, text := range texts {
+			b.say(t, "group-1", []string{"p1", "p2"}[i%2], text)
+			time.Sleep(300 * time.Millisecond)
+		}
+		b.turns(t, 6*time.Second)
+		ids := map[string]int{}
+		for _, text := range texts {
+			var batch string
+			must(t, b.rt.store.DB().QueryRow(`SELECT batch_id FROM lane_events WHERE event_id = ?`, b.ids[text]).Scan(&batch))
+			if _, ok := ids[batch]; !ok {
+				ids[batch] = len(ids)
+			}
+			batches[mode] = append(batches[mode], fmt.Sprint(ids[batch]))
+		}
+		b.stop(t)
 	}
-	turns := b.turns(t, 6*time.Second)
-	first, second := []string{"the alpha part", "the charlie part"}, []string{"the bravo part", "the delta part"}
-	if len(turns) == 2 && !strings.Contains(turns[0], "the alpha part") {
-		first, second = second, first
+	for i, b := range batches["on"] {
+		for j := i + 1; j < len(batches["on"]); j += 2 {
+			if batches["on"][j] == b {
+				t.Errorf("two people's messages %d and %d share a turn", i, j)
+			}
+		}
 	}
-	b.heldAs(t, turns, first, second)
+	if fmt.Sprint(batches["on"]) != fmt.Sprint(batches["off"]) {
+		t.Errorf("the turns of each message: %v, with the record off %v", batches["on"], batches["off"])
+	}
 }
 
 // A burst that a restart cuts in two, while the model does not answer: what
