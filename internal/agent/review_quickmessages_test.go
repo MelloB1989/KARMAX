@@ -80,3 +80,18 @@ func TestReviewOnlyTheSamePartyIsWaitedFor(t *testing.T) {
 		t.Fatalf("waited %v", took)
 	}
 }
+
+// The same announcement an hour later: every turn of that chat waits for it.
+func TestReviewAnAnnouncementLeftBehindDoesNotDelayEveryLaterTurn(t *testing.T) {
+	r := placerRig(t, reviewPlacer())
+	starts := r.startClock()
+	r.a.Coming(says(operatorChat, "said before")) // never decided
+	for i, text := range []string{"an hour later", "two hours later"} {
+		r.clock.advance(time.Hour)
+		from := r.clock.Now()
+		r.drive([]bus.Event{says(operatorChat, text)}, 0, func() bool { return len(starts()) > i })
+		if took := starts()[i].Sub(from); took > 3*time.Second {
+			t.Errorf("%s: waited %v for nothing", text, took)
+		}
+	}
+}
