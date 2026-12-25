@@ -43,7 +43,7 @@ func TestAPackForSomebodyElseIsStrictWithScopesOff(t *testing.T) {
 		if err := m.Write(memory.MemoryEntry{ID: "m1", Role: "fact", Content: "The vault code is on the blue card.", Pinned: true, Tags: []string{pack.TagPinned}}); err != nil {
 			t.Fatal(err)
 		}
-		b := pack.New(work.New(st, work.Options{Mode: work.On}), m, pack.Options{Log: zap.NewNop()})
+		b := pack.New(work.New(st, work.Options{Mode: work.On}), m, pack.Options{Parts: pack.Every, Log: zap.NewNop()})
 		for operator, want := range map[bool]bool{true: true, false: false} {
 			p, err := b.Build(context.Background(), pack.Session{ID: "s", Kind: work.Task, AllCompanies: true,
 				Asker: memory.Asker{Operator: operator, Conversation: "whatsapp:acme/dana"}})
