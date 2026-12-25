@@ -123,7 +123,7 @@ type outbox struct {
 	step     sync.Mutex       // one step at a time; guards what follows, up to seq
 	lanes    map[string]*lane // by GitLoom's name for the namespace
 	byLocal  map[string]*lane // by KARMAX's own
-	told     bool             // the operator knows of the trouble going on
+	told     map[string]bool  // the troubles going on that the operator knows of: see tellTrouble
 	toldRead bool             // told is what the database says too
 	trouble  string           // what was last told to be wrong
 	posts    []time.Time
@@ -165,6 +165,27 @@ type row struct {
 }
 
 // adds is false for a fact that is over: it only removes.
+// correctsGone reports a correction that knows nothing of the note it
+// corrects but its words (it was queued before NoteAt was kept): where the
+// store no longer has that note, or has it ended, the correction cannot be
+// that note, and is not written as a new one of today: see endWithNote.
+func (r row) correctsGone() bool {
+	return r.entry.Role == roleEdit && len(r.was) > 0 && r.adds() && r.entry.NoteAt.IsZero()
+}
+
+// endWithNote has a correction end when the note it corrects did (ends; long
+// ago where that is not known): ended is ended, and it takes the note's words
+// and its own from what is left.
+func (r *row) endWithNote(ends time.Time) {
+	if !endsExactly() {
+		return
+	}
+	if !hasEnded(ends) {
+		ends = time.Unix(0, 0)
+	}
+	r.entry.ExpiresAt = &ends
+}
+
 func (r row) adds() bool { return strings.TrimSpace(r.entry.Content) != "" && !r.entry.over() }
 
 // takes are the facts a row removes from a document last told of at told: with
@@ -248,8 +269,37 @@ func (o *outbox) queueWith(namespace, agentID, kind, path string, e MemoryEntry,
 		return "", err
 	}
 	o.add(later, moot)
+	if len(moot) > 0 {
+		if err := o.waitFor(namespace, moot, r.ID); err != nil {
+			o.log.Warn("memory: a removal may not wait for what now takes its place", zap.Error(err))
+		}
+	}
 	o.wakeUp()
 	return r.ID, nil
+}
+
+// waitFor has the removals that wait for one of the rows id makes moot wait
+// for id instead: it brings their fact now (see waits). Were they left to wait
+// for a row that is settled, they would go before anything takes their place.
+func (o *outbox) waitFor(namespace string, moot []string, id string) error {
+	rows, err := o.unsaved(namespace)
+	if err != nil {
+		return err
+	}
+	var redo []row
+	for _, u := range rows {
+		if u.entry.After == "" || !slices.Contains(moot, u.entry.After) {
+			continue
+		}
+		u.entry.After = id
+		entry, err := json.Marshal(u.entry)
+		if err != nil {
+			return err
+		}
+		u.Entry = string(entry)
+		redo = append(redo, u)
+	}
+	return o.save(redo)
 }
 
 // queuedNow tells the sender and the readers that something was queued.
@@ -327,17 +377,64 @@ func (r row) went() bool {
 	return sent || r.Status == store.OutboxPosted || r.Status == store.OutboxPending && r.Attempts > 0
 }
 
-// priorityOf sends live facts first, then a backfill's and what only takes away
-// or rewords, which KARMAX itself reads as done already, then loops' logs. A
-// clean-up of thousands of facts must not hold up what is being said.
+// priorityOf sends live facts first (0); then what a person asks for now that
+// only takes away or rewords, which KARMAX itself reads as done already, and,
+// as before, a fact about a day long past (1); then a bulk job's (2); then
+// loops' logs (3). A clean-up of thousands of facts must not hold up what is
+// being said, nor the operator's own correction or forget.
+//
+// A clean-up comes through the same API, with the same token, as the operator
+// does: what tells them apart is the caller. One that sends in bulk says so
+// (WithLowPriority; ?priority=low on POST /api/tools/{name}); a forget or a
+// correction through the manager is otherwise asked for now (urgencyNow). A
+// removal queued with neither, and that waits for nothing (After), is taken to
+// be bulk.
 func priorityOf(e MemoryEntry, now time.Time) int {
+	removes := strings.TrimSpace(e.Content) == ""
 	switch {
 	case IsLoopLog(e):
+		return 3
+	case e.Urgency == urgencyLow:
 		return 2
-	case e.Role == roleEdit || strings.TrimSpace(e.Content) == "", !e.OccurredAt.IsZero() && now.Sub(e.OccurredAt) > 24*time.Hour:
+	case e.Urgency == urgencyNow:
+		if e.Role == roleEdit || removes {
+			return 1
+		}
+		return 0
+	case removes && e.After == "":
+		return 2
+	case e.Role == roleEdit || removes, !e.OccurredAt.IsZero() && now.Sub(e.OccurredAt) > 24*time.Hour:
 		return 1
 	}
 	return 0
+}
+
+// The urgencies a caller gives (MemoryEntry.Urgency).
+const (
+	urgencyNow = "now"
+	urgencyLow = "low"
+)
+
+type lowPriorityKey struct{}
+
+// WithLowPriority marks a call that sends in bulk, a clean-up or a backfill:
+// what it queues goes after what anyone asks for now.
+func WithLowPriority(ctx context.Context) context.Context {
+	return context.WithValue(ctx, lowPriorityKey{}, true)
+}
+
+// LowPriority reports a call that WithLowPriority marked.
+func LowPriority(ctx context.Context) bool {
+	low, _ := ctx.Value(lowPriorityKey{}).(bool)
+	return low
+}
+
+// asked is the urgency of a forget or a correction made through the manager.
+func asked(ctx context.Context) string {
+	if LowPriority(ctx) {
+		return urgencyLow
+	}
+	return urgencyNow
 }
 
 // mootBy reports that nothing of u is left to do once later applies: the fact
@@ -557,6 +654,9 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 		doc = &c
 	}
 	for _, r := range rows {
+		if r.correctsGone() && (doc == nil || hasEnded(doc.ExpiresAt)) {
+			r.endWithNote(time.Time{})
+		}
 		if !r.adds() {
 			edits = true
 			if doc != nil {
@@ -583,6 +683,14 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 			if doc != nil {
 				merged, occurred := foldEdit(doc, m, r, loc)
 				got := asStored(merged, occurred, wallNow())
+				doc = &got
+				continue
+			}
+			if !r.entry.NoteAt.IsZero() {
+				// The store no longer has the note: the correction is the
+				// note, about its day, with its tags and its end.
+				m.Tags = settleAudience(r.entry.Tags, nil, r.entry.Source)
+				got := asStored(m, firstTime(r.entry.OccurredAt, r.entry.NoteAt), wallNow())
 				doc = &got
 				continue
 			}
@@ -632,6 +740,7 @@ func shown(rows []row, doc string, ends, told time.Time) []bool {
 	stored := map[string]bool{}
 	for _, f := range splitFacts(doc) {
 		stored[factHash(f.text())] = true
+		stored[sectionKey(f.header, f.text())] = true
 	}
 	type want struct{ present, last bool }
 	out := make([]bool, len(rows))
@@ -655,8 +764,14 @@ func shown(rows []row, doc string, ends, told time.Time) []bool {
 			}
 			settled[h] = true
 		}
-		for h := range hashesOf(r.takes(told)) {
-			if !settled[h] && stored[h] {
+		for _, t := range r.takes(told) {
+			// One section of several with these words is gone when no
+			// section has them under its header.
+			h := factHash(t)
+			if header, _ := sectionOf(t); header != "" {
+				h = sectionKey(header, t)
+			}
+			if !settled[h] && !settled[factHash(t)] && stored[h] {
 				ok = false
 			}
 			settled[h] = true
@@ -875,11 +990,26 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 			text = "" // what it says is said no more
 		}
 	}
+	var endedWith []int
+	for i := range rows {
+		if rows[i].correctsGone() && text == "" && !slices.ContainsFunc(rows[:i], row.adds) {
+			rows[i].endWithNote(ends)
+			endedWith = append(endedWith, i)
+		}
+	}
 	now := o.now().UnixMilli()
 	var rest, done []row
 	post := false
 	open := map[string]bool{} // facts of rows that are not finished
 	oks := shown(rows, text, ends, told)
+	for _, i := range endedWith {
+		if raw == nil {
+			continue
+		}
+		if _, there := removeFacts(raw.Content, rows[i].was); there {
+			oks[i] = false // the store still shows the ended note: it goes
+		}
+	}
 	later := map[string]bool{} // facts that a later row decides, with their tags and date
 	for i := len(rows) - 1; i >= 0; i-- {
 		decided := slices.ContainsFunc(rows[i].added(), func(t string) bool { return later[factHash(t)] })
@@ -1161,7 +1291,11 @@ func (o *outbox) outdate(r *row) error {
 		return nil
 	}
 	hist := historyRow(r.Namespace, r.entry.Supersedes, r.entry.Outdates, r.body(), WhyUpdated, r.entry.Source)
-	if _, err := o.queue(r.Namespace, r.AgentID, rowFact, r.entry.Supersedes, MemoryEntry{ID: r.entry.Supersedes}, []string{r.entry.Outdates}, hist); err != nil {
+	urgency := urgencyNow // as urgent as what outdates it
+	if r.Priority >= 2 {
+		urgency = urgencyLow
+	}
+	if _, err := o.queue(r.Namespace, r.AgentID, rowFact, r.entry.Supersedes, MemoryEntry{ID: r.entry.Supersedes, Urgency: urgency}, []string{r.entry.Outdates}, hist); err != nil {
 		return ofDB{err}
 	}
 	r.entry.Supersedes, r.entry.Outdates = "", ""
@@ -1549,11 +1683,11 @@ func (o *outbox) tidy(now time.Time) {
 		case stuck >= stuckTime && now.Sub(seen) >= stuckTime:
 			o.toldAt = now
 			o.log.Error("memory: writes have not reached GitLoom for over an hour", zap.Time("since", since))
-			o.tellOnce("Writes to GitLoom have not arrived for over an hour")
+			o.tellTrouble(troubleDown, "Writes to GitLoom have not arrived for over an hour")
 		case stuck >= stuckRow:
 			o.toldAt = now
 			o.log.Error("memory: a write has not reached GitLoom for over a day, though others do", zap.Time("since", since))
-			o.tellOnce("A change to memory has not arrived at GitLoom for over a day, though others do")
+			o.tellTrouble(troubleStuck, "A change to memory has not arrived at GitLoom for over a day, though others do")
 		}
 	}
 	if now.Sub(o.pruned) >= time.Hour {
@@ -1753,7 +1887,7 @@ func (m *Manager) forgetQueued(ctx context.Context, g *gitloomBackend, out *outb
 	if err != nil || path == "" {
 		return err != nil, err
 	}
-	_, err = out.queue(m.namespace, m.agentID, rowFact, path, MemoryEntry{ID: handle}, was, nil)
+	_, err = out.queue(m.namespace, m.agentID, rowFact, path, MemoryEntry{ID: handle, Urgency: asked(ctx)}, was, nil)
 	return true, err
 }
 
@@ -1786,10 +1920,18 @@ func (m *Manager) queuedTarget(ctx context.Context, g *gitloomBackend, out *outb
 	if e == nil {
 		return "", nil, fmt.Errorf("%w: %s", ErrNotStored, handle)
 	}
-	for _, f := range splitFacts(e.Content) {
-		was = append(was, f.text())
+	file, _, isSection := strings.Cut(handle, "#")
+	header := ""
+	if isSection {
+		// The section the handle names, by its header: another section may
+		// say the same words, and it is not this one.
+		if sec, err := g.client.Get(ctx, handle, &gitloom.RecallOptions{Namespace: g.cfg.Namespace}); err == nil && sec != nil {
+			header = sec.Title
+		}
 	}
-	file, _, _ := strings.Cut(handle, "#")
+	for _, f := range splitFacts(e.Content) {
+		was = append(was, sectionFact(header, f.text()))
+	}
 	doc, err := g.load(ctx, file)
 	if err != nil {
 		return "", nil, err

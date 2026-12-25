@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -885,19 +886,34 @@ func (o *outbox) tellFault(err error) {
 	if text := strings.ToLower(err.Error()); status == http.StatusInsufficientStorage || strings.Contains(text, "no space left") || strings.Contains(text, "disk is full") {
 		why = "GitLoom's disk is full"
 	}
-	o.tellOnce(why)
+	o.tellTrouble(troubleDown, why)
 }
 
-func (o *outbox) tellOnce(why string) {
-	if o.notify == nil || o.wasTold() {
+// The troubles the operator is told of, each once until nothing fails: a store
+// that takes nothing (down: no write arrives, or it answers with errors), and
+// one write that does not arrive while others do (stuck). They are two
+// troubles, and knowing of one is not knowing of the other: a write stuck for
+// a day said nothing about the outage that came after it.
+const (
+	troubleDown  = "down"
+	troubleStuck = "stuck"
+)
+
+// tellTrouble tells the operator of a trouble, once until everything that failed has
+// gone, over restarts too.
+func (o *outbox) tellTrouble(trouble, why string) {
+	if o.notify == nil || o.wasTold(trouble) {
 		return
 	}
 	n, _, _, _, err := o.db.MemoryOutboxCounts()
 	if err != nil {
 		return
 	}
-	o.told = true
-	if err := o.db.KVSet(outboxKV, toldKey, why, 0); err != nil {
+	if o.told == nil {
+		o.told = map[string]bool{}
+	}
+	o.told[trouble] = true
+	if err := o.db.KVSet(outboxKV, toldKey, strings.Join(slices.Sorted(maps.Keys(o.told)), ","), 0); err != nil {
 		o.log.Warn("memory: could not note that the operator was told", zap.Error(err))
 	}
 	o.notify("Memories are waiting to be saved", fmt.Sprintf("%s. %d changes to memory are kept on this machine and go out once it takes them again.", why, n))
@@ -918,27 +934,53 @@ func (o *outbox) tellQuarantine() {
 	o.notify("A memory was not saved as it should be", "GitLoom does not keep the tags or the end it was sent for at least one memory. It is set aside on this machine and not counted as saved.")
 }
 
-// wasTold reports that the operator knows of the trouble going on.
-func (o *outbox) wasTold() bool {
+// wasTold reports that the operator knows of this trouble going on; "" asks
+// for any.
+func (o *outbox) wasTold(trouble string) bool {
 	if !o.toldRead {
-		_, told, err := o.db.KVGet(outboxKV, toldKey)
+		v, told, err := o.db.KVGet(outboxKV, toldKey)
 		if err != nil {
-			return o.told
+			return o.knows(trouble)
 		}
-		o.told, o.toldRead = o.told || told, true
+		if o.told == nil {
+			o.told = map[string]bool{}
+		}
+		if told {
+			for _, t := range strings.Split(v, ",") {
+				switch t {
+				case troubleDown, troubleStuck:
+					o.told[t] = true
+				default:
+					// Written before troubles were told apart: the text told.
+					if strings.Contains(v, "though others do") {
+						o.told[troubleStuck] = true
+					} else {
+						o.told[troubleDown] = true
+					}
+				}
+			}
+		}
+		o.toldRead = true
 	}
-	return o.told
+	return o.knows(trouble)
+}
+
+func (o *outbox) knows(trouble string) bool {
+	if trouble == "" {
+		return len(o.told) > 0
+	}
+	return o.told[trouble]
 }
 
 // tellAgain has the next trouble told, once nothing is failing any more.
 func (o *outbox) tellAgain() {
-	if o.notify == nil || !o.wasTold() {
+	if o.notify == nil || !o.wasTold("") {
 		return
 	}
 	if err := o.db.KVDelete(outboxKV, toldKey); err != nil {
 		return
 	}
-	o.told = false
+	o.told = nil
 }
 
 // outboxPace is KARMAX_MEMORY_OUTBOX_PACE.

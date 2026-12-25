@@ -51,6 +51,13 @@ type MemoryEntry struct {
 	// After is the outbox row of what takes a removed fact's place: the fact
 	// stays in the store until that is seen there.
 	After string `json:"after,omitempty"`
+	// Urgency is how soon the caller wants it in the store: urgencyNow for
+	// what a person (or the agent, answering one) asks for now, urgencyLow
+	// for a clean-up or a backfill; see priorityOf.
+	Urgency string `json:"urgency,omitempty"`
+	// NoteAt is, for a correction, the date the note it corrects is about, so
+	// that it keeps it should the store no longer have the note when it goes.
+	NoteAt time.Time `json:"note_at,omitzero"`
 
 	ends  time.Time // when the document it was read from ends
 	frees []string  // the names that say it is over, which go when it is held again

@@ -251,7 +251,9 @@ func (m *Manager) Update(ctx context.Context, handle, content string) (err error
 			if strings.HasPrefix(handle, outboxID) {
 				kind = rowFact
 			}
-			if _, err = out.queue(m.namespace, m.agentID, kind, path, edit(handle, content, src, Date{}), was, nil); err == nil {
+			e := edit(handle, content, src, Date{})
+			e.Urgency = asked(ctx)
+			if _, err = out.queue(m.namespace, m.agentID, kind, path, e, was, nil); err == nil {
 				m.saidLeft(ctx, path)
 			}
 		}
@@ -328,6 +330,21 @@ func (m *Manager) wasReplaced(handle, says string) bool {
 	}
 	delete(m.replaced, file)
 	return true
+}
+
+// asTheNote gives a correction that waits in the outbox the note's end, tags
+// and date, as they are now: the note may end, or the store drop it, before
+// the correction goes, and the correction says the same note differently. A
+// note that ends while it waits is over, its correction with it.
+func asTheNote(ctx context.Context, remote *gitloomBackend, path string, e *MemoryEntry) {
+	doc, err := remote.known(ctx, path)
+	if err != nil || doc == nil {
+		return
+	}
+	if end := doc.ExpiresAt; endsExactly() && !staysFor(end) {
+		e.ExpiresAt = &end
+	}
+	e.Tags, e.NoteAt = userTags(doc), doc.OccurredAt
 }
 
 // mayForget is ErrReplaced when what a handle names was just replaced.
@@ -453,11 +470,13 @@ func (m *Manager) CorrectOn(ctx context.Context, handle, content string, about D
 	}
 	e := edit(handle, content, src, about)
 	if path != "" && out != nil {
+		asTheNote(ctx, remote, path, &e)
+		e.Urgency = asked(ctx)
 		var hist *store.MemoryHistoryRow
 		if len(was) > 1 {
 			was = nil // several facts: added beside them
 		} else if factHash(was[0]) != factHash(content) {
-			hist = historyRow(m.namespace, path, was[0], content, WhyCorrected, src)
+			hist = historyRow(m.namespace, path, plainFacts(was)[0], content, WhyCorrected, src)
 		}
 		_, err := out.queue(m.namespace, m.agentID, rowFact, path, e, was, hist)
 		if err == nil {
