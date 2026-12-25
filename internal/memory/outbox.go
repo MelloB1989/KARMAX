@@ -47,7 +47,10 @@ const (
 	// keepDone is how long a finished row stays, to answer "did it land".
 	keepDone  = 7 * 24 * time.Hour
 	stuckTime = time.Hour
-	dueBatch  = 1000 // of one namespace
+	// stuckRow is how long one write may be lost again and again while others
+	// arrive.
+	stuckRow = 24 * time.Hour
+	dueBatch = 1000 // of one namespace
 	// aloneAfter is how many times a document is refused with a fault of the
 	// store before its rows are sent one by one, to find the one it chokes on.
 	aloneAfter = 3
@@ -462,6 +465,51 @@ func going(rows []row) []row {
 	return slices.DeleteFunc(slices.Clone(rows), func(r row) bool { return r.Status == store.OutboxQuarantined })
 }
 
+// waits reports a removal whose fact has to stay until what takes its place is
+// in the store: a cut between the two would leave neither there. refused says
+// that it never will be.
+func (o *outbox) waits(r row) (wait, refused bool, err error) {
+	if r.entry.After == "" || r.went() {
+		return false, false, nil
+	}
+	by, err := o.db.MemoryOutboxByID(r.entry.After)
+	if err != nil || len(by) == 0 {
+		return false, false, err
+	}
+	switch by[0].Status {
+	case store.OutboxPending, store.OutboxPosted:
+		// Seen there is enough: it may take an hour more to be settled, and
+		// until then it is sent again if it goes.
+		l := o.byLocal[r.Namespace]
+		return l == nil || !l.right[r.entry.After], false, nil
+	case store.OutboxQuarantined:
+		return true, true, nil
+	}
+	return false, false, nil
+}
+
+// unheld are the rows that need not wait, and those that do, to be saved with
+// when they are looked at again.
+func (o *outbox) unheld(rows []row) (free, later []row, err error) {
+	for _, r := range rows {
+		wait, refused, err := o.waits(r)
+		switch {
+		case err != nil:
+			return nil, nil, err
+		case !wait:
+			free = append(free, r)
+			continue
+		case refused:
+			r.Status, r.DoneAt = store.OutboxQuarantined, o.now().UnixMilli()
+			r.Reason = "GitLoom refused what takes its place"
+		default:
+			r.NextAt = o.now().Add(tries(1)).UnixMilli()
+		}
+		later = append(later, r)
+	}
+	return free, later, nil
+}
+
 func forPath(rows []row, path string) []row {
 	return slices.DeleteFunc(slices.Clone(rows), func(r row) bool { return r.Path != path })
 }
@@ -521,7 +569,7 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 		}
 		m := ToGitLoom(r.entry, path, nil)
 		if r.Kind == rowAnswer {
-			got := asStored(m, EventTime(r.entry), time.Now())
+			got := asStored(m, EventTime(r.entry), wallNow())
 			doc, supersedes = &got, r.entry.Supersedes
 			continue
 		}
@@ -534,7 +582,7 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 			m.Tags, m.Cues, m.Confidence = nil, nil, 0
 			if doc != nil {
 				merged, occurred := foldEdit(doc, m, r, loc)
-				got := asStored(merged, occurred, time.Now())
+				got := asStored(merged, occurred, wallNow())
 				doc = &got
 				continue
 			}
@@ -543,10 +591,10 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 		var got gitloom.StoredMemory
 		if doc == nil {
 			m.Tags = settleAudience(m.Tags, nil, r.entry.Source)
-			got = asStored(m, at, time.Now())
+			got = asStored(m, at, wallNow())
 		} else {
 			merged, occurred, _ := foldOnto(doc, m, at, loc, r.was, r.entry.Source)
-			got = asStored(merged, occurred, time.Now())
+			got = asStored(merged, occurred, wallNow())
 		}
 		doc = &got
 	}
@@ -792,6 +840,21 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 		return nil, err
 	}
 	rows := going(unsaved)
+	var held []row
+	if rows, held, err = o.unheld(rows); err != nil {
+		return nil, ofDB{err}
+	}
+	if len(held) > 0 {
+		if err := o.save(held); err != nil {
+			return nil, err
+		}
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	if due.ID != rows[0].ID && slices.ContainsFunc(held, func(r row) bool { return r.ID == due.ID }) {
+		due = rows[0].MemoryOutboxRow
+	}
 	raw, err := g.client.Get(cctx, due.Path, &gitloom.RecallOptions{Namespace: g.cfg.Namespace})
 	if err != nil && !isAbsent(err) {
 		return nil, o.failed(rows, err)
@@ -865,7 +928,10 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 		switch {
 		case finished:
 			if r.Status == store.OutboxPosted {
-				l.arrived(o.now())
+				if !l.right[r.ID] {
+					l.arrived(o.now())
+				}
+				delete(l.right, r.ID)
 				delete(l.changed, r.ID)
 				delete(l.with, r.Path)
 			}
@@ -882,6 +948,12 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 			// the store shows right is not failing, whatever it took.
 			look := r.Status == store.OutboxPending || r.NextAt <= now
 			if look {
+				if r.Status == store.OutboxPosted && !l.right[r.ID] {
+					// A removal is saved an hour later, and arrived all the
+					// same. Later looks at it tell of no other arrival.
+					l.right[r.ID] = true
+					l.arrived(o.now())
+				}
 				r.Status = store.OutboxPosted
 				r.Attempts++
 				r.NextAt = o.now().Add(tries(r.Attempts)).UnixMilli()
@@ -988,7 +1060,7 @@ func holdsAnswer(raw *gitloom.StoredMemory, rows []row, loc *time.Location) bool
 		// What is sent is made here as it is for sending, so that there is one
 		// rule for what a document's end and tags are. Its TTL is what is left
 		// by the real clock: see ttlLeft.
-		now := time.Now()
+		now := wallNow()
 		m, occurred := foldRows(raw, rows[0].Path, rows[:n], loc)
 		if endsExactly() {
 			occurred = endAsTold(&m, occurred, now)
@@ -1464,12 +1536,25 @@ func (o *outbox) place(ctx context.Context, g *gitloomBackend, due store.MemoryO
 	return o.failed(rows, fmt.Errorf("%s has %d full parts; refusing to start another", r.Path, maxLogParts))
 }
 
-// tidy tells of a write stuck for an hour, once an hour, and drops old rows.
+// tidy tells, once an hour, of a store that has taken nothing for an hour, or
+// of a write that is stuck for a day while others arrive, and drops old rows.
 func (o *outbox) tidy(now time.Time) {
-	if _, _, failing, _, err := o.db.MemoryOutboxCounts(); err == nil && failing > 0 && now.Sub(time.UnixMilli(failing)) >= stuckTime && now.Sub(o.toldAt) >= stuckTime {
-		o.toldAt = now
-		o.log.Error("memory: writes have not reached GitLoom for over an hour", zap.Time("since", time.UnixMilli(failing)))
-		o.tellOnce("Writes to GitLoom have not arrived for over an hour")
+	if _, _, failing, _, err := o.db.MemoryOutboxCounts(); err == nil && failing > 0 && now.Sub(o.toldAt) >= stuckTime {
+		since := time.UnixMilli(failing)
+		var seen time.Time
+		for _, l := range o.lanes {
+			seen = laterOf(seen, l.seen)
+		}
+		switch stuck := now.Sub(since); {
+		case stuck >= stuckTime && now.Sub(seen) >= stuckTime:
+			o.toldAt = now
+			o.log.Error("memory: writes have not reached GitLoom for over an hour", zap.Time("since", since))
+			o.tellOnce("Writes to GitLoom have not arrived for over an hour")
+		case stuck >= stuckRow:
+			o.toldAt = now
+			o.log.Error("memory: a write has not reached GitLoom for over a day, though others do", zap.Time("since", since))
+			o.tellOnce("A change to memory has not arrived at GitLoom for over a day, though others do")
+		}
 	}
 	if now.Sub(o.pruned) >= time.Hour {
 		o.pruned = now
@@ -1499,8 +1584,57 @@ func (o *outbox) status() (OutboxStatus, error) {
 	return st, err
 }
 
-// flush sends everything that waits, now. Posted rows are left to be checked.
+// holding counts the pending removals that wait for their replacement. look
+// makes those replacements due, so that the next pass looks for them.
+func (o *outbox) holding(look bool) (n int, err error) {
+	o.step.Lock()
+	defer o.step.Unlock()
+	queues, err := o.db.MemoryOutboxQueues()
+	if err != nil {
+		return 0, err
+	}
+	for _, q := range queues {
+		rows, err := o.unsaved(q.Namespace)
+		if err != nil {
+			return 0, err
+		}
+		by := map[string]bool{}
+		for _, r := range rows {
+			if r.Status != store.OutboxPending {
+				continue
+			}
+			wait, _, err := o.waits(r)
+			if err != nil {
+				return 0, err
+			}
+			if wait {
+				n++
+				by[r.entry.After] = true
+			}
+		}
+		if !look {
+			continue
+		}
+		var due []row
+		for _, r := range rows {
+			if by[r.ID] && r.Status == store.OutboxPosted {
+				r.NextAt = o.now().UnixMilli()
+				due = append(due, r)
+			}
+		}
+		if len(due) > 0 {
+			if err := o.save(due); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return n, nil
+}
+
+// flush sends everything that waits, now. Posted rows are left to be checked,
+// and so is a removal until its replacement is: it keeps in the database.
 func (o *outbox) flush(ctx context.Context) error {
+	looked := false
 	for last, idle := -1, 0; ctx.Err() == nil; {
 		n, err := o.db.WaitingMemory()
 		if err != nil || n == 0 {
@@ -1508,6 +1642,10 @@ func (o *outbox) flush(ctx context.Context) error {
 		}
 		if idle++; n != last {
 			last, idle = n, 0
+		} else if held, err := o.holding(!looked); err != nil || held == n && looked {
+			return err
+		} else if held == n {
+			looked = true
 		}
 		if idle > flushTries+n { // rows sent one by one take a pass each
 			return fmt.Errorf("memory: %d writes are still waiting and none can be sent", n)

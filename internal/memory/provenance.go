@@ -274,7 +274,7 @@ func (m *Manager) factsLeft(handle string) {
 		return
 	}
 	if out := remote.outboxed(); out != nil {
-		if rows, err := out.unsaved(m.namespace); err != nil || len(forPath(rows, file)) > 0 {
+		if rows, err := out.unsavedOf(m.namespace, file); err != nil || len(rows) > 0 {
 			return // the outbox does this once they are settled
 		}
 	}

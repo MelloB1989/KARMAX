@@ -44,7 +44,10 @@ const (
 	maxForgetBytes = 4000
 	// maxLooks is how many documents one pass looks for before it sends what
 	// is new.
-	maxLooks = 200
+	maxLooks = 100
+	// maxWrites is how many requests in a row may write what was just said
+	// while removals wait.
+	maxWrites = 3
 	// lostShift is how much smaller a request gets each time its documents
 	// were accepted and never seen: a quarter.
 	lostShift = 2
@@ -79,8 +82,10 @@ type lane struct {
 	out   bool
 	tried int
 	run   int
-	// forgot says that the last request removed documents.
+	// forgot says that the last request removed documents, and wrote is how many
+	// in a row wrote some.
 	forgot bool
+	wrote  int
 	// suspect is a request that failed when the store may have been down. Once
 	// it is up, that is halved.
 	suspect []string
@@ -91,6 +96,11 @@ type lane struct {
 	// bad are documents that failed alone while the store was up.
 	bad  map[string]bool
 	seen time.Time // when a write was last seen to have arrived
+	// after is when a document that is not there yet is looked for again: it
+	// cannot be sent before, and to read it at every pass tells nothing new.
+	after map[string]time.Time
+	// right are the rows that were seen to have arrived and are not saved yet.
+	right map[string]bool
 	// probe is when a store that shows nothing of what it took is next sent one
 	// document again, after probes of them in a row.
 	probe  time.Time
@@ -151,7 +161,7 @@ func pathsOf(items []*item) []string {
 func (o *outbox) laneOf(g *gitloomBackend, local string) *lane {
 	l := o.lanes[g.cfg.Namespace]
 	if l == nil {
-		l = &lane{group: map[string]int{}, bad: map[string]bool{}, changed: map[string]changedAnswer{}, with: map[string]int{}}
+		l = &lane{group: map[string]int{}, bad: map[string]bool{}, changed: map[string]changedAnswer{}, with: map[string]int{}, after: map[string]time.Time{}, right: map[string]bool{}}
 		o.lanes[g.cfg.Namespace] = l
 	}
 	o.byLocal[local] = l
@@ -235,6 +245,11 @@ func (o *outbox) namespace(ctx context.Context, ns string, due []store.MemoryOut
 		ok = s.send(ctx, lost[:n])
 		lost = lost[n:]
 	}
+	for _, it := range lost { // no room for these before the next request
+		if wait := s.o.held(s.l); wait > 0 && !all {
+			s.l.after[it.due.Path] = s.o.now().Add(wait)
+		}
+	}
 	return looked, s.err
 }
 
@@ -289,6 +304,18 @@ func (s *sender) arrivals(ctx context.Context, posted []store.MemoryOutboxRow) (
 	o, l := s.o, s.l
 	misses := 0
 	var later []row
+	if !s.all {
+		now := o.now()
+		posted = slices.DeleteFunc(posted, func(r store.MemoryOutboxRow) bool {
+			wait := l.after[r.Path].After(now)
+			if wait {
+				s.done[r.Path] = true
+			} else {
+				delete(l.after, r.Path)
+			}
+			return wait
+		})
+	}
 	if len(posted) > maxLooks && !s.all {
 		// The rest stays due, and what is new goes out in between.
 		posted = posted[:maxLooks]
@@ -308,6 +335,9 @@ func (s *sender) arrivals(ctx context.Context, posted []store.MemoryOutboxRow) (
 		}
 		misses = 0
 		if it == nil {
+			if wait := o.held(l); wait > 0 && !s.all {
+				l.after[r.Path] = o.now().Add(wait)
+			}
 			continue
 		}
 		if it.lost > 0 && !l.seen.After(it.since) {
@@ -334,7 +364,7 @@ func (s *sender) arrivals(ctx context.Context, posted []store.MemoryOutboxRow) (
 // each time, as one of them may be why the others were lost.
 func (s *sender) lostLimit(lost []*item) int {
 	most := func(it *item) int {
-		if it.single || it.forget || s.l.out {
+		if it.single || s.l.out { // a removal of what was just read is not single
 			return 1
 		}
 		if n := s.l.with[it.due.Path]; n > 0 {
@@ -343,9 +373,13 @@ func (s *sender) lostLimit(lost []*item) int {
 		return max(1, maxBatch>>(lostShift*it.lost)) // sent before a restart
 	}
 	limit, size, n := most(lost[0]), lost[0].size, 1
+	room := maxBatchBytes
+	if lost[0].forget {
+		room = maxForgetBytes
+	}
 	for n < len(lost) {
 		limit, size = min(limit, most(lost[n])), size+lost[n].size
-		if n+1 > limit || size > maxBatchBytes {
+		if n+1 > limit || size > room || lost[n].forget != lost[0].forget {
 			break
 		}
 		n++
@@ -434,13 +468,18 @@ func (s *sender) request(ctx context.Context, rows []store.MemoryOutboxRow, one 
 }
 
 // forgets says whether the next request removes documents or writes them, as
-// one cannot do both: by turns, when there are both.
+// one cannot do both: by turns, when there are both. What was just said goes
+// before removals, but not for ever.
 func (s *sender) forgets(rows []store.MemoryOutboxRow) bool {
 	first := likelyForget(rows[0])
-	if first == s.l.forgot && slices.ContainsFunc(rows, func(r store.MemoryOutboxRow) bool { return likelyForget(r) != first }) {
+	live := rows[0].Priority == 0 && !first && s.l.wrote < maxWrites
+	if first == s.l.forgot && !live && slices.ContainsFunc(rows, func(r store.MemoryOutboxRow) bool { return likelyForget(r) != first }) {
 		first = !first
 	}
 	s.l.forgot = first
+	if s.l.wrote++; first {
+		s.l.wrote = 0
+	}
 	return first
 }
 
