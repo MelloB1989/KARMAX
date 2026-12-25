@@ -57,6 +57,14 @@ const maxTold = 200
 // packsOn: in shadow the record is kept and nobody is told of it.
 func packsOn() bool { return pack.FromEnv() && work.ModeFromEnv() == work.On }
 
+// memoryRules is how the rule of memory holds in this process. strict has a
+// session read as its asker although KARMAX_MEMORY_SCOPES is not on; uncut
+// refuses everybody but the operator the tools whose answer cannot be cut.
+func memoryRules(peopleOn bool) (strict, uncut bool) {
+	strict = peopleOn
+	return strict, strict || memory.ScopesFromEnv() == memory.ScopesOn
+}
+
 // packHandler is what builds packs, nil while they are off.
 func (rt *KarmaxRuntime) packHandler() *pack.Handler {
 	if !packsOn() || rt.memory == nil {
