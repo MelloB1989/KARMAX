@@ -10,6 +10,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/pkg/karmahelper"
 )
 
 // timedOut is a session whose turns run out of time, and are ended with it,
@@ -181,5 +182,27 @@ func TestALateAnswerToAMessageThatWaitsAgainIsNotSaid(t *testing.T) {
 	r.waitIdle()
 	if got := r.ledger(operatorChat); len(got) != 1 || !strings.Contains(got[0], "the answer") {
 		t.Errorf("answered with %q", got)
+	}
+}
+
+// The same with a fallback: one that fails too, and one that a request is not
+// handed to, for it is longer than a turn.
+func TestATurnThatRanOutOfTimeAndMayHaveActedIsNotRunAgainBehindAFallback(t *testing.T) {
+	for name, evt := range map[string]bus.Event{"somebody else": posted("ana", "alpha"), "the operator": says(operatorChat, "alpha")} {
+		t.Run(name, func(t *testing.T) {
+			s := &timedOut{down: true, unsure: true}
+			r, h := timedOutRig(t, s)
+			r.a.SetHarnessBrain(NewHarnessBrain(s, "k", "agent", &brainFunc{f: func(string) (string, []karmahelper.ToolCallRecord, error) {
+				return "", nil, errors.New("all models failed")
+			}}))
+			r.send(evt)
+			r.waitIdle()
+			if n := s.times(); n != 1 {
+				t.Errorf("its turn ran %d times", n)
+			}
+			if said := h.all(); len(said) != 1 {
+				t.Errorf("told %q, want one notice", said)
+			}
+		})
 	}
 }

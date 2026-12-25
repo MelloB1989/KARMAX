@@ -157,7 +157,7 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		if err == nil {
 			err = fmt.Errorf("harness unavailable: %s", turn.Reason)
 		}
-		if turn.Unsure && (ctx.Err() != nil || other || (lanes && turn.TimedOut && h.fallback == nil)) {
+		if turn.Unsure && (ctx.Err() != nil || other || (lanes && turn.TimedOut)) {
 			err = &unsureError{err}
 		}
 		if turn.TimedOut {
@@ -211,6 +211,9 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		// with it, so nothing goes on with the message, which waits for the model.
 		if fell != nil && (turn.Unsure || turn.TimedOut) {
 			fell = &unsureError{fell}
+			if turn.Unsure && turn.TimedOut { // it waits only if nothing is in doubt
+				fell = fmt.Errorf("%w: %w", ErrRanOutOfTime, fell)
+			}
 		}
 		return text, calls, fell
 	}
