@@ -36,10 +36,16 @@ var exempt = []string{
 }
 
 // asStored may read memory without what the marks say of it (Reader.AsStored
-// and History). None of them may tell it to anybody as what is so.
+// and History, and what a move of the operator's reads: see moves). None of
+// them may tell it to anybody as what is so.
 var asStored = []string{
-	"internal/memmerge/merge.go listEntries", // compares notes with one another
+	"internal/memmerge/merge.go listEntries",    // compares notes with one another
+	"cmd/karmax/memory_people_cmd.go applyPlan", // the operator's command: into their own undo file
 }
+
+// moves are the methods of Manager that move facts word for word, and hand them
+// out without asking who reads.
+var moves = []string{"Move", "MoveBack", "Holds", "Finds"}
 
 // sourceless build a MemoryEntry with content and no Source, and are not
 // writes of something new.
@@ -136,11 +142,14 @@ func scan(t *testing.T) (readers, unsourced, raw []string) {
 						if types.Identical(s.Recv(), reader) && slices.Contains([]string{"AsStored", "History"}, n.Sel.Name) {
 							raw = append(raw, where)
 						}
-						if !reads[n.Sel.Name] {
+						iface, isIface := s.Recv().Underlying().(*types.Interface)
+						if !types.Identical(s.Recv(), manager) && !(isIface && types.Implements(manager, iface)) {
 							return true
 						}
-						iface, isIface := s.Recv().Underlying().(*types.Interface)
-						if types.Identical(s.Recv(), manager) || isIface && types.Implements(manager, iface) {
+						if slices.Contains(moves, n.Sel.Name) {
+							raw = append(raw, where)
+						}
+						if reads[n.Sel.Name] {
 							readers = append(readers, where)
 						}
 					case *ast.CompositeLit:
