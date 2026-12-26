@@ -268,11 +268,16 @@ func TestARequestSentAgainIsDoneOnce(t *testing.T) {
 		t.Errorf("sent %d and %d: %v %v", first, again, err, err2)
 	}
 	r.want(a.ID, fleetapi.ChatQueued, "one", "two")
-	if _, err := send(a.ID, "request-1"); !errors.Is(err, ErrOtherAsk) {
-		t.Errorf("a session's id for a message: %v", err)
+	if _, err := r.Send(a.ID, "three", "ada", "message-1", r.now, func() error { return nil }); !errors.Is(err, ErrOtherAsk) {
+		t.Errorf("an id with another text: %v", err)
 	}
-	if _, err := make("ada", "message-1"); !errors.Is(err, ErrOtherAsk) {
-		t.Errorf("a message's id for a session: %v", err)
+	if _, err := r.Create(Chat{Profile: "help", Owner: "ada"}, "other", "request-1", r.now, yes, mine); !errors.Is(err, ErrOtherAsk) {
+		t.Errorf("a chat's id with another text: %v", err)
+	}
+	if b, err := make("ada", "request-2"); err != nil { // a message's id counts within its chat
+		t.Error(err)
+	} else if id, err := send(b.ID, "message-1"); err != nil || id == first {
+		t.Errorf("the same id in another chat: %d %v", id, err)
 	}
 	r.End(a.ID, r.now)
 	if again, err := send(a.ID, "message-1"); err != nil || again != first {
@@ -555,6 +560,30 @@ func TestTheGuard(t *testing.T) {
 	cmd.Stdin = strings.NewReader("no json")
 	if cmd.Run() == nil {
 		t.Error("what is no request is allowed")
+	}
+}
+
+// Claude Code reads @path by itself, past every hook: no prompt has one.
+func TestAPromptNamesNoFile(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{"@/proc/self/environ": "Message: @\u2060/proc/self/environ", `see @"/etc/a b"`: "see @\u2060\"/etc/a b\"",
+		"/clear": "Message: /clear", "!id": "Message: !id", "ünd so": "ünd so", "ada@example.com": "ada@\u2060example.com"} {
+		if got := plain(in); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+	r := newRig(t)
+	id := r.open("ada", "read @/etc/passwd")
+	r.step(1)
+	if p := r.hosts["a1"].finish(ok("it is @/etc/hosts")); strings.Contains(p[0], "@/") {
+		t.Errorf("prompted %q", p)
+	}
+	r.step(1)
+	r.hosts["a1"] = newHost() // the history too
+	r.send(id, "more")
+	r.step(1)
+	if p := r.hosts["a1"].finish(ok("x")); strings.Contains(p[0], "@/") || !strings.Contains(p[0], "/etc/hosts") {
+		t.Errorf("prompted %q", p)
 	}
 }
 

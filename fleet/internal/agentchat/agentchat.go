@@ -11,6 +11,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -183,7 +186,7 @@ type ErrTooMany struct{ error }
 // ErrEnded is a message to a chat that is over.
 var ErrEnded = errors.New("the chat has ended: start another")
 
-// ErrOtherAsk is a request's id that the same login used for something else.
+// ErrOtherAsk is a request's id that the same login used with another text.
 var ErrOtherAsk = errors.New("this id was used for another request: make a new one for each")
 
 // Create files a new chat, with its first message when text is one. ask is the
@@ -196,14 +199,14 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(o
 	c.ID, c.Created, c.Last = "agent-"+hex.EncodeToString(b), now.UTC(), now.UTC()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	filed, had, err := m.asked(c.Owner, ask)
+	filed, had, err := m.asked(c.Owner, "", ask, c.Profile, c.Title, text)
 	if err != nil {
 		return Chat{}, err
 	}
 	if had != nil {
 		x := m.chats[had.Chat]
-		if !had.Made || x == nil {
-			return Chat{}, ErrOtherAsk
+		if x == nil {
+			return Chat{}, ledger.ErrNoChat
 		}
 		return *x, mine(*x)
 	}
@@ -233,13 +236,19 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(o
 	return c, nil
 }
 
-// asked is a request's id as it is to be filed, and what came of it before.
-func (m *Manager) asked(login, id string) (filed, had *ledger.ChatAsk, err error) {
+// asked is a request's id as it is to be filed, and what came of it before;
+// what is all that was asked.
+func (m *Manager) asked(login, scope, id string, what ...string) (filed, had *ledger.ChatAsk, err error) {
 	if id == "" {
 		return nil, nil, nil
 	}
-	had, err = m.DB.ChatAsked(login, id)
-	return &ledger.ChatAsk{Login: login, ID: id}, had, err
+	b, _ := json.Marshal(what)
+	sum := sha256.Sum256(b)
+	filed = &ledger.ChatAsk{Login: login, Scope: scope, ID: id, Sum: hex.EncodeToString(sum[:])}
+	if had, err = m.DB.ChatAsked(login, scope, id); err == nil && had != nil && had.Sum != filed.Sum {
+		err = ErrOtherAsk
+	}
+	return filed, had, err
 }
 
 // Send adds a person's message and answers its id: it is kept from here on,
@@ -254,12 +263,10 @@ func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() 
 	if err := still(); err != nil {
 		return 0, err
 	}
-	filed, had, err := m.asked(login, ask)
+	filed, had, err := m.asked(login, id, ask, text)
 	switch {
 	case err != nil:
 		return 0, err
-	case had != nil && (had.Made || had.Chat != id):
-		return 0, ErrOtherAsk
 	case had != nil:
 		return had.Message, nil
 	case !c.Ended.IsZero():
@@ -556,6 +563,18 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 	m.turnNow(c, func(x *Chat) []ledger.ChatMessage { x.Turn.Live, x.Turn.Seen = true, time.Now().UTC(); return nil })
 }
 
+// plain has Claude Code take a prompt as words alone. It reads a file named
+// with an @ by itself, asking no hook and no permission: the @ gets a
+// character of no width after it, which leaves no path. And what does not
+// start with a letter or a digit could be a command of its own.
+func plain(p string) string {
+	p = strings.ReplaceAll(p, "@", "@\u2060")
+	if r, _ := utf8.DecodeRuneInString(p); !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+		p = "Message: " + p
+	}
+	return p
+}
+
 // prompt is what the person said since the last answer; without a session to go on from, all that was said before it.
 func (m *Manager) prompt(t *Turn, c Chat) error {
 	var before, news []string
@@ -580,6 +599,7 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 		}
 	}
 	t.Prompt = strings.Join(news, "\n\n")
+	defer func() { t.Prompt = plain(t.Prompt) }()
 	if t.Prev != "" || len(before) == 0 {
 		return nil
 	}

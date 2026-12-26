@@ -140,11 +140,20 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		}
 		pattern := allow.Pattern(r)
 		named := chatPath(r) || self.named(r) // a page of another name has no group's rights
+		var folder, served string             // of customize.yaml's files:, that the path is in
+		if groups != nil {
+			var f custom.Folder
+			folder, f, _, _ = opts.groups[0].folderAt(r.URL.Path)
+			served = "GET " + f.Path
+		}
 		// lets is the groups that count for this request, and the role they give a device with no tag.
 		lets := func() ([]Grant, bool) {
 			grants := grantsOf(groups, wh)
 			if !named && pattern != allow.Always {
 				grants = nil
+			}
+			if folder != "" {
+				return grants, (&Caller{Groups: grants, Named: named}).getsFiles(folder)
 			}
 			return grants, len(grants) > 0 && (chatPath(r) || pattern == allow.Always || (&Caller{Groups: grants}).given(pattern))
 		}
@@ -152,6 +161,9 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		grants, member := lets()
 		if inAny && d.Role != fleetapi.RoleAdmin && pattern != allow.Always {
 			use := Use{Login: wh.Login, Device: wh.Node, API: strings.Join(allow.For(pattern), " or "), Route: cmp.Or(pattern, "(closed)"), Path: clip(r.URL.Path)}
+			if folder != "" {
+				use.API, use.Route = allow.FilesGet, served
+			}
 			for _, api := range allow.For(pattern) {
 				if g := (&Caller{Groups: grants}); len(g.rules(api)) > 0 && !chatPath(r) {
 					use.API = api
@@ -209,7 +221,17 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 				g.now()
 			}
 		}
-		api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), standingKey{}, st)))
+		r = r.WithContext(context.WithValue(r.Context(), standingKey{}, st))
+		if folder != "" && caller(d, grants).getsFiles(folder) {
+			if crossSite(r) {
+				writeErr(w, http.StatusForbidden, errors.New("a request from a web page: fleetd takes none"))
+				return
+			}
+			v, err := live(opts.groups[0].serveFolder(baseURL(r, cfg)))(w, r)
+			answer(w, v, err)
+			return
+		}
+		api.ServeHTTP(w, r)
 	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {

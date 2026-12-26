@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS agent_chats (
 CREATE TABLE IF NOT EXISTS agent_chat_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_chat_asks (
-  login TEXT NOT NULL, id TEXT NOT NULL, chat TEXT NOT NULL, message INTEGER NOT NULL, made INTEGER NOT NULL, PRIMARY KEY (login, id));
+  login TEXT NOT NULL, scope TEXT NOT NULL, id TEXT NOT NULL, sum TEXT NOT NULL, chat TEXT NOT NULL, message INTEGER NOT NULL,
+  PRIMARY KEY (login, scope, id));
 CREATE INDEX IF NOT EXISTS agent_chat_messages_chat ON agent_chat_messages(chat, id);
 `
 
@@ -36,18 +37,20 @@ type ChatRow struct {
 	State json.RawMessage
 }
 
-// ChatAsk is a client's own id of a request, which is done once for a login.
+// ChatAsk is a client's own id of a request, which is done once for a login:
+// one that makes a chat among all of these, one that writes within its chat.
 type ChatAsk struct {
 	Login, ID string
-	Chat      string // what came of it: the chat it made, or wrote to
-	Message   int64  // and the message, 0 for none
-	Made      bool   // it made the chat
+	Scope     string // the chat it writes to, "" to make one
+	Sum       string // of what was asked
+	Chat      string // what came of it: the chat
+	Message   int64  // and the message in it, 0 for none
 }
 
-// ChatAsked is what came of an earlier request of that id, nil for none.
-func (db *DB) ChatAsked(login, id string) (*ChatAsk, error) {
-	a := ChatAsk{Login: login, ID: id}
-	err := db.sql.QueryRow(`SELECT chat, message, made FROM agent_chat_asks WHERE login=lower(?) AND id=?`, login, id).Scan(&a.Chat, &a.Message, &a.Made)
+// ChatAsked is a request of that id as it was filed, nil for none.
+func (db *DB) ChatAsked(login, scope, id string) (*ChatAsk, error) {
+	a := ChatAsk{Login: login, Scope: scope, ID: id}
+	err := db.sql.QueryRow(`SELECT sum, chat, message FROM agent_chat_asks WHERE login=lower(?) AND scope=? AND id=?`, login, scope, id).Scan(&a.Sum, &a.Chat, &a.Message)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -105,7 +108,7 @@ func (db *DB) fileChat(id string, owner *string, state func(msg int64) any, add 
 		}
 	}
 	if ask != nil {
-		if _, err := tx.Exec(`INSERT INTO agent_chat_asks(login, id, chat, message, made) VALUES(lower(?),?,?,?,?)`, ask.Login, ask.ID, id, msg, owner != nil); err != nil {
+		if _, err := tx.Exec(`INSERT INTO agent_chat_asks(login, scope, id, sum, chat, message) VALUES(lower(?),?,?,?,?,?)`, ask.Login, ask.Scope, ask.ID, ask.Sum, id, msg); err != nil {
 			return 0, err
 		}
 	}

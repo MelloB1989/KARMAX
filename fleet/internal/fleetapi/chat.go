@@ -71,13 +71,15 @@ type ChatCreate struct {
 	Model   string `json:"model,omitempty"`
 	Text    string `json:"text,omitempty"`
 	// ID, of a chat with a fleet agent, is the client's own for this request
-	// ([a-z0-9-], 8 to 64): sent again, it answers with what the first made.
+	// ([a-z0-9-], 8 to 64): sent again with the same text, it answers with what the first made.
 	ID string `json:"id,omitempty"`
 }
 
 // ChatProfiles is GET PathChatProfiles.
 type ChatProfiles struct {
 	Profiles []ChatProfile `json:"profiles"`
+	// IDs says ChatCreate and ChatSend take a client's own ID.
+	IDs bool `json:"ids"`
 }
 
 // ChatProfile is a kind of chat with a fleet agent: Open of the caller's Limit are open.

@@ -196,7 +196,7 @@ func (a agentChats) profiles(c *Caller, m *agentchat.Manager, rights []profileRi
 			open[x.Profile]++
 		}
 	}
-	out := fleetapi.ChatProfiles{Profiles: []fleetapi.ChatProfile{}}
+	out := fleetapi.ChatProfiles{Profiles: []fleetapi.ChatProfile{}, IDs: true}
 	for _, name := range slices.Sorted(maps.Keys(conf.Profiles)) {
 		p := fleetapi.ChatProfile{Name: name, About: conf.Profiles[name].About}
 		for _, r := range rights { // the best entry's count: entries are not summed
