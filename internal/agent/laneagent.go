@@ -182,14 +182,30 @@ func (g *holdGate) openNow() {
 const laneHoldUnopened = 4 * laneHold
 
 // holdLanes ends the hold laneHold after the gate opens. A gate that never
-// opens ends it after laneHoldUnopened, so nothing waits forever.
+// opens ends it after laneHoldUnopened, so nothing waits forever; one that
+// opens stops that fallback, so a long start does not cut the hold short.
 func (a *Agent) holdLanes(clock laneClock, release func()) {
-	start := func() { clock.AfterFunc(laneHold, release) }
-	if a.holdGate.wait(start) {
-		clock.AfterFunc(laneHoldUnopened, release)
+	var mu sync.Mutex
+	var opened bool
+	var fallback func()
+	start := func() {
+		mu.Lock()
+		opened = true
+		if fallback != nil {
+			fallback()
+		}
+		mu.Unlock()
+		clock.AfterFunc(laneHold, release)
+	}
+	if !a.holdGate.wait(start) {
+		start()
 		return
 	}
-	start()
+	mu.Lock()
+	if !opened {
+		fallback = clock.AfterFunc(laneHoldUnopened, release)
+	}
+	mu.Unlock()
 }
 
 func (a *Agent) releaseLanes() {

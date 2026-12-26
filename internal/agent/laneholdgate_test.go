@@ -63,3 +63,15 @@ func TestAnAgentOutsideARegistryHoldsFromItsOwnStart(t *testing.T) {
 		t.Errorf("held %v, want %v", got, laneHold)
 	}
 }
+
+// A gate that opens late, after a long start, still gives the hold its whole
+// laneHold from then: the fallback for a gate that never opens is not a limit.
+func TestAHoldWhoseGateOpensLateStillRunsItsWholeTime(t *testing.T) {
+	r := NewRegistry(nil, nil, nil)
+	r.holds.close()
+	a := &Agent{holdGate: &r.holds}
+	late := laneHoldUnopened - laneHold/3
+	if got := heldFor(t, a, newFakeClock(), late, r.OpenLaneHolds); got != late+laneHold {
+		t.Errorf("held %v, want %v after the gate opened at %v", got, late+laneHold, late)
+	}
+}

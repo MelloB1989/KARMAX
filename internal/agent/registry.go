@@ -88,6 +88,13 @@ func (r *Registry) OpenLaneHolds() {
 	r.holds.openNow()
 }
 
+// LaneHoldsOpen reports whether OpenLaneHolds was called.
+func (r *Registry) LaneHoldsOpen() bool {
+	r.holds.mu.Lock()
+	defer r.holds.mu.Unlock()
+	return r.holds.open
+}
+
 func (r *Registry) StopAll() error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
