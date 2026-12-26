@@ -76,8 +76,9 @@ type op struct {
 }
 
 // extract asks the model what one batch changes, and applies it.
-func (s *Syncer) extract(ctx context.Context, chat Chat, lines []string, at time.Time, res *Result) error {
+func (s *Syncer) extract(ctx context.Context, chat Chat, ms []Message, lines []string, at time.Time, res *Result) error {
 	src := memory.ChatSource(s.cfg.Tag, chat.Account, chat.ID, "", "", at)
+	src.Writer, src.WriterOperator = s.writer(chat, ms)
 	shown := s.recall(ctx, chat, lines, src)
 
 	var b strings.Builder
@@ -115,6 +116,28 @@ func (s *Syncer) extract(ctx context.Context, chat Chat, lines []string, at time
 	}
 	s.apply(ctx, ops, shown, src, res)
 	return nil
+}
+
+// writer is who wrote a batch, as far as every note from it can say so: the
+// other person of a direct chat, when they wrote in it, or the operator, when
+// nobody else did. What KARMAX sent is neither's.
+func (s *Syncer) writer(chat Chat, ms []Message) (peer string, operator bool) {
+	others := false
+	for _, m := range ms {
+		switch {
+		case strings.TrimSpace(m.Content) == "", m.FromMe && s.sent(chat, m.Content, m.At):
+		case m.FromMe, s.operators[bare(m.Sender)], s.cfg.IsOperator != nil && s.cfg.IsOperator(m.Sender):
+			operator = true
+		case !others:
+			others, peer = true, m.Sender
+		case bare(m.Sender) != bare(peer):
+			peer = "" // two others: whose a note is, nobody can say
+		}
+	}
+	if chat.IsGroup {
+		peer = ""
+	}
+	return peer, operator && !others
 }
 
 // recall is what memory holds that a batch may bear on: its chat's name and
