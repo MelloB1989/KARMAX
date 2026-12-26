@@ -11,6 +11,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/ext"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/exthost"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
 func init() {
@@ -21,11 +22,11 @@ func init() {
 		},
 		Start: func(_ context.Context, h ext.Host) (map[string]http.Handler, error) {
 			say := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("wait") != "" {
+				if d, err := time.ParseDuration(r.URL.Query().Get("wait")); err == nil {
 					select {
 					case <-r.Context().Done():
 						return
-					case <-time.After(20 * time.Second):
+					case <-time.After(d):
 					}
 				}
 				fmt.Fprintf(w, "%+v id=%s", h.Who(r), r.PathValue("id"))
@@ -114,6 +115,28 @@ func TestAnExtensionThatIsOffIsNotThere(t *testing.T) {
 	if b := m.do(opIP, "GET", "/v1/x", "").Body.String(); strings.TrimSpace(b) != `{"extensions":[]}` {
 		t.Errorf("GET /v1/x: %s", b)
 	}
+}
+
+// One person's open requests have a bound, and take nothing from the others.
+func TestOnePersonDoesNotTakeEveryPlace(t *testing.T) {
+	t.Parallel()
+	m := extensionRig(t, strings.Replace(releaseGroups, "logins: [ada@example.com]", "logins: [ada@example.com, bob@example.org]", 1))
+	const open = fleetapi.ChatMaxHeld + 3
+	codes := make(chan int, open)
+	for range open {
+		go func() { codes <- m.do(adaIP, "GET", "/v1/x/releases/board?wait=2s", "").Code }()
+	}
+	for range open - fleetapi.ChatMaxHeld { // those over it are answered at once
+		select {
+		case code := <-codes:
+			if code != http.StatusTooManyRequests {
+				t.Errorf("one too many: %d", code)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("nobody is refused")
+		}
+	}
+	m.codes(bobIP, map[string]int{"GET /v1/x/releases/board": 200})
 }
 
 // A long poll ends when its caller's right is taken.

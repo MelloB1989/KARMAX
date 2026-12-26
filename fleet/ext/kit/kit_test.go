@@ -247,3 +247,18 @@ func TestAgo(t *testing.T) {
 		}
 	}
 }
+
+// Foreign text reaches the terminal without anything that acts on it.
+func TestTheKitLetsNoControlStringThrough(t *testing.T) {
+	c := testCtx()
+	const bad = "a\x1b]52;c;Zm9v\ab\u009b2Jc\u202ed\x1b[2J"
+	var md Markdown
+	for name, got := range map[string]string{
+		"Paint": Paint(c.Theme.Text, bad), "Bold": Bold(c.Theme.Text, bad), "Heading": Heading(c.Theme, bad),
+		"Wrap": strings.Join(Wrap(bad, 40), "\n"), "Markdown": strings.Join(md.Lines(c.Theme, bad, 40), "\n"),
+	} {
+		if got == "" || got != tui.OnlySGR(got) {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}

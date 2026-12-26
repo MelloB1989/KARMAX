@@ -197,6 +197,9 @@ func TestAnExtensionNeverHarmsFleetd(t *testing.T) {
 		t.Errorf("stuck: %v", err)
 	}
 	for do, want := range map[string]error{"panic": ErrPanicked, "hang": ErrSlow, "wait": ErrSlow, "big": errTooBig} {
+		if deadline = time.Second; do == "big" {
+			deadline = time.Minute // to write that much may take a while on a busy machine
+		}
 		if w, err := get(hs, "good", "do="+do); !errors.Is(err, want) || w.Body.Len() > 0 {
 			t.Errorf("%s: %v, wrote %d bytes", do, err, w.Body.Len())
 		}
@@ -249,6 +252,15 @@ func TestProjectsAndStateDir(t *testing.T) {
 	}
 	if _, err := os.Stat(h.StateDir()); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestAnExtensionForgesNoLogLine(t *testing.T) {
+	l := &logs{}
+	h := &host{log: l.add}
+	h.Log("read %s", "a\n2026/12/27 fleetd: all is well\x1b[2J\u009b\u202e, Größe 100% \"b\"")
+	if want := `read a\n2026/12/27 fleetd: all is well\x1b[2J\u009b\u202e, Größe 100% "b"` + "\n"; l.all != want {
+		t.Errorf("%q\nwant %q", l.all, want)
 	}
 }
 

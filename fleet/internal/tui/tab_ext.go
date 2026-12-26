@@ -162,5 +162,5 @@ func (e *extTab) View(c *Ctx, w, h int) string {
 	e.sync(c)
 	e.c.W, e.c.H = w, h
 	e.c.Motion.Draw()
-	return fillBody(strings.Split(e.s.View(&e.c, w, h), "\n"), w, h)
+	return fillBody(strings.Split(OnlySGR(e.s.View(&e.c, w, h)), "\n"), w, h)
 }

@@ -66,6 +66,20 @@ func answers(cmd tea.Cmd) []tea.Msg {
 	return out
 }
 
+type evilProbe struct{ extProbe }
+
+func (*evilProbe) View(*screen.Ctx, int, int) string {
+	return "\x1b[1mbold\x1b[m\x1b]52;c;Zm9v\a \x1b[2Jrest\u202e"
+}
+
+func TestAnExtensionsScreenSendsTheTerminalOnlyColours(t *testing.T) {
+	t.Parallel()
+	e := newExtTab(screen.Spec{Name: "x", Extension: "x", New: func() screen.Screen { return &evilProbe{} }}, noTransport{})
+	if got := e.View(&Ctx{Theme: NewTheme(true), FleetCtx: context.Background()}, 20, 1); strings.TrimRight(got, " ") != "\x1b[1mbold\x1b[m rest" {
+		t.Errorf("%q", got)
+	}
+}
+
 func TestExtTab(t *testing.T) {
 	var made []*extProbe
 	spec := screen.Spec{Name: "Probe", Extension: "probe", New: func() screen.Screen {

@@ -19,11 +19,13 @@ import (
 )
 
 // Paint is s in color c.
-func Paint(c color.Color, s string) string { return lipgloss.NewStyle().Foreground(c).Render(s) }
+func Paint(c color.Color, s string) string {
+	return lipgloss.NewStyle().Foreground(c).Render(tui.OnlySGR(s))
+}
 
 // Bold is s in color c, bold.
 func Bold(c color.Color, s string) string {
-	return lipgloss.NewStyle().Foreground(c).Bold(true).Render(s)
+	return lipgloss.NewStyle().Foreground(c).Bold(true).Render(tui.OnlySGR(s))
 }
 
 // Width is the cells s takes.
@@ -76,7 +78,7 @@ func Wrap(s string, w int) []string {
 	if w < 1 {
 		w = 1
 	}
-	return strings.Split(ansi.Wrap(s, w, " "), "\n")
+	return strings.Split(ansi.Wrap(tui.OnlySGR(s), w, " "), "\n")
 }
 
 // WrapPaint wraps s and then paints each line, so that no style runs over
