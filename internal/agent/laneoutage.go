@@ -95,7 +95,7 @@ func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started t
 			return errInParts
 		}
 		l.mu.Lock()
-		b.waits = false
+		b.itsEnd().waits = false
 		l.mu.Unlock()
 	}
 	var did *turnDid

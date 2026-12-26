@@ -28,7 +28,9 @@ import (
 // closeEnded is where that is decided for a turn that ended with something, in
 // time or late; failedIdle and runLaneTurn decide for one that did not.
 
-// turnEnd is what became of a turn's answer. Held under the lanes' mu.
+// turnEnd is what became of the answer of one run of a turn. A turn that is
+// held back and runs again gets a new one: what the session of an earlier run
+// still says belongs to that run. Held under the lanes' mu.
 type turnEnd struct {
 	// ended: its answer was said, in time or late, or it needed none.
 	ended bool
@@ -40,6 +42,8 @@ type turnEnd struct {
 	// other one, waiting for that; closed, the word is its.
 	saying, next chan struct{}
 	sayingAt     time.Time
+	// known: the one that has the word has said what became of it (outcome).
+	known bool
 	// unsaid is the answer being said, or one whose send failed with unsaidWhy.
 	unsaid    string
 	unsaidWhy error
@@ -53,7 +57,35 @@ var (
 	errUnsaid   = errors.New("its answer could not be sent")
 	errNoAnswer = errors.New("it ended without an answer")
 	errNoWord   = fmt.Errorf("the send has not come back: %w", comms.ErrUnknownOutcome)
+	errBrokeOff = fmt.Errorf("it broke off while it was being sent: %w", comms.ErrUnknownOutcome)
 )
+
+// notTried is a send that was never made, and why.
+type notTried struct{ error }
+
+func (notTried) NotSent() bool   { return true }
+func (e notTried) Unwrap() error { return e.error }
+
+var errNowhere = notTried{errors.New("the message does not say which channel it came by")}
+
+// itsEnd is the end of b's present run. Held under mu.
+func (b *turnBatch) itsEnd() *turnEnd {
+	if b.end == nil {
+		b.end = &turnEnd{}
+	}
+	return b.end
+}
+
+// endOf is the end of b's present run, to be kept by whoever answers for it;
+// nil without lanes.
+func (l *lanes) endOf(b *turnBatch) *turnEnd {
+	if b == nil || l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return b.itsEnd()
+}
 
 // sayLimit is how long an answer may be on its way before what became of it is
 // in doubt: the longest a send may be at its provider, after the longest wait
@@ -70,76 +102,89 @@ func (l *lanes) sayFor() time.Duration {
 // takeWord decides who says a turn's answer: the turn itself, or its session,
 // which gave one late. The first to ask does. The other waits until it is known
 // what became of that, and has the word only if surely nothing went. Whoever
-// has it (true) gives it back with spoken.
-func (l *lanes) takeWord(b *turnBatch, late bool, answer string) bool {
-	if b == nil || l == nil {
+// has it (true) notes what became of it (outcome, noAnswer) and gives it back
+// with spoken.
+func (l *lanes) takeWord(e *turnEnd, late bool, answer string) bool {
+	if e == nil {
 		return true
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	switch {
-	case b.ended, late && b.waits, late && b.unsaidWhy != nil:
+	case e.ended, late && e.waits, late && e.unsaidWhy != nil:
 		return false // the last: the turn's own failed, and is told with its text
-	case b.saying == nil:
-		if b.unsaidWhy != nil && !comms.DidNotSend(b.unsaidWhy) {
+	case e.saying == nil:
+		if e.unsaidWhy != nil && !comms.DidNotSend(e.unsaidWhy) {
 			return false
 		}
-		b.saying = make(chan struct{})
-	case b.next != nil:
+		e.saying = make(chan struct{})
+	case e.next != nil:
 		return false
 	default:
 		next := make(chan struct{})
-		b.next = next
-		l.untilSaid(b, next)
+		e.next = next
+		l.untilSaid(e, next)
 		select {
 		case <-next:
 		default:
-			if b.next == next {
-				b.next = nil
+			if e.next == next {
+				e.next = nil
 			}
 			return false
 		}
 	}
-	b.sayingAt = time.Now()
+	e.sayingAt, e.known = time.Now(), false
 	if late {
-		b.mute = false // it has words after all
+		e.mute = false // it has words after all
 	}
-	if b.unsaidWhy == nil {
-		b.unsaid = answer
+	if answer != "" {
+		e.unsaid = answer
 	}
 	return true
 }
 
-// spoken gives the word back. What was said is on the turn by then: unsaidWhy
-// (answerFrom), or mute (noAnswer). If nothing went, the one that waits has it.
-func (l *lanes) spoken(b *turnBatch) {
-	if b == nil || l == nil {
+// outcome notes what became of the answer of the one that has the word: said,
+// or not needed (nil), or why it could not be said.
+func (l *lanes) outcome(e *turnEnd, err error) {
+	if e == nil {
+		return
+	}
+	l.mu.Lock()
+	e.known, e.unsaidWhy = true, err
+	l.mu.Unlock()
+}
+
+// spoken gives the word back. An answer counts as said only by its outcome:
+// without one, as when its send panicked, it is in doubt. If nothing went, the
+// one that waits has the word.
+func (l *lanes) spoken(e *turnEnd) {
+	if e == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if errors.Is(b.unsaidWhy, errNoWord) {
-		b.unsaidWhy = nil // it came back after all
+	if !e.known {
+		e.unsaidWhy = errBrokeOff
 	}
-	b.ended = b.unsaidWhy == nil && !b.mute
-	if b.next != nil && (b.mute || comms.DidNotSend(b.unsaidWhy)) {
-		close(b.next)
-		b.next, b.sayingAt = nil, time.Now()
+	e.ended = e.unsaidWhy == nil && !e.mute
+	if e.next != nil && (e.mute || comms.DidNotSend(e.unsaidWhy)) {
+		close(e.next)
+		e.next, e.sayingAt = nil, time.Now()
 		return
 	}
-	close(b.saying)
-	b.saying, b.next = nil, nil
+	close(e.saying)
+	e.saying, e.next = nil, nil
 }
 
 // untilSaid waits, with mu given up meanwhile, until nobody is saying the
 // turn's answer any more, or next is closed. A send that does not come back in
 // time is in doubt: nothing else is said for the turn.
-func (l *lanes) untilSaid(b *turnBatch, next chan struct{}) {
-	for b.saying != nil {
-		saying, left := b.saying, time.Until(b.sayingAt.Add(l.sayFor()))
+func (l *lanes) untilSaid(e *turnEnd, next chan struct{}) {
+	for e.saying != nil {
+		saying, left := e.saying, time.Until(e.sayingAt.Add(l.sayFor()))
 		if left <= 0 {
-			if b.unsaidWhy == nil || comms.DidNotSend(b.unsaidWhy) {
-				b.unsaidWhy = errNoWord
+			if !e.known {
+				e.unsaidWhy = errNoWord
 			}
 			return
 		}
@@ -169,15 +214,16 @@ func (l *lanes) endedLate(b *turnBatch) bool {
 // toRunAgain claims a failed turn's messages for another run: a late answer to
 // them is not said from here on. It reports false when one was said already.
 func (l *lanes) toRunAgain(b *turnBatch) bool {
-	return l.unlessEnded(b, func() { b.waits = true })
+	return l.unlessEnded(b, func() { b.itsEnd().waits = true })
 }
 
 // unlessEnded calls do, under mu, unless the turn ended with something.
 func (l *lanes) unlessEnded(b *turnBatch, do func()) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.untilSaid(b, nil)
-	if b.ended || b.unsaidWhy != nil || (len(b.lateRan) > 0 && !l.a.onlyRead(b.lateRan)) {
+	end := b.itsEnd()
+	l.untilSaid(end, nil)
+	if end.ended || end.unsaidWhy != nil || (len(end.lateRan) > 0 && !l.a.onlyRead(end.lateRan)) {
 		return false
 	}
 	do()
@@ -190,11 +236,12 @@ func (l *lanes) unlessEnded(b *turnBatch, do func()) bool {
 func (l *lanes) closeEnded(b *turnBatch, in turnInput, lead bus.Event, started time.Time, cause error) error {
 	a := l.a
 	l.mu.Lock()
-	l.untilSaid(b, nil)
-	if cause == nil && !b.mute && b.unsaidWhy == nil {
-		b.ended = true // nothing more is said for it
+	run := b.itsEnd()
+	l.untilSaid(run, nil)
+	if cause == nil && !run.mute && run.unsaidWhy == nil {
+		run.ended = true // nothing more is said for it
 	}
-	end := b.turnEnd
+	end := *run
 	l.mu.Unlock()
 
 	if cause == nil || end.ended || end.unsaidWhy != nil {
@@ -245,20 +292,9 @@ func unsaidNotice(to []string, answer string, why error) string {
 }
 
 // noAnswer notes that the turn ended in time with no words for the operator.
-func (l *lanes) noAnswer(b *turnBatch, calls []karmahelper.ToolCallRecord) {
+func (l *lanes) noAnswer(e *turnEnd, calls []karmahelper.ToolCallRecord) {
 	l.mu.Lock()
-	b.mute, b.lateRan = true, b.refusals.without(calls)
-	l.mu.Unlock()
-}
-
-// heard notes that the chat has the turn's answer by a send of its own, so one
-// that could not be said before is not owed any more.
-func (l *lanes) heard(b *turnBatch) {
-	if b == nil || l == nil {
-		return
-	}
-	l.mu.Lock()
-	b.unsaid, b.unsaidWhy = "", nil
+	e.known, e.mute, e.lateRan = true, true, calls
 	l.mu.Unlock()
 }
 

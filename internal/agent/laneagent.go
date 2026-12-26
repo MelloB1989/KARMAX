@@ -252,8 +252,9 @@ func (a *Agent) executeRecorded(ctx context.Context, t tools.Tool, input map[str
 	return res, err
 }
 
-// answerFrom delivers a turn's answer to the chat it came from, on record.
-func (a *Agent) answerFrom(ctx context.Context, b *turnBatch, channelID, target, reply string) {
+// answerFrom delivers a turn's answer to the chat it came from, on record, and
+// notes on end, its run's, what became of it.
+func (a *Agent) answerFrom(ctx context.Context, b *turnBatch, end *turnEnd, channelID, target, reply string) {
 	l := a.laneSet()
 	if b == nil || l == nil {
 		a.deliverFallbackReply(ctx, channelID, target, reply)
@@ -261,10 +262,16 @@ func (a *Agent) answerFrom(ctx context.Context, b *turnBatch, channelID, target,
 	}
 	if err := l.stillHeld(); err != nil {
 		a.log.Warn("not sending an answer", zap.String("turn", b.id), zap.String("chat", target), zap.Error(err))
+		l.outcome(end, notTried{err})
 		return
 	}
 	if b.reading && !b.events[0].operator {
+		l.outcome(end, nil)
 		return // it says what was not done, which is for the operator
+	}
+	if channelID == "" {
+		l.outcome(end, errNowhere)
+		return
 	}
 	if b.maybeAnswered {
 		// The run that was cut off may have answered already. Nobody can tell
@@ -275,20 +282,16 @@ func (a *Agent) answerFrom(ctx context.Context, b *turnBatch, channelID, target,
 		if err := a.sendStatus(channelID, target, "I was cut off while answering this, and can't tell whether my answer reached you. If it isn't above, ask me again: it's in the app too."); err != nil {
 			a.log.Warn("could not say an answer may be missing", zap.String("chat", target), zap.Error(err))
 		}
+		l.outcome(end, nil) // told of here
 		return
 	}
-	l.mu.Lock()
-	b.unsaid = reply
-	l.mu.Unlock()
 	done := l.recordSend(b, channelID, target, "", reply, true)
 	err := a.sendReply(ctx, channelID, target, reply)
 	if errors.Is(err, comms.ErrDuplicateSend) || errors.Is(err, comms.ErrAnswered) {
 		err = nil // held back because the chat has it
 	}
 	done(err == nil)
-	l.mu.Lock()
-	b.unsaidWhy = err
-	l.mu.Unlock()
+	l.outcome(end, err)
 }
 
 // needsSession reports whether a turn over these events uses the session.
@@ -412,10 +415,18 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 	b.refusals.reset()
 	l := a.laneSet()
 	l.mu.Lock()
-	b.turnEnd = turnEnd{}
+	b.end = &turnEnd{}
 	l.mu.Unlock()
 	in.older = a.sentInSecond(started)
-	err = a.handleTurn(in)
+	func() {
+		// One that panics ends as any other turn does: nobody knows what it did.
+		defer func() {
+			if r := recover(); r != nil {
+				err = a.panicked(lead, r)
+			}
+		}()
+		err = a.handleTurn(in)
+	}()
 	if herr := l.stillHeld(); errors.Is(herr, errNotHeld) {
 		// Its events are another process's now: what became of them is for
 		// that one to say.
