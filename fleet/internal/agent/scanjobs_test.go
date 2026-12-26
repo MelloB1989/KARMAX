@@ -136,3 +136,61 @@ func TestALookStoppedAtItsDeadlineLeavesNothing(t *testing.T) {
 		}
 	}
 }
+
+// Clean means clean without the two more walks of snap, unless git status may
+// be hiding something: then the whole check runs, and finds it.
+func TestOnlyWorktreesThatMayHideWorkAreWalkedAgain(t *testing.T) {
+	l, paths := scanBox(t, 6)
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	write := func(dir, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const clean, assumed, skipped, marked, ignoring, plain = 0, 1, 2, 3, 4, 5
+	for _, p := range paths {
+		write(p, "one")
+		run(p, "add", "a.txt")
+		run(p, "commit", "-q", "-m", "a")
+	}
+	run(paths[assumed], "update-index", "--assume-unchanged", "a.txt")
+	write(paths[assumed], "hidden work")
+	run(paths[skipped], "update-index", "--skip-worktree", "a.txt")
+	write(paths[skipped], "hidden work")
+	run(paths[marked], "update-index", "--assume-unchanged", "a.txt") // marked, not edited
+	if err := os.WriteFile(filepath.Join(paths[ignoring], ".gitmodules"), []byte("[submodule \"s\"]\n\tpath = s\n\turl = ./s\n\tignore = all\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(paths[ignoring], "add", ".gitmodules")
+	run(paths[ignoring], "commit", "-q", "-m", "modules")
+
+	real, _ := exec.LookPath("git")
+	log := filepath.Join(t.TempDir(), "adds")
+	stub := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *' add -A') echo \"$*\" >>%s ;; esac\nexec %s \"$@\"\n", log, real)
+	if err := os.WriteFile(filepath.Join(l.bin, "git"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wts, err := l.a.Worktrees(context.Background())
+	if err != nil || len(wts) != len(paths) {
+		t.Fatalf("%d worktrees: %v", len(wts), err)
+	}
+	body, _ := os.ReadFile(log)
+	for i, want := range map[int]struct {
+		dirty  int
+		walked bool
+	}{clean: {0, false}, assumed: {1, true}, skipped: {1, true}, marked: {0, true}, ignoring: {0, true}, plain: {0, false}} {
+		if wts[i].Dirty != want.dirty {
+			t.Errorf("worktree %d: dirty %d, want %d", i, wts[i].Dirty, want.dirty)
+		}
+		if got := strings.Contains(string(body), paths[i]+" "); got != want.walked {
+			t.Errorf("worktree %d: walked again %v, want %v", i, got, want.walked)
+		}
+	}
+}

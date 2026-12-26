@@ -873,6 +873,17 @@ for f in "$B/current" "$B"/slot-*/current; do
 "
   done
 done
+# shown: git status hides nothing here, so clean is clean without snap, which
+# walks every file twice more. It hides a path the index marks (ls-files -v: S
+# is skip-worktree, a small letter assume-unchanged) and what a config has it
+# pass over in submodules. A git that cannot say is not a yes.
+shown() {
+  _v=$(sgit -C "$1" ls-files -v 2>/dev/null) || return 1
+  printf '%s\n' "$_v" | LC_ALL=C grep -q '^[a-zS] ' && return 1
+  sgit -C "$1" config --get-regexp '^(submodule[.].*[.]ignore|diff[.]ignoresubmodules)$' >/dev/null 2>&1 && return 1
+  grep -qs '^[[:space:]]*ignore' "$1/.gitmodules" && return 1
+  return 0
+}
 one() {
   d=$1
   used=""
@@ -886,7 +897,7 @@ EOF
   if s=$(sgit -C "$d" status --porcelain 2>/dev/null); then n=$(printf '%s' "$s" | grep -c .); else n=-1; fi
   p=$(sgit -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || p=-1
   st=$(printf '%s\n' "$s" | head -n 8)
-  if [ "$n" = 0 ]; then
+  if [ "$n" = 0 ] && ! shown "$d"; then
     if ! t=$(snap "$d"); then n=-1
     elif [ "$t" != "$(base "$d")" ]; then n=1 st="changes git status does not show (assume-unchanged, skip-worktree)"; fi
   fi
