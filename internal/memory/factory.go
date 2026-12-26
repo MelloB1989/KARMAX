@@ -35,6 +35,7 @@ type ManagerFactory struct {
 	scopes       Scoping
 	facts        *facts
 	people       *peopleDirs
+	subjects     SubjectRegister
 	howtos       HowtoJudge
 	stopSettling func()
 }
@@ -68,6 +69,12 @@ func (f *ManagerFactory) UseReconciler(r Reconciler, cfg ReconcileConfig) {
 	f.each(func() { f.reconcile, f.reconcileCfg = r, cfg })
 }
 
+// UseSubjects gives the fact check the register its subjects are resolved
+// against. Not called, or nil, every subject is a topic.
+func (f *ManagerFactory) UseSubjects(reg SubjectRegister) {
+	f.each(func() { f.subjects = reg })
+}
+
 // UseHowtos has j tell whether a how-to is one memory already holds. Without
 // one only the same name is the same procedure.
 func (f *ManagerFactory) UseHowtos(j HowtoJudge) {
@@ -98,6 +105,7 @@ func (f *ManagerFactory) settle(m *Manager) {
 	}
 	m.howtos = f.howtos
 	m.people = f.people
+	m.subjects = f.subjects
 	if m.remote != nil {
 		m.remote.out = f.out
 	}

@@ -47,14 +47,26 @@ const (
 	SubjectTopic   = "topic"
 )
 
+// SubjectGroup is a group's type in the register. GitLoom has no such type of
+// subject, so a group's record goes as topic:group-<slug>.
+const SubjectGroup = "group"
+
 // factKinds are the kinds a record can be.
 var factKinds = []string{"profile", "trait", "preference", "fact", "rule", "decision", "event", "state"}
 
-// SubjectRegister knows the one slug of each person, project and company.
+// SubjectRegister knows the one slug of each person, project, company, group
+// and topic.
 type SubjectRegister interface {
 	// Slug is the slug a name has as a subject of type typ. ok is false when
 	// the name is nobody known, or more than one: a slug is never guessed.
 	Slug(typ, name string) (slug string, ok bool)
+	// Person is the slug of the one person a write is about, as their folder
+	// is found (peopledirs.go): by name, told apart by the chat it came from.
+	// name is empty when the write names nothing.
+	Person(e MemoryEntry, name string) (slug string, ok bool)
+	// Unresolved counts a name that is no known subject, and where its note
+	// goes. typ is the type its category points to, or else SubjectTopic.
+	Unresolved(typ, name, path string, at time.Time)
 }
 
 // FactRecord is a memory as one record, before it is checked.
@@ -72,6 +84,9 @@ type FactRecord struct {
 	// Known says the subject is one the register knows; otherwise it is a
 	// topic made of the subject's own words.
 	Known bool
+	// Type is a known subject's type in the register, and Unresolved the name
+	// of one the register does not know, or knows more than one of.
+	Type, Unresolved string
 }
 
 // recordOf is the record a write is, by rule alone: no model is asked here.
@@ -93,7 +108,8 @@ func recordOf(e MemoryEntry, reg SubjectRegister) FactRecord {
 	case r.Kind == "event" && !e.OccurredAt.IsZero():
 		r.Valid = recordDay(e.OccurredAt)
 	}
-	r.Subject, r.Known = subjectFor(e, reg)
+	r.Subject, r.Type, r.Unresolved = subjectFor(e, reg)
+	r.Known = r.Type != ""
 	return r
 }
 
@@ -117,9 +133,10 @@ func recordKind(e MemoryEntry) string {
 // subjectFor resolves what a write is about to one known subject, or else a
 // topic of its own words. The name is the first tag that is about something
 // (as subjectOf picks it); a person: tag says who said it, not who it is
-// about, so it is not used. Two types knowing the name settle on the one the
-// category points to, or else on none.
-func subjectFor(e MemoryEntry, reg SubjectRegister) (string, bool) {
+// about, so it counts only for a write that names nothing, as for its folder. Two types knowing the name settle on the one the
+// category points to, or else on none; a topic is asked for last. It returns
+// the type of a known subject, or else the name that is none.
+func subjectFor(e MemoryEntry, reg SubjectRegister) (subject, known, unresolved string) {
 	name := ""
 	for _, t := range e.Tags {
 		t = strings.TrimSpace(t)
@@ -128,21 +145,49 @@ func subjectFor(e MemoryEntry, reg SubjectRegister) (string, bool) {
 			break
 		}
 	}
-	if name != "" && reg != nil {
+	if reg != nil && e.Person != "" && slugify(e.Person) == e.Person {
+		return SubjectPerson + ":" + e.Person, SubjectPerson, "" // its folder is found already
+	}
+	if reg != nil && name == "" {
+		if s, ok := reg.Person(e, ""); ok && slugify(s) == s {
+			return SubjectPerson + ":" + s, SubjectPerson, ""
+		}
+	}
+	if reg != nil && name != "" {
 		var typ, slug string
-		hits := 0
-		for _, t := range []string{SubjectPerson, SubjectCompany, SubjectProject} {
-			s, ok := reg.Slug(t, name)
-			if !ok || slugify(s) != s {
-				continue
+		hits, unusable := 0, false
+		ask := func(t string) {
+			s, ok := "", false
+			if t == SubjectPerson {
+				s, ok = reg.Person(e, name)
+			} else {
+				s, ok = reg.Slug(t, name)
+			}
+			if !ok {
+				return
+			}
+			if slugify(s) != s { // known, but no slug GitLoom takes
+				unusable = true
+				return
 			}
 			hits++
 			if typ == "" || t == preferredType(e.Category) {
 				typ, slug = t, s
 			}
 		}
-		if hits == 1 || hits > 1 && typ == preferredType(e.Category) {
-			return typ + ":" + slug, true
+		for _, t := range []string{SubjectPerson, SubjectCompany, SubjectProject, SubjectGroup} {
+			ask(t)
+		}
+		if hits == 0 && !unusable {
+			ask(SubjectTopic)
+		}
+		switch {
+		case hits == 1 && typ == SubjectGroup:
+			return SubjectTopic + ":group-" + slug, typ, ""
+		case hits == 1 || hits > 1 && typ == preferredType(e.Category):
+			return typ + ":" + slug, typ, ""
+		case hits > 1 || !unusable:
+			unresolved = name
 		}
 	}
 	words := slugify(name)
@@ -152,7 +197,7 @@ func subjectFor(e MemoryEntry, reg SubjectRegister) (string, bool) {
 	if words == "" {
 		words = "general"
 	}
-	return SubjectTopic + ":" + clip(words, 60), false
+	return SubjectTopic + ":" + clip(words, 60), "", unresolved
 }
 
 // preferredType is the subject type a category points to, if any.

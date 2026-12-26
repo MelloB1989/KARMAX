@@ -214,10 +214,7 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 	if operatorsOwn[cat] {
 		return nil
 	}
-	sender := ""
-	if s := e.Source; !s.Operator && s.Person != "" {
-		sender, _ = p.reg.Owner(s.Channel, s.Account, s.Person)
-	}
+	sender := p.sender(e.Source)
 	was, placed := PathFor(*e, nil), *e
 	var found []Folder
 	if linkedOnly[cat] {
@@ -260,6 +257,15 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 	}
 	*e = placed
 	return found
+}
+
+// sender is who a note came from, when that is somebody but the operator.
+func (p *peopleDirs) sender(s Source) string {
+	if s.Operator || s.Person == "" {
+		return ""
+	}
+	id, _ := p.reg.Owner(s.Channel, s.Account, s.Person)
+	return id
 }
 
 // resolve is the one person a note is about: the person its subject names,

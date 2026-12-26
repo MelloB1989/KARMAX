@@ -22,7 +22,9 @@ event, state: record.go:33 = agent-05's peopledirs.go:62), field (optional), val
 - Claude sessions: capture (capturemodel.go:129) adds subject_type/kind/field to its JSON; automemory (automemory.go:332) by rule. Loops (LoopLog, loophost.go:771) are logs: untouched.
 - One slug per subject: people through agent-05's register (Named, never a guess, two -> none, first name alone -> no folder).
   Companies and projects: the same tables with a type column (subject_slugs/subject_aliases/subject_unresolved), to be agreed
-  with agent-05 rather than doubled. Companies are seeded from people.Companies and the boundaries; projects from repo refs
+  with agent-05 rather than doubled. Companies are seeded from people.Companies and the organisation profiles. A boundary may
+  be the operator's private life, so it is a company only when one of those has its name too; the rest are counted in the
+  seeding log line and not seeded. Projects from repo refs
   (Source.Refs "pr:owner/repo#n", source.go:61) and from ingest with an explicit subject. Nothing else creates a slug.
 - None known: subject topic:<slug of the subject words>, the name counted in subject_unresolved, as person_unresolved does now.
 

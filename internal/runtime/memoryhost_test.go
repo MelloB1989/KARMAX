@@ -14,6 +14,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/chatmemory"
 	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
@@ -21,6 +22,7 @@ import (
 
 var memorySwitches = []string{"KARMAX_MEMORY_OUTBOX", "KARMAX_MEMORY_SCOPES", "KARMAX_MEMORY_RECONCILE", "KARMAX_MEMORY_CAPTURE",
 	"KARMAX_MEMORY_FACTS", "KARMAX_MEMORY_AUTOFILES", "KARMAX_MEMORY_AUTOFILES_MAX", "KARMAX_WORK", "KARMAX_WORK_CLAIMS",
+	"KARMAX_MEMORY_FACTCHECK", "KARMAX_MEMORY_PEOPLE_DIRS", "KARMAX_GITHUB_SCOPE", "KARMAX_GITHUB_OWN_ONLY",
 	"GITLOOM_API_KEY", "GITLOOM_BASE_URL"}
 
 // memoryRuntime has a home of its own, a memory in its database, and every
@@ -85,7 +87,7 @@ func TestMemoryOffIsOff(t *testing.T) {
 	h := rt.newMemoryHost(decided(&calls, "keep"))
 	h.ask = func(context.Context, string, string) (string, error) { t.Error("a model was asked"); return "", nil }
 	for _, v := range []string{"", "0", "off", "no", "maybe"} {
-		for _, k := range []string{"KARMAX_MEMORY_OUTBOX", "KARMAX_MEMORY_RECONCILE", "KARMAX_MEMORY_CAPTURE", "KARMAX_MEMORY_AUTOFILES", "KARMAX_MEMORY_FACTS"} {
+		for _, k := range []string{"KARMAX_MEMORY_OUTBOX", "KARMAX_MEMORY_RECONCILE", "KARMAX_MEMORY_CAPTURE", "KARMAX_MEMORY_AUTOFILES", "KARMAX_MEMORY_FACTS", "KARMAX_MEMORY_FACTCHECK"} {
 			t.Setenv(k, v)
 		}
 		if jobs := h.jobs(); len(jobs) != 0 || h.record != nil {
@@ -104,6 +106,37 @@ func TestMemoryOffIsOff(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Errorf("%d decisions", calls)
+	}
+}
+
+// The fact check's subjects are seeded only with its switch: off, the tables
+// of subjects are not even made.
+func TestFactCheckSubjectsAreBehindTheSwitch(t *testing.T) {
+	rt := memoryRuntime(t)
+	t.Setenv("KARMAX_GITHUB_SCOPE", "ram=contoso/kite,contoso/eval-*")
+	tables := func() (n int) {
+		if err := rt.store.DB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'subject!_%' ESCAPE '!'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	h := rt.newMemoryHost(nil)
+	if jobs := h.jobs(); len(jobs) != 0 || tables() != 0 {
+		t.Fatalf("off: %d jobs, %d tables", len(jobs), tables())
+	}
+	for _, v := range []string{"shadow", "on"} {
+		t.Setenv("KARMAX_MEMORY_FACTCHECK", v)
+		jobs := h.jobs()
+		if len(jobs) != 1 {
+			t.Fatalf("%s: %d jobs, want the seeding", v, len(jobs))
+		}
+		jobs[0].do(context.Background())
+		if slug, ok, err := rt.store.SubjectSlug(store.SubjectProject, "contoso/kite"); err != nil || !ok || slug != "kite" {
+			t.Errorf("%s: %q %v %v", v, slug, ok, err)
+		}
+		if n := rows(t, rt, "subject_slugs"); n != 1 {
+			t.Errorf("%s: %d subjects, want 1: a glob names no repository", v, n)
+		}
 	}
 }
 
