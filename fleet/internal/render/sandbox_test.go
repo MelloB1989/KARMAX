@@ -149,7 +149,7 @@ func TestASandboxEnvHoldsOnlyItsKeys(t *testing.T) {
 		}
 		s := loadCompose(t, filepath.Join(dir, "compose."+host+".yaml")).Services[name]
 		want := []string{"CLAUDE_CODE_ENABLE_TELEMETRY", "FLEETD_URL", "FLEET_AGENT", "FLEET_CLAUDE_MD", "FLEET_CODE", "FLEET_HOST",
-			"FLEET_NAME", "FLEET_SANDBOX", "FLEET_SLOTS", "HOME", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL",
+			"FLEET_MODEL", "FLEET_NAME", "FLEET_SANDBOX", "FLEET_SLOTS", "HOME", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL",
 			"OTEL_LOGS_EXPORTER", "OTEL_METRICS_EXPORTER", "OTEL_RESOURCE_ATTRIBUTES", "XDG_RUNTIME_DIR"}
 		if got := keys(s.Environment); !slices.Equal(got, want) {
 			t.Errorf("%s environment keys = %v, want exactly %v", name, got, want)

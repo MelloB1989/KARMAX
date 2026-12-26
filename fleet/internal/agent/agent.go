@@ -111,6 +111,11 @@ echo ==pane==
 tmux list-panes -t "=$1:" -F '#{pane_pid}' 2>/dev/null | head -n1
 echo ==boot==
 cat /proc/sys/kernel/random/boot_id 2>/dev/null
+echo ==clients==
+date +%s
+tmux list-clients -t "=$1" -F '#{client_readonly} #{client_activity}' 2>/dev/null
+echo ==draft==
+tmux capture-pane -e -p -t "=$1:" 2>/dev/null
 echo ==screen==
 tmux capture-pane -p -t "=$1:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 40
 echo ==current==
@@ -239,6 +244,8 @@ func parseSnapshot(name string, b []byte, now time.Time) (reconcile.Obs, error) 
 		owners[pid] = who
 	}
 	o.Screen = sec["screen"]
+	o.Attached, o.Draft = typing(sec["clients"]), standing(sec["draft"])
+	o.Taken = taken(o.Attached, o.Draft)
 	o.CurrentSession = strings.TrimSpace(sec["current"])
 	if s := strings.TrimSpace(sec["agents"]); s != "" {
 		if strings.Contains(s, "!!FAILED") {
@@ -532,6 +539,112 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// clientIdle is how long after its last key an attached client no longer counts as a person at the pane: a terminal
+// left open somewhere would hold the agent's model for good.
+const clientIdle = 30 * time.Minute
+
+// typing says whether a person may be at the pane: a client that can type is attached and did so lately. clients is the
+// container's clock, then a line per client, "#{client_readonly} #{client_activity}" (its last key, or its attaching).
+func typing(clients string) bool {
+	lines := strings.Split(strings.TrimSpace(clients), "\n")
+	now, err := strconv.ParseInt(strings.TrimSpace(lines[0]), 10, 64)
+	if err != nil {
+		return false
+	}
+	for _, l := range lines[1:] {
+		readonly, at, _ := strings.Cut(strings.TrimSpace(l), " ")
+		last, err := strconv.ParseInt(at, 10, 64)
+		if readonly == "0" && (err != nil || now-last < int64(clientIdle/time.Second)) {
+			return true
+		}
+	}
+	return false
+}
+
+// standing says a draft stands in the input box. A /model left there is fleetd's own.
+func standing(pane string) bool {
+	d := draft(pane)
+	return d != "" && !strings.HasPrefix(d, "/model ")
+}
+
+// taken says why the pane is a person's, "" when it is not.
+func taken(attached, draft bool) string {
+	switch {
+	case attached:
+		return "a client is attached to its pane"
+	case draft:
+		return "a draft stands in its input box"
+	}
+	return ""
+}
+
+const takenScript = `echo ==clients==
+date +%s
+tmux list-clients -t "=$1" -F '#{client_readonly} #{client_activity}' || exit 1
+echo ==draft==
+tmux capture-pane -e -p -t "=$1:" || exit 1
+`
+
+// Taken says why the pane is a person's just now, "" when it is not: a client that can type is attached (typing), or a
+// draft stands in the input box.
+func (a *Agent) Taken(ctx context.Context) (string, error) {
+	out, err := a.C.Sh(ctx, takenScript, a.pane())
+	if err != nil {
+		return "", err
+	}
+	sec := sections(out)
+	return taken(typing(sec["clients"]), standing(sec["draft"])), nil
+}
+
+var sgr = regexp.MustCompile("\x1b\\[([0-9;:]*)m")
+
+// draft is what a person typed into the input box of a pane captured with its colours (capture-pane -e). What Claude
+// Code suggests there is dim, and the character under the cursor inverse: neither counts.
+func draft(pane string) string {
+	var plain, typed strings.Builder
+	dim, inverse := false, false
+	put := func(s string) {
+		plain.WriteString(s)
+		if dim || inverse {
+			s = strings.Repeat("\n", strings.Count(s, "\n")) // the lines stay the same
+		}
+		typed.WriteString(s)
+	}
+	at := 0
+	for _, m := range sgr.FindAllStringSubmatchIndex(pane, -1) {
+		put(pane[at:m[0]])
+		at = m[1]
+		codes := strings.Split(pane[m[2]:m[3]], ";")
+		for i := 0; i < len(codes); i++ {
+			switch codes[i] {
+			case "", "0":
+				dim, inverse = false, false
+			case "2":
+				dim = true
+			case "22":
+				dim = false
+			case "7":
+				inverse = true
+			case "27":
+				inverse = false
+			case "38", "48", "58": // a colour: its numbers are no codes
+				if i+1 < len(codes) && codes[i+1] == "5" {
+					i += 2
+				} else if i+1 < len(codes) && codes[i+1] == "2" {
+					i += 4
+				}
+			}
+		}
+	}
+	put(pane[at:])
+	top, bottom, ok := boxRules(strings.Split(strings.TrimRight(plain.String(), "\n"), "\n"))
+	lines := strings.Split(typed.String(), "\n")
+	if !ok || bottom > len(lines) {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.Join(lines[top+1:bottom], "\n")), "❯"))
 }
 
 // Interrupt presses Escape in the pane, as a person would to stop the agent's

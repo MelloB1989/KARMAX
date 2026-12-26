@@ -34,6 +34,7 @@ type Candidate struct {
 	// WeekRoom is its account's weekly room, in points a day (WeekRoom).
 	WeekRoom float64 `json:"week_room_per_day"`
 	IdleS    int64   `json:"idle_s"`
+	taken    bool    // passed over only for who is at its pane
 }
 
 // PickReply is Pick's answer: the chosen agent ("" when none is eligible)
@@ -69,8 +70,9 @@ func (f *Fleet) PickModel(repo, model string, now time.Time) PickReply {
 
 // PickFor chooses the worker a task from `from` that wants `model` should go
 // to. Eligible: not disabled, down, cooling, working, holding an open task,
-// low or reserved; its agent's models: list allows the model; and, for a
-// task with a known side, no sibling slot holds a task from the other side
+// low or reserved; its agent's models: list allows the model; its pane is not
+// taken when it needs another model first (needsSwitch); and, for a task with
+// a known side, no sibling slot holds a task from the other side
 // (OperatorAssigner). Best first: a worker on an agent with no busy slot (tasks
 // spread over containers before they share one), then the most weekly room
 // (WeekRoom, coarsely: a week spent early stops an agent for days), then the
@@ -129,6 +131,10 @@ func (f *Fleet) pickWith(repo, from, model string, among []string, want []taskSk
 			} else {
 				c.Why = clash
 			}
+		}
+		if st := f.State(r.Agent); c.Why == "" && st.Taken != "" && f.needsSwitch(r.Agent, st, model) {
+			c.taken = true
+			c.Why = fmt.Sprintf("%s, and it needs /model %s first", st.Taken, f.modelFor(r.Agent, model))
 		}
 		c.Eligible = c.Why == ""
 		s := scored{c: c, busy: busy[r.SlotOf]}
@@ -317,6 +323,10 @@ type RunRequest struct {
 	Project string
 	// Milestone and Item are the plan task a dispatch runs, filed with Project in place.
 	Milestone, Item string
+
+	// next: a pane taken before the brief sends the run to the next agent;
+	// otherwise it waits for the pane.
+	next bool
 }
 
 // RunReply is where a run went.
@@ -369,7 +379,10 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	}
 	start := time.Now()
 	deadline := start.Add(in.Queue)
+	passed := 0
 	for {
+		// The count is for panes taken and left again and again.
+		in.next = in.Agent == "" && passed < len(f.cfg.Workers())
 		if in.Project != "" { // a project may close while the run waits
 			if err := f.ProjectWritable(in.Project); err != nil {
 				return RunReply{}, err
@@ -377,14 +390,22 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 		}
 		rep, err := f.place(in, want, now.Add(time.Since(start)))
 		if err == nil && rep.placed {
-			return f.retried(ctx, in, rep, admin, now)
-		}
-		if err == nil {
+			if rep, err = f.retried(ctx, in, rep, admin, now); err == nil {
+				return rep, nil
+			}
+			if !errors.As(err, new(*paneTaken)) {
+				return RunReply{}, err
+			}
+		} else if err == nil {
 			task := rep.Task
 			if rep, err = f.start(ctx, in, rep, admin, now); err == nil {
 				return rep, nil
 			}
 			in.Task = task // waited for, it is the same run
+		}
+		if errors.As(err, new(*paneTaken)) && in.next {
+			passed++
+			continue // place passes over it now
 		}
 		if !errors.Is(err, ErrConflict) || errors.Is(err, errOvertaken) || !time.Now().Add(f.waitEvery).Before(deadline) {
 			return RunReply{}, err
@@ -418,6 +439,15 @@ var (
 // first). A task its skills cannot be given is closed undelivered.
 func (f *Fleet) start(ctx context.Context, in RunRequest, rep RunReply, admin bool, now time.Time) (RunReply, error) {
 	defer starting.CompareAndDelete(skillKey{f, rep.Task}, rep.token)
+	// The brief never goes in on another model. Before the skills and the files: until then another agent can take it.
+	if err := f.briefModel(ctx, rep.Agent, in.Model, !in.next); err != nil {
+		if errors.As(err, new(*paneTaken)) && in.next {
+			f.passOver(rep.Agent, rep.Task, in.From, now)
+		} else {
+			f.closeUndelivered(rep.Agent, rep.Task, in.From, now)
+		}
+		return rep, err
+	}
 	want, err := f.taskSkills(in.Project, in.From, in.Skills, f.givesSkills(in, admin), admin && !f.Sandbox(rep.Agent))
 	if err == nil {
 		err = f.giveSkills(ctx, rep.Agent, rep.Task, want)
@@ -511,7 +541,7 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 	if in.Agent != "" {
 		rep = RunReply{Agent: in.Agent, Why: "named"}
 		for _, c := range p.Candidates {
-			if c.Agent == in.Agent && !c.Eligible && c.Why != notLent { // named: lent or not
+			if c.Agent == in.Agent && !c.Eligible && !c.taken && c.Why != notLent { // named: lent or not, and its pane is waited for
 				return RunReply{}, fmt.Errorf("%w: %s is not free: %s", ErrConflict, c.Agent, c.Why)
 			}
 		}
@@ -557,10 +587,6 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 
 // deliver sends a placed task its brief; giver is who the task is from.
 func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver string, now time.Time) (RunReply, error) {
-	var err error
-	if in.Model != "" {
-		err = f.setModelNow(ctx, rep.Agent) // the brief never goes in on another model
-	}
 	text := "Task " + rep.Task + " from " + in.From + "."
 	if in.Repo != "" {
 		text += " Repo: " + in.Repo + "."
@@ -569,12 +595,9 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver 
 		text += " Files sent with it are in " + Inbox(rep.Task) + "."
 	}
 	text += " " + in.Brief
-	if err == nil {
-		var note string
-		note, err = f.syncOut(ctx, rep.Agent, in.Repo) // links.go: the host's mirror is current before the brief
-		if err == nil && note != "" {
-			text += "\n\n[fleetd] " + note
-		}
+	note, err := f.syncOut(ctx, rep.Agent, in.Repo) // links.go: the host's mirror is current before the brief
+	if err == nil && note != "" {
+		text += "\n\n[fleetd] " + note
 	}
 	if err == nil {
 		err = f.tell(asBrief(ctx, giver), in.From, rep.Agent, text, rep.Task, now)

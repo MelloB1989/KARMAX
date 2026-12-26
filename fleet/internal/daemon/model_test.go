@@ -36,13 +36,13 @@ func TestTheModelPromptIsSentOnlyWhenIdleAndDifferentAndOncePerChange(t *testing
 	f, boxes, _ := newFleet(t)
 	ctx := context.Background()
 	b := boxes["agent-03"]
-	live(b, "agent-03", "claude-sonnet-5-5", "Sonnet 5.5")
+	live(b, "agent-03", "claude-opus-5-6", "Opus 5.6")
 
 	f.Tick(ctx, t0)
 	if got := modelPrompts(b); len(got) != 0 {
-		t.Fatalf("nothing is wanted, yet %q", got)
+		t.Fatalf("it runs the default, yet %q", got)
 	}
-	if err := f.SetModel("agent-03", "Opus", t0); err != nil {
+	if err := f.SetModel("agent-03", "Sonnet", t0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -58,38 +58,44 @@ func TestTheModelPromptIsSentOnlyWhenIdleAndDifferentAndOncePerChange(t *testing
 	b.obs.Sessions[0].Status = "idle"
 	b.mu.Unlock()
 	f.Tick(ctx, t0.Add(2*time.Minute))
-	f.Tick(ctx, t0.Add(3*time.Minute)) // the status line still shows sonnet: not asked again
-	if got := modelPrompts(b); !slices.Equal(got, []string{"/model opus"}) {
-		t.Fatalf("prompts = %q, want one /model opus", got)
+	f.Tick(ctx, t0.Add(3*time.Minute)) // the status line still shows opus: not asked again
+	if got := modelPrompts(b); !slices.Equal(got, []string{"/model sonnet"}) {
+		t.Fatalf("prompts = %q, want one /model sonnet", got)
 	}
 
-	live(b, "agent-03", "claude-opus-5-5", "Opus 5.5")
+	live(b, "agent-03", "claude-sonnet-5-6", "Sonnet 5.6")
 	f.Tick(ctx, t0.Add(4*time.Minute))
 	if got := modelPrompts(b); len(got) != 1 {
 		t.Fatalf("asked for the model it runs: %q", got)
 	}
 
-	if err := f.SetModel("agent-03", "sonnet", t0); err != nil {
+	if err := f.SetModel("agent-03", "opus", t0); err != nil {
 		t.Fatal(err)
 	}
 	f.Tick(ctx, t0.Add(5*time.Minute))
-	if got := modelPrompts(b); !slices.Equal(got, []string{"/model opus", "/model sonnet"}) {
+	if got := modelPrompts(b); !slices.Equal(got, []string{"/model sonnet", "/model opus"}) {
 		t.Fatalf("a change was not asked for: %q", got)
 	}
 }
 
-func TestAnAskThatDoesNotTakeAlertsOnce(t *testing.T) {
+func TestAnAskThatDoesNotTakeAlertsOnceAfterThreeTries(t *testing.T) {
 	t.Parallel()
 	f, boxes, out := newFleet(t)
 	ctx := context.Background()
 	b := boxes["agent-03"]
 	live(b, "agent-03", "claude-sonnet-5-5", "Sonnet 5.5")
 	_ = f.SetModel("agent-03", "opus", t0)
-	f.Tick(ctx, t0)
-	f.Tick(ctx, t0.Add(modelAskGrace+time.Second))
-	f.Tick(ctx, t0.Add(modelAskGrace+time.Minute))
-	if len(out.alerts) != 1 || !strings.Contains(out.alerts[0], "still shows") {
-		t.Fatalf("alerts = %q", out.alerts)
+	for at := time.Duration(0); at < 2*modelAskAgain+modelAskGrace; at += time.Minute {
+		f.Tick(ctx, t0.Add(at))
+	}
+	if got := modelPrompts(b); len(got) != modelAskMax || len(out.alerts) != 0 {
+		t.Fatalf("prompts %q, alerts %q before the last try had its time", got, out.alerts)
+	}
+	for at := 2*modelAskAgain + modelAskGrace; at < 8*modelAskAgain; at += time.Minute {
+		f.Tick(ctx, t0.Add(at))
+	}
+	if got := modelPrompts(b); len(got) != modelAskMax || len(out.alerts) != 1 || !strings.Contains(out.alerts[0], "still shows") {
+		t.Fatalf("prompts %q, alerts %q; want %d prompts and one alert", got, out.alerts, modelAskMax)
 	}
 }
 

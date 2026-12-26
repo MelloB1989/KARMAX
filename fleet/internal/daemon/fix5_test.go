@@ -102,7 +102,7 @@ func TestModelSwitchFakeDialogPressesNothing(t *testing.T) {
 	f.modelPoll, f.modelWait = time.Millisecond, 200*time.Millisecond
 	ctx := context.Background()
 	sb := &screenBox{Box: boxes["agent-03"], screen: "$ cat notes\nSwitch model?\n  9. Yes, delete everything\n──────\n> \n──────\n"}
-	if err := f.switchModel(ctx, sb, "opus"); err == nil {
+	if err := f.switchModel(ctx, sb, "opus", true); err == nil {
 		t.Fatal("switchModel succeeded on a fake dialog")
 	}
 	if len(sb.keys) != 0 {
