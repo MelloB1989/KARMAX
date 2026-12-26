@@ -1,0 +1,264 @@
+package kit
+
+import (
+	"strings"
+
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"github.com/MelloB1989/karmax/fleet/ext/screen"
+)
+
+// Answer is what a person did with a sheet.
+type Answer int
+
+const (
+	Open Answer = iota // nothing yet
+	Yes
+	No
+)
+
+// Confirm asks before something is done that others see. Only y does it:
+// enter, which a hand presses by habit, does not.
+type Confirm struct {
+	Title string
+	Body  func(w int) []string // what is about to happen, in plain words
+	Do    string               // what y does: "approve and merge it"
+	Busy  string               // while it is being done; keys do nothing then
+	Err   string               // why it did not work
+	page  Pager
+}
+
+// Key takes every key while the sheet is open.
+func (s *Confirm) Key(k string) Answer {
+	if s.Busy != "" {
+		return Open
+	}
+	switch k {
+	case "y", "Y":
+		return Yes
+	case "n", "N", "esc", "q":
+		return No
+	}
+	s.page.Key(k)
+	return Open
+}
+
+// View draws the sheet in w×h cells. What y does is always in view.
+func (s *Confirm) View(c *screen.Ctx, w, h int) []string {
+	t := c.Theme
+	in := max(10, min(w-4, 90))
+	head := append(WrapPaint(s.Title, in, func(x string) string { return Bold(t.Text, x) }), "")
+	var foot []string
+	if s.Err != "" {
+		foot = append(foot, Hang(Bold(t.Bad, "✕ "), WrapPaint(s.Err, in-2, func(x string) string { return Paint(t.Text, x) }))...)
+		foot = append(foot, "")
+	}
+	if s.Busy != "" {
+		foot = append(foot, Pulse(c)+" "+Paint(t.Text, s.Busy))
+	} else {
+		foot = append(foot, Hang(Bold(t.Act, "y")+" ", WrapPaint("yes, "+s.Do, in-2, func(x string) string { return Bold(t.Text, x) }))...)
+		foot = append(foot, Bold(t.Text, "n")+" "+Paint(t.Dim, "no, go back"))
+	}
+	return sheet(c, head, s.Body(in), foot, &s.page, w, h)
+}
+
+func sheet(c *screen.Ctx, head, body, foot []string, p *Pager, w, h int) []string {
+	room := max(1, h-len(head)-len(foot)-2)
+	if len(body) > room {
+		body = p.View(c, body, min(w-4, 92), room)
+	}
+	out := append([]string{""}, head...)
+	out = append(out, body...)
+	out = append(out, "")
+	return Indent(append(out, foot...), 2)
+}
+
+// TextSheet is a sheet for a text of several lines. What was written stays
+// in it until Reset.
+type TextSheet struct {
+	Title string
+	About string // under the title: what happens with the text
+	Do    string // what ctrl+s does: "send it"
+	Busy  string
+	Err   string
+	area  textarea.Model
+	made  bool
+}
+
+// Focus readies the field for typing. Its cursor does not blink, so there is
+// nothing to wait for.
+func (s *TextSheet) Focus(placeholder string) {
+	if !s.made {
+		s.area, s.made = textarea.New(), true
+		s.area.ShowLineNumbers = false
+		s.area.Prompt = ""
+		s.area.CharLimit = 20000
+		st := s.area.Styles()
+		st.Cursor.Blink = false // a blink is a message without end, also before the first View
+		s.area.SetStyles(st)
+	}
+	s.area.Placeholder = placeholder
+	s.area.Focus()
+}
+
+// Reset forgets the text.
+func (s *TextSheet) Reset() {
+	if s.made {
+		s.area.Reset()
+	}
+	s.Err, s.Busy = "", ""
+}
+
+// Value is the text without the space around it.
+func (s *TextSheet) Value() string {
+	if !s.made {
+		return ""
+	}
+	return strings.TrimSpace(s.area.Value())
+}
+
+// Update takes every message while the sheet is open.
+func (s *TextSheet) Update(msg tea.Msg) (Answer, tea.Cmd) {
+	if s.Busy != "" || !s.made {
+		return Open, nil
+	}
+	if k, ok := msg.(tea.KeyPressMsg); ok {
+		switch k.String() {
+		case "esc":
+			return No, nil
+		case "ctrl+s":
+			if s.Value() == "" {
+				s.Err = "Write something first."
+				return Open, nil
+			}
+			return Yes, nil
+		}
+		s.Err = ""
+	}
+	var cmd tea.Cmd
+	s.area, cmd = s.area.Update(msg)
+	return Open, cmd
+}
+
+// View draws the sheet in w×h cells.
+func (s *TextSheet) View(c *screen.Ctx, w, h int) []string {
+	t := c.Theme
+	in := max(10, min(w-4, 90))
+	head := WrapPaint(s.Title, in, func(x string) string { return Bold(t.Text, x) })
+	if s.About != "" {
+		head = append(head, WrapPaint(s.About, in, func(x string) string { return Paint(t.Dim, x) })...)
+	}
+	head = append(head, "")
+	var foot []string
+	if s.Err != "" {
+		foot = Hang(Bold(t.Bad, "✕ "), WrapPaint(s.Err, in-2, func(x string) string { return Paint(t.Text, x) }))
+	}
+	if s.Busy != "" {
+		foot = append(foot, Pulse(c)+" "+Paint(t.Text, s.Busy))
+	} else {
+		foot = append(foot, Hints(t, in, [2]string{"ctrl+s", s.Do}, [2]string{"esc", "go back, the text stays"})...)
+	}
+	var body []string
+	if s.made {
+		st := textarea.DefaultStyles(t.Dark)
+		text := lipgloss.NewStyle().Foreground(t.Text)
+		st.Focused = textarea.StyleState{Text: text, CursorLine: text, Placeholder: lipgloss.NewStyle().Foreground(t.Dim)}
+		st.Blurred = st.Focused
+		st.Cursor.Color, st.Cursor.Blink = t.Act, false
+		s.area.SetStyles(st)
+		s.area.SetWidth(in - 2)
+		s.area.SetHeight(max(1, min(12, h-len(head)-len(foot)-3)))
+		for l := range strings.SplitSeq(s.area.View(), "\n") {
+			body = append(body, Paint(t.Accent, "┃")+" "+l)
+		}
+	}
+	return sheet(c, head, body, foot, &Pager{}, w, h)
+}
+
+// Search is a one-line field that filters as one types.
+type Search struct {
+	in   textinput.Model
+	made bool
+	on   bool
+}
+
+// Open begins typing.
+func (s *Search) Open() {
+	if !s.made {
+		s.in, s.made = textinput.New(), true
+		s.in.Prompt = ""
+		st := s.in.Styles()
+		st.Cursor.Blink = false
+		s.in.SetStyles(st)
+	}
+	s.on = true
+	s.in.Focus()
+}
+
+// Typing reports that the field takes the keys.
+func (s *Search) Typing() bool { return s.on }
+
+// Text is what is searched for, "" for nothing.
+func (s *Search) Text() string {
+	if !s.made {
+		return ""
+	}
+	return strings.TrimSpace(s.in.Value())
+}
+
+// Clear ends the search.
+func (s *Search) Clear() {
+	s.on = false
+	if s.made {
+		s.in.SetValue("")
+		s.in.Blur()
+	}
+}
+
+// Update takes a message while Typing: enter keeps the search and gives the
+// keys back, esc clears it.
+func (s *Search) Update(msg tea.Msg) tea.Cmd {
+	if k, ok := msg.(tea.KeyPressMsg); ok {
+		switch k.String() {
+		case "enter":
+			s.on = false
+			s.in.Blur()
+			return nil
+		case "esc":
+			s.Clear()
+			return nil
+		}
+	}
+	var cmd tea.Cmd
+	s.in, cmd = s.in.Update(msg)
+	return cmd
+}
+
+// View is the field's line with how much was found.
+func (s *Search) View(t *screen.Theme, found, w int) string {
+	n := Paint(t.Dim, Count(found, "match", "matches"))
+	if !s.on {
+		return Bold(t.Act, "/ ") + Paint(t.Text, s.Text()) + "   " + n + Paint(t.Dim, " · esc shows all")
+	}
+	st := textinput.DefaultStyles(t.Dark)
+	st.Focused.Text = lipgloss.NewStyle().Foreground(t.Text)
+	st.Cursor.Color, st.Cursor.Blink = t.Act, false
+	s.in.SetStyles(st)
+	s.in.SetWidth(max(10, min(40, w-20)))
+	return Bold(t.Act, "/ ") + s.in.View() + "  " + n
+}
+
+// Match reports that every word of query is in one of the texts, in any
+// case.
+func Match(query string, texts ...string) bool {
+	all := strings.ToLower(strings.Join(texts, "\n"))
+	for _, q := range strings.Fields(strings.ToLower(query)) {
+		if !strings.Contains(all, q) {
+			return false
+		}
+	}
+	return true
+}
