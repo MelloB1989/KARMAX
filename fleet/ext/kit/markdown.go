@@ -57,6 +57,8 @@ func renderMarkdown(t *screen.Theme, md string, w int) []string {
 			}
 			l = ""
 		}
+		// glamour fills every line up to w: without that, one sees where text ends.
+		l = ansi.Truncate(l, Width(strings.TrimRight(ansi.Strip(l), " ")), "")
 		if Width(l) > w { // a long word, or a code line
 			l = strings.TrimRight(ansi.Strip(l), " ")
 			out = append(out, Wrap(l, w)...)

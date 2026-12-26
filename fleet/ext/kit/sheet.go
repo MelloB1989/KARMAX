@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/textarea"
@@ -20,15 +21,26 @@ const (
 	No
 )
 
+// Piece is a part of what a Confirm shows. When it is below the window the
+// sheet says so by its name: "4 more points, who asked".
+type Piece struct {
+	Lines []string
+	One   string // what it is, "point"; "" for what needs no name
+	Many  string // "points", when several pieces are the same kind of thing
+}
+
 // Confirm asks before something is done that others see. Only y does it:
-// enter, which a hand presses by habit, does not.
+// enter, which a hand presses by habit, does not. And y does it only when
+// the end of what is about to happen has been in view.
 type Confirm struct {
 	Title string
-	Body  func(w int) []string // what is about to happen, in plain words
-	Do    string               // what y does: "approve and merge it"
-	Busy  string               // while it is being done; keys do nothing then
-	Err   string               // why it did not work
+	Body  func(w int) []Piece // what is about to happen, in plain words
+	Do    string              // what y does: "approve and merge it"
+	Busy  string              // while it is being done; keys do nothing then
+	Err   string              // why it did not work
 	page  Pager
+	seen  bool // the end was in view
+	told  bool // y came before that
 }
 
 // Key takes every key while the sheet is open.
@@ -38,11 +50,19 @@ func (s *Confirm) Key(k string) Answer {
 	}
 	switch k {
 	case "y", "Y":
-		return Yes
+		if s.seen {
+			return Yes
+		}
+		s.told = true
 	case "n", "N", "esc", "q":
 		return No
+	case "enter":
+		if !s.seen {
+			s.page.Key("space")
+		}
+	default:
+		s.page.Key(k)
 	}
-	s.page.Key(k)
 	return Open
 }
 
@@ -51,18 +71,80 @@ func (s *Confirm) View(c *screen.Ctx, w, h int) []string {
 	t := c.Theme
 	in := max(10, min(w-4, 90))
 	head := append(WrapPaint(s.Title, in, func(x string) string { return Bold(t.Text, x) }), "")
+	var body []string
+	pieces := s.Body(in - 2)
+	ends := make([]int, len(pieces))
+	for i, p := range pieces {
+		body = append(body, p.Lines...)
+		ends[i] = len(body)
+	}
+	text := func(x string) string { return Paint(t.Text, x) }
 	var foot []string
 	if s.Err != "" {
-		foot = append(foot, Hang(Bold(t.Bad, "✕ "), WrapPaint(s.Err, in-2, func(x string) string { return Paint(t.Text, x) }))...)
-		foot = append(foot, "")
+		foot = append(Hang(Bold(t.Bad, "✕ "), WrapPaint(s.Err, in-2, text)), "")
 	}
+	yes := append(slices.Clone(foot), Hang(Bold(t.Act, "y")+" ", WrapPaint("yes, "+s.Do, in-2, func(x string) string { return Bold(t.Text, x) }))...)
+	yes = append(yes, Bold(t.Text, "n")+" "+Paint(t.Dim, "no, go back"))
 	if s.Busy != "" {
-		foot = append(foot, Pulse(c)+" "+Paint(t.Text, s.Busy))
-	} else {
-		foot = append(foot, Hang(Bold(t.Act, "y")+" ", WrapPaint("yes, "+s.Do, in-2, func(x string) string { return Bold(t.Text, x) }))...)
-		foot = append(foot, Bold(t.Text, "n")+" "+Paint(t.Dim, "no, go back"))
+		yes = []string{Pulse(c) + " " + Paint(t.Text, s.Busy)}
 	}
-	return sheet(c, head, s.Body(in), foot, &s.page, w, h)
+	if len(body) <= max(1, h-len(head)-len(yes)-2) {
+		s.seen = true
+		return sheet(c, head, body, yes, &s.page, w, h)
+	}
+	// The foot has the same height at the end as before it, so that nothing
+	// jumps: a line for what is below, the note and the keys.
+	const below = 3
+	room := max(1, h-len(head)-len(foot)-below-3)
+	window := s.page.View(c, body, in, room)
+	if s.page.AtEnd() {
+		s.seen = true
+	}
+	more := ""
+	if !s.page.AtEnd() {
+		more = Bold(t.Act, "↓") + "  " + Paint(t.Text, Wrap(rest(pieces, ends, s.page.At()+room), in-3)[0])
+	}
+	out := append(append([]string{""}, head...), window...)
+	out = append(out, more, "")
+	out = append(out, foot...)
+	switch {
+	case s.Busy != "":
+		out = append(out, Pulse(c)+" "+Paint(t.Text, s.Busy))
+	case s.seen:
+		out = append(out, yes[len(foot):]...)
+	default:
+		if s.told {
+			out = append(out, Paint(t.Text, "Read to the end first. Then y works."))
+		}
+		out = append(out, Hints(t, in, [2]string{"space", "read on"}, [2]string{"n", "no, go back"})...)
+	}
+	return Indent(out, 2)
+}
+
+// rest names the pieces that end below line.
+func rest(pieces []Piece, ends []int, line int) string {
+	var order []string
+	n := map[string]int{}
+	many := map[string]string{}
+	for i, p := range pieces {
+		if ends[i] <= line || p.One == "" {
+			continue
+		}
+		if n[p.One] == 0 {
+			order = append(order, p.One)
+		}
+		n[p.One]++
+		many[p.One] = p.Many
+	}
+	for i, k := range order {
+		if many[k] != "" {
+			order[i] = Count(n[k], "more "+k, "more "+many[k])
+		}
+	}
+	if len(order) == 0 {
+		return "it goes on"
+	}
+	return strings.Join(order, ", ")
 }
 
 func sheet(c *screen.Ctx, head, body, foot []string, p *Pager, w, h int) []string {
@@ -84,8 +166,10 @@ type TextSheet struct {
 	Do    string // what ctrl+s does: "send it"
 	Busy  string
 	Err   string
-	area  textarea.Model
-	made  bool
+	// OneLine is for a text without line breaks, such as a link: enter sends.
+	OneLine bool
+	area    textarea.Model
+	made    bool
 }
 
 // Focus readies the field for typing. Its cursor does not blink, so there is
@@ -129,7 +213,10 @@ func (s *TextSheet) Update(msg tea.Msg) (Answer, tea.Cmd) {
 		switch k.String() {
 		case "esc":
 			return No, nil
-		case "ctrl+s":
+		case "enter", "ctrl+s":
+			if k.String() == "enter" && !s.OneLine {
+				break
+			}
 			if s.Value() == "" {
 				s.Err = "Write something first."
 				return Open, nil
@@ -159,7 +246,11 @@ func (s *TextSheet) View(c *screen.Ctx, w, h int) []string {
 	if s.Busy != "" {
 		foot = append(foot, Pulse(c)+" "+Paint(t.Text, s.Busy))
 	} else {
-		foot = append(foot, Hints(t, in, [2]string{"ctrl+s", s.Do}, [2]string{"esc", "go back, the text stays"})...)
+		send := "ctrl+s"
+		if s.OneLine {
+			send = "enter"
+		}
+		foot = append(foot, Hints(t, in, [2]string{send, s.Do}, [2]string{"esc", "go back, the text stays"})...)
 	}
 	var body []string
 	if s.made {
@@ -170,7 +261,11 @@ func (s *TextSheet) View(c *screen.Ctx, w, h int) []string {
 		st.Cursor.Color, st.Cursor.Blink = t.Act, false
 		s.area.SetStyles(st)
 		s.area.SetWidth(in - 2)
-		s.area.SetHeight(max(1, min(12, h-len(head)-len(foot)-3)))
+		high := max(1, min(12, h-len(head)-len(foot)-3))
+		if s.OneLine {
+			high = 1
+		}
+		s.area.SetHeight(high)
 		for l := range strings.SplitSeq(s.area.View(), "\n") {
 			body = append(body, Paint(t.Accent, "┃")+" "+l)
 		}

@@ -118,8 +118,17 @@ func TestMarkdownFitsAndDropsEscapes(t *testing.T) {
 	}
 }
 
-func TestConfirmNeedsY(t *testing.T) {
-	s := Confirm{Title: "Do it?", Do: "do it", Body: func(int) []string { return []string{"what"} }}
+func TestConfirmNeedsYAndTheEnd(t *testing.T) {
+	c := testCtx()
+	body := func(int) []Piece {
+		out := []Piece{{Lines: []string{"what"}}}
+		for i := range 8 {
+			out = append(out, Piece{Lines: []string{fmt.Sprint("point ", i)}, One: "point", Many: "points"})
+		}
+		return append(out, Piece{Lines: []string{"asked by Ram"}, One: "who asked"})
+	}
+	s := Confirm{Title: "Do it?", Do: "do it", Body: body}
+	s.View(c, 60, 40)
 	for k, want := range map[string]Answer{"enter": Open, "a": Open, "y": Yes, "n": No, "esc": No} {
 		if got := s.Key(k); got != want {
 			t.Errorf("%s: %v", k, got)
@@ -128,6 +137,33 @@ func TestConfirmNeedsY(t *testing.T) {
 	s.Busy = "doing it"
 	if s.Key("y") != Open {
 		t.Error("y counts twice")
+	}
+
+	s = Confirm{Title: "Do it?", Do: "do it", Body: body}
+	v := ansi.Strip(strings.Join(s.View(c, 60, 13), "\n"))
+	if s.Key("y") != Open || strings.Contains(v, "yes") || !strings.Contains(v, "more points, who asked") {
+		t.Errorf("the end was not in view, but y works or nothing says it:\n%s", v)
+	}
+	for range 8 {
+		s.Key("space")
+		v = ansi.Strip(strings.Join(s.View(c, 60, 13), "\n"))
+	}
+	if !strings.Contains(v, "asked by Ram") || !strings.Contains(v, "y yes, do it") || s.Key("y") != Yes {
+		t.Errorf("at the end y does not work:\n%s", v)
+	}
+	s.Key("home")
+	s.View(c, 60, 13)
+	if s.Key("y") != Yes {
+		t.Error("what was seen is forgotten")
+	}
+}
+
+func TestOneLineSheet(t *testing.T) {
+	s := TextSheet{OneLine: true}
+	s.Focus("")
+	s.Update(Key("a"))
+	if a, _ := s.Update(Key("enter")); a != Yes || s.Value() != "a" {
+		t.Errorf("answer %v, text %q", a, s.Value())
 	}
 }
 

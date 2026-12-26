@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,4 +101,61 @@ func TestExtTab(t *testing.T) {
 	if len(made) != n+1 || made[n].starts != 1 || len(made[n].got) != 0 {
 		t.Errorf("%d screens made, the new one got %v", len(made)-n, made[len(made)-1].got)
 	}
+}
+
+type extFleet struct{ list []fleetapi.Extension }
+
+func (f *extFleet) Extensions(context.Context) ([]fleetapi.Extension, error) { return f.list, nil }
+func (f *extFleet) Transport(string) screen.Transport                        { return noTransport{} }
+func (f *extFleet) Install() string                                          { return "" }
+
+func (p *extProbe) Claims(k string) bool { return k == "p" }
+
+type refusedWatch struct{}
+
+func (refusedWatch) Error() string { return "this token may not watch the fleet" }
+func (refusedWatch) Status() int   { return http.StatusForbidden }
+
+func TestExtTabInTheApp(t *testing.T) {
+	p := &extProbe{}
+	f := &extFleet{}
+	a := newApp(context.Background(), Options{Client: fleetapi.NewFake(fleetapi.RoleAdmin, clock), Version: "v0.3.0", NoAnim: true, Now: clock, Ext: f,
+		Screens: []screen.Spec{{Name: "Probe", Extension: "probe", New: func() screen.Screen { return p }}}})
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	a.Update(extListMsg{gen: a.c.FleetGen})
+	if strings.Contains(a.render(), "Probe") {
+		t.Fatal("the tab shows although the fleet has no such extension")
+	}
+	// The extension is there, and the fleet itself is refused: this person may
+	// see no more than the extension.
+	a.Update(WatchErrMsg{Err: refusedWatch{}})
+	a.Update(extListMsg{gen: a.c.FleetGen, list: []fleetapi.Extension{{Name: "probe"}}})
+	if p.starts != 1 {
+		t.Fatalf("started %d times", p.starts)
+	}
+	var tab *extTab
+	for i, x := range a.tabs {
+		if e, ok := x.(*extTab); ok {
+			tab = e
+			a.active = i
+		}
+	}
+	a.Update(extMsg{tab, tab.gen, screen.WakeMsg{Key: "mine"}})
+	a.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	var woke, key bool
+	for _, m := range p.got {
+		switch m := m.(type) {
+		case screen.WakeMsg:
+			woke = m.Key == "mine"
+		case tea.KeyPressMsg:
+			key = m.String() == "p"
+		}
+	}
+	if !woke || !key {
+		t.Errorf("its answer came: %v, the key it claims came: %v", woke, key)
+	}
+	if v := a.render(); !strings.Contains(v, "one line that is longer") {
+		t.Errorf("the screen is not drawn:\n%s", v)
+	}
+	checkSize(t, a.render(), 100, 30)
 }

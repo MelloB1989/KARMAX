@@ -27,6 +27,8 @@ type Section struct {
 type List struct {
 	Name string // its key among the motions; one per list on a screen
 	Gap  int    // empty lines between rows
+	// Dense leaves out the empty line between sections, for a small window.
+	Dense bool
 
 	sections []Section
 	id       string
@@ -127,29 +129,26 @@ func (l *List) Key(k string) bool {
 	return true
 }
 
-// View draws the list in w×h cells.
-func (l *List) View(c *screen.Ctx, w, h int) []string {
-	if h <= 0 || w <= 2 {
-		return nil
-	}
-	if l.h != h {
-		l.h, l.known = h, false
-	}
-	var lines []string
-	from, to, n, rows := 0, 0, 0, 0
-	for _, s := range l.sections {
+// Height is the lines that sections would take in w cells, with the list's
+// Gap: for a screen that shows as many rows as there is room for.
+func (l *List) Height(c *screen.Ctx, sections []Section, w int) int {
+	lines, _, _, _ := l.lines(c, sections, w)
+	return len(lines)
+}
+
+// lines draws sections: the lines, those of the selected row, and how many
+// rows there are.
+func (l *List) lines(c *screen.Ctx, sections []Section, w int) (lines []string, from, to, n int) {
+	for _, s := range sections {
 		if len(s.Items) == 0 && s.Empty == "" {
 			continue
 		}
-		if len(lines) > 0 {
+		if len(lines) > 0 && !l.Dense {
 			lines = append(lines, "")
 		}
 		if s.Title != "" {
 			for x := range strings.SplitSeq(s.Title, "\n") {
 				lines = append(lines, "  "+x)
-			}
-			if l.Gap > 0 {
-				lines = append(lines, "")
 			}
 		}
 		if len(s.Items) == 0 {
@@ -170,7 +169,6 @@ func (l *List) View(c *screen.Ctx, w, h int) []string {
 			}
 			for _, x := range it.Lines(w-2, sel) {
 				lines = append(lines, mark+x)
-				rows++
 			}
 			if sel {
 				to = len(lines)
@@ -178,6 +176,18 @@ func (l *List) View(c *screen.Ctx, w, h int) []string {
 			n++
 		}
 	}
+	return lines, from, to, n
+}
+
+// View draws the list in w×h cells.
+func (l *List) View(c *screen.Ctx, w, h int) []string {
+	if h <= 0 || w <= 2 {
+		return nil
+	}
+	if l.h != h {
+		l.h, l.known = h, false
+	}
+	lines, from, to, n := l.lines(c, l.sections, w)
 	if n > 0 {
 		l.perPage = max(1, h*n/max(1, len(lines)))
 	}
