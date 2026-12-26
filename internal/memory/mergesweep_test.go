@@ -327,3 +327,24 @@ func TestAMergeIntoOneNotesWordsKeepsTheLinks(t *testing.T) {
 		t.Errorf("after the undo: %q", docs)
 	}
 }
+
+// A fact that is only told again there changes nothing of the document's, but
+// it was written to: the undo leaves the links.
+func TestAnUndoLeavesTheLinksOfWhatWasToldAgain(t *testing.T) {
+	r, a, _ := r18Merged(t)
+	again := MemoryEntry{Role: "system", Content: "Lunch is on the terrace", Tags: []string{"omar"}, Category: "context", Importance: 2,
+		File: a, Related: []string{"facts/people/omar.md"}, Source: Internal("test")}
+	if _, err := r.m.addWith(again, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.settle()
+	if _, err := r.m.UndoMerges(context.Background(), "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	r.settle()
+	r.st.set(func() {
+		if len(r.st.related[a]) != 2 {
+			t.Errorf("after the undo: %q", r.st.related[a])
+		}
+	})
+}
