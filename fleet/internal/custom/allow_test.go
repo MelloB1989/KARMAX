@@ -78,6 +78,9 @@ func TestTheWholeFileAndItsMistakes(t *testing.T) {
 		{"team/api", "../api", "line 16"},
 		{"tools: [Read, Grep]", "tools: [Read, Task]", "line 17"},
 		{"tools: [Read, Grep]", "tools: []", "line 17"},
+		{"tools: [Read, Grep]", "tools: [Edit]", "line 17"},
+		{"tools: [Read, Grep]", "exclude: []", "line 17"},
+		{"tools: [Read, Grep]", `exclude: ["[a"]`, "line 17"},
 		{"idle: 12h", "idle: 12", "line 18"},
 		{"path: /tool", "path: /v1", "line 20"},
 		{"path: /tool", "path: /a/b", "line 20"},
@@ -96,6 +99,13 @@ func TestTheWholeFileAndItsMistakes(t *testing.T) {
 	}
 	if err := full(t, strings.Replace(whole, "    agents: [agent-07]\n    brief", "    agents: [agent-01]\n    trusted: true\n    brief", 1)); err != nil {
 		t.Errorf("trusted: %v", err)
+	}
+}
+
+func TestBashIsWarnedOf(t *testing.T) {
+	c, err := Parse(filepath.Join(t.TempDir(), File), []byte("profiles:\n  a:\n    agents: [x]\n    tools: [Read, Bash]\n  b: {agents: [x]}\n"))
+	if w := c.Warnings(); err != nil || len(w) != 1 || !strings.Contains(w[0], "line 4: profiles.a") {
+		t.Errorf("%q %v", w, err)
 	}
 }
 

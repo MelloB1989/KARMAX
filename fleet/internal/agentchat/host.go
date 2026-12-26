@@ -2,6 +2,7 @@ package agentchat
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ type Seen struct {
 	Text  string // done: the answer
 	Err   string // done: why there is none
 	Limit bool   // Err is the account's quota
+	Leak  bool   // Err is a key of the agent's in the answer
 }
 
 // ErrUnready is a container that does not have the chat's files (yet, or since it was made anew).
@@ -60,12 +62,18 @@ const (
 	maxAnswer   = 1 << 20
 )
 
+// guard refuses every read outside the chat's folder, links resolved.
+//
+//go:embed guard.sh
+var guard string
+
 const prepareScript = `set -eu; umask 022
 d="$1/$2"
 mkdir -p -m 711 "$1"; rm -rf "$d"; mkdir -m 711 "$d"
 mkdir -m 700 "$d/turns" "$d/home"; mkdir "$d/cwd"
 tar -xi --no-same-owner --no-same-permissions -C "$d"
-chmod -R go+rX,go-w "$d/cwd"; chmod 644 "$d/brief.md"
+find "$d/cwd" ! -type f ! -type d -delete
+chmod -R go+rX,go-w "$d/cwd"; chmod 644 "$d/brief.md"; chmod 755 "$d/guard.sh"
 chown -R "$3:$3" "$d/home"
 : > "$d/turns/ready"
 `
@@ -83,7 +91,7 @@ exec 8> start.lock; flock 8
 mv "$t.in.part" "$t.in"
 set -- -p --output-format json --tools "$tools" --allowedTools "$tools" --permission-mode dontAsk --setting-sources "" \
   --strict-mcp-config --disable-slash-commands --session-id "$new" --append-system-prompt-file "$d/brief.md" \
-  --settings '{"permissions":{"deny":["Read(//proc/**)","Read(//sys/**)"]}}'
+  --settings "{\"permissions\":{\"deny\":[\"Read(//proc/**)\",\"Read(//sys/**)\",\"Read(~/**)\"]},\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$d/guard.sh '$d/cwd' '$tools' || exit 2\"}]}]}}"
 [ -z "$model" ] || set -- "$@" --model "$model"
 [ -z "$prev" ] || set -- "$@" --resume "$prev" --fork-session
 claude=$(command -v claude)
@@ -109,6 +117,11 @@ if [ ! -e "$d/$t.code" ]; then
   if ! flock -n "$d/$t.lock" true; then echo running; exit 0; fi
   [ -e "$d/$t.code" ] || { echo died; exit 0; }
 fi
+# The last line: an answer with one of the container's own keys in it stays here.
+for k in "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${FLEET_TOKEN:-}" "${FLEET_AGENT_KEY:-}" "${FLEET_SANDBOX_KEY:-}" "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" "${ANTHROPIC_API_KEY:-}"; do
+  [ "${#k}" -lt 8 ] && continue
+  if printf '%s\n' "$k" | grep -qF -f - "$d/$t.out" "$d/$t.err" 2>/dev/null; then echo leak; exit 0; fi
+done
 echo "done $(cat "$d/$t.code")"
 if [ -s "$d/$t.out" ]; then head -c "$4" "$d/$t.out"; else head -c 2000 "$d/$t.err"; fi
 `
@@ -150,6 +163,8 @@ func (h Container) Look(ctx context.Context, chat, turn string) (Seen, error) {
 	switch state {
 	case "none", "running", "died":
 		return Seen{State: state}, nil
+	case "leak":
+		return Seen{State: "done", Leak: true, Err: "the answer had a key of the agent's own in it: it was kept back"}, nil
 	case "done":
 		return parseAnswer(code, rest), nil
 	}

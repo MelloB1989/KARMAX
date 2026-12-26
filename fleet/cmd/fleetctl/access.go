@@ -233,6 +233,10 @@ func accessCheck(c *client, pos []string) error {
 	case !x.OK:
 		return errors.New(x.Warning)
 	}
+	if x.Warning != "" {
+		fmt.Println("ok, with a warning:", x.Warning)
+		return nil
+	}
 	fmt.Println("ok")
 	return nil
 }

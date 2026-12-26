@@ -108,10 +108,11 @@ func explainRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
-		if err := groups.check(in.Text); err != nil {
+		warn, err := groups.check(in.Text)
+		if err != nil {
 			return fleetapi.AccessChecked{Warning: err.Error()}, nil
 		}
-		return fleetapi.AccessChecked{OK: true}, nil
+		return fleetapi.AccessChecked{OK: true, Warning: strings.Join(warn, "\n")}, nil
 	}, fullOnly...)
 	route("GET "+fleetapi.PathAccessLog, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		l, err := opsAs[AccessLogOps](ops)

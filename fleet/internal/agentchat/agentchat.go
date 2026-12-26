@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -91,8 +90,8 @@ type Manager struct {
 	// Free is why an agent takes no turn now, "" when it does; held is for its account's quota.
 	Free func(agent string) (why string, held bool)
 	Host func(agent string) Host
-	// Archive writes a repo's tracked files as a tar, each path under prefix.
-	Archive func(ctx context.Context, repo, prefix string, w io.Writer) error
+	// Archive writes the files of a repo's default branch, as last fetched, as a tar, and says of when its commit is.
+	Archive func(ctx context.Context, repo string, w io.Writer) (time.Time, error)
 	Log     func(format string, args ...any)
 
 	mu      sync.Mutex
@@ -565,13 +564,18 @@ func (m *Manager) prepare(ctx context.Context, h Host, t Turn, p custom.Profile)
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
+	for _, r := range p.Repos {
+		at, err := m.checkout(ctx, r, p.ExcludeOf(), f)
+		if err != nil {
+			return fmt.Errorf("repo %s: %w", r, err)
+		}
+		brief += fmt.Sprintf("\n\nThe folder %s has the repository %s as it was at its commit of %s.", r, r, at.UTC().Format("2006-01-02 15:04 UTC"))
+	}
 	if err := oneFile(f, "brief.md", brief+rules); err != nil {
 		return err
 	}
-	for _, r := range p.Repos {
-		if err := m.Archive(ctx, r, filepath.ToSlash(filepath.Join("cwd", r))+"/", f); err != nil {
-			return fmt.Errorf("repo %s: %w", r, err)
-		}
+	if err := oneFile(f, "guard.sh", guard); err != nil {
+		return err
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
@@ -623,7 +627,12 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 			m.limited[c.Turn.Agent] = now.Add(limitWait)
 			m.mu.Unlock()
 		}
-		m.turnNow(c, func(x *Chat) []ledger.ChatMessage { return m.failed(x, now) })
+		m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
+			if s.Leak { // not again, and not from that session
+				x.Tries = tries
+			}
+			return m.failed(x, now)
+		})
 	}
 }
 

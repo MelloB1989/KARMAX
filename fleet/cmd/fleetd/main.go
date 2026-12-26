@@ -79,6 +79,9 @@ func main() {
 		if err := c.Fits(daemon.AgentsOf(cfg)); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
 		}
+		for _, w := range c.Warnings() {
+			fmt.Printf("%s: warning: %s\n", customFile(*cfgPath), w)
+		}
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
 	}

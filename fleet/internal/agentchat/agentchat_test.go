@@ -1,14 +1,17 @@
 package agentchat
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -139,8 +142,8 @@ func (r *rig) boot(db *ledger.DB, dir string) {
 			}
 			return nil
 		},
-		Archive: func(_ context.Context, repo, prefix string, w io.Writer) error {
-			return oneFile(w, prefix+"x", "the-code")
+		Archive: func(_ context.Context, _ string, w io.Writer) (time.Time, error) {
+			return time.Unix(1700000000, 0), oneFile(w, "x", "the-code")
 		}}
 	if err := r.Load(); err != nil {
 		r.t.Fatal(err)
@@ -389,6 +392,7 @@ printf '{"is_error":false,"result":"%s %s %s"}' "$tok" "$in" "$(cat web/x)"
 	var files bytes.Buffer
 	oneFile(&files, "brief.md", "b")
 	oneFile(&files, "cwd/web/x", "code")
+	oneFile(&files, "guard.sh", guard)
 	if err := h.Prepare(ctx, turn.Chat, turn.UID, &files); err != nil {
 		t.Fatal(err)
 	}
@@ -426,6 +430,19 @@ printf '{"is_error":false,"result":"%s %s %s"}' "$tok" "$in" "$(cat web/x)"
 	if b, _ := os.ReadFile(filepath.Join(base, "priv")); !strings.Contains(string(b), "--reuid 200001 --regid 200001 --clear-groups --no-new-privs") || strings.Contains(string(b), "LOGIN") {
 		t.Errorf("its rights: %s", b)
 	}
+	// An answer with the login in it, told or in an error, does not go out.
+	for _, end := range []string{"out", "err"} {
+		at := filepath.Join(base, turn.Chat, "turns", "8-1.")
+		os.WriteFile(at+"started", nil, 0o600)
+		os.WriteFile(at+"code", []byte("0\n"), 0o600)
+		os.WriteFile(at+end, []byte(`{"result":"it is sk-made-up-token, there"}`), 0o600)
+		leaky := h
+		leaky.C.Runner = local{[]string{"PATH=" + os.Getenv("PATH"), "CLAUDE_CODE_OAUTH_TOKEN=sk-made-up-token"}}
+		if s, err := leaky.Look(ctx, turn.Chat, "8-1"); err != nil || !s.Leak || strings.Contains(s.Text+s.Err, "sk-made") {
+			t.Errorf("a token in %s: %+v %v", end, s, err)
+		}
+		os.Remove(at + end)
+	}
 	os.WriteFile(filepath.Join(base, turn.Chat, "turns", "9-1.started"), nil, 0o600) // its process is gone, with no code
 	if s, _ := h.Look(ctx, turn.Chat, "9-1"); s.State != "died" {
 		t.Errorf("a dead turn: %+v", s)
@@ -435,6 +452,99 @@ printf '{"is_error":false,"result":"%s %s %s"}' "$tok" "$in" "$(cat web/x)"
 	}
 	if _, err := os.Stat(home); !os.IsNotExist(err) {
 		t.Error("its files stay")
+	}
+}
+
+// The guard lets a tool read below the chat's folder alone, links resolved, and refuses what it does not understand.
+func TestTheGuard(t *testing.T) {
+	top := t.TempDir()
+	sh, root := filepath.Join(top, "guard.sh"), filepath.Join(top, "cwd")
+	os.WriteFile(sh, []byte(guard), 0o755)
+	os.MkdirAll(filepath.Join(root, "web"), 0o755)
+	os.MkdirAll(filepath.Join(top, "home"), 0o755)
+	os.MkdirAll(filepath.Join(top, "cwd-other"), 0o755)
+	for _, f := range []string{"cwd/web/x", "home/.credentials.json", "home/.claude.json", "cwd-other/y"} {
+		os.WriteFile(filepath.Join(top, f), []byte("made-up-token"), 0o600)
+	}
+	os.Symlink(filepath.Join(top, "home", ".credentials.json"), filepath.Join(root, "web", "link"))
+	os.Symlink("/proc", filepath.Join(root, "proc"))
+	ask := func(tools, tool string, input map[string]any) bool {
+		b, _ := json.Marshal(map[string]any{"tool_name": tool, "tool_input": input, "cwd": root})
+		cmd := exec.Command(sh, root, tools)
+		cmd.Stdin = bytes.NewReader(b)
+		err := cmd.Run()
+		if e := (*exec.ExitError)(nil); err != nil && (!errors.As(err, &e) || e.ExitCode() != 2) {
+			t.Errorf("%s %v: %v, and only 2 refuses", tool, input, err)
+		}
+		return err == nil
+	}
+	const read = "Read,Grep,Glob"
+	type in = map[string]any
+	for _, x := range []struct {
+		tool string
+		in   in
+		ok   bool
+	}{
+		{"Read", in{"file_path": root + "/web/x"}, true}, {"Read", in{"file_path": "web/x"}, true},
+		{"Read", in{"file_path": "/proc/self/environ"}, false}, {"Read", in{"file_path": "/proc/1/environ"}, false},
+		{"Read", in{"file_path": top + "/home/.credentials.json"}, false}, {"Read", in{"file_path": top + "/home/.claude.json"}, false},
+		{"Read", in{"file_path": root + "/web/link"}, false}, {"Read", in{"file_path": root + "/proc/self/environ"}, false},
+		{"Read", in{"file_path": root + "/../home/.claude.json"}, false}, {"Read", in{"file_path": top + "/cwd-other/y"}, false},
+		{"Read", in{"file_path": "~/.claude.json"}, false}, {"Read", in{}, false}, {"Read", in{"file_path": []string{"x"}}, false},
+		{"Read", in{"file_path": "web/x\n/etc/passwd"}, false}, {"Read", in{"file_path": "web"}, false}, {"Read", in{"file_path": "-x"}, false},
+		{"Grep", in{"pattern": "/etc"}, true}, {"Grep", in{"pattern": "x", "path": "web"}, true}, {"Grep", in{"pattern": "x", "path": "/"}, false},
+		{"Grep", in{"pattern": "x", "path": root + "/proc"}, false}, {"Grep", in{"pattern": "x", "glob": "../**"}, false},
+		{"Glob", in{"pattern": "**/*"}, true}, {"Glob", in{"pattern": "/etc/*"}, false}, {"Glob", in{"pattern": "../*"}, false},
+		{"Glob", in{"pattern": "{/etc,/proc}/*"}, false}, {"Glob", in{"pattern": "{web,/etc}/*"}, false}, {"Glob", in{"pattern": "*", "path": top}, false},
+		{"Bash", in{"command": "id"}, false}, {"WebFetch", in{"url": "http://x"}, false}, {"mcp__x__y", in{}, false}, {"", in{}, false}, {"Rea", in{}, false},
+	} {
+		if got := ask(read, x.tool, x.in); got != x.ok {
+			t.Errorf("%s %v: allowed %v", x.tool, x.in, got)
+		}
+	}
+	if !ask(read+",Bash", "Bash", in{"command": "id"}) || ask(read+",Edit", "Edit", in{"file_path": "web/x"}) {
+		t.Error("a tool that is named, or one nobody knows")
+	}
+	cmd := exec.Command(sh, root, read)
+	cmd.Stdin = strings.NewReader("no json")
+	if cmd.Run() == nil {
+		t.Error("what is no request is allowed")
+	}
+}
+
+func TestACheckoutHasNoSecrets(t *testing.T) {
+	r := newRig(t)
+	var logged string
+	r.Log = func(f string, a ...any) { logged += fmt.Sprintf(f, a...) }
+	r.Archive = func(_ context.Context, _ string, w io.Writer) (time.Time, error) {
+		tw := tar.NewWriter(w)
+		for name, text := range map[string]string{"main.go": "ok", "a/b.pem": "s", "ID_RSA_old": "s", ".env.local": "s", "aws-Credentials.txt": "s", "x/my-service-account-1.json": "s",
+			"notes.txt": "see\n-----BEGIN OPENSSH PRIVATE KEY-----\ns", "wide.txt": strings.Join(strings.Split("-----BEGIN PRIVATE KEY-----", ""), "\x00"),
+			"public.txt": "-----BEGIN PUBLIC KEY-----", ".env/x": "s", "sub/.git/config": "s", "../out": "s", "/abs": "s"} {
+			tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(text))})
+			io.WriteString(tw, text)
+		}
+		tw.WriteHeader(&tar.Header{Name: "link", Linkname: "/etc/passwd", Typeflag: tar.TypeSymlink})
+		return time.Time{}, tw.Close()
+	}
+	var b bytes.Buffer
+	if _, err := r.checkout(t.Context(), "team/web", custom.DefaultExclude, &b); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for tr := tar.NewReader(&b); ; {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		got = append(got, h.Name)
+	}
+	slices.Sort(got)
+	if strings.Join(got, " ") != "cwd/team/web/main.go cwd/team/web/public.txt" {
+		t.Errorf("checked out %q", got)
+	}
+	if !strings.Contains(logged, "notes.txt") || !strings.Contains(logged, "wide.txt") {
+		t.Errorf("logged %q", logged)
 	}
 }
 

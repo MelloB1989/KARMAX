@@ -125,6 +125,9 @@ func (g *Groups) now() map[string]custom.Group {
 			if was {
 				said = g.Path + " is good again: its groups have their access"
 			}
+			if w := c.Warnings(); len(w) > 0 && g.Log != nil {
+				g.Log("%s: warning: %s", g.Path, strings.Join(w, "; "))
+			}
 			break
 		}
 		if !was {
@@ -171,7 +174,10 @@ func (g *Groups) parse(b []byte) (custom.Config, error) {
 }
 
 // check is what is wrong with a text, were it the file's.
-func (g *Groups) check(text string) error { _, err := g.parse([]byte(text)); return err }
+func (g *Groups) check(text string) (warnings []string, err error) {
+	c, err := g.parse([]byte(text))
+	return c.Warnings(), err
+}
 
 // Warning is what an admin must know of a broken file, "" while it is good.
 func (g *Groups) Warning() string {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -26,6 +27,8 @@ type Profile struct {
 	Brief string   `yaml:"brief,omitempty"`
 	Model string   `yaml:"model,omitempty"`
 	Repos []string `yaml:"repos,omitempty"` // under the code directory
+	// Exclude leaves files of the repos out, by name or path; DefaultExclude when it is not set.
+	Exclude []string `yaml:"exclude,omitempty"`
 	// Tools is what Claude Code may use; DefaultTools when it is not set.
 	Tools []string `yaml:"tools,omitempty"`
 	// Idle is how long after its last word a chat is ended; DefaultIdle.
@@ -39,6 +42,17 @@ type Profile struct {
 type Folder struct {
 	Dir  string `yaml:"dir"`  // beside customize.yaml
 	Path string `yaml:"path"` // where it is served: /tool
+}
+
+// DefaultExclude is files that often hold a secret.
+var DefaultExclude = []string{"*.pem", "*.key", "id_rsa*", ".env*", "*credentials*", "*service-account*.json"}
+
+// ExcludeOf is Exclude, or its default.
+func (p Profile) ExcludeOf() []string {
+	if p.Exclude == nil {
+		return DefaultExclude
+	}
+	return p.Exclude
 }
 
 // DefaultTools only read.
@@ -95,6 +109,16 @@ func (c Config) named(r allow.Rule) (errs []error) {
 	return errs
 }
 
+// Warnings are what is allowed and should be known.
+func (c Config) Warnings() (out []string) {
+	for _, name := range slices.Sorted(maps.Keys(c.Profiles)) {
+		if slices.Contains(c.Profiles[name].Tools, "Bash") {
+			out = append(out, fmt.Sprintf("%sprofiles.%s: with Bash in tools, whoever chats can have the agent's Claude login read out", c.line("profiles."+name+".tools"), name))
+		}
+	}
+	return out
+}
+
 func (c Config) checkProfiles(dir string) (errs []error) {
 	for _, name := range slices.Sorted(maps.Keys(c.Profiles)) {
 		p, at := c.Profiles[name], "profiles."+name
@@ -104,7 +128,7 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 		if !plainName.MatchString(name) {
 			bad("", "a profile's name is lowercase letters, digits, - and _")
 		}
-		for _, k := range []string{"agents", "repos", "tools"} {
+		for _, k := range []string{"agents", "repos", "tools", "exclude"} {
 			if c.written(at+"."+k) && !c.written(at+"."+k+".0") {
 				bad(k, "%s is empty", k)
 			}
@@ -125,8 +149,10 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 				bad("tools", "tool %q: want some of %s", t, strings.Join(ChatTools, ", "))
 			}
 		}
-		if slices.Contains(p.Tools, "Bash") && !p.Trusted {
-			bad("tools", "Bash can read the agent's Claude login and hand it to whoever chats; to give it all the same, write trusted: true there")
+		for _, x := range p.Exclude {
+			if _, err := path.Match(x, ""); err != nil || strings.TrimSpace(x) == "" {
+				bad("exclude", "exclude: %q is no pattern", x)
+			}
 		}
 		if c.written(at + ".idle") {
 			if d, err := time.ParseDuration(p.Idle); err != nil || d < time.Minute {

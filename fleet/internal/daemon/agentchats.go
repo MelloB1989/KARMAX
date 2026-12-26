@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
@@ -48,22 +50,37 @@ func (f *Fleet) chatFree(agent string) (why string, held bool) {
 // maxCheckout bounds a repo's files in a chat.
 const maxCheckout = 512 << 20
 
-// chatArchive writes the files of a repo's main branch, as git has them:
-// no history, no remotes, nothing that is not committed.
-func (f *Fleet) chatArchive(ctx context.Context, repo, prefix string, w io.Writer) error {
+// chatArchive writes the files of a repo's default branch as it was last
+// fetched, as git has them: no history, nothing that is not committed.
+func (f *Fleet) chatArchive(ctx context.Context, repo string, w io.Writer) (at time.Time, err error) {
 	if strings.Contains(repo, "..") || filepath.IsAbs(repo) {
-		return fmt.Errorf("repo %q refused", repo)
+		return at, fmt.Errorf("repo %q refused", repo)
 	}
-	cmd, err := gitCommand(ctx, filepath.Join(f.cfg.Code, repo), nil, "archive", "--format=tar", "--prefix="+prefix, "main")
+	dir := filepath.Join(f.cfg.Code, repo)
+	var when, sha string
+	for _, ref := range []string{"refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main"} {
+		if when, err = runGit(ctx, dir, "log", "-1", "--format=%ct %H", "--end-of-options", ref); err == nil {
+			break
+		}
+	}
 	if err != nil {
-		return err
+		return at, err
+	}
+	when, sha, _ = strings.Cut(strings.TrimSpace(when), " ")
+	s, err := strconv.ParseInt(when, 10, 64)
+	if err != nil {
+		return at, fmt.Errorf("git log: %w", err)
+	}
+	cmd, err := gitCommand(ctx, dir, nil, "archive", "--format=tar", sha)
+	if err != nil {
+		return at, err
 	}
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &atMost{w: w, left: maxCheckout}, &stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("git archive: %w: %.300s", err, stderr.String())
+		return at, fmt.Errorf("git archive: %w: %.300s", err, stderr.String())
 	}
-	return nil
+	return time.Unix(s, 0), nil
 }
 
 type atMost struct {
