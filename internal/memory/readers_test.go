@@ -47,6 +47,8 @@ var unmarkedReads = map[string]string{
 	"Manager.Finds":               "the same command: where the facts stood, by hash, with the headers, tags and sources an undo must put back as they were; it goes into the operator's undo file only, and a mark in it would be written into the memory. The scan test lists its callers, and those of the other three",
 	"Manager.HowtoNote":           "a how-to has no marks: a changed step takes the old one's place (TestAReplacedStepIsNotShown), and what only a fact contradicts is shown under a line that says to check it (TestAFactDoesNotMarkAHowto)",
 	"Manager.ShowHowto":           "the same document for the operator, who asked for it by its name; without that line",
+	"Manager.MergeNotes":          "word for word, for the merge, which compares them; a note that a mark speaks of is held (TestAMarkedOrUncomparedNoteIsHeld)",
+	"Manager.UndoMerges":          "the operator's own command (karmax memory merge undo): the notes it put back, word for word, of which their paths are shown",
 	"Manager.Export":              "a copy of the local rows for the operator, word for word",
 }
 

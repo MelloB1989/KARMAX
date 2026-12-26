@@ -141,6 +141,10 @@ func dropFoundWords(q workQuerier, x *Scrub) error {
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		// What a merge replaced is kept whole: it goes, and with it the undo.
+		if _, err := q.Exec(`DELETE FROM memory_merge_undo WHERE instr(links, ?) > 0`, " "+id+" "); err != nil {
+			return fmt.Errorf("take a deleted message out of the merge's undo: %w", err)
+		}
 	}
 	for _, k := range hit {
 		if _, err := q.Exec(`DELETE FROM memory_find_notes WHERE namespace = ? AND doc = ? AND fact = ?`, k.ns, k.doc, k.fact); err != nil {

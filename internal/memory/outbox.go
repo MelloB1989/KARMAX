@@ -248,6 +248,13 @@ func newOutbox(db *store.Store, log *zap.Logger, accept bool, backend func(agent
 	return o, err
 }
 
+// from is where a row's fact came from, as saidWithin asks for it.
+func (r row) from() Source {
+	s := r.entry.Source
+	s.whole = r.entry.Whole
+	return s
+}
+
 // queue keeps one change until the store shows it. was are the facts it
 // removes; an entry without content only removes.
 func (o *outbox) queue(namespace, agentID, kind, path string, e MemoryEntry, was []string, hist *store.MemoryHistoryRow) (string, error) {
@@ -789,7 +796,7 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 			m.Tags = settleAudience(m.Tags, nil, r.entry.Source)
 			got = asStored(m, at, wallNow())
 		} else {
-			merged, occurred, _ := foldOnto(doc, m, at, loc, r.was, r.entry.Source)
+			merged, occurred, _ := foldOnto(doc, m, at, loc, r.was, r.from())
 			got = asStored(merged, occurred, wallNow())
 		}
 		got.Content = r.entry.Stood.put(withMeta(got.Content, r.entry.Meta, r.body(), at, loc), r.body())
@@ -848,7 +855,7 @@ func shown(rows []row, doc string, ends, told time.Time) []bool {
 				endsSooner(doc, ends, *r.entry.ExpiresAt, append(r.added(), r.was...)))
 		for _, text := range r.added() {
 			h := factHash(text)
-			if !settled[h] && !stored[h] && !saidWithin(doc, text, r.entry.Source) {
+			if !settled[h] && !stored[h] && !saidWithin(doc, text, r.from()) {
 				ok = false
 			}
 			settled[h] = true
@@ -1287,7 +1294,7 @@ func (o *outbox) keeps(l *lane, raw *gitloom.StoredMemory, r row, loc *time.Loca
 		return true
 	}
 	stored := hashesOf(textsOf(raw.Content))
-	if slices.ContainsFunc(r.added(), func(t string) bool { return !stored[factHash(t)] && !saidWithin(raw.Content, t, r.entry.Source) }) {
+	if slices.ContainsFunc(r.added(), func(t string) bool { return !stored[factHash(t)] && !saidWithin(raw.Content, t, r.from()) }) {
 		return true // a later row took it away again
 	}
 	// A fact it removes that is there was said again since.

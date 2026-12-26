@@ -77,6 +77,9 @@ type MemoryEntry struct {
 	Meta string `json:"meta,omitempty"`
 	// Stood is where in its document a fact stood that a move brings back.
 	Stood *Stood `json:"stood,omitempty"`
+	// Whole says that it is in a document only as a fact of its own, and not
+	// within the words of a longer one, which a merge may be about to remove.
+	Whole bool `json:"whole,omitempty"`
 	// Moved says that a move writes it, and Retag what an undo's removal does
 	// to the tags of its document.
 	Moved bool   `json:"moved,omitempty"`

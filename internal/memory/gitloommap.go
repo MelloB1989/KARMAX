@@ -422,7 +422,7 @@ func saidWithin(doc, body string, s Source) bool {
 	if body = strings.TrimSpace(body); !strings.Contains(doc, body) {
 		return false
 	}
-	if s.audience() == AudienceOperator {
+	if s.audience() == AudienceOperator && !s.whole {
 		return true
 	}
 	have := hashesOf(textsOf(doc))

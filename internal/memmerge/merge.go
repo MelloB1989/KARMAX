@@ -37,6 +37,11 @@ type Config struct {
 	MaxPerCategory int
 	// MinCategorySize skips small categories — nothing to consolidate.
 	MinCategorySize int
+	// Sweep is KARMAX_MEMORY_MERGE_SWEEP: empty, SweepShadow or SweepOn. Only
+	// the pass without it uses the two limits above.
+	Sweep string
+	// MaxCalls is how many times one sweep may ask the model.
+	MaxCalls int
 }
 
 // Merger runs consolidation passes over a memory namespace.
@@ -51,6 +56,9 @@ type Merger struct {
 	log     *zap.Logger
 	// opFloor is how long one forget or write is assumed to take.
 	opFloor time.Duration
+	// askTime is the time a sweep must have left to ask the model, and
+	// mergeTime to make one merge.
+	askTime, mergeTime time.Duration
 
 	mu sync.Mutex
 	// carry is what a run planned and had no time to apply; the next run
@@ -78,7 +86,10 @@ func New(cfg Config, s *store.Store, mem *memory.Manager, log *zap.Logger) *Merg
 	if cfg.MinCategorySize <= 0 {
 		cfg.MinCategorySize = 8
 	}
-	mg := &Merger{cfg: cfg, store: s, mem: mem, log: log, opFloor: defaultOpFloor}
+	if cfg.MaxCalls <= 0 {
+		cfg.MaxCalls = 3
+	}
+	mg := &Merger{cfg: cfg, store: s, mem: mem, log: log, opFloor: defaultOpFloor, askTime: askTime, mergeTime: defaultOpFloor}
 	if mem != nil {
 		mg.ops = mem
 	}
@@ -105,6 +116,9 @@ type mergeResult struct {
 // and returns how many entries were merged away (deleted). Processing one
 // category per tick keeps each run cheap; successive ticks cover the rest.
 func (mg *Merger) Tick(ctx context.Context) (int, error) {
+	if mg.cfg.Sweep != "" {
+		return mg.sweep(ctx)
+	}
 	// Read from where memory actually lives, not from where it used to.
 	//
 	// This returned immediately whenever a remote store was configured, on the
@@ -116,7 +130,7 @@ func (mg *Merger) Tick(ctx context.Context) (int, error) {
 	// seventy-seven such pairs sit above 70% word overlap. Each is a separate
 	// fact to every reader, which is how one commitment to Shravan became three
 	// nags about the same promise.
-	entries, err := mg.listEntries(ctx)
+	entries, err := mg.listEntries(ctx, oldLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -515,12 +529,13 @@ func extractJSONObject(s string) string {
 	return ""
 }
 
-// listEntries reads the memory this instance actually uses.
-func (mg *Merger) listEntries(ctx context.Context) ([]store.StoredMemoryEntry, error) {
+// listEntries reads the memory this instance actually uses: at most limit
+// entries, or all of them for 0.
+func (mg *Merger) listEntries(ctx context.Context, limit int) ([]store.StoredMemoryEntry, error) {
 	if mg.mem == nil {
 		return nil, errors.New("no memory to merge")
 	}
-	entries, err := mg.mem.As(memory.TheOperator).AsStored(ctx, 2000)
+	entries, err := mg.mem.As(memory.TheOperator).AsStored(ctx, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list entries: %w", err)
 	}

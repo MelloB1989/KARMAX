@@ -42,6 +42,8 @@ var notScrubbed = map[string]string{
 	"case_events":                "may quote a message, and has no link to it: left alone",
 	"chat_summaries":             "dropped when the message may be in it (dropChatSummary)",
 	"memory_find_notes":          "a note that quotes the message is dropped, and built again from the note as memory has it (dropFoundWords)",
+	"memory_merge_undo":          "what a merge replaced: a row with a note from the message is dropped (dropFoundWords)",
+	"memory_merge_pairs":         "names, ids, settings, counters or states",
 	"memory_find_docs":           "names, ids, settings, counters or states",
 	"kv_sources":                 "names, ids, settings, counters or states",
 	"agent_snapshots":            "written and read by nothing (SaveAgentState has no caller): the model never sees it",

@@ -30,7 +30,7 @@ func TestHowtosAreNotMerged(t *testing.T) {
 	m := memory.NewManager("a", "ns", t.TempDir(), db, zap.NewNop())
 	defer m.Stop()
 	m.UseGitLoom(memory.GitLoomConfig{APIKey: "k", BaseURL: srv.URL, Namespace: "ns"})
-	got, err := (&Merger{mem: m}).listEntries(context.Background())
+	got, err := (&Merger{mem: m}).listEntries(context.Background(), 2000)
 	if err != nil || len(got) != 1 || got[0].ID != "facts/projects/kestrel.md" {
 		t.Fatalf("%+v %v", got, err)
 	}
