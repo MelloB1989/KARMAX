@@ -58,6 +58,10 @@ type NoteChange struct {
 	Undo      []string  // marks
 	Free      []string  // names of facts.go that say the note is over: it is told again
 	At        int64
+	// Of a move, which takes along what is kept of a fact by its document.
+	Names   []NameRow          // rows on plain memories; one that is there stays
+	History []MemoryHistoryRow // the same
+	Redate  []SaidRow          // rows that are there, given these dates
 }
 
 const (
@@ -122,7 +126,24 @@ func saveNoteChange(q workQuerier, c *NoteChange) error {
 			return err
 		}
 	}
-	if len(c.Free) > 0 {
+	for _, r := range c.Redate {
+		if _, err := q.Exec(`UPDATE memory_said SET at = ?, ends = ? WHERE id = ?`, r.At, r.Until, r.ID); err != nil {
+			return err
+		}
+	}
+	for _, r := range c.History {
+		if _, err := q.Exec(`INSERT OR IGNORE INTO memory_history (id, doc, was, became, why, source, at) VALUES (`+marks(7)+`)`,
+			r.ID, r.Doc, r.Old, r.New, r.Why, r.Source, r.At); err != nil {
+			return err
+		}
+	}
+	for _, r := range c.Names {
+		if _, err := q.Exec(`INSERT OR IGNORE INTO memory_names (id, namespace, kind, name, means, boundary, at) VALUES (`+marks(7)+`)`,
+			r.ID, r.Namespace, r.Kind, r.Name, r.Means, r.Boundary, r.At); err != nil {
+			return err
+		}
+	}
+	if len(c.Free)+len(c.Names) > 0 {
 		for _, id := range c.Free {
 			if _, err := q.Exec(`DELETE FROM memory_names WHERE id = ?`, id); err != nil {
 				return err

@@ -113,11 +113,14 @@ func addOutbox(q workQuerier, r MemoryOutboxRow) error {
 
 // DoneEntry is the entry of a row that is done: where it came from, and none
 // of its words. Of a write to a person's page it keeps which tags it gave, as
-// hashes, by which the undo of a move leaves them there.
+// hashes, by which the undo of a move leaves them there; and of a move's own,
+// which facts it was about.
 func DoneEntry(entry string) string {
 	var e struct {
 		Source    json.RawMessage `json:"source,omitempty"`
 		TagHashes []string        `json:"tag_hashes,omitempty"`
+		Moved     bool            `json:"moved,omitempty"`
+		MoveOf    json.RawMessage `json:"move_of,omitempty"`
 	}
 	_ = json.Unmarshal([]byte(entry), &e)
 	out, err := json.Marshal(e)

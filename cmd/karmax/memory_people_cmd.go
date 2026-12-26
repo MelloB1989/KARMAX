@@ -466,7 +466,8 @@ func (u *undoLog) add(l moveLine, anew bool) error {
 	return nil
 }
 
-// moveRefused counts the lines that would change who may read what they move.
+// moveRefused counts the lines that would change who may read what they move, or
+// when it ends.
 const moveRefused memory.MoveStep = "refused"
 
 // pageBefore is the tags a page had before the first of the moves of an undo
@@ -625,7 +626,7 @@ func memoryPeopleMoveCmd() *cobra.Command {
 			"A line moves only with \"sure\": true and no \"pending\"; any other is counted and never moved.\n" +
 			"Without --apply nothing is written. With it (only while KARMAX_MEMORY_PEOPLE_DIRS is on), each move goes through the outbox, the new place first;\n" +
 			"the old place is removed once the store shows the new one, so run it again until all are done.\n" +
-			"A line that would change who may read a note, which only a rules.md does, is refused.\n" +
+			"A line that would change who may read a note (only a rules.md does) or when it ends is refused.\n" +
 			"What undoes each move is added to the undo file, itself a plan, before the move.",
 		Example: "  karmax memory people move --plan moves.jsonl\n  karmax memory people move --plan moves.jsonl --apply --undo undo.jsonl",
 		Args:    cobra.NoArgs,
@@ -704,7 +705,7 @@ func memoryPeopleMoveCmd() *cobra.Command {
 			fmt.Fprintf(w, "done %d, old place being removed %d, queued for the new place %d\n",
 				counts[memory.MoveDone], counts[memory.MoveRemoving], counts[memory.MoveQueued])
 			if n := counts[moveRefused]; n > 0 {
-				fmt.Fprintf(w, "refused %d: moving them would change who may read them\n", n)
+				fmt.Fprintf(w, "refused %d: moving them would change who may read them, or when they end\n", n)
 			}
 			if err == nil && counts[memory.MoveDone]+counts[moveRefused] < moves {
 				fmt.Fprintln(w, "KARMAX sends what is queued; run this again once it has, until all are done.")

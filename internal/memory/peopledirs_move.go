@@ -99,12 +99,33 @@ func (m *Manager) move(ctx context.Context, from, to string, only []string, was 
 		still := hashesOf(textsOf(dst.Content))
 		maps.DeleteFunc(held, func(h, _ string) bool { return !still[h] })
 	}
-	texts := factTexts(facts)
+	texts, other := factTexts(facts), docKey(m.namespace, to)
+	stray, err := m.strays(ctx, remote, file, to, dst)
+	if err != nil {
+		return Moved{}, err
+	}
+	if len(stray) > 0 {
+		e := MemoryEntry{ID: to, MoveOf: &MoveOf{Other: docKey(m.namespace, file), Facts: factHashes(stray)}}
+		if _, err := out.queue(m.namespace, m.agentID, rowFact, to, e, stray, nil); err != nil {
+			return Moved{}, err
+		}
+		var gone []string
+		for _, h := range factHashes(stray) {
+			gone = append(gone, saidID(other, h))
+			delete(held, h)
+		}
+		if err := m.db.DropSaid(gone); err != nil {
+			return Moved{}, err
+		}
+	}
 	if len(facts) == 0 {
 		if dst == nil {
 			return Moved{}, ErrNothingToMove
 		}
-		if len(only) == 0 {
+		if err := m.moveDone(ctx, remote, file, to, was != nil); err != nil {
+			return Moved{}, err
+		}
+		if len(only) == 0 && len(stray) < len(textsOf(dst.Content)) {
 			// All moved: the old path reads the new one from now on.
 			return Moved{Step: MoveDone}, m.aliasMove(from, file, to)
 		}
@@ -118,10 +139,24 @@ func (m *Manager) move(ctx context.Context, from, to string, only []string, was 
 		if err := sameReaders(file, to, texts, known[docKey(m.namespace, file)]); err != nil {
 			return Moved{}, err
 		}
+		if err := sameEnds(file, to, src, dst); err != nil {
+			return Moved{}, err
+		}
 	}
 	sources, err := m.moveSources(file, to, texts, was)
 	if err != nil {
 		return Moved{}, err
+	}
+	with, err := m.carried(file, to, texts, was)
+	if err != nil {
+		return Moved{}, err
+	}
+	// Once more at every step: a mark may have come since, and one at a place
+	// whose fact has not arrived may have been taken for left over.
+	if with != nil {
+		if err := m.db.SaveNoteChange(*with); err != nil {
+			return Moved{}, err
+		}
 	}
 	missing := slices.DeleteFunc(slices.Clone(facts), func(f docFact) bool { _, ok := held[factHash(f.text())]; return ok })
 	if len(missing) > 0 {
@@ -149,8 +184,11 @@ func (m *Manager) move(ctx context.Context, from, to string, only []string, was 
 			}
 			e := MemoryEntry{
 				ID: to, Content: f.text(), Tags: slices.Clone(src.Tags), Category: src.Category, Importance: src.Importance,
-				OccurredAt: dayOf(f.header), ExpiresAt: src.ExpiresAt, EndsApart: src.EndsApart,
+				OccurredAt: dayOf(f.header), MoveOf: &MoveOf{Other: docKey(m.namespace, file), Facts: factHashes([]string{f.text()})},
 				Source: originOf(sources[factHash(f.text())]), Moved: true, Meta: firstNonEmpty(f.meta, stored[factHash(f.text())]), Namespace: m.namespace, AgentID: m.agentID,
+			}
+			if end := src.ends; endsAsAWhole(file) && endsAsAWhole(to) && !staysFor(end) {
+				e.ExpiresAt = &end
 			}
 			if was != nil {
 				if e.Stood = was.of(f.text()); len(was.Order) > 0 {
@@ -165,7 +203,7 @@ func (m *Manager) move(ctx context.Context, from, to string, only []string, was 
 			if isFolder {
 				e.Person, e.Part, e.Tags = slug, part, unionTags(e.Tags, []string{PersonTag(slug)})
 			}
-			if _, err := out.queue(m.namespace, m.agentID, rowFact, to, e, nil, nil); err != nil {
+			if _, err := out.queueWith(m.namespace, m.agentID, rowFact, to, e, nil, nil, with); err != nil {
 				return Moved{}, err
 			}
 		}
@@ -179,13 +217,17 @@ func (m *Manager) move(ctx context.Context, from, to string, only []string, was 
 		if err != nil {
 			return Moved{}, err
 		}
+		if err := m.unmarked(file, slices.DeleteFunc(slices.Clone(texts), func(t string) bool { return !stay[factHash(t)] }), *was); err != nil {
+			return Moved{}, err
+		}
 		if texts = slices.DeleteFunc(texts, func(t string) bool { return stay[factHash(t)] }); len(texts) == 0 {
-			return Moved{Step: MoveDone}, nil
+			return Moved{Step: MoveDone}, m.moveDone(ctx, remote, file, to, true)
 		}
 		if removal.Retag, err = m.retag(file, texts, *was); err != nil {
 			return Moved{}, err
 		}
 	}
+	removal.MoveOf = &MoveOf{Other: other, Facts: factHashes(texts)}
 	if len(only) == 0 {
 		if err := m.db.RecordMovedFacts(from, to, factHashes(texts)); err != nil {
 			return Moved{}, err
@@ -303,7 +345,16 @@ type Standing struct {
 	// PageTags are the tags the new place had, at the time At.
 	PageTags []string  `json:"page_tags,omitempty"`
 	At       time.Time `json:"at,omitzero"`
-	// Refused is why the move may not be made, if it may not (ErrReaders).
+	// Dated is when the facts were said where they come from, and HeldDated
+	// where the new place has them already. Brought are the marks and the like
+	// that the move adds to the new place, and Own those it has (carried).
+	Dated     map[string]Dated `json:"dated,omitempty"`
+	HeldDated map[string]Dated `json:"held_dated,omitempty"`
+	Brought   []string         `json:"brought,omitempty"`
+	Own       []string         `json:"own,omitempty"`
+	// Names are the rows of the old place that the new one has too.
+	Names []store.NameRow `json:"names,omitempty"`
+	// Refused is why the move may not be made, if it may not (ErrReaders, ErrEnds).
 	Refused error `json:"-"`
 }
 
@@ -355,7 +406,12 @@ func (m *Manager) Finds(ctx context.Context, from, to string, facts []string) (S
 		there, out.PageTags = hashesOf(textsOf(dst.Content)), slices.Clone(dst.Tags)
 	}
 	out.At = time.Now()
-	out.Refused = sameReaders(file, to, facts, known[docKey(m.namespace, file)])
+	if out.Refused = sameReaders(file, to, facts, known[docKey(m.namespace, file)]); out.Refused == nil {
+		out.Refused = sameEnds(file, to, src, dst)
+	}
+	if err := m.findsMarks(&out, file, to, facts); err != nil {
+		return out, err
+	}
 	out.Sources, out.Held = map[string][]Source{}, map[string][]Source{}
 	for h := range hashesOf(facts) {
 		out.Sources[h] = known[docKey(m.namespace, file)][h]
@@ -375,6 +431,9 @@ func (s Standing) Only(facts []string) Standing {
 	s.Sources, s.Held = maps.Clone(s.Sources), maps.Clone(s.Held)
 	maps.DeleteFunc(s.Sources, not)
 	maps.DeleteFunc(s.Held, not)
+	s.Dated, s.HeldDated = maps.Clone(s.Dated), maps.Clone(s.HeldDated)
+	maps.DeleteFunc(s.Dated, func(h string, _ Dated) bool { return !in[h] })
+	maps.DeleteFunc(s.HeldDated, func(h string, _ Dated) bool { return !in[h] })
 	return s
 }
 
