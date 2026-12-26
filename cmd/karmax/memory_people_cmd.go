@@ -228,6 +228,16 @@ func (l moveLine) handle() string {
 	return l.From
 }
 
+// same is what no two lines of a plan may share: what they move, and for an
+// undo line, which starts at the page others start at too, also where to and
+// which facts.
+func (l moveLine) same() string {
+	if l.To == "" {
+		return l.handle()
+	}
+	return strings.Join(append([]string{l.handle(), l.To}, slices.Sorted(slices.Values(l.Facts))...), "\x00")
+}
+
 // held is a line the plan itself holds back: an open question, or a guess.
 func (l moveLine) held() bool { return l.Pending != "" || !l.Sure }
 
@@ -283,11 +293,11 @@ func readPlan(path string, s *store.Store) (planned, error) {
 		case why != "":
 			bad(why)
 			continue
-		case seen[l.handle()] > 0:
-			bad(fmt.Sprintf("%s is moved by line %d already", l.handle(), seen[l.handle()]))
+		case seen[l.same()] > 0:
+			bad(fmt.Sprintf("%s is moved by line %d already", l.handle(), seen[l.same()]))
 			continue
 		}
-		seen[l.handle()] = n
+		seen[l.same()] = n
 		p.targets[n-1] = to
 		if strings.HasPrefix(to, "incidents/") {
 			p.incident++
@@ -396,7 +406,9 @@ func (u *undoLog) add(l moveLine) error {
 
 // applyPlan moves every line that may move, through the outbox, and writes
 // what undoes each to undo before it moves. A line done is skipped, so a
-// second run goes on from where the first stopped.
+// second run goes on from where the first stopped. A move forgets what is done
+// of the moves back, so that a plan and its undo can each run again after the
+// other.
 func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo *undoLog, w io.Writer) (map[memory.MoveStep]int, error) {
 	counts := map[memory.MoveStep]int{}
 	for i, l := range p.lines {
@@ -404,7 +416,8 @@ func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo *un
 		if to == "" || l.held() {
 			continue
 		}
-		state, err := s.MoveState(p.id, n)
+		key := store.MoveKey(p.id, l.From, to)
+		state, err := s.MoveState(key, n)
 		if err != nil {
 			return counts, err
 		}
@@ -419,6 +432,9 @@ func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo *un
 		if err := undo.add(back); err != nil {
 			return counts, err
 		}
+		if err := s.ForgetMoves(to, l.From); err != nil {
+			return counts, err
+		}
 		got, err := m.Move(ctx, l.handle(), to, l.Facts)
 		if errors.Is(err, memory.ErrNothingToMove) {
 			fmt.Fprintf(w, "line %d: %s holds nothing to move\n", n, l.handle())
@@ -430,7 +446,7 @@ func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo *un
 		if err := undo.add(back); err != nil {
 			return counts, err
 		}
-		if err := s.SetMoveState(p.id, n, string(got.Step), time.Now()); err != nil {
+		if err := s.SetMoveState(key, n, string(got.Step), time.Now()); err != nil {
 			return counts, err
 		}
 		counts[got.Step]++

@@ -131,6 +131,11 @@ func (h held) newer(at time.Time) bool { return at.Before(h.at) }
 // new and is to be added, linked to what it may disagree with.
 func (m *Manager) reconciled(ctx context.Context, r Reconciler, cfg ReconcileConfig, entry *MemoryEntry) (v verdict, err error) {
 	near := m.near(ctx, *entry, cfg.Candidates, reachOf(*entry))
+	if isRulesPath(PathFor(*entry, nil)) {
+		// A rule of the operator's takes the place of a rule only: anywhere
+		// else others would read it.
+		near = slices.DeleteFunc(near, func(h held) bool { return !isRulesPath(h.path) })
+	}
 	if v := m.again(ctx, inTheWords(near, *entry), *entry); v.do != nil {
 		return v, nil
 	}

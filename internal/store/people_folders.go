@@ -1,7 +1,9 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -497,6 +499,28 @@ func followMove(moved map[string]string, path string) string {
 		return file + "#" + section
 	}
 	return file
+}
+
+// MoveKey is the plan to keep a line's state under (see SetMoveState): the
+// plan's id, after which document moves where, so that ForgetMoves finds it.
+func MoveKey(plan, from, to string) string { return movePair(from, to) + plan }
+
+func movePair(from, to string) string {
+	sum := sha256.Sum256([]byte(from + "\x00" + to))
+	return hex.EncodeToString(sum[:8]) + ":"
+}
+
+// ForgetMoves forgets how far every move from one document to another has gone,
+// in any plan (kept under its MoveKey), as a move back makes them moves to do again.
+func (s *Store) ForgetMoves(from, to string) error {
+	if err := s.ensurePeople(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pair := movePair(from, to)
+	_, err := s.exec(`DELETE FROM memory_moves WHERE substr(plan, 1, length(?)) = ?`, pair, pair)
+	return err
 }
 
 // MoveState is how far one line of a plan of moves has gone.

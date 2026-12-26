@@ -41,7 +41,7 @@ func (r Reader) PersonPages(ctx context.Context, text string) []SearchResult {
 			add(p.reg.Known(id))
 		}
 	}
-	for _, id := range peopleNamedIn(text, p.reg.Names()) {
+	for _, id := range peopleNamedIn(text, p.reg.Names(), p.reg.Aliases()) {
 		add(p.reg.Known(id))
 	}
 	var paths []string
@@ -154,8 +154,10 @@ func withoutRules(found []SearchResult, who Asker) []SearchResult {
 
 // peopleNamedIn is everybody text names by a whole name or alias that is theirs
 // alone, in the order first named. A name two people go by names neither, nor
-// does a bare first name that somebody else has too.
-func peopleNamedIn(text string, names map[string][]string) []string {
+// does a bare first name that somebody else has too, unless it is an alias only
+// one was given and no longer name known starts there: "Omar" may be given to
+// Omar Haddad, and "Omar Khan" is still not him.
+func peopleNamedIn(text string, names, aliases map[string][]string) []string {
 	folded := " " + store.AliasKey(text) + " "
 	type hit struct {
 		at int
@@ -163,10 +165,17 @@ func peopleNamedIn(text string, names map[string][]string) []string {
 	}
 	var hits []hit
 	for key, ids := range names {
-		if len(ids) != 1 || bareName(key) == key && honorifics[key] || firstNameOfOthers(names, key, ids[0]) {
+		if len(ids) != 1 || bareName(key) == key && honorifics[key] {
 			continue
 		}
-		if i := strings.Index(folded, " "+key+" "); i >= 0 {
+		i := strings.Index(folded, " "+key+" ")
+		if i >= 0 && firstNameOfOthers(names, key, ids[0]) {
+			if _, ok := givenAlias(names, aliases, key); !ok {
+				continue
+			}
+			i = standsAlone(folded, key, names)
+		}
+		if i >= 0 {
 			hits = append(hits, hit{i, ids[0]})
 		}
 	}
@@ -178,6 +187,26 @@ func peopleNamedIn(text string, names map[string][]string) []string {
 		}
 	}
 	return out
+}
+
+// standsAlone is where key is first in a folded text without being the start of
+// a longer name known, or -1.
+func standsAlone(folded, key string, names map[string][]string) int {
+	for from := 0; ; {
+		i := strings.Index(folded[from:], " "+key+" ")
+		if i < 0 {
+			return -1
+		}
+		i += from
+		longer := false
+		for k := range names {
+			longer = longer || strings.HasPrefix(k, key+" ") && strings.HasPrefix(folded[i+1:], k+" ")
+		}
+		if !longer {
+			return i
+		}
+		from = i + 1
+	}
 }
 
 // capSections is a document cut to at most limit bytes at a section's edge:
