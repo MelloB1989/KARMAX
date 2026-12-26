@@ -135,8 +135,9 @@ func (n *findNote) dated(loc *time.Location) (at time.Time, precise bool) {
 
 // newestPart is one paragraph that a read may show.
 type newestPart struct {
-	n  *findNote
-	at time.Time
+	n   *findNote
+	at  time.Time
+	day string // of at, where the operator is
 }
 
 // aboutNow are the dated paragraphs of a file that are about the matter, the
@@ -160,16 +161,18 @@ func (f *finder) aboutNow(doc, question string, topic []string) []newestPart {
 			})
 			continue
 		}
-		in := map[string]int{}
-		for _, w := range findWords(heading) {
-			in[w]++
+		if about[n] = hasTopic(topic, n.words); !about[n] {
+			in := map[string]int{}
+			for _, w := range findWords(heading) {
+				in[w]++
+			}
+			about[n] = hasTopic(topic, in)
 		}
-		if about[n] = hasTopic(topic, n.words) || hasTopic(topic, in); about[n] && heading != "" {
+		if about[n] && heading != "" {
 			headings[heading] = true
 		}
 	}
 	var out []newestPart
-	day := func(p newestPart) string { return p.at.In(loc).Format(time.DateOnly) }
 	timed := map[string]bool{} // days of which every paragraph has its time
 	for _, k := range f.docs[doc] {
 		n := f.notes[k]
@@ -177,19 +180,18 @@ func (f *finder) aboutNow(doc, question string, topic []string) []newestPart {
 		if at.IsZero() || !about[n] && !headings[headingOf(n.header)] {
 			continue
 		}
-		p := newestPart{n, at}
-		if was, ok := timed[day(p)]; ok {
+		p := newestPart{n, at, at.In(loc).Format(time.DateOnly)}
+		if was, ok := timed[p.day]; ok {
 			precise = precise && was
 		}
-		timed[day(p)] = precise
+		timed[p.day] = precise
 		out = append(out, p)
 	}
 	slices.SortFunc(out, func(a, b newestPart) int {
-		x, y := day(a), day(b)
-		if c := strings.Compare(y, x); c != 0 {
+		if c := strings.Compare(b.day, a.day); c != 0 {
 			return c
 		}
-		if timed[x] {
+		if timed[a.day] {
 			if c := b.at.Compare(a.at); c != 0 {
 				return c
 			}
