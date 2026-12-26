@@ -176,7 +176,7 @@ func (l *Log) readTo(name string, seq int64) {
 	if l.read == nil {
 		l.read = map[string]int64{}
 	}
-	if seq > l.read[name] {
+	if was, ok := l.read[name]; !ok || seq > was {
 		l.read[name] = seq
 	}
 }
@@ -232,7 +232,9 @@ func (l *Log) Consume(ctx context.Context, name string, kinds []EventKind, h Han
 // would, for one that starts consuming later: what is published meanwhile
 // waits for it rather than being behind its head.
 func (l *Log) Reserve(name string) {
-	l.startingPoint(name)
+	if offset, ok := l.startingPoint(name); ok {
+		l.readTo(name, offset) // kept here too, should it not have been written
+	}
 }
 
 // startingPoint fixes where a subscriber begins.
@@ -245,6 +247,12 @@ func (l *Log) startingPoint(name string) (int64, bool) {
 		return 0, false
 	}
 	if !known {
+		l.mu.Lock()
+		reserved, ok := l.read[name]
+		l.mu.Unlock()
+		if ok { // Reserve fixed it, and could not write it
+			return reserved, true
+		}
 		// A subscriber that has never run starts at the HEAD, not at zero.
 		//
 		// Starting at zero replays the whole retained history through it, which
