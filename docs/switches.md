@@ -12,7 +12,8 @@ of them off and turn them on one at a time.
     `KARMAX_WORK_*` waits and sizes, whose defaults are given below.
   - `0`, `false`, `off` and `no` are off; `1`, `true`, `on` and `yes` are on.
   - A switch with levels also takes its level names: `shadow` for
-    `KARMAX_WORK`, `KARMAX_PEOPLE` and `KARMAX_MEMORY_SCOPES`; `told` and
+    `KARMAX_WORK`, `KARMAX_PEOPLE`, `KARMAX_MEMORY_SCOPES` and
+    `KARMAX_MEMORY_FACTCHECK`; `told` and
     `mark` for `KARMAX_MEMORY_FACTS`; `merge` for `KARMAX_MEMORY_RECONCILE`.
     `on` (or `1`, `true`, `yes`) is the full `on` level.
   - A switch that holds a time takes a positive Go duration such as `30s` or
@@ -225,6 +226,15 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **Check:** `karmax memory marks` (and `karmax memory marks undo`). Logs `memory: a claim is not kept` and `memory: could not settle open facts`.
 - **Open rows:** When on, the six tables, `memory_outbox` and `memory_history` fill. When turned off, the tables stay, notes already ended stay ended, and rows left in the outbox are still sent.
 - **Back:** Unset and restart. Tables and ends already written stay.
+
+### KARMAX_MEMORY_FACTCHECK
+
+- **On:** `shadow`: beside every save that is compared with what is held, GitLoom's fact check (`POST /v1/facts/check`) is asked what the fact is (same, update, contradicts, undecided, new), and its verdict is counted against what the save did. Nothing more is written and no answer changes. `on` is shadow for now: the check does not decide yet (docs/STRUCTURED-FACTS.md). Unset or any other value is off. Read when GitLoom is attached: restart.
+- **First:** GitLoom with `GITLOOM_FACTS=1`. A GitLoom without the check, or whose index keeps no facts yet, is not asked again for 10 minutes. Saves are compared only with `KARMAX_MEMORY_RECONCILE`, `KARMAX_MEMORY_FACTS` or `KARMAX_MEMORY_CAPTURE`; without one of them there is nothing to count.
+- **With:** At most 4 checks wait at once; a save beyond that is not checked (counted as `skipped=busy`). Each check costs one request to GitLoom (at most 2 s) and no model call in KARMAX.
+- **Check:** Once a day, log `memory: factcheck (shadow) day` with counts only: `pair=<today>/<check>`, `kind=`, `subject=known|topic`, `check=absent|timeout|error`, `lost_if_on` (the check would have dropped as said already a fact the save kept) and `topics` (subjects of the day not in any register). Debug log `memory: factcheck (shadow)` per save. No texts, no names.
+- **Open rows:** No state; counts are in memory and lost on restart.
+- **Back:** Unset and restart. Nothing is left behind.
 
 ### KARMAX_MEMORY_FIND
 
@@ -533,6 +543,7 @@ Values are no longer one of these: every switch reads on, off and its levels the
 - `KARMAX_MEMORY_FACTS`: three different modes in one switch; it also runs the comparing of `KARMAX_MEMORY_RECONCILE` and the outbox without their switches.
 - `KARMAX_MEMORY_FIND`: does nothing without GitLoom, and says nothing.
 - `KARMAX_MEMORY_LIVE`: also changes tracker events and work routing, not only memory reads.
+- `KARMAX_MEMORY_FACTCHECK`: `on` is still only shadow.
 - `KARMAX_MEMORY_OUTBOX`: turning it off does not stop sending what is already queued.
 - `KARMAX_MEMORY_OUTBOX_PACE`: off is not "do not send"; it only takes the wait away.
 - `KARMAX_MEMORY_PACK`: even without `KARMAX_WORK=on` it tags every memory write.
