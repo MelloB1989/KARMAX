@@ -31,9 +31,9 @@ func (w *waitingMem) SaveInPlaceOf(_ context.Context, _ memory.MemoryEntry, hand
 	return w.saved, kept, nil
 }
 
-func (w *waitingMem) ForgetFact(_ context.Context, h string) (bool, error) {
-	w.forgot = append(w.forgot, h)
-	return true, nil
+func (w *waitingMem) TakeBack(s memory.Saved) (bool, error) {
+	w.forgot = append(w.forgot, s.ID)
+	return s.State == memory.SaveQueued, nil
 }
 
 func TestAMergeWithTheOutbox(t *testing.T) {
@@ -48,7 +48,7 @@ func TestAMergeWithTheOutbox(t *testing.T) {
 		"it says what one says":      {w: waitingMem{saved: same, kept: map[string]bool{"facts/context/a.md": true}}, deleted: 2},
 		"one may go":                 {w: waitingMem{saved: queued, kept: map[string]bool{"facts/context/a.md": true, "facts/context/b.md": true}}, deleted: 1},
 		"none may go":                {w: waitingMem{saved: queued, kept: map[string]bool{"facts/context/a.md": true, "facts/context/b.md": true, "facts/context/c.md": true}}, forgot: []string{"mo_new"}},
-		"none may go, already there": {w: waitingMem{saved: same, kept: map[string]bool{"facts/context/a.md": true, "facts/context/b.md": true, "facts/context/c.md": true}}},
+		"none may go, already there": {w: waitingMem{saved: same, kept: map[string]bool{"facts/context/a.md": true, "facts/context/b.md": true, "facts/context/c.md": true}}, forgot: []string{""}},
 		"refused":                    {w: waitingMem{err: errors.New("safety: refusing")}},
 	} {
 		t.Run(name, func(t *testing.T) {

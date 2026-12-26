@@ -29,6 +29,7 @@ var unmarkedReads = map[string]string{
 	"Manager.Save":                "what became of a write",
 	"Manager.ReplaceFact":         "what became of a write",
 	"Manager.SaveInPlaceOf":       "what became of a write",
+	"Reader.Sees":                 "yes or no, without a word of the memory",
 	"Manager.AddNote":             "the note just written, for the work record",
 	"Manager.SourceOfFacts":       "where facts came from, not what they say",
 	"Manager.ReadProfile":         "the profile, which is no note and is never marked",

@@ -51,6 +51,10 @@ type MemoryEntry struct {
 	// After is the outbox row of what takes a removed fact's place: the fact
 	// stays in the store until that is seen there.
 	After string `json:"after,omitempty"`
+	// AfterAt and AfterSays are where that row puts its facts and their
+	// hashes, by which the store is asked when the row is gone.
+	AfterAt   string   `json:"after_at,omitempty"`
+	AfterSays []string `json:"after_says,omitempty"`
 	// Urgency is how soon the caller wants it in the store: urgencyNow for
 	// what a person (or the agent, answering one) asks for now, urgencyLow
 	// for a clean-up or a backfill; see priorityOf.

@@ -262,9 +262,15 @@ func (g *gitloomBackend) alreadyForgotten(handle string) bool {
 // updated is when the store last wrote the memory (zero when unknown): a
 // forgotten document someone has written since is no longer forgotten.
 func (g *gitloomBackend) asKnown(path, content string, updated time.Time) (string, bool) {
+	return g.asKnownBut(path, content, updated, false)
+}
+
+// asKnownBut is asKnown, which keeps what a waiting removal is to take out
+// when unhidden: see outbox.removedBut.
+func (g *gitloomBackend) asKnownBut(path, content string, updated time.Time, unhidden bool) (string, bool) {
 	file, _, _ := strings.Cut(path, "#")
 	if out := g.outboxed(); out != nil {
-		if was := out.removed(g.local, file); len(was) > 0 {
+		if was := out.removedBut(g.local, file, unhidden); len(was) > 0 {
 			left, cut := removeFacts(content, was)
 			if cut && strings.TrimSpace(left) == "" {
 				return "", false
@@ -316,7 +322,7 @@ func (g *gitloomBackend) current(ctx context.Context, path string) (*gitloom.Sto
 func (g *gitloomBackend) with(ctx context.Context, path string, refused bool) (*gitloom.StoredMemory, error) {
 	existing, err := g.known(ctx, path)
 	if out := g.outboxed(); out != nil && (err == nil || isAbsent(err)) {
-		return out.over(g, path, existing, err, refused)
+		return out.over(g, path, existing, err, refused, waitingFor(ctx) != "")
 	}
 	return existing, err
 }

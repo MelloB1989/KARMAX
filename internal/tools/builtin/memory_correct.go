@@ -55,6 +55,9 @@ func (t *MemoryCorrectTool) Execute(ctx context.Context, input map[string]any) (
 			return tools.ErrorResult(fmt.Errorf("date: %w", err)), nil
 		}
 	}
+	if !t.MemoryMgr.As(memory.AskerFrom(ctx)).Sees(ctx, id) {
+		return tools.ErrorResult(fmt.Errorf("correct memory %s: there is no memory by that id that you can see", id)), nil
+	}
 	replaced, err := t.MemoryMgr.CorrectOn(ctx, id, content, about)
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("correct memory %s: %w", id, err)), nil

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/MelloB1989/karmax/internal/store"
 )
 
 // ErrKept is a fact that stays beside what was to take its place: nothing is
@@ -56,8 +58,11 @@ func (m *Manager) Waits() bool {
 }
 
 func (m *Manager) inPlaceOf(ctx context.Context, handle string, saved Saved) error {
+	if m.HoldsHowto(handle) && !SourceFrom(ctx).Operator {
+		return fmt.Errorf("%w: %s is a how-to, which only the operator removes", ErrKept, handle)
+	}
 	if m.Waits() {
-		after, done, kept := m.standsIn(handle, saved)
+		after, done, kept := m.standsIn(ctx, handle, saved)
 		if done || kept != nil {
 			return kept
 		}
@@ -73,15 +78,18 @@ func (m *Manager) inPlaceOf(ctx context.Context, handle string, saved Saved) err
 // standsIn is the outbox row that brings what saved says, empty when the
 // store has it already. done is a fact at handle that the save took care of
 // itself.
-func (m *Manager) standsIn(handle string, saved Saved) (after string, done bool, kept error) {
+func (m *Manager) standsIn(ctx context.Context, handle string, saved Saved) (after string, done bool, kept error) {
 	file, _, _ := strings.Cut(handle, "#")
+	// here: what saved names is in the document of handle, and is the fact at
+	// handle itself when handle names the whole document or says those words.
+	here := saved.Of == handle || saved.Of == file && (file == handle || m.says(ctx, handle, saved.Was))
 	switch saved.State {
 	case SaveQueued:
 		return saved.ID, false, nil
 	case SaveStored:
 		return "", false, nil
 	case SaveReplaced:
-		if saved.Of == file || saved.Of == handle {
+		if here {
 			return "", true, nil // replaced where it stood
 		}
 		if strings.HasPrefix(saved.ID, outboxID) {
@@ -89,13 +97,21 @@ func (m *Manager) standsIn(handle string, saved Saved) (after string, done bool,
 		}
 		return "", false, nil
 	case SaveSame:
-		if saved.Of == "" || saved.Of == file || saved.Of == handle {
-			// What already says it may be the fact at handle itself.
-			return "", false, fmt.Errorf("%w: memory already says this at %s", ErrKept, saved.Of)
+		if saved.Of == "" || here {
+			return "", false, fmt.Errorf("%w: memory already says this at %s", ErrKept, cmp.Or(saved.Of, handle))
 		}
 		return m.queuedWith(saved.Of, saved.Was), false, nil
 	}
 	return "", false, fmt.Errorf("%w: the new fact was %s", ErrKept, cmp.Or(string(saved.State), "not saved"))
+}
+
+// says reports a handle whose fact has the words text, or that cannot be read.
+func (m *Manager) says(ctx context.Context, handle, text string) bool {
+	e, err := m.load(ctx, handle)
+	if err != nil || e == nil {
+		return true
+	}
+	return factHash(strings.TrimSpace(prefixRe.ReplaceAllString(e.Content, ""))) == factHash(strings.TrimSpace(prefixRe.ReplaceAllString(text, "")))
 }
 
 // keepFor is ErrKept for a removal that has to wait for after and that goes
@@ -106,4 +122,25 @@ func (m *Manager) keepFor(ctx context.Context, handle string) error {
 		return fmt.Errorf("%w: %s cannot wait for %s", ErrKept, handle, after)
 	}
 	return nil
+}
+
+// TakeBack cancels a write saved returned that has not been sent: a fact
+// written for others to give way to, when none may. A write on its way, or
+// in the store, stays, as the same words may have been there before it.
+func (m *Manager) TakeBack(saved Saved) (bool, error) {
+	m.mu.Lock()
+	out := m.remote.outboxed()
+	m.mu.Unlock()
+	if out == nil || saved.State != SaveQueued {
+		return false, nil
+	}
+	r, ok, err := out.byID(saved.ID)
+	if err != nil || !ok || r.Status != store.OutboxPending || r.Attempts > 0 {
+		return false, err
+	}
+	if err := out.db.SettleMemoryOutbox([]string{r.ID}, out.now().UnixMilli()); err != nil {
+		return false, err
+	}
+	out.changed()
+	return true, nil
 }

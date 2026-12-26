@@ -653,7 +653,8 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 	}
 	g.setHealth(true, nil)
 	// A section KARMAX has forgotten is not there, whatever the store says yet.
-	content, ok := g.asKnown(path, m.Content, updatedAt(m))
+	unhidden := waitingFor(ctx) != ""
+	content, ok := g.asKnownBut(path, m.Content, updatedAt(m), unhidden)
 	if !ok {
 		return nil, nil
 	}
@@ -661,7 +662,7 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 		// The store answers a section without its header, which is what a
 		// queued removal of one section names it by.
 		if out := g.outboxed(); out != nil {
-			named := factsNamed(out.removed(g.local, file))
+			named := factsNamed(out.removedBut(g.local, file, unhidden))
 			fs := splitFacts(content)
 			if len(fs) > 0 && !slices.ContainsFunc(fs, func(f docFact) bool { return !named(docFact{m.Title, f.text()}) }) {
 				return nil, nil

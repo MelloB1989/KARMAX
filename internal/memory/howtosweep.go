@@ -190,7 +190,7 @@ func (m *Manager) joinHowto(ctx context.Context, remote *gitloomBackend, judge H
 	}
 	if err == nil && m.Waits() {
 		// It goes once the other says what it said.
-		after, _, kept := m.standsIn(u.Path, saved)
+		after, _, kept := m.standsIn(ctx, u.Path, saved)
 		if kept != nil {
 			return false, false, kept
 		}

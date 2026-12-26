@@ -108,6 +108,16 @@ func (r Reader) Older(ctx context.Context, cutoff time.Time, limit int) ([]Memor
 	return r.listed(ctx, "older", func() ([]MemoryEntry, error) { return r.m.older(ctx, cutoff, limit) })
 }
 
+// Sees reports a memory this reader may name by its handle: one it can Load,
+// or a note, which Load does not read.
+func (r Reader) Sees(ctx context.Context, handle string) bool {
+	if isNote(handle) {
+		return true
+	}
+	e, err := r.Load(ctx, handle)
+	return err == nil && e != nil
+}
+
 // Load is one memory in full, nil for none.
 func (r Reader) Load(ctx context.Context, handle string) (*MemoryEntry, error) {
 	got, err := r.listed(ctx, "load", func() ([]MemoryEntry, error) {

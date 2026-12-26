@@ -551,7 +551,11 @@ func (o *outbox) hold(ns string, items []*item) (still []*item, release func(), 
 		release()
 		return nil, nil, ofDB{err}
 	}
-	free, _, err := o.unheld(going(rows)) // a removal that waits is not in it.rows
+	free, later, err := o.unheld(going(rows), g.factsAt) // a removal that waits is not in it.rows
+	if err == nil {
+		later = slices.DeleteFunc(later, func(r row) bool { return r.Status != store.OutboxSettled })
+		err = o.save(later) // dropped: the fact stays
+	}
 	if err != nil {
 		release()
 		return nil, nil, ofDB{err}

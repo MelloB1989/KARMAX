@@ -258,7 +258,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 	var saved memory.Saved
 	if inPlaceOf != "" {
 		// Only a memory the caller can read gives way: the id is theirs to name.
-		if old, lerr := mgr.As(memory.AskerFrom(ctx)).Load(ctx, inPlaceOf); lerr != nil || old == nil {
+		if !mgr.As(memory.AskerFrom(ctx)).Sees(ctx, inPlaceOf) {
 			extra += fmt.Sprintf(" The memory %s stays: there is none by that id that you can see.", inPlaceOf)
 			inPlaceOf = ""
 		}

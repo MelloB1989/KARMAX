@@ -269,7 +269,7 @@ func (o *outbox) queueWith(namespace, agentID, kind, path string, e MemoryEntry,
 		return "", err
 	}
 	o.add(later, moot)
-	if len(moot) > 0 {
+	if len(moot) > 0 && later.adds() {
 		if err := o.waitFor(namespace, moot, r.ID); err != nil {
 			o.log.Warn("memory: a removal may not wait for what now takes its place", zap.Error(err))
 		}
@@ -279,8 +279,8 @@ func (o *outbox) queueWith(namespace, agentID, kind, path string, e MemoryEntry,
 }
 
 // waitFor has the removals that wait for one of the rows id makes moot wait
-// for id instead: it brings their fact now (see waits). Were they left to wait
-// for a row that is settled, they would go before anything takes their place.
+// for id instead: it brings their fact now (see waits). Only a row that adds
+// does: a removal that makes their fact moot leaves them to be dropped.
 func (o *outbox) waitFor(namespace string, moot []string, id string) error {
 	rows, err := o.unsaved(namespace)
 	if err != nil {
@@ -330,6 +330,11 @@ func (o *outbox) row(namespace, agentID, kind, path string, e MemoryEntry, was [
 		return r, nil, err
 	}
 	later := row{entry: e, was: was}
+	if e.After != "" {
+		// A removal that waits cancels nothing: what it takes out is sent first,
+		// and it takes that out once its turn comes.
+		unsaved = nil
+	}
 	for _, u := range unsaved {
 		if kind != rowAnswer && u.went() && (e.Role == roleEdit || !u.adds()) {
 			// What went out may still land after this, which then has to undo it.
@@ -535,12 +540,21 @@ func (o *outbox) changed() {
 
 // removed are the facts queued to leave one document.
 func (o *outbox) removed(namespace, path string) []string {
+	return o.removedBut(namespace, path, false)
+}
+
+// removedBut is removed, without the removals that wait when unhidden: for a
+// removal that is to wait itself, what one of those is to take out may stay.
+func (o *outbox) removedBut(namespace, path string, unhidden bool) []string {
 	rows, err := o.unsavedOf(namespace, path)
 	if err != nil {
 		return nil // over and overlay say so
 	}
 	var was []string
 	for _, r := range rows {
+		if r.stranded() || unhidden && r.entry.After != "" && !r.adds() {
+			continue
+		}
 		was = append(was, r.was...)
 		back := hashesOf(r.added()) // said again since
 		was = slices.DeleteFunc(was, func(t string) bool { return back[factHash(t)] })
@@ -563,42 +577,96 @@ func going(rows []row) []row {
 }
 
 // waits reports a removal whose fact has to stay until what takes its place is
-// in the store: a cut between the two would leave neither there. refused says
-// that it never will be.
-func (o *outbox) waits(r row) (wait, refused bool, err error) {
+// in the store: a cut between the two would leave neither there. drop says
+// that it never will be (refused, forgotten, taken back, over), and the fact
+// stays. look reads the facts of a document in the store, for a removal whose
+// row is gone; nil leaves it waiting.
+func (o *outbox) waits(r row, look func(path string) (map[string]bool, error)) (wait, drop bool, err error) {
 	if r.entry.After == "" || r.went() {
 		return false, false, nil
 	}
 	by, err := o.db.MemoryOutboxByID(r.entry.After)
-	if err != nil || len(by) == 0 {
+	if err != nil {
 		return false, false, err
 	}
-	switch by[0].Status {
+	if len(by) == 0 { // pruned, or another database: the store says
+		if r.entry.AfterAt == "" || len(r.entry.AfterSays) == 0 {
+			return true, true, nil
+		}
+		if look == nil {
+			return true, false, nil
+		}
+		has, err := look(r.entry.AfterAt)
+		if err != nil {
+			return true, false, nil
+		}
+		return !allIn(has, r.entry.AfterSays), !allIn(has, r.entry.AfterSays), nil
+	}
+	b := readRows(by)[0]
+	switch b.Status {
 	case store.OutboxPending, store.OutboxPosted:
+		if !b.adds() {
+			return true, true, nil // waits for a removal: the fact never came
+		}
 		// Seen there is enough: it may take an hour more to be settled, and
 		// until then it is sent again if it goes.
 		l := o.byLocal[r.Namespace]
-		return l == nil || !l.right[r.entry.After], false, nil
-	case store.OutboxQuarantined:
-		return true, true, nil
+		return l == nil || !l.right[b.ID], false, nil
+	case store.OutboxSaved:
+		return len(b.was) == 0, len(b.was) == 0, nil // was: the hashes of what it added
 	}
-	return false, false, nil
+	return true, true, nil // settled, ended or refused before it was stored
+}
+
+// factsAt are the hashes of the facts the store holds at path.
+func (g *gitloomBackend) factsAt(path string) (map[string]bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), g.cfg.Timeout)
+	defer cancel()
+	doc, err := g.client.Get(ctx, path, &gitloom.RecallOptions{Namespace: g.cfg.Namespace})
+	has := map[string]bool{}
+	if isAbsent(err) || err == nil && doc == nil {
+		return has, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range splitFacts(doc.Content) {
+		has[factHash(f.text())] = true
+	}
+	return has, nil
+}
+
+func allIn(has map[string]bool, hashes []string) bool {
+	for _, h := range hashes {
+		if !has[factHash(h)] {
+			return false
+		}
+	}
+	return true
+}
+
+// stranded is a removal the store's refusal of what was to take its place
+// held for good, before such a removal was dropped: it hides nothing.
+func (r row) stranded() bool {
+	return r.Status == store.OutboxQuarantined && r.entry.After != "" && !r.adds()
 }
 
 // unheld are the rows that need not wait, and those that do, to be saved with
 // when they are looked at again.
-func (o *outbox) unheld(rows []row) (free, later []row, err error) {
+func (o *outbox) unheld(rows []row, look func(path string) (map[string]bool, error)) (free, later []row, err error) {
 	for _, r := range rows {
-		wait, refused, err := o.waits(r)
+		wait, drop, err := o.waits(r, look)
 		switch {
 		case err != nil:
 			return nil, nil, err
 		case !wait:
 			free = append(free, r)
 			continue
-		case refused:
-			r.Status, r.DoneAt = store.OutboxQuarantined, o.now().UnixMilli()
-			r.Reason = "GitLoom refused what takes its place"
+		case drop:
+			o.log.Info("memory: a fact stays, as what was to take its place never reached the store", zap.String("path", r.Path), zap.String("by", r.entry.After))
+			r.Status, r.DoneAt = store.OutboxSettled, o.now().UnixMilli()
+			r.Reason = "what was to take its place never reached the store"
+			r = r.emptied()
 		default:
 			r.NextAt = o.now().Add(tries(1)).UnixMilli()
 		}
@@ -615,7 +683,10 @@ func forPath(rows []row, path string) []row {
 // also what the store will not take, which is for reading and never for
 // building on. existing and err are what the store answered: a document, or
 // that there is none.
-func (o *outbox) over(g *gitloomBackend, path string, existing *gitloom.StoredMemory, err error, refused bool) (*gitloom.StoredMemory, error) {
+//
+// For a removal that is to wait, unhidden leaves out the removals that wait: what
+// one of them is to take out may still stay.
+func (o *outbox) over(g *gitloomBackend, path string, existing *gitloom.StoredMemory, err error, refused, unhidden bool) (*gitloom.StoredMemory, error) {
 	if strings.Contains(path, "#") {
 		return existing, err
 	}
@@ -627,6 +698,7 @@ func (o *outbox) over(g *gitloomBackend, path string, existing *gitloom.StoredMe
 	if !refused {
 		rows = going(rows)
 	}
+	rows = slices.DeleteFunc(rows, func(r row) bool { return r.stranded() || unhidden && r.entry.After != "" && !r.adds() })
 	if len(rows) == 0 {
 		return existing, err
 	}
@@ -987,17 +1059,12 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 	}
 	rows := going(unsaved)
 	var held []row
-	if rows, held, err = o.unheld(rows); err != nil {
+	if rows, held, err = o.unheld(rows, g.factsAt); err != nil {
 		return nil, ofDB{err}
 	}
 	if len(held) > 0 {
 		if err := o.save(held); err != nil {
 			return nil, err
-		}
-		for _, r := range held {
-			if r.Status == store.OutboxQuarantined {
-				o.log.Warn("memory: a fact stays, as GitLoom refused what was to take its place", zap.String("path", r.Path), zap.String("by", r.entry.After))
-			}
 		}
 	}
 	if len(rows) == 0 {
@@ -1783,7 +1850,7 @@ func (o *outbox) holding(look bool) (n int, err error) {
 			if r.Status != store.OutboxPending {
 				continue
 			}
-			wait, _, err := o.waits(r)
+			wait, _, err := o.waits(r, nil)
 			if err != nil {
 				return 0, err
 			}
@@ -1935,9 +2002,22 @@ func (m *Manager) forgetQueued(ctx context.Context, g *gitloomBackend, out *outb
 	}
 	e := MemoryEntry{ID: handle, Urgency: asked(ctx), After: waitingFor(ctx)}
 	if e.After != "" {
-		// A removal that takes back what it waits for would wait for itself.
-		if _, moot, err := out.row(m.namespace, m.agentID, rowFact, path, e, was); err != nil || slices.Contains(moot, e.After) {
-			return true, cmp.Or(err, fmt.Errorf("%w: what takes its place says what %s says", ErrKept, handle))
+		by, ok, err := out.byID(e.After)
+		if err != nil {
+			return true, err
+		}
+		says := by.added()
+		switch {
+		case ok && by.Status == store.OutboxSaved:
+			e.After = "" // in the store already
+		case !ok || len(says) == 0 || by.Status != store.OutboxPending && by.Status != store.OutboxPosted:
+			return true, fmt.Errorf("%w: nothing on its way takes the place of %s", ErrKept, handle)
+		}
+		if by.Path == path && slices.ContainsFunc(was, func(w string) bool { return hashesOf(says)[factHash(w)] }) {
+			return true, fmt.Errorf("%w: what takes its place says what %s says", ErrKept, handle)
+		}
+		if e.After != "" {
+			e.AfterAt, e.AfterSays = by.Path, hashedFacts(says)
 		}
 	}
 	_, err = out.queue(m.namespace, m.agentID, rowFact, path, e, was, nil)

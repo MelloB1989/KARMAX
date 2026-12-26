@@ -62,7 +62,7 @@ type Merger struct {
 // manager, unless a test says otherwise.
 type replacer interface {
 	SaveInPlaceOf(ctx context.Context, e memory.MemoryEntry, handles ...string) (memory.Saved, []error, error)
-	ForgetFact(ctx context.Context, handle string) (bool, error)
+	TakeBack(saved memory.Saved) (bool, error)
 }
 
 // memoryOps is what a merge changes memory through.
@@ -408,9 +408,11 @@ func (mg *Merger) applyWaiting(w replacer, c cluster, src memory.Source, timed f
 		}
 		deleted++
 	}
-	if deleted == 0 && (saved.State == memory.SaveQueued || saved.State == memory.SaveStored) && saved.ID != "" {
-		if gone, err := w.ForgetFact(context.Background(), saved.ID); err != nil || !gone {
-			mg.log.Warn("memory-merge: no original could go, and the consolidated fact could not be taken back",
+	if deleted == 0 {
+		// Only a write not yet sent: one on its way may say what an original
+		// said before it, and taking it back would take that too.
+		if back, err := w.TakeBack(saved); err != nil || !back {
+			mg.log.Info("memory-merge: no original could go, and the consolidated fact stays beside them",
 				zap.String("id", saved.ID), zap.Error(err))
 		}
 	}
