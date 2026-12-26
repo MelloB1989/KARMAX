@@ -497,6 +497,7 @@ const (
 var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1":                             {noTasks, noTasks, noTasks},
 	"GET /v1/whoami":                      {noTasks, noTasks, noTasks},
+	"GET /v1/x":                           {no, noTasks, no}, // names of extensions; none for a guest
 	"GET /v1/guide":                       {noTasks, noTasks, no},
 	"GET /v1/status":                      {ownOnly, ownOnly, noTasks},
 	"GET /v1/pick":                        {ownOnly, ownOnly, no},
@@ -613,6 +614,9 @@ func TestEveryReadIsDecidedForALeadAGuestAndAnAgent(t *testing.T) {
 	pal, friend := aim{"T-pal", "agent-09", "web"}, aim{"T-friend", "agent-10", "friend"}
 	routes := map[string]bool{}
 	for _, rt := range routeIndex(t, Handler(f, Tokens{Full: "full"}, nil)) {
+		if ofAnExtension(rt.Route) {
+			continue // extensions_test.go
+		}
 		if !strings.HasPrefix(rt.Route, "GET ") {
 			continue
 		}
@@ -1033,6 +1037,9 @@ func TestEveryWriteIsDecidedForALeadAGuestAndAnAgent(t *testing.T) {
 	pal, friend := aim{"T-pal", "agent-09", "web"}, aim{"T-friend", "agent-10", "friend"}
 	routes := map[string]bool{}
 	for _, rt := range routeIndex(t, Handler(f, Tokens{Full: "full"}, nil)) {
+		if ofAnExtension(rt.Route) {
+			continue // extensions_test.go
+		}
 		method, _, _ := strings.Cut(rt.Route, " ")
 		if method == "GET" {
 			continue

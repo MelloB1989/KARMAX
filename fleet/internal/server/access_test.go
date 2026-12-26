@@ -48,7 +48,7 @@ func (f *fake) PickAmong(repo string, among []string, _ time.Time) daemon.PickRe
 // answers to the guest's lent agents and own tasks, or checks them; every
 // other route refuses a guest. The TUI's routes are here before they merge.
 var guestAllowed = []string{
-	"GET /v1", "GET /v1/whoami", "GET /v1/guide",
+	"GET /v1", "GET /v1/whoami", "GET /v1/guide", "GET /v1/x", // an empty list
 	"POST /v1/run", "GET /v1/pick", "GET /v1/wait", "POST /v1/done",
 	"GET /v1/tasks", "GET /v1/tasks/{id}", "POST /v1/tasks/{id}/followup", "POST /v1/tasks/{id}/cancel",
 	"POST /v1/tasks/{id}/answer", "POST /v1/tasks/{id}/brief",
