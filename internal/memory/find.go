@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -188,7 +189,8 @@ func (m *Manager) withFound(ctx context.Context, q Query, who Asker, scopes Scop
 		return out
 	}
 	start := time.Now()
-	more := m.findMore(asOperator(q.Text), out.Results)
+	question := asOperator(q.Text)
+	more := m.findMore(question, out.Results)
 	if len(more) == 0 {
 		return out
 	}
@@ -208,7 +210,14 @@ func (m *Manager) withFound(ctx context.Context, q Query, who Asker, scopes Scop
 		}
 		kept = append(kept, r.Withheld...)
 	}
-	out.Results = append(out.Results, more...)
+	// Each note where its fit puts it among what was found, a note of a
+	// document found in that document's place: the store ranks documents,
+	// and a long one is found for words in any of its notes.
+	texts := make([]string, 0, len(out.Results)+len(more))
+	for _, r := range append(slices.Clone(out.Results), more...) {
+		texts = append(texts, r.Entry.Content)
+	}
+	out.Results = capPerDoc(mergeByFit(fitOf(m.find, question, texts), out.Results, more))
 	out.Withheld = append(out.Withheld, kept...)
 	m.log.Debug("memory: find: added", zap.Int("notes", len(more)), zap.Duration("took", time.Since(start)))
 	return out

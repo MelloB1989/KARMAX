@@ -34,6 +34,8 @@ const (
 	findCommonFrom = 1000
 	// bm25 constants.
 	bm25K1, bm25B = 1.2, 0.75
+	// findDocNotes is the most notes of one document a read adds.
+	findDocNotes = 2
 )
 
 // findNote is one note of the index.
@@ -443,21 +445,26 @@ func (f *finder) best(words []string, n int, skip func(*findNote) bool) []*findN
 		}
 		return a.n.key() < b.n.key()
 	}
-	// The n best, kept in order as they come: n is a handful.
-	top := make([]*scored, 0, n+1)
+	// The n best, no more than findDocNotes of one document: a long one
+	// holds many notes in the question's words, and would take them all.
+	var top []*scored
 	for _, s := range score {
-		if s.hits < need || len(top) == n && !better(s, top[n-1]) || skip(s.n) {
-			continue
-		}
-		at := len(top)
-		for at > 0 && better(s, top[at-1]) {
-			at--
-		}
-		top = slices.Insert(top, at, s)
-		if len(top) > n {
-			top = top[:n]
+		if s.hits >= need && !skip(s.n) {
+			top = append(top, s)
 		}
 	}
+	slices.SortFunc(top, func(a, b *scored) int {
+		if better(a, b) {
+			return -1
+		}
+		return b2i(better(b, a))
+	})
+	of := map[string]int{}
+	top = slices.DeleteFunc(top, func(s *scored) bool {
+		of[s.n.doc]++
+		return of[s.n.doc] > findDocNotes
+	})
+	top = top[:min(n, len(top))]
 	out := make([]*findNote, 0, n)
 	for _, s := range top {
 		out = append(out, s.n)
