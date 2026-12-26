@@ -125,7 +125,7 @@ func mergeByFit(ft *fit, ranked, more []SearchResult) []SearchResult {
 	type cand struct {
 		r      SearchResult
 		fit    [2]float64 // held, bm25
-		at     int // place in ranked; -1 for more
+		at     int        // place in ranked; -1 for more
 		byFit  int
 		scored float64
 	}
@@ -192,4 +192,3 @@ func cmpFloat64(a, b float64) int {
 	}
 	return 0
 }
-
