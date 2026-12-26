@@ -857,6 +857,11 @@ func (w Worktree) Safe() bool { return w.Dirty == 0 && w.Unpushed == 0 && w.Used
 // and unpushed are -1 when git could not say. Every slot of an agent shares
 // both, and one list: used_by is every slot whose current session has named
 // the worktree in its transcript (parseWorktrees leaves out the asker's own).
+//
+// N of them are looked at side by side: over NFS one takes seconds, nearly all
+// of it waiting, and an agent with dozens never ended within a tick. Each has
+// its own file, so lines never mix; a part that fails fails the whole look,
+// for a worktree left out would read as gone.
 const worktreesScript = cleanup.ContainerGit + cleanup.GitHelpers + slotDirs + `B="${FLEET_WORK:-/work}/.fleet"
 sessions=""
 for f in "$B/current" "$B"/slot-*/current; do
@@ -868,9 +873,8 @@ for f in "$B/current" "$B"/slot-*/current; do
 "
   done
 done
-for d in "${FLEET_WORK:-/work}"/wt/*/ "${FLEET_CODE:-$HOME/code}/.worktrees/$3"/*/; do
-  d=${d%/}
-  [ -e "$d/.git" ] || continue
+one() {
+  d=$1
   used=""
   while read -r k t; do
     [ -n "$t" ] && grep -qF -- "$d" "$t" 2>/dev/null && used="$used,$k"
@@ -881,7 +885,7 @@ EOF
   u=$(sgit -C "$d" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)
   if s=$(sgit -C "$d" status --porcelain 2>/dev/null); then n=$(printf '%s' "$s" | grep -c .); else n=-1; fi
   p=$(sgit -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || p=-1
-  st=$(sgit -C "$d" status --short 2>/dev/null | head -n 8)
+  st=$(printf '%s\n' "$s" | head -n 8)
   if [ "$n" = 0 ]; then
     if ! t=$(snap "$d"); then n=-1
     elif [ "$t" != "$(base "$d")" ]; then n=1 st="changes git status does not show (assume-unchanged, skip-worktree)"; fi
@@ -891,7 +895,31 @@ EOF
     --argjson used "[${used#,}]" --argjson created "${c:-0}" '{path:$path,branch:$branch,upstream:$up,dirty:$dirty,unpushed:$unpushed}
       + (if $st != "" then {status:$st} else {} end) + {used_by:$used}
       + (if $created > 0 then {created:$created} else {} end)'
+}
+T=$(mktemp -d "${TMPDIR:-/tmp}/fleet-scan.XXXXXX") || exit 1
+trap 'rm -rf "$T"' EXIT
+# timeout signals twice, itself and then its group: the second must not end rm.
+trap 'trap "" TERM; wait; exit 143' TERM
+TMPDIR=$T; export TMPDIR
+work() {
+  i=0
+  for d in "${FLEET_WORK:-/work}"/wt/*/ "${FLEET_CODE:-$HOME/code}/.worktrees/$2"/*/; do
+    i=$((i+1))
+    [ $((i % N)) = "$1" ] || continue
+    d=${d%/}
+    [ -e "$d/.git" ] || continue
+    one "$d" >"$T/$(printf 'wt%05d' "$i")" || return 1
+  done
+}
+N=6 w=0 pids=""
+while [ "$w" -lt "$N" ]; do
+  work "$w" "$3" &
+  pids="$pids $!" w=$((w+1))
 done
+rc=0
+for p in $pids; do wait "$p" || rc=1; done
+[ "$rc" = 0 ] || { echo "a part of the look at the worktrees failed" >&2; exit 1; }
+for f in "$T"/wt*; do [ -f "$f" ] && cat "$f"; done
 true
 `
 
