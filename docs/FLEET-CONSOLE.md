@@ -197,7 +197,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | route | scopes | fleetctl | what |
 |---|---|---|---|
 | `GET /v1` | full, relay, console, guest | `fleetctl api` | the index of every route and the scopes that may call it |
-| `GET /v1/whoami` | full, relay, console, guest, sandbox | `fleetctl whoami` | which scope and name this token has (on the tailnet: your login, device and, for a guest, its lent agents) |
+| `GET /v1/whoami` | full, relay, console, guest, group, sandbox | `fleetctl whoami` | which scope and name this token has (on the tailnet: your login, device and, for a guest, its lent agents) |
 | `GET /v1/status` | full, relay, console, guest | `fleetctl status`, `ls` | one row per agent (phase, task, idle, model, alerts, quota windows and `week_room_per_day`), plus the orchestrator's quota; a guest's lent agents only. A lead and a guest see that an agent is busy with someone else's task, not which |
 | `POST /v1/tell` | full, relay, console, sandbox | `fleetctl tell` | deliver a message to a session; to `operator`, a person or a session that assigned a task it is stored in the inbox; `kind` is `report` (default), `question` or `progress` |
 | `POST /v1/ask` | relay, sandbox | `fleetctl ask` | an agent files a question under its task to its assigner and blocks until the answer arrives (`answer`) or `timeout` (default 30m) passes (`timed_out`); it waits for nothing else; while fleetd shuts down it answers 503 (the question stays filed, and is not asked again) |
@@ -275,6 +275,12 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/desk/{name}/tell` | full | `fleetctl sessions tell` | send the Claude Code in session `name` (its name, or a label only one has) a message `text` from `from` (`fleetapi.DeskTell`), over Claude Code's own channel between sessions, by a relay on fleetd's machine; the session answers with `fleetctl tell <from>`; 400 without `from` or when no Claude Code in it takes messages, 404 for no such session |
 | `POST /v1/desk/paste` | full | `fleetctl tui` (Sessions) | write a file pasted, dropped or Ctrl+V'd into session `session` (the body, at most 512 MB, named `file`; `kind=tar`: a folder's tar, unpacked) on fleetd's machine, kept 7 days; answers the `path` to type |
 | `GET /v1/desk/file` | full | `fleetctl tui` (Sessions) | the regular file at `path` on fleetd's machine, as a download |
+| `GET /v1/chat/sessions` | tailscale | the chat sessions the caller may see. No token opens the chat routes: admin devices and `customize.yaml`'s groups (`FLEET-CHAT-API.md`) |
+| `GET /v1/chat/sessions/{id}` | tailscale | one chat session |
+| `POST /v1/chat/sessions` | tailscale | start Claude Code in a folder, with a first message |
+| `GET /v1/chat/sessions/{id}/messages` | tailscale | its messages after a cursor; a long poll with `wait` |
+| `POST /v1/chat/sessions/{id}/messages` | tailscale | write to it |
+| `DELETE /v1/chat/sessions/{id}` | tailscale | end it |
 | `GET /v1/files` | full | `fleetctl tui` (Files) | the folder at `path` on fleetd's machine (a file's path: its folder, the file as `focus`), gzipped when big |
 | `POST /v1/files/op` | full | `fleetctl tui` (Files) | `mkdir`, `rename`, `trash` (kept a week) or `delete` (for good) |
 | `GET /v1/files/read` | full | `fleetctl tui` (Files) | the file at `path`, with `Range` (a broken download goes on) |

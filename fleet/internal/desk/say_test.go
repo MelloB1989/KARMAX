@@ -79,9 +79,15 @@ func TestReadBox(t *testing.T) {
 func sayDesk(t *testing.T) (d *testDesk, got string) {
 	t.Helper()
 	d, got = newTestDesk(t), filepath.Join(t.TempDir(), "typed")
-	cdir := filepath.Join(d.home, ".claude")
-	testexec.WriteScript(t, d.Claude, `#!/bin/sh
-echo "$*" >> '`+d.claude+`'
+	boxClaude(t, d.Claude, filepath.Join(d.home, ".claude"), d.claude, got)
+	return d, got
+}
+
+// boxClaude writes sayDesk's claude to path, its session files in cdir.
+func boxClaude(t *testing.T, path, cdir, log, got string) {
+	t.Helper()
+	testexec.WriteScript(t, path, `#!/bin/sh
+echo "$*" >> '`+log+`'
 id=$2
 stty raw -echo
 printf '\033[?2004h\033[H\033[2J`+rule+`\r\n❯ \r\n`+rule+`\r\n'
@@ -89,7 +95,6 @@ mkdir -p '`+cdir+`/sessions'
 printf '{"pid":%d,"sessionId":"%s","status":"idle","name":"x"}\n' $$ "$id" > '`+cdir+`/sessions/'$$.json
 cat > '`+got+`'
 `)
-	return d, got
 }
 
 func typed(path string) string { b, _ := os.ReadFile(path); return string(b) }
@@ -115,6 +120,23 @@ func TestSayIsOnePasteAndAnEnter(t *testing.T) {
 	}
 	if err := d.Say(context.Background(), s.Name, " \x1b"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("an empty message: %v", err)
+	}
+}
+
+// A session of another OS user, as a group's is, takes a message the same way.
+func TestSayToASessionOfAnotherUser(t *testing.T) {
+	t.Parallel()
+	d := newTestDesk(t)
+	home, bin, got := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "typed")
+	boxClaude(t, filepath.Join(bin, "claude"), filepath.Join(home, ".claude"), filepath.Join(home, "log"), got)
+	d.Sudo = sudoShim(t, home, bin, filepath.Join(t.TempDir(), "log"))
+	d.create(fleetapi.DeskCreate{Name: "chat-1", Dir: "~/code", Command: "claude --disallowedTools AskUserQuestion,ExitPlanMode --model opus", User: leadUser, Owner: "friend@example.com"})
+	if err := d.Say(context.Background(), "chat-1", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the message", func() bool { return typed(got) == "\x1b[200~hello \x1b[201~\r" })
+	if b := typed(filepath.Join(home, "log")); !strings.Contains(b, Dangerous+" --disallowedTools AskUserQuestion,ExitPlanMode --model opus") {
+		t.Errorf("claude ran with %s", b)
 	}
 }
 
