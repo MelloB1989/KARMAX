@@ -989,13 +989,15 @@ done
 # shown: git status hides nothing here, so clean is clean without snap, which
 # walks every file twice more. It hides a path the index marks (ls-files -v: S
 # is skip-worktree, a small letter assume-unchanged) and what a config has it
-# pass over in submodules. A git that cannot say is not a yes.
+# pass over in submodules. A check that cannot say is not a yes.
 shown() {
   _v=$(sgit -C "$1" ls-files -v 2>/dev/null) || return 1
-  printf '%s\n' "$_v" | LC_ALL=C grep -q '^[a-zS] ' && return 1
-  sgit -C "$1" config --get-regexp '^(submodule[.].*[.]ignore|diff[.]ignoresubmodules)$' >/dev/null 2>&1 && return 1
-  grep -qs '^[[:space:]]*ignore' "$1/.gitmodules" && return 1
-  return 0
+  printf '%s\n' "$_v" | LC_ALL=C grep -q '^[a-zS] '
+  [ $? = 1 ] || return 1
+  sgit -C "$1" config --get-regexp '^(submodule[.].*[.]ignore|diff[.]ignoresubmodules)$' >/dev/null 2>&1
+  [ $? = 1 ] || return 1
+  sgit -C "$1" config -f .gitmodules --get-regexp '[.]ignore$' >/dev/null 2>&1
+  [ $? = 1 ]
 }
 one() {
   d=$1
@@ -1026,18 +1028,22 @@ trap 'rm -rf "$T"' EXIT
 trap 'trap "" TERM; wait; exit 143' TERM
 TMPDIR=$T; export TMPDIR
 work() {
-  i=0
-  for d in "${FLEET_WORK:-/work}"/wt/*/ "${FLEET_CODE:-$HOME/code}/.worktrees/$2"/*/; do
+  part=$1 i=0
+  shift
+  for d; do
     i=$((i+1))
-    [ $((i % N)) = "$1" ] || continue
+    [ $((i % N)) = "$part" ] || continue
     d=${d%/}
     [ -e "$d/.git" ] || continue
     one "$d" >"$T/$(printf 'wt%05d' "$i")" || return 1
   done
 }
+# One list for every part: they share it out by position, so a worktree added
+# between two readings of the directories would be left out or listed twice.
+set -- "${FLEET_WORK:-/work}"/wt/*/ "${FLEET_CODE:-$HOME/code}/.worktrees/$3"/*/
 N=6 w=0 pids=""
 while [ "$w" -lt "$N" ]; do
-  work "$w" "$3" &
+  work "$w" "$@" &
   pids="$pids $!" w=$((w+1))
 done
 rc=0

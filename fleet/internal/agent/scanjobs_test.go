@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,11 @@ func scanBox(t *testing.T, n int) (*local, []string) {
 		p := filepath.Join(l.work, "wt", fmt.Sprintf("wt-%02d", i))
 		git(repo, "worktree", "add", "-q", "-b", fmt.Sprintf("b%02d", i), p)
 		paths = append(paths, p)
+	}
+	if dash, err := exec.LookPath("dash"); err == nil { // the image's sh
+		if err := os.Symlink(dash, filepath.Join(l.bin, "sh")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("TMPDIR", t.TempDir())
 	t.Setenv("FLEET_CODE", t.TempDir())
@@ -192,5 +198,160 @@ func TestOnlyWorktreesThatMayHideWorkAreWalkedAgain(t *testing.T) {
 		if got := strings.Contains(string(body), paths[i]+" "); got != want.walked {
 			t.Errorf("worktree %d: walked again %v, want %v", i, got, want.walked)
 		}
+	}
+}
+
+// walks stubs git to log each snapshot's walk, after the lines of before, and
+// is what says whether a worktree was walked again.
+func walks(t *testing.T, l *local, before string) func(path string) bool {
+	t.Helper()
+	real, _ := exec.LookPath("git")
+	log := filepath.Join(t.TempDir(), "adds")
+	stub := fmt.Sprintf("#!/bin/sh\n%s\ncase \"$*\" in *' add -A') echo \"$*\" >>%s ;; esac\nexec %s \"$@\"\n", before, log, real)
+	if err := os.WriteFile(filepath.Join(l.bin, "git"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return func(path string) bool {
+		body, _ := os.ReadFile(log)
+		return strings.Contains(string(body), path+" ")
+	}
+}
+
+// However .gitmodules spells it, a submodule it has git ignore is seen; a
+// file git cannot read is no "none".
+func TestAnIgnoredSubmoduleIsSeenHoweverItIsWritten(t *testing.T) {
+	bodies := []struct {
+		body   string
+		walked bool
+	}{
+		{"[submodule \"s\"]\n\tpath = s\n", false},
+		{"[submodule \"s\"] ignore = all\n", true},
+		{"[submodule \"s\"]\n\tIgnore = all\n", true},
+		{"[submodule \"s\"]\n\tpath = s\n\tignore = dirty\n", true},
+		{"[submodule \"ignore\"]\n\tpath = ignore\n# ignore = all\n", false},
+		{"", false},
+	}
+	l, paths := scanBox(t, len(bodies))
+	for i, b := range bodies {
+		write(t, paths[i], ".gitmodules", b.body)
+		run(t, paths[i], "git", "add", ".gitmodules")
+		run(t, paths[i], "git", "commit", "-qm", "modules")
+	}
+	walked := walks(t, l, "")
+	wts, err := l.a.Worktrees(context.Background())
+	if err != nil || len(wts) != len(paths) {
+		t.Fatalf("%d worktrees: %v", len(wts), err)
+	}
+	for i, b := range bodies {
+		if wts[i].Dirty != 0 {
+			t.Errorf("%q: dirty %d", b.body, wts[i].Dirty)
+		}
+		if got := walked(paths[i]); got != b.walked {
+			t.Errorf("%q: walked again %v, want %v", b.body, got, b.walked)
+		}
+	}
+}
+
+// A check that fails, or is killed, cannot say that nothing is hidden: the
+// snapshot is taken, and finds what is.
+func TestACheckThatCannotSayIsNotAYes(t *testing.T) {
+	for _, c := range []struct{ name, git, grep string }{
+		{name: "git config exits 128", git: `case "$*" in *' config --get-regexp '*) exit 128 ;; esac`},
+		{name: "git config of .gitmodules exits 128", git: `case "$*" in *' config -f .gitmodules '*) exit 128 ;; esac`},
+		{name: "git config is killed", git: `case "$*" in *' config --get-regexp '*) kill -9 $$ ;; esac`},
+		{name: "grep exits 2", grep: "exit 2"},
+		{name: "grep is killed", grep: "kill -9 $$"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l, paths := scanBox(t, 2)
+			write(t, paths[1], "a.txt", "one")
+			run(t, paths[1], "git", "add", "a.txt")
+			run(t, paths[1], "git", "commit", "-qm", "a")
+			dirty := 0
+			if c.grep != "" { // the check that would have seen it
+				run(t, paths[1], "git", "update-index", "--assume-unchanged", "a.txt")
+				write(t, paths[1], "a.txt", "hidden work")
+				dirty = 1
+				real, _ := exec.LookPath("grep")
+				stub := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *'[a-zS]'*) %s ;; esac\nexec %s \"$@\"\n", c.grep, real)
+				if err := os.WriteFile(filepath.Join(l.bin, "grep"), []byte(stub), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			walked := walks(t, l, c.git)
+			wts, err := l.a.Worktrees(context.Background())
+			if err != nil || len(wts) != 2 {
+				t.Fatalf("%d worktrees: %v", len(wts), err)
+			}
+			if wts[0].Dirty != 0 || wts[1].Dirty != dirty {
+				t.Errorf("dirty %d and %d, want 0 and %d", wts[0].Dirty, wts[1].Dirty, dirty)
+			}
+			for _, p := range paths {
+				if !walked(p) {
+					t.Errorf("%s: no snapshot", p)
+				}
+			}
+		})
+	}
+}
+
+// Worktrees made while some parts have not started change nothing for them:
+// each that was there is listed once, whatever its name.
+func TestAWorktreeMadeDuringTheLookMovesNoOther(t *testing.T) {
+	l, paths := scanBox(t, 12)
+	for i, name := range []string{"wt-20 a  b", "wt-21\nline", "wt-22*"} {
+		p := filepath.Join(l.work, "wt", name)
+		run(t, paths[0], "git", "worktree", "add", "-q", "-b", fmt.Sprintf("odd%d", i), p)
+		paths = append(paths, p)
+	}
+	// Parts 3 to 5 wait for the file go; the others are under way by then.
+	start := filepath.Join(t.TempDir(), "go")
+	late := strings.Replace(worktreesScript, "work() {\n", "work() {\n  case $1 in [345]) while [ ! -e '"+start+"' ]; do sleep 0.05; done ;; esac\n", 1)
+	if late == worktreesScript {
+		t.Fatal("no work() to delay")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(l.bin, "sh"), append([]string{"-c", late, "sh"}, l.a.slotArgs(l.a.Name)...)...)
+	var out, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{1, 2, 6} { // the first of parts 1, 2 and 0
+		pat := filepath.Join(os.Getenv("TMPDIR"), "fleet-scan.*", fmt.Sprintf("wt%05d", n))
+		for {
+			if m, _ := filepath.Glob(pat); len(m) == 1 {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("part of worktree %d never started: %s", n, stderr.String())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	run(t, paths[0], "git", "worktree", "add", "-q", "-b", "new", filepath.Join(l.work, "wt", "wt-00"))
+	if err := os.WriteFile(start, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("%v: %s", err, stderr.String())
+	}
+	wts, err := parseWorktrees([]byte(out.String()), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, w := range wts {
+		got = append(got, w.Path)
+		if w.Dirty != 0 || w.Branch == "" {
+			t.Errorf("%q: %+v", w.Path, w)
+		}
+	}
+	if !slices.Equal(got, paths) {
+		t.Errorf("listed %q\nwant   %q", got, paths)
+	}
+	if left := leftovers(t); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
 	}
 }
