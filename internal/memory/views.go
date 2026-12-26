@@ -658,7 +658,7 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 		if out := g.outboxed(); out != nil {
 			named := factsNamed(out.removed(g.local, file))
 			fs := splitFacts(content)
-			if len(fs) > 0 && !slices.ContainsFunc(fs, func(f docFact) bool { return !named(docFact{m.Title, f.text()}) }) {
+			if len(fs) > 0 && !slices.ContainsFunc(fs, func(f docFact) bool { return !named(docFact{header: m.Title, body: f.text()}) }) {
 				return nil, nil
 			}
 		}
