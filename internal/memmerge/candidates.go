@@ -74,8 +74,12 @@ type features struct {
 }
 
 // lexicon is how words are written across all notes, by which a name is told
-// from a word that only begins a sentence.
-type lexicon struct{ lower, inside map[string]int }
+// from a word that only begins a sentence. subjects are the words notes are
+// filed under: a project's name counts as one in small letters too.
+type lexicon struct {
+	lower, inside map[string]int
+	subjects      map[string]bool
+}
 
 type token struct {
 	raw, low string
@@ -106,10 +110,14 @@ func tokens(text string) []token {
 	return out
 }
 
-func newLexicon(texts []string) lexicon {
-	l := lexicon{map[string]int{}, map[string]int{}}
-	for _, text := range texts {
-		for _, t := range tokens(text) {
+func newLexicon(entries []store.StoredMemoryEntry) lexicon {
+	l := lexicon{map[string]int{}, map[string]int{}, map[string]bool{}}
+	for _, e := range entries {
+		if strings.Contains(e.ID, "/") {
+			key := subjectKey(e)
+			l.subjects[key[strings.LastIndexByte(key, '/')+1:]] = true
+		}
+		for _, t := range tokens(e.Content) {
 			switch first := []rune(t.raw)[0]; {
 			case unicode.IsLower(first):
 				l.lower[t.low]++
@@ -127,10 +135,13 @@ func (l lexicon) isName(t token) bool {
 	if stopWords[t.low] || negations[t.low] {
 		return false
 	}
+	if l.subjects[t.low] {
+		return true
+	}
 	if first := []rune(t.raw)[0]; unicode.IsUpper(first) {
 		return !t.starts || l.inside[t.low] > 0 || l.lower[t.low] == 0
 	}
-	return l.inside[t.low] > l.lower[t.low]
+	return l.inside[t.low] > 0 && l.inside[t.low] >= l.lower[t.low]
 }
 
 func (l lexicon) features(text string) features {
@@ -247,7 +258,7 @@ func (l lexicon) unfaithful(merged string, of []string) string {
 		}
 		extra := lacks(k.got, k.all)
 		if k.what == "name" { // a sentence may begin with a word no note has
-			extra = slices.DeleteFunc(extra, func(w string) bool { return l.inside[w] == 0 })
+			extra = slices.DeleteFunc(extra, func(w string) bool { return l.inside[w] == 0 && !l.subjects[w] })
 		}
 		if len(extra) > 0 {
 			return "the merged text has " + strconv.Itoa(len(extra)) + " " + k.what + "(s) no original has"

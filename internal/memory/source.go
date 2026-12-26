@@ -51,6 +51,8 @@ type Source struct {
 	// Group says the chat is known to be of several people. Like Writer it only
 	// helps tell whom a name means, and is never stored.
 	Group bool `json:"-"`
+	// whole is MemoryEntry.Whole, for saidWithin.
+	whole bool
 	// Operator says the work is the operator's own: a message in their own chat,
 	// KARMAX's upkeep, or a job they set. Only code that knows may set it.
 	Operator bool `json:"operator,omitempty"`

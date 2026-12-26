@@ -18,6 +18,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/runtime"
 	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
@@ -298,6 +299,14 @@ func newDoctorCmd() *cobra.Command {
 			}
 			workDoctor(os.Stdout) // work_doctor.go; silent unless KARMAX_WORK is set
 			jevDoctor(os.Stdout)
+			if cfgErr == nil && switches.Level("KARMAX_MEMORY_MERGE_SWEEP") != "" {
+				if s, err := openStoreToRead(); err != nil {
+					fmt.Printf("Memory merge: FAIL (%v)\n", err)
+				} else {
+					mergeDoctor(os.Stdout, s, howtoNamespace(cfg))
+					s.Close()
+				}
+			}
 
 			if cfgErr == nil {
 				printSetupFaults(dsn)

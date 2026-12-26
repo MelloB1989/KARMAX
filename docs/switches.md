@@ -281,6 +281,24 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **Open rows:** When on, receipts and tags are written. Which pack each session got is kept in memory only, so after a restart the whole pack is sent again. When turned off, receipts and tags stay.
 - **Back:** Unset and restart. Tags already on memories stay; they are harmless.
 
+### KARMAX_MEMORY_MERGE_SWEEP
+
+- **On:** `on`: the three-hourly memory merge compares all notes by calculation, asks the model only about groups that look alike, and merges those it calls duplicates. A merged text that lacks a number, date, name, amount or "not" of an original, or adds one, is refused by code. `shadow`: it only logs how many groups there are; no model is asked, nothing is changed, and the old pass does not run. `1`, `true` and `yes` are `on` too. Unset or the off words: the old pass, unchanged. Restart.
+- **First:** Run `shadow`, then `karmax memory merge plan`, which lists the largest groups and changes nothing.
+- **With:** With GitLoom it needs `KARMAX_MEMORY_OUTBOX=1`; without that it logs so and merges nothing. `KARMAX_MEMORY_MERGE_CALLS` caps the calls to the model.
+- **Check:** Log `memory-merge: looked at every note` with `entries` and `groups`, and `memory-merge: the run is over` with `run`, `merged` and `notes_gone`. `karmax doctor` lists merges set aside after 3 failures.
+- **Open rows:** `memory_merge_pairs` holds what was judged, `memory_merge_undo` the replaced notes in full, for 60 days.
+- **Back:** Unset and restart. `karmax memory merge undo <run>` puts back what one run replaced; the run's name is in the log.
+
+### KARMAX_MEMORY_MERGE_CALLS
+
+- **On:** How many times one run of `KARMAX_MEMORY_MERGE_SWEEP=on` may ask the model; unset is 3, the least is 1. A run without candidates asks none. Restart.
+- **First:** `KARMAX_MEMORY_MERGE_SWEEP=on`; without it this does nothing.
+- **With:** The loop's time limit of 14 minutes stands whatever this says.
+- **Check:** `model_calls` in the log line `memory-merge: the run is over`.
+- **Open rows:** None.
+- **Back:** Unset and restart.
+
 ### KARMAX_MEMORY_RECONCILE
 
 - **On:** Each new fact is compared by a model with the facts already held: repeats are skipped, facts now out of date are marked, and the rest is kept. On for `1`, `true`, `on` or `yes`. `merge` also overwrites the old fact, and the code says it is for measuring, not for use. Unset or the off words are off; any other value is off, with the start warning. Restart.

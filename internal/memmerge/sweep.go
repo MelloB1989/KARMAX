@@ -112,7 +112,8 @@ func (l *ledger) prune(entries []store.StoredMemoryEntry) error {
 	}
 	var gone []string
 	for id, p := range l.pairs {
-		if !live[p.A] || !live[p.B] {
+		// A new one stays: a note that an undo puts back is not listed yet.
+		if (!live[p.A] || !live[p.B]) && p.At < time.Now().Add(-heldFor).UnixMilli() {
 			gone = append(gone, id)
 			delete(l.pairs, id)
 		}
@@ -179,11 +180,7 @@ func (mg *Merger) survey(ctx context.Context) (all, notes []store.StoredMemoryEn
 		return
 	}
 	notes = eligible(all)
-	texts := make([]string, len(all))
-	for i, e := range all {
-		texts[i] = e.Content
-	}
-	l = newLexicon(texts)
+	l = newLexicon(all)
 	groups = findGroups(notes, l, led.settled)
 	return
 }

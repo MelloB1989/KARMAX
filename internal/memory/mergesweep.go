@@ -271,6 +271,7 @@ func (m *Manager) MergeNow(ctx context.Context, run string, notes []MergeNote, e
 	entry.Namespace, entry.AgentID = m.namespace, m.agentID
 	entry.Tags = slices.DeleteFunc(slices.Clone(entry.Tags), func(t string) bool { return strings.HasPrefix(t, audiencePrefix) })
 	m.peopleDirs().place(&entry)
+	entry.Whole, entry.Source.whole = true, true
 
 	into := mergedInto{Text: strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, ""))}
 	if i := slices.IndexFunc(notes, func(n MergeNote) bool { return SameFact(n.Text, into.Text) }); i >= 0 {
@@ -446,7 +447,7 @@ func (m *Manager) undoMerge(ctx context.Context, r store.MergeUndo) error {
 			continue
 		}
 		e := MemoryEntry{ID: n.File, Namespace: m.namespace, AgentID: m.agentID, Content: n.Text, Tags: n.Tags, Importance: n.Importance,
-			OccurredAt: n.OccurredAt, Source: n.Source, Meta: n.Meta, Stood: n.Stood, Moved: true}
+			OccurredAt: n.OccurredAt, Source: n.Source, Meta: n.Meta, Stood: n.Stood, Moved: true, Whole: true}
 		e.Person, e.Part, _ = PersonOfPath(n.File)
 		// It cancels a removal that still waits.
 		if _, err := out.queueWith(m.namespace, m.agentID, rowFact, n.File, e, nil, nil, with); err != nil {
