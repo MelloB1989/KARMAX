@@ -59,6 +59,12 @@ type Agent struct {
 	// User, on this machine, runs a relay as that OS user (sudo -n -u, in their home): their sessions are reachable
 	// only from their own login. Sudo is the sudo command; "" is sudo.
 	User, Sudo string
+	// Reads, when set, is shared by the slots of one container: they join one
+	// another's look at the worktrees.
+	Reads *Reads
+	// LockDir is where reads are locked in the container; "" is /tmp, which
+	// no other container shares.
+	LockDir string
 }
 
 // PaneOf is the tmux session a slot's claude runs in.
@@ -173,7 +179,7 @@ func (a *Agent) Observe(ctx context.Context, now time.Time) (reconcile.Obs, erro
 	if err != nil || !cs.Running {
 		return reconcile.Obs{Now: now, ContainerFailed: cs.Failed}, err
 	}
-	out, err := a.C.Sh(ctx, snapshotScript, a.slotArgs()...)
+	out, err := a.C.Read(ctx, a.readLock("snapshot"), snapshotScript, a.slotArgs()...)
 	if err != nil {
 		return reconcile.Obs{Now: now, ContainerUp: true}, err
 	}
@@ -730,7 +736,7 @@ if [ -d "$d/$1" ]; then tar -cf - "./$f" "./$d/$1"; else tar -cf - "./$f"; fi
 
 // PullTranscript copies a session's transcript out of the container.
 func (a *Agent) PullTranscript(ctx context.Context, sid string) (*Transcript, error) {
-	out, err := a.C.Sh(ctx, pullScript, sid)
+	out, err := a.C.Read(ctx, a.readLock("pull"), pullScript, sid)
 	if err != nil {
 		return nil, err
 	}
@@ -771,7 +777,7 @@ func (a *Agent) PullTranscript(ctx context.Context, sid string) (*Transcript, er
 // HashTranscript is the sha256 of a session's main transcript, computed in
 // the container — what the archived copy is verified against.
 func (a *Agent) HashTranscript(ctx context.Context, sid string) (string, error) {
-	out, err := a.C.Sh(ctx, `cd "$HOME/.claude/projects" && sha256sum -- */"$1".jsonl | head -n1 | cut -d' ' -f1`, sid)
+	out, err := a.C.Read(ctx, a.readLock("hash"), `cd "$HOME/.claude/projects" && sha256sum -- */"$1".jsonl | head -n1 | cut -d' ' -f1`, sid)
 	if err != nil {
 		return "", err
 	}
@@ -849,27 +855,27 @@ func (w Worktree) Safe() bool { return w.Dirty == 0 && w.Unpushed == 0 && w.Used
 // worktreesScript reports each worktree, under /work/wt and under
 // <code>/.worktrees/<agent> ($3 is the agent's name, its slots' too); dirty
 // and unpushed are -1 when git could not say. Every slot of an agent shares
-// both, so a worktree the current session of another slot ($2 is this one's
-// directory) has named in its transcript is reported as that slot's.
+// both, and one list: used_by is every slot whose current session has named
+// the worktree in its transcript (parseWorktrees leaves out the asker's own).
 const worktreesScript = cleanup.ContainerGit + cleanup.GitHelpers + slotDirs + `B="${FLEET_WORK:-/work}/.fleet"
-others=""
+sessions=""
 for f in "$B/current" "$B"/slot-*/current; do
-  [ -f "$f" ] && [ "$f" != "$W/current" ] || continue
+  [ -f "$f" ] || continue
   sid=$(cat "$f" 2>/dev/null); [ -n "$sid" ] || continue
   case "$f" in "$B/current") k=1 ;; *) k=${f%/current}; k=${k##*/slot-} ;; esac
   for t in "$HOME"/.claude/projects/*/"$sid".jsonl; do
-    [ -f "$t" ] && others="$others$k $t
+    [ -f "$t" ] && sessions="$sessions$k $t
 "
   done
 done
 for d in "${FLEET_WORK:-/work}"/wt/*/ "${FLEET_CODE:-$HOME/code}/.worktrees/$3"/*/; do
   d=${d%/}
   [ -e "$d/.git" ] || continue
-  used=0
+  used=""
   while read -r k t; do
-    [ -n "$t" ] && grep -qF -- "$d" "$t" 2>/dev/null && { used=$k; break; }
+    [ -n "$t" ] && grep -qF -- "$d" "$t" 2>/dev/null && used="$used,$k"
   done <<EOF
-$others
+$sessions
 EOF
   b=$(sgit -C "$d" rev-parse --abbrev-ref HEAD 2>/dev/null)
   u=$(sgit -C "$d" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)
@@ -882,8 +888,8 @@ EOF
   fi
   c=$(stat -c %Z "$d/.git" 2>/dev/null) || c=0
   jq -nc --arg path "$d" --arg branch "$b" --arg up "$u" --arg st "$st" --argjson dirty "${n:--1}" --argjson unpushed "${p:--1}" \
-    --argjson used "$used" --argjson created "${c:-0}" '{path:$path,branch:$branch,upstream:$up,dirty:$dirty,unpushed:$unpushed}
-      + (if $st != "" then {status:$st} else {} end) + (if $used > 0 then {used_by_slot:$used} else {} end)
+    --argjson used "[${used#,}]" --argjson created "${c:-0}" '{path:$path,branch:$branch,upstream:$up,dirty:$dirty,unpushed:$unpushed}
+      + (if $st != "" then {status:$st} else {} end) + {used_by:$used}
       + (if $created > 0 then {created:$created} else {} end)'
 done
 true
@@ -892,24 +898,37 @@ true
 // Worktrees lists the agent's worktrees and what removing each would lose.
 func (a *Agent) Worktrees(ctx context.Context) ([]Worktree, error) {
 	agent, _, _ := strings.Cut(a.Name, ":") // its slots' worktrees are the agent's
-	out, err := a.C.Sh(ctx, worktreesScript, a.slotArgs(agent)...)
+	out, err := a.Reads.worktrees(ctx, func() ([]byte, error) {
+		// One lock for every slot: they share the list.
+		return a.C.Read(ctx, a.lockFile("worktrees"), worktreesScript, a.slotArgs(agent)...)
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("worktrees: %w", err)
 	}
-	return parseWorktrees(out)
+	return parseWorktrees(out, max(a.Slot, 1))
 }
 
-func parseWorktrees(b []byte) ([]Worktree, error) {
+// parseWorktrees reads worktreesScript's output as slot sees it.
+func parseWorktrees(b []byte, slot int) ([]Worktree, error) {
 	var out []Worktree
 	for _, l := range bytes.Split(b, []byte("\n")) {
 		if len(bytes.TrimSpace(l)) == 0 {
 			continue
 		}
-		var w Worktree
+		var w struct {
+			Worktree
+			UsedBy []int `json:"used_by"`
+		}
 		if err := json.Unmarshal(l, &w); err != nil {
 			return nil, fmt.Errorf("worktree line %q: %w", l, err)
 		}
-		out = append(out, w)
+		for _, k := range w.UsedBy {
+			if k != slot {
+				w.UsedBySlot = k
+				break
+			}
+		}
+		out = append(out, w.Worktree)
 	}
 	return out, nil
 }

@@ -16,7 +16,7 @@ import (
 
 // slot2 is agent-03's second slot, in the same container as l.a.
 func (l *local) slot2() *Agent {
-	return &Agent{Name: "agent-03:2", Slot: 2, C: target.Container{Exec: []string{l.bin + "/docker"}, Name: "agent-03"}}
+	return &Agent{Name: "agent-03:2", Slot: 2, LockDir: l.bin, C: target.Container{Exec: []string{l.bin + "/docker"}, Name: "agent-03"}}
 }
 
 func (l *local) workFile(rel, body string) {
