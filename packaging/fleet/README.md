@@ -238,7 +238,8 @@ is written, and the `token_env` variable is required only when the section exist
   `GITHUB_TOKEN`, which is what an `.npmrc` for GitHub Packages reads
   (`//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}`); `kbuild` passes it to
   the build host. gh prefers `GH_TOKEN`, so this does not change gh's account.
-  `yarn` and `pnpm` are corepack's.
+  `yarn` and `pnpm` are corepack's. `/usr/local` is root's alone: an agent's
+  `npm install -g` goes to its `~/.local` (`NPM_CONFIG_PREFIX`).
 - **Git identity.** `git.name` and `git.email`. Each agent commits as
   `<name> (agent-NN)`.
 - **Code intelligence and linters.** The image carries pinned language servers

@@ -57,14 +57,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
  && rm -rf /var/lib/apt/lists/*
 
+# /usr/local is root's alone: tar as root keeps an archive's owner, and node's is
+# uid 1000, often the agent's own, who could then replace what root runs. What
+# claude is made of is written down for the chats (fleet/internal/agentchat).
 RUN set -eux; arch=$(dpkg --print-architecture); \
     case "$arch" in amd64) node=x64; bun=x64; dk=x86_64 ;; arm64) node=arm64; bun=aarch64; dk=aarch64 ;; *) echo "unsupported $arch"; exit 1 ;; esac; \
-    curl -fsSL "https://download.docker.com/linux/static/stable/${dk}/docker-${DOCKER_VERSION}.tgz" | tar -xz -C /usr/local/bin --strip-components=1 docker/docker; \
-    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node}.tar.xz" | tar -xJ -C /usr/local --strip-components=1; \
-    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz" | tar -xz -C /usr/local; \
+    curl -fsSL "https://download.docker.com/linux/static/stable/${dk}/docker-${DOCKER_VERSION}.tgz" | tar -xz --no-same-owner -C /usr/local/bin --strip-components=1 docker/docker; \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node}.tar.xz" | tar -xJ --no-same-owner -C /usr/local --strip-components=1; \
+    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz" | tar -xz --no-same-owner -C /usr/local; \
     curl -fsSL -o /tmp/bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${bun}.zip"; \
     unzip -q /tmp/bun.zip -d /tmp && mv /tmp/bun-linux-*/bun /usr/local/bin/bun && rm -rf /tmp/bun*; \
     npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}"; \
+    mkdir -p /opt/fleet; \
+    sha256sum /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe > /opt/fleet/claude.sha256; \
     npm cache clean --force
 # Code intelligence and linters, pinned. The language servers are what Claude
 # Code's LSP tool talks to (home/plugins/fleet-tools wires them up); the rest
@@ -89,9 +94,9 @@ RUN set -eux; arch=$(dpkg --print-architecture); \
         "pyright@${PYRIGHT_VERSION}" "yaml-language-server@${YAML_LS_VERSION}"; \
     npm cache clean --force; \
     curl -fsSL "https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/ruff-${rf}-unknown-linux-gnu.tar.gz" \
-      | tar -xz -C /usr/local/bin --strip-components=1 "ruff-${rf}-unknown-linux-gnu/ruff"; \
+      | tar -xz --no-same-owner -C /usr/local/bin --strip-components=1 "ruff-${rf}-unknown-linux-gnu/ruff"; \
     curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.${sc}.tar.xz" \
-      | tar -xJ -C /usr/local/bin --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"; \
+      | tar -xJ --no-same-owner -C /usr/local/bin --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"; \
     gopls version; golangci-lint version; staticcheck -version; ruff --version; shellcheck --version
 
 # worktrunk (wt) makes every worktree an agent works in; the fleet's system
@@ -106,7 +111,7 @@ RUN set -eux; case "$(dpkg --print-architecture)" in \
     rel="https://github.com/max-sixty/worktrunk/releases/download/v${WORKTRUNK_VERSION}"; \
     curl -fsSL -o /tmp/wt.tar.xz "$rel/worktrunk-${wk}-unknown-linux-musl.tar.xz"; \
     echo "$sum  /tmp/wt.tar.xz" | sha256sum -c -; \
-    tar -xJf /tmp/wt.tar.xz -C /usr/local/bin --strip-components=1 "worktrunk-${wk}-unknown-linux-musl/wt" "worktrunk-${wk}-unknown-linux-musl/git-wt"; \
+    tar -xJf /tmp/wt.tar.xz --no-same-owner -C /usr/local/bin --strip-components=1 "worktrunk-${wk}-unknown-linux-musl/wt" "worktrunk-${wk}-unknown-linux-musl/git-wt"; \
     curl -fsSL -o /tmp/wt-src.tar.gz "$rel/source.tar.gz"; \
     echo "$WORKTRUNK_SOURCE_SHA256  /tmp/wt-src.tar.gz" | sha256sum -c -; \
     mkdir -p /opt/worktrunk && tar -xzf /tmp/wt-src.tar.gz -C /opt/worktrunk --strip-components=3 "worktrunk-${WORKTRUNK_VERSION}/skills/worktrunk"; \
@@ -152,7 +157,9 @@ RUN chmod 755 /opt/fleet/agent-run /opt/fleet/*.sh /usr/local/bin/kbuild \
       /usr/local/bin/gh /usr/local/bin/git-credential-fleet /usr/local/bin/fleet-gh-token \
  && cp /opt/fleet/settings.json "$HOME_DIR/.claude/settings.json" && chown "$UID:$GID" "$HOME_DIR/.claude/settings.json"
 
+# npm install -g goes to the agent's own ~/.local, for /usr/local is root's.
 ENV HOME=${HOME_DIR} \
+    NPM_CONFIG_PREFIX=${HOME_DIR}/.local \
     DISABLE_AUTOUPDATER=1 \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     TERM=xterm-256color \

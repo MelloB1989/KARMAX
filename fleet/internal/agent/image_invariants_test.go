@@ -258,3 +258,30 @@ esac
 	}
 	t.Fatal("engine serve never ran")
 }
+
+// /usr/local comes before /usr/bin on PATH and has claude: it is root's alone.
+// tar as root keeps an archive's owner, which may be the agent's uid.
+func TestUsrLocalIsRootsAlone(t *testing.T) {
+	t.Parallel()
+	text := strings.ReplaceAll(string(readPkg(t, "Dockerfile")), "\\\n", " ")
+	n := 0
+	for _, m := range regexp.MustCompile(`tar -x[^;|]*`).FindAllString(text, -1) {
+		if strings.Contains(m, "-C /usr/local") {
+			n++
+			if !strings.Contains(m, "--no-same-owner") {
+				t.Errorf("%q keeps the archive's owner", m)
+			}
+		}
+	}
+	if n < 6 {
+		t.Errorf("found %d archives unpacked in /usr/local", n)
+	}
+	for _, want := range []string{
+		"sha256sum /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe > /opt/fleet/claude.sha256",
+		"NPM_CONFIG_PREFIX=${HOME_DIR}/.local ", // the agents' own npm install -g
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the Dockerfile has no %s", want)
+		}
+	}
+}
