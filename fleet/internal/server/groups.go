@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"reflect"
@@ -136,11 +137,16 @@ func (g *Groups) checkUsers() {
 			users[gr.User] = nil
 		}
 	}
+	g.checked++
+	for u := range g.users { // a user no group has now is checked anew if one has it again
+		if _, ok := users[u]; !ok {
+			delete(g.users, u)
+		}
+	}
 	if g.CheckUser == nil || len(users) == 0 {
 		return
 	}
-	g.checked++
-	turn, had := g.checked, g.users
+	turn, had := g.checked, maps.Clone(g.users)
 	go func() {
 		for u := range users {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

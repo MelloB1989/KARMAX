@@ -29,7 +29,8 @@ groups:
 - A right taken away also ends a long poll that is open, and stops a message or a start that is still on its way.
 - Someone taken out of a group loses the sessions they made by it: fleetd ends them about a minute later, unless
   another of the groups they were made by still has that person. A file that is broken ends nothing; one that is
-  removed or empty ends every group's sessions. An admin's are never ended.
+  removed or empty ends every group's sessions, and a group given another name is a new group: the sessions made
+  under its old name end. An admin's are never ended. What a session left running (`nohup`, cron) goes on.
 - `sessions: all` never shows an admin's session, nor one made by another group.
 - `user`: fleetd runs commands with `sudo -n -u builder`, so its own user (`op` here) needs this, with `visudo -f
   /etc/sudoers.d/fleet-builder`:
@@ -58,13 +59,13 @@ groups:
 | person in a group, device with no tag | the groups' | `GET /v1/whoami` only |
 | anyone else, a tagged machine | none (403) | none |
 | any token, on loopback too | none (403) | as before |
-| fleetd's own machine, whoever owns it | none (403) | as before |
+| fleetd's own machine, whoever owns it | none (403) | none over the tailnet (403), but `whoami`; loopback with the token as before |
 
 The last row is for the sessions themselves: whatever runs on that machine and calls fleetd's tailnet address looks to
 Tailscale like the machine's owner. Call from another device.
 
-**Do not give fleetd's own machine a tag with `fleetctl access`** once a group can chat: on every route but these, a
-session there would have what the tag gives. On that machine, fleetctl works over loopback with the operator's token.
+A tag from `fleetctl access` gives fleetd's own machine nothing over the tailnet: every account on that machine, a
+group's OS user included, would have it. There, use `http://127.0.0.1:<port>` with the operator's token.
 
 For a group:
 

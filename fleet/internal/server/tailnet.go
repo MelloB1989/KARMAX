@@ -114,7 +114,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			}
 		}
 		groups := groups
-		own := memberPath(r) && self.made(r, wh)
+		own := self.made(r, wh)
 		if own { // no group's rights on fleetd's own machine
 			groups = nil
 		}
@@ -122,6 +122,10 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		d, err := devices.ResolveDevice(wh, time.Now())
 		if err != nil { // the store unreadable: nobody on the tailnet, loopback still works
 			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot read its access list: %v", err))
+			return
+		}
+		if own && d.Role != "" && !memberPath(r) { // anybody with an account here would have the tag's rights
+			writeErr(w, http.StatusForbidden, errors.New("fleetd's own machine has no rights over the tailnet: use http://127.0.0.1 with the operator's token there"))
 			return
 		}
 		grants := grantsOf(groups, wh)
