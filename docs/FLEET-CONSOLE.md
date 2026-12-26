@@ -275,12 +275,12 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/desk/{name}/tell` | full | `fleetctl sessions tell` | send the Claude Code in session `name` (its name, or a label only one has) a message `text` from `from` (`fleetapi.DeskTell`), over Claude Code's own channel between sessions, by a relay on fleetd's machine; the session answers with `fleetctl tell <from>`; 400 without `from` or when no Claude Code in it takes messages, 404 for no such session |
 | `POST /v1/desk/paste` | full | `fleetctl tui` (Sessions) | write a file pasted, dropped or Ctrl+V'd into session `session` (the body, at most 512 MB, named `file`; `kind=tar`: a folder's tar, unpacked) on fleetd's machine, kept 7 days; answers the `path` to type |
 | `GET /v1/desk/file` | full | `fleetctl tui` (Sessions) | the regular file at `path` on fleetd's machine, as a download |
-| `GET /v1/chat/sessions` | tailscale | the chat sessions the caller may see. No token opens the chat routes: admin devices and `customize.yaml`'s groups (`FLEET-CHAT-API.md`) |
-| `GET /v1/chat/sessions/{id}` | tailscale | one chat session |
-| `POST /v1/chat/sessions` | tailscale | start Claude Code in a folder, with a first message |
-| `GET /v1/chat/sessions/{id}/messages` | tailscale | its messages after a cursor; a long poll with `wait` |
-| `POST /v1/chat/sessions/{id}/messages` | tailscale | write to it |
-| `DELETE /v1/chat/sessions/{id}` | tailscale | end it |
+| `GET /v1/chat/sessions` | tailscale | your own client | the chat sessions the caller may see. No token opens the chat routes: admin devices and `customize.yaml`'s groups (`FLEET-CHAT-API.md`) |
+| `GET /v1/chat/sessions/{id}` | tailscale | your own client | one chat session |
+| `POST /v1/chat/sessions` | tailscale | your own client | start Claude Code in a folder, with a first message |
+| `GET /v1/chat/sessions/{id}/messages` | tailscale | your own client | its messages after a cursor; a long poll with `wait` |
+| `POST /v1/chat/sessions/{id}/messages` | tailscale | your own client | write to it |
+| `DELETE /v1/chat/sessions/{id}` | tailscale | your own client | end it |
 | `GET /v1/files` | full | `fleetctl tui` (Files) | the folder at `path` on fleetd's machine (a file's path: its folder, the file as `focus`), gzipped when big |
 | `POST /v1/files/op` | full | `fleetctl tui` (Files) | `mkdir`, `rename`, `trash` (kept a week) or `delete` (for good) |
 | `GET /v1/files/read` | full | `fleetctl tui` (Files) | the file at `path`, with `Range` (a broken download goes on) |
