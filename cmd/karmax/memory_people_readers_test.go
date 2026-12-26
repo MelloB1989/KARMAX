@@ -278,6 +278,7 @@ func TestAnUndoKeepsWhatOthersWroteToThePage(t *testing.T) {
 	const moved, both, there, later = "Omar told that he likes tea.", "Omar speaks Tamil and Kannada.", "Omar runs the standup.", "Omar has a new laptop."
 	r.tell(moved, "Omar", "", chat(omarChat, omarChat, "m1"))
 	r.tell(both, "cricket", "", chat(omarChat, omarChat, "m2"))
+	r.tell("Omar plays on Sundays.", "cricket", "", chat(omarChat, omarChat, "m6")) // goes back, unlike the other
 	r.tell(there, "standup", "profile", chat(team, omarChat, "m3"))
 	docs := r.loom.contents()
 	if len(docs) != 3 {
@@ -297,7 +298,7 @@ func TestAnUndoKeepsWhatOthersWroteToThePage(t *testing.T) {
 	if got[flat] != docs[flat] || got["facts/people/cricket.md"] != docs["facts/people/cricket.md"] {
 		t.Fatalf("the documents are not as they were: %q, and were %q", got, docs)
 	}
-	for text, want := range map[string]bool{there: true, later: true, both: true, moved: false} {
+	for text, want := range map[string]bool{there: true, later: true, both: true, moved: false, "Omar plays on Sundays.": false} {
 		if strings.Contains(got[page], text) != want {
 			t.Errorf("the page has %q: %v: %q", text, !want, got[page])
 		}
