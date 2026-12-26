@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -208,19 +209,20 @@ func memoryPeopleUnresolvedCmd() *cobra.Command {
 }
 
 // moveLine is one line of a plan of moves: a document or one section of it,
-// and the person's file it goes to. To and Facts are an undo file's: the
-// place a move came from, and the facts it took. A line moves only when it
+// and the person's file it goes to. To, Facts and Was are an undo file's: the
+// place a move came from, the facts it took, and how it found both places. A line moves only when it
 // says "sure": true; one without it is held back like "sure": false, so a
 // line nobody vouched for never moves.
 type moveLine struct {
-	From    string   `json:"from"`
-	Section string   `json:"section,omitempty"`
-	Person  string   `json:"person"`
-	File    string   `json:"file,omitempty"`
-	To      string   `json:"to,omitempty"`
-	Facts   []string `json:"facts,omitempty"`
-	Pending string   `json:"pending,omitempty"`
-	Sure    bool     `json:"sure"`
+	From    string           `json:"from"`
+	Section string           `json:"section,omitempty"`
+	Person  string           `json:"person"`
+	File    string           `json:"file,omitempty"`
+	To      string           `json:"to,omitempty"`
+	Facts   []string         `json:"facts,omitempty"`
+	Was     *memory.Standing `json:"was,omitempty"`
+	Pending string           `json:"pending,omitempty"`
+	Sure    bool             `json:"sure"`
 }
 
 // handle is what the line moves.
@@ -229,6 +231,16 @@ func (l moveLine) handle() string {
 		return l.From + "#" + l.Section
 	}
 	return l.From
+}
+
+// part tells a line from the others between the same two documents: what it
+// moves, and for an undo line, which starts at the page others start at too,
+// also where to and which facts.
+func (l moveLine) part() string {
+	if l.To == "" {
+		return l.handle()
+	}
+	return strings.Join(append([]string{l.handle(), l.To}, slices.Sorted(slices.Values(l.Facts))...), "\x00")
 }
 
 // held is a line the plan itself holds back: an open question, or a guess.
@@ -286,17 +298,52 @@ func readPlan(path string, s *store.Store) (planned, error) {
 		case why != "":
 			bad(why)
 			continue
-		case seen[l.handle()] > 0:
+		case l.To == "" && seen[l.handle()] > 0:
 			bad(fmt.Sprintf("%s is moved by line %d already", l.handle(), seen[l.handle()]))
 			continue
 		}
-		seen[l.handle()] = n
+		if l.To == "" {
+			seen[l.handle()] = n
+		}
 		p.targets[n-1] = to
 		if strings.HasPrefix(to, "incidents/") {
 			p.incident++
 		}
 	}
+	p.latest()
 	return p, sc.Err()
+}
+
+// latest leaves each fact of an undo file to the last line that has it: a move
+// done again after its undo writes a new line when it found something else.
+func (p *planned) latest() {
+	had := map[string]bool{}
+	for i := len(p.lines) - 1; i >= 0; i-- {
+		l := p.lines[i]
+		if l.To == "" || p.targets[i] == "" {
+			continue
+		}
+		l.Facts = slices.DeleteFunc(slices.Clone(l.Facts), func(f string) bool { return had[undoKey(l, f)] })
+		for _, f := range l.Facts {
+			had[undoKey(l, f)] = true
+		}
+		if p.lines[i] = l; len(l.Facts) == 0 {
+			p.targets[i] = ""
+		}
+	}
+}
+
+// order is the lines as they are to be done: an undo from its last line to its
+// first, as a later move found what an earlier one had brought.
+func (p planned) order() []int {
+	out := make([]int, len(p.lines))
+	for i := range out {
+		out[i] = i
+	}
+	if slices.ContainsFunc(p.lines, func(l moveLine) bool { return l.To != "" }) {
+		slices.Reverse(out)
+	}
+	return out
 }
 
 // target is where a line moves to, or why it cannot.
@@ -340,13 +387,15 @@ type mover interface {
 	// Holds are the facts a Move would take now.
 	Holds(ctx context.Context, from string, only []string) ([]string, error)
 	Move(ctx context.Context, from, to string, only []string) (memory.Moved, error)
+	MoveBack(ctx context.Context, from, to string, only []string, was memory.Standing) (memory.Moved, error)
+	Finds(ctx context.Context, from, to string, facts []string) (memory.Standing, error)
 }
 
 // undoLog is the undo file: a line for what each move takes, written before the
 // move, so that a run killed between them leaves nothing without its undo.
 type undoLog struct {
 	w   io.Writer
-	had map[string]bool // each fact with its move, once written
+	had map[string]string // each fact with its move, once written, and how it was found (found)
 }
 
 // openUndo opens an undo file to add to it, and reads what it has.
@@ -358,12 +407,12 @@ func openUndo(path string) (*undoLog, func() error, error) {
 	if len(raw) > 0 && raw[len(raw)-1] != '\n' {
 		return nil, nil, fmt.Errorf("the last line of %s is not whole, as a run was stopped while writing it: remove that line (nothing was moved under it) and run this again", path)
 	}
-	u := &undoLog{had: map[string]bool{}}
+	u := &undoLog{had: map[string]string{}}
 	for _, line := range strings.Split(string(raw), "\n") {
 		var l moveLine
 		if json.Unmarshal([]byte(line), &l) == nil {
 			for _, f := range l.Facts {
-				u.had[undoKey(l, f)] = true
+				u.had[undoKey(l, f)] = l.found(f)
 			}
 		}
 	}
@@ -377,11 +426,29 @@ func openUndo(path string) (*undoLog, func() error, error) {
 
 func undoKey(l moveLine, fact string) string { return l.From + "\x00" + l.To + "\x00" + fact }
 
-// add writes a line for the facts of l it has none for yet, to the disk.
-func (u *undoLog) add(l moveLine) error {
-	l.Facts = slices.DeleteFunc(slices.Clone(l.Facts), func(f string) bool { return u.had[undoKey(l, f)] })
+// found is how a move found one fact, to be compared.
+func (l moveLine) found(fact string) string {
+	if l.Was == nil {
+		return ""
+	}
+	raw, _ := json.Marshal(l.Was.Only([]string{fact}))
+	return string(raw)
+}
+
+// add writes a line for the facts of l it has none for yet, to the disk. For a
+// move that starts anew, it writes one also when that finds something else than
+// the last time.
+func (u *undoLog) add(l moveLine, anew bool) error {
+	differs := func(f string) bool { was, ok := u.had[undoKey(l, f)]; return !ok || was != l.found(f) }
+	if !anew || !slices.ContainsFunc(l.Facts, differs) {
+		l.Facts = slices.DeleteFunc(slices.Clone(l.Facts), func(f string) bool { _, ok := u.had[undoKey(l, f)]; return ok })
+	}
 	if len(l.Facts) == 0 {
 		return nil
+	}
+	if l.Was != nil {
+		was := l.Was.Only(l.Facts)
+		l.Was = &was
 	}
 	if err := json.NewEncoder(u.w).Encode(l); err != nil {
 		return err
@@ -392,22 +459,69 @@ func (u *undoLog) add(l moveLine) error {
 		}
 	}
 	for _, f := range l.Facts {
-		u.had[undoKey(l, f)] = true
+		u.had[undoKey(l, f)] = l.found(f)
 	}
 	return nil
 }
 
+// moveBegun is the state of a line whose undo is written and that moved nothing
+// yet.
+const moveBegun = "begun"
+
+// shares reports two undo lines that take a fact from the same page.
+func (l moveLine) shares(o moveLine) bool {
+	return l.From == o.From && slices.ContainsFunc(l.Facts, func(f string) bool {
+		return slices.ContainsFunc(o.Facts, func(g string) bool { return memory.SameFact(f, g) })
+	})
+}
+
+// sameFile reports two paths of one file, which need not be there yet.
+func sameFile(a, b string) bool {
+	x, errA := os.Stat(a)
+	y, errB := os.Stat(b)
+	if errA == nil && errB == nil {
+		return os.SameFile(x, y)
+	}
+	a, errA = filepath.Abs(a)
+	b, errB = filepath.Abs(b)
+	return errA == nil && errB == nil && a == b
+}
+
 // applyPlan moves every line that may move, through the outbox, and writes
 // what undoes each to undo before it moves. A line done is skipped, so a
-// second run goes on from where the first stopped.
+// second run goes on from where the first stopped. A move forgets what is done
+// of the moves back, so that a plan and its undo can each run again after the
+// other.
 func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo *undoLog, w io.Writer) (map[memory.MoveStep]int, error) {
 	counts := map[memory.MoveStep]int{}
+	key := func(i int) string { return store.MoveKey(p.id, p.lines[i].From, p.targets[i], p.lines[i].part()) }
+	// A move whose undo is still under way goes on, and does not start anew:
+	// what it finds now is partly its own doing.
 	for i, l := range p.lines {
-		n, to := i+1, p.targets[i]
+		if p.targets[i] == "" || l.held() {
+			continue
+		}
+		open, err := s.MovesOpen(p.targets[i], l.From, string(memory.MoveDone))
+		if err != nil {
+			return counts, err
+		}
+		state, err := s.MoveState(key(i), i+1)
+		if err != nil {
+			return counts, err
+		}
+		if open && state == "" {
+			if err := s.SetMoveState(key(i), i+1, moveBegun, time.Now()); err != nil {
+				return counts, err
+			}
+		}
+	}
+	var undone []moveLine // undo lines of this plan that are not done yet
+	for _, i := range p.order() {
+		l, n, to, key := p.lines[i], i+1, p.targets[i], key(i)
 		if to == "" || l.held() {
 			continue
 		}
-		state, err := s.MoveState(p.id, n)
+		state, err := s.MoveState(key, n)
 		if err != nil {
 			return counts, err
 		}
@@ -415,14 +529,44 @@ func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo *un
 			counts[memory.MoveDone]++
 			continue
 		}
+		if l.To != "" && slices.ContainsFunc(undone, l.shares) {
+			// The other line leaves the fact at the page for this one to take.
+			undone = append(undone, l)
+			counts[memory.MoveQueued]++
+			continue
+		}
+		begun := state != ""
+		if !begun {
+			if begun, err = s.MoveBegun(l.From, to, l.part()); err != nil { // by the plan before it was edited
+				return counts, err
+			}
+		}
 		back := moveLine{From: to, Person: l.Person, To: l.From, Sure: true}
 		if back.Facts, err = m.Holds(ctx, l.handle(), l.Facts); err != nil {
 			return counts, fmt.Errorf("line %d: %w", n, err)
 		}
-		if err := undo.add(back); err != nil {
+		found, err := m.Finds(ctx, l.handle(), to, back.Facts)
+		if err != nil {
+			return counts, fmt.Errorf("line %d: %w", n, err)
+		}
+		back.Was = &found
+		if err := undo.add(back, !begun); err != nil {
 			return counts, err
 		}
-		got, err := m.Move(ctx, l.handle(), to, l.Facts)
+		if err := s.ForgetMoves(to, l.From); err != nil {
+			return counts, err
+		}
+		if state == "" {
+			if err := s.SetMoveState(key, n, moveBegun, time.Now()); err != nil {
+				return counts, err
+			}
+		}
+		var got memory.Moved
+		if l.Was != nil {
+			got, err = m.MoveBack(ctx, l.handle(), to, l.Facts, *l.Was)
+		} else {
+			got, err = m.Move(ctx, l.handle(), to, l.Facts)
+		}
 		if errors.Is(err, memory.ErrNothingToMove) {
 			fmt.Fprintf(w, "line %d: %s holds nothing to move\n", n, l.handle())
 			continue
@@ -430,10 +574,13 @@ func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo *un
 			return counts, fmt.Errorf("line %d: %w", n, err)
 		}
 		back.Facts = got.Facts // one that came between the two
-		if err := undo.add(back); err != nil {
+		if err := undo.add(back, false); err != nil {
 			return counts, err
 		}
-		if err := s.SetMoveState(p.id, n, string(got.Step), time.Now()); err != nil {
+		if l.To != "" && got.Step != memory.MoveDone {
+			undone = append(undone, l)
+		}
+		if err := s.SetMoveState(key, n, string(got.Step), time.Now()); err != nil {
 			return counts, err
 		}
 		counts[got.Step]++
@@ -461,6 +608,9 @@ func memoryPeopleMoveCmd() *cobra.Command {
 			}
 			if apply && undoPath == "" {
 				return errors.New("--apply needs --undo <file>: where to keep what undoes each move")
+			}
+			if undoPath != "" && sameFile(plan, undoPath) {
+				return errors.New("--undo names the plan itself: give it another file. Nothing was moved")
 			}
 			cfg, err := config.Load(findConfig())
 			if err != nil {

@@ -52,6 +52,17 @@ type Moved struct {
 // queueOnly is a manager of a command, whose outbox queues and never sends:
 // the running KARMAX sends what it queues.
 func (m *Manager) Move(ctx context.Context, from, to string, only []string) (Moved, error) {
+	return m.move(ctx, from, to, only, nil)
+}
+
+// MoveBack is the Move that undoes another, which found both places as was
+// says: what the place it takes from had before stays there too, and each fact
+// stands again where it stood, with the tags and the sources it had.
+func (m *Manager) MoveBack(ctx context.Context, from, to string, only []string, was Standing) (Moved, error) {
+	return m.move(ctx, from, to, only, &was)
+}
+
+func (m *Manager) move(ctx context.Context, from, to string, only []string, was *Standing) (Moved, error) {
 	file, _, _ := strings.Cut(from, "#")
 	if file == to || !strings.HasSuffix(to, ".md") || strings.Contains(to, "#") {
 		return Moved{}, errors.New("memory: no move from " + from + " to " + to)
@@ -98,7 +109,7 @@ func (m *Manager) Move(ctx context.Context, from, to string, only []string) (Mov
 		}
 		return Moved{Step: MoveDone}, nil
 	}
-	sources, err := m.moveSources(file, to, texts)
+	sources, err := m.moveSources(file, to, texts, was)
 	if err != nil {
 		return Moved{}, err
 	}
@@ -135,6 +146,16 @@ func (m *Manager) Move(ctx context.Context, from, to string, only []string) (Mov
 				OccurredAt: dayOf(f.header), ExpiresAt: src.ExpiresAt, EndsApart: src.EndsApart,
 				Source: origin, Meta: firstNonEmpty(f.meta, stored[factHash(f.text())]), Namespace: m.namespace, AgentID: m.agentID,
 			}
+			if was != nil {
+				if e.Stood = was.of(f.text()); len(was.Order) > 0 {
+					e.Tags, e.Category = slices.Clone(was.Tags), "" // it is only a tag more
+				}
+				// The document is of its newest fact's time, of which a header
+				// has the day only.
+				if s := e.Stood; s != nil && !was.OccurredAt.IsZero() && (s.Header == "" || dayOf(s.Header).Equal(noon(was.OccurredAt.UTC()))) {
+					e.OccurredAt = was.OccurredAt
+				}
+			}
 			if isFolder {
 				e.Person, e.Part, e.Tags = slug, part, unionTags(e.Tags, []string{PersonTag(slug)})
 			}
@@ -144,7 +165,16 @@ func (m *Manager) Move(ctx context.Context, from, to string, only []string) (Mov
 		}
 		return Moved{Step: MoveQueued, Facts: texts}, nil
 	}
-	// The store shows every fact at the new place: the old ones go.
+	// The store shows every fact at the new place: the old ones go, but for
+	// those that were here before the move this undoes.
+	if was != nil {
+		if err := m.unsourced(file, texts, *was); err != nil {
+			return Moved{}, err
+		}
+		if texts = slices.DeleteFunc(texts, was.held); len(texts) == 0 {
+			return Moved{Step: MoveDone}, nil
+		}
+	}
 	if len(only) == 0 {
 		if err := m.db.RecordMovedFacts(from, to, factHashes(texts)); err != nil {
 			return Moved{}, err
@@ -204,8 +234,9 @@ func moving(ctx context.Context, remote *gitloomBackend, from string, only []str
 }
 
 // moveSources records for a new place where each fact came from as the old one
-// has it, and returns that by the fact's hash.
-func (m *Manager) moveSources(file, to string, texts []string) (map[string][]Source, error) {
+// has it, and returns that by the fact's hash. A fact that an undo leaves at the
+// old place too goes with the sources it came with, not with that place's own.
+func (m *Manager) moveSources(file, to string, texts []string, was *Standing) (map[string][]Source, error) {
 	known, err := m.factSources([]string{file})
 	if err != nil {
 		return nil, err
@@ -213,11 +244,164 @@ func (m *Manager) moveSources(file, to string, texts []string) (map[string][]Sou
 	of := known[docKey(m.namespace, file)]
 	var rows []store.MemorySourceRow
 	for _, t := range texts {
+		if was != nil && was.held(t) && of != nil {
+			of[factHash(t)] = was.Sources[factHash(t)]
+		}
 		for _, s := range of[factHash(t)] {
 			rows = append(rows, sourceRows(m.namespace, to, t, s, time.Now())...)
 		}
 	}
 	return of, m.db.AddMemorySources(rows)
+}
+
+// Standing is how a move finds its two places: what an undo needs to leave both
+// as they were. Facts are named by their hash (factHash).
+type Standing struct {
+	// Order is every section of the document moved from, in order.
+	Order []Section `json:"order,omitempty"`
+	// Tags and OccurredAt are that document's, and Sources where the facts that
+	// move came from there.
+	Tags       []string            `json:"tags,omitempty"`
+	OccurredAt time.Time           `json:"occurred_at,omitzero"`
+	Sources    map[string][]Source `json:"sources,omitempty"`
+	// Held are the facts that move which the new place has already, with where
+	// it has them from.
+	Held map[string][]Source `json:"held,omitempty"`
+}
+
+// Section is one section of a document: its header, empty for the opening text,
+// and its fact.
+type Section struct {
+	Header string `json:"header,omitempty"`
+	Fact   string `json:"fact"`
+}
+
+// Stood is where a fact stood in its document: its header, and what came after
+// it there.
+type Stood struct {
+	Header string   `json:"header,omitempty"`
+	Before []string `json:"before,omitempty"`
+}
+
+// Finds is how a Move of these facts would find both places now. It changes
+// nothing.
+func (m *Manager) Finds(ctx context.Context, from, to string, facts []string) (Standing, error) {
+	var out Standing
+	m.mu.Lock()
+	remote := m.remote
+	m.mu.Unlock()
+	if remote == nil {
+		return out, errors.New("memory: a move needs GitLoom")
+	}
+	file, _, _ := strings.Cut(from, "#")
+	src, err := remote.load(ctx, file)
+	if err != nil {
+		return out, err
+	}
+	dst, err := remote.load(ctx, to)
+	if err != nil {
+		return out, err
+	}
+	known, err := m.factSources([]string{file, to})
+	if err != nil {
+		return out, err
+	}
+	if src != nil {
+		for _, f := range splitFacts(src.Content) {
+			out.Order = append(out.Order, Section{Header: f.header, Fact: factHash(f.text())})
+		}
+		out.Tags, out.OccurredAt = slices.Clone(src.Tags), src.OccurredAt
+	}
+	there := map[string]bool{}
+	if dst != nil {
+		there = hashesOf(textsOf(dst.Content))
+	}
+	out.Sources, out.Held = map[string][]Source{}, map[string][]Source{}
+	for h := range hashesOf(facts) {
+		out.Sources[h] = known[docKey(m.namespace, file)][h]
+		if there[h] {
+			out.Held[h] = known[docKey(m.namespace, to)][h]
+		}
+	}
+	return out, nil
+}
+
+func (s Standing) held(fact string) bool { _, ok := s.Held[factHash(fact)]; return ok }
+
+// Only is s with nothing in it about facts but these.
+func (s Standing) Only(facts []string) Standing {
+	in := hashesOf(facts)
+	not := func(h string, _ []Source) bool { return !in[h] }
+	s.Sources, s.Held = maps.Clone(s.Sources), maps.Clone(s.Held)
+	maps.DeleteFunc(s.Sources, not)
+	maps.DeleteFunc(s.Held, not)
+	return s
+}
+
+// of is where a fact stood, nil when that was not kept.
+func (s Standing) of(fact string) *Stood {
+	h := factHash(fact)
+	i := slices.IndexFunc(s.Order, func(o Section) bool { return o.Fact == h })
+	if i < 0 {
+		return nil
+	}
+	out := &Stood{Header: s.Order[i].Header}
+	for _, o := range s.Order[i+1:] {
+		out.Before = append(out.Before, o.Fact)
+	}
+	return out
+}
+
+// put is doc with the fact body under the header it had, before the first of
+// the facts there that came after it.
+func (s *Stood) put(doc, body string) string {
+	if s == nil {
+		return doc
+	}
+	facts, h := splitFacts(doc), factHash(body)
+	i := slices.IndexFunc(facts, func(f docFact) bool { return factHash(f.text()) == h })
+	if i < 0 {
+		return doc
+	}
+	f := facts[i]
+	facts = slices.Delete(facts, i, i+1)
+	if j := slices.IndexFunc(facts, func(f docFact) bool { return slices.Contains(s.Before, factHash(f.text())) }); j >= 0 && facts[j].header != "" {
+		i = j
+	}
+	if s.Header != "" {
+		f.header = s.Header
+	} else if i == 0 && f.meta == "" && f.body != "" {
+		f.header = "" // the opening text again
+	}
+	return joinFacts(slices.Insert(facts, i, f))
+}
+
+// SameFact reports two facts that say the same.
+func SameFact(a, b string) bool { return factHash(a) == factHash(b) }
+
+// unsourced takes off the facts that stay at a place, though a move is undone,
+// the sources that move brought them.
+func (m *Manager) unsourced(file string, texts []string, was Standing) error {
+	var gone []string
+	for _, t := range texts {
+		if !was.held(t) {
+			continue
+		}
+		own := map[string]bool{}
+		for _, s := range was.Held[factHash(t)] {
+			for _, r := range sourceRows(m.namespace, file, t, s, time.Now()) {
+				own[r.ID] = true
+			}
+		}
+		for _, s := range was.Sources[factHash(t)] {
+			for _, r := range sourceRows(m.namespace, file, t, s, time.Now()) {
+				if !own[r.ID] {
+					gone = append(gone, r.ID)
+				}
+			}
+		}
+	}
+	return m.db.DropMemorySources(gone)
 }
 
 func factTexts(facts []docFact) []string {

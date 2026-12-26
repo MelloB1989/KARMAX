@@ -40,6 +40,8 @@ type subjectTable struct {
 
 	aliases, full map[string][]string  // people but the operator, by folded alias, and by full name
 	names         map[string][]string  // everybody by either, the operator too
+	known         nameIndex            // names by their words
+	knownOthers   nameIndex            // others by their words
 	others        map[string][]string  // as names, without the operator
 	folders       map[string]Folder    // of those who have one, by id
 	slugs         map[string]string    // whose folder a slug is
@@ -138,6 +140,7 @@ func (r *StoreSubjects) load() (*subjectTable, error) {
 			t.others[k] = ids
 		}
 	}
+	t.known, t.knownOthers = indexNames(t.names, t.aliases), indexNames(t.others, nil)
 	for _, n := range operator {
 		if k := store.AliasKey(n); k != "" {
 			t.operator[k] = true
@@ -188,6 +191,11 @@ func (t *subjectTable) Owner(channel, account, handle string) (string, bool) {
 }
 
 func (t *subjectTable) Names() map[string][]string { return t.names }
+
+// Aliases is every alias of people but the operator.
+func (t *subjectTable) Aliases() map[string][]string { return t.aliases }
+
+func (t *subjectTable) index() nameIndex { return t.known }
 
 // Would is the folder a person has, or would be given: a record gives none.
 func (t *subjectTable) Would(id string) (Folder, bool) {
@@ -254,7 +262,7 @@ func (r *StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
 	f, ok := p.resolve(e, name, sender)
 	if t.operator[key] || t.operator[bareName(key)] {
 		// Somebody else of the same name, or first name, and it names neither.
-		return store.OperatorSlug, !ok && len(t.Named(key)) == 0 && !firstNameOfOthers(t.others, key, "")
+		return store.OperatorSlug, !ok && len(t.Named(key)) == 0 && !t.knownOthers.firstOfOthers(key, "")
 	}
 	return f.Slug, ok && f.Slug != store.OperatorSlug
 }

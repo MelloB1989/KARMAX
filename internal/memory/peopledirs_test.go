@@ -199,8 +199,8 @@ func TestOnePersonWithThreeNamesAndTwoNumbers(t *testing.T) {
 		about("Ravi Kumar Shastri", "Ravi Kumar Shastri is the landlord of the office."),
 		about("RK", "RK wants the rent by the fifth."),
 		about("Ravi bhai", "Ravi bhai collects the rent in cash."),
-		fromChat(MemoryEntry{Content: "Prefers calls after 6 pm.", Category: "relationship"}, "whatsapp", "15550003333@s.whatsapp.net"),
-		fromChat(MemoryEntry{Content: "Answers the phone only on weekdays.", Category: "relationship"}, "phone", "+15550004444"),
+		fromChat(MemoryEntry{Content: "He prefers calls after 6 pm.", Category: "relationship"}, "whatsapp", "15550003333@s.whatsapp.net"),
+		fromChat(MemoryEntry{Content: "He answers the phone only on weekdays.", Category: "relationship"}, "phone", "+15550004444"),
 	} {
 		if got := r.save(e); !strings.HasPrefix(got, want) {
 			t.Fatalf("%q went to %s", e.Content, got)
@@ -415,14 +415,24 @@ func TestWhoATextIsAbout(t *testing.T) {
 	r.person("priya", "Priya Raman", nil, "whatsapp:15550002222@s.whatsapp.net")
 	p := r.m.peopleDirs()
 	for text, another := range map[string]bool{
-		"Prefers calls after 10.":                false,
+		"Prefers calls after 10.":                true, // nobody says whose
+		"I prefer calls after 10.":               false,
+		"I told Priya Raman about it.":           false,
+		"She told Priya Raman about it.":         true,
+		"Zoya leaves Contoso in June.":           true,
+		"zoya leaves Contoso in June.":           true,
+		"":                                       true,
 		"He is on leave until Monday.":           false,
 		"Omar Haddad told Priya Raman about it.": false,
 		"Omar is on leave.":                      false,
 		"Priya is on leave.":                     true,
+		"Zoya told Omar Haddad about it.":        true,
+		"Dr Zoya told Omar about it.":            true,
+		"Yesterday Omar Haddad got a laptop.":    false,
+		"The laptop is for Omar.":                false,
 		"Zoya is on leave.":                      true,
 		"Omar Siddiqui joined Contoso.":          true,
-		"The office is closed on Friday.":        false,
+		"The office is closed on Friday.":        true,
 	} {
 		if got := p.aboutAnother(text, omar); got != another {
 			t.Errorf("%q: %v", text, got)
