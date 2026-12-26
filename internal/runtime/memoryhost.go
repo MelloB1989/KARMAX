@@ -116,6 +116,16 @@ func (h *memoryHost) jobs() (out []job) {
 		h.log.Warn("sessions and finished work are not read into memory yet, because " + circleLoginEnv + " is not set; nothing is lost, they are read later")
 		folds, captures = false, false
 	}
+	if mode := memory.PeopleDirsFromEnv(); mode != memory.PeopleDirsOff && h.rt.memory != nil && h.rt.store != nil {
+		reg := memory.StoreRegister{DB: h.rt.store, Log: h.log}
+		if people := h.rt.people; people != nil {
+			reg.Who = func(channel, account, handle string) (string, bool) {
+				who, ok := people.Who(channel, account, handle)
+				return who.ID, ok && who.ID != ""
+			}
+		}
+		h.rt.memory.UsePeopleDirs(mode, reg)
+	}
 	files, most := chatmemory.AutoFilesFromEnv()
 	facts := memory.FactsFromEnv()
 	if !folds && !compares && !captures && !files && facts == memory.FactsOff || h.rt.memory == nil {
