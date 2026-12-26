@@ -108,6 +108,38 @@ func personNamed(s *store.Store, name string) (store.Person, error) {
 	return store.Person{}, fmt.Errorf("%q is %d people (%s): give an id", name, len(ids), strings.Join(ids, ", "))
 }
 
+// personExactly is personNamed for a command that writes: it takes nobody of a
+// similar name, and says who has one.
+func personExactly(s *store.Store, name string) (store.Person, error) {
+	_, known, err := s.GetPerson(name)
+	if err != nil {
+		return store.Person{}, err
+	}
+	if !known {
+		if _, known, err = s.PersonBySlug(name); err != nil {
+			return store.Person{}, err
+		}
+	}
+	if !known {
+		similar, err := s.PeopleBySimilarName(name)
+		if err != nil {
+			return store.Person{}, err
+		}
+		if len(similar) > 0 {
+			who := make([]string, len(similar))
+			for i, id := range similar {
+				p, _, err := s.GetPerson(id)
+				if err != nil {
+					return store.Person{}, err
+				}
+				who[i] = fmt.Sprintf("%s (%s)", orDash(p.Name, "-"), id)
+			}
+			return store.Person{}, fmt.Errorf("%w: nobody is called %q; similar names: %s: give an id", store.ErrNoPerson, name, strings.Join(who, ", "))
+		}
+	}
+	return personNamed(s, name)
+}
+
 func memoryPeopleShowCmd() *cobra.Command {
 	return &cobra.Command{
 		Use: "show <person>", Short: "One person's folder, names and handles", Args: cobra.ExactArgs(1),
@@ -156,7 +188,7 @@ func memoryPeopleAliasCmd(add bool) *cobra.Command {
 		Use: use, Short: short, Args: cobra.ExactArgs(2),
 		Example: "  karmax memory people alias add omar-haddad 'Omar bhai'",
 		RunE: withStore(func(cmd *cobra.Command, s *store.Store, args []string) error {
-			p, err := personNamed(s, args[0])
+			p, err := personExactly(s, args[0])
 			if err != nil {
 				return err
 			}

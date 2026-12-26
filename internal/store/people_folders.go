@@ -350,37 +350,43 @@ func (s *Store) PeopleByAlias(alias string) ([]string, error) {
 // for who looks a person up and sees whom they got: it may well be somebody
 // else, so nothing is to be filed by it.
 func (s *Store) PersonBySimilarName(name string) (id string, ok bool, err error) {
+	ids, err := s.PeopleBySimilarName(name)
+	if err != nil || len(ids) != 1 {
+		return "", false, err
+	}
+	return ids[0], true, nil
+}
+
+// PeopleBySimilarName is everybody with such a name, nobody when anybody has
+// the name itself.
+func (s *Store) PeopleBySimilarName(name string) (ids []string, err error) {
 	key := AliasKey(name)
 	if key == "" {
-		return "", false, nil
+		return nil, nil
 	}
 	names, err := s.PersonAliasKeys()
 	if err != nil {
-		return "", false, err
+		return nil, err
 	}
 	people, err := s.ListPeople()
 	if err != nil {
-		return "", false, err
+		return nil, err
 	}
 	for _, p := range people {
 		k := AliasKey(p.Name)
 		names[k] = append(names[k], p.ID)
 	}
 	if len(names[key]) > 0 {
-		return "", false, nil
+		return nil, nil
 	}
-	for k, ids := range names {
+	for k, of := range names {
 		if k == "" || withoutSigns(k) != withoutSigns(key) {
 			continue
 		}
-		for _, x := range ids {
-			if id != "" && x != id {
-				return "", false, nil
-			}
-			id = x
-		}
+		ids = append(ids, of...)
 	}
-	return id, id != "", nil
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
 }
 
 // withoutSigns is a folded name as AliasKey folded it before it kept the vowel

@@ -41,7 +41,8 @@ func (r Reader) PersonPages(ctx context.Context, text string) []SearchResult {
 			add(p.reg.Known(id))
 		}
 	}
-	for _, id := range peopleNamedIn(text, indexOf(p.reg)) {
+	known, _ := p.known()
+	for _, id := range peopleNamedIn(text, known) {
 		add(p.reg.Known(id))
 	}
 	var paths []string

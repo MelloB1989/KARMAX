@@ -281,7 +281,7 @@ func (m *Manager) findsMarks(out *Standing, file, to string, facts []string) err
 // that is undone, what the move put on them.
 func (m *Manager) unmarked(file string, stay []string, was Standing) error {
 	stay = slices.DeleteFunc(slices.Clone(stay), func(t string) bool { return !was.held(t) })
-	if len(stay) == 0 || len(was.Brought)+len(was.HeldDated) == 0 {
+	if len(stay) == 0 || len(was.Brought)+len(was.HeldDated)+len(was.Dated) == 0 {
 		return nil
 	}
 	doc, on := docKey(m.namespace, file), hashesOf(stay)
@@ -304,6 +304,7 @@ func (m *Manager) unmarked(file string, stay []string, was Standing) error {
 			c.Free = append(c.Free, n.ID)
 		}
 	}
+	var undated []store.SaidRow
 	said, err := m.db.SaidIn([]string{doc})
 	if err != nil {
 		return err
@@ -312,12 +313,29 @@ func (m *Manager) unmarked(file string, stay []string, was Standing) error {
 		if had, ok := was.HeldDated[r.Fact]; ok && on[r.Fact] && r.At == max(had.At, was.Dated[r.Fact].At) && (r.At != had.At || r.Until != had.Until) {
 			r.At, r.Until = had.At, had.Until
 			c.Redate = append(c.Redate, r)
+		} else if had, moved := was.Dated[r.Fact]; !ok && moved && on[r.Fact] && r.At == had.At {
+			undated = append(undated, r) // it had no date before the move
 		}
 	}
-	if len(c.Drop)+len(c.Free)+len(c.Redate) == 0 {
-		return nil
+	if len(c.Drop)+len(c.Free)+len(c.Redate) > 0 {
+		if err := m.db.SaveNoteChange(c); err != nil {
+			return err
+		}
 	}
-	return m.db.SaveNoteChange(c)
+	// A mark made since holds by that date.
+	marks, err = m.db.MarksOn([]string{doc})
+	if err != nil {
+		return err
+	}
+	var gone []string
+	for _, r := range undated {
+		if !slices.ContainsFunc(marks, func(x store.MarkRow) bool {
+			return x.Undone == 0 && !slices.Contains(c.Drop, x.ID) && (x.Old.Doc == doc && x.Old.Fact == r.Fact || x.New.Doc == doc && x.New.Fact == r.Fact)
+		}) {
+			gone = append(gone, r.ID)
+		}
+	}
+	return m.db.DropSaid(gone)
 }
 
 // moveDone drops from a document what was kept there of facts that have left

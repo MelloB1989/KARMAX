@@ -42,6 +42,7 @@ type subjectTable struct {
 	names         map[string][]string  // everybody by either, the operator too
 	known         nameIndex            // names by their words
 	knownOthers   nameIndex            // others by their words
+	all           nameIndex            // known, with the aliases of the operator too
 	others        map[string][]string  // as names, without the operator
 	folders       map[string]Folder    // of those who have one, by id
 	slugs         map[string]string    // whose folder a slug is
@@ -123,6 +124,7 @@ func (r *StoreSubjects) load() (*subjectTable, error) {
 			operator = append(operator, h.ID)
 		}
 	}
+	aliases := maps.Clone(t.aliases)
 	for k, ids := range t.aliases {
 		for _, id := range ids {
 			if !slices.Contains(t.names[k], id) {
@@ -141,6 +143,8 @@ func (r *StoreSubjects) load() (*subjectTable, error) {
 		}
 	}
 	t.known, t.knownOthers = indexNames(t.names, t.aliases), indexNames(t.others, nil)
+	t.all = t.known
+	t.all.aliases = aliases
 	for _, n := range operator {
 		if k := store.AliasKey(n); k != "" {
 			t.operator[k] = true
@@ -253,14 +257,19 @@ func (r *StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
 		}
 	}
 	p := &peopleDirs{reg: t} // not on: folders are worked out, never given
-	key, sender := store.AliasKey(name), p.sender(e.Source)
+	key, sender, other := store.AliasKey(name), p.sender(e.Source), p.other(e.Source)
 	if bare := bareName(key); key != "" && e.Source.Person != "" && !e.Source.Operator && !t.theirs[sender] {
 		if bare == "operator" || bare == "the operator" || sender == "" && !strings.Contains(bare, " ") {
 			return "", false
 		}
 	}
-	f, ok := p.resolve(e, name, sender)
+	f, ok := p.resolve(e, name, sender, other)
 	if t.operator[key] || t.operator[bareName(key)] {
+		// Read out of a chat, which may be with another of that name.
+		src, bare := e.Source, bareName(key)
+		if !src.Operator && src.Person == "" && src.Chat != "" && !t.theirs[other] && (bare == "the operator" || !strings.Contains(bare, " ")) {
+			return "", false
+		}
 		// Somebody else of the same name, or first name, and it names neither.
 		return store.OperatorSlug, !ok && len(t.Named(key)) == 0 && !t.knownOthers.firstOfOthers(key, "")
 	}

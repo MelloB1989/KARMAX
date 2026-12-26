@@ -263,6 +263,41 @@ func TestAMoveCarriesWhatIsNoLongerSo(t *testing.T) {
 	}
 }
 
+// Where only one of two places says that a sentence is no longer so, the undo
+// gives each its own back.
+func TestAnUndoGivesEachPlaceItsOwnMarks(t *testing.T) {
+	for _, kind := range []string{"mark", "ended", "open"} {
+		for _, at := range []string{flatOmar, pageOmar} {
+			t.Run(kind+"/"+at, func(t *testing.T) {
+				r, ctx := newCarryRig(t, "off"), context.Background()
+				r.st.mu.Lock()
+				r.st.docs[pageOmar] = endDoc{content: fromPune, from: time.Now()}
+				r.st.mu.Unlock()
+				r.kind = kind
+				mode := FactsTold
+				if kind == "mark" {
+					mode = FactsMark
+				}
+				r.f.UseFacts(FactsConfig{Mode: mode})
+				r.end(at, fromPune, flatOmar, fromDelhi)
+				rows, only := r.rows(), []string{fromPune}
+				was, err := r.cmd.Finds(ctx, flatOmar, pageOmar, only)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.all(func() (Moved, error) { return r.cmd.Move(ctx, flatOmar, pageOmar, only) }, func(string) {})
+				if got := r.reads(fromPune, pageOmar)["operator asks"]; got != "marked" {
+					t.Errorf("after the move it reads %q", got)
+				}
+				r.all(func() (Moved, error) { return r.cmd.MoveBack(ctx, pageOmar, flatOmar, only, was) }, func(string) {})
+				if got := r.rows(); !slices.Equal(got, rows) {
+					t.Errorf("after the undo the rows are\n%s\nand were\n%s", strings.Join(got, "\n"), strings.Join(rows, "\n"))
+				}
+			})
+		}
+	}
+}
+
 // What is corrected or forgotten at the old place while its move is under way
 // does not live on at the new one.
 func TestACorrectionDuringAMoveGoesAlong(t *testing.T) {
