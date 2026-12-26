@@ -6,7 +6,7 @@ import (
 )
 
 // What a writer says of a fact so that its record need not be worked out by
-// rule: asked for only while KARMAX_MEMORY_FACTCHECK is shadow or on.
+// rule: asked for only while KARMAX_MEMORY_FACTCHECK is fields or on.
 
 // RecordFields are the fields a record may have: one value a subject at a
 // time. GitLoom takes any word; one list keeps every writer to the same ones.
@@ -41,9 +41,10 @@ func RecordInstructions() string {
 }
 
 // RecordOf keeps what a writer said that a record can hold: a word outside
-// the lists is dropped, and the rules decide. Empty with the switch off.
+// the lists is dropped, and the rules decide. Empty when
+// nothing asks for records.
 func RecordOf(subject, kind string, h RecordHints) RecordHint {
-	if FactCheckFromEnv() == FactCheckOff {
+	if !FactCheckFromEnv().AsksForRecords() {
 		return RecordHint{}
 	}
 	among := func(list []string, s string) string {

@@ -118,7 +118,7 @@ func cutSubject(s string) (typ, slug string, ok bool) {
 }
 
 func TestFactCheckFromEnv(t *testing.T) {
-	for v, want := range map[string]FactCheckMode{"": FactCheckOff, "shadow": FactCheckShadow, "on": FactCheckOn, "1": FactCheckOn, "maybe": FactCheckOff} {
+	for v, want := range map[string]FactCheckMode{"": FactCheckOff, "shadow": FactCheckShadow, "fields": FactCheckFields, "on": FactCheckOn, "1": FactCheckOn, "maybe": FactCheckOff} {
 		t.Setenv("KARMAX_MEMORY_FACTCHECK", v)
 		if got := FactCheckFromEnv(); got != want {
 			t.Errorf("KARMAX_MEMORY_FACTCHECK=%q: %v, want %v", v, got, want)
@@ -126,10 +126,10 @@ func TestFactCheckFromEnv(t *testing.T) {
 	}
 }
 
-// on runs as shadow until the check decides: GitLoom's check is asked beside
+// on runs as fields until the check decides: GitLoom's check is asked beside
 // each save either way, and off asks nothing.
-func TestFactCheckOnRunsAsShadow(t *testing.T) {
-	for v, asks := range map[string]bool{"": false, "shadow": true, "on": true} {
+func TestFactCheckIsAskedUnlessOff(t *testing.T) {
+	for v, asks := range map[string]bool{"": false, "shadow": true, "fields": true, "on": true} {
 		t.Setenv("KARMAX_MEMORY_FACTCHECK", v)
 		db, err := store.New(filepath.Join(t.TempDir(), "k.db"), zap.NewNop())
 		if err != nil {

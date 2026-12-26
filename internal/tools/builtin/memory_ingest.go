@@ -70,7 +70,7 @@ func (t *MemoryIngestTool) Manifest() tools.ToolManifest {
 	if memory.HowtosFromEnv() {
 		m = withHowto(m)
 	}
-	if memory.FactCheckFromEnv() != memory.FactCheckOff {
+	if memory.FactCheckFromEnv().AsksForRecords() {
 		m = withRecord(m)
 	}
 	return m

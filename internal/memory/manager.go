@@ -94,7 +94,7 @@ func (m *Manager) UseGitLoom(cfg GitLoomConfig) {
 	}
 	m.remote = newGitLoomBackend(cfg, m.log)
 	m.remote.local = m.namespace
-	if FactCheckFromEnv() != FactCheckOff { // on runs as shadow until the check decides (FactCheckOn)
+	if FactCheckFromEnv() != FactCheckOff { // on runs as fields until the check decides (FactCheckOn)
 		m.factShadow = newFactShadow(cfg, m.log)
 	}
 	if FindFromEnv() {

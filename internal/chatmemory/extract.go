@@ -45,10 +45,11 @@ const kindInstructions = `kind: profile (who they are: role, company, relation t
 const recordInstructions = `kind: profile (who they are: role, company, relation to %[1]s, names, handles) | trait (how they are or talk) | preference (what they like or dislike) | rule (%[1]s's standing rule for dealing with them) | decision (what was decided) | event (a dated thing that happened) | state (how a thing is now) | fact (anything else)
 `
 
-// extractInstructions are the instructions with what the switches add. With
-// both off they are what they always were.
+// extractInstructions are the instructions with what the switches add. When
+// neither asks for more (the fact check in shadow does not) they are what they
+// always were.
 func extractInstructions() string {
-	record, folders := memory.FactCheckFromEnv() != memory.FactCheckOff, memory.PeopleDirsFromEnv() != memory.PeopleDirsOff
+	record, folders := memory.FactCheckFromEnv().AsksForRecords(), memory.PeopleDirsFromEnv() != memory.PeopleDirsOff
 	if !record && !folders {
 		return instructions
 	}

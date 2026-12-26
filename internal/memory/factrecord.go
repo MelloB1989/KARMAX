@@ -22,22 +22,32 @@ const (
 	// FactCheckShadow: saves are as before; beside each, GitLoom's check is
 	// asked and its verdict is counted against what the save did.
 	FactCheckShadow
+	// FactCheckFields: as shadow, and the prompts and memory.ingest also ask
+	// for what a record says (AsksForRecords), so what is saved may differ.
+	FactCheckFields
 	// FactCheckOn: the check decides. Until the save order is built it runs
-	// as FactCheckShadow.
+	// as FactCheckFields.
 	FactCheckOn
 )
 
-// FactCheckFromEnv is KARMAX_MEMORY_FACTCHECK: shadow or on, anything else is
+// FactCheckFromEnv is KARMAX_MEMORY_FACTCHECK: shadow, fields or on, anything else is
 // off.
 func FactCheckFromEnv() FactCheckMode {
 	switch switches.Level("KARMAX_MEMORY_FACTCHECK") {
 	case "shadow":
 		return FactCheckShadow
+	case "fields":
+		return FactCheckFields
 	case "on":
 		return FactCheckOn
 	}
 	return FactCheckOff
 }
+
+// AsksForRecords reports whether models are asked for a record's subject type,
+// kind and field. In shadow they are not: a longer prompt can change what is
+// saved.
+func (m FactCheckMode) AsksForRecords() bool { return m >= FactCheckFields }
 
 // Subject types and kinds, as GitLoom's record line has them
 // (internal/facts/record.go there).

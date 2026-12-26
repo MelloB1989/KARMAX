@@ -3,8 +3,12 @@ package store
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 func TestAliasKeyFoldsSpellingNotNames(t *testing.T) {
@@ -131,5 +135,89 @@ func TestAMovedPathIsReadWhereItWent(t *testing.T) {
 	}
 	if st, _ := s.MoveState("p1", 3); st != "written" {
 		t.Fatal(st)
+	}
+}
+
+func TestIndicVowelSignsTellNamesApart(t *testing.T) {
+	old := func(name string) string { // the key before the signs were kept
+		var b strings.Builder
+		space := false
+		for _, r := range norm.NFD.String(name) {
+			switch {
+			case unicode.Is(unicode.Mn, r):
+			case unicode.IsLetter(r) || unicode.IsDigit(r):
+				if space && b.Len() > 0 {
+					b.WriteByte(' ')
+				}
+				space = false
+				b.WriteRune(unicode.ToLower(r))
+			default:
+				space = true
+			}
+		}
+		return b.String()
+	}
+	for _, p := range [][2]string{{"सुमन", "सेमन"}, {"मीना", "मोना"}} {
+		if old(p[0]) != old(p[1]) {
+			t.Errorf("%q and %q did not fold together before: %q %q", p[0], p[1], old(p[0]), old(p[1]))
+		}
+		if AliasKey(p[0]) == AliasKey(p[1]) || PlainSlug(p[0]) == PlainSlug(p[1]) {
+			t.Errorf("%q and %q still fold together", p[0], p[1])
+		}
+	}
+	if got := AliasKey("मीना  कुमारी"); got != "मीना कुमारी" {
+		t.Errorf("a sign splits the word: %q", got)
+	}
+	for _, p := range [][2]string{{"फ़िरोज़", "फिरोज"}, {"लक्ष्मी", "लक्\u200dष्मी"}} { // a nukta left out; a joiner
+		if AliasKey(p[0]) != AliasKey(p[1]) {
+			t.Errorf("%q and %q: %q %q", p[0], p[1], AliasKey(p[0]), AliasKey(p[1]))
+		}
+	}
+	for _, n := range []string{"Omar  Haddad", "Ómar-Haddad", "José Núñez", "Łukasz", "Zoë O'Brien 2", "Ольга Йовович", "محمد", "李雷", "a\u200db", "...", ""} {
+		if AliasKey(n) != old(n) {
+			t.Errorf("%q: the key changed from %q to %q", n, old(n), AliasKey(n))
+		}
+	}
+}
+
+// Keys stored before are made again from the names as given, once a process
+// first uses the tables; slugs stay.
+func TestStoredKeysAreBroughtUpToDate(t *testing.T) {
+	s := newTestStore(t)
+	p := newPerson(t, s, "Meena Rao", "colleague")
+	slug, err := s.GivePersonSlug(p.ID, p.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{"मीना", "MR"} {
+		if err := s.AddPersonAlias(p.ID, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.CountUnresolvedSubject(SubjectTopic, "मोना", "facts/x.md", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`UPDATE subject_aliases SET alias_key = 'मन' WHERE alias = 'मीना'`, `UPDATE subject_unresolved SET name_key = 'मन'`} {
+		if _, err := s.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ids, _ := s.PeopleByAlias("मीना"); len(ids) != 0 {
+		t.Fatal("the old key still answers: nothing is tested")
+	}
+	for range 2 {
+		peopleReady.Delete(s) // as a new process
+		if ids, err := s.PeopleByAlias("मीना"); err != nil || !slices.Equal(ids, []string{p.ID}) {
+			t.Fatalf("%v %v", ids, err)
+		}
+	}
+	if ids, _ := s.PeopleByAlias("MR"); len(ids) != 1 {
+		t.Error("a Latin key changed")
+	}
+	if got, _ := s.UnresolvedSubjects(SubjectTopic); len(got) != 1 || got[0].Key != AliasKey("मोना") || got[0].Seen != 1 {
+		t.Errorf("%+v", got)
+	}
+	if now, _, _ := s.PersonSlug(p.ID); now != slug {
+		t.Errorf("the slug changed from %q to %q", slug, now)
 	}
 }

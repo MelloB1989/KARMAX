@@ -20,14 +20,31 @@ const SubjectPerson = "person"
 // ErrSlugTaken: the slug is another person's folder.
 var ErrSlugTaken = errors.New("that folder belongs to somebody else")
 
+// indicScripts are the scripts that write vowels as marks on a consonant.
+var indicScripts = []*unicode.RangeTable{unicode.Devanagari, unicode.Bengali, unicode.Gurmukhi, unicode.Gujarati, unicode.Oriya,
+	unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Sinhala}
+
+// nuktaClass is the canonical combining class of the nuktas alone.
+const nuktaClass = 7
+
 // AliasKey folds a name for comparing: lower case, accents dropped, anything
 // that is not a letter or digit a space, spaces collapsed. "Omar  Haddad",
 // "omar-haddad" and "Ómar Haddad" fold alike; "Omar" and "Omar Haddad" do not.
+// The vowel signs of an Indic script are no accents: they tell names apart, and
+// stay. Its nukta, which many leave out, is dropped as an accent is.
+// A change here changes the keys stored: see rekeyNames.
 func AliasKey(name string) string {
 	var b strings.Builder
-	space := false
+	space, indic := false, false // indic: the last letter was of such a script
 	for _, r := range norm.NFD.String(name) {
 		switch {
+		case indic && (r == '\u200c' || r == '\u200d'):
+			continue // joiners only say how the letters are drawn
+		case unicode.IsMark(r) && unicode.In(r, indicScripts...) && norm.NFD.PropertiesString(string(r)).CCC() != nuktaClass:
+			if b.Len() > 0 && !space {
+				b.WriteRune(r)
+			}
+			continue
 		case unicode.Is(unicode.Mn, r):
 			continue
 		case unicode.IsLetter(r) || unicode.IsDigit(r):
@@ -36,8 +53,9 @@ func AliasKey(name string) string {
 			}
 			space = false
 			b.WriteRune(unicode.ToLower(r))
+			indic = unicode.In(r, indicScripts...)
 		default:
-			space = true
+			space, indic = true, false
 		}
 	}
 	return b.String()

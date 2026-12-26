@@ -31,7 +31,7 @@ func golden(t *testing.T, name, got string) {
 		t.Fatal(err)
 	}
 	if got != string(want) {
-		t.Errorf("%s: the prompt is not what it was with everything off:\n%s", name, got)
+		t.Errorf("%s: the prompt is not what it was:\n%s", name, got)
 	}
 }
 
@@ -60,26 +60,32 @@ func capturePrompt(t *testing.T) string {
 	return prompt
 }
 
-func TestPromptsAreAsTheyWereWithEverythingOff(t *testing.T) {
+func TestPromptsAreAsTheyWereWithEverythingOffAndInShadow(t *testing.T) {
 	for _, k := range []string{"KARMAX_MEMORY_FACTCHECK", "KARMAX_MEMORY_PEOPLE_DIRS", "KARMAX_MEMORY_FACTS", "KARMAX_MEMORY_SKILLS"} {
 		t.Setenv(k, "")
 	}
-	golden(t, "extract.txt", extractPrompt(t))
-	golden(t, "capture.txt", capturePrompt(t))
-	t.Setenv("KARMAX_MEMORY_SKILLS", "1")
-	golden(t, "capture_howtos.txt", capturePrompt(t))
+	for _, v := range []string{"", "shadow"} { // shadow changes nothing that is saved
+		t.Setenv("KARMAX_MEMORY_FACTCHECK", v)
+		t.Setenv("KARMAX_MEMORY_SKILLS", "")
+		golden(t, "extract.txt", extractPrompt(t))
+		golden(t, "capture.txt", capturePrompt(t))
+		t.Setenv("KARMAX_MEMORY_SKILLS", "1")
+		golden(t, "capture_howtos.txt", capturePrompt(t))
+	}
 }
 
 // With the fact check the prompts ask for a record; with people's folders
 // alone, for the kind their files go by and nothing else.
 func TestPromptsAskForARecordWithTheFactCheck(t *testing.T) {
-	t.Setenv("KARMAX_MEMORY_FACTCHECK", "")
 	t.Setenv("KARMAX_MEMORY_PEOPLE_DIRS", "shadow")
-	if p := extractPrompt(t); !strings.Contains(p, "\nkind: ") || !strings.Contains(p, `"kind":"…"`) || strings.Contains(p, "subject_type") {
-		t.Errorf("people's folders alone:\n%s", p)
+	for _, v := range []string{"", "shadow"} {
+		t.Setenv("KARMAX_MEMORY_FACTCHECK", v)
+		if p := extractPrompt(t); !strings.Contains(p, "\nkind: ") || !strings.Contains(p, `"kind":"…"`) || strings.Contains(p, "subject_type") {
+			t.Errorf("people's folders, fact check %q:\n%s", v, p)
+		}
 	}
 	t.Setenv("KARMAX_MEMORY_PEOPLE_DIRS", "")
-	for _, v := range []string{"shadow", "on"} {
+	for _, v := range []string{"fields", "on"} {
 		t.Setenv("KARMAX_MEMORY_FACTCHECK", v)
 		for name, p := range map[string]string{"extract": extractPrompt(t), "capture": capturePrompt(t)} {
 			for _, want := range []string{"\nkind: ", "\nsubject_type: ", "\nfield: ", `"kind":"…"`, `"subject_type":"…"`, `"field":"…"`, "employer"} {
@@ -106,7 +112,7 @@ func TestARecordIsReadFromTheModelsAnswer(t *testing.T) {
 	}
 	h := newHarness(t, Config{})
 	t.Setenv("KARMAX_MEMORY_PEOPLE_DIRS", "")
-	t.Setenv("KARMAX_MEMORY_FACTCHECK", "shadow")
+	t.Setenv("KARMAX_MEMORY_FACTCHECK", "fields")
 	e, _ := h.s.entry(ops[0], memory.Source{})
 	if want := (memory.RecordHint{Type: "person", Kind: "profile", Field: "employer"}); e.Record != want || e.Part != "" {
 		t.Errorf("%+v, part %q", e.Record, e.Part)
@@ -117,9 +123,11 @@ func TestARecordIsReadFromTheModelsAnswer(t *testing.T) {
 	if got := memory.RecordOf("", ps[0].Kind, ps[0].RecordHints); got != (memory.RecordHint{Type: "project", Kind: "rule"}) {
 		t.Errorf("%+v", got)
 	}
-	t.Setenv("KARMAX_MEMORY_FACTCHECK", "")
-	if e, _ := h.s.entry(ops[0], memory.Source{}); e.Record != (memory.RecordHint{}) || e.Part != "" {
-		t.Errorf("off: %+v, part %q", e.Record, e.Part)
+	for _, v := range []string{"", "shadow"} {
+		t.Setenv("KARMAX_MEMORY_FACTCHECK", v)
+		if e, _ := h.s.entry(ops[0], memory.Source{}); e.Record != (memory.RecordHint{}) || e.Part != "" {
+			t.Errorf("%q: %+v, part %q", v, e.Record, e.Part)
+		}
 	}
 	t.Setenv("KARMAX_MEMORY_PEOPLE_DIRS", "on")
 	if e, _ := h.s.entry(ops[0], memory.Source{}); e.Part != "profile" {

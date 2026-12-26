@@ -125,7 +125,7 @@ func TestFactCheckSubjectsAreBehindTheSwitch(t *testing.T) {
 	if jobs := h.jobs(); len(jobs) != 0 || tables() != 0 {
 		t.Fatalf("off: %d jobs, %d tables", len(jobs), tables())
 	}
-	for _, v := range []string{"shadow", "on"} {
+	for _, v := range []string{"shadow", "fields", "on"} {
 		t.Setenv("KARMAX_MEMORY_FACTCHECK", v)
 		jobs := h.jobs()
 		if len(jobs) != 1 {

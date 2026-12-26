@@ -151,7 +151,7 @@ func (m liveModel) Propose(ctx context.Context, s Stretch) ([]Proposal, error) {
 	if memory.HowtosFromEnv() {
 		prompt = strings.Replace(prompt, "\nCONVERSATION:\n", howtoInstructions+"\nCONVERSATION:\n", 1)
 	}
-	if memory.FactCheckFromEnv() != memory.FactCheckOff {
+	if memory.FactCheckFromEnv().AsksForRecords() {
 		prompt = strings.Replace(prompt, "\n\nAnswer only JSON: ", "\n"+captureRecord+strings.TrimSuffix(memory.RecordInstructions(), "\n")+"\n\nAnswer only JSON: ", 1)
 		prompt = strings.Replace(prompt, `"subject":"…",`, `"subject":"…","subject_type":"…","kind":"…","field":"…",`, 1)
 	}

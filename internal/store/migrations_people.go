@@ -113,7 +113,8 @@ var peopleDDL = []string{
 
 var peopleReady sync.Map // *Store -> struct{}
 
-// ensurePeople creates the people tables if they are not there yet.
+// ensurePeople creates the people tables if they are not there yet, and brings
+// the keys in them up to date. The caller does not hold s.mu.
 func (s *Store) ensurePeople() error {
 	if _, ok := peopleReady.Load(s); ok {
 		return nil
@@ -127,6 +128,9 @@ func (s *Store) ensurePeople() error {
 		if _, err := s.db.Exec(out); err != nil && !s.d.Redundant(err) {
 			return err
 		}
+	}
+	if err := s.rekeyNames(); err != nil {
+		return err
 	}
 	peopleReady.Store(s, struct{}{})
 	return nil
