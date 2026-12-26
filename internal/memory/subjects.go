@@ -254,8 +254,11 @@ func (r *StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
 	}
 	p := &peopleDirs{reg: t} // not on: folders are worked out, never given
 	key, sender := store.AliasKey(name), p.sender(e.Source)
-	if bare := bareName(key); key != "" && e.Source.Person != "" && !e.Source.Operator && !t.theirs[sender] {
-		if bare == "operator" || bare == "the operator" || sender == "" && !strings.Contains(bare, " ") {
+	from := e.Source
+	from.Person = firstNonEmpty(from.Person, from.Writer)
+	writer := p.sender(from) // nobody known, for a note from a chat that does not say who wrote it
+	if bare := bareName(key); key != "" && (from.Person != "" || from.Chat != "") && !from.Operator && !from.WriterOperator && !t.theirs[writer] {
+		if bare == "operator" || bare == "the operator" || writer == "" && !strings.Contains(bare, " ") {
 			return "", false
 		}
 	}

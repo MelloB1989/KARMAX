@@ -513,7 +513,7 @@ func (s *Syncer) batch(ctx context.Context, p pending, names map[string]string, 
 		if s.cfg.Facts {
 			err = s.learn(ctx, chat, take, names, res, false)
 		} else {
-			err = s.extract(ctx, chat, lines, next.At, res)
+			err = s.extract(ctx, chat, take, lines, next.At, res)
 		}
 		if err != nil {
 			return p.cur, false, err

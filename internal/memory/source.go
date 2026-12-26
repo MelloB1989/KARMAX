@@ -42,6 +42,12 @@ type Source struct {
 	Chat         string `json:"chat,omitempty"`
 	// Person is who wrote the message.
 	Person string `json:"person,omitempty"`
+	// Writer is the other person of a direct chat a note was extracted from,
+	// and WriterOperator says the operator alone wrote what it was read from.
+	// They only help tell whom a name means (StoreSubjects.Person), decide
+	// nothing about who may read the note, and are never stored.
+	Writer         string `json:"-"`
+	WriterOperator bool   `json:"-"`
 	// Operator says the work is the operator's own: a message in their own chat,
 	// KARMAX's upkeep, or a job they set. Only code that knows may set it.
 	Operator bool `json:"operator,omitempty"`
@@ -230,7 +236,7 @@ func Narrowest(of ...Source) Source {
 		}
 		for _, f := range []struct{ a, b *string }{
 			{&out.Channel, &s.Channel}, {&out.Account, &s.Account}, {&out.Conversation, &s.Conversation}, {&out.Chat, &s.Chat},
-			{&out.Person, &s.Person}, {&out.Boundary, &s.Boundary}, {&out.MessageID, &s.MessageID}, {&out.Item, &s.Item},
+			{&out.Person, &s.Person}, {&out.Writer, &s.Writer}, {&out.Boundary, &s.Boundary}, {&out.MessageID, &s.MessageID}, {&out.Item, &s.Item},
 		} {
 			if *f.a != *f.b {
 				*f.a = ""
@@ -238,6 +244,7 @@ func Narrowest(of ...Source) Source {
 		}
 		out.Refs = slices.DeleteFunc(slices.Clone(out.Refs), func(r string) bool { return !slices.Contains(s.Refs, r) })
 		out.Operator = out.Operator && s.Operator
+		out.WriterOperator = out.WriterOperator && s.WriterOperator
 		out.Direct = out.Direct && s.Direct
 		out.At = laterOf(out.At, s.At)
 	}

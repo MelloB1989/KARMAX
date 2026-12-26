@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
@@ -174,4 +175,45 @@ func TestR12TheTableUnderManyWriters(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// A note extracted from a chat has no Person: it says at most who the other
+// person of the chat is, or that the operator wrote it.
+func TestR12AnExtractedNoteFromAStrangersChatIsNotTheOperators(t *testing.T) {
+	db, reg := subjectStore(t)
+	reg.Operator = []string{"Quinn"}
+	omar := addPerson(t, db, "Omar Haddad")
+	if err := db.LinkHandle(store.PersonHandle{PersonID: omar, Channel: "whatsapp", ID: "111@s.whatsapp.net", Verified: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 10, 30, 9, 0, 0, 0, time.UTC)
+	direct := ChatSource("whatsapp", "", "zed@s.whatsapp.net", "", "", at)
+	group := ChatSource("whatsapp", "", "1@g.us", "", "", at)
+	stranger, known, mine, mineInGroup := direct, ChatSource("whatsapp", "", "111@s.whatsapp.net", "", "", at), direct, group
+	stranger.Writer, known.Writer = "zed@s.whatsapp.net", "111@s.whatsapp.net"
+	mine.WriterOperator, mineInGroup.WriterOperator = true, true
+	for _, c := range []struct {
+		from string
+		src  Source
+		name string
+		want bool // the operator
+	}{
+		{"a chat that does not say", direct, "Quinn", false},
+		{"a chat that does not say", direct, "operator", false},
+		{"a stranger", stranger, "Quinn", false},
+		{"a stranger", stranger, "operator", false},
+		{"a group", group, "Quinn", false},
+		{"a group", group, "operator", false},
+		{"somebody known", known, "Quinn", true},
+		{"somebody known", known, "operator", false},
+		{"the operator, to a stranger", mine, "Quinn", true},
+		{"the operator, to a stranger", mine, "operator", true},
+		{"the operator, in a group", mineInGroup, "Quinn", true},
+		{"no chat", Source{}, "Quinn", true},
+	} {
+		r := recordOf(MemoryEntry{Content: "is moving to another city", Category: "relationship", Tags: []string{c.name}, Source: c.src}, reg)
+		if got := r.Subject == "person:operator"; got != c.want {
+			t.Errorf("%q from %s is %s, known %v", c.name, c.from, r.Subject, r.Known)
+		}
+	}
 }
