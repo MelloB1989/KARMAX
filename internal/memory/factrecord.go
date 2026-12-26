@@ -133,9 +133,10 @@ func recordKind(e MemoryEntry) string {
 // subjectFor resolves what a write is about to one known subject, or else a
 // topic of its own words. The name is the first tag that is about something
 // (as subjectOf picks it); a person: tag says who said it, not who it is
-// about, so it counts only for a write that names nothing, as for its folder. Two types knowing the name settle on the one the
-// category points to, or else on none; a topic is asked for last. It returns
-// the type of a known subject, or else the name that is none.
+// about, so it counts only for a write that names nothing, as for its folder.
+// Two types knowing the name settle on the one the category points to, or else
+// on none; a topic is asked for last. It returns the type of a known subject,
+// or else the name that is none.
 func subjectFor(e MemoryEntry, reg SubjectRegister) (subject, known, unresolved string) {
 	name := ""
 	for _, t := range e.Tags {
