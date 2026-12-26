@@ -491,3 +491,23 @@ func TestSearchRankBench(t *testing.T) {
 	out, _ := json.Marshal(s)
 	t.Logf("%s %s", s, out)
 }
+
+func TestAQueuedNoteIsRankedByItsFit(t *testing.T) {
+	stored := []SearchResult{
+		{Entry: MemoryEntry{ID: "facts/people/anjali.md", Content: "## 2026-01-02 — note 1\nDr. Anjali Rao is Ravi's dentist in Indiranagar."}},
+		{Entry: MemoryEntry{ID: "facts/context/day.md", Content: "## 2026-01-03 — note 1\nRavi met Deepa in Indiranagar."}},
+	}
+	queued := []SearchResult{
+		{Entry: MemoryEntry{ID: outboxID + "1", Content: "Ravi talked with Asha about the offsite today."}},
+		{Entry: MemoryEntry{ID: outboxID + "2", Content: "Ravi's new dentist is Dr. Meera Shah in Jayanagar."}},
+	}
+	q := "Who is my dentist in Jayanagar?"
+	var texts []string
+	for _, r := range append(slices.Clone(stored), queued...) {
+		texts = append(texts, r.Entry.Content)
+	}
+	got := ids(mergeByFit(fitOf(nil, q, texts), stored, queued))
+	if want := []string{outboxID + "2", "facts/people/anjali.md", "facts/context/day.md", outboxID + "1"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v: a queued note that answers better comes first, one that does not answer comes last", got, want)
+	}
+}

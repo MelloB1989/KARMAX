@@ -1801,9 +1801,11 @@ func clipText(s string, n int) string {
 	return s
 }
 
-// overlay leads a search's results with the queued facts that answer it. What
-// is queued to go has already been left out (asKnown).
-func (o *outbox) overlay(namespace, query string, topK int, res []SearchResult, opts SearchOpts) []SearchResult {
+// overlay puts the queued facts that answer a search among its results, each
+// where its fit puts it (mergeByFit): what is on its way is found at once, and
+// never ahead of a result that answers better. What is queued to go has
+// already been left out (asKnown). f is the find index, nil without one.
+func (o *outbox) overlay(namespace, query string, topK int, res []SearchResult, opts SearchOpts, f *finder) []SearchResult {
 	rows, err := o.unsaved(namespace)
 	if err != nil {
 		o.log.Warn("memory: could not read what is queued; showing what is stored", zap.Error(err))
@@ -1811,16 +1813,24 @@ func (o *outbox) overlay(namespace, query string, topK int, res []SearchResult, 
 	if len(rows) == 0 {
 		return res
 	}
+	queued := queuedEntries(rows)
+	texts := make([]string, 0, len(res)+len(queued))
+	for _, r := range res {
+		texts = append(texts, r.Entry.Content)
+	}
+	for _, e := range queued {
+		texts = append(texts, e.Content)
+	}
+	ft := fitOf(f, query, texts)
 	var fresh []SearchResult
-	for _, e := range queuedEntries(rows) {
-		score := matchScore(query, e.Content+" "+strings.Join(e.Tags, " "))
-		if score < minMatch || !tagged(e.Tags, opts) || slices.ContainsFunc(res, func(r SearchResult) bool { return strings.Contains(r.Entry.Content, e.Content) }) {
+	for _, e := range queued {
+		score, ok := ft.note(e.Content + " " + strings.Join(e.Tags, " "))
+		if !ok || !tagged(e.Tags, opts) || slices.ContainsFunc(res, func(r SearchResult) bool { return strings.Contains(r.Entry.Content, e.Content) }) {
 			continue
 		}
 		fresh = append(fresh, SearchResult{Entry: e, Score: score, Excerpt: truncate(e.Content, 200)})
 	}
-	slices.SortFunc(fresh, byScore)
-	out := append(opts.within(fresh), res...)
+	out := mergeByFit(ft, res, opts.within(fresh))
 	if topK > 0 && len(out) > topK {
 		out = out[:topK]
 	}
@@ -1850,7 +1860,7 @@ func queuedEntries(rows []row) []MemoryEntry {
 	return out
 }
 
-// minMatch is the share of a query's words a queued fact or note must hold to
+// minMatch is the share of a query's words a note must hold to
 // answer it.
 const minMatch = 0.34
 

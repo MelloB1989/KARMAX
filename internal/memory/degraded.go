@@ -102,7 +102,7 @@ func (m *Manager) askStore(ctx context.Context, query string, topK int, opts Sea
 
 func (m *Manager) withQueued(query string, topK int, res []SearchResult, opts SearchOpts) []SearchResult {
 	if out := m.remote.outboxed(); out != nil {
-		return out.overlay(m.namespace, query, topK, res, opts)
+		return out.overlay(m.namespace, query, topK, res, opts, m.find)
 	}
 	return res
 }

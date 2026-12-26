@@ -106,11 +106,28 @@ func (m *Manager) findMore(question string, results []SearchResult) []SearchResu
 		return nil
 	}
 	shown := shownIn(results)
-	skip := shown.has
+	// A note whose fact is queued to be replaced or removed is the old
+	// version: it is not found while what replaces it is on its way.
+	ob := m.remote.outboxed()
+	going := map[string]map[string]bool{}
+	skip := func(n *findNote) bool {
+		if shown.has(n) {
+			return true
+		}
+		if ob == nil {
+			return false
+		}
+		g, ok := going[n.doc]
+		if !ok {
+			g = hashesOf(plainFacts(ob.removed(m.remote.local, n.doc)))
+			going[n.doc] = g
+		}
+		return g[n.fact]
+	}
 	var picked []*findNote
 	take := func(ns ...*findNote) {
 		for _, n := range ns {
-			if n != nil && !shown.has(n) {
+			if n != nil && !skip(n) {
 				shown.add(n)
 				picked = append(picked, n)
 			}
