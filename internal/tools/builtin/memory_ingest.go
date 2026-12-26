@@ -290,7 +290,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		extra += fmt.Sprintf(" (id %s; it can already be recalled)", saved.ID)
 	}
 	if replaces != nil {
-		extra += fmt.Sprintf(" It is close to an existing memory %s: %q. If this replaces it, call memory.ingest again with the same content and replaces=%s.",
+		extra += fmt.Sprintf(" It is close to an existing memory %s: %q. If this replaces it, call memory.forget id=%s (next time, give replaces=<id> with the new fact: the old one then goes only once the new one is stored).",
 			replaces.ID, truncateStr(stripTagPrefix(replaces.Content), 100), replaces.ID)
 	}
 	switch {
