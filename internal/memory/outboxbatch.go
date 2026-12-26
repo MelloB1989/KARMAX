@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -42,6 +43,12 @@ const (
 	maxBatchBytes = 200 << 10
 	// maxForgetBytes bounds the paths of one forget, which go in its URL.
 	maxForgetBytes = 4000
+	// maxLooks is how many documents one pass looks for before it sends what
+	// is new.
+	maxLooks = 100
+	// maxWrites is how many requests in a row may write what was just said
+	// while removals wait.
+	maxWrites = 3
 	// lostShift is how much smaller a request gets each time its documents
 	// were accepted and never seen: a quarter.
 	lostShift = 2
@@ -76,6 +83,10 @@ type lane struct {
 	out   bool
 	tried int
 	run   int
+	// forgot says that the last request removed documents, and wrote is how many
+	// in a row wrote some.
+	forgot bool
+	wrote  int
 	// suspect is a request that failed when the store may have been down. Once
 	// it is up, that is halved.
 	suspect []string
@@ -86,6 +97,11 @@ type lane struct {
 	// bad are documents that failed alone while the store was up.
 	bad  map[string]bool
 	seen time.Time // when a write was last seen to have arrived
+	// after is when a document that is not there yet is looked for again: it
+	// cannot be sent before, and to read it at every pass tells nothing new.
+	after map[string]time.Time
+	// right are the rows that were seen to have arrived and are not saved yet.
+	right map[string]bool
 	// probe is when a store that shows nothing of what it took is next sent one
 	// document again, after probes of them in a row.
 	probe  time.Time
@@ -146,7 +162,7 @@ func pathsOf(items []*item) []string {
 func (o *outbox) laneOf(g *gitloomBackend, local string) *lane {
 	l := o.lanes[g.cfg.Namespace]
 	if l == nil {
-		l = &lane{group: map[string]int{}, bad: map[string]bool{}, changed: map[string]changedAnswer{}, with: map[string]int{}}
+		l = &lane{group: map[string]int{}, bad: map[string]bool{}, changed: map[string]changedAnswer{}, with: map[string]int{}, after: map[string]time.Time{}, right: map[string]bool{}}
 		o.lanes[g.cfg.Namespace] = l
 	}
 	o.byLocal[local] = l
@@ -230,6 +246,11 @@ func (o *outbox) namespace(ctx context.Context, ns string, due []store.MemoryOut
 		ok = s.send(ctx, lost[:n])
 		lost = lost[n:]
 	}
+	for _, it := range lost { // no room for these before the next request
+		if wait := s.o.held(s.l); wait > 0 && !all {
+			s.l.after[it.due.Path] = s.o.now().Add(wait)
+		}
+	}
 	return looked, s.err
 }
 
@@ -284,6 +305,22 @@ func (s *sender) arrivals(ctx context.Context, posted []store.MemoryOutboxRow) (
 	o, l := s.o, s.l
 	misses := 0
 	var later []row
+	if !s.all {
+		now := o.now()
+		posted = slices.DeleteFunc(posted, func(r store.MemoryOutboxRow) bool {
+			wait := l.after[r.Path].After(now)
+			if wait {
+				s.done[r.Path] = true
+			} else {
+				delete(l.after, r.Path)
+			}
+			return wait
+		})
+	}
+	if len(posted) > maxLooks && !s.all {
+		// The rest stays due, and what is new goes out in between.
+		posted = posted[:maxLooks]
+	}
 	for _, r := range posted {
 		s.done[r.Path] = true
 		it, err := s.read(ctx, r)
@@ -299,6 +336,9 @@ func (s *sender) arrivals(ctx context.Context, posted []store.MemoryOutboxRow) (
 		}
 		misses = 0
 		if it == nil {
+			if wait := o.held(l); wait > 0 && !s.all {
+				l.after[r.Path] = o.now().Add(wait)
+			}
 			continue
 		}
 		if it.lost > 0 && !l.seen.After(it.since) {
@@ -325,7 +365,7 @@ func (s *sender) arrivals(ctx context.Context, posted []store.MemoryOutboxRow) (
 // each time, as one of them may be why the others were lost.
 func (s *sender) lostLimit(lost []*item) int {
 	most := func(it *item) int {
-		if it.single || it.forget || s.l.out {
+		if it.single || s.l.out { // a removal of what was just read is not single
 			return 1
 		}
 		if n := s.l.with[it.due.Path]; n > 0 {
@@ -334,9 +374,13 @@ func (s *sender) lostLimit(lost []*item) int {
 		return max(1, maxBatch>>(lostShift*it.lost)) // sent before a restart
 	}
 	limit, size, n := most(lost[0]), lost[0].size, 1
+	room := maxBatchBytes
+	if lost[0].forget {
+		room = maxForgetBytes
+	}
 	for n < len(lost) {
 		limit, size = min(limit, most(lost[n])), size+lost[n].size
-		if n+1 > limit || size > maxBatchBytes {
+		if n+1 > limit || size > room || lost[n].forget != lost[0].forget {
 			break
 		}
 		n++
@@ -385,7 +429,11 @@ func (s *sender) next(pending []store.MemoryOutboxRow) (next []store.MemoryOutbo
 func (s *sender) request(ctx context.Context, rows []store.MemoryOutboxRow, one bool) (ok bool) {
 	var items []*item
 	size, misses := 0, 0
+	forgets := len(rows) > 0 && s.forgets(rows)
 	for _, r := range rows {
+		if !one && likelyForget(r) != forgets {
+			continue // it goes with its like, in the next request
+		}
 		it, err := s.read(ctx, r)
 		if !s.note(ctx, err) {
 			return false
@@ -418,6 +466,29 @@ func (s *sender) request(ctx context.Context, rows []store.MemoryOutboxRow, one 
 		}
 	}
 	return len(items) == 0 || s.send(ctx, items)
+}
+
+// forgets says whether the next request removes documents or writes them, as
+// one cannot do both: by turns, when there are both. What was just said goes
+// before removals, but not for ever.
+func (s *sender) forgets(rows []store.MemoryOutboxRow) bool {
+	first := likelyForget(rows[0])
+	live := rows[0].Priority == 0 && !first && s.l.wrote < maxWrites
+	if first == s.l.forgot && !live && slices.ContainsFunc(rows, func(r store.MemoryOutboxRow) bool { return likelyForget(r) != first }) {
+		first = !first
+	}
+	s.l.forgot = first
+	if s.l.wrote++; first {
+		s.l.wrote = 0
+	}
+	return first
+}
+
+// likelyForget reports a row that removes a whole document, as far as that
+// shows without reading the document.
+func likelyForget(r store.MemoryOutboxRow) bool {
+	v := readRows([]store.MemoryOutboxRow{r})
+	return len(v) == 1 && !v[0].adds() && !strings.Contains(v[0].entry.ID, "#")
 }
 
 // send sends documents in one request, and in smaller ones where that fails.
@@ -480,8 +551,13 @@ func (o *outbox) hold(ns string, items []*item) (still []*item, release func(), 
 		release()
 		return nil, nil, ofDB{err}
 	}
+	free, _, err := o.unheld(going(rows)) // a removal that waits is not in it.rows
+	if err != nil {
+		release()
+		return nil, nil, ofDB{err}
+	}
 	now := map[string][]string{}
-	for _, r := range going(rows) {
+	for _, r := range free {
 		now[r.Path] = append(now[r.Path], r.ID)
 	}
 	return slices.DeleteFunc(slices.Clone(items), func(it *item) bool {
@@ -697,7 +773,7 @@ func request(ctx context.Context, items []*item) error {
 	if !items[0].forget {
 		docs := make([]datedMemory, len(items))
 		for i, it := range items {
-			docs[i] = datedMemory{it.m, it.occurred}
+			docs[i] = datedMemory{it.m, it.occurred, hasEdit(it.send)}
 		}
 		return g.putAll(ctx, docs)
 	}
@@ -810,19 +886,34 @@ func (o *outbox) tellFault(err error) {
 	if text := strings.ToLower(err.Error()); status == http.StatusInsufficientStorage || strings.Contains(text, "no space left") || strings.Contains(text, "disk is full") {
 		why = "GitLoom's disk is full"
 	}
-	o.tellOnce(why)
+	o.tellTrouble(troubleDown, why)
 }
 
-func (o *outbox) tellOnce(why string) {
-	if o.notify == nil || o.wasTold() {
+// The troubles the operator is told of, each once until nothing fails: a store
+// that takes nothing (down: no write arrives, or it answers with errors), and
+// one write that does not arrive while others do (stuck). They are two
+// troubles, and knowing of one is not knowing of the other: a write stuck for
+// a day said nothing about the outage that came after it.
+const (
+	troubleDown  = "down"
+	troubleStuck = "stuck"
+)
+
+// tellTrouble tells the operator of a trouble, once until everything that failed has
+// gone, over restarts too.
+func (o *outbox) tellTrouble(trouble, why string) {
+	if o.notify == nil || o.wasTold(trouble) {
 		return
 	}
 	n, _, _, _, err := o.db.MemoryOutboxCounts()
 	if err != nil {
 		return
 	}
-	o.told = true
-	if err := o.db.KVSet(outboxKV, toldKey, why, 0); err != nil {
+	if o.told == nil {
+		o.told = map[string]bool{}
+	}
+	o.told[trouble] = true
+	if err := o.db.KVSet(outboxKV, toldKey, strings.Join(slices.Sorted(maps.Keys(o.told)), ","), 0); err != nil {
 		o.log.Warn("memory: could not note that the operator was told", zap.Error(err))
 	}
 	o.notify("Memories are waiting to be saved", fmt.Sprintf("%s. %d changes to memory are kept on this machine and go out once it takes them again.", why, n))
@@ -843,27 +934,53 @@ func (o *outbox) tellQuarantine() {
 	o.notify("A memory was not saved as it should be", "GitLoom does not keep the tags or the end it was sent for at least one memory. It is set aside on this machine and not counted as saved.")
 }
 
-// wasTold reports that the operator knows of the trouble going on.
-func (o *outbox) wasTold() bool {
+// wasTold reports that the operator knows of this trouble going on; "" asks
+// for any.
+func (o *outbox) wasTold(trouble string) bool {
 	if !o.toldRead {
-		_, told, err := o.db.KVGet(outboxKV, toldKey)
+		v, told, err := o.db.KVGet(outboxKV, toldKey)
 		if err != nil {
-			return o.told
+			return o.knows(trouble)
 		}
-		o.told, o.toldRead = o.told || told, true
+		if o.told == nil {
+			o.told = map[string]bool{}
+		}
+		if told {
+			for _, t := range strings.Split(v, ",") {
+				switch t {
+				case troubleDown, troubleStuck:
+					o.told[t] = true
+				default:
+					// Written before troubles were told apart: the text told.
+					if strings.Contains(v, "though others do") {
+						o.told[troubleStuck] = true
+					} else {
+						o.told[troubleDown] = true
+					}
+				}
+			}
+		}
+		o.toldRead = true
 	}
-	return o.told
+	return o.knows(trouble)
+}
+
+func (o *outbox) knows(trouble string) bool {
+	if trouble == "" {
+		return len(o.told) > 0
+	}
+	return o.told[trouble]
 }
 
 // tellAgain has the next trouble told, once nothing is failing any more.
 func (o *outbox) tellAgain() {
-	if o.notify == nil || !o.wasTold() {
+	if o.notify == nil || !o.wasTold("") {
 		return
 	}
 	if err := o.db.KVDelete(outboxKV, toldKey); err != nil {
 		return
 	}
-	o.told = false
+	o.told = nil
 }
 
 // outboxPace is KARMAX_MEMORY_OUTBOX_PACE.

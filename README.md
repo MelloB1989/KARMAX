@@ -341,7 +341,7 @@ Everything the orchestrator agent can do is also reachable from the `karmax` CLI
 karmax tool list                        # every live tool (built-in + memory/profile + MCP)
 karmax tool call <name> [k=v ...]       # invoke ANY tool (or --json '{...}')
 karmax memory search "<query>"          # recall long-term memory
-karmax memory add "<fact>"              # save a durable fact
+karmax memory add "<fact>"              # save a durable fact (--date 2026-03-02 for an old one)
 karmax notify "<title>" "<body>"        # push to the phone app (feed + push)
 karmax send "<target>" "<message>"      # WhatsApp/Slack via the default channel
 karmax ask "<prompt>"                   # ask the orchestrator agent itself
