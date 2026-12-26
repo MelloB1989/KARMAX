@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -98,5 +99,73 @@ func TestEachFleetHasItsOwnName(t *testing.T) {
 	}
 	if got := fleetName(netA); got != "KARMAX" {
 		t.Errorf("a broken file: %q", got)
+	}
+}
+
+func TestRefreshNameTakesTheFleetsPresentName(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FLEETD_URL", "")
+	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "none.yaml"))
+	t.Setenv("FLEETCTL_SERVER_FILE", filepath.Join(dir, "cfg", "server"))
+	code, yaml := 200, ""
+	c := &client{base: namedFleetd(t, &code, &yaml), token: "secret", tailnet: netA}
+	keepInstall(netB, []byte("client: {name: Other}"))
+	for _, s := range []struct{ yaml, want string }{
+		{"client: {name: Nyx}", "Nyx"},
+		{"404", "Nyx"},       // an error keeps it
+		{"client: [", "Nyx"}, // so does a broken answer
+		{"client: {name: Ira}", "Ira"},
+		{"", "KARMAX"}, // an empty 200 is no name
+	} {
+		yaml = s.yaml
+		if got := refreshName(context.Background(), c); got != s.want || fleetName(netA) != s.want {
+			t.Errorf("%q: %q, kept %q, want %q", s.yaml, got, fleetName(netA), s.want)
+		}
+	}
+	yaml = "client: {name: Nyx}"
+	refreshName(context.Background(), c)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	yaml = ""
+	if got := refreshName(ctx, c); got != "Nyx" {
+		t.Errorf("cut off: %q", got)
+	}
+	if got := fleetName(netB); got != "Other" {
+		t.Errorf("another fleet's name became %q", got)
+	}
+	// FLEETD_URL's fleetd is not the saved one: nothing of it is kept.
+	yaml = "client: {name: Nyx}"
+	refreshName(context.Background(), &client{base: c.base})
+	if got := fleetName(""); got != "KARMAX" {
+		t.Errorf("an unsaved fleetd's name was kept: %q", got)
+	}
+}
+
+func TestOnFleetdsHostTheNameIsCustomizeYAMLs(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FLEETD_URL", "")
+	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "fleet.yaml"))
+	t.Setenv("FLEETCTL_SERVER_FILE", filepath.Join(dir, "cfg", "server"))
+	putFile(t, filepath.Join(dir, "fleet.yaml"), "", 0o600)
+	keepInstall("", []byte("client: {name: Other}"))
+	code, yaml := 200, "client: {name: Wrong}"
+	c := &client{base: namedFleetd(t, &code, &yaml)} // loopback
+	custom := filepath.Join(dir, "customize.yaml")
+	check := func(want string) {
+		t.Helper()
+		if got := shownName(c); got != want {
+			t.Errorf("name %q, want %q", got, want)
+		}
+		if got := refreshName(context.Background(), c); got != want {
+			t.Errorf("refreshed to %q, want %q", got, want)
+		}
+	}
+	check("KARMAX")
+	putFile(t, custom, "client:\n  name: Nyx\n", 0o600)
+	check("Nyx")
+	putFile(t, custom, "client: [", 0o600)
+	check("KARMAX")
+	if got := shownName(&client{base: "http://192.0.2.10:7878", tailnet: netA}); got != "KARMAX" {
+		t.Errorf("a fleet elsewhere: %q", got)
 	}
 }

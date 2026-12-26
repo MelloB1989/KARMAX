@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -76,7 +77,7 @@ func connectCmd(args []string) error {
 	} else {
 		saveLast("")
 	}
-	b, _ := fetchInstall(u) // none: the name of a fleet connected before must not stay
+	b, _ := fetchInstall(context.Background(), u) // none: the name of a fleet connected before must not stay
 	keepInstall(on, b)
 	switch who.Scope {
 	case "guest":

@@ -67,6 +67,9 @@ type Options struct {
 	// Name is the followed fleet's own name, as custom.CleanName leaves it,
 	// asked at the start and at each change of fleet; nil: KARMAX.
 	Name func() string
+	// RefreshName asks the followed fleet for its name and is what it is now;
+	// run in the background, once a fleet, when it has answered. nil: never.
+	RefreshName func(ctx context.Context) string
 }
 
 // FleetChoice is a saved fleet, as the picker lists it.
