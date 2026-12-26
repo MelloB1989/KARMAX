@@ -53,6 +53,8 @@ type Box interface {
 	Interrupt(ctx context.Context) error
 	// Keys presses keys in the agent's pane: a dialog's answer.
 	Keys(ctx context.Context, keys ...string) error
+	// Taken says why the pane is a person's just now (attached, a draft), "" when it is not.
+	Taken(ctx context.Context) (string, error)
 	// AckOutbox removes queued messages from the container's outbox.
 	AckOutbox(ctx context.Context, files []string) error
 	// KillSessionProcs ends what a session left running, once it is gone.
@@ -461,12 +463,17 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 		next = old
 	}
 	next.RecordedAt = now
+	if o.Attached {
+		next.AttachedAt = now
+	}
 	if next.SessionID != old.SessionID {
 		next.Model, next.ModelID = "", "" // another session's: this one's is known once its status line is drawn
 	}
 	if s := o.Status; s != nil && (s.SessionID == "" || s.SessionID == next.SessionID) {
 		if m := firstNonEmpty(s.Model.DisplayName, s.Model.ID); m != "" {
+			was := next.ModelID
 			next.Model, next.ModelID = m, s.Model.ID
+			next = f.pickedByHand(name, next, was, now)
 		}
 		if o.ContainerUp {
 			next = f.applyModel(ctx, name, b, next, next.Model != "", idleSession(next), now)

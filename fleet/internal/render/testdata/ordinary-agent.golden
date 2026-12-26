@@ -29,6 +29,7 @@ FLEET_CODE: /home/op/code
 FLEET_GITHUB_OWNERS: example-org
 FLEET_GITHUB_SSH_ALIASES: gh-work
 FLEET_HOST: kali
+FLEET_MODEL: opus
 FLEET_NAME: agent-01
 FLEET_SLOTS: "2"
 FLEETD_URL: http://host.docker.internal:7879

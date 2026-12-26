@@ -149,7 +149,7 @@ reports and questions to it are filed under the task, and wait/inbox read them.
   restore <archive-id> [--agent <name>]
   enable <agent>                      after fixing a disabled subscription
   model <agent> [<model>|--reset]     show the model an agent is set to run (default, override, live); with a
-                                      model (sonnet, opus, haiku or a full id) set a persistent override that
+                                      model (sonnet, opus, haiku, fable or a full id) set a persistent override that
                                       survives fleetd restarts; --reset clears it. run --model M gives one task's
                                       session that model, and the agent goes back when the task closes
 

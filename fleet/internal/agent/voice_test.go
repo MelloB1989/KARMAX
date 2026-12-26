@@ -25,7 +25,7 @@ func TestShippedSettingsKeepTheVoice(t *testing.T) {
 	if s.AwaySummary == nil || *s.AwaySummary {
 		t.Error("awaySummaryEnabled is not false: Claude Code writes an English recap after a turn")
 	}
-	for _, ev := range []string{"Stop", "UserPromptSubmit"} {
+	for _, ev := range []string{"Stop", "UserPromptSubmit", "SessionEnd"} {
 		n := 0
 		for _, h := range s.Hooks[ev][0].Hooks {
 			if h.Command == "/opt/fleet/voice.sh" {
@@ -78,6 +78,34 @@ func TestTheVoiceHookRemindsOnceAfterAnEnglishLastMessage(t *testing.T) {
 		if again := run("UserPromptSubmit", "s1", ""); again != "" {
 			t.Errorf("reminded twice after %q", text)
 		}
+	}
+
+	// Sessions that never get another prompt leave nothing behind.
+	marks := func() (n int) {
+		_ = filepath.WalkDir(filepath.Join(home, ".claude"), func(_ string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				n++
+			}
+			return nil
+		})
+		return n
+	}
+	for _, sid := range []string{"e1", "e2", "e3"} {
+		run("Stop", sid, english) // killed: no SessionEnd
+	}
+	if n := marks(); n != 1 {
+		t.Errorf("%d files after three killed sessions, want the last one's alone", n)
+	}
+	run("Stop", "e4", english)
+	run("SessionEnd", "e4", "")
+	if n := marks(); n != 0 {
+		t.Errorf("%d files after the session ended, want none", n)
+	}
+	// Each slot has its own.
+	run("Stop", "k1", english)
+	run("Stop", "k2", "事畢。", "FLEET_SLOT=2")
+	if out := run("UserPromptSubmit", "k1", ""); out == "" {
+		t.Error("slot 2's turn took slot 1's mark")
 	}
 
 	// Another session's, a lead's, a sandbox's and one switched to normal mode.

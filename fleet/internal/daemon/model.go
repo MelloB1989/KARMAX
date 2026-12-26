@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,19 +10,16 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
 // modelFamilies are the aliases Claude Code takes for /model and --model.
-var modelFamilies = []string{"sonnet", "opus", "haiku"}
+var modelFamilies = []string{"sonnet", "opus", "haiku", "fable"}
 
 // modelPins are the versions the image pins the aliases to (ANTHROPIC_DEFAULT_*_MODEL in packaging/fleet/home/settings.json;
 // a test keeps the two the same). An alias that is not pinned means any version of its family.
 var modelPins = map[string]string{"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6"}
-
-// defaultModel is what an agent runs when neither an override nor fleet.yaml names a model. agent-run starts a session on
-// the same one.
-const defaultModel = "opus"
 
 var (
 	modelDate    = regexp.MustCompile(`-\d{8}$`)
@@ -83,11 +81,14 @@ func names(text, want string) (exact, bare, other bool) {
 var modelID = regexp.MustCompile(`^[a-z0-9][a-z0-9.\-]*(\[[0-9a-z]+\])?$`)
 
 // NormalizeModel checks a model name the operator gave: sonnet, opus,
-// haiku or a full id. Aliases are lowercased.
+// haiku, fable or a full id in one of these families. fleetd could not tell
+// from the status line whether any other (opusplan, best) took. Aliases are
+// lowercased.
 func NormalizeModel(s string) (string, error) {
 	m := strings.ToLower(strings.TrimSpace(s))
-	if !modelID.MatchString(m) {
-		return "", fmt.Errorf("%w: model %q: want sonnet, opus, haiku or a full model id", ErrBadInput, s)
+	fam := family(m)
+	if !modelID.MatchString(m) || fam == "" || (bareModel(m) != fam && !strings.Contains(m, "claude-")) {
+		return "", fmt.Errorf("%w: model %q: want sonnet, opus, haiku, fable or a full model id", ErrBadInput, s)
 	}
 	return m, nil
 }
@@ -137,13 +138,21 @@ func modelIs(want, id, display string) bool {
 const modelAskGrace = 2 * time.Minute
 
 // modelAskAgain is how long after an ask that did not take an idle session is
-// asked again.
-const modelAskAgain = 10 * time.Minute
+// asked again, and modelAskMax how often it is asked before it is left at that
+// and you are told.
+const (
+	modelAskAgain = 10 * time.Minute
+	modelAskMax   = 3
+)
+
+// handsAway is how long after a person was last seen at the pane a change of
+// model still counts as theirs: the status line may show it a tick late.
+const handsAway = 2 * time.Minute
 
 // ModelReply is fleetctl model's answer.
 type ModelReply struct {
 	Agent string `json:"agent"`
-	// Default is the model in fleet.yaml, else defaultModel, Override the one set with
+	// Default is the model in fleet.yaml, else config.BuiltInModel, Override the one set with
 	// fleetctl model, Task the open task's (run --model).
 	Default  string `json:"default,omitempty"`
 	Override string `json:"override,omitempty"`
@@ -155,9 +164,10 @@ type ModelReply struct {
 }
 
 // wantedModel is the model an agent's session should run: its open task's,
-// else its override, else the fleet.yaml default, else defaultModel.
+// else its override, else the fleet.yaml default, else the built-in one its models: list allows.
 func (f *Fleet) wantedModel(name string, st reconcile.State) ModelReply {
-	r := ModelReply{Agent: name, Default: firstNonEmpty(f.worker(name).Model, defaultModel), Live: st.Model}
+	w := f.worker(name)
+	r := ModelReply{Agent: name, Default: firstNonEmpty(w.Model, config.BuiltInModel(w.Models)), Live: st.Model}
 	var err error
 	if r.Override, err = f.db.ModelOverride(name); err != nil {
 		f.Log("ledger: model override of %s: %v", name, err)
@@ -199,54 +209,96 @@ func (f *Fleet) SetModel(name, model string, now time.Time) error {
 	return nil
 }
 
+// pickedByHand notes that the session went from model was to one that is not wanted while a person was at its pane.
+func (f *Fleet) pickedByHand(name string, st reconcile.State, was string, now time.Time) reconcile.State {
+	if was == "" || was == st.ModelID || st.AttachedAt.IsZero() || now.Sub(st.AttachedAt) > handsAway {
+		return st
+	}
+	st.ModelHand, st.ModelHandSession, st.ModelHandWant = "", "", ""
+	if want := f.wantedModel(name, st).Wanted; !modelIs(want, st.ModelID, st.Model) {
+		st.ModelHand, st.ModelHandSession, st.ModelHandWant = st.ModelID, st.SessionID, want
+	}
+	return st
+}
+
+// byHand says the session runs a model a person picked there, and what is wanted has not changed since.
+func byHand(st reconcile.State, want string) bool {
+	return st.ModelHand != "" && st.ModelHand == st.ModelID && st.ModelHandSession == st.SessionID && st.ModelHandWant == want
+}
+
 // applyModel types /model into an idle session whose model is not the one
 // wanted, once per change (and once more in each fresh session or process),
-// and again when the session left that model or did not take it for modelAskAgain.
-// It returns the state to keep. A session that was asked and still shows
-// another model after modelAskGrace is alerted once.
+// and again, up to modelAskMax times, when it did not take for modelAskAgain;
+// then it alerts once. A model a person picked at the pane stays, and nothing
+// is typed while a person is at it. It returns the state to keep.
 func (f *Fleet) applyModel(ctx context.Context, name string, b Box, st reconcile.State, status bool, idle bool, now time.Time) reconcile.State {
-	if st.SessionID == "" || st.Done {
-		return st
+	if st.SessionID == "" || st.Done || !status {
+		return st // or the live model is not known yet: no status line from this session
 	}
 	want := f.wantedModel(name, st).Wanted
 	key := st.SessionID + "/" + st.Proc
-	if want == "" || (status && modelIs(want, st.ModelID, st.Model)) {
-		if status && want != "" {
-			delete(st.Alerted, "model")
-			st.ModelAsked, st.ModelAskedKey = "", "" // it took: should it run another later, that is a new ask
-		}
+	if modelIs(want, st.ModelID, st.Model) {
+		delete(st.Alerted, "model")
+		delete(st.Alerted, "model_draft")
+		st.ModelAsked, st.ModelAskedKey, st.ModelAsks, st.ModelTook = "", "", 0, false // should it run another later, that is a new ask
 		return st
 	}
-	if !status {
-		return st // the live model is not known yet: no status line from this session
+	if byHand(st, want) {
+		return st
 	}
-	if st.ModelAsked == want && st.ModelAskedKey == key && !(idle && now.Sub(st.ModelAskedAt) >= modelAskAgain) {
-		f.answerSwitch(ctx, name, b)
-		if now.Sub(st.ModelAskedAt) >= modelAskGrace && !st.Alerted["model"] && f.notify != nil {
-			if st.Alerted == nil {
-				st.Alerted = map[string]bool{}
-			}
-			st.Alerted["model"] = true
-			text := fmt.Sprintf("%s was asked for %s and still shows %s", name, want, st.Model)
-			if f.firstAlert(text, now) {
-				if err := f.notify.Notify(ctx, text); err != nil {
-					f.Log("alert %s: %v", name, err)
-				}
-			}
-			f.event(name, "fleet.alert", "", map[string]string{"text": text})
+	asked := st.ModelAsked == want && st.ModelAskedKey == key
+	if asked && (st.ModelAsks >= modelAskMax || !idle || now.Sub(st.ModelAskedAt) < modelAskAgain) {
+		if !st.AttachedAt.Equal(now) { // else the dialog is that person's to answer
+			f.answerSwitch(ctx, name, b)
+		}
+		if st.ModelAsks >= modelAskMax && now.Sub(st.ModelAskedAt) >= modelAskGrace {
+			f.modelAlert(ctx, name, &st, "model", fmt.Sprintf("%s was asked for %s and still shows %s", name, want, st.Model), now)
 		}
 		return st
 	}
 	if !idle {
 		return st // never mid-turn
 	}
+	why, err := b.Taken(ctx)
+	if err != nil {
+		f.Log("model %s: %v", name, err)
+		return st
+	}
+	if why != "" {
+		if !st.AttachedAt.Equal(now) { // nobody is there to send the draft or see the model
+			f.modelAlert(ctx, name, &st, "model_draft", fmt.Sprintf("%s shows %s and not %s: %s, so fleetd types no /model", name, st.Model, want, why), now)
+		}
+		return st
+	}
 	if err := b.Prompt(ctx, "/model "+want); err != nil {
 		f.Log("model %s: %v", name, err)
 		return st // asked again next tick
 	}
 	f.event(name, "fleet.model", st.SessionID, map[string]string{"model": want, "was": st.Model})
-	st.ModelAsked, st.ModelAskedKey, st.ModelAskedAt = want, key, now
+	if !asked {
+		st.ModelAsks = 0
+		delete(st.Alerted, "model")
+	}
+	st.ModelAsked, st.ModelAskedKey, st.ModelAskedAt, st.ModelTook = want, key, now, false
+	st.ModelAsks++
 	return st
+}
+
+// modelAlert tells you once of a model that is not the one wanted, until it is.
+func (f *Fleet) modelAlert(ctx context.Context, name string, st *reconcile.State, kind, text string, now time.Time) {
+	if st.Alerted[kind] || f.notify == nil {
+		return
+	}
+	if st.Alerted == nil {
+		st.Alerted = map[string]bool{}
+	}
+	st.Alerted[kind] = true
+	if f.firstAlert(text, now) {
+		if err := f.notify.Notify(ctx, text); err != nil {
+			f.Log("alert %s: %v", name, err)
+		}
+	}
+	f.event(name, "fleet.alert", "", map[string]string{"text": text})
 }
 
 // setModelNow switches a session to its task's model before the brief goes in, so the task starts on it, and waits
@@ -260,6 +312,10 @@ func (f *Fleet) setModelNow(ctx context.Context, name, undone string) error {
 	if want == "" || (st.SessionID != "" && modelIs(want, st.ModelID, st.Model)) {
 		return nil
 	}
+	key := st.SessionID + "/" + st.Proc
+	if st.SessionID != "" && st.ModelTook && st.ModelAsked == want && st.ModelAskedKey == key && time.Since(st.ModelAskedAt) < modelAskGrace {
+		return nil // switched a moment ago: the status line has yet to show it
+	}
 	if err := f.switchModel(ctx, f.box(name), want); err != nil {
 		if text := name + "'s pane shows a model switch dialog fleetd does not know; it pressed nothing, and " + undone; errors.Is(err, errUnknownDialog) && f.firstAlert(text, time.Now()) {
 			f.alert(ctx, name, text)
@@ -267,7 +323,8 @@ func (f *Fleet) setModelNow(ctx context.Context, name, undone string) error {
 		return fmt.Errorf("model %s for %s: %w", want, name, err)
 	}
 	f.event(name, "fleet.model", st.SessionID, map[string]string{"model": want, "was": st.Model})
-	st.ModelAsked, st.ModelAskedKey, st.ModelAskedAt = want, st.SessionID+"/"+st.Proc, time.Now()
+	st.ModelAsked, st.ModelAskedKey, st.ModelAskedAt, st.ModelAsks, st.ModelTook = want, key, time.Now(), 1, true
+	st.ModelHand, st.ModelHandSession, st.ModelHandWant = "", "", ""
 	f.setState(st)
 	return nil
 }
@@ -278,9 +335,18 @@ func idleSession(st reconcile.State) bool {
 }
 
 // modelForFollowup switches an idle session before a follow-up starts its next turn. A follow-up is not lost to a switch
-// that fails: that is logged, and the tick asks again and alerts.
+// that fails: that is logged, and the tick asks again and alerts. Nor does it wait for a person to leave the pane, or
+// undo the model they picked there.
 func (f *Fleet) modelForFollowup(ctx context.Context, name string) {
-	if st := f.State(name); st.SessionID == "" || st.Done || !idleSession(st) || f.unable(name) != nil || f.parkedTask(name) != "" {
+	st := f.State(name)
+	if st.SessionID == "" || st.Done || !idleSession(st) || f.unable(name) != nil || f.parkedTask(name) != "" {
+		return
+	}
+	if want := f.wantedModel(name, st).Wanted; modelIs(want, st.ModelID, st.Model) || byHand(st, want) {
+		return
+	}
+	if why, err := f.box(name).Taken(ctx); err != nil || why != "" {
+		f.Log("follow-up: the model of %s stays: %s", name, cmp.Or(why, fmt.Sprint(err)))
 		return
 	}
 	if err := f.setModelNow(ctx, name, "its follow-up went in on the model it had"); err != nil {
@@ -380,7 +446,7 @@ func noSession(err error) bool {
 func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
 	start := time.Now()
 	deadline := start.Add(f.modelWait)
-	typed, answered := false, 0
+	typed, answered, taken := false, 0, ""
 	for {
 		screen, err := b.Peek(ctx, 40)
 		switch {
@@ -406,6 +472,12 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
 				}
 			}
 		case !typed && inputBox(screen):
+			if taken, err = b.Taken(ctx); err != nil {
+				return err
+			}
+			if taken != "" {
+				break // it may be free again before the deadline
+			}
 			err := b.Prompt(ctx, "/model "+want)
 			if err != nil && !errors.Is(err, agent.ErrDialog) {
 				return err
@@ -415,6 +487,9 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
+			if taken != "" {
+				return fmt.Errorf("%s, so /model was not typed", taken)
+			}
 			return fmt.Errorf("the screen did not show the switch in %s", f.modelWait)
 		}
 		select {

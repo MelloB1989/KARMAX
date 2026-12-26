@@ -78,18 +78,24 @@ func TestTheModelPromptIsSentOnlyWhenIdleAndDifferentAndOncePerChange(t *testing
 	}
 }
 
-func TestAnAskThatDoesNotTakeAlertsOnce(t *testing.T) {
+func TestAnAskThatDoesNotTakeAlertsOnceAfterThreeTries(t *testing.T) {
 	t.Parallel()
 	f, boxes, out := newFleet(t)
 	ctx := context.Background()
 	b := boxes["agent-03"]
 	live(b, "agent-03", "claude-sonnet-5-5", "Sonnet 5.5")
 	_ = f.SetModel("agent-03", "opus", t0)
-	f.Tick(ctx, t0)
-	f.Tick(ctx, t0.Add(modelAskGrace+time.Second))
-	f.Tick(ctx, t0.Add(modelAskGrace+time.Minute))
-	if len(out.alerts) != 1 || !strings.Contains(out.alerts[0], "still shows") {
-		t.Fatalf("alerts = %q", out.alerts)
+	for at := time.Duration(0); at < 2*modelAskAgain+modelAskGrace; at += time.Minute {
+		f.Tick(ctx, t0.Add(at))
+	}
+	if got := modelPrompts(b); len(got) != modelAskMax || len(out.alerts) != 0 {
+		t.Fatalf("prompts %q, alerts %q before the last try had its time", got, out.alerts)
+	}
+	for at := 2*modelAskAgain + modelAskGrace; at < 8*modelAskAgain; at += time.Minute {
+		f.Tick(ctx, t0.Add(at))
+	}
+	if got := modelPrompts(b); len(got) != modelAskMax || len(out.alerts) != 1 || !strings.Contains(out.alerts[0], "still shows") {
+		t.Fatalf("prompts %q, alerts %q; want %d prompts and one alert", got, out.alerts, modelAskMax)
 	}
 }
 

@@ -58,6 +58,7 @@ type box struct {
 	model, open string
 	dialog      bool
 	starting    int
+	taken       string // what Taken answers
 	// screen, when set, is all the pane shows; the first gone looks find no session, as just after a rotate.
 	screen string
 	gone   int
@@ -122,6 +123,11 @@ func (b *box) Peek(_ context.Context, n int) (string, error) {
 		return "screen", nil
 	}
 	return "screen\n──────\n> \n──────\n  " + b.model + "\n", nil
+}
+func (b *box) Taken(context.Context) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.taken, nil
 }
 func (b *box) Keys(_ context.Context, keys ...string) error {
 	b.log("keys " + strings.Join(keys, " "))

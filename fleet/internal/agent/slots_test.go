@@ -265,9 +265,10 @@ exec sleep 300
 		}
 	}
 
-	// No model in fleet.yaml: the fleet's default is named all the same, for settings.json may hold a task's /model.
-	if got := started("1")["args"]; !strings.HasSuffix(got, " --model opus") {
-		t.Errorf("slot 1 started with %q, want --model opus", got)
+	// No FLEET_MODEL (fleetd renders one always): the model every plan has is named all the same, for settings.json may hold
+	// a task's /model.
+	if got := started("1")["args"]; !strings.HasSuffix(got, " --model sonnet") {
+		t.Errorf("slot 1 started with %q, want --model sonnet", got)
 	}
 	// A resumed session keeps the model its status line showed last.
 	if err := os.WriteFile(filepath.Join(l.home, ".claude", "fleet", "slot-2", "status.json"),
