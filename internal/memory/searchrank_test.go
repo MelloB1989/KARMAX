@@ -169,7 +169,7 @@ func rankFiller(rng *rand.Rand) string {
 	case 4:
 		return fmt.Sprintf("%s is the %s at %s; Ravi knows %s from %s.", p, pick(rankRoles), proj, q, pick(rankPlaces))
 	case 5:
-		return fmt.Sprintf("Ravi asked %s why the %s %s slipped; %s said the review took longer.", p, proj, topic, q)
+		return fmt.Sprintf("Ravi asked %s why the %s %s slipped; %s said the review took much longer.", p, proj, topic, q)
 	case 6:
 		return fmt.Sprintf("Ravi ne %s ko %s %s ke baare mein bataya.", p, proj, topic)
 	case 7:
@@ -185,21 +185,21 @@ func rankFiller(rng *rand.Rand) string {
 // something else, it shares a word with one of the questions, as the day's
 // notes do with what is asked about that day.
 func rankChatter(rng *rand.Rand) string {
-	// A word of an English question that is not the operator's name: a note
-	// of the day is not about "ka" or "mera".
-	var words []string
-	for len(words) == 0 {
+	// The topic of an English question, its longest word that is not the
+	// operator's name: a note of the day is about "music", not "like", "ka"
+	// or "mera".
+	w := ""
+	for w == "" {
 		q := rankQuestions[rng.IntN(len(rankQuestions))].q
 		if !slices.Contains([]string{"What", "Who", "When", "Why", "How", "Which"}, strings.Fields(q)[0]) {
 			continue
 		}
-		for _, w := range findWords(q) {
-			if !strings.Contains(strings.ToLower(rankOperator), w) {
-				words = append(words, w)
+		for _, x := range findWords(q) {
+			if !strings.Contains(strings.ToLower(rankOperator), x) && len(x) > len(w) {
+				w = x
 			}
 		}
 	}
-	w := words[rng.IntN(len(words))]
 	p := rankPeople[rng.IntN(len(rankPeople))]
 	switch rng.IntN(3) {
 	case 0:
@@ -468,6 +468,11 @@ func runRankBench(t *testing.T) (rankScore, []string) {
 		}
 		if len(got.Results) > 0 && noise(got.Results[0]) {
 			s.queuedFirst++
+		}
+		if os.Getenv("KARMAX_SEARCHRANK_DEBUG") == q.q {
+			for i, x := range got.Results {
+				t.Logf("all %d %s %.80q", i, x.Entry.ID, x.Entry.Content)
+			}
 		}
 		if at > 0 && slices.ContainsFunc(got.Results[:at], noise) {
 			s.queuedAbove++
