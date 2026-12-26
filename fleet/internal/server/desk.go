@@ -67,6 +67,8 @@ func deskOf(ops Ops) DeskOps {
 			ops = w.Ops
 		case withKarmaxNotes:
 			ops = w.Ops
+		case withAccess:
+			ops = w.Ops
 		default:
 			return nil
 		}

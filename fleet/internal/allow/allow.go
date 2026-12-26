@@ -1,0 +1,326 @@
+// Package allow is what a group of customize.yaml can be given: one table of
+// every API, the routes behind each and the limits each understands. fleetd's
+// tailnet listener asks it for every route; a route that is not in the table
+// is closed to groups.
+package allow
+
+import (
+	"fmt"
+	"net/http"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// The APIs a group can be given.
+const (
+	ChatView    = "chat.view"
+	ChatCreate  = "chat.create"
+	ChatSend    = "chat.send"
+	ChatDelete  = "chat.delete"
+	AgentsChat  = "agents.chat"
+	AgentsView  = "agents.view"
+	QuotaView   = "quota.view"
+	TasksView   = "tasks.view"
+	TasksRun    = "tasks.run"
+	TasksFollow = "tasks.follow"
+	TasksCancel = "tasks.cancel"
+	Projects    = "projects.view"
+	FilesGet    = "files.get"
+)
+
+// The limits an entry can set.
+const (
+	Profiles = "profiles" // names or globs of profiles
+	Agents   = "agents"   // names or globs of agents
+	Repos    = "repos"    // names or globs of repos
+	Models   = "models"   // names or globs of models
+	ProjectN = "projects" // names or globs of projects
+	Files    = "files"    // names of file folders
+	Sessions = "sessions" // own | all
+	Tasks    = "tasks"    // own | all
+	Open     = "open"     // how many at once, per login
+	Day      = "day"      // how many new ones in 24 hours, per login
+	TurnsDay = "turns"    // how many answers of an agent in 24 hours, per login
+	Trusted  = "trusted"  // true: the agents need not be sandboxes
+)
+
+// Defaults of an entry's counts.
+const (
+	DefaultOpen = 2
+	DefaultDay  = 20
+	// DefaultTurns is the answers of a day: a chat may go on, but not for the whole of an account's quota.
+	DefaultTurns = 150
+)
+
+// API is one row of the table.
+type API struct {
+	Name  string
+	About string
+	// Routes are the patterns it opens, as fleetd's mux has them.
+	Routes []string
+	// Limits an entry may set, and the ones of them it must.
+	Limits []string
+	Needs  []string
+	// Access: given with a group's access: list, with the group's own dirs,
+	// sessions, user and as_operator; every other API with allow:.
+	Access bool
+}
+
+const (
+	chats    = "/v1/chat/sessions"
+	chatOne  = chats + "/{id}"
+	chatMsgs = chatOne + "/messages"
+)
+
+// Table is every API a group can be given.
+var Table = []API{
+	{Name: ChatView, Access: true, About: "list and read chat sessions on fleetd's host",
+		Routes: []string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs}},
+	{Name: ChatCreate, Access: true, About: "start a chat session on fleetd's host", Routes: []string{"POST " + chats}},
+	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: []string{"POST " + chatMsgs}},
+	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
+	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
+		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "GET " + chatMsgs, "POST " + chatMsgs},
+		Limits: []string{Profiles, Sessions, Open, Day, TurnsDay}, Needs: []string{Profiles}},
+	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
+		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},
+	{Name: QuotaView, About: "the quota of the agents' accounts", Routes: []string{"GET /v1/quota"}, Limits: []string{Agents}},
+	{Name: TasksView, About: "one's own tasks, with their texts and results; with tasks: all, also that others' are there, without a word of them",
+		Routes: []string{"GET /v1/tasks", "GET /v1/tasks/{id}", "GET /v1/wait"}, Limits: []string{Tasks, Repos}},
+	{Name: TasksRun, About: "give an agent a task", Routes: []string{"POST /v1/run"},
+		Limits: []string{Agents, Repos, Models, Open, Day, Trusted}, Needs: []string{Agents, Repos}},
+	{Name: TasksFollow, About: "write to one's own open task: a follow-up or an answer",
+		Routes: []string{"POST /v1/tasks/{id}/followup", "POST /v1/tasks/{id}/answer"}},
+	{Name: TasksCancel, About: "cancel one's own task", Routes: []string{"POST /v1/tasks/{id}/cancel"}},
+	{Name: Projects, About: "projects and their plans' progress, without briefs",
+		Routes: []string{"GET /v1/projects", "GET /v1/projects/{id}"}, Limits: []string{ProjectN}, Needs: []string{ProjectN}},
+	{Name: FilesGet, About: "download from a folder of files:", Limits: []string{Files}, Needs: []string{Files}},
+}
+
+// Always is what every member of a group may ask: who they are.
+const Always = "GET /v1/whoami"
+
+// Find is the API of a name.
+func Find(name string) (API, bool) {
+	i := slices.IndexFunc(Table, func(a API) bool { return a.Name == name })
+	if i < 0 {
+		return API{}, false
+	}
+	return Table[i], true
+}
+
+// Names are the APIs given with allow:, or with access:.
+func Names(access bool) (out []string) {
+	for _, a := range Table {
+		if a.Access == access {
+			out = append(out, a.Name)
+		}
+	}
+	return out
+}
+
+// Opens says any of the named APIs opens a route's pattern.
+func Opens(pattern string, given func(api string) bool) bool {
+	return slices.ContainsFunc(Table, func(a API) bool { return slices.Contains(a.Routes, pattern) && given(a.Name) })
+}
+
+// For is the APIs a route's pattern is part of.
+func For(pattern string) (out []string) {
+	for _, a := range Table {
+		if slices.Contains(a.Routes, pattern) {
+			out = append(out, a.Name)
+		}
+	}
+	return out
+}
+
+var routes = func() *http.ServeMux {
+	mux, seen := http.NewServeMux(), map[string]bool{Always: true}
+	mux.Handle(Always, http.NotFoundHandler())
+	for _, a := range Table {
+		for _, r := range a.Routes {
+			if !seen[r] {
+				seen[r] = true
+				mux.Handle(r, http.NotFoundHandler())
+			}
+		}
+	}
+	return mux
+}()
+
+// Pattern is the route of the table a request asks for, "" for one that is
+// closed to groups.
+func Pattern(r *http.Request) string {
+	_, p := routes.Handler(r)
+	return p
+}
+
+// InTable says a mux's pattern is one a group can be given.
+func InTable(pattern string) bool {
+	return Opens(pattern, func(string) bool { return true })
+}
+
+// Rule is one entry of a group's allow: list.
+type Rule struct {
+	API      string   `yaml:"api"`
+	Profiles []string `yaml:"profiles,omitempty"`
+	Agents   []string `yaml:"agents,omitempty"`
+	Repos    []string `yaml:"repos,omitempty"`
+	Models   []string `yaml:"models,omitempty"`
+	Projects []string `yaml:"projects,omitempty"`
+	Files    []string `yaml:"files,omitempty"`
+	Sessions string   `yaml:"sessions,omitempty"`
+	Tasks    string   `yaml:"tasks,omitempty"`
+	Open     int      `yaml:"open,omitempty"`
+	Day      int      `yaml:"day,omitempty"`
+	Turns    int      `yaml:"turns,omitempty"`
+	Trusted  bool     `yaml:"trusted,omitempty"`
+
+	Line int `yaml:"-"` // in customize.yaml
+}
+
+// All says the entry covers everybody's, not only one's own.
+func (r Rule) All() bool { return r.Sessions == "all" || r.Tasks == "all" }
+
+// MaxOpen, MaxDay and MaxTurns are the entry's counts.
+func (r Rule) MaxOpen() int  { return orDefault(r.Open, DefaultOpen) }
+func (r Rule) MaxDay() int   { return orDefault(r.Day, DefaultDay) }
+func (r Rule) MaxTurns() int { return orDefault(r.Turns, DefaultTurns) }
+
+func orDefault(n, def int) int {
+	if n == 0 {
+		return def
+	}
+	return n
+}
+
+// Has says a list limit takes a name: by one of its globs, or because the
+// entry does not set it. A * takes a / too.
+func Has(list []string, name string) bool {
+	if list == nil {
+		return true
+	}
+	return name != "" && slices.ContainsFunc(list, func(p string) bool {
+		if p == "*" {
+			return true
+		}
+		ok, err := path.Match(p, name)
+		return ok && err == nil
+	})
+}
+
+// Limited is the entry's limits in words, defaults too.
+func (r Rule) Limited() string {
+	a, _ := Find(r.API)
+	var out []string
+	for _, l := range a.Limits {
+		switch l {
+		case Profiles, Agents, Repos, Models, ProjectN, Files:
+			if v := r.list(l); v != nil {
+				out = append(out, l+": "+strings.Join(v, ", "))
+			}
+		case Sessions, Tasks:
+			v := "own"
+			if r.All() {
+				v = "all"
+			}
+			out = append(out, l+": "+v)
+		case Open:
+			out = append(out, l+": "+strconv.Itoa(r.MaxOpen()))
+		case Day:
+			out = append(out, l+": "+strconv.Itoa(r.MaxDay()))
+		case TurnsDay:
+			out = append(out, l+": "+strconv.Itoa(r.MaxTurns()))
+		case Trusted:
+			if r.Trusted {
+				out = append(out, "trusted: true")
+			}
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
+func (r Rule) list(limit string) []string {
+	switch limit {
+	case Profiles:
+		return r.Profiles
+	case Agents:
+		return r.Agents
+	case Repos:
+		return r.Repos
+	case Models:
+		return r.Models
+	case ProjectN:
+		return r.Projects
+	case Files:
+		return r.Files
+	}
+	return nil
+}
+
+// Check is what is wrong with the entry; set are the keys it writes, whatever
+// their value: a limit that is there and empty is an error, not "no limit".
+func (r Rule) Check(set []string) (errs []error) {
+	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	a, ok := Find(r.API)
+	switch {
+	case !ok:
+		bad("api %q: want one of %s", r.API, strings.Join(Names(false), ", "))
+		return errs
+	case a.Access:
+		bad("api %q is given with the group's access:, not with allow:", r.API)
+		return errs
+	}
+	for _, k := range set {
+		if k != "api" && !slices.Contains(a.Limits, k) {
+			bad("%s does not understand %s: it takes %s", r.API, k, orNone(a.Limits))
+		}
+	}
+	for _, l := range a.Limits {
+		if !slices.Contains(set, l) {
+			if slices.Contains(a.Needs, l) {
+				bad("%s needs %s", r.API, l)
+			}
+			continue
+		}
+		switch l {
+		case Sessions, Tasks:
+			if v := r.Sessions + r.Tasks; v != "own" && v != "all" {
+				bad("%s %q: want own or all", l, v)
+			}
+		case Open:
+			if r.Open < 1 {
+				bad("open: want 1 or more")
+			}
+		case Day:
+			if r.Day < 1 {
+				bad("day: want 1 or more")
+			}
+		case TurnsDay:
+			if r.Turns < 1 {
+				bad("turns: want 1 or more")
+			}
+		case Trusted:
+		default:
+			v := r.list(l)
+			if len(v) == 0 {
+				bad("%s is empty: it would allow none; name some, or leave the entry out", l)
+			}
+			for _, p := range v {
+				if _, err := path.Match(p, ""); err != nil || strings.TrimSpace(p) == "" {
+					bad("%s: %q is no name or pattern", l, p)
+				}
+			}
+		}
+	}
+	return errs
+}
+
+func orNone(l []string) string {
+	if len(l) == 0 {
+		return "no limits"
+	}
+	return strings.Join(l, ", ")
+}

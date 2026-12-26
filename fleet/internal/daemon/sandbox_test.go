@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,6 +127,7 @@ type probeBox struct {
 	*box
 	mu    sync.Mutex
 	fails bool
+	down  bool // docker says so, and exits 1
 	argvs [][]string
 }
 
@@ -133,6 +135,9 @@ func (p *probeBox) Rsh(_ context.Context, argv []string, _ io.Reader, _ io.Write
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.argvs = append(p.argvs, argv)
+	if p.down {
+		return target.Result{Exit: 1, Stderr: "Error response from daemon: container 1f2e is not running"}, nil
+	}
 	if p.fails {
 		return target.Result{Exit: 1, Stderr: "192.0.2.10:22 answers;"}, nil
 	}
@@ -142,6 +147,12 @@ func (p *probeBox) Rsh(_ context.Context, argv []string, _ io.Reader, _ io.Write
 func (p *probeBox) set(fails bool) { p.mu.Lock(); p.fails = fails; p.mu.Unlock() }
 
 func (p *probeBox) probes() int { p.mu.Lock(); defer p.mu.Unlock(); return len(p.argvs) }
+
+// probe is one tick's probes, waited for.
+func probe(f *Fleet, ctx context.Context, now time.Time) {
+	f.probeSandboxes(ctx, now)
+	f.probeWG.Wait()
+}
 
 // newProbed is a pool with agent-03 a sandbox on pc2, whose fleetd_url names
 // fleetd's address, and the probe box agent-03's container answers with.
@@ -172,7 +183,7 @@ func TestAnUnguardedSandboxIsDisabledAndToldOnce(t *testing.T) {
 	ctx := context.Background()
 	f, p, o := newProbed(t)
 	p.set(true)
-	f.probeSandboxes(ctx, t0)
+	probe(f, ctx, t0)
 	if st := f.State("agent-03"); st.Phase != reconcile.Disabled || st.DisabledReason != ReasonUnguarded {
 		t.Fatalf("agent-03 = %s (%s), want disabled: %s", st.Phase, st.DisabledReason, ReasonUnguarded)
 	}
@@ -186,11 +197,11 @@ func TestAnUnguardedSandboxIsDisabledAndToldOnce(t *testing.T) {
 	}
 	// Within the hour it is not probed again; an hour on, still unguarded, it
 	// is not told again.
-	f.probeSandboxes(ctx, t0.Add(30*time.Minute))
+	probe(f, ctx, t0.Add(30*time.Minute))
 	if p.probes() != 1 {
 		t.Fatalf("probed %d times within the hour", p.probes())
 	}
-	f.probeSandboxes(ctx, t0.Add(time.Hour))
+	probe(f, ctx, t0.Add(time.Hour))
 	if p.probes() != 2 || len(o.alerts) != 1 {
 		t.Fatalf("probes %d, alerts %q", p.probes(), o.alerts)
 	}
@@ -211,15 +222,15 @@ func TestAGuardedSandboxComesBack(t *testing.T) {
 	ctx := context.Background()
 	f, p, _ := newProbed(t)
 	p.set(true)
-	f.probeSandboxes(ctx, t0)
+	probe(f, ctx, t0)
 	p.set(false)
-	f.probeSandboxes(ctx, t0.Add(time.Hour))
+	probe(f, ctx, t0.Add(time.Hour))
 	if st := f.State("agent-03"); st.Phase == reconcile.Disabled {
 		t.Fatalf("agent-03 still disabled (%s) after its probe passed", st.DisabledReason)
 	}
 	// Disabled for its subscription, a passing probe does not clear it.
 	set(f, "agent-03", func(s *reconcile.State) { s.Phase, s.DisabledReason = reconcile.Disabled, "billing_error" })
-	f.probeSandboxes(ctx, t0.Add(2*time.Hour))
+	probe(f, ctx, t0.Add(2*time.Hour))
 	if st := f.State("agent-03"); st.Phase != reconcile.Disabled || st.DisabledReason != "billing_error" {
 		t.Fatalf("agent-03 = %s (%s)", st.Phase, st.DisabledReason)
 	}
@@ -232,8 +243,105 @@ func TestAProbeThatCannotRunChangesNothing(t *testing.T) {
 	f := newSandboxPool(t)
 	o := &outbox{}
 	f.notify = o
-	f.probeSandboxes(ctx, t0) // the plain box's Rsh fails
+	probe(f, ctx, t0) // the plain box's Rsh fails
 	if st := f.State("agent-03"); st.Phase == reconcile.Disabled || len(o.alerts) != 0 {
 		t.Fatalf("agent-03 = %s, alerts %q", st.Phase, o.alerts)
+	}
+}
+
+// A container that is down is not unguarded: it is probed again five minutes
+// later, and one that was disabled stays so until a probe passes.
+func TestAContainerThatIsDownIsNoVerdict(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f, p, o := newProbed(t)
+	p.down = true
+	for _, after := range []time.Duration{0, 5 * time.Second, 4 * time.Minute, 5 * time.Minute} {
+		probe(f, ctx, t0.Add(after))
+	}
+	if st := f.State("agent-03"); st.Phase == reconcile.Disabled || len(o.alerts) != 0 || p.probes() != 2 {
+		t.Fatalf("agent-03 = %s (%s), alerts %q, %d probes", st.Phase, st.DisabledReason, o.alerts, p.probes())
+	}
+	p.down = false
+	p.set(true)
+	probe(f, ctx, t0.Add(10*time.Minute))
+	p.down = true
+	probe(f, ctx, t0.Add(2*time.Hour))
+	if st := f.State("agent-03"); st.DisabledReason != ReasonUnguarded {
+		t.Fatalf("without a verdict it came back: %s", st.Phase)
+	}
+	p.down = false
+	p.set(false)
+	probe(f, ctx, t0.Add(2*time.Hour+5*time.Minute))
+	if st := f.State("agent-03"); st.Phase == reconcile.Disabled {
+		t.Fatalf("still disabled (%s) after its probe passed", st.DisabledReason)
+	}
+}
+
+// An hour without a verdict is told once, and again only after a verdict came between.
+func TestAnHourWithoutAVerdictIsToldOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f, p, o := newProbed(t)
+	at := t0
+	pass := func(d time.Duration) {
+		for end := at.Add(d); at.Before(end); at = at.Add(time.Minute) {
+			probe(f, ctx, at)
+		}
+	}
+	p.down = true
+	pass(time.Hour)
+	if len(o.alerts) != 0 {
+		t.Fatalf("told within the hour: %q", o.alerts)
+	}
+	pass(3 * time.Hour)
+	if len(o.alerts) != 1 || !strings.Contains(o.alerts[0], "agent-03") || !strings.Contains(o.alerts[0], "pc2") {
+		t.Fatalf("alerts = %q", o.alerts)
+	}
+	p.down = false
+	pass(time.Hour)
+	p.down = true
+	pass(3 * time.Hour)
+	if len(o.alerts) != 2 {
+		t.Fatalf("alerts after a verdict between = %q", o.alerts)
+	}
+}
+
+// deafBox is on a host that hangs: a call lasts until it is let go.
+type deafBox struct {
+	*box
+	asked atomic.Int32
+	let   chan struct{}
+}
+
+func (b *deafBox) Rsh(ctx context.Context, _ []string, _ io.Reader, _ io.Writer) (target.Result, error) {
+	b.asked.Add(1)
+	select {
+	case <-ctx.Done():
+	case <-b.let:
+	}
+	return target.Result{}, context.DeadlineExceeded
+}
+
+// No tick waits for a host that hangs, and it is asked once at a time and then after five minutes.
+func TestAProbeOfADeafHostHoldsUpNoTick(t *testing.T) {
+	t.Parallel()
+	f := newSandboxPool(t)
+	d := &deafBox{box: &box{}, let: make(chan struct{})}
+	f.box = func(string) Box { return d }
+	ctx, tickOver := context.WithCancel(context.Background())
+	for i := range 10 { // each would wait for ever
+		f.probeSandboxes(ctx, t0.Add(time.Duration(i)*5*time.Second))
+	}
+	tickOver()
+	close(d.let)
+	f.probeWG.Wait()
+	if n := d.asked.Load(); n != 1 {
+		t.Errorf("asked %d times while the first hangs", n)
+	}
+	probe(f, ctx, t0.Add(4*time.Minute))
+	probe(f, ctx, t0.Add(5*time.Minute))
+	if n := d.asked.Load(); n != 2 {
+		t.Errorf("asked %d times in 5 minutes, want 2", n)
 	}
 }

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -32,6 +35,12 @@ type tailnetCustom struct {
 	client []func() (custom.Client, error)
 	groups []*Groups
 	self   func(context.Context) (tailnet.Peer, error)
+	record func(Use)
+}
+
+// WithLog has every request made with a group's rights recorded, allowed or refused.
+func WithLog(record func(Use)) TailnetOption {
+	return func(c *tailnetCustom) { c.record = record }
 }
 
 // WithClient answers GET /install.yaml with what f returns, asked per
@@ -40,8 +49,8 @@ func WithClient(f func() (custom.Client, error)) TailnetOption {
 	return func(c *tailnetCustom) { c.client = append(c.client, f) }
 }
 
-// WithGroups lets who is in one of g's groups reach the chat API and whoami,
-// from a tagged device or not.
+// WithGroups lets who is in one of g's groups reach what the group is given
+// (internal/allow's table) and whoami, from a tagged device or not.
 func WithGroups(g *Groups) TailnetOption {
 	return func(c *tailnetCustom) { c.groups = append(c.groups, g) }
 }
@@ -61,6 +70,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		o(&opts)
 	}
 	client, groups, self := opts.client, opts.groups, newHost(cfg.Listen, opts.self)
+	used := &uses{record: opts.record}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
@@ -124,21 +134,73 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot read its access list: %v", err))
 			return
 		}
-		if own && d.Role != "" && !memberPath(r) { // anybody with an account here would have the tag's rights
+		if own && d.Role != "" && allow.Pattern(r) != allow.Always { // anybody with an account here would have the tag's rights
 			writeErr(w, http.StatusForbidden, errors.New("fleetd's own machine has no rights over the tailnet: use http://127.0.0.1 with the operator's token there"))
 			return
 		}
-		grants := grantsOf(groups, wh)
-		if d.Role == "" && len(grants) > 0 && memberPath(r) {
+		pattern := allow.Pattern(r)
+		named := chatPath(r) || self.named(r) // a page of another name has no group's rights
+		var folder, served string             // of customize.yaml's files:, that the path is in
+		if groups != nil {
+			var f custom.Folder
+			folder, f, _, _ = opts.groups[0].folderAt(r.URL.Path)
+			served = "GET " + f.Path
+		}
+		// lets is the groups that count for this request, and the role they give a device with no tag.
+		lets := func() ([]Grant, bool) {
+			grants := grantsOf(groups, wh)
+			if !named && pattern != allow.Always {
+				grants = nil
+			}
+			if folder != "" {
+				return grants, (&Caller{Groups: grants, Named: named}).getsFiles(folder)
+			}
+			return grants, len(grants) > 0 && (chatPath(r) || pattern == allow.Always || (&Caller{Groups: grants}).given(pattern))
+		}
+		inAny := len(grantsOf(groups, wh)) > 0
+		grants, member := lets()
+		if inAny && d.Role != fleetapi.RoleAdmin && pattern != allow.Always {
+			use := Use{Login: wh.Login, Device: wh.Node, API: strings.Join(allow.For(pattern), " or "), Route: cmp.Or(pattern, "(closed)"), Path: clip(r.URL.Path)}
+			if folder != "" {
+				use.API, use.Route = allow.FilesGet, served
+			}
+			for _, api := range allow.For(pattern) {
+				if g := (&Caller{Groups: grants}); len(g.rules(api)) > 0 && !chatPath(r) {
+					use.API = api
+				}
+			}
+			r = r.WithContext(context.WithValue(r.Context(), usedKey{}, &use.API))
+			cw := &coded{ResponseWriter: w}
+			w = cw
+			defer func() {
+				use.Code = cw.code
+				use.Allowed = cw.code != http.StatusForbidden && cw.code != http.StatusNotFound && cw.code != http.StatusTooManyRequests
+				used.note(use, time.Now())
+			}()
+			per := custom.DefaultRate
+			for _, g := range groups {
+				per = g.Config().PerMinute()
+			}
+			if !used.take(wh.Login, per, time.Now()) {
+				w.Header().Set("Retry-After", "5")
+				writeErr(w, http.StatusTooManyRequests, fmt.Errorf("%s made more than %d requests a minute: wait a moment", wh.Login, per))
+				return
+			}
+		}
+		if d.Role == "" && member {
 			d.Role = fleetapi.RoleGroup
 		}
 		if d.Role == "" {
+			if inAny { // it is known, and lacks this right alone
+				refuseMember(w, devices, wh, strings.Join(allow.For(pattern), " or "))
+				return
+			}
 			refuseDevice(w, devices, wh)
 			return
 		}
 		caller := func(d fleetapi.Device, grants []Grant) *Caller {
 			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
-				Device: wh.Node, StableID: wh.StableID, Groups: grants, Own: own}
+				Device: wh.Node, StableID: wh.StableID, Groups: grants, Own: own, Named: named}
 			if d.Role == fleetapi.RoleGuest {
 				c.Lent = d.Agents
 			}
@@ -146,8 +208,8 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		}
 		st := newStanding(caller(d, grants), changed, devices.RightsChanged, func() (*Caller, error) {
 			d, err := devices.ResolveDevice(wh, time.Now())
-			grants := grantsOf(groups, wh)
-			if err == nil && d.Role == "" && len(grants) > 0 && memberPath(r) {
+			grants, member := lets()
+			if err == nil && d.Role == "" && member {
 				d.Role = fleetapi.RoleGroup
 			}
 			switch {
@@ -163,7 +225,17 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 				g.now()
 			}
 		}
-		api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), standingKey{}, st)))
+		r = r.WithContext(context.WithValue(r.Context(), standingKey{}, st))
+		if folder != "" && caller(d, grants).getsFiles(folder) {
+			if crossSite(r) {
+				writeErr(w, http.StatusForbidden, errors.New("a request from a web page: fleetd takes none"))
+				return
+			}
+			v, err := live(opts.groups[0].serveFolder(baseURL(r, cfg)))(w, r)
+			answer(w, v, err)
+			return
+		}
+		api.ServeHTTP(w, r)
 	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
@@ -187,6 +259,15 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 }
 
 type whoKey struct{}
+
+// clip is a path short and plain enough for a log.
+func clip(p string) string {
+	if len(p) > 200 {
+		p = p[:200]
+	}
+	q := strconv.QuoteToASCII(p) // the caller made it, and a terminal shows it
+	return q[1 : len(q)-1]
+}
 
 // buildName is a fleetctl build dist.sh makes.
 var buildName = regexp.MustCompile(`^fleetctl-(linux|darwin|windows)-(amd64|arm64)(\.exe)?$`)

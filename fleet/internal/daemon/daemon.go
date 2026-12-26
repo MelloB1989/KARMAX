@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
@@ -104,8 +105,11 @@ type Fleet struct {
 	cleanLock   string // cleanBox's, in a container
 	cleanIn     func(ctx context.Context, worker, script string, args ...string) ([]byte, error)
 	cleanHere   func(ctx context.Context, args ...string) ([]byte, error)
-	// probedAt is when the sandboxes' networks were last probed (sandbox.go).
-	probedAt time.Time
+	// probes is where each sandbox's network probe is (sandbox.go); probeWG
+	// counts the ones at work.
+	probeMu sync.Mutex
+	probes  map[string]probing
+	probeWG sync.WaitGroup
 	// alerted is when each alert text last went out (firstAlert).
 	alerted map[string]time.Time
 	// relayBackoff is the pauses before a relay that did not get through is
@@ -189,6 +193,8 @@ type Fleet struct {
 	bg     bgState // the passes running beside the tick (big.go)
 
 	refusals refusalState // gitrefusals.go: refused repos not told yet
+
+	chats *agentchat.Manager // agentchats.go; nil without a tailnet
 
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }

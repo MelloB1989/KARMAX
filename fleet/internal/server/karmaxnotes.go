@@ -31,6 +31,8 @@ func karmaxNotesOf(ops Ops) string {
 			ops = w.Ops
 		case withFiles:
 			ops = w.Ops
+		case withAccess:
+			ops = w.Ops
 		default:
 			return ""
 		}

@@ -18,17 +18,20 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/awsdash"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostfiles"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -72,6 +75,12 @@ func main() {
 			if err := daemon.GroupUserIsNoLead(cfg, g.User); err != nil {
 				log.Fatalf("groups.%s: %v", name, err)
 			}
+		}
+		if err := c.Fits(daemon.AgentsOf(cfg)); err != nil {
+			log.Fatalf("%s: %v", customFile(*cfgPath), err)
+		}
+		for _, w := range c.Warnings() {
+			fmt.Printf("%s: warning: %s\n", customFile(*cfgPath), w)
 		}
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
@@ -303,6 +312,48 @@ func run(cfgPath string, once bool) error {
 		}
 		ops = server.WithFiles(ops, server.HostFiles(fm), lan)
 	}
+	var groups *server.Groups
+	if cfg.Tailnet != nil {
+		fits := daemon.AgentsOf(cfg)
+		groups = &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
+			Fits: func(c custom.Config) error {
+				for name, g := range c.Groups {
+					if err := daemon.GroupUserIsNoLead(cfg, g.User); err != nil {
+						return fmt.Errorf("groups.%s: %w", name, err)
+					}
+				}
+				return c.Fits(fits)
+			},
+			Tell: func(text string) {
+				if notify != nil {
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+						defer cancel()
+						if err := notify.Notify(ctx, "fleetd: "+text); err != nil {
+							log.Printf("groups: the operator was not told: %v", err)
+						}
+					}()
+				}
+			}}
+		chats := &agentchat.Manager{Dir: filepath.Dir(cfgPath), Config: groups.Config, Turns: groups.ChatTurns, May: func(c agentchat.Chat) bool {
+			return groups.MayChat(c, func(device string) bool {
+				l, err := f.AccessList()
+				return err == nil && slices.ContainsFunc(l.Devices, func(d fleetapi.Device) bool {
+					return d.StableID == device && d.Role == fleetapi.RoleAdmin && strings.EqualFold(d.Login, c.Owner)
+				})
+			})
+		}}
+		if err := f.SetAgentChats(chats, func(n string) agentchat.Host {
+			a, ok := cfg.Agents[n]
+			if !ok {
+				return nil
+			}
+			return agentchat.Container{C: target.Container{Exec: cfg.Hosts[a.Host].Exec, Name: a.Container}}
+		}); err != nil {
+			return err
+		}
+		ops = server.WithAccess(ops, groups)
+	}
 	tokens.Leads = f.LeadProject // each project lead's own token (lead.go)
 	tokens.RightsChanged = f.RightsChanged
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
@@ -345,7 +396,6 @@ func run(cfgPath string, once bool) error {
 		}
 		log.Print(localAPILine(t.Socket, lapi.Where()))
 		// The chat API's groups, read again when their file changes.
-		groups := &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser}
 		go groups.Run(ctx)
 		if dk != nil {
 			go groups.EndOrphans(ctx, dk)
@@ -361,7 +411,7 @@ func run(cfgPath string, once bool) error {
 			c, err := custom.Load(customFile(cfgPath))
 			return c.Client, err
 		}
-		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self)), "tailnet api",
+		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self), server.WithLog(f.AccessUsed)), "tailnet api",
 			net.ListenConfig{Control: tailnetBind(t.Socket)})
 	}
 
@@ -393,6 +443,9 @@ func run(cfgPath string, once bool) error {
 		go f.WatchQuestions(ctx, dk)
 	}
 	tick(ctx)
+	if m := f.AgentChats(); m != nil {
+		go m.Run(ctx) // once the first look has said which agents are up
+	}
 	t := time.NewTicker(cfg.Thresholds.Tick)
 	defer t.Stop()
 	for {

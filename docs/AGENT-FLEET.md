@@ -1533,7 +1533,9 @@ Install them again after a render that changes `fleetd_url`, `otlp_url` or the s
 Docker and again whenever Docker restarts. fleetd needs no root to check them: each hour it runs a probe
 inside every sandbox (ssh on the host and on fleetd's address must not answer within 3 s; fleetd's
 `/healthz` must). A sandbox that fails is disabled (`sandbox network unguarded`) and you are told once; it
-comes back by itself when the probe passes. The image makes `/work/code` the agent's, so rebuild it
+comes back by itself when the probe passes. A probe that could not run, its container
+or host being down, changes nothing and is made again after 5 minutes; after an hour without a verdict you are
+told once. The image makes `/work/code` the agent's, so rebuild it
 (`fleetctl image build`) before the first sandbox starts.
 
 ## Packaging — `packaging/fleet/` (assets only)

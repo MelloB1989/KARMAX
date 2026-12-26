@@ -2,8 +2,10 @@
 
 fleetd's HTTP API to chat with Claude Code sessions on fleetd's machine: list, start, read, write, end. Build a
 CLI or an app on it. Who a caller is comes from Tailscale alone, and what they may do from `customize.yaml`.
+The same routes chat with a fleet agent instead, when a session is started with a `profile`: see
+[Chat with a fleet agent](#chat-with-a-fleet-agent). All that a group can be given is in [FLEET-ACCESS.md](FLEET-ACCESS.md).
 
-> **Whoever may chat can run commands on the host.** Claude Code runs shell commands without asking
+> **Whoever may chat with a session on the host can run commands there.** Claude Code runs shell commands without asking
 > (`--dangerously-skip-permissions`), so `chat.create` or `chat.send` is a shell as the group's OS user, with all
 > that user can read, write and reach. `dirs` says where a session starts, not what it can touch. Give each group an
 > OS user of its own that cannot read fleetd's files, and use `as_operator: true` only for people you would give
@@ -154,3 +156,58 @@ curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef
 | 413 | the message is too long |
 | 429 | 5 sessions are open, or 10 reads or writes |
 | 500 | fleetd failed; its log says how |
+
+## Chat with a fleet agent
+
+A group with `allow: [{api: agents.chat, profiles: […]}]` chats with an agent of the fleet, by a profile of `customize.yaml`:
+which agents take it, what they are told, what they may read. The routes are the ones above; the differences are here.
+Every answer is a new run of Claude Code that goes on from the last, so nothing is open on a screen, and the agent's own
+work goes on beside it.
+
+**Profiles.** `open` of `limit` chats are open. `ids` says that the requests below take an `id`.
+
+```sh
+curl $F/v1/chat/profiles
+# {"profiles":[{"name":"helpdesk","about":"Questions about the product","open":1,"limit":2}],"ids":true}
+```
+
+**Start.** `profile` in place of `dir` and `model`; `title` and `text` may be left out. The answer comes at once.
+
+```sh
+curl -d '{"profile":"helpdesk","title":"Prices","text":"Where are prices rounded?","id":"3f0c9a52-start"}' $F/v1/chat/sessions
+# {"id":"agent-0123456789abcdef01234567","title":"Prices","profile":"helpdesk","status":"queued","place":1,
+#  "created":"2026-01-02T03:04:05Z","owner":"ada@example.com"}
+```
+
+| `status` | |
+|---|---|
+| `queued` | a message waits for a free slot; `place` 1 is next among the profile's. Logins take turns, one chat of each |
+| `paused` | a message waits for something else; `why` says what: the agent's account is held back for its quota, the agent is not up, the login has had its answers of the day, or Claude's servers are busy |
+| `starting`, `working` | the agent is at the answer; `why` is there when its account is held back or it is not up |
+| `idle` | nothing waits |
+| `ended` | over: by `DELETE`, or after the profile's `idle` time. Its messages stay readable to its owner |
+
+A try is cut after 8 minutes. When an answer is tried again, `why` says so beside `queued`, `starting` and `working`. While Claude's servers
+turn requests away, it is tried again for about two minutes, and then a message says that they are busy.
+
+There is no `asking`: the agent cannot open a dialog, and asks in its text.
+
+**Write.** The message is kept once this answers, and the agent gets it once, also over a restart of fleetd or of the
+agent, or while the agent's host is out of reach. Messages sent while the agent works go to it together, as its next turn.
+At most 20 may wait.
+
+```sh
+curl -d '{"text":"And for refunds?","id":"3f0c9a52-0001"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567/messages
+# {"ok":true,"message":"42"}
+```
+
+**`id`**, on both, is the client's own: 8 to 64 of `a-z`, `0-9` and `-`. When an answer got lost, send the same request
+again: the same login, `id` and text get what the first one made, and nothing is done twice. The same `id` with another text is a 409. A message's `id`
+counts within its session.
+
+**Read** as above; `after` is the last message's `id`. Messages are whole, `user` or `assistant`: there are no tools' and no half answers. One
+that is not with the agent yet has `"state":"waiting"`. A cursor does not bring it again when that changes: read once
+more from an earlier one.
+
+An answer that cannot be had after three tries is a message that says so. 429 is a limit, and says which: chats open, chats in a day, answers in a day (its text has the time until the next), messages that wait, or requests
+a minute; 409 a session that has ended.

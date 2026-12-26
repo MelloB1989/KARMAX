@@ -285,7 +285,7 @@ func TestAGroupOpensNothingElse(t *testing.T) {
 			continue
 		}
 		path = pathValue.ReplaceAllString(path, "x")
-		if rec := c.do(outIP, method, path, `{}`); rec.Code != 403 || !strings.Contains(rec.Body.String(), "may not use this fleet yet") {
+		if rec := c.do(outIP, method, path, `{}`); rec.Code != 403 || !strings.Contains(rec.Body.String(), "is in a group of this fleet, but no group of theirs gives") {
 			t.Errorf("%s: %d %s", rt.Route, rec.Code, rec.Body)
 		}
 	}
@@ -355,7 +355,10 @@ func TestEachSeesItsOwnSessions(t *testing.T) {
 	}
 }
 
-// customize.yaml is read as it is now; broken, it is nobody's right but an admin's.
+// customize.yaml is read as it is now. One that is broken and names nobody any
+// more, or is emptied, is nobody's right but an admin's. One that is broken
+// and still names a person keeps their last good right for a while: a typo
+// must not lock everybody out (TestABrokenFileHoldsForTenMinutes has the limits).
 func TestTheGroupsFollowTheirFile(t *testing.T) {
 	t.Parallel()
 	c := newChatRig(t)
@@ -366,8 +369,12 @@ func TestTheGroupsFollowTheirFile(t *testing.T) {
 	good := c.groups()
 	for name, text := range map[string]string{"broken": "groups: [", "an unknown key": good + "  x: {login: [a@b.c]}\n", "emptied": ""} {
 		c.yaml(text)
+		want := 403
+		if name == "an unknown key" { // broken, and the builder still stands in it
+			want = 200
+		}
 		for range 3 {
-			if got := code(outIP); got != 403 {
+			if got := code(outIP); got != want {
 				t.Errorf("%s: a builder gets %d", name, got)
 			}
 		}
@@ -396,7 +403,8 @@ func TestARightTakenAwayEndsALongPoll(t *testing.T) {
 	for name, end := range map[string]func(c *chatRig){
 		"taken out of the group": func(c *chatRig) { c.yaml(strings.Replace(c.groups(), "Stranger@Other.org, ", "", 1)) },
 		"the group cannot view":  func(c *chatRig) { c.yaml(strings.Replace(c.groups(), "[chat.view, chat.create", "[chat.create", 1)) },
-		"a broken file":          func(c *chatRig) { c.yaml("groups: [") },
+		// Broken, and the poll's caller no longer stands in it: with the name still there it would hold for BrokenGrace.
+		"a broken file": func(c *chatRig) { c.yaml("groups: [") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

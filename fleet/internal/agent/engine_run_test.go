@@ -113,6 +113,9 @@ func TestAgentRunStartsSessionsWithoutAnUnhealthyEngine(t *testing.T) {
 	if d := time.Since(t0); d > 12*time.Second {
 		t.Errorf("sessions waited %s on a failing engine", d)
 	}
+	if fi, err := os.Stat(l.work); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("the work folder: %v %v, want it closed to a chat's user", fi.Mode(), err)
+	}
 	b, _ := os.ReadFile(filepath.Join(l.home, ".claude", "fleet", "events.jsonl"))
 	var found bool
 	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {

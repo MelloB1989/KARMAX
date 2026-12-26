@@ -76,6 +76,19 @@ func lentRows(rows []daemon.Row, lent []string) []daemon.Row {
 	return out
 }
 
+// refuseMember is the answer to somebody who is in a group, without the right
+// to what is asked: the device is not what they lack. The knock is recorded.
+func refuseMember(w http.ResponseWriter, devices Devices, wh tailnet.Who, api string) {
+	if err := devices.Knocked(wh, time.Now()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot read its access list: %v", err))
+		return
+	}
+	if api == "" {
+		api = "what this asks for"
+	}
+	writeErr(w, http.StatusForbidden, fmt.Errorf("%s is in a group of this fleet, but no group of theirs gives %s. GET /v1/whoami?detail=1 says what they may do; the fleet's operator can give more", wh.Login, api))
+}
+
 // refuseDevice is the answer to a device with no tag: who fleetd sees, and
 // what the operator runs to let it in. The knock is recorded.
 func refuseDevice(w http.ResponseWriter, devices Devices, wh tailnet.Who) {
