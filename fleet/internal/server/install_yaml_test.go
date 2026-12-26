@@ -14,10 +14,10 @@ import (
 func TestInstallYAMLIsTheClientPartOnlyForAnyPerson(t *testing.T) {
 	_, api := setup(t)
 	file := filepath.Join(t.TempDir(), custom.File)
-	h := Tailnet(api, tailnetWho, tagDevices(t), &config.Tailnet{Listen: "100.64.0.1:7878"}, func() (custom.Client, error) {
+	h := Tailnet(api, tailnetWho, tagDevices(t), &config.Tailnet{Listen: "100.64.0.1:7878"}, WithClient(func() (custom.Client, error) {
 		c, err := custom.Load(file)
 		return c.Client, err
-	})
+	}))
 	get := func(ip string) string {
 		t.Helper()
 		rec := tdo(t, h, "GET", "/install.yaml", ip, "", "")
@@ -60,9 +60,9 @@ func TestInstallYAMLWithNoneOrAnError(t *testing.T) {
 		t.Errorf("none given: %d %q", rec.Code, rec.Body)
 	}
 	_, api := setup(t)
-	h = Tailnet(api, tailnetWho, tagDevices(t), &config.Tailnet{}, func() (custom.Client, error) {
+	h = Tailnet(api, tailnetWho, tagDevices(t), &config.Tailnet{}, WithClient(func() (custom.Client, error) {
 		return custom.Client{Name: "Nyx"}, errors.New("unreadable")
-	})
+	}))
 	if rec := tdo(t, h, "GET", "/install.yaml", ramIP, "", ""); rec.Code != 200 || rec.Body.Len() != 0 {
 		t.Errorf("an error: %d %q", rec.Code, rec.Body)
 	}

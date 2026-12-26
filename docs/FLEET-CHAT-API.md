@@ -1,0 +1,128 @@
+# The fleet's chat API
+
+fleetd's HTTP API to chat with Claude Code sessions on fleetd's machine: list, start, read, write, end. Build a
+CLI or an app on it. Who a caller is comes from Tailscale alone, and what they may do from `customize.yaml`.
+
+> **Whoever may chat can run commands on the host.** Claude Code runs shell commands without asking
+> (`--dangerously-skip-permissions`), so `chat.create` or `chat.send` is a shell as the group's OS user, with all
+> that user can read, write and reach. `dirs` says where a session starts, not what it can touch. Give each group an
+> OS user of its own that cannot read fleetd's files, and use `as_operator: true` only for people you would give
+> your own keyboard.
+
+## customize.yaml
+
+Beside `fleet.yaml`. fleetd reads it again when it changes; no restart.
+
+```yaml
+groups:
+  builders:
+    logins: [friend@example.com]     # full Tailscale logins, no wildcards
+    devices: [nEXAMPLE1CNTRL]        # or devices, by StableID (`fleetctl access` lists them); a name is never trusted
+    access: [chat.view, chat.create, chat.send, chat.delete]
+    dirs: [/srv/projects]            # sessions start in these folders or below
+    sessions: own                    # own (default): those their login started; all: every session made through this API
+    user: builder                    # the OS user they run as; or as_operator: true for fleetd's own
+```
+
+- `fleetd -check` reports a broken file. While it is broken no group has access (fleetd logs why, once), and admins
+  keep theirs.
+- A right taken away also ends a long poll that is open.
+- `user`: fleetd runs `sudo -n -u builder`, so its own user needs a `NOPASSWD` sudoers rule for that. Log in to Claude
+  Code once as that user, in a terminal, with `claude --dangerously-skip-permissions`, and accept what it asks: a
+  session stopped at such a dialog takes no messages. People whose groups share an OS user can read each other's
+  files through Claude Code, whatever `sessions` says.
+- Someone in two groups with `chat.create` over the same folder is refused, unless both run as the same user.
+
+## Who may do what
+
+| Caller | Rights here | Elsewhere in fleetd |
+|---|---|---|
+| admin device (`fleetctl access`) | everything, with every session, the desk's own too; no limit | everything |
+| guest device | none of its own; its groups' | its lent agents, as before |
+| person in a group, device with no tag | the groups' | `GET /v1/whoami` only |
+| anyone else, a tagged machine | none (403) | none |
+| any token, on loopback too | none (403) | as before |
+
+For a group:
+
+| Access | Lets them |
+|---|---|
+| `chat.view` | list sessions, read one and its messages |
+| `chat.create` | start one in `dirs`, with a first message |
+| `chat.send` | write to one that runs as their group's `user` (any, with `as_operator`) |
+| `chat.delete` | end one |
+
+Each group's access holds for the sessions that group covers (`own` or `all`). A session it does not cover, the
+desk's own always among them, answers 404 as if it were not there. A login has at most 5 sessions open. A message is
+at most 64 KB. fleetd logs each start, message and end with the login and the session, never the text.
+
+## Routes
+
+JSON in and out, on fleetd's tailnet address. An error is `{"error": "…"}`. `F=http://fleet.example.com:7878` below.
+
+**Who am I**: groups and access, comma-separated.
+
+```sh
+curl $F/v1/whoami
+# {"access":"chat.view,chat.create,chat.send,chat.delete","device":"…","groups":"builders","name":"friend@example.com","role":"group","scope":"group"}
+```
+
+**List**
+
+```sh
+curl $F/v1/chat/sessions
+# {"sessions":[{"id":"chat-0123456789abcdef","title":"Fix the build","dir":"/srv/projects/app","status":"idle",
+#   "created":"2026-01-02T03:04:05Z","owner":"friend@example.com","model":"opus"}]}
+```
+
+`status` is `starting`, `working`, `idle`, `asking` (a dialog waits for a person at its terminal) or `ended` (Claude Code
+is gone; delete it). The id stays the same over a restart of fleetd or of the machine.
+
+**Start.** Only `dir` is required. With `text` the answer comes once the message is in, up to a minute; if it could
+not be delivered the session still runs, and `warning` says why.
+
+```sh
+curl -d '{"title":"Fix the build","dir":"/srv/projects/app","model":"opus","text":"Why does the build fail?"}' $F/v1/chat/sessions
+```
+
+**One session**
+
+```sh
+curl $F/v1/chat/sessions/chat-0123456789abcdef
+```
+
+**Read**, oldest first. Give the `cursor` back as `after`; `wait` (seconds, at most 50) holds the request until there is
+something new. `"more":true` says to ask again at once.
+
+```sh
+curl "$F/v1/chat/sessions/chat-0123456789abcdef/messages?after=$CURSOR&wait=50"
+# {"messages":[{"id":"…-0","role":"user","text":"Why does the build fail?","time":"…"},
+#   {"id":"…-1","role":"tool","tool":"Bash","text":"{\"command\":\"make\"}","time":"…"},
+#   {"id":"…-0","role":"assistant","text":"A test needs …","time":"…"}],"cursor":"….4096","status":"working"}
+```
+
+A tool's `text` is its input, cut at 2000 characters; its output is not shown.
+
+**Write**
+
+```sh
+curl -d '{"text":"Fix it, and add a test."}' $F/v1/chat/sessions/chat-0123456789abcdef/messages
+```
+
+The text is pasted into the session as plain words. Control characters go, and tabs become spaces. A text that starts
+with anything but a letter or a digit (`/clear`, `!ls`), or is only `exit`, gets `Message: ` in front: it is never a command.
+While Claude Code works, the message waits for a pause in its turn. 409 says the session cannot take one now.
+
+**End.** Its transcript stays on the host, in its OS user's `~/.claude/projects`.
+
+```sh
+curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef
+```
+
+| Code | Why |
+|---|---|
+| 400 | a bad body, model or cursor |
+| 403 | no right to it, or a folder outside the groups' `dirs` |
+| 404 | no such session, for you |
+| 409 | the session takes no message now, or the folder is in groups of different OS users |
+| 413, 429 | the message is too long; 5 sessions are open |

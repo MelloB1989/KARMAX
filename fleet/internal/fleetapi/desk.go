@@ -121,6 +121,10 @@ type DeskSession struct {
 	// Peer is the name its Claude Code takes messages under from other
 	// sessions; "" when none can reach it (a shell, or still starting).
 	Peer string `json:"peer,omitempty"`
+	// User is the OS user it runs as, "" fleetd's own; Owner the login that
+	// started it through the chat API (PathChat), "" for one of the desk's own.
+	User  string `json:"user,omitempty"`
+	Owner string `json:"owner,omitempty"`
 	// Run is what has its terminal now, in a word ("claude", "agy", RunShell): what a restart brings back.
 	Run string `json:"run,omitempty"`
 	// Note is what its Claude Code last said it needs (its hooks), nil when
@@ -194,6 +198,8 @@ type DeskCreate struct {
 	Env []string `json:"env,omitempty"`
 	// User runs the command as this OS user (sudo -n -u); fleetd sets it for a lead, never a request.
 	User string `json:"-"`
+	// Owner is the login a session is started for; the chat API sets it, never a request.
+	Owner string `json:"-"`
 }
 
 // DeskWorktreeWait is how long fleetd waits on worktrunk for a Branch's

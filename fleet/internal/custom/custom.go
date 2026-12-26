@@ -20,7 +20,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -81,6 +83,9 @@ type Config struct {
 	Groups map[string]Group `yaml:"groups"`
 }
 
+// osUser is an OS user's name as useradd takes it: no flag, and no #uid of sudo's.
+var osUser = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
 // Load is the file at path, checked; an absent file is an empty Config. A key
 // it does not know is an error: a mistyped one must not pass for a rule.
 func Load(path string) (Config, error) {
@@ -138,6 +143,15 @@ func (c Config) Check() error {
 		for _, d := range g.Dirs {
 			if !filepath.IsAbs(d) || filepath.Clean(d) != d {
 				bad("dir %q: want a clean absolute path", d)
+			}
+		}
+		if g.User != "" {
+			me, err := user.Current()
+			switch {
+			case !osUser.MatchString(g.User) || g.User == "root":
+				bad("user %q: want the name of a plain OS user", g.User)
+			case err == nil && me.Username == g.User:
+				bad("user %q is fleetd's own: that is as_operator: true", g.User)
 			}
 		}
 		if slices.Contains(g.Access, ChatCreate) && len(g.Dirs) == 0 {

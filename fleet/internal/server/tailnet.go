@@ -25,6 +25,26 @@ type WhoIs interface {
 	WhoIs(ctx context.Context, addr string) (tailnet.Who, error)
 }
 
+// TailnetOption is a part of customize.yaml that Tailnet serves.
+type TailnetOption func(*tailnetCustom)
+
+type tailnetCustom struct {
+	client []func() (custom.Client, error)
+	groups []*Groups
+}
+
+// WithClient answers GET /install.yaml with what f returns, asked per
+// request: fleetctl's part of the customization, never the rest of the file.
+func WithClient(f func() (custom.Client, error)) TailnetOption {
+	return func(c *tailnetCustom) { c.client = append(c.client, f) }
+}
+
+// WithGroups lets who is in one of g's groups reach the chat API and whoami,
+// from a tagged device or not.
+func WithGroups(g *Groups) TailnetOption {
+	return func(c *tailnetCustom) { c.groups = append(c.groups, g) }
+}
+
 // Tailnet is the API for people on the Tailscale network. Each request is
 // from the device tailscaled says its address is, with that device's tag
 // (devices): an admin device has the full scope, a guest device its lent
@@ -32,10 +52,14 @@ type WhoIs interface {
 // told how to ask, and its knock recorded. Any tailnet person may get
 // fleetctl itself: GET /install.sh (macOS, Linux), /install.ps1 (Windows)
 // and the builds in cfg.Dist at /dl/. The scripts also register fleetctl's
-// MCP server with Claude Code, when it is installed. GET /install.yaml is
-// what client (at most one) answers, asked per request: fleetctl's part of
-// the fleet's customization, never the rest of that file.
-func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, client ...func() (custom.Client, error)) http.Handler {
+// MCP server with Claude Code, when it is installed. with is what the fleet's
+// customize.yaml adds: WithClient, WithGroups.
+func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, with ...TailnetOption) http.Handler {
+	var opts tailnetCustom
+	for _, o := range with {
+		o(&opts)
+	}
+	client, groups := opts.client, opts.groups
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
@@ -88,27 +112,35 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot read its access list: %v", err))
 			return
 		}
+		grants := grantsOf(groups, wh)
+		if d.Role == "" && len(grants) > 0 && memberPath(r) {
+			d.Role = fleetapi.RoleGroup
+		}
 		if d.Role == "" {
 			refuseDevice(w, devices, wh)
 			return
 		}
-		caller := func(d fleetapi.Device) *Caller {
+		caller := func(d fleetapi.Device, grants []Grant) *Caller {
 			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
-				Device: wh.Node, StableID: wh.StableID}
+				Device: wh.Node, StableID: wh.StableID, Groups: grants}
 			if d.Role == fleetapi.RoleGuest {
 				c.Lent = d.Agents
 			}
 			return c
 		}
-		st := newStanding(caller(d), changed, devices.RightsChanged, func() (*Caller, error) {
+		st := newStanding(caller(d, grants), changed, devices.RightsChanged, func() (*Caller, error) {
 			d, err := devices.ResolveDevice(wh, time.Now())
+			grants := grantsOf(groups, wh)
+			if err == nil && d.Role == "" && len(grants) > 0 && memberPath(r) {
+				d.Role = fleetapi.RoleGroup
+			}
 			switch {
 			case err != nil:
 				return nil, unreadable{fmt.Errorf("fleetd cannot read its access list: %v", err)}
 			case d.Role == "":
 				return nil, errors.New("this device's access to the fleet was taken away")
 			}
-			return caller(d), nil
+			return caller(d, grants), nil
 		})
 		api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), standingKey{}, st)))
 	}))

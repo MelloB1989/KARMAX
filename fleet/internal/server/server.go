@@ -175,6 +175,10 @@ const (
 	lead     scope = "lead"
 	// callback is a route with no fleet token: the handler checks its own (KARMAX's callback).
 	callback scope = "callback"
+	// member is a device with no tag whose person is in a group of customize.yaml: whoami and the chat routes.
+	member scope = "group"
+	// tailscale is a route no token opens: its handler asks who Tailscale says the caller is (chat.go).
+	tailscale scope = "tailscale"
 )
 
 var (
@@ -306,6 +310,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			}
 			if slices.Contains(allowed, callback) {
 				s, isOperator = callback, false // its handler checks the caller
+			}
+			if slices.Contains(allowed, tailscale) {
+				s, isOperator = tailscale, false // so does this one's
 			}
 			if s == none {
 				writeErr(w, http.StatusUnauthorized, fmt.Errorf("a fleet token is required (FLEET_TOKEN)"))
@@ -442,9 +449,12 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			if s == guest {
 				out["lent"] = strings.Join(c.Lent, ",")
 			}
+			if g, a := c.chat().says(); a != "" {
+				out["groups"], out["access"] = g, a
+			}
 		}
 		return out, nil
-	}, and(everyone, guest)...)
+	}, append(slices.Clone(everyone), guest, member)...)
 	route("GET /v1/status", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		rows := ops.Status(time.Now())
 		if all, lent := lentAgents(r); !all {
@@ -1329,6 +1339,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	awsRoutes(route, ops)
 	repoRoutes(route, ops) // aws.go
 	deskRoutes(route, long, ops)
+	chatRoutes(route, long, ops) // chat.go
 	fileRoutes(route, ops)
 	skillRoutes(route, ops)
 	skillLibRoutes(route, ops) // skilllib.go
@@ -1458,6 +1469,8 @@ type Caller struct {
 	Device, StableID string
 	// Lent is a guest device's agents.
 	Lent []string
+	// Groups are the groups of customize.yaml the caller is in: the chat API's rights.
+	Groups []Grant
 }
 
 type callerKey struct{}
@@ -1478,6 +1491,8 @@ func (c *Caller) scope() scope {
 		return full
 	case "guest":
 		return guest
+	case string(fleetapi.RoleGroup):
+		return member
 	}
 	return none
 }
