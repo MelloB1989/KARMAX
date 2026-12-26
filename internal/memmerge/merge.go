@@ -48,7 +48,7 @@ type Merger struct {
 	ops memoryOps
 	// waiting stands in for the manager with the outbox on, in a test.
 	waiting replacer
-	log *zap.Logger
+	log     *zap.Logger
 	// opFloor is how long one forget or write is assumed to take.
 	opFloor time.Duration
 
