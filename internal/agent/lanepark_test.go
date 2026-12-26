@@ -104,27 +104,47 @@ func TestParkedNewsNeitherStallsAPersonNorIsCountedUnread(t *testing.T) {
 	}
 }
 
-// What is parked is on disk: a restart finds it, once each.
+// What is parked is on disk: a restart finds it, once each. Screening works
+// again after the restart, or just before it: then the process that stops may
+// have read some of it already, and what it read is not read again.
 func TestParkedNewsOutlivesARestartOnce(t *testing.T) {
-	t.Setenv("KARMAX_COALESCE_MAX_LANE", "3")
-	s := newStuckScreener()
-	defer s.release()
-	r := laneAgent(t, "0s", func(a *Agent) { a.SetScreener(s.screen) })
-	for i := 0; i < 6; i++ {
-		r.sendQuickly(posted("ops room", fmt.Sprintf("news %d.", i)))
-	}
-	r.sendQuickly(posted("ops room", "the payment server is down, customers cannot pay"))
-	if r.parked() == 0 {
-		t.Fatal("nothing was parked")
-	}
-	s.release()
-	r.rebootStopped()
-	eventually(t, "the parked news is taken back after the restart", func() bool { return r.parked() == 0 })
-	r.waitIdle()
-	all := strings.Join(r.session.turns(), "\n")
-	// A turn of the news before it may also show it under "What came after".
-	if n := strings.Count(all, "Detail: the payment server is down"); n != 1 {
-		t.Errorf("after a restart the parked outage was read %d times:\n%s", n, all)
+	for name, before := range map[string]time.Duration{
+		"screened after the restart": -1, "as it stops": 0, "a moment before": 20 * time.Millisecond, "well before": 200 * time.Millisecond,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("KARMAX_COALESCE_MAX_LANE", "3")
+			s := newStuckScreener()
+			defer s.release()
+			r := laneAgent(t, "0s", func(a *Agent) { a.SetScreener(s.screen) })
+			for i := 0; i < 6; i++ {
+				r.sendQuickly(posted("ops room", fmt.Sprintf("news %d.", i)))
+			}
+			r.sendQuickly(posted("ops room", "the payment server is down, customers cannot pay"))
+			if r.parked() == 0 {
+				t.Fatal("nothing was parked")
+			}
+			stopped := r.session
+			if before >= 0 {
+				s.release()
+				time.Sleep(before)
+			}
+			r.rebootStopped()
+			if before < 0 {
+				if r.parked() == 0 {
+					t.Fatal("nothing is parked after the restart")
+				}
+				s.release()
+			}
+			eventually(t, "the parked news is taken back after the restart", func() bool { return r.parked() == 0 })
+			r.waitIdle()
+			// A turn of the news before it may also show it under "What came after".
+			const itself = "Detail: the payment server is down"
+			first, second := strings.Join(stopped.turns(), "\n"), strings.Join(r.session.turns(), "\n")
+			old, now := strings.Count(first, itself), strings.Count(second, itself)
+			if old+now != 1 || (before < 0 && old != 0) {
+				t.Errorf("the parked outage was read %d times before the restart and %d after:\n%s\n--- after:\n%s", old, now, first, second)
+			}
+		})
 	}
 }
 

@@ -58,6 +58,8 @@ type Log struct {
 	// notify is closed and replaced on each publish to wake waiting consumers.
 	mu     sync.Mutex
 	notify chan struct{}
+	// published is told of each event once it is recorded; nil is nobody.
+	published func(Event)
 }
 
 func NewLog(j Journal, workspace string, log *zap.Logger) *Log {
@@ -133,7 +135,21 @@ func (l *Log) Publish(e Event) error {
 		return fmt.Errorf("bus: append %s: %w", e.Kind, err)
 	}
 	l.wake()
+	l.mu.Lock()
+	told := l.published
+	l.mu.Unlock()
+	if told != nil {
+		told(e)
+	}
 	return nil
+}
+
+// OnPublish installs what is told of each event once it is recorded, in the
+// publisher's goroutine, before Publish returns. It must not block.
+func (l *Log) OnPublish(fn func(Event)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.published = fn
 }
 
 // Consume runs a durable subscriber until ctx is cancelled. The name is the

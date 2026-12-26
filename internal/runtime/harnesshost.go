@@ -867,10 +867,15 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 			defer h.sup.CloseIfIdle(key)
 		}
 	}
+	lanes, _ := agent.LaneConfigFromEnv()
 	turn, err := h.sup.SendWith(ctx, key, kind, text, harness.Options{
 		MCPConfig:    browserMCPConfig(ctx, h.browser, kind),
 		SystemPrompt: prompt,
 		OnLate:       lateReplyTo(agent.LateReplyFrom(ctx)),
+		// Without lanes nothing changes. And a request's late answer waits for
+		// this call's outcome (LateForRequest), unless the brain keeps it until
+		// then: waited for, each would wait for the other.
+		ToldEnd: lanes != nil && (agent.RequestFrom(ctx) == nil || agent.KeepsLateReply(ctx)),
 	})
 	return harnessTurnOf(turn, err)
 }

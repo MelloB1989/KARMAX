@@ -81,27 +81,46 @@ func TestAMessageOnAnotherItemGoesItsOwnWay(t *testing.T) {
 	r.waitIdle()
 }
 
-// Routing that takes longer than the quiet time holds nothing up, and the
-// operator's first message starts at once.
+// Routing that takes longer than the quiet time holds the operator's turn for
+// the message being routed, no longer than MaxWait from the first: it starts
+// the moment the third is placed, or at MaxWait if placing never ends, and
+// nothing is lost.
 func TestAWaitForRoutingEnds(t *testing.T) {
-	r, routed := routedLate(t, "item-1")
-	r.send(says(operatorChat, "the first"))
-	r.waitTurns(1)
-	r.waitIdle()
-	release := busyQuiet(r)
-	r.send(says(operatorChat, "the second"), says(operatorChat, "the third"))
-	r.waitScreened(1)
-	release()
-	neverMore(t, r, 2)
-	r.clock.advance(1900 * time.Millisecond)
-	neverMore(t, r, 2)
-	r.clock.advance(200 * time.Millisecond)
-	if got := r.waitTurns(3); !strings.Contains(got[2], "the second") || strings.Contains(own(got[2]), "the third") {
-		t.Fatalf("after the quiet time:\n%s", got[2])
+	for _, hangs := range []bool{false, true} {
+		r, routed := routedLate(t, "item-1")
+		r.send(says(operatorChat, "the first"))
+		r.waitTurns(1)
+		r.waitIdle()
+		release := busyQuiet(r)
+		r.send(says(operatorChat, "the second"), says(operatorChat, "the third"))
+		r.waitScreened(1)
+		release()
+		r.clock.advance(2100 * time.Millisecond)
+		neverMore(t, r, 2)
+		if !hangs {
+			routed()
+			if got := r.waitTurns(3); !inOrder(got[2], "the second", "the third") {
+				t.Fatalf("once placed:\n%s", got[2])
+			}
+			r.waitIdle()
+			neverMore(t, r, 3)
+			continue
+		}
+		maxWait := r.a.laneSet().cfg.MaxWait
+		r.clock.advance(maxWait - 5*time.Second)
+		neverMore(t, r, 2)
+		r.clock.advance(3 * time.Second)
+		if got := r.waitTurns(3); !strings.Contains(got[2], "the second") || strings.Contains(own(got[2]), "the third") {
+			t.Fatalf("at MaxWait:\n%s", got[2])
+		}
+		routed() // placed at last: its own turn, once
+		got := r.waitTurns(4)
+		r.waitIdle()
+		neverMore(t, r, 4)
+		if !strings.Contains(own(got[3]), "the third") {
+			t.Fatalf("the third is lost:\n%s", got[3])
+		}
 	}
-	routed()
-	r.waitTurns(4)
-	r.waitIdle()
 }
 
 // The router has it and is still deciding who acts on it: the lane has not

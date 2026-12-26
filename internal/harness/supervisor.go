@@ -304,6 +304,10 @@ type Options struct {
 	// final text, marked Late. Called off the session's reader, after the
 	// turn is accounted. Nil leaves such a turn to OnBackgroundTurn.
 	OnLate func(Turn)
+	// ToldEnd: a turn given up on that ends while its session is closed is told
+	// to the caller whole. SendWith returns its calls of that time too, and only
+	// after OnLate is done with it. Without it such a turn is Unsure.
+	ToldEnd bool
 	// OnWrite is called right before the turn is written to the session, after
 	// every wait for it: until then the turn has done nothing. A turn that goes
 	// to a second process calls it again.
@@ -400,13 +404,13 @@ func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt O
 		// and let the next call resume the transcript instead.
 		s.kill(key, HarnessDead, err.Error())
 		// It may have gone on until it was closed.
-		after := sess.afterClose()
+		after := sess.afterClose(opt.ToldEnd)
 		if s.audit != nil {
 			for _, tc := range after.calls {
 				s.audit(key, tc)
 			}
 		}
-		turn.ToolCalls = append(turn.ToolCalls, after.calls...)
+		turn.ToolCalls = append(append(turn.ToolCalls, after.told...), after.calls...)
 		turn.Unsure = after.unsure
 		return turn, err
 	}

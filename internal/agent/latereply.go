@@ -49,6 +49,12 @@ const lateHeader = "Finished late — "
 // it), so this is not a second answer — only what it sent is reported. older is
 // what had been sent before the turn.
 func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string, t HarnessTurn, answered bool, older map[string]bool) {
+	a.deliverLateOf(nil, evt, started, prompt, t, answered, older)
+}
+
+// deliverLateOf is deliverLateReply for a lane's turn: its send is on record as
+// the turn's answer, and one that fails is noted with the turn (answerFrom).
+func (a *Agent) deliverLateOf(b *turnBatch, evt bus.Event, started time.Time, prompt string, t HarnessTurn, answered bool, older map[string]bool) {
 	text := strings.TrimSpace(cleanOutboundResponse(t.Text))
 	a.log.Info("a turn finished after its caller gave up; delivering it to its conversation",
 		zap.String("event", evt.ID), zap.String("kind", string(evt.Kind)),
@@ -70,7 +76,9 @@ func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string
 		channelID, _ := evt.Payload["karmax_channel_id"].(string)
 		target, _ := evt.Payload["channel_id"].(string)
 		if channelID != "" && !a.repliedSince(target, started, older) {
-			if err := a.commsSend(channelID, target, text); err != nil {
+			if b != nil {
+				a.answerFrom(a.runCtx(), b, channelID, target, text)
+			} else if err := a.commsSend(channelID, target, text); err != nil {
 				a.log.Warn("could not deliver a late reply", zap.String("channel", channelID), zap.Error(err))
 			}
 		}
@@ -99,7 +107,12 @@ func (a *Agent) publish(e bus.Event) {
 // One the session ended with an error, as when it is stopped, says nothing:
 // only what it sent is reported.
 func (a *Agent) lateReplyFor(evt bus.Event, started time.Time, prompt string, answered func() bool, older map[string]bool) func(HarnessTurn) {
-	return func(t HarnessTurn) { a.deliverLateReply(evt, started, prompt, t, t.Failed || answered(), older) }
+	return a.lateReplyOf(nil, evt, started, prompt, answered, older)
+}
+
+// lateReplyOf is lateReplyFor for a lane's turn (deliverLateOf).
+func (a *Agent) lateReplyOf(b *turnBatch, evt bus.Event, started time.Time, prompt string, answered func() bool, older map[string]bool) func(HarnessTurn) {
+	return func(t HarnessTurn) { a.deliverLateOf(b, evt, started, prompt, t, t.Failed || answered(), older) }
 }
 
 // ReportBackgroundTurn tells the operator, per the policy, about a turn this

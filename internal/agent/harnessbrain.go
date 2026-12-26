@@ -152,12 +152,24 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 
 	prompt := composeHarnessPrompt(dyn, userMessage, lent, withhold)
 
-	turn, err := h.send.Send(ctx, h.sessionKey, h.kind, prompt)
+	// With lanes, what the session ends the turn with before the call returns is
+	// the call's own result: said, recorded and closed as one that came in time.
+	send, closing := ctx, (*ClosingTurn)(nil)
+	if late := LateReplyFrom(ctx); lanes && late != nil {
+		closing = KeepClosing(RequestFrom(ctx), late)
+		send = context.WithValue(WithLateReply(ctx, closing.Hear), closingKey{}, true)
+	}
+	turn, err := h.send.Send(send, h.sessionKey, h.kind, prompt)
+	end := closing.Over()
 	if err != nil || !turn.Available {
+		turn.ToolCalls = withCalls(turn.ToolCalls, end.ToolCalls)
+		if closing.Finished() {
+			return end.Text, harnessRecords(turn.ToolCalls), nil
+		}
 		if err == nil {
 			err = fmt.Errorf("harness unavailable: %s", turn.Reason)
 		}
-		if turn.Unsure && (ctx.Err() != nil || other) {
+		if turn.Unsure && (ctx.Err() != nil || other || (lanes && turn.TimedOut)) {
 			err = &unsureError{err}
 		}
 		if turn.TimedOut {
@@ -211,6 +223,9 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		// with it, so nothing goes on with the message, which waits for the model.
 		if fell != nil && (turn.Unsure || turn.TimedOut) {
 			fell = &unsureError{fell}
+			if turn.Unsure && turn.TimedOut { // it waits only if nothing is in doubt
+				fell = fmt.Errorf("%w: %w", ErrRanOutOfTime, fell)
+			}
 		}
 		return text, calls, fell
 	}
@@ -257,9 +272,9 @@ type unfinishedError struct{ err error }
 func (e *unfinishedError) Error() string   { return e.err.Error() }
 func (e *unfinishedError) Unwrap() []error { return []error{e.err, ErrUnfinished} }
 
-// ErrRanOutOfTime marks a turn that was written and whose time ran out: its
-// session may still finish it, and its rest comes as a late reply. It is not
-// a sign that the model is down.
+// ErrRanOutOfTime marks a turn that was written and whose time ran out. Its
+// session is ended with it: what it says while it closes comes as a late reply,
+// before the call returns, and nothing goes on with the message after that.
 var ErrRanOutOfTime = errors.New("the turn ran out of time")
 
 // ErrMayHaveActed marks a turn that was cut off, and of which nobody can say

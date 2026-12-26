@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/MelloB1989/karmax/internal/bus"
 	"maps"
 	"slices"
 	"strings"
@@ -293,15 +292,41 @@ func (a *Agent) lateReplyIn(in turnInput, answered func() bool, late func(Harnes
 			a.lateOfCut(in, t, late)
 			return
 		}
-		if answered() || t.TimedOut || (!t.Available && strings.TrimSpace(t.Text) == "") {
+		text := strings.TrimSpace(cleanOutboundResponse(t.Text))
+		l.mu.Lock()
+		waits := b.waits
+		says := !waits && b.saying == nil && !b.ended && !answered() && !t.TimedOut && text != ""
+		if says { // with the look at waits: toRunAgain decides under the same lock
+			b.saying = make(chan struct{})
+		} else if !waits && !answered() {
+			b.lateRan = append(b.lateRan, b.refusals.without(harnessRecords(t.ToolCalls))...)
+		}
+		l.mu.Unlock()
+		if !says {
+			if waits {
+				a.log.Info("a late answer is not said; its messages are to run again", zap.String("turn", b.id))
+			}
+			t.Failed = true // it answers nobody; what it sent is still reported
 			late(t)
 			return
 		}
-		l.mu.Lock()
-		b.ended = true
-		l.mu.Unlock()
+		ended := false
+		func() {
+			defer func() {
+				l.mu.Lock()
+				close(b.saying)
+				l.mu.Unlock()
+			}()
+			late(t)
+			l.mu.Lock()
+			b.ended = b.unsaidWhy == nil // only now has the chat heard it
+			ended = b.ended
+			l.mu.Unlock()
+		}()
+		if !ended {
+			return // told with the turn's failure (closeEnded), or that stands
+		}
 		d, was := l.closeOpen(b.id[:min(8, len(b.id))])
-		late(t)
 		if !was {
 			return
 		}
@@ -329,17 +354,10 @@ func (a *Agent) lateOfCut(in turnInput, t HarnessTurn, late func(HarnessTurn)) {
 		a.log.Info("a cut turn's late answer is not said; the next start runs the turn again", zap.String("turn", b.id))
 		return
 	}
-	lead := in.lead()
-	text := strings.TrimSpace(cleanOutboundResponse(t.Text))
-	if lead.Kind != bus.EventCommsMessage || text == "" {
-		late(t)
-		return
+	if strings.TrimSpace(cleanOutboundResponse(t.Text)) == "" {
+		a.markLateActed(in, t) // no answer either
 	}
-	channelID, _ := lead.Payload["karmax_channel_id"].(string)
-	chat, _ := lead.Payload["channel_id"].(string)
-	done := l.recordSend(b, channelID, chat, "", text, true)
-	late(t)
-	done(true)
+	late(t) // on record as the turn's answer, if it goes (answerFrom)
 }
 
 // markLateActed writes down what a cut lane turn's session ran that only its

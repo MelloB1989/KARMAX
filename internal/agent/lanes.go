@@ -216,8 +216,7 @@ type turnBatch struct {
 	after   []*waiting
 	afterAt []string // afterLine of each, taken under mu: a screening rewrites w.evt
 	reading bool
-	// ended: it finished after it was given up. Held under mu.
-	ended bool
+	turnEnd
 	// over: its turn has returned. A late answer after it, when the turn was
 	// cut, is not said: the next start runs the turn again.
 	over bool
@@ -380,6 +379,7 @@ func (l *lanes) accept(e bus.Event) error {
 	}
 	w := l.newWaiting(e, l.clock.Now())
 	l.mu.Lock()
+	l.cameAt(w)
 	if l.closed {
 		w.pos = l.nextPos()
 		l.mu.Unlock()
@@ -1599,6 +1599,9 @@ func (l *lanes) readOutcome(b *turnBatch, took []string) error {
 		}
 		l.log.Warn("could not read what a cut turn had said; only the operator is told of it", zap.String("turn", b.id), zap.Error(err))
 		b.owned = true
+	}
+	if b.final {
+		b.acted = "" // its answer is in the chat: nothing of it is in doubt
 	}
 	if b.acted != "" {
 		b.outcome = "it had begun " + b.acted
