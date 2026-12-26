@@ -125,6 +125,9 @@ func (r Reader) Sees(ctx context.Context, handle string) (bool, error) {
 		return r.who.Operator || r.who.may(noteEntry(notes[i]).Source), nil
 	}
 	e, err := r.Load(ctx, handle)
+	if err == nil && e == nil { // hidden by a removal that waits: there still
+		e, err = r.Load(context.WithValue(ctx, afterKey{}, "unhidden"), handle)
+	}
 	return err == nil && e != nil, err
 }
 

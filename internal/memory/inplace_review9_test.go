@@ -33,7 +33,12 @@ func TestInPlaceTheNewFactRewordedAfterItWasSent(t *testing.T) {
 	r.st.set(func() { r.st.held = true })
 	saved, _ := r.inPlaceOfOld(newFact)
 	r.runFor(3 * time.Minute)
-	r.st.set(func() { r.st.queue = nil; r.st.refuse = refusing("half past ten") })
+	// The store loses what was sent and refuses both wordings: only the old
+	// fact can be left.
+	r.st.set(func() {
+		r.st.queue = nil
+		r.st.refuse = func(c string) int { return max(refusing("half past ten")(c), refusing("ten from March")(c)) }
+	})
 	ok, err := r.m.Correct(own(), saved.ID, "The harbour desk opens at half past ten.")
 	t.Log("correct", ok, err)
 	r.st.set(func() { r.st.held = false })
