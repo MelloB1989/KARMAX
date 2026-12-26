@@ -2,6 +2,8 @@ package memory
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -100,12 +102,8 @@ func (g *gitloomBackend) remember(m gitloom.NewMemory, occurred, sentAt time.Tim
 	var cut []string
 	handles := map[string]string{}
 	if prev, ok := g.pending[m.Path]; ok && !prev.expired(g.now()) {
-		written := map[string]bool{}
-		for _, h := range sectionHeaders(m.Content) {
-			written[h] = true
-		}
 		for _, h := range prev.cut {
-			if !written[strings.TrimSpace(h)] {
+			if !holdsSection(m.Content, []string{h}) {
 				cut = append(cut, h)
 				if handle, ok := prev.handles[h]; ok {
 					handles[h] = handle
@@ -147,16 +145,56 @@ func sectionHeaders(doc string) []string {
 
 // holdsSection reports a document that still has any of these sections.
 func holdsSection(doc string, headers []string) bool {
-	want := map[string]bool{}
-	for _, h := range headers {
-		want[strings.TrimSpace(h)] = true
-	}
-	for _, h := range sectionHeaders(doc) {
-		if want[h] {
-			return true
+	return cutSections(doc, headers) != strings.TrimSpace(doc)
+}
+
+// cutOf is how a forgotten section is cut from later reads: by its header and
+// its words, as another section may have the same header, or the same address.
+func cutOf(header, text string) string { return header + "\x00" + factHash(text) }
+
+// ErrSeveralSections is a section handle whose text, as the store gives it,
+// is that of no one section of its document, and the caller's words do not
+// say which.
+var ErrSeveralSections = errors.New("memory: more than one section answers to that handle; name it by its words")
+
+type shownKey struct{}
+
+// WithShown is ctx for a change to a memory whose words the caller was shown.
+func WithShown(ctx context.Context, text string) context.Context {
+	return context.WithValue(ctx, shownKey{}, text)
+}
+
+// section is the text of the section of doc that a handle the store answers
+// with header and text names: the only one with that header, else the one
+// with that text too (all of them, when they are equal), else the one with the
+// words the caller was shown.
+// cut is how to cut it from later reads (see cutOf).
+func section(ctx context.Context, handle, doc, header, text string) (body, cut string, err error) {
+	shown, _ := ctx.Value(shownKey{}).(string)
+	n, only := 0, ""
+	for _, f := range splitFacts(doc) {
+		if f.header == header {
+			n, only = n+1, f.body
+			if factHash(f.body) == factHash(text) || body == "" && shown != "" && factHash(f.body) == factHash(shown) {
+				body = f.body
+			}
 		}
 	}
-	return false
+	switch {
+	case n == 1:
+		return only, header, nil // the header alone says which
+	case body == "":
+		return "", "", fmt.Errorf("%w: %s", ErrSeveralSections, handle)
+	case n > 1:
+		return body, cutOf(header, body), nil
+	}
+	return body, header, nil
+}
+
+// cuts reports a section that one of drop names: by its header and words (see
+// cutOf), or by its header alone, as a forget recorded before did.
+func cuts(drop map[string]bool, header string, body []string) bool {
+	return drop[header] || drop[cutOf(header, strings.TrimSpace(strings.Join(body, "\n")))]
 }
 
 // forgotten records a forget, so the reads that follow agree with it.
@@ -202,16 +240,25 @@ func cutSections(doc string, headers []string) string {
 	for _, h := range headers {
 		drop[strings.TrimSpace(h)] = true
 	}
-	var kept []string
-	skipping := false
-	for _, l := range strings.Split(doc, "\n") {
-		if strings.HasPrefix(l, "## ") {
-			skipping = drop[strings.TrimSpace(strings.TrimPrefix(l, "## "))]
+	var kept, sec []string
+	flush := func() {
+		if len(sec) > 0 && !cuts(drop, strings.TrimSpace(strings.TrimPrefix(sec[0], "## ")), sec[1:]) {
+			kept = append(kept, sec...)
 		}
-		if !skipping {
+		sec = nil
+	}
+	for _, l := range strings.Split(doc, "\n") {
+		switch {
+		case strings.HasPrefix(l, "## "):
+			flush()
+			sec = []string{l}
+		case sec != nil:
+			sec = append(sec, l)
+		default:
 			kept = append(kept, l)
 		}
 	}
+	flush()
 	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
@@ -262,15 +309,41 @@ func (g *gitloomBackend) alreadyForgotten(handle string) bool {
 // updated is when the store last wrote the memory (zero when unknown): a
 // forgotten document someone has written since is no longer forgotten.
 func (g *gitloomBackend) asKnown(path, content string, updated time.Time) (string, bool) {
-	return g.asKnownBut(path, content, updated, false)
+	return g.asKnownBut(path, "", content, updated, false)
 }
 
-// asKnownBut is asKnown, which keeps what a waiting removal is to take out
-// when unhidden: see outbox.removedBut.
-func (g *gitloomBackend) asKnownBut(path, content string, updated time.Time, unhidden bool) (string, bool) {
+// asKnownBut is asKnown for a section the store answers with its title, and
+// keeps what a waiting removal is to take out when unhidden: see
+// outbox.removedBut.
+func (g *gitloomBackend) asKnownBut(path, title, content string, updated time.Time, unhidden bool) (string, bool) {
+	_, _, isSection := strings.Cut(path, "#")
+	// The store answers a section without its header: with it, what was cut
+	// by its header and words is cut from it too.
+	head := ""
+	if isSection && title != "" && !strings.HasPrefix(strings.TrimSpace(content), "## ") {
+		head = "## " + title + "\n\n"
+		content = head + strings.TrimSpace(content)
+	}
+	bare := isSection && head == "" && !strings.Contains("\n"+content, "\n## ")
+	known, ok := g.cutKnown(path, head != "", bare, content, updated, unhidden)
+	if !ok || head == "" {
+		return known, ok
+	}
+	if rest, cut := strings.CutPrefix(known, strings.TrimSpace(head)); cut {
+		return strings.TrimSpace(rest), true
+	}
+	return "", false
+}
+
+// cutKnown is asKnown for content with its header when titled, and for the
+// bare text of a section (a snippet) when bare: known then by its words.
+func (g *gitloomBackend) cutKnown(path string, titled, bare bool, content string, updated time.Time, unhidden bool) (string, bool) {
 	file, _, _ := strings.Cut(path, "#")
 	if out := g.outboxed(); out != nil {
 		if was := out.removedBut(g.local, file, unhidden); len(was) > 0 {
+			if bare && hashesOf(was)[factHash(content)] {
+				return "", false // a section's words, whichever header they had
+			}
 			left, cut := removeFacts(content, was)
 			if cut && strings.TrimSpace(left) == "" {
 				return "", false
@@ -285,8 +358,13 @@ func (g *gitloomBackend) asKnownBut(path, content string, updated time.Time, unh
 	if w.gone {
 		return content, !updated.IsZero() && updated.After(w.at)
 	}
-	for _, h := range w.handles {
-		if h == path {
+	for c, h := range w.handles {
+		byWords := strings.Contains(c, "\x00")
+		switch {
+		case h != path || titled: // with its title, the cut below says
+		case bare && byWords && c[strings.Index(c, "\x00")+1:] == factHash(content):
+			return "", false
+		case !bare || !byWords: // which of the sections at that address, only words say
 			return "", false
 		}
 	}

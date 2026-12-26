@@ -104,7 +104,7 @@ func (t *MemoryForgetTool) Execute(ctx context.Context, input map[string]any) (t
 		}
 		return tools.SuccessResult("No matching memory found to forget."), nil
 	}
-	if err := t.forgetOne(ctx, top.Entry.ID); err != nil {
+	if err := t.forgetOne(memory.WithShown(ctx, top.Entry.Content), top.Entry.ID); err != nil {
 		return tools.ErrorResult(err), nil
 	}
 	msg := fmt.Sprintf("Forgot: %q (id %s).", truncateStr(stripTagPrefix(top.Entry.Content), 100), top.Entry.ID)

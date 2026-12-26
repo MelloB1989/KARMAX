@@ -668,7 +668,7 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 	g.setHealth(true, nil)
 	// A section KARMAX has forgotten is not there, whatever the store says yet.
 	unhidden := waitingFor(ctx) != ""
-	content, ok := g.asKnownBut(path, m.Content, updatedAt(m), unhidden)
+	content, ok := g.asKnownBut(path, m.Title, m.Content, updatedAt(m), unhidden)
 	if !ok {
 		return nil, nil
 	}
