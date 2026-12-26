@@ -48,6 +48,11 @@ func (rt *KarmaxRuntime) announce(evt bus.Event) {
 	if !rt.announces(evt) {
 		return
 	}
+	rt.announceOne(evt)
+}
+
+// announceOne announces an event to its agent.
+func (rt *KarmaxRuntime) announceOne(evt bus.Event) {
 	a, ok := rt.agents.Get(evt.AgentID)
 	if !ok {
 		return
@@ -70,15 +75,26 @@ func (rt *KarmaxRuntime) announce(evt bus.Event) {
 	}
 }
 
+// announceAtStart has each recorded event announced from now on, and the
+// messages the router has not read yet announced now. Called twice at a
+// start, a message announced already keeps its first announcement.
+func (rt *KarmaxRuntime) announceAtStart() {
+	rt.bus.OnPublish(rt.announce)
+	rt.announceUnread()
+}
+
 // announceUnread announces the messages the router has not read yet, as the
-// process before stopped before it did.
+// process before stopped before it did: in every mode, for the lanes took up
+// what was routed before it, and a turn of the same burst waits for them.
 func (rt *KarmaxRuntime) announceUnread() {
 	events, err := rt.bus.Unread(bus.SubAgentRouter, rt.routedKinds, unreadAtStart)
 	if err != nil {
 		rt.log.Warn("could not announce the messages left in the log", zap.Error(err))
 	}
 	for _, evt := range events {
-		rt.announce(evt)
+		if evt.AgentID != "" && evt.Kind == bus.EventCommsMessage {
+			rt.announceOne(evt)
+		}
 	}
 }
 

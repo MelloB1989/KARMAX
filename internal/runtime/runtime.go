@@ -1471,6 +1471,9 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.log.Error("agent start error", zap.Error(err))
 		rt.publishCritical("", "agent start error", map[string]any{"error": err.Error()})
 	}
+	// What the process before left unread is announced before the lanes are
+	// released (wireHarnessBrains), so a turn they took up waits for it.
+	rt.announceAtStart()
 
 	rt.startHowtos(ctx)
 
@@ -1687,8 +1690,7 @@ func (rt *KarmaxRuntime) startRouting(ctx context.Context) {
 // the turn loses the work AND the event, because the subscriber resumes past
 // it and nothing redelivers it. The row is what a restart finds and retries.
 func (rt *KarmaxRuntime) startAgentRouter(ctx context.Context) {
-	rt.bus.OnPublish(rt.announce)
-	rt.announceUnread()
+	rt.announceAtStart() // again, for an agent that started meanwhile
 	rt.bus.Consume(ctx, bus.SubAgentRouter, rt.routedKinds,
 		func(_ context.Context, evt bus.Event) error { return rt.routeToAgent(evt) })
 }

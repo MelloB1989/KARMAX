@@ -142,8 +142,9 @@ func (b *burst) start(t *testing.T) {
 
 // startInOrder is start in the order of KarmaxRuntime.Start: the router's
 // starting point is reserved, then the agents with run_on_start start after
-// late (agent "a"; "b" never starts), then the routers. The agents' router
-// is not running before.
+// late (agent "a"; "b" never starts), what is unread is announced, their
+// harness is wired, which lets their lanes go, then the routers. The agents'
+// router is not running before.
 func (b *burst) startInOrder(t *testing.T, late time.Duration) {
 	t.Helper()
 	ctx, end := context.WithCancel(t.Context())
@@ -158,7 +159,6 @@ func (b *burst) startInOrder(t *testing.T, late time.Duration) {
 			Triggers: agent.AgentTriggers{RunOnStart: id == "a"}},
 			memory.NewManager(id, id, filepath.Join(t.TempDir(), "memory"), b.rt.store, zap.NewNop()), nil, nil)
 		must(t, err)
-		a.SetHarnessBrain(agent.NewHarnessBrain(b.s, "agent:"+id, "orchestrator", nil))
 		if id == "a" {
 			b.a = a
 			t.Cleanup(func() { _ = a.Stop() })
@@ -166,6 +166,10 @@ func (b *burst) startInOrder(t *testing.T, late time.Duration) {
 	}
 	time.Sleep(late)
 	must(t, b.rt.agents.StartAll(ctx))
+	b.rt.announceAtStart()
+	for _, a := range b.rt.agents.List() {
+		a.SetHarnessBrain(agent.NewHarnessBrain(b.s, "agent:"+a.Def().ID, "orchestrator", nil))
+	}
 	b.rt.startRouting(ctx)
 }
 
@@ -373,10 +377,10 @@ func TestABurstAcrossARestartWithoutTheModelIsAnsweredOnce(t *testing.T) {
 	b.heldAs(t, b.turns(t, 6*time.Second), []string{"the alpha part", "the bravo part", "the charlie part"})
 }
 
-// Messages the process before left unread, and one that comes while the
-// agents take 10s to start, as in KARMAX's own start: the model takes longer
-// than the quiet time to place each. None is given up on, and the burst is
-// one turn.
+// Messages the process before left unread, and one of the same burst that
+// comes while the agents take 10s to start, as in KARMAX's own start: the
+// model takes longer than the quiet time to place each. None is given up on,
+// and the burst is one turn.
 func TestMessagesLeftInTheLogWaitForAgentsThatStartSlowly(t *testing.T) {
 	b := newBurst(t, "back")
 	b.say(t, "p1", "p1", "the zero part")
@@ -386,8 +390,8 @@ func TestMessagesLeftInTheLogWaitForAgentsThatStartSlowly(t *testing.T) {
 	t.Setenv("KARMAX_COALESCE", "1s")
 	texts := []string{"the alpha part", "the bravo part", "the charlie part"}
 	b.leave(t, texts...)
-	go func() { // comms run before the agents
-		time.Sleep(5 * time.Second)
+	go func() { // comms run before the agents; within the quiet time of the last
+		time.Sleep(500 * time.Millisecond)
 		b.say(t, "p1", "p1", "the delta part")
 	}()
 	b.startInOrder(t, 10*time.Second)
@@ -509,5 +513,22 @@ func within(t *testing.T, d time.Duration, what string, ok func() bool) {
 		if time.Now().After(end) {
 			t.Fatal("never: " + what)
 		}
+	}
+}
+
+// A burst split over a restart longer than the lanes' longest wait: the turn
+// of the first part waits from when the lanes let it go, not from when it
+// came, and the second part is in it.
+func TestABurstSplitOverALongRestartIsAnsweredOnce(t *testing.T) {
+	for _, mode := range []string{"", "on"} {
+		t.Run("KARMAX_WORK="+mode, func(t *testing.T) {
+			b := newBurstOf(t, mode, "no key")
+			b.say(t, "p1", "p1", "the alpha part")
+			within(t, 5*time.Second, "alpha routed", func() bool { return b.rt.reviewRouted(bus.SubAgentRouter) >= b.seqOf(t, "the alpha part") })
+			b.stop(t)
+			b.leave(t, "the bravo part")
+			b.startInOrder(t, 22*time.Second) // the longest wait is 20s
+			b.heldAs(t, b.turns(t, 6*time.Second), []string{"the alpha part", "the bravo part"})
+		})
 	}
 }

@@ -302,7 +302,9 @@ type lanes struct {
 	released bool
 	// holding: what the last process left, parked news too, waits for release.
 	holding bool
-	wake    func()
+	// heldTill is when what was held was let go: a turn of it waits from then.
+	heldTill time.Time
+	wake     func()
 	// owed are writes the disk refused, oldest first.
 	owed     []func() error
 	owedWake func()
@@ -695,7 +697,7 @@ func (l *lanes) due(q *laneQueue, ready []*waiting) time.Time {
 	if l.cfg.Quiet < time.Millisecond { // none: KARMAX_COALESCE=1ns in tests, as 0 is off
 		return first
 	}
-	at, limit := q.events[len(q.events)-1].at.Add(l.cfg.Quiet), first.Add(l.cfg.MaxWait)
+	at, limit := q.events[len(q.events)-1].at.Add(l.cfg.Quiet), l.waitsFrom(first).Add(l.cfg.MaxWait)
 	for _, w := range q.events {
 		if w.screened && (w.operator || w.urgent) {
 			at = first
@@ -1703,6 +1705,9 @@ func chatOf(e bus.Event) string {
 // release lets what was loaded at start run.
 func (l *lanes) release() {
 	l.mu.Lock()
+	if l.holding {
+		l.heldTill = l.clock.Now()
+	}
 	l.released, l.holding = true, false
 	for _, q := range l.queues {
 		q.held = false

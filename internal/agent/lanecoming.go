@@ -18,7 +18,13 @@ func (a *Agent) Coming(e bus.Event) (decided func()) {
 	if l == nil || l.cfg.Quiet < time.Millisecond || chatOf(e) == "" || runsAlone(e) {
 		return func() {}
 	}
-	w := l.newWaiting(e, l.clock.Now())
+	// Dated by when it was sent: one the process before left unread belongs
+	// to the burst it came in.
+	at := l.clock.Now()
+	if !e.Timestamp.IsZero() && e.Timestamp.Before(at) {
+		at = e.Timestamp
+	}
+	w := l.newWaiting(e, at)
 	l.mu.Lock()
 	l.coming = append(l.coming, w)
 	l.mu.Unlock()
@@ -68,13 +74,13 @@ func (l *lanes) moreComing(q *laneQueue, ready []*waiting) (until time.Time) {
 			}
 		}
 		if l.burst(q, ready, queued) {
-			return head.at.Add(l.cfg.MaxWait)
+			return l.waitsFrom(head.at).Add(l.cfg.MaxWait)
 		}
 		placing = false
 	}
 	if placing {
 		if l.burst(q, ready, next) {
-			until = head.at.Add(l.cfg.MaxWait)
+			until = l.waitsFrom(head.at).Add(l.cfg.MaxWait)
 		}
 		return until
 	}
@@ -82,7 +88,9 @@ func (l *lanes) moreComing(q *laneQueue, ready []*waiting) (until time.Time) {
 		if w.lane != q.key || w.party != head.party {
 			continue
 		}
-		if at := w.at.Add(l.cfg.Quiet); at.After(until) {
+		// One left unread at a restart came before the lanes let go: the
+		// quiet time runs from then.
+		if at := l.waitsFrom(w.at).Add(l.cfg.Quiet); at.After(until) {
 			until = at
 		}
 	}
@@ -125,6 +133,12 @@ func (l *lanes) burst(q *laneQueue, ready, next []*waiting) bool {
 	}
 	first := slices.MinFunc(on, func(a, b *waiting) int { return a.at.Compare(b.at) })
 	return !first.urgent && !first.at.After(last.Add(l.cfg.Quiet))
+}
+
+// waitsFrom is when a turn's wait began: when its first event came, or when
+// the lanes let go of what they held at a start, if later. Held under mu.
+func (l *lanes) waitsFrom(first time.Time) time.Time {
+	return later(first, l.heldTill)
 }
 
 func later(a, b time.Time) time.Time {
