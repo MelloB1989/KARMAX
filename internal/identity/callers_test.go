@@ -24,6 +24,7 @@ var chatChecksAllowed = map[string]string{
 	"internal/bus/cause.go reserved":                               "takes the field out of what others post",
 	"internal/runtime/peoplepreview.go previewOperatorChats":       "the configured chats, to print what would change",
 	"internal/runtime/memoryhost.go jobs":                          "the configured accounts, as names of the operator in a fact",
+	"internal/runtime/peopleimport.go OperatorsOwn":                "the configured accounts, which an import of people refuses to give anybody",
 	"internal/agent/people.go SetOperatorChats":                    "sets them",
 	"internal/agent/people.go AddOperatorChats":                    "sets them",
 	"internal/agent/people.go IsOperatorChat":                      "where a message went, not who wrote one",
