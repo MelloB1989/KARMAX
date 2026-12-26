@@ -1,0 +1,166 @@
+# A fleet of your own: extensions
+
+A private fork adds its own fleetd routes and its own fleetctl screens by adding files, never by changing KARMAX's. It
+is a Go module of its own that has this repository as a git submodule, registers its extensions and builds both programs.
+
+- **Package `fleet/ext`** gives fleetd routes below `/v1/x/<extension>/`.
+- **Package `fleet/ext/screen`** gives fleetctl a tab that reads them. `fleet/ext/kit` has the lists, pagers and
+  timelines that the tabs are made of.
+- **`fleet/app/fleetd` and `fleet/app/fleetctl`** are the programs, each with `Main()`.
+
+`fleet/ext/testdata/fork` is the example below, whole; a test builds and runs it.
+
+## The files
+
+```
+my-fleet/
+  karmax/                 git submodule add https://github.com/MelloB1989/karmax karmax
+  go.mod  go.work
+  releases/releases.go    the extension
+  cmd/fleetd/main.go      three lines each
+  cmd/fleetctl/main.go
+```
+
+After adding the submodule, and after every clone: `git submodule update --init --recursive`. fleetctl is built from a
+submodule of KARMAX's own.
+
+`go.mod`:
+
+```
+module example.com/my-fleet
+
+go 1.26.11
+
+require github.com/MelloB1989/karmax/fleet v0.0.0
+
+replace github.com/MelloB1989/karmax/fleet => ./karmax/fleet
+```
+
+`go.work`:
+
+```
+go 1.26.11
+
+use (
+	.
+	./karmax/fleet
+)
+```
+
+The workspace is needed: only through it do the `replace` lines of KARMAX's own `go.mod` hold for your build. Your code
+can import what fleetctl is made of (`charm.land/bubbletea/v2`) without a `require`. `go mod tidy` does not know the
+workspace, so do not run it here. `go` in both files is at least that of `karmax/fleet/go.mod`.
+
+`cmd/fleetd/main.go`, and `cmd/fleetctl/main.go` in the same way:
+
+```go
+package main
+
+import (
+	_ "example.com/my-fleet/releases"
+	"github.com/MelloB1989/karmax/fleet/app/fleetd"
+)
+
+func main() { fleetd.Main() }
+```
+
+`releases/releases.go`:
+
+```go
+package releases
+
+type Config struct {
+	Names []string `yaml:"names"`
+}
+
+func init() {
+	ext.Register(ext.Extension{
+		Name: "releases", About: "what is shipped", Screen: "Releases",
+		APIs:   []ext.API{{Name: "releases.view", About: "see the releases", Routes: []string{"GET board"}}},
+		Config: func() any { return new(Config) },
+		Start:  start,
+	})
+	screen.Register(screen.Spec{Name: "Releases", Extension: "releases", New: func() screen.Screen { return &tab{} }})
+}
+
+func start(ctx context.Context, h ext.Host) (map[string]http.Handler, error) {
+	var c Config
+	if err := h.Config(&c); err != nil {
+		return nil, err
+	}
+	return map[string]http.Handler{"GET board": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"for": h.Who(r).Login, "names": c.Names})
+	})}, nil
+}
+```
+
+`tab` implements `screen.Screen`; the example has a small one.
+
+## Build
+
+```sh
+go build -o bin/ ./cmd/fleetd ./cmd/fleetctl
+```
+
+People install fleetctl from fleetd, so the files in fleetd's `tailnet.dist` directory must be your fleetctl too. Build
+one `fleetctl-<os>-<arch>` for each system, as `karmax/fleet/scripts/dist.sh` does, from your own `./cmd/fleetctl`.
+`-ldflags "-X github.com/MelloB1989/karmax/fleet/internal/server.Version=<version>"` names the version in both programs.
+
+## Switch it on, and give a group the right
+
+In `customize.yaml`, beside `fleet.yaml`:
+
+```yaml
+groups:
+  crew:
+    logins: [ada@example.com]
+    allow:
+      - api: releases.view
+
+extensions:
+  releases:                 # its name alone is enough, if it needs no settings
+    names: [v1.4, v1.5]
+```
+
+`fleetd -check` and `fleetctl access check` read both parts. A key that the extension does not have is an error with its
+line. Then restart fleetd: the groups' rights change while it runs, an extension's settings only with a start.
+
+- An extension that is not under `extensions:` does not run, and its routes answer 404.
+- Its routes are closed until a group is given their API. Admin devices and the operator's token have them all. A guest,
+  an agent and a project lead have none.
+- `fleetctl access explain <login> releases.view` says who has the right and why. `fleetctl access log` has every use
+  by a group.
+- `GET /v1/x` lists the extensions that are on, each with the APIs that the caller has.
+
+## What fleetd gives an extension, and what it holds it to
+
+`Start(ctx, host)` returns a handler for each route. The host has:
+
+| | |
+|---|---|
+| `Config(&c)` | the extension's part of `customize.yaml` |
+| `StateDir()` | a private directory in fleetd's state directory |
+| `Who(r)` | who asks: login, name, device, admin or not, groups |
+| `Projects(ctx)` | the open projects, their leads, their plans' tasks, and who works on what since when |
+| `Go(what, f)` | background work, started again 10 seconds after a panic |
+| `Log(format, ...)` | fleetd's log |
+
+It has no secrets, no tokens and no way to give an agent work. The caller's token is taken off a request before a
+handler sees it. An extension is code in fleetd's process all the same, with fleetd's user and its files: these limits
+are against mistakes, not against an extension that means harm.
+
+- A panic in `Start`, in a handler or in `Go` is caught and logged. One in a goroutine that you start with a bare `go`
+  is not, and ends fleetd: use `Go`.
+- fleetd does not wait for `Start`. Until it returns, the routes answer 503.
+- A request ends after 90 seconds (504), so hold a long poll for 60 at most, and watch `r.Context()`: it also ends when
+  the caller loses the right, or fleetd stops.
+- A request's body may have 1 MB, an answer 16 MB. An answer is sent when the handler returns, so nothing can be
+  streamed. An extension has at most 128 requests open.
+
+## The screen
+
+The tab shows while the followed fleet has the extension for the person who looks. It goes when the right is taken or
+another fleet is followed. Somebody whose groups give them the extension and not the fleet sees that tab alone.
+
+A fleetctl without the screen says once that the fleet has one, and which command gets the fleet's own fleetctl. For
+that, `Screen` in the extension names the tab.
