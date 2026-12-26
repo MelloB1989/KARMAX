@@ -42,6 +42,11 @@ type Manager struct {
 	// find, when KARMAX_MEMORY_FIND is on, is the index reading adds notes
 	// from. See find.go.
 	find *finder
+	// factShadow, when KARMAX_MEMORY_FACTCHECK is shadow, asks GitLoom's fact
+	// check beside every compared save and counts its verdicts. factcheck.go.
+	factShadow *factShadow
+	// subjects resolves the subject of a fact record. factrecord.go.
+	subjects SubjectRegister
 
 	// notes, when set, holds facts that expire. See notes.go.
 	notes Notes
@@ -86,6 +91,9 @@ func (m *Manager) UseGitLoom(cfg GitLoomConfig) {
 	}
 	m.remote = newGitLoomBackend(cfg, m.log)
 	m.remote.local = m.namespace
+	if FactCheckFromEnv() == FactCheckShadow {
+		m.factShadow = newFactShadow(cfg, m.log)
+	}
 	if FindFromEnv() {
 		m.startFind()
 	}
@@ -259,6 +267,11 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	compares := m.reconcile != nil || rules.on() || endsExactly()
 	m.mu.Unlock()
 	if compares && !IsLoopLog(entry) {
+		if done := m.shadowStart(entry); done != nil {
+			saved, err := m.saveJudged(ctx, rules, entry)
+			done(saved, err)
+			return saved, err
+		}
 		return m.saveJudged(ctx, rules, entry)
 	}
 	return m.add(entry)

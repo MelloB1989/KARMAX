@@ -1,0 +1,101 @@
+{
+ "verdict": "undecided",
+ "why": "candidates to judge: whether one says the same, is updated, or is only related",
+ "place": "facts/people/ravi/facts.md",
+ "to_split": "facts/people/ravi/facts.md",
+ "version": "3f1c2a9",
+ "commit": "3f1c2a9e",
+ "semantic": "used",
+ "candidates": [
+  {
+   "path": "facts/people/ravi/facts.md#s0",
+   "current": true,
+   "relation": "same_text",
+   "why": "found by same_text",
+   "text": "Synthetic section 0.",
+   "id": "f0",
+   "subject": "person:ravi",
+   "kind": "fact",
+   "score": 0.5,
+   "colour": "red"
+  },
+  {
+   "path": "facts/people/ravi/facts.md#s1",
+   "current": false,
+   "relation": "same_value",
+   "why": "found by same_value",
+   "text": "Synthetic section 1.",
+   "id": "f1",
+   "subject": "person:ravi",
+   "kind": "fact",
+   "found_by": [
+    "words",
+    "meaning"
+   ]
+  },
+  {
+   "path": "facts/people/ravi/facts.md#s2",
+   "current": true,
+   "relation": "same_field",
+   "why": "found by same_field",
+   "text": "Synthetic section 2.",
+   "id": "f2",
+   "subject": "person:ravi",
+   "kind": "fact"
+  },
+  {
+   "path": "facts/people/ravi/facts.md#s3",
+   "current": false,
+   "relation": "same_text_other_subject",
+   "why": "found by same_text_other_subject",
+   "text": "Synthetic section 3.",
+   "id": "f3",
+   "subject": "person:ravi",
+   "kind": "fact",
+   "score": 0.65
+  },
+  {
+   "path": "facts/people/ravi/facts.md#s4",
+   "current": true,
+   "relation": "same_text_untyped",
+   "why": "found by same_text_untyped",
+   "text": "Synthetic section 4."
+  },
+  {
+   "path": "facts/people/ravi/facts.md#s5",
+   "current": false,
+   "relation": "words",
+   "why": "found by words",
+   "text": "Synthetic section 5.",
+   "id": "f5",
+   "subject": "person:ravi",
+   "kind": "fact"
+  },
+  {
+   "path": "facts/people/ravi/facts.md#s6",
+   "current": true,
+   "relation": "meaning",
+   "why": "found by meaning",
+   "text": "Synthetic section 6.",
+   "id": "f6",
+   "subject": "person:ravi",
+   "kind": "fact",
+   "score": 0.8
+  },
+  {
+   "path": "facts/people/ravi/facts.md#s7",
+   "current": false,
+   "relation": "words",
+   "why": "found by words",
+   "text": "Synthetic section 7.",
+   "id": "f7",
+   "subject": "person:ravi",
+   "kind": "fact"
+  }
+ ],
+ "took_ms": 41,
+ "lanes": {
+  "words": 5,
+  "meaning": 3
+ }
+}
