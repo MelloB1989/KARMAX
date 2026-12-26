@@ -76,6 +76,16 @@ func (f *fakeMemory) ForgetFact(_ context.Context, handle string) (bool, error) 
 	return true, nil
 }
 
+func (f *fakeMemory) SaveInPlaceOf(ctx context.Context, handle string, e memory.MemoryEntry) (memory.Saved, error, error) {
+	if err := f.Write(e); err != nil {
+		return memory.Saved{}, nil, err
+	}
+	if removed, err := f.ForgetFact(ctx, handle); err != nil || !removed {
+		return memory.Saved{State: memory.SaveStored}, errors.Join(err, memory.ErrKept), nil
+	}
+	return memory.Saved{State: memory.SaveStored}, nil, nil
+}
+
 type memCursors map[string]Cursor
 
 func (c memCursors) Get(chat string) (Cursor, bool, error) { v, ok := c[chat]; return v, ok, nil }

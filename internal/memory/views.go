@@ -375,6 +375,11 @@ func (m *Manager) mayForget(ctx context.Context, handle string) error {
 // answered a one-line question and would have no idea what went with it. So the
 // coarse case keeps the memory and says so, and the caller tells them.
 func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
+	if isNote(handle) || m.facing(handle) != nil {
+		if err := m.keepFor(ctx, handle); err != nil {
+			return false, err
+		}
+	}
 	if isNote(handle) {
 		return true, m.forgetNote(ctx, handle)
 	}

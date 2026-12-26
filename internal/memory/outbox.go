@@ -963,6 +963,11 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 		if err := o.save(held); err != nil {
 			return nil, err
 		}
+		for _, r := range held {
+			if r.Status == store.OutboxQuarantined {
+				o.log.Warn("memory: a fact stays, as GitLoom refused what was to take its place", zap.String("path", r.Path), zap.String("by", r.entry.After))
+			}
+		}
 	}
 	if len(rows) == 0 {
 		return nil, nil
@@ -1890,7 +1895,7 @@ func (m *Manager) forgetQueued(ctx context.Context, g *gitloomBackend, out *outb
 	if err != nil || path == "" {
 		return err != nil, err
 	}
-	_, err = out.queue(m.namespace, m.agentID, rowFact, path, MemoryEntry{ID: handle, Urgency: asked(ctx)}, was, nil)
+	_, err = out.queue(m.namespace, m.agentID, rowFact, path, MemoryEntry{ID: handle, Urgency: asked(ctx), After: waitingFor(ctx)}, was, nil)
 	return true, err
 }
 
