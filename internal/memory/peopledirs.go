@@ -132,6 +132,11 @@ type Register interface {
 	Folder(id string) (Folder, bool)
 	// BySlug is whose folder a slug is.
 	BySlug(slug string) (Folder, bool)
+	// Known is a person's folder if they have one; it gives none.
+	Known(id string) (Folder, bool)
+	// Names is every full name and alias, folded (store.AliasKey), with
+	// everybody who goes by it.
+	Names() map[string][]string
 	// Unresolved counts a name that is nobody's, and where its note went.
 	Unresolved(name, path string, at time.Time)
 }
@@ -369,11 +374,12 @@ func (r StoreRegister) Named(name string) []string {
 		r.fail("could not read aliases", err)
 		return nil
 	}
-	// An alias matches as said or without its honorifics: "Ravi bhai" is the
-	// "Ravi bhaiya" somebody was given as.
+	// An alias said with another honorific is the same alias: "Ravi bhai" is
+	// the "Ravi bhaiya" somebody was given as. Without one it is a bare name,
+	// which may be anybody's: "Ravi" is not "Ravi bhaiya".
 	var ids []string
 	for k, of := range aliases {
-		if k == key || bareName(k) == key {
+		if k == key || bareName(k) != k && bareName(key) != key && bareName(k) == bareName(key) {
 			ids = append(ids, of...)
 		}
 	}
@@ -444,6 +450,34 @@ func (r StoreRegister) Folder(id string) (Folder, bool) {
 		r.fail("could not read aliases", err)
 	}
 	return Folder{Slug: slug, Name: p.Name, Names: names, Companies: p.Companies}, true
+}
+
+// Known is a person's folder if they have one.
+func (r StoreRegister) Known(id string) (Folder, bool) {
+	if _, has, err := r.DB.PersonSlug(id); err != nil || !has {
+		return Folder{}, false
+	}
+	return r.Folder(id)
+}
+
+// Names is every full name and alias with whose it is.
+func (r StoreRegister) Names() map[string][]string {
+	out, err := r.DB.PersonAliasKeys()
+	if err != nil {
+		r.fail("could not read aliases", err)
+		return nil
+	}
+	all, err := r.DB.ListPeople()
+	if err != nil {
+		r.fail("could not read people", err)
+		return nil
+	}
+	for _, p := range all {
+		if k := store.AliasKey(p.Name); k != "" && p.Role != "operator" && !slices.Contains(out[k], p.ID) {
+			out[k] = append(out[k], p.ID)
+		}
+	}
+	return out
 }
 
 // BySlug is whose folder a slug is.

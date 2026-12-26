@@ -160,6 +160,26 @@ func relatedMemoryQueries(evt bus.Event) []string {
 	return nil
 }
 
+// buildPeopleContext is what memory holds first about the people a turn
+// concerns: the person of the chat and whom the message names, from their
+// folders (KARMAX_MEMORY_PEOPLE_DIRS=on). The search after it finds the rest.
+func (a *Agent) buildPeopleContext(ctx context.Context, evt bus.Event) string {
+	if a.memory == nil {
+		return ""
+	}
+	content, _ := evt.Payload["content"].(string)
+	pages := a.memory.PersonPages(ctx, memory.AskerFrom(ctx), content)
+	if len(pages) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Who this is about\n\n_From each person's folder in long-term memory: who they are, and the operator's standing rules for them where this turn may know them._\n\n")
+	for _, p := range pages {
+		fmt.Fprintf(&b, "### %s\n\n%s\n\n", p.Entry.ID, strings.TrimSpace(p.Entry.Content))
+	}
+	return b.String()
+}
+
 // buildRelatedMemoryContext is what long-term memory already holds about what
 // a turn is about.
 //

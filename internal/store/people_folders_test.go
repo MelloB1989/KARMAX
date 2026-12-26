@@ -96,3 +96,40 @@ func TestAnUnresolvedNameIsCounted(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// A moved document is read where it went: by its path, a section of it, and
+// a link to it; a move back undoes the move.
+func TestAMovedPathIsReadWhereItWent(t *testing.T) {
+	s := newTestStore(t)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	if err := s.AliasMemoryPath("facts/people/omar.md", "facts/people/omar-haddad/facts.md", at); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.MovedMemoryPath("facts/people/omar.md#2026-01-01-x"); got != "facts/people/omar-haddad/facts.md#2026-01-01-x" {
+		t.Fatal(got)
+	}
+	if got, _ := s.MovedMemoryPath("facts/projects/kite.md"); got != "facts/projects/kite.md" {
+		t.Fatal(got)
+	}
+	if err := s.ReplaceMemoryLinks([]MemoryLink{{FromID: "facts/projects/kite.md", ToID: "facts/people/omar.md", Relation: "lead"}}); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := s.ListMemoryLinks(); len(l) != 1 || l[0].ToID != "facts/people/omar-haddad/facts.md" {
+		t.Fatalf("%+v", l)
+	}
+	if err := s.AliasMemoryPath("facts/people/omar-haddad/facts.md", "facts/people/omar.md", at); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.MovedMemoryPath("facts/people/omar.md"); got != "facts/people/omar.md" {
+		t.Fatalf("a move back loops to %s", got)
+	}
+	if st, _ := s.MoveState("p1", 3); st != "" {
+		t.Fatal(st)
+	}
+	if err := s.SetMoveState("p1", 3, "written", at); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := s.MoveState("p1", 3); st != "written" {
+		t.Fatal(st)
+	}
+}

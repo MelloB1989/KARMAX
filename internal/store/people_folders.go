@@ -268,3 +268,111 @@ func (s *Store) PeopleNames() ([]string, error) {
 	return s.strings(`SELECT name FROM people WHERE name != ''
 UNION SELECT alias FROM person_aliases ORDER BY 1`)
 }
+
+// AliasMemoryPath records that the document at from now lives at to.
+func (s *Store) AliasMemoryPath(from, to string, at time.Time) error {
+	if from == "" || to == "" || from == to {
+		return fmt.Errorf("no move from %q to %q", from, to)
+	}
+	if err := s.ensurePeople(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.exec(`INSERT INTO memory_path_aliases (old_path, new_path, moved_at) VALUES (?, ?, ?)
+ON CONFLICT(old_path) DO UPDATE SET new_path = excluded.new_path, moved_at = excluded.moved_at`, from, to, at.UTC()); err != nil {
+		return err
+	}
+	// A move back undoes the move.
+	_, err := s.exec(`DELETE FROM memory_path_aliases WHERE old_path = ?`, to)
+	return err
+}
+
+// MovedMemoryPath is where the document at path (or a section of it) is now:
+// path itself when it was never moved.
+func (s *Store) MovedMemoryPath(path string) (string, error) {
+	if err := s.ensurePeople(); err != nil {
+		return path, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	moved, err := s.memoryPathAliases()
+	if err != nil {
+		return path, err
+	}
+	return followMove(moved, path), nil
+}
+
+// MemoryPathAliases returns every move, old path to new.
+func (s *Store) MemoryPathAliases() (map[string]string, error) {
+	if err := s.ensurePeople(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.memoryPathAliases()
+}
+
+// memoryPathAliases needs s.mu held, and the people tables made.
+func (s *Store) memoryPathAliases() (map[string]string, error) {
+	if _, ok := peopleReady.Load(s); !ok {
+		return nil, nil // never made: nothing was moved
+	}
+	rows, err := s.query(`SELECT old_path, new_path FROM memory_path_aliases`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var from, to string
+		if err := rows.Scan(&from, &to); err != nil {
+			return nil, err
+		}
+		out[from] = to
+	}
+	return out, rows.Err()
+}
+
+// followMove is where path is after the moves, a section staying a section.
+func followMove(moved map[string]string, path string) string {
+	file, section, has := strings.Cut(path, "#")
+	for range len(moved) {
+		to, ok := moved[file]
+		if !ok {
+			break
+		}
+		file = to
+	}
+	if has {
+		return file + "#" + section
+	}
+	return file
+}
+
+// MoveState is how far one line of a plan of moves has gone.
+func (s *Store) MoveState(plan string, line int) (string, error) {
+	if err := s.ensurePeople(); err != nil {
+		return "", err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var state string
+	err := s.queryRow(`SELECT state FROM memory_moves WHERE plan = ? AND line = ?`, plan, line).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return state, err
+}
+
+// SetMoveState records how far one line of a plan of moves has gone.
+func (s *Store) SetMoveState(plan string, line int, state string, at time.Time) error {
+	if err := s.ensurePeople(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`INSERT INTO memory_moves (plan, line, state, moved_at) VALUES (?, ?, ?, ?)
+ON CONFLICT(plan, line) DO UPDATE SET state = excluded.state, moved_at = excluded.moved_at`, plan, line, state, at.UTC())
+	return err
+}

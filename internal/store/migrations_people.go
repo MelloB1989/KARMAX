@@ -78,6 +78,22 @@ var peopleDDL = []string{
 	`CREATE INDEX IF NOT EXISTS idx_person_aliases_person ON person_aliases(person_id)`,
 	// Names memory was told about that are nobody's folder, for the operator
 	// to decide whose they are: one row a name, as AliasKey folds it.
+	// Where a memory document went when it was moved: links, queued writes
+	// and handles that name the old path read the new one.
+	`CREATE TABLE IF NOT EXISTS memory_path_aliases (
+		old_path TEXT PRIMARY KEY,
+		new_path TEXT NOT NULL,
+		moved_at DATETIME NOT NULL
+	)`,
+	// How far a plan of moves has gone, one row a line, so that a run that
+	// stopped goes on where it stopped.
+	`CREATE TABLE IF NOT EXISTS memory_moves (
+		plan     TEXT NOT NULL,
+		line     INTEGER NOT NULL,
+		state    TEXT NOT NULL,
+		moved_at DATETIME NOT NULL,
+		PRIMARY KEY (plan, line)
+	)`,
 	`CREATE TABLE IF NOT EXISTS person_unresolved (
 		name_key  TEXT PRIMARY KEY,
 		name      TEXT NOT NULL,
