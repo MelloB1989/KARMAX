@@ -126,6 +126,7 @@ type probeBox struct {
 	*box
 	mu    sync.Mutex
 	fails bool
+	down  bool // docker says so, and exits 1
 	argvs [][]string
 }
 
@@ -133,6 +134,9 @@ func (p *probeBox) Rsh(_ context.Context, argv []string, _ io.Reader, _ io.Write
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.argvs = append(p.argvs, argv)
+	if p.down {
+		return target.Result{Exit: 1, Stderr: "Error response from daemon: container 1f2e is not running"}, nil
+	}
 	if p.fails {
 		return target.Result{Exit: 1, Stderr: "192.0.2.10:22 answers;"}, nil
 	}
@@ -235,5 +239,34 @@ func TestAProbeThatCannotRunChangesNothing(t *testing.T) {
 	f.probeSandboxes(ctx, t0) // the plain box's Rsh fails
 	if st := f.State("agent-03"); st.Phase == reconcile.Disabled || len(o.alerts) != 0 {
 		t.Fatalf("agent-03 = %s, alerts %q", st.Phase, o.alerts)
+	}
+}
+
+// A container that is down is not unguarded: it is probed again at the next
+// tick, and one that was disabled stays so until a probe passes.
+func TestAContainerThatIsDownIsNoVerdict(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f, p, o := newProbed(t)
+	p.down = true
+	for i := range 2 {
+		f.probeSandboxes(ctx, t0.Add(time.Duration(i)*time.Second))
+	}
+	if st := f.State("agent-03"); st.Phase == reconcile.Disabled || len(o.alerts) != 0 || p.probes() != 2 {
+		t.Fatalf("agent-03 = %s (%s), alerts %q, %d probes", st.Phase, st.DisabledReason, o.alerts, p.probes())
+	}
+	p.down = false
+	p.set(true)
+	f.probeSandboxes(ctx, t0.Add(2*time.Second))
+	p.down = true
+	f.probeSandboxes(ctx, t0.Add(2*time.Hour))
+	if st := f.State("agent-03"); st.DisabledReason != ReasonUnguarded {
+		t.Fatalf("without a verdict it came back: %s", st.Phase)
+	}
+	p.down = false
+	p.set(false)
+	f.probeSandboxes(ctx, t0.Add(2*time.Hour+time.Second))
+	if st := f.State("agent-03"); st.Phase == reconcile.Disabled {
+		t.Fatalf("still disabled (%s) at the tick after", st.DisabledReason)
 	}
 }

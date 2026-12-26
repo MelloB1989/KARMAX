@@ -35,34 +35,53 @@ curl -fsS -m 5 -o /dev/null "$FLEETD_URL/healthz" 2>/dev/null || fail="$fail fle
 // probeSandboxes checks, once an hour, from inside every sandbox, that the
 // host and the LAN refuse it and fleetd answers (sandboxProbe). One that
 // fails is disabled, and you are told once; one that passes again comes
-// back. fleetd needs no root to check the rules this way.
+// back. One whose probe came to no verdict, its container being down, stays as
+// it is and is probed at the next tick. fleetd needs no root to check the
+// rules this way.
 func (f *Fleet) probeSandboxes(ctx context.Context, now time.Time) {
-	if !f.probedAt.IsZero() && now.Sub(f.probedAt) < sandboxProbeEvery {
-		return
+	if f.probedAt == nil {
+		f.probedAt = map[string]time.Time{}
 	}
-	f.probedAt = now
+	var mu sync.Mutex // of probedAt
 	var wg sync.WaitGroup
 	for _, name := range f.cfg.AgentNames() {
-		if !f.cfg.Agents[name].Sandbox {
+		mu.Lock()
+		last, asked := f.probedAt[name]
+		mu.Unlock()
+		if !f.cfg.Agents[name].Sandbox || !last.IsZero() && now.Sub(last) < sandboxProbeEvery {
 			continue
 		}
 		wg.Add(1)
 		go func(name string) {
 			defer wg.Done()
-			f.probeSandbox(ctx, name, now)
+			at := now
+			if err := f.probeSandbox(ctx, name); err != nil {
+				at = time.Time{}
+				if !asked || !last.IsZero() { // said once, not at every tick
+					f.Log("probe sandbox %s: no verdict, it is probed again: %v", name, err)
+				}
+			}
+			mu.Lock()
+			f.probedAt[name] = at
+			mu.Unlock()
 		}(name)
 	}
 	wg.Wait()
 }
 
-func (f *Fleet) probeSandbox(ctx context.Context, name string, now time.Time) {
+// probeSandbox acts on a sandbox's probe; an error is a probe without a verdict.
+func (f *Fleet) probeSandbox(ctx context.Context, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	argv := append([]string{"bash", "-c", sandboxProbe, "probe"}, sandboxTargets(f.cfg.Hosts[f.cfg.Agents[name].Host].FleetdURL)...)
 	res, err := f.box(name).Rsh(ctx, argv, strings.NewReader(""), io.Discard)
 	if err != nil {
-		f.Log("probe sandbox %s: %v", name, err) // not run (the container is down): no verdict
-		return
+		return err
+	}
+	why := strings.TrimSpace(res.Stderr)
+	// docker exits 1 too, when the container is down: only the script's own words are a no.
+	if res.Exit != 0 && (res.Exit != 1 || !strings.Contains(why, " answers;") && !strings.Contains(why, " does not answer;")) {
+		return fmt.Errorf("exit %d: %q", res.Exit, why)
 	}
 	workers := append([]string{name}, f.cfg.Siblings(name)...)
 	if res.Exit == 0 {
@@ -71,9 +90,8 @@ func (f *Fleet) probeSandbox(ctx context.Context, name string, now time.Time) {
 				f.enable(n)
 			}
 		}
-		return
+		return nil
 	}
-	why := strings.TrimSpace(res.Stderr)
 	disabled := false
 	for _, n := range workers {
 		if f.disable(n, ReasonUnguarded) {
@@ -89,6 +107,7 @@ func (f *Fleet) probeSandbox(ctx context.Context, name string, now time.Time) {
 		}
 		f.event(name, "fleet.alert", "", map[string]string{"text": text})
 	}
+	return nil
 }
 
 // sandboxTargets is what a sandbox must not reach: ssh on its host itself,
