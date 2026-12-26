@@ -386,6 +386,7 @@ func (rt *KarmaxRuntime) startOldest(parent context.Context, l loopkit.Loop) boo
 		}
 		run, began := rt.beginRun(l, r)
 		if began == loopBusy {
+			queueStep("in hand")
 			rt.pending.putBack(l.Name, r)
 		}
 		rt.pending.start.Unlock()

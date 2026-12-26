@@ -3,7 +3,9 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,7 +156,7 @@ func TestAWokenRunAndANewMessageBothWait(t *testing.T) {
 				message()
 				wake()
 			}
-			if n := rt.pending.waiting(l.Name); n != 2 {
+			if n := waitingRuns(rt, l); n != 2 {
 				t.Fatalf("%d runs wait, want both", n)
 			}
 			freeLoop(t, rt, l)
@@ -164,6 +166,71 @@ func TestAWokenRunAndANewMessageBothWait(t *testing.T) {
 			}
 			if sent, ran := s.counts("new"); sent != 1 || ran != 1 {
 				t.Errorf("the new message was sent for %d time(s) and finished %d time(s)", sent, ran)
+			}
+		})
+	}
+}
+
+// waitingRuns counts the runs that wait for a loop. One that looks whether the
+// loop is free has the oldest of them in hand, out of the queue, under start.
+func waitingRuns(rt *KarmaxRuntime, l loopkit.Loop) int {
+	rt.pending.start.Lock()
+	defer rt.pending.start.Unlock()
+	return rt.pending.waiting(l.Name)
+}
+
+// A woken run looks at its busy loop once more after its row says it is queued,
+// with the message that waited longer in hand. That one is not lost, not even
+// if the loop is freed right then.
+func TestARunInHandWhileTheLoopIsBusyStillWaits(t *testing.T) {
+	for _, freed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("freed meanwhile %v", freed), func(t *testing.T) {
+			rt, s, l := senderRuntime(t)
+			woken := park(t, rt, s, l)
+			holdLoop(t, rt)
+			own(t, rt, inChat("new"))
+			rt.runLoopDurable(context.Background(), l, inChat("new"), 1)
+
+			inHand, goOn := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(goOn) })
+			defer release()
+			var queued atomic.Bool
+			var once sync.Once
+			onQueueStep(t, func(step string) {
+				switch {
+				case step == "queued":
+					queued.Store(true)
+				case step == "in hand" && queued.Load():
+					once.Do(func() { close(inHand); <-goOn })
+				}
+			})
+			rt.resolveWaiters(context.Background(), "", "answered", inChat("the-answer").Payload)
+			select {
+			case <-inHand:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the woken run did not look at the loop again")
+			}
+			if st := triggerStatus(t, rt, l.Name, woken).Status; st != store.LoopTriggerQueued {
+				t.Fatalf("the woken run's row is %s", st)
+			}
+			if n := rt.pending.waiting(l.Name); n != 1 {
+				t.Fatalf("%d runs in the queue, want one, and the other in hand", n)
+			}
+			if freed {
+				freeLoop(t, rt, l)
+				release()
+			} else {
+				release()
+				if n := waitingRuns(rt, l); n != 2 {
+					t.Fatalf("%d runs wait, want both", n)
+				}
+				freeLoop(t, rt, l)
+			}
+			allClosed(t, rt)
+			for _, id := range []string{woken, "new"} {
+				if _, ran := s.counts(id); ran != 1 {
+					t.Errorf("%s finished %d time(s)", id, ran)
+				}
 			}
 		})
 	}
