@@ -188,7 +188,7 @@ func (m *Manager) withFound(ctx context.Context, q Query, who Asker, scopes Scop
 		return out
 	}
 	start := time.Now()
-	more := m.findMore(q.Text, out.Results)
+	more := m.findMore(asOperator(q.Text), out.Results)
 	if len(more) == 0 {
 		return out
 	}

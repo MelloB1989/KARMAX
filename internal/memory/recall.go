@@ -179,12 +179,15 @@ func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	var found []SearchResult
 	var since time.Time
 	var err error
+	// Searched as the operator would ask it: their own name finds nothing in
+	// their memory (asOperator).
+	text := asOperator(q.Text)
 	if scopes == ScopesOn && remote != nil {
 		m.mu.Lock()
-		found, since = m.askStore(ctx, q.Text, k, q.SearchOpts)
+		found, since = m.askStore(ctx, text, k, q.SearchOpts)
 		m.mu.Unlock()
 	} else {
-		found, err = find(q.Text, k, q.SearchOpts)
+		found, err = find(text, k, q.SearchOpts)
 	}
 	// Rights first, every one of them, then the cut to the top results: a cut
 	// before a filter would leave a reader fewer than there are.
