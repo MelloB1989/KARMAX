@@ -60,3 +60,36 @@ func TestSectionPathsClusterWithTheirFile(t *testing.T) {
 		t.Errorf("section %q should cluster with file %q", s, f)
 	}
 }
+
+// A person's folder is one subject, and no two folders are one by the kind of
+// file: every profile.md is about somebody else.
+func TestAFolderIsTheSubjectNotItsKindFile(t *testing.T) {
+	a, b := key("facts/people/omar-haddad/profile.md"), key("facts/people/omar-farouk/profile.md")
+	if a == b {
+		t.Fatalf("two people in one cluster by their kind: %q", a)
+	}
+	if key("facts/people/omar-haddad/rules.md#2026-12-01-x") != a || key("facts/people/omar-haddad/history.md") != a {
+		t.Fatal("one person's files are split")
+	}
+	if a == key("facts/people/omar.md") || a == key("facts/people/profile.md") {
+		t.Fatal("a folder clusters with a flat file by a word")
+	}
+}
+
+// What a merge writes stays in the kind file of the person it replaces.
+func TestAMergedFactStaysInItsKindFile(t *testing.T) {
+	for _, c := range []struct {
+		ids          []string
+		person, part string
+	}{
+		{[]string{"facts/people/omar-haddad/rules.md#a", "facts/people/omar-haddad/rules.md#b"}, "omar-haddad", "rules"},
+		{[]string{"facts/people/omar-haddad/rules.md#a", "facts/people/omar-haddad/profile.md#b", "facts/people/omar-haddad/profile.md#c"}, "omar-haddad", "profile"},
+		{[]string{"facts/people/omar-haddad/rules.md#a", "facts/people/omar-haddad/profile.md#b"}, "omar-haddad", "facts"},
+		{[]string{"facts/people/omar-haddad/facts.md#a", "facts/people/omar-farouk/facts.md#b"}, "", ""},
+		{[]string{"facts/people/omar.md#a", "facts/people/omar-haddad/facts.md#b"}, "", ""},
+	} {
+		if p, k := kindFile(c.ids); p != c.person || k != c.part {
+			t.Errorf("%v -> %q %q, want %q %q", c.ids, p, k, c.person, c.part)
+		}
+	}
+}

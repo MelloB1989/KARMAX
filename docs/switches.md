@@ -280,6 +280,15 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **Open rows:** When on, facts in GitLoom are changed and ended. When turned off, writes are plain adds again unless `KARMAX_MEMORY_CAPTURE` or `KARMAX_MEMORY_FACTS` is on. Facts already ended or overwritten stay that way.
 - **Back:** Unset and restart. Merges are not undone; `memory_history` keeps what was there before.
 
+### KARMAX_MEMORY_PEOPLE_DIRS
+
+- **On:** `on`: a note about a person goes to their folder, `facts/people/<person>/` (`profile.md`, `personality.md`, `rules.md`, `facts.md`, `history.md`), and what ends to `incidents/yyyy/mm/<person>.md`; a project, decision or reference note stays where it is and is linked to the person. The person is found by full name, by an alias only one person has, or by the chat it came from, never by a similar name; a name nobody has is filed as before and counted (`karmax memory people unresolved`). `shadow`: notes are filed as before, and the log shows where each would have gone. `1`, `true` and `yes` are `on` too. Unset or the off words are off; any other value is off, with the start warning. Restart.
+- **First:** The directory of people (`karmax people`), with handles or full names. Run `shadow` first.
+- **With:** With it not off, public posts are also checked against every name and alias in the directory of people.
+- **Check:** Log `memory: people dir (shadow)` with the path and where it would have gone.
+- **Open rows:** `person_slugs`, `person_aliases` and `person_unresolved`. Notes already in a folder stay there when it is turned off.
+- **Back:** Unset and restart. New notes are filed as before; folders stay readable.
+
 ### KARMAX_MEMORY_SCOPES
 
 - **On:** `on`: anyone but you sees only memories said in their own chat or marked for everyone in their boundary. `shadow`: nothing is held back, but the log shows what would be. `1`, `true` and `yes` are `on` too. Unset or the off words are off; any other value is off, with the start warning. Restart.

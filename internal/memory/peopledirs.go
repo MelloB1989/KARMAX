@@ -92,6 +92,26 @@ func PeopleDir(slug string) string { return "facts/people/" + slug + "/" }
 // PersonPath is the document of one part of a person's folder.
 func PersonPath(slug, part string) string { return PeopleDir(slug) + folderPart(part) + ".md" }
 
+// PersonOfPath is whose folder a path (or a section of one) is in, and which
+// part: facts/people/<slug>/<part>.md, or incidents/yyyy/mm/<slug>.md for
+// what ends. A flat facts/people/<name>.md is no folder.
+func PersonOfPath(path string) (slug, part string, ok bool) {
+	file, _, _ := strings.Cut(path, "#")
+	rest, ok := strings.CutPrefix(file, "facts/people/")
+	if !ok {
+		return "", "", false
+	}
+	slug, name, ok := strings.Cut(rest, "/")
+	if !ok || slug == "" || strings.Contains(name, "/") {
+		return "", "", false
+	}
+	switch part = strings.TrimSuffix(name, ".md"); part {
+	case PartProfile, PartPersonality, PartRules, PartFacts, PartHistory:
+		return slug, part, true
+	}
+	return "", "", false
+}
+
 // Folder is a person who has a folder.
 type Folder struct {
 	Slug, Name string

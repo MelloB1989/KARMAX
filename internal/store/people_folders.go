@@ -261,3 +261,10 @@ func (s *Store) PersonAliasKeys() (map[string][]string, error) {
 	}
 	return out, rows.Err()
 }
+
+// PeopleNames is every name of everybody in the directory of people: their
+// display names and every alias, as given.
+func (s *Store) PeopleNames() ([]string, error) {
+	return s.strings(`SELECT name FROM people WHERE name != ''
+UNION SELECT alias FROM person_aliases ORDER BY 1`)
+}

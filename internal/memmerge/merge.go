@@ -345,12 +345,19 @@ func (mg *Merger) applyOne(c cluster) (deleted int, slowest time.Duration) {
 	}
 
 	formatted := fmt.Sprintf("[%s][%s] %s", c.category, c.importance, c.fact)
+	person, part := kindFile(removed)
+	tags := []string{subjectTag(c.subject), "merged"}
+	if person != "" {
+		tags = []string{memory.PersonTag(person), "merged"}
+	}
 	if err := timed(func() error {
 		return mg.ops.Write(memory.MemoryEntry{
+			Person:     person,
+			Part:       part,
 			Namespace:  mg.cfg.Namespace,
 			Role:       "system",
 			Content:    formatted,
-			Tags:       []string{subjectTag(c.subject), "merged"},
+			Tags:       tags,
 			Category:   c.category,
 			Importance: importanceToInt(c.importance),
 			Source:     src,
@@ -466,7 +473,14 @@ func (mg *Merger) listEntries(ctx context.Context) ([]store.StoredMemoryEntry, e
 // both about "shravan". The hash suffix and a leading date are stripped, and
 // the first two meaningful slug tokens are kept — enough to bind a person or
 // project together without merging two different ones.
+//
+// A note in a folder, facts/<type>/<subject>/<kind>.md (a person's folder), is
+// keyed by its folder: every profile.md is about somebody else, so the file
+// name tells nothing, and two people must never be compared by their kind.
 func subjectKey(e store.StoredMemoryEntry) string {
+	if dir, ok := folderOf(e.ID); ok {
+		return dir
+	}
 	base := e.ID
 	if i := strings.LastIndexByte(base, '/'); i >= 0 {
 		base = base[i+1:]
@@ -504,6 +518,45 @@ func subjectKey(e store.StoredMemoryEntry) string {
 		key = strings.Join(words, "-")
 	}
 	return key
+}
+
+// folderOf is the folder a path of a folder of notes is in: facts/<type>/<name>
+// for facts/<type>/<name>/<file>.md (a section of one too).
+func folderOf(path string) (string, bool) {
+	file, _, _ := strings.Cut(path, "#")
+	parts := strings.Split(file, "/")
+	if len(parts) != 4 || parts[0] != "facts" || parts[1] == "" || parts[2] == "" || !strings.HasSuffix(parts[3], ".md") {
+		return "", false
+	}
+	return strings.Join(parts[:3], "/"), true
+}
+
+// kindFile is where a merged fact of a person's folder goes: the person, and
+// the part most of what it replaces was filed in; an even split is facts, the
+// folder's default. Empty when the originals were not all in one folder.
+func kindFile(ids []string) (person, part string) {
+	counts := map[string]int{}
+	for _, id := range ids {
+		slug, p, ok := memory.PersonOfPath(id)
+		if !ok || person != "" && slug != person {
+			return "", ""
+		}
+		person = slug
+		counts[p]++
+	}
+	best, tie := "", false
+	for p, n := range counts {
+		switch {
+		case best == "" || n > counts[best]:
+			best, tie = p, false
+		case n == counts[best]:
+			tie = true
+		}
+	}
+	if tie {
+		return person, memory.PartFacts
+	}
+	return person, best
 }
 
 // mergeable groups what may be merged by subject. Pinned facts are never
