@@ -134,7 +134,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot read its access list: %v", err))
 			return
 		}
-		if own && d.Role != "" && allow.Pattern(r) != allow.Always { // anybody with an account here would have the tag's rights
+		if own && d.Role != "" && !allow.Always(allow.Pattern(r)) { // anybody with an account here would have the tag's rights
 			writeErr(w, http.StatusForbidden, errors.New("fleetd's own machine has no rights over the tailnet: use http://127.0.0.1 with the operator's token there"))
 			return
 		}
@@ -149,17 +149,17 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		// lets is the groups that count for this request, and the role they give a device with no tag.
 		lets := func() ([]Grant, bool) {
 			grants := grantsOf(groups, wh)
-			if !named && pattern != allow.Always {
+			if !named && !allow.Always(pattern) {
 				grants = nil
 			}
 			if folder != "" {
 				return grants, (&Caller{Groups: grants, Named: named}).getsFiles(folder)
 			}
-			return grants, len(grants) > 0 && (chatPath(r) || pattern == allow.Always || (&Caller{Groups: grants}).given(pattern))
+			return grants, len(grants) > 0 && (chatPath(r) || allow.Always(pattern) || (&Caller{Groups: grants}).given(pattern))
 		}
 		inAny := len(grantsOf(groups, wh)) > 0
 		grants, member := lets()
-		if inAny && d.Role != fleetapi.RoleAdmin && pattern != allow.Always {
+		if inAny && d.Role != fleetapi.RoleAdmin && !allow.Always(pattern) {
 			use := Use{Login: wh.Login, Device: wh.Node, API: strings.Join(allow.For(pattern), " or "), Route: cmp.Or(pattern, "(closed)"), Path: clip(r.URL.Path)}
 			if folder != "" {
 				use.API, use.Route = allow.FilesGet, served

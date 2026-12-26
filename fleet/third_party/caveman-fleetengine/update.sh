@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Re-pin the caveman submodule to a release tag and point this module at it:
 #   fleet/third_party/caveman-fleetengine/update.sh v5.2.0
-# Then build and test fleetctl (go test ./cmd/fleetctl/ from fleet/), fix this
+# Then build and test fleetctl (go test ./app/fleetctl/ from fleet/), fix this
 # shim where caveman's internal API moved, and commit the submodule, both
 # go.mod/go.sum pairs and fleetengine.Version together.
 set -euo pipefail
