@@ -254,6 +254,15 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **Open rows:** No tables of its own. The added lines are stripped before text is written back.
 - **Back:** Unset and restart. Reads return to how they were.
 
+### KARMAX_MEMORY_NEWEST_PART
+
+- **On:** `shadow`: for a question about how things are now ("where is", "still", "status", "latest", "abhi"), only logs which paragraphs it would add. `on` (also `1`, `true`, `yes`): right after each of the 3 best files, the answer also shows the newest dated paragraph of that file that shares a word with the question, or stands under the same heading as one that does, and is not ended or outdated, unless it is shown already. An answer grows by at most 600 characters: notes `KARMAX_MEMORY_FIND` added that are older than the paragraph make room, never the first of them. Questions that name a day or ask what was are left as they are. Unset or any other value is off. Read when GitLoom is attached: restart.
+- **First:** `KARMAX_MEMORY_FIND`, whose index holds the text. Without it the switch does nothing and logs a warning.
+- **With:** The paragraph goes through the same rules as every note read (`KARMAX_MEMORY_SCOPES`, `KARMAX_MEMORY_FACTS`, how-tos). It makes no further call to GitLoom.
+- **Check:** Log `memory: newest part (shadow): would add` (debug log `memory: newest part: added` when on) with `paths`, `parts`, `dropped`, `chars` (how much longer the answer is) and `took`. No texts.
+- **Open rows:** None.
+- **Back:** Unset and restart.
+
 ### KARMAX_MEMORY_OUTBOX
 
 - **On:** Every write to GitLoom memory is first queued in the local `memory_outbox` table, and counts as saved only once a read of the document shows it. Writes then survive GitLoom being down. On for `1`, `true`, `on` or `yes`; unset is off. Restart.
@@ -569,6 +578,7 @@ Values are no longer one of these: every switch reads on, off and its levels the
 - `KARMAX_MEMORY_CAPTURE`: also changes how every memory write ends; and its "sessions" are your Claude sessions on disk, not chats. Silently off without `CLAUDE_CODE_OAUTH_TOKEN` when the harness is the only model.
 - `KARMAX_MEMORY_FACTS`: three different modes in one switch; it also runs the comparing of `KARMAX_MEMORY_RECONCILE` and the outbox without their switches.
 - `KARMAX_MEMORY_FIND`: does nothing without GitLoom, and says nothing.
+- `KARMAX_MEMORY_NEWEST_PART`: does nothing without `KARMAX_MEMORY_FIND`; only a log line says so.
 - `KARMAX_MEMORY_LIVE`: also changes tracker events and work routing, not only memory reads.
 - `KARMAX_MEMORY_FACTCHECK`: `on` is still only `fields`: the check decides nothing. `fields` is no dry run: its longer prompts can change what is saved.
 - `KARMAX_MEMORY_OUTBOX`: turning it off does not stop sending what is already queued.

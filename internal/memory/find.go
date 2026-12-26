@@ -171,28 +171,49 @@ func (m *Manager) withFound(ctx context.Context, q Query, who Asker, scopes Scop
 		return out
 	}
 	start := time.Now()
+	g := gate{scopes: scopes, factsOn: factsOn, closed: closed, since: out.DegradedSince}
 	more := m.findMore(q.Text, out.Results)
-	if len(more) == 0 {
-		return out
-	}
 	var kept []string
-	if closed {
+	if len(more) > 0 {
+		var err error
+		if more, kept, err = m.gated(ctx, q, who, g, more); err != nil {
+			m.log.Warn("memory: find: could not judge what a read adds; it adds nothing", zap.Error(err))
+			more, kept = nil, nil
+		}
+	}
+	results, more, held := m.withNewest(ctx, q, who, g, out.Results, more)
+	out.Results = append(results, more...)
+	out.Withheld = append(append(out.Withheld, kept...), held...)
+	if len(more) > 0 {
+		m.log.Debug("memory: find: added", zap.Int("notes", len(more)), zap.Duration("took", time.Since(start)))
+	}
+	return out
+}
+
+// gate is what a read judges the texts it shows by, besides who asks.
+type gate struct {
+	scopes  Scoping
+	factsOn bool
+	closed  bool // others' how-tos are kept from the asker
+	since   time.Time
+}
+
+// gated are the texts a read may add for an asker, and the ids of which
+// something was withheld: by the rules every result of the read goes through.
+func (m *Manager) gated(ctx context.Context, q Query, who Asker, g gate, more []SearchResult) (_ []SearchResult, kept []string, err error) {
+	if g.closed {
 		more, kept = m.withoutOthersHowtos(ctx, more, who)
 	}
-	if factsOn || scopes != ScopesOff {
-		r, err := m.scoped(ctx, Query{Text: q.Text}, who, scopes, more, out.DegradedSince)
+	if g.factsOn || g.scopes != ScopesOff {
+		r, err := m.scoped(ctx, Query{Text: q.Text}, who, g.scopes, more, g.since)
 		if err != nil {
-			m.log.Warn("memory: find: could not judge what a read adds; it adds nothing", zap.Error(err))
-			return out
+			return nil, nil, err
 		}
 		more = r.Results
-		if scopes == ScopesShadow {
+		if g.scopes == ScopesShadow {
 			r.Withheld = nil // shadow logs them and shows everything, as search does
 		}
 		kept = append(kept, r.Withheld...)
 	}
-	out.Results = append(out.Results, more...)
-	out.Withheld = append(out.Withheld, kept...)
-	m.log.Debug("memory: find: added", zap.Int("notes", len(more)), zap.Duration("took", time.Since(start)))
-	return out
+	return more, kept, nil
 }

@@ -42,6 +42,8 @@ type Manager struct {
 	// find, when KARMAX_MEMORY_FIND is on, is the index reading adds notes
 	// from. See find.go.
 	find *finder
+	// newest is KARMAX_MEMORY_NEWEST_PART. See newestpart.go.
+	newest NewestPart
 	// factShadow, when KARMAX_MEMORY_FACTCHECK is shadow, asks GitLoom's fact
 	// check beside every compared save and counts its verdicts. factcheck.go.
 	factShadow *factShadow
@@ -99,6 +101,9 @@ func (m *Manager) UseGitLoom(cfg GitLoomConfig) {
 	}
 	if FindFromEnv() {
 		m.startFind()
+	}
+	if m.newest = NewestPartFromEnv(); m.newest != NewestPartOff && !FindFromEnv() {
+		m.log.Warn("memory: KARMAX_MEMORY_NEWEST_PART does nothing without KARMAX_MEMORY_FIND")
 	}
 	m.log.Info("memory: GitLoom is the store for this namespace",
 		zap.String("namespace", cfg.Namespace))
