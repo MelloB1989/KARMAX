@@ -38,7 +38,9 @@ type subjectTable struct {
 	rev           int64
 	old           time.Time
 
-	aliases, full map[string][]string  // people by folded alias, and by full name
+	aliases, full map[string][]string  // people but the operator, by folded alias, and by full name
+	names         map[string][]string  // everybody by either, the operator too
+	others        map[string][]string  // as names, without the operator
 	folders       map[string]Folder    // of those who have one, by id
 	slugs         map[string]string    // whose folder a slug is
 	operator      map[string]bool      // the operator's names, folded
@@ -46,6 +48,7 @@ type subjectTable struct {
 
 	mu     sync.Mutex
 	owners map[[3]string]string // whose a login is, as asked so far; "" is nobody's
+	woulds map[string]Folder    // folders worked out so far for who has none; no slug is none
 }
 
 func (r *StoreSubjects) fail(what string, err error) {
@@ -78,7 +81,8 @@ func (r *StoreSubjects) names() *subjectTable {
 }
 
 func (r *StoreSubjects) load() (*subjectTable, error) {
-	t := &subjectTable{StoreRegister: r.People, full: map[string][]string{}, folders: map[string]Folder{}, slugs: map[string]string{},
+	t := &subjectTable{StoreRegister: r.People, full: map[string][]string{}, names: map[string][]string{},
+		others: map[string][]string{}, woulds: map[string]Folder{}, folders: map[string]Folder{}, slugs: map[string]string{},
 		operator: map[string]bool{}, subjects: map[[2]string]string{}, owners: map[[3]string]string{}}
 	var err error
 	if t.aliases, err = r.DB.PersonAliasKeys(); err != nil {
@@ -96,6 +100,9 @@ func (r *StoreSubjects) load() (*subjectTable, error) {
 	byID, theirs := map[string]store.Person{}, map[string]bool{}
 	for _, p := range people {
 		byID[p.ID] = p
+		if k := store.AliasKey(p.Name); k != "" {
+			t.names[k] = append(t.names[k], p.ID)
+		}
 		if p.Role != "operator" {
 			if k := store.AliasKey(p.Name); k != "" {
 				t.full[k] = append(t.full[k], p.ID)
@@ -113,11 +120,21 @@ func (r *StoreSubjects) load() (*subjectTable, error) {
 		}
 	}
 	for k, ids := range t.aliases {
+		for _, id := range ids {
+			if !slices.Contains(t.names[k], id) {
+				t.names[k] = append(t.names[k], id)
+			}
+		}
 		others := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return theirs[id] })
 		if len(others) < len(ids) {
 			operator = append(operator, k)
 		}
 		t.aliases[k] = others
+	}
+	for k, ids := range t.names {
+		if ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return theirs[id] }); len(ids) > 0 {
+			t.others[k] = ids
+		}
 	}
 	for _, n := range operator {
 		if k := store.AliasKey(n); k != "" {
@@ -144,7 +161,7 @@ func (r *StoreSubjects) load() (*subjectTable, error) {
 	return t, nil
 }
 
-// Named, Owner, Folder and BySlug are what a person is resolved by, as
+// Named, Names, Owner, Would and BySlug are what a person is resolved by, as
 // StoreRegister answers them.
 func (t *subjectTable) Named(name string) []string {
 	key := store.AliasKey(name)
@@ -168,11 +185,23 @@ func (t *subjectTable) Owner(channel, account, handle string) (string, bool) {
 	return id, id != ""
 }
 
-func (t *subjectTable) Folder(id string) (Folder, bool) {
+func (t *subjectTable) Names() map[string][]string { return t.names }
+
+// Would is the folder a person has, or would be given: a record gives none.
+func (t *subjectTable) Would(id string) (Folder, bool) {
 	if f, ok := t.folders[id]; ok {
 		return f, true
 	}
-	return t.StoreRegister.Folder(id) // which gives one to who may have it
+	t.mu.Lock()
+	f, asked := t.woulds[id]
+	t.mu.Unlock()
+	if !asked {
+		f, _ = t.StoreRegister.Would(id)
+		t.mu.Lock()
+		t.woulds[id] = f
+		t.mu.Unlock()
+	}
+	return f, f.Slug != ""
 }
 
 func (t *subjectTable) BySlug(slug string) (Folder, bool) {
@@ -211,11 +240,11 @@ func (r *StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
 			return store.OperatorSlug, e.Source.Operator
 		}
 	}
-	p := &peopleDirs{reg: t}
+	p := &peopleDirs{reg: t} // not on: folders are worked out, never given
 	f, ok := p.resolve(e, name, p.sender(e.Source))
 	if key := store.AliasKey(name); t.operator[key] || t.operator[bareName(key)] {
-		// Somebody else of the same name, and it names neither.
-		return store.OperatorSlug, !ok && len(t.Named(key)) == 0
+		// Somebody else of the same name, or first name, and it names neither.
+		return store.OperatorSlug, !ok && len(t.Named(key)) == 0 && !firstNameOfOthers(t.others, key, "")
 	}
 	return f.Slug, ok && f.Slug != store.OperatorSlug
 }

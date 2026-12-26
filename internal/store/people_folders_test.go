@@ -221,3 +221,43 @@ func TestStoredKeysAreBroughtUpToDate(t *testing.T) {
 		t.Errorf("the slug changed from %q to %q", slug, now)
 	}
 }
+
+// A folder named by a phone number, as once given, is none, and a name given
+// later makes a new one.
+func TestAFolderNamedByANumberIsNone(t *testing.T) {
+	s := newTestStore(t)
+	p := newPerson(t, s, "Omar Haddad", "colleague")
+	if _, err := s.GivePersonSlug(p.ID, "+1 555 000 1111"); !errors.Is(err, ErrNoFolderName) {
+		t.Fatal(err)
+	}
+	if _, err := s.exec(`INSERT INTO subject_slugs (type, id, slug) VALUES (?, ?, ?)`, SubjectPerson, p.ID, "15550001111-s-whatsapp-net"); err != nil {
+		t.Fatal(err)
+	}
+	if slug, has, err := s.PersonSlug(p.ID); has || err != nil {
+		t.Fatalf("%q %v", slug, err)
+	}
+	if would, err := s.WouldPersonSlug(p.ID, p.Name); err != nil || would != "omar-haddad" {
+		t.Fatalf("%q %v", would, err)
+	}
+	if slug, has, _ := s.PersonSlug(p.ID); has {
+		t.Fatalf("working a name out stored %q", slug)
+	}
+	if slug, err := s.GivePersonSlug(p.ID, p.Name); err != nil || slug != "omar-haddad" {
+		t.Fatalf("%q %v", slug, err)
+	}
+}
+
+func TestPeopleNamesLeavesOutTheOperator(t *testing.T) {
+	s := newTestStore(t)
+	op := newPerson(t, s, "Ram Example", "operator")
+	omar := newPerson(t, s, "Omar Haddad", "colleague")
+	for id, alias := range map[string]string{op.ID: "Rambo", omar.ID: "Omi"} {
+		if err := s.AddPersonAlias(id, alias); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.PeopleNames()
+	if err != nil || strings.Join(got, ",") != "Omar Haddad,Omi" {
+		t.Fatalf("%q %v", got, err)
+	}
+}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
 )
@@ -200,4 +201,47 @@ func TestARunThatLostItsLeaseIsStopped(t *testing.T) {
 	}
 	close(release)
 	<-first
+}
+
+// The other process that took the loop answers the trigger; the run that lost
+// its lease is stopped, and must not open that trigger again.
+func TestR10AStoppedRunDoesNotReopenAnAnsweredTrigger(t *testing.T) {
+	shortRuns(t, time.Hour, 90*time.Millisecond)
+	rt := loopRuntime(t)
+	tr := loopkit.Trigger{Kind: loopkit.TriggerEvent, Payload: map[string]any{"event_id": "e1", "chat_id": "c1"}}
+	if err := rt.ownLoopTrigger("lost", tr); err != nil {
+		t.Fatal(err)
+	}
+	in := make(chan struct{})
+	l := loopkit.Loop{Name: "lost", Run: func(ctx context.Context, k loopkit.Kit) error {
+		close(in)
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	done := make(chan struct{})
+	go func() { defer close(done); rt.runLoopDurable(context.Background(), l, tr, 1) }()
+	<-in
+	key := triggerKey("lost", tr)
+	if err := rt.store.SetLoopTriggerStatus(key, store.LoopTriggerDone, true); err != nil {
+		t.Fatal(err)
+	}
+	expireLease(t, rt, "lost")
+	if ok, err := rt.store.AcquireLoopLease("lost", "another process", time.Hour); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	<-done
+	row, _, err := rt.store.GetLoopTrigger(key)
+	if err != nil || row.Status != store.LoopTriggerDone {
+		t.Fatalf("the answered trigger is %q again (%v), so it runs once more", row.Status, err)
+	}
+	// Nor may the loop be retried without the message.
+	states, err := rt.store.LoopStates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range states {
+		if st.Loop == "lost" && st.NextRetryAt != nil {
+			t.Errorf("a bare retry is scheduled for %v after its trigger was answered", st.NextRetryAt)
+		}
+	}
 }

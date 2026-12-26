@@ -337,3 +337,95 @@ func TestAFolderNodeIsNamedForThePerson(t *testing.T) {
 		}
 	}
 }
+
+// Shadow works a folder out and gives none, and somebody known only by a
+// number has none in any mode, nor is the number logged.
+func TestR10ShadowGivesNoFolder(t *testing.T) {
+	r := newPeopleRig(t, PeopleDirsShadow)
+	id := r.person("n", "", nil, "whatsapp:15550001111@s.whatsapp.net")
+	r.save(fromChat(MemoryEntry{Content: "The office is closed on Friday.", Category: "relationship", Importance: 2}, "whatsapp", "15550001111@s.whatsapp.net"))
+	if slug, has, _ := r.db.PersonSlug(id); has {
+		t.Fatalf("shadow gave a folder for good: %q", slug)
+	}
+	omar := r.person("omar", "Omar Haddad", nil)
+	r.save(about("Omar Haddad", "Omar Haddad leads the payments team."))
+	if slug, has, _ := r.db.PersonSlug(omar); has {
+		t.Fatalf("shadow gave a folder for good: %q", slug)
+	}
+	if n := r.log.FilterMessage("memory: people dir (shadow)").Len(); n != 1 {
+		t.Fatalf("%d lines logged, want the one about Omar Haddad", n)
+	}
+}
+
+func TestANumberNamesNoFolder(t *testing.T) {
+	r := newPeopleRig(t, PeopleDirsOn)
+	for name, login := range map[string]string{
+		"":                           "whatsapp:15550001111@s.whatsapp.net",
+		"+1 (555) 000-2222":          "phone:+15550002222",
+		"15550003333@s.whatsapp.net": "whatsapp:15550003333@s.whatsapp.net",
+		"U0OMAR1":                    "slack:U0OMAR1",
+	} {
+		id := r.person(name, name, nil, login)
+		if f, ok := (StoreRegister{DB: r.db}).Folder(id); ok {
+			t.Errorf("%q has the folder %q", name, f.Slug)
+		}
+	}
+}
+
+func TestALogPathHoldsNoNumber(t *testing.T) {
+	from := Source{Channel: "slack", Person: "U0OMAR1"}
+	for path, want := range map[string]string{
+		"facts/people/1-555-000-1111.md":                       "facts/people/(number).md",
+		"facts/people/u0omar1.md":                              "facts/people/(id).md",
+		"incidents/2026/11/omar-haddad-until-2026-11-30.md":    "incidents/2026/11/omar-haddad-until-2026-11-30.md",
+		"facts/people/omar-haddad/facts.md#2026-11-30-planned": "facts/people/omar-haddad/facts.md#2026-11-30-planned",
+	} {
+		if got := logPath(path, from); got != want {
+			t.Errorf("logPath(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// A person registered by a first name only must not collect the notes about
+// everybody else of that first name.
+func TestR10ABareFirstNameInTheDirectory(t *testing.T) {
+	r := newPeopleRig(t, PeopleDirsOn)
+	r.person("haddad", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
+	r.person("short", "Omar", nil, "whatsapp:15550003333@s.whatsapp.net")
+	if got := r.save(about("Omar", "Omar heads delivery at Fabrikam.")); strings.HasPrefix(got, "facts/people/omar/") {
+		t.Fatalf("a bare first name two people have was filed at %s", got)
+	}
+}
+
+// A note without a subject, told by one person about another.
+func TestR10ANoteWithoutASubjectIsNotTheSenders(t *testing.T) {
+	r := newPeopleRig(t, PeopleDirsOn)
+	r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
+	r.person("priya", "Priya Raman", nil, "whatsapp:15550002222@s.whatsapp.net")
+	e := fromChat(MemoryEntry{Content: "Priya Raman leaves Contoso in June.", Category: "relationship", Importance: 2}, "whatsapp", "15550001111@s.whatsapp.net")
+	if got := r.save(e); strings.HasPrefix(got, "facts/people/omar-haddad/") {
+		t.Fatalf("a note about Priya was filed at %s", got)
+	}
+}
+
+// What a text without a subject is about, when Omar Haddad says it.
+func TestWhoATextIsAbout(t *testing.T) {
+	r := newPeopleRig(t, PeopleDirsOn)
+	omar := r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
+	r.person("priya", "Priya Raman", nil, "whatsapp:15550002222@s.whatsapp.net")
+	p := r.m.peopleDirs()
+	for text, another := range map[string]bool{
+		"Prefers calls after 10.":                false,
+		"He is on leave until Monday.":           false,
+		"Omar Haddad told Priya Raman about it.": false,
+		"Omar is on leave.":                      false,
+		"Priya is on leave.":                     true,
+		"Zoya is on leave.":                      true,
+		"Omar Siddiqui joined Contoso.":          true,
+		"The office is closed on Friday.":        false,
+	} {
+		if got := p.aboutAnother(text, omar); got != another {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+}

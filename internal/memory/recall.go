@@ -137,6 +137,7 @@ const overfetch = 3
 // Recall reads memory for an asker. A how-to the operator did not tell says so.
 func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, error) {
 	got, err := m.recall(ctx, q, who)
+	got.Results = withoutRules(got.Results, who)
 	for i, r := range got.Results {
 		// GitLoom's metadata lines are for GitLoom, not for whoever reads.
 		got.Results[i].Entry.Content, got.Results[i].Excerpt = WithoutFactMeta(r.Entry.Content), WithoutFactMeta(r.Excerpt)
@@ -174,7 +175,7 @@ func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	// More than asked for whenever a rule may drop some: a question has a
 	// document for each of its values, and what an asker may not read is cut
 	// before the top ones are taken.
-	if scopes == ScopesOn && !who.Operator || f.on() || closed {
+	if scopes == ScopesOn && !who.Operator || f.on() || closed || m.rulesClosed(who) {
 		if k <= 0 {
 			k = 10
 		}
@@ -192,6 +193,7 @@ func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	}
 	// Rights first, every one of them, then the cut to the top results: a cut
 	// before a filter would leave a reader fewer than there are.
+	found = withoutRules(found, who)
 	var kept []string
 	if err == nil && closed {
 		found, kept = m.withoutOthersHowtos(ctx, found, who)

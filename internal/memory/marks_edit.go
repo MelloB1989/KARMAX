@@ -76,6 +76,8 @@ func (m *Manager) edited(ctx context.Context, f *facts, handle, content string, 
 			return path, nil, err
 		}
 		path = rows[0].Path
+	} else {
+		path, _, _ = strings.Cut(m.placeOf(ctx, handle), "#")
 	}
 	doc, err := m.load(ctx, handle)
 	if err != nil || doc == nil {

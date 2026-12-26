@@ -188,3 +188,39 @@ func TestSubjectsRevChangesWithEveryChange(t *testing.T) {
 		t.Errorf("reading changed it: %v", err)
 	}
 }
+
+// A hash with a run of digits would read as a phone number, which names no
+// folder: no name's own slug may be refused for that.
+func TestAHashedSlugIsNoNumber(t *testing.T) {
+	s := newTestStore(t)
+	for i := range 2000 {
+		name := "Ольга " + strings.Repeat("я", i%40) + string(rune('а'+i%32)) + string(rune('а'+i/32%32))
+		if slug := PlainSlug(name); HoldsNumber(slug) || folderName(slug, nil) != slug {
+			t.Fatalf("%q: %q names no folder", name, slug)
+		}
+	}
+	p := newPerson(t, s, "Ольга Иванова", "colleague")
+	would, err := s.WouldPersonSlug(p.ID, p.Name)
+	rev := s.SubjectsRev()
+	if err != nil || would != PlainSlug(p.Name) {
+		t.Fatalf("%q %v", would, err)
+	}
+	if _, err := s.WouldPersonSlug(p.ID, p.Name); err != nil || s.SubjectsRev() != rev {
+		t.Errorf("working a slug out counts as a change: %v", err)
+	}
+	if slug, err := s.GivePersonSlug(p.ID, p.Name); err != nil || slug != would || s.SubjectsRev() == rev {
+		t.Errorf("%q %v", slug, err)
+	}
+	if slug, has, err := s.PersonSlug(p.ID); err != nil || !has || slug != would {
+		t.Errorf("%q %v %v", slug, has, err)
+	}
+	if err := s.LinkHandle(PersonHandle{PersonID: p.ID, Channel: "whatsapp", ID: "15550001111", Verified: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.exec(`UPDATE subject_slugs SET slug = '15550001111' WHERE id = ?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Subjects(); err != nil || len(got) != 0 {
+		t.Errorf("a folder named by a number is a subject: %+v %v", got, err)
+	}
+}

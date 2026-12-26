@@ -3,6 +3,7 @@ package memmerge
 import (
 	"testing"
 
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 )
 
@@ -76,20 +77,31 @@ func TestAFolderIsTheSubjectNotItsKindFile(t *testing.T) {
 	}
 }
 
-// What a merge writes stays in the kind file of the person it replaces.
+// What a merge writes stays in the kind file of the person it replaces, and
+// with a rule in it, among the rules.
 func TestAMergedFactStaysInItsKindFile(t *testing.T) {
 	for _, c := range []struct {
 		ids          []string
 		person, part string
 	}{
 		{[]string{"facts/people/omar-haddad/rules.md#a", "facts/people/omar-haddad/rules.md#b"}, "omar-haddad", "rules"},
-		{[]string{"facts/people/omar-haddad/rules.md#a", "facts/people/omar-haddad/profile.md#b", "facts/people/omar-haddad/profile.md#c"}, "omar-haddad", "profile"},
-		{[]string{"facts/people/omar-haddad/rules.md#a", "facts/people/omar-haddad/profile.md#b"}, "omar-haddad", "facts"},
+		{[]string{"facts/people/omar-haddad/rules.md#a", "facts/people/omar-haddad/profile.md#b", "facts/people/omar-haddad/profile.md#c"}, "omar-haddad", "rules"},
+		{[]string{"facts/people/omar-haddad/facts.md#a", "facts/people/omar-haddad/profile.md#b"}, "omar-haddad", "facts"},
 		{[]string{"facts/people/omar-haddad/facts.md#a", "facts/people/omar-farouk/facts.md#b"}, "", ""},
 		{[]string{"facts/people/omar.md#a", "facts/people/omar-haddad/facts.md#b"}, "", ""},
 	} {
 		if p, k := kindFile(c.ids); p != c.person || k != c.part {
 			t.Errorf("%v -> %q %q, want %q %q", c.ids, p, k, c.person, c.part)
 		}
+	}
+}
+
+// A merge that takes in one of the operator's rules must not write it to a
+// page others read.
+func TestR10AMergedRuleStaysARule(t *testing.T) {
+	_, part := kindFile([]string{
+		"facts/people/omar-haddad/profile.md#a", "facts/people/omar-haddad/profile.md#b", "facts/people/omar-haddad/rules.md#c"})
+	if part != memory.PartRules {
+		t.Fatalf("a merge with a rule in it is filed in %s", part)
 	}
 }

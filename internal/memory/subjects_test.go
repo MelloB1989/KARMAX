@@ -364,7 +364,6 @@ func TestSubjectsAreReadFromMemory(t *testing.T) {
 	reg.now = func() time.Time { return at }
 	addPerson(t, db, "Omar Haddad")
 	about := func(name string) bool { return recordOf(MemoryEntry{Content: "x", Tags: []string{name}}, reg).Known }
-	about("Omar Haddad") // gives the folder, which is a change
 	about("Omar Haddad")
 	was := reg.table
 	for range 5 {
@@ -391,5 +390,43 @@ func TestSubjectsAreReadFromMemory(t *testing.T) {
 	at = at.Add(tableFor)
 	if !about("Tea") {
 		t.Error("another process's change is never seen")
+	}
+}
+
+// The rules of people's folders hold for subjects: no folder is given, a first
+// name two people have names neither, and a number is no folder.
+func TestASubjectFollowsTheFoldersRules(t *testing.T) {
+	db, reg := subjectStore(t)
+	reg.Operator = []string{"Quinn"}
+	omar := addPerson(t, db, "Omar Haddad")
+	about := func(name string) FactRecord { return recordOf(MemoryEntry{Content: "x", Tags: []string{name}}, reg) }
+	if r := about("Omar Haddad"); r.Subject != "person:omar-haddad" || !r.Known {
+		t.Errorf("%+v", r)
+	}
+	if slug, has, _ := db.PersonSlug(omar); has {
+		t.Errorf("a record gave a folder: %q", slug)
+	}
+	if err := db.AddPersonAlias(omar, "Omar"); err != nil {
+		t.Fatal(err)
+	}
+	if r := about("Omar"); r.Subject != "person:omar-haddad" {
+		t.Errorf("an alias only one has: %+v", r)
+	}
+	if r := about("Quinn"); r.Subject != "person:operator" {
+		t.Errorf("%+v", r)
+	}
+	addPerson(t, db, "Omar Farouk")
+	addPerson(t, db, "Quinn Baker")
+	for _, name := range []string{"Omar", "Quinn"} {
+		if r := about(name); r.Known || r.Unresolved != name {
+			t.Errorf("a first name of two: %+v", r)
+		}
+	}
+	if _, err := db.DB().Exec(`INSERT INTO subject_slugs (type, id, slug) VALUES ('person', ?, '15550001111')`, omar); err != nil {
+		t.Fatal(err)
+	}
+	reg.table = nil
+	if r := about("Omar Haddad"); r.Subject != "person:omar-haddad" {
+		t.Errorf("a folder named by a number is used: %+v", r)
 	}
 }

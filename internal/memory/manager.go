@@ -529,9 +529,10 @@ func (m *Manager) Forget(handle string) error {
 }
 
 func (m *Manager) forget(ctx context.Context, handle string) error {
+	place := m.placeOf(ctx, handle)
 	err := m.forgetFrom(ctx, handle)
 	if err == nil && !isNote(handle) {
-		m.factsLeft(handle)
+		m.factsLeft(place)
 	}
 	return err
 }
@@ -539,7 +540,6 @@ func (m *Manager) forget(ctx context.Context, handle string) error {
 // forgetFrom removes a memory from whatever holds it.
 func (m *Manager) forgetFrom(ctx context.Context, handle string) error {
 	defer m.answers.drop()
-	handle = m.moved(handle)
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -559,6 +559,11 @@ func (m *Manager) forgetFrom(ctx context.Context, handle string) error {
 		return err
 	}
 	if remote != nil {
+		if path, was, moved, err := m.oldTarget(ctx, remote, handle); err != nil {
+			return err
+		} else if moved {
+			return remote.removeAt(ctx, path, was)
+		}
 		// A section path ("file.md#slug") addresses ONE fact inside a subject
 		// document, and it is the form the store hands back for most entries.
 		// Requiring a ".md" suffix rejected every one of them, so the merge pass

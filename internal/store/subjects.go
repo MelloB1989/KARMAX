@@ -56,7 +56,7 @@ func (s *Store) GiveSubjectSlug(typ, id, base string) (string, error) {
 	if slug, ok, err := s.subjectSlug(typ, id); err != nil || ok {
 		return slug, err
 	}
-	return s.giveSlug(typ, id, base)
+	return s.slugFrom(typ, id, base, true)
 }
 
 // AddSubjectAlias records a name a subject goes by. Its slug is no name: what
@@ -99,16 +99,26 @@ type Subject struct {
 }
 
 // Subjects returns every subject that has a slug, people's folders among
-// them, by type and slug.
+// them, by type and slug. As for PersonSlug, a folder named by a number is none.
 func (s *Store) Subjects() ([]Subject, error) {
 	if err := s.ensurePeople(); err != nil {
 		return nil, err
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	handles := map[string][]PersonHandle{}
+	err := s.eachRow(`SELECT person_id, channel, handle FROM person_handles`, func(person, channel, handle string) {
+		handles[person] = append(handles[person], PersonHandle{Channel: channel, ID: handle})
+	})
+	if err != nil {
+		return nil, err
+	}
 	var out []Subject
 	at := map[[2]string]int{}
-	err := s.eachRow(`SELECT type, id, slug FROM subject_slugs ORDER BY type, slug`, func(typ, id, slug string) {
+	err = s.eachRow(`SELECT type, id, slug FROM subject_slugs ORDER BY type, slug`, func(typ, id, slug string) {
+		if typ == SubjectPerson && folderName(slug, handles[id]) == "" {
+			return
+		}
 		at[[2]string{typ, id}] = len(out)
 		out = append(out, Subject{Type: typ, ID: id, Slug: slug})
 	})

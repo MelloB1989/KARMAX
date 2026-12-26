@@ -98,3 +98,23 @@ func TestTheOldSharedKeySupersedesNothing(t *testing.T) {
 		t.Fatalf("closed %d (%v), want none", n, err)
 	}
 }
+
+// Whatever a run that lost its loop writes late, a done trigger stays done.
+func TestATriggerNeverLeavesDone(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.RecordLoopTrigger(LoopTrigger{Loop: "chat", EventID: "e"}); err != nil {
+		t.Fatal(err)
+	}
+	key := LoopTriggerKey("chat", "e")
+	if err := s.SetLoopTriggerStatus(key, LoopTriggerDone, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{LoopTriggerPending, LoopTriggerQueued, LoopTriggerRunning, LoopTriggerRetry} {
+		if err := s.SetLoopTriggerStatus(key, status, true); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, err := s.GetLoopTrigger(key); err != nil || got.Status != LoopTriggerDone || got.Attempts != 1 {
+			t.Errorf("after a late %q the trigger is %q with %d attempts (%v), want done with 1", status, got.Status, got.Attempts, err)
+		}
+	}
+}

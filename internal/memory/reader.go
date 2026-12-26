@@ -79,12 +79,15 @@ func (r Reader) Search(ctx context.Context, q Query) ([]SearchResult, error) {
 // Ask has the store's own agent answer. What it rests its words on cannot be
 // told apart, so with scopes on, or how-tos, it is the operator's only.
 func (r Reader) Ask(ctx context.Context, question string, topK int) (Answered, error) {
-	if r.mixed() {
+	if r.mixed() || r.m.rulesClosed(r.who) {
 		return Answered{}, ErrNoAgent
 	}
 	got, err := r.m.answer(ctx, question, topK)
 	if err != nil {
 		return got, err
+	}
+	if len(withoutRules(got.Sources, r.who)) < len(got.Sources) {
+		return Answered{}, ErrNoAgent
 	}
 	if old, err := r.m.restsOnOld(got, r.who); err != nil {
 		return Answered{}, err
@@ -158,6 +161,9 @@ func (r Reader) listed(ctx context.Context, what string, list func() ([]MemoryEn
 		scopes = ScopesOn
 	}
 	all, err := list()
+	if !r.who.Operator {
+		all = slices.DeleteFunc(slices.Clone(all), isRule)
+	}
 	if err == nil && scopes != ScopesOn && r.m.howtosClosed(r.who) {
 		var out []MemoryEntry
 		for _, e := range all {
@@ -232,6 +238,10 @@ func (r Reader) Graph(ctx context.Context, limit int) (*Graph, error) {
 	if err != nil || g == nil {
 		return g, err
 	}
+	if !r.who.Operator {
+		g.Nodes = slices.DeleteFunc(g.Nodes, func(n GraphNode) bool { return isRulesPath(n.ID) })
+		g.Links = slices.DeleteFunc(g.Links, func(l GraphLink) bool { return isRulesPath(l.FromID) || isRulesPath(l.ToID) })
+	}
 	var ids, texts []string
 	for _, n := range g.Nodes {
 		ids, texts = append(ids, n.ID, n.ID), append(texts, n.Title, n.Content)
@@ -250,6 +260,17 @@ func (r Reader) Graph(ctx context.Context, limit int) (*Graph, error) {
 func (r Reader) History(handle string) ([]Past, error) {
 	if r.closed() || IsHowtoPath(handle) && r.mixed() {
 		return nil, ErrOperatorsOnly
+	}
+	if !r.who.Operator {
+		path := r.m.moved(handle)
+		if row, queued, err := r.m.queuedRow(handle); err != nil {
+			return nil, err
+		} else if queued {
+			path = row.Path
+		}
+		if isRulesPath(path) {
+			return nil, ErrOperatorsOnly
+		}
 	}
 	return r.m.history(handle)
 }
@@ -302,7 +323,7 @@ func (r Reader) AsStored(ctx context.Context, limit int) ([]store.StoredMemoryEn
 	}
 	out := make([]store.StoredMemoryEntry, 0, len(all))
 	for _, e := range all {
-		if isHowto(e) {
+		if isHowto(e) || !r.who.Operator && isRule(e) {
 			continue
 		}
 		out = append(out, store.StoredMemoryEntry{ID: e.ID, Content: e.Content, Category: e.Category, Importance: e.Importance, Pinned: e.Pinned})

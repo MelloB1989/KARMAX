@@ -334,15 +334,71 @@ func (l moveLine) target(s *store.Store) (string, string) {
 
 // mover is memory as a move sees it.
 type mover interface {
+	// Holds are the facts a Move would take now.
+	Holds(ctx context.Context, from string, only []string) ([]string, error)
 	Move(ctx context.Context, from, to string, only []string) (memory.Moved, error)
 }
 
+// undoLog is the undo file: a line for what each move takes, written before the
+// move, so that a run killed between them leaves nothing without its undo.
+type undoLog struct {
+	w   io.Writer
+	had map[string]bool // each fact with its move, once written
+}
+
+// openUndo opens an undo file to add to it, and reads what it has.
+func openUndo(path string) (*undoLog, func() error, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, err
+	}
+	if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+		return nil, nil, fmt.Errorf("the last line of %s is not whole, as a run was stopped while writing it: remove that line (nothing was moved under it) and run this again", path)
+	}
+	u := &undoLog{had: map[string]bool{}}
+	for _, line := range strings.Split(string(raw), "\n") {
+		var l moveLine
+		if json.Unmarshal([]byte(line), &l) == nil {
+			for _, f := range l.Facts {
+				u.had[undoKey(l, f)] = true
+			}
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	u.w = f
+	return u, f.Close, nil
+}
+
+func undoKey(l moveLine, fact string) string { return l.From + "\x00" + l.To + "\x00" + fact }
+
+// add writes a line for the facts of l it has none for yet, to the disk.
+func (u *undoLog) add(l moveLine) error {
+	l.Facts = slices.DeleteFunc(slices.Clone(l.Facts), func(f string) bool { return u.had[undoKey(l, f)] })
+	if len(l.Facts) == 0 {
+		return nil
+	}
+	if err := json.NewEncoder(u.w).Encode(l); err != nil {
+		return err
+	}
+	if f, ok := u.w.(*os.File); ok {
+		if err := f.Sync(); err != nil {
+			return err
+		}
+	}
+	for _, f := range l.Facts {
+		u.had[undoKey(l, f)] = true
+	}
+	return nil
+}
+
 // applyPlan moves every line that may move, through the outbox, and writes
-// what undoes each to undo as it first moves. A line done is skipped, so a
+// what undoes each to undo before it moves. A line done is skipped, so a
 // second run goes on from where the first stopped.
-func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo io.Writer, w io.Writer) (map[memory.MoveStep]int, error) {
+func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo *undoLog, w io.Writer) (map[memory.MoveStep]int, error) {
 	counts := map[memory.MoveStep]int{}
-	enc := json.NewEncoder(undo)
 	for i, l := range p.lines {
 		n, to := i+1, p.targets[i]
 		if to == "" || l.held() {
@@ -356,6 +412,13 @@ func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo io.
 			counts[memory.MoveDone]++
 			continue
 		}
+		back := moveLine{From: to, Person: l.Person, To: l.From, Sure: true}
+		if back.Facts, err = m.Holds(ctx, l.handle(), l.Facts); err != nil {
+			return counts, fmt.Errorf("line %d: %w", n, err)
+		}
+		if err := undo.add(back); err != nil {
+			return counts, err
+		}
 		got, err := m.Move(ctx, l.handle(), to, l.Facts)
 		if errors.Is(err, memory.ErrNothingToMove) {
 			fmt.Fprintf(w, "line %d: %s holds nothing to move\n", n, l.handle())
@@ -363,11 +426,9 @@ func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo io.
 		} else if err != nil {
 			return counts, fmt.Errorf("line %d: %w", n, err)
 		}
-		if state == "" && len(got.Facts) > 0 {
-			back := moveLine{From: to, Person: l.Person, To: l.From, Facts: got.Facts, Sure: true}
-			if err := enc.Encode(back); err != nil {
-				return counts, err
-			}
+		back.Facts = got.Facts // one that came between the two
+		if err := undo.add(back); err != nil {
+			return counts, err
 		}
 		if err := s.SetMoveState(p.id, n, string(got.Step), time.Now()); err != nil {
 			return counts, err
@@ -386,9 +447,9 @@ func memoryPeopleMoveCmd() *cobra.Command {
 		Long: "Each line of the plan is a JSON object: from (a document's path), section (optional), person (a folder),\n" +
 			"file (profile, personality, rules, facts, decisions, history, or incidents/yyyy/mm/<person>.md).\n" +
 			"A line moves only with \"sure\": true and no \"pending\"; any other is counted and never moved.\n" +
-			"Without --apply nothing is written. With it, each move goes through the outbox, the new place first;\n" +
+			"Without --apply nothing is written. With it (only while KARMAX_MEMORY_PEOPLE_DIRS is on), each move goes through the outbox, the new place first;\n" +
 			"the old place is removed once the store shows the new one, so run it again until all are done.\n" +
-			"What undoes each move is added to the undo file, itself a plan.",
+			"What undoes each move is added to the undo file, itself a plan, before the move.",
 		Example: "  karmax memory people move --plan moves.jsonl\n  karmax memory people move --plan moves.jsonl --apply --undo undo.jsonl",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -401,6 +462,9 @@ func memoryPeopleMoveCmd() *cobra.Command {
 			cfg, err := config.Load(findConfig())
 			if err != nil {
 				return err
+			}
+			if apply && memory.PeopleDirsFromEnv() != memory.PeopleDirsOn {
+				return errors.New("--apply needs KARMAX_MEMORY_PEOPLE_DIRS=on: nothing was moved")
 			}
 			var s *store.Store
 			if apply {
@@ -451,11 +515,11 @@ func memoryPeopleMoveCmd() *cobra.Command {
 			if err := m.QueueOnly(); err != nil {
 				return err
 			}
-			undo, err := os.OpenFile(undoPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			undo, closeUndo, err := openUndo(undoPath)
 			if err != nil {
 				return err
 			}
-			defer undo.Close()
+			defer closeUndo()
 			counts, err := applyPlan(cmd.Context(), p, s, m, undo, w)
 			fmt.Fprintf(w, "done %d, old place being removed %d, queued for the new place %d\n",
 				counts[memory.MoveDone], counts[memory.MoveRemoving], counts[memory.MoveQueued])

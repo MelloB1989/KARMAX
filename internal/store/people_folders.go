@@ -3,9 +3,9 @@ package store
 import (
 	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -26,6 +26,9 @@ var indicScripts = []*unicode.RangeTable{unicode.Devanagari, unicode.Bengali, un
 
 // nuktaClass is the canonical combining class of the nuktas alone.
 const nuktaClass = 7
+
+// ErrNoFolderName: nothing in a name can name a folder.
+var ErrNoFolderName = errors.New("no folder name in that name")
 
 // AliasKey folds a name for comparing: lower case, accents dropped, anything
 // that is not a letter or digit a space, spaces collapsed. "Omar  Haddad",
@@ -76,16 +79,69 @@ func PlainSlug(name string) string {
 		return whole
 	}
 	sum := sha256.Sum256([]byte(key))
-	if hash := hex.EncodeToString(sum[:4]); plain != "" {
-		return plain + "-" + hash
-	} else {
-		return "n-" + hash
+	var hash [8]byte // in letters: digits would read as a phone number (HoldsNumber)
+	for i := range hash {
+		hash[i] = 'a' + sum[i/2]>>(4*(i%2))&15
 	}
+	if plain == "" {
+		plain = "n"
+	}
+	return plain + "-" + string(hash[:])
 }
 
-// PersonSlug returns the folder a person has, if they have one.
+// HoldsNumber reports a run of seven digits or more, as a phone number and most
+// chat ids are written, with or without spaces and hyphens between them.
+func HoldsNumber(name string) bool {
+	n := 0
+	for _, r := range name {
+		switch {
+		case unicode.IsDigit(r):
+			if n++; n >= 7 {
+				return true
+			}
+		case r != ' ' && r != '-':
+			n = 0
+		}
+	}
+	return false
+}
+
+// slugCount is the number GivePersonSlug adds to a name somebody else holds.
+var slugCount = regexp.MustCompile(`-\d+$`)
+
+// folderName is a name as a folder's: empty for a phone number or a chat id,
+// which no folder is named by.
+func folderName(name string, handles []PersonHandle) string {
+	key := AliasKey(name)
+	if strings.Contains(name, "@") || HoldsNumber(key) {
+		return ""
+	}
+	slug := strings.ReplaceAll(key, " ", "-") // as handles fold, before it is made plain
+	for _, h := range handles {
+		id := strings.ReplaceAll(AliasKey(h.ID), " ", "-")
+		if strings.IndexFunc(id, unicode.IsDigit) >= 0 && (slug == id || slugCount.ReplaceAllString(slug, "") == id) {
+			return ""
+		}
+	}
+	return PlainSlug(name)
+}
+
+// PersonSlug returns the folder a person has, if they have one. One named by
+// a phone number or a chat id, as folders once were for a person without a
+// name, is none.
 func (s *Store) PersonSlug(id string) (string, bool, error) {
-	return s.subjectSlug(SubjectPerson, id)
+	slug, ok, err := s.subjectSlug(SubjectPerson, id)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	handles, err := s.PersonHandles(id)
+	if err != nil {
+		return "", false, err
+	}
+	if folderName(slug, handles) == "" {
+		return "", false, nil
+	}
+	return slug, true, nil
 }
 
 func (s *Store) subjectSlug(typ, id string) (string, bool, error) {
@@ -121,8 +177,18 @@ func (s *Store) PersonBySlug(slug string) (Person, bool, error) {
 
 // GivePersonSlug gives a person a folder named from base, or returns the one
 // they have: a slug, once given, never changes. A base somebody else holds
-// becomes base-2, base-3 and so on.
+// becomes base-2, base-3 and so on. A phone number or a chat id names no
+// folder: ErrNoFolderName.
 func (s *Store) GivePersonSlug(id, base string) (string, error) {
+	return s.personSlugFrom(id, base, true)
+}
+
+// WouldPersonSlug is the folder GivePersonSlug would give, and stores nothing.
+func (s *Store) WouldPersonSlug(id, base string) (string, error) {
+	return s.personSlugFrom(id, base, false)
+}
+
+func (s *Store) personSlugFrom(id, base string, give bool) (string, error) {
 	if slug, ok, err := s.PersonSlug(id); err != nil || ok {
 		return slug, err
 	}
@@ -131,15 +197,25 @@ func (s *Store) GivePersonSlug(id, base string) (string, error) {
 	} else if !ok {
 		return "", ErrNoPerson
 	}
-	return s.giveSlug(SubjectPerson, id, base)
+	handles, err := s.PersonHandles(id)
+	if err != nil {
+		return "", err
+	}
+	return s.slugFrom(SubjectPerson, id, folderName(base, handles), give)
 }
 
-// giveSlug gives a subject that has none the first free slug of base.
-func (s *Store) giveSlug(typ, id, base string) (string, error) {
-	defer s.subjectsChanged()
-	name := base
+// slugFrom is the first free slug of base for a subject that has none, stored
+// as theirs when give is set.
+func (s *Store) slugFrom(typ, id, base string, give bool) (string, error) {
 	if base = PlainSlug(base); base == "" {
-		return "", fmt.Errorf("no folder name in %q", name)
+		return "", ErrNoFolderName
+	}
+	insert := `INSERT INTO subject_slugs (type, id, slug) VALUES (?, ?, ?)`
+	if typ == SubjectPerson { // a row they have is one PersonSlug does not count
+		insert += ` ON CONFLICT(type, id) DO UPDATE SET slug = excluded.slug`
+	}
+	if give {
+		defer s.subjectsChanged()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -154,7 +230,10 @@ func (s *Store) giveSlug(typ, id, base string) (string, error) {
 		var holder string
 		err := s.queryRow(`SELECT id FROM subject_slugs WHERE type = ? AND slug = ?`, typ, slug).Scan(&holder)
 		if errors.Is(err, sql.ErrNoRows) {
-			if _, err := s.exec(`INSERT INTO subject_slugs (type, id, slug) VALUES (?, ?, ?)`, typ, id, slug); err != nil {
+			if !give {
+				return slug, nil
+			}
+			if _, err := s.exec(insert, typ, id, slug); err != nil {
 				return "", err
 			}
 			return slug, nil
@@ -354,11 +433,11 @@ func (s *Store) PersonAliasKeys() (map[string][]string, error) {
 	return out, rows.Err()
 }
 
-// PeopleNames is every name of everybody in the directory of people: their
-// display names and every alias, as given.
+// PeopleNames is every name of everybody in the directory of people but the
+// operator: their display names and every alias, as given.
 func (s *Store) PeopleNames() ([]string, error) {
-	return s.strings(`SELECT name FROM people WHERE name != ''
-UNION SELECT alias FROM subject_aliases WHERE type = ? ORDER BY 1`, SubjectPerson)
+	return s.strings(`SELECT name FROM people WHERE name != '' AND role != 'operator'
+UNION SELECT alias FROM subject_aliases WHERE type = ? AND id NOT IN (SELECT id FROM people WHERE role = 'operator') ORDER BY 1`, SubjectPerson)
 }
 
 // AliasMemoryPath records that the document at from now lives at to.
@@ -380,6 +459,64 @@ ON CONFLICT(old_path) DO UPDATE SET new_path = excluded.new_path, moved_at = exc
 	return err
 }
 
+// RecordMovedFacts keeps which facts, by hash, move from an old path to a new
+// one: what the old path stands for once it is an alias.
+func (s *Store) RecordMovedFacts(from, to string, facts []string) error {
+	if err := s.ensurePeople(); err != nil {
+		return err
+	}
+	return s.inTx(func(q workQuerier) error {
+		for _, f := range facts {
+			if _, err := q.Exec(`INSERT INTO memory_moved_facts (old_path, fact, new_path) VALUES (?, ?, ?)
+ON CONFLICT(old_path, fact) DO UPDATE SET new_path = excluded.new_path`, from, f, to); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// MovedFacts are the facts, by hash, that an old path (a document's, or a
+// section's) stands for after its move: a section of a document moved whole
+// stands for no more than the document does.
+func (s *Store) MovedFacts(path string) (map[string]bool, error) {
+	file, _, _ := strings.Cut(path, "#")
+	out := map[string]bool{}
+	for _, at := range []string{path, file} {
+		got, err := s.strings(`SELECT fact FROM memory_moved_facts WHERE old_path = ?`, at)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range got {
+			out[f] = true
+		}
+		if len(out) > 0 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// FollowMovedFacts has the old paths that stood for a fact of a document
+// stand for what took its place there.
+func (s *Store) FollowMovedFacts(path string, was, now []string) error {
+	if err := s.ensurePeople(); err != nil {
+		return err
+	}
+	return s.inTx(func(q workQuerier) error {
+		for _, w := range was {
+			for _, n := range now {
+				if _, err := q.Exec(`INSERT INTO memory_moved_facts (old_path, fact, new_path)
+SELECT old_path, ?, new_path FROM memory_moved_facts WHERE new_path = ? AND fact = ?
+ON CONFLICT(old_path, fact) DO NOTHING`, n, path, w); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 // MovedMemoryPath is where the document at path (or a section of it) is now:
 // path itself when it was never moved.
 func (s *Store) MovedMemoryPath(path string) (string, error) {
@@ -389,12 +526,13 @@ func (s *Store) MovedMemoryPath(path string) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var whole string
-	if err := s.queryRow(`SELECT new_path FROM memory_path_aliases WHERE old_path = ?`, path).Scan(&whole); err == nil {
-		return whole, nil // a section moved by itself
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	if err := s.queryRow(`SELECT new_path FROM memory_path_aliases WHERE old_path = ?`, path).Scan(&whole); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return path, err
 	}
 	file, section, has := strings.Cut(path, "#")
+	if whole != "" { // a section moved by itself, to a document that may have moved since
+		file, has = whole, false
+	}
 	for range 32 { // a chain of moves, never a loop: a move back drops the alias
 		var to string
 		err := s.queryRow(`SELECT new_path FROM memory_path_aliases WHERE old_path = ?`, file).Scan(&to)
@@ -485,14 +623,36 @@ ON CONFLICT(plan, line) DO UPDATE SET state = excluded.state, moved_at = exclude
 	return err
 }
 
-// DropMemoryPathAlias has a path read itself again: a move back to it, or an
-// undo.
-func (s *Store) DropMemoryPathAlias(path string) error {
+// DropMemoryPathAlias has a path, and every section of it, read itself again:
+// a move back to it, or an undo. An undo of only some facts (by hash) leaves
+// the sections that stand for others as they are.
+func (s *Store) DropMemoryPathAlias(path string, facts ...string) error {
 	if err := s.ensurePeople(); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.exec(`DELETE FROM memory_path_aliases WHERE old_path = ?`, path)
-	return err
+	const section = `substr(old_path, 1, length(?) + 1) = ? || '#'`
+	return s.inTx(func(q workQuerier) error {
+		for _, table := range []string{"memory_path_aliases", "memory_moved_facts"} {
+			if _, err := q.Exec(`DELETE FROM `+table+` WHERE old_path = ?`, path); err != nil {
+				return err
+			}
+			if len(facts) > 0 {
+				continue
+			}
+			if _, err := q.Exec(`DELETE FROM `+table+` WHERE `+section, path, path); err != nil {
+				return err
+			}
+		}
+		for _, f := range facts {
+			if _, err := q.Exec(`DELETE FROM memory_moved_facts WHERE fact = ? AND `+section, f, path, path); err != nil {
+				return err
+			}
+		}
+		if len(facts) == 0 {
+			return nil
+		}
+		_, err := q.Exec(`DELETE FROM memory_path_aliases WHERE `+section+`
+AND NOT EXISTS (SELECT 1 FROM memory_moved_facts m WHERE m.old_path = memory_path_aliases.old_path)`, path, path)
+		return err
+	})
 }

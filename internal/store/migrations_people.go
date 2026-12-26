@@ -109,6 +109,15 @@ var peopleDDL = []string{
 		moved_at DATETIME NOT NULL,
 		PRIMARY KEY (plan, line)
 	)`,
+	// Which facts (by hash) moved from an old path, a document's or one
+	// section's: its old handle stands for these and for nothing else that
+	// the new document holds.
+	`CREATE TABLE IF NOT EXISTS memory_moved_facts (
+		old_path TEXT NOT NULL,
+		fact     TEXT NOT NULL,
+		new_path TEXT NOT NULL,
+		PRIMARY KEY (old_path, fact)
+	)`,
 }
 
 var peopleReady sync.Map // *Store -> struct{}

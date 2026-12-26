@@ -63,8 +63,7 @@ func (r Reader) PersonPages(ctx context.Context, text string) []SearchResult {
 // neither its size nor what is left shows it.
 func (r Reader) pages(ctx context.Context, paths []string) []SearchResult {
 	paths = slices.DeleteFunc(slices.Clone(paths), func(p string) bool {
-		_, part, _ := PersonOfPath(p)
-		return part == PartRules && !r.who.Operator
+		return isRulesPath(p) && !r.who.Operator
 	})
 	if len(paths) == 0 {
 		return nil
@@ -94,7 +93,7 @@ func (r Reader) pages(ctx context.Context, paths []string) []SearchResult {
 	var out []SearchResult
 	for _, e := range kept {
 		limit := profileCap
-		if _, part, _ := PersonOfPath(e.ID); part == PartRules {
+		if isRulesPath(e.ID) {
 			if !r.who.Operator {
 				continue
 			}
@@ -107,8 +106,55 @@ func (r Reader) pages(ctx context.Context, paths []string) []SearchResult {
 	return out
 }
 
+// A rules.md holds the operator's own rules about a person: they alone read it,
+// by every way and whatever KARMAX_MEMORY_SCOPES says.
+
+// isRulesPath reports a rules.md, or a section of one.
+func isRulesPath(path string) bool {
+	_, part, _ := PersonOfPath(path)
+	return part == PartRules
+}
+
+// isRule reports a memory of a rules.md, stored or on its way there.
+func isRule(e MemoryEntry) bool { return isRulesPath(e.ID) || isRulesPath(e.path) }
+
+// rulesClosed reports an asker who may not read rules there may be, so that
+// what cannot be told apart is not for them.
+func (m *Manager) rulesClosed(who Asker) bool {
+	p := m.peopleDirs()
+	return !who.Operator && p != nil && p.mode == PeopleDirsOn
+}
+
+// withoutRules are the results without the operator's rules, also where a
+// result quotes one as a related memory.
+func withoutRules(found []SearchResult, who Asker) []SearchResult {
+	if who.Operator {
+		return found
+	}
+	var out []SearchResult
+	for _, r := range found {
+		if isRule(r.Entry) {
+			continue
+		}
+		text, more, ok := strings.Cut(r.Entry.Content, relationMark)
+		if quotes := strings.Split(more, relationMark); ok && slices.ContainsFunc(r.related, isRulesPath) {
+			var kept, of []string
+			for i, q := range quotes {
+				if len(quotes) == len(r.related) && !isRulesPath(r.related[i]) {
+					kept, of = append(kept, q), append(of, r.related[i])
+				}
+			}
+			r.set(text, strings.Join(kept, relationMark), len(kept) > 0)
+			r.related = of
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 // peopleNamedIn is everybody text names by a whole name or alias that is theirs
-// alone, in the order first named. A name two people go by names neither.
+// alone, in the order first named. A name two people go by names neither, nor
+// does a bare first name that somebody else has too.
 func peopleNamedIn(text string, names map[string][]string) []string {
 	folded := " " + store.AliasKey(text) + " "
 	type hit struct {
@@ -117,7 +163,7 @@ func peopleNamedIn(text string, names map[string][]string) []string {
 	}
 	var hits []hit
 	for key, ids := range names {
-		if len(ids) != 1 || bareName(key) == key && honorifics[key] {
+		if len(ids) != 1 || bareName(key) == key && honorifics[key] || firstNameOfOthers(names, key, ids[0]) {
 			continue
 		}
 		if i := strings.Index(folded, " "+key+" "); i >= 0 {

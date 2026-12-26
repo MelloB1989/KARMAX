@@ -1,9 +1,13 @@
 package memory
 
 import (
+	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/switches"
@@ -134,14 +138,16 @@ type Register interface {
 	// Owner is whose a login is.
 	Owner(channel, account, handle string) (string, bool)
 	// Folder is a person's folder, given now if they have none yet and may: a
-	// person with a handle or a full name, who is not the operator.
+	// person with a name, and a handle or a full name, who is not the operator.
 	Folder(id string) (Folder, bool)
+	// Would is the folder Folder would answer with; it gives none.
+	Would(id string) (Folder, bool)
 	// BySlug is whose folder a slug is.
 	BySlug(slug string) (Folder, bool)
 	// Known is a person's folder if they have one; it gives none.
 	Known(id string) (Folder, bool)
 	// Names is every full name and alias, folded (store.AliasKey), with
-	// everybody who goes by it.
+	// everybody who goes by it, the operator too; nil when it cannot be read.
 	Names() map[string][]string
 	// Unresolved counts a name that is nobody's, and where its note went.
 	Unresolved(name, path string, at time.Time)
@@ -191,6 +197,35 @@ func (m *Manager) peopleDirs() *peopleDirs {
 	return m.people
 }
 
+// folder is a person's folder: in shadow only worked out, never given.
+func (p *peopleDirs) folder(id string) (Folder, bool) {
+	if p.mode == PeopleDirsOn {
+		return p.reg.Folder(id)
+	}
+	return p.reg.Would(id)
+}
+
+var (
+	digitsRe = regexp.MustCompile(`\d[\d-]*\d`)
+	dayRe    = regexp.MustCompile(`(?:19|20)\d\d-(?:0[1-9]|1[0-2])(?:-[0-3]\d)?`)
+)
+
+// logPath is a path as a log may hold it: without a phone number, or the ids
+// of the chat and the person a note came from.
+func logPath(path string, s Source) string {
+	for _, id := range []string{s.Person, s.Chat} {
+		if id = slugify(id); id != "" && strings.ContainsAny(id, "0123456789") {
+			path = strings.ReplaceAll(path, id, "(id)")
+		}
+	}
+	return digitsRe.ReplaceAllStringFunc(path, func(d string) string {
+		if store.HoldsNumber(dayRe.ReplaceAllString(d, "/")) {
+			return "(number)"
+		}
+		return d
+	})
+}
+
 // operatorsOwn are categories about the operator, which no person's folder
 // takes.
 var operatorsOwn = map[string]bool{"preference": true, "preferences": true, "user_info": true, "feedback": true}
@@ -223,7 +258,7 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 				continue
 			}
 			if id, ok := p.named(t, sender); ok {
-				if f, ok := p.reg.Folder(id); ok && !slices.ContainsFunc(found, func(x Folder) bool { return x.Slug == f.Slug }) {
+				if f, ok := p.folder(id); ok && !slices.ContainsFunc(found, func(x Folder) bool { return x.Slug == f.Slug }) {
 					found = append(found, f)
 				}
 			}
@@ -251,7 +286,7 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 		return nil
 	}
 	if p.mode == PeopleDirsShadow {
-		p.log.Info("memory: people dir (shadow)", zap.String("path", was), zap.String("would", PathFor(placed, nil)),
+		p.log.Info("memory: people dir (shadow)", zap.String("path", logPath(was, e.Source)), zap.String("would", logPath(PathFor(placed, nil), e.Source)),
 			zap.String("person", found[0].Slug), zap.Int("people", len(found)), zap.Bool("linked", linkedOnly[cat]))
 		return found
 	}
@@ -270,14 +305,15 @@ func (p *peopleDirs) sender(s Source) string {
 
 // resolve is the one person a note is about: the person its subject names,
 // told apart by the chat it came from when the name alone does not; or, for a
-// note that names no subject, the person its person: tag or its chat is.
+// note that names no subject, the person its person: tag or its chat is, unless
+// its text is about somebody else.
 func (p *peopleDirs) resolve(e MemoryEntry, subject, sender string) (Folder, bool) {
 	if subject != "" {
 		id, ok := p.named(subject, sender)
 		if !ok {
 			return Folder{}, false
 		}
-		return p.reg.Folder(id)
+		return p.folder(id)
 	}
 	for _, t := range e.Tags {
 		if slug, ok := strings.CutPrefix(strings.TrimSpace(t), personPrefix); ok {
@@ -286,33 +322,119 @@ func (p *peopleDirs) resolve(e MemoryEntry, subject, sender string) (Folder, boo
 			}
 		}
 	}
-	if sender != "" {
-		return p.reg.Folder(sender)
+	if sender != "" && !p.aboutAnother(e.Content, sender) {
+		return p.folder(sender)
 	}
 	return Folder{}, false
 }
 
+// aboutAnother reports a text that is about somebody else than who said it, or
+// may be: the first person it names is not them, or it opens with a name
+// nobody known has. Names are told by their capital, as extracted notes are
+// written.
+func (p *peopleDirs) aboutAnother(text, sender string) bool {
+	names := p.reg.Names()
+	if names == nil {
+		return true
+	}
+	text = strings.TrimSpace(prefixRe.ReplaceAllString(text, ""))
+	words := strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.Is(unicode.Mn, r) && !unicode.Is(unicode.Mc, r) &&
+			r != '\u200c' && r != '\u200d' // joiners, inside words of Indic scripts
+	})
+	folded := make([]string, len(words))
+	for i, w := range words {
+		folded[i] = store.AliasKey(w)
+	}
+	capital := func(i int) bool {
+		if i >= len(words) {
+			return false
+		}
+		r, _ := utf8.DecodeRuneInString(words[i])
+		return unicode.IsLetter(r) && !unicode.IsLower(r)
+	}
+	for i := range words {
+		var ids []string
+		longest := 0
+		for key, of := range names {
+			k := strings.Fields(key)
+			switch {
+			case len(k) == 0 || k[0] != folded[i]:
+			case len(k) > 1 && len(k) > longest && i+len(k) <= len(folded) && slices.Equal(k, folded[i:i+len(k)]):
+				ids, longest = of, len(k)
+			case longest <= 1 && capital(i) && !honorifics[k[0]]: // by a first name
+				ids, longest = append(slices.Clone(ids), of...), 1
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		// "Omar Siddiqui" is not the Omar who is known by another surname.
+		return !slices.Contains(ids, sender) || longest == 1 && capital(i+1) && strings.Contains(text, words[i]+" "+words[i+1])
+	}
+	if !capital(0) || len(words) < 2 || pronouns[folded[0]] {
+		return false
+	}
+	return subjectVerbs[folded[1]] || capital(1) && strings.HasPrefix(text, words[0]+" "+words[1])
+}
+
+// pronouns and subjectVerbs tell a note's subject from what it says of who said it:
+// "Zoya is on leave" is about a Zoya, "He is on leave" may be about the sender.
+var (
+	pronouns     = map[string]bool{"he": true, "she": true, "they": true, "i": true, "we": true, "it": true, "this": true, "that": true, "there": true}
+	subjectVerbs = map[string]bool{"is": true, "was": true, "has": true, "had": true, "will": true}
+)
+
+// firstNameOfOthers reports a bare first name that somebody but id has too, so
+// that it is nobody's by itself.
+func firstNameOfOthers(names map[string][]string, name, id string) bool {
+	bare := bareName(name)
+	if strings.Contains(bare, " ") {
+		return false
+	}
+	if names == nil {
+		return true // not known
+	}
+	for key, ids := range names {
+		if first, _, _ := strings.Cut(key, " "); first != bare && bareName(key) != bare {
+			continue
+		}
+		if slices.ContainsFunc(ids, func(x string) bool { return x != id }) {
+			return true
+		}
+	}
+	return false
+}
+
 // named is the one person a name names. A name of two people is nobody's,
-// unless one of them is who the note came from.
+// unless one of them is who the note came from; so is a bare first name that
+// somebody else known has too.
 func (p *peopleDirs) named(name, sender string) (string, bool) {
 	key := store.AliasKey(name)
 	for _, k := range slices.Compact([]string{key, bareName(key)}) {
 		ids := p.reg.Named(k)
 		switch {
-		case len(ids) == 1:
+		case len(ids) == 1 && !firstNameOfOthers(p.reg.Names(), k, ids[0]):
 			return ids[0], true
+		case len(ids) == 1:
+			return p.sendersOwn(k, sender)
 		case len(ids) > 1 && sender != "" && slices.Contains(ids, sender):
 			return sender, true
 		case len(ids) > 1:
 			return "", false // never one of two by a guess
 		}
 	}
+	return p.sendersOwn(key, sender)
+}
+
+// sendersOwn is the sender, when a name is theirs or their first name.
+func (p *peopleDirs) sendersOwn(key, sender string) (string, bool) {
 	if sender == "" {
 		return "", false
 	}
 	// A name nobody has in full may still be the sender's first name, as said
 	// in their own chat: "Omar" in a chat with Omar Haddad.
-	f, ok := p.reg.Folder(sender)
+	f, ok := p.folder(sender)
 	if !ok {
 		return "", false
 	}
@@ -435,7 +557,12 @@ func (r StoreRegister) Owner(channel, account, handle string) (string, bool) {
 }
 
 // Folder is a person's folder, given now when they may have one.
-func (r StoreRegister) Folder(id string) (Folder, bool) {
+func (r StoreRegister) Folder(id string) (Folder, bool) { return r.folder(id, r.DB.GivePersonSlug) }
+
+// Would is the folder Folder would answer with, and stores nothing.
+func (r StoreRegister) Would(id string) (Folder, bool) { return r.folder(id, r.DB.WouldPersonSlug) }
+
+func (r StoreRegister) folder(id string, name func(id, base string) (string, error)) (Folder, bool) {
 	p, ok, err := r.DB.GetPerson(id)
 	if err != nil || !ok || p.Role == "operator" {
 		return Folder{}, false
@@ -455,11 +582,9 @@ func (r StoreRegister) Folder(id string) (Folder, bool) {
 		if !full && len(handles) == 0 {
 			return Folder{}, false // a first name alone makes no folder
 		}
-		base := p.Name
-		if store.AliasKey(base) == "" && len(handles) > 0 {
-			base = handles[0].ID
-		}
-		if slug, err = r.DB.GivePersonSlug(id, base); err != nil {
+		if slug, err = name(id, p.Name); errors.Is(err, store.ErrNoFolderName) {
+			return Folder{}, false // known only by a number or a chat id
+		} else if err != nil {
 			r.fail("could not give a folder", err)
 			return Folder{}, false
 		}
@@ -492,7 +617,7 @@ func (r StoreRegister) Names() map[string][]string {
 		return nil
 	}
 	for _, p := range all {
-		if k := store.AliasKey(p.Name); k != "" && p.Role != "operator" && !slices.Contains(out[k], p.ID) {
+		if k := store.AliasKey(p.Name); k != "" && !slices.Contains(out[k], p.ID) {
 			out[k] = append(out[k], p.ID)
 		}
 	}
@@ -505,7 +630,7 @@ func (r StoreRegister) BySlug(slug string) (Folder, bool) {
 	if err != nil || !ok {
 		return Folder{}, false
 	}
-	return r.Folder(p.ID)
+	return r.Known(p.ID)
 }
 
 // Unresolved counts a name that is nobody's.
@@ -523,7 +648,7 @@ func (m *Manager) moved(handle string) string {
 	}
 	to, err := m.db.MovedMemoryPath(handle)
 	if err != nil {
-		m.log.Warn("memory: could not read where a document was moved", zap.String("path", handle), zap.Error(err))
+		m.log.Warn("memory: could not read where a document was moved", zap.String("path", logPath(handle, Source{})), zap.Error(err))
 		return handle
 	}
 	return to
