@@ -297,13 +297,11 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 	var found []Folder
 	if linkedOnly[cat] {
 		for _, t := range e.Tags {
-			if t = strings.TrimSpace(t); t == "" || genericTags[strings.ToLower(t)] || saysWhoOrWhere(t) || p.namesNobody(*e, t) {
+			if t = strings.TrimSpace(t); t == "" || genericTags[strings.ToLower(t)] || saysWhoOrWhere(t) {
 				continue
 			}
-			if id, ok := p.named(t, sender, other); ok {
-				if f, ok := p.folder(id); ok && !slices.ContainsFunc(found, func(x Folder) bool { return x.Slug == f.Slug }) {
-					found = append(found, f)
-				}
+			if f, ok, _ := p.whose(*e, t, sender, other); ok && !slices.ContainsFunc(found, func(x Folder) bool { return x.Slug == f.Slug }) {
+				found = append(found, f)
 			}
 		}
 		for _, f := range found {
@@ -314,19 +312,13 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 		}
 	} else {
 		subject := subjectTag(*e)
-		nobody, look := p.namesNobody(*e, subject), *p
-		if nobody {
-			look.mode = PeopleDirsShadow // only looked for: it gives no folder
-		}
-		f, ok := look.resolve(*e, subject, sender, other)
+		f, ok, known := p.whose(*e, subject, sender, other)
 		if !ok {
-			if subject != "" && aboutPeople[cat] && !p.subjects().operators(subject) {
+			// A known name is not one to list as nobody's.
+			if !known && subject != "" && aboutPeople[cat] && !p.subjects().operators(subject) {
 				p.reg.Unresolved(subject, was, p.now())
 			}
 			return nil
-		}
-		if nobody {
-			return nil // a known name, so not one to list as nobody's
 		}
 		found = []Folder{f}
 		placed.Tags = unionTags(placed.Tags, []string{PersonTag(f.Slug)})
@@ -361,6 +353,21 @@ func (p *peopleDirs) other(s Source) string {
 	}
 	id, _ := p.reg.Owner(s.Channel, s.Account, s.Chat)
 	return id
+}
+
+// whose is the folder of the person a name in a note names, for place and for
+// the register (StoreSubjects.Person) alike. A name of the operator's is no
+// other person's, whoever shares it, nor is one that may be anybody's where it
+// was said; known then still reports that somebody goes by it.
+func (p *peopleDirs) whose(e MemoryEntry, name, sender, other string) (f Folder, ok, known bool) {
+	if !p.subjects().operators(name) && !p.namesNobody(e, name) {
+		f, ok = p.resolve(e, name, sender, other)
+		return f, ok, ok
+	}
+	look := *p
+	look.mode = PeopleDirsShadow // only looked for: it gives no folder
+	_, known = look.resolve(e, name, sender, other)
+	return Folder{}, false, known
 }
 
 // resolve is the one person a note is about: the person its subject names,
