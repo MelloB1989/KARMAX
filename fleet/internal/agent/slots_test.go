@@ -265,6 +265,16 @@ exec sleep 300
 		}
 	}
 
+	// No model in fleet.yaml: the fleet's default is named all the same, for settings.json may hold a task's /model.
+	if got := started("1")["args"]; !strings.HasSuffix(got, " --model opus") {
+		t.Errorf("slot 1 started with %q, want --model opus", got)
+	}
+	// A resumed session keeps the model its status line showed last.
+	if err := os.WriteFile(filepath.Join(l.home, ".claude", "fleet", "slot-2", "status.json"),
+		[]byte(`{"session_id":"s-resumed","model":{"id":"claude-sonnet-5-6[1m]"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	// The slots run one supervising loop each: slot 2's pane, killed, comes
 	// back on its own pending next; slot 1's pane stays the same process.
 	pane1, _ := exec.Command("tmux", "list-panes", "-t", "=main:", "-F", "#{pane_pid}").Output()
@@ -277,6 +287,9 @@ exec sleep 300
 	}
 	if got := started("2")["args"]; !strings.Contains(got, "--resume s-resumed") {
 		t.Fatalf("slot 2 restarted with %q, want --resume s-resumed", got)
+	}
+	if got := started("2")["args"]; !strings.HasSuffix(got, " --model claude-sonnet-5-6[1m]") {
+		t.Errorf("slot 2 resumed with %q, want the model it ran", got)
 	}
 	if again, _ := exec.Command("tmux", "list-panes", "-t", "=main:", "-F", "#{pane_pid}").Output(); len(pane1) == 0 || string(again) != string(pane1) {
 		t.Errorf("slot 1's pane went from %s to %s when slot 2 restarted", pane1, again)

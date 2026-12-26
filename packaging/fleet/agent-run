@@ -213,8 +213,14 @@ supervise() {
         sid=$(cat /proc/sys/kernel/random/uuid); flag="--session-id $sid"
       fi
       printf '%s\n' "$sid" > "$sw/current"
-      model=""
-      [ -n "${FLEET_MODEL:-}" ] && model="--model $FLEET_MODEL"
+      # Always named: /model saves its choice in settings.json, and one task's
+      # model would be every later session's. A resumed session keeps the
+      # model its last status line showed. fleetd sets an override.
+      model=${FLEET_MODEL:-opus}
+      case $flag in --resume*)
+        was=$(jq -r --arg s "$sid" 'select(.session_id == $s) | .model.id // ""' "$hooks/status.json" 2>/dev/null)
+        case $was in '' | *[!A-Za-z0-9.[\]-]*) ;; *) model=$was ;; esac ;;
+      esac
       base=""
       engine_up && base="http://$EL"
       started=$(date +%s)
@@ -223,7 +229,7 @@ supervise() {
       tmux new-session -d -s "$pane" -x 220 -y 50 -c /work \
         -e "FLEET_AGENT=$name" -e "FLEET_NAME=$name" -e "FLEET_SLOT=$k" -e "FLEET_STATE=$sw" \
         ${otel:+-e "OTEL_RESOURCE_ATTRIBUTES=$otel"} ${base:+-e "ANTHROPIC_BASE_URL=$base"} \
-        "exec claude --name '$name' --dangerously-skip-permissions $flag $model"
+        "exec claude --name '$name' --dangerously-skip-permissions $flag --model '$model'"
     fi
     sleep 2
   done

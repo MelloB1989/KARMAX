@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +14,69 @@ import (
 
 // modelFamilies are the aliases Claude Code takes for /model and --model.
 var modelFamilies = []string{"sonnet", "opus", "haiku"}
+
+// modelPins are the versions the image pins the aliases to (ANTHROPIC_DEFAULT_*_MODEL in packaging/fleet/home/settings.json;
+// a test keeps the two the same). An alias that is not pinned means any version of its family.
+var modelPins = map[string]string{"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6"}
+
+// defaultModel is what an agent runs when neither an override nor fleet.yaml names a model. agent-run starts a session on
+// the same one.
+const defaultModel = "opus"
+
+var (
+	modelDate    = regexp.MustCompile(`-\d{8}$`)
+	shownVersion = regexp.MustCompile(`^[ -](\d+(?:[.-]\d{1,2}\b)?)`)
+	modelVersion = regexp.MustCompile(`^-(\d+)(?:-(\d+))?$`)
+)
+
+// bareModel is a model id without its context suffix and date.
+func bareModel(m string) string {
+	m, _, _ = strings.Cut(strings.ToLower(m), "[")
+	return modelDate.ReplaceAllString(m, "")
+}
+
+// modelLabel is what Claude Code calls a model on the screen, in lower case: its family and the version it must show with,
+// "" when any will do.
+func modelLabel(want string) (fam, version string) {
+	want = bareModel(want)
+	fam = family(want)
+	if fam == "" {
+		return want, ""
+	}
+	if p := modelPins[want]; p != "" {
+		want = p
+	}
+	if m := modelVersion.FindStringSubmatch(want[strings.Index(want, fam)+len(fam):]); m != nil {
+		version = strings.TrimSuffix(m[1]+"."+m[2], ".")
+	}
+	return fam, version
+}
+
+// names says how text names the model wanted: exact, in its version (or in any, when any will do), bare, with no version
+// said, or other, in another version of its family.
+func names(text, want string) (exact, bare, other bool) {
+	fam, version := modelLabel(want)
+	text = strings.ToLower(text)
+	if version == "" {
+		return strings.Contains(text, fam), false, false
+	}
+	for rest := text; ; {
+		i := strings.Index(rest, fam)
+		if i < 0 {
+			return exact, bare, other
+		}
+		rest = rest[i+len(fam):]
+		m := shownVersion.FindStringSubmatch(rest)
+		switch {
+		case m == nil:
+			bare = true
+		case strings.ReplaceAll(m[1], "-", ".") == version:
+			exact = true
+		default:
+			other = true
+		}
+	}
+}
 
 // modelID is a full model id, as typed: letters, digits, dots and dashes,
 // and an optional context suffix such as [1m]. Nothing else reaches the pane.
@@ -53,28 +115,35 @@ func ModelAllowed(list []string, m string) bool {
 }
 
 // modelIs reports whether the live model (the status line's id and display
-// name) is the model wanted: an alias matches its family, a full id matches
-// the live id, which may lack a date suffix.
+// name) is the model wanted. An alias means the version it is pinned to; a
+// date or context suffix does not count.
 func modelIs(want, id, display string) bool {
-	if id == "" && display == "" {
-		return false
+	if id == "" {
+		exact, bare, _ := names(display, want)
+		return exact || bare
 	}
-	id, display = strings.ToLower(id), strings.ToLower(display)
-	want = strings.TrimSuffix(want, "[1m]")
+	want, id = bareModel(want), bareModel(id)
+	if p := modelPins[want]; p != "" {
+		want = p
+	}
 	if want == family(want) {
-		return strings.Contains(id, want) || strings.Contains(display, want)
+		return family(id) == want
 	}
-	return id != "" && (strings.HasPrefix(want, id) || strings.HasPrefix(id, want)) || strings.EqualFold(display, want)
+	return id == want || strings.EqualFold(display, want)
 }
 
 // modelAskGrace is how long a session has, after it is asked for a model,
 // to show it on the status line before you are told it did not take.
 const modelAskGrace = 2 * time.Minute
 
+// modelAskAgain is how long after an ask that did not take an idle session is
+// asked again.
+const modelAskAgain = 10 * time.Minute
+
 // ModelReply is fleetctl model's answer.
 type ModelReply struct {
 	Agent string `json:"agent"`
-	// Default is the model in fleet.yaml, Override the one set with
+	// Default is the model in fleet.yaml, else defaultModel, Override the one set with
 	// fleetctl model, Task the open task's (run --model).
 	Default  string `json:"default,omitempty"`
 	Override string `json:"override,omitempty"`
@@ -86,9 +155,9 @@ type ModelReply struct {
 }
 
 // wantedModel is the model an agent's session should run: its open task's,
-// else its override, else the fleet.yaml default; "" for the CLI's own.
+// else its override, else the fleet.yaml default, else defaultModel.
 func (f *Fleet) wantedModel(name string, st reconcile.State) ModelReply {
-	r := ModelReply{Agent: name, Default: f.worker(name).Model, Live: st.Model}
+	r := ModelReply{Agent: name, Default: firstNonEmpty(f.worker(name).Model, defaultModel), Live: st.Model}
 	var err error
 	if r.Override, err = f.db.ModelOverride(name); err != nil {
 		f.Log("ledger: model override of %s: %v", name, err)
@@ -131,7 +200,8 @@ func (f *Fleet) SetModel(name, model string, now time.Time) error {
 }
 
 // applyModel types /model into an idle session whose model is not the one
-// wanted, once per change (and once more in each fresh session or process).
+// wanted, once per change (and once more in each fresh session or process),
+// and again when the session left that model or did not take it for modelAskAgain.
 // It returns the state to keep. A session that was asked and still shows
 // another model after modelAskGrace is alerted once.
 func (f *Fleet) applyModel(ctx context.Context, name string, b Box, st reconcile.State, status bool, idle bool, now time.Time) reconcile.State {
@@ -143,13 +213,14 @@ func (f *Fleet) applyModel(ctx context.Context, name string, b Box, st reconcile
 	if want == "" || (status && modelIs(want, st.ModelID, st.Model)) {
 		if status && want != "" {
 			delete(st.Alerted, "model")
+			st.ModelAsked, st.ModelAskedKey = "", "" // it took: should it run another later, that is a new ask
 		}
 		return st
 	}
 	if !status {
 		return st // the live model is not known yet: no status line from this session
 	}
-	if st.ModelAsked == want && st.ModelAskedKey == key {
+	if st.ModelAsked == want && st.ModelAskedKey == key && !(idle && now.Sub(st.ModelAskedAt) >= modelAskAgain) {
 		f.answerSwitch(ctx, name, b)
 		if now.Sub(st.ModelAskedAt) >= modelAskGrace && !st.Alerted["model"] && f.notify != nil {
 			if st.Alerted == nil {
@@ -179,8 +250,9 @@ func (f *Fleet) applyModel(ctx context.Context, name string, b Box, st reconcile
 }
 
 // setModelNow switches a session to its task's model before the brief goes in, so the task starts on it, and waits
-// until the screen shows the switch (switchModel). A fresh session's model is never taken as known.
-func (f *Fleet) setModelNow(ctx context.Context, name string) error {
+// until the screen shows the switch (switchModel). A fresh session's model is never taken as known. undone is what did
+// not happen when it fails, for the alert.
+func (f *Fleet) setModelNow(ctx context.Context, name, undone string) error {
 	f.locks[name].Lock()
 	defer f.locks[name].Unlock()
 	st := f.State(name)
@@ -189,7 +261,7 @@ func (f *Fleet) setModelNow(ctx context.Context, name string) error {
 		return nil
 	}
 	if err := f.switchModel(ctx, f.box(name), want); err != nil {
-		if text := name + "'s pane shows a model switch dialog fleetd does not know; it pressed nothing, and its task was not briefed"; errors.Is(err, errUnknownDialog) && f.firstAlert(text, time.Now()) {
+		if text := name + "'s pane shows a model switch dialog fleetd does not know; it pressed nothing, and " + undone; errors.Is(err, errUnknownDialog) && f.firstAlert(text, time.Now()) {
 			f.alert(ctx, name, text)
 		}
 		return fmt.Errorf("model %s for %s: %w", want, name, err)
@@ -198,6 +270,22 @@ func (f *Fleet) setModelNow(ctx context.Context, name string) error {
 	st.ModelAsked, st.ModelAskedKey, st.ModelAskedAt = want, st.SessionID+"/"+st.Proc, time.Now()
 	f.setState(st)
 	return nil
+}
+
+// idleSession says the session takes a /model: up, with no turn under way and no dialog open.
+func idleSession(st reconcile.State) bool {
+	return (st.Phase == reconcile.Standby || st.Phase == reconcile.Waiting) && st.WaitingSince.IsZero()
+}
+
+// modelForFollowup switches an idle session before a follow-up starts its next turn. A follow-up is not lost to a switch
+// that fails: that is logged, and the tick asks again and alerts.
+func (f *Fleet) modelForFollowup(ctx context.Context, name string) {
+	if st := f.State(name); st.SessionID == "" || st.Done || !idleSession(st) || f.unable(name) != nil || f.parkedTask(name) != "" {
+		return
+	}
+	if err := f.setModelNow(ctx, name, "its follow-up went in on the model it had"); err != nil {
+		f.Log("follow-up: %v", err)
+	}
 }
 
 // modelPoll and modelWait pace switchModel: how often it looks at the screen, and for how long. sessionWait is how
@@ -288,9 +376,8 @@ func noSession(err error) bool {
 }
 
 // switchModel types /model want once the pane has its input box, answers yes to the switch dialog, and returns once
-// a line other than the command itself shows the model's family.
+// the screen shows the model (showsModel).
 func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
-	fam := cmp.Or(family(strings.ToLower(want)), strings.ToLower(want))
 	start := time.Now()
 	deadline := start.Add(f.modelWait)
 	typed, answered := false, 0
@@ -324,7 +411,7 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
 				return err
 			}
 			typed = err == nil
-		case typed && showsModel(screen, fam):
+		case typed && showsModel(screen, want):
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -367,12 +454,26 @@ func inputBox(screen string) bool {
 	return n >= 2
 }
 
-// showsModel says a line of the screen other than the /model command names the model's family.
-func showsModel(screen, fam string) bool {
-	for _, l := range strings.Split(strings.ToLower(screen), "\n") {
-		if strings.Contains(l, fam) && !strings.Contains(l, "/model") {
-			return true
+// showsModel says a line of the screen names the model wanted, in its version when a version is shown. Only what is under
+// the last /model command counts: what was said before it is not its answer.
+func showsModel(screen, want string) bool {
+	lines := strings.Split(screen, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(strings.TrimLeft(lines[i], " ❯>\u00a0"), "/model") {
+			lines = lines[i+1:]
+			break
 		}
 	}
-	return false
+	unversioned, wrong := false, false
+	for _, l := range lines {
+		if strings.Contains(l, "/model") {
+			continue
+		}
+		exact, bare, other := names(l, want)
+		if exact {
+			return true
+		}
+		unversioned, wrong = unversioned || bare, wrong || other
+	}
+	return unversioned && !wrong
 }

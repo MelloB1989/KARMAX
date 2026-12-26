@@ -421,12 +421,12 @@ func TestASlotsAskAnswerAndModelAreItsOwn(t *testing.T) {
 		t.Errorf("slot 1 heard about slot 2's question: %v", c)
 	}
 
-	if err := f.SetModel("agent-01:2", "opus", t0); err != nil {
+	if err := f.SetModel("agent-01:2", "sonnet", t0); err != nil {
 		t.Fatal(err)
 	}
 	two, _ := f.Model("agent-01:2")
 	one, _ := f.Model("agent-01")
-	if !strings.Contains(two.Wanted, "opus") || strings.Contains(one.Wanted, "opus") {
+	if two.Wanted != "sonnet" || one.Wanted != "opus" {
 		t.Errorf("models: slot 2 wants %q, slot 1 %q; the override is slot 2's alone", two.Wanted, one.Wanted)
 	}
 }

@@ -1054,7 +1054,11 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	if note != "" {
 		text += "\n\n[fleetd] " + note
 	}
-	if err := f.tell(dctx, from, agent, text, id, now); err != nil {
+	err = f.setModelNow(dctx, agent, "its task was not resumed") // the restored session starts on its agent's default
+	if err == nil {
+		err = f.tell(dctx, from, agent, text, id, now)
+	}
+	if err != nil {
 		f.Log("project %s: resume note to %s: %v", p.ID, agent, err)
 		f.unreserve(t, was, agent, id, true, true, now)
 		return true

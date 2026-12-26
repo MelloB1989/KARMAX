@@ -461,13 +461,15 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 		next = old
 	}
 	next.RecordedAt = now
-	if s := o.Status; s != nil {
+	if next.SessionID != old.SessionID {
+		next.Model, next.ModelID = "", "" // another session's: this one's is known once its status line is drawn
+	}
+	if s := o.Status; s != nil && (s.SessionID == "" || s.SessionID == next.SessionID) {
 		if m := firstNonEmpty(s.Model.DisplayName, s.Model.ID); m != "" {
 			next.Model, next.ModelID = m, s.Model.ID
 		}
-		if o.ContainerUp && (s.SessionID == "" || s.SessionID == next.SessionID) {
-			idle := (next.Phase == reconcile.Standby || next.Phase == reconcile.Waiting) && next.WaitingSince.IsZero()
-			next = f.applyModel(ctx, name, b, next, next.Model != "", idle, now)
+		if o.ContainerUp {
+			next = f.applyModel(ctx, name, b, next, next.Model != "", idleSession(next), now)
 		}
 	}
 	if old.SessionID == "" && next.SessionID != "" {
@@ -1679,7 +1681,8 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 	}
 	st.SessionID, st.Task, st.Done, st.Phase = m.SessionID, task, false, reconcile.Standby
 	st.LastBusy, st.NudgedAt, st.CompactedAt = now, time.Time{}, 0
-	st.TurnOpen = false // that turn was the replaced session's
+	st.TurnOpen = false           // that turn was the replaced session's
+	st.Model, st.ModelID = "", "" // and so was that model
 	f.setState(st)
 	f.event(name, "fleet.restore", m.SessionID, map[string]string{"archive": id, "replaced": cur})
 	return nil
