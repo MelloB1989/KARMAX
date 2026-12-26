@@ -2,7 +2,6 @@ package memory
 
 import (
 	"cmp"
-	"context"
 	"errors"
 	"regexp"
 	"slices"
@@ -188,6 +187,10 @@ type peopleDirs struct {
 	// asBefore reads names as they were read before initials and ordinary words
 	// were told apart: for the fact check's rows while the folders are not on.
 	asBefore bool
+	// rules has the operator's rules filed in a rules.md, which they alone read:
+	// only with KARMAX_MEMORY_SCOPES=on. Without it whoever answers a person
+	// finds the rules about them by searching, so they stay among the facts.
+	rules bool
 }
 
 // known is the names of the directory by their words, and whose a name is.
@@ -216,7 +219,17 @@ func (f *ManagerFactory) UsePeopleDirs(mode PeopleDirsMode, reg Register) {
 			}
 		}
 		f.tellSubjects()
+		f.tellRules()
 	})
+}
+
+// tellRules tells the folders whether scopes are on. Call it under each.
+func (f *ManagerFactory) tellRules() {
+	if on := f.scopes == ScopesOn; f.people != nil && f.people.rules != on {
+		with := *f.people
+		with.rules = on
+		f.people = &with
+	}
 }
 
 // tellSubjects tells the fact check's register whether the folders are on, so
@@ -339,6 +352,9 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 		found = []Folder{f}
 		placed.Tags = unionTags(placed.Tags, []string{PersonTag(f.Slug)})
 		placed.Person, placed.Part = f.Slug, partFor(*e)
+		if placed.Part == PartRules && !(p.rules && byOperator(e.Source)) {
+			placed.Part = PartFacts
+		}
 	}
 	if len(found) == 0 {
 		return nil
@@ -764,6 +780,10 @@ func subjectTag(e MemoryEntry) string {
 	return ""
 }
 
+// byOperator reports a note the operator said or wrote. A rule somebody else
+// told is no rule of the operator's, only what they said.
+func byOperator(s Source) bool { return s.Operator || s.WriterOperator }
+
 // partFor is the file of the folder a note goes to: the kind the extractor
 // gave, else what its own fields say.
 func partFor(e MemoryEntry) string {
@@ -790,10 +810,7 @@ type StoreRegister struct {
 	// (identity.People, which knows a WhatsApp number by its other ids too);
 	// without it the store's own handles answer.
 	Who func(channel, account, handle string) (string, bool)
-	// Members, when set, is the logins of who is in a chat, nil where nobody
-	// can say.
-	Members func(ctx context.Context, channel, account, chat string) []string
-	Log     *zap.Logger
+	Log *zap.Logger
 }
 
 func (r StoreRegister) fail(what string, err error) {

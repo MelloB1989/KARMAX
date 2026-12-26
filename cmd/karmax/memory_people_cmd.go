@@ -642,8 +642,12 @@ func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo *un
 		if err != nil {
 			return counts, fmt.Errorf("line %d: %w", n, err)
 		}
-		if l.Was == nil && found.Refused != nil {
-			fmt.Fprintf(w, "line %d: refused: %v\n", n, found.Refused)
+		refused := found.Refused
+		if l.Was != nil {
+			refused = found.Exposed
+		}
+		if refused != nil {
+			fmt.Fprintf(w, "line %d: refused: %v\n", n, refused)
 			counts[moveRefused]++
 			continue
 		}

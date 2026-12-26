@@ -400,11 +400,15 @@ func TestAFactDoesNotMarkAHowto(t *testing.T) {
 // scopes as they are live.
 func TestR10RulesInShadowScopes(t *testing.T) {
 	r := newPeopleRig(t, PeopleDirsOn)
-	r.f.UseScopes(ScopesShadow)
+	r.f.UseScopes(ScopesOn) // else no rules.md is written
 	r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
 	rule := about("Omar Haddad", "Never promise Omar Haddad a date without asking first.")
-	rule.Part = KindRule
+	rule.Part, rule.Source = KindRule, Internal("t")
 	at := r.save(rule)
+	r.f.UseScopes(ScopesShadow)
+	if !isRulesPath(at) {
+		t.Fatalf("filed at %s", at)
+	}
 	h := "15550001111@s.whatsapp.net"
 	omar := ChatSource("whatsapp", "", h, h, "m9", time.Now()).Asker()
 	if e, _ := r.m.As(omar).Load(context.Background(), at); e != nil {
@@ -415,11 +419,15 @@ func TestR10RulesInShadowScopes(t *testing.T) {
 // A rule of the operator's is in no list, search or history of another's.
 func TestRulesAreTheOperatorsOnEveryRead(t *testing.T) {
 	r := newPeopleRig(t, PeopleDirsOn)
-	r.f.UseScopes(ScopesShadow)
+	r.f.UseScopes(ScopesOn) // else no rules.md is written
 	r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
 	rule := about("Omar Haddad", "Never promise Omar Haddad a date without asking first.")
-	rule.Part = KindRule
+	rule.Part, rule.Source = KindRule, Internal("t")
 	at := r.save(rule)
+	r.f.UseScopes(ScopesShadow)
+	if !isRulesPath(at) {
+		t.Fatalf("filed at %s", at)
+	}
 	h := "15550001111@s.whatsapp.net"
 	ctx, omar := context.Background(), r.m.As(ChatSource("whatsapp", "", h, h, "m9", time.Now()).Asker())
 	q := Query{Text: "promise Omar Haddad a date", TopK: 5}

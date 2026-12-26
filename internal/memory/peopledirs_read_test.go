@@ -27,7 +27,7 @@ func readRig(t *testing.T) *peopleRig {
 	profile := about("Omar Haddad", "Omar Haddad heads delivery at Fabrikam.")
 	profile.Part = KindProfile
 	rule := about("Omar Haddad", "Never promise Omar Haddad a date without asking first.")
-	rule.Part = KindRule
+	rule.Part, rule.Source = KindRule, Internal("t")
 	for _, e := range []MemoryEntry{profile, rule} {
 		if got := r.save(e); !strings.HasPrefix(got, "facts/people/omar-haddad/") {
 			t.Fatalf("filed at %s", got)

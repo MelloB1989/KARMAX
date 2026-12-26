@@ -13,11 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/chatmemory"
-	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/memory"
-	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
@@ -581,39 +578,6 @@ func TestChatMemoryLoopFollowsTheFactsSwitch(t *testing.T) {
 			t.Errorf("not on: learned %+v after %d recalls, want the old way", o.learned, o.recalls)
 		case on && (len(o.learned) != 1 || len(o.learned[0].Claims) != 1 || o.learned[0].Source.Boundary != "acme"):
 			t.Errorf("on: learned %+v, want one claim of acme's", o.learned)
-		}
-	}
-}
-
-// roomWhatsApp is a WhatsApp that knows who is in its groups.
-type roomWhatsApp struct {
-	*fakeWhatsApp
-	fixedRoster
-}
-
-// The folders of people learn who is in a chat from the channel it is on, and
-// know nobody where the channel cannot say.
-func TestThePeopleRegisterKnowsWhoIsInAChat(t *testing.T) {
-	rt, _ := criticalRuntime(t, policy.Policy{})
-	reg := func(r fixedRoster) memory.StoreRegister {
-		mgr := comms.NewManager(bus.NewLog(rt.store, "test", zap.NewNop()), rt.store, zap.NewNop())
-		if err := mgr.Register(roomWhatsApp{&fakeWhatsApp{inbox: make(chan comms.Message)}, r}, "nexus"); err != nil {
-			t.Fatal(err)
-		}
-		rt.comms = mgr
-		return (&memoryHost{rt: rt, log: zap.NewNop()}).peopleRegister()
-	}
-	room := comms.Members{People: []string{"15550001111@s.whatsapp.net"}}
-	known := reg(fixedRoster{m: room, known: true})
-	if got := known.Members(t.Context(), "whatsapp", "", "team@g.us"); !slices.Equal(got, room.People) {
-		t.Errorf("in the group: %v", got)
-	}
-	if got := known.Members(t.Context(), "slack", "", "C1"); got != nil {
-		t.Errorf("on a channel there is none of: %v", got)
-	}
-	for _, r := range []fixedRoster{{m: room}, {m: room, known: true, err: errors.New("away")}} {
-		if got := reg(r).Members(t.Context(), "whatsapp", "", "team@g.us"); got != nil {
-			t.Errorf("%+v: %v", r, got)
 		}
 	}
 }

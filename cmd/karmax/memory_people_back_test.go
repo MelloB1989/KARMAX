@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,5 +100,49 @@ func TestAnUndoWithTheFoldersOff(t *testing.T) {
 	docs := r.loom.contents()
 	if !strings.Contains(docs[flat], "leads delivery") || strings.Contains(docs["facts/people/omar-haddad/rules.md"], "leads delivery") {
 		t.Fatalf("not moved back: %q", docs)
+	}
+}
+
+// With the folders off a rule comes out of a rules.md only if the operator
+// alone reads it afterwards; else the line is refused and says why, an undo's
+// too.
+func TestARuleComesOutOnlyForTheOperator(t *testing.T) {
+	const own, written = "Omar is never called on Sundays.", "Omar gets no advance."
+	const plain = `{"from":"facts/people/omar-haddad/rules.md","person":"omar-haddad","to":"facts/people/omar.md","facts":["` + own + `"],"sure":true}`
+	for _, c := range []struct {
+		name, scopes, plan, why string
+	}{
+		{"the operator's", "on", plain, ""},
+		{"written in Omar's chat", "on", strings.Replace(plain, own, written, 1), "whoever was in the chat"},
+		{"without scopes", "", plain, "KARMAX_MEMORY_SCOPES is not on"},
+		{"in shadow", "shadow", plain, "KARMAX_MEMORY_SCOPES is not on"},
+		{"an undo without scopes", "", strings.Replace(plain, `"sure"`, `"was":{},"sure"`, 1), "KARMAX_MEMORY_SCOPES is not on"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newMoveRig(t)
+			r.tell(own, "Omar Haddad", "rule", memory.Internal("t"))
+			r.tell(written, "Omar Haddad", "rule", chat(omarChat, "", "m1"))
+			r.f.UsePeopleDirs(memory.PeopleDirsOff, nil)
+			t.Setenv("KARMAX_MEMORY_SCOPES", c.scopes)
+			before := r.loom.contents()
+			counts := r.run(writePlan(t, c.plan), "undo.jsonl", func(string) {
+				for _, who := range []string{omarChat, zoyaChat} {
+					e, err := r.m.As(chat(who, who, "q").Asker()).Load(context.Background(), flat)
+					if err == nil && e != nil && (strings.Contains(e.Content, own) || strings.Contains(e.Content, written)) {
+						t.Errorf("%s reads %q", who, e.Content)
+					}
+				}
+			})
+			docs := r.loom.contents()
+			if c.why == "" {
+				if counts[memory.MoveDone] != 1 || !strings.Contains(docs[flat], own) || strings.Contains(docs[rulesPage], own) {
+					t.Fatalf("not moved: %v %q", counts, docs)
+				}
+				return
+			}
+			if counts[moveRefused] != 1 || !strings.Contains(r.out.String(), c.why) || !maps.Equal(docs, before) {
+				t.Fatalf("want refused for %q: %v %s %q", c.why, counts, r.out.String(), docs)
+			}
+		})
 	}
 }
