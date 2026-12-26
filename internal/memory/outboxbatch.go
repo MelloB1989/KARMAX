@@ -711,7 +711,7 @@ func (o *outbox) ready(g *gitloomBackend, l *lane, due store.MemoryOutboxRow, ro
 	for _, r := range rows {
 		if r.Status == store.OutboxPosted && r.Attempts > 1 && r.NextAt <= now {
 			it.lost = max(it.lost, r.Attempts-1)
-			if at := time.UnixMilli(r.NextAt).Add(-tries(r.Attempts)); at.After(it.since) {
+			if at := sentAt(r); at.After(it.since) {
 				it.since = at
 			}
 		}

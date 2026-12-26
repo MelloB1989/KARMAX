@@ -782,6 +782,37 @@ func shown(rows []row, doc string, ends, told time.Time) []bool {
 }
 
 // tries is how long to wait after the nth look at a row that is not saved.
+// notSince is the reason of a row the store accepted and does not show.
+const notSince = "accepted, and not in the store since"
+
+// quickLooks is how many times a row that is notSince is looked at again, at
+// tries(2) apart, before it waits for tries(3) from when it was sent: a slow
+// store applies it minutes late. A look only reads.
+const quickLooks = 3
+
+// sentAt is when a posted row was last sent.
+func sentAt(r row) time.Time {
+	if r.quick() {
+		return time.UnixMilli(r.Failing)
+	}
+	return time.UnixMilli(r.NextAt).Add(-tries(r.Attempts))
+}
+
+// quick reports a row that was sent the third time and is looked at again
+// sooner than tries(3): see quickLooks.
+func (r row) quick() bool {
+	return r.Status == store.OutboxPosted && r.Attempts == 3 && r.Reason == notSince
+}
+
+// nextLook is when a quick row is looked at next, from now.
+func nextLook(r row, now time.Time) time.Time {
+	sent := time.UnixMilli(r.Failing)
+	if next := now.Add(tries(2)); !next.After(sent.Add(quickLooks * tries(2))) {
+		return next
+	}
+	return sent.Add(tries(3))
+}
+
 func tries(n int) time.Duration {
 	switch {
 	case n <= 1:
@@ -1109,6 +1140,10 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 			// before sending it again.
 			r.Attempts, r.NextAt = 2, o.now().Add(tries(2)).UnixMilli()
 			done = append(done, r)
+		case r.quick() && !all && o.now().Before(sentAt(r).Add(tries(3))):
+			// Sent less than tries(3) ago: look, and do not send it again.
+			r.NextAt = nextLook(r, o.now()).UnixMilli()
+			done = append(done, r)
 		case mayBeThere(r, o.now()) && !all:
 			// Its request may have arrived, and the store is not that quick.
 			at, _ := left(r)
@@ -1269,7 +1304,7 @@ func (o *outbox) changedByStore(l *lane, raw *gitloom.StoredMemory, r row) int {
 	if !shown([]row{r}, raw.Content, end, raw.OccurredAt)[0] {
 		return 0 // not even its words are there
 	}
-	sent := time.UnixMilli(r.NextAt).Add(-tries(r.Attempts))
+	sent := sentAt(r)
 	was := l.changed[r.ID]
 	if raw.UpdatedAt.Unix() < sent.Unix() || !raw.UpdatedAt.After(was.at) {
 		return 0
@@ -1420,7 +1455,10 @@ func (o *outbox) accepted(send []row, due store.MemoryOutboxRow) []row {
 		r.Attempts++
 		r.NextAt = now.Add(tries(r.Attempts)).UnixMilli()
 		if r.Attempts > 2 && r.Failing == 0 {
-			r.Failing, r.Reason = now.UnixMilli(), "accepted, and not in the store since"
+			r.Failing, r.Reason = now.UnixMilli(), notSince
+		}
+		if r.quick() {
+			r.NextAt = nextLook(*r, now).UnixMilli()
 		}
 		if r.Attempts <= 2 {
 			r.Failing, r.Reason = 0, ""
