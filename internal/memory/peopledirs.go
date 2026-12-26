@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/switches"
@@ -145,7 +147,7 @@ type Register interface {
 	// Known is a person's folder if they have one; it gives none.
 	Known(id string) (Folder, bool)
 	// Names is every full name and alias, folded (store.AliasKey), with
-	// everybody who goes by it.
+	// everybody who goes by it, the operator too; nil when it cannot be read.
 	Names() map[string][]string
 	// Unresolved counts a name that is nobody's, and where its note went.
 	Unresolved(name, path string, at time.Time)
@@ -297,7 +299,8 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 
 // resolve is the one person a note is about: the person its subject names,
 // told apart by the chat it came from when the name alone does not; or, for a
-// note that names no subject, the person its person: tag or its chat is.
+// note that names no subject, the person its person: tag or its chat is, unless
+// its text is about somebody else.
 func (p *peopleDirs) resolve(e MemoryEntry, subject, sender string) (Folder, bool) {
 	if subject != "" {
 		id, ok := p.named(subject, sender)
@@ -313,27 +316,112 @@ func (p *peopleDirs) resolve(e MemoryEntry, subject, sender string) (Folder, boo
 			}
 		}
 	}
-	if sender != "" {
+	if sender != "" && !p.aboutAnother(e.Content, sender) {
 		return p.folder(sender)
 	}
 	return Folder{}, false
 }
 
+// aboutAnother reports a text that is about somebody else than who said it, or
+// may be: the first person it names is not them, or it opens with a name
+// nobody known has. Names are told by their capital, as extracted notes are
+// written.
+func (p *peopleDirs) aboutAnother(text, sender string) bool {
+	names := p.reg.Names()
+	if names == nil {
+		return true
+	}
+	text = strings.TrimSpace(prefixRe.ReplaceAllString(text, ""))
+	words := strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.Is(unicode.Mn, r) && !unicode.Is(unicode.Mc, r)
+	})
+	folded := make([]string, len(words))
+	for i, w := range words {
+		folded[i] = store.AliasKey(w)
+	}
+	capital := func(i int) bool {
+		if i >= len(words) {
+			return false
+		}
+		r, _ := utf8.DecodeRuneInString(words[i])
+		return unicode.IsLetter(r) && !unicode.IsLower(r)
+	}
+	for i := range words {
+		var ids []string
+		longest := 0
+		for key, of := range names {
+			k := strings.Fields(key)
+			switch {
+			case len(k) == 0 || k[0] != folded[i]:
+			case len(k) > 1 && len(k) > longest && i+len(k) <= len(folded) && slices.Equal(k, folded[i:i+len(k)]):
+				ids, longest = of, len(k)
+			case longest <= 1 && capital(i) && !honorifics[k[0]]: // by a first name
+				ids, longest = append(slices.Clone(ids), of...), 1
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		// "Omar Siddiqui" is not the Omar who is known by another surname.
+		return !slices.Contains(ids, sender) || longest == 1 && capital(i+1) && strings.Contains(text, words[i]+" "+words[i+1])
+	}
+	if !capital(0) || len(words) < 2 || pronouns[folded[0]] {
+		return false
+	}
+	return subjectVerbs[folded[1]] || capital(1) && strings.HasPrefix(text, words[0]+" "+words[1])
+}
+
+// pronouns and subjectVerbs tell a note's subject from what it says of who said it:
+// "Zoya is on leave" is about a Zoya, "He is on leave" may be about the sender.
+var (
+	pronouns     = map[string]bool{"he": true, "she": true, "they": true, "i": true, "we": true, "it": true, "this": true, "that": true, "there": true}
+	subjectVerbs = map[string]bool{"is": true, "was": true, "has": true, "had": true, "will": true}
+)
+
+// firstNameOfOthers reports a bare first name that somebody but id has too, so
+// that it is nobody's by itself.
+func firstNameOfOthers(names map[string][]string, name, id string) bool {
+	bare := bareName(name)
+	if strings.Contains(bare, " ") {
+		return false
+	}
+	if names == nil {
+		return true // not known
+	}
+	for key, ids := range names {
+		if first, _, _ := strings.Cut(key, " "); first != bare && bareName(key) != bare {
+			continue
+		}
+		if slices.ContainsFunc(ids, func(x string) bool { return x != id }) {
+			return true
+		}
+	}
+	return false
+}
+
 // named is the one person a name names. A name of two people is nobody's,
-// unless one of them is who the note came from.
+// unless one of them is who the note came from; so is a bare first name that
+// somebody else known has too.
 func (p *peopleDirs) named(name, sender string) (string, bool) {
 	key := store.AliasKey(name)
 	for _, k := range slices.Compact([]string{key, bareName(key)}) {
 		ids := p.reg.Named(k)
 		switch {
-		case len(ids) == 1:
+		case len(ids) == 1 && !firstNameOfOthers(p.reg.Names(), k, ids[0]):
 			return ids[0], true
+		case len(ids) == 1:
+			return p.sendersOwn(k, sender)
 		case len(ids) > 1 && sender != "" && slices.Contains(ids, sender):
 			return sender, true
 		case len(ids) > 1:
 			return "", false // never one of two by a guess
 		}
 	}
+	return p.sendersOwn(key, sender)
+}
+
+// sendersOwn is the sender, when a name is theirs or their first name.
+func (p *peopleDirs) sendersOwn(key, sender string) (string, bool) {
 	if sender == "" {
 		return "", false
 	}
@@ -515,7 +603,7 @@ func (r StoreRegister) Names() map[string][]string {
 		return nil
 	}
 	for _, p := range all {
-		if k := store.AliasKey(p.Name); k != "" && p.Role != "operator" && !slices.Contains(out[k], p.ID) {
+		if k := store.AliasKey(p.Name); k != "" && !slices.Contains(out[k], p.ID) {
 			out[k] = append(out[k], p.ID)
 		}
 	}

@@ -69,7 +69,12 @@ type MemoryEntry struct {
 	// that it keeps it should the store no longer have the note when it goes.
 	NoteAt time.Time `json:"note_at,omitzero"`
 
+	// Meta is GitLoom's metadata line of the fact (see factMeta), for a fact
+	// that moves from one document to another.
+	Meta string `json:"meta,omitempty"`
+
 	ends  time.Time // when the document it was read from ends
+	path  string    // the document, when ID is the handle of a row of the outbox
 	frees []string  // the names that say it is over, which go when it is held again
 }
 
