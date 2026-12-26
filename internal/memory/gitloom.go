@@ -343,7 +343,8 @@ func (g *gitloomBackend) forget(ctx context.Context, handle string) error {
 			header = sec.Title
 			base, _ = g.current(cctx, file)
 			if base != nil && header != "" {
-				if _, header, err = section(ctx, handle, base.Content, header, sec.Content); err != nil {
+				// The store takes the one it answers with, whatever was shown.
+				if _, header, err = section(WithShown(ctx, ""), handle, base.Content, header, sec.Content); err != nil {
 					return err
 				}
 			}

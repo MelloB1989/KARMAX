@@ -165,30 +165,43 @@ func WithShown(ctx context.Context, text string) context.Context {
 }
 
 // section is the text of the section of doc that a handle the store answers
-// with header and text names: the only one with that header, else the one
-// with that text too (all of them, when they are equal), else the one with the
-// words the caller was shown.
+// with header and text names: the only one with that header, else the one with
+// the words the caller was shown, as an address moves when a section before it
+// goes, else the one with that text (all of them, when they are equal). With no
+// section of that header it is text itself: the store also gives an address to
+// a "### " part of a section.
 // cut is how to cut it from later reads (see cutOf).
 func section(ctx context.Context, handle, doc, header, text string) (body, cut string, err error) {
 	shown, _ := ctx.Value(shownKey{}).(string)
-	n, only := 0, ""
+	n, only, byShown := 0, "", ""
 	for _, f := range splitFacts(doc) {
-		if f.header == header {
-			n, only = n+1, f.body
-			if factHash(f.body) == factHash(text) || body == "" && shown != "" && factHash(f.body) == factHash(shown) {
-				body = f.body
-			}
+		if f.header != header {
+			continue
+		}
+		n, only = n+1, f.body
+		if own := ownWords(f.body); shown != "" && (factHash(f.body) == factHash(shown) || factHash(own) == factHash(shown)) {
+			byShown = f.body
+		} else if factHash(f.body) == factHash(text) || factHash(own) == factHash(text) {
+			body = f.body
 		}
 	}
+	body = firstNonEmpty(byShown, body)
 	switch {
+	case n == 0:
+		return text, header, nil
 	case n == 1:
 		return only, header, nil // the header alone says which
 	case body == "":
 		return "", "", fmt.Errorf("%w: %s", ErrSeveralSections, handle)
-	case n > 1:
-		return body, cutOf(header, body), nil
 	}
-	return body, header, nil
+	return body, cutOf(header, body), nil
+}
+
+// ownWords are a section's words before its first "### " part, which is what
+// the store answers for it.
+func ownWords(body string) string {
+	own, _, _ := strings.Cut("\n"+body, "\n###")
+	return own
 }
 
 // cuts reports a section that one of drop names: by its header and words (see
