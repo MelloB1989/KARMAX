@@ -329,7 +329,7 @@ func TestAFolderNodeIsNamedForThePerson(t *testing.T) {
 		t.Fatal(got)
 	}
 	for path, ok := range map[string]bool{
-		"facts/people/omar-haddad/rules.md#x": true, "facts/people/omar.md": false,
+		"facts/people/omar-haddad/rules.md#x": true, "facts/people/omar.md": false, "facts/people/omar-haddad/profile-part-2.md": true,
 		"facts/people/omar-haddad/notes.md": false, "facts/people/a/b/profile.md": false, "facts/projects/kite/profile.md": false,
 	} {
 		if _, _, got := PersonOfPath(path); got != ok {

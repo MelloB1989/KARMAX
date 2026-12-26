@@ -96,8 +96,8 @@ func PeopleDir(slug string) string { return "facts/people/" + slug + "/" }
 func PersonPath(slug, part string) string { return PeopleDir(slug) + folderPart(part) + ".md" }
 
 // PersonOfPath is whose folder a path (or a section of one) is in, and which
-// part: facts/people/<slug>/<part>.md, or incidents/yyyy/mm/<slug>.md for
-// what ends. A flat facts/people/<name>.md is no folder.
+// part: facts/people/<slug>/<part>.md, or a later part of a full one
+// (<part>-part-2.md). A flat facts/people/<name>.md is no folder.
 func PersonOfPath(path string) (slug, part string, ok bool) {
 	file, _, _ := strings.Cut(path, "#")
 	rest, ok := strings.CutPrefix(file, "facts/people/")
@@ -107,6 +107,9 @@ func PersonOfPath(path string) (slug, part string, ok bool) {
 	slug, name, ok := strings.Cut(rest, "/")
 	if !ok || slug == "" || strings.Contains(name, "/") {
 		return "", "", false
+	}
+	if m := partRe.FindStringSubmatch(name); m != nil {
+		name = m[1] + ".md"
 	}
 	switch part = strings.TrimSuffix(name, ".md"); part {
 	case PartProfile, PartPersonality, PartRules, PartFacts, PartHistory, PartDecisions:
