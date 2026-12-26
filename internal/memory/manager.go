@@ -537,6 +537,9 @@ func (m *Manager) forgetFrom(ctx context.Context, handle string) error {
 			return err
 		}
 	}
+	if err := m.keepFor(ctx, handle); err != nil {
+		return err
+	}
 	if remote != nil {
 		// A section path ("file.md#slug") addresses ONE fact inside a subject
 		// document, and it is the form the store hands back for most entries.

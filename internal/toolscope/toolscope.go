@@ -80,7 +80,7 @@ var chats = map[string]struct{ channel, arg string }{
 var classes = func() map[string]Class {
 	out := map[string]Class{}
 	for class, names := range map[Class]string{
-		ReadsForAsker: `memory.retrieve mem_search mem_recent tree_search tree_navigate memory.ingest memory.forget claude_code.call memory.lookup`,
+		ReadsForAsker: `memory.retrieve mem_search mem_recent tree_search tree_navigate memory.ingest memory.forget memory.correct claude_code.call memory.lookup`,
 		Uncut: `profile_read profile_update chat_summaries sessions.consult harness.transcript
 			gchat.read google.chat.spaces slack.channels wacli whatsapp_download_media whatsapp_get_chat whatsapp_group_info whatsapp_group_participants
 			whatsapp_list_calls whatsapp_list_chats whatsapp_list_groups whatsapp_logs whatsapp_message_receipts whatsapp_search_messages`,
@@ -100,7 +100,7 @@ var classes = func() map[string]Class {
 			whatsapp_get_contact whatsapp_group_invite_link whatsapp_join_group whatsapp_leave_group whatsapp_list_contacts
 			whatsapp_list_triggers whatsapp_rename_group whatsapp_resolve whatsapp_send_story whatsapp_status whatsapp_sync`,
 		SenderData: `google.calendar.create google.calendar.list google.drive.read google.drive.search google.mail.read google.mail.search google.mail.send`,
-		Open: `app.push call.hangup call.start comms.escalate comms.send gchat.send google.chat.post google.schema karmax.capabilities memory.correct
+		Open: `app.push call.hangup call.start comms.escalate comms.send gchat.send google.chat.post google.schema karmax.capabilities
 			notify.push notify.send orchestrator.send propose self.remind slack.post slack.user tools.load tools.search whatsapp.send_media
 			whatsapp_answer_call whatsapp_bulk_send whatsapp_call_status whatsapp_end_call whatsapp_place_call whatsapp_reject_call
 			whatsapp_send_message whatsapp_set_presence whatsapp_set_typing`,

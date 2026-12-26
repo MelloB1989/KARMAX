@@ -491,6 +491,9 @@ func (o *oneChat) SourceOfFacts([]string) memory.Source             { return mem
 func (o *oneChat) Write(memory.MemoryEntry) error                   { return nil }
 func (o *oneChat) ForgetFact(context.Context, string) (bool, error) { return false, nil }
 func (o *oneChat) Unsay(context.Context, memory.Source) error       { return nil }
+func (o *oneChat) SaveInPlaceOf(_ context.Context, _ memory.MemoryEntry, h ...string) (memory.Saved, []error, error) {
+	return memory.Saved{}, make([]error, len(h)), nil
+}
 func (o *oneChat) Learn(_ context.Context, s ...memory.Said) error {
 	o.learned = append(o.learned, s...)
 	return nil

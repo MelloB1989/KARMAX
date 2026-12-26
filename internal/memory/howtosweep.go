@@ -184,8 +184,17 @@ func (m *Manager) joinHowto(ctx context.Context, remote *gitloomBackend, judge H
 	// The other takes what this one says, unless it was told later. What waits
 	// for the operator is kept there, and needs no document meanwhile.
 	var refused *HowtoError
-	if _, err := m.takeHowto(ctx, remote, h, held, e, false); errors.As(err, &refused) && refused.Held == "" || err != nil && refused == nil {
+	saved, err := m.takeHowto(ctx, remote, h, held, e, false)
+	if errors.As(err, &refused) && refused.Held == "" || err != nil && refused == nil {
 		return false, false, err
+	}
+	if err == nil && m.Waits() {
+		// It goes once the other says what it said.
+		after, _, kept := m.standsIn(ctx, u.Path, saved)
+		if kept != nil {
+			return false, false, kept
+		}
+		ctx = context.WithValue(ctx, afterKey{}, after)
 	}
 	if err := m.forget(ctx, u.Path); err != nil && !errors.Is(err, ErrNotStored) {
 		return false, false, err

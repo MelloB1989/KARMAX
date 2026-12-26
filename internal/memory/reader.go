@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/work"
 	"go.uber.org/zap"
 )
 
@@ -106,6 +107,25 @@ func (r Reader) Survey(ctx context.Context, limit int) ([]MemoryEntry, error) {
 
 func (r Reader) Older(ctx context.Context, cutoff time.Time, limit int) ([]MemoryEntry, error) {
 	return r.listed(ctx, "older", func() ([]MemoryEntry, error) { return r.m.older(ctx, cutoff, limit) })
+}
+
+// Sees reports a memory this reader may name by its handle to change it: one
+// it can Load, or a live note of its audience, whatever the scopes, as a note
+// says who it is for. err is a memory that could not be read.
+func (r Reader) Sees(ctx context.Context, handle string) (bool, error) {
+	if isNote(handle) {
+		if r.m.noteStore() == nil {
+			return false, nil
+		}
+		notes, err := r.m.liveNotes(ctx)
+		i := slices.IndexFunc(notes, func(n work.Note) bool { return n.ID == handle })
+		if i < 0 {
+			return false, err
+		}
+		return r.who.Operator || r.who.may(noteEntry(notes[i]).Source), nil
+	}
+	e, err := r.Load(ctx, handle)
+	return err == nil && e != nil, err
 }
 
 // Load is one memory in full, nil for none.

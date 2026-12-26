@@ -60,6 +60,7 @@ func (t *MemoryIngestTool) Manifest() tools.ToolManifest {
 				"source_channel": {"type": "string", "description": "Only with the operator's own token, for a fact filed from an old record: the channel it came from, such as whatsapp, slack or claude-code. Never give it in a conversation; where a fact came from is known then."},
 				"source_chat": {"type": "string", "description": "With source_channel: the chat's id there, or the Claude session's."},
 				"source_dir": {"type": "string", "description": "With source_channel claude-code: the session's directory, which says whose work it was."},
+				"replaces": {"type": "string", "description": "Optional: the id of a memory this one takes the place of. That memory is removed only once this one is stored; use this rather than memory.forget after saving."},
 				"ttl_days": {"type": "integer", "description": "Optional: auto-expire this memory after N days (use for time-bound facts like a temporary plan or deadline)."},
 				"scope": {"type": "string", "enum": ["person", "org"], "description": "Who this fact belongs to. 'person' (the default) keeps it with whoever you are helping and nobody else can read it. Use 'org' ONLY for facts about the company itself — conventions, decisions, how things are done — which every agent and workflow should know. If in doubt, leave it: a company fact filed under a person is easy to move, a private remark filed for everyone is not."}
 			},
@@ -170,6 +171,12 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 	// agent told which memory it may replace.
 	existingEntries := existingMemories(ctx, mgr, searchKey)
 	var replaces *memory.MemoryEntry
+	// A fact that takes another's place goes to Save, which says whether a
+	// memory already says it and waits for that one: see SaveInPlaceOf.
+	inPlaceOf, _ := input["replaces"].(string)
+	if inPlaceOf = strings.TrimSpace(inPlaceOf); inPlaceOf != "" {
+		existingEntries = nil
+	}
 	for i, e := range existingEntries {
 		sim := wordOverlap(content, e.Content)
 		if sim > 0.7 && addsNothing(content, e.Content) {
@@ -187,7 +194,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 	// Search pageindex nodes, which describe the local store: with a remote one
 	// they stopped changing when it took over, and prove nothing.
 	var existingNodes []store.PageIndexNode
-	if !mgr.HasRemote() {
+	if !mgr.HasRemote() && inPlaceOf == "" {
 		existingNodes, _ = mgr.As(memory.AskerFrom(ctx)).Nodes(searchKey, 20)
 	}
 	for _, n := range existingNodes {
@@ -248,14 +255,35 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		entry.EndsApart, _ = memory.ReconcileFromEnv()
 	}
 
-	saved, err := mgr.Save(ctx, entry)
+	var saved memory.Saved
+	if inPlaceOf != "" {
+		// Only a memory the caller can read gives way: the id is theirs to name.
+		if sees, serr := mgr.As(memory.AskerFrom(ctx)).Sees(ctx, inPlaceOf); serr != nil {
+			return tools.ErrorResult(fmt.Errorf("could not read memory %s to replace it, so nothing was saved: %w", inPlaceOf, serr)), nil
+		} else if !sees {
+			extra += fmt.Sprintf(" The memory %s stays: there is none by that id that you can see.", inPlaceOf)
+			inPlaceOf = ""
+		}
+	}
+	if inPlaceOf != "" {
+		var kept []error
+		if saved, kept, err = mgr.SaveInPlaceOf(ctx, entry, inPlaceOf); err == nil {
+			if kept[0] != nil {
+				extra += fmt.Sprintf(" The memory %s stays: %v.", inPlaceOf, kept[0])
+			} else {
+				extra += fmt.Sprintf(" The memory %s goes once this one is stored.", inPlaceOf)
+			}
+		}
+	} else {
+		saved, err = mgr.Save(ctx, entry)
+	}
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("failed to write memory: %w", err)), nil
 	}
 	became := "saved"
 	switch saved.State {
 	case memory.SaveSame:
-		return tools.SuccessResult(fmt.Sprintf("Memory already says this: %q. Nothing was added.", truncateStr(saved.Was, 120))), nil
+		return tools.SuccessResult(fmt.Sprintf("Memory already says this: %q. Nothing was added.%s", truncateStr(saved.Was, 120), extra)), nil
 	case memory.SaveReplaced:
 		extra += fmt.Sprintf(" It replaced: %q.", truncateStr(saved.Was, 120))
 		replaces = nil
@@ -264,7 +292,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		extra += fmt.Sprintf(" (id %s; it can already be recalled)", saved.ID)
 	}
 	if replaces != nil {
-		extra += fmt.Sprintf(" It is close to an existing memory %s: %q. If this replaces it, call memory.forget id=%s.",
+		extra += fmt.Sprintf(" It is close to an existing memory %s: %q. If this replaces it, call memory.forget id=%s (next time, give replaces=<id> with the new fact: the old one then goes only once the new one is stored).",
 			replaces.ID, truncateStr(stripTagPrefix(replaces.Content), 100), replaces.ID)
 	}
 	switch {

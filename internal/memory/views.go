@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -375,6 +376,11 @@ func (m *Manager) mayForget(ctx context.Context, handle string) error {
 // answered a one-line question and would have no idea what went with it. So the
 // coarse case keeps the memory and says so, and the caller tells them.
 func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
+	if isNote(handle) || m.facing(handle) != nil {
+		if err := m.keepFor(ctx, handle); err != nil {
+			return false, err
+		}
+	}
 	if isNote(handle) {
 		return true, m.forgetNote(ctx, handle)
 	}
@@ -395,6 +401,12 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 	stored, err := m.load(ctx, handle)
 	if err != nil {
 		return false, err
+	}
+	if stored == nil && waitingFor(ctx) == "" {
+		// Hidden by a removal that waits: asked for now, it waits no more.
+		if done, err := remote.unwait(ctx, m, handle); done || err != nil {
+			return done, err
+		}
 	}
 	if stored == nil {
 		return false, fmt.Errorf("%w: %s", ErrNotStored, handle)
@@ -453,6 +465,9 @@ func (m *Manager) CorrectOn(ctx context.Context, handle, content string, about D
 	done := m.editing(ctx, handle, content, time.Now(), besideOthers, false)
 	defer func() { done(err) }()
 	if remote == nil {
+		if e, err := m.load(ctx, handle); err != nil || e == nil {
+			return false, cmp.Or(err, fmt.Errorf("%w: %s", ErrNotStored, handle)) // a note, or nothing: nothing changes
+		}
 		if err := m.db.UpdateMemoryEntry(handle, content); err != nil {
 			return true, err
 		}
@@ -648,7 +663,8 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 	}
 	g.setHealth(true, nil)
 	// A section KARMAX has forgotten is not there, whatever the store says yet.
-	content, ok := g.asKnown(path, m.Content, updatedAt(m))
+	unhidden := waitingFor(ctx) != ""
+	content, ok := g.asKnownBut(path, m.Content, updatedAt(m), unhidden)
 	if !ok {
 		return nil, nil
 	}
@@ -656,7 +672,7 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 		// The store answers a section without its header, which is what a
 		// queued removal of one section names it by.
 		if out := g.outboxed(); out != nil {
-			named := factsNamed(out.removed(g.local, file))
+			named := factsNamed(out.removedBut(g.local, file, unhidden))
 			fs := splitFacts(content)
 			if len(fs) > 0 && !slices.ContainsFunc(fs, func(f docFact) bool { return !named(docFact{m.Title, f.text()}) }) {
 				return nil, nil
