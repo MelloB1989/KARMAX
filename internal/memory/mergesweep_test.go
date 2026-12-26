@@ -215,3 +215,26 @@ func TestWithoutTheOutboxNothingInGitLoomIsMerged(t *testing.T) {
 		t.Fatal("merged without the outbox")
 	}
 }
+
+// A deleted message is not kept in the undo of a merge.
+func TestADeletedMessageLeavesTheUndo(t *testing.T) {
+	for _, tc := range []struct {
+		id   string
+		left int
+	}{{"comms:wa:C1/m1", 0}, {"comms:wa:C1/m2", 1}} {
+		r := mergeRig(t)
+		src, _ := json.Marshal(Source{Channel: "whatsapp", Account: "wa", Chat: "C1", MessageID: "m1", Audience: AudienceOperator})
+		if err := r.db.AddMemorySources([]store.MemorySourceRow{{ID: "s", Namespace: "test-ns", Doc: docKey("test-ns", mergeDoc), Fact: factHash(mergeOne), Source: string(src)}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.m.MergeNow(context.Background(), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.db.ScrubWords(store.Scrub{Chat: "C1", EventIDs: []string{tc.id}}); err != nil {
+			t.Fatal(err)
+		}
+		if rows, err := r.db.MergeUndos("test-ns", "run-1"); err != nil || len(rows) != tc.left {
+			t.Errorf("%s: %d rows, want %d (%v)", tc.id, len(rows), tc.left, err)
+		}
+	}
+}

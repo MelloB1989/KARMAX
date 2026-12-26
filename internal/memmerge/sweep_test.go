@@ -41,7 +41,7 @@ func newSweepRig(t *testing.T, mode string) *sweepRig {
 	t.Cleanup(func() { s.Close() })
 	core, logs := observer.New(zap.InfoLevel)
 	r := &sweepRig{t: t, s: s, logs: logs}
-	r.mem = memory.NewFactory("", s, zap.NewNop()).For("", "ns")
+	r.mem = memory.NewFactory(t.TempDir(), s, zap.NewNop()).For("", "ns")
 	r.mg = New(Config{Namespace: "ns", Sweep: mode, Ask: r.ask}, s, r.mem, zap.New(core))
 	return r
 }
@@ -393,7 +393,7 @@ func TestUnsetIsThePassOfBefore(t *testing.T) {
 	model := &pairingModel{ids: ids}
 	var asked string
 	mg := New(Config{Namespace: "ns", Ask: func(ctx context.Context, k, p string) (string, bool) { asked = p; return model.ask(ctx, k, p) }},
-		s, memory.NewFactory("", s, zap.NewNop()).For("", "ns"), zap.NewNop())
+		s, memory.NewFactory(t.TempDir(), s, zap.NewNop()).For("", "ns"), zap.NewNop())
 	n, err := mg.Tick(context.Background())
 	if err != nil || n != 8 {
 		t.Fatalf("%d gone, %v", n, err)
@@ -408,21 +408,27 @@ func TestUnsetIsThePassOfBefore(t *testing.T) {
 	}
 }
 
-// Why the live pass stood still: a cluster that needs more time than any run
-// has is carried from run to run, and what is behind it with it.
+// Why the live pass stood still: a cluster of 27 entries is given 28 times 30
+// seconds, which is all of a run, so it is never begun. It is carried from run
+// to run, and what is behind it with it. One of 26 fits.
 func TestThePassOfBeforeCarriesAClusterThatNeverFits(t *testing.T) {
-	s, ids := contosoMemory(t, 31)
-	mg := New(Config{Namespace: "ns"}, s, memory.NewFactory("", s, zap.NewNop()).For("", "ns"), zap.NewNop())
+	s, ids := contosoMemory(t, 29)
+	mg := New(Config{Namespace: "ns"}, s, memory.NewFactory(t.TempDir(), s, zap.NewNop()).For("", "ns"), zap.NewNop())
 	big := cluster{subject: "contoso", category: "project", fact: "all of it", importance: "medium", was: map[string]string{}}
 	small := cluster{subject: "contoso", category: "project", fact: "two of it", importance: "medium", was: map[string]string{}}
-	for i := 1; i <= 31; i++ {
+	for i := 1; i <= 29; i++ {
 		text := fmt.Sprintf("Contoso renewal note %02d", i)
 		c := &big
-		if i > 29 {
+		if i > 27 {
 			c = &small
 		}
 		c.ids = append(c.ids, ids[text])
 		c.was[ids[text]] = text
+	}
+	run, stop := context.WithTimeout(context.Background(), 14*time.Minute)
+	defer stop()
+	if mg.timeFor(run, big, 0) || !mg.timeFor(run, cluster{ids: big.ids[:26]}, 0) {
+		t.Fatal("the limit is not between 26 and 27 entries")
 	}
 	mg.setCarry([]cluster{big, small})
 	for range 9 {

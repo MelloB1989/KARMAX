@@ -22,7 +22,8 @@ var mergeMigrations = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_memory_merge_pairs_ns ON memory_merge_pairs(namespace, state)`,
 	// One merge: the notes it replaced, whole, and what replaced them. It is
-	// written before anything changes.
+	// written before anything changes. links are the events of the messages the
+	// notes came from: a deleted message takes the row with it.
 	`CREATE TABLE IF NOT EXISTS memory_merge_undo (
 		id        TEXT PRIMARY KEY,
 		namespace TEXT NOT NULL,
@@ -30,6 +31,7 @@ var mergeMigrations = []string{
 		state     TEXT NOT NULL,
 		merged    TEXT NOT NULL,
 		notes     TEXT NOT NULL,
+		links     TEXT NOT NULL,
 		at        INT8 NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_memory_merge_undo_run ON memory_merge_undo(namespace, run)`,
@@ -64,6 +66,7 @@ type MergePair struct {
 // MergeUndo is one merge, with what it takes to undo it.
 type MergeUndo struct {
 	ID, Namespace, Run, State, Merged, Notes string
+	Links                                    []string // only written
 	At                                       int64
 }
 
@@ -116,8 +119,8 @@ func (s *Store) DropMergePairs(ids []string) error {
 func (s *Store) AddMergeUndo(r MergeUndo) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.exec(`INSERT INTO memory_merge_undo (id, namespace, run, state, merged, notes, at) VALUES (`+marks(7)+`)`,
-		r.ID, r.Namespace, r.Run, r.State, r.Merged, r.Notes, r.At)
+	_, err := s.exec(`INSERT INTO memory_merge_undo (id, namespace, run, state, merged, notes, links, at) VALUES (`+marks(8)+`)`,
+		r.ID, r.Namespace, r.Run, r.State, r.Merged, r.Notes, linksText(r.Links), r.At)
 	return err
 }
 

@@ -298,6 +298,14 @@ func (m *Manager) MergeNow(ctx context.Context, run string, notes []MergeNote, e
 		return 0, err
 	}
 	row.Merged, row.Notes = string(a), string(b)
+	for _, n := range notes {
+		for _, r := range n.Sources {
+			var s Source
+			if json.Unmarshal([]byte(r.Source), &s) == nil {
+				row.Links = append(row.Links, eventLinks([]Source{s})...)
+			}
+		}
+	}
 	if err := m.db.AddMergeUndo(row); err != nil {
 		return 0, fmt.Errorf("the originals could not be written down first: %w", err)
 	}

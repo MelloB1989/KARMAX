@@ -287,7 +287,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **First:** Run `shadow`, then `karmax memory merge plan`, which lists the largest groups and changes nothing.
 - **With:** With GitLoom it needs `KARMAX_MEMORY_OUTBOX=1`; without that it logs so and merges nothing. `KARMAX_MEMORY_MERGE_CALLS` caps the calls to the model.
 - **Check:** Log `memory-merge: looked at every note` with `entries` and `groups`, and `memory-merge: the run is over` with `run`, `merged` and `notes_gone`. `karmax doctor` lists merges set aside after 3 failures.
-- **Open rows:** `memory_merge_pairs` holds what was judged, `memory_merge_undo` the replaced notes in full, for 60 days.
+- **Open rows:** `memory_merge_pairs` holds what was judged, `memory_merge_undo` the replaced notes in full, for 60 days, or until a message one of them came from is deleted, which ends the undo of that merge.
 - **Back:** Unset and restart. `karmax memory merge undo <run>` puts back what one run replaced; the run's name is in the log.
 
 ### KARMAX_MEMORY_MERGE_CALLS
