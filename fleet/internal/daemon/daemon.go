@@ -1202,11 +1202,12 @@ func (f *Fleet) rotateSoon(name string) {
 // one it should finish and keep its context after. Closing the agent's
 // current task leaves it with none.
 func (f *Fleet) Close(name, task, outcome, branch, pr string, now time.Time) error {
-	return f.closeTask(name, task, outcome, branch, pr, true, now)
+	return f.closeTask(name, task, outcome, branch, pr, false, now)
 }
 
-// closeTask is Close; plan says its plan task hears of it (planTaskClosed).
-func (f *Fleet) closeTask(name, task, outcome, branch, pr string, plan bool, now time.Time) error {
+// closeTask is Close. goesOn only frees the agent, for a task whose run takes it to the next one: nobody hears of a
+// close, and the grants to the task stay.
+func (f *Fleet) closeTask(name, task, outcome, branch, pr string, goesOn bool, now time.Time) error {
 	if name == "" {
 		var err error
 		if name, err = f.taskOwner(task); err != nil {
@@ -1235,13 +1236,14 @@ func (f *Fleet) closeTask(name, task, outcome, branch, pr string, plan bool, now
 		}
 		f.setState(st)
 	}
+	if goesOn {
+		return f.db.PassTask(task, now)
+	}
 	f.event(name, "fleet.close", st.SessionID, map[string]string{"task": task, "outcome": outcome})
 	if err := f.db.CloseTask(task, now, outcome, branch, pr); err != nil {
 		return err
 	}
-	if plan {
-		f.planTaskClosed(task, outcome, now) // projects.go
-	}
+	f.planTaskClosed(task, outcome, now) // projects.go
 	return nil
 }
 
