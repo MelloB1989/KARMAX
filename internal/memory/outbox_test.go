@@ -159,6 +159,7 @@ func (s *outStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for _, f := range splitFacts(c) {
 				if f.header != "" && serverSlug(f.header) == slug {
 					ok, title, c = true, f.header, f.body
+					break // the one its forget cuts too (cutSection)
 				}
 			}
 		}

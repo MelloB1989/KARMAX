@@ -343,7 +343,9 @@ func (g *gitloomBackend) forget(ctx context.Context, handle string) error {
 			header = sec.Title
 			base, _ = g.current(cctx, file)
 			if base != nil && header != "" {
-				header = oneOf(base.Content, header, sec.Content)
+				if _, header, err = section(ctx, handle, base.Content, header, sec.Content); err != nil {
+					return err
+				}
 			}
 		}
 	} else {
@@ -967,7 +969,7 @@ func (g *gitloomBackend) hits(cctx context.Context, mems []gitloom.Memory) []Sea
 			body = g.body(cctx, m.Path)
 		}
 		// Not what KARMAX has forgotten, though the store may still say it.
-		known, ok := g.asKnown(m.Path, body, firstTime(stamp(m.UpdatedAt, m.Updated), stamp(m.CreatedAt, m.Created)))
+		known, ok := g.asKnownBut(m.Path, m.Title, body, firstTime(stamp(m.UpdatedAt, m.Updated), stamp(m.CreatedAt, m.Created)), false)
 		if !ok {
 			continue
 		}

@@ -2067,15 +2067,23 @@ func (m *Manager) queuedTarget(ctx context.Context, g *gitloomBackend, out *outb
 		}
 		header = sec.Title
 	}
-	for _, f := range splitFacts(e.Content) {
-		was = append(was, sectionFact(header, f.text()))
-	}
 	doc, err := g.load(ctx, file)
 	if err != nil {
 		return "", nil, err
 	}
 	if doc == nil {
 		return "", nil, nil
+	}
+	if isSection && header != "" {
+		// Only the one section: another may have the same address.
+		body, _, err := section(ctx, handle, doc.Content, header, e.Content)
+		if err != nil {
+			return "", nil, err
+		}
+		e = &MemoryEntry{Content: body}
+	}
+	for _, f := range splitFacts(e.Content) {
+		was = append(was, sectionFact(header, f.text()))
 	}
 	if _, found := removeFacts(doc.Content, was); !found {
 		return "", nil, nil
