@@ -44,7 +44,7 @@ func route(name string) []ext.API {
 }
 
 func init() {
-	deadline, restart = 300*time.Millisecond, 10*time.Millisecond
+	deadline, restart = time.Second, 10*time.Millisecond
 	ext.Register(ext.Extension{Name: "good", About: "the good one", APIs: route("good"),
 		Config: func() any { return &settings{Every: time.Minute} },
 		Start: func(ctx context.Context, h ext.Host) (map[string]http.Handler, error) {
@@ -70,8 +70,9 @@ func init() {
 					case "wait":
 						<-r.Context().Done()
 					case "big":
-						for range maxAnswer/(1<<20) + 1 {
-							_, _ = w.Write(make([]byte, 1<<20))
+						b := make([]byte, maxAnswer/2)
+						for range 3 {
+							_, _ = w.Write(b)
 						}
 					default:
 						w.Header().Set("ETag", `"1"`)

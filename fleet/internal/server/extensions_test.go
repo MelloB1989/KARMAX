@@ -73,7 +73,7 @@ func TestAnExtensionIsClosedUnlessGiven(t *testing.T) {
 	m.codes(adaIP, map[string]int{board: 200, "GET /v1/x/releases/items/7": 200, "POST /v1/x/releases/items/7": 403, "GET /v1/tasks": 403, "GET /v1/x/releases/none": 403})
 	m.codes(bobIP, map[string]int{board: 403, "GET /v1/tasks": 200})
 	m.codes(eveIP, map[string]int{board: 403, "GET /v1/x": 403})
-	m.codes(guestIP, map[string]int{board: 403})
+	m.codes(ramIP, map[string]int{board: 403})
 	for tok, code := range map[string]int{"full": 200, "relay": 403, "console": 403, "": 401} {
 		if rec := do(t, m.api, "GET", "/v1/x/releases/board", tok, ""); rec.Code != code {
 			t.Errorf("token %q: %d %s", tok, rec.Code, rec.Body)
@@ -81,7 +81,7 @@ func TestAnExtensionIsClosedUnlessGiven(t *testing.T) {
 	}
 	const all = `{"extensions":[{"name":"releases","about":"what is shipped","screen":"Releases","apis":["releases.view","releases.edit"]}]}`
 	const none = `{"extensions":[]}`
-	for ip, want := range map[string]string{opIP: all, adaIP: strings.Replace(all, `,"releases.edit"`, "", 1), bobIP: none, guestIP: none} {
+	for ip, want := range map[string]string{opIP: all, adaIP: strings.Replace(all, `,"releases.edit"`, "", 1), bobIP: none, ramIP: none} {
 		if got := strings.TrimSpace(m.do(ip, "GET", "/v1/x", "").Body.String()); got != want {
 			t.Errorf("GET /v1/x from %s: %s", ip, got)
 		}
