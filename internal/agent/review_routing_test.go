@@ -128,12 +128,17 @@ func TestAWaitForRoutingEnds(t *testing.T) {
 func TestATurnWaitsForAMessageNotYetInItsLane(t *testing.T) {
 	for _, sent := range []bool{true, false} {
 		r := laneAgent(t, "2s", nil)
-		second, third := posted("friend", "the second"), posted("friend", "the third")
+		// Every message is dated by the rig's clock, the one the lane reads: a
+		// date of the real clock is ever behind it once it was advanced, and
+		// the third then counted as come 1.5s before it did.
+		dated := func(e bus.Event) bus.Event { e.Timestamp = r.clock.Now(); return e }
+		second := dated(posted("friend", "the second"))
 		r.send(second)
 		r.waitScreened(1)
 		r.clock.advance(1500 * time.Millisecond)
+		third := dated(posted("friend", "the third"))
 		decided := r.a.Coming(third)
-		other := r.a.Coming(posted("somebody", "elsewhere"))
+		other := r.a.Coming(dated(posted("somebody", "elsewhere")))
 		r.clock.advance(600 * time.Millisecond)
 		neverMore(t, r, 0)
 		if sent {
