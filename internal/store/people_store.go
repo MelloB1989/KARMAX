@@ -55,11 +55,8 @@ func (s *Store) CreatePerson(p Person) (Person, error) {
 	if err := s.ensurePeople(); err != nil {
 		return p, err
 	}
-	p.ID = "p-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-	p.CreatedAt = time.Now().UTC()
 	s.mu.Lock()
-	_, err := s.exec(`INSERT INTO people (id, name, role, member, created_at) VALUES (?, ?, ?, ?, ?)`,
-		p.ID, p.Name, p.Role, p.Member, p.CreatedAt)
+	p, err := insertPerson(storeQuerier{s}, p)
 	s.mu.Unlock()
 	if err != nil {
 		return p, err
@@ -70,6 +67,14 @@ func (s *Store) CreatePerson(p Person) (Person, error) {
 		}
 	}
 	return p, nil
+}
+
+func insertPerson(q workQuerier, p Person) (Person, error) {
+	p.ID = "p-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	p.CreatedAt = time.Now().UTC()
+	_, err := q.Exec(`INSERT INTO people (id, name, role, member, created_at) VALUES (?, ?, ?, ?, ?)`,
+		p.ID, p.Name, p.Role, p.Member, p.CreatedAt)
+	return p, err
 }
 
 // GetPerson returns one person with their companies.
@@ -188,10 +193,12 @@ func (s *Store) AddPersonCompany(id, company string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.exec(`INSERT INTO person_companies (person_id, company) VALUES (?, ?)
-ON CONFLICT(person_id, company) DO NOTHING`, id, company)
+	_, err := s.exec(insertCompany, id, company)
 	return err
 }
+
+const insertCompany = `INSERT INTO person_companies (person_id, company) VALUES (?, ?)
+ON CONFLICT(person_id, company) DO NOTHING`
 
 // LinkHandle gives a handle to a person. It never takes one from somebody
 // else: that is ErrHandleTaken until the handle is unlinked.
@@ -213,7 +220,7 @@ func (s *Store) LinkHandle(h PersonHandle) error {
 	return tx.Commit()
 }
 
-func linkHandle(tx *Tx, h PersonHandle) error {
+func linkHandle(tx workQuerier, h PersonHandle) error {
 	if h.Since.IsZero() {
 		h.Since = time.Now()
 	}
