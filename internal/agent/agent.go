@@ -1734,7 +1734,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 				// command, a delegated session. Reading the turn's tool names alone
 				// missed the shell ones and sent the model's narration of a reply as
 				// a second message right behind the reply itself.
-				alreadyAnswered := a.repliedSince(target, turnStart, before)
+				alreadyAnswered := a.answeredSince(in.batch, target, turnStart, before)
 				if alreadyAnswered {
 					a.log.Info("chat already answered this turn; withholding the final text",
 						zap.String("target", target), zap.Int("len", len(response)))
@@ -1891,9 +1891,23 @@ func (a *Agent) repliedSince(target string, since time.Time, older map[string]bo
 
 // repliesSince is the text of each message repliedSince counts, newest first.
 func (a *Agent) repliesSince(target string, since time.Time, older map[string]bool) (said []string) {
+	return a.repliesOf(nil, target, since, older)
+}
+
+// answeredSince is repliedSince for lane turn b: a send on record as another
+// turn's is that turn's answer, not b's. A send nobody has on record (a shell
+// command, a delegated session) still counts.
+func (a *Agent) answeredSince(b *turnBatch, target string, since time.Time, older map[string]bool) bool {
+	return len(a.repliesOf(b, target, since, older)) > 0
+}
+
+// repliesOf is repliesSince, less what other turns than b are on record as
+// sending to target.
+func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older map[string]bool) (said []string) {
 	if a.store == nil || target == "" {
 		return nil
 	}
+	theirs := a.othersSent(b, target, since)
 	rows, err := a.store.ListChannelMessages(target, 10)
 	if err != nil {
 		// An unreadable history is not evidence of an answer: ghosting the
@@ -1917,9 +1931,37 @@ func (a *Agent) repliesSince(target string, since time.Time, older map[string]bo
 		if !comms.IsAnswerProducer(r.SenderID) {
 			continue
 		}
+		if k := truncateStr(r.Content, laneSendLength); theirs[k] > 0 {
+			theirs[k]--
+			continue
+		}
 		said = append(said, r.Content)
 	}
 	return said
+}
+
+// othersSent counts, by their recorded text, what turns other than b are on
+// record as sending to chat since a time. The record of messages is kept to
+// the second, and a turn records a send just before it makes it, hence the
+// second of grace (sentDuringBy). Unreadable, it counts nothing: the chat may
+// then hear a turn's answer twice, but never none.
+func (a *Agent) othersSent(b *turnBatch, chat string, since time.Time) map[string]int {
+	l := a.laneSet()
+	if b == nil || l == nil {
+		return nil
+	}
+	others, err := l.st.OtherSends(b.id, since.Truncate(time.Second).Add(-time.Second))
+	if err != nil {
+		a.log.Warn("could not read what other turns sent", zap.String("turn", b.id), zap.Error(err))
+		return nil
+	}
+	theirs := map[string]int{}
+	for _, s := range others {
+		if s.Chat == chat {
+			theirs[s.Content]++
+		}
+	}
+	return theirs
 }
 
 // lateEcho reports a send known only by its echo, made in the second a turn
