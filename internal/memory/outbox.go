@@ -370,6 +370,12 @@ func (o *outbox) row(namespace, agentID, kind, path string, e MemoryEntry, was [
 		now := hashesOf(later.added())
 		was = slices.DeleteFunc(was, func(t string) bool { return now[factHash(t)] })
 	}
+	if e.Person != "" && !e.Moved && e.Role != roleEdit && later.adds() {
+		e.TagHashes = nil
+		for _, t := range ToGitLoom(e, path, nil).Tags {
+			e.TagHashes = append(e.TagHashes, shortHash("tag", t))
+		}
+	}
 	entry, err := json.Marshal(e)
 	if err != nil {
 		return r, nil, err
@@ -742,6 +748,9 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 				doc.Content, _ = removeFacts(doc.Content, r.takes(doc.OccurredAt))
 				if strings.TrimSpace(doc.Content) == "" {
 					doc = nil
+				} else if r.entry.Retag != nil {
+					tags := r.entry.Retag.of(userTags(doc))
+					doc.Tags, doc.UserTags = tags, tags
 				}
 			}
 			continue

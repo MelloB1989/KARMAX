@@ -112,10 +112,12 @@ func addOutbox(q workQuerier, r MemoryOutboxRow) error {
 }
 
 // DoneEntry is the entry of a row that is done: where it came from, and none
-// of its words.
+// of its words. Of a write to a person's page it keeps which tags it gave, as
+// hashes, by which the undo of a move leaves them there.
 func DoneEntry(entry string) string {
 	var e struct {
-		Source json.RawMessage `json:"source,omitempty"`
+		Source    json.RawMessage `json:"source,omitempty"`
+		TagHashes []string        `json:"tag_hashes,omitempty"`
 	}
 	_ = json.Unmarshal([]byte(entry), &e)
 	out, err := json.Marshal(e)
@@ -123,6 +125,12 @@ func DoneEntry(entry string) string {
 		return "{}"
 	}
 	return string(out)
+}
+
+// MemoryOutboxSince are the rows for one document queued since a time, in any
+// status, oldest first.
+func (s *Store) MemoryOutboxSince(namespace, path string, since int64) ([]MemoryOutboxRow, error) {
+	return s.outboxRows(`SELECT `+outboxCols+` FROM memory_outbox WHERE namespace = ? AND path = ? AND created_at >= ? ORDER BY seq`, namespace, path, since)
 }
 
 // settleOutbox marks rows as made moot, and empties them.

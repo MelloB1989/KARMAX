@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -109,6 +110,15 @@ func (m *Manager) move(ctx context.Context, from, to string, only []string, was 
 		}
 		return Moved{Step: MoveDone}, nil
 	}
+	if was == nil {
+		known, err := m.factSources([]string{file})
+		if err != nil {
+			return Moved{}, err
+		}
+		if err := sameReaders(file, to, texts, known[docKey(m.namespace, file)]); err != nil {
+			return Moved{}, err
+		}
+	}
 	sources, err := m.moveSources(file, to, texts, was)
 	if err != nil {
 		return Moved{}, err
@@ -137,14 +147,10 @@ func (m *Manager) move(ctx context.Context, from, to string, only []string, was 
 			if onTheWay[factHash(f.text())] {
 				continue
 			}
-			origin := Internal("memory-move")
-			if got := sources[factHash(f.text())]; len(got) > 0 {
-				origin = Narrowest(got...)
-			}
 			e := MemoryEntry{
 				ID: to, Content: f.text(), Tags: slices.Clone(src.Tags), Category: src.Category, Importance: src.Importance,
 				OccurredAt: dayOf(f.header), ExpiresAt: src.ExpiresAt, EndsApart: src.EndsApart,
-				Source: origin, Meta: firstNonEmpty(f.meta, stored[factHash(f.text())]), Namespace: m.namespace, AgentID: m.agentID,
+				Source: originOf(sources[factHash(f.text())]), Moved: true, Meta: firstNonEmpty(f.meta, stored[factHash(f.text())]), Namespace: m.namespace, AgentID: m.agentID,
 			}
 			if was != nil {
 				if e.Stood = was.of(f.text()); len(was.Order) > 0 {
@@ -166,13 +172,18 @@ func (m *Manager) move(ctx context.Context, from, to string, only []string, was 
 		return Moved{Step: MoveQueued, Facts: texts}, nil
 	}
 	// The store shows every fact at the new place: the old ones go, but for
-	// those that were here before the move this undoes.
+	// those that are here without the move this undoes.
+	removal := MemoryEntry{ID: file}
 	if was != nil {
-		if err := m.unsourced(file, texts, *was); err != nil {
+		stay, err := m.staying(file, texts, *was)
+		if err != nil {
 			return Moved{}, err
 		}
-		if texts = slices.DeleteFunc(texts, was.held); len(texts) == 0 {
+		if texts = slices.DeleteFunc(texts, func(t string) bool { return stay[factHash(t)] }); len(texts) == 0 {
 			return Moved{Step: MoveDone}, nil
+		}
+		if removal.Retag, err = m.retag(file, texts, *was); err != nil {
+			return Moved{}, err
 		}
 	}
 	if len(only) == 0 {
@@ -180,7 +191,7 @@ func (m *Manager) move(ctx context.Context, from, to string, only []string, was 
 			return Moved{}, err
 		}
 	}
-	if _, err := out.queue(m.namespace, m.agentID, rowFact, file, MemoryEntry{ID: file}, texts, nil); err != nil {
+	if _, err := out.queue(m.namespace, m.agentID, rowFact, file, removal, texts, nil); err != nil {
 		return Moved{}, err
 	}
 	m.log.Info("memory: moved", zap.String("from", from), zap.String("to", to), zap.Int("facts", len(texts)))
@@ -234,21 +245,42 @@ func moving(ctx context.Context, remote *gitloomBackend, from string, only []str
 }
 
 // moveSources records for a new place where each fact came from as the old one
-// has it, and returns that by the fact's hash. A fact that an undo leaves at the
-// old place too goes with the sources it came with, not with that place's own.
+// has it, and returns that by the fact's hash. A fact that an undo takes back
+// goes with the sources it came with, not with that place's own.
 func (m *Manager) moveSources(file, to string, texts []string, was *Standing) (map[string][]Source, error) {
 	known, err := m.factSources([]string{file})
 	if err != nil {
 		return nil, err
 	}
-	of := known[docKey(m.namespace, file)]
+	of := maps.Clone(known[docKey(m.namespace, file)])
+	if of == nil {
+		of = map[string][]Source{}
+	}
+	there, err := m.db.MemorySources([]string{docKey(m.namespace, to)})
+	if err != nil {
+		return nil, err
+	}
+	has := map[string]string{} // by id
+	for _, r := range there {
+		has[r.ID] = r.Source
+	}
 	var rows []store.MemorySourceRow
 	for _, t := range texts {
-		if was != nil && was.held(t) && of != nil {
-			of[factHash(t)] = was.Sources[factHash(t)]
+		h := factHash(t)
+		if was != nil {
+			if own, ok := was.Sources[h]; ok {
+				of[h] = own
+			}
 		}
-		for _, s := range of[factHash(t)] {
-			rows = append(rows, sourceRows(m.namespace, to, t, s, time.Now())...)
+		for _, s := range of[h] {
+			for _, r := range sourceRows(m.namespace, to, t, s, time.Now()) {
+				if is, ok := has[r.ID]; ok && is != r.Source {
+					// The place has the fact for the same audience from somebody
+					// else, and who said it to whom decides too who may read it.
+					r.ID = shortHash(r.ID, r.Source)
+				}
+				rows = append(rows, r)
+			}
 		}
 	}
 	return of, m.db.AddMemorySources(rows)
@@ -259,14 +291,20 @@ func (m *Manager) moveSources(file, to string, texts []string, was *Standing) (m
 type Standing struct {
 	// Order is every section of the document moved from, in order.
 	Order []Section `json:"order,omitempty"`
-	// Tags and OccurredAt are that document's, and Sources where the facts that
+	// Tags, Category and OccurredAt are that document's, and Sources where the facts that
 	// move came from there.
 	Tags       []string            `json:"tags,omitempty"`
+	Category   string              `json:"category,omitempty"`
 	OccurredAt time.Time           `json:"occurred_at,omitzero"`
 	Sources    map[string][]Source `json:"sources,omitempty"`
 	// Held are the facts that move which the new place has already, with where
 	// it has them from.
 	Held map[string][]Source `json:"held,omitempty"`
+	// PageTags are the tags the new place had, at the time At.
+	PageTags []string  `json:"page_tags,omitempty"`
+	At       time.Time `json:"at,omitzero"`
+	// Refused is why the move may not be made, if it may not (ErrReaders).
+	Refused error `json:"-"`
 }
 
 // Section is one section of a document: its header, empty for the opening text,
@@ -310,12 +348,14 @@ func (m *Manager) Finds(ctx context.Context, from, to string, facts []string) (S
 		for _, f := range splitFacts(src.Content) {
 			out.Order = append(out.Order, Section{Header: f.header, Fact: factHash(f.text())})
 		}
-		out.Tags, out.OccurredAt = slices.Clone(src.Tags), src.OccurredAt
+		out.Tags, out.Category, out.OccurredAt = slices.Clone(src.Tags), src.Category, src.OccurredAt
 	}
 	there := map[string]bool{}
 	if dst != nil {
-		there = hashesOf(textsOf(dst.Content))
+		there, out.PageTags = hashesOf(textsOf(dst.Content)), slices.Clone(dst.Tags)
 	}
+	out.At = time.Now()
+	out.Refused = sameReaders(file, to, facts, known[docKey(m.namespace, file)])
 	out.Sources, out.Held = map[string][]Source{}, map[string][]Source{}
 	for h := range hashesOf(facts) {
 		out.Sources[h] = known[docKey(m.namespace, file)][h]
@@ -379,29 +419,149 @@ func (s *Stood) put(doc, body string) string {
 // SameFact reports two facts that say the same.
 func SameFact(a, b string) bool { return factHash(a) == factHash(b) }
 
-// unsourced takes off the facts that stay at a place, though a move is undone,
-// the sources that move brought them.
-func (m *Manager) unsourced(file string, texts []string, was Standing) error {
-	var gone []string
+// staying are the facts, by hash, that stay at a place though the move that
+// brought them is undone: those it had before, and those somebody else has told
+// it since. It takes off them the sources that the move brought.
+func (m *Manager) staying(file string, texts []string, was Standing) (map[string]bool, error) {
+	rows, err := m.db.MemorySources([]string{docKey(m.namespace, file)})
+	if err != nil {
+		return nil, err
+	}
+	stay, gone := map[string]bool{}, []string(nil)
 	for _, t := range texts {
-		if !was.held(t) {
-			continue
+		h := factHash(t)
+		own, brought := map[string]bool{}, map[string]bool{sourceText(originOf(was.Sources[h])): true}
+		for _, s := range was.Held[h] {
+			own[sourceText(s)] = true
 		}
-		own := map[string]bool{}
-		for _, s := range was.Held[factHash(t)] {
-			for _, r := range sourceRows(m.namespace, file, t, s, time.Now()) {
-				own[r.ID] = true
+		for _, s := range was.Sources[h] {
+			brought[sourceText(s)] = true
+		}
+		stay[h] = was.held(t)
+		var its []string
+		for _, r := range rows {
+			if r.Fact != h {
+				continue
+			}
+			var s Source
+			if json.Unmarshal([]byte(r.Source), &s) != nil {
+				stay[h] = true // not the move's
+				continue
+			}
+			switch text := sourceText(s); {
+			case own[text]:
+			case brought[text]:
+				its = append(its, r.ID)
+			default:
+				stay[h] = true
 			}
 		}
-		for _, s := range was.Sources[factHash(t)] {
-			for _, r := range sourceRows(m.namespace, file, t, s, time.Now()) {
-				if !own[r.ID] {
-					gone = append(gone, r.ID)
-				}
+		if stay[h] {
+			gone = append(gone, its...)
+		}
+	}
+	return stay, m.db.DropMemorySources(gone)
+}
+
+// sourceText is a source as it is kept, to be compared.
+func sourceText(s Source) string {
+	s.Audience = s.audience()
+	raw, _ := json.Marshal(s)
+	return string(raw)
+}
+
+// originOf is the one source a fact moves with, beside all it has.
+func originOf(of []Source) Source {
+	if len(of) == 0 {
+		return Internal("memory-move")
+	}
+	return Narrowest(of...)
+}
+
+// ErrReaders: a move would change who may read what it moves.
+var ErrReaders = errors.New("memory: the move would change who may read it")
+
+// sameReaders is ErrReaders for a move that changes who may read. Everywhere
+// but in a rules.md each fact is read by whom its own sources allow, whatever
+// else its document holds, and it moves with them. A rules.md is the operator's
+// alone: a fact others may read does not go in, and no rule comes out.
+func sameReaders(from, to string, facts []string, of map[string][]Source) error {
+	in, out := isRulesPath(to), isRulesPath(from)
+	switch {
+	case in == out:
+		return nil
+	case out:
+		return fmt.Errorf("%w: only the operator reads %s", ErrReaders, from)
+	}
+	for _, t := range facts {
+		for _, s := range of[factHash(t)] {
+			if s.audience() != AudienceOperator {
+				return fmt.Errorf("%w: only the operator reads %s, and others may read %s", ErrReaders, to, from)
 			}
 		}
 	}
-	return m.db.DropMemorySources(gone)
+	return nil
+}
+
+// Retag is what a removal does to the tags of its document: an undo's gives a
+// page back those it had.
+type Retag struct {
+	Drop []string `json:"drop,omitempty"`
+	Add  []string `json:"add,omitempty"`
+}
+
+func (t *Retag) of(tags []string) []string {
+	tags = slices.DeleteFunc(slices.Clone(tags), func(x string) bool { return strings.HasPrefix(x, audiencePrefix) || hasTag(t.Drop, x) })
+	return unionTags(tags, t.Add)
+}
+
+// retag is how a page gets back the tags it had before the moves that an undo
+// takes back: without those that these facts brought, but for what somebody
+// else has written there since. nil leaves them as they are.
+func (m *Manager) retag(page string, texts []string, was Standing) (*Retag, error) {
+	slug, part, ok := PersonOfPath(page)
+	if !ok || was.At.IsZero() {
+		return nil, nil
+	}
+	if time.Since(was.At) > keepDone {
+		m.log.Warn("memory: a page keeps the tags a move gave it: who else wrote them is not known any more", zap.String("path", logPath(page, Source{})))
+		return nil, nil
+	}
+	rows, err := m.db.MemoryOutboxSince(m.namespace, page, was.At.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	theirs := map[string]bool{}
+	var aud *gitloom.StoredMemory // the page's audience tag, as each write settles it
+	if was.PageTags != nil {
+		aud = &gitloom.StoredMemory{Tags: was.PageTags}
+	}
+	for _, r := range readRows(rows) {
+		if len(r.entry.TagHashes) == 0 {
+			continue // a move's, or it gives no tags
+		}
+		for _, h := range r.entry.TagHashes {
+			theirs[h] = true
+		}
+		aud = &gitloom.StoredMemory{Tags: settleAudience([]string{"x"}, aud, r.entry.Source)}
+	}
+	out := &Retag{Add: slices.DeleteFunc(slices.Clone(was.PageTags), func(t string) bool { return strings.HasPrefix(t, audiencePrefix) })}
+	if aud != nil {
+		for _, t := range aud.Tags {
+			if strings.HasPrefix(t, audiencePrefix) {
+				out.Add = append(out.Add, t)
+			}
+		}
+	}
+	for _, t := range texts {
+		e := MemoryEntry{Tags: append(slices.Clone(was.Tags), PersonTag(slug)), Category: was.Category, Source: originOf(was.Sources[factHash(t)]), Person: slug, Part: part}
+		for _, tag := range ToGitLoom(e, page, nil).Tags {
+			if !hasTag(was.PageTags, tag) && !theirs[shortHash("tag", tag)] && !hasTag(out.Drop, tag) {
+				out.Drop = append(out.Drop, tag)
+			}
+		}
+	}
+	return out, nil
 }
 
 func factTexts(facts []docFact) []string {

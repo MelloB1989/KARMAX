@@ -390,11 +390,9 @@ func TestAnUndoEndsWhereItBegan(t *testing.T) {
 							slices.Sort(told)
 							out[path+" | "+sec] = strings.Join(told, " ")
 						}
-						if path != page {
-							loom.mu.Lock()
-							out[path+" | tags"] = strings.Join(slices.Sorted(slices.Values(loom.docs[path].Tags)), " ")
-							loom.mu.Unlock()
-						}
+						loom.mu.Lock()
+						out[path+" | tags"] = strings.Join(slices.Sorted(slices.Values(loom.docs[path].Tags)), " ")
+						loom.mu.Unlock()
 					}
 					return out
 				}

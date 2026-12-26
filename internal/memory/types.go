@@ -77,6 +77,13 @@ type MemoryEntry struct {
 	Meta string `json:"meta,omitempty"`
 	// Stood is where in its document a fact stood that a move brings back.
 	Stood *Stood `json:"stood,omitempty"`
+	// Moved says that a move writes it, and Retag what an undo's removal does
+	// to the tags of its document.
+	Moved bool   `json:"moved,omitempty"`
+	Retag *Retag `json:"retag,omitempty"`
+	// TagHashes are the tags a queued write gives a person's page, which are
+	// kept when it is done and its words are not (store.DoneEntry).
+	TagHashes []string `json:"tag_hashes,omitempty"`
 
 	ends  time.Time // when the document it was read from ends
 	path  string    // the document, when ID is the handle of a row of the outbox

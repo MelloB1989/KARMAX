@@ -431,7 +431,9 @@ func (l moveLine) found(fact string) string {
 	if l.Was == nil {
 		return ""
 	}
-	raw, _ := json.Marshal(l.Was.Only([]string{fact}))
+	was := l.Was.Only([]string{fact})
+	was.At = time.Time{}
+	raw, _ := json.Marshal(was)
 	return string(raw)
 }
 
@@ -462,6 +464,23 @@ func (u *undoLog) add(l moveLine, anew bool) error {
 		u.had[undoKey(l, f)] = l.found(f)
 	}
 	return nil
+}
+
+// moveRefused counts the lines that would change who may read what they move.
+const moveRefused memory.MoveStep = "refused"
+
+// pageBefore is the tags a page had before the first of the moves of an undo
+// file, and when that was.
+func (p planned) pageBefore(page string) (tags []string, at time.Time) {
+	for i, l := range p.lines {
+		if l.From != page || l.To == "" || p.targets[i] == "" || l.Was == nil || l.Was.At.IsZero() {
+			continue
+		}
+		if at.IsZero() || l.Was.At.Before(at) {
+			tags, at = l.Was.PageTags, l.Was.At
+		}
+	}
+	return tags, at
 }
 
 // moveBegun is the state of a line whose undo is written and that moved nothing
@@ -549,6 +568,11 @@ func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo *un
 		if err != nil {
 			return counts, fmt.Errorf("line %d: %w", n, err)
 		}
+		if l.Was == nil && found.Refused != nil {
+			fmt.Fprintf(w, "line %d: refused: %v\n", n, found.Refused)
+			counts[moveRefused]++
+			continue
+		}
 		back.Was = &found
 		if err := undo.add(back, !begun); err != nil {
 			return counts, err
@@ -563,7 +587,9 @@ func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo *un
 		}
 		var got memory.Moved
 		if l.Was != nil {
-			got, err = m.MoveBack(ctx, l.handle(), to, l.Facts, *l.Was)
+			was := *l.Was
+			was.PageTags, was.At = p.pageBefore(l.From)
+			got, err = m.MoveBack(ctx, l.handle(), to, l.Facts, was)
 		} else {
 			got, err = m.Move(ctx, l.handle(), to, l.Facts)
 		}
@@ -599,6 +625,7 @@ func memoryPeopleMoveCmd() *cobra.Command {
 			"A line moves only with \"sure\": true and no \"pending\"; any other is counted and never moved.\n" +
 			"Without --apply nothing is written. With it (only while KARMAX_MEMORY_PEOPLE_DIRS is on), each move goes through the outbox, the new place first;\n" +
 			"the old place is removed once the store shows the new one, so run it again until all are done.\n" +
+			"A line that would change who may read a note, which only a rules.md does, is refused.\n" +
 			"What undoes each move is added to the undo file, itself a plan, before the move.",
 		Example: "  karmax memory people move --plan moves.jsonl\n  karmax memory people move --plan moves.jsonl --apply --undo undo.jsonl",
 		Args:    cobra.NoArgs,
@@ -676,7 +703,10 @@ func memoryPeopleMoveCmd() *cobra.Command {
 			counts, err := applyPlan(cmd.Context(), p, s, m, undo, w)
 			fmt.Fprintf(w, "done %d, old place being removed %d, queued for the new place %d\n",
 				counts[memory.MoveDone], counts[memory.MoveRemoving], counts[memory.MoveQueued])
-			if err == nil && counts[memory.MoveDone] < moves {
+			if n := counts[moveRefused]; n > 0 {
+				fmt.Fprintf(w, "refused %d: moving them would change who may read them\n", n)
+			}
+			if err == nil && counts[memory.MoveDone]+counts[moveRefused] < moves {
 				fmt.Fprintln(w, "KARMAX sends what is queued; run this again once it has, until all are done.")
 			}
 			return err
