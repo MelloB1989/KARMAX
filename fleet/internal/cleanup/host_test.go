@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
@@ -77,6 +79,74 @@ func TestOnFleetdsMachineAPlantedRepoRunsNothing(t *testing.T) {
 			}
 			if it, ok := find(items, x); !ok || it.Action != "kept" || !exists(x) {
 				t.Errorf("planted checkout: %+v, want kept", it)
+			}
+		})
+	}
+}
+
+// A change core.ignoreCase, core.fileMode or core.checkStat keeps git status
+// from showing keeps a checkout, in a container and on fleetd's machine; one
+// with the same config and no change goes.
+func TestWorkTheConfigHidesIsKept(t *testing.T) {
+	t.Parallel()
+	for name, clean := range map[string]func(tr *tree, args []string) []fleetapi.CleanupItem{
+		"container": func(tr *tree, args []string) []fleetapi.CleanupItem { return tr.run(false, args) },
+		"host": func(tr *tree, args []string) []fleetapi.CleanupItem {
+			items, err := Parse(tr.local(args))
+			if err != nil {
+				tr.t.Fatal(err)
+			}
+			return items
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := newTree(t)
+			tr.file(tr.repo+"/a.go", "package a\n")
+			tr.git(tr.repo, "add", "-A")
+			tr.commit(tr.repo, "a")
+			tr.git(tr.repo, "push", "-q", "origin", "main")
+			dir := tr.code + "/.worktrees/agent-05"
+			tr.mkdir(dir)
+			hour := time.Now().Add(-time.Hour).Truncate(time.Second)
+			for _, n := range []string{"case", "mode", "stat", "none"} {
+				x := dir + "/" + n
+				tr.git(tr.root, "clone", "-q", tr.root+"/remote.git", x)
+				tr.git(x, "config", "core.ignoreCase", "true")
+				tr.git(x, "config", "core.fileMode", "false")
+				tr.git(x, "config", "core.checkStat", "minimal")
+				if err := os.Chtimes(x+"/a.go", hour, hour); err != nil {
+					t.Fatal(err)
+				}
+				tr.git(x, "update-index", "--refresh")
+			}
+			tr.file(dir+"/case/A.GO", "package a // upper\n")
+			if err := os.Chmod(dir+"/mode/a.go", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// By a rename: in place, within the same second, its ctime too
+			// would be the same to a git that compares seconds.
+			next := tr.root + "/next.go"
+			tr.file(next, "package b\n")
+			if err := os.Chtimes(next, hour, hour); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(next, dir+"/stat/a.go"); err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range []string{"case", "mode", "stat"} {
+				if st := tr.git(dir+"/"+n, "status", "--porcelain"); st != "" {
+					t.Fatalf("%s: git status shows %q: the test hides nothing", n, st)
+				}
+			}
+			items := clean(tr, Dirs(tr.cut, false, dir))
+			for _, n := range []string{"case", "mode", "stat"} {
+				if it, ok := find(items, dir+"/"+n); !ok || it.Action != "kept" || !strings.Contains(it.Why, "uncommitted changes") || !exists(dir+"/"+n) {
+					t.Errorf("%s: %+v, want kept for uncommitted changes", n, it)
+				}
+			}
+			if exists(dir + "/none") {
+				it, _ := find(items, dir+"/none")
+				t.Errorf("the unchanged checkout is still there: %+v", it)
 			}
 		})
 	}
