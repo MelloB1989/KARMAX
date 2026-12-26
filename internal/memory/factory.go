@@ -75,6 +75,7 @@ func (f *ManagerFactory) UseSubjects(reg SubjectRegister) {
 	f.each(func() {
 		f.subjects = reg
 		f.people = f.people.sharing(reg)
+		f.tellSubjects()
 	})
 }
 

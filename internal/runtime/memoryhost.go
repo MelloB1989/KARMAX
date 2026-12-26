@@ -176,8 +176,29 @@ func (h *memoryHost) peopleRegister() memory.StoreRegister {
 			return who.ID, ok && who.ID != ""
 		}
 	}
+	if mgr := h.rt.comms; mgr != nil {
+		reg.Members = func(ctx context.Context, channel, _, chat string) []string {
+			roster := mgr.RosterOf(channel)
+			if roster == nil {
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(ctx, rosterWait)
+			defer cancel()
+			m, known, err := roster.Members(ctx, chat)
+			if err != nil {
+				h.log.Warn("memory: could not read who is in a chat; the rules about its silent members are not in this turn", zap.String("channel", channel), zap.Error(err))
+			}
+			if err != nil || !known {
+				return nil
+			}
+			return m.People
+		}
+	}
 	return reg
 }
+
+// rosterWait is how long a turn waits to learn who is in its chat.
+const rosterWait = 10 * time.Second
 
 // operatorNames is every name and login the configuration gives the operator:
 // their name, their own chats' accounts, their Google address and their GitHub
