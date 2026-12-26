@@ -196,15 +196,24 @@ func (c *Copier) well(ctx context.Context) bool {
 		return false
 	}
 	_, err := get.Get(ctx, markerKey)
-	return err == nil || errors.Is(err, ErrStateMissing)
+	if err == nil || errors.Is(err, ErrStateMissing) {
+		c.old = false
+		return true
+	}
+	return false
 }
 
 // failed decides when to try again after GitLoom did not answer as it should.
 func (c *Copier) failed(err error) error {
 	now := c.e.o.Now()
 	if errors.Is(err, ErrStateOld) {
+		// It answers, so what failed before is over.
+		c.failures, c.compareFailures = 0, 0
 		c.old, c.until, c.compare = true, now.Add(probeOld), time.Time{}
 		return nil
+	}
+	if errors.Is(err, ErrStateConfig) {
+		c.old = false // only a GitLoom with a state table says this
 	}
 	if c.blocked = errors.Is(err, ErrInstall); c.blocked {
 		// Not an outage, and nothing to try: a person has to decide.
@@ -698,6 +707,9 @@ func (c *Copier) report(ctx context.Context) {
 	var names []string
 	for _, r := range rows {
 		names = append(names, fmt.Sprintf("%s: %s", r.Key, r.Reason))
+	}
+	if c.old {
+		failing = 0 // rows marked in an earlier outage wait for the upgrade now
 	}
 	// A comparison that fails holds up every row without marking one.
 	if since := c.since.UnixMilli(); c.failures > 0 && (failing == 0 || since < failing) {

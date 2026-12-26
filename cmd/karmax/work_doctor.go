@@ -46,10 +46,15 @@ func workProblems(st work.Status, noApprovals string) (out, notes []string) {
 	if st.Degraded {
 		out = append(out, "the last write failed: "+st.Reason)
 	}
-	if st.StuckSince > 0 {
-		out = append(out, fmt.Sprintf("nothing has reached GitLoom since %s, %d rows wait", workWhen(st.StuckSince), st.Pending))
-	}
 	shadow := st.Mode == work.Shadow
+	if st.StuckSince > 0 {
+		stuck := fmt.Sprintf("nothing has reached GitLoom since %s, %d rows wait", workWhen(st.StuckSince), st.Pending)
+		if shadow && st.CopyWaits {
+			notes = append(notes, stuck) // the copy waits for an upgrade anyway
+		} else {
+			out = append(out, stuck)
+		}
+	}
 	if st.CopyWaits {
 		if shadow {
 			notes = append(notes, "this GitLoom is too old to keep work items, so the record is kept here only and its copy waits; update GitLoom")

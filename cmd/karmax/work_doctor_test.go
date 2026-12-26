@@ -7,6 +7,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/work"
+	"github.com/MelloB1989/karmax/internal/work/worktest"
 )
 
 func TestDoctorSaysWhatIsWrongWithWorkItems(t *testing.T) {
@@ -44,6 +48,7 @@ func TestDoctorSaysWhatIsWrongWithWorkItems(t *testing.T) {
 		{"has no secret", map[string]any{"no_approvals": "the webhook has no secret"}, false, true},
 		{"too old", map[string]any{"copy_waits": true}, false, true},
 		{"karmax work install take", map[string]any{"other_install": "abc"}, true, true},
+		{"7 rows wait", map[string]any{"copy_waits": true, "stuck_since": 1700000000, "pending": 7}, false, true},
 		{"disk full", map[string]any{"degraded": true, "reason": "disk full"}, true, true},
 		{"7 rows wait", map[string]any{"stuck_since": 1700000000, "pending": 7}, true, true},
 		{"value too large", map[string]any{"quarantined": 1, "quarantine": []string{"value too large"}}, true, true},
@@ -67,5 +72,66 @@ func TestDoctorSaysWhatIsWrongWithWorkItems(t *testing.T) {
 	srv.Close()
 	if out := doctor(); !strings.Contains(out, "FAIL") {
 		t.Errorf("no daemon: %q", out)
+	}
+}
+
+// In shadow a GitLoom without a state table loses nothing, so neither does an
+// outage before or after it is found to be old.
+func TestDoctorInShadowWithAnOldGitLoom(t *testing.T) {
+	ctx := t.Context()
+	clock := worktest.NewClock()
+	loom := worktest.NewStateServer(t, clock.Now)
+	e := work.New(worktest.Store(t, ":memory:"), work.Options{Mode: work.Shadow, Now: clock.Now, Install: "test-install"})
+	if _, err := e.SetMapping(ctx, work.OwnerKey("github.com", "some-org"), "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	cp := work.NewCopier(e, work.NewStateClient(loom.URL, worktest.StateNamespace, worktest.StateKey))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(e.Status())
+	}))
+	defer srv.Close()
+	t.Setenv("KARMAX_API_URL", srv.URL)
+	t.Setenv("KARMAX_API_TOKEN", "test")
+	t.Setenv("KARMAX_WORK", "shadow")
+
+	const stuck, old = "nothing has reached GitLoom", "too old"
+	for _, step := range []struct {
+		name      string
+		down, old bool
+		verdict   string
+		says, not []string
+	}{
+		{"down", true, true, "FAIL", []string{stuck}, []string{old}},
+		{"down, then old", false, true, "OK", []string{old}, []string{stuck}},
+		{"old, then down", true, true, "OK", []string{old, stuck}, nil},
+		{"old, then down, then old", false, true, "OK", []string{old}, []string{stuck}},
+		{"old, then upgraded", false, false, "OK", nil, []string{old, stuck}},
+	} {
+		loom.Down(step.down)
+		loom.Old(step.old)
+		clock.Add(61 * time.Minute)
+		if _, err := cp.Step(ctx); (err != nil) != step.down {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		var b bytes.Buffer
+		workDoctor(&b)
+		out := b.String()
+		if !strings.HasPrefix(out, "Work items:  "+step.verdict+" (shadow)\n") {
+			t.Errorf("%s: %q", step.name, out)
+		}
+		for _, s := range step.says {
+			if !strings.Contains(out, s) {
+				t.Errorf("%s: %q does not say %q", step.name, out, s)
+			}
+		}
+		for _, s := range step.not {
+			if strings.Contains(out, s) {
+				t.Errorf("%s: %q says %q", step.name, out, s)
+			}
+		}
+	}
+	if s := e.Status(); s.Pending != 0 || len(loom.Rows()) == 0 {
+		t.Errorf("not copied after the upgrade: %+v", s)
 	}
 }
