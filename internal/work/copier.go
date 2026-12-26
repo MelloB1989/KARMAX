@@ -43,6 +43,7 @@ type Copier struct {
 	compareFailures int
 	compareSince    time.Time
 	old             bool
+	why             string // the last error of a Step, for Status
 	// kept: this install's row is in GitLoom, as last seen at checked.
 	kept, blocked bool
 	checked       time.Time
@@ -94,7 +95,12 @@ func (c *Copier) Run(ctx context.Context) {
 // there may be another batch to send now. A comparison that fails is tried
 // again later and does not hold the batch up.
 func (c *Copier) Step(ctx context.Context) (more bool, err error) {
-	defer c.report(ctx)
+	defer func() {
+		if err != nil {
+			c.why = clip(err.Error(), 300)
+		}
+		c.report(ctx)
+	}()
 	now := c.e.o.Now()
 	if now.Before(c.until) && !(c.blocked && c.taking()) {
 		return false, nil
@@ -196,15 +202,24 @@ func (c *Copier) well(ctx context.Context) bool {
 		return false
 	}
 	_, err := get.Get(ctx, markerKey)
-	return err == nil || errors.Is(err, ErrStateMissing)
+	if err == nil || errors.Is(err, ErrStateMissing) {
+		c.old = false
+		return true
+	}
+	return false
 }
 
 // failed decides when to try again after GitLoom did not answer as it should.
 func (c *Copier) failed(err error) error {
 	now := c.e.o.Now()
 	if errors.Is(err, ErrStateOld) {
+		// It answers, so what failed before is over.
+		c.failures, c.compareFailures = 0, 0
 		c.old, c.until, c.compare = true, now.Add(probeOld), time.Time{}
 		return nil
+	}
+	if errors.Is(err, ErrStateConfig) {
+		c.old = false // only a GitLoom with a state table says this
 	}
 	if c.blocked = errors.Is(err, ErrInstall); c.blocked {
 		// Not an outage, and nothing to try: a person has to decide.
@@ -699,6 +714,9 @@ func (c *Copier) report(ctx context.Context) {
 	for _, r := range rows {
 		names = append(names, fmt.Sprintf("%s: %s", r.Key, r.Reason))
 	}
+	if c.old {
+		failing = 0 // rows marked in an earlier outage wait for the upgrade now
+	}
 	// A comparison that fails holds up every row without marking one.
 	if since := c.since.UnixMilli(); c.failures > 0 && (failing == 0 || since < failing) {
 		failing = since
@@ -706,8 +724,12 @@ func (c *Copier) report(ctx context.Context) {
 	if since := c.compareSince.UnixMilli(); c.compareFailures > 0 && (failing == 0 || since < failing) {
 		failing = since
 	}
+	if failing == 0 {
+		c.why = ""
+	}
 	c.e.mu.Lock()
 	defer c.e.mu.Unlock()
+	c.e.status.StuckWhy = c.why
 	c.e.status.ComparePending = c.compare.IsZero() || c.compareFailures > 0
 	c.e.status.Pending, c.e.status.Quarantined, c.e.status.StuckSince = pending, refused, failing/1000
 	c.e.status.Quarantine, c.e.status.CopyWaits = names, c.old
