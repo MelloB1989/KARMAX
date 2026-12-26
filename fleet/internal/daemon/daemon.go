@@ -131,6 +131,8 @@ type Fleet struct {
 	// resendFails counts them).
 	resendFailed map[string]time.Time
 	resendFails  map[string]int
+	// archiveWaits holds back a rotation that failed (rotatewait.go).
+	archiveWaits archiveWaits
 	// outboxAlerted keys the queued messages you were told cannot be sent.
 	outboxAlerted map[string]bool
 	// soonEvery is how often an agent whose task is done is looked at until
@@ -207,7 +209,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		leadBriefTries: leadBriefTries, leadBriefEvery: leadBriefEvery, jobBoardLimit: jobBoardLimit,
 		sudoCheck: sudoCheck, rescueHere: rescueHere, hostRun: HostRun, hostDocker: HostDocker}
 	configureGit(f.gitOptions())
-	f.hostExec = f.rshHost
+	f.hostExec = f.readHost
 	f.cleanLock = cleanLock
 	f.cleanIn, f.cleanHere, f.lastCleanup = f.cleanBox, cleanup.Local, lastCleanupAt(db)
 	for _, name := range append(cfg.WorkerNames(), cfg.Orchestrator.Name, "") {
@@ -451,7 +453,19 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 		f.event(name, "fleet.reachable", "", map[string]string{"host": w.Host, "after": Dur(now.Sub(old.UnreachableSince))})
 	}
 	next, acts = retype(next, acts)
-	done, untyped := f.execute(ctx, name, b, old, next, acts, now)
+	f.archiveWaits.restarted(name, o)
+	var done bool
+	var untyped []string
+	if !rotates(acts) {
+		done, untyped = f.execute(ctx, name, b, old, next, acts, now)
+	} else if !f.archiveWaits.waiting(name, now) {
+		at := time.Now()
+		if done, untyped = f.execute(ctx, name, b, old, next, acts, now); done {
+			f.archiveWaits.clear(name)
+		} else {
+			f.archiveWaits.failed(name, o.Proc, now.Add(time.Since(at).Truncate(time.Second)))
+		}
+	}
 	if len(untyped) > 0 {
 		next.Untyped, next.UntypedFor = untyped, next.SessionID
 	}
@@ -840,11 +854,18 @@ func (f *Fleet) execute(ctx context.Context, name string, b Box, old, next recon
 				return false, nil
 			}
 		case reconcile.ArchiveStray:
+			stray := name + " " + a.Session
+			if f.archiveWaits.waiting(stray, now) {
+				continue
+			}
+			at := time.Now()
 			m, aerr := f.archiveSession(ctx, name, b, old, a.Session, "", reconcile.ReasonStray, now)
 			if aerr != nil {
+				f.archiveWaits.failed(stray, "", now.Add(time.Since(at).Truncate(time.Second)))
 				f.event(name, "fleet.archive_failed", a.Session, map[string]string{"error": aerr.Error(), "reason": a.Reason})
-				continue // a stray is retried next tick; the agent's own decision stands
+				continue // a stray is retried later; the agent's own decision stands
 			}
+			f.archiveWaits.clear(stray)
 			if err = b.StopPID(ctx, a.PID); err == nil && m != nil && f.settle(ctx, name, b, old, a.Session, "", reconcile.ReasonStray, m, now) {
 				err = b.DeleteTranscript(ctx, a.Session)
 			}
@@ -1268,6 +1289,7 @@ func (f *Fleet) enable(name string) {
 		delete(st.Alerted, "disabled")
 	}
 	f.setState(st)
+	f.archiveWaits.clear(name)
 	a := f.worker(name)
 	_ = f.db.UpsertAgent(ledger.Agent{Name: name, Host: a.Host, Account: a.Account, Models: a.Models, Container: a.Container, Enabled: true})
 	f.event(name, "fleet.enable", "", nil)
@@ -1708,6 +1730,7 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 	st.TurnOpen = false           // that turn was the replaced session's
 	st.Model, st.ModelID = "", "" // and so was that model
 	f.setState(st)
+	f.archiveWaits.clear(name)
 	f.event(name, "fleet.restore", m.SessionID, map[string]string{"archive": id, "replaced": cur})
 	return nil
 }
