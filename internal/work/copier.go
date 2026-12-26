@@ -43,6 +43,7 @@ type Copier struct {
 	compareFailures int
 	compareSince    time.Time
 	old             bool
+	why             string // the last error of a Step, for Status
 	// kept: this install's row is in GitLoom, as last seen at checked.
 	kept, blocked bool
 	checked       time.Time
@@ -94,7 +95,12 @@ func (c *Copier) Run(ctx context.Context) {
 // there may be another batch to send now. A comparison that fails is tried
 // again later and does not hold the batch up.
 func (c *Copier) Step(ctx context.Context) (more bool, err error) {
-	defer c.report(ctx)
+	defer func() {
+		if err != nil {
+			c.why = clip(err.Error(), 300)
+		}
+		c.report(ctx)
+	}()
 	now := c.e.o.Now()
 	if now.Before(c.until) && !(c.blocked && c.taking()) {
 		return false, nil
@@ -718,8 +724,12 @@ func (c *Copier) report(ctx context.Context) {
 	if since := c.compareSince.UnixMilli(); c.compareFailures > 0 && (failing == 0 || since < failing) {
 		failing = since
 	}
+	if failing == 0 {
+		c.why = ""
+	}
 	c.e.mu.Lock()
 	defer c.e.mu.Unlock()
+	c.e.status.StuckWhy = c.why
 	c.e.status.ComparePending = c.compare.IsZero() || c.compareFailures > 0
 	c.e.status.Pending, c.e.status.Quarantined, c.e.status.StuckSince = pending, refused, failing/1000
 	c.e.status.Quarantine, c.e.status.CopyWaits = names, c.old

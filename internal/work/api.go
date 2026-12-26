@@ -311,6 +311,8 @@ type Status struct {
 	// set nothing is written here. See TakeInstall.
 	OtherInstall string `json:"other_install,omitempty"`
 	StuckSince   int64  `json:"stuck_since,omitempty"`
+	// StuckWhy is the last error while StuckSince is set, if one is known.
+	StuckWhy string `json:"stuck_why,omitempty"`
 	// CopyWaits: this GitLoom has no /v1/state yet; asked again hourly.
 	CopyWaits bool `json:"copy_waits,omitempty"`
 	// ComparePending: the two sides have yet to be compared since the start,
