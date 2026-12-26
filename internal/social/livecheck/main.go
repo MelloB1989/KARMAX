@@ -92,6 +92,9 @@ var drafts = []string{
 // subject mirrors runtime.subjectOf, which is unexported. Kept in step by the
 // drafts above: if they start failing, the two have drifted.
 func subject(path string) string {
+	if slug, _, ok := memory.PersonOfPath(path); ok {
+		return strings.ReplaceAll(slug, "-", " ")
+	}
 	name := path
 	if i := strings.LastIndexByte(name, '/'); i >= 0 {
 		name = name[i+1:]

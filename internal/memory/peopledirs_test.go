@@ -319,3 +319,21 @@ func TestPathForWithoutAPersonIsUnchanged(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A node of a person's folder is named for the person, not for its file.
+func TestAFolderNodeIsNamedForThePerson(t *testing.T) {
+	if got := graphTitleFor("", "facts/people/omar-haddad/profile.md"); got != "omar haddad (profile)" {
+		t.Fatal(got)
+	}
+	if got := graphTitleFor("", "facts/projects/kite.md"); got != "kite" {
+		t.Fatal(got)
+	}
+	for path, ok := range map[string]bool{
+		"facts/people/omar-haddad/rules.md#x": true, "facts/people/omar.md": false,
+		"facts/people/omar-haddad/notes.md": false, "facts/people/a/b/profile.md": false, "facts/projects/kite/profile.md": false,
+	} {
+		if _, _, got := PersonOfPath(path); got != ok {
+			t.Errorf("PersonOfPath(%q) = %v", path, got)
+		}
+	}
+}

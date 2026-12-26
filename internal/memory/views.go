@@ -713,6 +713,10 @@ func graphTitleFor(title, path string) string {
 	if t := strings.TrimSpace(title); t != "" {
 		return t
 	}
+	if slug, part, ok := PersonOfPath(path); ok {
+		// Every person's folder has a profile.md: the folder says whose.
+		return strings.ReplaceAll(slug, "-", " ") + " (" + part + ")"
+	}
 	name := path
 	if i := strings.LastIndexByte(name, '/'); i >= 0 {
 		name = name[i+1:]
