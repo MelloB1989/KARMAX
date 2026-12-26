@@ -1467,38 +1467,31 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 			zap.String("agent", id))
 	}
 	rt.circlesBeforeLanes()
-	if err := rt.agents.StartAll(ctx); err != nil {
-		rt.log.Error("agent start error", zap.Error(err))
-		rt.publishCritical("", "agent start error", map[string]any{"error": err.Error()})
-	}
-	// What the process before left unread is announced before the lanes are
-	// released (wireHarnessBrains), so a turn they took up waits for it.
-	rt.announceAtStart()
+	rt.startAgents(ctx, func() {
+		rt.startHowtos(ctx)
 
-	rt.startHowtos(ctx)
-
-	// Owned work is driven forward on its own clock, not by whoever happens to
-	// send the next message.
-	rt.startTaskRunner(ctx)
-	rt.tellNoLogin()
-	rt.startParked(ctx)
-	rt.startOneShots(ctx)
-
-	// Now that every agent has its API session, the harness can be given one
-	// to fall back to. Wired before this point, the fallback is nil and a
-	// declined turn — a tripped breaker, an exhausted window, expired auth —
-	// returns an error instead of an answer, which is a silent agent.
-	if rt.harness != nil {
-		rt.wireHarnessBrains()
-	}
-	// A request a turn cannot finish continues as a task (requests.go). Only
-	// with a harness to work tasks; without one, requests run as before.
-	if owner := rt.requestOwner(); owner != nil {
-		for _, a := range rt.agents.List() {
-			a.SetTaskOwner(owner)
+		// Owned work is driven forward on its own clock, not by whoever happens to
+		// send the next message.
+		rt.startTaskRunner(ctx)
+		rt.tellNoLogin()
+		rt.startParked(ctx)
+		rt.startOneShots(ctx)
+	}, func() {
+		// Now that every agent has its API session, the harness can be given one
+		// to fall back to. Wired before this point, the fallback is nil and a
+		// declined turn — a tripped breaker, an exhausted window, expired auth —
+		// returns an error instead of an answer, which is a silent agent.
+		if rt.harness != nil {
+			rt.wireHarnessBrains()
 		}
-	}
-	rt.startRouting(ctx)
+		// A request a turn cannot finish continues as a task (requests.go). Only
+		// with a harness to work tasks; without one, requests run as before.
+		if owner := rt.requestOwner(); owner != nil {
+			for _, a := range rt.agents.List() {
+				a.SetTaskOwner(owner)
+			}
+		}
+	})
 
 	// Start health checks for all agents
 	for _, a := range rt.agents.List() {
@@ -1667,6 +1660,22 @@ func (rt *KarmaxRuntime) transportFallback(c context.Context, prompt string) (st
 		return "", fmt.Errorf("harness returned nothing")
 	}
 	return out, nil
+}
+
+// startAgents starts the agents, then, in this order: announces what the
+// process before left unread, runs then, has wire give the agents their
+// engines, which lets their lanes go, and starts the routers. Announced
+// before the lanes are let go, the unread are waited for by a turn the lanes
+// took up from before.
+func (rt *KarmaxRuntime) startAgents(ctx context.Context, then, wire func()) {
+	if err := rt.agents.StartAll(ctx); err != nil {
+		rt.log.Error("agent start error", zap.Error(err))
+		rt.publishCritical("", "agent start error", map[string]any{"error": err.Error()})
+	}
+	rt.announceAtStart()
+	then()
+	wire()
+	rt.startRouting(ctx)
 }
 
 // startRouting starts the record of work (off unless KARMAX_WORK is set),

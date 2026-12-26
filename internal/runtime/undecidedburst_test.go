@@ -140,11 +140,10 @@ func (b *burst) start(t *testing.T) {
 	b.rt.startAgentRouter(ctx)
 }
 
-// startInOrder is start in the order of KarmaxRuntime.Start: the router's
-// starting point is reserved, then the agents with run_on_start start after
-// late (agent "a"; "b" never starts), what is unread is announced, their
-// harness is wired, which lets their lanes go, then the routers. The agents'
-// router is not running before.
+// startInOrder is start as KarmaxRuntime.Start does it: the router's
+// starting point is reserved, then after late the agents start through
+// startAgents, which Start calls too (agent "a"; "b" never starts). The
+// agents' router is not running before.
 func (b *burst) startInOrder(t *testing.T, late time.Duration) {
 	t.Helper()
 	ctx, end := context.WithCancel(t.Context())
@@ -165,12 +164,11 @@ func (b *burst) startInOrder(t *testing.T, late time.Duration) {
 		}
 	}
 	time.Sleep(late)
-	must(t, b.rt.agents.StartAll(ctx))
-	b.rt.announceAtStart()
-	for _, a := range b.rt.agents.List() {
-		a.SetHarnessBrain(agent.NewHarnessBrain(b.s, "agent:"+a.Def().ID, "orchestrator", nil))
-	}
-	b.rt.startRouting(ctx)
+	b.rt.startAgents(ctx, func() {}, func() {
+		for _, a := range b.rt.agents.List() {
+			a.SetHarnessBrain(agent.NewHarnessBrain(b.s, "agent:"+a.Def().ID, "orchestrator", nil))
+		}
+	})
 }
 
 // deadLetters is how many events the agents' router gave up on.
