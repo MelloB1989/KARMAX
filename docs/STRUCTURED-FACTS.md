@@ -1,7 +1,6 @@
 # Structured facts on KARMAX's side (design, phase 1, no code)
 
-Base 9c6e63c3. GitLoom side: gitloom docs/design/structured-facts.md (gl-next). Builds on agent-05's people folders
-(fleet/agent-05/people-dirs: MemoryEntry.Person/Part, person_slugs/person_aliases/person_unresolved, KARMAX_MEMORY_PEOPLE_DIRS).
+Base 9c6e63c3; GitLoom: docs/design/structured-facts.md (gl-next); on agent-05's people folders (people-dirs @ 3c8f5877).
 Switch name: KARMAX_MEMORY_FACTS is taken (facts.go:51, off|here|told|mark), so this is **KARMAX_MEMORY_FACTCHECK=off|shadow|on**.
 
 ## 1. What each way of saving gives
@@ -20,8 +19,7 @@ event, state: record.go:33 = agent-05's peopledirs.go:62), field (optional), val
   feedback/rule->rule, people/relationship->profile, decision->decision, a dated one->event, else fact); no field.
 - Mail and other source events (reflexhost.go:202-216): no model call there; subject from src.Subject() by register lookup only,
   kind event when dated else fact, no field. They mostly come back undecided/new, as today.
-- Claude sessions: capture (capturemodel.go:129) adds subject_type/kind/field to its JSON; automemory (automemory.go:332) by rule.
-- Loops (loophost.go:771, LoopLog) are logs, not facts: untouched, no record line.
+- Claude sessions: capture (capturemodel.go:129) adds subject_type/kind/field to its JSON; automemory (automemory.go:332) by rule. Loops (LoopLog, loophost.go:771) are logs: untouched.
 - One slug per subject: people through agent-05's register (Named, never a guess, two -> none, first name alone -> no folder).
   Companies and projects: the same tables with a type column (subject_slugs/subject_aliases/subject_unresolved), to be agreed
   with agent-05 rather than doubled. Companies are seeded from people.Companies and the boundaries; projects from repo refs
