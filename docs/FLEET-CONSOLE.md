@@ -169,8 +169,8 @@ thin client of that route. The panel uses only these public routes.
 | `GET /v1/watch` (WebSocket) | `fleetctl console watch [--json]` | the snapshot, then RFC 6902 patches, one JSON object per line |
 | `GET /v1/term/{agent}` (WebSocket) | `fleetctl console term <agent>` | the agent's terminal bytes, raw |
 | `GET /v1/term/{agent}?control=1` (WebSocket) | `fleetctl console attach <agent>` | the held keyboard: one controller, `Ctrl+]` to give it back |
-| `POST /v1/prompt` | `fleetctl prompt <agent> <text…>` | proxied to fleetd's prompt |
-| `POST /v1/rotate` | `fleetctl rotate <agent> [--dry-run]` | proxied to fleetd's rotate |
+| `POST /v1/prompt` | full, console | proxied to fleetd's prompt |
+| `POST /v1/rotate` | full, console | proxied to fleetd's rotate |
 
 `fleetctl console …` reaches the loopback listener over SSH: it reads the client token from the console's
 directory on its host and dials through `ssh <host> -W`, so nothing is opened on the LAN. The host and
@@ -198,15 +198,15 @@ the index written out, not a separate list. To refresh it after a route changes:
 |---|---|---|---|
 | `GET /v1` | full, relay, console, guest | `fleetctl api` | the index of every route and the scopes that may call it |
 | `GET /v1/whoami` | full, relay, console, guest, group, sandbox | `fleetctl whoami` | which scope and name this token has (on the tailnet: your login, device and, for a guest, its lent agents) |
-| `GET /v1/status` | full, relay, console, guest | `fleetctl status`, `ls` | one row per agent (phase, task, idle, model, alerts, quota windows and `week_room_per_day`), plus the orchestrator's quota; a guest's lent agents only. A lead and a guest see that an agent is busy with someone else's task, not which |
+| `GET /v1/status` | full, relay, console, guest, group | `fleetctl status`, `ls` | one row per agent (phase, task, idle, model, alerts, quota windows and `week_room_per_day`), plus the orchestrator's quota; a guest's lent agents only. A lead and a guest see that an agent is busy with someone else's task, not which |
 | `POST /v1/tell` | full, relay, console, sandbox | `fleetctl tell` | deliver a message to a session; to `operator`, a person or a session that assigned a task it is stored in the inbox; `kind` is `report` (default), `question` or `progress` |
 | `POST /v1/ask` | relay, sandbox | `fleetctl ask` | an agent files a question under its task to its assigner and blocks until the answer arrives (`answer`) or `timeout` (default 30m) passes (`timed_out`); it waits for nothing else; while fleetd shuts down it answers 503 (the question stays filed, and is not asked again) |
-| `POST /v1/tasks/{id}/answer` | full, relay, guest | `fleetctl answer` | answer the question the task's agent is blocked on: the text is the output of its ask; with nothing blocked it is a follow-up. An agent (relay) may answer only a task it assigned |
+| `POST /v1/tasks/{id}/answer` | full, relay, guest, group | `fleetctl answer` | answer the question the task's agent is blocked on: the text is the output of its ask; with nothing blocked it is a follow-up. An agent (relay) may answer only a task it assigned |
 | `POST /v1/assign` | full | `fleetctl assign`, `give` | record a task for an agent, and with a brief deliver it; a new task supersedes the agent's old one. A project lead's goes only to a free agent (409), and only under a new task id or its own (403) |
-| `POST /v1/run` | full, guest | `fleetctl run` | pick a free agent (or the one named), record the task with its repo, deliver the brief; 409 with the candidates when none is free (`queue` retries); `model` runs the task on that model, and only agents whose `models` list it are candidates (a guest only among its lent agents) |
+| `POST /v1/run` | full, guest, group | `fleetctl run` | pick a free agent (or the one named), record the task with its repo, deliver the brief; 409 with the candidates when none is free (`queue` retries); `model` runs the task on that model, and only agents whose `models` list it are candidates (a guest only among its lent agents) |
 | `POST /v1/done` | full, guest | `fleetctl done` | close a task (`agent` may be left out when `task` is named); archives and rotates the session unless `keep_session` |
-| `POST /v1/tasks/{id}/followup` | full, guest | `fleetctl followup` | relay more instructions to the agent on an open task (409 when closed) |
-| `POST /v1/tasks/{id}/cancel` | full, guest | `fleetctl cancel` | interrupt the agent, tell it, close the task as `cancelled` (409 when closed) |
+| `POST /v1/tasks/{id}/followup` | full, guest, group | `fleetctl followup` | relay more instructions to the agent on an open task (409 when closed) |
+| `POST /v1/tasks/{id}/cancel` | full, guest, group | `fleetctl cancel` | interrupt the agent, tell it, close the task as `cancelled` (409 when closed) |
 | `POST /v1/tasks/{id}/brief` | full, guest | `fleetctl run --attach` | deliver the brief of a task placed with `attach`, naming its inbox; run it only once the files are in |
 | `PUT /v1/agents/{agent}/files` | full, guest | `fleetctl cp <local>… <agent>[:<dir>]` | a tar stream, unpacked by `tar -x` in the container under `path` (default `/work/inbox`; only under `/work` or `/tmp`); checked entry by entry, never held; 413 over `files.max_bytes`; a guest only on an agent lent to its device that is not at work on someone else's task |
 | `GET /v1/agents/{agent}/files` | full, guest | `fleetctl cp <agent>:<path> [<localdir>]` | a tar stream of `path` (under `/work` or `/tmp`), checked on the way out; a break after the status is sent ends the stream with an `X-Fleet-Error` trailer |
@@ -217,15 +217,15 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/enable` | full | `fleetctl enable` | re-enable an agent disabled for a subscription problem |
 | `POST /v1/restore` | full | `fleetctl restore` | restore an archived session |
 | `GET /v1/inbox` | full, console | `fleetctl inbox` | what agents reported to the operator, or to the session named by `to` (`after=<id>` cursor) |
-| `GET /v1/wait` | full, console, guest, sandbox | `fleetctl wait` | long poll: returns when the agent reports, its task closes, or it stops; with `task` (`agent` then optional) it returns the agent's first report after the task's latest instruction (brief, follow-up), to whomever it was sent, unless `after` is set; with `new=<reader>` (and a task) it returns the oldest message that reader has not been handed and moves their cursor past it, so a repeated wait never returns the same message twice; while fleetd shuts down it answers 503 at once, and `fleetctl wait` tries again when fleetd is back |
+| `GET /v1/wait` | full, console, guest, sandbox, group | `fleetctl wait` | long poll: returns when the agent reports, its task closes, or it stops; with `task` (`agent` then optional) it returns the agent's first report after the task's latest instruction (brief, follow-up), to whomever it was sent, unless `after` is set; with `new=<reader>` (and a task) it returns the oldest message that reader has not been handed and moves their cursor past it, so a repeated wait never returns the same message twice; while fleetd shuts down it answers 503 at once, and `fleetctl wait` tries again when fleetd is back |
 | `GET /v1/guide` | full, console, guest | `fleetctl guide` | the guide to putting the fleet to work (`{"text": …}`), also installed as a skill by `fleetctl skill install` |
 | `GET /v1/events` | full, console, guest | `fleetctl events` | an agent's recorded events; a guest's lent agents' only, without other people's tasks; a project lead's its project's only |
 | `GET /v1/usage` | full, console, guest | `fleetctl usage` | tokens and cost, by agent or model; a guest's lent agents' only, by agent |
 | `GET /v1/history` | full, console | `fleetctl history` | an agent's past tasks; a project lead's its project's only |
-| `GET /v1/quota` | full, console, guest | `fleetctl quota` | each subscription's 5 h and 7 d windows |
+| `GET /v1/quota` | full, console, guest, group | `fleetctl quota` | each subscription's 5 h and 7 d windows |
 | `POST /v1/quota/refresh` | full, console | `fleetctl quota refresh`, Quota tab `r` | fleetd reads every account's live windows now (one token of Haiku by each account's own token; the orchestrator's by this machine's Claude login) and answers when they are in; a refresh within 5 s of the last is that one; an error naming `quota_probe` when it is off in fleet.yaml |
-| `GET /v1/tasks/{id}` | full, console, guest, sandbox | `fleetctl result` | a task with its conversation (brief, reports, follow-ups, oldest first, each with from/to) and the commits on its branch; 404 unknown |
-| `GET /v1/tasks` | full, console, guest | `fleetctl tasks` | tasks, open or all; a guest's own, a project lead's the ones it gave |
+| `GET /v1/tasks/{id}` | full, console, guest, sandbox, group | `fleetctl result` | a task with its conversation (brief, reports, follow-ups, oldest first, each with from/to) and the commits on its branch; 404 unknown |
+| `GET /v1/tasks` | full, console, guest, group | `fleetctl tasks` | tasks, open or all; a guest's own, a project lead's the ones it gave |
 | `GET /v1/activity` | full, console, guest | `fleetctl activity` | event counts per agent in time buckets; a guest's lent agents' only |
 | `GET /v1/today` | full, console | `fleetctl today` | tasks closed and spend since local midnight |
 | `GET /v1/pick` | full, console, guest | `fleetctl pick` | which agent a new task would go to, and why each other was passed over (each candidate with its `week_room_per_day`) |
@@ -257,6 +257,10 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/secrets/{name}/read` | relay | `fleetctl secret exec` | a granted secret's value, for a verified agent, not a sandbox, whose open task is admin work (403 otherwise); the release is logged before the value is opened, and every read and refusal is an event |
 | `GET /v1/access` | full | `fleetctl access` | tagged devices (role, lent agents, last seen) and the devices that asked and are not tagged |
 | `POST /v1/access` | full | `fleetctl access admin`, `lend`, `unlend`, `revoke` | change a device's tag (`op`, `device`, `agents`); only sandbox agents can be lent, and an admin device is never lent to; the new listing |
+| `GET /v1/access/explain` | full | `fleetctl access explain` | What a login may do by its groups, and by which line of `customize.yaml`: `?login=&api=` |
+| `GET /v1/access/check` | full | `fleetctl access check` | Whether `customize.yaml` as fleetd reads it is good |
+| `POST /v1/access/check` | full | `fleetctl access check` | Whether a `customize.yaml` not saved yet is good: `{text}` |
+| `GET /v1/access/log` | full | `fleetctl access log` | Who asked what with a group's rights, allowed or refused: `?login=&n=` |
 | `GET /v1/watch` | full, console, guest | `fleetctl tui` | the TUI's one stream: a long poll (`since`, the last snapshot's `seq`) answered at once when fleetd has another snapshot, else when the next is made, and after 25 s at most; one `fleetapi.Snapshot` (workers with their activity, tasks, events, quota with burn and run-out, today, hosts, fleetd) cut to the caller: a guest sees only its lent agents and its own tasks, a project lead only its project's tasks and the agents at work on them |
 | `GET /v1/term/{worker}` | full, guest | `fleetctl ssh`, `attach` | a WebSocket to the worker's session: `mode` watch (read-only, never resizes it), type (the one keyboard; `held` frame when someone has it, `force=1` for an admin, who turns the holder into a watcher with a `released` frame) or shell (`bash -l` in `/work`); `cols`, `rows`. Terminal bytes are binary frames, `fleetapi.TermFrame` JSON text frames; each session is a `fleet.term` event. A guest only on a lent agent not at work on someone else's task: once it goes on to one, the session ends with an `error` frame |
 | `GET /v1/screens` | full, console, guest | `fleetctl tui` (Screens) | each worker's last `lines` (default 40) with ANSI, for `workers` (a comma list; none is all) the caller may see (as for `peek`): one exec per container, shared for 2 s, at most two per host at once |
@@ -294,12 +298,12 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/repos` | full | `fleetctl repo ls` | each repo under the code root as fleetd's git gate (safegit) sees it: `clean`, `trusted`, `untrusted` (keys only trust lets pass), `changed` since trusted, or `refused`; why, a planted hook, and who trusted it when |
 | `GET /v1/repos/config` | full | `fleetctl repo trust` | every key (`?repo=`) of a repo's git config as the trust prompt shows it, url and credential values hashed, and the `digest` of those lines and the files' bytes; (400) when the config has a key trust never covers |
 | `POST /v1/repos/trust` | full | `fleetctl repo trust` | the operator trusts a repo's git config as they were shown it (`repo`, `from`, `digest`); refused (403) with an agent identity or a session other than the operator's, and (400) when the config changed since it was shown or has a key trust never covers |
-| `GET /v1/projects` | full,console | `fleetctl project ls`, `fleetctl tui` (project view) | the projects with milestone progress (`all=1`: archived too); 501 until projects land |
+| `GET /v1/projects` | full, console, group | `fleetctl project ls`, `fleetctl tui` (project view) | the projects with milestone progress (`all=1`: archived too); 501 until projects land |
 | `POST /v1/projects` | full | `fleetctl project add` | register a project: fleetd starts its lead on the desk and reads its plan |
-| `GET /v1/projects/{id}` | full,console | `fleetctl project show` | one project: milestones, plan tasks, task links |
+| `GET /v1/projects/{id}` | full, console, group | `fleetctl project show` | one project: milestones, plan tasks, task links |
 | `POST /v1/projects/{id}/import` | full | `fleetctl project import` | read the plan file from the base branch now |
-| `GET /v1/diff` | full,console | `fleetctl diff`, `fleetctl tui` (task detail) | a task's diff (a project lead's: its project's tasks only), parsed: its branch against its base, a snapshot (`snapshot=N`) or a commit (`commit=H`: one on the branch past its base, or a snapshot's; any other is 404), `path=` and `stat=1`, with its commits and snapshots. A guest gets 403, even for its own task: a diff is the shared repo's code. Snapshots leave out `snapshots.deny` (secrets: `.env*`, keys, `.ssh/`, ...) and files over `max_file_bytes` |
-| `GET /v1/diff/timeline` | full,console | `fleetctl tui` (task detail) | a task's merge-base, commits and snapshots, oldest first |
+| `GET /v1/diff` | full, console | `fleetctl diff`, `fleetctl tui` (task detail) | a task's diff (a project lead's: its project's tasks only), parsed: its branch against its base, a snapshot (`snapshot=N`) or a commit (`commit=H`: one on the branch past its base, or a snapshot's; any other is 404), `path=` and `stat=1`, with its commits and snapshots. A guest gets 403, even for its own task: a diff is the shared repo's code. Snapshots leave out `snapshots.deny` (secrets: `.env*`, keys, `.ssh/`, ...) and files over `max_file_bytes` |
+| `GET /v1/diff/timeline` | full, console | `fleetctl tui` (task detail) | a task's merge-base, commits and snapshots, oldest first |
 | `POST /v1/projects/{id}/dispatch` | full | `fleetctl project dispatch` | run a ready or parked plan task now; its tries start over |
 | `POST /v1/projects/{id}/close` | full | `fleetctl project close` | body `{"now":true}` closes a done project at once; an empty body arms its grace (`projects.close_grace`). 409 when it is not done or already closed |
 | `POST /v1/projects/{id}/reopen` | full | `fleetctl project reopen` | a closed project active again, its lead resumed in its kept conversation when it can be, else a fresh lead; `note` says which |
@@ -307,24 +311,24 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> ls` | the project's skills library (`[]skills.Skill`) for the operator's side. Leads are desk sessions with the operator's key, so they count as the operator; the rule that keeps one project's lead out of another's library applies once leads have keys of their own (future work) |
 | `POST /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> add <dir>` | body: one skill as a gzipped tar under its name; swapped in whole for one of that name; the fleet's and the image's skill names are refused |
 | `DELETE /v1/projects/{id}/skills/{name}` | full | `fleetctl skills lib <id> rm <name>` | take a skill out of the library |
-| `GET /v1/threads` | full,relay,console | `fleetctl threads` | messages between agents with their metadata, by `project`, `task`, `agent`, `kind`, `thread`, `after`; an agent reads only the messages it sent or was sent |
-| `POST /v1/threads` | full,relay | `fleetctl tell` | a message to another agent or plan task; an agent sends as itself |
-| `POST /v1/block` | full,relay | `fleetctl block` | the agent's task waits on another; the other agent is told |
-| `POST /v1/park` | full,relay | `fleetctl park` | the agent parks its blocked task with a handoff; its slot frees |
-| `GET /v1/jobs` | full,console,relay | `fleetctl jobs` | compute jobs and build host load (`fleetapi.JobBoard`) |
-| `POST /v1/jobs` | full,relay | `fleetctl job run` | a compute job on a build host |
-| `GET /v1/jobs/{id}` | full,console,relay | `fleetctl job` | one job |
-| `POST /v1/jobs/{id}/cancel` | full,relay | `fleetctl job cancel` | stop a job and clean up after it |
-| `GET /v1/jobs/{id}/log` | full,console,relay | `fleetctl job log`, `fleetctl job run` | a job's log from byte `after`; an agent reads only its own jobs' and, as a project's lead, its project's |
-| `GET /v1/artifacts` | full,console | `fleetctl artifacts` | artifacts by `project` and `task` |
-| `POST /v1/artifacts` | full,relay | `fleetctl artifacts add` | a file a verified agent uploads for its task (multipart `file`, `kind`) |
-| `GET /v1/merges` | full,console | `fleetctl merge ls` | the merge queue and its gates (`open=1`: open only) |
+| `GET /v1/threads` | full, relay, console | `fleetctl threads` | messages between agents with their metadata, by `project`, `task`, `agent`, `kind`, `thread`, `after`; an agent reads only the messages it sent or was sent |
+| `POST /v1/threads` | full, relay | `fleetctl tell` | a message to another agent or plan task; an agent sends as itself |
+| `POST /v1/block` | full, relay | `fleetctl block` | the agent's task waits on another; the other agent is told |
+| `POST /v1/park` | full, relay | `fleetctl park` | the agent parks its blocked task with a handoff; its slot frees |
+| `GET /v1/jobs` | full, console, relay | `fleetctl jobs` | compute jobs and build host load (`fleetapi.JobBoard`) |
+| `POST /v1/jobs` | full, relay | `fleetctl job run` | a compute job on a build host |
+| `GET /v1/jobs/{id}` | full, console, relay | `fleetctl job` | one job |
+| `POST /v1/jobs/{id}/cancel` | full, relay | `fleetctl job cancel` | stop a job and clean up after it |
+| `GET /v1/jobs/{id}/log` | full, console, relay | `fleetctl job log`, `fleetctl job run` | a job's log from byte `after`; an agent reads only its own jobs' and, as a project's lead, its project's |
+| `GET /v1/artifacts` | full, console | `fleetctl artifacts` | artifacts by `project` and `task` |
+| `POST /v1/artifacts` | full, relay | `fleetctl artifacts add` | a file a verified agent uploads for its task (multipart `file`, `kind`) |
+| `GET /v1/merges` | full, console | `fleetctl merge ls` | the merge queue and its gates (`open=1`: open only) |
 | `POST /v1/merges` | full | `fleetctl merge` | queue a task's branch, or merge it once every gate passed |
 | `POST /v1/merges/cancel` | full | `fleetctl merge cancel` | end an open merge: its checks, its approval, its worktrees and its ref |
 | `GET /v1/views` | full | `fleetctl tui` (project view) | a project's custom views |
 | `GET /v1/views/{project}/{name}/data` | full | `fleetctl tui` (project view) | a view's sources as fleetd last ran or read them; commands run on fleetd's machine |
-| `GET /v1/views/file` | full,console,guest | `fleetctl tui` (project view) | a view's `file:` source (`project=`, `path=`), read from the project's repo or, with an `@artifacts/` prefix, its artifacts dir; no `..`, no symlinks out, regular files only, 1 MiB at most. A guest only for a project its lent agents work on |
-| `POST /v1/views/run` | full,console,guest | `fleetctl tui` (project view) | a view's command, run on fleetd's machine in the project's repo dir only once the operator approved its hash (argv plus the repo files it runs); a new or changed one files a `view` approval and waits. Scrubbed env, 10s timeout (60s max), 256 KiB of output. A guest reads approved output for a lent project and never asks |
+| `GET /v1/views/file` | full, console, guest | `fleetctl tui` (project view) | a view's `file:` source (`project=`, `path=`), read from the project's repo or, with an `@artifacts/` prefix, its artifacts dir; no `..`, no symlinks out, regular files only, 1 MiB at most. A guest only for a project its lent agents work on |
+| `POST /v1/views/run` | full, console, guest | `fleetctl tui` (project view) | a view's command, run on fleetd's machine in the project's repo dir only once the operator approved its hash (argv plus the repo files it runs); a new or changed one files a `view` approval and waits. Scrubbed env, 10s timeout (60s max), 256 KiB of output. A guest reads approved output for a lent project and never asks |
 <!-- routes:end -->
 
 `guest` is a device on the tailnet tagged guest (`fleetctl access lend`; no token: Tailscale says which device calls). A guest uses only the sandbox agents lent to its device, runs tasks as its login, at most `tailnet.guest_open` open at once, and the task routes answer it only for its own tasks (403 otherwise); `wait` needs `task`, and `done` closes by task alone. A device tagged admin has `full`; an untagged device is refused, and its request is listed in `fleetctl access` as a knock.

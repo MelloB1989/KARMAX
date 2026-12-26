@@ -3,9 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
-	"net/http"
 	"os"
 	"reflect"
 	"slices"
@@ -27,12 +27,22 @@ type Grant struct {
 	custom.Group
 }
 
+// BrokenGrace is how long the last good groups hold once the file broke.
+const BrokenGrace = 10 * time.Minute
+
 // Groups are customize.yaml's groups, as the file says now. A file that is
-// broken or cannot be read is no groups, until it is good again: nobody keeps
-// a right on the word of a file that is no longer there.
+// gone, empty or cannot be read is no groups. One that is broken (it does not
+// parse, or fails a check) is refused and the last good one stays, for a typo
+// must not lock everybody out; but a right taken away must not live on through
+// that typo either: who no longer stands in the broken text has none at once,
+// and after BrokenGrace nobody has, until it is good again.
 type Groups struct {
 	Path string
 	Log  func(format string, args ...any)
+	// Fits, when set, is what of a file that parses does not fit the fleet.
+	Fits func(custom.Config) error
+	// Tell, when set, is called with what Log says of a file that broke, or is good again.
+	Tell func(text string)
 	// Moved is called when the groups changed, once what they are now can be read.
 	Moved func()
 	// CheckUser, when set, is why no session may run as an OS user. A group has
@@ -43,10 +53,15 @@ type Groups struct {
 	seen    bool
 	last    string // the file as last read, or why it could not be
 	bad     bool
-	file    map[string]custom.Group // what a good file says
+	broke   time.Time               // when it broke
+	why     string                  // what is wrong with it
+	over    bool                    // BrokenGrace is over
+	good    custom.Config           // the last good file
+	file    map[string]custom.Group // what counts of it
 	groups  map[string]custom.Group // those of them that may be used
 	users   map[string]error        // each user's last check
 	checked int                     // counts the checks started, for the last to win
+	clock   func() time.Time        // time.Now; the tests' own
 }
 
 // usersEvery is how often the groups' users are checked again.
@@ -72,10 +87,10 @@ func (g *Groups) Run(ctx context.Context) {
 	}
 }
 
-// now is the groups the file has, read again only when its bytes changed.
+// now is the groups that count, the file read again only when its bytes changed.
 func (g *Groups) now() map[string]custom.Group {
 	b, err := os.ReadFile(g.Path)
-	is := "file:" + string(b)
+	is, broken := "file:"+string(b), error(nil)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		is, b, err = "absent", nil, nil
@@ -83,32 +98,140 @@ func (g *Groups) now() map[string]custom.Group {
 		is = "error:" + err.Error()
 	}
 	g.mu.Lock()
-	if g.seen && g.last == is {
+	clock := g.clock
+	if clock == nil {
+		clock = time.Now
+	}
+	ends := g.bad && !g.over && clock().Sub(g.broke) >= BrokenGrace
+	if g.seen && g.last == is && !ends {
 		defer g.mu.Unlock()
 		return g.groups
 	}
 	first := !g.seen
-	g.seen, g.last = true, is
-	var c custom.Config
-	if err == nil {
-		c, err = custom.Parse(g.Path, b)
-	}
 	was := g.bad
-	g.bad, g.file = err != nil, c.Groups
+	var said string
+	switch {
+	case ends && g.last == is:
+		g.over, g.file = true, nil
+		said = fmt.Sprintf("customize.yaml has been broken for %s: no group has access until this is fixed (fleetctl access check): %s", BrokenGrace, g.why)
+	case err != nil:
+		g.good, g.file, g.bad, g.over, g.broke, g.why = custom.Config{}, nil, true, true, clock(), err.Error()
+		said = "no group has access until this is fixed (fleetctl access check): " + g.why
+	default:
+		var c custom.Config
+		c, broken = g.parse(b)
+		if broken == nil {
+			g.good, g.file, g.bad, g.over, g.why = c, c.Groups, false, false, ""
+			if was {
+				said = g.Path + " is good again: its groups have their access"
+			}
+			break
+		}
+		if !was {
+			g.broke, g.over = clock(), first // after a start there is no last good one
+		}
+		g.bad, g.why = true, broken.Error()
+		g.over = g.over || ends
+		if g.over {
+			g.file = nil
+			said = "no group has access until this is fixed (fleetctl access check): " + g.why
+		} else {
+			g.file = stillNamed(g.good.Groups, string(b))
+			said = fmt.Sprintf("this change is refused, and the last good groups hold until %s, but for whoever is no longer named in it; then no group has access until it is fixed (fleetctl access check): %s",
+				g.broke.Add(BrokenGrace).Format("15:04:05"), g.why)
+		}
+	}
+	g.seen, g.last = true, is
 	g.checkUsers()
 	groups := g.usable()
 	g.mu.Unlock()
-	switch {
-	case g.Log == nil:
-	case err != nil:
-		g.Log("no group has access until this is fixed (fleetd -check): %v", err)
-	case was:
-		g.Log("%s is good again: its groups have their access", g.Path)
+	if said != "" {
+		if g.Log != nil {
+			g.Log("%s", said)
+		}
+		if g.Tell != nil {
+			g.Tell(said)
+		}
 	}
 	if !first && g.Moved != nil {
 		g.Moved()
 	}
 	return groups
+}
+
+// parse is a file's text, with every check that there is.
+func (g *Groups) parse(b []byte) (custom.Config, error) {
+	c, err := custom.Parse(g.Path, b)
+	if err == nil && g.Fits != nil {
+		if err = g.Fits(c); err != nil {
+			err = fmt.Errorf("%s: %w", g.Path, err)
+		}
+	}
+	return c, err
+}
+
+// check is what is wrong with a text, were it the file's.
+func (g *Groups) check(text string) error { _, err := g.parse([]byte(text)); return err }
+
+// Warning is what an admin must know of a broken file, "" while it is good.
+func (g *Groups) Warning() string {
+	if g == nil {
+		return ""
+	}
+	g.now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	clock := g.clock
+	if clock == nil {
+		clock = time.Now
+	}
+	switch {
+	case !g.bad:
+		return ""
+	case g.over:
+		return "customize.yaml is broken and no group has access until it is fixed: " + g.why
+	}
+	return fmt.Sprintf("customize.yaml is broken: the last good groups hold for %s more, then no group has access: %s",
+		max(0, BrokenGrace-clock().Sub(g.broke)).Round(time.Second), g.why)
+}
+
+// Config is the file as it counts now: its groups are those that have rights.
+func (g *Groups) Config() custom.Config {
+	groups := g.now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	c := g.good
+	c.Groups = groups
+	return c
+}
+
+// stillNamed is groups without the people and devices that a broken file no
+// longer names, comments not counted.
+func stillNamed(groups map[string]custom.Group, text string) map[string]custom.Group {
+	named := map[string]bool{}
+	for l := range strings.Lines(text) {
+		if i := strings.IndexByte(l, '#'); i >= 0 {
+			l = l[:i] // a # in quotes too: a login has none
+		}
+		for _, w := range strings.FieldsFunc(l, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r > 127 || strings.ContainsRune("@.+-_%=~", r))
+		}) {
+			named[strings.ToLower(w)] = true
+		}
+	}
+	gone := func(s string) bool { return !named[strings.ToLower(s)] }
+	out := map[string]custom.Group{}
+	for name, gr := range groups {
+		gr.Logins = slices.DeleteFunc(slices.Clone(gr.Logins), gone)
+		gr.Devices = slices.DeleteFunc(slices.Clone(gr.Devices), gone)
+		if gr.Domain != "" && gone(gr.Domain) {
+			gr.Domain = ""
+		}
+		if len(gr.Logins)+len(gr.Devices) > 0 || gr.Domain != "" {
+			out[name] = gr
+		}
+	}
+	return out
 }
 
 // usable sets and returns the groups that may be used. g.mu is held.
@@ -238,17 +361,21 @@ func (g *Groups) endOrphans(ctx context.Context, d ChatDesk, since map[string]ti
 // isIn says a login, or the device by its StableID, is in gr.
 func isIn(gr custom.Group, login, device string) bool {
 	return slices.ContainsFunc(gr.Logins, func(l string) bool { return strings.EqualFold(l, login) }) ||
-		device != "" && slices.Contains(gr.Devices, device)
+		device != "" && slices.Contains(gr.Devices, device) || custom.OfDomain(login, gr.Domain)
 }
 
-// Of is the groups w is in, by name: by login, or by the device's StableID;
-// never by a device's name.
+// Of is the groups w is in, by name: by login or its domain, or by the
+// device's StableID; never by a device's name. A device shared from another
+// tailnet is of no domain: that tailnet's admins, not this one's, say whose it is.
 func (g *Groups) Of(w tailnet.Who) []Grant {
 	if g == nil || w.Login == "" {
 		return nil
 	}
 	var out []Grant
 	for name, gr := range g.now() {
+		if w.Shared {
+			gr.Domain = ""
+		}
 		if isIn(gr, w.Login, w.StableID) {
 			out = append(out, Grant{Name: name, Group: gr})
 		}
@@ -263,10 +390,4 @@ func grantsOf(groups []*Groups, w tailnet.Who) []Grant {
 		out = append(out, g.Of(w)...)
 	}
 	return out
-}
-
-// memberPath is what a group lets a device with no tag reach: whoami and the
-// chat API. For all else it is a device with no tag.
-func memberPath(r *http.Request) bool {
-	return r.URL.Path == "/v1/whoami" && r.Method == http.MethodGet || chatPath(r)
 }

@@ -115,5 +115,5 @@ func (h *host) refuse(r *http.Request, wh tailnet.Who) error {
 }
 
 func chatPath(r *http.Request) bool {
-	return r.URL.Path == fleetapi.PathChat || strings.HasPrefix(r.URL.Path, fleetapi.PathChat+"/")
+	return r.URL.Path == fleetapi.PathChat || strings.HasPrefix(r.URL.Path, fleetapi.PathChat+"/") || r.URL.Path == fleetapi.PathChatProfiles
 }

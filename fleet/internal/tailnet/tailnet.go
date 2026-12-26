@@ -25,6 +25,8 @@ type Who struct {
 	// StableID is the node's Tailscale id, which a rename does not change:
 	// what a device tag binds.
 	StableID string `json:"stable_id"`
+	// Shared is a machine of another tailnet, shared into this one.
+	Shared bool `json:"shared,omitempty"`
 }
 
 // ErrNotPeer is an address tailscaled does not know: not a tailnet peer.
@@ -102,6 +104,7 @@ func (l *Local) WhoIs(ctx context.Context, addr string) (Who, error) {
 			Name     string
 			StableID string
 			Tags     []string
+			Sharer   int64 // who shared it into this tailnet, for another tailnet's
 		}
 		UserProfile struct{ LoginName, DisplayName string }
 	}
@@ -109,7 +112,7 @@ func (l *Local) WhoIs(ctx context.Context, addr string) (Who, error) {
 		return Who{}, fmt.Errorf("tailscaled whois %s: %w", ip, err)
 	}
 	w := Who{Login: r.UserProfile.LoginName, Name: r.UserProfile.DisplayName, Node: strings.TrimSuffix(r.Node.Name, "."),
-		StableID: r.Node.StableID}
+		StableID: r.Node.StableID, Shared: r.Node.Sharer != 0}
 	// A tagged device belongs to no person ("tagged-devices"): a subnet
 	// router or a server, whose traffic may be anyone's.
 	if len(r.Node.Tags) > 0 {

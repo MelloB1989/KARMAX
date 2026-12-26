@@ -73,6 +73,9 @@ func main() {
 				log.Fatalf("groups.%s: %v", name, err)
 			}
 		}
+		if err := c.Fits(daemon.AgentsOf(cfg)); err != nil {
+			log.Fatalf("%s: %v", customFile(*cfgPath), err)
+		}
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
 	}
@@ -303,6 +306,20 @@ func run(cfgPath string, once bool) error {
 		}
 		ops = server.WithFiles(ops, server.HostFiles(fm), lan)
 	}
+	var groups *server.Groups
+	if cfg.Tailnet != nil {
+		fits := daemon.AgentsOf(cfg)
+		groups = &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
+			Fits: func(c custom.Config) error {
+				for name, g := range c.Groups {
+					if err := daemon.GroupUserIsNoLead(cfg, g.User); err != nil {
+						return fmt.Errorf("groups.%s: %w", name, err)
+					}
+				}
+				return c.Fits(fits)
+			}}
+		ops = server.WithAccess(ops, groups)
+	}
 	tokens.Leads = f.LeadProject // each project lead's own token (lead.go)
 	tokens.RightsChanged = f.RightsChanged
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
@@ -345,7 +362,6 @@ func run(cfgPath string, once bool) error {
 		}
 		log.Print(localAPILine(t.Socket, lapi.Where()))
 		// The chat API's groups, read again when their file changes.
-		groups := &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser}
 		go groups.Run(ctx)
 		if dk != nil {
 			go groups.EndOrphans(ctx, dk)
@@ -361,7 +377,7 @@ func run(cfgPath string, once bool) error {
 			c, err := custom.Load(customFile(cfgPath))
 			return c.Client, err
 		}
-		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self)), "tailnet api",
+		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self), server.WithLog(f.AccessUsed)), "tailnet api",
 			net.ListenConfig{Control: tailnetBind(t.Socket)})
 	}
 

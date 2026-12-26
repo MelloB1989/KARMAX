@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -82,6 +83,13 @@ func (c chatRights) says() (groups, access string) {
 	for _, a := range custom.Accesses {
 		if c.has(a) {
 			may = append(may, string(a))
+		}
+	}
+	for _, api := range allow.Names(false) {
+		if slices.ContainsFunc(c.groups, func(g Grant) bool {
+			return slices.ContainsFunc(g.Allow, func(r allow.Rule) bool { return r.API == api })
+		}) {
+			may = append(may, api)
 		}
 	}
 	return strings.Join(names, ","), strings.Join(may, ",")

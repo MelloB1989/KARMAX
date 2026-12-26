@@ -13,6 +13,9 @@ const (
 	// ChatMaxWait) for the first; POST ChatSend there writes to it.
 	PathChat         = "/v1/chat/sessions"
 	PathChatMessages = "/messages"
+	// PathChatProfiles: GET is the kinds of chat with a fleet agent the caller
+	// may start (ChatProfiles).
+	PathChatProfiles = "/v1/chat/profiles"
 )
 
 const (

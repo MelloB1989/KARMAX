@@ -1,0 +1,249 @@
+package custom
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/allow"
+)
+
+// Profile is a kind of chat with a fleet agent: which agents take it, what
+// they are told and what Claude Code may use there.
+type Profile struct {
+	About  string   `yaml:"about,omitempty"`
+	Agents []string `yaml:"agents"`
+	// Trusted lets the profile name agents that are not sandboxes.
+	Trusted bool `yaml:"trusted,omitempty"`
+	// Brief is the agent's instruction: a file beside customize.yaml.
+	Brief string   `yaml:"brief,omitempty"`
+	Model string   `yaml:"model,omitempty"`
+	Repos []string `yaml:"repos,omitempty"` // under the code directory
+	// Tools is what Claude Code may use; DefaultTools when it is not set.
+	Tools []string `yaml:"tools,omitempty"`
+	// Idle is how long after its last word a chat is ended; DefaultIdle.
+	Idle string `yaml:"idle,omitempty"`
+	// Slots is how many chats of the profile may be at work at once on each
+	// of its agents, beside the agent's own work; 1 when it is not set.
+	Slots int `yaml:"slots,omitempty"`
+}
+
+// Folder is a folder of files served read-only.
+type Folder struct {
+	Dir  string `yaml:"dir"`  // beside customize.yaml
+	Path string `yaml:"path"` // where it is served: /tool
+}
+
+// DefaultTools only read.
+var DefaultTools = []string{"Read", "Grep", "Glob"}
+
+// ChatTools are the tools a profile can give.
+var ChatTools = []string{"Read", "Grep", "Glob", "WebSearch", "WebFetch", "Bash", "Edit", "Write"}
+
+const (
+	DefaultIdle = 12 * time.Hour
+	MaxBrief    = 64 << 10 // bytes of a brief
+	maxSlots    = 8
+)
+
+var (
+	plainName  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
+	plainModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	plainRepo  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`)
+	servedPath = regexp.MustCompile(`^/[a-z0-9][a-z0-9_-]*$`)
+)
+
+// taken are the first parts of fleetd's own paths.
+var taken = []string{"/v1", "/dl", "/healthz", "/install", "/desk"}
+
+// ToolsOf, IdleOf and SlotsOf are a profile's settings with their defaults.
+func (p Profile) ToolsOf() []string {
+	if p.Tools == nil {
+		return DefaultTools
+	}
+	return p.Tools
+}
+
+func (p Profile) IdleOf() time.Duration {
+	if d, err := time.ParseDuration(p.Idle); err == nil && d > 0 {
+		return d
+	}
+	return DefaultIdle
+}
+
+func (p Profile) SlotsOf() int { return max(p.Slots, 1) }
+
+// named is what an entry names that the file does not have.
+func (c Config) named(r allow.Rule) (errs []error) {
+	for _, p := range r.Profiles {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(c.Profiles)), func(n string) bool { return allow.Has([]string{p}, n) }) {
+			errs = append(errs, fmt.Errorf("profiles: there is no profile %q", p))
+		}
+	}
+	for _, f := range r.Files {
+		if _, ok := c.Files[f]; !ok {
+			errs = append(errs, fmt.Errorf("files: there is no folder %q", f))
+		}
+	}
+	return errs
+}
+
+func (c Config) checkProfiles(dir string) (errs []error) {
+	for _, name := range slices.Sorted(maps.Keys(c.Profiles)) {
+		p, at := c.Profiles[name], "profiles."+name
+		bad := func(key, format string, a ...any) {
+			errs = append(errs, fmt.Errorf("%sprofiles.%s: %s", c.line(at+"."+key), name, fmt.Sprintf(format, a...)))
+		}
+		if !plainName.MatchString(name) {
+			bad("", "a profile's name is lowercase letters, digits, - and _")
+		}
+		for _, k := range []string{"agents", "repos", "tools"} {
+			if c.written(at+"."+k) && !c.written(at+"."+k+".0") {
+				bad(k, "%s is empty", k)
+			}
+		}
+		if len(p.Agents) == 0 && !c.written(at+".agents") {
+			bad("agents", "no agents")
+		}
+		if c.written(at+".model") && !plainModel.MatchString(p.Model) {
+			bad("model", "model %q: want a model's name or alias", p.Model)
+		}
+		for _, r := range p.Repos {
+			if !plainRepo.MatchString(r) || strings.Contains(r, "..") {
+				bad("repos", "repo %q: want a relative path of plain names under the code directory", r)
+			}
+		}
+		for _, t := range p.Tools {
+			if !slices.Contains(ChatTools, t) {
+				bad("tools", "tool %q: want some of %s", t, strings.Join(ChatTools, ", "))
+			}
+		}
+		if c.written(at + ".idle") {
+			if d, err := time.ParseDuration(p.Idle); err != nil || d < time.Minute {
+				bad("idle", "idle %q: want a duration of a minute or more, like 12h", p.Idle)
+			}
+		}
+		if c.written(at+".slots") && (p.Slots < 1 || p.Slots > maxSlots) {
+			bad("slots", "slots: want 1 to %d", maxSlots)
+		}
+		if c.written(at + ".brief") {
+			if _, err := ReadBrief(dir, p.Brief); err != nil {
+				bad("brief", "brief: %v", err)
+			}
+		}
+	}
+	return errs
+}
+
+func (c Config) checkFiles(dir string) (errs []error) {
+	paths := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(c.Files)) {
+		f, at := c.Files[name], "files."+name
+		bad := func(key, format string, a ...any) {
+			errs = append(errs, fmt.Errorf("%sfiles.%s: %s", c.line(at+"."+key), name, fmt.Sprintf(format, a...)))
+		}
+		if !plainName.MatchString(name) {
+			bad("", "a folder's name is lowercase letters, digits, - and _")
+		}
+		if !servedPath.MatchString(f.Path) || slices.Contains(taken, f.Path) {
+			bad("path", "path %q: want one plain name like /tool that is not fleetd's own", f.Path)
+		} else if other := paths[f.Path]; other != "" {
+			bad("path", "path %q is %s's already", f.Path, other)
+		}
+		paths[f.Path] = name
+		if err := beside(f.Dir); err != nil {
+			bad("dir", "dir %q: %v", f.Dir, err)
+		} else if fi, err := os.Lstat(filepath.Join(dir, f.Dir)); err != nil || !fi.IsDir() {
+			bad("dir", "dir %q: there is no such folder beside customize.yaml", f.Dir)
+		}
+	}
+	return errs
+}
+
+// beside is what is wrong with the name of a thing beside customize.yaml.
+func beside(name string) error {
+	if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") || strings.ContainsAny(name, `/\`) {
+		return errors.New("want the plain name of something beside customize.yaml")
+	}
+	return nil
+}
+
+// ReadBrief is a profile's instruction, from beside customize.yaml. It is no
+// link, so that nobody who may write there makes a chat say another file.
+func ReadBrief(dir, name string) (string, error) {
+	if name == "" {
+		return "", nil
+	}
+	if err := beside(name); err != nil {
+		return "", fmt.Errorf("%q: %w", name, err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if fi, err := root.Lstat(name); err != nil || !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%q: there is no such file beside customize.yaml", name)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, MaxBrief+1))
+	switch {
+	case err != nil:
+		return "", err
+	case len(b) > MaxBrief:
+		return "", fmt.Errorf("%q: over %d bytes", name, MaxBrief)
+	case strings.TrimSpace(string(b)) == "":
+		return "", fmt.Errorf("%q is empty", name)
+	}
+	return string(b), nil
+}
+
+// Fleet is what fleet.yaml says that customize.yaml depends on.
+type Fleet interface {
+	// SandboxAgent says an agent is in fleet.yaml, and whether it is a sandbox.
+	SandboxAgent(name string) (known, sandbox bool)
+}
+
+// Fits is what of c does not fit the fleet: an agent it has not, or one that
+// is no sandbox where the file does not say trusted: true.
+func (c Config) Fits(f Fleet) error {
+	var errs []error
+	look := func(at, key, agent string, trusted bool) {
+		known, sandbox := f.SandboxAgent(agent)
+		switch {
+		case !known:
+			errs = append(errs, fmt.Errorf("%s%s: there is no agent %q in fleet.yaml", c.line(at+"."+key), at, agent))
+		case !sandbox && !trusted:
+			errs = append(errs, fmt.Errorf("%s%s: %s is no sandbox (fleet.yaml sandbox: true), so it can hold the operator's code and accounts; to use it all the same, write trusted: true there", c.line(at+"."+key), at, agent))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Profiles)) {
+		for _, a := range c.Profiles[name].Agents {
+			look("profiles."+name, "agents", a, c.Profiles[name].Trusted)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Groups)) {
+		for i, r := range c.Groups[name].Allow {
+			if r.API != allow.TasksRun {
+				continue
+			}
+			for _, a := range r.Agents {
+				if !strings.ContainsAny(a, `*?[\`) { // a pattern is only ever its sandboxes, unless trusted
+					look(fmt.Sprintf("groups.%s.allow.%d", name, i), "agents", a, r.Trusted)
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
+}

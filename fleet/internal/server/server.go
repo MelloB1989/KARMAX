@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/filexfer"
@@ -264,6 +265,76 @@ func unanswered(v any, err error) bool {
 	return err != nil
 }
 
+// answer writes what a handler returned, with the status its error stands for.
+func answer(w http.ResponseWriter, v any, err error) {
+	if _, done := v.(streamed); done && err == nil {
+		return // the handler wrote the response itself
+	}
+	var held *daemon.Held
+	if errors.As(err, &held) { // taken, to be delivered later: not a failure
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "queued": true, "why": held.Error()})
+		return
+	}
+	if err != nil {
+		code := http.StatusInternalServerError
+		if be, ok := err.(badRequest); ok {
+			code, err = http.StatusBadRequest, be.error
+		}
+		if errors.Is(err, daemon.ErrNoTask) || errors.Is(err, ledger.ErrNoSecret) || errors.Is(err, daemon.ErrNoGrant) {
+			err = notFound{err}
+		}
+		if errors.Is(err, daemon.ErrForbidden) {
+			err = forbidden{err}
+		}
+		if errors.Is(err, daemon.ErrBadInput) {
+			code = http.StatusBadRequest
+		}
+		if errors.Is(err, daemon.ErrRefused) {
+			code = http.StatusForbidden
+		}
+		if errors.Is(err, daemon.ErrMemoryOff) || errors.Is(err, errNotBuilt) {
+			code = http.StatusNotImplemented
+		}
+		if errors.Is(err, daemon.ErrGone) {
+			code = http.StatusGone
+		}
+		if errors.Is(err, errDraining) {
+			code = http.StatusServiceUnavailable
+		}
+		if ue, ok := err.(unauthorized); ok {
+			code, err = http.StatusUnauthorized, ue.error
+		}
+		if te, ok := err.(tooMany); ok {
+			code, err = http.StatusTooManyRequests, te.error
+		}
+		if _, big := err.(tooLarge); big || errors.Is(err, filexfer.ErrTooLarge) {
+			code = http.StatusRequestEntityTooLarge
+		}
+		if errors.Is(err, daemon.ErrConflict) {
+			code = http.StatusConflict
+			var nf *daemon.NoFreeAgent
+			if errors.As(err, &nf) { // say why each agent was passed over
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(code)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error(), "candidates": nf.Candidates})
+				return
+			}
+		}
+		if ne, ok := err.(notFound); ok {
+			code, err = http.StatusNotFound, ne.error
+		}
+		if fe, ok := err.(forbidden); ok {
+			code, err = http.StatusForbidden, fe.error
+		}
+		writeErr(w, code, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
 func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan struct{}) http.Handler {
 	mux := http.NewServeMux()
 	// long is a handler that holds its request open: fleetd draining cuts it
@@ -289,8 +360,14 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	started := time.Now()
 	var index []Route
 	may := map[scope][]string{}
+	inGroups := memberRoutes(ops)
 	route := func(pattern string, h func(w http.ResponseWriter, r *http.Request) (any, error), allowed ...scope) {
 		allowed = withSandboxScope(pattern, allowed)
+		tagged := slices.Contains(allowed, guest) // a guest device may ask this by its tag
+		forMember := inGroups[pattern]
+		if forMember != nil && allow.InTable(pattern) {
+			allowed = and(allowed, member)
+		}
 		names := make([]string, len(allowed))
 		for i, a := range allowed {
 			names[i] = string(a)
@@ -337,6 +414,23 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				}
 				s = full
 			}
+			if forMember != nil && (s == member || s == guest) {
+				c := callerOf(r)
+				given := c.given(pattern)
+				if s == member && !given { // its groups have not this one
+					writeErr(w, http.StatusForbidden, c.refuses(strings.Join(allow.For(pattern), " or "), ""))
+					return
+				}
+				if given {
+					var own func(http.ResponseWriter, *http.Request) (any, error)
+					if s == guest && tagged {
+						own = h
+					}
+					v, err := asMember(forMember, own)(w, r.WithContext(context.WithValue(r.Context(), scopeKey{}, s)))
+					answer(w, v, err)
+					return
+				}
+			}
 			if !slices.Contains(allowed, s) {
 				who := fmt.Sprintf("this token (scope %s)", s)
 				if c := callerOf(r); c != nil {
@@ -351,72 +445,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				ctx = context.WithValue(ctx, leadKey{}, leadOfToken)
 			}
 			v, err := h(w, r.WithContext(ctx))
-			if _, done := v.(streamed); done && err == nil {
-				return // the handler wrote the response itself
-			}
-			var held *daemon.Held
-			if errors.As(err, &held) { // taken, to be delivered later: not a failure
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusAccepted)
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "queued": true, "why": held.Error()})
-				return
-			}
-			if err != nil {
-				code := http.StatusInternalServerError
-				if be, ok := err.(badRequest); ok {
-					code, err = http.StatusBadRequest, be.error
-				}
-				if errors.Is(err, daemon.ErrNoTask) || errors.Is(err, ledger.ErrNoSecret) || errors.Is(err, daemon.ErrNoGrant) {
-					err = notFound{err}
-				}
-				if errors.Is(err, daemon.ErrForbidden) {
-					err = forbidden{err}
-				}
-				if errors.Is(err, daemon.ErrBadInput) {
-					code = http.StatusBadRequest
-				}
-				if errors.Is(err, daemon.ErrRefused) {
-					code = http.StatusForbidden
-				}
-				if errors.Is(err, daemon.ErrMemoryOff) || errors.Is(err, errNotBuilt) {
-					code = http.StatusNotImplemented
-				}
-				if errors.Is(err, daemon.ErrGone) {
-					code = http.StatusGone
-				}
-				if errors.Is(err, errDraining) {
-					code = http.StatusServiceUnavailable
-				}
-				if ue, ok := err.(unauthorized); ok {
-					code, err = http.StatusUnauthorized, ue.error
-				}
-				if te, ok := err.(tooMany); ok {
-					code, err = http.StatusTooManyRequests, te.error
-				}
-				if _, big := err.(tooLarge); big || errors.Is(err, filexfer.ErrTooLarge) {
-					code = http.StatusRequestEntityTooLarge
-				}
-				if errors.Is(err, daemon.ErrConflict) {
-					code = http.StatusConflict
-					var nf *daemon.NoFreeAgent
-					if errors.As(err, &nf) { // say why each agent was passed over
-						w.Header().Set("Content-Type", "application/json")
-						w.WriteHeader(code)
-						_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error(), "candidates": nf.Candidates})
-						return
-					}
-				}
-				if ne, ok := err.(notFound); ok {
-					code, err = http.StatusNotFound, ne.error
-				}
-				if fe, ok := err.(forbidden); ok {
-					code, err = http.StatusForbidden, fe.error
-				}
-				writeErr(w, code, err)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(v)
+			answer(w, v, err)
 		})
 	}
 	ok := map[string]bool{"ok": true}
@@ -451,6 +480,16 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			}
 			if g, a := c.chat().says(); a != "" {
 				out["groups"], out["access"] = g, a
+			}
+			if g := groupsOf(ops); s == full && g.Warning() != "" {
+				out["warning"] = g.Warning()
+			}
+			if r.URL.Query().Get("detail") == "1" { // a key of its own type, for whoever asks for it
+				more := map[string]any{"allow": c.detail()}
+				for k, v := range out {
+					more[k] = v
+				}
+				return more, nil
 			}
 		}
 		return out, nil
@@ -1329,6 +1368,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	gatewayRoutes(route, long, ops)
 	watchRoutes(route, long, ops)
 	accessRoutes(route, ops)
+	explainRoutes(route, ops)
 	hostRoute("up", ops.Up)
 	hostRoute("down", ops.Down)
 	hostRoute("render", func(ctx context.Context, _ []string) (string, error) { return ops.Render() })
