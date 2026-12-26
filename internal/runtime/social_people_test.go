@@ -15,7 +15,7 @@ import (
 // of people knows, an alias too. The flat layout still counts.
 func TestAPersonKnownOnlyByAFolderIsStillForbidden(t *testing.T) {
 	for path, want := range map[string]string{
-		"facts/people/omar-haddad/profile.md":           "omar haddad",
+		"facts/people/omar-haddad/profile.md":            "omar haddad",
 		"facts/people/omar-haddad/rules.md#2026-12-01-x": "omar haddad",
 		"facts/people/omar.md":                           "omar",
 		"facts/projects/kite.md":                         "kite",
