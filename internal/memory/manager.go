@@ -526,6 +526,7 @@ func (m *Manager) forget(ctx context.Context, handle string) error {
 // forgetFrom removes a memory from whatever holds it.
 func (m *Manager) forgetFrom(ctx context.Context, handle string) error {
 	defer m.answers.drop()
+	handle = m.moved(handle)
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()

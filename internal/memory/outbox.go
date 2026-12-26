@@ -253,6 +253,15 @@ func (o *outbox) queue(namespace, agentID, kind, path string, e MemoryEntry, was
 }
 
 func (o *outbox) queueWith(namespace, agentID, kind, path string, e MemoryEntry, was []string, hist *store.MemoryHistoryRow, with *store.NoteChange) (string, error) {
+	// A write for a document that was moved goes where it went.
+	if to, err := o.db.MovedMemoryPath(path); err != nil {
+		o.log.Warn("memory: could not read where a document was moved", zap.String("path", path), zap.Error(err))
+	} else if to != path {
+		if e.ID == path {
+			e.ID = to
+		}
+		path = to
+	}
 	r, moot, err := o.row(namespace, agentID, kind, path, e, was)
 	if err != nil {
 		return "", err

@@ -296,11 +296,27 @@ func (s *Store) MovedMemoryPath(path string) (string, error) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	moved, err := s.memoryPathAliases()
-	if err != nil {
+	var whole string
+	if err := s.queryRow(`SELECT new_path FROM memory_path_aliases WHERE old_path = ?`, path).Scan(&whole); err == nil {
+		return whole, nil // a section moved by itself
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return path, err
 	}
-	return followMove(moved, path), nil
+	file, section, has := strings.Cut(path, "#")
+	for range 32 { // a chain of moves, never a loop: a move back drops the alias
+		var to string
+		err := s.queryRow(`SELECT new_path FROM memory_path_aliases WHERE old_path = ?`, file).Scan(&to)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		} else if err != nil {
+			return path, err
+		}
+		file = to
+	}
+	if has {
+		return file + "#" + section, nil
+	}
+	return file, nil
 }
 
 // MemoryPathAliases returns every move, old path to new.

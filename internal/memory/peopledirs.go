@@ -495,3 +495,17 @@ func (r StoreRegister) Unresolved(name, path string, at time.Time) {
 		r.fail("could not count a name", err)
 	}
 }
+
+// moved is where a document (or a section of one) is after the moves of
+// `karmax memory people move`: handle itself when it was never moved.
+func (m *Manager) moved(handle string) string {
+	if m.db == nil || handle == "" || isNote(handle) || strings.HasPrefix(handle, outboxID) {
+		return handle
+	}
+	to, err := m.db.MovedMemoryPath(handle)
+	if err != nil {
+		m.log.Warn("memory: could not read where a document was moved", zap.String("path", handle), zap.Error(err))
+		return handle
+	}
+	return to
+}

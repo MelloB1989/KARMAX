@@ -142,6 +142,11 @@ func (m *Manager) older(ctx context.Context, cutoff time.Time, limit int) ([]Mem
 
 // load returns one memory in full.
 func (m *Manager) load(ctx context.Context, handle string) (*MemoryEntry, error) {
+	return m.loadAt(ctx, m.moved(handle))
+}
+
+// loadAt is load at the path itself, wherever it may have been moved.
+func (m *Manager) loadAt(ctx context.Context, handle string) (*MemoryEntry, error) {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
