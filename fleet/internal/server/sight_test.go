@@ -416,10 +416,11 @@ type paneOf struct {
 }
 
 func (p paneOf) Run(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-	args := argv[slices.Index(argv, "exec")+6:]
-	if len(args) < 3 {
+	args := argv[slices.Index(argv, "exec")+1:]
+	if len(args) < 12 {
 		return nil, nil // not a capture: the cleanup after a terminal
 	}
+	args = args[9:] // target.ReadArgv's, up to the script's own
 	out := fmt.Appendf(nil, "%s %s 220\npane of %s\n", args[0], args[2], p.f.on(p.worker))
 	if p.f.reading != nil {
 		p.f.reading()
