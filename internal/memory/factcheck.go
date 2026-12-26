@@ -28,6 +28,10 @@ const (
 	// factsAbsentFor is how long a GitLoom without /v1/facts/check is not
 	// asked again.
 	factsAbsentFor = 10 * time.Minute
+	// factCheckBody is the largest check GitLoom takes (413 past it).
+	factCheckBody = 64 << 10
+	// factCandidates is the most candidates a check gives.
+	factCandidates = 8
 	// shadowChecks is how many checks may wait at once; more are skipped.
 	shadowChecks = 4
 	// gitloomDefaultURL is the SDK's default deployment.
@@ -93,6 +97,7 @@ type factChecker struct {
 	base, key, namespace string
 	http                 *http.Client
 	now                  func() time.Time
+	wait                 time.Duration // bounds one check
 
 	mu          sync.Mutex
 	absentUntil time.Time
@@ -105,12 +110,13 @@ func newFactChecker(cfg GitLoomConfig) *factChecker {
 		namespace: cfg.Namespace,
 		http:      &http.Client{Timeout: factCheckWait},
 		now:       time.Now,
+		wait:      factCheckWait,
 	}
 }
 
 // check asks what r is to the store. asGood is the client's word that r's
 // source is as good as the one it would replace. A GitLoom without the check
-// (404, or 409 while it keeps no facts) is errFactsAbsent, and is not asked
+// (404, or 409 facts_not_built while it keeps no facts) is errFactsAbsent, and is not asked
 // again for factsAbsentFor.
 func (c *factChecker) check(ctx context.Context, r FactRecord, asGood bool) (FactCheck, error) {
 	c.mu.Lock()
@@ -127,7 +133,10 @@ func (c *factChecker) check(ctx context.Context, r FactRecord, asGood bool) (Fac
 	if err != nil {
 		return FactCheck{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, factCheckWait)
+	if len(body) > factCheckBody {
+		return FactCheck{}, fmt.Errorf("memory: fact check: %d bytes, more than GitLoom takes", len(body))
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.base+"/v1/facts/check?namespace="+url.QueryEscape(c.namespace), bytes.NewReader(body))
@@ -146,19 +155,36 @@ func (c *factChecker) check(ctx context.Context, r FactRecord, asGood bool) (Fac
 		return FactCheck{}, err
 	}
 	switch {
-	case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict:
+	case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict && errorCode(raw) == "facts_not_built":
 		c.mu.Lock()
 		c.absentUntil = c.now().Add(factsAbsentFor)
 		c.mu.Unlock()
 		return FactCheck{}, errFactsAbsent
 	case res.StatusCode != http.StatusOK:
-		return FactCheck{}, fmt.Errorf("memory: fact check: HTTP %d", res.StatusCode)
+		return FactCheck{}, fmt.Errorf("memory: fact check: HTTP %d %s", res.StatusCode, errorCode(raw))
 	}
 	var out FactCheck
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return FactCheck{}, fmt.Errorf("memory: fact check: %w", err)
 	}
+	if !slices.Contains([]string{CheckSame, CheckUpdate, CheckContradicts, CheckNew, CheckUndecided}, out.Verdict) {
+		return FactCheck{}, fmt.Errorf("memory: fact check: verdict %q is not one this client knows", clip(out.Verdict, 40))
+	}
+	out.Candidates = out.Candidates[:min(len(out.Candidates), factCandidates)]
 	return out, nil
+}
+
+// errorCode is the code of GitLoom's error body, or "" when there is none.
+func errorCode(raw []byte) string {
+	var e struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		return ""
+	}
+	return clip(e.Error.Code, 40)
 }
 
 // factShadow asks the check beside saves and counts how it agrees.

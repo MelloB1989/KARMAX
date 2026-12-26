@@ -1,0 +1,13 @@
+{
+  "source": "gitloom docs/openapi.yaml, /v1/facts/check (operationId checkFact), branch fleet/session/gl-next @ 238493b",
+  "request_properties": ["subject", "kind", "field", "value", "text", "valid", "said", "source", "aud", "boundary", "source_as_good"],
+  "request_required": ["subject", "kind", "text"],
+  "kinds": ["profile", "trait", "preference", "fact", "rule", "decision", "event", "state"],
+  "response_required": ["verdict", "why", "place", "version", "commit", "candidates", "semantic"],
+  "verdicts": ["same", "update", "contradicts", "new", "undecided"],
+  "semantic": ["used", "skipped", "off"],
+  "candidate_required": ["path", "current", "relation", "why", "text"],
+  "relations": ["same_text", "same_value", "same_field", "same_text_other_subject", "same_text_untyped", "words", "meaning"],
+  "max_candidates": 8,
+  "max_body_bytes": 65536
+}

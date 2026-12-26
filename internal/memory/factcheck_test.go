@@ -60,10 +60,13 @@ func TestFactCheckVerdicts(t *testing.T) {
 }
 
 func TestFactCheckAbsentIsNotAskedAgain(t *testing.T) {
-	for _, status := range []int{http.StatusNotFound, http.StatusConflict} {
+	for status, body := range map[int]any{
+		http.StatusNotFound: map[string]string{"error": "x"},
+		http.StatusConflict: map[string]any{"error": map[string]string{"code": "facts_not_built"}},
+	} {
 		var seen checkRequest
 		var calls atomic.Int32
-		srv := fakeCheck(t, status, map[string]string{"error": "x"}, &seen, &calls)
+		srv := fakeCheck(t, status, body, &seen, &calls)
 		c := newFactChecker(GitLoomConfig{BaseURL: srv.URL, APIKey: "k", Namespace: "ns"})
 		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		c.now = func() time.Time { return now }
