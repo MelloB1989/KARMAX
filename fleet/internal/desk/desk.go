@@ -315,7 +315,8 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 		}
 		look := m.sessionOf
 		if r.User != "" {
-			files := m.files.of(r.User, func() (map[int]claudeSession, error) { return m.userSessions(context.Background(), r.User) }, m.touch)
+			user := r.User // the function runs later, when r may be another session's
+			files := m.files.of(user, func() (map[int]claudeSession, error) { return m.userSessions(context.Background(), user) }, m.touch)
 			look = func(pid int) (claudeSession, bool) { return sessionIn(files, pid) }
 		}
 		if c, ok := claudeUnderBy(p.pid, look); ok {
