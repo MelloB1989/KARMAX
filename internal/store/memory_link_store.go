@@ -55,7 +55,19 @@ func (s *Store) ListMemoryLinks() ([]MemoryLink, error) {
 		}
 		out = append(out, l)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	// A link to a document that was moved is a link to where it went.
+	moved, err := s.memoryPathAliases()
+	if err != nil || len(moved) == 0 {
+		return out, err
+	}
+	for i := range out {
+		out[i].FromID, out[i].ToID = followMove(moved, out[i].FromID), followMove(moved, out[i].ToID)
+	}
+	return out, nil
 }
 
 // OldestMemoryLinkAge returns how long ago the current link set was built

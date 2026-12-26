@@ -139,7 +139,7 @@ func (m *Manager) findMore(question string, results []SearchResult) []SearchResu
 	var out []SearchResult
 	left := findTotalTokens * tokenChars
 	for _, n := range picked {
-		text := joinFacts([]docFact{{n.header, n.body}})
+		text := joinFacts([]docFact{{header: n.header, body: n.body}})
 		if known, ok := m.remote.asKnown(n.doc, text, n.docUpdated); !ok || known != text {
 			continue // forgotten or changed here since it was indexed
 		}

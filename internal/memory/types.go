@@ -47,6 +47,12 @@ type MemoryEntry struct {
 	// ForGood takes the end off the document it is written to: it says for good
 	// what was held until a date.
 	ForGood bool `json:"for_good,omitempty"`
+	// Person is the folder of the person the note is about (PeopleDir), set
+	// when a note is saved with KARMAX_MEMORY_PEOPLE_DIRS on; empty files it
+	// by its category and subject. Part is which file of the folder: profile,
+	// personality, rules, facts or history (PersonPath).
+	Person string `json:"person,omitempty"`
+	Part   string `json:"part,omitempty"`
 
 	// After is the outbox row of what takes a removed fact's place: the fact
 	// stays in the store until that is seen there.

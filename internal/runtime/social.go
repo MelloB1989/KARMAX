@@ -103,6 +103,19 @@ func (f *forbiddenNames) List() []string {
 		}
 	}
 
+	// Everybody in the directory of people, by every name they go by: once
+	// notes live in a person's folder, a path no longer says each name.
+	if memory.PeopleDirsFromEnv() != memory.PeopleDirsOff {
+		if names, err := f.db.PeopleNames(); err != nil {
+			f.log.Warn("forbidden names: the directory of people is unavailable, posts will not be checked against it",
+				zap.Error(err))
+		} else {
+			for _, n := range names {
+				add(n)
+			}
+		}
+	}
+
 	if f.factory != nil {
 		for _, m := range f.factory.Managers() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -141,6 +154,11 @@ func (f *forbiddenNames) List() []string {
 // "three". Those are dropped: a subject is a short phrase, not a sentence, and
 // it does not have a date in it.
 func subjectOf(path string) string {
+	if slug, _, ok := memory.PersonOfPath(path); ok {
+		// A person's folder is named for the person; its files are named for
+		// parts of a folder, which are nobody's name.
+		return strings.ReplaceAll(slug, "-", " ")
+	}
 	name := path
 	if i := strings.LastIndexByte(name, '/'); i >= 0 {
 		name = name[i+1:]

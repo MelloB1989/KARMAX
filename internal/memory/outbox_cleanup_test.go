@@ -376,7 +376,7 @@ func TestACleanUpLeavesRoomForOrdinaryWrites(t *testing.T) {
 		for j := range sections {
 			text := fmt.Sprintf("Person %03d did thing %02d.", i, j)
 			h := sectionHeader(text, march, time.UTC)
-			facts = append(facts, docFact{h, text})
+			facts = append(facts, docFact{header: h, body: text})
 			want[p][text] = true
 			handle := p + "#" + serverSlug(h)
 			switch {

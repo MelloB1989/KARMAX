@@ -58,12 +58,32 @@ func factHash(text string) string {
 		return h
 	}
 	_, text = sectionOf(text)
+	text = WithoutFactMeta(text)
 	return shortHash(strings.Join(strings.Fields(prefixRe.ReplaceAllString(text, "")), " "))
 }
 
 // docFact is one fact of a document: the opening text, which has no header,
-// or a "## " section.
-type docFact struct{ header, body string }
+// or a "## " section. meta is GitLoom's metadata line of the section (see
+// factMeta), kept apart from body so that nothing compares or hashes it.
+type docFact struct{ header, meta, body string }
+
+// factMeta starts the one metadata line GitLoom keeps under a section header
+// (structured facts). It goes with its section wherever the section goes, and
+// is never part of the fact's words: not in a comparison, a hash, or what a
+// model is shown.
+const factMeta = "<!-- fact "
+
+func isFactMeta(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), factMeta) }
+
+// WithoutFactMeta is text without GitLoom's metadata lines, as a model or a
+// comparison sees it.
+func WithoutFactMeta(text string) string {
+	if !strings.Contains(text, factMeta) {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	return strings.Join(slices.DeleteFunc(lines, isFactMeta), "\n")
+}
 
 func (f docFact) text() string {
 	if f.body == "" {
@@ -74,16 +94,20 @@ func (f docFact) text() string {
 
 func splitFacts(doc string) []docFact {
 	var out []docFact
-	header, body := "", []string{}
+	header, meta, body := "", "", []string{}
 	flush := func() {
-		if f := (docFact{header, strings.TrimSpace(strings.Join(body, "\n"))}); f != (docFact{}) {
+		if f := (docFact{header, meta, strings.TrimSpace(strings.Join(body, "\n"))}); f != (docFact{}) {
 			out = append(out, f)
 		}
 	}
 	for _, l := range strings.Split(doc, "\n") {
 		if strings.HasPrefix(l, "## ") {
 			flush()
-			header, body = strings.TrimSpace(strings.TrimPrefix(l, "## ")), nil
+			header, meta, body = strings.TrimSpace(strings.TrimPrefix(l, "## ")), "", nil
+			continue
+		}
+		if meta == "" && header != "" && isFactMeta(l) && strings.TrimSpace(strings.Join(body, "")) == "" {
+			meta = strings.TrimSpace(l)
 			continue
 		}
 		body = append(body, l)
@@ -95,7 +119,10 @@ func splitFacts(doc string) []docFact {
 func joinFacts(facts []docFact) string {
 	parts := make([]string, 0, 2*len(facts))
 	for _, f := range facts {
-		if f.header != "" {
+		switch {
+		case f.header != "" && f.meta != "":
+			parts = append(parts, "## "+f.header+"\n"+f.meta)
+		case f.header != "":
 			parts = append(parts, "## "+f.header)
 		}
 		if f.body != "" {
@@ -204,7 +231,7 @@ func replaceFacts(doc string, was []string, body, header string) (string, bool) 
 			out = append(out, f)
 		case at < 0:
 			at = i
-			now := docFact{header, body}
+			now := docFact{header: header, meta: f.meta, body: body}
 			if f.header == "" {
 				now.header = ""
 			}

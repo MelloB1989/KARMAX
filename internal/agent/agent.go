@@ -1480,6 +1480,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		retrievedCtx = told(who, on, "buildRelatedMemoryContext", func() string { return a.buildRelatedMemoryContext(memCtx, evt) })
 	}
 	retrievedCtx += told(who, on, "buildHowtoContext", func() string { return a.buildHowtoContext(memCtx, evt) })
+	retrievedCtx = told(who, on, "buildPeopleContext", func() string { return a.buildPeopleContext(memCtx, evt) }) + retrievedCtx
 
 	// Combine dynamic context and inject into the main session
 	// Identity first: it is what everything after it must not contradict.

@@ -31,9 +31,10 @@ Rules:
 subject: who or what the fact is about, one or two words (a person's name, a company, a project).
 category: relationship (about a person) | project | decision | preference (%[1]s's own) | reference | task (a dated commitment or to-do) | context
 importance: low | medium | high
+kind: profile (who they are: role, company, relation to %[1]s, names, handles) | trait (how they are or talk) | preference (what they like or dislike) | rule (%[1]s's standing rule for dealing with them) | event (a dated thing that happened) | state (how a thing is now) | fact (anything else)
 
 Answer with ONLY this JSON:
-{"ops":[{"op":"add|update|forget","memory":<number, for update and forget>,"fact":"…","subject":"…","category":"…","importance":"…","when":"YYYY-MM-DD"}]}
+{"ops":[{"op":"add|update|forget","memory":<number, for update and forget>,"fact":"…","subject":"…","category":"…","importance":"…","kind":"…","when":"YYYY-MM-DD"}]}
 `
 
 // op is one change the model proposes.
@@ -44,6 +45,7 @@ type op struct {
 	Subject    string `json:"subject"`
 	Category   string `json:"category"`
 	Importance string `json:"importance"`
+	Kind       string `json:"kind"`
 	When       string `json:"when"`
 }
 

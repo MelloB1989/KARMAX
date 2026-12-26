@@ -129,6 +129,7 @@ func (s *Syncer) entry(o op, src memory.Source) (memory.MemoryEntry, bool) {
 		Tags:       []string{subject, s.cfg.Tag},
 		Category:   category(o.Category),
 		Importance: importance(o.Importance),
+		Part:       strings.ToLower(strings.TrimSpace(o.Kind)),
 		OccurredAt: when,
 		Source:     src,
 	}, true

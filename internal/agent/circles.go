@@ -73,6 +73,9 @@ var contextCircles = map[string][]circle.Kind{
 	// The memories the prompt opens with. Another circle's session reads
 	// memory through its own tools, cut to what its chat may see.
 	"recentMemory": nil,
+	// The profile of the person of the chat, and of whom the message names:
+	// cut to what the asker may see, and rules.md only for the operator.
+	"buildPeopleContext": {circle.Person, circle.Group},
 	// What a turn that failed, or ran before a crash, had sent: its sends may
 	// have gone to any chat, and the request's tasks are the operator's.
 	"beforeNote":      nil,

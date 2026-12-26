@@ -133,7 +133,7 @@ func (g *gitloomBackend) unwait(ctx context.Context, m *Manager, handle string) 
 		return false, errSeveral // as ForgetFact: one fact at a time
 	}
 	header, body := sectionOf(was[0])
-	this := docFact{header, body}
+	this := docFact{header: header, body: body}
 	// The sender writes these rows back with the wait they had when it read them.
 	out.waiting.Lock()
 	defer out.waiting.Unlock()

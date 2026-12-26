@@ -137,6 +137,10 @@ const overfetch = 3
 // Recall reads memory for an asker. A how-to the operator did not tell says so.
 func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, error) {
 	got, err := m.recall(ctx, q, who)
+	for i, r := range got.Results {
+		// GitLoom's metadata lines are for GitLoom, not for whoever reads.
+		got.Results[i].Entry.Content, got.Results[i].Excerpt = WithoutFactMeta(r.Entry.Content), WithoutFactMeta(r.Excerpt)
+	}
 	if err != nil || !HowtosFromEnv() || !m.HasRemote() {
 		return got, err
 	}

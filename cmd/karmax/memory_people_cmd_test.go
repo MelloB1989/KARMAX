@@ -1,0 +1,152 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/store"
+)
+
+func planStore(t *testing.T) *store.Store {
+	t.Helper()
+	s, err := store.New(filepath.Join(t.TempDir(), "k.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	for _, name := range []string{"Omar Haddad", "Priya Raman"} {
+		p, err := s.CreatePerson(store.Person{Name: name, Role: "colleague"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.GivePersonSlug(p.ID, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
+func writePlan(t *testing.T, lines ...string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "plan.jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// The dry run checks every line and counts what the plan holds back.
+func TestAPlanIsCheckedLineByLine(t *testing.T) {
+	s := planStore(t)
+	p, err := readPlan(writePlan(t,
+		`{"from":"facts/people/omar.md","person":"omar-haddad","file":"profile"}`,
+		`{"from":"facts/people/omar.md","section":"2026-01-01-tea","person":"omar-haddad","file":"trait"}`,
+		`{"from":"incidents/2026/11/omar.md","person":"omar-haddad","file":"incidents/2026/11/omar-haddad.md"}`,
+		`{"from":"facts/people/priya.md","person":"priya-raman","file":"facts","pending":"Q3"}`,
+		`{"from":"facts/people/pr.md","person":"priya-raman","file":"facts","sure":false}`,
+		`{"from":"facts/people/omar.md","person":"omar-haddad","file":"rules"}`,
+		`{"from":"facts/people/x.md","person":"nobody","file":"facts"}`,
+		`{"from":"facts/people/y.md","person":"omar-haddad","file":"diary"}`,
+		`{"from":"incidents/2026/11/y.md","person":"omar-haddad","file":"incidents/2026/11/priya-raman.md"}`,
+		`{"from":"facts/people/z.md","person":"omar-haddad","file":"facts","colour":"red"}`,
+	), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.pending != 1 || p.unsure != 1 || p.incident != 1 || len(p.bad) != 5 {
+		t.Fatalf("pending %d unsure %d incidents %d bad %v", p.pending, p.unsure, p.incident, p.bad)
+	}
+	if p.targets[0] != "facts/people/omar-haddad/profile.md" || p.targets[1] != "facts/people/omar-haddad/personality.md" {
+		t.Fatalf("%v", p.targets)
+	}
+	for i, want := range []string{"line 6: facts/people/omar.md is moved by line 1", "line 7: no person", "line 8: file \"diary\"", "line 9: incidents/2026/11/priya-raman.md is not omar-haddad's", "line 10: not a plan line"} {
+		if !strings.HasPrefix(p.bad[i], want) {
+			t.Errorf("%q, want %q", p.bad[i], want)
+		}
+	}
+}
+
+// fakeMover moves a line in steps: queued, then removing, then done.
+type fakeMover struct{ calls map[string]int }
+
+func (f *fakeMover) Move(_ context.Context, from, to string, only []string) (memory.Moved, error) {
+	f.calls[from]++
+	switch f.calls[from] {
+	case 1:
+		return memory.Moved{Step: memory.MoveQueued, Facts: []string{"fact of " + from}}, nil
+	case 2:
+		return memory.Moved{Step: memory.MoveRemoving, Facts: []string{"fact of " + from}}, nil
+	}
+	return memory.Moved{Step: memory.MoveDone}, nil
+}
+
+// An apply goes on where it stopped, skips what the plan holds back, and
+// writes one undo line a move.
+func TestAnApplyResumesAndWritesTheUndoOnce(t *testing.T) {
+	s := planStore(t)
+	p, err := readPlan(writePlan(t,
+		`{"from":"facts/people/omar.md","person":"omar-haddad","file":"profile"}`,
+		`{"from":"facts/people/priya.md","person":"priya-raman","file":"facts","pending":"Q3"}`,
+		`{"from":"facts/people/omar-h.md","section":"s1","person":"omar-haddad","file":"rules"}`,
+	), s)
+	if err != nil || len(p.bad) != 0 {
+		t.Fatal(err, p.bad)
+	}
+	m, undo, out := &fakeMover{calls: map[string]int{}}, &bytes.Buffer{}, &bytes.Buffer{}
+	for run := range 4 {
+		counts, err := applyPlan(context.Background(), p, s, m, undo, out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run == 3 && counts[memory.MoveDone] != 2 {
+			t.Fatalf("%v", counts)
+		}
+	}
+	if m.calls["facts/people/priya.md"] != 0 {
+		t.Fatal("a pending line moved")
+	}
+	if m.calls["facts/people/omar.md"] != 3 {
+		t.Fatalf("a done line was moved again: %v", m.calls)
+	}
+	lines := strings.Split(strings.TrimSpace(undo.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("%q", undo.String())
+	}
+	var back moveLine
+	if err := json.Unmarshal([]byte(lines[1]), &back); err != nil || back.From != "facts/people/omar-haddad/rules.md" || back.To != "facts/people/omar-h.md" || len(back.Facts) != 1 {
+		t.Fatalf("%+v %v", back, err)
+	}
+	// The undo file is a plan itself.
+	u, err := readPlan(writePlan(t, lines...), s)
+	if err != nil || len(u.bad) != 0 || u.targets[0] != "facts/people/omar.md" {
+		t.Fatalf("%+v %v", u, err)
+	}
+}
+
+// The doctor says how notes about people are filed, and nothing when off.
+func TestTheDoctorCountsUnresolvedNamesAndMoves(t *testing.T) {
+	s := planStore(t)
+	t.Setenv("KARMAX_MEMORY_PEOPLE_DIRS", "")
+	if got := peopleDirsLine(s); got != "" {
+		t.Fatal(got)
+	}
+	t.Setenv("KARMAX_MEMORY_PEOPLE_DIRS", "shadow")
+	if err := s.CountUnresolvedName("Raj", "facts/people/raj.md", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AliasMemoryPath("facts/people/omar.md", "facts/people/omar-haddad/facts.md", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := peopleDirsLine(s); got != "shadow, 1 names nobody's (karmax memory people unresolved), 1 documents moved" {
+		t.Fatal(got)
+	}
+}

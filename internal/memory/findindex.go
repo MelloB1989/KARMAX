@@ -52,7 +52,7 @@ type findNote struct {
 	sourcesLoaded bool
 }
 
-func (n *findNote) text() string { return docFact{n.header, n.body}.text() }
+func (n *findNote) text() string { return docFact{header: n.header, body: n.body}.text() }
 
 func (n *findNote) key() string { return n.doc + "\x00" + n.fact }
 

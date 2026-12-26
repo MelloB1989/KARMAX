@@ -349,3 +349,13 @@ func (s *Store) MemoryHistory(doc string, limit int) ([]MemoryHistoryRow, error)
 		return []any{&r.ID, &r.Doc, &r.Old, &r.New, &r.Why, &r.Source, &r.At}
 	})
 }
+
+// PendingMemoryOutbox counts a document's rows the store does not show yet:
+// the unsaved, and those it refused.
+func (s *Store) PendingMemoryOutbox(namespace, path string) (n int, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	err = s.queryRow(`SELECT COUNT(*) FROM memory_outbox WHERE namespace = ? AND path = ? AND status IN (?, ?, ?)`,
+		namespace, path, OutboxPending, OutboxPosted, OutboxQuarantined).Scan(&n)
+	return
+}

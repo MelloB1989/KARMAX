@@ -34,6 +34,7 @@ type ManagerFactory struct {
 	reconcileCfg ReconcileConfig
 	scopes       Scoping
 	facts        *facts
+	people       *peopleDirs
 	howtos       HowtoJudge
 	stopSettling func()
 }
@@ -96,6 +97,7 @@ func (f *ManagerFactory) settle(m *Manager) {
 		m.scopes = ScopesOn // who was told is part of these rules, for every memory; mark only adds to notes
 	}
 	m.howtos = f.howtos
+	m.people = f.people
 	if m.remote != nil {
 		m.remote.out = f.out
 	}

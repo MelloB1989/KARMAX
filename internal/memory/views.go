@@ -143,6 +143,11 @@ func (m *Manager) older(ctx context.Context, cutoff time.Time, limit int) ([]Mem
 
 // load returns one memory in full.
 func (m *Manager) load(ctx context.Context, handle string) (*MemoryEntry, error) {
+	return m.loadAt(ctx, m.moved(handle))
+}
+
+// loadAt is load at the path itself, wherever it may have been moved.
+func (m *Manager) loadAt(ctx context.Context, handle string) (*MemoryEntry, error) {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
@@ -678,7 +683,7 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 		if out := g.outboxed(); out != nil {
 			named := factsNamed(out.removedBut(g.local, file, unhidden))
 			fs := splitFacts(content)
-			if len(fs) > 0 && !slices.ContainsFunc(fs, func(f docFact) bool { return !named(docFact{m.Title, f.text()}) }) {
+			if len(fs) > 0 && !slices.ContainsFunc(fs, func(f docFact) bool { return !named(docFact{header: m.Title, body: f.text()}) }) {
 				return nil, nil
 			}
 		}
@@ -732,6 +737,10 @@ func summaryTitle(summary string) string {
 func graphTitleFor(title, path string) string {
 	if t := strings.TrimSpace(title); t != "" {
 		return t
+	}
+	if slug, part, ok := PersonOfPath(path); ok {
+		// Every person's folder has a profile.md: the folder says whose.
+		return strings.ReplaceAll(slug, "-", " ") + " (" + part + ")"
 	}
 	name := path
 	if i := strings.LastIndexByte(name, '/'); i >= 0 {

@@ -63,6 +63,9 @@ type Manager struct {
 	scopes       Scoping
 	// facts, when on, keeps what people said and what is so. See facts.go.
 	facts *facts
+	// people, when on, files a note about a person in their folder. See
+	// peopledirs.go.
+	people *peopleDirs
 	// howtos, when set, tells whether two how-tos are one procedure.
 	howtos HowtoJudge
 
@@ -250,6 +253,7 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 		entry.AgentID = m.agentID
 	}
 	entry.CreatedAt = time.Now()
+	m.peopleDirs().place(&entry)
 
 	rules := m.rules()
 	if rules.on() && rules.Mode != FactsMark && rules.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
@@ -535,6 +539,7 @@ func (m *Manager) forget(ctx context.Context, handle string) error {
 // forgetFrom removes a memory from whatever holds it.
 func (m *Manager) forgetFrom(ctx context.Context, handle string) error {
 	defer m.answers.drop()
+	handle = m.moved(handle)
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()

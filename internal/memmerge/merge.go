@@ -356,7 +356,7 @@ func (mg *Merger) applyOne(c cluster) (deleted int, slowest time.Duration) {
 		return 0, slowest
 	}
 
-	if err := timed(func() error { return mg.ops.Write(mg.canonical(c, src)) }); err != nil {
+	if err := timed(func() error { return mg.ops.Write(mg.canonical(c, src, removed)) }); err != nil {
 		mg.log.Error("memory-merge: the originals were removed but the consolidated fact could not be written — those facts are LOST",
 			zap.Strings("removed", removed), zap.String("fact", oneLine(c.fact, 200)), zap.Error(err))
 	}
@@ -374,12 +374,21 @@ func (mg *Merger) replacing() replacer {
 	return nil
 }
 
-func (mg *Merger) canonical(c cluster, src memory.Source) memory.MemoryEntry {
+// canonical is the consolidated fact as it is saved in place of these notes: in
+// the person's folder when they were all in one.
+func (mg *Merger) canonical(c cluster, src memory.Source, ids []string) memory.MemoryEntry {
+	person, part := kindFile(ids)
+	tag := subjectTag(c.subject)
+	if person != "" {
+		tag = memory.PersonTag(person)
+	}
 	return memory.MemoryEntry{
+		Person:     person,
+		Part:       part,
 		Namespace:  mg.cfg.Namespace,
 		Role:       "system",
 		Content:    fmt.Sprintf("[%s][%s] %s", c.category, c.importance, c.fact),
-		Tags:       []string{subjectTag(c.subject), "merged"},
+		Tags:       []string{tag, "merged"},
 		Category:   c.category,
 		Importance: importanceToInt(c.importance),
 		Source:     src,
@@ -394,7 +403,7 @@ func (mg *Merger) applyWaiting(w replacer, c cluster, src memory.Source, timed f
 	var saved memory.Saved
 	var kept []error
 	if err := timed(func() (err error) {
-		saved, kept, err = w.SaveInPlaceOf(context.Background(), mg.canonical(c, src), c.ids...)
+		saved, kept, err = w.SaveInPlaceOf(context.Background(), mg.canonical(c, src, c.ids), c.ids...)
 		return err
 	}); err != nil {
 		mg.log.Warn("memory-merge: the consolidated fact could not be written; the originals stay",
@@ -523,7 +532,14 @@ func (mg *Merger) listEntries(ctx context.Context) ([]store.StoredMemoryEntry, e
 // both about "shravan". The hash suffix and a leading date are stripped, and
 // the first two meaningful slug tokens are kept — enough to bind a person or
 // project together without merging two different ones.
+//
+// A note in a folder, facts/<type>/<subject>/<kind>.md (a person's folder), is
+// keyed by its folder: every profile.md is about somebody else, so the file
+// name tells nothing, and two people must never be compared by their kind.
 func subjectKey(e store.StoredMemoryEntry) string {
+	if dir, ok := folderOf(e.ID); ok {
+		return dir
+	}
 	base := e.ID
 	if i := strings.LastIndexByte(base, '/'); i >= 0 {
 		base = base[i+1:]
@@ -561,6 +577,45 @@ func subjectKey(e store.StoredMemoryEntry) string {
 		key = strings.Join(words, "-")
 	}
 	return key
+}
+
+// folderOf is the folder a path of a folder of notes is in: facts/<type>/<name>
+// for facts/<type>/<name>/<file>.md (a section of one too).
+func folderOf(path string) (string, bool) {
+	file, _, _ := strings.Cut(path, "#")
+	parts := strings.Split(file, "/")
+	if len(parts) != 4 || parts[0] != "facts" || parts[1] == "" || parts[2] == "" || !strings.HasSuffix(parts[3], ".md") {
+		return "", false
+	}
+	return strings.Join(parts[:3], "/"), true
+}
+
+// kindFile is where a merged fact of a person's folder goes: the person, and
+// the part most of what it replaces was filed in; an even split is facts, the
+// folder's default. Empty when the originals were not all in one folder.
+func kindFile(ids []string) (person, part string) {
+	counts := map[string]int{}
+	for _, id := range ids {
+		slug, p, ok := memory.PersonOfPath(id)
+		if !ok || person != "" && slug != person {
+			return "", ""
+		}
+		person = slug
+		counts[p]++
+	}
+	best, tie := "", false
+	for p, n := range counts {
+		switch {
+		case best == "" || n > counts[best]:
+			best, tie = p, false
+		case n == counts[best]:
+			tie = true
+		}
+	}
+	if tie {
+		return person, memory.PartFacts
+	}
+	return person, best
 }
 
 // mergeable groups what may be merged by subject. Pinned facts are never
