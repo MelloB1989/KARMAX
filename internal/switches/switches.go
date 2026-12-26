@@ -70,6 +70,8 @@ var specs = map[string]spec{
 	"KARMAX_MEMORY_FACTCHECK":     {kind: level, on: "on", levels: []string{"shadow", "fields"}},
 	"KARMAX_MEMORY_FIND":          {kind: flag},
 	"KARMAX_MEMORY_LIVE":          {kind: flag},
+	"KARMAX_MEMORY_MERGE_CALLS":   {kind: number, unset: "3", least: 1},
+	"KARMAX_MEMORY_MERGE_SWEEP":   {kind: level, on: "on", levels: []string{"shadow"}},
 	"KARMAX_MEMORY_OUTBOX":        {kind: flag},
 	"KARMAX_MEMORY_OUTBOX_PACE":   {kind: duration, unset: "60s", on: "60s", offIs: "0s"},
 	"KARMAX_MEMORY_PACK":          {kind: flag},

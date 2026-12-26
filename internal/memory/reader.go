@@ -309,12 +309,16 @@ func (r Reader) rows(rows []store.StoredMemoryEntry, err error) ([]store.StoredM
 // It is for upkeep that compares notes with one another, for which the newer
 // words in an older note's line would make the two look alike. Nothing that
 // tells somebody something may use it: the scan test names who does. How-tos
-// are left out: two procedures of one subject are not one fact.
+// are left out: two procedures of one subject are not one fact. A limit of 0 is
+// all of them.
 func (r Reader) AsStored(ctx context.Context, limit int) ([]store.StoredMemoryEntry, error) {
 	if r.closed() {
 		return nil, nil
 	}
 	if !r.m.HasRemote() {
+		if limit <= 0 {
+			limit = 1 << 30
+		}
 		return r.m.db.ListMemoryEntries(r.m.namespace, limit)
 	}
 	all, err := r.m.survey(ctx, limit)

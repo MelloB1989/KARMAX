@@ -963,6 +963,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		}
 		merger := memmerge.New(memmerge.Config{
 			Namespace: ns, Provider: mergeProvider, Model: mergeModel, Fallbacks: fbs,
+			Sweep: switches.Level("KARMAX_MEMORY_MERGE_SWEEP"), MaxCalls: switches.Number("KARMAX_MEMORY_MERGE_CALLS"),
 			Ask: func(ctx context.Context, key, prompt string) (string, bool) {
 				return harnessRT.get().harnessAnswer(ctx, key, prompt)
 			},
