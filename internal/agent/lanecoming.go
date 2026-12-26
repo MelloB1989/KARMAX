@@ -51,7 +51,8 @@ func (l *lanes) moreComing(q *laneQueue, ready []*waiting) (until time.Time) {
 		return until
 	}
 	placing := l.placing(q)
-	next := l.coming
+	// What is being accepted is on its way as what is announced is.
+	next := slices.Concat(l.coming, l.taking)
 	if len(ready) < len(q.events) {
 		w := q.events[len(ready)]
 		if w.screened {
@@ -59,7 +60,7 @@ func (l *lanes) moreComing(q *laneQueue, ready []*waiting) (until time.Time) {
 		}
 		next = []*waiting{w}
 		if placing {
-			next = append(slices.Clone(q.events[len(ready):]), l.coming...)
+			next = slices.Concat(q.events[len(ready):], l.coming, l.taking)
 		}
 	}
 	if placing && head.operator {

@@ -288,6 +288,7 @@ type lanes struct {
 	queues  map[string]*laneQueue
 	known   map[string]*waiting
 	coming  []*waiting // announced, and not here yet (lanecoming.go)
+	taking  []*waiting // accepted, not in their lane yet: waited for as coming are
 	asks    []*sessionAsk
 	current *turnBatch // the turn holding the session
 	busy    bool       // the session is taken, by current or by an ask
@@ -409,6 +410,7 @@ func (l *lanes) accept(e bus.Event) error {
 		l.mu.Lock()
 	}
 	l.known[e.ID] = w
+	l.taking = append(l.taking, w)
 	l.mu.Unlock()
 
 	state, err := l.st.AddLaneEvent(w.row(l.a.def.ID))
@@ -430,9 +432,13 @@ func (l *lanes) accept(e bus.Event) error {
 	case state == store.LaneClosed:
 		l.mu.Lock()
 		delete(l.known, e.ID)
+		l.took(w)
 		l.mu.Unlock()
 		return nil
 	case state == store.LaneOpen && l.leaveToLoad(w):
+		l.mu.Lock()
+		l.took(w)
+		l.mu.Unlock()
 		return nil
 	default:
 		w.saved = true
@@ -443,11 +449,18 @@ func (l *lanes) accept(e bus.Event) error {
 	if l.unread {
 		l.mine[e.ID] = true
 	}
+	l.took(w)
 	l.enqueue(w)
 	l.mu.Unlock()
 	l.bound(w.lane)
 	l.pump()
 	return nil
+}
+
+// took ends w's acceptance, in the step that puts it in its lane if it goes
+// there. Held under mu.
+func (l *lanes) took(w *waiting) {
+	l.taking = slices.DeleteFunc(l.taking, func(t *waiting) bool { return t == w })
 }
 
 func (l *lanes) newWaiting(e bus.Event, at time.Time) *waiting {
