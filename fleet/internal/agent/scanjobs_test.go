@@ -355,3 +355,40 @@ func TestAWorktreeMadeDuringTheLookMovesNoOther(t *testing.T) {
 		t.Errorf("left behind: %v", left)
 	}
 }
+
+// What a repository's config keeps git status from showing is listed all the
+// same. Where the file system takes .GIT for .git, names that differ only in
+// case are left to git: there they are one file.
+func TestWhatTheConfigHidesIsListed(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		mess  func(t *testing.T, repo, wt string)
+		dirty int
+	}{
+		{"case", hideCase, 1},
+		{"exec bit", hideMode, 1},
+		{"same size and time", hideStat, 1},
+		{"case, .GIT is .git", func(t *testing.T, repo, wt string) {
+			if err := os.Symlink(".git", filepath.Join(wt, ".GIT")); err != nil {
+				t.Skip(err)
+			}
+			hideCase(t, repo, wt)
+		}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l, paths := scanBox(t, 1)
+			wt := paths[0]
+			write(t, wt, "a.go", "package a\n")
+			run(t, wt, "git", "add", "a.go")
+			run(t, wt, "git", "commit", "-qm", "a")
+			c.mess(t, wt, wt)
+			if st := run(t, wt, "git", "status", "--porcelain"); st != "" {
+				t.Fatalf("git status shows %q: the test hides nothing", st)
+			}
+			wts, err := l.a.Worktrees(context.Background())
+			if err != nil || len(wts) != 1 || wts[0].Dirty != c.dirty {
+				t.Fatalf("got %+v, %v, want dirty %d", wts, err, c.dirty)
+			}
+		})
+	}
+}
