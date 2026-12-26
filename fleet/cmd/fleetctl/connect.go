@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -50,6 +51,9 @@ func connectCmd(args []string) error {
 	c := &client{base: u, timeout: 20 * time.Second}
 	var who struct{ Scope, Name, Lent string }
 	if err := c.do("GET", "/v1/whoami", nil, &who); err != nil {
+		if refused(err) { // not tagged yet: the install that knocks still gets the name
+			keepFirstInstall(u)
+		}
 		return err
 	}
 	p, err := serverFile()
@@ -63,7 +67,9 @@ func connectCmd(args []string) error {
 	if err := os.WriteFile(p, []byte(u+"\n"), 0o644); err != nil {
 		return err
 	}
+	on := ""
 	if st, err := currentTailnet(true); err == nil {
+		on = st.Tailnet
 		if err := saveFleet(savedFleet{Tailnet: st.Tailnet, URL: u, Host: hostOf(st, u), Reached: time.Now()}); err != nil {
 			return err
 		}
@@ -71,6 +77,8 @@ func connectCmd(args []string) error {
 	} else {
 		saveLast("")
 	}
+	b, _ := fetchInstall(context.Background(), u) // none: the name of a fleet connected before must not stay
+	keepInstall(on, b)
 	switch who.Scope {
 	case "guest":
 		fmt.Printf("connected to %s as %s, a guest: you use the agents lent to this device (%s), and see and close your own tasks\n", u, who.Name, who.Lent)

@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/clipboard"
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/tui/motion"
 )
@@ -63,6 +64,12 @@ type Options struct {
 	Fleet       func() string
 	FleetNotice func() string
 	Fleets      Fleets // the followed fleet and the others; nil when it follows none
+	// Name is the followed fleet's own name, as custom.CleanName leaves it,
+	// asked at the start and at each change of fleet; nil: KARMAX.
+	Name func() string
+	// RefreshName asks the followed fleet for its name and is what it is now;
+	// run in the background, once a fleet, when it has answered. nil: never.
+	RefreshName func(ctx context.Context) string
 }
 
 // FleetChoice is a saved fleet, as the picker lists it.
@@ -121,7 +128,11 @@ type Ctx struct {
 	// FleetCtx ends when the fleet changes (nil in a Ctx built by hand), and FleetGen is +1 each change.
 	FleetCtx context.Context
 	FleetGen int
+	Name     string // the followed fleet's own name; "" is KARMAX
 }
+
+// name is what the TUI calls the fleet.
+func (c *Ctx) name() string { return cmpStr(c.Name, custom.DefaultName) }
 
 // What a tab may be besides a Tab.
 type (

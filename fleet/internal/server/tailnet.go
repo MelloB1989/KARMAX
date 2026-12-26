@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,7 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
@@ -21,6 +25,26 @@ type WhoIs interface {
 	WhoIs(ctx context.Context, addr string) (tailnet.Who, error)
 }
 
+// TailnetOption is a part of customize.yaml that Tailnet serves.
+type TailnetOption func(*tailnetCustom)
+
+type tailnetCustom struct {
+	client []func() (custom.Client, error)
+	groups []*Groups
+}
+
+// WithClient answers GET /install.yaml with what f returns, asked per
+// request: fleetctl's part of the customization, never the rest of the file.
+func WithClient(f func() (custom.Client, error)) TailnetOption {
+	return func(c *tailnetCustom) { c.client = append(c.client, f) }
+}
+
+// WithGroups lets who is in one of g's groups reach the chat API and whoami,
+// from a tagged device or not.
+func WithGroups(g *Groups) TailnetOption {
+	return func(c *tailnetCustom) { c.groups = append(c.groups, g) }
+}
+
 // Tailnet is the API for people on the Tailscale network. Each request is
 // from the device tailscaled says its address is, with that device's tag
 // (devices): an admin device has the full scope, a guest device its lent
@@ -28,9 +52,14 @@ type WhoIs interface {
 // told how to ask, and its knock recorded. Any tailnet person may get
 // fleetctl itself: GET /install.sh (macOS, Linux), /install.ps1 (Windows)
 // and the builds in cfg.Dist at /dl/. The scripts also register fleetctl's
-// MCP server with Claude Code, when it is installed. groups, when given, are
-// customize.yaml's: who is in one reaches the chat API and whoami, tag or not.
-func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, groups ...*Groups) http.Handler {
+// MCP server with Claude Code, when it is installed. with is what the fleet's
+// customize.yaml adds: WithClient, WithGroups.
+func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, with ...TailnetOption) http.Handler {
+	var opts tailnetCustom
+	for _, o := range with {
+		o(&opts)
+	}
+	client, groups := opts.client, opts.groups
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
@@ -39,6 +68,27 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 	mux.HandleFunc("GET /install.ps1", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = fmt.Fprint(w, strings.ReplaceAll(installPs1, "{{URL}}", baseURL(r, cfg)))
+	})
+	mux.HandleFunc("GET /install.yaml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+		for _, f := range client {
+			c, err := f()
+			if err != nil {
+				log.Printf("install.yaml: served empty: %v", err)
+				return
+			}
+			if c == (custom.Client{}) {
+				return
+			}
+			b, err := yaml.Marshal(struct {
+				Client custom.Client `yaml:"client"`
+			}{c})
+			if err != nil {
+				log.Printf("install.yaml: served empty: %v", err)
+				return
+			}
+			_, _ = w.Write(b)
+		}
 	})
 	mux.HandleFunc("GET /dl/{file}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("file")

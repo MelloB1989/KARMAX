@@ -53,6 +53,8 @@ type Box interface {
 	Interrupt(ctx context.Context) error
 	// Keys presses keys in the agent's pane: a dialog's answer.
 	Keys(ctx context.Context, keys ...string) error
+	// Taken says why the pane is a person's just now (attached, a draft), "" when it is not.
+	Taken(ctx context.Context) (string, error)
 	// AckOutbox removes queued messages from the container's outbox.
 	AckOutbox(ctx context.Context, files []string) error
 	// KillSessionProcs ends what a session left running, once it is gone.
@@ -461,13 +463,24 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 		next = old
 	}
 	next.RecordedAt = now
-	if s := o.Status; s != nil {
+	if o.Attached {
+		next.AttachedAt = now
+	}
+	if o.ContainerUp && o.Unreachable == "" {
+		next.Taken = o.Taken
+		next = f.draftAlert(ctx, name, next, o, now)
+	}
+	if next.SessionID != old.SessionID {
+		next.Model, next.ModelID = "", "" // another session's: this one's is known once its status line is drawn
+	}
+	if s := o.Status; s != nil && (s.SessionID == "" || s.SessionID == next.SessionID) {
 		if m := firstNonEmpty(s.Model.DisplayName, s.Model.ID); m != "" {
+			was := next.ModelID
 			next.Model, next.ModelID = m, s.Model.ID
+			next = f.pickedByHand(name, next, was, now)
 		}
-		if o.ContainerUp && (s.SessionID == "" || s.SessionID == next.SessionID) {
-			idle := (next.Phase == reconcile.Standby || next.Phase == reconcile.Waiting) && next.WaitingSince.IsZero()
-			next = f.applyModel(ctx, name, b, next, next.Model != "", idle, now)
+		if o.ContainerUp {
+			next = f.applyModel(ctx, name, b, next, next.Model != "", idleSession(next), now)
 		}
 	}
 	if old.SessionID == "" && next.SessionID != "" {
@@ -1025,7 +1038,7 @@ func (f *Fleet) AssignFree(ctx context.Context, name, task, from, brief string, 
 		}
 		if err != nil || t.Agent != name || !t.Closed.IsZero() {
 			for _, c := range f.pickWith("", from, "", nil, nil, now).Candidates {
-				if c.Agent == name && !c.Eligible && c.Why != notLent {
+				if c.Agent == name && !c.Eligible && !c.taken && c.Why != notLent {
 					return fmt.Errorf("%w: %s is not free: %s", ErrConflict, name, c.Why)
 				}
 			}
@@ -1078,6 +1091,7 @@ func (f *Fleet) assignBy(ctx context.Context, name, task, from, brief string, no
 	if strings.TrimSpace(brief) == "" {
 		return nil
 	}
+	f.modelWhenIdle(ctx, name)
 	if f.beforeBrief != nil {
 		f.beforeBrief()
 	}
@@ -1094,6 +1108,9 @@ func (f *Fleet) assign(name, task, from string, now time.Time) error {
 	st := f.State(name)
 	if st.Phase == reconcile.Disabled {
 		return fmt.Errorf("%s is disabled (%s)", name, st.DisabledReason)
+	}
+	if st.Task != task {
+		st.ModelHand, st.ModelHandSession, st.ModelHandWant = "", "", "" // picked for what came before
 	}
 	st.Task, st.Done, st.DoneAt, st.NudgedAt, st.LastBusy = task, false, time.Time{}, time.Time{}, now
 	f.setState(st)
@@ -1185,6 +1202,12 @@ func (f *Fleet) rotateSoon(name string) {
 // one it should finish and keep its context after. Closing the agent's
 // current task leaves it with none.
 func (f *Fleet) Close(name, task, outcome, branch, pr string, now time.Time) error {
+	return f.closeTask(name, task, outcome, branch, pr, false, now)
+}
+
+// closeTask is Close. goesOn only frees the agent, for a task whose run takes it to the next one: nobody hears of a
+// close, and the grants to the task stay.
+func (f *Fleet) closeTask(name, task, outcome, branch, pr string, goesOn bool, now time.Time) error {
 	if name == "" {
 		var err error
 		if name, err = f.taskOwner(task); err != nil {
@@ -1212,6 +1235,9 @@ func (f *Fleet) Close(name, task, outcome, branch, pr string, now time.Time) err
 			st.Phase = reconcile.Standby // its task is closed; nothing waits for the tick
 		}
 		f.setState(st)
+	}
+	if goesOn {
+		return f.db.PassTask(task, now)
 	}
 	f.event(name, "fleet.close", st.SessionID, map[string]string{"task": task, "outcome": outcome})
 	if err := f.db.CloseTask(task, now, outcome, branch, pr); err != nil {
@@ -1679,7 +1705,8 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 	}
 	st.SessionID, st.Task, st.Done, st.Phase = m.SessionID, task, false, reconcile.Standby
 	st.LastBusy, st.NudgedAt, st.CompactedAt = now, time.Time{}, 0
-	st.TurnOpen = false // that turn was the replaced session's
+	st.TurnOpen = false           // that turn was the replaced session's
+	st.Model, st.ModelID = "", "" // and so was that model
 	f.setState(st)
 	f.event(name, "fleet.restore", m.SessionID, map[string]string{"archive": id, "replaced": cur})
 	return nil

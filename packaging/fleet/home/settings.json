@@ -1,4 +1,5 @@
 {
+  "awaySummaryEnabled": false,
   "permissions": {
     "defaultMode": "bypassPermissions",
     "deny": ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"],
@@ -29,16 +30,16 @@
   },
   "hooks": {
     "SessionStart": [{"hooks": [{"type": "command", "command": "/opt/fleet/event.sh"}]}],
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/opt/fleet/event.sh"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/opt/fleet/event.sh"}, {"type": "command", "command": "/opt/fleet/voice.sh", "timeout": 10}]}],
     "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "/opt/fleet/event.sh"}]}],
     "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "/opt/fleet/event.sh"}]}],
-    "Stop": [{"hooks": [{"type": "command", "command": "/opt/fleet/event.sh"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "/opt/fleet/event.sh"}, {"type": "command", "command": "/opt/fleet/voice.sh", "timeout": 10}]}],
     "StopFailure": [{"matcher": "*", "hooks": [
       {"type": "command", "command": "/opt/fleet/event.sh"},
       {"type": "command", "command": "/opt/fleet/continue.sh 'server_error overloaded unknown' /opt/fleet/event.sh", "asyncRewake": true, "timeout": 600}
     ]}],
     "Notification": [{"hooks": [{"type": "command", "command": "/opt/fleet/event.sh"}]}],
-    "SessionEnd": [{"hooks": [{"type": "command", "command": "/opt/fleet/event.sh"}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "/opt/fleet/event.sh"}, {"type": "command", "command": "/opt/fleet/voice.sh", "timeout": 10}]}],
     "WorktreeCreate": [{"hooks": [{"type": "command", "command": "/opt/fleet/worktree.sh create"}]}],
     "WorktreeRemove": [{"hooks": [{"type": "command", "command": "/opt/fleet/worktree.sh remove"}]}]
   }

@@ -130,7 +130,7 @@ COPY packaging/fleet/kbuild /usr/local/bin/kbuild
 # git and gh as the repository owner's account (fleet.yaml github.owners); the
 # gh wrapper comes before /usr/bin/gh on PATH.
 COPY packaging/fleet/gh packaging/fleet/git-credential-fleet packaging/fleet/fleet-gh-token /usr/local/bin/
-COPY packaging/fleet/home/status.sh packaging/fleet/home/event.sh packaging/fleet/home/worktree.sh packaging/fleet/home/settings.json /opt/fleet/
+COPY packaging/fleet/home/status.sh packaging/fleet/home/event.sh packaging/fleet/home/voice.sh packaging/fleet/home/worktree.sh packaging/fleet/home/settings.json /opt/fleet/
 COPY fleet/internal/claudehooks/continue.sh /opt/fleet/
 COPY packaging/fleet/home/gitconfig /etc/gitconfig
 COPY packaging/fleet/home/worktrunk.toml /etc/xdg/worktrunk/config.toml

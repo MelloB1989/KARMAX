@@ -12,13 +12,63 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// The KARMAX wordmark in block letters, five rows.
-var wordmark = []string{
-	"██  ██  ████  █████  ██   ██  ████  ██  ██",
-	"██ ██  ██  ██ ██  ██ ███ ███ ██  ██  ████ ",
-	"████   ██████ █████  ██ █ ██ ██████   ██  ",
-	"██ ██  ██  ██ ██ ██  ██   ██ ██  ██  ████ ",
-	"██  ██ ██  ██ ██  ██ ██   ██ ██  ██ ██  ██",
+// logoRows is how tall the logo is.
+const logoRows = 5
+
+// font is the logo's block letters: all a name may hold (custom.CleanName).
+var font = map[rune][logoRows]string{
+	'A': {" ████ ", "██  ██", "██████", "██  ██", "██  ██"},
+	'B': {"█████ ", "██  ██", "█████ ", "██  ██", "█████ "},
+	'C': {" █████", "██    ", "██    ", "██    ", " █████"},
+	'D': {"█████ ", "██  ██", "██  ██", "██  ██", "█████ "},
+	'E': {"██████", "██    ", "█████ ", "██    ", "██████"},
+	'F': {"██████", "██    ", "█████ ", "██    ", "██    "},
+	'G': {" █████", "██    ", "██ ███", "██  ██", " █████"},
+	'H': {"██  ██", "██  ██", "██████", "██  ██", "██  ██"},
+	'I': {"████", " ██ ", " ██ ", " ██ ", "████"},
+	'J': {"    ██", "    ██", "    ██", "██  ██", " ████ "},
+	'K': {"██  ██", "██ ██ ", "████  ", "██ ██ ", "██  ██"},
+	'L': {"██    ", "██    ", "██    ", "██    ", "██████"},
+	'M': {"██   ██", "███ ███", "██ █ ██", "██   ██", "██   ██"},
+	'N': {"██   ██", "███  ██", "██ █ ██", "██  ███", "██   ██"},
+	'O': {" ████ ", "██  ██", "██  ██", "██  ██", " ████ "},
+	'P': {"█████ ", "██  ██", "█████ ", "██    ", "██    "},
+	'Q': {" ████ ", "██  ██", "██  ██", "██ ███", " █████"},
+	'R': {"█████ ", "██  ██", "█████ ", "██ ██ ", "██  ██"},
+	'S': {" █████", "██    ", " ████ ", "    ██", "█████ "},
+	'T': {"██████", "  ██  ", "  ██  ", "  ██  ", "  ██  "},
+	'U': {"██  ██", "██  ██", "██  ██", "██  ██", " ████ "},
+	'V': {"██  ██", "██  ██", "██  ██", " ████ ", "  ██  "},
+	'W': {"██   ██", "██   ██", "██ █ ██", "███ ███", "██   ██"},
+	'X': {"██  ██", " ████ ", "  ██  ", " ████ ", "██  ██"},
+	'Y': {"██  ██", " ████ ", "  ██  ", "  ██  ", "  ██  "},
+	'Z': {"██████", "   ██ ", "  ██  ", " ██   ", "██████"},
+	'0': {" ████ ", "██ ███", "███ ██", "██  ██", " ████ "},
+	'1': {" ██ ", "███ ", " ██ ", " ██ ", "████"},
+	'2': {"█████ ", "    ██", " ████ ", "██    ", "██████"},
+	'3': {"█████ ", "    ██", " ████ ", "    ██", "█████ "},
+	'4': {"██  ██", "██  ██", "██████", "    ██", "    ██"},
+	'5': {"██████", "██    ", "█████ ", "    ██", "█████ "},
+	'6': {" ████ ", "██    ", "█████ ", "██  ██", " ████ "},
+	'7': {"██████", "    ██", "   ██ ", "  ██  ", "  ██  "},
+	'8': {" ████ ", "██  ██", " ████ ", "██  ██", " ████ "},
+	'9': {" ████ ", "██  ██", " █████", "    ██", " ████ "},
+	' ': {"   ", "   ", "   ", "   ", "   "},
+	'-': {"    ", "    ", "████", "    ", "    "},
+}
+
+// wordmark is name in block letters, a column apart, in upper case.
+func wordmark(name string) []string {
+	out := make([]string, logoRows)
+	for i, r := range strings.ToUpper(name) {
+		for row, cells := range font[r] {
+			if i > 0 {
+				out[row] += " "
+			}
+			out[row] += cells
+		}
+	}
+	return out
 }
 
 const (
@@ -64,17 +114,17 @@ func pickSplash(state string, n int, intn func(int) int) int {
 	return i
 }
 
-// splashFits: the terminal has room for the whole logo.
-func splashFits(w, h int) bool {
-	return w >= lipgloss.Width(wordmark[0])+2 && h >= len(wordmark)+4
+// splashFits: the terminal has room for name's whole logo and the caption.
+func splashFits(name string, w, h int) bool {
+	return w >= max(lipgloss.Width(wordmark(name)[0]), len(splashSub))+2 && h >= logoRows+4
 }
 
 // splashView is animation which at frame n; from bootAnim on, the logo.
-func splashView(t *Theme, which int, seed uint64, n, w, h int) string {
-	if !splashFits(w, h) {
-		return block(center(t.Gradient("KARMAX", true), w, h), w, h)
+func splashView(t *Theme, name string, which int, seed uint64, n, w, h int) string {
+	if !splashFits(name, w, h) {
+		return block(center(t.Gradient(name, true), w, h), w, h)
 	}
-	s := newSplash(t, seed, n, w, h)
+	s := newSplash(t, name, seed, n, w, h)
 	p := clamp01(float64(n) / bootAnim)
 	splashes[which].draw(s, p)
 	s.caption(p)
@@ -105,12 +155,13 @@ type splash struct {
 	cells  []splashCell
 }
 
-func newSplash(t *Theme, seed uint64, n, w, h int) *splash {
-	ww := lipgloss.Width(wordmark[0])
-	s := &splash{t: t, seed: seed, n: n, w: w, h: h, ww: ww, x0: (w - ww) / 2, y0: (h - len(wordmark) - 3) / 2,
+func newSplash(t *Theme, name string, seed uint64, n, w, h int) *splash {
+	logo := wordmark(name)
+	ww := lipgloss.Width(logo[0])
+	s := &splash{t: t, seed: seed, n: n, w: w, h: h, ww: ww, x0: (w - ww) / 2, y0: (h - logoRows - 3) / 2,
 		cells: make([]splashCell, w*h)}
 	cols := lipgloss.Blend1D(ww, t.Brand...)
-	for row, line := range wordmark {
+	for row, line := range logo {
 		for col, r := range []rune(line) {
 			if r != ' ' {
 				s.logo = append(s.logo, logoCell{x: s.x0 + col, y: s.y0 + row, col: col, row: row, c: cols[col]})
@@ -153,7 +204,7 @@ func (s *splash) caption(p float64) {
 			s.cells[y*s.w+from+i].bold = r != ' '
 		}
 	}
-	y := s.y0 + len(wordmark) + 1
+	y := s.y0 + logoRows + 1
 	line(y, (s.w-len(splashSub))/2, splashSub, func(int) color.Color { return s.t.Text }, span(p, 0.6, 0.82))
 	k := span(p, 0.78, 0.98)
 	brand := lipgloss.Blend1D(len(splashMaker), s.t.Brand...)
@@ -355,7 +406,7 @@ func (s *splash) radar(p float64) {
 	const wake = 1.1 // radians of afterglow behind the arm
 	arm := span(p, 0, 0.86) * 4 * math.Pi
 	gone := 1 - span(p, 0.8, 0.97)
-	cx, cy := float64(s.w-1)/2, float64(s.y0)+float64(len(wordmark)-1)/2
+	cx, cy := float64(s.w-1)/2, float64(s.y0)+float64(logoRows-1)/2
 	reach := max(float64(s.ww)/2+4, math.Min(float64(s.w)/2, float64(s.h)))
 	polar := func(x, y int) (r, a float64) {
 		dx, dy := float64(x)-cx, (float64(y)-cy)*2

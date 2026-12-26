@@ -92,13 +92,37 @@ func (f *Fleet) takeBack(ctx context.Context, from, to, task string, no error, n
 // closeUndelivered closes a task whose brief did not get through, unless
 // somebody else has its id, or its agent, by now.
 func (f *Fleet) closeUndelivered(agent, task, giver string, now time.Time) {
+	f.closeUnbriefed(agent, task, giver, false, now)
+}
+
+// passOver frees an agent whose pane was taken before the task's brief went in. The same run goes to the next one, so the
+// plan task it is for stays as it is, and so do the task's grants. A run that finds no next one says so with passedOut.
+func (f *Fleet) passOver(agent, task, giver string, now time.Time) {
+	f.closeUnbriefed(agent, task, giver, true, now)
+}
+
+// passedOut ends a task that was passed over by agent and found no other: what passOver left for the next agent goes.
+func (f *Fleet) passedOut(agent, task, giver string, now time.Time) {
+	f.runMu.Lock()
+	defer f.runMu.Unlock()
+	t, err := f.db.Task(task)
+	if err != nil || t.Assigner != giver || t.Agent != agent || t.Closed.IsZero() {
+		return // somebody else has its id by now
+	}
+	f.event(agent, "fleet.close", "", map[string]string{"task": task, "outcome": "undelivered"})
+	if err := f.db.CloseTask(task, now, "undelivered", "", ""); err != nil {
+		f.Log("run: close undelivered %s: %v", task, err)
+	}
+}
+
+func (f *Fleet) closeUnbriefed(agent, task, giver string, goesOn bool, now time.Time) {
 	f.runMu.Lock()
 	defer f.runMu.Unlock()
 	t, err := f.db.Task(task)
 	if err == nil && (t.Assigner != giver || t.Agent != agent || !t.Closed.IsZero()) {
 		return
 	}
-	if err := f.Close(agent, task, "undelivered", "", "", now); err != nil {
+	if err := f.closeTask(agent, task, "undelivered", "", "", goesOn, now); err != nil {
 		f.Log("run: close undelivered %s: %v", task, err)
 	}
 }

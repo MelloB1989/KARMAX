@@ -336,7 +336,12 @@ func run(cfgPath string, once bool) error {
 		// The chat API's groups, read again when their file changes.
 		groups := &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved}
 		go groups.Run(ctx)
-		serve(t.Listen, server.Tailnet(api, lapi, f, t, groups), "tailnet api", net.ListenConfig{Control: tailnetBind(t.Socket)})
+		client := func() (custom.Client, error) {
+			c, err := custom.Load(customFile(cfgPath))
+			return c.Client, err
+		}
+		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups)), "tailnet api",
+			net.ListenConfig{Control: tailnetBind(t.Socket)})
 	}
 
 	if lan != nil {

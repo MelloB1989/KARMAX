@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/base64"
 	"fmt"
@@ -55,9 +56,7 @@ func sandboxService(c *config.Config, doc *composeDoc, name string, env map[stri
 	env["FLEET_SANDBOX"] = "1" // agent-run makes /work/code instead of waiting for a share
 	env["FLEET_SLOTS"] = strconv.Itoa(max(a.Slots, 1))
 	env["FLEET_CLAUDE_MD"] = base64.StdEncoding.EncodeToString([]byte(brief))
-	if a.Model != "" {
-		env["FLEET_MODEL"] = a.Model
-	}
+	env["FLEET_MODEL"] = cmp.Or(a.Model, config.BuiltInModel(a.Models))
 	tini := true // its own PID namespace: tini is its PID 1
 	doc.Services[name] = service{
 		Image: c.Image, ContainerName: a.Container, Hostname: name, Init: &tini,

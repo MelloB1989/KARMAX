@@ -706,14 +706,25 @@ func (db *DB) LastRepo(agent string) (string, error) {
 
 // CloseTask records a task's end.
 func (db *DB) CloseTask(id string, at time.Time, outcome, branch, pr string) error {
+	if err := db.closeTask(id, at, outcome, branch, pr); err != nil {
+		return err
+	}
+	return db.endTaskGrants(id)
+}
+
+// PassTask closes a task as undelivered while its run looks for another
+// agent: unlike CloseTask it keeps the grants to its id. CloseTask ends them
+// when the run finds none.
+func (db *DB) PassTask(id string, at time.Time) error {
+	return db.closeTask(id, at, "undelivered", "", "")
+}
+
+func (db *DB) closeTask(id string, at time.Time, outcome, branch, pr string) error {
 	_, err := db.sql.Exec(`INSERT INTO tasks(id, closed, outcome, branch, pr) VALUES(?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET closed=excluded.closed, outcome=excluded.outcome,
 		branch=COALESCE(excluded.branch, tasks.branch), pr=COALESCE(excluded.pr, tasks.pr)`,
 		id, at.Unix(), outcome, nullStr(branch), nullStr(pr))
-	if err != nil {
-		return err
-	}
-	return db.endTaskGrants(id)
+	return err
 }
 
 // SupersedeOpen closes every task of agent that is still open, except one,

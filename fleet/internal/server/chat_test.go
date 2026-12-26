@@ -157,7 +157,7 @@ func newChatRig(t *testing.T) *chatRig {
 	}
 	c.api = Handler(WithDesk(&fake{}, c.f), Tokens{Full: "full", Relay: "relay", Console: "console", OperatorSHA256: TokenSHA256("op-token"),
 		Leads: func(s string) (string, bool) { return "shop", s == "lead-token" }}, nil)
-	c.h = Tailnet(c.api, who, c.d, &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()}, c.g)
+	c.h = Tailnet(c.api, who, c.d, &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()}, WithGroups(c.g))
 	return c
 }
 
