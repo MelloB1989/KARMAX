@@ -3,12 +3,15 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
@@ -211,14 +214,16 @@ func TestNoModelIsTypedUnderAPersonsHands(t *testing.T) {
 		live(b, "agent-03", "claude-opus-5-5", "Opus 5.5")
 		b.mu.Lock()
 		b.model, b.taken = "Opus 5.5", why
-		b.obs.Attached = strings.Contains(why, "attached")
+		b.obs.Attached, b.obs.Draft, b.obs.Taken = strings.Contains(why, "attached"), strings.Contains(why, "draft"), why
 		b.mu.Unlock()
 		f.Tick(ctx, t0)
 		f.Tick(ctx, t0.Add(time.Minute))
 		if _, err := f.Run(ctx, RunRequest{Brief: "do a thing", Model: "sonnet", Agent: "agent-03", Task: "T-hands"}, t0.Add(time.Minute)); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("%s: a brief: err = %v", why, err)
 		}
-		_ = f.Assign(ctx, "agent-03", "T1", "operator", "", t0.Add(time.Minute))
+		if err := f.Assign(ctx, "agent-03", "T1", "operator", "a brief by hand", t0.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
 		if err := f.Followup(ctx, "T1", "karmax", "more", t0.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
@@ -230,7 +235,7 @@ func TestNoModelIsTypedUnderAPersonsHands(t *testing.T) {
 			t.Errorf("%s: alerts = %q", why, out.alerts)
 		}
 		b.mu.Lock()
-		b.taken, b.obs.Attached = "", false
+		b.taken, b.obs.Attached, b.obs.Draft, b.obs.Taken = "", false, false, ""
 		b.mu.Unlock()
 		f.Tick(ctx, t0.Add(2*time.Minute))
 		if got := modelPrompts(b); !slices.Equal(got, []string{"/model opus"}) {
@@ -239,12 +244,13 @@ func TestNoModelIsTypedUnderAPersonsHands(t *testing.T) {
 	}
 }
 
-func TestAModelPickedByHandStaysUntilTheNextBrief(t *testing.T) {
+func TestAModelPickedByHandStaysUntilTheNextTask(t *testing.T) {
 	t.Parallel()
 	f, boxes, _ := newFleet(t)
 	f.modelPoll, f.modelWait = time.Millisecond, time.Second
 	ctx := context.Background()
 	b := boxes["agent-03"]
+	_ = f.Assign(ctx, "agent-03", "T1", "operator", "", t0)
 	attached := func(is bool) { b.mu.Lock(); b.obs.Attached = is; b.mu.Unlock() }
 	live(b, "agent-03", "claude-opus-5-6", "Opus 5.6")
 	attached(true)
@@ -257,18 +263,18 @@ func TestAModelPickedByHandStaysUntilTheNextBrief(t *testing.T) {
 	attached(false)
 	f.Tick(ctx, t0.Add(2*time.Minute))
 	f.Tick(ctx, t0.Add(time.Hour))
-	_ = f.Assign(ctx, "agent-03", "T1", "operator", "", t0.Add(time.Hour))
 	if err := f.Followup(ctx, "T1", "karmax", "more", t0.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if got := modelPrompts(b); len(got) != 0 {
 		t.Fatalf("typed %q over a model picked by hand", got)
 	}
-	if err := f.setModelNow(ctx, "agent-03", "test"); err != nil { // what Run does before a brief
+	if err := f.Assign(ctx, "agent-03", "T2", "operator", "the next task", t0.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if got := modelPrompts(b); !slices.Equal(got, []string{"/model opus"}) {
-		t.Fatalf("a brief: typed %q", got)
+	calls := modelThenBrief(b)
+	if calls = calls[1:]; len(calls) != 2 || calls[0] != "prompt /model opus" || !strings.Contains(calls[1], "the next task") { // the first is the follow-up
+		t.Fatalf("the next task: %q, want /model opus, then its brief", calls)
 	}
 }
 
@@ -295,5 +301,251 @@ func TestTwoFollowupsInOneTickSwitchOnce(t *testing.T) {
 	}
 	if got := modelPrompts(b); !slices.Equal(got, []string{"/model opus"}) {
 		t.Fatalf("typed %q, want /model opus once", got)
+	}
+}
+
+// modelThenBrief is what reached a box, without the looks at its screen.
+func modelThenBrief(b *box) []string {
+	return slices.DeleteFunc(b.snapshotCalls(), func(c string) bool { return strings.HasPrefix(c, "peek ") })
+}
+
+// A standby agent on a model picked by hand takes the next task on its own, though the run names none.
+func TestARunWithNoModelEndsAModelPickedByHand(t *testing.T) {
+	t.Parallel()
+	f, boxes, _ := newFleet(t)
+	f.modelPoll, f.modelWait = time.Millisecond, time.Second
+	ctx := context.Background()
+	b := boxes["agent-03"]
+	live(b, "agent-03", "claude-opus-5-6", "Opus 5.6")
+	b.mu.Lock()
+	b.obs.Attached = true
+	b.mu.Unlock()
+	f.Tick(ctx, t0)
+	live(b, "agent-03", "claude-haiku-5-5", "Haiku 5.5")
+	b.mu.Lock()
+	b.model = "Haiku 5.5"
+	b.mu.Unlock()
+	f.Tick(ctx, t0.Add(time.Minute))
+	b.mu.Lock()
+	b.obs.Attached = false
+	b.mu.Unlock()
+	f.Tick(ctx, t0.Add(2*time.Minute))
+	if got := modelPrompts(b); len(got) != 0 {
+		t.Fatalf("typed %q before the task", got)
+	}
+	if _, err := f.Run(ctx, RunRequest{Brief: "do a thing", Agent: "agent-03"}, t0.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if calls := modelThenBrief(b); len(calls) != 2 || calls[0] != "prompt /model opus" || !strings.HasPrefix(calls[1], "relay") {
+		t.Fatalf("%q, want /model opus, then the brief", calls)
+	}
+}
+
+// A run that names no model is not lost to a switch the screen does not show.
+func TestARunWithNoModelGoesInWhenTheSwitchDoesNotShow(t *testing.T) {
+	t.Parallel()
+	f, boxes, _ := newFleet(t)
+	f.modelPoll, f.modelWait = time.Millisecond, 20*time.Millisecond
+	ctx := context.Background()
+	b := boxes["agent-03"]
+	live(b, "agent-03", "claude-opus-5-5", "Opus 5.5")
+	f.Tick(ctx, t0)
+	b.mu.Lock()
+	b.starting, b.model = 1<<30, "Opus 5.5"
+	b.mu.Unlock()
+	if _, err := f.Run(ctx, RunRequest{Brief: "do a thing", Agent: "agent-03"}, t0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// twoOnSonnet is a fleet whose two agents may both run opus and show sonnet, standing by; agent-03 ranks first.
+func twoOnSonnet(t *testing.T) (*Fleet, map[string]*box, *outbox) {
+	t.Helper()
+	f, boxes, out := newFleet(t)
+	f.modelPoll, f.modelWait = time.Millisecond, 5*time.Second
+	for _, n := range []string{"agent-03", "agent-05"} {
+		a := f.cfg.Agents[n]
+		a.Models, a.Model = []string{"sonnet", "opus"}, "sonnet"
+		f.cfg.Agents[n] = a
+		live(boxes[n], n, "claude-sonnet-5-6", "Sonnet 5.6")
+		boxes[n].mu.Lock()
+		boxes[n].model = "Sonnet 5.6"
+		boxes[n].mu.Unlock()
+		f.Tick(context.Background(), t0)
+	}
+	f.Tick(context.Background(), t0)
+	if p := f.PickModel("", "opus", t0); p.Agent != "agent-03" {
+		t.Fatalf("picked %q: %+v", p.Agent, p.Candidates)
+	}
+	return f, boxes, out
+}
+
+func TestPickPassesOverATakenPaneThatNeedsASwitch(t *testing.T) {
+	t.Parallel()
+	const draft = "a draft stands in its input box"
+	f, boxes, _ := twoOnSonnet(t)
+	ctx := context.Background()
+	b := boxes["agent-03"]
+	b.mu.Lock()
+	b.taken, b.obs.Taken, b.obs.Draft = draft, draft, true
+	b.mu.Unlock()
+	f.Tick(ctx, t0.Add(time.Minute))
+	p := f.PickModel("", "opus", t0.Add(time.Minute))
+	i := slices.IndexFunc(p.Candidates, func(c Candidate) bool { return c.Agent == "agent-03" })
+	if p.Agent != "agent-05" || p.Candidates[i].Eligible || !strings.Contains(p.Candidates[i].Why, draft) || !strings.Contains(p.Candidates[i].Why, "/model opus") {
+		t.Fatalf("picked %q; agent-03: %+v", p.Agent, p.Candidates[i])
+	}
+	// It runs sonnet already: a task on that needs no /model.
+	if p := f.PickModel("", "sonnet", t0.Add(time.Minute)); p.Agent != "agent-03" {
+		t.Errorf("for sonnet: picked %q", p.Agent)
+	}
+	if p := f.Pick("", t0.Add(time.Minute)); p.Agent != "agent-03" {
+		t.Errorf("for no model: picked %q", p.Agent)
+	}
+	rep, err := f.Run(ctx, RunRequest{Brief: "do a thing", Model: "opus"}, t0.Add(time.Minute))
+	if err != nil || rep.Agent != "agent-05" || b.takenLooks != 0 {
+		t.Fatalf("run: %+v, %v, %d looks at agent-03", rep, err, b.takenLooks)
+	}
+	// Gone: eligible again at the next tick.
+	b.mu.Lock()
+	b.taken, b.obs.Taken, b.obs.Draft = "", "", false
+	b.mu.Unlock()
+	f.Tick(ctx, t0.Add(2*time.Minute))
+	if p := f.PickModel("", "opus", t0.Add(2*time.Minute)); p.Agent != "agent-03" {
+		t.Errorf("after the draft: picked %q", p.Agent)
+	}
+}
+
+// The pane is taken between the last tick and the brief: the next agent takes the task, at once.
+func TestARunGoesToTheNextAgentWhenThePaneIsTakenAfterThePick(t *testing.T) {
+	t.Parallel()
+	const why = "a client is attached to its pane"
+	for _, attach := range []bool{false, true} {
+		f, boxes, _ := twoOnSonnet(t)
+		ctx := context.Background()
+		b := boxes["agent-03"]
+		b.mu.Lock()
+		b.taken = why
+		b.mu.Unlock()
+		start := time.Now()
+		rep, err := f.Run(ctx, RunRequest{Brief: "do a thing", Model: "opus", Task: "T-next", Attach: attach}, t0)
+		if err != nil || rep.Agent != "agent-05" || rep.Task != "T-next" {
+			t.Fatalf("attach %v: %+v, %v", attach, rep, err)
+		}
+		if took := time.Since(start); took >= f.modelWait {
+			t.Errorf("attach %v: it waited %s for agent-03", attach, took)
+		}
+		if tk, err := f.db.Task("T-next"); err != nil || tk.Agent != "agent-05" || !tk.Closed.IsZero() {
+			t.Errorf("attach %v: task %+v, %v", attach, tk, err)
+		}
+		if st := f.State("agent-03"); st.Task != "" || len(modelThenBrief(b)) != 0 {
+			t.Errorf("attach %v: agent-03 holds %q and got %q", attach, st.Task, modelThenBrief(b))
+		}
+		if got := modelPrompts(boxes["agent-05"]); !slices.Equal(got, []string{"/model opus"}) {
+			t.Errorf("attach %v: agent-05 was typed %q", attach, got)
+		}
+	}
+}
+
+func TestARunWithEveryPaneTakenSaysSoAtOnce(t *testing.T) {
+	t.Parallel()
+	const why = "a draft stands in its input box"
+	f, boxes, _ := twoOnSonnet(t)
+	for _, n := range []string{"agent-03", "agent-05"} {
+		boxes[n].mu.Lock()
+		boxes[n].taken = why
+		boxes[n].mu.Unlock()
+	}
+	start := time.Now()
+	_, err := f.Run(context.Background(), RunRequest{Brief: "do a thing", Model: "opus"}, t0)
+	if none := (*NoFreeAgent)(nil); !errors.As(err, &none) || strings.Count(err.Error(), why) != 2 || time.Since(start) >= f.modelWait {
+		t.Fatalf("after %s: %v", time.Since(start), err)
+	}
+}
+
+func TestARunThatNamesItsAgentWaitsForItAlone(t *testing.T) {
+	t.Parallel()
+	const why = "a draft stands in its input box"
+	f, boxes, _ := twoOnSonnet(t)
+	f.modelWait = 30 * time.Millisecond
+	b := boxes["agent-03"]
+	b.mu.Lock()
+	b.taken, b.obs.Taken, b.obs.Draft = why, why, true
+	b.mu.Unlock()
+	f.Tick(context.Background(), t0)
+	_, err := f.Run(context.Background(), RunRequest{Brief: "do a thing", Model: "opus", Agent: "agent-03", Task: "T-named"}, t0)
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), why) || b.takenLooks < 2 {
+		t.Fatalf("%v after %d looks", err, b.takenLooks)
+	}
+	if tk, err := f.db.Task("T-named"); err != nil || tk.Outcome != "undelivered" || len(modelThenBrief(boxes["agent-05"])) != 0 {
+		t.Errorf("task %+v, %v; agent-05 got %q", tk, err, modelThenBrief(boxes["agent-05"]))
+	}
+}
+
+// Once per draft, on whatever model the agent runs, and not while a person is there to see it.
+func TestADraftNobodyIsAtIsToldOnce(t *testing.T) {
+	t.Parallel()
+	f, boxes, out := newFleet(t)
+	ctx := context.Background()
+	b := boxes["agent-03"]
+	live(b, "agent-03", "claude-opus-5-6", "Opus 5.6") // its own default
+	at := t0
+	tick := func(draft, attached bool, n, want int) {
+		t.Helper()
+		b.mu.Lock()
+		b.obs.Draft, b.obs.Attached = draft, attached
+		b.mu.Unlock()
+		for range n {
+			at = at.Add(time.Minute)
+			f.Tick(ctx, at)
+		}
+		if len(out.alerts) != want {
+			t.Fatalf("alerts = %q, want %d", out.alerts, want)
+		}
+	}
+	tick(true, true, 3, 0)  // being typed
+	tick(true, false, 1, 1) // left there
+	tick(true, false, 40, 1)
+	tick(false, false, 1, 1)
+	tick(true, false, 1, 1) // another, seen once: it may be a text on its way in
+	tick(true, false, 5, 2)
+	if !strings.Contains(out.alerts[0], "agent-03") || !strings.Contains(out.alerts[0], "draft") {
+		t.Errorf("alert %q", out.alerts[0])
+	}
+}
+
+// A plan task whose first agent's pane is taken stays working, on the next agent, and is not dispatched twice.
+func TestAPlanTaskGoesToTheNextAgentWhenThePaneIsTaken(t *testing.T) {
+	t.Parallel()
+	f, boxes, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart}]}]`)
+	f.modelPoll, f.modelWait = time.Millisecond, 5*time.Second
+	ctx := context.Background()
+	for _, w := range f.cfg.Workers() {
+		b := boxes[w.Name]
+		live(b, w.Name, "claude-haiku-5-5", "Haiku 5.5")
+		b.mu.Lock()
+		b.model, b.taken = "Haiku 5.5", "a client is attached to its pane" // the tick types nothing
+		b.mu.Unlock()
+		f.Tick(ctx, t0)
+	}
+	first := f.Pick("", t0).Agent
+	for _, w := range f.cfg.Workers() {
+		if w.Name != first {
+			boxes[w.Name].mu.Lock()
+			boxes[w.Name].taken = ""
+			boxes[w.Name].mu.Unlock()
+		}
+	}
+	if _, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	f.advance(ctx, "shop", t0.Add(time.Minute))
+	pt := planTask(t, f, "cart")
+	agent, _ := onPlanTask(t, f, "cart")
+	if pt.State != ledger.PlanWorking || pt.Tries != 0 || agent == first || boxes[first].takenLooks < 2 {
+		t.Fatalf("plan task %+v on %s; first pick %s, looked at %d times", pt, agent, first, boxes[first].takenLooks)
+	}
+	if tasks, _ := f.db.Tasks(false, "", 0); len(tasks) != 1 {
+		t.Fatalf("%d fleet tasks, want one: %+v", len(tasks), tasks)
 	}
 }

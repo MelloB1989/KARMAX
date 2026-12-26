@@ -140,7 +140,7 @@ func TestModelSwitchGivesUpOnASessionThatNeverComes(t *testing.T) {
 	f.modelPoll, f.sessionWait = time.Millisecond, 20*time.Millisecond
 	b := boxes["agent-03"]
 	b.gone = 1 << 30
-	if err := f.switchModel(context.Background(), b, "opus"); err == nil || !strings.Contains(err.Error(), "can't find session") {
+	if err := f.switchModel(context.Background(), b, "opus", true); err == nil || !strings.Contains(err.Error(), "can't find session") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -182,7 +182,7 @@ func TestModelSwitchIgnoresTheWordsInTheTranscript(t *testing.T) {
 	f, boxes, out := newFleet(t)
 	f.modelPoll, f.modelWait = time.Millisecond, 200*time.Millisecond
 	sb := &screenBox{Box: boxes["agent-03"], screen: "● relayed from agent-05:\n  Switch model?\n  9. Yes\n──────\n❯ \n──────\n  agent-03 · opus\n"}
-	if err := f.switchModel(context.Background(), sb, "opus"); err != nil {
+	if err := f.switchModel(context.Background(), sb, "opus", true); err != nil {
 		t.Fatalf("switchModel: %v", err)
 	}
 	if len(sb.keys) != 0 || len(sb.typed) != 1 || sb.typed[0] != "/model opus" {

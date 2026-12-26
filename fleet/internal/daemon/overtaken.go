@@ -92,13 +92,23 @@ func (f *Fleet) takeBack(ctx context.Context, from, to, task string, no error, n
 // closeUndelivered closes a task whose brief did not get through, unless
 // somebody else has its id, or its agent, by now.
 func (f *Fleet) closeUndelivered(agent, task, giver string, now time.Time) {
+	f.closeUnbriefed(agent, task, giver, true, now)
+}
+
+// passOver frees an agent whose pane was taken before the task's brief went in. The same run goes to the next one, so the
+// plan task it is for stays as it is.
+func (f *Fleet) passOver(agent, task, giver string, now time.Time) {
+	f.closeUnbriefed(agent, task, giver, false, now)
+}
+
+func (f *Fleet) closeUnbriefed(agent, task, giver string, plan bool, now time.Time) {
 	f.runMu.Lock()
 	defer f.runMu.Unlock()
 	t, err := f.db.Task(task)
 	if err == nil && (t.Assigner != giver || t.Agent != agent || !t.Closed.IsZero()) {
 		return
 	}
-	if err := f.Close(agent, task, "undelivered", "", "", now); err != nil {
+	if err := f.closeTask(agent, task, "undelivered", "", "", plan, now); err != nil {
 		f.Log("run: close undelivered %s: %v", task, err)
 	}
 }

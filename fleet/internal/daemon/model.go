@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -239,7 +238,6 @@ func (f *Fleet) applyModel(ctx context.Context, name string, b Box, st reconcile
 	key := st.SessionID + "/" + st.Proc
 	if modelIs(want, st.ModelID, st.Model) {
 		delete(st.Alerted, "model")
-		delete(st.Alerted, "model_draft")
 		st.ModelAsked, st.ModelAskedKey, st.ModelAsks, st.ModelTook = "", "", 0, false // should it run another later, that is a new ask
 		return st
 	}
@@ -265,10 +263,7 @@ func (f *Fleet) applyModel(ctx context.Context, name string, b Box, st reconcile
 		return st
 	}
 	if why != "" {
-		if !st.AttachedAt.Equal(now) { // nobody is there to send the draft or see the model
-			f.modelAlert(ctx, name, &st, "model_draft", fmt.Sprintf("%s shows %s and not %s: %s, so fleetd types no /model", name, st.Model, want, why), now)
-		}
-		return st
+		return st // draftAlert tells you of a draft nobody is there to send
 	}
 	if err := b.Prompt(ctx, "/model "+want); err != nil {
 		f.Log("model %s: %v", name, err)
@@ -303,8 +298,8 @@ func (f *Fleet) modelAlert(ctx context.Context, name string, st *reconcile.State
 
 // setModelNow switches a session to its task's model before the brief goes in, so the task starts on it, and waits
 // until the screen shows the switch (switchModel). A fresh session's model is never taken as known. undone is what did
-// not happen when it fails, for the alert.
-func (f *Fleet) setModelNow(ctx context.Context, name, undone string) error {
+// not happen when it fails, for the alert. patient waits for a person to leave the pane; else that is *paneTaken at once.
+func (f *Fleet) setModelNow(ctx context.Context, name, undone string, patient bool) error {
 	f.locks[name].Lock()
 	defer f.locks[name].Unlock()
 	st := f.State(name)
@@ -316,7 +311,11 @@ func (f *Fleet) setModelNow(ctx context.Context, name, undone string) error {
 	if st.SessionID != "" && st.ModelTook && st.ModelAsked == want && st.ModelAskedKey == key && time.Since(st.ModelAskedAt) < modelAskGrace {
 		return nil // switched a moment ago: the status line has yet to show it
 	}
-	if err := f.switchModel(ctx, f.box(name), want); err != nil {
+	if err := f.switchModel(ctx, f.box(name), want, patient); err != nil {
+		if held := (*paneTaken)(nil); errors.As(err, &held) {
+			st.Taken = held.why // so that the next pick passes it over; the tick looks again
+			f.setState(st)
+		}
 		if text := name + "'s pane shows a model switch dialog fleetd does not know; it pressed nothing, and " + undone; errors.Is(err, errUnknownDialog) && f.firstAlert(text, time.Now()) {
 			f.alert(ctx, name, text)
 		}
@@ -334,10 +333,10 @@ func idleSession(st reconcile.State) bool {
 	return (st.Phase == reconcile.Standby || st.Phase == reconcile.Waiting) && st.WaitingSince.IsZero()
 }
 
-// modelForFollowup switches an idle session before a follow-up starts its next turn. A follow-up is not lost to a switch
-// that fails: that is logged, and the tick asks again and alerts. Nor does it wait for a person to leave the pane, or
-// undo the model they picked there.
-func (f *Fleet) modelForFollowup(ctx context.Context, name string) {
+// modelWhenIdle switches an idle session before a follow-up, or an assignment's text, starts its next turn. That is not
+// lost to a switch that fails: the failure is logged, and the tick asks again and alerts. Nor does it wait for a person
+// to leave the pane, or undo the model they picked there.
+func (f *Fleet) modelWhenIdle(ctx context.Context, name string) {
 	st := f.State(name)
 	if st.SessionID == "" || st.Done || !idleSession(st) || f.unable(name) != nil || f.parkedTask(name) != "" {
 		return
@@ -345,13 +344,67 @@ func (f *Fleet) modelForFollowup(ctx context.Context, name string) {
 	if want := f.wantedModel(name, st).Wanted; modelIs(want, st.ModelID, st.Model) || byHand(st, want) {
 		return
 	}
-	if why, err := f.box(name).Taken(ctx); err != nil || why != "" {
-		f.Log("follow-up: the model of %s stays: %s", name, cmp.Or(why, fmt.Sprint(err)))
-		return
+	if err := f.setModelNow(ctx, name, "its message went in on the model it had", false); err != nil {
+		f.Log("message to %s: %v", name, err)
 	}
-	if err := f.setModelNow(ctx, name, "its follow-up went in on the model it had"); err != nil {
-		f.Log("follow-up: %v", err)
+}
+
+// paneTaken is a /model not typed because the pane is a person's (Box.Taken).
+type paneTaken struct{ why string }
+
+func (e *paneTaken) Error() string { return e.why + ", so /model was not typed" }
+func (e *paneTaken) Unwrap() error { return ErrConflict }
+
+// modelFor is the model a new task runs on: its own, else the agent's.
+func (f *Fleet) modelFor(name, model string) string {
+	return firstNonEmpty(model, f.wantedModel(name, reconcile.State{}).Wanted)
+}
+
+// needsSwitch says a free session must get a /model before a task that wants model ("" for none) is briefed. Without one
+// a session whose model is not known yet runs the agent's default, and one that would not take its model is left at that:
+// you were told, and the task named no model.
+func (f *Fleet) needsSwitch(name string, st reconcile.State, model string) bool {
+	want := f.modelFor(name, model)
+	if st.SessionID == "" || st.Model == "" {
+		return model != "" || want != f.wantedModel(name, st).Default
 	}
+	if modelIs(want, st.ModelID, st.Model) {
+		return false
+	}
+	return model != "" || st.ModelAsks < modelAskMax || st.ModelAsked != want || st.ModelAskedKey != st.SessionID+"/"+st.Proc
+}
+
+// briefModel puts a session on its task's model before the brief. A task that named no model still goes in when the
+// screen does not show the switch in time, but not into a pane a person has, or under a dialog.
+func (f *Fleet) briefModel(ctx context.Context, name, model string, patient bool) error {
+	if !f.needsSwitch(name, f.State(name), model) {
+		return nil
+	}
+	err := f.setModelNow(ctx, name, "its task was not briefed", patient)
+	if err == nil || model != "" || errors.Is(err, errUnknownDialog) || errors.As(err, new(*paneTaken)) || ctx.Err() != nil {
+		return err
+	}
+	f.Log("brief: %v; it goes in on the model %s has", err, name)
+	return nil
+}
+
+// draftAlert tells you, once per draft, of one that stands in an idle session's input box with nobody at the pane, and
+// was there a tick ago too: fleetd types no /model over it, and no task that needs one goes there.
+func (f *Fleet) draftAlert(ctx context.Context, name string, st reconcile.State, o reconcile.Obs, now time.Time) reconcile.State {
+	if !o.Draft {
+		st.DraftSince, st.DraftTold = time.Time{}, false
+		return st
+	}
+	if st.DraftSince.IsZero() {
+		st.DraftSince = now
+		return st
+	}
+	if st.DraftTold || o.Attached || !idleSession(st) {
+		return st
+	}
+	st.DraftTold = true
+	f.alert(ctx, name, fmt.Sprintf("a draft stands in %s's input box and nobody is attached: fleetd types no /model there, and passes it over for tasks that need another model. Send or clear it: fleetctl attach %s", name, name))
+	return st
 }
 
 // modelPoll and modelWait pace switchModel: how often it looks at the screen, and for how long. sessionWait is how
@@ -442,8 +495,8 @@ func noSession(err error) bool {
 }
 
 // switchModel types /model want once the pane has its input box, answers yes to the switch dialog, and returns once
-// the screen shows the model (showsModel).
-func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
+// the screen shows the model (showsModel). patient as in setModelNow.
+func (f *Fleet) switchModel(ctx context.Context, b Box, want string, patient bool) error {
 	start := time.Now()
 	deadline := start.Add(f.modelWait)
 	typed, answered, taken := false, 0, ""
@@ -475,6 +528,9 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
 			if taken, err = b.Taken(ctx); err != nil {
 				return err
 			}
+			if taken != "" && !patient {
+				return &paneTaken{taken}
+			}
 			if taken != "" {
 				break // it may be free again before the deadline
 			}
@@ -488,7 +544,7 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string) error {
 		}
 		if time.Now().After(deadline) {
 			if taken != "" {
-				return fmt.Errorf("%s, so /model was not typed", taken)
+				return &paneTaken{taken}
 			}
 			return fmt.Errorf("the screen did not show the switch in %s", f.modelWait)
 		}

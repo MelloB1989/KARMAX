@@ -34,7 +34,6 @@ import (
 	"os"
 	"path"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -113,7 +112,10 @@ tmux list-panes -t "=$1:" -F '#{pane_pid}' 2>/dev/null | head -n1
 echo ==boot==
 cat /proc/sys/kernel/random/boot_id 2>/dev/null
 echo ==clients==
-tmux list-clients -t "=$1" -F '#{client_readonly}' 2>/dev/null
+date +%s
+tmux list-clients -t "=$1" -F '#{client_readonly} #{client_activity}' 2>/dev/null
+echo ==draft==
+tmux capture-pane -e -p -t "=$1:" 2>/dev/null
 echo ==screen==
 tmux capture-pane -p -t "=$1:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 40
 echo ==current==
@@ -242,7 +244,8 @@ func parseSnapshot(name string, b []byte, now time.Time) (reconcile.Obs, error) 
 		owners[pid] = who
 	}
 	o.Screen = sec["screen"]
-	o.Attached = typing(sec["clients"])
+	o.Attached, o.Draft = typing(sec["clients"]), standing(sec["draft"])
+	o.Taken = taken(o.Attached, o.Draft)
 	o.CurrentSession = strings.TrimSpace(sec["current"])
 	if s := strings.TrimSpace(sec["agents"]); s != "" {
 		if strings.Contains(s, "!!FAILED") {
@@ -538,27 +541,61 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// typing says whether a client that can type is among tmux's list-clients, one #{client_readonly} a line.
-func typing(clients string) bool { return slices.Contains(strings.Fields(clients), "0") }
+// clientIdle is how long after its last key an attached client no longer counts as a person at the pane: a terminal
+// left open somewhere would hold the agent's model for good.
+const clientIdle = 30 * time.Minute
 
-// Taken says why the pane is a person's just now, "" when it is not: a client that can type is attached, or a draft
-// stands in the input box. A /model left there is fleetd's own.
+// typing says whether a person may be at the pane: a client that can type is attached and did so lately. clients is the
+// container's clock, then a line per client, "#{client_readonly} #{client_activity}" (its last key, or its attaching).
+func typing(clients string) bool {
+	lines := strings.Split(strings.TrimSpace(clients), "\n")
+	now, err := strconv.ParseInt(strings.TrimSpace(lines[0]), 10, 64)
+	if err != nil {
+		return false
+	}
+	for _, l := range lines[1:] {
+		readonly, at, _ := strings.Cut(strings.TrimSpace(l), " ")
+		last, err := strconv.ParseInt(at, 10, 64)
+		if readonly == "0" && (err != nil || now-last < int64(clientIdle/time.Second)) {
+			return true
+		}
+	}
+	return false
+}
+
+// standing says a draft stands in the input box. A /model left there is fleetd's own.
+func standing(pane string) bool {
+	d := draft(pane)
+	return d != "" && !strings.HasPrefix(d, "/model ")
+}
+
+// taken says why the pane is a person's, "" when it is not.
+func taken(attached, draft bool) string {
+	switch {
+	case attached:
+		return "a client is attached to its pane"
+	case draft:
+		return "a draft stands in its input box"
+	}
+	return ""
+}
+
+const takenScript = `echo ==clients==
+date +%s
+tmux list-clients -t "=$1" -F '#{client_readonly} #{client_activity}' || exit 1
+echo ==draft==
+tmux capture-pane -e -p -t "=$1:" || exit 1
+`
+
+// Taken says why the pane is a person's just now, "" when it is not: a client that can type is attached (typing), or a
+// draft stands in the input box.
 func (a *Agent) Taken(ctx context.Context) (string, error) {
-	clients, err := a.C.Run(ctx, "tmux", "list-clients", "-t", "="+a.pane(), "-F", "#{client_readonly}")
+	out, err := a.C.Sh(ctx, takenScript, a.pane())
 	if err != nil {
 		return "", err
 	}
-	if typing(string(clients)) {
-		return "a client is attached to its pane", nil
-	}
-	pane, err := a.C.Run(ctx, "tmux", "capture-pane", "-e", "-p", "-t", a.target())
-	if err != nil {
-		return "", err
-	}
-	if d := draft(string(pane)); d != "" && !strings.HasPrefix(d, "/model ") {
-		return "a draft stands in its input box", nil
-	}
-	return "", nil
+	sec := sections(out)
+	return taken(typing(sec["clients"]), standing(sec["draft"])), nil
 }
 
 var sgr = regexp.MustCompile("\x1b\\[([0-9;:]*)m")

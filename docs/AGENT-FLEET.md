@@ -203,9 +203,11 @@ walled off from the host.
   session rotates. fleetd applies the wanted model by typing `/model <m>` into the session when it is
   idle (never mid-turn), or before a brief or a follow-up goes in, once per change, and checks the status line afterwards; a fresh session, process
   or resume is asked again, and an idle session that still shows another model is asked again every ten minutes, three times in all, then you are alerted once.
-  Nothing is typed while a client that can type is attached to the pane or a draft stands in its input box (a brief that
-  needs another model waits a minute for that, then fails), and a model picked by hand while attached stays until the
-  next brief.
+  Nothing is typed while the pane is taken: a client that can type is attached and was used in the last 30 minutes, or a
+  draft stands in its input box (you are told once per draft nobody is there to send). A run passes over an agent whose
+  pane is taken and that needs another model first, also when that happens after the pick; a run with `--agent`, or with
+  its files already sent, waits a minute for the pane, then fails. A model picked by hand while attached stays until the
+  agent's next task.
 - **Messaging across subscriptions** is socket-level, not account-level. S1 runs the two ends on two
   accounts to prove it.
 
