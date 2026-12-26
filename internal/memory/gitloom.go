@@ -342,6 +342,9 @@ func (g *gitloomBackend) forget(ctx context.Context, handle string) error {
 		if sec, err = g.client.Get(cctx, handle, opts); err == nil {
 			header = sec.Title
 			base, _ = g.current(cctx, file)
+			if base != nil && header != "" {
+				header = oneOf(base.Content, header, sec.Content)
+			}
 		}
 	} else {
 		_, err = g.current(cctx, handle)
