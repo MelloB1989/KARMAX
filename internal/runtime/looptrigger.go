@@ -111,6 +111,19 @@ func (rt *KarmaxRuntime) markTrigger(loop string, t loopkit.Trigger, status stri
 	}
 }
 
+// retryTrigger leaves a failed run's trigger for the loop's retry. False when
+// the trigger is done, answered by another process say: nothing is left to
+// retry, and a retry without its message would run the loop bare.
+func (rt *KarmaxRuntime) retryTrigger(loop string, t loopkit.Trigger) bool {
+	rt.markTrigger(loop, t, store.LoopTriggerRetry, false)
+	key := triggerKey(loop, t)
+	if key == "" || rt.store == nil {
+		return true
+	}
+	row, found, err := rt.store.GetLoopTrigger(key)
+	return err != nil || !found || row.Status != store.LoopTriggerDone
+}
+
 // beginTrigger claims a run's trigger and says which execution the run belongs
 // to. False when the trigger is done, or this attempt of it has begun: a copy
 // that waited in memory while a later pass answered it, say.
