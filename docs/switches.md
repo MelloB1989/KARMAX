@@ -294,7 +294,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 - **On:** `on`: a note about a person goes to their folder, `facts/people/<person>/` (`profile.md`, `personality.md`, `rules.md`, `facts.md`, `history.md`), and what ends to `incidents/yyyy/mm/<person>.md`; a project, decision or reference note stays where it is and is linked to the person. The person is found by full name, by an alias only one person has, or by the chat it came from, never by a similar name; a name nobody has is filed as before and counted (`karmax memory people unresolved`). `shadow`: notes are filed as before, and the log shows where each would have gone. `1`, `true` and `yes` are `on` too. Unset or the off words are off; any other value is off, with the start warning. Restart.
 - **First:** The directory of people (`karmax people`), with handles or full names. Run `shadow` first.
-- **With:** With it not off, public posts are also checked against every name and alias in the directory of people.
+- **With:** With it not off, public posts are also checked against every name and alias in the directory of people, except your own. `karmax memory people move --apply` refuses unless it is `on`, also to undo a move.
 - **Check:** Log `memory: people dir (shadow)` with the path and where it would have gone.
 - **Open rows:** `subject_slugs`, `subject_aliases` and `subject_unresolved` (type `person`), `memory_path_aliases` and `memory_moves`. Notes already in a folder stay there when it is turned off.
 - **Back:** Unset and restart. New notes are filed as before; folders stay readable.

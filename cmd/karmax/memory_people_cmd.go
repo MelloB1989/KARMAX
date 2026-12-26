@@ -386,7 +386,7 @@ func memoryPeopleMoveCmd() *cobra.Command {
 		Long: "Each line of the plan is a JSON object: from (a document's path), section (optional), person (a folder),\n" +
 			"file (profile, personality, rules, facts, decisions, history, or incidents/yyyy/mm/<person>.md).\n" +
 			"A line moves only with \"sure\": true and no \"pending\"; any other is counted and never moved.\n" +
-			"Without --apply nothing is written. With it, each move goes through the outbox, the new place first;\n" +
+			"Without --apply nothing is written. With it (only while KARMAX_MEMORY_PEOPLE_DIRS is on), each move goes through the outbox, the new place first;\n" +
 			"the old place is removed once the store shows the new one, so run it again until all are done.\n" +
 			"What undoes each move is added to the undo file, itself a plan.",
 		Example: "  karmax memory people move --plan moves.jsonl\n  karmax memory people move --plan moves.jsonl --apply --undo undo.jsonl",
@@ -401,6 +401,9 @@ func memoryPeopleMoveCmd() *cobra.Command {
 			cfg, err := config.Load(findConfig())
 			if err != nil {
 				return err
+			}
+			if apply && memory.PeopleDirsFromEnv() != memory.PeopleDirsOn {
+				return errors.New("--apply needs KARMAX_MEMORY_PEOPLE_DIRS=on: nothing was moved")
 			}
 			var s *store.Store
 			if apply {

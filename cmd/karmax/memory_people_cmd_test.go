@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,5 +154,29 @@ func TestTheDoctorCountsUnresolvedNamesAndMoves(t *testing.T) {
 	}
 	if got := peopleDirsLine(s); got != "shadow, 1 names nobody's (karmax memory people unresolved), 1 documents moved" {
 		t.Fatal(got)
+	}
+}
+
+// Nothing moves while notes are not filed in people's folders.
+func TestAnApplyNeedsTheSwitchOn(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for name, text := range map[string]string{"karmax.yaml": "{}\n", "plan.jsonl": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mode := range []string{"", "shadow"} {
+		t.Setenv("KARMAX_MEMORY_PEOPLE_DIRS", mode)
+		cmd := memoryPeopleMoveCmd()
+		cmd.SetArgs([]string{"--plan", "plan.jsonl", "--apply", "--undo", "undo.jsonl"})
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "KARMAX_MEMORY_PEOPLE_DIRS=on") {
+			t.Errorf("%q: %v", mode, err)
+		}
+		if _, err := os.Stat("undo.jsonl"); err == nil {
+			t.Error("an undo file was made")
+		}
 	}
 }

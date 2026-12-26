@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -17,6 +18,9 @@ const SubjectPerson = "person"
 
 // ErrSlugTaken: the slug is another person's folder.
 var ErrSlugTaken = errors.New("that folder belongs to somebody else")
+
+// ErrNoFolderName: nothing in a name can name a folder.
+var ErrNoFolderName = errors.New("no folder name in that name")
 
 // AliasKey folds a name for comparing: lower case, accents dropped, anything
 // that is not a letter or digit a space, spaces collapsed. "Omar  Haddad",
@@ -41,19 +45,67 @@ func AliasKey(name string) string {
 	return b.String()
 }
 
-// PersonSlug returns the folder a person has, if they have one.
+// HoldsNumber reports a run of seven digits or more, as a phone number and most
+// chat ids are written, with or without spaces and hyphens between them.
+func HoldsNumber(name string) bool {
+	n := 0
+	for _, r := range name {
+		switch {
+		case unicode.IsDigit(r):
+			if n++; n >= 7 {
+				return true
+			}
+		case r != ' ' && r != '-':
+			n = 0
+		}
+	}
+	return false
+}
+
+// slugCount is the number GivePersonSlug adds to a name somebody else holds.
+var slugCount = regexp.MustCompile(`-\d+$`)
+
+// folderName is a name as a folder's: empty for a phone number or a chat id,
+// which no folder is named by.
+func folderName(name string, handles []PersonHandle) string {
+	key := AliasKey(name)
+	if strings.Contains(name, "@") || HoldsNumber(key) {
+		return ""
+	}
+	slug := strings.ReplaceAll(key, " ", "-")
+	for _, h := range handles {
+		id := strings.ReplaceAll(AliasKey(h.ID), " ", "-")
+		if strings.IndexFunc(id, unicode.IsDigit) >= 0 && (slug == id || slugCount.ReplaceAllString(slug, "") == id) {
+			return ""
+		}
+	}
+	return slug
+}
+
+// PersonSlug returns the folder a person has, if they have one. One named by
+// a phone number or a chat id, as folders once were for a person without a
+// name, is none.
 func (s *Store) PersonSlug(id string) (string, bool, error) {
 	if err := s.ensurePeople(); err != nil {
 		return "", false, err
 	}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	var slug string
 	err := s.queryRow(`SELECT slug FROM subject_slugs WHERE type = ? AND id = ?`, SubjectPerson, id).Scan(&slug)
+	s.mu.RUnlock()
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
+	} else if err != nil {
+		return "", false, err
 	}
-	return slug, err == nil, err
+	handles, err := s.PersonHandles(id)
+	if err != nil {
+		return "", false, err
+	}
+	if folderName(slug, handles) == "" {
+		return "", false, nil
+	}
+	return slug, true, nil
 }
 
 // PersonBySlug returns whose folder a slug is.
@@ -75,8 +127,18 @@ func (s *Store) PersonBySlug(slug string) (Person, bool, error) {
 
 // GivePersonSlug gives a person a folder named from base, or returns the one
 // they have: a slug, once given, never changes. A base somebody else holds
-// becomes base-2, base-3 and so on.
+// becomes base-2, base-3 and so on. A phone number or a chat id names no
+// folder: ErrNoFolderName.
 func (s *Store) GivePersonSlug(id, base string) (string, error) {
+	return s.personSlugFrom(id, base, true)
+}
+
+// WouldPersonSlug is the folder GivePersonSlug would give, and stores nothing.
+func (s *Store) WouldPersonSlug(id, base string) (string, error) {
+	return s.personSlugFrom(id, base, false)
+}
+
+func (s *Store) personSlugFrom(id, base string, give bool) (string, error) {
 	if slug, ok, err := s.PersonSlug(id); err != nil || ok {
 		return slug, err
 	}
@@ -85,9 +147,12 @@ func (s *Store) GivePersonSlug(id, base string) (string, error) {
 	} else if !ok {
 		return "", ErrNoPerson
 	}
-	name := base
-	if base = strings.ReplaceAll(AliasKey(base), " ", "-"); base == "" {
-		return "", fmt.Errorf("no folder name in %q", name)
+	handles, err := s.PersonHandles(id)
+	if err != nil {
+		return "", err
+	}
+	if base = folderName(base, handles); base == "" {
+		return "", ErrNoFolderName
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -99,7 +164,12 @@ func (s *Store) GivePersonSlug(id, base string) (string, error) {
 		var holder string
 		err := s.queryRow(`SELECT id FROM subject_slugs WHERE type = ? AND slug = ?`, SubjectPerson, slug).Scan(&holder)
 		if errors.Is(err, sql.ErrNoRows) {
-			if _, err := s.exec(`INSERT INTO subject_slugs (type, id, slug) VALUES (?, ?, ?)`, SubjectPerson, id, slug); err != nil {
+			if !give {
+				return slug, nil
+			}
+			// A row they have is one PersonSlug does not count.
+			if _, err := s.exec(`INSERT INTO subject_slugs (type, id, slug) VALUES (?, ?, ?)
+ON CONFLICT(type, id) DO UPDATE SET slug = excluded.slug`, SubjectPerson, id, slug); err != nil {
 				return "", err
 			}
 			return slug, nil
@@ -266,11 +336,11 @@ func (s *Store) PersonAliasKeys() (map[string][]string, error) {
 	return out, rows.Err()
 }
 
-// PeopleNames is every name of everybody in the directory of people: their
-// display names and every alias, as given.
+// PeopleNames is every name of everybody in the directory of people but the
+// operator: their display names and every alias, as given.
 func (s *Store) PeopleNames() ([]string, error) {
-	return s.strings(`SELECT name FROM people WHERE name != ''
-UNION SELECT alias FROM subject_aliases WHERE type = ? ORDER BY 1`, SubjectPerson)
+	return s.strings(`SELECT name FROM people WHERE name != '' AND role != 'operator'
+UNION SELECT alias FROM subject_aliases WHERE type = ? AND id NOT IN (SELECT id FROM people WHERE role = 'operator') ORDER BY 1`, SubjectPerson)
 }
 
 // AliasMemoryPath records that the document at from now lives at to.

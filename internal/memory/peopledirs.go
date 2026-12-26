@@ -1,6 +1,8 @@
 package memory
 
 import (
+	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -134,8 +136,10 @@ type Register interface {
 	// Owner is whose a login is.
 	Owner(channel, account, handle string) (string, bool)
 	// Folder is a person's folder, given now if they have none yet and may: a
-	// person with a handle or a full name, who is not the operator.
+	// person with a name, and a handle or a full name, who is not the operator.
 	Folder(id string) (Folder, bool)
+	// Would is the folder Folder would answer with; it gives none.
+	Would(id string) (Folder, bool)
 	// BySlug is whose folder a slug is.
 	BySlug(slug string) (Folder, bool)
 	// Known is a person's folder if they have one; it gives none.
@@ -191,6 +195,35 @@ func (m *Manager) peopleDirs() *peopleDirs {
 	return m.people
 }
 
+// folder is a person's folder: in shadow only worked out, never given.
+func (p *peopleDirs) folder(id string) (Folder, bool) {
+	if p.mode == PeopleDirsOn {
+		return p.reg.Folder(id)
+	}
+	return p.reg.Would(id)
+}
+
+var (
+	digitsRe = regexp.MustCompile(`\d[\d-]*\d`)
+	dayRe    = regexp.MustCompile(`(?:19|20)\d\d-(?:0[1-9]|1[0-2])(?:-[0-3]\d)?`)
+)
+
+// logPath is a path as a log may hold it: without a phone number, or the ids
+// of the chat and the person a note came from.
+func logPath(path string, s Source) string {
+	for _, id := range []string{s.Person, s.Chat} {
+		if id = slugify(id); id != "" && strings.ContainsAny(id, "0123456789") {
+			path = strings.ReplaceAll(path, id, "(id)")
+		}
+	}
+	return digitsRe.ReplaceAllStringFunc(path, func(d string) string {
+		if store.HoldsNumber(dayRe.ReplaceAllString(d, "/")) {
+			return "(number)"
+		}
+		return d
+	})
+}
+
 // operatorsOwn are categories about the operator, which no person's folder
 // takes.
 var operatorsOwn = map[string]bool{"preference": true, "preferences": true, "user_info": true, "feedback": true}
@@ -226,7 +259,7 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 				continue
 			}
 			if id, ok := p.named(t, sender); ok {
-				if f, ok := p.reg.Folder(id); ok && !slices.ContainsFunc(found, func(x Folder) bool { return x.Slug == f.Slug }) {
+				if f, ok := p.folder(id); ok && !slices.ContainsFunc(found, func(x Folder) bool { return x.Slug == f.Slug }) {
 					found = append(found, f)
 				}
 			}
@@ -254,7 +287,7 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 		return nil
 	}
 	if p.mode == PeopleDirsShadow {
-		p.log.Info("memory: people dir (shadow)", zap.String("path", was), zap.String("would", PathFor(placed, nil)),
+		p.log.Info("memory: people dir (shadow)", zap.String("path", logPath(was, e.Source)), zap.String("would", logPath(PathFor(placed, nil), e.Source)),
 			zap.String("person", found[0].Slug), zap.Int("people", len(found)), zap.Bool("linked", linkedOnly[cat]))
 		return found
 	}
@@ -271,7 +304,7 @@ func (p *peopleDirs) resolve(e MemoryEntry, subject, sender string) (Folder, boo
 		if !ok {
 			return Folder{}, false
 		}
-		return p.reg.Folder(id)
+		return p.folder(id)
 	}
 	for _, t := range e.Tags {
 		if slug, ok := strings.CutPrefix(strings.TrimSpace(t), personPrefix); ok {
@@ -281,7 +314,7 @@ func (p *peopleDirs) resolve(e MemoryEntry, subject, sender string) (Folder, boo
 		}
 	}
 	if sender != "" {
-		return p.reg.Folder(sender)
+		return p.folder(sender)
 	}
 	return Folder{}, false
 }
@@ -306,7 +339,7 @@ func (p *peopleDirs) named(name, sender string) (string, bool) {
 	}
 	// A name nobody has in full may still be the sender's first name, as said
 	// in their own chat: "Omar" in a chat with Omar Haddad.
-	f, ok := p.reg.Folder(sender)
+	f, ok := p.folder(sender)
 	if !ok {
 		return "", false
 	}
@@ -422,7 +455,12 @@ func (r StoreRegister) Owner(channel, account, handle string) (string, bool) {
 }
 
 // Folder is a person's folder, given now when they may have one.
-func (r StoreRegister) Folder(id string) (Folder, bool) {
+func (r StoreRegister) Folder(id string) (Folder, bool) { return r.folder(id, r.DB.GivePersonSlug) }
+
+// Would is the folder Folder would answer with, and stores nothing.
+func (r StoreRegister) Would(id string) (Folder, bool) { return r.folder(id, r.DB.WouldPersonSlug) }
+
+func (r StoreRegister) folder(id string, name func(id, base string) (string, error)) (Folder, bool) {
 	p, ok, err := r.DB.GetPerson(id)
 	if err != nil || !ok || p.Role == "operator" {
 		return Folder{}, false
@@ -442,11 +480,9 @@ func (r StoreRegister) Folder(id string) (Folder, bool) {
 		if !full && len(handles) == 0 {
 			return Folder{}, false // a first name alone makes no folder
 		}
-		base := p.Name
-		if store.AliasKey(base) == "" && len(handles) > 0 {
-			base = handles[0].ID
-		}
-		if slug, err = r.DB.GivePersonSlug(id, base); err != nil {
+		if slug, err = name(id, p.Name); errors.Is(err, store.ErrNoFolderName) {
+			return Folder{}, false // known only by a number or a chat id
+		} else if err != nil {
 			r.fail("could not give a folder", err)
 			return Folder{}, false
 		}
@@ -492,7 +528,7 @@ func (r StoreRegister) BySlug(slug string) (Folder, bool) {
 	if err != nil || !ok {
 		return Folder{}, false
 	}
-	return r.Folder(p.ID)
+	return r.Known(p.ID)
 }
 
 // Unresolved counts a name that is nobody's.
@@ -510,7 +546,7 @@ func (m *Manager) moved(handle string) string {
 	}
 	to, err := m.db.MovedMemoryPath(handle)
 	if err != nil {
-		m.log.Warn("memory: could not read where a document was moved", zap.String("path", handle), zap.Error(err))
+		m.log.Warn("memory: could not read where a document was moved", zap.String("path", logPath(handle, Source{})), zap.Error(err))
 		return handle
 	}
 	return to
