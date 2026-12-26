@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -128,5 +129,24 @@ func TestAnApplyResumesAndWritesTheUndoOnce(t *testing.T) {
 	u, err := readPlan(writePlan(t, lines...), s)
 	if err != nil || len(u.bad) != 0 || u.targets[0] != "facts/people/omar.md" {
 		t.Fatalf("%+v %v", u, err)
+	}
+}
+
+// The doctor says how notes about people are filed, and nothing when off.
+func TestTheDoctorCountsUnresolvedNamesAndMoves(t *testing.T) {
+	s := planStore(t)
+	t.Setenv("KARMAX_MEMORY_PEOPLE_DIRS", "")
+	if got := peopleDirsLine(s); got != "" {
+		t.Fatal(got)
+	}
+	t.Setenv("KARMAX_MEMORY_PEOPLE_DIRS", "shadow")
+	if err := s.CountUnresolvedName("Raj", "facts/people/raj.md", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AliasMemoryPath("facts/people/omar.md", "facts/people/omar-haddad/facts.md", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := peopleDirsLine(s); got != "shadow, 1 names nobody's (karmax memory people unresolved), 1 documents moved" {
+		t.Fatal(got)
 	}
 }

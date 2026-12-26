@@ -14,6 +14,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/logtally"
 	"github.com/MelloB1989/karmax/internal/loopinstall"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/runtime"
 	"github.com/MelloB1989/karmax/internal/selfcare"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -351,6 +352,32 @@ func printSetupFaults(dsn string) {
 			fmt.Println("  " + n)
 		}
 	}
+	if line := peopleDirsLine(s); line != "" {
+		fmt.Printf("  %-18s %s\n", "people folders", line)
+	}
+}
+
+// peopleDirsLine is how notes about people are filed (KARMAX_MEMORY_PEOPLE_DIRS):
+// how many names are nobody's folder, and how many documents were moved.
+// Empty with the switch off.
+func peopleDirsLine(s *store.Store) string {
+	mode := memory.PeopleDirsFromEnv()
+	if mode == memory.PeopleDirsOff {
+		return ""
+	}
+	names, err := s.UnresolvedNames()
+	if err != nil {
+		return "could not be read: " + err.Error()
+	}
+	moved, err := s.MemoryPathAliases()
+	if err != nil {
+		return "could not be read: " + err.Error()
+	}
+	state := "on"
+	if mode == memory.PeopleDirsShadow {
+		state = "shadow"
+	}
+	return fmt.Sprintf("%s, %d names nobody's (karmax memory people unresolved), %d documents moved", state, len(names), len(moved))
 }
 
 func checkLine(label string, ok bool, hint string) {
