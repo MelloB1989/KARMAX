@@ -2125,6 +2125,8 @@ func (s *Server) handleLoopHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"loops": report}
+	// What this process runs with: a shell's environment may say otherwise.
+	out["memory_people_dirs"] = memory.PeopleDirsFromEnv().String()
 	if s.store != nil {
 		if writes, err := memory.OutboxStatusOf(s.store); err != nil {
 			out["memory_writes"] = "could not be read: " + err.Error()
