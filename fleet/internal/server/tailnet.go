@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,7 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
@@ -28,8 +32,10 @@ type WhoIs interface {
 // told how to ask, and its knock recorded. Any tailnet person may get
 // fleetctl itself: GET /install.sh (macOS, Linux), /install.ps1 (Windows)
 // and the builds in cfg.Dist at /dl/. The scripts also register fleetctl's
-// MCP server with Claude Code, when it is installed.
-func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet) http.Handler {
+// MCP server with Claude Code, when it is installed. GET /install.yaml is
+// what client (at most one) answers, asked per request: fleetctl's part of
+// the fleet's customization, never the rest of that file.
+func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, client ...func() (custom.Client, error)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
@@ -38,6 +44,27 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet) 
 	mux.HandleFunc("GET /install.ps1", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = fmt.Fprint(w, strings.ReplaceAll(installPs1, "{{URL}}", baseURL(r, cfg)))
+	})
+	mux.HandleFunc("GET /install.yaml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+		for _, f := range client {
+			c, err := f()
+			if err != nil {
+				log.Printf("install.yaml: served empty: %v", err)
+				return
+			}
+			if c == (custom.Client{}) {
+				return
+			}
+			b, err := yaml.Marshal(struct {
+				Client custom.Client `yaml:"client"`
+			}{c})
+			if err != nil {
+				log.Printf("install.yaml: served empty: %v", err)
+				return
+			}
+			_, _ = w.Write(b)
+		}
 	})
 	mux.HandleFunc("GET /dl/{file}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("file")

@@ -260,12 +260,13 @@ func (d *deskTab) drawSidebar(c *Ctx, put func(x, y, w int, s string), side box)
 	pal := paletteOf(th)
 	x, w := side.x, side.w
 	cw := w - 2 // a card is one cell in from each side
-	brand := line(15, nil, seg{s: " "}, seg{s: "KARMAX", fg: th.Amber, bold: true}, seg{s: " ▸ desk", fg: th.Dim})
+	bw := lipgloss.Width(c.name()) + 9
+	brand := line(bw, nil, seg{s: " "}, seg{s: c.name(), fg: th.Amber, bold: true}, seg{s: " ▸ desk", fg: th.Dim})
 	host := ""
-	if d.list != nil && d.list.Host != "" && w > 18 {
-		host = ansi.Truncate(d.list.Host, w-17, "…")
+	if d.list != nil && d.list.Host != "" && w > bw+3 {
+		host = ansi.Truncate(d.list.Host, w-bw-2, "…")
 	}
-	put(x, 0, w, brand+strings.Repeat(" ", max(0, w-16-lipgloss.Width(host)))+th.Muted.Render(host))
+	put(x, 0, w, brand+strings.Repeat(" ", max(0, w-bw-1-lipgloss.Width(host)))+th.Muted.Render(host))
 	hints := []string{"⏎ type", "^] out", "n new", "s shell", "W workspace", "l layout", "r rename", "m move", "x end", "u news", "! notices"}
 	if d.mode == typeMode {
 		hints = []string{"^] step out", "^V paste file/image", "⌘B sidebar", "⌘U news"}
