@@ -2,6 +2,8 @@ package memory
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -44,7 +46,7 @@ func TestAGivenAliasIsExact(t *testing.T) {
 		}
 	}
 	for text, want := range map[string]string{"call Omar bhai": haddad, "call Omar Khan": khan, "call Omar": haddad} {
-		if got := peopleNamedIn(text, p.reg.Names(), p.reg.Aliases()); len(got) != 1 || got[0] != want {
+		if got := peopleNamedIn(text, indexOf(p.reg)); len(got) != 1 || got[0] != want {
 			t.Errorf("%q names %v, want %q", text, got, want)
 		}
 	}
@@ -87,6 +89,38 @@ func TestARuleReplacesOnlyARule(t *testing.T) {
 			}
 			if c.held == PartRules && strings.Contains(docs[rules], old) {
 				t.Fatalf("the rule did not replace the rule: %q", docs)
+			}
+		})
+	}
+}
+
+// And nothing but a rule takes the place of a rule.
+func TestAFactNeverReplacesARule(t *testing.T) {
+	const old, now = "Omar Haddad gets the invoices by Friday.", "Omar Haddad gets the invoices by Monday."
+	for _, verdict := range []Verdict{VerdictUpdates, VerdictSame, VerdictContradicts} {
+		t.Run(string(verdict), func(t *testing.T) {
+			r := newPeopleRig(t, PeopleDirsOn)
+			r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
+			rule := about("Omar Haddad", old)
+			rule.Part = KindRule
+			r.save(rule)
+			r.m.reconcile, r.m.reconcileCfg.Merge = &decider{verdict: verdict, of: "Friday", p: 1}, true
+			fact := about("Omar Haddad", now)
+			fact.Source = Internal("t")
+			if _, err := r.m.Save(context.Background(), fact); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.f.FlushOutbox(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			docs := r.docs()
+			rules := docs["facts/people/omar-haddad/rules.md"]
+			delete(docs, "facts/people/omar-haddad/rules.md")
+			if !strings.Contains(rules, old) || strings.Contains(rules, now) {
+				t.Fatalf("the fact took the rule's place: %q", rules)
+			}
+			if !strings.Contains(strings.Join(slices.Collect(maps.Values(docs)), " "), now) {
+				t.Fatalf("the fact is nowhere: %q", docs)
 			}
 		})
 	}

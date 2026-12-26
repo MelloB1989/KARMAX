@@ -75,6 +75,8 @@ type MemoryEntry struct {
 	// Meta is GitLoom's metadata line of the fact (see factMeta), for a fact
 	// that moves from one document to another.
 	Meta string `json:"meta,omitempty"`
+	// Stood is where in its document a fact stood that a move brings back.
+	Stood *Stood `json:"stood,omitempty"`
 
 	ends  time.Time // when the document it was read from ends
 	path  string    // the document, when ID is the handle of a row of the outbox

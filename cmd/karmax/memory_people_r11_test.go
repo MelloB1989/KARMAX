@@ -18,7 +18,7 @@ func TestR11AnUndoOfTwoMovesIntoOnePageIsAPlan(t *testing.T) {
 		t.Fatal(err, p.bad)
 	}
 	undo := &bytes.Buffer{}
-	m, ul := &fakeMover{calls: map[string]int{}}, &undoLog{w: undo, had: map[string]bool{}}
+	m, ul := &fakeMover{calls: map[string]int{}}, &undoLog{w: undo, had: map[string]string{}}
 	for range 3 {
 		if _, err := applyPlan(context.Background(), p, s, m, ul, io.Discard); err != nil {
 			t.Fatal(err)
@@ -39,7 +39,7 @@ func TestR11APlanMovesAgainAfterItsUndo(t *testing.T) {
 	}
 	undo := &bytes.Buffer{}
 	run := func(p planned) (*fakeMover, map[memory.MoveStep]int) {
-		m, ul := &fakeMover{calls: map[string]int{}}, &undoLog{w: undo, had: map[string]bool{}}
+		m, ul := &fakeMover{calls: map[string]int{}}, &undoLog{w: undo, had: map[string]string{}}
 		var c map[memory.MoveStep]int
 		for range 3 {
 			if c, err = applyPlan(context.Background(), p, s, m, ul, io.Discard); err != nil {

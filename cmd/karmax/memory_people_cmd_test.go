@@ -99,6 +99,14 @@ func (f *fakeMover) Move(_ context.Context, from, to string, only []string) (mem
 	return memory.Moved{Step: memory.MoveDone}, nil
 }
 
+func (f *fakeMover) MoveBack(ctx context.Context, from, to string, only []string, _ memory.Standing) (memory.Moved, error) {
+	return f.Move(ctx, from, to, only)
+}
+
+func (f *fakeMover) Finds(context.Context, string, string, []string) (memory.Standing, error) {
+	return memory.Standing{}, nil
+}
+
 // An apply goes on where it stopped, skips what the plan holds back, and
 // writes one undo line a move.
 func TestAnApplyResumesAndWritesTheUndoOnce(t *testing.T) {
@@ -113,7 +121,7 @@ func TestAnApplyResumesAndWritesTheUndoOnce(t *testing.T) {
 		t.Fatal(err, p.bad)
 	}
 	m, undo, out := &fakeMover{calls: map[string]int{}}, &bytes.Buffer{}, &bytes.Buffer{}
-	ul := &undoLog{w: undo, had: map[string]bool{}}
+	ul := &undoLog{w: undo, had: map[string]string{}}
 	for run := range 4 {
 		counts, err := applyPlan(context.Background(), p, s, m, ul, out)
 		if err != nil {

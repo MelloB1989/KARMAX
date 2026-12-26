@@ -331,12 +331,12 @@ func (p *peopleDirs) resolve(e MemoryEntry, subject, sender string) (Folder, boo
 }
 
 // aboutAnother reports a text that is not plainly about who said it: only one
-// that opens with I, that names them before anybody else, or that names nobody
+// that opens with I, that names them before anybody else, known or not, or that names nobody
 // known and opens with he, she or they is. Names are told by their capital, as
 // extracted notes are written.
 func (p *peopleDirs) aboutAnother(text, sender string) bool {
-	names := p.reg.Names()
-	if names == nil {
+	known := indexOf(p.reg)
+	if known.names == nil {
 		return true
 	}
 	text = strings.TrimSpace(prefixRe.ReplaceAllString(text, ""))
@@ -361,14 +361,21 @@ func (p *peopleDirs) aboutAnother(text, sender string) bool {
 		r, _ := utf8.DecodeRuneInString(words[i])
 		return unicode.IsLetter(r) && !unicode.IsLower(r)
 	}
-	known := indexNames(names)
+	start := 0 // the first word that is no honorific
+	for start < len(words)-1 && honorifics[folded[start]] {
+		start++
+	}
 	for i := range words {
-		ids, whole := known.at(folded[i:])
+		ids, n := known.at(folded[i:])
+		whole := n > 0
 		if !whole && capital(i) && !honorifics[folded[i]] {
 			ids = known.first[folded[i]]
 		}
 		if len(ids) == 0 {
 			continue
+		}
+		if i > start && capital(start) && !openers[folded[start]] {
+			return true // "Zoya told Omar about it", and nobody knows a Zoya
 		}
 		// "Omar Siddiqui" is not the Omar who is known by another surname.
 		return !slices.Contains(ids, sender) || !whole && capital(i+1) && strings.Contains(text, words[i]+" "+words[i+1])
@@ -379,66 +386,87 @@ func (p *peopleDirs) aboutAnother(text, sender string) bool {
 // pronouns open a note that may be about who said it: "He is on leave".
 var pronouns = map[string]bool{"he": true, "she": true, "they": true}
 
-// nameIndex finds the names of the directory in a text by looking its words up.
-type nameIndex struct {
-	whole   map[string][]string // names of more than one word
-	first   map[string][]string // every name, by its first word
-	longest int                 // words in the longest name
+// openers are words a sentence opens with that are nobody's name. Any other
+// capital word before the first name known may be a name nobody knows.
+var openers = wordSet(`a an the this that these those it its he she they we you i his her their our my your
+in on at by for from to with without of about after before since until during while when whenever where what who
+how why if as because although though but and or so also then now today tomorrow yesterday tonight last next every
+each all both some any no not only once per according regarding please ask remind call tell note remember there here
+new later earlier recently currently usually often always never sometimes still meanwhile however
+monday tuesday wednesday thursday friday saturday sunday`)
+
+func wordSet(words string) map[string]bool {
+	out := map[string]bool{}
+	for _, w := range strings.Fields(words) {
+		out[w] = true
+	}
+	return out
 }
 
-func indexNames(names map[string][]string) nameIndex {
-	x := nameIndex{whole: map[string][]string{}, first: map[string][]string{}}
+// nameIndex is the names of the directory, looked up by their words. It is
+// only read once made.
+type nameIndex struct {
+	names, aliases map[string][]string // as Register has them
+	first          map[string][]string // whose a name is that starts with a word
+	bare           map[string][]string // the same, and by the name without its honorific
+	longest        int                 // words in the longest name
+}
+
+func indexNames(names, aliases map[string][]string) nameIndex {
+	x := nameIndex{names: names, aliases: aliases, first: map[string][]string{}, bare: map[string][]string{}}
 	for key, ids := range names {
 		k := strings.Fields(key)
 		if len(k) == 0 {
 			continue
 		}
-		if len(k) > 1 {
-			x.whole[key], x.longest = ids, max(x.longest, len(k))
-		}
+		x.longest = max(x.longest, len(k))
 		x.first[k[0]] = append(x.first[k[0]], ids...)
+		x.bare[k[0]] = append(x.bare[k[0]], ids...)
+		if bare := bareName(key); bare != k[0] {
+			x.bare[bare] = append(x.bare[bare], ids...)
+		}
 	}
 	return x
 }
 
-// at is whose the longest name of more than one word is that words open with.
-func (x nameIndex) at(words []string) (ids []string, ok bool) {
-	for n := min(x.longest, len(words)); n > 1; n-- {
-		if ids, ok := x.whole[strings.Join(words[:n], " ")]; ok {
-			return ids, true
-		}
+// indexOf is the index of a register, which one that is read from memory has
+// made already.
+func indexOf(reg Register) nameIndex {
+	if t, ok := reg.(interface{ index() nameIndex }); ok {
+		return t.index()
 	}
-	return nil, false
+	return indexNames(reg.Names(), reg.Aliases())
 }
 
-// givenAlias is whose an alias is, exactly as it was given, when nobody else
-// goes by it.
-func givenAlias(names, aliases map[string][]string, key string) (string, bool) {
-	if of := aliases[key]; len(of) == 1 && len(names[key]) == 1 && names[key][0] == of[0] {
+// at is whose the longest name of more than one word is that words open with,
+// and how many words it has; 0 for none.
+func (x nameIndex) at(words []string) (ids []string, n int) {
+	for n := min(x.longest, len(words)); n > 1; n-- {
+		if ids, ok := x.names[strings.Join(words[:n], " ")]; ok {
+			return ids, n
+		}
+	}
+	return nil, 0
+}
+
+// given is whose an alias is, exactly as it was given, when nobody else goes
+// by it.
+func (x nameIndex) given(key string) (string, bool) {
+	if of := x.aliases[key]; len(of) == 1 && len(x.names[key]) == 1 && x.names[key][0] == of[0] {
 		return of[0], true
 	}
 	return "", false
 }
 
-// firstNameOfOthers reports a bare first name that somebody but id has too, so
+// firstOfOthers reports a bare first name that somebody but id has too, so
 // that it is nobody's by itself.
-func firstNameOfOthers(names map[string][]string, name, id string) bool {
+func (x nameIndex) firstOfOthers(name, id string) bool {
 	bare := bareName(name)
 	if strings.Contains(bare, " ") {
 		return false
 	}
-	if names == nil {
-		return true // not known
-	}
-	for key, ids := range names {
-		if first, _, _ := strings.Cut(key, " "); first != bare && bareName(key) != bare {
-			continue
-		}
-		if slices.ContainsFunc(ids, func(x string) bool { return x != id }) {
-			return true
-		}
-	}
-	return false
+	return x.names == nil || // not known
+		slices.ContainsFunc(x.bare[bare], func(of string) bool { return of != id })
 }
 
 // named is the one person a name names. An alias only one person was given is
@@ -446,14 +474,14 @@ func firstNameOfOthers(names map[string][]string, name, id string) bool {
 // came from; so is a bare first name that somebody else known has too.
 func (p *peopleDirs) named(name, sender string) (string, bool) {
 	key := store.AliasKey(name)
-	names, aliases := p.reg.Names(), p.reg.Aliases()
+	known := indexOf(p.reg)
 	for _, k := range slices.Compact([]string{key, bareName(key)}) {
-		if id, ok := givenAlias(names, aliases, k); ok {
+		if id, ok := known.given(k); ok {
 			return id, true
 		}
 		ids := p.reg.Named(k)
 		switch {
-		case len(ids) == 1 && !firstNameOfOthers(names, k, ids[0]):
+		case len(ids) == 1 && !known.firstOfOthers(k, ids[0]):
 			return ids[0], true
 		case len(ids) == 1:
 			return p.sendersOwn(k, sender)

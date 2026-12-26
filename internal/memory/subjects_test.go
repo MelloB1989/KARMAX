@@ -72,7 +72,7 @@ func TestSubjectsOfTheStore(t *testing.T) {
 		{"a person by full name", MemoryEntry{Tags: []string{"omar haddad"}}, "person:omar-haddad", "person", ""},
 		{"a first name alone is nobody", MemoryEntry{Tags: []string{"Omar"}}, "topic:omar", "", "Omar"},
 		{"a first name in their own chat is them", MemoryEntry{Tags: []string{"Omar"}, Source: fromOmar}, "person:omar-haddad", "person", ""},
-		{"a note that names nobody is about who wrote it", MemoryEntry{Content: "is on leave", Category: "relationship", Source: fromOmar}, "person:omar-haddad", "person", ""},
+		{"a note about he or she that names nobody is about who wrote it", MemoryEntry{Content: "He is on leave", Category: "relationship", Source: fromOmar}, "person:omar-haddad", "person", ""},
 		{"a preference that names nobody is not", MemoryEntry{Content: "short answers", Category: "preference", Source: fromOmar}, "", "", ""},
 		{"two people of one name are nobody", MemoryEntry{Tags: []string{"Priya Nair"}}, "topic:priya-nair", "", "Priya Nair"},
 		{"a company", MemoryEntry{Tags: []string{"contoso"}}, "company:contoso", "company", ""},
@@ -81,6 +81,7 @@ func TestSubjectsOfTheStore(t *testing.T) {
 		{"a group goes as a topic: GitLoom has no groups", MemoryEntry{Tags: []string{"launch crew"}}, "topic:group-launch-crew", "group", ""},
 		{"a topic by another name", MemoryEntry{Tags: []string{"Chai"}}, "topic:tea", "topic", ""},
 		{"already placed in a folder", MemoryEntry{Tags: []string{"whatever"}, Person: "omar-haddad"}, "person:omar-haddad", "person", ""},
+		{"a note that does not say whose it is", MemoryEntry{Content: "is on leave", Category: "relationship", Source: fromOmar}, "", "", ""},
 	} {
 		r := recordOf(c.e, reg)
 		if c.subject == "" {
@@ -417,10 +418,17 @@ func TestASubjectFollowsTheFoldersRules(t *testing.T) {
 	}
 	addPerson(t, db, "Omar Farouk")
 	addPerson(t, db, "Quinn Baker")
-	for _, name := range []string{"Omar", "Quinn"} {
-		if r := about(name); r.Known || r.Unresolved != name {
-			t.Errorf("a first name of two: %+v", r)
-		}
+	if r := about("Quinn"); r.Known || r.Unresolved != "Quinn" {
+		t.Errorf("a first name of two: %+v", r)
+	}
+	if r := about("Omar"); r.Subject != "person:omar-haddad" {
+		t.Errorf("a first name of two that one was given: %+v", r)
+	}
+	if _, err := db.RemovePersonAlias(omar, "Omar"); err != nil {
+		t.Fatal(err)
+	}
+	if r := about("Omar"); r.Known || r.Unresolved != "Omar" {
+		t.Errorf("a first name of two: %+v", r)
 	}
 	if _, err := db.DB().Exec(`INSERT INTO subject_slugs (type, id, slug) VALUES ('person', ?, '15550001111')`, omar); err != nil {
 		t.Fatal(err)

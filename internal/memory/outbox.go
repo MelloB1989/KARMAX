@@ -783,7 +783,7 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 			merged, occurred, _ := foldOnto(doc, m, at, loc, r.was, r.entry.Source)
 			got = asStored(merged, occurred, wallNow())
 		}
-		got.Content = withMeta(got.Content, r.entry.Meta, r.body(), at, loc)
+		got.Content = r.entry.Stood.put(withMeta(got.Content, r.entry.Meta, r.body(), at, loc), r.body())
 		doc = &got
 	}
 	if doc == nil {

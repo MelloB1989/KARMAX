@@ -598,16 +598,22 @@ func followMove(moved map[string]string, path string) string {
 }
 
 // MoveKey is the plan to keep a line's state under (see SetMoveState): the
-// plan's id, after which document moves where, so that ForgetMoves finds it.
-func MoveKey(plan, from, to string) string { return movePair(from, to) + plan }
+// plan's id, after which document moves where and which part of it, so that
+// ForgetMoves and MoveBegun find it in any plan.
+func MoveKey(plan, from, to, part string) string {
+	return movePair(from, to) + shortSum(part) + ":" + plan
+}
 
-func movePair(from, to string) string {
-	sum := sha256.Sum256([]byte(from + "\x00" + to))
-	return hex.EncodeToString(sum[:8]) + ":"
+func movePair(from, to string) string { return shortSum(from+"\x00"+to) + ":" }
+
+func shortSum(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
 }
 
 // ForgetMoves forgets how far every move from one document to another has gone,
-// in any plan (kept under its MoveKey), as a move back makes them moves to do again.
+// in any plan (kept under its MoveKey), as a move back makes them moves to do
+// again.
 func (s *Store) ForgetMoves(from, to string) error {
 	if err := s.ensurePeople(); err != nil {
 		return err
@@ -617,6 +623,30 @@ func (s *Store) ForgetMoves(from, to string) error {
 	pair := movePair(from, to)
 	_, err := s.exec(`DELETE FROM memory_moves WHERE substr(plan, 1, length(?)) = ?`, pair, pair)
 	return err
+}
+
+// MoveBegun reports a move of this part that some plan began or did, since it
+// was last undone.
+func (s *Store) MoveBegun(from, to, part string) (bool, error) {
+	n, err := s.countMoves(MoveKey("", from, to, part), "")
+	return n > 0, err
+}
+
+// MovesOpen reports a move from one document to another that was begun and is
+// not in the state done.
+func (s *Store) MovesOpen(from, to, done string) (bool, error) {
+	n, err := s.countMoves(movePair(from, to), done)
+	return n > 0, err
+}
+
+func (s *Store) countMoves(prefix, but string) (n int, err error) {
+	if err := s.ensurePeople(); err != nil {
+		return 0, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	err = s.queryRow(`SELECT COUNT(*) FROM memory_moves WHERE substr(plan, 1, length(?)) = ? AND state <> ?`, prefix, prefix, but).Scan(&n)
+	return n, err
 }
 
 // MoveState is how far one line of a plan of moves has gone.

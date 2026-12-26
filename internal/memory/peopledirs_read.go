@@ -41,7 +41,7 @@ func (r Reader) PersonPages(ctx context.Context, text string) []SearchResult {
 			add(p.reg.Known(id))
 		}
 	}
-	for _, id := range peopleNamedIn(text, p.reg.Names(), p.reg.Aliases()) {
+	for _, id := range peopleNamedIn(text, indexOf(p.reg)) {
 		add(p.reg.Known(id))
 	}
 	var paths []string
@@ -157,56 +157,26 @@ func withoutRules(found []SearchResult, who Asker) []SearchResult {
 // does a bare first name that somebody else has too, unless it is an alias only
 // one was given and no longer name known starts there: "Omar" may be given to
 // Omar Haddad, and "Omar Khan" is still not him.
-func peopleNamedIn(text string, names, aliases map[string][]string) []string {
-	folded := " " + store.AliasKey(text) + " "
-	type hit struct {
-		at int
-		id string
-	}
-	var hits []hit
-	for key, ids := range names {
-		if len(ids) != 1 || bareName(key) == key && honorifics[key] {
-			continue
-		}
-		i := strings.Index(folded, " "+key+" ")
-		if i >= 0 && firstNameOfOthers(names, key, ids[0]) {
-			if _, ok := givenAlias(names, aliases, key); !ok {
+func peopleNamedIn(text string, known nameIndex) []string {
+	words := strings.Fields(store.AliasKey(text))
+	var out []string
+	for i := range words {
+		_, longest := known.at(words[i:])
+		for n := min(known.longest, len(words)-i); n > 0; n-- {
+			key := strings.Join(words[i:i+n], " ")
+			ids := known.names[key]
+			if len(ids) != 1 || slices.Contains(out, ids[0]) || bareName(key) == key && honorifics[key] {
 				continue
 			}
-			i = standsAlone(folded, key, names)
-		}
-		if i >= 0 {
-			hits = append(hits, hit{i, ids[0]})
-		}
-	}
-	slices.SortFunc(hits, func(a, b hit) int { return a.at - b.at })
-	var out []string
-	for _, h := range hits {
-		if !slices.Contains(out, h.id) {
-			out = append(out, h.id)
+			if known.firstOfOthers(key, ids[0]) {
+				if _, ok := known.given(key); !ok || longest > n {
+					continue
+				}
+			}
+			out = append(out, ids[0])
 		}
 	}
 	return out
-}
-
-// standsAlone is where key is first in a folded text without being the start of
-// a longer name known, or -1.
-func standsAlone(folded, key string, names map[string][]string) int {
-	for from := 0; ; {
-		i := strings.Index(folded[from:], " "+key+" ")
-		if i < 0 {
-			return -1
-		}
-		i += from
-		longer := false
-		for k := range names {
-			longer = longer || strings.HasPrefix(k, key+" ") && strings.HasPrefix(folded[i+1:], k+" ")
-		}
-		if !longer {
-			return i
-		}
-		from = i + 1
-	}
 }
 
 // capSections is a document cut to at most limit bytes at a section's edge:
