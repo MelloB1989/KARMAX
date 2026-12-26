@@ -144,20 +144,29 @@ type newestPart struct {
 // newest first. Of one day, the later said is newer when the time of each is
 // known, else the one further down, as a file grows at its end.
 func (f *finder) aboutNow(doc, question string, topic []string) []newestPart {
-	loc := OperatorLocation()
-	refs := numRefs(strings.TrimRight(question, "?! ")) // a scope at the end would keep the mark
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	if len(f.docs[doc]) < 2 {
 		return nil // all there is was found
 	}
+	notes := make([]*findNote, len(f.docs[doc]))
+	for i, k := range f.docs[doc] {
+		notes[i] = f.notes[k]
+	}
+	return newestAbout(notes, question, topic, f.known)
+}
+
+// newestAbout is aboutNow for the paragraphs of any one text. known is a
+// number's scope only when it is a scope.
+func newestAbout(notes []*findNote, question string, topic []string, known func(numRef) numRef) []newestPart {
+	loc := OperatorLocation()
+	refs := numRefs(question)
 	about, headings := map[*findNote]bool{}, map[string]bool{}
-	for _, k := range f.docs[doc] {
-		n := f.notes[k]
+	for _, n := range notes {
 		heading := headingOf(n.header)
 		if len(refs) > 0 { // another number is another matter
 			about[n] = slices.ContainsFunc(refs, func(q numRef) bool {
-				return slices.ContainsFunc(n.refs, func(r numRef) bool { return sameThing(q, f.known(r), n.text()) })
+				return slices.ContainsFunc(n.refs, func(r numRef) bool { return sameThing(q, known(r), n.text()) })
 			})
 			continue
 		}
@@ -174,8 +183,7 @@ func (f *finder) aboutNow(doc, question string, topic []string) []newestPart {
 	}
 	var out []newestPart
 	timed := map[string]bool{} // days of which every paragraph has its time
-	for _, k := range f.docs[doc] {
-		n := f.notes[k]
+	for _, n := range notes {
 		at, precise := n.dated(loc)
 		if at.IsZero() || !about[n] && !headings[headingOf(n.header)] {
 			continue

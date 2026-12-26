@@ -99,9 +99,12 @@ func (t *memSearchTool) Execute(ctx context.Context, in map[string]any) (tools.T
 	var sb strings.Builder
 	var found int
 	var firstErr error
+	wide := memory.SearchWideFromEnv()
+	longer := 0 // how much longer than without wide the answer is so far
 
 	for _, m := range managers {
-		res, err := m.As(memory.AskerFrom(ctx)).Search(ctx, memory.Query{Text: q, TopK: limit, SearchOpts: opts})
+		reader := m.As(memory.AskerFrom(ctx))
+		res, err := reader.Search(ctx, memory.Query{Text: q, TopK: limit, SearchOpts: opts})
 		if err != nil {
 			// One tier failing must not hide the other. A member namespace that
 			// has never been written to is the ordinary case, not an error
@@ -113,9 +116,19 @@ func (t *memSearchTool) Execute(ctx context.Context, in map[string]any) (tools.T
 		}
 		for _, r := range res {
 			found++
-			sb.WriteString(fmt.Sprintf("- [%s | stored %s] (%.0f%%) %s\n",
+			short := func(s string) string { return oneLine(s, searchChars) }
+			shown, whole := memory.CutBesideLive(r.Entry.Content, short), ""
+			if wide {
+				was := len(shown)
+				shown, whole = t.wide(reader, m, r, q, found)
+				if longer += len(shown) - was; longer+len(whole) > searchWideMore {
+					whole = ""
+				}
+				longer += len(whole)
+			}
+			sb.WriteString(fmt.Sprintf("- [%s | stored %s] (%.0f%%) %s%s\n",
 				scopeLabel(t.scopes, m), humanAge(r.Entry.CreatedAt), r.Score*100,
-				memory.CutBesideLive(r.Entry.Content, func(s string) string { return oneLine(s, 260) })))
+				shown, whole))
 		}
 	}
 
@@ -126,6 +139,34 @@ func (t *memSearchTool) Execute(ctx context.Context, in map[string]any) (tools.T
 		return tools.SuccessResult("no matching memory entries"), nil
 	}
 	return tools.SuccessResult(sb.String()), nil
+}
+
+const (
+	searchChars     = 260 // of one result
+	searchWideChars = 900 // of each of the first searchWideFirst
+	searchWideFirst = 3
+	searchWideMore  = 2500 // the most a whole answer may grow by
+)
+
+// wide is what KARMAX_MEMORY_SEARCH_WIDE shows of the nth result, and for one
+// that is cut the line that says how to read it whole, if a tool can.
+func (t *memSearchTool) wide(reader memory.Reader, m *memory.Manager, r memory.SearchResult, q string, nth int) (shown, whole string) {
+	most, cut := searchChars, false
+	if nth <= searchWideFirst {
+		most = searchWideChars
+	}
+	shown = memory.CutBesideLive(r.Entry.Content, func(s string) (out string) {
+		out, cut = memory.ShownFor(r.Entry.ID, s, q, most)
+		return out
+	})
+	// tree_navigate reads the local index of one memory, which holds no file of
+	// GitLoom.
+	if cut && m == t.mem && r.Entry.ID != "" {
+		if n, ok, err := reader.Node(r.Entry.ID); err == nil && ok && len(n.SearchText) >= len(r.Entry.Content) {
+			whole = fmt.Sprintf("\n  (cut; whole: tree_navigate node_id=%q)", r.Entry.ID)
+		}
+	}
+	return shown, whole
 }
 
 // scopeLabel says which tier a result came from, in words the model can act on.

@@ -335,6 +335,15 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **Open rows:** No state; it only filters reads.
 - **Back:** Unset and restart. Nothing is left behind.
 
+### KARMAX_MEMORY_SEARCH_WIDE
+
+- **On:** `mem_search`, which the memory model searches with, shows up to 900 characters of each of its first 3 results and 260 of the others (off: the first 260 of each). Of a longer text it shows the sentences with the words, names and numbers of the question, with their heading and day, and for a question about now the newest paragraph about the matter first in line; "…" stands where something is left out. An answer is at most 2,500 characters longer. On for `1`, `true`, `on` or `yes`; unset is off. Read at every search.
+- **First:** Nothing.
+- **With:** Works on what a search returns, after `KARMAX_MEMORY_SCOPES`, `KARMAX_MEMORY_FACTS` and `KARMAX_MEMORY_NEWEST_PART`; the lines of `KARMAX_MEMORY_LIVE` stay whole beside the text.
+- **Check:** `mem_search` has no log of its own. A cut result ends with a line naming `tree_navigate` where that tool can open it: memories of the local index only, not files held in GitLoom.
+- **Open rows:** None.
+- **Back:** Unset.
+
 ### KARMAX_MEMORY_SKILLS
 
 - **On:** KARMAX keeps how-tos (procedures) as memory documents under `skills/howto/` and offers the best match to work about to start. On for `1`, `true`, `on` or `yes`; unset is off. Restart.

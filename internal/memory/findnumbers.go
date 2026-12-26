@@ -120,7 +120,7 @@ func amountAfter(text string) bool {
 func scopeNear(text string, from, to int) string {
 	before := strings.Fields(text[:from])
 	after := strings.Fields(text[to:])
-	clean := func(w string) string { return strings.ToLower(strings.Trim(w, "()[],.;:'\"")) }
+	clean := func(w string) string { return strings.ToLower(strings.Trim(w, "()[]{}<>,.;:!?…'\"`*“”‘’")) }
 	if len(after) >= 2 && slices.Contains([]string{"in", "of", "on", "for", "at", "from"}, strings.ToLower(after[0])) {
 		return clean(after[1])
 	}

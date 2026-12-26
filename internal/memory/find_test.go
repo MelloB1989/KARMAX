@@ -125,6 +125,21 @@ func TestFindTheNewestNotesOfANumber(t *testing.T) {
 	}
 }
 
+// The mark a question ends with, or quotes around it, are no part of a scope.
+func TestFindANumberWhoseScopeEndsTheQuestion(t *testing.T) {
+	r := findRig(t, true)
+	r.filler(8, "review status acme web")
+	r.put("facts/projects/web.md", []string{"PR #412 in acme/web was merged on Thursday."}, nil)
+	r.put("facts/projects/api.md", []string{"PR #412 in acme/api was closed without a merge."}, nil)
+	r.filled()
+	for _, end := range []string{"acme/web", "acme/web?", "acme/web?!", "acme/web.", "`acme/web`?", "\"acme/web\"?", "“acme/web”?", "(acme/web)?"} {
+		ns := r.m.find.numbered(numRefs("What about PR #412 in "+end), findNumberNotes, func(*findNote) bool { return false })
+		if len(ns) != 1 || !strings.Contains(ns[0].text(), "merged") {
+			t.Errorf("%q finds %d notes", end, len(ns))
+		}
+	}
+}
+
 // A date, an amount, a time or a phone number is no such number.
 func TestFindADateOrAnAmountIsNoNumber(t *testing.T) {
 	for _, q := range []string{"What happened on 2026-11-03?", "Who paid $412 for it?", "Is the call at 4:12?", "Call +1 555 0100 412 now", "Ticket for 412 kg of sand?"} {
