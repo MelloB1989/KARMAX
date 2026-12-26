@@ -43,13 +43,17 @@ func AliasKey(name string) string {
 
 // PersonSlug returns the folder a person has, if they have one.
 func (s *Store) PersonSlug(id string) (string, bool, error) {
+	return s.subjectSlug(SubjectPerson, id)
+}
+
+func (s *Store) subjectSlug(typ, id string) (string, bool, error) {
 	if err := s.ensurePeople(); err != nil {
 		return "", false, err
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var slug string
-	err := s.queryRow(`SELECT slug FROM subject_slugs WHERE type = ? AND id = ?`, SubjectPerson, id).Scan(&slug)
+	err := s.queryRow(`SELECT slug FROM subject_slugs WHERE type = ? AND id = ?`, typ, id).Scan(&slug)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -85,6 +89,11 @@ func (s *Store) GivePersonSlug(id, base string) (string, error) {
 	} else if !ok {
 		return "", ErrNoPerson
 	}
+	return s.giveSlug(SubjectPerson, id, base)
+}
+
+// giveSlug gives a subject that has none the first free slug of base.
+func (s *Store) giveSlug(typ, id, base string) (string, error) {
 	name := base
 	if base = strings.ReplaceAll(AliasKey(base), " ", "-"); base == "" {
 		return "", fmt.Errorf("no folder name in %q", name)
@@ -97,9 +106,9 @@ func (s *Store) GivePersonSlug(id, base string) (string, error) {
 			slug = fmt.Sprintf("%s-%d", base, n)
 		}
 		var holder string
-		err := s.queryRow(`SELECT id FROM subject_slugs WHERE type = ? AND slug = ?`, SubjectPerson, slug).Scan(&holder)
+		err := s.queryRow(`SELECT id FROM subject_slugs WHERE type = ? AND slug = ?`, typ, slug).Scan(&holder)
 		if errors.Is(err, sql.ErrNoRows) {
-			if _, err := s.exec(`INSERT INTO subject_slugs (type, id, slug) VALUES (?, ?, ?)`, SubjectPerson, id, slug); err != nil {
+			if _, err := s.exec(`INSERT INTO subject_slugs (type, id, slug) VALUES (?, ?, ?)`, typ, id, slug); err != nil {
 				return "", err
 			}
 			return slug, nil
@@ -115,8 +124,7 @@ func (s *Store) GivePersonSlug(id, base string) (string, error) {
 
 // AddPersonAlias records another name a person goes by.
 func (s *Store) AddPersonAlias(id, alias string) error {
-	key := AliasKey(alias)
-	if key == "" {
+	if AliasKey(alias) == "" {
 		return fmt.Errorf("no name in %q", alias)
 	}
 	if _, ok, err := s.GetPerson(id); err != nil {
@@ -124,22 +132,30 @@ func (s *Store) AddPersonAlias(id, alias string) error {
 	} else if !ok {
 		return ErrNoPerson
 	}
+	return s.addAlias(SubjectPerson, id, alias)
+}
+
+func (s *Store) addAlias(typ, id, alias string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.exec(`INSERT INTO subject_aliases (type, id, alias_key, alias) VALUES (?, ?, ?, ?)
-ON CONFLICT(type, alias_key, id) DO NOTHING`, SubjectPerson, id, key, strings.TrimSpace(alias))
+ON CONFLICT(type, alias_key, id) DO NOTHING`, typ, id, AliasKey(alias), strings.TrimSpace(alias))
 	return err
 }
 
 // RemovePersonAlias takes a name away from a person, reporting whether they
 // had it.
 func (s *Store) RemovePersonAlias(id, alias string) (bool, error) {
+	return s.removeAlias(SubjectPerson, id, alias)
+}
+
+func (s *Store) removeAlias(typ, id, alias string) (bool, error) {
 	if err := s.ensurePeople(); err != nil {
 		return false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.exec(`DELETE FROM subject_aliases WHERE type = ? AND id = ? AND alias_key = ?`, SubjectPerson, id, AliasKey(alias))
+	res, err := s.exec(`DELETE FROM subject_aliases WHERE type = ? AND id = ? AND alias_key = ?`, typ, id, AliasKey(alias))
 	if err != nil {
 		return false, err
 	}
@@ -149,17 +165,25 @@ func (s *Store) RemovePersonAlias(id, alias string) (bool, error) {
 
 // PersonAliases returns the other names of a person, as given.
 func (s *Store) PersonAliases(id string) ([]string, error) {
-	return s.strings(`SELECT alias FROM subject_aliases WHERE type = ? AND id = ? ORDER BY alias_key`, SubjectPerson, id)
+	return s.aliases(SubjectPerson, id)
+}
+
+func (s *Store) aliases(typ, id string) ([]string, error) {
+	return s.strings(`SELECT alias FROM subject_aliases WHERE type = ? AND id = ? ORDER BY alias_key`, typ, id)
 }
 
 // PeopleByAlias returns everybody who goes by a name, as ids. More than one
 // means the name tells nobody apart.
 func (s *Store) PeopleByAlias(alias string) ([]string, error) {
+	return s.byAlias(SubjectPerson, alias)
+}
+
+func (s *Store) byAlias(typ, alias string) ([]string, error) {
 	key := AliasKey(alias)
 	if key == "" {
 		return nil, nil
 	}
-	return s.strings(`SELECT id FROM subject_aliases WHERE type = ? AND alias_key = ? ORDER BY id`, SubjectPerson, key)
+	return s.strings(`SELECT id FROM subject_aliases WHERE type = ? AND alias_key = ? ORDER BY id`, typ, key)
 }
 
 func (s *Store) strings(q string, args ...any) ([]string, error) {
@@ -194,6 +218,12 @@ type UnresolvedName struct {
 // CountUnresolvedName records once more that a note named somebody memory
 // could not tell, and where the note went instead.
 func (s *Store) CountUnresolvedName(name, path string, at time.Time) error {
+	return s.CountUnresolvedSubject(SubjectPerson, name, path, at)
+}
+
+// CountUnresolvedSubject records once more a name that is no known subject of
+// a type, and where its note went.
+func (s *Store) CountUnresolvedSubject(typ, name, path string, at time.Time) error {
 	key := AliasKey(name)
 	if key == "" {
 		return nil
@@ -205,18 +235,23 @@ func (s *Store) CountUnresolvedName(name, path string, at time.Time) error {
 	defer s.mu.Unlock()
 	_, err := s.exec(`INSERT INTO subject_unresolved (type, name_key, name, seen, last_path, last_at) VALUES (?, ?, ?, 1, ?, ?)
 ON CONFLICT(type, name_key) DO UPDATE SET seen = subject_unresolved.seen + 1, name = excluded.name, last_path = excluded.last_path, last_at = excluded.last_at`,
-		SubjectPerson, key, strings.TrimSpace(name), path, at.UTC())
+		typ, key, strings.TrimSpace(name), path, at.UTC())
 	return err
 }
 
 // UnresolvedNames returns the names counted, most seen first.
 func (s *Store) UnresolvedNames() ([]UnresolvedName, error) {
+	return s.UnresolvedSubjects(SubjectPerson)
+}
+
+// UnresolvedSubjects returns the names counted for a type, most seen first.
+func (s *Store) UnresolvedSubjects(typ string) ([]UnresolvedName, error) {
 	if err := s.ensurePeople(); err != nil {
 		return nil, err
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.query(`SELECT name_key, name, seen, last_path, last_at FROM subject_unresolved WHERE type = ? ORDER BY seen DESC, name_key`, SubjectPerson)
+	rows, err := s.query(`SELECT name_key, name, seen, last_path, last_at FROM subject_unresolved WHERE type = ? ORDER BY seen DESC, name_key`, typ)
 	if err != nil {
 		return nil, err
 	}
@@ -234,12 +269,17 @@ func (s *Store) UnresolvedNames() ([]UnresolvedName, error) {
 
 // ForgetUnresolvedName drops a name from the count, once it is decided.
 func (s *Store) ForgetUnresolvedName(name string) error {
+	return s.ForgetUnresolvedSubject(SubjectPerson, name)
+}
+
+// ForgetUnresolvedSubject drops a name from the count of a type.
+func (s *Store) ForgetUnresolvedSubject(typ, name string) error {
 	if err := s.ensurePeople(); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.exec(`DELETE FROM subject_unresolved WHERE type = ? AND name_key = ?`, SubjectPerson, AliasKey(name))
+	_, err := s.exec(`DELETE FROM subject_unresolved WHERE type = ? AND name_key = ?`, typ, AliasKey(name))
 	return err
 }
 

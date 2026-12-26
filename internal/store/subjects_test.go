@@ -1,0 +1,130 @@
+package store
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestASubjectOfEachTypeHasItsOwnSlugsAndNames(t *testing.T) {
+	s := newTestStore(t)
+	for _, typ := range []string{SubjectCompany, SubjectProject, SubjectGroup, SubjectTopic} {
+		if _, ok, err := s.SubjectSlug(typ, "kite"); err != nil || ok {
+			t.Fatalf("%s: a slug before it was given: %v %v", typ, ok, err)
+		}
+		// The same name in every type is the same slug: a slug is unique within its type.
+		if slug, err := s.GiveSubjectSlug(typ, "kite", "Kite Labs"); err != nil || slug != "kite-labs" {
+			t.Fatalf("%s: %q %v", typ, slug, err)
+		}
+		if slug, err := s.GiveSubjectSlug(typ, "kite", "Another Name"); err != nil || slug != "kite-labs" {
+			t.Fatalf("%s: the slug changed to %q %v", typ, slug, err)
+		}
+		if slug, err := s.GiveSubjectSlug(typ, "other", "Kite Labs"); err != nil || slug != "kite-labs-2" {
+			t.Fatalf("%s: a namesake got %q %v", typ, slug, err)
+		}
+		if err := s.AddSubjectAlias(typ, "kite", "The Kites"); err != nil {
+			t.Fatal(err)
+		}
+		if ids, err := s.SubjectsByAlias(typ, "the  KITES"); err != nil || !slices.Equal(ids, []string{"kite"}) {
+			t.Fatalf("%s: %v %v", typ, ids, err)
+		}
+		if got, err := s.SubjectAliases(typ, "kite"); err != nil || !slices.Equal(got, []string{"The Kites"}) {
+			t.Fatalf("%s: %v %v", typ, got, err)
+		}
+	}
+	if ok, err := s.RemoveSubjectAlias(SubjectTopic, "kite", "the kites"); err != nil || !ok {
+		t.Fatalf("%v %v", ok, err)
+	}
+	if ids, _ := s.SubjectsByAlias(SubjectTopic, "The Kites"); len(ids) != 0 {
+		t.Fatalf("a removed name still names %v", ids)
+	}
+	if ids, _ := s.SubjectsByAlias(SubjectGroup, "The Kites"); len(ids) != 1 {
+		t.Fatalf("a name removed from a topic left the group: %v", ids)
+	}
+}
+
+// A person is made and named through the directory of people alone, and a type
+// nobody knows has no rows.
+func TestOnlyKnownTypesButPeopleAreWrittenAsSubjects(t *testing.T) {
+	s := newTestStore(t)
+	for _, typ := range []string{SubjectPerson, "", "planet"} {
+		if _, err := s.GiveSubjectSlug(typ, "x", "Xan"); !errors.Is(err, ErrSubjectType) {
+			t.Errorf("%q was given a slug: %v", typ, err)
+		}
+		if err := s.AddSubjectAlias(typ, "x", "Xan"); !errors.Is(err, ErrSubjectType) {
+			t.Errorf("%q was given a name: %v", typ, err)
+		}
+	}
+	if err := s.AddSubjectAlias(SubjectCompany, "nobody", "Ghost"); !errors.Is(err, ErrNoSubject) {
+		t.Errorf("a name for no subject: %v", err)
+	}
+}
+
+func TestUnresolvedNamesAreCountedByType(t *testing.T) {
+	s := newTestStore(t)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	for _, typ := range []string{SubjectProject, SubjectProject, SubjectTopic, SubjectPerson} {
+		if err := s.CountUnresolvedSubject(typ, "Kite", "facts/projects/kite.md", at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.UnresolvedSubjects(SubjectProject)
+	if err != nil || len(got) != 1 || got[0].Key != "kite" || got[0].Seen != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// People's names are in the list the operator already has.
+	if people, _ := s.UnresolvedNames(); len(people) != 1 || people[0].Seen != 1 {
+		t.Fatalf("%+v", people)
+	}
+	if err := s.ForgetUnresolvedSubject(SubjectProject, "kite"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.UnresolvedSubjects(SubjectProject); len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+	if got, _ := s.UnresolvedSubjects(SubjectTopic); len(got) != 1 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestWhatSubjectsAreSeededFrom(t *testing.T) {
+	s := newTestStore(t)
+	p := newPerson(t, s, "Omar Haddad", "colleague")
+	q := newPerson(t, s, "Priya Nair", "colleague")
+	for _, id := range []string{p.ID, q.ID} {
+		if err := s.AddPersonCompany(id, "Contoso"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.CompanyNames(); err != nil || !slices.Equal(got, []string{"Contoso"}) {
+		t.Fatalf("%v %v", got, err)
+	}
+	if err := s.SaveOrgProfile(OrgProfile{Org: "northwind", Name: "Northwind Ltd"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.OrgNames(); err != nil || len(got) != 1 || got["northwind"] != "Northwind Ltd" {
+		t.Fatalf("%v %v", got, err)
+	}
+	err := s.WorkTx(func(tx *WorkTx) error {
+		for i, r := range []WorkRefRow{
+			{Kind: "pr", Ref: "contoso/kite#12", How: "seen"},
+			{Kind: "pr", Ref: "contoso/kite#13", How: "seen"},
+			{Kind: "pr", Ref: "contoso/made-up#1", How: "judged"}, // a model's reading is no proof of a repository
+			{Kind: "task", Ref: "contoso/task#1", How: "seen"},
+		} {
+			r.Boundary, r.ItemID, r.Hash = "contoso", "w1", string(rune('a'+i))
+			r.Rev = 1
+			if err := tx.PutRef(r, 0); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.PullRequestRepos(); err != nil || !slices.Equal(got, []string{"contoso/kite"}) {
+		t.Fatalf("%v %v", got, err)
+	}
+}
