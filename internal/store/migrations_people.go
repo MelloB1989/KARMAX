@@ -60,6 +60,22 @@ var peopleDDL = []string{
 	`CREATE INDEX IF NOT EXISTS idx_person_proposals_state ON person_proposals(state, created_at)`,
 	// When they left; NULL while they are here.
 	`ALTER TABLE people ADD COLUMN left_at DATETIME`,
+	// The folder of memory a person's notes live in (KARMAX_MEMORY_PEOPLE_DIRS):
+	// given once, never changed, so that a new display name moves nothing.
+	`CREATE TABLE IF NOT EXISTS person_slugs (
+		person_id TEXT PRIMARY KEY,
+		slug      TEXT NOT NULL UNIQUE
+	)`,
+	// Other names a person goes by: nicknames, short names, a name in another
+	// script. alias_key is the name as AliasKey folds it; one alias may belong
+	// to two people, and then it names neither.
+	`CREATE TABLE IF NOT EXISTS person_aliases (
+		person_id TEXT NOT NULL,
+		alias_key TEXT NOT NULL,
+		alias     TEXT NOT NULL,
+		PRIMARY KEY (alias_key, person_id)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_person_aliases_person ON person_aliases(person_id)`,
 }
 
 var peopleReady sync.Map // *Store -> struct{}
