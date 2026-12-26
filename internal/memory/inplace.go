@@ -134,10 +134,9 @@ func (g *gitloomBackend) unwait(ctx context.Context, m *Manager, handle string) 
 	}
 	header, body := sectionOf(was[0])
 	this := docFact{header, body}
-	// Between the sender's steps: a pass that read these rows would write
-	// them back with the wait they had.
-	out.step.Lock()
-	defer out.step.Unlock()
+	// The sender writes these rows back with the wait they had when it read them.
+	out.waiting.Lock()
+	defer out.waiting.Unlock()
 	rows, err := out.unsavedOf(m.namespace, file)
 	if err != nil {
 		return false, err

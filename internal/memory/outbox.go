@@ -120,7 +120,9 @@ type outbox struct {
 	// notify tells the operator, when set.
 	notify func(title, body string)
 
-	step     sync.Mutex       // one step at a time; guards what follows, up to seq
+	step sync.Mutex // one step at a time; guards what follows, up to seq
+	// waiting is held while the rows that wait are read and written back.
+	waiting  sync.Mutex
 	lanes    map[string]*lane // by GitLoom's name for the namespace
 	byLocal  map[string]*lane // by KARMAX's own
 	told     map[string]bool  // the troubles going on that the operator knows of: see tellTrouble
@@ -1044,6 +1046,21 @@ func (o *outbox) wait(now time.Time) time.Duration {
 	return time.Minute - now.Sub(o.posts[len(o.posts)-postsAMinute])
 }
 
+// unwaiting are the rows of a document that need not wait, and those
+// that do, which it puts off.
+func (o *outbox) unwaiting(g *gitloomBackend, due store.MemoryOutboxRow) (rows, held []row, err error) {
+	o.waiting.Lock()
+	defer o.waiting.Unlock()
+	unsaved, err := o.unsavedOf(due.Namespace, due.Path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if rows, held, err = o.unheld(going(unsaved), g.factsAt); err != nil {
+		return nil, nil, ofDB{err}
+	}
+	return rows, held, o.save(held)
+}
+
 // document settles the rows of one document against an exact read of it, and
 // returns what is missing in it, nil for nothing. due is the row that brought it
 // here, and its path is locked.
@@ -1053,19 +1070,9 @@ func (o *outbox) document(ctx context.Context, g *gitloomBackend, l *lane, due s
 	if due.Kind == rowLog {
 		return nil, o.place(cctx, g, due)
 	}
-	unsaved, err := o.unsavedOf(due.Namespace, due.Path)
+	rows, held, err := o.unwaiting(g, due)
 	if err != nil {
 		return nil, err
-	}
-	rows := going(unsaved)
-	var held []row
-	if rows, held, err = o.unheld(rows, g.factsAt); err != nil {
-		return nil, ofDB{err}
-	}
-	if len(held) > 0 {
-		if err := o.save(held); err != nil {
-			return nil, err
-		}
 	}
 	if len(rows) == 0 {
 		return nil, nil
