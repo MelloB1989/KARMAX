@@ -121,8 +121,8 @@ func TestFactShadowCounts(t *testing.T) {
 	core, logs := observer.New(zap.InfoLevel)
 	sh := newFactShadow(GitLoomConfig{}, zap.New(core))
 	day1 := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
-	known := FactRecord{Subject: "person:ram-kumar", Kind: "fact", Known: true}
-	topic := FactRecord{Subject: "topic:door-code", Kind: "rule"}
+	known := FactRecord{Subject: "person:ram-kumar", Kind: "fact", Known: true, Type: "person"}
+	topic := FactRecord{Subject: "topic:door-code", Kind: "rule", Unresolved: "door code"}
 	sh.observe(day1, known, Saved{State: SaveStored}, true, FactCheck{Verdict: CheckSame}, nil)             // kept, check drops: a loss
 	sh.observe(day1, known, Saved{State: SaveStored, Of: "a.md"}, true, FactCheck{Verdict: CheckSame}, nil) // linked: a loss
 	sh.observe(day1, topic, Saved{State: SaveSame}, true, FactCheck{Verdict: CheckSame}, nil)
@@ -142,7 +142,7 @@ func TestFactShadowCounts(t *testing.T) {
 		"day": "2026-01-01", "topics": int64(2),
 		"pair=new/same": int64(1), "pair=linked/same": int64(1), "pair=same/same": int64(1), "pair=replaced/update": int64(1),
 		"lost_if_on": int64(2), "check=absent": int64(1), "check=timeout": int64(1), "skipped=busy": int64(1),
-		"kind=fact": int64(4), "kind=rule": int64(2), "subject=known": int64(3), "subject=topic": int64(3),
+		"kind=fact": int64(4), "kind=rule": int64(2), "subject=known": int64(3), "known=person": int64(3), "subject=topic": int64(3), "unresolved": int64(2),
 	}
 	for k, v := range want {
 		if got[k] != v {
@@ -164,8 +164,7 @@ func TestFactShadowBesideASave(t *testing.T) {
 	var calls atomic.Int32
 	srv := fakeCheck(t, 200, FactCheck{Verdict: CheckSame, Of: "f1"}, &seen, &calls)
 	sh := newFactShadow(GitLoomConfig{BaseURL: srv.URL, APIKey: "k", Namespace: "ns"}, zap.NewNop())
-	m := &Manager{factShadow: sh}
-	m.UseSubjects(fakeSubjects{"person|Ram Kumar": "ram-kumar"})
+	m := &Manager{factShadow: sh, subjects: fakeSubjects{"person|Ram Kumar": "ram-kumar"}}
 
 	if done := m.shadowStart(MemoryEntry{Content: "a log", Category: CategoryLog}); done != nil {
 		t.Error("a loop log was checked")

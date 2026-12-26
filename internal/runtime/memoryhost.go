@@ -7,12 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/chatmemory"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
+	sourcegh "github.com/MelloB1989/karmax/internal/sources/github"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/work"
@@ -40,6 +43,7 @@ const (
 	captureEvery = 20 * time.Minute
 	captureFirst = 2 * time.Minute // after a start, which is busy enough
 	foldEvery    = time.Minute
+	seedEvery    = time.Hour // subjects of the fact check
 	captureName  = "memory-capture"
 )
 
@@ -116,20 +120,20 @@ func (h *memoryHost) jobs() (out []job) {
 		h.log.Warn("sessions and finished work are not read into memory yet, because " + circleLoginEnv + " is not set; nothing is lost, they are read later")
 		folds, captures = false, false
 	}
-	if mode := memory.PeopleDirsFromEnv(); mode != memory.PeopleDirsOff && h.rt.memory != nil && h.rt.store != nil {
-		reg := memory.StoreRegister{DB: h.rt.store, Log: h.log}
-		if people := h.rt.people; people != nil {
-			reg.Who = func(channel, account, handle string) (string, bool) {
-				who, ok := people.Who(channel, account, handle)
-				return who.ID, ok && who.ID != ""
-			}
+	if h.rt.memory != nil && h.rt.store != nil {
+		if mode := memory.PeopleDirsFromEnv(); mode != memory.PeopleDirsOff {
+			h.rt.memory.UsePeopleDirs(mode, h.peopleRegister())
 		}
-		h.rt.memory.UsePeopleDirs(mode, reg)
+		if memory.FactCheckFromEnv() != memory.FactCheckOff {
+			reg := &memory.StoreSubjects{DB: h.rt.store, People: h.peopleRegister(), Operator: operatorNames(h.rt.operatorChats), Log: h.log}
+			h.rt.memory.UseSubjects(reg)
+			out = append(out, job{h.now(), seedEvery, h.seeding(reg)})
+		}
 	}
 	files, most := chatmemory.AutoFilesFromEnv()
 	facts := memory.FactsFromEnv()
 	if !folds && !compares && !captures && !files && facts == memory.FactsOff || h.rt.memory == nil {
-		return nil
+		return out
 	}
 	if facts != memory.FactsOff {
 		cfg := memory.FactsConfig{Mode: facts} // People: the directory of people, once there is one
@@ -160,6 +164,62 @@ func (h *memoryHost) jobs() (out []job) {
 		}
 	}
 	return out
+}
+
+// peopleRegister is the directory of people, as folders and the fact check
+// both ask it.
+func (h *memoryHost) peopleRegister() memory.StoreRegister {
+	reg := memory.StoreRegister{DB: h.rt.store, Log: h.log}
+	if people := h.rt.people; people != nil {
+		reg.Who = func(channel, account, handle string) (string, bool) {
+			who, ok := people.Who(channel, account, handle)
+			return who.ID, ok && who.ID != ""
+		}
+	}
+	return reg
+}
+
+// operatorNames is every name and login the configuration gives the operator:
+// their name, their own chats' accounts, their Google address and their GitHub
+// logins. KARMAX_GITHUB_ACCOUNTS holds labels such as "work", which are no
+// names of anybody.
+func operatorNames(chats []string) []string {
+	out := []string{identity.NameFromEnv(os.Getenv), os.Getenv("KARMAX_GOOGLE_ACCOUNT")}
+	for _, c := range chats {
+		if !strings.Contains(c, "@g.us") { // a group is nobody
+			out = append(out, identity.Bare(c))
+		}
+	}
+	for _, k := range []string{"KARMAX_GITHUB_SCOPE", "KARMAX_GITHUB_OWN_ONLY"} {
+		for login := range sourcegh.ParseScope(os.Getenv(k)) {
+			out = append(out, login) // "*" has no letter, and names nobody
+		}
+	}
+	return out
+}
+
+// seeding is one pass that gives the companies and projects KARMAX knows of
+// their slugs. It logs counts, and only when they change.
+func (h *memoryHost) seeding(reg *memory.StoreSubjects) func(context.Context) {
+	last := memory.Seeded{Boundaries: -1}
+	return func(ctx context.Context) {
+		var repos []string
+		for _, k := range []string{"KARMAX_GITHUB_SCOPE", "KARMAX_GITHUB_OWN_ONLY"} {
+			for _, patterns := range sourcegh.ParseScope(os.Getenv(k)) {
+				repos = append(repos, patterns...) // one that is a glob names no repository, and is left out
+			}
+		}
+		got, err := reg.Seed(ctx, repos)
+		if err != nil {
+			h.log.Warn("memory: could not seed the subjects", zap.Error(err))
+			return
+		}
+		if got.Companies+got.Projects > 0 || got.Boundaries != last.Boundaries {
+			h.log.Info("memory: subjects seeded", zap.Int("companies", got.Companies), zap.Int("projects", got.Projects),
+				zap.Int("boundaries_not_companies", got.Boundaries))
+		}
+		last = got
+	}
 }
 
 func (h *memoryHost) manager() *memory.Manager {

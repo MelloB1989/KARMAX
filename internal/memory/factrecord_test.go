@@ -18,6 +18,12 @@ func (f fakeSubjects) Slug(typ, name string) (string, bool) {
 	return s, ok
 }
 
+func (f fakeSubjects) Person(_ MemoryEntry, name string) (string, bool) {
+	return f.Slug(SubjectPerson, name)
+}
+
+func (fakeSubjects) Unresolved(string, string, string, time.Time) {}
+
 func TestFactRecordOfEntry(t *testing.T) {
 	at := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
 	until := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
@@ -41,25 +47,25 @@ func TestFactRecordOfEntry(t *testing.T) {
 			e:    MemoryEntry{Content: "[relationship][high] Ram Kumar works at Acme", Category: "relationship", Tags: []string{"Ram Kumar", "relationship"}, Source: chat},
 			reg:  reg,
 			want: FactRecord{Subject: "person:ram-kumar", Kind: "profile", Text: "Ram Kumar works at Acme", Said: "2026-03-04",
-				Src: "whatsapp:acct/123", Aud: "chat-" + shortHash("chat:123")[:16], Boundary: "work", Known: true},
+				Src: "whatsapp:acct/123", Aud: "chat-" + shortHash("chat:123")[:16], Boundary: "work", Known: true, Type: "person"},
 		},
 		{
 			name: "a name two types know goes to the one the category points to",
 			e:    MemoryEntry{Content: "the site ships in May", Category: "project", Tags: []string{"Acme"}, Source: Internal("loop:x")},
 			reg:  reg,
-			want: FactRecord{Subject: "project:acme-site", Kind: "fact", Text: "the site ships in May", Src: "loop:x", Aud: "operator", Known: true},
+			want: FactRecord{Subject: "project:acme-site", Kind: "fact", Text: "the site ships in May", Src: "loop:x", Aud: "operator", Known: true, Type: "project"},
 		},
 		{
 			name: "two types and no category to choose: nobody, a topic",
 			e:    MemoryEntry{Content: "Both is fine", Category: "context", Tags: []string{"Both"}},
 			reg:  reg,
-			want: FactRecord{Subject: "topic:both", Kind: "fact", Text: "Both is fine", Aud: "operator"},
+			want: FactRecord{Subject: "topic:both", Kind: "fact", Text: "Both is fine", Aud: "operator", Unresolved: "Both"},
 		},
 		{
-			name: "a slug that is not one is not used",
+			name: "a slug GitLoom would not take is made one it does",
 			e:    MemoryEntry{Content: "x", Category: "people", Tags: []string{"Bad"}},
 			reg:  reg,
-			want: FactRecord{Subject: "topic:bad", Kind: "profile", Text: "x", Aud: "operator"},
+			want: FactRecord{Subject: "person:not-a-slug", Kind: "profile", Text: "x", Aud: "operator", Known: true, Type: "person"},
 		},
 		{
 			name: "no register: every subject is a topic; person: tags say who said it",
@@ -112,7 +118,7 @@ func cutSubject(s string) (typ, slug string, ok bool) {
 }
 
 func TestFactCheckFromEnv(t *testing.T) {
-	for v, want := range map[string]FactCheckMode{"": FactCheckOff, "shadow": FactCheckShadow, "on": FactCheckOn, "1": FactCheckOn, "maybe": FactCheckOff} {
+	for v, want := range map[string]FactCheckMode{"": FactCheckOff, "shadow": FactCheckShadow, "fields": FactCheckFields, "on": FactCheckOn, "1": FactCheckOn, "maybe": FactCheckOff} {
 		t.Setenv("KARMAX_MEMORY_FACTCHECK", v)
 		if got := FactCheckFromEnv(); got != want {
 			t.Errorf("KARMAX_MEMORY_FACTCHECK=%q: %v, want %v", v, got, want)
@@ -120,10 +126,10 @@ func TestFactCheckFromEnv(t *testing.T) {
 	}
 }
 
-// on runs as shadow until the check decides: GitLoom's check is asked beside
+// on runs as fields until the check decides: GitLoom's check is asked beside
 // each save either way, and off asks nothing.
-func TestFactCheckOnRunsAsShadow(t *testing.T) {
-	for v, asks := range map[string]bool{"": false, "shadow": true, "on": true} {
+func TestFactCheckIsAskedUnlessOff(t *testing.T) {
+	for v, asks := range map[string]bool{"": false, "shadow": true, "fields": true, "on": true} {
 		t.Setenv("KARMAX_MEMORY_FACTCHECK", v)
 		db, err := store.New(filepath.Join(t.TempDir(), "k.db"), zap.NewNop())
 		if err != nil {

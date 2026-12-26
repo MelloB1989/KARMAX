@@ -53,6 +53,9 @@ type MemoryEntry struct {
 	// personality, rules, facts or history (PersonPath).
 	Person string `json:"person,omitempty"`
 	Part   string `json:"part,omitempty"`
+	// Record is what its writer said of it as a structured fact. It changes
+	// nothing about the save: only the fact check reads it (factrecord.go).
+	Record RecordHint `json:"record,omitzero"`
 
 	// After is the outbox row of what takes a removed fact's place: the fact
 	// stays in the store until that is seen there.

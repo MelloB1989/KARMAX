@@ -251,10 +251,7 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 	if operatorsOwn[cat] {
 		return nil
 	}
-	sender := ""
-	if s := e.Source; !s.Operator && s.Person != "" {
-		sender, _ = p.reg.Owner(s.Channel, s.Account, s.Person)
-	}
+	sender := p.sender(e.Source)
 	was, placed := PathFor(*e, nil), *e
 	var found []Folder
 	if linkedOnly[cat] {
@@ -299,6 +296,15 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 	return found
 }
 
+// sender is who a note came from, when that is somebody but the operator.
+func (p *peopleDirs) sender(s Source) string {
+	if s.Operator || s.Person == "" {
+		return ""
+	}
+	id, _ := p.reg.Owner(s.Channel, s.Account, s.Person)
+	return id
+}
+
 // resolve is the one person a note is about: the person its subject names,
 // told apart by the chat it came from when the name alone does not; or, for a
 // note that names no subject, the person its person: tag is, or its chat when
@@ -335,7 +341,8 @@ func (p *peopleDirs) aboutAnother(text, sender string) bool {
 	}
 	text = strings.TrimSpace(prefixRe.ReplaceAllString(text, ""))
 	words := strings.FieldsFunc(text, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.Is(unicode.Mn, r) && !unicode.Is(unicode.Mc, r)
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.Is(unicode.Mn, r) && !unicode.Is(unicode.Mc, r) &&
+			r != '\u200c' && r != '\u200d' // joiners, inside words of Indic scripts
 	})
 	if len(words) == 0 {
 		return true
@@ -487,7 +494,7 @@ func subjectTag(e MemoryEntry) string {
 		if t == "" || genericTags[strings.ToLower(t)] || saysWhoOrWhere(t) {
 			continue
 		}
-		if slugify(t) != "" {
+		if store.AliasKey(t) != "" { // also a name with no Latin letters
 			return t
 		}
 	}
@@ -540,15 +547,7 @@ func (r StoreRegister) Named(name string) []string {
 		r.fail("could not read aliases", err)
 		return nil
 	}
-	// An alias said with another honorific is the same alias: "Ravi bhai" is
-	// the "Ravi bhaiya" somebody was given as. Without one it is a bare name,
-	// which may be anybody's: "Ravi" is not "Ravi bhaiya".
 	var ids []string
-	for k, of := range aliases {
-		if k == key || bareName(k) != k && bareName(key) != key && bareName(k) == bareName(key) {
-			ids = append(ids, of...)
-		}
-	}
 	all, err := r.DB.ListPeople()
 	if err != nil {
 		r.fail("could not read people", err)
@@ -557,6 +556,21 @@ func (r StoreRegister) Named(name string) []string {
 	for _, p := range all {
 		if p.Role != "operator" && store.AliasKey(p.Name) == key {
 			ids = append(ids, p.ID)
+		}
+	}
+	return peopleNamed(key, aliases, ids)
+}
+
+// peopleNamed is everybody a folded name is: those whose full name it is, and
+// those who go by it.
+func peopleNamed(key string, aliases map[string][]string, full []string) []string {
+	// An alias said with another honorific is the same alias: "Ravi bhai" is
+	// the "Ravi bhaiya" somebody was given as. Without one it is a bare name,
+	// which may be anybody's: "Ravi" is not "Ravi bhaiya".
+	ids := slices.Clone(full)
+	for k, of := range aliases {
+		if k == key || bareName(k) != k && bareName(key) != key && bareName(k) == bareName(key) {
+			ids = append(ids, of...)
 		}
 	}
 	slices.Sort(ids)

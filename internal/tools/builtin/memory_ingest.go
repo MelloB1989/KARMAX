@@ -68,7 +68,10 @@ func (t *MemoryIngestTool) Manifest() tools.ToolManifest {
 		}`),
 	}
 	if memory.HowtosFromEnv() {
-		return withHowto(m)
+		m = withHowto(m)
+	}
+	if memory.FactCheckFromEnv().AsksForRecords() {
+		m = withRecord(m)
 	}
 	return m
 }
@@ -239,6 +242,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		OccurredAt: about.At, // the caller's word, else the triggering message's time
 		DayOnly:    about.Day,
 		Source:     src,
+		Record:     recordGiven(input),
 	}
 
 	extra, noNote := partialWarning, ""

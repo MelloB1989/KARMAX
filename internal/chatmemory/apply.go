@@ -122,17 +122,21 @@ func (s *Syncer) entry(o op, src memory.Source) (memory.MemoryEntry, bool) {
 	if d, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(o.When), s.cfg.Location); err == nil {
 		when = d
 	}
-	return memory.MemoryEntry{
+	e := memory.MemoryEntry{
 		Role:    s.cfg.Tag,
 		Content: fact,
 		// The subject first: memory files a fact under its first tag.
 		Tags:       []string{subject, s.cfg.Tag},
 		Category:   category(o.Category),
 		Importance: importance(o.Importance),
-		Part:       strings.ToLower(strings.TrimSpace(o.Kind)),
 		OccurredAt: when,
 		Source:     src,
-	}, true
+	}
+	if memory.PeopleDirsFromEnv() != memory.PeopleDirsOff {
+		e.Part = strings.ToLower(strings.TrimSpace(o.Kind))
+	}
+	e.Record = memory.RecordOf("", o.Kind, o.RecordHints)
+	return e, true
 }
 
 // category maps the model's word onto the categories memory files by.

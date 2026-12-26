@@ -204,20 +204,14 @@ func newFactShadow(cfg GitLoomConfig, log *zap.Logger) *factShadow {
 		counts: map[string]int64{}, topics: map[string]bool{}}
 }
 
-// UseSubjects gives the fact check the register of people, projects and
-// companies its subjects are resolved against.
-func (m *Manager) UseSubjects(reg SubjectRegister) {
-	m.mu.Lock()
-	m.subjects = reg
-	m.mu.Unlock()
-}
-
 // shadowStart asks the check about entry before it is saved, so that the save
 // cannot answer it. The returned func is given what the save did; it is nil
-// when the shadow is off or entry is not a fact.
+// when the shadow is off or entry is not a fact. The register is asked
+// beside the save too, and a name it does not know is counted only once the
+// save is over.
 func (m *Manager) shadowStart(entry MemoryEntry) func(Saved, error) {
 	m.mu.Lock()
-	sh, reg := m.factShadow, m.subjects
+	sh, reg, folders := m.factShadow, m.subjects, m.people != nil
 	m.mu.Unlock()
 	if sh == nil || entry.Category == CategoryLog || entry.Category == CategoryHowto {
 		return nil
@@ -228,13 +222,22 @@ func (m *Manager) shadowStart(entry MemoryEntry) func(Saved, error) {
 		sh.count(time.Now(), "skipped=busy")
 		return nil
 	}
-	r := recordOf(entry, reg)
+	entry.Tags = slices.Clone(entry.Tags) // the save goes on with its own
 	saved := make(chan Saved, 1)
 	go func() {
 		defer func() { <-sh.slots }()
+		r := recordOf(entry, reg)
 		got, err := sh.checker.check(context.Background(), r, entry.Source.Operator)
 		s, ok := <-saved
 		sh.observe(time.Now(), r, s, ok, got, err)
+		if r.Unresolved == "" {
+			return
+		}
+		typ := firstNonEmpty(preferredType(entry), SubjectTopic)
+		if typ == SubjectPerson && folders {
+			return // counted when its folder was looked for
+		}
+		reg.Unresolved(typ, r.Unresolved, PathFor(entry, nil), time.Now())
 	}()
 	return func(s Saved, err error) {
 		if err != nil {
@@ -250,11 +253,17 @@ func (m *Manager) shadowStart(entry MemoryEntry) func(Saved, error) {
 func (sh *factShadow) observe(now time.Time, r FactRecord, s Saved, saved bool, got FactCheck, err error) {
 	today := todayOf(s, saved)
 	keys := []string{"kind=" + r.Kind}
+	if r.Field != "" {
+		keys = append(keys, "field")
+	}
 	switch {
 	case r.Known:
-		keys = append(keys, "subject=known")
+		keys = append(keys, "subject=known", "known="+r.Type)
 	default:
 		keys = append(keys, "subject=topic")
+	}
+	if r.Unresolved != "" {
+		keys = append(keys, "unresolved")
 	}
 	switch {
 	case errors.Is(err, errFactsAbsent):

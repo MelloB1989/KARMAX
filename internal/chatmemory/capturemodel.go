@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,6 +56,10 @@ type Proposal struct {
 	// Basis is what the fact rests on: BasisSaid, BasisChecked, or anything
 	// else for a guess, a plan or a proposal, which is never kept.
 	Basis string `json:"basis,omitempty"`
+	// Kind and the rest of what a record says, when they were asked for
+	// (KARMAX_MEMORY_FACTCHECK).
+	Kind string `json:"kind,omitempty"`
+	memory.RecordHints
 
 	// Howto, when set, is a procedure instead of a fact, and Fact its name.
 	Howto *memory.Howto `json:"howto,omitempty"`
@@ -146,12 +151,20 @@ func (m liveModel) Propose(ctx context.Context, s Stretch) ([]Proposal, error) {
 	if memory.HowtosFromEnv() {
 		prompt = strings.Replace(prompt, "\nCONVERSATION:\n", howtoInstructions+"\nCONVERSATION:\n", 1)
 	}
+	if memory.FactCheckFromEnv().AsksForRecords() {
+		prompt = strings.Replace(prompt, "\n\nAnswer only JSON: ", "\n"+captureRecord+strings.TrimSuffix(memory.RecordInstructions(), "\n")+"\n\nAnswer only JSON: ", 1)
+		prompt = strings.Replace(prompt, `"subject":"…",`, `"subject":"…","subject_type":"…","kind":"…","field":"…",`, 1)
+	}
 	reply, err := m.ask(ctx, prompt)
 	if err != nil {
 		return nil, err
 	}
 	return parseProposals(reply)
 }
+
+// captureRecord asks for a record's kind beside each fact.
+const captureRecord = `kind: profile (who somebody is) | trait (how they are) | preference | rule (a standing rule) | decision | event (a dated thing) | state (how a thing is now) | fact (anything else)
+`
 
 // howtoInstructions ask for a procedure beside the facts.
 const howtoInstructions = `
@@ -201,7 +214,11 @@ func (m liveModel) Judge(ctx context.Context, ps []Proposal) ([]Verdict, error) 
 		}
 		qs[strconv.Itoa(i)] = loopkit.Choice("Should memory keep this fact? "+p.Fact, doorOptions)
 	}
-	d, err := m.decide(ctx, map[string]any{"facts": ps}, qs)
+	shown := slices.Clone(ps)
+	for i := range shown { // the door decides by what it always saw
+		shown[i].Kind, shown[i].RecordHints = "", memory.RecordHints{}
+	}
+	d, err := m.decide(ctx, map[string]any{"facts": shown}, qs)
 	if err != nil {
 		return nil, err
 	}
