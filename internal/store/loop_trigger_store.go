@@ -82,6 +82,8 @@ VALUES (?, ?, ?, ?, ?, ?, 'pending', '', 0, 0, ?, ?, '')`,
 }
 
 // SetLoopTriggerStatus moves a trigger along; attempt counts a run starting.
+// A trigger never leaves done: a run that lost its loop to another process may
+// end after that process answered the trigger, and must not open it again.
 func (s *Store) SetLoopTriggerStatus(key, status string, attempt bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -89,7 +91,7 @@ func (s *Store) SetLoopTriggerStatus(key, status string, attempt bool) error {
 	if attempt {
 		q += `, attempts = attempts + 1`
 	}
-	_, err := s.exec(q+` WHERE trigger_key = ?`, status, time.Now(), key)
+	_, err := s.exec(q+` WHERE trigger_key = ? AND status <> 'done'`, status, time.Now(), key)
 	return err
 }
 
@@ -134,8 +136,15 @@ func beginTriggerTx(tx *Tx, key string, attempt int, execution string) (shared s
 	if execution == "" {
 		execution = uuid.New().String()
 	}
-	if _, err := tx.Exec(`UPDATE loop_triggers SET status = ?, attempts = attempts + 1, execution = ?, updated_at = ? WHERE trigger_key = ?`,
-		LoopTriggerRunning, execution, time.Now(), key); err != nil {
+	// Checked again as it is written: another process may have begun or closed
+	// the trigger since the read above.
+	res, err := tx.Exec(`UPDATE loop_triggers SET status = ?, attempts = attempts + 1, execution = ?, updated_at = ?
+WHERE trigger_key = ? AND status <> 'done' AND attempts < ?`,
+		LoopTriggerRunning, execution, time.Now(), key, attempt)
+	if err != nil {
+		return "", false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return "", false, err
 	}
 	return execution, true, nameExecutionTx(tx, t.Loop)

@@ -301,12 +301,17 @@ func (rt *KarmaxRuntime) finishRun(parent context.Context, l loopkit.Loop, r que
 	}
 	if wait, ok := rt.harnessWait(runErr); ok {
 		// Quota is not the loop's fault: wait for the window without spending an attempt; the floor of 1 keeps checkpoints.
-		t := time.Now().Add(wait)
-		rt.log.Warn("loop deferred until the harness is available",
-			zap.String("loop", l.Name), zap.Int("attempt", attempt), zap.Time("retry_at", t), zap.Error(runErr))
 		// The message waits for the window with the loop, payload and all.
-		rt.markTrigger(l.Name, trigger, store.LoopTriggerRetry, false)
-		if err := rt.store.FinishLoopRun(runID, l.Name, "failed", msg, max(attempt-1, 1), &t); err != nil {
+		if rt.retryTrigger(l.Name, trigger) {
+			t := time.Now().Add(wait)
+			next = &t
+			rt.log.Warn("loop deferred until the harness is available",
+				zap.String("loop", l.Name), zap.Int("attempt", attempt), zap.Time("retry_at", t), zap.Error(runErr))
+		} else {
+			rt.log.Warn("loop failed; its trigger is already done, so NOT retried",
+				zap.String("loop", l.Name), zap.Int("attempt", attempt), zap.Error(runErr))
+		}
+		if err := rt.store.FinishLoopRun(runID, l.Name, "failed", msg, max(attempt-1, 1), next); err != nil {
 			rt.log.Warn("could not record loop failure", zap.String("loop", l.Name), zap.Error(err))
 		}
 		return
@@ -321,11 +326,14 @@ func (rt *KarmaxRuntime) finishRun(parent context.Context, l loopkit.Loop, r que
 			fmt.Sprintf("Loop %q failed %d times", l.Name, attempt),
 			truncErr(msg, 300))
 		rt.finishTrigger(l.Name, trigger)
+	} else if !rt.retryTrigger(l.Name, trigger) {
+		queueStep("failed")
+		rt.log.Warn("loop failed; its trigger is already done, so NOT retried",
+			zap.String("loop", l.Name), zap.Int("attempt", attempt), zap.Error(runErr))
 	} else {
+		// Retried with its message, not as a bare "retry" that has none.
 		t := time.Now().Add(retryDelay(attempt))
 		next = &t
-		// Retried with its message, not as a bare "retry" that has none.
-		rt.markTrigger(l.Name, trigger, store.LoopTriggerRetry, false)
 		queueStep("failed")
 		rt.log.Warn("loop failed; retry scheduled",
 			zap.String("loop", l.Name), zap.Int("attempt", attempt),
