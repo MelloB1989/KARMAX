@@ -497,6 +497,7 @@ const (
 var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1":                             {noTasks, noTasks, noTasks},
 	"GET /v1/whoami":                      {noTasks, noTasks, noTasks},
+	"GET /v1/x":                           {no, noTasks, no}, // names of extensions; none for a guest
 	"GET /v1/guide":                       {noTasks, noTasks, no},
 	"GET /v1/status":                      {ownOnly, ownOnly, noTasks},
 	"GET /v1/pick":                        {ownOnly, ownOnly, no},
