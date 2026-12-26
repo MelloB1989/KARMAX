@@ -120,6 +120,10 @@ type Manager struct {
 	swept    time.Time             // pastes were last swept
 	optsSet  bool                  // the server's options are set (serverOptions)
 	saying   sayLocks              // one message at a time into a session (say.go)
+	gates    userGates             // calls as sessions' own users (bounded.go)
+	files    userFiles             // their Claude Code session files, as last read (bounded.go)
+	hookFile map[string]string     // each user's hooks' settings file, written before a start (m.mu)
+	asked    map[string]*comeback  // chat sessions on their way back after a boot, by name (m.mu)
 }
 
 // state is desk.json.
@@ -163,6 +167,9 @@ type record struct {
 	User string `json:"user,omitempty"`
 	// Owner is the login whose request to the chat API made it; "" is one of the desk's own.
 	Owner string `json:"owner,omitempty"`
+	// Device is the StableID that request came from, and Groups the groups of customize.yaml that let it in, none for an admin's.
+	Device string   `json:"device,omitempty"`
+	Groups []string `json:"groups,omitempty"`
 }
 
 // hookSettingsFile is new with each change of hooks: a running session keeps the file it was started with.
@@ -254,9 +261,14 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 	}
 	changed := false
 	if boot := m.BootID(); m.st.Boot != boot {
+		waiting := false
 		for i := range m.st.Sessions {
 			r := &m.st.Sessions[i]
 			if _, up := live[r.Name]; up {
+				continue
+			}
+			if !m.mayComeBack(*r) {
+				waiting = true // at a later sync: the others do not wait for its user
 				continue
 			}
 			if err := m.restore(ctx, r); err != nil {
@@ -272,7 +284,10 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			dir, _ := restoreDir(*r)
 			m.logf("%s: restored in %s: %s", r.Name, dir, cliOf(r.current()))
 		}
-		m.st.Boot, changed = boot, true
+		if !waiting {
+			m.st.Boot, m.asked = boot, nil
+		}
+		changed = true
 		if live, err = m.panes(ctx); err != nil {
 			m.save()
 			return nil, err
@@ -292,7 +307,6 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 		m.st.Sessions = keep
 		m.renumber()
 	}
-	users := map[string]map[int]claudeSession{} // each user's session files, read once
 	for i := range m.st.Sessions {
 		r := &m.st.Sessions[i]
 		p, up := live[r.Name]
@@ -301,11 +315,7 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 		}
 		look := m.sessionOf
 		if r.User != "" {
-			files, ok := users[r.User]
-			if !ok {
-				files = m.userSessions(ctx, r.User)
-				users[r.User] = files
-			}
+			files := m.files.of(r.User, func() (map[int]claudeSession, error) { return m.userSessions(context.Background(), r.User) }, m.touch)
 			look = func(pid int) (claudeSession, bool) { return sessionIn(files, pid) }
 		}
 		if c, ok := claudeUnderBy(p.pid, look); ok {
@@ -340,6 +350,9 @@ func (m *Manager) restore(ctx context.Context, r *record) error {
 	if !ok {
 		return fmt.Errorf("%s is gone", r.Dir)
 	}
+	if m.hookFile[r.User] == "" && r.Owner == "" && r.User != "" && isClaude(r.Command) {
+		m.keepHooks(r.User, m.userHooks(r.User))
+	}
 	return m.started(ctx, r.Name, dir, r.Env, m.paneArgv(*r, true))
 }
 
@@ -352,8 +365,14 @@ func (m *Manager) renumber() {
 // Create starts a session and records it.
 func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.DeskSession, error) {
 	dir, err := m.dir(c.Dir)
-	if err != nil {
+	if c.Owner != "" && filepath.IsAbs(c.Dir) { // the chat API checked this very folder
+		dir, err = exactDir(c.Dir)
+	}
+	switch {
+	case err != nil:
 		return fleetapi.DeskSession{}, err
+	case hasControl(dir):
+		return fleetapi.DeskSession{}, invalidf("dir %q: a control character in its name", dir)
 	}
 	if b := strings.TrimSpace(c.Branch); b != "" {
 		if dir, err = m.worktree(ctx, dir, b); err != nil {
@@ -369,8 +388,15 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 			m.logf("%s: Claude Code may stop at its trust dialog: %v", dir, err)
 		}
 	}
+	hooks := ""
+	if isClaude(cmd) && c.User != "" {
+		hooks = m.userHooks(c.User) // not under m.mu: it waits on that user
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if hooks != "" {
+		m.keepHooks(c.User, hooks)
+	}
 	live, err := m.sync(ctx)
 	if err != nil {
 		return fleetapi.DeskSession{}, err
@@ -386,9 +412,15 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 	} else if m.workspace(ws) < 0 {
 		return fleetapi.DeskSession{}, invalidf("no workspace %q", ws)
 	}
-	r := record{Name: name, Dir: dir, Command: cmd, Order: len(m.st.Sessions), Created: m.Now(), Workspace: ws, Label: cleanLabel(c.Label), Cwd: dir, Env: slices.Clone(c.Env), User: c.User, Owner: c.Owner}
+	r := record{Name: name, Dir: dir, Command: cmd, Order: len(m.st.Sessions), Created: m.Now(), Workspace: ws, Label: cleanLabel(c.Label), Cwd: dir, Env: slices.Clone(c.Env), User: c.User, Owner: c.Owner,
+		Device: c.Device, Groups: slices.Clone(c.Groups)}
 	if isClaude(cmd) && !choosesSession(cmd) {
 		r.Claude = newUUID()
+	}
+	if c.Ready != nil { // whoever asked may have lost the right to by now
+		if err := c.Ready(); err != nil {
+			return fleetapi.DeskSession{}, err
+		}
 	}
 	if err := m.started(ctx, r.Name, r.Dir, r.Env, m.paneArgv(r, false)); err != nil {
 		return fleetapi.DeskSession{}, err
@@ -510,6 +542,16 @@ const maxLines = 500
 // List is every session, in order, with its screen's last lines when lines
 // is above 0.
 func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error) {
+	l, err := m.list(ctx, lines)
+	for i := range l.Sessions { // not under m.mu: it reads files that are not the desk's
+		if s := &l.Sessions[i]; s.Running {
+			s.Branch = m.branches.of(s.Cwd, m.Now())
+		}
+	}
+	return l, err
+}
+
+func (m *Manager) list(ctx context.Context, lines int) (fleetapi.DeskList, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := fleetapi.DeskList{Host: m.Host, Sessions: []fleetapi.DeskSession{}}
@@ -533,8 +575,8 @@ func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error
 			if line == "" {
 				line = r.current()
 			}
-			if s.Run = p.shown; s.Run == "" {
-				s.Run = cliOf(line)
+			if s.Run = cleanLabel(p.shown); s.Run == "" {
+				s.Run = cleanLabel(cliOf(line))
 			}
 			if p.claude || isClaude(line) { // notes are Claude Code's: none once it has gone
 				n, at, over := m.note(r.Name)
@@ -546,7 +588,6 @@ func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error
 					s.Busy = false
 				}
 			}
-			s.Branch = m.branches.of(p.cwd, m.Now())
 			if lines > 0 {
 				text, err := m.capture(ctx, r.Name, lines)
 				s.At = m.Now()
@@ -565,7 +606,7 @@ func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error
 func (r record) view() fleetapi.DeskSession {
 	return fleetapi.DeskSession{Name: r.Name, Dir: r.Dir, Command: r.Command, Order: r.Order, Created: r.Created,
 		Claude: r.Claude, Restored: r.Restored, Error: r.Error, Workspace: r.Workspace, Label: r.Label,
-		User: r.User, Owner: r.Owner}
+		User: r.User, Owner: r.Owner, OwnerDevice: r.Device, Groups: r.Groups}
 }
 
 // Tell delivers text to the Claude Code running in a session, as a message
@@ -580,6 +621,7 @@ func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
 	if m.Relay == nil {
 		return invalidf("this fleetd cannot message sessions")
 	}
+	m.readFiles(ctx, name)
 	m.mu.Lock()
 	live, err := m.sync(ctx)
 	var found []record
@@ -588,7 +630,7 @@ func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
 			found = []record{r}
 			break
 		}
-		if r.Label != "" && strings.EqualFold(r.Label, name) {
+		if r.Label != "" && r.Owner == "" && strings.EqualFold(r.Label, name) { // a chat's title is its person's, and takes nobody's messages
 			found = append(found, r)
 		}
 	}

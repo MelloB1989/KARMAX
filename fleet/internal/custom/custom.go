@@ -96,6 +96,11 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	return Parse(path, b)
+}
+
+// Parse is Load of b, the bytes of the file at path.
+func Parse(path string, b []byte) (Config, error) {
 	var c Config
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)

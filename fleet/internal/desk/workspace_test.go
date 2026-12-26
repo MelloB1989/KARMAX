@@ -283,7 +283,7 @@ func TestALongPollWaitsForAChange(t *testing.T) {
 	}
 	wg.Wait()
 	b, _ := os.ReadFile(calls)
-	if n := strings.Count(string(b), "list-sessions"); n != 1 {
+	if n := strings.Count(string(b), "list-sessions -F #{session_name}"); n != 1 {
 		t.Fatalf("20 windows asked tmux %d times:\n%s", n, b)
 	}
 }

@@ -19,6 +19,7 @@ const (
 	ChatMaxWait = 50       // seconds a GET for messages is held
 	ChatMaxText = 64 << 10 // bytes of one message
 	ChatMaxOpen = 5        // sessions one login of a group may have
+	ChatMaxHeld = 10       // reads one login may have open, and as many writes
 )
 
 // RoleGroup is a caller whose device has no tag and whom a group of

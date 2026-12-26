@@ -31,6 +31,7 @@ type TailnetOption func(*tailnetCustom)
 type tailnetCustom struct {
 	client []func() (custom.Client, error)
 	groups []*Groups
+	self   func(context.Context) (tailnet.Peer, error)
 }
 
 // WithClient answers GET /install.yaml with what f returns, asked per
@@ -59,7 +60,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 	for _, o := range with {
 		o(&opts)
 	}
-	client, groups := opts.client, opts.groups
+	client, groups, self := opts.client, opts.groups, newHost(cfg.Listen, opts.self)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
@@ -106,6 +107,17 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 	})
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wh := r.Context().Value(whoKey{}).(tailnet.Who)
+		if chatPath(r) {
+			if err := self.refuse(r, wh); err != nil {
+				writeErr(w, http.StatusForbidden, err)
+				return
+			}
+		}
+		groups := groups
+		own := memberPath(r) && self.made(r, wh)
+		if own { // no group's rights on fleetd's own machine
+			groups = nil
+		}
 		changed := devices.RightsChanged() // before the tag is read
 		d, err := devices.ResolveDevice(wh, time.Now())
 		if err != nil { // the store unreadable: nobody on the tailnet, loopback still works
@@ -122,7 +134,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		}
 		caller := func(d fleetapi.Device, grants []Grant) *Caller {
 			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
-				Device: wh.Node, StableID: wh.StableID, Groups: grants}
+				Device: wh.Node, StableID: wh.StableID, Groups: grants, Own: own}
 			if d.Role == fleetapi.RoleGuest {
 				c.Lent = d.Agents
 			}
@@ -142,6 +154,11 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			}
 			return caller(d, grants), nil
 		})
+		st.notice = func() {
+			for _, g := range groups {
+				g.now()
+			}
+		}
 		api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), standingKey{}, st)))
 	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

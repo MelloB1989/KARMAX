@@ -30,7 +30,7 @@ func (m *Manager) Transcript(ctx context.Context, user, id string) ([]byte, erro
 		return nil, fmt.Errorf("%w: session id %q", ErrInvalid, id)
 	}
 	if user != "" {
-		out, err := m.runAs(ctx, user, nil, `set -- "$HOME"/.claude/projects/*/"$1".jsonl; [ -f "$1" ] && head -c `+strconv.Itoa(MaxTranscript+1)+` "$1"`, id)
+		out, err := m.runAsUpTo(ctx, MaxTranscript+1, user, nil, `set -- "$HOME"/.claude/projects/*/"$1".jsonl; [ -f "$1" ] && head -c `+strconv.Itoa(MaxTranscript+1)+` "$1"`, id)
 		if err != nil {
 			return nil, fmt.Errorf("transcript %s: %w (%w)", id, os.ErrNotExist, err)
 		}

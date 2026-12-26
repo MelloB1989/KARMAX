@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -137,6 +138,9 @@ func (c *branchCache) of(dir string, now time.Time) string {
 	return b
 }
 
+// commit is a detached HEAD's.
+var commit = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
 // gitBranch is the branch checked out in the repository dir is in, a short
 // commit when detached, or "".
 func gitBranch(dir string) string {
@@ -144,7 +148,7 @@ func gitBranch(dir string) string {
 		g := filepath.Join(d, ".git")
 		if fi, err := os.Stat(g); err == nil {
 			if !fi.IsDir() { // a worktree or submodule: gitdir: <path>
-				b, err := os.ReadFile(g)
+				b, err := readRegular(g, gitFile)
 				if err != nil {
 					return ""
 				}
@@ -157,15 +161,15 @@ func gitBranch(dir string) string {
 				}
 				g = p
 			}
-			head, err := os.ReadFile(filepath.Join(g, "HEAD"))
+			head, err := readRegular(filepath.Join(g, "HEAD"), gitFile)
 			if err != nil {
 				return ""
 			}
 			h := strings.TrimSpace(string(head))
 			if ref, ok := strings.CutPrefix(h, "ref: refs/heads/"); ok {
-				return ref
+				return cleanLabel(ref)
 			}
-			if len(h) >= 7 && !strings.HasPrefix(h, "ref:") {
+			if commit.MatchString(h) { // never the start of some other file a HEAD links to
 				return h[:7]
 			}
 			return ""

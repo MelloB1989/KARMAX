@@ -18,6 +18,8 @@ type standing struct {
 	changed func() <-chan struct{}  // the fleet's: closed when anyone's rights change
 	again   func() (*Caller, error) // who the caller is now, nil for a lead; an error when what the request rests on is gone
 
+	notice func() // when set, has what changed since be told to changed now, for a right about to be used
+
 	readFor, readEvery time.Duration // how long rights that cannot be read are tried again, and how often
 
 	look   sync.Mutex // held for a read of the rights, which may be slow; mu is not
@@ -78,6 +80,15 @@ func (st *standing) check() error {
 		return err
 	}
 	return nil
+}
+
+// now is read after a look at all the rights rest on: nil when the caller may
+// go on to do something, with the rights they have at this moment.
+func (st *standing) now() error {
+	if st != nil && st.notice != nil {
+		st.notice()
+	}
+	return st.read()
 }
 
 // read is check for something new, which rights that cannot be read do not

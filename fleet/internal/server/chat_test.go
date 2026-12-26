@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,6 +31,8 @@ type chatFake struct {
 	calls      []string
 	transcript map[string]string // by Claude Code session
 	sayErr     error
+	before     func() // in Say, before it asks whether it may
+	ready      func() // in Create, likewise
 }
 
 func (f *chatFake) Changes(context.Context, string, time.Duration) (fleetapi.DeskList, error) {
@@ -41,8 +44,16 @@ func (f *chatFake) Changes(context.Context, string, time.Duration) (fleetapi.Des
 func (f *chatFake) Create(_ context.Context, c fleetapi.DeskCreate) (fleetapi.DeskSession, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.ready != nil {
+		f.ready()
+	}
+	if c.Ready != nil {
+		if err := c.Ready(); err != nil {
+			return fleetapi.DeskSession{}, err
+		}
+	}
 	f.calls, f.made = append(f.calls, "create"), append(f.made, c)
-	s := fleetapi.DeskSession{Name: c.Name, Dir: c.Dir, Command: c.Command, Label: c.Label, User: c.User, Owner: c.Owner, Running: true, Claude: "claude-" + c.Name}
+	s := fleetapi.DeskSession{Name: c.Name, Dir: c.Dir, Command: c.Command, Label: c.Label, User: c.User, Owner: c.Owner, OwnerDevice: c.Device, Groups: c.Groups, Running: true, Claude: "claude-" + c.Name}
 	f.sessions = append(f.sessions, s)
 	return s, nil
 }
@@ -55,7 +66,13 @@ func (f *chatFake) End(_ context.Context, name string) error {
 	return nil
 }
 
-func (f *chatFake) Say(_ context.Context, name, text string) error {
+func (f *chatFake) Say(_ context.Context, name, text string, may func() error) error {
+	if f.before != nil {
+		f.before()
+	}
+	if err := may(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "say "+name)
@@ -101,6 +118,7 @@ type chatRig struct {
 	file   string
 	root   string // the builders' folder
 	logged []string
+	cfg    *config.Tailnet
 }
 
 func (c *chatRig) yaml(text string) {
@@ -115,19 +133,23 @@ func (c *chatRig) groups() string {
   builders:
     logins: [Stranger@Other.org, friend@example.com]
     access: [chat.view, chat.create, chat.send, chat.delete]
-    dirs: [%s]
+    dirs: [%q]
     user: builder
   watchers:
-    logins: [ram@example.com]
+    logins: [ram@example.com, mate@example.com]
     access: [chat.view, chat.send]
     sessions: all
     user: watcher
   pals:
     devices: [nPAL]
     access: [chat.create]
-    dirs: [%s]
+    dirs: [%q]
     user: pal
 `, c.root, c.root)
+}
+
+func (c *chatRig) self(context.Context) (tailnet.Peer, error) {
+	return tailnet.Peer{DNSName: "kali.tailnet-example.ts.net", HostName: "box", IPs: []netip.Addr{netip.MustParseAddr("100.64.0.1"), netip.MustParseAddr("fd7a::1")}}, nil
 }
 
 func newChatRig(t *testing.T) *chatRig {
@@ -140,8 +162,9 @@ func newChatRig(t *testing.T) *chatRig {
 	c.f = &chatFake{transcript: map[string]string{}, sessions: []fleetapi.DeskSession{
 		{Name: "desk-1", Dir: "/home/op", Command: "claude", Claude: "claude-desk", Running: true, Status: fleetapi.StatusIdle},
 		{Name: "sh-1", Dir: "/home/op", Command: "htop", Running: true},
-		{Name: "chat-out", Dir: root, Command: chatCommand + " --model opus", Claude: "claude-out", User: "builder", Owner: "stranger@other.org", Running: true, Status: fleetapi.StatusWorking},
-		{Name: "chat-friend", Dir: root, Command: chatCommand, Claude: "claude-friend", User: "builder", Owner: "friend@example.com", Running: true, Status: fleetapi.StatusWaiting},
+		{Name: "chat-out", Dir: root, Command: chatCommand + " --model opus", Claude: "claude-out", User: "builder", Owner: "stranger@other.org", Groups: []string{"builders"}, Running: true, Status: fleetapi.StatusWorking},
+		{Name: "chat-friend", Dir: root, Command: chatCommand, Claude: "claude-friend", User: "builder", Owner: "friend@example.com", Groups: []string{"builders"}, Running: true, Status: fleetapi.StatusWaiting},
+		{Name: "chat-mate", Dir: root, Command: chatCommand, Claude: "claude-mate", User: "watcher", Owner: "mate@example.com", Groups: []string{"watchers"}, Running: true, Status: fleetapi.StatusIdle},
 		{Name: "chat-op", Dir: root, Command: chatCommand, Claude: "claude-op", Owner: "op@example.com", Running: true, Status: fleetapi.StatusIdle},
 	}}
 	c.yaml(c.groups())
@@ -157,7 +180,9 @@ func newChatRig(t *testing.T) *chatRig {
 	}
 	c.api = Handler(WithDesk(&fake{}, c.f), Tokens{Full: "full", Relay: "relay", Console: "console", OperatorSHA256: TokenSHA256("op-token"),
 		Leads: func(s string) (string, bool) { return "shop", s == "lead-token" }}, nil)
-	c.h = Tailnet(c.api, who, c.d, &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()}, WithGroups(c.g))
+	c.cfg = &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()}
+	c.h = Tailnet(c.api, who, c.d, c.cfg, WithGroups(c.g),
+		WithHost(c.self))
 	return c
 }
 
@@ -189,8 +214,9 @@ func TestWhoMayChat(t *testing.T) {
 		{"a builder, none", outIP, "chat-none", want{200, 404, 404, 404, 200, 404}},
 		{"a guest who builds, its own", friendIP, "chat-friend", want{200, 200, 200, 200, 200, 200}},
 		{"a guest who builds, another's", friendIP, "chat-out", want{200, 404, 404, 404, 200, 404}},
-		{"a watcher of all, a builder's", ramIP, "chat-out", want{200, 200, 200, 403, 403, 403}}, // its user is not the watchers'
-		{"a watcher of all, the operator's chat", ramIP, "chat-op", want{200, 200, 200, 403, 403, 403}},
+		{"a watcher of all, one of its group's", ramIP, "chat-mate", want{200, 200, 200, 200, 403, 403}},
+		{"a watcher of all, a builder's", ramIP, "chat-out", want{200, 404, 404, 404, 403, 404}},
+		{"a watcher of all, the operator's chat", ramIP, "chat-op", want{200, 404, 404, 404, 403, 404}},
 		{"a watcher of all, the desk's", ramIP, "desk-1", want{200, 404, 404, 404, 403, 404}},
 		{"a pal that only creates", palIP, "chat-out", want{403, 404, 404, 404, 200, 404}},
 		{"the admin's login on a device with no tag", evilIP, "chat-op", want{403, 403, 403, 403, 403, 403}},
@@ -318,9 +344,10 @@ func ids(t *testing.T, rec *httptest.ResponseRecorder) string {
 func TestEachSeesItsOwnSessions(t *testing.T) {
 	t.Parallel()
 	c := newChatRig(t)
+	mate := "chat-mate/idle/mate@example.com/"
 	out, friend, op := "chat-out/working/stranger@other.org/opus", "chat-friend/asking/friend@example.com/", "chat-op/idle/op@example.com/"
 	for ip, want := range map[string]string{
-		outIP: out, friendIP: friend, ramIP: out + " " + friend + " " + op, opIP: "desk-1/idle/operator/ " + out + " " + friend + " " + op,
+		outIP: out, friendIP: friend, ramIP: mate, opIP: "desk-1/idle/operator/ " + out + " " + friend + " " + mate + " " + op,
 	} {
 		if got := ids(t, c.do(ip, "GET", chats, "")); got != want {
 			t.Errorf("%s: %s, want %s", ip, got, want)
@@ -486,7 +513,7 @@ func TestTwoGroupsOverOneFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	two := func(user string) string {
-		return c.groups() + "  more:\n    logins: [stranger@other.org]\n    access: [chat.create]\n    dirs: [" + sub + "]\n    " + user + "\n"
+		return c.groups() + "  more:\n    logins: [stranger@other.org]\n    access: [chat.create]\n    dirs: [\"" + sub + "\"]\n    " + user + "\n"
 	}
 	for _, k := range []struct {
 		user, dir string
@@ -501,17 +528,27 @@ func TestTwoGroupsOverOneFolder(t *testing.T) {
 	}
 }
 
-// Only as_operator lets a group's session be the operator's, or speak to one that is.
+// A message goes to a session of another OS user only from a group with as_operator, and to an admin's from none.
 func TestTheOperatorsAccountTakesAsOperator(t *testing.T) {
 	t.Parallel()
 	c := newChatRig(t)
-	all := strings.Replace(c.groups(), "    user: watcher", "    as_operator: true", 1)
-	if rec := c.do(ramIP, "POST", chats+"/chat-op/messages", `{"text":"x"}`); rec.Code != 403 {
-		t.Errorf("without: %d", rec.Code)
+	send := func(id string) int {
+		return c.do(ramIP, "POST", chats+"/"+id+"/messages", `{"text":"x"}`).Code
 	}
-	c.yaml(all)
-	if rec := c.do(ramIP, "POST", chats+"/chat-op/messages", `{"text":"x"}`); rec.Code != 200 {
-		t.Errorf("with: %d %s", rec.Code, rec.Body)
+	for i := range c.f.sessions {
+		if c.f.sessions[i].Name == "chat-mate" {
+			c.f.sessions[i].User = "earlier"
+		}
+	}
+	if code := send("chat-mate"); code != 403 {
+		t.Errorf("without: %d", code)
+	}
+	c.yaml(strings.Replace(c.groups(), "    user: watcher", "    as_operator: true", 1))
+	if code := send("chat-mate"); code != 200 {
+		t.Errorf("with: %d", code)
+	}
+	if code := send("chat-op"); code != 404 {
+		t.Errorf("an admin's: %d", code)
 	}
 }
 

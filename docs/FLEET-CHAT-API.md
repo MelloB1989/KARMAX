@@ -20,16 +20,32 @@ groups:
     devices: [nEXAMPLE1CNTRL]        # or devices, by StableID (`fleetctl access` lists them); a name is never trusted
     access: [chat.view, chat.create, chat.send, chat.delete]
     dirs: [/srv/projects]            # sessions start in these folders or below
-    sessions: own                    # own (default): those their login started; all: every session made through this API
+    sessions: own                    # own (default): those their login started; all: those of everyone in this group
     user: builder                    # the OS user they run as; or as_operator: true for fleetd's own
 ```
 
 - `fleetd -check` reports a broken file. While it is broken no group has access (fleetd logs why, once), and admins
   keep theirs.
-- A right taken away also ends a long poll that is open.
-- `user`: fleetd runs `sudo -n -u builder`, so its own user needs a `NOPASSWD` sudoers rule for that. Log in to Claude
-  Code once as that user, in a terminal, with `claude --dangerously-skip-permissions`, and accept what it asks: a
-  session stopped at such a dialog takes no messages. People whose groups share an OS user can read each other's
+- A right taken away also ends a long poll that is open, and stops a message or a start that is still on its way.
+- Someone taken out of a group loses the sessions they made by it: fleetd ends them about a minute later, unless
+  another of the groups they were made by still has that person. A file that is broken ends nothing. An admin's
+  sessions are never ended.
+- `sessions: all` never shows an admin's session, nor one made by another group.
+- `user`: fleetd runs commands with `sudo -n -u builder`, so its own user (`op` here) needs this, with `visudo -f
+  /etc/sudoers.d/fleet-builder`:
+
+  ```
+  Defaults:op use_pty, env_reset
+  op ALL=(builder) NOPASSWD: ALL
+  ```
+
+  `use_pty` keeps a session from typing into the terminal it was started from; `env_reset` keeps fleetd's environment
+  from it (both are on by default in newer sudo: say them anyway). Give the user no sudo rights and no `docker` group.
+- fleetd checks that user when the file changes and every 10 minutes: one it cannot run as, one that can read fleetd's
+  state, its env file, the operator's token or the leads' tokens, or one that is `leads.user`, leaves its groups
+  without access, and the log says why. After an edit a new user's group has access once it passed, a moment later.
+- Log in to Claude Code once as that user, in a terminal, with `claude --dangerously-skip-permissions`, and accept what
+  it asks: a session stopped at such a dialog takes no messages. People whose groups share an OS user can read each other's
   files through Claude Code, whatever `sessions` says.
 - Someone in two groups with `chat.create` over the same folder is refused, unless both run as the same user.
 
@@ -42,6 +58,13 @@ groups:
 | person in a group, device with no tag | the groups' | `GET /v1/whoami` only |
 | anyone else, a tagged machine | none (403) | none |
 | any token, on loopback too | none (403) | as before |
+| fleetd's own machine, whoever owns it | none (403) | as before |
+
+The last row is for the sessions themselves: whatever runs on that machine and calls fleetd's tailnet address looks to
+Tailscale like the machine's owner. Call from another device.
+
+**Do not give fleetd's own machine a tag with `fleetctl access`** once a group can chat: on every route but these, a
+session there would have what the tag gives. On that machine, fleetctl works over loopback with the operator's token.
 
 For a group:
 
@@ -53,12 +76,14 @@ For a group:
 | `chat.delete` | end one |
 
 Each group's access holds for the sessions that group covers (`own` or `all`). A session it does not cover, the
-desk's own always among them, answers 404 as if it were not there. A login has at most 5 sessions open. A message is
-at most 64 KB. fleetd logs each start, message and end with the login and the session, never the text.
+desk's own always among them, answers 404 as if it were not there. A login has at most 5 sessions open, and at
+most 10 reads and 10 writes under way at once. A message is at most 64 KB, and a request's body may take 10 seconds. fleetd logs each start, message and end with the login and the session, never the text.
 
 ## Routes
 
-JSON in and out, on fleetd's tailnet address. An error is `{"error": "…"}`. `F=http://fleet.example.com:7878` below.
+JSON in and out, on fleetd's tailnet address. The `Host` of a request must be that address, the machine's MagicDNS
+name or the name's first label, or it is refused: a web page could otherwise lead a name of its own there. A name of
+your own in DNS or `/etc/hosts` does not work here. An error is `{"error": "…"}`. `F=http://fleet.example.com:7878` below.
 
 **Who am I**: groups and access, comma-separated.
 
@@ -78,7 +103,7 @@ curl $F/v1/chat/sessions
 `status` is `starting`, `working`, `idle`, `asking` (a dialog waits for a person at its terminal) or `ended` (Claude Code
 is gone; delete it). The id stays the same over a restart of fleetd or of the machine.
 
-**Start.** Only `dir` is required. With `text` the answer comes once the message is in, up to a minute; if it could
+**Start.** Only `dir` is required; no `#` or control character may be in its path. With `text` the answer comes once the message is in, up to a minute; if it could
 not be delivered the session still runs, and `warning` says why.
 
 ```sh
@@ -125,4 +150,6 @@ curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef
 | 403 | no right to it, or a folder outside the groups' `dirs` |
 | 404 | no such session, for you |
 | 409 | the session takes no message now, or the folder is in groups of different OS users |
-| 413, 429 | the message is too long; 5 sessions are open |
+| 413 | the message is too long |
+| 429 | 5 sessions are open, or 10 reads or writes |
+| 500 | fleetd failed; its log says how |

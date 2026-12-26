@@ -85,7 +85,8 @@ func gone(err error) bool {
 // are the server's children, in its scope.
 func (m *Manager) start(ctx context.Context, name, dir string, env, argv []string) error {
 	// What runs in it knows its session, and where its notes go (notes.go).
-	args := []string{"new-session", "-d", "-s", name, "-c", dir, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows),
+	// -s and -c are formats to tmux, and #(…) in one a shell command: a name has no #, a folder may.
+	args := []string{"new-session", "-d", "-s", name, "-c", literal(dir), "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows),
 		"-e", "FLEET_DESK_SESSION=" + name, "-e", "FLEET_DESK_NOTES=" + m.notesDir()}
 	for _, kv := range env {
 		if strings.Contains(kv, "=") { // a bare name is unset in the pane, by exports
@@ -193,9 +194,13 @@ type pane struct {
 }
 
 // panes is every session on the server, in one call; none when no server
-// runs.
+// runs. A pane's path and title are what runs in it chose, line ends
+// included, so what counts is listed before them: they come after the first
+// mark, each behind one of its own, and a mark is new with each call.
 func (m *Manager) panes(ctx context.Context) (map[string]pane, error) {
-	out, err := m.tmux(ctx, "list-sessions", "-F", "#{session_name}\t#{session_attached}\t#{pane_pid}\t#{pane_width}\t#{pane_tty}\t#{pane_current_path}\t#{pane_title}")
+	mark := randHex(16)
+	out, err := m.tmux(ctx, "list-sessions", "-F", "#{session_name}\t#{session_attached}\t#{pane_pid}\t#{pane_width}\t#{pane_tty}", ";",
+		"list-sessions", "-F", mark+"#{session_name}"+mark+"#{pane_current_path}"+mark+"#{pane_title}"+mark)
 	if err != nil {
 		if gone(err) {
 			return map[string]pane{}, nil
@@ -203,19 +208,28 @@ func (m *Manager) panes(ctx context.Context) (map[string]pane, error) {
 		return nil, fmt.Errorf("tmux list-sessions: %w", err)
 	}
 	live := map[string]pane{}
-	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		f := strings.SplitN(l, "\t", 7) // the title last: it may hold a tab
-		if len(f) < 4 || f[0] == "" {
+	list, shown, _ := strings.Cut(string(out), mark)
+	for _, l := range strings.Split(strings.TrimSpace(list), "\n") {
+		f := strings.Split(l, "\t")
+		if len(f) != 5 || f[0] == "" {
 			continue
 		}
-		var p pane
+		p := pane{tty: f[4]}
 		p.clients, _ = strconv.Atoi(f[1])
 		p.pid, _ = strconv.Atoi(f[2])
 		p.cols, _ = strconv.Atoi(f[3])
-		if len(f) == 7 {
-			p.tty, p.cwd, p.title = f[4], f[5], f[6]
-		}
 		live[f[0]] = p
+	}
+	f := strings.Split(shown, mark)
+	for i := 0; i+2 < len(f); i += 4 { // name, path, title, the line's end
+		p, ok := live[f[i]]
+		if !ok {
+			continue
+		}
+		if p.title = f[i+2]; !hasControl(f[i+1]) {
+			p.cwd = f[i+1]
+		}
+		live[f[i]] = p
 	}
 	return live, nil
 }
@@ -255,7 +269,7 @@ func (m *Manager) paneArgv(r record, restart bool) []string {
 		return []string{m.Shell, "-lc", "exec " + m.userShell(r)}
 	case r.User != "":
 		// Never a shell of the desk's own user after it: that would undo the isolation.
-		return []string{m.Shell, "-lc", m.asUser(r, restart && m.resumableAs(r.User, r.Claude)) + "; exec " + m.userShell(r)}
+		return []string{m.Shell, "-lc", m.asUser(r, restart && m.comesBack(r)) + "; exec " + m.userShell(r)}
 	case cmd == runShell:
 		return []string{m.Shell, "-l"}
 	}
@@ -283,7 +297,7 @@ func (m *Manager) asUser(r record, resume bool) string {
 	cmd := r.Command
 	if isClaude(cmd) {
 		cmd = claudeLine("claude", cmd, r.Claude, resume)
-		if file := m.userHooks(r.User); file != "" {
+		if file := m.hookFile[r.User]; file != "" {
 			cmd += " --settings " + shq(file)
 		}
 	}

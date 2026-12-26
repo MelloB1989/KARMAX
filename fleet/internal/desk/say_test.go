@@ -104,21 +104,21 @@ func TestSayIsOnePasteAndAnEnter(t *testing.T) {
 	t.Parallel()
 	d, got := sayDesk(t)
 	s := d.create(fleetapi.DeskCreate{Name: "chat-1", Dir: "~/code", Owner: "friend@example.com"})
-	if err := d.Say(context.Background(), s.Name, "/clear\n!id\x1b[201~\r\x03"); err != nil { // waits for the start too
+	if err := d.Say(context.Background(), s.Name, "/clear\n!id\x1b[201~\r\x03", nil); err != nil { // waits for the start too
 		t.Fatal(err)
 	}
 	want := "\x1b[200~Message: /clear\n!id[201~ \x1b[201~\r"
 	eventually(t, "the message", func() bool { return typed(got) == want })
 
 	long := strings.Repeat("word ", fleetapi.ChatMaxText/5) + "end"
-	if err := d.Say(context.Background(), s.Name, long); err != nil {
+	if err := d.Say(context.Background(), s.Name, long, nil); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "a message of 64 KB", func() bool { return typed(got) == want+"\x1b[200~"+long+" \x1b[201~\r" })
-	if err := d.Say(context.Background(), "none", "x"); !errors.Is(err, ErrNoSession) {
+	if err := d.Say(context.Background(), "none", "x", nil); !errors.Is(err, ErrNoSession) {
 		t.Errorf("no session: %v", err)
 	}
-	if err := d.Say(context.Background(), s.Name, " \x1b"); !errors.Is(err, ErrInvalid) {
+	if err := d.Say(context.Background(), s.Name, " \x1b", nil); !errors.Is(err, ErrInvalid) {
 		t.Errorf("an empty message: %v", err)
 	}
 }
@@ -131,7 +131,7 @@ func TestSayToASessionOfAnotherUser(t *testing.T) {
 	boxClaude(t, filepath.Join(bin, "claude"), filepath.Join(home, ".claude"), filepath.Join(home, "log"), got)
 	d.Sudo = sudoShim(t, home, bin, filepath.Join(t.TempDir(), "log"))
 	d.create(fleetapi.DeskCreate{Name: "chat-1", Dir: "~/code", Command: "claude --disallowedTools AskUserQuestion,ExitPlanMode --model opus", User: leadUser, Owner: "friend@example.com"})
-	if err := d.Say(context.Background(), "chat-1", "hello"); err != nil {
+	if err := d.Say(context.Background(), "chat-1", "hello", nil); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the message", func() bool { return typed(got) == "\x1b[200~hello \x1b[201~\r" })
@@ -148,7 +148,7 @@ func TestSayNeverTypesIntoAShell(t *testing.T) {
 	s := d.create(fleetapi.DeskCreate{Name: "chat-1", Dir: "~/code"})
 	d.Now = func() time.Time { return time.Now().Add(time.Hour) } // long past its start
 	mark := filepath.Join(d.home, "ran")
-	if err := d.Say(context.Background(), s.Name, "touch "+mark); !errors.Is(err, ErrNotTaking) {
+	if err := d.Say(context.Background(), s.Name, "touch "+mark, nil); !errors.Is(err, ErrNotTaking) {
 		t.Fatalf("said to a shell: %v", err)
 	}
 	time.Sleep(300 * time.Millisecond)

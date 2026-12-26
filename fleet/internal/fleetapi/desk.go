@@ -125,6 +125,9 @@ type DeskSession struct {
 	// started it through the chat API (PathChat), "" for one of the desk's own.
 	User  string `json:"user,omitempty"`
 	Owner string `json:"owner,omitempty"`
+	// OwnerDevice and Groups are the device and the groups Owner started it from and by, for fleetd alone.
+	OwnerDevice string   `json:"-"`
+	Groups      []string `json:"-"`
 	// Run is what has its terminal now, in a word ("claude", "agy", RunShell): what a restart brings back.
 	Run string `json:"run,omitempty"`
 	// Note is what its Claude Code last said it needs (its hooks), nil when
@@ -200,6 +203,11 @@ type DeskCreate struct {
 	User string `json:"-"`
 	// Owner is the login a session is started for; the chat API sets it, never a request.
 	Owner string `json:"-"`
+	// Device and Groups are what let Owner in: their device's StableID, and the groups of customize.yaml.
+	Device string   `json:"-"`
+	Groups []string `json:"-"`
+	// Ready is asked last, right before the start: an error ends it.
+	Ready func() error `json:"-"`
 }
 
 // DeskWorktreeWait is how long fleetd waits on worktrunk for a Branch's

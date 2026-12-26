@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -31,6 +32,9 @@ var (
 )
 
 const sayTries = 4
+
+// sayAct bounds a paste and its Enters.
+const sayAct = 60 * time.Second
 
 // startingFor is how long after its start a session without a Claude Code may still be starting it.
 const startingFor = 2 * time.Minute
@@ -64,33 +68,44 @@ func plainMessage(text string) string {
 // sayLocks lets one message at a time into each session.
 type sayLocks struct {
 	mu sync.Mutex
-	m  map[string]*sync.Mutex
+	m  map[string]chan struct{}
 }
 
-func (l *sayLocks) of(name string) *sync.Mutex {
+func (l *sayLocks) enter(ctx context.Context, name string) (leave func(), err error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	if l.m == nil {
-		l.m = map[string]*sync.Mutex{}
+		l.m = map[string]chan struct{}{}
 	}
-	if l.m[name] == nil {
-		l.m[name] = &sync.Mutex{}
+	c := l.m[name]
+	if c == nil {
+		c = make(chan struct{}, 1)
+		l.m[name] = c
 	}
-	return l.m[name]
+	l.mu.Unlock()
+	select {
+	case c <- struct{}{}:
+		return func() { <-c }, nil
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
 }
 
 // Say gives the Claude Code in session name a message as a person at its
 // keyboard would, as plain words (plainMessage). It is one paste from a tmux
 // buffer (send-keys takes no more than 16 KB), then Enter, each only while
 // Claude Code's input box is on the screen and no dialog is. A session still
-// starting is waited for, up to SayWait.
-func (m *Manager) Say(ctx context.Context, name, text string) error {
+// starting is waited for, up to SayWait. may, when given, is asked right
+// before the paste whether the message may still be said; one that is pasted
+// is sent, whatever becomes of its sender.
+func (m *Manager) Say(ctx context.Context, name, text string, may func() error) error {
 	if text = plainMessage(text); text == "" {
 		return invalidf("an empty message")
 	}
-	l := m.saying.of(name)
-	l.Lock()
-	defer l.Unlock()
+	leave, err := m.saying.enter(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	for deadline := time.Now().Add(SayWait); ; {
 		starting, err := m.takes(ctx, name)
 		if err == nil {
@@ -103,6 +118,14 @@ func (m *Manager) Say(ctx context.Context, name, text string) error {
 			return err
 		}
 	}
+	if may != nil {
+		if err := may(); err != nil {
+			return err
+		}
+	}
+	// From here to its Enter it is one act: half of one would go with the next person's message.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sayAct)
+	defer cancel()
 	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 	box, err := m.inputBox(ctx, name)
 	if err != nil {
@@ -156,6 +179,7 @@ func pause(ctx context.Context, d time.Duration) error {
 // takes says why session name takes no message now, nil when it does, and
 // whether that is because it is still starting.
 func (m *Manager) takes(ctx context.Context, name string) (starting bool, err error) {
+	m.readFiles(ctx, name)
 	m.mu.Lock()
 	live, err := m.sync(ctx)
 	var r record
@@ -303,7 +327,7 @@ func (m *Manager) TranscriptFrom(ctx context.Context, user, id string, from int6
 		return nil, invalidf("transcript %q from %d", id, from)
 	}
 	if user != "" {
-		out, err := m.runAs(ctx, user, nil, readTranscriptScript, id, strconv.FormatInt(from+1, 10), strconv.Itoa(limit))
+		out, err := m.runAsUpTo(ctx, limit, user, nil, readTranscriptScript, id, strconv.FormatInt(from+1, 10), strconv.Itoa(limit))
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 3 {
 			return nil, fmt.Errorf("transcript %s: %w", id, os.ErrNotExist)
@@ -314,10 +338,13 @@ func (m *Manager) TranscriptFrom(ctx context.Context, user, id string, from int6
 	if path == "" {
 		return nil, fmt.Errorf("transcript %s: %w", id, os.ErrNotExist)
 	}
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("transcript %s: %w", id, os.ErrNotExist)
+	}
 	return io.ReadAll(io.NewSectionReader(f, from, int64(limit)))
 }

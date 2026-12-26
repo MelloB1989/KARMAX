@@ -80,6 +80,7 @@ func TestASessionOfAnotherUserGetsItsOwnHooks(t *testing.T) {
 	testexec.WriteScript(t, sudo, "#!/bin/sh\n[ \"$1 $2 $3 $4 $5\" = \"-n -u fleetlead -H --\" ] || exit 9\nshift 5\nHOME="+shq(home)+" exec \"$@\"\n")
 	state := t.TempDir()
 	m := &Manager{Shell: "/bin/sh", Claude: "claude", Sudo: sudo, HookScript: filepath.Join(state, "desk-hook.sh"), HookSettings: filepath.Join(state, hookSettingsFile)}
+	m.keepHooks("fleetlead", m.userHooks("fleetlead"))
 	argv := m.paneArgv(record{Name: "lead-shop", Dir: "/code/shop", Command: "claude", User: "fleetlead"}, false)
 	dir := filepath.Join(home, ".claude", "fleet")
 	file := filepath.Join(dir, hookSettingsFile)
@@ -96,6 +97,7 @@ func TestASessionOfAnotherUserGetsItsOwnHooks(t *testing.T) {
 	}
 
 	m.Sudo = "/nonexistent/sudo"
+	m.keepHooks("fleetlead", m.userHooks("fleetlead"))
 	argv = m.paneArgv(record{Name: "lead-shop", Dir: "/code/shop", Command: "claude", User: "fleetlead"}, false)
 	if line := argv[len(argv)-1]; strings.Contains(line, "--settings") {
 		t.Errorf("hooks that were not written are named: %s", line)

@@ -60,11 +60,18 @@ func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("fleetd: ")
 	if *check {
-		if _, _, _, err := configure(*cfgPath, false); err != nil {
+		cfg, _, _, err := configure(*cfgPath, false)
+		if err != nil {
 			log.Fatal(err)
 		}
-		if _, err := custom.Load(customFile(*cfgPath)); err != nil {
+		c, err := custom.Load(customFile(*cfgPath))
+		if err != nil {
 			log.Fatal(err)
+		}
+		for name, g := range c.Groups {
+			if err := daemon.GroupUserIsNoLead(cfg, g.User); err != nil {
+				log.Fatalf("groups.%s: %v", name, err)
+			}
 		}
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
@@ -334,13 +341,23 @@ func run(cfgPath string, once bool) error {
 		}
 		log.Print(localAPILine(t.Socket, lapi.Where()))
 		// The chat API's groups, read again when their file changes.
-		groups := &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved}
+		groups := &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser}
 		go groups.Run(ctx)
+		if dk != nil {
+			go groups.EndOrphans(ctx, dk)
+		}
+		self := func(ctx context.Context) (tailnet.Peer, error) {
+			s, err := lapi.Status(ctx, false)
+			if err != nil {
+				return tailnet.Peer{}, err
+			}
+			return s.Self, nil
+		}
 		client := func() (custom.Client, error) {
 			c, err := custom.Load(customFile(cfgPath))
 			return c.Client, err
 		}
-		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups)), "tailnet api",
+		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self)), "tailnet api",
 			net.ListenConfig{Control: tailnetBind(t.Socket)})
 	}
 

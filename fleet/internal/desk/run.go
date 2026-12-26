@@ -306,7 +306,7 @@ func (m *Manager) follow(r *record, p *pane) bool {
 	}
 	delete(m.pending, r.Name)
 	if now.line != kept.line {
-		m.logf("%s: now runs %s", r.Name, cliOf(now.line))
+		m.logf("%s: now runs %s", r.Name, cleanLabel(cliOf(now.line)))
 		if isClaude(kept.line) && !isClaude(now.line) {
 			m.forgetNote(r.Name) // its Claude Code is gone, and what it asked with it
 		}

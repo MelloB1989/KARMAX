@@ -1471,6 +1471,8 @@ type Caller struct {
 	Lent []string
 	// Groups are the groups of customize.yaml the caller is in: the chat API's rights.
 	Groups []Grant
+	// Own is a request from fleetd's own machine: it has no right on the chat API.
+	Own bool
 }
 
 type callerKey struct{}

@@ -9,10 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"time"
 )
 
@@ -24,29 +22,34 @@ func (m *Manager) sudo() string { return cmp.Or(m.Sudo, "sudo") }
 
 // runAs runs a shell script as user, with that user's HOME, never asking for a password; args are $1….
 func (m *Manager) runAs(ctx context.Context, user string, stdin io.Reader, script string, args ...string) ([]byte, error) {
+	return m.runAsUpTo(ctx, asUserOut, user, stdin, script, args...)
+}
+
+// runAsUpTo is runAs for an answer of at most most bytes.
+func (m *Manager) runAsUpTo(ctx context.Context, most int, user string, stdin io.Reader, script string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, asUserTimeout)
 	defer cancel()
-	argv := append([]string{"-n", "-u", user, "-H", "--", "/bin/sh", "-c", script, "sh"}, args...)
-	cmd := exec.CommandContext(ctx, m.sudo(), argv...)
-	cmd.Dir = "/"
-	cmd.Stdin = stdin
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		return out.Bytes(), fmt.Errorf("as %s: %w (%s)", user, err, strings.TrimSpace(errb.String()))
+	leave, err := m.gates.enter(ctx, user)
+	if err != nil {
+		return nil, err
 	}
-	return out.Bytes(), nil
+	out, err := bounded(ctx, m.sudoArgv(user, append([]string{"/bin/sh", "-c", script, "sh"}, args...)...), stdin, most)
+	leave(err)
+	if err != nil {
+		return out, fmt.Errorf("as %s: %w", user, err)
+	}
+	return out, nil
 }
 
 // userSessionsScript prints every session file in the user's ~/.claude/sessions.
-const userSessionsScript = `for f in "$HOME"/.claude/sessions/*.json; do [ -f "$f" ] && cat "$f" && echo; done; true`
+const userSessionsScript = `for f in "$HOME"/.claude/sessions/*.json; do [ -f "$f" ] && head -c 65536 "$f" && echo; done; true`
 
 // userSessions are the Claude Code sessions of user's own ~/.claude, by pid: one sudo for them all.
-func (m *Manager) userSessions(ctx context.Context, user string) map[int]claudeSession {
+func (m *Manager) userSessions(ctx context.Context, user string) (map[int]claudeSession, error) {
 	out, err := m.runAs(ctx, user, nil, userSessionsScript)
 	if err != nil {
 		m.logf("sessions of %s: %v", user, err)
-		return nil
+		return nil, err
 	}
 	got := map[int]claudeSession{}
 	dec := json.NewDecoder(bytes.NewReader(out))
@@ -56,7 +59,7 @@ func (m *Manager) userSessions(ctx context.Context, user string) map[int]claudeS
 			if !errors.Is(err, io.EOF) {
 				m.logf("sessions of %s: %v", user, err)
 			}
-			return got
+			return got, nil
 		}
 		if s.PID > 0 && sessionID.MatchString(s.ID) {
 			got[s.PID] = s
