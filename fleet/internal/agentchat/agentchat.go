@@ -143,23 +143,31 @@ func (m *Manager) Run(ctx context.Context) {
 
 // save files a chat's new state, with an answer when there is one, and wakes who waits. m.mu is held.
 func (m *Manager) save(c Chat, answer ...ledger.ChatMessage) error {
-	var add *ledger.ChatMessage
 	if len(answer) > 0 {
-		add = &answer[0]
+		return m.file(c, &answer[0], nil)
 	}
+	return m.file(c, nil, nil)
+}
+
+func (m *Manager) file(c Chat, add *ledger.ChatMessage, ask *ledger.ChatAsk) error {
 	if err := m.DB.SaveChat(c.ID, func(id int64) any {
 		if add != nil && add.Role == fleetapi.TurnUser {
 			c.Said = id
 		}
 		return c
-	}, add); err != nil {
+	}, add, ask); err != nil {
 		m.Log("chat %s: ledger: %v", c.ID, err)
 		return err
 	}
-	m.chats[c.ID] = &c
+	m.now(&c)
+	return nil
+}
+
+// now has a chat be what it is from here on. m.mu is held.
+func (m *Manager) now(c *Chat) {
+	m.chats[c.ID] = c
 	close(m.changed)
 	m.changed = make(chan struct{})
-	return nil
 }
 
 // Changed is closed at the next change of any chat.
@@ -175,14 +183,30 @@ type ErrTooMany struct{ error }
 // ErrEnded is a message to a chat that is over.
 var ErrEnded = errors.New("the chat has ended: start another")
 
-// Create files a new chat, with its first message when text is one. allowed is
-// asked with the owner's open chats and those of the last day, as it is filed.
-func (m *Manager) Create(c Chat, text string, now time.Time, allowed func(open, day []Chat) error) (Chat, error) {
+// ErrOtherAsk is a request's id that the same login used for something else.
+var ErrOtherAsk = errors.New("this id was used for another request: make a new one for each")
+
+// Create files a new chat, with its first message when text is one. ask is the
+// client's own id of the request, "" for none: the same one again answers with
+// the chat the first made. allowed is asked with the owner's open chats and
+// those of the last day, as it is filed; mine, of a chat made before.
+func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(open, day []Chat) error, mine func(Chat) error) (Chat, error) {
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)
 	c.ID, c.Created, c.Last = "agent-"+hex.EncodeToString(b), now.UTC(), now.UTC()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	filed, had, err := m.asked(c.Owner, ask)
+	if err != nil {
+		return Chat{}, err
+	}
+	if had != nil {
+		x := m.chats[had.Chat]
+		if !had.Made || x == nil {
+			return Chat{}, ErrOtherAsk
+		}
+		return *x, mine(*x)
+	}
 	var open, day []Chat
 	for _, x := range m.chats {
 		if !strings.EqualFold(x.Owner, c.Owner) {
@@ -198,54 +222,70 @@ func (m *Manager) Create(c Chat, text string, now time.Time, allowed func(open, 
 	if err := allowed(open, day); err != nil {
 		return Chat{}, err
 	}
-	if err := m.DB.AddChat(c.ID, c.Owner, c); err != nil {
+	var add *ledger.ChatMessage
+	if strings.TrimSpace(text) != "" {
+		add, c.Since = &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now}, now.UTC()
+	}
+	if c.N, err = m.DB.AddChat(c.ID, c.Owner, func(id int64) any { c.Said = id; return c }, add, filed); err != nil {
 		return Chat{}, err
 	}
-	rows, err := m.DB.Chats()
-	if err != nil || len(rows) == 0 {
-		return Chat{}, cmp.Or(err, ledger.ErrNoChat)
-	}
-	c.N = rows[len(rows)-1].N
-	m.chats[c.ID] = &c
-	if strings.TrimSpace(text) != "" {
-		if err := m.say(&c, text, now); err != nil {
-			return Chat{}, err
-		}
-	}
-	return *m.chats[c.ID], nil
+	m.now(&c)
+	return c, nil
 }
 
-func (m *Manager) say(c *Chat, text string, now time.Time) error {
+// asked is a request's id as it is to be filed, and what came of it before.
+func (m *Manager) asked(login, id string) (filed, had *ledger.ChatAsk, err error) {
+	if id == "" {
+		return nil, nil, nil
+	}
+	had, err = m.DB.ChatAsked(login, id)
+	return &ledger.ChatAsk{Login: login, ID: id}, had, err
+}
+
+// Send adds a person's message and answers its id: it is kept from here on,
+// and answered in its turn. ask is as Create's, of the login that writes.
+func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() error) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.chats[id]
+	if c == nil {
+		return 0, ledger.ErrNoChat
+	}
+	if err := still(); err != nil {
+		return 0, err
+	}
+	filed, had, err := m.asked(login, ask)
+	switch {
+	case err != nil:
+		return 0, err
+	case had != nil && (had.Made || had.Chat != id):
+		return 0, ErrOtherAsk
+	case had != nil:
+		return had.Message, nil
+	case !c.Ended.IsZero():
+		return 0, ErrEnded
+	}
+	ms, err := m.DB.ChatMessages(id, c.Answered, 10*MaxPending)
+	if err != nil {
+		return 0, err
+	}
+	if n := len(slices.DeleteFunc(ms, func(x ledger.ChatMessage) bool { return x.Role != fleetapi.TurnUser })); n >= MaxPending {
+		return 0, ErrTooMany{fmt.Errorf("%d messages wait for an answer in this chat already", n)}
+	}
 	x := *c
 	x.Last = now.UTC()
 	if x.Said <= x.Answered {
 		x.Since = now.UTC()
 	}
-	return m.save(x, ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now})
+	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now}, filed); err != nil {
+		return 0, err
+	}
+	return m.chats[id].Said, nil
 }
 
-// Send adds the person's message: it is kept from here on, and answered in its turn.
-func (m *Manager) Send(id, text string, now time.Time, still func() error) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	c := m.chats[id]
-	switch {
-	case c == nil:
-		return ledger.ErrNoChat
-	case !c.Ended.IsZero():
-		return ErrEnded
-	}
-	ms, err := m.DB.ChatMessages(id, c.Answered, 10*MaxPending)
-	if err != nil {
-		return err
-	}
-	if n := len(slices.DeleteFunc(ms, func(x ledger.ChatMessage) bool { return x.Role != fleetapi.TurnUser })); n >= MaxPending {
-		return ErrTooMany{fmt.Errorf("%d messages wait for an answer in this chat already", n)}
-	}
-	if err := still(); err != nil {
-		return err
-	}
-	return m.say(c, text, now)
+// Waiting says a message of the person's is not with the agent yet.
+func (c Chat) Waiting(x ledger.ChatMessage) bool {
+	return x.Role == fleetapi.TurnUser && c.Ended.IsZero() && x.ID > c.Answered && (c.Turn == nil || x.ID > c.Turn.Upto)
 }
 
 // End ends a chat; its messages stay readable.

@@ -350,6 +350,9 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := chatBody(w, r, &in); err != nil {
 			return nil, err
 		}
+		if in.ID != "" { // it would be done twice
+			return nil, badRequest{errors.New("id is for chats with a fleet agent (profile): a session here takes none")}
+		}
 		if err := chatText(in.Text); err != nil {
 			return nil, err
 		}
@@ -449,6 +452,9 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		var in fleetapi.ChatSend
 		if err := chatBody(w, r, &in); err != nil {
 			return nil, err
+		}
+		if in.ID != "" { // it would be done twice
+			return nil, badRequest{errors.New("id is for chats with a fleet agent (profile): a session here takes none")}
 		}
 		if err := chatText(in.Text); err != nil {
 			return nil, err

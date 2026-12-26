@@ -161,7 +161,7 @@ func (r *rig) step(n int) {
 func (r *rig) open(owner, text string) string {
 	r.t.Helper()
 	r.now = r.now.Add(time.Millisecond)
-	c, err := r.Create(Chat{Profile: "help", Owner: owner}, text, r.now, func(_, _ []Chat) error { return nil })
+	c, err := r.Create(Chat{Profile: "help", Owner: owner}, text, "", r.now, func(_, _ []Chat) error { return nil }, nil)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func (r *rig) open(owner, text string) string {
 
 func (r *rig) send(id, text string) {
 	r.t.Helper()
-	if err := r.Send(id, text, r.now, func() error { return nil }); err != nil {
+	if _, err := r.Send(id, text, "ada", "", r.now, func() error { return nil }); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -193,6 +193,7 @@ func (r *rig) want(id, status string, said ...string) {
 var ok = func(s string) Seen { return Seen{State: "done", Text: s} }
 
 func TestAChatGoesOnFromItsSession(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	id := r.open("ada", "one")
 	r.want(id, fleetapi.ChatQueued, "one")
@@ -216,6 +217,7 @@ func TestAChatGoesOnFromItsSession(t *testing.T) {
 
 // Whatever breaks between fleetd and the container, a turn runs once and its answer is filed once.
 func TestNothingIsLostOrDoubled(t *testing.T) {
+	t.Parallel()
 	for name, breaks := range map[string]func(r *rig){
 		"restart":         func(r *rig) { r.boot(r.DB, r.Dir) },
 		"lost answer":     func(r *rig) { r.hosts["a1"].drop = true; r.step(1); r.hosts["a1"].drop = false; r.boot(r.DB, r.Dir) },
@@ -239,7 +241,47 @@ func TestNothingIsLostOrDoubled(t *testing.T) {
 	}
 }
 
+// A request sent again under its id is done once, over a restart too.
+func TestARequestSentAgainIsDoneOnce(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	yes, mine := func(_, _ []Chat) error { return nil }, func(Chat) error { return nil }
+	make := func(owner, ask string) (Chat, error) {
+		return r.Create(Chat{Profile: "help", Owner: owner}, "one", ask, r.now, yes, mine)
+	}
+	a, err := make("ada", "request-1")
+	r.boot(r.DB, r.Dir)
+	b, err2 := make("Ada", "request-1")
+	if err != nil || err2 != nil || a.ID != b.ID || a.N != b.N || len(r.All()) != 1 {
+		t.Fatalf("made %+v and %+v: %v %v", a, b, err, err2)
+	}
+	if c, err := make("bob", "request-1"); err != nil || c.ID == a.ID {
+		t.Errorf("another login's: %+v %v", c, err)
+	}
+	send := func(chat, ask string) (int64, error) {
+		return r.Send(chat, "two", "ada", ask, r.now, func() error { return nil })
+	}
+	first, err := send(a.ID, "message-1")
+	r.boot(r.DB, r.Dir)
+	again, err2 := send(a.ID, "message-1")
+	if err != nil || err2 != nil || first == 0 || first != again {
+		t.Errorf("sent %d and %d: %v %v", first, again, err, err2)
+	}
+	r.want(a.ID, fleetapi.ChatQueued, "one", "two")
+	if _, err := send(a.ID, "request-1"); !errors.Is(err, ErrOtherAsk) {
+		t.Errorf("a session's id for a message: %v", err)
+	}
+	if _, err := make("ada", "message-1"); !errors.Is(err, ErrOtherAsk) {
+		t.Errorf("a message's id for a session: %v", err)
+	}
+	r.End(a.ID, r.now)
+	if again, err := send(a.ID, "message-1"); err != nil || again != first {
+		t.Errorf("after its end: %d %v", again, err)
+	}
+}
+
 func TestAContainerMadeAnewAndAnotherAgent(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	id := r.open("ada", "one")
 	r.step(1)
@@ -267,12 +309,13 @@ func TestAContainerMadeAnewAndAnotherAgent(t *testing.T) {
 	if len(r.hosts["a1"].ended) != 1 || len(r.hosts["a2"].ended) != 1 {
 		t.Errorf("files stay: %v %v", r.hosts["a1"].ended, r.hosts["a2"].ended)
 	}
-	if err := r.Send(id, "four", r.now, func() error { return nil }); !errors.Is(err, ErrEnded) {
+	if _, err := r.Send(id, "four", "ada", "", r.now, func() error { return nil }); !errors.Is(err, ErrEnded) {
 		t.Errorf("a word to an ended chat: %v", err)
 	}
 }
 
 func TestAFairQueueQuotaAndRights(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	var greedy []string
 	for i := range 4 {
@@ -304,6 +347,7 @@ func TestAFairQueueQuotaAndRights(t *testing.T) {
 }
 
 func TestFailuresLimitsAndIdle(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	id := r.open("ada", "one")
 	r.step(1)
@@ -335,7 +379,7 @@ func TestFailuresLimitsAndIdle(t *testing.T) {
 		r.send(id, "x")
 	}
 	many := ErrTooMany{}
-	if err := r.Send(id, "x", r.now, func() error { return nil }); !errors.As(err, &many) {
+	if _, err := r.Send(id, "x", "ada", "", r.now, func() error { return nil }); !errors.As(err, &many) {
 		t.Errorf("the 21st: %v", err)
 	}
 }
@@ -371,6 +415,7 @@ func script(t *testing.T, dir, name, text string) {
 
 // The scripts, as they are, with stand-ins for what needs root and for claude.
 func TestTheContainersScripts(t *testing.T) {
+	t.Parallel()
 	bin, base := t.TempDir(), filepath.Join(t.TempDir(), "chats")
 	script(t, bin, "chown", "exit 0\n")
 	script(t, bin, "pkill", "exit 0\n")
@@ -457,6 +502,7 @@ printf '{"is_error":false,"result":"%s %s %s"}' "$tok" "$in" "$(cat web/x)"
 
 // The guard lets a tool read below the chat's folder alone, links resolved, and refuses what it does not understand.
 func TestTheGuard(t *testing.T) {
+	t.Parallel()
 	top := t.TempDir()
 	sh, root := filepath.Join(top, "guard.sh"), filepath.Join(top, "cwd")
 	os.WriteFile(sh, []byte(guard), 0o755)
@@ -513,6 +559,7 @@ func TestTheGuard(t *testing.T) {
 }
 
 func TestACheckoutHasNoSecrets(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	var logged string
 	r.Log = func(f string, a ...any) { logged += fmt.Sprintf(f, a...) }
@@ -549,6 +596,7 @@ func TestACheckoutHasNoSecrets(t *testing.T) {
 }
 
 func TestAnswers(t *testing.T) {
+	t.Parallel()
 	for _, x := range []struct {
 		code, out string
 		text      bool

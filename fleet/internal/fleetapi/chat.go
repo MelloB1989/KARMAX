@@ -70,6 +70,9 @@ type ChatCreate struct {
 	Profile string `json:"profile,omitempty"`
 	Model   string `json:"model,omitempty"`
 	Text    string `json:"text,omitempty"`
+	// ID, of a chat with a fleet agent, is the client's own for this request
+	// ([a-z0-9-], 8 to 64): sent again, it answers with what the first made.
+	ID string `json:"id,omitempty"`
 }
 
 // ChatProfiles is GET PathChatProfiles.
@@ -88,7 +91,11 @@ type ChatProfile struct {
 // ChatSend is a message to a session.
 type ChatSend struct {
 	Text string `json:"text"`
+	ID   string `json:"id,omitempty"` // as ChatCreate's
 }
+
+// ChatWaiting is the State of a message that is not with the agent yet.
+const ChatWaiting = "waiting"
 
 // ChatMessage is one message; Role is TurnUser, TurnAssistant or TurnTool. A
 // tool's Text is its input, as JSON, cut when long.
@@ -98,6 +105,8 @@ type ChatMessage struct {
 	Text string    `json:"text"`
 	Tool string    `json:"tool,omitempty"`
 	Time time.Time `json:"time"`
+	// State is ChatWaiting, or "", in a chat with a fleet agent.
+	State string `json:"state,omitempty"`
 }
 
 // ChatMessages is a session's messages after a cursor, oldest first. More

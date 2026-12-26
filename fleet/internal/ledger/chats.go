@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
@@ -13,6 +14,8 @@ CREATE TABLE IF NOT EXISTS agent_chats (
   n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, state TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_chat_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_chat_asks (
+  login TEXT NOT NULL, id TEXT NOT NULL, chat TEXT NOT NULL, message INTEGER NOT NULL, made INTEGER NOT NULL, PRIMARY KEY (login, id));
 CREATE INDEX IF NOT EXISTS agent_chat_messages_chat ON agent_chat_messages(chat, id);
 `
 
@@ -33,45 +36,80 @@ type ChatRow struct {
 	State json.RawMessage
 }
 
-// AddChat files a new chat.
-func (db *DB) AddChat(id, owner string, state any) error {
-	b, err := json.Marshal(state)
-	if err == nil {
-		_, err = db.sql.Exec(`INSERT INTO agent_chats(id, owner, state) VALUES(?,?,?)`, id, owner, string(b))
+// ChatAsk is a client's own id of a request, which is done once for a login.
+type ChatAsk struct {
+	Login, ID string
+	Chat      string // what came of it: the chat it made, or wrote to
+	Message   int64  // and the message, 0 for none
+	Made      bool   // it made the chat
+}
+
+// ChatAsked is what came of an earlier request of that id, nil for none.
+func (db *DB) ChatAsked(login, id string) (*ChatAsk, error) {
+	a := ChatAsk{Login: login, ID: id}
+	err := db.sql.QueryRow(`SELECT chat, message, made FROM agent_chat_asks WHERE login=lower(?) AND id=?`, login, id).Scan(&a.Chat, &a.Message, &a.Made)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
 	}
-	return err
+	return &a, err
+}
+
+// AddChat files a new chat, with its first message and its request's id if
+// there are any, and answers its number.
+func (db *DB) AddChat(id, owner string, state func(msg int64) any, add *ChatMessage, ask *ChatAsk) (n int64, err error) {
+	return db.fileChat(id, &owner, state, add, ask)
 }
 
 // SaveChat keeps a chat's state together with the message that came with it,
 // if any, whose id the state is made with.
-func (db *DB) SaveChat(id string, state func(msg int64) any, add *ChatMessage) error {
+func (db *DB) SaveChat(id string, state func(msg int64) any, add *ChatMessage, ask *ChatAsk) error {
+	_, err := db.fileChat(id, nil, state, add, ask)
+	return err
+}
+
+func (db *DB) fileChat(id string, owner *string, state func(msg int64) any, add *ChatMessage, ask *ChatAsk) (n int64, err error) {
 	tx, err := db.sql.Begin()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
 	var msg int64
 	if add != nil {
 		res, err := tx.Exec(`INSERT INTO agent_chat_messages(chat, role, text, at) VALUES(?,?,?,?)`, id, add.Role, add.Text, add.At.UnixMilli())
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if msg, err = res.LastInsertId(); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	b, err := json.Marshal(state(msg))
 	if err != nil {
-		return err
+		return 0, err
 	}
-	res, err := tx.Exec(`UPDATE agent_chats SET state=? WHERE id=?`, string(b), id)
-	if err != nil {
-		return err
+	if owner != nil {
+		res, err := tx.Exec(`INSERT INTO agent_chats(id, owner, state) VALUES(?,?,?)`, id, *owner, string(b))
+		if err != nil {
+			return 0, err
+		}
+		if n, err = res.LastInsertId(); err != nil {
+			return 0, err
+		}
+	} else {
+		res, err := tx.Exec(`UPDATE agent_chats SET state=? WHERE id=?`, string(b), id)
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return 0, ErrNoChat
+		}
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return ErrNoChat
+	if ask != nil {
+		if _, err := tx.Exec(`INSERT INTO agent_chat_asks(login, id, chat, message, made) VALUES(lower(?),?,?,?,?)`, ask.Login, ask.ID, id, msg, owner != nil); err != nil {
+			return 0, err
+		}
 	}
-	return tx.Commit()
+	return n, tx.Commit()
 }
 
 // Chats are all chats, oldest first.

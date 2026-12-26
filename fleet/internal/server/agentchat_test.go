@@ -193,5 +193,17 @@ func TestAPollWakesAndCursorsAreChecked(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the poll does not wake")
 	}
+	first := m.do(adaIP, "POST", path, `{"text":"again","id":"client-id-1"}`).Body.String()
+	if b := m.do(adaIP, "POST", path, `{"text":"again","id":"client-id-1"}`).Body.String(); b != first || !strings.Contains(b, `"message"`) {
+		t.Errorf("sent again: %s, first %s", b, first)
+	}
+	if b := m.do(adaIP, "GET", path, "").Body.String(); strings.Count(b, "again") != 1 || strings.Count(b, `"state":"waiting"`) != 2 {
+		t.Errorf("listed: %s", b)
+	}
+	for _, id := range []string{"short", "UPPER-CASE", "a b c d e f", strings.Repeat("a", 65)} {
+		if rec := m.do(adaIP, "POST", path, `{"text":"x","id":"`+id+`"}`); rec.Code != 400 {
+			t.Errorf("id %q: %d", id, rec.Code)
+		}
+	}
 	m.codes(adaIP, map[string]int{"GET " + path + "?after=x": 400, "GET " + path + "?after=-1": 400, "GET " + path + "?wait=x": 400})
 }

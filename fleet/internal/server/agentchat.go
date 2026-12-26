@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -223,6 +224,9 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 	if err := chatText(in.Text); err != nil {
 		return nil, err
 	}
+	if err := askID(in.ID); err != nil {
+		return nil, err
+	}
 	c, err := a.now(r) // the body took its time
 	if err != nil {
 		return nil, err
@@ -233,7 +237,7 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 		x.Title = in.Profile
 	}
 	// Each entry is asked on its own: its counts are over its own profiles.
-	x, err = m.Create(x, in.Text, time.Now(), func(open, day []agentchat.Chat) error {
+	x, err = m.Create(x, in.Text, in.ID, time.Now(), func(open, day []agentchat.Chat) error {
 		var why error = c.refuses(allow.AgentsChat, fmt.Sprintf("profile %q is not one of theirs", in.Profile))
 		for _, p := range a.rights(c, m) {
 			if !slices.Contains(p.names, in.Profile) {
@@ -257,6 +261,11 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 			}
 		}
 		return why
+	}, func(x agentchat.Chat) error {
+		if !a.may(c, m, x) {
+			return noChat(x.ID)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -265,10 +274,20 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 	return a.view(m, x), nil
 }
 
+var plainAsk = regexp.MustCompile(`^[a-z0-9-]{8,64}$`)
+
+// askID checks a client's own id of a request.
+func askID(id string) error {
+	if id != "" && !plainAsk.MatchString(id) {
+		return badRequest{errors.New("id: want 8 to 64 of a-z, 0-9 and -")}
+	}
+	return nil
+}
+
 func agentErr(err error) error {
 	many := agentchat.ErrTooMany{}
 	switch {
-	case errors.Is(err, agentchat.ErrEnded):
+	case errors.Is(err, agentchat.ErrEnded), errors.Is(err, agentchat.ErrOtherAsk):
 		return conflict{err}
 	case errors.As(err, &many):
 		return tooMany{many}
@@ -316,6 +335,9 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	if strings.TrimSpace(in.Text) == "" {
 		return nil, badRequest{errors.New("text is required")}
 	}
+	if err := askID(in.ID); err != nil {
+		return nil, err
+	}
 	// The right is asked again as the message is filed.
 	still := func() error {
 		c, err := a.now(r)
@@ -324,10 +346,11 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 		}
 		return err
 	}
-	if err := m.Send(x.ID, in.Text, time.Now(), still); err != nil {
+	id, err := m.Send(x.ID, in.Text, c.Login, in.ID, time.Now(), still)
+	if err != nil {
 		return nil, err
 	}
-	return map[string]bool{"ok": true}, nil
+	return map[string]any{"ok": true, "message": strconv.FormatInt(id, 10)}, nil
 }
 
 func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
@@ -360,7 +383,11 @@ func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 			for _, y := range ms {
 				id := strconv.FormatInt(y.ID, 10)
 				out.Cursor = id
-				out.Messages = append(out.Messages, fleetapi.ChatMessage{ID: id, Role: y.Role, Text: y.Text, Time: y.At})
+				msg := fleetapi.ChatMessage{ID: id, Role: y.Role, Text: y.Text, Time: y.At}
+				if x.Waiting(y) {
+					msg.State = fleetapi.ChatWaiting
+				}
+				out.Messages = append(out.Messages, msg)
 			}
 			return out, nil
 		}
