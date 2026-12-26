@@ -100,12 +100,8 @@ func (g *gitloomBackend) remember(m gitloom.NewMemory, occurred, sentAt time.Tim
 	var cut []string
 	handles := map[string]string{}
 	if prev, ok := g.pending[m.Path]; ok && !prev.expired(g.now()) {
-		written := map[string]bool{}
-		for _, h := range sectionHeaders(m.Content) {
-			written[h] = true
-		}
 		for _, h := range prev.cut {
-			if !written[strings.TrimSpace(h)] {
+			if !holdsSection(m.Content, []string{h}) {
 				cut = append(cut, h)
 				if handle, ok := prev.handles[h]; ok {
 					handles[h] = handle
@@ -147,16 +143,33 @@ func sectionHeaders(doc string) []string {
 
 // holdsSection reports a document that still has any of these sections.
 func holdsSection(doc string, headers []string) bool {
-	want := map[string]bool{}
-	for _, h := range headers {
-		want[strings.TrimSpace(h)] = true
-	}
-	for _, h := range sectionHeaders(doc) {
-		if want[h] {
-			return true
+	return cutSections(doc, headers) != strings.TrimSpace(doc)
+}
+
+// cutOf is how a forgotten section is cut from later reads: by its header and
+// its words, as another section may have the same header, or the same address.
+func cutOf(header, text string) string { return header + "\x00" + factHash(text) }
+
+// oneOf is how to cut the section header with text from doc: by its header,
+// or by its words too when another section of doc has that header.
+func oneOf(doc, header, text string) string {
+	n, words := 0, false
+	for _, f := range splitFacts(doc) {
+		if f.header == header {
+			n++
+			words = words || factHash(f.body) == factHash(text)
 		}
 	}
-	return false
+	if n > 1 && words {
+		return cutOf(header, text)
+	}
+	return header
+}
+
+// cuts reports a section that one of drop names: by its header and words (see
+// cutOf), or by its header alone, as a forget recorded before did.
+func cuts(drop map[string]bool, header string, body []string) bool {
+	return drop[header] || drop[cutOf(header, strings.TrimSpace(strings.Join(body, "\n")))]
 }
 
 // forgotten records a forget, so the reads that follow agree with it.
@@ -202,16 +215,25 @@ func cutSections(doc string, headers []string) string {
 	for _, h := range headers {
 		drop[strings.TrimSpace(h)] = true
 	}
-	var kept []string
-	skipping := false
-	for _, l := range strings.Split(doc, "\n") {
-		if strings.HasPrefix(l, "## ") {
-			skipping = drop[strings.TrimSpace(strings.TrimPrefix(l, "## "))]
+	var kept, sec []string
+	flush := func() {
+		if len(sec) > 0 && !cuts(drop, strings.TrimSpace(strings.TrimPrefix(sec[0], "## ")), sec[1:]) {
+			kept = append(kept, sec...)
 		}
-		if !skipping {
+		sec = nil
+	}
+	for _, l := range strings.Split(doc, "\n") {
+		switch {
+		case strings.HasPrefix(l, "## "):
+			flush()
+			sec = []string{l}
+		case sec != nil:
+			sec = append(sec, l)
+		default:
 			kept = append(kept, l)
 		}
 	}
+	flush()
 	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
