@@ -100,7 +100,7 @@ printf ']\n'
 	// would end the agent's own session.
 	t.Setenv("TMUX", "")
 	os.Unsetenv("TMUX")
-	l.a = &Agent{Name: "agent-03", C: target.Container{Exec: []string{l.bin + "/docker"}, Name: "agent-03"}}
+	l.a = &Agent{Name: "agent-03", LockDir: l.bin, C: target.Container{Exec: []string{l.bin + "/docker"}, Name: "agent-03"}}
 	t.Cleanup(func() { _ = exec.Command("tmux", "kill-server").Run() })
 	return l
 }

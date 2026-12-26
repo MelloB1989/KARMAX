@@ -74,7 +74,7 @@ func (s *statuslineSrc) poll(ctx context.Context, cs map[string]target.Container
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out, err := cs[n].Sh(ctx, statusScript, agent.SlotDir(s.slots[n]))
+			out, err := cs[n].Read(ctx, fmt.Sprintf("/tmp/fleet-read-status-%d.lock", max(s.slots[n], 1)), statusScript, agent.SlotDir(s.slots[n]))
 			var sl StatusLine
 			if err == nil {
 				sl, err = parseStatusOut(out)

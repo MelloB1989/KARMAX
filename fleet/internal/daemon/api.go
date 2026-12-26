@@ -170,7 +170,9 @@ func (f *Fleet) Rotate(name string, dryRun bool, now time.Time) (RotatePlan, err
 	if dryRun {
 		return plan, nil
 	}
-	return plan, f.Done(name, "", "rotated", "", "", now)
+	err := f.Done(name, "", "rotated", "", "", now)
+	f.archiveWaits.clear(name) // after Done, which waits for a tick under way: asked for, it goes at once
+	return plan, err
 }
 
 // ArchiveDetail is an archive's manifest and the size of its transcript.

@@ -146,8 +146,12 @@ func run(cfgPath string, once bool) error {
 	defer db.Close()
 
 	boxes := map[string]daemon.Box{}
+	reads := map[string]*agent.Reads{} // by agent: its slots share its container
 	for _, w := range cfg.Workers() {
-		boxes[w.Name] = &agent.Agent{Name: w.Name, Slot: w.Slot, C: target.Container{Exec: cfg.Hosts[w.Host].Exec, Name: w.Container}}
+		if reads[w.Agent] == nil {
+			reads[w.Agent] = &agent.Reads{}
+		}
+		boxes[w.Name] = &agent.Agent{Name: w.Name, Slot: w.Slot, Reads: reads[w.Agent], C: target.Container{Exec: cfg.Hosts[w.Host].Exec, Name: w.Container}}
 	}
 	o := cfg.Orchestrator
 	oc := target.Container{Exec: cfg.Hosts[o.Host].Exec, Name: o.Container}

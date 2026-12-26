@@ -278,7 +278,7 @@ func (s *screens) capture(ctx context.Context, slot chan struct{}, host string, 
 		<-slot
 	}()
 	marker := "==fleet-screen-" + newTermID() + "=="
-	out, err := tg.Container.Sh(ctx, captureScript, append([]string{marker, strconv.Itoa(lines)}, panes...)...)
+	out, err := tg.Container.Read(ctx, "", captureScript, append([]string{marker, strconv.Itoa(lines)}, panes...)...)
 	if err != nil {
 		// What docker said, without the command line: a guest sees this.
 		why := err.Error()
