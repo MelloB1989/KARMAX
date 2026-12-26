@@ -185,11 +185,18 @@ func rankFiller(rng *rand.Rand) string {
 // something else, it shares a word with one of the questions, as the day's
 // notes do with what is asked about that day.
 func rankChatter(rng *rand.Rand) string {
-	q := rankQuestions[rng.IntN(len(rankQuestions))].q
+	// A word of an English question that is not the operator's name: a note
+	// of the day is not about "ka" or "mera".
 	var words []string
-	for _, w := range extractKeywords(q) {
-		if !strings.Contains(strings.ToLower(rankOperator), strings.TrimSuffix(strings.TrimSuffix(w, "'s"), "’s")) {
-			words = append(words, w)
+	for len(words) == 0 {
+		q := rankQuestions[rng.IntN(len(rankQuestions))].q
+		if !slices.Contains([]string{"What", "Who", "When", "Why", "How", "Which"}, strings.Fields(q)[0]) {
+			continue
+		}
+		for _, w := range findWords(q) {
+			if !strings.Contains(strings.ToLower(rankOperator), w) {
+				words = append(words, w)
+			}
 		}
 	}
 	w := words[rng.IntN(len(words))]
@@ -365,14 +372,16 @@ func cmpFloat(a, b float64) int {
 
 // rankScore is what the bench prints.
 type rankScore struct {
-	in5, in10, stale, queuedFirst int
-	ms                            float64
+	in5, in10, stale int
+	queuedFirst      int // a queued write that does not answer comes first
+	queuedAbove      int // a queued write that does not answer comes above the answer
+	ms               float64
 }
 
 func (s rankScore) String() string {
 	n := len(rankQuestions)
-	return fmt.Sprintf("right-in-5 %d/%d (%.0f%%)  right-in-10 %d/%d (%.0f%%)  stale-in-5 %d  queued-noise-first %d  %.1f ms/search",
-		s.in5, n, 100*float64(s.in5)/float64(n), s.in10, n, 100*float64(s.in10)/float64(n), s.stale, s.queuedFirst, s.ms)
+	return fmt.Sprintf("right-in-5 %d/%d (%.0f%%)  right-in-10 %d/%d (%.0f%%)  stale-in-5 %d  queued-noise-first %d  queued-noise-above-answer %d  %.1f ms/search",
+		s.in5, n, 100*float64(s.in5)/float64(n), s.in10, n, 100*float64(s.in10)/float64(n), s.stale, s.queuedFirst, s.queuedAbove, s.ms)
 }
 
 const rankRounds = 5
@@ -453,10 +462,20 @@ func runRankBench(t *testing.T) (rankScore, []string) {
 				}
 			}
 		}
-		if len(got.Results) > 0 && strings.HasPrefix(got.Results[0].Entry.ID, outboxID) && !slices.ContainsFunc(append(slices.Clone(rankQueuedFacts), rankCorrections[0].now, rankCorrections[1].now), func(f string) bool {
-			return strings.Contains(got.Results[0].Entry.Content, f)
-		}) {
+		answers := append(slices.Clone(rankQueuedFacts), rankCorrections[0].now, rankCorrections[1].now)
+		noise := func(x SearchResult) bool {
+			return strings.HasPrefix(x.Entry.ID, outboxID) && !slices.ContainsFunc(answers, func(f string) bool { return strings.Contains(x.Entry.Content, f) })
+		}
+		if len(got.Results) > 0 && noise(got.Results[0]) {
 			s.queuedFirst++
+		}
+		if at > 0 && slices.ContainsFunc(got.Results[:at], noise) {
+			s.queuedAbove++
+			if os.Getenv("KARMAX_SEARCHRANK_DEBUG") != "" {
+				for i, x := range got.Results[:at+1] {
+					t.Logf("above %q %d %s %.60q", q.q, i, x.Entry.ID, x.Entry.Content)
+				}
+			}
 		}
 		if at < 0 || at >= 5 {
 			var ids []string
