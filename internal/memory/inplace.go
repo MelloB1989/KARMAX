@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -124,19 +123,28 @@ func (g *gitloomBackend) unwait(ctx context.Context, m *Manager, handle string) 
 	if out == nil {
 		return false, nil
 	}
-	e, err := m.load(context.WithValue(ctx, afterKey{}, "unhidden"), handle)
-	if err != nil || e == nil {
+	file, was, err := m.queuedTarget(context.WithValue(ctx, afterKey{}, "unhidden"), g, out, handle)
+	switch {
+	case errors.Is(err, ErrNotStored) || err == nil && (file == "" || len(was) == 0):
+		return false, nil
+	case err != nil:
 		return false, err
+	case len(was) > 1:
+		return false, errSeveral // as ForgetFact: one fact at a time
 	}
-	file, _, _ := strings.Cut(handle, "#")
+	header, body := sectionOf(was[0])
+	this := docFact{header, body}
+	// Between the sender's steps: a pass that read these rows would write
+	// them back with the wait they had.
+	out.step.Lock()
+	defer out.step.Unlock()
 	rows, err := out.unsavedOf(m.namespace, file)
 	if err != nil {
 		return false, err
 	}
-	says := hashesOf(textsOf(e.Content))
 	var now []row
 	for _, r := range rows {
-		if r.entry.After != "" && !r.adds() && slices.ContainsFunc(r.was, func(w string) bool { return says[factHash(w)] }) {
+		if r.entry.After != "" && !r.adds() && factsNamed(r.was)(this) {
 			r.entry.After, r.entry.AfterAt, r.entry.AfterSays = "", "", nil
 			b, err := json.Marshal(r.entry)
 			if err != nil {
@@ -152,7 +160,7 @@ func (g *gitloomBackend) unwait(ctx context.Context, m *Manager, handle string) 
 	if err := out.save(now); err != nil {
 		return false, err
 	}
-	out.wakeUp()
+	defer out.wakeUp()
 	return true, nil
 }
 
