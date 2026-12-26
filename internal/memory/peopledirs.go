@@ -1,0 +1,443 @@
+package memory
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/switches"
+	"go.uber.org/zap"
+)
+
+// People's folders (KARMAX_MEMORY_PEOPLE_DIRS): everything memory holds about
+// one person is filed under facts/people/<slug>/, one file a part:
+//
+//	profile.md      who they are: relation to the operator, companies, roles, names, handles
+//	personality.md  how they are, how they talk, what they like and dislike
+//	rules.md        the operator's standing rules for dealing with them
+//	facts.md        other lasting facts
+//	history.md      dated events worth keeping
+//
+// What ends goes to incidents/yyyy/mm/<slug>.md as before. A note mainly about
+// a project, a decision or a reference stays where it is and is only linked to
+// the person. The slug is the register's (store.GivePersonSlug), never made
+// from a name nobody could be told by.
+
+// PeopleDirsMode is how far notes are filed in people's folders.
+type PeopleDirsMode int
+
+const (
+	// PeopleDirsOff files every note as before.
+	PeopleDirsOff PeopleDirsMode = iota
+	// PeopleDirsShadow files every note as before and logs where it would go.
+	PeopleDirsShadow
+	// PeopleDirsOn files a note about a person in their folder.
+	PeopleDirsOn
+)
+
+// PeopleDirsFromEnv is KARMAX_MEMORY_PEOPLE_DIRS: shadow or on, anything else
+// is off.
+func PeopleDirsFromEnv() PeopleDirsMode {
+	switch switches.Level("KARMAX_MEMORY_PEOPLE_DIRS") {
+	case "shadow":
+		return PeopleDirsShadow
+	case "on":
+		return PeopleDirsOn
+	}
+	return PeopleDirsOff
+}
+
+// The parts of a person's folder.
+const (
+	PartProfile     = "profile"
+	PartPersonality = "personality"
+	PartRules       = "rules"
+	PartFacts       = "facts"
+	PartHistory     = "history"
+)
+
+// The kinds of a fact, as GitLoom names them (structured facts): an extractor
+// gives one, and it picks the part of a person's folder.
+const (
+	KindProfile    = "profile"
+	KindTrait      = "trait"
+	KindPreference = "preference"
+	KindRule       = "rule"
+	KindFact       = "fact"
+	KindState      = "state"
+	KindDecision   = "decision"
+	KindEvent      = "event"
+)
+
+// folderPart is the part a kind (or a part's own name) is filed in; anything
+// else is facts.
+func folderPart(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case KindProfile:
+		return PartProfile
+	case KindTrait, KindPreference, PartPersonality:
+		return PartPersonality
+	case KindRule, PartRules:
+		return PartRules
+	case KindEvent, PartHistory:
+		return PartHistory
+	}
+	return PartFacts
+}
+
+// PeopleDir is the folder of a person's notes.
+func PeopleDir(slug string) string { return "facts/people/" + slug + "/" }
+
+// PersonPath is the document of one part of a person's folder.
+func PersonPath(slug, part string) string { return PeopleDir(slug) + folderPart(part) + ".md" }
+
+// Folder is a person who has a folder.
+type Folder struct {
+	Slug, Name string
+	// Names are the other names they go by.
+	Names     []string
+	Companies []string
+}
+
+// Register is who has a folder. Every answer comes from the directory of
+// people; none is guessed.
+type Register interface {
+	// Named is everybody a name is the full name or an alias of, by id.
+	Named(name string) []string
+	// Owner is whose a login is.
+	Owner(channel, account, handle string) (string, bool)
+	// Folder is a person's folder, given now if they have none yet and may: a
+	// person with a handle or a full name, who is not the operator.
+	Folder(id string) (Folder, bool)
+	// BySlug is whose folder a slug is.
+	BySlug(slug string) (Folder, bool)
+	// Unresolved counts a name that is nobody's, and where its note went.
+	Unresolved(name, path string, at time.Time)
+}
+
+// honorifics are words said with a name that are not part of it, in English
+// and Hinglish: "Omar bhai", "Priya ji", "Raj sir". One place, small.
+var honorifics = map[string]bool{
+	"bhai": true, "bhaiya": true, "bhaia": true, "ji": true, "sir": true, "madam": true, "maam": true,
+	"mam": true, "sahab": true, "saab": true, "sahib": true, "didi": true, "di": true, "anna": true,
+	"bro": true, "da": true, "mr": true, "mrs": true, "ms": true, "dr": true, "uncle": true, "aunty": true,
+	"auntie": true, "bhabhi": true, "chacha": true, "mama": true,
+}
+
+// bareName is a name without the honorifics said with it; a name that is
+// nothing but honorifics stays as it is.
+func bareName(key string) string {
+	words := slices.DeleteFunc(strings.Fields(key), func(w string) bool { return honorifics[w] })
+	if len(words) == 0 {
+		return key
+	}
+	return strings.Join(words, " ")
+}
+
+// peopleDirs files notes in people's folders.
+type peopleDirs struct {
+	mode PeopleDirsMode
+	reg  Register
+	log  *zap.Logger
+	now  func() time.Time
+}
+
+// UsePeopleDirs files notes about a person in their folder. Not called, or
+// PeopleDirsOff, or a nil register, is off.
+func (f *ManagerFactory) UsePeopleDirs(mode PeopleDirsMode, reg Register) {
+	f.each(func() {
+		f.people = nil
+		if mode != PeopleDirsOff && reg != nil {
+			f.people = &peopleDirs{mode: mode, reg: reg, log: f.log, now: time.Now}
+		}
+	})
+}
+
+func (m *Manager) peopleDirs() *peopleDirs {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.people
+}
+
+// operatorsOwn are categories about the operator, which no person's folder
+// takes.
+var operatorsOwn = map[string]bool{"preference": true, "preferences": true, "user_info": true, "feedback": true}
+
+// linkedOnly are categories of notes mainly about something else: they stay
+// where they are and are linked to the person.
+var linkedOnly = map[string]bool{"project": true, "projects": true, "decision": true, "decisions": true, "reference": true}
+
+// aboutPeople are the categories of notes about a person.
+var aboutPeople = map[string]bool{"relationship": true, "people": true, "person": true}
+
+// place works out whose folder a note goes to, and sets Person and Part on it
+// (on), or logs where it would have gone (shadow). A note mainly about a
+// project, a decision or a reference is only linked to everybody its tags
+// name. It reports the folders.
+func (p *peopleDirs) place(e *MemoryEntry) []Folder {
+	if p == nil || p.mode == PeopleDirsOff || IsLoopLog(*e) || e.Person != "" {
+		return nil
+	}
+	cat := strings.ToLower(strings.TrimSpace(e.Category))
+	if operatorsOwn[cat] {
+		return nil
+	}
+	sender := ""
+	if s := e.Source; !s.Operator && s.Person != "" {
+		sender, _ = p.reg.Owner(s.Channel, s.Account, s.Person)
+	}
+	was, placed := PathFor(*e, nil), *e
+	var found []Folder
+	if linkedOnly[cat] {
+		for _, t := range e.Tags {
+			if t = strings.TrimSpace(t); t == "" || genericTags[strings.ToLower(t)] || saysWhoOrWhere(t) {
+				continue
+			}
+			if id, ok := p.named(t, sender); ok {
+				if f, ok := p.reg.Folder(id); ok && !slices.ContainsFunc(found, func(x Folder) bool { return x.Slug == f.Slug }) {
+					found = append(found, f)
+				}
+			}
+		}
+		for _, f := range found {
+			placed.Tags = unionTags(placed.Tags, []string{PersonTag(f.Slug)})
+			if profile := PersonPath(f.Slug, PartProfile); !slices.Contains(placed.Related, profile) {
+				placed.Related = append(slices.Clone(placed.Related), profile)
+			}
+		}
+	} else {
+		subject := subjectTag(*e)
+		f, ok := p.resolve(*e, subject, sender)
+		if !ok {
+			if subject != "" && aboutPeople[cat] {
+				p.reg.Unresolved(subject, was, p.now())
+			}
+			return nil
+		}
+		found = []Folder{f}
+		placed.Tags = unionTags(placed.Tags, []string{PersonTag(f.Slug)})
+		placed.Person, placed.Part = f.Slug, partFor(*e)
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	if p.mode == PeopleDirsShadow {
+		p.log.Info("memory: people dir (shadow)", zap.String("path", was), zap.String("would", PathFor(placed, nil)),
+			zap.String("person", found[0].Slug), zap.Int("people", len(found)), zap.Bool("linked", linkedOnly[cat]))
+		return found
+	}
+	*e = placed
+	return found
+}
+
+// resolve is the one person a note is about: the person its subject names,
+// told apart by the chat it came from when the name alone does not; or, for a
+// note that names no subject, the person its person: tag or its chat is.
+func (p *peopleDirs) resolve(e MemoryEntry, subject, sender string) (Folder, bool) {
+	if subject != "" {
+		id, ok := p.named(subject, sender)
+		if !ok {
+			return Folder{}, false
+		}
+		return p.reg.Folder(id)
+	}
+	for _, t := range e.Tags {
+		if slug, ok := strings.CutPrefix(strings.TrimSpace(t), personPrefix); ok {
+			if f, ok := p.reg.BySlug(slug); ok {
+				return f, true
+			}
+		}
+	}
+	if sender != "" {
+		return p.reg.Folder(sender)
+	}
+	return Folder{}, false
+}
+
+// named is the one person a name names. A name of two people is nobody's,
+// unless one of them is who the note came from.
+func (p *peopleDirs) named(name, sender string) (string, bool) {
+	key := store.AliasKey(name)
+	for _, k := range slices.Compact([]string{key, bareName(key)}) {
+		ids := p.reg.Named(k)
+		switch {
+		case len(ids) == 1:
+			return ids[0], true
+		case len(ids) > 1 && sender != "" && slices.Contains(ids, sender):
+			return sender, true
+		case len(ids) > 1:
+			return "", false // never one of two by a guess
+		}
+	}
+	if sender == "" {
+		return "", false
+	}
+	// A name nobody has in full may still be the sender's first name, as said
+	// in their own chat: "Omar" in a chat with Omar Haddad.
+	f, ok := p.reg.Folder(sender)
+	if !ok {
+		return "", false
+	}
+	bare := bareName(key)
+	for _, n := range append([]string{f.Name}, f.Names...) {
+		if nk := store.AliasKey(n); nk == bare || strings.Fields(nk) != nil && strings.Fields(nk)[0] == bare {
+			return sender, true
+		}
+	}
+	return "", false
+}
+
+// subjectTag is the tag subjectOf files a note by, as written; empty when the
+// note has none and its body would name the file.
+func subjectTag(e MemoryEntry) string {
+	for _, t := range e.Tags {
+		t = strings.TrimSpace(t)
+		if t == "" || genericTags[strings.ToLower(t)] || saysWhoOrWhere(t) {
+			continue
+		}
+		if slugify(t) != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// partFor is the file of the folder a note goes to: the kind the extractor
+// gave, else what its own fields say.
+func partFor(e MemoryEntry) string {
+	if e.Part != "" {
+		return folderPart(e.Part)
+	}
+	for _, t := range e.Tags {
+		switch strings.ToLower(strings.TrimSpace(t)) {
+		case "nickname", "name", "role", "company", "phone", "email", "relation", "handle":
+			return PartProfile
+		case "rule", "rules":
+			return PartRules
+		case "personality", "trait", "style", "likes", "dislikes":
+			return PartPersonality
+		}
+	}
+	return PartFacts
+}
+
+// StoreRegister is the register of the directory of people in the store.
+type StoreRegister struct {
+	DB *store.Store
+	// Who, when set, is whose a login is as the directory of people tells
+	// (identity.People, which knows a WhatsApp number by its other ids too);
+	// without it the store's own handles answer.
+	Who func(channel, account, handle string) (string, bool)
+	Log *zap.Logger
+}
+
+func (r StoreRegister) fail(what string, err error) {
+	if r.Log != nil {
+		r.Log.Warn("memory: people dirs: "+what, zap.Error(err))
+	}
+}
+
+// Named is everybody whose full name or alias a name is.
+func (r StoreRegister) Named(name string) []string {
+	key := store.AliasKey(name)
+	if key == "" {
+		return nil
+	}
+	aliases, err := r.DB.PersonAliasKeys()
+	if err != nil {
+		r.fail("could not read aliases", err)
+		return nil
+	}
+	// An alias matches as said or without its honorifics: "Ravi bhai" is the
+	// "Ravi bhaiya" somebody was given as.
+	var ids []string
+	for k, of := range aliases {
+		if k == key || bareName(k) == key {
+			ids = append(ids, of...)
+		}
+	}
+	all, err := r.DB.ListPeople()
+	if err != nil {
+		r.fail("could not read people", err)
+		return nil
+	}
+	for _, p := range all {
+		if p.Role != "operator" && store.AliasKey(p.Name) == key {
+			ids = append(ids, p.ID)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// Owner is whose a login is.
+func (r StoreRegister) Owner(channel, account, handle string) (string, bool) {
+	if r.Who != nil {
+		return r.Who(channel, account, handle)
+	}
+	for _, acct := range slices.Compact([]string{account, ""}) {
+		h, ok, err := r.DB.HandleOwner(channel, acct, handle)
+		if err != nil {
+			r.fail("could not read handles", err)
+			return "", false
+		}
+		if ok {
+			return h.PersonID, true
+		}
+	}
+	return "", false
+}
+
+// Folder is a person's folder, given now when they may have one.
+func (r StoreRegister) Folder(id string) (Folder, bool) {
+	p, ok, err := r.DB.GetPerson(id)
+	if err != nil || !ok || p.Role == "operator" {
+		return Folder{}, false
+	}
+	slug, has, err := r.DB.PersonSlug(id)
+	if err != nil {
+		r.fail("could not read a folder", err)
+		return Folder{}, false
+	}
+	if !has {
+		handles, err := r.DB.PersonHandles(id)
+		if err != nil {
+			r.fail("could not read handles", err)
+			return Folder{}, false
+		}
+		full := len(strings.Fields(store.AliasKey(p.Name))) > 1
+		if !full && len(handles) == 0 {
+			return Folder{}, false // a first name alone makes no folder
+		}
+		base := p.Name
+		if store.AliasKey(base) == "" && len(handles) > 0 {
+			base = handles[0].ID
+		}
+		if slug, err = r.DB.GivePersonSlug(id, base); err != nil {
+			r.fail("could not give a folder", err)
+			return Folder{}, false
+		}
+	}
+	names, err := r.DB.PersonAliases(id)
+	if err != nil {
+		r.fail("could not read aliases", err)
+	}
+	return Folder{Slug: slug, Name: p.Name, Names: names, Companies: p.Companies}, true
+}
+
+// BySlug is whose folder a slug is.
+func (r StoreRegister) BySlug(slug string) (Folder, bool) {
+	p, ok, err := r.DB.PersonBySlug(slug)
+	if err != nil || !ok {
+		return Folder{}, false
+	}
+	return r.Folder(p.ID)
+}
+
+// Unresolved counts a name that is nobody's.
+func (r StoreRegister) Unresolved(name, path string, at time.Time) {
+	if err := r.DB.CountUnresolvedName(name, path, at); err != nil {
+		r.fail("could not count a name", err)
+	}
+}

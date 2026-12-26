@@ -852,3 +852,21 @@ func TestATickNearItsDeadlineLeavesTheRestForTheNext(t *testing.T) {
 		t.Fatalf("with time in hand: %d batches, err %v; want the chat read", res.Batches, err)
 	}
 }
+
+// The kind the model gives travels with the fact, for the file of a person's
+// folder it goes to.
+func TestTheKindOfAFactTravelsWithIt(t *testing.T) {
+	h := newHarness(t, Config{})
+	h.chat("111@s.whatsapp.net", "Omar Haddad", false,
+		msg("a", "111@s.whatsapp.net", "111@s.whatsapp.net", "never call me before 10, I don't pick up", t0, false))
+	h.ask.replies = []string{`{"ops":[{"op":"add","fact":"Omar Haddad does not take calls before 10:00.","subject":"omar haddad","category":"relationship","importance":"medium","kind":" Trait ","when":"2026-10-29"}]}`}
+	if _, err := h.s.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.mem.writes) != 1 || h.mem.writes[0].Part != "trait" {
+		t.Fatalf("%+v", h.mem.writes)
+	}
+	if !strings.Contains(h.ask.prompts[0], `"kind":"…"`) {
+		t.Error("the prompt does not ask for the kind")
+	}
+}

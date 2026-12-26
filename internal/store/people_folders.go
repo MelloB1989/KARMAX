@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
@@ -175,6 +176,88 @@ func (s *Store) strings(q string, args ...any) ([]string, error) {
 			return nil, err
 		}
 		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// UnresolvedName is a name memory was told about that is nobody's folder.
+type UnresolvedName struct {
+	Key, Name, LastPath string
+	Seen                int
+	LastAt              time.Time
+}
+
+// CountUnresolvedName records once more that a note named somebody memory
+// could not tell, and where the note went instead.
+func (s *Store) CountUnresolvedName(name, path string, at time.Time) error {
+	key := AliasKey(name)
+	if key == "" {
+		return nil
+	}
+	if err := s.ensurePeople(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`INSERT INTO person_unresolved (name_key, name, seen, last_path, last_at) VALUES (?, ?, 1, ?, ?)
+ON CONFLICT(name_key) DO UPDATE SET seen = person_unresolved.seen + 1, name = excluded.name, last_path = excluded.last_path, last_at = excluded.last_at`,
+		key, strings.TrimSpace(name), path, at.UTC())
+	return err
+}
+
+// UnresolvedNames returns the names counted, most seen first.
+func (s *Store) UnresolvedNames() ([]UnresolvedName, error) {
+	if err := s.ensurePeople(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT name_key, name, seen, last_path, last_at FROM person_unresolved ORDER BY seen DESC, name_key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UnresolvedName
+	for rows.Next() {
+		var u UnresolvedName
+		if err := rows.Scan(&u.Key, &u.Name, &u.Seen, &u.LastPath, &u.LastAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// ForgetUnresolvedName drops a name from the count, once it is decided.
+func (s *Store) ForgetUnresolvedName(name string) error {
+	if err := s.ensurePeople(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`DELETE FROM person_unresolved WHERE name_key = ?`, AliasKey(name))
+	return err
+}
+
+// PersonAliasKeys returns every alias as folded, with whose it is.
+func (s *Store) PersonAliasKeys() (map[string][]string, error) {
+	if err := s.ensurePeople(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT alias_key, person_id FROM person_aliases ORDER BY alias_key, person_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var k, id string
+		if err := rows.Scan(&k, &id); err != nil {
+			return nil, err
+		}
+		out[k] = append(out[k], id)
 	}
 	return out, rows.Err()
 }

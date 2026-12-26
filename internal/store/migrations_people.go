@@ -76,6 +76,15 @@ var peopleDDL = []string{
 		PRIMARY KEY (alias_key, person_id)
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_person_aliases_person ON person_aliases(person_id)`,
+	// Names memory was told about that are nobody's folder, for the operator
+	// to decide whose they are: one row a name, as AliasKey folds it.
+	`CREATE TABLE IF NOT EXISTS person_unresolved (
+		name_key  TEXT PRIMARY KEY,
+		name      TEXT NOT NULL,
+		seen      INTEGER NOT NULL DEFAULT 0,
+		last_path TEXT NOT NULL DEFAULT '',
+		last_at   DATETIME NOT NULL
+	)`,
 }
 
 var peopleReady sync.Map // *Store -> struct{}

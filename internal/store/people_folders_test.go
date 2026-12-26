@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestAliasKeyFoldsSpellingNotNames(t *testing.T) {
@@ -73,5 +74,25 @@ func TestAnAliasOfTwoPeopleIsBoth(t *testing.T) {
 	}
 	if got, _ := s.PersonAliases(a.ID); !slices.Equal(got, []string{"OH", "Omar bhai"}) {
 		t.Fatalf("%v", got)
+	}
+}
+
+func TestAnUnresolvedNameIsCounted(t *testing.T) {
+	s := newTestStore(t)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	for _, n := range []string{"Priya", "priya", "Raj"} {
+		if err := s.CountUnresolvedName(n, "facts/people/"+AliasKey(n)+".md", at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.UnresolvedNames()
+	if err != nil || len(got) != 2 || got[0].Key != "priya" || got[0].Seen != 2 || got[0].LastPath != "facts/people/priya.md" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if err := s.ForgetUnresolvedName("PRIYA"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.UnresolvedNames(); len(got) != 1 || got[0].Key != "raj" {
+		t.Fatalf("%+v", got)
 	}
 }

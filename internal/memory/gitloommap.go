@@ -223,12 +223,19 @@ func PathFor(e MemoryEntry, _ map[string]bool) string {
 		}
 		return fmt.Sprintf("facts/context/%s/%s.md", logSubject(e), when.Format("2006-01"))
 	}
+	subject := subjectOf(e)
+	if e.Person != "" {
+		subject = e.Person
+	}
 	if e.EndsApart && e.ExpiresAt != nil {
 		// GitLoom ends a document as a whole and only under incidents/, so
 		// what shares one must share its last day.
-		return fmt.Sprintf("%s/%s-until-%s.md", topicFor("task", EventTime(e)), subjectOf(e), e.ExpiresAt.UTC().Format("2006-01-02"))
+		return fmt.Sprintf("%s/%s-until-%s.md", topicFor("task", EventTime(e)), subject, e.ExpiresAt.UTC().Format("2006-01-02"))
 	}
-	return fmt.Sprintf("%s/%s.md", topicFor(e.Category, EventTime(e)), subjectOf(e))
+	if e.Person != "" && !strings.HasPrefix(topicFor(e.Category, EventTime(e)), "incidents/") {
+		return PersonPath(e.Person, e.Part)
+	}
+	return fmt.Sprintf("%s/%s.md", topicFor(e.Category, EventTime(e)), subject)
 }
 
 // CategoryLog is a loop's record of what it did, as opposed to a fact about
