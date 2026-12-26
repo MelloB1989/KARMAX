@@ -30,6 +30,11 @@ type Store struct {
 	log *zap.Logger
 	mu  gate
 
+	// readOnly is a store OpenReadOnly opened: nothing is brought up to date.
+	readOnly bool
+
+	unresolvedLimit int // instead of the constant, when set
+
 	// cache holds the translated form of each statement. Translation is pure
 	// text work on a fixed set of literals, so it is done once per statement
 	// rather than once per call.

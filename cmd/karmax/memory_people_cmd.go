@@ -99,6 +99,9 @@ func personNamed(s *store.Store, name string) (store.Person, error) {
 		return store.Person{}, fmt.Errorf("%w: nobody is called %q", store.ErrNoPerson, name)
 	case 1:
 		p, _, err := s.GetPerson(ids[0])
+		if _, similar, serr := s.PersonBySimilarName(name); err == nil && serr == nil && similar {
+			fmt.Fprintf(os.Stderr, "similar name: nobody is called %q; taken as %s (%s)\n", name, orDash(p.Name, "-"), p.ID)
+		}
 		return p, err
 	}
 	return store.Person{}, fmt.Errorf("%q is %d people (%s): give an id", name, len(ids), strings.Join(ids, ", "))

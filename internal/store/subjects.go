@@ -59,6 +59,41 @@ func (s *Store) GiveSubjectSlug(typ, id, base string) (string, error) {
 	return s.slugFrom(typ, id, base, true)
 }
 
+// MakeSubject makes a subject with a slug named from base and its names, all of
+// it or nothing, and reports whether it did: one that has a slug is left as it
+// is. Names without a letter or digit are left out.
+func (s *Store) MakeSubject(typ, id, base string, names ...string) (bool, error) {
+	if err := checkSubject(typ, id); err != nil {
+		return false, err
+	}
+	if _, has, err := s.subjectSlug(typ, id); err != nil || has {
+		return false, err
+	}
+	defer s.subjectsChanged()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := slugIn(tx, typ, id, base, true); err != nil {
+		return false, err
+	}
+	for _, n := range names {
+		if AliasKey(n) == "" {
+			continue
+		}
+		if _, err := tx.Exec(insertAlias, typ, id, AliasKey(n), strings.TrimSpace(n)); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // AddSubjectAlias records a name a subject goes by. Its slug is no name: what
 // it is called is recorded here too.
 func (s *Store) AddSubjectAlias(typ, id, alias string) error {

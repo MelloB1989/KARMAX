@@ -35,9 +35,41 @@ func peopleCmd() *cobra.Command {
 	return cmd
 }
 
-// withStore runs a command's work with the store open.
+// openStoreToRead opens the store so that nothing can be written to it. Only an
+// SQLite database can be; another is opened as openStore does.
+func openStoreToRead() (*store.Store, error) {
+	cfg, err := config.Load(findConfig())
+	if err != nil {
+		return nil, err
+	}
+	dsn := cfg.DatabaseDSN()
+	if target, err := store.ParseDSN(dsn); err != nil {
+		return nil, err
+	} else if target.Kind != store.SQLite {
+		return openStore()
+	}
+	return store.OpenReadOnly(dsn, zap.NewNop())
+}
+
+// withStoreToRead runs the work of a command that only reads.
+func withStoreToRead(fn func(cmd *cobra.Command, s *store.Store, args []string) error) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		s, err := openStoreToRead()
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		return fn(cmd, s, args)
+	}
+}
+
+// withStore runs a command's work with the store open: only to read, for a
+// command that has --apply and was not given it.
 func withStore(fn func(cmd *cobra.Command, s *store.Store, args []string) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
+		if f := cmd.Flags().Lookup("apply"); f != nil && f.Value.String() != "true" {
+			return withStoreToRead(fn)(cmd, args)
+		}
 		s, err := openStore()
 		if err != nil {
 			return err

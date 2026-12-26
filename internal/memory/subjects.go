@@ -44,6 +44,7 @@ type subjectTable struct {
 	folders       map[string]Folder    // of those who have one, by id
 	slugs         map[string]string    // whose folder a slug is
 	operator      map[string]bool      // the operator's names, folded
+	theirs        map[string]bool      // the operator's ids
 	subjects      map[[2]string]string // slug by type and folded name; "" when it names two
 
 	mu     sync.Mutex
@@ -98,6 +99,7 @@ func (r *StoreSubjects) load() (*subjectTable, error) {
 	}
 	operator := append([]string{"operator", "the operator"}, r.Operator...)
 	byID, theirs := map[string]store.Person{}, map[string]bool{}
+	t.theirs = theirs
 	for _, p := range people {
 		byID[p.ID] = p
 		if k := store.AliasKey(p.Name); k != "" {
@@ -225,7 +227,9 @@ func (r *StoreSubjects) Slug(typ, name string) (string, bool) {
 // Person is the person a note is about: the operator, or whose folder it
 // would go to. A note that names nobody is about who wrote it only where place
 // would file it with them, and about the operator when they say of themselves
-// what they prefer.
+// what they prefer. What somebody else calls "the operator" may run a crane;
+// and in the chat of somebody the directory does not know, a name of one word
+// may be their own, or that of anybody they know, and names nobody.
 func (r *StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
 	t := r.names()
 	if t == nil {
@@ -241,8 +245,14 @@ func (r *StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
 		}
 	}
 	p := &peopleDirs{reg: t} // not on: folders are worked out, never given
-	f, ok := p.resolve(e, name, p.sender(e.Source))
-	if key := store.AliasKey(name); t.operator[key] || t.operator[bareName(key)] {
+	key, sender := store.AliasKey(name), p.sender(e.Source)
+	if bare := bareName(key); key != "" && e.Source.Person != "" && !e.Source.Operator && !t.theirs[sender] {
+		if bare == "operator" || bare == "the operator" || sender == "" && !strings.Contains(bare, " ") {
+			return "", false
+		}
+	}
+	f, ok := p.resolve(e, name, sender)
+	if t.operator[key] || t.operator[bareName(key)] {
 		// Somebody else of the same name, or first name, and it names neither.
 		return store.OperatorSlug, !ok && len(t.Named(key)) == 0 && !firstNameOfOthers(t.others, key, "")
 	}
@@ -374,20 +384,11 @@ func (r *StoreSubjects) seed(ctx context.Context, made *int, typ, id, base strin
 	if err := ctx.Err(); err != nil || store.AliasKey(base) == "" {
 		return err
 	}
-	if _, has, err := r.DB.SubjectSlug(typ, id); err != nil || has {
-		return err
+	// Slug and names in one go: a pass cut off between them would leave a
+	// subject no name finds, which looks like one whose names were taken away.
+	did, err := r.DB.MakeSubject(typ, id, base, names...)
+	if did {
+		*made++
 	}
-	if _, err := r.DB.GiveSubjectSlug(typ, id, base); err != nil {
-		return err
-	}
-	*made++
-	for _, n := range names {
-		if store.AliasKey(n) == "" {
-			continue
-		}
-		if err := r.DB.AddSubjectAlias(typ, id, n); err != nil {
-			return err
-		}
-	}
-	return nil
+	return err
 }

@@ -45,7 +45,7 @@ func checkSubjectType(typ string) error {
 func memorySubjectsListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use: "list [type]", Short: "Every subject, with its id and names", Args: cobra.MaximumNArgs(1),
-		RunE: withStore(func(cmd *cobra.Command, s *store.Store, args []string) error {
+		RunE: withStoreToRead(func(cmd *cobra.Command, s *store.Store, args []string) error {
 			all, err := s.Subjects()
 			if err != nil {
 				return err
@@ -68,7 +68,7 @@ func memorySubjectsListCmd() *cobra.Command {
 func memorySubjectsUnresolvedCmd() *cobra.Command {
 	return &cobra.Command{
 		Use: "unresolved", Short: "Names facts were about that are no known subject, most seen first", Args: cobra.NoArgs,
-		RunE: withStore(func(cmd *cobra.Command, s *store.Store, _ []string) error {
+		RunE: withStoreToRead(func(cmd *cobra.Command, s *store.Store, _ []string) error {
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 			fmt.Fprintln(w, "TYPE\tNAME\tSEEN\tLAST\tFILED AT")
 			for _, typ := range append([]string{store.SubjectPerson}, subjectTypes...) {

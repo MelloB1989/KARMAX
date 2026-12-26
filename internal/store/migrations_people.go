@@ -1,6 +1,8 @@
 package store
 
 import (
+	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -122,10 +124,38 @@ var peopleDDL = []string{
 
 var peopleReady sync.Map // *Store -> struct{}
 
+var peopleTable = regexp.MustCompile(`^CREATE TABLE IF NOT EXISTS (\w+)`)
+
+// hasPeople reports, as ErrOldSchema, a database without the people tables.
+func (s *Store) hasPeople() error {
+	have, err := columnsOf(s.db)
+	if err != nil {
+		return err
+	}
+	tables := map[string]bool{}
+	for c := range have {
+		table, _, _ := strings.Cut(c, ".")
+		tables[table] = true
+	}
+	for _, stmt := range peopleDDL {
+		if m := peopleTable.FindStringSubmatch(stmt); m != nil && !tables[m[1]] {
+			return fmt.Errorf("%w: it has no table %s yet. It was not changed. The first command that writes people or subjects makes it", ErrOldSchema, m[1])
+		}
+	}
+	return nil
+}
+
 // ensurePeople creates the people tables if they are not there yet, and brings
 // the keys in them up to date. The caller does not hold s.mu.
 func (s *Store) ensurePeople() error {
 	if _, ok := peopleReady.Load(s); ok {
+		return nil
+	}
+	if s.readOnly { // keys an older KARMAX stored are read past: see byAlias
+		if err := s.hasPeople(); err != nil {
+			return err
+		}
+		peopleReady.Store(s, struct{}{})
 		return nil
 	}
 	sch := buildSchema(peopleDDL)
