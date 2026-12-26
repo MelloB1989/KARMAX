@@ -59,6 +59,11 @@ func (m *Manager) Move(ctx context.Context, from, to string, only []string) (Mov
 	if remote == nil || out == nil {
 		return Moved{}, errors.New("memory: a move needs GitLoom and the outbox (KARMAX_MEMORY_OUTBOX)")
 	}
+	// A move to a path makes it a place of its own again, whatever it was
+	// moved to before: an undo writes to it, not to where it pointed.
+	if err := m.db.DropMemoryPathAlias(to); err != nil {
+		return Moved{}, err
+	}
 	src, err := remote.load(ctx, from)
 	if err != nil {
 		return Moved{}, err

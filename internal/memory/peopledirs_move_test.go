@@ -108,6 +108,9 @@ func TestAMoveResumesAndUndoesOnlyWhatMoved(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if back, _ := r.db.MovedMemoryPath(old); back != old {
+		t.Fatalf("after the undo %s reads %s", old, back)
+	}
 	docs := r.docs()
 	if !strings.Contains(docs[old], "heads delivery") || strings.Contains(docs[to], "heads delivery") || !strings.Contains(docs[to], "Contoso before") {
 		t.Fatalf("old %q new %q", docs[old], docs[to])

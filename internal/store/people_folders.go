@@ -396,3 +396,15 @@ func (s *Store) SetMoveState(plan string, line int, state string, at time.Time) 
 ON CONFLICT(plan, line) DO UPDATE SET state = excluded.state, moved_at = excluded.moved_at`, plan, line, state, at.UTC())
 	return err
 }
+
+// DropMemoryPathAlias has a path read itself again: a move back to it, or an
+// undo.
+func (s *Store) DropMemoryPathAlias(path string) error {
+	if err := s.ensurePeople(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`DELETE FROM memory_path_aliases WHERE old_path = ?`, path)
+	return err
+}
