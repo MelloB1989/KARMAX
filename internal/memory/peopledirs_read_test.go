@@ -11,7 +11,7 @@ import (
 func (r *peopleRig) pages(who Asker, text string) map[string]string {
 	r.t.Helper()
 	out := map[string]string{}
-	for _, p := range r.m.PersonPages(context.Background(), who, text) {
+	for _, p := range r.m.As(who).PersonPages(context.Background(), text) {
 		out[p.Entry.ID] = p.Entry.Content
 	}
 	return out
@@ -96,7 +96,44 @@ func TestPagesAreSmallAndOnlyWhenOn(t *testing.T) {
 	}
 	r := newPeopleRig(t, PeopleDirsShadow)
 	r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
-	if got := r.m.PersonPages(context.Background(), TheOperator, "Omar Haddad"); got != nil {
+	if got := r.m.As(TheOperator).PersonPages(context.Background(), "Omar Haddad"); got != nil {
 		t.Fatalf("%v", got)
+	}
+}
+
+// One page, asked in a group: only what was said in that group shows, and no
+// rules; a fact told to one company does not cross to a member of another.
+func TestAPageInAGroupAndAcrossCompanies(t *testing.T) {
+	r := readRig(t)
+	group := ChatSource("whatsapp", "", "team@g.us", "15550002222@s.whatsapp.net", "g1", time.Now())
+	said := about("Omar Haddad", "Omar Haddad runs the Friday standup.")
+	said.Part, said.Source = KindProfile, group
+	r.save(said)
+	contoso := about("Omar Haddad", "Omar Haddad is the Contoso escalation contact.")
+	contoso.Part, contoso.Source = KindProfile, Source{Channel: "slack", Audience: AudienceBoundary, Boundary: "contoso"}
+	r.save(contoso)
+	fabrikam := about("Omar Haddad", "Omar Haddad signs Fabrikam purchase orders.")
+	fabrikam.Part, fabrikam.Source = KindProfile, Source{Channel: "slack", Audience: AudienceBoundary, Boundary: "fabrikam"}
+	r.save(fabrikam)
+
+	inGroup := r.pages(group.Asker(), "is Omar Haddad joining?")
+	p := inGroup["facts/people/omar-haddad/profile.md"]
+	if _, ok := inGroup["facts/people/omar-haddad/rules.md"]; ok || !strings.Contains(p, "Friday standup") ||
+		strings.Contains(p, "heads delivery") || strings.Contains(p, "goes by") || strings.Contains(p, "Contoso escalation") {
+		t.Fatalf("in the group: %v", inGroup)
+	}
+
+	member := Source{Channel: "slack", Chat: "D1", Person: "U1", Conversation: "slack:D1", Audience: "slack:D1", Boundary: "contoso", Direct: true}
+	at := r.pages(member.Asker(), "who is Omar Haddad?")
+	p = at["facts/people/omar-haddad/profile.md"]
+	if !strings.Contains(p, "Contoso escalation") || strings.Contains(p, "Fabrikam purchase") || strings.Contains(p, "Friday standup") {
+		t.Fatalf("a Contoso member: %v", at)
+	}
+	// The operator reads it all.
+	all := r.pages(TheOperator, "Omar Haddad")["facts/people/omar-haddad/profile.md"]
+	for _, s := range []string{"heads delivery", "goes by", "Friday standup", "Contoso escalation", "Fabrikam purchase"} {
+		if !strings.Contains(all, s) {
+			t.Errorf("the operator does not read %q", s)
+		}
 	}
 }

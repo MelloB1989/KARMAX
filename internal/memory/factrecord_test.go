@@ -1,8 +1,13 @@
 package memory
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/MelloB1989/karmax/internal/store"
 )
 
 // fakeSubjects is a register of slugs by type and name.
@@ -111,6 +116,24 @@ func TestFactCheckFromEnv(t *testing.T) {
 		t.Setenv("KARMAX_MEMORY_FACTCHECK", v)
 		if got := FactCheckFromEnv(); got != want {
 			t.Errorf("KARMAX_MEMORY_FACTCHECK=%q: %v, want %v", v, got, want)
+		}
+	}
+}
+
+// on runs as shadow until the check decides: GitLoom's check is asked beside
+// each save either way, and off asks nothing.
+func TestFactCheckOnRunsAsShadow(t *testing.T) {
+	for v, asks := range map[string]bool{"": false, "shadow": true, "on": true} {
+		t.Setenv("KARMAX_MEMORY_FACTCHECK", v)
+		db, err := store.New(filepath.Join(t.TempDir(), "k.db"), zap.NewNop())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		m := NewManager("a", "ns", t.TempDir(), db, zap.NewNop())
+		m.UseGitLoom(GitLoomConfig{APIKey: "k", BaseURL: "http://192.0.2.1", Namespace: "ns"})
+		if got := m.factShadow != nil; got != asks {
+			t.Errorf("KARMAX_MEMORY_FACTCHECK=%q: the check is asked %v, want %v", v, got, asks)
 		}
 	}
 }

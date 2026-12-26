@@ -206,7 +206,9 @@ func memoryPeopleUnresolvedCmd() *cobra.Command {
 
 // moveLine is one line of a plan of moves: a document or one section of it,
 // and the person's file it goes to. To and Facts are an undo file's: the
-// place a move came from, and the facts it took.
+// place a move came from, and the facts it took. A line moves only when it
+// says "sure": true; one without it is held back like "sure": false, so a
+// line nobody vouched for never moves.
 type moveLine struct {
 	From    string   `json:"from"`
 	Section string   `json:"section,omitempty"`
@@ -215,7 +217,7 @@ type moveLine struct {
 	To      string   `json:"to,omitempty"`
 	Facts   []string `json:"facts,omitempty"`
 	Pending string   `json:"pending,omitempty"`
-	Sure    *bool    `json:"sure,omitempty"`
+	Sure    bool     `json:"sure"`
 }
 
 // handle is what the line moves.
@@ -227,7 +229,7 @@ func (l moveLine) handle() string {
 }
 
 // held is a line the plan itself holds back: an open question, or a guess.
-func (l moveLine) held() bool { return l.Pending != "" || l.Sure != nil && !*l.Sure }
+func (l moveLine) held() bool { return l.Pending != "" || !l.Sure }
 
 var incidentRe = regexp.MustCompile(`^incidents/\d{4}/\d{2}/([a-z0-9-]+?)(-until-\d{4}-\d{2}-\d{2})?\.md$`)
 
@@ -273,7 +275,7 @@ func readPlan(path string, s *store.Store) (planned, error) {
 		if l.Pending != "" {
 			p.pending++
 		}
-		if l.Sure != nil && !*l.Sure {
+		if !l.Sure {
 			p.unsure++
 		}
 		to, why := l.target(s)
@@ -362,7 +364,7 @@ func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo io.
 			return counts, fmt.Errorf("line %d: %w", n, err)
 		}
 		if state == "" && len(got.Facts) > 0 {
-			back := moveLine{From: to, Person: l.Person, To: l.From, Facts: got.Facts}
+			back := moveLine{From: to, Person: l.Person, To: l.From, Facts: got.Facts, Sure: true}
 			if err := enc.Encode(back); err != nil {
 				return counts, err
 			}
@@ -383,7 +385,7 @@ func memoryPeopleMoveCmd() *cobra.Command {
 		Short: "Check a plan of moves into people's folders, and with --apply, move",
 		Long: "Each line of the plan is a JSON object: from (a document's path), section (optional), person (a folder),\n" +
 			"file (profile, personality, rules, facts, decisions, history, or incidents/yyyy/mm/<person>.md).\n" +
-			"A line with \"pending\" or with \"sure\": false is counted and never moved.\n" +
+			"A line moves only with \"sure\": true and no \"pending\"; any other is counted and never moved.\n" +
 			"Without --apply nothing is written. With it, each move goes through the outbox, the new place first;\n" +
 			"the old place is removed once the store shows the new one, so run it again until all are done.\n" +
 			"What undoes each move is added to the undo file, itself a plan.",

@@ -1896,8 +1896,10 @@ func (a *Agent) repliesSince(target string, since time.Time, older map[string]bo
 }
 
 // answeredSince is repliedSince for lane turn b: a send on record as another
-// turn's is that turn's answer, not b's. A send nobody has on record (a shell
-// command, a delegated session) still counts.
+// turn's is that turn's answer, not b's. A send no turn made still counts: one
+// nobody has on record (a shell command), and one on record as nobody's turn
+// (a delegated session sending through KARMAX), so the chat does not hear the
+// answer twice.
 func (a *Agent) answeredSince(b *turnBatch, target string, since time.Time, older map[string]bool) bool {
 	return len(a.repliesOf(b, target, since, older)) > 0
 }
@@ -1958,7 +1960,9 @@ func (a *Agent) othersSent(b *turnBatch, chat string, since time.Time) map[strin
 	}
 	theirs := map[string]int{}
 	for _, s := range others {
-		if s.Chat == chat {
+		// Nobody's send is on record only so that no turn takes it for its
+		// own; it is no other turn's answer either.
+		if s.Chat == chat && s.BatchID != nobodysTurn {
 			theirs[s.Content]++
 		}
 	}

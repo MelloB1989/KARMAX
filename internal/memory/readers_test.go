@@ -41,6 +41,7 @@ var unmarkedReads = map[string]string{
 	"Reader.Closed":               "yes or no, whether this reader is kept from anything",
 	"Manager.SaveHowto":           "what became of a write",
 	"Manager.HeldHowtos":          "what waits for the operator's yes and is no memory yet, word for word",
+	"Manager.Move":                "the operator's own command (karmax memory people move): it moves facts word for word, and hands back the facts it moved for the undo file",
 	"Manager.HowtoNote":           "a how-to has no marks: a changed step takes the old one's place (TestAReplacedStepIsNotShown), and what only a fact contradicts is shown under a line that says to check it (TestAFactDoesNotMarkAHowto)",
 	"Manager.ShowHowto":           "the same document for the operator, who asked for it by its name; without that line",
 	"Manager.Export":              "a copy of the local rows for the operator, word for word",
@@ -108,6 +109,11 @@ var remoteReads = map[string]probe{
 			}
 		}
 		return shownOf(all, nil, entryText)
+	},
+	"Reader.PersonPages": func(ctx context.Context, m *Manager, handles []string) (string, error) {
+		// What PersonPages reads once it knows whose folders: the pages
+		// themselves, as the operator may see them.
+		return shownOf(plainOf(m).pages(ctx, handles), nil, hitText)
 	},
 	"Reader.Graph": func(ctx context.Context, m *Manager, _ []string) (string, error) {
 		g, err := plainOf(m).Graph(ctx, 5)

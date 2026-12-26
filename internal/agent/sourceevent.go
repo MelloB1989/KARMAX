@@ -168,7 +168,7 @@ func (a *Agent) buildPeopleContext(ctx context.Context, evt bus.Event) string {
 		return ""
 	}
 	content, _ := evt.Payload["content"].(string)
-	pages := a.memory.PersonPages(ctx, memory.AskerFrom(ctx), content)
+	pages := a.memory.As(memory.AskerFrom(ctx)).PersonPages(ctx, content)
 	if len(pages) == 0 {
 		return ""
 	}

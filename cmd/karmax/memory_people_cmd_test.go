@@ -48,27 +48,28 @@ func writePlan(t *testing.T, lines ...string) string {
 func TestAPlanIsCheckedLineByLine(t *testing.T) {
 	s := planStore(t)
 	p, err := readPlan(writePlan(t,
-		`{"from":"facts/people/omar.md","person":"omar-haddad","file":"profile"}`,
-		`{"from":"facts/people/omar.md","section":"2026-01-01-tea","person":"omar-haddad","file":"trait"}`,
-		`{"from":"incidents/2026/11/omar.md","person":"omar-haddad","file":"incidents/2026/11/omar-haddad.md"}`,
-		`{"from":"facts/people/priya.md","person":"priya-raman","file":"facts","pending":"Q3"}`,
+		`{"from":"facts/people/omar.md","person":"omar-haddad","file":"profile","sure":true}`,
+		`{"from":"facts/people/omar.md","section":"2026-01-01-tea","person":"omar-haddad","file":"trait","sure":true}`,
+		`{"from":"incidents/2026/11/omar.md","person":"omar-haddad","file":"incidents/2026/11/omar-haddad.md","sure":true}`,
+		`{"from":"facts/people/priya.md","person":"priya-raman","file":"facts","pending":"Q3","sure":true}`,
 		`{"from":"facts/people/pr.md","person":"priya-raman","file":"facts","sure":false}`,
-		`{"from":"facts/people/omar.md","person":"omar-haddad","file":"rules"}`,
-		`{"from":"facts/people/x.md","person":"nobody","file":"facts"}`,
-		`{"from":"facts/people/y.md","person":"omar-haddad","file":"diary"}`,
-		`{"from":"incidents/2026/11/y.md","person":"omar-haddad","file":"incidents/2026/11/priya-raman.md"}`,
+		`{"from":"facts/people/ps.md","person":"priya-raman","file":"facts"}`,
+		`{"from":"facts/people/omar.md","person":"omar-haddad","file":"rules","sure":true}`,
+		`{"from":"facts/people/x.md","person":"nobody","file":"facts","sure":true}`,
+		`{"from":"facts/people/y.md","person":"omar-haddad","file":"diary","sure":true}`,
+		`{"from":"incidents/2026/11/y.md","person":"omar-haddad","file":"incidents/2026/11/priya-raman.md","sure":true}`,
 		`{"from":"facts/people/z.md","person":"omar-haddad","file":"facts","colour":"red"}`,
 	), s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.pending != 1 || p.unsure != 1 || p.incident != 1 || len(p.bad) != 5 {
+	if p.pending != 1 || p.unsure != 2 || p.incident != 1 || len(p.bad) != 5 {
 		t.Fatalf("pending %d unsure %d incidents %d bad %v", p.pending, p.unsure, p.incident, p.bad)
 	}
 	if p.targets[0] != "facts/people/omar-haddad/profile.md" || p.targets[1] != "facts/people/omar-haddad/personality.md" {
 		t.Fatalf("%v", p.targets)
 	}
-	for i, want := range []string{"line 6: facts/people/omar.md is moved by line 1", "line 7: no person", "line 8: file \"diary\"", "line 9: incidents/2026/11/priya-raman.md is not omar-haddad's", "line 10: not a plan line"} {
+	for i, want := range []string{"line 7: facts/people/omar.md is moved by line 1", "line 8: no person", "line 9: file \"diary\"", "line 10: incidents/2026/11/priya-raman.md is not omar-haddad's", "line 11: not a plan line"} {
 		if !strings.HasPrefix(p.bad[i], want) {
 			t.Errorf("%q, want %q", p.bad[i], want)
 		}
@@ -94,9 +95,10 @@ func (f *fakeMover) Move(_ context.Context, from, to string, only []string) (mem
 func TestAnApplyResumesAndWritesTheUndoOnce(t *testing.T) {
 	s := planStore(t)
 	p, err := readPlan(writePlan(t,
-		`{"from":"facts/people/omar.md","person":"omar-haddad","file":"profile"}`,
-		`{"from":"facts/people/priya.md","person":"priya-raman","file":"facts","pending":"Q3"}`,
-		`{"from":"facts/people/omar-h.md","section":"s1","person":"omar-haddad","file":"rules"}`,
+		`{"from":"facts/people/omar.md","person":"omar-haddad","file":"profile","sure":true}`,
+		`{"from":"facts/people/priya.md","person":"priya-raman","file":"facts","pending":"Q3","sure":true}`,
+		`{"from":"facts/people/omar-h.md","section":"s1","person":"omar-haddad","file":"rules","sure":true}`,
+		`{"from":"facts/people/raj.md","person":"priya-raman","file":"facts"}`,
 	), s)
 	if err != nil || len(p.bad) != 0 {
 		t.Fatal(err, p.bad)
@@ -113,6 +115,9 @@ func TestAnApplyResumesAndWritesTheUndoOnce(t *testing.T) {
 	}
 	if m.calls["facts/people/priya.md"] != 0 {
 		t.Fatal("a pending line moved")
+	}
+	if m.calls["facts/people/raj.md"] != 0 {
+		t.Fatal("a line nobody said was sure moved")
 	}
 	if m.calls["facts/people/omar.md"] != 3 {
 		t.Fatalf("a done line was moved again: %v", m.calls)

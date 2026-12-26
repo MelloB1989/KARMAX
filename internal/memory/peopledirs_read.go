@@ -23,10 +23,9 @@ const (
 // person of the chat it came from, then each person the text names by full
 // name or by an alias only they have. For each, their profile.md and, only
 // for a turn that acts for the operator, their rules.md: never for the person
-// themselves or anybody else. Every section passes the same audience and
-// company checks as anything Recall finds. Nothing unless
-// KARMAX_MEMORY_PEOPLE_DIRS is on.
-func (m *Manager) PersonPages(ctx context.Context, who Asker, text string) []SearchResult {
+// themselves or anybody else. Nothing unless KARMAX_MEMORY_PEOPLE_DIRS is on.
+func (r Reader) PersonPages(ctx context.Context, text string) []SearchResult {
+	m, who := r.m, r.who
 	p := m.peopleDirs()
 	if p == nil || p.mode != PeopleDirsOn {
 		return nil
@@ -45,46 +44,67 @@ func (m *Manager) PersonPages(ctx context.Context, who Asker, text string) []Sea
 	for _, id := range peopleNamedIn(text, p.reg.Names()) {
 		add(p.reg.Known(id))
 	}
-	var found []SearchResult
+	var paths []string
 	for _, slug := range slugs {
-		parts := []struct {
-			part string
-			cap  int
-		}{{PartProfile, profileCap}}
+		paths = append(paths, PersonPath(slug, PartProfile))
 		if who.Operator {
-			parts = append(parts, struct {
-				part string
-				cap  int
-			}{PartRules, rulesCap})
+			paths = append(paths, PersonPath(slug, PartRules))
 		}
-		for _, x := range parts {
-			e, err := m.load(ctx, PersonPath(slug, x.part))
+	}
+	return r.pages(ctx, paths)
+}
+
+// pages reads documents of people's folders as a reader may see them: the
+// rules every list goes through (listed: audience, boundary, others' how-tos,
+// the facts' own rules and their marks), each fact by itself, and that with
+// the strict rule for anybody but the operator, whatever KARMAX_MEMORY_SCOPES
+// says, since a page is put before a turn unasked. A rules.md is the
+// operator's alone. What is withheld is gone before a page is cut to size, so
+// neither its size nor what is left shows it.
+func (r Reader) pages(ctx context.Context, paths []string) []SearchResult {
+	paths = slices.DeleteFunc(slices.Clone(paths), func(p string) bool {
+		_, part, _ := PersonOfPath(p)
+		return part == PartRules && !r.who.Operator
+	})
+	if len(paths) == 0 {
+		return nil
+	}
+	strict := r
+	if !r.who.Operator {
+		strict.who.Strict = true
+	}
+	kept, err := strict.listed(ctx, "people pages", func() ([]MemoryEntry, error) {
+		var out []MemoryEntry
+		for _, path := range paths {
+			e, err := r.m.load(ctx, path)
 			if err != nil {
-				m.log.Debug("memory: could not read a person's page", zap.String("person", slug), zap.Error(err))
+				r.m.log.Debug("memory: could not read a person's page", zap.String("path", path), zap.Error(err))
 				continue
 			}
-			if e == nil || strings.TrimSpace(e.Content) == "" {
-				continue
+			if e != nil && strings.TrimSpace(e.Content) != "" {
+				out = append(out, *e)
 			}
-			found = append(found, SearchResult{Entry: *e, Score: 1})
 		}
-	}
-	if len(found) == 0 {
-		return nil
-	}
-	kept, _, err := m.allowed(ctx, found, who)
+		return out, nil
+	})
 	if err != nil {
-		m.log.Warn("memory: could not check who may see a person's pages", zap.Error(err))
+		r.m.log.Warn("memory: could not check who may see a person's pages", zap.Error(err))
 		return nil
 	}
-	for i, r := range kept {
+	var out []SearchResult
+	for _, e := range kept {
 		limit := profileCap
-		if _, part, _ := PersonOfPath(r.Entry.ID); part == PartRules {
+		if _, part, _ := PersonOfPath(e.ID); part == PartRules {
+			if !r.who.Operator {
+				continue
+			}
 			limit = rulesCap
 		}
-		kept[i].Entry.Content = capSections(WithoutFactMeta(r.Entry.Content), limit)
+		if e.Content = capSections(WithoutFactMeta(e.Content), limit); strings.TrimSpace(e.Content) != "" {
+			out = append(out, SearchResult{Entry: e, Score: 1})
+		}
 	}
-	return kept
+	return out
 }
 
 // peopleNamedIn is everybody text names by a whole name or alias that is theirs
