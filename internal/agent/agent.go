@@ -1570,7 +1570,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// If the session finishes this turn after the call gives up on it,
 		// the rest comes back to this conversation (latereply.go).
 		var answered atomic.Bool
-		late := a.lateReplyIn(in, answered.Load, a.lateReplyOf(in.batch, evt, turnStart, userPrompt, answered.Load, before))
+		late := a.lateReplyIn(in, a.lateReplyOf(in.batch, evt, turnStart, userPrompt, answered.Load, before))
 		if req != nil {
 			// The rest of a turn a task took over belongs to the task.
 			late = a.requestLate(req, late)
@@ -1706,36 +1706,48 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// originating chat so the operator isn't ghosted. KARMAX decided what to
 		// do during the turn (its own tools and/or claude_code.call); this only
 		// ensures its answer reaches the chat.
-		// In a lane the operator's own message is answered only by something in
-		// their chat: a send to another one does not stand for it.
-		owes := in.batch != nil && !in.batch.reading && a.owedAnswer(evt)
-		if owes && a.heardFrom(in.batch, evt, turnStart, before) {
-			owes, sentViaComms = false, true
-		}
-		if evt.Kind == bus.EventCommsMessage && a.commsSend != nil && (owes || !sentViaComms) {
-			karmaxChannelID, _ := evt.Payload["karmax_channel_id"].(string)
-			target, _ := evt.Payload["channel_id"].(string)
-			// Last word on whether the chat was already answered: the store sees
-			// every outbound whatever produced it — a tool call, a harness shell
-			// command, a delegated session. Reading the turn's tool names alone
-			// missed the shell ones and sent the model's narration of a reply as
-			// a second message right behind the reply itself.
-			alreadyAnswered := a.repliedSince(target, turnStart, before)
-			if alreadyAnswered {
-				a.log.Info("chat already answered this turn; withholding the final text",
-					zap.String("target", target), zap.Int("len", len(response)))
+		func() {
+			if !a.laneSet().takeWord(in.batch, false, strings.TrimSpace(response)) {
+				// Its session's late answer is the turn's. What this sent is
+				// still reported.
+				a.deliverTurnReport(bus.Event{Kind: bus.EventHarnessBackgroundTurn, AgentID: a.def.ID}, turnStart, "", in.older)
+				return
 			}
-			reply := strings.TrimSpace(response)
-			if karmaxChannelID != "" && reply != "" && !alreadyAnswered {
-				a.answerFrom(context.WithoutCancel(turnCtx), in.batch, karmaxChannelID, target, reply)
-			} else if owes && reply == "" && !alreadyAnswered {
-				a.laneSet().noAnswer(in.batch, toolCalls)
+			defer a.laneSet().spoken(in.batch)
+			// In a lane the operator's own message is answered only by something in
+			// their chat: a send to another one does not stand for it.
+			owes := in.batch != nil && !in.batch.reading && a.owedAnswer(evt)
+			if in.batch != nil && evt.Kind == bus.EventCommsMessage && a.heardFrom(in.batch, evt, turnStart, before) {
+				a.laneSet().heard(in.batch)
+				if owes {
+					owes, sentViaComms = false, true
+				}
 			}
-		}
+			if evt.Kind == bus.EventCommsMessage && a.commsSend != nil && (owes || !sentViaComms) {
+				karmaxChannelID, _ := evt.Payload["karmax_channel_id"].(string)
+				target, _ := evt.Payload["channel_id"].(string)
+				// Last word on whether the chat was already answered: the store sees
+				// every outbound whatever produced it — a tool call, a harness shell
+				// command, a delegated session. Reading the turn's tool names alone
+				// missed the shell ones and sent the model's narration of a reply as
+				// a second message right behind the reply itself.
+				alreadyAnswered := a.repliedSince(target, turnStart, before)
+				if alreadyAnswered {
+					a.log.Info("chat already answered this turn; withholding the final text",
+						zap.String("target", target), zap.Int("len", len(response)))
+				}
+				reply := strings.TrimSpace(response)
+				if karmaxChannelID != "" && reply != "" && !alreadyAnswered {
+					a.answerFrom(context.WithoutCancel(turnCtx), in.batch, karmaxChannelID, target, reply)
+				} else if owes && reply == "" && !alreadyAnswered {
+					a.laneSet().noAnswer(in.batch, toolCalls)
+				}
+			}
 
-		// Tell the operator what the policy says they hear about: an urgent
-		// event and what was done, and what was sent as them — one message.
-		a.deliverReport(in, evt, turnStart, response)
+			// Tell the operator what the policy says they hear about: an urgent
+			// event and what was done, and what was sent as them — one message.
+			a.deliverReport(in, evt, turnStart, response)
+		}()
 
 		// Check if compaction is needed
 		if !colleague(ctx) && set.main.NeedsCompaction() && set.summary != nil {
@@ -2443,9 +2455,16 @@ func (a *Agent) handleEventLegacy(ctx context.Context, b *turnBatch, evt bus.Eve
 
 	// No auto-reply — LLM handles it via comms_send tool. But in a lane the
 	// operator's own message is not closed with nothing in their chat.
-	if b != nil && !b.reading && a.owedAnswer(evt) && a.commsSend != nil && !a.heardFrom(b, evt, started, nil) {
-		channelID, _ := evt.Payload["karmax_channel_id"].(string)
-		a.answerFrom(ctx, b, channelID, chatOf(evt), strings.TrimSpace(response))
+	if b != nil && !b.reading && a.owedAnswer(evt) && a.commsSend != nil && a.laneSet().takeWord(b, false, strings.TrimSpace(response)) {
+		func() {
+			defer a.laneSet().spoken(b)
+			if a.heardFrom(b, evt, started, nil) {
+				a.laneSet().heard(b)
+				return
+			}
+			channelID, _ := evt.Payload["karmax_channel_id"].(string)
+			a.answerFrom(ctx, b, channelID, chatOf(evt), strings.TrimSpace(response))
+		}()
 	}
 	a.ingestInteractionMemory(ctx, evt, userPrompt, response)
 

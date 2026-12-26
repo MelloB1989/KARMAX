@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,5 +132,102 @@ func TestAnAppChatTurnFinishedAsItsSessionClosesIsItsAnswer(t *testing.T) {
 	}
 	if tasks, err := db.ListTasks("live", 5); err != nil || len(tasks) != 0 {
 		t.Errorf("%d tasks started on it, %v", len(tasks), err)
+	}
+}
+
+// tookOver is a task owner that notes what it is given, in order.
+type tookOver struct {
+	mu  sync.Mutex
+	got []string
+}
+
+func (o *tookOver) note(s string) { o.mu.Lock(); defer o.mu.Unlock(); o.got = append(o.got, s) }
+func (o *tookOver) HandOff(context.Context, agent.Handoff) (agent.HandoffResult, error) {
+	o.note("task")
+	return agent.HandoffResult{TaskID: "req-1", Ack: "on it"}, nil
+}
+func (o *tookOver) LateResult(_ string, t agent.HarnessTurn) { o.note("late: " + t.Text) }
+func (o *tookOver) InFlight(string) []string                 { return nil }
+
+// A turn for the app's chat, and one for a request, run out of time in a real
+// session, which ends the turn as it is closed. An answer is the call's own;
+// any other end leaves the request to one task, and nobody is given an answer.
+func TestALateEndOfAnAppChatOrARequestHasOneOwner(t *testing.T) {
+	result := func(errored bool, text string) string {
+		return fmt.Sprintf(`echo '{"type":"result","subtype":"success","is_error":%v,"result":"%s","usage":{}}'; `, errored, text)
+	}
+	for name, c := range map[string]struct{ end, want string }{
+		"an answer":         {result(false, "the late answer"), "the late answer"},
+		"it acted, and one": {stopErrTool + result(false, "the late answer"), "the late answer"},
+		"no words":          {result(false, ""), ""},
+		"an error":          {result(true, "it broke"), ""},
+		"nothing":           {"", ""},
+	} {
+		for _, via := range []string{"app chat", "request"} {
+			t.Run(via+", "+name, func(t *testing.T) {
+				t.Setenv("KARMAX_COALESCE", "1ns")
+				dir := t.TempDir()
+				bin := filepath.Join(dir, "cli.sh")
+				if err := os.WriteFile(bin, []byte("#!/bin/bash\ntrap '"+strings.ReplaceAll(c.end, "'", `'\''`)+"exit 0' INT\n"+
+					"while IFS= read -r line; do while :; do sleep 0.05; done; done\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				db, err := store.New(filepath.Join(dir, "t.db"), zap.NewNop())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { time.Sleep(100 * time.Millisecond); db.Close() })
+				sup := harness.New(harness.Config{Binary: bin, WorkdirRoot: dir, MaxLive: 2, Env: os.Environ(),
+					Policies: map[string]harness.Policy{"chat": {TurnTimeout: time.Second}, "orchestrator": {TurnTimeout: time.Second}},
+				}, harnessStore{db}, harness.NewBreaker(0.95, nil), harnessLog{zap.NewNop()}, nil)
+				t.Cleanup(sup.Shutdown)
+				var got string
+				var tasks int
+				if via == "app chat" {
+					rt := &KarmaxRuntime{cfg: &config.KarmaxConfig{}, store: db, log: zap.NewNop(), harness: sup, loopDefaultAgent: "a"}
+					got, err = rt.chatTurn(t.Context(), "11111111-1111-4111-8111-111111111111", "send the letter", api.ChatTurnOptions{}, func(api.ChatEvent) {})
+					live, lerr := db.ListTasks("live", 5)
+					if lerr != nil {
+						t.Fatal(lerr)
+					}
+					tasks = len(live)
+				} else {
+					a := agent.NewAgent(agent.AgentDef{ID: "a", Provider: "openai", Model: "gpt-4o"}, bus.NewLog(db, "", zap.NewNop()), db,
+						memory.NewManager("a", "a", dir, db, zap.NewNop()), nil, nil, zap.NewNop())
+					owner, back := &tookOver{}, &heardBrain{}
+					a.SetTaskOwner(owner)
+					a.SetHarnessBrain(agent.NewHarnessBrain(harnessSenderFor{sup: sup, prompts: map[string]string{}}, "agent:a", "orchestrator", back))
+					if err := a.Start(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = a.Stop() })
+					req := agent.NewRequest("req-1", agent.RequestChat)
+					req.Text, req.Asked, req.AgentID, req.Operator = "send the letter", "send the letter", "a", true
+					got, err = a.Chat(agent.WithRequest(t.Context(), req), "send the letter")
+					time.Sleep(300 * time.Millisecond) // a late result is given on beside it
+					if n := back.asked.Load(); n != 0 {
+						t.Errorf("the fallback was asked %d times", n)
+					}
+					owner.mu.Lock()
+					defer owner.mu.Unlock()
+					for _, g := range owner.got {
+						if g == "task" {
+							tasks++
+						} else if c.want != "" {
+							t.Errorf("a task was given %q", g)
+						}
+					}
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c.want != "" && (got != c.want || tasks != 0) {
+					t.Errorf("answered %q with %d tasks, want %q and none", got, tasks, c.want)
+				}
+				if c.want == "" && (tasks != 1 || got == "" || strings.Contains(got, "it broke")) {
+					t.Errorf("answered %q with %d tasks, want the word of one", got, tasks)
+				}
+			})
+		}
 	}
 }

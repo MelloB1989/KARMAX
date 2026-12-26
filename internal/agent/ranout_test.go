@@ -349,7 +349,7 @@ func TestALateAnswerAndAnotherRunExcludeEachOther(t *testing.T) {
 	for i := range 2000 {
 		b := &turnBatch{id: fmt.Sprintf("batch-%d", i)}
 		var said atomic.Bool
-		late := r.a.lateReplyIn(turnInput{batch: b}, func() bool { return false }, func(t HarnessTurn) { said.Store(!t.Failed) })
+		late := r.a.lateReplyIn(turnInput{batch: b}, func(t HarnessTurn) { said.Store(!t.Failed) })
 		var again bool
 		var wg sync.WaitGroup
 		wg.Go(func() { late(HarnessTurn{Available: true, Text: "the late answer"}) })

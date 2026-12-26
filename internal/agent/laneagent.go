@@ -277,17 +277,18 @@ func (a *Agent) answerFrom(ctx context.Context, b *turnBatch, channelID, target,
 		}
 		return
 	}
+	l.mu.Lock()
+	b.unsaid = reply
+	l.mu.Unlock()
 	done := l.recordSend(b, channelID, target, "", reply, true)
 	err := a.sendReply(ctx, channelID, target, reply)
 	if errors.Is(err, comms.ErrDuplicateSend) || errors.Is(err, comms.ErrAnswered) {
 		err = nil // held back because the chat has it
 	}
 	done(err == nil)
-	if err != nil {
-		l.mu.Lock()
-		b.unsaid, b.unsaidWhy = reply, err
-		l.mu.Unlock()
-	}
+	l.mu.Lock()
+	b.unsaidWhy = err
+	l.mu.Unlock()
 }
 
 // needsSession reports whether a turn over these events uses the session.

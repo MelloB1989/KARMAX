@@ -272,6 +272,8 @@ type lanes struct {
 	clock laneClock
 	log   *zap.Logger
 	ctx   context.Context
+	// sayMax stands for sayLimit in a test.
+	sayMax time.Duration
 
 	// The operator waits behind no screening, and what is urgent only behind
 	// what is urgent.

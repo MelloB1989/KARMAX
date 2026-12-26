@@ -273,7 +273,7 @@ func (t *leftCloseTool) Execute(_ context.Context, input map[string]any) (tools.
 
 // lateReplyIn is late for a lane's turn: a turn given up as failed that then
 // finishes leaves nothing open, and whoever was told otherwise is told so.
-func (a *Agent) lateReplyIn(in turnInput, answered func() bool, late func(HarnessTurn)) func(HarnessTurn) {
+func (a *Agent) lateReplyIn(in turnInput, late func(HarnessTurn)) func(HarnessTurn) {
 	l, b := a.laneSet(), in.batch
 	if b == nil || l == nil {
 		return late
@@ -293,16 +293,14 @@ func (a *Agent) lateReplyIn(in turnInput, answered func() bool, late func(Harnes
 			return
 		}
 		text := strings.TrimSpace(cleanOutboundResponse(t.Text))
-		l.mu.Lock()
-		waits := b.waits
-		says := !waits && b.saying == nil && !b.ended && !answered() && !t.TimedOut && text != ""
-		if says { // with the look at waits: toRunAgain decides under the same lock
-			b.saying = make(chan struct{})
-		} else if !waits && !answered() {
-			b.lateRan = append(b.lateRan, b.refusals.without(harnessRecords(t.ToolCalls))...)
-		}
-		l.mu.Unlock()
-		if !says {
+		hasOne := !t.TimedOut && text != ""
+		if !hasOne || !l.takeWord(b, true, text) {
+			l.mu.Lock()
+			waits := b.waits
+			if !hasOne && !waits && !b.ended {
+				b.lateRan = append(b.lateRan, b.refusals.without(harnessRecords(t.ToolCalls))...)
+			}
+			l.mu.Unlock()
 			if waits {
 				a.log.Info("a late answer is not said; its messages are to run again", zap.String("turn", b.id))
 			}
@@ -310,19 +308,13 @@ func (a *Agent) lateReplyIn(in turnInput, answered func() bool, late func(Harnes
 			late(t)
 			return
 		}
-		ended := false
 		func() {
-			defer func() {
-				l.mu.Lock()
-				close(b.saying)
-				l.mu.Unlock()
-			}()
+			defer l.spoken(b)
 			late(t)
-			l.mu.Lock()
-			b.ended = b.unsaidWhy == nil // only now has the chat heard it
-			ended = b.ended
-			l.mu.Unlock()
 		}()
+		l.mu.Lock()
+		ended := b.ended // only now has the chat heard it
+		l.mu.Unlock()
 		if !ended {
 			return // told with the turn's failure (closeEnded), or that stands
 		}
@@ -356,7 +348,15 @@ func (a *Agent) lateOfCut(in turnInput, t HarnessTurn, late func(HarnessTurn)) {
 	}
 	if strings.TrimSpace(cleanOutboundResponse(t.Text)) == "" {
 		a.markLateActed(in, t) // no answer either
+		late(t)
+		return
 	}
+	if !l.takeWord(b, true, t.Text) {
+		t.Failed = true // the turn itself has answered
+		late(t)
+		return
+	}
+	defer l.spoken(b)
 	late(t) // on record as the turn's answer, if it goes (answerFrom)
 }
 

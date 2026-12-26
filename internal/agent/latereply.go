@@ -110,9 +110,12 @@ func (a *Agent) lateReplyFor(evt bus.Event, started time.Time, prompt string, an
 	return a.lateReplyOf(nil, evt, started, prompt, answered, older)
 }
 
-// lateReplyOf is lateReplyFor for a lane's turn (deliverLateOf).
+// lateReplyOf is lateReplyFor for a lane's turn (deliverLateOf), of which
+// lateReplyIn decides whether it is said.
 func (a *Agent) lateReplyOf(b *turnBatch, evt bus.Event, started time.Time, prompt string, answered func() bool, older map[string]bool) func(HarnessTurn) {
-	return func(t HarnessTurn) { a.deliverLateOf(b, evt, started, prompt, t, t.Failed || answered(), older) }
+	return func(t HarnessTurn) {
+		a.deliverLateOf(b, evt, started, prompt, t, t.Failed || (b == nil && answered()), older)
+	}
 }
 
 // ReportBackgroundTurn tells the operator, per the policy, about a turn this
