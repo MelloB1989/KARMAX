@@ -290,13 +290,14 @@ func TestAProjectNoteStaysWithTheProject(t *testing.T) {
 // Which file of the folder.
 func TestTheKindPicksTheFile(t *testing.T) {
 	r := newPeopleRig(t, PeopleDirsOn)
+	r.f.UseScopes(ScopesOn)
 	r.person("omar", "Omar Haddad", []string{"acme", "globex"})
 	for kind, want := range map[string]string{
 		KindProfile: "profile", KindTrait: "personality", KindPreference: "personality", KindRule: "rules",
 		KindFact: "facts", KindState: "facts", KindEvent: "history", KindDecision: "decisions", "": "facts", "nonsense": "facts",
 	} {
 		e := about("Omar Haddad", "Omar Haddad, a note of kind "+kind+".")
-		e.Part = kind
+		e.Part, e.Source = kind, Internal("t")
 		if got := r.save(e); got != "facts/people/omar-haddad/"+want+".md" {
 			t.Errorf("kind %q went to %s", kind, got)
 		}
