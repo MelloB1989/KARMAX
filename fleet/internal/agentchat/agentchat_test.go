@@ -722,7 +722,7 @@ func TestACheckoutHasNoSecrets(t *testing.T) {
 		return time.Time{}, tw.Close()
 	}
 	var b bytes.Buffer
-	if _, err := r.checkout(t.Context(), "team/web", custom.DefaultExclude, &b); err != nil {
+	if _, err := r.checkout(t.Context(), "team/web", nil, &b); err != nil {
 		t.Fatal(err)
 	}
 	var got []string

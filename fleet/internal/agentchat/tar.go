@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
 )
 
 // oneFile writes a file as a tar of its own; others may follow it (tar -i).
@@ -84,10 +86,25 @@ func secretIn(name string, b []byte) string {
 // dataFiles are the endings of files that hold values, not code; "" is none.
 var dataFiles = []string{"", ".json", ".yaml", ".yml", ".env", ".txt", ".ini", ".conf", ".properties"}
 
-// secretData says a file is data with secret in its path: secrets.yaml, and not SecretField.tsx.
+// secretData says a file is data with secret or credentials in its path:
+// secrets.yaml and .git-credentials, and not SecretField.tsx.
 func secretData(name string) bool {
 	name = strings.ToLower(name)
-	return strings.Contains(name, "secret") && slices.Contains(dataFiles, path.Ext(name))
+	ext := path.Ext(name)
+	if ext == path.Base(name) { // .git-credentials has a name and no ending
+		ext = ""
+	}
+	return (strings.Contains(name, "secret") || strings.Contains(name, "credentials")) && slices.Contains(dataFiles, ext)
+}
+
+// examples are the endings of files that show what a secret file looks like:
+// the rules for names let them pass, those for texts do not.
+var examples = []string{".example", ".sample", ".template"}
+
+// leftOut says a file's name keeps it out of a checkout; own is the profile's exclude.
+func leftOut(own []string, name string) bool {
+	return Excluded([]string{".git"}, name) || Excluded(own, name) ||
+		!slices.Contains(examples, strings.ToLower(path.Ext(name))) && (Excluded(custom.DefaultExclude, name) || secretData(name))
 }
 
 // maxFile bounds one file of a checkout: what is larger is no text to read.
@@ -139,7 +156,7 @@ func (m *Manager) checkout(ctx context.Context, repo string, exclude []string, w
 		}
 		name := path.Clean(h.Name)
 		if h.Typeflag != tar.TypeReg || h.Size > maxFile || path.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../") ||
-			Excluded([]string{".git"}, name) || Excluded(exclude, name) || secretData(name) {
+			leftOut(exclude, name) {
 			continue
 		}
 		b, err := io.ReadAll(in)

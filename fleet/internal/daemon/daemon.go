@@ -105,9 +105,11 @@ type Fleet struct {
 	cleanLock   string // cleanBox's, in a container
 	cleanIn     func(ctx context.Context, worker, script string, args ...string) ([]byte, error)
 	cleanHere   func(ctx context.Context, args ...string) ([]byte, error)
-	// probedAt is when each sandbox's network was last judged by a probe; one
-	// whose probe came to no verdict is zero there (sandbox.go).
-	probedAt map[string]time.Time
+	// probes is where each sandbox's network probe is (sandbox.go); probeWG
+	// counts the ones at work.
+	probeMu sync.Mutex
+	probes  map[string]probing
+	probeWG sync.WaitGroup
 	// alerted is when each alert text last went out (firstAlert).
 	alerted map[string]time.Time
 	// relayBackoff is the pauses before a relay that did not get through is

@@ -130,12 +130,15 @@ Each answer is one run of Claude Code in the agent's container, beside its own w
 
 **Always left out of a checkout**, in any folder and any case of letters:
 
-- by name: `.env*`, `*.env`, `*credentials*`, `.npmrc`, `.netrc`, `.pypirc`, `.pgpass`, `.htpasswd`, `.docker/config.json`,
+- by name: `.env*`, `*.env`, `.npmrc`, `.netrc`, `.pypirc`, `.pgpass`, `.htpasswd`, `.docker/config.json`,
   `kubeconfig`, `wp-config.php`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `*.p12`, `*.pfx`, `*.p8`, `*.ppk`, `*.jks`,
   `*.keystore`, `*.ovpn`, `*.tfstate*`, `*.tfvars`, `*service-account*.json`, `serviceAccountKey.json`, `*firebase-adminsdk*`;
-- data files (`json`, `yaml`, `yml`, `env`, `txt`, `ini`, `conf`, `properties`, no ending) with `secret` in their path. Code is not: `SecretField.tsx` stays;
+- data files (`json`, `yaml`, `yml`, `env`, `txt`, `ini`, `conf`, `properties`, no ending) with `secret` or `credentials` in their path. Code is not: `SecretField.tsx` stays;
 - `.sql` files that are dumps: over 1 MB, or with rows in them (`INSERT … VALUES`, `COPY … FROM stdin`). Schemas and migrations stay;
 - files with a private key in their text, a key of AWS, GitHub, Anthropic, Slack or Google, or a URL with a password that is no plain placeholder.
+
+`*.example`, `*.sample` and `*.template` pass the rules for names, not those for texts, and not your own `exclude`. The agent is told that
+files which may hold secrets are left out.
 
 A change of a profile's `repos`, `exclude` or brief reaches open chats with their next answer: their files are laid out anew, and the
 agent gets what was said so far as text. What an earlier answer quoted stays in that text.

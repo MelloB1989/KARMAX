@@ -739,7 +739,7 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 
 // filesSum tells apart what a profile lays out in a chat's folder.
 func filesSum(brief string, p custom.Profile) string {
-	b, _ := json.Marshal([]any{brief, rules, guard, p.Repos, p.ExcludeOf()})
+	b, _ := json.Marshal([]any{brief, rules, guard, p.Repos, custom.DefaultExclude, p.Exclude})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -753,7 +753,7 @@ func (m *Manager) prepare(ctx context.Context, h Host, t Turn, p custom.Profile,
 	defer os.Remove(f.Name())
 	defer f.Close()
 	for _, r := range p.Repos {
-		at, err := m.checkout(ctx, r, p.ExcludeOf(), f)
+		at, err := m.checkout(ctx, r, p.Exclude, f)
 		if err != nil {
 			return fmt.Errorf("repo %s: %w", r, err)
 		}
@@ -775,7 +775,7 @@ func (m *Manager) prepare(ctx context.Context, h Host, t Turn, p custom.Profile,
 }
 
 // rules end every brief.
-const rules = "\n\nYou talk with a person over a chat. Your last message of a turn is all they see. The folder you are in has what you may read; you have no other files, accounts, agents or tools.\n"
+const rules = "\n\nYou talk with a person over a chat. Your last message of a turn is all they see. The folder you are in has what you may read; you have no other files, accounts, agents or tools. Files that may hold secrets are left out; say so instead of saying they do not exist.\n"
 
 func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 	h := m.Host(c.Turn.Agent)

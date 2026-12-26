@@ -14,11 +14,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
-	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
@@ -164,21 +164,25 @@ func TestWhatIsLeftOutByItsName(t *testing.T) {
 	t.Parallel()
 	var in []string
 	for _, f := range []string{"prod.env", "config/app.env", ".npmrc", ".netrc", ".pypirc", ".htpasswd", ".pgpass", ".git-credentials", ".docker/config.json", "id_ed25519", "id_ecdsa", "release.keystore", "app.jks", "cert.p12", "cert.pfx", "key.p8", "putty.ppk",
-		"terraform.tfstate", "terraform.tfstate.backup", "prod.tfvars", "secrets.yaml", "k8s/secret.yml", "config/secrets.json", "serviceAccountKey.json", "firebase-adminsdk-x.json", "kubeconfig", "wp-config.php", "sub/.docker/config.json", "k8s/secrets/db_password", ".envrc", "client.ovpn"} {
-		if !Excluded(custom.DefaultExclude, f) && !secretData(f) {
+		"terraform.tfstate", "terraform.tfstate.backup", "prod.tfvars", "secrets.yaml", "k8s/secret.yml", "config/secrets.json", "serviceAccountKey.json", "firebase-adminsdk-x.json", "kubeconfig", "wp-config.php", "sub/.docker/config.json", "k8s/secrets/db_password", ".envrc", "client.ovpn", ".aws/credentials", "gcp-credentials.json", "config/credentials/prod.yml"} {
+		if !leftOut(nil, f) {
 			in = append(in, f)
 		}
 	}
 	if len(in) > 0 {
 		t.Errorf("handed to every chat: %s", strings.Join(in, " "))
 	}
-	for _, f := range []string{"src/secrets_manager.ts", "ui/SecretField.tsx", "secrets/rotate.go", "migrations/0001_users.sql", "environment.ts", "keys.go", "docker/config.json", "docs/keyboard.md"} {
-		if Excluded(custom.DefaultExclude, f) || secretData(f) {
+	for _, f := range []string{"src/secrets_manager.ts", "ui/SecretField.tsx", "secrets/rotate.go", "migrations/0001_users.sql", "environment.ts", "keys.go", "docker/config.json", "docs/keyboard.md",
+		"src/credentials_store.go", "ui/CredentialsForm.tsx", ".env.example", "config/secrets.yaml.sample", "credentials.json.template", "deploy/prod.tfvars.Example"} {
+		if leftOut(nil, f) {
 			t.Errorf("%s is left out, and is code", f)
 		}
 	}
-	if own := (custom.Profile{Exclude: []string{"payroll*"}}).ExcludeOf(); !Excluded(own, "a/payroll.csv") || !Excluded(own, "x/.npmrc") {
-		t.Error("a profile's own list does not add to the default")
+	own := []string{"payroll*", ".env*"}
+	for _, f := range []string{"a/payroll.csv", "x/.npmrc", ".env.example", ".git/hooks/pre-push.sample"} {
+		if !leftOut(own, f) {
+			t.Errorf("%s is handed out over the profile's own list, or without the default", f)
+		}
 	}
 }
 
@@ -202,6 +206,9 @@ func TestASecretInATextKeepsTheFileOut(t *testing.T) {
 		{"dump.sql", "COPY public.people (id, name) FROM stdin;\n1\tram\n", "database"},
 		{"dump.sql", strings.Repeat("-- x\n", maxSQL/5+1), "database"},
 
+		{".env.example", "KEY=ghp_" + strings.Repeat("a", 36), "GitHub"},
+
+		{".env.example", "KEY=", ""},
 		{"doc.md", "AKIAIOSFODNN7EXAMPLE", ""},
 		{"doc.md", "postgres://user:password@host/db, https://x:${TOKEN}@host and http://ram:<password>@host", ""},
 		{"doc.md", "http://localhost:8080/a@b and git@example.com:web/web.git", ""},
@@ -214,7 +221,7 @@ func TestASecretInATextKeepsTheFileOut(t *testing.T) {
 			return time.Time{}, oneFile(w, x.file, x.text)
 		}
 		var b bytes.Buffer
-		if _, err := r.checkout(t.Context(), "web", custom.DefaultExclude, &b); err != nil {
+		if _, err := r.checkout(t.Context(), "web", nil, &b); err != nil {
 			t.Fatal(err)
 		}
 		if out := !bytes.Contains(b.Bytes(), []byte("cwd/web/"+x.file)); out != (x.what != "") {
@@ -308,6 +315,7 @@ func TestClaudeIsRootsOwn(t *testing.T) {
 		"the package is open to others": func(h Container) error {
 			return os.Chmod(filepath.Dir(filepath.Dir(filepath.Dir(h.Claude))), 0o777)
 		},
+		"it is no program": func(h Container) error { return os.Chmod(h.Claude, 0o644) }, // as a checkout's file, which is root's too
 		"it is a link": func(h Container) error {
 			if err := os.Rename(h.Claude, h.Claude+"2"); err != nil {
 				return err
@@ -465,5 +473,72 @@ func TestATurnOnAnAgentThatIsDownSaysWhy(t *testing.T) {
 	r.held["a1"] = true
 	if s, _, why := r.Status(id); s != fleetapi.ChatWorking || why != "held back" {
 		t.Errorf("%s, %q", s, why)
+	}
+}
+
+// Two chats of one user id, laid out at the same moment: one of them is told, and the
+// folder is its user's before the next may look.
+func TestTwoChatsAtOnceGetNoOneUserID(t *testing.T) {
+	t.Parallel()
+	h, bin := newBox(t, "exit 0\n")                              // chown does nothing here: every folder is whose the test is
+	script(t, bin, "rm", "sleep 0.3; exec /usr/bin/rm \"$@\"\n") // between the look and the folder
+	script(t, bin, "chown", `case "$2" in */home) flock -n "`+h.Base+`/uid.lock" true && echo "$2" >> "`+h.Base+`/late";; esac; exit 0`+"\n")
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range errs {
+		files := laid(t, "sum")
+		wg.Go(func() { errs[i] = h.Prepare(t.Context(), fmt.Sprintf("agent-%d", i), os.Getuid(), files) })
+	}
+	wg.Wait()
+	taken := 0
+	for _, err := range errs {
+		if errors.As(err, &ErrTaken{}) {
+			taken++
+		} else if err != nil {
+			t.Error(err)
+		}
+	}
+	if taken != 1 {
+		t.Errorf("%d of two were told that the user id is taken: %v", taken, errs)
+	}
+	if b, err := os.ReadFile(filepath.Join(h.Base, "late")); err == nil {
+		t.Errorf("given to its user after the lock: %s", b)
+	}
+}
+
+// Everybody is answered in the end, with any number of slots, logins and agents.
+func TestEverybodyIsAnswered(t *testing.T) {
+	t.Parallel()
+	for slots := 1; slots <= 3; slots++ {
+		for _, agents := range [][]string{{"a1"}, {"a1", "a2"}} {
+			for _, who := range [][]string{{"ada"}, {"ada", "bob"}, {"ada", "bob", "cyd", "dee"}} {
+				r := newRig(t)
+				p := r.conf.Profiles["help"]
+				p.Slots, p.Agents = slots, agents
+				r.conf.Profiles["help"] = p
+				var ids []string
+				for i := range 3 {
+					for _, w := range who {
+						ids = append(ids, r.open(w, fmt.Sprint(w, i)))
+					}
+				}
+				left := len(ids)
+				for n := 0; n < 60 && left > 0; n++ {
+					r.step(1)
+					for _, h := range r.hosts {
+						h.finish(ok("x"))
+					}
+					left = 0
+					for _, id := range ids {
+						if s, _, _ := r.Status(id); s != fleetapi.ChatIdle {
+							left++
+						}
+					}
+				}
+				if left > 0 {
+					t.Errorf("slots %d, agents %d, logins %d: %d chats are never answered", slots, len(agents), len(who), left)
+				}
+			}
+		}
 	}
 }

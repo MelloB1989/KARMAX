@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -22,6 +21,21 @@ const ReasonUnguarded = "sandbox network unguarded"
 // sandboxProbeEvery is how often each sandbox's network is probed.
 const sandboxProbeEvery = time.Hour
 
+// After a probe without a verdict the next is sandboxProbeAgain later, and
+// after sandboxProbeSilent without one the operator is told, once.
+const (
+	sandboxProbeAgain  = 5 * time.Minute
+	sandboxProbeSilent = time.Hour
+)
+
+// probing is where one sandbox's probe is.
+type probing struct {
+	busy  bool
+	next  time.Time // when it is due
+	since time.Time // the first probe since the last verdict; zero after a verdict
+	told  bool      // the operator, that there is none
+}
+
 // sandboxProbe runs in a sandbox's container: each argument is an address
 // and port it must not reach within 3 s, and fleetd (FLEETD_URL, its relay)
 // must answer. It says what is wrong on stderr and exits 1.
@@ -35,38 +49,60 @@ curl -fsS -m 5 -o /dev/null "$FLEETD_URL/healthz" 2>/dev/null || fail="$fail fle
 // probeSandboxes checks, once an hour, from inside every sandbox, that the
 // host and the LAN refuse it and fleetd answers (sandboxProbe). One that
 // fails is disabled, and you are told once; one that passes again comes
-// back. One whose probe came to no verdict, its container being down, stays as
-// it is and is probed at the next tick. fleetd needs no root to check the
-// rules this way.
+// back. One whose probe came to no verdict, its container or host being down,
+// stays as it is and is probed again (sandboxProbeAgain). No tick waits for a
+// probe. fleetd needs no root to check the rules this way.
 func (f *Fleet) probeSandboxes(ctx context.Context, now time.Time) {
-	if f.probedAt == nil {
-		f.probedAt = map[string]time.Time{}
+	f.probeMu.Lock()
+	defer f.probeMu.Unlock()
+	if f.probes == nil {
+		f.probes = map[string]probing{}
 	}
-	var mu sync.Mutex // of probedAt
-	var wg sync.WaitGroup
 	for _, name := range f.cfg.AgentNames() {
-		mu.Lock()
-		last, asked := f.probedAt[name]
-		mu.Unlock()
-		if !f.cfg.Agents[name].Sandbox || !last.IsZero() && now.Sub(last) < sandboxProbeEvery {
+		p := f.probes[name]
+		if !f.cfg.Agents[name].Sandbox || p.busy || now.Before(p.next) {
 			continue
 		}
-		wg.Add(1)
-		go func(name string) {
-			defer wg.Done()
-			at := now
-			if err := f.probeSandbox(ctx, name); err != nil {
-				at = time.Time{}
-				if !asked || !last.IsZero() { // said once, not at every tick
-					f.Log("probe sandbox %s: no verdict, it is probed again: %v", name, err)
-				}
-			}
-			mu.Lock()
-			f.probedAt[name] = at
-			mu.Unlock()
-		}(name)
+		p.busy = true
+		f.probes[name] = p
+		f.probeWG.Go(func() {
+			ctx := context.WithoutCancel(ctx) // the tick's ends with it
+			err := f.probeSandbox(ctx, name)
+			f.probed(ctx, name, now, err)
+		})
 	}
-	wg.Wait()
+}
+
+// probed notes how the probe begun at now ended; an error is one without a verdict.
+func (f *Fleet) probed(ctx context.Context, name string, now time.Time, err error) {
+	f.probeMu.Lock()
+	p := f.probes[name]
+	first, tell := p.since.IsZero(), false
+	if err == nil {
+		p = probing{next: now.Add(sandboxProbeEvery)}
+	} else {
+		if first {
+			p.since = now
+		}
+		tell = !p.told && now.Sub(p.since) >= sandboxProbeSilent
+		p.busy, p.next, p.told = false, now.Add(sandboxProbeAgain), p.told || tell
+	}
+	f.probes[name] = p
+	f.probeMu.Unlock()
+	if err != nil && first { // said once, not each time
+		f.Log("probe sandbox %s: no verdict, it is probed again: %v", name, err)
+	}
+	if !tell {
+		return
+	}
+	text := fmt.Sprintf("%s: whether its sandbox network is guarded has not been checked since %s: its container or host %s does not answer the probe (%v)",
+		name, p.since.UTC().Format("2006-01-02 15:04 UTC"), f.cfg.Agents[name].Host, err)
+	if f.notify != nil {
+		if err := f.notify.Notify(ctx, text); err != nil {
+			f.Log("alert: %v", err)
+		}
+	}
+	f.event(name, "fleet.alert", "", map[string]string{"text": text})
 }
 
 // probeSandbox acts on a sandbox's probe; an error is a probe without a verdict.

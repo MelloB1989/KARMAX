@@ -106,6 +106,7 @@ mkdir -p -m 711 "$1" "$bin"
 cd "${claude%/*}"; name="./${claude##*/}"
 [ -z "$(find . .. ../.. "$name" -maxdepth 0 \( ! -uid "$(id -u)" -o -perm /022 \) 2>&1)" ] ||
   { echo "claude is not run: $claude, or a folder it is in, is not root's own" >&2; exit 1; }
+[ -x "$name" ] || { echo "claude is not run: $claude is no program" >&2; exit 1; } # a checkout's files are root's too
 if [ "$(stat -c %s:%Y "$name")" != "$(stat -c %s:%Y "$bin/claude" 2>/dev/null)" ]; then
   find "$bin" -name 'claude.*' -cmin +60 -delete
   new="$bin/claude.$$"
@@ -116,16 +117,21 @@ if [ "$(stat -c %s:%Y "$name")" != "$(stat -c %s:%Y "$bin/claude" 2>/dev/null)" 
   mv -f "$new" "$bin/claude"
 fi
 cd "$1"
+# One at a time from the look for the user id until the folder has it.
+exec 9> "$1/uid.lock"
+flock -w 20 9 || { echo "another chat's files are being laid out" >&2; exit 1; }
 if [ -n "$(find "$1" -mindepth 2 -maxdepth 2 -name home -uid "$uid" ! -path "$d/home")" ]; then
+  top=$(find "$1" -mindepth 2 -maxdepth 2 -name home -printf '%U\n' | sort -n | tail -n 1)
+  exec 9>&-
   cat > /dev/null
-  echo "taken $(find "$1" -mindepth 2 -maxdepth 2 -name home -printf '%U\n' | sort -n | tail -n 1)"; exit 0
+  echo "taken $top"; exit 0
 fi
 rm -rf "$d"; mkdir -m 700 "$d"
-mkdir -m 700 "$d/turns" "$d/home"; mkdir "$d/cwd"
+mkdir -m 700 "$d/turns" "$d/home"; chown "$uid:$uid" "$d/home"; mkdir "$d/cwd"
+exec 9>&-
 tar -xi --no-same-owner --no-same-permissions -C "$d"
 find "$d/cwd" ! -type f ! -type d -delete
 chmod -R go+rX,go-w "$d/cwd"; chmod 644 "$d/brief.md"; chmod 755 "$d/guard.sh"
-chown -R "$uid:$uid" "$d/home"
 chown "0:$uid" "$d"; chmod 710 "$d"
 : > "$d/turns/ready"
 `

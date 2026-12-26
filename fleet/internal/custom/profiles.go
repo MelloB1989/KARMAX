@@ -45,16 +45,13 @@ type Folder struct {
 }
 
 // DefaultExclude is files that often hold a secret, left out of every profile.
-// Data files with secret in their name, dumps and files with a key in their
-// text are left out as well (internal/agentchat).
+// Data files with secret or credentials in their path, dumps and files with a key in their
+// text are left out as well, and examples of such files are not (internal/agentchat).
 var DefaultExclude = []string{
-	".env*", "*.env", "*credentials*", ".npmrc", ".netrc", ".pypirc", ".pgpass", ".htpasswd", ".docker/config.json", "kubeconfig", "wp-config.php",
+	".env*", "*.env", ".npmrc", ".netrc", ".pypirc", ".pgpass", ".htpasswd", ".docker/config.json", "kubeconfig", "wp-config.php",
 	"*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*", "*.p12", "*.pfx", "*.p8", "*.ppk", "*.jks", "*.keystore", "*.ovpn",
 	"*.tfstate*", "*.tfvars", "*service-account*.json", "serviceAccountKey.json", "*firebase-adminsdk*",
 }
-
-// ExcludeOf is DefaultExclude and the profile's own.
-func (p Profile) ExcludeOf() []string { return slices.Concat(DefaultExclude, p.Exclude) }
 
 // DefaultTools only read.
 var DefaultTools = []string{"Read", "Grep", "Glob"}
