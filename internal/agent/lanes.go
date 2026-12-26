@@ -289,6 +289,7 @@ type lanes struct {
 	queues  map[string]*laneQueue
 	known   map[string]*waiting
 	coming  []*waiting // announced, and not here yet (lanecoming.go)
+	taking  []*waiting // accepted, not in their lane yet: waited for as coming are
 	asks    []*sessionAsk
 	current *turnBatch // the turn holding the session
 	busy    bool       // the session is taken, by current or by an ask
@@ -303,7 +304,9 @@ type lanes struct {
 	released bool
 	// holding: what the last process left, parked news too, waits for release.
 	holding bool
-	wake    func()
+	// heldTill is when what was held was let go: a turn of it waits from then.
+	heldTill time.Time
+	wake     func()
 	// owed are writes the disk refused, oldest first.
 	owed     []func() error
 	owedWake func()
@@ -408,6 +411,7 @@ func (l *lanes) accept(e bus.Event) error {
 		l.mu.Lock()
 	}
 	l.known[e.ID] = w
+	l.taking = append(l.taking, w)
 	l.mu.Unlock()
 
 	state, err := l.st.AddLaneEvent(w.row(l.a.def.ID))
@@ -429,9 +433,13 @@ func (l *lanes) accept(e bus.Event) error {
 	case state == store.LaneClosed:
 		l.mu.Lock()
 		delete(l.known, e.ID)
+		l.took(w)
 		l.mu.Unlock()
 		return nil
 	case state == store.LaneOpen && l.leaveToLoad(w):
+		l.mu.Lock()
+		l.took(w)
+		l.mu.Unlock()
 		return nil
 	default:
 		w.saved = true
@@ -442,11 +450,18 @@ func (l *lanes) accept(e bus.Event) error {
 	if l.unread {
 		l.mine[e.ID] = true
 	}
+	l.took(w)
 	l.enqueue(w)
 	l.mu.Unlock()
 	l.bound(w.lane)
 	l.pump()
 	return nil
+}
+
+// took ends w's acceptance, in the step that puts it in its lane if it goes
+// there. Held under mu.
+func (l *lanes) took(w *waiting) {
+	l.taking = slices.DeleteFunc(l.taking, func(t *waiting) bool { return t == w })
 }
 
 func (l *lanes) newWaiting(e bus.Event, at time.Time) *waiting {
@@ -696,7 +711,7 @@ func (l *lanes) due(q *laneQueue, ready []*waiting) time.Time {
 	if l.cfg.Quiet < time.Millisecond { // none: KARMAX_COALESCE=1ns in tests, as 0 is off
 		return first
 	}
-	at, limit := q.events[len(q.events)-1].at.Add(l.cfg.Quiet), first.Add(l.cfg.MaxWait)
+	at, limit := q.events[len(q.events)-1].at.Add(l.cfg.Quiet), l.waitsFrom(first).Add(l.cfg.MaxWait)
 	for _, w := range q.events {
 		if w.screened && (w.operator || w.urgent) {
 			at = first
@@ -1707,6 +1722,9 @@ func chatOf(e bus.Event) string {
 // release lets what was loaded at start run.
 func (l *lanes) release() {
 	l.mu.Lock()
+	if l.holding {
+		l.heldTill = l.clock.Now()
+	}
 	l.released, l.holding = true, false
 	for _, q := range l.queues {
 		q.held = false

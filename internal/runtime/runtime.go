@@ -1414,7 +1414,9 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 	rt.startSelfcare(ctx) // before the recipes, whose versions it keeps
 	rt.startRecipes(ctx)
 	rt.startMemory(ctx, rt.memoryDecider()) // off unless switched on (memoryhost.go)
-	rt.startAgentRouter(ctx)
+	// The agents' router starts once they run (startRouting); what comes
+	// meanwhile waits in the log for it.
+	rt.bus.Reserve(bus.SubAgentRouter)
 	rt.startCriticalAlertLoop(ctx)
 	rt.startAttentionSweep(ctx)
 	rt.startCallArchive(ctx)
@@ -1465,34 +1467,31 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 			zap.String("agent", id))
 	}
 	rt.circlesBeforeLanes()
-	if err := rt.agents.StartAll(ctx); err != nil {
-		rt.log.Error("agent start error", zap.Error(err))
-		rt.publishCritical("", "agent start error", map[string]any{"error": err.Error()})
-	}
+	rt.startAgents(ctx, func() {
+		rt.startHowtos(ctx)
 
-	rt.startHowtos(ctx)
-
-	// Owned work is driven forward on its own clock, not by whoever happens to
-	// send the next message.
-	rt.startTaskRunner(ctx)
-	rt.tellNoLogin()
-	rt.startParked(ctx)
-	rt.startOneShots(ctx)
-
-	// Now that every agent has its API session, the harness can be given one
-	// to fall back to. Wired before this point, the fallback is nil and a
-	// declined turn — a tripped breaker, an exhausted window, expired auth —
-	// returns an error instead of an answer, which is a silent agent.
-	if rt.harness != nil {
-		rt.wireHarnessBrains()
-	}
-	// A request a turn cannot finish continues as a task (requests.go). Only
-	// with a harness to work tasks; without one, requests run as before.
-	if owner := rt.requestOwner(); owner != nil {
-		for _, a := range rt.agents.List() {
-			a.SetTaskOwner(owner)
+		// Owned work is driven forward on its own clock, not by whoever happens to
+		// send the next message.
+		rt.startTaskRunner(ctx)
+		rt.tellNoLogin()
+		rt.startParked(ctx)
+		rt.startOneShots(ctx)
+	}, func() {
+		// Now that every agent has its API session, the harness can be given one
+		// to fall back to. Wired before this point, the fallback is nil and a
+		// declined turn — a tripped breaker, an exhausted window, expired auth —
+		// returns an error instead of an answer, which is a silent agent.
+		if rt.harness != nil {
+			rt.wireHarnessBrains()
 		}
-	}
+		// A request a turn cannot finish continues as a task (requests.go). Only
+		// with a harness to work tasks; without one, requests run as before.
+		if owner := rt.requestOwner(); owner != nil {
+			for _, a := range rt.agents.List() {
+				a.SetTaskOwner(owner)
+			}
+		}
+	})
 
 	// Start health checks for all agents
 	for _, a := range rt.agents.List() {
@@ -1577,8 +1576,6 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		rt.api.SetListLoops(rt.listLoopInfos)
 		rt.api.SetLoopsChanged(rt.ReapplyRecipes)
 	}
-
-	rt.startWork(ctx) // off unless KARMAX_WORK is set
 
 	var wg sync.WaitGroup
 	errCh := make(chan error, 2)
@@ -1665,6 +1662,34 @@ func (rt *KarmaxRuntime) transportFallback(c context.Context, prompt string) (st
 	return out, nil
 }
 
+// startAgents starts the agents, then, in this order: announces what the
+// process before left unread, runs then, has wire give the agents their
+// engines, which lets their lanes go, and starts the routers. Announced
+// before the lanes are let go, the unread are waited for by a turn the lanes
+// took up from before.
+func (rt *KarmaxRuntime) startAgents(ctx context.Context, then, wire func()) {
+	if err := rt.agents.StartAll(ctx); err != nil {
+		rt.log.Error("agent start error", zap.Error(err))
+		rt.publishCritical("", "agent start error", map[string]any{"error": err.Error()})
+	}
+	rt.announceAtStart()
+	then()
+	wire()
+	rt.startRouting(ctx)
+}
+
+// startRouting starts the record of work (off unless KARMAX_WORK is set),
+// then the agents' router. Start calls it once the agents run, with their
+// harness and task owner: until then routed events wait in the log (its
+// starting point is reserved early, bus.Log.Reserve). Given to an agent not
+// yet running, they were tried again and given up on, and its lanes could not
+// be told they come. An agent that does not start, or starts later by itself,
+// holds no one up.
+func (rt *KarmaxRuntime) startRouting(ctx context.Context) {
+	rt.startWork(ctx) // sets the placer the router uses
+	rt.startAgentRouter(ctx)
+}
+
 // startAgentRouter delivers routed events to agent inboxes. No agent means
 // nowhere to go, which is fine; a full inbox is retried and then dead-lettered.
 //
@@ -1674,14 +1699,20 @@ func (rt *KarmaxRuntime) transportFallback(c context.Context, prompt string) (st
 // the turn loses the work AND the event, because the subscriber resumes past
 // it and nothing redelivers it. The row is what a restart finds and retries.
 func (rt *KarmaxRuntime) startAgentRouter(ctx context.Context) {
-	rt.bus.OnPublish(rt.announce)
+	rt.announceAtStart() // again, for an agent that started meanwhile
 	rt.bus.Consume(ctx, bus.SubAgentRouter, rt.routedKinds,
 		func(_ context.Context, evt bus.Event) error { return rt.routeToAgent(evt) })
 }
 
 // routeToAgent is the router's handler for one event.
-func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) error {
-	defer rt.letGo(evt.ID)
+func (rt *KarmaxRuntime) routeToAgent(evt bus.Event) (err error) {
+	defer func() {
+		if err != nil {
+			rt.failedOnce(evt)
+			return
+		}
+		rt.letGo(evt)
+	}()
 	if evt.AgentID == "" {
 		return nil
 	}
@@ -1719,12 +1750,20 @@ func (rt *KarmaxRuntime) giveToAgent(a *agent.Agent, evt bus.Event) error {
 	}
 	// Deciding who acts may take a while; a turn of the same chat waits for it.
 	decided := rt.arrived(a, evt)
-	defer decided()
+	var err error
+	defer func() {
+		if err != nil { // the router may hand it over again (failedOnce)
+			rt.keepArrival(evt.ID, decided)
+			return
+		}
+		decided()
+	}()
 	if !rt.workActs(a, evt) {
 		// The matter's owner has it (workone.go): no turn here.
 		return nil
 	}
-	return rt.handTo(a, evt)
+	err = rt.handTo(a, evt)
+	return err
 }
 
 // handTo opens the turn of an event and hands the event to its agent.

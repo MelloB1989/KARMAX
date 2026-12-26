@@ -18,7 +18,13 @@ func (a *Agent) Coming(e bus.Event) (decided func()) {
 	if l == nil || l.cfg.Quiet < time.Millisecond || chatOf(e) == "" || runsAlone(e) {
 		return func() {}
 	}
-	w := l.newWaiting(e, l.clock.Now())
+	// Dated by when it was sent: one the process before left unread belongs
+	// to the burst it came in.
+	at := l.clock.Now()
+	if !e.Timestamp.IsZero() && e.Timestamp.Before(at) {
+		at = e.Timestamp
+	}
+	w := l.newWaiting(e, at)
 	l.mu.Lock()
 	l.coming = append(l.coming, w)
 	l.mu.Unlock()
@@ -45,7 +51,8 @@ func (l *lanes) moreComing(q *laneQueue, ready []*waiting) (until time.Time) {
 		return until
 	}
 	placing := l.placing(q)
-	next := l.coming
+	// What is being accepted is on its way as what is announced is.
+	next := slices.Concat(l.coming, l.taking)
 	if len(ready) < len(q.events) {
 		w := q.events[len(ready)]
 		if w.screened {
@@ -53,12 +60,28 @@ func (l *lanes) moreComing(q *laneQueue, ready []*waiting) (until time.Time) {
 		}
 		next = []*waiting{w}
 		if placing {
-			next = append(slices.Clone(q.events[len(ready):]), l.coming...)
+			next = slices.Concat(q.events[len(ready):], l.coming, l.taking)
 		}
+	}
+	if placing && head.operator {
+		// The operator's own messages are not placed before their turn
+		// (workActs): one still announced is behind other people's in the
+		// router, which the operator does not wait for longer than the
+		// quiet time. Those here and being placed it waits for as before.
+		queued := next[:0:0]
+		for _, w := range next {
+			if !slices.Contains(l.coming, w) {
+				queued = append(queued, w)
+			}
+		}
+		if l.burst(q, ready, queued) {
+			return l.waitsFrom(head.at).Add(l.cfg.MaxWait)
+		}
+		placing = false
 	}
 	if placing {
 		if l.burst(q, ready, next) {
-			until = head.at.Add(l.cfg.MaxWait)
+			until = l.waitsFrom(head.at).Add(l.cfg.MaxWait)
 		}
 		return until
 	}
@@ -66,7 +89,9 @@ func (l *lanes) moreComing(q *laneQueue, ready []*waiting) (until time.Time) {
 		if w.lane != q.key || w.party != head.party {
 			continue
 		}
-		if at := w.at.Add(l.cfg.Quiet); at.After(until) {
+		// One left unread at a restart came before the lanes let go: the
+		// quiet time runs from then.
+		if at := l.waitsFrom(w.at).Add(l.cfg.Quiet); at.After(until) {
 			until = at
 		}
 	}
@@ -109,6 +134,12 @@ func (l *lanes) burst(q *laneQueue, ready, next []*waiting) bool {
 	}
 	first := slices.MinFunc(on, func(a, b *waiting) int { return a.at.Compare(b.at) })
 	return !first.urgent && !first.at.After(last.Add(l.cfg.Quiet))
+}
+
+// waitsFrom is when a turn's wait began: when its first event came, or when
+// the lanes let go of what they held at a start, if later. Held under mu.
+func (l *lanes) waitsFrom(first time.Time) time.Time {
+	return later(first, l.heldTill)
 }
 
 func later(a, b time.Time) time.Time {

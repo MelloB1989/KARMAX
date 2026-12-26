@@ -28,6 +28,10 @@ const (
 	maxAttempts = 3
 )
 
+// Attempts is how many times a subscriber is handed an event before the event
+// is given up on (dead-lettered).
+const Attempts = maxAttempts
+
 // Handler processes one event. Returning nil advances the subscriber's offset;
 // returning an error retries, and then dead-letters.
 type Handler func(context.Context, Event) error
@@ -60,6 +64,9 @@ type Log struct {
 	notify chan struct{}
 	// published is told of each event once it is recorded; nil is nobody.
 	published func(Event)
+	// read is how far each subscriber running in this process has read, so
+	// that Passed asks no database on every publish.
+	read map[string]int64
 }
 
 func NewLog(j Journal, workspace string, log *zap.Logger) *Log {
@@ -121,7 +128,7 @@ func (l *Log) Publish(e Event) error {
 	if e.Timestamp.IsZero() {
 		e.Timestamp = time.Now()
 	}
-	if _, err := l.journal.AppendLogEvent(store.LogEvent{
+	seq, err := l.journal.AppendLogEvent(store.LogEvent{
 		ID:        e.ID,
 		Workspace: l.workspace,
 		Kind:      string(e.Kind),
@@ -129,23 +136,73 @@ func (l *Log) Publish(e Event) error {
 		Payload:   e.Payload,
 		Meta:      e.Meta,
 		CreatedAt: e.Timestamp,
-	}); err != nil {
+	})
+	if err != nil {
 		l.log.Error("event could not be recorded; no subscriber will see it",
 			zap.String("kind", string(e.Kind)), zap.Error(err))
 		return fmt.Errorf("bus: append %s: %w", e.Kind, err)
 	}
-	l.wake()
+	e.Seq = seq
 	l.mu.Lock()
 	told := l.published
 	l.mu.Unlock()
 	if told != nil {
-		told(e)
+		told(e) // before the wake, so that it is told before it is read
 	}
+	l.wake()
 	return nil
 }
 
-// OnPublish installs what is told of each event once it is recorded, in the
-// publisher's goroutine, before Publish returns. It must not block.
+// Passed reports that the subscriber name has read past the event at seq.
+func (l *Log) Passed(name string, seq int64) bool {
+	if seq <= 0 {
+		return false
+	}
+	l.mu.Lock()
+	offset, known := l.read[name]
+	l.mu.Unlock()
+	if !known { // not running here: what it recorded
+		var err error
+		offset, known, err = l.journal.ConsumerOffset(name, l.workspace)
+		known = known && err == nil
+	}
+	return known && offset >= seq
+}
+
+// readTo notes that the subscriber name has read up to seq.
+func (l *Log) readTo(name string, seq int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.read == nil {
+		l.read = map[string]int64{}
+	}
+	if was, ok := l.read[name]; !ok || seq > was {
+		l.read[name] = seq
+	}
+}
+
+// Unread is up to limit events of these kinds the subscriber name has not read,
+// oldest first; none for a subscriber that never ran.
+func (l *Log) Unread(name string, kinds []EventKind, limit int) ([]Event, error) {
+	offset, known, err := l.journal.ConsumerOffset(name, l.workspace)
+	if err != nil || !known {
+		return nil, err
+	}
+	filter := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		filter = append(filter, string(k))
+	}
+	recs, err := l.journal.LogEventsAfter(l.workspace, offset, filter, limit)
+	events := make([]Event, 0, len(recs))
+	for _, rec := range recs {
+		events = append(events, eventFrom(rec))
+	}
+	return events, err
+}
+
+// OnPublish installs what is told of each event once it is recorded, with its
+// Seq, in the publisher's goroutine, before Publish returns and before any
+// subscriber is woken for it. It must not block.
 func (l *Log) OnPublish(fn func(Event)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -167,7 +224,17 @@ func (l *Log) Consume(ctx context.Context, name string, kinds []EventKind, h Han
 	if !ok {
 		return
 	}
+	l.readTo(name, offset)
 	go l.consume(ctx, name, kinds, h, offset)
+}
+
+// Reserve fixes where a subscriber that has never run begins, as Consume
+// would, for one that starts consuming later: what is published meanwhile
+// waits for it rather than being behind its head.
+func (l *Log) Reserve(name string) {
+	if offset, ok := l.startingPoint(name); ok {
+		l.readTo(name, offset) // kept here too, should it not have been written
+	}
 }
 
 // startingPoint fixes where a subscriber begins.
@@ -180,6 +247,12 @@ func (l *Log) startingPoint(name string) (int64, bool) {
 		return 0, false
 	}
 	if !known {
+		l.mu.Lock()
+		reserved, ok := l.read[name]
+		l.mu.Unlock()
+		if ok { // Reserve fixed it, and could not write it
+			return reserved, true
+		}
 		// A subscriber that has never run starts at the HEAD, not at zero.
 		//
 		// Starting at zero replays the whole retained history through it, which
@@ -230,6 +303,7 @@ func (l *Log) consume(ctx context.Context, name string, kinds []EventKind, h Han
 				return // cancelled mid-event; it stays unacked and is redelivered
 			}
 			offset = rec.Seq
+			l.readTo(name, offset)
 			if err := l.journal.SetConsumerOffset(name, l.workspace, offset); err != nil {
 				l.log.Warn("could not record subscriber progress",
 					zap.String("subscriber", name), zap.Error(err))
