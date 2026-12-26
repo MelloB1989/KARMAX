@@ -337,3 +337,51 @@ func TestAFolderNodeIsNamedForThePerson(t *testing.T) {
 		}
 	}
 }
+
+// Shadow works a folder out and gives none, and somebody known only by a
+// number has none in any mode, nor is the number logged.
+func TestR10ShadowGivesNoFolder(t *testing.T) {
+	r := newPeopleRig(t, PeopleDirsShadow)
+	id := r.person("n", "", nil, "whatsapp:15550001111@s.whatsapp.net")
+	r.save(fromChat(MemoryEntry{Content: "The office is closed on Friday.", Category: "relationship", Importance: 2}, "whatsapp", "15550001111@s.whatsapp.net"))
+	if slug, has, _ := r.db.PersonSlug(id); has {
+		t.Fatalf("shadow gave a folder for good: %q", slug)
+	}
+	omar := r.person("omar", "Omar Haddad", nil)
+	r.save(about("Omar Haddad", "Omar Haddad leads the payments team."))
+	if slug, has, _ := r.db.PersonSlug(omar); has {
+		t.Fatalf("shadow gave a folder for good: %q", slug)
+	}
+	if n := r.log.FilterMessage("memory: people dir (shadow)").Len(); n != 1 {
+		t.Fatalf("%d lines logged, want the one about Omar Haddad", n)
+	}
+}
+
+func TestANumberNamesNoFolder(t *testing.T) {
+	r := newPeopleRig(t, PeopleDirsOn)
+	for name, login := range map[string]string{
+		"":                           "whatsapp:15550001111@s.whatsapp.net",
+		"+1 (555) 000-2222":          "phone:+15550002222",
+		"15550003333@s.whatsapp.net": "whatsapp:15550003333@s.whatsapp.net",
+		"U0OMAR1":                    "slack:U0OMAR1",
+	} {
+		id := r.person(name, name, nil, login)
+		if f, ok := (StoreRegister{DB: r.db}).Folder(id); ok {
+			t.Errorf("%q has the folder %q", name, f.Slug)
+		}
+	}
+}
+
+func TestALogPathHoldsNoNumber(t *testing.T) {
+	from := Source{Channel: "slack", Person: "U0OMAR1"}
+	for path, want := range map[string]string{
+		"facts/people/1-555-000-1111.md":                       "facts/people/(number).md",
+		"facts/people/u0omar1.md":                              "facts/people/(id).md",
+		"incidents/2026/11/omar-haddad-until-2026-11-30.md":    "incidents/2026/11/omar-haddad-until-2026-11-30.md",
+		"facts/people/omar-haddad/facts.md#2026-11-30-planned": "facts/people/omar-haddad/facts.md#2026-11-30-planned",
+	} {
+		if got := logPath(path, from); got != want {
+			t.Errorf("logPath(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
