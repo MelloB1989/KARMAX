@@ -101,7 +101,7 @@ func TestY4OneOfTwoSectionsWithTheSameWords(t *testing.T) {
 	live(t)
 	r := newOutRig(t)
 	doc := "## 2026-03-02 — Invoice\n\nPaid in full.\n\n## 2026-04-02 — Invoice\n\nPaid in full.\n\n## 2026-05-01 — Other\n\nSomething else."
-	r.st.files[kpath] = doc
+	r.st.set(func() { r.st.files[kpath] = doc })
 	h := kpath + "#" + serverSlug("2026-04-02 — Invoice")
 	ok, err := r.m.ForgetFact(WithOwnToken(context.Background()), h)
 	if !ok || err != nil {
@@ -116,7 +116,9 @@ func TestY4OneOfTwoSectionsWithTheSameWords(t *testing.T) {
 func TestY5CorrectOneOfTwo(t *testing.T) {
 	live(t)
 	r := newOutRig(t)
-	r.st.files[kpath] = "## 2026-03-02 — Invoice\n\nPaid in full.\n\n## 2026-04-02 — Invoice\n\nPaid in full."
+	r.st.set(func() {
+		r.st.files[kpath] = "## 2026-03-02 — Invoice\n\nPaid in full.\n\n## 2026-04-02 — Invoice\n\nPaid in full."
+	})
 	if _, err := r.m.Correct(WithOwnToken(context.Background()), kpath+"#"+serverSlug("2026-04-02 — Invoice"), "Paid by half in April."); err != nil {
 		t.Fatal(err)
 	}

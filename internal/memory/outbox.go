@@ -1928,9 +1928,14 @@ func (m *Manager) queuedTarget(ctx context.Context, g *gitloomBackend, out *outb
 	if isSection {
 		// The section the handle names, by its header: another section may
 		// say the same words, and it is not this one.
-		if sec, err := g.client.Get(ctx, handle, &gitloom.RecallOptions{Namespace: g.cfg.Namespace}); err == nil && sec != nil {
-			header = sec.Title
+		sec, err := g.client.Get(ctx, handle, &gitloom.RecallOptions{Namespace: g.cfg.Namespace})
+		if err != nil {
+			return "", nil, err // without it, every section with these words would go
 		}
+		if sec == nil {
+			return "", nil, fmt.Errorf("%w: %s", ErrNotStored, handle)
+		}
+		header = sec.Title
 	}
 	for _, f := range splitFacts(e.Content) {
 		was = append(was, sectionFact(header, f.text()))

@@ -341,7 +341,7 @@ func asTheNote(ctx context.Context, remote *gitloomBackend, path string, e *Memo
 	if err != nil || doc == nil {
 		return
 	}
-	if end := doc.ExpiresAt; endsExactly() && !staysFor(end) {
+	if end := doc.ExpiresAt; endsExactly() && !staysFor(end) && !hasEnded(end) {
 		e.ExpiresAt = &end
 	}
 	e.Tags, e.NoteAt = userTags(doc), doc.OccurredAt
@@ -651,6 +651,17 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 	content, ok := g.asKnown(path, m.Content, updatedAt(m))
 	if !ok {
 		return nil, nil
+	}
+	if file, _, section := strings.Cut(path, "#"); section && m.Title != "" {
+		// The store answers a section without its header, which is what a
+		// queued removal of one section names it by.
+		if out := g.outboxed(); out != nil {
+			named := factsNamed(out.removed(g.local, file))
+			fs := splitFacts(content)
+			if len(fs) > 0 && !slices.ContainsFunc(fs, func(f docFact) bool { return !named(docFact{m.Title, f.text()}) }) {
+				return nil, nil
+			}
+		}
 	}
 
 	return &MemoryEntry{

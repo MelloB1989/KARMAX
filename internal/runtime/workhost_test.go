@@ -229,11 +229,14 @@ func TestNobodyToApproveIsRaisedOnlyWithWhatsApp(t *testing.T) {
 	t.Setenv("WHATSAPP_WEBHOOK_SECRET", "")
 	rt := &KarmaxRuntime{cfg: &config.KarmaxConfig{}}
 	rt.cfg.Comms.Channels = []config.ChannelConfig{{ID: "hook", Type: "webhook"}}
-	if gap := rt.approvalGap(); gap != "" {
+	if gap := rt.approvalTrouble(); gap != "" {
 		t.Errorf("no WhatsApp channel, and it says %q", gap)
 	}
+	if rt.approvalGap() == "" {
+		t.Error("no WhatsApp channel, and an approval needs no proof")
+	}
 	rt.cfg.Comms.Channels = append(rt.cfg.Comms.Channels, config.ChannelConfig{ID: "wa", Type: "whatsapp"})
-	if gap := rt.approvalGap(); !strings.Contains(gap, "WHATSAPP_WEBHOOK_SECRET") {
+	if gap := rt.approvalTrouble(); !strings.Contains(gap, "WHATSAPP_WEBHOOK_SECRET") {
 		t.Errorf("WhatsApp without a secret, and it says %q", gap)
 	}
 }

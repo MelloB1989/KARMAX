@@ -52,3 +52,25 @@ func TestOnlyTheOwnTokenIsMarkedAsTheOperators(t *testing.T) {
 		t.Errorf("with no token configured: ran %v, own %v; want true, false", ran, own)
 	}
 }
+
+// A caller that sends in bulk says so, whichever tool of the memory it calls.
+func TestABulkCallerIsMarkedAsLowPriority(t *testing.T) {
+	orig := executeAgentTool
+	t.Cleanup(func() { executeAgentTool = orig })
+	low := false
+	executeAgentTool = func(ctx context.Context, _ *agent.Agent, _ string, _ map[string]any) (tools.ToolResult, error) {
+		low = memory.LowPriority(ctx)
+		return tools.SuccessResult("ok"), nil
+	}
+	srv := newWorkerServer(t)
+	srv.SetSessionSource(func(string) memory.Source { return memory.Internal("app") }, false)
+	for path, want := range map[string]bool{
+		"memory.ingest?priority=low": true, "memory.correct?priority=low": true, "memory.forget?priority=low": true,
+		"memory.forget": false, "memory.forget?priority=high": false,
+	} {
+		low = false
+		if w, _ := do(t, srv, http.MethodPost, "/api/tools/"+path, fullTok, map[string]any{"id": "x"}); w.Code != http.StatusOK || low != want {
+			t.Errorf("%s: %d, low %v, want %v", path, w.Code, low, want)
+		}
+	}
+}
