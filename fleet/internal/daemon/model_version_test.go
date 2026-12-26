@@ -549,3 +549,50 @@ func TestAPlanTaskGoesToTheNextAgentWhenThePaneIsTaken(t *testing.T) {
 		t.Fatalf("%d fleet tasks, want one: %+v", len(tasks), tasks)
 	}
 }
+
+// A secret granted ahead to the task's id goes with it to the next agent, and nobody hears of a close; with no agent left
+// the task closes undelivered and its grant ends.
+func TestAPassedOverTaskKeepsItsGrants(t *testing.T) {
+	t.Parallel()
+	const why = "a client is attached to its pane"
+	for _, both := range []bool{false, true} {
+		f, boxes, _ := twoOnSonnet(t)
+		putSecret(t, f, "openai", apiKey)
+		if err := f.SecretGrant("openai", "T-key", "", "operator", 0, t0); err != nil {
+			t.Fatal(err)
+		}
+		if g := grantsOf(t, f); len(g) != 1 {
+			t.Fatalf("grants before: %+v", g)
+		}
+		for _, n := range []string{"agent-03", "agent-05"} {
+			boxes[n].mu.Lock()
+			if n == "agent-03" || both {
+				boxes[n].taken = why
+			}
+			boxes[n].mu.Unlock()
+		}
+		rep, err := f.Run(context.Background(), RunRequest{Brief: "x", Model: "opus", Task: "T-key", From: "operator", AdminWork: true}, t0)
+		evs, e := f.Events(EventsQuery{Kinds: []string{"fleet.close"}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if both {
+			if g := grantsOf(t, f); !errors.Is(err, ErrConflict) || len(g) != 0 || len(evs) != 1 {
+				t.Errorf("no agent left: %v, grants %+v, %d fleet.close", err, g, len(evs))
+			}
+			continue
+		}
+		if err != nil || rep.Agent != "agent-05" {
+			t.Fatalf("%+v, %v", rep, err)
+		}
+		if g := grantsOf(t, f); len(g) != 1 || len(evs) != 0 {
+			t.Errorf("passed over: grants %+v, fleet.close %+v", g, evs)
+		}
+		if v, err := f.SecretRead("agent-05", "openai", t0); err != nil || string(v) != apiKey {
+			t.Errorf("agent-05 cannot read it: %v", err)
+		}
+		if _, err := f.SecretRead("agent-03", "openai", t0); err == nil {
+			t.Error("agent-03, passed over, reads it")
+		}
+	}
+}

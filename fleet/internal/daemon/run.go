@@ -379,7 +379,12 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	}
 	start := time.Now()
 	deadline := start.Add(in.Queue)
-	passed := 0
+	passed, passedBy := 0, "" // the agent the task was last passed over by, while it has no other
+	defer func() {
+		if passedBy != "" {
+			f.passedOut(passedBy, in.Task, in.From, now)
+		}
+	}()
 	for {
 		// The count is for panes taken and left again and again.
 		in.next = in.Agent == "" && passed < len(f.cfg.Workers())
@@ -389,6 +394,10 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 			}
 		}
 		rep, err := f.place(in, want, now.Add(time.Since(start)))
+		agent := rep.Agent
+		if err == nil {
+			passedBy = ""
+		}
 		if err == nil && rep.placed {
 			if rep, err = f.retried(ctx, in, rep, admin, now); err == nil {
 				return rep, nil
@@ -405,6 +414,7 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 		}
 		if errors.As(err, new(*paneTaken)) && in.next {
 			passed++
+			passedBy = agent
 			continue // place passes over it now
 		}
 		if !errors.Is(err, ErrConflict) || errors.Is(err, errOvertaken) || !time.Now().Add(f.waitEvery).Before(deadline) {
