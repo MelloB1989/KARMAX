@@ -58,6 +58,9 @@ func TestAnExtractedNoteSaysWhoWroteIt(t *testing.T) {
 				if got.Writer != c.writer || got.WriterOperator != c.operator {
 					t.Errorf("written by %q, operator %v; want %q, %v", got.Writer, got.WriterOperator, c.writer, c.operator)
 				}
+				if got.Group != (c.chat == group) {
+					t.Errorf("a group: %v", got.Group)
+				}
 				before := memory.ChatSource("whatsapp", "", c.chat, "", "", c.msgs[len(c.msgs)-1].At)
 				is, err := json.Marshal(got)
 				if err != nil {

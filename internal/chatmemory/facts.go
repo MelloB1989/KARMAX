@@ -299,6 +299,7 @@ func (s *Syncer) learn(ctx context.Context, chat Chat, ms []Message, names map[s
 			continue
 		}
 		src := memory.ChatSource(s.cfg.Tag, chat.Account, chat.ID, by[i].account, m.ID, m.At)
+		src.Group = chat.IsGroup
 		if s.cfg.Boundary != nil {
 			src.Boundary = s.cfg.Boundary(chat)
 		}

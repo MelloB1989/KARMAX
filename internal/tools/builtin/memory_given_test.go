@@ -2,7 +2,9 @@ package builtin
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -29,12 +31,18 @@ func TestAFactIsFiledWithItsDateAndSource(t *testing.T) {
 	if want := memory.ChatSource("slack", "", "C1", "", "", about.At); err != nil || src.Conversation != want.Conversation || src.Audience != want.Audience || src.Operator {
 		t.Errorf("a chat's source is %+v, %v", src, err)
 	}
+	if src.Writer != "C1" {
+		t.Errorf("the chat is with %q", src.Writer)
+	}
 	if !about.Day || about.At.Format(time.DateOnly) != "2026-03-02" {
 		t.Errorf("it is about %+v", about)
 	}
 	src, _, err = say(own, map[string]any{"source_channel": "claude-code", "source_chat": "s-1", "source_dir": "/home/op/code"})
 	if err != nil || !src.Operator || src.Audience != memory.AudienceOperator || src.Conversation != "claude-code:s-1" {
 		t.Errorf("a session's source is %+v, %v", src, err)
+	}
+	if src.Writer != "" {
+		t.Errorf("a session is with %q", src.Writer)
 	}
 
 	// Without them it is the turn's own.
@@ -107,5 +115,39 @@ func TestCorrectRefusesAWrongDate(t *testing.T) {
 	}
 	if got, err := db.ListMemoryEntries("agent", 5); err != nil || len(got) != 1 || got[0].Content != "Kestrel ships on Friday." {
 		t.Errorf("the note is %+v, %v", got, err)
+	}
+}
+
+// In the direct chat of somebody known, a first name of the operator is theirs,
+// and who the chat is with changes neither what is stored nor who may read it.
+func TestAGivenChatSaysWhoItIsWith(t *testing.T) {
+	r := writesOn(t, false)
+	db, err := store.New(filepath.Join(t.TempDir(), "k.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	p, err := db.CreatePerson(store.Person{Name: "Omar Haddad"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.LinkHandle(store.PersonHandle{PersonID: p.ID, Channel: "whatsapp", ID: "omar@s.whatsapp.net", Verified: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	reg := &memory.StoreSubjects{DB: db, People: memory.StoreRegister{DB: db}, Operator: []string{"Quinn"}}
+	for chat, want := range map[string]bool{"omar@s.whatsapp.net": true, "zed@s.whatsapp.net": false, "1@g.us": false} {
+		src, about, err := r.ingest.given(memory.WithOwnToken(context.Background()), map[string]any{"source_channel": "whatsapp", "source_chat": chat, "date": "2026-03-02"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := reg.Person(memory.MemoryEntry{Content: "Quinn moves in May.", Source: src}, "Quinn"); ok != want {
+			t.Errorf("%s: names the operator %v, want %v", chat, ok, want)
+		}
+		before := memory.ChatSource("whatsapp", "", chat, "", "", about.At)
+		is, _ := json.Marshal(src)
+		was, _ := json.Marshal(before)
+		if string(is) != string(was) || !reflect.DeepEqual(src.Asker(), before.Asker()) {
+			t.Errorf("%s: stored as %s, was %s", chat, is, was)
+		}
 	}
 }
