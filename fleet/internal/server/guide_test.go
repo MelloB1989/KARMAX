@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,7 @@ func TestGuideRoutesMatchIndex(t *testing.T) {
 	if a < 0 || b < a {
 		t.Fatal("docs/FLEET-CONSOLE.md has no routes:begin / routes:end markers")
 	}
+	idx = slices.DeleteFunc(idx, func(r Route) bool { return ofAnExtension(r.Route) })
 	have := map[string]string{}
 	for _, line := range strings.Split(s[a:b], "\n") {
 		// | `GET /v1/status` | full, relay, console | what it does |

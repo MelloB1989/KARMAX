@@ -202,6 +202,9 @@ func (a *App) openProject(id string) {
 
 // toggleProject switches between the fleet view and the project view.
 func (a *App) toggleProject() tea.Cmd {
+	if a.extOnly() {
+		return nil // no project of the fleet is theirs to see
+	}
 	a.inProj = !a.inProj
 	a.active, a.otherActive = a.otherActive, a.active
 	cmds := []tea.Cmd{a.current().Update(tea.WindowSizeMsg{Width: a.w, Height: a.h}, &a.c)}
