@@ -407,6 +407,10 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 		if done, err := remote.unwait(ctx, m, handle); done || err != nil {
 			return done, err
 		}
+		// The sender may have given the wait up meanwhile, and the fact is back.
+		if stored, err = m.load(ctx, handle); err != nil {
+			return false, err
+		}
 	}
 	if stored == nil {
 		return false, fmt.Errorf("%w: %s", ErrNotStored, handle)
