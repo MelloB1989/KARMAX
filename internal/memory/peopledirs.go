@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"errors"
 	"regexp"
 	"slices"
@@ -180,6 +181,19 @@ type peopleDirs struct {
 	reg  Register
 	log  *zap.Logger
 	now  func() time.Time
+	// table keeps the names of the directory between two changes of it; nil
+	// reads them each time.
+	table *StoreSubjects
+}
+
+// known is the names of the directory by their words, and whose a name is.
+func (p *peopleDirs) known() (nameIndex, func(string) []string) {
+	if p.table != nil {
+		if t := p.table.names(); t != nil {
+			return t.all, func(name string) []string { return peopleNamed(name, t.all.aliases, t.full[name]) }
+		}
+	}
+	return indexOf(p.reg), p.reg.Named
 }
 
 // UsePeopleDirs files notes about a person in their folder. Not called, or
@@ -189,6 +203,9 @@ func (f *ManagerFactory) UsePeopleDirs(mode PeopleDirsMode, reg Register) {
 		f.people = nil
 		if mode != PeopleDirsOff && reg != nil {
 			f.people = &peopleDirs{mode: mode, reg: reg, log: f.log, now: time.Now}
+			if r, ok := reg.(StoreRegister); ok {
+				f.people.table = &StoreSubjects{DB: r.DB, People: r}
+			}
 		}
 	})
 }
@@ -251,7 +268,7 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 	if operatorsOwn[cat] {
 		return nil
 	}
-	sender := p.sender(e.Source)
+	sender, other := p.sender(e.Source), p.other(e.Source)
 	was, placed := PathFor(*e, nil), *e
 	var found []Folder
 	if linkedOnly[cat] {
@@ -259,7 +276,7 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 			if t = strings.TrimSpace(t); t == "" || genericTags[strings.ToLower(t)] || saysWhoOrWhere(t) {
 				continue
 			}
-			if id, ok := p.named(t, sender); ok {
+			if id, ok := p.named(t, sender, other); ok {
 				if f, ok := p.folder(id); ok && !slices.ContainsFunc(found, func(x Folder) bool { return x.Slug == f.Slug }) {
 					found = append(found, f)
 				}
@@ -273,7 +290,7 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 		}
 	} else {
 		subject := subjectTag(*e)
-		f, ok := p.resolve(*e, subject, sender)
+		f, ok := p.resolve(*e, subject, sender, other)
 		if !ok {
 			if subject != "" && aboutPeople[cat] {
 				p.reg.Unresolved(subject, was, p.now())
@@ -305,13 +322,23 @@ func (p *peopleDirs) sender(s Source) string {
 	return id
 }
 
+// other is who a chat is with, for a note that says the chat and not who wrote
+// it, as one read out of a chat does. The chat of several is nobody's login.
+func (p *peopleDirs) other(s Source) string {
+	if s.Operator || s.Person != "" || s.Chat == "" {
+		return ""
+	}
+	id, _ := p.reg.Owner(s.Channel, s.Account, s.Chat)
+	return id
+}
+
 // resolve is the one person a note is about: the person its subject names,
 // told apart by the chat it came from when the name alone does not; or, for a
 // note that names no subject, the person its person: tag is, or its chat when
 // its text is plainly about them.
-func (p *peopleDirs) resolve(e MemoryEntry, subject, sender string) (Folder, bool) {
+func (p *peopleDirs) resolve(e MemoryEntry, subject, sender, other string) (Folder, bool) {
 	if subject != "" {
-		id, ok := p.named(subject, sender)
+		id, ok := p.named(subject, sender, other)
 		if !ok {
 			return Folder{}, false
 		}
@@ -335,7 +362,7 @@ func (p *peopleDirs) resolve(e MemoryEntry, subject, sender string) (Folder, boo
 // known and opens with he, she or they is. Names are told by their capital, as
 // extracted notes are written.
 func (p *peopleDirs) aboutAnother(text, sender string) bool {
-	known := indexOf(p.reg)
+	known, _ := p.known()
 	if known.names == nil {
 		return true
 	}
@@ -469,17 +496,25 @@ func (x nameIndex) firstOfOthers(name, id string) bool {
 		slices.ContainsFunc(x.bare[bare], func(of string) bool { return of != id })
 }
 
-// named is the one person a name names. An alias only one person was given is
-// theirs. A name of two people is nobody's, unless one of them is who the note
+// named is the one person a name names. The first name of who wrote a note, or
+// else of whom its chat is with, is theirs there. An alias only one person was
+// given is that person's: also there when it says more than a first name does
+// ("Omar bhai"). A name of two people is nobody's, unless one of them is who the note
 // came from; so is a bare first name that somebody else known has too.
-func (p *peopleDirs) named(name, sender string) (string, bool) {
+func (p *peopleDirs) named(name, sender, other string) (string, bool) {
 	key := store.AliasKey(name)
-	known := indexOf(p.reg)
+	known, whose := p.known()
+	sender = cmp.Or(sender, other)
+	if _, given := known.given(key); !given || bareName(key) == key {
+		if id, ok := p.sendersOwn(key, sender); ok {
+			return id, true
+		}
+	}
 	for _, k := range slices.Compact([]string{key, bareName(key)}) {
 		if id, ok := known.given(k); ok {
 			return id, true
 		}
-		ids := p.reg.Named(k)
+		ids := whose(k)
 		switch {
 		case len(ids) == 1 && !known.firstOfOthers(k, ids[0]):
 			return ids[0], true
@@ -501,7 +536,7 @@ func (p *peopleDirs) sendersOwn(key, sender string) (string, bool) {
 	}
 	// A name nobody has in full may still be the sender's first name, as said
 	// in their own chat: "Omar" in a chat with Omar Haddad.
-	f, ok := p.folder(sender)
+	f, ok := p.reg.Would(sender) // only looked at: it gives no folder
 	if !ok {
 		return "", false
 	}

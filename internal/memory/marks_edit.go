@@ -172,10 +172,14 @@ func (m *Manager) edited(ctx context.Context, f *facts, handle, content string, 
 			r.Entry = r.ID // the mark it goes by
 		}
 		r.Kind, r.At = store.MarkEdited, c.At
-		r.ID = shortHash(r.Namespace, r.Kind, r.Old.Doc, r.Old.Fact, factHash(r.Old.Text), r.New.Doc, r.New.Fact, factHash(r.New.Text))[:16]
+		r.ID = editedID(r)
 		c.Marks = append(c.Marks, r)
 	}
 	return path, c, nil
+}
+
+func editedID(r store.MarkRow) string {
+	return shortHash(r.Namespace, r.Kind, r.Old.Doc, r.Old.Fact, factHash(r.Old.Text), r.New.Doc, r.New.Fact, factHash(r.New.Text))[:16]
 }
 
 func likeness(a, b string) float64 { return matchScore(a, b) + matchScore(b, a) }

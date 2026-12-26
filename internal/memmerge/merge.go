@@ -524,7 +524,21 @@ func (mg *Merger) listEntries(ctx context.Context) ([]store.StoredMemoryEntry, e
 	if err != nil {
 		return nil, fmt.Errorf("list entries: %w", err)
 	}
-	return entries, nil
+	ids, texts := make([]string, len(entries)), make([]string, len(entries))
+	for i, e := range entries {
+		ids[i], texts[i] = e.ID, e.Content
+	}
+	held, err := mg.mem.HeldFromMerge(ids, texts)
+	if err != nil {
+		return nil, fmt.Errorf("what is no longer so: %w", err)
+	}
+	out := entries[:0:0]
+	for i, e := range entries {
+		if !held[i] { // new words would not say that it ended
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
 
 // subjectKey is the stable subject a memory is about, used to cluster

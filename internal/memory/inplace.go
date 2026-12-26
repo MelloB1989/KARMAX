@@ -43,6 +43,12 @@ func (m *Manager) SaveInPlaceOf(ctx context.Context, entry MemoryEntry, handles 
 		return saved, nil, err
 	}
 	kept = make([]error, len(handles))
+	if err := m.succeeds(ctx, entry, saved, handles); err != nil {
+		for i := range kept { // else what they outdate would read as so again
+			kept[i] = fmt.Errorf("%w: what they outdate could not be handed on: %w", ErrKept, err)
+		}
+		return saved, kept, nil
+	}
 	for i, h := range handles {
 		kept[i] = m.inPlaceOf(ctx, h, saved)
 	}

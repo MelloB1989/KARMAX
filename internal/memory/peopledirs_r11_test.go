@@ -41,7 +41,7 @@ func TestAGivenAliasIsExact(t *testing.T) {
 	r.alias("omar", "Omar")
 	p := r.m.peopleDirs()
 	for name, want := range map[string]string{"Omar bhai": haddad, "Omar bhaiya": khan, "Omar": haddad, "Omar Khan": khan} {
-		if got, ok := p.named(name, ""); !ok || got != want {
+		if got, ok := p.named(name, "", ""); !ok || got != want {
 			t.Errorf("%q names %q, want %q", name, got, want)
 		}
 	}
@@ -52,7 +52,7 @@ func TestAGivenAliasIsExact(t *testing.T) {
 	}
 	// Given to both, it is nobody's again.
 	r.alias("khan", "Omar")
-	if got, ok := p.named("Omar", ""); ok {
+	if got, ok := p.named("Omar", "", ""); ok {
 		t.Errorf("an alias of two people names %q", got)
 	}
 }

@@ -81,6 +81,8 @@ type MemoryEntry struct {
 	// to the tags of its document.
 	Moved bool   `json:"moved,omitempty"`
 	Retag *Retag `json:"retag,omitempty"`
+	// MoveOf is which facts a move writes or removes here, and its other end.
+	MoveOf *MoveOf `json:"move_of,omitempty"`
 	// TagHashes are the tags a queued write gives a person's page, which are
 	// kept when it is done and its words are not (store.DoneEntry).
 	TagHashes []string `json:"tag_hashes,omitempty"`
