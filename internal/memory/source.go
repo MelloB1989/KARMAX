@@ -48,6 +48,9 @@ type Source struct {
 	// nothing about who may read the note, and are never stored.
 	Writer         string `json:"-"`
 	WriterOperator bool   `json:"-"`
+	// Group says the chat is known to be of several people. Like Writer it only
+	// helps tell whom a name means, and is never stored.
+	Group bool `json:"-"`
 	// Operator says the work is the operator's own: a message in their own chat,
 	// KARMAX's upkeep, or a job they set. Only code that knows may set it.
 	Operator bool `json:"operator,omitempty"`
@@ -76,6 +79,11 @@ type Source struct {
 // Known reports a source that says anything about where a fact came from.
 func (s Source) Known() bool {
 	return s.Channel != "" || s.Conversation != "" || s.Audience != "" || s.Chat != "" || s.Person != ""
+}
+
+// several reports a chat known to be of several people.
+func (s Source) several() bool {
+	return s.Group || strings.HasSuffix(strings.ToLower(s.Chat), "@g.us")
 }
 
 func (s Source) audience() string {
@@ -186,6 +194,7 @@ func SourceOf(evt bus.Event) Source {
 	if evt.Kind == bus.EventCommsMessage {
 		s.Chat, s.Person, s.MessageID = str("channel_id"), str("sender_id"), str("message_id")
 		s.Direct = str("audience") == "dm" && !SenderUnverified(evt.Payload)
+		s.Group = str("audience") == "group"
 		if !ok && s.Chat != "" {
 			// A channel that does not name its conversation yet: the chat, on
 			// the account that received it, written as comms' envelope does.
@@ -245,6 +254,7 @@ func Narrowest(of ...Source) Source {
 		out.Refs = slices.DeleteFunc(slices.Clone(out.Refs), func(r string) bool { return !slices.Contains(s.Refs, r) })
 		out.Operator = out.Operator && s.Operator
 		out.WriterOperator = out.WriterOperator && s.WriterOperator
+		out.Group = out.Group && s.Group
 		out.Direct = out.Direct && s.Direct
 		out.At = laterOf(out.At, s.At)
 	}

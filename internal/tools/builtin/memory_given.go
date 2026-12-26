@@ -67,6 +67,8 @@ func (t *MemoryIngestTool) given(ctx context.Context, input map[string]any) (src
 		if chat != "" {
 			src.Conversation = channel + ":" + chat
 		}
+	} else {
+		src.Writer = chat // who a direct chat is with; a group is nobody's login
 	}
 	src.Boundary, err = t.boundary(ctx, src, dir)
 	return src, about, err

@@ -79,6 +79,7 @@ type op struct {
 func (s *Syncer) extract(ctx context.Context, chat Chat, ms []Message, lines []string, at time.Time, res *Result) error {
 	src := memory.ChatSource(s.cfg.Tag, chat.Account, chat.ID, "", "", at)
 	src.Writer, src.WriterOperator = s.writer(chat, ms)
+	src.Group = chat.IsGroup
 	shown := s.recall(ctx, chat, lines, src)
 
 	var b strings.Builder

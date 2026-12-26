@@ -205,9 +205,33 @@ func (f *ManagerFactory) UsePeopleDirs(mode PeopleDirsMode, reg Register) {
 			f.people = &peopleDirs{mode: mode, reg: reg, log: f.log, now: time.Now}
 			if r, ok := reg.(StoreRegister); ok {
 				f.people.table = &StoreSubjects{DB: r.DB, People: r}
+				f.people = f.people.sharing(f.subjects)
 			}
 		}
 	})
+}
+
+// sharing is p with the table of the fact check's register, which knows every
+// name of the operator, so that both read a name alike.
+func (p *peopleDirs) sharing(reg SubjectRegister) *peopleDirs {
+	s, ok := reg.(*StoreSubjects)
+	if p == nil || p.table == nil || !ok || s == nil {
+		return p
+	}
+	with := *p
+	with.table = s
+	return &with
+}
+
+// subjects is the table names are looked up in, nil when there is none.
+func (p *peopleDirs) subjects() *subjectTable {
+	if t, ok := p.reg.(*subjectTable); ok {
+		return t
+	}
+	if p.table != nil {
+		return p.table.names()
+	}
+	return nil
 }
 
 func (m *Manager) peopleDirs() *peopleDirs {
@@ -273,7 +297,7 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 	var found []Folder
 	if linkedOnly[cat] {
 		for _, t := range e.Tags {
-			if t = strings.TrimSpace(t); t == "" || genericTags[strings.ToLower(t)] || saysWhoOrWhere(t) {
+			if t = strings.TrimSpace(t); t == "" || genericTags[strings.ToLower(t)] || saysWhoOrWhere(t) || p.namesNobody(*e, t) {
 				continue
 			}
 			if id, ok := p.named(t, sender, other); ok {
@@ -290,12 +314,19 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 		}
 	} else {
 		subject := subjectTag(*e)
-		f, ok := p.resolve(*e, subject, sender, other)
+		nobody, look := p.namesNobody(*e, subject), *p
+		if nobody {
+			look.mode = PeopleDirsShadow // only looked for: it gives no folder
+		}
+		f, ok := look.resolve(*e, subject, sender, other)
 		if !ok {
-			if subject != "" && aboutPeople[cat] {
+			if subject != "" && aboutPeople[cat] && !p.subjects().operators(subject) {
 				p.reg.Unresolved(subject, was, p.now())
 			}
 			return nil
+		}
+		if nobody {
+			return nil // a known name, so not one to list as nobody's
 		}
 		found = []Folder{f}
 		placed.Tags = unionTags(placed.Tags, []string{PersonTag(f.Slug)})
@@ -355,6 +386,44 @@ func (p *peopleDirs) resolve(e MemoryEntry, subject, sender, other string) (Fold
 		return p.folder(sender)
 	}
 	return Folder{}, false
+}
+
+// namesNobody reports a name that may be anybody's where the note was said.
+// What somebody else calls "the operator" may run a crane. In the chat of
+// somebody the directory does not know, a name of one word may be their own, or
+// that of anybody they know; in a group, an alias somebody gave by hand still
+// counts. What the operator alone wrote there may mean anybody they know, but
+// their own name is then more likely that of who they wrote to.
+func (p *peopleDirs) namesNobody(e MemoryEntry, name string) bool {
+	key, from := store.AliasKey(name), e.Source
+	if key == "" || from.Operator || from.Person == "" && from.Chat == "" {
+		return false
+	}
+	t, bare := p.subjects(), bareName(key)
+	from.Person = firstNonEmpty(from.Person, from.Writer)
+	with := firstNonEmpty(p.sender(from), p.other(e.Source))
+	if t != nil && t.theirs[with] {
+		return false
+	}
+	called, word := bare == "operator" || bare == "the operator", !strings.Contains(bare, " ")
+	if from.WriterOperator {
+		login, _, _ := strings.Cut(from.Chat, "@") // configured without its server
+		return with == "" && word && !called && !from.several() && t.operators(name) &&
+			!t.operators(from.Chat) && !t.operators(login) && !t.saysOperator(e.Content, bare)
+	}
+	if called {
+		return true
+	}
+	if with != "" || !word {
+		return false
+	}
+	if from.several() {
+		known, _ := p.known()
+		_, given := known.given(key)
+		_, givenBare := known.given(bare)
+		return !given && !givenBare
+	}
+	return true
 }
 
 // aboutAnother reports a text that is not plainly about who said it: only one

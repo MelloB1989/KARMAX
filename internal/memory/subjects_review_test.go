@@ -206,7 +206,7 @@ func TestR12AnExtractedNoteFromAStrangersChatIsNotTheOperators(t *testing.T) {
 		{"a group", group, "operator", false},
 		{"somebody known", known, "Quinn", true},
 		{"somebody known", known, "operator", false},
-		{"the operator, to a stranger", mine, "Quinn", true},
+		{"the operator, to a stranger", mine, "Quinn", false}, // who may be called so too
 		{"the operator, to a stranger", mine, "operator", true},
 		{"the operator, in a group", mineInGroup, "Quinn", true},
 		{"no chat", Source{}, "Quinn", true},

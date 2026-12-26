@@ -239,9 +239,8 @@ func (r *StoreSubjects) Slug(typ, name string) (string, bool) {
 // Person is the person a note is about: the operator, or whose folder it
 // would go to. A note that names nobody is about who wrote it only where place
 // would file it with them, and about the operator when they say of themselves
-// what they prefer. What somebody else calls "the operator" may run a crane;
-// and in the chat of somebody the directory does not know, a name of one word
-// may be their own, or that of anybody they know, and names nobody.
+// what they prefer. A name that may be anybody's where it was said names nobody
+// (namesNobody).
 func (r *StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
 	t := r.names()
 	if t == nil {
@@ -257,21 +256,41 @@ func (r *StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
 		}
 	}
 	p := &peopleDirs{reg: t} // not on: folders are worked out, never given
-	key, sender, other := store.AliasKey(name), p.sender(e.Source), p.other(e.Source)
-	from := e.Source
-	from.Person = firstNonEmpty(from.Person, from.Writer)
-	writer := p.sender(from) // nobody known, for a note from a chat that does not say who wrote it
-	if bare := bareName(key); key != "" && (from.Person != "" || from.Chat != "") && !from.Operator && !from.WriterOperator && !t.theirs[writer] {
-		if bare == "operator" || bare == "the operator" || writer == "" && !strings.Contains(bare, " ") {
-			return "", false
-		}
+	if p.namesNobody(e, name) {
+		return "", false
 	}
-	f, ok := p.resolve(e, name, sender, other)
+	key := store.AliasKey(name)
+	f, ok := p.resolve(e, name, p.sender(e.Source), p.other(e.Source))
 	if t.operator[key] || t.operator[bareName(key)] {
 		// Somebody else of the same name, or first name, and it names neither.
 		return store.OperatorSlug, !ok && len(t.Named(key)) == 0 && !t.knownOthers.firstOfOthers(key, "")
 	}
 	return f.Slug, ok && f.Slug != store.OperatorSlug
+}
+
+// operators reports a name or login of the operator.
+func (t *subjectTable) operators(name string) bool {
+	if t == nil {
+		return false
+	}
+	key := store.AliasKey(name)
+	return key != "" && (t.operator[key] || t.operator[bareName(key)])
+}
+
+// saysOperator reports a text plainly about the operator, whom key may name: one
+// that opens with I and does not say key ("I met Quinn"), or that has "the
+// operator" or a name of theirs of several words.
+func (t *subjectTable) saysOperator(text, key string) bool {
+	said := " " + store.AliasKey(text) + " "
+	if strings.HasPrefix(said, " i ") && !strings.Contains(said, " "+key+" ") {
+		return true
+	}
+	for name := range t.operator {
+		if strings.Contains(name, " ") && strings.Contains(said, " "+name+" ") {
+			return true
+		}
+	}
+	return false
 }
 
 // Unresolved counts a name that is no known subject.

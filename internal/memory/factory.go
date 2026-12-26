@@ -72,7 +72,10 @@ func (f *ManagerFactory) UseReconciler(r Reconciler, cfg ReconcileConfig) {
 // UseSubjects gives the fact check the register its subjects are resolved
 // against. Not called, or nil, every subject is a topic.
 func (f *ManagerFactory) UseSubjects(reg SubjectRegister) {
-	f.each(func() { f.subjects = reg })
+	f.each(func() {
+		f.subjects = reg
+		f.people = f.people.sharing(reg)
+	})
 }
 
 // UseHowtos has j tell whether a how-to is one memory already holds. Without
