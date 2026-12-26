@@ -120,7 +120,8 @@ func fleetdPorts(c *config.Config, host string) (input, forward []port, err erro
 			return nil, nil, fmt.Errorf("host %s: %s %q: want http://<address>:<port> for the sandbox rules", host, e.what, e.url)
 		}
 		switch ip := net.ParseIP(u.Hostname()); {
-		case u.Hostname() == "host.docker.internal":
+		case u.Hostname() == "host.docker.internal",
+			h.SSHLink() && h.SSH != nil && u.Hostname() == h.SSH.Bind: // the link's end on this host's own bridge
 			input = append(input, port{Port: u.Port(), What: e.what})
 		case ip == nil || ip.To4() == nil:
 			return nil, nil, fmt.Errorf("host %s: %s %q: the sandbox rules need fleetd's IPv4 address, not a name", host, e.what, e.url)
