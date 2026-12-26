@@ -28,8 +28,8 @@ groups:
   keep theirs.
 - A right taken away also ends a long poll that is open, and stops a message or a start that is still on its way.
 - Someone taken out of a group loses the sessions they made by it: fleetd ends them about a minute later, unless
-  another of the groups they were made by still has that person. A file that is broken ends nothing. An admin's
-  sessions are never ended.
+  another of the groups they were made by still has that person. A file that is broken ends nothing; one that is
+  removed or empty ends every group's sessions. An admin's are never ended.
 - `sessions: all` never shows an admin's session, nor one made by another group.
 - `user`: fleetd runs commands with `sudo -n -u builder`, so its own user (`op` here) needs this, with `visudo -f
   /etc/sudoers.d/fleet-builder`:
@@ -53,7 +53,7 @@ groups:
 
 | Caller | Rights here | Elsewhere in fleetd |
 |---|---|---|
-| admin device (`fleetctl access`) | everything, with every session, the desk's own too; no limit | everything |
+| admin device (`fleetctl access`) | everything, with every session, the desk's own too; any number of them | everything |
 | guest device | none of its own; its groups' | its lent agents, as before |
 | person in a group, device with no tag | the groups' | `GET /v1/whoami` only |
 | anyone else, a tagged machine | none (403) | none |
