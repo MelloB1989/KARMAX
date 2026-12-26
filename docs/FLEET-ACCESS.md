@@ -95,6 +95,9 @@ Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with 
 - **`repos` of `tasks.run` limits what may be named, not what the agent can open.** A task runs any command in its agent's
   container, and reads all that is there, the agent's Claude login too. Give out agents whose subscription you would share.
 
+A fork of KARMAX can add APIs of its own, for the routes of its extensions: [FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md).
+They are given, explained and logged like these.
+
 ## Changing the file
 
 fleetd reads it within a second of a change; what somebody has open ends with the right to it.

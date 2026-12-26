@@ -1,0 +1,190 @@
+// Package ext is how a fork of KARMAX adds to its fleet without changing the
+// fleet's own files: an extension gives fleetd routes below /v1/x/<name>/, and
+// package ext/screen gives fleetctl a tab that reads them. A fork's own main
+// imports its extension (which registers itself in an init) and calls
+// fleet/app/fleetd's Main. See docs/FLEET-EXTENSIONS.md.
+package ext
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/allow"
+)
+
+// Prefix is where every extension's routes are.
+const Prefix = "/v1/x/"
+
+// Extension is one addition to fleetd. It runs when customize.yaml has its
+// name under extensions:, and is closed to everybody but admins until a group
+// is given one of its APIs.
+type Extension struct {
+	// Name is lower-case letters, digits and dashes: "releases".
+	Name string
+	// About says what it is for, in a few words.
+	About string
+	// Screen names its tab in the fork's fleetctl (package ext/screen), if it
+	// has one: a fleetctl without that tab tells where to get it.
+	Screen string
+	// APIs are what a group can be given, each with its routes.
+	APIs []API
+	// Config, when there is one, returns a pointer to a new configuration with
+	// its defaults. The extension's part of customize.yaml must fit it: a key
+	// it does not have is an error, and so is what its Validate() error, if it
+	// has that method, returns.
+	Config func() any
+	// Start starts it and returns a handler for each route of its APIs, by
+	// the route as the API writes it ("GET board"). It ends with ctx. Until
+	// it has returned, the routes answer 503. Work that goes on in the
+	// background is started with Host.Go, never with a bare go: a panic there
+	// would end fleetd.
+	Start func(ctx context.Context, h Host) (map[string]http.Handler, error)
+}
+
+// API is one right that a group can be given in customize.yaml.
+type API struct {
+	// Name is "<extension>.<what>": "releases.view".
+	Name  string
+	About string
+	// Routes are a method and a path below /v1/x/<extension>/, as
+	// http.ServeMux takes them: "GET board", "GET items/{id}".
+	Routes []string
+}
+
+// Host is what fleetd gives a running extension. It has no secrets and no
+// tokens in it, and no way to give an agent work.
+type Host interface {
+	// Config reads the extension's part of customize.yaml into a pointer, as
+	// it was when fleetd started. A key that into lacks is an error.
+	Config(into any) error
+	// StateDir is a private directory of the extension's own, which exists.
+	StateDir() string
+	Log(format string, a ...any)
+	// Projects are the fleet's open projects.
+	Projects(ctx context.Context) ([]Project, error)
+	// Who is the person who made a request, as Tailscale and customize.yaml
+	// say. Use it with the request that the handler was given.
+	Who(r *http.Request) Person
+	// Go runs f in the background until the extension ends. When f panics it
+	// is logged and f is started again after a while; when f returns, it is done.
+	Go(what string, f func(ctx context.Context))
+}
+
+// Person is who made a request.
+type Person struct {
+	// Login is the Tailscale login; "" for the operator's own token on
+	// fleetd's machine, which has no login.
+	Login  string
+	Name   string
+	Device string
+	Admin  bool
+	// Groups are the groups of customize.yaml that let the person in here.
+	Groups []string
+}
+
+// Project is a project of the fleet.
+type Project struct {
+	ID, Repo, Base string
+	State          string // planning, active, ..., as fleetctl project shows it
+	Lead           string // the desk session that leads it
+	LeadState      string
+	Tasks          []Task // its plan's
+	Updated        time.Time
+}
+
+// Task is one task of a project's plan.
+type Task struct {
+	ID, Title, Milestone string
+	State                string // planned ready working blocked parked review queued merged cancelled
+	Repo, Branch         string
+	WaitsOn              []string
+	// Agent works on it, or did last; FleetTask is the fleet task it got, and
+	// Since when it got it.
+	Agent, FleetTask string
+	Since            time.Time
+	Updated          time.Time
+}
+
+// Working says an agent is on the task now.
+func (t Task) Working() bool { return t.State == "working" && t.Agent != "" }
+
+var (
+	registered []Extension
+	nameOK     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+	whatOK     = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,30}$`)
+)
+
+// Register adds an extension; call it from an init. Its APIs become rows of
+// the table of rights beside fleetd's own. A mistake in it panics: that is one
+// of the program's, seen at its first start.
+func Register(e Extension) {
+	rows, err := e.rows()
+	if err == nil {
+		err = allow.Add(rows...)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("ext.Register(%q): %v", e.Name, err))
+	}
+	registered = append(registered, e)
+}
+
+// All are the registered extensions, in the order they registered.
+func All() []Extension { return slices.Clone(registered) }
+
+// Find is the registered extension of a name.
+func Find(name string) (Extension, bool) {
+	i := slices.IndexFunc(registered, func(e Extension) bool { return e.Name == name })
+	if i < 0 {
+		return Extension{}, false
+	}
+	return registered[i], true
+}
+
+// Pattern is a route of the extension's as fleetd's mux has it.
+func (e Extension) Pattern(route string) string {
+	method, p, _ := strings.Cut(route, " ")
+	return method + " " + Prefix + e.Name + "/" + p
+}
+
+// rows are the extension's APIs as the table has them.
+func (e Extension) rows() ([]allow.API, error) {
+	if !nameOK.MatchString(e.Name) {
+		return nil, errors.New("the name wants lower-case letters, digits and dashes")
+	}
+	if _, ok := Find(e.Name); ok {
+		return nil, errors.New("there is one of that name already")
+	}
+	if e.Start == nil {
+		return nil, errors.New("it has no Start")
+	}
+	if len(e.APIs) == 0 {
+		return nil, errors.New("it has no APIs")
+	}
+	var out []allow.API
+	for _, a := range e.APIs {
+		if what, ok := strings.CutPrefix(a.Name, e.Name+"."); !ok || !whatOK.MatchString(what) {
+			return nil, fmt.Errorf("API %q: want %s.<what>", a.Name, e.Name)
+		}
+		if len(a.Routes) == 0 {
+			return nil, fmt.Errorf("API %s has no routes", a.Name)
+		}
+		row := allow.API{Name: a.Name, About: a.About}
+		for _, r := range a.Routes {
+			method, p, ok := strings.Cut(r, " ")
+			if !ok || !slices.Contains([]string{"GET", "POST", "PUT", "PATCH", "DELETE"}, method) ||
+				p == "" || path.Clean("/"+p) != "/"+p || strings.ContainsAny(p, " ?#") {
+				return nil, fmt.Errorf("API %s: route %q: want a method and a path below %s%s/, as in \"GET board\"", a.Name, r, Prefix, e.Name)
+			}
+			row.Routes = append(row.Routes, e.Pattern(r))
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}

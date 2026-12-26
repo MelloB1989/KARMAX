@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
@@ -275,13 +276,13 @@ func TestNoTokenOpensTheChatAPI(t *testing.T) {
 	}
 }
 
-// A device with no tag reaches the chat API and whoami; all else refuses it, and knocks, as before.
+// A device with no tag reaches the chat API, whoami and the (empty) list of its extensions; all else refuses it, and knocks, as before.
 func TestAGroupOpensNothingElse(t *testing.T) {
 	t.Parallel()
 	c := newChatRig(t)
 	for _, rt := range routeIndex(t, c.api) {
 		method, path, _ := strings.Cut(rt.Route, " ")
-		if strings.HasPrefix(path, "/v1/chat/") || rt.Route == "GET /v1/whoami" {
+		if strings.HasPrefix(path, "/v1/chat/") || allow.Always(rt.Route) {
 			continue
 		}
 		path = pathValue.ReplaceAllString(path, "x")

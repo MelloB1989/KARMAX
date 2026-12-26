@@ -1,0 +1,559 @@
+// Command fleetd is the agent fleet's session manager and system of record:
+// it reconciles every agent every tick, archives and rotates sessions, relays
+// messages across hosts, keeps the ledger and receives the agents'
+// telemetry. See docs/AGENT-FLEET.md.
+package fleetd
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/awsdash"
+	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
+	"github.com/MelloB1989/karmax/fleet/internal/exthost"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hostfiles"
+	"github.com/MelloB1989/karmax/fleet/internal/identity"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/memory"
+	"github.com/MelloB1989/karmax/fleet/internal/otlp"
+	"github.com/MelloB1989/karmax/fleet/internal/outbound"
+	"github.com/MelloB1989/karmax/fleet/internal/quotaprobe"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
+	"github.com/MelloB1989/karmax/fleet/internal/server"
+	"github.com/MelloB1989/karmax/fleet/internal/skills"
+	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
+	"github.com/MelloB1989/karmax/fleet/internal/target"
+)
+
+func defaultConfig() string {
+	if p := os.Getenv("FLEET_CONFIG"); p != "" {
+		return p
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".karmax", "fleet", "fleet.yaml")
+}
+
+// Main is the whole program: cmd and a fork's own main call it.
+func Main() {
+	safegit.ServeHelper() // cleanup's script runs its git through fleetd's gate, which fleetd serves it
+	cfgPath := flag.String("config", defaultConfig(), "fleet.yaml")
+	once := flag.Bool("once", false, "run one tick and exit")
+	check := flag.Bool("check", false, "check the config and its tokens, then exit")
+	flag.Parse()
+	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
+	log.SetPrefix("fleetd: ")
+	if *check {
+		cfg, _, _, err := configure(*cfgPath, false)
+		if err != nil {
+			log.Fatal(err)
+		}
+		c, err := custom.Load(customFile(*cfgPath))
+		if err != nil {
+			log.Fatal(err)
+		}
+		for name, g := range c.Groups {
+			if err := daemon.GroupUserIsNoLead(cfg, g.User); err != nil {
+				log.Fatalf("groups.%s: %v", name, err)
+			}
+		}
+		if err := c.Fits(daemon.AgentsOf(cfg)); err != nil {
+			log.Fatalf("%s: %v", customFile(*cfgPath), err)
+		}
+		if err := exthost.Check(c); err != nil {
+			log.Fatalf("%s: %v", customFile(*cfgPath), err)
+		}
+		for _, w := range c.Warnings() {
+			fmt.Printf("%s: warning: %s\n", customFile(*cfgPath), w)
+		}
+		fmt.Printf("%s: ok\n", *cfgPath)
+		return
+	}
+	if err := run(*cfgPath, *once); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// customFile is the operator's customization, beside the config.
+func customFile(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), custom.File) }
+
+// loadEnv reads the env file, with the process environment taking precedence.
+func loadEnv(path string) map[string]string {
+	env, err := outbound.ReadEnv(path)
+	if err != nil {
+		env = map[string]string{}
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("env file %s: %v", path, err)
+		}
+	}
+	for _, kv := range os.Environ() {
+		if k, v, ok := strings.Cut(kv, "="); ok && v != "" {
+			env[k] = v
+		}
+	}
+	return env
+}
+
+// configure is the config, its env file and the API's tokens, refused as run
+// would refuse them.
+func configure(cfgPath string, once bool) (*config.Config, map[string]string, server.Tokens, error) {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return nil, nil, server.Tokens{}, err
+	}
+	for _, w := range cfg.Warnings {
+		log.Printf("%s: warning: %s", cfgPath, w)
+	}
+	env := loadEnv(cfg.EnvFile)
+	tokens := server.Tokens{Full: env[cfg.TokenEnv], Relay: env[cfg.RelayTokenEnv],
+		OperatorSHA256: strings.ToLower(strings.TrimSpace(env[operatorHashEnv(cfg)]))}
+	if env[cfg.OperatorTokenEnv] != "" {
+		log.Printf("%s: %s is no longer read: fleetd keeps only its sha256, in %s; remove it", cfg.EnvFile, cfg.OperatorTokenEnv, operatorHashEnv(cfg))
+	}
+	if cfg.Console != nil {
+		tokens.Console = env[cfg.Console.TokenEnv]
+	}
+	for _, n := range cfg.AgentNames() {
+		if cfg.Agents[n].Sandbox {
+			tokens.Sandboxes = append(tokens.Sandboxes, n) // each holds its sandbox key, not the relay token
+		}
+	}
+	if err := checkTokens(tokens, cfg); err != nil {
+		return nil, nil, server.Tokens{}, err
+	}
+	if tokens.Full == "" && !once {
+		return nil, nil, server.Tokens{}, fmt.Errorf("%s is not set in %s: fleetd refuses to serve its API without a token", cfg.TokenEnv, cfg.EnvFile)
+	}
+	return cfg, env, tokens, nil
+}
+
+func run(cfgPath string, once bool) error {
+	cfg, env, tokens, err := configure(cfgPath, once)
+	if err != nil {
+		return err
+	}
+	db, err := ledger.Open(filepath.Join(cfg.StateDir, "fleet.db"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	boxes := map[string]daemon.Box{}
+	reads := map[string]*agent.Reads{} // by agent: its slots share its container
+	for _, w := range cfg.Workers() {
+		if reads[w.Agent] == nil {
+			reads[w.Agent] = &agent.Reads{}
+		}
+		boxes[w.Name] = &agent.Agent{Name: w.Name, Slot: w.Slot, Reads: reads[w.Agent], C: target.Container{Exec: cfg.Hosts[w.Host].Exec, Name: w.Container}}
+	}
+	o := cfg.Orchestrator
+	oc := target.Container{Exec: cfg.Hosts[o.Host].Exec, Name: o.Container}
+	relayDir := ""
+	if o.Native {
+		oc = target.Container{} // this machine: relays run under its own Claude login
+		relayDir = filepath.Join(cfg.StateDir, "relay")
+	}
+	boxes[o.Name] = &agent.Agent{Name: o.Name, C: oc, RelayDir: relayDir}
+
+	var push daemon.Pusher
+	if cfg.Karmax.WebhookURL != "" {
+		push = outbound.Webhook{URL: cfg.Karmax.WebhookURL, Secret: env[cfg.Karmax.WebhookSecretEnv]}
+	}
+	karmax := outbound.Karmax{Bin: cfg.Karmax.Bin, APIURL: cfg.Karmax.APIURL, APIToken: env["KARMAX_API_TOKEN"]}
+	var notify daemon.Notifier
+	if cfg.Karmax.NotifyOn() {
+		notify = karmax
+	}
+	f, err := daemon.New(cfg, db, func(n string) daemon.Box { return boxes[n] }, push, notify)
+	if err != nil {
+		return err
+	}
+	f.Log = log.Printf
+	if err := f.CheckLeadUser(context.Background()); err != nil {
+		return err
+	}
+	f.LogGitModes()
+	f.SetSecretsPolicy(cfg.Secrets)
+	f.SetTaskProject(db.TaskProject)                  // project grants: the task's project, as the projects core files it
+	f.Version, f.Started = server.Version, time.Now() // the watch snapshot's fleetd
+	if karmax.APIToken != "" {
+		f.Karmax = karmax // the gateway: agents call KARMAX's tools, never holding its token
+	}
+	if a := cfg.Karmax.Asks; a != nil {
+		if tok := env[a.TokenEnv]; tok != "" {
+			f.SetAsks(outbound.KarmaxAsks{URL: a.URL, Token: tok}) // project approvals reach the operator's chats
+		} else {
+			log.Printf("karmax.asks: %s is not set in %s; approvals go out through notify", a.TokenEnv, cfg.EnvFile)
+		}
+	}
+	if m := cfg.Memory; m != nil {
+		if key := env[m.KeyEnv]; key != "" {
+			f.Memory = &memory.Client{URL: m.URL, Key: key, Namespace: m.Namespace}
+		} else {
+			log.Printf("memory: %s is not set in %s; memory is off", m.KeyEnv, cfg.EnvFile)
+		}
+	}
+	if a := cfg.AWS; a != nil {
+		// The AWS tab's account: read when asked, the keys only ever in the
+		// aws CLI's environment.
+		f.AWSDash = awsdash.New(awsdash.Options{KeysCSV: a.KeysCSV, Regions: a.Regions, Every: a.Every,
+			CostEvery: a.CostEvery, CLI: awsdash.FindCLI(a.CLI, cfg.Home),
+			CacheFile: filepath.Join(cfg.StateDir, "aws-cache.json")})
+	}
+	if cfg.QuotaProbe > 0 {
+		tokens := map[string]func() string{}
+		for _, n := range cfg.AgentNames() {
+			if a := cfg.Agents[n]; env[a.TokenEnv] != "" && tokens[a.Account] == nil {
+				tok := env[a.TokenEnv]
+				tokens[a.Account] = func() string { return tok }
+			}
+		}
+		if o := cfg.Orchestrator; o.Native {
+			tokens[o.Name] = claudeLogin(filepath.Join(cfg.Home, ".claude", ".credentials.json"))
+		} else if tok := env[o.TokenEnv]; tok != "" {
+			tokens[o.Name] = func() string { return tok }
+		}
+		f.ProbeQuota(quotaprobe.Prober{}, tokens, cfg.QuotaProbe)
+	}
+	f.HostStats = func(ctx context.Context, host string) ([]ledger.HostSample, error) {
+		c := target.Container{Exec: cfg.Hosts[host].Exec}
+		out, err := c.Host(ctx, "stats", "--no-stream", "--format", "{{json .}}")
+		if err != nil {
+			return nil, err
+		}
+		return outbound.ParseDockerStats(out, time.Now()), nil
+	}
+
+	var orchQuota atomic.Pointer[outbound.Quota]
+	dash := outbound.Dashboard{DataDir: cfg.Karmax.DataDir, ID: cfg.Karmax.Dashboard}
+	tick := func(ctx context.Context) {
+		now := time.Now()
+		tctx, cancel := context.WithTimeout(ctx, cfg.Thresholds.Tick*3)
+		defer cancel()
+		f.Tick(tctx, now)
+		// The quota gets its own deadline: a slow tick (many workers, a loaded
+		// host) must not use up the time the orchestrator's quota needs.
+		qctx, qcancel := context.WithTimeout(ctx, 15*time.Second)
+		defer qcancel()
+		if q, err := karmax.Quota(qctx); err == nil {
+			orchQuota.Store(q)
+			if _, live := f.Probed(o.Name, now, 3*cfg.QuotaProbe); !live {
+				_ = db.AddQuota(ledger.Quota{Account: o.Name, At: now, FiveHour: q.FiveHour, FiveResets: q.FiveHourResets,
+					SevenDay: q.SevenDay, SevenResets: q.SevenDayResets, Source: "harness"})
+			}
+		}
+		if err := writeDashboard(dash, f, db, orchQuota.Load(), now); err != nil {
+			log.Printf("dashboard: %v", err)
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	f.StartLinks(ctx) // hosts with link: ssh, before anything serves or ticks
+	if once {
+		tick(ctx)
+		f.Settle() // the passes the tick started end before the ledger closes
+		stop()
+		f.StopLinks(5 * time.Second) // each master closes its ssh session cleanly
+		return nil
+	}
+
+	// The desk: the operator's tmux sessions on this machine, for admins.
+	var ops server.Ops = f
+	var dk *desk.Manager
+	if cfg.Desk.On() {
+		dk = desk.New(cfg.Desk.Socket, cfg.StateDir)
+		dk.Log = log.Printf
+		// A word to a session's Claude Code goes the way a word to the
+		// orchestrator does: a relay on this machine, under its own login.
+		dk.Relay = (&agent.Agent{Name: "desk", C: target.Container{}, RelayDir: filepath.Join(cfg.StateDir, "relay")}).Relay
+		// A lead of its own OS user (leads.user) is reached from that user's login.
+		dk.RelayAs = func(ctx context.Context, user, to, from, text string) error {
+			return (&agent.Agent{Name: "desk", C: target.Container{}, User: user}).Relay(ctx, to, from, text)
+		}
+		ops = server.WithDesk(f, dk)
+		f.SetLeadDesk(dk) // project leads run on the desk
+	}
+	if cfg.Skills.On() {
+		ops = server.WithSkills(ops, &skills.Registry{Dirs: cfg.Skills.SkillDirs(cfg.Home), Except: cfg.Skills.Unpublished()})
+	}
+	// The operator's own notes for the karmax skill: private, on this
+	// machine, read by their side only.
+	ops = server.WithKarmaxNotes(ops, cfg.Karmax.SkillNotes)
+	// The files of this machine, for admins; their bulk routes on the
+	// local network too, for a client there.
+	var fm *hostfiles.Manager
+	var lan *server.LAN
+	if cfg.HostFiles.On() {
+		fm = hostfiles.New(cfg.StateDir)
+		fm.Log = log.Printf
+		if l := cfg.HostFiles.LAN(); l != "" {
+			_, port, _ := net.SplitHostPort(l)
+			var err error
+			if lan, err = server.NewLAN(port); err != nil {
+				return fmt.Errorf("files: %w", err)
+			}
+		}
+		ops = server.WithFiles(ops, server.HostFiles(fm), lan)
+	}
+	var groups *server.Groups
+	if cfg.Tailnet != nil {
+		fits := daemon.AgentsOf(cfg)
+		groups = &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
+			Fits: func(c custom.Config) error {
+				for name, g := range c.Groups {
+					if err := daemon.GroupUserIsNoLead(cfg, g.User); err != nil {
+						return fmt.Errorf("groups.%s: %w", name, err)
+					}
+				}
+				return c.Fits(fits)
+			},
+			Tell: func(text string) {
+				if notify != nil {
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+						defer cancel()
+						if err := notify.Notify(ctx, "fleetd: "+text); err != nil {
+							log.Printf("groups: the operator was not told: %v", err)
+						}
+					}()
+				}
+			}}
+		chats := &agentchat.Manager{Dir: filepath.Dir(cfgPath), Config: groups.Config, Turns: groups.ChatTurns, May: func(c agentchat.Chat) bool {
+			return groups.MayChat(c, func(device string) bool {
+				l, err := f.AccessList()
+				return err == nil && slices.ContainsFunc(l.Devices, func(d fleetapi.Device) bool {
+					return d.StableID == device && d.Role == fleetapi.RoleAdmin && strings.EqualFold(d.Login, c.Owner)
+				})
+			})
+		}}
+		if err := f.SetAgentChats(chats, func(n string) agentchat.Host {
+			a, ok := cfg.Agents[n]
+			if !ok {
+				return nil
+			}
+			return agentchat.Container{C: target.Container{Exec: cfg.Hosts[a.Host].Exec, Name: a.Container}}
+		}); err != nil {
+			return err
+		}
+		ops = server.WithAccess(ops, groups)
+	}
+	tokens.Leads = f.LeadProject // each project lead's own token (lead.go)
+	tokens.RightsChanged = f.RightsChanged
+	// A fork's extensions, as customize.yaml has them at the start. A broken
+	// file stops none of fleetd: its groups wait for it, and so do these.
+	if conf, err := custom.Load(customFile(cfgPath)); err != nil {
+		log.Printf("extensions: none runs until fleetd starts with a good file: %v", err)
+	} else {
+		ops = server.WithExtensions(ops, exthost.Start(ctx, conf, f, cfg.StateDir, log.Printf))
+	}
+	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
+	var servers []*http.Server
+	serve := func(addr string, h http.Handler, what string, lc net.ListenConfig) {
+		if addr == "" {
+			return
+		}
+		s := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+		// Which listener a request came in on: KARMAX's callback is taken on one only.
+		name := map[string]string{"api": "api", "relay api": "relay", "tailnet api": "tailnet"}[what]
+		s.BaseContext = func(net.Listener) context.Context { return server.OnListener(context.Background(), name) }
+		servers = append(servers, s)
+		go func() {
+			log.Printf("%s listening on %s", what, addr)
+			ln, err := lc.Listen(ctx, "tcp", addr)
+			if err == nil {
+				err = s.Serve(ln)
+			}
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("%s: %v", what, err)
+				stop()
+			}
+		}()
+	}
+	serve(cfg.Listen, api, "api", net.ListenConfig{})
+	serve(cfg.RelayListen, api, "relay api", net.ListenConfig{})
+	// Telemetry goes to the ledger through the fleet: each event moves the
+	// watch stream, and a tool event is its worker's activity. A sandbox
+	// sends under its own key, and its telemetry is that agent's.
+	serve(cfg.OTLPListen, otlp.HandlerFor(f.Recorder(), tokens.Relay, func(bearer string) (string, bool) {
+		return identity.SandboxOf(tokens.Full, bearer, tokens.Sandboxes)
+	}), "otlp", net.ListenConfig{})
+	if t := cfg.Tailnet; t != nil {
+		// Who calls is who tailscaled says. The address is tailscale0's,
+		// which a boot may not have given it yet: bound regardless.
+		lapi := &tailnet.Local{Socket: t.Socket}
+		if t.Socket == config.TailscaleApp {
+			lapi = tailnet.MacApp()
+		}
+		log.Print(localAPILine(t.Socket, lapi.Where()))
+		// The chat API's groups, read again when their file changes.
+		go groups.Run(ctx)
+		if dk != nil {
+			go groups.EndOrphans(ctx, dk)
+		}
+		self := func(ctx context.Context) (tailnet.Peer, error) {
+			s, err := lapi.Status(ctx, false)
+			if err != nil {
+				return tailnet.Peer{}, err
+			}
+			return s.Self, nil
+		}
+		client := func() (custom.Client, error) {
+			c, err := custom.Load(customFile(cfgPath))
+			return c.Client, err
+		}
+		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self), server.WithLog(f.AccessUsed)), "tailnet api",
+			net.ListenConfig{Control: tailnetBind(t.Socket)})
+	}
+
+	if lan != nil {
+		s := &http.Server{Handler: lan.Handler(ops), TLSConfig: lan.TLS(), ReadHeaderTimeout: 10 * time.Second}
+		servers = append(servers, s)
+		go func() {
+			addr := cfg.HostFiles.LAN()
+			ln, err := net.Listen("tcp", addr)
+			if err != nil {
+				log.Printf("files on the local network: %v", err) // the rest serves on
+				return
+			}
+			log.Printf("files on the local network listening on %s", addr)
+			if err := s.ServeTLS(ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("files on the local network: %v", err)
+			}
+		}()
+	}
+
+	log.Printf("%d agents (%d workers) on %d hosts, tick %s", len(cfg.Agents), len(cfg.WorkerNames()), len(cfg.Hosts), cfg.Thresholds.Tick)
+	// The secret alerts' sender: what a restart left untold goes out now.
+	alerts := make(chan struct{})
+	go func() { f.RunSecretAlerts(ctx); close(alerts) }()
+	if dk != nil {
+		// After a reboot, its sessions come back while the API serves;
+		// then it follows their Claude Code sessions.
+		go dk.Run(ctx)
+		go f.WatchQuestions(ctx, dk)
+	}
+	tick(ctx)
+	if m := f.AgentChats(); m != nil {
+		go m.Run(ctx) // once the first look has said which agents are up
+	}
+	t := time.NewTicker(cfg.Thresholds.Tick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			// Long polls end with a 503 first, so none is answered from a
+			// ledger that is closing; their callers wait for fleetd to be back.
+			drain()
+			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			for _, s := range servers {
+				_ = s.Shutdown(sctx)
+			}
+			cancel()
+			<-alerts
+			f.Shutdown()                 // the plans and snapshots passes, cancelled and waited for before the ledger closes
+			f.StopLinks(5 * time.Second) // the masters began closing with ctx; a host frees the forwards at once
+			log.Printf("stopped")
+			return nil
+		case <-t.C:
+			tick(ctx)
+			if fm != nil {
+				fm.Sweep() // the trash and broken-off uploads, hourly
+			}
+		}
+	}
+}
+
+// writeDashboard rewrites the Fleet dashboard's data files.
+func writeDashboard(d outbound.Dashboard, f *daemon.Fleet, db *ledger.DB, orch *outbound.Quota, now time.Time) error {
+	if d.ID == "" {
+		return nil
+	}
+	quota, _ := db.LatestQuota()
+	for k, q := range quota {
+		quota[k] = q.Aged(now)
+	}
+	usage, _ := db.UsageBy("agent", now.Add(-7*24*time.Hour))
+	all, _ := db.Events("", now.Add(-24*time.Hour))
+	var events []ledger.Event
+	for i := len(all) - 1; i >= 0 && len(events) < 50; i-- {
+		if strings.HasPrefix(all[i].Kind, "fleet.") {
+			events = append(events, all[i])
+		}
+	}
+	return d.Write(map[string]any{
+		"agents":       f.Status(now),
+		"orchestrator": orch,
+		"quota":        quota,
+		"usage":        usage,
+		"events":       events,
+		"updated":      map[string]any{"at": now.UTC()},
+	})
+}
+
+// operatorHashEnv is the env file's variable with the operator's token's hex sha256.
+func operatorHashEnv(cfg *config.Config) string { return cfg.OperatorTokenEnv + "_SHA256" }
+
+// checkTokens refuses a console token whose value is the full or relay
+// token's: two scopes sharing one secret are one scope (the widest).
+func checkTokens(t server.Tokens, cfg *config.Config) error {
+	if h := t.OperatorSHA256; h != "" {
+		if b, err := hex.DecodeString(h); err != nil || len(b) != sha256.Size {
+			return fmt.Errorf("%s: want the operator's token's sha256, 64 hex digits", operatorHashEnv(cfg))
+		}
+		for _, other := range []string{t.Full, t.Relay, t.Console} {
+			if other != "" && server.TokenSHA256(other) == h {
+				return fmt.Errorf("%s is the hash of another fleet token: the operator's token is its own", operatorHashEnv(cfg))
+			}
+		}
+	}
+	if t.Console == "" {
+		return nil
+	}
+	if t.Console == t.Full || t.Console == t.Relay {
+		return fmt.Errorf("%s has the same value as %s or %s: the console needs a token of its own", cfg.Console.TokenEnv, cfg.TokenEnv, cfg.RelayTokenEnv)
+	}
+	return nil
+}
+
+// claudeLogin is this machine's Claude login's access token, read each time
+// (Claude Code renews it), "" when it has run out.
+func claudeLogin(file string) func() string {
+	return func() string {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return ""
+		}
+		var c struct {
+			Oauth struct {
+				Token   string `json:"accessToken"`
+				Expires int64  `json:"expiresAt"`
+			} `json:"claudeAiOauth"`
+		}
+		if json.Unmarshal(b, &c) != nil || c.Oauth.Expires <= time.Now().UnixMilli() {
+			return ""
+		}
+		return c.Oauth.Token
+	}
+}

@@ -67,7 +67,7 @@ type memberHandler func(w http.ResponseWriter, r *http.Request, c *Caller) (any,
 // memberRoutes are the handlers for members, by pattern.
 func memberRoutes(ops Ops) map[string]memberHandler {
 	m := members{ops: ops, waits: &held{}, runs: &held{}}
-	return map[string]memberHandler{
+	out := map[string]memberHandler{
 		"GET /v1/status":               m.roster,
 		"GET /v1/quota":                m.quota,
 		"GET /v1/tasks":                m.tasks,
@@ -80,6 +80,8 @@ func memberRoutes(ops Ops) map[string]memberHandler {
 		"GET /v1/projects":             m.projects,
 		"GET /v1/projects/{id}":        m.project,
 	}
+	extensionMembers(ops, out)
+	return out
 }
 
 type members struct {

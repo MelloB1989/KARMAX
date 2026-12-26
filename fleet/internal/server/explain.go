@@ -32,6 +32,8 @@ func groupsOf(ops Ops) *Groups {
 			ops = w.Ops
 		case withKarmaxNotes:
 			ops = w.Ops
+		case withExtensions:
+			ops = w.Ops
 		default:
 			return nil
 		}

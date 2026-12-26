@@ -99,8 +99,33 @@ var Table = []API{
 	{Name: FilesGet, About: "download from a folder of files:", Limits: []string{Files}, Needs: []string{Files}},
 }
 
-// Always is what every member of a group may ask: who they are.
-const Always = "GET /v1/whoami"
+// Always is what every member of a group may ask: who they are, and which
+// extensions they may use.
+const (
+	Whoami     = "GET /v1/whoami"
+	Extensions = "GET /v1/x"
+)
+
+// Always says a route's pattern is one of those.
+func Always(pattern string) bool { return pattern == Whoami || pattern == Extensions }
+
+// Add puts an extension's APIs into the table. It is for a program's start
+// alone, before anything reads the table.
+func Add(rows ...API) error {
+	t := slices.Clone(Table)
+	for _, a := range rows {
+		if slices.ContainsFunc(t, func(b API) bool { return b.Name == a.Name }) {
+			return fmt.Errorf("the API %s is there already", a.Name)
+		}
+		t = append(t, a)
+	}
+	mux, err := muxOf(t)
+	if err != nil {
+		return err
+	}
+	Table, routes = t, mux
+	return nil
+}
 
 // Find is the API of a name.
 func Find(name string) (API, bool) {
@@ -137,9 +162,26 @@ func For(pattern string) (out []string) {
 }
 
 var routes = func() *http.ServeMux {
-	mux, seen := http.NewServeMux(), map[string]bool{Always: true}
-	mux.Handle(Always, http.NotFoundHandler())
-	for _, a := range Table {
+	mux, err := muxOf(Table)
+	if err != nil {
+		panic(err)
+	}
+	return mux
+}()
+
+// muxOf has every route of a table; one that a mux does not take, or that
+// overlaps another, is an error.
+func muxOf(table []API) (mux *http.ServeMux, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			mux, err = nil, fmt.Errorf("%v", p)
+		}
+	}()
+	mux = http.NewServeMux()
+	seen := map[string]bool{Whoami: true, Extensions: true}
+	mux.Handle(Whoami, http.NotFoundHandler())
+	mux.Handle(Extensions, http.NotFoundHandler())
+	for _, a := range table {
 		for _, r := range a.Routes {
 			if !seen[r] {
 				seen[r] = true
@@ -147,8 +189,8 @@ var routes = func() *http.ServeMux {
 			}
 		}
 	}
-	return mux
-}()
+	return mux, nil
+}
 
 // Pattern is the route of the table a request asks for, "" for one that is
 // closed to groups.

@@ -107,6 +107,9 @@ type App struct {
 
 	fleetStop context.CancelFunc // ends c.FleetCtx
 	picker    *fleetPicker       // F's, while open
+	extOf     map[Tab]string     // an extension's tab: which extension's
+	extOn     map[string]bool    // the extensions the followed fleet has for this person
+	extTold   map[string]bool    // "<fleet>/<extension>" whose missing screen was told
 	switching string             // the tailnet a switch is pending for
 	nameAsked int                // FleetGen+1 of the fleet last asked for its name
 }
@@ -115,13 +118,14 @@ func newApp(ctx context.Context, opts Options) *App {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	a := &App{opts: opts, ctx: ctx, tabs: defaultTabs(), proj: newProjState(), booting: !opts.NoAnim && !opts.NoSplash}
+	a := &App{opts: opts, ctx: ctx, proj: newProjState(), booting: !opts.NoAnim && !opts.NoSplash}
 	a.c = Ctx{Client: opts.Client, Theme: NewTheme(true), Now: opts.Now(), NoAnim: opts.NoAnim, Motion: motion.New(!opts.NoAnim), Working: &Samples{},
 		Clipboard: opts.Clipboard, Local: opts.Local, DeskState: opts.DeskState, FilesState: opts.FilesState}
 	if opts.Name != nil {
 		a.c.Name = opts.Name()
 	}
 	a.logo = a.c.name()
+	a.tabs = a.fleetTabs()
 	a.c.FleetCtx, a.fleetStop = context.WithCancel(ctx)
 	a.proj.now = opts.Now
 	if a.booting {
@@ -152,7 +156,7 @@ func toast(text string, isErr bool) tea.Cmd {
 func (a *App) Init() tea.Cmd {
 	wait := a.waitFleet()
 	a.onFleet()
-	cmds := []tea.Cmd{tea.RequestBackgroundColor, a.watch(0), wait}
+	cmds := []tea.Cmd{tea.RequestBackgroundColor, a.watch(0), a.askExts(), wait}
 	if a.inProj {
 		cmds = append(cmds, a.proj.start(&a.c))
 	}
@@ -198,6 +202,9 @@ func (a *App) openProject(id string) {
 
 // toggleProject switches between the fleet view and the project view.
 func (a *App) toggleProject() tea.Cmd {
+	if a.extOnly() {
+		return nil // no project of the fleet is theirs to see
+	}
 	a.inProj = !a.inProj
 	a.active, a.otherActive = a.otherActive, a.active
 	cmds := []tea.Cmd{a.current().Update(tea.WindowSizeMsg{Width: a.w, Height: a.h}, &a.c)}
@@ -221,7 +228,7 @@ func (a *App) me() fleetapi.Me {
 func (a *App) visible() []Tab {
 	var out []Tab
 	for _, t := range a.shownTabs() {
-		if t.Visible(a.me()) {
+		if a.sees(t) {
 			out = append(out, t)
 		}
 	}
@@ -232,11 +239,11 @@ func (a *App) visible() []Tab {
 // the active one is not (a guest's first snapshot).
 func (a *App) current() Tab {
 	tabs := a.shownTabs()
-	if a.active < len(tabs) && tabs[a.active].Visible(a.me()) {
+	if a.active < len(tabs) && a.sees(tabs[a.active]) {
 		return tabs[a.active]
 	}
 	for i, t := range tabs {
-		if t.Visible(a.me()) {
+		if a.sees(t) {
 			a.active = i
 			return t
 		}
@@ -389,11 +396,17 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		for _, t := range a.allTabs() {
-			if w, ok := t.(waker); ok && t != a.current() && t.Visible(a.me()) {
+			if w, ok := t.(waker); ok && t != a.current() && a.sees(t) {
 				cmds = append(cmds, w.Wake(&a.c))
 			}
 		}
 		return a, tea.Batch(cmds...)
+
+	case extListMsg:
+		return a, a.takeExts(m)
+
+	case extTickMsg:
+		return a, a.askExts()
 
 	case nameMsg:
 		a.c.Name = m.name
@@ -468,6 +481,13 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	tab := a.current()
+	if !tab.Capturing() && len(k) == 1 && k >= "A" && k <= "Z" {
+		for i, tb := range a.visible() {
+			if tabLetter(i, tb) == k {
+				return a.show(i)
+			}
+		}
+	}
 	if cl, ok := tab.(claimer); ok && cl.Claims(k) {
 		return tab.Update(m, &a.c)
 	}
@@ -531,7 +551,7 @@ func (a *App) View() tea.View {
 		}
 	}
 	for _, t := range a.allTabs() { // a background tab may name the window too: who needs the operator
-		if tt, ok := t.(titler); ok && t.Visible(a.me()) {
+		if tt, ok := t.(titler); ok && a.sees(t) {
 			if s := tt.WindowTitle(); s != "" {
 				v.WindowTitle = s
 			}
@@ -613,14 +633,14 @@ func (a *App) body(w, h int) string {
 		return a.picker.view(t, a.c.Now, a.switching, w, h)
 	case a.help:
 		return a.helpView(w, h)
-	case a.c.Snap == nil && a.err != nil:
+	case a.c.Snap == nil && a.linkErr() != nil:
 		return center(t.Danger.Render("fleetd unreachable")+"\n\n"+t.Muted.Render(oneLine(a.err.Error()))+"\n"+
 			t.Muted.Render("trying again in "+Age(a.retry.Sub(a.c.Now).Round(time.Second))), w, h)
-	case a.c.Snap == nil:
+	case a.c.Snap == nil && !a.extOnly():
 		return center(t.Gradient(a.c.name(), true)+"\n\n"+t.Muted.Render("connecting to fleetd…"), w, h)
 	}
 	s := block(a.current().View(&a.c, w, h), w, h)
-	if a.err == nil {
+	if a.linkErr() == nil {
 		return s
 	}
 	lines := strings.Split(s, "\n")
@@ -709,9 +729,9 @@ func (a *App) tabBar(w int) string {
 	t := a.c.Theme
 	state := paint(t.Green, "● ") + t.Muted.Render("live")
 	switch {
-	case a.err != nil:
+	case a.linkErr() != nil:
 		state = paint(t.Alert, "● ") + t.Muted.Render("offline")
-	case a.c.Snap == nil:
+	case a.c.Snap == nil && !a.extOnly():
 		state = t.Muted.Render("○ connecting")
 	}
 	// short is how much of the others' titles is shown: all, 3 letters, none.
@@ -728,13 +748,13 @@ func (a *App) tabBar(w int) string {
 			}
 			switch {
 			case tb == cur:
-				b.WriteString(lipgloss.NewStyle().Foreground(t.Ground).Background(t.Amber).Bold(true).Render(fmt.Sprintf(" %s %s ", tabNum(i), tb.Title())))
+				b.WriteString(lipgloss.NewStyle().Foreground(t.Ground).Background(t.Amber).Bold(true).Render(fmt.Sprintf(" %s %s ", tabLetter(i, tb), tb.Title())))
 			case compact && title == "":
-				b.WriteString(t.Muted.Render(" " + tabNum(i)))
+				b.WriteString(t.Muted.Render(" " + tabLetter(i, tb)))
 			case compact:
-				b.WriteString(t.Muted.Render(" "+tabNum(i)+" ") + lipgloss.NewStyle().Foreground(t.Text).Render(title))
+				b.WriteString(t.Muted.Render(" "+tabLetter(i, tb)+" ") + lipgloss.NewStyle().Foreground(t.Text).Render(title))
 			default:
-				b.WriteString(t.Muted.Render(" "+tabNum(i)+" ") + lipgloss.NewStyle().Foreground(t.Text).Render(tb.Title()+" "))
+				b.WriteString(t.Muted.Render(" "+tabLetter(i, tb)+" ") + lipgloss.NewStyle().Foreground(t.Text).Render(tb.Title()+" "))
 			}
 			if tb.Title() == "Access" && a.c.Snap != nil && a.c.Snap.Knocks > 0 {
 				badge := fmt.Sprintf("●%d", a.c.Snap.Knocks)
@@ -752,7 +772,7 @@ func (a *App) tabBar(w int) string {
 	}
 	if lipgloss.Width(bar)+lipgloss.Width(state)+1 > w {
 		state = strings.Fields(ansi.Strip(state))[0]
-		state = paint(map[bool]color.Color{true: t.Alert, false: t.Green}[a.err != nil], state)
+		state = paint(map[bool]color.Color{true: t.Alert, false: t.Green}[a.linkErr() != nil], state)
 	}
 	for _, short := range []int{3, 0} {
 		if lipgloss.Width(bar)+lipgloss.Width(state)+1 > w {
@@ -765,10 +785,21 @@ func (a *App) tabBar(w int) string {
 	return spread(bar, state, w)
 }
 
-// tabNum is the key that shows the i-th visible tab: 1–9, then 0.
+// tabLetter is the key that shows tb, the i-th visible tab.
+func tabLetter(i int, tb Tab) string {
+	if e, ok := tb.(*extTab); ok && e.spec.Key != "" {
+		return e.spec.Key
+	}
+	return tabNum(i)
+}
+
+// tabNum is the key that shows the i-th visible tab: 1–9, then 0, then none.
 func tabNum(i int) string {
 	if i == 9 {
 		return "0"
+	}
+	if i > 9 {
+		return "·" // no key of its own: tab goes there
 	}
 	return fmt.Sprint(i + 1)
 }
@@ -788,7 +819,7 @@ func (a *App) footer(w int) string {
 		left = lipgloss.NewStyle().Foreground(t.Green).Bold(true).Render("✓ ") + lipgloss.NewStyle().Foreground(t.Text).Render(oneLine(a.toast.Text))
 	default:
 		var hints []string
-		if a.c.Snap != nil && !a.help {
+		if (a.c.Snap != nil || a.extOnly()) && !a.help {
 			for _, b := range a.current().Help() {
 				if b.Enabled() {
 					hints = append(hints, hint(t, b))
@@ -839,7 +870,7 @@ func (a *App) helpView(w, h int) string {
 	}
 	lines := []string{t.Gradient(a.c.name(), true) + t.Muted.Render(" ▸ ") + t.Strong.Render("fleetctl") + t.Muted.Render("  made by MelloB · "+a.opts.Version), "",
 		t.Title.Render("Everywhere"),
-		row(fmt.Sprintf("1–%s, tab", tabNum(len(a.visible())-1)), "switch tabs (shift+tab goes back)"),
+		row(fmt.Sprintf("1–%s, tab", tabNum(min(len(a.visible())-1, 9))), "switch tabs (shift+tab goes back)"),
 		row("P", "the project view (on a lead's session, its project); P again comes back"),
 		row("p", "in the project view, back to the project list"),
 		row("L", "in the project view, its lead's session on the desk"),

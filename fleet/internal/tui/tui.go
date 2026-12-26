@@ -25,6 +25,7 @@ import (
 
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/ext/screen"
 	"github.com/MelloB1989/karmax/fleet/internal/clipboard"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -70,6 +71,10 @@ type Options struct {
 	// RefreshName asks the followed fleet for its name and is what it is now;
 	// run in the background, once a fleet, when it has answered. nil: never.
 	RefreshName func(ctx context.Context) string
+	// Screens are the extensions' that this fleetctl has, and Ext the
+	// followed fleet's extensions; nil: none are asked for.
+	Screens []screen.Spec
+	Ext     ExtClient
 }
 
 // FleetChoice is a saved fleet, as the picker lists it.

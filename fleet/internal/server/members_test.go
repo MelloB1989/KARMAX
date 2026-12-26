@@ -355,7 +355,7 @@ func TestEveryRouteIsGivenOrClosed(t *testing.T) {
 	var is []string
 	for _, r := range idx {
 		is = append(is, r.Route)
-		in, shut := allow.InTable(r.Route) || r.Route == allow.Always, slices.Contains(closed, r.Route)
+		in, shut := allow.InTable(r.Route) || allow.Always(r.Route), slices.Contains(closed, r.Route)
 		if in == shut {
 			t.Errorf("%s: in the table %v, closed to groups %v: put it in internal/allow's table, or in closedRoutes", r.Route, in, shut)
 		}

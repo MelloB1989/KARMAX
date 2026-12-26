@@ -284,7 +284,7 @@ and SSE streams included.
   `fleet/third_party/caveman-fleetengine`: its module path sits under
   caveman's `proxy/` so it may import `proxy/internal`. To update, run
   `fleet/third_party/caveman-fleetengine/update.sh <tag>`, then fix the shim
-  and test (`go test ./cmd/fleetctl/` from `fleet/`).
+  and test (`go test ./app/fleetctl/` from `fleet/`).
 - **The submodule must be checked out** wherever fleet is built:
   `git submodule update --init --depth 1 fleet/third_party/caveman`. That
   includes a fresh clone, a new worktree, CI and the tree `fleetctl image
