@@ -158,6 +158,23 @@ func TestConfirmNeedsYAndTheEnd(t *testing.T) {
 	}
 }
 
+func TestConfirmWaitsAndStops(t *testing.T) {
+	c := testCtx()
+	s := Confirm{Title: "Do it?", Do: "do it", Wait: "Looking it up", Body: func(int) []Piece { return []Piece{{Lines: []string{"what"}}} }}
+	see := func() string { return ansi.Strip(strings.Join(s.View(c, 60, 20), "\n")) }
+	if v := see(); s.Key("y") != Open || strings.Contains(v, "yes") || !strings.Contains(v, "Looking it up") || s.Key("n") != No {
+		t.Errorf("while it waits:\n%s", v)
+	}
+	s.Wait, s.Stop = "", "It is closed"
+	if v := see(); s.Key("y") != Open || strings.Contains(v, "yes") || !strings.Contains(v, "✕ It is closed") || s.Key("n") != No {
+		t.Errorf("when it cannot be done:\n%s", v)
+	}
+	s.Stop = ""
+	if see(); s.Key("y") != Yes {
+		t.Error("y does not work after that")
+	}
+}
+
 func TestOneLineSheet(t *testing.T) {
 	s := TextSheet{OneLine: true}
 	s.Focus("")

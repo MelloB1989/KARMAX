@@ -209,7 +209,8 @@ func (c *Ctx) Open(url string) tea.Cmd {
 		if err := open(url); err != nil {
 			return ToastMsg{Text: "no browser here. The address: " + url, Err: true}
 		}
-		return ToastMsg{Text: "opened in the browser"}
+		host, _, _ := strings.Cut(url[strings.Index(url, "//")+2:], "/")
+		return ToastMsg{Text: "opened " + host + " in the browser"}
 	}
 }
 

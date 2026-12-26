@@ -38,6 +38,8 @@ type Confirm struct {
 	Do    string              // what y does: "approve and merge it"
 	Busy  string              // while it is being done; keys do nothing then
 	Err   string              // why it did not work
+	Wait  string              // what is looked up first; until then y does nothing
+	Stop  string              // why it cannot be done at all: there is no y
 	page  Pager
 	seen  bool // the end was in view
 	told  bool // y came before that
@@ -50,6 +52,9 @@ func (s *Confirm) Key(k string) Answer {
 	}
 	switch k {
 	case "y", "Y":
+		if s.Wait != "" || s.Stop != "" {
+			return Open
+		}
 		if s.seen {
 			return Yes
 		}
@@ -83,7 +88,16 @@ func (s *Confirm) View(c *screen.Ctx, w, h int) []string {
 	if s.Err != "" {
 		foot = append(Hang(Bold(t.Bad, "✕ "), WrapPaint(s.Err, in-2, text)), "")
 	}
-	yes := append(slices.Clone(foot), Hang(Bold(t.Act, "y")+" ", WrapPaint("yes, "+s.Do, in-2, func(x string) string { return Bold(t.Text, x) }))...)
+	can := s.Wait == "" && s.Stop == ""
+	if s.Stop != "" {
+		foot = append(foot, Hang(Bold(t.Bad, "✕ "), WrapPaint(s.Stop, in-2, text))...)
+	} else if s.Wait != "" {
+		foot = append(foot, Pulse(c)+" "+Paint(t.Text, s.Wait))
+	}
+	yes := slices.Clone(foot)
+	if can {
+		yes = append(yes, Hang(Bold(t.Act, "y")+" ", WrapPaint("yes, "+s.Do, in-2, func(x string) string { return Bold(t.Text, x) }))...)
+	}
 	yes = append(yes, Bold(t.Text, "n")+" "+Paint(t.Dim, "no, go back"))
 	if s.Busy != "" {
 		yes = []string{Pulse(c) + " " + Paint(t.Text, s.Busy)}
@@ -113,7 +127,7 @@ func (s *Confirm) View(c *screen.Ctx, w, h int) []string {
 	case s.seen:
 		out = append(out, yes[len(foot):]...)
 	default:
-		if s.told {
+		if s.told && can {
 			out = append(out, Paint(t.Text, "Read to the end first. Then y works."))
 		}
 		out = append(out, Hints(t, in, [2]string{"space", "read on"}, [2]string{"n", "no, go back"})...)
