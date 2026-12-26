@@ -71,6 +71,7 @@ type features struct {
 	words                              map[string]bool
 	numbers, dates, names, states, neg map[string]bool
 	relative                           bool
+	said                               []string // see content
 }
 
 // lexicon is how words are written across all notes, by which a name is told
@@ -87,7 +88,7 @@ type token struct {
 }
 
 func tokens(text string) []token {
-	text = tagPrefix.ReplaceAllString(text, "")
+	_, text = stampOf(tagPrefix.ReplaceAllString(text, ""))
 	text = isoDate.ReplaceAllStringFunc(text, func(d string) string {
 		p := strings.Split(d, "-")
 		m, _ := strconv.Atoi(p[1])
@@ -145,8 +146,9 @@ func (l lexicon) isName(t token) bool {
 }
 
 func (l lexicon) features(text string) features {
-	f := features{map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, false}
+	f := features{map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, false, nil}
 	ts := tokens(text)
+	f.said = content(ts)
 	for i, t := range ts {
 		w := t.low
 		if !stopWords[w] {
@@ -217,7 +219,8 @@ func lacks(a, b map[string]bool) (out []string) {
 
 // against says what speaks against two notes being one, empty when nothing
 // does: each has a number, date, name or state the other has not, only one
-// says "not", or one tells a day by when it was written. What only one of them
+// says "not", one tells a day by when it was written, or they have the same
+// words in another order. What only one of them
 // has is no reason: it may say more.
 func against(a, b features) string {
 	for _, k := range []struct {
@@ -233,6 +236,8 @@ func against(a, b features) string {
 		return "only one says not"
 	case a.relative || b.relative:
 		return "a day told by when it was written"
+	case reordered(a.said, b.said):
+		return "the same words in another order"
 	}
 	return ""
 }
@@ -266,6 +271,11 @@ func (l lexicon) unfaithful(merged string, of []string) string {
 	}
 	if got.relative {
 		return "the merged text tells a day by when it was written"
+	}
+	for _, t := range of {
+		if why := loses(got.said, content(tokens(t))); why != "" {
+			return why
+		}
 	}
 	return ""
 }
@@ -412,11 +422,24 @@ func findGroups(entries []store.StoredMemoryEntry, l lexicon, settled func(a, b 
 	return groups
 }
 
-// apart reports notes kept under two different people.
+// apart reports notes kept under two different people. Of two filed flat, the
+// name of one must have all the words of the other's.
 func apart(a, b string) bool {
 	x, okA := personAt(a)
 	y, okB := personAt(b)
-	return okA != okB && (inFolder(a) || inFolder(b)) || okA && okB && x != y
+	return okA != okB && (inFolder(a) || inFolder(b)) || okA && okB && (x != y || !inFolder(a) && !oneName(a, b))
+}
+
+func oneName(a, b string) bool {
+	words := func(id string) []string {
+		file, _, _ := strings.Cut(id, "#")
+		return strings.Split(strings.TrimSuffix(file[strings.LastIndexByte(file, '/')+1:], ".md"), "-")
+	}
+	x, y := words(a), words(b)
+	if len(x) > len(y) {
+		x, y = y, x
+	}
+	return !slices.ContainsFunc(x, func(w string) bool { return !slices.Contains(y, w) })
 }
 
 func inFolder(id string) bool { _, _, ok := memory.PersonOfPath(id); return ok }

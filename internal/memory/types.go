@@ -53,6 +53,9 @@ type MemoryEntry struct {
 	// personality, rules, facts or history (PersonPath).
 	Person string `json:"person,omitempty"`
 	Part   string `json:"part,omitempty"`
+	// File is the document it goes to, whatever its category and subject say:
+	// a merged note stays in the file of a note it replaces.
+	File string `json:"file,omitempty"`
 	// Record is what its writer said of it as a structured fact. It changes
 	// nothing about the save: only the fact check reads it (factrecord.go).
 	Record RecordHint `json:"record,omitzero"`
@@ -84,6 +87,9 @@ type MemoryEntry struct {
 	// to the tags of its document.
 	Moved bool   `json:"moved,omitempty"`
 	Retag *Retag `json:"retag,omitempty"`
+	// Unmerge is what a merge brought to the document besides its words, which
+	// the removal of the merged note takes out again.
+	Unmerge *Unmerge `json:"unmerge,omitempty"`
 	// MoveOf is which facts a move writes or removes here, and its other end.
 	MoveOf *MoveOf `json:"move_of,omitempty"`
 	// TagHashes are the tags a queued write gives a person's page, which are

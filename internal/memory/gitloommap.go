@@ -223,6 +223,9 @@ func PathFor(e MemoryEntry, _ map[string]bool) string {
 		}
 		return fmt.Sprintf("facts/context/%s/%s.md", logSubject(e), when.Format("2006-01"))
 	}
+	if e.File != "" {
+		return e.File
+	}
 	subject := subjectOf(e)
 	if e.Person != "" {
 		subject = e.Person
