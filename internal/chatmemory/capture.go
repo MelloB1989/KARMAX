@@ -737,7 +737,7 @@ func (c *Capturer) write(ctx context.Context, session string, f judgedFact, at t
 		tags = append([]string{subject}, tags...)
 	}
 	e := memory.MemoryEntry{Role: CaptureChannel, Content: p.Fact, Tags: tags, Category: "context", Importance: 2,
-		OccurredAt: at, Source: src}
+		OccurredAt: at, Source: src, Record: memory.RecordOf("", p.Kind, p.RecordHints)}
 	over := false
 	if v.Outcome == Until {
 		end := p.end()

@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/chatmemory"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
@@ -123,7 +125,7 @@ func (h *memoryHost) jobs() (out []job) {
 			h.rt.memory.UsePeopleDirs(mode, h.peopleRegister())
 		}
 		if memory.FactCheckFromEnv() != memory.FactCheckOff {
-			reg := memory.StoreSubjects{DB: h.rt.store, People: h.peopleRegister(), Log: h.log}
+			reg := &memory.StoreSubjects{DB: h.rt.store, People: h.peopleRegister(), Operator: operatorNames(h.rt.operatorChats), Log: h.log}
 			h.rt.memory.UseSubjects(reg)
 			out = append(out, job{h.now(), seedEvery, h.seeding(reg)})
 		}
@@ -177,9 +179,28 @@ func (h *memoryHost) peopleRegister() memory.StoreRegister {
 	return reg
 }
 
+// operatorNames is every name and login the configuration gives the operator:
+// their name, their own chats' accounts, their Google address and their GitHub
+// logins. KARMAX_GITHUB_ACCOUNTS holds labels such as "work", which are no
+// names of anybody.
+func operatorNames(chats []string) []string {
+	out := []string{identity.NameFromEnv(os.Getenv), os.Getenv("KARMAX_GOOGLE_ACCOUNT")}
+	for _, c := range chats {
+		if !strings.Contains(c, "@g.us") { // a group is nobody
+			out = append(out, identity.Bare(c))
+		}
+	}
+	for _, k := range []string{"KARMAX_GITHUB_SCOPE", "KARMAX_GITHUB_OWN_ONLY"} {
+		for login := range sourcegh.ParseScope(os.Getenv(k)) {
+			out = append(out, login) // "*" has no letter, and names nobody
+		}
+	}
+	return out
+}
+
 // seeding is one pass that gives the companies and projects KARMAX knows of
 // their slugs. It logs counts, and only when they change.
-func (h *memoryHost) seeding(reg memory.StoreSubjects) func(context.Context) {
+func (h *memoryHost) seeding(reg *memory.StoreSubjects) func(context.Context) {
 	last := memory.Seeded{Boundaries: -1}
 	return func(ctx context.Context) {
 		var repos []string

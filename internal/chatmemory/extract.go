@@ -31,11 +31,35 @@ Rules:
 subject: who or what the fact is about, one or two words (a person's name, a company, a project).
 category: relationship (about a person) | project | decision | preference (%[1]s's own) | reference | task (a dated commitment or to-do) | context
 importance: low | medium | high
-kind: profile (who they are: role, company, relation to %[1]s, names, handles) | trait (how they are or talk) | preference (what they like or dislike) | rule (%[1]s's standing rule for dealing with them) | event (a dated thing that happened) | state (how a thing is now) | fact (anything else)
 
 Answer with ONLY this JSON:
-{"ops":[{"op":"add|update|forget","memory":<number, for update and forget>,"fact":"…","subject":"…","category":"…","importance":"…","kind":"…","when":"YYYY-MM-DD"}]}
+{"ops":[{"op":"add|update|forget","memory":<number, for update and forget>,"fact":"…","subject":"…","category":"…","importance":"…","when":"YYYY-MM-DD"}]}
 `
+
+// kindInstructions ask what kind of fact each is: a person's folder files it
+// by that (KARMAX_MEMORY_PEOPLE_DIRS).
+const kindInstructions = `kind: profile (who they are: role, company, relation to %[1]s, names, handles) | trait (how they are or talk) | preference (what they like or dislike) | rule (%[1]s's standing rule for dealing with them) | event (a dated thing that happened) | state (how a thing is now) | fact (anything else)
+`
+
+// recordInstructions ask for all a record says (KARMAX_MEMORY_FACTCHECK).
+const recordInstructions = `kind: profile (who they are: role, company, relation to %[1]s, names, handles) | trait (how they are or talk) | preference (what they like or dislike) | rule (%[1]s's standing rule for dealing with them) | decision (what was decided) | event (a dated thing that happened) | state (how a thing is now) | fact (anything else)
+`
+
+// extractInstructions are the instructions with what the switches add. With
+// both off they are what they always were.
+func extractInstructions() string {
+	record, folders := memory.FactCheckFromEnv() != memory.FactCheckOff, memory.PeopleDirsFromEnv() != memory.PeopleDirsOff
+	if !record && !folders {
+		return instructions
+	}
+	ask, keys := kindInstructions, `"kind":"…",`
+	if record {
+		ask = recordInstructions + memory.RecordInstructions()
+		keys = `"subject_type":"…","kind":"…","field":"…",`
+	}
+	s := strings.Replace(instructions, "importance: low | medium | high\n", "importance: low | medium | high\n"+ask, 1)
+	return strings.Replace(s, `"importance":"…",`, `"importance":"…",`+keys, 1)
+}
 
 // op is one change the model proposes.
 type op struct {
@@ -46,7 +70,8 @@ type op struct {
 	Category   string `json:"category"`
 	Importance string `json:"importance"`
 	Kind       string `json:"kind"`
-	When       string `json:"when"`
+	memory.RecordHints
+	When string `json:"when"`
 }
 
 // extract asks the model what one batch changes, and applies it.
@@ -59,7 +84,7 @@ func (s *Syncer) extract(ctx context.Context, chat Chat, lines []string, at time
 	if service == "" {
 		service = "chats"
 	}
-	fmt.Fprintf(&b, instructions, s.cfg.Operator, service)
+	fmt.Fprintf(&b, extractInstructions(), s.cfg.Operator, service)
 	if chat.Name != "" {
 		fmt.Fprintf(&b, "\nCHAT: %s (%s)\n\nMEMORY:\n", chat.Name, s.where(chat))
 	} else {

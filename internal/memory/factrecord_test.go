@@ -62,10 +62,10 @@ func TestFactRecordOfEntry(t *testing.T) {
 			want: FactRecord{Subject: "topic:both", Kind: "fact", Text: "Both is fine", Aud: "operator", Unresolved: "Both"},
 		},
 		{
-			name: "a slug that is not one is not used",
+			name: "a slug GitLoom would not take is made one it does",
 			e:    MemoryEntry{Content: "x", Category: "people", Tags: []string{"Bad"}},
 			reg:  reg,
-			want: FactRecord{Subject: "topic:bad", Kind: "profile", Text: "x", Aud: "operator"},
+			want: FactRecord{Subject: "person:not-a-slug", Kind: "profile", Text: "x", Aud: "operator", Known: true, Type: "person"},
 		},
 		{
 			name: "no register: every subject is a topic; person: tags say who said it",

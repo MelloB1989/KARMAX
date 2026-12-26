@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/switches"
 )
 
@@ -65,7 +66,8 @@ type SubjectRegister interface {
 	// name is empty when the write names nothing.
 	Person(e MemoryEntry, name string) (slug string, ok bool)
 	// Unresolved counts a name that is no known subject, and where its note
-	// goes. typ is the type its category points to, or else SubjectTopic.
+	// goes. typ is the type its writer or its category points to, or else
+	// SubjectTopic.
 	Unresolved(typ, name, path string, at time.Time)
 }
 
@@ -89,11 +91,13 @@ type FactRecord struct {
 	Type, Unresolved string
 }
 
-// recordOf is the record a write is, by rule alone: no model is asked here.
+// recordOf is the record a write is: what its writer said of it, and the rest
+// by rule. No model is asked here.
 // reg may be nil, and then every subject is a topic.
 func recordOf(e MemoryEntry, reg SubjectRegister) FactRecord {
 	r := FactRecord{
-		Kind:     recordKind(e),
+		Kind:     firstNonEmpty(e.Record.Kind, recordKind(e)),
+		Field:    e.Record.Field,
 		Text:     strings.TrimSpace(prefixRe.ReplaceAllString(e.Content, "")),
 		Said:     recordDay(firstTime(e.Source.At, e.OccurredAt, e.CreatedAt)),
 		Src:      srcOf(e.Source),
@@ -131,32 +135,37 @@ func recordKind(e MemoryEntry) string {
 }
 
 // subjectFor resolves what a write is about to one known subject, or else a
-// topic of its own words. The name is the first tag that is about something
+// topic of its own words. The name is the one its writer gave, or else the
+// first tag that is about something
 // (as subjectOf picks it); a person: tag says who said it, not who it is
 // about, so it counts only for a write that names nothing, as for its folder.
 // Two types knowing the name settle on the one the category points to, or else
 // on none; a topic is asked for last. It returns the type of a known subject,
 // or else the name that is none.
 func subjectFor(e MemoryEntry, reg SubjectRegister) (subject, known, unresolved string) {
-	name := ""
-	for _, t := range e.Tags {
-		t = strings.TrimSpace(t)
-		if t != "" && !genericTags[strings.ToLower(t)] && !saysWhoOrWhere(t) && !strings.Contains(t, ":") && slugify(t) != "" {
-			name = t
-			break
+	name := e.Record.Subject
+	if store.AliasKey(name) == "" {
+		name = ""
+		for _, t := range e.Tags {
+			t = strings.TrimSpace(t)
+			if !genericTags[strings.ToLower(t)] && !saysWhoOrWhere(t) && !strings.Contains(t, ":") && store.AliasKey(t) != "" {
+				name = t
+				break
+			}
 		}
 	}
-	if reg != nil && e.Person != "" && slugify(e.Person) == e.Person {
-		return SubjectPerson + ":" + e.Person, SubjectPerson, "" // its folder is found already
+	prefers := preferredType(e)
+	if reg != nil && e.Person != "" {
+		return SubjectPerson + ":" + store.PlainSlug(e.Person), SubjectPerson, "" // its folder is found already
 	}
 	if reg != nil && name == "" {
-		if s, ok := reg.Person(e, ""); ok && slugify(s) == s {
-			return SubjectPerson + ":" + s, SubjectPerson, ""
+		if s, ok := reg.Person(e, ""); ok {
+			return SubjectPerson + ":" + store.PlainSlug(s), SubjectPerson, ""
 		}
 	}
 	if reg != nil && name != "" {
 		var typ, slug string
-		hits, unusable := 0, false
+		hits := 0
 		ask := func(t string) {
 			s, ok := "", false
 			if t == SubjectPerson {
@@ -167,32 +176,30 @@ func subjectFor(e MemoryEntry, reg SubjectRegister) (subject, known, unresolved 
 			if !ok {
 				return
 			}
-			if slugify(s) != s { // known, but no slug GitLoom takes
-				unusable = true
-				return
-			}
 			hits++
-			if typ == "" || t == preferredType(e.Category) {
-				typ, slug = t, s
+			if typ == "" || t == prefers {
+				typ, slug = t, store.PlainSlug(s) // one given before slugs were plain is not
 			}
 		}
 		for _, t := range []string{SubjectPerson, SubjectCompany, SubjectProject, SubjectGroup} {
 			ask(t)
 		}
-		if hits == 0 && !unusable {
+		if hits == 0 {
 			ask(SubjectTopic)
 		}
 		switch {
 		case hits == 1 && typ == SubjectGroup:
 			return SubjectTopic + ":group-" + slug, typ, ""
-		case hits == 1 || hits > 1 && typ == preferredType(e.Category):
+		case hits == 1 || hits > 1 && typ == prefers:
 			return typ + ":" + slug, typ, ""
-		case hits > 1 || !unusable:
+		default:
 			unresolved = name
 		}
 	}
-	words := slugify(name)
-	if words == "" {
+	words := ""
+	if name != "" {
+		words = store.PlainSlug(name)
+	} else {
 		words = subjectOf(e)
 	}
 	if words == "" {
@@ -201,9 +208,13 @@ func subjectFor(e MemoryEntry, reg SubjectRegister) (subject, known, unresolved 
 	return SubjectTopic + ":" + clip(words, 60), "", unresolved
 }
 
-// preferredType is the subject type a category points to, if any.
-func preferredType(category string) string {
-	switch strings.ToLower(strings.TrimSpace(category)) {
+// preferredType is the subject type a write's writer gave, or else the one
+// its category points to, if any.
+func preferredType(e MemoryEntry) string {
+	if e.Record.Type != "" {
+		return e.Record.Type
+	}
+	switch strings.ToLower(strings.TrimSpace(e.Category)) {
 	case "relationship", "people", "person":
 		return SubjectPerson
 	case "project", "projects":

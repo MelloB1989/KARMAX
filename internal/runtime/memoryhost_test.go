@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -137,6 +138,18 @@ func TestFactCheckSubjectsAreBehindTheSwitch(t *testing.T) {
 		if n := rows(t, rt, "subject_slugs"); n != 1 {
 			t.Errorf("%s: %d subjects, want 1: a glob names no repository", v, n)
 		}
+	}
+}
+
+func TestOperatorNamesComeFromTheConfiguration(t *testing.T) {
+	t.Setenv("KARMAX_OPERATOR_NAME", "Quinn")
+	t.Setenv("KARMAX_GOOGLE_ACCOUNT", "quinn@example.com")
+	t.Setenv("KARMAX_GITHUB_ACCOUNTS", "work")
+	t.Setenv("KARMAX_GITHUB_SCOPE", "quinn-dev=contoso/*")
+	t.Setenv("KARMAX_GITHUB_OWN_ONLY", "")
+	got := operatorNames([]string{"15550001111@s.whatsapp.net", "120363000000000001@g.us"})
+	if want := []string{"Quinn", "quinn@example.com", "15550001111", "quinn-dev"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
 	}
 }
 

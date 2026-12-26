@@ -51,6 +51,7 @@ var (
 
 // CreatePerson adds a person under a new id.
 func (s *Store) CreatePerson(p Person) (Person, error) {
+	defer s.subjectsChanged()
 	if err := s.ensurePeople(); err != nil {
 		return p, err
 	}
@@ -145,6 +146,7 @@ func (s *Store) companiesOf(person string) ([]string, error) {
 
 // SetPersonRole changes what a person is to the operator.
 func (s *Store) SetPersonRole(id, role string) error {
+	defer s.subjectsChanged()
 	if _, ok, err := s.GetPerson(id); err != nil {
 		return err
 	} else if !ok {
@@ -159,6 +161,7 @@ func (s *Store) SetPersonRole(id, role string) error {
 // SetPersonLeft records when a person left; nil says they are here. Their
 // handles stay theirs, so that they are still recognised.
 func (s *Store) SetPersonLeft(id string, at *time.Time) error {
+	defer s.subjectsChanged()
 	if _, ok, err := s.GetPerson(id); err != nil {
 		return err
 	} else if !ok {
@@ -176,6 +179,7 @@ func (s *Store) SetPersonLeft(id string, at *time.Time) error {
 
 // AddPersonCompany records a company a person belongs to.
 func (s *Store) AddPersonCompany(id, company string) error {
+	defer s.subjectsChanged()
 	if company = strings.TrimSpace(company); company == "" {
 		return nil
 	}
@@ -192,6 +196,7 @@ ON CONFLICT(person_id, company) DO NOTHING`, id, company)
 // LinkHandle gives a handle to a person. It never takes one from somebody
 // else: that is ErrHandleTaken until the handle is unlinked.
 func (s *Store) LinkHandle(h PersonHandle) error {
+	defer s.subjectsChanged()
 	if err := s.ensurePeople(); err != nil {
 		return err
 	}
@@ -243,6 +248,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`, uuid.NewString(), h.Channel, h.Account, h.ID, h.P
 // UnlinkHandle takes a handle away from whoever has it, from at on. What came
 // before stays theirs. Reports whether anybody had it.
 func (s *Store) UnlinkHandle(channel, account, id string, at time.Time) (bool, error) {
+	defer s.subjectsChanged()
 	if err := s.ensurePeople(); err != nil {
 		return false, err
 	}
@@ -400,6 +406,7 @@ func (s *Store) RejectPeopleProposal(key string) error {
 }
 
 func (s *Store) closeProposal(key, state string, do func(*Tx, PersonProposal) error) (PersonProposal, error) {
+	defer s.subjectsChanged()
 	if err := s.ensurePeople(); err != nil {
 		return PersonProposal{}, err
 	}

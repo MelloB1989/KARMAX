@@ -1,4 +1,4 @@
-# Structured facts on KARMAX's side (design, phase 1, no code)
+# Structured facts on KARMAX's side (design; phases 1 to 4 are built, section 6)
 
 Base 9c6e63c3; GitLoom: docs/design/structured-facts.md (gl-next); on agent-05's people folders (people-dirs @ 3c8f5877).
 Switch name: KARMAX_MEMORY_FACTS is taken (facts.go:51, off|here|told|mark), so this is **KARMAX_MEMORY_FACTCHECK=off|shadow|on**.
@@ -25,7 +25,14 @@ event, state: record.go:33 = agent-05's peopledirs.go:62), field (optional), val
   with agent-05 rather than doubled. Companies are seeded from people.Companies and the organisation profiles. A boundary may
   be the operator's private life, so it is a company only when one of those has its name too; the rest are counted in the
   seeding log line and not seeded. Projects from repo refs
-  (Source.Refs "pr:owner/repo#n", source.go:61) and from ingest with an explicit subject. Nothing else creates a slug.
+  (Source.Refs "pr:owner/repo#n", source.go:61) and the repositories named in full in the configuration, or by
+  `karmax memory subjects add`. Nothing else creates a slug: a subject given to ingest is looked up, and counted when unknown.
+- The operator is one fixed subject, person:operator, never a slug of their name; nobody else is given that slug. Their
+  names and logins in the configuration, and the names and handles of their row in the directory of people, resolve to it.
+  A name they share with somebody else names neither.
+- Groups (decided): GitLoom has no type for them, so a group in the register goes as topic:group-<slug>.
+- A slug is a-z, 0-9 and hyphens. A name with other letters keeps what it has of those and gets a short hash of the whole
+  name (store.PlainSlug), always the same one.
 - None known: subject topic:<slug of the subject words>, the name counted in subject_unresolved, as person_unresolved does now.
 
 ## 2. Order at a save (on)
@@ -81,12 +88,16 @@ in KARMAX), one GET per recall that names a subject. Judged on one day of real t
   1. Record builder from MemoryEntry/Claim + registers for company/project + switch. Test: table of entries -> records.
      Measure: share of recorded synthetic entries with a slug subject.
   2. Check client + capability (404) + shadow log. Test: each verdict, 404 -> off, timeout -> today. Measure: a shadow day.
-  3. Prompts/params: field, subject_type, kind in extract/capture/ingest. Test: parsers on fixed outputs. Measure: shadow
-     share with a field.
-  4. On: save order + outbox seen_version/409. Test: two concurrent new -> one re-judge -> same; down -> today. Measure:
+  3. Registers in the store: people as their folders resolve them, the operator, companies, projects, groups, topics;
+     seeding; `karmax memory subjects`; read from a table in memory. Measure: known=<type> against unresolved.
+  4. Prompts/params: field, subject_type, kind in extract/capture/ingest, asked only while the switch is not off. Test:
+     parsers on fixed outputs; with it off every prompt and schema as before (goldens). Measure: shadow share with a field.
+     The chat facts track, mail and automemory still go by rule alone.
+  Not built yet:
+  5. On: save order + outbox seen_version/409. Test: two concurrent new -> one re-judge -> same; down -> today. Measure:
      duplicates written per day, save p50.
-  5. Exact read at recall. Test: name+field -> rank 1; aud filter holds. Measure: hit@5 on a fixed question set, recall p50.
-  6. Plan for moving the notes, no apply. Measure: duplicate clusters, files per subject; operator decides.
+  6. Exact read at recall. Test: name+field -> rank 1; aud filter holds. Measure: hit@5 on a fixed question set, recall p50.
+  7. Plan for moving the notes, no apply. Measure: duplicate clusters, files per subject; operator decides.
 - Risks: a wrong slug merges two people (never guessed; ambiguity -> topic + unresolved); the field list drifting between
   KARMAX and GitLoom (GitLoom owns it, KARMAX reads it); undated facts -> many contradicts -> more Jev calls (counted in
   shadow); the operator-only replace rule not expressible in aud; the gitloom-go SDK (v0.6.1, go.mod:6) has no /v1/facts.

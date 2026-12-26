@@ -24,6 +24,13 @@ var (
 	ErrNoSubject = errors.New("no such subject")
 )
 
+// SubjectsRev changes whenever this process changes people, their handles, or
+// a subject's slug or names, once the change can be read. Another process's
+// changes do not show in it.
+func (s *Store) SubjectsRev() int64 { return s.subjectsRev.Load() }
+
+func (s *Store) subjectsChanged() { s.subjectsRev.Add(1) }
+
 func checkSubject(typ, id string) error {
 	switch typ {
 	case SubjectCompany, SubjectProject, SubjectGroup, SubjectTopic:
@@ -84,6 +91,54 @@ func (s *Store) SubjectAliases(typ, id string) ([]string, error) { return s.alia
 // SubjectsByAlias returns every subject of a type that goes by a name, as ids.
 // More than one means the name tells none apart.
 func (s *Store) SubjectsByAlias(typ, alias string) ([]string, error) { return s.byAlias(typ, alias) }
+
+// Subject is one row of the subject tables, with its names as given.
+type Subject struct {
+	Type, ID, Slug string
+	Names          []string
+}
+
+// Subjects returns every subject that has a slug, people's folders among
+// them, by type and slug.
+func (s *Store) Subjects() ([]Subject, error) {
+	if err := s.ensurePeople(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []Subject
+	at := map[[2]string]int{}
+	err := s.eachRow(`SELECT type, id, slug FROM subject_slugs ORDER BY type, slug`, func(typ, id, slug string) {
+		at[[2]string{typ, id}] = len(out)
+		out = append(out, Subject{Type: typ, ID: id, Slug: slug})
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = s.eachRow(`SELECT type, id, alias FROM subject_aliases ORDER BY type, id, alias_key`, func(typ, id, alias string) {
+		if i, ok := at[[2]string{typ, id}]; ok {
+			out[i].Names = append(out[i].Names, alias)
+		}
+	})
+	return out, err
+}
+
+// eachRow runs f over rows of three strings. The caller holds s.mu.
+func (s *Store) eachRow(q string, f func(a, b, c string)) error {
+	rows, err := s.query(q)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a, b, c string
+		if err := rows.Scan(&a, &b, &c); err != nil {
+			return err
+		}
+		f(a, b, c)
+	}
+	return rows.Err()
+}
 
 // CompanyNames is every company somebody in the directory of people is of.
 func (s *Store) CompanyNames() ([]string, error) {

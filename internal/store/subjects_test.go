@@ -2,7 +2,9 @@ package store
 
 import (
 	"errors"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -126,5 +128,63 @@ func TestWhatSubjectsAreSeededFrom(t *testing.T) {
 	}
 	if got, err := s.PullRequestRepos(); err != nil || !slices.Equal(got, []string{"contoso/kite"}) {
 		t.Fatalf("%v %v", got, err)
+	}
+}
+
+func TestASlugIsPlain(t *testing.T) {
+	s := newTestStore(t)
+	for name, want := range map[string]string{"Omar Haddad": "omar-haddad", "Ómar  Haddad": "omar-haddad", "omar-haddad-2": "omar-haddad-2", "...": ""} {
+		if got := PlainSlug(name); got != want {
+			t.Errorf("%q: %q, want %q", name, got, want)
+		}
+	}
+	plain := regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	seen := map[string]string{}
+	for _, name := range []string{"राम", "Ольга", "Ольга Иванова", "李雷", "Łukasz", "Lukasz", "Ольга Kite"} {
+		got := PlainSlug(name)
+		if !plain.MatchString(got) || got != PlainSlug(got) || got != PlainSlug(strings.ReplaceAll(AliasKey(name), " ", "-")) {
+			t.Errorf("%q: %q", name, got)
+		}
+		if other, taken := seen[got]; taken {
+			t.Errorf("%q and %q are both %q", name, other, got)
+		}
+		seen[got] = name
+	}
+	p := newPerson(t, s, "Ольга Иванова", "colleague")
+	if slug, err := s.GivePersonSlug(p.ID, p.Name); err != nil || slug != PlainSlug(p.Name) {
+		t.Errorf("%q %v", slug, err)
+	}
+	// The operator's slug is nobody else's.
+	q := newPerson(t, s, "Operator", "colleague")
+	if slug, err := s.GivePersonSlug(q.ID, q.Name); err != nil || slug != "operator-2" {
+		t.Errorf("%q %v", slug, err)
+	}
+}
+
+func TestSubjectsRevChangesWithEveryChange(t *testing.T) {
+	s := newTestStore(t)
+	p := newPerson(t, s, "Omar Haddad", "colleague")
+	rev := s.SubjectsRev()
+	h := PersonHandle{PersonID: p.ID, Channel: "slack", ID: "U1", Verified: "test"}
+	for name, do := range map[string]func() error{
+		"person":  func() error { _, err := s.CreatePerson(Person{Name: "Bo", Role: "outsider"}); return err },
+		"role":    func() error { return s.SetPersonRole(p.ID, "outsider") },
+		"company": func() error { return s.AddPersonCompany(p.ID, "Contoso") },
+		"slug":    func() error { _, err := s.GiveSubjectSlug(SubjectCompany, "contoso", "Contoso"); return err },
+		"alias":   func() error { return s.AddPersonAlias(p.ID, "OH") },
+		"unalias": func() error { _, err := s.RemovePersonAlias(p.ID, "OH"); return err },
+		"handle":  func() error { return s.LinkHandle(h) },
+	} {
+		if err := do(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if now := s.SubjectsRev(); now == rev {
+			t.Errorf("%s changed nothing", name)
+		} else {
+			rev = now
+		}
+	}
+	if _, err := s.Subjects(); err != nil || s.SubjectsRev() != rev {
+		t.Errorf("reading changed it: %v", err)
 	}
 }

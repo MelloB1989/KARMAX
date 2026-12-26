@@ -233,7 +233,7 @@ func (m *Manager) shadowStart(entry MemoryEntry) func(Saved, error) {
 		if r.Unresolved == "" {
 			return
 		}
-		typ := firstNonEmpty(preferredType(entry.Category), SubjectTopic)
+		typ := firstNonEmpty(preferredType(entry), SubjectTopic)
 		if typ == SubjectPerson && folders {
 			return // counted when its folder was looked for
 		}
@@ -253,6 +253,9 @@ func (m *Manager) shadowStart(entry MemoryEntry) func(Saved, error) {
 func (sh *factShadow) observe(now time.Time, r FactRecord, s Saved, saved bool, got FactCheck, err error) {
 	today := todayOf(s, saved)
 	keys := []string{"kind=" + r.Kind}
+	if r.Field != "" {
+		keys = append(keys, "field")
+	}
 	switch {
 	case r.Known:
 		keys = append(keys, "subject=known", "known="+r.Type)

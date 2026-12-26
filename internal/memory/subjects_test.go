@@ -11,14 +11,14 @@ import (
 	"go.uber.org/zap"
 )
 
-func subjectStore(t *testing.T) (*store.Store, StoreSubjects) {
+func subjectStore(t *testing.T) (*store.Store, *StoreSubjects) {
 	t.Helper()
 	db, err := store.New(filepath.Join(t.TempDir(), "k.db"), zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return db, StoreSubjects{DB: db, People: StoreRegister{DB: db}}
+	return db, &StoreSubjects{DB: db, People: StoreRegister{DB: db}}
 }
 
 func addPerson(t *testing.T, db *store.Store, name string, companies ...string) string {
@@ -73,7 +73,7 @@ func TestSubjectsOfTheStore(t *testing.T) {
 		{"a first name alone is nobody", MemoryEntry{Tags: []string{"Omar"}}, "topic:omar", "", "Omar"},
 		{"a first name in their own chat is them", MemoryEntry{Tags: []string{"Omar"}, Source: fromOmar}, "person:omar-haddad", "person", ""},
 		{"a note that names nobody is about who wrote it", MemoryEntry{Content: "is on leave", Category: "relationship", Source: fromOmar}, "person:omar-haddad", "person", ""},
-		{"a preference that names nobody is not", MemoryEntry{Content: "short answers", Category: "preference", Source: fromOmar}, "topic:short", "", ""},
+		{"a preference that names nobody is not", MemoryEntry{Content: "short answers", Category: "preference", Source: fromOmar}, "", "", ""},
 		{"two people of one name are nobody", MemoryEntry{Tags: []string{"Priya Nair"}}, "topic:priya-nair", "", "Priya Nair"},
 		{"a company", MemoryEntry{Tags: []string{"contoso"}}, "company:contoso", "company", ""},
 		{"a project by its full name", MemoryEntry{Tags: []string{"Contoso/Kite"}}, "project:kite", "project", ""},
@@ -83,7 +83,7 @@ func TestSubjectsOfTheStore(t *testing.T) {
 		{"already placed in a folder", MemoryEntry{Tags: []string{"whatever"}, Person: "omar-haddad"}, "person:omar-haddad", "person", ""},
 	} {
 		r := recordOf(c.e, reg)
-		if c.name == "a preference that names nobody is not" {
+		if c.subject == "" {
 			c.subject = "topic:" + subjectOf(c.e)
 		}
 		if r.Subject != c.subject || r.Type != c.typ || r.Known != (c.typ != "") || r.Unresolved != c.unresolved {
@@ -99,7 +99,7 @@ func TestAPersonsSubjectIsTheirFolder(t *testing.T) {
 	r.person("b", "Omar Farouk", nil, "slack:U2")
 	r.alias("a", "Omar bhai")
 	r.alias("b", "Omar bhai")
-	reg := StoreSubjects{DB: r.db, People: StoreRegister{DB: r.db}}
+	reg := &StoreSubjects{DB: r.db, People: StoreRegister{DB: r.db}}
 	dirs := &peopleDirs{mode: PeopleDirsOn, reg: StoreRegister{DB: r.db}, log: zap.NewNop(), now: time.Now}
 	placed := 0
 	for _, tag := range []string{"Omar Haddad", "Omar", "Omar bhai", "omar ji", "Farouk", ""} {
@@ -247,7 +247,7 @@ func TestAnUnknownPersonIsCountedOnce(t *testing.T) {
 	var seen checkRequest
 	var calls atomic.Int32
 	srv := fakeCheck(t, 200, FactCheck{Verdict: CheckNew}, &seen, &calls)
-	r.f.UseSubjects(StoreSubjects{DB: r.db, People: StoreRegister{DB: r.db}})
+	r.f.UseSubjects(&StoreSubjects{DB: r.db, People: StoreRegister{DB: r.db}})
 	r.m.factShadow = newFactShadow(GitLoomConfig{BaseURL: srv.URL, APIKey: "k", Namespace: "ns"}, zap.NewNop())
 	r.save(MemoryEntry{Content: "Zed plays chess", Category: "relationship", Tags: []string{"Zed"}})
 	waitIdle(t, r.m.factShadow)
@@ -257,5 +257,139 @@ func TestAnUnknownPersonIsCountedOnce(t *testing.T) {
 	got, err := r.db.UnresolvedNames()
 	if err != nil || len(got) != 1 || got[0].Seen != 1 {
 		t.Errorf("%+v %v", got, err)
+	}
+}
+
+func TestTheOperatorIsOneSubject(t *testing.T) {
+	db, reg := subjectStore(t)
+	reg.Operator = []string{"Quinn", "quinn-dev", "quinn@example.com", "15550001111", ""}
+	op, err := db.CreatePerson(store.Person{Name: "Quinn Harper", Role: "operator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.LinkHandle(store.PersonHandle{PersonID: op.ID, Channel: "slack", ID: "U0QUINN", Verified: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddPersonAlias(op.ID, "QH"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Quinn", "quinn ji", "quinn-dev", "Quinn@example.com", "+1 5550001111", "Quinn Harper", "QH", "U0QUINN", "operator", "the operator"} {
+		if name == "+1 5550001111" {
+			name = "15550001111"
+		}
+		if r := recordOf(MemoryEntry{Content: "x", Tags: []string{name}}, reg); r.Subject != "person:operator" || r.Type != SubjectPerson {
+			t.Errorf("%q is %s", name, r.Subject)
+		}
+	}
+	mine := MemoryEntry{Content: "short answers", Category: "preference", Source: Source{Channel: "slack", Operator: true}}
+	if r := recordOf(mine, reg); r.Subject != "person:operator" {
+		t.Errorf("their own preference is about %s", r.Subject)
+	}
+	mine.Category = "context"
+	if r := recordOf(mine, reg); r.Known {
+		t.Errorf("what they merely said is about %s", r.Subject)
+	}
+	// Somebody else of the name: it names neither.
+	addPerson(t, db, "Quinn")
+	if r := recordOf(MemoryEntry{Content: "x", Tags: []string{"Quinn"}}, reg); r.Known || r.Unresolved != "Quinn" {
+		t.Errorf("a name of two is %s", r.Subject)
+	}
+	// Somebody whose first name it is, in their own chat: neither, too.
+	zed := addPerson(t, db, "Operator Zed")
+	if err := db.LinkHandle(store.PersonHandle{PersonID: zed, Channel: "slack", ID: "U9", Verified: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := recordOf(MemoryEntry{Content: "x", Tags: []string{"operator"}, Source: Source{Channel: "slack", Person: "U9"}}, reg); r.Known {
+		t.Errorf("a name of two is %s", r.Subject)
+	}
+}
+
+func TestANameWithNoLatinLetters(t *testing.T) {
+	db, reg := subjectStore(t)
+	olga := addPerson(t, db, "Ольга Иванова")
+	slug := store.PlainSlug("Ольга Иванова")
+	if r := recordOf(MemoryEntry{Content: "x", Tags: []string{"Ольга Иванова"}}, reg); r.Subject != "person:"+slug || !r.Known {
+		t.Errorf("%+v", r)
+	}
+	// A folder given before slugs were plain is the same subject.
+	if _, err := db.DB().Exec(`UPDATE subject_slugs SET slug = 'ольга-иванова' WHERE id = ?`, olga); err != nil {
+		t.Fatal(err)
+	}
+	reg.table = nil
+	if r := recordOf(MemoryEntry{Content: "x", Tags: []string{"Ольга Иванова"}}, reg); r.Subject != "person:"+slug {
+		t.Errorf("%+v", r)
+	}
+	// Nobody known: a topic of that name, counted, and not of the note's words.
+	if r := recordOf(MemoryEntry{Content: "likes tea", Tags: []string{"李雷"}}, reg); r.Subject != "topic:"+store.PlainSlug("李雷") || r.Unresolved != "李雷" {
+		t.Errorf("%+v", r)
+	}
+	// And never about whoever wrote it.
+	if err := db.LinkHandle(store.PersonHandle{PersonID: olga, Channel: "slack", ID: "U1", Verified: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	e := MemoryEntry{Content: "likes tea", Category: "relationship", Tags: []string{"李雷"}, Source: Source{Channel: "slack", Person: "U1"}}
+	if r := recordOf(e, reg); r.Known {
+		t.Errorf("%+v", r)
+	}
+	dirs := &peopleDirs{mode: PeopleDirsOn, reg: StoreRegister{DB: db}, log: zap.NewNop(), now: time.Now}
+	if dirs.place(&e); e.Person != "" {
+		t.Errorf("filed with the sender: %q", e.Person)
+	}
+}
+
+func TestWhatTheWriterSaidOfARecord(t *testing.T) {
+	db, reg := subjectStore(t)
+	addSubject(t, db, store.SubjectCompany, "kite", "Kite")
+	addSubject(t, db, store.SubjectProject, "contoso/kite", "kite")
+	e := MemoryEntry{Content: "is live", Category: "context", Tags: []string{"status"}, Record: RecordHint{Subject: "Kite", Type: SubjectProject, Kind: "state", Field: "status"}}
+	if r := recordOf(e, reg); r.Subject != "project:kite" || r.Kind != "state" || r.Field != "status" {
+		t.Errorf("%+v", r)
+	}
+	e.Record.Type = ""
+	if r := recordOf(e, reg); r.Known || r.Unresolved != "Kite" {
+		t.Errorf("one of two by a guess: %+v", r)
+	}
+	e.Record = RecordHint{}
+	e.Category = "preference"
+	if r := recordOf(e, reg); r.Kind != "preference" || r.Field != "" {
+		t.Errorf("not by rule: %+v", r)
+	}
+}
+
+// The table is loaded once for many records, and again when something changed
+// here, or after a while for what another process changed.
+func TestSubjectsAreReadFromMemory(t *testing.T) {
+	db, reg := subjectStore(t)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	reg.now = func() time.Time { return at }
+	addPerson(t, db, "Omar Haddad")
+	about := func(name string) bool { return recordOf(MemoryEntry{Content: "x", Tags: []string{name}}, reg).Known }
+	about("Omar Haddad") // gives the folder, which is a change
+	about("Omar Haddad")
+	was := reg.table
+	for range 5 {
+		if !about("Omar Haddad") || about("Lamp") {
+			t.Fatal("wrong answers")
+		}
+	}
+	if reg.table != was {
+		t.Error("the table was loaded again though nothing changed")
+	}
+	addSubject(t, db, store.SubjectTopic, "lamp", "Lamp")
+	if !about("Lamp") {
+		t.Error("a change here is not seen")
+	}
+	for _, q := range []string{`INSERT INTO subject_slugs (type, id, slug) VALUES ('topic', 'tea', 'tea')`,
+		`INSERT INTO subject_aliases (type, id, alias_key, alias) VALUES ('topic', 'tea', 'tea', 'Tea')`} {
+		if _, err := db.DB().Exec(q); err != nil { // as another process would
+			t.Fatal(err)
+		}
+	}
+	if about("Tea") {
+		t.Error("the store was asked although the table is fresh")
+	}
+	at = at.Add(tableFor)
+	if !about("Tea") {
+		t.Error("another process's change is never seen")
 	}
 }

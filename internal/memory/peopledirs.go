@@ -333,7 +333,7 @@ func subjectTag(e MemoryEntry) string {
 		if t == "" || genericTags[strings.ToLower(t)] || saysWhoOrWhere(t) {
 			continue
 		}
-		if slugify(t) != "" {
+		if store.AliasKey(t) != "" { // also a name with no Latin letters
 			return t
 		}
 	}
@@ -386,15 +386,7 @@ func (r StoreRegister) Named(name string) []string {
 		r.fail("could not read aliases", err)
 		return nil
 	}
-	// An alias said with another honorific is the same alias: "Ravi bhai" is
-	// the "Ravi bhaiya" somebody was given as. Without one it is a bare name,
-	// which may be anybody's: "Ravi" is not "Ravi bhaiya".
 	var ids []string
-	for k, of := range aliases {
-		if k == key || bareName(k) != k && bareName(key) != key && bareName(k) == bareName(key) {
-			ids = append(ids, of...)
-		}
-	}
 	all, err := r.DB.ListPeople()
 	if err != nil {
 		r.fail("could not read people", err)
@@ -403,6 +395,21 @@ func (r StoreRegister) Named(name string) []string {
 	for _, p := range all {
 		if p.Role != "operator" && store.AliasKey(p.Name) == key {
 			ids = append(ids, p.ID)
+		}
+	}
+	return peopleNamed(key, aliases, ids)
+}
+
+// peopleNamed is everybody a folded name is: those whose full name it is, and
+// those who go by it.
+func peopleNamed(key string, aliases map[string][]string, full []string) []string {
+	// An alias said with another honorific is the same alias: "Ravi bhai" is
+	// the "Ravi bhaiya" somebody was given as. Without one it is a bare name,
+	// which may be anybody's: "Ravi" is not "Ravi bhaiya".
+	ids := slices.Clone(full)
+	for k, of := range aliases {
+		if k == key || bareName(k) != k && bareName(key) != key && bareName(k) == bareName(key) {
+			ids = append(ids, of...)
 		}
 	}
 	slices.Sort(ids)

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -13,56 +14,214 @@ import (
 )
 
 // StoreSubjects is the register of subjects in the store: people as their
-// folders know them, and the rest from the same tables by type.
+// folders know them, the operator, and the rest from the same tables by type.
+// It is read from memory (subjectTable). Use it by pointer.
 type StoreSubjects struct {
 	DB     *store.Store
-	People Register
-	Log    *zap.Logger
+	People StoreRegister
+	// Operator is every name and login the configuration gives the operator.
+	Operator []string
+	Log      *zap.Logger
+
+	mu    sync.Mutex
+	table *subjectTable
+	now   func() time.Time // nil is time.Now
 }
 
-func (r StoreSubjects) fail(what string, err error) {
+// tableFor is how long a table is read before it is loaded again although
+// this process changed nothing: another one (`karmax memory subjects`) may have.
+const tableFor = time.Minute
+
+// subjectTable is what the store knew of names when it was loaded.
+type subjectTable struct {
+	StoreRegister // for what is not asked for a record, and a person with no folder yet
+	rev           int64
+	old           time.Time
+
+	aliases, full map[string][]string  // people by folded alias, and by full name
+	folders       map[string]Folder    // of those who have one, by id
+	slugs         map[string]string    // whose folder a slug is
+	operator      map[string]bool      // the operator's names, folded
+	subjects      map[[2]string]string // slug by type and folded name; "" when it names two
+
+	mu     sync.Mutex
+	owners map[[3]string]string // whose a login is, as asked so far; "" is nobody's
+}
+
+func (r *StoreSubjects) fail(what string, err error) {
 	if r.Log != nil {
 		r.Log.Warn("memory: subjects: "+what, zap.Error(err))
 	}
 }
 
+// names is the table, loaded again when it is out of date. When it cannot be,
+// the one before is as good as there is; nil is none.
+func (r *StoreSubjects) names() *subjectTable {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if r.now != nil {
+		now = r.now()
+	}
+	rev := r.DB.SubjectsRev() // before the load: a change during it loads again
+	if t := r.table; t != nil && t.rev == rev && now.Before(t.old) {
+		return t
+	}
+	t, err := r.load()
+	if err != nil {
+		r.fail("could not read names", err)
+		return r.table
+	}
+	t.rev, t.old = rev, now.Add(tableFor)
+	r.table = t
+	return t
+}
+
+func (r *StoreSubjects) load() (*subjectTable, error) {
+	t := &subjectTable{StoreRegister: r.People, full: map[string][]string{}, folders: map[string]Folder{}, slugs: map[string]string{},
+		operator: map[string]bool{}, subjects: map[[2]string]string{}, owners: map[[3]string]string{}}
+	var err error
+	if t.aliases, err = r.DB.PersonAliasKeys(); err != nil {
+		return nil, err
+	}
+	people, err := r.DB.ListPeople()
+	if err != nil {
+		return nil, err
+	}
+	known, err := r.DB.Subjects()
+	if err != nil {
+		return nil, err
+	}
+	operator := append([]string{"operator", "the operator"}, r.Operator...)
+	byID, theirs := map[string]store.Person{}, map[string]bool{}
+	for _, p := range people {
+		byID[p.ID] = p
+		if p.Role != "operator" {
+			if k := store.AliasKey(p.Name); k != "" {
+				t.full[k] = append(t.full[k], p.ID)
+			}
+			continue
+		}
+		theirs[p.ID] = true
+		handles, err := r.DB.PersonHandles(p.ID)
+		if err != nil {
+			return nil, err
+		}
+		operator = append(operator, p.Name)
+		for _, h := range handles {
+			operator = append(operator, h.ID)
+		}
+	}
+	for k, ids := range t.aliases {
+		others := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return theirs[id] })
+		if len(others) < len(ids) {
+			operator = append(operator, k)
+		}
+		t.aliases[k] = others
+	}
+	for _, n := range operator {
+		if k := store.AliasKey(n); k != "" {
+			t.operator[k] = true
+		}
+	}
+	for _, s := range known {
+		if s.Type == SubjectPerson {
+			if p, ok := byID[s.ID]; ok && !theirs[s.ID] {
+				t.folders[s.ID] = Folder{Slug: s.Slug, Name: p.Name, Names: s.Names, Companies: p.Companies}
+				t.slugs[s.Slug] = s.ID
+			}
+			continue
+		}
+		for _, n := range s.Names {
+			at := [2]string{s.Type, store.AliasKey(n)}
+			if other, taken := t.subjects[at]; taken && other != s.Slug {
+				t.subjects[at] = "" // never one of two by a guess
+				continue
+			}
+			t.subjects[at] = s.Slug
+		}
+	}
+	return t, nil
+}
+
+// Named, Owner, Folder and BySlug are what a person is resolved by, as
+// StoreRegister answers them.
+func (t *subjectTable) Named(name string) []string {
+	key := store.AliasKey(name)
+	if key == "" {
+		return nil
+	}
+	return peopleNamed(key, t.aliases, t.full[key])
+}
+
+func (t *subjectTable) Owner(channel, account, handle string) (string, bool) {
+	at := [3]string{channel, account, handle}
+	t.mu.Lock()
+	id, asked := t.owners[at]
+	t.mu.Unlock()
+	if !asked {
+		id, _ = t.StoreRegister.Owner(channel, account, handle)
+		t.mu.Lock()
+		t.owners[at] = id
+		t.mu.Unlock()
+	}
+	return id, id != ""
+}
+
+func (t *subjectTable) Folder(id string) (Folder, bool) {
+	if f, ok := t.folders[id]; ok {
+		return f, true
+	}
+	return t.StoreRegister.Folder(id) // which gives one to who may have it
+}
+
+func (t *subjectTable) BySlug(slug string) (Folder, bool) {
+	f, ok := t.folders[t.slugs[slug]]
+	return f, ok
+}
+
 // Slug is the slug of the one subject of a type a name names.
-func (r StoreSubjects) Slug(typ, name string) (string, bool) {
+func (r *StoreSubjects) Slug(typ, name string) (string, bool) {
 	if typ == SubjectPerson {
 		return r.Person(MemoryEntry{}, name)
 	}
-	ids, err := r.DB.SubjectsByAlias(typ, name)
-	if err != nil {
-		r.fail("could not read names", err)
+	t := r.names()
+	if t == nil {
 		return "", false
 	}
-	if len(ids) != 1 {
-		return "", false // never one of two by a guess
-	}
-	slug, ok, err := r.DB.SubjectSlug(typ, ids[0])
-	if err != nil {
-		r.fail("could not read a slug", err)
-		return "", false
-	}
-	return slug, ok
+	slug := t.subjects[[2]string{typ, store.AliasKey(name)}]
+	return slug, slug != ""
 }
 
-// Person is the folder of the person a note is about. A note that names
-// nobody is about who wrote it only where place would file it with them.
-func (r StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
-	if r.People == nil {
+// Person is the person a note is about: the operator, or whose folder it
+// would go to. A note that names nobody is about who wrote it only where place
+// would file it with them, and about the operator when they say of themselves
+// what they prefer.
+func (r *StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
+	t := r.names()
+	if t == nil {
 		return "", false
 	}
-	if cat := strings.ToLower(strings.TrimSpace(e.Category)); name == "" && (operatorsOwn[cat] || linkedOnly[cat] || subjectTag(e) != "") {
-		return "", false
+	if name == "" {
+		cat := strings.ToLower(strings.TrimSpace(e.Category))
+		switch {
+		case linkedOnly[cat] || subjectTag(e) != "":
+			return "", false
+		case operatorsOwn[cat]:
+			return store.OperatorSlug, e.Source.Operator
+		}
 	}
-	p := &peopleDirs{reg: r.People}
+	p := &peopleDirs{reg: t}
 	f, ok := p.resolve(e, name, p.sender(e.Source))
-	return f.Slug, ok
+	if key := store.AliasKey(name); t.operator[key] || t.operator[bareName(key)] {
+		// Somebody else of the same name, and it names neither.
+		return store.OperatorSlug, !ok && len(t.Named(key)) == 0
+	}
+	return f.Slug, ok && f.Slug != store.OperatorSlug
 }
 
 // Unresolved counts a name that is no known subject.
-func (r StoreSubjects) Unresolved(typ, name, path string, at time.Time) {
+func (r *StoreSubjects) Unresolved(typ, name, path string, at time.Time) {
 	if err := r.DB.CountUnresolvedSubject(typ, name, path, at); err != nil {
 		r.fail("could not count a name", err)
 	}
@@ -82,7 +241,7 @@ type Seeded struct {
 // those the record of work holds pull requests of. A boundary alone makes no
 // company. What has a slug already is left as it is, so a name taken away from
 // it stays away.
-func (r StoreSubjects) Seed(ctx context.Context, repos []string) (out Seeded, err error) {
+func (r *StoreSubjects) Seed(ctx context.Context, repos []string) (out Seeded, err error) {
 	orgs, err := r.DB.OrgNames()
 	if err != nil {
 		return out, err
@@ -120,7 +279,7 @@ func (r StoreSubjects) Seed(ctx context.Context, repos []string) (out Seeded, er
 
 // unnamedBoundaries counts the boundaries of the work map no company is named
 // as. KARMAX's own and those that stand for "unknown" are not counted.
-func (r StoreSubjects) unnamedBoundaries() (int, error) {
+func (r *StoreSubjects) unnamedBoundaries() (int, error) {
 	var rows []store.WorkMapRow
 	err := r.DB.WorkRead(func(t *store.WorkTx) (err error) {
 		rows, err = t.MapRows()
@@ -148,29 +307,41 @@ func (r StoreSubjects) unnamedBoundaries() (int, error) {
 }
 
 // seedCompany makes a company with the names, unless one has any of them.
-func (r StoreSubjects) seedCompany(ctx context.Context, out *Seeded, names ...string) error {
+func (r *StoreSubjects) seedCompany(ctx context.Context, out *Seeded, names ...string) error {
 	for _, n := range names {
 		if ids, err := r.DB.SubjectsByAlias(SubjectCompany, n); err != nil || len(ids) > 0 {
 			return err
 		}
 	}
-	id := strings.ReplaceAll(store.AliasKey(names[0]), " ", "-")
+	id, _ := SubjectID(SubjectCompany, names[0])
 	return r.seed(ctx, &out.Companies, SubjectCompany, id, names[0], names...)
 }
 
 // seedProject makes a repository a project, by its name and its full name.
 // Two repositories of one name are two projects, which the name alone does
 // not tell apart.
-func (r StoreSubjects) seedProject(ctx context.Context, out *Seeded, repo string) error {
-	repo = strings.ToLower(strings.TrimSpace(repo))
-	i := strings.LastIndexByte(repo, '/')
-	if i <= 0 || strings.ContainsAny(repo, `*?[\`) {
+func (r *StoreSubjects) seedProject(ctx context.Context, out *Seeded, repo string) error {
+	if !strings.Contains(strings.Trim(repo, "/ "), "/") || strings.ContainsAny(repo, `*?[\`) {
 		return nil
 	}
-	return r.seed(ctx, &out.Projects, SubjectProject, repo, repo[i+1:], repo[i+1:], repo)
+	id, names := SubjectID(SubjectProject, repo)
+	return r.seed(ctx, &out.Projects, SubjectProject, id, names[0], names...)
 }
 
-func (r StoreSubjects) seed(ctx context.Context, made *int, typ, id, base string, names ...string) error {
+// SubjectID is the id a subject of a type is kept under when it is first named
+// name, and the names it has by that, the first of which its slug is made of.
+// A repository (owner/repo) is a project of both names. Empty when name has no
+// letter or digit.
+func SubjectID(typ, name string) (id string, names []string) {
+	name = strings.TrimSpace(name)
+	if i := strings.LastIndexByte(name, '/'); typ == SubjectProject && i > 0 && store.AliasKey(name[i+1:]) != "" {
+		repo := strings.ToLower(name)
+		return repo, []string{repo[i+1:], repo}
+	}
+	return strings.ReplaceAll(store.AliasKey(name), " ", "-"), []string{name}
+}
+
+func (r *StoreSubjects) seed(ctx context.Context, made *int, typ, id, base string, names ...string) error {
 	if err := ctx.Err(); err != nil || store.AliasKey(base) == "" {
 		return err
 	}

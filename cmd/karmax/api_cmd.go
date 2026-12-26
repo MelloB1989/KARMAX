@@ -262,7 +262,7 @@ func newMemoryCmd() *cobra.Command {
 	add.Flags().StringVar(&channel, "source-channel", "", "the channel the fact came from, such as whatsapp or claude-code (your own token only)")
 	add.Flags().StringVar(&chat, "source-chat", "", "the chat's id there, or the Claude session's (your own token only)")
 	add.Flags().StringVar(&dir, "source-dir", "", "the directory of a claude-code session (your own token only)")
-	cmd.AddCommand(add, memoryMarksCmd(), memoryHowtosCmd(), memoryPeopleCmd())
+	cmd.AddCommand(add, memoryMarksCmd(), memoryHowtosCmd(), memoryPeopleCmd(), memorySubjectsCmd())
 
 	// --ids shows each hit's id, which is what memory.correct and memory.forget
 	// take: a wrong fact found by search could otherwise only be removed by

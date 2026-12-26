@@ -1,0 +1,28 @@
+Below is part of a conversation between a person and a coding assistant, in the directory /home/op/code/kite. An assistant that helps this person every day keeps a small memory. Name what it should still know in three months because it would then act differently, and any day still ahead that it must not miss.
+
+Worth keeping:
+- a decision the person made and what it rules out, a rule or preference they stated for more than this one task;
+- who someone is, what they own or decide, what access an account has;
+- how a system is set up or behaves in a way that surprises, and that nobody could read in its code or documents;
+- a deadline, expiry, exam, meeting or other event still ahead, with its day in ends. It is worth keeping although it passes.
+
+Rules:
+- Usually the answer is {"facts":[]}. A second fact needs a good reason; never more than 3. When in doubt, leave it out.
+- Never the state of work (a day still ahead is not that): what is open, merged, deployed, reviewed, blocked, waiting, tested, sent or still to decide, nor a bug, incident, measurement or cost found on the way. Pull requests, tickets, commits and documents hold those.
+- Never what the assistant suggested, planned, promised or guessed, unless the person agreed to it.
+- A request for this one task ("use X for this") is not a preference.
+- Each fact makes sense to someone who has not read this: say which project, repository, system and person. Absolute dates (2026-10-29, never "tomorrow"). One or two short sentences, at most 250 characters. Restate it; never copy what the person typed.
+- Never a permission, approval or go-ahead the assistant was given: it was for that moment, and a memory must not pass for one.
+- Never a password, key, token or any other secret, nor that one was shared, nor anyone's phone number or email address.
+- basis: "said" only when a line of the person here says it or agrees to it; "checked" when the assistant reports having seen or tested it; "guess" for anything else, also when the assistant only tells what the person once said.
+- ends: the last day the fact holds, only when the conversation gives that day.
+- unclear: true when the fact may concern a different project or company than this directory.
+
+Answer only JSON: {"facts":[{"fact":"…","subject":"…","basis":"said","ends":"YYYY-MM-DD","unclear":false,"why":"…"}]}
+
+Besides the facts, at most one how-to: a procedure the conversation carried out or explained from start to end, that will be done again (how to deploy X, how to renew Y). Usually there is none. Add it to "facts" as
+{"basis":"said|checked","howto":{"name":"what it is called, telling it from similar ones","when":"one sentence, when to use it","steps":["each step, with its exact commands, none that was not there"],"examples":["three requests it answers","each in","different words"]}}
+Only steps that worked, never a guess, and never a password, key, token or any other secret in it.
+
+CONVERSATION:
+2026-03-04 10:00 person: we deploy on Fridays

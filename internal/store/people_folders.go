@@ -1,7 +1,9 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -39,6 +41,28 @@ func AliasKey(name string) string {
 		}
 	}
 	return b.String()
+}
+
+// OperatorSlug is the operator's slug among persons, whatever they are called.
+// Nobody else is given it.
+const OperatorSlug = "operator"
+
+// PlainSlug is a name as a slug of a-z, 0-9 and hyphens, which is all GitLoom
+// takes. A name with letters outside those keeps what it has of them and gets
+// a short hash of the whole, always the same for one name; a plain slug stays
+// as it is. Empty when the name has no letter or digit.
+func PlainSlug(name string) string {
+	key := AliasKey(name)
+	plain := strings.Join(strings.FieldsFunc(key, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') }), "-")
+	if whole := strings.ReplaceAll(key, " ", "-"); plain == whole {
+		return whole
+	}
+	sum := sha256.Sum256([]byte(key))
+	if hash := hex.EncodeToString(sum[:4]); plain != "" {
+		return plain + "-" + hash
+	} else {
+		return "n-" + hash
+	}
 }
 
 // PersonSlug returns the folder a person has, if they have one.
@@ -94,8 +118,9 @@ func (s *Store) GivePersonSlug(id, base string) (string, error) {
 
 // giveSlug gives a subject that has none the first free slug of base.
 func (s *Store) giveSlug(typ, id, base string) (string, error) {
+	defer s.subjectsChanged()
 	name := base
-	if base = strings.ReplaceAll(AliasKey(base), " ", "-"); base == "" {
+	if base = PlainSlug(base); base == "" {
 		return "", fmt.Errorf("no folder name in %q", name)
 	}
 	s.mu.Lock()
@@ -104,6 +129,9 @@ func (s *Store) giveSlug(typ, id, base string) (string, error) {
 		slug := base
 		if n > 1 {
 			slug = fmt.Sprintf("%s-%d", base, n)
+		}
+		if typ == SubjectPerson && slug == OperatorSlug {
+			continue
 		}
 		var holder string
 		err := s.queryRow(`SELECT id FROM subject_slugs WHERE type = ? AND slug = ?`, typ, slug).Scan(&holder)
@@ -136,6 +164,7 @@ func (s *Store) AddPersonAlias(id, alias string) error {
 }
 
 func (s *Store) addAlias(typ, id, alias string) error {
+	defer s.subjectsChanged()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.exec(`INSERT INTO subject_aliases (type, id, alias_key, alias) VALUES (?, ?, ?, ?)
@@ -150,6 +179,7 @@ func (s *Store) RemovePersonAlias(id, alias string) (bool, error) {
 }
 
 func (s *Store) removeAlias(typ, id, alias string) (bool, error) {
+	defer s.subjectsChanged()
 	if err := s.ensurePeople(); err != nil {
 		return false, err
 	}

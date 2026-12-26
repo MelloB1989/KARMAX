@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -33,6 +34,9 @@ type Store struct {
 	// text work on a fixed set of literals, so it is done once per statement
 	// rather than once per call.
 	cache sync.Map
+
+	// subjectsRev counts changes to people and subjects: see SubjectsRev.
+	subjectsRev atomic.Int64
 }
 
 // New opens the store.
