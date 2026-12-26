@@ -47,8 +47,22 @@ func (rt *KarmaxRuntime) chatTurn(ctx context.Context, id, message string, opts 
 	// can repeat for the same call, and a ticket must not.
 	seenTickets := map[string]bool{}
 	ctx = memory.WithSource(ctx, memory.Internal("app"))
+	onLate := rt.requestLateHandler(req)
+	// With lanes, what the session ends the turn with before the call returns
+	// is the call's own result: a task that starts on the request knows of it.
+	var closing *agent.ClosingTurn
+	var ended harness.Turn
+	if lanes, _ := agent.LaneConfigFromEnv(); lanes != nil && onLate != nil {
+		late := onLate
+		closing = agent.KeepClosing(req, func(agent.HarnessTurn) { late(ended) })
+		onLate = func(t harness.Turn) { // once a turn
+			ended = t
+			closing.Hear(agentTurn(t))
+		}
+	}
 	turn, err := rt.harness.SendWith(ctx, "chat:"+id, "chat", message, harness.Options{
-		OnLate: rt.requestLateHandler(req),
+		OnLate:  onLate,
+		ToldEnd: closing != nil,
 		// Where chatlog reads (api chatDir). Left to the supervisor's default this lands in
 		// a per-conversation directory nothing ever lists.
 		Workdir:   rt.cfg.Harness.ChatWorkdir(),
@@ -90,6 +104,9 @@ func (rt *KarmaxRuntime) chatTurn(ctx context.Context, id, message string, opts 
 			}
 		},
 	})
+	if closing.Over(); err != nil && closing.Finished() {
+		turn.Text, err = ended.Text, nil
+	}
 	if err != nil {
 		// Out of time, or failed after it began acting: the request goes on
 		// as a task, and the conversation is told so instead of an error.

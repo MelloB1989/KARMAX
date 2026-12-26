@@ -364,7 +364,9 @@ func (a *Agent) requestLate(req *Request, fallback func(HarnessTurn)) func(Harne
 // turn to the task that took the request over, or to fallback.
 func LateForRequest(req *Request, owner func() TaskOwner, fallback func(HarnessTurn)) func(HarnessTurn) {
 	return func(t HarnessTurn) {
-		req.waitSettled(time.Minute)
+		if req.TaskID() == "" {
+			req.waitSettled(time.Minute)
+		}
 		if id := req.TaskID(); id != "" {
 			if o := owner(); o != nil {
 				o.LateResult(id, t)

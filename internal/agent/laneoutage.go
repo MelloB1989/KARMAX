@@ -79,7 +79,7 @@ func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started t
 	if down && !doubt {
 		if !l.toRunAgain(b) {
 			l.armProbe() // the others wait all the same
-			return nil
+			return l.closeEnded(b, in, lead, started, cause)
 		}
 		l.holdBack(b)
 		l.tellDown()
@@ -89,7 +89,7 @@ func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started t
 	// One that ran out of time is not tried in parts: each would take as long.
 	if !ranOut && len(b.sends) == 0 {
 		if !l.toRunAgain(b) {
-			return nil
+			return l.closeEnded(b, in, lead, started, cause)
 		}
 		if l.withoutTheRest(b, cause) || l.inHalves(b, cause) {
 			return errInParts
@@ -108,15 +108,14 @@ func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started t
 		l.remember(b, did)
 		a.cutOwner(lead, in.events)
 	}
-	l.mu.Lock()
-	if b.ended { // since it failed: its answer was said
-		l.mu.Unlock()
+	if l.endedLate(b) {
 		if ranOut {
 			l.closeOpen(did.ID)
 		}
 		l.armProbe()
-		return nil
+		return l.closeEnded(b, in, lead, started, cause)
 	}
+	l.mu.Lock()
 	l.lone++
 	// With the model down no other turn starts, so these are few: each is told
 	// of at once, for the news of an outage says that nothing is lost.
@@ -167,15 +166,6 @@ func (l *lanes) failedIdle(b *turnBatch, in turnInput, lead bus.Event, started t
 		l.armProbe()
 	}
 	return cause
-}
-
-// toRunAgain claims a failed turn's messages for another run: a late answer to
-// them is not said from here on. It reports false when one was said already.
-func (l *lanes) toRunAgain(b *turnBatch) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	b.waits = !b.ended
-	return b.waits
 }
 
 // ranOutNotice is what the operator hears of a turn which did nothing in the

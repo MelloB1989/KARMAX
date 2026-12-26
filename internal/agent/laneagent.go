@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -277,7 +278,16 @@ func (a *Agent) answerFrom(ctx context.Context, b *turnBatch, channelID, target,
 		return
 	}
 	done := l.recordSend(b, channelID, target, "", reply, true)
-	done(a.deliverFallbackReply(ctx, channelID, target, reply))
+	err := a.sendReply(ctx, channelID, target, reply)
+	if errors.Is(err, comms.ErrDuplicateSend) || errors.Is(err, comms.ErrAnswered) {
+		err = nil // held back because the chat has it
+	}
+	done(err == nil)
+	if err != nil {
+		l.mu.Lock()
+		b.unsaid, b.unsaidWhy = reply, err
+		l.mu.Unlock()
+	}
 }
 
 // needsSession reports whether a turn over these events uses the session.
@@ -401,7 +411,7 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 	b.refusals.reset()
 	l := a.laneSet()
 	l.mu.Lock()
-	b.ended, b.waits = false, false
+	b.turnEnd = turnEnd{}
 	l.mu.Unlock()
 	in.older = a.sentInSecond(started)
 	err = a.handleTurn(in)
@@ -423,15 +433,9 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 			}
 			return errCut
 		}
-		l.mu.Lock()
-		ended := b.ended
-		l.mu.Unlock()
-		if ended {
-			// It finished while its session closed, and its answer was said.
-			a.log.Info("a turn that ran out of time finished after all", zap.String("turn", b.id))
-			l.worked(b)
-			a.resetEventErrors()
-			return nil
+		if l.endedLate(b) {
+			a.log.Info("a turn given up on finished after all", zap.String("turn", b.id))
+			return l.closeEnded(b, in, lead, started, err)
 		}
 		did, acted := l.whatItDid(b, started, in.older, err)
 		if !acted {
@@ -444,22 +448,20 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 			return l.failedIdle(b, in, lead, started, err)
 		}
 		in.unsure = did == nil || did.Unread || len(did.Sent)+len(did.Ran) == 0
-		l.mu.Lock()
-		ended = b.ended
-		l.mu.Unlock()
-		if !ended {
-			if did == nil {
-				did = l.aboutTurn(b, started, err)
-				did.Unread = true
-			}
-			l.leaveOpen(b, did, a.leftLines(a.unanswered(in.events, did)))
-			l.remember(b, did)
+		if l.endedLate(b) {
+			return l.closeEnded(b, in, lead, started, err)
 		}
+		if did == nil {
+			did = l.aboutTurn(b, started, err)
+			did.Unread = true
+		}
+		l.leaveOpen(b, did, a.leftLines(a.unanswered(in.events, did)))
+		l.remember(b, did)
 		in.acted = true
 		// An event nobody reads is told of here too, once.
 		in.told = len(in.events) == 1 && !a.isOperatorMessage(lead)
 		var text string
-		if (len(in.events) > 1 || in.told) && !ended {
+		if len(in.events) > 1 || in.told {
 			// Before turnFailed: its report marks what was sent as told.
 			text = l.actedText(in, started, did, err)
 		}
@@ -469,12 +471,10 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 		}
 		return err
 	}
-	l.worked(b)
 	if b.reading {
 		l.onlyRead(b, in, started)
 	}
-	a.resetEventErrors()
-	return nil
+	return l.closeEnded(b, in, lead, started, nil)
 }
 
 // nobodysTurn is the turn of a send no turn made.

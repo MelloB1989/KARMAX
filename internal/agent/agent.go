@@ -1330,6 +1330,18 @@ func (a *Agent) lentTools(evt bus.Event) []tools.Tool {
 // that is stopped too the operator is told it was not sent: a reply is never
 // dropped without a word.
 func (a *Agent) deliverFallbackReply(ctx context.Context, channelID, target, reply string) (sent bool) {
+	err := a.sendReply(ctx, channelID, target, reply)
+	var stopped *comms.StoppedError
+	if errors.As(err, &stopped) {
+		a.sendReport(fmt.Sprintf("I did not manage to send my reply to %s (%v). It was: %q",
+			shortTarget(target), err, truncateAction(reply)))
+	}
+	return err == nil
+}
+
+// sendReply is deliverFallbackReply, which leaves it to its caller to say that
+// the reply did not go.
+func (a *Agent) sendReply(ctx context.Context, channelID, target, reply string) error {
 	err := a.sendAnswer(ctx, channelID, target, reply)
 	var stopped *comms.StoppedError
 	if errors.As(err, &stopped) && (a.runCtx() == nil || a.runCtx().Err() == nil) {
@@ -1340,14 +1352,10 @@ func (a *Agent) deliverFallbackReply(ctx context.Context, channelID, target, rep
 	if err == nil {
 		a.log.Info("delivered reply (model did not call comms.send)",
 			zap.String("channel", channelID), zap.Int("len", len(reply)))
-		return true
+		return nil
 	}
 	a.log.Warn("fallback auto-reply failed", zap.String("channel", channelID), zap.Error(err))
-	if errors.As(err, &stopped) {
-		a.sendReport(fmt.Sprintf("I did not manage to send my reply to %s (%v). It was: %q",
-			shortTarget(target), err, truncateAction(reply)))
-	}
-	return false
+	return err
 }
 
 func (a *Agent) handleEvent(evt bus.Event) error {
@@ -1562,7 +1570,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// If the session finishes this turn after the call gives up on it,
 		// the rest comes back to this conversation (latereply.go).
 		var answered atomic.Bool
-		late := a.lateReplyIn(in, answered.Load, a.lateReplyFor(evt, turnStart, userPrompt, answered.Load, before))
+		late := a.lateReplyIn(in, answered.Load, a.lateReplyOf(in.batch, evt, turnStart, userPrompt, answered.Load, before))
 		if req != nil {
 			// The rest of a turn a task took over belongs to the task.
 			late = a.requestLate(req, late)
@@ -1698,7 +1706,13 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// originating chat so the operator isn't ghosted. KARMAX decided what to
 		// do during the turn (its own tools and/or claude_code.call); this only
 		// ensures its answer reaches the chat.
-		if evt.Kind == bus.EventCommsMessage && a.commsSend != nil && !sentViaComms {
+		// In a lane the operator's own message is answered only by something in
+		// their chat: a send to another one does not stand for it.
+		owes := in.batch != nil && !in.batch.reading && a.owedAnswer(evt)
+		if owes && a.heardFrom(in.batch, evt, turnStart, before) {
+			owes, sentViaComms = false, true
+		}
+		if evt.Kind == bus.EventCommsMessage && a.commsSend != nil && (owes || !sentViaComms) {
 			karmaxChannelID, _ := evt.Payload["karmax_channel_id"].(string)
 			target, _ := evt.Payload["channel_id"].(string)
 			// Last word on whether the chat was already answered: the store sees
@@ -1714,6 +1728,8 @@ func (a *Agent) handleTurn(in turnInput) error {
 			reply := strings.TrimSpace(response)
 			if karmaxChannelID != "" && reply != "" && !alreadyAnswered {
 				a.answerFrom(context.WithoutCancel(turnCtx), in.batch, karmaxChannelID, target, reply)
+			} else if owes && reply == "" && !alreadyAnswered {
+				a.laneSet().noAnswer(in.batch, toolCalls)
 			}
 		}
 
@@ -2397,6 +2413,7 @@ func (a *Agent) publishCritical(message string, fields map[string]any) {
 // handleEventLegacy is the original single-session event handler, used
 // as a fallback when multi-model initialization fails.
 func (a *Agent) handleEventLegacy(ctx context.Context, b *turnBatch, evt bus.Event, userPrompt string) error {
+	started := time.Now()
 	allTools := append(a.bindAgentTools(a.tools), a.mcpTools...)
 
 	session := karmahelper.NewSession(karmahelper.SessionConfig{
@@ -2424,7 +2441,12 @@ func (a *Agent) handleEventLegacy(ctx context.Context, b *turnBatch, evt bus.Eve
 		}).By(bus.CauseRecord))
 	}
 
-	// No auto-reply — LLM handles it via comms_send tool.
+	// No auto-reply — LLM handles it via comms_send tool. But in a lane the
+	// operator's own message is not closed with nothing in their chat.
+	if b != nil && !b.reading && a.owedAnswer(evt) && a.commsSend != nil && !a.heardFrom(b, evt, started, nil) {
+		channelID, _ := evt.Payload["karmax_channel_id"].(string)
+		a.answerFrom(ctx, b, channelID, chatOf(evt), strings.TrimSpace(response))
+	}
 	a.ingestInteractionMemory(ctx, evt, userPrompt, response)
 
 	a.bus.Publish(bus.NewEvent(bus.EventAgentMessage, a.def.ID, map[string]any{

@@ -8,7 +8,6 @@ import (
 	"github.com/MelloB1989/karmax/internal/circle"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karma/models"
@@ -153,19 +152,20 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 
 	prompt := composeHarnessPrompt(dyn, userMessage, lent, withhold)
 
-	// With lanes: whether the turn was finished after the call gave up on it.
-	var finished atomic.Bool
-	send := ctx
+	// With lanes, what the session ends the turn with before the call returns is
+	// the call's own result: said, recorded and closed as one that came in time.
+	send, closing := ctx, (*ClosingTurn)(nil)
 	if late := LateReplyFrom(ctx); lanes && late != nil {
-		send = WithLateReply(ctx, func(t HarnessTurn) {
-			if !t.Failed {
-				finished.Store(true)
-			}
-			late(t)
-		})
+		closing = KeepClosing(RequestFrom(ctx), late)
+		send = context.WithValue(WithLateReply(ctx, closing.Hear), closingKey{}, true)
 	}
 	turn, err := h.send.Send(send, h.sessionKey, h.kind, prompt)
+	end := closing.Over()
 	if err != nil || !turn.Available {
+		turn.ToolCalls = withCalls(turn.ToolCalls, end.ToolCalls)
+		if closing.Finished() {
+			return end.Text, harnessRecords(turn.ToolCalls), nil
+		}
 		if err == nil {
 			err = fmt.Errorf("harness unavailable: %s", turn.Reason)
 		}
@@ -205,11 +205,6 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 		// could not; the request continues as a task instead.
 		if turn.TimedOut && RequestFrom(ctx) != nil {
 			return "", nil, &unfinishedError{err}
-		}
-		// It was finished while its session closed, and that answer was said:
-		// the fallback would do all of it again.
-		if finished.Load() {
-			return "", nil, err
 		}
 		// Nothing left to answer with: the fallback would only start a
 		// process to fail in the same instant, and its "deadline exceeded"
