@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GitLoomHQ/gitloom-go/gitloom"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -25,19 +26,22 @@ const longestMerged = 1500
 type MergeNote struct {
 	Handle string `json:"handle"`
 	// Key names the note and its words in the merge's ledger.
-	Key        string                   `json:"key,omitempty"`
-	File       string                   `json:"file"`
-	Text       string                   `json:"text"`
-	Stood      *Stood                   `json:"stood,omitempty"`
-	Meta       string                   `json:"meta,omitempty"`
-	Tags       []string                 `json:"tags,omitempty"`
-	Category   string                   `json:"category,omitempty"`
-	Importance int                      `json:"importance,omitempty"`
-	OccurredAt time.Time                `json:"occurred_at,omitzero"`
-	Source     Source                   `json:"source,omitzero"`
-	Sources    []store.MemorySourceRow  `json:"sources,omitempty"`
-	Said       []store.SaidRow          `json:"said,omitempty"`
-	Row        *store.StoredMemoryEntry `json:"row,omitempty"` // of the local store
+	Key        string                  `json:"key,omitempty"`
+	File       string                  `json:"file"`
+	Text       string                  `json:"text"`
+	Stood      *Stood                  `json:"stood,omitempty"`
+	Meta       string                  `json:"meta,omitempty"`
+	Tags       []string                `json:"tags,omitempty"`
+	Category   string                  `json:"category,omitempty"`
+	Importance int                     `json:"importance,omitempty"`
+	OccurredAt time.Time               `json:"occurred_at,omitzero"`
+	Source     Source                  `json:"source,omitzero"`
+	Sources    []store.MemorySourceRow `json:"sources,omitempty"`
+	Said       []store.SaidRow         `json:"said,omitempty"`
+	// Cues and Related are those of its document.
+	Cues    []string                 `json:"cues,omitempty"`
+	Related []string                 `json:"related,omitempty"`
+	Row     *store.StoredMemoryEntry `json:"row,omitempty"` // of the local store
 	// Hold is why it may not be merged, empty when it may. Passing says that
 	// this is so only for now.
 	Hold    string `json:"-"`
@@ -51,6 +55,52 @@ type mergedInto struct {
 	ID   string `json:"id,omitempty"`   // of the local store
 	Path string `json:"path,omitempty"` // of GitLoom
 	Text string `json:"text"`
+	// Source is where the new note is recorded to come from, by which what was
+	// told since is known. A merge made before this was kept has none.
+	Source *Source `json:"source,omitempty"`
+	// Brought is what its document did not have before.
+	Brought *Unmerge `json:"brought,omitempty"`
+}
+
+// Unmerge is what a merged note brought to its document besides its words.
+type Unmerge struct {
+	Tags    []string `json:"tags,omitempty"`
+	Cues    []string `json:"cues,omitempty"`
+	Related []string `json:"related,omitempty"`
+}
+
+func (u *Unmerge) from(doc *gitloom.StoredMemory) {
+	without := func(all, gone []string) []string {
+		return slices.DeleteFunc(slices.Clone(all), func(s string) bool {
+			return slices.ContainsFunc(gone, func(g string) bool { return foldKey(g) == foldKey(s) })
+		})
+	}
+	tags := without(userTags(doc), u.Tags)
+	doc.Tags, doc.UserTags = tags, tags
+	doc.Cues, doc.Related = without(doc.Cues, u.Cues), without(doc.Related, u.Related)
+}
+
+// broughtBy is what writing entry to path will add to the document there, nil
+// when there is none yet: then all of it goes with the note.
+func (m *Manager) broughtBy(ctx context.Context, path string, entry MemoryEntry) (*Unmerge, error) {
+	m.mu.Lock()
+	g := m.remote
+	m.mu.Unlock()
+	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
+	defer cancel()
+	doc, err := g.current(cctx, path)
+	if isAbsent(err) || err == nil && doc == nil {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	fresh := func(all, had []string) []string {
+		return slices.DeleteFunc(slices.Clone(all), func(s string) bool {
+			return strings.HasPrefix(s, audiencePrefix) || slices.ContainsFunc(had, func(h string) bool { return foldKey(h) == foldKey(s) })
+		})
+	}
+	sent := ToGitLoom(entry, path, nil)
+	return &Unmerge{fresh(sent.Tags, userTags(doc)), fresh(sent.Cues, doc.Cues), fresh(sent.Related, doc.Related)}, nil
 }
 
 // NeverMerged says why a memory at this handle is never merged, whatever it
@@ -184,6 +234,7 @@ func (m *Manager) remoteMergeNote(ctx context.Context, g *gitloomBackend, n *Mer
 	}
 	f := facts[at[0]]
 	n.Text, n.Meta, n.Stood = f.text(), f.meta, was.of(f.text())
+	n.Cues, n.Related = slices.Clone(doc.Cues), slices.Clone(doc.Related)
 	n.Tags, n.Category, n.OccurredAt = slices.Clone(userTags(doc)), firstNonEmpty(doc.Tier, "facts"), doc.OccurredAt
 	switch c := doc.Confidence; { // the way back from confidenceFor
 	case c >= 0.99 || slices.Contains(n.Tags, TagPinned):
@@ -258,7 +309,8 @@ func SameReaders(a, b MergeNote) bool {
 func (m *Manager) MergesSafely() bool { return !m.HasRemote() || m.Waits() }
 
 // MergeNow puts entry in the place of notes, all of them or none. When one of
-// them has the words of entry it stays, and only the others go.
+// them has the words of entry it stays, and only the others go, unless links
+// would be lost by that.
 func (m *Manager) MergeNow(ctx context.Context, run string, notes []MergeNote, entry MemoryEntry) (gone int, err error) {
 	if !m.MergesSafely() {
 		return 0, errors.New("memory: a merge in GitLoom needs the outbox (KARMAX_MEMORY_OUTBOX)")
@@ -270,11 +322,27 @@ func (m *Manager) MergeNow(ctx context.Context, run string, notes []MergeNote, e
 	entry.ID, entry.CreatedAt = uuid.New().String(), time.Now()
 	entry.Namespace, entry.AgentID = m.namespace, m.agentID
 	entry.Tags = slices.DeleteFunc(slices.Clone(entry.Tags), func(t string) bool { return strings.HasPrefix(t, audiencePrefix) })
-	m.peopleDirs().place(&entry)
+	if entry.File == "" {
+		m.peopleDirs().place(&entry)
+	}
 	entry.Whole, entry.Source.whole = true, true
+	for _, n := range notes {
+		entry.Cues, entry.Related = unionStrings(entry.Cues, n.Cues, 5), unionStrings(entry.Related, n.Related, 32)
+	}
 
 	into := mergedInto{Text: strings.TrimSpace(prefixRe.ReplaceAllString(entry.Content, ""))}
-	if i := slices.IndexFunc(notes, func(n MergeNote) bool { return SameFact(n.Text, into.Text) }); i >= 0 {
+	i := slices.IndexFunc(notes, func(n MergeNote) bool { return SameFact(n.Text, into.Text) })
+	if i >= 0 && m.HasRemote() {
+		// A note that stays is not written again, so it cannot take over the
+		// links of another's document: then the same words go to that document.
+		if j := slices.IndexFunc(notes, func(n MergeNote) bool {
+			return n.File != notes[i].File && slices.ContainsFunc(n.Related, func(p string) bool { return p != notes[i].File && !slices.Contains(notes[i].Related, p) })
+		}); j >= 0 {
+			i, entry.File = -1, notes[j].File
+			entry.Person, entry.Part, _ = PersonOfPath(entry.File)
+		}
+	}
+	if i >= 0 {
 		into.Keep = notes[i].Handle
 	} else if m.HasRemote() {
 		if into.Path = PathFor(entry, nil); NeverMerged(into.Path) != "" {
@@ -285,8 +353,15 @@ func (m *Manager) MergeNow(ctx context.Context, run string, notes []MergeNote, e
 		} else if there {
 			return 0, fmt.Errorf("memory: %s says the merged text already", into.Path)
 		}
+		entry.Related = slices.DeleteFunc(entry.Related, func(p string) bool { return p == into.Path })
+		if into.Brought, err = m.broughtBy(ctx, into.Path, entry); err != nil {
+			return 0, err
+		}
 	} else {
 		into.ID = entry.ID
+	}
+	if into.Keep == "" {
+		into.Source = &entry.Source
 	}
 	row := store.MergeUndo{ID: uuid.New().String(), Namespace: m.namespace, Run: run, State: store.MergeBegun, At: time.Now().UnixMilli()}
 	a, err := json.Marshal(into)
@@ -322,12 +397,39 @@ func (m *Manager) MergeNow(ctx context.Context, run string, notes []MergeNote, e
 		if n.Handle == into.Keep {
 			continue
 		}
-		if err := m.inPlaceOf(ctx, n.Handle, saved); err != nil {
+		give := m.inPlaceOf
+		if n.Handle == into.Path && saved.State == SaveQueued {
+			// It was alone in its document, which now has the merged note too.
+			give = func(ctx context.Context, _ string, saved Saved) error { return m.giveWay(ctx, n, saved) }
+		}
+		if err := give(ctx, n.Handle, saved); err != nil {
 			return 0, m.takeBackMerge(ctx, row, fmt.Errorf("%s: %w", n.Handle, err))
 		}
 		gone++
 	}
 	return gone, m.db.SetMergeUndo(row.ID, store.MergeDone)
+}
+
+// giveWay queues the removal of a note by its words, for when what saved
+// brings is in the store.
+func (m *Manager) giveWay(ctx context.Context, n MergeNote, saved Saved) error {
+	m.mu.Lock()
+	out := m.remote.queueing()
+	m.mu.Unlock()
+	if out == nil {
+		return errors.New("memory: a merge in GitLoom needs the outbox (KARMAX_MEMORY_OUTBOX)")
+	}
+	by, ok, err := out.byID(saved.ID)
+	if err != nil {
+		return err
+	}
+	says := by.added()
+	if !ok || len(says) == 0 {
+		return fmt.Errorf("%w: nothing on its way takes the place of %s", ErrKept, n.Handle)
+	}
+	e := MemoryEntry{ID: n.File, Urgency: asked(ctx), After: saved.ID, AfterAt: by.Path, AfterSays: hashedFacts(says)}
+	_, err = out.queue(m.namespace, m.agentID, rowFact, n.File, e, []string{n.Text}, nil)
+	return err
 }
 
 func (m *Manager) takeBackMerge(ctx context.Context, row store.MergeUndo, cause error) error {
@@ -346,8 +448,59 @@ func (m *Manager) saysAt(ctx context.Context, path, text string) (bool, error) {
 	return hashesOf(textsOf(e.Content))[factHash(text)], nil
 }
 
+// mergedAt is where the words of a merge are: the document in GitLoom, the row
+// in the local store.
+func (m *Manager) mergedAt(into mergedInto) string {
+	at := firstNonEmpty(into.Keep, into.Path, into.ID)
+	if m.HasRemote() {
+		at, _, _ = strings.Cut(at, "#")
+	}
+	return at
+}
+
+// changedSince says what became of the note a merge left since, empty when it
+// is as it was. The notes it replaced are then not put back: they would say
+// again what was forgotten, corrected or outdated.
+func (m *Manager) changedSince(ctx context.Context, into mergedInto) (string, error) {
+	at := m.mergedAt(into)
+	if there, err := m.saysAt(ctx, at, into.Text); err != nil {
+		return "", err
+	} else if !there {
+		return "the note that took their place was changed, merged again or forgotten since (" + at + ")", nil
+	}
+	doc, h := docKey(m.namespace, at), factHash(into.Text)
+	marked, err := m.db.MarksOn([]string{doc})
+	if err != nil {
+		return "", err
+	}
+	for _, r := range marked {
+		if r.Undone == 0 && (r.Kind == store.MarkOutdated || r.Kind == store.MarkEdited) && r.Old.Doc == doc && r.Old.Fact == h {
+			return "the note that took their place was marked out of date since (" + at + ")", nil
+		}
+	}
+	return "", nil
+}
+
+// toldSince reports a merged note that somebody else has said since. It goes by
+// where the note is recorded to come from: a telling for the same readers as
+// the merged note's leaves no record of its own.
+func (m *Manager) toldSince(into mergedInto) (bool, error) {
+	if into.Source == nil {
+		return false, nil
+	}
+	own := map[string]bool{}
+	for _, r := range sourceRows(m.namespace, m.mergedAt(into), into.Text, *into.Source, time.Now()) {
+		own[r.ID] = true
+	}
+	rows, err := m.db.MemorySources([]string{docKey(m.namespace, m.mergedAt(into))})
+	return slices.ContainsFunc(rows, func(r store.MemorySourceRow) bool { return r.Fact == factHash(into.Text) && !own[r.ID] }), err
+}
+
 // FinishMerges takes back the merges that were cut off, and goes on with the
-// undos that were. It says how many there were.
+// undos that were. It says how many there were. The outbox may have finished a
+// merge that was cut off, and the merged note may be gone or changed since:
+// that merge is closed as made. Nothing is lost by it, as an original goes only
+// once the merged note is in the store.
 func (m *Manager) FinishMerges(ctx context.Context) (n int, err error) {
 	rows, err := m.db.MergeUndos(m.namespace, "")
 	if err != nil {
@@ -356,6 +509,33 @@ func (m *Manager) FinishMerges(ctx context.Context) (n int, err error) {
 	for _, r := range rows {
 		if r.State != store.MergeBegun && r.State != store.MergeUndoing {
 			continue
+		}
+		if r.State == store.MergeBegun {
+			var notes []MergeNote
+			var into mergedInto
+			if err := errors.Join(json.Unmarshal([]byte(r.Notes), &notes), json.Unmarshal([]byte(r.Merged), &into)); err != nil {
+				return n, err
+			}
+			why, err := m.changedSince(ctx, into)
+			if err != nil {
+				return n, err
+			}
+			stand := why != ""
+			for _, o := range notes {
+				if !stand {
+					break
+				}
+				if stand, err = m.saysAt(ctx, o.File, o.Text); err != nil {
+					return n, err
+				}
+			}
+			if why != "" && !stand { // else it was cut off before it changed anything
+				m.log.Info("memory: a merge that was cut off is left as it is", zap.String("run", r.Run), zap.String("why", why))
+				if err := m.db.SetMergeUndo(r.ID, store.MergeDone); err != nil {
+					return n, err
+				}
+				continue
+			}
 		}
 		if err := m.undoMerge(ctx, r); err != nil {
 			return n, err
@@ -391,11 +571,8 @@ func (m *Manager) UndoMerges(ctx context.Context, run string) ([]UndoneMerge, er
 		if r.State == store.MergeUndone {
 			u.Why = "it was undone before"
 		} else if r.State == store.MergeDone {
-			at := firstNonEmpty(into.Keep, into.Path, into.ID)
-			if there, err := m.saysAt(ctx, at, into.Text); err != nil {
+			if u.Why, err = m.changedSince(ctx, into); err != nil {
 				return out, err
-			} else if !there {
-				u.Why = "the note that took their place was changed, merged again or forgotten since (" + at + ")"
 			}
 		}
 		if u.Why == "" {
@@ -455,23 +632,29 @@ func (m *Manager) undoMerge(ctx context.Context, r store.MergeUndo) error {
 			continue
 		}
 		e := MemoryEntry{ID: n.File, Namespace: m.namespace, AgentID: m.agentID, Content: n.Text, Tags: n.Tags, Importance: n.Importance,
-			OccurredAt: n.OccurredAt, Source: n.Source, Meta: n.Meta, Stood: n.Stood, Moved: true, Whole: true}
+			Cues: n.Cues, Related: n.Related, OccurredAt: n.OccurredAt, Source: n.Source, Meta: n.Meta, Stood: n.Stood, Moved: true, Whole: true}
 		e.Person, e.Part, _ = PersonOfPath(n.File)
 		// It cancels a removal that still waits.
 		if _, err := out.queueWith(m.namespace, m.agentID, rowFact, n.File, e, nil, nil, with); err != nil {
 			return err
 		}
 	}
-	if into.Keep == "" {
-		at := firstNonEmpty(into.Path, into.ID)
+	told, err := m.toldSince(into)
+	if err != nil {
+		return err
+	}
+	if told {
+		m.log.Info("memory: the merged note stays beside what it replaced: somebody else has said it since", zap.String("run", r.Run))
+	}
+	if into.Keep == "" && !told {
 		if out != nil {
-			if _, err := out.queue(m.namespace, m.agentID, rowFact, into.Path, MemoryEntry{ID: into.Path}, []string{into.Text}, nil); err != nil {
+			if _, err := out.queue(m.namespace, m.agentID, rowFact, into.Path, MemoryEntry{ID: into.Path, Unmerge: into.Brought}, []string{into.Text}, nil); err != nil {
 				return err
 			}
 		} else if err := m.db.DeleteMemoryEntry(into.ID); err != nil {
 			return err
 		}
-		if err := m.db.DropSaid([]string{saidID(docKey(m.namespace, at), factHash(into.Text))}); err != nil {
+		if err := m.db.DropSaid([]string{saidID(docKey(m.namespace, m.mergedAt(into)), factHash(into.Text))}); err != nil {
 			return err
 		}
 	}

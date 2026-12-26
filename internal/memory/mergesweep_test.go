@@ -238,3 +238,92 @@ func TestADeletedMessageLeavesTheUndo(t *testing.T) {
 		}
 	}
 }
+
+// The merged note may go to the file of one of its notes, where that note was
+// alone or not: the undo takes out again what it brought there.
+func TestAnUndoTakesOutWhatTheMergeBroughtToAFile(t *testing.T) {
+	const beside = "Lunch is on the terrace"
+	for name, more := range map[string]string{"alone": "", "beside another": "\n\n## 2026-10-05 lunch\n\n" + beside} {
+		t.Run(name, func(t *testing.T) {
+			r := mergeRig(t)
+			a, b := "facts/projects/heron.md", "facts/reference/heron.md"
+			doc, handle := mergeOne, a
+			if more != "" {
+				doc = "## 2026-10-01 list\n\n" + mergeOne + more
+				handle = a + "#" + serverSlug("2026-10-01 list")
+			}
+			r.st.files = map[string]string{a: doc, b: mergeTwo}
+			r.st.related = map[string][]string{a: {"facts/people/priya.md"}, b: {"facts/people/omar.md"}}
+			r.st.supersedes = map[string]string{}
+			ctx := context.Background()
+			notes, err := r.m.MergeNotes(ctx, []string{handle, b})
+			if err != nil || notes[0].Hold+notes[1].Hold != "" {
+				t.Fatalf("%+v %v", notes, err)
+			}
+			e := mergedEntry(mergeNew)
+			e.File = a
+			if _, err := r.m.MergeNow(ctx, "run-1", notes, e); err != nil {
+				t.Fatal(err)
+			}
+			r.settle()
+			r.st.set(func() {
+				if got := r.st.related[a]; len(got) != 2 {
+					t.Errorf("merged: %q", got)
+				}
+			})
+			if r.says(mergeNew) != 1 || r.says(mergeOne)+r.says(mergeTwo) != 0 {
+				t.Fatalf("merged: %q", r.mergeDocs())
+			}
+			if _, err := r.m.UndoMerges(ctx, "run-1"); err != nil {
+				t.Fatal(err)
+			}
+			r.settle()
+			r.st.set(func() {
+				if len(r.st.related[a]) != 1 || len(r.st.related[b]) != 1 {
+					t.Errorf("after the undo: %q", r.st.related)
+				}
+			})
+			docs := r.mergeDocs()
+			if !strings.Contains(docs[a], mergeOne) || !strings.Contains(docs[b], mergeTwo) || r.says(mergeNew) != 0 || more != "" && !strings.Contains(docs[a], beside) {
+				t.Errorf("after the undo: %q", docs)
+			}
+		})
+	}
+}
+
+// A merge into the words of one of its notes keeps the links of the other too.
+func TestAMergeIntoOneNotesWordsKeepsTheLinks(t *testing.T) {
+	r := mergeRig(t)
+	a, b := "facts/projects/heron.md", "facts/reference/heron.md"
+	r.st.files = map[string]string{a: mergeOne, b: mergeTwo}
+	r.st.related = map[string][]string{a: {"facts/people/priya.md"}, b: {"facts/people/omar.md"}}
+	r.st.supersedes = map[string]string{}
+	notes, err := r.m.MergeNotes(context.Background(), []string{a, b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.m.MergeNow(context.Background(), "run-1", notes, mergedEntry(mergeTwo)); err != nil {
+		t.Fatal(err)
+	}
+	r.settle()
+	r.st.set(func() {
+		if got := r.st.related[a]; len(got) != 2 {
+			t.Errorf("the merged note has the links %q", got)
+		}
+	})
+	if r.says(mergeTwo) != 1 || r.says(mergeOne) != 0 {
+		t.Fatalf("%q", r.mergeDocs())
+	}
+	if _, err := r.m.UndoMerges(context.Background(), "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	r.settle()
+	r.st.set(func() {
+		if len(r.st.related[a]) != 1 || len(r.st.related[b]) != 1 {
+			t.Errorf("after the undo: %q", r.st.related)
+		}
+	})
+	if docs := r.mergeDocs(); !strings.Contains(docs[a], mergeOne) || !strings.Contains(docs[b], mergeTwo) || r.says(mergeTwo) != 1 {
+		t.Errorf("after the undo: %q", docs)
+	}
+}
