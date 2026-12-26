@@ -3,11 +3,13 @@ package kit
 import (
 	"fmt"
 	"image/color"
+	"regexp"
 	"strings"
 
 	"charm.land/glamour/v2"
 	gansi "charm.land/glamour/v2/ansi"
 	"charm.land/glamour/v2/styles"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/MelloB1989/karmax/fleet/ext/screen"
@@ -66,8 +68,36 @@ func renderMarkdown(t *screen.Theme, md string, w int) []string {
 		}
 		out = append(out, l)
 	}
+	out = hangBullets(out, w)
 	for len(out) > 0 && out[len(out)-1] == "" {
 		out = out[:len(out)-1]
+	}
+	return out
+}
+
+var bullet = regexp.MustCompile(`^\s*(?:•|\d+\.|\[[ ✓x]\])\s+`)
+
+// hangBullets puts the second line of a list's item under its text, where
+// glamour leaves it under the bullet.
+func hangBullets(ls []string, w int) []string {
+	var out []string
+	for i := 0; i < len(ls); i++ {
+		mark := bullet.FindString(ansi.Strip(ls[i]))
+		if mark == "" {
+			out = append(out, ls[i])
+			continue
+		}
+		n := Width(mark)
+		label, text := ansi.Cut(ls[i], 0, n), ansi.Cut(ls[i], n, Width(ls[i]))
+		for i+1 < len(ls) && ls[i+1] != "" && bullet.FindString(ansi.Strip(ls[i+1])) == "" {
+			i++
+			in := Width(ls[i]) - Width(strings.TrimLeft(ansi.Strip(ls[i]), " "))
+			text += " " + ansi.Cut(ls[i], in, Width(ls[i]))
+		}
+		if n+8 > w {
+			n = 0
+		}
+		out = append(out, Hang(label, strings.Split(lipgloss.Wrap(text, w-n, " "), "\n"))...)
 	}
 	return out
 }

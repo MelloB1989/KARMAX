@@ -103,7 +103,7 @@ func NoRight(err error) bool {
 
 const (
 	callFor = 20 * time.Second
-	watchOn = 70 * time.Second // longer than a route may hold a request
+	watchOn = 95 * time.Second // longer than a route may hold a request
 	bodyMax = 16 << 20
 )
 
@@ -209,7 +209,8 @@ func (c *Ctx) Open(url string) tea.Cmd {
 		if err := open(url); err != nil {
 			return ToastMsg{Text: "no browser here. The address: " + url, Err: true}
 		}
-		return ToastMsg{Text: "opened in the browser"}
+		host, _, _ := strings.Cut(url[strings.Index(url, "//")+2:], "/")
+		return ToastMsg{Text: "opened " + host + " in the browser"}
 	}
 }
 

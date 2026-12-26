@@ -481,6 +481,13 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	tab := a.current()
+	if !tab.Capturing() && len(k) == 1 && k >= "A" && k <= "Z" {
+		for i, tb := range a.visible() {
+			if tabLetter(i, tb) == k {
+				return a.show(i)
+			}
+		}
+	}
 	if cl, ok := tab.(claimer); ok && cl.Claims(k) {
 		return tab.Update(m, &a.c)
 	}
@@ -741,13 +748,13 @@ func (a *App) tabBar(w int) string {
 			}
 			switch {
 			case tb == cur:
-				b.WriteString(lipgloss.NewStyle().Foreground(t.Ground).Background(t.Amber).Bold(true).Render(fmt.Sprintf(" %s %s ", tabNum(i), tb.Title())))
+				b.WriteString(lipgloss.NewStyle().Foreground(t.Ground).Background(t.Amber).Bold(true).Render(fmt.Sprintf(" %s %s ", tabLetter(i, tb), tb.Title())))
 			case compact && title == "":
-				b.WriteString(t.Muted.Render(" " + tabNum(i)))
+				b.WriteString(t.Muted.Render(" " + tabLetter(i, tb)))
 			case compact:
-				b.WriteString(t.Muted.Render(" "+tabNum(i)+" ") + lipgloss.NewStyle().Foreground(t.Text).Render(title))
+				b.WriteString(t.Muted.Render(" "+tabLetter(i, tb)+" ") + lipgloss.NewStyle().Foreground(t.Text).Render(title))
 			default:
-				b.WriteString(t.Muted.Render(" "+tabNum(i)+" ") + lipgloss.NewStyle().Foreground(t.Text).Render(tb.Title()+" "))
+				b.WriteString(t.Muted.Render(" "+tabLetter(i, tb)+" ") + lipgloss.NewStyle().Foreground(t.Text).Render(tb.Title()+" "))
 			}
 			if tb.Title() == "Access" && a.c.Snap != nil && a.c.Snap.Knocks > 0 {
 				badge := fmt.Sprintf("●%d", a.c.Snap.Knocks)
@@ -776,6 +783,14 @@ func (a *App) tabBar(w int) string {
 		state = "" // the tabs (and a knock) first: the banner says when fleetd is gone
 	}
 	return spread(bar, state, w)
+}
+
+// tabLetter is the key that shows tb, the i-th visible tab.
+func tabLetter(i int, tb Tab) string {
+	if e, ok := tb.(*extTab); ok && e.spec.Key != "" {
+		return e.spec.Key
+	}
+	return tabNum(i)
 }
 
 // tabNum is the key that shows the i-th visible tab: 1–9, then 0, then none.

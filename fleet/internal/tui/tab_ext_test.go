@@ -119,8 +119,9 @@ func (refusedWatch) Status() int   { return http.StatusForbidden }
 func TestExtTabInTheApp(t *testing.T) {
 	p := &extProbe{}
 	f := &extFleet{}
-	a := newApp(context.Background(), Options{Client: fleetapi.NewFake(fleetapi.RoleAdmin, clock), Version: "v0.3.0", NoAnim: true, Now: clock, Ext: f,
-		Screens: []screen.Spec{{Name: "Probe", Extension: "probe", New: func() screen.Screen { return p }}}})
+	fake := fleetapi.NewFake(fleetapi.RoleAdmin, clock)
+	a := newApp(context.Background(), Options{Client: fake, Version: "v0.3.0", NoAnim: true, Now: clock, Ext: f,
+		Screens: []screen.Spec{{Name: "Probe", Extension: "probe", Key: "I", New: func() screen.Screen { return p }}}})
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	a.Update(extListMsg{gen: a.c.FleetGen})
 	if strings.Contains(a.render(), "Probe") {
@@ -158,4 +159,16 @@ func TestExtTabInTheApp(t *testing.T) {
 		t.Errorf("the screen is not drawn:\n%s", v)
 	}
 	checkSize(t, a.render(), 100, 30)
+	if v := a.render(); !strings.Contains(v, "I Probe") {
+		t.Errorf("its key is not shown:\n%s", v)
+	}
+	snap(t, a, fake)
+	a.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+	if a.current() == Tab(tab) {
+		t.Fatal("1 does not go to the first tab")
+	}
+	a.Update(tea.KeyPressMsg{Code: 'I', Text: "I", Mod: tea.ModShift})
+	if a.current() != Tab(tab) {
+		t.Error("I does not open the tab")
+	}
 }

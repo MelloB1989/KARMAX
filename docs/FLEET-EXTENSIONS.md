@@ -94,6 +94,10 @@ func start(ctx context.Context, h ext.Host) (map[string]http.Handler, error) {
 }
 ```
 
+A screen may have a letter that opens it from every tab: `Key: "V"` in its
+`Spec`, a capital that fleetctl does not use itself. Without one it has the
+number of its place.
+
 `tab` implements `screen.Screen`; the example has a small one.
 
 ## Build

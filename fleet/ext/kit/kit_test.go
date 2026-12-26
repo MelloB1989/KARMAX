@@ -118,6 +118,34 @@ func TestMarkdownFitsAndDropsEscapes(t *testing.T) {
 	}
 }
 
+func TestBulletsHang(t *testing.T) {
+	c := testCtx()
+	var m Markdown
+	md := "Before it.\n\n- one *two* three four five six\n- seven\n  - eight nine ten eleven twelve\n\n1. first second third fourth\n\nAfter the list there is more.\n"
+	got := ansi.Strip(strings.Join(m.Lines(c.Theme, md, 18), "\n"))
+	for _, want := range []string{"• one two three\n  four five six\n• seven\n", "  • eight nine ten\n    eleven twelve\n", "1. first second\n   third fourth\n", "\nAfter the list\nthere is more."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+	for l := range strings.SplitSeq(got, "\n") {
+		if Width(l) > 18 {
+			t.Errorf("too wide: %q", l)
+		}
+	}
+}
+
+func TestBreakAtASlash(t *testing.T) {
+	const a = "https://github.com/example-org/intents/blob/main/x/intent.md"
+	ls := Break(a, 32, func(s string) string { return s })
+	if strings.Join(ls, "") != a || ls[0] != "https://github.com/example-org/" {
+		t.Errorf("%q", ls)
+	}
+	if ls := Break(strings.Repeat("日", 5), 1, func(s string) string { return s }); strings.Join(ls, "") != strings.Repeat("日", 5) {
+		t.Errorf("%q", ls)
+	}
+}
+
 func TestConfirmNeedsYAndTheEnd(t *testing.T) {
 	c := testCtx()
 	body := func(int) []Piece {
@@ -155,6 +183,23 @@ func TestConfirmNeedsYAndTheEnd(t *testing.T) {
 	s.View(c, 60, 13)
 	if s.Key("y") != Yes {
 		t.Error("what was seen is forgotten")
+	}
+}
+
+func TestConfirmWaitsAndStops(t *testing.T) {
+	c := testCtx()
+	s := Confirm{Title: "Do it?", Do: "do it", Wait: "Looking it up", Body: func(int) []Piece { return []Piece{{Lines: []string{"what"}}} }}
+	see := func() string { return ansi.Strip(strings.Join(s.View(c, 60, 20), "\n")) }
+	if v := see(); s.Key("y") != Open || strings.Contains(v, "yes") || !strings.Contains(v, "Looking it up") || s.Key("n") != No {
+		t.Errorf("while it waits:\n%s", v)
+	}
+	s.Wait, s.Stop = "", "It is closed"
+	if v := see(); s.Key("y") != Open || strings.Contains(v, "yes") || !strings.Contains(v, "✕ It is closed") || s.Key("n") != No {
+		t.Errorf("when it cannot be done:\n%s", v)
+	}
+	s.Stop = ""
+	if see(); s.Key("y") != Yes {
+		t.Error("y does not work after that")
 	}
 }
 
