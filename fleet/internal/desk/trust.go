@@ -18,6 +18,8 @@ import (
 const (
 	trustTimeout = 15 * time.Second
 	trustTries   = 5
+	// maxTrustFile is the largest .claude.json taken.
+	maxTrustFile = 32 << 20
 	// trustChanged is trustWriteScript's exit code when the file changed since it was read.
 	trustChanged = 75
 )
@@ -62,7 +64,7 @@ func (m *Manager) Trust(ctx context.Context, user, dir string) error {
 			return err
 		}
 		home = string(out)
-		argv, file = []string{m.sudo(), "-n", "-u", user, "-H", "--", "/bin/sh", "-c"}, ""
+		argv, file = m.sudoArgv(user, "/bin/sh", "-c"), ""
 	}
 	if holds(dir, home) {
 		return fmt.Errorf("%s holds the whole home: it is not trusted", dir)
@@ -113,7 +115,7 @@ func trustRoot(dir string) string {
 // (a submodule, a bare repository, or a .git file that only claims it).
 func mainRepo(wt string) string {
 	read := func(path, under string) string {
-		b, err := os.ReadFile(path)
+		b, err := readRegular(path, gitFile)
 		if err != nil {
 			return ""
 		}
@@ -168,14 +170,11 @@ func trustDir(ctx context.Context, argv []string, file, dir string) error {
 
 func trustRun(ctx context.Context, argv []string, stdin io.Reader, script string, args ...string) ([]byte, error) {
 	argv = append(append(append([]string{}, argv...), script, "sh"), args...)
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir, cmd.Stdin = "/", stdin
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%w (%s)", err, strings.TrimSpace(errb.String()))
+	out, err := bounded(ctx, argv, stdin, maxTrustFile)
+	if err != nil {
+		return nil, err
 	}
-	return out.Bytes(), nil
+	return out, nil
 }
 
 // withTrust is a .claude.json with dir trusted and everything else as it was; nil when dir already is.

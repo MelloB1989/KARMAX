@@ -455,9 +455,51 @@ func submodule(t *testing.T, wt string) string {
 	return filepath.Join(wt, "sub")
 }
 
+// hideCase, hideMode and hideStat each make a change in wt, which has a
+// tracked a.go, that repo's config keeps git status from showing.
+func hideCase(t *testing.T, repo, wt string) {
+	t.Helper()
+	run(t, repo, "git", "config", "core.ignoreCase", "true")
+	write(t, wt, "A.GO", "package a // upper\n")
+	if b, err := os.ReadFile(filepath.Join(wt, "a.go")); err != nil || string(b) != "package a\n" {
+		t.Skip("this file system does not tell A.GO from a.go")
+	}
+}
+
+func hideMode(t *testing.T, repo, wt string) {
+	t.Helper()
+	run(t, repo, "git", "config", "core.fileMode", "false")
+	if err := os.Chmod(filepath.Join(wt, "a.go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hideStat(t *testing.T, repo, wt string) {
+	t.Helper()
+	run(t, repo, "git", "config", "core.checkStat", "minimal")
+	p, old := filepath.Join(wt, "a.go"), time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	run(t, wt, "git", "update-index", "--refresh")
+	// Saved as an editor does, by a rename: written in place within the same
+	// second, its ctime too is the same to a git that compares seconds.
+	next := filepath.Join(t.TempDir(), "a.go")
+	if err := os.WriteFile(next, []byte("package b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(next, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Changes git status does not show are changes: an edit marked
 // assume-unchanged or skip-worktree, an untracked file under
-// status.showUntrackedFiles=no. Each is rescued before the worktree goes.
+// status.showUntrackedFiles=no, and what core.ignoreCase, core.fileMode and
+// core.checkStat hide. Each is rescued before the worktree goes.
 func TestRescueScriptSeesHiddenChanges(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -476,6 +518,9 @@ func TestRescueScriptSeesHiddenChanges(t *testing.T) {
 			run(t, repo, "git", "config", "status.showUntrackedFiles", "no")
 			write(t, wt, "new.go", "package a // new\n")
 		}},
+		{name: "untracked, another's name but for case", file: "A.GO", body: "package a // upper", mess: hideCase},
+		{name: "exec bit", file: "a.go", body: "package a", mess: hideMode},
+		{name: "same size and time", file: "a.go", body: "package b", mess: hideStat},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remote, repo, wt := gitRepo(t)

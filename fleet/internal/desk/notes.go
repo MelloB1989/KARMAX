@@ -83,6 +83,14 @@ func (m *Manager) continueScript() string {
 // putHookScript writes stdin to $HOME/.claude/fleet/$1, whole, and prints its path.
 const putHookScript = `d="$HOME/.claude/fleet" && mkdir -p "$d" && cat >"$d/$1.new" && chmod 700 "$d/$1.new" && mv -f "$d/$1.new" "$d/$1" && printf %s "$d/$1"`
 
+// keepHooks remembers user's hooks' settings file for their sessions' lines. m.mu is held.
+func (m *Manager) keepHooks(user, file string) {
+	if m.hookFile == nil {
+		m.hookFile = map[string]string{}
+	}
+	m.hookFile[user] = file
+}
+
 // userHooks writes the hooks into user's own ~/.claude, as them, and returns the settings file; "" without.
 func (m *Manager) userHooks(user string) string {
 	if m.HookSettings == "" || m.HookScript == "" {

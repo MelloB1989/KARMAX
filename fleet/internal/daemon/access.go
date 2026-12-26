@@ -88,6 +88,9 @@ func (f *Fleet) RightsChanged() <-chan struct{} {
 	return f.rights.changed
 }
 
+// RightsMoved says rights kept outside the ledger changed (customize.yaml's groups).
+func (f *Fleet) RightsMoved() { f.rightsMoved() }
+
 // rightsMoved tells whoever holds RightsChanged, once the change can be read.
 func (f *Fleet) rightsMoved() {
 	f.rights.mu.Lock()

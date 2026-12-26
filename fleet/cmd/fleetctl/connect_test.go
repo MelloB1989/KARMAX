@@ -58,7 +58,7 @@ func TestConnectSavesTheFleetdEveryCommandThenUses(t *testing.T) {
 	captureStdout(t, func() error { return run("tasks", []string{"--json"}) })
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.authed) != 2 || f.authed[0] != "/v1/whoami " || f.authed[1] != "/v1/tasks " {
+	if len(f.authed) != 3 || f.authed[0] != "/v1/whoami " || f.authed[1] != "/install.yaml " || f.authed[2] != "/v1/tasks " {
 		t.Fatalf("requests (path, Authorization) = %q", f.authed)
 	}
 }

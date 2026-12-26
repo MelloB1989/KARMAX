@@ -416,10 +416,11 @@ type paneOf struct {
 }
 
 func (p paneOf) Run(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-	args := argv[slices.Index(argv, "exec")+6:]
-	if len(args) < 3 {
+	args := argv[slices.Index(argv, "exec")+1:]
+	if len(args) < 12 {
 		return nil, nil // not a capture: the cleanup after a terminal
 	}
+	args = args[9:] // target.ReadArgv's, up to the script's own
 	out := fmt.Appendf(nil, "%s %s 220\npane of %s\n", args[0], args[2], p.f.on(p.worker))
 	if p.f.reading != nil {
 		p.f.reading()
@@ -542,6 +543,9 @@ var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1/repos":                       {no, no, no},
 	"GET /v1/repos/config":                {no, no, no},
 	"GET /v1/desk":                        {no, no, no},
+	"GET /v1/chat/sessions":               {no, no, no}, // Tailscale and customize.yaml's groups decide: chat_test.go
+	"GET /v1/chat/sessions/{id}":          {no, no, no},
+	"GET /v1/chat/sessions/{id}/messages": {no, no, no},
 	"GET /v1/desk/dirs":                   {no, no, no},
 	"GET /v1/desk/file":                   {no, no, no},
 	"GET /v1/files":                       {no, no, no},
@@ -998,6 +1002,9 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/projects":                      {no, no, no, ""},
 	"POST /v1/projects/{id}/close":           {no, no, no, ""},
 	"POST /v1/projects/{id}/reopen":          {no, no, no, ""},
+	"POST /v1/chat/sessions":                 {no, no, no, ""},
+	"POST /v1/chat/sessions/{id}/messages":   {no, no, no, ""},
+	"DELETE /v1/chat/sessions/{id}":          {no, no, no, ""},
 	"POST /v1/merges/cancel":                 {no, no, no, ""},
 }
 

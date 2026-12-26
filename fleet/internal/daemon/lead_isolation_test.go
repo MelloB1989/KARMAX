@@ -33,7 +33,7 @@ func TestLeadSessionNeverGetsTheCavemanSetup(t *testing.T) {
 				t.Errorf("lead env does not unset ANTHROPIC_BASE_URL: %q", c.Env)
 			}
 			for _, kv := range c.Env {
-				if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.Contains(kv, "8787") {
+				if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.Contains(kv, ":8787") {
 					t.Errorf("lead env passes the engine on: %q", kv)
 				}
 			}

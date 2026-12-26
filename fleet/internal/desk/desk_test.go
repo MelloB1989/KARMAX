@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,7 +81,17 @@ exec sleep 600
 	m.Host = "kali"
 	m.BootID = func() string { return d.boot }
 	m.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TMUX_TMPDIR=" + tmp, "SHELL=/bin/sh", "LANG=C.UTF-8"}
-	m.Log = t.Logf
+	// What the desk still reads in the background when a test ends has no test to log to.
+	var logging sync.RWMutex
+	ended := false
+	t.Cleanup(func() { logging.Lock(); ended = true; logging.Unlock() })
+	m.Log = func(format string, args ...any) {
+		logging.RLock()
+		defer logging.RUnlock()
+		if !ended {
+			t.Logf(format, args...)
+		}
+	}
 	d.Manager = m
 	t.Cleanup(func() {
 		d.tmux("kill-server")

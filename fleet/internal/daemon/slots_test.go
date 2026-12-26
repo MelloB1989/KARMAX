@@ -426,7 +426,7 @@ func TestASlotsAskAnswerAndModelAreItsOwn(t *testing.T) {
 	}
 	two, _ := f.Model("agent-01:2")
 	one, _ := f.Model("agent-01")
-	if !strings.Contains(two.Wanted, "opus") || strings.Contains(one.Wanted, "opus") {
+	if two.Wanted != "opus" || one.Wanted != "sonnet" {
 		t.Errorf("models: slot 2 wants %q, slot 1 %q; the override is slot 2's alone", two.Wanted, one.Wanted)
 	}
 }

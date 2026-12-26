@@ -133,6 +133,23 @@ type State struct {
 	ModelAsked    string    `json:"model_asked,omitempty"`
 	ModelAskedKey string    `json:"model_asked_key,omitempty"`
 	ModelAskedAt  time.Time `json:"model_asked_at,omitzero"`
+	// ModelAsks counts the asks for that model; ModelTook says the screen
+	// showed the last one take, before the status line did.
+	ModelAsks int  `json:"model_asks,omitempty"`
+	ModelTook bool `json:"model_took,omitempty"`
+	// ModelHand is the id of the model a person picked at the pane of session
+	// ModelHandSession while ModelHandWant was wanted; it stays until the
+	// next task. AttachedAt is when a person was last seen at the pane.
+	ModelHand        string    `json:"model_hand,omitempty"`
+	ModelHandSession string    `json:"model_hand_session,omitempty"`
+	ModelHandWant    string    `json:"model_hand_want,omitempty"`
+	AttachedAt       time.Time `json:"attached_at,omitzero"`
+	// Taken is why no /model may be typed into the pane, as last seen.
+	// DraftSince is when the draft in its input box was first seen, and
+	// DraftTold that you were told of it.
+	Taken      string    `json:"taken,omitempty"`
+	DraftSince time.Time `json:"draft_since,omitzero"`
+	DraftTold  bool      `json:"draft_told,omitempty"`
 
 	ContextPct float64 `json:"context_pct,omitempty"`
 	CostUSD    float64 `json:"cost_usd,omitempty"`
@@ -200,6 +217,11 @@ type Obs struct {
 	// Screen is the pane's visible text (its last lines), for dialogs that
 	// block a session before it has registered one.
 	Screen string
+	// Attached: a client that can type is attached to the pane and was used
+	// lately, so a person may be at it. Draft: text stands in its input box.
+	// Taken says which of them holds back a /model, "" for neither.
+	Attached, Draft bool
+	Taken           string
 	// CurrentSession is the session agent-run last started (/work/.fleet/current).
 	CurrentSession  string
 	Sessions        []observe.Agent // interactive sessions in the container

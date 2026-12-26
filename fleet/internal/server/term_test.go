@@ -439,7 +439,7 @@ type captures struct {
 }
 
 func (c *captures) Run(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-	// … exec fleet-agent-03 sh -c <script> sh <marker> <lines> <pane>…
+	// … exec fleet-agent-03 sh -c <read script> sh <lock> <seconds> <script> sh <marker> <lines> <pane>…
 	i := slices.Index(argv, "exec")
 	name := argv[i+1]
 	c.mu.Lock()
@@ -456,7 +456,7 @@ func (c *captures) Run(ctx context.Context, argv []string, _ io.Reader) ([]byte,
 	if c.fail {
 		return nil, errors.New("Error response from daemon: container " + name + " is not running")
 	}
-	args := argv[i+6:]
+	args := argv[i+10:]
 	marker, panes := args[0], args[2:]
 	var b strings.Builder
 	for _, p := range panes {

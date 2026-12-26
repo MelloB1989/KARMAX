@@ -80,6 +80,7 @@ type App struct {
 	booting  bool
 	bootN    int
 	bootAt   time.Time // the first boot tick
+	logo     string    // the name the splash draws, the one at the start
 	splash   int       // which of splashes this launch shows
 	seed     uint64    // and its randomness
 	help     bool
@@ -107,6 +108,7 @@ type App struct {
 	fleetStop context.CancelFunc // ends c.FleetCtx
 	picker    *fleetPicker       // F's, while open
 	switching string             // the tailnet a switch is pending for
+	nameAsked int                // FleetGen+1 of the fleet last asked for its name
 }
 
 func newApp(ctx context.Context, opts Options) *App {
@@ -116,6 +118,10 @@ func newApp(ctx context.Context, opts Options) *App {
 	a := &App{opts: opts, ctx: ctx, tabs: defaultTabs(), proj: newProjState(), booting: !opts.NoAnim && !opts.NoSplash}
 	a.c = Ctx{Client: opts.Client, Theme: NewTheme(true), Now: opts.Now(), NoAnim: opts.NoAnim, Motion: motion.New(!opts.NoAnim), Working: &Samples{},
 		Clipboard: opts.Clipboard, Local: opts.Local, DeskState: opts.DeskState, FilesState: opts.FilesState}
+	if opts.Name != nil {
+		a.c.Name = opts.Name()
+	}
+	a.logo = a.c.name()
 	a.c.FleetCtx, a.fleetStop = context.WithCancel(ctx)
 	a.proj.now = opts.Now
 	if a.booting {
@@ -361,7 +367,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// By the clock, so a slow terminal drops frames and never drags it out.
 		a.bootN = max(a.bootN+1, int(m.at.Sub(a.bootAt)/bootTick)+1)
-		if a.bootN >= bootFrames || a.bootN >= bootSmall && a.w > 0 && !splashFits(a.w, a.h) {
+		if a.bootN >= bootFrames || a.bootN >= bootSmall && a.w > 0 && !splashFits(a.logo, a.w, a.h) {
 			a.booting = false
 			return a, a.tick()
 		}
@@ -376,7 +382,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		a.c.Snap, a.since, a.err, a.back = m.Snap, m.Snap.Seq, nil, 0
 		a.c.Working.Add(a.c.Now, float64(working(m.Snap)))
-		cmds := []tea.Cmd{a.watch(a.since), a.current().Update(m, &a.c), a.tick(), a.askLeads()}
+		cmds := []tea.Cmd{a.watch(a.since), a.current().Update(m, &a.c), a.tick(), a.askLeads(), a.refreshName()}
 		if a.opts.FleetNotice != nil {
 			if n := a.opts.FleetNotice(); n != "" {
 				cmds = append(cmds, toast(n, false))
@@ -388,6 +394,10 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return a, tea.Batch(cmds...)
+
+	case nameMsg:
+		a.c.Name = m.name
+		return a, nil
 
 	case WatchErrMsg:
 		a.err = m.Err
@@ -510,7 +520,7 @@ func (a *App) View() tea.View {
 	}
 	v := tea.NewView(frame)
 	v.AltScreen = true
-	v.WindowTitle = "KARMAX ▸ fleetctl"
+	v.WindowTitle = a.c.name() + " ▸ fleetctl"
 	if a.fullscreen() {
 		tab := a.current()
 		if t, ok := tab.(cursorer); ok && !a.help && a.picker == nil {
@@ -551,7 +561,7 @@ func (a *App) render() string {
 		return ""
 	}
 	if a.booting {
-		return splashView(a.c.Theme, a.splash, a.seed, a.bootN, w, h)
+		return splashView(a.c.Theme, a.logo, a.splash, a.seed, a.bootN, w, h)
 	}
 	if w < 24 || h < frameRows+2 {
 		return a.tinyView(w, h)
@@ -607,7 +617,7 @@ func (a *App) body(w, h int) string {
 		return center(t.Danger.Render("fleetd unreachable")+"\n\n"+t.Muted.Render(oneLine(a.err.Error()))+"\n"+
 			t.Muted.Render("trying again in "+Age(a.retry.Sub(a.c.Now).Round(time.Second))), w, h)
 	case a.c.Snap == nil:
-		return center(t.Gradient("KARMAX", true)+"\n\n"+t.Muted.Render("connecting to fleetd…"), w, h)
+		return center(t.Gradient(a.c.name(), true)+"\n\n"+t.Muted.Render("connecting to fleetd…"), w, h)
 	}
 	s := block(a.current().View(&a.c, w, h), w, h)
 	if a.err == nil {
@@ -634,7 +644,7 @@ func (a *App) banner(w int) string {
 func (a *App) top(w int) string {
 	t := a.c.Theme
 	edge := lipgloss.NewStyle().Foreground(t.Grey)
-	title := t.Gradient("KARMAX", true) + t.Muted.Render(" ▸ ") + t.Strong.Render("fleetctl")
+	title := t.Gradient(a.c.name(), true) + t.Muted.Render(" ▸ ") + t.Strong.Render("fleetctl")
 	if a.inProj {
 		title += t.Muted.Render(" ▸ ") + lipgloss.NewStyle().Foreground(t.Cyan).Bold(true).Render("project "+cmpStr(a.proj.id, "…"))
 	}
@@ -827,7 +837,7 @@ func (a *App) helpView(w, h int) string {
 	row := func(k, d string) string {
 		return "  " + lipgloss.NewStyle().Foreground(t.Amber).Bold(true).Render(Fit(k, 12)) + lipgloss.NewStyle().Foreground(t.Text).Render(d)
 	}
-	lines := []string{t.Gradient("KARMAX", true) + t.Muted.Render(" ▸ ") + t.Strong.Render("fleetctl") + t.Muted.Render("  made by MelloB · "+a.opts.Version), "",
+	lines := []string{t.Gradient(a.c.name(), true) + t.Muted.Render(" ▸ ") + t.Strong.Render("fleetctl") + t.Muted.Render("  made by MelloB · "+a.opts.Version), "",
 		t.Title.Render("Everywhere"),
 		row(fmt.Sprintf("1–%s, tab", tabNum(len(a.visible())-1)), "switch tabs (shift+tab goes back)"),
 		row("P", "the project view (on a lead's session, its project); P again comes back"),
@@ -849,7 +859,7 @@ func (a *App) helpView(w, h int) string {
 // tinyView is a terminal too small for the frame: the brand and a hint.
 func (a *App) tinyView(w, h int) string {
 	t := a.c.Theme
-	return block(center(t.Gradient("KARMAX", true)+"\n"+t.Muted.Render("enlarge me"), w, h), w, h)
+	return block(center(t.Gradient(a.c.name(), true)+"\n"+t.Muted.Render("enlarge me"), w, h), w, h)
 }
 
 // block cuts or pads s to exactly w×h cells.

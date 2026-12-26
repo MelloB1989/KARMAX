@@ -42,6 +42,7 @@ func (f *Fleet) Followup(ctx context.Context, task, from, text string, now time.
 	if f.answerBlocked(task, from, t.Agent, text, now) {
 		return nil
 	}
+	f.modelWhenIdle(ctx, t.Agent)
 	return f.send(ctx, from, t.Agent, fmt.Sprintf("Task %s follow-up from %s. %s", task, from, text), task, now)
 }
 

@@ -285,7 +285,7 @@ func TestParseWorktrees(t *testing.T) {
 {"path":"/work/wt/pushed","branch":"fleet/agent-03/pushed","upstream":"","dirty":0,"unpushed":0}
 {"path":"/work/wt/broken","branch":"","upstream":"","dirty":-1,"unpushed":-1}
 `
-	wts, err := parseWorktrees([]byte(out))
+	wts, err := parseWorktrees([]byte(out), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
