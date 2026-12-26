@@ -16,7 +16,7 @@ type Item struct {
 // Section is rows under a title. An empty one is left out, unless Empty says
 // what to write there.
 type Section struct {
-	Title string // styled
+	Title string // styled, of one or more lines
 	Items []Item
 	Empty string // styled
 }
@@ -56,6 +56,10 @@ func (l *List) Set(s []Section) {
 	}
 	l.known = false
 }
+
+// Refresh replaces how the rows are drawn. They are the same rows in the
+// same order as those of the last Set.
+func (l *List) Refresh(s []Section) { l.sections = s }
 
 func (l *List) ids() []string {
 	var out []string
@@ -141,7 +145,9 @@ func (l *List) View(c *screen.Ctx, w, h int) []string {
 			lines = append(lines, "")
 		}
 		if s.Title != "" {
-			lines = append(lines, "  "+s.Title)
+			for x := range strings.SplitSeq(s.Title, "\n") {
+				lines = append(lines, "  "+x)
+			}
 			if l.Gap > 0 {
 				lines = append(lines, "")
 			}

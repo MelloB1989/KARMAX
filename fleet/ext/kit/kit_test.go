@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/MelloB1989/karmax/fleet/ext/screen"
@@ -142,6 +143,17 @@ func TestTextSheetKeepsItsText(t *testing.T) {
 	s.Focus("")
 	if a, _ := s.Update(Key("ctrl+s")); a != Yes || s.Value() != "a\nb" {
 		t.Errorf("answer %v, text %q", a, s.Value())
+	}
+}
+
+func TestWidthIsTheTerminalsWidth(t *testing.T) {
+	for _, s := range []string{"", "plain text", "━━●┄┄ ✓ ▌", "\x1b[1;38;2;1;2;3mred\x1b[0m x", "\x1b[mx", "日本 é e\u0301", "─\u0301x", "👩‍💻 dev", "a\tb", "\x1b]8;;u\x07link\x1b]8;;\x07"} {
+		if got, want := Width(s), lipgloss.Width(s); got != want {
+			t.Errorf("%q: %d, want %d", s, got, want)
+		}
+		if got := lipgloss.Width(Pad(s, 30)); got != 30 {
+			t.Errorf("%q padded to %d", s, got)
+		}
 	}
 }
 

@@ -13,6 +13,8 @@ type Event struct {
 	Who   string
 	Text  string
 	Color color.Color // of its dot; nil: quiet
+	// Lines draws more than Text in w cells, under it.
+	Lines func(w int) []string
 }
 
 // Timeline draws events as given, usually newest first, under a title for
@@ -41,6 +43,9 @@ func Timeline(c *screen.Ctx, ev []Event, w int) ([]string, []int) {
 		}
 		label := Paint(c.Theme.Dim, e.At.Local().Format("15:04")) + "  " + Paint(col, "●") + " "
 		out = append(out, Hang(label, Wrap(text, w-Width(label)))...)
+		if e.Lines != nil {
+			out = append(out, Indent(e.Lines(w-Width(label)), Width(label))...)
+		}
 	}
 	return out, at
 }

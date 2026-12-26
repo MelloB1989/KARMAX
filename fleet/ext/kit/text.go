@@ -27,11 +27,48 @@ func Bold(c color.Color, s string) string {
 }
 
 // Width is the cells s takes.
-func Width(s string) int { return lipgloss.Width(s) }
+func Width(s string) int {
+	if n, ok := plainWidth(s); ok {
+		return n
+	}
+	return lipgloss.Width(s)
+}
+
+// plainWidth measures the text most screens are made of: ASCII, rules and
+// rails, and color sequences, on one line. Anything else is not ok, and is
+// left to the slower way that knows all of Unicode.
+func plainWidth(s string) (n int, ok bool) {
+	for i := 0; i < len(s); i++ {
+		switch b := s[i]; {
+		case b >= ' ' && b < 0x7f:
+			n++
+		case b == 0x1b: // ESC [ digits and ; m
+			if i++; i >= len(s) || s[i] != '[' {
+				return 0, false
+			}
+			for i++; i < len(s) && (s[i] >= '0' && s[i] <= '9' || s[i] == ';'); i++ {
+			}
+			if i >= len(s) || s[i] != 'm' {
+				return 0, false
+			}
+		case b == 0xe2 && i+2 < len(s) && (s[i+1] == 0x94 || s[i+1] == 0x95): // U+2500 to U+257F
+			// A mark that joins the rune before it would follow here.
+			n, i = n+1, i+2
+		default:
+			return 0, false
+		}
+	}
+	return n, true
+}
 
 // Pad fills s with spaces to w cells. It cuts only what is longer than w,
 // which a caller avoids with Wrap.
-func Pad(s string, w int) string { return tui.Fit(s, w) }
+func Pad(s string, w int) string {
+	if n, ok := plainWidth(s); ok && n <= w {
+		return s + strings.Repeat(" ", w-n)
+	}
+	return tui.Fit(s, w)
+}
 
 // Wrap breaks s, styled or not, into lines of at most w cells, at spaces
 // where it can. Nothing is lost.
@@ -46,6 +83,16 @@ func Wrap(s string, w int) []string {
 // the end of a line.
 func WrapPaint(s string, w int, paint func(string) string) []string {
 	ls := Wrap(s, w)
+	for i := range ls {
+		ls[i] = paint(ls[i])
+	}
+	return ls
+}
+
+// Break cuts s where a line of w cells is full, for text without spaces such
+// as a web address, and paints each line.
+func Break(s string, w int, paint func(string) string) []string {
+	ls := strings.Split(ansi.Hardwrap(s, max(1, w), true), "\n")
 	for i := range ls {
 		ls[i] = paint(ls[i])
 	}

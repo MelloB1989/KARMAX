@@ -21,7 +21,7 @@ func Split(w int) (left, right int) {
 
 // Beside puts right next to left, h lines of both.
 func Beside(left, right []string, lw, rw, h int) []string {
-	out := make([]string, h)
+	out := make([]string, max(0, h))
 	at := func(ls []string, i int) string {
 		if i < len(ls) {
 			return ls[i]

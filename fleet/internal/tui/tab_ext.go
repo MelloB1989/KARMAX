@@ -45,6 +45,12 @@ func (e *extTab) Title() string       { return e.s.Title() }
 func (e *extTab) Help() []key.Binding { return e.s.Help() }
 func (e *extTab) Capturing() bool     { return e.s.Capturing() }
 
+// Claims is the keys the screen takes before the app does.
+func (e *extTab) Claims(k string) bool {
+	cl, ok := e.s.(screen.Claimer)
+	return ok && cl.Claims(k)
+}
+
 func screenMe(me fleetapi.Me) screen.Me {
 	return screen.Me{Login: me.Name, Name: me.Name, Admin: me.Role == fleetapi.RoleAdmin}
 }
@@ -64,6 +70,7 @@ func (e *extTab) Background(msg tea.Msg) bool {
 
 // Wake starts the screen with the first snapshot, so that it is ready when
 // it is opened.
+// Wake starts the screen before it is opened, so that it is ready then.
 func (e *extTab) Wake(c *Ctx) tea.Cmd { return e.begin(c) }
 
 func (e *extTab) sync(c *Ctx) {
@@ -87,7 +94,7 @@ func (e *extTab) begin(c *Ctx) tea.Cmd {
 		e.c.Motion = nil
 	}
 	e.sync(c)
-	if e.started || c.Snap == nil {
+	if e.started { // not waiting for a snapshot: some people may see only this screen
 		return nil
 	}
 	e.started = true

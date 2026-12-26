@@ -33,6 +33,9 @@ type Screen interface {
 type (
 	// Limited is a screen that not everybody sees.
 	Limited interface{ Visible(me Me) bool }
+	// Claimer takes keys that the program would take itself (a digit, tab,
+	// ?), while Claims says so.
+	Claimer interface{ Claims(key string) bool }
 	// Starter is told once, before the first View, that it may begin.
 	Starter interface{ Start(c *Ctx) tea.Cmd }
 )

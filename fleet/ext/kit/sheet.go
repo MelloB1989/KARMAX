@@ -96,6 +96,9 @@ func (s *TextSheet) Focus(placeholder string) {
 		s.area.ShowLineNumbers = false
 		s.area.Prompt = ""
 		s.area.CharLimit = 20000
+		st := s.area.Styles()
+		st.Cursor.Blink = false // a blink is a message without end, also before the first View
+		s.area.SetStyles(st)
 	}
 	s.area.Placeholder = placeholder
 	s.area.Focus()
@@ -187,6 +190,9 @@ func (s *Search) Open() {
 	if !s.made {
 		s.in, s.made = textinput.New(), true
 		s.in.Prompt = ""
+		st := s.in.Styles()
+		st.Cursor.Blink = false
+		s.in.SetStyles(st)
 	}
 	s.on = true
 	s.in.Focus()
