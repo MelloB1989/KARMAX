@@ -279,6 +279,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/desk/{name}/tell` | full | `fleetctl sessions tell` | send the Claude Code in session `name` (its name, or a label only one has) a message `text` from `from` (`fleetapi.DeskTell`), over Claude Code's own channel between sessions, by a relay on fleetd's machine; the session answers with `fleetctl tell <from>`; 400 without `from` or when no Claude Code in it takes messages, 404 for no such session |
 | `POST /v1/desk/paste` | full | `fleetctl tui` (Sessions) | write a file pasted, dropped or Ctrl+V'd into session `session` (the body, at most 512 MB, named `file`; `kind=tar`: a folder's tar, unpacked) on fleetd's machine, kept 7 days; answers the `path` to type |
 | `GET /v1/desk/file` | full | `fleetctl tui` (Sessions) | the regular file at `path` on fleetd's machine, as a download |
+| `GET /v1/chat/profiles` | tailscale | your own client | the kinds of chat with a fleet agent the caller may start (`FLEET-CHAT-API.md`) |
 | `GET /v1/chat/sessions` | tailscale | your own client | the chat sessions the caller may see. No token opens the chat routes: admin devices and `customize.yaml`'s groups (`FLEET-CHAT-API.md`) |
 | `GET /v1/chat/sessions/{id}` | tailscale | your own client | one chat session |
 | `POST /v1/chat/sessions` | tailscale | your own client | start Claude Code in a folder, with a first message |

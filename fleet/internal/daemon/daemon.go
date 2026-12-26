@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
@@ -189,6 +190,8 @@ type Fleet struct {
 	bg     bgState // the passes running beside the tick (big.go)
 
 	refusals refusalState // gitrefusals.go: refused repos not told yet
+
+	chats *agentchat.Manager // agentchats.go; nil without a tailnet
 
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }

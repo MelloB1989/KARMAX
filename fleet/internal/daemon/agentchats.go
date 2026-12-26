@@ -1,0 +1,79 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+
+	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
+)
+
+// AgentChats is the chats with agents, nil when there are none (no tailnet).
+func (f *Fleet) AgentChats() *agentchat.Manager { return f.chats }
+
+// SetAgentChats has m run its chats on this fleet's agents, host being each
+// one's container. A chat takes no slot: it says nothing to the agent's state.
+func (f *Fleet) SetAgentChats(m *agentchat.Manager, host func(agent string) agentchat.Host) error {
+	m.Host, m.Free, m.Archive, m.DB = host, f.chatFree, f.chatArchive, f.db
+	if m.Log == nil {
+		m.Log = func(format string, args ...any) { f.Log(format, args...) }
+	}
+	if err := m.Load(); err != nil {
+		return err
+	}
+	f.chats = m
+	return nil
+}
+
+// chatFree is why an agent takes no chat's turn now; held when that is its
+// account's quota.
+func (f *Fleet) chatFree(agent string) (why string, held bool) {
+	if _, ok := f.cfg.Agents[agent]; !ok {
+		return "the agent is not in the fleet", false
+	}
+	st := f.State(agent)
+	switch {
+	case st.Phase == reconcile.Cooling || st.Low || st.Reserved:
+		return "the agent's account is held back for its quota", true
+	case st.Phase == reconcile.Disabled || st.Phase == reconcile.Down || st.Phase == reconcile.Unreachable || !st.UnreachableSince.IsZero():
+		return "the agent is not up", false
+	}
+	return "", false
+}
+
+// maxCheckout bounds a repo's files in a chat.
+const maxCheckout = 512 << 20
+
+// chatArchive writes the files of a repo's main branch, as git has them:
+// no history, no remotes, nothing that is not committed.
+func (f *Fleet) chatArchive(ctx context.Context, repo, prefix string, w io.Writer) error {
+	if strings.Contains(repo, "..") || filepath.IsAbs(repo) {
+		return fmt.Errorf("repo %q refused", repo)
+	}
+	cmd, err := gitCommand(ctx, filepath.Join(f.cfg.Code, repo), nil, "archive", "--format=tar", "--prefix="+prefix, "main")
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &atMost{w: w, left: maxCheckout}, &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git archive: %w: %.300s", err, stderr.String())
+	}
+	return nil
+}
+
+type atMost struct {
+	w    io.Writer
+	left int64
+}
+
+func (a *atMost) Write(b []byte) (int, error) {
+	if a.left -= int64(len(b)); a.left < 0 {
+		return 0, fmt.Errorf("over %d bytes", maxCheckout)
+	}
+	return a.w.Write(b)
+}

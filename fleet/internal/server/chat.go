@@ -289,11 +289,16 @@ func chatErr(r *http.Request, err error) error {
 func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope),
 	long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops) {
 	d, _ := deskOf(ops).(ChatDesk)
+	ac := agentChats{ops: ops}
 	handle := func(pattern string, h func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error)) {
 		route(pattern, long(live(func(w http.ResponseWriter, r *http.Request) (any, error) {
 			c, err := chatCaller(r)
 			if err != nil {
 				return nil, err
+			}
+			usedAPI(r, chatAPI(r))
+			if v, done, err := ac.serve(w, r, c); done {
+				return v, chatErr(r, err)
 			}
 			if d == nil {
 				return nil, notFound{errors.New("there are no chat sessions: the desk is off (fleet.yaml desk.enabled)")}
@@ -306,6 +311,9 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	var creating sync.Map // login → chan: a login's count and the start it allows are one, and nobody else waits for them
 	one := fleetapi.PathChat + "/{id}"
 
+	handle("GET "+fleetapi.PathChatProfiles, func(http.ResponseWriter, *http.Request, chatRights) (any, error) {
+		return nil, notFound{errors.New("this fleet has no chat with agents")}
+	})
 	handle("GET "+fleetapi.PathChat, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		if !c.has(custom.ChatView) {
 			return nil, c.refuse(custom.ChatView)
@@ -346,7 +354,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return nil, err
 		}
 		if strings.TrimSpace(in.Dir) == "" {
-			return nil, badRequest{errors.New("dir is required: the folder Claude Code starts in")}
+			return nil, badRequest{errors.New("dir is required, the folder Claude Code starts in; or profile, for a chat with a fleet agent")}
 		}
 		command := chatCommand
 		if in.Model != "" {

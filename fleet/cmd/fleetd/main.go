@@ -18,17 +18,20 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/awsdash"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostfiles"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -317,7 +320,35 @@ func run(cfgPath string, once bool) error {
 					}
 				}
 				return c.Fits(fits)
+			},
+			Tell: func(text string) {
+				if notify != nil {
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+						defer cancel()
+						if err := notify.Notify(ctx, "fleetd: "+text); err != nil {
+							log.Printf("groups: the operator was not told: %v", err)
+						}
+					}()
+				}
 			}}
+		chats := &agentchat.Manager{Dir: filepath.Dir(cfgPath), Config: groups.Config, May: func(c agentchat.Chat) bool {
+			return groups.MayChat(c, func(device string) bool {
+				l, err := f.AccessList()
+				return err == nil && slices.ContainsFunc(l.Devices, func(d fleetapi.Device) bool {
+					return d.StableID == device && d.Role == fleetapi.RoleAdmin && strings.EqualFold(d.Login, c.Owner)
+				})
+			})
+		}}
+		if err := f.SetAgentChats(chats, func(n string) agentchat.Host {
+			a, ok := cfg.Agents[n]
+			if !ok {
+				return nil
+			}
+			return agentchat.Container{C: target.Container{Exec: cfg.Hosts[a.Host].Exec, Name: a.Container}}
+		}); err != nil {
+			return err
+		}
 		ops = server.WithAccess(ops, groups)
 	}
 	tokens.Leads = f.LeadProject // each project lead's own token (lead.go)
@@ -409,6 +440,9 @@ func run(cfgPath string, once bool) error {
 		go f.WatchQuestions(ctx, dk)
 	}
 	tick(ctx)
+	if m := f.AgentChats(); m != nil {
+		go m.Run(ctx) // once the first look has said which agents are up
+	}
 	t := time.NewTicker(cfg.Thresholds.Tick)
 	defer t.Stop()
 	for {

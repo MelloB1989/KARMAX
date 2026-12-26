@@ -165,6 +165,15 @@ func (c Container) RunIn(ctx context.Context, stdin io.Reader, cmd ...string) ([
 	return c.runner().Run(ctx, c.argv([]string{"-i"}, cmd), stdin)
 }
 
+// RootIn runs a command inside the container as root, with stdin. A target
+// that is no container has no user apart from fleetd's own to run it as.
+func (c Container) RootIn(ctx context.Context, stdin io.Reader, cmd ...string) ([]byte, error) {
+	if c.native() {
+		return nil, errors.New("this agent runs in no container")
+	}
+	return c.runner().Run(ctx, c.argv([]string{"-u", "0:0", "-i"}, cmd), stdin)
+}
+
 // RunInEnv runs a command inside the container with stdin and extra env.
 func (c Container) RunInEnv(ctx context.Context, env []string, stdin io.Reader, cmd ...string) ([]byte, error) {
 	flags := []string{"-i"}

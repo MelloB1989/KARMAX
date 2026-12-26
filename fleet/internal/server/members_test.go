@@ -174,6 +174,13 @@ func newMemberRig(t *testing.T, yaml string) *memberRig {
 			defer m.mu.Unlock()
 			m.logged = append(m.logged, fmt.Sprintf(f, a...))
 		}}
+	m.api = Handler(WithAccess(m.f, m.g), Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
+	m.h = rigListener(m)
+	return m
+}
+
+// rigListener is the tailnet listener over the rig's API.
+func rigListener(m *memberRig) http.Handler {
 	who := fakeWho{
 		adaIP:    {Login: "ada@example.com", Node: "ada.tail1234.ts.net", StableID: "nADA"},
 		bobIP:    {Login: "bob@example.org", Node: "bob.tail1234.ts.net", StableID: "nBOB"},
@@ -184,10 +191,8 @@ func newMemberRig(t *testing.T, yaml string) *memberRig {
 	for ip, w := range tailnetWho {
 		who[ip] = w
 	}
-	m.api = Handler(WithAccess(m.f, m.g), Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
-	m.h = Tailnet(m.api, who, m.d, &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()}, WithGroups(m.g),
+	return Tailnet(m.api, who, m.d, &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: m.t.TempDir()}, WithGroups(m.g),
 		WithLog(func(u fleetapi.AccessUse) { m.mu.Lock(); defer m.mu.Unlock(); m.f.uses = append(m.f.uses, u) }))
-	return m
 }
 
 func (m *memberRig) write(text string) {

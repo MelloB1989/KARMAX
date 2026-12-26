@@ -36,13 +36,19 @@ const (
 	ChatIdle     = "idle"     // its turn is over
 	ChatAsking   = "asking"   // a dialog waits for a person at its terminal
 	ChatEnded    = "ended"    // no Claude Code runs in it any more
+	// A chat with a fleet agent also has:
+	ChatQueued = "queued" // its message waits for a free slot (Place)
+	ChatPaused = "paused" // its message waits for more than a slot (Why): the account's quota
 )
 
 // ChatSession is one session.
 type ChatSession struct {
 	ID      string    `json:"id"` // the same over a restart of fleetd
 	Title   string    `json:"title"`
-	Dir     string    `json:"dir"`
+	Dir     string    `json:"dir,omitempty"`
+	Profile string    `json:"profile,omitempty"` // of a chat with a fleet agent, which has no dir
+	Place   int       `json:"place,omitempty"`   // queued: 1 is next
+	Why     string    `json:"why,omitempty"`     // paused: for what
 	Status  string    `json:"status"`
 	Created time.Time `json:"created"`
 	Owner   string    `json:"owner"`           // the login that started it; "operator" for one of the desk's own
@@ -59,9 +65,24 @@ type ChatList struct {
 // ChatCreate is POST PathChat's body; Text, when set, is the first message.
 type ChatCreate struct {
 	Title string `json:"title,omitempty"`
-	Dir   string `json:"dir"`
-	Model string `json:"model,omitempty"`
-	Text  string `json:"text,omitempty"`
+	Dir   string `json:"dir,omitempty"`
+	// Profile starts a chat with a fleet agent, in place of Dir and Model.
+	Profile string `json:"profile,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Text    string `json:"text,omitempty"`
+}
+
+// ChatProfiles is GET PathChatProfiles.
+type ChatProfiles struct {
+	Profiles []ChatProfile `json:"profiles"`
+}
+
+// ChatProfile is a kind of chat with a fleet agent: Open of the caller's Limit are open.
+type ChatProfile struct {
+	Name  string `json:"name"`
+	About string `json:"about"`
+	Open  int    `json:"open"`
+	Limit int    `json:"limit"`
 }
 
 // ChatSend is a message to a session.

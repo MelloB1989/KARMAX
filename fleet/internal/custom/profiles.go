@@ -45,7 +45,7 @@ type Folder struct {
 var DefaultTools = []string{"Read", "Grep", "Glob"}
 
 // ChatTools are the tools a profile can give.
-var ChatTools = []string{"Read", "Grep", "Glob", "WebSearch", "WebFetch", "Bash", "Edit", "Write"}
+var ChatTools = []string{"Read", "Grep", "Glob", "WebSearch", "WebFetch", "Bash"}
 
 const (
 	DefaultIdle = 12 * time.Hour
@@ -124,6 +124,9 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 			if !slices.Contains(ChatTools, t) {
 				bad("tools", "tool %q: want some of %s", t, strings.Join(ChatTools, ", "))
 			}
+		}
+		if slices.Contains(p.Tools, "Bash") && !p.Trusted {
+			bad("tools", "Bash can read the agent's Claude login and hand it to whoever chats; to give it all the same, write trusted: true there")
 		}
 		if c.written(at + ".idle") {
 			if d, err := time.ParseDuration(p.Idle); err != nil || d < time.Minute {
