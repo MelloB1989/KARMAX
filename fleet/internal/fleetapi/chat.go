@@ -48,7 +48,7 @@ type ChatSession struct {
 	Dir     string    `json:"dir,omitempty"`
 	Profile string    `json:"profile,omitempty"` // of a chat with a fleet agent, which has no dir
 	Place   int       `json:"place,omitempty"`   // queued: 1 is next
-	Why     string    `json:"why,omitempty"`     // paused: for what
+	Why     string    `json:"why,omitempty"`     // paused: for what; else, that the answer is tried again
 	Status  string    `json:"status"`
 	Created time.Time `json:"created"`
 	Owner   string    `json:"owner"`           // the login that started it; "operator" for one of the desk's own

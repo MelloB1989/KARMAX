@@ -1,6 +1,7 @@
 package agentchat
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -31,6 +32,7 @@ type Seen struct {
 	Text  string // done: the answer
 	Err   string // done: why there is none
 	Limit bool   // Err is the account's quota
+	Busy  bool   // Err is Claude's servers: too many requests, or a fault of theirs
 	Leak  bool   // Err is a key of the agent's in the answer
 }
 
@@ -54,11 +56,14 @@ type Container struct {
 	C target.Container
 	// Base is where chats are kept, root's: chatBase but in tests.
 	Base string
+	// Wait is how many seconds a look waits for a turn to end: lookSeconds but in tests.
+	Wait string
 }
 
 const (
 	chatBase    = "/var/lib/fleet-chat"
-	turnSeconds = "1800"
+	turnSeconds = "480"
+	lookSeconds = "10"
 	maxAnswer   = 1 << 20
 )
 
@@ -104,7 +109,7 @@ D="$d" T="$t" U="$uid" S="$secs" C="$claude" setsid sh -c '
     exec 3<&0
     timeout -k 10 "$S" setpriv --reuid "$U" --regid "$U" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
       env -i PATH="$PATH" HOME="$D/home" CLAUDE_CONFIG_DIR="$D/home/.claude" LANG=C.UTF-8 DISABLE_AUTOUPDATER=1 \
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3 \
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_MAX_RETRIES=1 CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3 \
       "$C" "$@" < "$D/turns/$T.in" > "$D/turns/$T.out" 2> "$D/turns/$T.err" 8>&- 9>&-
   } || code=$?
   echo "$code" > "$D/turns/$T.code.part"; mv "$D/turns/$T.code.part" "$D/turns/$T.code"
@@ -114,7 +119,7 @@ D="$d" T="$t" U="$uid" S="$secs" C="$claude" setsid sh -c '
 const lookScript = `d="$1/$2/turns"; t="$3"
 [ -e "$d/$t.started" ] || { echo none; exit 0; }
 if [ ! -e "$d/$t.code" ]; then
-  if ! flock -n "$d/$t.lock" true; then echo running; exit 0; fi
+  if ! flock -w "$5" "$d/$t.lock" true; then echo running; exit 0; fi
   [ -e "$d/$t.code" ] || { echo died; exit 0; }
 fi
 # The last line: an answer with one of the container's own keys in it stays here.
@@ -128,6 +133,7 @@ if [ -s "$d/$t.out" ]; then head -c "$4" "$d/$t.out"; else head -c 2000 "$d/$t.e
 
 const endScript = `d="$1/$2"
 pkill -KILL -U "$3" 2>/dev/null
+find /tmp /var/tmp /dev/shm -maxdepth 1 -uid "$3" -exec rm -rf {} + 2>/dev/null
 rm -rf "$d"
 `
 
@@ -154,7 +160,7 @@ func (h Container) Start(ctx context.Context, t Turn) error {
 }
 
 func (h Container) Look(ctx context.Context, chat, turn string) (Seen, error) {
-	b, err := h.sh(ctx, nil, lookScript, chat, turn, strconv.Itoa(maxAnswer))
+	b, err := h.sh(ctx, nil, lookScript, chat, turn, strconv.Itoa(maxAnswer), cmp.Or(h.Wait, lookSeconds))
 	if err != nil {
 		return Seen{}, err
 	}
@@ -176,6 +182,7 @@ func parseAnswer(code, out string) Seen {
 	var r struct {
 		Result  string `json:"result"`
 		IsError bool   `json:"is_error"`
+		Status  int    `json:"api_error_status"`
 	}
 	s := Seen{State: "done"}
 	if json.Unmarshal([]byte(out), &r) == nil && !r.IsError && code == "0" && strings.TrimSpace(r.Result) != "" {
@@ -190,7 +197,10 @@ func parseAnswer(code, out string) Seen {
 		s.Err = s.Err[:500]
 	}
 	low := strings.ToLower(s.Err)
-	s.Limit = strings.Contains(low, "limit") && (strings.Contains(low, "usage") || strings.Contains(low, "hit your") || strings.Contains(low, "rate") || strings.Contains(low, "reached"))
+	// The CLI says of the servers' own limit that it is "not your usage limit".
+	s.Limit = strings.Contains(low, "limit") && !strings.Contains(low, "not your usage limit") &&
+		(strings.Contains(low, "usage") || strings.Contains(low, "hit your") || strings.Contains(low, "reached"))
+	s.Busy = !s.Limit && (r.Status == 429 || r.Status >= 500 || strings.Contains(low, "not your usage limit"))
 	s.Err = fmt.Sprintf("claude ended with %s: %s", code, s.Err)
 	return s
 }

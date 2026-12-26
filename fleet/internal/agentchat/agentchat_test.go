@@ -351,6 +351,94 @@ func TestAFairQueueQuotaAndRights(t *testing.T) {
 	r.want(greedy[3], fleetapi.ChatQueued, "b3")
 }
 
+// Claude's servers turning a try away pauses that chat alone, and the person hears of it in minutes.
+func TestBusyServers(t *testing.T) {
+	t.Parallel()
+	busy := parseAnswer("1", `{"is_error":true,"api_error_status":529,"result":"API Error: 529 Overloaded."}`)
+	if !busy.Busy || busy.Limit {
+		t.Fatalf("parsed %+v", busy)
+	}
+	r := newRig(t)
+	r.conf.Profiles["help"] = custom.Profile{Agents: []string{"a1"}, Brief: "b.md", Repos: []string{"web"}, Slots: 2}
+	id, began, runs := r.open("ada", "one"), r.now, 0
+	r.step(1)
+	r.hosts["a1"].finish(busy)
+	r.step(1)
+	if s, _, why := r.Status(id); s != fleetapi.ChatPaused || !strings.Contains(why, "servers") {
+		t.Errorf("turned away: %s %q", s, why)
+	}
+	other := r.open("bob", "b")
+	r.step(1)
+	r.want(other, fleetapi.ChatWorking, "b")
+	r.hosts["a1"].finish(ok("x"))
+	for ; r.now.Sub(began) < 4*time.Minute; r.step(1) {
+		runs += len(r.hosts["a1"].finish(busy))
+	}
+	ms, _, _ := r.Messages(id, 0)
+	if len(ms) != 2 || !strings.Contains(ms[1].Text, "busy") || ms[1].At.Sub(began) > 4*time.Minute || runs != tries-1 {
+		t.Errorf("after %d more tries: %+v", runs, ms)
+	}
+}
+
+func TestATryThatIsCutIsSaid(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	id := r.open("ada", "one")
+	r.step(1)
+	if _, _, why := r.Status(id); why != "" {
+		t.Errorf("the first try: %q", why)
+	}
+	r.hosts["a1"].finish(parseAnswer("124", ""))
+	r.step(2)
+	if s, _, why := r.Status(id); s != fleetapi.ChatWorking || !strings.Contains(why, "2 of 3") {
+		t.Errorf("the second: %s %q", s, why)
+	}
+}
+
+func TestAnAgentThatIsDownIsSaid(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	id := r.open("ada", "one")
+	r.Free = func(string) (string, bool) { return "the agent is not up", false }
+	if s, _, why := r.Status(id); s != fleetapi.ChatPaused || why != "the agent is not up" {
+		t.Errorf("down: %s %q", s, why)
+	}
+}
+
+// slowHost waits in a look for the turn's end, as a container does, and answers at once.
+type slowHost struct{ *fakeHost }
+
+func (h slowHost) Look(ctx context.Context, chat, turn string) (Seen, error) {
+	h.finish(ok("x"))
+	return h.fakeHost.Look(ctx, chat, turn)
+}
+
+// A new message and a turn's end are taken up at once, not at the next tick.
+func TestNothingWaitsForTheTick(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.Host = func(string) Host { return slowHost{r.hosts["a1"]} }
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.Run(ctx); close(done) }()
+	defer func() { stop(); <-done }()
+	time.Sleep(100 * time.Millisecond) // the first look is over
+	at := time.Now()
+	id := r.open("ada", "one")
+	for {
+		if s, _, _ := r.Status(id); s == fleetapi.ChatIdle {
+			break
+		}
+		if time.Since(at) > 10*time.Second {
+			t.Fatal("no answer")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if took := time.Since(at); took > Every*3/4 {
+		t.Errorf("an answer that is there took %s", took)
+	}
+}
+
 func TestFailuresLimitsAndIdle(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -433,7 +521,7 @@ while [ -e "$HOME/hold" ]; do sleep 0.05; done
 printf '{"is_error":false,"result":"%s %s %s"}' "$tok" "$in" "$(cat web/x)"
 `)
 	h := Container{C: target.Container{Exec: []string{"docker"}, Name: "box",
-		Runner: local{[]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "CLAUDE_CODE_OAUTH_TOKEN=LOGIN", "FLEET_SANDBOX_KEY=KEY"}}}, Base: base}
+		Runner: local{[]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "CLAUDE_CODE_OAUTH_TOKEN=LOGIN", "FLEET_SANDBOX_KEY=KEY"}}}, Base: base, Wait: "0"}
 	ctx := t.Context()
 	turn := Turn{Chat: "agent-1", UID: 200001, ID: "5-1", Session: "s1", Tools: custom.DefaultTools, Prompt: "hi $(id) `id`"}
 	if err := h.Start(ctx, turn); !errors.Is(err, ErrUnready) {
@@ -633,6 +721,7 @@ func TestAnswers(t *testing.T) {
 	}{
 		{"0", `{"result":"yes"}`, true, false}, {"0", `{"result":""}`, false, false}, {"1", `{"result":"yes"}`, false, false},
 		{"1", `{"is_error":true,"result":"You've hit your limit · resets 3pm"}`, false, true}, {"1", "Claude AI usage limit reached", false, true}, {"124", "", false, false},
+		{"1", `{"is_error":true,"api_error_status":429,"result":"API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited"}`, false, false},
 	} {
 		if s := parseAnswer(x.code, x.out); (s.Text != "") != x.text || s.Limit != x.limit || (s.Err == "") != x.text {
 			t.Errorf("%+v: %+v", x, s)

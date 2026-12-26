@@ -35,6 +35,10 @@ const (
 	Every = 2 * time.Second
 	// tries is how often an answer is tried before the person is told there is none.
 	tries = 3
+	// busyWait is how long after a try that Claude's servers turned away the next one
+	// comes, longer each time; busyFor is how long that goes on before the person is told.
+	busyWait = 20 * time.Second
+	busyFor  = 2 * time.Minute
 	// limitWait is how long an account is left alone after a turn hit its limit.
 	limitWait = 5 * time.Minute
 	// lostAfter is how long a turn's host may be out of reach before another agent takes the chat.
@@ -67,6 +71,8 @@ type Chat struct {
 	Said     int64     `json:"said"`           // the last message of the person's
 	Since    time.Time `json:"since,omitzero"` // when the oldest waiting one came
 	Tries    int       `json:"tries,omitempty"`
+	First    time.Time `json:"first,omitzero"` // when the first of these tries began
+	After    time.Time `json:"after,omitzero"` // no try before: Claude's servers are busy
 	Turn     *running  `json:"turn,omitempty"`
 	Used     []string  `json:"used,omitempty"` // the agents that may still have files of it
 }
@@ -104,6 +110,7 @@ type Manager struct {
 	cleanAt map[string]time.Time // chat → when its files are asked away again
 	served  map[string]time.Time // login → when it last had a turn
 	changed chan struct{}
+	woken   chan struct{} // something is due before the next look
 	wg      sync.WaitGroup
 }
 
@@ -117,7 +124,7 @@ func (m *Manager) Load() error {
 	defer m.mu.Unlock()
 	m.chats, m.busy, m.limited, m.served = map[string]*Chat{}, map[string]bool{}, map[string]time.Time{}, map[string]time.Time{}
 	m.cleanAt = map[string]time.Time{}
-	m.changed = make(chan struct{})
+	m.changed, m.woken = make(chan struct{}), make(chan struct{}, 1)
 	for _, r := range rows {
 		c := &Chat{}
 		if err := json.Unmarshal(r.State, c); err != nil {
@@ -140,6 +147,7 @@ func (m *Manager) Run(ctx context.Context) {
 			m.wg.Wait()
 			return
 		case <-t.C:
+		case <-m.woken:
 		}
 	}
 }
@@ -171,6 +179,14 @@ func (m *Manager) now(c *Chat) {
 	m.chats[c.ID] = c
 	close(m.changed)
 	m.changed = make(chan struct{})
+}
+
+// wake has the next look come at once.
+func (m *Manager) wake() {
+	select {
+	case m.woken <- struct{}{}:
+	default:
+	}
 }
 
 // Changed is closed at the next change of any chat.
@@ -233,6 +249,7 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(o
 		return Chat{}, err
 	}
 	m.now(&c)
+	m.wake()
 	return c, nil
 }
 
@@ -287,6 +304,7 @@ func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() 
 	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now}, filed); err != nil {
 		return 0, err
 	}
+	m.wake()
 	return m.chats[id].Said, nil
 }
 
@@ -306,6 +324,7 @@ func (m *Manager) End(id string, now time.Time) error {
 	if !c.Ended.IsZero() {
 		return nil
 	}
+	m.wake()
 	return m.save(over(*c, now))
 }
 
@@ -346,7 +365,7 @@ func (m *Manager) Messages(id string, after int64) ([]ledger.ChatMessage, bool, 
 	return ms, false, err
 }
 
-// Status is a chat's, with its place in the queue and, paused, why.
+// Status is a chat's, with its place in the queue and why it is paused, or tried again.
 func (m *Manager) Status(id string) (status string, place int, why string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -355,9 +374,9 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 	case c == nil || !c.Ended.IsZero():
 		return fleetapi.ChatEnded, 0, ""
 	case c.Turn != nil && !c.Turn.Live:
-		return fleetapi.ChatStarting, 0, ""
+		return fleetapi.ChatStarting, 0, c.again()
 	case c.Turn != nil:
-		return fleetapi.ChatWorking, 0, ""
+		return fleetapi.ChatWorking, 0, c.again()
 	case !c.waits():
 		return fleetapi.ChatIdle, 0, ""
 	}
@@ -366,10 +385,14 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 	if !ok {
 		return fleetapi.ChatPaused, 0, "its profile is not there now"
 	}
-	if held := m.pausedFor(p, time.Now()); held != "" {
+	now := time.Now()
+	if held := m.pausedFor(p, now); held != "" {
 		return fleetapi.ChatPaused, 0, held
 	}
-	for _, x := range m.queue() {
+	if c.After.After(now) {
+		return fleetapi.ChatPaused, 0, "Claude's servers are busy: it is tried again in a moment"
+	}
+	for _, x := range m.queue(now) {
 		if x.Profile == c.Profile {
 			place++
 		}
@@ -377,15 +400,27 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 			break
 		}
 	}
-	return fleetapi.ChatQueued, place, ""
+	return fleetapi.ChatQueued, place, c.again()
 }
 
-// pausedFor says why no agent of a profile takes turns, when it is the quota of all of them.
+// again says that an answer is not at its first try.
+func (c Chat) again() string {
+	n := c.Tries // those begun
+	if c.Turn == nil {
+		n++
+	}
+	if n < 2 {
+		return ""
+	}
+	return fmt.Sprintf("a try came to no answer: it is tried again (%d of %d)", min(n, tries), tries)
+}
+
+// pausedFor says why no agent of a profile takes turns: "" when one does, if only once a slot is free.
 func (m *Manager) pausedFor(p custom.Profile, now time.Time) string {
 	why := ""
 	for _, a := range p.Agents {
-		w, held := m.free(a, now)
-		if !held {
+		w, _ := m.free(a, now)
+		if w == "" {
 			return ""
 		}
 		why = w
@@ -402,10 +437,10 @@ func (m *Manager) free(agent string, now time.Time) (string, bool) {
 
 // queue is who waits, in the order they are served: one chat of each login in
 // turn, the login that waited longest for a turn first. m.mu is held.
-func (m *Manager) queue() []*Chat {
+func (m *Manager) queue(now time.Time) []*Chat {
 	by := map[string][]*Chat{}
 	for _, c := range m.chats {
-		if c.waits() && !m.busy[c.ID] {
+		if c.waits() && !m.busy[c.ID] && !c.After.After(now) {
 			l := strings.ToLower(c.Owner)
 			by[l] = append(by[l], c)
 		}
@@ -439,12 +474,16 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 	defer m.mu.Unlock()
 	do := func(id string, f func()) {
 		m.busy[id] = true
+		was := m.chats[id]
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
 			f()
 			m.mu.Lock()
 			delete(m.busy, id)
+			if m.chats[id] != was { // it moved on: what comes next is due now
+				m.wake()
+			}
 			m.mu.Unlock()
 		}()
 	}
@@ -473,7 +512,7 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			m.save(over(x, now)) // nobody could answer it for a day, or its owner lost the right
 		}
 	}
-	for _, c := range m.queue() {
+	for _, c := range m.queue(now) {
 		p, ok := conf.Profiles[c.Profile]
 		if !ok || !m.May(*c) {
 			continue
@@ -495,7 +534,9 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			continue
 		}
 		x := *c
-		x.Tries++
+		if x.Tries++; x.Tries == 1 {
+			x.First = now.UTC()
+		}
 		x.Turn = &running{ID: fmt.Sprintf("%d-%d", x.Said, x.Tries), Agent: agent, Session: newSession(), Upto: x.Said, Seen: now.UTC()}
 		if agent == c.Agent && x.Tries == 1 {
 			x.Turn.Prev = c.Session
@@ -650,10 +691,17 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 	h := m.Host(c.Turn.Agent)
 	var s Seen
 	err := errors.New("the agent is not in the fleet any more")
-	if h != nil {
+	for h != nil { // a look waits a while for the turn's end: the next follows at once
+		at := time.Now()
 		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		s, err = h.Look(lctx, c.ID, c.Turn.ID)
 		cancel()
+		took := time.Since(at)
+		now = now.Add(took)
+		if x, ok := m.Get(c.ID); err != nil || s.State != "running" || took < time.Second || !ok || x.Turn == nil ||
+			!c.Turn.Live || now.Sub(c.Turn.Seen) > time.Minute {
+			break
+		}
 	}
 	if ctx.Err() != nil {
 		return
@@ -677,7 +725,7 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 	case s.State == "done" && s.Err == "":
 		m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
 			x.Agent, x.Session, x.Answered = x.Turn.Agent, x.Turn.Session, x.Turn.Upto
-			x.Turn, x.Tries, x.Last, x.Since = nil, 0, now.UTC(), now.UTC()
+			x.Turn, x.Tries, x.Last, x.Since, x.After = nil, 0, now.UTC(), now.UTC(), time.Time{}
 			return []ledger.ChatMessage{{Role: fleetapi.TurnAssistant, Text: s.Text, At: now}}
 		})
 	default: // done without an answer, or died
@@ -688,10 +736,20 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 			m.mu.Unlock()
 		}
 		m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
+			if s.Busy {
+				if now.Sub(x.First) >= busyFor {
+					x.Tries = tries
+				}
+				x.After = now.UTC().Add(time.Duration(x.Tries) * busyWait)
+			}
 			if s.Leak { // not again, and not from that session
 				x.Tries = tries
 			}
-			return m.failed(x, now)
+			said := m.failed(x, now)
+			if s.Busy && len(said) > 0 {
+				said[0].Text = "(Claude's servers are busy, and gave no answer in several tries. Send your message again in a few minutes.)"
+			}
+			return said
 		})
 	}
 }
@@ -705,7 +763,7 @@ func (m *Manager) failed(x *Chat, now time.Time) []ledger.ChatMessage {
 	if x.Tries < tries || held {
 		return nil
 	}
-	x.Answered, x.Tries, x.Session, x.Last, x.Since = upto, 0, "", now.UTC(), now.UTC()
+	x.Answered, x.Tries, x.Session, x.Last, x.Since, x.After = upto, 0, "", now.UTC(), now.UTC(), time.Time{}
 	return []ledger.ChatMessage{{Role: fleetapi.TurnAssistant, Text: "(The agent could not answer this. Try again, or ask in other words.)", At: now}}
 }
 

@@ -285,7 +285,7 @@ func TestAGroupOpensNothingElse(t *testing.T) {
 			continue
 		}
 		path = pathValue.ReplaceAllString(path, "x")
-		if rec := c.do(outIP, method, path, `{}`); rec.Code != 403 || !strings.Contains(rec.Body.String(), "may not use this fleet yet") {
+		if rec := c.do(outIP, method, path, `{}`); rec.Code != 403 || !strings.Contains(rec.Body.String(), "is in a group of this fleet, but no group of theirs gives") {
 			t.Errorf("%s: %d %s", rt.Route, rec.Code, rec.Body)
 		}
 	}

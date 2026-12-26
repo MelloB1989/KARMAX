@@ -191,6 +191,10 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			d.Role = fleetapi.RoleGroup
 		}
 		if d.Role == "" {
+			if inAny { // it is known, and lacks this right alone
+				refuseMember(w, devices, wh, strings.Join(allow.For(pattern), " or "))
+				return
+			}
 			refuseDevice(w, devices, wh)
 			return
 		}

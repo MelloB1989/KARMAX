@@ -182,10 +182,13 @@ curl -d '{"profile":"helpdesk","title":"Prices","text":"Where are prices rounded
 | `status` | |
 |---|---|
 | `queued` | a message waits for a free slot; `place` 1 is next among the profile's. Logins take turns, one chat of each |
-| `paused` | a message waits for something else; `why` says what: the agent's account is held back for its quota |
+| `paused` | a message waits for something else; `why` says what: the agent's account is held back for its quota, the agent is not up, or Claude's servers are busy |
 | `starting`, `working` | the agent is at the answer |
 | `idle` | nothing waits |
 | `ended` | over: by `DELETE`, or after the profile's `idle` time. Its messages stay readable to its owner |
+
+A try is cut after 8 minutes. When an answer is tried again, `why` says so beside `queued`, `starting` and `working`. While Claude's servers
+turn requests away, it is tried again for about two minutes, and then a message says that they are busy.
 
 There is no `asking`: the agent cannot open a dialog, and asks in its text.
 
