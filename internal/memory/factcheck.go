@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
 
@@ -234,7 +235,7 @@ func (m *Manager) shadowStart(entry MemoryEntry) func(Saved, error) {
 			return
 		}
 		typ := firstNonEmpty(preferredType(entry), SubjectTopic)
-		if typ == SubjectPerson && folders {
+		if typ == SubjectPerson && folders && foldersCount(entry, r.Unresolved) {
 			return // counted when its folder was looked for
 		}
 		reg.Unresolved(typ, r.Unresolved, PathFor(entry, nil), time.Now())
@@ -246,6 +247,13 @@ func (m *Manager) shadowStart(entry MemoryEntry) func(Saved, error) {
 		}
 		saved <- s
 	}
+}
+
+// foldersCount reports whether people's folders count a name of an entry that
+// is nobody's (peopleDirs.place): only of a note about a person, and only the
+// name its tags give.
+func foldersCount(e MemoryEntry, name string) bool {
+	return aboutPeople[strings.ToLower(strings.TrimSpace(e.Category))] && store.AliasKey(subjectTag(e)) == store.AliasKey(name)
 }
 
 // observe counts one check against one save. saved is false when the save

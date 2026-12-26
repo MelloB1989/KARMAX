@@ -40,7 +40,7 @@ func OpenReadOnly(dsn string, log *zap.Logger) (*Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		s := &Store{db: db, d: d, log: log}
+		s := &Store{db: db, d: d, log: log, readOnly: true}
 		s.mu.on = d.SerializeWrites()
 		if err := s.lacks(target.Driver); err != nil {
 			db.Close()

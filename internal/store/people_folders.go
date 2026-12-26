@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -24,6 +25,16 @@ var ErrSlugTaken = errors.New("that folder belongs to somebody else")
 var indicScripts = []*unicode.RangeTable{unicode.Devanagari, unicode.Bengali, unicode.Gurmukhi, unicode.Gujarati, unicode.Oriya,
 	unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Sinhala}
 
+// anusvaraFor is the anusvara of a script in which it is written for the
+// chandrabindu (and in Gurmukhi the tippi) too, a matter of spelling. In others, as
+// Bengali, the two are different sounds, and may tell names apart.
+var anusvaraFor = map[rune]rune{
+	'\u0901': '\u0902', // Devanagari
+	'\u0a01': '\u0a02', // Gurmukhi
+	'\u0a70': '\u0a02',
+	'\u0a81': '\u0a82', // Gujarati
+}
+
 // nuktaClass is the canonical combining class of the nuktas alone.
 const nuktaClass = 7
 
@@ -34,7 +45,8 @@ var ErrNoFolderName = errors.New("no folder name in that name")
 // that is not a letter or digit a space, spaces collapsed. "Omar  Haddad",
 // "omar-haddad" and "Ómar Haddad" fold alike; "Omar" and "Omar Haddad" do not.
 // The vowel signs of an Indic script are no accents: they tell names apart, and
-// stay. Its nukta, which many leave out, is dropped as an accent is.
+// stay. Its nukta, which many leave out, is dropped as an accent is, and a
+// chandrabindu is the anusvara many write for it (anusvaraFor).
 // A change here changes the keys stored: see rekeyNames.
 func AliasKey(name string) string {
 	var b strings.Builder
@@ -45,6 +57,9 @@ func AliasKey(name string) string {
 			continue // joiners only say how the letters are drawn
 		case unicode.IsMark(r) && unicode.In(r, indicScripts...) && norm.NFD.PropertiesString(string(r)).CCC() != nuktaClass:
 			if b.Len() > 0 && !space {
+				if to, ok := anusvaraFor[r]; ok {
+					r = to
+				}
 				b.WriteRune(r)
 			}
 			continue
@@ -206,7 +221,24 @@ func (s *Store) personSlugFrom(id, base string, give bool) (string, error) {
 
 // slugFrom is the first free slug of base for a subject that has none, stored
 // as theirs when give is set.
-func (s *Store) slugFrom(typ, id, base string, give bool) (string, error) {
+func (s *Store) slugFrom(typ, id, base string, give bool) (slug string, err error) {
+	if give {
+		defer s.subjectsChanged()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.begin()
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if slug, err = slugIn(tx, typ, id, base, give); err != nil || !give {
+		return slug, err
+	}
+	return slug, tx.Commit()
+}
+
+func slugIn(tx *Tx, typ, id, base string, give bool) (string, error) {
 	if base = PlainSlug(base); base == "" {
 		return "", ErrNoFolderName
 	}
@@ -214,11 +246,6 @@ func (s *Store) slugFrom(typ, id, base string, give bool) (string, error) {
 	if typ == SubjectPerson { // a row they have is one PersonSlug does not count
 		insert += ` ON CONFLICT(type, id) DO UPDATE SET slug = excluded.slug`
 	}
-	if give {
-		defer s.subjectsChanged()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	for n := 1; n < 1000; n++ {
 		slug := base
 		if n > 1 {
@@ -228,12 +255,12 @@ func (s *Store) slugFrom(typ, id, base string, give bool) (string, error) {
 			continue
 		}
 		var holder string
-		err := s.queryRow(`SELECT id FROM subject_slugs WHERE type = ? AND slug = ?`, typ, slug).Scan(&holder)
+		err := tx.QueryRow(`SELECT id FROM subject_slugs WHERE type = ? AND slug = ?`, typ, slug).Scan(&holder)
 		if errors.Is(err, sql.ErrNoRows) {
 			if !give {
 				return slug, nil
 			}
-			if _, err := s.exec(insert, typ, id, slug); err != nil {
+			if _, err := tx.Exec(insert, typ, id, slug); err != nil {
 				return "", err
 			}
 			return slug, nil
@@ -260,12 +287,14 @@ func (s *Store) AddPersonAlias(id, alias string) error {
 	return s.addAlias(SubjectPerson, id, alias)
 }
 
+const insertAlias = `INSERT INTO subject_aliases (type, id, alias_key, alias) VALUES (?, ?, ?, ?)
+ON CONFLICT(type, alias_key, id) DO NOTHING`
+
 func (s *Store) addAlias(typ, id, alias string) error {
 	defer s.subjectsChanged()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.exec(`INSERT INTO subject_aliases (type, id, alias_key, alias) VALUES (?, ?, ?, ?)
-ON CONFLICT(type, alias_key, id) DO NOTHING`, typ, id, AliasKey(alias), strings.TrimSpace(alias))
+	_, err := s.exec(insertAlias, typ, id, AliasKey(alias), strings.TrimSpace(alias))
 	return err
 }
 
@@ -300,15 +329,92 @@ func (s *Store) aliases(typ, id string) ([]string, error) {
 }
 
 // PeopleByAlias returns everybody who goes by a name, as ids. More than one
-// means the name tells nobody apart.
+// means the name tells nobody apart. A name nobody has is that of the one
+// person with a similar name, if there is one (PersonBySimilarName).
 func (s *Store) PeopleByAlias(alias string) ([]string, error) {
-	return s.byAlias(SubjectPerson, alias)
+	ids, err := s.byAlias(SubjectPerson, alias)
+	if err != nil || len(ids) > 0 {
+		return ids, err
+	}
+	if id, ok, err := s.PersonBySimilarName(alias); err != nil || !ok {
+		return nil, err
+	} else {
+		return []string{id}, nil
+	}
+}
+
+// PersonBySimilarName is the one person with another name that is a name but
+// for the vowel signs, as names were compared before AliasKey kept those.
+// Nobody, when anybody has the name itself or two people have such a one. It is
+// for who looks a person up and sees whom they got: it may well be somebody
+// else, so nothing is to be filed by it.
+func (s *Store) PersonBySimilarName(name string) (id string, ok bool, err error) {
+	key := AliasKey(name)
+	if key == "" {
+		return "", false, nil
+	}
+	names, err := s.PersonAliasKeys()
+	if err != nil {
+		return "", false, err
+	}
+	people, err := s.ListPeople()
+	if err != nil {
+		return "", false, err
+	}
+	for _, p := range people {
+		k := AliasKey(p.Name)
+		names[k] = append(names[k], p.ID)
+	}
+	if len(names[key]) > 0 {
+		return "", false, nil
+	}
+	for k, ids := range names {
+		if k == "" || withoutSigns(k) != withoutSigns(key) {
+			continue
+		}
+		for _, x := range ids {
+			if id != "" && x != id {
+				return "", false, nil
+			}
+			id = x
+		}
+	}
+	return id, id != "", nil
+}
+
+// withoutSigns is a folded name as AliasKey folded it before it kept the vowel
+// signs of Indic scripts.
+func withoutSigns(key string) string {
+	key = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.Is(unicode.Mn, r):
+			return -1
+		case unicode.IsMark(r):
+			return ' '
+		}
+		return r
+	}, key)
+	return strings.Join(strings.Fields(key), " ")
 }
 
 func (s *Store) byAlias(typ, alias string) ([]string, error) {
 	key := AliasKey(alias)
 	if key == "" {
 		return nil, nil
+	}
+	if s.readOnly { // rekeyNames has not been here: the names say what the keys may not
+		if err := s.ensurePeople(); err != nil {
+			return nil, err
+		}
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		var ids []string
+		err := s.eachRow(`SELECT type, id, alias FROM subject_aliases ORDER BY id`, func(t, id, name string) {
+			if t == typ && AliasKey(name) == key && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		})
+		return ids, err
 	}
 	return s.strings(`SELECT id FROM subject_aliases WHERE type = ? AND alias_key = ? ORDER BY id`, typ, key)
 }
@@ -348,8 +454,12 @@ func (s *Store) CountUnresolvedName(name, path string, at time.Time) error {
 	return s.CountUnresolvedSubject(SubjectPerson, name, path, at)
 }
 
+// unresolvedLimit is how many unresolved names are kept, of all types.
+const unresolvedLimit = 5000
+
 // CountUnresolvedSubject records once more a name that is no known subject of
-// a type, and where its note went.
+// a type, and where its note went. Beyond the limit the names seen once go
+// first, the oldest before the others.
 func (s *Store) CountUnresolvedSubject(typ, name, path string, at time.Time) error {
 	key := AliasKey(name)
 	if key == "" {
@@ -363,7 +473,40 @@ func (s *Store) CountUnresolvedSubject(typ, name, path string, at time.Time) err
 	_, err := s.exec(`INSERT INTO subject_unresolved (type, name_key, name, seen, last_path, last_at) VALUES (?, ?, ?, 1, ?, ?)
 ON CONFLICT(type, name_key) DO UPDATE SET seen = subject_unresolved.seen + 1, name = excluded.name, last_path = excluded.last_path, last_at = excluded.last_at`,
 		typ, key, strings.TrimSpace(name), path, at.UTC())
-	return err
+	if err != nil {
+		return err
+	}
+	return s.trimUnresolved(typ, key)
+}
+
+// trimUnresolved drops what is over the limit, but never the row just counted:
+// with the table full of names seen twice, a new one could never be. The caller
+// holds s.mu.
+func (s *Store) trimUnresolved(typ, key string) error {
+	limit := unresolvedLimit
+	if s.unresolvedLimit > 0 {
+		limit = s.unresolvedLimit
+	}
+	var n int
+	if err := s.queryRow(`SELECT COUNT(*) FROM subject_unresolved`).Scan(&n); err != nil || n <= limit {
+		return err
+	}
+	var drop [][2]string
+	err := s.eachRow(`SELECT type, name_key, '' FROM subject_unresolved ORDER BY CASE WHEN seen > 1 THEN 1 ELSE 0 END, last_at, type, name_key`,
+		func(t, k, _ string) {
+			if len(drop) < n-limit && (t != typ || k != key) {
+				drop = append(drop, [2]string{t, k})
+			}
+		})
+	if err != nil {
+		return err
+	}
+	for _, d := range drop {
+		if _, err := s.exec(`DELETE FROM subject_unresolved WHERE type = ? AND name_key = ?`, d[0], d[1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // UnresolvedNames returns the names counted, most seen first.
@@ -417,18 +560,23 @@ func (s *Store) PersonAliasKeys() (map[string][]string, error) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.query(`SELECT alias_key, id FROM subject_aliases WHERE type = ? ORDER BY alias_key, id`, SubjectPerson)
+	rows, err := s.query(`SELECT alias_key, id, alias FROM subject_aliases WHERE type = ? ORDER BY alias_key, id`, SubjectPerson)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[string][]string{}
 	for rows.Next() {
-		var k, id string
-		if err := rows.Scan(&k, &id); err != nil {
+		var k, id, name string
+		if err := rows.Scan(&k, &id, &name); err != nil {
 			return nil, err
 		}
-		out[k] = append(out[k], id)
+		if now := AliasKey(name); s.readOnly && now != "" {
+			k = now // as rekeyNames would have it
+		}
+		if !slices.Contains(out[k], id) {
+			out[k] = append(out[k], id)
+		}
 	}
 	return out, rows.Err()
 }
