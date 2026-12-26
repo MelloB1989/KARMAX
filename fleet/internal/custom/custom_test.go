@@ -2,6 +2,7 @@ package custom
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,6 +31,14 @@ func TestLoad(t *testing.T) {
 }
 
 func TestLoadRefuses(t *testing.T) {
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownUser := "as_operator"
+	if me.Username == "root" {
+		ownUser = "plain OS user"
+	}
 	g := func(s string) string { return "groups:\n  g: {" + s + "}\n" }
 	for text, want := range map[string]string{
 		"cleint: {name: Nyx}":                                                             "cleint",
@@ -44,6 +53,9 @@ func TestLoadRefuses(t *testing.T) {
 		g("logins: [a@example.com], access: [chat.send]"):                                 "any command",
 		g("logins: [a@example.com], access: [chat.send], user: u, as_operator: true"):     "any command",
 		g("logins: [a@example.com], access: [chat.create], user: u, dirs: [/srv/../etc]"): "clean absolute",
+		g("logins: [a@example.com], access: [chat.send], user: '#0'"):                     "plain OS user",
+		g("logins: [a@example.com], access: [chat.send], user: root"):                     "plain OS user",
+		g("logins: [a@example.com], access: [chat.send], user: " + me.Username):           ownUser,
 	} {
 		if _, err := load(t, text); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", text, err, want)

@@ -1,0 +1,323 @@
+package desk
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
+)
+
+// ErrNotTaking is a session that cannot be given a message now: a dialog is
+// up, or no Claude Code has its terminal.
+var ErrNotTaking = errors.New("the session takes no message now")
+
+// How long Say waits for a session still starting, how often it looks, how
+// long Claude Code has to take in a paste, and how often Enter is pressed.
+var (
+	SayWait   = 60 * time.Second
+	sayEvery  = time.Second
+	saySettle = 700 * time.Millisecond
+)
+
+const sayTries = 4
+
+// startingFor is how long after its start a session without a Claude Code may still be starting it.
+const startingFor = 2 * time.Minute
+
+// leaves are the words Claude Code takes, alone, as its /exit.
+var leaves = []string{"exit", "quit", "logout"}
+
+// plainMessage is text as it may be pasted into Claude Code: no control
+// character (a key, an escape), and never first what it reads as more than
+// words: / a command, ! a shell line, # @ & and the like, or a bare "exit".
+// The space at the end keeps a last \ from turning Enter into a new line, and
+// a last word from being completed. "" when nothing is left.
+func plainMessage(text string) string {
+	text = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\t", "    ").Replace(strings.ToValidUTF8(text, ""))
+	text = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r != '\n' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, text))
+	if text == "" {
+		return ""
+	}
+	first := []rune(text)[0]
+	if !unicode.IsLetter(first) && !unicode.IsDigit(first) || slices.Contains(leaves, strings.ToLower(text)) {
+		text = "Message: " + text
+	}
+	return text + " "
+}
+
+// sayLocks lets one message at a time into each session.
+type sayLocks struct {
+	mu sync.Mutex
+	m  map[string]*sync.Mutex
+}
+
+func (l *sayLocks) of(name string) *sync.Mutex {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.m == nil {
+		l.m = map[string]*sync.Mutex{}
+	}
+	if l.m[name] == nil {
+		l.m[name] = &sync.Mutex{}
+	}
+	return l.m[name]
+}
+
+// Say gives the Claude Code in session name a message as a person at its
+// keyboard would, as plain words (plainMessage). It is one paste from a tmux
+// buffer (send-keys takes no more than 16 KB), then Enter, each only while
+// Claude Code's input box is on the screen and no dialog is. A session still
+// starting is waited for, up to SayWait.
+func (m *Manager) Say(ctx context.Context, name, text string) error {
+	if text = plainMessage(text); text == "" {
+		return invalidf("an empty message")
+	}
+	l := m.saying.of(name)
+	l.Lock()
+	defer l.Unlock()
+	for deadline := time.Now().Add(SayWait); ; {
+		starting, err := m.takes(ctx, name)
+		if err == nil {
+			break
+		}
+		if !starting || !time.Now().Before(deadline) {
+			return err
+		}
+		if err := pause(ctx, sayEvery); err != nil {
+			return err
+		}
+	}
+	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	box, err := m.inputBox(ctx, name)
+	if err != nil {
+		return err
+	}
+	// A dialog may have come between an earlier try's paste and its Enter: the text is still there.
+	typed, _ := m.tmux(ctx, "show-options", "-pqv", "-t", "="+name+":", "@fleet_typed")
+	if strings.TrimSpace(string(typed)) != mark || !holdsText(box, text) {
+		if _, err := m.tmux(ctx, "set-option", "-p", "-t", "="+name+":", "@fleet_typed", mark); err != nil {
+			return fmt.Errorf("tmux: %w", err)
+		}
+		buf := "say-" + randHex(6)
+		if err := m.loadBuffer(ctx, buf, text); err != nil {
+			return err
+		}
+		if err := m.press(ctx, name, buf); err != nil {
+			_, _ = m.tmux(context.WithoutCancel(ctx), "delete-buffer", "-b", buf)
+			return err
+		}
+	}
+	for try := 1; ; try++ {
+		if err := pause(ctx, saySettle); err != nil {
+			return err
+		}
+		if try > 1 {
+			if box, err := m.inputBox(ctx, name); err != nil || !holdsText(box, text) {
+				break // sent: its turn may ask something already
+			}
+			if try > sayTries {
+				return fmt.Errorf("%w: the text stands in its input box, not sent", ErrNotTaking)
+			}
+		}
+		if err := m.press(ctx, name, ""); err != nil {
+			return err
+		}
+	}
+	_, _ = m.tmux(ctx, "set-option", "-p", "-u", "-t", "="+name+":", "@fleet_typed")
+	m.touch()
+	return nil
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-time.After(d):
+		return nil
+	}
+}
+
+// takes says why session name takes no message now, nil when it does, and
+// whether that is because it is still starting.
+func (m *Manager) takes(ctx context.Context, name string) (starting bool, err error) {
+	m.mu.Lock()
+	live, err := m.sync(ctx)
+	var r record
+	i := m.find(name)
+	if i >= 0 {
+		r = m.st.Sessions[i]
+	}
+	m.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	p, up := live[name]
+	switch {
+	case i < 0:
+		return false, fmt.Errorf("%w %q", ErrNoSession, name)
+	case !up:
+		return false, fmt.Errorf("%w: it is not running", ErrNotTaking)
+	}
+	began := r.Created
+	if r.Restored.After(began) {
+		began = r.Restored
+	}
+	starting = m.Now().Sub(began) < startingFor
+	// Its session file and the terminal's foreground both: after Claude Code there is a shell, which must never get a word.
+	if !p.claude || p.shown != "claude" {
+		return starting, fmt.Errorf("%w: no Claude Code has its terminal", ErrNotTaking)
+	}
+	if p.asked {
+		return false, fmt.Errorf("%w: it asks something, to be answered at its terminal", ErrNotTaking)
+	}
+	_, err = m.inputBox(ctx, name)
+	return starting && errors.Is(err, ErrNotTaking), err
+}
+
+// inputBox is what stands in the input box on session name's screen, "" when
+// empty; an error when a dialog or no box is there, or when it holds a
+// command or a shell line being typed, which a paste would become part of.
+func (m *Manager) inputBox(ctx context.Context, name string) (string, error) {
+	screen, err := m.screen(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	box, _, err := readBox(screen)
+	return box, err
+}
+
+func (m *Manager) screen(ctx context.Context, name string) (string, error) {
+	out, err := m.tmux(ctx, "capture-pane", "-p", "-t", "="+name+":")
+	if err != nil {
+		return "", fmt.Errorf("capture: %w", err)
+	}
+	return strings.TrimRight(string(out), "\n"), nil
+}
+
+// readBox is the input box of a Claude Code screen (between its last two
+// rules, after its ❯), and the screen from the box on.
+func readBox(screen string) (box, from string, err error) {
+	if d := reconcile.Blocking(screen); d != "" {
+		return "", "", fmt.Errorf("%w: it shows %s, to be answered at its terminal", ErrNotTaking, d)
+	}
+	lines := strings.Split(screen, "\n")
+	top, bottom := -1, -1
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "──") {
+			top, bottom = bottom, i
+		}
+	}
+	if top < 0 || top+1 >= bottom {
+		return "", "", fmt.Errorf("%w: its input box is not on its screen", ErrNotTaking)
+	}
+	box, ok := strings.CutPrefix(strings.TrimSpace(strings.Join(lines[top+1:bottom], "\n")), "❯")
+	if !ok {
+		return "", "", fmt.Errorf("%w: its input box is not at its prompt", ErrNotTaking)
+	}
+	if box = strings.TrimSpace(box); strings.HasPrefix(box, "/") || strings.HasPrefix(box, "!") {
+		return "", "", fmt.Errorf("%w: a command is being typed at its terminal", ErrNotTaking)
+	}
+	return box, strings.Join(lines[top:], "\n"), nil
+}
+
+// holdsText says an input box holds text: its start, or a paste's placeholder.
+func holdsText(box, text string) bool {
+	first, _, _ := strings.Cut(text, "\n")
+	if r := []rune(first); len(r) > 30 {
+		first = string(r[:30])
+	}
+	return strings.Contains(box, "[Pasted text") || strings.Contains(box, strings.TrimSpace(first))
+}
+
+// loadBuffer puts text in tmux buffer buf, from stdin: it is in no command line.
+func (m *Manager) loadBuffer(ctx context.Context, buf, text string) error {
+	ctx, cancel := context.WithTimeout(ctx, tmuxTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, m.Tmux, m.tmuxArgs("load-buffer", "-b", buf, "-")...)
+	cmd.Env, cmd.Dir, cmd.Stdin, cmd.WaitDelay = m.env(), m.Home, strings.NewReader(text), time.Second
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("tmux load-buffer: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// pressScript pastes tmux buffer $3 into pane $2, or with no buffer presses
+// Enter there, only if its screen still ends in $1; else it prints "moved".
+// From $4 on it is tmux itself. A pane someone scrolled back is brought out of that first.
+const pressScript = `want=$1; pane=$2; buf=$3; shift 3
+now=$("$@" capture-pane -p -t "$pane") || exit 1
+case "$now" in "$want"|*"
+$want") ;; *) echo moved; exit 0 ;; esac
+[ "$("$@" display-message -p -t "$pane" '#{pane_in_mode}')" = 0 ] || "$@" send-keys -t "$pane" -X cancel
+if [ -n "$buf" ]; then exec "$@" paste-buffer -d -p -r -b "$buf" -t "$pane"; fi
+exec "$@" send-keys -t "$pane" Enter`
+
+const pressTries = 5
+
+// press pastes buffer buf into session name, or with "" presses Enter, looking
+// at the screen in the very command that does it: a dialog gets nothing.
+func (m *Manager) press(ctx context.Context, name, buf string) error {
+	for range pressTries {
+		screen, err := m.screen(ctx, name)
+		if err != nil {
+			return err
+		}
+		_, from, err := readBox(screen)
+		if err != nil {
+			return err
+		}
+		out, err := m.run(ctx, append([]string{"/bin/sh", "-c", pressScript, "sh", from, "=" + name + ":", buf, m.Tmux}, m.tmuxArgs()...))
+		if err != nil {
+			return fmt.Errorf("tmux: %w", err)
+		}
+		if strings.TrimSpace(string(out)) != "moved" {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: its screen keeps changing", ErrNotTaking)
+}
+
+// readTranscriptScript prints $3 bytes of a transcript of the user's from byte $2 (1 is the first); 3 is none there.
+const readTranscriptScript = `n=$2; l=$3; set -- "$HOME"/.claude/projects/*/"$1".jsonl; [ -f "$1" ] || exit 3; tail -c +"$n" "$1" | head -c "$l"`
+
+// TranscriptFrom is at most limit bytes of a Claude Code session's transcript
+// from byte from on, as Transcript finds it; os.ErrNotExist when there is none yet.
+func (m *Manager) TranscriptFrom(ctx context.Context, user, id string, from int64, limit int) ([]byte, error) {
+	if !sessionID.MatchString(id) || from < 0 || limit <= 0 {
+		return nil, invalidf("transcript %q from %d", id, from)
+	}
+	if user != "" {
+		out, err := m.runAs(ctx, user, nil, readTranscriptScript, id, strconv.FormatInt(from+1, 10), strconv.Itoa(limit))
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 3 {
+			return nil, fmt.Errorf("transcript %s: %w", id, os.ErrNotExist)
+		}
+		return out, err
+	}
+	path := m.transcriptPath(id)
+	if path == "" {
+		return nil, fmt.Errorf("transcript %s: %w", id, os.ErrNotExist)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.NewSectionReader(f, from, int64(limit)))
+}

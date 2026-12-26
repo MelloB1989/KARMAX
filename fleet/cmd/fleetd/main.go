@@ -26,6 +26,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/awsdash"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/hostfiles"
@@ -62,6 +63,9 @@ func main() {
 		if _, _, _, err := configure(*cfgPath, false); err != nil {
 			log.Fatal(err)
 		}
+		if _, err := custom.Load(customFile(*cfgPath)); err != nil {
+			log.Fatal(err)
+		}
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
 	}
@@ -69,6 +73,9 @@ func main() {
 		log.Fatal(err)
 	}
 }
+
+// customFile is the operator's customization, beside the config.
+func customFile(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), custom.File) }
 
 // loadEnv reads the env file, with the process environment taking precedence.
 func loadEnv(path string) map[string]string {
@@ -326,7 +333,10 @@ func run(cfgPath string, once bool) error {
 			lapi = tailnet.MacApp()
 		}
 		log.Print(localAPILine(t.Socket, lapi.Where()))
-		serve(t.Listen, server.Tailnet(api, lapi, f, t), "tailnet api", net.ListenConfig{Control: tailnetBind(t.Socket)})
+		// The chat API's groups, read again when their file changes.
+		groups := &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved}
+		go groups.Run(ctx)
+		serve(t.Listen, server.Tailnet(api, lapi, f, t, groups), "tailnet api", net.ListenConfig{Control: tailnetBind(t.Socket)})
 	}
 
 	if lan != nil {

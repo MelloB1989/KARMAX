@@ -28,8 +28,9 @@ type WhoIs interface {
 // told how to ask, and its knock recorded. Any tailnet person may get
 // fleetctl itself: GET /install.sh (macOS, Linux), /install.ps1 (Windows)
 // and the builds in cfg.Dist at /dl/. The scripts also register fleetctl's
-// MCP server with Claude Code, when it is installed.
-func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet) http.Handler {
+// MCP server with Claude Code, when it is installed. groups, when given, are
+// customize.yaml's: who is in one reaches the chat API and whoami, tag or not.
+func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, groups ...*Groups) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
@@ -61,27 +62,35 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet) 
 			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot read its access list: %v", err))
 			return
 		}
+		grants := grantsOf(groups, wh)
+		if d.Role == "" && len(grants) > 0 && memberPath(r) {
+			d.Role = fleetapi.RoleGroup
+		}
 		if d.Role == "" {
 			refuseDevice(w, devices, wh)
 			return
 		}
-		caller := func(d fleetapi.Device) *Caller {
+		caller := func(d fleetapi.Device, grants []Grant) *Caller {
 			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
-				Device: wh.Node, StableID: wh.StableID}
+				Device: wh.Node, StableID: wh.StableID, Groups: grants}
 			if d.Role == fleetapi.RoleGuest {
 				c.Lent = d.Agents
 			}
 			return c
 		}
-		st := newStanding(caller(d), changed, devices.RightsChanged, func() (*Caller, error) {
+		st := newStanding(caller(d, grants), changed, devices.RightsChanged, func() (*Caller, error) {
 			d, err := devices.ResolveDevice(wh, time.Now())
+			grants := grantsOf(groups, wh)
+			if err == nil && d.Role == "" && len(grants) > 0 && memberPath(r) {
+				d.Role = fleetapi.RoleGroup
+			}
 			switch {
 			case err != nil:
 				return nil, unreadable{fmt.Errorf("fleetd cannot read its access list: %v", err)}
 			case d.Role == "":
 				return nil, errors.New("this device's access to the fleet was taken away")
 			}
-			return caller(d), nil
+			return caller(d, grants), nil
 		})
 		api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), standingKey{}, st)))
 	}))

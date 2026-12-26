@@ -119,6 +119,7 @@ type Manager struct {
 	held     heldCache             // what each tree holds open, where that is slow (run.go)
 	swept    time.Time             // pastes were last swept
 	optsSet  bool                  // the server's options are set (serverOptions)
+	saying   sayLocks              // one message at a time into a session (say.go)
 }
 
 // state is desk.json.
@@ -160,6 +161,8 @@ type record struct {
 	Env []string `json:"env,omitempty"`
 	// User is the OS user its command runs as, through sudo; "" is the desk's own.
 	User string `json:"user,omitempty"`
+	// Owner is the login whose request to the chat API made it; "" is one of the desk's own.
+	Owner string `json:"owner,omitempty"`
 }
 
 // hookSettingsFile is new with each change of hooks: a running session keeps the file it was started with.
@@ -361,8 +364,8 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 	if cmd == "" {
 		cmd = "claude"
 	}
-	if isClaude(cmd) && c.User == "" { // a lead's folder is trusted by who starts it
-		if err := m.Trust(ctx, "", trustRoot(dir)); err != nil {
+	if isClaude(cmd) && (c.User == "" || c.Owner != "") { // a lead's folder is trusted by who starts it
+		if err := m.Trust(ctx, c.User, trustRoot(dir)); err != nil {
 			m.logf("%s: Claude Code may stop at its trust dialog: %v", dir, err)
 		}
 	}
@@ -383,7 +386,7 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 	} else if m.workspace(ws) < 0 {
 		return fleetapi.DeskSession{}, invalidf("no workspace %q", ws)
 	}
-	r := record{Name: name, Dir: dir, Command: cmd, Order: len(m.st.Sessions), Created: m.Now(), Workspace: ws, Label: cleanLabel(c.Label), Cwd: dir, Env: slices.Clone(c.Env), User: c.User}
+	r := record{Name: name, Dir: dir, Command: cmd, Order: len(m.st.Sessions), Created: m.Now(), Workspace: ws, Label: cleanLabel(c.Label), Cwd: dir, Env: slices.Clone(c.Env), User: c.User, Owner: c.Owner}
 	if isClaude(cmd) && !choosesSession(cmd) {
 		r.Claude = newUUID()
 	}
@@ -561,7 +564,8 @@ func (m *Manager) List(ctx context.Context, lines int) (fleetapi.DeskList, error
 
 func (r record) view() fleetapi.DeskSession {
 	return fleetapi.DeskSession{Name: r.Name, Dir: r.Dir, Command: r.Command, Order: r.Order, Created: r.Created,
-		Claude: r.Claude, Restored: r.Restored, Error: r.Error, Workspace: r.Workspace, Label: r.Label}
+		Claude: r.Claude, Restored: r.Restored, Error: r.Error, Workspace: r.Workspace, Label: r.Label,
+		User: r.User, Owner: r.Owner}
 }
 
 // Tell delivers text to the Claude Code running in a session, as a message
