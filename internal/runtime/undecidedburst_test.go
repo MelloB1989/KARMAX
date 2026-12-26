@@ -97,6 +97,9 @@ type burst struct {
 	a     *agent.Agent
 	end   context.CancelFunc
 	ids   map[string]string // by text
+	// routing is held while the first start's router hands an event over;
+	// stop takes it, as a process that ends has no router left.
+	routing sync.Mutex
 }
 
 func newBurst(t *testing.T, model string) *burst {
@@ -137,7 +140,15 @@ func (b *burst) start(t *testing.T) {
 	b.rt.startWork(ctx)
 	must(t, a.Start(ctx))
 	t.Cleanup(func() { _ = a.Stop() })
-	b.rt.startAgentRouter(ctx)
+	b.rt.announceAtStart()
+	b.rt.bus.Consume(ctx, bus.SubAgentRouter, b.rt.routedKinds, func(ctx context.Context, evt bus.Event) error {
+		b.routing.Lock()
+		defer b.routing.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err // ended: left unread for the next start
+		}
+		return b.rt.routeToAgent(evt)
+	})
 }
 
 // startInOrder is start as KarmaxRuntime.Start does it: the router's
@@ -189,10 +200,15 @@ func (b *burst) leave(t *testing.T, texts ...string) {
 	}
 }
 
+// stop ends the process: its agent, then its router, which hands nothing
+// over once stop returns. A router that went on would hand an event to the
+// stopped agent after the next start read what it left.
 func (b *burst) stop(t *testing.T) {
 	t.Helper()
 	must(t, b.a.Stop())
 	b.end()
+	b.routing.Lock()
+	b.routing.Unlock() //nolint:staticcheck // waits out the hand-over in progress
 }
 
 var burstN int
@@ -528,5 +544,23 @@ func TestABurstSplitOverALongRestartIsAnsweredOnce(t *testing.T) {
 			b.startInOrder(t, 22*time.Second) // the longest wait is 20s
 			b.heldAs(t, b.turns(t, 6*time.Second), []string{"the alpha part", "the bravo part"})
 		})
+	}
+}
+
+// Start, with no harness to wire, still lets the lane holds run out from
+// when the unread are announced, not from the fallback for a gate never
+// opened.
+func TestAStartWithoutAHarnessOpensTheLaneHolds(t *testing.T) {
+	b := newBurst(t, "no key")
+	b.say(t, "p1", "p1", "the zero part")
+	b.turns(t, 4*time.Second)
+	b.stop(t)
+	b.rt.bus.OnPublish(nil)
+	b.rt.agents = agent.NewRegistry(b.rt.bus, b.rt.store, zap.NewNop())
+	ctx, end := context.WithCancel(t.Context())
+	defer end()
+	b.rt.startAgents(ctx, func() {}, func() {})
+	if !b.rt.agents.LaneHoldsOpen() {
+		t.Error("the lane holds were not opened at the start")
 	}
 }
