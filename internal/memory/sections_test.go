@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Two sections of one document that the store gives one address: a forget of
@@ -103,6 +104,13 @@ func TestAForgottenSectionIsNotShownByItsHandle(t *testing.T) {
 		}
 		if got, ok := g.asKnownBut(oldPath+"#desk", "Desk", "It opens at ten.", g.now().Add(-1), false); !ok || got == "" {
 			t.Errorf("outbox=%v: the other section is hidden", outbox)
+		}
+		// A snippet or a definition comes with no title: known by its words.
+		if got, ok := g.asKnown(oldPath+"#desk", "It opens at nine.", time.Time{}); ok && got != "" {
+			t.Errorf("outbox=%v: the forgotten section's snippet is shown: %q", outbox, got)
+		}
+		if got, ok := g.asKnown(oldPath+"#desk", "It opens at ten.", time.Time{}); !ok || got == "" {
+			t.Errorf("outbox=%v: the other section's snippet is hidden", outbox)
 		}
 	}
 }

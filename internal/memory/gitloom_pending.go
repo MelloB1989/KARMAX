@@ -324,7 +324,8 @@ func (g *gitloomBackend) asKnownBut(path, title, content string, updated time.Ti
 		head = "## " + title + "\n\n"
 		content = head + strings.TrimSpace(content)
 	}
-	known, ok := g.cutKnown(path, head != "", content, updated, unhidden)
+	bare := isSection && head == "" && !strings.Contains("\n"+content, "\n## ")
+	known, ok := g.cutKnown(path, head != "", bare, content, updated, unhidden)
 	if !ok || head == "" {
 		return known, ok
 	}
@@ -334,10 +335,15 @@ func (g *gitloomBackend) asKnownBut(path, title, content string, updated time.Ti
 	return "", false
 }
 
-func (g *gitloomBackend) cutKnown(path string, titled bool, content string, updated time.Time, unhidden bool) (string, bool) {
+// cutKnown is asKnown for content with its header when titled, and for the
+// bare text of a section (a snippet) when bare: known then by its words.
+func (g *gitloomBackend) cutKnown(path string, titled, bare bool, content string, updated time.Time, unhidden bool) (string, bool) {
 	file, _, _ := strings.Cut(path, "#")
 	if out := g.outboxed(); out != nil {
 		if was := out.removedBut(g.local, file, unhidden); len(was) > 0 {
+			if bare && hashesOf(was)[factHash(content)] {
+				return "", false // a section's words, whichever header they had
+			}
 			left, cut := removeFacts(content, was)
 			if cut && strings.TrimSpace(left) == "" {
 				return "", false
@@ -352,8 +358,13 @@ func (g *gitloomBackend) cutKnown(path string, titled bool, content string, upda
 	if w.gone {
 		return content, !updated.IsZero() && updated.After(w.at)
 	}
-	for _, h := range w.handles {
-		if h == path && !titled { // with its title, the cut below says
+	for c, h := range w.handles {
+		byWords := strings.Contains(c, "\x00")
+		switch {
+		case h != path || titled: // with its title, the cut below says
+		case bare && byWords && c[strings.Index(c, "\x00")+1:] == factHash(content):
+			return "", false
+		case !bare || !byWords: // which of the sections at that address, only words say
 			return "", false
 		}
 	}
