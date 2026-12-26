@@ -58,6 +58,7 @@ type Agent struct {
 	matterOf  func(context.Context, bus.Event) string // matter.go
 	workNote  func(bus.Event) string                  // matter.go
 	answering bool                                    // matter.go
+	holdGate  *holdGate                               // its registry's: when a lane hold's timer starts (laneagent.go)
 	laneDeps  laneDeps
 	shadow    *laneShadow // see laneshadow.go; nil is none
 

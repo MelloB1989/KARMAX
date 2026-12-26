@@ -132,8 +132,64 @@ func (a *Agent) loadLanes() {
 	a.mu.RUnlock()
 	l.load(hold)
 	if hold {
-		l.clock.AfterFunc(laneHold, l.release)
+		a.holdLanes(l.clock, l.release)
 	}
+}
+
+// holdGate is shared by a registry's agents. While it waits, a hold's timer
+// starts when it opens: once what the last process left unread is announced,
+// not when each agent starts, which may be long before. With no gate, or one
+// already open, the timer starts at once.
+type holdGate struct {
+	mu      sync.Mutex
+	waiting bool
+	open    bool
+	pending []func()
+}
+
+// wait has f run when the gate opens, and says so; false runs nothing.
+func (g *holdGate) wait(f func()) bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.waiting || g.open {
+		return false
+	}
+	g.pending = append(g.pending, f)
+	return true
+}
+
+func (g *holdGate) close() {
+	g.mu.Lock()
+	g.waiting = !g.open
+	g.mu.Unlock()
+}
+
+func (g *holdGate) openNow() {
+	g.mu.Lock()
+	g.open = true
+	fs := g.pending
+	g.pending = nil
+	g.mu.Unlock()
+	for _, f := range fs {
+		f()
+	}
+}
+
+// laneHoldUnopened ends a hold whose gate never opened.
+const laneHoldUnopened = 4 * laneHold
+
+// holdLanes ends the hold laneHold after the gate opens. A gate that never
+// opens ends it after laneHoldUnopened, so nothing waits forever.
+func (a *Agent) holdLanes(clock laneClock, release func()) {
+	start := func() { clock.AfterFunc(laneHold, release) }
+	if a.holdGate.wait(start) {
+		clock.AfterFunc(laneHoldUnopened, release)
+		return
+	}
+	start()
 }
 
 func (a *Agent) releaseLanes() {

@@ -78,9 +78,16 @@ func (rt *KarmaxRuntime) announceOne(evt bus.Event) {
 // announceAtStart has each recorded event announced from now on, and the
 // messages the router has not read yet announced now. Called twice at a
 // start, a message announced already keeps its first announcement.
+//
+// Only then do the agents' lane holds start to run out: an agent that started
+// long before would otherwise let go of a turn before the rest of its burst
+// is announced.
 func (rt *KarmaxRuntime) announceAtStart() {
 	rt.bus.OnPublish(rt.announce)
 	rt.announceUnread()
+	if rt.agents != nil {
+		rt.agents.OpenLaneHolds()
+	}
 }
 
 // announceUnread announces the messages the router has not read yet, as the

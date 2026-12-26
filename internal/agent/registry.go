@@ -19,6 +19,8 @@ type Registry struct {
 	bus    *bus.Log
 	store  *store.Store
 	log    *zap.Logger
+	// holds is the gate of its agents' lane holds (OpenLaneHolds).
+	holds holdGate
 }
 
 func NewRegistry(b *bus.Log, s *store.Store, log *zap.Logger) *Registry {
@@ -39,6 +41,7 @@ func (r *Registry) Register(def AgentDef, mem *memory.Manager, agentTools []tool
 	}
 
 	a := NewAgent(def, r.bus, r.store, mem, agentTools, mcpTools, r.log)
+	a.holdGate = &r.holds
 	r.agents[def.ID] = a
 	return a, nil
 }
@@ -61,9 +64,12 @@ func (r *Registry) List() []*Agent {
 	return agents
 }
 
+// StartAll starts the agents that run on start. What their lanes hold from
+// the last process waits until OpenLaneHolds, or laneHoldUnopened.
 func (r *Registry) StartAll(ctx context.Context) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	r.holds.close()
 
 	for _, a := range r.agents {
 		if a.def.Triggers.RunOnStart {
@@ -73,6 +79,13 @@ func (r *Registry) StartAll(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// OpenLaneHolds starts the hold timers of the agents' lanes, once what the
+// last process left unread is announced. An agent started after this holds
+// for laneHold from its own start.
+func (r *Registry) OpenLaneHolds() {
+	r.holds.openNow()
 }
 
 func (r *Registry) StopAll() error {
