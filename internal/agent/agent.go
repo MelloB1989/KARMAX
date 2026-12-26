@@ -1707,19 +1707,21 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// originating chat so the operator isn't ghosted. KARMAX decided what to
 		// do during the turn (its own tools and/or claude_code.call); this only
 		// ensures its answer reaches the chat.
+		end := a.laneSet().endOf(in.batch)
+		has := a.laneSet().takeWord(end, false, strings.TrimSpace(response))
 		func() {
-			if !a.laneSet().takeWord(in.batch, false, strings.TrimSpace(response)) {
+			if !has {
 				// Its session's late answer is the turn's. What this sent is
 				// still reported.
 				a.deliverTurnReport(bus.Event{Kind: bus.EventHarnessBackgroundTurn, AgentID: a.def.ID}, turnStart, "", in.older)
 				return
 			}
-			defer a.laneSet().spoken(in.batch)
+			defer a.laneSet().spoken(end)
 			// In a lane the operator's own message is answered only by something in
 			// their chat: a send to another one does not stand for it.
 			owes := in.batch != nil && !in.batch.reading && a.owedAnswer(evt)
 			if in.batch != nil && evt.Kind == bus.EventCommsMessage && a.heardFrom(in.batch, evt, turnStart, before) {
-				a.laneSet().heard(in.batch)
+				a.laneSet().outcome(end, nil) // by a send of its own
 				if owes {
 					owes, sentViaComms = false, true
 				}
@@ -1738,17 +1740,22 @@ func (a *Agent) handleTurn(in turnInput) error {
 						zap.String("target", target), zap.Int("len", len(response)))
 				}
 				reply := strings.TrimSpace(response)
-				if karmaxChannelID != "" && reply != "" && !alreadyAnswered {
-					a.answerFrom(context.WithoutCancel(turnCtx), in.batch, karmaxChannelID, target, reply)
+				if (karmaxChannelID != "" || end != nil) && reply != "" && !alreadyAnswered {
+					a.answerFrom(context.WithoutCancel(turnCtx), in.batch, end, karmaxChannelID, target, reply)
 				} else if owes && reply == "" && !alreadyAnswered {
-					a.laneSet().noAnswer(in.batch, toolCalls)
+					a.laneSet().noAnswer(end, in.batch.refusals.without(toolCalls))
+				} else {
+					a.laneSet().outcome(end, nil)
 				}
+			} else {
+				a.laneSet().outcome(end, nil) // none is needed
 			}
-
+		}()
+		if has {
 			// Tell the operator what the policy says they hear about: an urgent
 			// event and what was done, and what was sent as them — one message.
 			a.deliverReport(in, evt, turnStart, response)
-		}()
+		}
 
 		// Check if compaction is needed
 		if !colleague(ctx) && set.main.NeedsCompaction() && set.summary != nil {
@@ -2456,15 +2463,19 @@ func (a *Agent) handleEventLegacy(ctx context.Context, b *turnBatch, evt bus.Eve
 
 	// No auto-reply — LLM handles it via comms_send tool. But in a lane the
 	// operator's own message is not closed with nothing in their chat.
-	if b != nil && !b.reading && a.owedAnswer(evt) && a.commsSend != nil && a.laneSet().takeWord(b, false, strings.TrimSpace(response)) {
+	if b != nil && !b.reading && a.owedAnswer(evt) && a.commsSend != nil {
 		func() {
-			defer a.laneSet().spoken(b)
+			end := a.laneSet().endOf(b)
+			if !a.laneSet().takeWord(end, false, strings.TrimSpace(response)) {
+				return
+			}
+			defer a.laneSet().spoken(end)
 			if a.heardFrom(b, evt, started, nil) {
-				a.laneSet().heard(b)
+				a.laneSet().outcome(end, nil)
 				return
 			}
 			channelID, _ := evt.Payload["karmax_channel_id"].(string)
-			a.answerFrom(ctx, b, channelID, chatOf(evt), strings.TrimSpace(response))
+			a.answerFrom(ctx, b, end, channelID, chatOf(evt), strings.TrimSpace(response))
 		}()
 	}
 	a.ingestInteractionMemory(ctx, evt, userPrompt, response)

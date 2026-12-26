@@ -278,6 +278,7 @@ func (a *Agent) lateReplyIn(in turnInput, late func(HarnessTurn)) func(HarnessTu
 	if b == nil || l == nil {
 		return late
 	}
+	end := l.endOf(b)
 	return func(t HarnessTurn) {
 		if t.Failed {
 			// Its session ended with an error: no answer, so it neither settles
@@ -289,16 +290,16 @@ func (a *Agent) lateReplyIn(in turnInput, late func(HarnessTurn)) func(HarnessTu
 			return
 		}
 		if a.lanesStopped(b) {
-			a.lateOfCut(in, t, late)
+			a.lateOfCut(in, end, t, late)
 			return
 		}
 		text := strings.TrimSpace(cleanOutboundResponse(t.Text))
 		hasOne := !t.TimedOut && text != ""
-		if !hasOne || !l.takeWord(b, true, text) {
+		if !hasOne || !l.takeWord(end, true, text) {
 			l.mu.Lock()
-			waits := b.waits
-			if !hasOne && !waits && !b.ended {
-				b.lateRan = append(b.lateRan, b.refusals.without(harnessRecords(t.ToolCalls))...)
+			waits := end.waits
+			if !hasOne && !waits && !end.ended {
+				end.lateRan = append(end.lateRan, b.refusals.without(harnessRecords(t.ToolCalls))...)
 			}
 			l.mu.Unlock()
 			if waits {
@@ -308,12 +309,9 @@ func (a *Agent) lateReplyIn(in turnInput, late func(HarnessTurn)) func(HarnessTu
 			late(t)
 			return
 		}
-		func() {
-			defer l.spoken(b)
-			late(t)
-		}()
+		a.sayLate(in, end, t, late)
 		l.mu.Lock()
-		ended := b.ended // only now has the chat heard it
+		ended := end.ended // only now has the chat heard it
 		l.mu.Unlock()
 		if !ended {
 			return // told with the turn's failure (closeEnded), or that stands
@@ -332,7 +330,7 @@ func (a *Agent) lateReplyIn(in turnInput, late func(HarnessTurn)) func(HarnessTu
 // next start closes the turn instead of running it again. After, the turn is
 // left for the next start, which runs it again: said as well, it would be
 // answered twice.
-func (a *Agent) lateOfCut(in turnInput, t HarnessTurn, late func(HarnessTurn)) {
+func (a *Agent) lateOfCut(in turnInput, end *turnEnd, t HarnessTurn, late func(HarnessTurn)) {
 	l, b := a.laneSet(), in.batch
 	if t.Failed {
 		a.markLateActed(in, t)
@@ -351,13 +349,24 @@ func (a *Agent) lateOfCut(in turnInput, t HarnessTurn, late func(HarnessTurn)) {
 		late(t)
 		return
 	}
-	if !l.takeWord(b, true, t.Text) {
+	if !l.takeWord(end, true, strings.TrimSpace(cleanOutboundResponse(t.Text))) {
 		t.Failed = true // the turn itself has answered
 		late(t)
 		return
 	}
-	defer l.spoken(b)
-	late(t) // on record as the turn's answer, if it goes (answerFrom)
+	a.sayLate(in, end, t, late) // on record as the turn's answer, if it goes (answerFrom)
+}
+
+// sayLate says a late answer that has the word. A panic in it is the turn's,
+// not the end of the process: the answer is in doubt (spoken).
+func (a *Agent) sayLate(in turnInput, end *turnEnd, t HarnessTurn, late func(HarnessTurn)) {
+	defer func() {
+		if r := recover(); r != nil {
+			_ = a.panicked(in.lead(), r)
+		}
+	}()
+	defer a.laneSet().spoken(end)
+	late(t)
 }
 
 // markLateActed writes down what a cut lane turn's session ran that only its

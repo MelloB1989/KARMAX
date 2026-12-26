@@ -49,12 +49,12 @@ const lateHeader = "Finished late — "
 // it), so this is not a second answer — only what it sent is reported. older is
 // what had been sent before the turn.
 func (a *Agent) deliverLateReply(evt bus.Event, started time.Time, prompt string, t HarnessTurn, answered bool, older map[string]bool) {
-	a.deliverLateOf(nil, evt, started, prompt, t, answered, older)
+	a.deliverLateOf(nil, nil, evt, started, prompt, t, answered, older)
 }
 
 // deliverLateOf is deliverLateReply for a lane's turn: its send is on record as
 // the turn's answer, and one that fails is noted with the turn (answerFrom).
-func (a *Agent) deliverLateOf(b *turnBatch, evt bus.Event, started time.Time, prompt string, t HarnessTurn, answered bool, older map[string]bool) {
+func (a *Agent) deliverLateOf(b *turnBatch, end *turnEnd, evt bus.Event, started time.Time, prompt string, t HarnessTurn, answered bool, older map[string]bool) {
 	text := strings.TrimSpace(cleanOutboundResponse(t.Text))
 	a.log.Info("a turn finished after its caller gave up; delivering it to its conversation",
 		zap.String("event", evt.ID), zap.String("kind", string(evt.Kind)),
@@ -75,13 +75,18 @@ func (a *Agent) deliverLateOf(b *turnBatch, evt bus.Event, started time.Time, pr
 	if evt.Kind == bus.EventCommsMessage && a.commsSend != nil && text != "" {
 		channelID, _ := evt.Payload["karmax_channel_id"].(string)
 		target, _ := evt.Payload["channel_id"].(string)
-		if channelID != "" && !a.repliedSince(target, started, older) {
+		if a.repliedSince(target, started, older) {
+			a.laneSet().outcome(end, nil)
+		} else if channelID != "" || b != nil {
 			if b != nil {
-				a.answerFrom(a.runCtx(), b, channelID, target, text)
+				a.answerFrom(a.runCtx(), b, end, channelID, target, text)
 			} else if err := a.commsSend(channelID, target, text); err != nil {
 				a.log.Warn("could not deliver a late reply", zap.String("channel", channelID), zap.Error(err))
 			}
 		}
+	}
+	if evt.Kind != bus.EventCommsMessage || a.commsSend == nil {
+		a.laneSet().outcome(end, nil) // nobody waits for it in a chat
 	}
 	if text != "" {
 		a.recordConversation(a.runCtx(), evt, prompt, text)
@@ -113,8 +118,9 @@ func (a *Agent) lateReplyFor(evt bus.Event, started time.Time, prompt string, an
 // lateReplyOf is lateReplyFor for a lane's turn (deliverLateOf), of which
 // lateReplyIn decides whether it is said.
 func (a *Agent) lateReplyOf(b *turnBatch, evt bus.Event, started time.Time, prompt string, answered func() bool, older map[string]bool) func(HarnessTurn) {
+	end := a.laneSet().endOf(b)
 	return func(t HarnessTurn) {
-		a.deliverLateOf(b, evt, started, prompt, t, t.Failed || (b == nil && answered()), older)
+		a.deliverLateOf(b, end, evt, started, prompt, t, t.Failed || (b == nil && answered()), older)
 	}
 }
 

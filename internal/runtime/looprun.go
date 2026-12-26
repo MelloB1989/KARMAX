@@ -51,7 +51,8 @@ var (
 )
 
 // stepHook lets a test stop at a named step of a run: finding its loop busy,
-// queueing its event, noting so, and each write as it ends.
+// having a waiting run in hand, queueing its event, noting so, and each write as
+// it ends.
 var stepHook atomic.Pointer[func(step string)]
 
 func queueStep(step string) {

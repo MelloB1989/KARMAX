@@ -216,7 +216,8 @@ type turnBatch struct {
 	after   []*waiting
 	afterAt []string // afterLine of each, taken under mu: a screening rewrites w.evt
 	reading bool
-	turnEnd
+	// end is what became of its answer, one for each time it runs (endOf).
+	end *turnEnd
 	// over: its turn has returned. A late answer after it, when the turn was
 	// cut, is not said: the next start runs the turn again.
 	over bool

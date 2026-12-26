@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -178,6 +179,142 @@ func TestALateAnswerToAnotherThatFailsIsToldToTheOperator(t *testing.T) {
 				t.Errorf("the operator was told %q", got)
 			} else if when != "after the call" && !strings.Contains(got[0], "the answer") {
 				t.Errorf("told %q, without the answer", got[0])
+			}
+		})
+	}
+}
+
+// A turn that panics is closed as any other that nobody can say the end of:
+// one notice, with the answer if there was one, and nothing is done again.
+func TestATurnThatPanicsIsToldOfOnce(t *testing.T) {
+	for name, c := range map[string]struct{ in, notice string }{
+		"in its model":               {"model", "the model broke"},
+		"as its answer is sent":      {"send", ofFallback},
+		"as its late answer is sent": {"late send", ofSession},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, runs := &heard{}, 0
+			r := laneAgent(t, "0s", func(a *Agent) {
+				h.listen(a)
+				a.SetCommsSend(func(_, _, text string) error {
+					if text == ofFallback || text == ofSession {
+						panic("the transport broke")
+					}
+					return nil
+				})
+			})
+			answer := &brainFunc{f: func(string) (string, []karmahelper.ToolCallRecord, error) {
+				if runs++; c.in == "model" {
+					panic("the model broke")
+				}
+				return ofFallback, nil, nil
+			}}
+			if r.a.SetHarnessBrain(answer); c.in == "late send" {
+				s := &endsWith{when: "as its session closes", with: HarnessTurn{Available: true, Text: ofSession}, gave: make(chan struct{})}
+				r.a.SetHarnessBrain(NewHarnessBrain(s, "k", "agent", nil))
+			}
+			e := says(operatorChat, "alpha")
+			r.send(e)
+			r.waitIdle()
+			if said := h.all(); len(said) != 1 || !strings.Contains(said[0], c.notice) {
+				t.Errorf("told %q, want one notice with %q", said, c.notice)
+			}
+			if st := r.statuses([]bus.Event{e}); st[store.TurnOK] != 0 || runs > 1 {
+				t.Errorf("closed as %v, run %d times", st, runs)
+			}
+		})
+	}
+}
+
+// heldTwice is a session whose first run hangs with the model down, and whose
+// answer to it comes while the second run is at work.
+type heldTwice struct {
+	mu    sync.Mutex
+	down  bool
+	runs  int
+	first func(HarnessTurn)
+}
+
+func (s *heldTwice) Send(ctx context.Context, _, _, p string) (HarnessTurn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p == laneProbePrompt {
+		if s.down {
+			return HarnessTurn{}, errors.New("no model")
+		}
+		return HarnessTurn{Available: true, Text: "OK"}, nil
+	}
+	if s.runs++; s.runs == 1 {
+		s.first = LateReplyFrom(ctx)
+		return HarnessTurn{TimedOut: true}, errors.New("harness turn timed out after 10m")
+	}
+	s.first(HarnessTurn{Available: true, Text: "of the first run"})
+	return HarnessTurn{Available: true, Text: "of the second run"}, nil
+}
+
+// A turn taken up again after a restart is held back, as the model is down, and
+// runs once more as the same turn. What the session of its first run says then
+// is not the second run's answer.
+func TestALateAnswerBelongsToItsOwnRun(t *testing.T) {
+	h := &heard{}
+	r := laneAgent(t, "0s", h.listen) // its notices are no answers
+	r.session.mu.Lock()
+	r.session.gate = make(chan struct{}) // it is at work when the process stops
+	r.session.mu.Unlock()
+	e := says(operatorChat, "alpha")
+	r.send(e)
+	eventually(t, "it is at work", func() bool { return len(r.session.turns()) == 1 })
+	s := &heldTwice{down: true}
+	r.noEngine = true
+	r.rebootStopped()
+	r.a.SetHarnessBrain(NewHarnessBrain(s, "k", "agent", nil))
+	r.waitOut(true)
+	s.mu.Lock()
+	s.down = false
+	s.mu.Unlock()
+	eventually(t, "it runs again", func() bool {
+		r.clock.advance(time.Minute)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.runs > 1
+	})
+	r.waitIdle()
+	var got []string
+	for _, x := range r.ledger(operatorChat) {
+		if strings.Contains(x, "of the ") {
+			got = append(got, x)
+		}
+	}
+	if want := []string{operatorChat + ": of the second run"}; !slices.Equal(got, want) {
+		t.Errorf("the chat has %q, want %q", got, want)
+	}
+	if st := r.statuses([]bus.Event{e}); st[store.TurnOK] != 1 {
+		t.Errorf("closed as %v", st)
+	}
+}
+
+// A message that does not say which channel it came by cannot be answered: the
+// operator is told, with the answer, whether it came in time or late.
+func TestAnAnswerWithNoChannelToGoByIsTold(t *testing.T) {
+	for _, when := range []string{"in time", "as its session closes"} {
+		t.Run(when, func(t *testing.T) {
+			h := &heard{}
+			r := laneAgent(t, "0s", h.listen)
+			with := HarnessTurn{Available: true, Text: "the answer"}
+			if when == "in time" {
+				r.a.SetHarnessBrain(&brainFunc{f: func(string) (string, []karmahelper.ToolCallRecord, error) { return with.Text, nil, nil }})
+			} else {
+				r.a.SetHarnessBrain(NewHarnessBrain(&endsWith{when: when, with: with, gave: make(chan struct{})}, "k", "agent", nil))
+			}
+			e := says(operatorChat, "alpha")
+			delete(e.Payload, "karmax_channel_id")
+			r.send(e)
+			r.waitIdle()
+			if said := h.all(); len(said) != 1 || !strings.Contains(said[0], with.Text) {
+				t.Errorf("told %q, want one notice with the answer", said)
+			}
+			if st := r.statuses([]bus.Event{e}); st[store.TurnOK] != 0 {
+				t.Errorf("closed as %v", st)
 			}
 		})
 	}
