@@ -37,8 +37,9 @@ func workDoctor(w io.Writer) {
 
 // workProblems sorts what is wrong into problems, which lose or block
 // something in the mode that runs, and notes, which do not. In shadow nothing
-// waits for the record or for an approval, so an old GitLoom and an install
-// where nobody can approve a change are notes there.
+// waits for the record or for an approval, so trouble in copying to GitLoom,
+// whatever its cause or age, and an install where nobody can approve a change
+// are notes there.
 func workProblems(st work.Status, noApprovals string) (out, notes []string) {
 	if st.OtherInstall != "" {
 		out = append(out, fmt.Sprintf("another KARMAX keeps this record (install %s), so nothing is written here; to move it to this machine, stop the other one and run: karmax work install take", st.OtherInstall))
@@ -46,10 +47,18 @@ func workProblems(st work.Status, noApprovals string) (out, notes []string) {
 	if st.Degraded {
 		out = append(out, "the last write failed: "+st.Reason)
 	}
-	if st.StuckSince > 0 {
-		out = append(out, fmt.Sprintf("nothing has reached GitLoom since %s, %d rows wait", workWhen(st.StuckSince), st.Pending))
-	}
 	shadow := st.Mode == work.Shadow
+	if st.StuckSince > 0 {
+		stuck := fmt.Sprintf("nothing has reached GitLoom since %s, %d rows wait", workWhen(st.StuckSince), st.Pending)
+		if st.StuckWhy != "" {
+			stuck += ": " + st.StuckWhy
+		}
+		if shadow {
+			notes = append(notes, stuck)
+		} else {
+			out = append(out, stuck)
+		}
+	}
 	if st.CopyWaits {
 		if shadow {
 			notes = append(notes, "this GitLoom is too old to keep work items, so the record is kept here only and its copy waits; update GitLoom")
@@ -65,9 +74,14 @@ func workProblems(st work.Status, noApprovals string) (out, notes []string) {
 		}
 	}
 	if st.Quarantined > 0 {
-		out = append(out, fmt.Sprintf("GitLoom refused %d rows for good", st.Quarantined))
+		refused := []string{fmt.Sprintf("GitLoom refused %d rows for good", st.Quarantined)}
 		for _, q := range st.Quarantine {
-			out = append(out, "  "+q)
+			refused = append(refused, "  "+q)
+		}
+		if shadow {
+			notes = append(notes, refused...)
+		} else {
+			out = append(out, refused...)
 		}
 	}
 	return out, notes
