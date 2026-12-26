@@ -37,14 +37,21 @@ func newFit(words []string, all, avg float64, df func(string) int) *fit {
 // is not filled yet.
 func fitOf(f *finder, question string, texts []string) *fit {
 	words := findWords(question)
+	df, total, all := map[string]int{}, 0, 0
 	if f != nil {
 		f.mu.RLock()
 		defer f.mu.RUnlock()
 		if f.ready && len(f.notes) > 0 {
-			return newFit(words, float64(len(f.notes)), float64(f.total)/float64(len(f.notes)), func(w string) int { return len(f.post[w]) })
+			// A word the index does not hold yet may be in what is on its
+			// way: it is as rare as the texts say.
+			return newFit(words, float64(len(f.notes)), float64(f.total)/float64(len(f.notes)), func(w string) int {
+				if n := len(f.post[w]); n > 0 {
+					return n
+				}
+				return dfIn(texts, w)
+			})
 		}
 	}
-	df, total, all := map[string]int{}, 0, 0
 	for _, t := range texts {
 		for _, x := range splitFacts(t) {
 			ws := findWords(x.text())
@@ -59,6 +66,17 @@ func fitOf(f *finder, question string, texts []string) *fit {
 		all = 1
 	}
 	return newFit(words, float64(all), float64(total)/float64(all), func(w string) int { return df[w] })
+}
+
+// dfIn is how many notes of texts hold w.
+func dfIn(texts []string, w string) int {
+	n := 0
+	for _, t := range texts {
+		for _, x := range splitFacts(t) {
+			n += b2i(slices.Contains(findWords(x.text()), w))
+		}
+	}
+	return n
 }
 
 // note is the BM25 of one note's text, and whether it holds enough of the
@@ -115,9 +133,8 @@ const rrfK = 60
 // they are fused (reciprocal rank fusion, which needs no common scale). A
 // result of more was not ranked by the store at all; it is taken to be
 // where the store would have put it by its fit: below each result that fits
-// better. So a note that answers comes
-// before results that answer less, and a result the store put first stays
-// ahead of a note that answers no better.
+// as well. So a note that answers comes before results that answer less, and
+// a result of the store's stays ahead of a note that answers no better.
 func mergeByFit(ft *fit, ranked, more []SearchResult) []SearchResult {
 	if len(more) == 0 {
 		return ranked
@@ -136,17 +153,19 @@ func mergeByFit(ft *fit, ranked, more []SearchResult) []SearchResult {
 	for _, r := range more {
 		cs = append(cs, &cand{r: r, fit: ft.best(r), at: -1})
 	}
-	// Of equal fit, what is on its way comes first, the newest first: it is
-	// the newer word on the matter. Else the store's order stays.
+	// By the weight of the words held. Of equal weight the store's results
+	// come first, in its order: it ranks by more than the words (meaning,
+	// links), and what is on its way is no better for being new. What is on
+	// its way then comes by BM25, the newest first.
 	order := slices.Clone(cs)
 	slices.SortStableFunc(order, func(a, b *cand) int {
 		if c := cmpFloat64(b.fit[0], a.fit[0]); c != 0 {
 			return c
 		}
-		if a.at < 0 && b.at < 0 {
-			return byNewest(a.r.Entry, b.r.Entry)
+		if c := cmp.Compare(b2i(b.at >= 0), b2i(a.at >= 0)); c != 0 || a.at >= 0 {
+			return c
 		}
-		return cmp.Compare(b2i(a.at >= 0), b2i(b.at >= 0))
+		return cmp.Or(cmpFloat64(b.fit[1], a.fit[1]), byNewest(a.r.Entry, b.r.Entry))
 	})
 	for i, c := range order {
 		c.byFit = i
@@ -156,10 +175,10 @@ func mergeByFit(ft *fit, ranked, more []SearchResult) []SearchResult {
 	}
 	for _, c := range cs {
 		at := c.at
-		if at < 0 { // as many places down as the store has results that fit better
+		if at < 0 { // below every result of the store's that fits as well
 			at = 0
 			for _, x := range cs[:len(ranked)] {
-				at += b2i(x.fit[0] > c.fit[0])
+				at += b2i(x.fit[0] >= c.fit[0])
 			}
 		}
 		c.scored = 1/float64(rrfK+at) + 1/float64(rrfK+c.byFit)

@@ -89,7 +89,8 @@ func TestTheFallbackAndWhatIsQueuedComeInOneOrder(t *testing.T) {
 	}
 	slices.Reverse(queued)
 	r.down(true)
-	oneOrder(t, append(queued, want...), func() []string {
+	// What is queued fits no better than what is stored: it comes after it.
+	oneOrder(t, append(want, queued...), func() []string {
 		res, err := r.m.SearchSemantic("Kestrel release", 20)
 		if err != nil {
 			t.Fatal(err)
@@ -111,7 +112,7 @@ func TestRemoteTiesMergedWithTheQueueComeInOneOrder(t *testing.T) {
 	first := r.save("one", "Kestrel release item one.").ID
 	r.clock.advance(time.Second)
 	second := r.save("two", "Kestrel release item two.").ID
-	want := append([]string{second, first}, stored...)
+	want := append(stored, second, first) // the queued fit no better: after the stored
 	for _, scopes := range []Scoping{ScopesOff, ScopesOn} {
 		r.m.scopes = scopes
 		oneOrder(t, want, func() []string { return ids(r.recall20("Kestrel release")) })
