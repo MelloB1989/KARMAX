@@ -226,6 +226,12 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 		m.log.Warn("memory: a write does not say where it came from; it is the operator's only",
 			zap.String("role", entry.Role), zap.String("category", entry.Category))
 	}
+	switch {
+	case LowPriority(ctx):
+		entry.Urgency = urgencyLow
+	case OwnToken(ctx):
+		entry.Urgency = urgencyNow // the operator's own, about a day long past too
+	}
 	if entry.ID == "" {
 		entry.ID = uuid.New().String()
 	}

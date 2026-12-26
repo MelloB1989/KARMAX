@@ -350,7 +350,8 @@ func cleanTag(t string) string {
 		}
 		n++
 	}
-	return strings.TrimSpace(b.String())
+	// The server folds a run of spaces into one.
+	return strings.Join(strings.Fields(b.String()), " ")
 }
 
 // unionTags folds incoming onto existing, both cleaned to the server's rules.
