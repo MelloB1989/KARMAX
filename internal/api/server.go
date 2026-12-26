@@ -1988,6 +1988,13 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 	// same way an inbound message's sender would.
 	if member := strings.TrimSpace(r.URL.Query().Get("as")); member != "" {
 		ctx = connectorkit.WithActor(ctx, member)
+	} else if s.ownToken(r) && ownTokenTools[tools.CanonicalName(name)] {
+		ctx = memory.WithOwnToken(ctx)
+	}
+	// A caller that sends in bulk (a clean-up, a backfill) says so, and what
+	// it changes in memory goes after what anyone asks for now.
+	if r.URL.Query().Get("priority") == "low" {
+		ctx = memory.WithLowPriority(ctx)
 	}
 
 	res, err := executeAgentTool(ctx, ag, name, input)
@@ -2000,6 +2007,17 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tool": name, "ok": true, "output": res.Output})
+}
+
+// ownTokenTools are the tools that do more for the operator's own token: they
+// may be told where a fact came from, and keep where a corrected one did. No
+// other is told of it, as some start a turn that would answer with it.
+var ownTokenTools = map[string]bool{tools.CanonicalName("memory.ingest"): true, tools.CanonicalName("memory.correct"): true}
+
+// ownToken reports a request that shows the operator's own token. With no token
+// configured everybody has every right, and nobody has shown whose they are.
+func (s *Server) ownToken(r *http.Request) bool {
+	return s.token != "" && scopeFromContext(r.Context()) == scopeFull
 }
 
 // handleTurnTool runs a tool granted to one running Claude Code turn.

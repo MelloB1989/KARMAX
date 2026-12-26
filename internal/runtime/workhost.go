@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -99,7 +100,8 @@ func (rt *KarmaxRuntime) operatorAccount(channel, id string) bool {
 }
 
 // approvalGap is why no message can prove to be the operator's, which a change
-// to the record of work needs; "" when one can.
+// to the record of work needs; "" when one can. It guards every
+// approval, so it holds on an install with no WhatsApp channel too.
 func (rt *KarmaxRuntime) approvalGap() string {
 	switch {
 	case os.Getenv("WHATSAPP_WEBHOOK_SECRET") == "":
@@ -110,6 +112,17 @@ func (rt *KarmaxRuntime) approvalGap() string {
 		return "WHATSAPP_OPERATOR_CHATS names no number of the operator's own"
 	}
 	return ""
+}
+
+// approvalTrouble is the approvalGap worth telling: "" on an install with no
+// WhatsApp channel, where no message is taken for an approval at all.
+func (rt *KarmaxRuntime) approvalTrouble() string {
+	if rt.cfg == nil || !slices.ContainsFunc(rt.cfg.Comms.Channels, func(ch config.ChannelConfig) bool {
+		return ch.Type == "whatsapp"
+	}) {
+		return ""
+	}
+	return rt.approvalGap()
 }
 
 // workAsks is how the operator is asked for what only they may change; nil
@@ -138,10 +151,10 @@ func (rt *KarmaxRuntime) startWork(ctx context.Context) {
 	if rt.api != nil {
 		rt.api.SetWork(svc)
 		rt.api.SetWorkAsk(asks.ask)
-		rt.api.SetWorkGap(asks.gap)
+		rt.api.SetWorkGap(rt.approvalTrouble)
 		rt.api.SetWorkWords(workWords(rt.store), workFilter)
 	}
-	if gap := asks.gap(); gap != "" {
+	if gap := rt.approvalTrouble(); gap != "" {
 		log.Warn("nobody can approve a change to the record of work: " + gap)
 	}
 	policy, unread := workPolicy(os.Getenv)

@@ -56,6 +56,10 @@ func (t *MemoryIngestTool) Manifest() tools.ToolManifest {
 				"importance": {"type": "string", "description": "Priority: 'critical', 'high', 'medium', 'low' (default 'medium'). Drives recall ranking and what survives forgetting."},
 				"pinned": {"type": "boolean", "description": "If true, this memory is never auto-forgotten and is always front-of-mind (use for core, enduring facts)."},
 				"occurred_at": {"type": "string", "description": "Optional: when what this memory is about happened, if not just now — a date (2026-03-02) or RFC 3339 time. Lets it be found later by when it happened."},
+				"date": {"type": "string", "description": "Optional: the date the fact is about, if not today: YYYY-MM-DD, or an RFC 3339 time. Use this or occurred_at, not both."},
+				"source_channel": {"type": "string", "description": "Only with the operator's own token, for a fact filed from an old record: the channel it came from, such as whatsapp, slack or claude-code. Never give it in a conversation; where a fact came from is known then."},
+				"source_chat": {"type": "string", "description": "With source_channel: the chat's id there, or the Claude session's."},
+				"source_dir": {"type": "string", "description": "With source_channel claude-code: the session's directory, which says whose work it was."},
 				"ttl_days": {"type": "integer", "description": "Optional: auto-expire this memory after N days (use for time-bound facts like a temporary plan or deadline)."},
 				"scope": {"type": "string", "enum": ["person", "org"], "description": "Who this fact belongs to. 'person' (the default) keeps it with whoever you are helping and nobody else can read it. Use 'org' ONLY for facts about the company itself — conventions, decisions, how things are done — which every agent and workflow should know. If in doubt, leave it: a company fact filed under a person is easy to move, a private remark filed for everyone is not."}
 			},
@@ -118,7 +122,11 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 	// Taken from the turn, never from a tool argument, so recall can be scoped.
 	// The member acted for is a tag only: over the API a caller can name one,
 	// so it must not reach the source.
-	src := memory.SourceFrom(ctx)
+	// Only the operator's own token may give one: see given.
+	src, about, err := t.given(ctx, input)
+	if err != nil {
+		return tools.ErrorResult(err), nil
+	}
 	person := src.Person
 	if member := connectorkit.ActorFrom(ctx); member != "" {
 		person = member
@@ -127,16 +135,6 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		if tag != "" {
 			tags = append(tags, tag)
 		}
-	}
-
-	// When it happened: the caller's word, else the triggering message's time.
-	occurredAt := src.At
-	if raw, _ := input["occurred_at"].(string); strings.TrimSpace(raw) != "" {
-		t, ok := memory.ParseWhen(raw, memory.OperatorLocation(), false)
-		if !ok {
-			return tools.ErrorResult(fmt.Errorf("occurred_at %q is not a date or RFC 3339 time", raw)), nil
-		}
-		occurredAt = t
 	}
 
 	// Which namespace this fact belongs in, decided before anything else: the
@@ -231,7 +229,8 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		Importance: importanceToInt(importance),
 		Pinned:     pinned,
 		ExpiresAt:  expiresAt,
-		OccurredAt: occurredAt,
+		OccurredAt: about.At, // the caller's word, else the triggering message's time
+		DayOnly:    about.Day,
 		Source:     src,
 	}
 

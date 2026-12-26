@@ -70,11 +70,11 @@ tree_search query limit
 tree_navigate node_id=checked
 memory.retrieve query agentic limit since until
 comms.escalate primary_channel_id=sends action risk floor
-memory.ingest content category tags importance pinned occurred_at ttl_days scope
+memory.ingest content category tags importance pinned occurred_at date source_channel=unbound source_chat=unbound source_dir=unbound ttl_days scope
 memory.forget id=unbound query
 whatsapp.read chat=checked limit list_chats
 karmax.capabilities section
-memory.correct id=unbound content
+memory.correct id=unbound content date
 app.push title body kind data priority urgent
 comms.send channel_id=sends target=sends to=sends content repeat repeat_reason
 tools.load names name

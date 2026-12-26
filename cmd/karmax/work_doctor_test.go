@@ -30,18 +30,38 @@ func TestDoctorSaysWhatIsWrongWithWorkItems(t *testing.T) {
 		t.Fatalf("switched off, and it said %q after %d calls", out, calls)
 	}
 	t.Setenv("KARMAX_WORK", "shadow")
-	for want, a := range map[string]map[string]any{
-		"OK (shadow)":     {"mode": "shadow", "pending": 3},
-		"OFF":             {"mode": "off"},
-		"has no secret":   {"mode": "shadow", "no_approvals": "the webhook has no secret"},
-		"disk full":       {"mode": "shadow", "degraded": true, "reason": "disk full"},
-		"7 rows wait":     {"mode": "shadow", "stuck_since": 1700000000, "pending": 7},
-		"too old":         {"mode": "shadow", "copy_waits": true},
-		"value too large": {"mode": "shadow", "quarantined": 1, "quarantine": []string{"value too large"}},
+	if answer = map[string]any{"mode": "off"}; !strings.Contains(doctor(), "OFF") {
+		t.Errorf("daemon off: %q", doctor())
+	}
+	// Each problem, and whether it fails the doctor in shadow and with the
+	// record on. In shadow an old GitLoom and nobody to approve lose nothing.
+	for _, c := range []struct {
+		says           string
+		problem        map[string]any
+		inShadow, inOn bool
+	}{
+		{"", map[string]any{"pending": 3}, false, false},
+		{"has no secret", map[string]any{"no_approvals": "the webhook has no secret"}, false, true},
+		{"too old", map[string]any{"copy_waits": true}, false, true},
+		{"karmax work install take", map[string]any{"other_install": "abc"}, true, true},
+		{"disk full", map[string]any{"degraded": true, "reason": "disk full"}, true, true},
+		{"7 rows wait", map[string]any{"stuck_since": 1700000000, "pending": 7}, true, true},
+		{"value too large", map[string]any{"quarantined": 1, "quarantine": []string{"value too large"}}, true, true},
 	} {
-		answer = a
-		if out := doctor(); !strings.Contains(out, want) || strings.Contains(want, "OK") != strings.Contains(out, "OK") {
-			t.Errorf("%v: %q", a, out)
+		for mode, fails := range map[string]bool{"shadow": c.inShadow, "on": c.inOn} {
+			t.Setenv("KARMAX_WORK", mode)
+			answer = map[string]any{"mode": mode}
+			for k, v := range c.problem {
+				answer[k] = v
+			}
+			out := doctor()
+			head := "Work items:  OK (" + mode + ")\n"
+			if fails {
+				head = "Work items:  FAIL (" + mode + ")\n"
+			}
+			if !strings.HasPrefix(out, head) || !strings.Contains(out, c.says) || strings.Count(out, "FAIL") != strings.Count(head, "FAIL") {
+				t.Errorf("%s, %v: %q", mode, c.problem, out)
+			}
 		}
 	}
 	srv.Close()

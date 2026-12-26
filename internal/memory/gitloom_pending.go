@@ -118,12 +118,20 @@ func (g *gitloomBackend) remember(m gitloom.NewMemory, occurred, sentAt time.Tim
 
 // asStored is a write as the store will give it back.
 func asStored(m gitloom.NewMemory, occurred, at time.Time) gitloom.StoredMemory {
-	return gitloom.StoredMemory{
+	out := gitloom.StoredMemory{
 		Path: m.Path, Content: m.Content, UserTags: m.Tags, Cues: m.Cues, Related: m.Related,
 		Confidence: m.Confidence, OccurredAt: occurred, UpdatedAt: at,
 		// The expiry it was written with, so a fold onto this copy keeps it.
 		ExpiresAt: ttlExpiry(m.TTL, at),
 	}
+	switch {
+	case occurred.IsZero():
+	case m.OccurredAt.IsZero():
+		out.OccurredSource = storesOwn
+	case isDay(m.OccurredAt):
+		out.OccurredPrecision = "day"
+	}
+	return out
 }
 
 // sectionHeaders are a document's "## " headers, trimmed.

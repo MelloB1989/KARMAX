@@ -24,21 +24,22 @@ func workDoctor(w io.Writer) {
 		fmt.Fprintln(w, "Work items:  OFF in the running daemon; restart it to apply KARMAX_WORK")
 		return
 	}
-	problems := workProblems(st.Status)
-	if st.NoApprovals != "" {
-		problems = append(problems, "nobody can approve a change to it: "+st.NoApprovals)
+	problems, notes := workProblems(st.Status, st.NoApprovals)
+	verdict := "OK"
+	if len(problems) > 0 {
+		verdict = "FAIL"
 	}
-	if len(problems) == 0 {
-		fmt.Fprintf(w, "Work items:  OK (%s)\n", st.Mode)
-		return
-	}
-	fmt.Fprintf(w, "Work items:  FAIL (%s)\n", st.Mode)
-	for _, p := range problems {
+	fmt.Fprintf(w, "Work items:  %s (%s)\n", verdict, st.Mode)
+	for _, p := range append(problems, notes...) {
 		fmt.Fprintln(w, "  - "+p)
 	}
 }
 
-func workProblems(st work.Status) (out []string) {
+// workProblems sorts what is wrong into problems, which lose or block
+// something in the mode that runs, and notes, which do not. In shadow nothing
+// waits for the record or for an approval, so an old GitLoom and an install
+// where nobody can approve a change are notes there.
+func workProblems(st work.Status, noApprovals string) (out, notes []string) {
 	if st.OtherInstall != "" {
 		out = append(out, fmt.Sprintf("another KARMAX keeps this record (install %s), so nothing is written here; to move it to this machine, stop the other one and run: karmax work install take", st.OtherInstall))
 	}
@@ -48,8 +49,20 @@ func workProblems(st work.Status) (out []string) {
 	if st.StuckSince > 0 {
 		out = append(out, fmt.Sprintf("nothing has reached GitLoom since %s, %d rows wait", workWhen(st.StuckSince), st.Pending))
 	}
+	shadow := st.Mode == work.Shadow
 	if st.CopyWaits {
-		out = append(out, "this GitLoom is too old to keep work items; update it")
+		if shadow {
+			notes = append(notes, "this GitLoom is too old to keep work items, so the record is kept here only and its copy waits; update GitLoom")
+		} else {
+			out = append(out, "this GitLoom is too old to keep work items; update it")
+		}
+	}
+	if noApprovals != "" {
+		if shadow {
+			notes = append(notes, "nobody could approve a change to it once it is on: "+noApprovals)
+		} else {
+			out = append(out, "nobody can approve a change to it: "+noApprovals)
+		}
 	}
 	if st.Quarantined > 0 {
 		out = append(out, fmt.Sprintf("GitLoom refused %d rows for good", st.Quarantined))
@@ -57,5 +70,5 @@ func workProblems(st work.Status) (out []string) {
 			out = append(out, "  "+q)
 		}
 	}
-	return out
+	return out, notes
 }

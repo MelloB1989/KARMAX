@@ -251,7 +251,9 @@ func (m *Manager) Update(ctx context.Context, handle, content string) (err error
 			if strings.HasPrefix(handle, outboxID) {
 				kind = rowFact
 			}
-			if _, err = out.queue(m.namespace, m.agentID, kind, path, edit(handle, content, src), was, nil); err == nil {
+			e := edit(handle, content, src, Date{})
+			e.Urgency = asked(ctx)
+			if _, err = out.queue(m.namespace, m.agentID, kind, path, e, was, nil); err == nil {
 				m.saidLeft(ctx, path)
 			}
 		}
@@ -260,7 +262,7 @@ func (m *Manager) Update(ctx context.Context, handle, content string) (err error
 		}
 	}
 	if remote != nil {
-		if err := remote.update(ctx, handle, content, src); err != nil {
+		if err := remote.editDoc(ctx, handle, rowWhole, edit(handle, content, src, Date{}), nil); err != nil {
 			return err
 		}
 	} else if err := m.db.UpdateMemoryEntry(handle, content); err != nil {
@@ -271,16 +273,21 @@ func (m *Manager) Update(ctx context.Context, handle, content string) (err error
 	return nil
 }
 
-// edit is the entry of the fact at a handle when only its words change.
-func edit(handle, content string, src Source) MemoryEntry {
-	now := time.Now()
-	return MemoryEntry{ID: handle, Role: roleEdit, Content: content, CreatedAt: now, OccurredAt: now, Source: src}
+// edit is the entry of the fact at a handle when only its words change, and
+// its date when one is given: without one it stays about what it was about.
+func edit(handle, content string, src Source, about Date) MemoryEntry {
+	return MemoryEntry{ID: handle, Role: roleEdit, Content: content, CreatedAt: time.Now(), OccurredAt: about.At, DayOnly: about.Day, Source: src}
 }
 
 // sourceOfEdit is where a reworded fact comes from: the fact it replaces and
-// whoever is changing it, for the narrower of their audiences.
+// whoever is changing it, for the narrower of their audiences. The operator who
+// tidies up with their own token says nothing new, so there it stays.
 func (m *Manager) sourceOfEdit(ctx context.Context, handle string) Source {
-	return Narrowest(m.SourceOfFacts([]string{handle}), SourceFrom(ctx))
+	of := m.SourceOfFacts([]string{handle})
+	if OwnToken(ctx) {
+		return of
+	}
+	return Narrowest(of, SourceFrom(ctx))
 }
 
 // ErrReplaced is a forget by a handle whose fact has just been replaced: what
@@ -323,6 +330,21 @@ func (m *Manager) wasReplaced(handle, says string) bool {
 	}
 	delete(m.replaced, file)
 	return true
+}
+
+// asTheNote gives a correction that waits in the outbox the note's end, tags
+// and date, as they are now: the note may end, or the store drop it, before
+// the correction goes, and the correction says the same note differently. A
+// note that ends while it waits is over, its correction with it.
+func asTheNote(ctx context.Context, remote *gitloomBackend, path string, e *MemoryEntry) {
+	doc, err := remote.known(ctx, path)
+	if err != nil || doc == nil {
+		return
+	}
+	if end := doc.ExpiresAt; endsExactly() && !staysFor(end) && !hasEnded(end) {
+		e.ExpiresAt = &end
+	}
+	e.Tags, e.NoteAt = userTags(doc), doc.OccurredAt
 }
 
 // mayForget is ErrReplaced when what a handle names was just replaced.
@@ -395,7 +417,15 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 // response to the operator fixing one detail. In that case the correction is
 // appended as a new section, which is how every other fact reaches the file and
 // what makes the newer statement win over the older one it contradicts.
+//
+// The note stays about the day it was about: see CorrectOn.
 func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced bool, err error) {
+	return m.CorrectOn(ctx, handle, content, Date{})
+}
+
+// CorrectOn is Correct for a note whose date was wrong too: about is the right
+// one. Its tags, its standing and where it came from stay in either case.
+func (m *Manager) CorrectOn(ctx context.Context, handle, content string, about Date) (replaced bool, err error) {
 	if IsHowtoPath(handle) {
 		return false, refusedHowto("a how-to changes only by being told again as one")
 	}
@@ -408,14 +438,20 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 	}
 	content = m.masked(content)
 	if f := m.facing(handle); f != nil {
+		if !about.At.IsZero() {
+			return false, fmt.Errorf("%w: %s is dated by when it was told", ErrNoDates, handle)
+		}
 		return true, m.correctFact(ctx, f, handle, content)
+	}
+	m.mu.Lock()
+	remote := m.remote
+	m.mu.Unlock()
+	if remote == nil && !about.At.IsZero() {
+		return false, fmt.Errorf("%w: only GitLoom has one", ErrNoDates)
 	}
 	src := m.sourceOfEdit(ctx, handle)
 	done := m.editing(ctx, handle, content, time.Now(), besideOthers, false)
 	defer func() { done(err) }()
-	m.mu.Lock()
-	remote := m.remote
-	m.mu.Unlock()
 	if remote == nil {
 		if err := m.db.UpdateMemoryEntry(handle, content); err != nil {
 			return true, err
@@ -424,27 +460,29 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 		m.factsLeft(handle)
 		return true, nil
 	}
-	if out := remote.queueing(); out != nil {
-		path, was, err := m.queuedTarget(ctx, remote, out, handle)
-		if err != nil {
-			return false, err
+	out := remote.queueing()
+	path, was, err := m.queuedTarget(ctx, remote, out, handle)
+	if err != nil {
+		return false, err
+	}
+	if IsHowtoPath(path) {
+		return false, refusedHowto("a how-to changes only by being told again as one")
+	}
+	e := edit(handle, content, src, about)
+	if path != "" && out != nil {
+		asTheNote(ctx, remote, path, &e)
+		e.Urgency = asked(ctx)
+		var hist *store.MemoryHistoryRow
+		if len(was) > 1 {
+			was = nil // several facts: added beside them
+		} else if factHash(was[0]) != factHash(content) {
+			hist = historyRow(m.namespace, path, plainFacts(was)[0], content, WhyCorrected, src)
 		}
-		if IsHowtoPath(path) {
-			return false, refusedHowto("a how-to changes only by being told again as one")
+		_, err := out.queue(m.namespace, m.agentID, rowFact, path, e, was, hist)
+		if err == nil {
+			m.saidLeft(ctx, path)
 		}
-		if path != "" {
-			var hist *store.MemoryHistoryRow
-			if len(was) > 1 {
-				was = nil // several facts: added beside them
-			} else {
-				hist = historyRow(m.namespace, path, was[0], content, WhyCorrected, src)
-			}
-			_, err := out.queue(m.namespace, m.agentID, rowFact, path, edit(handle, content, src), was, hist)
-			if err == nil {
-				m.saidLeft(ctx, path)
-			}
-			return len(was) > 0, err
-		}
+		return len(was) > 0, err
 	}
 	defer func() {
 		if err == nil {
@@ -452,28 +490,28 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 			m.factsLeft(handle)
 		}
 	}()
-
-	// One fact inside a document: the corrected statement joins the document
-	// and the old section leaves it. Writing the correction AT the section
-	// handle would name a file "x.md#slug", which the store refuses.
-	if file, _, ok := splitSectionPath(handle); ok {
-		if err := remote.append(ctx, file, content, src); err != nil {
-			return false, err
+	file, _, section := splitSectionPath(handle)
+	if path != "" && !(section && len(was) > 1) {
+		if len(was) > 1 {
+			was = nil
 		}
-		if err := remote.forget(ctx, handle); err != nil && !errors.Is(err, ErrNotStored) {
-			return false, fmt.Errorf("memory: the correction was added to %s but the old fact is still there: %w", file, err)
-		}
-		return true, nil
+		return len(was) > 0, remote.editDoc(ctx, path, rowFact, e, was)
 	}
 
-	stored, err := remote.load(ctx, handle)
-	if err != nil {
+	// One fact inside a document, which its words do not find alone there: the
+	// corrected statement joins the document and the old section leaves it.
+	// Writing the correction AT the section handle would name a file
+	// "x.md#slug", which the store refuses.
+	if !section {
+		return false, fmt.Errorf("%w: %s", ErrNotStored, handle)
+	}
+	if err := remote.editDoc(ctx, file, rowFact, e, nil); err != nil {
 		return false, err
 	}
-	if stored == nil || CountFacts(stored.Content) <= 1 {
-		return true, remote.update(ctx, handle, content, src)
+	if err := remote.forget(ctx, handle); err != nil && !errors.Is(err, ErrNotStored) {
+		return false, fmt.Errorf("memory: the correction was added to %s but the old fact is still there: %w", file, err)
 	}
-	return false, remote.append(ctx, handle, content, src)
+	return true, nil
 }
 
 // CountFacts reports how many separate facts a memory's markdown holds.
@@ -614,6 +652,17 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 	if !ok {
 		return nil, nil
 	}
+	if file, _, section := strings.Cut(path, "#"); section && m.Title != "" {
+		// The store answers a section without its header, which is what a
+		// queued removal of one section names it by.
+		if out := g.outboxed(); out != nil {
+			named := factsNamed(out.removed(g.local, file))
+			fs := splitFacts(content)
+			if len(fs) > 0 && !slices.ContainsFunc(fs, func(f docFact) bool { return !named(docFact{m.Title, f.text()}) }) {
+				return nil, nil
+			}
+		}
+	}
 
 	return &MemoryEntry{
 		ID: m.Path, Namespace: g.cfg.Namespace, Role: RoleGitLoom,
@@ -624,68 +673,6 @@ func (g *gitloomBackend) load(ctx context.Context, path string) (*MemoryEntry, e
 		CreatedAt: firstTime(stamp(m.UpdatedAt, m.Updated), stamp(m.CreatedAt, m.Created)), OccurredAt: m.OccurredAt,
 		ends: m.ExpiresAt,
 	}, nil
-}
-
-// append adds a correction to a memory as a new section, keeping the rest.
-func (g *gitloomBackend) append(ctx context.Context, path, content string, src Source) error {
-	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
-	defer cancel()
-
-	defer g.lockPath(path)()
-	existing, err := g.current(cctx, path)
-	if err != nil {
-		g.setHealth(false, err)
-		return err
-	}
-	if existing == nil || strings.TrimSpace(existing.Content) == "" {
-		return fmt.Errorf("gitloom: %s read back empty; refusing to overwrite what is there", path)
-	}
-	now := time.Now()
-	merged := AppendSection(existing.Content, gitloom.NewMemory{Path: path, Content: content}, now, g.loc)
-	if sameText(merged.Content, existing.Content) {
-		// It already says so; rewriting it would only redate it.
-		g.skipped(path)
-		return nil
-	}
-	merged.Tags = settleAudience(unionTags(userTags(existing), nil), existing, src)
-	merged.Cues = unionStrings(existing.Cues, merged.Cues, 5)
-	merged.Related = unionStrings(existing.Related, merged.Related, 32)
-	merged.Confidence = existing.Confidence
-	keepExpiry(&merged, existing)
-	occurred := laterOf(existing.OccurredAt, now)
-	merged.OccurredAt = gitloom.At(occurred)
-	return g.put(cctx, merged, occurred)
-}
-
-// update rewrites one memory's text, keeping its metadata.
-func (g *gitloomBackend) update(ctx context.Context, path, content string, src Source) error {
-	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
-	defer cancel()
-
-	defer g.lockPath(path)()
-	existing, err := g.current(cctx, path)
-	if err != nil {
-		g.setHealth(false, err)
-		return err
-	}
-	if existing != nil && sameText(existing.Content, content) {
-		// The metadata is carried over unchanged, so the same text is no change.
-		g.skipped(path)
-		return nil
-	}
-	m := gitloom.NewMemory{Path: path, Content: content}
-	if existing != nil {
-		m.Tags, m.Cues, m.Related = settleAudience(userTags(existing), existing, src), existing.Cues, existing.Related
-		m.Confidence = existing.Confidence
-		if !existing.OccurredAt.IsZero() {
-			m.OccurredAt = gitloom.At(existing.OccurredAt)
-		}
-	}
-	var occurred time.Time
-	if existing != nil {
-		occurred = existing.OccurredAt
-	}
-	return g.put(cctx, m, occurred)
 }
 
 // fromStored converts local rows to the shared entry shape.

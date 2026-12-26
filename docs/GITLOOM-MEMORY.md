@@ -164,6 +164,10 @@ what is written is kept to what changes something.
   written or forgotten and the store has not yet caught up with. A fold that
   adds no fact never redates the document (`occurred_at` stays the date of
   its newest fact) and never lowers its confidence.
+- **Saying it better is not news.** `memory.correct`, and a fact forgotten out
+  of a document, leave its `occurred_at` as it was, with how exactly and from
+  where the store knows it, unless the call gives a `date` because the date
+  itself was wrong. A corrected section keeps the day in its header.
 - **What KARMAX just wrote or forgot is trusted until the store shows it.**
   Ingest takes about two minutes, and the store's readers serve snapshots of
   different ages. So KARMAX folds onto its own copy of a document until a read

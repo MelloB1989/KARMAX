@@ -21,6 +21,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/comms/webhookchat"
 	"github.com/MelloB1989/karmax/internal/comms/whatsapp"
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -722,6 +723,8 @@ func TestNoWebhookChannelApproves(t *testing.T) {
 func TestAnInstallWithoutProofSaysSo(t *testing.T) {
 	for env, want := range map[string]string{"WHATSAPP_WEBHOOK_SECRET": "WHATSAPP_WEBHOOK_SECRET", "WHATSAPP_OPERATOR_CHATS": "WHATSAPP_OPERATOR_CHATS"} {
 		a := newAsks(t, "shadow")
+		whatsApp := []config.ChannelConfig{{ID: "wa", Type: "whatsapp"}}
+		a.rt.cfg.Comms.Channels = whatsApp
 		id := a.askMap()
 		t.Setenv(env, "")
 		t.Setenv("WHATSAPP_TARGET", "")
@@ -743,6 +746,7 @@ func TestAnInstallWithoutProofSaysSo(t *testing.T) {
 		}
 		logged, seen := observer.New(zap.WarnLevel)
 		rt := workRuntime(t)
+		rt.cfg.Comms.Channels = whatsApp
 		rt.log = zap.New(logged)
 		ctx, cancel := context.WithCancel(t.Context())
 		rt.startWork(ctx)

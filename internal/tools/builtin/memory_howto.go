@@ -57,7 +57,10 @@ func (t *MemoryIngestTool) howto(ctx context.Context, input map[string]any) (too
 	if mgr == nil {
 		mgr = t.MemoryMgr
 	}
-	src := memory.SourceFrom(ctx)
+	src, about, err := t.given(ctx, input)
+	if err != nil {
+		return tools.ErrorResult(err), nil
+	}
 	var tags []string
 	for _, tag := range append(strings.Split(str("tags"), ","), memory.PersonTag(src.Person), memory.ChatTag(src.Chat)) {
 		if tag = strings.TrimSpace(tag); tag != "" {
@@ -69,7 +72,7 @@ func (t *MemoryIngestTool) howto(ctx context.Context, input map[string]any) (too
 		importance = "medium"
 	}
 	saved, err := mgr.SaveHowto(ctx, h, memory.MemoryEntry{AgentID: t.AgentID, Role: "system", Tags: tags,
-		Importance: importanceToInt(importance), OccurredAt: src.At, Source: src})
+		Importance: importanceToInt(importance), OccurredAt: about.At, DayOnly: about.Day, Source: src})
 	var refused *memory.HowtoError
 	switch {
 	case errors.As(err, &refused):

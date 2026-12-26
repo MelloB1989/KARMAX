@@ -156,11 +156,14 @@ func (g *gitloomBackend) ensureNamespace(ctx context.Context) error {
 type datedMemory struct {
 	m        gitloom.NewMemory
 	occurred time.Time
+	// exact has its end kept although endsExactly is off: it was edited, and
+	// may be about a day long before the one its TTL is given from.
+	exact bool
 }
 
 // put writes a formed memory, creating the namespace first.
 func (g *gitloomBackend) put(ctx context.Context, m gitloom.NewMemory, occurred time.Time) error {
-	return g.putAll(ctx, []datedMemory{{m, occurred}})
+	return g.putAll(ctx, []datedMemory{{m: m, occurred: occurred}})
 }
 
 // putAll writes formed memories in one request, creating the namespace first.
@@ -173,7 +176,7 @@ func (g *gitloomBackend) putAll(ctx context.Context, docs []datedMemory) error {
 	sent, docs := make([]gitloom.NewMemory, len(docs)), slices.Clone(docs)
 	for i, d := range docs {
 		sent[i] = d.m
-		if endsExactly() {
+		if endsExactly() || d.exact {
 			docs[i].occurred = endAsTold(&sent[i], d.occurred, sentAt)
 		}
 	}
@@ -425,11 +428,14 @@ func foldOnto(existing *gitloom.StoredMemory, m gitloom.NewMemory, at time.Time,
 		}
 		return m, at, true
 	}
-	if endsExactly() && m.TTL != "" && endStands(existing.ExpiresAt, existing.OccurredAt, ttlExpiry(m.TTL, time.Now()), at) {
+	body := strings.TrimSpace(m.Content)
+	if end := ttlExpiry(m.TTL, wallNow()); endsExactly() && m.TTL != "" && endStands(existing.ExpiresAt, existing.OccurredAt, end, at) &&
+		// What is new here is no older telling of what the document says, and
+		// must not be over before it was told to.
+		(len(was) > 0 || !end.After(existing.ExpiresAt) || saidWithin(existing.Content, body, src)) {
 		m.TTL = ""
 	}
-	body := strings.TrimSpace(m.Content)
-	if endsExactly() && m.TTL != "" && endsSooner(existing.Content, existing.ExpiresAt, ttlExpiry(m.TTL, time.Now()), append(textsOf(body), was...)) {
+	if endsExactly() && m.TTL != "" && endsSooner(existing.Content, existing.ExpiresAt, ttlExpiry(m.TTL, wallNow()), append(textsOf(body), was...)) {
 		m.TTL = ""
 	}
 	ownTTL := m.TTL
@@ -466,7 +472,11 @@ func foldOnto(existing *gitloom.StoredMemory, m gitloom.NewMemory, at time.Time,
 	}
 	// The file is dated by its newest fact.
 	latest := laterOf(existing.OccurredAt, at)
-	if !latest.IsZero() {
+	switch {
+	case latest.IsZero():
+	case latest.Equal(at) && !m.OccurredAt.IsZero():
+		merged.OccurredAt = m.OccurredAt // it may be a day
+	default:
 		merged.OccurredAt = gitloom.At(latest)
 	}
 	return merged, latest, true
@@ -537,8 +547,11 @@ func endsExactly() bool {
 	return on || CaptureFromEnv() || FactsFromEnv() != FactsOff
 }
 
+// wallNow is the time that ends are counted by; a test may have another.
+var wallNow = time.Now
+
 // hasEnded reports an end that is past, where ends are exact.
-func hasEnded(end time.Time) bool { return !end.IsZero() && endsExactly() && !end.After(time.Now()) }
+func hasEnded(end time.Time) bool { return !end.IsZero() && endsExactly() && !end.After(wallNow()) }
 
 func (e MemoryEntry) over() bool { return e.ExpiresAt != nil && hasEnded(*e.ExpiresAt) }
 
@@ -568,14 +581,14 @@ func endsSooner(doc string, has, end time.Time, texts []string) bool {
 }
 
 // staysFor reports an end that forGood gave: too far off to be one.
-func staysFor(end time.Time) bool { return end.IsZero() || time.Until(end) > 50*365*24*time.Hour }
+func staysFor(end time.Time) bool { return end.IsZero() || end.Sub(wallNow()) > 50*365*24*time.Hour }
 
 // sameEnd reports a TTL that would end a memory when it ends already.
 func sameEnd(ttl string, expires time.Time) bool {
 	if !endsExactly() {
 		return ttl == ttlLeft(expires)
 	}
-	return oneEnd(expires, ttlExpiry(ttl, time.Now()))
+	return oneEnd(expires, ttlExpiry(ttl, wallNow()))
 }
 
 // ttlLeft restates an expiry as a TTL: the whole days left, rounded up, and
@@ -585,7 +598,7 @@ func ttlLeft(expires time.Time) string {
 	if expires.IsZero() {
 		return ""
 	}
-	left := time.Until(expires)
+	left := expires.Sub(wallNow())
 	if endsExactly() {
 		return ttlOf(left)
 	}
@@ -608,10 +621,11 @@ func ttlOf(d time.Duration) string {
 // endAsTold makes a memory end when it was told to. The store counts a TTL from
 // the day the memory is about, and only without one from now. A day that is not
 // before the end is wrong, and counts as now: the memory would outlive its end.
-// It returns the day.
+// It returns the day. A memory without one that has an occurred is about the day
+// the store has for it.
 func endAsTold(m *gitloom.NewMemory, occurred, now time.Time) time.Time {
 	end := ttlExpiry(m.TTL, now)
-	if end.IsZero() || m.OccurredAt.IsZero() || occurred.IsZero() {
+	if end.IsZero() || occurred.IsZero() {
 		return occurred
 	}
 	if !occurred.Before(end) {

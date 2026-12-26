@@ -225,6 +225,7 @@ func newMemoryCmd() *cobra.Command {
 	var category, importance, tags string
 	var pinned bool
 	var ttlDays int
+	var date, channel, chat, dir string
 	add := &cobra.Command{
 		Use:   "add <fact...>",
 		Short: "Save a durable fact to long-term memory (deduplicated)",
@@ -244,6 +245,11 @@ func newMemoryCmd() *cobra.Command {
 			if ttlDays > 0 {
 				input["ttl_days"] = ttlDays
 			}
+			for name, v := range map[string]string{"date": date, "source_channel": channel, "source_chat": chat, "source_dir": dir} {
+				if v != "" {
+					input[name] = v
+				}
+			}
 			return callTool("memory.ingest", input, time.Minute)
 		},
 	}
@@ -252,6 +258,10 @@ func newMemoryCmd() *cobra.Command {
 	add.Flags().StringVar(&tags, "tags", "", "comma-separated tags")
 	add.Flags().BoolVar(&pinned, "pinned", false, "never auto-forget this fact")
 	add.Flags().IntVar(&ttlDays, "ttl-days", 0, "auto-expire after N days")
+	add.Flags().StringVar(&date, "date", "", "the date the fact is about, YYYY-MM-DD or RFC 3339 (default today)")
+	add.Flags().StringVar(&channel, "source-channel", "", "the channel the fact came from, such as whatsapp or claude-code (your own token only)")
+	add.Flags().StringVar(&chat, "source-chat", "", "the chat's id there, or the Claude session's (your own token only)")
+	add.Flags().StringVar(&dir, "source-dir", "", "the directory of a claude-code session (your own token only)")
 	cmd.AddCommand(add, memoryMarksCmd(), memoryHowtosCmd())
 
 	// --ids shows each hit's id, which is what memory.correct and memory.forget

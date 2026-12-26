@@ -442,6 +442,9 @@ func sectionHeader(body string, at time.Time, loc *time.Location) string {
 		if loc == nil {
 			loc = time.UTC
 		}
+		if at.Equal(noon(at)) {
+			loc = time.UTC // a day, which is the same everywhere
+		}
 		date = at.In(loc).Format("2006-01-02") + " — "
 	}
 	title := body
@@ -490,6 +493,9 @@ func ToGitLoom(e MemoryEntry, path string, related []string) gitloom.NewMemory {
 		// When the memory is ABOUT. Without it a migration stamps six months
 		// of history with today and every recency judgement is wrong.
 		m.OccurredAt = gitloom.At(at)
+		if e.DayOnly && at.Equal(e.OccurredAt) {
+			m.OccurredAt = gitloom.Day(at.UTC().Date())
+		}
 	}
 	// Only incidents can expire, and only they should: a task from March is
 	// noise by August, while a fact about a person is not.
