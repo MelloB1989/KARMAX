@@ -255,15 +255,6 @@ func (o *outbox) queue(namespace, agentID, kind, path string, e MemoryEntry, was
 }
 
 func (o *outbox) queueWith(namespace, agentID, kind, path string, e MemoryEntry, was []string, hist *store.MemoryHistoryRow, with *store.NoteChange) (string, error) {
-	// A write for a document that was moved goes where it went.
-	if to, err := o.db.MovedMemoryPath(path); err != nil {
-		o.log.Warn("memory: could not read where a document was moved", zap.String("path", path), zap.Error(err))
-	} else if to != path {
-		if e.ID == path {
-			e.ID = to
-		}
-		path = to
-	}
 	r, moot, err := o.row(namespace, agentID, kind, path, e, was)
 	if err != nil {
 		return "", err
@@ -280,6 +271,11 @@ func (o *outbox) queueWith(namespace, agentID, kind, path string, e MemoryEntry,
 		return "", err
 	}
 	o.add(later, moot)
+	if len(was) > 0 && later.adds() {
+		if err := o.db.FollowMovedFacts(path, factHashes(was), factHashes(later.added())); err != nil {
+			o.log.Warn("memory: an old handle of a moved fact does not follow its correction", zap.Error(err))
+		}
+	}
 	if len(moot) > 0 && later.adds() {
 		if err := o.waitFor(namespace, moot, r.ID); err != nil {
 			o.log.Warn("memory: a removal may not wait for what now takes its place", zap.Error(err))
@@ -787,6 +783,7 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 			merged, occurred, _ := foldOnto(doc, m, at, loc, r.was, r.entry.Source)
 			got = asStored(merged, occurred, wallNow())
 		}
+		got.Content = withMeta(got.Content, r.entry.Meta, r.body(), at, loc)
 		doc = &got
 	}
 	if doc == nil {
@@ -1421,7 +1418,18 @@ func (o *outbox) outdate(r *row) error {
 	if r.Priority >= 2 {
 		urgency = urgencyLow
 	}
-	if _, err := o.queue(r.Namespace, r.AgentID, rowFact, r.entry.Supersedes, MemoryEntry{ID: r.entry.Supersedes, Urgency: urgency}, []string{r.entry.Outdates}, hist); err != nil {
+	// What it outdates may have moved since this was queued.
+	at := r.entry.Supersedes
+	if to, err := o.db.MovedMemoryPath(at); err != nil {
+		return ofDB{err}
+	} else if to != at {
+		if went, err := o.db.MovedFacts(at); err != nil {
+			return ofDB{err}
+		} else if went[factHash(r.entry.Outdates)] {
+			at = to
+		}
+	}
+	if _, err := o.queue(r.Namespace, r.AgentID, rowFact, at, MemoryEntry{ID: at, Urgency: urgency}, []string{r.entry.Outdates}, hist); err != nil {
 		return ofDB{err}
 	}
 	r.entry.Supersedes, r.entry.Outdates = "", ""
@@ -1962,7 +1970,7 @@ func queuedEntries(rows []row) []MemoryEntry {
 		if h := r.Path + factHash(r.body()); r.adds() && !gone[h] {
 			gone[h] = true
 			e := r.entry
-			e.ID, e.Role, e.Content, e.CreatedAt = r.ID, RoleGitLoom, r.body(), time.UnixMilli(r.CreatedAt)
+			e.ID, e.Role, e.Content, e.CreatedAt, e.path = r.ID, RoleGitLoom, r.body(), time.UnixMilli(r.CreatedAt), r.Path
 			if r.Kind == rowAnswer {
 				e.ID = r.Path
 			}
@@ -2017,6 +2025,9 @@ func (m *Manager) forgetQueued(ctx context.Context, g *gitloomBackend, out *outb
 		return err != nil, err
 	}
 	e := MemoryEntry{ID: handle, Urgency: asked(ctx), After: waitingFor(ctx)}
+	if isOld(handle, path) {
+		e.ID = path
+	}
 	if e.After != "" {
 		by, ok, err := out.byID(e.After)
 		if err != nil {
@@ -2061,6 +2072,9 @@ func (m *Manager) queuedTarget(ctx context.Context, g *gitloomBackend, out *outb
 	}
 	if strings.HasPrefix(handle, outboxID) {
 		return "", nil, fmt.Errorf("%w: %s", ErrNotStored, handle)
+	}
+	if path, was, moved, err := m.oldTarget(ctx, g, handle); err != nil || moved {
+		return path, was, err
 	}
 	e, err := g.load(ctx, handle)
 	if err != nil {

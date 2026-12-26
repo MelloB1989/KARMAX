@@ -42,6 +42,7 @@ var unmarkedReads = map[string]string{
 	"Manager.SaveHowto":           "what became of a write",
 	"Manager.HeldHowtos":          "what waits for the operator's yes and is no memory yet, word for word",
 	"Manager.Move":                "the operator's own command (karmax memory people move): it moves facts word for word, and hands back the facts it moved for the undo file",
+	"Manager.Holds":               "the same command: the facts a Move would take, word for word, for the undo file written before it",
 	"Manager.HowtoNote":           "a how-to has no marks: a changed step takes the old one's place (TestAReplacedStepIsNotShown), and what only a fact contradicts is shown under a line that says to check it (TestAFactDoesNotMarkAHowto)",
 	"Manager.ShowHowto":           "the same document for the operator, who asked for it by its name; without that line",
 	"Manager.Export":              "a copy of the local rows for the operator, word for word",
@@ -388,5 +389,53 @@ func TestAFactDoesNotMarkAHowto(t *testing.T) {
 	}
 	if note := b.m.HowtoNote(context.Background(), "read: "+kiteAsk, TheOperator); !strings.Contains(note, onAlder) || !strings.Contains(note, "check it still fits") {
 		t.Errorf("noted as %q", note)
+	}
+}
+
+// rules.md read by the person it is about, by every way but PersonPages, with
+// scopes as they are live.
+func TestR10RulesInShadowScopes(t *testing.T) {
+	r := newPeopleRig(t, PeopleDirsOn)
+	r.f.UseScopes(ScopesShadow)
+	r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
+	rule := about("Omar Haddad", "Never promise Omar Haddad a date without asking first.")
+	rule.Part = KindRule
+	at := r.save(rule)
+	h := "15550001111@s.whatsapp.net"
+	omar := ChatSource("whatsapp", "", h, h, "m9", time.Now()).Asker()
+	if e, _ := r.m.As(omar).Load(context.Background(), at); e != nil {
+		t.Fatalf("the person reads %s", at)
+	}
+}
+
+// A rule of the operator's is in no list, search or history of another's.
+func TestRulesAreTheOperatorsOnEveryRead(t *testing.T) {
+	r := newPeopleRig(t, PeopleDirsOn)
+	r.f.UseScopes(ScopesShadow)
+	r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
+	rule := about("Omar Haddad", "Never promise Omar Haddad a date without asking first.")
+	rule.Part = KindRule
+	at := r.save(rule)
+	h := "15550001111@s.whatsapp.net"
+	ctx, omar := context.Background(), r.m.As(ChatSource("whatsapp", "", h, h, "m9", time.Now()).Asker())
+	q := Query{Text: "promise Omar Haddad a date", TopK: 5}
+	if got, err := r.m.As(TheOperator).Search(ctx, q); err != nil || len(got) == 0 {
+		t.Fatalf("the operator finds %v %v", got, err)
+	}
+	for what, read := range map[string]func() (int, error){
+		"search": func() (int, error) { got, err := omar.Search(ctx, q); return len(got), err },
+		"exact":  func() (int, error) { q := q; q.Exact = true; got, err := omar.Search(ctx, q); return len(got), err },
+		"recent": func() (int, error) { got, err := omar.Recent(ctx, 10); return len(got), err },
+		"survey": func() (int, error) { got, err := omar.Survey(ctx, 10); return len(got), err },
+	} {
+		if n, err := read(); err != nil || n != 0 {
+			t.Errorf("%s: %d results, %v", what, n, err)
+		}
+	}
+	if _, err := omar.History(at); !errors.Is(err, ErrOperatorsOnly) {
+		t.Errorf("history: %v", err)
+	}
+	if _, err := omar.Ask(ctx, "what about Omar Haddad?", 3); !errors.Is(err, ErrNoAgent) {
+		t.Errorf("ask: %v", err)
 	}
 }

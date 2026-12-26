@@ -85,6 +85,27 @@ func WithoutFactMeta(text string) string {
 	return strings.Join(slices.DeleteFunc(lines, isFactMeta), "\n")
 }
 
+// withMeta is doc with GitLoom's metadata line on the section that says body,
+// which gets a header if it has none: the line stands under one.
+func withMeta(doc, meta, body string, at time.Time, loc *time.Location) string {
+	if meta == "" {
+		return doc
+	}
+	facts := splitFacts(doc)
+	for i, f := range facts {
+		if f.meta != "" || factHash(f.text()) != factHash(body) {
+			continue
+		}
+		if f.header == "" {
+			f.header = sectionHeader(f.body, at, loc)
+		}
+		f.meta = meta
+		facts[i] = f
+		return joinFacts(facts)
+	}
+	return doc
+}
+
 func (f docFact) text() string {
 	if f.body == "" {
 		return f.header
@@ -484,12 +505,16 @@ func (m *Manager) SourceOfFacts(handles []string) Source {
 	if len(handles) == 0 && len(of) > 0 {
 		return Narrowest(of...)
 	}
-	known, err := m.factSources(handles)
+	places := make([]string, len(handles))
+	for i, h := range handles {
+		places[i] = m.placeOf(context.Background(), h)
+	}
+	known, err := m.factSources(places)
 	if err != nil || len(handles) == 0 {
 		return unknown
 	}
-	for _, h := range handles {
-		if known[docKey(m.namespace, h)] == nil {
+	for i, h := range handles {
+		if known[docKey(m.namespace, places[i])] == nil {
 			return unknown
 		}
 		e, err := m.load(context.Background(), h)
@@ -497,7 +522,7 @@ func (m *Manager) SourceOfFacts(handles []string) Source {
 			return unknown
 		}
 		for _, f := range splitFacts(e.Content) {
-			got := known[docKey(m.namespace, h)][factHash(f.text())]
+			got := known[docKey(m.namespace, places[i])][factHash(f.text())]
 			if len(got) == 0 {
 				return unknown
 			}

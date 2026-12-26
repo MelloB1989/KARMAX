@@ -378,6 +378,9 @@ func (mg *Merger) replacing() replacer {
 // the person's folder when they were all in one.
 func (mg *Merger) canonical(c cluster, src memory.Source, ids []string) memory.MemoryEntry {
 	person, part := kindFile(ids)
+	if _, p := kindFile(c.ids); p == memory.PartRules {
+		part = p // a rule that could not be removed is still in its words
+	}
 	tag := subjectTag(c.subject)
 	if person != "" {
 		tag = memory.PersonTag(person)
@@ -592,7 +595,7 @@ func folderOf(path string) (string, bool) {
 
 // kindFile is where a merged fact of a person's folder goes: the person, and
 // the part most of what it replaces was filed in; an even split is facts, the
-// folder's default. Empty when the originals were not all in one folder.
+// folder's default, and with a rule of the operator's in it, it is a rule. Empty when the originals were not all in one folder.
 func kindFile(ids []string) (person, part string) {
 	counts := map[string]int{}
 	for _, id := range ids {
@@ -602,6 +605,9 @@ func kindFile(ids []string) (person, part string) {
 		}
 		person = slug
 		counts[p]++
+	}
+	if counts[memory.PartRules] > 0 {
+		return person, memory.PartRules // others read every other file
 	}
 	best, tie := "", false
 	for p, n := range counts {

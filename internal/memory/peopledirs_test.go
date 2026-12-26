@@ -385,3 +385,47 @@ func TestALogPathHoldsNoNumber(t *testing.T) {
 		}
 	}
 }
+
+// A person registered by a first name only must not collect the notes about
+// everybody else of that first name.
+func TestR10ABareFirstNameInTheDirectory(t *testing.T) {
+	r := newPeopleRig(t, PeopleDirsOn)
+	r.person("haddad", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
+	r.person("short", "Omar", nil, "whatsapp:15550003333@s.whatsapp.net")
+	if got := r.save(about("Omar", "Omar heads delivery at Fabrikam.")); strings.HasPrefix(got, "facts/people/omar/") {
+		t.Fatalf("a bare first name two people have was filed at %s", got)
+	}
+}
+
+// A note without a subject, told by one person about another.
+func TestR10ANoteWithoutASubjectIsNotTheSenders(t *testing.T) {
+	r := newPeopleRig(t, PeopleDirsOn)
+	r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
+	r.person("priya", "Priya Raman", nil, "whatsapp:15550002222@s.whatsapp.net")
+	e := fromChat(MemoryEntry{Content: "Priya Raman leaves Contoso in June.", Category: "relationship", Importance: 2}, "whatsapp", "15550001111@s.whatsapp.net")
+	if got := r.save(e); strings.HasPrefix(got, "facts/people/omar-haddad/") {
+		t.Fatalf("a note about Priya was filed at %s", got)
+	}
+}
+
+// What a text without a subject is about, when Omar Haddad says it.
+func TestWhoATextIsAbout(t *testing.T) {
+	r := newPeopleRig(t, PeopleDirsOn)
+	omar := r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
+	r.person("priya", "Priya Raman", nil, "whatsapp:15550002222@s.whatsapp.net")
+	p := r.m.peopleDirs()
+	for text, another := range map[string]bool{
+		"Prefers calls after 10.":                false,
+		"He is on leave until Monday.":           false,
+		"Omar Haddad told Priya Raman about it.": false,
+		"Omar is on leave.":                      false,
+		"Priya is on leave.":                     true,
+		"Zoya is on leave.":                      true,
+		"Omar Siddiqui joined Contoso.":          true,
+		"The office is closed on Friday.":        false,
+	} {
+		if got := p.aboutAnother(text, omar); got != another {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+}

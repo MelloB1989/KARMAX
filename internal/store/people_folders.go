@@ -362,6 +362,64 @@ ON CONFLICT(old_path) DO UPDATE SET new_path = excluded.new_path, moved_at = exc
 	return err
 }
 
+// RecordMovedFacts keeps which facts, by hash, move from an old path to a new
+// one: what the old path stands for once it is an alias.
+func (s *Store) RecordMovedFacts(from, to string, facts []string) error {
+	if err := s.ensurePeople(); err != nil {
+		return err
+	}
+	return s.inTx(func(q workQuerier) error {
+		for _, f := range facts {
+			if _, err := q.Exec(`INSERT INTO memory_moved_facts (old_path, fact, new_path) VALUES (?, ?, ?)
+ON CONFLICT(old_path, fact) DO UPDATE SET new_path = excluded.new_path`, from, f, to); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// MovedFacts are the facts, by hash, that an old path (a document's, or a
+// section's) stands for after its move: a section of a document moved whole
+// stands for no more than the document does.
+func (s *Store) MovedFacts(path string) (map[string]bool, error) {
+	file, _, _ := strings.Cut(path, "#")
+	out := map[string]bool{}
+	for _, at := range []string{path, file} {
+		got, err := s.strings(`SELECT fact FROM memory_moved_facts WHERE old_path = ?`, at)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range got {
+			out[f] = true
+		}
+		if len(out) > 0 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// FollowMovedFacts has the old paths that stood for a fact of a document
+// stand for what took its place there.
+func (s *Store) FollowMovedFacts(path string, was, now []string) error {
+	if err := s.ensurePeople(); err != nil {
+		return err
+	}
+	return s.inTx(func(q workQuerier) error {
+		for _, w := range was {
+			for _, n := range now {
+				if _, err := q.Exec(`INSERT INTO memory_moved_facts (old_path, fact, new_path)
+SELECT old_path, ?, new_path FROM memory_moved_facts WHERE new_path = ? AND fact = ?
+ON CONFLICT(old_path, fact) DO NOTHING`, n, path, w); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 // MovedMemoryPath is where the document at path (or a section of it) is now:
 // path itself when it was never moved.
 func (s *Store) MovedMemoryPath(path string) (string, error) {
@@ -371,12 +429,13 @@ func (s *Store) MovedMemoryPath(path string) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var whole string
-	if err := s.queryRow(`SELECT new_path FROM memory_path_aliases WHERE old_path = ?`, path).Scan(&whole); err == nil {
-		return whole, nil // a section moved by itself
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	if err := s.queryRow(`SELECT new_path FROM memory_path_aliases WHERE old_path = ?`, path).Scan(&whole); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return path, err
 	}
 	file, section, has := strings.Cut(path, "#")
+	if whole != "" { // a section moved by itself, to a document that may have moved since
+		file, has = whole, false
+	}
 	for range 32 { // a chain of moves, never a loop: a move back drops the alias
 		var to string
 		err := s.queryRow(`SELECT new_path FROM memory_path_aliases WHERE old_path = ?`, file).Scan(&to)
@@ -467,14 +526,36 @@ ON CONFLICT(plan, line) DO UPDATE SET state = excluded.state, moved_at = exclude
 	return err
 }
 
-// DropMemoryPathAlias has a path read itself again: a move back to it, or an
-// undo.
-func (s *Store) DropMemoryPathAlias(path string) error {
+// DropMemoryPathAlias has a path, and every section of it, read itself again:
+// a move back to it, or an undo. An undo of only some facts (by hash) leaves
+// the sections that stand for others as they are.
+func (s *Store) DropMemoryPathAlias(path string, facts ...string) error {
 	if err := s.ensurePeople(); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.exec(`DELETE FROM memory_path_aliases WHERE old_path = ?`, path)
-	return err
+	const section = `substr(old_path, 1, length(?) + 1) = ? || '#'`
+	return s.inTx(func(q workQuerier) error {
+		for _, table := range []string{"memory_path_aliases", "memory_moved_facts"} {
+			if _, err := q.Exec(`DELETE FROM `+table+` WHERE old_path = ?`, path); err != nil {
+				return err
+			}
+			if len(facts) > 0 {
+				continue
+			}
+			if _, err := q.Exec(`DELETE FROM `+table+` WHERE `+section, path, path); err != nil {
+				return err
+			}
+		}
+		for _, f := range facts {
+			if _, err := q.Exec(`DELETE FROM memory_moved_facts WHERE fact = ? AND `+section, f, path, path); err != nil {
+				return err
+			}
+		}
+		if len(facts) == 0 {
+			return nil
+		}
+		_, err := q.Exec(`DELETE FROM memory_path_aliases WHERE `+section+`
+AND NOT EXISTS (SELECT 1 FROM memory_moved_facts m WHERE m.old_path = memory_path_aliases.old_path)`, path, path)
+		return err
+	})
 }

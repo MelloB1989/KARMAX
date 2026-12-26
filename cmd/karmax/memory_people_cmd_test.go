@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -80,6 +81,13 @@ func TestAPlanIsCheckedLineByLine(t *testing.T) {
 // fakeMover moves a line in steps: queued, then removing, then done.
 type fakeMover struct{ calls map[string]int }
 
+func (f *fakeMover) Holds(_ context.Context, from string, _ []string) ([]string, error) {
+	if f.calls[from] > 1 { // the old place is empty
+		return nil, nil
+	}
+	return []string{"fact of " + from}, nil
+}
+
 func (f *fakeMover) Move(_ context.Context, from, to string, only []string) (memory.Moved, error) {
 	f.calls[from]++
 	switch f.calls[from] {
@@ -105,8 +113,9 @@ func TestAnApplyResumesAndWritesTheUndoOnce(t *testing.T) {
 		t.Fatal(err, p.bad)
 	}
 	m, undo, out := &fakeMover{calls: map[string]int{}}, &bytes.Buffer{}, &bytes.Buffer{}
+	ul := &undoLog{w: undo, had: map[string]bool{}}
 	for run := range 4 {
-		counts, err := applyPlan(context.Background(), p, s, m, undo, out)
+		counts, err := applyPlan(context.Background(), p, s, m, ul, out)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,5 +187,45 @@ func TestAnApplyNeedsTheSwitchOn(t *testing.T) {
 		if _, err := os.Stat("undo.jsonl"); err == nil {
 			t.Error("an undo file was made")
 		}
+	}
+}
+
+// killedMover is a run that ends in the middle of its first move.
+type killedMover struct{ fakeMover }
+
+func (k *killedMover) Move(context.Context, string, string, []string) (memory.Moved, error) {
+	return memory.Moved{}, errors.New("killed")
+}
+
+// What undoes a move is on the disk before the move, and a second run does not
+// write it twice.
+func TestTheUndoLineIsWrittenBeforeTheMove(t *testing.T) {
+	s := planStore(t)
+	p, err := readPlan(writePlan(t, `{"from":"facts/people/omar.md","person":"omar-haddad","file":"profile","sure":true}`), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "undo.jsonl")
+	for range 2 {
+		undo, done, err := openUndo(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := applyPlan(context.Background(), p, s, &killedMover{fakeMover{calls: map[string]int{}}}, undo, io.Discard); err == nil {
+			t.Fatal("the run was not killed")
+		}
+		if err := done(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.Count(string(raw), "\n") != 1 || !strings.Contains(string(raw), "fact of facts/people/omar.md") {
+		t.Fatalf("%q %v", raw, err)
+	}
+	if err := os.WriteFile(path, raw[:len(raw)-5], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openUndo(path); err == nil {
+		t.Fatal("a cut line was added to")
 	}
 }

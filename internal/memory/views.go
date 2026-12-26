@@ -143,7 +143,27 @@ func (m *Manager) older(ctx context.Context, cutoff time.Time, limit int) ([]Mem
 
 // load returns one memory in full.
 func (m *Manager) load(ctx context.Context, handle string) (*MemoryEntry, error) {
-	return m.loadAt(ctx, m.moved(handle))
+	at, only, err := m.stands(ctx, handle)
+	if err != nil {
+		return nil, err
+	}
+	e, err := m.loadAt(ctx, at)
+	if err != nil || e == nil || only == nil {
+		return e, err
+	}
+	facts := slices.DeleteFunc(splitFacts(e.Content), func(f docFact) bool { return !only[factHash(f.text())] })
+	if len(facts) == 0 {
+		return nil, nil
+	}
+	e.Content = joinFacts(facts)
+	return e, nil
+}
+
+// isOld reports a handle whose facts are in another document, path, since a
+// move (see oldTarget). A row of the outbox is in no document by its handle.
+func isOld(handle, path string) bool {
+	file, _, _ := strings.Cut(handle, "#")
+	return path != "" && file != path && !strings.HasPrefix(handle, outboxID)
 }
 
 // loadAt is load at the path itself, wherever it may have been moved.
@@ -160,7 +180,7 @@ func (m *Manager) loadAt(ctx context.Context, handle string) (*MemoryEntry, erro
 			if held, err := m.stillHeld(ctx, remote, r); err != nil || !held {
 				return nil, err
 			}
-			r.entry.ID, r.entry.Content = r.ID, r.body()
+			r.entry.ID, r.entry.Content, r.entry.path = r.ID, r.body(), r.Path
 			return &r.entry, nil
 		}
 	}
@@ -205,7 +225,7 @@ func (g *gitloomBackend) savedAs(ctx context.Context, r row) (*MemoryEntry, erro
 	if doc.Content = joinFacts(facts); len(facts) == 1 {
 		doc.Content = facts[0].text()
 	}
-	doc.ID, doc.Source = r.ID, r.entry.Source
+	doc.ID, doc.Source, doc.path = r.ID, r.entry.Source, r.Path
 	return doc, nil
 }
 
@@ -250,6 +270,28 @@ func (m *Manager) Update(ctx context.Context, handle, content string) (err error
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
+	if remote != nil && !strings.HasPrefix(handle, outboxID) {
+		path, was, moved, err := m.oldTarget(ctx, remote, handle)
+		if err != nil {
+			return err
+		}
+		if moved { // only the notes the old handle stands for
+			e := edit(path, content, src, Date{})
+			e.Urgency = asked(ctx)
+			if out := remote.queueing(); out != nil {
+				if _, err = out.queue(m.namespace, m.agentID, rowFact, path, e, was, nil); err == nil {
+					m.saidLeft(ctx, path)
+				}
+				return err
+			}
+			if err := remote.editDoc(ctx, path, rowFact, e, was); err != nil {
+				return err
+			}
+			m.recordSource(path, content, src)
+			m.factsLeft(path)
+			return nil
+		}
+	}
 	if out := remote.queueing(); out != nil && !strings.Contains(handle, "#") {
 		path, was, err := m.queuedTarget(ctx, remote, out, handle)
 		if err == nil && path != "" {
@@ -355,14 +397,18 @@ func asTheNote(ctx context.Context, remote *gitloomBackend, path string, e *Memo
 
 // mayForget is ErrReplaced when what a handle names was just replaced.
 func (m *Manager) mayForget(ctx context.Context, handle string) error {
-	file, _, _ := strings.Cut(handle, "#")
+	place := handle
+	if !isNote(handle) {
+		place = m.placeOf(ctx, handle)
+	}
+	file, _, _ := strings.Cut(place, "#")
 	m.mu.Lock()
 	_, ok := m.replaced[file]
 	m.mu.Unlock()
 	if !ok || isNote(handle) {
 		return nil
 	}
-	if e, err := m.load(ctx, handle); err == nil && e != nil && m.wasReplaced(handle, e.Content) {
+	if e, err := m.load(ctx, handle); err == nil && e != nil && m.wasReplaced(place, e.Content) {
 		return ErrReplaced
 	}
 	return nil
@@ -423,7 +469,7 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 	if CountFacts(stored.Content) > 1 {
 		return false, nil
 	}
-	if m.wasReplaced(handle, stored.Content) {
+	if m.wasReplaced(m.placeOf(ctx, handle), stored.Content) {
 		return false, ErrReplaced
 	}
 	return true, m.forget(ctx, handle)
@@ -491,6 +537,9 @@ func (m *Manager) CorrectOn(ctx context.Context, handle, content string, about D
 	}
 	if IsHowtoPath(path) {
 		return false, refusedHowto("a how-to changes only by being told again as one")
+	}
+	if isOld(handle, path) {
+		handle = path // was says which of its facts
 	}
 	e := edit(handle, content, src, about)
 	if path != "" && out != nil {
