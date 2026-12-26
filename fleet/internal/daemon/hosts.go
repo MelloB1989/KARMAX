@@ -12,6 +12,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
+	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
 // Host samples for the watch snapshot. Once a minute per host, one exec
@@ -116,7 +117,19 @@ func (f *Fleet) sampleHost(ctx context.Context, host string, now time.Time) {
 	h.mu.Unlock()
 }
 
-// rshHost runs the host script in a worker's container.
+// readHost runs the host script in a worker's container, where it ends by ctx's
+// deadline: a df of a mount that hangs must not pile up.
+func (f *Fleet) readHost(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
+	limit, at := target.ReadLimit(ctx), time.Now()
+	var out bytes.Buffer
+	res, err := f.box(worker).Rsh(ctx, target.ReadArgv(limit, "/tmp/fleet-read-host.lock", script, args...), nil, &out)
+	if err == nil && res.Exit != 0 {
+		err = target.ReadErr(res.Exit, time.Since(at), limit, fmt.Errorf("exit %d: %s", res.Exit, clip(strings.TrimSpace(res.Stderr), 200)))
+	}
+	return out.Bytes(), err
+}
+
+// rshHost runs a script in a worker's container.
 func (f *Fleet) rshHost(ctx context.Context, worker, script string, args ...string) ([]byte, error) {
 	var out bytes.Buffer
 	res, err := f.box(worker).Rsh(ctx, append([]string{"sh", "-c", script, "sh"}, args...), nil, &out)

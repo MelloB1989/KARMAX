@@ -57,21 +57,51 @@ func (f *Fleet) CheckLeadUser(ctx context.Context) error {
 		}
 		return nil
 	}
+	if err := f.keepsOut(ctx, "leads.user "+u, u, "the lead"); err != nil {
+		return err
+	}
+	if ok, err := f.sudoCheck(ctx, u, "test", "-d", f.cfg.Leads.TokenDir); err != nil || !ok {
+		return fmt.Errorf("leads.token_dir %s: not a directory %s reaches", f.cfg.Leads.TokenDir, u)
+	}
+	return nil
+}
+
+// CheckGroupUser is why no chat session of a group may run as u: it is the leads' user, fleetd cannot run
+// anything as it, or it can read what fleetd keeps to itself, the leads' tokens too.
+func (f *Fleet) CheckGroupUser(ctx context.Context, u string) error {
+	if err := GroupUserIsNoLead(f.cfg, u); err != nil {
+		return err
+	}
+	var tokens []string
+	if dir := f.cfg.Leads.TokenDir; dir != "" {
+		files, _ := filepath.Glob(filepath.Join(dir, "*"))
+		tokens = append([]string{dir}, files...)
+	}
+	return f.keepsOut(ctx, "customize.yaml user "+u, u, "whoever chats", tokens...)
+}
+
+// GroupUserIsNoLead refuses the leads' user for a group: its sessions could act as every lead.
+func GroupUserIsNoLead(cfg *config.Config, u string) error {
+	if u != "" && u == cfg.Leads.User {
+		return fmt.Errorf("customize.yaml user %s is leads.user: a chat session would hold every lead's token; give the group a user of its own", u)
+	}
+	return nil
+}
+
+// keepsOut checks that u, named what, can be run as and can read none of fleetd's state, env file and operator's token, nor more.
+func (f *Fleet) keepsOut(ctx context.Context, what, u, who string, more ...string) error {
 	if ok, err := f.sudoCheck(ctx, u, "true"); err != nil || !ok {
-		return fmt.Errorf("leads.user %s: sudo -n -u %s does not run (a sudoers rule for fleetd's user, NOPASSWD): %v", u, u, err)
+		return fmt.Errorf("%s: sudo -n -u %s does not run (a sudoers rule for fleetd's user, NOPASSWD): %v", what, u, err)
 	}
 	home, _ := os.UserHomeDir()
 	secret := []string{f.cfg.StateDir, filepath.Join(f.cfg.StateDir, "fleet.db"), filepath.Join(home, ".karmax", "fleet", "operator.token")}
 	if f.cfg.EnvFile != "" {
 		secret = append(secret, f.cfg.EnvFile)
 	}
-	for _, p := range secret {
+	for _, p := range append(secret, more...) {
 		if ok, err := f.sudoCheck(ctx, u, "test", "-r", p); err != nil || ok {
-			return fmt.Errorf("leads.user %s can read %s: make it fleetd's own (chmod go-rwx), or the lead acts as the operator (%v)", u, p, err)
+			return fmt.Errorf("%s can read %s: make it fleetd's own (chmod go-rwx), or %s acts as the operator (%v)", what, p, who, err)
 		}
-	}
-	if ok, err := f.sudoCheck(ctx, u, "test", "-d", f.cfg.Leads.TokenDir); err != nil || !ok {
-		return fmt.Errorf("leads.token_dir %s: not a directory %s reaches", f.cfg.Leads.TokenDir, u)
 	}
 	return nil
 }

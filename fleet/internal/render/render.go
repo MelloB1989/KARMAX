@@ -7,6 +7,7 @@
 package render
 
 import (
+	"cmp"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
@@ -422,9 +423,7 @@ func Compose(c *config.Config, host, dir string) ([]byte, error) {
 		if c.Git.Email != "" {
 			env["GIT_AUTHOR_EMAIL"], env["GIT_COMMITTER_EMAIL"] = c.Git.Email, c.Git.Email
 		}
-		if a.Model != "" {
-			env["FLEET_MODEL"] = a.Model
-		}
+		env["FLEET_MODEL"] = cmp.Or(a.Model, config.BuiltInModel(a.Models))
 		vols := append(append([]string{}, shared...), name+"-home:"+c.Home+"/.claude", name+"-work:/work")
 		// A mirror host's checkouts fetch from the bare mirrors, read-only at their own path.
 		if h.Mirror() && h.SSH != nil {

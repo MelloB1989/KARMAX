@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -176,5 +177,40 @@ func TestAcceptingASharedUserHidesTheWarningNotTheCode(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// No group's sessions run as the leads' user, nor as one that reads what fleetd keeps to itself.
+func TestAGroupsUserReadsNothingOfFleetds(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	f.cfg.Leads.User, f.cfg.Leads.TokenDir, f.cfg.EnvFile = "fleetlead", t.TempDir(), "/srv/fleet/fleet.env"
+	token := filepath.Join(f.cfg.Leads.TokenDir, "shop.token")
+	if err := os.WriteFile(token, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readable, sudo := "", true
+	f.sudoCheck = func(_ context.Context, user string, argv ...string) (bool, error) {
+		if argv[0] == "test" {
+			return argv[2] == readable, nil
+		}
+		return sudo, nil
+	}
+	check := func(u string) error { return f.CheckGroupUser(context.Background(), u) }
+	if err := check("builder"); err != nil {
+		t.Fatalf("a user that reads nothing of fleetd's: %v", err)
+	}
+	if err := check("fleetlead"); err == nil || !strings.Contains(err.Error(), "leads.user") {
+		t.Errorf("the leads' user: %v", err)
+	}
+	home, _ := os.UserHomeDir()
+	for _, readable = range []string{f.cfg.StateDir, filepath.Join(f.cfg.StateDir, "fleet.db"), f.cfg.EnvFile, token, f.cfg.Leads.TokenDir, filepath.Join(home, ".karmax", "fleet", "operator.token")} {
+		if err := check("builder"); err == nil || !strings.Contains(err.Error(), readable) {
+			t.Errorf("a user that reads %s: %v", readable, err)
+		}
+	}
+	readable, sudo = "", false
+	if err := check("builder"); err == nil {
+		t.Error("a user fleetd cannot run as")
 	}
 }

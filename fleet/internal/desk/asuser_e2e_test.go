@@ -16,6 +16,9 @@ import (
 // leadUser is the OS user a lead runs as in these tests.
 const leadUser = "fleet-lead"
 
+// asLead is what stands before a command run as a session's user, where there is a timeout.
+var asLead = strings.TrimPrefix(strings.Join(append((&Manager{}).sudoArgv("u"), ""), " "), "sudo -n -u u -H -- ")
+
 // sudoShim is a fake sudo: it logs its argv, refuses any user but leadUser, and runs the command with that user's
 // HOME and PATH (a login shell's -l is dropped, as the test's PATH would not survive /etc/profile).
 func sudoShim(t *testing.T, home, bin, log string) string {
@@ -117,9 +120,9 @@ func TestALeadOfItsOwnUserIsReachedOnlyAsThatUser(t *testing.T) {
 	b, _ := os.ReadFile(log)
 	calls := strings.Split(strings.TrimSpace(string(b)), "\n")
 	for _, want := range []string{"-n -u fleet-lead -H -- /bin/sh -lc cd '" + dir + "' && exec env -u TMUX -u TMUX_PANE 'FLEET_TOKEN_FILE=/srv/leads/shop.token' 'claude' --session-id " + s.Claude,
-		"-n -u fleet-lead -H -- /bin/sh -c " + userSessionsScript,
+		"-n -u fleet-lead -H -- " + asLead + "/bin/sh -c " + userSessionsScript,
 		"-n -u fleet-lead -H -- env FLEET_ROLE=relay sh -c cd && exec \"$@\" sh claude -p",
-		"-n -u fleet-lead -H -- /bin/sh -c " + installSkillScript + " sh fleet-lead"} {
+		"-n -u fleet-lead -H -- " + asLead + "/bin/sh -c " + installSkillScript + " sh fleet-lead"} {
 		found := false
 		for _, c := range calls {
 			found = found || strings.HasPrefix(c, want)

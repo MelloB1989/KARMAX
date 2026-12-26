@@ -133,7 +133,25 @@ func helper(args []string) int {
 		return 2
 	}
 	extra = append(extra, env...)
-	return run(dir, extra, args)
+	return run(dir, extra, append(seeAll(dir), args...))
+}
+
+// seeAll is the -c pairs that keep the repo's config from hiding a change
+// from a script that may delete the work tree: an exec bit, an edit of the
+// same size and time, and a name that differs from a tracked one only in
+// case. The last only where dir holds a .git that is not also .GIT: on a file
+// system that does not tell them apart no such file can be, and git without
+// core.ignoreCase would call a clean work tree dirty.
+func seeAll(dir string) []string {
+	c := []string{"-c", "core.fileMode=true", "-c", "core.checkStat=default"}
+	lower, err := os.Stat(filepath.Join(dir, ".git"))
+	if err != nil {
+		return c
+	}
+	if upper, err := os.Stat(filepath.Join(dir, ".GIT")); err == nil && os.SameFile(lower, upper) {
+		return c
+	}
+	return append(c, "-c", "core.ignoreCase=false")
 }
 
 // helperReq is what the helper asks its parent; helperPlan is the answer.

@@ -59,6 +59,12 @@ type Agent struct {
 	// User, on this machine, runs a relay as that OS user (sudo -n -u, in their home): their sessions are reachable
 	// only from their own login. Sudo is the sudo command; "" is sudo.
 	User, Sudo string
+	// Reads, when set, is shared by the slots of one container: they join one
+	// another's look at the worktrees.
+	Reads *Reads
+	// LockDir is where reads are locked in the container; "" is /tmp, which
+	// no other container shares.
+	LockDir string
 }
 
 // PaneOf is the tmux session a slot's claude runs in.
@@ -111,6 +117,11 @@ echo ==pane==
 tmux list-panes -t "=$1:" -F '#{pane_pid}' 2>/dev/null | head -n1
 echo ==boot==
 cat /proc/sys/kernel/random/boot_id 2>/dev/null
+echo ==clients==
+date +%s
+tmux list-clients -t "=$1" -F '#{client_readonly} #{client_activity}' 2>/dev/null
+echo ==draft==
+tmux capture-pane -e -p -t "=$1:" 2>/dev/null
 echo ==screen==
 tmux capture-pane -p -t "=$1:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 40
 echo ==current==
@@ -173,7 +184,7 @@ func (a *Agent) Observe(ctx context.Context, now time.Time) (reconcile.Obs, erro
 	if err != nil || !cs.Running {
 		return reconcile.Obs{Now: now, ContainerFailed: cs.Failed}, err
 	}
-	out, err := a.C.Sh(ctx, snapshotScript, a.slotArgs()...)
+	out, err := a.C.Read(ctx, a.readLock("snapshot"), snapshotScript, a.slotArgs()...)
 	if err != nil {
 		return reconcile.Obs{Now: now, ContainerUp: true}, err
 	}
@@ -239,6 +250,8 @@ func parseSnapshot(name string, b []byte, now time.Time) (reconcile.Obs, error) 
 		owners[pid] = who
 	}
 	o.Screen = sec["screen"]
+	o.Attached, o.Draft = typing(sec["clients"]), standing(sec["draft"])
+	o.Taken = taken(o.Attached, o.Draft)
 	o.CurrentSession = strings.TrimSpace(sec["current"])
 	if s := strings.TrimSpace(sec["agents"]); s != "" {
 		if strings.Contains(s, "!!FAILED") {
@@ -534,6 +547,112 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// clientIdle is how long after its last key an attached client no longer counts as a person at the pane: a terminal
+// left open somewhere would hold the agent's model for good.
+const clientIdle = 30 * time.Minute
+
+// typing says whether a person may be at the pane: a client that can type is attached and did so lately. clients is the
+// container's clock, then a line per client, "#{client_readonly} #{client_activity}" (its last key, or its attaching).
+func typing(clients string) bool {
+	lines := strings.Split(strings.TrimSpace(clients), "\n")
+	now, err := strconv.ParseInt(strings.TrimSpace(lines[0]), 10, 64)
+	if err != nil {
+		return false
+	}
+	for _, l := range lines[1:] {
+		readonly, at, _ := strings.Cut(strings.TrimSpace(l), " ")
+		last, err := strconv.ParseInt(at, 10, 64)
+		if readonly == "0" && (err != nil || now-last < int64(clientIdle/time.Second)) {
+			return true
+		}
+	}
+	return false
+}
+
+// standing says a draft stands in the input box. A /model left there is fleetd's own.
+func standing(pane string) bool {
+	d := draft(pane)
+	return d != "" && !strings.HasPrefix(d, "/model ")
+}
+
+// taken says why the pane is a person's, "" when it is not.
+func taken(attached, draft bool) string {
+	switch {
+	case attached:
+		return "a client is attached to its pane"
+	case draft:
+		return "a draft stands in its input box"
+	}
+	return ""
+}
+
+const takenScript = `echo ==clients==
+date +%s
+tmux list-clients -t "=$1" -F '#{client_readonly} #{client_activity}' || exit 1
+echo ==draft==
+tmux capture-pane -e -p -t "=$1:" || exit 1
+`
+
+// Taken says why the pane is a person's just now, "" when it is not: a client that can type is attached (typing), or a
+// draft stands in the input box.
+func (a *Agent) Taken(ctx context.Context) (string, error) {
+	out, err := a.C.Sh(ctx, takenScript, a.pane())
+	if err != nil {
+		return "", err
+	}
+	sec := sections(out)
+	return taken(typing(sec["clients"]), standing(sec["draft"])), nil
+}
+
+var sgr = regexp.MustCompile("\x1b\\[([0-9;:]*)m")
+
+// draft is what a person typed into the input box of a pane captured with its colours (capture-pane -e). What Claude
+// Code suggests there is dim, and the character under the cursor inverse: neither counts.
+func draft(pane string) string {
+	var plain, typed strings.Builder
+	dim, inverse := false, false
+	put := func(s string) {
+		plain.WriteString(s)
+		if dim || inverse {
+			s = strings.Repeat("\n", strings.Count(s, "\n")) // the lines stay the same
+		}
+		typed.WriteString(s)
+	}
+	at := 0
+	for _, m := range sgr.FindAllStringSubmatchIndex(pane, -1) {
+		put(pane[at:m[0]])
+		at = m[1]
+		codes := strings.Split(pane[m[2]:m[3]], ";")
+		for i := 0; i < len(codes); i++ {
+			switch codes[i] {
+			case "", "0":
+				dim, inverse = false, false
+			case "2":
+				dim = true
+			case "22":
+				dim = false
+			case "7":
+				inverse = true
+			case "27":
+				inverse = false
+			case "38", "48", "58": // a colour: its numbers are no codes
+				if i+1 < len(codes) && codes[i+1] == "5" {
+					i += 2
+				} else if i+1 < len(codes) && codes[i+1] == "2" {
+					i += 4
+				}
+			}
+		}
+	}
+	put(pane[at:])
+	top, bottom, ok := boxRules(strings.Split(strings.TrimRight(plain.String(), "\n"), "\n"))
+	lines := strings.Split(typed.String(), "\n")
+	if !ok || bottom > len(lines) {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.Join(lines[top+1:bottom], "\n")), "❯"))
+}
+
 // Interrupt presses Escape in the pane, as a person would to stop the agent's
 // current turn. It types nothing, and leaves a dialog unanswered (ErrDialog).
 func (a *Agent) Interrupt(ctx context.Context) error {
@@ -730,7 +849,7 @@ if [ -d "$d/$1" ]; then tar -cf - "./$f" "./$d/$1"; else tar -cf - "./$f"; fi
 
 // PullTranscript copies a session's transcript out of the container.
 func (a *Agent) PullTranscript(ctx context.Context, sid string) (*Transcript, error) {
-	out, err := a.C.Sh(ctx, pullScript, sid)
+	out, err := a.C.Read(ctx, a.readLock("pull"), pullScript, sid)
 	if err != nil {
 		return nil, err
 	}
@@ -771,7 +890,7 @@ func (a *Agent) PullTranscript(ctx context.Context, sid string) (*Transcript, er
 // HashTranscript is the sha256 of a session's main transcript, computed in
 // the container — what the archived copy is verified against.
 func (a *Agent) HashTranscript(ctx context.Context, sid string) (string, error) {
-	out, err := a.C.Sh(ctx, `cd "$HOME/.claude/projects" && sha256sum -- */"$1".jsonl | head -n1 | cut -d' ' -f1`, sid)
+	out, err := a.C.Read(ctx, a.readLock("hash"), `cd "$HOME/.claude/projects" && sha256sum -- */"$1".jsonl | head -n1 | cut -d' ' -f1`, sid)
 	if err != nil {
 		return "", err
 	}
@@ -849,67 +968,125 @@ func (w Worktree) Safe() bool { return w.Dirty == 0 && w.Unpushed == 0 && w.Used
 // worktreesScript reports each worktree, under /work/wt and under
 // <code>/.worktrees/<agent> ($3 is the agent's name, its slots' too); dirty
 // and unpushed are -1 when git could not say. Every slot of an agent shares
-// both, so a worktree the current session of another slot ($2 is this one's
-// directory) has named in its transcript is reported as that slot's.
+// both, and one list: used_by is every slot whose current session has named
+// the worktree in its transcript (parseWorktrees leaves out the asker's own).
+//
+// N of them are looked at side by side: over NFS one takes seconds, nearly all
+// of it waiting, and an agent with dozens never ended within a tick. Each has
+// its own file, so lines never mix; a part that fails fails the whole look,
+// for a worktree left out would read as gone.
 const worktreesScript = cleanup.ContainerGit + cleanup.GitHelpers + slotDirs + `B="${FLEET_WORK:-/work}/.fleet"
-others=""
+sessions=""
 for f in "$B/current" "$B"/slot-*/current; do
-  [ -f "$f" ] && [ "$f" != "$W/current" ] || continue
+  [ -f "$f" ] || continue
   sid=$(cat "$f" 2>/dev/null); [ -n "$sid" ] || continue
   case "$f" in "$B/current") k=1 ;; *) k=${f%/current}; k=${k##*/slot-} ;; esac
   for t in "$HOME"/.claude/projects/*/"$sid".jsonl; do
-    [ -f "$t" ] && others="$others$k $t
+    [ -f "$t" ] && sessions="$sessions$k $t
 "
   done
 done
-for d in "${FLEET_WORK:-/work}"/wt/*/ "${FLEET_CODE:-$HOME/code}/.worktrees/$3"/*/; do
-  d=${d%/}
-  [ -e "$d/.git" ] || continue
-  used=0
+# shown: git status hides nothing here, so clean is clean without snap, which
+# walks every file twice more. It hides a path the index marks (ls-files -v: S
+# is skip-worktree, a small letter assume-unchanged) and what a config has it
+# pass over in submodules. A check that cannot say is not a yes.
+shown() {
+  _v=$(sgit -C "$1" ls-files -v 2>/dev/null) || return 1
+  printf '%s\n' "$_v" | LC_ALL=C grep -q '^[a-zS] '
+  [ $? = 1 ] || return 1
+  sgit -C "$1" config --get-regexp '^(submodule[.].*[.]ignore|diff[.]ignoresubmodules)$' >/dev/null 2>&1
+  [ $? = 1 ] || return 1
+  sgit -C "$1" config -f .gitmodules --get-regexp '[.]ignore$' >/dev/null 2>&1
+  [ $? = 1 ]
+}
+one() {
+  d=$1
+  used=""
   while read -r k t; do
-    [ -n "$t" ] && grep -qF -- "$d" "$t" 2>/dev/null && { used=$k; break; }
+    [ -n "$t" ] && grep -qF -- "$d" "$t" 2>/dev/null && used="$used,$k"
   done <<EOF
-$others
+$sessions
 EOF
   b=$(sgit -C "$d" rev-parse --abbrev-ref HEAD 2>/dev/null)
   u=$(sgit -C "$d" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)
   if s=$(sgit -C "$d" status --porcelain 2>/dev/null); then n=$(printf '%s' "$s" | grep -c .); else n=-1; fi
   p=$(sgit -C "$d" rev-list --count HEAD --not --remotes 2>/dev/null) || p=-1
-  st=$(sgit -C "$d" status --short 2>/dev/null | head -n 8)
-  if [ "$n" = 0 ]; then
+  st=$(printf '%s\n' "$s" | head -n 8)
+  if [ "$n" = 0 ] && ! shown "$d"; then
     if ! t=$(snap "$d"); then n=-1
     elif [ "$t" != "$(base "$d")" ]; then n=1 st="changes git status does not show (assume-unchanged, skip-worktree)"; fi
   fi
   c=$(stat -c %Z "$d/.git" 2>/dev/null) || c=0
   jq -nc --arg path "$d" --arg branch "$b" --arg up "$u" --arg st "$st" --argjson dirty "${n:--1}" --argjson unpushed "${p:--1}" \
-    --argjson used "$used" --argjson created "${c:-0}" '{path:$path,branch:$branch,upstream:$up,dirty:$dirty,unpushed:$unpushed}
-      + (if $st != "" then {status:$st} else {} end) + (if $used > 0 then {used_by_slot:$used} else {} end)
+    --argjson used "[${used#,}]" --argjson created "${c:-0}" '{path:$path,branch:$branch,upstream:$up,dirty:$dirty,unpushed:$unpushed}
+      + (if $st != "" then {status:$st} else {} end) + {used_by:$used}
       + (if $created > 0 then {created:$created} else {} end)'
+}
+T=$(mktemp -d "${TMPDIR:-/tmp}/fleet-scan.XXXXXX") || exit 1
+trap 'rm -rf "$T"' EXIT
+# timeout signals twice, itself and then its group: the second must not end rm.
+trap 'trap "" TERM; wait; exit 143' TERM
+TMPDIR=$T; export TMPDIR
+work() {
+  part=$1 i=0
+  shift
+  for d; do
+    i=$((i+1))
+    [ $((i % N)) = "$part" ] || continue
+    d=${d%/}
+    [ -e "$d/.git" ] || continue
+    one "$d" >"$T/$(printf 'wt%05d' "$i")" || return 1
+  done
+}
+# One list for every part: they share it out by position, so a worktree added
+# between two readings of the directories would be left out or listed twice.
+set -- "${FLEET_WORK:-/work}"/wt/*/ "${FLEET_CODE:-$HOME/code}/.worktrees/$3"/*/
+N=6 w=0 pids=""
+while [ "$w" -lt "$N" ]; do
+  work "$w" "$@" &
+  pids="$pids $!" w=$((w+1))
 done
+rc=0
+for p in $pids; do wait "$p" || rc=1; done
+[ "$rc" = 0 ] || { echo "a part of the look at the worktrees failed" >&2; exit 1; }
+for f in "$T"/wt*; do [ -f "$f" ] && cat "$f"; done
 true
 `
 
 // Worktrees lists the agent's worktrees and what removing each would lose.
 func (a *Agent) Worktrees(ctx context.Context) ([]Worktree, error) {
 	agent, _, _ := strings.Cut(a.Name, ":") // its slots' worktrees are the agent's
-	out, err := a.C.Sh(ctx, worktreesScript, a.slotArgs(agent)...)
+	out, err := a.Reads.worktrees(ctx, func() ([]byte, error) {
+		// One lock for every slot: they share the list.
+		return a.C.Read(ctx, a.lockFile("worktrees"), worktreesScript, a.slotArgs(agent)...)
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("worktrees: %w", err)
 	}
-	return parseWorktrees(out)
+	return parseWorktrees(out, max(a.Slot, 1))
 }
 
-func parseWorktrees(b []byte) ([]Worktree, error) {
+// parseWorktrees reads worktreesScript's output as slot sees it.
+func parseWorktrees(b []byte, slot int) ([]Worktree, error) {
 	var out []Worktree
 	for _, l := range bytes.Split(b, []byte("\n")) {
 		if len(bytes.TrimSpace(l)) == 0 {
 			continue
 		}
-		var w Worktree
+		var w struct {
+			Worktree
+			UsedBy []int `json:"used_by"`
+		}
 		if err := json.Unmarshal(l, &w); err != nil {
 			return nil, fmt.Errorf("worktree line %q: %w", l, err)
 		}
-		out = append(out, w)
+		for _, k := range w.UsedBy {
+			if k != slot {
+				w.UsedBySlot = k
+				break
+			}
+		}
+		out = append(out, w.Worktree)
 	}
 	return out, nil
 }

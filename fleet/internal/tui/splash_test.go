@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
@@ -18,13 +19,13 @@ func TestEverySplashEndsOnTheLogo(t *testing.T) {
 	for _, dark := range []bool{true, false} {
 		th := NewTheme(dark)
 		for _, sz := range [][2]int{{44, 9}, {80, 24}, {200, 60}} {
-			want := splashView(th, 0, 1, bootAnim, sz[0], sz[1])
+			want := splashView(th, custom.DefaultName, 0, 1, bootAnim, sz[0], sz[1])
 			for i, s := range splashes {
-				got := splashView(th, i, uint64(i+7), bootAnim, sz[0], sz[1])
+				got := splashView(th, custom.DefaultName, i, uint64(i+7), bootAnim, sz[0], sz[1])
 				if got != want {
 					t.Errorf("%s at %dx%d (dark %v) ends on another frame:\n%s", s.name, sz[0], sz[1], dark, ansi.Strip(got))
 				}
-				if held := splashView(th, i, uint64(i+7), bootFrames-1, sz[0], sz[1]); held != got {
+				if held := splashView(th, custom.DefaultName, i, uint64(i+7), bootFrames-1, sz[0], sz[1]); held != got {
 					t.Errorf("%s moves during the hold", s.name)
 				}
 				if dark && sz[0] == 80 {
@@ -42,9 +43,9 @@ func TestSplashFramesFillTheScreenAndDiffer(t *testing.T) {
 		seen := map[string]string{}
 		for i, s := range splashes {
 			for n := 0; n <= bootAnim; n++ {
-				v := splashView(th, i, 3, n, sz[0], sz[1])
+				v := splashView(th, custom.DefaultName, i, 3, n, sz[0], sz[1])
 				checkSize(t, v, sz[0], sz[1])
-				if v != splashView(th, i, 3, n, sz[0], sz[1]) {
+				if v != splashView(th, custom.DefaultName, i, 3, n, sz[0], sz[1]) {
 					t.Fatalf("%s frame %d is not the same twice for one seed", s.name, n)
 				}
 				if n == bootAnim/2 {

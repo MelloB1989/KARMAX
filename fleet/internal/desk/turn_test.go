@@ -151,11 +151,21 @@ func settingsOf(t *testing.T, path string) map[string][2]string {
 // runHook runs a hook's command line as Claude Code does, for session, with payload on its stdin.
 func runHook(t *testing.T, d *testDesk, cmd, session, payload string) {
 	t.Helper()
-	c := exec.Command("sh", "-c", cmd)
-	c.Env = append(os.Environ(), "FLEET_DESK_SESSION="+session, "FLEET_DESK_NOTES="+d.notesDir())
-	c.Stdin = strings.NewReader(payload)
-	if out, err := c.CombinedOutput(); err != nil || len(out) > 0 {
-		t.Fatalf("%s: %v %q", cmd, err, out)
+	for try := 0; ; try++ {
+		c := exec.Command("sh", "-c", cmd)
+		c.Env = append(os.Environ(), "FLEET_DESK_SESSION="+session, "FLEET_DESK_NOTES="+d.notesDir())
+		c.Stdin = strings.NewReader(payload)
+		out, err := c.CombinedOutput()
+		// A process another test starts at the moment the script is written holds
+		// it open for writing until its own exec: not the hook's failure.
+		if err != nil && strings.Contains(string(out), "Text file busy") && try < 50 {
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		if err != nil || len(out) > 0 {
+			t.Fatalf("%s: %v %q", cmd, err, out)
+		}
+		return
 	}
 }
 

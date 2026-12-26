@@ -30,7 +30,7 @@ func (m *Manager) Transcript(ctx context.Context, user, id string) ([]byte, erro
 		return nil, fmt.Errorf("%w: session id %q", ErrInvalid, id)
 	}
 	if user != "" {
-		out, err := m.runAs(ctx, user, nil, `set -- "$HOME"/.claude/projects/*/"$1".jsonl; [ -f "$1" ] && head -c `+strconv.Itoa(MaxTranscript+1)+` "$1"`, id)
+		out, err := m.runAsUpTo(ctx, MaxTranscript+1, user, nil, `set -- "$HOME"/.claude/projects/*/"$1".jsonl; [ -f "$1" ] && head -c `+strconv.Itoa(MaxTranscript+1)+` "$1"`, id)
 		if err != nil {
 			return nil, fmt.Errorf("transcript %s: %w (%w)", id, os.ErrNotExist, err)
 		}
@@ -39,14 +39,7 @@ func (m *Manager) Transcript(ctx context.Context, user, id string) ([]byte, erro
 		}
 		return out, nil
 	}
-	hits, _ := filepath.Glob(filepath.Join(m.ClaudeDir, "projects", "*", id+".jsonl"))
-	var path string
-	var newest int64
-	for _, h := range hits {
-		if fi, err := os.Stat(h); err == nil && fi.Mode().IsRegular() && (path == "" || fi.ModTime().UnixNano() > newest) {
-			path, newest = h, fi.ModTime().UnixNano()
-		}
-	}
+	path := m.transcriptPath(id)
 	if path == "" {
 		return nil, fmt.Errorf("transcript %s: %w", id, os.ErrNotExist)
 	}
@@ -58,6 +51,19 @@ func (m *Manager) Transcript(ctx context.Context, user, id string) ([]byte, erro
 		return nil, fmt.Errorf("transcript %s is over %d bytes", id, MaxTranscript)
 	}
 	return os.ReadFile(path)
+}
+
+// transcriptPath is the newest transcript of session id in the desk's own ClaudeDir, "" for none.
+func (m *Manager) transcriptPath(id string) string {
+	hits, _ := filepath.Glob(filepath.Join(m.ClaudeDir, "projects", "*", id+".jsonl"))
+	var path string
+	var newest int64
+	for _, h := range hits {
+		if fi, err := os.Stat(h); err == nil && fi.Mode().IsRegular() && (path == "" || fi.ModTime().UnixNano() > newest) {
+			path, newest = h, fi.ModTime().UnixNano()
+		}
+	}
+	return path
 }
 
 // Resumable is whether a Claude Code session has a transcript to resume: the desk's own, or with user that user's.

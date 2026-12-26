@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,7 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
@@ -21,6 +25,27 @@ type WhoIs interface {
 	WhoIs(ctx context.Context, addr string) (tailnet.Who, error)
 }
 
+// TailnetOption is a part of customize.yaml that Tailnet serves.
+type TailnetOption func(*tailnetCustom)
+
+type tailnetCustom struct {
+	client []func() (custom.Client, error)
+	groups []*Groups
+	self   func(context.Context) (tailnet.Peer, error)
+}
+
+// WithClient answers GET /install.yaml with what f returns, asked per
+// request: fleetctl's part of the customization, never the rest of the file.
+func WithClient(f func() (custom.Client, error)) TailnetOption {
+	return func(c *tailnetCustom) { c.client = append(c.client, f) }
+}
+
+// WithGroups lets who is in one of g's groups reach the chat API and whoami,
+// from a tagged device or not.
+func WithGroups(g *Groups) TailnetOption {
+	return func(c *tailnetCustom) { c.groups = append(c.groups, g) }
+}
+
 // Tailnet is the API for people on the Tailscale network. Each request is
 // from the device tailscaled says its address is, with that device's tag
 // (devices): an admin device has the full scope, a guest device its lent
@@ -28,8 +53,14 @@ type WhoIs interface {
 // told how to ask, and its knock recorded. Any tailnet person may get
 // fleetctl itself: GET /install.sh (macOS, Linux), /install.ps1 (Windows)
 // and the builds in cfg.Dist at /dl/. The scripts also register fleetctl's
-// MCP server with Claude Code, when it is installed.
-func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet) http.Handler {
+// MCP server with Claude Code, when it is installed. with is what the fleet's
+// customize.yaml adds: WithClient, WithGroups.
+func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, with ...TailnetOption) http.Handler {
+	var opts tailnetCustom
+	for _, o := range with {
+		o(&opts)
+	}
+	client, groups, self := opts.client, opts.groups, newHost(cfg.Listen, opts.self)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
@@ -38,6 +69,27 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet) 
 	mux.HandleFunc("GET /install.ps1", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = fmt.Fprint(w, strings.ReplaceAll(installPs1, "{{URL}}", baseURL(r, cfg)))
+	})
+	mux.HandleFunc("GET /install.yaml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+		for _, f := range client {
+			c, err := f()
+			if err != nil {
+				log.Printf("install.yaml: served empty: %v", err)
+				return
+			}
+			if c == (custom.Client{}) {
+				return
+			}
+			b, err := yaml.Marshal(struct {
+				Client custom.Client `yaml:"client"`
+			}{c})
+			if err != nil {
+				log.Printf("install.yaml: served empty: %v", err)
+				return
+			}
+			_, _ = w.Write(b)
+		}
 	})
 	mux.HandleFunc("GET /dl/{file}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("file")
@@ -55,34 +107,62 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet) 
 	})
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wh := r.Context().Value(whoKey{}).(tailnet.Who)
+		if chatPath(r) {
+			if err := self.refuse(r, wh); err != nil {
+				writeErr(w, http.StatusForbidden, err)
+				return
+			}
+		}
+		groups := groups
+		own := self.made(r, wh)
+		if own { // no group's rights on fleetd's own machine
+			groups = nil
+		}
 		changed := devices.RightsChanged() // before the tag is read
 		d, err := devices.ResolveDevice(wh, time.Now())
 		if err != nil { // the store unreadable: nobody on the tailnet, loopback still works
 			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot read its access list: %v", err))
 			return
 		}
+		if own && d.Role != "" && !memberPath(r) { // anybody with an account here would have the tag's rights
+			writeErr(w, http.StatusForbidden, errors.New("fleetd's own machine has no rights over the tailnet: use http://127.0.0.1 with the operator's token there"))
+			return
+		}
+		grants := grantsOf(groups, wh)
+		if d.Role == "" && len(grants) > 0 && memberPath(r) {
+			d.Role = fleetapi.RoleGroup
+		}
 		if d.Role == "" {
 			refuseDevice(w, devices, wh)
 			return
 		}
-		caller := func(d fleetapi.Device) *Caller {
+		caller := func(d fleetapi.Device, grants []Grant) *Caller {
 			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
-				Device: wh.Node, StableID: wh.StableID}
+				Device: wh.Node, StableID: wh.StableID, Groups: grants, Own: own}
 			if d.Role == fleetapi.RoleGuest {
 				c.Lent = d.Agents
 			}
 			return c
 		}
-		st := newStanding(caller(d), changed, devices.RightsChanged, func() (*Caller, error) {
+		st := newStanding(caller(d, grants), changed, devices.RightsChanged, func() (*Caller, error) {
 			d, err := devices.ResolveDevice(wh, time.Now())
+			grants := grantsOf(groups, wh)
+			if err == nil && d.Role == "" && len(grants) > 0 && memberPath(r) {
+				d.Role = fleetapi.RoleGroup
+			}
 			switch {
 			case err != nil:
 				return nil, unreadable{fmt.Errorf("fleetd cannot read its access list: %v", err)}
 			case d.Role == "":
 				return nil, errors.New("this device's access to the fleet was taken away")
 			}
-			return caller(d), nil
+			return caller(d, grants), nil
 		})
+		st.notice = func() {
+			for _, g := range groups {
+				g.now()
+			}
+		}
 		api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), standingKey{}, st)))
 	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

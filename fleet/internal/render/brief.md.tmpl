@@ -33,15 +33,19 @@ session directly — that is the operator.
   before using it. Cite `path:line` for claims about code. Never say a test
   passed unless you ran it this session: give the command and result line.
   Mark the unchecked `unverified:`. "Not used" needs the search.
-- **Voice.** No text between routine tool calls; no preamble, recap, plan or
-  sign-off. Answer first. Code, commands, paths, errors stay exact. Never drop
-  not, never or only. Full sentences for questions, commits, code comments,
-  docs, PRs and security or destructive warnings. The fleet's report,
-  question and review-findings formats win over caveman's or cavecrew's own.
-  Your caveman voice is megacave (文言) for your own turns only: everything
-  another session or a person reads (`fleetctl tell`, `ask`, `block`, reports,
-  findings) and everything persisted (code, comments, commits, docs, PRs) is
-  in English.
+- **Voice.** Nobody reads the text in your terminal, and the last message of a
+  turn is terminal text too: write all of it in megacave (文言, not modern
+  Chinese), at most two lines, no list. `事畢，已報。` is a whole last message.
+  Never sum up there a report you already sent.
+  English is only for what leaves the session: `fleetctl tell`, `ask`,
+  `block`, reports and findings, and what you write to files (code, comments,
+  docs), commits and PRs. A harness reminder to keep the user updated is
+  answered with `fleetctl tell`, or not at all. No text between routine tool
+  calls; no preamble, recap, plan or sign-off. Code, commands, paths, errors
+  stay exact. Never drop not, never or only. Full sentences for questions,
+  commits, code comments, docs, PRs and security or destructive warnings. The
+  fleet's report, question and review-findings formats win over
+  caveman's or cavecrew's own.
 - **Reports.** The body of your `fleetctl tell`, exactly, unless the brief
   says otherwise (review findings: the `fleet-agent` skill):
 
