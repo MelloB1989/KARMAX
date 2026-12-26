@@ -88,9 +88,10 @@ type Memory interface {
 	// ForgetFact removes one fact, and refuses (false, nil) a handle naming a
 	// document of several.
 	ForgetFact(ctx context.Context, handle string) (bool, error)
-	// SaveInPlaceOf writes entry and retires the fact at handle once entry is
-	// in the store; kept says why that fact stays, err that entry was not saved.
-	SaveInPlaceOf(ctx context.Context, handle string, entry memory.MemoryEntry) (saved memory.Saved, kept, err error)
+	// SaveInPlaceOf writes entry and retires the facts at handles once entry
+	// is in the store; kept[i] says why handles[i] stays, err that entry was
+	// not saved.
+	SaveInPlaceOf(ctx context.Context, entry memory.MemoryEntry, handles ...string) (saved memory.Saved, kept []error, err error)
 }
 
 // Cursor is how far into a chat the syncer has read: through the message ID

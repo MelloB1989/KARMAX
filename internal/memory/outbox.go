@@ -1895,7 +1895,14 @@ func (m *Manager) forgetQueued(ctx context.Context, g *gitloomBackend, out *outb
 	if err != nil || path == "" {
 		return err != nil, err
 	}
-	_, err = out.queue(m.namespace, m.agentID, rowFact, path, MemoryEntry{ID: handle, Urgency: asked(ctx), After: waitingFor(ctx)}, was, nil)
+	e := MemoryEntry{ID: handle, Urgency: asked(ctx), After: waitingFor(ctx)}
+	if e.After != "" {
+		// A removal that takes back what it waits for would wait for itself.
+		if _, moot, err := out.row(m.namespace, m.agentID, rowFact, path, e, was); err != nil || slices.Contains(moot, e.After) {
+			return true, cmp.Or(err, fmt.Errorf("%w: what takes its place says what %s says", ErrKept, handle))
+		}
+	}
+	_, err = out.queue(m.namespace, m.agentID, rowFact, path, e, was, nil)
 	return true, err
 }
 

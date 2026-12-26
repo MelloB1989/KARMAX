@@ -51,16 +51,16 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 			e.Source = s.narrowed(h, e.Source)
 			// The correction first: a fact retired before its replacement is
 			// stored is a fact lost when the write fails.
-			_, kept, err := s.mem.SaveInPlaceOf(ctx, h, e)
+			_, kept, err := s.mem.SaveInPlaceOf(ctx, e, h)
 			if err != nil {
 				s.log.Warn(s.cfg.Name+": could not write a correction", zap.String("memory", h), zapErr(err))
 				res.Refused++
 				continue
 			}
 			res.Updated++
-			if kept != nil {
+			if kept[0] != nil {
 				// Kept beside its correction, which is newer and so wins.
-				s.log.Info(s.cfg.Name+": corrected fact kept beside its correction", zap.String("memory", h), zapErr(kept))
+				s.log.Info(s.cfg.Name+": corrected fact kept beside its correction", zap.String("memory", h), zapErr(kept[0]))
 			}
 
 		case "forget":

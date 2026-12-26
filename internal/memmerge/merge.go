@@ -46,6 +46,8 @@ type Merger struct {
 	mem   *memory.Manager
 	// ops is how a pass changes memory: the manager, unless a test says otherwise.
 	ops memoryOps
+	// waiting stands in for the manager with the outbox on, in a test.
+	waiting replacer
 	log *zap.Logger
 	// opFloor is how long one forget or write is assumed to take.
 	opFloor time.Duration
@@ -54,6 +56,13 @@ type Merger struct {
 	// carry is what a run planned and had no time to apply; the next run
 	// finishes it before planning anything new.
 	carry []cluster
+}
+
+// replacer is what a merge changes memory through with the outbox on: the
+// manager, unless a test says otherwise.
+type replacer interface {
+	SaveInPlaceOf(ctx context.Context, e memory.MemoryEntry, handles ...string) (memory.Saved, []error, error)
+	ForgetFact(ctx context.Context, handle string) (bool, error)
 }
 
 // memoryOps is what a merge changes memory through.
@@ -327,6 +336,9 @@ func (mg *Merger) applyOne(c cluster) (deleted int, slowest time.Duration) {
 	if mg.mem != nil {
 		src = mg.mem.SourceOfFacts(c.ids) // while the originals still say
 	}
+	if w := mg.replacing(); w != nil {
+		return mg.applyWaiting(w, c, src, timed), slowest
+	}
 	removed := make([]string, 0, len(c.ids))
 	for _, id := range c.ids {
 		if err := timed(func() error { return mg.ops.Forget(id) }); err != nil {
@@ -344,22 +356,65 @@ func (mg *Merger) applyOne(c cluster) (deleted int, slowest time.Duration) {
 		return 0, slowest
 	}
 
-	formatted := fmt.Sprintf("[%s][%s] %s", c.category, c.importance, c.fact)
-	if err := timed(func() error {
-		return mg.ops.Write(memory.MemoryEntry{
-			Namespace:  mg.cfg.Namespace,
-			Role:       "system",
-			Content:    formatted,
-			Tags:       []string{subjectTag(c.subject), "merged"},
-			Category:   c.category,
-			Importance: importanceToInt(c.importance),
-			Source:     src,
-		})
-	}); err != nil {
+	if err := timed(func() error { return mg.ops.Write(mg.canonical(c, src)) }); err != nil {
 		mg.log.Error("memory-merge: the originals were removed but the consolidated fact could not be written — those facts are LOST",
 			zap.Strings("removed", removed), zap.String("fact", oneLine(c.fact, 200)), zap.Error(err))
 	}
 	return len(removed), slowest
+}
+
+// replacing is what a merge goes through with the outbox on, nil without it.
+func (mg *Merger) replacing() replacer {
+	switch {
+	case mg.waiting != nil:
+		return mg.waiting
+	case mg.mem != nil && mg.mem.Waits():
+		return mg.mem
+	}
+	return nil
+}
+
+func (mg *Merger) canonical(c cluster, src memory.Source) memory.MemoryEntry {
+	return memory.MemoryEntry{
+		Namespace:  mg.cfg.Namespace,
+		Role:       "system",
+		Content:    fmt.Sprintf("[%s][%s] %s", c.category, c.importance, c.fact),
+		Tags:       []string{subjectTag(c.subject), "merged"},
+		Category:   c.category,
+		Importance: importanceToInt(c.importance),
+		Source:     src,
+	}
+}
+
+// applyWaiting is applyOne with the outbox on: the consolidated fact first,
+// and each original goes once it is in the store. When no original may go, the
+// fact is taken back, so a pass never only adds. One that may go waits for it,
+// so it stays as well.
+func (mg *Merger) applyWaiting(w replacer, c cluster, src memory.Source, timed func(func() error) error) (deleted int) {
+	var saved memory.Saved
+	var kept []error
+	if err := timed(func() (err error) {
+		saved, kept, err = w.SaveInPlaceOf(context.Background(), mg.canonical(c, src), c.ids...)
+		return err
+	}); err != nil {
+		mg.log.Warn("memory-merge: the consolidated fact could not be written; the originals stay",
+			zap.String("fact", oneLine(c.fact, 200)), zap.Error(err))
+		return 0
+	}
+	for i, err := range kept {
+		if err != nil {
+			mg.log.Info("memory-merge: an original stays", zap.String("id", c.ids[i]), zap.Error(err))
+			continue
+		}
+		deleted++
+	}
+	if deleted == 0 && (saved.State == memory.SaveQueued || saved.State == memory.SaveStored) && saved.ID != "" {
+		if gone, err := w.ForgetFact(context.Background(), saved.ID); err != nil || !gone {
+			mg.log.Warn("memory-merge: no original could go, and the consolidated fact could not be taken back",
+				zap.String("id", saved.ID), zap.Error(err))
+		}
+	}
+	return deleted
 }
 
 func (mg *Merger) setCarry(left []cluster) {

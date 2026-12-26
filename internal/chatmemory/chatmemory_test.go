@@ -76,14 +76,17 @@ func (f *fakeMemory) ForgetFact(_ context.Context, handle string) (bool, error) 
 	return true, nil
 }
 
-func (f *fakeMemory) SaveInPlaceOf(ctx context.Context, handle string, e memory.MemoryEntry) (memory.Saved, error, error) {
+func (f *fakeMemory) SaveInPlaceOf(ctx context.Context, e memory.MemoryEntry, handles ...string) (memory.Saved, []error, error) {
 	if err := f.Write(e); err != nil {
 		return memory.Saved{}, nil, err
 	}
-	if removed, err := f.ForgetFact(ctx, handle); err != nil || !removed {
-		return memory.Saved{State: memory.SaveStored}, errors.Join(err, memory.ErrKept), nil
+	kept := make([]error, len(handles))
+	for i, h := range handles {
+		if removed, err := f.ForgetFact(ctx, h); err != nil || !removed {
+			kept[i] = errors.Join(err, memory.ErrKept)
+		}
 	}
-	return memory.Saved{State: memory.SaveStored}, nil, nil
+	return memory.Saved{State: memory.SaveStored}, kept, nil
 }
 
 type memCursors map[string]Cursor

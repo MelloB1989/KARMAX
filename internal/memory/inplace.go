@@ -25,39 +25,49 @@ func waitingFor(ctx context.Context) string {
 	return after
 }
 
-// SaveInPlaceOf saves entry to take the place of the fact at handle.
+// SaveInPlaceOf saves entry to take the place of the facts at handles.
 //
-// With the outbox on, the fact goes only once entry, or the memory that
-// already says the same, is seen in the store: a removal waits in the outbox
-// for the row that brings it (see outbox.waits), and stays for good when the
-// store refuses that row. Without the outbox it is Save and then ForgetFact.
+// With the outbox on, a fact goes only once entry, or the memory that already
+// says the same, is seen in the store: its removal waits in the outbox for the
+// row that brings it (see outbox.waits), and stays for good when the store
+// refuses that row. Without the outbox it is Save and then ForgetFact.
 //
-// err is a save that failed, and then nothing changed. kept says why the fact
-// at handle stays, nil when it goes or is to go.
-func (m *Manager) SaveInPlaceOf(ctx context.Context, handle string, entry MemoryEntry) (saved Saved, kept, err error) {
+// err is a save that failed, and then nothing changed. kept[i] says why the
+// fact at handles[i] stays, nil when it goes or is to go.
+func (m *Manager) SaveInPlaceOf(ctx context.Context, entry MemoryEntry, handles ...string) (saved Saved, kept []error, err error) {
 	saved, err = m.Save(ctx, entry)
 	if err != nil {
 		return saved, nil, err
 	}
+	kept = make([]error, len(handles))
+	for i, h := range handles {
+		kept[i] = m.inPlaceOf(ctx, h, saved)
+	}
+	return saved, kept, nil
+}
+
+// Waits reports whether a removal can wait for what takes its place: the
+// outbox is on.
+func (m *Manager) Waits() bool {
 	m.mu.Lock()
 	remote := m.remote
 	m.mu.Unlock()
-	if remote.queueing() == nil {
-		removed, err := m.ForgetFact(ctx, handle)
-		if err == nil && !removed {
-			err = errSeveral
+	return remote.queueing() != nil
+}
+
+func (m *Manager) inPlaceOf(ctx context.Context, handle string, saved Saved) error {
+	if m.Waits() {
+		after, done, kept := m.standsIn(handle, saved)
+		if done || kept != nil {
+			return kept
 		}
-		return saved, err, nil
+		ctx = context.WithValue(ctx, afterKey{}, after)
 	}
-	after, done, kept := m.standsIn(handle, saved)
-	if done || kept != nil {
-		return saved, kept, nil
-	}
-	removed, err := m.ForgetFact(context.WithValue(ctx, afterKey{}, after), handle)
+	removed, err := m.ForgetFact(ctx, handle)
 	if err == nil && !removed {
 		err = errSeveral
 	}
-	return saved, err, nil
+	return err
 }
 
 // standsIn is the outbox row that brings what saved says, empty when the
