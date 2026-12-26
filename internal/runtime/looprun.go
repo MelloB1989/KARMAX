@@ -156,6 +156,23 @@ const (
 // behaviour let a 4-minute run on a 2-minute schedule pile up, which is how
 // the same WhatsApp message got answered twice.
 func (rt *KarmaxRuntime) beginRun(l loopkit.Loop, r queuedRun) (loopRun, began) {
+	// The lease alone is not enough: a renewal that comes late (the machine
+	// slept, the database stalled, the clock was set forward) lets it run out
+	// while the run is still in flight, and the next trigger would take it and
+	// start a second copy beside the first. This process knows its own runs,
+	// so it never starts one while another of the same loop can still act.
+	if _, busy := rt.loopsInFlight.LoadOrStore(l.Name, struct{}{}); busy {
+		return loopRun{}, loopBusy
+	}
+	run, b := rt.takeLoop(l, r)
+	if b != runBegan {
+		rt.loopsInFlight.Delete(l.Name)
+	}
+	return run, b
+}
+
+// takeLoop is beginRun once no other run of this process has the loop.
+func (rt *KarmaxRuntime) takeLoop(l loopkit.Loop, r queuedRun) (loopRun, began) {
 	run := loopRun{id: uuid.New().String(), started: time.Now()}
 	row := store.LoopRun{ID: run.id, Loop: l.Name, Trigger: r.Kind, Attempt: r.attempt, StartedAt: run.started}
 	got, err := rt.store.BeginLoopRun(row, leaseTTL, triggerKey(l.Name, r.Trigger), r.execution)
@@ -188,11 +205,15 @@ func (rt *KarmaxRuntime) finishRun(parent context.Context, l loopkit.Loop, r que
 	trigger, attempt, runID, executionID, started := r.Trigger, r.attempt, run.id, run.execution, run.started
 	// The lease lasts as long as the run, not a fixed term. See holdLease.
 	stopHolding := func() {}
+	// A run that another process has taken the loop from stops acting.
+	runCtx, lost := context.WithCancel(parent)
+	defer lost()
 	if run.leased {
-		stopHolding = rt.holdLease(l.Name, runID, time.Now())
+		stopHolding = rt.holdLease(l.Name, runID, time.Now(), lost)
 	}
 	defer func() {
 		stopHolding()
+		rt.loopsInFlight.Delete(l.Name)
 		if err := rt.store.ReleaseLoopLease(l.Name, runID); err != nil {
 			rt.log.Warn("could not release loop lease", zap.String("loop", l.Name), zap.Error(err))
 		}
@@ -204,7 +225,7 @@ func (rt *KarmaxRuntime) finishRun(parent context.Context, l loopkit.Loop, r que
 
 	// One write to the loop's log for the whole run, made however it ends.
 	runLog := rt.beginRunLog(l.Name)
-	runErr := rt.executeLoop(parent, l, trigger, executionID)
+	runErr := rt.executeLoop(runCtx, l, trigger, executionID)
 	rt.endRunLog(runLog, runErr != nil)
 	queueStep("ran")
 

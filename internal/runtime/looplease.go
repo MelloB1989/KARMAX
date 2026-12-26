@@ -17,10 +17,13 @@ import (
 // the run lives, the lease cannot run out from under it; and since renewal
 // stops with the process, a crashed run's lease still expires on its own.
 //
+// A renewal that finds the lease taken calls lost: another run, of another
+// process, has the loop by now, and this one must stop acting.
+//
 // A run past its deadline is reported once. It keeps its loop until it
 // returns — a stuck loop shows as running, and then as dark, never as two
 // copies of itself.
-func (rt *KarmaxRuntime) holdLease(loop, owner string, started time.Time) (stop func()) {
+func (rt *KarmaxRuntime) holdLease(loop, owner string, started time.Time, lost func()) (stop func()) {
 	done := make(chan struct{})
 	ttl, deadline := leaseTTL, loopRunTimeout
 	go func() {
@@ -36,7 +39,8 @@ func (rt *KarmaxRuntime) holdLease(loop, owner string, started time.Time) (stop 
 			if held, err := rt.store.RenewLoopLease(loop, owner, ttl); err != nil {
 				rt.log.Warn("could not renew a running loop's lease", zap.String("loop", loop), zap.Error(err))
 			} else if !held {
-				rt.log.Warn("a running loop no longer holds its lease", zap.String("loop", loop))
+				rt.log.Warn("a running loop no longer holds its lease; stopping it", zap.String("loop", loop))
+				lost()
 			}
 			if took := time.Since(started); !overran && took > deadline {
 				overran = true
