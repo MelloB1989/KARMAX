@@ -272,6 +272,9 @@ func (l lexicon) unfaithful(merged string, of []string) string {
 	if got.relative {
 		return "the merged text tells a day by when it was written"
 	}
+	if n := invented(got.said, of); n > 0 {
+		return "the merged text has " + strconv.Itoa(n) + " word(s) no original has, or has them once too often"
+	}
 	for _, t := range of {
 		if why := loses(got.said, content(tokens(t))); why != "" {
 			return why
@@ -422,24 +425,47 @@ func findGroups(entries []store.StoredMemoryEntry, l lexicon, settled func(a, b 
 	return groups
 }
 
-// apart reports notes kept under two different people. Of two filed flat, the
-// name of one must have all the words of the other's.
+// apart reports notes kept under two different people, or that may be: of two
+// filed flat the names must be the same, or one the other's first name alone.
 func apart(a, b string) bool {
 	x, okA := personAt(a)
 	y, okB := personAt(b)
-	return okA != okB && (inFolder(a) || inFolder(b)) || okA && okB && (x != y || !inFolder(a) && !oneName(a, b))
+	return okA != okB && (inFolder(a) || inFolder(b)) || okA && okB && (inFolder(a) || inFolder(b)) && x != y || okA && okB && !inFolder(a) && !inFolder(b) && !oneName(a, b)
 }
 
+// relations are words that make another person, or no person, of a name:
+// omar-haddad-wife is not omar-haddad.
+var relations = wordSet(`wife husband spouse partner girlfriend boyfriend fiance fiancee ex brother sister bro sis sibling son daughter
+	child children kid kids baby mother father mom mum mummy dad daddy papa parent parents uncle aunt aunty auntie cousin nephew niece
+	grandmother grandfather grandma grandpa family friend friends neighbour neighbor roommate flatmate colleague coworker boss manager
+	assistant secretary driver maid cook nanny doctor lawyer tutor teacher team office group company work home house client clients vendor in law
+	bhai bhaiya bhabhi behen behan didi amma appa nanna maa baap beta beti chacha chachi mama mami masi mausi bua dada dadi nana nani
+	pati patni biwi akka anna thammudu chelli tammudu bava vadina maradalu pinni babai atta mavayya koduku kuthuru bharya bhartha`)
+
+// oneName reports flat files whose names may be one person's: the same words,
+// or a first name alone and a longer name that begins with it. Anything else is
+// not sure, and so is not.
 func oneName(a, b string) bool {
 	words := func(id string) []string {
 		file, _, _ := strings.Cut(id, "#")
-		return strings.Split(strings.TrimSuffix(file[strings.LastIndexByte(file, '/')+1:], ".md"), "-")
+		file = strings.TrimSuffix(file[strings.LastIndexByte(file, '/')+1:], ".md")
+		if i := strings.LastIndexByte(file, '-'); i >= 0 && isHex(file[i+1:]) {
+			file = file[:i]
+		}
+		out := strings.Split(file, "-")
+		for len(out) > 1 && isNumericTok(out[0]) {
+			out = out[1:]
+		}
+		return out
 	}
 	x, y := words(a), words(b)
 	if len(x) > len(y) {
 		x, y = y, x
 	}
-	return !slices.ContainsFunc(x, func(w string) bool { return !slices.Contains(y, w) })
+	if len(x) == len(y) {
+		return slices.Equal(slices.Sorted(slices.Values(x)), slices.Sorted(slices.Values(y)))
+	}
+	return len(x) == 1 && x[0] == y[0] && !slices.ContainsFunc(y[1:], func(w string) bool { return relations[w] })
 }
 
 func inFolder(id string) bool { _, _, ok := memory.PersonOfPath(id); return ok }
@@ -450,7 +476,7 @@ func personAt(id string) (string, bool) {
 	if slug, _, ok := memory.PersonOfPath(id); ok {
 		return "folder:" + slug, true
 	}
-	if !strings.HasPrefix(id, "facts/people/") {
+	if !strings.HasPrefix(id, "facts/people/") && !strings.HasPrefix(id, "facts/contact/") {
 		return "", false
 	}
 	return subjectKey(store.StoredMemoryEntry{ID: id}), true

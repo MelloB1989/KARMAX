@@ -2,6 +2,7 @@ package memmerge
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,11 @@ func TestAMergeKeepsEveryWordInItsOrder(t *testing.T) {
 	}{
 		{"the desk keeps the spare keys in the red box", []string{"the desk is keeping the spare key in a red box", "the desk keeps spare keys in the red box"}, false}, // "is"
 		{"the desk keeps the spare keys in the red box", []string{"the desk keeps the spare key in a red box", "the desk keeps spare keys in the red box"}, true},
+		{"Priya does not eat fish", []string{"Priya not eat fish", "Priya does not eat fish"}, true},
+		{"the photo is of Omar", []string{"the photo is Omar", "the photo is of Omar"}, true},
+		{"the photo is Omar", []string{"the photo is Omar", "the photo is of Omar"}, false},
+		{"the parcel goes when Omar comes", []string{"the parcel goes", "Omar comes"}, false},
+		{"the red red box", []string{"the red box", "the box red"}, false},
 		{"the desk was in the hall", []string{"the desk is in the hall", "the desk was in the hall"}, false},
 		{"the parcel is for the office", []string{"the parcel is from the office", "the parcel is for the office"}, false},
 		{"chai subah peeta hai bina cheeni", []string{"chai subah peeta hai", "chai subah peeta hai bina cheeni"}, true},
@@ -30,30 +36,41 @@ func TestAMergeKeepsEveryWordInItsOrder(t *testing.T) {
 	}
 }
 
-func TestTwoDaysAreTwoEventsUnlessItLasts(t *testing.T) {
+func TestTwoDaysAreTwoEventsUnlessBothNameOneDate(t *testing.T) {
 	on := func(day, text string) memory.MergeNote {
 		at, _ := time.Parse("2006-01-02", day)
 		return memory.MergeNote{Text: text, OccurredAt: at}
 	}
 	for text, two := range map[string]bool{
-		"Priya is allergic to peanuts":           false,
-		"Omar lives in the north wing":           false,
-		"Priya ko chai pasand hai":               false,
-		"Omar called about the heron invoice":    true,
-		"The heron server is down":               true,
-		"Priya always came late":                 true,
-		"Omar office vachadu":                    true,
-		"The heron desk is staffed in the lobby": true,
+		"Priya is allergic to peanuts":                        true, // for good or not: code cannot tell
+		"Omar called about the heron invoice":                 true,
+		"The heron rent is due on 3 November":                 true, // of which year
+		"The heron lease ends on 3 November 2026":             false,
+		"The heron lease ends on November 3rd, 2026":          false,
+		"The heron lease ends on the 3rd of November 2026":    false,
+		"The heron lease ends on 2026-11-03":                  false,
+		"The heron lease ends on 3/11/2026":                   true,
+		"[2026-10-01] Omar called about the invoice of 2026.": true,
 	} {
-		if got := twoEvents(on("2026-10-01", text), on("2026-10-09", text)); got != two {
+		a, b := on("2026-10-01", text), on("2026-10-09", text)
+		if strings.HasPrefix(text, "[") {
+			b.Text = strings.Replace(text, "10-01", "10-09", 1)
+		}
+		if got := twoEvents(a, b); got != two {
 			t.Errorf("%q on two days: %v", text, got)
 		}
-		if twoEvents(on("2026-10-01", text), on("2026-10-01", text)) {
+		if twoEvents(a, a) {
 			t.Errorf("%q on one day is two events", text)
 		}
-		if got := twoEvents(memory.MergeNote{Text: text}, memory.MergeNote{Text: text}); got != two {
+		if got := twoEvents(memory.MergeNote{Text: stripped(text)}, memory.MergeNote{Text: stripped(text)}); got != two {
 			t.Errorf("%q on days not known: %v", text, got)
 		}
+	}
+	if twoEvents(on("2026-10-01", "The lease ends on 3 November 2026"), on("2026-10-09", "The heron lease ends on 2026-11-03")) {
+		t.Error("one date written two ways is two events")
+	}
+	if !twoEvents(on("2026-10-01", "Paid from 1 May 2026 to 3 May 2026"), on("2026-10-09", "Paid on 3 May 2026")) {
+		t.Error("one of two dates is enough")
 	}
 	in := func(header string) memory.MergeNote {
 		n := on("2026-10-09", "Omar called about the heron invoice")
@@ -70,6 +87,8 @@ func TestTwoDaysAreTwoEventsUnlessItLasts(t *testing.T) {
 		t.Error("the stamps of the texts do not count")
 	}
 }
+
+func stripped(text string) string { _, rest := stampOf(text); return rest }
 
 func TestADateStampIsNoNumber(t *testing.T) {
 	a := store.StoredMemoryEntry{ID: "facts/projects/heron.md#a", Content: "[2026-10-01] The heron checklist lives in the shared drive"}

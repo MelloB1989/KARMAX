@@ -1,6 +1,7 @@
 package memmerge
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -15,24 +16,12 @@ import (
 // days do not become one. It refuses too much rather than too little.
 
 var (
-	// smallWords may be missing from a merged text. The list is short on
-	// purpose: "was", "from", "his" and "may" change what a note says. The last
-	// line is Hindi and Telugu in Latin letters.
-	smallWords = wordSet(`a an the and but of to in on at for with as into it its this that these those here there so than then also
-		be been being do does i we you who which what when where
-		hai hain ka ki ke ko ne mein me pe par bhi toh lo ku kuda oka`)
-	sameWord = map[string]string{"are": "is", "am": "is", "have": "has", "won't": "will", "can't": "can", "cannot": "can"}
-
-	// steady words say that a thing is so for good, and passing ones that it
-	// happened, or is so for now.
-	steady = wordSet(`live lives prefer prefers like likes love loves hate hates own owns use uses work works speak speaks belong belongs
-		always usually every allergic vegetarian vegan favourite favorite birthday
-		pasand rehta rehti rehte rahta rahti rahte untadu untundi untaru`)
-	passing = wordSet(`was were had did went met came got gave took told said made brought spoke wrote paid sent saw began left lost won ran
-		will meeting call visit trip again now currently soon
-		tha thi gaya gayi gaye kiya kiye hua hui huye mila mili diya liya aaya aayi bola bheja
-		ayindi ayyindi vachadu vachindi vacharu chesadu chesindi chesaru velladu vellindi vellaru cheppadu cheppindi cheppara icchadu konnadu`)
-	articles = wordSet(`a an the his her their my our your`)
+	// smallWords may be missing from a merged text, or be added to it. The list
+	// is short on purpose: who gave whom, whose, where and when are often in a
+	// small word only ("to", "of", "when", "been"; "ne", "ko", "ku", "lo"). "do"
+	// and "does" are here for "does not eat", whose "not" is counted by itself.
+	smallWords = wordSet(`a an the and but also do does hai hain bhi toh`)
+	sameWord   = map[string]string{"are": "is", "am": "is", "have": "has", "won't": "will", "can't": "can", "cannot": "can"}
 
 	// dateStamp is a date in brackets that a text begins with.
 	dateStamp = regexp.MustCompile(`^\s*\[\s*(\d{4}[-/]\d{2}[-/]\d{2}|\d{1,2}[ -][A-Za-z]{3,9}\.?(?:[ ,-]+\d{4})?|[A-Za-z]{3,9}\.? \d{1,2}(?:, ?| )\d{4})[^\]\n]{0,24}\]\s*`)
@@ -116,6 +105,25 @@ func reordered(a, b []string) bool {
 	return len(a) == len(b) && !slices.Equal(a, b) && slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
+// invented counts the words of a merged text that no original has, or that it
+// has more often than any one original.
+func invented(merged []string, of []string) (n int) {
+	most := map[string]int{}
+	for _, t := range of {
+		has := map[string]int{}
+		for _, w := range content(tokens(t)) {
+			has[w]++
+			most[w] = max(most[w], has[w])
+		}
+	}
+	for _, w := range merged {
+		if most[w]--; most[w] < 0 {
+			n++
+		}
+	}
+	return n
+}
+
 // loses says what of an original's words a merged text does not have, or not
 // in the original's order: who owes whom is in nothing but the order.
 func loses(merged, original []string) string {
@@ -140,23 +148,39 @@ func loses(merged, original []string) string {
 	return ""
 }
 
-// lasting reports a text that plainly says what is so for good. In doubt it is
-// not.
-func lasting(text string) bool {
-	ts, ok := tokens(text), false
-	for i, t := range ts {
-		w := t.low
-		before := ""
-		if i > 0 {
-			before = ts[i-1].low
+// fullDates are the days a text names in full, with month and year. Its stamp
+// is not one of them: that tells when it was written. A date in figures only
+// (3/11/2026) may be read two ways and does not count.
+func fullDates(text string) map[string]bool {
+	out := map[string]bool{}
+	ts := tokens(text)
+	numeral := func(i, most int) string {
+		if i < 0 || i >= len(ts) {
+			return ""
 		}
-		is := before == "is" || before == "are" || before == "am"
-		if passing[w] || states[w] || relative[w] || len(w) > 4 && strings.HasSuffix(w, "ed") && !strings.HasSuffix(w, "eed") && !is {
-			return false
+		w := number(ts[i].low)
+		if n, err := strconv.Atoi(w); err != nil || n < 1 || n > most || most > 31 && len(w) != 4 {
+			return ""
 		}
-		ok = ok || steady[w] || is && articles[w]
+		return w
 	}
-	return ok
+	for i, t := range ts {
+		month := dateWord(t, ts, i)
+		if !slices.Contains(months, month) {
+			continue
+		}
+		day, year := numeral(i-1, 31), numeral(i+1, 9999) // 3 November 2026
+		if day == "" && i > 1 && ts[i-1].low == "of" {
+			day = numeral(i-2, 31)
+		}
+		if d := numeral(i+1, 31); d != "" { // November 3, 2026
+			day, year = d, numeral(i+2, 9999)
+		}
+		if day != "" && year != "" {
+			out[year+" "+month+" "+strings.TrimLeft(day, "0")] = true
+		}
+	}
+	return out
 }
 
 // dayOf is the day a note is about, as far as is known: its text's own stamp,
@@ -188,13 +212,17 @@ func ownDay(n memory.MergeNote) string {
 }
 
 // twoEvents reports notes that may tell of two events: they are of two days, or
-// of a day not known, and not both plainly say what is so for good.
+// of a day not known, and do not both name the same full date in their text.
 func twoEvents(a, b memory.MergeNote) bool {
 	x, y := dayOf(a), dayOf(b)
 	if a.File != "" && a.File == b.File && (ownDay(a) == "" || ownDay(b) == "") {
 		x = "" // one date for the whole document says nothing of its sections
 	}
-	return (x == "" || x != y) && !(lasting(a.Text) && lasting(b.Text))
+	if x != "" && x == y {
+		return false
+	}
+	named := fullDates(a.Text)
+	return len(named) == 0 || !maps.Equal(named, fullDates(b.Text))
 }
 
 // stamped is a merged text with the date stamp its originals call for: that of

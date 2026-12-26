@@ -67,6 +67,87 @@ type Unmerge struct {
 	Tags    []string `json:"tags,omitempty"`
 	Cues    []string `json:"cues,omitempty"`
 	Related []string `json:"related,omitempty"`
+	// Left is the document as the merge leaves it, by which a later write to
+	// it is known. The removal does not carry it.
+	Left *docLeft `json:"left,omitempty"`
+}
+
+// docLeft is the facts of a document, but for those a merge moves, and what it
+// has besides.
+type docLeft struct {
+	Facts   []string `json:"facts,omitempty"`
+	Tags    []string `json:"tags,omitempty"`
+	Cues    []string `json:"cues,omitempty"`
+	Related []string `json:"related,omitempty"`
+	At      int64    `json:"at,omitempty"` // by the clock of the outbox
+}
+
+func leftOf(doc *gitloom.StoredMemory, moved map[string]bool) *docLeft {
+	l := &docLeft{Cues: doc.Cues, Related: doc.Related}
+	l.Tags = slices.DeleteFunc(slices.Clone(userTags(doc)), func(t string) bool { return strings.HasPrefix(t, audiencePrefix) })
+	for _, f := range splitFacts(doc.Content) {
+		if h := factHash(f.text()); !moved[h] {
+			l.Facts = append(l.Facts, h)
+		}
+	}
+	return l
+}
+
+// unwritten reports that now shows no write since: the same facts, and no tag,
+// cue or link that was not there.
+func (l *docLeft) unwritten(now *docLeft) bool {
+	within := func(some, all []string) bool {
+		return !slices.ContainsFunc(some, func(s string) bool {
+			return !slices.ContainsFunc(all, func(a string) bool { return foldKey(a) == foldKey(s) })
+		})
+	}
+	return sameSet(l.Facts, now.Facts, foldKey) && within(now.Tags, l.Tags) && within(now.Cues, l.Cues) && within(now.Related, l.Related)
+}
+
+// movedBy are the facts a merge takes out of or puts into a document.
+func movedBy(notes []MergeNote, into string) map[string]bool {
+	out := map[string]bool{factHash(into): true}
+	for _, n := range notes {
+		out[factHash(n.Text)] = true
+	}
+	return out
+}
+
+// takesOut is what an undo takes out of the merged note's document besides its
+// words: nothing when the document was written to since, as the links, cues and
+// tags may be the later note's too. A fact that was only told again there, with
+// nothing new, is known by its row in the outbox, which stays a week.
+func (m *Manager) takesOut(ctx context.Context, g *gitloomBackend, notes []MergeNote, into mergedInto) (*Unmerge, error) {
+	if into.Brought == nil || into.Brought.Left == nil {
+		return nil, nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
+	defer cancel()
+	doc, err := g.current(cctx, into.Path)
+	if isAbsent(err) || err == nil && doc == nil {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if !into.Brought.Left.unwritten(leftOf(doc, movedBy(notes, into.Text))) {
+		return nil, nil
+	}
+	later, err := m.db.MemoryOutboxSince(m.namespace, into.Path, into.Brought.Left.At)
+	if err != nil {
+		return nil, err
+	}
+	own := 1 // the merged note's row, and the removal of each original that was there
+	for _, n := range notes {
+		if n.File == into.Path {
+			own++
+		}
+	}
+	if len(later) > own {
+		return nil, nil
+	}
+	u := *into.Brought
+	u.Left = nil
+	return &u, nil
 }
 
 func (u *Unmerge) from(doc *gitloom.StoredMemory) {
@@ -82,7 +163,7 @@ func (u *Unmerge) from(doc *gitloom.StoredMemory) {
 
 // broughtBy is what writing entry to path will add to the document there, nil
 // when there is none yet: then all of it goes with the note.
-func (m *Manager) broughtBy(ctx context.Context, path string, entry MemoryEntry) (*Unmerge, error) {
+func (m *Manager) broughtBy(ctx context.Context, path string, entry MemoryEntry, notes []MergeNote, into string) (*Unmerge, error) {
 	m.mu.Lock()
 	g := m.remote
 	m.mu.Unlock()
@@ -100,7 +181,14 @@ func (m *Manager) broughtBy(ctx context.Context, path string, entry MemoryEntry)
 		})
 	}
 	sent := ToGitLoom(entry, path, nil)
-	return &Unmerge{fresh(sent.Tags, userTags(doc)), fresh(sent.Cues, doc.Cues), fresh(sent.Related, doc.Related)}, nil
+	u := &Unmerge{Tags: fresh(sent.Tags, userTags(doc)), Cues: fresh(sent.Cues, doc.Cues), Related: fresh(sent.Related, doc.Related)}
+	u.Left = leftOf(doc, movedBy(notes, into))
+	if out := g.queueing(); out != nil {
+		u.Left.At = out.now().UnixMilli()
+	}
+	u.Left.Tags = append(u.Left.Tags, u.Tags...)
+	u.Left.Cues, u.Left.Related = unionStrings(doc.Cues, sent.Cues, 5), unionStrings(doc.Related, sent.Related, 32)
+	return u, nil
 }
 
 // NeverMerged says why a memory at this handle is never merged, whatever it
@@ -354,7 +442,7 @@ func (m *Manager) MergeNow(ctx context.Context, run string, notes []MergeNote, e
 			return 0, fmt.Errorf("memory: %s says the merged text already", into.Path)
 		}
 		entry.Related = slices.DeleteFunc(entry.Related, func(p string) bool { return p == into.Path })
-		if into.Brought, err = m.broughtBy(ctx, into.Path, entry); err != nil {
+		if into.Brought, err = m.broughtBy(ctx, into.Path, entry, notes, into.Text); err != nil {
 			return 0, err
 		}
 	} else {
@@ -601,9 +689,14 @@ func (m *Manager) undoMerge(ctx context.Context, r store.MergeUndo) error {
 	remote := m.remote
 	m.mu.Unlock()
 	var out *outbox
+	var takes *Unmerge
 	if remote != nil {
 		if out = remote.queueing(); out == nil {
 			return errors.New("memory: an undo in GitLoom needs the outbox (KARMAX_MEMORY_OUTBOX)")
+		}
+		var err error // before the originals are written there again
+		if takes, err = m.takesOut(ctx, remote, notes, into); err != nil {
+			return err
 		}
 	}
 	for _, n := range notes {
@@ -648,7 +741,7 @@ func (m *Manager) undoMerge(ctx context.Context, r store.MergeUndo) error {
 	}
 	if into.Keep == "" && !told {
 		if out != nil {
-			if _, err := out.queue(m.namespace, m.agentID, rowFact, into.Path, MemoryEntry{ID: into.Path, Unmerge: into.Brought}, []string{into.Text}, nil); err != nil {
+			if _, err := out.queue(m.namespace, m.agentID, rowFact, into.Path, MemoryEntry{ID: into.Path, Unmerge: takes}, []string{into.Text}, nil); err != nil {
 				return err
 			}
 		} else if err := m.db.DeleteMemoryEntry(into.ID); err != nil {
