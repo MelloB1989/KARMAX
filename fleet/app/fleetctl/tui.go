@@ -19,6 +19,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"golang.org/x/term"
 
+	"github.com/MelloB1989/karmax/fleet/ext/screen"
 	"github.com/MelloB1989/karmax/fleet/internal/clipboard"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -89,6 +90,7 @@ func tuiCmd(args []string) error {
 			}
 			return c
 		}
+		opts.Screens, opts.Ext = screen.All(), tuiExts{ac}
 		opts.Name = func() string { return shownName(now()) }
 		opts.RefreshName = func(ctx context.Context) string { return refreshName(ctx, now()) }
 		opts.DeskState, opts.FilesState = statePaths(c.tailnet)

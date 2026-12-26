@@ -1369,6 +1369,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	watchRoutes(route, long, ops)
 	accessRoutes(route, ops)
 	explainRoutes(route, ops)
+	extensionRoutes(route, ops, long)
 	hostRoute("up", ops.Up)
 	hostRoute("down", ops.Down)
 	hostRoute("render", func(ctx context.Context, _ []string) (string, error) { return ops.Render() })

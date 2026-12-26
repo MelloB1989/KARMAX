@@ -31,6 +31,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
+	"github.com/MelloB1989/karmax/fleet/internal/exthost"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostfiles"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
@@ -78,6 +79,9 @@ func Main() {
 			}
 		}
 		if err := c.Fits(daemon.AgentsOf(cfg)); err != nil {
+			log.Fatalf("%s: %v", customFile(*cfgPath), err)
+		}
+		if err := exthost.Check(c); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
 		}
 		for _, w := range c.Warnings() {
@@ -357,6 +361,13 @@ func run(cfgPath string, once bool) error {
 	}
 	tokens.Leads = f.LeadProject // each project lead's own token (lead.go)
 	tokens.RightsChanged = f.RightsChanged
+	// A fork's extensions, as customize.yaml has them at the start. A broken
+	// file stops none of fleetd: its groups wait for it, and so do these.
+	if conf, err := custom.Load(customFile(cfgPath)); err != nil {
+		log.Printf("extensions: none runs until fleetd starts with a good file: %v", err)
+	} else {
+		ops = server.WithExtensions(ops, exthost.Start(ctx, conf, f, cfg.StateDir, log.Printf))
+	}
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
 	var servers []*http.Server
 	serve := func(addr string, h http.Handler, what string, lc net.ListenConfig) {

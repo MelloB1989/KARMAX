@@ -76,7 +76,7 @@ func (a *App) fleetChanged() tea.Cmd {
 	}
 	a.onFleet()
 
-	a.tabs = defaultTabs()
+	a.tabs = a.fleetTabs()
 	old := a.proj
 	old.stop()
 	a.proj = newProjState()
@@ -93,7 +93,7 @@ func (a *App) fleetChanged() tea.Cmd {
 		a.openPicker(a.picker.err)
 	}
 
-	cmds := []tea.Cmd{wait, a.watch(0), a.current().Update(tea.WindowSizeMsg{Width: a.w, Height: a.h}, &a.c)}
+	cmds := []tea.Cmd{wait, a.watch(0), a.askExts(), a.current().Update(tea.WindowSizeMsg{Width: a.w, Height: a.h}, &a.c)}
 	if a.inProj {
 		cmds = append(cmds, a.proj.start(&a.c))
 	}
@@ -141,6 +141,10 @@ func (a *App) fromOldFleet(msg tea.Msg) bool {
 	case retryMsg:
 		return m.gen != a.c.FleetGen
 	case nameMsg:
+		return m.gen != a.c.FleetGen
+	case extListMsg:
+		return m.gen != a.c.FleetGen
+	case extTickMsg:
 		return m.gen != a.c.FleetGen
 	case ToastMsg:
 		return m.Err && strings.Contains(m.Text, ErrFleetChanged.Error())

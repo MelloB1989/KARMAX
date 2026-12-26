@@ -82,6 +82,8 @@ func innerOps(ops Ops) Ops {
 			ops = w.Ops
 		case withKarmaxNotes:
 			ops = w.Ops
+		case withExtensions:
+			ops = w.Ops
 		case withAccess:
 			ops = w.Ops
 		default:

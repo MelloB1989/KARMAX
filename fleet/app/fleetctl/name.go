@@ -96,11 +96,11 @@ func fleetName(tailnet string) string {
 	if err != nil {
 		return custom.DefaultName
 	}
-	c, err := clientPart(b)
+	part, err := clientPart(b)
 	if err != nil {
 		return custom.DefaultName
 	}
-	return nameOr(c)
+	return nameOr(part)
 }
 
 // clientPart is the client: part of an install.yaml; a key it does not know
@@ -133,11 +133,17 @@ func shownName(c *client) string {
 	if !ownFleetd(c) {
 		return fleetName(c.tailnet)
 	}
-	f, err := custom.Load(filepath.Join(filepath.Dir(configPath()), custom.File))
+	// Its client part alone: the rest is fleetd's to judge, which may have
+	// extensions that this fleetctl does not know.
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(configPath()), custom.File))
 	if err != nil {
 		return custom.DefaultName
 	}
-	return nameOr(f.Client)
+	part, err := clientPart(b)
+	if err != nil {
+		return custom.DefaultName
+	}
+	return nameOr(part)
 }
 
 // refreshName fetches the install.yaml of the fleet c talks to, keeps it, and

@@ -106,6 +106,11 @@ type Config struct {
 	// Rate is how many requests one login of a group may make a minute.
 	Rate int `yaml:"rate,omitempty"`
 
+	// Extensions are the settings of fleetd's extensions, by name: one that is
+	// here runs. Extension reads them.
+	Extensions map[string]yaml.Node `yaml:"extensions,omitempty"`
+
+	raw   []byte         // the file
 	lines map[string]int // each key's line, by its path (groups.x.allow.0.api)
 }
 
@@ -143,7 +148,7 @@ func Parse(path string, b []byte) (Config, error) {
 	if err := yaml.Unmarshal(b, &doc); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
-	c.lines = map[string]int{}
+	c.raw, c.lines = b, map[string]int{}
 	walk(&doc, "", 0, c.lines)
 	for name, g := range c.Groups {
 		for i := range g.Allow {

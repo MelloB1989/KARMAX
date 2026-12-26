@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
+	"github.com/MelloB1989/karmax/fleet/internal/exthost"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
@@ -176,6 +177,11 @@ func (g *Groups) parse(b []byte) (custom.Config, error) {
 // check is what is wrong with a text, were it the file's.
 func (g *Groups) check(text string) (warnings []string, err error) {
 	c, err := g.parse([]byte(text))
+	if err == nil { // no reason for the groups to lose their rights, so not in parse
+		if err = exthost.Check(c); err != nil {
+			err = fmt.Errorf("%s: %w", g.Path, err)
+		}
+	}
 	return c.Warnings(), err
 }
 
