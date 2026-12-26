@@ -614,6 +614,9 @@ func TestEveryReadIsDecidedForALeadAGuestAndAnAgent(t *testing.T) {
 	pal, friend := aim{"T-pal", "agent-09", "web"}, aim{"T-friend", "agent-10", "friend"}
 	routes := map[string]bool{}
 	for _, rt := range routeIndex(t, Handler(f, Tokens{Full: "full"}, nil)) {
+		if ofAnExtension(rt.Route) {
+			continue // extensions_test.go
+		}
 		if !strings.HasPrefix(rt.Route, "GET ") {
 			continue
 		}
@@ -1034,6 +1037,9 @@ func TestEveryWriteIsDecidedForALeadAGuestAndAnAgent(t *testing.T) {
 	pal, friend := aim{"T-pal", "agent-09", "web"}, aim{"T-friend", "agent-10", "friend"}
 	routes := map[string]bool{}
 	for _, rt := range routeIndex(t, Handler(f, Tokens{Full: "full"}, nil)) {
+		if ofAnExtension(rt.Route) {
+			continue // extensions_test.go
+		}
 		method, _, _ := strings.Cut(rt.Route, " ")
 		if method == "GET" {
 			continue

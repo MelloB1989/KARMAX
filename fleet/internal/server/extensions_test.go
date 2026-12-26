@@ -34,6 +34,9 @@ func init() {
 		}})
 }
 
+// ofAnExtension says a route is that example's, not one of fleetd's own.
+func ofAnExtension(route string) bool { return strings.Contains(route, " "+ext.Prefix) }
+
 const releaseGroups = `groups:
   crew:
     logins: [ada@example.com]
