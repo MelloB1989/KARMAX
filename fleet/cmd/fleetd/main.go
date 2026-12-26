@@ -335,7 +335,7 @@ func run(cfgPath string, once bool) error {
 					}()
 				}
 			}}
-		chats := &agentchat.Manager{Dir: filepath.Dir(cfgPath), Config: groups.Config, May: func(c agentchat.Chat) bool {
+		chats := &agentchat.Manager{Dir: filepath.Dir(cfgPath), Config: groups.Config, Turns: groups.ChatTurns, May: func(c agentchat.Chat) bool {
 			return groups.MayChat(c, func(device string) bool {
 				l, err := f.AccessList()
 				return err == nil && slices.ContainsFunc(l.Devices, func(d fleetapi.Device) bool {

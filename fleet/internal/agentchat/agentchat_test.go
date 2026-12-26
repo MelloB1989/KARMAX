@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -26,7 +27,7 @@ import (
 // fakeHost is a container: what is in it outlives a Manager.
 type fakeHost struct {
 	mu     sync.Mutex
-	ready  map[string]bool
+	ready  map[string]string // chat → the sum of its files
 	turns  map[string]Turn
 	seen   map[string]Seen
 	starts map[string]int
@@ -35,8 +36,11 @@ type fakeHost struct {
 	ended  []string
 }
 
+// filesOf is the profile.sum in what is laid out.
+var filesOf = regexp.MustCompile(`[0-9a-f]{64}`)
+
 func newHost() *fakeHost {
-	return &fakeHost{ready: map[string]bool{}, turns: map[string]Turn{}, seen: map[string]Seen{}, starts: map[string]int{}}
+	return &fakeHost{ready: map[string]string{}, turns: map[string]Turn{}, seen: map[string]Seen{}, starts: map[string]int{}}
 }
 
 func (h *fakeHost) Prepare(_ context.Context, chat string, _ int, r io.Reader) error {
@@ -49,7 +53,7 @@ func (h *fakeHost) Prepare(_ context.Context, chat string, _ int, r io.Reader) e
 	if !bytes.Contains(b, []byte("Answer kindly")) || !bytes.Contains(b, []byte("the-code")) {
 		return errors.New("no brief, or no checkout")
 	}
-	h.ready[chat] = true
+	h.ready[chat] = string(filesOf.Find(b))
 	return nil
 }
 
@@ -59,7 +63,7 @@ func (h *fakeHost) Start(_ context.Context, t Turn) error {
 	switch {
 	case h.lost:
 		return errors.New("no route")
-	case !h.ready[t.Chat]:
+	case h.ready[t.Chat] == "" || h.ready[t.Chat] != t.Files:
 		return ErrUnready
 	}
 	k := t.Chat + "/" + t.ID
@@ -85,9 +89,10 @@ func (h *fakeHost) Look(_ context.Context, chat, turn string) (Seen, error) {
 	return Seen{State: "none"}, nil
 }
 
-func (h *fakeHost) End(_ context.Context, chat string, _ int) error {
+func (h *fakeHost) End(_ context.Context, chat string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	delete(h.ready, chat)
 	h.ended = append(h.ended, chat)
 	return nil
 }
@@ -499,6 +504,39 @@ func (l local) Run(ctx context.Context, argv []string, stdin io.Reader) ([]byte,
 	return out, nil
 }
 
+// newBox is a Container whose scripts run here, as whoever runs the tests:
+// claude is a stand-in's text, and what needs root does nothing.
+func newBox(t *testing.T, claude string, env ...string) (h Container, bin string) {
+	t.Helper()
+	top := t.TempDir()
+	bin = filepath.Join(top, "stubs")
+	pkg := filepath.Join(top, "claude", "code", "bin")
+	for _, d := range []string{bin, pkg, filepath.Join(top, "work")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script(t, bin, "chown", "exit 0\n")
+	script(t, bin, "pkill", "exit 0\n")
+	script(t, bin, "setpriv", `while [ "$1" != env ]; do shift; done; exec "$@"`+"\n")
+	script(t, pkg, "claude.exe", claude)
+	return Container{Base: filepath.Join(top, "chats"), Wait: "0", Path: bin + ":" + rootPath, Work: filepath.Join(top, "work"),
+		Claude: filepath.Join(pkg, "claude.exe"), Sum: filepath.Join(top, "claude.sha256"),
+		C: target.Container{Exec: []string{"docker"}, Name: "box", Runner: local{append([]string{"PATH=/nowhere"}, env...)}}}, bin
+}
+
+// laid is a chat's files as prepare writes them.
+func laid(t *testing.T, sum string) *bytes.Buffer {
+	t.Helper()
+	b := &bytes.Buffer{}
+	for _, f := range [][2]string{{"cwd/web/x", "code"}, {"brief.md", "b"}, {"guard.sh", guard}, {"profile.sum", sum}} {
+		if err := oneFile(b, f[0], f[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b
+}
+
 func script(t *testing.T, dir, name, text string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+text), 0o755); err != nil {
@@ -509,29 +547,21 @@ func script(t *testing.T, dir, name, text string) {
 // The scripts, as they are, with stand-ins for what needs root and for claude.
 func TestTheContainersScripts(t *testing.T) {
 	t.Parallel()
-	bin, base := t.TempDir(), filepath.Join(t.TempDir(), "chats")
-	script(t, bin, "chown", "exit 0\n")
-	script(t, bin, "pkill", "exit 0\n")
-	script(t, bin, "setpriv", `echo "$*" > "`+base+`/priv"; while [ "$1" != env ]; do shift; done; exec "$@"`+"\n")
-	script(t, bin, "claude", `
+	h, bin := newBox(t, `
 echo x >> "$HOME/runs"
 [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}${FLEET_SANDBOX_KEY:-}" ] || { echo leak; exit 1; }
 tok=$(cat <&3); in=$(cat)
 while [ -e "$HOME/hold" ]; do sleep 0.05; done
 printf '{"is_error":false,"result":"%s %s %s"}' "$tok" "$in" "$(cat web/x)"
-`)
-	h := Container{C: target.Container{Exec: []string{"docker"}, Name: "box",
-		Runner: local{[]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "CLAUDE_CODE_OAUTH_TOKEN=LOGIN", "FLEET_SANDBOX_KEY=KEY"}}}, Base: base, Wait: "0"}
+`, "CLAUDE_CODE_OAUTH_TOKEN=LOGIN", "FLEET_SANDBOX_KEY=KEY")
+	base := h.Base
+	script(t, bin, "setpriv", `echo "$*" > "`+base+`/priv"; while [ "$1" != env ]; do shift; done; exec "$@"`+"\n")
 	ctx := t.Context()
-	turn := Turn{Chat: "agent-1", UID: 200001, ID: "5-1", Session: "s1", Tools: custom.DefaultTools, Prompt: "hi $(id) `id`"}
+	turn := Turn{Chat: "agent-1", UID: 200001, ID: "5-1", Session: "s1", Tools: custom.DefaultTools, Prompt: "hi $(id) `id`", Files: "sum"}
 	if err := h.Start(ctx, turn); !errors.Is(err, ErrUnready) {
 		t.Fatalf("before its files: %v", err)
 	}
-	var files bytes.Buffer
-	oneFile(&files, "brief.md", "b")
-	oneFile(&files, "cwd/web/x", "code")
-	oneFile(&files, "guard.sh", guard)
-	if err := h.Prepare(ctx, turn.Chat, turn.UID, &files); err != nil {
+	if err := h.Prepare(ctx, turn.Chat, turn.UID, laid(t, "sum")); err != nil {
 		t.Fatal(err)
 	}
 	if s, err := h.Look(ctx, turn.Chat, turn.ID); err != nil || s.State != "none" {
@@ -575,7 +605,7 @@ printf '{"is_error":false,"result":"%s %s %s"}' "$tok" "$in" "$(cat web/x)"
 		os.WriteFile(at+"code", []byte("0\n"), 0o600)
 		os.WriteFile(at+end, []byte(`{"result":"it is sk-made-up-token, there"}`), 0o600)
 		leaky := h
-		leaky.C.Runner = local{[]string{"PATH=" + os.Getenv("PATH"), "CLAUDE_CODE_OAUTH_TOKEN=sk-made-up-token"}}
+		leaky.C.Runner = local{[]string{"PATH=/nowhere", "CLAUDE_CODE_OAUTH_TOKEN=sk-made-up-token"}}
 		if s, err := leaky.Look(ctx, turn.Chat, "8-1"); err != nil || !s.Leak || strings.Contains(s.Text+s.Err, "sk-made") {
 			t.Errorf("a token in %s: %+v %v", end, s, err)
 		}
@@ -585,7 +615,7 @@ printf '{"is_error":false,"result":"%s %s %s"}' "$tok" "$in" "$(cat web/x)"
 	if s, _ := h.Look(ctx, turn.Chat, "9-1"); s.State != "died" {
 		t.Errorf("a dead turn: %+v", s)
 	}
-	if err := h.End(ctx, turn.Chat, turn.UID); err != nil {
+	if err := h.End(ctx, turn.Chat); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(home); !os.IsNotExist(err) {

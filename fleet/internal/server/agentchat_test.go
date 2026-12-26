@@ -31,13 +31,13 @@ func (goneHost) Start(context.Context, agentchat.Turn) error           { return 
 func (goneHost) Look(context.Context, string, string) (agentchat.Seen, error) {
 	return agentchat.Seen{}, errors.New("gone")
 }
-func (goneHost) End(context.Context, string, int) error { return nil }
+func (goneHost) End(context.Context, string) error { return nil }
 
 const chatGroups = `groups:
   developers:
     logins: [ada@example.com]
     allow:
-      - {api: agents.chat, profiles: [helpdesk], open: 2, day: 3}
+      - {api: agents.chat, profiles: [helpdesk], open: 2, day: 3, turns: 7}
       - {api: agents.chat, profiles: [other], open: 1}
   readers:
     domain: example.org
@@ -124,6 +124,9 @@ func TestWhoMayChatWithAnAgent(t *testing.T) {
 	}
 	// Two open and three a day are helpdesk's own counts.
 	x := m.chat(adaIP, `{"profile":"helpdesk"}`)
+	if l := m.g.ChatTurns(agentchat.Chat{Profile: "helpdesk", Owner: "ada@example.com", Device: man.All()[0].Device}); len(l) != 1 || l[0].Most != 7 || !l[0].Of("helpdesk") || l[0].Of("other") {
+		t.Errorf("the answers of a day: %+v", l)
+	}
 	m.codes(adaIP, map[string]int{"DELETE " + chats + "/" + x.ID: 200})
 	m.chat(adaIP, `{"profile":"helpdesk"}`)
 	m.codes(adaIP, map[string]int{"DELETE " + one: 200, "GET " + one + "/messages": 200, "POST " + one + "/messages": 400})
@@ -140,7 +143,6 @@ func TestWhoMayChatWithAnAgent(t *testing.T) {
 	if !strings.Contains(string(b), `"agents.chat"`) || strings.Contains(string(b), secretWords) {
 		t.Errorf("the log: %s", b)
 	}
-	_ = man
 }
 
 // A right that goes ends the poll, stops the send, and the waiting message is not said.

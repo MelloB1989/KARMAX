@@ -93,6 +93,9 @@ var fileTypes = map[string]string{
 	".yaml": "text/plain; charset=utf-8", ".yml": "text/plain; charset=utf-8", ".sha256": "text/plain; charset=utf-8",
 }
 
+// downloads is each login's open ones: each is a file and a connection of fleetd's.
+var downloads held
+
 // serveFolder answers a GET or HEAD of a folder's file; url is the address fleetd was asked at.
 func (g *Groups) serveFolder(url string) func(http.ResponseWriter, *http.Request) (any, error) {
 	return func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -103,6 +106,11 @@ func (g *Groups) serveFolder(url string) func(http.ResponseWriter, *http.Request
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			return nil, badRequest{errors.New("files are read-only: GET or HEAD")}
 		}
+		leave, err := downloads.enter(callerOf(r).Login, "downloads")
+		if err != nil {
+			return nil, err
+		}
+		defer leave()
 		install := file == ""
 		if install {
 			if r.URL.Path != folder.Path {

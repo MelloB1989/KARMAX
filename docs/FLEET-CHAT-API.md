@@ -182,8 +182,8 @@ curl -d '{"profile":"helpdesk","title":"Prices","text":"Where are prices rounded
 | `status` | |
 |---|---|
 | `queued` | a message waits for a free slot; `place` 1 is next among the profile's. Logins take turns, one chat of each |
-| `paused` | a message waits for something else; `why` says what: the agent's account is held back for its quota, the agent is not up, or Claude's servers are busy |
-| `starting`, `working` | the agent is at the answer |
+| `paused` | a message waits for something else; `why` says what: the agent's account is held back for its quota, the agent is not up, the login has had its answers of the day, or Claude's servers are busy |
+| `starting`, `working` | the agent is at the answer; `why` is there when its account is held back or it is not up |
 | `idle` | nothing waits |
 | `ended` | over: by `DELETE`, or after the profile's `idle` time. Its messages stay readable to its owner |
 
@@ -209,5 +209,5 @@ counts within its session.
 that is not with the agent yet has `"state":"waiting"`. A cursor does not bring it again when that changes: read once
 more from an earlier one.
 
-An answer that cannot be had after three tries is a message that says so. 429 is a limit, and says which: chats open, chats in a day, messages that wait, or requests
+An answer that cannot be had after three tries is a message that says so. 429 is a limit, and says which: chats open, chats in a day, answers in a day (its text has the time until the next), messages that wait, or requests
 a minute; 409 a session that has ended.

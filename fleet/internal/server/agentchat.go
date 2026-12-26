@@ -404,16 +404,35 @@ func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 	}
 }
 
-// MayChat says a chat's owner still has the right to it by the groups, from
-// the device it was started on; an admin's is asked of admin.
+// chatRules are the entries that give a chat's owner its profile, from the device it was started on.
+func (g *Groups) chatRules(x agentchat.Chat) (out []allow.Rule) {
+	for _, gr := range g.Of(tailnet.Who{Login: x.Owner, StableID: x.Device, Shared: x.Shared}) {
+		for _, r := range gr.Allow {
+			if r.API == allow.AgentsChat && allow.Has(r.Profiles, x.Profile) {
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
+// MayChat says a chat's owner still has the right to it by the groups; an
+// admin's is asked of admin.
 func (g *Groups) MayChat(x agentchat.Chat, admin func(stableID string) bool) bool {
 	if x.Admin {
 		return admin(x.Device)
 	}
-	for _, gr := range g.Of(tailnet.Who{Login: x.Owner, StableID: x.Device, Shared: x.Shared}) {
-		if slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool { return r.API == allow.AgentsChat && allow.Has(r.Profiles, x.Profile) }) {
-			return true
-		}
+	return len(g.chatRules(x)) > 0
+}
+
+// ChatTurns are the counts of answers in a day that a chat's owner has for it;
+// an admin has none.
+func (g *Groups) ChatTurns(x agentchat.Chat) (out []agentchat.Turns) {
+	if x.Admin {
+		return nil
 	}
-	return false
+	for _, r := range g.chatRules(x) {
+		out = append(out, agentchat.Turns{Most: r.MaxTurns(), Of: func(profile string) bool { return allow.Has(r.Profiles, profile) }})
+	}
+	return out
 }

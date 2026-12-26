@@ -31,7 +31,7 @@ groups:
     logins: [ada@example.com]
     domain: example.com
     allow:
-      - {api: agents.chat, profiles: [helpdesk], sessions: own, open: 2, day: 20}
+      - {api: agents.chat, profiles: [helpdesk], sessions: own, open: 2, day: 20, turns: 150}
       - {api: files.get, files: [tool]}
       - {api: tasks.run, agents: [agent-07], repos: [web]}
 profiles:
@@ -53,6 +53,7 @@ func TestTheWholeFileAndItsMistakes(t *testing.T) {
 	}
 	for _, x := range [][3]string{ // what, put for it, and what the error must have
 		{"day: 20", "dya: 20", "line 7"},
+		{"turns: 150", "turns: 0", "turns: want 1 or more"},
 		{"sessions: own", "sessions: mine", "line 7"},
 		{"open: 2", "open: 0", "line 7"},
 		{"open: 2", "repos: [web]", "does not understand repos"},

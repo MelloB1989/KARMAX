@@ -42,6 +42,7 @@ const (
 	Tasks    = "tasks"    // own | all
 	Open     = "open"     // how many at once, per login
 	Day      = "day"      // how many new ones in 24 hours, per login
+	TurnsDay = "turns"    // how many answers of an agent in 24 hours, per login
 	Trusted  = "trusted"  // true: the agents need not be sandboxes
 )
 
@@ -49,6 +50,8 @@ const (
 const (
 	DefaultOpen = 2
 	DefaultDay  = 20
+	// DefaultTurns is the answers of a day: a chat may go on, but not for the whole of an account's quota.
+	DefaultTurns = 150
 )
 
 // API is one row of the table.
@@ -80,7 +83,7 @@ var Table = []API{
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
 		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "GET " + chatMsgs, "POST " + chatMsgs},
-		Limits: []string{Profiles, Sessions, Open, Day}, Needs: []string{Profiles}},
+		Limits: []string{Profiles, Sessions, Open, Day, TurnsDay}, Needs: []string{Profiles}},
 	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
 		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},
 	{Name: QuotaView, About: "the quota of the agents' accounts", Routes: []string{"GET /v1/quota"}, Limits: []string{Agents}},
@@ -172,6 +175,7 @@ type Rule struct {
 	Tasks    string   `yaml:"tasks,omitempty"`
 	Open     int      `yaml:"open,omitempty"`
 	Day      int      `yaml:"day,omitempty"`
+	Turns    int      `yaml:"turns,omitempty"`
 	Trusted  bool     `yaml:"trusted,omitempty"`
 
 	Line int `yaml:"-"` // in customize.yaml
@@ -180,9 +184,10 @@ type Rule struct {
 // All says the entry covers everybody's, not only one's own.
 func (r Rule) All() bool { return r.Sessions == "all" || r.Tasks == "all" }
 
-// MaxOpen and MaxDay are the entry's counts.
-func (r Rule) MaxOpen() int { return orDefault(r.Open, DefaultOpen) }
-func (r Rule) MaxDay() int  { return orDefault(r.Day, DefaultDay) }
+// MaxOpen, MaxDay and MaxTurns are the entry's counts.
+func (r Rule) MaxOpen() int  { return orDefault(r.Open, DefaultOpen) }
+func (r Rule) MaxDay() int   { return orDefault(r.Day, DefaultDay) }
+func (r Rule) MaxTurns() int { return orDefault(r.Turns, DefaultTurns) }
 
 func orDefault(n, def int) int {
 	if n == 0 {
@@ -226,6 +231,8 @@ func (r Rule) Limited() string {
 			out = append(out, l+": "+strconv.Itoa(r.MaxOpen()))
 		case Day:
 			out = append(out, l+": "+strconv.Itoa(r.MaxDay()))
+		case TurnsDay:
+			out = append(out, l+": "+strconv.Itoa(r.MaxTurns()))
 		case Trusted:
 			if r.Trusted {
 				out = append(out, "trusted: true")
@@ -290,6 +297,10 @@ func (r Rule) Check(set []string) (errs []error) {
 		case Day:
 			if r.Day < 1 {
 				bad("day: want 1 or more")
+			}
+		case TurnsDay:
+			if r.Turns < 1 {
+				bad("turns: want 1 or more")
 			}
 		case Trusted:
 		default:

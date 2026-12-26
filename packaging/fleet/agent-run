@@ -67,6 +67,8 @@ while ! home_writable; do
 done
 
 mkdir -p "$W" "${FLEET_WORK:-/work}/wt" "$C/fleet" "$C/sessions"
+# The tasks' files are this user's: people's chats run beside it as others.
+chmod 700 "${FLEET_WORK:-/work}"
 
 # Fleet-managed settings, refreshed on every start so an image update reaches
 # an existing volume. The agent's brief arrives in its env (rendered by

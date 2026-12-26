@@ -27,7 +27,7 @@ type Profile struct {
 	Brief string   `yaml:"brief,omitempty"`
 	Model string   `yaml:"model,omitempty"`
 	Repos []string `yaml:"repos,omitempty"` // under the code directory
-	// Exclude leaves files of the repos out, by name or path; DefaultExclude when it is not set.
+	// Exclude leaves files of the repos out, by name or path, beside DefaultExclude's.
 	Exclude []string `yaml:"exclude,omitempty"`
 	// Tools is what Claude Code may use; DefaultTools when it is not set.
 	Tools []string `yaml:"tools,omitempty"`
@@ -44,16 +44,17 @@ type Folder struct {
 	Path string `yaml:"path"` // where it is served: /tool
 }
 
-// DefaultExclude is files that often hold a secret.
-var DefaultExclude = []string{"*.pem", "*.key", "id_rsa*", ".env*", "*credentials*", "*service-account*.json"}
-
-// ExcludeOf is Exclude, or its default.
-func (p Profile) ExcludeOf() []string {
-	if p.Exclude == nil {
-		return DefaultExclude
-	}
-	return p.Exclude
+// DefaultExclude is files that often hold a secret, left out of every profile.
+// Data files with secret in their name, dumps and files with a key in their
+// text are left out as well (internal/agentchat).
+var DefaultExclude = []string{
+	".env*", "*.env", "*credentials*", ".npmrc", ".netrc", ".pypirc", ".pgpass", ".htpasswd", ".docker/config.json", "kubeconfig", "wp-config.php",
+	"*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*", "*.p12", "*.pfx", "*.p8", "*.ppk", "*.jks", "*.keystore", "*.ovpn",
+	"*.tfstate*", "*.tfvars", "*service-account*.json", "serviceAccountKey.json", "*firebase-adminsdk*",
 }
+
+// ExcludeOf is DefaultExclude and the profile's own.
+func (p Profile) ExcludeOf() []string { return slices.Concat(DefaultExclude, p.Exclude) }
 
 // DefaultTools only read.
 var DefaultTools = []string{"Read", "Grep", "Glob"}

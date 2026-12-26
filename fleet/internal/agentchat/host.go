@@ -24,6 +24,7 @@ type Turn struct {
 	Model   string
 	Tools   []string
 	Prompt  string
+	Files   string // the sum of the profile's files it reads: others are laid out anew
 }
 
 // Seen is how a turn is doing.
@@ -36,7 +37,7 @@ type Seen struct {
 	Leak  bool   // Err is a key of the agent's in the answer
 }
 
-// ErrUnready is a container that does not have the chat's files (yet, or since it was made anew).
+// ErrUnready is a container that does not have the chat's files (yet, or since it was made anew), or has those of a profile that changed.
 var ErrUnready = errors.New("the chat's files are not in the container")
 
 // Host is an agent's container, as chats use it.
@@ -44,7 +45,16 @@ type Host interface {
 	Prepare(ctx context.Context, chat string, uid int, files io.Reader) error
 	Start(ctx context.Context, t Turn) error
 	Look(ctx context.Context, chat, turn string) (Seen, error)
-	End(ctx context.Context, chat string, uid int) error
+	// End stops what a chat runs and takes its files away.
+	End(ctx context.Context, chat string) error
+}
+
+// ErrTaken is a user id that another chat's folder in the container has: one of
+// a ledger that is lost. Highest is the highest any folder there has.
+type ErrTaken struct{ Highest int }
+
+func (e ErrTaken) Error() string {
+	return fmt.Sprintf("another chat's folder has this user id; the highest there is %d", e.Highest)
 }
 
 // Container runs chats beside an agent's own sessions, each chat as an OS user
@@ -58,6 +68,8 @@ type Container struct {
 	Base string
 	// Wait is how many seconds a look waits for a turn to end: lookSeconds but in tests.
 	Wait string
+	// Where the container has what the scripts use: rootPath, workDir, imageClaude and imageSum but in tests.
+	Path, Work, Claude, Sum string
 }
 
 const (
@@ -65,6 +77,15 @@ const (
 	turnSeconds = "480"
 	lookSeconds = "10"
 	maxAnswer   = 1 << 20
+
+	// rootPath has only folders that root alone writes to. The image's own PATH
+	// begins with the agent's ~/go/bin and ~/.local/bin, and its /usr/local/bin
+	// belonged to the agent's user too: what is planted there would run as root.
+	rootPath    = "/usr/sbin:/usr/bin:/sbin:/bin"
+	workDir     = "/work"
+	imageClaude = "/usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+	// imageSum is the sha256 of imageClaude, as the image's build wrote it down; older images have none.
+	imageSum = "/opt/fleet/claude.sha256"
 )
 
 // guard refuses every read outside the chat's folder, links resolved.
@@ -72,14 +93,40 @@ const (
 //go:embed guard.sh
 var guard string
 
+// Claude Code runs from a copy of root's own, for the agent's user could change
+// the image's between the check and the run. The check is made from within the
+// folder: it and the two above are root's, so nobody else changes what is in them.
 const prepareScript = `set -eu; umask 022
-d="$1/$2"
-mkdir -p -m 711 "$1"; rm -rf "$d"; mkdir -m 711 "$d"
+d="$1/$2"; uid=$3; work="$4"; claude="$5"; sum="$6"; bin="$1/bin"
+if [ -d "$work" ]; then
+  chmod o-rwx "$work" || :
+  [ -z "$(find "$work" -maxdepth 0 -perm /007 2>&1)" ] || { echo "$work is open to everybody in the container, and cannot be closed" >&2; exit 1; }
+fi
+mkdir -p -m 711 "$1" "$bin"
+cd "${claude%/*}"; name="./${claude##*/}"
+[ -z "$(find . .. ../.. "$name" -maxdepth 0 \( ! -uid "$(id -u)" -o -perm /022 \) 2>&1)" ] ||
+  { echo "claude is not run: $claude, or a folder it is in, is not root's own" >&2; exit 1; }
+if [ "$(stat -c %s:%Y "$name")" != "$(stat -c %s:%Y "$bin/claude" 2>/dev/null)" ]; then
+  find "$bin" -name 'claude.*' -cmin +60 -delete
+  new="$bin/claude.$$"
+  cp -p "$name" "$new" || { rm -f "$new"; exit 1; }
+  if [ -e "$sum" ] && [ "$(head -c 64 "$sum")" != "$(sha256sum < "$new" | head -c 64)" ]; then
+    rm -f "$new"; echo "claude is not run: $claude is not the one the image was made with" >&2; exit 1
+  fi
+  mv -f "$new" "$bin/claude"
+fi
+cd "$1"
+if [ -n "$(find "$1" -mindepth 2 -maxdepth 2 -name home -uid "$uid" ! -path "$d/home")" ]; then
+  cat > /dev/null
+  echo "taken $(find "$1" -mindepth 2 -maxdepth 2 -name home -printf '%U\n' | sort -n | tail -n 1)"; exit 0
+fi
+rm -rf "$d"; mkdir -m 700 "$d"
 mkdir -m 700 "$d/turns" "$d/home"; mkdir "$d/cwd"
 tar -xi --no-same-owner --no-same-permissions -C "$d"
 find "$d/cwd" ! -type f ! -type d -delete
 chmod -R go+rX,go-w "$d/cwd"; chmod 644 "$d/brief.md"; chmod 755 "$d/guard.sh"
-chown -R "$3:$3" "$d/home"
+chown -R "$uid:$uid" "$d/home"
+chown "0:$uid" "$d"; chmod 710 "$d"
 : > "$d/turns/ready"
 `
 
@@ -87,19 +134,20 @@ chown -R "$3:$3" "$d/home"
 // code is a turn that died, with the container or by itself. The login comes
 // from the container's environment, which only root and the agent's user read.
 const startScript = `set -eu; umask 077
-d="$1/$2"; uid=$3; t="$4"; new="$5"; prev="$6"; model="$7"; tools="$8"; secs="$9"
-[ -e "$d/turns/ready" ] || exit 43
+d="$1/$2"; uid=$3; t="$4"; new="$5"; prev="$6"; model="$7"; tools="$8"; secs="$9"; size="${10}"; want="${11}"; claude="$1/bin/claude"
+[ -e "$d/turns/ready" ] && [ -x "$claude" ] && [ "$(cat "$d/profile.sum" 2>/dev/null)" = "$want" ] || exit 43
 cd "$d/turns"
-cat > "$t.in.part"
+part="$t.in.part.$$"
+cat > "$part"
+[ "$(wc -c < "$part")" -eq "$size" ] || { rm -f "$part"; echo "the prompt came in part" >&2; exit 1; }
 exec 8> start.lock; flock 8
-[ ! -e "$t.started" ] || exit 0
-mv "$t.in.part" "$t.in"
+[ ! -e "$t.started" ] || { rm -f "$part"; exit 0; }
+mv "$part" "$t.in"
 set -- -p --output-format json --tools "$tools" --allowedTools "$tools" --permission-mode dontAsk --setting-sources "" \
   --strict-mcp-config --disable-slash-commands --session-id "$new" --append-system-prompt-file "$d/brief.md" \
-  --settings "{\"permissions\":{\"deny\":[\"Read(//proc/**)\",\"Read(//sys/**)\",\"Read(~/**)\"]},\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$d/guard.sh '$d/cwd' '$tools' || exit 2\"}]}]}}"
+  --settings "{\"permissions\":{\"deny\":[\"Read(//proc/**)\",\"Read(//sys/**)\",\"Read(~/**)\"]},\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"timeout -k 1 20 $d/guard.sh '$d/cwd' '$tools' || exit 2\"}]}]}}"
 [ -z "$model" ] || set -- "$@" --model "$model"
 [ -z "$prev" ] || set -- "$@" --resume "$prev" --fork-session
-claude=$(command -v claude)
 exec 9> "$t.lock"; flock 9
 : > "$t.started"
 D="$d" T="$t" U="$uid" S="$secs" C="$claude" setsid sh -c '
@@ -131,28 +179,36 @@ echo "done $(cat "$d/$t.code")"
 if [ -s "$d/$t.out" ]; then head -c "$4" "$d/$t.out"; else head -c 2000 "$d/$t.err"; fi
 `
 
+// Whose the folder is says which user's processes and files go: never the agent's.
 const endScript = `d="$1/$2"
-pkill -KILL -U "$3" 2>/dev/null
-find /tmp /var/tmp /dev/shm -maxdepth 1 -uid "$3" -exec rm -rf {} + 2>/dev/null
+uid=$(stat -c %u "$d/home" 2>/dev/null) || uid=0
+if [ "$uid" -gt "$3" ]; then
+  pkill -KILL -U "$uid" 2>/dev/null
+  find /tmp /var/tmp /dev/shm -maxdepth 1 -uid "$uid" -exec rm -rf {} + 2>/dev/null
+fi
 rm -rf "$d"
 `
 
 func (h Container) sh(ctx context.Context, stdin io.Reader, script string, args ...string) ([]byte, error) {
-	base := h.Base
-	if base == "" {
-		base = chatBase
-	}
-	return h.C.RootIn(ctx, stdin, append([]string{"sh", "-c", script, "sh", base}, args...)...)
+	script = "PATH=" + cmp.Or(h.Path, rootPath) + "; export PATH\n" + script
+	return h.C.RootIn(ctx, stdin, append([]string{"/bin/sh", "-c", script, "sh", cmp.Or(h.Base, chatBase)}, args...)...)
 }
 
 func (h Container) Prepare(ctx context.Context, chat string, uid int, files io.Reader) error {
-	_, err := h.sh(ctx, files, prepareScript, chat, strconv.Itoa(uid))
+	out, err := h.sh(ctx, files, prepareScript, chat, strconv.Itoa(uid), cmp.Or(h.Work, workDir), cmp.Or(h.Claude, imageClaude), cmp.Or(h.Sum, imageSum))
+	if top, ok := strings.CutPrefix(string(out), "taken "); ok && err == nil {
+		n, err := strconv.Atoi(strings.TrimSpace(top))
+		if err != nil {
+			return fmt.Errorf("the highest user id: %w", err)
+		}
+		return ErrTaken{n}
+	}
 	return err
 }
 
 func (h Container) Start(ctx context.Context, t Turn) error {
 	_, err := h.sh(ctx, strings.NewReader(t.Prompt), startScript, t.Chat, strconv.Itoa(t.UID), t.ID, t.Session, t.Prev, t.Model,
-		strings.Join(t.Tools, ","), turnSeconds)
+		strings.Join(t.Tools, ","), turnSeconds, strconv.Itoa(len(t.Prompt)), t.Files)
 	if e := (interface{ ExitCode() int })(nil); errors.As(err, &e) && e.ExitCode() == 43 {
 		return ErrUnready
 	}
@@ -205,7 +261,7 @@ func parseAnswer(code, out string) Seen {
 	return s
 }
 
-func (h Container) End(ctx context.Context, chat string, uid int) error {
-	_, err := h.sh(ctx, nil, endScript, chat, strconv.Itoa(uid))
+func (h Container) End(ctx context.Context, chat string) error {
+	_, err := h.sh(ctx, nil, endScript, chat, strconv.Itoa(firstUID))
 	return err
 }
