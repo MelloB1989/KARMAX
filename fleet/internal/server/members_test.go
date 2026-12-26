@@ -412,15 +412,15 @@ func TestAMemberGetsWhatIsWrittenAndNothingElse(t *testing.T) {
 	for _, ip := range []string{sharedIP, eveIP, robotIP, outIP} {
 		m.codes(ip, map[string]int{"GET /v1/tasks": 403, "GET /v1/whoami": 403})
 	}
-	// Bob reads that there are tasks, and the words of his own alone.
-	if b := m.do(bobIP, "GET", "/v1/tasks/T-op", "").Body.String(); strings.Contains(b, secretWords) || !strings.Contains(b, "T-op") {
-		t.Errorf("another's task: %s", b)
-	}
+	// Bob sees that there are tasks, and the words of his own alone.
+	m.codes(bobIP, map[string]int{"GET /v1/tasks/T-op": 403, "GET /v1/tasks/T-bob": 200})
 	if b := m.do(bobIP, "GET", "/v1/tasks/T-bob", "").Body.String(); !strings.Contains(b, secretWords) {
 		t.Errorf("his own task: %s", b)
 	}
-	if b := m.do(bobIP, "GET", "/v1/tasks", "").Body.String(); strings.Contains(b, "T-op-api") || !strings.Contains(b, `"T-op"`) {
-		t.Errorf("tasks of the repo web: %s", b)
+	var ts []ledger.Task
+	json.Unmarshal(m.do(bobIP, "GET", "/v1/tasks", "").Body.Bytes(), &ts)
+	if len(ts) != 3 || !strings.HasPrefix(ts[0].ID, "other-") || ts[0].Assigner != "" || ts[0].Repo != "web" {
+		t.Errorf("tasks of the repo web: %+v", ts)
 	}
 	for _, path := range []string{"/v1/status", "/v1/projects", "/v1/projects/web-shop", "/v1/quota"} {
 		b := m.do(adaIP, "GET", path, "").Body.String()
@@ -508,7 +508,7 @@ func TestAGuestInAGroupHasBoth(t *testing.T) {
   g: {logins: [ram@example.com], allow: [{api: tasks.view, tasks: all, repos: [web]}, {api: projects.view, projects: [web-shop]}]}
 `)
 	m.f.tasks = append(m.f.tasks, ledger.Task{ID: "T-ram", Agent: "agent-03", Assigner: "ram@example.com", Repo: "other"})
-	m.codes(ramIP, map[string]int{"GET /v1/tasks/T-ram": 200, "GET /v1/tasks/T-op": 200, "GET /v1/tasks/T-op-api": 403, "GET /v1/projects/web-shop": 200,
+	m.codes(ramIP, map[string]int{"GET /v1/tasks/T-ram": 200, "GET /v1/tasks/T-op": 403, "GET /v1/tasks/T-op-api": 403, "GET /v1/projects/web-shop": 200,
 		"GET /v1/projects/secret-one": 403, "GET /v1/status": 200, "GET /v1/events?agent=agent-01": 403})
 }
 
@@ -582,7 +582,7 @@ func TestExplainLogAndRate(t *testing.T) {
 		t.Errorf("the eighth in a minute: %d", last)
 	}
 	b, _ := json.Marshal(m.f.uses)
-	if s := string(b); strings.Contains(s, secretWords) || strings.Count(s, "/v1/events") != 4 { // route and path, refused and limited
+	if s := string(b); strings.Contains(s, secretWords) || strings.Count(s, "/v1/events") != 2 || strings.Count(s, "(closed)") != 2 { // refused once, limited once
 		t.Errorf("the log: %s", s)
 	}
 	if u := m.f.uses[0]; !u.Allowed || u.API != "tasks.follow" || u.Login != "ada@example.com" || u.Code != 200 {

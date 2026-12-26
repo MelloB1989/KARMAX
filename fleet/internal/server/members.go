@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -64,7 +66,7 @@ type memberHandler func(w http.ResponseWriter, r *http.Request, c *Caller) (any,
 
 // memberRoutes are the handlers for members, by pattern.
 func memberRoutes(ops Ops) map[string]memberHandler {
-	m := members{ops: ops}
+	m := members{ops: ops, waits: &held{}, runs: &held{}}
 	return map[string]memberHandler{
 		"GET /v1/status":               m.roster,
 		"GET /v1/quota":                m.quota,
@@ -80,7 +82,13 @@ func memberRoutes(ops Ops) map[string]memberHandler {
 	}
 }
 
-type members struct{ ops Ops }
+type members struct {
+	ops         Ops
+	waits, runs *held // by login: each one open costs fleetd a look every moment
+}
+
+// memberWait is the longest a member's wait or queued run is held.
+const memberWait = time.Hour
 
 // memberNow is the caller with the rights they have at this moment, for
 // something about to be done with them.
@@ -92,7 +100,7 @@ func memberNow(r *http.Request, api string) (*Caller, error) {
 		return nil, forbidden{err}
 	}
 	c := callerOf(r)
-	if len(c.rules(api)) == 0 {
+	if api != "" && len(c.rules(api)) == 0 {
 		return nil, c.refuses(api, "")
 	}
 	return c, nil
@@ -169,11 +177,21 @@ func (m members) tasks(_ http.ResponseWriter, r *http.Request, c *Caller) (any, 
 	ts, err := m.ops.Tasks(q.Get("open") == "1" || q.Get("open") == "true", q.Get("agent"), by, int(n))
 	out := []ledger.Task{}
 	for _, t := range ts {
-		if sees, _ := c.seesTask(t); sees {
+		switch sees, own := c.seesTask(t); {
+		case own && sees:
 			out = append(out, t)
+		case sees:
+			out = append(out, othersTask(t))
 		}
 	}
 	return out, err
+}
+
+// othersTask is what a caller sees of a task that is not theirs: that an agent
+// works or worked in a repo, and since when. Its id has words of its brief.
+func othersTask(t ledger.Task) ledger.Task {
+	sum := sha256.Sum256([]byte(t.ID))
+	return ledger.Task{ID: "other-" + hex.EncodeToString(sum[:5]), Agent: identity.Base(t.Agent), Repo: t.Repo, Assigned: t.Assigned, Closed: t.Closed}
 }
 
 // find is a task the caller sees; one they do not see is not there.
@@ -191,15 +209,12 @@ func (m members) find(c *Caller, id string) (t *ledger.Task, own bool, err error
 
 func (m members) task(_ http.ResponseWriter, r *http.Request, c *Caller) (any, error) {
 	id := r.PathValue("id")
-	_, own, err := m.find(c, id)
-	if err != nil {
+	if _, own, err := m.find(c, id); err != nil {
 		return nil, err
+	} else if !own { // the list says all there is of others'
+		return nil, notYours("task", id)
 	}
-	res, err := m.ops.Result(id)
-	if err == nil && !own { // that there is one, not what is said in it
-		res.Reports, res.CommitsError = []ledger.Relay{}, ""
-	}
-	return res, err
+	return m.ops.Result(id)
 }
 
 func (m members) wait(_ http.ResponseWriter, r *http.Request, c *Caller) (any, error) {
@@ -223,7 +238,12 @@ func (m members) wait(_ http.ResponseWriter, r *http.Request, c *Caller) (any, e
 	} else if !own {
 		return nil, notYours("task", id)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	leave, err := m.waits.enter(c.Login, "waits")
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	ctx, cancel := context.WithTimeout(r.Context(), min(timeout, memberWait))
 	defer cancel()
 	var res daemon.WaitResult
 	if reader := q.Get("new"); reader != "" {
@@ -234,14 +254,17 @@ func (m members) wait(_ http.ResponseWriter, r *http.Request, c *Caller) (any, e
 	if err != nil {
 		return nil, err
 	}
-	if _, own, err := m.find(callerOf(r), id); err != nil || !own { // it may have waited for long
+	if c, err = memberNow(r, ""); err != nil { // it may have waited for long
+		return nil, err
+	}
+	if _, own, err := m.find(c, id); err != nil || !own {
 		return nil, notYours("task", id)
 	}
 	return res, nil
 }
 
 // runAsk is what a member asks of POST /v1/run.
-type runAsk struct{ Agent, Repo, Model string }
+type runAsk struct{ Agent, Repo, Model, Task string }
 
 // fits is the agents an ask may go to by the caller's entries now. Each entry
 // is asked on its own: its agents count only where its repos, its models and
@@ -260,6 +283,8 @@ func (m members) fits(c *Caller, ask runAsk, now time.Time) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	itself := func(t ledger.Task) bool { return t.ID == ask.Task } // sent again under its id, it is the same run
+	open, recent = slices.DeleteFunc(open, itself), slices.DeleteFunc(recent, itself)
 	var names, among []string
 	for _, row := range m.ops.Status(now) {
 		if a := identity.Base(row.Agent); !slices.Contains(names, a) {
@@ -292,7 +317,7 @@ func (m members) fits(c *Caller, ask runAsk, now time.Time) ([]string, error) {
 		case !allow.Has(r.Models, ask.Model) && ask.Model != "":
 			why = cmpErr(why, c.refuses(allow.TasksRun, fmt.Sprintf("model %q is not one of theirs", ask.Model)))
 		case held >= r.MaxOpen():
-			why = fmt.Errorf("%w: %s has %d open tasks there, the most there may be", daemon.ErrConflict, c.Login, held)
+			why = told{fmt.Errorf("%w: %s has %d open tasks there, the most there may be", daemon.ErrConflict, c.Login, held)}
 		case today >= min(r.MaxDay(), dayPage):
 			why = tooMany{fmt.Errorf("%s gave %d tasks there in the last 24 hours, the most there may be", c.Login, today)}
 		default:
@@ -357,7 +382,13 @@ func (m members) run(w http.ResponseWriter, r *http.Request, c *Caller) (any, er
 			return nil, forbidden{fmt.Errorf("task id %s is taken: use another", in.Task)}
 		}
 	}
-	ask := runAsk{Agent: in.Agent, Repo: in.Repo, Model: in.Model}
+	ask := runAsk{Agent: in.Agent, Repo: in.Repo, Model: in.Model, Task: in.Task}
+	leave, err := m.runs.enter(c.Login, "runs")
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	queue = min(queue, memberWait)
 	among, err := m.fits(c, ask, time.Now())
 	if err != nil && !(queue > 0 && errors.Is(err, daemon.ErrConflict)) {
 		return nil, err
@@ -368,7 +399,7 @@ func (m members) run(w http.ResponseWriter, r *http.Request, c *Caller) (any, er
 		c, err := memberNow(r, allow.TasksRun)
 		if err != nil {
 			if no := (conflict{}); errors.As(err, &no) {
-				return nil, fmt.Errorf("%w: %v", daemon.ErrConflict, err)
+				return nil, told{fmt.Errorf("%w: %v", daemon.ErrConflict, err)}
 			}
 			return nil, err
 		}
@@ -386,8 +417,8 @@ func (m members) run(w http.ResponseWriter, r *http.Request, c *Caller) (any, er
 
 // steers is a task the caller may write to: their own, open, on an agent an
 // entry of theirs still runs tasks on.
-func (m members) steers(r *http.Request, id string) (*Caller, error) {
-	c, err := memberNow(r, allow.TasksFollow)
+func (m members) steers(r *http.Request, api, id string) (*Caller, error) {
+	c, err := memberNow(r, api)
 	if err != nil {
 		return nil, err
 	}
@@ -399,14 +430,17 @@ func (m members) steers(r *http.Request, id string) (*Caller, error) {
 		return nil, notYours("task", id)
 	}
 	a := identity.Base(t.Agent)
-	if !slices.ContainsFunc(c.rules(allow.TasksRun), func(r ruled) bool { return allow.Has(r.Agents, a) && (r.Trusted || m.sandbox(a)) }) {
-		return nil, c.refuses(allow.TasksFollow, fmt.Sprintf("%s's agent is not one they may give tasks", id))
+	if !slices.ContainsFunc(c.rules(allow.TasksRun), func(r ruled) bool {
+		return allow.Has(r.Agents, a) && (r.Trusted || m.sandbox(a)) &&
+			(allow.Has(r.Repos, t.Repo) || t.Repo == "" && slices.Contains(r.Repos, "*")) && (t.Model == "" || allow.Has(r.Models, t.Model))
+	}) {
+		return nil, c.refuses(api, "it is no task they could give now, by its agent, repo and model")
 	}
 	return c, nil
 }
 
 func (m members) said(r *http.Request) (c *Caller, from, text string, err error) {
-	if _, err := m.steers(r, r.PathValue("id")); err != nil {
+	if _, err := m.steers(r, allow.TasksFollow, r.PathValue("id")); err != nil {
 		return nil, "", "", err
 	}
 	var in struct{ From, Text string }
@@ -416,7 +450,7 @@ func (m members) said(r *http.Request) (c *Caller, from, text string, err error)
 	if strings.TrimSpace(in.Text) == "" {
 		return nil, "", "", badRequest{fmt.Errorf("text is required")}
 	}
-	c, err = m.steers(r, r.PathValue("id")) // the body may have taken long
+	c, err = m.steers(r, allow.TasksFollow, r.PathValue("id")) // the body may have taken long
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -463,6 +497,9 @@ func (m members) cancel(_ http.ResponseWriter, r *http.Request, c *Caller) (any,
 	}
 	if !ledger.OwnedBy(t.Assigner, c.Login) {
 		return nil, notYours("task", id)
+	}
+	if _, err := m.steers(r, allow.TasksCancel, id); err != nil {
+		in.Reason = "" // the agent reads it: words are for one they may still write to
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
@@ -522,6 +559,11 @@ func (m members) project(_ http.ResponseWriter, r *http.Request, c *Caller) (any
 // asMember runs a member's handler; a guest whose entries refuse it falls back
 // on what its tag gives (own), with the same body.
 func asMember(h memberHandler, own func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error) {
+	member := h
+	h = func(w http.ResponseWriter, r *http.Request, c *Caller) (any, error) {
+		v, err := member(w, r, c)
+		return v, memberErr(r, err)
+	}
 	return func(w http.ResponseWriter, r *http.Request) (any, error) {
 		c := callerOf(r)
 		if own == nil {
@@ -539,6 +581,37 @@ func asMember(h memberHandler, own func(http.ResponseWriter, *http.Request) (any
 		}
 		return v, err
 	}
+}
+
+// told is an error whose words are for the member.
+type told struct{ error }
+
+func (t told) Unwrap() error { return t.error }
+
+// memberErr is err in words that are for a member: the daemon's own can name
+// others' tasks, hosts and paths, which only its log gets.
+func memberErr(r *http.Request, err error) error {
+	switch err.(type) {
+	case nil, badRequest, forbidden, notFound, conflict, tooMany, tooLarge, told, lostRights:
+		return err
+	}
+	if h := (*daemon.Held)(nil); errors.As(err, &h) { // it is delivered when the agent is back; why it is away is the log's
+		chatLog("groups: %s %q: %v", r.Method, r.URL.Path, err)
+		return &daemon.Held{To: h.To, Cause: errors.New("it does not answer")}
+	}
+	if errors.Is(err, errDraining) || r.Context().Err() != nil {
+		return err
+	}
+	chatLog("groups: %s %q: %v", r.Method, r.URL.Path, err)
+	switch {
+	case errors.Is(err, daemon.ErrConflict):
+		return conflict{errors.New("it cannot be done now: the agent is busy, or the task is closed")}
+	case errors.Is(err, daemon.ErrForbidden):
+		return forbidden{errors.New("fleetd refuses this")}
+	case errors.Is(err, daemon.ErrBadInput):
+		return badRequest{errors.New("fleetd does not take this as it is asked")}
+	}
+	return errChatFailed
 }
 
 // Use is one request made with a group's rights, for the access log.
@@ -592,7 +665,12 @@ func (u *uses) note(x Use, now time.Time) {
 	if u.record == nil {
 		return
 	}
-	if !strings.HasPrefix(x.Route, "POST ") && !strings.HasPrefix(x.Route, "DELETE ") || x.Code == http.StatusTooManyRequests {
+	key := x
+	key.Path = "" // the caller makes it: each new one would be a row
+	if x.Code == http.StatusTooManyRequests {
+		key = Use{Login: strings.ToLower(x.Login), Code: x.Code}
+	}
+	if x.Code >= 400 || !strings.HasPrefix(x.Route, "POST ") && !strings.HasPrefix(x.Route, "DELETE ") {
 		u.mu.Lock()
 		if u.noted == nil {
 			u.noted = map[Use]time.Time{}
@@ -602,9 +680,9 @@ func (u *uses) note(x Use, now time.Time) {
 				delete(u.noted, k)
 			}
 		}
-		_, had := u.noted[x]
+		_, had := u.noted[key]
 		if !had && len(u.noted) < 10000 {
-			u.noted[x] = now
+			u.noted[key] = now
 		}
 		u.mu.Unlock()
 		if had {

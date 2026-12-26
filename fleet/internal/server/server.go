@@ -426,7 +426,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 					if s == guest && tagged {
 						own = h
 					}
-					v, err := asMember(forMember, own)(w, r.WithContext(context.WithValue(r.Context(), scopeKey{}, s)))
+					v, err := long(live(asMember(forMember, own)))(w, r.WithContext(context.WithValue(r.Context(), scopeKey{}, s)))
 					answer(w, v, err)
 					return
 				}
@@ -484,7 +484,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			if g := groupsOf(ops); s == full && g.Warning() != "" {
 				out["warning"] = g.Warning()
 			}
-			if r.URL.Query().Get("detail") == "1" { // a key of its own type, for whoever asks for it
+			if r.URL.Query().Get("detail") == "1" && c.Named { // a key of its own type, for whoever asks for it
 				more := map[string]any{"allow": c.detail()}
 				for k, v := range out {
 					more[k] = v
@@ -1511,6 +1511,9 @@ type Caller struct {
 	Lent []string
 	// Groups are the groups of customize.yaml the caller is in: the chat API's rights.
 	Groups []Grant
+	// Named is a request that called fleetd by its own address or name: a web
+	// page led to that address has another.
+	Named bool
 	// Own is a request from fleetd's own machine: it has no right on the chat API.
 	Own bool
 }
@@ -1569,16 +1572,17 @@ func own(r *http.Request, ops Ops, task string) error {
 // session of theirs (login/session), which they may name by the session alone.
 // It is never someone else's.
 func memberFrom(c *Caller, asked string) string {
-	switch {
-	case asked == "" || asked == ledger.Operator || asked == c.Login:
-		return c.Login
-	case ledger.OwnedBy(asked, c.Login):
-		return asked
-	case strings.ContainsAny(asked, "@/"):
-		return c.Login // someone else's name, or a path: not theirs to use
+	name := asked
+	if ledger.OwnedBy(asked, c.Login) && len(asked) > len(c.Login) {
+		name = asked[len(c.Login)+1:]
 	}
-	return c.Login + "/" + asked
+	if asked == ledger.Operator || !sessionName.MatchString(name) {
+		return c.Login // someone else's name, a path, or what a terminal or an agent would read as more than a name
+	}
+	return c.Login + "/" + name
 }
+
+var sessionName = regexp.MustCompile(`^[A-Za-z0-9._ -]{1,64}$`)
 
 // ownLent is own, and for a guest also that the task's agent is still lent
 // to its device: what sends words into an agent (a follow-up, an answer, a

@@ -84,7 +84,7 @@ var Table = []API{
 	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
 		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},
 	{Name: QuotaView, About: "the quota of the agents' accounts", Routes: []string{"GET /v1/quota"}, Limits: []string{Agents}},
-	{Name: TasksView, About: "tasks and, of one's own, their texts and results",
+	{Name: TasksView, About: "one's own tasks, with their texts and results; with tasks: all, also that others' are there, without a word of them",
 		Routes: []string{"GET /v1/tasks", "GET /v1/tasks/{id}", "GET /v1/wait"}, Limits: []string{Tasks, Repos}},
 	{Name: TasksRun, About: "give an agent a task", Routes: []string{"POST /v1/run"},
 		Limits: []string{Agents, Repos, Models, Open, Day, Trusted}, Needs: []string{Agents, Repos}},

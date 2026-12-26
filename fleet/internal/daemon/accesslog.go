@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"encoding/json"
-	"strings"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -24,7 +23,6 @@ func (f *Fleet) AccessUsed(u fleetapi.AccessUse) {
 	}
 }
 
-// maxAccessLog is how far back AccessLog looks for one login's.
 const maxAccessLog = 5000
 
 // AccessLog is the last n such requests, oldest first, of one login or all.
@@ -32,20 +30,15 @@ func (f *Fleet) AccessLog(login string, n int) ([]fleetapi.AccessUse, error) {
 	if n <= 0 {
 		n = 100
 	}
-	n = min(n, maxAccessLog)
-	limit := n
-	if login != "" {
-		limit = maxAccessLog
-	}
-	evs, err := f.db.EventsWhere(ledger.EventQuery{Kinds: []string{kindAccess}, Limit: limit, Newest: true})
+	ds, err := f.db.AccessEvents(kindAccess, login, min(n, maxAccessLog))
 	out := []fleetapi.AccessUse{}
-	for _, e := range evs {
+	for _, d := range ds {
 		var u fleetapi.AccessUse
-		if json.Unmarshal([]byte(e.Detail), &u) == nil && (login == "" || strings.EqualFold(u.Login, login)) {
+		if json.Unmarshal([]byte(d), &u) == nil {
 			out = append(out, u)
 		}
 	}
-	return out[max(0, len(out)-n):], err
+	return out, err
 }
 
 // AgentsOf is fleet.yaml's agents, for customize.yaml's check.

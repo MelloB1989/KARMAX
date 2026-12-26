@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -150,7 +151,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		inAny := len(grantsOf(groups, wh)) > 0
 		grants, member := lets()
 		if inAny && d.Role != fleetapi.RoleAdmin && pattern != allow.Always {
-			use := Use{Login: wh.Login, Device: wh.Node, API: strings.Join(allow.For(pattern), " or "), Route: cmp.Or(pattern, r.Method+" "+clip(r.URL.Path)), Path: clip(r.URL.Path)}
+			use := Use{Login: wh.Login, Device: wh.Node, API: strings.Join(allow.For(pattern), " or "), Route: cmp.Or(pattern, "(closed)"), Path: clip(r.URL.Path)}
 			for _, api := range allow.For(pattern) {
 				if g := (&Caller{Groups: grants}); len(g.rules(api)) > 0 && !chatPath(r) {
 					use.API = api
@@ -183,7 +184,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		}
 		caller := func(d fleetapi.Device, grants []Grant) *Caller {
 			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
-				Device: wh.Node, StableID: wh.StableID, Groups: grants, Own: own}
+				Device: wh.Node, StableID: wh.StableID, Groups: grants, Own: own, Named: named}
 			if d.Role == fleetapi.RoleGuest {
 				c.Lent = d.Agents
 			}
@@ -233,12 +234,13 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 
 type whoKey struct{}
 
-// clip is a path short enough for a log.
+// clip is a path short and plain enough for a log.
 func clip(p string) string {
 	if len(p) > 200 {
-		return p[:200]
+		p = p[:200]
 	}
-	return p
+	q := strconv.QuoteToASCII(p) // the caller made it, and a terminal shows it
+	return q[1 : len(q)-1]
 }
 
 // buildName is a fleetctl build dist.sh makes.

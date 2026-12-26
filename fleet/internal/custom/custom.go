@@ -247,7 +247,8 @@ func (c Config) check(dir string) error {
 			}
 		}
 		for _, k := range []string{"logins", "devices", "access", "allow", "dirs"} {
-			if c.written(at+"."+k) && !c.written(at+"."+k+".0") {
+			// Files from before allow: and domain: may have them, and mean none.
+			if (c.written(at+".allow") || c.written(at+".domain")) && c.written(at+"."+k) && !c.written(at+"."+k+".0") {
 				badAt("."+k, "%s is empty", k)
 			}
 		}
@@ -314,6 +315,9 @@ var (
 
 // OfDomain says a login is of a domain.
 func OfDomain(login, domain string) bool {
+	if strings.ContainsFunc(login, func(r rune) bool { return r > 127 }) { // folding takes some for ASCII letters
+		return false
+	}
 	user, d, ok := strings.Cut(login, "@")
 	return ok && domain != "" && user != "" && strings.EqualFold(d, domain)
 }
