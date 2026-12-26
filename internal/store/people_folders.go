@@ -239,7 +239,7 @@ func (s *Store) slugFrom(typ, id, base string, give bool) (slug string, err erro
 	return slug, tx.Commit()
 }
 
-func slugIn(tx *Tx, typ, id, base string, give bool) (string, error) {
+func slugIn(tx workQuerier, typ, id, base string, give bool) (string, error) {
 	if base = PlainSlug(base); base == "" {
 		return "", ErrNoFolderName
 	}

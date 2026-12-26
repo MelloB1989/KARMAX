@@ -37,7 +37,7 @@ func memoryPeopleCmd() *cobra.Command {
 	}
 	alias := &cobra.Command{Use: "alias", Short: "Other names a person goes by"}
 	alias.AddCommand(memoryPeopleAliasCmd(true), memoryPeopleAliasCmd(false))
-	cmd.AddCommand(memoryPeopleListCmd(), memoryPeopleShowCmd(), alias, memoryPeopleUnresolvedCmd(), memoryPeopleMoveCmd())
+	cmd.AddCommand(memoryPeopleListCmd(), memoryPeopleShowCmd(), alias, memoryPeopleUnresolvedCmd(), memoryPeopleMoveCmd(), memoryPeopleImportCmd())
 	return cmd
 }
 
