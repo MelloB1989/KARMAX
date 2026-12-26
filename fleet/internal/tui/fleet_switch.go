@@ -48,6 +48,22 @@ func (a *App) onFleet() {
 	}
 }
 
+// nameMsg is the name the fleet of gen answered with.
+type nameMsg struct {
+	gen  int
+	name string
+}
+
+// refreshName asks the followed fleet for its name, the first time it is called for that fleet.
+func (a *App) refreshName() tea.Cmd {
+	if a.opts.RefreshName == nil || a.nameAsked == a.c.FleetGen+1 {
+		return nil
+	}
+	a.nameAsked = a.c.FleetGen + 1
+	ctx, gen, ask := a.c.FleetCtx, a.c.FleetGen, a.opts.RefreshName
+	return func() tea.Msg { return nameMsg{gen, ask(ctx)} }
+}
+
 // fleetChanged ends the old fleet's work and starts every tab over on the new one.
 func (a *App) fleetChanged() tea.Cmd {
 	wait := a.waitFleet()
@@ -123,6 +139,8 @@ func (a *App) fromOldFleet(msg tea.Msg) bool {
 	case WatchErrMsg:
 		return m.gen != a.c.FleetGen
 	case retryMsg:
+		return m.gen != a.c.FleetGen
+	case nameMsg:
 		return m.gen != a.c.FleetGen
 	case ToastMsg:
 		return m.Err && strings.Contains(m.Text, ErrFleetChanged.Error())

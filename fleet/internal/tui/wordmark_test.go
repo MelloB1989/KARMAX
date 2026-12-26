@@ -102,3 +102,55 @@ func TestTheFleetsNameIsShownAndFollowsASwitch(t *testing.T) {
 	a.Update(FleetChangedMsg{})
 	shows("Ira")
 }
+
+func TestANameChangedOnTheFleetIsTakenOnceConnected(t *testing.T) {
+	t.Parallel()
+	asked := 0
+	a := newApp(context.Background(), Options{Client: fleetapi.NewFake(fleetapi.RoleAdmin, clock), Now: clock,
+		Rand: func(int) int { return 0 }, Fleets: newFakeFleets(),
+		Name:        func() string { return "Nyx" },
+		RefreshName: func(context.Context) string { asked++; return "Ira" }})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	ask := a.refreshName() // as the first snapshot does
+	if ask == nil || asked != 0 {
+		t.Fatalf("asked %d times outside its command", asked)
+	}
+	if a.refreshName() != nil {
+		t.Error("one fleet is asked twice")
+	}
+	if !a.booting {
+		t.Fatal("no splash")
+	}
+	splash := view(a)
+	answer := ask()
+	a.Update(answer)
+	if view(a) != splash {
+		t.Error("the splash changed its name midway")
+	}
+	a.booting = false
+	if v := a.View(); v.WindowTitle != "Ira ▸ fleetctl" || !strings.Contains(ansi.Strip(view(a)), "Ira") {
+		t.Errorf("title %q", v.WindowTitle)
+	}
+	a.Update(FleetChangedMsg{})
+	a.Update(answer) // the fleet before's, late
+	if a.c.name() != "Nyx" {
+		t.Errorf("an old fleet's answer named the new one %q", a.c.name())
+	}
+	if a.refreshName() == nil {
+		t.Error("the new fleet is not asked")
+	}
+}
+
+func TestTheFirstSnapshotAsksForTheName(t *testing.T) {
+	t.Parallel()
+	f := fleetapi.NewFake(fleetapi.RoleAdmin, clock)
+	a := newApp(context.Background(), Options{Client: f, NoAnim: true, Now: clock, RefreshName: func(context.Context) string { return "Ira" }})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if a.nameAsked != 0 {
+		t.Fatal("asked before the connection")
+	}
+	snap(t, a, f)
+	if a.nameAsked != 1 {
+		t.Error("the first snapshot did not ask")
+	}
+}

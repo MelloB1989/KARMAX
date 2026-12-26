@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -29,10 +30,15 @@ func installFile(tailnet string) (string, error) {
 }
 
 // fetchInstall is the install.yaml of the fleetd at base. No token goes with
-// the request: the route is open to any person on the tailnet.
-func fetchInstall(base string) ([]byte, error) {
+// the request: the route is open to any person on the tailnet. One that does
+// not parse is an error.
+func fetchInstall(ctx context.Context, base string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/"+installYAML, nil)
+	if err != nil {
+		return nil, err
+	}
 	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext}
-	resp, err := (&http.Client{Timeout: 10 * time.Second, Transport: tr}).Get(base + "/" + installYAML)
+	resp, err := (&http.Client{Timeout: 10 * time.Second, Transport: tr}).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +46,12 @@ func fetchInstall(base string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: %s", installYAML, resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return nil, err
+	}
+	_, err = clientPart(b)
+	return b, err
 }
 
 // keepInstall keeps b as tailnet's fleet's install.yaml; empty removes it.
@@ -69,7 +80,7 @@ func keepFirstInstall(base string) {
 	if _, saved := fleetOn(on); saved || on == "" && savedServer() != "" {
 		return
 	}
-	if b, err := fetchInstall(base); err == nil {
+	if b, err := fetchInstall(context.Background(), base); err == nil {
 		keepInstall(on, b)
 	}
 }
@@ -85,14 +96,58 @@ func fleetName(tailnet string) string {
 	if err != nil {
 		return custom.DefaultName
 	}
+	c, err := clientPart(b)
+	if err != nil {
+		return custom.DefaultName
+	}
+	return nameOr(c)
+}
+
+// clientPart is the client: part of an install.yaml; a key it does not know
+// is a newer fleet's, and ignored.
+func clientPart(b []byte) (custom.Client, error) {
 	var f struct {
 		Client custom.Client `yaml:"client"`
 	}
-	if yaml.Unmarshal(b, &f) != nil {
-		return custom.DefaultName
-	}
-	if n := custom.CleanName(f.Client.Name); n != "" {
+	err := yaml.Unmarshal(b, &f)
+	return f.Client, err
+}
+
+// nameOr is c's name as it may be shown, else the default.
+func nameOr(c custom.Client) string {
+	if n := custom.CleanName(c.Name); n != "" {
 		return n
 	}
 	return custom.DefaultName
+}
+
+// ownFleetd: c talks to this machine's own fleetd, by the local config.
+func ownFleetd(c *client) bool {
+	host, err := hasFleetYAML()
+	return err == nil && host && c.tailnet == "" && onFleetdsMachine(c.base)
+}
+
+// shownName is the name of the fleet c talks to, from this machine's files
+// alone: on fleetd's own host customize.yaml, elsewhere what was kept.
+func shownName(c *client) string {
+	if !ownFleetd(c) {
+		return fleetName(c.tailnet)
+	}
+	f, err := custom.Load(filepath.Join(filepath.Dir(configPath()), custom.File))
+	if err != nil {
+		return custom.DefaultName
+	}
+	return nameOr(f.Client)
+}
+
+// refreshName fetches the install.yaml of the fleet c talks to, keeps it, and
+// is the name then. An empty answer removes the kept one; a failure keeps it.
+// A fleetd that connect did not save (FLEETD_URL) has no file to keep.
+func refreshName(ctx context.Context, c *client) string {
+	if !ownFleetd(c) && (c.tailnet != "" || c.base == savedServer()) {
+		if b, err := fetchInstall(ctx, c.base); err == nil {
+			keepInstall(c.tailnet, b)
+		}
+	}
+	return shownName(c)
 }

@@ -83,12 +83,14 @@ func tuiCmd(args []string) error {
 			}
 		}
 		opts.Client = ac
-		opts.Name = func() string {
+		now := func() *client {
 			if ac.f != nil {
-				return fleetName(ac.f.client().tailnet)
+				return ac.f.client()
 			}
-			return fleetName(c.tailnet)
+			return c
 		}
+		opts.Name = func() string { return shownName(now()) }
+		opts.RefreshName = func(ctx context.Context) string { return refreshName(ctx, now()) }
 		opts.DeskState, opts.FilesState = statePaths(c.tailnet)
 		opts.Clipboard = clipboard.Bridge()
 		opts.Local = onFleetdsMachine(c.base) && os.Getenv("FLEET_DESK_UPLOAD") != "1"

@@ -80,6 +80,7 @@ type App struct {
 	booting  bool
 	bootN    int
 	bootAt   time.Time // the first boot tick
+	logo     string    // the name the splash draws, the one at the start
 	splash   int       // which of splashes this launch shows
 	seed     uint64    // and its randomness
 	help     bool
@@ -107,6 +108,7 @@ type App struct {
 	fleetStop context.CancelFunc // ends c.FleetCtx
 	picker    *fleetPicker       // F's, while open
 	switching string             // the tailnet a switch is pending for
+	nameAsked int                // FleetGen+1 of the fleet last asked for its name
 }
 
 func newApp(ctx context.Context, opts Options) *App {
@@ -119,6 +121,7 @@ func newApp(ctx context.Context, opts Options) *App {
 	if opts.Name != nil {
 		a.c.Name = opts.Name()
 	}
+	a.logo = a.c.name()
 	a.c.FleetCtx, a.fleetStop = context.WithCancel(ctx)
 	a.proj.now = opts.Now
 	if a.booting {
@@ -364,7 +367,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// By the clock, so a slow terminal drops frames and never drags it out.
 		a.bootN = max(a.bootN+1, int(m.at.Sub(a.bootAt)/bootTick)+1)
-		if a.bootN >= bootFrames || a.bootN >= bootSmall && a.w > 0 && !splashFits(a.c.name(), a.w, a.h) {
+		if a.bootN >= bootFrames || a.bootN >= bootSmall && a.w > 0 && !splashFits(a.logo, a.w, a.h) {
 			a.booting = false
 			return a, a.tick()
 		}
@@ -379,7 +382,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		a.c.Snap, a.since, a.err, a.back = m.Snap, m.Snap.Seq, nil, 0
 		a.c.Working.Add(a.c.Now, float64(working(m.Snap)))
-		cmds := []tea.Cmd{a.watch(a.since), a.current().Update(m, &a.c), a.tick(), a.askLeads()}
+		cmds := []tea.Cmd{a.watch(a.since), a.current().Update(m, &a.c), a.tick(), a.askLeads(), a.refreshName()}
 		if a.opts.FleetNotice != nil {
 			if n := a.opts.FleetNotice(); n != "" {
 				cmds = append(cmds, toast(n, false))
@@ -391,6 +394,10 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return a, tea.Batch(cmds...)
+
+	case nameMsg:
+		a.c.Name = m.name
+		return a, nil
 
 	case WatchErrMsg:
 		a.err = m.Err
@@ -554,7 +561,7 @@ func (a *App) render() string {
 		return ""
 	}
 	if a.booting {
-		return splashView(a.c.Theme, a.c.name(), a.splash, a.seed, a.bootN, w, h)
+		return splashView(a.c.Theme, a.logo, a.splash, a.seed, a.bootN, w, h)
 	}
 	if w < 24 || h < frameRows+2 {
 		return a.tinyView(w, h)

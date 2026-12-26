@@ -627,8 +627,10 @@ device's tag decides what it may do.
   fleetd serves the `client:` part alone at `/install.yaml`, to any person's device on the tailnet, and
   reads the file on each request: no restart. The `groups:` part never leaves the host. `fleetctl
   connect`, which both install scripts run, saves it with that fleet's own files, so a switch of fleet
-  switches the name; every start reads the saved copy, with no network. After a change of name, run
-  `fleetctl connect <url>` again on each machine. No file, a broken one, or a fleetd without the route
+  switches the name; every start reads the saved copy, with no network. Once the TUI has its
+  connection it asks for the file again in the background: a changed name is in the titles at once and
+  in the logo at the next start; no answer keeps the saved one. On fleetd's own host fleetctl reads
+  customize.yaml itself. No file, a broken one there, or a fleetd without the route at `connect`
   leaves KARMAX. A name too wide for the terminal is shown as plain text in place of the block letters.
 - **What the agents can read.** An admin device can brief any agent, and an ordinary agent reads all
   of `~/code` and pushes as the fleet's GitHub account; a guest briefs only its lent sandboxes. Credentials kept under `~/code` are hidden from
