@@ -259,11 +259,11 @@ func (r *StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
 	if p.namesNobody(e, name) {
 		return "", false
 	}
-	key := store.AliasKey(name)
-	f, ok := p.resolve(e, name, p.sender(e.Source), p.other(e.Source))
-	if t.operator[key] || t.operator[bareName(key)] {
+	f, ok, known := p.whose(e, name, p.sender(e.Source), p.other(e.Source))
+	if t.operators(name) {
 		// Somebody else of the same name, or first name, and it names neither.
-		return store.OperatorSlug, !ok && len(t.Named(key)) == 0 && !t.knownOthers.firstOfOthers(key, "")
+		key := store.AliasKey(name)
+		return store.OperatorSlug, !known && len(t.Named(key)) == 0 && !t.knownOthers.firstOfOthers(key, "")
 	}
 	return f.Slug, ok && f.Slug != store.OperatorSlug
 }
