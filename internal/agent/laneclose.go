@@ -309,7 +309,7 @@ func (a *Agent) owedAnswer(evt bus.Event) bool {
 // record or by that of all messages.
 func (a *Agent) heardFrom(b *turnBatch, evt bus.Event, started time.Time, older map[string]bool) bool {
 	chat := chatOf(evt)
-	if a.repliedSince(chat, started, older) {
+	if a.answeredSince(b, chat, started, older) {
 		return true
 	}
 	sends, err := a.laneSet().st.TurnSends(b.id)

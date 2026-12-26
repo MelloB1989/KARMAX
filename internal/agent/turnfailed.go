@@ -71,7 +71,7 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	if group, _ := evt.Payload["is_group"].(bool); target == "" || (group && !a.InOperatorChat(evt)) {
 		return false
 	}
-	if a.repliedSince(target, started.Truncate(time.Second), in.older) {
+	if a.answeredSince(in.batch, target, started.Truncate(time.Second), in.older) {
 		return false
 	}
 	done, known := a.doneDuring(started, cause, in.older)

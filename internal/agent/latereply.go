@@ -75,7 +75,7 @@ func (a *Agent) deliverLateOf(b *turnBatch, end *turnEnd, evt bus.Event, started
 	if evt.Kind == bus.EventCommsMessage && a.commsSend != nil && text != "" {
 		channelID, _ := evt.Payload["karmax_channel_id"].(string)
 		target, _ := evt.Payload["channel_id"].(string)
-		if a.repliedSince(target, started, older) {
+		if a.answeredSince(b, target, started, older) {
 			a.laneSet().outcome(end, nil)
 		} else if channelID != "" || b != nil {
 			if b != nil {
