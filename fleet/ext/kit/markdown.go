@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/MelloB1989/karmax/fleet/ext/screen"
+	"github.com/MelloB1989/karmax/fleet/internal/tui"
 )
 
 // Markdown renders markdown and remembers what it rendered. The zero value
@@ -38,7 +39,7 @@ func (m *Markdown) Lines(t *screen.Theme, md string, w int) []string {
 
 func renderMarkdown(t *screen.Theme, md string, w int) []string {
 	md = strings.Map(func(r rune) rune {
-		if r < ' ' && r != '\n' && r != '\t' || r == 0x7f {
+		if r != '\n' && r != '\t' && tui.Unsafe(r) {
 			return -1 // an escape sequence in a text must not reach the terminal
 		}
 		return r

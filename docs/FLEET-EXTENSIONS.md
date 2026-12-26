@@ -129,6 +129,14 @@ extensions:
 `fleetd -check` and `fleetctl access check` read both parts. A key that the extension does not have is an error with its
 line. Then restart fleetd: the groups' rights change while it runs, an extension's settings only with a start.
 
+**The order matters.** An API that fleetd does not know makes the whole of `customize.yaml` wrong, and every group loses
+its rights with it, not only the one that names it. So start the fleetd that has the extension first, and only then name
+the extension and its APIs. The other way round, before going back to a fleetd without it: take its APIs and its part of
+`extensions:` out first. `fleetd -check`, run with the binary that is to be started, tells beforehand.
+
+**To stop an extension at once, take the right away from the groups; to end it, restart fleetd.** Taking it out of
+`extensions:` alone changes nothing until the restart. Admins have its routes until then.
+
 - An extension that is not under `extensions:` does not run, and its routes answer 404.
 - Its routes are closed until a group is given their API. Admin devices and the operator's token have them all. A guest,
   an agent and a project lead have none.
@@ -155,6 +163,8 @@ are against mistakes, not against an extension that means harm.
 
 - A panic in `Start`, in a handler or in `Go` is caught and logged. One in a goroutine that you start with a bare `go`
   is not, and ends fleetd: use `Go`.
+- One person may have 10 requests to extensions open at a time; one more is answered with 429. Admins have no such bound.
+- Line breaks and escape codes in what an extension logs are written out, so nothing it passes on can forge a line.
 - fleetd does not wait for `Start`. Until it returns, the routes answer 503.
 - A request ends after 90 seconds (504), so hold a long poll for 60 at most, and watch `r.Context()`: it also ends when
   the caller loses the right, or fleetd stops.
@@ -165,6 +175,9 @@ are against mistakes, not against an extension that means harm.
 
 The tab shows while the followed fleet has the extension for the person who looks. It goes when the right is taken or
 another fleet is followed. Somebody whose groups give them the extension and not the fleet sees that tab alone.
+
+Of what `View` returns, only text, colours and styles reach the terminal: every other escape sequence, control character
+and bidirectional override is taken out. A link keeps its text alone; to open an address use `Ctx`.
 
 A fleetctl without the screen says once that the fleet has one, and which command gets the fleet's own fleetctl. For
 that, `Screen` in the extension names the tab.

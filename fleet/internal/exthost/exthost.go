@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -134,7 +135,7 @@ func Start(ctx context.Context, c custom.Config, of Fleet, dir string, log func(
 func (h *host) start() {
 	handlers, err := h.try()
 	if err != nil {
-		h.log("it does not run: %v", err)
+		h.log("it does not run: %s", quoted(err.Error()))
 	}
 	h.mu.Lock()
 	h.handlers, h.failed = handlers, err
@@ -144,7 +145,7 @@ func (h *host) start() {
 func (h *host) try() (handlers map[string]http.Handler, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			h.log("panic at its start: %v\n%s", p, debug.Stack())
+			h.log("panic at its start: %s\n%s", quoted(fmt.Sprint(p)), debug.Stack())
 			handlers, err = nil, fmt.Errorf("it panicked at its start: %v", p)
 		}
 	}()
@@ -216,7 +217,7 @@ func (hs *Hosts) Serve(w http.ResponseWriter, r *http.Request, name, route strin
 		defer func() {
 			if p := recover(); p != nil {
 				if p != http.ErrAbortHandler {
-					h.log("panic in %s: %v\n%s", route, p, debug.Stack())
+					h.log("panic in %s: %s\n%s", route, quoted(fmt.Sprint(p)), debug.Stack())
 				}
 				done <- ErrPanicked
 			}
@@ -328,7 +329,21 @@ func (h *host) Config(into any) error { return h.conf.Extension(h.ext.Name, into
 
 func (h *host) StateDir() string { return h.dir }
 
-func (h *host) Log(format string, a ...any) { h.log(format, a...) }
+func (h *host) Log(format string, a ...any) { h.log("%s", quoted(fmt.Sprintf(format, a...))) }
+
+// quoted is an extension's words on one line of the log: a line break, an
+// escape code or anything else that is not to be seen is written out ("\n").
+func quoted(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == ' ' || strconv.IsPrint(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteString(strings.Trim(strconv.QuoteRune(r), "'"))
+		}
+	}
+	return b.String()
+}
 
 func (h *host) Who(r *http.Request) ext.Person {
 	p, _ := r.Context().Value(personKey{}).(ext.Person)
@@ -352,7 +367,7 @@ func (h *host) Go(what string, f func(ctx context.Context)) {
 func (h *host) once(what string, f func(ctx context.Context)) (again bool) {
 	defer func() {
 		if p := recover(); p != nil {
-			h.log("panic in %s, which starts again in %s: %v\n%s", what, restart, p, debug.Stack())
+			h.log("panic in %s, which starts again in %s: %s\n%s", what, restart, quoted(fmt.Sprint(p)), debug.Stack())
 			again = true
 		}
 	}()

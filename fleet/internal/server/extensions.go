@@ -78,8 +78,16 @@ func eachExtensionRoute(ops Ops, f func(pattern string, h func(http.ResponseWrit
 
 // extensionMembers adds the extensions' routes to the members' own.
 func extensionMembers(ops Ops, to map[string]memberHandler) {
+	open := &held{} // so that one person does not take every place an extension has
 	eachExtensionRoute(ops, func(pattern string, h func(http.ResponseWriter, *http.Request) (any, error)) {
-		to[pattern] = func(w http.ResponseWriter, r *http.Request, _ *Caller) (any, error) { return h(w, r) }
+		to[pattern] = func(w http.ResponseWriter, r *http.Request, c *Caller) (any, error) {
+			leave, err := open.enter(c.Login, "requests to extensions")
+			if err != nil {
+				return nil, err
+			}
+			defer leave()
+			return h(w, r)
+		}
 	})
 }
 
