@@ -618,6 +618,18 @@ device's tag decides what it may do.
   a running one (Claude Code keeps `fleetctl mcp` running) is renamed aside and removed, now or on the
   next run, and its settings stay out of the caller's session. The builds come from `fleet/scripts/dist.sh`, into
   `~/.karmax/fleet/dist`; rerun it after changing fleetctl.
+- **The fleet's own name.** fleetctl's TUI shows KARMAX (the opening logo, the title bar, the window
+  title) unless `customize.yaml`, beside fleet.yaml on fleetd's host, gives another:
+
+      client:
+        name: Nyx        # 1 to 10 letters, digits, spaces or dashes
+
+  fleetd serves the `client:` part alone at `/install.yaml`, to any person's device on the tailnet, and
+  reads the file on each request: no restart. The `groups:` part never leaves the host. `fleetctl
+  connect`, which both install scripts run, saves it with that fleet's own files, so a switch of fleet
+  switches the name; every start reads the saved copy, with no network. After a change of name, run
+  `fleetctl connect <url>` again on each machine. No file, a broken one, or a fleetd without the route
+  leaves KARMAX. A name too wide for the terminal is shown as plain text in place of the block letters.
 - **What the agents can read.** An admin device can brief any agent, and an ordinary agent reads all
   of `~/code` and pushes as the fleet's GitHub account; a guest briefs only its lent sandboxes. Credentials kept under `~/code` are hidden from
   agents with `hide_from_agents: [secrets]`: each name (a single top-level directory of `~/code`, not a path) is covered by an empty read-only tmpfs in the

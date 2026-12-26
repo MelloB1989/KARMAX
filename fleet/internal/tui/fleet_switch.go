@@ -33,13 +33,16 @@ func (a *App) waitFleet() tea.Cmd {
 	}
 }
 
-// onFleet binds the tabs to the followed fleet: its state files, and a
+// onFleet binds the tabs to the followed fleet: its name, its state files, and a
 // client for it alone. waitFleet goes first, so a change in between is seen.
 func (a *App) onFleet() {
 	if a.opts.Fleets == nil {
 		return
 	}
 	a.c.DeskState, a.c.FilesState = a.opts.Fleets.State()
+	if a.opts.Name != nil {
+		a.c.Name = a.opts.Name()
+	}
 	if b, ok := a.opts.Client.(FleetBinder); ok {
 		a.c.Client = b.OnFleet()
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/awsdash"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/hostfiles"
@@ -326,7 +327,10 @@ func run(cfgPath string, once bool) error {
 			lapi = tailnet.MacApp()
 		}
 		log.Print(localAPILine(t.Socket, lapi.Where()))
-		serve(t.Listen, server.Tailnet(api, lapi, f, t), "tailnet api", net.ListenConfig{Control: tailnetBind(t.Socket)})
+		serve(t.Listen, server.Tailnet(api, lapi, f, t, func() (custom.Client, error) {
+			c, err := custom.Load(filepath.Join(filepath.Dir(cfgPath), custom.File))
+			return c.Client, err
+		}), "tailnet api", net.ListenConfig{Control: tailnetBind(t.Socket)})
 	}
 
 	if lan != nil {
