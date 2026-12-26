@@ -28,7 +28,7 @@ func reviewSplitOverRestart(t *testing.T, mode string) {
 		t.Fatalf("alpha is not waiting in its lane (%d open)", open)
 	}
 	b.stop(t)
-	b.leave(t, "the bravo part") // came before the stop; the router never read it
+	b.leave(t, "the bravo part")     // came before the stop; the router never read it
 	b.startInOrder(t, 3*time.Second) // a restart longer than the quiet time
 	b.heldAs(t, b.turns(t, 6*time.Second), []string{"the alpha part", "the bravo part"})
 }
