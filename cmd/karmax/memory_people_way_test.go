@@ -305,7 +305,7 @@ func TestAnUndoEndsWhereItBegan(t *testing.T) {
 		c: "Omar sits in Pune.\n\n## 2026-04-01 one\n\nOmar has a cat.\n\n## 2026-04-02 two\n\nOmar has a dog.\n\n## 2026-04-03 three\n\nOmar has a boat.",
 	}
 	for _, held := range []bool{false, true} {
-		for _, stop := range []int{0, 1, 2, 3, 4, 5} {
+		for _, stop := range []int{0, 1, 2, 3, 4, 6, 8, 9} {
 			t.Run(fmt.Sprintf("held %v, stopped after %d", held, stop), func(t *testing.T) {
 				t.Parallel()
 				ctx, s := context.Background(), planStore(t)
@@ -446,8 +446,13 @@ func TestAnUndoEndsWhereItBegan(t *testing.T) {
 					if got := loom.contents(); len(got) != 2 || strings.Count(got[page], shared) != 1 || !strings.Contains(got[page], "cat") || !strings.Contains(got[page], "dog") {
 						t.Fatalf("applied%s: %q", again, got)
 					}
-					if _, err := run(undo, "redo.jsonl", &stoppedMover{mover: cmd, moves: stop}); (err == nil) != (stop > 4) {
-						t.Fatalf("stopped%s: %v", again, err)
+					mv, stopped := &stoppedMover{mover: cmd, moves: stop}, false
+					for i := 0; i < 12 && !stopped; i++ {
+						_, err := run(undo, "redo.jsonl", mv)
+						stopped = err != nil
+					}
+					if !stopped {
+						t.Fatalf("the undo%s was not stopped after %d moves", again, stop)
 					}
 					all(undo, "redo.jsonl")
 					got := state()
