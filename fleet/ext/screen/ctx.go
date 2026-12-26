@@ -103,7 +103,7 @@ func NoRight(err error) bool {
 
 const (
 	callFor = 20 * time.Second
-	watchOn = 70 * time.Second // longer than a route may hold a request
+	watchOn = 95 * time.Second // longer than a route may hold a request
 	bodyMax = 16 << 20
 )
 

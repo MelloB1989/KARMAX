@@ -89,14 +89,22 @@ func WrapPaint(s string, w int, paint func(string) string) []string {
 	return ls
 }
 
-// Break cuts s where a line of w cells is full, for text without spaces such
-// as a web address, and paints each line.
+// Break cuts a text without spaces, such as a web address, into lines of w
+// cells, after a slash where that leaves no short line, and paints each.
 func Break(s string, w int, paint func(string) string) []string {
-	ls := strings.Split(ansi.Hardwrap(s, max(1, w), true), "\n")
-	for i := range ls {
-		ls[i] = paint(ls[i])
+	w = max(1, w)
+	var out []string
+	for Width(s) > w {
+		l := ansi.Truncate(s, w, "")
+		if i := strings.LastIndexByte(l, '/') + 1; i > w/2 && l[:i] != "https://" {
+			l = l[:i]
+		}
+		if l == "" { // a character wider than the line
+			break
+		}
+		out, s = append(out, paint(l)), s[len(l):]
 	}
-	return ls
+	return append(out, paint(s))
 }
 
 // Hang is text after a label: the first line starts with it, the others are

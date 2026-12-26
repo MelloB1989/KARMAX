@@ -118,6 +118,34 @@ func TestMarkdownFitsAndDropsEscapes(t *testing.T) {
 	}
 }
 
+func TestBulletsHang(t *testing.T) {
+	c := testCtx()
+	var m Markdown
+	md := "Before it.\n\n- one *two* three four five six\n- seven\n  - eight nine ten eleven twelve\n\n1. first second third fourth\n\nAfter the list there is more.\n"
+	got := ansi.Strip(strings.Join(m.Lines(c.Theme, md, 18), "\n"))
+	for _, want := range []string{"• one two three\n  four five six\n• seven\n", "  • eight nine ten\n    eleven twelve\n", "1. first second\n   third fourth\n", "\nAfter the list\nthere is more."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+	for l := range strings.SplitSeq(got, "\n") {
+		if Width(l) > 18 {
+			t.Errorf("too wide: %q", l)
+		}
+	}
+}
+
+func TestBreakAtASlash(t *testing.T) {
+	const a = "https://github.com/example-org/intents/blob/main/x/intent.md"
+	ls := Break(a, 32, func(s string) string { return s })
+	if strings.Join(ls, "") != a || ls[0] != "https://github.com/example-org/" {
+		t.Errorf("%q", ls)
+	}
+	if ls := Break(strings.Repeat("日", 5), 1, func(s string) string { return s }); strings.Join(ls, "") != strings.Repeat("日", 5) {
+		t.Errorf("%q", ls)
+	}
+}
+
 func TestConfirmNeedsYAndTheEnd(t *testing.T) {
 	c := testCtx()
 	body := func(int) []Piece {
