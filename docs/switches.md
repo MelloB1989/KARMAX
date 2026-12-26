@@ -286,7 +286,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **First:** The directory of people (`karmax people`), with handles or full names. Run `shadow` first.
 - **With:** With it not off, public posts are also checked against every name and alias in the directory of people.
 - **Check:** Log `memory: people dir (shadow)` with the path and where it would have gone.
-- **Open rows:** `person_slugs`, `person_aliases` and `person_unresolved`. Notes already in a folder stay there when it is turned off.
+- **Open rows:** `subject_slugs`, `subject_aliases` and `subject_unresolved` (type `person`), `memory_path_aliases` and `memory_moves`. Notes already in a folder stay there when it is turned off.
 - **Back:** Unset and restart. New notes are filed as before; folders stay readable.
 
 ### KARMAX_MEMORY_SCOPES

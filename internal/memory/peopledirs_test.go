@@ -293,7 +293,7 @@ func TestTheKindPicksTheFile(t *testing.T) {
 	r.person("omar", "Omar Haddad", []string{"acme", "globex"})
 	for kind, want := range map[string]string{
 		KindProfile: "profile", KindTrait: "personality", KindPreference: "personality", KindRule: "rules",
-		KindFact: "facts", KindState: "facts", KindEvent: "history", "": "facts", "nonsense": "facts",
+		KindFact: "facts", KindState: "facts", KindEvent: "history", KindDecision: "decisions", "": "facts", "nonsense": "facts",
 	} {
 		e := about("Omar Haddad", "Omar Haddad, a note of kind "+kind+".")
 		e.Part = kind

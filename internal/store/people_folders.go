@@ -11,6 +11,10 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
+// SubjectPerson is the type of a person's rows in the subject tables: their
+// id is a people row's. Other types of subject share the tables.
+const SubjectPerson = "person"
+
 // ErrSlugTaken: the slug is another person's folder.
 var ErrSlugTaken = errors.New("that folder belongs to somebody else")
 
@@ -45,7 +49,7 @@ func (s *Store) PersonSlug(id string) (string, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var slug string
-	err := s.queryRow(`SELECT slug FROM person_slugs WHERE person_id = ?`, id).Scan(&slug)
+	err := s.queryRow(`SELECT slug FROM subject_slugs WHERE type = ? AND id = ?`, SubjectPerson, id).Scan(&slug)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -59,7 +63,7 @@ func (s *Store) PersonBySlug(slug string) (Person, bool, error) {
 	}
 	s.mu.RLock()
 	var id string
-	err := s.queryRow(`SELECT person_id FROM person_slugs WHERE slug = ?`, slug).Scan(&id)
+	err := s.queryRow(`SELECT id FROM subject_slugs WHERE type = ? AND slug = ?`, SubjectPerson, slug).Scan(&id)
 	s.mu.RUnlock()
 	if errors.Is(err, sql.ErrNoRows) {
 		return Person{}, false, nil
@@ -93,9 +97,9 @@ func (s *Store) GivePersonSlug(id, base string) (string, error) {
 			slug = fmt.Sprintf("%s-%d", base, n)
 		}
 		var holder string
-		err := s.queryRow(`SELECT person_id FROM person_slugs WHERE slug = ?`, slug).Scan(&holder)
+		err := s.queryRow(`SELECT id FROM subject_slugs WHERE type = ? AND slug = ?`, SubjectPerson, slug).Scan(&holder)
 		if errors.Is(err, sql.ErrNoRows) {
-			if _, err := s.exec(`INSERT INTO person_slugs (person_id, slug) VALUES (?, ?)`, id, slug); err != nil {
+			if _, err := s.exec(`INSERT INTO subject_slugs (type, id, slug) VALUES (?, ?, ?)`, SubjectPerson, id, slug); err != nil {
 				return "", err
 			}
 			return slug, nil
@@ -122,8 +126,8 @@ func (s *Store) AddPersonAlias(id, alias string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.exec(`INSERT INTO person_aliases (person_id, alias_key, alias) VALUES (?, ?, ?)
-ON CONFLICT(alias_key, person_id) DO NOTHING`, id, key, strings.TrimSpace(alias))
+	_, err := s.exec(`INSERT INTO subject_aliases (type, id, alias_key, alias) VALUES (?, ?, ?, ?)
+ON CONFLICT(type, alias_key, id) DO NOTHING`, SubjectPerson, id, key, strings.TrimSpace(alias))
 	return err
 }
 
@@ -135,7 +139,7 @@ func (s *Store) RemovePersonAlias(id, alias string) (bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.exec(`DELETE FROM person_aliases WHERE person_id = ? AND alias_key = ?`, id, AliasKey(alias))
+	res, err := s.exec(`DELETE FROM subject_aliases WHERE type = ? AND id = ? AND alias_key = ?`, SubjectPerson, id, AliasKey(alias))
 	if err != nil {
 		return false, err
 	}
@@ -145,7 +149,7 @@ func (s *Store) RemovePersonAlias(id, alias string) (bool, error) {
 
 // PersonAliases returns the other names of a person, as given.
 func (s *Store) PersonAliases(id string) ([]string, error) {
-	return s.strings(`SELECT alias FROM person_aliases WHERE person_id = ? ORDER BY alias_key`, id)
+	return s.strings(`SELECT alias FROM subject_aliases WHERE type = ? AND id = ? ORDER BY alias_key`, SubjectPerson, id)
 }
 
 // PeopleByAlias returns everybody who goes by a name, as ids. More than one
@@ -155,7 +159,7 @@ func (s *Store) PeopleByAlias(alias string) ([]string, error) {
 	if key == "" {
 		return nil, nil
 	}
-	return s.strings(`SELECT person_id FROM person_aliases WHERE alias_key = ? ORDER BY person_id`, key)
+	return s.strings(`SELECT id FROM subject_aliases WHERE type = ? AND alias_key = ? ORDER BY id`, SubjectPerson, key)
 }
 
 func (s *Store) strings(q string, args ...any) ([]string, error) {
@@ -199,9 +203,9 @@ func (s *Store) CountUnresolvedName(name, path string, at time.Time) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.exec(`INSERT INTO person_unresolved (name_key, name, seen, last_path, last_at) VALUES (?, ?, 1, ?, ?)
-ON CONFLICT(name_key) DO UPDATE SET seen = person_unresolved.seen + 1, name = excluded.name, last_path = excluded.last_path, last_at = excluded.last_at`,
-		key, strings.TrimSpace(name), path, at.UTC())
+	_, err := s.exec(`INSERT INTO subject_unresolved (type, name_key, name, seen, last_path, last_at) VALUES (?, ?, ?, 1, ?, ?)
+ON CONFLICT(type, name_key) DO UPDATE SET seen = subject_unresolved.seen + 1, name = excluded.name, last_path = excluded.last_path, last_at = excluded.last_at`,
+		SubjectPerson, key, strings.TrimSpace(name), path, at.UTC())
 	return err
 }
 
@@ -212,7 +216,7 @@ func (s *Store) UnresolvedNames() ([]UnresolvedName, error) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.query(`SELECT name_key, name, seen, last_path, last_at FROM person_unresolved ORDER BY seen DESC, name_key`)
+	rows, err := s.query(`SELECT name_key, name, seen, last_path, last_at FROM subject_unresolved WHERE type = ? ORDER BY seen DESC, name_key`, SubjectPerson)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +239,7 @@ func (s *Store) ForgetUnresolvedName(name string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.exec(`DELETE FROM person_unresolved WHERE name_key = ?`, AliasKey(name))
+	_, err := s.exec(`DELETE FROM subject_unresolved WHERE type = ? AND name_key = ?`, SubjectPerson, AliasKey(name))
 	return err
 }
 
@@ -246,7 +250,7 @@ func (s *Store) PersonAliasKeys() (map[string][]string, error) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.query(`SELECT alias_key, person_id FROM person_aliases ORDER BY alias_key, person_id`)
+	rows, err := s.query(`SELECT alias_key, id FROM subject_aliases WHERE type = ? ORDER BY alias_key, id`, SubjectPerson)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +270,7 @@ func (s *Store) PersonAliasKeys() (map[string][]string, error) {
 // display names and every alias, as given.
 func (s *Store) PeopleNames() ([]string, error) {
 	return s.strings(`SELECT name FROM people WHERE name != ''
-UNION SELECT alias FROM person_aliases ORDER BY 1`)
+UNION SELECT alias FROM subject_aliases WHERE type = ? ORDER BY 1`, SubjectPerson)
 }
 
 // AliasMemoryPath records that the document at from now lives at to.

@@ -55,6 +55,7 @@ const (
 	PartRules       = "rules"
 	PartFacts       = "facts"
 	PartHistory     = "history"
+	PartDecisions   = "decisions"
 )
 
 // The kinds of a fact, as GitLoom names them (structured facts): an extractor
@@ -80,6 +81,8 @@ func folderPart(kind string) string {
 		return PartPersonality
 	case KindRule, PartRules:
 		return PartRules
+	case KindDecision, PartDecisions:
+		return PartDecisions
 	case KindEvent, PartHistory:
 		return PartHistory
 	}
@@ -106,7 +109,7 @@ func PersonOfPath(path string) (slug, part string, ok bool) {
 		return "", "", false
 	}
 	switch part = strings.TrimSuffix(name, ".md"); part {
-	case PartProfile, PartPersonality, PartRules, PartFacts, PartHistory:
+	case PartProfile, PartPersonality, PartRules, PartFacts, PartHistory, PartDecisions:
 		return slug, part, true
 	}
 	return "", "", false

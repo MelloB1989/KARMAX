@@ -60,24 +60,39 @@ var peopleDDL = []string{
 	`CREATE INDEX IF NOT EXISTS idx_person_proposals_state ON person_proposals(state, created_at)`,
 	// When they left; NULL while they are here.
 	`ALTER TABLE people ADD COLUMN left_at DATETIME`,
-	// The folder of memory a person's notes live in (KARMAX_MEMORY_PEOPLE_DIRS):
+	// The folder of memory a subject's notes live in (KARMAX_MEMORY_PEOPLE_DIRS):
 	// given once, never changed, so that a new display name moves nothing.
-	`CREATE TABLE IF NOT EXISTS person_slugs (
-		person_id TEXT PRIMARY KEY,
-		slug      TEXT NOT NULL UNIQUE
+	// type is what the subject is ('person', the id a people row's; other
+	// types share the table), and a slug is unique within its type.
+	`CREATE TABLE IF NOT EXISTS subject_slugs (
+		type TEXT NOT NULL,
+		id   TEXT NOT NULL,
+		slug TEXT NOT NULL,
+		PRIMARY KEY (type, id),
+		UNIQUE (type, slug)
 	)`,
-	// Other names a person goes by: nicknames, short names, a name in another
-	// script. alias_key is the name as AliasKey folds it; one alias may belong
-	// to two people, and then it names neither.
-	`CREATE TABLE IF NOT EXISTS person_aliases (
-		person_id TEXT NOT NULL,
+	// Other names a subject goes by: nicknames, short names, a name in
+	// another script. alias_key is the name as AliasKey folds it; one alias
+	// may belong to two subjects of a type, and then it names neither.
+	`CREATE TABLE IF NOT EXISTS subject_aliases (
+		type      TEXT NOT NULL,
+		id        TEXT NOT NULL,
 		alias_key TEXT NOT NULL,
 		alias     TEXT NOT NULL,
-		PRIMARY KEY (alias_key, person_id)
+		PRIMARY KEY (type, alias_key, id)
 	)`,
-	`CREATE INDEX IF NOT EXISTS idx_person_aliases_person ON person_aliases(person_id)`,
-	// Names memory was told about that are nobody's folder, for the operator
-	// to decide whose they are: one row a name, as AliasKey folds it.
+	`CREATE INDEX IF NOT EXISTS idx_subject_aliases_id ON subject_aliases(type, id)`,
+	// Names memory was told about that are no subject's folder, for the
+	// operator to decide whose they are: one row a name, as AliasKey folds it.
+	`CREATE TABLE IF NOT EXISTS subject_unresolved (
+		type      TEXT NOT NULL,
+		name_key  TEXT NOT NULL,
+		name      TEXT NOT NULL,
+		seen      INTEGER NOT NULL DEFAULT 0,
+		last_path TEXT NOT NULL DEFAULT '',
+		last_at   DATETIME NOT NULL,
+		PRIMARY KEY (type, name_key)
+	)`,
 	// Where a memory document went when it was moved: links, queued writes
 	// and handles that name the old path read the new one.
 	`CREATE TABLE IF NOT EXISTS memory_path_aliases (
@@ -93,13 +108,6 @@ var peopleDDL = []string{
 		state    TEXT NOT NULL,
 		moved_at DATETIME NOT NULL,
 		PRIMARY KEY (plan, line)
-	)`,
-	`CREATE TABLE IF NOT EXISTS person_unresolved (
-		name_key  TEXT PRIMARY KEY,
-		name      TEXT NOT NULL,
-		seen      INTEGER NOT NULL DEFAULT 0,
-		last_path TEXT NOT NULL DEFAULT '',
-		last_at   DATETIME NOT NULL
 	)`,
 }
 
