@@ -44,8 +44,12 @@ func (t *MemoryForgetTool) Execute(ctx context.Context, input map[string]any) (t
 	// in GitLoom, and deleting from one leaves the other to return it at the
 	// next query.
 	if id != "" {
-		if !t.MemoryMgr.HoldsHowto(id) && !t.MemoryMgr.As(memory.AskerFrom(ctx)).Sees(ctx, id) {
-			return tools.SuccessResult(fmt.Sprintf("Nothing was forgotten: there is no memory %s that you can see.", id)), nil
+		if !t.MemoryMgr.HoldsHowto(id) {
+			if sees, err := t.MemoryMgr.As(memory.AskerFrom(ctx)).Sees(ctx, id); err != nil {
+				return tools.ErrorResult(fmt.Errorf("could not read memory %s, so nothing was forgotten: %w", id, err)), nil
+			} else if !sees {
+				return tools.SuccessResult(fmt.Sprintf("Nothing was forgotten: there is no memory %s that you can see.", id)), nil
+			}
 		}
 		if err := t.forgetOne(ctx, id); err != nil {
 			return tools.ErrorResult(err), nil

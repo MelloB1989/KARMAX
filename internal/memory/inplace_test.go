@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -18,7 +19,7 @@ const (
 // the place of.
 func inPlaceRig(t *testing.T) *outRig {
 	r := newOutRig(t)
-	r.st.files[oldPath] = oldFact
+	r.st.set(func() { r.st.files[oldPath] = oldFact })
 	return r
 }
 
@@ -39,6 +40,13 @@ func (r *outRig) runFor(d time.Duration) {
 	}
 }
 
+// files is what the store holds now.
+func (r *outRig) files() map[string]string {
+	r.st.mu.Lock()
+	defer r.st.mu.Unlock()
+	return maps.Clone(r.st.files)
+}
+
 func (r *outRig) holds(text string) bool {
 	r.st.mu.Lock()
 	defer r.st.mu.Unlock()
@@ -57,48 +65,43 @@ func TestAReplacedFactGoesOnceItsReplacementIsThere(t *testing.T) {
 	}
 	r.settle()
 	if !r.holds(newFact) || r.holds(oldFact) {
-		t.Errorf("store = %v", r.st.files)
+		t.Errorf("store = %v", r.files())
 	}
 }
 
 func TestAReplacedFactStaysWhenTheStoreRefusesItsReplacement(t *testing.T) {
 	r := inPlaceRig(t)
-	r.st.refuse = func(c string) int {
-		if strings.Contains(c, "ten from March") {
-			return http.StatusUnprocessableEntity
-		}
-		return 0
-	}
+	r.st.set(func() { r.st.refuse = refusing("ten from March") })
 	r.inPlaceOfOld(newFact)
 	r.runFor(6 * time.Hour)
 	if !r.holds(oldFact) {
-		t.Errorf("the old fact went though its replacement was refused: %v", r.st.files)
+		t.Errorf("the old fact went though its replacement was refused: %v", r.files())
 	}
 }
 
 func TestAReplacedFactStaysWhileItsReplacementIsLost(t *testing.T) {
 	r := inPlaceRig(t)
-	r.st.drop = func(c string) bool { return strings.Contains(c, "ten from March") }
+	r.st.set(func() { r.st.drop = func(c string) bool { return strings.Contains(c, "ten from March") } })
 	r.inPlaceOfOld(newFact)
 	r.runFor(24 * time.Hour)
 	if !r.holds(oldFact) || r.holds(newFact) {
-		t.Errorf("the old fact went though its replacement never arrived: %v", r.st.files)
+		t.Errorf("the old fact went though its replacement never arrived: %v", r.files())
 	}
 }
 
 func TestAReplacedFactWaitsForASlowStore(t *testing.T) {
 	r := inPlaceRig(t)
-	r.st.held = true
+	r.st.set(func() { r.st.held = true })
 	r.inPlaceOfOld(newFact)
 	r.runFor(30 * time.Minute)
 	if !r.holds(oldFact) {
-		t.Fatalf("the old fact went before its replacement was applied: %v", r.st.files)
+		t.Fatalf("the old fact went before its replacement was applied: %v", r.files())
 	}
-	r.st.held = false
+	r.st.set(func() { r.st.held = false })
 	r.st.apply()
 	r.settle()
 	if !r.holds(newFact) || r.holds(oldFact) {
-		t.Errorf("store = %v", r.st.files)
+		t.Errorf("store = %v", r.files())
 	}
 }
 
@@ -110,7 +113,7 @@ func TestARestartBetweenTheTwoCallsKeepsTheOldFact(t *testing.T) {
 	r.restart(true)
 	r.settle()
 	if !r.holds(oldFact) || !r.holds(newFact) {
-		t.Fatalf("store = %v", r.st.files)
+		t.Fatalf("store = %v", r.files())
 	}
 	// And the removal asked for after the restart waits for the same row.
 	if err := r.m.inPlaceOf(context.Background(), oldPath, saved); err != nil {
@@ -118,7 +121,7 @@ func TestARestartBetweenTheTwoCallsKeepsTheOldFact(t *testing.T) {
 	}
 	r.settle()
 	if r.holds(oldFact) {
-		t.Errorf("the old fact stayed: %v", r.st.files)
+		t.Errorf("the old fact stayed: %v", r.files())
 	}
 }
 
@@ -126,19 +129,19 @@ func TestARestartBetweenTheTwoCallsKeepsTheOldFact(t *testing.T) {
 // removal still waits, as the outbox keeps what it waits for.
 func TestARestartKeepsTheRemovalWaiting(t *testing.T) {
 	r := inPlaceRig(t)
-	r.st.held = true
+	r.st.set(func() { r.st.held = true })
 	r.inPlaceOfOld(newFact)
 	r.restart(true)
-	r.st.held = false
-	r.st.drop = func(c string) bool { return strings.Contains(c, "ten from March") }
+	r.st.set(func() { r.st.held = false })
+	r.st.set(func() { r.st.drop = func(c string) bool { return strings.Contains(c, "ten from March") } })
 	r.runFor(6 * time.Hour)
 	if !r.holds(oldFact) {
-		t.Fatalf("the old fact went after a restart though its replacement was lost: %v", r.st.files)
+		t.Fatalf("the old fact went after a restart though its replacement was lost: %v", r.files())
 	}
-	r.st.drop = nil
+	r.st.set(func() { r.st.drop = nil })
 	r.runFor(24 * time.Hour)
 	if !r.holds(newFact) || r.holds(oldFact) {
-		t.Errorf("store = %v", r.st.files)
+		t.Errorf("store = %v", r.files())
 	}
 }
 
@@ -155,7 +158,7 @@ func TestAReplacementThatMemoryAlreadySays(t *testing.T) {
 	}
 	r.settle()
 	if !r.holds(newFact) || r.holds(oldFact) {
-		t.Errorf("store = %v", r.st.files)
+		t.Errorf("store = %v", r.files())
 	}
 }
 
@@ -164,7 +167,7 @@ func TestAReplacementThatMemoryAlreadySays(t *testing.T) {
 func TestAReplacementThatMemoryIsAboutToSay(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		r := inPlaceRig(t)
-		r.st.held = true
+		r.st.set(func() { r.st.held = true })
 		r.save("opening", newFact)
 		saved, kept := r.inPlaceOfOld(newFact)
 		if kept != nil {
@@ -172,7 +175,7 @@ func TestAReplacementThatMemoryIsAboutToSay(t *testing.T) {
 		}
 		r.runFor(20 * time.Minute)
 		if !r.holds(oldFact) {
-			t.Fatalf("the old fact went before the equal note was there: %v", r.st.files)
+			t.Fatalf("the old fact went before the equal note was there: %v", r.files())
 		}
 		if refused {
 			r.st.set(func() {
@@ -186,15 +189,15 @@ func TestAReplacementThatMemoryIsAboutToSay(t *testing.T) {
 			})
 			r.runFor(6 * time.Hour)
 			if !r.holds(oldFact) {
-				t.Errorf("the old fact went though the equal note was refused: %v", r.st.files)
+				t.Errorf("the old fact went though the equal note was refused: %v", r.files())
 			}
 			continue
 		}
-		r.st.held = false
+		r.st.set(func() { r.st.held = false })
 		r.st.apply()
 		r.settle()
 		if !r.holds(newFact) || r.holds(oldFact) {
-			t.Errorf("store = %v", r.st.files)
+			t.Errorf("store = %v", r.files())
 		}
 	}
 }
@@ -209,7 +212,7 @@ func TestAReplacementThatIsTheOldFactKeepsIt(t *testing.T) {
 	}
 	r.settle()
 	if kept[0] == nil || !r.holds(oldFact) {
-		t.Errorf("saved %+v, kept %v, store %v", saved, kept[0], r.st.files)
+		t.Errorf("saved %+v, kept %v, store %v", saved, kept[0], r.files())
 	}
 }
 
@@ -218,7 +221,9 @@ func TestAReplacementThatIsTheOldFactKeepsIt(t *testing.T) {
 func TestSeveralGiveWayToOne(t *testing.T) {
 	r := newOutRig(t)
 	const a, b, c = "facts/context/a.md", "facts/context/b.md", "facts/context/c.md"
-	r.st.files[a], r.st.files[b], r.st.files[c] = "The desk opens at nine.", "Desk hours: nine.", newFact
+	r.st.set(func() {
+		r.st.files[a], r.st.files[b], r.st.files[c] = "The desk opens at nine.", "Desk hours: nine.", newFact
+	})
 	saved, kept, err := r.m.SaveInPlaceOf(context.Background(), fact("c", newFact), a, b, c)
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +233,7 @@ func TestSeveralGiveWayToOne(t *testing.T) {
 		t.Errorf("saved %+v, kept %v", saved, kept)
 	}
 	if r.holds("nine") || !r.holds(newFact) {
-		t.Errorf("store = %v", r.st.files)
+		t.Errorf("store = %v", r.files())
 	}
 }
 
@@ -241,7 +246,7 @@ func TestNothingGivesWayToARefusedFact(t *testing.T) {
 	}
 	r.runFor(time.Hour)
 	if !r.holds(oldFact) {
-		t.Errorf("store = %v", r.st.files)
+		t.Errorf("store = %v", r.files())
 	}
 }
 
@@ -256,6 +261,6 @@ func TestWithoutTheOutboxItIsSaveThenForget(t *testing.T) {
 		t.Fatalf("kept: %v", kept)
 	}
 	if !r.holds(newFact) || r.holds(oldFact) {
-		t.Errorf("store = %v", r.st.files)
+		t.Errorf("store = %v", r.files())
 	}
 }

@@ -12,7 +12,7 @@ import (
 // id and the times the store was sent to.
 func quickRig(t *testing.T) (r *outRig, id string, sends []time.Time) {
 	r = newOutRig(t)
-	r.st.held = true
+	r.st.set(func() { r.st.held = true })
 	saved := r.save("harbour", "The harbour desk opens at ten.")
 	id = saved.ID
 	for range 60 {

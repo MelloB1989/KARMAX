@@ -2009,7 +2009,7 @@ func (m *Manager) forgetQueued(ctx context.Context, g *gitloomBackend, out *outb
 		says := by.added()
 		switch {
 		case ok && by.Status == store.OutboxSaved:
-			e.After = "" // in the store already
+			e.After, says = "", by.was // in the store already; was: the hashes of what it added
 		case !ok || len(says) == 0 || by.Status != store.OutboxPending && by.Status != store.OutboxPosted:
 			return true, fmt.Errorf("%w: nothing on its way takes the place of %s", ErrKept, handle)
 		}

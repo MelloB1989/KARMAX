@@ -3,8 +3,10 @@ package memory
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -112,6 +114,46 @@ func (m *Manager) says(ctx context.Context, handle, text string) bool {
 		return true
 	}
 	return factHash(strings.TrimSpace(prefixRe.ReplaceAllString(e.Content, ""))) == factHash(strings.TrimSpace(prefixRe.ReplaceAllString(text, "")))
+}
+
+// unwait makes the removals that wait and that take out what handle says go
+// without waiting: the fact at handle was asked to go now. done is false when
+// none does.
+func (g *gitloomBackend) unwait(ctx context.Context, m *Manager, handle string) (done bool, err error) {
+	out := g.queueing()
+	if out == nil {
+		return false, nil
+	}
+	e, err := m.load(context.WithValue(ctx, afterKey{}, "unhidden"), handle)
+	if err != nil || e == nil {
+		return false, err
+	}
+	file, _, _ := strings.Cut(handle, "#")
+	rows, err := out.unsavedOf(m.namespace, file)
+	if err != nil {
+		return false, err
+	}
+	says := hashesOf(textsOf(e.Content))
+	var now []row
+	for _, r := range rows {
+		if r.entry.After != "" && !r.adds() && slices.ContainsFunc(r.was, func(w string) bool { return says[factHash(w)] }) {
+			r.entry.After, r.entry.AfterAt, r.entry.AfterSays = "", "", nil
+			b, err := json.Marshal(r.entry)
+			if err != nil {
+				return false, err
+			}
+			r.Entry, r.NextAt = string(b), out.now().UnixMilli()
+			now = append(now, r)
+		}
+	}
+	if len(now) == 0 {
+		return false, nil
+	}
+	if err := out.save(now); err != nil {
+		return false, err
+	}
+	out.wakeUp()
+	return true, nil
 }
 
 // keepFor is ErrKept for a removal that has to wait for after and that goes
