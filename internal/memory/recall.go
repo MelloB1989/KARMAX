@@ -180,8 +180,12 @@ func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	var since time.Time
 	var err error
 	// Searched as the operator would ask it: their own name finds nothing in
-	// their memory (asOperator).
-	text := asOperator(q.Text)
+	// their memory (asOperator). Not a local phrase search, which matches the
+	// words as given.
+	text := q.Text
+	if remote != nil || !q.Exact {
+		text = asOperator(q.Text)
+	}
 	if scopes == ScopesOn && remote != nil {
 		m.mu.Lock()
 		found, since = m.askStore(ctx, text, k, q.SearchOpts)
