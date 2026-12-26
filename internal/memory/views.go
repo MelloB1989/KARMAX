@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -401,6 +402,12 @@ func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if stored == nil && waitingFor(ctx) == "" {
+		// Hidden by a removal that waits: asked for now, it waits no more.
+		if done, err := remote.unwait(ctx, m, handle); done || err != nil {
+			return done, err
+		}
+	}
 	if stored == nil {
 		return false, fmt.Errorf("%w: %s", ErrNotStored, handle)
 	}
@@ -458,6 +465,9 @@ func (m *Manager) CorrectOn(ctx context.Context, handle, content string, about D
 	done := m.editing(ctx, handle, content, time.Now(), besideOthers, false)
 	defer func() { done(err) }()
 	if remote == nil {
+		if e, err := m.load(ctx, handle); err != nil || e == nil {
+			return false, cmp.Or(err, fmt.Errorf("%w: %s", ErrNotStored, handle)) // a note, or nothing: nothing changes
+		}
 		if err := m.db.UpdateMemoryEntry(handle, content); err != nil {
 			return true, err
 		}

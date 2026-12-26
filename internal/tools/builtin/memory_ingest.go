@@ -258,7 +258,9 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 	var saved memory.Saved
 	if inPlaceOf != "" {
 		// Only a memory the caller can read gives way: the id is theirs to name.
-		if !mgr.As(memory.AskerFrom(ctx)).Sees(ctx, inPlaceOf) {
+		if sees, serr := mgr.As(memory.AskerFrom(ctx)).Sees(ctx, inPlaceOf); serr != nil {
+			return tools.ErrorResult(fmt.Errorf("could not read memory %s to replace it, so nothing was saved: %w", inPlaceOf, serr)), nil
+		} else if !sees {
 			extra += fmt.Sprintf(" The memory %s stays: there is none by that id that you can see.", inPlaceOf)
 			inPlaceOf = ""
 		}

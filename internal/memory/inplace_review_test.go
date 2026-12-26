@@ -26,13 +26,13 @@ func refusing(words string) func(string) int {
 func TestInPlaceTheOldFactsOwnWriteIsNotCancelled(t *testing.T) {
 	live(t)
 	r := newOutRig(t)
-	r.st.refuse = refusing("ten from March")
+	r.st.set(func() { r.st.refuse = refusing("ten from March") })
 	old := r.save("harbour", oldFact)
 	_, kept, err := r.m.SaveInPlaceOf(context.Background(), fact("opening", newFact), old.ID)
 	t.Log(kept, err)
 	r.runFor(6 * time.Hour)
 	if !r.holds(oldFact) {
-		t.Errorf("neither fact is in the store: %v", r.st.files)
+		t.Errorf("neither fact is in the store: %v", r.files())
 	}
 }
 
@@ -41,7 +41,7 @@ func TestInPlaceTheOldFactsOwnWriteIsNotCancelled(t *testing.T) {
 func TestInPlaceTheNewFactForgottenWhileTheOldWaits(t *testing.T) {
 	live(t)
 	r := inPlaceRig(t)
-	r.st.held = true
+	r.st.set(func() { r.st.held = true })
 	saved, kept := r.inPlaceOfOld(newFact)
 	t.Log(saved, kept)
 	ok, err := r.m.ForgetFact(own(), saved.ID)
@@ -50,7 +50,7 @@ func TestInPlaceTheNewFactForgottenWhileTheOldWaits(t *testing.T) {
 	r.st.apply()
 	r.runFor(6 * time.Hour)
 	if !r.holds(oldFact) {
-		t.Errorf("the new fact was never in the store, and the old one went: %v", r.st.files)
+		t.Errorf("the new fact was never in the store, and the old one went: %v", r.files())
 	}
 }
 
@@ -66,7 +66,7 @@ func TestInPlaceTheNewFactForgottenBetweenTheCalls(t *testing.T) {
 	t.Log(r.m.inPlaceOf(context.Background(), oldPath, saved))
 	r.runFor(6 * time.Hour)
 	if !r.holds(oldFact) {
-		t.Errorf("nothing took its place, and the old fact went: %v", r.st.files)
+		t.Errorf("nothing took its place, and the old fact went: %v", r.files())
 	}
 }
 
@@ -125,7 +125,7 @@ func TestInPlaceAHowto(t *testing.T) {
 	if !IsHowtoPath(p) {
 		t.Skip("path")
 	}
-	r.st.files[p] = "# Deploy\n\nWhen to use: a release\n\n1. Build\n2. Ship"
+	r.st.set(func() { r.st.files[p] = "# Deploy\n\nWhen to use: a release\n\n1. Build\n2. Ship" })
 	saved, kept, err := r.m.SaveInPlaceOf(context.Background(), fact("opening", newFact), p)
 	t.Log(saved, kept, err)
 	r.settle()
@@ -139,13 +139,13 @@ func TestInPlaceAHowto(t *testing.T) {
 func TestInPlaceTwoLoops(t *testing.T) {
 	live(t)
 	r := inPlaceRig(t)
-	r.st.refuse = refusing("eleven")
+	r.st.set(func() { r.st.refuse = refusing("eleven") })
 	_, k1 := r.inPlaceOfOld(newFact)
 	_, k2, err := r.m.SaveInPlaceOf(context.Background(), fact("summer", "The harbour desk opens at eleven."), oldPath)
 	t.Log(k1, k2, err)
 	r.runFor(6 * time.Hour)
 	if !r.holds(newFact) {
-		t.Errorf("%v", r.st.files)
+		t.Errorf("%v", r.files())
 	}
 	un, _ := r.o.unsaved("test-ns")
 	for _, u := range un {
@@ -160,14 +160,14 @@ func TestInPlaceAChain(t *testing.T) {
 	for _, bad := range []string{"ten from March", "eleven", "harbour desk opens at t", "opens at"} {
 		live(t)
 		r := inPlaceRig(t)
-		r.st.refuse = refusing(bad)
+		r.st.set(func() { r.st.refuse = refusing(bad) })
 		saved, kept := r.inPlaceOfOld(newFact)
 		_, k2, err := r.m.SaveInPlaceOf(context.Background(), fact("summer", newer), saved.ID)
 		r.runFor(6 * time.Hour)
 		if !r.holds(oldFact) && !r.holds(newFact) && !r.holds(newer) {
-			t.Errorf("refusing %q: nothing is left (%v %v %v): %v", bad, kept, k2, err, r.st.files)
+			t.Errorf("refusing %q: nothing is left (%v %v %v): %v", bad, kept, k2, err, r.files())
 		}
-		t.Logf("refusing %q: %v", bad, r.st.files)
+		t.Logf("refusing %q: %v", bad, r.files())
 	}
 }
 
@@ -178,7 +178,7 @@ func TestInPlaceTheNewFactEnds(t *testing.T) {
 	r := inPlaceRig(t)
 	wallNow = r.clock.now
 	defer func() { wallNow = time.Now }()
-	r.st.held = true
+	r.st.set(func() { r.st.held = true })
 	e := fact("opening", "The harbour desk is closed today.")
 	x := r.clock.now().Add(3 * time.Hour)
 	e.ExpiresAt = &x
@@ -188,7 +188,7 @@ func TestInPlaceTheNewFactEnds(t *testing.T) {
 	r.st.set(func() { r.st.held, r.st.queue = false, nil })
 	r.runFor(5 * time.Hour)
 	if !r.holds(oldFact) {
-		t.Errorf("the new fact never got to the store, and the old one went: %v", r.st.files)
+		t.Errorf("the new fact never got to the store, and the old one went: %v", r.files())
 	}
 }
 
@@ -197,13 +197,13 @@ func TestInPlaceTheNewFactEnds(t *testing.T) {
 func TestInPlaceTwoLoopsTheFirstRefused(t *testing.T) {
 	live(t)
 	r := inPlaceRig(t)
-	r.st.refuse = refusing("ten from March")
+	r.st.set(func() { r.st.refuse = refusing("ten from March") })
 	r.inPlaceOfOld(newFact)
 	_, k2, err := r.m.SaveInPlaceOf(context.Background(), fact("summer", "The harbour desk opens at eleven."), oldPath)
 	t.Log(k2, err)
 	r.runFor(6 * time.Hour)
 	if r.holds(oldFact) {
-		t.Errorf("the old fact stays beside the second loop's: %v", r.st.files)
+		t.Errorf("the old fact stays beside the second loop's: %v", r.files())
 	}
 }
 
@@ -214,7 +214,7 @@ func TestInPlaceTwoLoopsTheFirstRefused(t *testing.T) {
 func TestInPlaceACanonicalTakenBack(t *testing.T) {
 	live(t)
 	r := inPlaceRig(t)
-	r.st.held = true
+	r.st.set(func() { r.st.held = true })
 	canon := r.save("opening", newFact)
 	r.m.reconcile, r.m.reconcileCfg.Merge = &decider{verdict: VerdictSame, of: "ten from March", p: 1}, true
 	saved, kept := r.inPlaceOfOld(newFact) // the other loop says the same
@@ -224,7 +224,7 @@ func TestInPlaceACanonicalTakenBack(t *testing.T) {
 	r.st.apply()
 	r.runFor(6 * time.Hour)
 	if !r.holds(oldFact) && !r.holds(newFact) {
-		t.Errorf("neither is left: %v", r.st.files)
+		t.Errorf("neither is left: %v", r.files())
 	}
 }
 
@@ -237,7 +237,7 @@ func own() context.Context { return WithOwnToken(context.Background()) }
 func TestInPlaceTheOldFactIsRecalledAfterARefusal(t *testing.T) {
 	live(t)
 	r := inPlaceRig(t)
-	r.st.refuse = refusing("ten from March")
+	r.st.set(func() { r.st.refuse = refusing("ten from March") })
 	r.inPlaceOfOld(newFact)
 	r.runFor(6 * time.Hour)
 	e, err := r.m.load(context.Background(), oldPath)
@@ -282,12 +282,12 @@ func merge(t *testing.T, r *outRig, canon string, ids ...string) {
 func TestInPlaceAMergeTakesNoOriginalBack(t *testing.T) {
 	live(t)
 	r := newOutRig(t)
-	r.st.files[newPath] = newFact // an original that says what the canonical says
-	r.st.files[oldPath] = "Lead.\n\n## 2026-03-02 — Desk\n\n" + oldFact
+	r.st.set(func() { r.st.files[newPath] = newFact }) // an original that says what the canonical says
+	r.st.set(func() { r.st.files[oldPath] = "Lead.\n\n## 2026-03-02 — Desk\n\n" + oldFact })
 	merge(t, r, newFact, newPath, oldPath)
 	r.settle()
 	if !r.holds(newFact) {
-		t.Errorf("the original went with the canonical: %v", r.st.files)
+		t.Errorf("the original went with the canonical: %v", r.files())
 	}
 }
 
@@ -308,7 +308,7 @@ func TestInPlaceTheOldFactsWriteGoesFirst(t *testing.T) {
 		}
 		r.settle()
 		if r.holds(oldFact) || !r.holds(newFact) {
-			t.Errorf("restart=%v: store = %v", restart, r.st.files)
+			t.Errorf("restart=%v: store = %v", restart, r.files())
 		}
 	}
 }
@@ -318,7 +318,7 @@ func TestInPlaceTheOldFactsWriteGoesFirst(t *testing.T) {
 func TestInPlaceTheRowWaitedForIsGone(t *testing.T) {
 	for _, there := range []bool{true, false} {
 		r := inPlaceRig(t)
-		r.st.held = true
+		r.st.set(func() { r.st.held = true })
 		saved, kept := r.inPlaceOfOld(newFact)
 		if kept != nil {
 			t.Fatal(kept)
@@ -335,7 +335,7 @@ func TestInPlaceTheRowWaitedForIsGone(t *testing.T) {
 		})
 		r.runFor(3 * time.Hour)
 		if r.holds(oldFact) == there {
-			t.Errorf("new fact there=%v: store = %v", there, r.st.files)
+			t.Errorf("new fact there=%v: store = %v", there, r.files())
 		}
 	}
 }
