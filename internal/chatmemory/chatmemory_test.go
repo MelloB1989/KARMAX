@@ -867,8 +867,9 @@ func TestATickNearItsDeadlineLeavesTheRestForTheNext(t *testing.T) {
 }
 
 // The kind the model gives travels with the fact, for the file of a person's
-// folder it goes to.
+// folder it goes to, once there are folders.
 func TestTheKindOfAFactTravelsWithIt(t *testing.T) {
+	t.Setenv("KARMAX_MEMORY_PEOPLE_DIRS", "shadow")
 	h := newHarness(t, Config{})
 	h.chat("111@s.whatsapp.net", "Omar Haddad", false,
 		msg("a", "111@s.whatsapp.net", "111@s.whatsapp.net", "never call me before 10, I don't pick up", t0, false))
