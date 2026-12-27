@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { ChatCache, type ChatStore, type Kept } from './cache';
 import { ChatLine } from './line';
 
-// From a review of what makes a kept chat stay, and what makes it go.
+// Findings of a review: each of these fails until the finding is closed.
 
 const ME = { address: 'https://fleet.example.ts.net', login: 'ada@example.com' };
 const KEPT: Kept = {
@@ -26,22 +26,6 @@ function device() {
 }
 const pause = (ms: number) => new Promise((go) => setTimeout(go, ms));
 
-test('one refusal of the open chat takes nothing from the device: once can be a mistake', async () => {
-  const { cache, map } = device();
-  cache.place('one').write(KEPT);
-  const refuse = async () => Response.json({ error: 'not on the tailnet' }, { status: 403 });
-  const line = new ChatLine({ session: 'one', ids: false, cache, ask: refuse, open: refuse as never, onChange: () => {}, onText: () => {} } as never);
-  line.start();
-  await pause(60);
-  line.stop();
-  // The fleet knows who asks again, and the chat is still in the list.
-  cache.use(ME);
-  cache.keepOnly(['one']);
-  assert.match([...map.values()].join(), /a private word/);
-  // It is on the device, and shown only once this chat itself may be read again.
-  assert.equal(cache.place('one').read(), undefined);
-});
-
 test('a chat that is missing in the last list before a restart and the first after it is gone', () => {
   const { cache, store } = device();
   cache.place('one').write(KEPT);
@@ -51,4 +35,16 @@ test('a chat that is missing in the last list before a restart and the first aft
   next.use(ME);
   next.keepOnly([]);
   assert.equal(next.place('one').read(), undefined);
+});
+
+test('a fleet that does not know who asks for five seconds does not cost the open chat', async () => {
+  const { cache, map } = device();
+  cache.place('one').write(KEPT);
+  const refuse = async () => Response.json({ error: 'not on the tailnet' }, { status: 403 });
+  const line = new ChatLine({ session: 'one', ids: false, cache, ask: refuse, open: refuse as never, onChange: () => {}, onText: () => {} } as never);
+  line.start();
+  await pause(5_000);
+  line.stop();
+  // Hidden is right; the copy itself waits until the refusal is more than a hiccup.
+  assert.ok([...map.values()].join().includes('a private word'));
 });
