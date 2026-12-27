@@ -17,6 +17,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/notify"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 )
 
@@ -40,6 +41,7 @@ type approvalRig struct {
 	h     http.Handler
 	file  string
 	told  *toldNotify
+	notes *Notifier
 }
 
 // toldNotify is the operator's chat.
@@ -70,7 +72,8 @@ func newApprovalRig(t *testing.T, yaml string) *approvalRig {
 	m.write(yaml)
 	d := tagDevices(t)
 	g := &Groups{Path: m.file, Moved: d.moved.fire}
-	api := Handler(WithAccess(m.fleet, g), Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
+	m.notes = WithNotify(WithAccess(m.fleet, g), &notify.Service{DB: m.db}, g)
+	api := Handler(m.notes, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil)
 	who := fakeWho{
 		adaIP: {Login: "ada@example.com", Name: "Ada", Node: "ada.tail1234.ts.net", StableID: "nADA"},
 		bobIP: {Login: "bob@example.org", Name: "Bob", Node: "bob.tail1234.ts.net", StableID: "nBOB"},

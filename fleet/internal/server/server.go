@@ -381,6 +381,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				writeErr(w, http.StatusForbidden, fmt.Errorf("a request from a web page (%s): fleetd's API takes none", cmp.Or(r.Header.Get("Origin"), r.Header.Get("Sec-Fetch-Site"))))
 				return
 			}
+			defer notifierOf(ops).looks(r)()
 			s := tok.scope(r)
 			isOperator, leadOfToken := s == operator, ""
 			if c := callerOf(r); c != nil {
@@ -1377,6 +1378,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	explainRoutes(route, ops)
 	boardRoute(route, ops)
 	approvalRoutes(route, long, ops)
+	notifyRoutes(route, long, ops)
 	extensionRoutes(route, ops, long)
 	hostRoute("up", ops.Up)
 	hostRoute("down", ops.Down)
@@ -1516,6 +1518,8 @@ type Caller struct {
 	MaxOpen int
 	// Device is the tailnet name, shown; StableID is what the tag binds.
 	Device, StableID string
+	// Shared: the device is another tailnet's.
+	Shared bool
 	// Lent is a guest device's agents.
 	Lent []string
 	// Groups are the groups of customize.yaml the caller is in: the chat API's rights.

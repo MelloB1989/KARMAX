@@ -154,6 +154,7 @@ the extension and its APIs. The other way round, before going back to a fleetd w
 | `StateDir()` | a private directory in fleetd's state directory |
 | `Who(r)` | who asks: login, name, device, admin or not, groups |
 | `Projects(ctx)` | the open projects, their leads, their plans' tasks, and who works on what since when |
+| `Notify(notice)` | tell people (logins) that something of theirs changed: in their inbox, and on their phones as they set it ([FLEET-ACCESS.md](FLEET-ACCESS.md#notifications)). Who the fleet does not know is left out; the same `Key` is told once. It wakes no agent |
 | `Go(what, f)` | background work, started again 10 seconds after a panic |
 | `Log(format, ...)` | fleetd's log |
 

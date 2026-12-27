@@ -250,3 +250,11 @@ func byWhom(a ledger.Approval) string {
 	}
 	return " by " + decider(a)
 }
+
+// Unanswered are the questions of agents that wait for an answer.
+func (f *Fleet) Unanswered() ([]ledger.Question, error) { return f.db.Unanswered() }
+
+// Clean is a text without the secrets in it.
+func (f *Fleet) Clean(text string) string {
+	return secretish.ReplaceAllString(f.redactSecrets(text), masked)
+}

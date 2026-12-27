@@ -89,9 +89,11 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 | `fleet.board` | `GET /v1/board`: each agent, its state, and the title, project and repo of its task | `agents`, `projects` |
 | `approvals.view` | `GET /v1/approvals/board`, `/v1/approvals/{id}/detail`: what waits for a yes or no, and what was decided in the last 7 days, with the exact arguments | `agents`, `projects`, `kinds` |
 | `approvals.decide` | `POST /v1/approvals/{id}/decide`, on one that `approvals.view` shows too | **`kinds`**, `agents`, `projects` |
+| `notify.send` | `POST /v1/notifications/send`: a message to a person's inbox and phone, under the sender's name | `groups` (whose members they may write to), `day` (messages in 24 hours, one per receiver; 20 unless set) |
 | `files.get` | `GET` and `HEAD` of a folder of `files:` | **`files`** |
 
 Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with its line and limits.
+So may everybody ask for their own [notifications](#notifications).
 
 - `agents`, `repos`, `models`, `projects` and `profiles` take names or patterns; a `*` does not cross a `/`, but `"*"`
   alone is everything. A limit that is left out does not limit, except the counts, which have the defaults above.
@@ -318,6 +320,46 @@ approvals the entry covers, and for nothing else.
   409. The same decision by the same person again changes nothing. A no needs a reason. Who decided, by name and
   login, is kept and told to the agent or the lead.
 - The board has an `ETag`. A request with `If-None-Match` and `?wait=50s` is held until something changes (304 if nothing does).
+
+## Notifications
+
+Everybody with a tagged device or in a group has an inbox with fleetd, kept for 30 days, and may register phones for it. All of it is by
+login and a person's own: nobody reads another's, no admin either, and a token has none.
+
+| Route | |
+|---|---|
+| `POST /v1/devices` | `{token, platform, version}`: this phone (its Expo push token) takes my notifications. The app sends it at each start. The one who signed in last on a phone has it |
+| `GET /v1/devices`, `DELETE /v1/devices/{id}` | my phones; signing out deletes one |
+| `GET /v1/notifications` | my inbox, the newest first, with `unread`; `before` for older ones, `ETag` and `wait=50s` as on the approvals' board |
+| `POST /v1/notifications/read` | `{ids}` or `{upto}` |
+| `GET`, `PUT /v1/notifications/settings` | the kinds that stay in the inbox (`off`), and quiet hours (`quiet`, `from`, `to`, `zone`; 22:00 to 07:00 in fleetd's zone unless set); `approvals: true` lets approvals pass them |
+| `POST /v1/notifications/send` | `{to` or `group, title, body, link, dedupe}`: admins, the full token, and `notify.send` |
+
+| Kind | Who is told, and when |
+|---|---|
+| `message` | whom somebody, or the assistant, wrote to |
+| `approval` | who may decide on it (admins and `approvals.decide`): a gate at once, an agent's tool call when it has waited 30 seconds. It counts as read once it is decided. A push names the agent or the project, never the call or a command |
+| `question` | an agent's: who gave the task, and admins when that was the operator. A desk session's: who started it, else admins and who may answer it |
+| `answer` | whose chat or session has answered, when they have not looked at it for 30 seconds |
+| `change` | whom an extension names ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md)) |
+
+Phones are reached only when `fleet.yaml` says so:
+
+```yaml
+notifications:
+  expo: true                    # through Expo's push service, and from there Apple's
+  expo_token_env: EXPO_TOKEN    # the env var with the Expo account's access token; leave out for none
+  content: title                # title (default) | full | none
+```
+
+- Expo and Apple can read what a push carries. With `title` that is the title and, for a message, who sent it; with `none` only that there is news. The
+  body stays with fleetd, where the app gets it. In no setting does a push have a value that fleetd knows as a secret, or code (what stands
+  between backticks). fleetd cannot tell what else is private: the title is for others' servers.
+- What comes within 5 seconds is one push ("3 approvals wait"). A person gets at most 12 pushes an hour; the rest come in one when there is room.
+- A phone is forgotten when Expo says that it is not registered any more, and after 60 days without the app. Who lost their rights gets nothing.
+- `to` is a login, an email or a name, whole or in part. If it fits several people nothing is sent, and the answer (`outcome: several`) says who they are. A name
+  is known from the first time a person used the fleet. `outcome: sent` says for each receiver how many phones the push service took it for, or why none.
+- KARMAX has the tool `app.notify` on this route when its environment has `FLEET_URL` and `FLEET_TOKEN`. No notification wakes the assistant or an agent.
 
 ## Files
 

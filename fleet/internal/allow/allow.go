@@ -36,6 +36,7 @@ const (
 	// fleetd's host.
 	ApprovalsView   = "approvals.view"
 	ApprovalsDecide = "approvals.decide"
+	NotifySend      = "notify.send"
 	DeskView        = "desk.view"
 	DeskSend        = "desk.send"
 	DeskAnswer      = "desk.answer"
@@ -62,6 +63,7 @@ const (
 	// PerSubject is how many chats on one subject that are not ended, per login; not set, no limit.
 	PerSubject = "per_subject"
 	Kinds      = "kinds"   // kinds of approvals
+	Groups     = "groups"  // of customize.yaml
 	Trusted    = "trusted" // true: the agents need not be sandboxes
 )
 
@@ -138,6 +140,8 @@ var Table = []API{
 		Routes: []string{"GET /v1/approvals/board", "GET /v1/approvals/{id}/detail"}, Limits: []string{Agents, ProjectN, Kinds}},
 	{Name: ApprovalsDecide, About: "say yes or no to an approval one sees, for the operator: a karmax call runs in the operator's accounts, a view's command on fleetd's host",
 		Routes: []string{"POST /v1/approvals/{id}/decide"}, Limits: []string{Agents, ProjectN, Kinds}, Needs: []string{Kinds}},
+	{Name: NotifySend, About: "send a notification to people of the fleet, in one's own name",
+		Routes: []string{"POST /v1/notifications/send"}, Limits: []string{Groups, Day}},
 	{Name: FilesGet, About: "download from a folder of files:", Limits: []string{Files}, Needs: []string{Files}},
 }
 
@@ -150,6 +154,13 @@ const (
 
 // Always says a route's pattern is one of those.
 func Always(pattern string) bool { return pattern == Whoami || pattern == Extensions }
+
+// Own says a route's pattern is about the caller's own notifications: everybody in a group may ask it, within the
+// limits of a member's requests.
+func Own(pattern string) bool { return slices.Contains(own, pattern) }
+
+var own = []string{"GET /v1/devices", "POST /v1/devices", "DELETE /v1/devices/{id}", "GET /v1/notifications", "POST /v1/notifications/read",
+	"GET /v1/notifications/settings", "PUT /v1/notifications/settings"}
 
 // Add puts an extension's APIs into the table. It is for a program's start
 // alone, before anything reads the table.
@@ -223,6 +234,9 @@ func muxOf(table []API) (mux *http.ServeMux, err error) {
 	seen := map[string]bool{Whoami: true, Extensions: true}
 	mux.Handle(Whoami, http.NotFoundHandler())
 	mux.Handle(Extensions, http.NotFoundHandler())
+	for _, r := range own {
+		mux.Handle(r, http.NotFoundHandler())
+	}
 	for _, a := range table {
 		for _, r := range a.Routes {
 			if !seen[r] {
@@ -264,6 +278,7 @@ type Rule struct {
 	Turns    int      `yaml:"turns,omitempty"`
 	Trusted  bool     `yaml:"trusted,omitempty"`
 	Kinds    []string `yaml:"kinds,omitempty"`
+	Groups   []string `yaml:"groups,omitempty"`
 	// PerSubject has no default: 0 is no limit.
 	PerSubject int `yaml:"per_subject,omitempty"`
 
@@ -402,6 +417,8 @@ func (r Rule) list(limit string) []string {
 		return r.Dirs
 	case Kinds:
 		return r.Kinds
+	case Groups:
+		return r.Groups
 	}
 	return nil
 }

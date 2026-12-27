@@ -3,9 +3,6 @@ package server
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -116,59 +113,12 @@ func (s approvalSight) board(now time.Time) (fleetapi.ApprovalBoard, error) {
 	return out, nil
 }
 
-// approvalsLook is how often a held board looks by itself: for one whose time is up, and for rights that changed.
-const approvalsLook = 10 * time.Second
-
 func (a *approvals) board(w http.ResponseWriter, r *http.Request, member *Caller) (any, error) {
 	s, err := a.sight(r, member)
 	if err != nil {
 		return nil, err
 	}
-	var wait time.Duration
-	if q := r.URL.Query().Get("wait"); q != "" {
-		if wait, err = time.ParseDuration(q); err != nil || wait < 0 {
-			return nil, badRequest{fmt.Errorf("wait %q: want e.g. 50s", q)}
-		}
-	}
-	has := r.Header.Get("If-None-Match")
-	if wait > 0 && has != "" {
-		leave, err := a.holds.enter(s.who.Login, "boards")
-		if err != nil {
-			return nil, err
-		}
-		defer leave()
-	}
-	until := time.NewTimer(min(wait, fleetapi.ApprovalsMaxWait))
-	defer until.Stop()
-	look := time.NewTicker(approvalsLook)
-	defer look.Stop()
-	for {
-		changed := s.desk.ApprovalsChanged() // before the look, so that nothing falls between the two
-		out, err := s.board(time.Now())
-		if err != nil {
-			return nil, err
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, err
-		}
-		sum := sha256.Sum256(b)
-		tag := `"` + hex.EncodeToString(sum[:12]) + `"`
-		if tag != has {
-			w.Header().Set("ETag", tag)
-			return out, nil
-		}
-		select {
-		case <-changed:
-		case <-look.C:
-		case <-until.C:
-			w.Header().Set("ETag", tag)
-			w.WriteHeader(http.StatusNotModified)
-			return streamed{}, nil
-		case <-r.Context().Done():
-			return nil, context.Cause(r.Context())
-		}
-	}
+	return heldUntilNew(w, r, &a.holds, s.who.Login, "boards", s.desk.ApprovalsChanged, func() (any, error) { return s.board(time.Now()) })
 }
 
 // one is the approval a request names, when its caller sees it: one that is not there is refused the same way.

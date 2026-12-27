@@ -288,3 +288,19 @@ func TestRegisterRefusesMistakes(t *testing.T) {
 		}
 	}
 }
+
+func TestAnExtensionTellsPeople(t *testing.T) {
+	hs := &Hosts{}
+	h := &host{ext: ext.Extension{Name: "board"}, all: hs}
+	if err := h.Notify(ext.Notice{To: []string{"ram@example.com"}, Title: "Approved"}); err == nil {
+		t.Error("told with nobody to send it")
+	}
+	got := ""
+	hs.Tell(func(from string, n ext.Notice) error {
+		got = from + " " + n.To[0] + " " + n.Title
+		return nil
+	})
+	if err := h.Notify(ext.Notice{To: []string{"ram@example.com"}, Title: "Approved"}); err != nil || got != "board ram@example.com Approved" {
+		t.Errorf("%q %v", got, err)
+	}
+}

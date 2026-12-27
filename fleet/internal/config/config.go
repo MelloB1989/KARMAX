@@ -88,6 +88,9 @@ type Config struct {
 	// Tailnet opens the API to people on the Tailscale network; nil means
 	// it is not.
 	Tailnet *Tailnet `yaml:"tailnet"`
+	// Notifications pushes people's notifications to their phones; without it
+	// they are in the app's inbox alone.
+	Notifications Notifications `yaml:"notifications"`
 	// HideFromAgents are names at the top of Code the agents do not see: each
 	// is covered by an empty read-only tmpfs in their containers.
 	HideFromAgents []string `yaml:"hide_from_agents"`
@@ -271,6 +274,25 @@ type Memory struct {
 type Files struct {
 	// MaxBytes caps one transfer, as the tar stream's size; 0 is 2 GiB.
 	MaxBytes int64 `yaml:"max_bytes"`
+}
+
+// Notifications is how fleetd reaches phones: through Expo's push service,
+// and from there Apple's. Both can read what a push carries.
+type Notifications struct {
+	// Expo switches it on.
+	Expo bool `yaml:"expo"`
+	// ExpoTokenEnv names the env var with the Expo account's access token, "" when the account asks for none.
+	ExpoTokenEnv string `yaml:"expo_token_env"`
+	// Content is what a push carries: title (default; the body stays with
+	// fleetd, where the app gets it), full, or none (only that there is news).
+	Content string `yaml:"content"`
+}
+
+func (n Notifications) check() error {
+	if !slices.Contains([]string{"", "full", "title", "none"}, n.Content) {
+		return fmt.Errorf("notifications.content %q: want full, title or none", n.Content)
+	}
+	return nil
 }
 
 // Tailnet is fleetd's API for people on the Tailscale network. Who calls is
@@ -778,6 +800,9 @@ func (c *Config) defaults() {
 }
 
 func (c *Config) validate() error {
+	if err := c.Notifications.check(); err != nil {
+		return err
+	}
 	if c.Desk.AlertAfter() < 0 {
 		return fmt.Errorf("desk.question_alert must not be negative (0 turns it off)")
 	}

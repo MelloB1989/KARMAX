@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/ext"
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/awsdash"
@@ -37,6 +38,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
+	notes "github.com/MelloB1989/karmax/fleet/internal/notify"
 	"github.com/MelloB1989/karmax/fleet/internal/otlp"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/quotaprobe"
@@ -318,6 +320,7 @@ func run(cfgPath string, once bool) error {
 		ops = server.WithFiles(ops, server.HostFiles(fm), lan)
 	}
 	var groups *server.Groups
+	var notices *server.Notices
 	if cfg.Tailnet != nil {
 		fits := daemon.AgentsOf(cfg)
 		groups = &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
@@ -358,6 +361,23 @@ func run(cfgPath string, once bool) error {
 			return err
 		}
 		ops = server.WithAccess(ops, groups)
+		sender := &notes.Service{DB: db, Content: cfg.Notifications.Content, Clean: f.Clean, Log: log.Printf}
+		if cfg.Notifications.Expo {
+			sender.Push = &notes.Expo{Token: env[cfg.Notifications.ExpoTokenEnv]}
+		}
+		notifier := server.WithNotify(ops, sender, groups)
+		ops = notifier
+		notices = &server.Notices{N: notifier, Of: f, Log: log.Printf, Chats: func() []server.ChatAnswers {
+			var out []server.ChatAnswers
+			for _, c := range chats.All() {
+				out = append(out, server.ChatAnswers{ID: c.ID, Owner: c.Owner, Title: c.Title, Answered: c.Answered})
+			}
+			return out
+		}}
+		if dk != nil {
+			notices.Desk = dk
+		}
+		go sender.Run(ctx)
 	}
 	tokens.Leads = f.LeadProject // each project lead's own token (lead.go)
 	tokens.RightsChanged = f.RightsChanged
@@ -366,7 +386,13 @@ func run(cfgPath string, once bool) error {
 	if conf, err := custom.Load(customFile(cfgPath)); err != nil {
 		log.Printf("extensions: none runs until fleetd starts with a good file: %v", err)
 	} else {
-		ops = server.WithExtensions(ops, exthost.Start(ctx, conf, f, cfg.StateDir, log.Printf))
+		hosts := exthost.Start(ctx, conf, f, cfg.StateDir, log.Printf)
+		if notices != nil {
+			hosts.Tell(func(from string, n ext.Notice) error {
+				return notices.N.NotifyChange(from, n.To, n.Title, n.Body, n.Link, n.Key)
+			})
+		}
+		ops = server.WithExtensions(ops, hosts)
 	}
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
 	var servers []*http.Server
@@ -459,6 +485,9 @@ func run(cfgPath string, once bool) error {
 	tick(ctx)
 	if m := f.AgentChats(); m != nil {
 		go m.Run(ctx) // once the first look has said which agents are up
+	}
+	if notices != nil {
+		go notices.Run(ctx)
 	}
 	t := time.NewTicker(cfg.Thresholds.Tick)
 	defer t.Stop()

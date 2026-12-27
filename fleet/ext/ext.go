@@ -72,9 +72,24 @@ type Host interface {
 	// Who is the person who made a request, as Tailscale and customize.yaml
 	// say. Use it with the request that the handler was given.
 	Who(r *http.Request) Person
+	// Notify tells people that something of theirs changed: it is in their
+	// inbox, and on their devices as they set it. It wakes no agent and no
+	// assistant. Who the fleet does not know is left out.
+	Notify(n Notice) error
 	// Go runs f in the background until the extension ends. When f panics it
 	// is logged and f is started again after a while; when f returns, it is done.
 	Go(what string, f func(ctx context.Context))
+}
+
+// Notice is one thing to tell people.
+type Notice struct {
+	To []string // logins
+	// Title goes through the servers of others to a phone's lock screen, Body
+	// stays with fleetd unless fleet.yaml says otherwise. Link is a path of the
+	// app ("/intent/7") or an https address.
+	Title, Body, Link string
+	// Key, when set, is told to a person once: "7:approved".
+	Key string
 }
 
 // Person is who made a request.

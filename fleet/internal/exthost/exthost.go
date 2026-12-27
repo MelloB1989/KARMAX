@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/ext"
@@ -50,7 +51,8 @@ type Fleet interface {
 
 // Hosts are the extensions that run in this fleetd.
 type Hosts struct {
-	by map[string]*host
+	tell atomic.Pointer[func(from string, n ext.Notice) error] // see Tell
+	by   map[string]*host
 }
 
 type host struct {
@@ -59,6 +61,7 @@ type host struct {
 	dir  string
 	log  func(format string, a ...any)
 	of   Fleet
+	all  *Hosts
 	ctx  context.Context
 	open chan struct{} // a place for each request that is running
 
@@ -124,7 +127,7 @@ func Start(ctx context.Context, c custom.Config, of Fleet, dir string, log func(
 			continue
 		}
 		e, _ := ext.Find(name)
-		h := &host{ext: e, conf: c, dir: filepath.Join(dir, "ext", name), of: of, ctx: ctx, open: make(chan struct{}, maxOpen),
+		h := &host{ext: e, conf: c, dir: filepath.Join(dir, "ext", name), of: of, all: hs, ctx: ctx, open: make(chan struct{}, maxOpen),
 			log: func(format string, a ...any) { log("extension "+name+": "+format, a...) }}
 		hs.by[name] = h
 		go h.start()
@@ -326,6 +329,17 @@ func (a *answer) send(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *host) Config(into any) error { return h.conf.Extension(h.ext.Name, into) }
+
+// Tell sets what sends the extensions' notices; until then they are refused.
+func (hs *Hosts) Tell(f func(from string, n ext.Notice) error) { hs.tell.Store(&f) }
+
+func (h *host) Notify(n ext.Notice) error {
+	f := h.all.tell.Load()
+	if f == nil {
+		return errors.New("this fleetd sends no notifications")
+	}
+	return (*f)(h.ext.Name, n)
+}
 
 func (h *host) StateDir() string { return h.dir }
 
