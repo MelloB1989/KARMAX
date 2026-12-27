@@ -60,6 +60,8 @@ export function SlideToConfirm({
   const x = useSharedValue(0);
   const near = useSharedValue(false);
   const way = Math.max(1, track - knob - inset * 2);
+  // The words stand in the middle as long as they fit there, and never under the knob.
+  const beside = knob + inset * 2;
 
   // Not busy any more and still here: it did not work, so it goes back.
   useEffect(() => {
@@ -119,13 +121,25 @@ export function SlideToConfirm({
         testID="slide-to-confirm"
       >
         <Animated.View style={[styles.label, labelStyle]}>
-          <Text maxFontSizeMultiplier={SLIDER_SCALE} style={{ ...words, color: locked ? look.onLocked : look.onFill }}>
+          <View style={[styles.side, locked ? null : { minWidth: beside }]} />
+          <Text
+            maxFontSizeMultiplier={SLIDER_SCALE}
+            style={[styles.words, { ...words, color: locked ? look.onLocked : look.onFill }]}
+          >
             {locked ?? label}
           </Text>
+          <View style={[styles.side, { minWidth: inset }]} />
         </Animated.View>
         {busy ? (
           <View style={styles.label}>
-            <Text maxFontSizeMultiplier={SLIDER_SCALE} style={{ ...words, color: look.onFill }}>{busyLabel}</Text>
+            <View style={[styles.side, { minWidth: inset }]} />
+            <Text
+              maxFontSizeMultiplier={SLIDER_SCALE}
+              style={[styles.words, { ...words, color: look.onFill }]}
+            >
+              {busyLabel}
+            </Text>
+            <View style={[styles.side, { minWidth: beside }]} />
           </View>
         ) : null}
         <Animated.View
@@ -140,6 +154,8 @@ export function SlideToConfirm({
 }
 
 const styles = StyleSheet.create({
-  label: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
+  label: { ...StyleSheet.absoluteFill, flexDirection: 'row', alignItems: 'center' },
+  side: { flexGrow: 1, flexBasis: 0 },
+  words: { flexShrink: 1, textAlign: 'center' },
   away: { opacity: 0 },
 });
