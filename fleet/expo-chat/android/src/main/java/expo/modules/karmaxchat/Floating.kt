@@ -83,6 +83,12 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
     began = if (motionAllowed()) SystemClock.uptimeMillis() else 0L
   }
 
+  /** It was there already: nothing rises again. */
+  fun settle() {
+    began = 0L
+    if (width > 0) arrange()
+  }
+
   /** The figure is taken over by the small one; the words just go. */
   fun leave() {
     figure.visibility = INVISIBLE
@@ -299,6 +305,8 @@ fun popup(stage: Stage, view: View, x: Float, y: Float, fill: (LinearLayout, () 
   val column = stage.column().apply { setPadding(0, style.px(6f), 0, style.px(6f)) }
   val window = PopupWindow(stage.context)
   fill(column) { window.dismiss() }
+  stage.menu = window
+  window.setOnDismissListener { stage.menu = null }
   val content = ScrollView(stage.context).apply {
     background = rounded(style.colors.raised, style.dp(18f))
     clipToOutline = true

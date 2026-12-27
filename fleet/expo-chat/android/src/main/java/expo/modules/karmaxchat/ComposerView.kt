@@ -179,7 +179,14 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
   fun take(from: ComposerView) {
     write(from.field.text.toString())
     set(from.state.copy(draft = null))
-    if (from.field.hasFocus()) field.requestFocus()
+  }
+
+  fun takeFocus(from: ComposerView) {
+    if (!from.field.hasFocus()) return
+    val start = from.field.selectionStart
+    val end = from.field.selectionEnd
+    field.requestFocus()
+    if (start >= 0 && maxOf(start, end) <= field.length()) field.setSelection(start, end)
   }
 
   fun focusField() {

@@ -102,6 +102,9 @@ class Stage(val context: Context, val style: Style, val words: Words, val host: 
 
   fun quoteInset(place: Place) = place.quote * style.px(16f)
 
+  /** The menu that is open. */
+  var menu: android.widget.PopupWindow? = null
+
   // What the reader opened or chose outlives the views that show it.
   val open = HashSet<String>()
   val picks = HashMap<String, Picks>()

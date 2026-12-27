@@ -171,7 +171,11 @@ class ChatView(
     val old = stage
     val style = Style(context, setup.theme, font)
     val stage = Stage(context, style, setup.words, this)
-    if (old != null) stage.takeOver(old)
+    if (old != null) {
+      stage.takeOver(old)
+      old.menu?.dismiss()
+      flight = null
+    }
     this.stage = stage
     val flat = Flattener(style).also { this.flat = it }
     for (entry in entries.values) {
@@ -197,14 +201,21 @@ class ChatView(
       it.visibility = GONE
       addView(it)
     }
+    val stood = old != null && greeting
     greeting = false
     below?.let(::removeView)
     below = BelowButton(stage) { scrollToEnd(true) }.also { addView(it) }
-    before?.let(::removeView)
     addView(composer)
+    // The new field first has the focus, then the old one goes: so the keyboard stays.
+    if (before != null) {
+      composer?.takeFocus(before)
+      removeView(before)
+    }
     fadeKey = 0
     composer?.writing = writing
     show()
+    if (stood) empty?.settle()
+    showBelow()
   }
 
   fun rows(next: List<List<String>>) {
