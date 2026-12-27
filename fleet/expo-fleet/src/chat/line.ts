@@ -1,3 +1,4 @@
+import type { ChatCache, Kept, KeptEntry, Place } from './cache';
 import { EventReader, type ServerEvent } from './sse';
 import type {
   Ask,
@@ -23,6 +24,12 @@ const FIRST_WAIT_MS = 800;
 const LONGEST_WAIT_MS = 30_000;
 /** How long a message whose answer was lost has to show up by itself. */
 const DOUBT_MS = 6_000;
+/** How many messages a chat opens with, and how many more each look back brings. */
+const PAGE = 100;
+/** A chat that goes on is written down so often, and when it is left. */
+const KEEP_MS = 2_000;
+/** A place that is no longer good twice in this time: the server means something else. */
+const ANEW_MS = 5_000;
 
 export type LineOptions = {
   /** The id of a session, or with `watch` the name of an agent's slot. */
@@ -38,6 +45,8 @@ export type LineOptions = {
   ids: boolean;
   /** What was said before the session was there: the message that started it. */
   said?: Entry[];
+  /** Where the last messages are kept, for the next time it is opened. */
+  cache?: ChatCache;
   onChange: (state: ChatState) => void;
   /** Text that came for an entry which is not done. `anew`: it begins again with this. */
   onText?: (entry: string, text: string, anew: boolean) => void;
@@ -62,10 +71,37 @@ export class ChatLine {
   private pause: { timer: Timer; go: () => void } | undefined;
   /** The server's id of a message, to the id it is shown under. */
   private names = new Map<string, string>();
+  /** Of each entry the server has: its name in `/messages`, and where one goes on after it. */
+  private marks = new Map<string, { id: string; cursor?: string }>();
+  /** What is before the first entry, as in `Kept`. */
+  private before: string | boolean = false;
+  /** Goes up when the list begins anew: what was asked for before that is void. */
+  private round = 0;
+  /** What is shown is no longer what the server has: all of it is read again. */
+  private stale = false;
+  private staleAt = 0;
+  private looksBack = false;
+  private shelf: Place | undefined;
+  private keeping: Timer | undefined;
+  /** While it is above 0, changes are told together at the end. */
+  private quiet = 0;
+  private changed = false;
   private stopped = true;
 
   constructor(private options: LineOptions) {
-    if (options.said) this.state = { ...this.state, entries: options.said };
+    const { cache, session, watch, said = [] } = options;
+    this.shelf = cache?.place(session, watch);
+    const kept = this.shelf?.read();
+    if (kept) {
+      this.state = keptState(kept, session);
+      this.cursor = kept.cursor;
+      this.before = kept.older;
+      for (const { id, cursor } of kept.entries) {
+        this.names.set(id, id);
+        this.marks.set(id, { id, cursor });
+      }
+    }
+    if (said.length > 0) this.state = { ...this.state, entries: [...this.state.entries, ...said] };
   }
 
   start() {
@@ -78,6 +114,23 @@ export class ChatLine {
     this.stopped = true;
     this.running?.abort();
     this.pause?.go();
+    if (this.keeping) this.keep();
+  }
+
+  /** What was said before the first entry: the chat asks for it when one scrolls up to it. */
+  async older(): Promise<void> {
+    if (this.looksBack) return;
+    this.looksBack = true;
+    const { round } = this;
+    try {
+      // The chat asks once for each first entry, so this goes on until it has them.
+      for (let n = 0; !this.stopped && round === this.round && this.before !== false; n++) {
+        if (n > 0) await wait(Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** (n - 1)));
+        if (await this.lookBack(round).catch(() => false)) return;
+      }
+    } finally {
+      this.looksBack = false;
+    }
   }
 
   /** Another model or effort, from the next answer on. */
@@ -151,18 +204,33 @@ export class ChatLine {
       const control = new AbortController();
       this.running = control;
       try {
-        if (!this.state.loaded)
-          await Promise.all([this.history(control.signal), this.about(control.signal)]);
-        else if (this.options.watch) await this.about(control.signal);
-        if (this.polls) await this.poll(control.signal);
-        else await this.stream(control);
+        const { signal } = control;
+        const whole = !this.state.loaded || this.stale;
+        // What a watched agent does now decides whether what is here still counts.
+        if (whole) await Promise.all([this.history(signal), this.about(signal)]);
+        else if (this.options.watch) await this.about(signal);
+        const goesOn = this.polls ? this.poll(signal) : this.stream(control);
+        // What was kept is shown already: who one is here, and what one may, comes beside it.
+        await (this.state.session || this.options.watch
+          ? goesOn
+          : Promise.all([goesOn, this.about(signal)]));
         // It ended in good order: fleetd restarts, or a proxy had enough.
         await this.rest(FIRST_WAIT_MS);
       } catch (error) {
         if (this.stopped) return;
         if (error instanceof Closed) {
-          this.set({ connection: error.connection });
+          // Not to be read here either, by who may not or when it is gone; a sign-in that has
+          // run out says nothing about that.
+          if (error.over) this.forget();
+          const entries = error.over ? this.state.entries.filter(({ id, sent }) => sent && !this.marks.has(id)) : this.state.entries;
+          this.set({ connection: error.connection, entries, ...(error.over ? { older: undefined, question: undefined } : {}) });
           return;
+        }
+        // At once, unless that is all it ever says.
+        if (error instanceof Anew) {
+          const again = Date.now() - this.staleAt < ANEW_MS;
+          this.outdated();
+          if (!again) continue;
         }
         this.failures += 1;
         // One short cut is nobody's business.
@@ -201,59 +269,158 @@ export class ChatLine {
   private begin(next: Partial<Watched>) {
     const { watched } = this.state;
     this.names.clear();
+    this.marks.clear();
     this.cursor = '';
+    this.before = false;
+    this.round += 1;
+    this.forget(true);
     this.set({
       entries: [],
+      older: undefined,
       question: undefined,
       thinking: undefined,
       watched: { agent: this.options.session, can: watched?.can, ...next, why: next.why ?? '' },
     });
   }
 
-  private async history(signal: AbortSignal) {
-    let more = true;
-    while (more) {
-      const page = await this.page(0, signal);
-      more = page.more ?? false;
-    }
-    // What is on its way stands after all that was there before.
-    const known = new Set(this.names.values());
-    const own = ({ id, sent }: Entry) => sent === 'sending' && !known.has(id);
-    const { entries } = this.state;
-    this.set({
-      loaded: true,
-      connection: 'live',
-      entries: [...entries.filter((entry) => !own(entry)), ...entries.filter(own)],
+  /** The end of what was said, or on an older server all of it; then in one step on the screen. */
+  private async history(signal: AbortSignal): Promise<void> {
+    const { round } = this;
+    const all: FleetMessage[] = [];
+    let cursor = '';
+    let older: string | undefined;
+    let page: Page;
+    do {
+      page = await this.page(cursor, { last: PAGE }, signal);
+      if (page.anew || isAnother(cursor, page.cursor)) throw new Anew();
+      older ??= page.older;
+      all.push(...page.messages);
+      cursor = page.cursor || cursor;
+    } while (page.more);
+    // It began something else in the meantime.
+    if (round !== this.round) return this.history(signal);
+
+    this.together(() => {
+      const waits = this.state.entries.filter(({ id, sent }) => sent && !this.marks.has(id));
+      this.round += 1;
+      this.marks.clear();
+      this.state = { ...this.state, loaded: false, entries: waits };
+      for (const message of all) this.take(message, { listed: true });
+      this.reached(cursor);
+      this.before = older || false;
+      // What is on its way stands after all that was there before.
+      const { entries } = this.state;
+      const own = ({ id }: Entry) => !this.marks.has(id);
+      this.stale = false;
+      this.set({
+        loaded: true,
+        older: this.before !== false,
+        connection: 'live',
+        entries: [...entries.filter((entry) => !own(entry)), ...entries.filter(own)],
+      });
+      if (page.status) this.status({ status: page.status });
     });
+    if (all.length > 0) this.keepSoon();
+    else this.forget(true);
   }
 
   private async poll(signal: AbortSignal) {
+    // The answer to a long one can be most of a minute away.
+    if (this.state.connection !== 'live') {
+      await this.goOn(0, signal);
+      this.live();
+    }
     for (;;) {
-      await this.page(HOLD_S, signal);
+      await this.goOn(HOLD_S, signal);
       this.live();
     }
   }
 
-  private async page(hold: number, signal: AbortSignal) {
+  /** What came since, by a request. */
+  private async goOn(hold: number, signal: AbortSignal) {
+    const page = await this.page(this.cursor, { hold }, signal);
+    if (page.anew || isAnother(this.cursor, page.cursor)) throw new Anew();
+    this.together(() => {
+      for (const message of page.messages) this.take(message, { listed: true });
+      this.reached(page.cursor);
+      if (page.status && !page.more) this.status({ status: page.status });
+    });
+  }
+
+  private async page(
+    after: string,
+    { hold = 0, last, before }: { hold?: number; last?: number; before?: string },
+    signal?: AbortSignal,
+  ): Promise<Page> {
     const query = new URLSearchParams();
-    if (this.cursor) query.set('after', this.cursor);
+    if (after) query.set('after', after);
+    if (before) query.set('before', before);
+    if (last && !after) query.set('last', String(last));
     if (hold) query.set('wait', String(hold));
     const response = await this.options.ask(`${this.path('/messages')}?${query}`, {
       signal,
       timeoutMs: (hold + 15) * 1000,
     });
+    // It does not know this place, and says so with a refusal: a fleetd of another version.
+    if (response.status === 400 && (after || before)) throw new Anew();
     this.check(response.status);
-    const page = (await response.json()) as {
-      messages?: FleetMessage[];
-      cursor?: string;
-      status?: SessionStatus;
-      more?: boolean;
-    };
-    for (const message of page.messages ?? []) this.take(message, true);
-    if (page.cursor) this.cursor = page.cursor;
-    if (page.status && !page.more) this.status({ status: page.status });
-    return page;
+    const page = (await response.json()) as Partial<Page>;
+    return { ...page, messages: page.messages ?? [] };
   }
+
+  /** Whether that was all there is to do. */
+  private async lookBack(round: number): Promise<boolean> {
+    const { before } = this;
+    let found: FleetMessage[];
+    let older: string | boolean = false;
+    try {
+      const page = typeof before === 'string' ? await this.page('', { before, last: PAGE }) : undefined;
+      if (page?.anew) throw new Anew();
+      // One that does not say what is older did not understand, and gave its beginning.
+      found = page?.older === undefined ? await this.fromTheStart() : page.messages;
+      older = page?.older || false;
+    } catch (error) {
+      if (!(error instanceof Anew)) throw error;
+      // The place is gone, and so is what the line goes on from.
+      if (round !== this.round) return true;
+      this.outdated();
+      this.running?.abort();
+      this.pause?.go();
+      return true;
+    }
+    if (round !== this.round) return true;
+    this.together(() => {
+      const known = this.known();
+      const { entries } = this.state;
+      this.state = { ...this.state, loaded: false, entries: [] };
+      for (const message of found) if (!known.has(message.id)) this.take(message, { listed: true, old: true });
+      this.before = older;
+      this.set({ loaded: true, older: older !== false, entries: [...this.state.entries, ...entries] });
+    });
+    return true;
+  }
+
+  /** An older server only reads forward: from its beginning up to what is here. */
+  private async fromTheStart(): Promise<FleetMessage[]> {
+    const known = this.known();
+    const found: FleetMessage[] = [];
+    for (let cursor = '', more = true; more; ) {
+      const page = await this.page(cursor, {});
+      if (cursor && isAnother(cursor, page.cursor)) throw new Anew();
+      for (const message of page.messages) {
+        if (known.has(message.id)) return found;
+        found.push(message);
+      }
+      more = page.more ?? false;
+      cursor = page.cursor ?? '';
+    }
+    // What is here is not in there: it is of another conversation.
+    throw new Anew();
+  }
+
+  /** What the server calls all that is here. */
+  private known = () =>
+    new Set(this.state.entries.flatMap(({ id, role }) => this.marks.get(id)?.id ?? (role === 'tool' ? id : [])));
 
   private async stream(control: AbortController) {
     const { signal } = control;
@@ -265,18 +432,22 @@ export class ChatLine {
     alive();
     try {
       const after = this.place || this.cursor;
-      const query = after ? `?after=${encodeURIComponent(after)}` : '';
-      const response = await this.options.open(`${this.path('/stream')}${query}`, {
+      // With `last` it says so when much more than that came since: then the end of it is read.
+      const query = new URLSearchParams({ last: String(PAGE) });
+      if (after) query.set('after', after);
+      const response = await this.options.open(`${this.path('/stream')}?${query}`, {
         headers: { accept: 'text/event-stream' },
         signal,
       });
       const kind = response.headers.get('content-type') ?? '';
       if (response.status === 404 || (response.ok && !kind.includes('text/event-stream'))) {
         // No such session, or a server that has no stream yet: /messages knows which.
-        await this.page(0, signal);
+        await this.goOn(0, signal);
+        this.live();
         this.polls = true;
         return;
       }
+      if (response.status === 400 && after) throw new Anew();
       this.check(response.status);
       if (!response.body) throw new Error('no body');
       const reader = response.body.getReader();
@@ -288,7 +459,9 @@ export class ChatLine {
         const { done, value } = await reader.read();
         if (done) return;
         alive();
-        for (const event of events.read(value)) this.hear(event);
+        this.together(() => {
+          for (const event of events.read(value)) this.hear(event);
+        });
       }
     } finally {
       clearTimeout(dead);
@@ -296,6 +469,8 @@ export class ChatLine {
   }
 
   private hear({ event, data, id }: ServerEvent) {
+    // The session has another transcript: a /clear, or a new start.
+    if (event === 'anew' || (id && event !== 'session' && isAnother(this.place || this.cursor, id))) throw new Anew();
     if (id) this.place = id;
     let body: Record<string, unknown>;
     try {
@@ -315,7 +490,7 @@ export class ChatLine {
       case 'message': {
         if (body.role === 'assistant') this.thinks(false);
         this.take(body as unknown as FleetMessage);
-        if (typeof body.cursor === 'string') this.cursor = body.cursor;
+        if (typeof body.cursor === 'string') this.reached(body.cursor);
         return;
       }
       case 'delta': {
@@ -384,44 +559,119 @@ export class ChatLine {
   }
 
   private waitedFor() {
-    if (this.state.entries.some(({ sent }) => sent === 'waiting'))
-      this.set({
-        entries: this.state.entries.map((entry) =>
-          entry.sent === 'waiting' ? { ...entry, sent: 'sent' } : entry,
-        ),
-      });
+    if (!this.state.entries.some(({ sent }) => sent === 'waiting')) return;
+    this.set({
+      entries: this.state.entries.map((entry) =>
+        entry.sent === 'waiting' ? { ...entry, sent: 'sent' } : entry,
+      ),
+    });
+    this.keepSoon();
   }
 
   /** A whole message: a new one, the end of one that was arriving, or one of one's own. */
-  private take(message: FleetMessage, listed = false) {
-    const { id: server, role, tool, state } = message;
+  private take(message: FleetMessage, { listed = false, old: before = false } = {}) {
+    const { id: server, role, tool, state, cursor } = message;
     const { text, by } = this.options.watch ? signed(message) : message;
     const at = Date.parse(message.time) || Date.now();
     const sent = role === 'user' ? (state === 'waiting' ? 'waiting' : 'sent') : undefined;
     const known = this.names.get(server) ?? server;
     let old = this.state.entries.find((entry) => entry.id === known);
     // One's own comes back under the server's name: the same bubble, not a second one.
-    if (!old && role === 'user') {
+    if (!old && role === 'user' && !before) {
       const taken = new Set(this.names.values());
       old = this.state.entries.find(
         (entry) => entry.sent && !taken.has(entry.id) && this.same(entry.text, text),
       );
-      if (old) this.names.set(server, old.id);
     }
     // A list calls an agent's answer by another name than the stream did.
-    if (!old && listed && role === 'assistant')
+    if (!old && listed && !before && role === 'assistant')
       old = this.state.entries.find((entry) => entry.role === 'assistant' && !entry.done);
     const own = old?.role === 'user' && this.same(old.text, text) ? old.text : text;
     const entry: Entry = { id: old?.id ?? known, role, text: own, at, done: true };
     if (tool) entry.tool = tool;
     if (sent) entry.sent = sent;
     if (by) entry.by = by;
+    // The stream calls an agent's answer by its number, a list by the place it is at.
+    const called = role === 'assistant' && cursor && /^answer-\d+$/.test(server) ? cursor : server;
+    this.names.set(server, entry.id).set(called, entry.id);
+    this.marks.set(entry.id, { id: called, cursor });
     if (old && this.state.loaded) this.edit(old.id, entry);
     else {
       // The history comes in order, and so does the one that was here before it.
-      const others = this.state.entries.filter(({ id }) => id !== entry.id);
+      const others = old ? this.state.entries.filter(({ id }) => id !== entry.id) : this.state.entries;
       this.set({ entries: [...others, entry] });
     }
+    if (!before) this.keepSoon();
+  }
+
+  /** All up to here is in the list: one goes on from it, now or the next time. */
+  private reached(cursor: string | undefined) {
+    if (!cursor || cursor === this.cursor) return;
+    this.cursor = cursor;
+    const last = this.state.entries.findLast(({ id }) => this.marks.has(id));
+    const mark = last && this.marks.get(last.id);
+    if (!mark || mark.cursor === cursor) return;
+    mark.cursor = cursor;
+    this.keepSoon();
+  }
+
+  // ------------------------------------------------------------------------- what is kept
+
+  private keepSoon() {
+    if (!this.shelf || this.stopped) return;
+    this.keeping ??= setTimeout(() => this.keep(), KEEP_MS);
+  }
+
+  /**
+   * Only what the server has, whole, and up to a place one can go on from. What comes after
+   * that place comes again the next time, so nothing is lost by leaving it out.
+   */
+  private keep() {
+    clearTimeout(this.keeping);
+    this.keeping = undefined;
+    const { entries, loaded, watched } = this.state;
+    if (!this.shelf || !loaded || this.stale) return;
+    const all: KeptEntry[] = [];
+    let whole = 0;
+    for (const entry of entries) {
+      // Nobody tells a second time when it is with the agent, but whoever reads it again.
+      if (entry.sent === 'waiting') break;
+      const mark = this.marks.get(entry.id);
+      if (!mark && entry.role !== 'tool') continue;
+      all.push(this.kept(entry, mark));
+      if (mark?.cursor) whole = all.length;
+    }
+    const cursor = all[whole - 1]?.cursor;
+    if (!cursor) return;
+    const of = this.options.watch ? { of: watched?.session } : {};
+    this.shelf.write({ entries: all.slice(0, whole), cursor, older: this.before, ...of });
+  }
+
+  /** The same object again for an entry that did not change: it is written out only once. */
+  private kept(entry: Entry, mark: { id: string; cursor?: string } | undefined): KeptEntry {
+    const old = this.written.get(entry);
+    if (old && old.cursor === mark?.cursor) return old;
+    const next: KeptEntry = { ...entry, id: mark?.id ?? entry.id, done: true };
+    if (mark?.cursor) next.cursor = mark.cursor;
+    this.written.set(entry, next);
+    return next;
+  }
+  private written = new WeakMap<Entry, KeptEntry>();
+
+  /** Away from the device. `goesOn`: what comes next is kept again. */
+  private forget(goesOn = false) {
+    clearTimeout(this.keeping);
+    this.keeping = undefined;
+    this.shelf?.forget();
+    if (!goesOn) this.shelf = undefined;
+  }
+
+  /** What is here stays on the screen until what the server has now is read. */
+  private outdated() {
+    this.stale = true;
+    this.staleAt = Date.now();
+    this.cursor = '';
+    this.place = '';
   }
 
   /** What one told an agent comes back with a line of the fleet's own before it. */
@@ -464,8 +714,8 @@ export class ChatLine {
   }
 
   private check(status: number) {
-    if (status === 401 || status === 403) throw new Closed('denied');
-    if (status === 404) throw new Closed('gone');
+    if (status === 401 || status === 403) throw new Closed('denied', status === 403);
+    if (status === 404) throw new Closed('gone', true);
     if (status < 200 || status > 299) throw new Error(`HTTP ${status}`);
   }
 
@@ -504,12 +754,65 @@ export class ChatLine {
 
   private set(change: Partial<ChatState>) {
     this.state = { ...this.state, ...change };
+    this.changed = true;
+    this.tell();
+  }
+
+  private tell() {
+    if (this.quiet > 0 || !this.changed) return;
+    this.changed = false;
     if (!this.stopped) this.options.onChange(this.state);
+  }
+
+  /** Many changes, one picture. */
+  private together(change: () => void) {
+    this.quiet += 1;
+    try {
+      change();
+    } finally {
+      this.quiet -= 1;
+      this.tell();
+    }
   }
 }
 
+/** What an opened chat shows before anything has been asked. */
+export function keptState({ entries, older, of }: Kept, session: string): ChatState {
+  return {
+    connection: 'connecting',
+    loaded: true,
+    status: 'idle',
+    older: older !== false,
+    entries: entries.map(({ cursor: _, ...entry }) => entry),
+    ...(of === undefined ? {} : { watched: { agent: session, session: of } }),
+  };
+}
+
+type Page = {
+  messages: FleetMessage[];
+  cursor?: string;
+  status?: SessionStatus;
+  more?: boolean;
+  /** What is before the first of them; an older server does not say it, and has given all. */
+  older?: string;
+  /** The place that was asked for is no longer good. */
+  anew?: boolean;
+};
+
+/** The place is gone: the session was cleared, or has another transcript. */
+class Anew extends Error {}
+
+/**
+ * Whether two places are in different transcripts. A server that has no word for it begins
+ * the new one silently from its start; "<transcript>.<byte>" is how its places look.
+ */
+function isAnother(was: string, is: string | undefined): boolean {
+  const [of, next] = [was, is ?? ''].map((place) => /^([^.~]+)\./.exec(place)?.[1]);
+  return of !== undefined && next !== undefined && of !== next;
+}
+
 class Closed extends Error {
-  constructor(readonly connection: 'denied' | 'gone') {
+  constructor(readonly connection: 'denied' | 'gone', readonly over: boolean) {
     super(connection);
   }
 }

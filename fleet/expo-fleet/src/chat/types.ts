@@ -21,6 +21,8 @@ export type FleetMessage = {
   state?: string;
   /** The person who wrote it, where the server says so. */
   by?: Writer;
+  /** Where one goes on after it. In `/messages` only newer servers say it. */
+  cursor?: string;
 };
 
 export type Writer = { name?: string; email?: string };
@@ -140,8 +142,10 @@ export type Watched = {
 
 export type ChatState = {
   connection: Connection;
-  /** Whether what there was before is here. */
+  /** Whether what there was before is here; the end of it is enough. */
   loaded: boolean;
+  /** Whether there is more before the first entry: `older()` brings it. */
+  older?: boolean;
   status: SessionStatus;
   /** Milliseconds; since when it has this status. */
   since?: number;

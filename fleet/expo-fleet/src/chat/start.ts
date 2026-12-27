@@ -1,3 +1,4 @@
+import type { ChatCache } from './cache';
 import type { Ask, FleetSession, Outcome, Refusal } from './types';
 
 export type Started = { ok: true; session: FleetSession } | Exclude<Outcome, { ok: true }>;
@@ -70,12 +71,15 @@ export async function ownChat(
   );
 }
 
-/** Takes a chat that has ended out of the list, for good: where its `can` has `remove`. */
-export async function removeChat(ask: Ask, session: string): Promise<Outcome> {
+/** Takes a chat that has ended out of the list, for good: where its `can` has `remove`; and off the device. */
+export async function removeChat(ask: Ask, session: string, cache?: ChatCache): Promise<Outcome> {
   try {
     const response = await ask(`/v1/chat/sessions/${encodeURIComponent(session)}?remove=1`, { method: 'DELETE' });
     // Not there: an answer that was lost had removed it.
-    if (response.ok || response.status === 404) return { ok: true };
+    if (response.ok || response.status === 404) {
+      cache?.forget(session);
+      return { ok: true };
+    }
     const refused = await read(response);
     return refused.ok ? { ok: true } : refused;
   } catch {

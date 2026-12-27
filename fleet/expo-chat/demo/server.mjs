@@ -41,18 +41,24 @@ export function createFleet({
   const slots = new Map();
   for (const slot of watched) slots.set(slot.agent, open({ can: ['read'], ...slot, id: `${slot.agent}-1`, kind: 'agent' }));
 
+  /** A chat with an agent calls a message by its place, a session by a name of its own. */
+  function nameOf({ kind, id, transcript }, at) {
+    return kind === 'agent' ? String(at) : `${transcript ?? `${id}-a`}-${at}`;
+  }
+
   function open(session) {
     let clock = Date.now() - (session.messages?.length ?? 0) * 60_000;
     return {
       status: 'idle',
       kind: 'chat',
       created: new Date(clock).toISOString(),
+      transcript: `${session.id}-a`,
       owner: 'ada@example.com',
       can: ['send', 'answer'],
       settings: models && { model: models[0], effort: 'high' },
       ...session,
       messages: (session.messages ?? []).map((message, n) => ({
-        id: `${session.id}-${n + 1}`,
+        id: nameOf(session, n + 1),
         time: new Date((clock += 60_000)).toISOString(),
         ...message,
       })),
@@ -64,6 +70,15 @@ export function createFleet({
       live: [],
     };
   }
+
+  /** Where one goes on: a chat with an agent counts its messages, a session is in a transcript. */
+  const placeOf = (session, at) => (session.kind === 'agent' ? String(at) : `${session.transcript}.${at}`);
+  const readPlace = (session, place) => {
+    const [, of, at, had = 0] = /^(?:(.+)\.)?(\d+)(?:~(\d+))?$/.exec(place) ?? [];
+    if (at === undefined) return { at: 0, had: 0, anew: false };
+    const good = of === (session.kind === 'agent' ? undefined : session.transcript) && Number(at) <= session.messages.length;
+    return good ? { at: Number(at), had: Number(had), anew: false } : { at: 0, had: 0, anew: true };
+  };
 
   const tell = (session, event, data, id) => {
     const text = `event: ${event}\n${id ? `id: ${id}\n` : ''}data: ${JSON.stringify(data)}\n\n`;
@@ -78,22 +93,22 @@ export function createFleet({
   /** A part of the turn: its id is the last whole message and its number after that. */
   const tellLive = (session, event, data) => {
     session.live.push([event, data]);
-    tell(session, event, data, `${session.messages.length}~${session.live.length}`);
+    tell(session, event, data, `${placeOf(session, session.messages.length)}~${session.live.length}`);
   };
   /** A message as the stream gives it: an agent's answer has another id there. */
   const streamed = (session, at) => {
     const message = session.messages[at - 1];
     if (message.role === 'tool') return ['tool', { ...message, state: 'done' }];
     const id = session.kind === 'agent' && message.role === 'assistant' ? answerOf(session, at) : message.id;
-    return ['message', { ...message, id, cursor: String(at) }];
+    return ['message', { ...message, id, cursor: placeOf(session, at) }];
   };
   const say = (session, message) => {
-    const whole = { id: `${session.id}-${session.messages.length + 1}`, time: new Date().toISOString(), ...message };
+    const whole = { id: nameOf(session, session.messages.length + 1), time: new Date().toISOString(), ...message };
     session.messages.push(whole);
     if (message.role !== 'user') session.live = [];
     const at = session.messages.length;
     // A tool was told as it ran.
-    if (message.role !== 'tool') tell(session, ...streamed(session, at), String(at));
+    if (message.role !== 'tool') tell(session, ...streamed(session, at), placeOf(session, at));
     for (const wake of session.waits ?? []) wake();
     return whole;
   };
@@ -350,7 +365,11 @@ export function createFleet({
       }
       return send(200, { ok: true, message });
     }
-    const [after = 0, had = 0] = String(request.headers['last-event-id'] || url.searchParams.get('after') || 0).split('~').map(Number);
+    const asked = readPlace(session, request.headers['last-event-id'] || url.searchParams.get('after') || '');
+    const { at: after, had } = asked;
+    const last = Number(url.searchParams.get('last') || 0);
+    // `forward`: a server that knows neither `last` nor `before`, and begins anew without a word.
+    const forward = session.forward || session.old;
     if (rest === '/messages') {
       const hold = Math.min(50, Number(url.searchParams.get('wait') || 0));
       if (session.messages.length <= after && hold)
@@ -365,10 +384,18 @@ export function createFleet({
           waits.add(go);
           response.on('close', go);
         });
+      const { length } = session.messages;
+      if (forward) return send(200, { messages: session.messages.slice(after), cursor: placeOf(session, length), status: session.status });
+      const before = url.searchParams.get('before');
+      const till = before ? readPlace(session, before) : { at: length };
+      if (till.anew) return send(200, { messages: [], anew: true, older: '', status: session.status });
+      const from = last && !url.searchParams.get('after') ? Math.max(0, till.at - last) : after;
       return send(200, {
-        messages: session.messages.slice(after),
-        cursor: String(session.messages.length),
+        messages: session.messages.slice(from, till.at).map((message, n) => ({ ...message, cursor: placeOf(session, from + n + 1) })),
+        cursor: placeOf(session, till.at),
         status: session.status,
+        ...(last ? { older: from > 0 ? placeOf(session, from) : '' } : {}),
+        ...(asked.anew ? { anew: true } : {}),
       });
     }
     if (rest === '/stream' && !session.old) {
@@ -382,9 +409,10 @@ export function createFleet({
       const write = ([event, data], place) =>
         response.write(`event: ${event}\nid: ${place}\ndata: ${JSON.stringify(data)}\n\n`);
       const { length } = session.messages;
-      for (let at = after + 1; at <= length; at++) write(streamed(session, at), at);
+      if (!forward && (asked.anew || (last && length - after > last))) response.write('event: anew\ndata: {}\n\n');
+      for (let at = after + 1; at <= length; at++) write(streamed(session, at), placeOf(session, at));
       session.live.forEach((part, n) => {
-        if (after < length || n >= had) write(part, `${length}~${n + 1}`);
+        if (after < length || n >= had) write(part, `${placeOf(session, length)}~${n + 1}`);
       });
       response.write(`event: status\ndata: ${JSON.stringify({ status: session.status })}\n\n`);
       if (session.question) response.write(`event: question\ndata: ${JSON.stringify(session.question)}\n\n`);
@@ -392,6 +420,20 @@ export function createFleet({
       return;
     }
     return no(404, 'no such path');
+  }
+
+  /** A `/clear`, or a new start: the session goes on in another transcript. */
+  function clear(id, messages = []) {
+    const session = all.get(id);
+    session.transcript += 'a';
+    const { hears } = session;
+    session.messages = [];
+    session.live = [];
+    session.hears = new Set();
+    for (const message of messages) say(session, message);
+    session.hears = hears;
+    if (!session.forward) tell(session, 'anew', {});
+    session.messages.forEach((_, n) => tell(session, ...streamed(session, n + 1), placeOf(session, n + 1)));
   }
 
   function take(session, text) {
@@ -411,6 +453,9 @@ export function createFleet({
     server,
     sessions: all,
     slots,
+    /** What a test lets happen: a session says something, or begins anew. */
+    say: (id, message) => say(all.get(id), message),
+    clear,
     listen: (port = 0, host = '127.0.0.1') =>
       new Promise((done) => server.listen(port, host, () => done(`http://${host}:${server.address().port}`))),
     close: () => {

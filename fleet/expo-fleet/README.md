@@ -15,10 +15,37 @@ colour, no font and no sentence: the app gives them.
 | `agentGroups(agents)` | The slots by what they do: working, waiting, free, offline. |
 | `useChat({ session: slot, watch: true })` | What an agent's slot does now, read along; the list begins anew with its next task. |
 | `useChat`, `ChatLine`, `ItemMaker`, `startChat`, `ownChat`, `giveSubject`, `removeChat` | One chat over the stream, for `@karmax/expo-chat`. `state.thinking` is true while the agent thinks: give the chat `presence={{ state: 'thinking', label: 'Thinks' }}` then. `removeChat` takes a chat that has ended out of the list, where `can` has `remove`. |
+| `ChatCache` | The last messages of the chats one has opened, on the device: see [below](#a-chat-is-there-when-it-is-opened). |
 | `createGitHubSignIn(options)` | Sign-in with the device flow of a GitHub App, renewal, and the pair of tokens behind a face or a passcode. |
 | `<SessionRow>`, `<GroupHead>`, `<FilterRow>` | The pieces of that list. The app brings the list view itself. |
 | `<SessionList>`, `<AgentList>`, `<AgentRow>` | Lead sessions and agents. They need a `<FleetThemeProvider>` above them. |
 | `<SlideToConfirm>` | Slide to say yes; a plain button for a screen reader. The app draws the knob. |
+
+## A chat is there when it is opened
+
+With a cache, a chat one had open before is on the screen in the first frame, and only what was said since is fetched.
+The app brings the store (MMKV fits as it is) and says whose messages they are:
+
+```tsx
+export const chats = new ChatCache({ get, set, remove, keys });
+chats.use({ address, login }); // signed in. Another login or address removes what is there
+chats.use(undefined); // signed out: all of it is removed
+
+const chat = useChat({ …, cache: chats });
+<AgentChat hasOlder={chat.state.older} onOlder={chat.older} … />;
+await removeChat(ask, session, chats); // from the list, and from the device
+```
+
+- Call `use(undefined)` only once it is known that nobody is signed in. Until the first `use` the cache is empty and
+  leaves the store alone.
+- Kept are the last 200 messages or 256 KB of a session, and 40 sessions; the one not used for longest goes first. Not
+  kept: what is half written, an open question, a message the server has not confirmed.
+- A chat's messages go when the server answers 403 or 404 for it, and with `chats.keepOnly(ids)` when they are not in a
+  whole list of sessions. Do not give it a filtered list.
+- What a watched agent says stays in memory and is never written to the store.
+- A session that was cleared, or has another transcript, begins anew; what was shown stays until the new one is read.
+- An older fleetd has no page of the last messages: the first time all of them are read, and scrolling up past what is
+  kept reads from the start again.
 
 ## Signing in to GitHub
 
