@@ -16,6 +16,12 @@ enum Motion {
       withDuration: duration, delay: delay, usingSpringWithDamping: damping, initialSpringVelocity: 0,
       options: [.allowUserInteraction, .beginFromCurrentState], animations: changes, completion: done)
   }
+
+  /// For places and sizes: with Reduce Motion they are the new ones at once,
+  /// even where the caller is itself within an animation.
+  static func move(_ style: Style, _ duration: TimeInterval = 0.42, _ changes: @escaping () -> Void) {
+    if style.reduceMotion { UIView.performWithoutAnimation(changes) } else { spring(style, duration, changes) }
+  }
 }
 
 /// A tick that is drawn, not shown.

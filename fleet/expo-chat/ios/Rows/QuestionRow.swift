@@ -277,7 +277,7 @@ final class QuestionRow: BoxRow {
     guard let place = fields.first(where: { $0.question == question })?.frame, let content = ground.superview else { return }
     let shift = (button?.minY ?? 0) - (before?.minY ?? 0)
     let below = content.subviews.filter { $0 !== ground && $0.frame.minY > ground.frame.minY }
-    Motion.spring(style, 0.3) {
+    Motion.move(style, 0.3) {
       ground.frame = place
       below.forEach { $0.frame.origin.y += shift }
     }

@@ -142,7 +142,7 @@ private final class WorkView: UIView {
   func setIndent(_ new: CGFloat, animated: Bool) {
     indent = new
     setNeedsLayout()
-    if animated, window != nil { Motion.spring(style, 0.4) { self.layoutIfNeeded() } }
+    if animated, window != nil { Motion.move(style, 0.4) { self.layoutIfNeeded() } }
   }
 
   init(frame: CGRect, style: Style) {
