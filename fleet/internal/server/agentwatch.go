@@ -840,6 +840,21 @@ func (a *agentWatch) steer(w http.ResponseWriter, r *http.Request, _ *agentwatch
 		}
 		// Once it is on its way it is sent, whether the writer waits for it or not: they may ask again.
 		away := r.WithContext(context.WithoutCancel(r.Context()))
+		out, err := a.files.turns.enter(away.Context(), v.Agent) // after the words before it, which may wait for their files
+		if err != nil {
+			x.err = err
+			return
+		}
+		defer out()
+		now, err := a.steers(away) // the wait took its time
+		if err != nil {
+			x.err = err
+			return
+		}
+		if now.task != v.task || now.seen != in.Seen {
+			x.err = now.moved()
+			return
+		}
 		files, err := a.files.take(away, v.at(), in.Files)
 		if err != nil {
 			x.err = err

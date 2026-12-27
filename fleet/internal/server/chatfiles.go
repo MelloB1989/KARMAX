@@ -305,8 +305,13 @@ func (x *chatFiles) lay(r *http.Request, at attach.At, wrote string, files []led
 	return said, attachErr(err)
 }
 
-// give types a message with its files into a session of the desk.
+// give types a message with its files into a session of the desk, one message at a time.
 func (x *chatFiles) give(r *http.Request, d ChatDesk, s fleetapi.DeskSession, by who.Person, wrote string, files []ledger.File, still func() error) error {
+	leave, err := x.turns.enter(r.Context(), s.Name) // messages go in as they came, though one waits for its files
+	if err != nil {
+		return err
+	}
+	defer leave()
 	text, err := x.lay(r, deskAt(s), wrote, files)
 	if err != nil {
 		return err
