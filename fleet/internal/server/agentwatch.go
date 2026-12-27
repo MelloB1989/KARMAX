@@ -636,8 +636,14 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 					if e.send(fleetapi.EventSession, "", v.told()) != nil {
 						return streamed{}, nil
 					}
+					set = streamSettings{}
 				}
 				clear(tools)
+				// Without a transcript there is no place in it yet: it may begin with all that another one had.
+				held, start := rd.Held()
+				if placed = start+int64(len(held)) > 0; !placed && anew {
+					at = deskPos{}
+				}
 				if !anew { // what began before the cursor may end after it
 					b, start := rd.Held()
 					if back := max(start, at.at-streamBack); back < at.at {
@@ -649,8 +655,10 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 						(&deskPos{claude: at.claude, at: back}).events(b[back-start:at.at-start], tools, show)
 					}
 				}
-				pos, placed, seen = at, true, v.seen
-				set = streamSettings{}
+				pos, seen = at, v.seen
+				if placed {
+					set = streamSettings{}
+				}
 			}
 			if placed && seen != v.seen { // the next task in the same session
 				if e.send(fleetapi.EventSession, "", v.told()) != nil {
