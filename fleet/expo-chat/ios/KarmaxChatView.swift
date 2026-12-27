@@ -192,10 +192,11 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   /// Other colours come over the old ones, everywhere at once. Not while a
   /// finger moves the page, and not in the background, where the system takes
   /// its pictures of both appearances.
-  private func dissolve() {
+  @discardableResult
+  func dissolve() -> Bool {
     guard window != nil, lastWidth > 0, !list.isTracking, !list.isDecelerating,
       UIApplication.shared.applicationState == .active, let old = snapshotView(afterScreenUpdates: false)
-    else { return }
+    else { return false }
     leaving?.removeFromSuperview()
     leaving = old
     old.frame = bounds
@@ -205,6 +206,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
       old.alpha = 0
     } completion: { _ in old.removeFromSuperview() }
+    return true
   }
 
   @objc private func looksChanged() { takeStyle(force: true) }
@@ -264,6 +266,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     if changed.contains(where: { if case .mine(_, _, .failed) = $0.1.content { return true } else { return false } }) { eager = false }
     if !order.isEmpty { opened = true }
     placeFigure()
+    if style.reduceMotion { _ = follow(0) }
     older.isHidden = !hasOlder
     if askedAt != list.rows.first?.item.id { older.stopAnimating() }
     wake()
@@ -349,7 +352,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     guard abs(height - paneHeight.constant) > 0.5 else { return }
     paneHeight.constant = height
     pane.setNeedsLayout()
-    if window == nil { setNeedsLayout() } else { Motion.spring(style, 0.3) { self.layoutIfNeeded() } }
+    if window == nil { setNeedsLayout() } else { Motion.move(style, 0.3) { self.layoutIfNeeded() } }
   }
 
   /// The page ends above the composer, wherever the keyboard carries it.
@@ -421,6 +424,13 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     let views = opening.views
     greetingShown = nil
     opening.starters.forEach { $0.leaves = true }
+    if style.reduceMotion, dissolve() {
+      // The figure does not fly to its line: one page fades over into the other.
+      aurora.layer.removeAllAnimations()
+      aurora.alpha = 0
+      views.forEach { $0.removeFromSuperview() }
+      return
+    }
     // From where they are: rows that come a moment after the view find the
     // greeting not yet there, and it must not flash up over them.
     UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
@@ -465,6 +475,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       moonPlaced = true
       moonSize = KarmaxChatView.small
       setMoon(at: moonGoal, size: KarmaxChatView.small)
+    } else if moonPlaced, style.reduceMotion {
+      moonSize = KarmaxChatView.small
+      UIView.performWithoutAnimation { setMoon(at: moonGoal, size: KarmaxChatView.small) }
     }
     wake()
   }
@@ -492,7 +505,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     let late = style.reduceMotion ? 0 : lateness()
     let goal = CGPoint(x: moonGoal.x, y: moonGoal.y + late)
     let dx = goal.x - moon.center.x, dy = goal.y - moon.center.y, ds = goalSize - moonSize
-    if abs(dx) < 0.3, abs(dy) < 0.3, abs(ds) < 0.3 || style.reduceMotion {
+    if style.reduceMotion || (abs(dx) < 0.3 && abs(dy) < 0.3 && abs(ds) < 0.3) {
       if moon.center != goal || drawnSize != goalSize || moonSize != goalSize {
         moonSize = goalSize
         setMoon(at: goal, size: goalSize)
@@ -785,7 +798,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   func rowChanged(_ row: Row, animated: Bool) {
     let change = { self.list.changed(row, animated: animated) }
-    if animated, window != nil { Motion.spring(style, row.changeTime, change) } else { change() }
+    if animated, window != nil { Motion.move(style, row.changeTime, change) } else { change() }
+    if style.reduceMotion { _ = follow(0) }
     wake()
   }
 
@@ -809,7 +823,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     guard wanted.maxY > bottom || wanted.minY < list.bounds.minY + list.contentInset.top else { return }
     list.pinned = false
     let offset = min(max(wanted.maxY - list.bounds.height + list.contentInset.bottom, -list.contentInset.top), list.endOffset)
-    Motion.spring(style, 0.4) { self.list.contentOffset.y = offset }
+    Motion.move(style, 0.4) { self.list.contentOffset.y = offset }
   }
 
   func stepCame() { if list.rows.last is WorkRow { moon.orbit() } }

@@ -301,7 +301,11 @@ export class ChatLine {
     const { status, since, why, place } = next;
     const same = status === this.state.status && !since;
     // Nothing says when a message that waited is with the agent; that its turn begins or is over does.
-    if (status !== this.state.status && !['queued', 'paused'].includes(status)) this.waitedFor();
+    // One turn can follow another with no pause between them: then only `since` is new.
+    const turns =
+      status !== this.state.status ||
+      (status === 'working' && !!since && Date.parse(since) > (this.state.since ?? Infinity));
+    if (turns && !['queued', 'paused'].includes(status)) this.waitedFor();
     this.set({
       status,
       since: since ? Date.parse(since) : same ? this.state.since : Date.now(),

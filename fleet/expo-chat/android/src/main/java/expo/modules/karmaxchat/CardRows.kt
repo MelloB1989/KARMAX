@@ -29,6 +29,10 @@ abstract class CardRowView(protected val stage: Stage) : FrameLayout(stage.conte
   private var since = 0L
   private var content: View? = null
 
+  /** How much of the way from the old height to the new one is left. */
+  protected var left = 0f
+    private set
+
   init {
     clipChildren = true
   }
@@ -54,6 +58,7 @@ abstract class CardRowView(protected val stage: Stage) : FrameLayout(stage.conte
       content.animate().alpha(1f).setDuration(220).setStartDelay(90).start()
     }
     removeAllViews()
+    clipChildren = true
     this.content = content
     addView(content)
     requestLayout()
@@ -64,11 +69,13 @@ abstract class CardRowView(protected val stage: Stage) : FrameLayout(stage.conte
     val view = content ?: return setMeasuredDimension(width, 0)
     view.measure(exactly(width - 2 * stage.side(width)), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
     var height = gap + view.measuredHeight
+    left = 0f
     if (since != 0L) {
       val t = ((SystemClock.uptimeMillis() - since) / 380f).coerceIn(0f, 1f)
       if (t < 1f) {
         val k = Spring.getInterpolation(t)
         height = lerp(from.toFloat(), height.toFloat(), k).roundToInt()
+        left = 1 - k
         postOnAnimation(::requestLayout)
       } else {
         since = 0L
@@ -80,7 +87,8 @@ abstract class CardRowView(protected val stage: Stage) : FrameLayout(stage.conte
   override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
     val view = content ?: return
     val side = stage.side(width)
-    view.layout(side, gap, side + view.measuredWidth, gap + view.measuredHeight)
+    // On its way the card ends where the row ends, round corners and all.
+    view.layout(side, gap, side + view.measuredWidth, if (left != 0f) maxOf(gap, height) else gap + view.measuredHeight)
   }
 
   /** The card that was here goes while its place gets smaller. */
@@ -104,7 +112,12 @@ abstract class CardRowView(protected val stage: Stage) : FrameLayout(stage.conte
         postInvalidateOnAnimation()
       }
     }
+    if (left == 0f) return super.dispatchDraw(canvas)
+    // The list cuts nothing, so that light may shine out of a row; what does not fit yet waits here.
+    canvas.save()
+    canvas.clipRect(0, 0, width, height)
     super.dispatchDraw(canvas)
+    canvas.restore()
   }
 
   /** It has just come, while somebody was looking. */
@@ -135,6 +148,7 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
       labels = emptyList()
     }
     this.row = row
+    journeys = emptyList()
     val ask = row.ask
     keep()
     val content = when {
@@ -163,38 +177,57 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
 
   /** Where the answer comes from, whoever has given it: here, or on another device. */
   private fun spot(q: Int, answer: Answer?): IntArray? =
-    answer?.choices?.firstNotNullOfOrNull { spots[q to it] }
+    answer?.choices?.firstNotNullOfOrNull { spots[q to it] } ?: answer?.text?.let { spots[q to OWN] }
 
   private var said: List<View> = emptyList()
+  private var heads: List<View> = emptyList()
   private var lines: List<View> = emptyList()
 
   private fun place(view: View): IntArray? {
     if (view.width == 0) return null
     val spot = android.graphics.Rect(0, 0, view.width, view.height)
-    return runCatching { offsetDescendantRectToMyCoords(view, spot) }.map { intArrayOf(spot.left, spot.top) }.getOrNull()
+    return runCatching { offsetDescendantRectToMyCoords(view, spot) }.map {
+      intArrayOf(spot.left + view.paddingLeft, spot.top + view.paddingTop)
+    }.getOrNull()
   }
 
   /** The chosen words go themselves from their row to the line that stays. */
   private fun travel(places: List<IntArray?>) {
     val words = said
-    addOnLayoutChangeListener(object : OnLayoutChangeListener {
-      override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
-        removeOnLayoutChangeListener(this)
-        words.forEachIndexed { q, view ->
-          val from = places.getOrNull(q) ?: return@forEachIndexed
-          val to = place(view) ?: return@forEachIndexed
-          // Nobody but the row itself cuts it on its way.
-          var parent = view.parent
-          while (parent is ViewGroup && parent !== this@AskRowView) {
-            parent.clipChildren = false
-            parent = parent.parent
-          }
-          view.translationX = (from[0] - to[0]).toFloat()
-          view.translationY = (from[1] - to[1]).toFloat()
-          view.animate().translationX(0f).translationY(0f).setDuration(420).setInterpolator(Spring).start()
-        }
+    // The question comes when the card has made room for it.
+    for (head in heads) {
+      head.alpha = 0f
+      head.animate().alpha(1f).setStartDelay(180).setDuration(220).start()
+    }
+    journeys = words.mapIndexedNotNull { q, view -> places.getOrNull(q)?.let { Journey(view, it) } }
+    // Nobody cuts them on their way, not even the row: what is new is much smaller than the
+    // card was, and the words begin far below it.
+    for (journey in journeys) {
+      var parent = journey.view.parent
+      while (parent is ViewGroup) {
+        parent.clipChildren = false
+        if (parent === this) break
+        parent = parent.parent
       }
-    })
+    }
+  }
+
+  private class Journey(val view: View, val from: IntArray)
+
+  private var journeys: List<Journey> = emptyList()
+
+  /** The words move with the edge of the card that closes, so they never fall out of it. */
+  override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+    super.onLayout(changed, l, t, r, b)
+    if (journeys.isEmpty()) return
+    for ((view, from) in journeys.map { it.view to it.from }) {
+      view.translationX = 0f
+      view.translationY = 0f
+      val to = place(view) ?: continue
+      view.translationX = (from[0] - to[0]) * left
+      view.translationY = (from[1] - to[1]) * left
+    }
+    if (left == 0f) journeys = emptyList()
   }
 
   override fun enter() {
@@ -285,6 +318,7 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
         }
         card.wide(own, style.px(6f))
         rows.add(own)
+        names[q][OWN] = own
       }
     }
     val button = stage.button(stage.words["answer"], true) { answer(ask) }
@@ -390,6 +424,8 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
     val column = stage.column()
     val words = ArrayList<View>()
     said = words
+    val asked = ArrayList<View>()
+    heads = asked
     ask.questions.forEachIndexed { q, question ->
       val answer = answers?.getOrNull(q)
       val said = ((answer?.choices ?: emptyList()) + listOfNotNull(answer?.text)).joinToString(", ")
@@ -405,7 +441,7 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
           }
           addView(
             stage.column().apply {
-              below(stage.label(question.text, style.fact))
+              below(stage.label(question.text, style.fact).also(asked::add))
               below(
                 if (answers != null) stage.label(said, style.medium).also(words::add) else stage.label(stage.words["closed"], style.fact)
               )
@@ -417,6 +453,11 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
       )
     }
     return column
+  }
+
+  private companion object {
+    /** Where the field for own words stands among the labels; no option is called that. */
+    const val OWN = ""
   }
 }
 
