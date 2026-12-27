@@ -885,7 +885,7 @@ func (x *Notices) approvals(all map[string]known, now time.Time) error {
 		if a.Kind == ledger.ApprovalKarmax && now.Sub(a.At) < callPatience {
 			continue
 		}
-		words := x.Of.ApprovalView(a, daemon.Decider{}).Title
+		view := x.Of.ApprovalView(a, daemon.Decider{})
 		for login, p := range all {
 			if !p.any(func(c *Caller) bool {
 				s := sightOf(x.Of, c)
@@ -893,10 +893,13 @@ func (x *Notices) approvals(all map[string]known, now time.Time) error {
 			}) {
 				continue
 			}
-			note := notify.Note{Kind: fleetapi.NotifyApproval, Key: key, Link: fmt.Sprintf("/approvals/%d", a.ID), Body: words}
+			note := notify.Note{Kind: fleetapi.NotifyApproval, Key: key, Link: fmt.Sprintf("/approvals/%d", a.ID), Body: view.Title}
 			switch a.Kind {
 			case ledger.ApprovalKarmax:
 				note.Title = a.Agent + " waits for an approval"
+				if _, ok := daemon.Deed(a.Tool, view.Args); ok { // plain words, which name no tool, receiver or content
+					note.Title, note.Body = view.Title, ""
+				}
 			case ledger.ApprovalView:
 				note.Title, note.Body = "Project "+a.Project+" waits for an approval to run a command", "" // no command in a push
 			default:
