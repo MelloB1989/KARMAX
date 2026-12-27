@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatCache } from './cache';
-import { ChatLine, keptState } from './line';
+import { ChatLine, keptState, unsentEntry } from './line';
 import type { Started } from './start';
 import type { Ask, ChatState, Effort, Entry, FleetAnswer, FleetFile, OpenStream, Outcome } from './types';
 
@@ -114,6 +114,13 @@ export function useChat(options: ChatOptions) {
     said.current = said.current.filter((old) => old.id !== id);
     setState((now) => ({ ...now, entries: said.current }));
   }, []);
+  /** A message of an earlier run that did not go: it stands there as one that failed. */
+  const unsent = useCallback((id: string, text: string, files: FleetFile[]) => {
+    if (line.current) return line.current.unsent(id, text, files);
+    if (latest.current.session || said.current.some((old) => old.id === id)) return;
+    said.current = [...said.current, unsentEntry(id, text, files)];
+    setState((now) => ({ ...now, entries: said.current }));
+  }, []);
   const wake = useCallback(() => line.current?.wake(), []);
   /** For the chat's `onOlder`, with `hasOlder={state.older}`. */
   const older = useCallback(() => void line.current?.older(), []);
@@ -121,5 +128,5 @@ export function useChat(options: ChatOptions) {
   const hold = useCallback(() => line.current?.hold(), []);
   // The session is known one render before its line is: nothing may be sent in between.
   const settled = session === shown ? state : (kept ?? { ...state, loaded: false });
-  return { session, state: settled, send, answer, choose, drop, wake, older, hold };
+  return { session, state: settled, send, answer, choose, drop, unsent, wake, older, hold };
 }

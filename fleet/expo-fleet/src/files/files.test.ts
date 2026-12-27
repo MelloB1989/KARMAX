@@ -63,8 +63,8 @@ function phone() {
   };
   const store: FileStore = { get: (key) => kept.get(key), set: (key, value) => void kept.set(key, value), remove: (key) => void kept.delete(key) };
   let n = 0;
-  const tray = (chat: string | undefined, pauses = [5, 5, 5], task?: string) => {
-    const made = new FileTray({ key: 'files:a', ask, device, store, newId: () => `own-${n++}`, pauses });
+  const tray = (chat: string | undefined, pauses = [5, 5, 5], task?: string, asks: Ask = ask) => {
+    const made = new FileTray({ key: 'files:a', ask: asks, device, store, newId: () => `own-${n++}`, pauses });
     if (chat !== undefined) made.serve(chat, offer, task);
     return made;
   };
@@ -214,20 +214,24 @@ test('the app is ended in the middle: the draft is there, and nothing is uploade
   assert.equal(new Set(served.puts).size, served.puts.length);
 });
 
-test('ended while a message was on its way: it has arrived, or it is in the field again', async () => {
+test('ended while a message was on its way: it has arrived, or it is said again with its id', async () => {
   for (const arrived of [true, false]) {
     const { tray: make, own } = phone();
     const first = make('');
     first.add([text('one')]);
     await until('ready', () => states(first) === 'ready');
     const files = first.take('m1', 'Look at this', [first.current()[0]?.id as string]);
-    assert.equal(await first.settle([]), undefined, 'in the same run it is still on its way');
+    assert.deepEqual(await first.settle([]), { again: [] }, 'in the same run it is still on its way');
     const second = make('');
     assert.equal(second.current().length, 0);
-    assert.equal(await second.settle(arrived ? [files?.[0]?.id as string] : ['another']), arrived ? undefined : 'Look at this');
-    assert.equal(second.current().length, arrived ? 0 : 1);
+    const { again } = await second.settle(arrived ? [files?.[0]?.id as string] : ['another']);
+    assert.deepEqual(again, arrived ? [] : [{ id: 'm1', text: 'Look at this', files, failed: false }]);
     assert.equal(own.size, arrived ? 0 : 1);
-    assert.equal(await second.settle([]), undefined, 'once');
+    assert.deepEqual(second.unsettled, arrived ? [] : ['m1']);
+    if (arrived) continue;
+    assert.deepEqual(await second.again('m1'), files, 'the same id and the same files');
+    second.sent('m1', 'arrived');
+    assert.deepEqual(await second.settle([]), { again: [] }, 'once');
   }
 });
 
@@ -306,7 +310,7 @@ test('signed out: nothing stays, and what was on its way does not come back', as
   assert.deepEqual([own.size, [...kept.keys()]], [0, ['other']]);
 });
 
-test('one that failed is at the field again when the chat is opened anew', async () => {
+test('one that failed says so when the chat is opened anew', async () => {
   const { tray: make } = phone();
   const tray = make('');
   tray.add([text('one')]);
@@ -315,10 +319,10 @@ test('one that failed is at the field again when the chat is opened anew', async
   tray.sent('m', 'failed');
   // Sent again from its bubble it is on its way once more.
   assert.equal((await tray.again('m'))?.length, 1);
-  assert.equal(await tray.settle([]), undefined);
+  assert.deepEqual(await tray.settle([]), { again: [] });
   tray.sent('m', 'failed');
-  assert.equal(await tray.settle([]), 'Look');
-  assert.equal(tray.current().length, 1);
+  assert.equal(make('').unsettled.length, 1);
+  assert.deepEqual((await make('').settle([])).again.map(({ id, failed }) => [id, failed]), [['m', true]]);
 });
 
 test('the chat went on by many pages while the app was ended: the server is asked, and nothing is sent twice', async () => {
@@ -333,17 +337,16 @@ test('the chat went on by many pages while the app was ended: the server is aske
     for (let n = 0; n < 350; n++) session.messages.push({ id: `later-${arrived}-${n}`, role: 'assistant', text: 'x', time: new Date().toISOString() });
     const second = make(session.id);
     offline = true;
-    assert.equal(await second.settle([]), undefined, 'nobody answers: it is not known');
+    assert.deepEqual(await second.settle([]), { again: [] }, 'nobody answers: it is not known');
     assert.equal(second.unsettled.length, 1);
     assert.equal(second.current().length, 0);
     offline = false;
     const gone = new AbortController();
     gone.abort();
-    assert.equal(await second.settle([], { signal: gone.signal }), undefined, 'the screen was left');
+    assert.deepEqual(await second.settle([], { signal: gone.signal }), { again: [] }, 'the screen was left');
     assert.equal(second.unsettled.length, 1);
-    assert.equal(await second.settle([]), arrived ? undefined : 'Look');
-    assert.equal(second.current().length, arrived ? 0 : 1);
-    assert.equal(second.unsettled.length, 0);
+    assert.deepEqual((await second.settle([])).again.map(({ id, text }) => [id, text]), arrived ? [] : [['m1', 'Look']]);
+    assert.equal(second.unsettled.length, arrived ? 0 : 1);
   }
 });
 
@@ -352,6 +355,8 @@ test('a server that knows whether a file was sent is believed, and one for no ch
   const of = (at: string) => ({ chat: 'c', watch: false, files: [{ server: 'f', at }] });
   assert.equal(await arrivedAt(answer({ chat: 'c', sent: true }), of('c')), true);
   assert.equal(await arrivedAt(answer({ chat: 'c', sent: false }), of('c')), false);
+  assert.equal(await arrivedAt(answer({ chat: 'new', sent: false }), { ...of(''), when: Date.now() }), undefined, 'not yet');
+  assert.equal(await arrivedAt(answer({ chat: 'new', sent: false }), of('')), false);
   assert.equal(await arrivedAt(answer({ chat: 'new' }), of('')), true);
   assert.equal(await arrivedAt(answer({ chat: '' }), of('')), false);
   assert.equal(await arrivedAt(answer({}, 404), of('c')), false);
@@ -373,4 +378,16 @@ test('somebody else for a while: the uploads end, and the draft waits for who it
   assert.equal(of('sita').tray('a').current().length, 0);
   assert.equal(of('ram').tray('a').current().length, 1);
   assert.equal(own.size, 1);
+});
+
+test('words for a task that is over come back to the field, for the agent is at another one', async () => {
+  const { tray: make } = phone();
+  const first = make('agent-x', undefined, 'task-1');
+  first.add([text('one')]);
+  await until('ready', () => states(first) === 'ready');
+  first.take('m1', 'Look', [first.current()[0]?.id as string]);
+  const never: Ask = async (path, options) => (options?.method === undefined && path.startsWith('/v1/files/') ? Response.json({ sent: false }) : ask(path, options));
+  const second = make('agent-x', undefined, 'task-2', never);
+  assert.deepEqual(await second.settle([]), { again: [], back: 'Look' });
+  assert.equal(second.current().length, 1);
 });

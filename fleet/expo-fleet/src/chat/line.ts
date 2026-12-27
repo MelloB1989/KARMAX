@@ -39,6 +39,8 @@ const ANEW_MS = 5_000;
 const FILL_MS = 600;
 const QUIET_MS = 1_500;
 
+export const unsentEntry = (id: string, text: string, files: FleetFile[]): Entry => ({ id, role: 'user', text, at: Date.now(), done: true, sent: 'failed', files });
+
 export type LineOptions = {
   /** The id of a session, or with `watch` the name of an agent's slot. */
   session: string;
@@ -205,7 +207,7 @@ export class ChatLine {
     if (old) this.edit(id, { sent: 'sending' });
     else this.add({ id, role: 'user', text, at: Date.now(), done: true, sent: 'sending', ...(files?.length ? { files } : {}) });
 
-    const tries = this.options.ids ? 3 : 1;
+    const tries = this.takesIds(files) ? 3 : 1;
     let outcome: Outcome = { ok: false, why: 'lost' };
     let queued = false;
     for (let n = 0; n < tries; n++) {
@@ -227,6 +229,11 @@ export class ChatLine {
     } else this.edit(id, { sent: 'failed' });
     if (this.options.watch && !outcome.ok && outcome.why === 'closed') void this.about().catch(() => {});
     return outcome;
+  }
+
+  /** A message of an earlier run that did not go: it stands there as one that failed. */
+  unsent(id: string, text: string, files: FleetFile[]) {
+    if (!this.state.entries.some((entry) => entry.id === id)) this.add(unsentEntry(id, text, files));
   }
 
   /** A message that could not be sent, away from the list: its text goes back to the field. */
@@ -323,9 +330,11 @@ export class ChatLine {
   private words(id: string, text: string, seen?: string, files?: FleetFile[]) {
     const said = { text, ...(files?.length ? { files: files.map((file) => file.id) } : {}) };
     if (this.options.watch) return { ...said, request: id, seen };
-    // A session on the host refuses a message with an id.
-    return this.options.ids ? { ...said, id } : said;
+    return this.takesIds(files) ? { ...said, id } : said;
   }
+
+  /** An older fleet refuses a message with an id for a session on the host. One that takes files takes it. */
+  private takesIds = (files?: FleetFile[]) => this.options.ids || Boolean(files?.length);
 
   /** The agent began something else: nothing of the last thing stays. */
   private begin(next: Partial<Watched>) {
