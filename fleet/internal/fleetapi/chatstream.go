@@ -9,11 +9,12 @@ const PathChatStream = "/stream"
 
 // The stream's events, each with its data as JSON.
 const (
-	EventMessage = "message" // ChatStreamMessage
-	EventDelta   = "delta"   // ChatDelta
-	EventStatus  = "status"  // ChatStatus
-	EventTool    = "tool"    // ChatTool
-	EventPing    = "ping"    // {}
+	EventMessage  = "message"  // ChatStreamMessage
+	EventDelta    = "delta"    // ChatDelta
+	EventStatus   = "status"   // ChatStatus
+	EventTool     = "tool"     // ChatTool
+	EventQuestion = "question" // ChatQuestion when it opens, ChatQuestionOver when it ends
+	EventPing     = "ping"     // {}
 )
 
 // ChatStreamMessage is a message with its cursor, as PathChatMessages takes it.
@@ -29,6 +30,13 @@ type ChatDelta struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
 	New  bool   `json:"new,omitempty"`
+}
+
+// ChatQuestionOver is a question's end: Answered, or Closed without an answer.
+type ChatQuestionOver struct {
+	ID       string `json:"id"`
+	Answered bool   `json:"answered,omitempty"`
+	Closed   bool   `json:"closed,omitempty"`
 }
 
 // ChatStatus is a session's status when it changes. Since is left out when fleetd did not see it begin.

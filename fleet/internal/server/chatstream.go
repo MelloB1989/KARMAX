@@ -316,11 +316,12 @@ func (p deskPos) String() string {
 	return s
 }
 
-// deskEvent is one event of a transcript: a message or a tool's.
+// deskEvent is one event of a transcript: a message, a tool's or a question's end.
 type deskEvent struct {
 	pos  deskPos // after it
 	msg  *fleetapi.ChatMessage
 	tool *fleetapi.ChatTool
+	over *fleetapi.ChatQuestionOver
 }
 
 // events are what the whole lines of b say, b being what comes at p, which is
@@ -384,6 +385,9 @@ func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool) (out []
 			delete(tools, bl.Of)
 			t.State = fleetapi.ToolDone
 			out = append(out, deskEvent{tool: &t})
+			if t.Tool == "AskUserQuestion" {
+				out = append(out, deskEvent{over: questionOver(line, bl.Of)})
+			}
 		}
 	}
 	return out
@@ -457,6 +461,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 	var reading chan deskPiece
 	var got *deskPiece
 	have, fails := 0, 0
+	var q streamAsks
 	for first := true; ; first = false {
 		if !first {
 			if s, err = find(); err != nil {
@@ -464,6 +469,10 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 			}
 		}
 		if s.Claude != "" && s.Claude != pos.claude { // a new one, or a /clear: from its beginning; what still reads the old one ends by itself
+			if q.tell(e, true) != nil {
+				return streamed{}, nil
+			}
+			q = streamAsks{}
 			pos, have, reading, got = deskPos{claude: s.Claude}, 0, nil, nil
 			clear(tools)
 		}
@@ -472,15 +481,20 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 			at := pos.at
 			evs := pos.events(got.b, tools)
 			if len(got.b) > 0 {
+				q.stale = true
 				have = len(got.b) - int(pos.at-at)
 			}
 			if have == chatPiece { // one line longer than a piece (an image): passed over
 				pos.at, have = pos.at+chatPiece, 0
 			}
 			for _, v := range evs {
-				if v.tool != nil {
+				switch {
+				case v.tool != nil:
 					err = e.send(fleetapi.EventTool, v.pos.String(), v.tool)
-				} else {
+				case v.over != nil:
+					q.ended(v.over.ID)
+					err = e.send(fleetapi.EventQuestion, v.pos.String(), v.over)
+				default:
 					err = e.send(fleetapi.EventMessage, v.pos.String(), fleetapi.ChatStreamMessage{ChatMessage: *v.msg, Cursor: v.pos.String()})
 				}
 				if err != nil {
@@ -497,7 +511,8 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 		case !first && e.status.Status != now.Status:
 			now.Since = time.Now().UTC()
 		}
-		if e.is(now) != nil || e.flush() != nil {
+		q.look(r.Context(), d, s)
+		if e.is(now) != nil || q.tell(e, now.Status == fleetapi.ChatEnded) != nil || e.flush() != nil {
 			return streamed{}, nil
 		}
 		if reading == nil && s.Claude != "" {
@@ -540,7 +555,10 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 // chatCan is what a caller may do with a session now.
 func (c chatRights) can(s fleetapi.DeskSession) (out []string) {
 	if s.Running && c.may(custom.ChatSend, s) == nil {
-		out = append(out, fleetapi.CanSend, fleetapi.CanAnswer)
+		out = append(out, fleetapi.CanSend)
+	}
+	if s.Running && c.may(chatAnswer, s) == nil {
+		out = append(out, fleetapi.CanAnswer)
 	}
 	if c.may(custom.ChatDelete, s) == nil {
 		out = append(out, fleetapi.CanEnd)

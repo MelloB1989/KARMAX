@@ -2,7 +2,7 @@ package desk
 
 import (
 	"context"
-	"io"
+	"errors"
 	"os"
 	"strconv"
 	"time"
@@ -59,26 +59,11 @@ func (m *Manager) TranscriptGrown(ctx context.Context, user, id string, size int
 	return err
 }
 
-// TranscriptEnd is at most the last limit bytes of a session's transcript.
+// TranscriptEnd is at most the last limit bytes of a session's transcript, none when there is none.
 func (m *Manager) TranscriptEnd(ctx context.Context, user, id string, limit int) ([]byte, error) {
-	if !sessionID.MatchString(id) || limit <= 0 {
-		return nil, invalidf("transcript %q", id)
-	}
-	if user != "" {
-		return m.runAsUpTo(ctx, limit, user, nil, `set -- "$2" "$HOME"/.claude/projects/*/"$1".jsonl; [ -f "$2" ] || exit 0; tail -c "$1" "$2"`, id, strconv.Itoa(limit))
-	}
-	path := m.transcriptPath(id)
-	if path == "" {
+	b, err := m.transcriptTail(ctx, user, id, limit)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	fi, err := os.Stat(path)
-	if err != nil || !fi.Mode().IsRegular() {
-		return nil, err
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return io.ReadAll(io.NewSectionReader(f, max(0, fi.Size()-int64(limit)), int64(limit)))
+	return b, err
 }

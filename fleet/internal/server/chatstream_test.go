@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -539,6 +540,9 @@ func stacks() string {
 func TestTheListSaysMore(t *testing.T) {
 	t.Parallel()
 	c := newChatRig(t)
+	c.f.sessions = append(c.f.sessions, fleetapi.DeskSession{Name: "chat-asks", Command: "claude", Claude: "claude-asks", Owner: "op@example.com", Running: true, Status: fleetapi.StatusWaiting},
+		fleetapi.DeskSession{Name: "lead-shop", Label: "lead shop", Command: "claude", Claude: "claude-lead", Running: true, Status: fleetapi.StatusIdle})
+	c.f.questions = map[string]*fleetapi.ChatQuestion{"claude-asks": {ID: "t1"}, "claude-lead": {ID: "t0"}}
 	c.f.write("claude-out", userLine("u1", strings.Repeat("long ", 60))+`{"type":"assistant","uuid":"a1","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}`+"\n")
 	var l fleetapi.ChatList
 	json.Unmarshal(c.do(opIP, "GET", chats, "").Body.Bytes(), &l)
@@ -547,7 +551,11 @@ func TestTheListSaysMore(t *testing.T) {
 		by[s.ID] = s
 	}
 	out, desk := by["chat-out"], by["desk-1"]
-	if out.Kind != "chat" || desk.Kind != "desk" || out.Question || !by["chat-friend"].Question || fmt.Sprint(out.Can) != "[send answer end]" {
+	if out.Kind != "chat" || desk.Kind != "desk" || out.Question || by["chat-friend"].Question || fmt.Sprint(out.Can) != "[send answer end]" {
+		t.Errorf("%+v", l)
+	}
+	// chat-friend waits on a permission, and the lead on nothing: neither is a question.
+	if lead := by["lead-shop"]; !by["chat-asks"].Question || lead.Question || lead.Kind != "lead" || lead.Project != "shop" {
 		t.Errorf("%+v", l)
 	}
 	if out.Last == nil || out.Last.Role != "user" || len([]rune(out.Last.Text)) != 160 || desk.Last != nil {
@@ -563,6 +571,101 @@ func TestTheListSaysMore(t *testing.T) {
 	json.Unmarshal(m.do(adaIP, "GET", strings.TrimSuffix(path, "/stream"), "").Body.Bytes(), &one)
 	if one.Kind != "agent" || one.Last == nil || one.Last.Text != "question" || fmt.Sprint(one.Can) != "[send end]" {
 		t.Errorf("an agent's: %+v", one)
+	}
+}
+
+func (f *chatFake) set(name string, change func(*fleetapi.DeskSession)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.sessions {
+		if f.sessions[i].Name == name {
+			change(&f.sessions[i])
+		}
+	}
+}
+
+func (f *chatFake) asks(claude string, q *fleetapi.ChatQuestion) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.questions[claude] = q
+}
+
+// A group with desk.view alone streams what its entry names, and nothing else, until the entry goes.
+func TestDeskViewStreamsWhatItNames(t *testing.T) {
+	t.Parallel()
+	c := deskRig(t)
+	for _, id := range []string{"desk-1", "chat-friend", "chat-op", "lead-sh", "lead-none"} {
+		if s := streamOf(t, c.h, outIP, chats+"/"+id+"/stream", ""); s.code != 404 {
+			t.Errorf("%s: %d %s", id, s.code, s.body)
+		}
+	}
+	if s := streamOf(t, c.h, palIP, chats+"/lead-docs/stream", ""); s.code == 200 {
+		t.Error("fleet.board alone streams a session")
+	}
+	c.f.write("claude-lead-docs", userLine("u1", "write it"))
+	docs, shop := streamOf(t, c.h, outIP, chats+"/lead-docs/stream", ""), streamOf(t, c.h, outIP, chats+"/lead-shop/stream", "")
+	docs.until("a message", named("message", "write it"))
+	shop.until("the status", named("status", "asking"))
+	b, err := os.ReadFile(c.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.yaml(strings.Replace(string(b), `sessions: ["lead-*"]`, `sessions: [lead-shop]`, 1))
+	docs.ends(time.Second)
+	c.f.write("claude-lead-shop", userLine("u1", "still here"))
+	shop.until("a message", named("message", "still here"))
+}
+
+func TestAQuestionInTheStream(t *testing.T) {
+	t.Parallel()
+	c := deskRig(t)
+	path := chats + "/lead-shop"
+	const use = `{"type":"assistant","uuid":"a1","message":{"content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{}}]}}` + "\n"
+	c.f.write("claude-lead-shop", use)
+	s := streamOf(t, c.h, outIP, path+"/stream", "")
+	var p page
+	p.add(t, s.until("the question", named("question", `"text":"Which?"`))...)
+	s.cut()
+	if rec := c.do(outIP, "POST", path+"/answer", `{"question":"t1","answers":[{"choices":["A"]}]}`); rec.Code != 403 {
+		t.Errorf("a reader answers: %d", rec.Code)
+	}
+	s = streamOf(t, c.h, ramIP, path+"/stream", p.id)
+	for _, e := range s.until("it again, for it is open", named("question", `"id":"t1"`)) {
+		if e.name == "tool" {
+			t.Errorf("twice: %+v", e)
+		}
+	}
+	if rec := c.do(ramIP, "POST", path+"/answer", `{"question":"t1","answers":[{"choices":["A"]}]}`); rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	// The status goes first, as it does: the transcript still says how it ended.
+	c.f.set("lead-shop", func(s *fleetapi.DeskSession) { s.Status = fleetapi.StatusWorking })
+	s.until("the status", named("status", "working"))
+	c.f.asks("claude-lead-shop", nil)
+	c.f.write("claude-lead-shop", `{"type":"user","uuid":"r1","message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]},"toolUseResult":{"answers":{"Which?":"A"}}}`+"\n")
+	end := s.until("its end", named("question", ""))
+	if got := end[len(end)-1].data; got != `{"id":"t1","answered":true}` {
+		t.Errorf("its end: %s", got)
+	}
+	// Who was away meanwhile hears it too.
+	streamOf(t, c.h, outIP, path+"/stream", p.id).until("its end", named("question", `"answered":true`))
+
+	// A permission is no question; one that ends without a word is closed, once.
+	c.f.set("lead-shop", func(s *fleetapi.DeskSession) { s.Status = fleetapi.StatusWaiting })
+	for _, e := range s.until("the status", named("status", "asking")) {
+		if e.name == "question" {
+			t.Errorf("a permission: %+v", e)
+		}
+	}
+	c.f.asks("claude-lead-shop", &fleetapi.ChatQuestion{ID: "t2"})
+	c.f.write("claude-lead-shop", strings.Replace(use, `"t1"`, `"t2"`, 1))
+	s.until("the next", named("question", `"id":"t2"`))
+	c.f.set("lead-shop", func(s *fleetapi.DeskSession) { s.Status = fleetapi.StatusIdle })
+	if end = s.until("its end", named("question", "")); end[len(end)-1].data != `{"id":"t2","closed":true}` {
+		t.Errorf("cancelled: %+v", end)
+	}
+	if o := questionOver([]byte(`{"toolUseResult":"Error: cancelled"}`), "t3"); o.Answered || !o.Closed {
+		t.Errorf("cancelled, as the transcript has it: %+v", o)
 	}
 }
 

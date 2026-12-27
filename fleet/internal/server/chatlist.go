@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -52,18 +53,18 @@ func (l *lastSaid) put(claude string, last *fleetapi.ChatLast) {
 	l.m[claude] = lastAt{last, time.Now()}
 }
 
-// read has the last words of ss be known, as far as they can be read in time.
-func (l *lastSaid) read(ctx context.Context, d ChatDesk, ss []fleetapi.DeskSession) {
+// read has the last words of ss be known, and is which of them ask a question, as far as both can be read in time.
+func (l *lastSaid) read(ctx context.Context, d ChatDesk, ss []fleetapi.DeskSession) (question []bool) {
+	question = make([]bool, len(ss))
 	e, ok := d.(chatEnder)
-	if !ok {
-		return
-	}
 	ctx, cancel := context.WithTimeout(ctx, lastFor)
 	defer cancel()
 	free := make(chan struct{}, lastReaders)
 	var wg sync.WaitGroup
-	for _, s := range ss {
-		if _, ok := l.get(s.Claude); ok || s.Claude == "" {
+	for i, s := range ss {
+		_, known := l.get(s.Claude)
+		known = known || !ok
+		if s.Claude == "" || known && chatStatus(s) != fleetapi.ChatAsking {
 			continue
 		}
 		wg.Add(1)
@@ -76,6 +77,11 @@ func (l *lastSaid) read(ctx context.Context, d ChatDesk, ss []fleetapi.DeskSessi
 					return nil
 				}
 				defer func() { <-free }()
+				q, err := chatQuestion(ctx, d, s)
+				question[i] = q != nil
+				if err != nil || known {
+					return err
+				}
 				b, err := e.TranscriptEnd(ctx, s.User, s.Claude, lastBytes)
 				if err != nil {
 					return err
@@ -99,33 +105,25 @@ func (l *lastSaid) read(ctx context.Context, d ChatDesk, ss []fleetapi.DeskSessi
 		}()
 	}
 	wg.Wait()
+	return question
 }
 
 // sessions are the desk's sessions ss as c sees them.
 func (a agentChats) sessions(ctx context.Context, d ChatDesk, c chatRights, ss ...fleetapi.DeskSession) []fleetapi.ChatSession {
-	leads := map[string]string{}
-	if p, err := opsAs[ProjectOps](a.ops); err == nil {
-		list, _ := p.ProjectList(false)
-		for _, x := range list {
-			if x.Lead != "" {
-				leads[x.Lead] = x.ID
-			}
-		}
-	}
-	a.last.read(ctx, d, ss)
+	question := a.last.read(ctx, d, ss)
 	out := make([]fleetapi.ChatSession, 0, len(ss))
-	for _, s := range ss {
+	for i, s := range ss {
 		v := chatView(s)
-		switch v.Project = leads[s.Name]; {
+		switch v.Project = ledProject(s); {
 		case v.Project != "":
 			v.Kind = fleetapi.KindLead
-		case s.Owner != "":
+		case s.Owner != "" && strings.HasPrefix(s.Name, "chat-"): // desk.create gives nobody such a name
 			v.Kind = fleetapi.KindChat
 		default:
 			v.Kind = fleetapi.KindDesk
 		}
 		x, _ := a.last.get(s.Claude)
-		v.Last, v.Question, v.Can = x.last, v.Status == fleetapi.ChatAsking, c.can(s)
+		v.Last, v.Question, v.Can = x.last, question[i], c.can(s)
 		out = append(out, v)
 	}
 	return out
