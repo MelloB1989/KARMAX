@@ -92,7 +92,7 @@ final class TextPiece: Piece {
       if let dirty { canvas?.redraw(dirty) }
     } else if birth != nil {
       let fresh = TextLayout(NSAttributedString(), width: width)
-      fresh.arrival = style.palette.live
+      fresh.arrival = style.palette.accent
       _ = fresh.grow(to: text, birth: birth)
       layout = fresh
     } else {
@@ -165,7 +165,7 @@ final class CodePiece: Piece {
       if let dirty = layout.grow(to: set, birth: birth) { view?.canvas.redraw(dirty) }
     } else {
       layout = TextLayout(birth == nil ? set : NSAttributedString(), width: 6000)
-      layout?.arrival = style.palette.live
+      layout?.arrival = style.palette.accent
       if birth != nil { _ = layout?.grow(to: set, birth: birth) }
     }
     let size = layout!.size

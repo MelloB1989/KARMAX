@@ -234,6 +234,37 @@ enum Reader {
   static func time(_ raw: Any?) -> Double { number(raw) ?? 0 }
 }
 
+/// What may be switched for the answers to come.
+struct Choice: Equatable {
+  struct Option: Equatable {
+    var id: String
+    var label: String
+    var note: String?
+  }
+
+  var id: String
+  var label: String
+  var value: String?
+  var options: [Option]
+
+  static func read(_ raw: Any?) -> [Choice] {
+    (raw as? [Any] ?? []).compactMap { $0 as? JSON }.map { j in
+      Choice(
+        id: Reader.string(j["id"]), label: Reader.string(j["label"]), value: j["value"] as? String,
+        options: (j["options"] as? [Any] ?? []).compactMap { $0 as? JSON }.map {
+          Option(id: Reader.string($0["id"]), label: Reader.string($0["label"]), note: $0["note"] as? String)
+        })
+    }.filter { !$0.options.isEmpty }
+  }
+
+  /// "Opus, high": the labels of what is in force. With nothing in force, what
+  /// there is to choose.
+  static func summary(_ choices: [Choice]) -> String {
+    let chosen = choices.compactMap { choice in choice.options.first { $0.id == choice.value }?.label }
+    return (chosen.isEmpty ? choices.map(\.label) : chosen).joined(separator: ", ")
+  }
+}
+
 // MARK: - Clean text, for copying and for VoiceOver
 
 extension Array where Element == Span {

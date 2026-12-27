@@ -15,8 +15,10 @@ final class Style {
   enum Role { case body, bodyStrong, medium, tight, tightMedium, small, smallStrong, code, title1, title2, title3, display }
 
   let palette: Palette
-  let moon: MoonLook
-  let halo: MoonLook.Tint
+  private let ground: MoonLook
+  private let stages: [MoonLook.Stage]
+  /// Three colours for the one glow, or none.
+  let aurora: [MoonLook.Tint]
   let isDark: Bool
   let radius: (bubble: CGFloat, card: CGFloat, field: CGFloat, code: CGFloat)
   /// Wider on a wide screen, so that lines stay readable.
@@ -57,10 +59,15 @@ final class Style {
     func tint(_ name: String, _ standard: MoonLook.Tint) -> MoonLook.Tint {
       UIColor(css: sky[name] as? String)?.tint ?? standard
     }
-    moon = MoonLook(
-      night: tint("night", plain.night), shine: tint("shine", plain.shine), light: tint("light", plain.light),
-      limb: tint("limb", plain.limb), relief: tint("relief", plain.relief))
-    halo = tint("halo", plain.light)
+    ground = MoonLook(night: tint("night", plain.night), light: tint("light", plain.light), relief: tint("relief", plain.relief))
+    stages = (sky["stages"] as? [Any] ?? []).compactMap { raw in
+      guard let stage = raw as? JSON, let at = Reader.number(stage["at"]) else { return nil }
+      func own(_ name: String, _ standard: MoonLook.Tint) -> MoonLook.Tint {
+        UIColor(css: stage[name] as? String)?.tint ?? standard
+      }
+      return .init(at: at, shine: own("shine", plain.shine), limb: own("limb", plain.limb), halo: own("halo", plain.halo))
+    }
+    aurora = (given["aurora"] as? [Any] ?? []).compactMap { UIColor(css: $0 as? String)?.tint }
 
     func group(_ name: String) -> (String, CGFloat) -> CGFloat {
       let values = theme[name] as? JSON ?? [:]
@@ -77,6 +84,15 @@ final class Style {
     faces = (theme["font"] as? JSON ?? [:]).compactMapValues { $0 as? String }
     let body = UIFontMetrics(forTextStyle: .body).scaledValue(for: 100, compatibleWith: traits)
     scale = min(max(body / 100, 0.8), 2)
+  }
+
+  /// The moon in the colours of how far it is.
+  func moon(at progress: Double) -> MoonLook {
+    var look = ground
+    if let stage = MoonLook.Stage.at(progress, of: stages) {
+      (look.shine, look.limb, look.halo) = (stage.shine, stage.limb, stage.halo)
+    }
+    return look
   }
 
   /// One colour, or two for a gradient.

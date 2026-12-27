@@ -6,15 +6,16 @@ import UIKit
 enum MoonImage {
   private static let cache = NSCache<NSString, UIImage>()
 
-  static func make(diameter: CGFloat, progress: Double, style: Style) -> UIImage {
+  static func make(diameter: CGFloat, progress: Double, tint: Double? = nil, style: Style) -> UIImage {
     let scale = UIScreen.main.scale
     let side = max(Int((diameter * scale).rounded()), 4)
     let step = (min(max(progress, 0), 1) * 50).rounded() / 50
     // At rest a small one is two clean shapes.
     let soft = diameter >= 28
-    let key = "\(side)|\(step)|\(soft)|\(style.moon)" as NSString
+    let look = style.moon(at: tint ?? progress)
+    let key = "\(side)|\(step)|\(soft)|\(look)" as NSString
     if let image = cache.object(forKey: key) { return image }
-    let bytes = MoonMath.pixels(size: side, phase: step, soft: soft, look: style.moon)
+    let bytes = MoonMath.pixels(size: side, phase: step, soft: soft, look: look)
     guard let provider = CGDataProvider(data: Data(bytes) as CFData),
       let picture = CGImage(
         width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
@@ -73,6 +74,8 @@ final class MoonView: UIView {
   private var flash = 0.0
   private var tone = 0.0
   private var ring: Double?
+  /// `far` as it is drawn: it follows, so that a colour never jumps.
+  private var hue = 1.0
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -87,7 +90,7 @@ final class MoonView: UIView {
     addSubview(still)
     MoonShader.whenReady { [weak self] made in
       guard let self else { return }
-      self.pipeline = made
+      self.pipeline = made?.moon
       self.still.isHidden = made != nil
       self.wake()
     }
@@ -121,6 +124,10 @@ final class MoonView: UIView {
     window == nil ? pause() : wake()
   }
 
+  /// How far the thing is that it stands for: its colours come from this, not
+  /// from the phase it turns through.
+  private var far: Double { presence.figure == .orb ? 1 : presence.progress }
+
   private var home: Double {
     presence.state == .away ? 0 : MoonMath.angle(presence.figure == .orb ? 1 : presence.progress)
   }
@@ -136,7 +143,7 @@ final class MoonView: UIView {
     }
     presence = new
     since = 0
-    if first { angle = home }
+    if first { angle = home; hue = far }
     let turn = 2 * Double.pi
     let to = new.state == .writing ? MoonMath.angle(0.72) : home
     goal = to + turn * ((angle - to - 0.2) / turn).rounded(.up)
@@ -156,7 +163,7 @@ final class MoonView: UIView {
 
   private func drawStill() {
     guard !still.isHidden, let style, diameter > 2 else { return }
-    still.image = MoonImage.make(diameter: diameter, progress: MoonMath.phase(home), style: style)
+    still.image = MoonImage.make(diameter: diameter, progress: MoonMath.phase(home), tint: far, style: style)
   }
 
   // MARK: Frames
@@ -204,6 +211,7 @@ final class MoonView: UIView {
       }
       angle += speed * dt
     }
+    hue += (far - hue) * min(1, dt * 5)
     flash *= exp(-dt * 3.2)
     let base = MoonView.brightness[presence.state] ?? 0.42
     let wanted = base + (1 - base) * (presence.state == .away ? 0 : flash)
@@ -213,7 +221,7 @@ final class MoonView: UIView {
     if let at = ring { ring = at + dt / 0.9 >= 1 ? nil : at + dt / 0.9 }
     setPace()
     render()
-    if calm, abs(wanted - glow) < 0.004, flash < 0.004, abs(toned - tone) < 0.01, ring == nil { pause() }
+    if calm, abs(wanted - glow) < 0.004, flash < 0.004, abs(toned - tone) < 0.01, abs(far - hue) < 0.002, ring == nil { pause() }
   }
 
   private func render() {
@@ -226,7 +234,7 @@ final class MoonView: UIView {
     pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
     pass.colorAttachments[0].storeAction = .store
     guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-    let look = style.moon
+    let look = style.moon(at: hue)
     func four(_ t: MoonLook.Tint, _ last: Double = 1) -> SIMD4<Float> {
       SIMD4(Float(t.r), Float(t.g), Float(t.b), Float(last))
     }
@@ -237,7 +245,7 @@ final class MoonView: UIView {
     let out = ring.map { 1 - pow(1 - $0, 4) } ?? 0
     var frame = MoonFrame(
       night: four(look.night), shine: four(look.shine), light: four(look.light), limb: four(look.limb),
-      relief: four(look.relief), halo: four(style.halo), tone: four(style.palette.waiting.tint, tone),
+      relief: four(look.relief), halo: four(look.halo), tone: four(style.palette.waiting.tint, tone),
       state: SIMD4(Float(MoonMath.phase(turned)), turned > .pi ? -1 : 1, Float(glow), diameter >= 56 ? 1 : 0),
       shape: SIMD4(presence.figure == .orb ? 1 : 0, Float(MoonView.room), Float(1 / max(radius, 1)), Float(time)),
       ring: SIMD4(Float(1 + 0.7 * out), Float(ring == nil ? 0 : 0.5 * (1 - out)), 0, 0))

@@ -20,33 +20,51 @@ struct MoonFrame {
   var ring: SIMD4<Float>
 }
 
-/// The pipeline all moons share. The shader is compiled from its text when it is
+/// What the glow behind the large moon is told: its colours, the last value of
+/// each being its strength. The vertex function reads `shape` as in MoonFrame.
+struct AuroraFrame {
+  var first: SIMD4<Float>
+  var second: SIMD4<Float>
+  var third: SIMD4<Float>
+  var unused = (SIMD4<Float>.zero, SIMD4<Float>.zero, SIMD4<Float>.zero, SIMD4<Float>.zero, SIMD4<Float>.zero)
+  var shape = SIMD4<Float>(0, 1, 0, 0)
+  var end = SIMD4<Float>.zero
+}
+
+/// The pipelines all moons share. The shader is compiled from its text when it is
 /// first needed: a library file inside a static pod would have to be found again
 /// in the app's bundle, and that goes wrong in every second build setup.
 @MainActor
 enum MoonShader {
+  struct Pipelines {
+    var moon: MTLRenderPipelineState
+    var aurora: MTLRenderPipelineState?
+  }
+
   static let device = MTLCreateSystemDefaultDevice()
   static let queue = device?.makeCommandQueue()
-  private static var pipeline: MTLRenderPipelineState?
-  private static var waiting: [(MTLRenderPipelineState?) -> Void] = []
+  private static var pipelines: Pipelines?
+  private static var waiting: [(Pipelines?) -> Void] = []
   private static var started = false
 
-  static func whenReady(_ use: @escaping (MTLRenderPipelineState?) -> Void) {
-    if let pipeline { return use(pipeline) }
+  static func whenReady(_ use: @escaping (Pipelines?) -> Void) {
+    if let pipelines { return use(pipelines) }
     guard let device else { return use(nil) }
     waiting.append(use)
     guard !started else { return }
     started = true
     device.makeLibrary(source: source, options: nil) { library, _ in
-      let made: MTLRenderPipelineState? = library.flatMap { library in
+      func make(_ point: String) -> MTLRenderPipelineState? {
+        guard let library else { return nil }
         let description = MTLRenderPipelineDescriptor()
         description.vertexFunction = library.makeFunction(name: "moon_corner")
-        description.fragmentFunction = library.makeFunction(name: "moon_point")
+        description.fragmentFunction = library.makeFunction(name: point)
         description.colorAttachments[0].pixelFormat = .bgra8Unorm
         return try? device.makeRenderPipelineState(descriptor: description)
       }
+      let made = make("moon_point").map { Pipelines(moon: $0, aurora: make("aurora_point")) }
       DispatchQueue.main.async {
-        pipeline = made
+        pipelines = made
         started = made != nil
         let all = waiting
         waiting = []
@@ -138,6 +156,28 @@ enum MoonShader {
     // A trace of grain keeps the wide gradients from showing steps.
     ball += (moon_hash(float3(in.position.xy, 1.0)) - 0.5) / 255.0;
     return mix(out, float4(ball, 1), cover);
+  }
+
+  static float veil_at(float2 q, float2 middle, float2 radii) {
+    float d = min(length((q - middle) / radii), 1.0);
+    float t = 1 - d * d;
+    return t * t * t;
+  }
+
+  // `at` goes from -1 to 1 over the picture; the glow is nothing at its edges.
+  fragment float4 aurora_point(Corner in [[stage_in]], constant Frame &f [[buffer(0)]]) {
+    float2 q = in.at;
+    float a = veil_at(q, float2(-0.30, -0.10), float2(0.68, 0.80)) * f.night.a;
+    float b = veil_at(q, float2(0.06, 0.12), float2(0.80, 0.84)) * f.shine.a;
+    float c = veil_at(q, float2(0.34, -0.08), float2(0.64, 0.76)) * f.light.a;
+    float sum = a + b + c;
+    if (sum <= 0) return float4(0);
+    float3 colour = (f.night.rgb * a + f.shine.rgb * b + f.light.rgb * c) / sum;
+    float strength = min(sum, 0.22);
+    float4 out = float4(colour, 1) * strength;
+    // Such a faint light has few steps: grain hides where one ends.
+    out += (moon_hash(float3(in.position.xy, 2.0)) - 0.5) / 255.0;
+    return clamp(out, 0.0, 1.0) * step(0.002, strength);
   }
   """
 }

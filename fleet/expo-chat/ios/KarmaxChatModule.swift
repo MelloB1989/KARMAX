@@ -7,7 +7,7 @@ public class KarmaxChatModule: Module {
 
     View(KarmaxChatView.self) {
       Events(
-        "onSend", "onStop", "onAttach", "onAnswer", "onAction", "onLink", "onDraft", "onOlder", "onRetry"
+        "onSend", "onStop", "onAttach", "onAnswer", "onAction", "onLink", "onDraft", "onOlder", "onRetry", "onChoice"
       )
 
       Prop("rows") { (view: KarmaxChatView, rows: [[String]]) in

@@ -27,11 +27,13 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   let onDraft = EventDispatcher()
   let onOlder = EventDispatcher()
   let onRetry = EventDispatcher()
+  let onChoice = EventDispatcher()
 
   private(set) var style: Style
 
   private let list = ListView()
   private let moon = MoonView()
+  private let aurora = AuroraView()
   private let label = UILabel()
   private let opening = Opening()
   private let veil = Veil()
@@ -81,6 +83,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     list.delegate = self
     list.onArrange = { [weak self] _, _ in self?.placeFigure() }
     addSubview(list)
+    aurora.alpha = 0
+    list.addSubview(aurora)
     list.addSubview(older)
     list.addSubview(label)
     list.addSubview(moon)
@@ -108,6 +112,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     pane.onSend = { [weak self] text in self?.sendWritten(text) }
     pane.onStop = { [weak self] in self?.onStop([:]) }
     pane.onAttach = { [weak self] in self?.onAttach([:]) }
+    pane.onChoice = { [weak self] id, value in self?.onChoice(["id": id, "value": value]) }
     pane.onText = { [weak self] text in self?.note(draft: text) }
     pane.onHeight = { [weak self] in self?.sizePane() }
     below.onTap = { [weak self] in self?.scrollToEnd(animated: true) }
@@ -157,6 +162,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     label.font = style.font(.body)
     label.textColor = style.palette.muted
     older.color = style.palette.muted
+    aurora.apply(style)
     if composerShown != nil { pane.apply(composer, style: style, words: words) }
     greetingShown = nil
     list.rows.forEach { $0.restyle() }
@@ -344,6 +350,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     list.contentSize = CGSize(width: bounds.width, height: height)
     moonGoal = middle
     moonSize = figure
+    aurora.bounds.size = CGSize(width: figure * 4.6, height: figure * 3.8)
+    aurora.center = middle
+    aurora.alpha = 1
     setMoon(at: middle, size: figure)
     moonPlaced = true
     label.alpha = 0
@@ -354,6 +363,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     greetingShown = nil
     UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut]) {
       views.forEach { $0.alpha = 0 }
+      self.aurora.alpha = 0
     } completion: { _ in
       views.forEach {
         $0.removeFromSuperview()

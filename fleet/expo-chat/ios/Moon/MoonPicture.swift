@@ -4,12 +4,36 @@ import Foundation
 /// arithmetic is in MoonShader for the living one; this one makes the still
 /// pictures in chips.
 struct MoonLook: Hashable {
-  struct Tint: Hashable { var r: Double, g: Double, b: Double }
+  struct Tint: Hashable {
+    var r: Double, g: Double, b: Double
+
+    func mixed(_ other: Tint, _ t: Double) -> Tint {
+      Tint(r: r + (other.r - r) * t, g: g + (other.g - g) * t, b: b + (other.b - b) * t)
+    }
+  }
+
+  /// The colours at one point of the way: they mix between two stages, and
+  /// outside of them the nearest one holds.
+  struct Stage: Hashable {
+    var at: Double
+    var shine: Tint, limb: Tint, halo: Tint
+
+    static func at(_ progress: Double, of stages: [Stage]) -> Stage? {
+      guard let after = stages.firstIndex(where: { $0.at >= progress }) else { return stages.last }
+      guard after > 0 else { return stages[0] }
+      let from = stages[after - 1], to = stages[after]
+      let t = to.at > from.at ? (progress - from.at) / (to.at - from.at) : 1
+      return Stage(
+        at: progress, shine: from.shine.mixed(to.shine, t), limb: from.limb.mixed(to.limb, t), halo: from.halo.mixed(to.halo, t))
+    }
+  }
+
   var night = Tint(r: 0.082, g: 0.102, b: 0.149)
   var shine = Tint(r: 0.173, g: 0.212, b: 0.314)
   var light = Tint(r: 0.969, g: 0.976, b: 0.996)
   var limb = Tint(r: 0.749, g: 0.792, b: 0.886)
   var relief = Tint(r: 0.337, g: 0.392, b: 0.541)
+  var halo = Tint(r: 0.969, g: 0.976, b: 0.996)
 }
 
 enum MoonMath {

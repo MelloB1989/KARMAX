@@ -209,7 +209,7 @@ private final class WorkHead: PressControl {
     pressScale = 1
     label.textColor = style.palette.muted
     time.font = style.digits(.small)
-    time.textColor = style.palette.muted
+    time.textColor = style.palette.live
     arrow.contentMode = .center
     arrow.tintColor = style.palette.muted
     arrow.image = UIImage(

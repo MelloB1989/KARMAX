@@ -14,6 +14,8 @@ final class Composer: UIView {
   private let plus = PressControl()
   private let plusSign = UIImageView()
   private let disc = UIView()
+  private let chooser = UIButton(type: .system)
+  private var choices: [Choice] = []
   private var signs: [Face: UIImageView] = [:]
   private var face = Face.send
   private var style: Style?
@@ -26,6 +28,7 @@ final class Composer: UIView {
   var onSend: ((String) -> Void)?
   var onStop: (() -> Void)?
   var onAttach: (() -> Void)?
+  var onChoice: ((String, String) -> Void)?
   var onText: ((String) -> Void)?
   var onHeight: (() -> Void)?
 
@@ -41,6 +44,10 @@ final class Composer: UIView {
     plus.addSubview(plusSign)
     plus.pressScale = 0.88
     plus.onTap = { [weak self] in self?.onAttach?() }
+    glass.content.addSubview(chooser)
+    chooser.showsMenuAsPrimaryAction = true
+    chooser.contentHorizontalAlignment = .leading
+    chooser.titleLabel?.lineBreakMode = .byTruncatingTail
     note.numberOfLines = 0
     note.textAlignment = .center
     counter.textAlignment = .right
@@ -87,6 +94,7 @@ final class Composer: UIView {
       systemName: "arrow.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: min(size, 24), weight: .bold))
     signs[.stop]?.image = UIImage(
       systemName: "stop.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: min(size, 24) * 0.8, weight: .bold))
+    choose(from: Choice.read(composer["choices"]), style: style)
     glass.isHidden = !enabled
     if !enabled, field.isFirstResponder { field.resignFirstResponder() }
     refresh(animated: window != nil)
@@ -100,7 +108,11 @@ final class Composer: UIView {
   private var side: CGFloat { min(style?.space(36) ?? 36, 44) }
   private var room: CGFloat { side + 16 }
   /// Where the text begins.
-  private var left: CGFloat { plus.isHidden ? 20 : 48 }
+  private var left: CGFloat { plus.isHidden || !choices.isEmpty ? 20 : 48 }
+  /// With choices all buttons stand in a row of their own, and the text has the
+  /// whole width.
+  private var textWidth: CGFloat { choices.isEmpty ? room + 4 : 20 }
+  private var row: CGFloat { choices.isEmpty ? 0 : max(side + 16, 48) }
 
   private func noteHeight(_ width: CGFloat) -> CGFloat {
     guard let text = note.text, !text.isEmpty else { return 0 }
@@ -110,7 +122,7 @@ final class Composer: UIView {
   func height(_ width: CGFloat) -> CGFloat {
     let above = noteHeight(width)
     guard enabled else { return max(above, 44) }
-    return above + max(field.wanted(width - left - room - 4) + pad * 2, side + 16)
+    return above + max(field.wanted(width - left - textWidth) + (row > 0 ? pad + row : pad * 2), side + 16)
   }
 
   override func layoutSubviews() {
@@ -120,7 +132,7 @@ final class Composer: UIView {
     guard enabled, let style else { return }
     glass.frame = CGRect(x: 0, y: above, width: bounds.width, height: bounds.height - above)
     glass.round(min(style.radius.field, glass.bounds.height / 2))
-    field.frame = CGRect(x: left, y: pad, width: glass.bounds.width - left - room - 4, height: glass.bounds.height - pad * 2)
+    field.frame = CGRect(x: left, y: pad, width: glass.bounds.width - left - textWidth, height: glass.bounds.height - (row > 0 ? pad + row : pad * 2))
     let touch: CGFloat = max(side + 16, 48)
     button.bounds = CGRect(x: 0, y: 0, width: touch, height: touch)
     button.center = CGPoint(x: glass.bounds.width - 8 - side / 2, y: glass.bounds.height - 8 - side / 2)
@@ -133,7 +145,45 @@ final class Composer: UIView {
     }
     plus.frame = CGRect(x: 0, y: glass.bounds.height - (side + 16), width: 48, height: side + 16)
     plusSign.frame = plus.bounds
-    counter.frame = CGRect(x: glass.bounds.width - 100, y: 8, width: 88, height: style.line(.small))
+    let last = glass.bounds.height - row
+    counter.frame = row > 0
+      ? CGRect(x: glass.bounds.width - room - 96, y: last, width: 88, height: row)
+      : CGRect(x: glass.bounds.width - 100, y: 8, width: 88, height: style.line(.small))
+    chooser.isHidden = row == 0
+    let begin: CGFloat = plus.isHidden ? 20 : 48
+    let most = max(glass.bounds.width - begin - room - (counter.alpha > 0 ? 100 : 4), 44)
+    // As wide as its word, and never narrower than a finger.
+    let word = ceil(chooser.titleLabel?.intrinsicContentSize.width ?? 0)
+    chooser.frame = CGRect(x: begin, y: last, width: min(max(word + 8, 44), most), height: row)
+  }
+
+  // MARK: Choices
+
+  private func choose(from new: [Choice], style: Style) {
+    choices = new
+    let word = Choice.summary(new)
+    UIView.performWithoutAnimation {
+      chooser.titleLabel?.font = style.font(.medium).withSize(style.font(.small).pointSize)
+      chooser.tintColor = style.palette.muted
+      chooser.setTitle(word, for: .normal)
+      chooser.layoutIfNeeded()
+    }
+    chooser.accessibilityLabel = new.map(\.label).joined(separator: ", ")
+    chooser.accessibilityValue = word
+    guard !new.isEmpty else { chooser.menu = nil; return }
+    let groups = new.map { choice in
+      UIMenu(
+        title: choice.label, options: [.displayInline, .singleSelection],
+        children: choice.options.map { option in
+          let action = UIAction(title: option.label, state: option.id == choice.value ? .on : .off) { [weak self] _ in
+            // The tick moves when the host has taken it.
+            if option.id != choice.value { self?.onChoice?(choice.id, option.id) }
+          }
+          action.subtitle = option.note
+          return action
+        })
+    }
+    chooser.menu = UIMenu(title: canStop ? Reader.string(words["nextAnswer"]) : "", children: groups)
   }
 
   // MARK: State
@@ -182,6 +232,7 @@ final class Composer: UIView {
     } else {
       counter.alpha = 0
     }
+    setNeedsLayout()
   }
 
   private func tapped() {
