@@ -285,6 +285,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/chat/sessions/{id}` | tailscale | your own client | one chat session |
 | `POST /v1/chat/sessions` | tailscale | your own client | start Claude Code in a folder, with a first message |
 | `GET /v1/chat/sessions/{id}/messages` | tailscale | your own client | its messages after a cursor; a long poll with `wait` |
+| `GET /v1/chat/sessions/{id}/stream` | tailscale | your own client | it as it goes, `text/event-stream` |
 | `POST /v1/chat/sessions/{id}/messages` | tailscale | your own client | write to it |
 | `DELETE /v1/chat/sessions/{id}` | tailscale | your own client | end it |
 | `GET /v1/files` | full | `fleetctl tui` (Files) | the folder at `path` on fleetd's machine (a file's path: its folder, the file as `focus`), gzipped when big |

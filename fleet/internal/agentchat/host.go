@@ -149,7 +149,7 @@ cat > "$part"
 exec 8> start.lock; flock 8
 [ ! -e "$t.started" ] || { rm -f "$part"; exit 0; }
 mv "$part" "$t.in"
-set -- -p --output-format json --tools "$tools" --allowedTools "$tools" --permission-mode dontAsk --setting-sources "" \
+set -- -p --output-format stream-json --verbose --include-partial-messages --tools "$tools" --allowedTools "$tools" --permission-mode dontAsk --setting-sources "" \
   --strict-mcp-config --disable-slash-commands --session-id "$new" --append-system-prompt-file "$d/brief.md" \
   --settings "{\"permissions\":{\"deny\":[\"Read(//proc/**)\",\"Read(//sys/**)\",\"Read(~/**)\"]},\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"timeout -k 1 20 $d/guard.sh '$d/cwd' '$tools' || exit 2\"}]}]}}"
 [ -z "$model" ] || set -- "$@" --model "$model"
@@ -182,7 +182,27 @@ for k in "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${FLEET_TOKEN:-}" "${FLEET_AGENT_KEY:-}
   if printf '%s\n' "$k" | grep -qF -f - "$d/$t.out" "$d/$t.err" 2>/dev/null; then echo leak; exit 0; fi
 done
 echo "done $(cat "$d/$t.code")"
-if [ -s "$d/$t.out" ]; then head -c "$4" "$d/$t.out"; else head -c 2000 "$d/$t.err"; fi
+# What is said on the way is no result: a turn cut short has its reason in .err.
+if grep -v '^{"type":"\(system\|assistant\|user\|stream_event\|rate_limit_event\)"' "$d/$t.out" > "$d/$t.end" 2>/dev/null; then
+  tail -n 1 "$d/$t.end" | head -c "$4"
+else head -c 2000 "$d/$t.err"; fi
+`
+
+// tailScript says what a turn writes until it is over, or until its stdin
+// ends: that is how fleetd, which cannot end a process in here, takes it back.
+const tailScript = `d="$1/$2/turns"; t="$3"
+[ -e "$d/$t.started" ] || exit 1
+for k in "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${FLEET_TOKEN:-}" "${FLEET_AGENT_KEY:-}" "${FLEET_SANDBOX_KEY:-}" "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" "${ANTHROPIC_API_KEY:-}"; do
+  [ "${#k}" -lt 8 ] || printf '%s\n' "$k"
+done
+echo
+exec 3<&0
+cat <&3 > /dev/null & gone=$!
+tail -n +1 -s 0.1 -f "$d/$t.out" & out=$!
+flock "$d/$t.lock" sh -c 'kill "$@"' sh "$gone" "$out" > /dev/null 2>&1 & over=$!
+wait "$gone"
+kill "$out" "$over" 2>/dev/null
+exit 0
 `
 
 // Whose the folder is says which user's processes and files go: never the agent's.
@@ -196,8 +216,12 @@ rm -rf "$d"
 `
 
 func (h Container) sh(ctx context.Context, stdin io.Reader, script string, args ...string) ([]byte, error) {
+	return h.C.RootIn(ctx, stdin, h.argv(script, args...)...)
+}
+
+func (h Container) argv(script string, args ...string) []string {
 	script = "PATH=" + cmp.Or(h.Path, rootPath) + "; export PATH\n" + script
-	return h.C.RootIn(ctx, stdin, append([]string{"/bin/sh", "-c", script, "sh", cmp.Or(h.Base, chatBase)}, args...)...)
+	return append([]string{"/bin/sh", "-c", script, "sh", cmp.Or(h.Base, chatBase)}, args...)
 }
 
 func (h Container) Prepare(ctx context.Context, chat string, uid int, files io.Reader) error {
@@ -239,7 +263,7 @@ func (h Container) Look(ctx context.Context, chat, turn string) (Seen, error) {
 	return Seen{}, fmt.Errorf("the container said %.80q of a turn", head)
 }
 
-// parseAnswer reads claude -p --output-format json.
+// parseAnswer reads the last line of claude -p --output-format stream-json.
 func parseAnswer(code, out string) Seen {
 	var r struct {
 		Result  string `json:"result"`
@@ -265,6 +289,20 @@ func parseAnswer(code, out string) Seen {
 	s.Busy = !s.Limit && (r.Status == 429 || r.Status >= 500 || strings.Contains(low, "not your usage limit"))
 	s.Err = fmt.Sprintf("claude ended with %s: %s", code, s.Err)
 	return s
+}
+
+// Tail is Tailer's. The keys it begins with are for the check alone.
+func (h Container) Tail(ctx context.Context, chat, turn string, w io.Writer) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stay, leave := io.Pipe()
+	defer leave.Close()
+	defer context.AfterFunc(ctx, func() { leave.Close() })()
+	res, err := h.C.RootStream(ctx, stay, w, h.argv(tailScript, chat, turn)...)
+	if err == nil && res.Exit != 0 {
+		err = fmt.Errorf("following a turn ended with %d: %.200s", res.Exit, res.Stderr)
+	}
+	return err
 }
 
 func (h Container) End(ctx context.Context, chat string) error {

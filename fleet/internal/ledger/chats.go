@@ -154,3 +154,20 @@ func (db *DB) ChatMessages(chat string, after int64, limit int) ([]ChatMessage, 
 	}
 	return out, rows.Err()
 }
+
+// ChatAnswers is how many answers a chat has up to message upto, that one too.
+func (db *DB) ChatAnswers(chat string, upto int64) (n int, err error) {
+	err = db.sql.QueryRow(`SELECT COUNT(*) FROM agent_chat_messages WHERE chat=? AND id<=? AND role='assistant'`, chat, upto).Scan(&n)
+	return n, err
+}
+
+// LastChatMessage is a chat's last message, the zero one when it has none.
+func (db *DB) LastChatMessage(chat string) (m ChatMessage, err error) {
+	var at int64
+	err = db.sql.QueryRow(`SELECT id, role, text, at FROM agent_chat_messages WHERE chat=? ORDER BY id DESC LIMIT 1`, chat).Scan(&m.ID, &m.Role, &m.Text, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChatMessage{}, nil
+	}
+	m.At = time.UnixMilli(at).UTC()
+	return m, err
+}
