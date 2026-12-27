@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
@@ -25,7 +26,10 @@ type agentSetter interface {
 
 // maySet is what c may switch a chat with an agent to, nil for nothing.
 func (a agentChats) maySet(c *Caller, m *agentchat.Manager, x agentchat.Chat) *fleetapi.ChatMay {
-	return nil
+	if m.MaySet == nil || !strings.EqualFold(x.Owner, c.Login) {
+		return nil
+	}
+	return m.MaySet(x, m.Known(x)) // as each turn asks: what is offered is what runs
 }
 
 // settings is what a chat with an agent answers with, as c may see it.

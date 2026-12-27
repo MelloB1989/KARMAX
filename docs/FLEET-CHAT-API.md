@@ -288,6 +288,16 @@ curl -d '{"profile":"helpdesk","subject":"order:17","text":"Where is it?","id":"
 curl -X PATCH -d '{"subject":"order:17"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567
 ```
 
+**Model and effort.** Where the group has `models` for it, the chat's `settings.may` lists what its owner can switch to, and this does, from the next answer on:
+
+```sh
+curl -d '{"model":"opus","effort":"high"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567/settings
+# {"model":{"id":"opus","label":"Opus"},"effort":"high","may":{"models":[{"id":"opus","label":"Opus","efforts":["low","medium","high"]}]}}
+```
+
+One of the two may be left out; a new model keeps the effort if it has it. 400 says in words what cannot be chosen, or that the models are not known yet
+(a moment after the first chat); 403: no right to switch; 409: no agent of the profile may run that model.
+
 | `status` | |
 |---|---|
 | `queued` | a message waits for a free slot; `place` 1 is next among the profile's. Logins take turns, one chat of each |

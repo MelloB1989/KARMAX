@@ -73,7 +73,7 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 
 | `api` | Opens | Limits (**needed**) |
 |---|---|---|
-| `agents.chat` | `GET /v1/chat/profiles`, `/v1/chat/sessions…`: chat with a fleet agent | **`profiles`**, `sessions`: own or all (`own`), `open` (2), `day` (20), `turns` (150), `per_subject` (no limit) |
+| `agents.chat` | `GET /v1/chat/profiles`, `/v1/chat/sessions…`: chat with a fleet agent | **`profiles`**, `sessions`: own or all (`own`), `open` (2), `day` (20), `turns` (150), `per_subject` (no limit), `models` and `efforts` (no switching) |
 | `agents.view` | `GET /v1/status`: each agent's name, state, models, and whether it is busy; never with what | `agents` |
 | `quota.view` | `GET /v1/quota`, of these agents' accounts | `agents` |
 | `tasks.view` | `GET /v1/tasks`, `/v1/tasks/{id}`, `/v1/wait`: one's own. With `tasks: all` the list also has others' tasks, with agent, repo and times, and an id that says nothing | `tasks`: own or all (`own`), `repos` |
@@ -111,6 +111,10 @@ Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with 
       logins: [ada@example.com]
       allow: [{api: agents.chat, profiles: [helpdesk, operations], open: 5, per_subject: 1}]
   ```
+- `models` and `efforts` of `agents.chat` let a person switch their own chat: `models: [opus, sonnet]`, `efforts: [low, medium, high]`. Which
+  models there are, their labels and the efforts of each is Claude Code's word, asked of an agent once an hour while any entry has `models`. The choice
+  stays with the chat on every agent and after a sleep. It is checked at each answer: what the entry no longer gives, the profile's own `model`
+  replaces, and it comes back with the right. An agent whose `models:` in fleet.yaml do not have it is passed over.
 - `tasks.run` picks only sandboxes, whatever `agents` says, unless `trusted: true` is in that entry.
 - **`repos` of `tasks.run` limits what may be named, not what the agent can open.** A task runs any command in its agent's
   container, and reads all that is there, the agent's Claude login too. Give out agents whose subscription you would share.
