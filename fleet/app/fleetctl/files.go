@@ -61,7 +61,7 @@ func (c *client) open(ctx context.Context, method, path string, body io.Reader, 
 		req.Header.Set(k, v)
 	}
 	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		ExpectContinueTimeout: 3 * time.Second}
+		ExpectContinueTimeout: 3 * time.Second, DisableKeepAlives: true}
 	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fleetd unreachable at %s: %w", c.base, err)

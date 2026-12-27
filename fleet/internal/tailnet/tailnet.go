@@ -164,7 +164,7 @@ func (l *Local) endpoint(again bool) (*http.Client, string, string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.hc == nil {
-		l.hc = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: l.dial}}
+		l.hc = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: l.dial, IdleConnTimeout: time.Minute}}
 	}
 	if l.Resolve != nil && (again || !l.resolved) {
 		addr, tok, ok := l.Resolve()
