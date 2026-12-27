@@ -190,7 +190,7 @@ func TestALentSecretIsInOneEnvironment(t *testing.T) {
 	}
 	script(t, bin, "teller", `p=$$; while [ "$p" -gt 1 ]; do
   p=$(sed 's/.*) . //; s/ .*//' "/proc/$p/stat"); [ "$p" -gt 1 ] || break
-  tr '\0' '\n' < "/proc/$p/environ" > "`+seen+`/above.$p" 2>/dev/null
+  tr '\0' '\n' 2>/dev/null < "/proc/$p/environ" > "`+seen+`/above.$p"
 done
 printf '%s|%s|%s|' "$ONE" "$TWO" "$(pwd)"; [ "$(pwd)" = "$HOME" ] && cat; echo "${n-}${v-}${all-}"`+"\n")
 	if err := h.Prepare(t.Context(), "agent-1", 200001, laid(t, "sum")); err != nil {
