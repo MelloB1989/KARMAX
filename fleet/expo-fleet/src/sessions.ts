@@ -20,6 +20,11 @@ const sessionSchema = z.object({
   /** Absent from a fleet that does not know kinds yet. */
   kind: z.enum(['lead', 'desk', 'chat', 'agent']).optional().catch(undefined),
   project: text,
+  /** The desk's own workspace it is in. Absent for an agent's chat, and from an older fleet. */
+  workspace: z
+    .object({ id: z.string(), name: z.string(), order: z.number().catch(0) })
+    .optional()
+    .catch(undefined),
   created: time,
   last: z.object({ role: text, text: z.string(), time }).optional().catch(undefined),
   /** It asks something, and goes on only with an answer. */
@@ -39,9 +44,9 @@ export const sessionsSchema = z.union([
 
 const lastTime = (session: Session) => Date.parse(session.last?.time ?? session.created ?? '') || 0;
 
-const byAsking = (a: Session, b: Session) => Number(b.question) - Number(a.question);
-const byTime = (a: Session, b: Session) => lastTime(b) - lastTime(a);
-const isLead = (session: Session) => session.kind === 'lead';
+export const byAsking = (a: Session, b: Session) => Number(b.question) - Number(a.question);
+export const byTime = (a: Session, b: Session) => lastTime(b) - lastTime(a);
+export const isLead = (session: Session) => session.kind === 'lead';
 
 /** The lead sessions, the one that asks first, then the one that spoke last. */
 export const leadsOf = (sessions: readonly Session[]): Session[] =>

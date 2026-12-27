@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Pressable, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { useFleetTheme } from '../theme';
@@ -14,6 +15,8 @@ export function Line({
   label,
   onPress,
   act,
+  mark,
+  still = false,
   testID,
 }: {
   name: string;
@@ -29,6 +32,10 @@ export function Line({
   onPress?: () => void;
   /** What a swipe does here, for whoever cannot swipe. */
   act?: { label: string; run: () => void };
+  /** Draws a text with the words that were searched for marked. */
+  mark?: (text: string) => ReactNode;
+  /** In a virtualized list, where a row is used again for another thing: nothing rolls in. */
+  still?: boolean;
   testID?: string;
 }) {
   const theme = useFleetTheme();
@@ -62,14 +69,14 @@ export function Line({
           maxFontSizeMultiplier={TEXT_SCALE}
           style={{ color: theme.text, fontFamily: theme.medium, fontSize: 16, lineHeight: 24 }}
         >
-          {name}
+          {mark ? mark(name) : name}
         </Text>
         {about ? (
           // A new line of what it does rolls in under the name.
           <Animated.Text
             maxFontSizeMultiplier={TEXT_SCALE}
-            key={about}
-            entering={FadeInDown.duration(240)}
+            key={still ? 'about' : about}
+            entering={still ? undefined : FadeInDown.duration(240)}
             numberOfLines={stacked ? 4 : 2}
             style={{
               color: loud && color ? color : theme.secondary,
@@ -78,7 +85,7 @@ export function Line({
               lineHeight: 22,
             }}
           >
-            {about}
+            {mark ? mark(about) : about}
           </Animated.Text>
         ) : null}
         {note ? (
@@ -91,7 +98,7 @@ export function Line({
               lineHeight: 20,
             }}
           >
-            {note}
+            {mark ? mark(note) : note}
           </Text>
         ) : null}
       </View>

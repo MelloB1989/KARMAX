@@ -167,10 +167,10 @@ export function createFleet({
     const words = [...text.trim().replace(/\s+/g, ' ')];
     return words.length > 160 ? `${words.slice(0, 159).join('')}…` : words.join('');
   };
-  const listed = ({ id, title, kind, project, profile, dir, status, created, owner, question, messages, can, subject, settings }) => {
+  const listed = ({ id, title, kind, project, workspace, profile, dir, status, created, owner, question, messages, can, subject, settings }) => {
     const last = messages.findLast(({ role }) => role !== 'tool');
     return {
-      id, title, kind, project, profile, dir, status, created, owner, subject,
+      id, title, kind, project, workspace, profile, dir, status, created, owner, subject,
       ...(settings ? { settings: settingsOf({ settings }) } : {}),
       ...(question ? { question: true } : {}),
       ...(last ? { last: { role: last.role, text: lastWords(last.text), time: last.time } } : {}),
