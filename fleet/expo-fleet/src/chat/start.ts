@@ -39,13 +39,35 @@ export async function startChat(
   }
 }
 
-/** The one chat on a subject, if there is one. */
-export async function chatOn(ask: Ask, subject: string, signal?: AbortSignal): Promise<FleetSession | undefined> {
-  const response = await ask(`/v1/chat/sessions?subject=${encodeURIComponent(subject)}`, { signal });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const { sessions } = (await response.json()) as { sessions: FleetSession[] };
+/**
+ * One's own chat with a profile on a subject, or on none yet (`none`). Whoever looks
+ * after the fleet is given other people's too, so the owner is compared.
+ */
+export async function ownChat(
+  ask: Ask,
+  about: { profile: string; subject: string | 'none' },
+  signal?: AbortSignal,
+): Promise<FleetSession | undefined> {
+  const read = async <T>(path: string): Promise<T> => {
+    const response = await ask(path, { signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return (await response.json()) as T;
+  };
+  const [{ sessions }, { name }] = await Promise.all([
+    read<{ sessions: FleetSession[] }>(
+      `/v1/chat/sessions?subject=${encodeURIComponent(about.subject)}`,
+    ),
+    read<{ name: string }>('/v1/whoami'),
+  ]);
   // An older server does not filter.
-  return sessions.find((session) => session.subject === subject);
+  const subject = about.subject === 'none' ? undefined : about.subject;
+  return sessions.find(
+    (session) =>
+      session.owner === name &&
+      session.profile === about.profile &&
+      (session.subject || undefined) === subject &&
+      session.status !== 'ended',
+  );
 }
 
 /** Gives a chat without a subject its own. */

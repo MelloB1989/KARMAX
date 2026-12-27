@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import { createFleet } from '../../../expo-chat/demo/server.mjs';
 import { ItemMaker, readable } from './items';
 import { ChatLine } from './line';
-import { chatOn, giveSubject, startChat } from './start';
+import { giveSubject, ownChat, startChat } from './start';
 import type { Ask, ChatState, Entry } from './types';
 import { EventReader } from './sse';
 
@@ -164,7 +164,7 @@ test('refusals say why, and keep what was written', async () => {
 
 test('one chat on a subject: a start finds it, and the first message is there once', async () => {
   const about = { profile: 'helper', subject: 'plan:9' };
-  assert.equal(await chatOn(ask, 'plan:9'), undefined);
+  assert.equal(await ownChat(ask, about), undefined);
   const first = await startChat(ask, { ...about, id: 'client-id-0010', text: 'Begin' });
   assert.ok(first.ok);
   const said: Entry = { id: 'client-id-0010', role: 'user', text: 'Begin', at: 1, done: true, sent: 'sending' };
@@ -176,7 +176,7 @@ test('one chat on a subject: a start finds it, and the first message is there on
   const again = await startChat(ask, { ...about, id: 'client-id-0011', text: 'Go on' });
   assert.ok(again.ok && again.session.existing);
   assert.equal(again.session.id, first.session.id);
-  assert.equal((await chatOn(ask, 'plan:9'))?.id, first.session.id);
+  assert.equal((await ownChat(ask, about))?.id, first.session.id);
   const more = open(first.session.id, true, [{ ...said, id: 'client-id-0011', text: 'Go on' }]);
   const all = await more.until('the second answer', settled(2));
   assert.deepEqual(all.entries.filter(({ role }) => role !== 'tool').map(({ role }) => role), ['user', 'assistant', 'user', 'assistant']);
@@ -184,7 +184,13 @@ test('one chat on a subject: a start finds it, and the first message is there on
 
   const free = await startChat(ask, { profile: 'helper', id: 'client-id-0012', text: 'Something new' });
   assert.ok(free.ok);
+  // Somebody else's, which an admin is shown, is not one's own.
+  const others = fleet.sessions.get(free.session.id);
+  others.owner = 'bob@example.com';
+  assert.equal(await ownChat(ask, { ...about, subject: 'none' }), undefined);
+  others.owner = 'ada@example.com';
   assert.equal((await giveSubject(ask, free.session.id, 'plan:9')).ok, false);
+  assert.equal((await ownChat(ask, { ...about, subject: 'none' }))?.id, free.session.id);
   assert.ok((await giveSubject(ask, free.session.id, 'plan:10')).ok);
 });
 
