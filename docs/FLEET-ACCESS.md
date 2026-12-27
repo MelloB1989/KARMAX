@@ -73,7 +73,7 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 
 | `api` | Opens | Limits (**needed**) |
 |---|---|---|
-| `agents.chat` | `GET /v1/chat/profiles`, `/v1/chat/sessions…`: chat with a fleet agent | **`profiles`**, `sessions`: own or all (`own`), `open` (2), `day` (20), `turns` (150) |
+| `agents.chat` | `GET /v1/chat/profiles`, `/v1/chat/sessions…`: chat with a fleet agent | **`profiles`**, `sessions`: own or all (`own`), `open` (2), `day` (20), `turns` (150), `per_subject` (no limit) |
 | `agents.view` | `GET /v1/status`: each agent's name, state, models, and whether it is busy; never with what | `agents` |
 | `quota.view` | `GET /v1/quota`, of these agents' accounts | `agents` |
 | `tasks.view` | `GET /v1/tasks`, `/v1/tasks/{id}`, `/v1/wait`: one's own. With `tasks: all` the list also has others' tasks, with agent, repo and times, and an id that says nothing | `tasks`: own or all (`own`), `repos` |
@@ -97,6 +97,20 @@ Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with 
   and each entry counts its own `open`, `day` and `turns`.
 - `open` and `day` count a login's chats (or tasks), at once and started in 24 hours; `turns` counts the answers a login gets in
   24 hours, over all its chats. Who has had them all is told so, with the time until the next. Admins have no `turns`.
+- `per_subject` of `agents.chat` is how many chats a person may have on one `subject` that are not ended; a sleeping one counts.
+  The subject is the app's own key ([FLEET-CHAT-API.md](FLEET-CHAT-API.md#chat-with-a-fleet-agent)); a chat without one counts as `none`. With 1,
+  a second start goes on in the chat that is there. Of several entries the most generous counts. An admin has the `per_subject` of the
+  entries that name them. Several sessions side by side are for the desk (`desk.create`), not for these chats.
+
+  ```yaml
+  groups:
+    customers:
+      domain: example.com
+      allow: [{api: agents.chat, profiles: [helpdesk], per_subject: 1}]
+    operators:
+      logins: [ada@example.com]
+      allow: [{api: agents.chat, profiles: [helpdesk, operations], open: 5, per_subject: 1}]
+  ```
 - `tasks.run` picks only sandboxes, whatever `agents` says, unless `trusted: true` is in that entry.
 - **`repos` of `tasks.run` limits what may be named, not what the agent can open.** A task runs any command in its agent's
   container, and reads all that is there, the agent's Claude login too. Give out agents whose subscription you would share.

@@ -52,7 +52,9 @@ const (
 	Open     = "open"     // how many at once, per login
 	Day      = "day"      // how many new ones in 24 hours, per login
 	TurnsDay = "turns"    // how many answers of an agent in 24 hours, per login
-	Trusted  = "trusted"  // true: the agents need not be sandboxes
+	// PerSubject is how many chats on one subject that are not ended, per login; not set, no limit.
+	PerSubject = "per_subject"
+	Trusted    = "trusted" // true: the agents need not be sandboxes
 )
 
 // Defaults of an entry's counts.
@@ -97,8 +99,8 @@ var Table = []API{
 	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: []string{"POST " + chatMsgs, "POST " + chatAnsw}},
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
-		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs},
-		Limits: []string{Profiles, Sessions, Open, Day, TurnsDay}, Needs: []string{Profiles}},
+		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs},
+		Limits: []string{Profiles, Sessions, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
 	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
 		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},
 	{Name: QuotaView, About: "the quota of the agents' accounts", Routes: []string{"GET /v1/quota"}, Limits: []string{Agents}},
@@ -247,6 +249,8 @@ type Rule struct {
 	Day      int      `yaml:"day,omitempty"`
 	Turns    int      `yaml:"turns,omitempty"`
 	Trusted  bool     `yaml:"trusted,omitempty"`
+	// PerSubject has no default: 0 is no limit.
+	PerSubject int `yaml:"per_subject,omitempty"`
 
 	Line int `yaml:"-"` // in customize.yaml
 }
@@ -350,6 +354,10 @@ func (r Rule) Limited() string {
 			out = append(out, l+": "+strconv.Itoa(r.MaxDay()))
 		case TurnsDay:
 			out = append(out, l+": "+strconv.Itoa(r.MaxTurns()))
+		case PerSubject:
+			if r.PerSubject > 0 {
+				out = append(out, l+": "+strconv.Itoa(r.PerSubject))
+			}
 		case Trusted:
 			if r.Trusted {
 				out = append(out, "trusted: true")
@@ -435,6 +443,10 @@ func (r Rule) Check(set []string) (errs []error) {
 		case TurnsDay:
 			if r.Turns < 1 {
 				bad("turns: want 1 or more")
+			}
+		case PerSubject:
+			if r.PerSubject < 1 {
+				bad("per_subject: want 1 or more; without it there is no limit")
 			}
 		case Trusted:
 		default:

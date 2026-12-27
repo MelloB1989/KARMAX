@@ -105,6 +105,8 @@ curl $F/v1/chat/sessions
 
 Each also has `kind` (`lead`, `desk`, `chat`, `agent`), `project` (a lead's), `last` (`role`, `text` of at most 160
 characters, `time`), `question` when it asks one (see **Answer**; a permission dialog is none), and `can`: what you may do now, of `send`, `answer`, `end`.
+`settings`, once known, is what it answers with: `model` (`id`, `label`), `effort` (`low`, `medium`, `high`, `xhigh`, `max`) and, for
+whoever may switch, `may` (`models`, each `id`, `label`, `efforts`). The older `model` beside it is the one asked for at the start.
 
 `status` is `starting`, `working`, `idle`, `asking` (a dialog waits: a question, see **Answer**, or one for a person at its terminal) or `ended` (Claude Code
 is gone; delete it). The id stays the same over a restart of fleetd or of the machine.
@@ -202,6 +204,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 | `tool` | `{id, tool, text, state}`: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
 | `status` | `{status, since?, why?, place?}`, at the start and when it changes |
 | `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over |
+| `settings` | `{model: {id, label}, effort, may}`, at the start and when it changes, for whoever may switch them only |
 | `ping` | `{}`, every 15 s |
 
 - After a cut send the last event's `id` as `Last-Event-ID` (a browser does) or `after`: nothing is lost or comes twice.
@@ -258,6 +261,17 @@ curl $F/v1/chat/profiles
 curl -d '{"profile":"helpdesk","title":"Prices","text":"Where are prices rounded?","id":"3f0c9a52-start"}' $F/v1/chat/sessions
 # {"id":"agent-0123456789abcdef01234567","title":"Prices","profile":"helpdesk","status":"queued","place":1,
 #  "created":"2026-01-02T03:04:05Z","owner":"ada@example.com"}
+```
+
+**Subject.** `subject` at the start is the app's own key for what the chat is about: `[a-z0-9]` first, then also `._:/-`, at most 80.
+It is in the list and the single chat; `?subject=order:17` lists the chats on one, `?subject=none` those without. Where the group has
+[`per_subject: 1`](FLEET-ACCESS.md), a start on a subject that has a chat answers with that chat, `"existing": true`, and says its `text` there;
+the title is not changed. With a higher number, one too many is a 409 that names the chats there are. A chat without a subject can be given one by its owner,
+once, where the count allows it; else 409.
+
+```sh
+curl -d '{"profile":"helpdesk","subject":"order:17","text":"Where is it?","id":"3f0c9a52-again"}' $F/v1/chat/sessions
+curl -X PATCH -d '{"subject":"order:17"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567
 ```
 
 | `status` | |

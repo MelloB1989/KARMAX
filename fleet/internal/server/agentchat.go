@@ -100,7 +100,7 @@ func (a agentChats) may(c *Caller, m *agentchat.Manager, x agentchat.Chat) bool 
 }
 
 func (a agentChats) view(m *agentchat.Manager, x agentchat.Chat) fleetapi.ChatSession {
-	s := fleetapi.ChatSession{ID: x.ID, Title: x.Title, Profile: x.Profile, Created: x.Created, Owner: x.Owner}
+	s := fleetapi.ChatSession{ID: x.ID, Title: x.Title, Profile: x.Profile, Subject: x.Subject, Created: x.Created, Owner: x.Owner}
 	s.Status, s.Place, s.Why = m.Status(x.ID)
 	return s
 }
@@ -148,6 +148,9 @@ func (a agentChats) serve(w http.ResponseWriter, r *http.Request, _ chatRights) 
 		return v, true, agentErr(err)
 	case id != "":
 		return nil, false, nil
+	case r.Method == http.MethodGet && r.URL.Query().Has("subject"): // of this kind alone
+		v, err = a.withSubject(r, m)
+		return v, true, err
 	case r.Method == http.MethodGet: // both kinds in one list
 		if len(rights) == 0 {
 			return nil, false, nil
@@ -163,7 +166,7 @@ func (a agentChats) serve(w http.ResponseWriter, r *http.Request, _ chatRights) 
 		}
 		for _, x := range m.All() {
 			if a.may(c, m, x) {
-				out.Sessions = append(out.Sessions, a.kind(m, a.view(m, x)))
+				out.Sessions = append(out.Sessions, a.kind(c, m, x))
 			}
 		}
 		return out, true, nil
@@ -187,6 +190,9 @@ func (a agentChats) serve(w http.ResponseWriter, r *http.Request, _ chatRights) 
 		return nil, true, err
 	}
 	if in.Profile == "" {
+		if in.Subject != "" {
+			return nil, true, badRequest{errors.New("only a chat with a profile has a subject")}
+		}
 		r.Body = io.NopCloser(&raw)
 		return nil, false, nil
 	}
@@ -227,6 +233,11 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 	case len(in.Title) > 200 || strings.ContainsFunc(in.Title, func(r rune) bool { return !unicode.IsPrint(r) }):
 		return nil, badRequest{errors.New("title: at most 200 bytes of one line")}
 	}
+	if in.Subject != "" {
+		if err := agentchat.CheckSubject(in.Subject); err != nil {
+			return nil, badRequest{err}
+		}
+	}
 	if err := chatText(in.Text); err != nil {
 		return nil, err
 	}
@@ -238,17 +249,18 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 		return nil, err
 	}
 	who, _ := r.Context().Value(whoKey{}).(tailnet.Who)
-	x := agentchat.Chat{Profile: in.Profile, Title: in.Title, Owner: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin)}
+	x := agentchat.Chat{Profile: in.Profile, Title: in.Title, Subject: in.Subject, Owner: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin)}
 	if x.Title == "" {
 		x.Title = in.Profile
 	}
 	// Each entry is asked on its own: its counts are over its own profiles.
-	x, err = m.Create(x, in.Text, in.ID, time.Now(), func(open, day []agentchat.Chat) error {
+	x, err = m.Create(x, in.Text, in.ID, time.Now(), func(held, day []agentchat.Chat) error {
+		open, ps := awake(held), a.starts(c, m, in.Profile)
+		if t := taken(ps, in.Profile, x.About(), held); t != nil {
+			return t
+		}
 		var why error = c.refuses(allow.AgentsChat, fmt.Sprintf("profile %q is not one of theirs", in.Profile))
-		for _, p := range a.rights(c, m) {
-			if !slices.Contains(p.names, in.Profile) {
-				continue
-			}
+		for _, p := range ps {
 			of := func(l []agentchat.Chat) (n int) {
 				for _, x := range l {
 					if slices.Contains(p.names, x.Profile) {
@@ -258,6 +270,7 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 				return n
 			}
 			switch {
+			case p.full(x.About(), held): // another entry has room on the subject, and must have the rest too
 			case of(open) >= p.MaxOpen():
 				why = tooMany{fmt.Errorf("%s has %d chats open, the most there may be: end one first", c.Login, of(open))}
 			case of(day) >= p.MaxDay():
@@ -276,8 +289,14 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 	if err != nil {
 		return nil, err
 	}
-	chatLog("chat: %q started %s with profile %s", c.Login, x.ID, x.Profile)
-	return a.view(m, x), nil
+	did := "started"
+	if x.Existing {
+		did = "went on, by a start, in"
+	}
+	chatLog("chat: %q %s %s with profile %s", c.Login, did, x.ID, x.Profile)
+	s := a.view(m, x)
+	s.Existing = x.Existing
+	return s, nil
 }
 
 var plainAsk = regexp.MustCompile(`^[a-z0-9-]{8,64}$`)
@@ -293,7 +312,7 @@ func askID(id string) error {
 func agentErr(err error) error {
 	many := agentchat.ErrTooMany{}
 	switch {
-	case errors.Is(err, agentchat.ErrEnded), errors.Is(err, agentchat.ErrOtherAsk):
+	case errors.Is(err, agentchat.ErrEnded), errors.Is(err, agentchat.ErrOtherAsk), errors.Is(err, agentchat.ErrSubject), errors.As(err, new(*agentchat.TakenError)):
 		return conflict{err}
 	case errors.As(err, &many):
 		return tooMany{many}
@@ -318,10 +337,12 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 		}
 		chatLog("chat: %q ended %s", c.Login, x.ID)
 		return map[string]bool{"ok": true}, nil
+	case r.Method == http.MethodPatch:
+		return a.setSubject(w, r, m, x)
 	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatStream):
 		return a.stream(w, r, m, c, x)
 	case !messages:
-		return a.kind(m, a.view(m, x)), nil
+		return a.kind(c, m, x), nil
 	case r.Method == http.MethodGet:
 		leave, err := agentReads.enter(c.Login, "reads")
 		if err != nil {
