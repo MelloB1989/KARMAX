@@ -3,18 +3,24 @@ import { useBundledFonts } from './fonts';
 import { Linking, StatusBar, StyleSheet, useColorScheme, View } from 'react-native';
 import {
   AgentChat,
-  defaultTheme,
+  mergeTheme,
+  themes,
   type AgentChatRef,
+  type Choice,
   type Item,
   type LinkResolver,
   type Presence,
   type ThemeInput,
+  type ThemeName,
 } from '@karmax/expo-chat';
 import { ANSWER, asked, card, long, opening, question, steps } from './script';
 
 /**
  * Plays a made-up conversation by itself, once. `?scene=` (or agentchat://?scene=)
- * shows one state instead: empty, long, away.
+ * shows one state instead: empty, long, away, keyboard (the field is open, a text is in
+ * it, and a message goes up), choices (the field has its lower row), question or card
+ * (it comes after two seconds, and waits for a finger), colours (500 items, and every
+ * two seconds another set of colours: scroll, and nothing may move).
  */
 export default function App() {
   const ready = useBundledFonts();
@@ -22,7 +28,13 @@ export default function App() {
   const [scene, setScene] = useState<string>();
   const [items, setItems] = useState<Item[]>([]);
   const [state, setState] = useState<Presence['state']>('idle');
-  const dark = useColorScheme() !== 'light';
+  const [choices, setChoices] = useState(CHOICES);
+  const [look, setLook] = useState(0);
+  const theme = LOOKS[look % LOOKS.length]!;
+  const system = useColorScheme() !== 'light';
+  const dark = theme.scheme ? theme.scheme === 'dark' : system;
+  // The answer that is being written, and what there is of it.
+  const running = useRef({ n: 0, text: '' });
 
   useEffect(() => {
     void Linking.getInitialURL().then((url) =>
@@ -41,11 +53,14 @@ export default function App() {
   );
 
   const answer = useCallback(
-    async (n: number, alive: () => boolean) => {
+    async (n: number, wanted: () => boolean) => {
+      running.current = { n, text: '' };
+      const alive = () => wanted() && running.current.n === n;
       setState('thinking');
       const since = Date.now();
       for (let i = 0; i <= steps.length && alive(); i++) {
         await wait(i === 0 ? 700 : 1500);
+        if (!alive()) return;
         put({
           kind: 'work',
           id: `w${n}`,
@@ -63,6 +78,7 @@ export default function App() {
       for (const piece of ANSWER.match(/\S+\s*/g) ?? []) {
         await wait(piece.endsWith('\n\n') ? 160 : 26 + ((piece.length * 13) % 40));
         if (!alive()) return;
+        running.current.text += piece;
         chat.current?.append(`a${n}`, piece);
       }
       put({ kind: 'answer', id: `a${n}`, text: ANSWER, done: true, at: Date.now() });
@@ -77,10 +93,41 @@ export default function App() {
     const alive = () => on;
     if (scene === 'empty') return;
     if (scene === 'long') return setItems(long);
+    if (scene === 'colours') {
+      setItems(long);
+      const next = setInterval(() => setLook((now) => now + 1), 2000);
+      return () => clearInterval(next);
+    }
     setItems(opening);
     if (scene === 'away') {
       put({ kind: 'notice', id: 'n1', text: 'The line is cut. What you write is kept.', tone: 'broken', action: { id: 'again', label: 'Try again' } });
       return setState('away');
+    }
+    if (scene === 'choices') return;
+    if (scene === 'question' || scene === 'card') {
+      void wait(2000).then(() => {
+        if (!on) return;
+        put(scene === 'card' ? card : question);
+        setState(scene === 'card' ? 'idle' : 'asking');
+      });
+      return () => {
+        on = false;
+      };
+    }
+    if (scene === 'keyboard') {
+      void (async () => {
+        await wait(1500);
+        if (!on) return;
+        chat.current?.focus();
+        await wait(1500);
+        if (!on) return;
+        put({ kind: 'mine', id: 'm2', text: asked, at: Date.now(), state: 'sent' });
+        await wait(1500);
+        if (on) chat.current?.setDraft('And what would you do next?');
+      })();
+      return () => {
+        on = false;
+      };
     }
     void (async () => {
       await wait(1500);
@@ -107,12 +154,12 @@ export default function App() {
 
   if (!ready || !scene) return null;
   return (
-    <View style={[styles.all, { backgroundColor: (dark ? defaultTheme.dark : defaultTheme.light).background }]}>
+    <View style={[styles.all, { backgroundColor: mergeTheme(theme)[dark ? 'dark' : 'light'].background }]}>
       <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
       <AgentChat
         ref={chat}
         items={items}
-        theme={THEME}
+        theme={theme}
         presence={{ state, figure: 'moon', progress: 0.62, ...(state === 'thinking' ? { label: 'Thinking' } : {}) }}
         greeting="What about the import?"
         starters={[
@@ -120,13 +167,36 @@ export default function App() {
           { text: 'Which files are wrong?' },
           { text: 'What would you do next?' },
         ]}
-        composer={{ placeholder: 'Ask about this', enabled: true, canStop: state === 'thinking' || state === 'writing' }}
+        composer={{
+          placeholder: 'Ask about this',
+          enabled: true,
+          canStop: state === 'thinking' || state === 'writing',
+          ...(scene === 'choices' ? { choices, canAttach: true } : {}),
+        }}
+        onChoice={({ id, value }) =>
+          setChoices((now) => now.map((choice) => (choice.id === id ? { ...choice, value } : choice)))
+        }
         insets={{ top: 60, bottom: 24 }}
         resolveLink={resolveLink}
         onSend={({ id, text }) => {
           put({ kind: 'mine', id, text, at: Date.now(), state: 'sent' });
           void answer(Date.now(), () => true);
         }}
+        onStop={() => {
+          const { text } = running.current;
+          running.current = { n: 0, text: '' };
+          setItems((now) =>
+            now.map((item) =>
+              item.kind === 'answer' && !item.done
+                ? { ...item, text, done: true }
+                : item.kind === 'work' && item.seconds === undefined
+                  ? { ...item, seconds: 1 }
+                  : item,
+            ),
+          );
+          setState('idle');
+        }}
+        onAttach={() => put({ kind: 'notice', id: 'attach', text: 'Here one would choose a file.', tone: 'plain' } as Item)}
         onAnswer={({ answers }) => {
           put({ ...question, answered: answers } as Item);
           setState('idle');
@@ -141,6 +211,28 @@ export default function App() {
   );
 }
 
+const CHOICES: Choice[] = [
+  {
+    id: 'mind',
+    label: 'Who answers',
+    value: 'quick',
+    options: [
+      { id: 'quick', label: 'Quick', note: 'For most questions' },
+      { id: 'deep', label: 'Deep', note: 'Takes its time' },
+    ],
+  },
+  {
+    id: 'effort',
+    label: 'How hard it thinks',
+    value: 'normal',
+    options: [
+      { id: 'low', label: 'Low' },
+      { id: 'normal', label: 'Normal' },
+      { id: 'high', label: 'High' },
+    ],
+  },
+];
+
 const THEME: ThemeInput = {
   font: {
     regular: 'Geist-Regular',
@@ -151,6 +243,14 @@ const THEME: ThemeInput = {
     mono: 'GeistMono-Regular',
   },
 };
+
+/** What `?scene=colours` goes through; the first is the example's own. */
+const LOOKS: ThemeInput[] = [
+  THEME,
+  ...(['dusk', 'ember', 'aurora'] as ThemeName[]).map((name) => ({ ...THEME, ...themes[name].theme })),
+  { ...THEME, scheme: 'light' },
+  { ...THEME, scheme: 'dark' },
+];
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
