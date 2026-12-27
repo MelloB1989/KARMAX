@@ -7,7 +7,7 @@ public class KarmaxChatModule: Module {
 
     View(KarmaxChatView.self) {
       Events(
-        "onSend", "onStop", "onAttach", "onAnswer", "onAction", "onLink", "onDraft", "onOlder", "onRetry"
+        "onSend", "onStop", "onAttach", "onAnswer", "onAction", "onLink", "onDraft", "onOlder", "onRetry", "onChoice"
       )
 
       Prop("rows") { (view: KarmaxChatView, rows: [[String]]) in
@@ -19,7 +19,7 @@ public class KarmaxChatModule: Module {
       Prop("theme") { (view: KarmaxChatView, value: [String: Any]) in
         view.theme = value
       }
-      Prop("words") { (view: KarmaxChatView, value: [String: String]) in
+      Prop("words") { (view: KarmaxChatView, value: [String: Any]) in
         view.words = value
       }
       Prop("composer") { (view: KarmaxChatView, value: [String: Any]) in
@@ -43,19 +43,20 @@ public class KarmaxChatModule: Module {
         view.update()
       }
 
+      // On the main queue, said out loud: the default is a queue of the module.
       AsyncFunction("patch") {
         (view: KarmaxChatView, id: String, from: Int, blocks: String, done: Bool) in
-        view.patch(id: id, from: from, blocks: blocks, done: done)
-      }
+        MainActor.assumeIsolated { view.patch(id: id, from: from, blocks: blocks, done: done) }
+      }.runOnQueue(.main)
       AsyncFunction("scrollToEnd") { (view: KarmaxChatView, animated: Bool) in
-        view.scrollToEnd(animated: animated)
-      }
+        MainActor.assumeIsolated { view.scrollToEnd(animated: animated) }
+      }.runOnQueue(.main)
       AsyncFunction("focus") { (view: KarmaxChatView) in
-        view.focusField()
-      }
+        MainActor.assumeIsolated { view.focusField() }
+      }.runOnQueue(.main)
       AsyncFunction("setDraft") { (view: KarmaxChatView, text: String) in
-        view.setDraft(text)
-      }
+        MainActor.assumeIsolated { view.setDraft(text) }
+      }.runOnQueue(.main)
     }
   }
 }

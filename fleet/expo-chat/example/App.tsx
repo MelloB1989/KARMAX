@@ -5,6 +5,7 @@ import {
   AgentChat,
   defaultTheme,
   type AgentChatRef,
+  type Choice,
   type Item,
   type LinkResolver,
   type Presence,
@@ -14,7 +15,9 @@ import { ANSWER, asked, card, long, opening, question, steps } from './script';
 
 /**
  * Plays a made-up conversation by itself, once. `?scene=` (or agentchat://?scene=)
- * shows one state instead: empty, long, away.
+ * shows one state instead: empty, long, away, keyboard (the field is open, a text is in
+ * it, and a message goes up), choices (the field has its lower row), question or card
+ * (it comes after two seconds, and waits for a finger).
  */
 export default function App() {
   const ready = useBundledFonts();
@@ -22,6 +25,7 @@ export default function App() {
   const [scene, setScene] = useState<string>();
   const [items, setItems] = useState<Item[]>([]);
   const [state, setState] = useState<Presence['state']>('idle');
+  const [choices, setChoices] = useState(CHOICES);
   const dark = useColorScheme() !== 'light';
 
   useEffect(() => {
@@ -82,6 +86,32 @@ export default function App() {
       put({ kind: 'notice', id: 'n1', text: 'The line is cut. What you write is kept.', tone: 'broken', action: { id: 'again', label: 'Try again' } });
       return setState('away');
     }
+    if (scene === 'choices') return;
+    if (scene === 'question' || scene === 'card') {
+      void wait(2000).then(() => {
+        if (!on) return;
+        put(scene === 'card' ? card : question);
+        setState(scene === 'card' ? 'idle' : 'asking');
+      });
+      return () => {
+        on = false;
+      };
+    }
+    if (scene === 'keyboard') {
+      void (async () => {
+        await wait(1500);
+        if (!on) return;
+        chat.current?.focus();
+        await wait(1500);
+        if (!on) return;
+        put({ kind: 'mine', id: 'm2', text: asked, at: Date.now(), state: 'sent' });
+        await wait(1500);
+        if (on) chat.current?.setDraft('And what would you do next?');
+      })();
+      return () => {
+        on = false;
+      };
+    }
     void (async () => {
       await wait(1500);
       if (!on) return;
@@ -119,7 +149,15 @@ export default function App() {
           { text: 'Which files are wrong?' },
           { text: 'What would you do next?' },
         ]}
-        composer={{ placeholder: 'Ask about this', enabled: true, canStop: state === 'thinking' || state === 'writing' }}
+        composer={{
+          placeholder: 'Ask about this',
+          enabled: true,
+          canStop: state === 'thinking' || state === 'writing',
+          ...(scene === 'choices' ? { choices } : {}),
+        }}
+        onChoice={({ id, value }) =>
+          setChoices((now) => now.map((choice) => (choice.id === id ? { ...choice, value } : choice)))
+        }
         insets={{ top: 60, bottom: 24 }}
         resolveLink={resolveLink}
         onSend={({ id, text }) => {
@@ -139,6 +177,28 @@ export default function App() {
     </View>
   );
 }
+
+const CHOICES: Choice[] = [
+  {
+    id: 'mind',
+    label: 'Who answers',
+    value: 'quick',
+    options: [
+      { id: 'quick', label: 'Quick', note: 'For most questions' },
+      { id: 'deep', label: 'Deep', note: 'Takes its time' },
+    ],
+  },
+  {
+    id: 'effort',
+    label: 'How hard it thinks',
+    value: 'normal',
+    options: [
+      { id: 'low', label: 'Low' },
+      { id: 'normal', label: 'Normal' },
+      { id: 'high', label: 'High' },
+    ],
+  },
+];
 
 const THEME: ThemeInput = {
   font: {
