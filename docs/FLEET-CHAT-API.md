@@ -204,6 +204,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 | `delta` | `{id, text, new?}`: more text of an answer that is not whole yet; the `message` with that id replaces it. `new`: the text begins here, drop what you have under this id. From fleet agents only |
 | `tool` | `{id, tool, text, state}`: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
 | `status` | `{status, since?, why?, place?}`, at the start and when it changes |
+| `thinking` | `{on}`: `true` when a fleet agent thinks, after its tools or before its words, `false` when it goes on or is done. What it thinks is not told |
 | `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over |
 | `settings` | `{model: {id, label}, effort, may}`, at the start and when it changes, for whoever may switch them only |
 | `ping` | `{}`, every 15 s |
@@ -213,6 +214,9 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 - Tools come as `tool`, not as `message`. A fleet agent's are not stored: they come while its turn runs.
 - A fleet agent's answer has the id `answer-<n>` here, its number in the chat; in `/messages` its id is its cursor.
 - An answer's last words come with its `message`: text is held back by the length of the longest key in the container.
+- How evenly words come is the model's own. Measured after tool rounds with Claude Code 2.1.356: Haiku 5.5 wrote its answer
+  over 2 to 3 seconds; Sonnet 5.6 and Opus 5.6 wrote nothing for 4 to 7 seconds and then the whole answer at once, at the
+  effort `low` too. fleetd holds none of it back but the last words (above). Show `thinking` in that time.
 - The stream ends within a second when the right to it goes. A client that takes over a second for 16 KB is cut. Ten streams a login.
 
 **Write**
@@ -230,6 +234,13 @@ dialog is up, or somebody is typing at its terminal, whose half line would go wi
 
 ```sh
 curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef
+```
+
+A chat with a fleet agent stays in the list once it has ended (`can` has `remove`), until who may end it removes it, with its
+messages and files. 409: it has not ended. Its answers still count for the day.
+
+```sh
+curl -X DELETE "$F/v1/chat/sessions/agent-0123456789abcdef01234567?remove=1"
 ```
 
 | Code | Why |

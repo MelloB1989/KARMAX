@@ -333,6 +333,14 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	switch {
 	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatAnswer):
 		return nil, conflict{errors.New("an agent asks in its text, and has no question open: answer with a message")}
+	case r.Method == http.MethodDelete && r.URL.Query().Get("remove") == "1":
+		if err := m.Remove(x.ID, time.Now()); errors.Is(err, agentchat.ErrGoesOn) {
+			return nil, conflict{err}
+		} else if err != nil {
+			return nil, err
+		}
+		chatLog("chat: %q removed %s", c.Login, x.ID)
+		return map[string]bool{"ok": true}, nil
 	case r.Method == http.MethodDelete:
 		if err := m.End(x.ID, time.Now()); err != nil {
 			return nil, err
