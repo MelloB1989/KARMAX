@@ -290,6 +290,7 @@ func (m *Manager) paneArgv(r record, restart bool) []string {
 		if m.hooks() {
 			line += " --settings " + shq(m.HookSettings)
 		}
+		line += personaFlag(cmd, m.ownPersona())
 	case restart:
 		line = resumeLine(cmd, r.RunID)
 	}
@@ -309,6 +310,9 @@ func (m *Manager) asUser(r record, resume bool) string {
 		cmd = claudeLine("claude", cmd, r.Claude, resume)
 		if file := m.hookFile[r.User]; file != "" {
 			cmd += " --settings " + shq(file)
+		}
+		if file, ok := m.personaFile.Load(r.User); ok {
+			cmd += personaFlag(r.Command, file.(string))
 		}
 	}
 	var env, unset []string

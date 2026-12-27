@@ -24,9 +24,11 @@ type Profile struct {
 	// Trusted lets the profile name agents that are not sandboxes.
 	Trusted bool `yaml:"trusted,omitempty"`
 	// Brief is the agent's instruction: a file beside customize.yaml.
-	Brief string   `yaml:"brief,omitempty"`
-	Model string   `yaml:"model,omitempty"`
-	Repos []string `yaml:"repos,omitempty"` // under the code directory
+	Brief string `yaml:"brief,omitempty"`
+	// Persona false leaves out fleet.yaml's persona, which goes before the brief.
+	Persona *bool    `yaml:"persona,omitempty"`
+	Model   string   `yaml:"model,omitempty"`
+	Repos   []string `yaml:"repos,omitempty"` // under the code directory
 	// Exclude leaves files of the repos out, by name or path, beside DefaultExclude's.
 	Exclude []string `yaml:"exclude,omitempty"`
 	// Tools is what Claude Code may use; DefaultTools when it is not set.

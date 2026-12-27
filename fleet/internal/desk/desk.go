@@ -59,6 +59,11 @@ var SyncEvery = 30 * time.Second
 
 // Manager is the desk. New fills in its defaults; tests change them.
 type Manager struct {
+	// Persona, when set, is how the assistant speaks: a text for the system
+	// prompt of every Claude Code the desk starts, "" for none.
+	Persona     func() (string, error)
+	personaFile sync.Map // by OS user, the file of another user's sessions
+
 	Socket string // tmux -L
 	State  string // desk.json
 	Tmux   string // the tmux binary

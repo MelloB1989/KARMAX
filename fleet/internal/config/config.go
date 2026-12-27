@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/persona"
 	"gopkg.in/yaml.v3"
 )
 
@@ -104,6 +105,8 @@ type Config struct {
 	HostFiles HostFiles `yaml:"host_files"`
 	// Skills are the operator's Claude Code skills fleetd publishes.
 	Skills Skills `yaml:"skills"`
+	// Persona is how the assistant speaks in people's sessions, not in the workers'.
+	Persona persona.Persona `yaml:"persona"`
 	// AWS is the account fleetctl's AWS tab shows (aws.go); nil means none.
 	AWS *AWS `yaml:"aws"`
 
@@ -778,6 +781,9 @@ func (c *Config) defaults() {
 }
 
 func (c *Config) validate() error {
+	if err := c.Persona.Check(); err != nil {
+		return err
+	}
 	if c.Desk.AlertAfter() < 0 {
 		return fmt.Errorf("desk.question_alert must not be negative (0 turns it off)")
 	}

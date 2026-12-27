@@ -87,6 +87,11 @@ func Main() {
 		for _, w := range append(c.Warnings(), daemon.OpenToChats(cfg, c)...) {
 			fmt.Printf("%s: warning: %s\n", customFile(*cfgPath), w)
 		}
+		if says, err := cfg.Persona.Says(); err != nil {
+			log.Fatal(err)
+		} else if says != "" {
+			fmt.Println(says)
+		}
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
 	}
@@ -285,6 +290,7 @@ func run(cfgPath string, once bool) error {
 	if cfg.Desk.On() {
 		dk = desk.New(cfg.Desk.Socket, cfg.StateDir)
 		dk.Log = log.Printf
+		dk.Persona = cfg.Persona.Read
 		// A word to a session's Claude Code goes the way a word to the
 		// orchestrator does: a relay on this machine, under its own login.
 		dk.Relay = (&agent.Agent{Name: "desk", C: target.Container{}, RelayDir: filepath.Join(cfg.StateDir, "relay")}).Relay
@@ -340,7 +346,7 @@ func run(cfgPath string, once bool) error {
 					}()
 				}
 			}}
-		chats := &agentchat.Manager{Dir: filepath.Dir(cfgPath), Config: groups.Config, MaySet: groups.ChatMaySet, Turns: groups.ChatTurns, Wake: groups.ChatWake, May: func(c agentchat.Chat) bool {
+		chats := &agentchat.Manager{Persona: cfg.Persona.Read, Dir: filepath.Dir(cfgPath), Config: groups.Config, MaySet: groups.ChatMaySet, Turns: groups.ChatTurns, Wake: groups.ChatWake, May: func(c agentchat.Chat) bool {
 			return groups.MayChat(c, func(device string) bool {
 				l, err := f.AccessList()
 				return err == nil && slices.ContainsFunc(l.Devices, func(d fleetapi.Device) bool {

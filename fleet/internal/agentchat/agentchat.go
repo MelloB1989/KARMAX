@@ -84,9 +84,10 @@ type Chat struct {
 	First    time.Time `json:"first,omitzero"` // when the first of these tries began
 	After    time.Time `json:"after,omitzero"` // no try before: Claude's servers are busy
 	Turn     *running  `json:"turn,omitempty"`
-	Used     []string  `json:"used,omitempty"` // the agents that may still have files of it
-	Ran      []int64   `json:"ran,omitempty"`  // when its answers of the last day were begun, in Unix seconds
-	UID      int       `json:"uid,omitempty"`  // its user in the containers, when its number's was taken
+	Used     []string  `json:"used,omitempty"`    // the agents that may still have files of it
+	Ran      []int64   `json:"ran,omitempty"`     // when its answers of the last day were begun, in Unix seconds
+	Persona  string    `json:"persona,omitempty"` // persona.Sum of what its session was begun with
+	UID      int       `json:"uid,omitempty"`     // its user in the containers, when its number's was taken
 
 	// Of a chat of a profile that Keeps (pool.go).
 	Keep   time.Duration `json:"keep,omitempty"`  // how long after its last word it is kept
@@ -126,9 +127,11 @@ type Turns struct {
 
 // Manager runs the chats.
 type Manager struct {
-	DB     *ledger.DB
-	Dir    string // where the briefs are: customize.yaml's folder
-	Config func() custom.Config
+	// Persona, when set, is how the assistant speaks, "" for none. It goes before a profile's brief.
+	Persona func() (string, error)
+	DB      *ledger.DB
+	Dir     string // where the briefs are: customize.yaml's folder
+	Config  func() custom.Config
 	// May says the chat's owner still has the right to it, asked before every turn.
 	May func(Chat) bool
 	// Turns is how many answers the chat's owner may have in a day: one of the counts must have room; none is no limit.
@@ -753,11 +756,12 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 		t.Model, t.Effort = set.Model.ID, set.Effort
 	}
 	brief, err := custom.ReadBrief(m.Dir, p.Brief)
+	brief = m.withPersona(&t, c, p, brief)
 	t.Files = filesSum(brief, p)
 	if err == nil {
 		err = m.prompt(&t, c)
 	}
-	if err == nil && c.Turn.Bring {
+	if err == nil && c.Turn.Bring && t.Prev != "" {
 		err = m.bring(ctx, h, &t, c)
 	}
 	if err == nil {

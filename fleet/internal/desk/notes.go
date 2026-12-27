@@ -96,6 +96,7 @@ func (m *Manager) keepHooks(user, file string) {
 
 // userHooks writes the hooks into user's own ~/.claude, as them, and returns the settings file; "" without.
 func (m *Manager) userHooks(user string) string {
+	m.userPersona(user)
 	if m.HookSettings == "" || m.HookScript == "" {
 		return ""
 	}
