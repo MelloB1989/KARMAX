@@ -39,7 +39,9 @@ class KarmaxChatModule : Module() {
         view.scrollToEnd(animated)
       }.runOnQueue(Queues.MAIN)
       AsyncFunction("focus") { view: KarmaxChatView -> view.focusField() }.runOnQueue(Queues.MAIN)
-      AsyncFunction("setDraft") { view: KarmaxChatView, text: String -> view.setDraft(text) }
+      AsyncFunction("setDraft") { view: KarmaxChatView, text: String, notSent: String ->
+        view.setDraft(text, notSent)
+      }
         .runOnQueue(Queues.MAIN)
       AsyncFunction("openFile") {
           view: KarmaxChatView, uri: String, name: String, _: String, type: String ->

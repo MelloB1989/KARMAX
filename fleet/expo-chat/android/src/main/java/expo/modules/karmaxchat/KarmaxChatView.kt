@@ -65,7 +65,7 @@ class KarmaxChatView(context: Context, appContext: AppContext) : ExpoView(contex
   fun patch(id: String, from: Int, blocks: String, done: Boolean) = chat.patch(id, from, Reader.blocks(blocks), done)
   fun scrollToEnd(animated: Boolean) = chat.scrollToEnd(animated)
   fun focusField() = chat.focusField()
-  fun setDraft(text: String) = chat.setDraft(text)
+  fun setDraft(text: String, notSent: String) = chat.setDraft(text, notSent)
 
   override fun send(id: String, text: String, files: List<String>) =
     onSend(mapOf("id" to id, "text" to text, "files" to files))

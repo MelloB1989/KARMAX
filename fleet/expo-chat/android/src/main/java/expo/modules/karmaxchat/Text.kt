@@ -383,7 +383,7 @@ class GrowingText(
       val bottom = piece.layout.getLineTop(piece.lines)
       canvas.save()
       canvas.translate(x, y + piece.top)
-      if (canvas.quickReject(0f, 0f, 1f.coerceAtLeast(used), bottom.toFloat())) {
+      if (canvas.isOutside(0f, 0f, 1f.coerceAtLeast(used), bottom.toFloat())) {
         canvas.restore()
         continue
       }

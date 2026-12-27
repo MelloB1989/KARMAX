@@ -1066,7 +1066,15 @@ class ChatView(
   override fun choose(id: String, value: String) = out.choice(id, value)
   override fun draft(text: String) = out.draft(text)
 
-  fun setDraft(text: String) {
+  /** [notSent]: the message that did not go. Its bubble was drawn here, and the host never had it. */
+  fun setDraft(text: String, notSent: String) {
+    if (local.remove(notSent) != null) {
+      late.remove(notSent)
+      if (flight?.id == notSent) flight = null
+      eager = 0L
+      show()
+      wake()
+    }
     composer?.restore(text)
   }
 

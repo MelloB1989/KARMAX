@@ -212,7 +212,8 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
       item.uri?.let { resolver.getType(it) }?.startsWith("image/") == true
     }
     val pictures = parts.first ?: return content
-    val folder = File(context.cacheDir, "pasted")
+    // Whoever takes it over may delete it there.
+    val folder = File(context.cacheDir, "karmax-chat")
     thread {
       val made = (0 until pictures.clip.itemCount).mapNotNull { i ->
         runCatching {

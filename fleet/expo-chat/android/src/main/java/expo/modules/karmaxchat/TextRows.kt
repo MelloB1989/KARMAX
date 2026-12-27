@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityViewCommand
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -619,6 +620,20 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
       (row.mine.author ?: stage.words["you"]).ifEmpty { null }, row.mine.text.ifEmpty { null },
       row.mine.files.joinToString(", ") { it.name + " " + stage.words.size(it.size) }.ifEmpty { null }, state(row)
     ).joinToString(". ")
+    // A double tap of TalkBack touches the middle, and there may be a picture.
+    ViewCompat.replaceAccessibilityAction(
+      this,
+      androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
+      null,
+      if (row.mine.state != Item.Mine.State.FAILED) {
+        null
+      } else {
+        AccessibilityViewCommand { _, _ ->
+          stage.host.retry(row.mine.id)
+          true
+        }
+      }
+    )
     requestLayout()
     invalidate()
   }
@@ -1094,7 +1109,7 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     val size = style.body.paint.textSize
     row.work.steps.forEachIndexed { i, step ->
       val high = stepHeight(i)
-      if (!canvas.quickReject(0f, y, width.toFloat(), y + high)) {
+      if (!canvas.isOutside(0f, y, width.toFloat(), y + high)) {
         val middle = y + this.step.lineHeight / 2f
         box.set(left, middle - size / 2, left + size, middle + size / 2)
         if (step.state == Step.State.FAILED) {
