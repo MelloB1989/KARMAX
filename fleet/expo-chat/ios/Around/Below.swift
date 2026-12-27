@@ -75,6 +75,18 @@ final class Veil: UIView {
 
   /// Under the header it is the other way round.
   var fromTop = false
+  /// How high the fading part is there, so that nothing is read between the
+  /// clock and the battery.
+  var fade: CGFloat = 0 { didSet { if fade != oldValue { setNeedsLayout() } } }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard fromTop, fade > 0, bounds.height > 0, let gradient = layer as? CAGradientLayer else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    gradient.locations = [0, NSNumber(value: Double(min(fade / bounds.height, 1))), 1]
+    CATransaction.commit()
+  }
 
   func apply(_ colour: UIColor) {
     isUserInteractionEnabled = false
@@ -84,7 +96,7 @@ final class Veil: UIView {
     if fromTop {
       gradient.startPoint = CGPoint(x: 0.5, y: 1)
       gradient.endPoint = CGPoint(x: 0.5, y: 0)
-      gradient.locations = [0, 0.55, 1]
+      setNeedsLayout()
     }
   }
 }

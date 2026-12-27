@@ -84,7 +84,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     super.init(appContext: appContext)
     clipsToBounds = true
     list.delegate = self
-    list.onArrange = { [weak self] _, _ in self?.placeFigure() }
+    list.onArrange = { [weak self] shift in self?.placeFigure(shift) }
     addSubview(list)
     aurora.alpha = 0
     list.addSubview(aurora)
@@ -301,7 +301,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     veil.frame = CGRect(x: 0, y: top - 40, width: bounds.width, height: max(bounds.height - top + 40, 0))
     let above = CGFloat(insets["top"] ?? 0)
     head.isHidden = above <= 0
-    head.frame = CGRect(x: 0, y: 0, width: bounds.width, height: above + 16)
+    head.frame = CGRect(x: 0, y: 0, width: bounds.width, height: above + 12)
+    head.fade = 22
     let size = below.wanted
     below.bounds.size = size
     below.center = CGPoint(x: bounds.midX, y: top - 14 - size.height / 2)
@@ -399,8 +400,13 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   // MARK: - The figure
 
   /// Beside the work that is going on, else below everything.
-  private func placeFigure() {
+  private func placeFigure(_ shift: CGFloat = 0) {
     guard !isEmpty else { return }
+    if moonPlaced, shift != 0 {
+      moon.center.y += shift
+      label.center.y += shift
+      flight?.moon.y += shift
+    }
     let radius = KarmaxChatView.small / 2
     for case let row as WorkRow in list.rows where row !== list.rows.last && row.indent != 0 { row.setIndent(0) }
     if let work = list.rows.last as? WorkRow, let frame = list.frame(of: work) {
@@ -819,7 +825,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 @MainActor
 private final class Flight {
   let gap: CGFloat
-  let moon: CGPoint
+  var moon: CGPoint
   let size: CGFloat
   private let row: MineRow
   private let bubble: BubbleView

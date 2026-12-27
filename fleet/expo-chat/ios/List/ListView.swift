@@ -15,8 +15,10 @@ final class ListView: UIScrollView {
 
   /// Whether the end stays in view while the content grows.
   var pinned = true
-  /// Moves the views that stand after the rows.
-  var onArrange: ((_ end: CGFloat, _ animated: Bool) -> Void)?
+  /// Moves the views that stand after the rows. `shift` is how far the whole end
+  /// moved because something above it was measured or came in: what stands
+  /// there goes along at once, and only the rest is a movement.
+  var onArrange: ((_ shift: CGFloat) -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -53,6 +55,7 @@ final class ListView: UIScrollView {
   func set(_ new: [Row]) {
     let anchor = self.anchor()
     let staying = Set(new.map(ObjectIdentifier.init))
+    let last = rows.lastIndex { staying.contains(ObjectIdentifier($0)) }.map { (rows[$0], tops[$0]) }
     for row in rows where !staying.contains(ObjectIdentifier(row)) { row.drop() }
     let had = Set(rows.map(ObjectIdentifier.init))
     rows = new
@@ -62,8 +65,8 @@ final class ListView: UIScrollView {
     if width > 0 {
       for row in new.suffix(4) where row.height == nil && !had.contains(ObjectIdentifier(row)) { _ = row.measure(width) }
     }
-    arrange()
-    hold(anchor)
+    let shift = arrange(keeping: last)
+    if pinned { if abs(shift) > 0.01 { bounds.origin.y += shift } } else { hold(anchor) }
     fill()
   }
 
@@ -82,7 +85,11 @@ final class ListView: UIScrollView {
     if abs(wanted - bounds.origin.y) > 0.01 { bounds.origin.y = wanted }
   }
 
-  private func arrange(from first: Int = 0, animated: Bool = false) {
+  /// `keeping` is a row and where it stood; `measured` says that nothing but
+  /// guessed heights changed. Either tells how far the end was shifted.
+  @discardableResult
+  private func arrange(from first: Int = 0, keeping: (row: Row, top: CGFloat)? = nil, measured: Bool = false) -> CGFloat {
+    let before = end
     if tops.count != rows.count { tops = Array(repeating: 0, count: rows.count) }
     var y = first > 0 ? tops[first - 1] + height(first - 1) : 0
     for index in first..<max(rows.count, first) {
@@ -93,7 +100,10 @@ final class ListView: UIScrollView {
     }
     end = y
     sizeContent()
-    onArrange?(end, animated)
+    var shift = measured ? end - before : 0
+    if let keeping, let index = rows.firstIndex(where: { $0 === keeping.row }) { shift = tops[index] - keeping.top }
+    onArrange?(shift)
+    return shift
   }
 
   private func place(_ index: Int) {
@@ -118,7 +128,7 @@ final class ListView: UIScrollView {
       else { break }
       let anchor = self.anchor(), gap = distanceToEnd
       for index in first..<rows.count where tops[index] < area.maxY && rows[index].height == nil { _ = rows[index].measure(width) }
-      arrange(from: first)
+      arrange(from: first, measured: true)
       hold(anchor)
       if pinned { bounds.origin.y = endOffset - gap }
     }
@@ -158,7 +168,7 @@ final class ListView: UIScrollView {
       if CACurrentMediaTime() > deadline { break }
     }
     guard let lowest else { unmeasured = false; return false }
-    arrange(from: lowest)
+    arrange(from: lowest, measured: true)
     if pinned { bounds.origin.y = endOffset - gap } else { hold(anchor) }
     fill()
     return true
@@ -169,7 +179,7 @@ final class ListView: UIScrollView {
     guard let index = rows.firstIndex(where: { $0 === row }) else { return }
     let anchor = tops[index] + height(index) < contentOffset.y ? self.anchor() : nil
     if row.height == nil { _ = row.measure(width) }
-    arrange(from: index, animated: animated)
+    arrange(from: index)
     hold(anchor)
     fill()
   }
@@ -177,7 +187,7 @@ final class ListView: UIScrollView {
   func remeasure() {
     let anchor = self.anchor()
     unmeasured = true
-    arrange()
+    arrange(measured: true)
     hold(anchor)
     if pinned { bounds.origin.y = endOffset }
     fill()
