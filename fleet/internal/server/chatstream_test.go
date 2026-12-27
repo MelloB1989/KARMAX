@@ -347,7 +347,12 @@ func TestAChatThatSleepsInTheStream(t *testing.T) {
 	turn(t, man, id, func(c agentchat.Chat) bool { return c.Turn != nil && c.Turn.Live })
 	h.end(agentchat.Seen{State: "done", Text: "the next"})
 	turn(t, man, id, func(c agentchat.Chat) bool { return c.Turn == nil && !c.Last.IsZero() })
-	man.Step(t.Context(), time.Now().Add(25*time.Hour))
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) { // a look passes over a chat whose last one is not over
+		man.Step(t.Context(), time.Now().Add(25*time.Hour))
+		if c, _ := man.Get(id); c.Sleeps() {
+			break
+		}
+	}
 	all := s.until("that it sleeps", named("status", `"asleep","since"`))
 	if last := all[len(all)-1]; strings.Contains(last.data, "0001-") {
 		t.Errorf("since when: %+v", last)
@@ -360,12 +365,16 @@ func TestAChatThatSleepsInTheStream(t *testing.T) {
 	if rec := m.do(adaIP, "POST", chats+"/"+id+"/messages", `{"text":"wake up"}`); rec.Code != 200 {
 		t.Fatal(rec.Code, rec.Body)
 	}
-	s.until("its message", named("message", "wake up"))
-	for _, e := range s.until("that it is awake", named("status", "")) {
-		if strings.Contains(e.data, "asleep") {
-			t.Errorf("still: %+v", e)
+	said, awake := false, false // in either order
+	s.until("its message, and that it is awake", func(e sseEvent) bool {
+		said = said || named("message", "wake up")(e)
+		if e.name == "status" {
+			if awake = !strings.Contains(e.data, "asleep"); !awake {
+				t.Errorf("still: %+v", e)
+			}
 		}
-	}
+		return said && awake
+	})
 }
 
 func TestAKeySplitOverTwoDeltasStaysIn(t *testing.T) {
