@@ -192,7 +192,9 @@ export class ChatLine {
   }
 
   private words(id: string, text: string, seen?: string) {
-    return this.options.watch ? { text, request: id, seen } : { text, id };
+    if (this.options.watch) return { text, request: id, seen };
+    // A session on the host refuses a message with an id.
+    return this.options.ids ? { text, id } : { text };
   }
 
   /** The agent began something else: nothing of the last thing stays. */

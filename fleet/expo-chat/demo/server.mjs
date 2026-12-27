@@ -333,6 +333,12 @@ export function createFleet({
       if (session.status === 'ended') return no(409, 'the session has ended');
       if (session.refuse) return no(session.refuse.status, session.refuse.error);
       if (!body.text || body.text.length > LIMIT_TEXT) return no(400, 'no text, or too long');
+      // As fleetd has it: a session on the host takes no id, and does not say which message it was.
+      if (session.kind !== 'agent') {
+        if (body.id) return no(400, 'id is for chats with a fleet agent (profile): a session here takes none');
+        take(session, body.text);
+        return send(200, { ok: true });
+      }
       const known = body.id && session.made.get(body.id);
       if (known) return known.text === body.text ? send(200, { ok: true, message: known.message }) : no(409, 'this id was another text');
       const message = take(session, body.text);
