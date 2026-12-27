@@ -107,7 +107,7 @@ From the KARMAX checkout on the Mac. `--ssh-from` is the Mac's egress; it is req
         --type c2d-standard-16 --disk 500 --spot --idle-stop 30m \
         --ssh-key ~/.ssh/fleetd_ed25519.pub
 
-Each VM is Debian 12 with Docker Engine 28.x. It has three users, `fleet` (ssh, docker group), `agent` (uid 1000, owns `code` and `home`) and `fleet-git` (owns `/srv/fleet/mirror`), a reserved static IP (`fleet-ip-<name>`) and no GCP credentials.
+Each VM is Debian 12 with Docker Engine 28.x. It has three users, `fleet` (ssh, docker group), `agent` (uid 1000, owns `code` and `home`) and `fleet-git` (owns `/srv/fleet/mirror`, mode 0750 with the agents' group), a reserved static IP (`fleet-ip-<name>`) and no GCP credentials.
 
 - **Defaults:** `--zone asia-south1-a`, `--type c2d-standard-8`, `--disk 200`, `--ssh-user fleet --agent-user agent --code-user fleet-git --mirror-dir /srv/fleet/mirror`.
 - **Dry runs:** every command takes `--dry-run`.

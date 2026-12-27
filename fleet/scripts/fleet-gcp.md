@@ -116,7 +116,7 @@ pass `--ondemand-fallback` for a spot host you need now, or `up` a host in anoth
 
   The ssh user stays in the `docker` group (checkout syncs run in a one-shot docker sandbox as the agents' uid), so the agents' image must be on the VM before the first sync. A rerun replaces an older, wider line. The startup script fails unless that is the ssh user's only sudo and the other two have none: a
   `google-sudoers` (or `sudo`, `admin`, `wheel`) membership, or any other grant, fails the boot.
-- `/srv/fleet` (root, 0755) and `--mirror-dir` (default `/srv/fleet/mirror`; `fleet-git`, 0755), which
+- `/srv/fleet` (root, 0755) and `--mirror-dir` (default `/srv/fleet/mirror`; `fleet-git`, the agents' group, 0750), which
   must be outside `--code` and `--home`. Mirrors from the earlier group-shared layout are removed only
   if empty; any others are left, and `up` prints a note (`fleet/note`) to remove them by hand.
 - Project ssh keys are blocked (`block-project-ssh-keys`) and the guest agent is configured not to add
