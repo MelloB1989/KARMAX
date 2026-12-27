@@ -285,8 +285,11 @@ and marked delivered after, so a brief fleetd was typing when it stopped (a powe
 is found by the next fleetd and sent again, once its receiver's session is up, with a note that it
 may be a second copy. A relay counts as delivered only when its `SendMessage` says so for the
 receiver (the relay's `claude -p` exits 0 either way) and what it sent is what it was given, but for line ends: the
-relay's hook refuses other words before they go out, and other words that went out all the same are an error, tried once
-more. The message stands between marks that are random for each. One that did not get through — the session
+relay's hook refuses other words before they go out. The message stands between marks that are random for each. What the
+model does not copy is tried once more, and one over 12 KB is not given to it at all: such a message is laid down as a file
+(`/work/inbox/messages/`, on the host `messages/` beside the relays), and the receiver is told to read it, under the same
+line of who wrote it. When that fails too, or other words did arrive, the message is over: you are alerted, its sender is
+told, and what is behind it goes on. One that did not get through — the session
 was restarting or rotating — is tried twice more, 5 s and 15 s later. A follow-up, cancel notice or
 `tell` whose receiver still cannot take it — its host does not answer, its container is down, or the
 relay has not gone through in 75 s — is **held**: fleetd answers `queued` (HTTP 202; fleetctl prints
