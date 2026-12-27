@@ -70,14 +70,15 @@ func TestAKeyInPiecesIsNotShown(t *testing.T) {
 func TestALentSecretInPiecesIsNotShown(t *testing.T) {
 	t.Parallel()
 	const secret, before = "made-up/lent secret+42", "It said: "
-	for _, form := range forms(secret) {
+	all := forms(secret)
+	for _, form := range all {
 		for at := 1; at < len(form); at++ {
 			for name, between := range map[string]string{"two deltas": "", "two messages": begins} {
 				var given keys
 				var shown []Live
 				r := &reader{turn: "1-1", tell: func(l Live) { shown = append(shown, l) }, end: func() {}, lent: func() keys { return given }}
 				io.WriteString(r, "\n"+begins+says(before))
-				given = forms(secret)
+				given = all
 				_, err := io.WriteString(r, says(form[:at])+between)
 				given = nil // the turn is over, and what it wrote is still read
 				if err == nil {
