@@ -1,4 +1,4 @@
-import type { ChatCache, Kept, KeptEntry, Place } from './cache';
+import type { ChatCache, Kept, KeptEntry, Place, Stock } from './cache';
 import { EventReader, type ServerEvent } from './sse';
 import type {
   Ask,
@@ -67,6 +67,12 @@ type Timer = ReturnType<typeof setTimeout>;
  * One conversation with one session: what was said, what is being said, and what one
  * sends. It opens the stream, goes on after a cut from where it was, and falls back to
  * the long poll on a server that has no stream. No React in here.
+ *
+ * What is true where: of the list on the screen it is `state`, `marks` and `cursor` here; of
+ * what is on the device it is the shelf, which other lines of the same session change too. So
+ * nothing about the shelf is remembered over an `await`: it is asked again after it. And after
+ * an `await` a line asks whether it was left (`stopped`, `signal`), and whether its list began
+ * anew (`round`): then what came is of something that is over.
  */
 export class ChatLine {
   state: ChatState = { connection: 'connecting', loaded: false, status: 'idle', entries: [] };
@@ -84,9 +90,13 @@ export class ChatLine {
   private marks = new Map<string, Mark>();
   private newest: Mark | undefined;
   private oldest = 0;
-  /** The first page of the shelf that is in the list. What is after it is in the list too. */
+  /**
+   * The first page of the shelf that is in the list. What is after it is in the list too. It
+   * counts in the pages of this name; without one the list is not joined to the shelf.
+   */
   private low = 0;
-  /** What is before the first entry, as in `Kept`, once that is not on the shelf. */
+  private pages: string | undefined;
+  /** What is before the first entry, as in `Kept`, whether that is on the shelf or not. */
   private before: string | boolean = false;
   private digging: Promise<void> | undefined;
   /** The round it is done for. */
@@ -116,7 +126,7 @@ export class ChatLine {
       this.state = keptState(kept, session);
       this.cursor = kept.cursor;
       this.before = kept.older;
-      this.low = this.shelf?.stock()?.to ?? 0;
+      this.joins(this.shelf?.stock());
       this.caught = false;
       for (const { id, cursor } of kept.entries) {
         this.names.set(id, id);
@@ -261,7 +271,7 @@ export class ChatLine {
           // run out says nothing about that.
           if (error.over) this.forget();
           const entries = error.over ? this.state.entries.filter(({ id, sent }) => sent && !this.marks.has(id)) : this.state.entries;
-          this.set({ connection: error.connection, entries, ...(error.over ? { older: undefined, question: undefined } : {}) });
+          this.set({ connection: error.connection, entries, ...(error.over ? { older: undefined, question: undefined, settings: undefined } : {}) });
           return;
         }
         // At once, unless that is all it ever says.
@@ -284,13 +294,20 @@ export class ChatLine {
     }
   }
 
-  private async about(signal?: AbortSignal) {
+  private async about(signal?: AbortSignal): Promise<void> {
+    const was = this.state.watched?.session;
     const response = await this.options.ask(this.path(''), { signal });
     this.check(response.status);
     const body: unknown = await response.json();
-    if (!this.options.watch) return this.set({ session: body as FleetSession });
+    if (!this.options.watch) {
+      const session = body as FleetSession;
+      this.set({ session, settings: session.settings });
+      return this.keepSoon();
+    }
     const next = body as Watched & { question?: FleetQuestion };
     const { watched } = this.state;
+    // The stream was faster: this may be about what is over.
+    if (watched?.session !== was) return this.about(signal);
     // It began something else while nobody listened.
     if (watched && watched.session !== next.session) {
       this.place = '';
@@ -298,6 +315,7 @@ export class ChatLine {
     }
     const { question, ...about } = next;
     this.set({ watched: about, ...(question?.questions?.length ? { question } : {}) });
+    this.keepSoon();
   }
 
   private words(id: string, text: string, seen?: string) {
@@ -313,9 +331,9 @@ export class ChatLine {
     this.unmark();
     this.cursor = '';
     this.before = false;
-    this.low = 0;
+    this.joins(undefined);
     this.caught = true;
-    this.round += 1;
+    this.anew();
     this.forget(true);
     this.set({
       entries: [],
@@ -347,13 +365,13 @@ export class ChatLine {
     const rest = all.splice(0, Math.max(0, all.length - PAGE));
     this.together(() => {
       const waits = this.state.entries.filter(({ id, sent }) => sent && !this.marks.has(id));
-      this.round += 1;
+      this.anew();
       this.unmark();
       this.state = { ...this.state, loaded: false, entries: waits };
       for (const message of all) this.take(message, { listed: true });
       this.reached(cursor);
       this.before = rest.length > 0 || older || false;
-      this.low = 0;
+      this.joins(undefined);
       this.caught = true;
       // What is on its way stands after all that was there before.
       const { entries } = this.state;
@@ -401,26 +419,43 @@ export class ChatLine {
 
   private async renew(came: FleetMessage[], cursor: string): Promise<boolean> {
     const { round, shelf } = this;
-    this.keep();
-    const known = this.known();
-    const entries = [...(shelf?.read()?.entries ?? [])];
+    const over = () => this.stopped || round !== this.round;
+    while (this.keep()) {
+      await wait(0);
+      if (over()) return false;
+    }
+    // What came is joined to the shelf only if that ends where the list does. It does not when a
+    // message of one's own waits in the list, or when another line has written.
+    const base = shelf?.read();
+    if (!base || base.cursor !== this.cursor) throw this.fromTheEnd();
+    const known = new Set(base.entries.map(({ id }) => id));
+    const entries = [...base.entries];
     for (const message of came) if (!known.has(message.id)) entries.push(this.made(message));
-    const of = this.options.watch ? { of: this.state.watched?.session } : {};
-    while (shelf?.write({ entries, cursor, older: this.before, ...of })) await wait(0);
-    if (this.stopped || round !== this.round) return false;
+    while (shelf?.write({ entries, cursor, older: this.before, ...this.beside() })) {
+      await wait(0);
+      if (over()) return false;
+    }
     const kept = shelf?.read();
-    if (!kept) throw new Anew();
+    if (kept?.cursor !== cursor) throw this.fromTheEnd();
     // One's own that the server has are in there under its names.
     const waits = this.state.entries.filter(
       ({ id, sent, text }) =>
         sent && !this.marks.has(id) && !came.some((one) => one.role === 'user' && this.same(text, one.text)),
     );
+    this.anew();
     this.names.clear();
     this.unmark();
     this.cursor = cursor;
-    this.low = shelf?.stock()?.to ?? 0;
+    this.before = kept.older;
+    this.joins(shelf?.stock());
     this.set({ entries: [...kept.entries.map((entry) => this.shown(entry)), ...waits], older: this.hasOlder() });
     return true;
+  }
+
+  /** The list is read again from its end, at once: it is not the server that is at a loss. */
+  private fromTheEnd(): Anew {
+    this.staleAt = 0;
+    return new Anew();
   }
 
   private async poll(signal: AbortSignal) {
@@ -437,7 +472,9 @@ export class ChatLine {
 
   /** What came since, by a request. */
   private async goOn(hold: number, signal: AbortSignal) {
+    const { round } = this;
     const page = await this.page(this.cursor, { hold }, signal);
+    if (round !== this.round) return;
     if (page.anew || isAnother(this.cursor, page.cursor)) throw new Anew();
     this.together(() => {
       for (const message of page.messages) this.take(message, { listed: true });
@@ -465,31 +502,37 @@ export class ChatLine {
     this.check(response.status);
     await this.options.settled;
     const page = (await response.json()) as Partial<Page>;
+    // Not every `ask` ends when it is told to.
+    if (signal?.aborted) throw new Error('aborted');
     return { ...page, messages: page.messages ?? [] };
   }
 
   // ------------------------------------------------------------------------- what is older
 
-  /** Whether what is before the list is what the shelf ends with, or has. */
-  private onShelf(): boolean {
+  /** The shelf, if what is before the list can be found by its pages. */
+  private joined(): Stock | undefined {
     const stock = this.shelf?.stock();
-    return stock !== undefined && this.low >= stock.from;
+    return stock && stock.name === this.pages && this.low >= stock.cut ? stock : undefined;
+  }
+
+  /** The list begins where the end of the shelf does, or with that page. */
+  private joins(stock: Stock | undefined, low = stock?.to ?? 0) {
+    this.pages = stock?.name;
+    this.low = low;
   }
 
   private hasOlder(): boolean {
-    const stock = this.shelf?.stock();
-    if (!stock || this.low < stock.from) return this.past() !== false;
-    return this.low > stock.from || stock.older !== false;
+    const stock = this.joined();
+    return stock ? this.low > stock.from || stock.older !== false : this.before !== false;
   }
-
-  /** What is before a list that goes further back than the shelf, which may have lost its oldest since. */
-  private past = () => (this.low === -Infinity || !this.shelf?.stock() ? this.before : true);
 
   /** The page before the list, from the shelf. */
   private showPage(): boolean {
-    const page = this.shelf?.page(this.low - 1);
+    const page = this.joined() && this.shelf?.page(this.low - 1);
     if (!page) return false;
     this.low -= 1;
+    const stock = this.joined();
+    this.before = stock && this.low === stock.from ? stock.older : true;
     this.prepend(page);
     return true;
   }
@@ -529,13 +572,15 @@ export class ChatLine {
 
   private async fetchOlder(): Promise<void> {
     const { round, shelf } = this;
-    const stock = shelf?.stock();
-    const kept = stock && this.low >= stock.from ? stock : undefined;
-    const token = kept ? kept.older : this.past();
+    const kept = this.joined();
+    const token = kept ? kept.older : this.before;
     if (token === false) return;
     const first = kept
-      ? ((kept.from < kept.to ? shelf?.page(kept.from) : shelf?.read()?.entries) ?? [])
+      ? kept.from < kept.to ? shelf?.page(kept.from) : shelf?.read()?.entries
       : this.inOrder().map(({ entry, mark }) => ({ ...entry, ...mark }));
+    // That page was broken, and is gone now.
+    if (!first) return;
+    const front = this.inOrder()[0]?.mark.id;
     const known = new Set(first.map(({ id }) => id));
     let found: FleetMessage[];
     let older: string | boolean = false;
@@ -552,34 +597,43 @@ export class ChatLine {
       // The place is gone, and so is what the line goes on from.
       if (round !== this.round) return;
       this.outdated();
-      this.round += 1;
+      this.anew();
       this.running?.abort();
       this.pause?.go();
       return;
     }
     if (this.stopped || round !== this.round) return;
     found = found.filter(({ id }) => !known.has(id));
-    if (kept && found.length > PAGE) return this.putAway(found, older);
+    if (kept && found.length > PAGE) return this.putAway(found, older, kept);
     const entries = found.slice(-PAGE).map((message) => this.made(message));
     if (found.length > PAGE) older = true;
-    if (kept && shelf?.push(entries, older)) return;
-    // The shelf is full, or there is none.
-    if (kept && this.low !== shelf?.stock()?.from) return;
-    this.low = shelf ? -Infinity : this.low;
+    if (kept) {
+      if (shelf?.push(entries, older, kept)) return;
+      // The shelf is full: into the list, if that begins where the shelf does. Or the shelf has
+      // changed, and what came is before something that is not its first any more.
+      const now = this.joined();
+      if (now?.name !== kept.name || now.from !== kept.from || now.older !== kept.older || this.low !== now.from) return;
+    } else if (front !== this.inOrder()[0]?.mark.id) return;
+    this.joins(undefined);
     this.before = older;
     this.prepend(entries);
   }
 
-  /** Much that is older, onto the shelf in small pieces, the newest first. */
-  private async putAway(found: FleetMessage[], older: string | boolean): Promise<void> {
+  /** Much that is older, onto the shelf in small pieces, the newest first: before `at`, or before the list. */
+  private async putAway(found: FleetMessage[], older: string | boolean, at?: Stock): Promise<void> {
     const { round, shelf } = this;
+    const over = () => round !== this.round || this.stopped;
+    await wait(0);
+    // The end of the conversation first: the rest is put before it.
+    while (!at && !over() && !shelf?.stock() && this.keep()) await wait(0);
+    if (over()) return;
+    let before = at ?? this.joined();
     for (let end = found.length; end > 0; end -= PAGE) {
-      await wait(0);
-      if (round !== this.round || this.stopped) return;
-      // The end of the conversation first: the rest is put before it.
-      if (!shelf?.stock()) this.keep();
       const piece = found.slice(Math.max(0, end - PAGE), end).map((message) => this.made(message));
-      if (!shelf?.push(piece, end > PAGE || older)) return;
+      if (!before || !shelf?.push(piece, end > PAGE || older, before)) return;
+      before = shelf.stock();
+      await wait(0);
+      if (over()) return;
     }
   }
 
@@ -594,7 +648,7 @@ export class ChatLine {
       if (this.stopped || round !== this.round) return;
       const stock = shelf.stock();
       if (!stock) continue;
-      if (!stock.room || stock.older === false || this.low < stock.from) return;
+      if (!stock.room || stock.older === false || !this.joined()) return;
       const writing = this.state.entries.some(({ role, done }) => role === 'assistant' && !done);
       if (writing || Date.now() < this.busyTill || this.state.connection !== 'live') continue;
       // The line itself sees what is wrong.
@@ -658,7 +712,7 @@ export class ChatLine {
       this.live();
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) return;
+        if (done || signal.aborted) return;
         alive();
         this.together(() => {
           for (const event of events.read(value)) this.hear(event);
@@ -723,8 +777,11 @@ export class ChatLine {
         this.status(body as Parameters<ChatLine['status']>[0]);
         return;
       case 'settings':
-        if (this.state.session)
-          this.set({ session: { ...this.state.session, settings: body as FleetSettings } });
+        if (this.state.session) {
+          const settings = body as FleetSettings;
+          this.set({ session: { ...this.state.session, settings }, settings });
+          this.keepSoon();
+        }
         return;
       case 'thinking':
         this.thinks(body.on === true);
@@ -829,6 +886,12 @@ export class ChatLine {
     if (n === undefined || n === this.newest?.n) this.newest = mark;
   }
 
+  /** What is on its way for the list as it was is void, and nobody waits for it. */
+  private anew() {
+    this.round += 1;
+    this.digging = undefined;
+  }
+
   private unmark() {
     this.marks.clear();
     this.newest = undefined;
@@ -868,13 +931,14 @@ export class ChatLine {
 
   /**
    * Only what the server has, whole, and up to a place one can go on from. What comes after
-   * that place comes again the next time, so nothing is lost by leaving it out.
+   * that place comes again the next time, so nothing is lost by leaving it out. True: it was
+   * too much for one go, and goes on by itself, also when the chat was left.
    */
-  private keep() {
+  private keep(): boolean {
     clearTimeout(this.keeping);
     this.keeping = undefined;
-    const { loaded, watched } = this.state;
-    if (!this.shelf || !loaded || this.stale) return;
+    const { loaded } = this.state;
+    if (!this.shelf || !loaded || this.stale) return false;
     const all: KeptEntry[] = [];
     let whole = 0;
     for (const { entry, mark } of this.inOrder()) {
@@ -884,9 +948,20 @@ export class ChatLine {
       if (mark.cursor) whole = all.length;
     }
     const cursor = all[whole - 1]?.cursor;
-    if (!cursor) return;
-    const of = this.options.watch ? { of: watched?.session } : {};
-    if (this.shelf.write({ entries: all.slice(0, whole), cursor, older: this.before, ...of })) this.keepSoon(0);
+    if (!cursor) return false;
+    const was = this.shelf.stock()?.name;
+    const more = this.shelf.write({ entries: all.slice(0, whole), cursor, older: this.before, ...this.beside() });
+    const stock = this.shelf.stock();
+    // A shelf that this list began: all of the list is on it.
+    if (stock && stock.name !== was) this.joins(stock, 0);
+    if (more) this.keeping = setTimeout(() => this.keep(), 0);
+    return more;
+  }
+
+  /** What is kept with the messages. */
+  private beside(): Pick<Kept, 'of' | 'settings'> {
+    const { settings, watched } = this.state;
+    return this.options.watch ? { of: watched?.session, settings: watched?.settings } : { settings };
   }
 
   /** The same object again for an entry that did not change: it is written out only once. */
@@ -1019,14 +1094,14 @@ export class ChatLine {
 }
 
 /** What an opened chat shows before anything has been asked. */
-export function keptState({ entries, older, of }: Kept, session: string): ChatState {
+export function keptState({ entries, older, of, settings }: Kept, session: string): ChatState {
   return {
     connection: 'connecting',
     loaded: true,
     status: 'idle',
     older: older !== false,
     entries: entries.map(({ cursor: _, ...entry }) => entry),
-    ...(of === undefined ? {} : { watched: { agent: session, session: of } }),
+    ...(of === undefined ? settings && { settings } : { watched: { agent: session, session: of, ...(settings && { settings }) } }),
   };
 }
 

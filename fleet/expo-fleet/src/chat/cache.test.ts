@@ -412,7 +412,7 @@ test('a session is an end and pages, each of them small, and nothing of it is lo
   // Only the end is known after it was opened again: it goes on.
   writeAll(next, 'a', { ...whole, entries: [...end, entry(701)], cursor: 't.701' });
   // What is older is put before it.
-  assert.equal(place.push([entry(-1), entry(0)], 't.-2'), true);
+  assert.equal(place.push([entry(-1), entry(0)], 't.-2', place.stock()!), true);
   assert.deepEqual(all(next, 'a'), ['m-1', 'm0', ...names(1, 701)]);
   assert.equal(place.stock()?.older, 't.-2');
 });
@@ -504,4 +504,75 @@ test('a broken entry, and one of another version, is thrown away', () => {
     assert.equal(next.place('a').read(), undefined, text);
     assert.deepEqual([map.has(key), map.has('fleet-chat.0.session.a'), map.get('the-apps-own')], [false, false, 'stays']);
   }
+});
+
+test('what is half written is seen by nobody, and what is put before the rest meanwhile stays', () => {
+  const { cache, store } = device();
+  const place = cache.place('a');
+  writeAll(cache, 'a', kept(100));
+  const was = [place.read(), place.stock()];
+  assert.equal(place.write(kept(900)), true);
+  assert.deepEqual([place.read(), place.stock()], was);
+  assert.equal(place.push([entry(-1), entry(0)], 't.-2', place.stock()!), true);
+  writeAll(cache, 'a', kept(900));
+  assert.deepEqual(all(cache, 'a'), ['m-1', 'm0', ...names(1, 900)]);
+  const next = new ChatCache(store);
+  next.use(ME);
+  assert.deepEqual(all(next, 'a'), ['m-1', 'm0', ...names(1, 900)]);
+});
+
+test('nothing is put before a shelf that has changed since, and a list that does not fit is not kept', () => {
+  const { cache } = device();
+  const place = cache.place('a');
+  writeAll(cache, 'a', kept(200));
+  const at = place.stock()!;
+  assert.equal(place.push([entry(0)], 't.-1', at), true);
+  assert.equal(place.push([entry(0)], 't.-1', at), false);
+  const other = kept(900);
+  assert.equal(place.write({ ...other, entries: other.entries.slice(300) }), false);
+  assert.deepEqual(all(cache, 'a'), ['m0', ...names(1, 200)]);
+});
+
+test('a chat that was taken away is not written again by a line that still has it', () => {
+  const { cache } = device();
+  const place = cache.place('a');
+  place.write(kept(10));
+  cache.forget('a');
+  place.write(kept(11));
+  assert.equal(cache.place('a').read(), undefined);
+});
+
+test('two that write the same chat at once do not begin anew for ever', () => {
+  const { cache } = device();
+  const [old, now] = [cache.place('a'), cache.place('a')];
+  const whole = kept(900);
+  const later = { ...whole, entries: whole.entries.slice(100) };
+  let more = [true, true];
+  for (let n = 0; more.some(Boolean); n++) {
+    assert.ok(n < 50, 'without end');
+    more = [more[0]! && old.write(whole), more[1]! && now.write(later)];
+  }
+  assert.deepEqual(all(cache, 'a'), names(101, 900));
+});
+
+const never = async (): Promise<never> => {
+  throw new Error('nobody asks');
+};
+
+test('model and effort are there in the first frame when it is opened again', () => {
+  const { cache, store, map } = device();
+  const settings = { model: { id: 'm', label: 'M' }, effort: 'low' as const, may: { models: [{ id: 'm', label: 'M' }] } };
+  cache.place('a').write({ ...kept(10), settings });
+  const next = new ChatCache(store);
+  next.use(ME);
+  const line = new ChatLine({ session: 'a', ids: false, cache: next, ask: never, open: never, onChange: () => {} });
+  assert.deepEqual(line.state.settings, settings);
+  assert.equal(line.state.session, undefined);
+  // Broken ones are left out, and the messages stay.
+  for (const [key, value] of map) if (key.includes('session.')) map.set(key, value.replace('"models":[', '"models":1,"x":['));
+  const again = new ChatCache(store);
+  again.use(ME);
+  const read = again.place('a').read();
+  assert.equal(read?.entries.length, 10);
+  assert.equal(read?.settings, undefined);
 });

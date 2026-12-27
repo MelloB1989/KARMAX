@@ -49,6 +49,8 @@ await removeChat(ask, session, chats); // from the list, and from the device
   message the server has not confirmed.
 - A chat's messages go when the server answers 403 or 404 for it, and with `chats.keepOnly(ids)` when they are not in a
   whole list of sessions. Do not give it a filtered list.
+- `chat.state.settings`, the model and the effort, is kept with the messages: a line that shows them
+  is there in the first frame. `chat.state.session` comes from the server.
 - What a watched agent says stays in memory and is never written to the store.
 - A session that was cleared, or has another transcript, begins anew; what was shown stays until the new one is read.
 - An older fleetd has no page of the last messages: the first time all of them are read, the end is shown, and the rest

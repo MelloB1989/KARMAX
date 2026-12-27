@@ -1,4 +1,4 @@
-import type { Entry } from './types';
+import type { Entry, FleetSettings } from './types';
 
 /**
  * Where an app keeps text on the device, by a key. It answers at once: what is kept is on
@@ -23,6 +23,8 @@ export type Kept = {
   older: string | boolean;
   /** Of a watched agent: which session it was in. */
   of?: string;
+  /** What it answers with, for the first frame: what one may is asked again beside it. */
+  settings?: FleetSettings;
 };
 
 export type Whose = { address: string; login: string };
@@ -42,19 +44,26 @@ const AT_ONCE = 3;
 
 const ALL = 'fleet-chat.';
 /** The number is the format's: what an app of another version wrote is thrown away. */
-const FORMAT = `${ALL}3.`;
+const FORMAT = `${ALL}4.`;
 const WHOSE = `${FORMAT}whose`;
 /** In the store no two are alike, so that a piece that could not be removed is never read as another's. */
 const aName = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
 
 /** What is kept of what is before the end: the pages `from` to `to`, that one not. */
 export type Stock = {
+  /** The pages are numbered anew under another name. */
+  name: string;
   from: number;
   to: number;
   /** What is before the first page. */
   older: string | boolean;
   /** Whether more of it may be fetched only to be kept. */
   room: boolean;
+  /**
+   * Pages before this one went once. Their numbers may be used again, for other pieces: a list
+   * that goes further back than this is not joined to the shelf any more.
+   */
+  cut: number;
 };
 
 /** One conversation's place in the cache. Once the cache is somebody else's it is dead. */
@@ -67,8 +76,8 @@ export type Place = {
   write: (kept: Kept) => boolean;
   stock: () => Stock | undefined;
   page: (n: number) => KeptEntry[] | undefined;
-  /** What was said just before all that is kept. False: there is no place for it. */
-  push: (entries: KeptEntry[], older: string | boolean) => boolean;
+  /** What was said just before all that was kept at `at`. False: something else is before it by now, or there is no place. */
+  push: (entries: KeptEntry[], older: string | boolean, at: Stock) => boolean;
   forget: () => void;
 };
 
@@ -90,6 +99,9 @@ export class ChatCache {
   private disk: Box;
   private memory: Box;
   private limits: CacheLimits;
+  /** How often a session was taken away: a line that still has it open may not write it again. */
+  private gone = new Map<string, number>();
+  private places = 0;
 
   constructor(store: ChatStore, limits: Partial<CacheLimits> = {}) {
     this.limits = { ...LIMITS, ...limits };
@@ -116,11 +128,13 @@ export class ChatCache {
     }
     this.disk.name = `${FORMAT}${name}.`;
     this.disk.sweep(this.disk.name, WHOSE);
+    this.disk.tidy();
     this.whose = next;
   }
 
   /** The person took a chat away, or it is known to be gone. */
   forget(session: string) {
+    this.gone.set(session, (this.gone.get(session) ?? 0) + 1);
     this.memory.drop(session);
     this.disk.drop(session);
   }
@@ -135,14 +149,17 @@ export class ChatCache {
   /** The place of a session, or with `watch` of an agent's slot. */
   place(session: string, watch = false): Place {
     const { round } = this;
+    const gone = this.gone.get(session);
+    const by = ++this.places;
     const box = watch ? this.memory : this.disk;
-    const shelf = () => (round === this.round && this.whose !== undefined ? box.shelf(session) : undefined);
+    const shelf = () =>
+      round === this.round && gone === this.gone.get(session) && this.whose !== undefined ? box.shelf(session) : undefined;
     return {
       read: () => shelf()?.read(),
-      write: (kept) => shelf()?.write(kept) ?? false,
+      write: (kept) => shelf()?.write(kept, by) ?? false,
       stock: () => shelf()?.stock(),
       page: (n) => shelf()?.page(n),
-      push: (entries, older) => shelf()?.push(entries, older) ?? false,
+      push: (entries, older, at) => shelf()?.push(entries, older, at) ?? false,
       forget: () => void (shelf() && box.drop(session)),
     };
   }
@@ -160,9 +177,32 @@ type Head = Kept & {
   last?: string;
 };
 
+/** What is written of the next head: pages after those of the head, which nobody reads yet. */
+type Draft = Pick<Head, 'name' | 'sizes' | 'last' | 'older' | 'of'> & {
+  /** The entry it begins with, when there is no head yet. */
+  first: string;
+  /** Whose it is: the place that was taken last goes first, or two would begin anew for ever. */
+  by: number;
+};
+
+/**
+ * The truth is `head`: the last whole state, the same here and on the device. It is only ever
+ * replaced by another whole one, in `save`. All that reads (`read`, `stock`, `page`) and `push`
+ * see nothing else, so one may leave the chat, or the app may end, between any two writes.
+ *
+ * Several lines may have the same shelf, and each may be behind it. So a list is joined to it by
+ * the ids in it, never by what the line believes to be there, and one that does not fit is not kept.
+ */
 class Shelf {
-  /** As it is in memory; null: not looked for yet. */
+  /** Null: not looked for yet. */
   private head: Head | undefined | null = null;
+  /** The end of the numbers (`from` and the pages) never moves but by a write, so this survives a push and a trim. */
+  private draft: Draft | undefined;
+  private cut = -Infinity;
+  /** The head has lost pages that the one on the device still names: their numbers are not free yet. */
+  private behind = false;
+  /** The store has no room for more of what is older. */
+  private full = false;
 
   constructor(
     private box: Box,
@@ -174,49 +214,78 @@ class Shelf {
     const head = this.known();
     if (!head) return undefined;
     if (first) this.box.used(this.id, this.bytes(head));
-    const { entries, cursor, older, of, sizes } = head;
-    return { entries, cursor, older: sizes.length > 0 || older, ...(of === undefined ? {} : { of }) };
+    const { entries, cursor, older, of, settings, sizes } = head;
+    return {
+      entries,
+      cursor,
+      older: sizes.length > 0 || older,
+      ...(of === undefined ? {} : { of }),
+      ...(settings && { settings }),
+    };
   }
 
   stock(): Stock | undefined {
     const head = this.known();
     if (!head) return undefined;
-    const { from, sizes, older } = head;
-    return { from, to: from + sizes.length, older, room: sum(sizes) < this.box.limits.session * 0.8 };
+    const { name, from, sizes, older } = head;
+    const room = !this.full && sum(sizes) < this.box.limits.session * 0.8;
+    return { name, from, to: from + sizes.length, older, room, cut: this.cut };
   }
 
-  write({ entries, cursor, older, of }: Kept): boolean {
-    let head = this.known();
-    if (entries.length === 0) {
-      this.box.drop(this.id);
-      return false;
+  write({ entries, cursor, older, of, settings }: Kept, by: number): boolean {
+    if (this.draft && this.draft.by > by) return false;
+    const [first] = entries;
+    if (!first || (this.known() && this.known()?.of !== of)) this.box.drop(this.id);
+    if (!first) return false;
+    const after = (id: string | undefined) => (id === undefined ? 0 : entries.findLastIndex((entry) => entry.id === id) + 1);
+
+    // What is written already counts only for the same conversation, from the same place.
+    const was = this.known();
+    let draft = this.draft;
+    let start = draft ? after(draft.last) : 0;
+    const goesOn = draft && start > 0 && draft.of === of && (was ? draft.name === was.name : draft.first === first.id);
+    if (!draft || !goesOn) {
+      draft = { name: was?.name ?? draft?.name ?? aName(), sizes: [], older, of, first: first.id, by };
+      // After the last page, or where the end begins.
+      start = was ? after(was.last) || entries.findIndex(({ id }) => id === was.entries[0]?.id) : 0;
+      if (start < 0) return false;
     }
-    if (!head || head.of !== of) {
-      if (head) this.box.drop(this.id);
-      head = { entries: [], cursor, older, name: aName(), from: 0, sizes: [], of };
-    }
-    const { last } = head;
-    let end = last === undefined ? entries : entries.slice(entries.findLastIndex(({ id }) => id === last) + 1);
+    draft.by = by;
+    let end = entries.slice(start);
     let left = sum(end.map((entry) => written(entry).size));
     for (let n = 0; end.length > 1 && (end.length > END.entries || left > END.bytes); n++) {
       if (n === AT_ONCE) {
-        this.head = head;
+        this.draft = draft;
         return true;
       }
       const page = end.slice(0, pieceOf(end));
-      const size = this.box.put(this.pageKey(head, head.from + head.sizes.length), textOf(page), this.id);
+      const head = this.known();
+      const at = (head ? head.from + head.sizes.length : 0) + draft.sizes.length;
+      const size = this.box.put(this.pageKey(draft, at), textOf(page), this.id);
       if (size === undefined) return false;
-      head.sizes.push(size);
-      head.last = page.at(-1)?.id;
+      draft.sizes.push(size);
+      draft.last = page.at(-1)?.id;
       end = end.slice(page.length);
       left -= sum(page.map((entry) => written(entry).size));
     }
-    head.entries = end;
-    head.cursor = cursor;
+    // To make room the head may have lost pages in the meantime.
+    const head = this.known();
+    const next: Head = {
+      name: draft.name,
+      of,
+      settings,
+      cursor,
+      entries: end,
+      older: head ? head.older : draft.older,
+      from: head?.from ?? 0,
+      sizes: [...(head?.sizes ?? []), ...draft.sizes],
+      last: draft.last ?? head?.last,
+    };
+    this.draft = undefined;
     // The oldest goes, and a little more, so that this is not done for every page.
-    if (sum(head.sizes) > this.box.limits.session)
-      while (sum(head.sizes) > this.box.limits.session * 0.9) this.trim(head);
-    this.save(head);
+    if (sum(next.sizes) > this.box.limits.session)
+      while (sum(next.sizes) > this.box.limits.session * 0.9) this.trim(next);
+    this.save(next);
     return false;
   }
 
@@ -231,27 +300,33 @@ class Shelf {
     return undefined;
   }
 
-  push(entries: KeptEntry[], older: string | boolean): boolean {
+  push(entries: KeptEntry[], older: string | boolean, at: Stock): boolean {
+    if (this.head && this.behind) this.save(this.head);
     const head = this.known();
-    if (!head || sum(head.sizes) >= this.box.limits.session) return false;
+    if (!head || head.name !== at.name || head.from !== at.from || head.older !== at.older) return false;
+    if (sum(head.sizes) >= this.box.limits.session) return false;
     const pages: KeptEntry[][] = [];
+    const sizes: number[] = [];
     for (let end = entries.length; end > 0; ) {
       const page = entries.slice(end - pieceOf(entries.slice(0, end).reverse()), end);
+      // For what is older nothing newer of the same conversation goes.
+      const size = this.box.put(this.pageKey(head, head.from - pages.length - 1), textOf(page), this.id, false);
+      if (size === undefined) {
+        this.full = true;
+        return false;
+      }
       pages.push(page);
+      sizes.unshift(size);
       end -= page.length;
     }
-    for (const page of pages) {
-      const size = this.box.put(this.pageKey(head, head.from - 1), textOf(page), this.id);
-      // Dropped, or without what is before it.
-      if (size === undefined || this.head !== head) return false;
-      head.from -= 1;
-      head.sizes.unshift(size);
-      head.older = true;
-      head.last ??= page.at(-1)?.id;
-    }
-    head.older = older;
-    this.save(head);
-    return this.head === head;
+    this.save({
+      ...head,
+      from: head.from - pages.length,
+      sizes: [...sizes, ...head.sizes],
+      older,
+      last: head.last ?? pages[0]?.at(-1)?.id,
+    });
+    return this.head?.name === head.name;
   }
 
   /** Away, the pages too. Only the box calls it. */
@@ -259,6 +334,10 @@ class Shelf {
     for (const key of this.box.keys())
       if (key === this.box.session + this.id || key.startsWith(`${this.box.pages}${this.id}/`)) this.box.remove(key);
     this.head = undefined;
+    this.draft = undefined;
+    this.cut = -Infinity;
+    this.full = false;
+    this.behind = false;
   }
 
   /** Makes room by its oldest page. False: it has none. */
@@ -274,6 +353,9 @@ class Shelf {
     head.from += 1;
     head.sizes.shift();
     head.older = true;
+    this.behind = true;
+    this.cut = Math.max(this.cut, head.from);
+    this.full = false;
     if (head.sizes.length === 0) head.last = undefined;
   }
 
@@ -287,6 +369,7 @@ class Shelf {
 
   private save(head: Head) {
     this.head = head;
+    this.behind = false;
     const { entries, ...rest } = head;
     const text = `${JSON.stringify(rest).slice(0, -1)},"entries":${textOf(entries)}}`;
     if (this.box.put(this.box.session + this.id, text, this.id) !== undefined) this.box.used(this.id, this.bytes(head));
@@ -294,7 +377,7 @@ class Shelf {
 
   private bytes = ({ sizes, entries }: Head) =>
     sum(sizes) + sum(entries.map((entry) => written(entry).size));
-  private pageKey = ({ name }: Head, n: number) => `${this.box.pages}${this.id}/${name}/${n}`;
+  private pageKey = ({ name }: Pick<Head, 'name'>, n: number) => `${this.box.pages}${this.id}/${name}/${n}`;
 }
 
 // -------------------------------------------------------------------------------- a store
@@ -327,14 +410,15 @@ class Box {
     return shelf;
   }
 
-  /** Writes, and makes room for it when there is none: the bytes, or undefined and the session is dropped. */
-  put(key: string, text: string, session: string): number | undefined {
+  /** Writes, and makes room for it when there is none: the bytes, or undefined and the session is dropped. `own` false: it loses nothing itself. */
+  put(key: string, text: string, session: string, own = true): number | undefined {
     while (!this.set(key, text)) {
       const oldest = this.order().findLast(([other]) => other !== session)?.[0];
+      if (oldest === undefined && !own) return undefined;
       const gone = oldest === undefined ? this.shelf(session).shrink() : this.drop(oldest);
       // No room, or a store that lets nothing go.
       if (!gone) {
-        this.drop(session);
+        if (own) this.drop(session);
         return undefined;
       }
     }
@@ -385,6 +469,13 @@ class Box {
     const over = () => this.keys().filter((key) => !but || (key !== and && !key.startsWith(but)));
     for (const key of over()) this.remove(key);
     return over().length === 0;
+  }
+
+  /** Pages whose head was never written: the app ended before. */
+  tidy() {
+    const there = new Set(this.order().map(([session]) => session));
+    for (const key of this.keys())
+      if (key.startsWith(this.pages) && !there.has(key.slice(this.pages.length).split('/').slice(0, -2).join('/'))) this.remove(key);
   }
 
   get(key: string): string | undefined {
@@ -521,6 +612,12 @@ function nameOf(text: string | undefined, whose: string): string | undefined {
   }
 }
 
+function areSettings(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  const { may } = value;
+  return may === undefined || (isObject(may) && Array.isArray(may.models) && may.models.every(isObject));
+}
+
 function readHead(text: string): Head | undefined {
   try {
     const head: unknown = JSON.parse(text);
@@ -529,6 +626,7 @@ function readHead(text: string): Head | undefined {
     if (!isText(cursor) || !cursor || !(isText(older) || typeof older === 'boolean')) return undefined;
     if (!Number.isInteger(from) || !Array.isArray(sizes) || !sizes.every(Number.isFinite)) return undefined;
     if (!isText(name) || !maybeText(last) || !areEntries(entries)) return undefined;
+    if (!areSettings(head.settings)) delete head.settings;
     return head as Head;
   } catch {
     return undefined;
