@@ -85,6 +85,10 @@ type Chat struct {
 	Ended   time.Time `json:"ended,omitzero"`
 	HeldAt  time.Time `json:"held_at,omitzero"` // since when Hold keeps it from its answer
 	Quiet   time.Time `json:"quiet,omitzero"`   // Last, moved on by how long it was held after it
+	// Removed is when its owner removed it. Nobody sees it from then on; it is
+	// kept until the agents have let go of its files and its answers no longer
+	// count for the day.
+	Removed time.Time `json:"removed,omitzero"`
 
 	Agent    string    `json:"agent,omitempty"` // has its files
 	Session  string    `json:"session,omitempty"`
@@ -472,6 +476,29 @@ func (m *Manager) End(id string, now time.Time) error {
 	return m.save(over(*c, now))
 }
 
+// ErrGoesOn is a chat that has not ended.
+var ErrGoesOn = errors.New("this chat has not ended: end it first")
+
+// Remove takes a chat that has ended away, with its messages and its files.
+func (m *Manager) Remove(id string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.chats[id]
+	switch {
+	case c == nil || !c.Removed.IsZero():
+		return ledger.ErrNoChat
+	case c.Ended.IsZero():
+		return ErrGoesOn
+	}
+	x := Chat{N: c.N, ID: c.ID, Profile: c.Profile, Owner: c.Owner, Created: c.Created, Last: c.Last, Ended: c.Ended, Removed: now.UTC(), Used: c.Used, Ran: c.Ran, UID: c.UID}
+	if err := m.DB.ClearChat(id, x); err != nil {
+		return err
+	}
+	m.dropSessions(id, "")
+	m.now(&x)
+	return nil
+}
+
 func over(c Chat, now time.Time) Chat {
 	c.Ended = now.UTC()
 	c.Turn = nil
@@ -482,7 +509,7 @@ func over(c Chat, now time.Time) Chat {
 func (m *Manager) Get(id string) (Chat, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if c := m.chats[id]; c != nil {
+	if c := m.chats[id]; c != nil && c.Removed.IsZero() {
 		return *c, true
 	}
 	return Chat{}, false
@@ -494,7 +521,9 @@ func (m *Manager) All() []Chat {
 	defer m.mu.Unlock()
 	out := make([]Chat, 0, len(m.chats))
 	for _, c := range m.chats {
-		out = append(out, *c)
+		if c.Removed.IsZero() {
+			out = append(out, *c)
+		}
 	}
 	slices.SortFunc(out, func(a, b Chat) int { return cmp.Compare(a.N, b.N) })
 	return out
@@ -672,6 +701,13 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			if len(c.Used) > 0 && !now.Before(m.cleanAt[c.ID]) {
 				m.cleanAt[c.ID] = now.Add(cleanEvery)
 				do(c.ID, func() { m.clean(ctx, x) })
+			} else if len(c.Used) == 0 && !c.Removed.IsZero() && now.Sub(c.Created) >= turnsIn && len(lately(c.Ran, now)) == 0 {
+				if err := m.DB.DropChat(c.ID); err != nil {
+					m.Log("chat %s: ledger: %v", c.ID, err)
+					continue
+				}
+				delete(m.chats, c.ID)
+				delete(m.cleanAt, c.ID)
 			}
 		case c.Turn != nil:
 			do(c.ID, func() { m.follow(ctx, x, now) })

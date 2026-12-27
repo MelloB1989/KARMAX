@@ -22,6 +22,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/agentwatch"
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
@@ -145,8 +146,9 @@ type Fleet struct {
 	// waitEvery is how often Wait looks again.
 	waitEvery time.Duration
 	// asks are the questions agents are blocked on (fleetctl ask), by task.
-	askMu sync.Mutex
-	asks  map[string]*ask
+	askMu    sync.Mutex
+	answerMu sync.Mutex // AnswerQuestion; taken before askMu
+	asks     map[string]*ask
 	// git runs git in a directory; tests replace it.
 	git func(ctx context.Context, dir string, args ...string) (string, error)
 	// The pacing and outside calls below are their package defaults; tests replace them per fleet.
@@ -197,6 +199,9 @@ type Fleet struct {
 	chats       *agentchat.Manager // agentchats.go; nil without a tailnet
 	chatLines   repoLines          // chatrepos.go
 	chatFetches chatFetches        // chatfetch.go
+
+	watchOnce sync.Once // agentwatch.go
+	watching  *agentwatch.Manager
 
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
@@ -818,7 +823,7 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 			} else if e := f.db.StampDelivered(r.ID, now); e != nil {
 				f.Log("ledger: stamp relay %d: %v", r.ID, e)
 			}
-			if no := f.takeBack(ctx, r.From, name, r.Task, f.overtakenHeld(ctx, r, name), now); no != nil {
+			if no := f.takeBack(ctx, r.From, name, r.Task, f.overtakenHeld(asLanded(ctx), r, name), now); no != nil {
 				f.Log("relay %d: %v", r.ID, no)
 			}
 			continue
@@ -1520,7 +1525,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	}
 	landed := err == nil
 	if landed {
-		err = f.takeBack(ctx, from, to, task, f.overtaken(ctx, from, to, task), now) // overtaken.go; before anything else is sent to it
+		err = f.takeBack(ctx, from, to, task, f.overtaken(asLanded(ctx), from, to, task), now) // overtaken.go; before anything else is sent to it
 	}
 	if berr == nil {
 		var failed error
