@@ -39,7 +39,7 @@ await removeChat(ask, session, chats); // from the list, and from the device
 ```
 
 - Call `use(undefined)` only once it is known that nobody is signed in. Until the first `use` the cache is empty and
-  leaves the store alone.
+  leaves the store alone. While it is not known who looks, `rest()` hides all of it and loses nothing; `use` ends that.
 - A chat opens with its last 40 messages, asked for alone. What is older is fetched a little at a time while nobody
   scrolls, types or waits for an answer, and goes to the store, not into the list; `older` reads it from there, page by
   page. Leaving the chat stops it, and it goes on the next time. Call `chat.hold()` from `onDraft`.
@@ -47,8 +47,8 @@ await removeChat(ask, session, chats); // from the list, and from the device
 - Kept are 2 MB of a session, 10 MB of all and 40 sessions; the one not used for longest goes first. A session is in
   pieces of 30 messages or 32 KB, and an end of 60 messages or 64 KB. Each sign-in has names of its own in the store. Not kept: what is half written, an open question, a
   message the server has not confirmed.
-- A chat's messages go when the server answers 403 or 404 for it, and with `chats.keepOnly(ids)` when they are not in a
-  whole list of sessions. Do not give it a filtered list.
+- A chat's messages go when the server answers 403 or 404 for it, and with `chats.keepOnly(ids)` when they are missing in
+  two whole lists of sessions, one after the other. Do not give it a filtered list.
 - `chat.state.settings`, the model and the effort, is kept with the messages: a line that shows them
   is there in the first frame. `chat.state.session` comes from the server.
 - What a watched agent says stays in memory and is never written to the store.

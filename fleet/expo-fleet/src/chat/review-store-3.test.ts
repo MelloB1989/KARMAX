@@ -114,7 +114,7 @@ const old = (Old: typeof Cache1 | typeof Cache3, whose: typeof ADA, name: string
   for (const id of ['one', 'two']) {
     const entries = Array.from({ length: 150 }, (_, n) => ({ id: `${name}-${id}-${n}`, role: 'assistant' as const, text: `${n}:${name}${'x'.repeat(900)}`, at: 1, done: true, cursor: `s.${n + 1}` }));
     const place = cache.place(id);
-    for (let n = 0; place.write({ entries, cursor: 's.150', older: false }) && n < 99; n++);
+    for (let n = 0; (place.write({ entries, cursor: 's.150', older: false }) as boolean | void) === true && n < 99; n++);
   }
   assert.ok([...map.values()].join().includes(name), 'the old app has kept it');
   return map;

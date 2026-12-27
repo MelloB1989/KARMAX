@@ -94,6 +94,10 @@ export type Place = {
  */
 export class ChatCache {
   private whose: string | undefined;
+  /** It is not known who looks: nothing is read or written, and nothing is lost. */
+  private rests = false;
+  /** What was not in the last whole list. */
+  private missed = new Set<string>();
   /** Goes up when all that was is void: a line that still runs may not write any more. */
   private round = 0;
   private disk: Box;
@@ -111,11 +115,13 @@ export class ChatCache {
 
   /** Whose messages are kept from now on. Those of anybody else are removed first. */
   use(whose: Whose | undefined) {
+    this.rests = false;
     const next =
       whose && JSON.stringify([whose.address.trim().replace(/\/+$/, ''), whose.login.trim()].map((s) => s.toLowerCase()));
     if (next !== undefined && next === this.whose) return;
     this.round += 1;
     this.whose = undefined;
+    this.missed.clear();
     this.disk.shelves.clear();
     this.memory = new Box(inMemory(), this.limits);
     if (next === undefined) return void this.disk.sweep('');
@@ -132,6 +138,11 @@ export class ChatCache {
     this.whose = next;
   }
 
+  /** For as long as nobody knows who looks. The next `use` of the same person finds all of it again. */
+  rest() {
+    this.rests = true;
+  }
+
   /** The person took a chat away, or it is known to be gone. */
   forget(session: string) {
     this.gone.set(session, (this.gone.get(session) ?? 0) + 1);
@@ -139,11 +150,16 @@ export class ChatCache {
     this.disk.drop(session);
   }
 
-  /** The whole list as the server has it now: what is no longer in it goes from here too. */
+  /**
+   * The whole list as the server has it now: what is no longer in it goes from here too. A list
+   * may be short once, so a session goes when it is missing in two of them, one after the other.
+   */
   keepOnly(sessions: string[]) {
-    if (this.whose === undefined) return;
+    if (this.whose === undefined || this.rests) return;
     const there = new Set(sessions);
-    for (const [session] of this.disk.order()) if (!there.has(session)) this.disk.drop(session);
+    const missing = this.disk.order().flatMap(([session]) => (there.has(session) ? [] : [session]));
+    for (const session of missing) if (this.missed.has(session)) this.disk.drop(session);
+    this.missed = new Set(missing);
   }
 
   /** The place of a session, or with `watch` of an agent's slot. */
@@ -153,7 +169,9 @@ export class ChatCache {
     const by = ++this.places;
     const box = watch ? this.memory : this.disk;
     const shelf = () =>
-      round === this.round && gone === this.gone.get(session) && this.whose !== undefined ? box.shelf(session) : undefined;
+      round === this.round && gone === this.gone.get(session) && this.whose !== undefined && !this.rests
+        ? box.shelf(session)
+        : undefined;
     return {
       read: () => shelf()?.read(),
       write: (kept) => shelf()?.write(kept, by) ?? false,

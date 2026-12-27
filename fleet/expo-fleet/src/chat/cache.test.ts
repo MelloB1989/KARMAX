@@ -448,6 +448,8 @@ test('a bound for a session, for all, and for their number: the oldest out first
   assert.equal([...map.keys()].filter((key) => key.includes('session')).length, 5);
   assert.ok(![...map.keys()].some((key) => /page\.[abcd]\//.test(key)), 'no page without its session');
   cache.keepOnly(['s5']);
+  assert.deepEqual([...map.keys()].filter((key) => key.includes('session')).length, 5, 'one list may be short');
+  cache.keepOnly(['s5']);
   assert.deepEqual([...map.keys()].filter((key) => key.includes('session')).length, 1);
 });
 
@@ -575,4 +577,32 @@ test('model and effort are there in the first frame when it is opened again', ()
   const read = again.place('a').read();
   assert.equal(read?.entries.length, 10);
   assert.equal(read?.settings, undefined);
+});
+
+test('a list that is short once takes nothing away, also when another one is short later', () => {
+  const { cache } = device();
+  cache.place('a').write(kept(3));
+  for (const list of [[], ['a'], [], ['a']]) cache.keepOnly(list);
+  assert.ok(cache.place('a').read());
+});
+
+test('while nobody knows who looks nothing is read, written or lost, and an open chat goes on after it', () => {
+  const { cache, map } = device();
+  const open = cache.place('a');
+  open.write(kept(10));
+  const was = new Map(map);
+  cache.rest();
+  assert.equal(cache.place('a').read(), undefined);
+  assert.equal(open.read(), undefined);
+  open.write(kept(12));
+  for (let n = 0; n < 3; n++) cache.keepOnly([]);
+  assert.deepEqual(map, was);
+  cache.use(ME);
+  assert.equal(open.read()?.entries.length, 10);
+  open.write(kept(12));
+  assert.equal(cache.place('a').read()?.entries.length, 12);
+  cache.rest();
+  cache.use({ ...ME, login: 'bob@example.com' });
+  assert.equal(open.read(), undefined);
+  assert.equal(cache.place('a').read(), undefined);
 });
