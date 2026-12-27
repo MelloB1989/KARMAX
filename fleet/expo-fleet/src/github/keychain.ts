@@ -1,8 +1,17 @@
+import { Platform } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
 import type { Attempt, Pair } from './device-flow';
+import { troubleOf, troubleOfError, type LockTrouble } from './lock-trouble';
 
 export type Lock = 'face' | 'passcode' | 'none';
+
+/** What keeping a pair will be like on this phone, as it is set up now. */
+export type Guard = {
+  lock: Lock;
+  /** The phone shows its question when the pair is written, not only when it is read. */
+  asksToKeep: boolean;
+};
 
 export type Account<Whose> = Whose & {
   /** When one has to sign in again: the end of the refresh token. */
@@ -30,7 +39,7 @@ export type KeychainOptions<Whose> = {
 export type PairRead =
   | { ok: true; pair: Pair }
   /** The person cancelled, or was not recognised. The pair is still there. */
-  | { ok: false; why: 'locked' }
+  | { ok: false; why: 'locked'; trouble: LockTrouble }
   /** Never there, or made unreadable by a new face, or by a passcode switched off. */
   | { ok: false; why: 'gone' };
 
@@ -100,6 +109,12 @@ export function createKeychain<Whose extends object>({
     return (await hasPasscode()) ? 'passcode' : 'none';
   }
 
+  /** Android asks for a finger to write such an entry; iOS only to read it. */
+  async function guardOfPhone(): Promise<Guard> {
+    const lock = await lockOfPhone();
+    return { lock, asksToKeep: lock === 'face' && Platform.OS === 'android' };
+  }
+
   const endOf = ({ refreshUntil, accessUntil }: Pair): string | undefined => {
     const end = refreshUntil ?? accessUntil;
     return end === undefined ? undefined : new Date(end).toISOString();
@@ -133,14 +148,14 @@ export function createKeychain<Whose extends object>({
     try {
       if (lock === 'passcode') {
         if (!(await hasPasscode())) return { ok: false, why: 'gone' };
-        const { success } = await LocalAuthentication.authenticateAsync({ promptMessage: prompt });
-        if (!success) return { ok: false, why: 'locked' };
+        const answer = await LocalAuthentication.authenticateAsync({ promptMessage: prompt });
+        if (!answer.success) return { ok: false, why: 'locked', trouble: troubleOf(answer.error) };
       }
       const token = await SecureStore.getItemAsync(TOKEN_KEY, optionsFor(lock === 'face'));
       const pair = token ? parsePair(token) : undefined;
       return pair ? { ok: true, pair } : { ok: false, why: 'gone' };
-    } catch {
-      return { ok: false, why: 'locked' };
+    } catch (error) {
+      return { ok: false, why: 'locked', trouble: troubleOfError(error) };
     }
   }
 
@@ -180,6 +195,7 @@ export function createKeychain<Whose extends object>({
 
   return {
     readAccount,
+    guardOfPhone,
     clearToken,
     keepPair,
     replacePair,

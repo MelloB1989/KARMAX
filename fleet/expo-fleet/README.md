@@ -29,7 +29,7 @@ export const github = createGitHubSignIn<{ login: string }>({
     denied: 'You said no on GitHub.',
     expired: 'The code has ended. Start again.',
     'no-client': 'This build cannot sign in.',
-    'not-kept': 'The phone could not keep the sign-in.',
+    'not-kept': 'The sign-in waited too long. Sign in again.',
   },
 });
 ```
@@ -37,6 +37,13 @@ export const github = createGitHubSignIn<{ login: string }>({
 `github.useStore()` is what screens read; it never holds a token. For one write, `github.inTurn(github.readToken)` asks for
 a face and renews a pair that is near its end. A phone without any lock keeps nothing: the token is in memory until the
 first write is done or the app is left; call `signOut` after that write.
+
+After the yes on GitHub the phone has to take the pair. Where Android will show its own question for that, or where no
+finger or face is set up, `signIn.phase` is `keep` and `signIn.keeping` says what comes (`lock`, `asks`) and why the last
+try failed (`trouble`: `dismissed`, `locked-out`, `not-enrolled`, `no-lock`, `broken`). The screen says so and calls
+`github.save()`, as often as it takes: GitHub is not asked again. The pair waits in memory only, for five minutes, two of
+them in the background; call `github.letGo()` when the screen is left. `accept` may name its refusal (`refusal`), so that
+the screen can offer the right help.
 
 ## Work on it
 
