@@ -330,8 +330,12 @@ func TestAFleetChangeEndsTheOldTerminals(t *testing.T) {
 		tm.mu.Unlock()
 		m.connect(tm, false)
 	}
-	if len(goroutinesOf(m)) == 0 {
-		t.Fatal("no goroutine is recognized as the manager's")
+	// Each terminal has a drain and a send until it is dropped. A goroutine that has not run yet does not show whose it is.
+	if !waitFor(10*time.Second, func() bool {
+		all := strings.Join(goroutinesOf(m), "\n\n")
+		return strings.Count(all, "(*termMgr).drain(") == 2 && strings.Count(all, "(*termMgr).send(") == 2
+	}) {
+		t.Fatalf("not the manager's four goroutines:\n%s", strings.Join(goroutinesOf(m), "\n\n"))
 	}
 	a.Update(FleetChangedMsg{})
 	if !waitFor(10*time.Second, func() bool { return len(goroutinesOf(m)) == 0 }) {
