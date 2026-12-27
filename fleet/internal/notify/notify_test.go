@@ -182,6 +182,7 @@ func (r *rig) inbox(login string) fleetapi.Inbox {
 }
 
 func TestAPushSaysNoMoreThanTheConfigurationAllows(t *testing.T) {
+	t.Parallel()
 	n := Note{Kind: fleetapi.NotifyMessage, Title: "The till\nis `rm -rf` shut", Body: "hunter2 opens it\n```\ncode()\n```\nnow", Link: "/intent/7", Sender: bob}
 	for content, want := range map[string]string{
 		"":           "Bob B: The till is … shut||",
@@ -216,6 +217,7 @@ func TestAPushSaysNoMoreThanTheConfigurationAllows(t *testing.T) {
 }
 
 func TestTheSameKeyIsToldOnceAndSeveralInOnePush(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	for i := range 3 {
 		n := Note{Kind: fleetapi.NotifyApproval, Title: "x waits", Key: fmt.Sprintf("approval:%d", i)}
@@ -247,6 +249,7 @@ func TestTheSameKeyIsToldOnceAndSeveralInOnePush(t *testing.T) {
 }
 
 func TestQuietHours(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.now = time.Date(2030, 1, 2, 23, 30, 0, 0, time.UTC)
 	told := r.tell(ada, Note{Kind: fleetapi.NotifyMessage, Title: "late"})
@@ -282,6 +285,7 @@ func TestQuietHours(t *testing.T) {
 }
 
 func TestAKindThatIsOffReachesTheInboxAlone(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.settings(ada, func(s *fleetapi.NotifySettings) { s.Off = []string{fleetapi.NotifyAnswer} })
 	r.note(ada, Note{Kind: fleetapi.NotifyAnswer, Title: "x"})
@@ -294,6 +298,7 @@ func TestAKindThatIsOffReachesTheInboxAlone(t *testing.T) {
 }
 
 func TestAnHourHasSoManyPushes(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	pushed := 0
 	for i := range hourly + 3 {
@@ -313,6 +318,7 @@ func TestAnHourHasSoManyPushes(t *testing.T) {
 }
 
 func TestADeviceThatIsGoneIsForgotten(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.device(ada, "ada-old")
 	r.x.gone[token("ada-old")] = true
@@ -344,6 +350,7 @@ func TestADeviceThatIsGoneIsForgotten(t *testing.T) {
 }
 
 func TestAPushThatFailedIsTriedAgain(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.x.status = http.StatusBadGateway
 	if told := r.tell(ada, Note{Kind: fleetapi.NotifyMessage, Title: "x"}); told.Devices != 0 || !strings.Contains(told.Why, "tried again") {
@@ -366,6 +373,7 @@ func TestAPushThatFailedIsTriedAgain(t *testing.T) {
 }
 
 func TestNothingIsPushedToOneWhoLeft(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.Known = func(login string) (bool, error) { return login != ada, nil }
 	if told := r.tell(ada, Note{Kind: fleetapi.NotifyMessage, Title: "x"}); told.Devices != 0 || len(r.x.take()) != 0 {
@@ -374,6 +382,7 @@ func TestNothingIsPushedToOneWhoLeft(t *testing.T) {
 }
 
 func TestADeviceBelongsToWhoSignedInLast(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.device(bob, "ada")
 	if r.devices(ada) != 0 || r.devices(bob) != 2 {
@@ -403,6 +412,7 @@ func TestADeviceBelongsToWhoSignedInLast(t *testing.T) {
 }
 
 func TestExpoTakesAHundredAtATime(t *testing.T) {
+	t.Parallel()
 	x := newExpo(t)
 	msgs := make([]Message, 230)
 	for i := range msgs {
@@ -416,6 +426,7 @@ func TestExpoTakesAHundredAtATime(t *testing.T) {
 }
 
 func TestANoteIsChecked(t *testing.T) {
+	t.Parallel()
 	for _, n := range []Note{{}, {Title: "\u202e \n"}, {Title: strings.Repeat("x", 121)}, {Title: "x", Link: "http://pc2/x"}, {Title: "x", Link: "//pc2/x"},
 		{Title: "x", Link: "javascript:alert(1)"}, {Title: "x", Link: "https://a:b@example.com/"}, {Title: "x", Body: strings.Repeat("x", 4001)}} {
 		if n.Check() == nil {
@@ -430,6 +441,7 @@ func TestANoteIsChecked(t *testing.T) {
 }
 
 func TestAWordForAPerson(t *testing.T) {
+	t.Parallel()
 	people := []Person{{"asha@example.com", "Asha Rao", "asha@example.com"}, {"asha@example.org", "Asha Iyer", "asha@example.org"},
 		{"rao", "Rao", ""}, {"ram@example.com", "Ram", "ram@example.com"}}
 	for to, want := range map[string]string{"asha": "asha@example.com asha@example.org", "Asha Rao": "asha@example.com", "rao asha": "asha@example.com",
