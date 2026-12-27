@@ -27,7 +27,7 @@ const begins = `{"type":"stream_event","event":{"type":"message_start"},"parent_
 
 // heard is all that a reader ever shows of what is written to it.
 func heard(lines ...string) (shown []Live, leak bool) {
-	r := &reader{turn: "1-1", tell: func(l Live) { shown = append(shown, l) }, end: func() {}}
+	r := &reader{turn: "1-1", tell: func(l Live) { shown = append(shown, l) }, end: func() {}, lent: func() keys { return nil }}
 	for _, l := range lines {
 		if _, err := io.WriteString(r, l); err != nil {
 			break
@@ -63,6 +63,36 @@ func TestAKeyInPiecesIsNotShown(t *testing.T) {
 	tool := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"` + madeUpKey + `"}}]}}` + "\n"
 	if shown, leak := heard(madeUpKey+"\n\n", tool); !leak || len(shown) != 0 {
 		t.Errorf("in a tool's input: %v %+v", leak, shown)
+	}
+}
+
+// A secret that is lent while the turn runs is held back from then on, in each form it may have.
+func TestALentSecretInPiecesIsNotShown(t *testing.T) {
+	t.Parallel()
+	const secret, before = "made-up/lent secret+42", "It said: "
+	for _, form := range forms(secret) {
+		for at := 1; at < len(form); at++ {
+			for name, between := range map[string]string{"two deltas": "", "two messages": begins} {
+				var given keys
+				var shown []Live
+				r := &reader{turn: "1-1", tell: func(l Live) { shown = append(shown, l) }, end: func() {}, lent: func() keys { return given }}
+				io.WriteString(r, "\n"+begins+says(before))
+				given = forms(secret)
+				_, err := io.WriteString(r, says(form[:at])+between)
+				given = nil // the turn is over, and what it wrote is still read
+				if err == nil {
+					_, err = io.WriteString(r, says(form[at:])+says(" and more"))
+				}
+				if err == nil || !r.leak {
+					t.Errorf("%q cut at %d by %s: not seen", form, at, name)
+				}
+				for _, l := range shown {
+					if !strings.HasPrefix(before, l.Text) {
+						t.Errorf("%q cut at %d by %s: shows %q", form, at, name, l.Text)
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -149,10 +179,14 @@ func TestATurnIsReadWhileItRuns(t *testing.T) {
 			until(t, "claude runs", func() bool { return exec.Command("test", "-e", home+"/say").Run() == nil })
 			var g, gone growing
 			ended := make(chan error, 1)
-			go func() { ended <- h.Tail(ctx, turn.Chat, turn.ID, &reader{turn: "5-1", tell: g.set, end: func() {}}) }()
+			go func() {
+				ended <- h.Tail(ctx, turn.Chat, turn.ID, &reader{turn: "5-1", tell: g.set, end: func() {}, lent: func() keys { return nil }})
+			}()
 			away, leave := context.WithCancel(ctx)
 			left := make(chan error, 1)
-			go func() { left <- h.Tail(away, turn.Chat, turn.ID, &reader{turn: "5-1", tell: gone.set, end: func() {}}) }()
+			go func() {
+				left <- h.Tail(away, turn.Chat, turn.ID, &reader{turn: "5-1", tell: gone.set, end: func() {}, lent: func() keys { return nil }})
+			}()
 
 			write("say", `{"type":"system","subtype":"init"}`+"\n"+begins+says(x.first))
 			until(t, "words", func() bool { return g.get().Text != "" && gone.get().Text != "" })

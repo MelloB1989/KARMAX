@@ -330,6 +330,44 @@ func TestAnAgentsAnswerAsItIsWritten(t *testing.T) {
 	}
 }
 
+// A chat that is kept goes to sleep when it is quiet: the stream says so, the list too, and a message wakes it.
+func TestAChatThatSleepsInTheStream(t *testing.T) {
+	t.Parallel()
+	m, man, h, path := newSayingRig(t)
+	m.write(strings.Replace(chatGroups, "about: Questions,", "about: Questions, keep: 30d,", 1))
+	id := strings.Split(path, "/")[4]
+	h.end(agentchat.Seen{State: "done", Text: "the answer"})
+	turn(t, man, id, func(c agentchat.Chat) bool { return c.Answered > 0 && c.Turn == nil })
+	s := streamOf(t, m.h, adaIP, path, "")
+	s.until("the status", named("status", "idle"))
+	h.end(agentchat.Seen{State: "running"})
+	if rec := m.do(adaIP, "POST", chats+"/"+id+"/messages", `{"text":"another"}`); rec.Code != 200 { // the first turn came before keep
+		t.Fatal(rec.Code, rec.Body)
+	}
+	turn(t, man, id, func(c agentchat.Chat) bool { return c.Turn != nil && c.Turn.Live })
+	h.end(agentchat.Seen{State: "done", Text: "the next"})
+	turn(t, man, id, func(c agentchat.Chat) bool { return c.Turn == nil && !c.Last.IsZero() })
+	man.Step(t.Context(), time.Now().Add(25*time.Hour))
+	all := s.until("that it sleeps", named("status", `"asleep","since"`))
+	if last := all[len(all)-1]; strings.Contains(last.data, "0001-") {
+		t.Errorf("since when: %+v", last)
+	}
+	var l fleetapi.ChatList
+	json.Unmarshal(m.do(adaIP, "GET", chats, "").Body.Bytes(), &l)
+	if len(l.Sessions) != 1 || l.Sessions[0].Status != fleetapi.ChatAsleep || fmt.Sprint(l.Sessions[0].Can) != "[send end]" || l.Sessions[0].Last == nil {
+		t.Errorf("the list: %+v", l)
+	}
+	if rec := m.do(adaIP, "POST", chats+"/"+id+"/messages", `{"text":"wake up"}`); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	s.until("its message", named("message", "wake up"))
+	for _, e := range s.until("that it is awake", named("status", "")) {
+		if strings.Contains(e.data, "asleep") {
+			t.Errorf("still: %+v", e)
+		}
+	}
+}
+
 func TestAKeySplitOverTwoDeltasStaysIn(t *testing.T) {
 	t.Parallel()
 	m, man, h, path := newSayingRig(t)

@@ -118,7 +118,7 @@ func (m *Manager) tail(ctx context.Context, chat string, l *live) {
 					_ = panics.Caught("chat "+chat+": its turn's end", m.Log, func() error { m.turnOver(tctx, chat, t.ID); return nil })
 					cancel()
 				}()
-				r := &reader{turn: t.ID, tell: l.set, end: cancel}
+				r := &reader{turn: t.ID, tell: l.set, end: cancel, lent: func() keys { return m.keysOf(chat) }}
 				err := h.Tail(tctx, chat, t.ID, r)
 				cancel()
 				if err == nil || r.leak {
@@ -160,6 +160,9 @@ type reader struct {
 	turn string
 	tell func(Live)
 	end  func() // ends the reading
+	// lent are the secrets the turn was lent so far. They are given while it runs, and are gone with it: had keeps them.
+	lent func() keys
+	had  keys
 
 	buf  []byte
 	skip bool // in a line that is too long
@@ -170,7 +173,8 @@ type reader struct {
 	leak bool
 	now  Live
 	text string // the latest message's, all of it
-	past string // the last hold bytes of all words, over the messages' borders
+	past string // the end of all words, as long as the longest key, over the messages' borders
+	from string // past, as the latest message began
 	open map[string]fleetapi.ChatTool
 }
 
@@ -231,7 +235,7 @@ func (r *reader) line(b []byte) {
 		switch {
 		case l.Event.Type == "message_start":
 			r.now.Said++
-			r.text, r.now.Text = "", ""
+			r.text, r.now.Text, r.from = "", "", r.past
 		case l.Event.Type == "content_block_delta" && l.Event.Delta.Type == "text_delta":
 			r.say(l.Event.Delta.Text)
 		}
@@ -257,6 +261,12 @@ func (r *reader) line(b []byte) {
 }
 
 func (r *reader) hasKey(s string) bool {
+	if k := r.lent(); len(k) > len(r.had) {
+		r.had = k
+	}
+	if r.had.in(s) {
+		return true
+	}
 	for _, k := range r.keys {
 		if strings.Contains(s, k) {
 			return true
@@ -270,9 +280,13 @@ func (r *reader) say(s string) {
 	if r.leak = r.hasKey(all); r.leak || len(r.text) >= liveText {
 		return
 	}
-	r.past = all[max(0, len(all)-r.hold):]
+	longest := r.hold
+	for _, k := range r.had {
+		longest = max(longest, len(k))
+	}
+	r.past = all[max(0, len(all)-longest):]
 	r.text += s
-	end := max(0, len(r.text)-r.hold)
+	end := max(0, min(len(r.text)-r.hold, r.had.safe(r.from+r.text)-len(r.from)))
 	for end > 0 && end < len(r.text) && !utf8.RuneStart(r.text[end]) {
 		end--
 	}
@@ -320,6 +334,8 @@ func (c Chat) StatusSince(status string) time.Time {
 	switch {
 	case status == fleetapi.ChatEnded:
 		return c.Ended
+	case status == fleetapi.ChatAsleep:
+		return c.Asleep
 	case c.Turn != nil:
 		return c.First
 	case c.Since.IsZero():
