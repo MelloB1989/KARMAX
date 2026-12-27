@@ -7,6 +7,9 @@ protocol RowHost: AnyObject {
   var words: JSON { get }
   /// The row has another height now. Those below it move there.
   func rowChanged(_ row: Row, animated: Bool)
+  /// Lets the page as it is seen now fade out over what it becomes. False when
+  /// that cannot be, and then nothing has happened.
+  func dissolve() -> Bool
   func rowNeedsTicks()
   func send(_ name: String, _ payload: JSON)
   func menu(for row: Row) -> UIMenu?
@@ -239,7 +242,11 @@ class BoxRow: Row {
     if let ground, view != nil {
       let old = content
       let fresh = UIView(frame: ground.bounds)
+      let before = height
       setHeight(layout(width))
+      // Without movement another height is one cross-fade of the whole page, not
+      // one within the box while everything around it jumps.
+      let animated = animated && !(style.reduceMotion && height != before && host.dissolve())
       dress(ground)
       UIView.performWithoutAnimation {
         self.build(on: fresh)
