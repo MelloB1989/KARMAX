@@ -43,7 +43,7 @@ type DeskOps interface {
 
 // WithDesk is ops with the desk: the API serves it, and the terminal route
 // reaches its sessions as desk:<name>.
-func WithDesk(ops Ops, d DeskOps) Ops { return withDesk{Ops: ops, desk: d} }
+func WithDesk(ops Ops, d DeskOps) Ops { return withDesk{layer: layer{ops}, desk: d} }
 
 // answerable is fleetd's check that a reply can reach a sender (*daemon.Fleet).
 type answerable interface {
@@ -51,28 +51,14 @@ type answerable interface {
 }
 
 type withDesk struct {
-	Ops
+	layer
 	desk DeskOps
 }
 
 // deskOf is ops's desk; nil when fleetd serves none.
 func deskOf(ops Ops) DeskOps {
-	for {
-		switch w := ops.(type) {
-		case withDesk:
-			return w.desk
-		case withFiles:
-			ops = w.Ops
-		case withSkills:
-			ops = w.Ops
-		case withKarmaxNotes:
-			ops = w.Ops
-		case withAccess:
-			ops = w.Ops
-		default:
-			return nil
-		}
-	}
+	w, _ := layerOf[withDesk](ops)
+	return w.desk
 }
 
 // terminal is where a worker's terminal is: a desk session's on this

@@ -9,30 +9,16 @@ import (
 )
 
 // WithSkills is ops with the skills fleetd publishes.
-func WithSkills(ops Ops, s *skills.Registry) Ops { return withSkills{Ops: ops, skills: s} }
+func WithSkills(ops Ops, s *skills.Registry) Ops { return withSkills{layer: layer{ops}, skills: s} }
 
 type withSkills struct {
-	Ops
+	layer
 	skills *skills.Registry
 }
 
 func skillsOf(ops Ops) *skills.Registry {
-	for {
-		switch w := ops.(type) {
-		case withSkills:
-			return w.skills
-		case withDesk:
-			ops = w.Ops
-		case withFiles:
-			ops = w.Ops
-		case withKarmaxNotes:
-			ops = w.Ops
-		case withAccess:
-			ops = w.Ops
-		default:
-			return nil
-		}
-	}
+	w, _ := layerOf[withSkills](ops)
+	return w.skills
 }
 
 // skillRoutes registers the skills: their list, and each one as a gzipped

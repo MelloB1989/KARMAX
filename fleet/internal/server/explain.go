@@ -12,32 +12,16 @@ import (
 )
 
 // WithAccess is ops with customize.yaml's groups, for the admins' questions about them.
-func WithAccess(ops Ops, g *Groups) Ops { return withAccess{Ops: ops, groups: g} }
+func WithAccess(ops Ops, g *Groups) Ops { return withAccess{layer: layer{ops}, groups: g} }
 
 type withAccess struct {
-	Ops
+	layer
 	groups *Groups
 }
 
 func groupsOf(ops Ops) *Groups {
-	for {
-		switch w := ops.(type) {
-		case withAccess:
-			return w.groups
-		case withDesk:
-			ops = w.Ops
-		case withFiles:
-			ops = w.Ops
-		case withSkills:
-			ops = w.Ops
-		case withKarmaxNotes:
-			ops = w.Ops
-		case withExtensions:
-			ops = w.Ops
-		default:
-			return nil
-		}
-	}
+	w, _ := layerOf[withAccess](ops)
+	return w.groups
 }
 
 // AccessLogOps is the log of what was done with groups' rights.

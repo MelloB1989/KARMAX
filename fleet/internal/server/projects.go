@@ -73,22 +73,11 @@ type ViewOps interface {
 // innerOps is ops without the wrappers fleetd's main puts around the daemon.
 func innerOps(ops Ops) Ops {
 	for {
-		switch w := ops.(type) {
-		case withSkills:
-			ops = w.Ops
-		case withDesk:
-			ops = w.Ops
-		case withFiles:
-			ops = w.Ops
-		case withKarmaxNotes:
-			ops = w.Ops
-		case withExtensions:
-			ops = w.Ops
-		case withAccess:
-			ops = w.Ops
-		default:
+		l, ok := ops.(layered)
+		if !ok {
 			return ops
 		}
+		ops = l.under()
 	}
 }
 

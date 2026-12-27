@@ -59,31 +59,19 @@ func (h hostFiles) Open(path string) (fs.File, fs.FileInfo, error) {
 
 // WithFiles is ops with the files: the API serves them, and lan (when not
 // nil) serves their bulk routes on the local network too.
-func WithFiles(ops Ops, f FilesOps, lan *LAN) Ops { return withFiles{Ops: ops, files: f, lan: lan} }
+func WithFiles(ops Ops, f FilesOps, lan *LAN) Ops {
+	return withFiles{layer: layer{ops}, files: f, lan: lan}
+}
 
 type withFiles struct {
-	Ops
+	layer
 	files FilesOps
 	lan   *LAN
 }
 
 func filesOf(ops Ops) (FilesOps, *LAN) {
-	for {
-		switch w := ops.(type) {
-		case withFiles:
-			return w.files, w.lan
-		case withDesk:
-			ops = w.Ops
-		case withSkills:
-			ops = w.Ops
-		case withKarmaxNotes:
-			ops = w.Ops
-		case withAccess:
-			ops = w.Ops
-		default:
-			return nil, nil
-		}
-	}
+	w, _ := layerOf[withFiles](ops)
+	return w.files, w.lan
 }
 
 // filesHandler is one files route: its answer, or an error, or streamed.
