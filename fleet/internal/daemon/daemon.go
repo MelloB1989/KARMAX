@@ -196,7 +196,9 @@ type Fleet struct {
 
 	refusals refusalState // gitrefusals.go: refused repos not told yet
 
-	chats *agentchat.Manager // agentchats.go; nil without a tailnet
+	chats       *agentchat.Manager // agentchats.go; nil without a tailnet
+	chatLines   repoLines          // chatrepos.go
+	chatFetches chatFetches        // chatfetch.go
 
 	watchOnce sync.Once // agentwatch.go
 	watching  *agentwatch.Manager

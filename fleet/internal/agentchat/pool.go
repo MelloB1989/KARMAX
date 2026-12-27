@@ -63,7 +63,7 @@ func (m *Manager) rest(ctx context.Context, c Chat, idle, keep time.Duration, no
 	if c.waits() { // nobody could answer it for a day, or its owner lost the right
 		idle = max(idle, 24*time.Hour)
 	}
-	quiet := now.Sub(c.Last)
+	quiet := c.quiet(now)
 	switch {
 	case quiet >= keep:
 		m.save(over(c, now))

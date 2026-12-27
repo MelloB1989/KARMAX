@@ -74,6 +74,9 @@ func namesOf(p custom.Profile) []string {
 	for _, n := range slices.Sorted(maps.Keys(p.Commands)) {
 		out = append(out, "mcp__fleet__"+n)
 	}
+	if p.HasMore() {
+		out = append(out, "mcp__fleet__"+custom.OpenRepo)
+	}
 	return out
 }
 
@@ -99,14 +102,28 @@ func commandFiles(p custom.Profile) (list, brief string) {
 			// Beyond a size of its own Claude Code puts an answer into a file, which the guard keeps from the model.
 			map[string]any{"anthropic/maxResultSizeChars": maxOutput + 1000}})
 	}
+	if len(p.Commands) > 0 {
+		brief = "\n\nBeside the tools for files you have " + strings.Join(namesOf(p)[len(p.ToolsOf()):], ", ") +
+			". They run apart from you, with access of their own that you cannot see or use in another way.\n"
+	}
+	if p.HasMore() {
+		tools = append(tools, tool{custom.OpenRepo, openAbout, map[string]any{"type": "object", "additionalProperties": false,
+			"properties": map[string]any{"args": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 2}}},
+			map[string]any{"anthropic/maxResultSizeChars": maxOutput + 1000}})
+		brief += moreBrief
+	}
 	b, _ := json.Marshal(tools)
-	return string(b), "\n\nBeside the tools for files you have " + strings.Join(namesOf(p)[len(p.ToolsOf()):], ", ") +
-		". They run apart from you, with access of their own that you cannot see or use in another way.\n"
+	return string(b), brief
 }
+
+const (
+	openAbout = "Opens a repository in your folder, to read it with Read, Grep and Glob. Without args it answers with the list of those you can open. args is [name]; when too many are open, [name, name of one that is put away for it]."
+	moreBrief = "\n\nThere may be more repositories than those in your folder. The tool mcp__fleet__open_repo without args lists the ones you can open, and with a name it lays that one out in your folder. Ask for the list when a question is about something that your folder does not have.\n"
+)
 
 // serveCalls answers what a turn asks of its commands until the turn is over. It is safe to ask for again.
 func (m *Manager) serveCalls(ctx context.Context, c Chat) {
-	if len(m.Config().Profiles[c.Profile].Commands) == 0 {
+	if p := m.Config().Profiles[c.Profile]; len(p.Commands) == 0 && !p.HasMore() {
 		return
 	}
 	h, ok := m.Host(c.Turn.Agent).(PoolHost)
@@ -167,7 +184,8 @@ func (m *Manager) runs(c Chat) bool {
 
 // call runs one command and answers with what the model is told.
 func (m *Manager) call(ctx context.Context, h PoolHost, c Chat, call Call) string {
-	x, ok := m.Config().Profiles[c.Profile].Commands[call.Name]
+	p := m.Config().Profiles[c.Profile]
+	x, ok := p.Commands[call.Name]
 	switch {
 	case call.lost:
 		return "No answer came: it may have run. Ask again if you still need it."
@@ -175,6 +193,8 @@ func (m *Manager) call(ctx context.Context, h PoolHost, c Chat, call Call) strin
 		return "Refused: the request was not understood."
 	case !m.May(c):
 		return "Refused: the person has no right to this chat now."
+	case call.Name == custom.OpenRepo && p.HasMore():
+		return m.openRepo(ctx, h, c, call.Args)
 	case !ok:
 		return "Refused: there is no such command."
 	}

@@ -46,6 +46,15 @@ type Extension struct {
 	// background is started with Host.Go, never with a bare go: a panic there
 	// would end fleetd.
 	Start func(ctx context.Context, h Host) (map[string]http.Handler, error)
+	// MayRead, when there is one, says which of some repos a person may read:
+	// customize.yaml's repo_rights names the one extension that is asked. It
+	// is asked before each answer of a chat with an agent, and when the chat
+	// opens a repo; a yes or no is kept for five minutes. It has five
+	// seconds. A repo that is not in its answer, an error and no answer are a
+	// no. Always the whole list is asked about, so that how long it takes
+	// tells nobody which name is one they may not read. who has no Name and no
+	// Device.
+	MayRead func(ctx context.Context, h Host, who Person, repos []string) (map[string]bool, error)
 }
 
 // API is one right that a group can be given in customize.yaml.

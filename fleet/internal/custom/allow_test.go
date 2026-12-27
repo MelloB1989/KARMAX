@@ -56,7 +56,7 @@ func TestTheWholeFileAndItsMistakes(t *testing.T) {
 		{"turns: 150", "turns: 0", "turns: want 1 or more"},
 		{"sessions: own", "sessions: mine", "line 7"},
 		{"open: 2", "open: 0", "line 7"},
-		{"open: 2", "repos: [web]", "does not understand repos"},
+		{"open: 2", "tasks: all", "does not understand tasks"},
 		{"profiles: [helpdesk]", "profiles: []", "is empty"},
 		{"profiles: [helpdesk]", "profiles: [other]", `no profile "other"`},
 		{"profiles: [helpdesk], ", "", "needs profiles"},

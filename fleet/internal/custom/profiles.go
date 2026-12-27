@@ -27,6 +27,8 @@ type Profile struct {
 	Brief string   `yaml:"brief,omitempty"`
 	Model string   `yaml:"model,omitempty"`
 	Repos []string `yaml:"repos,omitempty"` // under the code directory
+	// MoreRepos are those a chat may open while it runs (more.go).
+	MoreRepos MoreRepos `yaml:"more_repos,omitempty"`
 	// Exclude leaves files of the repos out, by name or path, beside DefaultExclude's.
 	Exclude []string `yaml:"exclude,omitempty"`
 	// Tools is what Claude Code may use; DefaultTools when it is not set.
@@ -104,6 +106,7 @@ func (c Config) named(r allow.Rule) (errs []error) {
 			errs = append(errs, fmt.Errorf("profiles: there is no profile %q", p))
 		}
 	}
+	errs = append(errs, c.checkReaders(r)...)
 	for _, f := range r.Files {
 		if _, ok := c.Files[f]; !ok {
 			errs = append(errs, fmt.Errorf("files: there is no folder %q", f))
@@ -114,6 +117,9 @@ func (c Config) named(r allow.Rule) (errs []error) {
 
 // Warnings are what is allowed and should be known.
 func (c Config) Warnings() (out []string) {
+	if c.RepoRights != "" {
+		out = append(out, c.line("repo_rights")+"repo_rights: fleetd takes it, and a change of it, when it is restarted")
+	}
 	for _, name := range slices.Sorted(maps.Keys(c.Groups)) {
 		g := c.Groups[name]
 		for _, r := range g.Allow {
@@ -185,6 +191,7 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 			bad("slots", "slots: want 1 to %d", maxSlots)
 		}
 		c.checkPool(p, at, bad)
+		c.checkMore(p, at, bad)
 		if c.written(at + ".brief") {
 			if _, err := ReadBrief(dir, p.Brief); err != nil {
 				bad("brief", "brief: %v", err)

@@ -54,6 +54,7 @@ profiles:
     brief: helpdesk.md                 # beside customize.yaml: the agent's instruction
     model: sonnet
     repos: [web, api]                  # their default branch as last fetched, in folders of these names
+    more_repos: {names: ["*"], except: [infra]}   # those a chat may open while it runs (below)
     exclude: ["payroll*", hr/private]  # files that stay out, beside those that always do (below)
     tools: [Read, Grep, Glob]          # the default
     idle: 12h                          # the default
@@ -73,7 +74,7 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 
 | `api` | Opens | Limits (**needed**) |
 |---|---|---|
-| `agents.chat` | `GET /v1/chat/profiles`, `/v1/chat/sessions…`: chat with a fleet agent | **`profiles`**, `sessions`: own or all (`own`), `open` (2), `day` (20), `turns` (150), `per_subject` (no limit), `models` and `efforts` (no switching) |
+| `agents.chat` | `GET /v1/chat/profiles`, `/v1/chat/sessions…`: chat with a fleet agent | **`profiles`**, `repos` (More repos, below), `sessions`: own or all (`own`), `open` (2), `day` (20), `turns` (150), `per_subject` (no limit), `models` and `efforts` (no switching) |
 | `agents.view` | `GET /v1/status`: each agent's name, state, models, and whether it is busy; never with what | `agents` |
 | `quota.view` | `GET /v1/quota`, of these agents' accounts | `agents` |
 | `tasks.view` | `GET /v1/tasks`, `/v1/tasks/{id}`, `/v1/wait`: one's own. With `tasks: all` the list also has others' tasks, with agent, repo and times, and an id that says nothing | `tasks`: own or all (`own`), `repos` |
@@ -256,6 +257,67 @@ audit as `chat:<profile>`. What the program prints is cleaned of it, also as bas
 **A command must be safe to repeat.** When fleetd restarts in the middle of one, or an answer is lost, the model is told that it may have run,
 and may ask again.
 Whoever chats can have the model send anything `args` lets through: name hosts and paths, never `.*`. Lend a token that can only read.
+
+**More repos.** Every repo in `repos` is laid out before the first answer, so many of them make each start slow. `more_repos` are laid
+out only when the model opens one, with the tool `open_repo`; without a name the tool lists them. They cost the start nothing.
+
+```yaml
+repo_rights: who-reads                 # the extension that is asked who may read what; without it, the groups' repos
+groups:
+  developers:
+    domain: example.com
+    allow:
+      - {api: agents.chat, profiles: [helpdesk], repos: ["*"]}      # or names and patterns: [web, "api-*"]
+profiles:
+  helpdesk:
+    agents: ["*"]
+    repos: [web]
+    more_repos:
+      names: ["*", billing]            # "*" is every repo right in the code folder; one that is not there is written out
+      except: [infra, "secret-*"]      # names or patterns, in any case of letters
+      about: {billing: Invoices}       # else the first line of its README.md
+```
+
+- A repo is laid out as those of `repos` are: its default branch, without what `exclude` and the filter for secrets keep out, to be read only.
+  At most 8 are open at once beside `repos`, each of at most 200 MB and 30,000 files, and laying one out may take 60 seconds. A ninth is
+  opened in the place of one that the model names. A chat that wakes, or moves to another agent, gets back what it had open, behind its first
+  answer.
+- **Who may read what.** Without `repo_rights`, the `repos` of the group's `agents.chat` entry say it, for `repos` of the profile too; an entry
+  that gives a profile with `more_repos` must have them, and `"*"` is all. With `repo_rights` the extension is asked
+  ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md#say-who-may-read-a-repo)), for the profiles without `more_repos` as well, and where the entry has
+  `repos` both must say yes. Admins may read all, but where an extension says it they are asked about like everybody.
+- `repo_rights` holds as fleetd started with it, for extensions start only then: after a change, restart fleetd (`-check` says so). An
+  extension that is still starting, failed to start or is not switched on stops the chats: each says why, and goes on with everything it had
+  once the extension runs; that wait does not count towards the time after which a chat ends. One that failed to start is tried again when fleetd is restarted.
+- A repo that somebody may not read is not laid out for them, not in the list and not in the brief, and `open_repo` answers as for a name that
+  does not exist. fleetd's log has the reason. No answer from the extension is a no.
+- The right is asked for before each answer and whenever a repo is opened. One that is lost while an answer is being written takes effect before
+  the next: all files of the chat go and are laid out without that repo, and Claude Code's session, which has the text it read, is dropped.
+  The chat goes on from the messages, which stay as they are, even where they quote the repo.
+- fleetd does not know what a chat from before this version has read. So, where rights are asked for, each such chat may lose its
+  session once, at its first answer after the upgrade, and goes on from its messages.
+- With `sessions: all` somebody may write in another person's chat. An answer then reads only what the owner **and** everybody who wrote one of
+  the messages it answers may read. So a colleague who may read less than the owner, and writes in the chat, makes it drop its files and its
+  session as above. **Who reads along sees what earlier answers quote, also from repos that they may not read themselves**: give
+  `sessions: all` only to those who may see all of a profile's repos.
+- **A repo that is not in the code folder** is fetched when it is first asked for, if its name is written out and `fleet.yaml` has `chat_fetch`.
+  The model is told to ask again in a minute when that takes longer than 25 seconds. It is a shallow clone in `chat-repos/` of fleetd's state
+  folder, never in the code folder, and is fetched again when it is opened and older than 10 minutes; when that has failed for a day, the list says of which day the clone is. One is fetched at a time, for at most 10
+  minutes and 2 GB.
+
+  ```yaml
+  chat_fetch:
+    url: https://git.example.com/acme/{repo}.git
+    token_env: CHAT_FETCH_TOKEN          # or token_file: an absolute path, mode 0600; one that can only read
+    limit: 5gb                           # of all clones together: past it the one unused longest is removed
+    floor: 5gb                           # what stays free of fleetd's disk, else nothing is fetched
+  ```
+
+  `floor` holds for an agent's disk too: below it no repo is opened there. Only folders that fleetd itself made in `chat-repos/` are removed.
+- A repo that is a symbolic link in the code folder, or whose `.git` is one or leads to another folder (a worktree), is not laid out, in `repos`
+  neither.
+
+`fleetd -check` names each repo of `repos`, `names` and `except` that does not exist, and says in one warning how many will be fetched.
 
 **Which agents.** The chat's user is one more user of the agent's container. `/work` is closed to it. The code (`code` in fleet.yaml, where it is
 not in the agent's closed home) and the mirrors (`mirror_dir`) are the host's folders: before each turn root tries, as that user, whether they can

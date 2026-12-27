@@ -46,7 +46,7 @@ const (
 const (
 	Profiles = "profiles" // names or globs of profiles
 	Agents   = "agents"   // names or globs of agents
-	Repos    = "repos"    // names or globs of repos
+	Repos    = "repos"    // names or globs of repos; of agents.chat, the ones to read there
 	Models   = "models"   // names or globs of models; of agents.chat and desk.send, the ones to switch to
 	Efforts  = "efforts"  // how hard such a model may be told to think
 	ProjectN = "projects" // names or globs of projects
@@ -108,7 +108,7 @@ var Table = []API{
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
 		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs, "POST " + chatSets},
-		Limits: []string{Profiles, Sessions, Models, Efforts, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
+		Limits: []string{Profiles, Repos, Sessions, Models, Efforts, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
 	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
 		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},
 	{Name: QuotaView, About: "the quota of the agents' accounts", Routes: []string{"GET /v1/quota"}, Limits: []string{Agents}},

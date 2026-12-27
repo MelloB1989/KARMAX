@@ -203,6 +203,13 @@ func (p Profile) Explained() string {
 		}
 		out = append(out, which+": each answer from the one with the most room", "asleep after "+short(p.IdleOf()), "ended after "+short(p.KeepOf()))
 	}
+	if p.HasMore() {
+		s := "may open more repos: " + strings.Join(p.MoreRepos.Names, ", ")
+		if len(p.MoreRepos.Except) > 0 {
+			s += " except " + strings.Join(p.MoreRepos.Except, ", ")
+		}
+		out = append(out, s+", of these the ones the person may read")
+	}
 	for _, name := range slices.Sorted(maps.Keys(p.Commands)) {
 		x := p.Commands[name]
 		s := "command " + name + " runs " + strings.Join(x.Run, " ")
