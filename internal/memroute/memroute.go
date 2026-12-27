@@ -158,6 +158,8 @@ func fromFact(f Fact, a Answers, th Thresholds) Decision {
 			return narrowest(f, "it may be a private matter")
 		case !atMost(a.Confided, th.Private):
 			return narrowest(f, "it may have been said in confidence")
+		case Guarded(f.Text) != "":
+			return narrowest(f, Guarded(f.Text))
 		case f.Place.Open && f.Place.Boundary != "":
 			return Decision{Audience: Shared, Boundary: f.Place.Boundary, Layer: LayerFact, Reason: fmt.Sprintf("the organisation's at %.2f", p)}
 		}

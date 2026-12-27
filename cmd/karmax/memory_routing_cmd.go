@@ -1,17 +1,24 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/memroute"
+	"github.com/MelloB1989/karmax/internal/memroute/routebench"
+	"github.com/MelloB1989/karmax/internal/runtime"
 	"github.com/spf13/cobra"
+	"go.uber.org/zap"
 )
 
 // memoryRoutingCmd is `karmax memory routing`: who memories are for.
 func memoryRoutingCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "routing", Short: "Who each memory is for, and what decided it", SilenceUsage: true}
-	cmd.AddCommand(memoryRoutingReportCmd())
+	cmd.AddCommand(memoryRoutingReportCmd(), memoryRoutingMeasureCmd())
 	return cmd
 }
 
@@ -37,5 +44,50 @@ func memoryRoutingReportCmd() *cobra.Command {
 		}}
 	cmd.Flags().IntVar(&days, "days", 7, "how many days back")
 	cmd.Flags().IntVar(&closest, "closest", 10, "how many cases near the threshold to show")
+	return cmd
+}
+
+func memoryRoutingMeasureCmd() *cobra.Command {
+	var live bool
+	var most int
+	var seed uint64
+	cmd := &cobra.Command{Use: "measure", Short: "Route the facts of a made-up company with the real decision model and count the mistakes", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !live || most < 1 {
+				return errors.New("this makes paid calls to the decision model: say --live and --max-calls N")
+			}
+			cfg, err := config.Load(findConfig())
+			if err != nil {
+				return err
+			}
+			ask, err := runtime.MemoryRoutingAsker(cfg, zap.NewNop())
+			if err != nil {
+				return err
+			}
+			cases, names := routebench.Cases(seed)
+			all := len(cases)
+			if most < all { // a sample over all kinds, the same for one seed
+				rand.New(rand.NewPCG(seed, 1)).Shuffle(all, func(i, j int) { cases[i], cases[j] = cases[j], cases[i] })
+				cases = cases[:most]
+			}
+			failed := 0
+			score := routebench.Run(cmd.Context(), cases, func(ctx context.Context, c routebench.Case) (memroute.Decision, int) {
+				d := memroute.AskFact(ctx, ask, c.Fact, names, cfg.MemoryRouting.Thresholds)
+				if len(d.Probabilities) == 0 {
+					failed++
+				}
+				return d, 1
+			})
+			w := cmd.OutOrStdout()
+			fmt.Fprintf(w, "asked about %d of the company's %d facts; %d got no answer\n", score.Facts, all, failed)
+			score.Print(w)
+			if failed > 0 {
+				return errors.New("some facts got no answer, so the counts say too little about the model")
+			}
+			return nil
+		}}
+	cmd.Flags().BoolVar(&live, "live", false, "really ask the decision model; each fact is one paid call")
+	cmd.Flags().IntVar(&most, "max-calls", 0, "the most calls to make")
+	cmd.Flags().Uint64Var(&seed, "seed", 7, "which made-up company")
 	return cmd
 }

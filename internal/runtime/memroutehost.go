@@ -1,9 +1,14 @@
 package runtime
 
 import (
+	"context"
+	"errors"
 	"time"
 
+	"github.com/MelloB1989/karma/ai/jev"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/memroute"
 	"github.com/MelloB1989/karmax/internal/reflex"
@@ -66,4 +71,19 @@ func keptFor(s memory.Source) memroute.Audience {
 		return memroute.Operators
 	}
 	return memroute.Members // those in the chat
+}
+
+// MemoryRoutingAsker is the decision model outside a running KARMAX, for
+// `karmax memory routing measure --live`. It makes paid calls.
+func MemoryRoutingAsker(cfg *config.KarmaxConfig, log *zap.Logger) (memroute.Asker, error) {
+	e, err := reflex.New(cfg.Reflex, log)
+	if err != nil {
+		return nil, err
+	}
+	if !e.Available() {
+		return nil, errors.New("the decision model is not configured (reflex in karmax.yaml)")
+	}
+	return func(ctx context.Context, state any, qs jev.Questions) (*jev.Result, error) {
+		return e.Ask(jevgate.For(ctx, jevgate.Decision, 0), state, qs)
+	}, nil
 }
