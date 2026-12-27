@@ -104,7 +104,7 @@ fade, and nothing travels, rolls, strikes or orbits. Nothing runs while nothing 
 **The aurora** stands behind the large figure of an empty chat, as wide as the view: three
 ellipses with centre and radii in parts of the greeting area, `aurora[0]` (0.24, 0.46, 0.52,
 0.38), `aurora[1]` (0.56, 0.34, 0.56, 0.32), `aurora[2]` (0.80, 0.54, 0.46, 0.36), each
-17 % · (1 − d²)², in at least 9 stops. It fades in over 700 ms and then stands still.
+14.5 % · (1 − d²)², in at least 9 stops: together at most 22 %. It fades in over 700 ms and then stands still.
 
 ### The figure
 
