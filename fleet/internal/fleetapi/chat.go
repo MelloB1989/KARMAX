@@ -57,11 +57,12 @@ type ChatSession struct {
 	// Warning is why the first message of a new session was not delivered.
 	Warning string `json:"warning,omitempty"`
 
-	Kind     string    `json:"kind,omitempty"`     // Kind*
-	Project  string    `json:"project,omitempty"`  // a lead's
-	Last     *ChatLast `json:"last,omitempty"`     // the last thing said, by either side
-	Question bool      `json:"question,omitempty"` // it asks something
-	Can      []string  `json:"can,omitempty"`      // Can*: what the caller may do now
+	Kind     string        `json:"kind,omitempty"`     // Kind*
+	Settings *ChatSettings `json:"settings,omitempty"` // left out while they are not known
+	Project  string        `json:"project,omitempty"`  // a lead's
+	Last     *ChatLast     `json:"last,omitempty"`     // the last thing said, by either side
+	Question bool          `json:"question,omitempty"` // it asks something
+	Can      []string      `json:"can,omitempty"`      // Can*: what the caller may do now
 }
 
 // ChatList is GET PathChat.

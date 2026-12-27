@@ -223,6 +223,7 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 		return nil
 	}
 	e := newEvents(w, may)
+	var set streamSettings
 	look := time.NewTicker(streamLook)
 	defer look.Stop()
 	for {
@@ -255,6 +256,9 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 		status, place, why := m.Status(x.ID)
 		is, _ := m.Get(x.ID)
 		if e.is(fleetapi.ChatStatus{Status: status, Since: is.StatusSince(status), Why: why, Place: place}) != nil {
+			return streamed{}, nil
+		}
+		if set.now = a.settings(callerOf(r), m, is); set.now != nil && set.tell(e, set.now.May) != nil {
 			return streamed{}, nil
 		}
 		// The words are those of the answer after the last one sent: of a turn that is there before and after the messages were read.
@@ -428,12 +432,12 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 	if err != nil {
 		return nil, err
 	}
+	still := c // the caller's rights, as find last had them
 	find := func() (s fleetapi.DeskSession, err error) {
-		c, err := chatStill(r)
-		if err != nil {
+		if still, err = chatStill(r); err != nil {
 			return s, err
 		}
-		return chatFind(r, d, c, custom.ChatView)
+		return chatFind(r, d, still, custom.ChatView)
 	}
 	s, err := find()
 	if err != nil {
@@ -462,6 +466,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 	var got *deskPiece
 	have, fails := 0, 0
 	var q streamAsks
+	var set streamSettings
 	for first := true; ; first = false {
 		if !first {
 			if s, err = find(); err != nil {
@@ -472,7 +477,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 			if q.tell(e, true) != nil {
 				return streamed{}, nil
 			}
-			q = streamAsks{}
+			q, set = streamAsks{}, streamSettings{}
 			pos, have, reading, got = deskPos{claude: s.Claude}, 0, nil, nil
 			clear(tools)
 		}
@@ -512,7 +517,8 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 			now.Since = time.Now().UTC()
 		}
 		q.look(r.Context(), d, s)
-		if e.is(now) != nil || q.tell(e, now.Status == fleetapi.ChatEnded) != nil || e.flush() != nil {
+		set.look(r.Context(), d, s, got != nil && len(got.b) > 0 || e.status.Status != now.Status)
+		if e.is(now) != nil || q.tell(e, now.Status == fleetapi.ChatEnded) != nil || set.tell(e, still.maySet(s)) != nil || e.flush() != nil {
 			return streamed{}, nil
 		}
 		if reading == nil && s.Claude != "" {

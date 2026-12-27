@@ -105,6 +105,8 @@ curl $F/v1/chat/sessions
 
 Each also has `kind` (`lead`, `desk`, `chat`, `agent`), `project` (a lead's), `last` (`role`, `text` of at most 160
 characters, `time`), `question` when it asks one (see **Answer**; a permission dialog is none), and `can`: what you may do now, of `send`, `answer`, `end`.
+`settings`, once known, is what it answers with: `model` (`id`, `label`), `effort` (`low`, `medium`, `high`, `xhigh`, `max`) and, for
+whoever may switch, `may` (`models`, each `id`, `label`, `efforts`). The older `model` beside it is the one asked for at the start.
 
 `status` is `starting`, `working`, `idle`, `asking` (a dialog waits: a question, see **Answer**, or one for a person at its terminal) or `ended` (Claude Code
 is gone; delete it). The id stays the same over a restart of fleetd or of the machine.
@@ -167,6 +169,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 | `tool` | `{id, tool, text, state}`: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
 | `status` | `{status, since?, why?, place?}`, at the start and when it changes |
 | `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over |
+| `settings` | `{model: {id, label}, effort, may}`, at the start and when it changes, for whoever may switch them only |
 | `ping` | `{}`, every 15 s |
 
 - After a cut send the last event's `id` as `Last-Event-ID` (a browser does) or `after`: nothing is lost or comes twice.
