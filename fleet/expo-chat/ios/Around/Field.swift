@@ -3,8 +3,9 @@ import UIKit
 /// A text field that grows with what is in it, up to a number of lines, and
 /// then scrolls.
 @MainActor
-final class Field: UITextView, UITextViewDelegate {
+final class Field: UITextView {
   private let hint = UILabel()
+  private let listener = Listener()
   private var style: Style?
   var maxLines: CGFloat = 6
   var onChange: (() -> Void)?
@@ -26,7 +27,8 @@ final class Field: UITextView, UITextViewDelegate {
     contentInsetAdjustmentBehavior = .never
     showsHorizontalScrollIndicator = false
     scrollsToTop = false
-    delegate = self
+    listener.field = self
+    delegate = listener
     hint.numberOfLines = 1
     hint.lineBreakMode = .byTruncatingTail
     hint.isAccessibilityElement = false
@@ -80,13 +82,10 @@ final class Field: UITextView, UITextViewDelegate {
     hint.frame = CGRect(x: 0, y: textContainerInset.top, width: bounds.width, height: font?.lineHeight ?? 20)
   }
 
-  func textViewDidChange(_ textView: UITextView) {
+  fileprivate func changed() {
     refresh()
     onChange?()
   }
-
-  func textViewDidBeginEditing(_ textView: UITextView) { onFocus?(true) }
-  func textViewDidEndEditing(_ textView: UITextView) { onFocus?(false) }
 
   override var keyCommands: [UIKeyCommand]? {
     guard onReturn != nil else { return nil }
@@ -96,4 +95,15 @@ final class Field: UITextView, UITextViewDelegate {
   }
 
   @objc private func returned() { onReturn?() }
+}
+
+/// Not the field itself: a library that puts its own delegate before this one
+/// (react-native-keyboard-controller) hands on what it does not know, and a field
+/// that is its own delegate would get its own calls back for ever.
+@MainActor
+private final class Listener: NSObject, UITextViewDelegate {
+  weak var field: Field?
+  func textViewDidChange(_ textView: UITextView) { field?.changed() }
+  func textViewDidBeginEditing(_ textView: UITextView) { field?.onFocus?(true) }
+  func textViewDidEndEditing(_ textView: UITextView) { field?.onFocus?(false) }
 }
