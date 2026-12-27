@@ -755,3 +755,17 @@ func TestSetTaskBranch(t *testing.T) {
 		t.Errorf("done --branch did not win: %q", task.Branch)
 	}
 }
+
+// A row written while the clock was ahead is not the latest.
+func TestLatestQuotaLeavesOutRowsDatedAfterNow(t *testing.T) {
+	db := open(t)
+	now := time.Now()
+	for _, q := range []Quota{{Account: "a", At: now.Add(-time.Minute), SevenDay: 57}, {Account: "a", At: now.Add(2 * time.Hour), SevenDay: 94}} {
+		if err := db.AddQuota(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if q, err := db.LatestQuota(); err != nil || q["a"].SevenDay != 57 {
+		t.Errorf("latest %+v, %v, want the row of a minute ago", q["a"], err)
+	}
+}

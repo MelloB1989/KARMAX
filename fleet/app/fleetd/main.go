@@ -256,12 +256,12 @@ func run(cfgPath string, once bool) error {
 		// host) must not use up the time the orchestrator's quota needs.
 		qctx, qcancel := context.WithTimeout(ctx, 15*time.Second)
 		defer qcancel()
-		if q, err := karmax.Quota(qctx); err == nil {
+		if p, live := f.Probed(o.Name, now, daemon.ProbeLive); live { // the tick has recorded it
+			orchQuota.Store(&outbound.Quota{FiveHour: p.FiveHour, FiveHourResets: p.FiveHourResets, SevenDay: p.SevenDay, SevenDayResets: p.SevenDayResets})
+		} else if q, err := karmax.Quota(qctx); err == nil {
 			orchQuota.Store(q)
-			if _, live := f.Probed(o.Name, now, 3*cfg.QuotaProbe); !live {
-				_ = db.AddQuota(ledger.Quota{Account: o.Name, At: now, FiveHour: q.FiveHour, FiveResets: q.FiveHourResets,
-					SevenDay: q.SevenDay, SevenResets: q.SevenDayResets, Source: "harness"})
-			}
+			_ = db.AddQuota(ledger.Quota{Account: o.Name, At: now, FiveHour: q.FiveHour, FiveResets: q.FiveHourResets,
+				SevenDay: q.SevenDay, SevenResets: q.SevenDayResets, Source: "harness"})
 		}
 		if err := writeDashboard(dash, f, db, orchQuota.Load(), now); err != nil {
 			log.Printf("dashboard: %v", err)
