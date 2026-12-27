@@ -249,6 +249,9 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/approvals` | full | `fleetctl approvals` | approval requests (`state`: pending by default in fleetctl, or all; `n` newest) |
 | `POST /v1/approvals/{id}/approve` | full | `fleetctl approve` | approve a pending request (409 when it is not pending or past its time; 403 on one's own). A project's approval (merge, plan, spec, milestone) only with the operator's token or from an admin device; a `by` in the body is ignored, the caller's verified identity is recorded |
 | `POST /v1/approvals/{id}/deny` | full | `fleetctl deny` | deny a pending request; `reason` is required and the agent is told it; same rule as approve |
+| `GET /v1/approvals/board` | full, group | your own client | the approvals the caller may see: what waits, and what was decided in the last 7 days; with an ETag and `wait`, held until it changes ([FLEET-ACCESS.md](FLEET-ACCESS.md)) |
+| `GET /v1/approvals/{id}/detail` | full, group | your own client | one of them, with its exact arguments (secrets masked); 404 for one the caller may not see |
+| `POST /v1/approvals/{id}/decide` | full, group | your own client | yes or no to one by a person (`seen`: the version they looked at, 409 when it is another by now; a no wants a `reason`) |
 | `POST /v1/approvals/{id}/callback` | callback | KARMAX | KARMAX's answer to an approval's ask, with no fleet token: the approval's own callback token (401 with none, 403 when wrong or the approval is not there). Only on the listener `karmax.asks.callback_listen` names (default `api`), 10 a minute per address |
 | `POST /v1/secrets` | full | `fleetctl secret put` | store a secret (`name`, base64 `value`), sealed with fleetd's key; replaces one of that name |
 | `GET /v1/secrets` | full | `fleetctl secret ls` | each secret's name, grants and last read; never a value |
