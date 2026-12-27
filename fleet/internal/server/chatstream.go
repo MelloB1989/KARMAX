@@ -51,7 +51,6 @@ type events struct {
 func newEvents(w http.ResponseWriter, may func() error) *events {
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
 	h.Set("Connection", "close") // the deadlines set below are the connection's
 	w.WriteHeader(http.StatusOK)

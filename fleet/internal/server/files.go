@@ -108,7 +108,6 @@ func filesRoutes(f FilesOps) (bulk, rest map[string]filesHandler) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fi.Name()}))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "no-store")
 		http.ServeContent(w, r, "", fi.ModTime(), rs)
 		return streamed{}, nil
 	}
@@ -122,7 +121,6 @@ func filesRoutes(f FilesOps) (bulk, rest map[string]filesHandler) {
 		}
 		w.Header().Set("Content-Type", typ)
 		w.Header().Set("Content-Length", strconv.Itoa(len(b)))
-		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(b)
 		return streamed{}, nil
 	}
@@ -138,7 +136,6 @@ func filesRoutes(f FilesOps) (bulk, rest map[string]filesHandler) {
 		if n := hostfiles.Count(abs, 1500*time.Millisecond); n >= 0 {
 			w.Header().Set("X-Fleet-Bytes", strconv.FormatInt(n, 10))
 		}
-		w.Header().Set("Cache-Control", "no-store")
 		sw := &startWriter{w: w, contentType: "application/x-tar"}
 		if err := f.Tar(r.Context(), abs, q.Get("gz") == "1", sw); err != nil && !sw.started {
 			return nil, err

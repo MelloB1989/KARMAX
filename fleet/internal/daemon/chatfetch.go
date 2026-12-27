@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
@@ -336,7 +335,7 @@ func (f *Fleet) fetchToken() (string, error) {
 	if conf.TokenFile == "" {
 		return "", nil
 	}
-	h, err := os.OpenFile(conf.TokenFile, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	h, err := os.OpenFile(conf.TokenFile, os.O_RDONLY|openPlain, 0)
 	if err != nil {
 		return "", fmt.Errorf("chat_fetch: token_file: %w", err)
 	}
