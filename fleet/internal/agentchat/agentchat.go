@@ -25,6 +25,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/MelloB1989/karmax/fleet/internal/claudemodels"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -89,6 +90,8 @@ type Chat struct {
 	Fresh  bool          `json:"fresh,omitempty"` // Session gave no answer: the next try goes on from what was said
 	Asleep time.Time     `json:"asleep,omitzero"` // when it went to sleep
 
+	Set *Choice `json:"set,omitempty"` // what its owner switched it to (settings.go)
+
 	Existing bool `json:"-"` // of Create's answer: a start was answered with a chat that was there
 }
 
@@ -101,6 +104,7 @@ type running struct {
 	Upto    int64     `json:"upto"`
 	Live    bool      `json:"live,omitempty"` // it is known to run
 	Seen    time.Time `json:"seen"`           // its host last answered
+	Set     *Choice   `json:"set,omitempty"`  // runs with this in place of the profile's model
 }
 
 func (c Chat) waits() bool { return c.Ended.IsZero() && c.Turn == nil && c.Said > c.Answered }
@@ -127,6 +131,10 @@ type Manager struct {
 	Host func(agent string) Host
 	// Pool are the agents that a profile which Keeps runs on, when ranked the one with the most room first.
 	Pool func(p custom.Profile, ranked bool) []string
+	// Allows says that an agent may run a model, by its models: list.
+	Allows func(agent, model string) bool
+	// MaySet is what a chat's owner may switch it to now, of the known models; nil for nothing.
+	MaySet func(c Chat, known []claudemodels.Model) *fleetapi.ChatMay
 	// Sessions is the folder of the kept sessions, "" to keep none.
 	Sessions string
 	// Lend opens a secret for a command of a chat's turn, and writes down that it did.
@@ -148,6 +156,7 @@ type Manager struct {
 	lent    map[string]lent // chat → what its turn was given
 	serving map[string]bool // chat and turn → its commands are answered
 	calls   sync.WaitGroup
+	models  catalogue
 }
 
 // Load reads the chats from the ledger.
@@ -474,7 +483,8 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 		return fleetapi.ChatPaused, 0, "its profile is not there now"
 	}
 	now := time.Now()
-	if held := m.pausedFor(p, now); held != "" {
+	p, chosen := m.chosen(*c, p)
+	if held := m.pausedFor(p, chosen, now); held != "" {
 		return fleetapi.ChatPaused, 0, held
 	}
 	if err := m.spent(*c, now); err != nil {
@@ -507,9 +517,9 @@ func (c Chat) again() string {
 }
 
 // pausedFor says why no agent of a profile takes turns: "" when one does, if only once a slot is free.
-func (m *Manager) pausedFor(p custom.Profile, now time.Time) string {
-	why := "no agent of the fleet fits its profile"
-	for _, a := range m.agents(p, false) {
+func (m *Manager) pausedFor(p custom.Profile, set *Choice, now time.Time) string {
+	why := noAgent(set)
+	for _, a := range m.agentsWith(p, set, false) {
 		w, _ := m.free(a, now)
 		if w == "" {
 			return ""
@@ -613,8 +623,9 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 		if !ok || !m.May(*c) || !c.begun() && m.spent(*c, now) != nil {
 			continue
 		}
+		p, set := m.chosen(*c, p)
 		agent, last := "", ""
-		for _, a := range m.agents(p, true) { // the one that has the chat, else the one with the fewest turns
+		for _, a := range m.agentsWith(p, set, true) { // the one that has the chat, else the one with the fewest turns
 			if why, _ := m.free(a, now); why != "" || runs[a] >= p.SlotsOf() {
 				continue
 			}
@@ -644,7 +655,7 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 		if x.Tries++; x.Tries+x.Moves == 1 {
 			x.First, x.Ran = now.UTC(), append(lately(x.Ran, now), now.Unix())
 		}
-		x.Turn = &running{ID: fmt.Sprintf("%d-%d", x.Said, x.Tries+x.Moves), Agent: agent, Session: newSession(), Upto: x.Said, Seen: now.UTC()}
+		x.Turn = &running{ID: fmt.Sprintf("%d-%d", x.Said, x.Tries+x.Moves), Agent: agent, Session: newSession(), Upto: x.Said, Seen: now.UTC(), Set: set}
 		x.Turn.Prev, x.Turn.Bring = m.prev(x, agent)
 		if !slices.Contains(x.Used, agent) {
 			x.Used = append(slices.Clone(x.Used), agent)
@@ -689,6 +700,9 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 		return
 	}
 	t := Turn{Chat: c.ID, UID: c.uid(), ID: c.Turn.ID, Session: c.Turn.Session, Prev: c.Turn.Prev, Model: p.Model, Tools: namesOf(p)}
+	if set := c.Turn.Set; set != nil {
+		t.Model, t.Effort = set.Model.ID, set.Effort
+	}
 	brief, err := custom.ReadBrief(m.Dir, p.Brief)
 	t.Files = filesSum(brief, p)
 	if err == nil {

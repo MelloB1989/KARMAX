@@ -22,8 +22,7 @@ func (f *Fleet) chatPool(p custom.Profile, ranked bool) []string {
 	names := p.AgentsIn(agentsOf{f.cfg}, slices.Sorted(maps.Keys(f.cfg.Agents)))
 	if p.Model != "" {
 		names = slices.DeleteFunc(names, func(n string) bool {
-			a := f.cfg.Agents[n]
-			return len(a.Models) > 0 && !ModelAllowed(a.Models, strings.ToLower(p.Model))
+			return !f.chatAllows(n, p.Model)
 		})
 	}
 	if !ranked || len(names) < 2 {
@@ -47,6 +46,12 @@ func (f *Fleet) chatPool(p custom.Profile, ranked bool) []string {
 		return cmp.Or(cmp.Compare(weekTier(y.WeekRoom), weekTier(x.WeekRoom)), cmp.Compare(x.FiveHour, y.FiveHour), cmp.Compare(x.SevenDay, y.SevenDay))
 	})
 	return names
+}
+
+// chatAllows says that an agent's models: list has a model, or that it has no such list.
+func (f *Fleet) chatAllows(agent, model string) bool {
+	a := f.cfg.Agents[agent]
+	return len(a.Models) == 0 || ModelAllowed(a.Models, strings.ToLower(model))
 }
 
 // chatLend opens a secret for one turn of a chat, whose profile names it in

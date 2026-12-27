@@ -22,6 +22,7 @@ type Turn struct {
 	Session string // the Claude Code session it makes
 	Prev    string // the one it goes on from, "" for none
 	Model   string
+	Effort  string // "" for the model's own
 	Tools   []string
 	Prompt  string
 	Files   string // the sum of the profile's files it reads: others are laid out anew
@@ -140,7 +141,7 @@ chown "0:$uid" "$d"; chmod 710 "$d"
 // code is a turn that died, with the container or by itself. The login comes
 // from the container's environment, which only root and the agent's user read.
 const startScript = `set -eu; umask 077
-d="$1/$2"; uid=$3; t="$4"; new="$5"; prev="$6"; model="$7"; tools="$8"; secs="$9"; size="${10}"; want="${11}"; claude="$1/bin/claude"
+d="$1/$2"; uid=$3; t="$4"; new="$5"; prev="$6"; model="$7"; tools="$8"; secs="$9"; size="${10}"; want="${11}"; effort="${12}"; claude="$1/bin/claude"
 [ -e "$d/turns/ready" ] && [ -x "$claude" ] && [ "$(cat "$d/profile.sum" 2>/dev/null)" = "$want" ] || exit 43
 cd "$d/turns"
 part="$t.in.part.$$"
@@ -153,6 +154,7 @@ set -- -p --output-format stream-json --verbose --include-partial-messages --too
   --strict-mcp-config --disable-slash-commands --session-id "$new" --append-system-prompt-file "$d/brief.md" \
   --settings "{\"permissions\":{\"deny\":[\"Read(//proc/**)\",\"Read(//sys/**)\",\"Read(~/**)\"]},\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"timeout -k 1 20 $d/guard.sh '$d/cwd' '$tools' || exit 2\"}]}]}}"
 [ -z "$model" ] || set -- "$@" --model "$model"
+[ -z "$effort" ] || set -- "$@" --effort "$effort"
 [ -z "$prev" ] || set -- "$@" --resume "$prev" --fork-session
 [ ! -e "$d/mcp.sh" ] || set -- "$@" --mcp-config "{\"mcpServers\":{\"fleet\":{\"command\":\"/bin/sh\",\"args\":[\"$d/mcp.sh\",\"$d/commands.json\"]}}}"
 exec 9> "$t.lock"; flock 9
@@ -239,7 +241,7 @@ func (h Container) Prepare(ctx context.Context, chat string, uid int, files io.R
 
 func (h Container) Start(ctx context.Context, t Turn) error {
 	_, err := h.sh(ctx, strings.NewReader(t.Prompt), startScript, t.Chat, strconv.Itoa(t.UID), t.ID, t.Session, t.Prev, t.Model,
-		strings.Join(t.Tools, ","), turnSeconds, strconv.Itoa(len(t.Prompt)), t.Files)
+		strings.Join(t.Tools, ","), turnSeconds, strconv.Itoa(len(t.Prompt)), t.Files, t.Effort)
 	if e := (interface{ ExitCode() int })(nil); errors.As(err, &e) && e.ExitCode() == 43 {
 		return ErrUnready
 	}

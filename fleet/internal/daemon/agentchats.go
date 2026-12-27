@@ -21,6 +21,7 @@ func (f *Fleet) AgentChats() *agentchat.Manager { return f.chats }
 // one's container. A chat takes no slot: it says nothing to the agent's state.
 func (f *Fleet) SetAgentChats(m *agentchat.Manager, host func(agent string) agentchat.Host) error {
 	m.Host, m.Free, m.Archive, m.DB = host, f.chatFree, f.chatArchive, f.db
+	m.Allows = f.chatAllows
 	m.Pool, m.Lend, m.Sessions = f.chatPool, f.chatLend, filepath.Join(f.cfg.StateDir, "chat-sessions")
 	if m.Log == nil {
 		m.Log = func(format string, args ...any) { f.Log(format, args...) }
