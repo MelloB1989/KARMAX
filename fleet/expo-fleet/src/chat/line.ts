@@ -13,6 +13,7 @@ import type {
   Outcome,
   Refusal,
   SessionStatus,
+  Watched,
 } from './types';
 
 /** fleetd pings every 15 s; a line that is silent for longer than this is dead. */
@@ -24,7 +25,10 @@ const LONGEST_WAIT_MS = 30_000;
 const DOUBT_MS = 6_000;
 
 export type LineOptions = {
+  /** The id of a session, or with `watch` the name of an agent's slot. */
   session: string;
+  /** Watches what the agent does now, whatever session that is in. */
+  watch?: boolean;
   ask: Ask;
   open: OpenStream;
   /**
@@ -97,11 +101,13 @@ export class ChatLine {
     if (old) this.edit(id, { sent: 'sending' });
     else this.add({ id, role: 'user', text, at: Date.now(), done: true, sent: 'sending' });
 
+    // It is meant for what one looks at now, however long it takes to arrive.
+    const seen = this.state.watched?.session;
     const tries = this.options.ids ? 3 : 1;
     let outcome: Outcome = { ok: false, why: 'lost' };
     for (let n = 0; n < tries; n++) {
       if (n > 0) await wait(FIRST_WAIT_MS * 2 ** n);
-      outcome = await this.post('/messages', { text, id }, (body) => {
+      outcome = await this.post('/messages', this.words(id, text, seen), (body) => {
         const server = (body as { message?: unknown }).message;
         if (typeof server === 'string' && !this.names.has(server)) this.names.set(server, id);
       });
@@ -115,6 +121,7 @@ export class ChatLine {
     if (outcome.ok) {
       if (this.sentOf(id) === 'sending') this.edit(id, { sent: 'sent' });
     } else this.edit(id, { sent: 'failed' });
+    if (this.options.watch && !outcome.ok && outcome.why === 'closed') void this.about().catch(() => {});
     return outcome;
   }
 
@@ -124,7 +131,11 @@ export class ChatLine {
   }
 
   async answer(question: string, answers: FleetAnswer[]): Promise<Outcome> {
-    const outcome = await this.post('/answer', { question, answers });
+    const outcome = await this.post('/answer', {
+      question,
+      answers,
+      ...(this.options.watch ? { seen: this.state.watched?.session } : {}),
+    });
     if (this.state.question?.id === question && (outcome.ok || outcome.why === 'closed'))
       this.set({ question: undefined });
     return outcome;
@@ -139,6 +150,7 @@ export class ChatLine {
       try {
         if (!this.state.loaded)
           await Promise.all([this.history(control.signal), this.about(control.signal)]);
+        else if (this.options.watch) await this.about(control.signal);
         if (this.polls) await this.poll(control.signal);
         else await this.stream(control);
         // It ended in good order: fleetd restarts, or a proxy had enough.
@@ -163,7 +175,33 @@ export class ChatLine {
   private async about(signal?: AbortSignal) {
     const response = await this.options.ask(this.path(''), { signal });
     this.check(response.status);
-    this.set({ session: (await response.json()) as FleetSession });
+    const body: unknown = await response.json();
+    if (!this.options.watch) return this.set({ session: body as FleetSession });
+    const next = body as Watched & { question?: FleetQuestion };
+    const { watched } = this.state;
+    // It began something else while nobody listened.
+    if (watched && watched.session !== next.session) {
+      this.place = '';
+      this.begin(next);
+    }
+    const { question, ...about } = next;
+    this.set({ watched: about, ...(question?.questions?.length ? { question } : {}) });
+  }
+
+  private words(id: string, text: string, seen?: string) {
+    return this.options.watch ? { text, request: id, seen } : { text, id };
+  }
+
+  /** The agent began something else: nothing of the last thing stays. */
+  private begin(next: Partial<Watched>) {
+    const { watched } = this.state;
+    this.names.clear();
+    this.cursor = '';
+    this.set({
+      entries: [],
+      question: undefined,
+      watched: { agent: this.options.session, can: watched?.can, ...next, why: next.why ?? '' },
+    });
   }
 
   private async history(signal: AbortSignal) {
@@ -258,6 +296,14 @@ export class ChatLine {
       return;
     }
     switch (event) {
+      case 'session':
+        if (!this.options.watch) return;
+        // A place in what is over says nothing about what begins.
+        this.place = id ?? '';
+        this.begin(body as Partial<Watched>);
+        // It says what it is about; its model and one's rights come with the whole.
+        void this.about().catch(() => {});
+        return;
       case 'message': {
         this.take(body as unknown as FleetMessage);
         if (typeof body.cursor === 'string') this.cursor = body.cursor;
@@ -349,6 +395,7 @@ export class ChatLine {
     const entry: Entry = { id: old?.id ?? known, role, text, at, done: true };
     if (tool) entry.tool = tool;
     if (sent) entry.sent = sent;
+    if (message.by) entry.by = message.by;
     if (old && this.state.loaded) this.edit(old.id, entry);
     else {
       // The history comes in order, and so does the one that was here before it.
@@ -360,7 +407,9 @@ export class ChatLine {
   // -------------------------------------------------------------------------- small things
 
   private path = (rest: string) =>
-    `/v1/chat/sessions/${encodeURIComponent(this.options.session)}${rest}`;
+    this.options.watch
+      ? `/v1/agents/${encodeURIComponent(this.options.session)}/chat${rest}`
+      : `/v1/chat/sessions/${encodeURIComponent(this.options.session)}${rest}`;
 
   private async post(
     rest: string,

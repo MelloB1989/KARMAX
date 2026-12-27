@@ -12,10 +12,12 @@ colour, no font and no sentence: the app gives them.
 | `sessionItems(options)`, `filtersOf(sessions)` | The sessions as one flat list for a virtualized view: under their workspaces, folded, filtered or searched; and the filters worth showing, with their numbers. |
 | `wordsOf`, `hasWords`, `markWords`, `around` | Search without accents and capitals, and the text with what was found marked. |
 | `plainWords(markdown)` | What a session said last, for one line of a list. |
+| `agentGroups(agents)` | The slots by what they do: working, waiting, free, offline. |
+| `useChat({ session: slot, watch: true })` | What an agent's slot does now, read along; the list begins anew with its next task. |
 | `useChat`, `ChatLine`, `ItemMaker`, `startChat`, `ownChat`, `giveSubject` | One chat over the stream, for `@karmax/expo-chat`. |
 | `createGitHubSignIn(options)` | Sign-in with the device flow of a GitHub App, renewal, and the pair of tokens behind a face or a passcode. |
 | `<SessionRow>`, `<GroupHead>`, `<FilterRow>` | The pieces of that list. The app brings the list view itself. |
-| `<SessionList>`, `<AgentList>` | Lead sessions and agents. They need a `<FleetThemeProvider>` above them. |
+| `<SessionList>`, `<AgentList>`, `<AgentRow>` | Lead sessions and agents. They need a `<FleetThemeProvider>` above them. |
 | `<SlideToConfirm>` | Slide to say yes; a plain button for a screen reader. The app draws the knob. |
 
 ## Signing in to GitHub

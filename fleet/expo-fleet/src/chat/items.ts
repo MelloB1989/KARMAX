@@ -1,5 +1,5 @@
 import type { CardItem, Item, WorkStep } from '@karmax/expo-chat';
-import type { ChatState, Entry } from './types';
+import type { ChatState, Entry, Writer } from './types';
 
 export type ItemOptions = {
   /** What a tool's use is called: "Reading the fee report". `input` is its JSON, cut when long. */
@@ -12,6 +12,8 @@ export type ItemOptions = {
   /** What a card has become since it was read, by its id. */
   cards?: Record<string, Partial<CardItem>>;
   day: (at: number) => string;
+  /** Whose name stands above a message; nothing for one's own. */
+  author?: (by: Writer) => string | undefined;
 };
 
 const fence = (lang: string) => new RegExp(`(^|\\n)\`\`\`${lang}[ \\t]*(?=\\n|$)`);
@@ -93,7 +95,10 @@ export class ItemMaker {
 
   private make(entry: Entry): Item[] {
     const { id, text, at, done, sent } = entry;
-    if (entry.role === 'user') return [{ kind: 'mine', id, text, at, state: sent ?? 'sent' }];
+    if (entry.role === 'user') {
+      const author = entry.by && this.options.author?.(entry.by);
+      return [{ kind: 'mine', id, text, at, state: sent ?? 'sent', ...(author ? { author } : {}) }];
+    }
     const { card } = this.options;
     // Its text goes to the chat piece by piece (`onText`); here too it would be there twice.
     if (!done) return [{ kind: 'answer', id, text: '', done, at }];
