@@ -298,8 +298,7 @@ func (a *apiClient) call(ctx context.Context, method, path string, in, out any, 
 		req.Header.Set(identity.Header, c.agent)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}
-	resp, err := (&http.Client{Transport: tr}).Do(req)
+	resp, err := deskHTTP().Do(req)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			return err
