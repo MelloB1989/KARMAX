@@ -51,6 +51,9 @@ func hashedFacts(texts []string) []string {
 	return out
 }
 
+// FactHash names a fact without its words, as memory_sources does.
+func FactHash(text string) string { return factHash(text) }
+
 // factHash is a fact's text without its spacing or the category prefix KARMAX
 // puts on it.
 func factHash(text string) string {

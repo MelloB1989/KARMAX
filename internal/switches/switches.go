@@ -76,6 +76,7 @@ var specs = map[string]spec{
 	"KARMAX_MEMORY_OUTBOX_PACE":   {kind: duration, unset: "60s", on: "60s", offIs: "0s"},
 	"KARMAX_MEMORY_PACK":          {kind: flag},
 	"KARMAX_MEMORY_RECONCILE":     {kind: level, on: "on", levels: []string{"merge"}},
+	"KARMAX_MEMORY_ROUTING":       {kind: level, on: "on", levels: []string{"shadow"}},
 	"KARMAX_MEMORY_SCOPES":        {kind: level, on: "on", levels: []string{"shadow"}},
 	"KARMAX_MEMORY_PEOPLE_DIRS":   {kind: level, on: "on", levels: []string{"shadow"}},
 	"KARMAX_MEMORY_SKILLS":        {kind: flag},

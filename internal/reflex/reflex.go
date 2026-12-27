@@ -73,7 +73,30 @@ type Evaluator struct {
 	// stops; the runtime gives it the process's.
 	gate *jevgate.Gate
 
+	// also are questions asked beside the sheet's own, in the same call.
+	also jev.Questions
+
 	mu sync.Mutex // guards sink
+}
+
+// AskAlso adds questions to the sheet every event is screened with. Their
+// answers are in Verdict.Raw and decide nothing here. Set it before the first
+// call.
+func (e *Evaluator) AskAlso(qs jev.Questions) {
+	if e != nil {
+		e.also = qs
+	}
+}
+
+// sheet is Sheet with the questions of AskAlso, which never replace its own.
+func (e *Evaluator) sheet() jev.Questions {
+	qs := Sheet()
+	for id, q := range e.also {
+		if _, taken := qs[id]; !taken {
+			qs[id] = q
+		}
+	}
+	return qs
 }
 
 // Sink receives every verdict, for calibration and the status view.
@@ -251,7 +274,7 @@ func (e *Evaluator) Screen(ctx context.Context, evt bus.Event, hint Hint) Verdic
 		return openVerdict("kind not screened")
 	}
 	started := time.Now()
-	res, err := e.call(jevgate.For(ctx, jevgate.Screening, 0), StateOf(evt, hint), Sheet())
+	res, err := e.call(jevgate.For(ctx, jevgate.Screening, 0), StateOf(evt, hint), e.sheet())
 	if errors.Is(err, ErrUnavailable) {
 		return openVerdict("not asked: " + err.Error()) // no call was made
 	}

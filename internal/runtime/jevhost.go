@@ -25,6 +25,7 @@ func (rt *KarmaxRuntime) openReflex() (err error) {
 		return fmt.Errorf("reflex: %w", err)
 	}
 	rt.reflex.SetGate(rt.jev)
+	rt.openMemoryRouting()
 	return nil
 }
 

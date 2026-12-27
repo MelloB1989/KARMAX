@@ -6,6 +6,7 @@ import (
 	"net/url"
 
 	"github.com/MelloB1989/karmax/internal/mcp"
+	"github.com/MelloB1989/karmax/internal/memroute"
 	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/reflex"
 	"github.com/MelloB1989/karmax/internal/toolscope"
@@ -25,6 +26,8 @@ type KarmaxConfig struct {
 	Harness  HarnessConfig         `yaml:"harness"`
 	Reflex   reflex.Config         `yaml:"reflex"`
 	Voice    VoiceConfig           `yaml:"voice"`
+	// MemoryRouting is who a memory is for (KARMAX_MEMORY_ROUTING).
+	MemoryRouting memroute.Config `yaml:"memory_routing"`
 	// Policy is how KARMAX acts for the operator and when it reaches them:
 	// act then report, the hard floor, and what reaches their WhatsApp.
 	Policy policy.Config `yaml:"policy"`

@@ -1,6 +1,6 @@
 # KARMAX switches
 
-This page covers the 46 environment switches added since the first round.
+This page covers the 47 environment switches added since the first round.
 Each one changes how a running KARMAX behaves. The plan is to start with all
 of them off and turn them on one at a time.
 
@@ -12,7 +12,8 @@ of them off and turn them on one at a time.
     `KARMAX_WORK_*` waits and sizes, whose defaults are given below.
   - `0`, `false`, `off` and `no` are off; `1`, `true`, `on` and `yes` are on.
   - A switch with levels also takes its level names: `shadow` for
-    `KARMAX_WORK`, `KARMAX_PEOPLE`, `KARMAX_MEMORY_SCOPES` and
+    `KARMAX_WORK`, `KARMAX_PEOPLE`, `KARMAX_MEMORY_SCOPES`,
+    `KARMAX_MEMORY_ROUTING` and
     `KARMAX_MEMORY_FACTCHECK`, which also takes `fields`; `told` and
     `mark` for `KARMAX_MEMORY_FACTS`; `merge` for `KARMAX_MEMORY_RECONCILE`.
     `on` (or `1`, `true`, `yes`) is the full `on` level.
@@ -316,6 +317,15 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **Check:** Log `memory: people dir (shadow)` with the path and where it would have gone. While it is `on`, only you read a `rules.md`, and the store's own agent (`Ask`) answers only you.
 - **Open rows:** `subject_slugs`, `subject_aliases` and `subject_unresolved` (type `person`), `memory_path_aliases`, `memory_moved_facts` and `memory_moves`. Notes already in a folder stay there when it is turned off.
 - **Back:** Unset and restart. New notes are filed as before; folders stay readable.
+
+### KARMAX_MEMORY_ROUTING
+
+- **On:** `shadow`: for each event that is filed without a turn, KARMAX records who the memory would have been for (everybody in the boundary, certain members, the operators, or nobody) and which layer decided. Where memories are written does not change. `on`, `1`, `true` and `yes` do the same as `shadow` for now, with a warning at start. Unset is off. Restart.
+- **First:** The screener (`reflex:`), whose call carries two more questions and so a few more tokens. Sources that are the organisation's are named under `memory_routing: organisation:` in the configuration.
+- **With:** Counts under the screener's share of `KARMAX_JEV_DAILY`; it makes no call of its own.
+- **Check:** `karmax memory routing report`.
+- **Open rows:** `memory_routes` holds ids, hashes and probabilities, never a memory's words.
+- **Back:** Unset and restart. The recorded rows stay and are not used.
 
 ### KARMAX_MEMORY_SCOPES
 

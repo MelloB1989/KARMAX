@@ -182,6 +182,7 @@ func (rt *KarmaxRuntime) rememberEvent(evt bus.Event, v reflex.Verdict) {
 			zap.String("event", evt.ID), zap.Error(err))
 		return
 	}
+	rt.shadowRoute(evt, v, entry, mgr.Namespace())
 	rt.log.Info("reflex filed an event to memory without waking the agent",
 		zap.String("kind", string(evt.Kind)), zap.String("event", evt.ID))
 }
