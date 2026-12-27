@@ -94,6 +94,8 @@ type Manager struct {
 	// (systemd-run --user --scope), outside fleetd's cgroup: a restart of
 	// fleetd ends everything in that. "" starts it plainly.
 	SystemdRun string
+	// Hide are variables of fleetd's that no session gets, whatever their names.
+	Hide []string
 	// BootID is this boot's id.
 	BootID func() string
 	// Env is the sessions' environment; nil is fleetd's, without what is

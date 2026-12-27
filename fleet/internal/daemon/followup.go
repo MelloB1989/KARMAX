@@ -55,7 +55,7 @@ func (f *Fleet) Cancel(ctx context.Context, task, from, reason string, now time.
 	if err != nil {
 		return err
 	}
-	notice := fmt.Sprintf("Task %s was cancelled by %s: stop work on it now, leave the branch as it is, and report nothing further.", task, from)
+	notice := fmt.Sprintf(cancelledBy+"%s: stop work on it now, leave the branch as it is, and report nothing further.", task, from)
 	if reason = strings.TrimSpace(reason); reason != "" {
 		notice = own(notice+" ") + reason
 	}
@@ -70,7 +70,7 @@ func (f *Fleet) Cancel(ctx context.Context, task, from, reason string, now time.
 		cancel()
 	}
 	var held *Held
-	if err := f.send(ctx, from, t.Agent, notice, task, now); errors.As(err, &held) {
+	if err := f.send(asNotice(ctx), from, t.Agent, notice, task, now); errors.As(err, &held) {
 		held.Cause = errors.Join(append(errs, held.Cause)...)
 		errs = nil
 	} else if err != nil {

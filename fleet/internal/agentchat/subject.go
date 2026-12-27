@@ -11,7 +11,6 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
-	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // NoSubject is what a chat without a subject counts as.
@@ -50,7 +49,7 @@ var ErrSubject = errors.New("the chat has a subject already, and keeps it")
 
 // join answers a start with the chat that is there, and says its first text in
 // it. The request is filed with it: sent again, it says nothing twice. m.mu is held.
-func (m *Manager) join(id, text string, by who.Person, filed *ledger.ChatAsk, now time.Time, mine func(Chat) error) (Chat, error) {
+func (m *Manager) join(id, text string, by Writer, filed *ledger.ChatAsk, now time.Time, mine func(Chat) error) (Chat, error) {
 	c := m.chats[id]
 	if c == nil || !c.Ended.IsZero() {
 		return Chat{}, ledger.ErrNoChat
@@ -72,8 +71,8 @@ func (m *Manager) join(id, text string, by who.Person, filed *ledger.ChatAsk, no
 	return x, nil
 }
 
-// say files a message of the person's in a chat that has not ended. m.mu is held.
-func (m *Manager) say(c *Chat, text string, by who.Person, filed *ledger.ChatAsk, now time.Time) error {
+// say files a message of a person's in a chat that has not ended. m.mu is held.
+func (m *Manager) say(c *Chat, text string, by Writer, filed *ledger.ChatAsk, now time.Time) error {
 	if err := m.spent(*c, now); err != nil {
 		return err
 	}
@@ -100,7 +99,11 @@ func (m *Manager) say(c *Chat, text string, by who.Person, filed *ledger.ChatAsk
 	if x.Said <= x.Answered {
 		x.Since = now.UTC()
 	}
-	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now, By: &by}, filed); err != nil {
+	x.Others = slices.DeleteFunc(slices.Clone(x.Others), func(w written) bool { return w.ID <= x.Answered })
+	if !strings.EqualFold(by.Login, x.Owner) {
+		x.Others = append(x.Others, written{Writer: by}) // file gives it its message's id
+	}
+	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now, By: by.by()}, filed); err != nil {
 		return err
 	}
 	m.wake()

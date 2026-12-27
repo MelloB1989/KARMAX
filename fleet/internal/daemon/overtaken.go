@@ -13,7 +13,19 @@ import (
 // errOvertaken is a lead's or a guest's brief whose agent was given other work before or while it was sent.
 var errOvertaken = fmt.Errorf("%w: superseded", ErrConflict)
 
-type giverKey struct{}
+type (
+	giverKey  struct{}
+	noticeKey struct{}
+	landedKey struct{}
+)
+
+// asNotice is ctx for sending a task's cancel notice: it may go out after the task was closed as cancelled.
+func asNotice(ctx context.Context) context.Context { return context.WithValue(ctx, noticeKey{}, true) }
+
+// asLanded is ctx for a message that is with the agent already.
+func asLanded(ctx context.Context) context.Context { return context.WithValue(ctx, landedKey{}, true) }
+
+const cancelledBy = "Task %s was cancelled by "
 
 // asBrief is ctx for sending a task's brief: giver is who the task is from,
 // and somebody else's by the time it goes out means it was overtaken.
@@ -23,7 +35,8 @@ func asBrief(ctx context.Context, giver string) context.Context {
 
 // overtaken is why a message of a task may no longer go to its worker: its
 // sender is a project's lead or a person, and the worker was given other work
-// since; or, for a brief (asBrief), the task was given by somebody else. What
+// since; or, for a brief (asBrief), the task was given by somebody else. A
+// person's word goes only while its task is open and that worker's (gone). What
 // the operator, a session or the orchestrator sends is never held back.
 func (f *Fleet) overtaken(ctx context.Context, from, to, task string) error {
 	if _, ok := f.cfg.Worker(to); !ok || task == "" {
@@ -38,11 +51,31 @@ func (f *Fleet) overtaken(ctx context.Context, from, to, task string) error {
 	if err != nil {
 		return nil
 	}
+	if strings.Contains(from, "@") && f.gone(ctx, t, to) {
+		return fmt.Errorf("%w: task %s is closed, or not %s's any more: the message was not for what it is at now", errOvertaken, task, to)
+	}
 	giver, brief := ctx.Value(giverKey{}).(string)
 	if t.Outcome != "superseded" && (!brief || t.Agent == to && t.Assigner == giver) {
 		return nil
 	}
 	return fmt.Errorf("%w: %s was given other work before the message for task %s was through. Do not send it again: run the task on another agent", errOvertaken, to, task)
+}
+
+// gone says that a task is not to's any more, or closed, so that a person's
+// word about it would reach a session that is at something else. A cancel
+// notice may follow the close it is about, and a word that has landed may see
+// its task closed, both until the agent has another task.
+func (f *Fleet) gone(ctx context.Context, t *ledger.Task, to string) bool {
+	if t.Agent != to {
+		return true
+	}
+	if t.Closed.IsZero() {
+		return false
+	}
+	notice, _ := ctx.Value(noticeKey{}).(bool)
+	landed, _ := ctx.Value(landedKey{}).(bool)
+	cur := f.State(to).Task
+	return !(landed || notice && t.Outcome == "cancelled") || cur != "" && cur != t.ID
 }
 
 // overtakenHeld is overtaken for a message that was kept for its worker. A
@@ -58,6 +91,9 @@ func (f *Fleet) overtakenHeld(ctx context.Context, r ledger.Relay, to string) er
 			giver = t.Assigner
 		}
 		ctx = asBrief(ctx, giver)
+	}
+	if strings.HasPrefix(r.Text, fmt.Sprintf(cancelledBy, r.Task)+r.From+": ") {
+		ctx = asNotice(ctx)
 	}
 	return f.overtaken(ctx, r.From, to, r.Task)
 }

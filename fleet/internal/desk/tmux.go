@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -371,7 +372,10 @@ func (m *Manager) env() []string {
 	if m.Env != nil {
 		return m.Env
 	}
-	return sessionEnv(os.Environ())
+	return slices.DeleteFunc(sessionEnv(os.Environ()), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(m.Hide, k)
+	})
 }
 
 // systemdOwn is what systemd gives fleetd's service alone.

@@ -63,7 +63,7 @@ func (m *Manager) rest(ctx context.Context, c Chat, idle, keep time.Duration, no
 	if c.waits() { // nobody could answer it for a day, or its owner lost the right
 		idle = max(idle, 24*time.Hour)
 	}
-	quiet := now.Sub(c.Last)
+	quiet := c.quiet(now)
 	switch {
 	case quiet >= keep:
 		m.save(over(c, now))
@@ -90,4 +90,16 @@ func (m *Manager) dropOld(chat string) {
 	if c, ok := m.Get(chat); ok {
 		m.dropSessions(chat, c.Session)
 	}
+}
+
+// On are the owners of the chats with a turn on an agent now.
+func (m *Manager) On(agent string) (out []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.chats {
+		if c.Turn != nil && c.Turn.Agent == agent {
+			out = append(out, c.Owner)
+		}
+	}
+	return out
 }

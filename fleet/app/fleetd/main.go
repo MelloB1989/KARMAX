@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/ext"
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/awsdash"
@@ -86,7 +87,11 @@ func Main() {
 		if err := exthost.Check(c); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
 		}
-		for _, w := range append(c.Warnings(), daemon.OpenToChats(cfg, c)...) {
+		missing, err := daemon.CheckChatRepos(cfg, c)
+		if err != nil {
+			log.Fatalf("%s: %v", customFile(*cfgPath), err)
+		}
+		for _, w := range slices.Concat(c.Warnings(), daemon.OpenToChats(cfg, c), missing) {
 			fmt.Printf("%s: warning: %s\n", customFile(*cfgPath), w)
 		}
 		if says, err := cfg.Persona.Says(); err != nil {
@@ -293,6 +298,9 @@ func run(cfgPath string, once bool) error {
 		dk = desk.New(cfg.Desk.Socket, cfg.StateDir)
 		dk.Log = log.Printf
 		dk.Persona = cfg.Persona.Read
+		if n := cfg.ChatFetch.TokenEnv; n != "" {
+			dk.Hide = []string{n}
+		}
 		// A word to a session's Claude Code goes the way a word to the
 		// orchestrator does: a relay on this machine, under its own login.
 		dk.Relay = (&agent.Agent{Name: "desk", C: target.Container{}, RelayDir: filepath.Join(cfg.StateDir, "relay")}).Relay
@@ -333,6 +341,8 @@ func run(cfgPath string, once bool) error {
 		}
 		return groups.Config().People
 	})
+	var hosts atomic.Pointer[exthost.Hosts] // the extensions, once they are started
+	var rights *server.RepoRights
 	if cfg.Tailnet != nil {
 		fits := daemon.AgentsOf(cfg)
 		groups = &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
@@ -368,6 +378,10 @@ func run(cfgPath string, once bool) error {
 		if cfg.Karmax.APIURL != "" {
 			chats.Memory = server.ChatMemory{Groups: groups, Ask: karmax.RecallFor, KeepOwn: karmax.KeepFor, Suggest: f.Suggest, Admin: func(c agentchat.Chat) bool { return ownAdmin(c)(c.Device) }}
 		}
+		rights = &server.RepoRights{Groups: groups, Log: log.Printf, Ask: func(ctx context.Context, name string, who ext.Person, repos []string) (map[string]bool, error) {
+			return hosts.Load().MayRead(ctx, name, who, repos)
+		}, Runs: func(name string) error { return hosts.Load().Runs(name) }}
+		chats.Reads, chats.Hold = rights.Reads, rights.Hold
 		if err := f.SetAgentChats(chats, func(n string) agentchat.Host {
 			a, ok := cfg.Agents[n]
 			if !ok {
@@ -399,10 +413,15 @@ func run(cfgPath string, once bool) error {
 	tokens.RightsChanged = f.RightsChanged
 	// A fork's extensions, as customize.yaml has them at the start. A broken
 	// file stops none of fleetd: its groups wait for it, and so do these.
-	if conf, err := custom.Load(customFile(cfgPath)); err != nil {
+	conf, err := custom.Load(customFile(cfgPath))
+	if err != nil {
 		log.Printf("extensions: none runs until fleetd starts with a good file: %v", err)
 	} else {
-		ops = server.WithExtensions(ops, exthost.Start(ctx, conf, f, cfg.StateDir, log.Printf))
+		hosts.Store(exthost.Start(ctx, conf, f, cfg.StateDir, log.Printf))
+		ops = server.WithExtensions(ops, hosts.Load())
+	}
+	if rights != nil {
+		rights.Started(conf.RepoRights, err == nil)
 	}
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
 	var servers []*http.Server

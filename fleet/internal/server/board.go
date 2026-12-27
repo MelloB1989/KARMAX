@@ -49,15 +49,21 @@ type boardPlan struct{ project, title string }
 // now reads the plans at most once in boardEvery. A project that cannot be
 // read is left out, and its tasks are shown as ones of no project.
 func (b *boardPlans) now() (map[string]boardPlan, error) {
+	return b.since(time.Now().Add(-boardEvery))
+}
+
+// since is the plans as they were at at, or later.
+func (b *boardPlans) since(at time.Time) (map[string]boardPlan, error) {
 	p, err := opsAs[ProjectOps](b.ops)
 	if err != nil {
 		return nil, nil // a fleet may have no projects
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.was != nil && time.Since(b.at) < boardEvery {
+	if b.was != nil && b.at.After(at) {
 		return b.was, nil
 	}
+	began := time.Now()
 	l, err := p.ProjectList(false)
 	if err != nil {
 		return nil, err
@@ -75,7 +81,7 @@ func (b *boardPlans) now() (map[string]boardPlan, error) {
 			}
 		}
 	}
-	b.at, b.was = time.Now(), plans
+	b.at, b.was = began, plans
 	return plans, nil
 }
 

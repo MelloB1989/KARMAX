@@ -266,7 +266,7 @@ func TestWhatAPersonSaysToKeep(t *testing.T) {
 
 func TestAPeoplesViewSaysOnlyThatMemoryWasLookedInto(t *testing.T) {
 	b := []byte(`{"type":"assistant","uuid":"u","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"fleetctl memory recall \"ada's pay\""}},{"type":"tool_use","id":"v","name":"Bash","input":{"command":"ls"}}]}}` + "\n")
-	ms, _ := chatMessages(b, 0)
+	ms, _ := chatMessages(b, 0, nil)
 	if len(ms) != 2 || ms[0].Text != "Looked into memory" || !strings.Contains(ms[1].Text, "ls") {
 		t.Errorf("%+v", ms)
 	}

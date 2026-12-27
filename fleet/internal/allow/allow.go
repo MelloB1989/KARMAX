@@ -40,13 +40,15 @@ const (
 	FleetBoard  = "fleet.board"
 	// MemoryRecall has no route: it is about what fleetd adds to a session.
 	MemoryRecall = "memory.recall"
+	AgentsWatch  = "agents.watch"
+	AgentsSteer  = "agents.steer"
 )
 
 // The limits an entry can set.
 const (
 	Profiles = "profiles" // names or globs of profiles
 	Agents   = "agents"   // names or globs of agents
-	Repos    = "repos"    // names or globs of repos
+	Repos    = "repos"    // names or globs of repos; of agents.chat, the ones to read there
 	Models   = "models"   // names or globs of models; of agents.chat and desk.send, the ones to switch to
 	Efforts  = "efforts"  // how hard such a model may be told to think
 	ProjectN = "projects" // names or globs of projects
@@ -60,6 +62,7 @@ const (
 	// PerSubject is how many chats on one subject that are not ended, per login; not set, no limit.
 	PerSubject = "per_subject"
 	Reach      = "reach"   // of memory: own | organisation | all
+	Detail     = "detail"  // all | words: how much of an agent's tools is shown
 	Trusted    = "trusted" // true: the agents need not be sandboxes
 )
 
@@ -82,7 +85,8 @@ type API struct {
 	Needs  []string
 	// Named: the entry is about the desk sessions it names, by sessions: (a
 	// list, never own or all) or, for projects' leads, by projects:, or about
-	// the chats of its profiles:; it must have one that its limits have.
+	// the chats of its profiles:; it must have one that its limits have. With
+	// Needs agents: it is about the agents it names.
 	Named bool
 	// Access: given with a group's access: list, with the group's own dirs,
 	// sessions, user and as_operator; every other API with allow:.
@@ -96,6 +100,7 @@ const (
 	chatAnsw = chatOne + "/answer"
 	chatLive = chatOne + "/stream"
 	chatSets = chatOne + "/settings"
+	watched  = "/v1/agents/{slot}/chat"
 )
 
 // Table is every API a group can be given.
@@ -107,7 +112,7 @@ var Table = []API{
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
 		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs, "POST " + chatSets},
-		Limits: []string{Profiles, Sessions, Models, Efforts, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
+		Limits: []string{Profiles, Repos, Sessions, Models, Efforts, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
 	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
 		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},
 	{Name: QuotaView, About: "the quota of the agents' accounts", Routes: []string{"GET /v1/quota"}, Limits: []string{Agents}},
@@ -134,6 +139,10 @@ var Table = []API{
 		Routes: []string{"GET /v1/board"}, Limits: []string{Agents, ProjectN}},
 	{Name: MemoryRecall, Named: true, About: "what memory tells the person in the named sessions of the desk, and in their chats with an agent by these profiles",
 		Limits: []string{Sessions, ProjectN, Profiles, Reach}, Needs: []string{Reach}},
+	{Name: AgentsWatch, Named: true, About: "watch the named agents at their work, read only: who has it reads their briefs, code and tool output",
+		Routes: []string{"GET " + watched, "GET " + watched + "/messages", "GET " + watched + "/stream"}, Limits: []string{Agents, ProjectN, Detail}, Needs: []string{Agents}},
+	{Name: AgentsSteer, Named: true, About: "write to the named agents about their open task, beside agents.watch: who has it makes an agent do things with the agent's rights",
+		Routes: []string{"POST " + watched + "/messages", "POST " + watched + "/answer"}, Limits: []string{Agents, ProjectN}, Needs: []string{Agents}},
 	{Name: FilesGet, About: "download from a folder of files:", Limits: []string{Files}, Needs: []string{Files}},
 }
 
@@ -261,7 +270,8 @@ type Rule struct {
 	Trusted  bool     `yaml:"trusted,omitempty"`
 	Reach    string   `yaml:"reach,omitempty"`
 	// PerSubject has no default: 0 is no limit.
-	PerSubject int `yaml:"per_subject,omitempty"`
+	PerSubject int    `yaml:"per_subject,omitempty"`
+	Detail     string `yaml:"detail,omitempty"`
 
 	Line int `yaml:"-"` // in customize.yaml
 }
@@ -352,6 +362,10 @@ func (r Rule) Limited() string {
 			if v := r.list(l); v != nil {
 				out = append(out, l+": "+strings.Join(v, ", "))
 			}
+		case Detail:
+			if r.Detail != "" {
+				out = append(out, l+": "+r.Detail)
+			}
 		case Sessions, Tasks:
 			if a.Named {
 				if v := r.Sessions.List(); l == Sessions && v != nil {
@@ -428,7 +442,7 @@ func (r Rule) Check(set []string) (errs []error) {
 	if slices.Contains(set, Efforts) && slices.Contains(a.Limits, Efforts) && !slices.Contains(set, Models) {
 		bad("%s: efforts needs models, the ones it is for", r.API)
 	}
-	if a.Named && !slices.ContainsFunc([]string{Sessions, ProjectN, Profiles}, func(l string) bool { return slices.Contains(a.Limits, l) && slices.Contains(set, l) }) {
+	if a.Named && slices.Contains(a.Limits, Sessions) && !slices.ContainsFunc([]string{Sessions, ProjectN, Profiles}, func(l string) bool { return slices.Contains(a.Limits, l) && slices.Contains(set, l) }) {
 		bad("%s needs %s, a list of session names", r.API, Sessions)
 	}
 	for _, l := range a.Limits {
@@ -454,6 +468,10 @@ func (r Rule) Check(set []string) (errs []error) {
 			}
 			if v := string(r.Sessions) + r.Tasks; v != "own" && v != "all" {
 				bad("%s %q: want own or all", l, v)
+			}
+		case Detail:
+			if r.Detail != "all" && r.Detail != "words" {
+				bad("detail %q: want all or words", r.Detail)
 			}
 		case Open:
 			if r.Open < 1 {

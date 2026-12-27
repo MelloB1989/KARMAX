@@ -389,11 +389,17 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 		}
 		return err
 	}
-	id, err := m.Send(x.ID, in.Text, c.Person, in.ID, time.Now(), still)
+	id, err := m.Send(x.ID, in.Text, writer(r, c), in.ID, time.Now(), still)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true, "message": strconv.FormatInt(id, 10)}, nil
+}
+
+// writer is who a request's message is from.
+func writer(r *http.Request, c *Caller) agentchat.Writer {
+	who, _ := r.Context().Value(whoKey{}).(tailnet.Who)
+	return agentchat.Writer{Login: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin), Person: c.Person}
 }
 
 func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {

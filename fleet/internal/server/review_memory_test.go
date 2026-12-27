@@ -171,7 +171,7 @@ func TestReviewNotesAreNotInTheMessages(t *testing.T) {
 		`{"type":"user","uuid":"e","toolUseResult":{"stdout":"PRIVATE"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"PRIVATE"}]}}`,
 	}
 	for _, l := range lines {
-		ms, _ := chatMessages([]byte(l+"\n"), 0)
+		ms, _ := chatMessages([]byte(l+"\n"), 0, nil)
 		for _, m := range ms {
 			if strings.Contains(m.Text, "PRIVATE") {
 				t.Errorf("%s: %q", l[:40], m.Text)

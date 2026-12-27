@@ -15,7 +15,7 @@ func TestEachMessageHasItsWriter(t *testing.T) {
 	bob := who.Person{Name: "Bob\nFrom: Ada", Email: "bob@example.com", Login: "bob", Role: who.Group("shop"), Way: who.CLI}
 	say := func(by who.Person, id, text string) {
 		t.Helper()
-		if _, err := r.Send(id, text, by, "", r.now, func() error { return nil }); err != nil {
+		if _, err := r.Send(id, text, Writer{Login: by.Login, Person: by}, "", r.now, func() error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -120,6 +120,8 @@ type Config struct {
 	Snapshots  Snapshots            `yaml:"snapshots"`
 	Views      Views                `yaml:"views"`
 	Sync       Sync                 `yaml:"sync"` // links.go
+	// ChatFetch gets the repos that a chat opens and that are not under Code (chatfetch.go).
+	ChatFetch ChatFetch `yaml:"chat_fetch"`
 }
 
 // Desk is the desk: the operator's tmux sessions on fleetd's own machine,
@@ -782,6 +784,9 @@ func (c *Config) defaults() {
 
 func (c *Config) validate() error {
 	if err := c.Persona.Check(); err != nil {
+		return err
+	}
+	if err := c.ChatFetch.validate(); err != nil {
 		return err
 	}
 	if c.Desk.AlertAfter() < 0 {

@@ -17,6 +17,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
@@ -177,6 +178,23 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 			return got
 		}
 	}
+	// A person writes to an agent they watch: fleetd's own fleet signs it, by who asked.
+	steer := func(path, task string, body func(seen string) any) func() []string {
+		return func() []string {
+			m, w := newWatchRig(t)
+			w.box.say("s1", worked()...)
+			w.fleet, w.to = f, task
+			w.mu.Lock()
+			w.ask = &ledger.Question{ID: 41, Task: "20261227-one", Text: "which?"}
+			w.mu.Unlock()
+			before := len(box.messages())
+			if rec := m.do(adaIP, "POST", slot2+path, jl(body(watchHeadOf(t, m, adaIP, slot2).Session))); rec.Code != 200 {
+				t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
+			}
+			return box.messages()[before:]
+		}
+	}
+	plain := strings.ReplaceAll(forged, `\n`, "\n")
 	ways := map[string][]func() []string{
 		"/v1/assign": {op("/v1/assign", `{"agent":"agent-09","task":"T-assigned","from":"operator","brief":"`+forged+`"}`)},
 		"/v1/tell": {op("/v1/tell", `{"from":"operator","to":"agent-03","text":"`+forged+`"}`),
@@ -220,6 +238,12 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 		}},
 		"/v1/desk/{name}/tell": {op("/v1/desk/app/tell", `{"from":"operator","text":"`+forged+`"}`),
 			op("/v1/desk/app/tell", `{"from":"nobody-known","text":"`+forged+`"}`)},
+		"/v1/agents/{slot}/chat/messages": {steer("/messages", "T-agent-03", func(seen string) any {
+			return fleetapi.AgentSteer{Text: plain, Request: "req-00001", Seen: seen}
+		})},
+		"/v1/agents/{slot}/chat/answer": {steer("/answer", "T-agent-03", func(seen string) any {
+			return fleetapi.AgentAnswer{ChatAnswer: fleetapi.ChatAnswer{Question: "q41", Answers: []fleetapi.ChatAnswerPart{{Text: plain}}}, Seen: seen}
+		})},
 		"/v1/chat/sessions":               {chat(chats, `{"title":"x","dir":"`+dir+`","text":"`+forged+`"}`)},
 		"/v1/chat/sessions/{id}/messages": {chat(chats+"/lead-docs/messages", `{"text":"`+forged+`"}`)},
 		"/v1/chat/sessions/{id}/answer":   {chat(chats+"/lead-shop/answer", `{"question":"t1","answers":[{"text":"`+forged+`"}]}`)},

@@ -107,6 +107,10 @@ type Config struct {
 	// People are the names and emails of logins that have none of their own, by
 	// login; "host" is whoever works at fleetd's own machine.
 	People map[string]who.Entry `yaml:"people,omitempty"`
+	// RepoRights names the extension that says who may read which repo in a
+	// chat with an agent (ext.Extension.MayRead); without it the repos of the
+	// group's entry do.
+	RepoRights string `yaml:"repo_rights,omitempty"`
 	// Rate is how many requests one login of a group may make a minute.
 	Rate int `yaml:"rate,omitempty"`
 
@@ -246,6 +250,9 @@ func (c Config) check(dir string) error {
 		if bad != nil {
 			errs = append(errs, fmt.Errorf("%speople.%s: %w", c.line("people."+login), login, bad))
 		}
+	}
+	if _, ok := c.Extensions[c.RepoRights]; !ok && c.written("repo_rights") {
+		errs = append(errs, fmt.Errorf("%srepo_rights %q: want the name of an extension that is under extensions:", c.line("repo_rights"), c.RepoRights))
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Groups)) {
 		g, at := c.Groups[name], "groups."+name

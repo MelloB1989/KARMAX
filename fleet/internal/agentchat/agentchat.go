@@ -55,6 +55,29 @@ const (
 	turnsIn = 24 * time.Hour
 )
 
+// Writer is who wrote a message, as fleetd knew them when it came.
+type Writer struct {
+	Login  string `json:"login"`
+	Device string `json:"device,omitempty"`
+	Shared bool   `json:"shared,omitempty"`
+	Admin  bool   `json:"admin,omitempty"`
+	// Person is them by name: it is filed with the message, not here.
+	Person who.Person `json:"-"`
+}
+
+// by is the person a message is filed under.
+func (w Writer) by() *who.Person {
+	p := w.Person
+	p.Login = cmp.Or(p.Login, w.Login)
+	return &p
+}
+
+// written is a message of somebody other than the chat's owner.
+type written struct {
+	ID int64 `json:"id"`
+	Writer
+}
+
 // Chat is one chat.
 type Chat struct {
 	N       int64     `json:"-"`
@@ -70,6 +93,8 @@ type Chat struct {
 	Created time.Time `json:"created"`
 	Last    time.Time `json:"last"` // the last word in it
 	Ended   time.Time `json:"ended,omitzero"`
+	HeldAt  time.Time `json:"held_at,omitzero"` // since when Hold keeps it from its answer
+	Quiet   time.Time `json:"quiet,omitzero"`   // Last, moved on by how long it was held after it
 	// Removed is when its owner removed it. Nobody sees it from then on; it is
 	// kept until the agents have let go of its files and its answers no longer
 	// count for the day.
@@ -99,8 +124,16 @@ type Chat struct {
 
 	Set *Choice `json:"set,omitempty"` // what its owner switched it to (settings.go)
 
-	By       who.Person `json:"-"` // for Create: who writes the first message
-	Existing bool       `json:"-"` // of Create's answer: a start was answered with a chat that was there
+	By who.Person `json:"-"` // for Create: who writes the first message
+	// Of a chat whose owner may not read every repo, or that opens some (repos.go).
+	Open []string `json:"open,omitempty"` // the repos it opened
+	// Others wrote those messages that had no answer yet when they came: a
+	// turn reads only what they may read as well.
+	Others []written `json:"others,omitempty"`
+	Had    []string  `json:"had"`           // the repos that its session may have read; nil is not known
+	Gen    int       `json:"gen,omitempty"` // how often all of it was dropped, for a repo its owner may not read any more
+
+	Existing bool `json:"-"` // of Create's answer: a start was answered with a chat that was there
 }
 
 type running struct {
@@ -156,7 +189,25 @@ type Manager struct {
 	Lend func(c Chat, secret string) ([]byte, error)
 	// Archive writes the files of a repo's default branch, as last fetched, as a tar, and says of when its commit is.
 	Archive func(ctx context.Context, repo string, w io.Writer) (time.Time, error)
-	Log     func(format string, args ...any)
+	// Here are the repos in the code folder that a "*" of more_repos takes.
+	Here func() []string
+	// Reads says which of repos a chat's owner may read. A nil map is all of
+	// its profile's own; known is false when nobody could say.
+	Reads func(ctx context.Context, c Chat, repos []string) (may map[string]bool, known bool)
+	// Hold is why no chat may take a turn now, "" when they may.
+	Hold func() string
+	// About is a line about each of some repos that is known.
+	About func(ctx context.Context, repos []string) map[string]string
+	// Fetch has a repo that is not in the code folder be here for Archive, or
+	// says why it is not: ErrFetching, ErrNoRoom, ErrTooBig or another error.
+	// It is asked for repos that a profile writes out, and none other. What it
+	// began may go on until ctx ends, which is fleetd's.
+	Fetch func(ctx context.Context, repo string) error
+	// Stale is when a repo was last fetched, if that has failed for long; else the zero time.
+	Stale func(repo string) time.Time
+	// Floor is how many bytes stay free on an agent's disk; DefaultFloor.
+	Floor int64
+	Log   func(format string, args ...any)
 
 	mu      sync.Mutex
 	chats   map[string]*Chat
@@ -172,7 +223,8 @@ type Manager struct {
 	serving map[string]bool // chat and turn → its commands are answered
 	calls   sync.WaitGroup
 	models  catalogue
-	unfits  map[string]unfit // agent → why no chat runs there
+	layers  map[string]*layer // chat → whose turn it is to change its folder
+	unfits  map[string]unfit  // agent → why no chat runs there
 
 	mostKept int64 // maxSessions but in tests
 }
@@ -231,6 +283,9 @@ func (m *Manager) file(c Chat, add *ledger.ChatMessage, ask *ledger.ChatAsk) err
 	if err := m.DB.SaveChat(c.ID, func(id int64) any {
 		if add != nil && add.Role == fleetapi.TurnUser {
 			c.Said = id
+			if n := len(c.Others); n > 0 && c.Others[n-1].ID == 0 { // this one's (say)
+				c.Others[n-1].ID = id
+			}
 		}
 		return c
 	}, add, ask); err != nil {
@@ -320,7 +375,7 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(h
 	}
 	err = allowed(held, day)
 	if there := (*TakenError)(nil); errors.As(err, &there) && there.Join {
-		return m.join(there.Chats[0].ID, text, c.By, filed, now, mine)
+		return m.join(there.Chats[0].ID, text, Writer{Login: c.Owner, Device: c.Device, Shared: c.Shared, Admin: c.Admin, Person: c.By}, filed, now, mine)
 	}
 	if err != nil {
 		return Chat{}, err
@@ -357,7 +412,7 @@ func (m *Manager) asked(login, scope, id string, what ...string) (filed, had *le
 
 // Send adds a person's message and answers its id: it is kept from here on,
 // and answered in its turn. ask is as Create's, of the login that writes.
-func (m *Manager) Send(id, text string, by who.Person, ask string, now time.Time, still func() error) (int64, error) {
+func (m *Manager) Send(id, text string, by Writer, ask string, now time.Time, still func() error) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.chats[id]
@@ -516,6 +571,9 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 		if why = c.again(); why == "" {
 			why, _ = m.free(c.Turn.Agent, time.Now())
 		}
+		if why == "" && !c.Turn.Live {
+			why = m.held()
+		}
 		return status, 0, why
 	case c.Sleeps():
 		return fleetapi.ChatAsleep, 0, ""
@@ -529,6 +587,9 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 	}
 	now := time.Now()
 	p, chosen := m.chosen(*c, p)
+	if why := m.held(); why != "" {
+		return fleetapi.ChatPaused, 0, why
+	}
 	if held := m.pausedFor(p, chosen, now); held != "" {
 		return fleetapi.ChatPaused, 0, held
 	}
@@ -621,6 +682,7 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 	conf := m.Config()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	held := m.held() != ""
 	do := func(id string, f func()) {
 		m.busy[id] = true
 		was := m.chats[id]
@@ -648,6 +710,9 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			continue
 		}
 		x := *c
+		if x.hold(held, now) {
+			m.save(x)
+		}
 		switch {
 		case !c.Ended.IsZero():
 			if len(c.Used) > 0 && !now.Before(m.cleanAt[c.ID]) {
@@ -669,11 +734,14 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			if idle := conf.Profiles[c.Profile].IdleOf(); now.Sub(c.Last) >= idle {
 				m.save(over(x, now))
 			}
-		case now.Sub(c.Last) >= max(conf.Profiles[c.Profile].IdleOf(), 24*time.Hour):
+		case x.quiet(now) >= max(conf.Profiles[c.Profile].IdleOf(), 24*time.Hour):
 			m.save(over(x, now)) // nobody could answer it for a day, or its owner lost the right
 		}
 	}
 	for _, c := range m.queue(now) {
+		if m.held() != "" {
+			break
+		}
 		p, ok := conf.Profiles[c.Profile]
 		if !ok || !m.May(*c) || !c.begun() && m.spent(*c, now) != nil {
 			continue
@@ -748,10 +816,31 @@ func (m *Manager) turnNow(c Chat, change func(*Chat) []ledger.ChatMessage) {
 
 // start gives a turn to its container; it is safe to do again.
 func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
+	run := ctx
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	p, h := m.withRecall(conf.Profiles[c.Profile]), m.Host(c.Turn.Agent)
 	if h == nil {
+		return
+	}
+	if m.held() != "" {
+		return // follow asks again
+	}
+	all, r := p, m.reads(ctx, c, p)
+	if p.Repos = r.of(p.Repos); len(p.Repos) < len(all.Repos) {
+		m.Log("chat %s: laid out without %s: who asks may not read it, or nobody could say (answered: %v)", c.ID, strings.Join(missing(all.Repos, p.Repos), ", "), r.known)
+	}
+	if lost := r.lost(c); len(lost) > 0 {
+		var err error
+		done := m.anew(c.ID)
+		c, err = m.forget(ctx, c, lost)
+		done()
+		if err != nil {
+			m.Log("chat %s: its turn waits, for what its owner may not read any more is not gone from %s: %v", c.ID, c.Turn.Agent, err)
+			return // follow asks again
+		}
+	}
+	if !(r.all && c.unknown()) && m.had(c.ID, p.Repos...) != nil {
 		return
 	}
 	t := Turn{Chat: c.ID, UID: c.uid(), ID: c.Turn.ID, Session: c.Turn.Session, Prev: c.Turn.Prev, Model: p.Model, Tools: namesOf(p)}
@@ -761,7 +850,7 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 	brief, err := custom.ReadBrief(m.Dir, p.Brief)
 	brief = m.withPersona(&t, c, p, brief)
 	notes := m.withMemory(ctx, &t, c)
-	t.Files = filesSum(brief, p)
+	t.Files = ofGen(filesSum(brief, p), c.Gen)
 	if err == nil {
 		err = m.prompt(&t, c)
 		t.Prompt += notes
@@ -776,6 +865,8 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 		if !m.stored(c.ID, t.Prev) {
 			t.Prev = ""
 		}
+		done := m.anew(c.ID)
+		defer done()
 		if err = m.prompt(&t, c); err == nil {
 			t.Prompt += notes
 			err = m.prepare(ctx, h, t, p, brief)
@@ -807,6 +898,11 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 		return // follow asks again
 	}
 	m.turnNow(c, func(x *Chat) []ledger.ChatMessage { x.Turn.Live, x.Turn.Seen = true, time.Now().UTC(); return nil })
+	m.restore(run, c, all)
+}
+
+func missing(all, some []string) []string {
+	return slices.DeleteFunc(slices.Clone(all), func(n string) bool { return slices.Contains(some, n) })
 }
 
 // plain has Claude Code take a prompt as words alone. It reads a file named
@@ -879,6 +975,9 @@ func filesSum(brief string, p custom.Profile) string {
 	if len(p.Commands) > 0 {
 		all = append(all, p.Commands, mcp)
 	}
+	if p.HasMore() {
+		all = append(all, openAbout, moreBrief, mcp)
+	}
 	b, _ := json.Marshal(all)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -900,7 +999,7 @@ func (m *Manager) prepare(ctx context.Context, h Host, t Turn, p custom.Profile,
 		brief += fmt.Sprintf("\n\nThe folder %s has the repository %s as it was at its commit of %s.", r, r, at.UTC().Format("2006-01-02 15:04 UTC"))
 	}
 	brief += rules
-	if len(p.Commands) > 0 {
+	if len(p.Commands) > 0 || p.HasMore() {
 		list, about := commandFiles(p)
 		brief += about
 		if err := errors.Join(oneFile(f, "mcp.sh", mcp), oneFile(f, "commands.json", list)); err != nil {
@@ -978,6 +1077,10 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 				}
 				return nil
 			})
+		}
+	case s.State == "none" && m.held() != "": // it waits: that is no failure of the agent's
+		if now.Sub(c.Turn.Seen) > time.Minute {
+			m.turnNow(c, func(x *Chat) []ledger.ChatMessage { x.Turn.Seen = now.UTC(); return nil })
 		}
 	case s.State == "none":
 		if now.Sub(c.Turn.Seen) >= lostAfter { // it cannot be started there

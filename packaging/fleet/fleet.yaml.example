@@ -51,6 +51,14 @@ otlp_listen: 0.0.0.0:4318    # the agents' OpenTelemetry
 #   cost_every: 6h                     # Cost Explorer charges $0.01 a call; a cost read is three
 #   # cli: ~/.local/bin/aws            # default: the PATH's aws, else ~/.local/bin/aws
 
+# Where fleetd gets a repo that a chat with an agent opens (customize.yaml: more_repos) and that is not
+# under code: a shallow clone in its state directory. No section: none is fetched.
+# chat_fetch:
+#   url: https://git.example.com/acme/{repo}.git
+#   token_env: CHAT_FETCH_TOKEN   # or token_file: an absolute path, mode 0600
+#   limit: 5gb                    # of all of them; past it the one unused longest goes
+#   floor: 5gb                    # free disk: below it nothing is fetched, or opened on an agent
+
 # Under code, but never for an agent to read: an empty read-only tmpfs covers each.
 hide_from_agents: [secrets]
 

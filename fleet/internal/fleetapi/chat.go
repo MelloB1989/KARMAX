@@ -63,9 +63,18 @@ type ChatSession struct {
 	Kind     string        `json:"kind,omitempty"`     // Kind*
 	Settings *ChatSettings `json:"settings,omitempty"` // left out while they are not known
 	Project  string        `json:"project,omitempty"`  // a lead's
-	Last     *ChatLast     `json:"last,omitempty"`     // the last thing said, by either side
-	Question bool          `json:"question,omitempty"` // it asks something
-	Can      []string      `json:"can,omitempty"`      // Can*: what the caller may do now
+	// Workspace is where the desk has it: of a session of kind lead or desk.
+	Workspace *ChatWorkspace `json:"workspace,omitempty"`
+	Last      *ChatLast      `json:"last,omitempty"`     // the last thing said, by either side
+	Question  bool           `json:"question,omitempty"` // it asks something
+	Can       []string       `json:"can,omitempty"`      // Can*: what the caller may do now
+}
+
+// ChatWorkspace is a workspace of the desk; Order is its place there.
+type ChatWorkspace struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Order int    `json:"order"`
 }
 
 // ChatList is GET PathChat.
@@ -152,4 +161,6 @@ type ChatMessages struct {
 	Cursor   string        `json:"cursor"`
 	Status   string        `json:"status"`
 	More     bool          `json:"more,omitempty"`
+	// Why, of an agent that is watched, is why there are none (AgentChat.Why).
+	Why string `json:"why,omitempty"`
 }

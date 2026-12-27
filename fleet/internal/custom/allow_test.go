@@ -56,7 +56,7 @@ func TestTheWholeFileAndItsMistakes(t *testing.T) {
 		{"turns: 150", "turns: 0", "turns: want 1 or more"},
 		{"sessions: own", "sessions: mine", "line 7"},
 		{"open: 2", "open: 0", "line 7"},
-		{"open: 2", "repos: [web]", "does not understand repos"},
+		{"open: 2", "tasks: all", "does not understand tasks"},
 		{"profiles: [helpdesk]", "profiles: []", "is empty"},
 		{"profiles: [helpdesk]", "profiles: [other]", `no profile "other"`},
 		{"profiles: [helpdesk], ", "", "needs profiles"},
@@ -119,5 +119,38 @@ func TestOfDomain(t *testing.T) {
 	}
 	if OfDomain("a@", "") {
 		t.Error("no domain is everybody's")
+	}
+}
+
+func TestWatchingAndSteeringAreNamed(t *testing.T) {
+	t.Parallel()
+	for entry, bad := range map[string]string{
+		"{api: agents.watch}": "agents", "{api: agents.watch, projects: [shop]}": "agents", "{api: agents.steer}": "agents",
+		"{api: agents.watch, agents: [agent-02], detail: none}": "detail", "{api: agents.steer, agents: [agent-02], detail: all}": "detail",
+		"{api: agents.watch, agents: [agent-02], sessions: all}": "sessions",
+	} {
+		if _, err := Parse(filepath.Join(t.TempDir(), File), []byte("groups:\n  g:\n    logins: [ada@example.com]\n    allow: ["+entry+"]\n")); err == nil || !strings.Contains(err.Error(), bad) {
+			t.Errorf("%s: %v", entry, err)
+		}
+	}
+	for entries, want := range map[string][]string{
+		"{api: agents.watch, agents: [agent-02], detail: words}": nil,
+		"{api: agents.watch, agents: [agent-02]}":                {"briefs, code and tool output"},
+		"{api: agents.steer, agents: [agent-02]}":                {"with the agents' rights", "no agents.watch"},
+	} {
+		c, err := Parse(filepath.Join(t.TempDir(), File), []byte("groups:\n  g:\n    logins: [ada@example.com]\n    allow: ["+entries+"]\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := c.Warnings()
+		if len(w) != len(want) {
+			t.Errorf("%s: %q", entries, w)
+			continue
+		}
+		for i := range w {
+			if !strings.Contains(w[i], want[i]) {
+				t.Errorf("%s: %q", entries, w)
+			}
+		}
 	}
 }
