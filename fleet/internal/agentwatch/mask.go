@@ -138,6 +138,7 @@ func Blank(s string) string {
 		}
 	}
 	env := namesFile(s)
+	s = tables(commands(s))
 	var b strings.Builder
 	last := 0 // what is before it is in b
 	for at := 0; at < len(s); {
@@ -377,8 +378,8 @@ func (w *walk) sign() {
 	w.at++
 }
 
-// literal is the string at at, and moves behind it.
-func (w *walk) literal() (lit, s string) {
+// peek is where the string at at ends.
+func (w *walk) peek() int {
 	end := w.at + 1
 	for w.in[end] != '"' {
 		if w.in[end] == '\\' {
@@ -386,8 +387,14 @@ func (w *walk) literal() (lit, s string) {
 		}
 		end++
 	}
-	lit = w.in[w.at : end+1]
-	w.at = end + 1
+	return end + 1
+}
+
+// literal is the string at at, and moves behind it.
+func (w *walk) literal() (lit, s string) {
+	end := w.peek()
+	lit = w.in[w.at:end]
+	w.at = end
 	return lit, unquoted(lit)
 }
 
@@ -503,7 +510,8 @@ func (w *walk) object(how int) {
 // array blanks what follows a secret's name in it too: ["--token", "x"].
 func (w *walk) array(how int) {
 	w.sign()
-	was, opens := "", false // opens: a program is in it that has its password behind -p
+	was := ""
+	var c command
 	for {
 		w.space()
 		switch w.in[w.at] {
@@ -522,11 +530,15 @@ func (w *walk) array(how int) {
 		of := how
 		switch {
 		case was == "" || strings.ContainsAny(was, blanks+"=:"):
-		case sounds(was) == isSecret, opens && was == "-p", was == "-u", was == "--user", was == "--proxy-user":
+		case sounds(was) == isSecret, was == "-p" && c.t.glued == "-p", was == "-u", was == "--user", was == "--proxy-user":
 			of = isSecret
 		}
+		if word := unquoted(w.in[w.at:w.peek()]); !strings.ContainsAny(word, blanks) || c.next != aWord {
+			if at := c.word(word); at >= 0 && !(c.program == "" && digits.MatchString(word)) {
+				of = isSecret
+			}
+		}
 		was = w.text(of)
-		opens = opens || sshpass.MatchString(was+" -p x")
 	}
 }
 
