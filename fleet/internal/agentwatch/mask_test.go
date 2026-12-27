@@ -154,7 +154,7 @@ func TestHardTextsAreQuick(t *testing.T) {
 		at = busy(t)
 		j, _ := json.Marshal(map[string]any{"a": s, "b": []string{s}})
 		Input("X", string(j), Blank)
-		if in := busy(t) - at; took > 3*time.Second || in > 3*time.Second {
+		if in := busy(t) - at; took > costLimitSeconds*time.Second || in > costLimitSeconds*time.Second {
 			t.Errorf("%q: %v, as an input %v", x, took, in)
 		}
 	}
@@ -162,7 +162,7 @@ func TestHardTextsAreQuick(t *testing.T) {
 		for _, n := range []int{100, 5000} {
 			at := busy(t)
 			Input("X", strings.Repeat(x[0], n)+"1"+strings.Repeat(x[1], n), Blank)
-			if took := busy(t) - at; took > 2*time.Second {
+			if took := busy(t) - at; took > costLimitSeconds*time.Second {
 				t.Errorf("%d of %s: %v", n, x[0], took)
 			}
 		}

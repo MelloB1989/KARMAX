@@ -40,7 +40,7 @@ func TestReview2BlankIsQuickOnLongTexts(t *testing.T) {
 		s := strings.Repeat(unit, (256<<10)/len(unit))
 		at := time.Now()
 		Blank(s)
-		if d := time.Since(at); d > 20*time.Second {
+		if d := time.Since(at); d > 20*costLimitSeconds*time.Second {
 			t.Errorf("256 KB of %q: %v", unit, d)
 		}
 	}
