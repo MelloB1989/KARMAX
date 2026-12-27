@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -40,8 +42,29 @@ func wayOf(r *http.Request) string {
 	return who.App
 }
 
-// asking is ctx of a request of p's, which the daemon reads as it passes words on.
-func asking(ctx context.Context, p who.Person) context.Context { return who.With(ctx, p) }
+// asked is a request's context with who made it: the tailnet's person, the
+// agent whose key it proved, or fleetd's own token. The daemon names the
+// writer by that, not by the name a body gives.
+func asked(r *http.Request, s scope) context.Context {
+	a := who.Asker{Full: s == full || s == operator || s == console}
+	if c := callerOf(r); c != nil {
+		a.Person, a.Full = &c.Person, false
+	}
+	a.Agent, _ = verifiedAgent(r)
+	return who.WithAsker(r.Context(), a)
+}
+
+// notFleetd refuses a body whose from is fleetd: those words have no writer's line, and are nobody's to write.
+func notFleetd(v any) error {
+	x := reflect.Indirect(reflect.ValueOf(v))
+	if x.Kind() != reflect.Struct {
+		return nil
+	}
+	if from := x.FieldByName("From"); from.IsValid() && from.Kind() == reflect.String && strings.EqualFold(strings.TrimSpace(from.String()), "fleetd") {
+		return badRequest{errors.New("nobody writes as fleetd")}
+	}
+	return nil
+}
 
 // typists is a desk whose sessions are told who typed (desk.Manager).
 type typists interface {

@@ -795,7 +795,11 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 			note = fmt.Sprintf(heldNote, r.At.UTC().Format("15:04 UTC"))
 		}
 		rctx, cancel := context.WithTimeout(ctx, f.holdAfter)
-		err := b.Relay(rctx, name, r.From, lined(r.Writer, note+r.Text))
+		line, text := r.Writer, sealed(r.Text)
+		if line == "" && r.From != fleetdAgent { // kept by a fleetd that did not seal yet
+			line, text = f.Writer(ctx, r.From, now), f.seal(r.Text)
+		}
+		err := hand(rctx, b, name, r.From, line, sealed(note)+text)
 		cancel()
 		f.event(name, "fleet.resent", "", map[string]any{"relay": r.ID, "task": r.Task, "from": r.From, "delivered": err == nil, "held": r.Error == ledger.Held})
 		down := f.unable(name) != nil
@@ -1321,6 +1325,9 @@ func (f *Fleet) Tell(ctx context.Context, from, to, text string, now time.Time) 
 // TellKind is Tell of a message of a kind (ledger.KindQuestion, KindProgress;
 // "" is a report).
 func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now time.Time) error {
+	if err := asks(from); err != nil {
+		return err
+	}
 	if !ledger.ValidKind(kind) {
 		return fmt.Errorf("%w: kind %q: want report, question or progress", ErrBadInput, kind)
 	}
@@ -1329,9 +1336,8 @@ func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now t
 			return err
 		}
 	}
-	text = words(from, text)
 	if _, ok := f.cfg.Worker(from); ok && kind == "" {
-		text = withSyncNotes(text, f.syncBack(ctx, from, f.reportTask(from, now), branchesIn(text, from)...)) // syncback.go: the agent's commits reach canonical first
+		text += own(withSyncNotes("", f.syncBack(ctx, from, f.reportTask(from, now), branchesIn(text, from)...))) // syncback.go: the agent's commits reach canonical first
 	}
 	return f.deliverMsg(ctx, from, to, text, "", kind, now, true)
 }
@@ -1428,7 +1434,10 @@ func (f *Fleet) deliverMsg(ctx context.Context, from, to, text, task, kind strin
 
 // deliverRelay is deliverMsg with what the message replies to, returning its id on the ledger (0 if it is not there).
 func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind string, replyTo int64, now time.Time, hold bool) (int64, error) {
-	text = f.redactSecrets(text)
+	if !who.OneLine(from) {
+		return 0, fmt.Errorf("%w: nobody writes as %q", ErrBadInput, from)
+	}
+	msg := f.seal(text)
 	if from != fleetdAgent && from != ledger.Operator {
 		if rt := f.reviewing(to); rt != "" {
 			return 0, fmt.Errorf("%w: %s is reviewing a merge: only fleetd and the operator reach it until it reports", ErrRefused, to)
@@ -1460,7 +1469,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	// A parked session starts no new turn: what comes for it waits for whoever resumes its plan task.
 	if p := f.parkedTask(to); p != "" && (task == "" || task == p) {
 		if pt, err := f.db.PlanTaskOf(p); err == nil && pt != nil {
-			return f.holdForTask(from, pt.Project, pt.ID, cmp.Or(kind, ledger.KindFYI), text, line, replyTo, now) // threads.go
+			return f.holdForTask(from, pt.Project, pt.ID, cmp.Or(kind, ledger.KindFYI), msg, line, replyTo, now) // threads.go
 		}
 	}
 	// A person's or a session's inbox: stored, read with Inbox and Wait.
@@ -1468,10 +1477,10 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		if f.inbox(from) && ledger.IsPerson(from) && ledger.IsPerson(to) {
 			return 0, fmt.Errorf("%s does not message %s through the fleet: people read the ledger", from, to)
 		}
-		if err := f.db.AddRelay(ledger.Relay{From: from, To: to, Task: task, Text: text, Kind: kind, At: now, Delivered: true, Writer: line}); err != nil {
+		if err := f.db.AddRelay(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, Delivered: true, Writer: line}); err != nil {
 			return 0, err
 		}
-		f.event(from, "fleet.report", "", map[string]any{"to": to, "size": len(text)})
+		f.event(from, "fleet.report", "", map[string]any{"to": to, "size": len(msg)})
 		return 0, nil
 	}
 	if to != f.cfg.Orchestrator.Name {
@@ -1481,12 +1490,12 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	}
 	// On the ledger before it is sent: a fleetd that dies sending it leaves it
 	// there, and the next one sends it again (resend).
-	r, peer := f.threadMeta(ledger.Relay{From: from, To: to, Task: task, Text: text, Kind: kind, At: now, ReplyTo: replyTo, Writer: line}, now) // threads.go
+	r, peer := f.threadMeta(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, ReplyTo: replyTo, Writer: line}, now) // threads.go
 	id, berr := f.db.BeginRelay(r)
 	if berr != nil {
 		f.Log("ledger: relay to %s: %v", to, berr)
 	} else {
-		text = f.threadStarted(id, r, peer) // threads.go
+		msg = f.threadStarted(id, r, peer) // threads.go
 	}
 	var err error
 	if hold && berr == nil {
@@ -1501,7 +1510,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		}
 		if err == nil {
 			rctx, cancel := context.WithTimeout(ctx, f.holdAfter)
-			err = f.relay(rctx, b, to, from, lined(line, text), task)
+			err = f.relay(rctx, b, to, from, line, msg, task)
 			cancel()
 		}
 		if err != nil && !errors.Is(err, ErrRefused) && !errors.Is(err, errOvertaken) {
@@ -1509,7 +1518,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 				f.Log("ledger: hold relay %d: %v", id, e)
 				return id, err
 			}
-			f.event(to, "fleet.relay", "", map[string]any{"from": from, "task": task, "delivered": false, "held": true, "size": len(text), "error": err.Error()})
+			f.event(to, "fleet.relay", "", map[string]any{"from": from, "task": task, "delivered": false, "held": true, "size": len(msg), "error": err.Error()})
 			return id, &Held{To: to, Cause: err}
 		}
 	} else {
@@ -1518,7 +1527,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 			mu.Lock()
 			defer mu.Unlock()
 		}
-		err = f.relay(ctx, f.box(to), to, from, lined(line, text), task)
+		err = f.relay(ctx, f.box(to), to, from, line, msg, task)
 	}
 	landed := err == nil
 	if landed {
@@ -1533,7 +1542,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 			f.Log("ledger: end relay %d: %v", id, e)
 		}
 	}
-	f.event(to, "fleet.relay", "", map[string]any{"from": from, "task": task, "delivered": landed, "size": len(text)})
+	f.event(to, "fleet.relay", "", map[string]any{"from": from, "task": task, "delivered": landed, "size": len(msg)})
 	if berr != nil {
 		id = 0
 	}
@@ -1544,7 +1553,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 // through: a session that is restarting or rotating has nobody to take it for
 // a few seconds. Each try of a peer's is refused once the receiver reviews,
 // and a lead's or a guest's once the receiver was given other work.
-func (f *Fleet) relay(ctx context.Context, b Box, to, from, text, task string) error {
+func (f *Fleet) relay(ctx context.Context, b Box, to, from, line string, text sealed, task string) error {
 	try := func() error {
 		if err := f.overtaken(ctx, from, to, task); err != nil {
 			return err
@@ -1554,7 +1563,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, text, task string) e
 				return fmt.Errorf("%w: %s is reviewing a merge: only fleetd and the operator reach it until it reports", ErrRefused, to)
 			}
 		}
-		return b.Relay(ctx, to, from, text)
+		return hand(ctx, b, to, from, line, text)
 	}
 	err := try()
 	for _, d := range f.relayBackoff {
@@ -1896,7 +1905,7 @@ func (f *Fleet) resumeNote(ctx context.Context, name string, b Box, task string)
 	if pend, err := f.db.Pending(name, time.Time{}); err == nil && len(pend) > 0 {
 		sb.WriteString(fmt.Sprintf("\n\n%d message(s) arrived while you were down and come next, oldest first:", len(pend)))
 		for _, r := range pend[:min(len(pend), 5)] {
-			sb.WriteString(fmt.Sprintf("\n- from %s: %s", r.From, clip(strings.SplitN(strings.TrimSpace(r.Text), "\n", 2)[0], 80)))
+			sb.WriteString(fmt.Sprintf("\n- from %s: %s", r.From, who.Quote(clip(strings.SplitN(strings.TrimSpace(r.Text), "\n", 2)[0], 80))))
 		}
 	}
 	if wts, err := b.Worktrees(ctx); err == nil && slices.ContainsFunc(wts, func(w agent.Worktree) bool { return w.UsedBySlot == 0 }) {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // deskRig is chatRig with two leads, and groups that have desk.* alone:
@@ -355,7 +357,15 @@ func TestAMessageIsReadBackWithItsWriter(t *testing.T) {
 		line, _ := json.Marshal(map[string]any{"type": "user", "uuid": "u", "message": map[string]any{"content": text}})
 		b = append(append(b, line...), '\n')
 	}
-	ms, _ := chatMessages(b, 0)
+	// The desk's record has what fleetd sent: what was typed with the same look has no writer.
+	b = append(b, bytes.Replace(b[:bytes.IndexByte(b, '\n')+1], []byte(`"uuid":"u"`), []byte(`"uuid":"typed"`), 1)...)
+	ms, _ := chatMessages(b, 0, func(id, text string, _ time.Time) *who.Person {
+		by, _ := who.Read(text)
+		if strings.HasPrefix(id, "typed") {
+			return nil
+		}
+		return by
+	})
 	var got []string
 	for _, m := range ms {
 		by := "nobody"
@@ -364,7 +374,7 @@ func TestAMessageIsReadBackWithItsWriter(t *testing.T) {
 		}
 		got = append(got, by+": "+m.Text)
 	}
-	want := []string{"friend@example.com friend@example.com: one\nFrom: x", "op@example.com op@example.com: two", "nobody: [ram@example.com] old", "nobody: typed"}
+	want := []string{"friend@example.com friend@example.com: one\nFrom: x", "op@example.com op@example.com: two", "nobody: [ram@example.com] old", "nobody: typed", "nobody: " + friendLine + "one\n> From: x"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}

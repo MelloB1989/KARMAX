@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
+	"fmt"
 	"strings"
 	"time"
 
@@ -36,50 +38,59 @@ func (f *Fleet) AtHost() who.Person {
 	return who.Of(people, who.Host, "", who.Admin, who.Terminal)
 }
 
-// Writer is the line of who writes, as the receiver is told: the person whose
-// request ctx is, whatever name it gave, or the session it names, with whose
-// it is where fleetd knows. fleetd's own words have none.
+// Writer is the line of who writes, as the receiver is told: who asked, by
+// the device or the key they asked with, whatever name the request gives. A
+// session is as it names itself, with whose it is where fleetd knows; an
+// agent's name is its own key's alone. fleetd's own words have none.
 func (f *Fleet) Writer(ctx context.Context, from string, now time.Time) string {
 	if from == fleetdAgent {
 		return ""
 	}
-	by := who.From(ctx)
+	asker := who.AskerOf(ctx)
 	owner, session, _ := strings.Cut(from, "/")
-	if ledger.IsPerson(owner) {
-		if by == nil { // a token's request, not the tailnet's
-			p := f.person(owner)
-			if p.Way = who.CLI; owner == ledger.Operator {
-				p.Role = who.Admin
-			}
-			by = &p
-		}
-		if session == "" {
-			return by.Line()
-		}
-		return who.SessionLine(session, by)
+	_, agent := f.cfg.Worker(from)
+	if agent && (asker == nil || asker.Agent == from) {
+		return f.agentLine(from, now)
 	}
-	if _, agent := f.cfg.Worker(from); agent { // whose task it works on
-		by = nil
-		if t, err := f.db.Task(f.reportTask(from, now)); err == nil && t != nil && ledger.IsPerson(ledger.OwnerOf(t.Assigner)) {
-			p := f.person(ledger.OwnerOf(t.Assigner))
-			by = &p
-		}
+	if !agent && !ledger.IsPerson(owner) { // a session of somebody's
+		return who.SessionLine(from, who.From(ctx))
 	}
-	return who.SessionLine(from, by)
+	var by who.Person
+	switch {
+	case asker == nil:
+		by = f.person(owner)
+		if by.Way = who.CLI; owner == ledger.Operator {
+			by.Role = who.Admin
+		}
+	case asker.Person != nil:
+		by = *asker.Person
+	case asker.Agent != "":
+		return f.agentLine(asker.Agent, now)
+	case asker.Full:
+		by = f.person(ledger.Operator)
+		by.Role, by.Way = who.Admin, who.CLI
+	default:
+		return who.SessionLine("of an agent that did not prove which", nil)
+	}
+	if session == "" || agent {
+		return by.Line()
+	}
+	return who.SessionLine(session, &by)
+}
+
+// agentLine is an agent's line, for the person whose task it works on.
+func (f *Fleet) agentLine(name string, now time.Time) string {
+	if t, err := f.db.Task(f.reportTask(name, now)); err == nil && t != nil && ledger.IsPerson(ledger.OwnerOf(t.Assigner)) {
+		p := f.person(ledger.OwnerOf(t.Assigner))
+		return who.SessionLine(name, &p)
+	}
+	return who.SessionLine(name, nil)
 }
 
 // Signed is what from wrote as a session is given it: the line of who writes,
 // then the text, whose own lines cannot pass for one.
 func (f *Fleet) Signed(ctx context.Context, from, text string, now time.Time) string {
-	return lined(f.Writer(ctx, from, now), words(from, text))
-}
-
-// words is what from wrote, with its lines that could pass for fleetd's quoted; fleetd's own stay.
-func words(from, text string) string {
-	if from == fleetdAgent {
-		return text
-	}
-	return who.Quote(text)
+	return lined(f.Writer(ctx, from, now), string(f.seal(text)))
 }
 
 // lined is text after its writer's line.
@@ -88,4 +99,48 @@ func lined(line, text string) string {
 		return text
 	}
 	return line + "\n" + text
+}
+
+// sealed is a message as a session may be given it. seal alone makes one:
+// nothing else goes to a session (hand, tellLeadDesk), so a new way in cannot
+// forget to quote.
+type sealed string
+
+// ownOpen and ownShut are around fleetd's own words in a message on its way to seal: no text can know them.
+var ownOpen, ownShut = "\x01" + rand.Text(), "\x02" + rand.Text()
+
+// own marks words of fleetd's own in a message, which seal leaves as they
+// are. All else is quoted where it could pass for a line of fleetd's, so
+// forgetting own costs a "> " and nothing more. A name in them must be one line.
+func own(words string) string { return ownOpen + words + ownShut }
+
+// seal is a message without secrets, all but fleetd's own words in it quoted.
+func (f *Fleet) seal(text string) sealed {
+	var b strings.Builder
+	for text = f.redactSecrets(text); text != ""; {
+		theirs, rest, _ := strings.Cut(text, ownOpen)
+		b.WriteString(who.Quote(theirs))
+		ours, after, _ := strings.Cut(rest, ownShut)
+		b.WriteString(ours)
+		text = after
+	}
+	return sealed(b.String())
+}
+
+// hand gives a session a message: every one goes through here, but a lead's of its desk.
+func hand(ctx context.Context, b Box, to, from, line string, text sealed) error {
+	return b.Relay(ctx, to, from, lined(line, string(text)))
+}
+
+// tellLeadDesk is fleetd's word to a lead's desk session.
+func (f *Fleet) tellLeadDesk(ctx context.Context, d LeadDesk, lead, text string) error {
+	return d.Tell(ctx, lead, fleetdAgent, string(f.seal(text)))
+}
+
+// asks is an error when a request's sender is a name no request has.
+func asks(from string) error {
+	if from == fleetdAgent || !who.OneLine(from) {
+		return fmt.Errorf("%w: nobody writes as %q", ErrBadInput, from)
+	}
+	return nil
 }

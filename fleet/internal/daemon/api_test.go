@@ -105,8 +105,16 @@ func TestPeekAndPromptGoThroughTheBox(t *testing.T) {
 	if err := f.Prompt(context.Background(), "agent-03", "hello"); err != nil {
 		t.Fatal(err)
 	}
-	if c := boxes["agent-03"].calls; c[len(c)-1] != "prompt hello" {
+	if c := boxes["agent-03"].calls; c[len(c)-1] != "prompt From: the operator <no email known> (operator, fleetctl) hello" {
 		t.Errorf("calls = %v", c)
+	}
+	for _, command := range []string{"/compact", "!ls"} {
+		if err := f.Prompt(context.Background(), "agent-03", command); err != nil {
+			t.Fatal(err)
+		}
+		if c := boxes["agent-03"].calls; c[len(c)-1] != "prompt "+command {
+			t.Errorf("a command: calls = %v", c)
+		}
 	}
 	if err := f.Prompt(context.Background(), "agent-03", "  "); err == nil {
 		t.Error("an empty prompt must be refused")

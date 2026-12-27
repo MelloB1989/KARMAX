@@ -604,10 +604,10 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver 
 	if in.Attach {
 		text += " Files sent with it are in " + Inbox(rep.Task) + "."
 	}
-	text += " " + words(in.From, in.Brief)
+	text = own(oneLine(text)+" ") + in.Brief
 	note, err := f.syncOut(ctx, rep.Agent, in.Repo) // links.go: the host's mirror is current before the brief
 	if err == nil && note != "" {
-		text += "\n\n[fleetd] " + note
+		text += own("\n\n[fleetd] " + note)
 	}
 	if err == nil {
 		err = f.tell(asBrief(ctx, giver), in.From, rep.Agent, text, rep.Task, now)

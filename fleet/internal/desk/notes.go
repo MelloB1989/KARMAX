@@ -49,7 +49,8 @@ else
 fi
 mv -f "$t" "$d/$s" 2>/dev/null
 [ "$1" = prompt ] || exit 0
-w="$d/.who/$s"; h="$d/.who/.host"
+w="$d/.who/$s"; h="$d/.who/.host"; u="$w.used"
+mkdir -p "$d/.who" 2>/dev/null
 ` + whoTyped + `who_typed
 exit 0
 `

@@ -663,7 +663,7 @@ func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor s
 		return out, err
 	}
 	var used int
-	out.Messages, used = chatMessages(b, from)
+	out.Messages, used = chatMessages(b, from, wroteIn(d))
 	out.Messages = pos.after(b, out.Messages)
 	if used == 0 && len(b) == chatPiece {
 		used = len(b) // one line longer than a piece (an image): passed over
@@ -706,12 +706,32 @@ func chatBy(p *who.Person) *fleetapi.ChatBy {
 	return &fleetapi.ChatBy{Name: name, Email: email}
 }
 
+// wroteBy is the desk's record of who wrote a transcript's message, nil when fleetd did not send it. The text alone
+// proves nothing: somebody may have typed a line like fleetd's.
+type wroteBy func(id, text string, at time.Time) *who.Person
+
+func (w wroteBy) of(id, text string, at time.Time) *who.Person {
+	if w == nil {
+		return nil
+	}
+	return w(id, text, at)
+}
+
+func wroteIn(d any) wroteBy {
+	if x, ok := d.(interface {
+		Wrote(id, text string, at time.Time) *who.Person
+	}); ok {
+		return x.Wrote
+	}
+	return nil
+}
+
 // pastedTag is what Claude Code puts around a long paste: every long message is one here.
 var pastedTag = regexp.MustCompile(`</?pasted_content[^>]*>\n?`)
 
 // chatMessages is the messages of b's whole lines, b starting at byte from,
 // and how much of b they are.
-func chatMessages(b []byte, from int64) ([]fleetapi.ChatMessage, int) {
+func chatMessages(b []byte, from int64, wrote wroteBy) ([]fleetapi.ChatMessage, int) {
 	out, used := []fleetapi.ChatMessage{}, 0
 	for len(out) < chatMany {
 		end := bytes.IndexByte(b[used:], '\n')
@@ -740,9 +760,10 @@ func chatMessages(b []byte, from int64) ([]fleetapi.ChatMessage, int) {
 			}
 			m.Text = strings.TrimSpace(m.Text)
 			if m.Role == fleetapi.TurnUser {
-				var by *who.Person
-				by, m.Text = who.Read(m.Text)
-				m.By = chatBy(by)
+				if by := wrote.of(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp); by != nil {
+					_, m.Text = who.Read(m.Text)
+					m.By = chatBy(by)
+				}
 			}
 			if m.Text = strings.TrimSpace(m.Text); m.Text == "" && m.Tool == "" {
 				return

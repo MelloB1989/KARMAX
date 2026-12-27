@@ -341,7 +341,7 @@ type deskEvent struct {
 
 // events are what the whole lines of b say, b being what comes at p, which is
 // moved behind them. tools are those that run, by Claude Code's own ids.
-func (p *deskPos) events(b []byte, tools map[string]fleetapi.ChatTool) (out []deskEvent) {
+func (p *deskPos) events(b []byte, tools map[string]fleetapi.ChatTool, wrote wroteBy) (out []deskEvent) {
 	for {
 		end := bytes.IndexByte(b, '\n')
 		if end < 0 {
@@ -349,7 +349,7 @@ func (p *deskPos) events(b []byte, tools map[string]fleetapi.ChatTool) (out []de
 		}
 		line := b[:end+1]
 		b = b[end+1:]
-		evs := deskLine(line, p.at, tools)
+		evs := deskLine(line, p.at, tools, wrote)
 		next := deskPos{claude: p.claude, at: p.at + int64(len(line))}
 		for i := range evs {
 			if evs[i].pos = next; i < len(evs)-1 {
@@ -367,11 +367,11 @@ func (p deskPos) after(b []byte, ms []fleetapi.ChatMessage) []fleetapi.ChatMessa
 		return ms
 	}
 	line, _, _ := bytes.Cut(b, []byte{'\n'})
-	first, _ := chatMessages(append(bytes.Clone(line), '\n'), p.at)
+	first, _ := chatMessages(append(bytes.Clone(line), '\n'), p.at, nil)
 	return ms[min(p.had, len(first), len(ms)):]
 }
 
-func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool) (out []deskEvent) {
+func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, wrote wroteBy) (out []deskEvent) {
 	var blocks []struct {
 		Type, ID string
 		Of       string `json:"tool_use_id"`
@@ -380,7 +380,7 @@ func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool) (out []
 	if json.Unmarshal(line, &l) == nil && l.Message != nil {
 		_ = json.Unmarshal(l.Message.Content, &blocks)
 	}
-	ms, _ := chatMessages(line, at)
+	ms, _ := chatMessages(line, at, wrote)
 	for _, m := range ms {
 		if m.Role != fleetapi.TurnTool {
 			out = append(out, deskEvent{msg: &m})
@@ -466,7 +466,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		back.events(b, tools)
+		back.events(b, tools, wroteIn(d))
 	}
 	e := newEvents(w, func() error { _, err := find(); return err })
 	ctx, stop := context.WithCancel(r.Context())
@@ -496,7 +496,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 		if got != nil && got.err == nil {
 			fails = 0
 			at := pos.at
-			evs := pos.events(got.b, tools)
+			evs := pos.events(got.b, tools, wroteIn(d))
 			if len(got.b) > 0 {
 				q.stale = true
 				have = len(got.b) - int(pos.at-at)

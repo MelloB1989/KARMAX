@@ -136,20 +136,18 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return nil, err
 		}
 		asLead(r, &in.From)
+		in.From = who.Clean(in.From)
 		if in.From == "" {
 			// It is told who to answer, so it must be someone.
 			return nil, badRequest{errors.New("from is required: the name the session answers with `fleetctl tell`")}
 		}
 		var out fleetapi.DeskTold
-		if strings.TrimSpace(in.Text) != "" {
-			in.Text = who.Quote(in.Text)
-		}
 		if a, err := opsAs[answerable](ops); err == nil && !a.CanAnswer(in.From) && strings.TrimSpace(in.Text) != "" {
 			in.Text = fmt.Sprintf("(from %s: no reply path)\n%s", in.From, in.Text)
 			out.Warning = fmt.Sprintf("replies will not reach %s: fleetd knows no such agent or session. To get them, send with --from operator (they wait in the operator's inbox), or as a session that has given a task (fleetctl run)", in.From)
 		}
 		if w, err := opsAs[writes](ops); err == nil && strings.TrimSpace(in.Text) != "" {
-			in.Text = w.Writer(r.Context(), in.From, time.Now()) + "\n" + in.Text
+			in.Text = w.Writer(r.Context(), in.From, time.Now()) + "\n" + who.Quote(in.Text)
 		}
 		if err := d.Tell(r.Context(), r.PathValue("name"), in.From, in.Text); err != nil {
 			return nil, err

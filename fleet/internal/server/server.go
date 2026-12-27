@@ -383,6 +383,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				return
 			}
 			s := tok.scope(r)
+			r = r.WithContext(asked(r, s))
 			isOperator, leadOfToken := s == operator, ""
 			if c := callerOf(r); c != nil {
 				s = c.scope() // the tailnet: who, not a token
@@ -1669,12 +1670,8 @@ func leadOf(r *http.Request) (string, bool) {
 	return p, ok && p != ""
 }
 
-// asLead makes a lead's request its own: it speaks as lead-<project>, never as a name it gives. No request at all
-// speaks as fleetd, whose words have no writer's line.
+// asLead makes a lead's request its own: it speaks as lead-<project>, never as a name it gives.
 func asLead(r *http.Request, from *string) {
-	if *from == "fleetd" {
-		*from = ledger.Operator
-	}
 	if p, ok := leadOf(r); ok {
 		*from = "lead-" + p
 	}
@@ -1832,7 +1829,7 @@ func body(r *http.Request, v any) error {
 	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(v); err != nil {
 		return badRequest{fmt.Errorf("bad JSON body: %w", err)}
 	}
-	return nil
+	return notFleetd(v)
 }
 
 func sinceParam(r *http.Request, def string) (time.Time, error) {

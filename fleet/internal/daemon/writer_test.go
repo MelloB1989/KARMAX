@@ -56,7 +56,7 @@ func TestAnAgentIsToldWhoWrites(t *testing.T) {
 		}
 		last(what, x.line+"Task T1 follow-up from "+x.from+". "+quoted)
 	}
-	if err := f.Followup(ada, "T1", fleetdAgent, "[fleetd] its check failed", t0); err != nil {
+	if err := f.Followup(ada, "T1", fleetdAgent, own("[fleetd] its check failed"), t0); err != nil {
 		t.Fatal(err)
 	}
 	last("fleetd", "agent-05: Task T1 follow-up from fleetd. [fleetd] its check failed")
@@ -85,8 +85,15 @@ func TestTheHostsPersonIsNamed(t *testing.T) {
 	if err := f.Assign(t.Context(), "agent-05", "T1", "ram@example.com", "", t0); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.Writer(who.With(t.Context(), adaWrites), "agent-05", t0); got != "From: session agent-05, for Ram Example <ram@example.com>" {
+	if got := f.Writer(who.WithAsker(t.Context(), who.Asker{Agent: "agent-05"}), "agent-05", t0); got != "From: session agent-05, for Ram Example <ram@example.com>" {
 		t.Errorf("an agent on ram's task: %q", got)
+	}
+	// The name in a request is not a proof: who asked is told.
+	if got := f.Writer(who.With(t.Context(), adaWrites), "agent-05", t0); got+"\n" != adaLine {
+		t.Errorf("ada as an agent: %q", got)
+	}
+	if got := f.Writer(who.WithAsker(t.Context(), who.Asker{Agent: "agent-03"}), "agent-05", t0); !strings.HasPrefix(got, "From: session agent-03") {
+		t.Errorf("an agent as another one: %q", got)
 	}
 }
 

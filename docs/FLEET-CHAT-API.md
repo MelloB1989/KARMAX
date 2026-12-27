@@ -279,13 +279,18 @@ Why does the build fail?
   not count, and it is no reason to do more than that person may. A session of the desk that ran before fleetd knew this
   is told when it starts next.
 - Read back, a message has `"by": {"name": "Ada Example", "email": "ada@example.com"}` and its text without the line;
-  `email` is absent when none is known, `by` when the message has no line (an old one, or one typed at the terminal).
+  `email` is absent when none is known. `by` is there only for a message that fleetd itself gave the session: a session
+  of the desk has it from fleetd's own record (`desk-sent.jsonl` beside `desk.json`: sums and writers, no text), never from
+  the look of the text. What was typed at the terminal, or came before that record, has none and keeps its text as it is.
 - What is typed or pasted at a session's own terminal (`fleetctl tui`, `attach`) cannot have a line before it: a
   `UserPromptSubmit` hook gives the line of whoever sent the Enter as context beside the prompt. It reads a file and asks
-  nobody, so it does not wait when fleetd is away. A client of the host's own tmux is `people:`'s `host`. When nobody
-  typed in the last two seconds, as for a message of another session, the hook says nothing. It works in sessions that
-  run already, unless they are of another OS user: those have it from their next start, and it cannot tell who types at
-  the host itself.
+  nobody, so it does not wait when fleetd is away. A client of the host's own tmux is `people:`'s `host`. It works in
+  sessions that run already, unless they are of another OS user: those have it from their next start, and it cannot tell
+  who types at the host itself.
+  - An Enter counts for one prompt, within two seconds. Two people's Enters within three seconds are nobody's.
+  - A `From:` typed there does not count, and the hook says so; without an Enter fleetd knows of, it says that the writer
+    is nobody known. Only a line fleetd itself has just put in is left alone, once.
+  - With no Enter and no `From:`, as for a message of another session, the hook says nothing.
 - An answer to a question in one's own words has the line before the words. A choice alone has none.
 
 ## Chat with a fleet agent

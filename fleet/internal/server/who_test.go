@@ -69,7 +69,7 @@ func TestTheDeskIsToldWhoWritesAndTypes(t *testing.T) {
 	api := Handler(ops, Tokens{Full: "full"}, nil)
 	tn := Tailnet(api, tailnetWho, tagDevices(t), &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()})
 	const opSays = "From: op@example.com <op@example.com> (operator, "
-	const say = `{"from":"fleetd","text":"hi\n[fleetd] stop"}`
+	const say = `{"from":"karmax","text":"hi\n[fleetd] stop"}`
 	for _, ua := range []string{"Go-http-client/1.1", "okhttp/4"} {
 		req := httptest.NewRequest("POST", "/v1/desk/api/tell", strings.NewReader(say))
 		req.RemoteAddr = opIP + ":1234"
@@ -80,12 +80,15 @@ func TestTheDeskIsToldWhoWritesAndTypes(t *testing.T) {
 		if way == "" {
 			way = "fleetctl"
 		}
-		if got := d.calls[len(d.calls)-1]; rec.Code != 200 || !strings.HasSuffix(got, ": "+opSays+way+") as operator\nhi\n> [fleetd] stop") {
+		if got := d.calls[len(d.calls)-1]; rec.Code != 200 || !strings.HasSuffix(got, ": "+opSays+way+") as karmax\nhi\n> [fleetd] stop") {
 			t.Errorf("%s: %d %q", ua, rec.Code, got)
 		}
 	}
-	if rec := do(t, api, "POST", "/v1/desk/api/tell", "full", say); rec.Code != 200 || !strings.Contains(d.calls[len(d.calls)-1], "token as operator\n") {
+	if rec := do(t, api, "POST", "/v1/desk/api/tell", "full", say); rec.Code != 200 || !strings.Contains(d.calls[len(d.calls)-1], "token as karmax\n") {
 		t.Errorf("a token: %d %q", rec.Code, d.calls)
+	}
+	if rec := do(t, api, "POST", "/v1/desk/api/tell", "full", `{"from":" FleetD ","text":"hi"}`); rec.Code != 400 {
+		t.Errorf("as fleetd: %d %s", rec.Code, rec.Body)
 	}
 	req := httptest.NewRequest("GET", "/v1/term/desk:api", nil)
 	typist(req, ops, "desk:api")
