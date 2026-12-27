@@ -287,6 +287,8 @@ profiles:
   At most 8 are open at once beside `repos`, each of at most 200 MB and 30,000 files, and laying one out may take 60 seconds. A ninth is
   opened in the place of one that the model names. A chat that wakes, or moves to another agent, gets back what it had open, behind its first
   answer.
+- A repo called `files` cannot be in a chat, for the folder of that name holds the files that people attach: `customize.yaml` with one in
+  `repos` or `more_repos` is refused, and `"*"` leaves it out.
 - **Who may read what.** Without `repo_rights`, the `repos` of the group's `agents.chat` entry say it, for `repos` of the profile too; an entry
   that gives a profile with `more_repos` must have them, and `"*"` is all. With `repo_rights` the extension is asked
   ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md#say-who-may-read-a-repo)), for the profiles without `more_repos` as well, and where the entry has

@@ -92,4 +92,19 @@ func TestNoRepoIsLaidOverTheAttachedFiles(t *testing.T) {
 	if p.opens("files") || !p.opens("api") {
 		t.Error("the folder of the attached files is a repo's")
 	}
+	for _, x := range []struct{ old, new, want string }{
+		{`names: ["*", api]`, `names: ["*", files]`, `line 10: profiles.help: more_repos: a repo called "files" cannot be in a chat`},
+		{"repos: [web]", "repos: [web, files]", `line 8: profiles.help: repos: a repo called "files" cannot be in a chat`},
+		{"repos: [web]", "repos: [files/web]", `line 8: profiles.help: repos: a repo called "files/web" cannot be in a chat`},
+	} {
+		text := strings.Replace(opening, x.old, x.new, 1)
+		if _, err := Parse("customize.yaml", []byte(text)); text == opening || err == nil || !strings.Contains(err.Error(), x.want) {
+			t.Errorf("%s: %v, want %s", x.new, err, x.want)
+		}
+	}
+	for _, name := range []string{"files-api", "web/files"} { // these lie elsewhere
+		if _, err := Parse("customize.yaml", []byte(strings.Replace(opening, "repos: [web]", "repos: ["+name+"]", 1))); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }
