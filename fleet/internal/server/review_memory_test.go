@@ -179,3 +179,17 @@ func TestReviewNotesAreNotInTheMessages(t *testing.T) {
 		}
 	}
 }
+
+// At the terminal "!command" runs with no message to the AI. After ada's message bob types !fleetctl memory recall pay:
+// the hook for a message never runs, so the search must not be taken for ada's.
+func TestReviewACommandAtTheTerminalOfAnother(t *testing.T) {
+	r := newMemoryRig(t)
+	r.writes(r.by("ada@example.com"), "team-1", "Good morning.")
+	r.hook("team-1", "Good morning.", false)
+	n := len(r.asked)
+	r.types(r.by("bob@example.com"), "team-1", []byte("!fleetctl memory recall pay\r"))
+	r.hook("team-1", "pay", true)
+	if len(r.asked) != n {
+		t.Errorf("bob's command is answered for %+v", r.last())
+	}
+}
