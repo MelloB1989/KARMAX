@@ -9,6 +9,7 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
+import { SLIDER_SCALE } from './text-scale';
 
 /** How far the finger has to go before letting go means yes. */
 const FAR_ENOUGH = 0.85;
@@ -118,13 +119,13 @@ export function SlideToConfirm({
         testID="slide-to-confirm"
       >
         <Animated.View style={[styles.label, labelStyle]}>
-          <Text style={{ ...words, color: locked ? look.onLocked : look.onFill }}>
+          <Text maxFontSizeMultiplier={SLIDER_SCALE} style={{ ...words, color: locked ? look.onLocked : look.onFill }}>
             {locked ?? label}
           </Text>
         </Animated.View>
         {busy ? (
           <View style={styles.label}>
-            <Text style={{ ...words, color: look.onFill }}>{busyLabel}</Text>
+            <Text maxFontSizeMultiplier={SLIDER_SCALE} style={{ ...words, color: look.onFill }}>{busyLabel}</Text>
           </View>
         ) : null}
         <Animated.View

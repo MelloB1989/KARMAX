@@ -1,6 +1,7 @@
 import { Pressable, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { useFleetTheme } from '../theme';
+import { TEXT_SCALE } from './text-scale';
 
 /** One row: a name, what it is at, and a fact at the end. With a dot when it wants something. */
 export function Line({
@@ -58,6 +59,7 @@ export function Line({
     >
       <View style={{ flex: stacked ? undefined : 1, gap: 2 }}>
         <Text
+          maxFontSizeMultiplier={TEXT_SCALE}
           style={{ color: theme.text, fontFamily: theme.medium, fontSize: 16, lineHeight: 24 }}
         >
           {name}
@@ -65,6 +67,7 @@ export function Line({
         {about ? (
           // A new line of what it does rolls in under the name.
           <Animated.Text
+            maxFontSizeMultiplier={TEXT_SCALE}
             key={about}
             entering={FadeInDown.duration(240)}
             numberOfLines={stacked ? 4 : 2}
@@ -80,6 +83,7 @@ export function Line({
         ) : null}
         {note ? (
           <Text
+            maxFontSizeMultiplier={TEXT_SCALE}
             style={{
               color: theme.secondary,
               fontFamily: theme.regular,
@@ -98,6 +102,7 @@ export function Line({
           ) : null}
           {fact ? (
             <Text
+              maxFontSizeMultiplier={TEXT_SCALE}
               style={{
                 color: theme.secondary,
                 fontFamily: theme.regular,

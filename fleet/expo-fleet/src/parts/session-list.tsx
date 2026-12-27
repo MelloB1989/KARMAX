@@ -4,6 +4,7 @@ import { useFleetTheme } from '../theme';
 import { plainWords } from '../plain';
 import type { Session } from '../sessions';
 import { Line } from './line';
+import { TEXT_SCALE } from './text-scale';
 
 export type SessionWords = {
   /** Under the name of a session that asks something. */
@@ -86,7 +87,12 @@ function EndButton({ label, onPress }: { label: string; onPress: () => void }) {
         backgroundColor: theme.surface,
       }}
     >
-      <Text style={{ color: theme.broken, fontFamily: theme.medium, fontSize: 15 }}>{label}</Text>
+      <Text
+        maxFontSizeMultiplier={TEXT_SCALE}
+        style={{ color: theme.broken, fontFamily: theme.medium, fontSize: 15 }}
+      >
+        {label}
+      </Text>
     </Pressable>
   );
 }
