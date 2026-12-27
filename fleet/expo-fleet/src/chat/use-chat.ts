@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatCache } from './cache';
 import { ChatLine, keptState } from './line';
 import type { Started } from './start';
-import type { Ask, ChatState, Effort, Entry, FleetAnswer, OpenStream, Outcome } from './types';
+import type { Ask, ChatState, Effort, Entry, FleetAnswer, FleetFile, OpenStream, Outcome } from './types';
 
 const NOTHING: ChatState = { connection: 'live', loaded: true, status: 'idle', entries: [] };
 const LOADING: ChatState = { ...NOTHING, connection: 'connecting', loaded: false };
@@ -13,7 +13,7 @@ export type ChatOptions = {
   /** `session` is the name of an agent's slot: what it does now is shown. */
   watch?: boolean;
   /** Makes the session of the first message. */
-  start: (id: string, text: string) => Promise<Started>;
+  start: (id: string, text: string, files?: FleetFile[]) => Promise<Started>;
   ask: Ask;
   open: OpenStream;
   ids: boolean;
@@ -71,17 +71,17 @@ export function useChat(options: ChatOptions) {
   }, [session, ids, watch, cache]);
 
   /** `seen` is what a watched agent was at when one pressed; without it, what it is at now. */
-  const send = useCallback(async (id: string, text: string, seen?: string): Promise<Outcome> => {
-    if (line.current) return line.current.send(id, text, seen);
+  const send = useCallback(async (id: string, text: string, seen?: string, files?: FleetFile[]): Promise<Outcome> => {
+    if (line.current) return line.current.send(id, text, seen, files);
     // Its line comes in a moment; without it a second chat would begin.
     if (latest.current.session) return { ok: false, why: 'server' };
     const show = (sent: Entry['sent']) => {
-      const entry: Entry = { id, role: 'user', text, at: Date.now(), done: true, sent };
+      const entry: Entry = { id, role: 'user', text, at: Date.now(), done: true, sent, ...(files?.length ? { files } : {}) };
       said.current = [...said.current.filter((old) => old.id !== id), entry];
       setState((now) => ({ ...now, entries: said.current }));
     };
     show('sending');
-    const outcome = await latest.current.start(id, text);
+    const outcome = await latest.current.start(id, text, files);
     if (!outcome.ok) {
       show('failed');
       return outcome;

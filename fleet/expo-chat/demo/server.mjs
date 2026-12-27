@@ -8,6 +8,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
+import { createFiles } from './files.mjs';
 import { sessions as madeUp, turns as script } from './script.mjs';
 
 const LIMIT_TEXT = 64 << 10;
@@ -19,6 +20,8 @@ export function createFleet({
   /** (request, url) => { status?, body } | undefined, for routes this server does not know. */
   routes,
   profiles = [{ name: 'helper', open: 0, limit: 5 }],
+  /** What it takes as files, `{ max_bytes, max_per_message, types }`; null for a server without them. */
+  files: offered = /** @type {object | null} */ ({}),
   /** What may be switched, made up; null where nobody may. */
   models = [
     { id: 'large', label: 'Large', efforts: ['low', 'medium', 'high'] },
@@ -37,6 +40,7 @@ export function createFleet({
 } = {}) {
   const wait = (ms) => new Promise((done) => setTimeout(done, ms * pace));
   const all = new Map();
+  const files = offered && createFiles(offered);
   for (const session of sessions) all.set(session.id, open(session));
   const slots = new Map();
   for (const slot of watched) slots.set(slot.agent, open({ can: ['read'], ...slot, id: `${slot.agent}-1`, kind: 'agent' }));
@@ -242,6 +246,8 @@ export function createFleet({
     response.setHeader('access-control-expose-headers', '*');
     if (request.method === 'OPTIONS') return response.writeHead(204).end();
 
+    if (files && url.pathname.startsWith('/store/')) return files.store(request, response, url);
+
     let body = {};
     if (request.method === 'POST' || request.method === 'PATCH') {
       const chunks = [];
@@ -255,6 +261,11 @@ export function createFleet({
 
     const path = url.pathname;
     if (path === '/v1/whoami') return send(200, { name: 'ada@example.com' });
+    if (files && path === '/v1/about') return send(200, { version: 'demo', files: files.offer });
+    if (files && /^\/v1\/files(\/|$)/.test(path)) {
+      const { status, body: answer } = files.route(request.method, path, url, body, request.headers.host);
+      return send(status, answer);
+    }
     if (path === '/v1/chat/profiles') return send(200, { profiles, ids: true });
     if (path === '/v1/chat/folders' && folders) {
       const named = models && { models: models.map((one) => one.id), may: { models } };
@@ -287,8 +298,10 @@ export function createFleet({
         asked: body.id,
         can: ['send', 'end'],
       });
+      const bound = files ? files.bind(body.files, session.id) : {};
+      if (bound.status) return send(bound.status, bound.body);
       all.set(session.id, session);
-      if (body.text) take(session, body.text);
+      if (body.text || body.files?.length) take(session, body.text ?? '', bound.files);
       return send(200, listed(session));
     }
 
@@ -347,16 +360,18 @@ export function createFleet({
     if (rest === '/messages' && request.method === 'POST') {
       if (session.status === 'ended') return no(409, 'the session has ended');
       if (session.refuse) return no(session.refuse.status, session.refuse.error);
-      if (!body.text || body.text.length > LIMIT_TEXT) return no(400, 'no text, or too long');
+      if ((!body.text && !body.files?.length) || body.text?.length > LIMIT_TEXT) return no(400, 'no text, or too long');
+      const bound = files ? files.bind(body.files, slot ? slot.agent : session.id) : {};
+      if (bound.status) return send(bound.status, bound.body);
       // As fleetd has it: a session on the host takes no id, and does not say which message it was.
       if (session.kind !== 'agent') {
         if (body.id) return no(400, 'id is for chats with a fleet agent (profile): a session here takes none');
-        take(session, body.text);
+        take(session, body.text, bound.files);
         return send(200, { ok: true });
       }
       const known = body.id && session.made.get(body.id);
       if (known) return known.text === body.text ? send(200, { ok: true, message: known.message }) : no(409, 'this id was another text');
-      const message = take(session, body.text);
+      const message = take(session, body.text, bound.files);
       if (body.id) session.made.set(body.id, { text: body.text, message });
       // Once in a while the answer is lost, and only the id saves it from being sent twice.
       if (session.loses) {
@@ -436,8 +451,8 @@ export function createFleet({
     session.messages.forEach((_, n) => tell(session, ...streamed(session, n + 1), placeOf(session, n + 1)));
   }
 
-  function take(session, text) {
-    const asked = say(session, { role: 'user', text, ...(session.agent ? { by: ME } : {}), ...(session.busy ? { state: 'waiting' } : {}) });
+  function take(session, text, sent) {
+    const asked = say(session, { role: 'user', text, ...(sent?.length ? { files: sent } : {}), ...(session.agent ? { by: ME } : {}), ...(session.busy ? { state: 'waiting' } : {}) });
     session.queue.push(asked);
     void work(session);
     return asked.id;
@@ -452,6 +467,7 @@ export function createFleet({
   return {
     server,
     sessions: all,
+    files,
     slots,
     /** What a test lets happen: a session says something, or begins anew. */
     say: (id, message) => say(all.get(id), message),

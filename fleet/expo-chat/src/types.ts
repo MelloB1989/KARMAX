@@ -462,6 +462,7 @@ export type AgentChatRef = {
   append: (id: string, delta: string, anew?: boolean) => void;
   scrollToEnd: (animated?: boolean) => void;
   focus: () => void;
+  /** Files that a message took along and that are still in `composer.files` are at the field again as well. */
   setDraft: (text: string) => void;
   /**
    * Shows a file that is on the device, large and with the platform's own way to share it.

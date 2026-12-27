@@ -6,6 +6,7 @@ import type {
   Effort,
   Entry,
   FleetAnswer,
+  FleetFile,
   FleetMessage,
   FleetQuestion,
   FleetSession,
@@ -197,18 +198,19 @@ export class ChatLine {
    * Sends once. The id is the client's own: 8 to 64 of a-z, 0-9 and "-". To a watched agent
    * it is meant for what one looked at when one sent it, however long it takes to arrive.
    */
-  async send(id: string, text: string, seen = this.state.watched?.session): Promise<Outcome> {
+  async send(id: string, text: string, seen = this.state.watched?.session, given?: FleetFile[]): Promise<Outcome> {
     const old = this.state.entries.find((entry) => entry.id === id);
+    const files = given ?? old?.files;
     if (old?.sent === 'sending') return { ok: true };
     if (old) this.edit(id, { sent: 'sending' });
-    else this.add({ id, role: 'user', text, at: Date.now(), done: true, sent: 'sending' });
+    else this.add({ id, role: 'user', text, at: Date.now(), done: true, sent: 'sending', ...(files?.length ? { files } : {}) });
 
     const tries = this.options.ids ? 3 : 1;
     let outcome: Outcome = { ok: false, why: 'lost' };
     let queued = false;
     for (let n = 0; n < tries; n++) {
       if (n > 0) await wait(FIRST_WAIT_MS * 2 ** n);
-      outcome = await this.post('/messages', this.words(id, text, seen), (body) => {
+      outcome = await this.post('/messages', this.words(id, text, seen, files), (body) => {
         const { message: server, queued: waits } = body as { message?: unknown; queued?: unknown };
         queued = Boolean(waits);
         if (typeof server === 'string' && !this.names.has(server)) this.names.set(server, id);
@@ -318,10 +320,11 @@ export class ChatLine {
     this.keepSoon();
   }
 
-  private words(id: string, text: string, seen?: string) {
-    if (this.options.watch) return { text, request: id, seen };
+  private words(id: string, text: string, seen?: string, files?: FleetFile[]) {
+    const said = { text, ...(files?.length ? { files: files.map((file) => file.id) } : {}) };
+    if (this.options.watch) return { ...said, request: id, seen };
     // A session on the host refuses a message with an id.
-    return this.options.ids ? { text, id } : { text };
+    return this.options.ids ? { ...said, id } : said;
   }
 
   /** The agent began something else: nothing of the last thing stays. */
@@ -439,8 +442,8 @@ export class ChatLine {
     if (kept?.cursor !== cursor) throw this.fromTheEnd();
     // One's own that the server has are in there under its names.
     const waits = this.state.entries.filter(
-      ({ id, sent, text }) =>
-        sent && !this.marks.has(id) && !came.some((one) => one.role === 'user' && this.same(text, one.text)),
+      (mine) =>
+        mine.sent && !this.marks.has(mine.id) && !came.some((one) => one.role === 'user' && this.isOne(mine, one)),
     );
     this.anew();
     this.names.clear();
@@ -843,7 +846,7 @@ export class ChatLine {
     if (!old && role === 'user') {
       const taken = new Set(this.names.values());
       old = this.state.entries.find(
-        (entry) => entry.sent && !taken.has(entry.id) && this.same(entry.text, text),
+        (entry) => entry.sent && !taken.has(entry.id) && this.isOne(entry, { ...message, text }),
       );
     }
     // A list calls an agent's answer by another name than the stream did.
@@ -852,6 +855,7 @@ export class ChatLine {
     const own = old?.role === 'user' && this.same(old.text, text) ? old.text : text;
     const entry: Entry = { id: old?.id ?? known, role, text: own, at, done: true };
     if (tool) entry.tool = tool;
+    if (message.files?.length) entry.files = message.files;
     if (sent) entry.sent = sent;
     if (by) entry.by = by;
     // The stream calls an agent's answer by its number, a list by the place it is at.
@@ -873,6 +877,7 @@ export class ChatLine {
     const { text, by } = this.options.watch ? signed(message) : message;
     const entry: KeptEntry = { id, role, text, at: Date.parse(message.time) || Date.now(), done: true };
     if (tool) entry.tool = tool;
+    if (message.files?.length) entry.files = message.files;
     if (role === 'user') entry.sent = 'sent';
     if (by) entry.by = by;
     if (cursor) entry.cursor = cursor;
@@ -992,6 +997,17 @@ export class ChatLine {
   }
 
   /** What one told an agent comes back with a line of the fleet's own before it. */
+  /** Files have names of their own; without them it is the text that says which one it is. */
+  private isOne(mine: Entry, theirs: Pick<FleetMessage, 'text' | 'files'>) {
+    if (mine.files?.length && theirs.files?.length) {
+      const there = new Set(theirs.files.map(({ id }) => id));
+      return mine.files.every(({ id }) => there.has(id));
+    }
+    // Of a message without words nothing else says which one it is.
+    if (!mine.text.trim() && mine.files?.length) return false;
+    return this.same(mine.text, theirs.text);
+  }
+
   private same(mine: string, theirs: string) {
     const [said, told] = [mine.trim(), theirs.trim()];
     return told === said || (this.options.watch === true && told.endsWith(`\n${said}`));

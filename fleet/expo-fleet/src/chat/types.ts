@@ -11,6 +11,9 @@ export type SessionStatus =
   | 'queued'
   | 'paused';
 
+/** A file of a message. The bytes are had by `GET /v1/files/{id}`. */
+export type FleetFile = { id: string; name: string; size?: number; type?: string };
+
 export type FleetMessage = {
   id: string;
   role: 'user' | 'assistant' | 'tool';
@@ -19,6 +22,8 @@ export type FleetMessage = {
   time: string;
   /** `waiting`: it is not with the agent yet. */
   state?: string;
+  /** What came with it. Then the text may be empty. */
+  files?: FleetFile[];
   /** The person who wrote it, where the server says so. */
   by?: Writer;
   /** Where one goes on after it. In `/messages` only newer servers say it. */
@@ -107,6 +112,7 @@ export type Entry = {
   /** Of a message of one's own. */
   sent?: 'sending' | 'waiting' | 'sent' | 'failed';
   by?: Writer;
+  files?: FleetFile[];
 };
 
 export type Connection =

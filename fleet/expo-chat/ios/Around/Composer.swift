@@ -18,6 +18,8 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
   private var options: [AttachOption] = []
   private let tray = Tray()
   private var files: [FieldFile] = []
+  /// As the host has them, with those that are named in a message.
+  private var given: [FieldFile] = []
   /// Named in a message already; the host takes them away in a moment.
   private var gone: Set<String> = []
   /// Send was pressed, and goes once the files are there.
@@ -128,9 +130,9 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
       return UIAction(title: option.label, image: UIImage(systemName: sign)) { [weak self] _ in self?.onAttach?(option.id) }
     }) }
     field.takesPictures = !plus.isHidden
-    let all = Reader.fieldFiles(composer["files"])
-    gone.formIntersection(all.map(\.file.id))
-    files = all.filter { !gone.contains($0.file.id) }
+    given = Reader.fieldFiles(composer["files"])
+    gone.formIntersection(given.map(\.file.id))
+    files = given.filter { !gone.contains($0.file.id) }
     tray.set(files, style: style, words: words, anew: anew)
     ring.tint(style.palette.onAccent)
     most = Reader.number(composer["max"]).map { Int($0) }
@@ -269,6 +271,13 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
 
   func set(_ text: String) {
     field.set(text)
+    if !gone.isEmpty, let style {
+      // The message did not go: what it took along is here again.
+      gone = []
+      files = given
+      tray.set(files, style: style, words: words, anew: false)
+      setNeedsLayout()
+    }
     refresh(animated: window != nil)
     onHeight?()
   }

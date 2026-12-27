@@ -51,9 +51,14 @@ export function Composer({ ref, composer, onSend, onStop, onDraft, onAttach, onP
   // What one wrote is not lost with the view.
   useEffect(() => say, []);
 
+  const [, again] = useState(0);
   useImperativeHandle(ref, () => ({
     focus: () => field.current?.focus(),
-    set: change,
+    set: (next) => {
+      gone.current.clear();
+      again((n) => n + 1);
+      change(next);
+    },
     quote: (quoted) => {
       change(`${quoted.split('\n').map((line) => `> ${line}`).join('\n')}\n\n${draft.current.text}`);
       field.current?.focus();

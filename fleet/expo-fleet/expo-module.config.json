@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android", "web"],
+  "apple": { "modules": ["KarmaxFleetModule"] },
+  "android": { "modules": ["expo.modules.karmaxfleet.KarmaxFleetModule"] }
+}

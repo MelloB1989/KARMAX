@@ -19,7 +19,7 @@ const read = async (response: Response): Promise<Started> => {
  */
 export async function startChat(
   ask: Ask,
-  body: { id: string; text: string; profile?: string; subject?: string; title?: string; name?: string; dir?: string },
+  body: { id: string; text: string; files?: string[]; profile?: string; subject?: string; title?: string; name?: string; dir?: string },
 ): Promise<Started> {
   // Only a chat with a profile takes an id.
   const { id, ...rest } = body;
