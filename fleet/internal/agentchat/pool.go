@@ -26,6 +26,10 @@ func (c Chat) Sleeps() bool {
 // begun says a first try at the waiting messages was made.
 func (c Chat) begun() bool { return c.Tries+c.Moves > 0 }
 
+// astray says a kept chat's last try failed for another reason than busy
+// servers: its agent may be what is wrong, so the next try is on another if there is one.
+func (c Chat) astray(p custom.Profile) bool { return p.Keeps() && c.Tries > 0 && c.After.IsZero() }
+
 // keeps is how long a chat is kept after its last word, 0 for one that ends
 // when it is idle. A profile that is gone, as when the file is broken for a
 // while, does not make a kept chat one of the others.

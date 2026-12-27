@@ -139,6 +139,9 @@ func (m *Manager) serveCalls(ctx context.Context, c Chat) {
 				continue
 			}
 			text := m.call(ctx, h, c, call)
+			if !m.runs(c) {
+				return
+			}
 			actx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			if err := h.Answer(actx, c.ID, call.ID, text); err != nil {
 				m.Log("chat %s: the result of a command did not get to %s: %v", c.ID, c.Turn.Agent, err)
@@ -169,7 +172,7 @@ func (m *Manager) call(ctx context.Context, h PoolHost, c Chat, call Call) strin
 		m.Log("chat %s: command %s refused: %v", c.ID, call.Name, err)
 		return "Refused: " + err.Error() + "."
 	}
-	env := map[string][]byte{}
+	env, k := map[string][]byte{}, m.keysOf(c.ID)
 	for _, v := range slices.Sorted(maps.Keys(x.Secret)) {
 		b, err := m.lend(c, x.Secret[v])
 		if err != nil {
@@ -177,11 +180,11 @@ func (m *Manager) call(ctx context.Context, h PoolHost, c Chat, call Call) strin
 			return "It did not run: its access is not there now. The operator can see why in the log."
 		}
 		env[v] = b
+		k = append(slices.Clone(k), forms(string(b))...) // the turn's own are gone when it ends before the command
 	}
 	ctx, cancel := context.WithTimeout(ctx, (commandSeconds+30)*time.Second)
 	defer cancel()
 	out, err := h.Command(ctx, c.ID, c.Turn.ID, env, append(slices.Clone(x.Run), call.Args...))
-	k := m.keysOf(c.ID)
 	if err != nil {
 		m.Log("chat %s: command %s on %s: %s", c.ID, call.Name, c.Turn.Agent, k.clean(err.Error()))
 		return "It did not run. The operator can see why in the log."

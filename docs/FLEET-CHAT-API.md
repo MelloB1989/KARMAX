@@ -185,7 +185,8 @@ curl -d '{"profile":"helpdesk","title":"Prices","text":"Where are prices rounded
 | `paused` | a message waits for something else; `why` says what: the agent's account is held back for its quota, the agent is not up, the login has had its answers of the day, or Claude's servers are busy |
 | `starting`, `working` | the agent is at the answer; `why` is there when its account is held back or it is not up |
 | `idle` | nothing waits |
-| `ended` | over: by `DELETE`, or after the profile's `idle` time. Its messages stay readable to its owner |
+| `asleep` | quiet for the profile's `idle` time, in a profile that keeps chats ([FLEET-ACCESS.md](FLEET-ACCESS.md)): no agent has it, and it does not count as open. A new message wakes it, on any agent, with all that was said and done |
+| `ended` | over: by `DELETE`, or after the profile's `idle` time, or its `keep` time where it keeps chats. Its messages stay readable to its owner |
 
 A try is cut after 8 minutes. When an answer is tried again, `why` says so beside `queued`, `starting` and `working`. While Claude's servers
 turn requests away, it is tried again for about two minutes, and then a message says that they are busy.

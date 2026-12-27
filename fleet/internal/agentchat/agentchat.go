@@ -613,12 +613,16 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 		if !ok || !m.May(*c) || !c.begun() && m.spent(*c, now) != nil {
 			continue
 		}
-		agent := ""
+		agent, last := "", ""
 		for _, a := range m.agents(p, true) { // the one that has the chat, else the one with the fewest turns
 			if why, _ := m.free(a, now); why != "" || runs[a] >= p.SlotsOf() {
 				continue
 			}
 			if runs[a] == p.SlotsOf()-1 && whose[key(a, c)] > 0 { // the last free one is for somebody else
+				continue
+			}
+			if a == c.Agent && c.astray(p) {
+				last = a
 				continue
 			}
 			if a == c.Agent {
@@ -629,7 +633,7 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 				agent = a
 			}
 		}
-		if agent == "" {
+		if agent = cmp.Or(agent, last); agent == "" {
 			continue
 		}
 		x := *c

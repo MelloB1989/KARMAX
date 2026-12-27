@@ -268,6 +268,20 @@ func TestAQuotaThatEndsInTheMiddle(t *testing.T) {
 	}
 }
 
+func TestATurnThatFailsIsTriedOnAnother(t *testing.T) {
+	t.Parallel()
+	r, hs, _ := newPool(t)
+	id := r.open("ada", "one")
+	r.step(1)
+	r.on(id, "a1")
+	hs["a1"].finish(Seen{State: "done", Err: "claude ended with 1"})
+	r.step(2)
+	r.on(id, "a2")
+	hs["a2"].answer(t, r, id, "first")
+	r.step(1)
+	r.want(id, fleetapi.ChatIdle, "one", "first")
+}
+
 func TestAsleepAndAwake(t *testing.T) {
 	t.Parallel()
 	r, hs, order := newPool(t)
@@ -421,6 +435,30 @@ func TestASecretIsLentForOneTurn(t *testing.T) {
 	defer mu.Unlock()
 	if all := fmt.Sprint(ms, log); strings.Contains(all, secret) || len(ms) != 2 {
 		t.Errorf("said or logged: %s", all)
+	}
+}
+
+// The turn ends while a command of it runs: what that prints reaches nobody.
+func TestACommandThatOutlivesItsTurn(t *testing.T) {
+	t.Parallel()
+	r, hs, _ := newPool(t)
+	p := r.conf.Profiles["help"]
+	p.Commands = map[string]custom.Command{"say": {Run: []string{"say"}, Secret: map[string]string{"K": "s"}}}
+	r.conf.Profiles["help"] = p
+	r.Lend = func(Chat, string) ([]byte, error) { return []byte(secret), nil }
+	id := r.open("ada", "one")
+	r.step(1)
+	c, _ := r.Get(id)
+	h := hs["a1"]
+	h.ran = func(map[string][]byte, []string) (Output, error) {
+		r.End(id, r.now)
+		return Output{Text: secret, Code: "0"}, nil
+	}
+	if s := r.call(t.Context(), h, c, Call{ID: "1-1", Name: "say"}); s != blanked {
+		t.Errorf("told %q", s)
+	}
+	if len(r.lent) != 0 {
+		t.Error("it is held after the turn")
 	}
 }
 
