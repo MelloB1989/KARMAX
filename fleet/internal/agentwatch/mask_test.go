@@ -3,6 +3,7 @@ package agentwatch
 import (
 	"encoding/json"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -130,27 +131,38 @@ func FuzzBlank(f *testing.F) {
 	})
 }
 
+// busy is the processor time this process has had: a busy machine does not count in it.
+func busy(t *testing.T) time.Duration {
+	t.Helper()
+	var u syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &u); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(u.Utime.Nano() + u.Stime.Nano())
+}
+
 // Whoever writes what an agent reads must not be able to keep fleetd busy with it.
 func TestHardTextsAreQuick(t *testing.T) {
 	const size = 32 << 10
 	for _, x := range []string{"token:{", "token=[", "token=(", "password:\n", "password:\n- ", "token: |\n ", "token='", `token=\"`, "\\", "token\\", "[", "{", "a.env ", "secret/", "<<X\n", "cat > .env <<X\n",
-		"value=a key=", "value=a key=token ", "name=token ", "name: token\n", "<token>", "token,", "--token ", `"token",`, "token[", "token.", "aA1", "a://b:c", "set token ", "-----BEGIN PRIVATE KEY-----", "x-", "-u ", "key=", "keys: x[", "pass", "echo a "} {
+		"value=a key=", "value=a key=token ", "name=token ", "name: token\n", "<token>", "token,", "--token ", `"token",`, "token[", "token.", "aA1", "a://b:c", "set token ", "-----BEGIN PRIVATE KEY-----", "x-", "-u ", "key=", "keys: x[", "pass", "echo a ", "echo a |", "echo a | x --password-stdin ", "x --password-stdin <<X\n", "cat <<X | chpasswd\n", "redis-cli -a ", "docker login -p \"", "\"a ", "'a ", "\\\"a ", "bash -c \"",
+		"|", "| password |", "password | ", "|\n", "| password | x |\n", "|---|\n", "password\n---\n", "password,", "a,password\n", "a  password\n", "  ", "\t", "a;"} {
 		s := strings.Repeat(x, size/len(x))
-		at := time.Now()
+		at := busy(t)
 		Blank(s)
-		took := time.Since(at)
-		at = time.Now()
+		took := busy(t) - at
+		at = busy(t)
 		j, _ := json.Marshal(map[string]any{"a": s, "b": []string{s}})
 		Input("X", string(j), Blank)
-		if in := time.Since(at); took > 3*time.Second || in > 3*time.Second {
+		if in := busy(t) - at; took > 3*time.Second || in > 3*time.Second {
 			t.Errorf("%q: %v, as an input %v", x, took, in)
 		}
 	}
 	for _, x := range [][2]string{{"[", "]"}, {`{"a":`, "}"}, {`{"password":`, "}"}, {`[{"name":"x","b":`, "}]"}} {
 		for _, n := range []int{100, 5000} {
-			at := time.Now()
+			at := busy(t)
 			Input("X", strings.Repeat(x[0], n)+"1"+strings.Repeat(x[1], n), Blank)
-			if took := time.Since(at); took > 2*time.Second {
+			if took := busy(t) - at; took > 2*time.Second {
 				t.Errorf("%d of %s: %v", n, x[0], took)
 			}
 		}
