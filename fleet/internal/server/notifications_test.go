@@ -28,6 +28,7 @@ const notifyGroups = `groups:
     logins: [bob@example.org, asha@example.com, asha@example.org]
     allow:
       - {api: approvals.view}
+      - {api: releases.view}
 `
 
 // pushes is Expo's service on this machine: what it was sent.
@@ -373,15 +374,18 @@ func TestAnAgentsQuestionGoesToWhoMaySteer(t *testing.T) {
 	}
 }
 
-func TestAnExtensionTellsOnlyWhoIsKnown(t *testing.T) {
+func TestAnExtensionTellsOnlyWhoMayUseIt(t *testing.T) {
 	m := newNotifyRig(t)
 	for range 2 {
-		if err := m.notes.NotifyChange("board", []string{"Bob@example.org", "eve@evil-example.org"}, "Approved", "7", "/intent/7", "7:approved"); err != nil {
+		if err := m.notes.NotifyChange("releases", []string{"Bob@example.org", "ada@example.com", "op@example.com", "eve@evil-example.org"}, "Approved", "7", "/intent/7", "7:approved"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if b := m.kinds(bobIP); b != "change: Approved" {
 		t.Fatalf("Bob %q", b)
+	}
+	if a, o := m.kinds(adaIP), m.kinds(opIP); a != "" || o != "change: Approved" {
+		t.Fatalf("Ada, who may not use it: %q; the admin: %q", a, o)
 	}
 	if n, err := m.db.UnreadNotifications("eve@evil-example.org"); err != nil || n != 0 {
 		t.Fatalf("a stranger has %d: %v", n, err)

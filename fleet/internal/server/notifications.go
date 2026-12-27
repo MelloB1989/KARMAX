@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/ext"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -60,6 +61,12 @@ type known struct {
 }
 
 func (k known) admin() bool { return k.as.Role == string(fleetapi.RoleAdmin) }
+
+// uses says the person may ask something of an extension.
+func (k known) uses(extension string) bool {
+	e, ok := ext.Find(extension)
+	return ok && (k.admin() || slices.ContainsFunc(e.APIs, func(a ext.API) bool { return len(k.as.rules(a.Name)) > 0 }))
+}
 
 // people are all who have a tagged device or are in a group now, by login. One who signed in once and has no right any
 // more is none of them.
@@ -717,7 +724,8 @@ func short(n notify.Note) notify.Note {
 	return n
 }
 
-// NotifyChange tells logins that something of theirs changed: an extension's. Who is not known here is left out.
+// NotifyChange tells logins that something of theirs changed: an extension's. Who is not known here, or
+// may not use that extension now, is left out.
 func (n *Notifier) NotifyChange(from string, to []string, title, body, link, key string) error {
 	all, err := n.people()
 	if err != nil {
@@ -725,7 +733,7 @@ func (n *Notifier) NotifyChange(from string, to []string, title, body, link, key
 	}
 	var logins []string
 	for _, login := range to {
-		if _, ok := all[strings.ToLower(login)]; ok {
+		if p, ok := all[strings.ToLower(login)]; ok && p.uses(from) {
 			logins = append(logins, login)
 		}
 	}
