@@ -28,6 +28,7 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
   private val greeting = stage.label("", style.greeting).apply {
     gravity = Gravity.CENTER
     textAlignment = View.TEXT_ALIGNMENT_CENTER
+    breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
     ViewCompat.setAccessibilityHeading(this, true)
   }
   private val starters = stage.column()
@@ -206,7 +207,17 @@ class BelowButton(private val stage: Stage, go: () -> Unit) : View(stage.context
     alpha = 0f
     contentDescription = stage.words["newBelow"]
     accessibilityDelegate = AsButton
-    background = ripple(style, style.colors.raised, style.dp(24f))
+    // A tone of its own and an edge: it also floats over cards.
+    background = android.graphics.drawable.InsetDrawable(
+      android.graphics.drawable.RippleDrawable(
+        android.content.res.ColorStateList.valueOf(style.colors.text.faded(0.10f)),
+        rounded(mix(style.colors.raised, style.colors.text, if (style.dark) 0.12f else 0f), style.dp(24f)).apply {
+          setStroke(style.hairline, style.colors.text.faded(if (style.dark) 0.22f else 0.14f))
+        },
+        null
+      ),
+      style.px(4f)
+    )
     elevation = style.dp(if (style.dark) 2f else 4f)
     setOnClickListener { go() }
   }

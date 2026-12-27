@@ -661,8 +661,8 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
     x -= caption.measureText(words)
     canvas.drawText(words, x, baseline, caption)
     if (row.mine.state == Item.Mine.State.FAILED) {
-      paint.color = style.colors.broken
-      canvas.drawCircle(x - style.dp(12f), baseline - caption.textSize * 0.35f, style.dp(4f), paint)
+      val size = caption.textSize
+      alert(canvas, x - size, baseline - size * 0.35f, size * 0.54f, paint, style.colors.broken)
     }
   }
 }
@@ -975,11 +975,11 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     val space = room - beside - rail
     words.color = style.colors.muted
     val base = style.colors.muted
-    val title = roll.cut(roll.text, words, space)
+    val (reach, seen) = roll.behind(words, space)
     if (roll.draw(canvas, words, left, baseline, look.lineHeight.toFloat(), space)) again = true
-    var x = left + words.measureText(title)
+    var x = left + reach
     if (time.isNotEmpty()) {
-      figures.color = style.colors.live
+      figures.color = style.colors.live.faded(seen)
       canvas.drawText(time, x + style.dp(10f), baseline, figures)
       x += beside
     }
@@ -1001,7 +1001,7 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
       chevron.moveTo(-s * 0.55f, -s)
       chevron.lineTo(s * 0.55f, 0f)
       chevron.lineTo(-s * 0.55f, s)
-      line(paint, base, style.dp(1.5f))
+      line(paint, base.faded(seen), style.dp(1.5f))
       canvas.drawPath(chevron, paint)
       paint.style = Paint.Style.FILL
       canvas.restore()
