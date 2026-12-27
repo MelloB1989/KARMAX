@@ -92,6 +92,9 @@ xcrun simctl ui "$udid" content_size large
 
 stop
 sleep 2
+# Job control, or the background recorder inherits an ignored SIGINT and the
+# video is never closed.
+set -m
 xcrun simctl io "$udid" recordVideo --codec=h264 --force "$OUT/script.mp4" 2>"$RUNNER_TEMP/record.log" &
 recorder=$!
 for _ in $(seq 1 30); do
@@ -102,6 +105,7 @@ play all light
 sleep "$VIDEO"
 kill -INT "$recorder"
 wait "$recorder"
+set +m
 [ -s "$OUT/script.mp4" ] && filmstrip "$OUT/script.mp4" "$OUT/filmstrip.png"
 
 # What a crash left behind.
