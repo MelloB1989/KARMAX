@@ -240,6 +240,9 @@ test('entries become items: work folds, cards are read, broken ones stay text', 
   assert.equal(items[3]?.id, '4');
   assert.match((items[6] as { text: string }).text, /broken/);
   assert.equal((items[7] as { seconds?: number }).seconds, undefined);
+  const half = maker.of({ ...state, entries: [entry('9', 'assistant', 'It ', { done: false })] }).at(-1);
+  assert.equal((half as { text: string }).text, '', 'streamed text is given to the chat once, by onText');
+  assert.ok(maker.of(state).length > 0);
   assert.ok(maker.of({ ...state }).every((item, n) => item === items[n]), 'nothing changed, so nothing is new');
   assert.equal(readable('Like this:\n\n```x-ch', 'x-change'), 'Like this:\n\n');
   assert.equal(readable('Like this:\n\n```x-change\n{"a', 'x-change'), 'Like this:\n');
