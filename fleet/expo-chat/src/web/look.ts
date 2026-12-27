@@ -5,6 +5,7 @@ export type Look = {
   color: ThemeColors;
   theme: Theme;
   words: Words;
+  promptLines: number;
   onLink: (url: string) => void;
 };
 

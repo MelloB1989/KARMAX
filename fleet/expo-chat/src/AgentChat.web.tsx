@@ -3,6 +3,7 @@ import { useColorScheme, View } from 'react-native';
 import { Rows } from './rows';
 import { defaultWords, mergeTheme } from './theme';
 import type { AgentChatProps, AgentChatRef, NativeItem } from './types';
+import { PROMPT_LINES } from './fold';
 import { AnswerView } from './web/answer';
 import { Composer, type ComposerRef } from './web/composer';
 import { css } from './web/css';
@@ -61,12 +62,21 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       onAction: (event) => latest.current.onAction?.(event),
       onRetry: (event) => latest.current.onRetry?.(event),
       onLink: (event) => latest.current.onLink?.(event),
+      onFold: (on) => {
+        folding.current = on;
+        const box = scroll.current;
+        if (!box) return;
+        // What grows is not the end: the page does not go after it.
+        if (on) pinned.current = false;
+        else pin(box.scrollHeight - box.clientHeight - box.scrollTop <= NEAR);
+      },
     }),
     [],
   );
+  const promptLines = Math.max(0, Math.round(props.promptLines ?? PROMPT_LINES));
   const look = useMemo<Look>(
-    () => ({ color, theme, words, onLink: (url) => latest.current.onLink?.({ url }) }),
-    [color, theme, words],
+    () => ({ color, theme, words, promptLines, onLink: (url) => latest.current.onLink?.({ url }) }),
+    [color, theme, words, promptLines],
   );
 
   const scroll = useRef<HTMLDivElement>(null);
@@ -80,6 +90,8 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
   const [writing, setWriting] = useState(false);
   live.onWriting = setWriting;
   const pinned = useRef(true);
+  /** A person's message grows or shrinks: that is neither something new nor reading back. */
+  const folding = useRef(false);
   const [away, setAway] = useState(false);
   const [below, setBelow] = useState(false);
   const [footHeight, setFootHeight] = useState(96);
@@ -120,7 +132,7 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       const grew = inner.offsetHeight > height;
       height = inner.offsetHeight;
       if (!pinned.current) {
-        if (grew) setBelow(true);
+        if (grew && !folding.current) setBelow(true);
       } else if (!frame) {
         exact = box.scrollTop;
         frame = requestAnimationFrame(follow);
@@ -140,13 +152,16 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       const up = now < last - 1;
       last = now;
       if (now < box.clientHeight && up && latest.current.hasOlder) latest.current.onOlder?.();
-      if (up && performance.now() - touched < 1200 && end() - now > NEAR) {
+      if (up && !folding.current && performance.now() - touched < 1200 && end() - now > NEAR) {
         // Whoever reads back does not wait for the rest either.
         live.finish();
         pin(false);
-      } else if (!pinned.current && end() - now <= NEAR) pin(true);
+      } else if (!pinned.current && !folding.current && end() - now <= NEAR) pin(true);
     };
-    const all = () => live.finish();
+    // To unfold a message is no word about the answer that is written below it.
+    const all = (event: Event) => {
+      if (!(event.target as HTMLElement).closest('.kc-all')) live.finish();
+    };
     box.addEventListener('click', all);
     box.addEventListener('scroll', moved, { passive: true });
     for (const name of ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const)

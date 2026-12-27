@@ -117,8 +117,11 @@ enum Reader {
     let content: Item.Content
     switch kind {
     case "mine":
+      // A pasted log can be long: what is asked of it later is asked of its bytes, at once.
+      var words = string(j["text"])
+      words.makeContiguousUTF8()
       content = .mine(
-        text: string(j["text"]), author: j["author"] as? String,
+        text: words, author: j["author"] as? String,
         state: Item.SendState(rawValue: string(j["state"])) ?? .sent)
     case "answer":
       content = .answer(blocks: blocks(j["blocks"]), done: bool(j["done"]), plain: string(j["plain"]))

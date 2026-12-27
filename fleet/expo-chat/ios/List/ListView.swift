@@ -145,13 +145,24 @@ final class ListView: UIScrollView {
           }
         }
         row.show(area.offsetBy(dx: 0, dy: -frame.minY))
-      } else if row.view != nil {
+      } else if row.view != nil, !keeps {
         row.drop()
       }
     }
   }
 
   private var filling = false
+  /// While a row grows, those it pushes off the screen are still seen going.
+  var keeps = false { didSet { if oldValue, !keeps { fill() } } }
+
+  /// A row that has been measured has another height, and the page goes to `offset`.
+  func changed(_ row: Row, offset: () -> CGFloat) {
+    guard let index = rows.firstIndex(where: { $0 === row }) else { return }
+    arrange(from: index)
+    let wanted = offset()
+    if abs(wanted - contentOffset.y) > 0.01 { contentOffset.y = wanted }
+    fill()
+  }
 
   private var near: CGRect { CGRect(x: 0, y: bounds.minY - 500, width: width, height: bounds.height + 1000) }
 

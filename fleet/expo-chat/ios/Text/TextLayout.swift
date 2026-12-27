@@ -61,6 +61,28 @@ final class TextLayout: NSObject, NSLayoutManagerDelegate {
     size = CGSize(width: ceil(used.maxX), height: ceil(used.maxY))
   }
 
+  /// Where each line ends, from the top.
+  var lineEnds: [CGFloat] {
+    var ends: [CGFloat] = []
+    var glyph = 0
+    let count = manager.numberOfGlyphs
+    while glyph < count {
+      var line = NSRange()
+      ends.append(manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &line).maxY)
+      glyph = max(NSMaxRange(line), glyph + 1)
+    }
+    // The empty line after a line end at the very end.
+    if manager.extraLineFragmentTextContainer != nil { ends.append(manager.extraLineFragmentRect.maxY) }
+    return ends
+  }
+
+  /// The words above this height.
+  func beginning(until bottom: CGFloat) -> String {
+    let glyphs = manager.glyphRange(forBoundingRect: CGRect(x: 0, y: 0, width: container.size.width, height: max(bottom - 2, 1)), in: container)
+    let range = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+    return (storage.string as NSString).substring(with: range)
+  }
+
   /// Makes the text equal to `new`, changing only what comes after the part
   /// both have in common. What is new fades in when `birth` is given, word by
   /// word, each a little after the one before it. Returns what has to be drawn.

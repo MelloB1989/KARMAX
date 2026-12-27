@@ -107,3 +107,33 @@ export const long: Item[] = Array.from({ length: 250 }, (_, i): Item[] => [
   { kind: 'mine', id: `lm${i}`, text: i % 7 === 3 ? asked : `Question ${i + 1}: is it ready?`, state: 'sent' },
   { kind: 'answer', id: `la${i}`, text: i % 9 === 4 ? ANSWER : BEFORE, done: true },
 ]).flat();
+
+/** What somebody pastes: `kb` kilobytes of a made-up log. */
+const log = (kb: number, nth: number) => {
+  const lines = [`Run ${nth} stopped again. This is all it wrote, what do you make of it?`, ''];
+  for (let row = 1, size = 0; size < kb * 1000; row++) {
+    const line = row % 41 === 0
+      ? `ERROR reader: row ${row} of data/autumn.csv has the date 13/09, which is no month; the row is left out and the run goes on`
+      : `${String(9 + (row % 9)).padStart(2, '0')}:${String(row % 60).padStart(2, '0')} read row ${row} of data/autumn.csv`;
+    lines.push(line);
+    size += line.length + 1;
+  }
+  return lines.join('\n');
+};
+
+const ROWS = Array.from({ length: 13 }, (_, row) => `${row + 1}. row ${row * 7 + 41} has no month`).join('\n');
+
+/** Prompts of every length: ten of 200 kB, one just short enough to stand whole, and one that is cut. */
+export const pasted: Item[] = [
+  ...Array.from({ length: 10 }, (_, nth): Item[] => [
+    { kind: 'mine', id: `pm${nth}`, text: log(200, nth + 1), state: 'sent' },
+    { kind: 'answer', id: `pa${nth}`, text: BEFORE, done: true },
+  ]).flat(),
+  { kind: 'mine', id: 'pshort', text: ROWS, state: 'sent' },
+  { kind: 'answer', id: 'pa10', text: BEFORE, done: true },
+  { kind: 'mine', id: 'plong', text: `${ROWS}\n\nThese are the rows of the last run. Can you say which of them the older reader took, and whether it read day and month the right way round? If it did not, they have to be read again, and I would like to know how many there are before we begin.`, state: 'sent' },
+  { kind: 'answer', id: 'pa11', text: 'The older reader took **the first six**.', done: true },
+];
+
+/** What is sent in the scene `pasted`. */
+export const paste = log(4, 11);

@@ -16,6 +16,10 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   var greeting: String?
   var starters: [[String: String]] = []
   var hasOlder = false
+  var promptLines = 10 {
+    didSet { if promptLines != oldValue { linesChanged = true } }
+  }
+  private var linesChanged = false
   var insets: [String: Double] = [:]
 
   let onSend = EventDispatcher()
@@ -87,7 +91,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     clipsToBounds = true
     list.delegate = self
     list.onArrange = { [weak self] shift in self?.placeFigure(shift) }
-    let tap = QuietTap(target: self, action: #selector(hurry))
+    let tap = QuietTap(target: self, action: #selector(tapped(_:)))
     tap.cancelsTouchesInView = false
     list.addGestureRecognizer(tap)
     addSubview(list)
@@ -137,6 +141,11 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   func update() {
     takeStyle()
+    if linesChanged {
+      linesChanged = false
+      list.rows.forEach { if $0 is MineRow { $0.restyle() } }
+      list.remeasure()
+    }
     if composerShown != composer as NSDictionary {
       let first = composerShown == nil
       composerShown = composer as NSDictionary
@@ -632,8 +641,13 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     onSend(["id": item.id, "text": text])
   }
 
+  /// To unfold a message is no word about the answer that is written below it.
+  @objc private func tapped(_ tap: UITapGestureRecognizer) {
+    if !(list.hitTest(tap.location(in: list), with: nil) is FoldButton) { hurry() }
+  }
+
   /// Whoever taps the page or reads back does not wait for the words either.
-  @objc private func hurry() {
+  private func hurry() {
     guard wrote else { return }
     list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
     showPresence()
@@ -824,6 +838,49 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   func rowNeedsTicks() { wake() }
 
+  private var turns = 0
+
+  /// The upper edge of the message stays where it is while it grows; when it is
+  /// cut again and that edge is above the screen, it comes into view.
+  func turn(_ row: MineRow) {
+    guard let before = list.frame(of: row) else { return }
+    let opens = !row.isOpen
+    let top = before.minY - list.contentInset.top
+    // Over more than a screen there is no way to show, only another page.
+    let far = !opens && list.contentOffset.y - top > list.bounds.height
+    // A finger that still moves the page would take the movement along.
+    if list.isDecelerating { list.setContentOffset(list.contentOffset, animated: false) }
+    let moves = window != nil && !far && !style.reduceMotion
+    if !moves { dissolve() }
+    // What grows is not the end: the page does not go after it.
+    list.pinned = false
+    row.begin(opens)
+    let change = {
+      let now = self.list.contentOffset.y
+      self.list.changed(row) { opens ? now : max(min(now, top, self.list.endOffset), -self.list.contentInset.top) }
+      row.place()
+    }
+    turns += 1
+    let nth = turns
+    let settle = { [weak self, weak row] in
+      guard let self, nth == self.turns else { return }
+      row?.settle()
+      self.list.keeps = false
+    }
+    if moves {
+      list.keeps = true
+      Motion.spring(style, 0.46, change) { _ in settle() }
+    } else {
+      UIView.performWithoutAnimation(change)
+      settle()
+    }
+    list.pinned = list.distanceToEnd < 24
+    if list.pinned { below.news = false }
+    below.show(!list.pinned && list.distanceToEnd > 160)
+    wake()
+    if UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .layoutChanged, argument: row.lifted) }
+  }
+
   func send(_ name: String, _ payload: JSON) {
     switch name {
     case "onAnswer": onAnswer(payload)
@@ -922,6 +979,7 @@ private final class Flight {
     bubble.frame.origin = from
     bubble.ground.alpha = 0
     bubble.text.alpha = 0
+    bubble.button?.alpha = 0
   }
 
   func advance(_ dt: CFTimeInterval) -> CGFloat {
@@ -942,6 +1000,7 @@ private final class Flight {
     bubble.ground.transform = CGAffineTransform(scaleX: 1.04 - 0.04 * part, y: 1.1 - 0.1 * part)
     let ink = SendCurve.at(time / (SendCurve.time * 0.6))
     bubble.text.alpha = ink
+    bubble.button?.alpha = part
     before.alpha = 1 - ink
   }
 

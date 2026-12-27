@@ -11,6 +11,10 @@ protocol RowHost: AnyObject {
   /// that cannot be, and then nothing has happened.
   func dissolve() -> Bool
   func rowNeedsTicks()
+  /// How many lines of a person's message stay when it is cut; 0 cuts none.
+  var promptLines: Int { get }
+  /// Shows all of a message that was cut, or cuts it again.
+  func turn(_ row: MineRow)
   func send(_ name: String, _ payload: JSON)
   func menu(for row: Row) -> UIMenu?
   /// Scrolls so that this part of the row can be seen above the keyboard.

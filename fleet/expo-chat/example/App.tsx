@@ -13,7 +13,7 @@ import {
   type ThemeInput,
   type ThemeName,
 } from '@karmax/expo-chat';
-import { ANSWER, asked, BURST, card, long, opening, question, steps } from './script';
+import { ANSWER, asked, BURST, card, long, opening, paste, pasted, question, steps } from './script';
 
 /**
  * Plays a made-up conversation by itself, once. `?scene=` (or agentchat://?scene=)
@@ -21,13 +21,15 @@ import { ANSWER, asked, BURST, card, long, opening, question, steps } from './sc
  * it, and a message goes up), choices (the field has its lower row), question or card
  * (it comes after two seconds, and waits for a finger), buttons (all the small ones: what
  * a tap told the app is said below), burst (tools, four seconds of silence, and the whole
- * answer at once), colours (500 items, and every
- * two seconds another set of colours: scroll, and nothing may move).
+ * answer at once), pasted (prompts of 200 kB; a long text is in the field, to be sent),
+ * colours (500 items, and every two seconds another set of colours: scroll, and nothing
+ * may move). `&lines=` is `promptLines` (0 shows every prompt whole), `&look=` the set.
  */
 export default function App() {
   const ready = useBundledFonts();
   const chat = useRef<AgentChatRef>(null);
   const [scene, setScene] = useState<string>();
+  const [lines, setLines] = useState<number>();
   const [items, setItems] = useState<Item[]>([]);
   const [state, setState] = useState<Presence['state']>('idle');
   const [choices, setChoices] = useState(CHOICES);
@@ -39,9 +41,12 @@ export default function App() {
   const running = useRef({ n: 0, text: '' });
 
   useEffect(() => {
-    void Linking.getInitialURL().then((url) =>
-      setScene(/[?&]scene=(\w+)/.exec(url ?? '')?.[1] ?? 'play'),
-    );
+    void Linking.getInitialURL().then((url) => {
+      const given = (name: string) => new RegExp(`[?&]${name}=(\\w+)`).exec(url ?? '')?.[1];
+      setLines(given('lines') ? Number(given('lines')) : undefined);
+      setLook(Number(given('look')) || 0);
+      setScene(given('scene') ?? 'play');
+    });
   }, []);
 
   const put = useCallback(
@@ -95,6 +100,11 @@ export default function App() {
     const alive = () => on;
     if (scene === 'empty') return;
     if (scene === 'long') return setItems(long);
+    if (scene === 'pasted') {
+      setItems(pasted);
+      const later = setTimeout(() => chat.current?.setDraft(paste), 1000);
+      return () => clearTimeout(later);
+    }
     if (scene === 'colours') {
       setItems(long);
       const next = setInterval(() => setLook((now) => now + 1), 2000);
@@ -201,6 +211,7 @@ export default function App() {
         ref={chat}
         items={items}
         theme={theme}
+        promptLines={lines}
         presence={{ state, figure: 'moon', progress: 0.62, ...(state === 'thinking' ? { label: 'Thinks' } : {}) }}
         greeting="What about the import?"
         starters={[
