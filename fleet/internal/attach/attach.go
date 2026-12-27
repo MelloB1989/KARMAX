@@ -245,7 +245,7 @@ func Facts(f ledger.File, state bool) fleetapi.ChatFile {
 
 // Info is a file as PathFiles has it.
 func Info(f ledger.File) fleetapi.AttachInfo {
-	return fleetapi.AttachInfo{ChatFile: Facts(f, true), SHA256: f.SHA256, Chat: f.Chat, Owner: f.Owner, Time: f.At}
+	return fleetapi.AttachInfo{ChatFile: Facts(f, true), SHA256: f.SHA256, Chat: f.Chat, Owner: f.Owner, Time: f.At, Sent: f.Sent}
 }
 
 // Open signs a download.

@@ -76,7 +76,7 @@ Tailscale, the same errors.
     POST /v1/files            {name, size, type, sha256, chat} → 201 {id, put: {url, headers, expires}}
     PUT  <put.url>            the bytes, with put.headers exactly, to S3
     POST /v1/files/{id}/done  → {id, name, size, type, state: "ready"}
-    GET  /v1/files/{id}       → the facts, and get: {url, expires}
+    GET  /v1/files/{id}       → the facts, sent: true or false, and get: {url, expires}
     GET  /v1/files?chat=…     → {files: […]}, newest first (`GET /v1/chat/files?chat=…` is the same)
 
 - `chat` is the id by which you write to the session: a chat's or a session's id, or an agent's slot (`agent-03:2`).
@@ -92,6 +92,9 @@ Tailscale, the same errors.
 - A message may have an `id` of the client's own (8 to 64 of a-z, 0-9 and -), another for each message: sent again
   after a lost answer, it does not go in twice. After an error it is tried anew. For a session on the host fleetd
   remembers it until it restarts. Starting a session on the host takes no `id`.
+- `sent`, there and in the list, says whether the file's message went. It turns true right before the message goes in,
+  and false again when that fails; while the file is still being laid down it is false. So false may mean "not yet",
+  and after a stop of fleetd in that very moment true may be of a message that did not arrive.
 - A signed upload is good for 15 minutes, a signed download for 5, and never longer than fleetd's own login. Ask
   again for another.
 
