@@ -1,7 +1,8 @@
 /**
  * Takes the place out of a picture without touching the picture: what says where it was
  * taken is overwritten where it lies, and nothing in the file moves. JPEG with further
- * images in it, PNG, WebP, GIF, TIFF and most raw files, HEIC and AVIF.
+ * images in it, PNG, WebP, GIF, TIFF and most raw files, HEIC and AVIF, and films (MOV, MP4).
+ * Not: a track beside the film that says where the camera was at every moment.
  */
 
 /** A file that is open to read and to write. `read` gives less at its end. */
@@ -37,7 +38,7 @@ export function forgetPlace(disk: Bytes, all = false): boolean {
   else if (name.startsWith('RIFF') && name.slice(8, 12) === 'WEBP') webp(file, all);
   else if (name.startsWith('GIF8')) gif(file, head);
   else if (/^(II[*U]\0|MM\0\*|IIR[OS])/.test(name)) tiff(file, 0, file.size);
-  else if (name.slice(4, 8) === 'ftyp') heif(file);
+  else if (name.slice(4, 8) === 'ftyp') boxed(file);
   else return false;
   return true;
 }
@@ -275,8 +276,14 @@ function gif(file: Bytes, head: Uint8Array) {
   }
 }
 
-/** HEIC and AVIF: boxes, and in `meta` a list of what is in the file and where. */
-function heif(file: Bytes) {
+/** The names of notes about the place, in the lists of a film. */
+const PLACE = /location|gps|xyz/i;
+/** What Adobe calls XMP, where a box has a number for a name. */
+const XMP_BOX = '\xbe\x7a\xcf\xcb\x97\xa9\x42\xe8\x9c\x71\x99\x94\x91\xe3\xaf\xac';
+const CANON_BOX = '\x85\xc0\xb6\x87\x82\x0f\x11\xe0\x81\x11\xf4\xce\x46\x2b\x6a\x48';
+
+/** HEIC, AVIF and films: boxes. In `meta` a picture has a list of what is in the file and where. */
+function boxed(file: Bytes) {
   const reader = new Reader(file);
   type Box = { kind: string; from: number; to: number };
   const boxes = (from: number, to: number): Box[] => {
@@ -296,6 +303,44 @@ function heif(file: Bytes) {
   const u8 = (at: number) => reader.view(at, 1)?.getUint8(0) ?? 0;
   const u16 = (at: number) => reader.view(at, 2)?.getUint16(0) ?? 0;
   const u32 = (at: number) => reader.view(at, 4)?.getUint32(0) ?? 0;
+
+  /** A list of notes: by name, or by a number that counts the names in `keys`. */
+  const notes = (from: number, to: number) => {
+    const inside = boxes(from, to);
+    const keys: string[] = [];
+    const names = inside.find(({ kind }) => kind === 'keys');
+    if (names) {
+      for (let at = names.from + 8; at + 8 <= names.to && keys.length < MOST; ) {
+        const size = u32(at);
+        if (size < 8) break;
+        keys.push(reader.name(at + 8, Math.min(size - 8, 200, names.to - at - 8)));
+        at += size;
+      }
+    }
+    for (const list of inside.filter(({ kind }) => kind === 'ilst')) {
+      for (const note of boxes(list.from, list.to)) {
+        const name = keys[u32(note.from - 4) - 1] ?? note.kind;
+        if (!PLACE.test(name)) continue;
+        // After what kind of value it is, and for which country.
+        for (const value of boxes(note.from, note.to)) if (value.kind === 'data') blank(file, value.from + 8, value.to);
+      }
+    }
+  };
+  const film = (from: number, to: number, depth = 0) => {
+    for (const box of boxes(from, to)) {
+      if (['moov', 'trak', 'udta'].includes(box.kind) && depth < 4) film(box.from, box.to, depth + 1);
+      else if (box.kind === 'meta' && depth > 0) notes(reader.name(box.from + 4, 4) === 'hdlr' ? box.from : box.from + 4, box.to);
+      else if (box.kind === '\xa9xyz' || box.kind === 'loci') fill(file, box.from, box.to);
+      else if (box.kind === 'XMP_') blank(file, box.from, box.to);
+      else if (box.kind === 'uuid') {
+        const name = reader.name(box.from, 16);
+        if (name === XMP_BOX) blank(file, box.from + 16, box.to);
+        // Canon's raw files: the fourth of these is the place, and nothing else.
+        else if (name === CANON_BOX) for (const one of boxes(box.from + 16, box.to)) if (one.kind === 'CMT4') fill(file, one.from, one.to);
+      }
+    }
+  };
+  film(0, file.size);
 
   for (const meta of boxes(0, file.size).filter(({ kind }) => kind === 'meta')) {
     const inside = boxes(meta.from + 4, meta.to);

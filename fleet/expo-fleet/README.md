@@ -75,8 +75,8 @@ files.clear();                             // signed out
 
 - A photo is made smaller (2,400 on its longer side, JPEG), and loses what the camera wrote into it, the place among it.
   One chosen as a file (`asIs`) stays as it is, but for the place, which no picture takes along: JPEG, PNG, WebP, GIF,
-  TIFF and what is built like it, HEIC and AVIF, with every image in them. Other kinds of files, a film among them, go
-  as they are. No file is ever in memory as a whole.
+  TIFF and what is built like it, HEIC and AVIF, with every image in them, and films (MOV, MP4). A track beside a film that follows the camera's way,
+  as action cameras write one, and other kinds of files go as they are. No file is ever in memory as a whole.
 - The bytes go to the store with the signed address the fleet gives. A lost network, a store that is away and a link
   that ended are tried again by themselves, then the file says what is wrong. Nothing is uploaded twice: after a
   restart the server is asked first whether it has the file, and whether a message that was on its way arrived. If
