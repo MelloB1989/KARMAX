@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "Agent chat",
+    "slug": "expo-chat-example",
+    "version": "1.0.0",
+    "scheme": "agentchat",
+    "orientation": "default",
+    "userInterfaceStyle": "automatic",
+    "ios": { "bundleIdentifier": "dev.karmax.chat.example", "supportsTablet": true },
+    "android": { "package": "dev.karmax.chat.example" },
+    "web": { "bundler": "metro" }
+  }
+}

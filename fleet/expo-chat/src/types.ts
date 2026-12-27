@@ -339,8 +339,8 @@ export type AgentChatProps = {
 };
 
 export type AgentChatRef = {
-  /** More text of an answer that is not done. It never goes through props. */
-  append: (id: string, delta: string) => void;
+  /** With `anew` what had arrived is void: the text begins again with this. */
+  append: (id: string, delta: string, anew?: boolean) => void;
   scrollToEnd: (animated?: boolean) => void;
   focus: () => void;
   setDraft: (text: string) => void;

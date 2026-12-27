@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android", "web"],
+  "apple": { "modules": ["KarmaxChatModule"] },
+  "android": { "modules": ["expo.modules.karmaxchat.KarmaxChatModule"] }
+}
