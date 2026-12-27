@@ -162,16 +162,18 @@ func TestSwitch(t *testing.T) {
 	for _, k := range []struct{ model, effort, id, now string }{
 		{"claude-sonnet-5-6", "low", "sonnet", "low"}, // over a suggestion
 		{"", "max", "sonnet", "max"},
-		{"haiku", "", "haiku", ""}, // asked whether it is meant
-		{"haiku", "", "haiku", ""}, // the same again
+		{"haiku", "", "haiku", "max"}, // asked whether it is meant; the effort is as Claude Code confirms it
+		{"haiku", "", "haiku", "max"}, // the same again
 		{"opus", "high", "opus", "high"},
+		{"haiku", "high", "haiku", "high"},
+		{"", "low", "haiku", "low"}, // the model of the switch before stays
 	} {
 		if err := d.Switch(ctx, s, fleetapi.ChatSet{Model: k.model, Effort: k.effort}, nil); err != nil {
 			screen, _ := d.screen(ctx, s)
 			t.Fatalf("%s %s: %v\n%s\n%s", k.model, k.effort, err, screen, typed(keys))
 		}
 		got, err := d.Settings(ctx, "", id)
-		if err != nil || k.model != "" && (got.Model == nil || got.Model.ID != k.id) || got.Effort != k.now {
+		if err != nil || got.Model == nil || got.Model.ID != k.id || got.Effort != k.now {
 			t.Errorf("%s %s: now %+v %v", k.model, k.effort, got, err)
 		}
 	}
