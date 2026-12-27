@@ -43,6 +43,21 @@ const [items, setItems] = useState<Item[]>([]);
 - `resolveLink` turns links into live chips: `{ title, progress, tone }`.
 - A named font is one weight. Name every weight you bundle; what is missing is the system's.
 
+## Files
+
+The chat shows files and asks for them; it uploads nothing, fetches nothing and knows no server.
+
+- `composer.canAttach` shows the plus. With `composer.attach` it opens a menu of the platform, and `onAttach({ id })`
+  says what was chosen. `onPaste` brings pictures from the clipboard as files of their own.
+- `composer.files` are small above the text, each with its `state` and `progress`. While one is not `ready`, send waits
+  for it and then goes by itself; one that `failed` holds the message until `onFileRetry` or `onFileRemove`. `onSend`
+  names the files that went along. Take them out of `composer.files` then; `ref.setDraft` puts back those still there.
+- `item.files` of a message: pictures (`type` begins with `image/`) are thumbnails, the others cards with name and size.
+  The bubble has its height before a picture is there. `onPictures` asks for those that come into sight, once each, and
+  `pictures` says where they are on the device; an empty string is one that could not be had.
+- `onFile` is a tap on one. `ref.openFile` shows a file that is on the device: on iOS with the system's viewer, which
+  can pinch and share.
+
 ## Rules for the ones who draw it
 
 All three draw the same picture. The web version is the reference.

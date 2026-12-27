@@ -1,7 +1,7 @@
 # @karmax/expo-fleet
 
-The client of fleetd for an Expo app. No native code of its own: everything it needs is a peer dependency. It has no
-colour, no font and no sentence: the app gives them.
+The client of fleetd for an Expo app. Its native code is small: the checksum of a file, a photo made smaller, and no
+HTTP cache for `fetch` (below). Everything else it needs is a peer dependency. It has no colour, no font and no sentence: the app gives them.
 
 | What | For |
 | --- | --- |
@@ -55,6 +55,38 @@ await removeChat(ask, session, chats); // from the list, and from the device
 - A session that was cleared, or has another transcript, begins anew; what was shown stays until the new one is read.
 - An older fleetd has no page of the last messages: the first time all of them are read, the end is shown, and the rest
   goes to the store as far as there is room.
+
+## Files
+
+`FleetFiles` has the files of one person at one fleet. It belongs to the app, not to a screen, so uploads go on:
+
+```tsx
+const files = new FleetFiles({ ask, device: phoneFiles(whose), store: { get, set, remove, keys }, newId });
+const tray = files.tray(nameOfTheField);
+const { files: drafts, pictures } = useFiles(tray, files.shelf);
+tray.serve(session, await files.offer()); // '' for a chat that is not there yet; no offer, no button
+tray.add(picked);                          // what a picker gave
+const sent = tray.take(id, text, ids);     // they leave the field, for `send(id, text, seen, sent)`
+tray.sent(id, 'arrived');                  // or 'back' to the field, or 'failed' and sent `again(id)`
+const text = tray.settle(idsInTheChat);    // once a chat is open: what was on its way when the app was ended
+files.clear();                             // signed out
+```
+
+- A photo is made smaller (2,400 on its longer side, JPEG), and loses what the camera wrote into it, the place among it.
+  One chosen as a file (`asIs`) stays as it is. No file is ever in memory as a whole.
+- The bytes go to the store with the signed address the fleet gives. A lost network, a store that is away and a link
+  that ended are tried again by themselves, then the file says what is wrong. Nothing is uploaded twice: after a
+  restart the server is asked first whether it has the file.
+- A file is tied to its chat, and for a watched agent to its task (`serve(slot, offer, task)`). For another one it is
+  uploaded again.
+- `canCarryFiles()` is false in a build from before this, which an update over the air may reach.
+
+`expo-file-system` is needed for it. The app brings its pickers and their permissions.
+
+## No answer stays in the HTTP cache
+
+Expo's `fetch` keeps answers in a cache of the whole app and does not honour `cache: 'no-store'`. With this package in
+the build it has none, for every request of the app, and what older builds left is thrown away.
 
 ## Signing in to GitHub
 
