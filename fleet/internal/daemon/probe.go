@@ -53,7 +53,7 @@ func (f *Fleet) Probed(account string, now time.Time, max time.Duration) (reconc
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	q, ok := p.got[account]
-	return q, ok && now.Sub(q.At) <= max
+	return q, ok && now.Sub(q.At) <= max && !q.At.After(now.Add(reconcile.ClockSlack))
 }
 
 // probedAccounts are the accounts with a live reading, however old, sorted.
@@ -75,7 +75,8 @@ func (f *Fleet) probeDue(now time.Time) {
 		return
 	}
 	p.mu.Lock()
-	if p.busy || now.Sub(p.at) < p.every {
+	// Last read after now: the clock was wrong then, or is; read again.
+	if since := now.Sub(p.at); p.busy || since >= 0 && since < p.every {
 		p.mu.Unlock()
 		return
 	}
@@ -124,7 +125,7 @@ func (f *Fleet) probeAll(ctx context.Context, now time.Time) {
 			}
 			p.got[acct] = q
 			p.mu.Unlock()
-			f.learnQuota(acct, q) // the tick writes it to the ledger (recordQuota)
+			f.learnQuota(acct, q, now) // the tick writes it to the ledger (recordQuota)
 		}()
 	}
 	wg.Wait()

@@ -243,6 +243,29 @@ func newerWindow(qAt, oAt time.Time, qSrc, oSrc string, qResets, oResets time.Ti
 	return oUsed > qUsed
 }
 
+// ClockSlack is how far after a tick's own time a measurement may be dated: a
+// tick keeps the time it began at, and a live reading or a refresh may end
+// while it runs.
+const ClockSlack = 2 * time.Minute
+
+// Known is q as it may be believed at now: a window dated later was measured
+// while the clock was wrong, so when is not known, and any dated measurement
+// stands over it.
+func (q Quota) Known(now time.Time) Quota {
+	end := now.Add(ClockSlack)
+	if q.FiveHourAt.After(end) {
+		q.FiveHourAt = time.Time{}
+	}
+	if q.SevenDayAt.After(end) {
+		q.SevenDayAt = time.Time{}
+	}
+	if q.At.After(end) {
+		q.At = time.Time{}
+		q = q.dated(time.Time{})
+	}
+	return q
+}
+
 // dated sets At from the windows' own times; from the later of At and at when
 // neither is known.
 func (q Quota) dated(at time.Time) Quota {
@@ -1015,6 +1038,7 @@ func observeLine(l Line, o Obs) Line {
 	if !hasFive && !hasSeven {
 		return l // a fresh session's: no turn yet
 	}
+	l.Quota = l.Quota.Known(o.Now)
 	q, first := l.Quota, l.Seen.IsZero()
 	turned := !first && (s.SessionID == l.Session && s.Cost.TotalCostUSD > l.CostUSD ||
 		hasFive && (five.Used != q.FiveHour || !five.Resets.Equal(q.FiveHourResets)) ||
@@ -1046,7 +1070,7 @@ func observeLine(l Line, o Obs) Line {
 func observeQuota(th config.Thresholds, st State, o Obs) State {
 	if s := o.Status; s != nil {
 		st.Line = observeLine(st.Line, o)
-		st.Quota = st.Quota.Newest(st.Line.Quota)
+		st.Quota = st.Quota.Known(o.Now).Newest(st.Line.Quota)
 		if s.ContextWindow.UsedPercentage != nil {
 			st.ContextPct = s.ContextPct()
 		}

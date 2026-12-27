@@ -244,7 +244,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 			st = reconcile.State{Name: w.Name, Phase: reconcile.Standby}
 		}
 		if _, ok := quotas[w.Account]; ok {
-			st = f.withQuota(st, f.learnQuota(w.Account, st.Quota))
+			st = f.withQuota(st, f.learnQuota(w.Account, st.Quota, time.Now()))
 		}
 		f.states[w.Name] = st
 		f.locks[w.Name] = &sync.Mutex{}
@@ -564,7 +564,7 @@ func (f *Fleet) sharedQuota(st reconcile.State, now time.Time) reconcile.State {
 	if !ok {
 		return st
 	}
-	return f.withQuota(st, f.learnQuota(w.Account, st.Quota).Aged(now))
+	return f.withQuota(st, f.learnQuota(w.Account, st.Quota, now).Aged(now))
 }
 
 // withQuota is a worker's state with its account's quota, and the flags it sets.
@@ -576,11 +576,12 @@ func (f *Fleet) withQuota(st reconcile.State, q reconcile.Quota) reconcile.State
 }
 
 // learnQuota adds a measurement to what is known of an account, and returns
-// the newest known.
-func (f *Fleet) learnQuota(account string, q reconcile.Quota) reconcile.Quota {
+// the newest known. One dated after now, by a clock that was wrong, does not
+// win, whether it is the new one or the one known.
+func (f *Fleet) learnQuota(account string, q reconcile.Quota, now time.Time) reconcile.Quota {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	q = f.quotas[account].Newest(q)
+	q = f.quotas[account].Known(now).Newest(q.Known(now))
 	f.quotas[account] = q
 	return q
 }
@@ -588,7 +589,9 @@ func (f *Fleet) learnQuota(account string, q reconcile.Quota) reconcile.Quota {
 // recordQuota ends a tick, once every worker has been looked at: every worker
 // of an account gets the account's one value, whichever of them ticked first,
 // and the ledger one sample of it, with what measured it. An account that
-// neither a status line nor a live reading spoke for this tick has none.
+// neither a status line nor a live reading spoke for this tick has none, nor
+// has one whose newest measurement is a live reading of more than ProbeLive
+// ago: a row is dated now, and would pass it off as made now.
 func (f *Fleet) recordQuota(now time.Time) {
 	seen := map[string]bool{}
 	var accounts []string
@@ -599,7 +602,7 @@ func (f *Fleet) recordQuota(now time.Time) {
 			seen[w.Account] = false
 		}
 		st := f.State(name)
-		q := f.learnQuota(w.Account, st.Quota)
+		q := f.learnQuota(w.Account, st.Quota, now)
 		seen[w.Account] = seen[w.Account] || q.At.Equal(now) || st.Line.Seen.Equal(now)
 	}
 	for _, name := range f.cfg.WorkerNames() {
@@ -623,6 +626,9 @@ func (f *Fleet) recordQuota(now time.Time) {
 		f.mu.Lock()
 		q := f.quotas[acct].Aged(now)
 		f.mu.Unlock()
+		if q.Source() == reconcile.SourceProbe && now.Sub(q.At) > ProbeLive {
+			continue
+		}
 		if err := f.db.AddQuota(ledger.Quota{Account: acct, At: now, FiveHour: q.FiveHour, FiveResets: q.FiveHourResets,
 			SevenDay: q.SevenDay, SevenResets: q.SevenDayResets, Source: q.Source()}); err != nil {
 			f.Log("ledger: quota %s: %v", acct, err)
