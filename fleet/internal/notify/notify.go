@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -39,10 +40,13 @@ const (
 	retryAfter   = time.Minute
 	giveUpAfter  = time.Hour
 	receiptAfter = 15 * time.Minute
-	page         = 100
-	maxTitle     = 120
-	maxBody      = 4000
-	maxPushBody  = 500
+	// goneFor is how long a device must be without a right before its token is forgotten: a customize.yaml that is
+	// being saved can be empty for a moment.
+	goneFor     = time.Minute
+	page        = 100
+	maxTitle    = 120
+	maxBody     = 4000
+	maxPushBody = 500
 )
 
 // Assistant is who sent a message that no person sent.
@@ -83,7 +87,7 @@ type Service struct {
 	Log   func(format string, args ...any)
 	// Name is a login's name, "" for none known.
 	Name func(login string) string
-	// Known says whether a device still has a right here; the token of one that has none is forgotten. nil: all have.
+	// Known says whether a device still has a right here; the token of one that has none for goneFor is forgotten. nil: all have.
 	Known func(Device) (bool, error)
 	// Shows is Shows for a device, asked as a push goes out. nil: it may read all.
 	Shows func(context.Context, Device, []ledger.Notification) (may, unsure []ledger.Notification, err error)
@@ -91,6 +95,7 @@ type Service struct {
 
 	mu   sync.Mutex
 	busy map[string]*sync.Mutex // by login: one push to a person at a time
+	gone map[string]time.Time   // by a device's id: since when it was seen without a right
 }
 
 // Note is something to tell people.
@@ -252,6 +257,29 @@ func (s *Service) Step(ctx context.Context, now time.Time) {
 	wg.Wait()
 }
 
+// isGone files whether a device has a right now, and says whether it had none for goneFor.
+func (s *Service) isGone(id string, known bool, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if known {
+		delete(s.gone, id)
+		return false
+	}
+	if s.gone == nil {
+		s.gone = map[string]time.Time{}
+	}
+	since, ok := s.gone[id]
+	if !ok || now.Sub(since) >= giveUpAfter { // that long ago is another time: nobody looked in between
+		s.gone[id] = now
+		return false
+	}
+	if now.Sub(since) < goneFor {
+		return false
+	}
+	delete(s.gone, id)
+	return true
+}
+
 func (s *Service) lock(login string) func() {
 	s.mu.Lock()
 	if s.busy == nil {
@@ -346,8 +374,9 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 	}
 
 	var to []string // the tokens, and what each device may read
+	var devs []Device
 	var reads [][]ledger.Notification
-	left, unsure := true, map[int64]bool{}
+	left, held, unsure := true, false, map[int64]bool{}
 	for _, d := range devices {
 		dev := Device{Login: login, ID: d.StableID, Shared: d.Shared}
 		if s.Known != nil {
@@ -357,10 +386,14 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 				mark(out, ledger.PushWaits, now.Add(retryAfter), "fleetd cannot say now who may be told; it is tried again")
 				return 0, why
 			}
-			if !ok {
+			gone := s.isGone(d.ID, ok, now)
+			if gone {
 				if _, err := s.DB.DropNotifyDevice(login, d.ID); err != nil {
 					s.log("notifications: ledger: %v", err)
 				}
+			}
+			if !ok {
+				held = held || !gone
 				continue
 			}
 		}
@@ -378,13 +411,19 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 				return 0, why
 			}
 		}
-		to, reads = append(to, d.Token), append(reads, may)
+		to, devs, reads = append(to, d.Token), append(devs, dev), append(reads, may)
 	}
-	if left {
+	const noRight = "their devices have no right here now; it is tried again"
+	switch {
+	case left && held:
+		mark(out, ledger.PushWaits, now.Add(retryAfter), noRight)
+		return 0, why
+	case left:
 		mark(out, ledger.PushNone, now, "they have no right here any more")
 		return 0, why
 	}
 	var msgs []Message
+	var of []Device            // by message
 	var shown []map[int64]bool // by message
 	for i, may := range reads {
 		may = slices.DeleteFunc(slices.Clone(may), func(n ledger.Notification) bool { return unsure[n.ID] })
@@ -396,7 +435,7 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 		for _, n := range may {
 			ids[n.ID] = true
 		}
-		msgs, shown = append(msgs, m), append(shown, ids)
+		msgs, of, shown = append(msgs, m), append(of, devs[i]), append(shown, ids)
 	}
 	seen := func(n ledger.Notification) bool {
 		return slices.ContainsFunc(shown, func(ids map[int64]bool) bool { return ids[n.ID] })
@@ -409,6 +448,10 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 		case seen(n):
 			sends = append(sends, n)
 		default:
+			if held {
+				mark([]ledger.Notification{n}, ledger.PushWaits, now.Add(retryAfter), noRight)
+				continue
+			}
 			mark([]ledger.Notification{n}, ledger.PushNone, now, "none of their devices may read it")
 		}
 	}
@@ -416,10 +459,34 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 		return 0, why
 	}
 
+	// Asking took its time, and meanwhile a phone may have gone to somebody else.
+	if devices, err = s.DB.NotifyDevices(login); err != nil {
+		s.log("notifications: ledger: %v", err)
+		mark(sends, ledger.PushWaits, now.Add(retryAfter), failed)
+		return 0, failed
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if !slices.ContainsFunc(devices, func(d ledger.NotifyDevice) bool {
+			return d.Token == msgs[i].To && d.StableID == of[i].ID && d.Shared == of[i].Shared
+		}) {
+			msgs, shown, of = slices.Delete(msgs, i, i+1), slices.Delete(shown, i, i+1), slices.Delete(of, i, i+1)
+		}
+	}
+	sends = slices.DeleteFunc(sends, func(n ledger.Notification) bool {
+		if seen(n) {
+			return false
+		}
+		mark([]ledger.Notification{n}, ledger.PushWaits, now.Add(retryAfter), "their device changed just now; it is tried again")
+		return true
+	})
+	if len(sends) == 0 {
+		return 0, why
+	}
+
 	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	tickets, err := s.Push.Send(sctx, msgs)
-	any := false
+	got, again := map[int64]bool{}, map[int64]bool{} // the notifications that a device took, or may take later
 	for i, t := range tickets {
 		switch {
 		case t.Gone:
@@ -427,7 +494,7 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 				s.log("notifications: ledger: %v", err)
 			}
 		case t.ID != "":
-			any = true
+			maps.Copy(got, shown[i])
 			if shown[i][id] {
 				reached++
 			}
@@ -435,6 +502,9 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 				s.log("notifications: ledger: %v", err)
 			}
 		default:
+			if t.Again {
+				maps.Copy(again, shown[i])
+			}
 			s.log("notifications: a push failed: %s", t.Why)
 		}
 	}
@@ -443,20 +513,23 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 	}
 	var st Status
 	refused := errors.As(err, &st) && st >= 400 && st < 500 && st != 429 // the same again would be refused again
-	switch {
-	case any:
-		mark(sends, ledger.PushSent, now, "no device of theirs could be reached")
-		for _, class := range []string{classWaits, classOther} {
-			if slices.ContainsFunc(sends, func(n ledger.Notification) bool { return classOf(n.Kind) == class }) {
-				if err := s.DB.Pushed(login, class, now); err != nil {
-					s.log("notifications: ledger: %v", err)
-				}
-			}
+	classes := map[string]bool{}
+	for _, n := range sends {
+		one := []ledger.Notification{n}
+		switch {
+		case got[n.ID]:
+			mark(one, ledger.PushSent, now, "no device of theirs could be reached")
+			classes[classOf(n.Kind)] = true
+		case (again[n.ID] || err != nil && !refused) && now.Sub(n.At) < giveUpAfter:
+			mark(one, ledger.PushWaits, now.Add(retryAfter), "the push service does not take it now; it is tried again")
+		default:
+			mark(one, ledger.PushNone, now, "no device of theirs could be reached")
 		}
-	case err != nil && !refused && now.Sub(sends[0].At) < giveUpAfter:
-		mark(sends, ledger.PushWaits, now.Add(retryAfter), "the push service does not answer; it is tried again")
-	default:
-		mark(sends, ledger.PushNone, now, "no device of theirs could be reached")
+	}
+	for class := range classes {
+		if err := s.DB.Pushed(login, class, now); err != nil {
+			s.log("notifications: ledger: %v", err)
+		}
 	}
 	if reached > 0 {
 		why = ""

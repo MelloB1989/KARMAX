@@ -31,8 +31,9 @@ type fakeExpo struct {
 	got      []Message
 	batches  []int
 	auth     string
-	status   int             // not 0: the answer of /send
-	gone     map[string]bool // tokens that a ticket says are gone
+	status   int               // not 0: the answer of /send
+	gone     map[string]bool   // tokens that a ticket says are gone
+	errs     map[string]string // a ticket's other error, by token
 	receipts map[string]string
 	tickets  int
 }
@@ -58,6 +59,10 @@ func newExpo(t *testing.T) *fakeExpo {
 		for _, m := range in {
 			if x.gone[m.To] {
 				out = append(out, map[string]any{"status": "error", "message": "not registered", "details": map[string]string{"error": "DeviceNotRegistered"}})
+				continue
+			}
+			if e := x.errs[m.To]; e != "" {
+				out = append(out, map[string]any{"status": "error", "message": "x", "details": map[string]string{"error": e}})
 				continue
 			}
 			x.tickets++
@@ -378,6 +383,59 @@ func TestNothingIsPushedToOneWhoLeft(t *testing.T) {
 	r.Known = func(d Device) (bool, error) { return d.Login != ada, nil }
 	if told := r.tell(ada, Note{Kind: fleetapi.NotifyMessage, Title: "x"}); told.Devices != 0 || len(r.x.take()) != 0 {
 		t.Fatalf("told %+v", told)
+	}
+}
+
+func TestAPhoneWithoutARightForAMomentIsKept(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	known := false
+	r.Known = func(d Device) (bool, error) { return known, nil }
+	if told := r.tell(ada, Note{Kind: fleetapi.NotifyMessage, Title: "x"}); told.Devices != 0 || !strings.Contains(told.Why, "tried again") {
+		t.Fatalf("told %+v", told)
+	}
+	known = true
+	if got := r.step(retryAfter); len(got) != 1 || r.devices(ada) != 1 {
+		t.Fatalf("with its right again: %+v, %d devices", got, r.devices(ada))
+	}
+	// Another such moment much later is not the first one going on.
+	known = false
+	r.note(ada, Note{Kind: fleetapi.NotifyMessage, Title: "y"})
+	if got := r.step(2 * time.Hour); len(got) != 0 || r.devices(ada) != 1 {
+		t.Fatalf("a second moment: %+v, %d devices", got, r.devices(ada))
+	}
+	if got := r.step(retryAfter); len(got) != 0 || r.devices(ada) != 0 {
+		t.Fatalf("without a right for %s: %+v, %d devices", goneFor, got, r.devices(ada))
+	}
+	if due, err := r.DB.DueNotifications(ada, r.now.Add(time.Hour)); err != nil || len(due) != 0 {
+		t.Errorf("still waits: %+v %v", due, err)
+	}
+}
+
+func TestADevicesFailedPushIsNotSentByAnothers(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	if _, err := r.Register(Device{Login: ada, ID: "nPAD"}, fleetapi.NotifyRegister{Token: token("ada-pad"), Platform: "ios"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Shows = func(_ context.Context, d Device, l []ledger.Notification) (may, unsure []ledger.Notification, err error) {
+		for _, n := range l {
+			if (n.Title == "pad") == (d.ID == "nPAD") {
+				may = append(may, n)
+			}
+		}
+		return may, nil, nil
+	}
+	r.x.errs = map[string]string{token("ada-pad"): expoBusy}
+	r.note(ada, Note{Kind: fleetapi.NotifyChange, Title: "phone"})
+	r.note(ada, Note{Kind: fleetapi.NotifyChange, Title: "pad"})
+	r.step(time.Minute)
+	if due, err := r.DB.DueNotifications(ada, r.now.Add(time.Hour)); err != nil || len(due) != 1 || due[0].Title != "pad" {
+		t.Fatalf("what waits: %+v %v", due, err)
+	}
+	r.x.errs = nil
+	if got := r.step(retryAfter); len(got) != 1 || got[0].To != token("ada-pad") {
+		t.Fatalf("tried again: %+v", got)
 	}
 }
 
