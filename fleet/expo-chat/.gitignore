@@ -1,0 +1,8 @@
+node_modules/
+build/
+*.tgz
+.expo/
+android/build/
+example/ios/
+example/android/
+example/dist/

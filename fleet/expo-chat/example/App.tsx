@@ -1,0 +1,143 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Linking, StyleSheet, useColorScheme, View } from 'react-native';
+import {
+  AgentChat,
+  defaultTheme,
+  type AgentChatRef,
+  type Item,
+  type LinkResolver,
+  type Presence,
+} from '@karmax/expo-chat';
+import { ANSWER, asked, card, long, opening, question, steps } from './script';
+
+/**
+ * Plays a made-up conversation by itself, once. `?scene=` (or agentchat://?scene=)
+ * shows one state instead: empty, long, away.
+ */
+export default function App() {
+  const chat = useRef<AgentChatRef>(null);
+  const [scene, setScene] = useState<string>();
+  const [items, setItems] = useState<Item[]>([]);
+  const [state, setState] = useState<Presence['state']>('idle');
+  const dark = useColorScheme() !== 'light';
+
+  useEffect(() => {
+    void Linking.getInitialURL().then((url) =>
+      setScene(/[?&]scene=(\w+)/.exec(url ?? '')?.[1] ?? 'play'),
+    );
+  }, []);
+
+  const put = useCallback(
+    (item: Item) =>
+      setItems((now) =>
+        now.some(({ id }) => id === item.id)
+          ? now.map((old) => (old.id === item.id ? item : old))
+          : [...now, item],
+      ),
+    [],
+  );
+
+  const answer = useCallback(
+    async (n: number, alive: () => boolean) => {
+      setState('thinking');
+      const since = Date.now();
+      for (let i = 0; i <= steps.length && alive(); i++) {
+        await wait(i === 0 ? 700 : 1500);
+        put({
+          kind: 'work',
+          id: `w${n}`,
+          since,
+          ...(i === steps.length ? { seconds: Math.round((Date.now() - since) / 1000) } : {}),
+          steps: steps
+            .slice(0, i + 1)
+            .map((step, at) => ({ ...step, state: at < i ? 'done' : 'running' })),
+        });
+      }
+      if (!alive()) return;
+      setState('writing');
+      put({ kind: 'answer', id: `a${n}`, text: '', done: false });
+      // As a model writes: a few words at a time, with a breath now and then.
+      for (const piece of ANSWER.match(/\S+\s*/g) ?? []) {
+        await wait(piece.endsWith('\n\n') ? 160 : 26 + ((piece.length * 13) % 40));
+        if (!alive()) return;
+        chat.current?.append(`a${n}`, piece);
+      }
+      put({ kind: 'answer', id: `a${n}`, text: ANSWER, done: true, at: Date.now() });
+      setState('idle');
+    },
+    [put],
+  );
+
+  useEffect(() => {
+    if (!scene) return;
+    let on = true;
+    const alive = () => on;
+    if (scene === 'empty') return;
+    if (scene === 'long') return setItems(long);
+    setItems(opening);
+    if (scene === 'away') {
+      put({ kind: 'notice', id: 'n1', text: 'The line is cut. What you write is kept.', tone: 'broken', action: { id: 'again', label: 'Try again' } });
+      return setState('away');
+    }
+    void (async () => {
+      await wait(1500);
+      if (!on) return;
+      put({ kind: 'mine', id: 'm2', text: asked, at: Date.now(), state: 'sent' });
+      await answer(2, alive);
+      await wait(900);
+      if (!on) return;
+      put(question);
+      setState('asking');
+      await wait(2500);
+      if (!on) return;
+      put({ ...question, answered: [{ choices: ['Ask each time'] }] } as Item);
+      setState('thinking');
+      await wait(1600);
+      if (!on) return;
+      put(card);
+      setState('idle');
+    })();
+    return () => {
+      on = false;
+    };
+  }, [answer, put, scene]);
+
+  return (
+    <View style={[styles.all, { backgroundColor: (dark ? defaultTheme.dark : defaultTheme.light).background }]}>
+      <AgentChat
+        ref={chat}
+        items={items}
+        presence={{ state, figure: 'moon', progress: 0.62, label: state === 'thinking' ? 'Thinking' : undefined }}
+        greeting="What about the import?"
+        starters={[
+          { text: 'Why does it wait?' },
+          { text: 'Which files are wrong?' },
+          { text: 'What would you do next?' },
+        ]}
+        composer={{ placeholder: 'Ask about this', enabled: true, canStop: state === 'thinking' || state === 'writing' }}
+        insets={{ top: 60, bottom: 24 }}
+        resolveLink={resolveLink}
+        onSend={({ id, text }) => {
+          put({ kind: 'mine', id, text, at: Date.now(), state: 'sent' });
+          void answer(Date.now(), () => true);
+        }}
+        onAnswer={({ answers }) => {
+          put({ ...question, answered: answers } as Item);
+          setState('idle');
+        }}
+        onAction={({ item, action }) => {
+          if (item === card.id && action === 'send')
+            put({ ...card, state: 'done', note: 'Sent in your name.' } as Item);
+        }}
+        onRetry={({ id }) => put({ kind: 'mine', id, text: asked, state: 'sent' })}
+      />
+    </View>
+  );
+}
+
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+const resolveLink: LinkResolver = (href, text) =>
+  href.startsWith('example:') ? { title: text, progress: 0.6, tone: 'waiting' } : undefined;
+
+const styles = StyleSheet.create({ all: { flex: 1 } });
