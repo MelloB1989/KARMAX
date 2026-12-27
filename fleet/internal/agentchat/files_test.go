@@ -34,7 +34,7 @@ func (h *fileHost) Lacks(_ context.Context, _ string, paths []string) (out []str
 	return out, nil
 }
 
-func (h *fileHost) Lay(_ context.Context, _ string, r io.Reader) error {
+func (h *fileHost) Lay(_ context.Context, _ string, _, _ int64, r io.Reader) error {
 	t := tar.NewReader(r)
 	hd, err := t.Next()
 	if err != nil {
@@ -140,7 +140,7 @@ func TestFilesAreLaidInAChatsFolder(t *testing.T) {
 		t.Errorf("%q %v", out, err)
 	}
 	for range 2 { // a second time too
-		if _, err := sh(tarOf(p, "bytes"), layFilesScript); err != nil {
+		if _, err := sh(tarOf(p, "bytes"), layFilesScript, "1", "1000"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -152,6 +152,9 @@ func TestFilesAreLaidInAChatsFolder(t *testing.T) {
 	}
 	if out, err := sh(nil, lacksScript, p); err != nil || out != "" {
 		t.Errorf("%q %v", out, err)
+	}
+	if out, err := sh(tarOf(p, "bytes"), layFilesScript, "1", "1"); err != nil || out != "full" {
+		t.Errorf("over the sum: %q %v", out, err)
 	}
 	if l, _ := filepath.Glob(filepath.Join(d, "turns/files.*")); len(l) != 0 {
 		t.Errorf("left over: %v", l)

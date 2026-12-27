@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,8 +21,9 @@ import (
 type FileHost interface {
 	// Lacks are those of paths, below the chat's folder, that are not there.
 	Lacks(ctx context.Context, chat string, paths []string) ([]string, error)
-	// Lay unpacks a tar into the chat's folder.
-	Lay(ctx context.Context, chat string, tar io.Reader) error
+	// Lay unpacks a tar with one file of size bytes into the chat's folder,
+	// when all its files are most at most together: attach.ErrFull, attach.ErrDisk.
+	Lay(ctx context.Context, chat string, size, most int64, tar io.Reader) error
 }
 
 func chatFilePath(f fleetapi.ChatFile) string {
@@ -43,6 +45,9 @@ type errFiles struct {
 	error
 	never bool
 }
+
+// oldFiles is how long a turn waits for files of messages that had their answer.
+const oldFiles = 3 * time.Minute
 
 // layFiles brings what the chat's messages came with to where its turn runs.
 // A new message is not given to the agent without its files; one that has had
@@ -82,7 +87,9 @@ func (m *Manager) layFiles(ctx context.Context, h Host, c Chat) error {
 	for _, f := range files {
 		paths = append(paths, chatFilePath(f))
 	}
-	lacks, err := fh.Lacks(ctx, c.ID, paths)
+	lctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	lacks, err := fh.Lacks(lctx, c.ID, paths)
 	if err != nil {
 		return err
 	}
@@ -90,18 +97,39 @@ func (m *Manager) layFiles(ctx context.Context, h Host, c Chat) error {
 	for _, p := range lacks {
 		missing[p] = true
 	}
-	for _, f := range files {
+	// What the new message waits for comes first. Old files have a time together: they keep it from nothing.
+	slices.SortStableFunc(files, func(a, b fleetapi.ChatFile) int {
+		first := func(f fleetapi.ChatFile) int {
+			if need[chatFilePath(f)] {
+				return 0
+			}
+			return 1
+		}
+		return first(a) - first(b)
+	})
+	old, stop := context.WithCancel(ctx)
+	defer stop()
+	for i, f := range files {
 		p := chatFilePath(f)
 		if !missing[p] {
 			continue
 		}
+		if !need[p] && (i == 0 || need[chatFilePath(files[i-1])]) {
+			defer time.AfterFunc(oldFiles, stop).Stop()
+		}
 		err := func() error {
+			ctx := ctx
+			if !need[p] {
+				ctx = old
+			}
+			ctx, cancel := context.WithTimeout(ctx, 2*attach.TimeFor(f.Size))
+			defer cancel()
 			t, err := m.File(ctx, f.ID)
 			if err != nil {
 				return err
 			}
 			defer t.Close()
-			return fh.Lay(ctx, c.ID, t)
+			return fh.Lay(ctx, c.ID, f.Size, m.FilesMost, t)
 		}()
 		switch {
 		case err == nil:
@@ -112,12 +140,12 @@ func (m *Manager) layFiles(ctx context.Context, h Host, c Chat) error {
 		default:
 			m.Log("chat %s: %s: %v", c.ID, f.ID, err)
 			why := attach.ErrNotLaid
-			for _, known := range []error{attach.ErrStore, attach.ErrDiffers, attach.ErrBad} {
+			for _, known := range []error{attach.ErrStore, attach.ErrDiffers, attach.ErrBad, attach.ErrFull, attach.ErrDisk} {
 				if errors.Is(err, known) {
 					why = known
 				}
 			}
-			return errFiles{fmt.Errorf("%s: %w", f.Name, why), why == attach.ErrDiffers || why == attach.ErrBad}
+			return errFiles{fmt.Errorf("%s: %w", f.Name, why), why == attach.ErrDiffers || why == attach.ErrBad || why == attach.ErrFull}
 		}
 	}
 	return nil
@@ -157,13 +185,17 @@ for p; do [ -f "$d/cwd/$p" ] && [ ! -L "$d/cwd/$p" ] || printf '%s\n' "$p"; done
 `
 
 // layFilesScript unpacks beside the chat's folder, which root alone writes, and then moves what came.
-const layFilesScript = `set -eu; umask 077
-d="$1/$2"
-[ -e "$d/turns/ready" ] || exit 43
+var layFilesScript = `umask 077
+c="$1/$2" size=$3 most=$4
+[ -e "$c/turns/ready" ] || exit 43
+d="$c/cwd/files"
+mkdir -p "$d" && chmod 755 "$d" || exit 1
+` + attach.Room + `d=$c
+set -eu
 n=$(mktemp -d "$d/turns/files.XXXXXX"); trap 'rm -rf "$n"' EXIT
 tar -xi --no-same-owner --no-same-permissions -C "$n"
 find "$n" ! -type f ! -type d -delete
-chmod -R go+rX,go-w "$n/files"; mkdir -p "$d/cwd/files"; chmod 755 "$d/cwd/files"
+chmod -R go+rX,go-w "$n/files"
 for f in "$n"/files/*; do
   to="$d/cwd/files/$(basename "$f")"
   rm -rf "$to"; mv "$f" "$to"
@@ -175,7 +207,10 @@ func (h Container) Lacks(ctx context.Context, chat string, paths []string) ([]st
 	return strings.Fields(string(out)), err
 }
 
-func (h Container) Lay(ctx context.Context, chat string, tar io.Reader) error {
-	_, err := h.ready(h.sh(ctx, tar, layFilesScript, chat))
-	return err
+func (h Container) Lay(ctx context.Context, chat string, size, most int64, tar io.Reader) error {
+	out, err := h.ready(h.sh(ctx, tar, layFilesScript, chat, attach.KB(size), attach.KB(most)))
+	if err != nil {
+		return err
+	}
+	return attach.RoomErr(out)
 }

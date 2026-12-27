@@ -397,7 +397,7 @@ func (f *Fleet) gaveUp(ctx context.Context, s *mirror.Syncer, w *backWant) {
 	if w.task == "" || err != nil || t == nil || t.Assigner == "" || t.Assigner == fleetdAgent {
 		return
 	}
-	if err := f.deliverMsg(ctx, fleetdAgent, t.Assigner, syncNotePrefix+text, w.task, ledger.KindProgress, now, true); err != nil {
+	if err := f.deliverMsg(ctx, fleetdAgent, t.Assigner, own(syncNotePrefix+oneLine(text)), w.task, ledger.KindProgress, now, true); err != nil {
 		f.Log("sync back %s: tell %s: %v", w.worker, t.Assigner, err)
 	}
 }

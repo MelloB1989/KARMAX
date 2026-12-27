@@ -17,6 +17,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // The files people attach (fleetapi/chatfiles.go, internal/attach). Who may
@@ -49,7 +50,7 @@ func attachErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, attach.ErrTooLarge):
+	case errors.Is(err, attach.ErrTooLarge), errors.Is(err, attach.ErrFull):
 		return tooLarge{err}
 	case errors.Is(err, attach.ErrType):
 		return unsupported{err}
@@ -59,7 +60,7 @@ func attachErr(err error) error {
 		return tooMany{err}
 	case errors.Is(err, attach.ErrNotThere), errors.Is(err, attach.ErrDiffers):
 		return conflict{err}
-	case errors.Is(err, attach.ErrStore), errors.Is(err, attach.ErrNotLaid):
+	case errors.Is(err, attach.ErrStore), errors.Is(err, attach.ErrNotLaid), errors.Is(err, attach.ErrDisk):
 		return unavailable{err}
 	case errors.Is(err, attach.ErrElsewhere):
 		return forbidden{err}
@@ -75,6 +76,8 @@ type chatFiles struct {
 	chats agentChats
 	watch *agentWatch
 	open  *held
+	onces onces // messages to sessions of the desk
+	turns turns // into them
 }
 
 func newChatFiles(ops Ops) *chatFiles {
@@ -98,12 +101,16 @@ func attachPath(r *http.Request) bool {
 }
 
 // chatFilesList has GET PathFiles + "?chat=" answered by its own route: the
-// host's files have that path, for the Files tab.
-func chatFilesList(h http.Handler) http.Handler {
+// host's files have that path, for the Files tab. And whoever reads a
+// transcript has m to know its files by.
+func chatFilesList(m *attach.Manager, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == fleetapi.PathFiles && r.Method == http.MethodGet && r.URL.Query().Has("chat") {
 			r = r.Clone(r.Context())
 			r.URL.Path, r.URL.RawPath = fleetapi.PathChatFiles, ""
+		}
+		if m != nil {
+			r = r.WithContext(context.WithValue(r.Context(), attachKey{}, m))
 		}
 		h.ServeHTTP(w, r)
 	})
@@ -283,18 +290,44 @@ func (x *chatFiles) take(r *http.Request, at attach.At, ids []string) ([]ledger.
 }
 
 // lay has the files of a message where the session reads them, and is the
-// message as it is to be sent: said, and what the session is told of them.
+// message as its writer is to say it: what they wrote, and what the session is
+// told of the files. It is not signed yet: the note is inside what is signed.
 // Files of other chats that the writer named in wrote are the session's too,
 // when the writer may open them.
-func (x *chatFiles) lay(r *http.Request, at attach.At, wrote, said string, files []ledger.File) (string, error) {
+func (x *chatFiles) lay(r *http.Request, at attach.At, wrote string, files []ledger.File) (string, error) {
 	if x.m == nil {
-		return said, nil
+		return wrote, nil
 	}
 	if named := x.named(r, at, wrote); len(named) > 0 {
 		x.m.Name(r.Context(), at, named)
 	}
-	said, err := x.m.Lay(r.Context(), at, said, files)
+	said, err := x.m.Lay(r.Context(), at, wrote, files)
 	return said, attachErr(err)
+}
+
+// give types a message with its files into a session of the desk.
+func (x *chatFiles) give(r *http.Request, d ChatDesk, s fleetapi.DeskSession, by who.Person, wrote string, files []ledger.File, still func() error) error {
+	text, err := x.lay(r, deskAt(s), wrote, files)
+	if err != nil {
+		return err
+	}
+	return x.going(deskAt(s), files, func() error { return d.Say(r.Context(), s.Name, by.Sign(text), still) })
+}
+
+// going binds files to the chat before their message goes, so that a stop of
+// fleetd in between loses none, and takes it back when the message did not go.
+func (x *chatFiles) going(at attach.At, files []ledger.File, send func() error) error {
+	if x.m == nil || len(files) == 0 {
+		return send()
+	}
+	back, err := x.m.Sending(at, files)
+	if err != nil {
+		return err
+	}
+	if err = send(); err != nil {
+		back()
+	}
+	return err
 }
 
 func (x *chatFiles) named(r *http.Request, at attach.At, wrote string) (out []ledger.File) {
@@ -308,12 +341,6 @@ func (x *chatFiles) named(r *http.Request, at attach.At, wrote string) (out []le
 		}
 	}
 	return out
-}
-
-func (x *chatFiles) sent(at attach.At, files []ledger.File) {
-	if x.m != nil {
-		x.m.Sent(at, files)
-	}
 }
 
 // forChat are a message's files as a chat with an agent keeps them, those that
@@ -522,15 +549,39 @@ func ChatFilesOver(ops Ops) func(context.Context, ledger.FilePlace) (over, stopp
 	return func(ctx context.Context, p ledger.FilePlace) (bool, bool, error) { return chatFilesOver(ctx, ops, p) }
 }
 
-// splitFiles takes what a session was told of files off a person's message.
-func splitFiles(m *fleetapi.ChatMessage, show chatShow) {
-	if m.Role != fleetapi.TurnUser {
+// chatFileOf is a file of one chat by its id, as fleetd knows it.
+type chatFileOf func(id string) (fleetapi.ChatFile, bool)
+
+type attachKey struct{}
+
+// filesIn are the files that a chat, whichever session it is at, was sent.
+func filesIn(ctx context.Context, chat string) chatFileOf {
+	m, _ := ctx.Value(attachKey{}).(*attach.Manager)
+	if m == nil {
+		return nil
+	}
+	return func(id string) (fleetapi.ChatFile, bool) {
+		f, err := m.DB.File(id)
+		return attach.Facts(f, false), err == nil && f.Chat == chat && f.Sent
+	}
+}
+
+// splitFiles takes what a session was told of files off a person's message:
+// only what is word for word what fleetd says of files of this very chat. All
+// else that looks like it is somebody's words, and stays for all to read.
+func splitFiles(m *fleetapi.ChatMessage, seen chatReader) {
+	if m.Role != fleetapi.TurnUser || seen.files == nil {
 		return
 	}
-	m.Text, m.Files = attach.SplitNote(m.Text)
-	if show != nil {
+	text, files := attach.SplitNote(m.Text)
+	for _, f := range files {
+		if is, ok := seen.files(f.ID); !ok || is != f {
+			return
+		}
+	}
+	if m.Text, m.Files = text, files; seen.show != nil {
 		for i := range m.Files {
-			m.Files[i].Name = show("", m.Files[i].Name)
+			m.Files[i].Name = seen.show("", m.Files[i].Name)
 		}
 	}
 }

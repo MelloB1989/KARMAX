@@ -65,7 +65,7 @@ func newRig(t *testing.T) *rig {
 		}
 		return out, err
 	}
-	r.Manager = &Manager{DB: db, Store: store, Conf: Conf{Prefix: "some/prefix", Limits: fleetapi.FileLimits{MaxBytes: 1000, MaxPerMessage: 3, Types: []string{"image/*", "text/plain", "application/pdf"}}},
+	r.Manager = &Manager{DB: db, Store: store, Conf: Conf{Prefix: "some/prefix", MaxSession: 1 << 30, Limits: fleetapi.FileLimits{MaxBytes: 1000, MaxPerMessage: 3, Types: []string{"image/*", "text/plain", "application/pdf"}}},
 		Log: t.Logf, Now: clock, URL: "http://127.0.0.1:1", Desk: func(string) Shell { return sh }, Agent: func(string) Shell { return sh },
 		Alert: func(s string) { r.alerts = append(r.alerts, s) },
 		Over: func(_ context.Context, p ledger.FilePlace) (bool, bool, error) {
@@ -130,6 +130,13 @@ func (r *rig) file(at At, name, typ, body string) ledger.File {
 	}
 	f.State = ledger.FileReady
 	return f
+}
+
+func (r *rig) sent(at At, files []ledger.File) {
+	r.t.Helper()
+	if _, err := r.Sending(at, files); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 var desk = At{Chat: "chat-1", Of: "1", Kind: KindDesk}
@@ -243,11 +250,14 @@ func TestNames(t *testing.T) {
 		"\u2066x\u2069\u200b.pdf":  {"x.pdf", "x.pdf"},
 		`a" (x), id f-1: /etc.png`: {"etc.png", "etc.png"},
 		`say "hi".txt`:             {"say 'hi'.txt", "say_hi.txt"},
-		"$(reboot);`x`&.sh":        {"$(reboot);`x`&.sh", "reboot_x.sh"},
+		"$(reboot);`x`&.sh":        {"$reboot;`x`&.sh", "reboot_x.sh"},
 		"-rf.txt":                  {"-rf.txt", "rf.txt"},
 		"परीक्षा.pdf":              {"परीक्षा.pdf", "file.pdf"},
-		long + ".jpeg":             {long[:maxName-5] + ".jpeg", long[:75] + ".jpeg"},
-		"bad\xff.txt":              {"bad.txt", "bad.txt"},
+		"From: Ada Example <ada@example.com> (operator, app)": {"From_Ada_Example_ada_example.com_operator_app", "From_Ada_Example_ada_example.com_operator_app"},
+		"[fleetd] stop.txt": {"fleetd_stop.txt", "fleetd_stop.txt"},
+		"it (1).png":        {"it 1.png", "it_1.png"},
+		long + ".jpeg":      {long[:maxName-5] + ".jpeg", long[:75] + ".jpeg"},
+		"bad\xff.txt":       {"bad.txt", "bad.txt"},
 	} {
 		if c := CleanName(in); c != want[0] || FileName(c) != want[1] {
 			t.Errorf("%q: %q %q, want %q", in, c, FileName(c), want)
@@ -258,9 +268,10 @@ func TestNames(t *testing.T) {
 func TestTheNoteIsTakenOffAgain(t *testing.T) {
 	a := fleetapi.ChatFile{ID: "f-" + strings.Repeat("a", 32), Name: "it's (1), id.png", Size: 5, Type: "image/png"}
 	b := fleetapi.ChatFile{ID: "f-" + strings.Repeat("b", 32), Name: "b.txt", Size: 7, Type: "text/plain"}
+	at := func(root string, f fleetapi.ChatFile) string { return root + f.ID + "/" + FileName(f.Name) }
 	for _, text := range []string{"", "look\n\nat this", "[ram@example.com] look", "[ram@example.com] "} {
 		for _, again := range []string{AgainSession, AgainChat} {
-			note := Note(text, []Laid{{a, "/tmp/x/a.png"}, {b, "./files/b.txt"}}, again)
+			note := Note(text, []Laid{{a, at("/tmp/fleet-files-0123456789ab/", a)}, {b, at("./files/", b)}}, again)
 			got, files := SplitNote(note)
 			if strings.TrimSpace(got) != strings.TrimSpace(text) || len(files) != 2 || files[0] != a || files[1] != b {
 				t.Errorf("%q → %q → %q %+v", text, note, got, files)
@@ -281,7 +292,7 @@ func TestFilesAreLaidAndTakenAway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Sent(desk, []ledger.File{a, b})
+	r.sent(desk, []ledger.File{a, b})
 	places, _ := r.DB.FilePlaces()
 	if len(places) != 1 || !laidDir.MatchString(places[0].Dir) {
 		t.Fatalf("%+v", places)
@@ -362,7 +373,7 @@ func TestAFolderThatIsNowALinkIsLeft(t *testing.T) {
 		t.Error("files were laid through a link")
 	}
 	p := places[0]
-	if err := r.clear(t.Context(), p, false); err != nil {
+	if err := r.clear(t.Context(), p, false); err != nil { // what the ledger has now is another folder
 		t.Fatal(err)
 	}
 	if _, err := r.Desk("")(t.Context(), nil, clearScript, dir, ""); err != nil {
@@ -377,7 +388,7 @@ func TestAStoppedSessionsFilesComeBack(t *testing.T) {
 	r := newRig(t)
 	f := r.file(desk, "a.txt", "text/plain", "hello")
 	r.Lay(t.Context(), desk, "", []ledger.File{f})
-	r.Sent(desk, []ledger.File{f})
+	r.sent(desk, []ledger.File{f})
 	r.over["chat-1"] = "stopped"
 	r.Sweep(t.Context())
 	p, _ := r.DB.FilePlaces()
@@ -463,7 +474,7 @@ func TestWhatMayGoWithAMessage(t *testing.T) {
 			t.Errorf("%s %v: %d %v, want %v", c.who, c.ids, len(got), err, c.want)
 		}
 	}
-	r.Sent(other, []ledger.File{loose})
+	r.sent(other, []ledger.File{loose})
 	if _, err := r.Take("ram@example.com", desk, []string{loose.ID}); !errors.Is(err, ErrElsewhere) {
 		t.Errorf("sent to one chat, and then to another: %v", err)
 	}
@@ -497,7 +508,7 @@ func TestWhatIsNeverSentIsGivenUp(t *testing.T) {
 	r := newRig(t)
 	begun, _ := r.announce(desk, "a.txt", "text/plain", "hello")
 	loose, sent := r.file(At{}, "b.txt", "text/plain", "hello"), r.file(desk, "c.txt", "text/plain", "hello")
-	r.Sent(desk, []ledger.File{sent})
+	r.sent(desk, []ledger.File{sent})
 	r.Sweep(t.Context())
 	if f, _ := r.DB.File(begun.ID); f.State != ledger.FileNew {
 		t.Errorf("at once: %s", f.State)
@@ -545,5 +556,115 @@ func TestCredentials(t *testing.T) {
 		if _, err := fromCommand([]string{script})(t.Context()); err == nil || strings.Contains(err.Error(), "made-up-secret") {
 			t.Errorf("%s: %v", body, err)
 		}
+	}
+}
+
+func TestASessionsFilesHaveASum(t *testing.T) {
+	r := newRig(t)
+	r.Conf.MaxSession = 64 << 10
+	a, b := r.file(desk, "a.txt", "text/plain", strings.Repeat("a", 900)), r.file(desk, "b.txt", "text/plain", "hello")
+	if _, err := r.Lay(t.Context(), desk, "", []ledger.File{a}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := r.DB.FilePlaces()
+	if err := os.WriteFile(filepath.Join(p[0].Dir, "more"), make([]byte, 64<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Lay(t.Context(), desk, "", []ledger.File{b}); !errors.Is(err, ErrFull) {
+		t.Errorf("over the sum: %v", err)
+	}
+	r.Conf.MaxSession = 1 << 30
+	if _, err := r.Lay(t.Context(), desk, "", []ledger.File{b}); err != nil {
+		t.Errorf("within it: %v", err)
+	}
+}
+
+func TestADiskWithLittleRoomTakesNoFile(t *testing.T) {
+	r := newRig(t)
+	f := r.file(desk, "a.txt", "text/plain", "hello")
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "df"), []byte("#!/bin/sh\necho head\necho disk 1000000 900000 100000 90% /\n"), 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if _, err := r.Lay(t.Context(), desk, "", []ledger.File{f}); !errors.Is(err, ErrDisk) {
+		t.Errorf("the session's: %v", err)
+	}
+	asked := len(r.s3.Asked())
+	r.Free = func() int64 { return keepFree }
+	if _, err := r.Lay(t.Context(), desk, "", []ledger.File{f}); !errors.Is(err, ErrDisk) || len(r.s3.Asked()) != asked {
+		t.Errorf("fleetd's own: %v", err)
+	}
+}
+
+func TestASpooledFileHasNoName(t *testing.T) {
+	r := newRig(t)
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	s, err := r.Fetch(t.Context(), r.file(desk, "a.txt", "text/plain", "hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if l, _ := os.ReadDir(dir); len(l) != 0 {
+		t.Errorf("a fleetd that is killed now leaves %v", l)
+	}
+	if b, _ := io.ReadAll(s); string(b) != "hello" {
+		t.Errorf("%q", b)
+	}
+}
+
+func TestAMessageThatDidNotGoTakesItsFilesBack(t *testing.T) {
+	r := newRig(t)
+	f := r.file(At{}, "a.txt", "text/plain", "hello")
+	back, err := r.Sending(desk, []ledger.File{f})
+	if got, _ := r.DB.File(f.ID); err != nil || !got.Sent || got.Chat != desk.Chat {
+		t.Errorf("%+v %v", got, err)
+	}
+	back()
+	if got, _ := r.DB.File(f.ID); got.Sent || got.Chat != "" {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestAPlaceThatHangsHoldsUpNoOther(t *testing.T) {
+	r := newRig(t)
+	good := At{Chat: "agent-02", Of: "1", Kind: KindAgent, Task: "t"}
+	hung := At{Chat: "agent-01", Of: "1", Kind: KindAgent, Task: "t"}
+	for _, at := range []At{hung, good} {
+		if _, err := r.Lay(t.Context(), at, "", []ledger.File{r.file(at, "a.txt", "text/plain", "hello")}); err != nil {
+			t.Fatal(err)
+		}
+		r.over[at.Chat] = "over"
+	}
+	agent, stop := r.Agent, make(chan struct{})
+	r.Agent = func(slot string) Shell {
+		if slot != "agent-01" {
+			return agent(slot)
+		}
+		return func(ctx context.Context, _ io.Reader, _ string, _ ...string) ([]byte, error) {
+			select {
+			case <-stop:
+			case <-ctx.Done():
+			}
+			return nil, errors.New("it hangs")
+		}
+	}
+	done := make(chan struct{})
+	go func() { r.Sweep(t.Context()); close(done) }()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if p, _ := r.DB.FilePlaces(); len(p) == 1 && p[0].Chat == "agent-01" {
+			break
+		} else if time.Now().After(end) {
+			t.Errorf("%+v", p)
+			break
+		}
+	}
+	close(stop)
+	<-done
+	r.Agent = agent
+}
+
+func TestAFilesTimeGrowsWithItsSize(t *testing.T) {
+	if s, l := TimeFor(1), TimeFor(1<<30); s != 2*time.Minute || l != 2*time.Minute+1024*time.Second || TimeFor(1, 1<<30) != s+l {
+		t.Errorf("%v and %v", s, l)
 	}
 }

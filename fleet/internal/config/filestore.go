@@ -19,6 +19,8 @@ type FileStore struct {
 	Credentials FileStoreAccount `yaml:"credentials"`
 	// MaxBytes is the largest file; default 50 MB.
 	MaxBytes int64 `yaml:"max_bytes"`
+	// MaxSessionBytes is how much lies in one session's folder, or one chat's, at most; default 1 GB.
+	MaxSessionBytes int64 `yaml:"max_session_bytes"`
 	// MaxPerMessage is how many go with one message; default 10.
 	MaxPerMessage int `yaml:"max_per_message"`
 	// Types are the media types that are taken: image/png, image/*; default all.
@@ -44,6 +46,9 @@ func (s *FileStore) defaults(home string) {
 	if s.MaxBytes == 0 {
 		s.MaxBytes = 50 << 20
 	}
+	if s.MaxSessionBytes == 0 {
+		s.MaxSessionBytes = max(1<<30, s.MaxBytes)
+	}
 	if s.MaxPerMessage == 0 {
 		s.MaxPerMessage = 10
 	}
@@ -65,6 +70,8 @@ func (s *FileStore) validate() error {
 		return fmt.Errorf("files.store: prefix %q: want letters, digits, . _ - and / between", s.Prefix)
 	case s.MaxBytes < 0 || s.MaxBytes > 5<<30:
 		return fmt.Errorf("files.store: max_bytes %d: want at most 5 GiB, the most of one upload", s.MaxBytes)
+	case s.MaxSessionBytes < s.MaxBytes:
+		return fmt.Errorf("files.store: max_session_bytes %d: want no less than max_bytes, %d", s.MaxSessionBytes, s.MaxBytes)
 	case s.MaxPerMessage < 0 || s.MaxPerMessage > 50:
 		return fmt.Errorf("files.store: max_per_message %d: want 1 to 50", s.MaxPerMessage)
 	case len(s.Credentials.Command) > 0 && s.Credentials.Profile != "":

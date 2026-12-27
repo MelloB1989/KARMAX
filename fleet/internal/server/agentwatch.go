@@ -288,6 +288,10 @@ func (v watched) show(r *agentwatch.Reader) (chatShow, error) {
 	}, nil
 }
 
+func (v watched) reads(ctx context.Context, show chatShow) chatReader {
+	return chatReader{show: show, files: filesIn(ctx, v.Agent)}
+}
+
 // began waits until a reader has something to say; false when it has not in time.
 func began(ctx context.Context, r *agentwatch.Reader, wait time.Duration) bool {
 	end := time.NewTimer(wait)
@@ -357,7 +361,7 @@ func firstPos(session string, b []byte, start int64) deskPos {
 		if line == 0 && start > 0 { // a part of one
 			break
 		}
-		ms, _ := chatMessagesAs(b[line:at], 0, func(_, s string) string { return s })
+		ms, _ := chatMessagesAs(b[line:at], 0, chatReader{show: func(_, s string) string { return s }})
 		n, at = n+len(ms), line
 	}
 	return deskPos{claude: session, at: start + int64(at)}
@@ -410,7 +414,7 @@ func (v watched) piece(ctx context.Context, rd *agentwatch.Reader, pos *deskPos,
 		return nil, false, err
 	}
 	was := pos.at
-	evs = pos.events(b, tools, show)
+	evs = pos.events(b, tools, v.reads(ctx, show))
 	if pos.at == was && len(b) == chatPiece { // one line longer than a piece (an image): passed over
 		pos.at, pos.had = pos.at+chatPiece, 0
 	}
@@ -437,7 +441,7 @@ func (v watched) pageBack(ctx context.Context, rd *agentwatch.Reader, page chatP
 		out.Older = &none
 		return out, nil
 	}
-	got, begins, err := pageBefore(readBefore(ctx, rd), func(at int64) ([]byte, error) { return rd.From(ctx, at, chatPiece) }, v.session, page, show)
+	got, begins, err := pageBefore(readBefore(ctx, rd), func(at int64) ([]byte, error) { return rd.From(ctx, at, chatPiece) }, v.session, page, v.reads(ctx, show))
 	if err != nil {
 		return out, err
 	}
@@ -518,7 +522,7 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 				if err != nil && !errors.Is(err, os.ErrNotExist) {
 					return nil, err
 				}
-				ms, used := chatMessagesAs(b, at.at, show)
+				ms, used := chatMessagesAs(b, at.at, v.reads(r.Context(), show))
 				ms = at.after(b, ms)
 				if used == 0 && len(b) == chatPiece { // one line longer than a piece (an image): passed over
 					used = len(b)
@@ -649,7 +653,7 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 							chatLog("watch: %s: %v", v.Agent, err)
 							return streamed{}, nil
 						}
-						(&deskPos{claude: at.claude, at: back}).events(b[back-start:at.at-start], tools, show)
+						(&deskPos{claude: at.claude, at: back}).events(b[back-start:at.at-start], tools, v.reads(r.Context(), show))
 					}
 				}
 				pos, placed, seen = at, true, v.seen
@@ -733,9 +737,6 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 func (v watched) told() fleetapi.AgentSession {
 	return fleetapi.AgentSession{Title: v.Title, Project: v.Project, Repo: v.Repo, Since: v.Since, Session: v.Session}
 }
-
-// said is what a person writes to an agent, in their name: the one place it is signed.
-func (a *agentWatch) said(c chatRights, text string) string { return c.sign(text) }
 
 // steers is the slot, for who may write to it at this moment.
 func (a *agentWatch) steers(r *http.Request) (watched, error) {
@@ -837,28 +838,32 @@ func (a *agentWatch) steer(w http.ResponseWriter, r *http.Request, _ *agentwatch
 			x.err = v.moved()
 			return
 		}
-		rights, err := chatCaller(r)
-		if err != nil {
-			x.err = err
-			return
-		}
 		// Once it is on its way it is sent, whether the writer waits for it or not: they may ask again.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Minute)
+		away := r.WithContext(context.WithoutCancel(r.Context()))
+		files, err := a.files.take(away, v.at(), in.Files)
+		if err != nil {
+			x.err = err
+			return
+		}
+		text, err := a.files.lay(away, v.at(), in.Text, files) // it takes the time that their size gives it
+		if err != nil {
+			x.err = err
+			return
+		}
+		ctx, cancel := context.WithTimeout(away.Context(), 3*time.Minute)
 		defer cancel()
-		fr := r.WithContext(ctx)
-		files, err := a.files.take(fr, v.at(), in.Files)
-		if err != nil {
-			x.err = err
-			return
+		held := (*daemon.Held)(nil)
+		err = a.files.going(v.at(), files, func() error {
+			err := a.ops.Followup(ctx, v.task, login, text, time.Now())
+			if errors.As(err, &held) { // it is kept, and goes out later
+				return nil
+			}
+			return err
+		})
+		if x.err = err; held != nil {
+			x.err = held
 		}
-		text, err := a.files.lay(fr, v.at(), in.Text, a.said(rights, in.Text), files)
-		if err != nil {
-			x.err = err
-			return
-		}
-		x.err = a.ops.Followup(ctx, v.task, login, text, time.Now())
-		if x.err == nil || errors.As(x.err, new(*daemon.Held)) {
-			a.files.sent(v.at(), files)
+		if err == nil {
 			chatLog("watch: %q wrote to %s about its task %s", login, v.Agent, v.task)
 		}
 	}()
@@ -895,17 +900,13 @@ func (a *agentWatch) answer(w http.ResponseWriter, r *http.Request, _ *agentwatc
 	if v.task == "" || v.seen != in.Seen {
 		return nil, v.moved()
 	}
-	rights, err := chatCaller(r)
-	if err != nil {
-		return nil, err
-	}
 	o, err := opsAs[agentWatchOps](a.ops)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Minute)
 	defer cancel()
-	err = o.AnswerQuestion(ctx, v.task, id, login, a.said(rights, in.Answers[0].Text), time.Now())
+	err = o.AnswerQuestion(ctx, v.task, id, login, in.Answers[0].Text, time.Now())
 	if err == nil || errors.As(err, new(*daemon.Held)) {
 		chatLog("watch: %q answered %s about its task %s", login, v.Agent, v.task)
 	}

@@ -35,6 +35,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 	"gopkg.in/yaml.v3"
 
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
@@ -103,6 +104,9 @@ type Config struct {
 	// groups can be given (profiles.go).
 	Profiles map[string]Profile `yaml:"profiles,omitempty"`
 	Files    map[string]Folder  `yaml:"files,omitempty"`
+	// People are the names and emails of logins that have none of their own, by
+	// login; "host" is whoever works at fleetd's own machine.
+	People map[string]who.Entry `yaml:"people,omitempty"`
 	// Rate is how many requests one login of a group may make a minute.
 	Rate int `yaml:"rate,omitempty"`
 
@@ -228,6 +232,20 @@ func (c Config) check(dir string) error {
 	}
 	if c.written("rate") && c.Rate < 1 {
 		errs = append(errs, fmt.Errorf("%srate: want 1 or more requests a minute", c.line("rate")))
+	}
+	lower := map[string]string{}
+	for _, login := range slices.Sorted(maps.Keys(c.People)) {
+		bad := c.People[login].Check()
+		if low := strings.ToLower(login); login != who.Host && !strings.Contains(login, "@") {
+			bad = fmt.Errorf("want a login as Tailscale has it, or %s", who.Host)
+		} else if other, twice := lower[low]; twice {
+			bad = fmt.Errorf("the same login as %s", other)
+		} else {
+			lower[low] = login
+		}
+		if bad != nil {
+			errs = append(errs, fmt.Errorf("%speople.%s: %w", c.line("people."+login), login, bad))
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Groups)) {
 		g, at := c.Groups[name], "groups."+name

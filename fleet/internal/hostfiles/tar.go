@@ -264,7 +264,7 @@ func (m *Manager) Untar(dir string, body io.Reader) (fleetapi.FilePut, error) {
 		return out, failf(ErrInvalid, "the folder's tar: %v", err)
 	}
 	limit := int64(-1)
-	if free := freeSpace(d); free >= 0 {
+	if free := FreeSpace(d); free >= 0 {
 		limit = max(free-reserve, 1)
 	}
 	cr := &countReader{r: filexfer.Limit(r, limit)}

@@ -131,7 +131,7 @@ type ChatPatch struct {
 type ChatSend struct {
 	Text  string   `json:"text"`
 	Files []string `json:"files,omitempty"` // ids of files (PathFiles); Text may then be empty
-	ID    string   `json:"id,omitempty"`    // as ChatCreate's
+	ID    string   `json:"id,omitempty"`    // as ChatCreate's, for a session of any kind; one on the host has it in fleetd's memory alone, until that restarts
 }
 
 // ChatWaiting is the State of a message that is not with the agent yet.
@@ -147,10 +147,18 @@ type ChatMessage struct {
 	Time time.Time `json:"time"`
 	// Files are those that came with a message of the person's.
 	Files []ChatFile `json:"files,omitempty"`
+	// By is who wrote a user's message, where the session was told; Text is without that line.
+	By *ChatBy `json:"by,omitempty"`
 	// State is ChatWaiting, or "", in a chat with a fleet agent.
 	State string `json:"state,omitempty"`
 	// Cursor is where one goes on after it, in a page from the end (last, before).
 	Cursor string `json:"cursor,omitempty"`
+}
+
+// ChatBy is a person as a chat names them; Email is absent when fleetd knows none.
+type ChatBy struct {
+	Name  string `json:"name"`
+	Email string `json:"email,omitempty"`
 }
 
 // ChatMessages is a session's messages after a cursor, oldest first. More

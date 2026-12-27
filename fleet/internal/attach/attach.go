@@ -22,6 +22,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,12 +32,13 @@ import (
 )
 
 const (
-	putFor   = 15 * time.Minute // a signed PUT is good for
-	getFor   = 5 * time.Minute  // a signed GET
-	unsent   = 24 * time.Hour   // a file that goes with no message is given up after
-	sweepAt  = time.Minute      // how often what is over is looked for
-	mostOpen = 100              // files of one login that are announced and not sent
-	alertGap = time.Hour        // between two alerts of a store that comes and goes
+	putFor    = 15 * time.Minute // a signed PUT is good for
+	getFor    = 5 * time.Minute  // a signed GET
+	unsent    = 24 * time.Hour   // a file that goes with no message is given up after
+	sweepAt   = time.Minute      // how often what is over is looked for
+	sweepMost = 30 * time.Second // for one session's folder
+	mostOpen  = 100              // files of one login that are announced and not sent
+	alertGap  = time.Hour        // between two alerts of a store that comes and goes
 )
 
 // The errors a caller is told; each has its status in the API.
@@ -49,6 +51,8 @@ var (
 	ErrStore     = errors.New("the file store cannot be reached now: nothing is lost, try again")
 	ErrNotLaid   = errors.New("the file could not be laid down for the session: nothing is lost, try again")
 	ErrMany      = errors.New("too many files")
+	ErrFull      = errors.New("the session has as many files as it may have")
+	ErrDisk      = errors.New("there is too little room on the disk for the file: nothing is lost, try again later")
 	ErrElsewhere = errors.New("the file belongs to another chat")
 )
 
@@ -73,6 +77,16 @@ type Shell func(ctx context.Context, stdin io.Reader, script string, args ...str
 type Conf struct {
 	Prefix string
 	Limits fleetapi.FileLimits
+	// MaxSession is how many bytes lie in one session's folder at most.
+	MaxSession int64
+}
+
+// TimeFor is how long the files of a message may take on their way: at least 1 MB a second.
+func TimeFor(sizes ...int64) (d time.Duration) {
+	for _, n := range sizes {
+		d += 2*time.Minute + time.Duration(n>>20)*time.Second
+	}
+	return d
 }
 
 // Manager is the files of one fleetd.
@@ -90,6 +104,8 @@ type Manager struct {
 	// Over says that what files were laid for is closed; an error is not known now.
 	// stopped is a session that is still there and does not run.
 	Over func(ctx context.Context, p ledger.FilePlace) (over, stopped bool, err error)
+	// Free is the bytes free where fleetd spools a file, -1 when not known; nil asks nobody.
+	Free func() int64
 	// Alert tells the operator.
 	Alert func(text string)
 
@@ -272,25 +288,44 @@ func (m *Manager) Take(owner string, at At, ids []string) (out []ledger.File, er
 	return out, nil
 }
 
-// Sent binds the files to the chat they went to.
-func (m *Manager) Sent(at At, files []ledger.File) {
-	for _, f := range files {
-		if err := m.DB.SendFile(f.ID, at.Chat, at.Of); err != nil {
-			m.Log("files: %s went to %s, and the ledger does not have it: %v", f.ID, at.Chat, err)
+// Sending binds files to the chat whose message is about to go. back undoes
+// it, for a message that did not.
+func (m *Manager) Sending(at At, files []ledger.File) (back func(), err error) {
+	var done []ledger.File
+	back = func() {
+		for _, f := range done {
+			if err := m.DB.UnsendFile(f); err != nil {
+				m.Log("files: %s did not go to %s, and the ledger says it did: %v", f.ID, at.Chat, err)
+			}
 		}
 	}
+	for _, f := range files {
+		if f.Sent {
+			continue
+		}
+		if err := m.DB.SendFile(f.ID, at.Chat, at.Of); err != nil {
+			back()
+			return nil, err
+		}
+		done = append(done, f)
+	}
+	return back, nil
 }
 
-// Spool is a file's bytes on fleetd's own disk, checked; Close removes it.
+// Spool is a file's bytes on fleetd's own disk, checked. It has no name there
+// any more: a fleetd that is killed leaves nothing of it.
 type Spool struct{ *os.File }
-
-// Close closes and removes it.
-func (s Spool) Close() error { return errors.Join(s.File.Close(), os.Remove(s.Name())) }
 
 // Fetch brings a file from the store, whole and as it was announced.
 func (m *Manager) Fetch(ctx context.Context, f ledger.File) (s Spool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, TimeFor(f.Size))
 	defer cancel()
+	if m.Free != nil {
+		if free := m.Free(); free >= 0 && free < f.Size+keepFree {
+			m.Log("files: %s is not fetched: fleetd's own disk has %d MB free", f.ID, free>>20)
+			return s, ErrDisk
+		}
+	}
 	body, err := m.Store.Get(ctx, f.Key)
 	if errors.Is(err, ErrMissing) { // it was there when it was uploaded
 		err = fmt.Errorf("the store has no %s any more, or does not let fleetd read it: %w", f.ID, errGoneThere)
@@ -304,6 +339,9 @@ func (m *Manager) Fetch(ctx context.Context, f ledger.File) (s Spool, err error)
 		return s, err
 	}
 	s = Spool{t}
+	if err := os.Remove(t.Name()); err != nil { // where an open file can lose its name
+		return s, errors.Join(err, s.Close())
+	}
 	sum := sha256.New()
 	n, err := io.Copy(io.MultiWriter(t, sum), io.LimitReader(body, f.Size+1))
 	switch {
@@ -339,10 +377,11 @@ func image(t *os.File, f ledger.File) error {
 	if err != nil && err != io.EOF {
 		return err
 	}
-	if is := http.DetectContentType(head[:n]); !strings.HasPrefix(is, "image/") {
-		return fmt.Errorf("%w: %s is no image, though its name says so", ErrBad, f.Name)
+	switch http.DetectContentType(head[:n]) {
+	case "image/png", "image/jpeg", "image/gif", "image/webp": // all that the model takes
+		return nil
 	}
-	return nil
+	return fmt.Errorf("%w: %s is no PNG, JPEG, GIF or WebP image, though its name says so", ErrBad, f.Name)
 }
 
 // Tar is one file as a tar, under <id>/<name>; the reader is to be read to its end or closed.
@@ -359,14 +398,46 @@ func Tar(f ledger.File, from io.Reader, under string) io.ReadCloser {
 	return r
 }
 
-// layScript unpacks a tar into the session's folder $1, which it makes when it
-// is not there, or is not its own any more, and prints.
-const layScript = `set -eu; umask 077
-d=$1
-case $d in /tmp/fleet-files-*) [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || d= ;; *) d= ;; esac
-[ -n "$d" ] || d=$(mktemp -d /tmp/fleet-files-XXXXXXXXXXXX)
-tar -xf - -C "$d"
-printf '%s\n' "$d"
+// keepFree is what is left free on a disk, in bytes.
+const keepFree = 200 << 20
+
+// Room is a part of a script that says whether $size KB more go into folder
+// $d: it prints full when that is more than $most KB together, or disk when
+// the disk would have too little left, and ends.
+var Room = fmt.Sprintf(`used=$(du -sk "$d" | cut -f1)
+[ $((${used:-0} + size)) -le "$most" ] || { echo full; exit 0; }
+free=$(df -Pk "$d" | { read -r _; read -r _ _ _ a _; echo "$a"; })
+[ "${free:-0}" -ge $((size + %d)) ] || { echo disk; exit 0; }
+`, keepFree>>10)
+
+// KB is a size for Room.
+func KB(n int64) string { return strconv.FormatInt((n+1023)>>10, 10) }
+
+// RoomErr is what a script with Room printed, as an error; nil when there was room.
+func RoomErr(out []byte) error {
+	switch strings.TrimSpace(string(out)) {
+	case "full":
+		return ErrFull
+	case "disk":
+		return ErrDisk
+	}
+	return nil
+}
+
+// layScript puts file $2, of $3 KB, from a tar into the session's folder $1,
+// whole or not at all, when they are $4 KB at most together. The folder is in
+// the ledger before it is made here. It prints other for a folder that is not
+// the session's own any more.
+var layScript = `umask 077
+d=$1 id=$2 size=$3 most=$4
+case $d in /tmp/fleet-files-*) ;; *) exit 1 ;; esac
+[ -e "$d" ] || [ -L "$d" ] || mkdir -m 700 "$d" || exit 1
+[ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || { echo other; exit 0; }
+rm -rf "$d"/.new.* "$d/$id"
+` + Room + `n=$(mktemp -d "$d/.new.XXXXXX") || exit 1
+trap 'rm -rf "$n"' EXIT
+tar -xf - -C "$n" && mv "$n/$id" "$d/$id" || exit 1
+echo laid
 `
 
 // keyScript keeps a desk session's key file, from stdin: a command line is everybody's to read.
@@ -428,7 +499,7 @@ func (m *Manager) placeOf(at At) (p ledger.FilePlace, there bool, err error) {
 // not be sent: nothing of it has reached the session.
 func (m *Manager) Lay(ctx context.Context, at At, text string, files []ledger.File) (string, error) {
 	if len(files) == 0 {
-		return text, nil
+		return Note(text, nil, ""), nil
 	}
 	leave, err := m.enter(ctx, at.Chat)
 	if err != nil {
@@ -445,30 +516,10 @@ func (m *Manager) Lay(ctx context.Context, at At, text string, files []ledger.Fi
 	}
 	var laid []Laid
 	for _, f := range files {
-		s, err := m.Fetch(ctx, f)
-		if err != nil {
+		if err := m.lay(ctx, run, &p, f); err != nil {
 			return "", err
 		}
-		in := Tar(f, s, "")
-		out, err := run(ctx, in, layScript, p.Dir)
-		in.Close()
-		s.Close()
-		dir := strings.TrimSpace(string(out))
-		if err == nil && !laidDir.MatchString(dir) {
-			err = fmt.Errorf("it is said to be in %.80q", dir)
-		}
-		if err != nil {
-			m.Log("files: laying %s down for %s: %v", f.ID, at.Chat, err)
-			return "", ErrNotLaid
-		}
-		if dir != p.Dir {
-			p.Dir = dir
-			if err := m.DB.PutFilePlace(p); err != nil { // else nobody would remove it
-				_, _ = run(context.WithoutCancel(ctx), nil, clearScript, dir, "")
-				return "", err
-			}
-		}
-		laid = append(laid, Laid{Facts(f, false), path.Join(dir, f.ID, FileName(f.Name))})
+		laid = append(laid, Laid{Facts(f, false), path.Join(p.Dir, f.ID, FileName(f.Name))})
 	}
 	if at.Kind == KindDesk {
 		if err := m.giveKey(ctx, run, &p); err != nil { // the files are there: only fetching them again is not
@@ -476,6 +527,46 @@ func (m *Manager) Lay(ctx context.Context, at At, text string, files []ledger.Fi
 		}
 	}
 	return Note(text, laid, AgainSession), nil
+}
+
+// lay puts one file into the folder of p, a new one when p has none that is good.
+func (m *Manager) lay(ctx context.Context, run Shell, p *ledger.FilePlace, f ledger.File) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*TimeFor(f.Size)) // to here, and from here
+	defer cancel()
+	s, err := m.Fetch(ctx, f)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	for range 3 {
+		if p.Dir == "" {
+			p.Dir = "/tmp/fleet-files-" + random(6)
+			if err := m.DB.PutFilePlace(*p); err != nil {
+				return err
+			}
+		}
+		if _, err := s.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		in := Tar(f, s, "")
+		out, err := run(ctx, in, layScript, p.Dir, f.ID, KB(f.Size), KB(m.Conf.MaxSession))
+		in.Close()
+		switch said := strings.TrimSpace(string(out)); {
+		case err == nil && said == "laid":
+			return nil
+		case err == nil && said == "other":
+			p.Dir = ""
+			continue
+		case err == nil && RoomErr(out) != nil:
+			m.Log("files: %s for %s: %v", f.ID, p.Chat, RoomErr(out))
+			return RoomErr(out)
+		case err == nil:
+			err = fmt.Errorf("it said %.80q", said)
+		}
+		m.Log("files: laying %s down for %s: %v", f.ID, p.Chat, err)
+		return ErrNotLaid
+	}
+	return ErrNotLaid
 }
 
 // giveKey gives a session of the desk a new key, for `fleetctl files`.
@@ -582,36 +673,66 @@ func (m *Manager) Sweep(ctx context.Context) {
 		m.Log("files: %v", err)
 		return
 	}
+	by := map[string][]ledger.FilePlace{} // one container or user that hangs holds up its own alone
 	for _, p := range all {
-		if ctx.Err() != nil {
-			return
+		where := p.Kind + " " + p.User
+		if p.Kind == KindAgent {
+			box, _, _ := strings.Cut(p.Chat, ":")
+			where = p.Kind + " " + box
 		}
-		over, stopped, err := m.Over(ctx, p)
-		if err != nil || !over && !(stopped && p.Dir != "") {
-			continue // not known now is not over
-		}
-		if err := m.clear(ctx, p, over); err != nil {
-			m.mu.Lock()
-			first := !m.told[p.Chat+"\n"+p.Of]
-			if m.told == nil {
-				m.told = map[string]bool{}
-			}
-			m.told[p.Chat+"\n"+p.Of] = true
-			m.mu.Unlock()
-			if first {
-				m.Log("files: %s is over and its folder %s is still there, it is tried again: %v", p.Chat, cmp.Or(p.Dir, "(none)"), err)
-			}
-		}
+		by[where] = append(by[where], p)
 	}
+	var wg sync.WaitGroup
+	for _, places := range by {
+		wg.Go(func() {
+			for _, p := range places {
+				if ctx.Err() != nil || !m.sweep(ctx, p) {
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
-// clear removes a session's folder; when the session is over, its key too.
-func (m *Manager) clear(ctx context.Context, p ledger.FilePlace, over bool) error {
+// sweep looks at one place; false when what has it does not answer.
+func (m *Manager) sweep(ctx context.Context, p ledger.FilePlace) bool {
+	ctx, cancel := context.WithTimeout(ctx, sweepMost)
+	defer cancel()
+	closed := func() (over, any bool) {
+		over, stopped, err := m.Over(ctx, p)
+		return over, err == nil && (over || stopped && p.Dir != "") // not known now is not over
+	}
+	if _, any := closed(); !any {
+		return true
+	}
 	leave, err := m.enter(ctx, p.Chat)
-	if err != nil {
-		return err
+	if err != nil { // a file is on its way there
+		return true
 	}
 	defer leave()
+	over, any := closed() // it may have gone on while this waited
+	if !any {
+		return true
+	}
+	if err = m.clear(ctx, p, over); err == nil {
+		return true
+	}
+	m.mu.Lock()
+	first := !m.told[p.Chat+"\n"+p.Of]
+	if m.told == nil {
+		m.told = map[string]bool{}
+	}
+	m.told[p.Chat+"\n"+p.Of] = true
+	m.mu.Unlock()
+	if first {
+		m.Log("files: %s is over and its folder %s is still there, it is tried again: %v", p.Chat, cmp.Or(p.Dir, "(none)"), err)
+	}
+	return ctx.Err() == nil
+}
+
+// clear removes a session's folder; when the session is over, its key too. Nothing is being laid there.
+func (m *Manager) clear(ctx context.Context, p ledger.FilePlace, over bool) error {
 	run := m.shell(p.Kind, p.User, p.Chat)
 	if run == nil { // its agent is not in the fleet any more, nor its container
 		return m.DB.DropFilePlace(p.Chat, p.Of)

@@ -7,6 +7,9 @@ that, has what the groups of `customize.yaml` give. The file lies beside `fleet.
 What a group can be given is one table in the code (`fleet/internal/allow`). A route that is not in it is closed to
 groups, and a test over all of fleetd's routes fails for a new one that nobody decided about.
 
+A login that is no email, or has no name at Tailscale, gets both under `people:`, which gives no right:
+[Who writes](FLEET-CHAT-API.md#who-writes).
+
 ## A full example
 
 ```yaml
@@ -158,10 +161,8 @@ Claude Code session of the desk, other people's chat sessions too. `projects: [s
 fleetd started it, and `projects: ["*"]` is every lead. Prefer it for leads: `sessions: ["lead-*"]` goes by the name alone,
 and takes any session called so, one the operator made by hand too. Each right is given by itself: who has only `desk.send` cannot read. A session that runs a
 plain shell is not Claude Code's, and in none of these. A session that no `desk.*`
-entry of the caller's names is not there for them (404), and one that is named, but not for this, refuses it (403). A
-message by way of `desk.send`, and one's own words in an answer by `desk.answer`, reach the session with the sender's
-login in front, `[ram@example.com] …`; an admin's do not. A line in them that begins with `[` gets `> ` before it, so that
-nobody writes in another's name. The log has the login, the API and the session of each.
+entry of the caller's names is not there for them (404), and one that is named, but not for this, refuses it (403). Every
+message says who wrote it, an admin's too: see [Who writes](FLEET-CHAT-API.md#who-writes). The log has the login, the API and the session of each.
 
 `desk.create` never makes a lead: names that begin with `lead-`, `chat-` or `agent-` are refused, and so is a title that
 begins with the word "lead". A session of `desk.create` belongs to the desk: `access:` gives nobody anything of it, not its starter either, so give

@@ -43,6 +43,7 @@ It is off until `fleet.yaml` names a bucket.
          command: [/usr/local/bin/example-login, --json]
        max_bytes: 52428800
        max_per_message: 10
+       max_session_bytes: 1073741824
        types: ["image/*", "application/pdf", "text/*"]
    ```
 
@@ -55,6 +56,7 @@ It is off until `fleet.yaml` names a bucket.
 | neither | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` of fleetd's environment, else what the AWS CLI finds by itself |
 | `max_bytes` | the largest file; default 50 MB (52428800), at most 5 GiB |
 | `max_per_message` | default 10, at most 50 |
+| `max_session_bytes` | how much lies in one session's folder, or one chat's, at a time; default 1 GB |
 | `types` | media types, `image/png` or `image/*`; default all |
 | `endpoint` | another server that speaks as S3 does, for tests |
 
@@ -85,7 +87,11 @@ Tailscale, the same errors.
   `POST /v1/chat/sessions/{id}/messages`, `POST /v1/agents/{slot}/chat/messages`. `text` may be empty when there is a
   file.
 - A message that had files has `files: [{id, name, size, type}]`, in pages and in the stream, and its text is without
-  what the session was told of them.
+  what the session was told of them. Only what is word for word what fleetd says of files of that very chat is taken
+  off; anything a person writes that looks like it is shown, and is quoted (`> `) in what the session gets.
+- A message may have an `id` of the client's own (8 to 64 of a-z, 0-9 and -), another for each message: sent again
+  after a lost answer, it does not go in twice. After an error it is tried anew. For a session on the host fleetd
+  remembers it until it restarts. Starting a session on the host takes no `id`.
 - A signed upload is good for 15 minutes, a signed download for 5, and never longer than fleetd's own login. Ask
   again for another.
 
@@ -95,9 +101,9 @@ Tailscale, the same errors.
 | 403 | not yours |
 | 404 | no such file; or nothing can be attached here |
 | 409 | not uploaded yet, or not what was announced; the session takes no message now |
-| 413, 415 | too large; a type that is not taken |
+| 413, 415 | too large, or the session has `max_session_bytes` already; a type that is not taken |
 | 429 | too many files with one message, or more than 100 uploaded and not sent |
-| 503 | the store cannot be reached, or the file could not be laid down. Nothing was sent, nothing is lost: try again |
+| 503 | the store cannot be reached, the file could not be laid down, or a disk has less than 200 MB left beside it. Nothing was sent, nothing is lost: try again |
 
 A chat with an agent is written to a queue, so its file is fetched when its turn comes. Until it can be, the chat is
 `paused` and says why. After ten minutes, or at once for a file that is broken, the message is answered with a text that
@@ -116,14 +122,16 @@ says the agent was not given it.
 
 A file lies in a folder of the session's own, `/tmp/fleet-files-<random>/<id>/<name>`, mode 0700, of the session's OS
 user (on the host) or in the agent's container. In a chat with an agent it is `./files/<id>/<name>`. The name is made
-of letters, digits, `.`, `_` and `-` there. Claude Code sees an image when it opens it with its Read tool, as the
+of letters, digits, `.`, `_` and `-` there. The name the session is told has no `< > ( )`, and none that reads as a
+line of fleetd's, `From: …` or `[fleetd] …`, stays as it is. Claude Code sees an image when it opens it with its Read tool, as the
 message tells it to; for a chat with an agent, the profile must therefore have `Read`.
 
     fleetctl files ls
     fleetctl files get <id> [--to <path>]
 
 run in a session on the host or in an agent's container, for the files of its own chat or task, whether or not the
-folder is still there. A session has a file of another chat once somebody who may open it names its id in a message.
+folder is still there. Laying a file down has two minutes, and one more second for each MB, twice: from the store, and
+to the session. A session has a file of another chat once somebody who may open it names its id in a message.
 A session on the host proves itself by a key that fleetd puts in `~/.fleet-files/<session>.json` of its OS user with
 the first file, so its user needs `fleetctl` in the PATH. Sessions of one OS user can read each other's files and keys,
 as they can everything else of that user's. A chat with an agent has no such command: its files are laid down again

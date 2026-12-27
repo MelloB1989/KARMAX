@@ -5,11 +5,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hostfiles"
 	"github.com/MelloB1989/karmax/fleet/internal/panics"
 )
 
@@ -28,9 +30,10 @@ func (f *Fleet) Attach(d sessionShell) *attach.Manager {
 	return &attach.Manager{
 		DB:    f.db,
 		Store: attach.NewS3(c.Bucket, c.Region, c.Endpoint, attach.CredentialsOf(c.Credentials.Command, c.Credentials.Profile)),
-		Conf:  attach.Conf{Prefix: c.Prefix, Limits: fleetapi.FileLimits{MaxBytes: c.MaxBytes, MaxPerMessage: c.MaxPerMessage, Types: c.Types}},
+		Conf:  attach.Conf{Prefix: c.Prefix, Limits: fleetapi.FileLimits{MaxBytes: c.MaxBytes, MaxPerMessage: c.MaxPerMessage, Types: c.Types}, MaxSession: c.MaxSessionBytes},
 		Log:   func(format string, args ...any) { f.Log(format, args...) },
 		URL:   "http://" + f.cfg.Listen,
+		Free:  func() int64 { return hostfiles.FreeSpace(os.TempDir()) },
 		Desk: func(user string) attach.Shell {
 			if d == nil {
 				return nil
@@ -63,8 +66,11 @@ func (f *Fleet) Attach(d sessionShell) *attach.Manager {
 // slotShell runs a script in an agent's container as the agent, the way
 // fleetctl cp goes.
 func (f *Fleet) slotShell(ctx context.Context, slot string, in io.Reader, script string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+	}
 	if in == nil {
 		in = bytes.NewReader(nil)
 	}
@@ -78,6 +84,7 @@ func (f *Fleet) slotShell(ctx context.Context, slot string, in io.Reader, script
 
 // AttachToChats has the chats with agents fetch their messages' files from m.
 func (f *Fleet) AttachToChats(c *agentchat.Manager, m *attach.Manager) {
+	c.FilesMost = m.Conf.MaxSession
 	c.File = func(ctx context.Context, id string) (io.ReadCloser, error) {
 		x, err := m.DB.File(id)
 		if err != nil {

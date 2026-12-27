@@ -86,6 +86,11 @@ func (db *DB) SendFile(id, chat, of string) error {
 	return one(db.sql.Exec(`UPDATE files SET chat=?, of=?, sent=1 WHERE id=? AND (chat='' OR chat=? AND of=?)`, chat, of, id, chat, of))
 }
 
+// UnsendFile has a file as it was before SendFile: f as it was read then.
+func (db *DB) UnsendFile(f File) error {
+	return one(db.sql.Exec(`UPDATE files SET chat=?, of=?, sent=0 WHERE id=?`, f.Chat, f.Of, f.ID))
+}
+
 func one(res sql.Result, err error) error {
 	if err != nil {
 		return err
@@ -120,8 +125,15 @@ func (db *DB) OpenFiles(owner string) (n int, err error) {
 	return n, err
 }
 
-// DropUnsentFiles gives up the files announced before a time that went with no message.
+// DropUnsentFiles gives up the files announced before a time that went with no
+// message. One that a message of a chat with an agent has did go: fleetd was
+// stopped before it could say so.
 func (db *DB) DropUnsentFiles(before time.Time) (int64, error) {
+	const in = `FROM agent_chat_messages m WHERE m.files IS NOT NULL AND instr(m.files, files.id)>0`
+	if _, err := db.sql.Exec(`UPDATE files SET sent=1, of='', chat=(SELECT m.chat `+in+` LIMIT 1) WHERE sent=0 AND state=? AND at<? AND EXISTS(SELECT 1 `+in+`)`,
+		FileReady, before.UnixMilli()); err != nil {
+		return 0, err
+	}
 	res, err := db.sql.Exec(`UPDATE files SET state=? WHERE sent=0 AND state<>? AND at<?`, FileGone, FileGone, before.UnixMilli())
 	if err != nil {
 		return 0, err

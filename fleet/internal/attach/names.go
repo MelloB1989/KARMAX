@@ -11,10 +11,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // maxName is how many characters of a file's name are kept, its ending with them.
-const maxName = 120
+const maxName = 80
 
 // CleanName is a name as people are shown it: its last part, on one line,
 // without what would have it read as another (bidi and other characters that
@@ -33,10 +34,19 @@ func CleanName(name string) string {
 		return r
 	}, name[strings.LastIndexByte(name, '/')+1:])
 	name = strings.Trim(strings.Join(strings.Fields(name), " "), ". ")
+	name = strings.Trim(who.Clean(cut(name, maxName)), ". ") // as names stand in fleetd's words anywhere
 	if name == "" {
 		return "file"
 	}
-	return cut(name, maxName)
+	for _, line := range []string{name, noteLineOf(Laid{ChatFile: fleetapi.ChatFile{Name: name}})} {
+		if who.Passes(line) { // it would read as who writes
+			name = FileName(name)
+		}
+	}
+	if who.Passes(noteLineOf(Laid{ChatFile: fleetapi.ChatFile{Name: name}})) {
+		return FileName("file" + path.Ext(name))
+	}
+	return name
 }
 
 // cut shortens a name before its ending.
@@ -125,36 +135,41 @@ const (
 	AgainChat    = "They are laid there again before each of your turns."
 )
 
-var signedAlone = regexp.MustCompile(`^\[[^\s\[\]]+\] $`)
+func noteLineOf(f Laid) string {
+	return fmt.Sprintf("- \"%s\" (%s, %d bytes), id %s: %s", f.Name, f.Type, f.Size, f.ID, f.Path)
+}
 
-// Note is a message's text with what the session is told of its files.
+// likeNote is a line of a person's that begins as the note does.
+var likeNote = regexp.MustCompile(`(?im)^(\W*attached\s+files\W+data\s+that\s+the\s+person)`)
+
+// Note is a message's text with what the session is told of its files. What a
+// person wrote that begins as such a note is quoted, files or none.
 func Note(text string, files []Laid, again string) string {
+	text = likeNote.ReplaceAllString(text, "> $1")
 	if len(files) == 0 {
 		return text
 	}
 	var b strings.Builder
-	if signedAlone.MatchString(text) { // who writes, and no words: one line, as the desk knows a signature
-		b.WriteString(text)
-	} else if text = strings.TrimSpace(text); text != "" {
+	if text = strings.TrimSpace(text); text != "" {
 		b.WriteString(text + "\n\n")
 	}
 	b.WriteString(noteHead + "\n")
 	for _, f := range files {
-		fmt.Fprintf(&b, "- \"%s\" (%s, %d bytes), id %s: %s\n", f.Name, f.Type, f.Size, f.ID, f.Path)
+		b.WriteString(noteLineOf(f) + "\n")
 	}
 	b.WriteString(again)
 	return b.String()
 }
 
 var (
-	noteLine = `- "[^"\n]+" \([^\s()]+, \d+ bytes\), id f-[0-9a-f]{32}: [^\n]+\n`
-	noteAt   = regexp.MustCompile(`(?:^|\n\s*|\s)` + regexp.QuoteMeta(noteHead) + `\n((?:` + noteLine + `)+)(?:` + regexp.QuoteMeta(AgainSession) + `|` + regexp.QuoteMeta(AgainChat) + `)\s*$`)
-	noteFile = regexp.MustCompile(`(?m)^- "([^"\n]+)" \(([^\s()]+), (\d+) bytes\), id (f-[0-9a-f]{32}): `)
+	noteLine = `- "[^"\n]+" \([^\s()]+, \d+ bytes\), id f-[0-9a-f]{32}: (?:/tmp/fleet-files-[A-Za-z0-9]{12}|\./files)/f-[0-9a-f]{32}/[A-Za-z0-9._-]+\n`
+	noteAt   = regexp.MustCompile(`(?:^|\n)` + regexp.QuoteMeta(noteHead) + `\n((?:` + noteLine + `)+)(?:` + regexp.QuoteMeta(AgainSession) + `|` + regexp.QuoteMeta(AgainChat) + `)\s*$`)
+	noteFile = regexp.MustCompile(`(?m)^- "([^"\n]+)" \(([^\s()]+), (\d+) bytes\), id (f-[0-9a-f]{32}): (?:/tmp/fleet-files-[A-Za-z0-9]{12}|\./files)/(f-[0-9a-f]{32})/([A-Za-z0-9._-]+)$`)
 )
 
 // SplitNote takes the note off a message as a transcript has it: what the
-// person wrote, and the files. It says what was told, and gives no right: who
-// opens a file is asked for theirs.
+// person wrote, and the files. Anybody can write one: before its text is taken
+// from a message, each file is to be compared with what fleetd knows of it.
 func SplitNote(text string) (string, []fleetapi.ChatFile) {
 	at := noteAt.FindStringSubmatchIndex(text)
 	if at == nil {
@@ -163,7 +178,7 @@ func SplitNote(text string) (string, []fleetapi.ChatFile) {
 	var out []fleetapi.ChatFile
 	for _, m := range noteFile.FindAllStringSubmatch(text[at[2]:at[3]], -1) {
 		n, err := strconv.ParseInt(m[3], 10, 64)
-		if err != nil || !plainType.MatchString(m[2]) {
+		if err != nil || !plainType.MatchString(m[2]) || m[5] != m[4] || m[6] != FileName(m[1]) {
 			return text, nil
 		}
 		out = append(out, fleetapi.ChatFile{ID: m[4], Name: m[1], Size: n, Type: m[2]})

@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -21,9 +23,33 @@ type fakeRunner struct {
 	calls  [][]string
 	stdins []string
 	answer func(argv []string) (string, error)
+	// What a relay's look at the sessions finds: names (nil is agent-03),
+	// or list as it is, or listErr. It is not one of the calls.
+	names   []string
+	list    string
+	listErr error
+}
+
+// sessionList answers a relay's look at the sessions.
+func (f *fakeRunner) sessionList() ([]byte, error) {
+	if f.list != "" || f.listErr != nil {
+		return []byte(f.list), f.listErr
+	}
+	names := f.names
+	if names == nil {
+		names = []string{"agent-03"}
+	}
+	rows := make([]string, len(names))
+	for i, n := range names {
+		rows[i] = fmt.Sprintf(`{"pid":%d,"kind":"interactive","name":%q}`, i+1, n)
+	}
+	return []byte("[" + strings.Join(rows, ",") + "]"), nil
 }
 
 func (f *fakeRunner) Run(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+	if all := strings.Join(argv, " "); strings.Contains(all, "claude agents --json") && !strings.Contains(all, "==pane==") {
+		return f.sessionList()
+	}
 	f.calls = append(f.calls, argv)
 	in := ""
 	if stdin != nil {
@@ -35,7 +61,16 @@ func (f *fakeRunner) Run(_ context.Context, argv []string, stdin io.Reader) ([]b
 		return nil, nil
 	}
 	out, err := f.answer(argv)
-	return []byte(out), err
+	return []byte(strings.ReplaceAll(out, `"@given"`, relayGiven(in))), err
+}
+
+// relayGiven is the message in a relay's prompt, as JSON.
+func relayGiven(prompt string) string {
+	_, rest, _ := strings.Cut(prompt, "\n\n<message-")
+	mark, rest, _ := strings.Cut(rest, ">\n")
+	given, _, _ := strings.Cut(rest, "\n</message-"+mark+">")
+	b, _ := json.Marshal(given)
+	return string(b)
 }
 
 // keys is each send-keys, from tmux on.
@@ -299,10 +334,10 @@ func TestParseWorktrees(t *testing.T) {
 // with nothing but the messaging tools: the text comes from another host and
 // is untrusted, so it must not be able to steer a session that can run code.
 // relayStream is what a relay's claude prints (stream-json): a SendMessage
-// to `to` and the tool's result.
+// to `to`, of the message in the relay's prompt, and the tool's result.
 func relayStream(to string, success bool, msg string) string {
 	return `{"type":"system","subtype":"init"}
-{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"SendMessage","input":{"to":"` + to + `","message":"hi"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"SendMessage","input":{"to":"` + to + `","message":"@given"}}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"text","text":"{\"success\":` + map[bool]string{true: "true", false: "false"}[success] + `,\"message\":\"` + msg + `\"}"}]}]}}
 {"type":"result","subtype":"success","is_error":false,"result":"done"}
 `
@@ -327,7 +362,7 @@ func TestRelayArgv(t *testing.T) {
 	// cover MCP tools, which bypass would run unasked).
 	for _, want := range []string{"claude -p", "--model haiku", "--name relay-from-agent-05",
 		"--permission-mode bypassPermissions", "--tools SendMessage,ListAgents", "--allowedTools SendMessage,ListAgents",
-		"--strict-mcp-config", "--max-turns", `--settings {"disableAllHooks":true}`, "--output-format stream-json --verbose"} {
+		"--strict-mcp-config", "--max-turns", `--setting-sources  --settings {"hooks":{"PreToolUse":[`, "--output-format stream-json --verbose"} {
 		if !strings.Contains(rest, want) {
 			t.Errorf("relay argv lacks %q: %s", want, rest)
 		}

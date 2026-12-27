@@ -267,7 +267,7 @@ func TestRunComposesBrief(t *testing.T) {
 	if err != nil || rep.Task != "T7" {
 		t.Fatalf("rep = %+v, %v", rep, err)
 	}
-	want := "relay karmax→agent-01: Task T7 from karmax. Repo: KARMAX. fix the bug\nthen test"
+	want := "relay karmax→agent-01: From: session karmax\nTask T7 from karmax. Repo: KARMAX. fix the bug\nthen test"
 	if got := boxes["agent-01"].calls; len(got) != 1 || got[0] != want {
 		t.Errorf("calls = %q, want %q", got, want)
 	}
@@ -283,7 +283,7 @@ func TestRunComposesBrief(t *testing.T) {
 	if _, err := f.Run(context.Background(), RunRequest{Brief: "hello", Agent: "agent-02", Task: "T8"}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if got := boxes["agent-02"].calls; len(got) != 1 || got[0] != "relay operator→agent-02: Task T8 from operator. hello" {
+	if got := boxes["agent-02"].calls; len(got) != 1 || got[0] != "relay operator→agent-02: From: the operator <no email known> (operator, fleetctl)\nTask T8 from operator. hello" {
 		t.Errorf("calls = %q", got)
 	}
 }

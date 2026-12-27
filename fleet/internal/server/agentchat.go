@@ -251,7 +251,7 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 		return nil, err
 	}
 	who, _ := r.Context().Value(whoKey{}).(tailnet.Who)
-	x := agentchat.Chat{Profile: in.Profile, Title: in.Title, Subject: in.Subject, Owner: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin)}
+	x := agentchat.Chat{Profile: in.Profile, Title: in.Title, Subject: in.Subject, Owner: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin), By: c.Person}
 	if x.Title == "" {
 		x.Title = in.Profile
 	}
@@ -303,7 +303,10 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 	if err != nil {
 		return nil, err
 	}
-	a.files.sent(attach.At{Chat: x.ID, Kind: attach.KindChat}, with)
+	// Its id is new, so only now: a file that a stop leaves unmarked here is found by its message (ledger.DropUnsentFiles).
+	if err := a.files.going(attach.At{Chat: x.ID, Kind: attach.KindChat}, with, func() error { return nil }); err != nil {
+		chatLog("files: %s has its first message, and the ledger does not have its files: %v", x.ID, err)
+	}
 	did := "started"
 	if x.Existing {
 		did = "went on, by a start, in"
@@ -409,11 +412,14 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	if err != nil {
 		return nil, err
 	}
-	id, err := m.Send(x.ID, in.Text, c.Login, in.ID, time.Now(), still, facts...)
+	var id int64
+	err = a.files.going(at, with, func() (err error) {
+		id, err = m.Send(x.ID, in.Text, c.Person, in.ID, time.Now(), still, facts...)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	a.files.sent(at, with)
 	return map[string]any{"ok": true, "message": strconv.FormatInt(id, 10)}, nil
 }
 

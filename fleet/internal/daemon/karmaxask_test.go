@@ -32,7 +32,7 @@ func TestASessionAsksTheOrchestratorAndIsAnswered(t *testing.T) {
 		done <- out{a, err}
 	}()
 	eventually(t, "the question reaches the orchestrator", func() bool {
-		return strings.Contains(strings.Join(boxes["karmax"].snapshotCalls(), "\n"), "relay cc-12ab34cd→karmax: who owns the billing migration?")
+		return strings.Contains(strings.Join(boxes["karmax"].snapshotCalls(), "\n"), "relay cc-12ab34cd→karmax: From: session cc-12ab34cd\nwho owns the billing migration?")
 	})
 	select {
 	case o := <-done:

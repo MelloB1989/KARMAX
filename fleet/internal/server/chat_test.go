@@ -21,11 +21,13 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // chatFake is a desk with no tmux and no Claude Code behind it.
 type chatFake struct {
 	said      string                            // by Say, last
+	sent      map[string]bool                   // by Say, all
 	answered  []fleetapi.ChatAnswerPart         // to Answer, last
 	questions map[string]*fleetapi.ChatQuestion // by Claude Code session
 	DeskOps
@@ -81,7 +83,22 @@ func (f *chatFake) Say(_ context.Context, name, text string, may func() error) e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls, f.said = append(f.calls, "say "+name), text
+	if f.sent == nil {
+		f.sent = map[string]bool{}
+	}
+	f.sent[text] = true
 	return f.sayErr
+}
+
+// Wrote knows what Say sent, as the desk's record does.
+func (f *chatFake) Wrote(_, text string, _ time.Time) *who.Person {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.sent[text] {
+		return nil
+	}
+	by, _ := who.Read(text)
+	return by
 }
 
 func (f *chatFake) TranscriptFrom(_ context.Context, _, id string, from int64, limit int) ([]byte, error) {

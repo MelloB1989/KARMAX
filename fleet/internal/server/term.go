@@ -100,13 +100,13 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		defer cancel()
 		started := time.Now()
 		ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
-		res := runTerm(ctx, conn, tg, mode, cols, rows, lease)
+		res := runTerm(ctx, conn, tg, mode, cols, rows, lease, typist(r, ops, worker))
 		if res.Released { // an admin took the keyboard: the holder watches on
 			conn.Frame(fleetapi.TermFrame{Type: fleetapi.FrameReleased, Worker: worker, Mode: fleetapi.TermWatch, Holder: locks.Holder(worker)})
 			ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: "released"})
 			started, mode = time.Now(), fleetapi.TermWatch
 			ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
-			res = runTerm(ctx, conn, tg, mode, cols, rows, nil)
+			res = runTerm(ctx, conn, tg, mode, cols, rows, nil, nil)
 		}
 		why := how(res)
 		if over := ended(ctx); over != nil {
@@ -124,9 +124,9 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 // runTerm runs one session of mode on tg until it ends, and leaves the
 // worker as it found it: what the killed exec left in the container ended,
 // and the window back at its size after a typist.
-func runTerm(ctx context.Context, conn *term.Conn, tg term.Target, mode fleetapi.TermMode, cols, rows int, lease *term.Lease) term.Result {
+func runTerm(ctx context.Context, conn *term.Conn, tg term.Target, mode fleetapi.TermMode, cols, rows int, lease *term.Lease, typed func([]byte)) term.Result {
 	id := newTermID()
-	s := &term.Session{Argv: term.Argv(tg, mode, id), Cols: cols, Rows: rows, Input: mode != fleetapi.TermWatch,
+	s := &term.Session{Argv: term.Argv(tg, mode, id), Cols: cols, Rows: rows, Input: mode != fleetapi.TermWatch, Typed: typed,
 		Hello: fleetapi.TermFrame{Type: fleetapi.FrameHello, Worker: tg.Worker, Mode: mode}}
 	var sizer *windowSizer
 	if mode == fleetapi.TermWatch {

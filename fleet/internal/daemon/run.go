@@ -340,6 +340,14 @@ type RunReply struct {
 	token  uint64 // this run's entry in starting
 }
 
+// checkTaskID is what is wrong with a task's id. assign asks it, which every way to give a task goes through.
+func checkTaskID(id string) error {
+	if !inboxName.MatchString(id) {
+		return fmt.Errorf("%w: task id %q: want letters, digits, '.', '_' and '-' (it names refs and directories)", ErrBadInput, id)
+	}
+	return nil
+}
+
 // Run hands a brief to a free agent: pick (or check the named agent), make
 // the task id, record the task, deliver the brief. Pick and assign are one
 // critical section, so two runs never get the same agent.
@@ -350,8 +358,10 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	if in.Attach && !inboxName.MatchString(in.Task) {
 		return RunReply{}, fmt.Errorf("%w: --attach needs a task id of letters, digits, '.', '_' and '-' (it names the inbox directory)", ErrBadInput)
 	}
-	if in.Task != "" && !inboxName.MatchString(in.Task) {
-		return RunReply{}, fmt.Errorf("%w: task id %q: want letters, digits, '.', '_' and '-' (it names refs and directories)", ErrBadInput, in.Task)
+	if in.Task != "" {
+		if err := checkTaskID(in.Task); err != nil { // assign asks it too: this is before anything is placed
+			return RunReply{}, err
+		}
 	}
 	if strings.Contains(in.Repo, "..") || strings.HasPrefix(in.Repo, "/") {
 		return RunReply{}, fmt.Errorf("%w: repo %q: want a name relative to the code directory", ErrBadInput, in.Repo)
@@ -604,10 +614,10 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver 
 	if in.Attach {
 		text += " Files sent with it are in " + Inbox(rep.Task) + "."
 	}
-	text += " " + in.Brief
+	text = own(oneLine(text)+" ") + in.Brief
 	note, err := f.syncOut(ctx, rep.Agent, in.Repo) // links.go: the host's mirror is current before the brief
 	if err == nil && note != "" {
-		text += "\n\n[fleetd] " + note
+		text += own("\n\n[fleetd] " + note)
 	}
 	if err == nil {
 		err = f.tell(asBrief(ctx, giver), in.From, rep.Agent, text, rep.Task, now)

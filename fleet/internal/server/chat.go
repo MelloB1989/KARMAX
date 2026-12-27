@@ -26,6 +26,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // The chat API (fleetapi/chat.go): Claude Code sessions on the desk, for the
@@ -72,13 +73,14 @@ type chatRights struct {
 	admin  bool
 	login  string
 	groups []Grant
+	who    who.Person // who they are to a session
 }
 
 func (c *Caller) chat() chatRights {
 	if c.Own {
 		return chatRights{login: c.Login}
 	}
-	return chatRights{admin: c.Role == string(fleetapi.RoleAdmin), login: c.Login, groups: c.Groups}
+	return chatRights{admin: c.Role == string(fleetapi.RoleAdmin), login: c.Login, groups: c.Groups, who: c.Person}
 }
 
 // says is the caller's groups and accesses for whoami.
@@ -372,7 +374,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := chatBody(w, r, &in); err != nil {
 			return nil, err
 		}
-		if in.ID != "" { // it would be done twice
+		if in.ID != "" { // it would be done twice: only a message to a session here has one
 			return nil, badRequest{errors.New("id is for chats with a fleet agent (profile): a session here takes none")}
 		}
 		if err := chatText(in.Text); err != nil {
@@ -448,15 +450,10 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		s.Owner = c.login
 		out := chatView(s)
 		if strings.TrimSpace(in.Text) != "" || len(with) > 0 {
-			text, err := files.lay(r, deskAt(s), in.Text, in.Text, with)
-			if err == nil {
-				err = d.Say(r.Context(), s.Name, text, still)
-			}
-			if err != nil {
+			if err := files.give(r, d, s, c.who, in.Text, with, still); err != nil {
 				chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
 				out.Warning = "the session runs, but its first message was not delivered: " + chatErr(r, err).Error()
 			} else {
-				files.sent(deskAt(s), with)
 				out.Status = fleetapi.ChatWorking
 			}
 		}
@@ -491,8 +488,8 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := chatBody(w, r, &in); err != nil {
 			return nil, err
 		}
-		if in.ID != "" { // it would be done twice
-			return nil, badRequest{errors.New("id is for chats with a fleet agent (profile): a session here takes none")}
+		if err := askID(in.ID); err != nil {
+			return nil, err
 		}
 		if err := chatText(in.Text); err != nil {
 			return nil, err
@@ -508,27 +505,29 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		still := func() error {
-			c, err := chatNow(r)
+		return files.onces.once(r, c.login, in.ID, s.Name, []any{in.Text, in.Files}, func(r *http.Request) (any, error) {
+			leave, err := files.turns.enter(r.Context(), s.Name) // messages go in as they came, though one waits for its files
 			if err != nil {
-				return err
+				return nil, err
 			}
-			return c.may(custom.ChatSend, s)
-		}
-		with, err := files.take(r, deskAt(s), in.Files)
-		if err != nil {
-			return nil, err
-		}
-		text, err := files.lay(r, deskAt(s), in.Text, c.signed(s, in.Text), with)
-		if err != nil {
-			return nil, err
-		}
-		if err := d.Say(r.Context(), s.Name, text, still); err != nil {
-			return nil, err
-		}
-		files.sent(deskAt(s), with)
-		chatLog("chat: %q sent a message to session %s", c.login, s.Name)
-		return map[string]bool{"ok": true}, nil
+			defer leave()
+			still := func() error {
+				c, err := chatNow(r)
+				if err != nil {
+					return err
+				}
+				return c.may(custom.ChatSend, s)
+			}
+			with, err := files.take(r, deskAt(s), in.Files)
+			if err != nil {
+				return nil, err
+			}
+			if err := files.give(r, d, s, c.who, in.Text, with, still); err != nil {
+				return nil, err
+			}
+			chatLog("chat: %q sent a message to session %s", c.login, s.Name)
+			return map[string]bool{"ok": true}, nil
+		})
 	})
 	chatAnswerRoute(handle, d, &writes)
 	chatSettingsRoute(handle, d, &writes, ac.last.forget)
@@ -702,7 +701,7 @@ func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor s
 		return out, err
 	}
 	var used int
-	out.Messages, used = chatMessages(b, from)
+	out.Messages, used = chatMessagesAs(b, from, deskSeen(ctx, d, s))
 	out.Messages = pos.after(b, out.Messages)
 	if used == 0 && len(b) == chatPiece {
 		used = len(b) // one line longer than a piece (an image): passed over
@@ -755,6 +754,35 @@ func (l chatLine) peerWords() string {
 	return relayedTag.ReplaceAllString(o.Body, "[from $1] ")
 }
 
+// chatBy is a person as the API names them.
+func chatBy(p *who.Person) *fleetapi.ChatBy {
+	if p == nil {
+		return nil
+	}
+	name, email := p.Shown()
+	return &fleetapi.ChatBy{Name: name, Email: email}
+}
+
+// wroteBy is the desk's record of who wrote a transcript's message, nil when fleetd did not send it. The text alone
+// proves nothing: somebody may have typed a line like fleetd's.
+type wroteBy func(id, text string, at time.Time) *who.Person
+
+func (w wroteBy) of(id, text string, at time.Time) *who.Person {
+	if w == nil {
+		return nil
+	}
+	return w(id, text, at)
+}
+
+func wroteIn(d any) wroteBy {
+	if x, ok := d.(interface {
+		Wrote(id, text string, at time.Time) *who.Person
+	}); ok {
+		return x.Wrote
+	}
+	return nil
+}
+
 // pastedTag is what Claude Code puts around a long paste: every long message is one here.
 var pastedTag = regexp.MustCompile(`</?pasted_content[^>]*>\n?`)
 
@@ -763,14 +791,27 @@ var shellTag = regexp.MustCompile(`</?(?:bash-(?:input|stdout|stderr)|local-comm
 
 // chatMessages is the messages of b's whole lines, b starting at byte from,
 // and how much of b they are.
-func chatMessages(b []byte, from int64) ([]fleetapi.ChatMessage, int) {
-	return chatMessagesAs(b, from, nil)
+func chatMessages(b []byte, from int64, wrote wroteBy) ([]fleetapi.ChatMessage, int) {
+	return chatMessagesAs(b, from, chatReader{wrote: wrote})
 }
 
 // chatShow is what is shown of a text; tool is "" for words, else text is that tool's whole input.
 type chatShow func(tool, text string) string
 
-func chatMessagesAs(b []byte, from int64, show chatShow) ([]fleetapi.ChatMessage, int) {
+// chatReader is how a transcript is read: show for who watches an agent, wrote
+// and files for what fleetd itself put into it. Each may be nil.
+type chatReader struct {
+	show  chatShow
+	wrote wroteBy
+	files chatFileOf
+}
+
+func deskSeen(ctx context.Context, d ChatDesk, s fleetapi.DeskSession) chatReader {
+	return chatReader{wrote: wroteIn(d), files: filesIn(ctx, s.Name)}
+}
+
+func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessage, int) {
+	show := seen.show
 	out, used := []fleetapi.ChatMessage{}, 0
 	for len(out) < chatMany {
 		end := bytes.IndexByte(b[used:], '\n')
@@ -786,7 +827,7 @@ func chatMessagesAs(b []byte, from int64, show chatShow) ([]fleetapi.ChatMessage
 		if show != nil {
 			if s := strings.TrimSpace(l.peerWords()); s != "" {
 				m := fleetapi.ChatMessage{ID: cmp.Or(l.UUID, strconv.FormatInt(at, 10)) + "-0", Role: fleetapi.TurnUser, Text: s, Time: l.Timestamp}
-				splitFiles(&m, show)
+				splitFiles(&m, seen)
 				m.Text = show("", m.Text)
 				out = append(out, m)
 				continue
@@ -811,10 +852,16 @@ func chatMessagesAs(b []byte, from int64, show chatShow) ([]fleetapi.ChatMessage
 		add := func(n int, m fleetapi.ChatMessage) {
 			if m.Role == fleetapi.TurnUser {
 				m.Text = pastedTag.ReplaceAllString(m.Text, "")
-				splitFiles(&m, show)
 			}
 			if show != nil && m.Role == fleetapi.TurnUser && shellTag.MatchString(m.Text) {
 				return
+			}
+			if m.Text = strings.TrimSpace(m.Text); m.Role == fleetapi.TurnUser {
+				if by := seen.wrote.of(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp); by != nil {
+					_, m.Text = who.Read(m.Text)
+					m.By = chatBy(by)
+				}
+				splitFiles(&m, seen)
 			}
 			if show != nil && m.Role != fleetapi.TurnTool {
 				m.Text = show("", m.Text)
