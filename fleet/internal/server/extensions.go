@@ -11,32 +11,18 @@ import (
 )
 
 // WithExtensions is ops with the extensions that run (fleet/ext).
-func WithExtensions(ops Ops, hs *exthost.Hosts) Ops { return withExtensions{Ops: ops, hosts: hs} }
+func WithExtensions(ops Ops, hs *exthost.Hosts) Ops {
+	return withExtensions{layer: layer{ops}, hosts: hs}
+}
 
 type withExtensions struct {
-	Ops
+	layer
 	hosts *exthost.Hosts
 }
 
 func extensionsOf(ops Ops) *exthost.Hosts {
-	for {
-		switch w := ops.(type) {
-		case withExtensions:
-			return w.hosts
-		case withAccess:
-			ops = w.Ops
-		case withDesk:
-			ops = w.Ops
-		case withFiles:
-			ops = w.Ops
-		case withSkills:
-			ops = w.Ops
-		case withKarmaxNotes:
-			ops = w.Ops
-		default:
-			return nil
-		}
-	}
+	w, _ := layerOf[withExtensions](ops)
+	return w.hosts
 }
 
 // eachExtensionRoute is every route of the registered extensions, once: its

@@ -10,10 +10,10 @@ import (
 
 // WithKarmaxNotes is ops with the file of the operator's own notes that the
 // karmax skill carries on their side.
-func WithKarmaxNotes(ops Ops, path string) Ops { return withKarmaxNotes{Ops: ops, path: path} }
+func WithKarmaxNotes(ops Ops, path string) Ops { return withKarmaxNotes{layer: layer{ops}, path: path} }
 
 type withKarmaxNotes struct {
-	Ops
+	layer
 	path string
 }
 
@@ -21,22 +21,8 @@ type withKarmaxNotes struct {
 const karmaxNotesMax = 64 << 10
 
 func karmaxNotesOf(ops Ops) string {
-	for {
-		switch w := ops.(type) {
-		case withKarmaxNotes:
-			return w.path
-		case withSkills:
-			ops = w.Ops
-		case withDesk:
-			ops = w.Ops
-		case withFiles:
-			ops = w.Ops
-		case withAccess:
-			ops = w.Ops
-		default:
-			return ""
-		}
-	}
+	w, _ := layerOf[withKarmaxNotes](ops)
+	return w.path
 }
 
 // karmaxNotesRoutes registers the notes. They name the operator's machines,
