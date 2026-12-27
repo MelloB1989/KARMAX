@@ -66,6 +66,8 @@ type ChatList struct {
 type ChatCreate struct {
 	Title string `json:"title,omitempty"`
 	Dir   string `json:"dir,omitempty"`
+	// Name starts a session of the desk by this name (desk.create), not a chat session.
+	Name string `json:"name,omitempty"`
 	// Profile starts a chat with a fleet agent, in place of Dir and Model.
 	Profile string `json:"profile,omitempty"`
 	Model   string `json:"model,omitempty"`

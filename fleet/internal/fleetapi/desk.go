@@ -206,6 +206,8 @@ type DeskCreate struct {
 	// Device and Groups are what let Owner in: their device's StableID, and the groups of customize.yaml.
 	Device string   `json:"-"`
 	Groups []string `json:"-"`
+	// Exact takes Name as it is or not at all: a taken one is desk.ErrTaken, not made another.
+	Exact bool `json:"-"`
 	// Ready is asked last, right before the start: an error ends it.
 	Ready func() error `json:"-"`
 }

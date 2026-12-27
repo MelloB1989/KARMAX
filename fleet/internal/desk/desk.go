@@ -363,6 +363,9 @@ func (m *Manager) renumber() {
 	}
 }
 
+// ErrTaken is a name that another session has.
+var ErrTaken = errors.New("there is a session by this name")
+
 // Create starts a session and records it.
 func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.DeskSession, error) {
 	dir, err := m.dir(c.Dir)
@@ -406,7 +409,14 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 	if strings.TrimSpace(name) == "" {
 		name = filepath.Base(dir)
 	}
-	name = m.unique(cleanName(name), live)
+	switch clean := cleanName(name); {
+	case c.Exact && clean != name:
+		return fleetapi.DeskSession{}, invalidf("name %q: want at most 40 letters, digits, single - and _", name)
+	case c.Exact && m.unique(name, live) != name:
+		return fleetapi.DeskSession{}, fmt.Errorf("%w: %q", ErrTaken, name)
+	default:
+		name = m.unique(clean, live)
+	}
 	ws := c.Workspace
 	if ws == "" {
 		ws = m.st.Workspaces[0].ID

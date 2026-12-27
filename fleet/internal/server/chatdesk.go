@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
@@ -20,9 +23,10 @@ const chatAnswer custom.Access = allow.DeskAnswer
 
 // deskAPI is the API of the desk that gives a for the sessions an entry names.
 var deskAPI = map[custom.Access]string{
-	custom.ChatView: allow.DeskView,
-	custom.ChatSend: allow.DeskSend,
-	chatAnswer:      allow.DeskAnswer,
+	custom.ChatView:   allow.DeskView,
+	custom.ChatSend:   allow.DeskSend,
+	chatAnswer:        allow.DeskAnswer,
+	custom.ChatDelete: allow.DeskEnd,
 }
 
 // ledProject is the project a session is the lead of, "" for any other: as
@@ -56,7 +60,7 @@ func (c chatRights) by(a custom.Access, s fleetapi.DeskSession) (api string, err
 		own = custom.ChatSend
 	}
 	err = c.chats(own, s)
-	if _, away := err.(notFound); away && c.names(s, allow.DeskView, allow.DeskSend, allow.DeskAnswer) {
+	if _, away := err.(notFound); away && c.names(s, allow.DeskView, allow.DeskSend, allow.DeskAnswer, allow.DeskEnd) {
 		if api := deskAPI[a]; api != "" {
 			a = custom.Access(api)
 		}
@@ -66,9 +70,12 @@ func (c chatRights) by(a custom.Access, s fleetapi.DeskSession) (api string, err
 }
 
 // lists says the caller may ask for the list of sessions.
-func (c chatRights) lists() bool {
-	return c.has(custom.ChatView) || slices.ContainsFunc(c.groups, func(g Grant) bool {
-		return slices.ContainsFunc(g.Allow, func(r allow.Rule) bool { return r.API == allow.DeskView })
+func (c chatRights) lists() bool { return c.has(custom.ChatView) || c.given(allow.DeskView) }
+
+// given says a group of the caller's has an entry for api.
+func (c chatRights) given(api string) bool {
+	return slices.ContainsFunc(c.groups, func(g Grant) bool {
+		return slices.ContainsFunc(g.Allow, func(r allow.Rule) bool { return r.API == api })
 	})
 }
 
@@ -78,12 +85,16 @@ func (c chatRights) signed(s fleetapi.DeskSession, text string) string {
 	if api, err := c.by(custom.ChatSend, s); err != nil || api != allow.DeskSend {
 		return text
 	}
+	return c.signature() + text
+}
+
+func (c chatRights) signature() string {
 	return "[" + strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '[' || r == ']' {
 			return -1
 		}
 		return r
-	}, c.login) + "] " + text
+	}, c.login) + "] "
 }
 
 // chatQuestion is the question s asks now, nil when it asks none.
@@ -96,4 +107,139 @@ func chatQuestion(ctx context.Context, d ChatDesk, s fleetapi.DeskSession) (*fle
 		return nil, fmt.Errorf("question of %s: %w", s.Name, err)
 	}
 	return q, nil
+}
+
+// deskCommand is what a session that desk.create starts runs: unlike a chat
+// session it may ask with AskUserQuestion, which desk.answer answers.
+const deskCommand = "claude --disallowedTools ExitPlanMode"
+
+// starts is where and as whom the caller may start a session by in's name:
+// by one entry of one group, all of whose limits it fits.
+func (c chatRights) starts(in fleetapi.ChatCreate, all []fleetapi.DeskSession) (dir, user string, err error) {
+	if err := oddDir(in.Dir); err != nil {
+		return "", "", err
+	}
+	if c.admin {
+		return in.Dir, "", nil
+	}
+	type rule struct {
+		allow.Rule
+		user string
+	}
+	var rules []rule
+	for _, g := range c.groups {
+		for _, r := range g.Allow {
+			if r.API == allow.DeskCreate && (g.User != "" || g.AsOperator) {
+				rules = append(rules, rule{r, g.User})
+			}
+		}
+	}
+	if len(rules) == 0 {
+		return "", "", c.refuse(allow.DeskCreate)
+	}
+	real, outside := realDir(in.Dir)
+	why := error(forbidden{fmt.Errorf("name %q is not one that desk.create gives you", in.Name)})
+	found := false
+	for _, r := range rules {
+		open := 0
+		for _, s := range all {
+			if strings.EqualFold(s.Owner, c.login) && len(s.Groups) == 0 && r.Names(s.Name, "") {
+				open++
+			}
+		}
+		switch {
+		case !r.Names(in.Name, ""):
+		case real == "" || !slices.ContainsFunc(r.Dirs, func(d string) bool { return within(real, d) }):
+			why = outside
+		case r.Models != nil && in.Model == "":
+			why = badRequest{fmt.Errorf("name a model: yours are %s", strings.Join(r.Models, ", "))}
+		case in.Model != "" && !allow.Has(r.Models, in.Model):
+			why = forbidden{fmt.Errorf("model %q is not one of yours", in.Model)}
+		case open >= r.MaxOpen():
+			why = tooMany{fmt.Errorf("%s has %d of these sessions open, the most there may be: end one first", c.login, open)}
+		case found && r.user != user:
+			return "", "", conflict{fmt.Errorf("several of your groups give you name %q in dir %q, and run it as different OS users", in.Name, in.Dir)}
+		default:
+			found, user = true, r.user
+		}
+	}
+	if !found {
+		return "", "", why
+	}
+	return real, user, oddDir(real)
+}
+
+var deskStarts sync.Map // login → chan
+
+// deskStart starts a session of the desk by a name the caller chose. It has
+// an owner and no groups: access: gives nobody anything of it, desk.* does.
+func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate) (any, error) {
+	usedAPI(r, allow.DeskCreate)
+	title := strings.ToLower(strings.TrimSpace(in.Title))
+	switch {
+	case strings.HasPrefix(in.Name, "chat-") || strings.HasPrefix(in.Name, agentChatID):
+		return nil, badRequest{fmt.Errorf("name %q: chat- and agent- are fleetd's own", in.Name)}
+	case title == "lead" || strings.HasPrefix(title, "lead "):
+		return nil, badRequest{errors.New(`title: "lead …" is what fleetd calls a project's lead`)}
+	case in.Model != "" && !chatModel.MatchString(in.Model):
+		return nil, badRequest{fmt.Errorf("model %q: want a model's name or alias: letters, digits, . _ and -", in.Model)}
+	}
+	// A login's count and the start it allows are one, and nobody else waits for them.
+	turn, _ := deskStarts.LoadOrStore(strings.ToLower(callerOf(r).Login), make(chan struct{}, 1))
+	select {
+	case turn.(chan struct{}) <- struct{}{}:
+	case <-r.Context().Done():
+		return nil, because(r.Context(), r.Context().Err())
+	}
+	done := sync.OnceFunc(func() { <-turn.(chan struct{}) })
+	defer done()
+	c, err := chatNow(r) // the body took its time
+	if err != nil {
+		return nil, err
+	}
+	l, err := d.Changes(r.Context(), "", 0)
+	if err != nil {
+		return nil, err
+	}
+	dir, user, err := c.starts(in, l.Sessions)
+	if err != nil {
+		return nil, err
+	}
+	// Asked by the desk with its lock held, so it counts no sessions again.
+	still := func() error {
+		now, err := chatNow(r)
+		if err != nil {
+			return err
+		}
+		d, u, err := now.starts(in, nil)
+		if err == nil && (d != dir || u != user || now.admin != c.admin) {
+			err = conflict{errors.New("dir, or what your groups say of it, changed meanwhile: try again")}
+		}
+		return err
+	}
+	command := deskCommand
+	if in.Model != "" {
+		command += " --model " + in.Model
+	}
+	s, err := d.Create(context.WithoutCancel(r.Context()), fleetapi.DeskCreate{Name: in.Name, Exact: true, Dir: dir, Command: command,
+		Label: in.Title, User: user, Owner: c.login, Device: callerOf(r).StableID, Ready: still})
+	done() // the first message may take a minute
+	if err != nil {
+		return nil, err
+	}
+	chatLog("chat: %q started desk session %s", c.login, s.Name)
+	out := chatView(s)
+	if strings.TrimSpace(in.Text) != "" {
+		text := in.Text
+		if !c.admin {
+			text = c.signature() + text
+		}
+		if err := d.Say(r.Context(), s.Name, text, still); err != nil {
+			chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
+			out.Warning = "the session runs, but its first message was not delivered: " + chatErr(r, err).Error()
+		} else {
+			out.Status = fleetapi.ChatWorking
+		}
+	}
+	return out, nil
 }

@@ -468,3 +468,20 @@ func TestAnswerPressesNothingElsewhere(t *testing.T) {
 		t.Errorf("%s %v", b, err)
 	}
 }
+
+// A name the chat API asks for is that name or none: another would be outside what the caller may name.
+func TestCreateExactly(t *testing.T) {
+	t.Parallel()
+	d := newTestDesk(t)
+	c := fleetapi.DeskCreate{Name: "job-1", Dir: "~/code", Command: "claude", Exact: true}
+	if s := d.create(c); s.Name != "job-1" {
+		t.Errorf("made %q", s.Name)
+	}
+	if _, err := d.Create(context.Background(), c); !errors.Is(err, ErrTaken) {
+		t.Errorf("taken: %v", err)
+	}
+	c.Name = "job.2"
+	if _, err := d.Create(context.Background(), c); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a name tmux does not take: %v", err)
+	}
+}

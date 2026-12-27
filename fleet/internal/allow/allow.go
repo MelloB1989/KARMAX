@@ -33,6 +33,8 @@ const (
 	DeskView    = "desk.view"
 	DeskSend    = "desk.send"
 	DeskAnswer  = "desk.answer"
+	DeskCreate  = "desk.create"
+	DeskEnd     = "desk.end"
 	FleetBoard  = "fleet.board"
 )
 
@@ -45,6 +47,7 @@ const (
 	ProjectN = "projects" // names or globs of projects
 	Files    = "files"    // names of file folders
 	Sessions = "sessions" // own | all; of a desk.* entry, names or globs of desk sessions
+	Dirs     = "dirs"     // folders a session may start in, and below
 	Tasks    = "tasks"    // own | all
 	Open     = "open"     // how many at once, per login
 	Day      = "day"      // how many new ones in 24 hours, per login
@@ -113,6 +116,10 @@ var Table = []API{
 		Routes: []string{"POST " + chatMsgs}, Limits: []string{Sessions, ProjectN}},
 	{Name: DeskAnswer, Named: true, About: "answer the questions of the named sessions of the desk, in one's own words too",
 		Routes: []string{"POST " + chatAnsw}, Limits: []string{Sessions, ProjectN}},
+	{Name: DeskCreate, Named: true, About: "start a session of the desk by one of these names: a shell as the group's OS user, or as fleetd's own with as_operator",
+		Routes: []string{"POST " + chats}, Limits: []string{Sessions, Dirs, Models, Open}, Needs: []string{Dirs}},
+	{Name: DeskEnd, Named: true, About: "end the named sessions of the desk",
+		Routes: []string{"DELETE " + chatOne}, Limits: []string{Sessions, ProjectN}},
 	{Name: FleetBoard, About: "the board: each agent, its state and the title, project and repo of its task, never a brief",
 		Routes: []string{"GET /v1/board"}, Limits: []string{Agents, ProjectN}},
 	{Name: FilesGet, About: "download from a folder of files:", Limits: []string{Files}, Needs: []string{Files}},
@@ -232,6 +239,7 @@ type Rule struct {
 	Models   []string `yaml:"models,omitempty"`
 	Projects []string `yaml:"projects,omitempty"`
 	Files    []string `yaml:"files,omitempty"`
+	Dirs     []string `yaml:"dirs,omitempty"`
 	Sessions Which    `yaml:"sessions,omitempty"`
 	Tasks    string   `yaml:"tasks,omitempty"`
 	Open     int      `yaml:"open,omitempty"`
@@ -319,7 +327,7 @@ func (r Rule) Limited() string {
 	var out []string
 	for _, l := range a.Limits {
 		switch l {
-		case Profiles, Agents, Repos, Models, ProjectN, Files:
+		case Profiles, Agents, Repos, Models, ProjectN, Files, Dirs:
 			if v := r.list(l); v != nil {
 				out = append(out, l+": "+strings.Join(v, ", "))
 			}
@@ -364,6 +372,8 @@ func (r Rule) list(limit string) []string {
 		return r.Projects
 	case Files:
 		return r.Files
+	case Dirs:
+		return r.Dirs
 	}
 	return nil
 }
@@ -432,7 +442,11 @@ func (r Rule) Check(set []string) (errs []error) {
 				bad("%s is empty: it would allow none; name some, or leave the entry out", l)
 			}
 			for _, p := range v {
-				if _, err := path.Match(p, ""); err != nil || strings.TrimSpace(p) == "" {
+				if l == Dirs {
+					if !path.IsAbs(p) || path.Clean(p) != p {
+						bad("dirs: %q: want a clean absolute path", p)
+					}
+				} else if _, err := path.Match(p, ""); err != nil || strings.TrimSpace(p) == "" {
 					bad("%s: %q is no name or pattern", l, p)
 				}
 			}

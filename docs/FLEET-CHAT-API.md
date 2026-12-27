@@ -129,6 +129,10 @@ answer. 409: the question is not open any more, or its dialog is not on the scre
 window too small for it, somebody at its keyboard). Other dialogs, a permission or a folder's trust, are never answered.
 Sessions started here ask in words and have no such dialog.
 
+**A session of the desk** by a name of your own: `POST /v1/chat/sessions` with `name` (letters, digits, `-` and `_`, at
+most 40; `chat-` and `agent-` are fleetd's) beside `dir`, `title`, `model` and `text`. It takes `desk.create`. The name
+is its id; 409: there is a session by that name.
+
 **One session**
 
 ```sh

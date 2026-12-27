@@ -180,6 +180,78 @@ func TestDeskRightsAreCheckedAndExplained(t *testing.T) {
 	}
 }
 
+// desk.create starts what one entry allows in full, and what it starts is no chat session of anybody's.
+func TestDeskCreateAndEnd(t *testing.T) {
+	t.Parallel()
+	c := newChatRig(t)
+	yaml := func(more string) {
+		c.yaml(fmt.Sprintf(`groups:
+  g:
+    logins: [friend@example.com]
+    user: builder
+    allow:
+      - {api: desk.create, sessions: ["job-*"], dirs: [%q], models: [opus], open: 1}
+      - {api: desk.end, sessions: ["job-*"]}
+%s`, c.root, more))
+	}
+	yaml("")
+	body := func(name, dir, model, more string) string {
+		return fmt.Sprintf(`{"name":%q,"dir":%q,"model":%q%s}`, name, dir, model, more)
+	}
+	for name, k := range map[string]struct {
+		body string
+		want int
+	}{
+		"another name":     {body("lead-shop", c.root, "opus", ""), 403},
+		"another folder":   {body("job-1", "/", "opus", ""), 403},
+		"no such folder":   {body("job-1", c.root+"/none", "opus", ""), 403},
+		"another model":    {body("job-1", c.root, "sonnet", ""), 403},
+		"no model":         {body("job-1", c.root, "", ""), 400},
+		"flags for one":    {body("job-1", c.root, "opus --x", ""), 400},
+		"a lead's title":   {body("job-1", c.root, "opus", `,"title":"Lead shop"`), 400},
+		"a chat session":   {fmt.Sprintf(`{"dir":%q}`, c.root), 403},
+		"fleetd's own ids": {body("agent-1", c.root, "opus", ""), 400},
+	} {
+		if rec := c.do(friendIP, "POST", chats, k.body); rec.Code != k.want {
+			t.Errorf("%s: %d %s, want %d", name, rec.Code, rec.Body, k.want)
+		}
+	}
+	if did := c.f.did(); len(did) > 0 {
+		t.Fatalf("did %q", did)
+	}
+	if rec := c.do(friendIP, "POST", chats, body("job-1", c.root, "opus", `,"text":"go"`)); rec.Code != 200 || c.f.lastSaid() != "[friend@example.com] go" {
+		t.Fatalf("%d %s, said %q", rec.Code, rec.Body, c.f.lastSaid())
+	}
+	m := c.f.made[len(c.f.made)-1]
+	if m.Name != "job-1" || !m.Exact || m.User != "builder" || m.Owner != "friend@example.com" || len(m.Groups) > 0 || m.Command != deskCommand+" --model opus" {
+		t.Errorf("made %+v", m)
+	}
+	if rec := c.do(friendIP, "POST", chats, body("job-2", c.root, "opus", "")); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("one too many: %d %s", rec.Code, rec.Body)
+	}
+	if rec := c.do(friendIP, "GET", chats+"/job-1", ""); rec.Code != 403 {
+		t.Errorf("read without desk.view: %d", rec.Code)
+	}
+	if rec := c.do(friendIP, "DELETE", chats+"/desk-1", ""); rec.Code != 404 {
+		t.Errorf("end outside: %d", rec.Code)
+	}
+	// The right to chat with one's own sessions is not one to this.
+	c.yaml(c.groups())
+	if rec := c.do(friendIP, "GET", chats+"/job-1", ""); rec.Code != 404 {
+		t.Errorf("by access: %d", rec.Code)
+	}
+	yaml("")
+	if rec := c.do(friendIP, "DELETE", chats+"/job-1", ""); rec.Code != 200 {
+		t.Errorf("end: %d %s", rec.Code, rec.Body)
+	}
+	// Whose account it runs as must be said.
+	c.yaml("groups:\n  g:\n    logins: [friend@example.com]\n    allow: [{api: desk.create, sessions: [a], dirs: [/srv]}]\n")
+	c.do(friendIP, "GET", chats, "")
+	if w := c.g.Warning(); !strings.Contains(w, "as_operator") {
+		t.Errorf("no user: %q", w)
+	}
+}
+
 type boardFake struct{ *memberFake }
 
 func (boardFake) Status(now time.Time) []daemon.Row {

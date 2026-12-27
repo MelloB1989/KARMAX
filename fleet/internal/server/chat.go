@@ -154,6 +154,24 @@ func oddDir(dir string) error {
 	return nil
 }
 
+// realDir is dir with its symlinks resolved, "" when a group may start nothing
+// there; outside is what to answer for it. One answer for a folder outside, one
+// that is not there and one that only looks inside: it tells nothing of the host.
+func realDir(dir string) (real string, outside error) {
+	outside = forbidden{fmt.Errorf("dir %q: want the absolute path of a folder in one of your groups' dirs", dir)}
+	if !filepath.IsAbs(dir) || slices.Contains(strings.Split(dir, "/"), "..") {
+		return "", outside
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", outside
+	}
+	if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
+		return "", outside
+	}
+	return real, outside
+}
+
 // start is where, as whom and by which groups the caller may start a session:
 // dir with its symlinks resolved, below a folder of a group with chat.create.
 func (c chatRights) start(dir string) (resolved, user string, by []string, err error) {
@@ -166,16 +184,8 @@ func (c chatRights) start(dir string) (resolved, user string, by []string, err e
 	if !c.has(custom.ChatCreate) {
 		return "", "", nil, c.refuse(custom.ChatCreate)
 	}
-	// One answer for a folder outside, one that is not there and one that only looks inside: it tells nothing of the host.
-	outside := forbidden{fmt.Errorf("dir %q: want the absolute path of a folder in one of your groups' dirs", dir)}
-	if !filepath.IsAbs(dir) || slices.Contains(strings.Split(dir, "/"), "..") {
-		return "", "", nil, outside
-	}
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", "", nil, outside
-	}
-	if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
+	real, outside := realDir(dir)
+	if real == "" {
 		return "", "", nil, outside
 	}
 	var users, names []string
@@ -345,7 +355,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		return chatView(s), nil
 	})
 	handle("POST "+fleetapi.PathChat, func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
-		if !c.has(custom.ChatCreate) { // before anything is read
+		if !c.has(custom.ChatCreate) && !c.given(allow.DeskCreate) { // before anything is read
 			return nil, c.refuse(custom.ChatCreate)
 		}
 		leave, err := writes.enter(c.login, "writes")
@@ -365,6 +375,9 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		}
 		if strings.TrimSpace(in.Dir) == "" {
 			return nil, badRequest{errors.New("dir is required, the folder Claude Code starts in; or profile, for a chat with a fleet agent")}
+		}
+		if in.Name != "" {
+			return deskStart(r, d, in)
 		}
 		command := chatCommand
 		if in.Model != "" {
