@@ -146,7 +146,7 @@ func (a agentChats) serve(w http.ResponseWriter, r *http.Request, _ chatRights) 
 	case strings.HasPrefix(id, agentChatID):
 		v, err = a.one(w, r, m)
 		return v, true, agentErr(err)
-	case id != "":
+	case id != "", r.URL.Path == fleetapi.PathChatFolders: // the desk's
 		return nil, false, nil
 	case r.Method == http.MethodGet && r.URL.Query().Has("subject"): // of this kind alone
 		v, err = a.withSubject(r, m)
