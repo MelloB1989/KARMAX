@@ -66,9 +66,9 @@ profiles:
 	chats := ChatMemory{Groups: r.m.g, Ask: r.Ask}
 	for _, x := range []struct{ login, session, hook, search, chat string }{
 		{"op@example.net", "mine", "PRIVATE SHARED OP", "PRIVATE SHARED OP", "PRIVATE SHARED OP"},
-		{"op@example.net", "team-1", "SHARED", "SHARED OP", "PRIVATE SHARED OP"}, // nobody reads along in the chats of help
-		{"ada@example.com", "team-1", "SHARED", "SHARED ADA", "SHARED ADA"},
-		{"bob@example.com", "team-1", "SHARED", "SHARED BOB", "SHARED BOB"},
+		{"op@example.net", "team-1", "SHARED", "SHARED", "PRIVATE SHARED OP"}, // nobody reads along in the chats of help
+		{"ada@example.com", "team-1", "SHARED", "SHARED", "SHARED ADA"},
+		{"bob@example.com", "team-1", "SHARED", "SHARED", "SHARED BOB"},
 		{"ada@example.com", "mine", "", "", "SHARED ADA"},
 		{"eve@example.org", "team-1", "", "", ""},
 		{"lea@example.com", "team-1", "", "", ""},
@@ -89,7 +89,7 @@ profiles:
 	// Words that only a private note has read as words that nothing has.
 	r.writes(r.by("ada@example.com"), "team-1", "one")
 	r.hook("team-1", "one", false)
-	if a, b := r.hook("team-1", "Merlin", true), "Nothing in memory fits.\n"; a != b {
+	if a, b := r.hook("team-1", "Merlin", true), "Nothing in memory fits.\n"+leftOut+"\n"; a != b {
 		t.Errorf("a word of a private note: %q", a)
 	}
 	n := asked

@@ -33,7 +33,7 @@ func TestAFollowupByAnotherIsFiledUnderTheTask(t *testing.T) {
 	if err := f.Followup(context.Background(), "T1", "ada@example.com", "/clear", t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if want := "relay ada@example.com→agent-03: Task T1 follow-up from ada@example.com. /clear"; !slices.Contains(boxes["agent-03"].calls, want) {
+	if want := "relay ada@example.com→agent-03: From: ada@example.com <ada@example.com> (no role, fleetctl)\nTask T1 follow-up from ada@example.com. /clear"; !slices.Contains(boxes["agent-03"].calls, want) {
 		t.Fatalf("calls = %q, want %q", boxes["agent-03"].calls, want)
 	}
 	l, err := f.db.TaskThread("T1")

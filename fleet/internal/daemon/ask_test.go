@@ -466,7 +466,7 @@ func TestAQuestionIsAnsweredOnce(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if r := <-done; ok != 1 || r.err != nil || !strings.HasPrefix(r.rep.Answer, "answer ") {
+	if r := <-done; ok != 1 || r.err != nil || !strings.HasPrefix(r.rep.Answer, "From: ada@example.com <ada@example.com> (no role, fleetctl)\nanswer ") {
 		t.Errorf("%d were heard, and it got %+v", ok, r)
 	}
 	done = askOn(t, f, ctx, "agent-03", "T1", "and now?", time.Minute, t0)
