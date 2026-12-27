@@ -154,7 +154,10 @@ func TestReviewAWatchedTranscriptWrittenAnew(t *testing.T) {
 // An app that waits at an agent which began a session that says nothing yet has to wait, as before.
 func TestReviewALongPollThatDoesNotWait(t *testing.T) {
 	t.Parallel()
-	m, _ := newWatchRig(t) // s1 has begun, and has no transcript yet
+	m, f := newWatchRig(t)
+	f.box.mu.Lock()
+	f.box.files["s1"] = "" // it has begun, and no line of it is whole yet
+	f.box.mu.Unlock()
 	cursor, began, n := "s0.100", time.Now(), 0
 	for time.Since(began) < 900*time.Millisecond && n < 50 {
 		p, _ := readOf(t, m, opIP, slot2+"/messages?wait=1&after="+cursor)
@@ -233,7 +236,6 @@ func TestReviewWatchedPagesAreMaskedTheSame(t *testing.T) {
 		}
 	}
 }
-
 
 // last of 100 MB: what is usual, and what the worst costs.
 func TestReviewCostOfLast(t *testing.T) {
