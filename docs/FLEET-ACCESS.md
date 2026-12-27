@@ -219,7 +219,7 @@ without a word lose theirs. A sleeping chat that is written to counts as `open` 
 
 **Commands.** The model only asks. fleetd checks the arguments and runs the program in the container as a third user, which the chat's user
 cannot look into, for at most 60 seconds and 64 KB of output. An argument has no space, is no option and has no `..`. The secret is opened
-when a turn first needs it, is in that program's environment alone (`gh` and the like take a token from nowhere else; root can read it there while the program runs), and is forgotten with the turn; each opening is in `fleetctl secret`'s
+when a turn first needs it, is in that program's environment alone (`gh` and the like take a token from nowhere else; root can read it there while the program runs, and so can root of a neighbouring container that shares the PID namespace, by switching to that user), and is forgotten with the turn; each opening is in `fleetctl secret`'s
 audit as `chat:<profile>`. What the program prints is cleaned of it, also as base64, hex or in an address, and an answer or session with it in is kept back.
 **A command must be safe to repeat.** When fleetd restarts in the middle of one, or an answer is lost, the model is told that it may have run,
 and may ask again.
