@@ -30,8 +30,9 @@ func somePeople(t *testing.T) people {
 	p.person("bob", "bob@example.com", "acme")
 	p.person("zoe", "zoe@example.net", "other")
 	p.write(s.Global(), "Kestrel PRIVATE of the operator.", Internal("test"))
-	p.write(s.factory.For("x", "acme-shared"), "Kestrel SHARED at acme.", Internal("test"))
-	p.write(s.factory.For("x", "other-shared"), "Kestrel ELSEWHERE at other.", Internal("test"))
+	p.put("Kestrel SHARED at acme.", For{Shared: "acme"}, "t-acme")
+	p.put("Kestrel ELSEWHERE at other.", For{Shared: "other"}, "t-other")
+	p.write(s.factory.For("x", "acme-shared"), "Kestrel PRIVATE that got into the section by another way.", Internal("test"))
 	for _, m := range []string{"ada", "bob", "zoe"} {
 		p.write(s.ForMember(m), "Kestrel word of "+strings.ToUpper(m)+".", fleetSaid(m))
 	}
@@ -55,6 +56,13 @@ func (p people) person(member, login, company string) {
 func (p people) write(m *Manager, text string, s Source) {
 	p.t.Helper()
 	if err := m.Write(MemoryEntry{Role: "system", Content: text, Category: "context", Source: s}); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p people) put(text string, to For, trail string) {
+	p.t.Helper()
+	if _, err := p.Put(context.Background(), MemoryEntry{Role: "system", Content: text, Category: "context", Source: Internal("test")}, to, Trail{ID: trail, By: "rules"}); err != nil {
 		p.t.Fatal(err)
 	}
 }

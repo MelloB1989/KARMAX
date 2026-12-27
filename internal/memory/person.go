@@ -148,7 +148,7 @@ func (s *Scopes) ownNamespace(member string) (ns, why string, err error) {
 	return ns, "", nil
 }
 
-// said reports whether a fact is the member's own word: said by them in a
+// said reports whether a fact is the member's own: put for them, or said by them in a
 // session of the fleet, or in a chat by a sender the directory maps to them.
 func (s *Scopes) said(member string) (func(Source) bool, error) {
 	all, err := s.store.Directory()
@@ -162,6 +162,9 @@ func (s *Scopes) said(member string) (func(Source) bool, error) {
 		}
 	}
 	return func(f Source) bool {
+		if f.Audience == memberAudience(member) {
+			return true
+		}
 		if f.Channel == FleetChannel {
 			return f.Person == member
 		}
@@ -216,8 +219,9 @@ func (s *Scopes) RecallFor(ctx context.Context, q Query, who PersonAsker) (Perso
 	}
 	for boundary, ns := range s.shared {
 		if who.Reach == ReachAll || who.Reach == ReachOrganisation && slices.Contains(person.Companies, boundary) {
-			// Everything in it was put there for all who read it.
-			reads = append(reads, read{s.factory.For(s.agentID, ns), Asker{Strict: true, Operator: true}})
+			// Only what Put wrote there: a note that got in by another way was meant for nobody.
+			is := sharedAudience(boundary)
+			reads = append(reads, read{s.factory.For(s.agentID, ns), Asker{Strict: true, own: func(f Source) bool { return f.Audience == is }}})
 		}
 	}
 
