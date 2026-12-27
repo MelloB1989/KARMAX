@@ -1,0 +1,149 @@
+import UIKit
+
+/// Turns spans into text that can be laid out.
+@MainActor
+enum Typeset {
+  static func spans(
+    _ spans: [Span], role: Style.Role, colour: UIColor? = nil, style: Style, width: CGFloat
+  ) -> NSMutableAttributedString {
+    let out = NSMutableAttributedString()
+    let base = style.attributes(role, colour: colour)
+    for span in spans {
+      var attributes = base
+      if let chip = span.chip {
+        let attachment = ChipAttachment(chip: chip, style: style, maxWidth: width)
+        let piece = NSMutableAttributedString(attachment: attachment)
+        if let href = span.href { attributes[.target] = href }
+        piece.addAttributes(attributes, range: NSRange(location: 0, length: piece.length))
+        out.append(piece)
+        continue
+      }
+      if span.bold || span.italic { attributes[.font] = style.font(role, bold: span.bold, italic: span.italic) }
+      if span.code {
+        let size = style.font(role).pointSize * 0.9
+        attributes[.font] = style.font(.code, bold: span.bold).withSize(size)
+        attributes[.inlineCode] = style.palette.surface.mixed(with: style.palette.text, 0.06)
+      }
+      if span.strike {
+        attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        attributes[.foregroundColor] = style.palette.muted
+      }
+      if let href = span.href {
+        attributes[.target] = href
+        attributes[.foregroundColor] = style.palette.accent
+        attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        attributes[.underlineColor] = style.palette.accent.withAlphaComponent(0.35)
+      }
+      out.append(NSAttributedString(string: span.text, attributes: attributes))
+    }
+    return out
+  }
+
+  static func plain(_ text: String, _ role: Style.Role, colour: UIColor? = nil, style: Style, centred: Bool = false)
+    -> NSAttributedString
+  {
+    var attributes = style.attributes(role, colour: colour)
+    if centred {
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.alignment = .center
+      attributes[.paragraphStyle] = paragraph
+    }
+    return NSAttributedString(string: text, attributes: attributes)
+  }
+
+  static func list(_ items: [ListItem], style: Style, width: CGFloat, colour: UIColor? = nil) -> NSAttributedString {
+    let out = NSMutableAttributedString()
+    let body = style.font(.body)
+    let step = (22 * style.factor(.body)).rounded()
+    let widest = items.compactMap(\.number).max() ?? 0
+    let numberWidth = ceil(("\(widest)." as NSString).size(withAttributes: [.font: style.digits(.body)]).width)
+    for (index, item) in items.enumerated() {
+      let hang = item.number == nil ? step : max(step, numberWidth + 9)
+      let left = CGFloat(item.depth) * step
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.lineBreakStrategy = []
+      paragraph.firstLineHeadIndent = left
+      paragraph.headIndent = left + hang
+      paragraph.tabStops = [NSTextTab(textAlignment: .natural, location: left + hang)]
+      paragraph.defaultTabInterval = hang
+      let line = NSMutableAttributedString()
+      var mark = style.attributes(.body, colour: style.palette.muted)
+      if let checked = item.checked {
+        let symbol = NSTextAttachment()
+        let configuration = UIImage.SymbolConfiguration(pointSize: body.pointSize * 0.95, weight: .regular)
+        symbol.image = UIImage(systemName: checked ? "checkmark.circle.fill" : "circle", withConfiguration: configuration)?
+          .withTintColor(checked ? style.palette.accent : style.palette.muted, renderingMode: .alwaysOriginal)
+        if let size = symbol.image?.size {
+          symbol.bounds = CGRect(x: 0, y: (body.capHeight - size.height) / 2, width: size.width, height: size.height)
+        }
+        line.append(NSAttributedString(attachment: symbol))
+        line.append(NSAttributedString(string: "\t"))
+        line.addAttributes(mark, range: NSRange(location: 0, length: line.length))
+      } else {
+        if item.number != nil { mark[.font] = style.digits(.body) }
+        let sign = item.number.map { "\($0)." } ?? (item.depth % 2 == 0 ? "•" : "–")
+        line.append(NSAttributedString(string: sign + "\t", attributes: mark))
+      }
+      line.append(spans(item.spans, role: .body, colour: colour, style: style, width: width - left - hang))
+      if index < items.count - 1 {
+        line.append(NSAttributedString(string: "\n", attributes: style.attributes(.body)))
+      }
+      let whole = NSRange(location: 0, length: line.length)
+      line.addAttribute(.paragraphStyle, value: paragraph, range: whole)
+      if index > 0 {
+        // Only the first line of the item may carry the room above it.
+        line.addAttribute(.lead, value: style.space(6), range: NSRange(location: 0, length: 1))
+      }
+      out.append(line)
+    }
+    return out
+  }
+}
+
+/// A link to a thing that is on its way somewhere: its moon and its name.
+@MainActor
+final class ChipAttachment: NSTextAttachment {
+  private let key: String
+
+  init(chip: Span.Chip, style: Style, maxWidth: CGFloat) {
+    let font = style.font(.body)
+    key = "\(chip.title)|\(chip.progress)|\(style.isDark)|\(font.pointSize)|\(Int(maxWidth))"
+    super.init(data: nil, ofType: nil)
+    let picture = ChipAttachment.draw(chip, style: style, maxWidth: maxWidth)
+    image = picture
+    bounds = CGRect(
+      x: 0, y: ((font.capHeight - picture.size.height) / 2).rounded(), width: picture.size.width, height: picture.size.height)
+    accessibilityLabel = chip.title
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  // The streamed text is set anew with each word; an equal chip is the same chip.
+  override func isEqual(_ object: Any?) -> Bool { (object as? ChipAttachment)?.key == key }
+  override var hash: Int { key.hashValue }
+
+  private static func draw(_ chip: Span.Chip, style: Style, maxWidth: CGFloat) -> UIImage {
+    let label = style.font(.body, bold: false).withSize(style.font(.body).pointSize * 0.92)
+    let height = (style.line(.body) - 1).rounded()
+    let moon = (label.pointSize * 0.95).rounded()
+    let side = (height * 0.34).rounded()
+    let gap = (moon * 0.42).rounded()
+    let attributes: [NSAttributedString.Key: Any] = [.font: label, .foregroundColor: style.palette.text]
+    let natural = ceil((chip.title as NSString).size(withAttributes: attributes).width)
+    let textWidth = max(min(natural, maxWidth - side * 2 - moon - gap - 2), 20)
+    let size = CGSize(width: side + moon + gap + textWidth + side, height: height)
+    return UIGraphicsImageRenderer(size: size).image { _ in
+      style.palette.raised.mixed(with: style.palette.accent, style.isDark ? 0.07 : 0.05).setFill()
+      UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: height / 2).fill()
+      MoonImage.make(diameter: moon, progress: chip.progress, style: style)
+        .draw(in: CGRect(x: side - 1, y: (height - moon) / 2, width: moon, height: moon))
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.lineBreakMode = .byTruncatingTail
+      var drawn = attributes
+      drawn[.paragraphStyle] = paragraph
+      (chip.title as NSString).draw(
+        in: CGRect(x: side + moon + gap, y: (height - label.lineHeight) / 2, width: textWidth, height: label.lineHeight),
+        withAttributes: drawn)
+    }
+  }
+}
