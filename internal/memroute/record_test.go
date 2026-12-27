@@ -40,3 +40,19 @@ func TestAnswersFromRaw(t *testing.T) {
 		t.Fatalf("got %+v", a)
 	}
 }
+
+func TestExplainShowsLayerReasonAndSource(t *testing.T) {
+	row, err := Row(Kept{Mode: "shadow", Handle: "h1", Was: Operators, Source: map[string]string{"channel": "gchat"}, At: time.UnixMilli(9)}, FromFact(Fact{Place: open}, sure(), Thresholds{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	if err := Explain(&b, row); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"h1", "shared (example)", "layer:    fact", "audience.organisation", "0.99", "gchat"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q in\n%s", want, b.String())
+		}
+	}
+}

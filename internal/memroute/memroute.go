@@ -30,6 +30,7 @@ const (
 	LayerRule   Layer = "rule"
 	LayerEvent  Layer = "event"
 	LayerFact   Layer = "fact"
+	LayerClaude Layer = "claude"
 	LayerUnsure Layer = "unsure" // nothing did: the narrowest audience
 )
 
@@ -106,6 +107,8 @@ type Decision struct {
 	Unsure bool `json:"unsure,omitempty"`
 	// Probabilities are the answers it was decided on.
 	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+	// Keep is how it is best kept, when the Claude layer said so.
+	Keep *Keep `json:"keep,omitempty"`
 }
 
 // Rule is layer 0: what is settled before any model is asked.

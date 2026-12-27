@@ -91,3 +91,28 @@ func memoryRoutingMeasureCmd() *cobra.Command {
 	cmd.Flags().Uint64Var(&seed, "seed", 7, "which made-up company")
 	return cmd
 }
+
+// memoryWhyCmd is `karmax memory why <id>`: how it was decided who a memory is for.
+func memoryWhyCmd() *cobra.Command {
+	return &cobra.Command{Use: "why <memory or decision id>", Short: "Show who a memory is for, which layer decided it and on what", Args: cobra.ExactArgs(1), SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := openStoreToRead()
+			if err != nil {
+				return err
+			}
+			defer s.Close()
+			rows, err := s.MemoryRoutesOf(args[0])
+			if err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				return fmt.Errorf("no decision is recorded for %q", args[0])
+			}
+			for _, r := range rows {
+				if err := memroute.Explain(cmd.OutOrStdout(), r); err != nil {
+					return err
+				}
+			}
+			return nil
+		}}
+}

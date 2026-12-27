@@ -129,3 +129,29 @@ func (r Report) Print(w io.Writer) {
 		}
 	}
 }
+
+// Explain writes one recorded decision for a person.
+func Explain(w io.Writer, r store.MemoryRouteRow) error {
+	var d Decision
+	if err := json.Unmarshal([]byte(r.Decision), &d); err != nil {
+		return fmt.Errorf("decision %s cannot be read: %w", r.ID, err)
+	}
+	fmt.Fprintf(w, "%s  %s  (%s)\n  memory:   %s\n  for:      %s", r.ID, time.UnixMilli(r.At).Format(time.DateTime), r.Mode, r.Handle, d.Audience)
+	if to := strings.Join(d.Members, ", ") + d.Boundary; to != "" {
+		fmt.Fprintf(w, " (%s)", to)
+	}
+	fmt.Fprintf(w, "\n  kept for: %s\n  layer:    %s\n  reason:   %s\n", r.Was, d.Layer, d.Reason)
+	if d.Suggested {
+		fmt.Fprintln(w, "  suggested for sharing; only a person may do that")
+	}
+	keys := make([]string, 0, len(d.Probabilities))
+	for k := range d.Probabilities {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		fmt.Fprintf(w, "  %-28s %.2f\n", k, d.Probabilities[k])
+	}
+	fmt.Fprintf(w, "  source:   %s\n", r.Source)
+	return nil
+}
