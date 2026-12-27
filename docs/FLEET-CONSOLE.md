@@ -282,6 +282,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/desk/paste` | full | `fleetctl tui` (Sessions) | write a file pasted, dropped or Ctrl+V'd into session `session` (the body, at most 512 MB, named `file`; `kind=tar`: a folder's tar, unpacked) on fleetd's machine, kept 7 days; answers the `path` to type |
 | `GET /v1/desk/file` | full | `fleetctl tui` (Sessions) | the regular file at `path` on fleetd's machine, as a download |
 | `GET /v1/chat/profiles` | tailscale | your own client | the kinds of chat with a fleet agent the caller may start (`FLEET-CHAT-API.md`) |
+| `GET /v1/chat/folders` | tailscale | your own client | the folders `desk.create` lets the caller start a session in, by name |
 | `GET /v1/chat/sessions` | tailscale | your own client | the chat sessions the caller may see. No token opens the chat routes: admin devices and `customize.yaml`'s groups (`FLEET-CHAT-API.md`) |
 | `GET /v1/chat/sessions/{id}` | tailscale | your own client | one chat session |
 | `POST /v1/chat/sessions` | tailscale | your own client | start Claude Code in a folder, with a first message |

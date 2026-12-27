@@ -26,6 +26,7 @@ import (
 // chatFake is a desk with no tmux and no Claude Code behind it.
 type chatFake struct {
 	said      string                            // by Say, last
+	answered  []fleetapi.ChatAnswerPart         // to Answer, last
 	questions map[string]*fleetapi.ChatQuestion // by Claude Code session
 	DeskOps
 	mu         sync.Mutex
@@ -105,7 +106,7 @@ func (f *chatFake) Question(_ context.Context, _, id string) (*fleetapi.ChatQues
 	return f.questions[id], nil
 }
 
-func (f *chatFake) Answer(_ context.Context, name, id string, _ []fleetapi.ChatAnswerPart, may func() error) error {
+func (f *chatFake) Answer(_ context.Context, name, id string, in []fleetapi.ChatAnswerPart, may func() error) error {
 	if err := may(); err != nil {
 		return err
 	}
@@ -115,6 +116,7 @@ func (f *chatFake) Answer(_ context.Context, name, id string, _ []fleetapi.ChatA
 		return desk.ErrNotAsked
 	}
 	f.calls = append(f.calls, "answer "+name)
+	f.answered = in
 	return nil
 }
 

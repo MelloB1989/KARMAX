@@ -117,7 +117,7 @@ var Table = []API{
 	{Name: DeskAnswer, Named: true, About: "answer the questions of the named sessions of the desk, in one's own words too",
 		Routes: []string{"POST " + chatAnsw}, Limits: []string{Sessions, ProjectN}},
 	{Name: DeskCreate, Named: true, About: "start a session of the desk by one of these names: a shell as the group's OS user, or as fleetd's own with as_operator",
-		Routes: []string{"POST " + chats}, Limits: []string{Sessions, Dirs, Models, Open}, Needs: []string{Dirs}},
+		Routes: []string{"GET /v1/chat/folders", "POST " + chats}, Limits: []string{Sessions, Dirs, Models, Open}, Needs: []string{Dirs}},
 	{Name: DeskEnd, Named: true, About: "end the named sessions of the desk",
 		Routes: []string{"DELETE " + chatOne}, Limits: []string{Sessions, ProjectN}},
 	{Name: FleetBoard, About: "the board: each agent, its state and the title, project and repo of its task, never a brief",

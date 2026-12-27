@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
@@ -17,8 +18,9 @@ import (
 // no more of the fleet than that.
 
 func boardRoute(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope), ops Ops) {
+	plans := &boardPlans{ops: ops}
 	route("GET "+fleetapi.PathBoard, func(http.ResponseWriter, *http.Request) (any, error) {
-		return board(ops, []allow.Rule{{API: allow.FleetBoard}}, time.Now())
+		return board(ops, plans, []allow.Rule{{API: allow.FleetBoard}}, time.Now())
 	}, fullOnly...)
 }
 
@@ -27,12 +29,59 @@ func (m members) board(_ http.ResponseWriter, _ *http.Request, c *Caller) (any, 
 	for _, r := range c.rules(allow.FleetBoard) {
 		rules = append(rules, r.Rule)
 	}
-	return board(m.ops, rules, time.Now())
+	return board(m.ops, m.plans, rules, time.Now())
+}
+
+// boardEvery is how long the board shows the plans as they were read.
+const boardEvery = 15 * time.Second
+
+// boardPlans are the plan tasks that agents have, by the task's id.
+type boardPlans struct {
+	ops Ops
+
+	mu  sync.Mutex
+	at  time.Time
+	was map[string]boardPlan
+}
+
+type boardPlan struct{ project, title string }
+
+// now reads the plans at most once in boardEvery. A project that cannot be
+// read is left out, and its tasks are shown as ones of no project.
+func (b *boardPlans) now() (map[string]boardPlan, error) {
+	p, err := opsAs[ProjectOps](b.ops)
+	if err != nil {
+		return nil, nil // a fleet may have no projects
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.was != nil && time.Since(b.at) < boardEvery {
+		return b.was, nil
+	}
+	l, err := p.ProjectList(false)
+	if err != nil {
+		return nil, err
+	}
+	plans := map[string]boardPlan{}
+	for _, x := range l {
+		d, err := p.ProjectDetail(x.ID)
+		if err != nil {
+			chatLog("board: project %s: %v", x.ID, err)
+			continue
+		}
+		for _, t := range d.Tasks {
+			if t.Task != "" {
+				plans[t.Task] = boardPlan{x.ID, t.Title}
+			}
+		}
+	}
+	b.at, b.was = time.Now(), plans
+	return plans, nil
 }
 
 // board is the rows that rules show. A task outside an entry's projects: is
 // not on it: its agent only works.
-func board(ops Ops, rules []allow.Rule, now time.Time) (fleetapi.Board, error) {
+func board(ops Ops, read *boardPlans, rules []allow.Rule, now time.Time) (fleetapi.Board, error) {
 	out := fleetapi.Board{Agents: []fleetapi.BoardRow{}}
 	open, err := ops.Tasks(true, "", "", 0)
 	if err != nil {
@@ -42,24 +91,9 @@ func board(ops Ops, rules []allow.Rule, now time.Time) (fleetapi.Board, error) {
 	for _, t := range open {
 		tasks[t.ID] = t
 	}
-	type plan struct{ project, title string }
-	plans := map[string]plan{}
-	if p, err := opsAs[ProjectOps](ops); err == nil { // a fleet may have no projects
-		l, err := p.ProjectList(false)
-		if err != nil {
-			return out, err
-		}
-		for _, x := range l {
-			d, err := p.ProjectDetail(x.ID)
-			if err != nil {
-				return out, err
-			}
-			for _, t := range d.Tasks {
-				if t.Task != "" {
-					plans[t.Task] = plan{x.ID, t.Title}
-				}
-			}
-		}
+	plans, err := read.now()
+	if err != nil {
+		return out, err
 	}
 	for _, row := range ops.Status(now) {
 		base := identity.Base(row.Agent)

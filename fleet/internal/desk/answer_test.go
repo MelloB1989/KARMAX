@@ -7,9 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,7 +186,7 @@ func TestFakeAsk(t *testing.T) {
 	if err := json.Unmarshal(b, &q); err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeAsk{q: q, sel: make([]int, len(q.Questions)), text: make([]string, len(q.Questions)), ticked: map[[2]int]bool{}}
+	f := &fakeAsk{garble: os.Getenv("FAKE_ASK_MODE") == "garble", q: q, sel: make([]int, len(q.Questions)), text: make([]string, len(q.Questions)), ticked: map[[2]int]bool{}}
 	for i := range f.sel {
 		f.sel[i] = -1
 	}
@@ -238,6 +242,7 @@ func TestFakeAsk(t *testing.T) {
 }
 
 type fakeAsk struct {
+	garble  bool // draws words otherwise than they were pasted
 	q       fleetapi.ChatQuestion
 	at, cur int
 	sel     []int // of a pick-one question; len(options) is one's own words
@@ -301,6 +306,9 @@ func (f *fakeAsk) draw() {
 				text, about = p.Options[i].Label, p.Options[i].About
 			} else if f.text[f.at] != "" {
 				text = f.text[f.at]
+				if f.garble {
+					text = "?" + text
+				}
 			}
 			if p.Multi {
 				box = "[ ] "
@@ -480,8 +488,260 @@ func TestCreateExactly(t *testing.T) {
 	if _, err := d.Create(context.Background(), c); !errors.Is(err, ErrTaken) {
 		t.Errorf("taken: %v", err)
 	}
-	c.Name = "job.2"
-	if _, err := d.Create(context.Background(), c); !errors.Is(err, ErrInvalid) {
-		t.Errorf("a name tmux does not take: %v", err)
+	for _, name := range []string{"job.2", "   ", "", "job--2", "-job", "job-2\n", strings.Repeat("a", 41)} {
+		c.Name = name
+		if s, err := d.Create(context.Background(), c); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%q: %q %v", name, s.Name, err)
+		}
+	}
+}
+
+func resize(t *testing.T, d *testDesk, s string, w, h int) {
+	t.Helper()
+	if _, err := d.Manager.tmux(context.Background(), "resize-window", "-t", "="+s+":", "-x", strconv.Itoa(w), "-y", strconv.Itoa(h)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+}
+
+// One's own words of every kind land, or are refused with the dialog as it was.
+func TestAnswerInOnesOwnWords(t *testing.T) {
+	t.Parallel()
+	refused := map[string]bool{"2000 bytes small": true, "wide small": true}
+	sem := make(chan struct{}, 4)
+	for name, text := range map[string]string{
+		"2000 bytes":    strings.TrimSpace(strings.Repeat("word ", 400)),
+		"wide":          strings.Repeat("日本語", 200),
+		"30 lines":      strings.TrimSpace(strings.Repeat("line\n", 30)),
+		"numbered list": "do this:\n1. one\n2. two\n3. three\n4. four\n5. five",
+		"numbers wrap":  strings.Repeat("word ", 13) + "4. four " + strings.Repeat("word ", 12) + "5. five",
+		"emoji":         "I ❤️ it ✔️ 👨‍👩‍👧",
+		"invisible":     "a\u200bb\ufeffc\u00add\u202ee\u202cf",
+		"marks":         "cafe\u0301 हिन्दी తెలుగు مرحبا",
+		"cursor":        "❯ 1. Yes",
+		"rule":          "────────────────",
+		"footer":        "↑/↓ to navigate · esc to cancel",
+	} {
+		for _, size := range []string{"", " small"} {
+			t.Run(name+size, func(t *testing.T) {
+				t.Parallel()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				d := askDesk(t, ask("t1", colour), "")
+				s := asking(t, d)
+				if size != "" {
+					resize(t, d, s, 80, 24)
+				}
+				err := d.Answer(context.Background(), s, "t1", []fleetapi.ChatAnswerPart{{Text: text}}, nil)
+				if !refused[name+size] {
+					if err != nil {
+						screen, _ := d.screen(context.Background(), s)
+						t.Fatalf("%v\n%s", err, screen)
+					}
+					return
+				}
+				if !errors.Is(err, ErrNotTaking) {
+					t.Fatalf("too long for its window: %v", err)
+				}
+				if screen, _ := d.screen(context.Background(), s); !strings.Contains(screen, "3. "+askOther) {
+					t.Errorf("not as it was:\n%s", screen)
+				}
+				if err := d.Answer(context.Background(), s, "t1", []fleetapi.ChatAnswerPart{{Choices: []string{"Red"}}}, nil); err != nil {
+					t.Errorf("a choice after it: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// Words that end like the dialog itself, below a list of boxes.
+func TestAnswerWordsLikeTheDialogs(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"first\nSubmit\nlast", "x\nNext", "[ ] a\n[✔] b", "1. a\n2. b\n3. c\n4. d\n5. e"} {
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			d := askDesk(t, ask("t1", toppings), "")
+			if err := d.Answer(context.Background(), asking(t, d), "t1", []fleetapi.ChatAnswerPart{{Text: text}}, nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	// Own words that Claude Code wrapped onto lines that read like rows and the end.
+	from := rule + "\n  Ask · Toppings\n\n  Which toppings go on it?\n    1. [ ] Cheese\n           soft\n    2. [ ] Olives\n           salty\n    3. [ ] Basil\n           green\n" +
+		"  ❯ 4. [✔] one\n           5. five\n           Submit\n           more\n       Submit\n\n  ↑/↓ to navigate · enter to confirm · esc to cancel"
+	v, err := readAsk(from, ask("t1", toppings))
+	if err != nil || len(v.rows) != 4 || v.cursor != 3 || v.rows[3].text != "one5.fiveSubmitmore" {
+		t.Errorf("%+v %v", v, err)
+	}
+}
+
+// An answer that fails on its way takes its ticks and words back.
+func TestAFailedAnswerIsTakenBack(t *testing.T) {
+	t.Parallel()
+	d := askDesk(t, ask("t1", toppings, colour), "garble")
+	s := asking(t, d)
+	if _, err := d.Manager.tmux(context.Background(), "send-keys", "-t", "="+s+":", "Down", "Space"); err != nil { // somebody ticked Olives
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	err := d.Answer(context.Background(), s, "t1", []fleetapi.ChatAnswerPart{{Choices: []string{"Cheese", "Basil"}}, {Text: "teal"}}, nil)
+	if !errors.Is(err, ErrNotTaking) {
+		t.Fatalf("%v", err)
+	}
+	screen, _ := d.screen(context.Background(), s)
+	v, err := readAsk(fromRule(screen), ask("t1", toppings, colour))
+	if err != nil || v.at != 0 || v.rows[0].checked || !v.rows[1].checked || v.rows[2].checked {
+		t.Errorf("%+v %v\n%s", v, err, screen)
+	}
+	if _, err := d.Manager.tmux(context.Background(), "send-keys", "-t", "="+s+":", "Right"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "no words on the second", func() bool {
+		screen, _ := d.screen(context.Background(), s)
+		return strings.Contains(screen, "3. "+askOther)
+	})
+}
+
+// Two questions that read alike cannot be told apart: refused at once, and nobody waits.
+func TestTwinQuestions(t *testing.T) {
+	t.Parallel()
+	d := askDesk(t, ask("t1", colour, colour), "")
+	s, at := asking(t, d), time.Now()
+	err := d.Answer(context.Background(), s, "t1", []fleetapi.ChatAnswerPart{{Choices: []string{"Red"}}, {Choices: []string{"Blue"}}}, nil)
+	if !errors.Is(err, ErrNotTaking) || time.Since(at) > 5*time.Second {
+		t.Errorf("%v after %v", err, time.Since(at))
+	}
+}
+
+func TestOneOfManyAnswers(t *testing.T) {
+	t.Parallel()
+	d := askDesk(t, ask("t1", colour, toppings), "")
+	s := asking(t, d)
+	var wg sync.WaitGroup
+	var won atomic.Int32
+	for n := range 6 {
+		wg.Go(func() {
+			err := d.Answer(context.Background(), s, "t1", []fleetapi.ChatAnswerPart{{Choices: []string{[]string{"Red", "Blue"}[n%2]}}, {Choices: []string{[]string{"Cheese", "Olives", "Basil"}[n%3]}}}, nil)
+			if err == nil {
+				won.Add(1)
+			} else if !errors.Is(err, ErrNotAsked) {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if won.Load() != 1 {
+		t.Errorf("%d answers landed", won.Load())
+	}
+}
+
+// draftDesk has a session whose input box holds draft, as it is drawn, and logs its keys.
+func draftDesk(t *testing.T, draft string) (d *testDesk, name, got string) {
+	t.Helper()
+	d, got = newTestDesk(t), filepath.Join(t.TempDir(), "typed")
+	cdir := filepath.Join(d.home, ".claude")
+	testexec.WriteScript(t, d.Claude, `#!/bin/sh
+id=$2
+stty raw -echo
+printf '\033[?2004h\033[H\033[2J`+rule+`\r\n❯ '
+printf '`+draft+`'
+printf '\033[0m\r\n`+rule+`\r\n'
+mkdir -p '`+cdir+`/sessions'
+printf '{"pid":%d,"sessionId":"%s","status":"idle","name":"x"}\n' $$ "$id" > '`+cdir+`/sessions/'$$.json
+cat > '`+got+`'
+`)
+	s := d.create(fleetapi.DeskCreate{Name: "lead-shop", Dir: "~/code"})
+	eventually(t, "its box", func() bool {
+		screen, _ := d.screen(context.Background(), s.Name)
+		starting, err := d.takes(context.Background(), s.Name)
+		return strings.Count(screen, "──") > 1 && !starting && err == nil
+	})
+	return d, s.Name, got
+}
+
+// What somebody has half typed is not sent with a message, nor added to.
+func TestSayLeavesADraftAlone(t *testing.T) {
+	t.Parallel()
+	for _, draft := range []string{"delete the old backups, but first", "x", `\033[7md\033[0melete`, `one\r\n  \033[2mdim\033[0m two`, "[Pasted text #1 +20 lines]"} {
+		t.Run(draft, func(t *testing.T) {
+			t.Parallel()
+			d, s, got := draftDesk(t, draft)
+			err := d.Say(context.Background(), s, "[ram@example.com] hello", nil)
+			if !errors.Is(err, ErrNotTaking) || !strings.Contains(err.Error(), "somebody is typing there") {
+				t.Errorf("%v", err)
+			}
+			time.Sleep(200 * time.Millisecond)
+			if keys := typed(got); keys != "" {
+				t.Errorf("keys %q", keys)
+			}
+		})
+	}
+}
+
+// Claude Code's own suggestion stands in the box dim, its first letter under the cursor.
+func TestSayOverASuggestion(t *testing.T) {
+	t.Parallel()
+	d, s, got := draftDesk(t, `\033[7mr\033[0;2mun the tests`)
+	_ = d.Say(context.Background(), s, "hello", nil) // this box never changes, so it cannot be seen to be sent
+	if keys := typed(got); !strings.Contains(keys, "\x1b[200~hello \x1b[201~") {
+		t.Errorf("keys %q", keys)
+	}
+}
+
+func TestUndim(t *testing.T) {
+	t.Parallel()
+	screen, l := undim("\x1b[38;5;2;7mA\x1b[0m b  \n❯\u00a0\x1b[7mr\x1b[0;2mun\x1b[0m\n\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\\n\x1b[48;2;1;2;3m \x1b[22m\n\n")
+	if screen != "A b\n❯\u00a0run\nlink" || len(l) != 3 || l[0] != (dimLine{typed: true}) || l[1] != (dimLine{dim: true}) || l[2] != (dimLine{typed: true}) {
+		t.Errorf("%q %+v", screen, l)
+	}
+}
+
+// Every user of the host may read a command line: no words of a question, an answer, a message or a screen are in one.
+func TestNoWordsInACommandLine(t *testing.T) {
+	t.Parallel()
+	d := askDesk(t, ask("t1", colour), "")
+	s := asking(t, d)
+	real, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, slow := filepath.Join(t.TempDir(), "argv"), filepath.Join(t.TempDir(), "tmux")
+	// While tmux runs, its parent is the script that was given the screen.
+	testexec.WriteScript(t, slow, "#!/bin/sh\ncat /proc/$PPID/cmdline /proc/$$/cmdline >> '"+log+"'\nexec "+real+" \"$@\"\n")
+	d.Tmux = slow
+	if err := d.Answer(context.Background(), s, "t1", []fleetapi.ChatAnswerPart{{Text: "SECRETWORDS"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	b := typed(log)
+	if !strings.Contains(b, "want=$(cat)") {
+		t.Errorf("the script was not seen: %.300q", b)
+	}
+	for _, w := range []string{"SECRETWORDS", "Which colour"} {
+		if strings.Contains(b, w) {
+			t.Errorf("%q is in a command line", w)
+		}
+	}
+	x, name, _ := draftDesk(t, `\033[2mSUGGESTED`)
+	log = filepath.Join(t.TempDir(), "argv")
+	testexec.WriteScript(t, slow, "#!/bin/sh\ncat /proc/$PPID/cmdline /proc/$$/cmdline >> '"+log+"'\nexec "+real+" \"$@\"\n")
+	x.Tmux = slow
+	_ = x.Say(context.Background(), name, "SECRETWORDS", nil)
+	if b := typed(log); !strings.Contains(b, "want=$(cat)") || strings.Contains(b, "SECRETWORDS") || strings.Contains(b, "SUGGESTED") {
+		t.Errorf("a message: %.400q", b)
+	}
+}
+
+// No recorded screen of another kind passes for a question's dialog.
+func TestReadAskOnOtherScreens(t *testing.T) {
+	t.Parallel()
+	l, err := filepath.Glob("../reconcile/testdata/screens/*.txt")
+	if err != nil || len(l) == 0 {
+		t.Fatal(l, err)
+	}
+	for _, p := range l {
+		b, _ := os.ReadFile(p)
+		if _, err := readAsk(fromRule(string(b)), ask("t1", colour, toppings)); err == nil {
+			t.Errorf("%s is taken for the question", filepath.Base(p))
+		}
 	}
 }

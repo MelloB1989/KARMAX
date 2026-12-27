@@ -331,6 +331,9 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	handle("GET "+fleetapi.PathChatProfiles, func(http.ResponseWriter, *http.Request, chatRights) (any, error) {
 		return nil, notFound{errors.New("this fleet has no chat with agents")}
 	})
+	handle("GET "+fleetapi.PathChatFolders, func(_ http.ResponseWriter, _ *http.Request, c chatRights) (any, error) {
+		return c.folders()
+	})
 	handle("GET "+fleetapi.PathChat, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		if !c.lists() {
 			return nil, c.refuse(custom.ChatView)
@@ -352,7 +355,8 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		return chatView(s), nil
+		q, err := chatQuestion(r.Context(), d, s)
+		return fleetapi.ChatSessionOne{ChatSession: chatView(s), Question: q}, err
 	})
 	handle("POST "+fleetapi.PathChat, func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		if !c.has(custom.ChatCreate) && !c.given(allow.DeskCreate) { // before anything is read
@@ -373,10 +377,10 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := chatText(in.Text); err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(in.Dir) == "" {
+		if strings.TrimSpace(in.Dir) == "" && in.Folder == "" {
 			return nil, badRequest{errors.New("dir is required, the folder Claude Code starts in; or profile, for a chat with a fleet agent")}
 		}
-		if in.Name != "" {
+		if (in.Name != "" || in.Folder != "") && (c.admin || c.given(allow.DeskCreate)) { // to anybody else it says nothing
 			return deskStart(r, d, in)
 		}
 		command := chatCommand
@@ -532,7 +536,11 @@ func chatText(text string) error {
 
 // isChat is a session of Claude Code's: the desk has shells and others too.
 func isChat(s fleetapi.DeskSession) bool {
-	return s.Owner != "" || s.Claude != "" || s.Command == "claude" || strings.HasPrefix(s.Command, "claude ")
+	if s.Owner != "" || s.Command == "claude" || strings.HasPrefix(s.Command, "claude ") {
+		return true
+	}
+	// In a shell only while Claude Code has its terminal: Claude stays set after it has gone.
+	return s.Claude != "" && s.Running && (s.Run == "" || s.Run == "claude")
 }
 
 // chatFind is the session a request names, when the caller may do a to it.

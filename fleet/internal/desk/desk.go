@@ -406,7 +406,7 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 		return fleetapi.DeskSession{}, err
 	}
 	name := c.Name
-	if strings.TrimSpace(name) == "" {
+	if strings.TrimSpace(name) == "" && !c.Exact {
 		name = filepath.Base(dir)
 	}
 	switch clean := cleanName(name); {

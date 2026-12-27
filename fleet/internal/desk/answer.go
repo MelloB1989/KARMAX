@@ -2,6 +2,7 @@ package desk
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/clipperhouse/displaywidth"
+
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
@@ -24,12 +27,13 @@ import (
 var ErrNotAsked = errors.New("this question is not open any more")
 
 const (
-	askTail   = 1 << 20 // of a transcript's end, where an open question is
-	askText   = 2000    // bytes of one's own words in an answer
-	askSteps  = 200     // keys for one dialog, at most
-	askLooks  = 40      // looks at the screen after a key, askEvery apart
+	askTail   = 1 << 20                       // of a transcript's end, where an open question is
+	askText   = fleetapi.ChatAnswerText + 300 // bytes of one's own words, with who says them
+	askSteps  = 200                           // keys for one dialog, at most
+	askLooks  = 40                            // looks at the screen after a key, askEvery apart
 	askEvery  = 50 * time.Millisecond
 	askAct    = time.Minute
+	askUndo   = 15 * time.Second // to take a failed answer back out of its dialog
 	askResult = 10 * time.Second // for the answer to be in the transcript
 	askOther  = "Type something else"
 )
@@ -171,7 +175,7 @@ func (m *Manager) Question(ctx context.Context, user, id string) (*fleetapi.Chat
 	return q, nil
 }
 
-// checkAnswers is the answers as they are typed, or why they fit q's questions not.
+// checkAnswers is the answers as they are typed (on one line each), or why they fit q's questions not.
 func checkAnswers(q fleetapi.ChatQuestion, in []fleetapi.ChatAnswerPart) ([]fleetapi.ChatAnswerPart, error) {
 	if len(in) != len(q.Questions) {
 		return nil, invalidf("%d answers to %d questions: want one each, in their order", len(in), len(q.Questions))
@@ -190,9 +194,10 @@ func checkAnswers(q fleetapi.ChatQuestion, in []fleetapi.ChatAnswerPart) ([]flee
 		if len(a.Text) > askText {
 			return nil, invalidf("question %d: text of %d bytes, the most is %d", i+1, len(a.Text), askText)
 		}
-		text := strings.NewReplacer("\r\n", "\n", "\r", "\n", "\t", "    ").Replace(strings.ToValidUTF8(a.Text, ""))
+		// A line break would let words begin a line of the dialog, as its options do.
+		text := strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ", "\u2028", " ", "\u2029", " ").Replace(strings.ToValidUTF8(a.Text, ""))
 		a.Text = strings.TrimSpace(strings.Map(func(r rune) rune {
-			if r != '\n' && unicode.IsControl(r) {
+			if unicode.IsControl(r) {
 				return -1
 			}
 			return r
@@ -255,6 +260,9 @@ func (m *Manager) Answer(ctx context.Context, name, id string, in []fleetapi.Cha
 	if err != nil {
 		return err
 	}
+	if err := m.askFits(ctx, name, *q, answers); err != nil {
+		return err
+	}
 	if may != nil {
 		if err := may(); err != nil {
 			return err
@@ -263,28 +271,16 @@ func (m *Manager) Answer(ctx context.Context, name, id string, in []fleetapi.Cha
 	// One act, as in Say: half an answer would stand in the dialog.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), askAct)
 	defer cancel()
-	d := dialog{q: *q, answers: answers}
-	for step := 0; ; step++ {
-		if step == askSteps {
-			return fmt.Errorf("%w: its dialog does not come to an end", ErrNotTaking)
+	d := &dialog{q: *q, answers: answers, was: map[int]askView{}}
+	if err := m.askType(ctx, name, d.next); err != nil {
+		if len(d.was) > 0 { // what it did so far is taken back, as long as the dialog is there and only holds that
+			back, cancel := context.WithTimeout(context.WithoutCancel(ctx), askUndo)
+			defer cancel()
+			if err := m.askType(back, name, d.back); err != nil {
+				m.logf("%s: a failed answer stands half in its dialog: %v", name, err)
+			}
 		}
-		_, from, err := m.askScreen(ctx, name, d.q)
-		if err != nil {
-			return err
-		}
-		k, err := d.next(from)
-		if err != nil {
-			return err
-		}
-		if err := m.askPress(ctx, name, from, k); err != nil {
-			return err
-		}
-		if k.last {
-			break
-		}
-		if err := m.askMoved(ctx, name, from); err != nil {
-			return err
-		}
+		return err
 	}
 	m.touch()
 	for deadline := time.Now().Add(askResult); ; {
@@ -311,6 +307,102 @@ func (m *Manager) Answer(ctx context.Context, name, id string, in []fleetapi.Cha
 	}
 }
 
+// askType presses the keys that next gives for the screen, until the last.
+func (m *Manager) askType(ctx context.Context, name string, next func(from string) (askKey, error)) error {
+	for range askSteps {
+		screen, err := m.screen(ctx, name)
+		if err != nil {
+			return err
+		}
+		from := fromRule(screen)
+		k, err := next(from)
+		if err != nil {
+			return err
+		}
+		if k.key != "" || k.paste != "" {
+			if err := m.askPress(ctx, name, from, k); err != nil {
+				return err
+			}
+		}
+		if k.last {
+			return nil
+		}
+		if err := m.askMoved(ctx, name, from); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: its dialog does not come to an end", ErrNotTaking)
+}
+
+// askFits says whether q's dialog, with the answers in it, can be told apart
+// and is whole on session name's screen: Claude Code scrolls a taller one.
+func (m *Manager) askFits(ctx context.Context, name string, q fleetapi.ChatQuestion, answers []fleetapi.ChatAnswerPart) error {
+	for i, p := range q.Questions {
+		if slices.ContainsFunc(q.Questions[:i], func(o fleetapi.ChatQuestionPart) bool { return loose(o.Text) == loose(p.Text) }) {
+			return fmt.Errorf("%w: two of its questions read alike, to be answered at its terminal", ErrNotTaking)
+		}
+	}
+	out, err := m.tmux(ctx, "display-message", "-p", "-t", "="+name+":", "#{pane_width} #{pane_height}")
+	if err != nil {
+		return fmt.Errorf("tmux: %w", err)
+	}
+	var w, h int
+	if _, err := fmt.Sscan(string(out), &w, &h); err != nil {
+		return fmt.Errorf("tmux: a window of %q: %w", out, err)
+	}
+	if need := askHeight(q, answers, w); need >= h {
+		return fmt.Errorf("%w: its dialog with this answer takes %d lines, and its window has %d: answer in fewer words, or make it larger", ErrNotTaking, need, h)
+	}
+	return nil
+}
+
+// askHeight is how many lines the tallest page of a dialog takes in a window w wide, about, and rather too many.
+func askHeight(q fleetapi.ChatQuestion, answers []fleetapi.ChatAnswerPart, w int) (most int) {
+	const around = 7 // the rule, the tabs, the last line, and blank ones
+	review := around + 2
+	for i, p := range q.Questions {
+		n := around + wrapped(p.Text, w-6) + wrapped(cmp.Or(answers[i].Text, askOther), w-13)
+		for _, o := range p.Options {
+			n += wrapped(o.Label, w-13)
+			if o.About != "" {
+				n += wrapped(o.About, w-13)
+			}
+		}
+		most = max(most, n)
+		review += wrapped(wanted(p, answers[i]), w-displaywidth.String(p.Header)-20)
+	}
+	if len(q.Questions) > 1 {
+		most = max(most, review)
+	}
+	return most
+}
+
+// wrapped is how many lines of w columns text takes, broken between words; a longer word is broken anywhere.
+func wrapped(text string, w int) int {
+	w = max(w, 10)
+	n := 0
+	for line := range strings.Lines(text) {
+		n++
+		at := 0
+		for _, f := range strings.Fields(line) {
+			l := displaywidth.String(f)
+			switch {
+			case at == 0:
+			case at+1+l <= w:
+				at += 1 + l
+				continue
+			default:
+				n++
+			}
+			for ; l > w; l -= w - 1 { // a wide character may not fit the last column
+				n++
+			}
+			at = l
+		}
+	}
+	return max(n, 1)
+}
+
 // asks is session name's record when its Claude Code has the terminal and waits for an answer.
 func (m *Manager) asks(ctx context.Context, name string) (record, error) {
 	m.readFiles(ctx, name)
@@ -330,17 +422,6 @@ func (m *Manager) asks(ctx context.Context, name string) (record, error) {
 	return m.st.Sessions[i], nil
 }
 
-// askScreen is the dialog on session name's screen, and the screen from its rule on.
-func (m *Manager) askScreen(ctx context.Context, name string, q fleetapi.ChatQuestion) (askView, string, error) {
-	screen, err := m.screen(ctx, name)
-	if err != nil {
-		return askView{}, "", err
-	}
-	from := fromRule(screen)
-	v, err := readAsk(from, q)
-	return v, from, err
-}
-
 // askMoved waits until the screen is another than from.
 func (m *Manager) askMoved(ctx context.Context, name, from string) error {
 	for range askLooks {
@@ -358,9 +439,9 @@ func (m *Manager) askMoved(ctx context.Context, name, from string) error {
 	return fmt.Errorf("%w: its dialog does not take the keys", ErrNotTaking)
 }
 
-// askScript presses key $3 in pane $2, or pastes tmux buffer $4 there, only if
-// its screen still ends in $1; else it prints "moved". From $5 on it is tmux.
-const askScript = `want=$1; pane=$2; key=$3; buf=$4; shift 4
+// askScript presses key $2 in pane $1, or pastes tmux buffer $3 there, only if
+// its screen still ends in what is on stdin; else it prints "moved". From $4 on it is tmux.
+const askScript = `want=$(cat); pane=$1; key=$2; buf=$3; shift 3
 now=$("$@" capture-pane -p -t "$pane") || exit 1
 case "$now" in "$want"|*"
 $want") ;; *) echo moved; exit 0 ;; esac
@@ -376,7 +457,7 @@ func (m *Manager) askPress(ctx context.Context, name, from string, k askKey) err
 			return err
 		}
 	}
-	out, err := m.run(ctx, append([]string{"/bin/sh", "-c", askScript, "sh", from, "=" + name + ":", k.key, buf, m.Tmux}, m.tmuxArgs()...))
+	out, err := m.runIn(ctx, from, append([]string{"/bin/sh", "-c", askScript, "sh", "=" + name + ":", k.key, buf, m.Tmux}, m.tmuxArgs()...))
 	if err == nil && strings.TrimSpace(string(out)) != "moved" {
 		return nil
 	}
@@ -427,6 +508,17 @@ func squeeze(s string) string {
 	}, s)
 }
 
+// loose is s without what a terminal may draw otherwise than it was written:
+// white space, marks that join the character before, and invisible ones.
+func loose(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.In(r, unicode.Cf, unicode.M) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // readAsk reads q's dialog off a screen that begins at the dialog's rule. Any
 // other dialog, or one that the screen does not hold whole, is ErrNotTaking.
 func readAsk(from string, q fleetapi.ChatQuestion) (v askView, err error) {
@@ -458,14 +550,25 @@ func readAsk(from string, q fleetapi.ChatQuestion) (v askView, err error) {
 	var head strings.Builder
 	v.cursor = -1
 	boxes, end := 0, false
-	for _, l := range lines[2 : len(lines)-1] {
-		if g := askEndLine.FindStringSubmatch(l); g != nil && len(v.rows) > 0 && boxes == len(v.rows) {
+	// The last row is one's own words, and they may read like anything: no row
+	// begins after it, and Next or Submit is the last line only.
+	body, most := lines[2:len(lines)-1], 2
+	for len(body) > 0 && strings.TrimSpace(body[len(body)-1]) == "" {
+		body = body[:len(body)-1]
+	}
+	for i, l := range body {
+		if g := askEndLine.FindStringSubmatch(l); g != nil && i == len(body)-1 && len(v.rows) == most && boxes == most {
 			if end = true; g[1] != "" {
 				v.cursor = len(v.rows)
 			}
 			continue
 		}
-		if g := askRowLine.FindStringSubmatch(l); g != nil && !end && g[2] == strconv.Itoa(len(v.rows)+1) {
+		if len(v.rows) == 0 {
+			if i := slices.IndexFunc(q.Questions, func(p fleetapi.ChatQuestionPart) bool { return loose(p.Text) == loose(head.String()) }); i >= 0 {
+				most = len(q.Questions[i].Options) + 1
+			}
+		}
+		if g := askRowLine.FindStringSubmatch(l); g != nil && len(v.rows) < most && g[2] == strconv.Itoa(len(v.rows)+1) {
 			if g[1] != "" {
 				v.cursor = len(v.rows)
 			}
@@ -476,8 +579,6 @@ func readAsk(from string, q fleetapi.ChatQuestion) (v askView, err error) {
 			continue
 		}
 		switch {
-		case end && strings.TrimSpace(l) != "":
-			return v, other
 		case len(v.rows) == 0:
 			head.WriteString(squeeze(strings.TrimPrefix(strings.TrimSpace(l), "│")))
 		default:
@@ -488,11 +589,11 @@ func readAsk(from string, q fleetapi.ChatQuestion) (v askView, err error) {
 		return v, other
 	}
 	v.at = slices.IndexFunc(q.Questions, func(p fleetapi.ChatQuestionPart) bool {
-		if head.String() != squeeze(p.Text) || len(v.rows) != len(p.Options)+1 || p.Multi != end || p.Multi != (boxes == len(v.rows)) || !p.Multi && boxes > 0 {
+		if loose(head.String()) != loose(p.Text) || len(v.rows) != len(p.Options)+1 || p.Multi != end || p.Multi != (boxes == len(v.rows)) || !p.Multi && boxes > 0 {
 			return false
 		}
 		for i, o := range p.Options {
-			if v.rows[i].text != squeeze(o.Label+o.About) {
+			if loose(v.rows[i].text) != loose(o.Label+o.About) {
 				return false
 			}
 		}
@@ -519,7 +620,9 @@ type dialog struct {
 	q       fleetapi.ChatQuestion
 	answers []fleetapi.ChatAnswerPart
 	at      int
-	typed   bool // the words for question at were pasted
+	typed   bool            // the words for question at were pasted
+	garbled bool            // the last ones do not read as they were pasted
+	was     map[int]askView // each question as it was before, until it is that again (back)
 }
 
 // next is the key that brings the dialog on the screen nearer to the answers.
@@ -550,12 +653,15 @@ func (d *dialog) next(from string) (askKey, error) {
 		}
 		var all strings.Builder
 		for i, p := range d.q.Questions {
-			all.WriteString(squeeze(p.Header + ":" + wanted(p, d.answers[i])))
+			all.WriteString(loose(p.Header + ":" + wanted(p, d.answers[i])))
 		}
-		if !strings.HasPrefix(squeeze(afterTabs(from)), all.String()+"❯1.") {
+		if !strings.HasPrefix(loose(afterTabs(from)), all.String()+"❯1.") {
 			return askKey{}, fmt.Errorf("%w: its dialog holds other answers", ErrNotTaking)
 		}
 		return askKey{key: "Enter", last: true}, nil
+	}
+	if _, ok := d.was[v.at]; !ok {
+		d.was[v.at] = v
 	}
 	p, a := d.q.Questions[v.at], d.answers[v.at]
 	own := len(p.Options)
@@ -583,11 +689,12 @@ func (d *dialog) next(from string) (askKey, error) {
 	empty := row.text == squeeze(askOther)
 	switch {
 	case a.Text == "" && empty && !row.checked:
-	case a.Text != "" && d.typed && row.text == squeeze(a.Text):
+	case a.Text != "" && d.typed && loose(row.text) == loose(a.Text):
 	case v.cursor != own:
 		return to(own), nil
 	case !empty:
 		if d.typed {
+			d.garbled = true
 			return askKey{}, fmt.Errorf("%w: its dialog does not show the words as they were typed", ErrNotTaking)
 		}
 		return askKey{key: "C-u"}, nil
@@ -601,6 +708,54 @@ func (d *dialog) next(from string) (askKey, error) {
 		return to(own + 1), nil
 	}
 	return done(), nil
+}
+
+// back is the key that brings the dialog nearer to what it was before the
+// answer: the boxes ticked as they were, and none of its words. An option
+// chosen on an earlier page stays marked: Claude Code has no key against that,
+// and nothing is sent. Words that are not the answer's are left alone.
+func (d *dialog) back(from string) (askKey, error) {
+	v, err := readAsk(from, d.q)
+	if err != nil {
+		return askKey{}, err
+	}
+	to := -1
+	for i := range d.was {
+		to = max(to, i)
+	}
+	if to < 0 {
+		return askKey{last: true}, nil
+	}
+	if v.at != to {
+		if v.at < len(d.q.Questions) && v.cursor >= len(d.q.Questions[v.at].Options) {
+			return askKey{key: "Up"}, nil
+		}
+		if v.at > to {
+			return askKey{key: "Left"}, nil
+		}
+		return askKey{key: "Right"}, nil
+	}
+	own := len(d.q.Questions[to].Options)
+	move := func(row int, key string) (askKey, error) {
+		switch {
+		case v.cursor < row:
+			key = "Down"
+		case v.cursor > row:
+			key = "Up"
+		}
+		return askKey{key: key}, nil
+	}
+	for i, r := range d.was[to].rows[:own] {
+		if v.rows[i].checked != r.checked {
+			return move(i, "Space")
+		}
+	}
+	text, words := loose(v.rows[own].text), loose(d.answers[to].Text)
+	if text != loose(askOther) && words != "" && (strings.HasPrefix(words, text) || d.garbled && to == d.at) {
+		return move(own, "C-u")
+	}
+	delete(d.was, to)
+	return d.back(from)
 }
 
 // afterTabs is a dialog below its first line.

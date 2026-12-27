@@ -184,6 +184,9 @@ func (f *Fleet) briefLead(ctx context.Context, p ledger.Project) error {
 	key := ""
 	for _, s := range l.Sessions {
 		if s.Name == p.Lead {
+			if s.Owner != "" { // the chat API started it, for a member of a group
+				return fmt.Errorf("desk session %s is %s's: not this project's lead", p.Lead, s.Owner)
+			}
 			key = fmt.Sprintf("%s %d\n", s.Name, s.Created.UnixNano())
 		}
 	}
@@ -217,7 +220,7 @@ func (f *Fleet) leadState(ctx context.Context, lead string) string {
 		return ""
 	}
 	for _, s := range l.Sessions {
-		if s.Name != lead {
+		if s.Name != lead || s.Owner != "" { // a member's own session is no lead
 			continue
 		}
 		switch {
@@ -231,6 +234,20 @@ func (f *Fleet) leadState(ctx context.Context, lead string) string {
 	return "gone"
 }
 
+// leadIsOurs is an error when the session by the lead's name is somebody's own: it hears nothing of the project.
+func (f *Fleet) leadIsOurs(ctx context.Context, p ledger.Project) error {
+	l, err := f.leadDesk().List(ctx, 0)
+	if err != nil {
+		return err
+	}
+	for _, s := range l.Sessions {
+		if s.Name == p.Lead && s.Owner != "" {
+			return fmt.Errorf("desk session %s is %s's: not this project's lead", p.Lead, s.Owner)
+		}
+	}
+	return nil
+}
+
 // tellLead tells a project's lead something; with no lead to reach, the operator is told.
 func (f *Fleet) tellLead(ctx context.Context, p ledger.Project, text string, now time.Time) {
 	if cur, err := f.db.Project(p.ID); err == nil && cur.State == ledger.ProjectClosed {
@@ -238,7 +255,10 @@ func (f *Fleet) tellLead(ctx context.Context, p ledger.Project, text string, now
 	}
 	if d := f.leadDesk(); d != nil && p.Lead != "" {
 		_ = f.briefLead(ctx, p) // the brief comes first, as a restart may have cut it off
-		err := d.Tell(ctx, p.Lead, "fleetd", text)
+		err := f.leadIsOurs(ctx, p)
+		if err == nil {
+			err = d.Tell(ctx, p.Lead, "fleetd", text)
+		}
 		if err == nil {
 			f.event(p.Lead, "fleet.lead_told", "", map[string]string{"project": p.ID, "text": clip(text, 200)})
 			return
