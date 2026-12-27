@@ -588,22 +588,29 @@ class ChatView(
     view.translationY = -lag
   }
 
+  /** How fast the page moves after the end, in px a second. */
+  private var pace = 0f
+
   private fun follow(dt: Float): Boolean {
-    if (!pinned || list.scrollState == RecyclerView.SCROLL_STATE_DRAGGING) return false
-    val far = way()
-    if (far <= 0) return false
+    val far = if (!pinned || list.scrollState == RecyclerView.SCROLL_STATE_DRAGGING) 0 else way()
+    if (far <= 0) {
+      pace = 0f
+      return false
+    }
     if (jump || far > height || !motionAllowed()) {
+      pace = 0f
       list.scrollToPosition((adapter?.itemCount ?: 1) - 1)
       return false
     }
-    // After the end like something on a soft spring: a new line lifts the page, it does not kick it.
-    val step = maxOf(
-      ceil(far * (1 - exp(-dt * 14f))).toInt(),
-      // Growing text never runs away from the eye; something large may take its time.
-      if (writing) far - (stage?.style?.px(28f) ?: 0) else 0
-    ).coerceAtLeast(1)
+    // After the end like something on a soft spring: a new line lifts the page, it does not
+    // kick it, and before a large card the page first has to gather speed.
+    val time = dt.coerceAtLeast(0.001f)
+    pace = minOf(pace + (stage?.style?.px(GATHER) ?: 0) * time, far * (1 - exp(-time * 14f)) / time)
+    val step = ceil(pace * time).toInt().coerceIn(1, far)
     list.scrollBy(0, step)
-    return step < far && list.canScrollVertically(1)
+    val on = step < far && list.canScrollVertically(1)
+    if (!on) pace = 0f
+    return on
   }
 
   fun scrollToEnd(animated: Boolean) {
@@ -1097,6 +1104,9 @@ class ChatView(
     /** In flights: until the light has gone over it too. */
     private const val OVER = 1.7f
     private const val NEAR_ROWS = 40
+
+    /** How quickly the page gathers speed, in dp a second for every second. */
+    private const val GATHER = 30000f
     private const val PATIENCE = 10_000L
     val EASE = PathInterpolator(0.22f, 1f, 0.36f, 1f)
     private val layouts = Executors.newSingleThreadExecutor { Thread(it, "karmax-chat-text") }

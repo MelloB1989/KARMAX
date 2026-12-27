@@ -268,12 +268,12 @@ class StruckText(private val stage: Stage, words: String, private val since: Lon
     val layout = layout ?: return
     val now = android.os.SystemClock.uptimeMillis()
     val t = part(since, now, 360, 400).let { it * it * (3 - 2 * it) }
-    var left = t * (0 until layout.lineCount).sumOf { layout.getLineWidth(it).toDouble() }.toFloat()
+    var left = t * (0 until layout.lineCount).sumOf { layout.getLineMax(it).toDouble() }.toFloat()
     stroke.color = stage.style.colors.muted.faded(0.7f)
     stroke.strokeWidth = maxOf(stage.style.dp(1f), textSize * 0.06f)
     for (i in 0 until layout.lineCount) {
       if (left <= 0f) break
-      val wide = layout.getLineWidth(i)
+      val wide = layout.getLineMax(i)
       val y = layout.getLineBaseline(i) - textSize * 0.3f
       val part = minOf(left, wide)
       if (layout.getParagraphDirection(i) == android.text.Layout.DIR_RIGHT_TO_LEFT) {
