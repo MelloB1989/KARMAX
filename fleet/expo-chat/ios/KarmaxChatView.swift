@@ -356,7 +356,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   }
 
   func focusField() { if pane.enabled { pane.field.becomeFirstResponder() } }
-  func setDraft(_ text: String) { pane.set(text) }
+  func setDraft(_ text: String) { pane.restore(text) }
 
   // MARK: - Layout
 

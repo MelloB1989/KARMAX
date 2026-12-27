@@ -271,15 +271,19 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
 
   func set(_ text: String) {
     field.set(text)
+    refresh(animated: window != nil)
+    onHeight?()
+  }
+
+  /// The words of a message that did not go, and what it took along.
+  func restore(_ text: String) {
     if !gone.isEmpty, let style {
-      // The message did not go: what it took along is here again.
       gone = []
       files = given
       tray.set(files, style: style, words: words, anew: false)
       setNeedsLayout()
     }
-    refresh(animated: window != nil)
-    onHeight?()
+    set(text)
   }
 
   private func refresh(animated: Bool) {
