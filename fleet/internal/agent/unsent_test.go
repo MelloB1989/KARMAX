@@ -21,8 +21,10 @@ const (
 	stoppedOver = `{"type":"result","subtype":"success","is_error":true,"result":"API Error: safeguards flagged this message","stop_reason":"refusal","terminal_reason":"api_error","api_error_status":null}`
 	outOfTurns  = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"l","name":"ListAgents","input":{}}]}}
 {"type":"result","subtype":"error_max_turns","is_error":true,"stop_reason":"tool_use","terminal_reason":"max_turns","api_error_status":null}`
-	tooLong      = `{"type":"result","subtype":"success","is_error":true,"result":"Prompt is too long","stop_reason":"stop_sequence","terminal_reason":"prompt_too_long","api_error_status":400}`
-	badRequest   = `{"type":"result","subtype":"success","is_error":true,"result":"API Error: 400 Output blocked","stop_reason":"stop_sequence","terminal_reason":"api_error","api_error_status":400}`
+	tooLong    = `{"type":"result","subtype":"success","is_error":true,"result":"Prompt is too long","stop_reason":"stop_sequence","terminal_reason":"prompt_too_long","api_error_status":400}`
+	badRequest = `{"type":"result","subtype":"success","is_error":true,"result":"API Error: 400 Output blocked","stop_reason":"stop_sequence","terminal_reason":"api_error","api_error_status":400}`
+	noCredit   = `{"type":"assistant","error":"billing_error","message":{"content":[{"type":"text","text":"Credit balance is too low"}]}}
+{"type":"result","subtype":"success","is_error":true,"result":"Credit balance is too low","stop_reason":"stop_sequence","terminal_reason":"api_error","api_error_status":400}`
 	notLoggedIn  = `{"type":"result","subtype":"success","is_error":true,"result":"Not logged in","stop_reason":"stop_sequence","terminal_reason":"api_error","api_error_status":null}`
 	accountLimit = `{"type":"result","subtype":"success","is_error":true,"result":"API Error: 429 limit","stop_reason":"stop_sequence","terminal_reason":"api_error","api_error_status":429}`
 	retries      = `{"type":"system","subtype":"api_retry","attempt":4,"max_retries":10,"error_status":529,"error":"overloaded"}`
@@ -49,6 +51,7 @@ func TestARelayThatSendsNothingSaysWhoseFaultItIs(t *testing.T) {
 		"its time is over":                {started, context.DeadlineExceeded, false, true, 1},
 		"its time is over, the API down":  {started + "\n" + retries, context.DeadlineExceeded, false, false, 1},
 		"fleetd stops":                    {started, context.Canceled, false, false, 1},
+		"no credit":                       {noCredit, exit1, false, false, 1},
 		"no login":                        {notLoggedIn, exit1, false, false, 1},
 		"the account's limit":             {accountLimit, exit1, false, false, 1},
 		"it could not start":              {"", exit1, false, false, 1},
