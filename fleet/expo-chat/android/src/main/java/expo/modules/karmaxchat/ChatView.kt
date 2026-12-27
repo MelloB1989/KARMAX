@@ -113,6 +113,8 @@ class ChatView(
     list.layoutManager = lines
     list.itemAnimator = null
     list.clipToPadding = false
+    // The light of the figure reaches beyond its row.
+    list.clipChildren = false
     list.setHasFixedSize(true)
     list.isVerticalScrollBarEnabled = false
     list.setItemViewCacheSize(6)
