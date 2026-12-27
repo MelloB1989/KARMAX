@@ -56,7 +56,7 @@ func TestTheRelaysGateLetsOnlyTheExactNameThrough(t *testing.T) {
 }
 
 // Only a message that may be in another session must not be sent again; one
-// that was refused on the way has reached nobody.
+// that was refused on the way, or cut before a result, has reached nobody.
 func TestARelaySaysWhetherTheMessageIsInAnotherSession(t *testing.T) {
 	t.Parallel()
 	refused := strings.Replace(relayStream("agent-05", true, "x"), `"type":"tool_result",`, `"type":"tool_result","is_error":true,`, 1)
@@ -68,7 +68,7 @@ func TestARelaySaysWhetherTheMessageIsInAnotherSession(t *testing.T) {
 	}{
 		"sent":                {relayStream("agent-05", true, "sent"), nil, true},
 		"sent, then cut":      {relayStream("agent-05", true, "sent"), cut, true},
-		"no result seen":      {strings.Join(strings.Split(relayStream("agent-05", true, "sent"), "\n")[:2], "\n"), nil, true},
+		"no result seen":      {strings.Join(strings.Split(relayStream("agent-05", true, "sent"), "\n")[:2], "\n"), nil, false},
 		"refused by the gate": {refused, nil, false},
 		"nobody there":        {relayStream("agent-05", false, "No agent named"), nil, false},
 	} {

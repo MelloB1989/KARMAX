@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
@@ -161,7 +160,7 @@ func (f *Fleet) escalate(ctx context.Context, now time.Time) {
 			if orch != "" {
 				if err := f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, orch, f.escalation(q, now), noTask, "", now, true); err != nil {
 					var held *Held
-					if !errors.As(err, &held) && !errors.Is(err, agent.ErrWrongSession) {
+					if !errors.As(err, &held) && !lost(err) {
 						f.Log("escalate question %d of %s: %v; trying again next tick", q.ID, q.Task, err)
 						continue
 					}

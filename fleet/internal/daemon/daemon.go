@@ -660,7 +660,8 @@ func (f *Fleet) deliverOutbox(ctx context.Context, name string, b Box, msgs []re
 		f.event(name, "fleet.outbox", "", map[string]any{"to": m.To, "queued_at": at, "delivered": err == nil, "held": errors.As(err, &held)})
 		key := name + "/" + m.File
 		switch {
-		case err == nil, held != nil, errors.Is(err, agent.ErrWrongSession): // held: on the ledger now, and fleetd's to send
+		case err == nil, held != nil, lost(err): // held: on the ledger now, and fleetd's to send
+			f.tellLost(ctx, name, m.To, "", err, now)
 			gone = append(gone, m.File)
 			delete(f.outboxAlerted, key)
 		case m.To != f.cfg.Orchestrator.Name && !f.inbox(m.To) && f.known(m.To) != nil:
@@ -748,11 +749,39 @@ func (f *Fleet) heldFor(to string) (why, waiting string) {
 	return why, waiting
 }
 
-// wentAstray tells you of a message that landed in another session than its
-// receiver's (agent.ErrWrongSession). It is over: sent again, it could land
-// there again.
+// lost says a message's delivery is over without it having arrived: it went
+// to another session, or the relay's model does not send its words.
+func lost(err error) bool {
+	return errors.Is(err, agent.ErrWrongSession) || errors.Is(err, agent.ErrOtherWords)
+}
+
+// wentAstray tells you of a message that is lost: it landed in another session
+// than its receiver's (agent.ErrWrongSession) and could land there again, or
+// its words are none that a relay's model copies (agent.ErrOtherWords).
 func (f *Fleet) wentAstray(ctx context.Context, from, to string, err error) {
+	if errors.Is(err, agent.ErrOtherWords) {
+		f.alert(ctx, to, fmt.Sprintf("a message from %s to %s could not be delivered as it was written and is not sent again: %v", from, to, err))
+		return
+	}
 	f.alert(ctx, to, fmt.Sprintf("a message from %s to %s went to another session and is not sent again: %v", from, to, err))
+}
+
+// tellLost tells the sender of a message that is lost, when nobody waits for
+// the answer of the send. It only files that: the caller may hold a send lock.
+func (f *Fleet) tellLost(ctx context.Context, from, to, task string, err error, now time.Time) {
+	if from == fleetdAgent || from == ledger.Operator || !errors.Is(err, agent.ErrOtherWords) {
+		return // you were alerted
+	}
+	text := own(fmt.Sprintf("[fleetd] Your message to %s could not be delivered as you wrote it and is not sent again: %v. Write it again in plainer or fewer words, or as a file.", to, err))
+	if f.inbox(from) {
+		f.logErr("telling "+from, f.deliverMsg(ctx, fleetdAgent, from, text, task, ledger.KindFYI, now, true))
+		return
+	}
+	id, e := f.db.BeginRelay(ledger.Relay{From: fleetdAgent, To: from, Task: task, Text: string(f.seal(text)), Kind: ledger.KindFYI, At: now})
+	if e == nil {
+		e = f.db.HoldRelay(id)
+	}
+	f.logErr("telling "+from, e)
 }
 
 // resendNote heads a message sent again because fleetd stopped while it was
@@ -839,9 +868,10 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 			detail["error"] = err.Error()
 		}
 		f.event(name, "fleet.resent", "", detail)
-		if errors.Is(err, agent.ErrWrongSession) {
+		if lost(err) {
 			f.logErr("relay to "+name, f.db.EndRelay(r.ID, err))
 			f.wentAstray(ctx, r.From, name, err)
+			f.tellLost(ctx, r.From, name, r.Task, err, now)
 			continue
 		}
 		down := f.unable(name) != nil
@@ -1558,7 +1588,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 			err = f.relay(rctx, b, to, from, line, msg, task)
 			cancel()
 		}
-		if err != nil && !errors.Is(err, ErrRefused) && !errors.Is(err, errOvertaken) && !errors.Is(err, agent.ErrWrongSession) {
+		if err != nil && !errors.Is(err, ErrRefused) && !errors.Is(err, errOvertaken) && !lost(err) {
 			if e := f.db.HoldRelayWhy(id, err); e != nil {
 				f.Log("ledger: hold relay %d: %v", id, e)
 				return id, err
@@ -1574,7 +1604,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		}
 		err = f.relay(ctx, f.box(to), to, from, line, msg, task)
 	}
-	if errors.Is(err, agent.ErrWrongSession) {
+	if lost(err) {
 		f.wentAstray(ctx, from, to, err)
 	}
 	landed := err == nil
@@ -1615,7 +1645,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, line string, text se
 	}
 	err := try()
 	for _, d := range f.relayBackoff {
-		if errors.Is(err, ErrRefused) || errors.Is(err, errOvertaken) || errors.Is(err, errNoBox) || errors.Is(err, agent.ErrWrongSession) {
+		if errors.Is(err, ErrRefused) || errors.Is(err, errOvertaken) || errors.Is(err, errNoBox) || lost(err) {
 			break
 		}
 		if err == nil || ctx.Err() != nil {
