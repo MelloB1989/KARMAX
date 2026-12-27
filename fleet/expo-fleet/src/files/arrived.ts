@@ -16,7 +16,7 @@ type Sent = {
 
 /**
  * Whether a message with these files reached the server. Undefined: nobody can say it now.
- * A server that knows it says `sent` with the file; of another one the messages are read
+ * A server that knows it says `sent` with the file, and false may mean "not yet"; of another one the messages are read
  * back to the time when it was sent.
  */
 export async function arrivedAt(ask: Ask, { chat, watch, when = 0, files }: Sent): Promise<boolean | undefined> {
@@ -28,7 +28,10 @@ export async function arrivedAt(ask: Ask, { chat, watch, when = 0, files }: Sent
     if (response.status === 404) return false;
     if (!response.ok) return undefined;
     const facts = (await response.json()) as { chat?: string; sent?: boolean };
-    if (typeof facts.sent === 'boolean') return facts.sent;
+    if (facts.sent) return true;
+    // Its chat is there and the message not yet: it is just being laid down. In that chat
+    // its id would be a new one, so it is waited for, but not for ever.
+    if (facts.sent === false) return !file.at && facts.chat && Date.now() - when < APART_MS ? undefined : false;
     // For a chat that was not there yet: the message that began it made the file its own.
     if (!file.at) return Boolean(facts.chat);
     if (!chat) return false;

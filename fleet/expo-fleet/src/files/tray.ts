@@ -20,8 +20,20 @@ type Kept = {
   trouble?: FileTrouble;
 };
 
-/** `when`: it was sent then. */
-type Going = { id: string; text: string; files: Kept[]; when?: number };
+/** `when`: it was sent then. `failed`: the person was told that it did not go. */
+type Going = { id: string; text: string; files: Kept[]; when?: number; failed?: true };
+
+/** What `settle` found of messages that are not known to have arrived. */
+export type Unsettled = {
+  /**
+   * Say these again, each with its own `id` and `text` and what `again(id)` gives: the server
+   * may be at it still, and drops the second of the same id. One that had `failed` waits for
+   * the person's own press.
+   */
+  again: { id: string; text: string; files: FleetFile[]; failed: boolean }[];
+  /** Words for an agent that is at another task now. Their files are at the field again. */
+  back?: string;
+};
 type Shelf = { files: Kept[]; going: Going[] };
 
 export type TrayOptions = {
@@ -163,7 +175,11 @@ export class FileTray {
   sent(id: string, how: 'arrived' | 'back' | 'failed') {
     const going = this.going.find((one) => one.id === id);
     if (!going) return;
-    if (how === 'failed') return void this.left.add(id);
+    if (how === 'failed') {
+      this.left.add(id);
+      going.failed = true;
+      return this.changed();
+    }
     this.going = this.going.filter((one) => one !== going);
     this.left.delete(id);
     if (how === 'arrived') for (const { own } of going.files) own && this.options.device.drop(own);
@@ -189,6 +205,7 @@ export class FileTray {
     const going = this.going.find((one) => one.id === id);
     // Only one that failed: a second press comes before the bubble says that it is sent.
     if (!going || !this.left.delete(id)) return undefined;
+    delete going.failed;
     try {
       for (const file of going.files) {
         if (file.at !== this.at()) this.forget(file);
@@ -197,6 +214,7 @@ export class FileTray {
       }
     } catch {
       this.left.add(id);
+      going.failed = true;
       return undefined;
     } finally {
       this.changed();
@@ -238,28 +256,34 @@ export class FileTray {
    * When a chat is opened: what was on its way when the app was ended, and what failed.
    * `seen` are the ids of the files in the chat, as far as it is loaded. For what is not
    * there the server is asked, for the chat may have gone on by more than that. What has
-   * arrived is over. Of the rest the files are at the field again, and the text comes back.
-   * When nobody answers it stays `unsettled`, for the next time. `only`: these messages.
-   * `signal`: the field is gone, so nothing comes back to it.
+   * arrived is over. When nobody can say it, the message is not in the answer: ask later.
+   * `only`: these messages. `signal`: the screen is gone, so nothing is said to it.
    */
-  async settle(seen: Iterable<string>, { only, signal }: { only?: string[]; signal?: AbortSignal } = {}): Promise<string | undefined> {
+  async settle(seen: Iterable<string>, { only, signal }: { only?: string[]; signal?: AbortSignal } = {}): Promise<Unsettled> {
     const there = new Set(seen);
-    const back: Going[] = [];
+    const open: Going[] = [];
     for (const one of this.going.filter(({ id }) => this.left.has(id) && (only?.includes(id) ?? true))) {
       const { chat = '', task } = this;
       const arrived =
         one.files.some(({ server }) => server && there.has(server)) ||
         (await arrivedAt(this.options.ask, { chat, watch: task !== undefined, when: one.when, files: one.files }));
-      if (signal?.aborted || this.over.signal.aborted) return undefined;
+      if (signal?.aborted || this.over.signal.aborted) return { again: [] };
       // Meanwhile it may have been sent again from its bubble.
       if (!this.left.has(one.id)) continue;
       if (arrived) this.sent(one.id, 'arrived');
-      else if (arrived === false) back.push(one);
+      else if (arrived === false) open.push(one);
     }
     // All at once: nothing is between the files and their words.
-    const still = back.filter(({ id }) => this.left.has(id));
-    for (const { id } of still) this.sent(id, 'back');
-    return still.flatMap(({ text }) => text || []).join('\n\n') || undefined;
+    const still = open.filter(({ id }) => this.left.has(id));
+    const moved = still.filter(({ files }) => this.task !== undefined && files.some(({ at }) => at !== this.at()));
+    for (const { id } of moved) this.sent(id, 'back');
+    const back = moved.flatMap(({ text }) => text || []).join('\n\n');
+    return {
+      again: still
+        .filter((one) => !moved.includes(one))
+        .map(({ id, text, files, failed }) => ({ id, text, files: files.filter(({ server }) => server).map(named), failed: failed === true })),
+      ...(back ? { back } : {}),
+    };
   }
 
   // ------------------------------------------------------------------------------ the uploads

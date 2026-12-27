@@ -134,12 +134,42 @@ test('a HEIC loses the place of every note in it', () => {
   assert.equal(now.toString('latin1').split(LATITUDE).length - 1, 1, 'only the one in the picture');
 });
 
+/** A film as phones write it: the place in both lists, in a track, and as XMP. */
+function film(): Buffer {
+  const box = (kind: string, ...body: (string | number[] | Buffer)[]) => {
+    const all = bytes(...body);
+    return bytes(be(all.length + 8, 4), kind, all);
+  };
+  const key = (name: string) => bytes(be(name.length + 8, 4), 'mdta', name);
+  const note = (kind: string, value: string) => box(kind, box('data', be(1, 4), be(0, 4), value));
+  const quicktime = box('meta',
+    box('hdlr', Buffer.alloc(24)),
+    box('keys', be(0, 4), be(2, 4), key('com.apple.quicktime.make'), key('com.apple.quicktime.location.ISO6709')),
+    box('ilst', note('\0\0\0\x01', CAMERA), note('\0\0\0\x02', LATITUDE)));
+  const itunes = box('meta', be(0, 4), box('hdlr', Buffer.alloc(24)), box('ilst', note('\xa9xyz', LATITUDE), note('\xa9too', 'Lamp')));
+  const user = box('udta', box('\xa9xyz', [0, 8, 0, 0], LATITUDE), box('loci', LATITUDE), box('XMP_', XMP), itunes);
+  return bytes(
+    box('ftyp', 'qt  ', be(0, 4)),
+    // Its size in 64 bits, as that of a long one.
+    be(1, 4), 'mdat', be(0, 4), be(16 + 8, 4), LATITUDE,
+    box('moov', box('trak', user), user, quicktime),
+    box('uuid', [0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8, 0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac], XMP),
+  );
+}
+
+test('a film loses the place, wherever phones write it, and nothing in it moves', () => {
+  const { is, now } = run(film());
+  assert.ok(is && has(now, CAMERA) && has(now, 'Lamp') && has(now, 'location.ISO6709'));
+  assert.equal(now.length, film().length);
+  assert.equal(now.toString('latin1').split(LATITUDE).length - 1, 1, 'only the one in the film itself');
+});
+
 test('what is no picture stays as it is, and a broken one does no harm', () => {
   const words = bytes(`only words, ${LATITUDE}`);
   assert.deepEqual(run(words), { is: false, now: words });
   let seed = 7;
   const chance = (most: number) => (seed = (seed * 48271) % 2147483647) % most;
-  for (const whole of [photo(), exif(true), bytes('\x89PNG\r\n\x1a\n', be(9, 4), 'eXIf', exif(false))]) {
+  for (const whole of [photo(), film(), exif(true), bytes('\x89PNG\r\n\x1a\n', be(9, 4), 'eXIf', exif(false))]) {
     for (let n = 0; n < 300; n++) {
       const broken = Buffer.from(whole.subarray(0, 40 + chance(whole.length - 40)));
       for (let i = 0; i < 4; i++) broken[4 + chance(broken.length - 4)] = chance(256);
