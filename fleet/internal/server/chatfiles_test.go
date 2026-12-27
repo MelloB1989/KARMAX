@@ -485,12 +485,16 @@ func TestTheNoteIsInsideWhatTheDaemonSigns(t *testing.T) {
 		page, raw = readOf(t, m, opIP, slot2+"/messages?last=5") // it is read as it comes
 	}
 	if len(page.Messages) != 1 || len(page.Messages[0].Files) != 1 || page.Messages[0].Files[0].ID != theirs || strings.Contains(raw, "Attached files") {
-		t.Errorf("a watched agent's: %s", raw)
+		t.Fatalf("a watched agent's: %s", raw)
 	}
 	// As the agent has it from the fleet: its writer is of the record, which has the whole text, and the note is taken off.
 	w.box.say("s1", jl(map[string]any{"type": "user", "uuid": "u4", "isMeta": true, "timestamp": time.Now().UTC().Format(time.RFC3339),
 		"origin":  map[string]any{"kind": "peer", "body": "[relayed from op@example.com — reply with: fleetctl tell x \"<text>\"]\n\n" + words},
 		"message": map[string]any{"role": "user", "content": words}}))
+	last := func() string { return page.Messages[len(page.Messages)-1].ID }
+	for end := time.Now().Add(10 * time.Second); last() != "u4-0" && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		page, _ = readOf(t, m, opIP, slot2+"/messages") // the reader takes it in on its own: until then the last is u3
+	}
 	for _, q := range []string{"", "?last=9"} {
 		l, raw := readOf(t, m, opIP, slot2+"/messages"+q)
 		x := l.Messages[len(l.Messages)-1]

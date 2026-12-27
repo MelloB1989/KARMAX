@@ -125,6 +125,27 @@ func TestAHeldMessageKeepsItsWriter(t *testing.T) {
 	}
 }
 
+// Who wrote is on the record before the message goes: a transcript that has the message is never without its writer.
+func TestWhoWroteIsKnownBeforeTheMessageGoes(t *testing.T) {
+	f, boxes, _ := newFleet(t)
+	b := boxes["agent-05"]
+	if err := f.Assign(t.Context(), "agent-05", "T1", "ram@example.com", "", t0); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	b.onRelay = func() {
+		asked++
+		all := relaysTo(b)
+		_, words, _ := strings.Cut(all[len(all)-1], ": ")
+		if p, text := f.WroteTo("agent-05", "ram@example.com", words, t0); p == nil || p.Email != "ram@example.com" || strings.Contains(text, "From:") {
+			t.Errorf("as it goes in: %+v %q", p, text)
+		}
+	}
+	if err := f.Followup(who.With(t.Context(), ramWrites), "T1", "ram@example.com", "sort them", t0); err != nil || asked != 1 {
+		t.Fatalf("%v, asked %d times", err, asked)
+	}
+}
+
 // What a session is given has a writer only when fleetd sent it so.
 func TestWroteToGoesByTheLedger(t *testing.T) {
 	t.Parallel()
