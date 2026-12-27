@@ -174,6 +174,33 @@ func (m *Manager) held() string {
 	return m.Hold()
 }
 
+// hold notes when a chat that has no answer yet begins or ends to be held, and
+// says whether that is new.
+func (c *Chat) hold(held bool, now time.Time) bool {
+	held = held && c.Ended.IsZero() && c.Said > c.Answered && (c.Turn == nil || !c.Turn.Live)
+	if held == !c.HeldAt.IsZero() {
+		return false
+	}
+	if held {
+		c.HeldAt = now.UTC()
+		return true
+	}
+	c.Quiet, c.HeldAt = now.Add(-c.quiet(now)).UTC(), time.Time{}
+	return true
+}
+
+// quiet is how long ago the last word in a chat was, without the time it was held.
+func (c Chat) quiet(now time.Time) time.Duration {
+	from := c.Last
+	if c.Quiet.After(from) {
+		from = c.Quiet
+	}
+	if !c.HeldAt.IsZero() && c.HeldAt.Before(now) {
+		now = c.HeldAt
+	}
+	return max(0, now.Sub(from))
+}
+
 // change files a chat's new state, unless it has ended.
 func (m *Manager) change(id string, f func(*Chat)) error {
 	m.mu.Lock()

@@ -83,6 +83,8 @@ type Chat struct {
 	Created time.Time `json:"created"`
 	Last    time.Time `json:"last"` // the last word in it
 	Ended   time.Time `json:"ended,omitzero"`
+	HeldAt  time.Time `json:"held_at,omitzero"` // since when Hold keeps it from its answer
+	Quiet   time.Time `json:"quiet,omitzero"`   // Last, moved on by how long it was held after it
 
 	Agent    string    `json:"agent,omitempty"` // has its files
 	Session  string    `json:"session,omitempty"`
@@ -634,6 +636,7 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 	conf := m.Config()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	held := m.held() != ""
 	do := func(id string, f func()) {
 		m.busy[id] = true
 		was := m.chats[id]
@@ -661,6 +664,9 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			continue
 		}
 		x := *c
+		if x.hold(held, now) {
+			m.save(x)
+		}
 		switch {
 		case !c.Ended.IsZero():
 			if len(c.Used) > 0 && !now.Before(m.cleanAt[c.ID]) {
@@ -675,7 +681,7 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			if idle := conf.Profiles[c.Profile].IdleOf(); now.Sub(c.Last) >= idle {
 				m.save(over(x, now))
 			}
-		case now.Sub(c.Last) >= max(conf.Profiles[c.Profile].IdleOf(), 24*time.Hour):
+		case x.quiet(now) >= max(conf.Profiles[c.Profile].IdleOf(), 24*time.Hour):
 			m.save(over(x, now)) // nobody could answer it for a day, or its owner lost the right
 		}
 	}

@@ -256,7 +256,7 @@ profiles:
   `repos` both must say yes. Admins may read all, but where an extension says it they are asked about like everybody.
 - `repo_rights` holds as fleetd started with it, for extensions start only then: after a change, restart fleetd (`-check` says so). An
   extension that is still starting, failed to start or is not switched on stops the chats: each says why, and goes on with everything it had
-  once the extension runs. One that failed to start is tried again when fleetd is restarted.
+  once the extension runs; that wait does not count towards the time after which a chat ends. One that failed to start is tried again when fleetd is restarted.
 - A repo that somebody may not read is not laid out for them, not in the list and not in the brief, and `open_repo` answers as for a name that
   does not exist. fleetd's log has the reason. No answer from the extension is a no.
 - The right is asked for before each answer and whenever a repo is opened. One that is lost while an answer is being written takes effect before

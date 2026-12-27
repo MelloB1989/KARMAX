@@ -874,6 +874,53 @@ func TestATurnThatIsHeldLongIsNotFailed(t *testing.T) {
 	r.has("a1", id, "api", "web")
 }
 
+// The time of a hold does not count towards the day after which a chat that
+// nobody could answer ends; the time before and after it does.
+func TestAHeldChatIsNotEnded(t *testing.T) {
+	t.Parallel()
+	for _, keep := range []string{"", "2d"} {
+		r := newRepos(t)
+		p := r.conf.Profiles["help"]
+		if p.Keep = keep; keep == "" {
+			p.Agents = []string{"a1"} // a profile whose chats end, and do not sleep
+		}
+		r.conf.Profiles["help"] = p
+		r.let("ada", "web", "api")
+		wait := func(d time.Duration) { r.now = r.now.Add(d); r.step(2) }
+		why := ""
+		hold := func() string { return why }
+		r.Hold = hold
+		id := r.open("ada", "hi")
+		r.step(1)
+		first := r.say(id, "a1", "one")
+
+		nobody := func(Chat) bool { return false } // may be served, before and after the hold
+		r.May = nobody
+		r.send(id, "two")
+		wait(20 * time.Hour)
+		why = "nobody can be asked"
+		r.step(1)
+		wait(10 * 24 * time.Hour)
+		before := r.Manager
+		r.boot(r.DB, r.Dir) // fleetd starts anew meanwhile
+		r.Host, r.Pool, r.Sessions, r.Reads, r.Hold, r.May = before.Host, before.Pool, before.Sessions, before.Reads, hold, nobody
+		wait(10 * 24 * time.Hour)
+		if c, _ := r.Get(id); !c.Ended.IsZero() || !c.Asleep.IsZero() || c.Session != first.Session {
+			t.Fatalf("keep %q, held: %+v", keep, c)
+		}
+		why = ""
+		r.step(1)
+		wait(3 * time.Hour)
+		if c, _ := r.Get(id); !c.Ended.IsZero() || !c.Asleep.IsZero() {
+			t.Fatalf("keep %q, 23 hours without the hold: %+v", keep, c)
+		}
+		wait(2 * time.Hour)
+		if c, _ := r.Get(id); c.Ended.IsZero() && c.Asleep.IsZero() {
+			t.Errorf("keep %q, 25 hours without the hold: %+v", keep, c)
+		}
+	}
+}
+
 // A repo that is put away while it is on its way back does not come.
 func TestPutAwayWhileItIsOnItsWay(t *testing.T) {
 	t.Parallel()
