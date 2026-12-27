@@ -37,13 +37,12 @@ enum MoonShader {
     guard !started else { return }
     started = true
     device.makeLibrary(source: source, options: nil) { library, _ in
-      var made: MTLRenderPipelineState?
-      if let library {
+      let made: MTLRenderPipelineState? = library.flatMap { library in
         let description = MTLRenderPipelineDescriptor()
         description.vertexFunction = library.makeFunction(name: "moon_corner")
         description.fragmentFunction = library.makeFunction(name: "moon_point")
         description.colorAttachments[0].pixelFormat = .bgra8Unorm
-        made = try? device.makeRenderPipelineState(descriptor: description)
+        return try? device.makeRenderPipelineState(descriptor: description)
       }
       DispatchQueue.main.async {
         pipeline = made

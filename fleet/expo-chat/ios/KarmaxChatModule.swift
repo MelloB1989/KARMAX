@@ -19,7 +19,7 @@ public class KarmaxChatModule: Module {
       Prop("theme") { (view: KarmaxChatView, value: [String: Any]) in
         view.theme = value
       }
-      Prop("words") { (view: KarmaxChatView, value: [String: String]) in
+      Prop("words") { (view: KarmaxChatView, value: [String: Any]) in
         view.words = value
       }
       Prop("composer") { (view: KarmaxChatView, value: [String: Any]) in
@@ -43,18 +43,19 @@ public class KarmaxChatModule: Module {
         view.update()
       }
 
+      // Functions of a view run on the main queue; the compiler is not told so.
       AsyncFunction("patch") {
         (view: KarmaxChatView, id: String, from: Int, blocks: String, done: Bool) in
-        view.patch(id: id, from: from, blocks: blocks, done: done)
+        MainActor.assumeIsolated { view.patch(id: id, from: from, blocks: blocks, done: done) }
       }
       AsyncFunction("scrollToEnd") { (view: KarmaxChatView, animated: Bool) in
-        view.scrollToEnd(animated: animated)
+        MainActor.assumeIsolated { view.scrollToEnd(animated: animated) }
       }
       AsyncFunction("focus") { (view: KarmaxChatView) in
-        view.focusField()
+        MainActor.assumeIsolated { view.focusField() }
       }
       AsyncFunction("setDraft") { (view: KarmaxChatView, text: String) in
-        view.setDraft(text)
+        MainActor.assumeIsolated { view.setDraft(text) }
       }
     }
   }

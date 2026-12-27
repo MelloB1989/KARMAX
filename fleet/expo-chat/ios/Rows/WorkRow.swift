@@ -6,7 +6,7 @@ import UIKit
 final class WorkRow: Row {
   private var open = false
   private weak var made: WorkView?
-  private var lastSecond = -1
+  private var clock: Timer?
 
   private var parts: (steps: [WorkStep], since: Double, seconds: Double?) {
     guard case .work(let steps, let since, let seconds) = item.content else { return ([], 0, 0) }
@@ -14,11 +14,6 @@ final class WorkRow: Row {
   }
 
   private var over: Bool { parts.seconds != nil }
-
-  override init(_ item: Item, host: RowHost) {
-    super.init(item, host: host)
-    if !over { host.rowNeedsTicks() }
-  }
 
   private var headHeight: CGFloat { style.line(.body) }
 
@@ -53,7 +48,7 @@ final class WorkRow: Row {
   }
 
   override func changed(from old: Item) {
-    if !over { host.rowNeedsTicks() }
+    count()
     made?.head.show(headline.text, time: headline.time, running: !over, open: open)
     if open {
       made?.setSteps(parts.steps, open: true)
@@ -73,7 +68,9 @@ final class WorkRow: Row {
     view.head.accessibilityHint = Reader.string(words[open ? "hideSteps" : "showSteps"])
     view.setSteps(parts.steps, open: open)
     view.head.onTap = { [weak self] in self?.toggle() }
+    view.indent = indent
     made = view
+    count()
     return view
   }
 
@@ -86,15 +83,36 @@ final class WorkRow: Row {
     resize(animated: true)
   }
 
-  override func tick(_ now: CFTimeInterval, _ dt: CFTimeInterval) -> Bool {
-    guard !over else { return false }
-    let second = Int(Date().timeIntervalSince1970 - parts.since / 1000)
-    if second != lastSecond {
-      lastSecond = second
-      made?.head.set(time: headline.time)
+  private func count() {
+    clock?.invalidate()
+    clock = nil
+    guard !over, made != nil else { return }
+    let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] timer in
+      MainActor.assumeIsolated {
+        guard let self, !self.over else { return timer.invalidate() }
+        self.made?.head.set(time: self.headline.time)
+      }
     }
-    return true
+    RunLoop.main.add(timer, forMode: .common)
+    clock = timer
   }
+
+  override func willDrop() {
+    clock?.invalidate()
+    clock = nil
+  }
+
+  /// The figure stands at the beginning of this line while it is the last one
+  /// and still going on; the words make room for it.
+  var indent: CGFloat = 0 {
+    didSet {
+      guard indent != oldValue else { return }
+      made?.indent = indent
+    }
+  }
+
+  var runs: Bool { !over }
+  var headMiddle: CGFloat { headHeight / 2 }
 }
 
 @MainActor
@@ -103,6 +121,12 @@ private final class WorkView: UIView {
   private let list = UIView()
   private let style: Style
   private let headHeight: CGFloat
+  var indent: CGFloat = 0 {
+    didSet {
+      setNeedsLayout()
+      if window != nil { Motion.spring(style, 0.4) { self.layoutIfNeeded() } }
+    }
+  }
   private var shown: [WorkStep] = []
 
   init(frame: CGRect, style: Style, head height: CGFloat) {
@@ -128,8 +152,8 @@ private final class WorkView: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    head.frame = CGRect(x: style.gutter, y: 0, width: bounds.width - style.gutter * 2, height: headHeight)
-    list.frame = CGRect(x: style.gutter, y: headHeight, width: bounds.width - style.gutter * 2, height: max(bounds.height - headHeight, 0))
+    head.frame = CGRect(x: style.gutter + indent, y: 0, width: bounds.width - style.gutter * 2 - indent, height: headHeight)
+    list.frame = CGRect(x: style.gutter + indent, y: headHeight, width: bounds.width - style.gutter * 2 - indent, height: max(bounds.height - headHeight, 0))
   }
 
   func setSteps(_ steps: [WorkStep], open: Bool) {

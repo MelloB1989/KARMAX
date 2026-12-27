@@ -1,12 +1,17 @@
 import ExpoModulesCore
 import UIKit
 
-/// Shows nothing yet.
-final class KarmaxChatView: ExpoView {
+/// The chat: the list, the figure that lives in it, and the composer over it.
+///
+/// One clock drives everything that belongs together: words coming out, the end
+/// of the page gliding into view, the figure going down with it and a sent text
+/// on its way up. So these never drift apart by a frame.
+final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
+  // What React sets; `update` then takes it in.
   var rows: [[String]] = []
   var presence: [String: Any] = [:]
   var theme: [String: Any] = [:]
-  var words: [String: String] = [:]
+  var words: [String: Any] = [:]
   var composer: [String: Any] = [:]
   var greeting: String?
   var starters: [[String: String]] = []
@@ -22,9 +27,741 @@ final class KarmaxChatView: ExpoView {
   let onOlder = EventDispatcher()
   let onRetry = EventDispatcher()
 
-  func update() {}
-  func patch(id: String, from: Int, blocks: String, done: Bool) {}
-  func scrollToEnd(animated: Bool) {}
-  func focusField() {}
-  func setDraft(_ text: String) {}
+  private(set) var style: Style
+
+  private let list = ListView()
+  private let moon = MoonView()
+  private let label = UILabel()
+  private let opening = Opening()
+  private let veil = Veil()
+  private let pane = Composer()
+  private let below = Below()
+  private let older = UIActivityIndicatorView(style: .medium)
+  private var paneHeight: NSLayoutConstraint!
+  private var paneRest: NSLayoutConstraint!
+
+  private var known: [String: (json: String, row: Row)] = [:]
+  /// Sent from here and not yet among the rows.
+  private var mine: [Row] = []
+  private var early: [String: [(from: Int, blocks: [Block], done: Bool)]] = [:]
+  private var opened = false
+  private var askedAt: String?
+  private var styledWith: (theme: NSDictionary, words: NSDictionary)?
+  private var composerShown: NSDictionary?
+  private var greetingShown: (String?, [[String: String]])?
+  private var isEmpty = true
+  private var lastWidth: CGFloat = 0
+
+  // The figure
+  static let small: CGFloat = 26
+  static let large: CGFloat = 112
+  private var moonGoal = CGPoint.zero
+  private var moonPlaced = false
+  private var moonSize = KarmaxChatView.large
+  private var drawnSize: CGFloat = 0
+  private var state = Presence()
+  /// Between sending and the server's first word it already thinks.
+  private var eager = false
+  private var eagerEnd: DispatchWorkItem?
+
+  private var link: CADisplayLink?
+  private var last: CFTimeInterval = 0
+  private var flight: Flight?
+  private var draftWait: DispatchWorkItem?
+  private var draft: String?
+
+  required init(appContext: AppContext? = nil) {
+    style = Style(theme: [:], traits: .current)
+    super.init(appContext: appContext)
+    clipsToBounds = true
+    list.delegate = self
+    list.onArrange = { [weak self] _, _ in self?.placeFigure() }
+    addSubview(list)
+    list.addSubview(older)
+    list.addSubview(label)
+    list.addSubview(moon)
+    addSubview(veil)
+    addSubview(below)
+    addSubview(pane)
+    label.alpha = 0
+
+    pane.translatesAutoresizingMaskIntoConstraints = false
+    paneHeight = pane.heightAnchor.constraint(equalToConstant: 48)
+    paneRest = pane.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8)
+    let low = pane.bottomAnchor.constraint(equalTo: bottomAnchor)
+    low.priority = .defaultHigh
+    let wide = pane.widthAnchor.constraint(equalTo: widthAnchor, constant: -24)
+    wide.priority = .defaultHigh
+    NSLayoutConstraint.activate([
+      paneHeight, paneRest, low, wide,
+      pane.widthAnchor.constraint(lessThanOrEqualToConstant: 744),
+      pane.centerXAnchor.constraint(equalTo: centerXAnchor),
+      pane.bottomAnchor.constraint(lessThanOrEqualTo: keyboardLayoutGuide.topAnchor, constant: -8),
+    ])
+
+    pane.onSend = { [weak self] text in self?.sendWritten(text) }
+    pane.onStop = { [weak self] in self?.onStop([:]) }
+    pane.onText = { [weak self] text in self?.note(draft: text) }
+    pane.onHeight = { [weak self] in self?.sizePane() }
+    below.onTap = { [weak self] in self?.scrollToEnd(animated: true) }
+
+    let centre = NotificationCenter.default
+    for name in [UIAccessibility.reduceMotionStatusDidChangeNotification, UIAccessibility.reduceTransparencyStatusDidChangeNotification] {
+      centre.addObserver(self, selector: #selector(looksChanged), name: name, object: nil)
+    }
+    centre.addObserver(self, selector: #selector(wentAway), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    centre.addObserver(self, selector: #selector(keyboardComes), name: UIResponder.keyboardWillShowNotification, object: nil)
+  }
+
+  // MARK: - What React says
+
+  func update() {
+    takeStyle()
+    if composerShown != composer as NSDictionary {
+      let first = composerShown == nil
+      composerShown = composer as NSDictionary
+      pane.apply(composer, style: style, words: words)
+      if first, let draft = composer["draft"] as? String, !draft.isEmpty { pane.set(draft) }
+    }
+    paneRest.constant = -(CGFloat(insets["bottom"] ?? 0) + 8)
+    takeRows()
+    state = Presence(presence)
+    if state.state != .idle { eager = false }
+    showPresence()
+    setNeedsLayout()
+  }
+
+  private func takeStyle(force: Bool = false) {
+    let now = (theme: theme as NSDictionary, words: words as NSDictionary)
+    if !force, let before = styledWith, before.theme == now.theme, before.words == now.words { return }
+    styledWith = now
+    let scheme: UIUserInterfaceStyle =
+      theme["scheme"] as? String == "dark" ? .dark : theme["scheme"] as? String == "light" ? .light : .unspecified
+    if overrideUserInterfaceStyle != scheme { overrideUserInterfaceStyle = scheme }
+    let traits = scheme == .unspecified
+      ? traitCollection : UITraitCollection(traitsFrom: [traitCollection, UITraitCollection(userInterfaceStyle: scheme)])
+    style = Style(theme: theme, traits: traits)
+    if lastWidth > 0 { style.fit(lastWidth) }
+    backgroundColor = style.palette.background
+    list.indicatorStyle = style.isDark ? .white : .black
+    veil.apply(style.palette.background)
+    below.apply(style, words: words)
+    label.font = style.font(.body)
+    label.textColor = style.palette.muted
+    older.color = style.palette.muted
+    if composerShown != nil { pane.apply(composer, style: style, words: words) }
+    greetingShown = nil
+    list.rows.forEach { $0.restyle() }
+    list.remeasure()
+    if isEmpty { showOpening() }
+    showPresence()
+  }
+
+  @objc private func looksChanged() { takeStyle(force: true) }
+
+  override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+    super.traitCollectionDidChange(previous)
+    guard styledWith != nil else { return }
+    if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle
+      || previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory
+    {
+      takeStyle(force: true)
+    }
+  }
+
+  private func takeRows() {
+    var next: [String: (json: String, row: Row)] = [:]
+    var order: [Row] = []
+    var changed: [(Row, Item)] = []
+    var added: [Row] = []
+    for pair in rows where pair.count == 2 && next[pair[0]] == nil {
+      let (id, json) = (pair[0], pair[1])
+      if let old = known[id], old.json == json {
+        next[id] = old
+        order.append(old.row)
+        continue
+      }
+      guard let raw = Reader.parse(json) as? JSON, let item = Reader.item(raw) else { continue }
+      let present = known[id]?.row ?? mine.first { $0.item.id == id }
+      let row: Row
+      if let present, present.canBecome(item) {
+        row = present
+        if present.item != item { changed.append((present, item)) }
+      } else {
+        row = Row.make(item, host: self, live: opened)
+        added.append(row)
+      }
+      next[id] = (json, row)
+      order.append(row)
+    }
+    mine.removeAll { next[$0.item.id] != nil }
+    order += mine
+    known = next
+    let same = order.count == list.rows.count && zip(order, list.rows).allSatisfy { $0 === $1 }
+    if !same { show(order, added: added) }
+    // Only now: a row that changes its height must know its place.
+    for (row, item) in changed { row.become(item) }
+    for row in added {
+      guard let answer = row as? AnswerRow, let waiting = early.removeValue(forKey: row.item.id) else { continue }
+      for one in waiting { answer.patch(from: one.from, blocks: one.blocks, done: one.done) }
+    }
+    if changed.contains(where: { if case .mine(_, _, .failed) = $0.1.content { return true } else { return false } }) { eager = false }
+    if !order.isEmpty { opened = true }
+    placeFigure()
+    older.isHidden = !hasOlder
+    wake()
+  }
+
+  private func show(_ order: [Row], added: [Row]) {
+    let wasEmpty = isEmpty
+    isEmpty = order.isEmpty
+    let more = !list.pinned && added.contains { row in order.last === row }
+    if wasEmpty, !isEmpty { leaveOpening() }
+    list.set(order)
+    if isEmpty { showOpening() }
+    guard opened else {
+      // The first look: at the end, at rest.
+      list.pinned = true
+      moonPlaced = false
+      list.contentOffset.y = list.endOffset
+      list.fill()
+      return
+    }
+    if more { below.news = true }
+    for row in added where !(row is AnswerRow && row.item.isOpenAnswer) && !row.hidden {
+      guard let view = row.view else { continue }
+      view.alpha = 0
+      UIView.animate(withDuration: 0.3, delay: 0.04, options: [.curveEaseOut, .allowUserInteraction]) { view.alpha = 1 }
+    }
+  }
+
+  func patch(id: String, from: Int, blocks: String, done: Bool) {
+    let parsed = Reader.blocks(Reader.parse(blocks))
+    if let row = known[id]?.row as? AnswerRow {
+      row.patch(from: from, blocks: parsed, done: done)
+      if !list.pinned { below.news = true; setNeedsLayout() }
+    } else {
+      early[id, default: []].append((from, parsed, done))
+    }
+  }
+
+  func scrollToEnd(animated: Bool) {
+    list.pinned = true
+    below.news = false
+    below.show(false)
+    let far = list.bounds.height * 1.3
+    if !animated || style.reduceMotion {
+      list.contentOffset.y = list.endOffset
+    } else if list.distanceToEnd > far {
+      // From far away only the last stretch is a movement.
+      list.contentOffset.y = list.endOffset - far
+    }
+    list.fill()
+    wake()
+  }
+
+  func focusField() { if pane.enabled { pane.field.becomeFirstResponder() } }
+  func setDraft(_ text: String) { pane.set(text) }
+
+  // MARK: - Layout
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if bounds.width != lastWidth, bounds.width > 0 {
+      lastWidth = bounds.width
+      style.fit(bounds.width)
+      list.frame = bounds
+      list.rows.forEach { $0.restyle() }
+      sizePane()
+      list.remeasure()
+      if isEmpty { greetingShown = nil }
+    }
+    if list.frame.size != bounds.size { list.frame = bounds }
+    fitInsets()
+    let top = pane.frame.minY
+    veil.frame = CGRect(x: 0, y: top - 24, width: bounds.width, height: max(bounds.height - top + 24, 0))
+    let size = below.wanted
+    below.bounds.size = size
+    below.center = CGPoint(x: bounds.midX, y: top - 14 - size.height / 2)
+    if isEmpty { showOpening() }
+  }
+
+  private func sizePane() {
+    guard bounds.width > 0 else { return }
+    let height = pane.height(min(bounds.width - 24, 744)).rounded()
+    guard abs(height - paneHeight.constant) > 0.5 else { return }
+    paneHeight.constant = height
+    pane.setNeedsLayout()
+    if window == nil { setNeedsLayout() } else { Motion.spring(style, 0.3) { self.layoutIfNeeded() } }
+  }
+
+  /// The page ends above the composer, wherever the keyboard carries it.
+  private func fitInsets() {
+    let top = CGFloat(insets["top"] ?? 0) + 12
+    let bottom = bounds.height - pane.frame.minY + 14
+    let before = list.contentInset
+    guard abs(before.top - top) > 0.1 || abs(before.bottom - bottom) > 0.1 else { return }
+    let atTop = list.contentOffset.y <= -before.top + 0.5
+    list.contentInset = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    list.verticalScrollIndicatorInsets = UIEdgeInsets(top: top - 12, left: 0, bottom: bottom - 14, right: 0)
+    guard !list.isTracking, !list.isDecelerating, !isEmpty else { return }
+    let wanted = list.pinned ? list.endOffset : list.contentOffset.y + bottom - before.bottom
+    if list.pinned || !atTop { list.contentOffset.y = min(max(wanted, -top), list.endOffset) }
+    list.fill()
+  }
+
+  // MARK: - The empty chat
+
+  private func showOpening() {
+    guard bounds.width > 0 else { return }
+    let same = greetingShown.map { $0.0 == greeting && $0.1 == starters } ?? false
+    if !same {
+      greetingShown = (greeting, starters)
+      opening.build(greeting: greeting, starters: starters, width: bounds.width, style: style) { [weak self] view, text in
+        self?.sendStarter(view, text)
+      }
+      opening.views.forEach { list.insertSubview($0, belowSubview: moon) }
+    }
+    let room = bounds.height - list.contentInset.top - list.contentInset.bottom
+    let figure = min(KarmaxChatView.large, max(room * 0.24, 56))
+    let (middle, height) = opening.arrange(height: room, figure: figure, style: style, width: bounds.width)
+    list.contentSize = CGSize(width: bounds.width, height: height)
+    moonGoal = middle
+    moonSize = figure
+    setMoon(at: middle, size: figure)
+    moonPlaced = true
+    label.alpha = 0
+  }
+
+  private func leaveOpening() {
+    let views = opening.views
+    greetingShown = nil
+    UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut]) {
+      views.forEach { $0.alpha = 0 }
+    } completion: { _ in
+      views.forEach {
+        $0.removeFromSuperview()
+        $0.alpha = 1
+      }
+    }
+  }
+
+  // MARK: - The figure
+
+  /// Beside the work that is going on, else below everything.
+  private func placeFigure() {
+    guard !isEmpty else { return }
+    let radius = KarmaxChatView.small / 2
+    for case let row as WorkRow in list.rows where row !== list.rows.last && row.indent != 0 { row.indent = 0 }
+    if let work = list.rows.last as? WorkRow, let frame = list.frame(of: work) {
+      work.indent = work.runs ? KarmaxChatView.small + 10 : 0
+      if work.runs {
+        list.tail = 8
+        moonGoal = CGPoint(x: style.gutter + radius, y: frame.minY + work.headMiddle)
+        return landed()
+      }
+    }
+    let gap = style.space(style.itemGap)
+    list.tail = gap + KarmaxChatView.small + 6
+    moonGoal = CGPoint(x: style.gutter + radius, y: list.contentEnd + gap + radius)
+    landed()
+  }
+
+  private func landed() {
+    if !moonPlaced, bounds.width > 0 {
+      moonPlaced = true
+      moonSize = KarmaxChatView.small
+      setMoon(at: moonGoal, size: KarmaxChatView.small)
+    }
+    wake()
+  }
+
+  /// The figure is drawn at its size when it rests and only scaled on its way.
+  private func setMoon(at point: CGPoint, size: CGFloat, resting: Bool = true) {
+    if resting, drawnSize != size {
+      drawnSize = size
+      moon.transform = .identity
+      moon.bounds = CGRect(x: 0, y: 0, width: size * MoonView.room, height: size * MoonView.room)
+    } else if drawnSize > 0 {
+      let scale = size / drawnSize
+      moon.transform = abs(scale - 1) < 0.001 ? .identity : CGAffineTransform(scaleX: scale, y: scale)
+    }
+    moon.center = point
+    let left = point.x + KarmaxChatView.small / 2 + 10
+    label.frame = CGRect(x: left, y: point.y - style.line(.body) / 2, width: max(bounds.width - left - style.gutter, 0), height: style.line(.body))
+  }
+
+  private func glideMoon(_ dt: CFTimeInterval) -> Bool {
+    guard moonPlaced, !isEmpty else { return false }
+    let goalSize = KarmaxChatView.small
+    let dx = moonGoal.x - moon.center.x, dy = moonGoal.y - moon.center.y, ds = goalSize - moonSize
+    if abs(dx) < 0.3, abs(dy) < 0.3, abs(ds) < 0.3 || style.reduceMotion {
+      if moon.center != moonGoal || drawnSize != goalSize || moonSize != goalSize {
+        moonSize = goalSize
+        setMoon(at: moonGoal, size: goalSize)
+      }
+      return false
+    }
+    if style.reduceMotion {
+      moonSize = goalSize
+      setMoon(at: moonGoal, size: goalSize)
+      return false
+    }
+    let part = CGFloat(1 - exp(-dt * KarmaxChatView.pace))
+    moonSize += ds * part
+    setMoon(at: CGPoint(x: moon.center.x + dx * part, y: moon.center.y + dy * part), size: moonSize, resting: false)
+    return true
+  }
+
+  private func showPresence() {
+    var now = state
+    let writes = list.rows.contains { ($0 as? AnswerRow)?.isStreaming ?? false }
+    // The server may be done before the last words are out.
+    if now.state == .idle { now.state = eager ? .thinking : writes ? .writing : .idle }
+    moon.apply(now, style: style)
+    let beside = (list.rows.last as? WorkRow)?.runs ?? false
+    let text = isEmpty || beside || state.state == .idle ? nil : state.label
+    let shown = !(text ?? "").isEmpty
+    if shown, label.text != text {
+      if label.alpha > 0.5 {
+        UIView.transition(with: label, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.label.text = text }
+      } else {
+        label.text = text
+      }
+    }
+    if (label.alpha > 0.5) != shown { UIView.animate(withDuration: 0.25) { self.label.alpha = shown ? 1 : 0 } }
+  }
+
+  // MARK: - Sending
+
+  private func sendWritten(_ text: String) {
+    let (picture, origin) = pane.lift(in: self)
+    pane.set("")
+    send(text, from: origin, picture: picture)
+    draftWait?.cancel()
+    draft = nil
+    onDraft(["text": ""])
+  }
+
+  private func sendStarter(_ view: Opening.Starter, _ text: String) {
+    guard pane.enabled else { return }
+    let origin = view.convert(view.textOrigin, to: self)
+    send(text, from: origin, picture: nil)
+  }
+
+  private func send(_ text: String, from origin: CGPoint, picture: UIView?) {
+    Haptic.send()
+    let item = Item(
+      id: UUID().uuidString.lowercased(), at: Date().timeIntervalSince1970 * 1000,
+      content: .mine(text: text, author: nil, state: .sending))
+    let row = MineRow(item, host: self)
+    flight?.end()
+    opened = true
+    mine.append(row)
+    let flies = !style.reduceMotion && window != nil
+    row.hidden = flies
+    list.pinned = true
+    below.news = false
+    below.show(false)
+    show(list.rows + [row], added: [row])
+    if state.state == .idle { think() }
+    placeFigure()
+    if flies {
+      let bubble = row.makeBubble()
+      let pad = MineRow.pad(style)
+      flight = Flight(row: row, bubble: bubble, picture: picture, from: CGPoint(x: origin.x - pad.width, y: origin.y - pad.height), pad: pad)
+      insertSubview(bubble, belowSubview: pane)
+    }
+    showPresence()
+    wake()
+    onSend(["id": item.id, "text": text])
+  }
+
+  private func think() {
+    eager = true
+    eagerEnd?.cancel()
+    let end = DispatchWorkItem { [weak self] in
+      self?.eager = false
+      self?.showPresence()
+    }
+    eagerEnd = end
+    DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: end)
+  }
+
+  private func note(draft text: String) {
+    draft = text
+    guard draftWait == nil || draftWait?.isCancelled == true else { return }
+    let work = DispatchWorkItem { [weak self] in self?.tellDraft() }
+    draftWait = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+  }
+
+  private func tellDraft() {
+    draftWait?.cancel()
+    draftWait = nil
+    guard let text = draft else { return }
+    draft = nil
+    onDraft(["text": text])
+  }
+
+  override func willMove(toWindow new: UIWindow?) {
+    super.willMove(toWindow: new)
+    if new == nil {
+      tellDraft()
+      stop()
+    }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil { wake() }
+  }
+
+  @objc private func wentAway() {
+    tellDraft()
+    flight?.end()
+    flight = nil
+    list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
+  }
+
+  // MARK: - The clock
+
+  /// How fast the end of the page and the figure follow, per second.
+  static let pace = 11.0
+
+  private func wake() {
+    guard link == nil, window != nil else { return }
+    last = 0
+    let link = CADisplayLink(target: Beat(self), selector: #selector(Beat.tick(_:)))
+    link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+    link.add(to: .main, forMode: .common)
+    self.link = link
+  }
+
+  private func stop() {
+    link?.invalidate()
+    link = nil
+  }
+
+  fileprivate func tick(_ link: CADisplayLink) {
+    let now = CACurrentMediaTime()
+    let dt = last == 0 ? 1.0 / 60 : min(link.timestamp - last, 0.1)
+    last = link.timestamp
+    var busy = false
+    for row in list.rows where row.tick(now, dt) { busy = true }
+    if follow(dt) { busy = true }
+    if glideMoon(dt) { busy = true }
+    if let flight {
+      if flight.step(dt, in: self, list: list) {
+        busy = true
+      } else {
+        flight.end()
+        self.flight = nil
+      }
+    }
+    if !busy, list.measureSome(until: now + 0.004) { busy = true }
+    if !busy { stop() }
+  }
+
+  /// The end glides into view instead of jumping by a line.
+  private func follow(_ dt: CFTimeInterval) -> Bool {
+    guard list.pinned, !isEmpty, !list.isTracking, !list.isDecelerating else {
+      list.following = false
+      return false
+    }
+    let gap = list.distanceToEnd
+    if abs(gap) < 0.4 || style.reduceMotion {
+      list.following = false
+      if abs(gap) > 0.01 { list.contentOffset.y = list.endOffset }
+      return false
+    }
+    list.following = true
+    list.contentOffset.y += gap * CGFloat(1 - exp(-dt * KarmaxChatView.pace))
+    return true
+  }
+
+  private final class Beat: NSObject {
+    weak var chat: KarmaxChatView?
+    init(_ chat: KarmaxChatView) { self.chat = chat }
+    @MainActor @objc func tick(_ link: CADisplayLink) {
+      guard let chat else { return link.invalidate() }
+      chat.tick(link)
+    }
+  }
+
+  // MARK: - Scrolling
+
+  func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    guard !isEmpty else { return }
+    if list.isTracking || list.isDecelerating {
+      list.pinned = list.distanceToEnd < 24
+      if list.pinned { below.news = false }
+    }
+    list.fill()
+    below.show(!list.pinned && list.distanceToEnd > 160)
+    askOlder()
+  }
+
+  func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate: Bool) { if !willDecelerate { wake() } }
+  func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { wake() }
+
+  func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+    list.pinned = false
+    return true
+  }
+
+  private func askOlder() {
+    guard hasOlder, opened, let first = list.rows.first?.item.id, askedAt != first,
+      list.contentOffset.y < list.bounds.height, !list.pinned || list.contentSize.height > list.bounds.height
+    else { return }
+    askedAt = first
+    older.center = CGPoint(x: list.bounds.midX, y: -22)
+    older.startAnimating()
+    onOlder([:])
+  }
+
+  @objc private func keyboardComes() {
+    guard let wanted = wantedArea else { return }
+    DispatchQueue.main.async { [weak self] in self?.bringIntoView(wanted.row, wanted.area) }
+  }
+
+  private var wantedArea: (row: Row, area: CGRect)?
+
+  // MARK: - RowHost
+
+  func rowChanged(_ row: Row, animated: Bool) {
+    let change = { self.list.changed(row, animated: animated) }
+    if animated, window != nil { Motion.spring(style, 0.42, change) } else { change() }
+    wake()
+  }
+
+  func rowNeedsTicks() { wake() }
+
+  func send(_ name: String, _ payload: JSON) {
+    switch name {
+    case "onAnswer": onAnswer(payload)
+    case "onAction": onAction(payload)
+    case "onLink": onLink(payload)
+    case "onRetry": onRetry(payload)
+    default: break
+    }
+  }
+
+  func bringIntoView(_ row: Row, _ area: CGRect) {
+    wantedArea = (row, area)
+    guard let frame = list.frame(of: row) else { return }
+    let wanted = area.offsetBy(dx: 0, dy: frame.minY)
+    let bottom = list.bounds.maxY - list.contentInset.bottom
+    guard wanted.maxY > bottom || wanted.minY < list.bounds.minY + list.contentInset.top else { return }
+    list.pinned = false
+    let offset = min(max(wanted.maxY - list.bounds.height + list.contentInset.bottom, -list.contentInset.top), list.endOffset)
+    Motion.spring(style, 0.4) { self.list.contentOffset.y = offset }
+  }
+
+  func wordsCame(_ count: Int) { moon.brighten(count) }
+
+  func answerArrived(_ row: Row) {
+    Haptic.arrival()
+    showPresence()
+    if UIAccessibility.isVoiceOverRunning {
+      UIAccessibility.post(notification: .announcement, argument: row.plain)
+      UIAccessibility.post(notification: .layoutChanged, argument: nil)
+    }
+  }
+
+  func menu(for row: Row) -> UIMenu? {
+    let text = row.plain
+    guard !text.isEmpty else { return nil }
+    func word(_ key: String) -> String { Reader.string(words[key]) }
+    var actions = [
+      UIAction(title: word("copy"), image: UIImage(systemName: "square.on.square")) { _ in UIPasteboard.general.string = text },
+      UIAction(title: word("share"), image: UIImage(systemName: "square.and.arrow.up")) { [weak self, weak row] _ in
+        self?.share(text, from: row?.view)
+      },
+    ]
+    if pane.enabled {
+      actions.append(
+        UIAction(title: word("quote"), image: UIImage(systemName: "text.quote")) { [weak self] _ in self?.quote(text) })
+    }
+    return UIMenu(children: actions)
+  }
+
+  private func share(_ text: String, from view: UIView?) {
+    var top = window?.rootViewController
+    while let next = top?.presentedViewController { top = next }
+    let sheet = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+    sheet.popoverPresentationController?.sourceView = view ?? self
+    sheet.popoverPresentationController?.sourceRect = (view ?? self).bounds
+    top?.present(sheet, animated: true)
+  }
+
+  private func quote(_ text: String) {
+    let quoted = text.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
+    let before = pane.field.text ?? ""
+    let all = (before.isEmpty ? "" : before + "\n") + quoted + "\n\n"
+    pane.set(all)
+    note(draft: all)
+    focusField()
+  }
+}
+
+extension Item {
+  var isOpenAnswer: Bool {
+    if case .answer(_, let done, _) = content { return !done }
+    return false
+  }
+}
+
+// MARK: - A text on its way from the field to its place
+
+/// The words lift off where they were written and become the bubble. The place
+/// they go to moves as well, because the page makes room; so each frame aims
+/// anew.
+@MainActor
+private final class Flight {
+  private let row: MineRow
+  private let bubble: BubbleView
+  private let picture: UIView?
+  private let from: CGPoint
+  private var time = 0.0
+
+  init(row: MineRow, bubble: BubbleView, picture: UIView?, from: CGPoint, pad: CGSize) {
+    self.row = row
+    self.bubble = bubble
+    self.picture = picture
+    self.from = from
+    bubble.isUserInteractionEnabled = false
+    bubble.frame.origin = from
+    bubble.ground.alpha = 0
+    bubble.text.alpha = 0
+    if let picture {
+      picture.frame.origin = CGPoint(x: pad.width, y: pad.height)
+      bubble.addSubview(picture)
+    }
+  }
+
+  /// A spring without a visible overshoot, 0 to 1.
+  private func spring(_ t: Double, _ response: Double) -> CGFloat {
+    let damping = 0.9, w = 2 * Double.pi / response, d = w * (1 - damping * damping).squareRoot()
+    return CGFloat(1 - exp(-damping * w * t) * (cos(d * t) + damping * w / d * sin(d * t)))
+  }
+
+  func step(_ dt: CFTimeInterval, in chat: UIView, list: ListView) -> Bool {
+    time += dt
+    guard let frame = list.frame(of: row), time < 0.75 else { return false }
+    let goal = list.convert(CGPoint(x: row.bubbleFrame.minX, y: frame.minY + row.bubbleFrame.minY), to: chat)
+    // Sideways a little ahead of upwards: the way is an arc, not a ruler's line.
+    let x = spring(time, 0.40), y = spring(time, 0.48)
+    bubble.frame.origin = CGPoint(x: from.x + (goal.x - from.x) * x, y: from.y + (goal.y - from.y) * y)
+    let seen = CGFloat(min(time / 0.16, 1))
+    bubble.ground.alpha = seen
+    bubble.text.alpha = seen
+    picture?.alpha = 1 - CGFloat(min(time / 0.12, 1))
+    return true
+  }
+
+  func end() {
+    row.hidden = false
+    bubble.removeFromSuperview()
+  }
 }

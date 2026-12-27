@@ -16,7 +16,9 @@ final class Style {
   let halo: MoonLook.Tint
   let isDark: Bool
   let radius: (bubble: CGFloat, card: CGFloat, field: CGFloat, code: CGFloat)
-  let gutter: CGFloat
+  /// Wider on a wide screen, so that lines stay readable.
+  private(set) var gutter: CGFloat
+  private let leastGutter: CGFloat
   let itemGap: CGFloat
   let blockGap: CGFloat
   /// How much larger than normal text is, from 0.8 to 2.
@@ -61,16 +63,19 @@ final class Style {
       return { key, standard in Reader.number(values[key]).map { CGFloat($0) } ?? standard }
     }
     let size = group("size"), lead = group("leading"), round = group("radius"), space = group("space")
-    sizes = (size("display", 34), size("title", 22), size("heading", 18), size("body", 16), size("fact", 13), size("mono", 13.5))
+    sizes = (size("display", 34), size("title", 24), size("heading", 19), size("body", 16), size("fact", 13), size("mono", 14))
     leading = (lead("tight", 1.18), lead("body", 1.5))
     radius = (round("bubble", 20), round("card", 22), round("field", 24), round("code", 14))
-    gutter = space("gutter", 20)
+    leastGutter = space("gutter", 20)
+    gutter = leastGutter
     itemGap = space("item", 20)
     blockGap = space("block", 12)
     faces = (theme["font"] as? JSON ?? [:]).compactMapValues { $0 as? String }
     let body = UIFontMetrics(forTextStyle: .body).scaledValue(for: 100, compatibleWith: traits)
     scale = min(max(body / 100, 0.8), 2)
   }
+
+  func fit(_ width: CGFloat) { gutter = max(leastGutter, ((width - 720) / 2).rounded()) }
 
   /// Titles grow less than text: at 200 % a heading would else be one word wide.
   func factor(_ role: Role) -> CGFloat {
