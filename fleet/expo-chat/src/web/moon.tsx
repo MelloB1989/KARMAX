@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useRef } from 'react';
-import type { Presence, ThemeColors, Tone } from '../types';
+import type { MoonStage, Presence, ThemeColors, Tone } from '../types';
 
 /* The moon of README.md, "The figure". The numbers are the same on all three. */
 
@@ -40,6 +40,25 @@ const pathAt = (phase: number, shift: number, r: number) =>
 
 type Colors = ThemeColors;
 
+const mix = (a: string, b: string, share: number) =>
+  `color-mix(in srgb, ${b} ${(share * 100).toFixed(1)}%, ${a})`;
+
+/** The colours of the stage it is at, or between two of them. */
+function stageOf({ moon: { stages } }: Colors, progress: number): MoonStage {
+  const after = stages.findIndex(({ at }) => at >= progress);
+  const to = stages[after] ?? stages[stages.length - 1];
+  const from = stages[after - 1];
+  if (!to) throw new Error('a moon has at least one stage');
+  if (!from) return to;
+  const share = (progress - from.at) / (to.at - from.at);
+  return {
+    at: progress,
+    shine: mix(from.shine, to.shine, share),
+    limb: mix(from.limb, to.limb, share),
+    halo: mix(from.halo, to.halo, share),
+  };
+}
+
 const rimOf = (color: Colors, tone: Tone) =>
   tone === 'plain' ? undefined : tone === 'broken' ? color.broken : color.waiting;
 
@@ -49,16 +68,20 @@ export const Moon = memo(function Moon({
   phase,
   color,
   tone = 'plain',
+  far = phase,
   paths,
 }: {
   px: number;
   phase: number;
+  /** What its colour is taken from, where that is not the phase. */
+  far?: number;
   color: Colors;
   tone?: Tone;
   paths?: (at: number, path: SVGPathElement | null) => void;
 }) {
   const id = useId().replace(/[^a-zA-Z0-9]/g, '');
-  const { night, shine, light, limb, relief } = color.moon;
+  const { night, light, relief } = color.moon;
+  const { limb, shine } = stageOf(color, far);
   const rim = rimOf(color, tone);
   const r = px / 2;
   const soft = px >= SOFT_FROM || paths !== undefined;
@@ -221,7 +244,7 @@ export function LivingMoon({
   }, [beat, orb, progress, px, state]);
 
   const tone = state === 'asking' ? 'waiting' : 'plain';
-  const glow = rimOf(color, tone) ?? color.moon.halo;
+  const glow = rimOf(color, tone) ?? stageOf(color, orb ? 1 : progress).halo;
   const veil = (alpha: number) => `color-mix(in srgb, ${glow} ${alpha}%, transparent)`;
   return (
     <div ref={root} aria-hidden style={{ position: 'relative', width: px, height: px, flex: 'none' }}>

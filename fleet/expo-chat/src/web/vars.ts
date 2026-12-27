@@ -12,9 +12,11 @@ export function varsOf(theme: Theme, color: ThemeColors): CSSProperties {
     [`--f-${name}`]: family ? `"${family}",${system}` : system,
     [`--w-${name}`]: family ? 400 : weight,
   });
-  const { moon: _, ...flat } = color;
+  const { moon: _, aurora, mine, ...flat } = color;
   return {
     ...Object.fromEntries(Object.entries(flat).map(([name, value]) => [`--${name}`, value])),
+    '--mine': `linear-gradient(135deg,${mine.join()})`,
+    ...Object.fromEntries(aurora.map((value, at) => [`--aurora${at + 1}`, value])),
     ...face('regular', font.regular, 400),
     ...face('medium', font.medium, 500),
     ...face('semibold', font.semibold, 600),

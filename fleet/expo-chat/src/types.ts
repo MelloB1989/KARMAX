@@ -195,6 +195,21 @@ export type Composer = {
   max?: number;
   /** What was in the field the last time. Read once; afterwards `ref.setDraft`. */
   draft?: string;
+  /**
+   * What one may switch for the answers to come. One quiet word in a lower row of the
+   * field: the labels of what is chosen, with commas. A tap opens the platform's menu,
+   * one group each; while `canStop` it says `words.nextAnswer` there. Without choices
+   * the field has no lower row.
+   */
+  choices?: Choice[];
+};
+
+export type Choice = {
+  id: string;
+  label: string;
+  /** The `id` of the option in force; the host changes it after `onChoice`. */
+  value?: string;
+  options: { id: string; label: string; note?: string }[];
 };
 
 export type Starter = { text: string; /** What is sent, when it is more than what is shown. */ send?: string };
@@ -237,12 +252,16 @@ export type Words = {
   them: string;
   showSteps: string;
   hideSteps: string;
+  /** In the menu of the choices, while an answer runs. */
+  nextAnswer: string;
 };
 
 // ---------------------------------------------------------------------------- theme
 
 /** `#RRGGBB` or `#RRGGBBAA`, nothing else. */
 export type Color = string;
+
+export type MoonStage = { at: number; shine: Color; limb: Color; halo: Color };
 
 export type ThemeColors = {
   background: Color;
@@ -259,8 +278,10 @@ export type ThemeColors = {
   line: Color;
   accent: Color;
   onAccent: Color;
-  /** The bubble. */
-  mine: Color;
+  /** Something is at work right now: the running step's time, a mark. Never a lasting state. */
+  live: Color;
+  /** The bubble: a gradient, lit from the upper left. `onMine` is read on both ends. */
+  mine: readonly [Color, Color];
   onMine: Color;
   waiting: Color;
   broken: Color;
@@ -269,7 +290,21 @@ export type ThemeColors = {
   /** Ground and text of what a change adds. */
   added: Color;
   onAdded: Color;
-  moon: { night: Color; shine: Color; light: Color; limb: Color; relief: Color; halo: Color };
+  /**
+   * The one glow: behind the large figure of an empty chat, and once around the small
+   * one at a new step. Never on text.
+   */
+  aurora: readonly [Color, Color, Color];
+  moon: {
+    night: Color;
+    light: Color;
+    relief: Color;
+    /**
+     * Its colours by `progress`, sorted by `at`: the earth's light on the dark side, the
+     * edge of the lit one, the glow. Between two stages they mix; outside the nearest holds.
+     */
+    stages: readonly MoonStage[];
+  };
 };
 
 export type Theme = {
@@ -341,6 +376,8 @@ export type AgentChatProps = {
   onDraft?: (event: { text: string }) => void;
   onOlder?: () => void;
   onRetry?: (event: { id: string }) => void;
+  /** `id` of the choice, `value` the option's id. */
+  onChoice?: (event: { id: string; value: string }) => void;
 };
 
 export type AgentChatRef = {
