@@ -63,6 +63,7 @@ It is off until `fleet.yaml` names a bucket.
 `files.max_bytes`, beside `store`, is something else: the limit of `fleetctl cp`.
 
 A key is `<prefix>/<year>/<month>/<random>/<clean name>`. No person's name is in it, unless the file's own name has it.
+The address of who attached it is taken out of that name.
 
 When the store or its login fails, whoever writes gets a 503 that says so, nothing is sent, and the operator is told
 once, not for each try; again only after it has worked in between, and at most once an hour.
@@ -86,6 +87,8 @@ Tailscale, the same errors.
 - Then `files: ["<id>", …]` beside `text`, wherever you write: `POST /v1/chat/sessions`,
   `POST /v1/chat/sessions/{id}/messages`, `POST /v1/agents/{slot}/chat/messages`. `text` may be empty when there is a
   file.
+- Of a file of an agent's task, the owner's email address is for admins and the owner. Others get what is before its @, as
+  `owner` and in the file's name.
 - A message that had files has `files: [{id, name, size, type}]`, in pages and in the stream, and its text is without
   what the session was told of them. Only what is word for word what fleetd says of files of that very chat is taken
   off; anything a person writes that looks like it is shown, and is quoted (`> `) in what the session gets.

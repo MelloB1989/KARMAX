@@ -368,6 +368,17 @@ func (x *chatFiles) forChat(r *http.Request, m *agentchat.Manager, profile strin
 	return files, facts, nil
 }
 
+// shown is a file of an agent's task as the caller may see it: as in the
+// messages there, its owner's email address is for admins and the owner.
+func (x *chatFiles) shown(c chatRights, f ledger.File) ledger.File {
+	if c.admin || strings.EqualFold(f.Owner, c.login) || !x.ops.IsWorker(f.Chat) {
+		return f
+	}
+	f.Name = attach.Without(f.Name, f.Owner)
+	f.Owner, _, _ = strings.Cut(f.Owner, "@")
+	return f
+}
+
 // chatFileRoutes registers PathFiles for attached files, and PathAbout.
 func chatFileRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope),
 	long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops, tok Tokens) {
@@ -465,7 +476,7 @@ func chatFileRoutes(route func(string, func(http.ResponseWriter, *http.Request) 
 		if err := x.opens(r, f); err != nil {
 			return nil, err
 		}
-		return x.m.Open(r.Context(), f)
+		return x.m.Open(r.Context(), x.shown(c, f))
 	}, func(r *http.Request, at attach.At) (any, error) {
 		f, err := one(r)
 		if err != nil {
@@ -476,14 +487,14 @@ func chatFileRoutes(route func(string, func(http.ResponseWriter, *http.Request) 
 		}
 		return x.m.Open(r.Context(), f)
 	})
-	list := func(at attach.At, may func(ledger.File) bool) (any, error) {
+	list := func(at attach.At, as func(ledger.File) (ledger.File, bool)) (any, error) {
 		all, err := x.m.DB.Files(at.Chat, at.Of, 200)
 		if err != nil {
 			return nil, err
 		}
 		out := fleetapi.AttachList{Files: []fleetapi.AttachInfo{}}
 		for _, f := range all {
-			if may(f) {
+			if f, ok := as(f); ok {
 				out.Files = append(out.Files, attach.Info(f))
 			}
 		}
@@ -498,11 +509,11 @@ func chatFileRoutes(route func(string, func(http.ResponseWriter, *http.Request) 
 		if err != nil {
 			return nil, err
 		}
-		return list(at, func(f ledger.File) bool { // what was named to a session is in its own chat's list
-			return f.Chat == at.Chat && f.Of == at.Of && (f.Sent || strings.EqualFold(f.Owner, c.login))
+		return list(at, func(f ledger.File) (ledger.File, bool) { // what was named to a session is in its own chat's list
+			return x.shown(c, f), f.Chat == at.Chat && f.Of == at.Of && (f.Sent || strings.EqualFold(f.Owner, c.login))
 		})
 	}, func(r *http.Request, at attach.At) (any, error) {
-		return list(at, func(ledger.File) bool { return true })
+		return list(at, func(f ledger.File) (ledger.File, bool) { return f, true })
 	})
 	route("GET "+fleetapi.PathAbout, live(func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		if _, err := chatCaller(r); err != nil {

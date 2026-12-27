@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -875,8 +876,14 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 		t.Model, t.Effort = set.Model.ID, set.Effort
 	}
 	begin := func() error { // files take the time that their size gives them, beside that of the rest
-		if err := m.layFiles(run, h, c); err != nil {
+		waited, err := m.layFiles(run, h, c)
+		if err != nil {
 			return err
+		}
+		if waited { // it may have taken long: what was asked before it may not be so any more
+			if now := m.reads(run, c, all); slices.ContainsFunc(slices.Collect(maps.Keys(r.may)), func(n string) bool { return r.one(n) && !now.one(n) }) {
+				return errors.New("while its files were on their way, who asks lost the right to read a repo, or nobody could say")
+			}
 		}
 		if !m.at(c) {
 			return errors.New("the chat ended, or went on, while its files were on their way")

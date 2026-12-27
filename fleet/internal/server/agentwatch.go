@@ -19,6 +19,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentwatch"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
+	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/claudemodels"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
@@ -305,7 +306,7 @@ func (v watched) show(ctx context.Context, r *agentwatch.Reader) (chatReader, er
 // The writer comes from fleetd's own record of what it sent: a line in the text
 // proves nothing. All who watch see the name; the email is for admins and for
 // the writer, so for others it is taken out of the text too.
-func (v watched) peer(from, words string, at time.Time, cut func(string) string) (*fleetapi.ChatBy, string) {
+func (v watched) peer(from, words string, at time.Time, m *fleetapi.ChatMessage, cut func(string) string) (*fleetapi.ChatBy, string) {
 	var p *who.Person
 	if from != "" && v.wrote != nil {
 		if by, text := v.wrote(v.Agent, from, words, at); by != nil {
@@ -324,6 +325,9 @@ func (v watched) peer(from, words string, at time.Time, cut func(string) string)
 		short, _, _ := strings.Cut(at, "@")
 		words = strings.ReplaceAll(words, at, short)
 		from = strings.ReplaceAll(from, at, short)
+		for i := range m.Files {
+			m.Files[i].Name = attach.Without(m.Files[i].Name, at)
+		}
 		if by != nil {
 			by.Name = strings.ReplaceAll(by.Name, at, short)
 			if by.Email == at {
