@@ -55,8 +55,10 @@ func (f projCloseFake) DispatchPlanTask(context.Context, string, string, time.Ti
 func (f projCloseFake) Block(context.Context, fleetapi.BlockRequest, time.Time) (*fleetapi.TaskLink, error) {
 	return nil, errReceiptsClosed
 }
-func (f projCloseFake) Park(context.Context, fleetapi.ParkRequest, time.Time) error { return errReceiptsClosed }
-func (f projCloseFake) MergeList(string, bool) ([]fleetapi.Merge, error)          { return nil, nil }
+func (f projCloseFake) Park(context.Context, fleetapi.ParkRequest, time.Time) error {
+	return errReceiptsClosed
+}
+func (f projCloseFake) MergeList(string, bool) ([]fleetapi.Merge, error) { return nil, nil }
 func (f projCloseFake) RequestMerge(context.Context, fleetapi.MergeRequest, time.Time) (*fleetapi.Merge, error) {
 	return nil, errReceiptsClosed
 }
