@@ -105,6 +105,8 @@ export function createSignIn<Whose extends object>({
    */
   let held: { pair: Pair; whose: Whose; until: number; awaySince?: number } | undefined;
   let forgetting: ReturnType<typeof setTimeout> | undefined;
+  /** The app is in the background: often the yes comes while GitHub's page is in front. */
+  let away = false;
 
   function hold(next: typeof held): void {
     clearTimeout(forgetting);
@@ -221,7 +223,13 @@ export function createSignIn<Whose extends object>({
     const accepted = await accept(answer.pair);
     if (cancelled()) return;
     if (!accepted.ok) return fail(accepted.reason, accepted.refusal);
-    hold({ pair: answer.pair, whose: accepted.whose, until: Date.now() + KEEP_MS });
+    const now = Date.now();
+    hold({
+      pair: answer.pair,
+      whose: accepted.whose,
+      until: now + KEEP_MS,
+      awaySince: away ? now : undefined,
+    });
     const { lock, asksToKeep } = await keychain.guardOfPhone();
     if (cancelled()) return;
     // Nothing comes that has to be announced.
@@ -312,6 +320,7 @@ export function createSignIn<Whose extends object>({
 
   /** The app went to the background: a token that nothing guards is not kept there. */
   function leave(): void {
+    away = true;
     if (held) held.awaySince ??= Date.now();
     if (once === undefined) return;
     once = undefined;
@@ -320,6 +329,7 @@ export function createSignIn<Whose extends object>({
 
   /** The app is in front again. The phone may be set up differently now. */
   function comeBack(): void {
+    away = false;
     if (!isHeld() || !held) return;
     held.awaySince = undefined;
     const { keeping } = useStore.getState().signIn;

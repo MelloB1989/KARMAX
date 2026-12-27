@@ -298,6 +298,18 @@ test('a short way to the settings is allowed, and the phone is looked at again',
   assert.equal(one.kept.pair, undefined);
 });
 
+test('the time in the background counts from the yes, when that came there', async () => {
+  const one = app('face', true, true);
+  answers = [CODE, pairOf(1)];
+  await one.start();
+  one.leave();
+  await pass(7);
+  assert.equal(one.state().signIn.phase, 'keep');
+  await pass(121);
+  one.comeBack();
+  assert.equal(one.state().signIn.phase, 'error');
+});
+
 test('leaving the screen forgets it, also while the phone asks', async () => {
   const one = await toKeep();
   one.letGo();
