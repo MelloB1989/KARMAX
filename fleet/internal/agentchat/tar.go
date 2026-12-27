@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 )
@@ -63,7 +64,7 @@ const maxSQL = 1 << 20
 // secretIn is what of a secret a file has in its text, "" for nothing.
 func secretIn(name string, b []byte) string {
 	if bytes.IndexByte(b, 0) >= 0 { // UTF-16 too
-		b = bytes.ReplaceAll(b, []byte{0}, nil)
+		b = slices.DeleteFunc(slices.Clone(b), func(c byte) bool { return c == 0 }) // ReplaceAll takes a second for each 5 MB of them
 	}
 	if strings.EqualFold(path.Ext(name), ".sql") && (len(b) > maxSQL || rows.Match(b)) {
 		return "a database's data"
@@ -132,6 +133,17 @@ func Excluded(list []string, name string) bool {
 // checkout writes a repo's plain files under cwd/<repo>: no links, no .git,
 // nothing the profile excludes, and no file with a secret in it.
 func (m *Manager) checkout(ctx context.Context, repo string, exclude []string, w io.Writer) (time.Time, error) {
+	return m.checkoutIn(ctx, repo, exclude, w, nil)
+}
+
+// bounds are what a checkout may still have.
+type bounds struct {
+	bytes int64
+	files int
+}
+
+// checkoutIn is a checkout within bounds, nil for none, or ErrTooBig.
+func (m *Manager) checkoutIn(ctx context.Context, repo string, exclude []string, w io.Writer, left *bounds) (time.Time, error) {
 	f, err := os.CreateTemp("", "fleet-repo-*.tar")
 	if err != nil {
 		return time.Time{}, err
@@ -163,9 +175,17 @@ func (m *Manager) checkout(ctx context.Context, repo string, exclude []string, w
 		if err != nil {
 			return at, err
 		}
+		if left != nil && left.bytes < int64(len(b)) { // before the look for secrets, which takes the time
+			return at, ErrTooBig
+		}
 		if what := secretIn(name, b); what != "" {
 			m.Log("chat: %s of repo %s has %s in it: it is left out of the checkout", strconv.QuoteToASCII(name), repo, what)
 			continue
+		}
+		if left != nil {
+			if left.bytes, left.files = left.bytes-int64(len(b)), left.files-1; left.bytes < 0 || left.files < 0 {
+				return at, ErrTooBig
+			}
 		}
 		if err := out.WriteHeader(&tar.Header{Name: path.Join("cwd", repo, name), Mode: 0o644, Size: int64(len(b)), ModTime: h.ModTime}); err != nil {
 			return at, err
@@ -174,4 +194,24 @@ func (m *Manager) checkout(ctx context.Context, repo string, exclude []string, w
 			return at, err
 		}
 	}
+}
+
+// FirstLine is a README's title, or its first words: one line that can be
+// shown, of at most n characters, and "" for one with a secret in it.
+func FirstLine(text string, n int) string {
+	for l := range strings.Lines(text) {
+		l = strings.Join(strings.FieldsFunc(l, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }), " ")
+		l = strings.TrimSpace(strings.TrimLeft(l, "#=-*> "))
+		if l == "" || l[0] == '<' || l[0] == '[' || l[0] == '!' { // a picture or a badge
+			continue
+		}
+		if secretIn("README.md", []byte(l)) != "" {
+			return ""
+		}
+		if r := []rune(l); len(r) > n {
+			l = string(r[:n]) + "…"
+		}
+		return l
+	}
+	return ""
 }

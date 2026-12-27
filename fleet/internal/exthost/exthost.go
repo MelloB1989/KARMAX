@@ -39,6 +39,8 @@ var (
 	deadline = 90 * time.Second
 	// restart is how long after a panic a background loop starts again.
 	restart = 10 * time.Second
+	// askTime is how long MayRead may take: an answer of a chat waits for it.
+	askTime = 5 * time.Second // less in tests
 )
 
 // Fleet is what the extensions may know of the fleet.
@@ -74,6 +76,11 @@ func Check(c custom.Config) error {
 	for _, name := range c.ExtensionNames() {
 		if err := checkOne(c, name); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	if n := c.RepoRights; n != "" {
+		if e, ok := ext.Find(n); ok && e.MayRead == nil {
+			errs = append(errs, fmt.Errorf("%srepo_rights: the extension %s does not say who may read a repo", c.Line("repo_rights"), n))
 		}
 	}
 	return errors.Join(errs...)
@@ -249,6 +256,67 @@ func (hs *Hosts) Serve(w http.ResponseWriter, r *http.Request, name, route strin
 	}
 	h.log("%s did not answer in %s", route, deadline)
 	return ErrSlow
+}
+
+// MayRead asks an extension which of repos a person may read. An error is no
+// answer; one that never returns keeps its place among the open requests.
+func (hs *Hosts) MayRead(ctx context.Context, name string, who ext.Person, repos []string) (map[string]bool, error) {
+	if !hs.On(name) {
+		return nil, ErrOff
+	}
+	h := hs.by[name]
+	if h.ext.MayRead == nil {
+		return nil, errors.New("the extension does not say who may read a repo")
+	}
+	ctx, cancel := context.WithTimeout(ctx, askTime)
+	defer cancel()
+	for { // fleetd has just started: a no now would cost chats their sessions
+		h.mu.Lock()
+		started, failed := h.handlers != nil, h.failed
+		h.mu.Unlock()
+		if failed != nil {
+			return nil, ErrFailed
+		}
+		if started {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ErrStarting
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	select {
+	case h.open <- struct{}{}:
+	default:
+		return nil, ErrBusy
+	}
+	type said struct {
+		may map[string]bool
+		err error
+	}
+	done := make(chan said, 1)
+	go func() {
+		defer func() { <-h.open }()
+		defer func() {
+			if p := recover(); p != nil {
+				h.log("panic in MayRead: %s\n%s", quoted(fmt.Sprint(p)), debug.Stack())
+				done <- said{nil, ErrPanicked}
+			}
+		}()
+		who.Groups = slices.Clone(who.Groups)
+		may, err := h.ext.MayRead(ctx, h, who, slices.Clone(repos))
+		done <- said{maps.Clone(may), err}
+	}()
+	select {
+	case s := <-done:
+		if s.err != nil {
+			return nil, s.err
+		}
+		return s.may, nil
+	case <-ctx.Done():
+		return nil, ErrSlow
+	}
 }
 
 // Why an extension's route has no answer of its own.

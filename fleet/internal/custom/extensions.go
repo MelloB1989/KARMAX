@@ -50,3 +50,6 @@ func (c Config) ExtensionNames() []string { return slices.Sorted(maps.Keys(c.Ext
 
 // ExtensionLine says where in the file an extension is, as errors begin.
 func (c Config) ExtensionLine(name string) string { return c.line("extensions." + name) }
+
+// Line says where in the file a key is, as errors begin.
+func (c Config) Line(at string) string { return c.line(at) }

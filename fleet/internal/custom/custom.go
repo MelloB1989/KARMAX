@@ -103,6 +103,10 @@ type Config struct {
 	// groups can be given (profiles.go).
 	Profiles map[string]Profile `yaml:"profiles,omitempty"`
 	Files    map[string]Folder  `yaml:"files,omitempty"`
+	// RepoRights names the extension that says who may read which repo in a
+	// chat with an agent (ext.Extension.MayRead); without it the repos of the
+	// group's entry do.
+	RepoRights string `yaml:"repo_rights,omitempty"`
 	// Rate is how many requests one login of a group may make a minute.
 	Rate int `yaml:"rate,omitempty"`
 
@@ -228,6 +232,9 @@ func (c Config) check(dir string) error {
 	}
 	if c.written("rate") && c.Rate < 1 {
 		errs = append(errs, fmt.Errorf("%srate: want 1 or more requests a minute", c.line("rate")))
+	}
+	if _, ok := c.Extensions[c.RepoRights]; !ok && c.written("repo_rights") {
+		errs = append(errs, fmt.Errorf("%srepo_rights %q: want the name of an extension that is under extensions:", c.line("repo_rights"), c.RepoRights))
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Groups)) {
 		g, at := c.Groups[name], "groups."+name

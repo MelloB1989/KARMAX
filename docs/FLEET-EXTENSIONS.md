@@ -171,6 +171,24 @@ are against mistakes, not against an extension that means harm.
 - A request's body may have 1 MB, an answer 16 MB. An answer is sent when the handler returns, so nothing can be
   streamed. An extension has at most 128 requests open.
 
+## Say who may read a repo
+
+An extension with `MayRead` can decide which repos a person sees in a chat with an agent
+([FLEET-ACCESS.md](FLEET-ACCESS.md), "More repos"). `repo_rights: <extension>` in `customize.yaml` has fleetd ask it; one
+extension alone is asked.
+
+```go
+MayRead: func(ctx context.Context, h ext.Host, who ext.Person, repos []string) (map[string]bool, error) {
+	return onTheCodeHost(ctx, who.Login, repos)
+},
+```
+
+- It is given the login, the groups and whether the person is an admin, and all repos of the profile at once. Answer for
+  each: one that is not in the map is a no.
+- It has 5 seconds. An error, a panic or no answer is a no to everything: chats lose what they had open and the session
+  that read it. So keep your own copy of the rights for when the code host is away, as long as you would trust it.
+- A yes or no is kept for 5 minutes for the person, a failure for 20 seconds.
+
 ## The screen
 
 The tab shows while the followed fleet has the extension for the person who looks. It goes when the right is taken or
