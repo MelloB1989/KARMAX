@@ -200,7 +200,8 @@ sudoers() {
   rm -f "$tmp"
 }
 
-# /srv/fleet and the mirrors' dir, which only the code user writes. Mirrors left by the earlier
+# /srv/fleet and the mirrors' dir, which only the code user writes and, besides it, only the agents'
+# group enters: a chat with an agent runs on no host whose mirrors its own user can open. Mirrors left by the earlier
 # group-shared layout are removed when empty and otherwise reported, never deleted.
 mirror_dirs() {
   local d parent
@@ -215,8 +216,10 @@ mirror_dirs() {
       rmdir "$d" 2>/dev/null || note "$d is left from the group-shared mirrors; fleetd refuses it: remove it by hand"
     done
   fi
-  install -d -o "$git_user" -g "$git_user" -m 0755 "$mirror_dir"
+  [ -d "$mirror_dir" ] || mkdir -m 0700 "$mirror_dir"
+  chown "$git_user:$gid" "$mirror_dir" # before the mode: running agents keep their way in
   chmod g-s "$mirror_dir"
+  chmod 0750 "$mirror_dir"
 }
 
 # sshd keeps the first value it reads of a setting: the main config's Include of the drop-ins goes
