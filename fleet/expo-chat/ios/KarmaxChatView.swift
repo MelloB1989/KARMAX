@@ -20,6 +20,14 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     didSet { if promptLines != oldValue { linesChanged = true } }
   }
   private var linesChanged = false
+  var pictures: [String: String] = [:] {
+    didSet { if pictures != oldValue { picturesChanged = true } }
+  }
+  private var picturesChanged = false
+  /// Asked for already, and what is asked for with the next turn of the loop.
+  private var asked: Set<String> = []
+  private var wanted: [String] = []
+  private var preview: Preview?
   var insets: [String: Double] = [:]
 
   let onSend = EventDispatcher()
@@ -32,6 +40,11 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   let onOlder = EventDispatcher()
   let onRetry = EventDispatcher()
   let onChoice = EventDispatcher()
+  let onPaste = EventDispatcher()
+  let onFile = EventDispatcher()
+  let onFileRemove = EventDispatcher()
+  let onFileRetry = EventDispatcher()
+  let onPictures = EventDispatcher()
 
   private(set) var style: Style
 
@@ -121,9 +134,15 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       pane.bottomAnchor.constraint(lessThanOrEqualTo: keyboardLayoutGuide.topAnchor, constant: -8),
     ])
 
-    pane.onSend = { [weak self] text in self?.sendWritten(text) }
+    pane.onSend = { [weak self] text, files in self?.sendWritten(text, files) }
     pane.onStop = { [weak self] in self?.stopNow() }
-    pane.onAttach = { [weak self] in self?.onAttach([:]) }
+    pane.onAttach = { [weak self] id in self?.onAttach(id.map { ["id": $0] } ?? [:]) }
+    pane.onFile = { [weak self] id in self?.onFile(["file": id]) }
+    pane.onFileRemove = { [weak self] id in self?.onFileRemove(["file": id]) }
+    pane.onFileRetry = { [weak self] id in self?.onFileRetry(["file": id]) }
+    pane.field.onPictures = { [weak self] files in
+      self?.onPaste(["files": files.map { ["uri": $0.uri, "name": $0.name, "type": $0.type] }])
+    }
     pane.onChoice = { [weak self] id, value in self?.onChoice(["id": id, "value": value]) }
     pane.onText = { [weak self] text in self?.note(draft: text) }
     pane.onHeight = { [weak self] in self?.sizePane() }
@@ -145,6 +164,12 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       linesChanged = false
       list.rows.forEach { if $0 is MineRow { $0.restyle() } }
       list.remeasure()
+    }
+    if picturesChanged {
+      picturesChanged = false
+      // One that is there, or could not be had, may be asked for again when it is gone from the list.
+      asked.subtract(pictures.keys)
+      list.rows.forEach { ($0 as? MineRow)?.fill() }
     }
     if composerShown != composer as NSDictionary {
       let first = composerShown == nil
@@ -275,7 +300,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       guard !early.isEmpty, let answer = row as? AnswerRow, let waiting = early.removeValue(forKey: row.item.id) else { continue }
       for one in waiting { answer.patch(from: one.from, blocks: one.blocks, done: one.done) }
     }
-    if changed.contains(where: { if case .mine(_, _, .failed) = $0.1.content { return true } else { return false } }) { eager = false }
+    if changed.contains(where: { if case .mine(_, _, .failed, _) = $0.1.content { return true } else { return false } }) { eager = false }
     if !order.isEmpty { opened = true }
     placeFigure()
     // What stands beside the figure depends on the last row as well.
@@ -331,7 +356,21 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   }
 
   func focusField() { if pane.enabled { pane.field.becomeFirstResponder() } }
-  func setDraft(_ text: String) { pane.set(text) }
+
+  /// `notSent`: the message that did not go. Its bubble was drawn here, and the host never had it.
+  func setDraft(_ text: String, notSent: String) {
+    if let row = mine.first(where: { $0.item.id == notSent }) {
+      mine.removeAll { $0 === row }
+      flight?.end()
+      flight = nil
+      eager = false
+      show(list.rows.filter { $0 !== row }, added: [])
+      placeFigure()
+      showPresence()
+      wake()
+    }
+    pane.restore(text)
+  }
 
   // MARK: - Layout
 
@@ -595,10 +634,10 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   // MARK: - Sending
 
-  private func sendWritten(_ text: String) {
+  private func sendWritten(_ text: String, _ files: [ChatFile]) {
     let origin = pane.lift(in: self)
     pane.set("")
-    send(text, from: origin)
+    send(text, files, from: origin)
     draftWait?.cancel()
     draft = nil
     onDraft(["text": ""])
@@ -607,14 +646,14 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private func sendStarter(_ view: Opening.Starter, _ text: String) {
     guard pane.enabled else { return }
     let origin = view.convert(view.textOrigin, to: self)
-    send(text, from: origin)
+    send(text, [], from: origin)
   }
 
-  private func send(_ text: String, from origin: CGPoint) {
+  private func send(_ text: String, _ files: [ChatFile], from origin: CGPoint) {
     Haptic.send()
     let item = Item(
       id: UUID().uuidString.lowercased(), at: Date().timeIntervalSince1970 * 1000,
-      content: .mine(text: text, author: nil, state: .sending))
+      content: .mine(text: text, author: nil, state: .sending, files: FilesBox.sorted(files)))
     let row = MineRow(item, host: self)
     flight?.end()
     opened = true
@@ -638,7 +677,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     }
     showPresence()
     wake()
-    onSend(["id": item.id, "text": text])
+    var sent: [String: Any] = ["id": item.id, "text": text]
+    if !files.isEmpty { sent["files"] = files.map(\.id) }
+    onSend(sent)
   }
 
   /// To unfold a message is no word about the answer that is written below it.
@@ -840,6 +881,30 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   private var turns = 0
 
+  /// What comes into sight in one turn of the loop is asked for together, and once.
+  func want(_ files: [String]) {
+    let new = files.filter { asked.insert($0).inserted }
+    guard !new.isEmpty else { return }
+    wanted += new
+    guard wanted.count == new.count else { return }
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      let all = self.wanted
+      self.wanted = []
+      self.onPictures(["files": all])
+    }
+  }
+
+  func openFile(uri: String, name: String, file: String) {
+    guard let url = URL(string: uri), url.isFileURL, preview?.isUp != true else { return }
+    let from = list.rows.lazy.compactMap { ($0 as? MineRow)?.thumbnail(file) }.first ?? pane.thumbnail(file)
+    let made = Preview(url: url, title: name, from: from)
+    made.done = { [weak self, weak made] in if self?.preview === made { self?.preview = nil } }
+    preview = made
+    pane.field.resignFirstResponder()
+    made.present(over: window?.rootViewController)
+  }
+
   /// The upper edge of the message stays where it is while it grows; when it is
   /// cut again and that edge is above the screen, it comes into view.
   func turn(_ row: MineRow) {
@@ -887,6 +952,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     case "onAction": onAction(payload)
     case "onLink": onLink(payload)
     case "onRetry": onRetry(payload)
+    case "onFile": onFile(payload)
     default: break
     }
   }
@@ -980,6 +1046,7 @@ private final class Flight {
     bubble.ground.alpha = 0
     bubble.text.alpha = 0
     bubble.button?.alpha = 0
+    bubble.files?.alpha = 0
   }
 
   func advance(_ dt: CFTimeInterval) -> CGFloat {
@@ -1001,6 +1068,7 @@ private final class Flight {
     let ink = SendCurve.at(time / (SendCurve.time * 0.6))
     bubble.text.alpha = ink
     bubble.button?.alpha = part
+    bubble.files?.alpha = part
     before.alpha = 1 - ink
   }
 

@@ -1,4 +1,5 @@
 export * from './chat';
+export * from './files';
 export { hostOf, isTailnetHost, readAddress, type AddressResult } from './address';
 export { askFleet, NoAnswer, type AskOptions, type NoAnswerKind } from './client';
 export { plainWords } from './plain';

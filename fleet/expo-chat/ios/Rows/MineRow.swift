@@ -6,6 +6,7 @@ final class MineRow: Row {
   private var box: TextBox?
   private var author: TextBox?
   private var bubble = CGRect.zero
+  private var filesBox: FilesBox?
   private weak var bubbleView: BubbleView?
   private weak var note: UILabel?
   /// "Sending" is only said when it takes long enough to be worth a word.
@@ -25,8 +26,13 @@ final class MineRow: Row {
   private var isCut: Bool { cut != nil && !isOpen }
 
   private var parts: (text: String, author: String?, state: Item.SendState) {
-    guard case .mine(let text, let author, let state) = item.content else { return ("", nil, .sent) }
+    guard case .mine(let text, let author, let state, _) = item.content else { return ("", nil, .sent) }
     return (text, author, state)
+  }
+
+  private var files: [ChatFile] {
+    guard case .mine(_, _, _, let files) = item.content else { return [] }
+    return files
   }
 
   override init(_ item: Item, host: RowHost) {
@@ -77,27 +83,64 @@ final class MineRow: Row {
 
   override func changed(from old: Item) {
     watch()
-    guard case .mine(let text, let author, _) = old.content else { return }
-    if text != parts.text || author != parts.author {
+    guard case .mine(let text, let author, _, let before) = old.content else { return }
+    // Other names for the same files move nothing.
+    if text != parts.text || author != parts.author || before.map(\.isPicture) != files.map(\.isPicture) {
       restyle()
       resize(animated: false)
       return
+    }
+    if before != files {
+      bubbleView?.files?.become(files)
+      fill()
     }
     resize(animated: true)
     showNote()
     speak()
   }
 
+  /// Shows the pictures that are on the device and asks for the others.
+  func fill() {
+    guard let view = bubbleView?.files else { return }
+    host.want(view.fill(host.pictures))
+  }
+
+  func thumbnail(_ file: String) -> UIView? { bubbleView?.files?.tiles.first { $0.file.id == file } }
+
+  private func open(_ file: ChatFile) { host.send("onFile", ["file": file.id, "item": item.id]) }
+
   /// A message that is cut says how it begins, and that there is more.
   private func speak() {
     guard let bubbleView else { return }
-    bubbleView.accessibilityLabel = [
-      parts.author ?? Reader.string(words["you"]), isCut ? beginning : parts.text, noteText?.0,
-    ].compactMap { $0 }.joined(separator: ", ")
+    bubbleView.accessibilityLabel = ([
+      parts.author ?? Reader.string(words["you"]), isCut ? beginning : parts.text,
+    ].compactMap { $0 }.filter { !$0.isEmpty } + files.map { "\($0.name) \(Reader.size($0.size, words))" } + [noteText?.0].compactMap { $0 }).joined(separator: ", ")
     bubbleView.accessibilityTraits = .staticText
     bubbleView.accessibilityHint = nil
-    bubbleView.accessibilityCustomActions = nil
+    let opens = files.map { file in
+      UIAccessibilityCustomAction(name: Reader.named(words, "openFile", file)) { [weak self] _ in
+        self?.open(file)
+        return true
+      }
+    }
+    bubbleView.accessibilityCustomActions = opens
     bubbleView.onActivate = nil
+    if let first = files.first, cut == nil, parts.state != .failed {
+      bubbleView.accessibilityHint = Reader.named(words, "openFile", first)
+      bubbleView.onActivate = { [weak self] in
+        self?.open(first)
+        return true
+      }
+    }
+    if parts.state == .failed {
+      // A double tap sends it again, wherever the finger is; the actions open and unfold it.
+      bubbleView.accessibilityTraits = .button
+      bubbleView.onActivate = { [weak self] in
+        guard let self else { return false }
+        self.host.send("onRetry", ["id": self.item.id])
+        return true
+      }
+    }
     guard cut != nil else { return }
     let turn: () -> Bool = { [weak self] in
       guard let self else { return false }
@@ -106,8 +149,7 @@ final class MineRow: Row {
     }
     bubbleView.accessibilityCustomActions = [
       UIAccessibilityCustomAction(name: Reader.string(words[isOpen ? "showLess" : "showAll"])) { _ in turn() }
-    ]
-    // One that failed is sent again by a double tap; there the action alone unfolds it.
+    ] + opens
     guard parts.state != .failed else { return }
     if !isOpen { bubbleView.accessibilityHint = Reader.string(words["shortened"]) }
     bubbleView.onActivate = turn
@@ -130,10 +172,18 @@ final class MineRow: Row {
       author = TextBox(Typeset.plain(name, .small, colour: style.palette.muted, style: style), width: most, lines: 1)
       y = author!.size.height + 4
     }
+    // The pictures are not there yet, but the room for them is.
+    let shelf = files.isEmpty ? nil : FilesBox(files, room: most - FilesView.inset * 2, card: FileTile.height(style))
+    filesBox = shelf
+    let lead = shelf.map { CGFloat($0.height) + FilesView.inset } ?? 0
     var size = CGSize(width: max(box.size.width + pad.width * 2, style.space(44)), height: box.size.height + pad.height * 2)
     if let cut {
       // As wide as it can be, cut or not: the words do not move sideways when it grows.
       size = CGSize(width: most, height: pad.height + (isOpen ? box.size.height : cut) + FoldButton.height(style))
+    }
+    if let shelf {
+      size.width = max(size.width, CGFloat(shelf.width) + FilesView.inset * 2)
+      size.height = parts.text.isEmpty ? lead + FilesView.inset : size.height + lead
     }
     bubble = CGRect(x: width - gutter - size.width, y: y, width: size.width, height: size.height)
     y = bubble.maxY
@@ -169,7 +219,9 @@ final class MineRow: Row {
     let perLine = max(width * 0.7 / (style.font(.body).pointSize * 0.5), 8)
     var lines = (CGFloat(parts.text.utf8.count) / perLine).rounded(.up)
     if host.promptLines > 0, !isOpen { lines = min(lines, CGFloat(host.promptLines + 2)) }
-    return lines * style.line(.body) + style.space(18)
+    guard !files.isEmpty else { return lines * style.line(.body) + style.space(18) }
+    let shelf = FilesBox(files, room: width * 0.7, card: FileTile.height(style)).height + 12
+    return CGFloat(shelf) + (parts.text.isEmpty ? 0 : lines * style.line(.body) + style.space(18))
   }
 
   /// The bubble within the row.
@@ -186,7 +238,8 @@ final class MineRow: Row {
       text.addAttribute(.foregroundColor, value: colour, range: NSRange(location: 0, length: text.length))
       return TextBox(text, width: bubble.width - pad.width * 2 + 1)
     }
-    let view = BubbleView(copy(style.palette.onMine), style: style, size: bubble.size, folds: cut != nil)
+    let view = BubbleView(copy(style.palette.onMine), style: style, size: bubble.size, folds: cut != nil, files: makeFiles())
+    _ = view.files?.fill(host.pictures)
     if let cut {
       view.fold(at: isOpen ? nil : cut)
       view.add(FoldButton(style: style, words: words), open: isOpen)
@@ -195,15 +248,27 @@ final class MineRow: Row {
     return (view, before)
   }
 
+  private func makeFiles() -> FilesView? {
+    filesBox.map { FilesView(files, box: $0, style: style, words: words) }
+  }
+
   override func makeView() -> UIView {
     let made = UIView(frame: CGRect(x: 0, y: 0, width: width, height: height ?? 0))
     if let author { author.put(in: made, x: width - gutter - 6 - author.size.width, y: 0) }
-    let bubbleView = BubbleView(box!, style: style, size: bubble.size, folds: cut != nil)
+    let shelf = makeFiles()
+    let bubbleView = BubbleView(box!, style: style, size: bubble.size, folds: cut != nil, files: shelf)
+    for tile in shelf?.tiles ?? [] {
+      tile.onTap = { [weak self, weak tile] in
+        guard let tile else { return }
+        self?.open(tile.file)
+      }
+    }
     bubbleView.frame = bubble
     bubbleView.isAccessibilityElement = true
     made.addSubview(bubbleView)
     addMenu(to: bubbleView)
     self.bubbleView = bubbleView
+    fill()
     if let cut {
       bubbleView.fold(at: isOpen ? nil : cut)
       let strip = FoldButton(style: style, words: words)
@@ -279,7 +344,8 @@ final class MineRow: Row {
   }
 
   @objc private func tapped(_ tap: UITapGestureRecognizer) {
-    guard parts.state == .failed, !(view?.hitTest(tap.location(in: view), with: nil) is FoldButton) else { return }
+    let hit = view?.hitTest(tap.location(in: view), with: nil)
+    guard parts.state == .failed, !(hit is FoldButton), !(hit is FileTile) else { return }
     host.send("onRetry", ["id": item.id])
   }
 }
@@ -335,6 +401,9 @@ final class BubbleView: UIView {
   private var box: TextBox
   private(set) var text: TextCanvas
   private(set) weak var button: FoldButton?
+  let files: FilesView?
+  /// What stands above the text.
+  private let lead: CGFloat
   private let pad: CGSize
   private let line: CGFloat
   private let folds: Bool
@@ -342,14 +411,16 @@ final class BubbleView: UIView {
   /// Of VoiceOver's double tap; without it the tap is a tap.
   var onActivate: (() -> Bool)?
 
-  init(_ box: TextBox, style: Style, size: CGSize, folds: Bool) {
+  init(_ box: TextBox, style: Style, size: CGSize, folds: Bool, files: FilesView? = nil) {
     self.box = box
+    self.files = files
+    lead = files?.frame.maxY ?? 0
     self.folds = folds
     pad = MineRow.pad(style)
     line = style.line(.tight)
-    let x = folds ? pad.width : ((size.width - box.size.width) / 2).rounded()
+    let x = folds || files != nil ? pad.width : ((size.width - box.size.width) / 2).rounded()
     // Of a very long one only the beginning; the rest comes with `show`.
-    text = box.put(in: page, x: x, y: pad.height, visible: CGRect(x: 0, y: 0, width: box.size.width, height: min(box.size.height, 1200)))
+    text = box.put(in: page, x: x, y: lead + pad.height, visible: CGRect(x: 0, y: 0, width: box.size.width, height: min(box.size.height, 1200)))
     super.init(frame: CGRect(origin: .zero, size: size))
     ground.frame = bounds
     ground.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -358,6 +429,7 @@ final class BubbleView: UIView {
     ground.layer.cornerCurve = .continuous
     ground.clipsToBounds = true
     addSubview(ground)
+    if let files { addSubview(files) }
     // The text stands on the bubble, not in it: in flight the two move apart.
     page.frame = bounds
     page.isUserInteractionEnabled = false
@@ -403,8 +475,8 @@ final class BubbleView: UIView {
     let shade = self.shade ?? Shade(fade: (line * 2.5).rounded())
     self.shade = shade
     page.clipsToBounds = true
-    page.frame = CGRect(x: 0, y: 0, width: bounds.width, height: pad.height + end)
-    shade.frame = CGRect(x: 0, y: 0, width: bounds.width, height: min(pad.height + end, 4000) + (end >= box.size.height ? shade.fade : 0))
+    page.frame = CGRect(x: 0, y: 0, width: bounds.width, height: lead + pad.height + end)
+    shade.frame = CGRect(x: 0, y: 0, width: bounds.width, height: min(lead + pad.height + end, 4000) + (end >= box.size.height ? shade.fade : 0))
     shade.place()
     page.mask = shade
   }
@@ -412,7 +484,7 @@ final class BubbleView: UIView {
   /// Within a movement. The shade goes no further than anybody can see.
   func move(to end: CGFloat?, open: Bool) {
     guard let end else { return }
-    let height = pad.height + end
+    let height = lead + pad.height + end
     page.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
     if let shade {
       shade.frame = CGRect(x: 0, y: 0, width: bounds.width, height: min(height, 4000) + (open ? shade.fade : 0))

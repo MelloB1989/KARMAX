@@ -13,6 +13,10 @@ protocol RowHost: AnyObject {
   func rowNeedsTicks()
   /// How many lines of a person's message stay when it is cut; 0 cuts none.
   var promptLines: Int { get }
+  /// Where the pictures of the messages are on the device.
+  var pictures: [String: String] { get }
+  /// These come into sight and are not on the device yet.
+  func want(_ files: [String])
   /// Shows all of a message that was cut, or cuts it again.
   func turn(_ row: MineRow)
   func send(_ name: String, _ payload: JSON)
@@ -234,7 +238,7 @@ class BoxRow: Row {
     ground.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     dress(ground)
     made.addSubview(ground)
-    let content = UIView(frame: ground.bounds)
+    let content = sheet(on: ground)
     build(on: content)
     ground.addSubview(content)
     self.ground = ground
@@ -242,10 +246,18 @@ class BoxRow: Row {
     return made
   }
 
+  /// What carries the things on the ground. It has the ground's size at any time: iOS gives no
+  /// touch to what lies outside the view that carries it, though one can see it there.
+  private func sheet(on ground: UIView) -> UIView {
+    let made = UIView(frame: ground.bounds)
+    made.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    return made
+  }
+
   final func refresh(animated: Bool) {
     if let ground, view != nil {
       let old = content
-      let fresh = UIView(frame: ground.bounds)
+      let fresh = sheet(on: ground)
       let before = height
       setHeight(layout(width))
       // Without movement another height is one cross-fade of the whole page, not

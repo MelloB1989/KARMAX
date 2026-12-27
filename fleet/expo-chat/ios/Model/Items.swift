@@ -92,7 +92,7 @@ struct Item: Equatable {
   enum QuestionState: String { case busy, closed }
 
   enum Content: Equatable {
-    case mine(text: String, author: String?, state: SendState)
+    case mine(text: String, author: String?, state: SendState, files: [ChatFile] = [])
     case answer(blocks: [Block], done: Bool, plain: String)
     case work(steps: [WorkStep], since: Double, seconds: Double?)
     case question([Question], answered: [Answer]?, state: QuestionState?)
@@ -122,7 +122,7 @@ enum Reader {
       words.makeContiguousUTF8()
       content = .mine(
         text: words, author: j["author"] as? String,
-        state: Item.SendState(rawValue: string(j["state"])) ?? .sent)
+        state: Item.SendState(rawValue: string(j["state"])) ?? .sent, files: files(j["files"]))
     case "answer":
       content = .answer(blocks: blocks(j["blocks"]), done: bool(j["done"]), plain: string(j["plain"]))
     case "work":

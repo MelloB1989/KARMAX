@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatCache } from './cache';
-import { ChatLine, keptState } from './line';
+import { ChatLine, keptState, unsentEntry } from './line';
 import type { Started } from './start';
-import type { Ask, ChatState, Effort, Entry, FleetAnswer, OpenStream, Outcome } from './types';
+import type { Ask, ChatState, Effort, Entry, FleetAnswer, FleetFile, OpenStream, Outcome } from './types';
 
 const NOTHING: ChatState = { connection: 'live', loaded: true, status: 'idle', entries: [] };
 const LOADING: ChatState = { ...NOTHING, connection: 'connecting', loaded: false };
@@ -13,7 +13,7 @@ export type ChatOptions = {
   /** `session` is the name of an agent's slot: what it does now is shown. */
   watch?: boolean;
   /** Makes the session of the first message. */
-  start: (id: string, text: string) => Promise<Started>;
+  start: (id: string, text: string, files?: FleetFile[]) => Promise<Started>;
   ask: Ask;
   open: OpenStream;
   ids: boolean;
@@ -71,20 +71,27 @@ export function useChat(options: ChatOptions) {
   }, [session, ids, watch, cache]);
 
   /** `seen` is what a watched agent was at when one pressed; without it, what it is at now. */
-  const send = useCallback(async (id: string, text: string, seen?: string): Promise<Outcome> => {
-    if (line.current) return line.current.send(id, text, seen);
+  const send = useCallback(async (id: string, text: string, seen?: string, files?: FleetFile[]): Promise<Outcome> => {
+    if (line.current) return line.current.send(id, text, seen, files);
     // Its line comes in a moment; without it a second chat would begin.
     if (latest.current.session) return { ok: false, why: 'server' };
     const show = (sent: Entry['sent']) => {
-      const entry: Entry = { id, role: 'user', text, at: Date.now(), done: true, sent };
+      const entry: Entry = { id, role: 'user', text, at: Date.now(), done: true, sent, ...(files?.length ? { files } : {}) };
       said.current = [...said.current.filter((old) => old.id !== id), entry];
       setState((now) => ({ ...now, entries: said.current }));
     };
     show('sending');
-    const outcome = await latest.current.start(id, text);
+    const outcome = await latest.current.start(id, text, files);
     if (!outcome.ok) {
       show('failed');
       return outcome;
+    }
+    if (outcome.session.warning) {
+      // The session is there and the message is not: it stands in it as one that failed.
+      show('failed');
+      said.current = said.current.filter((old) => old.id === id);
+      setStarted(outcome.session.id);
+      return { ok: false, why: 'server', text: outcome.session.warning };
     }
     // It is in; the line finds it again in what the server has.
     said.current = said.current.filter((old) => old.id === id);
@@ -107,6 +114,13 @@ export function useChat(options: ChatOptions) {
     said.current = said.current.filter((old) => old.id !== id);
     setState((now) => ({ ...now, entries: said.current }));
   }, []);
+  /** A message of an earlier run that did not go: it stands there as one that failed. */
+  const unsent = useCallback((id: string, text: string, files: FleetFile[]) => {
+    if (line.current) return line.current.unsent(id, text, files);
+    if (latest.current.session || said.current.some((old) => old.id === id)) return;
+    said.current = [...said.current, unsentEntry(id, text, files)];
+    setState((now) => ({ ...now, entries: said.current }));
+  }, []);
   const wake = useCallback(() => line.current?.wake(), []);
   /** For the chat's `onOlder`, with `hasOlder={state.older}`. */
   const older = useCallback(() => void line.current?.older(), []);
@@ -114,5 +128,5 @@ export function useChat(options: ChatOptions) {
   const hold = useCallback(() => line.current?.hold(), []);
   // The session is known one render before its line is: nothing may be sent in between.
   const settled = session === shown ? state : (kept ?? { ...state, loaded: false });
-  return { session, state: settled, send, answer, choose, drop, wake, older, hold };
+  return { session, state: settled, send, answer, choose, drop, unsent, wake, older, hold };
 }

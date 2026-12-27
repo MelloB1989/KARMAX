@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 
 /// A text field that grows with what is in it, up to a number of lines, and
 /// then scrolls.
@@ -11,6 +12,9 @@ final class Field: UITextView {
   var onChange: (() -> Void)?
   var onFocus: ((Bool) -> Void)?
   var onReturn: (() -> Void)?
+  /// Pictures from the clipboard, as files of their own.
+  var onPictures: (([(uri: String, name: String, type: String)]) -> Void)?
+  var takesPictures = false
 
   init() {
     // The old text system: its size is right at once, while one types.
@@ -85,6 +89,39 @@ final class Field: UITextView {
   fileprivate func changed() {
     refresh()
     onChange?()
+  }
+
+  private var pastesPictures: Bool {
+    let board = UIPasteboard.general
+    // Copied words may bring a picture of themselves along: then it is the words.
+    return takesPictures && board.hasImages && !board.hasStrings
+  }
+
+  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    if action == #selector(paste(_:)), pastesPictures { return true }
+    return super.canPerformAction(action, withSender: sender)
+  }
+
+  override func paste(_ sender: Any?) {
+    guard pastesPictures else { return super.paste(sender) }
+    // Among the caches, as what a picker gives: whoever takes it over may delete it there.
+    guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+    let folder = caches.appendingPathComponent("karmax-chat", isDirectory: true)
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for item in UIPasteboard.general.itemProviders {
+      let kinds = item.registeredTypeIdentifiers.compactMap { UTType($0) }.filter { $0.conforms(to: .image) }
+      guard let kind = kinds.first else { continue }
+      _ = item.loadFileRepresentation(forTypeIdentifier: kind.identifier) { [weak self] url, _ in
+        // The file is gone when this returns.
+        guard let url else { return }
+        let end = kind.preferredFilenameExtension ?? "png"
+        let own = folder.appendingPathComponent("\(UUID().uuidString.lowercased()).\(end)")
+        guard (try? FileManager.default.copyItem(at: url, to: own)) != nil else { return }
+        let name = "\(item.suggestedName ?? "Picture").\(end)"
+        let type = kind.preferredMIMEType ?? "image/png"
+        DispatchQueue.main.async { [weak self] in self?.onPictures?([(own.absoluteString, name, type)]) }
+      }
+    }
   }
 
   override var keyCommands: [UIKeyCommand]? {

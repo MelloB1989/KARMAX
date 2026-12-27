@@ -7,7 +7,8 @@ public class KarmaxChatModule: Module {
 
     View(KarmaxChatView.self) {
       Events(
-        "onSend", "onStop", "onAttach", "onAnswer", "onAction", "onLink", "onDraft", "onOlder", "onRetry", "onChoice"
+        "onSend", "onStop", "onAttach", "onAnswer", "onAction", "onLink", "onDraft", "onOlder", "onRetry", "onChoice",
+        "onPaste", "onFile", "onFileRemove", "onFileRetry", "onPictures"
       )
 
       Prop("rows") { (view: KarmaxChatView, rows: [[String]]) in
@@ -37,6 +38,9 @@ public class KarmaxChatModule: Module {
       Prop("promptLines") { (view: KarmaxChatView, value: Int) in
         view.promptLines = value
       }
+      Prop("pictures") { (view: KarmaxChatView, value: [String: String]) in
+        view.pictures = value
+      }
       Prop("insets") { (view: KarmaxChatView, value: [String: Double]) in
         view.insets = value
       }
@@ -57,8 +61,11 @@ public class KarmaxChatModule: Module {
       AsyncFunction("focus") { (view: KarmaxChatView) in
         MainActor.assumeIsolated { view.focusField() }
       }.runOnQueue(.main)
-      AsyncFunction("setDraft") { (view: KarmaxChatView, text: String) in
-        MainActor.assumeIsolated { view.setDraft(text) }
+      AsyncFunction("setDraft") { (view: KarmaxChatView, text: String, notSent: String) in
+        MainActor.assumeIsolated { view.setDraft(text, notSent: notSent) }
+      }.runOnQueue(.main)
+      AsyncFunction("openFile") { (view: KarmaxChatView, uri: String, name: String, file: String, type: String) in
+        MainActor.assumeIsolated { view.openFile(uri: uri, name: name, file: file) }
       }.runOnQueue(.main)
     }
   }

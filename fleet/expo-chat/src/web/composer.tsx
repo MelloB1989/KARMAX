@@ -1,6 +1,8 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
-import type { Choice, Composer as Props } from '../types';
+import type { AgentChatProps, Choice, Composer as Props } from '../types';
 import { Check, Plus, Stop, Up } from './icons';
+import { sendingOf } from '../files';
+import { Ring, Tray } from './files';
 import { useLook } from './look';
 import { Roll } from './roll';
 
@@ -10,14 +12,13 @@ export type ComposerRef = {
   quote: (text: string) => void;
 };
 
-export function Composer({ ref, composer, onSend, onStop, onDraft, onAttach, onChoice, writing }: {
+export function Composer({ ref, composer, onSend, onStop, onDraft, onAttach, onPaste, onFile, onFileRemove, onFileRetry, onChoice, writing }: Pick<AgentChatProps, 'onAttach' | 'onPaste' | 'onFile' | 'onFileRemove' | 'onFileRetry'> & {
   ref: Ref<ComposerRef>;
   composer: Props;
   /** `from`: where the text stood, for its way into the list. */
-  onSend: (text: string, from: DOMRect) => void;
+  onSend: (text: string, from: DOMRect, files: string[]) => void;
   onStop?: () => void;
   onDraft?: (event: { text: string }) => void;
-  onAttach?: () => void;
   onChoice?: (event: { id: string; value: string }) => void;
   /** Words are still being let out, though all of them are here. */
   writing: boolean;
@@ -50,39 +51,72 @@ export function Composer({ ref, composer, onSend, onStop, onDraft, onAttach, onC
   // What one wrote is not lost with the view.
   useEffect(() => say, []);
 
+  const [, again] = useState(0);
   useImperativeHandle(ref, () => ({
     focus: () => field.current?.focus(),
-    set: change,
+    set: (next) => {
+      gone.current.clear();
+      again((n) => n + 1);
+      change(next);
+    },
     quote: (quoted) => {
       change(`${quoted.split('\n').map((line) => `> ${line}`).join('\n')}\n\n${draft.current.text}`);
       field.current?.focus();
     },
   }));
 
-  const ready = text.trim().length > 0 && text.length <= (composer.max ?? Infinity);
-  const stops = (composer.canStop || writing) && !text.trim();
+  // Named in `onSend` already; the host takes them away in a moment.
+  const gone = useRef(new Set<string>());
+  for (const id of gone.current) if (!composer.files?.some((file) => file.id === id)) gone.current.delete(id);
+  const files = composer.files?.filter(({ id }) => !gone.current.has(id)) ?? [];
+  const uploads = sendingOf(files);
+  const [asked, setAsked] = useState(false);
+  const ready = (text.trim().length > 0 || files.length > 0) && text.length <= (composer.max ?? Infinity);
+  const stops = (composer.canStop || writing) && !text.trim() && files.length === 0;
+  const waits = asked && ready && uploads === 'waits';
   const send = () => {
     const area = field.current;
     if (!ready || !area) return;
+    // A second press takes it back.
+    if (uploads !== 'ready') return setAsked(uploads === 'waits' && !asked);
+    setAsked(false);
+    for (const { id } of files) gone.current.add(id);
     const style = getComputedStyle(area);
     const box = area.getBoundingClientRect();
     const left = parseFloat(style.paddingLeft);
     const top = parseFloat(style.paddingTop);
-    onSend(text.trim(), new DOMRect(box.left + left, box.top + top, box.width - left, box.height - 2 * top));
+    onSend(text.trim(), new DOMRect(box.left + left, box.top + top, box.width - left, box.height - 2 * top), files.map(({ id }) => id));
     change('');
     say();
   };
 
+  const sendNow = useRef(send);
+  sendNow.current = send;
+  const enabled = composer.enabled;
+  useEffect(() => {
+    if (!asked) return;
+    if (uploads === 'ready' && enabled) sendNow.current();
+    else if (uploads === 'failed') setAsked(false);
+  }, [asked, enabled, uploads]);
+  const note = composer.note || (waits ? words.filesWait : enabled && uploads === 'failed' ? words.filesFailed : undefined);
+
   return (
     <>
-      {composer.note ? <div className="kc-note kc-fact" role="status">{composer.note}</div> : null}
+      {note ? <div className="kc-note kc-fact" role="status">{note}</div> : null}
       {composer.enabled ? (
-        <div className="kc-field" data-choices={composer.choices?.length ? '' : undefined}>
+        <div className="kc-field" data-choices={composer.choices?.length ? '' : undefined} data-files={files.length ? '' : undefined}>
+          <Tray files={files} onFile={onFile} onRemove={onFileRemove} onRetry={onFileRetry} />
           {composer.canAttach ? (
-            <button type="button" className="kc-plus" aria-label={words.attach} onClick={onAttach}><Plus /></button>
+            <Attach options={composer.attach} onAttach={onAttach} />
           ) : null}
           <textarea ref={field} rows={1} value={text} placeholder={composer.placeholder} aria-label={composer.placeholder}
             onChange={({ target }) => change(target.value)}
+            onPaste={(event) => {
+              const found = [...event.clipboardData.files].filter(({ type }) => type.startsWith('image/'));
+              if (!found.length || !composer.canAttach || !onPaste) return;
+              event.preventDefault();
+              onPaste({ files: found.map((file) => ({ uri: URL.createObjectURL(file), name: file.name, type: file.type })) });
+            }}
             onKeyDown={(event) => {
               // With a mouse the return key sends; on a phone it is a new line.
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -91,14 +125,46 @@ export function Composer({ ref, composer, onSend, onStop, onDraft, onAttach, onC
               send();
             }} />
           {composer.choices?.length ? <Choices choices={composer.choices} later={composer.canStop} onChoice={onChoice} /> : null}
-          <button type="button" className="kc-go" data-stops={stops || undefined} data-off={!(ready || stops) || undefined} tabIndex={ready || stops ? 0 : -1}
+          <button type="button" className="kc-go" data-stops={stops || undefined} data-waits={waits || undefined} data-off={!(ready || stops) || undefined} tabIndex={ready || stops ? 0 : -1}
             aria-hidden={!(ready || stops)} aria-label={stops ? words.stop : words.send}
             onPointerDown={(event) => event.preventDefault()} onClick={stops ? onStop : send}>
-            <span><Up /><Stop /></span>
+            <span>{waits ? <Ring /> : <><Up /><Stop /></>}</span>
           </button>
         </div>
       ) : null}
     </>
+  );
+}
+
+function Attach({ options, onAttach }: { options: Props['attach']; onAttach: AgentChatProps['onAttach'] }) {
+  const { words } = useLook();
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const out = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    root.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus();
+    addEventListener('pointerdown', out, true);
+    addEventListener('keydown', out);
+    return () => {
+      removeEventListener('pointerdown', out, true);
+      removeEventListener('keydown', out);
+    };
+  }, [open]);
+  return (
+    <div ref={root} className="kc-attach">
+      <button type="button" className="kc-plus" aria-label={words.attach} aria-haspopup={options?.length ? 'menu' : undefined} aria-expanded={options?.length ? open : undefined}
+        onClick={() => (options?.length ? setOpen(!open) : onAttach?.({}))}><Plus /></button>
+      {open ? (
+        <div className="kc-menu" role="menu">
+          {options?.map(({ id, label }) => (
+            <button key={id} type="button" role="menuitem" onClick={() => { setOpen(false); onAttach?.({ id }); }}>{label}</button>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

@@ -11,8 +11,10 @@ import {
   type LinkResolver,
   type Presence,
   type ThemeInput,
+  type ComposerFile,
   type ThemeName,
 } from '@karmax/expo-chat';
+import { atField, pictureOf, withFiles } from './files';
 import { ANSWER, asked, BURST, card, long, opening, paste, pasted, question, steps } from './script';
 
 /**
@@ -22,6 +24,7 @@ import { ANSWER, asked, BURST, card, long, opening, paste, pasted, question, ste
  * (it comes after two seconds, and waits for a finger), buttons (all the small ones: what
  * a tap told the app is said below), burst (tools, four seconds of silence, and the whole
  * answer at once), pasted (prompts of 200 kB; a long text is in the field, to be sent),
+ * files (pictures and files in messages and at the field, with a made-up upload),
  * colours (500 items, and every two seconds another set of colours: scroll, and nothing
  * may move). `&lines=` is `promptLines` (0 shows every prompt whole), `&look=` the set.
  */
@@ -34,6 +37,8 @@ export default function App() {
   const [state, setState] = useState<Presence['state']>('idle');
   const [choices, setChoices] = useState(CHOICES);
   const [look, setLook] = useState(0);
+  const [files, setFiles] = useState<ComposerFile[]>([]);
+  const [pictures, setPictures] = useState<Record<string, string>>({});
   const theme = LOOKS[look % LOOKS.length]!;
   const system = useColorScheme() !== 'light';
   const dark = theme.scheme ? theme.scheme === 'dark' : system;
@@ -100,6 +105,10 @@ export default function App() {
     const alive = () => on;
     if (scene === 'empty') return;
     if (scene === 'long') return setItems(long);
+    if (scene === 'files') {
+      setItems(withFiles);
+      return setFiles(atField);
+    }
     if (scene === 'pasted') {
       setItems(pasted);
       const later = setTimeout(() => chat.current?.setDraft(paste), 1000);
@@ -203,6 +212,24 @@ export default function App() {
   const told = (what: string) =>
     put({ kind: 'notice', id: `told ${what}`, text: `Told: ${what}`, tone: 'plain' } as Item);
 
+  // The made-up upload.
+  const going = files.some(({ state: at }) => at === 'uploading');
+  useEffect(() => {
+    if (!going) return;
+    const timer = setInterval(
+      () =>
+        setFiles((now) =>
+          now.map((one) => {
+            if (one.state !== 'uploading') return one;
+            const progress = (one.progress ?? 0) + 0.05;
+            return progress >= 1 ? { ...one, state: 'ready', progress: undefined } : { ...one, progress };
+          }),
+        ),
+      250,
+    );
+    return () => clearInterval(timer);
+  }, [going]);
+
   if (!ready || !scene) return null;
   return (
     <View style={[styles.all, { backgroundColor: mergeTheme(theme)[dark ? 'dark' : 'light'].background }]}>
@@ -224,14 +251,30 @@ export default function App() {
           enabled: true,
           canStop: state === 'thinking' || state === 'writing',
           ...(scene === 'choices' ? { choices, canAttach: true } : {}),
+          ...(scene === 'files' ? { canAttach: true, attach: ATTACH, files } : {}),
         }}
         onChoice={({ id, value }) =>
           setChoices((now) => now.map((choice) => (choice.id === id ? { ...choice, value } : choice)))
         }
         insets={{ top: 60, bottom: 24 }}
         resolveLink={resolveLink}
-        onSend={({ id, text }) => {
-          put({ kind: 'mine', id, text, at: Date.now(), state: 'sent' });
+        pictures={pictures}
+        onPictures={({ files: ids }) =>
+          void wait(700).then(() => setPictures((now) => ({ ...now, ...Object.fromEntries(ids.map((id) => [id, pictureOf(id)])) })))
+        }
+        onFile={({ file }) => {
+          const uri = pictures[file] || files.find(({ id }) => id === file)?.uri;
+          if (uri) chat.current?.openFile({ uri, name: 'Photo.bmp', file, type: 'image/bmp' });
+        }}
+        onFileRemove={({ file }) => setFiles((now) => now.filter(({ id }) => id !== file))}
+        onFileRetry={({ file }) => setFiles((now) => now.map((one) => (one.id === file ? { ...one, state: 'uploading', progress: 0, note: undefined } : one)))}
+        onPaste={({ files: pasted }) =>
+          setFiles((now) => [...now, ...pasted.map((one, n): ComposerFile => ({ ...one, id: `v${now.length + n}`, state: 'uploading', progress: 0 }))])
+        }
+        onSend={({ id, text, files: ids }) => {
+          const sent = files.filter((one) => ids?.includes(one.id));
+          setFiles((now) => now.filter((one) => !ids?.includes(one.id)));
+          put({ kind: 'mine', id, text, at: Date.now(), state: 'sent', ...(sent.length ? { files: sent } : {}) });
           void answer(Date.now(), () => true);
         }}
         onStop={() => {
@@ -248,7 +291,10 @@ export default function App() {
           );
           setState('idle');
         }}
-        onAttach={() => put({ kind: 'notice', id: 'attach', text: 'Here one would choose a file.', tone: 'plain' } as Item)}
+        onAttach={({ id }) =>
+          scene === 'files'
+            ? setFiles((now) => [...now, { ...atField[id === 'file' ? 2 : 1]!, id: `n${Date.now()}`, state: 'uploading', progress: 0, note: undefined }])
+            : put({ kind: 'notice', id: 'attach', text: 'Here one would choose a file.', tone: 'plain' } as Item)}
         onAnswer={({ answers }) => {
           put({ ...question, answered: answers } as Item);
           setState('idle');
@@ -267,6 +313,12 @@ export default function App() {
     </View>
   );
 }
+
+const ATTACH = [
+  { id: 'photos', label: 'Photo library', icon: 'photos' as const },
+  { id: 'camera', label: 'Camera', icon: 'camera' as const },
+  { id: 'file', label: 'File', icon: 'file' as const },
+];
 
 const BUTTONS = 'It touches [Import](example:import).\n\n```ts\nconst date = parse(row.date);\n```\n';
 

@@ -94,10 +94,10 @@ export class ItemMaker {
   }
 
   private make(entry: Entry): Item[] {
-    const { id, text, at, done, sent } = entry;
+    const { id, text, at, done, sent, files } = entry;
     if (entry.role === 'user') {
       const author = entry.by && this.options.author?.(entry.by);
-      return [{ kind: 'mine', id, text, at, state: sent ?? 'sent', ...(author ? { author } : {}) }];
+      return [{ kind: 'mine', id, text, at, state: sent ?? 'sent', ...(files?.length ? { files } : {}), ...(author ? { author } : {}) }];
     }
     const { card } = this.options;
     // Its text goes to the chat piece by piece (`onText`); here too it would be there twice.

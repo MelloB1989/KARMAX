@@ -636,7 +636,7 @@ const maybeText = (value: unknown) => value === undefined || isText(value);
 
 function isEntry(value: unknown): value is KeptEntry {
   if (!isObject(value)) return false;
-  const { id, role, text, at, done, tool, sent, cursor, by } = value;
+  const { id, role, text, at, done, tool, sent, cursor, by, files } = value;
   return (
     isText(id) &&
     isText(text) &&
@@ -646,6 +646,7 @@ function isEntry(value: unknown): value is KeptEntry {
     (sent === undefined || sent === 'sent') &&
     maybeText(tool) &&
     maybeText(cursor) &&
+    (files === undefined || (Array.isArray(files) && files.every((file) => isObject(file) && isText(file.id) && isText(file.name)))) &&
     (by === undefined || (isObject(by) && maybeText(by.name) && maybeText(by.email)))
   );
 }
