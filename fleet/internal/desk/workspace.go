@@ -40,7 +40,10 @@ func (m *Manager) workspaceViews() []fleetapi.DeskWorkspace {
 
 // cleanLabel is a name the operator gave: one line, trimmed, at most 80
 // runes.
-func cleanLabel(s string) string {
+func cleanLabel(s string) string { return CleanLabel(s) }
+
+// CleanLabel is a label as the desk keeps it.
+func CleanLabel(s string) string {
 	s = strings.Join(strings.FieldsFunc(s, func(r rune) bool { return unicode.IsControl(r) }), " ")
 	s = strings.TrimSpace(s)
 	if r := []rune(s); len(r) > 80 {

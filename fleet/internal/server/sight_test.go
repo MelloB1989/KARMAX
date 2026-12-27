@@ -547,10 +547,13 @@ var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1/repos":                       {no, no, no},
 	"GET /v1/repos/config":                {no, no, no},
 	"GET /v1/desk":                        {no, no, no},
+	"GET /v1/board":                       {no, no, no}, // an admin's, or fleet.board: chatdesk_test.go
 	"GET /v1/chat/profiles":               {no, no, no},
+	"GET /v1/chat/folders":                {no, no, no},
 	"GET /v1/chat/sessions":               {no, no, no}, // Tailscale and customize.yaml's groups decide: chat_test.go
 	"GET /v1/chat/sessions/{id}":          {no, no, no},
 	"GET /v1/chat/sessions/{id}/messages": {no, no, no},
+	"GET /v1/chat/sessions/{id}/stream":   {no, no, no},
 	"GET /v1/desk/dirs":                   {no, no, no},
 	"GET /v1/desk/file":                   {no, no, no},
 	"GET /v1/files":                       {no, no, no},
@@ -1013,7 +1016,10 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/projects/{id}/reopen":          {no, no, no, ""},
 	"POST /v1/chat/sessions":                 {no, no, no, ""},
 	"POST /v1/chat/sessions/{id}/messages":   {no, no, no, ""},
+	"POST /v1/chat/sessions/{id}/answer":     {no, no, no, ""},
+	"POST /v1/chat/sessions/{id}/settings":   {no, no, no, ""},
 	"DELETE /v1/chat/sessions/{id}":          {no, no, no, ""},
+	"PATCH /v1/chat/sessions/{id}":           {no, no, no, ""},
 	"POST /v1/merges/cancel":                 {no, no, no, ""},
 }
 

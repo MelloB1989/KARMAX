@@ -40,6 +40,10 @@ type ChatDesk interface {
 	Say(ctx context.Context, name, text string, may func() error) error
 	// TranscriptFrom is a piece of a Claude Code session's transcript, os.ErrNotExist when there is none yet.
 	TranscriptFrom(ctx context.Context, user, id string, from int64, limit int) ([]byte, error)
+	// Question is what a Claude Code session asked last and has no answer to, nil when there is nothing.
+	Question(ctx context.Context, user, id string) (*fleetapi.ChatQuestion, error)
+	// Answer types the answers to question id into its dialog, desk.ErrNotAsked when it is over; may is asked last.
+	Answer(ctx context.Context, name, id string, in []fleetapi.ChatAnswerPart, may func() error) error
 }
 
 // chatCommand is what every chat session runs. The two tools it may not use
@@ -111,9 +115,12 @@ func (c chatRights) refuse(a custom.Access) error {
 // makes the session's OS user run commands, so it also takes a group that
 // may act as that user.
 func (c chatRights) may(a custom.Access, s fleetapi.DeskSession) error {
-	if c.admin {
-		return nil
-	}
+	_, err := c.by(a, s)
+	return err
+}
+
+// chats is may for the rights to chat sessions, access: in customize.yaml.
+func (c chatRights) chats(a custom.Access, s fleetapi.DeskSession) error {
 	covered, given := false, false
 	for _, g := range c.groups {
 		if len(s.Groups) == 0 || !strings.EqualFold(s.Owner, c.login) && (g.Sessions != "all" || !slices.Contains(s.Groups, g.Name)) {
@@ -147,6 +154,24 @@ func oddDir(dir string) error {
 	return nil
 }
 
+// realDir is dir with its symlinks resolved, "" when a group may start nothing
+// there; outside is what to answer for it. One answer for a folder outside, one
+// that is not there and one that only looks inside: it tells nothing of the host.
+func realDir(dir string) (real string, outside error) {
+	outside = forbidden{fmt.Errorf("dir %q: want the absolute path of a folder in one of your groups' dirs", dir)}
+	if !filepath.IsAbs(dir) || slices.Contains(strings.Split(dir, "/"), "..") {
+		return "", outside
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", outside
+	}
+	if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
+		return "", outside
+	}
+	return real, outside
+}
+
 // start is where, as whom and by which groups the caller may start a session:
 // dir with its symlinks resolved, below a folder of a group with chat.create.
 func (c chatRights) start(dir string) (resolved, user string, by []string, err error) {
@@ -159,16 +184,8 @@ func (c chatRights) start(dir string) (resolved, user string, by []string, err e
 	if !c.has(custom.ChatCreate) {
 		return "", "", nil, c.refuse(custom.ChatCreate)
 	}
-	// One answer for a folder outside, one that is not there and one that only looks inside: it tells nothing of the host.
-	outside := forbidden{fmt.Errorf("dir %q: want the absolute path of a folder in one of your groups' dirs", dir)}
-	if !filepath.IsAbs(dir) || slices.Contains(strings.Split(dir, "/"), "..") {
-		return "", "", nil, outside
-	}
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", "", nil, outside
-	}
-	if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
+	real, outside := realDir(dir)
+	if real == "" {
 		return "", "", nil, outside
 	}
 	var users, names []string
@@ -272,7 +289,7 @@ var errChatFailed = errors.New("fleetd could not do this; its log says why")
 
 // chatErr is err as the chat API answers it.
 func chatErr(r *http.Request, err error) error {
-	if errors.Is(err, desk.ErrNotTaking) {
+	if errors.Is(err, desk.ErrNotTaking) || errors.Is(err, desk.ErrNotAsked) {
 		err = conflict{err}
 	}
 	switch err = deskErr(err); err.(type) {
@@ -289,7 +306,7 @@ func chatErr(r *http.Request, err error) error {
 func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope),
 	long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops) {
 	d, _ := deskOf(ops).(ChatDesk)
-	ac := agentChats{ops: ops}
+	ac := agentChats{ops: ops, last: &lastSaid{}, streams: &held{}}
 	handle := func(pattern string, h func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error)) {
 		route(pattern, long(live(func(w http.ResponseWriter, r *http.Request) (any, error) {
 			c, err := chatCaller(r)
@@ -314,31 +331,32 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	handle("GET "+fleetapi.PathChatProfiles, func(http.ResponseWriter, *http.Request, chatRights) (any, error) {
 		return nil, notFound{errors.New("this fleet has no chat with agents")}
 	})
+	handle("GET "+fleetapi.PathChatFolders, func(_ http.ResponseWriter, _ *http.Request, c chatRights) (any, error) {
+		return c.folders(d)
+	})
 	handle("GET "+fleetapi.PathChat, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
-		if !c.has(custom.ChatView) {
+		if !c.lists() {
 			return nil, c.refuse(custom.ChatView)
 		}
 		l, err := d.Changes(r.Context(), "", 0)
 		if err != nil {
 			return nil, err
 		}
-		out := fleetapi.ChatList{Sessions: []fleetapi.ChatSession{}}
-		for _, s := range l.Sessions {
-			if isChat(s) && c.may(custom.ChatView, s) == nil {
-				out.Sessions = append(out.Sessions, chatView(s))
-			}
-		}
-		return out, nil
+		return fleetapi.ChatList{Sessions: ac.sessions(r.Context(), d, c, chatSeen(c, l.Sessions)...)}, nil
 	})
 	handle("GET "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatView)
 		if err != nil {
 			return nil, err
 		}
-		return chatView(s), nil
+		q, err := chatQuestion(r.Context(), d, s)
+		return fleetapi.ChatSessionOne{ChatSession: ac.sessions(r.Context(), d, c, s)[0], Question: q}, err
+	})
+	handle("GET "+one+fleetapi.PathChatStream, func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
+		return chatStream(w, r, d, c, ac.streams, ac.last)
 	})
 	handle("POST "+fleetapi.PathChat, func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
-		if !c.has(custom.ChatCreate) { // before anything is read
+		if !c.has(custom.ChatCreate) && !c.given(allow.DeskCreate) { // before anything is read
 			return nil, c.refuse(custom.ChatCreate)
 		}
 		leave, err := writes.enter(c.login, "writes")
@@ -356,8 +374,11 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := chatText(in.Text); err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(in.Dir) == "" {
+		if strings.TrimSpace(in.Dir) == "" && in.Folder == "" {
 			return nil, badRequest{errors.New("dir is required, the folder Claude Code starts in; or profile, for a chat with a fleet agent")}
+		}
+		if (in.Name != "" || in.Folder != "") && (c.admin || c.given(allow.DeskCreate)) { // to anybody else it says nothing
+			return deskStart(r, d, in)
 		}
 		command := chatCommand
 		if in.Model != "" {
@@ -477,12 +498,15 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			}
 			return c.may(custom.ChatSend, s)
 		}
-		if err := d.Say(r.Context(), s.Name, in.Text, still); err != nil {
+		if err := d.Say(r.Context(), s.Name, c.signed(s, in.Text), still); err != nil {
 			return nil, err
 		}
 		chatLog("chat: %q sent a message to session %s", c.login, s.Name)
 		return map[string]bool{"ok": true}, nil
 	})
+	chatAnswerRoute(handle, d, &writes)
+	chatSettingsRoute(handle, d, &writes, ac.last.forget)
+	chatSubjectRoute(handle)
 	handle("DELETE "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatDelete)
 		if err != nil {
@@ -511,7 +535,11 @@ func chatText(text string) error {
 
 // isChat is a session of Claude Code's: the desk has shells and others too.
 func isChat(s fleetapi.DeskSession) bool {
-	return s.Owner != "" || s.Claude != "" || s.Command == "claude" || strings.HasPrefix(s.Command, "claude ")
+	if s.Owner != "" || s.Command == "claude" || strings.HasPrefix(s.Command, "claude ") {
+		return true
+	}
+	// In a shell only while Claude Code has its terminal: Claude stays set after it has gone.
+	return s.Claude != "" && s.Running && (s.Run == "" || s.Run == "claude")
 }
 
 // chatFind is the session a request names, when the caller may do a to it.
@@ -523,7 +551,11 @@ func chatFind(r *http.Request, d ChatDesk, c chatRights, a custom.Access) (fleet
 	}
 	for _, s := range l.Sessions {
 		if s.Name == id && isChat(s) {
-			return s, c.may(a, s)
+			api, err := c.by(a, s)
+			if err == nil {
+				usedAPI(r, api)
+			}
+			return s, err
 		}
 	}
 	return fleetapi.DeskSession{}, noChat(id)
@@ -610,17 +642,14 @@ func chatRead(r *http.Request, d ChatDesk, after string, wait time.Duration) (an
 // /clear, is the new one's beginning.
 func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor string) (fleetapi.ChatMessages, error) {
 	out := fleetapi.ChatMessages{Messages: []fleetapi.ChatMessage{}, Cursor: cursor, Status: chatStatus(s)}
-	var from int64
-	if cursor != "" {
-		id, at, ok := strings.Cut(cursor, ".")
-		n, err := strconv.ParseInt(at, 10, 64)
-		if !ok || err != nil || n < 0 {
-			return out, badRequest{fmt.Errorf("after %q: want a cursor an earlier answer gave", cursor)}
-		}
-		if id == s.Claude {
-			from = n
-		}
+	pos, err := parseDeskPos(cursor)
+	if err != nil {
+		return out, err
 	}
+	if pos.claude != s.Claude {
+		pos = deskPos{}
+	}
+	from := pos.at
 	if s.Claude == "" {
 		return out, nil
 	}
@@ -630,6 +659,7 @@ func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor s
 	}
 	var used int
 	out.Messages, used = chatMessages(b, from)
+	out.Messages = pos.after(b, out.Messages)
 	if used == 0 && len(b) == chatPiece {
 		used = len(b) // one line longer than a piece (an image): passed over
 	}

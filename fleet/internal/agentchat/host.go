@@ -22,6 +22,7 @@ type Turn struct {
 	Session string // the Claude Code session it makes
 	Prev    string // the one it goes on from, "" for none
 	Model   string
+	Effort  string // "" for the model's own
 	Tools   []string
 	Prompt  string
 	Files   string // the sum of the profile's files it reads: others are laid out anew
@@ -88,6 +89,22 @@ const (
 	imageSum = "/opt/fleet/claude.sha256"
 )
 
+// closedTo looks as the chat's user, for what the modes along a path come to
+// only the kernel says: the code and the mirrors are the host's folders.
+const closedTo = `# closed ends the script when a folder of the agent's work can be opened by a chat's user.
+closed() {
+  for p in "${FLEET_CODE:-}" "${FLEET_MIRROR_DIR:-}"; do
+    [ -n "$p" ] || continue
+    c=0
+    timeout -k 1 10 setpriv --reuid "$1" --regid "$1" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
+      env -i PATH="$PATH" sh -c 'cd "$1" || ls "$1"' sh "$p" < /dev/null > /dev/null 2>&1 || c=$?
+    if [ "$c" = 0 ] || [ "$c" -ge 124 ]; then # it can, or it is not known
+      echo "$p can be opened by any user of the container: close it to others (chmod o-rwx)" >&2; exit 44
+    fi
+  done
+}
+`
+
 // guard refuses every read outside the chat's folder, links resolved.
 //
 //go:embed guard.sh
@@ -96,12 +113,13 @@ var guard string
 // Claude Code runs from a copy of root's own, for the agent's user could change
 // the image's between the check and the run. The check is made from within the
 // folder: it and the two above are root's, so nobody else changes what is in them.
-const prepareScript = `set -eu; umask 022
+const prepareScript = closedTo + `set -eu; umask 022
 d="$1/$2"; uid=$3; work="$4"; claude="$5"; sum="$6"; bin="$1/bin"
 if [ -d "$work" ]; then
   chmod o-rwx "$work" || :
   [ -z "$(find "$work" -maxdepth 0 -perm /007 2>&1)" ] || { echo "$work is open to everybody in the container, and cannot be closed" >&2; exit 1; }
 fi
+closed "$uid"
 mkdir -p -m 711 "$1" "$bin"
 cd "${claude%/*}"; name="./${claude##*/}"
 [ -z "$(find . .. ../.. "$name" -maxdepth 0 \( ! -uid "$(id -u)" -o -perm /022 \) 2>&1)" ] ||
@@ -133,15 +151,16 @@ tar -xi --no-same-owner --no-same-permissions -C "$d"
 find "$d/cwd" ! -type f ! -type d -delete
 chmod -R go+rX,go-w "$d/cwd"; chmod 644 "$d/brief.md"; chmod 755 "$d/guard.sh"
 chown "0:$uid" "$d"; chmod 710 "$d"
-: > "$d/turns/ready"
+echo "$uid" > "$d/turns/ready"
 `
 
 // The turn's own process holds its lock: one that is free without an exit
 // code is a turn that died, with the container or by itself. The login comes
 // from the container's environment, which only root and the agent's user read.
-const startScript = `set -eu; umask 077
-d="$1/$2"; uid=$3; t="$4"; new="$5"; prev="$6"; model="$7"; tools="$8"; secs="$9"; size="${10}"; want="${11}"; claude="$1/bin/claude"
-[ -e "$d/turns/ready" ] && [ -x "$claude" ] && [ "$(cat "$d/profile.sum" 2>/dev/null)" = "$want" ] || exit 43
+const startScript = closedTo + `set -eu; umask 077
+d="$1/$2"; uid=$3; t="$4"; new="$5"; prev="$6"; model="$7"; tools="$8"; secs="$9"; size="${10}"; want="${11}"; effort="${12}"; claude="$1/bin/claude"
+[ "$(cat "$d/turns/ready" 2>/dev/null)" = "$uid" ] && [ -x "$claude" ] && [ "$(cat "$d/profile.sum" 2>/dev/null)" = "$want" ] || exit 43
+closed "$uid"
 cd "$d/turns"
 part="$t.in.part.$$"
 cat > "$part"
@@ -149,11 +168,13 @@ cat > "$part"
 exec 8> start.lock; flock 8
 [ ! -e "$t.started" ] || { rm -f "$part"; exit 0; }
 mv "$part" "$t.in"
-set -- -p --output-format json --tools "$tools" --allowedTools "$tools" --permission-mode dontAsk --setting-sources "" \
+set -- -p --output-format stream-json --verbose --include-partial-messages --tools "$tools" --allowedTools "$tools" --permission-mode dontAsk --setting-sources "" \
   --strict-mcp-config --disable-slash-commands --session-id "$new" --append-system-prompt-file "$d/brief.md" \
   --settings "{\"permissions\":{\"deny\":[\"Read(//proc/**)\",\"Read(//sys/**)\",\"Read(~/**)\"]},\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"timeout -k 1 20 $d/guard.sh '$d/cwd' '$tools' || exit 2\"}]}]}}"
 [ -z "$model" ] || set -- "$@" --model "$model"
+[ -z "$effort" ] || set -- "$@" --effort "$effort"
 [ -z "$prev" ] || set -- "$@" --resume "$prev" --fork-session
+[ ! -e "$d/mcp.sh" ] || set -- "$@" --mcp-config "{\"mcpServers\":{\"fleet\":{\"command\":\"/bin/sh\",\"args\":[\"$d/mcp.sh\",\"$d/commands.json\"]}}}"
 exec 9> "$t.lock"; flock 9
 : > "$t.started"
 D="$d" T="$t" U="$uid" S="$secs" C="$claude" setsid sh -c '
@@ -161,6 +182,7 @@ D="$d" T="$t" U="$uid" S="$secs" C="$claude" setsid sh -c '
   cd "$D/cwd"
   printf %s "${CLAUDE_CODE_OAUTH_TOKEN:-}" | {
     exec 3<&0
+    echo 800 > /proc/self/oom_score_adj || : # when memory ends, it goes before the work of the agent
     timeout -k 10 "$S" setpriv --reuid "$U" --regid "$U" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
       env -i PATH="$PATH" HOME="$D/home" CLAUDE_CONFIG_DIR="$D/home/.claude" LANG=C.UTF-8 DISABLE_AUTOUPDATER=1 \
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_MAX_RETRIES=1 CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3 \
@@ -182,26 +204,55 @@ for k in "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${FLEET_TOKEN:-}" "${FLEET_AGENT_KEY:-}
   if printf '%s\n' "$k" | grep -qF -f - "$d/$t.out" "$d/$t.err" 2>/dev/null; then echo leak; exit 0; fi
 done
 echo "done $(cat "$d/$t.code")"
-if [ -s "$d/$t.out" ]; then head -c "$4" "$d/$t.out"; else head -c 2000 "$d/$t.err"; fi
+# What is said on the way is no result: a turn cut short has its reason in .err.
+if grep -v '^{"type":"\(system\|assistant\|user\|stream_event\|rate_limit_event\)"' "$d/$t.out" > "$d/$t.end" 2>/dev/null; then
+  tail -n 1 "$d/$t.end" | head -c "$4"
+else head -c 2000 "$d/$t.err"; fi
+`
+
+// tailScript says what a turn writes until it is over, or until its stdin
+// ends: that is how fleetd, which cannot end a process in here, takes it back.
+const tailScript = `d="$1/$2/turns"; t="$3"
+[ -e "$d/$t.started" ] || exit 1
+for k in "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${FLEET_TOKEN:-}" "${FLEET_AGENT_KEY:-}" "${FLEET_SANDBOX_KEY:-}" "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" "${ANTHROPIC_API_KEY:-}"; do
+  [ "${#k}" -lt 8 ] || printf '%s\n' "$k"
+done
+echo
+exec 3<&0
+cat <&3 > /dev/null & gone=$!
+tail -n +1 -s 0.1 -f "$d/$t.out" & out=$!
+flock "$d/$t.lock" sh -c 'kill "$@"' sh "$gone" "$out" > /dev/null 2>&1 & over=$!
+wait "$gone"
+kill "$out" "$over" 2>/dev/null
+exit 0
 `
 
 // Whose the folder is says which user's processes and files go: never the agent's.
 const endScript = `d="$1/$2"
 uid=$(stat -c %u "$d/home" 2>/dev/null) || uid=0
 if [ "$uid" -gt "$3" ]; then
-  pkill -KILL -U "$uid" 2>/dev/null
-  find /tmp /var/tmp /dev/shm -maxdepth 1 -uid "$uid" -exec rm -rf {} + 2>/dev/null
+  for u in "$uid" "$((uid + 1000000000))"; do # the chat's, and its commands' (commandScript)
+    pkill -KILL -U "$u" 2>/dev/null
+    find /tmp /var/tmp /dev/shm -maxdepth 1 -uid "$u" -exec rm -rf {} + 2>/dev/null
+  done
 fi
 rm -rf "$d"
 `
 
 func (h Container) sh(ctx context.Context, stdin io.Reader, script string, args ...string) ([]byte, error) {
+	return h.C.RootIn(ctx, stdin, h.argv(script, args...)...)
+}
+
+func (h Container) argv(script string, args ...string) []string {
 	script = "PATH=" + cmp.Or(h.Path, rootPath) + "; export PATH\n" + script
-	return h.C.RootIn(ctx, stdin, append([]string{"/bin/sh", "-c", script, "sh", cmp.Or(h.Base, chatBase)}, args...)...)
+	return append([]string{"/bin/sh", "-c", script, "sh", cmp.Or(h.Base, chatBase)}, args...)
 }
 
 func (h Container) Prepare(ctx context.Context, chat string, uid int, files io.Reader) error {
 	out, err := h.sh(ctx, files, prepareScript, chat, strconv.Itoa(uid), cmp.Or(h.Work, workDir), cmp.Or(h.Claude, imageClaude), cmp.Or(h.Sum, imageSum))
+	if open := unclosed(err); open != nil {
+		return open
+	}
 	if top, ok := strings.CutPrefix(string(out), "taken "); ok && err == nil {
 		n, err := strconv.Atoi(strings.TrimSpace(top))
 		if err != nil {
@@ -214,7 +265,10 @@ func (h Container) Prepare(ctx context.Context, chat string, uid int, files io.R
 
 func (h Container) Start(ctx context.Context, t Turn) error {
 	_, err := h.sh(ctx, strings.NewReader(t.Prompt), startScript, t.Chat, strconv.Itoa(t.UID), t.ID, t.Session, t.Prev, t.Model,
-		strings.Join(t.Tools, ","), turnSeconds, strconv.Itoa(len(t.Prompt)), t.Files)
+		strings.Join(t.Tools, ","), turnSeconds, strconv.Itoa(len(t.Prompt)), t.Files, t.Effort)
+	if open := unclosed(err); open != nil {
+		return open
+	}
 	if e := (interface{ ExitCode() int })(nil); errors.As(err, &e) && e.ExitCode() == 43 {
 		return ErrUnready
 	}
@@ -239,7 +293,7 @@ func (h Container) Look(ctx context.Context, chat, turn string) (Seen, error) {
 	return Seen{}, fmt.Errorf("the container said %.80q of a turn", head)
 }
 
-// parseAnswer reads claude -p --output-format json.
+// parseAnswer reads the last line of claude -p --output-format stream-json.
 func parseAnswer(code, out string) Seen {
 	var r struct {
 		Result  string `json:"result"`
@@ -265,6 +319,20 @@ func parseAnswer(code, out string) Seen {
 	s.Busy = !s.Limit && (r.Status == 429 || r.Status >= 500 || strings.Contains(low, "not your usage limit"))
 	s.Err = fmt.Sprintf("claude ended with %s: %s", code, s.Err)
 	return s
+}
+
+// Tail is Tailer's. The keys it begins with are for the check alone.
+func (h Container) Tail(ctx context.Context, chat, turn string, w io.Writer) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stay, leave := io.Pipe()
+	defer leave.Close()
+	defer context.AfterFunc(ctx, func() { leave.Close() })()
+	res, err := h.C.RootStream(ctx, stay, w, h.argv(tailScript, chat, turn)...)
+	if err == nil && res.Exit != 0 {
+		err = fmt.Errorf("following a turn ended with %d: %.200s", res.Exit, res.Stderr)
+	}
+	return err
 }
 
 func (h Container) End(ctx context.Context, chat string) error {

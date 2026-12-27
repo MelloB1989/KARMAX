@@ -474,6 +474,9 @@ func (f *Fleet) leadSession(ctx context.Context, p ledger.Project) (_ *fleetapi.
 	}
 	for i := range l.Sessions {
 		if s := &l.Sessions[i]; s.Name == p.Lead {
+			if s.Owner != "" {
+				return nil, fmt.Sprintf("desk session %s is %s's: not this project's lead", p.Lead, s.Owner), nil
+			}
 			if strings.TrimSpace(s.Label) != strings.TrimSpace(string(want)) {
 				return nil, fmt.Sprintf("desk session %s is labelled %q, not %q: not this project's lead", p.Lead, s.Label, string(want)), nil
 			}

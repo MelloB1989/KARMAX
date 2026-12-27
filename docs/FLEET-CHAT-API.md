@@ -58,7 +58,7 @@ groups:
 |---|---|---|
 | admin device (`fleetctl access`) | everything, with every session, the desk's own too; any number of them | everything |
 | guest device | none of its own; its groups' | its lent agents, as before |
-| person in a group, device with no tag | the groups' | `GET /v1/whoami` only |
+| person in a group, device with no tag | the groups'; `desk.*` opens named sessions of the desk ([FLEET-ACCESS.md](FLEET-ACCESS.md#the-desks-own-sessions)) | `GET /v1/whoami` only |
 | anyone else, a tagged machine | none (403) | none |
 | any token, on loopback too | none (403) | as before |
 | fleetd's own machine, whoever owns it | none (403) | none over the tailnet (403), but `whoami`; loopback with the token as before |
@@ -103,7 +103,12 @@ curl $F/v1/chat/sessions
 #   "created":"2026-01-02T03:04:05Z","owner":"friend@example.com","model":"opus"}]}
 ```
 
-`status` is `starting`, `working`, `idle`, `asking` (a dialog waits for a person at its terminal) or `ended` (Claude Code
+Each also has `kind` (`lead`, `desk`, `chat`, `agent`), `project` (a lead's), `last` (`role`, `text` of at most 160
+characters, `time`), `question` when it asks one (see **Answer**; a permission dialog is none), and `can`: what you may do now, of `send`, `answer`, `end`.
+`settings`, once known, is what it answers with: `model` (`id`, `label`), `effort` (`low`, `medium`, `high`, `xhigh`, `max`) and, for
+whoever may switch, `may` (`models`, each `id`, `label`, `efforts`). The older `model` beside it is the one asked for at the start.
+
+`status` is `starting`, `working`, `idle`, `asking` (a dialog waits: a question, see **Answer**, or one for a person at its terminal) or `ended` (Claude Code
 is gone; delete it). The id stays the same over a restart of fleetd or of the machine.
 
 **Start.** Only `dir` is required; no `#` or control character may be in its path. With `text` the answer comes once the message is in, up to a minute; if it could
@@ -113,11 +118,61 @@ not be delivered the session still runs, and `warning` says why.
 curl -d '{"title":"Fix the build","dir":"/srv/projects/app","model":"opus","text":"Why does the build fail?"}' $F/v1/chat/sessions
 ```
 
+**Answer** what a session asks with Claude Code's AskUserQuestion. A question is
+`{"id":"…","questions":[{"header":"…","text":"…","multi":false,"options":[{"label":"…","about":"…"}]}]}`; the answer has
+one entry for each of its questions, in their order: the labels chosen, or `text` for one's own words (at most 2000
+bytes; line breaks become spaces), and for a `multi` one both. The open question is `question` in **One session**.
+
+```sh
+curl -d '{"question":"toolu_0123","answers":[{"choices":["Blue"]},{"choices":["Cheese","Basil"],"text":"and nuts"}]}' \
+  $F/v1/chat/sessions/lead-shop/answer
+```
+
+It takes `chat.send` for a chat session and `desk.answer` for a named one of the desk. fleetd presses the keys of that
+question's dialog, only while that very dialog is on the screen, and answers 200 once the session's transcript has the
+answer. 409: the question is not open any more, its dialog is not on the screen as fleetd knows it (another dialog,
+somebody at its keyboard), it does not fit its window with these words in it (use fewer), or two of its questions read
+alike. fleetd then takes back the ticks and words it had put in, and sends nothing. A chat with a fleet agent has no
+such questions: 409. Other dialogs, a permission or a folder's trust, are never answered.
+Sessions started here ask in words and have no such dialog.
+
+**A session of the desk.** It takes `desk.create`. `GET /v1/chat/folders` has the folders you may choose by name (those of
+the entry's `dirs`, and what is right below them), each with the `models` that may be named there (and in `may`, once Claude Code has said them, their labels and efforts;
+`effort` goes beside `model`):
+
+```sh
+curl $F/v1/chat/folders
+# {"folders":[{"name":"docs","models":["opus"]},{"name":"shop","models":["opus"]}]}
+curl -d '{"folder":"shop","title":"Fix the build","model":"opus"}' $F/v1/chat/sessions
+# {"id":"op-fix-the-build","title":"Fix the build","status":"starting",…}
+```
+
+The name, which is its id, is the prefix that `desk.create` gives you and the title in small letters, with a number when
+it is taken. To choose it, give `name` (letters, digits, `-` and `_`, at most 40; `chat-`, `agent-` and `lead-` are
+fleetd's); 409: there is a session by that name. `dir`, a path, may stand for `folder` when there is a `name`. Without
+`text` the answer comes at once, and the session can be read right away: send the first message with **Write**, which waits
+until Claude Code takes it.
+
+**Settings.** `POST …/settings` with `model`, `effort` or both switches a session from its next turn on, and answers with
+what it runs with now and what you `may` switch to:
+
+```sh
+curl -d '{"model":"sonnet","effort":"high"}' $F/v1/chat/sessions/lead-shop/settings
+# {"model":{"id":"sonnet","label":"Sonnet"},"effort":"high","may":{"models":[{"id":"sonnet","label":"Sonnet","efforts":["low","high"]}]}}
+```
+
+For a session of the desk it takes `desk.send` with `models` (and `efforts`) in its entry. fleetd types it into the
+session, so it must be idle, ask nothing, and have an empty input box: 409 says which it is not. It holds for that
+session alone and is not saved as the OS user's default. A session that is started anew after a reboot has the model it
+was started with again.
+
 **One session**
 
 ```sh
 curl $F/v1/chat/sessions/chat-0123456789abcdef
 ```
+
+As in the list, and with the whole `question` (see **Answer**) while one is open that can be answered here.
 
 **Read**, oldest first. Give the `cursor` back as `after`; `wait` (seconds, at most 50) holds the request until there is
 something new. `"more":true` says to ask again at once.
@@ -131,6 +186,29 @@ curl "$F/v1/chat/sessions/chat-0123456789abcdef/messages?after=$CURSOR&wait=50"
 
 A tool's `text` is its input, cut at 2000 characters; its output is not shown.
 
+**As it goes**: `text/event-stream`, for both kinds of session.
+
+```sh
+curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
+```
+
+| Event | Data |
+|---|---|
+| `message` | as in `/messages`, with its `cursor` |
+| `delta` | `{id, text, new?}`: more text of an answer that is not whole yet; the `message` with that id replaces it. `new`: the text begins here, drop what you have under this id. From fleet agents only |
+| `tool` | `{id, tool, text, state}`: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
+| `status` | `{status, since?, why?, place?}`, at the start and when it changes |
+| `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over |
+| `settings` | `{model: {id, label}, effort, may}`, at the start and when it changes, for whoever may switch them only |
+| `ping` | `{}`, every 15 s |
+
+- After a cut send the last event's `id` as `Last-Event-ID` (a browser does) or `after`: nothing is lost or comes twice.
+  A `message`'s id is its `cursor`, good for `/messages` too; the ids of other events are for the stream alone.
+- Tools come as `tool`, not as `message`. A fleet agent's are not stored: they come while its turn runs.
+- A fleet agent's answer has the id `answer-<n>` here, its number in the chat; in `/messages` its id is its cursor.
+- An answer's last words come with its `message`: text is held back by the length of the longest key in the container.
+- The stream ends within a second when the right to it goes. A client that takes over a second for 16 KB is cut. Ten streams a login.
+
 **Write**
 
 ```sh
@@ -139,7 +217,8 @@ curl -d '{"text":"Fix it, and add a test."}' $F/v1/chat/sessions/chat-0123456789
 
 The text is pasted into the session as plain words. Control characters go, and tabs become spaces. A text that starts
 with anything but a letter or a digit (`/clear`, `!ls`), or is only `exit`, gets `Message: ` in front: it is never a command.
-While Claude Code works, the message waits for a pause in its turn. 409 says the session cannot take one now.
+While Claude Code works, the message waits for a pause in its turn. 409 says the session cannot take one now: a
+dialog is up, or somebody is typing at its terminal, whose half line would go with it.
 
 **End.** Its transcript stays on the host, in its OS user's `~/.claude/projects`.
 
@@ -179,13 +258,35 @@ curl -d '{"profile":"helpdesk","title":"Prices","text":"Where are prices rounded
 #  "created":"2026-01-02T03:04:05Z","owner":"ada@example.com"}
 ```
 
+**Subject.** `subject` at the start is the app's own key for what the chat is about: `[a-z0-9]` first, then also `._:/-`, at most 80.
+It is in the list and the single chat; `?subject=order:17` lists the chats on one, `?subject=none` those without. Where the group has
+[`per_subject: 1`](FLEET-ACCESS.md), a start on a subject that has a chat answers with that chat, `"existing": true`, and says its `text` there;
+the title is not changed. With a higher number, one too many is a 409 that names the chats there are. A chat without a subject can be given one by its owner,
+once, where the count allows it; else 409.
+
+```sh
+curl -d '{"profile":"helpdesk","subject":"order:17","text":"Where is it?","id":"3f0c9a52-again"}' $F/v1/chat/sessions
+curl -X PATCH -d '{"subject":"order:17"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567
+```
+
+**Model and effort.** Where the group has `models` for it, the chat's `settings.may` lists what its owner can switch to, and this does, from the next answer on:
+
+```sh
+curl -d '{"model":"opus","effort":"high"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567/settings
+# {"model":{"id":"opus","label":"Opus"},"effort":"high","may":{"models":[{"id":"opus","label":"Opus","efforts":["low","medium","high"]}]}}
+```
+
+One of the two may be left out; a new model keeps the effort if it has it. 400 says in words what cannot be chosen, or that the models are not known yet
+(a moment after the first chat); 403: no right to switch; 409: no agent of the profile may run that model.
+
 | `status` | |
 |---|---|
 | `queued` | a message waits for a free slot; `place` 1 is next among the profile's. Logins take turns, one chat of each |
 | `paused` | a message waits for something else; `why` says what: the agent's account is held back for its quota, the agent is not up, the login has had its answers of the day, or Claude's servers are busy |
 | `starting`, `working` | the agent is at the answer; `why` is there when its account is held back or it is not up |
 | `idle` | nothing waits |
-| `ended` | over: by `DELETE`, or after the profile's `idle` time. Its messages stay readable to its owner |
+| `asleep` | quiet for the profile's `idle` time, in a profile that keeps chats ([FLEET-ACCESS.md](FLEET-ACCESS.md)): no agent has it, and it does not count as open. A new message wakes it, on any agent, with all that was said and done |
+| `ended` | over: by `DELETE`, or after the profile's `idle` time, or its `keep` time where it keeps chats. Its messages stay readable to its owner |
 
 A try is cut after 8 minutes. When an answer is tried again, `why` says so beside `queued`, `starting` and `working`. While Claude's servers
 turn requests away, it is tried again for about two minutes, and then a message says that they are busy.
@@ -205,7 +306,7 @@ curl -d '{"text":"And for refunds?","id":"3f0c9a52-0001"}' $F/v1/chat/sessions/a
 again: the same login, `id` and text get what the first one made, and nothing is done twice. The same `id` with another text is a 409. A message's `id`
 counts within its session.
 
-**Read** as above; `after` is the last message's `id`. Messages are whole, `user` or `assistant`: there are no tools' and no half answers. One
+**Read** as above; `after` is the last message's `id`. Messages are whole, `user` or `assistant`: there are no tools' and no half answers (the stream has them). One
 that is not with the agent yet has `"state":"waiting"`. A cursor does not bring it again when that changes: read once
 more from an earlier one.
 

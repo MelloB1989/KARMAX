@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,6 +23,13 @@ type withAccess struct {
 func groupsOf(ops Ops) *Groups {
 	w, _ := layerOf[withAccess](ops)
 	return w.groups
+}
+
+// theirs says that one of the groups gives a profile.
+func theirs(of []Grant, profile string) bool {
+	return slices.ContainsFunc(of, func(g Grant) bool {
+		return slices.ContainsFunc(g.Allow, func(r allow.Rule) bool { return r.API == allow.AgentsChat && allow.Has(r.Profiles, profile) })
+	})
 }
 
 // AccessLogOps is the log of what was done with groups' rights.
@@ -56,6 +64,18 @@ func explainRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			}
 			if g.Domain != "" && !slices.ContainsFunc(g.Logins, func(l string) bool { return strings.EqualFold(l, login) }) {
 				out.Notes = append(out.Notes, "group "+g.Name+" takes them by their domain: not on a device shared from another tailnet")
+			}
+		}
+		if conf := groups.Config(); api == "" || api == allow.AgentsChat {
+			for _, name := range slices.Sorted(maps.Keys(conf.Profiles)) {
+				if s := conf.Profiles[name].Explained(); s != "" && theirs(groups.Of(tailnet.Who{Login: login}), name) {
+					out.Notes = append(out.Notes, "profile "+name+": "+s)
+				}
+			}
+			if o, err := opsAs[AgentChatOps](ops); err == nil && o.AgentChats() != nil {
+				for a, why := range o.AgentChats().Unfit() {
+					out.Notes = append(out.Notes, "no chat runs on "+a+" now: "+why)
+				}
 			}
 		}
 		for _, a := range allow.Table {

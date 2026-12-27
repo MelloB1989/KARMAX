@@ -218,7 +218,7 @@ func deskErr(err error) error {
 		return notFound{err}
 	case errors.Is(err, desk.ErrInvalid):
 		return badRequest{err}
-	case errors.Is(err, desk.ErrNotEmpty):
+	case errors.Is(err, desk.ErrNotEmpty), errors.Is(err, desk.ErrTaken):
 		return conflict{err}
 	case errors.Is(err, desk.ErrTooLarge):
 		return tooLarge{err}

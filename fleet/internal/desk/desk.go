@@ -119,11 +119,12 @@ type Manager struct {
 	held     heldCache             // what each tree holds open, where that is slow (run.go)
 	swept    time.Time             // pastes were last swept
 	optsSet  bool                  // the server's options are set (serverOptions)
-	saying   sayLocks              // one message at a time into a session (say.go)
-	gates    userGates             // calls as sessions' own users (bounded.go)
-	files    userFiles             // their Claude Code session files, as last read (bounded.go)
-	hookFile map[string]string     // each user's hooks' settings file, written before a start (m.mu)
-	asked    map[string]*comeback  // chat sessions on their way back after a boot, by name (m.mu)
+	models   modelList
+	saying   sayLocks             // one message at a time into a session (say.go)
+	gates    userGates            // calls as sessions' own users (bounded.go)
+	files    userFiles            // their Claude Code session files, as last read (bounded.go)
+	hookFile map[string]string    // each user's hooks' settings file, written before a start (m.mu)
+	asked    map[string]*comeback // chat sessions on their way back after a boot, by name (m.mu)
 }
 
 // state is desk.json.
@@ -363,6 +364,9 @@ func (m *Manager) renumber() {
 	}
 }
 
+// ErrTaken is a name that another session has.
+var ErrTaken = errors.New("there is a session by this name")
+
 // Create starts a session and records it.
 func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.DeskSession, error) {
 	dir, err := m.dir(c.Dir)
@@ -403,10 +407,17 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 		return fleetapi.DeskSession{}, err
 	}
 	name := c.Name
-	if strings.TrimSpace(name) == "" {
+	if strings.TrimSpace(name) == "" && !c.Exact {
 		name = filepath.Base(dir)
 	}
-	name = m.unique(cleanName(name), live)
+	switch clean := cleanName(name); {
+	case c.Exact && clean != name:
+		return fleetapi.DeskSession{}, invalidf("name %q: want at most 40 letters, digits, single - and _", name)
+	case c.Exact && m.unique(name, live) != name:
+		return fleetapi.DeskSession{}, fmt.Errorf("%w: %q", ErrTaken, name)
+	default:
+		name = m.unique(clean, live)
+	}
 	ws := c.Workspace
 	if ws == "" {
 		ws = m.st.Workspaces[0].ID

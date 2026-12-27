@@ -73,7 +73,7 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 
 | `api` | Opens | Limits (**needed**) |
 |---|---|---|
-| `agents.chat` | `GET /v1/chat/profiles`, `/v1/chat/sessions…`: chat with a fleet agent | **`profiles`**, `sessions`: own or all (`own`), `open` (2), `day` (20), `turns` (150) |
+| `agents.chat` | `GET /v1/chat/profiles`, `/v1/chat/sessions…`: chat with a fleet agent | **`profiles`**, `sessions`: own or all (`own`), `open` (2), `day` (20), `turns` (150), `per_subject` (no limit), `models` and `efforts` (no switching) |
 | `agents.view` | `GET /v1/status`: each agent's name, state, models, and whether it is busy; never with what | `agents` |
 | `quota.view` | `GET /v1/quota`, of these agents' accounts | `agents` |
 | `tasks.view` | `GET /v1/tasks`, `/v1/tasks/{id}`, `/v1/wait`: one's own. With `tasks: all` the list also has others' tasks, with agent, repo and times, and an id that says nothing | `tasks`: own or all (`own`), `repos` |
@@ -81,6 +81,12 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 | `tasks.follow` | `POST /v1/tasks/{id}/followup`, `/answer`, on one's own task, while `tasks.run` still gives its agent, repo and model | |
 | `tasks.cancel` | `POST /v1/tasks/{id}/cancel`, on one's own task | |
 | `projects.view` | `GET /v1/projects`, `/v1/projects/{id}`: plans and how far they are, without briefs and messages | **`projects`** |
+| `desk.view` | `GET /v1/chat/sessions`, one, and its messages: the named sessions of fleetd's desk, tool calls and their input included | **`sessions`** (names or patterns) or **`projects`** (their leads), or both |
+| `desk.send` | `POST /v1/chat/sessions/{id}/messages` to the named ones | the same, and `models`, `efforts` to switch to |
+| `desk.answer` | `POST /v1/chat/sessions/{id}/answer`: answer what the named ones ask, in one's own words too | the same |
+| `desk.create` | `GET /v1/chat/folders`, and `POST /v1/chat/sessions` with a `folder` or a `name`: start a session of the desk by such a name. The first of `sessions` that ends in `*` is the prefix of names made from a title | **`sessions`**, **`dirs`** (and below), `models`, `efforts`, `open` (2 of one's own at a time) |
+| `desk.end` | `DELETE /v1/chat/sessions/{id}` of the named ones | `sessions` or `projects` |
+| `fleet.board` | `GET /v1/board`: each agent, its state, and the title, project and repo of its task | `agents`, `projects` |
 | `files.get` | `GET` and `HEAD` of a folder of `files:` | **`files`** |
 
 Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with its line and limits.
@@ -91,12 +97,83 @@ Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with 
   and each entry counts its own `open`, `day` and `turns`.
 - `open` and `day` count a login's chats (or tasks), at once and started in 24 hours; `turns` counts the answers a login gets in
   24 hours, over all its chats. Who has had them all is told so, with the time until the next. Admins have no `turns`.
+- `per_subject` of `agents.chat` is how many chats a person may have on one `subject` that are not ended; a sleeping one counts.
+  The subject is the app's own key ([FLEET-CHAT-API.md](FLEET-CHAT-API.md#chat-with-a-fleet-agent)); a chat without one counts as `none`. With 1,
+  a second start goes on in the chat that is there. Of several entries the most generous counts. An admin has the `per_subject` of the
+  entries that name them. Several sessions side by side are for the desk (`desk.create`), not for these chats.
+
+  ```yaml
+  groups:
+    customers:
+      domain: example.com
+      allow: [{api: agents.chat, profiles: [helpdesk], per_subject: 1}]
+    operators:
+      logins: [ada@example.com]
+      allow: [{api: agents.chat, profiles: [helpdesk, operations], open: 5, per_subject: 1}]
+  ```
+- `models` and `efforts` of `agents.chat` let a person switch their own chat (see the paragraph on `models: [opus, sonnet]` below). Which
+  models there are, their labels and the efforts of each is Claude Code's word, asked of an agent once an hour while any entry has `models`. The choice
+  stays with the chat on every agent and after a sleep. It is checked at each answer: what the entry no longer gives, the profile's own `model`
+  replaces, and it comes back with the right. An agent whose `models:` in fleet.yaml do not have it is passed over.
 - `tasks.run` picks only sandboxes, whatever `agents` says, unless `trusted: true` is in that entry.
 - **`repos` of `tasks.run` limits what may be named, not what the agent can open.** A task runs any command in its agent's
   container, and reads all that is there, the agent's Claude login too. Give out agents whose subscription you would share.
 
 A fork of KARMAX can add APIs of its own, for the routes of its extensions: [FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md).
 They are given, explained and logged like these.
+
+
+### The desk's own sessions
+
+`desk.*` opens sessions that nobody in the group started: a project's lead, or one the operator works in.
+
+> **`desk.send` is a shell as the OS user the session runs as**, which for a lead and for the operator's own sessions
+> is fleetd's: what is written there, Claude Code does, with all that user can read, write and reach. `desk.answer`
+> takes free text too, so give it to nobody you would not give `desk.send`.
+
+> **`desk.create` is a shell too**, in any of its `dirs` and from there wherever that user gets: as the group's `user:`,
+> or as fleetd's own with `as_operator: true`. The group must have one of the two.
+
+Everybody at the operators may chat with every lead, and the developers with none; they see the board:
+
+```yaml
+groups:
+  operators:
+    logins: [ram@example.com]
+    allow:
+      - {api: desk.view, projects: ["*"]}
+      - {api: desk.send, projects: ["*"]}
+      - {api: desk.answer, projects: ["*"]}
+      - {api: fleet.board}
+  developers:
+    domain: example.com
+    allow:
+      - {api: fleet.board, projects: [shop]}
+```
+
+`sessions` is a list of names, and `*` stands for any part of one; there is no `own` or `all` here. `["*"]` is every
+Claude Code session of the desk, other people's chat sessions too. `projects: [shop]` is that project's lead, as
+fleetd started it, and `projects: ["*"]` is every lead. Prefer it for leads: `sessions: ["lead-*"]` goes by the name alone,
+and takes any session called so, one the operator made by hand too. Each right is given by itself: who has only `desk.send` cannot read. A session that runs a
+plain shell is not Claude Code's, and in none of these. A session that no `desk.*`
+entry of the caller's names is not there for them (404), and one that is named, but not for this, refuses it (403). A
+message by way of `desk.send`, and one's own words in an answer by `desk.answer`, reach the session with the sender's
+login in front, `[ram@example.com] …`; an admin's do not. A line in them that begins with `[` gets `> ` before it, so that
+nobody writes in another's name. The log has the login, the API and the session of each.
+
+`desk.create` never makes a lead: names that begin with `lead-`, `chat-` or `agent-` are refused, and so is a title that
+begins with the word "lead". A session of `desk.create` belongs to the desk: `access:` gives nobody anything of it, not its starter either, so give
+`desk.view` and `desk.send` for the same names. It stays when its starter leaves the group, until somebody ends it.
+Renaming, workspaces, pasting, files and terminals of the desk (`/v1/desk…`) stay the admins'.
+
+`models: [opus, sonnet]` in an entry of `desk.send` or `agents.chat` lets its people switch a session to these, and
+`efforts: [low, high]` beside it to these efforts (`low`, `medium`, `high`, `xhigh`, `max`; `["*"]` is all). Without
+`models` they switch nothing; they still write. A model goes by the name Claude Code takes, short or full; one it does not
+have is left out. In `desk.create` the two are what a session may be started with.
+
+`fleet.board` has no briefs and no messages. A task's title is its plan's; a task outside a plan has none, so the board
+shows its id as words, which are the first four of its brief when fleetd made the id. With `projects`, an agent whose
+task is of another project, or of none, is shown with its state alone. Plans are read every 15 seconds at most.
 
 ## Changing the file
 
@@ -116,13 +193,53 @@ stands in the broken text loses its rights at once. fleetd's log says so when it
 over, the operator is notified, and an admin's `whoami` and `access explain` warn with the time left. A file that is gone, empty or
 unreadable gives nobody anything, and so does a broken one when fleetd starts.
 
+## Profiles: chats that belong to no agent, and commands with lent access
+
+```yaml
+profiles:
+  helpdesk:
+    agents: ["*"]          # names or patterns; a pattern takes only sandboxes, unless trusted: true
+    idle: 2h               # then the chat sleeps: its files, processes and user's folder go from the agents
+    keep: 90d              # then it is ended; 90d is the default
+    lend: [gh-read]        # secrets of `fleetctl secret` that the commands below may be given
+    commands:
+      github:              # the model's tool mcp__fleet__github
+        about: Reads issues and pull requests of acme/web
+        run: [gh, api, --method, GET]          # no shell; the program by its name, from root's folders
+        secret: {GH_TOKEN: gh-read}            # variable: secret
+        args: "repos/acme/web/(issues|pulls)(/[0-9]+)?"   # all the model's arguments, joined by a space, as a whole
+```
+
+**Pool.** With a pattern in `agents`, or with `keep`, each answer comes from the agent that already has the chat, else from the one with
+the most room: fewest chats, no busy slot, then quota, as `fleetctl pick` counts it. One that is held back or down is passed over. When an
+account runs out in the middle, the same message goes to another agent and the person sees no error. After each answer fleetd takes Claude
+Code's own session file (at most 32 MB, `chat-sessions/` in its state folder, 0600) and gives it to the agent of the next one. Without that
+file the chat goes on from the text of what was said. It goes when the chat ends. Of one login 512 MB are kept: beyond it the chats longest
+without a word lose theirs. A sleeping chat that is written to counts as `open` again, and is refused (429) where there is no room. A profile with neither key is as before: `idle` ends its chats.
+
+**Commands.** The model only asks. fleetd checks the arguments and runs the program in the container as a third user, which the chat's user
+cannot look into, for at most 60 seconds and 64 KB of output. An argument has no space, is no option and has no `..`. The secret is opened
+when a turn first needs it, is in that program's environment alone, and is forgotten with the turn; each opening is in `fleetctl secret`'s
+audit as `chat:<profile>`. What the program prints is cleaned of it, also as base64, hex or in an address, and an answer or session with it in is kept back.
+**A command must be safe to repeat.** When fleetd restarts in the middle of one, or an answer is lost, the model is told that it may have run,
+and may ask again.
+Whoever chats can have the model send anything `args` lets through: name hosts and paths, never `.*`. Lend a token that can only read.
+
+**Which agents.** The chat's user is one more user of the agent's container. `/work` is closed to it. The code (`code` in fleet.yaml, where it is
+not in the agent's closed home) and the mirrors (`mirror_dir`) are the host's folders: before each turn root tries, as that user, whether they can
+be opened, and if so no chat runs on that agent; fleetd's log and `access explain` say which folder, and `fleetd -check` warns of agents
+that have one. Close it to others (`chmod o-rwx`) or name other agents. Sandboxes have neither. `/tmp` is not closed: what the agent's own
+work leaves there with modes that let others read is kept from the chat by the hook alone, and with `Bash` in `tools` by nothing.
+
+`fleetd -check` checks all of this but whether the secret exists; `fleetctl access explain <login>` says it in words.
+
 ## Profiles: what a chat's agent can reach
 
 Each answer is one run of Claude Code in the agent's container, beside its own work and taking none of its slots.
 
 | What | How it is closed |
 |---|---|
-| The operator's tools, memory, secrets, other agents, `tell` | The run has no fleet token and no key: its environment is made anew with a path, a home and the locale. No MCP server, plugin, skill or settings file is loaded |
+| The operator's tools, memory, secrets, other agents, `tell` | The run has no fleet token and no key: its environment is made anew with a path, a home and the locale. No plugin, skill or settings file is loaded, and no MCP server but the one that passes on requests for the profile's `commands` |
 | GitHub | It has no token, and a checkout has no `.git` |
 | Other tasks, their worktrees, other chats | It runs as an OS user of the chat's own, without capabilities and with no way to gain any. `/work` is closed to it. It can read what else everybody in the container can, which is why the next row matters |
 | What the agent's user could plant | Root's scripts, the hook and the run look programs up in root's folders alone. `claude` is a copy that root makes, of a file and folders that are root's own and, where the image wrote its sha256 down, of that very file; else no chat starts, and fleetd's log says why. With `Bash` in `tools`, `node`, `go` and the rest of `/usr/local/bin` are therefore not on the path |

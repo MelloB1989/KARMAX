@@ -291,7 +291,8 @@ func (c Config) check(dir string) error {
 		if slices.Contains(g.Access, ChatCreate) && len(g.Dirs) == 0 {
 			bad("chat.create needs dirs")
 		}
-		if slices.Contains(g.Access, ChatCreate) || slices.Contains(g.Access, ChatSend) {
+		if slices.Contains(g.Access, ChatCreate) || slices.Contains(g.Access, ChatSend) ||
+			slices.ContainsFunc(g.Allow, func(r allow.Rule) bool { return r.API == allow.DeskCreate }) {
 			if (g.User == "") == !g.AsOperator {
 				bad("a session can run any command: name the OS user it runs as (user), or set as_operator: true")
 			}

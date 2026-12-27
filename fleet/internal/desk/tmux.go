@@ -51,11 +51,19 @@ func (m *Manager) tmuxArgs(args ...string) []string {
 }
 
 func (m *Manager) run(ctx context.Context, argv []string) ([]byte, error) {
+	return m.runIn(ctx, "", argv)
+}
+
+// runIn is run with in on the command's stdin: every user of the host reads a command line.
+func (m *Manager) runIn(ctx context.Context, in string, argv []string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, tmuxTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = m.env()
 	cmd.Dir = m.Home
+	if in != "" {
+		cmd.Stdin = strings.NewReader(in)
+	}
 	cmd.WaitDelay = time.Second // a server that kept a pipe must not hold the call
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb

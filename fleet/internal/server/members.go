@@ -66,7 +66,7 @@ type memberHandler func(w http.ResponseWriter, r *http.Request, c *Caller) (any,
 
 // memberRoutes are the handlers for members, by pattern.
 func memberRoutes(ops Ops) map[string]memberHandler {
-	m := members{ops: ops, waits: &held{}, runs: &held{}}
+	m := members{ops: ops, plans: &boardPlans{ops: ops}, waits: &held{}, runs: &held{}}
 	out := map[string]memberHandler{
 		"GET /v1/status":               m.roster,
 		"GET /v1/quota":                m.quota,
@@ -79,6 +79,7 @@ func memberRoutes(ops Ops) map[string]memberHandler {
 		"POST /v1/tasks/{id}/cancel":   m.cancel,
 		"GET /v1/projects":             m.projects,
 		"GET /v1/projects/{id}":        m.project,
+		"GET " + fleetapi.PathBoard:    m.board,
 	}
 	extensionMembers(ops, out)
 	return out
@@ -86,6 +87,7 @@ func memberRoutes(ops Ops) map[string]memberHandler {
 
 type members struct {
 	ops         Ops
+	plans       *boardPlans
 	waits, runs *held // by login: each one open costs fleetd a look every moment
 }
 
