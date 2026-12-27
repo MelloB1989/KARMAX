@@ -357,17 +357,44 @@ func firstPos(session string, b []byte, start int64) deskPos {
 }
 
 // from is where a client of cursor pos goes on in a reader's session. anew: not where it was.
-func (v watched) from(rd *agentwatch.Reader, pos deskPos) (at deskPos, anew bool) {
+func (v watched) from(ctx context.Context, rd *agentwatch.Reader, pos deskPos) (at deskPos, anew bool, err error) {
 	b, start := rd.Held()
 	if pos.claude == v.session && pos.at <= start+int64(len(b)) && pos.at >= start-watchBehind {
-		return pos, false
+		good, err := isPlace(readBefore(ctx, rd), pos.at)
+		if good || errors.Is(err, os.ErrNotExist) {
+			return pos, false, nil
+		}
+		if err != nil {
+			return pos, false, err
+		}
 	}
-	return firstPos(v.session, b, start), true
+	at = firstPos(v.session, b, start)
+	return at, at.claude != pos.claude || at.at != pos.at, nil // a first page may begin in a line that is still written
+}
+
+// readBefore reads a transcript backward, of which rd has the end.
+func readBefore(ctx context.Context, rd *agentwatch.Reader) transcript {
+	held, start := rd.Held()
+	return func(to int64, limit int) ([]byte, int64, error) {
+		size := start + int64(len(held))
+		if to < 0 || to > size {
+			to = size
+		}
+		from := max(0, to-int64(limit))
+		if from >= start {
+			return held[from-start : to-start], from, nil
+		}
+		b, err := rd.From(ctx, from, int(to-from))
+		return b, from, err
+	}
 }
 
 // piece is what comes at pos, as events, and pos behind them.
 func (v watched) piece(ctx context.Context, rd *agentwatch.Reader, pos *deskPos, tools map[string]fleetapi.ChatTool) (evs []deskEvent, more bool, err error) {
 	show, err := v.show(rd)
+	if errors.Is(err, agentwatch.ErrNoKeys) { // there is no transcript yet
+		return nil, false, nil
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -384,31 +411,26 @@ func (v watched) piece(ctx context.Context, rd *agentwatch.Reader, pos *deskPos,
 	return evs, pos.at != was && (pos.at < start || bytes.IndexByte(held[min(pos.at-start, int64(len(held))):], '\n') >= 0), nil
 }
 
-// pageBack is a page from the end of what an agent's session has, or before a cursor.
+// pageBack is a page from the end of what an agent's session has, or before a cursor. show is nil when it has no transcript yet.
 func (v watched) pageBack(ctx context.Context, rd *agentwatch.Reader, page chatPage, show chatShow, out fleetapi.ChatMessages) (fleetapi.ChatMessages, error) {
-	held, start := rd.Held()
-	read := func(to int64, limit int) ([]byte, int64, error) {
-		size := start + int64(len(held))
-		if to < 0 || to > size {
-			to = size
-		}
-		from := max(0, to-int64(limit))
-		if from >= start {
-			return held[from-start : to-start], from, nil
-		}
-		b, err := rd.From(ctx, from, int(to-from))
-		return b, from, err
-	}
+	_, start := rd.Held()
 	none := ""
 	pos, err := parseDeskPos(page.before)
 	if err != nil {
 		return out, err
 	}
+	if show == nil {
+		if out.Older = &none; page.before == "" {
+			out.Cursor = deskPos{claude: v.session}.String()
+		}
+		out.Anew = page.before != "" && pos.claude != v.session
+		return out, nil
+	}
 	if page.before != "" && pos.claude == v.session && pos.at < start-watchBehind { // no further back than a reader goes on from
 		out.Older = &none
 		return out, nil
 	}
-	got, begins, err := pageBefore(read, func(at int64) ([]byte, error) { return rd.From(ctx, at, chatPiece) }, v.session, page, show)
+	got, begins, err := pageBefore(readBefore(ctx, rd), func(at int64) ([]byte, error) { return rd.From(ctx, at, chatPiece) }, v.session, page, show)
 	if err != nil {
 		return out, err
 	}
@@ -469,10 +491,14 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 				out.Why, out.Status = fleetapi.WatchOffline, fleetapi.ChatIdle
 				return out, nil
 			}
-			at, anew := v.from(rd, pos)
+			at, anew, err := v.from(r.Context(), rd, pos)
+			if err != nil {
+				return nil, err
+			}
 			out.Anew = anew && pos.claude != ""
 			show, err := v.show(rd)
-			if err != nil {
+			none := errors.Is(err, agentwatch.ErrNoKeys) // there is no transcript yet
+			if err != nil && !none {
 				return nil, err
 			}
 			if page.back() {
@@ -480,7 +506,7 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 					return nil, err
 				}
 			}
-			for !page.back() {
+			for !none && !page.back() {
 				b, err := rd.From(r.Context(), at.at, chatPiece)
 				if err != nil && !errors.Is(err, os.ErrNotExist) {
 					return nil, err
@@ -500,7 +526,7 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 					break
 				}
 			}
-			if at.at > 0 && !page.back() {
+			if (at.at > 0 || out.Anew) && !page.back() {
 				out.Cursor = at.String()
 			}
 		} else {
@@ -532,6 +558,10 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 
 func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatch.Manager, _ *Caller) (any, error) {
 	pos, err := parseDeskPos(streamFrom(r))
+	if err != nil {
+		return nil, err
+	}
+	most, err := streamLast(r)
 	if err != nil {
 		return nil, err
 	}
@@ -583,8 +613,20 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 			if !failing.IsZero() && time.Since(failing) > watchGone {
 				now.Status, now.Why = fleetapi.ChatIdle, fleetapi.WatchOffline
 			}
+			if b, start := rd.Held(); placed && pos.at > start+int64(len(b)) { // it was cut
+				placed = false
+			}
 			if ready && !placed {
-				at, anew := v.from(rd, pos)
+				at, anew, err := v.from(r.Context(), rd, pos)
+				if err != nil {
+					if r.Context().Err() == nil {
+						chatLog("watch: %s: %v", v.Agent, err)
+					}
+					return streamed{}, nil
+				}
+				if anew {
+					most = 0
+				}
 				// Another task or session than the client has, or one too far on: what it has goes.
 				if anew && pos.claude != "" || seen != v.seen {
 					if e.send(fleetapi.EventSession, "", v.told()) != nil {
@@ -629,6 +671,12 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 						break
 					}
 				}
+				if most > 0 && (more || manyShown(evs) > most) {
+					_ = e.send(fleetapi.EventAnew, "", struct{}{})
+					_ = e.flush()
+					return streamed{}, nil
+				}
+				most = 0
 				for _, x := range evs {
 					switch {
 					case x.tool != nil:

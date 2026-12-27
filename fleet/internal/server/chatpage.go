@@ -61,7 +61,7 @@ func chatBack(read transcript, claude string, to int64, last int, show chatShow)
 	var back [][]fleetapi.ChatMessage // by line, the last first
 	n, at := 0, to
 	for spent := 0; n < last && at != 0 && spent < pagePieces*chatPiece; {
-		b, from, err := read(at, limit)
+		b, from, err := read(at, limit+1) // and the end of the line before, which tells a line that is just as long
 		if err != nil {
 			return nil, 0, "", err
 		}
@@ -77,8 +77,10 @@ func chatBack(read transcript, claude string, to int64, last int, show chatShow)
 			if line == 0 && from > 0 { // maybe a part of one
 				break
 			}
-			if got := linePage(claude, b[line:stop], from+int64(line), show); len(got) > 0 {
-				back, n = append(back, got), n+len(got)
+			if stop-line <= chatPiece { // a longer one is passed over, as by who reads on
+				if got := linePage(claude, b[line:stop], from+int64(line), show); len(got) > 0 {
+					back, n = append(back, got), n+len(got)
+				}
 			}
 			stop = line
 			at = from + int64(line)

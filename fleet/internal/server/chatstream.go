@@ -447,18 +447,38 @@ func manyShown(evs []deskEvent) (n int) {
 }
 
 // deskRead is what a transcript has from a byte on, once that is more than have bytes; nothing after a while.
-func deskRead(ctx context.Context, d ChatDesk, user, claude string, from int64, have int) ([]byte, error) {
+// cut: that byte is no place in it any more (isPlace).
+func deskRead(ctx context.Context, d ChatDesk, user, claude string, from int64, have int) (b []byte, cut bool, err error) {
+	before := min(from, 1) // the end of the line before is read too: it is there as long as the place is
 	for range 40 {
-		b, err := d.TranscriptFrom(ctx, user, claude, from, chatPiece)
+		b, err := d.TranscriptFrom(ctx, user, claude, from-before, chatPiece+int(before))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
+			return nil, false, err
 		}
-		if len(b) > have || ctx.Err() != nil {
-			return b, nil
+		if ctx.Err() != nil {
+			return nil, false, nil
+		}
+		if err == nil && before > 0 {
+			if len(b) == 0 {
+				return nil, true, nil
+			}
+			if b[0] != '\n' { // else only in a line longer than a piece
+				good, err := isPlace(transcriptOf(ctx, d, fleetapi.DeskSession{User: user, Claude: claude}), from)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return nil, false, err
+				}
+				if err == nil && !good {
+					return nil, true, nil
+				}
+			}
+			b = b[1:]
+		}
+		if len(b) > have {
+			return b, false, nil
 		}
 		if g, ok := d.(chatGrower); ok {
 			if err := g.TranscriptGrown(ctx, user, claude, from+int64(len(b))); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			continue
 		}
@@ -467,11 +487,12 @@ func deskRead(ctx context.Context, d ChatDesk, user, claude string, from int64, 
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	return nil, nil
+	return nil, false, nil
 }
 
 type deskPiece struct {
 	b   []byte
+	cut bool // the transcript is no longer the one it was
 	err error
 }
 
@@ -601,6 +622,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 			reading = make(chan deskPiece, 1)
 			go func(ctx context.Context, to chan<- deskPiece, user string, p deskPos, have int, wait bool) {
 				var b []byte
+				var cut bool
 				err := panics.Caught("chat: reading "+p.claude, chatLog, func() (err error) {
 					if wait {
 						select {
@@ -609,16 +631,16 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 						case <-time.After(time.Second):
 						}
 					}
-					b, err = deskRead(ctx, d, user, p.claude, p.at, have)
+					b, cut, err = deskRead(ctx, d, user, p.claude, p.at, have)
 					return err
 				})
-				to <- deskPiece{b, err}
+				to <- deskPiece{b, cut, err}
 			}(ctx, reading, s.User, pos, have, fails > 0)
 		}
 		got = nil
 		select {
 		case p := <-reading:
-			got, reading = &p, nil
+			got, reading, moved = &p, nil, p.cut
 			if p.err != nil {
 				if fails++; fails == 1 {
 					chatLog("chat: stream of %s: %v", s.Name, p.err)
