@@ -817,15 +817,19 @@ func (a *Agent) Relay(ctx context.Context, to, from, text string) error {
 	if len(text) > relayLong || ctx.Value(asFileKey{}) != nil {
 		short, laid = a.inFile(ctx, text)
 	}
+	first := text
 	if laid {
-		return a.relayWords(ctx, to, from, header+"\n"+short)
+		first = short
 	}
-	err := a.relayWords(ctx, to, from, header+"\n"+text)
+	err := a.relayWords(ctx, to, from, header+"\n"+first)
 	if !errors.Is(err, ErrOtherWords) || errors.Is(err, errWrongArrived) {
 		return err
 	}
-	// Once more: as a file to read, where one can be laid down for the receiver.
-	if short, laid = a.inFile(ctx, text); laid {
+	// Once more: as a file to read, where one can be laid down for the receiver, or the same one again.
+	if !laid {
+		short, laid = a.inFile(ctx, text)
+	}
+	if laid {
 		return a.relayWords(ctx, to, from, header+"\n"+short)
 	}
 	again := a.relayWords(ctx, to, from, header+"\n"+text)
@@ -1019,6 +1023,7 @@ func sent(out []byte, to, message string) error {
 		StopReason     string          `json:"stop_reason"`
 		TerminalReason string          `json:"terminal_reason"`
 		APIErrorStatus json.RawMessage `json:"api_error_status"`
+		Error          json.RawMessage `json:"error"` // a name, on the message that stands for the API's error
 	}
 	calls := map[string]bool{}    // SendMessage tool_use ids addressed to `to`: with the words that were given?
 	others := map[string]string{} // the rest: what they said
@@ -1040,9 +1045,11 @@ func sent(out []byte, to, message string) error {
 		switch {
 		case line.Type == "system" && line.Subtype == "api_retry":
 			down = true
+		case line.Type == "assistant" && string(line.Error) == `"billing_error"`:
+			down = true // no credit left: a 400 too, but not the message's fault
 		case line.Type == "result":
 			ended = !line.IsError || line.Subtype == "error_max_turns" || line.StopReason == "refusal" || line.TerminalReason == "prompt_too_long"
-			notTaken = string(line.APIErrorStatus) == "400"
+			notTaken = string(line.APIErrorStatus) == "400" && !down
 		}
 		for _, b := range line.Message.Content {
 			switch b.Type {
