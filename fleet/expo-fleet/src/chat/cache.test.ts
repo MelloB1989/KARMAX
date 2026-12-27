@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { after, before, test } from 'node:test';
+import { after, before, test, type TestContext } from 'node:test';
 // The made-up fleet server of the chat module.
 import { createFleet } from '../../../expo-chat/demo/server.mjs';
 import { ChatCache, type ChatStore, type Kept, type KeptEntry } from './cache';
@@ -309,7 +309,16 @@ test('what a watched agent says is never on the device, and is there again in th
   three.line.stop();
 });
 
-test('without the right, or without the session, it is gone from the device and the screen', async () => {
+/** Puts the clock of the device forward. */
+function clock(t: TestContext) {
+  const real = Date.now;
+  let ahead = 0;
+  t.mock.method(Date, 'now', () => real() + ahead);
+  return (ms: number) => void (ahead += ms);
+}
+
+test('without the right, or without the session, it is gone from the device and the screen', async (t) => {
+  const later = clock(t);
   const { cache, map } = device();
   for (const id of ['rights', 'rights-today']) {
     const one = open(id, cache);
@@ -335,10 +344,14 @@ test('without the right, or without the session, it is gone from the device and 
     assert.match([...map.entries()].filter(([key]) => key.includes(`.${id}`)).join(), /word/, 'one refusal can be a mistake');
     line.wake();
     await pause(50);
+    assert.equal(line.state.asksAgain, true, 'and so can another one right after it');
+    later(60_000);
+    line.wake();
+    await pause(50);
     assert.equal(line.state.connection, status === 403 ? 'denied' : 'gone');
     assert.equal(line.state.asksAgain, undefined);
     line.stop();
-    assert.ok(![...map.keys()].some((key) => key.endsWith(`.${id}`) || key.includes(`.${id}/`)), 'the second is an answer');
+    assert.ok(![...map.keys()].some((key) => key.endsWith(`.${id}`) || key.includes(`.${id}/`)), 'a minute later it is an answer');
   }
   assert.doesNotMatch([...map.values()].join(), /word/);
 });
@@ -375,13 +388,20 @@ test('a chat that is refused once is hidden, also when it is opened again, and t
   assert.ok(cache.place('rights').read(), 'and it is kept again');
 });
 
-test('refused at the end of one opening and at the start of the next: it is gone', () => {
+test('refused at the end of one opening and a minute later at the start of the next: it is gone', (t) => {
+  const later = clock(t);
   const { cache, store, map } = device();
   writeAll(cache, 'a', kept(900));
   assert.equal(cache.place('a').refuse(), false);
   const next = new ChatCache(store);
   next.use(ME);
   assert.equal(next.place('a').write(kept(901)), false);
+  assert.equal(next.place('a').refuse(), false);
+  later(-3_600_000);
+  assert.equal(next.place('a').refuse(), false, 'the clock was set back: it begins anew');
+  later(59_000);
+  assert.equal(next.place('a').refuse(), false);
+  later(1_000);
   assert.equal(next.place('a').refuse(), true);
   assert.ok(![...map.keys()].some((key) => /session|page/.test(key)));
 });

@@ -52,3 +52,15 @@ test('a chat that is missing in the last list before a restart and the first aft
   next.keepOnly([]);
   assert.equal(next.place('one').read(), undefined);
 });
+
+test('a fleet that does not know who asks for five seconds does not cost the open chat', async () => {
+  const { cache, map } = device();
+  cache.place('one').write(KEPT);
+  const refuse = async () => Response.json({ error: 'not on the tailnet' }, { status: 403 });
+  const line = new ChatLine({ session: 'one', ids: false, cache, ask: refuse, open: refuse as never, onChange: () => {}, onText: () => {} } as never);
+  line.start();
+  await pause(5_000);
+  line.stop();
+  // Hidden is right; the copy itself waits until the refusal is more than a hiccup.
+  assert.ok([...map.values()].join().includes('a private word'));
+});

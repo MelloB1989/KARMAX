@@ -34,7 +34,7 @@ const FAR = 4;
 const KEEP_MS = 2_000;
 /** A place that is no longer good twice in this time: the server means something else. */
 const ANEW_MS = 5_000;
-/** After a refusal the server is asked once more, before what is kept goes. */
+/** After a refusal the server is asked again so often, until what is kept goes. */
 const REFUSED_MS = 3_000;
 /** What is older is fetched only to be kept: a little at a time, and while nobody does anything. */
 const FILL_MS = 600;
