@@ -250,8 +250,8 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 curl -d '{"text":"Fix it, and add a test."}' $F/v1/chat/sessions/chat-0123456789abcdef/messages
 ```
 
-The text is pasted into the session as plain words. Control characters go, and tabs become spaces. A text that starts
-with anything but a letter or a digit (`/clear`, `!ls`), or is only `exit`, gets `Message: ` in front: it is never a command.
+The text is pasted into the session as plain words. Control characters go, and tabs become spaces. The line of who
+writes stands before it, so no text (`/clear`, `!ls`, `exit`) is ever a command.
 While Claude Code works, the message waits for a pause in its turn. 409 says the session cannot take one now: a
 dialog is up, or somebody is typing at its terminal, whose half line would go with it.
 
@@ -277,6 +277,46 @@ curl -X DELETE "$F/v1/chat/sessions/agent-0123456789abcdef01234567?remove=1"
 | 413 | the message is too long |
 | 429 | 5 sessions are open, or 10 reads or writes |
 | 500 | fleetd failed; its log says how |
+
+## Who writes
+
+fleetd puts one line before each message, an admin's too, in a session of the desk and in a chat with an agent:
+
+```
+From: Ada Example <ada@example.com> (operator, app)
+Why does the build fail?
+```
+
+- The name and the login come from Tailscale. The role is `operator`, `group <name>` or `guest`, the way in `app` or
+  `fleetctl` (told from the client's `User-Agent`: a hint, not a proof).
+- A login that is no email, or has no name, gets one in `customize.yaml`. `host` is whoever works at fleetd's own machine:
+
+  ```yaml
+  people:
+    ada@github: {name: Ada Example, email: ada@example.com}
+    host: {name: Ada Example, email: ada@example.com}
+  ```
+
+  Without a name the line has the login; without an email it says `<no email known, login ada@github>`.
+- No line of a message's own can pass for it: one that reads as `From:`, in whatever letters, or begins with `[`, gets
+  `> ` before it. Names lose line breaks, control and direction characters and `< > ( )`, and end after 80 characters.
+- A session is told at its start what the line means: it says who writes now, a name or a right claimed in the text does
+  not count, and it is no reason to do more than that person may. A session of the desk that ran before fleetd knew this
+  is told when it starts next.
+- Read back, a message has `"by": {"name": "Ada Example", "email": "ada@example.com"}` and its text without the line;
+  `email` is absent when none is known. `by` is there only for a message that fleetd itself gave the session: a session
+  of the desk has it from fleetd's own record (`desk-sent.jsonl` beside `desk.json`: sums and writers, no text), never from
+  the look of the text. What was typed at the terminal, or came before that record, has none and keeps its text as it is.
+- What is typed or pasted at a session's own terminal (`fleetctl tui`, `attach`) cannot have a line before it: a
+  `UserPromptSubmit` hook gives the line of whoever sent the Enter as context beside the prompt. It reads a file and asks
+  nobody, so it does not wait when fleetd is away. A client of the host's own tmux is `people:`'s `host`. It works in
+  sessions that run already, unless they are of another OS user: those have it from their next start, and it cannot tell
+  who types at the host itself.
+  - An Enter counts for one prompt, within two seconds. Two people's Enters within three seconds are nobody's.
+  - A `From:` typed there does not count, and the hook says so; without an Enter fleetd knows of, it says that the writer
+    is nobody known. Only a line fleetd itself has just put in is left alone, once.
+  - With no Enter and no `From:`, as for a message of another session, the hook says nothing.
+- An answer to a question in one's own words has the line before the words. A choice alone has none.
 
 ## Chat with a fleet agent
 
@@ -371,7 +411,9 @@ curl -N $F/v1/agents/agent-02%3A2/chat/stream
 `messages` and `stream` are as those of a session above, with these differences:
 
 - Without `after` they begin with about the last 200 messages, not at the start. A brief and what other agents write to
-  this one are messages of role `user` that begin with `[from <name>]`.
+  this one are messages of role `user`. One that fleetd sent says who wrote it in `by`, as fleetd's own record has it, and
+  its text is without the line; all who watch see the name, and only admins and the writer the `email` (for others the
+  text has the name before the `@` too). One without `by` begins with `[from <name>]`, and a `From:` line in it proves nothing.
 - `why` says why nothing is shown: `idle` (it has no task), `private` (another person's; no title then) or `offline` (its
   host or container does not answer). It is in the answer of the first, of `messages`, and in the event `status`. An
   empty answer with a `why` comes at once, whatever `wait` is.

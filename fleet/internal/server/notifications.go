@@ -22,6 +22,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/notify"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // Notifications: a person's own inbox, devices and settings, and the one route that sends.
@@ -180,7 +181,7 @@ func (n *Notifier) people() (map[string]known, error) {
 		}
 	}
 	for _, p := range saw {
-		name[p.Login] = p.Name
+		name[p.Login] = n.named(p.Login, p.Name)
 		add(p.Login, p.StableID, p.Shared)
 	}
 	for _, d := range phones {
@@ -379,10 +380,25 @@ func (n *Notifier) nameOf(login string) string {
 	if err != nil {
 		return ""
 	}
+	name := ""
 	if i := slices.IndexFunc(l, func(p ledger.NotifyPerson) bool { return strings.EqualFold(p.Login, login) }); i >= 0 {
-		return l[i].Name
+		name = l[i].Name
 	}
-	return ""
+	return n.named(login, name)
+}
+
+// named is a login's name as a session is told it: customize.yaml's people: before the one that Tailscale has. "" for none.
+func (n *Notifier) named(login, name string) string {
+	return shownName(who.Of(n.groups.Config().People, login, name, who.Guest, ""), "")
+}
+
+// shownName is a person's name where there is one, else or.
+func shownName(p who.Person, or string) string {
+	if p.Name == "" {
+		return or
+	}
+	name, _ := p.Shown()
+	return name
 }
 
 // me is who asks about their own notifications: a person, never a token.

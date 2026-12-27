@@ -193,7 +193,7 @@ func (f *Fleet) askedBy(a ledger.Approval, login string) string {
 	if err != nil {
 		return unread
 	}
-	if slices.ContainsFunc(wrote, func(from string) bool { return ledger.OwnedBy(from, login) }) {
+	if slices.ContainsFunc(wrote, func(r ledger.Relay) bool { return ledger.OwnedBy(r.From, login) || f.wroteLine(r.Writer, login) }) {
 		return "you wrote to this agent"
 	}
 	return ""

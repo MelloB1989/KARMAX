@@ -911,7 +911,7 @@ func (f *Fleet) collectReview(ctx context.Context, m *ledger.Merge, now time.Tim
 			text := fmt.Sprintf("%s Report again, its last line exactly one of:\nVERDICT: pass %s\nVERDICT: changes %s <what must change, in one line>",
 				noVerdict, m.Nonce, m.Nonce)
 			var held *Held
-			if err := f.Followup(ctx, t.ID, fleetdAgent, text, now); err != nil && !errors.As(err, &held) {
+			if err := f.Followup(ctx, t.ID, fleetdAgent, own(text), now); err != nil && !errors.As(err, &held) {
 				f.Log("merge %d: ask %s for its verdict: %v", m.ID, t.Agent, err)
 			}
 			return

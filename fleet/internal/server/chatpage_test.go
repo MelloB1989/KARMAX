@@ -8,9 +8,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // aTranscript has n messages in lines of one, two or three, and lines that show nothing between them.
@@ -266,4 +268,70 @@ func TestPagesOfAWatchedAgent(t *testing.T) {
 	if rec := m.do(bobIP, "GET", "/v1/agents/agent-07/chat/messages?last=5", ""); strings.Contains(rec.Body.String(), "word") {
 		t.Errorf("not theirs to see: %.200s", rec.Body)
 	}
+}
+
+// A chat that waits for who says what may be read is paged and gone on with like any other, each message with its writer.
+func TestAHeldChatIsStillPaged(t *testing.T) {
+	t.Parallel()
+	m, man := newAgentChatRig(t)
+	man.Hold = func() string { return "nobody can be asked" }
+	s := m.chat(adaIP, `{"profile":"helpdesk","text":"m0"}`)
+	path := chats + "/" + s.ID + "/messages"
+	read := func(q string) (p fleetapi.ChatMessages) {
+		t.Helper()
+		rec := m.do(adaIP, "GET", path+"?"+q, "")
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &p) != nil {
+			t.Fatalf("%s: %d %s", q, rec.Code, rec.Body)
+		}
+		for _, x := range p.Messages {
+			if x.By == nil || x.By.Name == "" {
+				t.Errorf("%s: %+v has no writer", q, x)
+			}
+		}
+		return p
+	}
+	first := read("last=1")
+	for _, text := range []string{"m1", "m2"} {
+		if rec := m.do(adaIP, "POST", path, `{"text":"`+text+`"}`); rec.Code != 200 {
+			t.Fatal(rec.Code, rec.Body)
+		}
+	}
+	man.Step(t.Context(), time.Now())
+	if status, _, why := man.Status(s.ID); status != "paused" || why != "nobody can be asked" {
+		t.Fatalf("not held: %s %q", status, why)
+	}
+	sameTexts(t, "after", textsOf(read("after="+first.Cursor).Messages), []string{"m1", "m2"})
+	end := read("last=1")
+	sameTexts(t, "the end", textsOf(end.Messages), []string{"m2"})
+	sameTexts(t, "before", textsOf(read("last=5&before="+*end.Older).Messages), []string{"m0", "m1"})
+}
+
+// A desk session's pages name the writer of each message, as its messages after a cursor do.
+func TestPagesOfADeskSessionNameTheWriters(t *testing.T) {
+	t.Parallel()
+	c := newChatRig(t)
+	c.f.wrote = func(_, text string) *who.Person { by, _ := who.Read(text); return by }
+	var b strings.Builder
+	for i := range 3 {
+		b.WriteString(saysLine(fmt.Sprintf("w%d", i), "user", friendLine+fmt.Sprintf("m%d", i)) + "\n")
+	}
+	c.f.write("claude-out", b.String())
+	named := func(what string, ms []fleetapi.ChatMessage, want ...string) {
+		t.Helper()
+		sameTexts(t, what, textsOf(ms), want)
+		for _, m := range ms {
+			if m.By == nil || m.By.Email != "friend@example.com" {
+				t.Errorf("%s: %q by %+v", what, m.Text, m.By)
+			}
+		}
+	}
+	end, _ := c.read("last=1")
+	named("the end", end.Messages, "m2")
+	if end.Older == nil {
+		t.Fatal("nothing older")
+	}
+	back, _ := c.read("last=5&before=" + url.QueryEscape(*end.Older))
+	named("before", back.Messages, "m0", "m1")
+	all, _ := c.read("")
+	named("all", all.Messages, "m0", "m1", "m2")
 }

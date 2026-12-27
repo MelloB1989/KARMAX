@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode"
 
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/claudemodels"
@@ -84,52 +83,15 @@ func (c chatRights) given(api string) bool {
 	})
 }
 
-// signed is text as it is said in s: one of the desk's own sessions has many
-// who write to it, and is told which member of a group does.
-func (c chatRights) signed(s fleetapi.DeskSession, text string) string {
-	if api, err := c.by(custom.ChatSend, s); err != nil || api != allow.DeskSend {
-		return text
-	}
-	return c.sign(text)
-}
-
-// sign is text with its writer's login in front. No line of it begins as the
-// login of another would: a [ there is quoted.
-func (c chatRights) sign(text string) string {
-	text = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n").Replace(strings.ToValidUTF8(text, ""))
-	text = strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, text)
-	return c.signature() + bracketLine.ReplaceAllString(text, "$1> [")
-}
-
-// bracketLine is the start of a line whose first visible character is a [.
-var bracketLine = regexp.MustCompile(`(?m)^([\s\p{Z}\p{Cf}\p{M}]*)\[`)
-
-// signedAnswers are answers with the login before one's own words, as signed does it.
-func (c chatRights) signedAnswers(s fleetapi.DeskSession, in []fleetapi.ChatAnswerPart) []fleetapi.ChatAnswerPart {
-	if api, err := c.by(chatAnswer, s); c.admin || err != nil || api != allow.DeskAnswer {
-		return in
-	}
+// signedAnswers are answers with who gives them before one's own words.
+func (c chatRights) signedAnswers(in []fleetapi.ChatAnswerPart) []fleetapi.ChatAnswerPart {
 	out := slices.Clone(in)
 	for i, a := range out {
 		if strings.TrimSpace(a.Text) != "" {
-			out[i].Text = c.sign(a.Text)
+			out[i].Text = c.who.SignShort(a.Text)
 		}
 	}
 	return out
-}
-
-func (c chatRights) signature() string {
-	return "[" + strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '[' || r == ']' {
-			return -1
-		}
-		return r
-	}, c.login) + "] "
 }
 
 // chatQuestion is the question s asks now, nil when it asks none.
@@ -427,11 +389,7 @@ func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate) (any, error)
 	chatLog("chat: %q started desk session %s", c.login, s.Name)
 	out := chatView(s)
 	if strings.TrimSpace(in.Text) != "" {
-		text := in.Text
-		if !c.admin {
-			text = c.sign(text)
-		}
-		if err := d.Say(r.Context(), s.Name, text, still); err != nil {
+		if err := d.Say(r.Context(), s.Name, c.who.Sign(in.Text), still); err != nil {
 			chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
 			out.Warning = "the session runs, but its first message was not delivered: " + chatErr(r, err).Error()
 		} else {

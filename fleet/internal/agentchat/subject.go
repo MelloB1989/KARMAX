@@ -103,7 +103,7 @@ func (m *Manager) say(c *Chat, text string, by Writer, filed *ledger.ChatAsk, no
 	if !strings.EqualFold(by.Login, x.Owner) {
 		x.Others = append(x.Others, written{Writer: by}) // file gives it its message's id
 	}
-	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now}, filed); err != nil {
+	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now, By: &by.Person}, filed); err != nil {
 		return err
 	}
 	m.wake()

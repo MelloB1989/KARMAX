@@ -105,15 +105,16 @@ func (f *Fleet) takeBack(ctx context.Context, from, to, task string, no error, n
 	if no == nil {
 		return nil
 	}
-	text := fmt.Sprintf("[fleetd] Do not work on the message from %s just above (task %s): it was superseded while it was on its way. ", from, task)
+	text := own(fmt.Sprintf("[fleetd] Do not work on the message from %s just above (task %s): it was superseded while it was on its way. ", from, task))
 	if cur := f.State(to).Task; cur != "" {
 		text += fmt.Sprintf("Your task is %s; its brief is what counts, before or after this.", cur)
 	} else {
 		text += "Wait for your next brief."
 	}
-	id, berr := f.db.BeginRelay(ledger.Relay{From: fleetdAgent, To: to, Text: text, At: now})
+	msg := f.seal(text)
+	id, berr := f.db.BeginRelay(ledger.Relay{From: fleetdAgent, To: to, Text: string(msg), At: now})
 	f.logErr("tell "+to, berr)
-	err := f.relay(ctx, f.box(to), to, fleetdAgent, text, "")
+	err := f.relay(ctx, f.box(to), to, fleetdAgent, "", msg, "")
 	if berr != nil {
 		return errors.Join(no, err)
 	}

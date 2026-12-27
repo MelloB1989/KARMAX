@@ -167,7 +167,7 @@ func TestATaskGetsItsSkillsBeforeItsBriefAndTheNextTaskClearsThem(t *testing.T) 
 	if got := installed(t, homes["agent-01"]); !slices.Equal(got, with("edit-video", "go-service")) {
 		t.Errorf("after T1: %q", got)
 	}
-	if got := boxes["agent-01"].snapshotCalls(); len(got) != 2 || got[0] != "rsh" || !strings.HasPrefix(got[1], "relay operator→agent-01: Task T1") {
+	if got := boxes["agent-01"].snapshotCalls(); len(got) != 2 || got[0] != "rsh" || !strings.HasPrefix(got[1], "relay operator→agent-01: From: the operator <no email known> (operator, fleetctl)\nTask T1") {
 		t.Errorf("calls = %q", got)
 	}
 	es, _ := f.db.TaskSkills("T1")
@@ -562,7 +562,7 @@ func TestARetryAfterARestartGivesTheSkillsAndTheBriefOnce(t *testing.T) {
 		t.Errorf("home: %q", got)
 	}
 	got := boxes["agent-01"].snapshotCalls()
-	if len(got) != 2 || got[0] != "rsh" || !strings.HasPrefix(got[1], "relay operator→agent-01: Task T1") {
+	if len(got) != 2 || got[0] != "rsh" || !strings.HasPrefix(got[1], "relay operator→agent-01: From: the operator <no email known> (operator, fleetctl)\nTask T1") {
 		t.Errorf("calls = %q", got)
 	}
 }

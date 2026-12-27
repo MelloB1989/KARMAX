@@ -21,6 +21,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // chatFake is a desk with no tmux and no Claude Code behind it.
@@ -29,6 +30,7 @@ type chatFake struct {
 	answered  []fleetapi.ChatAnswerPart         // to Answer, last
 	questions map[string]*fleetapi.ChatQuestion // by Claude Code session
 	DeskOps
+	wrote      func(id, text string) *who.Person // the desk's record, nil for none
 	mu         sync.Mutex
 	sessions   []fleetapi.DeskSession
 	spaces     []fleetapi.DeskWorkspace
@@ -196,6 +198,13 @@ func (c *chatRig) groups() string {
 
 func (c *chatRig) self(context.Context) (tailnet.Peer, error) {
 	return tailnet.Peer{DNSName: "kali.tailnet-example.ts.net", HostName: "box", IPs: []netip.Addr{netip.MustParseAddr("100.64.0.1"), netip.MustParseAddr("fd7a::1")}}, nil
+}
+
+func (f *chatFake) Wrote(id, text string, _ time.Time) *who.Person {
+	if f.wrote == nil {
+		return nil
+	}
+	return f.wrote(id, text)
 }
 
 func newChatRig(t *testing.T) *chatRig {

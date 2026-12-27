@@ -45,6 +45,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/panics"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // repoPath is a relative path of plain names, none hidden, "..", or one a command takes for a flag.
@@ -383,6 +384,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			}
 			defer notifierOf(ops).looks(r)()
 			s := tok.scope(r)
+			r = r.WithContext(asked(r, s))
 			isOperator, leadOfToken := s == operator, ""
 			if c := callerOf(r); c != nil {
 				s = c.scope() // the tailnet: who, not a token
@@ -1524,6 +1526,8 @@ type Caller struct {
 	Lent []string
 	// Groups are the groups of customize.yaml the caller is in: the chat API's rights.
 	Groups []Grant
+	// Person is who they are to a session they write to.
+	Person who.Person
 	// Named is a request that called fleetd by its own address or name: a web
 	// page led to that address has another.
 	Named bool
@@ -1830,7 +1834,7 @@ func body(r *http.Request, v any) error {
 	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(v); err != nil {
 		return badRequest{fmt.Errorf("bad JSON body: %w", err)}
 	}
-	return nil
+	return notFleetd(v)
 }
 
 func sinceParam(r *http.Request, def string) (time.Time, error) {

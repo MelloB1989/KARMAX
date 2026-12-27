@@ -22,6 +22,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // fakeHost is a container: what is in it outlives a Manager.
@@ -163,10 +164,15 @@ func (r *rig) step(n int) {
 	}
 }
 
+// from is a message as the rig's people have it before a model: nothing but their login is known.
+func from(login, text string) string {
+	return "From: " + login + " <no email known> (no role, unknown)\n" + text
+}
+
 func (r *rig) open(owner, text string) string {
 	r.t.Helper()
 	r.now = r.now.Add(time.Millisecond)
-	c, err := r.Create(Chat{Profile: "help", Owner: owner}, text, "", r.now, func(_, _ []Chat) error { return nil }, nil)
+	c, err := r.Create(Chat{Profile: "help", Owner: owner, By: who.Person{Login: owner}}, text, "", r.now, func(_, _ []Chat) error { return nil }, nil)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -209,7 +215,7 @@ func TestAChatGoesOnFromItsSession(t *testing.T) {
 	r.step(1)
 	r.want(id, fleetapi.ChatQueued, "one", "two", "first")
 	r.step(1)
-	if p := r.hosts["a1"].finish(ok("second")); len(p) != 1 || p[0] != "two" {
+	if p := r.hosts["a1"].finish(ok("second")); len(p) != 1 || p[0] != from("ada", "two") {
 		t.Errorf("prompted %q", p)
 	}
 	c, _ := r.Get(id)
@@ -301,7 +307,7 @@ func TestAContainerMadeAnewAndAnotherAgent(t *testing.T) {
 	r.send(id, "two")
 	r.step(1)
 	p := r.hosts["a1"].finish(ok("second"))
-	if len(p) != 1 || !strings.Contains(p[0], "user: one") || !strings.Contains(p[0], "assistant: first") || strings.Count(p[0], "two") != 1 {
+	if len(p) != 1 || !strings.Contains(p[0], "user: "+from("ada", "one")) || !strings.Contains(p[0], "assistant: first") || strings.Count(p[0], "two") != 1 {
 		t.Errorf("prompted %q", p)
 	}
 	r.step(1)
@@ -345,12 +351,12 @@ func TestAFairQueueQuotaAndRights(t *testing.T) {
 	r.held["a1"] = false
 	r.no["ada"] = true
 	r.step(1) // she has no right now: bob's second goes, hers stays unsaid
-	if p := r.hosts["a1"].finish(ok("x")); len(p) != 1 || p[0] != "b1" {
+	if p := r.hosts["a1"].finish(ok("x")); len(p) != 1 || p[0] != from("bob", "b1") {
 		t.Errorf("without the right: %q", p)
 	}
 	delete(r.no, "ada")
 	r.step(2)
-	if p := r.hosts["a1"].finish(ok("x")); len(p) != 1 || p[0] != "a" {
+	if p := r.hosts["a1"].finish(ok("x")); len(p) != 1 || p[0] != from("ada", "a") {
 		t.Errorf("her turn: %q", p)
 	}
 	r.want(greedy[3], fleetapi.ChatQueued, "b3")
@@ -686,7 +692,7 @@ func TestAPromptNamesNoFile(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]string{"@/proc/self/environ": "Message: @\u2060/proc/self/environ", `see @"/etc/a b"`: "see @\u2060\"/etc/a b\"",
 		"/clear": "Message: /clear", "!id": "Message: !id", "ünd so": "ünd so", "ada@example.com": "ada@\u2060example.com"} {
-		if got := plain(in); got != want {
+		if got := lettered(plain(in)); got != want {
 			t.Errorf("%q: %q", in, got)
 		}
 	}

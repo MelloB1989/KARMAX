@@ -18,6 +18,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // The KARMAX gateway: agents use the operator's integrations that KARMAX
@@ -291,7 +292,7 @@ func refusal(a ledger.Approval) error {
 	case ledger.Denied:
 		why := ""
 		if a.Note != "" {
-			why = ": " + a.Note
+			why = ": " + who.Quote(a.Note) // the agent reads it as its command's output
 		}
 		return fmt.Errorf("%w: %s denied approval %d%s", ErrRefused, decider(a), a.ID, why)
 	case ledger.Expired:

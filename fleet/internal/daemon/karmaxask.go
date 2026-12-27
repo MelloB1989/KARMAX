@@ -46,6 +46,9 @@ func (f *Fleet) AskOrchestrator(ctx context.Context, from, text string, timeout 
 	case from == o:
 		return OrchestratorAnswer{}, fmt.Errorf("%w: %s does not ask itself", ErrBadInput, o)
 	}
+	if err := asks(from); err != nil {
+		return OrchestratorAnswer{}, err
+	}
 	if _, agent := f.cfg.Worker(from); agent {
 		return OrchestratorAnswer{}, fmt.Errorf("%w: an agent asks whoever gave it its task (fleetctl ask)", ErrBadInput)
 	}

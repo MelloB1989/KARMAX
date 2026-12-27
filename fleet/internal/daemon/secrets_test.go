@@ -294,7 +294,7 @@ func TestAGrantedValueInAMessageIsRedactedBeforeItIsStoredOrDelivered(t *testing
 	if len(msgs) != 1 || msgs[0].Text != "done; the key was [secret:openai] fyi" {
 		t.Fatalf("inbox = %+v", msgs)
 	}
-	want := "relay agent-03→agent-05: use [secret:openai] and [secret:deploy-key]"
+	want := "relay agent-03→agent-05: From: session agent-03, for the operator <no email known>\nuse [secret:openai] and [secret:deploy-key]"
 	if !slices.Contains(boxes["agent-05"].calls, want) {
 		t.Fatalf("relayed = %v, want %q", boxes["agent-05"].calls, want)
 	}
@@ -326,7 +326,7 @@ func TestASecretInAQuestionOrItsAnswerIsRedacted(t *testing.T) {
 	if _, err := f.Answer(ctx, "T1", "operator", "yes, "+apiKey, t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if r := within(t, done); r.err != nil || r.rep.Answer != "yes, [secret:openai]" {
+	if r := within(t, done); r.err != nil || r.rep.Answer != "From: the operator <no email known> (operator, fleetctl)\nyes, [secret:openai]" {
 		t.Fatalf("ask = %+v, %v", r.rep, r.err)
 	}
 	th, _ := f.db.TaskThread("T1")

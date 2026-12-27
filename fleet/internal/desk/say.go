@@ -44,10 +44,6 @@ const startingFor = 2 * time.Minute
 // leaves are the words Claude Code takes, alone, as its /exit.
 var leaves = []string{"exit", "quit", "logout"}
 
-// signature is who writes, as the chat API puts it before a message: "[ram@example.com] ", nothing Claude Code reads
-// as more than words.
-var signature = regexp.MustCompile(`^\[[^\s\[\]]+\] `)
-
 // plainMessage is text as it may be pasted into Claude Code: no control
 // character (a key, an escape), and never first what it reads as more than
 // words: / a command, ! a shell line, # @ & and the like, or a bare "exit".
@@ -65,7 +61,7 @@ func plainMessage(text string) string {
 		return ""
 	}
 	first := []rune(text)[0]
-	if !unicode.IsLetter(first) && !unicode.IsDigit(first) && !signature.MatchString(text) || slices.Contains(leaves, strings.ToLower(text)) {
+	if !unicode.IsLetter(first) && !unicode.IsDigit(first) || slices.Contains(leaves, strings.ToLower(text)) {
 		text = "Message: " + text
 	}
 	return text + " "
@@ -104,7 +100,7 @@ func (l *sayLocks) enter(ctx context.Context, name string) (leave func(), err er
 // starting is waited for, up to SayWait. may, when given, is asked right
 // before the paste whether the message may still be said; one that is pasted
 // is sent, whatever becomes of its sender.
-func (m *Manager) Say(ctx context.Context, name, text string, may func() error) error {
+func (m *Manager) Say(ctx context.Context, name, text string, may func() error) (err error) {
 	if text = plainMessage(text); text == "" {
 		return invalidf("an empty message")
 	}
@@ -133,6 +129,13 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 	// From here to its Enter it is one act: half of one would go with the next person's message.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sayAct)
 	defer cancel()
+	drop, unsend := m.saidBy(ctx, name, text), m.sends(text)
+	defer func() {
+		if err != nil {
+			drop()
+			unsend()
+		}
+	}()
 	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 	box, _, err := m.inputBox(ctx, name)
 	if err != nil {

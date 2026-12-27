@@ -139,13 +139,17 @@ func (f *Fleet) Peek(ctx context.Context, name string, n int) (string, error) {
 	return f.box(name).Peek(ctx, min(n, 2000))
 }
 
-// Prompt types text into an agent's session as the operator.
+// Prompt types text into an agent's session as the operator, after the line of who that is; a command (/compact, !ls)
+// stays one, and has none.
 func (f *Fleet) Prompt(ctx context.Context, name, text string) error {
 	if err := f.known(name); err != nil {
 		return err
 	}
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("prompt needs text")
+	}
+	if text = strings.TrimSpace(text); text[0] != '/' && text[0] != '!' {
+		text = f.Writer(ctx, ledger.Operator, time.Now()) + " " + string(f.seal(text))
 	}
 	err := f.box(name).Prompt(ctx, text)
 	if errors.Is(err, agent.ErrDialog) {

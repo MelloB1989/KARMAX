@@ -566,3 +566,21 @@ func TestWhatCannotBeSaidNowHoldsBackNothingElse(t *testing.T) {
 		t.Errorf("the question waits: %+v %v", due, err)
 	}
 }
+
+// Who sent a notice and who decided have the name that a session is told: customize.yaml's people: before Tailscale's.
+func TestANoticeNamesItsSenderAsPeopleDoes(t *testing.T) {
+	m := newNotifyRig(t)
+	m.write("people:\n  Ada@example.com: {name: Ada Example}\n" + notifyGroups)
+	m.sent(adaIP, `{"to":"bob@example.org","title":"for Bob","body":"x"}`)
+	in := m.inbox(bobIP)
+	if len(in.Items) != 1 || in.Items[0].From == nil || in.Items[0].From.Name != "Ada Example" || in.Items[0].From.Login != "ada@example.com" {
+		t.Fatalf("%+v", in.Items)
+	}
+	id := m.call("T-op", `{"to":"ram@example.com"}`)
+	if code, body := m.decide(adaIP, id, true, ""); code != 200 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if a, err := m.fleet.ApprovalByID(id); err != nil || a.DecidedName != "Ada Example" || a.DecidedBy != "ada@example.com" {
+		t.Errorf("%v %+v", err, a)
+	}
+}
