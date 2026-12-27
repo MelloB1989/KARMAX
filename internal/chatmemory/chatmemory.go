@@ -183,6 +183,9 @@ type Config struct {
 	Location *time.Location
 	// Facts reads for the memory rules (KARMAX_MEMORY_FACTS). See facts.go.
 	Facts bool
+	// Filed, when set, is told of each fact after it was written, with where
+	// it came from. It cannot change what was written.
+	Filed func(ctx context.Context, e memory.MemoryEntry)
 	// Boundary is the company a chat belongs to, "" for none; nil is none.
 	Boundary func(Chat) string
 }

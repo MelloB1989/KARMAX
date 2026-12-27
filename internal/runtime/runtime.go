@@ -996,6 +996,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 			Extract: newAPIExtract(a0.ExtractModel, os.Getenv).orElse(func(ctx context.Context, key, prompt string) (string, error) {
 				return harnessRT.get().harnessExtract(ctx, key, prompt)
 			}, log)}
+		chatMem.Filed = newChatRouter(s, ns, cfg.MemoryRouting.Thresholds, harnessRT.get, log).filed
 		// The configured accounts, and the directory's answer, which includes
 		// the LIDs it has learned.
 		operatorIs := func(c *chatmemory.Config) { c.OperatorIDs, c.IsOperator = operatorChats, who.IsOperator }

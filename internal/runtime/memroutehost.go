@@ -7,6 +7,7 @@ import (
 
 	"github.com/MelloB1989/karma/ai/jev"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/chatmemory"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -14,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/reflex"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/sources"
+	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/switches"
 	"go.uber.org/zap"
 )
@@ -84,6 +86,94 @@ func MemoryRoutingAsker(cfg *config.KarmaxConfig, log *zap.Logger) (memroute.Ask
 		return nil, errors.New("the decision model is not configured (reflex in karmax.yaml)")
 	}
 	return func(ctx context.Context, state any, qs jev.Questions) (*jev.Result, error) {
-		return e.Ask(jevgate.For(ctx, jevgate.Decision, 0), state, qs)
+		return e.Ask(jevgate.For(ctx, jevgate.Placing, 0), state, qs)
 	}, nil
+}
+
+// chatRouter records who the facts of the chat loops would have been for.
+type chatRouter struct {
+	store      *store.Store
+	namespace  string
+	thresholds memroute.Thresholds
+	// ask is the decision model, nil while there is none.
+	ask func() memroute.Asker
+	// boundary says whose a chat is, "" when nobody has said.
+	boundary func(memory.Source) string
+	log      *zap.Logger
+}
+
+func newChatRouter(s *store.Store, namespace string, th memroute.Thresholds, host func() *KarmaxRuntime, log *zap.Logger) *chatRouter {
+	return &chatRouter{store: s, namespace: namespace, thresholds: th, log: log,
+		boundary: func(src memory.Source) string { return boundaryOfSource(chatBoundary(s, src.Channel, log))(src) },
+		ask: func() memroute.Asker {
+			rt := host()
+			if rt == nil || !rt.reflex.Available() {
+				return nil
+			}
+			return func(ctx context.Context, state any, qs jev.Questions) (*jev.Result, error) {
+				return rt.reflex.Ask(jevgate.For(ctx, jevgate.Placing, 0), state, qs)
+			}
+		}}
+}
+
+// filed asks about one fact and records the answer. The write is done already.
+func (r *chatRouter) filed(ctx context.Context, e memory.MemoryEntry) {
+	if switches.Level(memoryRoutingSwitch) == "" {
+		return
+	}
+	f, names, err := r.fact(e)
+	if err != nil {
+		r.log.Warn("memory routing: the directory could not be read", zap.Error(err))
+		return
+	}
+	d := memroute.AskFact(ctx, r.ask(), f, names, r.thresholds)
+	row, err := memroute.Row(memroute.Kept{Mode: "shadow", Namespace: r.namespace, Handle: e.ID, FactHash: memory.FactHash(e.Content),
+		Was: keptFor(e.Source), Source: e.Source, At: time.Now()}, d)
+	if err == nil {
+		err = r.store.AddMemoryRoute(row)
+	}
+	if err != nil {
+		r.log.Warn("memory routing: could not record a decision", zap.Error(err))
+	}
+}
+
+// fact is a chat's fact with its candidates. Members are found by the ids of
+// the chat service, never by the names it shows.
+func (r *chatRouter) fact(e memory.MemoryEntry) (memroute.Fact, map[string]string, error) {
+	all, err := r.store.Directory()
+	if err != nil {
+		return memroute.Fact{}, nil, err
+	}
+	names, byID, places := map[string]string{}, map[string]string{}, map[string]int{}
+	var known []memroute.Known
+	for _, m := range all {
+		if m.Member == "" {
+			continue
+		}
+		if m.ExternalKind == e.Source.Channel {
+			byID[m.ExternalID] = m.Member
+		}
+		i, ok := places[m.Member]
+		if !ok {
+			i = len(known)
+			places[m.Member], known = i, append(known, memroute.Known{Member: m.Member})
+		}
+		if m.Name != "" {
+			known[i].Names, names[m.Member] = append(known[i].Names, m.Name), m.Name
+		}
+	}
+	at := memroute.Present{Writer: byID[e.Source.Writer]}
+	return memroute.Fact{Text: e.Content, Secret: len(safety.Secrets(e.Content)) > 0,
+		Place:      memroute.Place{Open: e.Source.Group, Boundary: r.boundary(e.Source), Writer: at.Writer},
+		Candidates: memroute.Candidates(e.Content, at, known)}, names, nil
+}
+
+// boundaryOfSource is chatBoundary for a memory's source.
+func boundaryOfSource(of func(chatmemory.Chat) string) func(memory.Source) string {
+	return func(s memory.Source) string {
+		if s.Boundary != "" || of == nil {
+			return s.Boundary
+		}
+		return of(chatmemory.Chat{ID: s.Chat, Account: s.Account, IsGroup: s.Group})
+	}
 }

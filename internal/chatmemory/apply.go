@@ -40,6 +40,7 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 				continue
 			}
 			res.Added++
+			s.filed(ctx, e)
 
 		case "update":
 			h, ok := handle(o.Memory)
@@ -58,6 +59,7 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 				continue
 			}
 			res.Updated++
+			s.filed(ctx, e)
 			if kept[0] != nil {
 				// Kept beside its correction, which is newer and so wins.
 				s.log.Info(s.cfg.Name+": corrected fact kept beside its correction", zap.String("memory", h), zapErr(kept[0]))
@@ -80,6 +82,12 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 		default:
 			res.Refused++
 		}
+	}
+}
+
+func (s *Syncer) filed(ctx context.Context, e memory.MemoryEntry) {
+	if s.cfg.Filed != nil {
+		s.cfg.Filed(ctx, e)
 	}
 }
 

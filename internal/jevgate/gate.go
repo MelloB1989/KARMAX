@@ -45,6 +45,8 @@ const (
 	Routing Use = "routing"
 	// Capture: is something worth remembering?
 	Capture Use = "capture"
+	// Placing: who a memory is for.
+	Placing Use = "memory-routing"
 )
 
 // share is how much of the day a use may have. It stops at own of the limit,
@@ -58,6 +60,7 @@ var shares = map[Use]share{
 	Screening: {.90, .90},
 	Decision:  {.50, .80},
 	Routing:   {.25, .60},
+	Placing:   {.20, .55},
 	Capture:   {.15, .50},
 }
 

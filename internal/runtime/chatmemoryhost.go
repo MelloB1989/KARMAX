@@ -137,6 +137,8 @@ type chatMemoryDeps struct {
 	Covered *sources.MemorySync
 	// Register registers a loop; nil is loopkit.Register.
 	Register func(loopkit.Loop)
+	// Filed is told of each fact the loops wrote; nil tells nobody.
+	Filed func(ctx context.Context, e memory.MemoryEntry)
 	// Revisions takes edits and deletions to the loops; nil when they do
 	// not reach memory.
 	Revisions *memoryReviser
@@ -164,6 +166,7 @@ func (m chatMemory) start(d chatMemoryDeps, src chatmemory.Source, tune func(*ch
 	if memory.FactsFromEnv().Learns() { // else what is said is kept in notes
 		cfg.Facts, cfg.Boundary = true, chatBoundary(d.Store, m.Tag, d.Log)
 	}
+	cfg.Filed = d.Filed
 	syncer := chatmemory.New(cfg, src, d.Memory, m.cursors(d.Store), sent,
 		func(ctx context.Context, prompt string) (string, error) { return d.Extract(ctx, m.Loop, prompt) }, d.Log)
 	if m.Revises != "" {
