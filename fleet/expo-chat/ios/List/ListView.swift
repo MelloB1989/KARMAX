@@ -46,7 +46,7 @@ final class ListView: UIScrollView {
     return CGRect(x: 0, y: tops[index], width: width, height: height(index))
   }
 
-  private func height(_ index: Int) -> CGFloat { rows[index].height ?? rows[index].estimate(width) }
+  private func height(_ index: Int) -> CGFloat { rows[index].height ?? rows[index].guess(width) }
 
   // MARK: Changes
 

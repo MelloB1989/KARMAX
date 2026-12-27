@@ -51,6 +51,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private var opened = false
   private var askedAt: String?
   private var styledWith: (theme: NSDictionary, words: NSDictionary)?
+  private var looks = UITraitCollection()
+  private weak var leaving: UIView?
   private var composerShown: NSDictionary?
   private var greetingShown: (String?, [[String: String]])?
   private var isEmpty = true
@@ -149,13 +151,14 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private func takeStyle(force: Bool = false) {
     let now = (theme: theme as NSDictionary, words: words as NSDictionary)
     if !force, let before = styledWith, before.theme == now.theme, before.words == now.words { return }
+    if styledWith != nil { dissolve() }
+    let first = styledWith == nil
     styledWith = now
     let scheme: UIUserInterfaceStyle =
       theme["scheme"] as? String == "dark" ? .dark : theme["scheme"] as? String == "light" ? .light : .unspecified
     if overrideUserInterfaceStyle != scheme { overrideUserInterfaceStyle = scheme }
-    let traits = scheme == .unspecified
-      ? traitCollection : UITraitCollection(traitsFrom: [traitCollection, UITraitCollection(userInterfaceStyle: scheme)])
-    style = Style(theme: theme, traits: traits)
+    looks = wantedLooks()
+    style = Style(theme: theme, traits: looks)
     if lastWidth > 0 { style.fit(lastWidth) }
     backgroundColor = style.palette.background
     list.indicatorStyle = style.isDark ? .white : .black
@@ -168,10 +171,40 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     aurora.apply(style)
     if composerShown != nil { pane.apply(composer, style: style, words: words) }
     greetingShown = nil
+    let writing = list.rows.lazy.compactMap { ($0 as? QuestionRow)?.focused }.first
     list.rows.forEach { $0.restyle() }
     list.remeasure()
+    // Whoever is writing an answer of their own goes on writing it.
+    writing?()
+    if isEmpty, !first { opening.views.forEach { $0.removeFromSuperview() } }
     if isEmpty { showOpening() }
     showPresence()
+  }
+
+  /// The appearance and the text size the style is made for. `system` is what
+  /// stands around this view: its own traits follow a moment later.
+  private func wantedLooks() -> UITraitCollection {
+    let around = superview?.traitCollection ?? traitCollection
+    guard overrideUserInterfaceStyle != .unspecified else { return around }
+    return UITraitCollection(traitsFrom: [around, UITraitCollection(userInterfaceStyle: overrideUserInterfaceStyle)])
+  }
+
+  /// Other colours come over the old ones, everywhere at once. Not while a
+  /// finger moves the page, and not in the background, where the system takes
+  /// its pictures of both appearances.
+  private func dissolve() {
+    guard window != nil, lastWidth > 0, !list.isTracking, !list.isDecelerating,
+      UIApplication.shared.applicationState == .active, let old = snapshotView(afterScreenUpdates: false)
+    else { return }
+    leaving?.removeFromSuperview()
+    leaving = old
+    old.frame = bounds
+    old.isUserInteractionEnabled = false
+    old.accessibilityElementsHidden = true
+    addSubview(old)
+    UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+      old.alpha = 0
+    } completion: { _ in old.removeFromSuperview() }
   }
 
   @objc private func looksChanged() { takeStyle(force: true) }
@@ -179,8 +212,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
     guard styledWith != nil else { return }
-    if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle
-      || previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory
+    let wanted = wantedLooks()
+    if looks.userInterfaceStyle != wanted.userInterfaceStyle
+      || looks.preferredContentSizeCategory != wanted.preferredContentSizeCategory
     {
       takeStyle(force: true)
     }
