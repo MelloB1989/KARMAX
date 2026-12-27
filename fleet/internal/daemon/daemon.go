@@ -194,7 +194,9 @@ type Fleet struct {
 
 	refusals refusalState // gitrefusals.go: refused repos not told yet
 
-	chats *agentchat.Manager // agentchats.go; nil without a tailnet
+	chats       *agentchat.Manager // agentchats.go; nil without a tailnet
+	chatLines   repoLines          // chatrepos.go
+	chatFetches chatFetches        // chatfetch.go
 
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
