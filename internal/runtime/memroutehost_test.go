@@ -81,3 +81,20 @@ func TestAChatFactIsRecordedInShadow(t *testing.T) {
 		t.Fatalf("candidates %v, %v", f.Candidates, err)
 	}
 }
+
+func TestAnUnsureChatFactGoesToTheSecondModelOnce(t *testing.T) {
+	s := testStore(t)
+	t.Setenv(memoryRoutingSwitch, "shadow")
+	asked := 0
+	r := &chatRouter{store: s, namespace: "example", log: zap.NewNop(), boundary: func(memory.Source) string { return "" },
+		ask: func() memroute.Asker { return nil },
+		judge: func(context.Context, string) (string, error) {
+			asked++
+			return `{"audience":"operators","reason":"running_it"}`, nil
+		}}
+	r.filed(context.Background(), memory.MemoryEntry{Content: "The backup runs at night.", Source: memory.Source{Channel: "gchat", Group: true}})
+	rows, err := s.MemoryRoutesSince(0)
+	if err != nil || len(rows) != 1 || rows[0].Layer != "claude" || rows[0].Audience != "operators" || asked != 1 {
+		t.Fatalf("%+v, asked %d, %v", rows, asked, err)
+	}
+}

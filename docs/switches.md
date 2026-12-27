@@ -322,8 +322,8 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 - **On:** `shadow`: for each event that is filed without a turn, and each fact the chat memory loops write as a note, KARMAX records who the memory would have been for (everybody in the boundary, certain members, the operators, or nobody) and which layer decided. Where memories are written does not change. `on`, `1`, `true` and `yes` do the same as `shadow` for now, with a warning at start. Unset is off. Restart.
 - **First:** The screener (`reflex:`), whose call carries two more questions and so a few more tokens. Sources that are the organisation's are named under `memory_routing: organisation:` in the configuration.
-- **With:** An event costs no call of its own. Each chat fact costs one, counted as `memory-routing` in `KARMAX_JEV_DAILY`. Facts learned as claims (`KARMAX_MEMORY_FACTS`) are not looked at yet.
-- **Check:** `karmax memory routing report`.
+- **With:** An event costs no call of its own. Each chat fact costs one, counted as `memory-routing` in `KARMAX_JEV_DAILY`, and a fact it leaves unsure costs one call of the extraction model (`extract_model`) as well, in `shadow` too. Facts learned as claims (`KARMAX_MEMORY_FACTS`) are not looked at yet.
+- **Check:** `karmax memory routing report`, and `karmax memory why <id>` for one memory.
 - **Open rows:** `memory_routes` holds ids, hashes and probabilities, never a memory's words.
 - **Back:** Unset and restart. The recorded rows stay and are not used.
 

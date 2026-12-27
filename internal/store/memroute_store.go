@@ -1,5 +1,7 @@
 package store
 
+import "slices"
+
 // MemoryRouteRow is one decision of internal/memroute about one fact. Source
 // and Decision are JSON.
 type MemoryRouteRow struct {
@@ -25,9 +27,38 @@ func (s *Store) MemoryRoutesSince(at int64) ([]MemoryRouteRow, error) {
 	return s.memoryRoutes(`at >= ?`, at)
 }
 
-// MemoryRoutesOf are the decisions with this id or about this memory.
-func (s *Store) MemoryRoutesOf(id string) ([]MemoryRouteRow, error) {
-	return s.memoryRoutes(`id = ? OR handle = ?`, id, id)
+// MemoryRoutesOf are the decisions with this id or about this memory. A
+// memory's handle is often given only after the decision was recorded, so its
+// facts are found by their hashes in memory_sources too. docOf names a
+// memory there, by its namespace and handle.
+func (s *Store) MemoryRoutesOf(id string, docOf func(namespace, handle string) string) ([]MemoryRouteRow, error) {
+	all, err := s.memoryRoutes(`id = ? OR (handle <> '' AND handle = ?)`, id, id)
+	if err != nil || docOf == nil {
+		return all, err
+	}
+	spaces, err := s.memoryRouteSpaces()
+	if err != nil {
+		return nil, err
+	}
+	for _, ns := range spaces {
+		more, err := s.memoryRoutes(`namespace = ? AND fact IN (SELECT fact FROM memory_sources WHERE doc = ?)`, ns, docOf(ns, id))
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range more {
+			if !slices.ContainsFunc(all, func(had MemoryRouteRow) bool { return had.ID == r.ID }) {
+				all = append(all, r)
+			}
+		}
+	}
+	return all, nil
+}
+
+func (s *Store) memoryRouteSpaces() ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT DISTINCT namespace FROM memory_routes ORDER BY namespace`)
+	return workRows(rows, err, func(ns *string) []any { return []any{ns} })
 }
 
 func (s *Store) memoryRoutes(where string, args ...any) ([]MemoryRouteRow, error) {

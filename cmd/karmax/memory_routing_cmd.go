@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/memroute"
 	"github.com/MelloB1989/karmax/internal/memroute/routebench"
 	"github.com/MelloB1989/karmax/internal/runtime"
@@ -101,7 +102,7 @@ func memoryWhyCmd() *cobra.Command {
 				return err
 			}
 			defer s.Close()
-			rows, err := s.MemoryRoutesOf(args[0])
+			rows, err := s.MemoryRoutesOf(args[0], memory.DocOf)
 			if err != nil {
 				return err
 			}

@@ -51,6 +51,9 @@ func hashedFacts(texts []string) []string {
 	return out
 }
 
+// DocOf names the document of a handle, as memory_sources does.
+func DocOf(namespace, handle string) string { return docKey(namespace, handle) }
+
 // FactHash names a fact without its words, as memory_sources does.
 func FactHash(text string) string { return factHash(text) }
 

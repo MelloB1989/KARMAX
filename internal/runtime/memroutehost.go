@@ -97,13 +97,18 @@ type chatRouter struct {
 	thresholds memroute.Thresholds
 	// ask is the decision model, nil while there is none.
 	ask func() memroute.Asker
+	// judge is the second model for what the first left unsure; nil is none.
+	judge memroute.Judge
 	// boundary says whose a chat is, "" when nobody has said.
 	boundary func(memory.Source) string
 	log      *zap.Logger
 }
 
-func newChatRouter(s *store.Store, namespace string, th memroute.Thresholds, host func() *KarmaxRuntime, log *zap.Logger) *chatRouter {
+func newChatRouter(s *store.Store, namespace string, th memroute.Thresholds, host func() *KarmaxRuntime, extract extractFn, log *zap.Logger) *chatRouter {
 	return &chatRouter{store: s, namespace: namespace, thresholds: th, log: log,
+		judge: func(ctx context.Context, prompt string) (string, error) {
+			return extract(ctx, "memory-routing", prompt)
+		},
 		boundary: func(src memory.Source) string { return boundaryOfSource(chatBoundary(s, src.Channel, log))(src) },
 		ask: func() memroute.Asker {
 			rt := host()
@@ -127,6 +132,7 @@ func (r *chatRouter) filed(ctx context.Context, e memory.MemoryEntry) {
 		return
 	}
 	d := memroute.AskFact(ctx, r.ask(), f, names, r.thresholds)
+	d = memroute.AskJudge(ctx, r.judge, f, d, names, nil, r.thresholds)
 	row, err := memroute.Row(memroute.Kept{Mode: "shadow", Namespace: r.namespace, Handle: e.ID, FactHash: memory.FactHash(e.Content),
 		Was: keptFor(e.Source), Source: e.Source, At: time.Now()}, d)
 	if err == nil {
