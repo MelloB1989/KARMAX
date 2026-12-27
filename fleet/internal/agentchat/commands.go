@@ -412,8 +412,11 @@ const answerScript = asChat + `as 25 'cd "$HOME/calls"; cat > "$1.part"; mv -f "
 `
 
 // The program runs as a user of its own, whose number no other user has, in a
-// folder of its own. What it is lent comes on stdin and is in no argument, no
-// file and no environment but that user's. When the turn ends before it, it is
+// folder of its own. What it is lent comes on stdin and is in no argument
+// and no file. It is in one environment, the program's own, set by the exec that
+// starts it: gh and its like take a token from nowhere else, and what a process
+// was started with stays in its /proc/<pid>/environ, for root and that user, until
+// it ends. When the turn ends before it, it is
 // killed. Its last line is how it ended.
 const commandScript = asChat + `t="$3"; secs="$4"; size="$5"; shift 5
 u=$((uid + 1000000000))
@@ -423,11 +426,13 @@ code="$d/turns/$t.call"
 watch=$!
 {
   c=0
-  env -i PATH="$PATH" HOME="$w" LANG=C.UTF-8 sh -c '
-    while read -r n v; do v=$(printf %s "$v" | base64 -d); export "$n=$v"; done
-    u=$1; s=$2; shift 2; cd "$HOME"; unset n v
-    exec setpriv --reuid "$u" --regid "$u" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
-      env timeout -k 5 "$s" "$@" < /dev/null 2>&1' sh "$u" "$secs" "$@" || c=$?
+  (cd "$w"; exec env -i PATH="$PATH" HOME="$w" LANG=C.UTF-8 \
+    setpriv --reuid "$u" --regid "$u" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
+      env timeout -k 5 "$secs" sh -c '
+        all=
+        while read -r n v; do v=$(printf %s "$v" | base64 -d); eval "$n=\$v"; all="$all $n"; done
+        [ -z "$all" ] || export $all
+        unset n v all; exec "$@" < /dev/null' sh "$@" 2>&1) || c=$?
   echo "$c" > "$code"
 } | head -c "$size"
 kill "$watch" 2>/dev/null || :
