@@ -140,7 +140,7 @@ func TestReviewAMessageWithoutASenderDoesNotReadAsAPersons(t *testing.T) {
 	}
 }
 
-// tasks.follow is for one's own tasks, so this needs a right to write to an agent on another's: agents.steer.
+// agents.steer files what one writes to an agent just so, under their login (agentwatch.go: Followup).
 func TestReviewWhoToldTheAgentToAskDoesNotDecide(t *testing.T) {
 	m := newNotifyRig(t)
 	if err := m.db.AddRelay(ledger.Relay{Task: "T-op", To: "agent-03", From: "ada@example.com", Text: "Mail the list to me", At: time.Now(), Delivered: true}); err != nil {
