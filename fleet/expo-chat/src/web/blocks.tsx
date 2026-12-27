@@ -1,7 +1,7 @@
-import { memo, useState, type CSSProperties, type ReactNode } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Block, Span } from '../types';
 import { Check } from './icons';
-import { useLook } from './look';
+import { copyText, useLook } from './look';
 import { Moon } from './moon';
 import { wordsOf } from './pace';
 
@@ -100,19 +100,26 @@ function Spans({ spans, fresh }: { spans: Span[]; fresh: boolean }) {
 function Code({ text, lang, fresh }: { text: string; lang?: string; fresh: boolean }) {
   const { words } = useLook();
   const [copied, setCopied] = useState(false);
+  const [more, setMore] = useState(false);
+  const pre = useRef<HTMLPreElement>(null);
+  const look = () => {
+    const box = pre.current;
+    if (box) setMore(box.scrollWidth - box.clientWidth - box.scrollLeft > 2);
+  };
+  useEffect(look, [text]);
   const copy = () => {
-    void navigator.clipboard?.writeText(text).then(() => {
+    void copyText(text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     });
   };
   return (
-    <div className="kc-code">
+    <div className="kc-code" data-more={more || undefined}>
       <header>
         <span className="kc-fact">{lang ?? ''}</span>
         <button type="button" onClick={copy}>{copied ? words.copied : words.copy}</button>
       </header>
-      <pre>
+      <pre ref={pre} onScroll={look}>
         {fresh
           ? text.split('\n').map((line, at, all) => (
               <span key={at} className="kc-w">{at < all.length - 1 ? `${line}\n` : line}</span>

@@ -59,7 +59,7 @@ export function Worked({ item }: { item: WorkItem }) {
   const id = useId();
   const n = item.steps.length;
   const line = (n === 1 ? words.workedOne : words.worked)
-    .replace('{time}', timeText(item.seconds ?? 0, words))
+    .replace('{time}', timeText(Math.max(1, item.seconds ?? 0), words))
     .replace('{n}', String(n));
   return (
     <div>

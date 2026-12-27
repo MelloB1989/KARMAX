@@ -36,3 +36,8 @@ export const More = () => (
     <path d="m4.5 2.5 3.5 3.5-3.5 3.5" />
   </svg>
 );
+export const Plus = () => (
+  <svg width="20" height="20" viewBox="0 0 20 20" strokeWidth="1.75" {...stroke}>
+    <path d="M10 4v12M4 10h12" />
+  </svg>
+);

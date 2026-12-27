@@ -56,7 +56,8 @@ before its row: keep it. There is one markdown parser, `src/markdown.ts`, and it
 lets a half-written marker through.
 
 **Text.** Words are let out at 22 a second, faster when many wait (never more than 0.45 s
-behind), each fading in over 240 ms. A line of code or a row of a table is one step. The
+behind), each fading in over 240 ms, from `accent` to `text`: it arrives in moonlight and
+settles into the ink (with Reduce Motion only the fade). A line of code or a row of a table is one step. The
 end is followed smoothly, never jumped to; whoever scrolled up stays where they are and
 gets the "new below" button.
 
@@ -67,7 +68,11 @@ gets the "new below" button.
 **The end of the list.** The figure stands there, 26 pt, at the left. While the last item is
 running work, that line (label and elapsed time) stands beside it; otherwise
 `presence.label` does, unless it is idle. Work that is over folds to a line of its own.
+Between the last thing and the field there are always 24 pt. When it has been idle for 7 s
+the figure fades away (0.9 s, its place stays), and is back when something happens.
 In an empty chat the figure is 112 pt, above the greeting.
+
+**Code** that runs out at the right fades at that edge while there is more.
 
 **Depth** is a tone: `background`, `surface`, `raised`. No borders around cards, no glow
 on anything but the figure. `done` (green) is there for a moment and goes.

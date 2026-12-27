@@ -20,6 +20,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   let onSend = EventDispatcher()
   let onStop = EventDispatcher()
+  let onAttach = EventDispatcher()
   let onAnswer = EventDispatcher()
   let onAction = EventDispatcher()
   let onLink = EventDispatcher()

@@ -29,7 +29,7 @@ There are two ways on:
 
 I would take the first. It touches [Import a year of readings](example://plan/import) and nothing else.`;
 
-export const BEFORE = `Good question. It waits for one thing only: somebody has to say which date format is right.
+export const BEFORE = `It waits for one thing only: somebody has to say which date format is right.
 
 - The reader itself is **done and tested**
 - The page that shows the rows is in review
