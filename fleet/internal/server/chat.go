@@ -306,7 +306,7 @@ func chatErr(r *http.Request, err error) error {
 func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope),
 	long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops) {
 	d, _ := deskOf(ops).(ChatDesk)
-	ac := agentChats{ops: ops}
+	ac := agentChats{ops: ops, last: &lastSaid{}, streams: &held{}}
 	handle := func(pattern string, h func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error)) {
 		route(pattern, long(live(func(w http.ResponseWriter, r *http.Request) (any, error) {
 			c, err := chatCaller(r)
@@ -339,20 +339,17 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		out := fleetapi.ChatList{Sessions: []fleetapi.ChatSession{}}
-		for _, s := range l.Sessions {
-			if isChat(s) && c.may(custom.ChatView, s) == nil {
-				out.Sessions = append(out.Sessions, chatView(s))
-			}
-		}
-		return out, nil
+		return fleetapi.ChatList{Sessions: ac.sessions(r.Context(), d, c, chatSeen(c, l.Sessions)...)}, nil
 	})
 	handle("GET "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatView)
 		if err != nil {
 			return nil, err
 		}
-		return chatView(s), nil
+		return ac.sessions(r.Context(), d, c, s)[0], nil
+	})
+	handle("GET "+one+fleetapi.PathChatStream, func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
+		return chatStream(w, r, d, c, ac.streams)
 	})
 	handle("POST "+fleetapi.PathChat, func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		if !c.has(custom.ChatCreate) && !c.given(allow.DeskCreate) { // before anything is read
@@ -635,17 +632,14 @@ func chatRead(r *http.Request, d ChatDesk, after string, wait time.Duration) (an
 // /clear, is the new one's beginning.
 func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor string) (fleetapi.ChatMessages, error) {
 	out := fleetapi.ChatMessages{Messages: []fleetapi.ChatMessage{}, Cursor: cursor, Status: chatStatus(s)}
-	var from int64
-	if cursor != "" {
-		id, at, ok := strings.Cut(cursor, ".")
-		n, err := strconv.ParseInt(at, 10, 64)
-		if !ok || err != nil || n < 0 {
-			return out, badRequest{fmt.Errorf("after %q: want a cursor an earlier answer gave", cursor)}
-		}
-		if id == s.Claude {
-			from = n
-		}
+	pos, err := parseDeskPos(cursor)
+	if err != nil {
+		return out, err
 	}
+	if pos.claude != s.Claude {
+		pos = deskPos{}
+	}
+	from := pos.at
 	if s.Claude == "" {
 		return out, nil
 	}
@@ -655,6 +649,7 @@ func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor s
 	}
 	var used int
 	out.Messages, used = chatMessages(b, from)
+	out.Messages = pos.after(b, out.Messages)
 	if used == 0 && len(b) == chatPiece {
 		used = len(b) // one line longer than a piece (an image): passed over
 	}
