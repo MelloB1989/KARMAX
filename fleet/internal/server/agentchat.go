@@ -31,7 +31,11 @@ type AgentChatOps interface {
 	AgentChats() *agentchat.Manager
 }
 
-type agentChats struct{ ops Ops }
+type agentChats struct {
+	ops     Ops
+	last    *lastSaid
+	streams *held // of both kinds of chat, by login
+}
 
 const agentChatID = "agent-"
 
@@ -152,18 +156,14 @@ func (a agentChats) serve(w http.ResponseWriter, r *http.Request, _ chatRights) 
 		if d, _ := deskOf(a.ops).(ChatDesk); d != nil {
 			cr := c.chat()
 			if l, err := d.Changes(r.Context(), "", 0); err == nil {
-				for _, s := range l.Sessions {
-					if isChat(s) && cr.may("chat.view", s) == nil {
-						out.Sessions = append(out.Sessions, chatView(s))
-					}
-				}
+				out.Sessions = a.sessions(r.Context(), d, cr, chatSeen(cr, l.Sessions)...)
 			} else if cr.admin || len(cr.groups) > 0 && cr.lists() {
 				return nil, true, err
 			}
 		}
 		for _, x := range m.All() {
 			if a.may(c, m, x) {
-				out.Sessions = append(out.Sessions, a.view(m, x))
+				out.Sessions = append(out.Sessions, a.kind(m, a.view(m, x)))
 			}
 		}
 		return out, true, nil
@@ -334,8 +334,10 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 		return map[string]bool{"ok": true}, nil
 	case r.Method == http.MethodPatch:
 		return a.setSubject(w, r, m, x)
+	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatStream):
+		return a.stream(w, r, m, c, x)
 	case !messages:
-		return a.view(m, x), nil
+		return a.kind(m, a.view(m, x)), nil
 	case r.Method == http.MethodGet:
 		leave, err := agentReads.enter(c.Login, "reads")
 		if err != nil {
@@ -405,13 +407,8 @@ func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 		if len(ms) > 0 || status == fleetapi.ChatEnded || last {
 			out := fleetapi.ChatMessages{Messages: []fleetapi.ChatMessage{}, Cursor: cursor, More: more, Status: status}
 			for _, y := range ms {
-				id := strconv.FormatInt(y.ID, 10)
-				out.Cursor = id
-				msg := fleetapi.ChatMessage{ID: id, Role: y.Role, Text: y.Text, Time: y.At}
-				if x.Waiting(y) {
-					msg.State = fleetapi.ChatWaiting
-				}
-				out.Messages = append(out.Messages, msg)
+				out.Cursor = strconv.FormatInt(y.ID, 10)
+				out.Messages = append(out.Messages, agentMessage(x, y))
 			}
 			return out, nil
 		}

@@ -93,7 +93,7 @@ func (a agentChats) withSubject(r *http.Request, m *agentchat.Manager) (any, err
 	out := fleetapi.ChatList{Sessions: []fleetapi.ChatSession{}}
 	for _, x := range m.All() {
 		if x.About() == subject && a.may(callerOf(r), m, x) {
-			out.Sessions = append(out.Sessions, a.view(m, x))
+			out.Sessions = append(out.Sessions, a.kind(m, a.view(m, x)))
 		}
 	}
 	return out, nil

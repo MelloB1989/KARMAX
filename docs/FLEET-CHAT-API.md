@@ -103,6 +103,9 @@ curl $F/v1/chat/sessions
 #   "created":"2026-01-02T03:04:05Z","owner":"friend@example.com","model":"opus"}]}
 ```
 
+Each also has `kind` (`lead`, `desk`, `chat`, `agent`), `project` (a lead's), `last` (`role`, `text` of at most 160
+characters, `time`), `question` when it asks one (see **Answer**; a permission dialog is none), and `can`: what you may do now, of `send`, `answer`, `end`.
+
 `status` is `starting`, `working`, `idle`, `asking` (a dialog waits: a question, see **Answer**, or one for a person at its terminal) or `ended` (Claude Code
 is gone; delete it). The id stays the same over a restart of fleetd or of the machine.
 
@@ -150,6 +153,28 @@ curl "$F/v1/chat/sessions/chat-0123456789abcdef/messages?after=$CURSOR&wait=50"
 ```
 
 A tool's `text` is its input, cut at 2000 characters; its output is not shown.
+
+**As it goes**: `text/event-stream`, for both kinds of session.
+
+```sh
+curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
+```
+
+| Event | Data |
+|---|---|
+| `message` | as in `/messages`, with its `cursor` |
+| `delta` | `{id, text, new?}`: more text of an answer that is not whole yet; the `message` with that id replaces it. `new`: the text begins here, drop what you have under this id. From fleet agents only |
+| `tool` | `{id, tool, text, state}`: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
+| `status` | `{status, since?, why?, place?}`, at the start and when it changes |
+| `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over |
+| `ping` | `{}`, every 15 s |
+
+- After a cut send the last event's `id` as `Last-Event-ID` (a browser does) or `after`: nothing is lost or comes twice.
+  A `message`'s id is its `cursor`, good for `/messages` too; the ids of other events are for the stream alone.
+- Tools come as `tool`, not as `message`. A fleet agent's are not stored: they come while its turn runs.
+- A fleet agent's answer has the id `answer-<n>` here, its number in the chat; in `/messages` its id is its cursor.
+- An answer's last words come with its `message`: text is held back by the length of the longest key in the container.
+- The stream ends within a second when the right to it goes. A client that takes over a second for 16 KB is cut. Ten streams a login.
 
 **Write**
 
@@ -237,7 +262,7 @@ curl -d '{"text":"And for refunds?","id":"3f0c9a52-0001"}' $F/v1/chat/sessions/a
 again: the same login, `id` and text get what the first one made, and nothing is done twice. The same `id` with another text is a 409. A message's `id`
 counts within its session.
 
-**Read** as above; `after` is the last message's `id`. Messages are whole, `user` or `assistant`: there are no tools' and no half answers. One
+**Read** as above; `after` is the last message's `id`. Messages are whole, `user` or `assistant`: there are no tools' and no half answers (the stream has them). One
 that is not with the agent yet has `"state":"waiting"`. A cursor does not bring it again when that changes: read once
 more from an earlier one.
 

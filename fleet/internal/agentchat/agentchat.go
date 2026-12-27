@@ -142,7 +142,8 @@ type Manager struct {
 	cleanAt map[string]time.Time // chat → when its files are asked away again
 	served  map[string]time.Time // login → when it last had a turn
 	changed chan struct{}
-	woken   chan struct{} // something is due before the next look
+	woken   chan struct{}    // something is due before the next look
+	lives   map[string]*live // chat → its turn as it is followed (live.go)
 	wg      sync.WaitGroup
 	lent    map[string]lent // chat → what its turn was given
 	serving map[string]bool // chat and turn → its commands are answered

@@ -88,17 +88,18 @@ const (
 	chatOne  = chats + "/{id}"
 	chatMsgs = chatOne + "/messages"
 	chatAnsw = chatOne + "/answer"
+	chatLive = chatOne + "/stream"
 )
 
 // Table is every API a group can be given.
 var Table = []API{
 	{Name: ChatView, Access: true, About: "list and read chat sessions on fleetd's host",
-		Routes: []string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs}},
+		Routes: []string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}},
 	{Name: ChatCreate, Access: true, About: "start a chat session on fleetd's host", Routes: []string{"POST " + chats}},
 	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: []string{"POST " + chatMsgs, "POST " + chatAnsw}},
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
-		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "POST " + chatMsgs},
+		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs},
 		Limits: []string{Profiles, Sessions, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
 	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
 		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},
@@ -113,7 +114,7 @@ var Table = []API{
 	{Name: Projects, About: "projects and their plans' progress, without briefs",
 		Routes: []string{"GET /v1/projects", "GET /v1/projects/{id}"}, Limits: []string{ProjectN}, Needs: []string{ProjectN}},
 	{Name: DeskView, Named: true, About: "list and read the named sessions of the desk, a project's lead among them",
-		Routes: []string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs}, Limits: []string{Sessions, ProjectN}},
+		Routes: []string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, Limits: []string{Sessions, ProjectN}},
 	{Name: DeskSend, Named: true, About: "write to the named sessions of the desk: a shell as the OS user each runs as",
 		Routes: []string{"POST " + chatMsgs}, Limits: []string{Sessions, ProjectN}},
 	{Name: DeskAnswer, Named: true, About: "answer the questions of the named sessions of the desk, in one's own words too",
