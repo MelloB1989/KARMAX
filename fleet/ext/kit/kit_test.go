@@ -203,6 +203,59 @@ func TestConfirmWaitsAndStops(t *testing.T) {
 	}
 }
 
+// The end that was in view counts for that content alone.
+func TestConfirmBeginsAnewWithItsContent(t *testing.T) {
+	c := testCtx()
+	lines := func(n int, last string) func(int) []Piece {
+		return func(int) []Piece {
+			out := []Piece{}
+			for i := range n {
+				out = append(out, Piece{Lines: []string{fmt.Sprint("point ", i)}, One: "point", Many: "points"})
+			}
+			return append(out, Piece{Lines: []string{last}})
+		}
+	}
+	for name, change := range map[string]func(s *Confirm){
+		"body":  func(s *Confirm) { s.Body = lines(20, "another end") },
+		"title": func(s *Confirm) { s.Title = "Do that?" },
+		"do":    func(s *Confirm) { s.Do = "do that" },
+	} {
+		s := Confirm{Title: "Do it?", Do: "do it", Body: lines(20, "the end")}
+		read := func() {
+			for range 20 {
+				s.View(c, 60, 13)
+				s.Key("space")
+			}
+			s.View(c, 60, 13)
+		}
+		read()
+		s.View(c, 40, 13)
+		if s.Key("y") != Yes {
+			t.Errorf("%s: a narrower window is not other content", name)
+		}
+		change(&s)
+		if s.Key("y") != Open {
+			t.Errorf("%s: y works before the new content is drawn", name)
+		}
+		if v := ansi.Strip(strings.Join(s.View(c, 60, 13), "\n")); s.Key("y") != Open || !strings.Contains(v, "point 0") {
+			t.Errorf("%s: y works, or it does not begin at the top:\n%s", name, v)
+		}
+		if read(); s.Key("y") != Yes {
+			t.Errorf("%s: y does not work once it was read", name)
+		}
+	}
+
+	// What stood while it was looked up is not what is confirmed.
+	for name, s := range map[string]*Confirm{"wait": {Wait: "Looking it up"}, "stop": {Stop: "It is closed"}} {
+		s.Title, s.Do, s.Body = "Do it?", "do it", lines(0, "one line")
+		s.View(c, 60, 13)
+		s.Wait, s.Stop, s.Body = "", "", lines(20, "the end")
+		if s.View(c, 60, 13); s.Key("y") != Open {
+			t.Errorf("%s: y works on lines nobody saw", name)
+		}
+	}
+}
+
 func TestOneLineSheet(t *testing.T) {
 	s := TextSheet{OneLine: true}
 	s.Focus("")

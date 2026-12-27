@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/MelloB1989/karmax/fleet/ext/screen"
 )
@@ -29,9 +30,13 @@ type Piece struct {
 	Many  string // "points", when several pieces are the same kind of thing
 }
 
+// sheetWidth is the widest a Confirm gets.
+const sheetWidth = 90
+
 // Confirm asks before something is done that others see. Only y does it:
 // enter, which a hand presses by habit, does not. And y does it only when
-// the end of what is about to happen has been in view.
+// the end of what is about to happen has been in view: another Title, Body
+// or Do is read from the start again.
 type Confirm struct {
 	Title string
 	Body  func(w int) []Piece // what is about to happen, in plain words
@@ -41,8 +46,21 @@ type Confirm struct {
 	Wait  string              // what is looked up first; until then y does nothing
 	Stop  string              // why it cannot be done at all: there is no y
 	page  Pager
-	seen  bool // the end was in view
-	told  bool // y came before that
+	seen  bool   // the end was in view
+	told  bool   // y came before that
+	of    string // the content both are about
+}
+
+// content is what a person says yes to, the same at every width of the window.
+func (s *Confirm) content() string {
+	var b strings.Builder
+	b.WriteString(s.Title + "\x00" + s.Do)
+	for _, p := range s.Body(sheetWidth - 2) {
+		for _, l := range p.Lines {
+			b.WriteString("\x00" + ansi.Strip(l)) // its colours are not content
+		}
+	}
+	return b.String()
 }
 
 // Key takes every key while the sheet is open.
@@ -55,7 +73,7 @@ func (s *Confirm) Key(k string) Answer {
 		if s.Wait != "" || s.Stop != "" {
 			return Open
 		}
-		if s.seen {
+		if s.seen && s.of == s.content() { // it may have changed since it was drawn
 			return Yes
 		}
 		s.told = true
@@ -73,8 +91,12 @@ func (s *Confirm) Key(k string) Answer {
 
 // View draws the sheet in w×h cells. What y does is always in view.
 func (s *Confirm) View(c *screen.Ctx, w, h int) []string {
+	if of := s.content(); of != s.of {
+		s.of, s.seen, s.told = of, false, false
+		s.page.Top()
+	}
 	t := c.Theme
-	in := max(10, min(w-4, 90))
+	in := max(10, min(w-4, sheetWidth))
 	head := append(WrapPaint(s.Title, in, func(x string) string { return Bold(t.Text, x) }), "")
 	var body []string
 	pieces := s.Body(in - 2)
