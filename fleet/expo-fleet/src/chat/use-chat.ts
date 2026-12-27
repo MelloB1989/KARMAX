@@ -1,0 +1,90 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChatLine } from './line';
+import type { Started } from './start';
+import type { Ask, ChatState, Effort, Entry, FleetAnswer, OpenStream, Outcome } from './types';
+
+const NOTHING: ChatState = { connection: 'live', loaded: true, status: 'idle', entries: [] };
+const LOADING: ChatState = { ...NOTHING, connection: 'connecting', loaded: false };
+
+export type ChatOptions = {
+  /** Without one the chat is empty, and the first message starts it. */
+  session?: string;
+  /** Makes the session of the first message. */
+  start: (id: string, text: string) => Promise<Started>;
+  ask: Ask;
+  open: OpenStream;
+  ids: boolean;
+  onText: (entry: string, text: string, anew: boolean) => void;
+};
+
+/** One chat on a screen: opens with it, closes with it, and starts it when need be. */
+export function useChat(options: ChatOptions) {
+  const [started, setStarted] = useState<string>();
+  const session = options.session ?? started;
+  const [state, setState] = useState<ChatState>(session ? LOADING : NOTHING);
+  const line = useRef<ChatLine>(undefined);
+  const said = useRef<Entry[]>([]);
+  const latest = useRef(options);
+  useEffect(() => {
+    latest.current = options;
+  });
+
+  const { ids } = options;
+  useEffect(() => {
+    if (!session) return;
+    const now = new ChatLine({
+      session,
+      ids,
+      said: said.current,
+      ask: (path, more) => latest.current.ask(path, more),
+      open: (path, more) => latest.current.open(path, more),
+      onChange: setState,
+      onText: (...text) => latest.current.onText(...text),
+    });
+    said.current = [];
+    line.current = now;
+    setState(now.state);
+    now.start();
+    return () => {
+      line.current = undefined;
+      now.stop();
+    };
+  }, [session, ids]);
+
+  const send = useCallback(async (id: string, text: string): Promise<Outcome> => {
+    if (line.current) return line.current.send(id, text);
+    const show = (sent: Entry['sent']) => {
+      const entry: Entry = { id, role: 'user', text, at: Date.now(), done: true, sent };
+      said.current = [...said.current.filter((old) => old.id !== id), entry];
+      setState((now) => ({ ...now, entries: said.current }));
+    };
+    show('sending');
+    const outcome = await latest.current.start(id, text);
+    if (!outcome.ok) {
+      show('failed');
+      return outcome;
+    }
+    // It is in; the line finds it again in what the server has.
+    said.current = said.current.filter((old) => old.id === id);
+    setStarted(outcome.session.id);
+    return { ok: true };
+  }, []);
+
+  const answer = useCallback(
+    async (question: string, answers: FleetAnswer[]): Promise<Outcome> =>
+      line.current?.answer(question, answers) ?? { ok: false, why: 'closed' },
+    [],
+  );
+  const choose = useCallback(
+    async (change: { model?: string; effort?: Effort }): Promise<Outcome> =>
+      line.current?.choose(change) ?? { ok: false, why: 'closed' },
+    [],
+  );
+  const drop = useCallback((id: string) => {
+    if (line.current) return line.current.drop(id);
+    said.current = said.current.filter((old) => old.id !== id);
+    setState((now) => ({ ...now, entries: said.current }));
+  }, []);
+  const wake = useCallback(() => line.current?.wake(), []);
+  return { session, state, send, answer, choose, drop, wake };
+}

@@ -17,6 +17,7 @@
     "ios",
     "android/build.gradle",
     "android/src/main",
+    "demo",
     "expo-module.config.json"
   ],
   "scripts": {
