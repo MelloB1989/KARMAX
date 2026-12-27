@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 const made = "Zx9Qw7Er5Ty3Ui1Op0" // a made-up secret, in no shape that is known
@@ -79,5 +80,79 @@ func BenchmarkBlank(b *testing.B) {
 	b.SetBytes(int64(len(s)))
 	for b.Loop() {
 		Blank(s)
+	}
+}
+
+// Every way in which a name that sounds secret is given a value.
+func TestNoFormOfASecretIsShown(t *testing.T) {
+	t.Parallel()
+	low := strings.ToLower(made)
+	for _, s := range []string{
+		`{"a":"{\\\"token\\\":\\\"` + made + `\\\"}"}`, `client.login(password='` + made + `')`, `{'password' => '` + made + `'}`, "password:\n  - " + made + "\n  - x\n",
+		"password: |\n  " + made + "\n  " + made + "\nother: 1", "secret:\n  value: " + made, "- name: API_TOKEN\n  value: " + made, `{"name":"API_TOKEN","value":"` + made + `"}`,
+		`{"value":"` + made + `","name":"API_TOKEN"}`, `{"name":"API_TOKEN","type":"plain","value":"` + made + `"}`, `["--token", "` + made + `"]`, `args: [--token, ` + made + `]`,
+		`setenv("API_TOKEN", "` + made + `")`, "tokens: [" + made + ", " + made + "]", `{"tokens":["a","` + made + `"]}`, `{"password":{"value":"` + made + `","n":["` + made + `"]}}`,
+		`secrets := map[string]string{"db": "` + made + `"}`, `keys := []string{"` + made + `"}; tokens := []string{"` + made + `"}`, "<password>" + made + "</password>", `<add key="ApiToken" value="` + made + `"/>`,
+		"machine example.com login ram password " + made, "the password is " + made, "PASS='a'" + made + "'b'", "DBPASS=" + made, "smtpPass = " + made, "sshKey: " + made, "PASSWORD=ab(" + made + "x", "_auth=" + made,
+		"jwt=" + made, "OTP_SEED=" + made, "STRIPEKEY=" + made, "x-auth: " + made, `token[0] = "` + made + `"`, `token == "` + made + `"`, "password := \"" + made, "https://" + made + ":x-oauth-basic@example.com/x", "MY_CREDS: " + made,
+		"kubectl --kubeconfig ~/.kube/config x; THING=" + made, "cat > server.key <<EOF\n" + low + "\nEOF", "echo " + made + " > .env.local", `echo "` + made + `" | tee deploy.pem`, "secret = getSecret(\"" + made + "\")",
+		"export API_TOKEN=\\\"" + made + "\\\"", "password=" + low, "password: hunter" + made, `$env:API_TOKEN = '` + made + `'`, "aws configure set aws_secret_access_key " + made, "{\n  \"password\"\n  : \"" + made + "\"}",
+	} {
+		if got := Blank(s); strings.Contains(strings.ToLower(got), low) {
+			t.Errorf("%q is shown as %q", s, got)
+		}
+	}
+	for _, in := range []string{
+		`{"value":"M","name":"API_TOKEN"}`, `{"env":[{"key":"DB_PASS","type":"x","value":["M"]}]}`, `{"password":{"a":[{"b":"M"}]}}`, `{"args":["mysql","-p","M"]}`, `{"args":["curl","-u","ram:M"]}`,
+		`{"env":[["API_TOKEN","M"]]}`, `{"where":"/w/.kube/config","body":"M"}`, `{"path":"kubeconfig","edits":[{"new":"M"}]}`, `{"p":"/w/a.key","x":{"y":["M"]}}`, `{"target":"C:\\\\w\\\\credentials.csv","t":"M"}`,
+		`{"uri":"file:///w/.env.local","text":"M"}`, `{"path":"~/.aws/credentials","text":"M"}`, `{"apiKey":"M"}`, `{"json":"{\"password\":\"M\"}"}`,
+	} {
+		if got := Input("X", strings.ReplaceAll(in, "M", made), Blank); strings.Contains(got, made) || !json.Valid([]byte(got)) {
+			t.Errorf("%s is shown as %s", in, got)
+		}
+	}
+	if got := Input("X", `{"password":12345678,"max_tokens":5,"on":true,"path":"a.go"}`, Blank); got != `{"password":"[secret]","max_tokens":5,"on":true,"path":"a.go"}` {
+		t.Error(got)
+	}
+}
+
+// Whatever the text, nothing breaks off or runs long.
+func FuzzBlank(f *testing.F) {
+	for _, s := range []string{`{"password":{"value":["x"]}}`, "token[0]=\\\"x", "password:\n - x\n - ", "secret: |\n  a\n", "PASS='a'b\"c", `["--token",`, "cat > .env <<X\nA=b\nX", "a://b:c@d"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		Blank(s)
+		Target("X", s, Blank)
+		if got := Input("X", s, Blank); json.Valid([]byte(s)) && !json.Valid([]byte(got)) {
+			t.Errorf("%q becomes %q", s, got)
+		}
+	})
+}
+
+// Whoever writes what an agent reads must not be able to keep fleetd busy with it.
+func TestHardTextsAreQuick(t *testing.T) {
+	const size = 32 << 10
+	for _, x := range []string{"token:{", "token=[", "token=(", "password:\n", "password:\n- ", "token: |\n ", "token='", `token=\"`, "\\", "token\\", "[", "{", "a.env ", "secret/", "<<X\n", "cat > .env <<X\n",
+		"value=a key=", "value=a key=token ", "name=token ", "name: token\n", "<token>", "token,", "--token ", `"token",`, "token[", "token.", "aA1", "a://b:c", "set token ", "-----BEGIN PRIVATE KEY-----", "x-", "-u ", "key=", "keys: x[", "pass", "echo a "} {
+		s := strings.Repeat(x, size/len(x))
+		at := time.Now()
+		Blank(s)
+		took := time.Since(at)
+		at = time.Now()
+		j, _ := json.Marshal(map[string]any{"a": s, "b": []string{s}})
+		Input("X", string(j), Blank)
+		if in := time.Since(at); took > 3*time.Second || in > 3*time.Second {
+			t.Errorf("%q: %v, as an input %v", x, took, in)
+		}
+	}
+	for _, x := range [][2]string{{"[", "]"}, {`{"a":`, "}"}, {`{"password":`, "}"}, {`[{"name":"x","b":`, "}]"}} {
+		for _, n := range []int{100, 5000} {
+			at := time.Now()
+			Input("X", strings.Repeat(x[0], n)+"1"+strings.Repeat(x[1], n), Blank)
+			if took := time.Since(at); took > 2*time.Second {
+				t.Errorf("%d of %s: %v", n, x[0], took)
+			}
+		}
 	}
 }

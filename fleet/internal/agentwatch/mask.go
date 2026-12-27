@@ -37,7 +37,7 @@ var shapes = []struct {
 	{"tskey-", regexp.MustCompile(`\btskey-[A-Za-z0-9-]{10,}`)},
 	{"AGE-SECRET-KEY-", regexp.MustCompile(`\bAGE-SECRET-KEY-[A-Z0-9]{20,}`)},
 	{":", regexp.MustCompile(`\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b`)},
-	{"://", regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^\s/:@"'<>]*:)([^\s@"'<>]+)(@)`)},
+	{"://", regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^\s/:@"'<>]*)(:[^\s@"'<>]+)?@`)},
 	{"npm", regexp.MustCompile(`\bnpm[-_][A-Za-z0-9_-]{20,}`)},
 	{"hf", regexp.MustCompile(`\bhf[-_][A-Za-z0-9_-]{20,}`)},
 	{"dop_v1", regexp.MustCompile(`\bdop_v1[-_][A-Za-z0-9_-]{20,}`)},
@@ -57,26 +57,74 @@ var (
 	// scheme is a header's credential.
 	scheme = regexp.MustCompile(`(?i)(\b(?:bearer|basic|token)\s+)([A-Za-z0-9._~+/=-]{12,})`)
 	header = regexp.MustCompile(`(?i)(\b(?:proxy-)?authorization["']?\s*[:=]\s*["']?(?:[a-z]+\s+)?|\b(?:set-)?cookie["']?\s*:\s*["']?|\bx-[a-z-]*(?:key|token|secret)["']?\s*:\s*["']?)([^\s"'\\][^"'\n\r\\]*)`)
-	// flag is a password given to a program, and login one with a name before it.
-	flag    = regexp.MustCompile(`(?i)(--?[a-z-]*(?:password|passwd|passphrase|secret|token|api-?key|access-?key)[a-z-]*(?:\s+|=))("[^"]*"|'[^']*'|[^\s"']+)`)
+	// login is a password given to a program behind a name.
 	login   = regexp.MustCompile(`(\s(?:-u|--user|--proxy-user)[\s=]*["']?[^\s:"']+:)([^\s"']+)`)
 	sshpass = regexp.MustCompile(`(\b(?:sshpass\s+-p|(?:mysql|mysqldump|mariadb|mariadb-dump)\b[^\n|;&]*?\s-p)\s?)("[^"]*"|'[^']*'|[^\s"']+)`)
-	// value is what a name is given, right behind it.
-	value = regexp.MustCompile("^([\"']?\\s*(?::=|=>|[:=])\\s*)(\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'|`[^`\\n]*`|[^\\s\"'`,;(){}\\[\\]<>]+)")
 	// envLine is a line of an .env file.
 	envLine = regexp.MustCompile(`(?m)(^|[\s"'])((?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=)("[^"]*"|'[^']*'|[^\s"']+)`)
 
-	secretName = regexp.MustCompile(`(?i)` + secretWord)
+	// into is what is written into a file: a here document's lines, or what is echoed.
+	into       = regexp.MustCompile(`(<<-?\s*["'\\]*[A-Za-z_][A-Za-z0-9_]*["'\\]*[^\n]*\n)([\s\S]*)`)
+	echo       = regexp.MustCompile(`(\b(?:echo|printf)\s+(?:-[a-zA-Z]+\s+)*)("[^"]*"|'[^']*'|[^\s"'|>&;]+)`)
 	literal    = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-	secretFile = regexp.MustCompile(`(?i)(^|[/\s"'=])(\.env(\.[a-z0-9_.-]+)?|[a-z0-9_-]+\.env|\.netrc|\.pgpass|\.npmrc|\.pypirc|\.htpasswd|id_(rsa|dsa|ecdsa|ed25519)|[^/\s"']+\.(pem|key|p12|pfx|jks|keystore|kdbx|age)|[^/\s"']*(credentials?|secrets?)(\.(json|ya?ml|toml|ini|txt|env))?)($|[\s"';|&)<>])`)
+	secretFile = regexp.MustCompile(`(?i)(?:^|[/\s"'=@:>])(?:` + secretBase + `)(?:$|[\s"';|&)<>\\,])`)
+	wholeFile  = regexp.MustCompile(`(?i)(?:^|[/\\])(?:` + secretBase + `)$`)
 )
 
-// secretWords are what secretWord finds, in small letters.
-var secretWords = []string{"password", "passwd", "passphrase", "pwd", "secret", "token", "api_key", "api-key", "apikey", "private_key", "private-key", "privatekey",
-	"access_key", "access-key", "accesskey", "encryption_key", "encryption-key", "encryptionkey", "signing_key", "signing-key", "signingkey", "credential",
-	"connection_string", "connection-string", "connectionstring", "conn_str", "conn-str", "connstr", "dsn"}
+// secretBase is a file of secrets, by its name.
+const secretBase = `\.env[a-z0-9_.-]*|[a-z0-9_.-]+\.env|\.netrc|_netrc|\.pgpass|\.npmrc|\.pypirc|\.htpasswd|\.git-credentials|\.vault-token|id_(?:rsa|dsa|ecdsa|ed25519)[a-z0-9_.-]*|` +
+	`[^/\s"'\\]+\.(?:pem|key|p12|pfx|jks|keystore|kdbx|age|ppk)|[a-z0-9_.-]*kubeconfig[a-z0-9_.-]*|\.kube[/\\]config|\.docker[/\\]config\.json|` +
+	`credentials?[a-z0-9_.-]*|[^/\s"'\\]*(?:credentials?|secrets?)(?:\.(?:json|ya?ml|toml|ini|txt|env))?`
 
-const secretWord = `passw(?:or)?d|passwd|passphrase|pwd|secret|token|api[_-]?key|apikey|private[_-]?key|access[_-]?key|encryption[_-]?key|signing[_-]?key|credential|connection[_-]?string|conn[_-]?str|dsn`
+// fileHints are in every name that secretBase is about, in small letters.
+var fileHints = []string{".env", "netrc", ".pgpass", ".npmrc", ".pypirc", ".htpasswd", ".vault-token", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".pem", ".key", ".p12", ".pfx",
+	".jks", ".keystore", ".kdbx", ".age", ".ppk", "kubeconfig", "credential", "secret"}
+
+// namesFile says that a file of secrets is named in s. Only the words with a hint are looked at.
+func namesFile(s string) bool {
+	low := lower(s)
+	for _, h := range []string{".kube/config", ".kube\\config", ".docker/config", ".docker\\config"} {
+		if strings.Contains(low, h) {
+			return true
+		}
+	}
+	const ends = blanks + "\"'`;|&)<>,/\\=@:"
+	for _, h := range fileHints {
+		for at, done := 0, 0; ; {
+			n := strings.Index(low[at:], h)
+			if n < 0 {
+				break
+			}
+			from, to := at+n, at+n+len(h)
+			at = to
+			if from < done {
+				continue
+			}
+			for least := max(0, from-200); from > least && strings.IndexByte(ends, s[from-1]) < 0; {
+				from--
+			}
+			for most := min(len(s), to+200); to < most && strings.IndexByte(ends, s[to]) < 0; {
+				to++
+			}
+			if done = to; (to == len(s) || s[to] != '/') && secretFile.MatchString(s[from:to]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// userinfo blanks the password in a URL, and a token that stands for the user.
+func userinfo(g []string, _ string) string {
+	user, pass := g[2], g[3]
+	if pass != "" {
+		pass = ":" + hide(pass[1:])
+	}
+	if web := strings.HasPrefix(lower(g[1]), "http"); user != "" && (web && pass == "" || random(user)) {
+		user = hide(user)
+	}
+	return g[1] + user + pass + "@"
+}
 
 // Blank is a text without what looks like a secret in it.
 func Blank(s string) string {
@@ -84,12 +132,12 @@ func Blank(s string) string {
 		switch {
 		case !strings.Contains(s, x.hint):
 		case x.hint == "://":
-			s = x.re.ReplaceAllString(s, "${1}"+blank+"${3}")
+			s = replace(x.re, s, userinfo)
 		default:
 			s = x.re.ReplaceAllString(s, blank)
 		}
 	}
-	env := secretFile.MatchString(s)
+	env := namesFile(s)
 	var b strings.Builder
 	last := 0 // what is before it is in b
 	for at := 0; at < len(s); {
@@ -114,7 +162,42 @@ func Blank(s string) string {
 		b.WriteString(s[last:])
 		s = b.String()
 	}
-	return runs(s)
+	if strings.Contains(s, "value") || strings.Contains(s, "Value") {
+		s = replace(ahead, s, func(g []string, _ string) string {
+			if sounds(g[4]) == isSecret {
+				g[2] = hide(g[2])
+			}
+			return g[1] + g[2] + g[3] + g[4]
+		})
+	}
+	if env { // the lines that go into a file: which one is not looked at
+		if strings.Contains(s, "<<") {
+			s = replace(into, s, func(g []string, _ string) string { return g[1] + hereLines(g[1], g[2]) })
+		}
+		s = replace(echo, s, func(g []string, _ string) string { return g[1] + hide(g[2]) })
+	}
+	return runs(given(s, 0))
+}
+
+// hereLines blanks a here document: head is the line that begins it.
+func hereLines(head, body string) string {
+	end := strings.TrimLeft(head[2:], "- \t\"'\\")
+	n := 0
+	for n < len(end) && inName(end[n]) {
+		n++
+	}
+	end = end[:n]
+	for at := 0; at < len(body); {
+		to := lineEnd(body, at)
+		if strings.Trim(body[at:to], " \t\"'") == end {
+			if at == 0 {
+				return body
+			}
+			return blank + "\n" + body[at:]
+		}
+		at = to + 1
+	}
+	return blank
 }
 
 // lower is s in small letters, byte for byte.
@@ -146,60 +229,16 @@ func named(s string, env bool) string {
 	if has("bearer", "basic", "token") {
 		s = scheme.ReplaceAllString(s, "${1}"+blank)
 	}
-	if has("-") {
-		s = replace(flag, s, second)
-	}
 	if has(" -u", "\t-u", "-user") {
 		s = replace(login, s, second)
 	}
 	if has("sshpass", "mysql", "mariadb") {
 		s = replace(sshpass, s, second)
 	}
-	s = given(s)
 	if env {
 		s = replace(envLine, s, func(g []string, _ string) string { return g[1] + g[2] + hide(g[3]) })
 	}
 	return s
-}
-
-// given blanks what a name that says secret is given.
-func given(s string) string {
-	inName := func(c byte) bool {
-		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.'
-	}
-	var b strings.Builder
-	last := 0
-	low := lower(s)
-	for i := 0; i < len(s); i++ {
-		n := 0
-		if strings.IndexByte("pstacedk", low[i]) >= 0 { // what the names begin with
-			for _, w := range secretWords {
-				if strings.HasPrefix(low[i:], w) {
-					n = len(w)
-					break
-				}
-			}
-		}
-		if n == 0 || i < last {
-			continue
-		}
-		from, to := i, i+n
-		for from > last && inName(s[from-1]) {
-			from--
-		}
-		for to < len(s) && inName(s[to]) {
-			to++
-		}
-		i = to - 1
-		v := value.FindStringSubmatchIndex(s[to:])
-		if v == nil || codes(s[from:to], s[to+v[2]:to+v[3]], s[to+v[4]:to+v[5]], s[to+v[5]:]) {
-			continue
-		}
-		b.WriteString(s[last : to+v[4]])
-		b.WriteString(hide(s[to+v[4] : to+v[5]]))
-		last = to + v[5]
-	}
-	return b.String() + s[last:]
 }
 
 // runs blanks each run of 40 and more letters of both kinds and digits: no word is that.
@@ -231,20 +270,6 @@ func runs(s string) string {
 		i++
 	}
 	return b.String() + s[last:]
-}
-
-// codes says a value is a program's text, not a secret: a type, a call, a variable.
-func codes(name, sep, value, after string) bool {
-	if value[0] == '"' || value[0] == '\'' || value[0] == '`' {
-		return len(value) <= 2
-	}
-	if strings.HasPrefix(after, "(") || strings.HasPrefix(after, "[") || strings.HasPrefix(after, "{") {
-		return true
-	}
-	if strings.TrimSpace(sep) == "=" && strings.TrimSpace(sep) == sep && strings.ToUpper(name) == name { // NAME=value
-		return false
-	}
-	return len(value) < 6 || !strings.ContainsAny(value, "0123456789!#%&*+/^~?") && !strings.ContainsRune(value, '-')
 }
 
 // hide is a value blanked, its quotes kept. A variable's name is none.
@@ -293,55 +318,216 @@ func begun(s string) string {
 }
 
 // Input is a tool's input, JSON, as a watcher sees it: each string in it
-// through mask, what goes by a secret's name or into a file of secrets not at
-// all, and of a subagent only what it is for.
+// through mask, what goes by a secret's name not at all, whatever it is in;
+// with the name of a file of secrets nothing but that name; and of a subagent
+// only what it is for.
 func Input(tool, in string, mask func(string) string) string {
-	var f struct {
-		Path     string `json:"file_path"`
-		Notebook string `json:"notebook_path"`
-		What     string `json:"description"`
-		Kind     string `json:"subagent_type"`
-	}
-	_ = json.Unmarshal([]byte(in), &f)
 	if tool == "Task" || tool == "Agent" {
+		var f struct {
+			What string `json:"description"`
+			Kind string `json:"subagent_type"`
+		}
+		_ = json.Unmarshal([]byte(in), &f)
 		b, _ := json.Marshal(map[string]string{"description": mask(f.What), "subagent_type": mask(f.Kind)})
 		return string(b)
 	}
-	closed := secretFile.MatchString(f.Path + " ")
-	var b strings.Builder
-	last, name, value := 0, "", false // value: the literal that comes is the value of name
-	for _, at := range literal.FindAllStringIndex(in, -1) {
-		var s string
-		if json.Unmarshal([]byte(in[at[0]:at[1]]), &s) != nil {
-			s = in[at[0]+1 : at[1]-1]
-		}
-		after := strings.TrimLeft(in[at[1]:], " \t\r\n")
-		isValue := value && strings.TrimSpace(in[last:at[0]]) == ":"
-		was := s
-		s = begun(s)
-		if strings.HasPrefix(after, ":") {
-			name, value = s, true
-			s = mask(s)
-		} else {
-			switch {
-			case isValue && s != "" && (secretName.MatchString(name) || closed && name != "file_path"):
-				s = blank
-			default:
-				s = mask(s)
-			}
-			value = false
-		}
-		b.WriteString(in[last:at[0]])
-		if s == was {
-			b.WriteString(in[at[0]:at[1]])
-		} else {
-			j, _ := json.Marshal(s)
-			b.Write(j)
-		}
-		last = at[1]
+	if !json.Valid([]byte(in)) {
+		return mask(in)
 	}
-	b.WriteString(mask(in[last:]))
-	return b.String()
+	w := &walk{in: in, mask: mask, pairs: pairs(in)}
+	for _, at := range literal.FindAllStringIndex(in, -1) {
+		if s := unquoted(in[at[0]:at[1]]); isFile(s) && !strings.HasPrefix(strings.TrimLeft(in[at[1]:], blanks), ":") {
+			w.closed = true
+		}
+	}
+	w.value(noSecret)
+	return w.out.String()
+}
+
+// isFile says that s is the path of a file of secrets, and nothing else.
+func isFile(s string) bool {
+	return len(s) < 4096 && !strings.ContainsAny(s, "\n\"'") && wholeFile.MatchString(strings.TrimSpace(s))
+}
+
+func unquoted(lit string) (s string) {
+	if json.Unmarshal([]byte(lit), &s) != nil {
+		return lit
+	}
+	return s
+}
+
+// walk goes through valid JSON and writes it as it may be seen, as it is laid out.
+type walk struct {
+	in     string
+	at     int
+	out    strings.Builder
+	mask   func(string) string
+	pairs  map[int]bool
+	closed bool // it is about a file of secrets
+}
+
+func (w *walk) space() {
+	from := w.at
+	w.at = skip(w.in, w.at, len(w.in), blanks)
+	w.out.WriteString(w.in[from:w.at])
+}
+
+func (w *walk) sign() {
+	w.out.WriteByte(w.in[w.at])
+	w.at++
+}
+
+// literal is the string at at, and moves behind it.
+func (w *walk) literal() (lit, s string) {
+	end := w.at + 1
+	for w.in[end] != '"' {
+		if w.in[end] == '\\' {
+			end++
+		}
+		end++
+	}
+	lit = w.in[w.at : end+1]
+	w.at = end + 1
+	return lit, unquoted(lit)
+}
+
+func (w *walk) put(lit, was, s string) {
+	if s == was {
+		w.out.WriteString(lit)
+		return
+	}
+	j, _ := json.Marshal(s)
+	w.out.Write(j)
+}
+
+// text writes a string that is a value, how secret the names above it say it is.
+func (w *walk) text(how int) (s string) {
+	lit, s := w.literal()
+	switch {
+	case s == "":
+		w.put(lit, s, s)
+	case how == isSecret || how == maybeSecret && random(s) || w.closed && !isFile(s):
+		w.put(lit, s, blank)
+	default:
+		w.put(lit, s, w.mask(begun(s)))
+	}
+	return s
+}
+
+func (w *walk) value(how int) {
+	w.space()
+	switch w.in[w.at] {
+	case '"':
+		w.text(how)
+	case '{':
+		w.object(how)
+	case '[':
+		w.array(how)
+	default:
+		from := w.at
+		for w.at < len(w.in) && strings.IndexByte(blanks+",]}", w.in[w.at]) < 0 {
+			w.at++
+		}
+		v := w.in[from:w.at]
+		if number := strings.IndexByte("-0123456789", v[0]) >= 0; number && (w.closed || how == isSecret && len(v) > 3) {
+			v = `"` + blank + `"`
+		}
+		w.out.WriteString(v)
+	}
+	w.space()
+}
+
+// beside are the names in a pair of a name and its value that say no value.
+var beside = []string{"name", "key", "id", "variable", "header", "field", "type", "kind", "description"}
+
+// pairs finds the objects that are the name of a secret and its value, by
+// where they begin: {"name": "API_TOKEN", "value": …}.
+func pairs(in string) map[int]bool {
+	type open struct {
+		at  int // -1 for an array
+		key string
+	}
+	var stack []open
+	out := map[int]bool{}
+	for w := (&walk{in: in}); w.at < len(in); {
+		switch in[w.at] {
+		case '{':
+			stack = append(stack, open{at: w.at})
+		case '[':
+			stack = append(stack, open{at: -1})
+		case '}', ']':
+			stack = stack[:len(stack)-1]
+		case '"':
+			_, s := w.literal()
+			if len(stack) == 0 || stack[len(stack)-1].at < 0 {
+				continue
+			}
+			top := &stack[len(stack)-1]
+			if next := skip(in, w.at, len(in), blanks); next < len(in) && in[next] == ':' {
+				top.key = lower(s)
+			} else if slices.Contains(beside[:6], top.key) && len(s) < 200 && !strings.ContainsAny(s, blanks) && sounds(s) == isSecret {
+				out[top.at] = true
+			}
+			continue
+		}
+		w.at++
+	}
+	return out
+}
+
+func (w *walk) object(how int) {
+	pair := w.pairs[w.at]
+	w.sign()
+	for {
+		w.space()
+		switch w.in[w.at] {
+		case '}':
+			w.sign()
+			return
+		case ',':
+			w.sign()
+			continue
+		}
+		lit, name := w.literal()
+		w.put(lit, name, w.mask(begun(name)))
+		w.space()
+		w.sign() // the colon
+		of := max(how, sounds(name))
+		if pair && !slices.Contains(beside, lower(name)) {
+			of = isSecret
+		}
+		w.value(of)
+	}
+}
+
+// array blanks what follows a secret's name in it too: ["--token", "x"].
+func (w *walk) array(how int) {
+	w.sign()
+	was, opens := "", false // opens: a program is in it that has its password behind -p
+	for {
+		w.space()
+		switch w.in[w.at] {
+		case ']':
+			w.sign()
+			return
+		case ',':
+			w.sign()
+			continue
+		case '"':
+		default:
+			w.value(how)
+			was = ""
+			continue
+		}
+		of := how
+		switch {
+		case was == "" || strings.ContainsAny(was, blanks+"=:"):
+		case sounds(was) == isSecret, opens && was == "-p", was == "-u", was == "--user", was == "--proxy-user":
+			of = isSecret
+		}
+		was = w.text(of)
+		opens = opens || sshpass.MatchString(was+" -p x")
+	}
 }
 
 // Target is all that detail: words shows of a tool's input: what it is on.

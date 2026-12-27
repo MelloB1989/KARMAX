@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,6 +81,16 @@ type watched struct {
 	words         bool   // of tools only what they are on
 }
 
+// same says that what was read for v may be shown to one who sees now.
+func (v watched) same(now watched) bool {
+	return v.session == now.session && v.seen == now.seen && v.task == now.task && v.words == now.words
+}
+
+// watcher is the caller, as the readers count them.
+func (v watched) watcher(r *http.Request) agentwatch.Watcher {
+	return agentwatch.Watcher{Login: strings.ToLower(callerOf(r).Login), Steers: slices.Contains(v.Can, fleetapi.CanWrite)}
+}
+
 func watchedRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope),
 	long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops) {
 	a := &agentWatch{ops: ops, plans: &boardPlans{ops: ops}}
@@ -116,24 +127,26 @@ func watchedRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 	handle("POST "+fleetapi.PathAgentChat+fleetapi.PathChatAnswer, allow.AgentsSteer, a.answer)
 }
 
-// rows are the fleet's slots; those of up to watchLook ago will do for who follows one.
-func (a *agentWatch) rows(old bool) []daemon.Row {
+// rows are the fleet's slots as they were at since, or later: many who ask at once have one answer.
+func (a *agentWatch) rows(since time.Time) []daemon.Row {
 	a.rowsMu.Lock()
 	defer a.rowsMu.Unlock()
-	if !old || time.Since(a.rowsAt) > watchLook {
-		a.rowsWas = a.ops.Status(time.Now())
-		a.rowsAt = time.Now()
+	if !a.rowsAt.After(since) {
+		began := time.Now()
+		a.rowsWas, a.rowsAt = a.ops.Status(began), began
 	}
 	return a.rowsWas
 }
 
 // look is the slot a request names, as the caller may see it at this moment.
-func (a *agentWatch) look(r *http.Request) (watched, error) { return a.lookAt(r, false) }
+func (a *agentWatch) look(r *http.Request) (watched, error) { return a.lookAt(r, time.Now()) }
 
 // lookAgain is look on the way: the rights as they are now, the slot as it was a moment ago at most.
-func (a *agentWatch) lookAgain(r *http.Request) (watched, error) { return a.lookAt(r, true) }
+func (a *agentWatch) lookAgain(r *http.Request) (watched, error) {
+	return a.lookAt(r, time.Now().Add(-watchLook))
+}
 
-func (a *agentWatch) lookAt(r *http.Request, old bool) (v watched, err error) {
+func (a *agentWatch) lookAt(r *http.Request, since time.Time) (v watched, err error) {
 	if _, err := chatStill(r); err != nil {
 		return v, err
 	}
@@ -156,7 +169,7 @@ func (a *agentWatch) lookAt(r *http.Request, old bool) (v watched, err error) {
 		return v, c.refuses(allow.AgentsWatch, "no entry of theirs names this agent")
 	}
 	now := time.Now()
-	rows := a.rows(old)
+	rows := a.rows(since)
 	i := -1
 	for n := range rows {
 		if rows[n].Agent == slot {
@@ -179,6 +192,11 @@ func (a *agentWatch) lookAt(r *http.Request, old bool) (v watched, err error) {
 		// transcript: each must be the caller's to see, and one with words alone makes it so for all.
 		had, err := a.ops.SessionTasks(row.Agent, row.Session)
 		private := err != nil
+		if slices.ContainsFunc(append([]string{row.Task}, had...), func(id string) bool { _, ok := plans[id]; return !ok }) {
+			if plans, err = a.plans.since(since); err != nil { // it may have come into a project since
+				return v, err
+			}
+		}
 		for _, id := range append([]string{row.Task}, had...) {
 			t, err := a.ops.TaskAgent(id)
 			if err != nil || !a.shows(c, *t) {
@@ -304,13 +322,10 @@ func (a *agentWatch) head(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 	if err != nil {
 		return nil, err
 	}
-	if v.Question, err = a.question(m, v); err != nil {
-		return nil, err
-	}
 	if v.session == "" {
 		return v.AgentChat, nil
 	}
-	rd, leave, err := m.Watch(v.Agent, v.session)
+	rd, leave, err := m.Watch(v.Agent, v.session, v.watcher(r))
 	if err != nil {
 		if errors.Is(err, agentwatch.ErrBusy) { // its transcript is for whoever reads it
 			return v.AgentChat, nil
@@ -319,6 +334,9 @@ func (a *agentWatch) head(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 	}
 	defer leave()
 	began(r.Context(), rd, watchHead)
+	if v.Question, _, err = a.question(rd, v); err != nil {
+		return nil, err
+	}
 	v.Settings = a.settings(rd)
 	return v.AgentChat, nil
 }
@@ -395,7 +413,7 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 			leave()
 			rd, leave, of = nil, func() {}, v.session
 			if v.session != "" {
-				if rd, leave, err = m.Watch(v.Agent, v.session); err != nil {
+				if rd, leave, err = m.Watch(v.Agent, v.session, v.watcher(r)); err != nil {
 					leave = func() {}
 					return nil, err
 				}
@@ -445,7 +463,7 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 		if len(out.Messages) > 0 || last || r.Context().Err() != nil {
 			if still, err := a.look(r); err != nil { // the read took a while
 				return nil, err
-			} else if still.session != v.session {
+			} else if !v.same(still) { // nothing of it is sent: it is read again, as it is now
 				continue
 			}
 			return out, nil
@@ -479,7 +497,7 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 	defer func() { leave() }()
 	var rd *agentwatch.Reader
 	if v.session != "" { // before the answer begins: it may be refused
-		if rd, leave, err = m.Watch(v.Agent, v.session); err != nil {
+		if rd, leave, err = m.Watch(v.Agent, v.session, v.watcher(r)); err != nil {
 			leave = func() {}
 			return nil, err
 		}
@@ -504,11 +522,12 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 			leave()
 			rd, leave, of, placed, busy = nil, func() {}, v.session, false, false
 			if v.session != "" {
-				if rd, leave, err = m.Watch(v.Agent, v.session); err != nil {
+				if rd, leave, err = m.Watch(v.Agent, v.session, v.watcher(r)); err != nil {
 					leave, busy = func() {}, true
 				}
 			}
 		}
+		moved := false // since v was looked at
 		now := fleetapi.ChatStatus{Status: v.status(), Why: v.Why, Since: v.Since}
 		var grew <-chan struct{}
 		if rd != nil {
@@ -549,11 +568,20 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 			}
 			for more := placed; more; {
 				var evs []deskEvent
+				was := pos
 				if evs, more, err = v.piece(r.Context(), rd, &pos, tools); err != nil {
 					if r.Context().Err() == nil {
 						chatLog("watch: %s: %v", v.Agent, err)
 					}
 					return streamed{}, nil
+				}
+				if len(evs) > 0 || more { // read, and not sent yet: is it theirs to see at this moment?
+					if x, err := a.look(r); err != nil {
+						return streamed{}, nil
+					} else if !v.same(x) {
+						pos, placed, moved = was, false, true
+						break
+					}
 				}
 				for _, x := range evs {
 					switch {
@@ -569,21 +597,23 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 				if len(evs) > 0 || first {
 					set.now = a.settings(rd)
 				}
-				if more { // a long way to go: the rights are asked again on it
-					if x, err := a.lookAgain(r); err != nil {
-						return streamed{}, nil
-					} else if x.session != v.session {
-						more = false
-					}
-				}
 			}
 		}
+		if moved {
+			continue
+		}
 		if time.Now().After(askNext) || askedAt != v.seen {
-			if q, err = a.question(m, v); err != nil {
+			x, known, err := a.question(rd, v)
+			if err != nil {
 				chatLog("watch: %s: its question: %v", v.Agent, err)
 				return streamed{}, nil
 			}
-			askNext = time.Now().Add(watchLook)
+			if known || askedAt != v.seen { // else what the client has stays
+				q = x
+			}
+			if askNext = time.Now(); known {
+				askNext = askNext.Add(watchLook)
+			}
 		}
 		if e.is(now) != nil || e.asks(q, &asked, askedAt == v.seen) != nil || set.tellAll(e) != nil || e.flush() != nil {
 			return streamed{}, nil
@@ -763,24 +793,32 @@ func (a *agentWatch) answer(w http.ResponseWriter, r *http.Request, _ *agentwatc
 	return steerSaid(err)
 }
 
-// question is what the slot's agent waits on, as the caller may see it.
-func (a *agentWatch) question(m *agentwatch.Manager, v watched) (*fleetapi.ChatQuestion, error) {
+// question is what the slot's agent waits on, as the caller may see it. It
+// goes through the reader of the slot, which knows the container's own keys:
+// known is false when there is none, or it does not know them yet.
+func (a *agentWatch) question(rd *agentwatch.Reader, v watched) (q *fleetapi.ChatQuestion, known bool, err error) {
 	if v.task == "" {
-		return nil, nil
+		return nil, true, nil
+	}
+	if rd == nil {
+		return nil, false, nil
 	}
 	o, err := opsAs[agentWatchOps](a.ops)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	q, err := o.OpenQuestion(v.task)
-	if q == nil || err != nil {
-		return nil, err
+	open, err := o.OpenQuestion(v.task)
+	if open == nil || err != nil {
+		return nil, err == nil, err
 	}
-	mask, err := m.Masker()
+	mask, err := rd.Mask()
+	if errors.Is(err, agentwatch.ErrNoKeys) {
+		return nil, false, nil
+	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return &fleetapi.ChatQuestion{ID: "q" + strconv.FormatInt(q.ID, 10), Questions: []fleetapi.ChatQuestionPart{{Text: agentwatch.Blank(mask(q.Text)), Options: []fleetapi.ChatOption{}}}}, nil
+	return &fleetapi.ChatQuestion{ID: "q" + strconv.FormatInt(open.ID, 10), Questions: []fleetapi.ChatQuestionPart{{Text: mask(open.Text), Options: []fleetapi.ChatOption{}}}}, true, nil
 }
 
 func steerSaid(err error) (any, error) {

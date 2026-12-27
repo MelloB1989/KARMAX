@@ -26,6 +26,7 @@ const (
 	keep, keepLess = 6 << 20, 4 << 20
 	maxOpen        = 12 // readers at once
 	maxHost        = 4  // of them on one host: they are streams of its ssh connection
+	maxLogin       = 2  // of a host's, for one login that may only watch
 	maxHeader      = 64 << 10
 	maxRange       = 2 // reads beside the readers at once
 	rangeFor       = 30 * time.Second
@@ -68,6 +69,13 @@ type Manager struct {
 
 type key struct{ slot, session string }
 
+// Watcher is who watches. Of the readers of a host, and of all, one place is
+// kept for those who may steer the agent too.
+type Watcher struct {
+	Login  string
+	Steers bool
+}
+
 // Reader is one transcript as it is followed.
 type Reader struct {
 	m       *Manager
@@ -75,7 +83,7 @@ type Reader struct {
 	host    string
 	src     Source
 	stop    context.CancelFunc
-	users   int // Manager.mu
+	users   map[*Watcher]bool // Manager.mu
 	idle    *time.Timer
 	mu      sync.Mutex
 	begun   bool   // buf begins at start
@@ -90,7 +98,7 @@ type Reader struct {
 }
 
 // Watch is the reader of a slot's session, and leave, to be called once.
-func (m *Manager) Watch(slot, session string) (r *Reader, leave func(), err error) {
+func (m *Manager) Watch(slot, session string, by Watcher) (r *Reader, leave func(), err error) {
 	src, host := m.Source(slot)
 	if src == nil || session == "" {
 		return nil, nil, fmt.Errorf("%s has no session to read", slot)
@@ -99,12 +107,15 @@ func (m *Manager) Watch(slot, session string) (r *Reader, leave func(), err erro
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r = m.open[k]
+	if !by.Steers && !m.mayWatch(r, host, by.Login) {
+		return nil, nil, ErrBusy
+	}
 	if r == nil {
 		if err := m.room(host); err != nil {
 			return nil, nil, err
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		r = &Reader{m: m, key: k, host: host, src: src, stop: cancel, grew: make(chan struct{})}
+		r = &Reader{m: m, key: k, host: host, src: src, stop: cancel, grew: make(chan struct{}), users: map[*Watcher]bool{}}
 		if m.open == nil {
 			m.open = map[key]*Reader{}
 		}
@@ -113,12 +124,38 @@ func (m *Manager) Watch(slot, session string) (r *Reader, leave func(), err erro
 			_ = panics.Caught("watching "+slot, m.Log, func() error { r.follow(ctx); return nil })
 		}()
 	}
-	r.users++
+	r.users[&by] = true
 	if r.idle != nil {
 		r.idle.Stop()
 		r.idle = nil
 	}
-	return r, sync.OnceFunc(func() { m.leave(r) }), nil
+	return r, sync.OnceFunc(func() { m.leave(r, &by) }), nil
+}
+
+// mayWatch says one who only watches may have r, nil for one more on host. m.mu is held.
+func (m *Manager) mayWatch(r *Reader, host, login string) bool {
+	all, here, theirs := 0, 0, 0 // the others that have somebody who only watches
+	for _, x := range m.open {
+		only, mine := false, false
+		for u := range x.users {
+			only = only || !u.Steers
+			mine = mine || u.Login == login
+		}
+		switch {
+		case x == r && only && mine:
+			return true
+		case x == r || !only:
+			continue
+		}
+		all++
+		if x.host == host {
+			here++
+			if mine {
+				theirs++
+			}
+		}
+	}
+	return all < maxOpen-1 && here < maxHost-1 && theirs < maxLogin
 }
 
 // room makes sure that one more may be opened on host: one that nobody watches any more goes for it. m.mu is held.
@@ -131,7 +168,7 @@ func (m *Manager) room(host string) error {
 			if r.host == host {
 				here++
 			}
-			if r.users == 0 && (spare == nil || r.host == host) {
+			if len(r.users) == 0 && (spare == nil || r.host == host) {
 				spare = r
 			}
 		}
@@ -145,10 +182,10 @@ func (m *Manager) room(host string) error {
 	}
 }
 
-func (m *Manager) leave(r *Reader) {
+func (m *Manager) leave(r *Reader, by *Watcher) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if r.users--; r.users > 0 || m.open[r.key] != r {
+	if delete(r.users, by); len(r.users) > 0 || m.open[r.key] != r {
 		return
 	}
 	wait := m.Linger
@@ -289,8 +326,17 @@ func (r *Reader) From(ctx context.Context, from int64, limit int) ([]byte, error
 	return out, err
 }
 
+// ErrNoKeys is a reader that has not heard the container's own keys yet.
+var ErrNoKeys = errors.New("the container has not said which keys are its own")
+
 // Mask blanks every secret in a text: those fleetd holds, the container's own keys, and what looks like one.
 func (r *Reader) Mask() (func(string) string, error) {
+	r.mu.Lock()
+	begun := r.begun
+	r.mu.Unlock()
+	if !begun {
+		return nil, ErrNoKeys
+	}
 	held, err := r.m.Masker()
 	if err != nil {
 		return nil, err

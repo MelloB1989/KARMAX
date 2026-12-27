@@ -676,6 +676,7 @@ type chatLine struct {
 	Timestamp time.Time   `json:"timestamp"`
 	Meta      bool        `json:"isMeta"`
 	Side      bool        `json:"isSidechain"`
+	Compact   bool        `json:"isCompactSummary"` // what a compacted session goes on from: all of it, tools' output too
 	Origin    *chatOrigin `json:"origin"`
 	Message   *struct {
 		Content json.RawMessage `json:"content"`
@@ -714,6 +715,9 @@ func (l chatLine) peerWords() string {
 // pastedTag is what Claude Code puts around a long paste: every long message is one here.
 var pastedTag = regexp.MustCompile(`</?pasted_content[^>]*>\n?`)
 
+// shellTag is in a line of what was run at the prompt itself (!command, /command), and what it put out.
+var shellTag = regexp.MustCompile(`</?(?:bash-(?:input|stdout|stderr)|local-command-(?:stdout|stderr))>`)
+
 // chatMessages is the messages of b's whole lines, b starting at byte from,
 // and how much of b they are.
 func chatMessages(b []byte, from int64) ([]fleetapi.ChatMessage, int) {
@@ -742,6 +746,9 @@ func chatMessagesAs(b []byte, from int64, show chatShow) ([]fleetapi.ChatMessage
 				continue
 			}
 		}
+		if show != nil && l.Compact {
+			continue
+		}
 		if l.Meta || l.Side || l.Origin != nil && l.Origin.Kind != "human" {
 			continue
 		}
@@ -758,6 +765,9 @@ func chatMessagesAs(b []byte, from int64, show chatShow) ([]fleetapi.ChatMessage
 		add := func(n int, m fleetapi.ChatMessage) {
 			if m.Role == fleetapi.TurnUser {
 				m.Text = pastedTag.ReplaceAllString(m.Text, "")
+			}
+			if show != nil && m.Role == fleetapi.TurnUser && shellTag.MatchString(m.Text) {
+				return
 			}
 			if show != nil && m.Role != fleetapi.TurnTool {
 				m.Text = show("", m.Text)

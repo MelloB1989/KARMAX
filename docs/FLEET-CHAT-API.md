@@ -342,7 +342,8 @@ curl -N $F/v1/agents/agent-02%3A2/chat/stream
 - `stream` goes on from one task to the next. The event `session`, `{title, project, repo, since, session}`, says that
   another begins: drop what you show, what follows is the new one's. It also comes first when the `Last-Event-ID` is
   of a session that is over.
-- 403: no right to this agent. 429: too many streams of yours, or too many agents watched at once.
+- 403: no right to this agent. 429: too many streams of yours, or too many agents watched at once. With
+  `agents.watch` alone you can watch two agents of one host at a time.
 
 **Write to it**, when `can` has `write` (`agents.steer`):
 
@@ -358,7 +359,8 @@ long as fleetd runs). 202 with `queued`: the agent is away and gets it when it i
 answered by it. It is always plain words to the agent, also when it begins with `/` or `!`.
 
 **A question** that the agent waits on is `question` in the first answer and the event `question` of the stream, as a
-session's; it has one part, without options. Its end is the same event with `answered`, or `closed` when the task is over.
+session's; it has one part, without options. It is shown only while the agent's session can be read (its container says
+which keys are its own, and they are blanked in it). Its end is the same event with `answered`, or `closed` when the task is over.
 
 ```sh
 curl -d '{"question":"q41","answers":[{"text":"The second one"}],"seen":"5a792d8bcd7a489e"}' $F/v1/agents/agent-02%3A2/chat/answer
