@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/panics"
 )
 
 // AWSOps is the AWS account fleetd shows the operator (internal/awsdash).
@@ -59,7 +61,10 @@ func (f *awsFlight) read(ctx context.Context, refresh bool, acct AWSOps) (*fleet
 		go func() {
 			rctx, cancel := context.WithTimeout(context.Background(), awsRead)
 			defer cancel()
-			c.rep, c.err = acct.AWS(rctx, refresh)
+			c.err = panics.Caught("the read of the AWS account", log.Printf, func() (err error) {
+				c.rep, err = acct.AWS(rctx, refresh)
+				return err
+			})
 			f.mu.Lock()
 			f.cur = nil
 			f.mu.Unlock()

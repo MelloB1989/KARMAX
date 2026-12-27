@@ -12,6 +12,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/filexfer"
+	"github.com/MelloB1989/karmax/fleet/internal/panics"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
@@ -68,14 +69,16 @@ func (f *Fleet) PutFiles(ctx context.Context, name, dir string, body io.Reader) 
 	pr, pw := io.Pipe()
 	checked := make(chan error, 1)
 	go func() {
-		err := filexfer.Sanitize(pw, filexfer.Limit(in, f.maxBytes()))
+		err := panics.Caught("the check of files for "+name, f.Log, func() error {
+			return filexfer.Sanitize(pw, filexfer.Limit(in, f.maxBytes()))
+		})
 		pw.CloseWithError(err)
 		checked <- err
 	}()
 	err = f.box(name).PutFiles(ctx, dir, pr)
 	pr.Close() // a command that ended early must not leave the checker blocked
 	if cerr := <-checked; cerr != nil && !errors.Is(cerr, io.ErrClosedPipe) {
-		if errors.Is(cerr, filexfer.ErrTooLarge) {
+		if errors.Is(cerr, filexfer.ErrTooLarge) || errors.Is(cerr, panics.ErrPanicked) {
 			return in.n.Load(), cerr
 		}
 		return in.n.Load(), fmt.Errorf("%w: %v", ErrBadInput, cerr)
@@ -101,7 +104,7 @@ func (f *Fleet) GetFiles(ctx context.Context, name, path string, w io.Writer) er
 	var stopped atomic.Bool // set before the command is cancelled by us
 	ran := make(chan error, 1)
 	go func() {
-		err := f.box(name).GetFiles(ctx, path, pw)
+		err := panics.Caught("the read of files of "+name, f.Log, func() error { return f.box(name).GetFiles(ctx, path, pw) })
 		if stopped.Load() {
 			err = nil // killed because the stream was refused: not its own failure
 		}

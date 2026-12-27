@@ -391,7 +391,7 @@ func (l *LAN) Handler(ops Ops) http.Handler {
 			_ = json.NewEncoder(w).Encode(v)
 		})
 	}
-	return mux
+	return recovered(mux)
 }
 
 // LANAddrs is this machine's IPv4 addresses on private networks it shares

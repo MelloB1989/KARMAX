@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/panics"
 	"github.com/MelloB1989/karmax/fleet/internal/term"
 )
 
@@ -226,7 +228,11 @@ func (s *screens) box(ctx context.Context, key string, targets []term.Target, li
 	go func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), captureTimeout)
 		defer cancel()
-		panesOut, err := s.capture(cctx, slot, host, targets[0], panes, lines)
+		var panesOut map[string]shot
+		err := panics.Caught("the capture of "+key, log.Printf, func() (err error) {
+			panesOut, err = s.capture(cctx, slot, host, targets[0], panes, lines)
+			return err
+		})
 		s.mu.Lock()
 		c.at, c.panes = s.now(), panesOut
 		if err != nil {

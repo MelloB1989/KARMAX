@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/mirror"
+	"github.com/MelloB1989/karmax/fleet/internal/panics"
 )
 
 // backWant is what a task may have left on its host for canonical.
@@ -75,13 +76,20 @@ func (f *Fleet) syncBack(ctx context.Context, worker, task string, reported ...s
 	what := w.what()
 	done := make(chan []string, 1)
 	go func() {
-		bctx := cmpCtx(f.links.ctx)
-		outs, err := s.SyncBack(bctx, syncTimeout, repos)
-		if err != nil {
-			outs = failAll(repos, err)
+		var notes []string
+		if err := panics.Caught("the sync back from "+s.Host, f.Log, func() error {
+			bctx := cmpCtx(f.links.ctx)
+			outs, err := s.SyncBack(bctx, syncTimeout, repos)
+			if err != nil {
+				outs = failAll(repos, err)
+			}
+			f.syncedAll(s.Host, "back", outs)
+			notes = f.settleBacks(bctx, s, []*backWant{w}, outs, err)
+			return nil
+		}); err != nil {
+			notes = []string{fmt.Sprintf("the sync of %s from %s failed: %v", what, s.Host, err)}
 		}
-		f.syncedAll(s.Host, "back", outs)
-		done <- f.settleBacks(bctx, s, []*backWant{w}, outs, err)
+		done <- notes
 	}()
 	t := time.NewTimer(backTimeout)
 	defer t.Stop()
