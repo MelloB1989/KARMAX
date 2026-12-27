@@ -153,8 +153,6 @@ export const css = `
 @keyframes kc-green{0%{background:var(--accent)}14%,70%{background:var(--done)}}
 @keyframes kc-tick{0%,70%{color:var(--onAccent)}}
 .kc-notice{display:flex;align-items:baseline;gap:.625rem;color:var(--muted);line-height:1.45}
-.kc-dot{width:.5rem;height:.5rem;border-radius:50%;position:relative;top:-.0625rem;background:var(--muted);flex:none}
-.kc-dot[data-tone=broken]{background:var(--broken)}.kc-dot[data-tone=waiting]{background:var(--waiting)}
 .kc-notice .kc-action{display:block;padding:0;border-radius:.5rem;color:var(--text)}
 .kc-day{text-align:center}
 

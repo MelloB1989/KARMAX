@@ -23,6 +23,8 @@ final class QuestionRow: BoxRow {
   private var checks: [CGRect] = []
   private var button: CGRect?
   private var fieldHeights: [Int: CGFloat] = [:]
+  private struct Writer { weak var field: Field? }
+  private var writers: [Int: Writer] = [:]
   private weak var send: WordButton?
   private var optionViews: [(question: Int, option: Int, view: OptionView)] = []
   private var sent = false
@@ -115,9 +117,18 @@ final class QuestionRow: BoxRow {
     fresh = false
   }
 
-  override func reset() {
-    lines = []
-    fieldHeights = [:]
+  override func reset() { lines = [] }
+
+  /// Puts the caret back where it is now, once the row has been made anew.
+  var focused: (() -> Void)? {
+    guard let (question, field) = writers.first(where: { $0.value.field?.isFirstResponder ?? false })
+      .map({ ($0.key, $0.value.field) }), let place = field?.selectedRange
+    else { return nil }
+    return { [weak self] in
+      guard let field = self?.writers[question]?.field, field.window != nil else { return }
+      field.becomeFirstResponder()
+      field.selectedRange = place
+    }
   }
 
   override func dress(_ ground: UIView) {
@@ -237,6 +248,7 @@ final class QuestionRow: BoxRow {
     field.frame = ground.bounds.insetBy(dx: 14, dy: inset)
     field.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     ground.addSubview(field)
+    writers[question] = Writer(field: field)
     field.onFocus = { [weak self] on in
       guard let self, on else { return }
       self.bringIntoView(question)

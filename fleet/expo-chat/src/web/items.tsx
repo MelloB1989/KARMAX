@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import type { AgentChatProps, Answer, CardItem, MineItem, QuestionItem, WorkItem } from '../types';
-import { Check, Cross, More } from './icons';
+import { Alert, Check, Cross, More } from './icons';
 import { timeText, useLook } from './look';
 import { calm, fly, SPRING } from './motion';
 import { Roll } from './roll';
@@ -24,7 +24,7 @@ export function Mine({ item, calls }: { item: MineItem; calls: Calls }) {
       <div className="kc-bubble" data-bubble={item.id}><span>{item.text}</span></div>
       {below ? (
         <div className="kc-below kc-fact kc-in">
-          {state === 'failed' ? <span className="kc-dot" data-tone="broken" /> : null}
+          {state === 'failed' ? <Alert /> : null}
           <span>{below}</span>
           {state === 'failed' && calls.onRetry ? (
             <button type="button" className="kc-medium" onClick={() => calls.onRetry?.({ id: item.id })}>{words.retry}</button>
@@ -241,7 +241,7 @@ export const CardView = memo(function CardView({ item, calls, fresh }: { item: C
       })}
       {note ? (
         <div className={state !== 'done' ? 'kc-notice kc-in' : open ? 'kc-sent kc-sends' : 'kc-sent'} role="status">
-          {state === 'done' ? <i><b><Check size={14} drawn={open} /></b></i> : state === 'failed' ? <span className="kc-dot" data-tone="broken" /> : null}
+          {state === 'done' ? <i><b><Check size={14} drawn={open} /></b></i> : state === 'failed' ? <Alert /> : null}
           <span>{note}</span>
         </div>
       ) : null}

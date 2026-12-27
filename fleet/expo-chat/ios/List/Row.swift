@@ -80,6 +80,7 @@ class Row: NSObject, UIContextMenuInteractionDelegate {
 
   /// Theme, text size or words are others now: all that was made of them goes.
   final func restyle() {
+    if let height { before = (width, height) }
     height = nil
     drop()
     reset()
@@ -106,6 +107,15 @@ class Row: NSObject, UIContextMenuInteractionDelegate {
     willDrop()
     view?.removeFromSuperview()
     view = nil
+  }
+
+  /// How high it was before a change of the looks: other colours leave every
+  /// height as it is, and then the page does not move by a point.
+  private var before: (width: CGFloat, height: CGFloat)?
+
+  final func guess(_ width: CGFloat) -> CGFloat {
+    if let before, before.width == width { return before.height }
+    return estimate(width)
   }
 
   /// A guess for rows that were never near the screen.
