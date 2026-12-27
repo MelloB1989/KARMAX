@@ -123,7 +123,11 @@ export function createFleet({
       const id = `answer-${session.messages.filter(({ role }) => role === 'assistant').length + 1}`;
       let first = true;
       let n = 0;
-      if (turn.silence) await wait(turn.silence);
+      if (turn.silence) {
+        tellLive(session, 'thinking', { on: true });
+        await wait(turn.silence);
+        tellLive(session, 'thinking', { on: false });
+      }
       // All that was thought of at once, and the whole message a moment later.
       const pieces = turn.burst ? [turn.text.slice(0, turn.burst)] : (turn.text.match(/\S+\s*/g) ?? []);
       for (const piece of pieces) {

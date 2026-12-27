@@ -771,6 +771,7 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
   fun set(presence: Presence) {
     figure.set(style, presence, SIZE)
     rest(presence.state == Presence.State.IDLE)
+    work.think(presence.label.takeIf { presence.state == Presence.State.THINKING })
     speaking = presence.state != Presence.State.IDLE && presence.label != null
     if (speaking) label = presence.label ?: ""
     speak()
@@ -891,10 +892,23 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     invalidate()
   }
 
+  /** Said between two steps, while no tool runs: "Thinks". */
+  private var thinks: String? = null
+
+  fun think(label: String?) {
+    if (label == thinks) return
+    thinks = label
+    val row = row ?: return
+    roll.set(title(row.work), true)
+    describe(row)
+    invalidate()
+  }
+
   private fun title(work: Item.Work): String {
     val seconds = work.seconds
     if (seconds == null) {
-      return (work.steps.lastOrNull { it.state == Step.State.RUNNING } ?: work.steps.lastOrNull())?.label ?: ""
+      return work.steps.lastOrNull { it.state == Step.State.RUNNING }?.label
+        ?: thinks ?: work.steps.lastOrNull()?.label ?: ""
     }
     val n = work.steps.size
     return stage.words.with(

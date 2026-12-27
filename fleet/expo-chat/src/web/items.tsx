@@ -36,12 +36,14 @@ export function Mine({ item, calls }: { item: MineItem; calls: Calls }) {
 }
 
 /** What is being done now, beside the figure: one line that changes. */
-export function Now({ item, label }: { item?: WorkItem; label?: string }) {
-  const step = item && (item.steps.findLast(({ state }) => state === 'running') ?? item.steps[item.steps.length - 1]);
-  const text = step?.label ?? label;
+export function Now({ item, label, thinks }: { item?: WorkItem; label?: string; thinks: boolean }) {
+  const runs = item?.steps.findLast(({ state }) => state === 'running');
+  // Between two tools, or after the last one, it says that it thinks and not what is over.
+  const between = Boolean(item && !runs && thinks && label);
+  const text = runs?.label ?? (between ? label : (item?.steps.at(-1)?.label ?? label));
   return (
     <div className="kc-now">
-      <Roll id={item ? `${item.id} ${item.steps.length}` : (label ?? '')}>{text}</Roll>
+      <Roll id={item ? `${item.id} ${item.steps.length}${between ? ' thinks' : ''}` : (label ?? '')}>{text}</Roll>
       {item ? <Since key={item.id} since={item.since} /> : null}
     </div>
   );

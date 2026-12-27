@@ -41,12 +41,23 @@ final class WorkRow: Row {
       )
     }
     let now = Date().timeIntervalSince1970 - since / 1000
-    let current = steps.last { $0.state == .running } ?? steps.last
-    return (current?.label ?? "", now >= 2 ? WorkRow.time(now, words: words) : "")
+    let current = steps.last { $0.state == .running }?.label ?? thinks ?? steps.last?.label
+    return (current ?? "", now >= 2 ? WorkRow.time(now, words: words) : "")
   }
 
   override var plain: String {
     ([headline.text] + parts.steps.map { [$0.label, $0.detail].compactMap { $0 }.joined(separator: "  ") }).joined(separator: "\n")
+  }
+
+  /// Said between two steps, while no tool runs: "Thinks".
+  private var thinks: String?
+
+  func think(_ label: String?) {
+    guard label != thinks else { return }
+    thinks = label
+    guard runs else { return }
+    let line = headline
+    made?.head.show(line.text, time: line.time, over: false, open: open)
   }
 
   override func changed(from old: Item) {

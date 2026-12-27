@@ -69,7 +69,8 @@ gets the "new below" button.
 "Sending" is said only after 1.2 s.
 
 **The end of the list.** The figure stands there, 26 pt, at the left. While the last item is
-running work, that line (label and elapsed time) stands beside it; otherwise
+running work, that line (label and elapsed time) stands beside it, and between two tools
+`presence.label`, if the state is `thinking`; that goes with the first words. Otherwise
 `presence.label` does, unless it is idle. Work that is over folds to a line of its own.
 Between the last thing and the field there are always 24 pt. When it has been idle for 7 s
 the figure fades away (0.9 s, its place stays), and is back when something happens.
