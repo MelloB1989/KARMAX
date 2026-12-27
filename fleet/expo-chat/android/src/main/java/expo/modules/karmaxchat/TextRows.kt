@@ -681,12 +681,14 @@ class DayRowView(private val stage: Stage) : View(stage.context), RowView {
   }
 }
 
-/** The figure at the end of the conversation, with its one word. */
+/** The figure at the end of the conversation, with its one word, or with what it does now. */
 class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowView {
   private val style = stage.style
   val figure = FigureView(context)
-  private var place = Place(0)
+  private val work = WorkRowView(stage, style.px(SIZE + 12f))
+  private var row = Row.Figure(Place(0), null)
   private var label = ""
+  private var speaking = false
   private var shown = 0f
   private var last = 0L
   private val paint = TextPaint(style.quiet.paint)
@@ -694,43 +696,59 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
   init {
     setWillNotDraw(false)
     clipChildren = false
+    addView(work)
     addView(figure)
   }
 
   override fun bind(row: Row) {
-    place = row.place
+    row as Row.Figure
+    this.row = row
+    work.visibility = if (row.work != null) VISIBLE else GONE
+    if (row.work != null) work.bind(Row.Work(Place(0), row.work))
+    speak()
     requestLayout()
+    invalidate()
   }
-
-  private var speaking = false
 
   fun set(presence: Presence) {
     figure.set(style, presence, SIZE)
     speaking = presence.state != Presence.State.IDLE && presence.label != null
     if (speaking) label = presence.label ?: ""
-    contentDescription = if (speaking) label else null
-    importantForAccessibility =
-      if (speaking) IMPORTANT_FOR_ACCESSIBILITY_YES else IMPORTANT_FOR_ACCESSIBILITY_NO
+    speak()
     invalidate()
+  }
+
+  private fun speak() {
+    val alone = speaking && row.work == null
+    contentDescription = if (alone) label else null
+    importantForAccessibility =
+      if (alone) IMPORTANT_FOR_ACCESSIBILITY_YES else IMPORTANT_FOR_ACCESSIBILITY_NO
   }
 
   private val tall get() = max(style.px(SIZE * 1.7f), style.quiet.lineHeight)
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    val width = MeasureSpec.getSize(widthMeasureSpec)
     figure.measure(0, 0)
-    setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), place.gap + tall)
+    var height = tall
+    if (row.work != null) {
+      work.measure(exactly(width), 0)
+      height = max(height, work.measuredHeight)
+    }
+    setMeasuredDimension(width, row.place.gap + height)
   }
 
   override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
     val x = stage.side(width) + style.px(SIZE / 2) - figure.measuredWidth / 2
-    val y = place.gap + tall / 2 - figure.measuredHeight / 2
+    val y = row.place.gap + tall / 2 - figure.measuredHeight / 2
     figure.layout(x, y, x + figure.measuredWidth, y + figure.measuredHeight)
+    if (row.work != null) work.layout(0, row.place.gap, width, row.place.gap + work.measuredHeight)
   }
 
   override fun onDraw(canvas: Canvas) {
     val now = SystemClock.uptimeMillis()
-    val goal = if (speaking) 1f else 0f
-    if (!motionAllowed()) shown = goal
+    val goal = if (speaking && row.work == null) 1f else 0f
+    if (!motionAllowed() || row.work != null) shown = goal
     val step = if (last == 0L) 0.1f else (now - last) / 200f
     shown = if (shown < goal) minOf(goal, shown + step) else maxOf(goal, shown - step)
     last = if (shown == goal) 0L else now
@@ -738,7 +756,7 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
       paint.color = style.colors.muted.faded(shown)
       canvas.drawText(
         label, stage.side(width) + style.dp(SIZE + 12f),
-        place.gap + tall / 2f + paint.textSize * 0.35f, paint
+        row.place.gap + tall / 2f + paint.textSize * 0.35f, paint
       )
     }
     if (shown != goal) postInvalidateOnAnimation()
@@ -750,7 +768,7 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
 }
 
 /** What it does, in one quiet line; when it is over, how long it took. Opens to the steps. */
-class WorkRowView(private val stage: Stage) : View(stage.context), RowView {
+class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(stage.context), RowView {
   private val style = stage.style
   private var row: Row.Work? = null
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -857,14 +875,14 @@ class WorkRowView(private val stage: Stage) : View(stage.context), RowView {
     if (isAttachedToWindow && row?.work?.seconds == null) clock.postDelayed(second, 1000)
   }
 
-  private val head get() = max(style.px(28f), style.quiet.lineHeight)
+  private val head get() = max(style.px(if (lead > 0) FigureRowView.SIZE * 1.7f else 28f), style.quiet.lineHeight)
   private val rail get() = style.dp(20f)
 
   private fun lay(width: Int) {
     val row = row ?: return
     if (laidFor == width) return
     laidFor = width
-    val room = width - 2 * stage.side(width) - rail.toInt()
+    val room = width - 2 * stage.side(width) - lead - rail.toInt()
     steps = row.work.steps.map { step ->
       GrowingText(style, style.quiet, room, stage.moon).also { it.set(words(step.label.ifEmpty { " " })) }
     }
@@ -891,8 +909,8 @@ class WorkRowView(private val stage: Stage) : View(stage.context), RowView {
   override fun onDraw(canvas: Canvas) {
     val row = row ?: return
     val now = SystemClock.uptimeMillis()
-    val left = stage.side(width).toFloat()
-    val room = width - 2 * left
+    val left = stage.side(width).toFloat() + lead
+    val room = width - left - stage.side(width)
     val baseline = row.place.gap + head / 2f + words.textSize * 0.35f
     var again = false
 
@@ -933,7 +951,7 @@ class WorkRowView(private val stage: Stage) : View(stage.context), RowView {
       val step = if (last == 0L) 0.06f else (now - last) / 240f
       last = now
       opened = if (opened < goal) minOf(goal, opened + step) else maxOf(goal, opened - step)
-      if (!isInLayout) requestLayout() else post(::requestLayout)
+      postOnAnimation(::requestLayout)
       again = true
     }
     if (row.work.steps.isNotEmpty()) {

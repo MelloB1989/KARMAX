@@ -1,0 +1,342 @@
+package expo.modules.karmaxchat
+
+import android.annotation.SuppressLint
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.os.SystemClock
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.TextView
+import androidx.core.view.ViewCompat
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+data class Composer(
+  val placeholder: String,
+  val enabled: Boolean,
+  val canStop: Boolean,
+  val note: String?,
+  val max: Int?,
+  val draft: String?
+)
+
+/** The field and its one button. It grows with the text up to six lines and then scrolls. */
+@SuppressLint("ViewConstructor")
+class ComposerView(private val stage: Stage, private val events: Events) : ViewGroup(stage.context) {
+  interface Events {
+    fun send(text: String)
+    fun stop()
+    fun draft(text: String)
+    fun grown()
+  }
+
+  private val style = stage.style
+  private var state = Composer("", true, false, null, null, null)
+  private val note: TextView = stage.label("", style.fact)
+  private val count: TextView = stage.label("", style.fact)
+  private val button = SendButton()
+  private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+  /** The ground of the field in this view. */
+  val box = RectF()
+
+  val field = EditText(context).apply {
+    dress(style.body)
+    setHintTextColor(style.colors.muted)
+    background = null
+    gravity = android.view.Gravity.CENTER_VERTICAL
+    setPadding(0, 0, 0, 0)
+    minHeight = 0
+    minimumHeight = 0
+    maxLines = LINES
+    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+      InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+    imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+    tint(style)
+  }
+
+  private var shown = 0f
+  private var since = 0L
+  private var from = 0f
+  private var goal = 0
+  private var quiet = false
+
+  private val tell = Runnable { events.draft(field.text.toString()) }
+
+  init {
+    setWillNotDraw(false)
+    clipChildren = false
+    addView(field)
+    addView(button)
+    addView(note)
+    addView(count)
+    field.addTextChangedListener(object : TextWatcher {
+      override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+      override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+      override fun afterTextChanged(s: Editable) {
+        refresh()
+        if (!quiet) {
+          removeCallbacks(tell)
+          postDelayed(tell, 250)
+        }
+      }
+    })
+    // A keyboard at a tablet: Enter sends, Shift+Enter makes a line.
+    field.setOnKeyListener { _, code, event ->
+      if (code == android.view.KeyEvent.KEYCODE_ENTER && !event.isShiftPressed &&
+        event.source and android.view.InputDevice.SOURCE_KEYBOARD == android.view.InputDevice.SOURCE_KEYBOARD &&
+        event.device?.isVirtual == false
+      ) {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN) press()
+        true
+      } else {
+        false
+      }
+    }
+  }
+
+  fun set(next: Composer) {
+    val first = state.placeholder.isEmpty() && field.text.isEmpty()
+    if (first && !next.draft.isNullOrEmpty()) write(next.draft)
+    state = next
+    field.hint = next.placeholder
+    field.visibility = if (next.enabled) VISIBLE else GONE
+    button.visibility = if (next.enabled) VISIBLE else GONE
+    note.text = next.note ?: ""
+    note.visibility = if (next.note != null) VISIBLE else GONE
+    refresh()
+    requestLayout()
+    invalidate()
+  }
+
+  /** Puts text into the field without telling anybody that it was typed. */
+  fun write(text: String) {
+    quiet = true
+    field.setText(text)
+    field.setSelection(field.text.length)
+    quiet = false
+  }
+
+  fun take(from: ComposerView) {
+    write(from.field.text.toString())
+    set(from.state.copy(draft = null))
+    if (from.field.hasFocus()) field.requestFocus()
+  }
+
+  fun focusField() {
+    if (!state.enabled) return
+    field.requestFocus()
+    context.getSystemService(InputMethodManager::class.java)?.showSoftInput(field, 0)
+  }
+
+  private val text get() = field.text.toString().trim()
+
+  private fun refresh() {
+    val length = text.length
+    val max = state.max
+    val near = max != null && length > max * 0.9f
+    count.visibility = if (near && state.enabled) VISIBLE else GONE
+    if (near) {
+      count.text = "$length / $max"
+      count.setTextColor(if (length > max!!) style.colors.broken else style.colors.muted)
+    }
+    button.set(stops = length == 0 && state.canStop, on = if (length == 0) state.canStop else max == null || length <= max)
+    requestLayout()
+  }
+
+  private fun press() {
+    val text = text
+    when {
+      text.isEmpty() && state.canStop -> events.stop()
+      text.isEmpty() || state.max?.let { text.length > it } == true -> Unit
+      else -> events.send(text)
+    }
+  }
+
+  /** Called when the text has been taken over by its bubble. */
+  fun clear() {
+    removeCallbacks(tell)
+    write("")
+    events.draft("")
+  }
+
+  private val inset get() = style.px(6f)
+  private val round get() = style.px(40f)
+
+  override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    val width = MeasureSpec.getSize(widthMeasureSpec)
+    val side = side(width)
+    val inner = width - 2 * side
+    val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+    var top = 0
+    if (note.visibility == VISIBLE) {
+      note.measure(exactly(inner - 2 * style.px(16f)), free)
+      top += note.measuredHeight + style.px(if (state.enabled) 8f else 16f)
+    }
+    if (!state.enabled) {
+      goal = 0
+      shown = 0f
+      return setMeasuredDimension(width, top)
+    }
+    button.measure(exactly(style.target), exactly(style.target))
+    if (count.visibility == VISIBLE) count.measure(free, free)
+    field.measure(exactly(inner - style.px(18f) - round - 2 * inset - style.px(4f)), free)
+    val most = (style.body.lineHeight * (LINES + 0.4f)).toInt()
+    val lines = min(field.measuredHeight, most)
+    val next = max(lines + 2 * style.px(12f), round + 2 * inset)
+    if (goal == 0 || !motionAllowed()) {
+      goal = next
+      shown = next.toFloat()
+    } else if (next != goal) {
+      goal = next
+      from = shown
+      since = SystemClock.uptimeMillis()
+    }
+    if (shown != goal.toFloat()) {
+      val t = ((SystemClock.uptimeMillis() - since) / 180f).coerceIn(0f, 1f)
+      shown = lerp(from, goal.toFloat(), 1 - (1 - t) * (1 - t) * (1 - t))
+      if (t == 1f) shown = goal.toFloat()
+      postOnAnimation {
+        requestLayout()
+        events.grown()
+      }
+    }
+    setMeasuredDimension(width, top + shown.roundToInt())
+  }
+
+  private fun side(width: Int) = max(style.px(12f), stage.side(width) - style.px(8f))
+
+  override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+    val side = side(width)
+    if (note.visibility == VISIBLE) {
+      note.layout(side + style.px(16f), 0, side + style.px(16f) + note.measuredWidth, note.measuredHeight)
+    }
+    if (!state.enabled) return box.setEmpty()
+    box.set(side.toFloat(), height - shown, (width - side).toFloat(), height.toFloat())
+    val x = side + style.px(18f)
+    val room = min(shown.roundToInt() - 2 * style.px(12f) + 1, field.measuredHeight)
+    val y = height - ((shown + room) / 2).roundToInt()
+    field.layout(x, y, x + field.measuredWidth, y + room)
+    val extra = (style.target - round) / 2
+    val right = width - side - inset + extra
+    val bottom = height - inset + extra
+    button.layout(right - style.target, bottom - style.target, right, bottom)
+    if (count.visibility == VISIBLE) {
+      val cx = width - side - inset - round / 2
+      val cy = box.top.toInt() + inset
+      count.layout(cx - count.measuredWidth / 2, cy, cx + count.measuredWidth / 2 + 1, cy + count.measuredHeight)
+      if (cy + count.measuredHeight > button.top + extra) count.offsetTopAndBottom(-count.measuredHeight - 2 * inset)
+    }
+  }
+
+  override fun onDraw(canvas: Canvas) {
+    if (!state.enabled) return
+    val r = style.dp(style.theme.field)
+    paint.color = style.colors.raised
+    canvas.drawRoundRect(box, r, r, paint)
+    if (!style.dark) {
+      // On paper white on almost white needs an edge; at night the depth is enough.
+      line(paint, style.colors.line, style.hairline.toFloat())
+      canvas.drawRoundRect(box, r, r, paint)
+      paint.style = Paint.Style.FILL
+    }
+  }
+
+  override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+    // The whole ground is the field.
+    if (!state.enabled || !box.contains(event.x, event.y)) return false
+    if (event.actionMasked == android.view.MotionEvent.ACTION_UP) focusField()
+    return true
+  }
+
+  /** An arrow to send, a square to stop; one becomes the other. */
+  private inner class SendButton : View(context) {
+    private var stops = false
+    private var on = false
+    private var square = 0f
+    private var light = 0f
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    private val box = RectF()
+
+    init {
+      accessibilityDelegate = AsButton
+      setOnClickListener { press() }
+      stateListAnimator = null
+    }
+
+    fun set(stops: Boolean, on: Boolean) {
+      this.stops = stops
+      this.on = on
+      isEnabled = on
+      contentDescription = stage.words[if (stops) "stop" else "send"]
+      invalidate()
+    }
+
+    override fun setPressed(pressed: Boolean) {
+      super.setPressed(pressed)
+      val s = if (pressed) 0.9f else 1f
+      animate().scaleX(s).scaleY(s).setDuration(120).start()
+    }
+
+    private fun near(now: Float, goal: Float): Float = when {
+      !motionAllowed() || abs(goal - now) < 0.02f -> goal
+      else -> {
+        postInvalidateOnAnimation()
+        now + (goal - now) * 0.28f
+      }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+      square = near(square, if (stops) 1f else 0f)
+      light = near(light, if (on) 1f else 0f)
+      val c = style.colors
+      val x = width / 2f
+      val y = height / 2f
+      val r = round / 2f
+      paint.style = Paint.Style.FILL
+      paint.color = mix(c.surface, c.accent, light)
+      canvas.drawCircle(x, y, r, paint)
+      val ink = mix(c.muted, c.onAccent, light)
+      if (square > 0f) {
+        val s = r * 0.32f * square
+        box.set(x - s, y - s, x + s, y + s)
+        paint.color = ink.faded(square)
+        canvas.drawRoundRect(box, r * 0.1f, r * 0.1f, paint)
+      }
+      if (square < 1f) {
+        val s = r * 0.36f
+        canvas.save()
+        canvas.translate(0f, -r * 0.5f * square)
+        path.rewind()
+        path.moveTo(x, y + s * 1.05f)
+        path.lineTo(x, y - s * 1.05f)
+        path.moveTo(x - s * 0.88f, y - s * 0.17f)
+        path.lineTo(x, y - s * 1.05f)
+        path.lineTo(x + s * 0.88f, y - s * 0.17f)
+        line(paint, ink.faded(1 - square), r * 0.125f)
+        canvas.drawPath(path, paint)
+        paint.style = Paint.Style.FILL
+        canvas.restore()
+      }
+    }
+  }
+
+  init {
+    ViewCompat.setAccessibilityLiveRegion(note, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
+  }
+
+  companion object {
+    private const val LINES = 6
+  }
+}

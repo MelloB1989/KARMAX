@@ -101,7 +101,8 @@ sealed class Row {
     override val item get() = day.id
   }
 
-  data class Figure(override val place: Place) : Row() {
+  /** `work`: what it does now stands beside it, not in a row of its own. */
+  data class Figure(override val place: Place, val work: Item.Work?) : Row() {
     override val key get() = "\u0000figure"
     override val item get() = key
   }
