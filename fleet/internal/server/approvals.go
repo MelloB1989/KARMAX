@@ -90,6 +90,7 @@ func (s approvalSight) item(a ledger.Approval) fleetapi.ApprovalItem {
 	who := s.as(a)
 	out := s.desk.ApprovalView(a, who)
 	if s.member != nil && !who.Vouched && a.State == ledger.Pending {
+		out.MayDecide = false
 		out.WhyNot = "no group of yours may decide on this one"
 	}
 	return out

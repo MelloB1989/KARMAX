@@ -298,3 +298,14 @@ func TestTheOperatorsSideSeesAll(t *testing.T) {
 		}
 	}
 }
+
+func TestOneWhoMayOnlyLookIsNotOfferedTheDecision(t *testing.T) {
+	m := newApprovalRig(t, "groups:\n  lookers:\n    logins: [bob@example.org]\n    allow: [{api: approvals.view}]\n")
+	id := m.call("T-op", `{"to":"x@example.com"}`)
+	if b := m.board(bobIP); len(b.Open) != 1 || b.Open[0].MayDecide || b.Open[0].WhyNot == "" {
+		t.Errorf("the board: %+v", b.Open)
+	}
+	if code, body := m.decide(bobIP, id, true, ""); code != 403 {
+		t.Errorf("decided: %d %s", code, body)
+	}
+}
