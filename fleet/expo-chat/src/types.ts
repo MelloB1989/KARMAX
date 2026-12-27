@@ -254,6 +254,9 @@ export type Words = {
   hideSteps: string;
   /** In the menu of the choices, while an answer runs. */
   nextAnswer: string;
+  /** For a screen reader, before the old and the new text of a card that has no label of its own. */
+  before: string;
+  after: string;
 };
 
 // ---------------------------------------------------------------------------- theme

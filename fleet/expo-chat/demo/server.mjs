@@ -189,6 +189,7 @@ export function createFleet({
     }
 
     const path = url.pathname;
+    if (path === '/v1/whoami') return send(200, { name: 'ada@example.com' });
     if (path === '/v1/chat/profiles') return send(200, { profiles, ids: true });
     if (path === '/v1/chat/sessions') {
       if (request.method === 'GET') {
