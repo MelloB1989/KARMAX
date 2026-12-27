@@ -89,7 +89,7 @@ func TestASessionOfAnotherUserGetsItsOwnHooks(t *testing.T) {
 	}
 	f := readHooks(t, file)
 	keepsGoing(t, f, filepath.Join(dir, "desk-continue.sh"))
-	if len(f.Hooks) != 2 {
+	if len(f.Hooks) != 3 { // and what the line of who writes means
 		t.Errorf("hooks %v: a note the user cannot write", f.Hooks)
 	}
 	if left, _ := filepath.Glob(filepath.Join(state, "*")); len(left) != 0 {

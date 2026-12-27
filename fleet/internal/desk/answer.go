@@ -27,10 +27,10 @@ import (
 var ErrNotAsked = errors.New("this question is not open any more")
 
 const (
-	askTail   = 1 << 20                       // of a transcript's end, where an open question is
-	askText   = fleetapi.ChatAnswerText + 300 // bytes of one's own words, with who says them
-	askSteps  = 200                           // keys for one dialog, at most
-	askLooks  = 40                            // looks at the screen after a key, askEvery apart
+	askTail   = 1 << 20                        // of a transcript's end, where an open question is
+	askText   = fleetapi.ChatAnswerText + 1024 // bytes of one's own words, with who says them
+	askSteps  = 200                            // keys for one dialog, at most
+	askLooks  = 40                             // looks at the screen after a key, askEvery apart
 	askEvery  = 50 * time.Millisecond
 	askAct    = time.Minute
 	askUndo   = 15 * time.Second // to take a failed answer back out of its dialog

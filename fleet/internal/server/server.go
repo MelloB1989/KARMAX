@@ -45,6 +45,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/panics"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // repoPath is a relative path of plain names, none hidden, "..", or one a command takes for a flag.
@@ -1519,6 +1520,8 @@ type Caller struct {
 	Lent []string
 	// Groups are the groups of customize.yaml the caller is in: the chat API's rights.
 	Groups []Grant
+	// Person is who they are to a session they write to.
+	Person who.Person
 	// Named is a request that called fleetd by its own address or name: a web
 	// page led to that address has another.
 	Named bool

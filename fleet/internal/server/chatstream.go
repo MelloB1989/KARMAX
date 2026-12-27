@@ -596,7 +596,7 @@ func lastWords(m fleetapi.ChatMessage) *fleetapi.ChatLast {
 
 // agentMessage is a message of a chat with an agent as the API gives it.
 func agentMessage(x agentchat.Chat, y ledger.ChatMessage) fleetapi.ChatMessage {
-	msg := fleetapi.ChatMessage{ID: strconv.FormatInt(y.ID, 10), Role: y.Role, Text: y.Text, Time: y.At}
+	msg := fleetapi.ChatMessage{ID: strconv.FormatInt(y.ID, 10), Role: y.Role, Text: y.Text, Time: y.At, By: chatBy(y.By)}
 	if x.Waiting(y) {
 		msg.State = fleetapi.ChatWaiting
 	}
