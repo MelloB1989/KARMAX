@@ -88,6 +88,22 @@ const (
 	imageSum = "/opt/fleet/claude.sha256"
 )
 
+// closedTo looks as the chat's user, for what the modes along a path come to
+// only the kernel says: the code and the mirrors are the host's folders.
+const closedTo = `# closed ends the script when a folder of the agent's work can be opened by a chat's user.
+closed() {
+  for p in "${FLEET_CODE:-}" "${FLEET_MIRROR_DIR:-}"; do
+    [ -n "$p" ] || continue
+    c=0
+    timeout -k 1 10 setpriv --reuid "$1" --regid "$1" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
+      env -i PATH="$PATH" sh -c 'cd "$1" || ls "$1"' sh "$p" < /dev/null > /dev/null 2>&1 || c=$?
+    if [ "$c" = 0 ] || [ "$c" -ge 124 ]; then # it can, or it is not known
+      echo "$p can be opened by any user of the container: close it to others (chmod o-rwx)" >&2; exit 44
+    fi
+  done
+}
+`
+
 // guard refuses every read outside the chat's folder, links resolved.
 //
 //go:embed guard.sh
@@ -96,12 +112,13 @@ var guard string
 // Claude Code runs from a copy of root's own, for the agent's user could change
 // the image's between the check and the run. The check is made from within the
 // folder: it and the two above are root's, so nobody else changes what is in them.
-const prepareScript = `set -eu; umask 022
+const prepareScript = closedTo + `set -eu; umask 022
 d="$1/$2"; uid=$3; work="$4"; claude="$5"; sum="$6"; bin="$1/bin"
 if [ -d "$work" ]; then
   chmod o-rwx "$work" || :
   [ -z "$(find "$work" -maxdepth 0 -perm /007 2>&1)" ] || { echo "$work is open to everybody in the container, and cannot be closed" >&2; exit 1; }
 fi
+closed "$uid"
 mkdir -p -m 711 "$1" "$bin"
 cd "${claude%/*}"; name="./${claude##*/}"
 [ -z "$(find . .. ../.. "$name" -maxdepth 0 \( ! -uid "$(id -u)" -o -perm /022 \) 2>&1)" ] ||
@@ -133,15 +150,16 @@ tar -xi --no-same-owner --no-same-permissions -C "$d"
 find "$d/cwd" ! -type f ! -type d -delete
 chmod -R go+rX,go-w "$d/cwd"; chmod 644 "$d/brief.md"; chmod 755 "$d/guard.sh"
 chown "0:$uid" "$d"; chmod 710 "$d"
-: > "$d/turns/ready"
+echo "$uid" > "$d/turns/ready"
 `
 
 // The turn's own process holds its lock: one that is free without an exit
 // code is a turn that died, with the container or by itself. The login comes
 // from the container's environment, which only root and the agent's user read.
-const startScript = `set -eu; umask 077
+const startScript = closedTo + `set -eu; umask 077
 d="$1/$2"; uid=$3; t="$4"; new="$5"; prev="$6"; model="$7"; tools="$8"; secs="$9"; size="${10}"; want="${11}"; claude="$1/bin/claude"
-[ -e "$d/turns/ready" ] && [ -x "$claude" ] && [ "$(cat "$d/profile.sum" 2>/dev/null)" = "$want" ] || exit 43
+[ "$(cat "$d/turns/ready" 2>/dev/null)" = "$uid" ] && [ -x "$claude" ] && [ "$(cat "$d/profile.sum" 2>/dev/null)" = "$want" ] || exit 43
+closed "$uid"
 cd "$d/turns"
 part="$t.in.part.$$"
 cat > "$part"
@@ -162,6 +180,7 @@ D="$d" T="$t" U="$uid" S="$secs" C="$claude" setsid sh -c '
   cd "$D/cwd"
   printf %s "${CLAUDE_CODE_OAUTH_TOKEN:-}" | {
     exec 3<&0
+    echo 800 > /proc/self/oom_score_adj || : # when memory ends, it goes before the work of the agent
     timeout -k 10 "$S" setpriv --reuid "$U" --regid "$U" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
       env -i PATH="$PATH" HOME="$D/home" CLAUDE_CONFIG_DIR="$D/home/.claude" LANG=C.UTF-8 DISABLE_AUTOUPDATER=1 \
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_MAX_RETRIES=1 CLAUDE_CODE_DISABLE_FILE_MENTIONS=1 CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3 \
@@ -210,8 +229,10 @@ exit 0
 const endScript = `d="$1/$2"
 uid=$(stat -c %u "$d/home" 2>/dev/null) || uid=0
 if [ "$uid" -gt "$3" ]; then
-  pkill -KILL -U "$uid" 2>/dev/null
-  find /tmp /var/tmp /dev/shm -maxdepth 1 -uid "$uid" -exec rm -rf {} + 2>/dev/null
+  for u in "$uid" "$((uid + 1000000000))"; do # the chat's, and its commands' (commandScript)
+    pkill -KILL -U "$u" 2>/dev/null
+    find /tmp /var/tmp /dev/shm -maxdepth 1 -uid "$u" -exec rm -rf {} + 2>/dev/null
+  done
 fi
 rm -rf "$d"
 `
@@ -227,6 +248,9 @@ func (h Container) argv(script string, args ...string) []string {
 
 func (h Container) Prepare(ctx context.Context, chat string, uid int, files io.Reader) error {
 	out, err := h.sh(ctx, files, prepareScript, chat, strconv.Itoa(uid), cmp.Or(h.Work, workDir), cmp.Or(h.Claude, imageClaude), cmp.Or(h.Sum, imageSum))
+	if open := unclosed(err); open != nil {
+		return open
+	}
 	if top, ok := strings.CutPrefix(string(out), "taken "); ok && err == nil {
 		n, err := strconv.Atoi(strings.TrimSpace(top))
 		if err != nil {
@@ -240,6 +264,9 @@ func (h Container) Prepare(ctx context.Context, chat string, uid int, files io.R
 func (h Container) Start(ctx context.Context, t Turn) error {
 	_, err := h.sh(ctx, strings.NewReader(t.Prompt), startScript, t.Chat, strconv.Itoa(t.UID), t.ID, t.Session, t.Prev, t.Model,
 		strings.Join(t.Tools, ","), turnSeconds, strconv.Itoa(len(t.Prompt)), t.Files)
+	if open := unclosed(err); open != nil {
+		return open
+	}
 	if e := (interface{ ExitCode() int })(nil); errors.As(err, &e) && e.ExitCode() == 43 {
 		return ErrUnready
 	}

@@ -72,6 +72,11 @@ func explainRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 					out.Notes = append(out.Notes, "profile "+name+": "+s)
 				}
 			}
+			if o, err := opsAs[AgentChatOps](ops); err == nil && o.AgentChats() != nil {
+				for a, why := range o.AgentChats().Unfit() {
+					out.Notes = append(out.Notes, "no chat runs on "+a+" now: "+why)
+				}
+			}
 		}
 		for _, a := range allow.Table {
 			if !have[a.Name] && (api == "" || a.Name == api) {

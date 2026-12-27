@@ -94,7 +94,7 @@ func TestWhatACommandTakes(t *testing.T) {
 		}
 	}
 	for _, bad := range [][]string{nil, {""}, {"x"}, {"xrepos/acme/web"}, {"repos/acme/web", "-X"}, {"repos/acme/a b"}, {"repos/acme/a\nb"}, {"repos/acme/\u00a0x"},
-		{"repos/acme/../../user"}, {"repos/acme/%2e%2E/user"}, {"repos/acme/.%2e%2fuser"}, {"repos/acme/" + strings.Repeat("x", maxArg)}} {
+		{"repos/acme/../../user"}, {"repos/acme/%2e%2E/user"}, {"repos/acme/.%2e%2fuser"}, {"repos/acme/web%2f..%2f..%2fuser"}, {"repos/acme/web%5C%2e%2e%5cx"}, {"repos/acme/%252e%252e/x"}, {"repos/acme/..;/x"}, {"repos/acme/" + strings.Repeat("x", maxArg)}} {
 		if c.Takes(bad) == nil {
 			t.Errorf("%q is taken", bad)
 		}
@@ -104,5 +104,15 @@ func TestWhatACommandTakes(t *testing.T) {
 	}
 	if (Command{Args: "a|b"}).Takes([]string{"axx"}) == nil {
 		t.Error("an alternative is not the whole")
+	}
+}
+
+func TestAWidePatternIsFound(t *testing.T) {
+	for p, want := range map[string]bool{".*": true, "[a-z/.:]+": true, "https?://[a-z.]+/.*": true, ".+[a-z]": true, "(https://.+|repos/.+)": true, "[^?]+": true, "[^ ]*[a-z]": true,
+		"repos/acme/[^ ]+": false, "repos/acme/web/(issues|pulls)(/[0-9]+)?": false, "https://api.example.com/.*": false} {
+		c, err := Parse("customize.yaml", []byte(strings.Replace(pooled, "repos/acme/[a-z/]+", p, 1)))
+		if err != nil || (len(c.Warnings()) == 1) != want {
+			t.Errorf("%s: %v %q", p, err, c.Warnings())
+		}
 	}
 }

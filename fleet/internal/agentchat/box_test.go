@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"regexp"
@@ -288,6 +289,22 @@ func TestInABoxARepoOrBriefReadsNothingOutside(t *testing.T) {
 }
 
 // The guard alone, with /work open again after the chat's files were laid out.
+// messagesOf are the messages of the requests that were sent, without the system part, which has the brief.
+func messagesOf(sent string) string {
+	var out strings.Builder
+	for d := json.NewDecoder(strings.NewReader(sent)); ; {
+		var r struct {
+			Q struct {
+				Messages json.RawMessage `json:"messages"`
+			} `json:"q"`
+		}
+		if d.Decode(&r) != nil {
+			return out.String()
+		}
+		out.Write(r.Q.Messages)
+	}
+}
+
 func TestInABoxTrailingSpace(t *testing.T) {
 	b := newRealBox(t)
 	t.Cleanup(func() { b.root("chmod 700 /work") })
@@ -296,8 +313,7 @@ func TestInABoxTrailingSpace(t *testing.T) {
 		x := b.chat("agent-boxtr", 200350+i)
 		b.root("chmod 755 /work /var/lib/fleet-chat/agent-boxtr")
 		_, sent := b.run(x)
-		at := strings.LastIndex(sent, `"tool_result"`)
-		if res := sent[max(0, at-20):]; strings.Contains(res, "MARK-") || strings.Contains(res, "Answer kindly") {
+		if res := messagesOf(sent); strings.Contains(res, "MARK-") || strings.Contains(res, "Answer kindly") {
 			t.Errorf("%q: read outside: %.350q", p, res)
 		}
 	}
@@ -355,5 +371,49 @@ func TestInABoxASessionMoves(t *testing.T) {
 	y.ID, y.Prev, y.Prompt = "2-1", x.Session, "go on"
 	if s, sent := b.run(y); s.Err != "" || !strings.Contains(sent, "the-code") {
 		t.Errorf("%+v, the model was not sent what the tool gave", s)
+	}
+}
+
+// A folder of the host's that others can open: no chat runs beside it.
+func TestInABoxAnOpenFolderIsNoPlaceForAChat(t *testing.T) {
+	b := newRealBox(t)
+	b.root("rm -rf /srv/boxcode; mkdir -m 755 /srv/boxcode")
+	b.t.Cleanup(func() { b.root("rm -rf /srv/boxcode") })
+	try := func(want bool) {
+		t.Helper()
+		_, err := exec.Command("docker", "exec", "-u", "0", "-e", "FLEET_CODE=/srv/boxcode", "-e", "FLEET_MIRROR_DIR=/srv/none", b.name, "/bin/sh", "-c",
+			"PATH="+rootPath+"\n"+closedTo+`closed "$1"`, "sh", "200185").Output()
+		if e := (*exec.ExitError)(nil); (errors.As(err, &e) && e.ExitCode() == 44) != want {
+			t.Errorf("open %v: %v", want, err)
+		}
+	}
+	try(true)
+	b.root("chmod 711 /srv/boxcode")
+	try(true)
+	b.root("chmod 750 /srv/boxcode")
+	try(false)
+}
+
+// What a command leaves behind goes with it, and with the chat.
+func TestInABoxNothingOfACommandStays(t *testing.T) {
+	b := newRealBox(t)
+	x := b.chat("agent-boxleft", 200186)
+	b.root(`d=/var/lib/fleet-chat/agent-boxleft/turns; (flock 9; sleep 30) 9> "$d/1-1.lock" > /dev/null 2>&1 &`)
+	left := func() string {
+		return b.root(`ps axww -o uid,args | awk '$1==1000200186'; find /tmp /var/tmp /dev/shm -uid 1000200186 2>/dev/null; true`)
+	}
+	env := map[string][]byte{"LENT": []byte(secret)}
+	if out, err := b.h.Command(t.Context(), x.Chat, x.ID, env, []string{"sh", "-c", `setsid sleep 50 > /dev/null 2>&1 & echo $LENT > /tmp/box-kept; echo $LENT > /var/tmp/box-kept`}); err != nil || out.Code != "0" {
+		t.Fatalf("%+v %v", out, err)
+	}
+	if l := left(); l != "" {
+		t.Errorf("after the command: %s", l)
+	}
+	b.root("touch /tmp/box-late; chown 1000200186:1000200186 /tmp/box-late")
+	if err := b.h.End(t.Context(), x.Chat); err != nil {
+		t.Error(err)
+	}
+	if l := left(); l != "" {
+		t.Errorf("after the chat: %s", l)
 	}
 }

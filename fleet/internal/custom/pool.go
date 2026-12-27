@@ -38,7 +38,7 @@ var (
 	plainProgram = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 	plainSecret  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 	plainEnv     = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
-	upwards      = regexp.MustCompile(`(?i)(^|[/\\=])(\.|%2e){2}($|[/\\?#]|%2f|%5c)`)
+	upwards      = regexp.MustCompile(`(?i)(^|[/\\=]|%(25)*(2f|5c))(\.|%(25)*2e){2}($|[/\\?#;]|%(25)*(2f|5c))`)
 )
 
 func isPattern(agent string) bool { return strings.ContainsAny(agent, `*?[\`) }
@@ -178,10 +178,15 @@ func (c Config) checkPool(p Profile, at string, bad func(key, format string, a .
 	}
 }
 
+// anywhere are addresses that no args should take, spelt so that a pattern
+// which leaves out a query, a digit, a capital or a path is found as well.
+var anywhere = []string{"https://any.example.net/zq?x=1", "https://any.example.net/zq", "https://any.example.net", "http://any.example.net/zq",
+	"https://example.net/", "//any.example.net/zq", "https://user@any.example.net/zq", "https://any.example.net/repos/acme/web/issues/1"}
+
 // wide are the commands of a profile whose args let anything through.
 func (p Profile) wide() (out []string) {
 	for _, name := range slices.Sorted(maps.Keys(p.Commands)) {
-		if p.Commands[name].Takes([]string{"https://any.example.net/zq?x=1"}) == nil {
+		if slices.ContainsFunc(anywhere, func(a string) bool { return p.Commands[name].Takes([]string{a}) == nil }) {
 			out = append(out, name)
 		}
 	}

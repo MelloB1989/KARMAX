@@ -84,7 +84,7 @@ func Main() {
 		if err := exthost.Check(c); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
 		}
-		for _, w := range c.Warnings() {
+		for _, w := range append(c.Warnings(), daemon.OpenToChats(cfg, c)...) {
 			fmt.Printf("%s: warning: %s\n", customFile(*cfgPath), w)
 		}
 		fmt.Printf("%s: ok\n", *cfgPath)
@@ -340,7 +340,7 @@ func run(cfgPath string, once bool) error {
 					}()
 				}
 			}}
-		chats := &agentchat.Manager{Dir: filepath.Dir(cfgPath), Config: groups.Config, Turns: groups.ChatTurns, May: func(c agentchat.Chat) bool {
+		chats := &agentchat.Manager{Dir: filepath.Dir(cfgPath), Config: groups.Config, Turns: groups.ChatTurns, Wake: groups.ChatWake, May: func(c agentchat.Chat) bool {
 			return groups.MayChat(c, func(device string) bool {
 				l, err := f.AccessList()
 				return err == nil && slices.ContainsFunc(l.Devices, func(d fleetapi.Device) bool {

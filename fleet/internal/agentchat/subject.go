@@ -76,6 +76,17 @@ func (m *Manager) say(c *Chat, text string, filed *ledger.ChatAsk, now time.Time
 	if err := m.spent(*c, now); err != nil {
 		return err
 	}
+	if c.Sleeps() && m.Wake != nil {
+		var open []Chat
+		for _, x := range m.chats {
+			if x.Ended.IsZero() && !x.Sleeps() && strings.EqualFold(x.Owner, c.Owner) {
+				open = append(open, *x)
+			}
+		}
+		if err := m.Wake(*c, open); err != nil {
+			return ErrTooMany{err}
+		}
+	}
 	ms, err := m.DB.ChatMessages(c.ID, c.Answered, 10*MaxPending)
 	if err != nil {
 		return err

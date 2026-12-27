@@ -457,3 +457,27 @@ func (g *Groups) ChatTurns(x agentchat.Chat) (out []agentchat.Turns) {
 	}
 	return out
 }
+
+// ChatWake says whether a sleeping chat may be open again: as many of its
+// owner's may be at once as an entry that gives them its profile has room for.
+func (g *Groups) ChatWake(x agentchat.Chat, open []agentchat.Chat) error {
+	if x.Admin && len(open) < fleetapi.ChatMaxOpen {
+		return nil
+	}
+	rules := g.chatRules(x)
+	for _, r := range rules {
+		n := 0
+		for _, o := range open {
+			if allow.Has(r.Profiles, o.Profile) {
+				n++
+			}
+		}
+		if n < r.MaxOpen() {
+			return nil
+		}
+	}
+	if len(rules) == 0 && !x.Admin { // whether the owner has a right at all is MayChat's to say
+		return nil
+	}
+	return fmt.Errorf("%s has %d chats open, the most there may be: end one, or wait until one sleeps", x.Owner, len(open))
+}

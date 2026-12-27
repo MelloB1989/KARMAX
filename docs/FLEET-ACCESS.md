@@ -201,13 +201,22 @@ profiles:
 the most room: fewest chats, no busy slot, then quota, as `fleetctl pick` counts it. One that is held back or down is passed over. When an
 account runs out in the middle, the same message goes to another agent and the person sees no error. After each answer fleetd takes Claude
 Code's own session file (at most 32 MB, `chat-sessions/` in its state folder, 0600) and gives it to the agent of the next one. Without that
-file the chat goes on from the text of what was said. It goes when the chat ends. A profile with neither key is as before: `idle` ends its chats.
+file the chat goes on from the text of what was said. It goes when the chat ends. Of one login 512 MB are kept: beyond it the chats longest
+without a word lose theirs. A sleeping chat that is written to counts as `open` again, and is refused (429) where there is no room. A profile with neither key is as before: `idle` ends its chats.
 
 **Commands.** The model only asks. fleetd checks the arguments and runs the program in the container as a third user, which the chat's user
 cannot look into, for at most 60 seconds and 64 KB of output. An argument has no space, is no option and has no `..`. The secret is opened
 when a turn first needs it, is in that program's environment alone, and is forgotten with the turn; each opening is in `fleetctl secret`'s
 audit as `chat:<profile>`. What the program prints is cleaned of it, also as base64, hex or in an address, and an answer or session with it in is kept back.
+**A command must be safe to repeat.** When fleetd restarts in the middle of one, or an answer is lost, the model is told that it may have run,
+and may ask again.
 Whoever chats can have the model send anything `args` lets through: name hosts and paths, never `.*`. Lend a token that can only read.
+
+**Which agents.** The chat's user is one more user of the agent's container. `/work` is closed to it. The code (`code` in fleet.yaml, where it is
+not in the agent's closed home) and the mirrors (`mirror_dir`) are the host's folders: before each turn root tries, as that user, whether they can
+be opened, and if so no chat runs on that agent; fleetd's log and `access explain` say which folder, and `fleetd -check` warns of agents
+that have one. Close it to others (`chmod o-rwx`) or name other agents. Sandboxes have neither. `/tmp` is not closed: what the agent's own
+work leaves there with modes that let others read is kept from the chat by the hook alone, and with `Bash` in `tools` by nothing.
 
 `fleetd -check` checks all of this but whether the secret exists; `fleetctl access explain <login>` says it in words.
 
