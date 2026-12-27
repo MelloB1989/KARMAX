@@ -28,6 +28,7 @@ import (
 
 const (
 	setSteps   = 60 // keys for one switch, at most
+	setMoved   = 3  // times in a row that the dialog may change right before a key
 	setAct     = time.Minute
 	setMenu    = 10 * time.Second // for the dialog to open, and for its outcome
 	modelsFor  = time.Hour        // how long what Claude Code said of its models holds
@@ -404,6 +405,7 @@ func (m *Manager) clearCommand(ctx context.Context, name string) {
 // useMenu presses the keys of the dialog until Claude Code says what it set.
 func (m *Manager) useMenu(ctx context.Context, name string, d *menu) error {
 	deadline := time.Now().Add(setMenu)
+	odd, looks, moved := "", 0, 0
 	for steps := 0; steps < setSteps; {
 		screen, err := m.screen(ctx, name)
 		if err != nil {
@@ -415,9 +417,19 @@ func (m *Manager) useMenu(ctx context.Context, name string, d *menu) error {
 			}
 		}
 		from := fromMenu(screen)
+		was := d.sent
 		k, err := d.next(from)
-		if err != nil {
-			return err
+		if err != nil { // it may be half drawn: only a screen that stays so is one fleetd does not know
+			if from != odd {
+				odd, looks = from, 0
+			}
+			if looks++; looks > askLooks || !time.Now().Before(deadline) {
+				return err
+			}
+			if err := pause(ctx, askEvery); err != nil {
+				return err
+			}
+			continue
 		}
 		if k.key == "" { // not drawn yet
 			if d.sent && !time.Now().Before(deadline) {
@@ -432,8 +444,14 @@ func (m *Manager) useMenu(ctx context.Context, name string, d *menu) error {
 			continue
 		}
 		if err := m.askPress(ctx, name, from, k); err != nil {
-			return err
+			// Not pressed: it was drawn anew in between, or somebody else is at it.
+			if moved++; moved > setMoved || !errors.Is(err, ErrNotTaking) {
+				return err
+			}
+			d.sent = was
+			continue
 		}
+		moved = 0
 		steps, deadline = steps+1, time.Now().Add(setMenu)
 		if err := m.menuMoved(ctx, name, from); err != nil {
 			return err
@@ -443,7 +461,7 @@ func (m *Manager) useMenu(ctx context.Context, name string, d *menu) error {
 }
 
 func (m *Manager) menuMoved(ctx context.Context, name, from string) error {
-	for range askLooks {
+	for deadline := time.Now().Add(setMenu); time.Now().Before(deadline); {
 		if err := pause(ctx, askEvery); err != nil {
 			return err
 		}
@@ -629,7 +647,7 @@ func (d *menu) next(from string) (askKey, error) {
 
 // outcome is what Claude Code says it set, in its last word on the screen; done once it has.
 func (d *menu) outcome(screen string) (done bool, err error) {
-	if fromMenu(screen) != "" {
+	if _, box := commandBox(screen); fromMenu(screen) != "" || box == "" { // without the box, it is not drawn to its end
 		return false, nil
 	}
 	above := aboveBox(screen)
