@@ -2,6 +2,15 @@ export * from './chat';
 export { hostOf, isTailnetHost, readAddress, type AddressResult } from './address';
 export { askFleet, NoAnswer, type AskOptions, type NoAnswerKind } from './client';
 export { plainWords } from './plain';
+export { around, hasWords, markWords, wordsOf } from './find-words';
+export {
+  filtersOf,
+  sessionItems,
+  type FilterCount,
+  type SessionFilter,
+  type SessionGroup,
+  type SessionItem,
+} from './session-groups';
 export { boardSchema, highestUse, quotaSchema, type Agent, type Quota } from './board';
 export {
   deskOf,
@@ -16,5 +25,7 @@ export {
 export * from './github';
 export { FleetThemeProvider, useFleetTheme, type FleetTheme } from './theme';
 export { AgentList, type AgentWords } from './parts/agent-list';
-export { SessionList, type SessionWords } from './parts/session-list';
+export { FilterRow } from './parts/filter-row';
+export { GroupHead } from './parts/group-head';
+export { SessionList, SessionRow, type SessionWords } from './parts/session-list';
 export { SlideToConfirm, type SlideLook } from './parts/slide-to-confirm';

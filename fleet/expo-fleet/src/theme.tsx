@@ -4,7 +4,12 @@ import { createContext, use, type ReactNode } from 'react';
 export type FleetTheme = {
   text: string;
   secondary: string;
+  /** The page itself: a heading that stays in view covers what scrolls under it. */
+  canvas: string;
   surface: string;
+  /** The filter that is on, and the letters on it. */
+  chosen: string;
+  onChosen: string;
   pressed: string;
   waits: string;
   broken: string;

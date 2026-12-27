@@ -1,6 +1,8 @@
+import type { ReactNode } from 'react';
 import { Pressable, Text } from 'react-native';
 import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
 import { useFleetTheme } from '../theme';
+import { around, hasWords } from '../find-words';
 import { plainWords } from '../plain';
 import type { Session } from '../sessions';
 import { Line } from './line';
@@ -16,59 +18,80 @@ export type SessionWords = {
   end?: string;
 };
 
-export function SessionList({
-  sessions,
-  words,
-  note,
-  onOpen,
-  onEnd,
-}: {
-  sessions: readonly Session[];
+type RowProps = {
   words: SessionWords;
-  /** A small line under each, such as its model. */
+  /** A small line under it, such as its model. */
   note?: (session: Session) => string | undefined;
   onOpen: (session: Session) => void;
   /** Asked for by a swipe, and only where the fleet lets this person end it. */
   onEnd?: (session: Session) => void;
+};
+
+export function SessionList({ sessions, ...rest }: RowProps & { sessions: readonly Session[] }) {
+  return sessions.map((session) => <SessionRow key={session.id} session={session} {...rest} />);
+}
+
+export function SessionRow({
+  session,
+  words,
+  note,
+  onOpen,
+  onEnd,
+  search,
+  still,
+}: RowProps & {
+  session: Session;
+  /** What was searched for: the row then shows the place where it was found. */
+  search?: { words: readonly string[]; mark: (text: string) => ReactNode };
+  /** For a virtualized list, see `Line`. */
+  still?: boolean;
 }) {
-  return sessions.map((session) => {
-    const at = session.last?.time;
-    const mayEnd = onEnd && words.end && session.can.includes('end');
-    const act = mayEnd ? { label: words.end ?? '', run: () => onEnd(session) } : undefined;
-    const line = (
-      <Line
-        key={session.id}
-        name={session.title || session.project || session.id}
-        about={session.question ? words.asks : plainWords(session.last?.text ?? '') || words.silent}
-        note={note?.(session)}
-        fact={at ? words.ago(at) : undefined}
-        dot={session.question ? 'waits' : undefined}
-        loud
-        onPress={() => onOpen(session)}
-        act={act}
-        testID={`session-${session.id}`}
-      />
-    );
-    if (!act) return line;
-    return (
-      <ReanimatedSwipeable
-        key={session.id}
-        friction={1.5}
-        overshootFriction={8}
-        renderRightActions={(_progress, _drag, swipe) => (
-          <EndButton
-            label={act.label}
-            onPress={() => {
-              swipe.close();
-              act.run();
-            }}
-          />
-        )}
-      >
-        {line}
-      </ReanimatedSwipeable>
-    );
-  });
+  const at = session.last?.time;
+  const mayEnd = onEnd && words.end && session.can.includes('end');
+  const act = mayEnd ? { label: words.end ?? '', run: () => onEnd(session) } : undefined;
+  const said = plainWords(session.last?.text ?? '');
+  const found = search?.words.some((word) => hasWords([said], [word]));
+  const line = (
+    <Line
+      name={session.title || session.project || session.id}
+      about={
+        found
+          ? around(said, search?.words ?? [])
+          : session.question
+            ? words.asks
+            : said || words.silent
+      }
+      note={note?.(session)}
+      fact={at ? words.ago(at) : undefined}
+      dot={session.question ? 'waits' : undefined}
+      loud={!found}
+      onPress={() => onOpen(session)}
+      act={act}
+      mark={search?.mark}
+      still={still}
+      testID={`session-${session.id}`}
+    />
+  );
+  if (!act) return line;
+  return (
+    <ReanimatedSwipeable
+      // A row that is used again for another session begins closed.
+      key={session.id}
+      friction={1.5}
+      overshootFriction={8}
+      renderRightActions={(_progress, _drag, swipe) => (
+        <EndButton
+          label={act.label}
+          onPress={() => {
+            swipe.close();
+            act.run();
+          }}
+        />
+      )}
+    >
+      {line}
+    </ReanimatedSwipeable>
+  );
 }
 
 function EndButton({ label, onPress }: { label: string; onPress: () => void }) {
