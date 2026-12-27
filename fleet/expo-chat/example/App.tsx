@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useBundledFonts } from './fonts';
 import { Linking, StyleSheet, useColorScheme, View } from 'react-native';
 import {
   AgentChat,
@@ -7,6 +8,7 @@ import {
   type Item,
   type LinkResolver,
   type Presence,
+  type ThemeInput,
 } from '@karmax/expo-chat';
 import { ANSWER, asked, card, long, opening, question, steps } from './script';
 
@@ -15,6 +17,7 @@ import { ANSWER, asked, card, long, opening, question, steps } from './script';
  * shows one state instead: empty, long, away.
  */
 export default function App() {
+  const ready = useBundledFonts();
   const chat = useRef<AgentChatRef>(null);
   const [scene, setScene] = useState<string>();
   const [items, setItems] = useState<Item[]>([]);
@@ -102,12 +105,14 @@ export default function App() {
     };
   }, [answer, put, scene]);
 
+  if (!ready || !scene) return null;
   return (
     <View style={[styles.all, { backgroundColor: (dark ? defaultTheme.dark : defaultTheme.light).background }]}>
       <AgentChat
         ref={chat}
         items={items}
-        presence={{ state, figure: 'moon', progress: 0.62, label: state === 'thinking' ? 'Thinking' : undefined }}
+        theme={THEME}
+        presence={{ state, figure: 'moon', progress: 0.62, ...(state === 'thinking' ? { label: 'Thinking' } : {}) }}
         greeting="What about the import?"
         starters={[
           { text: 'Why does it wait?' },
@@ -134,6 +139,17 @@ export default function App() {
     </View>
   );
 }
+
+const THEME: ThemeInput = {
+  font: {
+    regular: 'Geist-Regular',
+    medium: 'Geist-Medium',
+    semibold: 'Geist-SemiBold',
+    italic: 'Geist-Italic',
+    display: 'Geist-Medium',
+    mono: 'GeistMono-Regular',
+  },
+};
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
