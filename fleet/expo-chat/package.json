@@ -1,0 +1,44 @@
+{
+  "name": "@karmax/expo-chat",
+  "version": "0.1.0",
+  "description": "A native chat for agents: streamed answers, work, questions and proposals",
+  "license": "MIT",
+  "author": "KARMAX contributors",
+  "homepage": "https://github.com/MelloB1989/KARMAX/tree/main/fleet/expo-chat",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MelloB1989/KARMAX.git",
+    "directory": "fleet/expo-chat"
+  },
+  "main": "build/index.js",
+  "types": "build/index.d.ts",
+  "files": [
+    "build",
+    "ios",
+    "android/build.gradle",
+    "android/src/main",
+    "expo-module.config.json"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/*.test.ts",
+    "build": "rm -rf build && tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "peerDependencies": {
+    "expo": "*",
+    "react": "*",
+    "react-native": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "~19.2.0",
+    "expo": "~57.0.23",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "react-native": "0.86.3",
+    "react-native-web": "~0.21.0",
+    "tsx": "^4.20.0",
+    "typescript": "~6.0.3"
+  }
+}
