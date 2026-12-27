@@ -255,14 +255,18 @@ profiles:
   ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md#say-who-may-read-a-repo)), for the profiles without `more_repos` as well, and where the entry has
   `repos` both must say yes. Admins may read all, but where an extension says it they are asked about like everybody.
 - `repo_rights` holds as fleetd started with it, for extensions start only then: after a change, restart fleetd (`-check` says so). An
-  extension that does not run then stops the chats, which say why, and costs them nothing they have.
+  extension that is still starting, failed to start or is not switched on stops the chats: each says why, and goes on with everything it had
+  once the extension runs. One that failed to start is tried again when fleetd is restarted.
 - A repo that somebody may not read is not laid out for them, not in the list and not in the brief, and `open_repo` answers as for a name that
   does not exist. fleetd's log has the reason. No answer from the extension is a no.
 - The right is asked for before each answer and whenever a repo is opened. One that is lost while an answer is being written takes effect before
   the next: all files of the chat go and are laid out without that repo, and Claude Code's session, which has the text it read, is dropped.
   The chat goes on from the messages, which stay as they are, even where they quote the repo.
+- fleetd does not know what a chat from before this version has read. So, where rights are asked for, each such chat may lose its
+  session once, at its first answer after the upgrade, and goes on from its messages.
 - With `sessions: all` somebody may write in another person's chat. An answer then reads only what the owner **and** everybody who wrote one of
-  the messages it answers may read. **Who reads along sees what earlier answers quote, also from repos that they may not read themselves**: give
+  the messages it answers may read. So a colleague who may read less than the owner, and writes in the chat, makes it drop its files and its
+  session as above. **Who reads along sees what earlier answers quote, also from repos that they may not read themselves**: give
   `sessions: all` only to those who may see all of a profile's repos.
 - **A repo that is not in the code folder** is fetched when it is first asked for, if its name is written out and `fleet.yaml` has `chat_fetch`.
   The model is told to ask again in a minute when that takes longer than 25 seconds. It is a shallow clone in `chat-repos/` of fleetd's state

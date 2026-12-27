@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/ext"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
+	"github.com/MelloB1989/karmax/fleet/internal/exthost"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
@@ -25,11 +27,14 @@ type RepoRights struct {
 	Groups *Groups
 	// Ask is exthost.Hosts.MayRead.
 	Ask func(ctx context.Context, extension string, who ext.Person, repos []string) (map[string]bool, error)
-	Log func(format string, a ...any)
+	// Runs is exthost.Hosts.Runs: nil once the extension has started.
+	Runs func(extension string) error
+	Log  func(format string, a ...any)
 
-	by   string // the extension that is asked, as fleetd started with it
-	hold string // why no chat takes a turn
-	told string // mu: the repo_rights that waits for a restart
+	by     string // the extension that is asked, as fleetd started with it
+	broken bool   // fleetd started with a file that could not be read
+	told   string // mu: the repo_rights that waits for a restart
+	held   string // mu: the hold that was logged last
 
 	clock func() time.Time // time.Now but in tests
 	mu    sync.Mutex
@@ -38,30 +43,38 @@ type RepoRights struct {
 
 // Started has the rights be asked for as the file said when fleetd started:
 // extensions start only then, so a repo_rights that came later would be a no to
-// everything. on says that the extension runs; good that the file could be read.
-// A right that cannot be asked for at all stops the chats: a no would cost them
-// what they have. It is called once, before the chats run.
-func (r *RepoRights) Started(by string, on, good bool) {
+// everything. good says that the file could be read. It is called once, before
+// the chats run.
+func (r *RepoRights) Started(by string, good bool) {
 	if !good {
 		by = "" // what a broken file says is nothing
 	}
-	switch r.by = by; {
-	case good && by != "" && !on:
-		r.hold = "who may read which repo cannot be asked: the extension that repo_rights names does not run"
-	case !good:
-		r.hold = "who may read which repo cannot be asked until fleetd is restarted: it started with a broken customize.yaml"
-	}
-	if r.hold != "" {
-		r.Log("chats: %s", r.hold)
-	}
+	r.by, r.broken = by, !good
 }
 
-// Hold is agentchat.Manager's: why chats wait, "" when they do not.
+// Hold is agentchat.Manager's: why chats wait, "" when they do not. A right that
+// cannot be asked for at all stops them, for a no would cost them what they
+// have. It is asked before each turn: an extension starts behind fleetd, and may
+// fail long after fleetd is up.
 func (r *RepoRights) Hold() string {
-	if r.by == "" && r.Groups.Config().RepoRights == "" { // nobody is to be asked
-		return ""
+	why := ""
+	switch {
+	case r.by != "":
+		if err := r.Runs(r.by); errors.Is(err, exthost.ErrStarting) {
+			why = "who may read which repo cannot be asked yet: the extension that repo_rights names is starting"
+		} else if err != nil {
+			why = "who may read which repo cannot be asked: the extension that repo_rights names does not run"
+		}
+	case r.broken && r.Groups.Config().RepoRights != "":
+		why = "who may read which repo cannot be asked until fleetd is restarted: it started with a broken customize.yaml"
 	}
-	return r.hold
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if why != r.held && why != "" {
+		r.Log("chats wait: %s", why)
+	}
+	r.held = why
+	return why
 }
 
 // waits says once that a changed repo_rights is not in force yet.
@@ -147,7 +160,9 @@ func (r *RepoRights) ask(ctx context.Context, by string, who ext.Person, repos [
 		may, err = r.Ask(ctx, by, who, repos)
 	}
 	if err != nil {
-		if ctx.Err() != nil { // the chat's end, not the extension's
+		if ctx.Err() != nil || r.Runs != nil && r.Runs(by) != nil || errors.Is(err, exthost.ErrStarting) {
+			// The chat's end, or an extension that does not run (yet): it is kept for
+			// nobody, for the turn that starts once it runs would take it for a no.
 			return nil, false
 		}
 		r.Log("repo_rights: the extension %s does not say what %s may read, so they read none: %v", by, who.Login, err)

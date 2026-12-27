@@ -523,6 +523,9 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 		if why = c.again(); why == "" {
 			why, _ = m.free(c.Turn.Agent, time.Now())
 		}
+		if why == "" && !c.Turn.Live {
+			why = m.held()
+		}
 		return status, 0, why
 	case c.Sleeps():
 		return fleetapi.ChatAsleep, 0, ""
@@ -996,6 +999,10 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 				}
 				return nil
 			})
+		}
+	case s.State == "none" && m.held() != "": // it waits: that is no failure of the agent's
+		if now.Sub(c.Turn.Seen) > time.Minute {
+			m.turnNow(c, func(x *Chat) []ledger.ChatMessage { x.Turn.Seen = now.UTC(); return nil })
 		}
 	case s.State == "none":
 		if now.Sub(c.Turn.Seen) >= lostAfter { // it cannot be started there

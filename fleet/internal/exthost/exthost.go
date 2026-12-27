@@ -186,6 +186,24 @@ func (h *host) try() (handlers map[string]http.Handler, err error) {
 // On says an extension is switched on, whether it has started or not.
 func (hs *Hosts) On(name string) bool { return hs != nil && hs.by[name] != nil }
 
+// Runs is nil once an extension has started; else it is why it does not run:
+// ErrOff, ErrStarting or ErrFailed.
+func (hs *Hosts) Runs(name string) error {
+	if !hs.On(name) {
+		return ErrOff
+	}
+	h := hs.by[name]
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case h.failed != nil:
+		return ErrFailed
+	case h.handlers == nil:
+		return ErrStarting
+	}
+	return nil
+}
+
 type personKey struct{}
 
 // Serve answers one request to an extension's route. who made it is what the
@@ -271,14 +289,12 @@ func (hs *Hosts) MayRead(ctx context.Context, name string, who ext.Person, repos
 	ctx, cancel := context.WithTimeout(ctx, askTime)
 	defer cancel()
 	for { // fleetd has just started: a no now would cost chats their sessions
-		h.mu.Lock()
-		started, failed := h.handlers != nil, h.failed
-		h.mu.Unlock()
-		if failed != nil {
-			return nil, ErrFailed
-		}
-		if started {
+		err := hs.Runs(name)
+		if err == nil {
 			break
+		}
+		if !errors.Is(err, ErrStarting) {
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():

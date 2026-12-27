@@ -57,6 +57,11 @@ func TestWhoMayReadIsANoWhenNobodyAnswers(t *testing.T) {
 			t.Errorf("%s: %v %v", name, may, err)
 		}
 	}
+	for name, want := range map[string]error{"rights": nil, "forgets": ErrFailed, "off": ErrOff} {
+		if err := hs.Runs(name); !errors.Is(err, want) {
+			t.Errorf("%s runs: %v, want %v", name, err, want)
+		}
+	}
 	repos := []string{"api"}
 	if may, err := hs.MayRead(t.Context(), "rights", ext.Person{Login: "ada"}, repos); err != nil || !may["api"] || repos[0] != "api" {
 		t.Errorf("%v %v %v", may, err, repos)

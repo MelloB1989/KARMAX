@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -823,6 +824,54 @@ func TestHeldChatsKeepWhatTheyHave(t *testing.T) {
 	if turn := r.say(id, "a1", "three"); turn.Prev == "" {
 		t.Error("its session is gone")
 	}
+}
+
+// A turn that was given out before the hold waits for as long as it takes, and
+// goes on with everything the chat had.
+func TestATurnThatIsHeldLongIsNotFailed(t *testing.T) {
+	t.Parallel()
+	r := newRepos(t)
+	r.let("ada", "web", "api")
+	id := r.open("ada", "hi")
+	r.step(1)
+	r.ask(id, "api")
+	first := r.say(id, "a1", "one")
+	why := "nobody can be asked"
+	var held atomic.Bool
+	r.Hold = func() string {
+		if held.Load() {
+			return why
+		}
+		return ""
+	}
+	r.hs["a1"].mu.Lock()
+	r.hs["a1"].lost = true // so that the turn is given out and does not start
+	r.hs["a1"].mu.Unlock()
+	r.send(id, "two")
+	r.step(1)
+	held.Store(true)
+	r.away = true
+	r.hs["a1"].mu.Lock()
+	r.hs["a1"].lost = false
+	r.hs["a1"].mu.Unlock()
+	for range 5 {
+		r.now = r.now.Add(lostAfter / 2)
+		r.step(1)
+	}
+	if _, _, got := r.Status(id); got != why {
+		t.Errorf("it says %q", got)
+	}
+	if c, _ := r.Get(id); c.Turn == nil || c.Tries != 1 || c.Turn.Live || c.Turn.Agent != "a1" {
+		t.Errorf("%+v", c)
+	}
+	r.has("a1", id, "api", "web")
+	held.Store(false)
+	r.away = false
+	r.step(2)
+	if turn := r.say(id, "a1", "three"); turn.Prev != first.Session {
+		t.Errorf("it goes on from %q, not %q", turn.Prev, first.Session)
+	}
+	r.has("a1", id, "api", "web")
 }
 
 // A repo that is put away while it is on its way back does not come.

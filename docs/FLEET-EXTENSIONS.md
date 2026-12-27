@@ -186,7 +186,9 @@ MayRead: func(ctx context.Context, h ext.Host, who ext.Person, repos []string) (
 - It is given the login, the groups and whether the person is an admin, and all repos of the profile at once. Answer for
   each: one that is not in the map is a no.
 - It has 5 seconds. An error, a panic or no answer is a no to everything: chats lose what they had open and the session
-  that read it. So keep your own copy of the rights for when the code host is away, as long as you would trust it.
+  that read it. So keep your own copy of the rights for when the code host is away, as long as you would trust it. An
+  extension that is starting or failed to start is not asked: the chats wait and lose nothing. So have `Start` fail when it cannot
+  answer for the rights.
 - A yes or no is kept for 5 minutes for the person, a failure for 20 seconds.
 
 ## The screen

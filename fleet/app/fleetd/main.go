@@ -360,7 +360,7 @@ func run(cfgPath string, once bool) error {
 		}}
 		rights = &server.RepoRights{Groups: groups, Log: log.Printf, Ask: func(ctx context.Context, name string, who ext.Person, repos []string) (map[string]bool, error) {
 			return hosts.Load().MayRead(ctx, name, who, repos)
-		}}
+		}, Runs: func(name string) error { return hosts.Load().Runs(name) }}
 		chats.Reads, chats.Hold = rights.Reads, rights.Hold
 		if err := f.SetAgentChats(chats, func(n string) agentchat.Host {
 			a, ok := cfg.Agents[n]
@@ -385,7 +385,7 @@ func run(cfgPath string, once bool) error {
 		ops = server.WithExtensions(ops, hosts.Load())
 	}
 	if rights != nil {
-		rights.Started(conf.RepoRights, hosts.Load().On(conf.RepoRights), err == nil)
+		rights.Started(conf.RepoRights, err == nil)
 	}
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
 	var servers []*http.Server

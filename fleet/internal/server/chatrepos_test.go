@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/ext"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/exthost"
 )
 
 const repoGroups = `groups:
@@ -174,7 +176,7 @@ func TestRepoRightsNamedWhileFleetdRuns(t *testing.T) {
 		t.Error("an extension was asked that is not started")
 		return nil, errors.New("off")
 	}}
-	r.Started("", false, true)
+	r.Started("", true)
 	m.write("extensions: {who: {}}\nrepo_rights: who\n" + repoGroups)
 	repos := []string{"web", "infra"}
 	if may, known := r.Reads(t.Context(), agentchat.Chat{Owner: "sam@example.org", Profile: "plain"}, repos); may != nil || !known {
@@ -193,20 +195,88 @@ func TestRepoRightsNamedWhileFleetdRuns(t *testing.T) {
 	}
 	// One that does not run, and a file that was broken at the start, stop the chats and cost them nothing.
 	for _, x := range []struct {
-		by       string
-		on, good bool
-		held     bool
-	}{{"who", true, true, false}, {"who", false, true, true}, {"", false, false, true}, {"", false, true, false}} {
-		r := &RepoRights{Groups: m.g, Log: t.Logf}
-		r.Started(x.by, x.on, x.good)
+		by   string
+		runs error
+		good bool
+		held bool
+	}{{"who", nil, true, false}, {"who", exthost.ErrOff, true, true}, {"who", exthost.ErrFailed, true, true},
+		{"who", exthost.ErrStarting, true, true}, {"", nil, false, true}, {"", nil, true, false}} {
+		r := &RepoRights{Groups: m.g, Log: t.Logf, Runs: func(string) error { return x.runs }}
+		r.Started(x.by, x.good)
 		if got := r.Hold(); (got != "") != x.held {
 			t.Errorf("%+v: %q", x, got)
 		}
 	}
 	m.write(repoGroups)
 	r = &RepoRights{Groups: m.g, Log: t.Logf}
-	r.Started("", false, false)
+	r.Started("", false)
 	if got := r.Hold(); got != "" {
 		t.Errorf("with nobody to ask: %q", got)
+	}
+}
+
+// lateStart is what the extension "late" does when it starts.
+var lateStart func() error
+
+func init() {
+	ext.Register(ext.Extension{Name: "late", APIs: []ext.API{{Name: "late.view", About: "see it", Routes: []string{"GET it"}}},
+		Start: func(context.Context, ext.Host) (map[string]http.Handler, error) {
+			return map[string]http.Handler{"GET it": http.NotFoundHandler()}, lateStart()
+		},
+		MayRead: func(_ context.Context, _ ext.Host, _ ext.Person, repos []string) (map[string]bool, error) {
+			may := map[string]bool{}
+			for _, n := range repos {
+				may[n] = true
+			}
+			return may, nil
+		}})
+}
+
+// lateRights are the rights of a fleet whose extension starts as start does.
+func lateRights(t *testing.T, start func() error) *RepoRights {
+	lateStart = start
+	m := newMemberRig(t, "extensions: {late: {}}\nrepo_rights: late\n"+repoGroups)
+	hs := exthost.Start(t.Context(), m.g.Config(), nil, t.TempDir(), t.Logf)
+	r := &RepoRights{Groups: m.g, Log: t.Logf, Ask: hs.MayRead, Runs: hs.Runs}
+	r.Started("late", true)
+	return r
+}
+
+// until waits for the hold to be one that has words in it, or none for "".
+func until(t *testing.T, r *RepoRights, words string) {
+	t.Helper()
+	got := ""
+	for range 400 {
+		if got = r.Hold(); (got == "") == (words == "") && strings.Contains(got, words) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the hold is %q, want %q", got, words)
+}
+
+func TestChatsWaitForAnExtensionThatFailedToStart(t *testing.T) {
+	r := lateRights(t, func() error { return errors.New("its database is away") })
+	until(t, r, "does not run")
+	if why := r.Hold(); strings.Contains(why, "database") {
+		t.Errorf("a chat says what is fleetd's log's: %q", why)
+	}
+}
+
+func TestChatsWaitForAnExtensionThatStartsLate(t *testing.T) {
+	up := make(chan struct{})
+	r := lateRights(t, func() error { <-up; return nil })
+	until(t, r, "is starting")
+	ada, repos := agentchat.Chat{Owner: "ada@example.com", Profile: "help"}, []string{"web", "api"}
+	// A model of a turn that ran on while fleetd restarted asks now: that is no answer for the next turn.
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	if may, known := r.Reads(ctx, ada, repos); known || may["web"] {
+		t.Errorf("before it runs: %v %v", may, known)
+	}
+	close(up)
+	until(t, r, "")
+	if may, known := r.Reads(t.Context(), ada, repos); !known || !may["web"] || !may["api"] {
+		t.Errorf("once it runs: %v %v", may, known)
 	}
 }
