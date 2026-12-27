@@ -45,7 +45,7 @@ await removeChat(ask, session, chats); // from the list, and from the device
   page. Leaving the chat stops it, and it goes on the next time. Call `chat.hold()` from `onDraft`.
 - `settled` is a promise of the end of the screen's own movement: until then nothing that was fetched is read or shown.
 - Kept are 2 MB of a session, 10 MB of all and 40 sessions; the one not used for longest goes first. A session is in
-  pieces of 30 messages or 32 KB, and an end of 60 messages or 64 KB. Not kept: what is half written, an open question, a
+  pieces of 30 messages or 32 KB, and an end of 60 messages or 64 KB. Each sign-in has names of its own in the store. Not kept: what is half written, an open question, a
   message the server has not confirmed.
 - A chat's messages go when the server answers 403 or 404 for it, and with `chats.keepOnly(ids)` when they are not in a
   whole list of sessions. Do not give it a filtered list.

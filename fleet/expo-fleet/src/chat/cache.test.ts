@@ -458,7 +458,9 @@ test('a broken page ends what is kept before it, and it is fetched again', () =>
   next.use(ME);
   const { from, to } = next.place('a').stock() ?? { from: 0, to: 0 };
   assert.ok(to - from > 3);
-  map.set(`fleet-chat.2.page.a/${to - 2}`, '[{"id":');
+  const key = [...map.keys()].find((one) => one.includes('page.a/') && one.endsWith(`/${to - 2}`));
+  assert.ok(key);
+  map.set(key, '[{"id":');
   assert.equal(next.place('a').page(to - 2), undefined);
   assert.deepEqual([next.place('a').stock()?.from, next.place('a').stock()?.older], [to - 1, true]);
   assert.ok(next.place('a').page(to - 1));
@@ -485,16 +487,16 @@ test('a full store makes room; one that takes nothing at all breaks nothing', ()
 });
 
 test('a broken entry, and one of another version, is thrown away', () => {
-  const good = JSON.stringify({ ...kept(2), from: 0, sizes: [] });
+  const good = JSON.stringify({ ...kept(2), name: 'n', from: 0, sizes: [] });
   const broken = ['', '{', 'null', '[]', '{}', good.slice(0, -4), good.replace('"m2"', '"m1"'), good.replace('"done":true', '"done":false'),
     good.replace('"assistant"', '"system"'), good.replace('"cursor":"t.2","older"', '"cursor":"","older"'), good.replace('"at":1', '"at":"1"'), good.replace('[]', '{}')];
   for (const text of broken) {
     const { cache, map } = device();
-    const key = 'fleet-chat.2.session.a';
     cache.place('a').write(kept(2));
+    const key = [...map.keys()].find((one) => one.endsWith('.session.a')) ?? '';
     assert.ok(map.has(key));
     map.set(key, text);
-    map.set('fleet-chat.2.order', '{');
+    map.set(key.replace('session.a', 'order'), '{');
     const next = new ChatCache({ get: (k) => map.get(k), set: (k, v) => void map.set(k, v), remove: (k) => void map.delete(k), keys: () => [...map.keys()] });
     map.set('fleet-chat.0.session.a', good);
     map.set('the-apps-own', 'stays');

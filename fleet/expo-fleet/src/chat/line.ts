@@ -81,7 +81,9 @@ export class ChatLine {
   /** The server's id of a message, to the id it is shown under. */
   private names = new Map<string, string>();
   /** Of each entry the server has: its name in `/messages`, and where one goes on after it. */
-  private marks = new Map<string, { id: string; cursor?: string }>();
+  private marks = new Map<string, Mark>();
+  private newest: Mark | undefined;
+  private oldest = 0;
   /** The first page of the shelf that is in the list. What is after it is in the list too. */
   private low = 0;
   /** What is before the first entry, as in `Kept`, once that is not on the shelf. */
@@ -118,7 +120,7 @@ export class ChatLine {
       this.caught = false;
       for (const { id, cursor } of kept.entries) {
         this.names.set(id, id);
-        this.marks.set(id, { id, cursor });
+        this.mark(id, id, cursor);
       }
     }
     if (said.length > 0) this.state = { ...this.state, entries: [...this.state.entries, ...said] };
@@ -149,8 +151,10 @@ export class ChatLine {
         if (this.showPage()) return;
         if (!this.hasOlder()) return this.set({ older: false });
         try {
+          const first = this.state.entries[0]?.id;
           await this.dig();
-          if (!this.onShelf()) return;
+          // A page can have no message in it, and more before it.
+          if (this.state.entries[0]?.id !== first) return;
         } catch {
           await wait(Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** n++));
         }
@@ -306,7 +310,7 @@ export class ChatLine {
   private begin(next: Partial<Watched>) {
     const { watched } = this.state;
     this.names.clear();
-    this.marks.clear();
+    this.unmark();
     this.cursor = '';
     this.before = false;
     this.low = 0;
@@ -344,7 +348,7 @@ export class ChatLine {
     this.together(() => {
       const waits = this.state.entries.filter(({ id, sent }) => sent && !this.marks.has(id));
       this.round += 1;
-      this.marks.clear();
+      this.unmark();
       this.state = { ...this.state, loaded: false, entries: waits };
       for (const message of all) this.take(message, { listed: true });
       this.reached(cursor);
@@ -412,7 +416,7 @@ export class ChatLine {
         sent && !this.marks.has(id) && !came.some((one) => one.role === 'user' && this.same(text, one.text)),
     );
     this.names.clear();
-    this.marks.clear();
+    this.unmark();
     this.cursor = cursor;
     this.low = shelf?.stock()?.to ?? 0;
     this.set({ entries: [...kept.entries.map((entry) => this.shown(entry)), ...waits], older: this.hasOlder() });
@@ -492,14 +496,20 @@ export class ChatLine {
 
   private prepend(entries: KeptEntry[]) {
     const known = this.known();
-    const older = entries.filter(({ id }) => !known.has(id)).map((entry) => this.shown(entry));
+    const older = entries.filter(({ id }) => !known.has(id)).map(({ cursor, ...entry }): Entry => entry);
+    this.oldest -= older.length;
+    const cursors = new Map(entries.map(({ id, cursor }) => [id, cursor]));
+    older.forEach(({ id }, i) => {
+      this.names.set(id, id);
+      this.marks.set(id, { id, cursor: cursors.get(id), n: this.oldest + i });
+    });
     this.set({ entries: [...older, ...this.state.entries], older: this.hasOlder() });
   }
 
   /** An entry of the shelf as the list has it. */
   private shown({ cursor, ...entry }: KeptEntry): Entry {
     this.names.set(entry.id, entry.id);
-    this.marks.set(entry.id, { id: entry.id, cursor });
+    this.mark(entry.id, entry.id, cursor);
     return entry;
   }
 
@@ -525,7 +535,7 @@ export class ChatLine {
     if (token === false) return;
     const first = kept
       ? ((kept.from < kept.to ? shelf?.page(kept.from) : shelf?.read()?.entries) ?? [])
-      : this.state.entries.map((entry) => ({ ...entry, ...this.marks.get(entry.id) }));
+      : this.inOrder().map(({ entry, mark }) => ({ ...entry, ...mark }));
     const known = new Set(first.map(({ id }) => id));
     let found: FleetMessage[];
     let older: string | boolean = false;
@@ -535,7 +545,8 @@ export class ChatLine {
       if (page?.anew) throw new Anew();
       // One that does not say what is older did not understand, and gave its beginning.
       found = page?.older === undefined ? await this.fromTheStart(known) : page.messages;
-      older = page?.older || false;
+      // The same place again would be asked for without end.
+      older = (page?.older !== before && page?.older) || false;
     } catch (error) {
       if (!(error instanceof Anew)) throw error;
       // The place is gone, and so is what the line goes on from.
@@ -702,7 +713,10 @@ export class ChatLine {
         const old = this.state.entries.find((entry) => entry.id === use);
         const done = state === 'done';
         if (old) this.edit(use, { done, ...(text ? { text } : {}) });
-        else this.add({ id: use, role: 'tool', tool, text: text ?? '', at: Date.now(), done });
+        else {
+          this.add({ id: use, role: 'tool', tool, text: text ?? '', at: Date.now(), done });
+          this.mark(use, use, undefined);
+        }
         return;
       }
       case 'status':
@@ -786,7 +800,7 @@ export class ChatLine {
     // The stream calls an agent's answer by its number, a list by the place it is at.
     const called = role === 'assistant' && cursor && /^answer-\d+$/.test(server) ? cursor : server;
     this.names.set(server, entry.id).set(called, entry.id);
-    this.marks.set(entry.id, { id: called, cursor });
+    this.mark(entry.id, called, cursor);
     if (old && this.state.loaded) this.edit(old.id, entry);
     else {
       // The history comes in order.
@@ -808,12 +822,37 @@ export class ChatLine {
     return entry;
   }
 
+  private mark(entry: string, id: string, cursor: string | undefined) {
+    const n = this.marks.get(entry)?.n;
+    const mark = { id, cursor, n: n ?? (this.newest?.n ?? 0) + 1 };
+    this.marks.set(entry, mark);
+    if (n === undefined || n === this.newest?.n) this.newest = mark;
+  }
+
+  private unmark() {
+    this.marks.clear();
+    this.newest = undefined;
+    this.oldest = 0;
+  }
+
+  /**
+   * What the server has, in its order. In the list one's own message stands where it was
+   * written, before an answer that the server had first: cut there, one of them would be lost.
+   */
+  private inOrder() {
+    return this.state.entries
+      .flatMap((entry) => {
+        const mark = this.marks.get(entry.id);
+        return mark ? [{ entry, mark }] : [];
+      })
+      .sort((one, other) => one.mark.n - other.mark.n);
+  }
+
   /** All up to here is in the list: one goes on from it, now or the next time. */
   private reached(cursor: string | undefined) {
     if (!cursor || cursor === this.cursor) return;
     this.cursor = cursor;
-    const last = this.state.entries.findLast(({ id }) => this.marks.has(id));
-    const mark = last && this.marks.get(last.id);
+    const mark = this.newest;
     if (!mark || mark.cursor === cursor) return;
     mark.cursor = cursor;
     this.keepSoon();
@@ -834,17 +873,15 @@ export class ChatLine {
   private keep() {
     clearTimeout(this.keeping);
     this.keeping = undefined;
-    const { entries, loaded, watched } = this.state;
+    const { loaded, watched } = this.state;
     if (!this.shelf || !loaded || this.stale) return;
     const all: KeptEntry[] = [];
     let whole = 0;
-    for (const entry of entries) {
+    for (const { entry, mark } of this.inOrder()) {
       // Nobody tells a second time when it is with the agent, but whoever reads it again.
       if (entry.sent === 'waiting') break;
-      const mark = this.marks.get(entry.id);
-      if (!mark && entry.role !== 'tool') continue;
       all.push(this.kept(entry, mark));
-      if (mark?.cursor) whole = all.length;
+      if (mark.cursor) whole = all.length;
     }
     const cursor = all[whole - 1]?.cursor;
     if (!cursor) return;
@@ -853,11 +890,11 @@ export class ChatLine {
   }
 
   /** The same object again for an entry that did not change: it is written out only once. */
-  private kept(entry: Entry, mark: { id: string; cursor?: string } | undefined): KeptEntry {
+  private kept(entry: Entry, mark: Mark): KeptEntry {
     const old = this.written.get(entry);
-    if (old && old.cursor === mark?.cursor) return old;
-    const next: KeptEntry = { ...entry, id: mark?.id ?? entry.id, done: true };
-    if (mark?.cursor) next.cursor = mark.cursor;
+    if (old && old.cursor === mark.cursor) return old;
+    const next: KeptEntry = { ...entry, id: mark.id, done: true };
+    if (mark.cursor) next.cursor = mark.cursor;
     this.written.set(entry, next);
     return next;
   }
@@ -992,6 +1029,9 @@ export function keptState({ entries, older, of }: Kept, session: string): ChatSt
     ...(of === undefined ? {} : { watched: { agent: session, session: of } }),
   };
 }
+
+/** Of an entry the server has: its name there, where one goes on after it, and its place in the server's order. */
+type Mark = { id: string; cursor?: string; n: number };
 
 type Page = {
   messages: FleetMessage[];
