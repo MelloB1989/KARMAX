@@ -158,3 +158,21 @@ func TestEveryBoundsEachPoll(t *testing.T) {
 		}
 	}
 }
+
+// A live agent's quota is its account's newest, which fleetd has, not what its
+// session's last turn saw; the rest of the status line stays its own.
+func TestALiveAgentShowsTheAccountsNewestQuota(t *testing.T) {
+	srv := fleetdServer(t, nil)
+	defer srv.Close()
+	cfg := &Config{Host: "pc2", FleetdURL: srv.URL, FleetdTokenFile: writeToken(t), Orchestrator: "karmax",
+		Agents: []AgentConf{{Name: "agent-02", Host: "pc2", Container: "agent-02", Exec: []string{"docker"}, Live: true}}}
+	now := time.Date(2026, 10, 11, 14, 0, 5, 0, time.UTC)
+	s := NewSources(cfg, &fakeRunner{fn: func([]string) ([]byte, error) { return nil, nil }}, func() time.Time { return now })
+	s.fleetd.poll(context.Background())
+	s.status.by["agent-02"] = StatusLine{Model: "Sonnet 5.5", ContextPct: 8, FiveHourPct: 90, SevenDayPct: 94, At: now}
+	var snap Snapshot
+	s.Fill(&snap)
+	if a := snap.Agents[0]; a.FiveHourPct != 40 || a.SevenDayPct != 7 || a.ContextPct != 8 || !a.StatuslineAt.Equal(now) {
+		t.Fatalf("live agent = %+v, want fleetd's 40/7 and its own context", a)
+	}
+}

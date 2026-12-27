@@ -320,11 +320,12 @@ func (db *DB) AddQuota(q Quota) error {
 	return err
 }
 
-// LatestQuota is the newest sample per account.
+// LatestQuota is the newest sample per account, but none dated after now: a
+// clock that was wrong wrote those.
 func (db *DB) LatestQuota() (map[string]Quota, error) {
 	rows, err := db.sql.Query(`SELECT q.account, q.at, q.five_hour, q.five_resets, q.seven_day, q.seven_resets, COALESCE(q.source,'')
-		FROM quota q JOIN (SELECT account, MAX(at) at FROM quota GROUP BY account) m
-		ON q.account=m.account AND q.at=m.at`)
+		FROM quota q JOIN (SELECT account, MAX(at) at FROM quota WHERE at <= ? GROUP BY account) m
+		ON q.account=m.account AND q.at=m.at`, time.Now().Unix())
 	if err != nil {
 		return nil, err
 	}

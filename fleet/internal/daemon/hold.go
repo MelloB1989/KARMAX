@@ -103,7 +103,9 @@ func quotaNews(agent string, old, next reconcile.State, now time.Time) (reconcil
 	switch {
 	case h.Held():
 		next.QuotaHeld = true
-		quota := next.Low && !old.Low || next.Reserved && !old.Reserved
+		// A sibling's turn sets the flags at the end of a tick (recordQuota), so
+		// they may be old here while the hold is still news.
+		quota := next.Low && !old.Low || next.Reserved && !old.Reserved || (next.Low || next.Reserved) && !old.QuotaHeld
 		if !quota || next.Phase == reconcile.Cooling {
 			return next, nil
 		}

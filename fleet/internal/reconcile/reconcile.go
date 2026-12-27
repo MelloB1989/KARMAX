@@ -115,6 +115,9 @@ type State struct {
 	Low      bool  `json:"low,omitempty"`
 	Reserved bool  `json:"reserved,omitempty"`
 	Quota    Quota `json:"quota"`
+	// Line is what the session's own status line says, where Quota is the
+	// account's newest measurement, whoever made it.
+	Line Line `json:"line,omitzero"`
 	// QuotaHeld: fleetd's orchestrator knows the agent as held back by its
 	// quota (cooling, low or reserved), and has not been told it is free yet.
 	// Kept on the agent's slot 1, which speaks for its slots.
@@ -184,7 +187,107 @@ type Quota struct {
 	FiveHourResets time.Time `json:"five_hour_resets"`
 	SevenDay       float64   `json:"seven_day"`
 	SevenDayResets time.Time `json:"seven_day_resets"`
-	At             time.Time `json:"at"`
+	// At is when the newer of the two windows was measured.
+	At time.Time `json:"at"`
+	// FiveHourAt and SevenDayAt are when each window was measured: a live
+	// reading's own time, a status line's last turn. Zero is not known, which
+	// is older than any time.
+	FiveHourAt time.Time `json:"five_hour_at,omitzero"`
+	SevenDayAt time.Time `json:"seven_day_at,omitzero"`
+	// FiveHourSource and SevenDaySource say what measured each window, in the
+	// ledger's words.
+	FiveHourSource string `json:"five_hour_source,omitempty"`
+	SevenDaySource string `json:"seven_day_source,omitempty"`
+}
+
+// What measures a window.
+const (
+	SourceProbe      = "probe"
+	SourceStatusline = "statusline"
+)
+
+// Line is a session's status line as last seen. It shows the windows as of
+// the session's last turn for as long as the session lives, so Quota is dated
+// by the look that first found it changed, not by the last look.
+type Line struct {
+	Session string    `json:"session,omitempty"`
+	CostUSD float64   `json:"cost_usd,omitempty"`
+	Seen    time.Time `json:"seen,omitzero"` // the last look that found windows in it
+	Quota   Quota     `json:"quota,omitzero"`
+}
+
+// Newest is, window by window, the newer measurement of q and o, whether it
+// is the higher or not: use goes down within a window when a plan's limit is
+// raised or the provider resets it. Of two made at one time a live reading
+// stands, since a status line is dated by the tick that saw it; else the later
+// reset does, then the higher use.
+func (q Quota) Newest(o Quota) Quota {
+	if newerWindow(q.FiveHourAt, o.FiveHourAt, q.FiveHourSource, o.FiveHourSource, q.FiveHourResets, o.FiveHourResets, q.FiveHour, o.FiveHour) {
+		q.FiveHour, q.FiveHourResets, q.FiveHourAt, q.FiveHourSource = o.FiveHour, o.FiveHourResets, o.FiveHourAt, o.FiveHourSource
+	}
+	if newerWindow(q.SevenDayAt, o.SevenDayAt, q.SevenDaySource, o.SevenDaySource, q.SevenDayResets, o.SevenDayResets, q.SevenDay, o.SevenDay) {
+		q.SevenDay, q.SevenDayResets, q.SevenDayAt, q.SevenDaySource = o.SevenDay, o.SevenDayResets, o.SevenDayAt, o.SevenDaySource
+	}
+	return q.dated(o.At)
+}
+
+func newerWindow(qAt, oAt time.Time, qSrc, oSrc string, qResets, oResets time.Time, qUsed, oUsed float64) bool {
+	switch {
+	case !oAt.Equal(qAt):
+		return oAt.After(qAt)
+	case !qAt.IsZero() && (oSrc == SourceProbe) != (qSrc == SourceProbe):
+		return oSrc == SourceProbe
+	case !oResets.Equal(qResets):
+		return oResets.After(qResets)
+	}
+	return oUsed > qUsed
+}
+
+// ClockSlack is how far after a tick's own time a measurement may be dated: a
+// tick keeps the time it began at, and a live reading or a refresh may end
+// while it runs.
+const ClockSlack = 2 * time.Minute
+
+// Known is q as it may be believed at now: a window dated later was measured
+// while the clock was wrong, so when is not known, and any dated measurement
+// stands over it.
+func (q Quota) Known(now time.Time) Quota {
+	end := now.Add(ClockSlack)
+	if q.FiveHourAt.After(end) {
+		q.FiveHourAt = time.Time{}
+	}
+	if q.SevenDayAt.After(end) {
+		q.SevenDayAt = time.Time{}
+	}
+	if q.At.After(end) {
+		q.At = time.Time{}
+		q = q.dated(time.Time{})
+	}
+	return q
+}
+
+// dated sets At from the windows' own times; from the later of At and at when
+// neither is known.
+func (q Quota) dated(at time.Time) Quota {
+	if q.FiveHourAt.IsZero() && q.SevenDayAt.IsZero() {
+		if at.After(q.At) {
+			q.At = at
+		}
+		return q
+	}
+	q.At = q.FiveHourAt
+	if q.SevenDayAt.After(q.At) {
+		q.At = q.SevenDayAt
+	}
+	return q
+}
+
+// Source is what measured the newer of the two windows.
+func (q Quota) Source() string {
+	if q.SevenDayAt.After(q.FiveHourAt) || q.FiveHourSource == "" {
+		return q.SevenDaySource
+	}
+	return q.FiveHourSource
 }
 
 // Aged is q as of now: a window whose reset has passed is a new one that no
@@ -925,16 +1028,49 @@ func trackAway(st State, o Obs) State {
 	return st
 }
 
-// observeQuota folds the status line's windows into the agent's last known
-// quota, ages windows out at their reset, and sets the quota flags.
+// observeLine is the status line after another look at it. A turn has measured
+// its windows anew since the last look when their values moved, or when the
+// session's cost grew, which each answer of the API adds to.
+func observeLine(l Line, o Obs) Line {
+	s := o.Status
+	five, hasFive := s.FiveHour()
+	seven, hasSeven := s.SevenDay()
+	if !hasFive && !hasSeven {
+		return l // a fresh session's: no turn yet
+	}
+	l.Quota = l.Quota.Known(o.Now)
+	q, first := l.Quota, l.Seen.IsZero()
+	turned := !first && (s.SessionID == l.Session && s.Cost.TotalCostUSD > l.CostUSD ||
+		hasFive && (five.Used != q.FiveHour || !five.Resets.Equal(q.FiveHourResets)) ||
+		hasSeven && (seven.Used != q.SevenDay || !seven.Resets.Equal(q.SevenDayResets)))
+	l.Session, l.CostUSD, l.Seen = s.SessionID, s.Cost.TotalCostUSD, o.Now
+	if !first && !turned {
+		return l
+	}
+	at := o.Now
+	if first { // never looked at before: its last turn is as old as the transcript
+		if at = o.TranscriptMTime; at.After(o.Now) {
+			at = o.Now
+		}
+	}
+	if hasFive {
+		q.FiveHour, q.FiveHourResets, q.FiveHourAt, q.FiveHourSource = five.Used, five.Resets, at, SourceStatusline
+	}
+	if hasSeven {
+		q.SevenDay, q.SevenDayResets, q.SevenDayAt, q.SevenDaySource = seven.Used, seven.Resets, at, SourceStatusline
+	}
+	q.At = time.Time{}
+	l.Quota = q.dated(o.Now)
+	return l
+}
+
+// observeQuota folds the status line's windows into the account's last known
+// quota where they are the newer measurement, ages windows out at their
+// reset, and sets the quota flags.
 func observeQuota(th config.Thresholds, st State, o Obs) State {
 	if s := o.Status; s != nil {
-		if w, ok := s.FiveHour(); ok {
-			st.Quota.FiveHour, st.Quota.FiveHourResets, st.Quota.At = w.Used, w.Resets, o.Now
-		}
-		if w, ok := s.SevenDay(); ok {
-			st.Quota.SevenDay, st.Quota.SevenDayResets, st.Quota.At = w.Used, w.Resets, o.Now
-		}
+		st.Line = observeLine(st.Line, o)
+		st.Quota = st.Quota.Known(o.Now).Newest(st.Line.Quota)
 		if s.ContextWindow.UsedPercentage != nil {
 			st.ContextPct = s.ContextPct()
 		}
