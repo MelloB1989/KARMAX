@@ -803,7 +803,7 @@ type chatReader struct {
 	wrote wroteBy
 	files chatFileOf
 	// peer is a message of the fleet's to an agent, as the viewer may see it. cut takes the note of files off its whole text.
-	peer func(from, words string, at time.Time, cut func(string) string) (*fleetapi.ChatBy, string)
+	peer func(from, words string, at time.Time, m *fleetapi.ChatMessage, cut func(string) string) (*fleetapi.ChatBy, string)
 }
 
 func deskSeen(ctx context.Context, d ChatDesk, s fleetapi.DeskSession) chatReader {
@@ -828,7 +828,7 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 			if sender, s := l.peerWords(); s != "" {
 				m := fleetapi.ChatMessage{ID: cmp.Or(l.UUID, strconv.FormatInt(at, 10)) + "-0", Role: fleetapi.TurnUser, Time: l.Timestamp}
 				if seen.peer != nil {
-					m.By, m.Text = seen.peer(sender, s, l.Timestamp, cutFiles(&m, seen))
+					m.By, m.Text = seen.peer(sender, s, l.Timestamp, &m, cutFiles(&m, seen))
 				} else if m.Text = s; sender != "" {
 					m.Text = "[from " + sender + "] " + s
 				}
@@ -866,7 +866,7 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 					m.By = chatBy(by)
 				}
 				if m.By == nil && seen.peer != nil { // typed at the agent's own screen
-					_, m.Text = seen.peer("", m.Text, l.Timestamp, cutFiles(&m, seen))
+					_, m.Text = seen.peer("", m.Text, l.Timestamp, &m, cutFiles(&m, seen))
 				} else {
 					splitFiles(&m, seen)
 				}

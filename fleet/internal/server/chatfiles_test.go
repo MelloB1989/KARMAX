@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -553,4 +554,27 @@ func TestMessagesGoInAsTheyCame(t *testing.T) {
 	}
 	first()
 	<-in
+}
+
+// The address is not in a signed link either, neither as the name nor in the store's key.
+func TestASignedLinkHidesTheOwnersAddress(t *testing.T) {
+	_, r, id := fileToAgent(t, "Op@Example.com notes.txt")
+	link := func(ip string) (fleetapi.AttachGet, string) {
+		var got fleetapi.AttachGet
+		json.Unmarshal([]byte(r.code(200, ip, "GET", "/v1/files/"+id, "")), &got)
+		u, err := url.QueryUnescape(got.Get.URL)
+		if err == nil {
+			u, err = url.PathUnescape(u) // the name is encoded within it
+		}
+		if err != nil || got.Get.URL == "" {
+			t.Fatalf("%q %v", got.Get.URL, err)
+		}
+		return got, strings.ToLower(u)
+	}
+	if got, u := link(opIP); got.Name != "Op@Example.com notes.txt" || got.Owner != "op@example.com" || !strings.Contains(u, "op@example.com notes.txt") {
+		t.Errorf("the owner: %+v %s", got, u)
+	}
+	if got, u := link(bobIP); got.Name != "op notes.txt" || got.Owner != "op" || strings.Contains(u, "example.com") || !strings.Contains(u, "op notes.txt") {
+		t.Errorf("a watcher: %+v %s", got, u)
+	}
 }

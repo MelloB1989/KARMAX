@@ -51,14 +51,14 @@ const oldFiles = 3 * time.Minute
 
 // layFiles brings what the chat's messages came with to where its turn runs.
 // A new message is not given to the agent without its files; one that has had
-// its answer keeps nothing back.
-func (m *Manager) layFiles(ctx context.Context, h Host, c Chat) error {
+// its answer keeps nothing back. waited says that it took the time to fetch one, there now or not.
+func (m *Manager) layFiles(ctx context.Context, h Host, c Chat) (waited bool, _ error) {
 	var files []fleetapi.ChatFile
 	need := map[string]bool{} // by path: of a message without an answer
 	for after := int64(0); ; {
 		ms, more, err := m.Messages(c.ID, after)
 		if err != nil {
-			return err
+			return false, err
 		}
 		for _, x := range ms {
 			if after = x.ID; x.ID > c.Turn.Upto {
@@ -77,11 +77,11 @@ func (m *Manager) layFiles(ctx context.Context, h Host, c Chat) error {
 		}
 	}
 	if len(files) == 0 {
-		return nil
+		return false, nil
 	}
 	fh, ok := h.(FileHost)
 	if !ok || m.File == nil {
-		return errFiles{errors.New("files cannot be brought to its agent"), true}
+		return false, errFiles{errors.New("files cannot be brought to its agent"), true}
 	}
 	var paths []string
 	for _, f := range files {
@@ -91,7 +91,7 @@ func (m *Manager) layFiles(ctx context.Context, h Host, c Chat) error {
 	defer cancel()
 	lacks, err := fh.Lacks(lctx, c.ID, paths)
 	if err != nil {
-		return err
+		return false, err
 	}
 	missing := map[string]bool{}
 	for _, p := range lacks {
@@ -117,6 +117,7 @@ func (m *Manager) layFiles(ctx context.Context, h Host, c Chat) error {
 		if !need[p] && (i == 0 || need[chatFilePath(files[i-1])]) {
 			defer time.AfterFunc(oldFiles, stop).Stop()
 		}
+		waited = true
 		err := func() error {
 			ctx := ctx
 			if !need[p] {
@@ -134,7 +135,7 @@ func (m *Manager) layFiles(ctx context.Context, h Host, c Chat) error {
 		switch {
 		case err == nil:
 		case errors.Is(err, ErrUnready):
-			return err
+			return waited, err
 		case !need[p]:
 			m.Log("chat %s: a file of an earlier message, %s, is not there for its turn: %v", c.ID, f.ID, err)
 		default:
@@ -145,10 +146,10 @@ func (m *Manager) layFiles(ctx context.Context, h Host, c Chat) error {
 					why = known
 				}
 			}
-			return errFiles{fmt.Errorf("%s: %w", f.Name, why), why == attach.ErrDiffers || why == attach.ErrBad || why == attach.ErrFull}
+			return waited, errFiles{fmt.Errorf("%s: %w", f.Name, why), why == attach.ErrDiffers || why == attach.ErrBad || why == attach.ErrFull}
 		}
 	}
-	return nil
+	return waited, nil
 }
 
 // waitsForFiles keeps why a chat's turn does not begin, "" when it does.

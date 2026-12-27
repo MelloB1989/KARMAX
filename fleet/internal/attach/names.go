@@ -199,3 +199,12 @@ func NamedIn(text string) (out []string) {
 	}
 	return out
 }
+
+// Without is a file's name for who may not see an email address: what is before its @ stays.
+func Without(name, address string) string {
+	short, _, is := strings.Cut(address, "@")
+	if !is || short == "" {
+		return name
+	}
+	return regexp.MustCompile("(?i)"+regexp.QuoteMeta(address)).ReplaceAllLiteralString(name, short)
+}

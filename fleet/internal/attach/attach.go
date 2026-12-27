@@ -191,7 +191,7 @@ func (m *Manager) New(ctx context.Context, owner string, at At, in fleetapi.File
 	f := ledger.File{ID: "f-" + random(16), Owner: owner, Chat: at.Chat, Of: at.Of, Name: CleanName(in.Name), Size: in.Size, Type: typ, SHA256: sum,
 		State: ledger.FileNew, At: now}
 	// The folder is a random id of its own: who sees a key learns no file's id.
-	f.Key = strings.TrimPrefix(path.Join(m.Conf.Prefix, now.Format("2006/01"), random(16), FileName(f.Name)), "/")
+	f.Key = strings.TrimPrefix(path.Join(m.Conf.Prefix, now.Format("2006/01"), random(16), FileName(Without(f.Name, owner))), "/") // a signed address shows it to all who may open the file
 	put, err := m.Store.SignPut(ctx, f.Key, Object{Size: f.Size, Type: f.Type, SHA256: f.SHA256}, putFor)
 	if err != nil {
 		return fleetapi.AttachPut{}, m.store("signing an upload", err)

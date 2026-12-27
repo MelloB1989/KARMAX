@@ -160,3 +160,52 @@ func TestFilesAreLaidInAChatsFolder(t *testing.T) {
 		t.Errorf("left over: %v", l)
 	}
 }
+
+// repoFiles is a repoHost that takes files.
+type repoFiles struct {
+	*repoHost
+	files *fileHost
+}
+
+func (h repoFiles) Lacks(ctx context.Context, chat string, paths []string) ([]string, error) {
+	if has, _ := h.Laid(ctx, chat); has == nil {
+		return nil, ErrUnready
+	}
+	return h.files.Lacks(ctx, chat, paths)
+}
+
+func (h repoFiles) LayFile(ctx context.Context, chat string, size, most int64, r io.Reader) error {
+	return h.files.LayFile(ctx, chat, size, most, r)
+}
+
+// A right that goes while a file is on its way is gone for the turn that waited for it.
+func TestARightLostWhileAFileCameIsLost(t *testing.T) {
+	r := newRepos(t)
+	files := &fileHost{fakeHost: &fakeHost{}}
+	r.Host = func(n string) Host {
+		if h, ok := r.hs[n]; ok {
+			return repoFiles{h, files}
+		}
+		return nil
+	}
+	p := r.conf.Profiles["help"]
+	p.Repos = []string{"web", "api"}
+	r.conf.Profiles["help"] = p
+	r.let("ada", "web", "api")
+	fetched := 0
+	r.File = func(context.Context, string) (io.ReadCloser, error) {
+		fetched++
+		r.let("ada", "web")
+		return tarOf("files/"+pic.ID+"/a_b.png", "bytes"), nil
+	}
+	id := openWith(r.rig, "look")
+	r.step(1)
+	if c, _ := r.Get(id); fetched != 1 || c.Turn == nil || c.Turn.Live {
+		t.Fatalf("fetched %d, and its turn began with a repo that may not be read any more: %+v", fetched, c.Turn)
+	}
+	r.step(3)
+	if c, _ := r.Get(id); c.Turn == nil || !c.Turn.Live {
+		t.Errorf("it does not begin without the repo: %+v", c.Turn)
+	}
+	r.has("a1", id, "web")
+}
