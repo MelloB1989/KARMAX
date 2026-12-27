@@ -121,20 +121,7 @@ curl -d '{"title":"Fix the build","dir":"/srv/projects/app","model":"opus","text
 **Answer** what a session asks with Claude Code's AskUserQuestion. A question is
 `{"id":"…","questions":[{"header":"…","text":"…","multi":false,"options":[{"label":"…","about":"…"}]}]}`; the answer has
 one entry for each of its questions, in their order: the labels chosen, or `text` for one's own words (at most 2000
-bytes; line breaks become spaces), and for a `multi` one both. The open question is `question` in **Settings.** `POST …/settings` with `model`, `effort` or both switches a session from its next turn on, and answers with
-what it runs with now and what you `may` switch to:
-
-```sh
-curl -d '{"model":"sonnet","effort":"high"}' $F/v1/chat/sessions/lead-shop/settings
-# {"model":{"id":"sonnet","label":"Sonnet"},"effort":"high","may":{"models":[{"id":"sonnet","label":"Sonnet","efforts":["low","high"]}]}}
-```
-
-For a session of the desk it takes `desk.send` with `models` (and `efforts`) in its entry. fleetd types it into the
-session, so it must be idle, ask nothing, and have an empty input box: 409 says which it is not. It holds for that
-session alone and is not saved as the OS user's default. A session that is started anew after a reboot has the model it
-was started with again.
-
-**One session**.
+bytes; line breaks become spaces), and for a `multi` one both. The open question is `question` in **One session**.
 
 ```sh
 curl -d '{"question":"toolu_0123","answers":[{"choices":["Blue"]},{"choices":["Cheese","Basil"],"text":"and nuts"}]}' \
@@ -166,24 +153,18 @@ fleetd's); 409: there is a session by that name. `dir`, a path, may stand for `f
 `text` the answer comes at once, and the session can be read right away: send the first message with **Write**, which waits
 until Claude Code takes it.
 
-**One session**.
+**Settings.** `POST …/settings` with `model`, `effort` or both switches a session from its next turn on, and answers with
+what it runs with now and what you `may` switch to:
 
 ```sh
-curl -d '{"question":"toolu_0123","answers":[{"choices":["Blue"]},{"choices":["Cheese","Basil"],"text":"and nuts"}]}' \
-  $F/v1/chat/sessions/lead-shop/answer
+curl -d '{"model":"sonnet","effort":"high"}' $F/v1/chat/sessions/lead-shop/settings
+# {"model":{"id":"sonnet","label":"Sonnet"},"effort":"high","may":{"models":[{"id":"sonnet","label":"Sonnet","efforts":["low","high"]}]}}
 ```
 
-It takes `chat.send` for a chat session and `desk.answer` for a named one of the desk. fleetd presses the keys of that
-question's dialog, only while that very dialog is on the screen, and answers 200 once the session's transcript has the
-answer. 409: the question is not open any more, its dialog is not on the screen as fleetd knows it (another dialog,
-somebody at its keyboard), it does not fit its window with these words in it (use fewer), or two of its questions read
-alike. fleetd then takes back the ticks and words it had put in, and sends nothing. A chat with a fleet agent has no
-such questions: 409. Other dialogs, a permission or a folder's trust, are never answered.
-Sessions started here ask in words and have no such dialog.
-
-**A session of the desk** by a name of your own: `POST /v1/chat/sessions` with `name` (letters, digits, `-` and `_`, at
-most 40; `chat-`, `agent-` and `lead-` are fleetd's) beside `dir`, `title`, `model` and `text`. It takes `desk.create`. The name
-is its id; 409: there is a session by that name.
+For a session of the desk it takes `desk.send` with `models` (and `efforts`) in its entry. fleetd types it into the
+session, so it must be idle, ask nothing, and have an empty input box: 409 says which it is not. It holds for that
+session alone and is not saved as the OS user's default. A session that is started anew after a reboot has the model it
+was started with again.
 
 **One session**
 
