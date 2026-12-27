@@ -14,6 +14,7 @@ import android.os.SystemClock
 import android.view.View
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
@@ -38,7 +39,7 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
 
   // Everything is drawn in a circle of radius 1 and scaled: one set of shaders for all sizes.
   private val night = RadialGradient(
-    -0.3f, -0.16f, 1.35f, colors.shine, colors.night, Shader.TileMode.CLAMP
+    -0.3f, -0.15f, 1.35f, colors.shine, colors.night, Shader.TileMode.CLAMP
   )
 
   private class Toned(val face: Shader, val halo: Shader)
@@ -52,7 +53,7 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
         if (tone == 0) {
           intArrayOf(colors.light, colors.light, mix(colors.light, colors.limb, 0.35f), limb)
         } else {
-          intArrayOf(colors.light, colors.light, mix(colors.light, colors.limb, 0.45f), limb)
+          intArrayOf(colors.light, colors.light, mix(colors.light, colors.limb, 0.55f), limb)
         },
         floatArrayOf(0f, 0.35f, if (tone == 0) 0.8f else 0.88f, 1f),
         Shader.TileMode.CLAMP
@@ -78,9 +79,11 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
     bright: Float = 0f,
     alpha: Float = 1f,
     tone: Int = 0,
-    pulse: Float = -1f
+    pulse: Float = -1f,
+    alive: Boolean = false
   ) {
-    val small = radius * 2 < 28 * density
+    val small = !alive && radius * 2 < 28 * density
+    val large = radius * 2 >= 56 * density
     val tint = toned(if (small) 0 else tone)
     canvas.save()
     canvas.translate(x, y)
@@ -88,12 +91,17 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
     if (bright > 0.01f) {
       fill.shader = tint.halo
       fill.alpha = (255 * bright.coerceAtMost(1f) * alpha).roundToInt()
+      canvas.save()
+      canvas.scale(0.92f + 0.12f * bright, 0.92f + 0.12f * bright)
       canvas.drawCircle(0f, 0f, HALO, fill)
+      canvas.restore()
     }
     if (pulse in 0f..1f) {
-      ring.color = colors.halo.faded(0.5f * (1 - pulse) * alpha)
-      ring.strokeWidth = 1.5f * density / radius
-      canvas.drawCircle(0f, 0f, 1f + 0.7f * pulse, ring)
+      // Fast at first, then slower and slower.
+      val out = 1 - (1 - pulse) * (1 - pulse) * (1 - pulse)
+      ring.color = colors.halo.faded(0.5f * (1 - out) * alpha)
+      ring.strokeWidth = density / radius
+      canvas.drawCircle(0f, 0f, 1f + 0.7f * out, ring)
     }
     fill.shader = night
     fill.alpha = (255 * alpha).roundToInt()
@@ -105,9 +113,10 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
     // Past the full moon the light leaves on the other side: the same shapes, mirrored.
     if (at > PI) canvas.scale(-1f, 1f)
     val equator = cos(at)
-    val slope = SLOPE * abs(sin(at))
+    // It shrinks near new and full, so that a new moon is dark and a full one has no edge.
+    val slope = SLOPE * (10 * (1 - abs(equator))).coerceAtMost(1f)
     fill.shader = tint.face
-    val steps = if (small) 2 else 8
+    val steps = if (small) 2 else if (large) 20 else 8
     for (i in 1..steps) {
       val off = if (small) slope * (i - 1.5f) else slope * (2f * (i - 1) / (steps - 1) - 1f)
       val edge = (equator + off).coerceIn(-1f, 1f)
@@ -116,7 +125,7 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
       fill.alpha = (255 * alpha * share(i, steps)).roundToInt()
       canvas.drawPath(shape, fill)
     }
-    if (radius * 2 >= 56 * density) {
+    if (large) {
       lit(equator.coerceIn(-1f, 1f))
       canvas.clipPath(shape)
       if (at > PI) canvas.scale(-1f, 1f)
@@ -143,8 +152,8 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
   private val seas = SEAS.map {
     RadialGradient(
       0f, 0f, 1f,
-      intArrayOf(colors.relief.faded(0.09f), colors.relief.faded(0.07f), colors.relief.faded(0f)),
-      floatArrayOf(0f, 0.5f, 1f),
+      intArrayOf(colors.relief.faded(0.09f), colors.relief.faded(0.055f), colors.relief.faded(0f)),
+      floatArrayOf(0f, 0.55f, 1f),
       Shader.TileMode.CLAMP
     )
   }
@@ -165,9 +174,9 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
 
     /** x, y, half width, half height. */
     private val SEAS = arrayOf(
-      floatArrayOf(-0.28f, -0.30f, 0.42f, 0.34f),
-      floatArrayOf(0.34f, -0.08f, 0.34f, 0.40f),
-      floatArrayOf(-0.12f, 0.44f, 0.40f, 0.24f)
+      floatArrayOf(-0.34f, -0.30f, 0.52f, 0.44f),
+      floatArrayOf(0.28f, -0.12f, 0.42f, 0.50f),
+      floatArrayOf(-0.10f, 0.46f, 0.50f, 0.26f)
     )
 
     /** How strong the i-th of n shapes is, laid over the ones before, for the sum to be a smoothstep. */
@@ -176,8 +185,8 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
       return if (i == n) 1f else (sum(i) - sum(i - 1)) / (1 - sum(i - 1))
     }
 
-    /** Where the light stands for a progress of 0..1. */
-    fun angle(progress: Float) = (PI * progress.coerceIn(0f, 1f)).toFloat()
+    /** Where the light stands when this much of the disc is lit. */
+    fun angle(progress: Float) = acos(1 - 2 * progress.coerceIn(0f, 1f))
   }
 }
 
@@ -198,7 +207,7 @@ class OrbPainter(colors: MoonColors, density: Float) {
     angle: Float, bright: Float, alpha: Float, tone: Int, pulse: Float
   ) {
     // The moon's halo and rim, with nothing lit, then the ball on it.
-    moon.draw(canvas, x, y, radius, 0f, bright, alpha, tone, pulse)
+    moon.draw(canvas, x, y, radius, 0f, bright, alpha, tone, pulse, alive = true)
     val reach = 0.36f * radius
     place.setScale(radius * (1.35f + 0.25f * bright), radius * (1.35f + 0.25f * bright))
     place.postTranslate(x + sin(angle) * reach, y - cos(angle) * reach)
@@ -224,8 +233,6 @@ class MoonMotion {
     private set
   var bright = 0f
     private set
-  var alpha = 1f
-    private set
 
   /** 0..1, how much of the waiting colour. */
   var rim = 0f
@@ -236,10 +243,11 @@ class MoonMotion {
     private set
 
   private var state = Presence.State.IDLE
+  private var home = 0f
   private var rest = 0f
   private var speed = 0f
+  private var flash = 0f
   private var clock = 0f
-  private var drift = 0f
   private var last = 0L
   private var fresh = true
 
@@ -250,104 +258,100 @@ class MoonMotion {
   val still get() = !motionAllowed() || (calm && state != Presence.State.IDLE)
 
   fun set(presence: Presence) {
-    val next = if (presence.state == Presence.State.AWAY) 0f else MoonPainter.angle(presence.progress)
     val was = state
+    val before = home
     state = presence.state
+    home = MoonPainter.angle(
+      if (state == Presence.State.AWAY) 0f else if (presence.orb) 1f else presence.progress
+    )
     if (fresh) {
       fresh = false
-      rest = next
-      angle = next
+      angle = home
+      rest = home
+      bright = glow()
       rim = if (state == Presence.State.ASKING) 1f else 0f
-      alpha = if (state == Presence.State.AWAY) FAR else 1f
       return
     }
-    if (was == Presence.State.THINKING && state != Presence.State.THINKING) {
-      // On in the same direction until the rest is reached, never back.
-      rest = next
-      while (rest < angle + 0.3f) rest += TURN
-    } else if (state != Presence.State.THINKING) {
-      rest = angle + nearest(next - angle)
-    }
+    if (was == state && before == home) return
+    clock = 0f
+    val goal = if (state == Presence.State.WRITING) MoonPainter.angle(WRITING) else home
+    // It only ever goes on, never back.
+    rest = goal + TURN * ceil((angle - goal - 0.2f) / TURN)
     if (state == Presence.State.IDLE && motionAllowed() &&
       (was == Presence.State.WRITING || was == Presence.State.THINKING)
     ) {
+      flash = 1f
       pulse = 0f
     }
   }
 
-  /** A piece of text arrived. */
+  /** A word appeared. */
   fun kick() {
-    bright = (bright + 0.3f).coerceAtMost(1f)
+    if (state == Presence.State.WRITING) flash = (flash + 0.5f).coerceAtMost(1f)
+  }
+
+  private fun glow() = when (state) {
+    Presence.State.IDLE -> 0.42f
+    Presence.State.THINKING -> 0.6f
+    Presence.State.WRITING -> 0.62f
+    Presence.State.ASKING -> 0.5f
+    Presence.State.AWAY -> 0f
   }
 
   fun step(now: Long) {
     val asking = if (state == Presence.State.ASKING) 1f else 0f
-    val near = if (state == Presence.State.AWAY) FAR else 1f
+    val ground = glow()
     if (!motionAllowed()) {
-      angle = rest
+      angle = when (state) {
+        Presence.State.THINKING -> MoonPainter.angle(0.5f)
+        Presence.State.WRITING -> MoonPainter.angle(0.8f)
+        else -> home
+      }
       speed = 0f
-      drift = 0f
       pulse = -1f
-      bright = if (state == Presence.State.THINKING || state == Presence.State.WRITING) 0.6f else 0f
+      bright = ground
       rim = asking
-      alpha = near
       calm = true
       last = now
       return
     }
-    val dt = if (last == 0L) 0.016f else ((now - last) / 1000f).coerceIn(0f, 0.1f)
+    val dt = if (last == 0L) 0.016f else ((now - last) / 1000f).coerceIn(0f, 0.12f)
     last = now
     clock += dt
 
     if (state == Presence.State.THINKING) {
-      speed += (TURN / 3f - speed) * (1 - exp(-dt * 5f))
+      speed += (TURN / 3f - speed) * (dt * 5f).coerceAtMost(1f)
       angle += speed * dt
     } else {
-      // Critically damped, in small steps so that a late frame does not shoot over.
+      // In small steps, so that a late frame does not shoot over.
       var left = dt
       while (left > 0f) {
-        val h = left.coerceAtMost(0.008f)
-        speed += (STIFF * (rest - angle) - 2 * DAMP * speed) * h
+        val h = left.coerceAtMost(0.016f)
+        speed += ((rest + drift() - angle) * 22f - speed * 9.4f) * h
         angle += speed * h
         left -= h
       }
     }
-    // 5.2 s towards the full moon, 5.2 s back.
-    val sway = if (state == Presence.State.IDLE) 0.04f - 0.09f * cos(clock * PI.toFloat() / 5.2f) else 0f
-    drift += (sway - drift) * (1 - exp(-dt * 2f))
-
-    val ground = when (state) {
-      Presence.State.THINKING -> 0.35f
-      Presence.State.WRITING -> 0.4f
-      else -> 0f
-    }
-    bright += (ground - bright) * (1 - exp(-dt * 2.4f))
+    flash *= exp(-dt * 3.2f)
+    val glow = if (state == Presence.State.AWAY) 0f else ground + (1 - ground) * flash
+    bright += (glow - bright) * (dt * 9f).coerceAtMost(1f)
     if (pulse >= 0f) {
       pulse += dt / 0.9f
       if (pulse > 1f) pulse = -1f
     }
     rim += (asking - rim) * (1 - exp(-dt * 7f))
-    alpha += (near - alpha) * (1 - exp(-dt * 5f))
     calm = state != Presence.State.THINKING && state != Presence.State.WRITING && pulse < 0f &&
-      abs(rest - angle) < 0.01f && abs(speed) < 0.02f && bright < 0.02f &&
-      abs(rim - asking) < 0.02f && abs(alpha - near) < 0.02f
+      abs(rest + drift() - angle) < 0.05f && abs(speed) < 0.1f && abs(bright - ground) < 0.02f &&
+      abs(rim - asking) < 0.02f
   }
 
-  /** What is to be drawn: the rest and the slow drift around it. */
-  val shown get() = angle + drift
-
-  private fun nearest(delta: Float): Float {
-    var d = delta % TURN
-    if (d > PI) d -= TURN
-    if (d < -PI) d += TURN
-    return d
-  }
+  /** 5.2 s towards the full moon, 5.2 s back. */
+  private fun drift() =
+    if (state == Presence.State.IDLE) 0.04f + 0.09f * sin(clock * PI.toFloat() / 5.2f) else 0f
 
   companion object {
     private const val TURN = (2 * PI).toFloat()
-    private const val DAMP = 5f
-    private const val STIFF = DAMP * DAMP
-    private const val FAR = 0.7f
+    private const val WRITING = 0.72f
   }
 }
 
@@ -389,9 +393,9 @@ class FigureView(context: Context) : View(context) {
     val x = width / 2f
     val y = height / 2f
     if (presence.orb) {
-      orb?.draw(canvas, x, y, radius, motion.shown, motion.bright, motion.alpha, tone, motion.pulse)
+      orb?.draw(canvas, x, y, radius, motion.angle, motion.bright, 1f, tone, motion.pulse)
     } else {
-      moon?.draw(canvas, x, y, radius, motion.shown, motion.bright, motion.alpha, tone, motion.pulse)
+      moon?.draw(canvas, x, y, radius, motion.angle, motion.bright, 1f, tone, motion.pulse, alive = true)
     }
     when {
       motion.still -> Unit

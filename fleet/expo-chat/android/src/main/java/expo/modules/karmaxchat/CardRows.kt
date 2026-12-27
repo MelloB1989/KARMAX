@@ -33,6 +33,15 @@ abstract class CardRowView(protected val stage: Stage) : FrameLayout(stage.conte
     clipChildren = true
   }
 
+  /** The content grows or shrinks by itself: go there, do not jump. */
+  protected fun grow() {
+    if (height > 0 && motionAllowed()) {
+      from = height
+      since = SystemClock.uptimeMillis()
+    }
+    requestLayout()
+  }
+
   protected fun show(row: Row, content: View, animate: Boolean) {
     val same = key == row.key
     key = row.key
@@ -76,7 +85,7 @@ abstract class CardRowView(protected val stage: Stage) : FrameLayout(stage.conte
 
   protected fun ground(): LinearLayout = stage.column().apply {
     background = rounded(style.colors.raised, style.dp(style.theme.card))
-    val p = style.px(18f)
+    val p = style.px(20f)
     setPadding(p, p, p, p)
   }
 }
@@ -94,8 +103,7 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
     this.row = row
     val ask = row.ask
     val content = when {
-      ask.answered != null -> folded(ask, ask.answered)
-      ask.state == Item.Ask.State.CLOSED -> closed(ask)
+      ask.answered != null || ask.state == Item.Ask.State.CLOSED -> folded(ask, ask.answered)
       else -> open(ask)
     }
     show(row, content, true)
@@ -109,35 +117,38 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
     val busy = ask.state == Item.Ask.State.BUSY
     ask.questions.forEachIndexed { q, question ->
       if (question.header != null) {
-        card.below(stage.label(question.header, style.factMedium), if (q == 0) 0 else style.px(26f))
+        card.below(stage.label(question.header, style.fact), if (q == 0) 0 else style.px(24f))
       }
       val title = stage.label(question.text, style.headings[2])
       ViewCompat.setAccessibilityHeading(title, true)
-      card.below(title, style.px(if (question.header != null) 4f else if (q == 0) 0f else 26f))
-      val marks = ArrayList<Pair<MarkView, View>>()
+      card.below(title, style.px(if (question.header != null) 4f else if (q == 0) 0f else 24f))
+      val marks = ArrayList<Choice>()
+      var own: EditText? = null
       question.options.forEachIndexed { i, option ->
         val mark = MarkView(stage, question.multi)
-        mark.set(i in picks.choices[q], false)
+        val name = stage.label(option.label, style.medium)
+        val about = option.about?.let { stage.label(it, style.fact) }
         val line = LinearLayout(context).apply {
           gravity = Gravity.CENTER_VERTICAL
-          minimumHeight = style.px(56f)
-          setPadding(style.px(16f), style.px(11f), style.px(14f), style.px(11f))
-          background = ripple(style, style.colors.surface, style.dp(16f))
+          minimumHeight = style.px(52f)
+          setPadding(style.px(14f), style.px(10f), style.px(14f), style.px(10f))
           isClickable = !busy
-          addView(
-            stage.column().apply {
-              below(stage.label(option.label, style.medium))
-              if (option.about != null) below(stage.label(option.about, style.fact), style.px(1f))
-            },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-          )
           addView(
             mark,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-              .also { it.marginStart = style.px(12f) }
+              .also { it.marginEnd = style.px(14f) }
+          )
+          addView(
+            stage.column().apply {
+              below(name)
+              if (about != null) below(about)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
           )
           contentDescription = listOfNotNull(option.label, option.about).joinToString(". ")
         }
+        val choice = Choice(mark, line, name, about)
+        choice.set(i in picks.choices[q], false)
         line.accessibilityDelegate = object : View.AccessibilityDelegate() {
           override fun onInitializeAccessibilityNodeInfo(
             host: View, info: android.view.accessibility.AccessibilityNodeInfo
@@ -148,7 +159,7 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
             info.isChecked = mark.on
           }
         }
-        marks.add(mark to line)
+        marks.add(choice)
         if (!busy) {
           line.setOnClickListener {
             val chosen = picks.choices[q]
@@ -158,18 +169,24 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
               val was = i in chosen
               chosen.clear()
               if (!was) chosen.add(i)
+              if (!was) own?.text?.clear()
             }
-            marks.forEachIndexed { n, (m, _) -> if (m.on != n in chosen) m.set(n in chosen, true) }
+            marks.forEachIndexed { n, choice -> choice.set(n in chosen, true) }
             ready(ask)
           }
         }
-        card.below(line, style.px(if (i == 0) 14f else 8f))
+        card.wide(line, style.px(if (i == 0) 10f else 6f))
       }
-      if (question.own) card.below(field(ask, q, picks, busy), style.px(8f))
+      if (question.own) {
+        own = field(ask, q, picks, busy) {
+          if (!question.multi) marks.forEach { it.set(false, true) }
+        }
+        card.wide(own, style.px(6f))
+      }
     }
     val button = stage.button(stage.words["answer"], true) { answer(ask) }
     send = button
-    card.below(button, style.px(16f))
+    card.wide(button, style.px(16f))
     if (busy) {
       button.isEnabled = false
       button.alpha = 0.5f
@@ -179,15 +196,38 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
     return card
   }
 
-  private fun field(ask: Item.Ask, q: Int, picks: Picks, busy: Boolean) = EditText(context).apply {
-    dress(style.body)
+  /** One of the rows; the chosen one stands on a ground of its own. */
+  private inner class Choice(
+    val mark: MarkView, val line: View, val name: android.widget.TextView, val about: android.widget.TextView?
+  ) {
+    fun set(on: Boolean, animate: Boolean) {
+      if (animate && mark.on == on) return
+      mark.set(on, animate)
+      val ink = if (on) style.colors.onAdded else style.colors.text
+      line.background = ripple(style, if (on) style.colors.added else 0, style.dp(style.theme.card - 8f), ink)
+      name.setTextColor(ink)
+      about?.setTextColor(if (on) style.colors.onAdded.faded(0.8f) else style.colors.muted)
+    }
+  }
+
+  /** The options reach a little further out than the words of the card. */
+  private fun LinearLayout.wide(view: View, gap: Int) {
+    below(view, gap)
+    (view.layoutParams as LinearLayout.LayoutParams).let {
+      it.marginStart = -style.px(8f)
+      it.marginEnd = -style.px(8f)
+    }
+  }
+
+  private fun field(ask: Item.Ask, q: Int, picks: Picks, busy: Boolean, typed: () -> Unit) = EditText(context).apply {
+    dress(style.field)
     setHintTextColor(style.colors.muted)
     hint = stage.words["ownWords"]
     setText(picks.own[q])
     isEnabled = !busy
-    background = rounded(style.colors.surface, style.dp(16f))
-    setPadding(style.px(16f), style.px(15f), style.px(16f), style.px(15f))
-    minHeight = style.px(56f)
+    background = rounded(style.colors.surface, style.dp(style.theme.card - 8f))
+    setPadding(style.px(14f), style.px(13f), style.px(14f), style.px(13f))
+    minHeight = style.target
     maxLines = 5
     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
       InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
@@ -197,6 +237,10 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
       override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
       override fun afterTextChanged(s: Editable) {
         picks.own[q] = s.toString()
+        if (s.isNotBlank() && !ask.questions[q].multi && picks.choices[q].isNotEmpty()) {
+          picks.choices[q].clear()
+          typed()
+        }
         ready(ask)
       }
     })
@@ -210,9 +254,15 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
   private fun ready(ask: Item.Ask, animate: Boolean = true) {
     val button = send ?: return
     val on = complete(ask)
-    button.isEnabled = on
-    val alpha = if (on) 1f else 0.38f
-    if (animate) button.animate().alpha(alpha).setDuration(150).start() else button.alpha = alpha
+    if (on == (button.visibility == VISIBLE)) return
+    button.visibility = if (on) VISIBLE else GONE
+    if (on && animate && motionAllowed()) {
+      button.alpha = 0f
+      button.animate().alpha(1f).setDuration(260).start()
+    } else {
+      button.alpha = 1f
+    }
+    if (animate) grow()
   }
 
   private fun answer(ask: Item.Ask) {
@@ -230,34 +280,36 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
     )
   }
 
-  private fun folded(ask: Item.Ask, answers: List<Answer>): View {
-    val card = ground()
+  /** What is over needs no card any more: the question small, the choice, a mark. */
+  private fun folded(ask: Item.Ask, answers: List<Answer>?): View {
+    val column = stage.column()
     ask.questions.forEachIndexed { q, question ->
-      card.below(stage.label(question.text, style.fact), if (q == 0) 0 else style.px(14f))
-      val answer = answers.getOrNull(q)
+      val answer = answers?.getOrNull(q)
       val said = ((answer?.choices ?: emptyList()) + listOfNotNull(answer?.text)).joinToString(", ")
-      card.below(
+      column.below(
         LinearLayout(context).apply {
           gravity = Gravity.TOP
+          if (answers != null) {
+            addView(
+              DoneMark(stage, if (this@AskRowView.height > 0) SystemClock.uptimeMillis() else 0L),
+              LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .also { it.marginEnd = style.px(10f) }
+            )
+          }
           addView(
-            stage.label(said, style.medium),
+            stage.column().apply {
+              below(stage.label(question.text, style.fact))
+              below(
+                if (answers != null) stage.label(said, style.medium) else stage.label(stage.words["closed"], style.fact)
+              )
+            },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
           )
-          addView(DoneMark(stage, SystemClock.uptimeMillis().takeIf { height > 0 } ?: 0L))
         },
-        style.px(3f)
+        if (q == 0) 0 else style.px(8f)
       )
     }
-    return card
-  }
-
-  private fun closed(ask: Item.Ask): View {
-    val card = ground()
-    ask.questions.forEachIndexed { q, question ->
-      card.below(stage.label(question.text, style.quiet), if (q == 0) 0 else style.px(8f))
-    }
-    card.below(stage.label(stage.words["closed"], style.factMedium), style.px(4f))
-    return card
+    return column
   }
 }
 
@@ -297,13 +349,19 @@ class ProposalRowView(stage: Stage) : CardRowView(stage) {
 
   private fun card(card: Item.Card, turned: Boolean): View {
     val ground = ground()
-    val title = stage.label(card.title, style.headings[1])
+    val title = stage.label(card.title, style.headings[2])
     ViewCompat.setAccessibilityHeading(title, true)
-    if (card.detail != null) ground.below(stage.label(card.detail, style.factMedium))
-    ground.below(title, if (card.detail != null) style.px(3f) else 0)
+    ground.below(title)
+    if (card.detail != null) ground.below(stage.label(card.detail, style.fact), style.px(2f))
     card.parts.forEachIndexed { i, part ->
       val pair = part is Part.After && card.parts.getOrNull(i - 1) is Part.Before
-      ground.below(part(part), style.px(if (pair) 6f else 14f))
+      ground.below(part(part), style.px(if (pair) 10f else 16f))
+      if (part is Part.After) {
+        (ground.getChildAt(ground.childCount - 1).layoutParams as LinearLayout.LayoutParams).let {
+          it.marginStart = -style.px(4f)
+          it.marginEnd = -style.px(4f)
+        }
+      }
     }
     val busy = card.state == Item.Card.State.BUSY
     val done = card.state == Item.Card.State.DONE
@@ -342,12 +400,22 @@ class ProposalRowView(stage: Stage) : CardRowView(stage) {
       )
     }
     if (!busy && !done) {
-      card.actions.sortedByDescending { it.main }.forEachIndexed { i, action ->
-        val button = stage.button(action.label, action.main) {
-          if (action.main) confirmed()
-          stage.host.action(card.id, action.id)
+      if (card.actions.isNotEmpty()) {
+        val actions = ActionsView(stage)
+        for (action in card.actions) {
+          actions.addView(
+            stage.button(action.label, action.main) {
+              if (action.main) confirmed()
+              stage.host.action(card.id, action.id)
+            }
+          )
         }
-        ground.below(button, style.px(if (i == 0) 18f else 8f))
+        ground.below(actions, style.px(18f))
+        (actions.layoutParams as LinearLayout.LayoutParams).let {
+          it.marginStart = -style.px(6f)
+          it.marginEnd = -style.px(6f)
+          it.bottomMargin = -style.px(6f)
+        }
       }
     }
     return ground
@@ -356,10 +424,9 @@ class ProposalRowView(stage: Stage) : CardRowView(stage) {
   private fun part(part: Part): View = when (part) {
     is Part.Text -> stage.label(part.text, style.body)
     is Part.Before -> stage.column().apply {
-      setPadding(style.px(14f), 0, style.px(14f), 0)
-      if (part.label != null) below(stage.label(part.label, style.factMedium))
+      if (part.label != null) below(stage.label(part.label, style.fact))
       below(
-        stage.label(part.text, style.quiet).apply {
+        stage.label(part.text, style.card, style.colors.muted).apply {
           paintFlags = paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
         }
       )
@@ -368,9 +435,9 @@ class ProposalRowView(stage: Stage) : CardRowView(stage) {
       background = rounded(style.colors.added, style.dp(14f))
       setPadding(style.px(14f), style.px(12f), style.px(14f), style.px(12f))
       if (part.label != null) {
-        below(stage.label(part.label, style.factMedium, style.colors.onAdded.faded(0.8f)))
+        below(stage.label(part.label, style.fact, style.colors.onAdded.faded(0.8f)))
       }
-      below(stage.label(part.text, style.body, style.colors.onAdded))
+      below(stage.label(part.text, style.card, style.colors.onAdded))
     }
     is Part.Facts -> stage.column().apply {
       part.facts.forEachIndexed { i, (name, value) ->
@@ -432,6 +499,47 @@ private class ChevronView(private val stage: Stage) : View(stage.context) {
   }
 }
 
+/** Side by side, together as wide as the card; one below the other when the words are long. */
+@SuppressLint("ViewConstructor")
+private class ActionsView(stage: Stage) : ViewGroup(stage.context) {
+  private val gap = stage.style.px(6f)
+  private var stacked = false
+
+  override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    val width = MeasureSpec.getSize(widthMeasureSpec)
+    val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+    val views = (0 until childCount).map(::getChildAt)
+    views.forEach { it.measure(free, free) }
+    val natural = views.sumOf { it.measuredWidth } + gap * (childCount - 1)
+    stacked = natural > width
+    if (stacked) {
+      views.forEach { it.measure(exactly(width), free) }
+      return setMeasuredDimension(width, views.sumOf { it.measuredHeight } + gap * (childCount - 1))
+    }
+    val more = (width - natural) / childCount
+    views.forEach { it.measure(exactly(it.measuredWidth + more), free) }
+    val tall = views.maxOf { it.measuredHeight }
+    views.forEach { it.measure(exactly(it.measuredWidth), exactly(tall)) }
+    setMeasuredDimension(width, tall)
+  }
+
+  override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+    var at = 0
+    val back = layoutDirection == LAYOUT_DIRECTION_RTL
+    for (i in 0 until childCount) {
+      val view = getChildAt(i)
+      if (stacked) {
+        view.layout(0, at, view.measuredWidth, at + view.measuredHeight)
+        at += view.measuredHeight + gap
+      } else {
+        val x = if (back) width - at - view.measuredWidth else at
+        view.layout(x, 0, x + view.measuredWidth, view.measuredHeight)
+        at += view.measuredWidth + gap
+      }
+    }
+  }
+}
+
 /** One sentence in place, with what one can do about it. */
 @SuppressLint("ViewConstructor")
 class NoticeRowView(stage: Stage) : CardRowView(stage) {
@@ -442,7 +550,8 @@ class NoticeRowView(stage: Stage) : CardRowView(stage) {
     if (this.row == row) return
     this.row = row
     val notice = row.notice
-    val color = if (notice.tone == Tone.PLAIN) style.colors.muted else style.colors.of(notice.tone)
+    val color = style.colors.of(notice.tone)
+    val inset = style.px(18f)
     val column = stage.column()
     column.below(
       LinearLayout(context).apply {
@@ -451,25 +560,29 @@ class NoticeRowView(stage: Stage) : CardRowView(stage) {
           addView(
             View(context).apply { background = rounded(color, style.dp(4f)) },
             LinearLayout.LayoutParams(style.px(8f), style.px(8f)).also {
-              it.topMargin = (style.body.lineHeight - style.px(8f)) / 2
-              it.marginEnd = style.px(12f)
+              it.topMargin = (style.card.lineHeight - style.px(8f)) / 2
+              it.marginEnd = inset - style.px(8f)
             }
           )
         }
         addView(
-          stage.label(notice.text, if (notice.tone == Tone.PLAIN) style.quiet else style.body),
+          stage.label(notice.text, style.card, style.colors.muted),
           LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
       }
     )
     if (notice.action != null) {
       column.addView(
-        stage.button(notice.action.label, false) { stage.host.action(notice.id, notice.action.id) },
+        stage.label(notice.action.label, style.medium).apply {
+          gravity = Gravity.CENTER_VERTICAL
+          minHeight = style.target
+          setPadding(style.px(10f), 0, style.px(10f), 0)
+          background = ripple(style, 0, style.dp(12f))
+          accessibilityDelegate = AsButton
+          setOnClickListener { stage.host.action(notice.id, notice.action.id) }
+        },
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-          .also {
-            it.topMargin = style.px(10f)
-            if (notice.tone != Tone.PLAIN) it.marginStart = style.px(20f)
-          }
+          .also { it.marginStart = (if (notice.tone != Tone.PLAIN) inset else 0) - style.px(10f) }
       )
     }
     show(row, column, true)

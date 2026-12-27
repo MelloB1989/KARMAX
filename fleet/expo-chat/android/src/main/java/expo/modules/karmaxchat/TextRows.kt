@@ -36,7 +36,7 @@ class TextRowView(private val stage: Stage) : View(stage.context), RowView {
   private var text: GrowingText? = null
   private var laidFor = 0
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-  private val marker = TextPaint(style.quiet.paint)
+  private val marker = TextPaint(style.quiet.paint).apply { fontFeatureSettings = "tnum" }
   private val box = RectF()
   private val tick = Path()
   private val actions = ArrayList<Int>()
@@ -122,39 +122,29 @@ class TextRowView(private val stage: Stage) : View(stage.context), RowView {
   private fun mark(canvas: Canvas, row: Row.Text, left: Float, baseline: Float) {
     val size = style.body.paint.textSize
     val middle = baseline - size * 0.35f
+    val x = left - row.column * size
     when {
       row.checked != null -> {
-        val s = size * 1.02f
-        val x = left - size * 1.35f
-        box.set(x, middle - s / 2, x + s, middle + s / 2)
+        box.set(x, middle - size / 2, x + size, middle + size / 2)
+        val r = size * 0.3125f
         if (row.checked) {
           paint.color = style.colors.accent
-          canvas.drawRoundRect(box, s * 0.3f, s * 0.3f, paint)
+          canvas.drawRoundRect(box, r, r, paint)
           tick(tick, box)
-          line(paint, style.colors.onAccent, s * 0.13f)
+          line(paint, style.colors.onAccent, size * 0.12f)
           canvas.drawPath(tick, paint)
         } else {
           line(paint, style.colors.muted, style.dp(1.5f))
-          canvas.drawRoundRect(box, s * 0.3f, s * 0.3f, paint)
+          box.inset(style.dp(0.75f), style.dp(0.75f))
+          canvas.drawRoundRect(box, r, r, paint)
         }
         paint.style = Paint.Style.FILL
       }
       row.marker == "•" -> {
         paint.color = style.colors.muted
-        val x = left - size * 0.88f
-        if (row.indent > 1.5f) {
-          line(paint, style.colors.muted, style.dp(1.25f))
-          canvas.drawCircle(x, middle, size * 0.14f, paint)
-          paint.style = Paint.Style.FILL
-        } else {
-          canvas.drawCircle(x, middle, size * 0.155f, paint)
-        }
+        canvas.drawCircle(x + size * 0.28f, middle + size * 0.03f, size * 0.155f, paint)
       }
-      else -> {
-        val sign = row.marker ?: return
-        marker.fontFeatureSettings = "tnum"
-        canvas.drawText(sign, left - size * 0.5f - marker.measureText(sign), baseline, marker)
-      }
+      else -> canvas.drawText(row.marker ?: return, x, baseline, marker)
     }
   }
 
@@ -236,11 +226,11 @@ class CodeRowView(private val stage: Stage) : ViewGroup(stage.context), RowView 
     private val ground = Paint(Paint.ANTI_ALIAS_FLAG)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) = setMeasuredDimension(
-      ceil(text?.used ?: 0f).toInt() + 2 * style.px(14f), text?.height ?: 0
+      ceil(text?.used ?: 0f).toInt() + 2 * style.px(16f), text?.height ?: 0
     )
 
     override fun onDraw(canvas: Canvas) {
-      if (text?.draw(canvas, style.dp(14f), 0f, SystemClock.uptimeMillis(), ground) == true) {
+      if (text?.draw(canvas, style.dp(16f), 0f, SystemClock.uptimeMillis(), ground) == true) {
         postInvalidateOnAnimation()
       }
     }
@@ -281,7 +271,7 @@ class CodeRowView(private val stage: Stage) : ViewGroup(stage.context), RowView 
     val inner = width - 2 * stage.side(width) - stage.quoteInset(row.place)
     scroll.measure(exactly(inner), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
     copy.measure(MeasureSpec.makeMeasureSpec(inner, MeasureSpec.AT_MOST), exactly(max(bar, style.target)))
-    setMeasuredDimension(width, row.place.gap + bar + scroll.measuredHeight + style.px(14f))
+    setMeasuredDimension(width, row.place.gap + bar + scroll.measuredHeight + style.px(16f))
   }
 
   override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -304,8 +294,8 @@ class CodeRowView(private val stage: Stage) : ViewGroup(stage.context), RowView 
     val r = style.dp(style.theme.code)
     canvas.drawRoundRect(box, r, r, paint)
     if (row.lang != null) {
-      val p = style.factMedium.paint
-      canvas.drawText(row.lang, left + style.dp(14f), row.place.gap + bar / 2f + p.textSize * 0.35f, p)
+      val p = style.fact.paint
+      canvas.drawText(row.lang, left + style.dp(16f), row.place.gap + bar / 2f + p.textSize * 0.35f, p)
     }
   }
 }
@@ -315,7 +305,7 @@ fun exactly(size: Int) = View.MeasureSpec.makeMeasureSpec(size.coerceAtLeast(0),
 /** "Copy", and for a moment "Copied". */
 class CopyButton(private val stage: Stage, private val copy: () -> Unit) : View(stage.context) {
   private val style = stage.style
-  private val paint = TextPaint(style.factMedium.paint)
+  private val paint = TextPaint(style.fact.paint)
   private var copied = false
   private val back = Runnable {
     copied = false
@@ -340,7 +330,7 @@ class CopyButton(private val stage: Stage, private val copy: () -> Unit) : View(
   private val word get() = stage.words[if (copied) "copied" else "copy"]
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) = setMeasuredDimension(
-    max(style.target, ceil(paint.measureText(word)).toInt() + style.px(28f)),
+    max(style.target, ceil(paint.measureText(word)).toInt() + style.px(32f)),
     MeasureSpec.getSize(heightMeasureSpec)
   )
 
@@ -418,9 +408,12 @@ class TableRowView(private val stage: Stage) : HorizontalScrollView(stage.contex
     private var tops = IntArray(0)
     private val arrivals = HashMap<Int, Long>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val head = TextStyle(TextPaint(style.factMedium.paint), style.factMedium.lineHeight)
-    private val across = style.px(12f)
+    private val head = style.fact
+    private val base = style.text(Weight.REGULAR, style.theme.body, 1.4f, style.colors.text, figures = true)
+    private val apart = style.px(20f)
     private val down = style.px(10f)
+
+    private fun top(line: Int) = if (line == 0) 0 else down
 
     fun set(next: Row.Table, old: Row.Table?) {
       val before = if (old == null) 0 else lines(old)
@@ -447,10 +440,10 @@ class TableRowView(private val stage: Stage) : HorizontalScrollView(stage.contex
 
     private fun lay(row: Row.Table) {
       val count = row.lines.maxOf { it.size }.coerceAtLeast(1)
-      val limit = min(room * 0.72f, style.dp(260f) * style.scale).toInt().coerceAtLeast(style.px(80f))
+      val limit = min(room * 0.72f, style.dp(288f) * style.scale).toInt().coerceAtLeast(style.px(80f))
       val wide = IntArray(count)
       row.lines.forEachIndexed { i, line ->
-        val base = if (i == 0) head else style.body
+        val base = if (i == 0) head else base
         line.forEachIndexed { c, cell ->
           if (wide[c] < limit) {
             val probe = GrowingText(style, base, limit, stage.moon)
@@ -462,15 +455,13 @@ class TableRowView(private val stage: Stage) : HorizontalScrollView(stage.contex
         }
       }
       for (c in wide.indices) wide[c] = wide[c].coerceIn(style.px(28f), limit)
-      // A small table takes the whole width: what is left goes to the columns alike.
-      val used = wide.sum() + 2 * across * count
-      if (used < room) {
-        val share = (room - used) / count
-        for (c in wide.indices) wide[c] += share
-      }
+      // A small table takes the whole width: what is left goes to the columns as they need it.
+      val sum = wide.sum()
+      val free = room - sum - apart * (count - 1)
+      if (free > 0) for (c in wide.indices) wide[c] += (free.toLong() * wide[c] / sum).toInt()
       columns = wide
       cells = row.lines.mapIndexed { i, line ->
-        val base = if (i == 0) head else style.body
+        val base = if (i == 0) head else base
         line.mapIndexed { c, cell ->
           GrowingText(
             style, base, wide[c], stage.moon,
@@ -486,7 +477,7 @@ class TableRowView(private val stage: Stage) : HorizontalScrollView(stage.contex
       tops = IntArray(cells.size + 1)
       cells.forEachIndexed { i, line ->
         tops[i] = y
-        y += (line.maxOfOrNull { it.height } ?: 0) + 2 * down
+        y += (line.maxOfOrNull { it.height } ?: 0) + top(i) + if (i == 0) style.px(8f) else down
       }
       tops[cells.size] = y
     }
@@ -494,7 +485,7 @@ class TableRowView(private val stage: Stage) : HorizontalScrollView(stage.contex
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
       val row = row ?: return setMeasuredDimension(0, 0)
       if (columns.isEmpty()) lay(row)
-      setMeasuredDimension(columns.sum() + 2 * across * columns.size, tops[lines(row)])
+      setMeasuredDimension(columns.sum() + apart * (columns.size - 1), tops[lines(row)])
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -502,7 +493,6 @@ class TableRowView(private val stage: Stage) : HorizontalScrollView(stage.contex
       if (columns.isEmpty()) return
       val now = SystemClock.uptimeMillis()
       var more = false
-      val r = style.dp(style.theme.code)
       for (i in 0 until min(lines(row), cells.size)) {
         val since = arrivals[i]
         val t = if (since == null) 1f else ((now - since) / Fade.TIME).coerceIn(0f, 1f)
@@ -513,17 +503,14 @@ class TableRowView(private val stage: Stage) : HorizontalScrollView(stage.contex
         } else {
           canvas.save()
         }
-        if (i == 0) {
-          paint.color = style.colors.surface
-          canvas.drawRoundRect(0f, y, width.toFloat(), tops[1].toFloat(), r, r, paint)
-        } else if (i > 1) {
+        if (i > 0) {
           paint.color = style.colors.line
-          canvas.drawRect(across.toFloat(), y, (width - across).toFloat(), y + style.hairline, paint)
+          canvas.drawRect(0f, y, width.toFloat(), y + style.hairline, paint)
         }
         var x = 0
         cells[i].forEachIndexed { c, cell ->
-          cell.draw(canvas, x + across.toFloat(), y + down, now, paint)
-          x += columns[c] + 2 * across
+          cell.draw(canvas, x.toFloat(), y + top(i), now, paint)
+          x += columns[c] + apart
         }
         canvas.restoreToCount(layer)
       }
@@ -534,9 +521,9 @@ class TableRowView(private val stage: Stage) : HorizontalScrollView(stage.contex
       var left = 0
       val line = tops.indexOfLast { it <= y }
       cells.getOrNull(line)?.forEachIndexed { c, cell ->
-        val next = left + columns[c] + 2 * across
+        val next = left + columns[c] + apart
         if (x >= left && x < next) {
-          val url = cell.link(x - left - across, y - tops[line] - down) ?: return false
+          val url = cell.link(x - left, y - tops[line] - top(line)) ?: return false
           stage.host.link(url)
           return true
         }
@@ -563,7 +550,7 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
 
   /** The bubble in this view. */
   val bubble = RectF()
-  val padX = style.dp(15f)
+  val padX = style.dp(16f)
   val padY = style.dp(10f)
 
   /** While the bubble is still flying in, something else draws it. */
@@ -603,7 +590,7 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
   private fun state(row: Row.Mine): String? = when (row.mine.state) {
     Item.Mine.State.SENDING -> if (row.late) stage.words["sending"] else null
     Item.Mine.State.WAITING -> stage.words["waiting"]
-    Item.Mine.State.FAILED -> stage.words["failed"] + "  " + stage.words["retry"]
+    Item.Mine.State.FAILED -> stage.words["failed"]
     Item.Mine.State.SENT -> null
   }
 
@@ -612,7 +599,7 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
     val row = row ?: return setMeasuredDimension(width, 0)
     val side = stage.side(width)
     if (text == null || laidFor != width) {
-      val most = ((width - 2 * side) * 0.8f - 2 * padX).toInt()
+      val most = ((width - 2 * side) * 0.82f - 2 * padX).toInt()
       text = GrowingText(style, style.mine, most, stage.moon).also { it.set(words(row.mine.text.ifEmpty { " " })) }
       laidFor = width
     }
@@ -622,7 +609,7 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
     val right = (width - side).toFloat()
     bubble.set(right - ceil(text.used) - 2 * padX, top, right, top + text.height + 2 * padY)
     var bottom = bubble.bottom
-    if (state(row) != null) bottom += style.fact.lineHeight + style.dp(4f)
+    if (state(row) != null) bottom += style.fact.lineHeight + style.dp(6f)
     setMeasuredDimension(width, bottom.toInt())
   }
 
@@ -643,16 +630,24 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
       canvas.drawRoundRect(bubble, r, r, paint)
       text.draw(canvas, bubble.left + padX, bubble.top + padY, 0, paint)
     }
-    state(row)?.let { words ->
-      caption.color = when (row.mine.state) {
-        Item.Mine.State.WAITING -> style.colors.waiting
-        Item.Mine.State.FAILED -> style.colors.broken
-        else -> style.colors.muted
-      }
-      canvas.drawText(
-        words, bubble.right - caption.measureText(words) - style.dp(4f),
-        bubble.bottom + style.dp(4f) - caption.ascent(), caption
-      )
+    val words = state(row) ?: return
+    val baseline = bubble.bottom + style.dp(6f) - caption.ascent()
+    var x = bubble.right - style.dp(6f)
+    caption.color = style.colors.muted
+    if (row.mine.state == Item.Mine.State.FAILED) {
+      val again = stage.words["retry"]
+      val strong = style.factMedium.paint
+      x -= strong.measureText(again)
+      strong.color = style.colors.text
+      canvas.drawText(again, x, baseline, strong)
+      strong.color = style.colors.muted
+      x -= style.dp(12f)
+    }
+    x -= caption.measureText(words)
+    canvas.drawText(words, x, baseline, caption)
+    if (row.mine.state == Item.Mine.State.FAILED) {
+      paint.color = style.colors.broken
+      canvas.drawCircle(x - style.dp(12f), baseline - caption.textSize * 0.35f, style.dp(4f), paint)
     }
   }
 }
@@ -674,7 +669,7 @@ class DayRowView(private val stage: Stage) : View(stage.context), RowView {
 
   override fun onDraw(canvas: Canvas) {
     val row = row ?: return
-    val p = stage.style.factMedium.paint
+    val p = stage.style.fact.paint
     canvas.drawText(
       row.day.text, (width - p.measureText(row.day.text)) / 2, row.place.gap - p.ascent(), p
     )
@@ -685,7 +680,7 @@ class DayRowView(private val stage: Stage) : View(stage.context), RowView {
 class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowView {
   private val style = stage.style
   val figure = FigureView(context)
-  private val work = WorkRowView(stage, style.px(SIZE + 12f))
+  private val work = WorkRowView(stage, style.px(SIZE + BESIDE))
   private var row = Row.Figure(Place(0), null)
   private var label = ""
   private var speaking = false
@@ -710,8 +705,27 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
     invalidate()
   }
 
+  private val rest = Runnable {
+    figure.animate().alpha(0f).setDuration(1400).withEndAction { figure.visibility = INVISIBLE }.start()
+  }
+  private var resting = false
+
+  /** Some time after the last answer the figure goes, until there is something again. */
+  private fun rest(idle: Boolean) {
+    if (idle && resting) return
+    resting = idle
+    removeCallbacks(rest)
+    if (idle) {
+      postDelayed(rest, REST)
+    } else if (figure.visibility != VISIBLE || figure.alpha < 1f) {
+      figure.visibility = VISIBLE
+      figure.animate().alpha(1f).setDuration(220).withEndAction(null).start()
+    }
+  }
+
   fun set(presence: Presence) {
     figure.set(style, presence, SIZE)
+    rest(presence.state == Presence.State.IDLE)
     speaking = presence.state != Presence.State.IDLE && presence.label != null
     if (speaking) label = presence.label ?: ""
     speak()
@@ -725,7 +739,7 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
       if (alone) IMPORTANT_FOR_ACCESSIBILITY_YES else IMPORTANT_FOR_ACCESSIBILITY_NO
   }
 
-  private val tall get() = max(style.px(SIZE * 1.7f), style.quiet.lineHeight)
+  private val tall get() = max(style.px(TALL), style.quiet.lineHeight)
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
     val width = MeasureSpec.getSize(widthMeasureSpec)
@@ -739,7 +753,7 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
   }
 
   override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-    val x = stage.side(width) + style.px(SIZE / 2) - figure.measuredWidth / 2
+    val x = stage.side(width) + style.px(SIZE / 2 + 2f) - figure.measuredWidth / 2
     val y = row.place.gap + tall / 2 - figure.measuredHeight / 2
     figure.layout(x, y, x + figure.measuredWidth, y + figure.measuredHeight)
     if (row.work != null) work.layout(0, row.place.gap, width, row.place.gap + work.measuredHeight)
@@ -755,7 +769,7 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
     if (shown > 0f && label.isNotEmpty()) {
       paint.color = style.colors.muted.faded(shown)
       canvas.drawText(
-        label, stage.side(width) + style.dp(SIZE + 12f),
+        label, stage.side(width) + style.dp(SIZE + BESIDE),
         row.place.gap + tall / 2f + paint.textSize * 0.35f, paint
       )
     }
@@ -764,6 +778,9 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
 
   companion object {
     const val SIZE = 26f
+    const val TALL = 28f
+    private const val BESIDE = 16f
+    private const val REST = 6000L
   }
 }
 
@@ -772,9 +789,12 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
   private val style = stage.style
   private var row: Row.Work? = null
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-  private val words = TextPaint(style.quiet.paint)
-  private val figures = TextPaint(style.quiet.paint).apply { fontFeatureSettings = "tnum" }
+  private val look = if (lead > 0) style.quiet else style.fact
+  private val words = TextPaint(look.paint)
+  private val figures = TextPaint(style.fact.paint)
   private val chevron = Path()
+  private val tick = Path()
+  private val box = RectF()
   private var opened = 0f
   private var last = 0L
   private var before: String? = null
@@ -875,8 +895,9 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     if (isAttachedToWindow && row?.work?.seconds == null) clock.postDelayed(second, 1000)
   }
 
-  private val head get() = max(style.px(if (lead > 0) FigureRowView.SIZE * 1.7f else 28f), style.quiet.lineHeight)
-  private val rail get() = style.dp(20f)
+  private val head get() = max(style.px(if (lead > 0) FigureRowView.TALL else 28f), look.lineHeight)
+  private val rail get() = style.dp(26f)
+  private val step = style.text(Weight.REGULAR, style.theme.body, 1.35f, style.colors.text)
 
   private fun lay(width: Int) {
     val row = row ?: return
@@ -884,13 +905,13 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     laidFor = width
     val room = width - 2 * stage.side(width) - lead - rail.toInt()
     steps = row.work.steps.map { step ->
-      GrowingText(style, style.quiet, room, stage.moon).also { it.set(words(step.label.ifEmpty { " " })) }
+      GrowingText(style, this.step, room, stage.moon).also { it.set(words(step.label.ifEmpty { " " })) }
     }
   }
 
   private fun stepHeight(i: Int): Int {
     val detail = row?.work?.steps?.getOrNull(i)?.detail
-    return steps[i].height + (if (detail != null) style.monoFact.lineHeight else 0) + style.px(8f)
+    return steps[i].height + (if (detail != null) style.monoFact.lineHeight + style.px(2f) else 0) + style.px(12f)
   }
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -899,7 +920,7 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     var full = 0f
     if (opened > 0f || row.key in stage.open) {
       lay(width)
-      full = steps.indices.sumOf(::stepHeight) + style.dp(6f)
+      full = steps.indices.sumOf(::stepHeight) + style.dp(4f)
     }
     setMeasuredDimension(width, (row.place.gap + head + full * ease(opened)).roundToInt())
   }
@@ -915,17 +936,14 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     var again = false
 
     val seconds = row.work.seconds
-    val time = if (seconds == null) {
-      stage.words.time(((System.currentTimeMillis() - row.work.since) / 1000).toInt().coerceAtLeast(0))
-    } else {
-      ""
-    }
+    val passed = ((System.currentTimeMillis() - row.work.since) / 1000).toInt()
+    val time = if (seconds == null && passed >= 2) stage.words.time(passed) else ""
     val beside = if (time.isEmpty()) 0f else figures.measureText(time) + style.dp(10f)
     val space = room - beside - rail
     val title = TextUtils.ellipsize(line, words, space, TextUtils.TruncateAt.END).toString()
 
     // The old line leaves upwards, the new one comes from below.
-    val t = if (before == null || !motionAllowed()) 1f else ((now - changed) / 260f).coerceIn(0f, 1f)
+    val t = if (before == null || !motionAllowed()) 1f else ((now - changed) / 320f).coerceIn(0f, 1f)
     val k = ease(t)
     val shift = words.textSize * 0.55f
     val base = style.colors.muted
@@ -941,7 +959,7 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     canvas.drawText(title, left, baseline + shift * (1 - k), words)
     var x = left + words.measureText(title)
     if (time.isNotEmpty()) {
-      figures.color = base.faded(0.75f)
+      figures.color = base
       canvas.drawText(time, x + style.dp(10f), baseline, figures)
       x += beside
     }
@@ -955,15 +973,15 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
       again = true
     }
     if (row.work.steps.isNotEmpty()) {
-      val s = words.textSize * 0.2f
+      val s = style.fact.paint.textSize * 0.27f
       canvas.save()
-      canvas.translate(x + style.dp(10f), baseline - words.textSize * 0.33f)
+      canvas.translate(x + style.dp(11f), baseline - words.textSize * 0.33f)
       canvas.rotate(90f * ease(opened))
       chevron.rewind()
       chevron.moveTo(-s * 0.55f, -s)
       chevron.lineTo(s * 0.55f, 0f)
       chevron.lineTo(-s * 0.55f, s)
-      line(paint, base.faded(0.8f), style.dp(1.5f))
+      line(paint, base, style.dp(1.5f))
       canvas.drawPath(chevron, paint)
       paint.style = Paint.Style.FILL
       canvas.restore()
@@ -981,30 +999,32 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     } else {
       canvas.save()
     }
-    var y = row.place.gap + head + style.dp(6f)
-    val dot = left + style.dp(4f)
+    var y = row.place.gap + head + style.dp(12f)
+    val size = style.body.paint.textSize
     row.work.steps.forEachIndexed { i, step ->
       val high = stepHeight(i)
       if (!canvas.quickReject(0f, y, width.toFloat(), y + high)) {
-        val middle = y + style.quiet.lineHeight / 2f
-        if (i < row.work.steps.lastIndex) {
-          paint.color = style.colors.line
-          canvas.drawRect(
-            dot - style.dp(0.5f), middle + style.dp(7f), dot + style.dp(0.5f),
-            middle + high - style.dp(7f), paint
-          )
+        val middle = y + this.step.lineHeight / 2f
+        box.set(left, middle - size / 2, left + size, middle + size / 2)
+        if (step.state == Step.State.FAILED) {
+          val s = size * 0.24f
+          line(paint, style.colors.broken, style.dp(1.5f))
+          canvas.drawLine(box.centerX() - s, middle - s, box.centerX() + s, middle + s, paint)
+          canvas.drawLine(box.centerX() - s, middle + s, box.centerX() + s, middle - s, paint)
+        } else if (step.state == Step.State.DONE) {
+          tick(tick, box)
+          line(paint, style.colors.muted, style.dp(1.5f))
+          canvas.drawPath(tick, paint)
+        } else {
+          paint.color = style.colors.accent
+          canvas.drawCircle(box.centerX(), middle, style.dp(3f), paint)
         }
-        paint.color = when (step.state) {
-          Step.State.RUNNING -> style.colors.accent
-          Step.State.FAILED -> style.colors.broken
-          Step.State.DONE -> style.colors.muted.faded(0.6f)
-        }
-        canvas.drawCircle(dot, middle, style.dp(3f), paint)
+        paint.style = Paint.Style.FILL
         steps[i].draw(canvas, left + rail, y, now, paint)
         if (step.detail != null) {
           val p = style.monoFact.paint
           val detail = TextUtils.ellipsize(step.detail, p, room - rail, TextUtils.TruncateAt.MIDDLE).toString()
-          canvas.drawText(detail, left + rail, y + steps[i].height + style.monoFact.lineHeight * 0.72f, p)
+          canvas.drawText(detail, left + rail, y + steps[i].height + style.dp(2f) + style.monoFact.lineHeight * 0.72f, p)
         }
       }
       y += high

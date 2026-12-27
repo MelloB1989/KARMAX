@@ -47,11 +47,11 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
     starters.removeAllViews()
     all.forEachIndexed { i, starter ->
       starters.below(
-        stage.label(starter.text, style.body).apply {
+        stage.label(starter.text, style.field).apply {
           gravity = Gravity.CENTER_VERTICAL
           minHeight = style.px(52f)
-          setPadding(style.px(18f), style.px(12f), style.px(18f), style.px(12f))
-          background = ripple(style, style.colors.surface, style.dp(18f))
+          setPadding(style.px(18f), style.px(14f), style.px(18f), style.px(14f))
+          background = ripple(style, style.colors.surface, style.dp(style.theme.bubble))
           accessibilityDelegate = AsButton
           setOnClickListener { choose(starter) }
         },
@@ -68,7 +68,9 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
     val inner = width - 2 * stage.side(width)
     val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
     figure.measure(0, 0)
-    greeting.measure(MeasureSpec.makeMeasureSpec(inner, MeasureSpec.AT_MOST), free)
+    greeting.measure(
+      MeasureSpec.makeMeasureSpec(inner.coerceAtMost(style.px(320f * style.scale.coerceAtLeast(1f))), MeasureSpec.AT_MOST), free
+    )
     starters.measure(exactly(inner), free)
     setMeasuredDimension(width, MeasureSpec.getSize(heightMeasureSpec))
   }
@@ -86,7 +88,7 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
     val end = height - foot
     starters.translationY = (end - starters.height).toFloat()
     val disc = style.dp(FIGURE)
-    val between = style.dp(26f)
+    val between = style.dp(44f)
     val need = disc + between + greeting.height
     val top = style.dp(28f)
     val room = end - starters.height - style.dp(20f) - top
@@ -107,7 +109,7 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
 @SuppressLint("ViewConstructor")
 class BelowButton(private val stage: Stage, go: () -> Unit) : View(stage.context) {
   private val style = stage.style
-  private val words = TextPaint(style.factMedium.paint).also { it.color = style.colors.text }
+  private val words = TextPaint(style.fact.paint).also { it.color = style.colors.text }
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
   private var fresh = false
   private var on = false
@@ -143,7 +145,7 @@ class BelowButton(private val stage: Stage, go: () -> Unit) : View(stage.context
   private val arrow get() = style.dp(6f)
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-    val high = max(style.target, style.factMedium.lineHeight + style.px(20f))
+    val high = max(style.target, style.fact.lineHeight + style.px(20f))
     val wide = if (!fresh) high else {
       ceil(words.measureText(stage.words["newBelow"])).toInt() + style.px(56f)
     }

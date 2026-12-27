@@ -36,7 +36,7 @@ private class Lines(private val height: Int) : LineHeightSpan {
 }
 
 /** One word on its way in. The layout stays as it is; only the paint changes. */
-class Fade(private val start: Long) : CharacterStyle(), UpdateAppearance {
+class Fade(private val start: Long, private val accent: Int) : CharacterStyle(), UpdateAppearance {
   var alpha = 0f
     private set
 
@@ -48,8 +48,11 @@ class Fade(private val start: Long) : CharacterStyle(), UpdateAppearance {
   }
 
   override fun updateDrawState(paint: TextPaint) {
-    paint.alpha = (paint.alpha * alpha).roundToInt()
+    paint.color = tint(paint.color)
   }
+
+  /** It comes in the colour of the light and settles into the ink. */
+  fun tint(ink: Int) = mix(accent, ink, alpha).faded(alpha)
 
   companion object {
     const val TIME = 240f
@@ -62,12 +65,12 @@ private class Face(
   private val base: TextStyle
 ) : MetricAffectingSpan() {
   val code get() = span.code
+  val link get() = span.href != null
 
   override fun updateMeasureState(paint: TextPaint) = apply(paint)
 
   override fun updateDrawState(paint: TextPaint) {
     apply(paint)
-    if (span.href != null) paint.color = style.colors.accent
     if (span.strike) {
       paint.isStrikeThruText = true
       paint.color = style.colors.muted
@@ -106,12 +109,15 @@ class Chip(
   private val moon: MoonPainter
 ) : ReplacementSpan() {
   var fade: Fade? = null
-  private val paint = TextPaint(base.paint).also { it.typeface = style.typeface(Weight.MEDIUM) }
-  private val figure = if (span.progress != null) base.paint.textSize * 0.92f else 0f
-  private val side = base.paint.textSize * 0.42f
-  private val between = if (figure > 0) base.paint.textSize * 0.38f else 0f
+  private val paint = TextPaint(base.paint).also { it.typeface = style.typeface(Weight.MEDIUM)
+    it.textSize *= 0.9375f
+  }
+  private val figure = if (span.progress != null) base.paint.textSize else 0f
+  private val side = base.paint.textSize * 0.69f
+  private val first = if (figure > 0) base.paint.textSize * 0.375f else side
+  private val between = if (figure > 0) base.paint.textSize * 0.44f else 0f
   private val title: CharSequence =
-    TextUtils.ellipsize(span.title, paint, limit - figure - between - 2 * side, TextUtils.TruncateAt.END)
+    TextUtils.ellipsize(span.title, paint, limit - figure - between - first - side, TextUtils.TruncateAt.END)
   private val wide = paint.measureText(title, 0, title.length)
   private val ground = Paint(Paint.ANTI_ALIAS_FLAG)
   private val box = RectF()
@@ -120,7 +126,7 @@ class Chip(
     paint: Paint, text: CharSequence?, start: Int, end: Int, fm: Paint.FontMetricsInt?
   ): Int {
     if (fm != null) base.paint.getFontMetricsInt(fm)
-    return ceil(wide + figure + between + 2 * side).toInt()
+    return ceil(wide + figure + between + first + side).toInt()
   }
 
   override fun draw(
@@ -130,11 +136,11 @@ class Chip(
     val alpha = fade?.alpha ?: 1f
     val size = base.paint.textSize
     val middle = y - size * 0.35f
-    val tall = size * 1.42f
-    box.set(x, middle - tall / 2, x + wide + figure + between + 2 * side, middle + tall / 2)
+    val tall = size * 1.6f
+    box.set(x, middle - tall / 2, x + wide + figure + between + first + side, middle + tall / 2)
     ground.color = style.colors.raised.faded(alpha)
     canvas.drawRoundRect(box, tall / 2, tall / 2, ground)
-    var at = x + side
+    var at = x + first
     if (figure > 0) {
       moon.draw(
         canvas, at + figure / 2, middle, figure / 2,
@@ -143,7 +149,7 @@ class Chip(
       )
       at += figure + between
     }
-    paint.color = style.colors.text.faded(alpha)
+    paint.color = fade?.tint(style.colors.text) ?: style.colors.text
     canvas.drawText(title, 0, title.length, at, y.toFloat(), paint)
   }
 }
@@ -201,7 +207,10 @@ class GrowingText(
   private val align: Layout.Alignment = Layout.Alignment.ALIGN_NORMAL
 ) {
   /** `lines` of the layout count; what comes after them stands in the next piece. */
-  private class Piece(val start: Int, val layout: StaticLayout, val lines: Int, val top: Int, val codes: List<RectF>) {
+  private class Piece(
+    val start: Int, val layout: StaticLayout, val lines: Int, val top: Int,
+    val codes: List<RectF>, val links: List<RectF>
+  ) {
     val widest = (0 until lines).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
   }
 
@@ -249,7 +258,7 @@ class GrowingText(
       }
     }
     if (fade != null && total > same) {
-      val word = Fade(fade)
+      val word = Fade(fade, style.colors.accent)
       word.step(fade)
       fades.add(word)
       mark(text, word, (same - from).coerceAtLeast(0), total - from)
@@ -277,12 +286,12 @@ class GrowingText(
       val lines = layout.lineCount
       // While it grows, keep a few lines open; a finished long text is one piece until then.
       if (lines <= OPEN + STEP || layout.getLineStart(lines - OPEN) == 0) {
-        pieces.add(Piece(from, layout, lines, top, codes(layout, lines)))
+        pieces.add(Piece(from, layout, lines, top, marks(layout, lines) { it.code }, marks(layout, lines) { it.link }))
         return
       }
       val keep = lines - OPEN
       val cut = layout.getLineStart(keep)
-      pieces.add(Piece(from, layout, keep, top, codes(layout, keep)))
+      pieces.add(Piece(from, layout, keep, top, marks(layout, keep) { it.code }, marks(layout, keep) { it.link }))
       top += layout.getLineTop(keep)
       from += cut
       text = SpannableStringBuilder(text, cut, text.length)
@@ -336,17 +345,17 @@ class GrowingText(
     return out
   }
 
-  /** The grounds of inline code, line by line. */
-  private fun codes(layout: StaticLayout, lines: Int): List<RectF> {
+  /** Where such text stands, line by line: the grounds of inline code, the lines under links. */
+  private fun marks(layout: StaticLayout, lines: Int, which: (Face) -> Boolean): List<RectF> {
     val text = layout.text as Spanned
-    if (text.getSpans(0, text.length, Face::class.java).none { it.code }) return emptyList()
+    if (text.getSpans(0, text.length, Face::class.java).none(which)) return emptyList()
     val out = ArrayList<RectF>()
     val end = layout.getLineEnd(lines - 1)
     var at = 0
     while (at < end) {
       val next = text.nextSpanTransition(at, text.length, Face::class.java)
       val face = text.getSpans(at, next, Face::class.java).firstOrNull()
-      if (face != null && face.code) {
+      if (face != null && which(face)) {
         val a = layout.getLineForOffset(at)
         val b = layout.getLineForOffset(minOf(next, end) - 1)
         for (line in a..minOf(b, lines - 1)) {
@@ -381,6 +390,14 @@ class GrowingText(
         ground.color = style.colors.surface
         val r = base.paint.textSize * 0.3f
         for (box in piece.codes) canvas.drawRoundRect(box, r, r, ground)
+      }
+      if (piece.links.isNotEmpty()) {
+        ground.color = style.colors.muted.faded(0.6f)
+        val pad = base.paint.textSize * 0.16f
+        for (box in piece.links) {
+          val under = box.bottom - base.paint.textSize * 0.1f
+          canvas.drawRect(box.left + pad, under, box.right - pad, under + style.hairline, ground)
+        }
       }
       if (piece.lines < piece.layout.lineCount) {
         canvas.clipRect(-base.paint.textSize, 0f, piece.layout.width + base.paint.textSize, bottom.toFloat())

@@ -84,13 +84,16 @@ class ChatView(
 
   // ---------------------------------------------------------------- what is shown
 
-  private class Entry(val json: String, val item: Item, var rows: List<Row>)
+  private class Entry(val json: String, val item: Item, var rows: List<Row>) {
+    var gap = -1
+  }
 
   /** An answer that is being written, or was a moment ago. */
   private class Stream(var blocks: List<Block>, var done: Boolean) {
     val reveal = Reveal()
     var rows: List<Row> = emptyList()
     var cut: List<Row> = emptyList()
+    var gap = 0
     var began = false
     var greeted = false
   }
@@ -163,10 +166,14 @@ class ChatView(
     if (old != null) stage.takeOver(old)
     this.stage = stage
     val flat = Flattener(style).also { this.flat = it }
-    for (entry in entries.values) entry.rows = flat.rows(entry.item, entry.item.id in late)
+    for (entry in entries.values) {
+      entry.rows = flat.rows(entry.item, entry.item.id in late)
+      entry.gap = -1
+    }
     for ((id, stream) in streams) {
       stream.rows = flat.answer(id, stream.blocks, !stream.done)
       stream.cut = stream.reveal.cut(stream.rows)
+      stream.gap = -1
     }
     val place = lines.onSaveInstanceState()
     adapter = ChatAdapter(stage, ::bound).also { list.adapter = it }
@@ -244,7 +251,7 @@ class ChatView(
     if (item.done && (!stream.done || stream.blocks != item.blocks)) {
       stream.blocks = item.blocks
       stream.done = true
-      stream.rows = flat?.answer(item.id, item.blocks, false) ?: emptyList()
+      stream.rows = flat?.answer(item.id, item.blocks, false)?.spaced(stream.gap) ?: emptyList()
       stream.began = true
     }
   }
@@ -259,7 +266,7 @@ class ChatView(
     }
     stream.blocks = stream.blocks.take(from) + blocks
     stream.done = done
-    stream.rows = flat?.answer(id, stream.blocks, !done) ?: emptyList()
+    stream.rows = flat?.answer(id, stream.blocks, !done)?.spaced(stream.gap) ?: emptyList()
     stream.began = true
     wake()
   }
@@ -273,12 +280,28 @@ class ChatView(
     var last: Item? = null
     for (id in order) {
       val entry = entries[id] ?: continue
+      val gap = flat.gap(last, entry.item)
       last = entry.item
-      all.addAll(streams[id]?.cut ?: entry.rows)
+      val stream = streams[id]
+      if (stream != null) {
+        if (stream.gap != gap) {
+          stream.gap = gap
+          stream.rows = stream.rows.spaced(gap)
+          stream.cut = stream.cut.spaced(gap)
+        }
+        all.addAll(stream.cut)
+      } else {
+        if (entry.gap != gap) {
+          entry.gap = gap
+          entry.rows = entry.rows.spaced(gap)
+        }
+        all.addAll(entry.rows)
+      }
     }
     for (mine in local.values) {
+      val gap = flat.gap(last, mine)
       last = mine
-      all.addAll(flat.rows(mine, mine.id in late))
+      all.addAll(flat.rows(mine, mine.id in late).spaced(gap))
     }
     if (all.isNotEmpty()) {
       val work = (last as? Item.Work)?.takeIf { it.seconds == null }
@@ -296,6 +319,9 @@ class ChatView(
     if (width > 0) stage.prepare(all.filter { it !is Row.Figure }, width, layouts)
   }
 
+  private fun List<Row>.spaced(gap: Int): List<Row> =
+    if (isEmpty() || first().place.gap == gap) this else listOf(first().spaced(gap)) + drop(1)
+
   /** Every time a view gets its row. */
   private fun bound(view: View, row: Row) {
     if (view is FigureRowView) view.set(now())
@@ -304,7 +330,7 @@ class ChatView(
       if (row !is Row.Text || !row.live) {
         view.alpha = 0f
         view.translationY = stage!!.style.dp(10f)
-        view.animate().alpha(1f).translationY(0f).setDuration(280).setInterpolator(EASE).start()
+        view.animate().alpha(1f).translationY(0f).setDuration(320).setInterpolator(EASE).start()
       }
       main.post { arriving.remove(row.item) }
     } else if (view.alpha != 1f && view.tag != row.key) {
@@ -546,7 +572,7 @@ class ChatView(
     val composer = composer ?: return
     val foot = max(style.dp(setup.insets.bottom), lift + if (lift > 0f) style.dp(8f) else 0f)
     composer.translationY = -foot
-    val bottom = (foot + composer.height + style.px(18f)).roundToInt()
+    val bottom = (foot + composer.height + style.px(24f)).roundToInt()
     val top = style.px(setup.insets.top)
     val by = bottom - list.paddingBottom
     if (by != 0 || top != list.paddingTop) {
@@ -711,9 +737,9 @@ class ChatView(
         id, RectF(from.box).apply { offset(0f, y) }, field.left.toFloat(), y + field.top - field.scrollY,
         // The field empties itself at once: keep what it looked like.
         android.text.StaticLayout.Builder.obtain(
-          text, 0, text.length, stage!!.style.body.paint, field.width.coerceAtLeast(1)
+          text, 0, text.length, stage!!.style.field.paint, field.width.coerceAtLeast(1)
         ).setIncludePad(false).setLineSpacing(
-          stage!!.style.body.lineHeight - stage!!.style.body.paint.getFontMetricsInt(null).toFloat(), 1f
+          stage!!.style.field.lineHeight - stage!!.style.field.paint.getFontMetricsInt(null).toFloat(), 1f
         ).build(),
         SystemClock.uptimeMillis()
       )
@@ -745,7 +771,10 @@ class ChatView(
     main.postDelayed({
       val mine = local[id] ?: entries[id]?.item as? Item.Mine
       if (mine?.state == Item.Mine.State.SENDING && late.add(id)) {
-        entries[id]?.let { it.rows = flat?.rows(it.item, true) ?: it.rows }
+        entries[id]?.let {
+          it.rows = flat?.rows(it.item, true) ?: it.rows
+          it.gap = -1
+        }
         show()
         wake()
       }
@@ -769,9 +798,8 @@ class ChatView(
       this.flight = null
       return
     }
-    // Up first, then to the side: the way a hand would lay it there.
     val up = RISE.getInterpolation(t)
-    val across = EASE.getInterpolation(t)
+    val across = up
     val b = row.bubble
     val bx = b.left + row.left
     val by = b.top + row.top
@@ -891,10 +919,10 @@ class ChatView(
   }
 
   companion object {
-    private const val FLIGHT = 430f
+    private const val FLIGHT = 420f
     private const val PATIENCE = 10_000L
-    val EASE = PathInterpolator(0.22f, 0.9f, 0.24f, 1f)
-    private val RISE = PathInterpolator(0.3f, 0.62f, 0.2f, 1f)
+    val EASE = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+    private val RISE = PathInterpolator(0.2f, 0.9f, 0.25f, 1f)
     private val layouts = Executors.newSingleThreadExecutor { Thread(it, "karmax-chat-text") }
   }
 }

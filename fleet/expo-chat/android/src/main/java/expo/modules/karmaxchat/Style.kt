@@ -105,17 +105,19 @@ class Style(
 
   val body = text(Weight.REGULAR, theme.body, theme.leading, colors.text)
   val medium = text(Weight.MEDIUM, theme.body, theme.leading, colors.text)
-  val mine = text(Weight.REGULAR, theme.body, theme.leading, colors.onMine)
+  val mine = text(Weight.REGULAR, theme.body, SHORT, colors.onMine)
+  val field = text(Weight.REGULAR, theme.body, SHORT, colors.text)
+  val card = text(Weight.REGULAR, theme.body, 1.45f, colors.text)
   val quiet = text(Weight.REGULAR, theme.body, theme.leading, colors.muted)
   val fact = text(Weight.REGULAR, theme.fact, FACT, colors.muted, figures = true)
   val factMedium = text(Weight.MEDIUM, theme.fact, FACT, colors.muted, figures = true)
-  val mono = text(Weight.MONO, theme.mono, theme.leading, colors.text)
+  val mono = text(Weight.MONO, theme.mono, 1.55f, colors.text)
   val monoFact = text(Weight.MONO, theme.mono, FACT, colors.muted)
-  val greeting = text(Weight.DISPLAY, theme.display, theme.tight, colors.text, tracking = -0.02f)
+  val greeting = text(Weight.DISPLAY, theme.display, theme.tight, colors.text, tracking = -0.04f)
   val headings = listOf(
-    text(Weight.SEMIBOLD, theme.title, theme.tight + 0.06f, colors.text, tracking = -0.012f),
-    text(Weight.SEMIBOLD, theme.heading, theme.tight + 0.12f, colors.text, tracking = -0.006f),
-    text(Weight.SEMIBOLD, theme.body, theme.leading, colors.text)
+    text(Weight.SEMIBOLD, theme.title, 1.3f, colors.text, tracking = -0.02f),
+    text(Weight.SEMIBOLD, theme.heading, 1.3f, colors.text, tracking = -0.012f),
+    text(Weight.SEMIBOLD, theme.body, 1.35f, colors.text, tracking = -0.012f)
   )
 
   /** Size of inline code beside body text. */
@@ -155,7 +157,8 @@ class Style(
     return when (weight) {
       Weight.REGULAR -> Typeface.DEFAULT
       Weight.MEDIUM -> system(500)
-      Weight.SEMIBOLD, Weight.DISPLAY -> system(600)
+      Weight.SEMIBOLD -> system(600)
+      Weight.DISPLAY -> system(500)
       Weight.ITALIC ->
         theme.fonts["regular"]?.let(font) ?: Typeface.create(Typeface.DEFAULT, Typeface.ITALIC)
       Weight.MONO -> Typeface.MONOSPACE
@@ -173,6 +176,7 @@ class Style(
 
   companion object {
     private const val FACT = 1.4f
+    private const val SHORT = 1.4f
   }
 }
 

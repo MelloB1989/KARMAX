@@ -51,7 +51,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
   val box = RectF()
 
   val field = EditText(context).apply {
-    dress(style.body)
+    dress(style.field)
     setHintTextColor(style.colors.muted)
     background = null
     gravity = android.view.Gravity.CENTER_VERTICAL
@@ -63,6 +63,23 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
       InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
     imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
     tint(style)
+  }
+
+  init {
+    elevation = style.dp(8f)
+    if (android.os.Build.VERSION.SDK_INT >= 28) {
+      outlineAmbientShadowColor = SHADOW
+      outlineSpotShadowColor = SHADOW
+    }
+    outlineProvider = object : android.view.ViewOutlineProvider() {
+      override fun getOutline(view: View, outline: android.graphics.Outline) {
+        if (!state.enabled || box.isEmpty) return outline.setEmpty()
+        outline.setRoundRect(
+          box.left.toInt(), box.top.toInt(), box.right.toInt(), box.bottom.toInt(), style.dp(style.theme.field)
+        )
+      }
+    }
+    field.setOnFocusChangeListener { _, _ -> invalidate() }
   }
 
   private var shown = 0f
@@ -170,8 +187,8 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     events.draft("")
   }
 
-  private val inset get() = style.px(6f)
-  private val round get() = style.px(40f)
+  private val inset get() = style.px(8f)
+  private val round get() = style.px(36f)
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
     val width = MeasureSpec.getSize(widthMeasureSpec)
@@ -190,10 +207,10 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     }
     button.measure(exactly(style.target), exactly(style.target))
     if (count.visibility == VISIBLE) count.measure(free, free)
-    field.measure(exactly(inner - style.px(18f) - round - 2 * inset - style.px(4f)), free)
-    val most = (style.body.lineHeight * (LINES + 0.4f)).toInt()
+    field.measure(exactly(inner - style.px(20f) - style.px(52f)), free)
+    val most = (style.field.lineHeight * (LINES + 0.4f)).toInt()
     val lines = min(field.measuredHeight, most)
-    val next = max(lines + 2 * style.px(12f), round + 2 * inset)
+    val next = max(lines + 2 * style.px(15f), style.px(52f))
     if (goal == 0 || !motionAllowed()) {
       goal = next
       shown = next.toFloat()
@@ -223,8 +240,9 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     }
     if (!state.enabled) return box.setEmpty()
     box.set(side.toFloat(), height - shown, (width - side).toFloat(), height.toFloat())
-    val x = side + style.px(18f)
-    val room = min(shown.roundToInt() - 2 * style.px(12f) + 1, field.measuredHeight)
+    invalidateOutline()
+    val x = side + style.px(20f)
+    val room = min(shown.roundToInt() - 2 * style.px(15f) + 1, field.measuredHeight)
     val y = height - ((shown + room) / 2).roundToInt()
     field.layout(x, y, x + field.measuredWidth, y + room)
     val extra = (style.target - round) / 2
@@ -244,12 +262,13 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     val r = style.dp(style.theme.field)
     paint.color = style.colors.raised
     canvas.drawRoundRect(box, r, r, paint)
-    if (!style.dark) {
-      // On paper white on almost white needs an edge; at night the depth is enough.
-      line(paint, style.colors.line, style.hairline.toFloat())
-      canvas.drawRoundRect(box, r, r, paint)
-      paint.style = Paint.Style.FILL
-    }
+    val edge = if (field.isFocused) style.dp(1f) else style.dp(0.5f)
+    line(paint, if (field.isFocused) style.colors.accent.faded(0.45f) else style.colors.text.faded(0.14f), edge)
+    canvas.drawRoundRect(
+      box.left + edge / 2, box.top + edge / 2, box.right - edge / 2, box.bottom - edge / 2,
+      r - edge / 2, r - edge / 2, paint
+    )
+    paint.style = Paint.Style.FILL
   }
 
   override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
@@ -285,7 +304,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
 
     override fun setPressed(pressed: Boolean) {
       super.setPressed(pressed)
-      val s = if (pressed) 0.9f else 1f
+      val s = if (pressed) 0.94f else 1f
       animate().scaleX(s).scaleY(s).setDuration(120).start()
     }
 
@@ -304,10 +323,12 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
       val x = width / 2f
       val y = height / 2f
       val r = round / 2f
+      if (light <= 0f) return
+      canvas.scale(0.5f + 0.5f * light, 0.5f + 0.5f * light, x, y)
       paint.style = Paint.Style.FILL
-      paint.color = mix(c.surface, c.accent, light)
+      paint.color = c.accent.faded(light)
       canvas.drawCircle(x, y, r, paint)
-      val ink = mix(c.muted, c.onAccent, light)
+      val ink = c.onAccent.faded(light)
       if (square > 0f) {
         val s = r * 0.32f * square
         box.set(x - s, y - s, x + s, y + s)
@@ -338,5 +359,6 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
 
   companion object {
     private const val LINES = 6
+    private const val SHADOW = 0x66050810
   }
 }

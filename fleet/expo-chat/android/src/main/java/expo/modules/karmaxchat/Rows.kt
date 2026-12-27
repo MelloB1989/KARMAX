@@ -32,6 +32,8 @@ sealed class Row {
     val checked: Boolean? = null,
     /** In widths of the body size. */
     val indent: Float = 0f,
+    /** How much of the indent belongs to the marker. */
+    val column: Float = 0f,
     val shown: Int = Int.MAX_VALUE,
     val live: Boolean = false
   ) : Row() {
@@ -108,11 +110,38 @@ sealed class Row {
   }
 }
 
+/** The same row, with another distance to what is above it. */
+fun Row.spaced(gap: Int): Row {
+  if (place.gap == gap) return this
+  val next = place.copy(gap = gap)
+  return when (this) {
+    is Row.Text -> copy(place = next)
+    is Row.Code -> copy(place = next)
+    is Row.Table -> copy(place = next)
+    is Row.Rule -> copy(place = next)
+    is Row.Mine -> copy(place = next)
+    is Row.Work -> copy(place = next)
+    is Row.Ask -> copy(place = next)
+    is Row.Card -> copy(place = next)
+    is Row.Notice -> copy(place = next)
+    is Row.Day -> copy(place = next)
+    is Row.Figure -> copy(place = next)
+  }
+}
+
 class Flattener(private val style: Style) {
+  /** What belongs together stands closer. */
+  fun gap(before: Item?, item: Item): Int = when {
+    item is Item.Work -> style.itemGap * 3 / 4
+    item is Item.Reply && before is Item.Work -> style.itemGap / 2
+    item is Item.Mine && before is Item.Mine -> style.px(6f)
+    else -> style.itemGap
+  }
+
   fun rows(item: Item, late: Boolean = false): List<Row> = when (item) {
     is Item.Mine -> listOf(Row.Mine(Place(style.itemGap), item, late))
     is Item.Reply -> answer(item.id, item.blocks, !item.done)
-    is Item.Work -> listOf(Row.Work(Place(style.itemGap), item))
+    is Item.Work -> listOf(Row.Work(Place(style.itemGap * 3 / 4), item))
     is Item.Ask -> listOf(Row.Ask(Place(style.itemGap), item))
     is Item.Card -> listOf(Row.Card(Place(style.itemGap), item))
     is Item.Notice -> listOf(Row.Notice(Place(style.itemGap), item))
@@ -134,7 +163,8 @@ class Flattener(private val style: Style) {
       val gap = when {
         out.isEmpty() -> style.itemGap
         first && quote > 0 -> style.blockGap
-        block is Block.Heading -> (style.blockGap * HEADING).toInt()
+        block is Block.Heading -> style.blockGap * 2
+        blocks.getOrNull(i - 1) is Block.Heading -> style.blockGap * 3 / 5
         else -> style.blockGap
       }
       // A bar runs on through the space between two rows of the same quote.
@@ -154,14 +184,16 @@ class Flattener(private val style: Style) {
         is Block.Text -> out.add(Row.Text(key, item, place, block.spans, Look.BODY, live = live))
         is Block.Bullets -> {
           val widest = block.items.filter { it.checked == null }.maxOfOrNull { it.marker.length } ?: 1
-          val column = if (widest > 1) 0.62f * widest + 0.5f else 1.35f
+          // Bullets and single figures stand in the same column.
+          val column = if (widest > 2) 0.6f * widest + 0.4f else 1.375f
           block.items.forEachIndexed { j, entry ->
             out.add(
               Row.Text(
                 "$key/$j", item,
-                if (j == 0) place else Place(style.blockGap * 2 / 5, quote, quote > 0),
+                if (j == 0) place else Place(style.px(8f), quote, quote > 0),
                 entry.spans, Look.BODY, entry.marker, entry.checked,
-                indent = column + entry.depth.coerceAtMost(4) * 1.35f,
+                indent = column + entry.depth.coerceAtMost(4) * 1.375f,
+                column = column,
                 live = live
               )
             )
@@ -173,10 +205,6 @@ class Flattener(private val style: Style) {
         is Block.Quote -> walk(key, item, block.blocks, quote + 1, live, out)
       }
     }
-  }
-
-  companion object {
-    private const val HEADING = 1.6f
   }
 }
 
@@ -196,65 +224,80 @@ class Reveal {
     credit = 0f
   }
 
-  /** `closed`: nothing more is coming at the end, for now or for good. true = something new is shown. */
+  /**
+   * Lets out what is due. `closed`: nothing more is coming at the end.
+   */
   fun advance(rows: List<Row>, dt: Float, closed: Boolean): Boolean {
-    val total = rows.sumOf { it.size }
-    if (position >= total) {
-      position = total
+    val before = position
+    // What waits, in beats; an estimate is enough, it only sets the pace.
+    val waiting = (rows.sumOf { it.size } - position) / 5.5f
+    if (waiting <= 0f) {
       credit = 0f
       return false
     }
-    // The further behind, the faster; never slower than somebody reads.
-    credit += maxOf(SLOWEST, (total - position) * HURRY) * dt
-    val next = stop(rows, position + credit.toInt(), closed)
-    if (next <= position) {
-      credit = credit.coerceAtMost(LONG.toFloat())
-      return false
+    credit += maxOf(CALM, waiting / BEHIND) * dt
+    while (credit > 0f) {
+      val step = next(rows, closed)
+      if (step == 0L) {
+        credit = 0f
+        break
+      }
+      position = (step ushr 8).toInt()
+      credit -= (step and 0xFF).toFloat()
     }
-    credit = (credit - (next - position)).coerceIn(-LONG.toFloat(), LONG.toFloat())
-    position = next
-    return true
+    return position != before
   }
 
-  /** The last end of a word that is not after `wanted`. */
-  private fun stop(rows: List<Row>, wanted: Int, closed: Boolean): Int {
+  /** The end of the next word, line or row of a table, and its beats in the lowest byte; 0 = none yet. */
+  private fun next(rows: List<Row>, closed: Boolean): Long {
     var start = 0
     for ((i, row) in rows.withIndex()) {
       val end = start + row.size
-      if (wanted < end || i == rows.lastIndex) {
-        val text = when (row) {
-          is Row.Text -> raw(row.spans)
-          is Row.Code -> row.text
-          is Row.Table -> return table(row, start, wanted, closed || i < rows.lastIndex)
-          else -> return if (wanted >= end) end else start
-        }
-        if (wanted >= end && (closed || i < rows.lastIndex)) return end
-        var at = minOf(wanted - start, text.length)
-        while (at > 0 && !breaks(text, at)) at--
-        val from = (position - start).coerceAtLeast(0)
-        // Scripts without spaces, and very long addresses.
-        if (at <= from && wanted - start - from > LONG) {
-          at = minOf(wanted - start, text.length)
-          if (at < text.length && Character.isLowSurrogate(text[at])) at--
-        }
-        return start + at
+      if (position >= end && end > start || row.size == 0) {
+        start = end
+        continue
       }
-      start = end
+      val whole = closed || i < rows.lastIndex
+      return when (row) {
+        is Row.Text -> step(start + word(raw(row.spans), position - start, whole), 1)
+        is Row.Code -> step(start + line(row.text, position - start, whole), 2)
+        is Row.Table -> step(start + line(row, position - start, whole), 3)
+        else -> step(end, 1)
+      }
     }
-    return start
+    return 0L
   }
 
-  private fun breaks(text: String, at: Int) =
-    text[at - 1].isWhitespace() || text[at - 1] == '\uFFFC' ||
-      Character.isIdeographic(text[at - 1].code)
+  private fun step(at: Int, beats: Int): Long = if (at <= position) 0L else (at.toLong() shl 8) or beats.toLong()
 
-  /** A table comes line by line. */
-  private fun table(row: Row.Table, start: Int, wanted: Int, closed: Boolean): Int {
-    var at = start
+  private fun word(text: String, from: Int, whole: Boolean): Int {
+    var at = from
+    while (at < text.length && text[at].isWhitespace()) at++
+    val begin = at
+    while (at < text.length && !text[at].isWhitespace()) {
+      at++
+      // Scripts without spaces, and very long addresses.
+      if (Character.isIdeographic(text.codePointAt(at - 1)) || at - begin >= LONG) {
+        if (at < text.length && Character.isLowSurrogate(text[at])) at++
+        return at
+      }
+    }
+    if (at == text.length && !whole) return from
+    while (at < text.length && text[at].isWhitespace()) at++
+    return at
+  }
+
+  private fun line(text: String, from: Int, whole: Boolean): Int {
+    val end = text.indexOf('\n', from)
+    return if (end >= 0) end + 1 else if (whole) text.length else from
+  }
+
+  private fun line(row: Row.Table, from: Int, whole: Boolean): Int {
+    var at = 0
     row.lines.forEachIndexed { i, line ->
-      val next = at + row.width(line)
-      if (next > wanted || i == row.lines.lastIndex && !closed) return at
-      at = next
+      val end = at + row.width(line)
+      if (end > from) return if (whole || i < row.lines.lastIndex) end else from
+      at = end
     }
     return at
   }
@@ -282,8 +325,9 @@ class Reveal {
   }
 
   companion object {
-    private const val SLOWEST = 45f
-    private const val HURRY = 3.2f
+    /** Words in a second while little waits, and never further behind than this. */
+    private const val CALM = 22f
+    private const val BEHIND = 0.45f
     private const val LONG = 32
   }
 }
