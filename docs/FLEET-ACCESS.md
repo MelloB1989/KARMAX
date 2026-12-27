@@ -359,7 +359,7 @@ notifications:
 - A phone is forgotten when Expo says that it is not registered any more, and after 60 days without the app. Who lost their rights gets nothing.
 - `to` is a login, an email or a name, whole or in part. If it fits several people nothing is sent, and the answer (`outcome: several`) says who they are. A name
   is known from the first time a person used the fleet. `outcome: sent` says for each receiver how many phones the push service took it for, or why none.
-- KARMAX has the tool `app.notify` on this route when its environment has `FLEET_URL` and `FLEET_TOKEN`. No notification wakes the assistant or an agent.
+- KARMAX has the tool `app.notify` on this route when its environment has `FLEET_URL` and `FLEET_TOKEN`; only turns that answer the operator may use it. No notification wakes the assistant or an agent.
 
 ## Files
 

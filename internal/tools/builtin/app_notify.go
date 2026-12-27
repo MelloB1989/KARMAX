@@ -22,7 +22,9 @@ type AppNotifyTool struct {
 
 func (t *AppNotifyTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "app.notify", StartsNothing: true,
+		// Without StartsNothing it is the operator's alone: it sends with the full
+		// token, and anybody else has their own right for that (notify.send).
+		Name: "app.notify",
 		Description: "Send a notification to a person who uses the fleet's phone app, by their name, email or login. It is kept in their inbox in the app and shown on their devices. " +
 			"The answer says whether it went to their devices or is in the inbox only. When several people fit the name nothing is sent and you get them back: ask which one is meant, never guess, and send it to that login. " +
 			"The title may be shown on a locked phone and passes through other companies' servers, so put nothing private in it: that goes in the body. For the operator themselves use app.push.",
