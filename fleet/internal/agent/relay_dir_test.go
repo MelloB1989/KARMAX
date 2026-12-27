@@ -20,7 +20,7 @@ func TestANativeRelayRunsInItsOwnDirNotFleetdsCwd(t *testing.T) {
 	if err := os.WriteFile(stream, []byte(relayStream("karmax", true, "sent")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\npwd > " + logFile + "\necho \"$*\" >> " + logFile + "\ncat " + stream + "\n"
+	script := "#!/bin/sh\n[ \"$1\" = agents ] && { echo '[{\"pid\":1,\"name\":\"karmax\"}]'; exit; }\npwd > " + logFile + "\necho \"$*\" >> " + logFile + "\ncat " + stream + "\n"
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
