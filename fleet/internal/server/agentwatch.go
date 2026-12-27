@@ -150,7 +150,11 @@ func (a *agentWatch) lookAt(r *http.Request, since time.Time) (v watched, err er
 	if _, err := chatStill(r); err != nil {
 		return v, err
 	}
-	c, slot := callerOf(r), r.PathValue("slot")
+	return a.see(callerOf(r), r.PathValue("slot"), since)
+}
+
+// see is a slot as a person may see it, with the fleet as it was at since or later.
+func (a *agentWatch) see(c *Caller, slot string, since time.Time) (v watched, err error) {
 	var watch, steer []allow.Rule
 	if c.Role == string(fleetapi.RoleAdmin) && !c.Own {
 		watch, steer = []allow.Rule{{}}, []allow.Rule{{}}

@@ -371,7 +371,7 @@ login and a person's own: nobody reads another's, no admin either, and a token h
 |---|---|
 | `message` | whom somebody, or the assistant, wrote to |
 | `approval` | who may decide on it (admins and `approvals.decide`): a gate at once, an agent's tool call when it has waited 30 seconds. It counts as read once it is decided. A push names the agent or the project, never the call or a command |
-| `question` | an agent's: who gave the task, and admins when that was the operator. A desk session's: who started it, else admins and who may answer it |
+| `question` | an agent's: who gave the task, admins when that was the operator, and who may write to the agent about that task (`agents.steer` with `agents.watch`). A desk session's: who started it, else admins and who may answer it |
 | `answer` | whose chat or session has answered, when they have not looked at it for 30 seconds |
 | `change` | whom an extension names ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md)) |
 

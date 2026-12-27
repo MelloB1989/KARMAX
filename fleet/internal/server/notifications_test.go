@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/notify"
@@ -332,6 +333,43 @@ func TestAnAgentsQuestionGoesToWhoGaveTheTask(t *testing.T) {
 	a, o := m.inbox(adaIP).Items, m.inbox(opIP).Items
 	if len(a) != 1 || a[0].Body != "Which till of T-ada?" || len(o) != 1 || o[0].Body != "Which till of T-op?" || len(m.inbox(bobIP).Items) != 0 {
 		t.Fatalf("Ada %+v, the operator %+v", a, o)
+	}
+}
+
+// Who may write to an agent about its task is told of its question, and nobody whom the agent's own page refuses.
+func TestAnAgentsQuestionGoesToWhoMaySteer(t *testing.T) {
+	m, f := newWatchRig(t)
+	f.projects = map[string][]string{"shop": {"20261227-one"}}
+	const watch, steer = "{api: agents.watch, agents: [agent-01]}", "{api: agents.steer, agents: [agent-01]}"
+	for _, c := range []struct {
+		name, allow, task string
+		want              bool
+	}{
+		{"both rights", watch + ", " + steer, "20261227-one", true},
+		{"steer alone", steer, "20261227-one", false},
+		{"watch alone", watch, "20261227-one", false},
+		{"another agent", watch + ", {api: agents.steer, agents: [agent-07]}", "20261227-one", false},
+		{"its project", watch + ", {api: agents.steer, agents: [agent-01], projects: [shop]}", "20261227-one", true},
+		{"another project", watch + ", {api: agents.steer, agents: [agent-01], projects: [bank]}", "20261227-one", false},
+		{"a project not watched", "{api: agents.watch, agents: [agent-01], projects: [bank]}, " + steer, "20261227-one", false},
+		{"a person's own task", watch + ", " + steer, "20261227-ada", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			conf, err := custom.Parse(custom.File, []byte("groups:\n  g:\n    logins: [bob@example.org]\n    allow: ["+c.allow+"]\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.at("agent-01:2", c.task, "s1", "working")
+			x := &Notices{N: &Notifier{layer: layer{WithAccess(f, m.g)}}, Log: t.Logf}
+			bob := known{as: &Caller{Login: "bob@example.org", Role: string(fleetapi.RoleGroup), Named: true, Groups: []Grant{{Name: "g", Group: conf.Groups["g"]}}}}
+			q := ledger.Question{ID: 1, Task: c.task, Agent: "agent-01:2", Assigner: "operator"}
+			if got := x.steers(bob, q, time.Now()); got != c.want {
+				t.Fatalf("told: %v, want %v", got, c.want)
+			}
+			if q.Task = "20261227-two"; x.steers(bob, q, time.Now()) {
+				t.Fatal("told of a question of a task that the agent is not at")
+			}
+		})
 	}
 }
 

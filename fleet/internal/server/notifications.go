@@ -488,6 +488,7 @@ type Notices struct {
 	Chats func() []ChatAnswers // nil: none
 	Log   func(format string, args ...any)
 
+	watch    *agentWatch
 	answered map[string]int64     // by chat
 	done     map[string]time.Time // by session of the desk
 	told     map[string]bool      // by login and key
@@ -497,8 +498,6 @@ const (
 	noticesEvery = 5 * time.Second
 	// callPatience is how long the orchestrator has for a tool call of an agent before people are told of it.
 	callPatience = 30 * time.Second
-	// agentsSteer is a right that this fleetd may not have yet; then nobody has it.
-	agentsSteer = "agents.steer"
 )
 
 // Run looks until ctx ends.
@@ -528,7 +527,7 @@ func (x *Notices) Look(ctx context.Context, now time.Time) error {
 	if len(x.told) > 10000 { // the ledger has it too
 		x.told = nil
 	}
-	return errors.Join(x.approvals(all, now), x.questions(ctx, all), x.answers())
+	return errors.Join(x.approvals(all, now), x.questions(ctx, all, now), x.answers())
 }
 
 func (x *Notices) tell(login string, note notify.Note) error {
@@ -600,7 +599,7 @@ func (x *Notices) approvals(all map[string]known, now time.Time) error {
 	return errors.Join(err, x.settle("approval:", open))
 }
 
-func (x *Notices) questions(ctx context.Context, all map[string]known) error {
+func (x *Notices) questions(ctx context.Context, all map[string]known, now time.Time) error {
 	qs, err := x.Of.Unanswered()
 	if err != nil {
 		return err
@@ -612,8 +611,7 @@ func (x *Notices) questions(ctx context.Context, all map[string]known) error {
 		// One asked of the operator or a session of theirs is the admins'; one of another agent's or of a person is not.
 		operators := q.Assigner == "" || q.Assigner == ledger.Operator
 		for login, p := range all {
-			steers := slices.ContainsFunc(p.as.rules(agentsSteer), func(r ruled) bool { return allow.Has(r.Agents, strings.Split(q.Agent, ":")[0]) })
-			if ledger.OwnedBy(q.Assigner, login) || steers || operators && p.admin() {
+			if ledger.OwnedBy(q.Assigner, login) || operators && p.admin() || x.steers(p, q, now) {
 				err = errors.Join(err, x.tell(login, short(notify.Note{Kind: fleetapi.NotifyQuestion, Key: key, Title: q.Agent + " asks a question", Body: q.Text})))
 			}
 		}
@@ -652,6 +650,19 @@ func (x *Notices) questions(ctx context.Context, all map[string]known) error {
 		}
 	}
 	return errors.Join(err, x.settle("asked:", open))
+}
+
+// steers says a person may answer an agent's question by agents.steer: just when the agent's own page lets them write to
+// it about that task.
+func (x *Notices) steers(p known, q ledger.Question, now time.Time) bool {
+	if len(p.as.rules(allow.AgentsSteer)) == 0 {
+		return false
+	}
+	if x.watch == nil {
+		x.watch = &agentWatch{ops: x.N.Ops, plans: &boardPlans{ops: x.N.Ops}}
+	}
+	v, err := x.watch.see(p.as, q.Agent, now)
+	return err == nil && v.task == q.Task && slices.Contains(v.Can, fleetapi.CanWrite)
 }
 
 func (x *Notices) answers() error {
