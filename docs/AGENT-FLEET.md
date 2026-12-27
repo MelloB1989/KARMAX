@@ -288,7 +288,7 @@ receiver (the relay's `claude -p` exits 0 either way) and what it sent is what i
 relay's hook refuses other words before they go out. The message stands between marks that are random for each. What the
 model does not copy is tried once more, and one over 12 KB is not given to it at all: such a message is laid down as a file
 (`/work/inbox/messages/`, on the host `messages/` beside the relays), and the receiver is told to read it, under the same
-line of who wrote it. When that fails too, or other words did arrive, the message is over: you are alerted, its sender is
+line of who wrote it. Such files are deleted once they are older than 14 days. When that fails too, or other words did arrive, the message is over: you are alerted, its sender is
 told, and what is behind it goes on. One that did not get through — the session
 was restarting or rotating — is tried twice more, 5 s and 15 s later. A follow-up, cancel notice or
 `tell` whose receiver still cannot take it — its host does not answer, its container is down, or the

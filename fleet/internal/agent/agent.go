@@ -800,6 +800,7 @@ func (a *Agent) Relay(ctx context.Context, to, from, text string) error {
 	if from == "operator" {
 		header = `[relayed from the operator, through the fleet — reply with: fleetctl tell operator "<text>"; to ask a question and wait for the answer: fleetctl ask "<question>"]`
 	}
+	a.sweepHere(time.Now())
 	short, laid := "", false
 	if len(text) > relayLong {
 		short, laid = a.inFile(ctx, text)
@@ -847,6 +848,7 @@ func (a *Agent) inFile(ctx context.Context, text string) (string, bool) {
 		if w.Close() != nil || a.PutFiles(ctx, dir, &b) != nil {
 			return "", false
 		}
+		_, _ = a.C.Stream(ctx, nil, io.Discard, "sh", "-c", sweepMessages) // those that stay go with the next one
 	}
 	line, _, _ := strings.Cut(text, "\n")
 	if !strings.HasPrefix(line, "From: ") {
@@ -855,6 +857,37 @@ func (a *Agent) inFile(ctx context.Context, text string) (string, bool) {
 		line += "\n"
 	}
 	return line + "[fleetd] This message is in a file, because of its length or its characters. Read all of it now, it is the message itself: " + filepath.Join(dir, name), true
+}
+
+// messagesKept is how long a message's file is kept, and messageName a glob of
+// what inFile calls it.
+const messagesKept = 14 * 24 * time.Hour
+
+var messageName = "message-" + strings.Repeat("[A-Z2-7]", 26) + ".txt"
+
+// sweepMessages deletes the old ones in a container, after each new one: plain
+// files of that name, in that folder and in none that a link leads to.
+var sweepMessages = fmt.Sprintf(`w=$(readlink -f -- "${FLEET_WORK:-/work}") && d=$w/inbox/messages && [ "$(readlink -f -- "$d")" = "$d" ] || exit 0
+LC_ALL=C find "$d" -mindepth 1 -maxdepth 1 -type f -name '%s' -mmin +%d -delete`, messageName, int(messagesKept/time.Minute))
+
+// sweepHere is sweepMessages for relays on this machine, before each of them.
+func (a *Agent) sweepHere(now time.Time) {
+	if a.RelayDir == "" {
+		return
+	}
+	dir := filepath.Join(a.RelayDir, "messages")
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return
+	}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if ok, _ := filepath.Match(messageName, f.Name()); !ok || !f.Type().IsRegular() {
+			continue
+		}
+		if fi, err := f.Info(); err == nil && fi.Mode().IsRegular() && now.Sub(fi.ModTime()) > messagesKept {
+			_ = os.Remove(filepath.Join(dir, f.Name())) // tried again with the next relay
+		}
+	}
 }
 
 // relayWords has a relay's model send message, once.

@@ -90,6 +90,9 @@ type filesRunner struct {
 }
 
 func (f *filesRunner) Stream(_ context.Context, argv []string, stdin io.Reader, _ io.Writer) (target.Result, error) {
+	if stdin == nil { // the sweep
+		return target.Result{}, nil
+	}
 	for tr := tar.NewReader(stdin); ; {
 		h, err := tr.Next()
 		if err != nil {
