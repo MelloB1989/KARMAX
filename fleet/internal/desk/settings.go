@@ -291,9 +291,12 @@ func (m *Manager) remember(claude string, d menu) {
 	if l.done == nil {
 		l.done = map[string]switched{}
 	}
-	s := switched{effort: d.effort, at: now}
+	s := l.done[claude] // a switch of the effort alone leaves the model of an earlier one
+	s.effort, s.at = cmp.Or(d.saidEffort, d.effort), now
 	if d.model != nil {
 		s.model = d.model.ID
+	} else if d.saidModel != "" {
+		s.model = d.saidModel
 	}
 	l.done[claude] = s
 }
@@ -484,6 +487,8 @@ type menu struct {
 	row    string              // what the chosen row calls its model
 	before string              // the screen above the input box, before the dialog
 	sent   bool
+
+	saidModel, saidEffort string // what Claude Code confirmed, as far as it names it
 }
 
 var (
@@ -584,6 +589,12 @@ func (d *menu) outcome(screen string) (done bool, err error) {
 		return false, nil
 	case d.row != "" && !strings.HasPrefix(said, "Set model to "+d.row), d.effort != "" && e != nil && e[1] != d.effort:
 		return true, fmt.Errorf("%w: its Claude Code says: %.80s", ErrNotTaking, said)
+	}
+	if g := saidModel.FindStringSubmatch(said); g != nil {
+		d.saidModel = g[1]
+	}
+	if e != nil {
+		d.saidEffort = e[1]
 	}
 	return true, nil
 }
