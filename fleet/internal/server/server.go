@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -42,6 +43,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
+	"github.com/MelloB1989/karmax/fleet/internal/panics"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
@@ -1188,8 +1190,12 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		done := make(chan result, 1)
 		go func() {
-			rep, err := ops.Cleanup(r.Context(), in.DryRun, time.Now())
-			done <- result{rep, err}
+			var x result
+			x.err = panics.Caught("the cleanup", log.Printf, func() (err error) {
+				x.rep, err = ops.Cleanup(r.Context(), in.DryRun, time.Now())
+				return err
+			})
+			done <- x
 		}()
 		select {
 		case x := <-done:
@@ -1390,7 +1396,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	diffRoutes(route, ops)     // diff.go
 	viewFileRoutes(route, ops) // viewfile.go
 
-	return withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, mux))
+	return recovered(withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, mux)))
 }
 
 type agentKey struct{}

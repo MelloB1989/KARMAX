@@ -18,6 +18,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/panics"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 )
 
@@ -358,7 +359,7 @@ func (f *Fleet) installSkills(ctx context.Context, worker string, want []taskSki
 	pr, pw := io.Pipe()
 	packed := make(chan error, 1)
 	go func() {
-		err := packSkills(give, pw)
+		err := panics.Caught("the packing of skills", f.Log, func() error { return f.packSkills(give, pw) })
 		pw.CloseWithError(err)
 		packed <- err
 	}()
@@ -459,11 +460,13 @@ done
 
 // packSkills writes the skills as one plain tar, each under its name with a
 // marker holding its sum.
-func packSkills(want []taskSkill, w io.Writer) error {
+func (f *Fleet) packSkills(want []taskSkill, w io.Writer) error {
 	tw := tar.NewWriter(w)
 	for _, s := range want {
 		pr, pw := io.Pipe()
-		go func() { pw.CloseWithError(s.reg.Pack(s.name, pw)) }()
+		go func() {
+			pw.CloseWithError(panics.Caught("the packing of "+s.name, f.Log, func() error { return s.reg.Pack(s.name, pw) }))
+		}()
 		err := copyTar(tw, pr)
 		pr.CloseWithError(err)
 		if err != nil {

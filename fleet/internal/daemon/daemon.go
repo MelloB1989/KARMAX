@@ -205,7 +205,13 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 	if err != nil {
 		return nil, err
 	}
-	f := &Fleet{cfg: cfg, db: db, box: box, push: push, notify: notify,
+	known := func(name string) Box {
+		if _, ok := cfg.Worker(name); !ok && name != cfg.Orchestrator.Name {
+			return noBox{name}
+		}
+		return box(name)
+	}
+	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
 		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, Log: func(string, ...any) {},
 		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
@@ -1129,6 +1135,9 @@ func (f *Fleet) assignBy(ctx context.Context, name, task, from, brief string, no
 }
 
 func (f *Fleet) assign(name, task, from string, now time.Time) error {
+	if err := f.known(name); err != nil { // the ledger's agent (reopen) may be gone from fleet.yaml
+		return err
+	}
 	f.locks[name].Lock()
 	defer f.locks[name].Unlock()
 	defer f.heldChanged(name) // held.go: once the ledger has it
@@ -1545,7 +1554,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, text, task string) e
 	}
 	err := try()
 	for _, d := range f.relayBackoff {
-		if errors.Is(err, ErrRefused) || errors.Is(err, errOvertaken) {
+		if errors.Is(err, ErrRefused) || errors.Is(err, errOvertaken) || errors.Is(err, errNoBox) {
 			break
 		}
 		if err == nil || ctx.Err() != nil {

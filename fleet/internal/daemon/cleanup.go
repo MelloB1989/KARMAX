@@ -23,6 +23,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/panics"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
@@ -143,12 +144,17 @@ func (f *Fleet) cleanup(ctx context.Context, dry, scheduled bool, now time.Time)
 					mu.Unlock()
 					continue
 				}
-				mu := f.wtLock(a) // not while its tasks' worktrees are being rescued
-				mu.Lock()
-				items, err := f.cleanContainer(ctx, a, cut, dry, listed[a])
-				f.tellOver(a, a, err)
-				items = f.rescueKept(ctx, a, items, cut, dry, scheduled, now)
-				mu.Unlock()
+				var items []fleetapi.CleanupItem
+				err := panics.Caught("the cleanup of "+a, f.Log, func() error {
+					mu := f.wtLock(a) // not while its tasks' worktrees are being rescued
+					mu.Lock()
+					defer mu.Unlock()
+					var err error
+					items, err = f.cleanContainer(ctx, a, cut, dry, listed[a])
+					f.tellOver(a, a, err)
+					items = f.rescueKept(ctx, a, items, cut, dry, scheduled, now)
+					return err
+				})
 				add(a, items, err)
 			}
 		}()
@@ -156,8 +162,16 @@ func (f *Fleet) cleanup(ctx context.Context, dry, scheduled bool, now time.Time)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if items, err, ran := f.cleanSharedCode(ctx, free, cut, dry); ran {
-			add(cleanCode, f.rescueKept(ctx, "", items, cut, dry, scheduled, now), err)
+		var items []fleetapi.CleanupItem
+		var ran bool
+		err := panics.Caught("the cleanup of the shared code", f.Log, func() (err error) {
+			if items, err, ran = f.cleanSharedCode(ctx, free, cut, dry); ran {
+				items = f.rescueKept(ctx, "", items, cut, dry, scheduled, now)
+			}
+			return err
+		})
+		if ran || errors.Is(err, panics.ErrPanicked) {
+			add(cleanCode, items, err)
 		}
 	}()
 	wg.Wait()

@@ -11,8 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/testexec"
@@ -93,11 +96,84 @@ exec sleep 600
 		}
 	}
 	d.Manager = m
-	t.Cleanup(func() {
-		d.tmux("kill-server")
+	t.Cleanup(func() { // before the temp dirs go: they were made first
+		d.end()
 		os.RemoveAll(tmp)
 	})
 	return d
+}
+
+// end ends the desk's sessions and waits until nothing they started runs: a
+// shell that is still ending writes into the temp dirs while they are removed.
+func (d *testDesk) end() {
+	d.t.Helper()
+	panes := map[int]bool{}
+	for _, p := range strings.Fields(d.tmux("list-panes", "-a", "-F", "#{pane_pid}")) {
+		if pid, err := strconv.Atoi(p); err == nil {
+			panes[pid] = true
+		}
+	}
+	d.tmux("kill-server")
+	start := time.Now()
+	for {
+		left := d.running(panes)
+		if len(left) == 0 {
+			return
+		}
+		if time.Since(start) > 10*time.Second {
+			d.t.Errorf("still running after the desk's end: %v", left)
+			return
+		}
+		if time.Since(start) > 5*time.Second {
+			for _, pid := range left {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// running is the processes of these panes (each leads a session of its own),
+// and, where /proc tells, all that have the desk's TMUX_TMPDIR: those of
+// sessions that ended before, too.
+func (d *testDesk) running(panes map[int]bool) []int {
+	out, err := exec.Command("ps", "-A", "-o", "pid=,stat=").Output()
+	if err != nil {
+		d.t.Errorf("ps: %v", err)
+		return nil
+	}
+	var left []int
+	for _, l := range strings.Split(string(out), "\n") {
+		f := strings.Fields(l)
+		if len(f) < 2 || strings.HasPrefix(f[1], "Z") {
+			continue
+		}
+		pid, err := strconv.Atoi(f[0])
+		if err != nil {
+			continue
+		}
+		sid, err := unix.Getsid(pid)
+		env, _ := os.ReadFile("/proc/" + f[0] + "/environ")
+		if err == nil && panes[sid] || slices.Contains(strings.Split(string(env), "\x00"), "TMUX_TMPDIR="+d.tmp) {
+			left = append(left, pid)
+		}
+	}
+	return left
+}
+
+// A program that does not heed the hangup writes on for a while; the desk's
+// end waits for it.
+func TestTheDesksEndWaitsForItsPrograms(t *testing.T) {
+	t.Parallel()
+	d := newTestDesk(t)
+	d.create(fleetapi.DeskCreate{Name: "a", Dir: "~", Command: "shell"})
+	d.typeLine("a", `sh -c 'trap "" HUP; : > began; sleep 1; : > ended'`)
+	there := func(name string) bool { _, err := os.Stat(filepath.Join(d.home, name)); return err == nil }
+	eventually(t, "the program", func() bool { return there("began") })
+	d.end()
+	if !there("ended") {
+		t.Fatal("the desk ended before what ran in it")
+	}
 }
 
 // tmux runs a tmux command on the desk's server, as the test.
