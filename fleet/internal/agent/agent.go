@@ -813,8 +813,10 @@ func (a *Agent) Relay(ctx context.Context, to, from, text string) error {
 // got through. The relay's claude exits 0 either way — a receiver with no
 // session registered (restarting, rotating) is a tool result of
 // {"success":false}, and the model may not call the tool at all — so its
-// exit status says nothing about delivery. A SendMessage to someone else that
-// was not refused is ErrWrongSession: sent again, it could land there again.
+// exit status says nothing about delivery. A SendMessage to someone else
+// whose result was seen and is no refusal is ErrWrongSession: sent again, it
+// could land there again. Without a result it reached nobody, as the gate
+// (relaySettings) lets no other name through.
 func sent(out []byte, to string) error {
 	type block struct {
 		Type      string          `json:"type"`
@@ -834,7 +836,8 @@ func sent(out []byte, to string) error {
 		} `json:"message"`
 	}
 	calls := map[string]bool{}    // SendMessage tool_use ids addressed to `to`
-	astray := map[string]string{} // the rest, until they are known to be refused: what they said
+	others := map[string]string{} // the rest: what they said
+	astray := ""                  // one of those that went through
 	why := "the relay sent nothing"
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
@@ -854,7 +857,7 @@ func sent(out []byte, to string) error {
 					calls[b.ID] = true
 				} else if b.Name == "SendMessage" {
 					why = "the relay tried someone else: " + string(b.Input)
-					astray[b.ID] = string(b.Input)
+					others[b.ID] = string(b.Input)
 				}
 			case "tool_result":
 				var res struct {
@@ -863,8 +866,9 @@ func sent(out []byte, to string) error {
 				}
 				text := toolText(b.Content)
 				if !calls[b.ToolUseID] {
-					if b.IsError || json.Unmarshal([]byte(text), &res) == nil && res.Success != nil && !*res.Success {
-						delete(astray, b.ToolUseID)
+					refused := b.IsError || json.Unmarshal([]byte(text), &res) == nil && res.Success != nil && !*res.Success
+					if in, ok := others[b.ToolUseID]; ok && !refused {
+						astray = in
 					}
 					continue
 				}
@@ -879,8 +883,8 @@ func sent(out []byte, to string) error {
 			}
 		}
 	}
-	for _, in := range astray {
-		return fmt.Errorf("relay to %s: not delivered: %w: %s", to, ErrWrongSession, clip(in, 300))
+	if astray != "" {
+		return fmt.Errorf("relay to %s: not delivered: %w: %s", to, ErrWrongSession, clip(astray, 300))
 	}
 	return fmt.Errorf("relay to %s: not delivered: %s", to, clip(why, 300))
 }
