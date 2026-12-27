@@ -15,6 +15,7 @@ Pod::Spec.new do |s|
   s.source         = { git: 'https://github.com/MelloB1989/KARMAX.git' }
   s.static_framework = true
 
+  s.dependency 'Expo'
   s.dependency 'ExpoModulesCore'
 
   s.pod_target_xcconfig = {
