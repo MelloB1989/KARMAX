@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -194,6 +195,11 @@ const urgentHeader = "⚠️ Urgent — "
 // reportFor is turnReport with the words that open an urgent event's line:
 // the page itself, or a follow-up to one already sent.
 func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header string, older map[string]bool) string {
+	return a.reportOf(turnInput{older: older}, evt, since, response, header)
+}
+
+// reportOf is reportFor for a turn, which reports only what is its own.
+func (a *Agent) reportOf(in turnInput, evt bus.Event, since time.Time, response, header string) string {
 	// The operator's own conversation reports itself: they are in it.
 	if evt.Kind == bus.EventCommsMessage && a.FromOperator(evt) {
 		return ""
@@ -201,7 +207,7 @@ func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header strin
 	p := a.operatingPolicy()
 	var sent []string
 	if p.ToWhatsApp(policy.Sent) {
-		recorded, dests := a.sentSince(since, older)
+		recorded, dests, _ := a.listSentBy(in, since)
 		sent = append(recorded, newDeclarations(declaredSends(response), dests)...)
 	}
 	var b strings.Builder
@@ -405,6 +411,12 @@ func (a *Agent) sentSince(since time.Time, older map[string]bool) (out, dests []
 // listSent is sentSince for a caller that must know when the record could not
 // be read: nothing listed is then not the same as nothing sent.
 func (a *Agent) listSent(since time.Time, older map[string]bool) (out, dests []string, err error) {
+	return a.listSentBy(turnInput{older: older}, since)
+}
+
+// listSentBy is listSent for a turn that may have let the next one have the
+// session already (sentByEnd): what that one sends is its own to tell of.
+func (a *Agent) listSentBy(in turnInput, since time.Time) (out, dests []string, err error) {
 	if a.store == nil {
 		return nil, nil, nil
 	}
@@ -413,6 +425,7 @@ func (a *Agent) listSent(since time.Time, older map[string]bool) (out, dests []s
 		a.log.Warn("could not list what this turn sent", zap.Error(err))
 		return nil, nil, err
 	}
+	rows = a.ownSends(in, rows)
 	a.ops.mu.Lock()
 	defer a.ops.mu.Unlock()
 	if a.ops.reported == nil {
@@ -434,7 +447,7 @@ func (a *Agent) listSent(since time.Time, older map[string]bool) (out, dests []s
 		if r.SenderID == comms.ProducerWacli {
 			continue
 		}
-		if older[r.ID] || a.IsOperatorChat("", r.ChannelType, r.ChannelID) || a.ops.reported[r.ID] != (time.Time{}) {
+		if in.older[r.ID] || a.IsOperatorChat("", r.ChannelType, r.ChannelID) || a.ops.reported[r.ID] != (time.Time{}) {
 			continue
 		}
 		a.ops.reported[r.ID] = time.Now()
@@ -471,6 +484,43 @@ func (a *Agent) sentInSecond(at time.Time) map[string]bool {
 		ids[r.ID] = true
 	}
 	return ids
+}
+
+// sentByEnd is the ids of what is on record as sent since a lane turn began, taken
+// when its model is done and before the next turn may have the session. It is
+// nil when there are no lanes, or the record cannot be read.
+func (a *Agent) sentByEnd(b *turnBatch, since time.Time) map[string]bool {
+	if b == nil || a.store == nil {
+		return nil
+	}
+	rows, err := a.store.ListOutboundSince(since, 200)
+	if err != nil {
+		a.log.Warn("could not list what a turn had sent when it ended", zap.Error(err))
+		return nil
+	}
+	ids := map[string]bool{}
+	for _, r := range rows {
+		ids[r.ID] = true
+	}
+	return ids
+}
+
+// ownSends drops from rows what was sent after the turn's model was done, but for
+// the chats the turn is on record as sending to: its answer goes out after that.
+// When the turn's own record cannot be relied on nothing is dropped, for a send
+// told of twice is better than one nobody tells of.
+func (a *Agent) ownSends(in turnInput, rows []store.StoredChannelMessage) []store.StoredChannelMessage {
+	if in.byEnd == nil || in.batch.unrecorded.Load() {
+		return rows
+	}
+	own, err := a.store.TurnSends(in.batch.id)
+	if err != nil {
+		a.log.Warn("could not read what a turn is on record as sending", zap.String("turn", in.batch.id), zap.Error(err))
+		return rows
+	}
+	return slices.DeleteFunc(rows, func(r store.StoredChannelMessage) bool {
+		return !in.byEnd[r.ID] && !slices.ContainsFunc(own, func(s store.TurnSend) bool { return s.Chat == r.ChannelID })
+	})
 }
 
 // newDeclarations drops the SENT: lines that name somewhere a recorded send

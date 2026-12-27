@@ -1670,6 +1670,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 				toolCalls = tc2
 			}
 		}
+		in.byEnd = a.sentByEnd(in.batch, turnStart)
 		a.leaveSession(in.batch)
 		in.work.modelDone()
 		a.saidAll(evt, in.events)
@@ -1714,7 +1715,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			if !has {
 				// Its session's late answer is the turn's. What this sent is
 				// still reported.
-				a.deliverTurnReport(bus.Event{Kind: bus.EventHarnessBackgroundTurn, AgentID: a.def.ID}, turnStart, "", in.older)
+				a.sendReport(a.reportOf(in, bus.Event{Kind: bus.EventHarnessBackgroundTurn, AgentID: a.def.ID}, turnStart, "", urgentHeader))
 				return
 			}
 			defer a.laneSet().spoken(end)

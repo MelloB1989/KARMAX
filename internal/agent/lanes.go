@@ -174,7 +174,8 @@ type laneQueue struct {
 // turnBatch is one turn and the events it took.
 type turnBatch struct {
 	id string
-	// unrecorded: a call of it could not be written down (acting).
+	// unrecorded: a call or a send of it could not be written down (acting,
+	// recordSend).
 	unrecorded atomic.Bool
 	lanes      []*laneQueue
 	events     []*waiting
@@ -1855,6 +1856,7 @@ func (l *lanes) recordSend(b *turnBatch, channelID, chat, thread, content string
 	id := uuid.New().String()
 	if err := l.st.BeginTurnSend(store.TurnSend{ID: id, BatchID: b.id, ChannelID: channelID, Chat: chat, Thread: thread,
 		Content: truncateStr(content, laneSendLength), Final: final}); err != nil {
+		b.unrecorded.Store(true)
 		l.log.Warn("could not record a send before it goes", zap.String("turn", b.id), zap.Error(err))
 		return func(bool) {}
 	}

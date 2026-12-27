@@ -381,6 +381,12 @@ type aftermath struct {
 // handler of its late answer, so that it knows of it before it goes on.
 const lateAnswerGrace = 10 * time.Second
 
+// readerGrace is how long a caller that gave up on a turn waits for the reader
+// of its closed session to end. It ends with the session's processes, unless one
+// that got away holds their output open; a stopping process has 5s for its turns
+// (internal/agent, turnsEndWithin), so this and killGrace fit in it.
+const readerGrace = 2 * time.Second
+
 // afterClose is the aftermath of the turn given up on last, once Close has
 // returned. whole is Options.ToldEnd.
 func (s *Session) afterClose(whole bool) aftermath {
@@ -399,7 +405,9 @@ func (s *Session) afterClose(whole bool) aftermath {
 }
 
 func (s *Session) readAftermath() aftermath {
-	exited := s.hasExited()
+	// Close returns once the processes are gone. The reader may still have their
+	// last lines to read then, and until it has, the calls in them are nobody's.
+	exited := s.diedWithin(readerGrace)
 	s.route.Lock()
 	defer s.route.Unlock()
 	out := s.after
