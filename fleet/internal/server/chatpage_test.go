@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -266,4 +267,38 @@ func TestPagesOfAWatchedAgent(t *testing.T) {
 	if rec := m.do(bobIP, "GET", "/v1/agents/agent-07/chat/messages?last=5", ""); strings.Contains(rec.Body.String(), "word") {
 		t.Errorf("not theirs to see: %.200s", rec.Body)
 	}
+}
+
+// A chat that waits for who says what may be read is paged and gone on with like any other.
+func TestAHeldChatIsStillPaged(t *testing.T) {
+	t.Parallel()
+	m, man := newAgentChatRig(t)
+	man.Hold = func() string { return "nobody can be asked" }
+	s := m.chat(adaIP, `{"profile":"helpdesk","text":"m0"}`)
+	path := chats + "/" + s.ID + "/messages"
+	read := func(q string) (p fleetapi.ChatMessages) {
+		t.Helper()
+		rec := m.do(adaIP, "GET", path+"?"+q, "")
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &p) != nil {
+			t.Fatalf("%s: %d %s", q, rec.Code, rec.Body)
+		}
+		return p
+	}
+	first := read("last=1")
+	for _, text := range []string{"m1", "m2"} {
+		if rec := m.do(adaIP, "POST", path, `{"text":"`+text+`"}`); rec.Code != 200 {
+			t.Fatal(rec.Code, rec.Body)
+		}
+	}
+	man.Step(t.Context(), time.Now())
+	if status, _, why := man.Status(s.ID); status != "paused" || why != "nobody can be asked" {
+		t.Fatalf("not held: %s %q", status, why)
+	}
+	sameTexts(t, "after", textsOf(read("after="+first.Cursor).Messages), []string{"m1", "m2"})
+	end := read("last=1")
+	sameTexts(t, "the end", textsOf(end.Messages), []string{"m2"})
+	if end.Older == nil {
+		t.Fatal("nothing older")
+	}
+	sameTexts(t, "before", textsOf(read("last=5&before="+*end.Older).Messages), []string{"m0", "m1"})
 }
