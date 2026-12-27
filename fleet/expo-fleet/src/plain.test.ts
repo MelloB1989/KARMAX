@@ -12,6 +12,11 @@ test('marks go, words and names stay', () => {
       'Nobody said no.\n\n| Part | State |\n|:---|---:|\n| **api** | done |\n| web |  |',
       'Nobody said no. Part, State api, done web',
     ],
+    [
+      'Nobody said no. | Part | State | |:---|---:| | **api** | a \\| b | | web | | Soon.',
+      'Nobody said no. Part, State, api, a | b, web, Soon.',
+    ],
+    ['| Part | State | |:--…', 'Part, State'],
     ['Run `a | b` or c | d', 'Run a | b or c | d'],
     ['a_b_c and *this*', 'a_b_c and this'],
   ];
