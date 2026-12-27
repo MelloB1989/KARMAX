@@ -163,7 +163,7 @@ func (a agentChats) serve(w http.ResponseWriter, r *http.Request, _ chatRights) 
 		}
 		for _, x := range m.All() {
 			if a.may(c, m, x) {
-				out.Sessions = append(out.Sessions, a.kind(m, a.view(m, x)))
+				out.Sessions = append(out.Sessions, a.kind(c, m, x))
 			}
 		}
 		return out, true, nil
@@ -337,7 +337,7 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatStream):
 		return a.stream(w, r, m, c, x)
 	case !messages:
-		return a.kind(m, a.view(m, x)), nil
+		return a.kind(c, m, x), nil
 	case r.Method == http.MethodGet:
 		leave, err := agentReads.enter(c.Login, "reads")
 		if err != nil {
