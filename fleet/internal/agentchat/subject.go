@@ -49,7 +49,7 @@ var ErrSubject = errors.New("the chat has a subject already, and keeps it")
 
 // join answers a start with the chat that is there, and says its first text in
 // it. The request is filed with it: sent again, it says nothing twice. m.mu is held.
-func (m *Manager) join(id, text string, filed *ledger.ChatAsk, now time.Time, mine func(Chat) error) (Chat, error) {
+func (m *Manager) join(id, text string, files []fleetapi.ChatFile, filed *ledger.ChatAsk, now time.Time, mine func(Chat) error) (Chat, error) {
 	c := m.chats[id]
 	if c == nil || !c.Ended.IsZero() {
 		return Chat{}, ledger.ErrNoChat
@@ -57,8 +57,8 @@ func (m *Manager) join(id, text string, filed *ledger.ChatAsk, now time.Time, mi
 	if err := mine(*c); err != nil {
 		return Chat{}, err
 	}
-	if strings.TrimSpace(text) != "" {
-		if err := m.say(c, text, filed, now); err != nil {
+	if strings.TrimSpace(text) != "" || len(files) > 0 {
+		if err := m.say(c, text, files, filed, now); err != nil {
 			return Chat{}, err
 		}
 	} else if filed != nil {
@@ -72,7 +72,7 @@ func (m *Manager) join(id, text string, filed *ledger.ChatAsk, now time.Time, mi
 }
 
 // say files a message of the person's in a chat that has not ended. m.mu is held.
-func (m *Manager) say(c *Chat, text string, filed *ledger.ChatAsk, now time.Time) error {
+func (m *Manager) say(c *Chat, text string, files []fleetapi.ChatFile, filed *ledger.ChatAsk, now time.Time) error {
 	if err := m.spent(*c, now); err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func (m *Manager) say(c *Chat, text string, filed *ledger.ChatAsk, now time.Time
 	if x.Said <= x.Answered {
 		x.Since = now.UTC()
 	}
-	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now}, filed); err != nil {
+	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now, Files: files}, filed); err != nil {
 		return err
 	}
 	m.wake()

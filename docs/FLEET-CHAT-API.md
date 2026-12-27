@@ -3,7 +3,8 @@
 fleetd's HTTP API to chat with Claude Code sessions on fleetd's machine: list, start, read, write, end. Build a
 CLI or an app on it. Who a caller is comes from Tailscale alone, and what they may do from `customize.yaml`.
 The same routes chat with a fleet agent instead, when a session is started with a `profile`: see
-[Chat with a fleet agent](#chat-with-a-fleet-agent). All that a group can be given is in [FLEET-ACCESS.md](FLEET-ACCESS.md).
+[Chat with a fleet agent](#chat-with-a-fleet-agent). Files go with a message by `files`: see
+[FLEET-FILES.md](FLEET-FILES.md). All that a group can be given is in [FLEET-ACCESS.md](FLEET-ACCESS.md).
 
 > **Whoever may chat with a session on the host can run commands there.** Claude Code runs shell commands without asking
 > (`--dangerously-skip-permissions`), so `chat.create` or `chat.send` is a shell as the group's OS user, with all

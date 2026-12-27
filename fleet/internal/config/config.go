@@ -271,6 +271,8 @@ type Memory struct {
 type Files struct {
 	// MaxBytes caps one transfer, as the tar stream's size; 0 is 2 GiB.
 	MaxBytes int64 `yaml:"max_bytes"`
+	// Store keeps what people attach to their messages (filestore.go); nil is off.
+	Store *FileStore `yaml:"store"`
 }
 
 // Tailnet is fleetd's API for people on the Tailscale network. Who calls is
@@ -671,6 +673,9 @@ func (c *Config) defaults() {
 	if c.Files.MaxBytes <= 0 {
 		c.Files.MaxBytes = 2 << 30
 	}
+	if c.Files.Store != nil {
+		c.Files.Store.defaults(c.Home)
+	}
 	if c.TokenEnv == "" {
 		c.TokenEnv = "FLEET_TOKEN"
 	}
@@ -818,6 +823,11 @@ func (c *Config) validate() error {
 	}
 	if err := c.Cleanup.Validate(); err != nil {
 		return err
+	}
+	if c.Files.Store != nil {
+		if err := c.Files.Store.validate(); err != nil {
+			return err
+		}
 	}
 	if c.AWS != nil {
 		if err := c.AWS.validate(); err != nil {

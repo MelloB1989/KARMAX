@@ -119,7 +119,7 @@ func TestALeadOfItsOwnUserIsReachedOnlyAsThatUser(t *testing.T) {
 
 	b, _ := os.ReadFile(log)
 	calls := strings.Split(strings.TrimSpace(string(b)), "\n")
-	for _, want := range []string{"-n -u fleet-lead -H -- /bin/sh -lc cd '" + dir + "' && exec env -u TMUX -u TMUX_PANE 'FLEET_TOKEN_FILE=/srv/leads/shop.token' 'claude' --session-id " + s.Claude,
+	for _, want := range []string{"-n -u fleet-lead -H -- /bin/sh -lc cd '" + dir + "' && exec env -u TMUX -u TMUX_PANE 'FLEET_TOKEN_FILE=/srv/leads/shop.token' 'FLEET_DESK_SESSION=lead-shop' 'claude' --session-id " + s.Claude,
 		"-n -u fleet-lead -H -- " + asLead + "/bin/sh -c " + userSessionsScript,
 		"-n -u fleet-lead -H -- env FLEET_ROLE=relay sh -c cd && exec \"$@\" sh claude -p",
 		"-n -u fleet-lead -H -- " + asLead + "/bin/sh -c " + installSkillScript + " sh fleet-lead"} {

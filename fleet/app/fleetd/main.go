@@ -26,6 +26,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/awsdash"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
@@ -298,6 +299,17 @@ func run(cfgPath string, once bool) error {
 	if cfg.Skills.On() {
 		ops = server.WithSkills(ops, &skills.Registry{Dirs: cfg.Skills.SkillDirs(cfg.Home), Except: cfg.Skills.Unpublished()})
 	}
+	// The files people attach to what they write to a session (fleet.yaml files.store).
+	var attached *attach.Manager
+	if dk != nil {
+		attached = f.Attach(dk)
+	} else {
+		attached = f.Attach(nil)
+	}
+	if attached != nil {
+		attached.Over = server.ChatFilesOver(ops)
+		ops = server.WithChatFiles(ops, attached)
+	}
 	// The operator's own notes for the karmax skill: private, on this
 	// machine, read by their side only.
 	ops = server.WithKarmaxNotes(ops, cfg.Karmax.SkillNotes)
@@ -356,6 +368,9 @@ func run(cfgPath string, once bool) error {
 			return agentchat.Container{C: target.Container{Exec: cfg.Hosts[a.Host].Exec, Name: a.Container}}
 		}); err != nil {
 			return err
+		}
+		if attached != nil {
+			f.AttachToChats(chats, attached)
 		}
 		ops = server.WithAccess(ops, groups)
 	}
@@ -459,6 +474,9 @@ func run(cfgPath string, once bool) error {
 	tick(ctx)
 	if m := f.AgentChats(); m != nil {
 		go m.Run(ctx) // once the first look has said which agents are up
+	}
+	if attached != nil {
+		go attached.Run(ctx) // folders of sessions that ended while fleetd was away go first
 	}
 	t := time.NewTicker(cfg.Thresholds.Tick)
 	defer t.Stop()

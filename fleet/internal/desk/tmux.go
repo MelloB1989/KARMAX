@@ -319,6 +319,7 @@ func (m *Manager) asUser(r record, resume bool) string {
 			unset = append(unset, "-u "+shq(k)) // a bare name is unset, even past sudo's env_keep
 		}
 	}
+	env = append(env, shq("FLEET_DESK_SESSION="+r.Name)) // sudo drops it: fleetctl files asks by it
 	inner := "cd " + shq(r.Dir) + " && exec env -u TMUX -u TMUX_PANE " + strings.Join(append(unset, env...), " ") + " " + cmd
 	return shq(m.sudo()) + " -n -u " + shq(r.User) + " -H -- /bin/sh -lc " + shq(inner)
 }

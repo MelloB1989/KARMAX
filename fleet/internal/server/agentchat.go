@@ -16,6 +16,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
+	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -35,6 +36,7 @@ type agentChats struct {
 	ops     Ops
 	last    *lastSaid
 	streams *held // of both kinds of chat, by login
+	files   *chatFiles
 }
 
 const agentChatID = "agent-"
@@ -254,6 +256,18 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 		x.Title = in.Profile
 	}
 	// Each entry is asked on its own: its counts are over its own profiles.
+	at := attach.At{Kind: attach.KindChat}
+	if in.ID != "" && a.files.m != nil && len(in.Files) > 0 { // asked again, its files are that chat's already
+		if had, err := a.files.m.DB.ChatAsked(c.Login, "", in.ID); err != nil {
+			return nil, err
+		} else if had != nil {
+			at.Chat = had.Chat
+		}
+	}
+	with, facts, err := a.files.forChat(r, m, in.Profile, at, in.Text, in.Files)
+	if err != nil {
+		return nil, err
+	}
 	x, err = m.Create(x, in.Text, in.ID, time.Now(), func(held, day []agentchat.Chat) error {
 		open, ps := awake(held), a.starts(c, m, in.Profile)
 		if t := taken(ps, in.Profile, x.About(), held); t != nil {
@@ -285,10 +299,11 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 			return noChat(x.ID)
 		}
 		return nil
-	})
+	}, facts...)
 	if err != nil {
 		return nil, err
 	}
+	a.files.sent(attach.At{Chat: x.ID, Kind: attach.KindChat}, with)
 	did := "started"
 	if x.Existing {
 		did = "went on, by a start, in"
@@ -375,7 +390,7 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	if err := chatText(in.Text); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(in.Text) == "" {
+	if strings.TrimSpace(in.Text) == "" && len(in.Files) == 0 {
 		return nil, badRequest{errors.New("text is required")}
 	}
 	if err := askID(in.ID); err != nil {
@@ -389,10 +404,16 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 		}
 		return err
 	}
-	id, err := m.Send(x.ID, in.Text, c.Login, in.ID, time.Now(), still)
+	at := attach.At{Chat: x.ID, Kind: attach.KindChat}
+	with, facts, err := a.files.forChat(r, m, x.Profile, at, in.Text, in.Files)
 	if err != nil {
 		return nil, err
 	}
+	id, err := m.Send(x.ID, in.Text, c.Login, in.ID, time.Now(), still, facts...)
+	if err != nil {
+		return nil, err
+	}
+	a.files.sent(at, with)
 	return map[string]any{"ok": true, "message": strconv.FormatInt(id, 10)}, nil
 }
 

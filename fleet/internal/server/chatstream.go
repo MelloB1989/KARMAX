@@ -671,7 +671,7 @@ func (c chatRights) can(s fleetapi.DeskSession) (out []string) {
 }
 
 func lastWords(m fleetapi.ChatMessage) *fleetapi.ChatLast {
-	t := []rune(strings.Join(strings.Fields(m.Text), " "))
+	t := []rune(strings.Join(strings.Fields(cmp.Or(strings.TrimSpace(m.Text), fileNames(m.Files))), " "))
 	if len(t) > 160 {
 		t = append(t[:159], '…')
 	}
@@ -680,7 +680,7 @@ func lastWords(m fleetapi.ChatMessage) *fleetapi.ChatLast {
 
 // agentMessage is a message of a chat with an agent as the API gives it.
 func agentMessage(x agentchat.Chat, y ledger.ChatMessage) fleetapi.ChatMessage {
-	msg := fleetapi.ChatMessage{ID: strconv.FormatInt(y.ID, 10), Role: y.Role, Text: y.Text, Time: y.At}
+	msg := fleetapi.ChatMessage{ID: strconv.FormatInt(y.ID, 10), Role: y.Role, Text: y.Text, Time: y.At, Files: y.Files}
 	if x.Waiting(y) {
 		msg.State = fleetapi.ChatWaiting
 	}

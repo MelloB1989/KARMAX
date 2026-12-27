@@ -148,11 +148,14 @@ type Manager struct {
 	Lend func(c Chat, secret string) ([]byte, error)
 	// Archive writes the files of a repo's default branch, as last fetched, as a tar, and says of when its commit is.
 	Archive func(ctx context.Context, repo string, w io.Writer) (time.Time, error)
-	Log     func(format string, args ...any)
+	// File brings an attached file, checked, as a tar with files/<id>/<name>; nil when there is no store.
+	File func(ctx context.Context, id string) (io.ReadCloser, error)
+	Log  func(format string, args ...any)
 
 	mu      sync.Mutex
 	chats   map[string]*Chat
 	busy    map[string]bool
+	noFiles map[string]string    // chat → why its message's files are not with its agent
 	limited map[string]time.Time // agent → when it is tried again
 	cleanAt map[string]time.Time // chat → when its files are asked away again
 	served  map[string]time.Time // login → when it last had a turn
@@ -274,7 +277,7 @@ var ErrOtherAsk = errors.New("this id was used for another request: make a new o
 // not ended and those of the last day, as it is filed; mine, of a chat made before.
 //
 // A login's answers of the day bound a new chat with a first message too.
-func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(held, day []Chat) error, mine func(Chat) error) (Chat, error) {
+func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(held, day []Chat) error, mine func(Chat) error, files ...fleetapi.ChatFile) (Chat, error) {
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)
 	c.ID, c.Created, c.Last = "agent-"+hex.EncodeToString(b), now.UTC(), now.UTC()
@@ -284,6 +287,7 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(h
 	if c.Subject != "" {
 		what = append(what, c.Subject)
 	}
+	what = append(what, idsOf(files)...)
 	filed, had, err := m.asked(c.Owner, "", ask, what...)
 	if err != nil {
 		return Chat{}, err
@@ -312,17 +316,17 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(h
 	}
 	err = allowed(held, day)
 	if there := (*TakenError)(nil); errors.As(err, &there) && there.Join {
-		return m.join(there.Chats[0].ID, text, filed, now, mine)
+		return m.join(there.Chats[0].ID, text, files, filed, now, mine)
 	}
 	if err != nil {
 		return Chat{}, err
 	}
 	var add *ledger.ChatMessage
-	if strings.TrimSpace(text) != "" {
+	if strings.TrimSpace(text) != "" || len(files) > 0 {
 		if err := m.spent(c, now); err != nil {
 			return Chat{}, err
 		}
-		add, c.Since = &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now}, now.UTC()
+		add, c.Since = &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now, Files: files}, now.UTC()
 	}
 	if c.N, err = m.DB.AddChat(c.ID, c.Owner, func(id int64) any { c.Said = id; return c }, add, filed); err != nil {
 		return Chat{}, err
@@ -349,7 +353,7 @@ func (m *Manager) asked(login, scope, id string, what ...string) (filed, had *le
 
 // Send adds a person's message and answers its id: it is kept from here on,
 // and answered in its turn. ask is as Create's, of the login that writes.
-func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() error) (int64, error) {
+func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() error, files ...fleetapi.ChatFile) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.chats[id]
@@ -359,7 +363,7 @@ func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() 
 	if err := still(); err != nil {
 		return 0, err
 	}
-	filed, had, err := m.asked(login, id, ask, text)
+	filed, had, err := m.asked(login, id, ask, append([]string{text}, idsOf(files)...)...)
 	switch {
 	case err != nil:
 		return 0, err
@@ -368,10 +372,18 @@ func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() 
 	case !c.Ended.IsZero():
 		return 0, ErrEnded
 	}
-	if err := m.say(c, text, filed, now); err != nil {
+	if err := m.say(c, text, files, filed, now); err != nil {
 		return 0, err
 	}
 	return m.chats[id].Said, nil
+}
+
+// idsOf tells one request from another that came with other files.
+func idsOf(files []fleetapi.ChatFile) (out []string) {
+	for _, f := range files {
+		out = append(out, "file "+f.ID)
+	}
+	return out
 }
 
 // spent is an ErrTooMany when a chat's owner has had all the answers of a day
@@ -519,6 +531,9 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 		status = fleetapi.ChatWorking
 		if !c.Turn.Live {
 			status = fleetapi.ChatStarting
+		}
+		if held := m.noFiles[id]; held != "" && !c.Turn.Live {
+			return fleetapi.ChatPaused, 0, "a file could not be brought to the agent, it is tried again: " + held
 		}
 		if why = c.again(); why == "" {
 			why, _ = m.free(c.Turn.Agent, time.Now())
@@ -774,6 +789,9 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 		err = m.bring(ctx, h, &t, c)
 	}
 	if err == nil {
+		err = m.layFiles(ctx, h, c)
+	}
+	if err == nil {
 		err = h.Start(ctx, t)
 	}
 	if errors.Is(err, ErrUnready) { // a new chat, one that moved, or a container made anew
@@ -795,6 +813,9 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 				err = m.bring(ctx, h, &t, c)
 			}
 			if err == nil {
+				err = m.layFiles(ctx, h, c)
+			}
+			if err == nil {
 				err = h.Start(ctx, t)
 			}
 		}
@@ -803,6 +824,15 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 		m.passOver(c, open)
 		return
 	}
+	if held := (errFiles{}); errors.As(err, &held) {
+		if held.never {
+			m.turnNow(c, func(x *Chat) []ledger.ChatMessage { return m.withoutFiles(x, held.Error(), time.Now()) })
+			return
+		}
+		m.waitsForFiles(c.ID, held.Error())
+		return // follow asks again
+	}
+	m.waitsForFiles(c.ID, "")
 	if err != nil {
 		if ctx.Err() == nil {
 			m.Log("chat %s: its turn did not start on %s: %v", c.ID, c.Turn.Agent, err)
@@ -837,10 +867,10 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 			after = x.ID
 			switch {
 			case x.Role == fleetapi.TurnUser && x.ID > c.Answered && x.ID <= c.Turn.Upto:
-				news = append(news, x.Text)
+				news = append(news, said(x))
 			case x.ID <= c.Turn.Upto:
-				before = append(before, x.Role+": "+x.Text)
-				size += len(x.Text)
+				before = append(before, x.Role+": "+said(x))
+				size += len(before[len(before)-1])
 			}
 		}
 		if !more {
@@ -969,7 +999,12 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 		}
 	case s.State == "none":
 		if now.Sub(c.Turn.Seen) >= lostAfter { // it cannot be started there
-			m.turnNow(c, func(x *Chat) []ledger.ChatMessage { return m.failed(x, now) })
+			m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
+				if why := m.noFiles[c.ID]; why != "" {
+					return m.withoutFiles(x, why, now)
+				}
+				return m.failed(x, now)
+			})
 			return
 		}
 		m.start(ctx, c, m.Config())

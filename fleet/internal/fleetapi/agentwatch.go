@@ -47,9 +47,10 @@ const (
 // AgentSteer is a word to a slot about the task it is at, for agents.steer.
 // Request, an id of the writer's own, is done once however often it is sent.
 type AgentSteer struct {
-	Text    string `json:"text"`
-	Request string `json:"request"`
-	Seen    string `json:"seen"` // AgentChat.Session or AgentSession.Session: 409 when the slot is at another
+	Text    string   `json:"text"`
+	Files   []string `json:"files,omitempty"` // as ChatSend's
+	Request string   `json:"request"`
+	Seen    string   `json:"seen"` // AgentChat.Session or AgentSession.Session: 409 when the slot is at another
 }
 
 // AgentAnswer is POST PathAgentChat + PathChatAnswer: ChatAnswer, and Seen as in

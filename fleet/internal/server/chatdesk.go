@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
+	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/claudemodels"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
@@ -345,7 +346,7 @@ var deskStarts sync.Map // login → chan
 
 // deskStart starts a session of the desk by a name the caller chose. It has
 // an owner and no groups: access: gives nobody anything of it, desk.* does.
-func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate) (any, error) {
+func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate, files *chatFiles) (any, error) {
 	usedAPI(r, allow.DeskCreate)
 	title := strings.Fields(strings.ToLower(desk.CleanLabel(in.Title)))
 	switch {
@@ -389,6 +390,10 @@ func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	with, err := files.take(r, attach.At{}, in.Files)
+	if err != nil {
+		return nil, err
+	}
 	// Asked by the desk with its lock held, so it counts no sessions again.
 	still := func() error {
 		now, err := chatNow(r)
@@ -426,15 +431,20 @@ func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate) (any, error)
 	}
 	chatLog("chat: %q started desk session %s", c.login, s.Name)
 	out := chatView(s)
-	if strings.TrimSpace(in.Text) != "" {
+	if strings.TrimSpace(in.Text) != "" || len(with) > 0 {
 		text := in.Text
 		if !c.admin {
 			text = c.sign(text)
 		}
-		if err := d.Say(r.Context(), s.Name, text, still); err != nil {
+		text, err := files.lay(r, deskAt(s), in.Text, text, with)
+		if err == nil {
+			err = d.Say(r.Context(), s.Name, text, still)
+		}
+		if err != nil {
 			chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
 			out.Warning = "the session runs, but its first message was not delivered: " + chatErr(r, err).Error()
 		} else {
+			files.sent(deskAt(s), with)
 			out.Status = fleetapi.ChatWorking
 		}
 	}
