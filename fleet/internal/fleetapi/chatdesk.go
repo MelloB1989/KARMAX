@@ -61,10 +61,12 @@ type ChatFolders struct {
 }
 
 // ChatFolder is a folder by the name that ChatCreate.Folder takes; its path is
-// not told. Models are the ones that may be named there: none is any, or none.
+// not told. Models are the ones that may be named there, as the entry has them:
+// none is any, or none. May has them with the efforts, as Claude Code calls them.
 type ChatFolder struct {
 	Name   string   `json:"name"`
 	Models []string `json:"models,omitempty"`
+	May    *ChatMay `json:"may,omitempty"`
 }
 
 // Board is GET PathBoard.

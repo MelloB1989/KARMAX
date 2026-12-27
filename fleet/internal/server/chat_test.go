@@ -149,6 +149,7 @@ type chatRig struct {
 	root   string // the builders' folder
 	logged []string
 	cfg    *config.Tailnet
+	who    fakeWho
 }
 
 func (c *chatRig) yaml(text string) {
@@ -208,12 +209,18 @@ func newChatRig(t *testing.T) *chatRig {
 	for ip, w := range tailnetWho {
 		who[ip] = w
 	}
-	c.api = Handler(WithDesk(&fake{}, c.f), Tokens{Full: "full", Relay: "relay", Console: "console", OperatorSHA256: TokenSHA256("op-token"),
-		Leads: func(s string) (string, bool) { return "shop", s == "lead-token" }}, nil)
-	c.cfg = &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()}
-	c.h = Tailnet(c.api, who, c.d, c.cfg, WithGroups(c.g),
-		WithHost(c.self))
+	c.who = who
+	c.useDesk(c.f)
 	return c
+}
+
+// useDesk has the rig's fleetd run with d as its desk.
+func (c *chatRig) useDesk(d ChatDesk) {
+	c.api = Handler(WithDesk(&fake{}, d.(DeskOps)), Tokens{Full: "full", Relay: "relay", Console: "console", OperatorSHA256: TokenSHA256("op-token"),
+		Leads: func(s string) (string, bool) { return "shop", s == "lead-token" }}, nil)
+	c.cfg = &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: c.t.TempDir()}
+	c.h = Tailnet(c.api, c.who, c.d, c.cfg, WithGroups(c.g),
+		WithHost(c.self))
 }
 
 func (c *chatRig) do(ip, method, path, body string) *httptest.ResponseRecorder {

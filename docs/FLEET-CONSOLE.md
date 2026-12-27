@@ -290,6 +290,8 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/chat/sessions/{id}/stream` | tailscale | your own client | it as it goes, `text/event-stream` |
 | `POST /v1/chat/sessions/{id}/messages` | tailscale | your own client | write to it |
 | `POST /v1/chat/sessions/{id}/answer` | tailscale | your own client | answer the question it asks |
+| `POST /v1/chat/sessions/{id}/settings` | tailscale | your own client | switch its model or effort, from its next turn on |
+| `PATCH /v1/chat/sessions/{id}` | tailscale | your own client | give a chat with an agent another subject |
 | `DELETE /v1/chat/sessions/{id}` | tailscale | your own client | end it |
 | `GET /v1/files` | full | `fleetctl tui` (Files) | the folder at `path` on fleetd's machine (a file's path: its folder, the file as `focus`), gzipped when big |
 | `POST /v1/files/op` | full | `fleetctl tui` (Files) | `mkdir`, `rename`, `trash` (kept a week) or `delete` (for good) |

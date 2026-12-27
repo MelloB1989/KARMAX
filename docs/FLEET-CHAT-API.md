@@ -121,7 +121,20 @@ curl -d '{"title":"Fix the build","dir":"/srv/projects/app","model":"opus","text
 **Answer** what a session asks with Claude Code's AskUserQuestion. A question is
 `{"id":"…","questions":[{"header":"…","text":"…","multi":false,"options":[{"label":"…","about":"…"}]}]}`; the answer has
 one entry for each of its questions, in their order: the labels chosen, or `text` for one's own words (at most 2000
-bytes; line breaks become spaces), and for a `multi` one both. The open question is `question` in **One session**.
+bytes; line breaks become spaces), and for a `multi` one both. The open question is `question` in **Settings.** `POST …/settings` with `model`, `effort` or both switches a session from its next turn on, and answers with
+what it runs with now and what you `may` switch to:
+
+```sh
+curl -d '{"model":"sonnet","effort":"high"}' $F/v1/chat/sessions/lead-shop/settings
+# {"model":{"id":"sonnet","label":"Sonnet"},"effort":"high","may":{"models":[{"id":"sonnet","label":"Sonnet","efforts":["low","high"]}]}}
+```
+
+For a session of the desk it takes `desk.send` with `models` (and `efforts`) in its entry. fleetd types it into the
+session, so it must be idle, ask nothing, and have an empty input box: 409 says which it is not. It holds for that
+session alone and is not saved as the OS user's default. A session that is started anew after a reboot has the model it
+was started with again.
+
+**One session**.
 
 ```sh
 curl -d '{"question":"toolu_0123","answers":[{"choices":["Blue"]},{"choices":["Cheese","Basil"],"text":"and nuts"}]}' \
@@ -137,7 +150,8 @@ such questions: 409. Other dialogs, a permission or a folder's trust, are never 
 Sessions started here ask in words and have no such dialog.
 
 **A session of the desk.** It takes `desk.create`. `GET /v1/chat/folders` has the folders you may choose by name (those of
-the entry's `dirs`, and what is right below them), each with the `models` that may be named there:
+the entry's `dirs`, and what is right below them), each with the `models` that may be named there (and in `may`, once Claude Code has said them, their labels and efforts;
+`effort` goes beside `model`):
 
 ```sh
 curl $F/v1/chat/folders

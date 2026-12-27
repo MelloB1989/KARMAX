@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
+	"github.com/MelloB1989/karmax/fleet/internal/claudemodels"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -212,13 +213,17 @@ func (c chatRights) places() (out []chatFolder) {
 	return out
 }
 
-func (c chatRights) folders() (any, error) {
+func (c chatRights) folders(d ChatDesk) (any, error) {
 	if !c.admin && len(c.creates()) == 0 {
 		return nil, c.refuse(allow.DeskCreate)
 	}
 	out := fleetapi.ChatFolders{Folders: []fleetapi.ChatFolder{}}
 	for _, p := range c.places() {
-		out.Folders = append(out.Folders, fleetapi.ChatFolder{Name: p.name, Models: p.rule.Models})
+		f := fleetapi.ChatFolder{Name: p.name, Models: p.rule.Models}
+		if w, ok := d.(chatSwitcher); ok {
+			f.May = mayOf([]allow.Rule{p.rule.Rule}, w.Models())
+		}
+		out.Folders = append(out.Folders, f)
 	}
 	return out, nil
 }
@@ -320,6 +325,8 @@ func (c chatRights) starts(in fleetapi.ChatCreate, all []fleetapi.DeskSession) (
 			why = badRequest{fmt.Errorf("name a model: yours are %s", strings.Join(r.Models, ", "))}
 		case in.Model != "" && !allow.Has(r.Models, in.Model):
 			why = forbidden{fmt.Errorf("model %q is not one of yours", in.Model)}
+		case in.Effort != "" && (r.Efforts == nil || !allow.Has(r.Efforts, in.Effort)):
+			why = forbidden{fmt.Errorf("effort %q is not one you may set", in.Effort)}
 		case open >= r.MaxOpen():
 			why = tooMany{fmt.Errorf("%s has %d of these sessions open, the most there may be: end one first", c.login, open)}
 		case found && r.user != user:
@@ -348,6 +355,8 @@ func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate) (any, error)
 		return nil, badRequest{errors.New(`title: "lead …" is what fleetd calls a project's lead`)}
 	case in.Model != "" && !chatModel.MatchString(in.Model):
 		return nil, badRequest{fmt.Errorf("model %q: want a model's name or alias: letters, digits, . _ and -", in.Model)}
+	case in.Effort != "" && !slices.Contains(claudemodels.Efforts, in.Effort):
+		return nil, badRequest{fmt.Errorf("effort %q: want one of %s", in.Effort, strings.Join(claudemodels.Efforts, ", "))}
 	}
 	// A login's count and the start it allows are one, and nobody else waits for them.
 	turn, _ := deskStarts.LoadOrStore(strings.ToLower(callerOf(r).Login), make(chan struct{}, 1))
@@ -395,6 +404,9 @@ func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate) (any, error)
 	command := deskCommand
 	if in.Model != "" {
 		command += " --model " + in.Model
+	}
+	if in.Effort != "" {
+		command += " --effort " + in.Effort
 	}
 	start := func() (fleetapi.DeskSession, error) {
 		return d.Create(context.WithoutCancel(r.Context()), fleetapi.DeskCreate{Name: in.Name, Exact: true, Dir: dir, Command: command,

@@ -332,7 +332,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		return nil, notFound{errors.New("this fleet has no chat with agents")}
 	})
 	handle("GET "+fleetapi.PathChatFolders, func(_ http.ResponseWriter, _ *http.Request, c chatRights) (any, error) {
-		return c.folders()
+		return c.folders(d)
 	})
 	handle("GET "+fleetapi.PathChat, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		if !c.lists() {
@@ -505,6 +505,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		return map[string]bool{"ok": true}, nil
 	})
 	chatAnswerRoute(handle, d, &writes)
+	chatSettingsRoute(handle, d, &writes, ac.last.forget)
 	chatSubjectRoute(handle)
 	handle("DELETE "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatDelete)

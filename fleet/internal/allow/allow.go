@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/MelloB1989/karmax/fleet/internal/claudemodels"
 )
 
 // The APIs a group can be given.
@@ -43,7 +45,8 @@ const (
 	Profiles = "profiles" // names or globs of profiles
 	Agents   = "agents"   // names or globs of agents
 	Repos    = "repos"    // names or globs of repos
-	Models   = "models"   // names or globs of models
+	Models   = "models"   // names or globs of models; of agents.chat and desk.send, the ones to switch to
+	Efforts  = "efforts"  // how hard such a model may be told to think
 	ProjectN = "projects" // names or globs of projects
 	Files    = "files"    // names of file folders
 	Sessions = "sessions" // own | all; of a desk.* entry, names or globs of desk sessions
@@ -89,6 +92,7 @@ const (
 	chatMsgs = chatOne + "/messages"
 	chatAnsw = chatOne + "/answer"
 	chatLive = chatOne + "/stream"
+	chatSets = chatOne + "/settings"
 )
 
 // Table is every API a group can be given.
@@ -99,8 +103,8 @@ var Table = []API{
 	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: []string{"POST " + chatMsgs, "POST " + chatAnsw}},
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
-		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs},
-		Limits: []string{Profiles, Sessions, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
+		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs, "POST " + chatSets},
+		Limits: []string{Profiles, Sessions, Models, Efforts, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
 	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
 		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},
 	{Name: QuotaView, About: "the quota of the agents' accounts", Routes: []string{"GET /v1/quota"}, Limits: []string{Agents}},
@@ -116,11 +120,11 @@ var Table = []API{
 	{Name: DeskView, Named: true, About: "list and read the named sessions of the desk, a project's lead among them",
 		Routes: []string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, Limits: []string{Sessions, ProjectN}},
 	{Name: DeskSend, Named: true, About: "write to the named sessions of the desk: a shell as the OS user each runs as",
-		Routes: []string{"POST " + chatMsgs}, Limits: []string{Sessions, ProjectN}},
+		Routes: []string{"POST " + chatMsgs, "POST " + chatSets}, Limits: []string{Sessions, ProjectN, Models, Efforts}},
 	{Name: DeskAnswer, Named: true, About: "answer the questions of the named sessions of the desk, in one's own words too",
 		Routes: []string{"POST " + chatAnsw}, Limits: []string{Sessions, ProjectN}},
 	{Name: DeskCreate, Named: true, About: "start a session of the desk by one of these names: a shell as the group's OS user, or as fleetd's own with as_operator",
-		Routes: []string{"GET /v1/chat/folders", "POST " + chats}, Limits: []string{Sessions, Dirs, Models, Open}, Needs: []string{Dirs}},
+		Routes: []string{"GET /v1/chat/folders", "POST " + chats}, Limits: []string{Sessions, Dirs, Models, Efforts, Open}, Needs: []string{Dirs}},
 	{Name: DeskEnd, Named: true, About: "end the named sessions of the desk",
 		Routes: []string{"DELETE " + chatOne}, Limits: []string{Sessions, ProjectN}},
 	{Name: FleetBoard, About: "the board: each agent, its state and the title, project and repo of its task, never a brief",
@@ -240,6 +244,7 @@ type Rule struct {
 	Agents   []string `yaml:"agents,omitempty"`
 	Repos    []string `yaml:"repos,omitempty"`
 	Models   []string `yaml:"models,omitempty"`
+	Efforts  []string `yaml:"efforts,omitempty"`
 	Projects []string `yaml:"projects,omitempty"`
 	Files    []string `yaml:"files,omitempty"`
 	Dirs     []string `yaml:"dirs,omitempty"`
@@ -332,7 +337,7 @@ func (r Rule) Limited() string {
 	var out []string
 	for _, l := range a.Limits {
 		switch l {
-		case Profiles, Agents, Repos, Models, ProjectN, Files, Dirs:
+		case Profiles, Agents, Repos, Models, Efforts, ProjectN, Files, Dirs:
 			if v := r.list(l); v != nil {
 				out = append(out, l+": "+strings.Join(v, ", "))
 			}
@@ -377,6 +382,8 @@ func (r Rule) list(limit string) []string {
 		return r.Repos
 	case Models:
 		return r.Models
+	case Efforts:
+		return r.Efforts
 	case ProjectN:
 		return r.Projects
 	case Files:
@@ -404,6 +411,9 @@ func (r Rule) Check(set []string) (errs []error) {
 		if k != "api" && !slices.Contains(a.Limits, k) {
 			bad("%s does not understand %s: it takes %s", r.API, k, orNone(a.Limits))
 		}
+	}
+	if slices.Contains(set, Efforts) && slices.Contains(a.Limits, Efforts) && !slices.Contains(set, Models) {
+		bad("%s: efforts needs models, the ones it is for", r.API)
 	}
 	if a.Named && !slices.Contains(set, Sessions) && !(slices.Contains(a.Limits, ProjectN) && slices.Contains(set, ProjectN)) {
 		bad("%s needs %s, a list of session names", r.API, Sessions)
@@ -455,7 +465,11 @@ func (r Rule) Check(set []string) (errs []error) {
 				bad("%s is empty: it would allow none; name some, or leave the entry out", l)
 			}
 			for _, p := range v {
-				if l == Dirs {
+				if l == Efforts {
+					if p != "*" && !slices.Contains(claudemodels.Efforts, p) {
+						bad("efforts: %q: want some of %s, or *", p, strings.Join(claudemodels.Efforts, ", "))
+					}
+				} else if l == Dirs {
 					if !path.IsAbs(p) || path.Clean(p) != p {
 						bad("dirs: %q: want a clean absolute path", p)
 					}

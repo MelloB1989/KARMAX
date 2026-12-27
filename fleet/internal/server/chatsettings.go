@@ -23,9 +23,6 @@ type agentSetter interface {
 	Settings(chat string) (now fleetapi.ChatSettings, ok bool)
 }
 
-// maySet is what c may switch a session of the desk to, nil for nothing.
-func (c chatRights) maySet(d ChatDesk, s fleetapi.DeskSession) *fleetapi.ChatMay { return nil }
-
 // maySet is what c may switch a chat with an agent to, nil for nothing.
 func (a agentChats) maySet(c *Caller, m *agentchat.Manager, x agentchat.Chat) *fleetapi.ChatMay {
 	return nil

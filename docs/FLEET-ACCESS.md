@@ -82,9 +82,9 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 | `tasks.cancel` | `POST /v1/tasks/{id}/cancel`, on one's own task | |
 | `projects.view` | `GET /v1/projects`, `/v1/projects/{id}`: plans and how far they are, without briefs and messages | **`projects`** |
 | `desk.view` | `GET /v1/chat/sessions`, one, and its messages: the named sessions of fleetd's desk, tool calls and their input included | **`sessions`** (names or patterns) or **`projects`** (their leads), or both |
-| `desk.send` | `POST /v1/chat/sessions/{id}/messages` to the named ones | the same |
+| `desk.send` | `POST /v1/chat/sessions/{id}/messages` to the named ones | the same, and `models`, `efforts` to switch to |
 | `desk.answer` | `POST /v1/chat/sessions/{id}/answer`: answer what the named ones ask, in one's own words too | the same |
-| `desk.create` | `GET /v1/chat/folders`, and `POST /v1/chat/sessions` with a `folder` or a `name`: start a session of the desk by such a name. The first of `sessions` that ends in `*` is the prefix of names made from a title | **`sessions`**, **`dirs`** (and below), `models`, `open` (2 of one's own at a time) |
+| `desk.create` | `GET /v1/chat/folders`, and `POST /v1/chat/sessions` with a `folder` or a `name`: start a session of the desk by such a name. The first of `sessions` that ends in `*` is the prefix of names made from a title | **`sessions`**, **`dirs`** (and below), `models`, `efforts`, `open` (2 of one's own at a time) |
 | `desk.end` | `DELETE /v1/chat/sessions/{id}` of the named ones | `sessions` or `projects` |
 | `fleet.board` | `GET /v1/board`: each agent, its state, and the title, project and repo of its task | `agents`, `projects` |
 | `files.get` | `GET` and `HEAD` of a folder of `files:` | **`files`** |
@@ -161,6 +161,11 @@ nobody writes in another's name. The log has the login, the API and the session 
 begins with the word "lead". A session of `desk.create` belongs to the desk: `access:` gives nobody anything of it, not its starter either, so give
 `desk.view` and `desk.send` for the same names. It stays when its starter leaves the group, until somebody ends it.
 Renaming, workspaces, pasting, files and terminals of the desk (`/v1/desk…`) stay the admins'.
+
+`models: [opus, sonnet]` in an entry of `desk.send` or `agents.chat` lets its people switch a session to these, and
+`efforts: [low, high]` beside it to these efforts (`low`, `medium`, `high`, `xhigh`, `max`; `["*"]` is all). Without
+`models` they switch nothing; they still write. A model goes by the name Claude Code takes, short or full; one it does not
+have is left out. In `desk.create` the two are what a session may be started with.
 
 `fleet.board` has no briefs and no messages. A task's title is its plan's; a task outside a plan has none, so the board
 shows its id as words, which are the first four of its brief when fleetd made the id. With `projects`, an agent whose
