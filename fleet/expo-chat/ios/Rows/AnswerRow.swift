@@ -170,8 +170,23 @@ final class AnswerRow: Row {
           self?.host.send("onLink", ["url": link.url])
           return true
         }
+      } + codes(in: stop.block).map { text in
+        UIAccessibilityCustomAction(name: Reader.string(words["copy"])) { [weak self] _ in
+          guard let self else { return false }
+          CopyButton.copy(text, words: self.words)
+          return true
+        }
       }
       return element
+    }
+  }
+
+  /// A quote is one stop, so the code within it is copied from there.
+  private func codes(in block: Block) -> [String] {
+    switch block {
+    case .code(_, let text): return [text]
+    case .quote(let blocks): return blocks.flatMap { codes(in: $0) }
+    default: return []
     }
   }
 }

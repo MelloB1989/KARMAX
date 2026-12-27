@@ -453,7 +453,14 @@ class ChatView(
     var more = stream(now, dt)
     more = slide(now, dt) || more
     more = follow(dt) || more
-    more = flight != null || more
+    if (lag > 0f) {
+      lag *= exp(-dt * 14f)
+      if (lag < 0.5f) lag = 0f
+      more = true
+    }
+    glide()
+    // Drawing ends it; when nobody draws, because the page is hidden, time does.
+    flight?.let { if (now - it.began > FLIGHT * OVER + 200) land() else more = true }
     if (more) wake() else last = 0L
   }
 
@@ -545,22 +552,65 @@ class ChatView(
     return view.bottom - (list.height - list.paddingBottom)
   }
 
-  private fun follow(dt: Float): Boolean {
-    if (!pinned || list.scrollState == RecyclerView.SCROLL_STATE_DRAGGING) return false
+  /**
+   * The same, when what is new at the end is not laid out yet: a guess that is large enough
+   * to go on, so that a card is travelled to and not jumped to.
+   */
+  private fun way(): Int {
     val far = distance()
-    if (far <= 0) return false
+    if (far != Int.MAX_VALUE) return far
+    val last = lines.findLastVisibleItemPosition()
+    val view = lines.findViewByPosition(last) ?: return far
+    if ((adapter?.itemCount ?: 0) - 1 - last > NEAR_ROWS) return far
+    return view.bottom - (list.height - list.paddingBottom) + (stage?.style?.px(160f) ?: 0)
+  }
+
+  private var lag = 0f
+  private var stood = Int.MIN_VALUE
+
+  /**
+   * The figure does not fall by a line when the text gets one: for a moment it stays where it
+   * is, in the space above it, and glides after while the page moves up.
+   */
+  private fun glide() {
+    val view = figure()
+    if (view == null) {
+      stood = Int.MIN_VALUE
+      lag = 0f
+      return
+    }
+    val y = view.top
+    if (writing && motionAllowed() && stood != Int.MIN_VALUE && y > stood) {
+      lag = (lag + y - stood).coerceAtMost(stage?.style?.itemGap?.toFloat() ?: 0f)
+      wake()
+    }
+    stood = y
+    view.translationY = -lag
+  }
+
+  /** How fast the page moves after the end, in px a second. */
+  private var pace = 0f
+
+  private fun follow(dt: Float): Boolean {
+    val far = if (!pinned || list.scrollState == RecyclerView.SCROLL_STATE_DRAGGING) 0 else way()
+    if (far <= 0) {
+      pace = 0f
+      return false
+    }
     if (jump || far > height || !motionAllowed()) {
+      pace = 0f
       list.scrollToPosition((adapter?.itemCount ?: 1) - 1)
       return false
     }
-    // After the end like something on a soft spring: a new line lifts the page, it does not kick it.
-    val step = maxOf(
-      ceil(far * (1 - exp(-dt * 14f))).toInt(),
-      // Growing text never runs away from the eye; something large may take its time.
-      if (writing) far - (stage?.style?.px(28f) ?: 0) else 0
-    ).coerceAtLeast(1)
+    // After the end like something on a soft spring: a new line lifts the page, it does not
+    // kick it, and before a large card the page first has to gather speed.
+    val time = dt.coerceAtLeast(0.001f)
+    pace = minOf(pace + (stage?.style?.px(GATHER) ?: 0) * time, far * (1 - exp(-time * 14f)) / time)
+    val step = ceil(pace * time).toInt().coerceIn(1, far)
     list.scrollBy(0, step)
-    return step < far
+    val on = step < far && list.canScrollVertically(1)
+    if (!on) pace = 0f
+    return on
   }
 
   fun scrollToEnd(animated: Boolean) {
@@ -697,6 +747,7 @@ class ChatView(
       measure(exactly(width), exactly(height))
       layout(left, top, right, bottom)
     }
+    glide()
     if (!riding && covered(ViewCompat.getRootWindowInsets(this)) != lift) wake()
     true
   }
@@ -876,6 +927,12 @@ class ChatView(
     }, 1200)
   }
 
+  private fun land() {
+    val id = flight?.id
+    flight = null
+    for (i in 0 until list.childCount) (list.getChildAt(i) as? MineRowView)?.let { if (it.tag == id) it.hidden = false }
+  }
+
   private fun fly(canvas: Canvas) {
     val flight = flight ?: return
     val stage = stage ?: return
@@ -1046,6 +1103,10 @@ class ChatView(
 
     /** In flights: until the light has gone over it too. */
     private const val OVER = 1.7f
+    private const val NEAR_ROWS = 40
+
+    /** How quickly the page gathers speed, in dp a second for every second. */
+    private const val GATHER = 30000f
     private const val PATIENCE = 10_000L
     val EASE = PathInterpolator(0.22f, 1f, 0.36f, 1f)
     private val layouts = Executors.newSingleThreadExecutor { Thread(it, "karmax-chat-text") }
