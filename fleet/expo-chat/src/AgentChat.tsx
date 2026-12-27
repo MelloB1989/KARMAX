@@ -18,6 +18,7 @@ type NativeProps = NativeChatProps & {
   onDraft: Told<{ text: string }>;
   onOlder: Told<object>;
   onRetry: Told<{ id: string }>;
+  onChoice: Told<{ id: string; value: string }>;
 };
 
 const NativeChat = requireNativeView('KarmaxChat') as ComponentType<NativeProps>;
@@ -72,6 +73,7 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       onDraft={({ nativeEvent: { text } }) => props.onDraft?.({ text })}
       onOlder={() => props.onOlder?.()}
       onRetry={({ nativeEvent: { id } }) => props.onRetry?.({ id })}
+      onChoice={({ nativeEvent: { id, value } }) => props.onChoice?.({ id, value })}
     />
   );
 }
