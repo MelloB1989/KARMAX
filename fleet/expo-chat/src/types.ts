@@ -466,6 +466,8 @@ export type AgentChatRef = {
    * Files that a message took along and that are still in `composer.files` are at the field again as well.
    * `notSent` is the id that `onSend` gave, of a message that did not go after all: without it, and without an
    * item of that id, its bubble would go on being sent.
+   * The text takes the place of what is written there, so give both when that is to stay. A message that waited there
+   * for its files waits no more: it goes at the next press.
    */
   setDraft: (text: string, notSent?: string) => void;
   /**
