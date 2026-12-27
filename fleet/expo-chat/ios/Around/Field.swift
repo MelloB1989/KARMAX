@@ -104,7 +104,9 @@ final class Field: UITextView {
 
   override func paste(_ sender: Any?) {
     guard pastesPictures else { return super.paste(sender) }
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("karmax-chat", isDirectory: true)
+    // Among the caches, as what a picker gives: whoever takes it over may delete it there.
+    guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+    let folder = caches.appendingPathComponent("karmax-chat", isDirectory: true)
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     for item in UIPasteboard.general.itemProviders {
       let kinds = item.registeredTypeIdentifiers.compactMap { UTType($0) }.filter { $0.conforms(to: .image) }

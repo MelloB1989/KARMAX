@@ -52,7 +52,7 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       append: (id, delta, anew) => rows.append(id, delta, anew),
       scrollToEnd: (animated = true) => void native.current?.scrollToEnd(animated),
       focus: () => void native.current?.focus(),
-      setDraft: (text) => void native.current?.setDraft(text),
+      setDraft: (text, notSent = '') => void native.current?.setDraft(text, notSent),
       openFile: ({ uri, name, file, type }) => void native.current?.openFile(uri, name, file ?? '', type ?? ''),
     }),
     [rows],

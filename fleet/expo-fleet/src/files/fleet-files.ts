@@ -5,6 +5,8 @@ import { FileTray } from './tray';
 import type { FileDevice, FilesOffer, FileStore } from './types';
 
 export type FleetFilesOptions = {
+  /** Who it is, and at which fleet: nobody else gets their drafts. */
+  whose: string;
   ask: Ask;
   device: FileDevice & { clear?: () => void };
   store: FileStore & { keys(): string[] };
@@ -32,16 +34,21 @@ export class FleetFiles {
 
   /** `key` is the chat as the app names it, the same one before and after it has begun. */
   tray(key: string): FileTray {
-    const { ask, device, store, newId } = this.options;
+    const { whose, ask, device, store, newId } = this.options;
     let tray = this.trays.get(key);
-    if (!tray) this.trays.set(key, (tray = new FileTray({ key: KEY + key, ask, device, store, newId })));
+    if (!tray) this.trays.set(key, (tray = new FileTray({ key: `${KEY}${whose} ${key}`, ask, device, store, newId })));
     return tray;
   }
 
-  /** Signed out: nothing of it stays on the device. */
-  clear() {
+  /** Somebody else is there now: nothing goes on, and what there is waits for who it belongs to. */
+  close() {
     for (const tray of this.trays.values()) tray.end();
     this.trays.clear();
+  }
+
+  /** Signed out: nothing of it stays on the device, of nobody. */
+  clear() {
+    this.close();
     const { store, device } = this.options;
     for (const key of store.keys()) if (key.startsWith(KEY)) store.remove(key);
     device.clear?.();

@@ -462,8 +462,12 @@ export type AgentChatRef = {
   append: (id: string, delta: string, anew?: boolean) => void;
   scrollToEnd: (animated?: boolean) => void;
   focus: () => void;
-  /** Files that a message took along and that are still in `composer.files` are at the field again as well. */
-  setDraft: (text: string) => void;
+  /**
+   * Files that a message took along and that are still in `composer.files` are at the field again as well.
+   * `notSent` is the id that `onSend` gave, of a message that did not go after all: without it, and without an
+   * item of that id, its bubble would go on being sent.
+   */
+  setDraft: (text: string, notSent?: string) => void;
   /**
    * Shows a file that is on the device, large and with the platform's own way to share it.
    * It grows out of the thumbnail of `file`, where that is on the screen.
@@ -511,6 +515,7 @@ export type NativeChatRef = {
   patch: (id: string, from: number, blocks: string, done: boolean) => Promise<void>;
   scrollToEnd: (animated: boolean) => Promise<void>;
   focus: () => Promise<void>;
-  setDraft: (text: string) => Promise<void>;
+  /** `notSent` empty: there is none. */
+  setDraft: (text: string, notSent: string) => Promise<void>;
   openFile: (uri: string, name: string, file: string, type: string) => Promise<void>;
 };

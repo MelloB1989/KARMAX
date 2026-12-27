@@ -1,4 +1,5 @@
 import type { Ask, FleetFile } from '../chat/types';
+import { arrivedAt } from './arrived';
 import type { DraftFile, FileDevice, FilesOffer, FileStore, FileTrouble, Picked } from './types';
 
 type Link = { url: string; headers?: Record<string, string>; expires?: string | number };
@@ -19,7 +20,8 @@ type Kept = {
   trouble?: FileTrouble;
 };
 
-type Going = { id: string; text: string; files: Kept[] };
+/** `when`: it was sent then. */
+type Going = { id: string; text: string; files: Kept[]; when?: number };
 type Shelf = { files: Kept[]; going: Going[] };
 
 export type TrayOptions = {
@@ -147,10 +149,10 @@ export class FileTray {
     const files = this.files.filter((one) => ids.includes(one.id));
     if (files.length !== ids.length || files.some(({ ready, server }) => !ready || !server)) return undefined;
     this.files = this.files.filter((one) => !files.includes(one));
-    this.going.push({ id, text, files });
-    // In the order in which they were at the field.
-    for (const file of files) if (file.own) this.options.device.shelve(file.own, named(file));
+    this.going.push({ id, text, files, when: Date.now() });
     this.changed();
+    // In the order in which they were at the field.
+    for (const file of files) this.shelve(file);
     return files.map(named);
   }
 
@@ -181,20 +183,20 @@ export class FileTray {
   /**
    * The files of the message `id`, for one that failed and is sent again from its bubble.
    * The server may have thrown them away meanwhile, then they are uploaded once more.
-   * Undefined when that does not work now; they stay with the message.
+   * Undefined when that does not work now, or while it is `onItsWay`; they stay with the message.
    */
   async again(id: string): Promise<FleetFile[] | undefined> {
     const going = this.going.find((one) => one.id === id);
-    if (!going) return undefined;
-    const failed = this.left.delete(id);
+    // Only one that failed: a second press comes before the bubble says that it is sent.
+    if (!going || !this.left.delete(id)) return undefined;
     try {
       for (const file of going.files) {
         if (file.at !== this.at()) this.forget(file);
         await this.upload(file, this.over.signal);
-        if (file.own) this.options.device.shelve(file.own, named(file));
+        this.shelve(file);
       }
     } catch {
-      if (failed) this.left.add(id);
+      this.left.add(id);
       return undefined;
     } finally {
       this.changed();
@@ -202,7 +204,21 @@ export class FileTray {
     return going.files.map(named);
   }
 
-  /** Nobody asks for it any more: signed out. */
+  /** Whether the message is being sent, for the first time or `again`. */
+  onItsWay(id: string): boolean {
+    return !this.left.has(id) && this.going.some((one) => one.id === id);
+  }
+
+  /** Only so that the bubble need not fetch it: a phone that is full sends all the same. */
+  private shelve(file: Kept) {
+    try {
+      if (file.own) this.options.device.shelve(file.own, named(file));
+    } catch {
+      // It is fetched when it is seen.
+    }
+  }
+
+  /** Nobody asks for it any more. What is written down stays. */
   end() {
     this.over.abort();
     for (const { id } of this.files) this.stop(id);
@@ -213,21 +229,37 @@ export class FileTray {
     this.view = [];
   }
 
+  /** The messages that `settle` looks after. */
+  get unsettled(): string[] {
+    return [...this.left];
+  }
+
   /**
-   * When a chat is opened. After the app was ended while a message was on its way: `seen` are the ids of the files
-   * in the chat, all of it that is loaded. A message whose files are there has arrived. Of
-   * the others the files are at the field again, and the text comes back.
+   * When a chat is opened: what was on its way when the app was ended, and what failed.
+   * `seen` are the ids of the files in the chat, as far as it is loaded. For what is not
+   * there the server is asked, for the chat may have gone on by more than that. What has
+   * arrived is over. Of the rest the files are at the field again, and the text comes back.
+   * When nobody answers it stays `unsettled`, for the next time. `only`: these messages.
+   * `signal`: the field is gone, so nothing comes back to it.
    */
-  settle(seen: Iterable<string>): string | undefined {
-    if (this.left.size === 0) return undefined;
+  async settle(seen: Iterable<string>, { only, signal }: { only?: string[]; signal?: AbortSignal } = {}): Promise<string | undefined> {
     const there = new Set(seen);
-    const texts: string[] = [];
-    for (const { id, text, files } of this.going.filter((one) => this.left.has(one.id))) {
-      const arrived = files.some(({ server }) => server && there.has(server));
-      this.sent(id, arrived ? 'arrived' : 'back');
-      if (!arrived && text) texts.push(text);
+    const back: Going[] = [];
+    for (const one of this.going.filter(({ id }) => this.left.has(id) && (only?.includes(id) ?? true))) {
+      const { chat = '', task } = this;
+      const arrived =
+        one.files.some(({ server }) => server && there.has(server)) ||
+        (await arrivedAt(this.options.ask, { chat, watch: task !== undefined, when: one.when, files: one.files }));
+      if (signal?.aborted || this.over.signal.aborted) return undefined;
+      // Meanwhile it may have been sent again from its bubble.
+      if (!this.left.has(one.id)) continue;
+      if (arrived) this.sent(one.id, 'arrived');
+      else if (arrived === false) back.push(one);
     }
-    return texts.length ? texts.join('\n\n') : undefined;
+    // All at once: nothing is between the files and their words.
+    const still = back.filter(({ id }) => this.left.has(id));
+    for (const { id } of still) this.sent(id, 'back');
+    return still.flatMap(({ text }) => text || []).join('\n\n') || undefined;
   }
 
   // ------------------------------------------------------------------------------ the uploads
@@ -388,6 +420,7 @@ export class FileTray {
   }
 
   private save() {
+    if (this.over.signal.aborted) return;
     const { store, key } = this.options;
     if (this.files.length + this.going.length === 0) return store.remove(key);
     store.set(key, JSON.stringify({ files: this.files, going: this.going } satisfies Shelf));

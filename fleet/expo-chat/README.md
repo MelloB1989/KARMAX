@@ -52,6 +52,7 @@ The chat shows files and asks for them; it uploads nothing, fetches nothing and 
 - `composer.files` are small above the text, each with its `state` and `progress`. While one is not `ready`, send waits
   for it and then goes by itself; one that `failed` holds the message until `onFileRetry` or `onFileRemove`. `onSend`
   names the files that went along. Take them out of `composer.files` then; `ref.setDraft` puts back those still there.
+  A message that did not go at all is named with it, `setDraft(text, id)`: its bubble goes away.
 - `item.files` of a message: pictures (`type` begins with `image/`) are thumbnails, the others cards with name and size.
   The bubble has its height before a picture is there. `onPictures` asks for those that come into sight, once each, and
   `pictures` says where they are on the device; an empty string is one that could not be had.

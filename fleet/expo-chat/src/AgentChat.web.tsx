@@ -270,7 +270,10 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       append: (id, delta, anew) => rows.append(id, delta, anew),
       scrollToEnd: toEnd,
       focus: () => field.current?.focus(),
-      setDraft: (text) => field.current?.set(text),
+      setDraft: (text, notSent) => {
+        if (flight.current?.id === notSent) flight.current = undefined;
+        field.current?.set(text);
+      },
       openFile: ({ uri, name, file, type }) => {
         if (type && !type.startsWith('image/')) return void window.open(uri, '_blank', 'noopener');
         const from = file ? scroll.current?.querySelector(`[data-file="${CSS.escape(file)}"]`)?.getBoundingClientRect() : undefined;

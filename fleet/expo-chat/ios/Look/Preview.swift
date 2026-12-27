@@ -16,21 +16,40 @@ final class Preview: NSObject, QLPreviewControllerDataSource, QLPreviewControlle
 
   private let one: One
   private weak var from: UIView?
-  private let done: () -> Void
+  var done: () -> Void = {}
+  private weak var viewer: QLPreviewController?
+  private var waits = false
 
-  init(url: URL, title: String, from: UIView?, done: @escaping () -> Void) {
+  /// On the screen, or about to be. The phone does not always say that it is gone.
+  var isUp: Bool { waits || viewer?.presentingViewController != nil }
+
+  init(url: URL, title: String, from: UIView?) {
     one = One(url: url, title: title)
     self.from = from
-    self.done = done
   }
 
   func present(over root: UIViewController?) {
     var top = root
-    while let next = top?.presentedViewController { top = next }
+    while let next = top?.presentedViewController {
+      if next.isBeingDismissed {
+        // A sheet that is just closing: nothing can come before it is gone.
+        guard let closing = next.transitionCoordinator, !waits else { break }
+        waits = true
+        closing.animate(alongsideTransition: nil) { _ in
+          DispatchQueue.main.async {
+            self.present(over: root)
+            self.waits = false
+          }
+        }
+        return
+      }
+      top = next
+    }
+    guard let top else { return done() }
     let viewer = QLPreviewController()
     viewer.dataSource = self
     viewer.delegate = self
-    guard let top else { return done() }
+    self.viewer = viewer
     top.present(viewer, animated: true)
   }
 
