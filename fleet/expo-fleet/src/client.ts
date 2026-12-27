@@ -14,7 +14,7 @@ export class NoAnswer extends Error {
 }
 
 export type AskOptions = {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   etag?: string;
   timeoutMs?: number;
