@@ -1,0 +1,24 @@
+     → Redis
+     · Which toppings go on it? → extra
+     two lines
+     · How shall it look? → Boxes
+
+● done
+
+✻ Churned for 0s · done 7:47 AM
+
+❯ ASKME again
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Storage   Toppings   Look   Submit
+
+  │ Which of the several rather different ways of storing the sessions of the
+  │ shop should the service use from the next release on, given what we know?
+  ❯ 1. Keep the sessions in the database that is there already (Recommended)
+       Nothing new to run, but every request then costs a query, and the table
+       has to be cleaned up by a job of its own
+    2. Redis
+       Fast, one more thing to run
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

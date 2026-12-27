@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // The APIs a group can be given.
@@ -28,6 +30,10 @@ const (
 	TasksCancel = "tasks.cancel"
 	Projects    = "projects.view"
 	FilesGet    = "files.get"
+	DeskView    = "desk.view"
+	DeskSend    = "desk.send"
+	DeskAnswer  = "desk.answer"
+	FleetBoard  = "fleet.board"
 )
 
 // The limits an entry can set.
@@ -38,7 +44,7 @@ const (
 	Models   = "models"   // names or globs of models
 	ProjectN = "projects" // names or globs of projects
 	Files    = "files"    // names of file folders
-	Sessions = "sessions" // own | all
+	Sessions = "sessions" // own | all; of a desk.* entry, names or globs of desk sessions
 	Tasks    = "tasks"    // own | all
 	Open     = "open"     // how many at once, per login
 	Day      = "day"      // how many new ones in 24 hours, per login
@@ -63,6 +69,10 @@ type API struct {
 	// Limits an entry may set, and the ones of them it must.
 	Limits []string
 	Needs  []string
+	// Named: the entry is about the desk sessions it names, by sessions: (a
+	// list, never own or all) or, for projects' leads, by projects:; it must
+	// have one of its two.
+	Named bool
 	// Access: given with a group's access: list, with the group's own dirs,
 	// sessions, user and as_operator; every other API with allow:.
 	Access bool
@@ -72,6 +82,7 @@ const (
 	chats    = "/v1/chat/sessions"
 	chatOne  = chats + "/{id}"
 	chatMsgs = chatOne + "/messages"
+	chatAnsw = chatOne + "/answer"
 )
 
 // Table is every API a group can be given.
@@ -79,7 +90,7 @@ var Table = []API{
 	{Name: ChatView, Access: true, About: "list and read chat sessions on fleetd's host",
 		Routes: []string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs}},
 	{Name: ChatCreate, Access: true, About: "start a chat session on fleetd's host", Routes: []string{"POST " + chats}},
-	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: []string{"POST " + chatMsgs}},
+	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: []string{"POST " + chatMsgs, "POST " + chatAnsw}},
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
 		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "GET " + chatMsgs, "POST " + chatMsgs},
@@ -96,6 +107,14 @@ var Table = []API{
 	{Name: TasksCancel, About: "cancel one's own task", Routes: []string{"POST /v1/tasks/{id}/cancel"}},
 	{Name: Projects, About: "projects and their plans' progress, without briefs",
 		Routes: []string{"GET /v1/projects", "GET /v1/projects/{id}"}, Limits: []string{ProjectN}, Needs: []string{ProjectN}},
+	{Name: DeskView, Named: true, About: "list and read the named sessions of the desk, a project's lead among them",
+		Routes: []string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs}, Limits: []string{Sessions, ProjectN}},
+	{Name: DeskSend, Named: true, About: "write to the named sessions of the desk: a shell as the OS user each runs as",
+		Routes: []string{"POST " + chatMsgs}, Limits: []string{Sessions, ProjectN}},
+	{Name: DeskAnswer, Named: true, About: "answer the questions of the named sessions of the desk, in one's own words too",
+		Routes: []string{"POST " + chatAnsw}, Limits: []string{Sessions, ProjectN}},
+	{Name: FleetBoard, About: "the board: each agent, its state and the title, project and repo of its task, never a brief",
+		Routes: []string{"GET /v1/board"}, Limits: []string{Agents, ProjectN}},
 	{Name: FilesGet, About: "download from a folder of files:", Limits: []string{Files}, Needs: []string{Files}},
 }
 
@@ -213,7 +232,7 @@ type Rule struct {
 	Models   []string `yaml:"models,omitempty"`
 	Projects []string `yaml:"projects,omitempty"`
 	Files    []string `yaml:"files,omitempty"`
-	Sessions string   `yaml:"sessions,omitempty"`
+	Sessions Which    `yaml:"sessions,omitempty"`
 	Tasks    string   `yaml:"tasks,omitempty"`
 	Open     int      `yaml:"open,omitempty"`
 	Day      int      `yaml:"day,omitempty"`
@@ -221,6 +240,47 @@ type Rule struct {
 	Trusted  bool     `yaml:"trusted,omitempty"`
 
 	Line int `yaml:"-"` // in customize.yaml
+}
+
+// Which is a sessions: limit: the word own or all, or a list of names and
+// globs. It keeps a list as one string, a newline before each, so that a list
+// is never taken for the word, nor the word for a name.
+type Which string
+
+func (w *Which) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.SequenceNode {
+		return n.Decode((*string)(w))
+	}
+	var l []string
+	if err := n.Decode(&l); err != nil {
+		return err
+	}
+	*w = Listed(l...)
+	return nil
+}
+
+// Listed is a list of names and globs.
+func Listed(names ...string) (w Which) {
+	for _, n := range names {
+		w += Which("\n" + strings.ReplaceAll(n, "\n", " "))
+	}
+	return w
+}
+
+// List is the names and globs, nil when it is not a list.
+func (w Which) List() []string {
+	rest, ok := strings.CutPrefix(string(w), "\n")
+	if !ok {
+		return nil
+	}
+	return strings.Split(rest, "\n")
+}
+
+// Names says a desk.* entry names a session: by its name or, for the lead of
+// a project ("" is none), by the project's.
+func (r Rule) Names(session, project string) bool {
+	l := r.Sessions.List()
+	return l != nil && Has(l, session) || r.Projects != nil && Has(r.Projects, project)
 }
 
 // All says the entry covers everybody's, not only one's own.
@@ -264,6 +324,12 @@ func (r Rule) Limited() string {
 				out = append(out, l+": "+strings.Join(v, ", "))
 			}
 		case Sessions, Tasks:
+			if a.Named {
+				if v := r.Sessions.List(); l == Sessions && v != nil {
+					out = append(out, l+": "+strings.Join(v, ", "))
+				}
+				continue
+			}
 			v := "own"
 			if r.All() {
 				v = "all"
@@ -320,6 +386,9 @@ func (r Rule) Check(set []string) (errs []error) {
 			bad("%s does not understand %s: it takes %s", r.API, k, orNone(a.Limits))
 		}
 	}
+	if a.Named && !slices.Contains(set, Sessions) && !(slices.Contains(a.Limits, ProjectN) && slices.Contains(set, ProjectN)) {
+		bad("%s needs %s, a list of session names", r.API, Sessions)
+	}
 	for _, l := range a.Limits {
 		if !slices.Contains(set, l) {
 			if slices.Contains(a.Needs, l) {
@@ -329,7 +398,19 @@ func (r Rule) Check(set []string) (errs []error) {
 		}
 		switch l {
 		case Sessions, Tasks:
-			if v := r.Sessions + r.Tasks; v != "own" && v != "all" {
+			if a.Named {
+				v := r.Sessions.List()
+				if len(v) == 0 {
+					bad(`sessions: want a list of session names or patterns, like ["lead-*"]`)
+				}
+				for _, p := range v {
+					if _, err := path.Match(p, ""); err != nil || strings.TrimSpace(p) == "" {
+						bad("%s: %q is no name or pattern", l, p)
+					}
+				}
+				continue
+			}
+			if v := string(r.Sessions) + r.Tasks; v != "own" && v != "all" {
 				bad("%s %q: want own or all", l, v)
 			}
 		case Open:

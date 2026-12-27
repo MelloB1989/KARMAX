@@ -49,10 +49,13 @@ func chatAPI(r *http.Request) string {
 		return allow.AgentsChat
 	}
 	names := slices.DeleteFunc(allow.For(r.Pattern), func(n string) bool { return n == allow.AgentsChat })
-	if c := callerOf(r); r.PathValue("id") == "" && len(names) > 0 && c != nil && !slices.ContainsFunc(c.Groups, func(g Grant) bool {
-		return slices.ContainsFunc(g.Access, func(x custom.Access) bool { return string(x) == names[0] })
-	}) {
-		return allow.AgentsChat
+	if c := callerOf(r); r.PathValue("id") == "" && len(names) > 0 && c != nil {
+		names = slices.DeleteFunc(names, func(n string) bool {
+			return len(c.rules(n)) == 0 && !slices.ContainsFunc(c.Groups, func(g Grant) bool { return slices.Contains(g.Access, custom.Access(n)) })
+		})
+		if len(names) == 0 {
+			return allow.AgentsChat
+		}
 	}
 	return strings.Join(names, " or ")
 }
@@ -151,7 +154,7 @@ func (a agentChats) serve(w http.ResponseWriter, r *http.Request, _ chatRights) 
 						out.Sessions = append(out.Sessions, chatView(s))
 					}
 				}
-			} else if cr.admin || len(cr.groups) > 0 && cr.has("chat.view") {
+			} else if cr.admin || len(cr.groups) > 0 && cr.lists() {
 				return nil, true, err
 			}
 		}

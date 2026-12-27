@@ -79,6 +79,7 @@ func memberRoutes(ops Ops) map[string]memberHandler {
 		"POST /v1/tasks/{id}/cancel":   m.cancel,
 		"GET /v1/projects":             m.projects,
 		"GET /v1/projects/{id}":        m.project,
+		"GET " + fleetapi.PathBoard:    m.board,
 	}
 	extensionMembers(ops, out)
 	return out

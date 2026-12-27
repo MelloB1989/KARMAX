@@ -40,6 +40,10 @@ type ChatDesk interface {
 	Say(ctx context.Context, name, text string, may func() error) error
 	// TranscriptFrom is a piece of a Claude Code session's transcript, os.ErrNotExist when there is none yet.
 	TranscriptFrom(ctx context.Context, user, id string, from int64, limit int) ([]byte, error)
+	// Question is what a Claude Code session asked last and has no answer to, nil when there is nothing.
+	Question(ctx context.Context, user, id string) (*fleetapi.ChatQuestion, error)
+	// Answer types the answers to question id into its dialog, desk.ErrNotAsked when it is over; may is asked last.
+	Answer(ctx context.Context, name, id string, in []fleetapi.ChatAnswerPart, may func() error) error
 }
 
 // chatCommand is what every chat session runs. The two tools it may not use
@@ -111,9 +115,12 @@ func (c chatRights) refuse(a custom.Access) error {
 // makes the session's OS user run commands, so it also takes a group that
 // may act as that user.
 func (c chatRights) may(a custom.Access, s fleetapi.DeskSession) error {
-	if c.admin {
-		return nil
-	}
+	_, err := c.by(a, s)
+	return err
+}
+
+// chats is may for the rights to chat sessions, access: in customize.yaml.
+func (c chatRights) chats(a custom.Access, s fleetapi.DeskSession) error {
 	covered, given := false, false
 	for _, g := range c.groups {
 		if len(s.Groups) == 0 || !strings.EqualFold(s.Owner, c.login) && (g.Sessions != "all" || !slices.Contains(s.Groups, g.Name)) {
@@ -272,7 +279,7 @@ var errChatFailed = errors.New("fleetd could not do this; its log says why")
 
 // chatErr is err as the chat API answers it.
 func chatErr(r *http.Request, err error) error {
-	if errors.Is(err, desk.ErrNotTaking) {
+	if errors.Is(err, desk.ErrNotTaking) || errors.Is(err, desk.ErrNotAsked) {
 		err = conflict{err}
 	}
 	switch err = deskErr(err); err.(type) {
@@ -315,7 +322,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		return nil, notFound{errors.New("this fleet has no chat with agents")}
 	})
 	handle("GET "+fleetapi.PathChat, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
-		if !c.has(custom.ChatView) {
+		if !c.lists() {
 			return nil, c.refuse(custom.ChatView)
 		}
 		l, err := d.Changes(r.Context(), "", 0)
@@ -477,12 +484,13 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			}
 			return c.may(custom.ChatSend, s)
 		}
-		if err := d.Say(r.Context(), s.Name, in.Text, still); err != nil {
+		if err := d.Say(r.Context(), s.Name, c.signed(s, in.Text), still); err != nil {
 			return nil, err
 		}
 		chatLog("chat: %q sent a message to session %s", c.login, s.Name)
 		return map[string]bool{"ok": true}, nil
 	})
+	chatAnswerRoute(handle, d, &writes)
 	handle("DELETE "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatDelete)
 		if err != nil {
@@ -523,7 +531,11 @@ func chatFind(r *http.Request, d ChatDesk, c chatRights, a custom.Access) (fleet
 	}
 	for _, s := range l.Sessions {
 		if s.Name == id && isChat(s) {
-			return s, c.may(a, s)
+			api, err := c.by(a, s)
+			if err == nil {
+				usedAPI(r, api)
+			}
+			return s, err
 		}
 	}
 	return fleetapi.DeskSession{}, noChat(id)

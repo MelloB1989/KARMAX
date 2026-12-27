@@ -25,6 +25,8 @@ import (
 
 // chatFake is a desk with no tmux and no Claude Code behind it.
 type chatFake struct {
+	said      string                            // by Say, last
+	questions map[string]*fleetapi.ChatQuestion // by Claude Code session
 	DeskOps
 	mu         sync.Mutex
 	sessions   []fleetapi.DeskSession
@@ -76,7 +78,7 @@ func (f *chatFake) Say(_ context.Context, name, text string, may func() error) e
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, "say "+name)
+	f.calls, f.said = append(f.calls, "say "+name), text
 	return f.sayErr
 }
 
@@ -89,6 +91,31 @@ func (f *chatFake) TranscriptFrom(_ context.Context, _, id string, from int64, l
 	}
 	t = t[min(from, int64(len(t))):]
 	return []byte(t[:min(limit, len(t))]), nil
+}
+
+func (f *chatFake) lastSaid() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.said
+}
+
+func (f *chatFake) Question(_ context.Context, _, id string) (*fleetapi.ChatQuestion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.questions[id], nil
+}
+
+func (f *chatFake) Answer(_ context.Context, name, id string, _ []fleetapi.ChatAnswerPart, may func() error) error {
+	if err := may(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if q := f.questions["claude-"+name]; q == nil || q.ID != id {
+		return desk.ErrNotAsked
+	}
+	f.calls = append(f.calls, "answer "+name)
+	return nil
 }
 
 func (f *chatFake) did() []string {

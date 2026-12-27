@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,6 +43,10 @@ const startingFor = 2 * time.Minute
 // leaves are the words Claude Code takes, alone, as its /exit.
 var leaves = []string{"exit", "quit", "logout"}
 
+// signature is who writes, as the chat API puts it before a message: "[ram@example.com] ", nothing Claude Code reads
+// as more than words.
+var signature = regexp.MustCompile(`^\[[^\s\[\]]+\] `)
+
 // plainMessage is text as it may be pasted into Claude Code: no control
 // character (a key, an escape), and never first what it reads as more than
 // words: / a command, ! a shell line, # @ & and the like, or a bare "exit".
@@ -59,7 +64,7 @@ func plainMessage(text string) string {
 		return ""
 	}
 	first := []rune(text)[0]
-	if !unicode.IsLetter(first) && !unicode.IsDigit(first) || slices.Contains(leaves, strings.ToLower(text)) {
+	if !unicode.IsLetter(first) && !unicode.IsDigit(first) && !signature.MatchString(text) || slices.Contains(leaves, strings.ToLower(text)) {
 		text = "Message: " + text
 	}
 	return text + " "

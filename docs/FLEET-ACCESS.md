@@ -81,6 +81,10 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 | `tasks.follow` | `POST /v1/tasks/{id}/followup`, `/answer`, on one's own task, while `tasks.run` still gives its agent, repo and model | |
 | `tasks.cancel` | `POST /v1/tasks/{id}/cancel`, on one's own task | |
 | `projects.view` | `GET /v1/projects`, `/v1/projects/{id}`: plans and how far they are, without briefs and messages | **`projects`** |
+| `desk.view` | `GET /v1/chat/sessions`, one, and its messages: the named sessions of fleetd's desk, tool calls and their input included | **`sessions`** (names or patterns) or **`projects`** (their leads), or both |
+| `desk.send` | `POST /v1/chat/sessions/{id}/messages` to the named ones | the same |
+| `desk.answer` | `POST /v1/chat/sessions/{id}/answer`: answer what the named ones ask, in one's own words too | the same |
+| `fleet.board` | `GET /v1/board`: each agent, its state, and the title, project and repo of its task | `agents`, `projects` |
 | `files.get` | `GET` and `HEAD` of a folder of `files:` | **`files`** |
 
 Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with its line and limits.
@@ -97,6 +101,43 @@ Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with 
 
 A fork of KARMAX can add APIs of its own, for the routes of its extensions: [FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md).
 They are given, explained and logged like these.
+
+
+### The desk's own sessions
+
+`desk.*` opens sessions that nobody in the group started: a project's lead, or one the operator works in.
+
+> **`desk.send` is a shell as the OS user the session runs as**, which for a lead and for the operator's own sessions
+> is fleetd's: what is written there, Claude Code does, with all that user can read, write and reach. `desk.answer`
+> takes free text too, so give it to nobody you would not give `desk.send`.
+
+Everybody at the operators may chat with every lead, and the developers with none; they see the board:
+
+```yaml
+groups:
+  operators:
+    logins: [ram@example.com]
+    allow:
+      - {api: desk.view, sessions: ["lead-*"]}
+      - {api: desk.send, sessions: ["lead-*"]}
+      - {api: desk.answer, sessions: ["lead-*"]}
+      - {api: fleet.board}
+  developers:
+    domain: example.com
+    allow:
+      - {api: fleet.board, projects: [shop]}
+```
+
+`sessions` is a list of names, and `*` stands for any part of one; there is no `own` or `all` here. `["*"]` is every
+Claude Code session of the desk, other people's chat sessions too. `projects: [shop]` is that project's lead, whatever
+its session is called. Each right is given by itself: who has only `desk.send` cannot read. A session that no `desk.*`
+entry of the caller's names is not there for them (404), and one that is named, but not for this, refuses it (403). A
+message by way of `desk.send` reaches the session with its sender's login in front, `[ram@example.com] …`; an
+admin's does not. The log has the login, the API and the session of each.
+
+`fleet.board` has no briefs and no messages. A task's title is its plan's; a task outside a plan has none, so the board
+shows its id as words, which are the first four of its brief when fleetd made the id. With `projects`, an agent whose
+task is of another project, or of none, is shown with its state alone.
 
 ## Changing the file
 

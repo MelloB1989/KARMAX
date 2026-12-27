@@ -58,7 +58,7 @@ groups:
 |---|---|---|
 | admin device (`fleetctl access`) | everything, with every session, the desk's own too; any number of them | everything |
 | guest device | none of its own; its groups' | its lent agents, as before |
-| person in a group, device with no tag | the groups' | `GET /v1/whoami` only |
+| person in a group, device with no tag | the groups'; `desk.*` opens named sessions of the desk ([FLEET-ACCESS.md](FLEET-ACCESS.md#the-desks-own-sessions)) | `GET /v1/whoami` only |
 | anyone else, a tagged machine | none (403) | none |
 | any token, on loopback too | none (403) | as before |
 | fleetd's own machine, whoever owns it | none (403) | none over the tailnet (403), but `whoami`; loopback with the token as before |
@@ -103,7 +103,7 @@ curl $F/v1/chat/sessions
 #   "created":"2026-01-02T03:04:05Z","owner":"friend@example.com","model":"opus"}]}
 ```
 
-`status` is `starting`, `working`, `idle`, `asking` (a dialog waits for a person at its terminal) or `ended` (Claude Code
+`status` is `starting`, `working`, `idle`, `asking` (a dialog waits: a question, see **Answer**, or one for a person at its terminal) or `ended` (Claude Code
 is gone; delete it). The id stays the same over a restart of fleetd or of the machine.
 
 **Start.** Only `dir` is required; no `#` or control character may be in its path. With `text` the answer comes once the message is in, up to a minute; if it could
@@ -112,6 +112,22 @@ not be delivered the session still runs, and `warning` says why.
 ```sh
 curl -d '{"title":"Fix the build","dir":"/srv/projects/app","model":"opus","text":"Why does the build fail?"}' $F/v1/chat/sessions
 ```
+
+**Answer** what a session asks with Claude Code's AskUserQuestion. A question is
+`{"id":"…","questions":[{"header":"…","text":"…","multi":false,"options":[{"label":"…","about":"…"}]}]}`; the answer has
+one entry for each of its questions, in their order: the labels chosen, or `text` for one's own words (at most 2000
+bytes), and for a `multi` one both.
+
+```sh
+curl -d '{"question":"toolu_0123","answers":[{"choices":["Blue"]},{"choices":["Cheese","Basil"],"text":"and nuts"}]}' \
+  $F/v1/chat/sessions/lead-shop/answer
+```
+
+It takes `chat.send` for a chat session and `desk.answer` for a named one of the desk. fleetd presses the keys of that
+question's dialog, only while that very dialog is on the screen, and answers 200 once the session's transcript has the
+answer. 409: the question is not open any more, or its dialog is not on the screen as fleetd knows it (another dialog, a
+window too small for it, somebody at its keyboard). Other dialogs, a permission or a folder's trust, are never answered.
+Sessions started here ask in words and have no such dialog.
 
 **One session**
 
