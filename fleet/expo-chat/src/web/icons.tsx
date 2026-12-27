@@ -6,6 +6,13 @@ const stroke = {
   'aria-hidden': true,
 } as const;
 
+/** Something is broken: a sign, for whoever does not see the colour. */
+export const Alert = () => (
+  <svg width="14" height="14" viewBox="0 0 14 14" strokeWidth="1.75" {...stroke} style={{ color: 'var(--broken)', flex: 'none' }}>
+    <circle cx="7" cy="7" r="6" strokeWidth="1.5" />
+    <path d="M7 4v3.4M7 9.9v.1" />
+  </svg>
+);
 export const Up = () => (
   <svg width="18" height="18" viewBox="0 0 18 18" strokeWidth="2" {...stroke}>
     <path d="M9 15V3.5M4 8.2 9 3.2l5 5" />

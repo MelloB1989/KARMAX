@@ -14,3 +14,9 @@ android {
     versionName '0.1.0'
   }
 }
+
+dependencies {
+  implementation 'com.facebook.react:react-android'
+  implementation 'androidx.core:core:1.16.0'
+  implementation 'androidx.recyclerview:recyclerview:1.4.0'
+}

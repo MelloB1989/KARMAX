@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+// The made-up fleet server of the chat module.
+import { createFleet } from '../../../expo-chat/demo/server.mjs';
+import { ItemMaker, readable } from './items';
+import { ChatLine } from './line';
+import { chatOn, giveSubject, startChat } from './start';
+import type { Ask, ChatState, Entry } from './types';
+import { EventReader } from './sse';
+
+let fleet: ReturnType<typeof createFleet>;
+let base = '';
+before(async () => {
+  fleet = createFleet({ pace: 0.02 });
+  base = await fleet.listen();
+});
+after(() => fleet.close());
+
+const askAt = (at: string): Ask => (path, { method = 'GET', body, signal } = {}) =>
+  fetch(at + path, { method, signal, ...(body ? { body: JSON.stringify(body) } : {}) });
+
+const ask: Ask = (path, options) => askAt(base)(path, options);
+
+function open(session: string, ids = true, said?: Entry[], at = base) {
+  let state: ChatState | undefined;
+  const texts = new Map<string, string>();
+  const looks = new Set<() => void>();
+  const line = new ChatLine({
+    session,
+    ids,
+    said,
+    ask: at === base ? ask : askAt(at),
+    open: (path, options) => fetch(at + path, options),
+    onChange: (next) => {
+      state = next;
+      for (const look of looks) look();
+    },
+    onText: (id, text, anew) => texts.set(id, (anew ? '' : (texts.get(id) ?? '')) + text),
+  });
+  line.start();
+  const until = (what: string, is: (state: ChatState) => boolean) =>
+    new Promise<ChatState>((done, fail) => {
+      const timer = setTimeout(() => fail(new Error(`never: ${what}\n${JSON.stringify(state, null, 1)}`)), 15_000);
+      const look = () => {
+        if (!state || !is(state)) return;
+        clearTimeout(timer);
+        looks.delete(look);
+        done(state);
+      };
+      looks.add(look);
+      look();
+    });
+  return { line, texts, until };
+}
+
+const words = (entries: Entry[]) => entries.map(({ role, text }) => `${role}: ${text.slice(0, 24)}`);
+const settled = (n: number) => (s: ChatState) =>
+  s.status === 'idle' && s.entries.filter((e) => e.role === 'assistant' && e.done).length >= n;
+
+test('events are read from bytes that are cut anywhere', () => {
+  const bytes = new TextEncoder().encode(': hi\r\nevent: delta\r\ndata: {"text":"ü🌙"}\r\nid: 7\r\n\r\ndata: a\ndata: b\n\n');
+  for (const size of [1, 2, 3, 100]) {
+    const reader = new EventReader();
+    const out: unknown[] = [];
+    for (let i = 0; i < bytes.length; i += size) out.push(...reader.read(bytes.slice(i, i + size)));
+    assert.deepEqual(out, [
+      { event: 'delta', data: '{"text":"ü🌙"}', id: '7' },
+      { event: 'message', data: 'a\nb' },
+    ]);
+  }
+});
+
+test('one sends, tools run, text streams, and nothing is there twice', async () => {
+  const { line, texts, until } = open('agent-helper-01');
+  await until('what was before', (s) => s.loaded);
+  assert.deepEqual(await line.send('client-id-0001', 'Is it ready?'), { ok: true });
+  const state = await until('the answer', settled(2));
+  assert.deepEqual(state.entries.map(({ role }) => role), ['user', 'assistant', 'user', 'tool', 'tool', 'tool', 'assistant']);
+  assert.equal(state.entries[2]?.id, 'client-id-0001');
+  assert.equal(state.entries[2]?.sent, 'sent');
+  const answer = state.entries[6] as Entry;
+  assert.equal(texts.get(answer.id), answer.text, 'the streamed text is the whole text');
+  line.stop();
+});
+
+test('a lost answer to a message does not send it twice', async () => {
+  const session = fleet.sessions.get('agent-helper-01');
+  session.loses = true;
+  const count = session.messages.filter((m: Entry) => m.role === 'user').length;
+  const { line, until } = open('agent-helper-01');
+  await until('open', (s) => s.loaded);
+  assert.deepEqual(await line.send('client-id-0002', 'Once, please'), { ok: true });
+  await until('the answer', settled(3));
+  assert.equal(session.messages.filter((m: Entry) => m.role === 'user').length, count + 1);
+  assert.equal(line.state.entries.filter(({ text }) => text === 'Once, please').length, 1);
+  line.stop();
+});
+
+test('a cut line goes on where it was', async () => {
+  // Slow enough that the line is back before the answer is whole.
+  const slow = createFleet({ pace: 0.5 });
+  const at = await slow.listen();
+  const { line, texts, until } = open('agent-helper-01', true, undefined, at);
+  const before = (await until('open', (s) => s.loaded)).entries.length;
+  await line.send('client-id-0003', 'Now with a cut');
+  const state = await until('the answer', (s) => s.entries.length >= before + 2 && s.status === 'idle' && s.entries.every((e) => e.done));
+  assert.deepEqual(words(state.entries.slice(before)), ['user: Now with a cut', 'assistant: The import stops because']);
+  const last = state.entries.at(-1) as Entry;
+  assert.equal(texts.get(last.id), last.text, 'no word is missing, and none is there twice');
+  line.stop();
+  slow.close();
+});
+
+test('a message sent into a turn waits, and is with the agent once that is over', async () => {
+  const { line, until } = open('agent-helper-01');
+  await until('open', (s) => s.loaded);
+  void line.send('client-id-0020', 'First this');
+  await until('its turn', (s) => s.status === 'working');
+  void line.send('client-id-0021', 'And then that');
+  await until('it waits', (s) => s.entries.some(({ id, sent }) => id === 'client-id-0021' && sent === 'waiting'));
+  await until('it is there', (s) => s.entries.some(({ id, sent }) => id === 'client-id-0021' && sent === 'sent'));
+  const state = await until('the end', (s) => s.status === 'idle');
+  assert.equal(new Set(state.entries.map(({ id }) => id)).size, state.entries.length);
+  line.stop();
+});
+
+test('a question comes, is answered once, and is closed after that', async () => {
+  const { line, until } = open('lead-weather', false);
+  await until('open', (s) => s.loaded);
+  void line.send('client-id-0004', 'Which format do we take?');
+  const { question } = await until('the question', (s) => s.question !== undefined);
+  assert.equal(question?.questions[0]?.options.length, 2);
+  const id = question?.id ?? '';
+  assert.deepEqual(await line.answer(id, [{ choices: ['Day first'] }]), { ok: true });
+  assert.equal((await line.answer(id, [{ choices: ['Month first'] }]) as { why: string }).why, 'closed');
+  const state = await until('what follows', settled(2));
+  assert.equal(state.question, undefined);
+  assert.match(state.entries.at(-1)?.text ?? '', /Day first/);
+  line.stop();
+});
+
+test('an older server without a stream is read by the long poll', async () => {
+  const { line, until } = open('chat-old-server', false);
+  await until('open', (s) => s.loaded);
+  await line.send('client-id-0005', 'Is it ready?');
+  const state = await until('the answer', (s) => s.entries.filter((e) => e.role === 'assistant').length === 2);
+  assert.equal(state.entries.filter(({ text }) => text === 'Is it ready?').length, 1);
+  line.stop();
+});
+
+test('refusals say why, and keep what was written', async () => {
+  const ended = open('chat-ended', false);
+  await ended.until('open', (s) => s.loaded && s.status === 'ended');
+  assert.deepEqual(await ended.line.send('client-id-0006', 'Hello?'), { ok: false, why: 'closed', text: 'the session has ended' });
+  assert.equal(ended.line.state.entries.at(-1)?.sent, 'failed');
+  ended.line.stop();
+  const limit = open('chat-limit');
+  const refused = await limit.line.send('client-id-0007', 'One more');
+  assert.equal(!refused.ok && refused.why, 'limit');
+  limit.line.stop();
+  const gone = open('chat-nobody-knows');
+  await gone.until('gone', (s) => s.connection === 'gone');
+});
+
+test('one chat on a subject: a start finds it, and the first message is there once', async () => {
+  const about = { profile: 'helper', subject: 'plan:9' };
+  assert.equal(await chatOn(ask, 'plan:9'), undefined);
+  const first = await startChat(ask, { ...about, id: 'client-id-0010', text: 'Begin' });
+  assert.ok(first.ok);
+  const said: Entry = { id: 'client-id-0010', role: 'user', text: 'Begin', at: 1, done: true, sent: 'sending' };
+  const { line, until } = open(first.session.id, true, [said]);
+  const state = await until('the answer', settled(1));
+  assert.deepEqual(state.entries.filter(({ role }) => role === 'user').map(({ id, sent }) => [id, sent]), [['client-id-0010', 'sent']]);
+  line.stop();
+
+  const again = await startChat(ask, { ...about, id: 'client-id-0011', text: 'Go on' });
+  assert.ok(again.ok && again.session.existing);
+  assert.equal(again.session.id, first.session.id);
+  assert.equal((await chatOn(ask, 'plan:9'))?.id, first.session.id);
+  const more = open(first.session.id, true, [{ ...said, id: 'client-id-0011', text: 'Go on' }]);
+  const all = await more.until('the second answer', settled(2));
+  assert.deepEqual(all.entries.filter(({ role }) => role !== 'tool').map(({ role }) => role), ['user', 'assistant', 'user', 'assistant']);
+  more.line.stop();
+
+  const free = await startChat(ask, { profile: 'helper', id: 'client-id-0012', text: 'Something new' });
+  assert.ok(free.ok);
+  assert.equal((await giveSubject(ask, free.session.id, 'plan:9')).ok, false);
+  assert.ok((await giveSubject(ask, free.session.id, 'plan:10')).ok);
+});
+
+test('who may switch the model does, and the stream says so', async () => {
+  const { line, until } = open('lead-weather', false);
+  const { session } = await until('its settings', (s) => s.session?.settings?.may !== undefined);
+  const other = session?.settings?.may?.models.find(({ id }) => id !== session.settings?.model?.id);
+  assert.ok(other);
+  assert.deepEqual(await line.choose({ model: other.id, effort: 'low' }), { ok: true });
+  const state = await until('the change', (s) => s.session?.settings?.model?.id === other.id);
+  assert.equal(state.session?.settings?.effort, 'low');
+  line.stop();
+});
+
+test('entries become items: work folds, cards are read, broken ones stay text', () => {
+  const at = Date.UTC(2030, 0, 1);
+  const entry = (id: string, role: Entry['role'], text: string, more: Partial<Entry> = {}): Entry => ({ id, role, text, at, done: true, ...more });
+  const card = '```x-change\n{"title":"T"}\n```';
+  const maker = new ItemMaker({
+    step: (tool) => ({ label: tool }),
+    day: () => 'Today',
+    card: {
+      lang: 'x-change',
+      read: (json, id) => {
+        try {
+          return { kind: 'card', id, tone: 'change', title: JSON.parse(json).title, parts: [], actions: [] };
+        } catch {
+          return undefined;
+        }
+      },
+    },
+  });
+  const state: ChatState = {
+    connection: 'live', loaded: true, status: 'working',
+    entries: [
+      entry('1', 'user', 'Change it'),
+      entry('2', 'tool', '{}', { tool: 'Read' }),
+      entry('3', 'tool', '{}', { tool: 'Edit', at: at + 8000 }),
+      entry('4', 'assistant', `Like this:\n\n${card}\n\nShall I?`, { at: at + 12000 }),
+      entry('5', 'assistant', '```x-change\n{broken\n```'),
+      entry('6', 'tool', '{}', { tool: 'Bash', done: false }),
+    ],
+  };
+  const items = maker.of(state);
+  assert.deepEqual(items.map(({ kind }) => kind), ['day', 'mine', 'work', 'answer', 'card', 'answer', 'answer', 'work']);
+  assert.deepEqual(items[2], { kind: 'work', id: 'work-2', since: at, seconds: 12, steps: [{ id: '2', label: 'Read', state: 'done' }, { id: '3', label: 'Edit', state: 'done' }] });
+  assert.equal(items[3]?.id, '4');
+  assert.match((items[6] as { text: string }).text, /broken/);
+  assert.equal((items[7] as { seconds?: number }).seconds, undefined);
+  assert.ok(maker.of({ ...state }).every((item, n) => item === items[n]), 'nothing changed, so nothing is new');
+  assert.equal(readable('Like this:\n\n```x-ch', 'x-change'), 'Like this:\n\n');
+  assert.equal(readable('Like this:\n\n```x-change\n{"a', 'x-change'), 'Like this:\n');
+  assert.equal(readable('A `code` word', 'x-change'), 'A `code` word');
+});
