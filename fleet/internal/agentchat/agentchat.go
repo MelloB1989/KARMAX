@@ -87,6 +87,7 @@ type Chat struct {
 	Used     []string  `json:"used,omitempty"`    // the agents that may still have files of it
 	Ran      []int64   `json:"ran,omitempty"`     // when its answers of the last day were begun, in Unix seconds
 	Persona  string    `json:"persona,omitempty"` // persona.Sum of what its session was begun with
+	Told     string    `json:"told,omitempty"`    // Memory's Reach of whoever its session was told notes for
 	UID      int       `json:"uid,omitempty"`     // its user in the containers, when its number's was taken
 
 	// Of a chat of a profile that Keeps (pool.go).
@@ -129,9 +130,11 @@ type Turns struct {
 type Manager struct {
 	// Persona, when set, is how the assistant speaks, "" for none. It goes before a profile's brief.
 	Persona func() (string, error)
-	DB      *ledger.DB
-	Dir     string // where the briefs are: customize.yaml's folder
-	Config  func() custom.Config
+	// Memory, when set, is read for who writes (memory.go).
+	Memory Memory
+	DB     *ledger.DB
+	Dir    string // where the briefs are: customize.yaml's folder
+	Config func() custom.Config
 	// May says the chat's owner still has the right to it, asked before every turn.
 	May func(Chat) bool
 	// Turns is how many answers the chat's owner may have in a day: one of the counts must have room; none is no limit.
@@ -747,7 +750,7 @@ func (m *Manager) turnNow(c Chat, change func(*Chat) []ledger.ChatMessage) {
 func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	p, h := conf.Profiles[c.Profile], m.Host(c.Turn.Agent)
+	p, h := m.withRecall(conf.Profiles[c.Profile]), m.Host(c.Turn.Agent)
 	if h == nil {
 		return
 	}
@@ -757,9 +760,11 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 	}
 	brief, err := custom.ReadBrief(m.Dir, p.Brief)
 	brief = m.withPersona(&t, c, p, brief)
+	notes := m.withMemory(ctx, &t, c)
 	t.Files = filesSum(brief, p)
 	if err == nil {
 		err = m.prompt(&t, c)
+		t.Prompt += notes
 	}
 	if err == nil && c.Turn.Bring && t.Prev != "" {
 		err = m.bring(ctx, h, &t, c)
@@ -772,6 +777,7 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 			t.Prev = ""
 		}
 		if err = m.prompt(&t, c); err == nil {
+			t.Prompt += notes
 			err = m.prepare(ctx, h, t, p, brief)
 			if taken := (ErrTaken{}); errors.As(err, &taken) {
 				m.Log("chat %s: on %s %v: it takes the next", c.ID, c.Turn.Agent, taken)

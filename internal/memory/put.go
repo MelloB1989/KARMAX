@@ -209,3 +209,31 @@ func (s *Scopes) TakeBack(ctx context.Context, trail string) (n int, err error) 
 	}
 	return n, errors.Join(errs...)
 }
+
+// OrgSource is a place whose facts are a boundary's to share: a repo, or a
+// chat of several people, by its channel and its id.
+type OrgSource struct{ Boundary, Repo, Channel, Chat string }
+
+// SharedBy is the boundary whose place a fact came from, "" for none. A source
+// that is not known to be before several people is never one.
+func SharedBy(places []OrgSource, s Source) string {
+	if s.apart() {
+		return ""
+	}
+	for _, p := range places {
+		switch {
+		case p.Boundary == "" || s.Boundary != "" && s.Boundary != p.Boundary:
+		case p.Repo != "":
+			if s.Chat == "" && slices.ContainsFunc(s.Refs, func(ref string) bool {
+				_, at, ok := strings.Cut(ref, ":")
+				repo, _, _ := strings.Cut(at, "#")
+				return ok && strings.EqualFold(repo, p.Repo)
+			}) {
+				return p.Boundary
+			}
+		case p.Channel != "" && p.Chat != "" && strings.EqualFold(s.Channel, p.Channel) && s.Chat == p.Chat:
+			return p.Boundary
+		}
+	}
+	return ""
+}

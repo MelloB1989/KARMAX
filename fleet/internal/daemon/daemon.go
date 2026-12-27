@@ -32,6 +32,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 	"github.com/MelloB1989/karmax/fleet/internal/vault"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // Box is one worker's slot in its container, as fleetd uses it.
@@ -81,6 +82,7 @@ type Notifier interface {
 // Fleet is fleetd's state.
 type Fleet struct {
 	cfg    *config.Config
+	people func() map[string]who.Entry // SetPeople
 	db     *ledger.DB
 	box    func(name string) Box
 	push   Pusher
@@ -793,7 +795,7 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 			note = fmt.Sprintf(heldNote, r.At.UTC().Format("15:04 UTC"))
 		}
 		rctx, cancel := context.WithTimeout(ctx, f.holdAfter)
-		err := b.Relay(rctx, name, r.From, note+r.Text)
+		err := b.Relay(rctx, name, r.From, lined(r.Writer, note+r.Text))
 		cancel()
 		f.event(name, "fleet.resent", "", map[string]any{"relay": r.ID, "task": r.Task, "from": r.From, "delivered": err == nil, "held": r.Error == ledger.Held})
 		down := f.unable(name) != nil
@@ -1327,6 +1329,7 @@ func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now t
 			return err
 		}
 	}
+	text = words(from, text)
 	if _, ok := f.cfg.Worker(from); ok && kind == "" {
 		text = withSyncNotes(text, f.syncBack(ctx, from, f.reportTask(from, now), branchesIn(text, from)...)) // syncback.go: the agent's commits reach canonical first
 	}
@@ -1438,6 +1441,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 			return 0, fmt.Errorf("unknown sender: %w", err)
 		}
 	}
+	line := f.Writer(ctx, from, now)
 	// What an agent writes while it has a task is filed under that task (done
 	// does not clear it: a late report still belongs). Nobody else's does,
 	// and neither does a word to another agent that is not the assigner: that
@@ -1456,7 +1460,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	// A parked session starts no new turn: what comes for it waits for whoever resumes its plan task.
 	if p := f.parkedTask(to); p != "" && (task == "" || task == p) {
 		if pt, err := f.db.PlanTaskOf(p); err == nil && pt != nil {
-			return f.holdForTask(from, pt.Project, pt.ID, cmp.Or(kind, ledger.KindFYI), text, replyTo, now) // threads.go
+			return f.holdForTask(from, pt.Project, pt.ID, cmp.Or(kind, ledger.KindFYI), text, line, replyTo, now) // threads.go
 		}
 	}
 	// A person's or a session's inbox: stored, read with Inbox and Wait.
@@ -1464,7 +1468,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		if f.inbox(from) && ledger.IsPerson(from) && ledger.IsPerson(to) {
 			return 0, fmt.Errorf("%s does not message %s through the fleet: people read the ledger", from, to)
 		}
-		if err := f.db.AddRelay(ledger.Relay{From: from, To: to, Task: task, Text: text, Kind: kind, At: now, Delivered: true}); err != nil {
+		if err := f.db.AddRelay(ledger.Relay{From: from, To: to, Task: task, Text: text, Kind: kind, At: now, Delivered: true, Writer: line}); err != nil {
 			return 0, err
 		}
 		f.event(from, "fleet.report", "", map[string]any{"to": to, "size": len(text)})
@@ -1477,7 +1481,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	}
 	// On the ledger before it is sent: a fleetd that dies sending it leaves it
 	// there, and the next one sends it again (resend).
-	r, peer := f.threadMeta(ledger.Relay{From: from, To: to, Task: task, Text: text, Kind: kind, At: now, ReplyTo: replyTo}, now) // threads.go
+	r, peer := f.threadMeta(ledger.Relay{From: from, To: to, Task: task, Text: text, Kind: kind, At: now, ReplyTo: replyTo, Writer: line}, now) // threads.go
 	id, berr := f.db.BeginRelay(r)
 	if berr != nil {
 		f.Log("ledger: relay to %s: %v", to, berr)
@@ -1497,7 +1501,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		}
 		if err == nil {
 			rctx, cancel := context.WithTimeout(ctx, f.holdAfter)
-			err = f.relay(rctx, b, to, from, text, task)
+			err = f.relay(rctx, b, to, from, lined(line, text), task)
 			cancel()
 		}
 		if err != nil && !errors.Is(err, ErrRefused) && !errors.Is(err, errOvertaken) {
@@ -1514,7 +1518,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 			mu.Lock()
 			defer mu.Unlock()
 		}
-		err = f.relay(ctx, f.box(to), to, from, text, task)
+		err = f.relay(ctx, f.box(to), to, from, lined(line, text), task)
 	}
 	landed := err == nil
 	if landed {

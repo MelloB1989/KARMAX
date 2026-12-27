@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
@@ -712,6 +713,9 @@ func chatBy(p *who.Person) *fleetapi.ChatBy {
 // pastedTag is what Claude Code puts around a long paste: every long message is one here.
 var pastedTag = regexp.MustCompile(`</?pasted_content[^>]*>\n?`)
 
+// deskMemoryUse is a session's own search: what it looked for is not for whoever reads along.
+var deskMemoryUse = regexp.MustCompile(`fleetctl\s+memory\s`)
+
 // chatMessages is the messages of b's whole lines, b starting at byte from,
 // and how much of b they are.
 func chatMessages(b []byte, from int64) ([]fleetapi.ChatMessage, int) {
@@ -774,7 +778,11 @@ func chatMessages(b []byte, from int64) ([]fleetapi.ChatMessage, int) {
 				if len(in) > toolRunes {
 					in = append(in[:toolRunes], '…')
 				}
-				add(n, fleetapi.ChatMessage{Role: fleetapi.TurnTool, Tool: bl.Name, Text: string(in)})
+				text := string(in)
+				if deskMemoryUse.Match(bl.Input) {
+					text = agentchat.LookedInto
+				}
+				add(n, fleetapi.ChatMessage{Role: fleetapi.TurnTool, Tool: bl.Name, Text: text})
 			}
 		}
 	}

@@ -280,6 +280,12 @@ Why does the build fail?
   is told when it starts next.
 - Read back, a message has `"by": {"name": "Ada Example", "email": "ada@example.com"}` and its text without the line;
   `email` is absent when none is known, `by` when the message has no line (an old one, or one typed at the terminal).
+- What is typed or pasted at a session's own terminal (`fleetctl tui`, `attach`) cannot have a line before it: a
+  `UserPromptSubmit` hook gives the line of whoever sent the Enter as context beside the prompt. It reads a file and asks
+  nobody, so it does not wait when fleetd is away. A client of the host's own tmux is `people:`'s `host`. When nobody
+  typed in the last two seconds, as for a message of another session, the hook says nothing. It works in sessions that
+  run already, unless they are of another OS user: those have it from their next start, and it cannot tell who types at
+  the host itself.
 - An answer to a question in one's own words has the line before the words. A choice alone has none.
 
 ## Chat with a fleet agent

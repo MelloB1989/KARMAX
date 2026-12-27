@@ -261,7 +261,7 @@ func (r *reader) line(b []byte) {
 		for _, bl := range blocks {
 			switch was, known := r.open[cmp.Or(bl.Of, bl.ID)]; {
 			case bl.Type == "tool_use" && !known:
-				r.tool(fleetapi.ChatTool{ID: bl.ID, Tool: bl.Name, Text: ToolText(bl.Input), State: fleetapi.ToolRunning})
+				r.tool(fleetapi.ChatTool{ID: bl.ID, Tool: bl.Name, Text: toolSays(bl.Name, bl.Input), State: fleetapi.ToolRunning})
 			case bl.Type == "tool_result" && known && was.State == fleetapi.ToolRunning:
 				was.State = fleetapi.ToolDone
 				r.tool(was)

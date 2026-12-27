@@ -33,6 +33,7 @@ func TestEngineHoldsNoEventBack(t *testing.T) {
 		"plain":      {"messages": []any{ask}},
 		"tool round": {"messages": []any{ask, use("toolu_1", "a.md"), result("toolu_1"), use("toolu_2", "b.md"), result("toolu_2")}, "tools": tools, "thinking": map[string]any{"type": "adaptive"}},
 	} {
+		body["model"], body["max_tokens"], body["stream"] = "claude-test", 4096, true
 		for _, zip := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, gzip %v", name, zip), func(t *testing.T) {
 				t.Parallel()
@@ -66,7 +67,6 @@ func TestEngineHoldsNoEventBack(t *testing.T) {
 					_ = ok && event(`{"type":"message_stop"}`)
 				})
 				addr := startEngine(t, upstream)
-				body["model"], body["max_tokens"], body["stream"] = "claude-test", 4096, true
 				b, _ := json.Marshal(body)
 				req, _ := http.NewRequestWithContext(t.Context(), "POST", "http://"+addr+"/v1/messages?beta=true", strings.NewReader(string(b)))
 				for k, v := range claudeHeaders {

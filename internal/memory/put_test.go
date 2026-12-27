@@ -163,3 +163,24 @@ func TestPutWithGitLoom(t *testing.T) {
 		t.Errorf("after one was taken back: %v %v", one, two)
 	}
 }
+
+func TestWhichPlacesAreTheOrganisations(t *testing.T) {
+	places := []OrgSource{{Boundary: "acme", Repo: "acme/web"}, {Boundary: "acme", Channel: "slack", Chat: "C1"}, {Boundary: "acme", Channel: "slack"}}
+	for _, x := range []struct {
+		name, want string
+		s          Source
+	}{
+		{"the repo", "acme", Source{Channel: "github", Refs: []string{"pr:Acme/web#12"}}},
+		{"another repo", "", Source{Channel: "github", Refs: []string{"pr:acme/web2#12"}}},
+		{"the repo, named in a chat", "", Source{Channel: "slack", Chat: "C2", Group: true, Refs: []string{"pr:acme/web#12"}}},
+		{"the chat", "acme", Source{Channel: "slack", Chat: "C1", Group: true}},
+		{"the chat, not known to be of several", "", Source{Channel: "slack", Chat: "C1"}},
+		{"a direct chat of that name", "", Source{Channel: "slack", Chat: "C1", Group: true, Direct: true}},
+		{"of another boundary", "", Source{Channel: "slack", Chat: "C1", Group: true, Boundary: "other"}},
+		{"nowhere", "", Source{}},
+	} {
+		if got := SharedBy(places, x.s); got != x.want {
+			t.Errorf("%s: %q, want %q", x.name, got, x.want)
+		}
+	}
+}

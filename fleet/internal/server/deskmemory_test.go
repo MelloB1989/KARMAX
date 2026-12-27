@@ -54,7 +54,7 @@ func (r *memoryRig) hook(session, text string, search bool) string {
 	req.Header.Set(headSession, session)
 	req.Header.Set(desk.MemoryKeyHeader, desk.MemoryKey([]byte("test"), ""))
 	if search {
-		req.Header.Set(headSearch, "1")
+		req.Header.Set(headDo, doSearch)
 	}
 	w := httptest.NewRecorder()
 	r.serve(w, req)
@@ -193,5 +193,81 @@ func TestAHookNeedsItsUsersKey(t *testing.T) {
 		if r.serve(w, req); w.Code != 403 {
 			t.Errorf("key %q: %d %s", key, w.Code, w.Body)
 		}
+	}
+}
+
+func TestWhatIsTypedAtTheTerminal(t *testing.T) {
+	r := newMemoryRig(t)
+	ada, op := r.by("ada@example.com"), r.by("op@example.net")
+	sure := func(name, login string) {
+		t.Helper()
+		n := len(r.asked)
+		got := r.hook("team-1", "What is Kestrel?", false)
+		if login == "" && (len(r.asked) != n || strings.TrimSpace(got) != unsureWriter) || login != "" && (len(r.asked) != n+1 || r.last().Login != login) {
+			t.Errorf("%s: %q, asked %+v", name, got, r.asked[n:])
+		}
+	}
+	r.types(ada, "team-1", []byte("What is Kestrel?"))
+	sure("no Enter yet", "")
+	r.types(ada, "team-1", []byte("\r"))
+	sure("her own", "ada@example.com")
+	sure("one Enter is one message", "")
+	r.types(ada, "team-1", []byte("What is Kestrel?"))
+	r.types(op, "team-1", []byte("\r"))
+	sure("her words, his Enter", "")
+	r.types(context.Background(), "team-1", []byte("x"))
+	r.types(op, "team-1", []byte("\r"))
+	sure("with keys of nobody known", "")
+	r.types(op, "mine", []byte("x\r"))
+	sure("another session's Enter", "")
+	r.types(op, "team-1", []byte("x\r"))
+	r.in["team-1"].enter.at = time.Now().Add(-time.Minute)
+	sure("an old Enter", "")
+}
+
+func TestWhatAPersonSaysToKeep(t *testing.T) {
+	r := newMemoryRig(t)
+	var kept, proposed []string
+	r.Keep = func(_ context.Context, w outbound.MemoryAsker, text, where string) error {
+		kept = append(kept, w.Login+"|"+text+"|"+where)
+		return nil
+	}
+	r.Suggest = func(_ context.Context, from, text, _ string, _ time.Time) (string, error) {
+		proposed = append(proposed, from+"|"+text)
+		return "op", nil
+	}
+	do := func(what string) string {
+		req := httptest.NewRequest("POST", "/v1/desk/memory", strings.NewReader(`{"prompt":"I like tea."}`))
+		req.Header.Set(headSession, "team-1")
+		req.Header.Set(headDo, what)
+		req.Header.Set(desk.MemoryKeyHeader, desk.MemoryKey([]byte("test"), ""))
+		w := httptest.NewRecorder()
+		r.serve(w, req)
+		return w.Body.String()
+	}
+	do(doKeep)
+	do(doSuggest)
+	if len(kept)+len(proposed) != 0 {
+		t.Fatalf("kept for nobody: %q %q", kept, proposed)
+	}
+	r.writes(r.by("ada@example.com"), "team-1", "one")
+	r.hook("team-1", "one", false)
+	do(doKeep)
+	do(doSuggest)
+	if len(kept) != 1 || kept[0] != "ada@example.com|I like tea.|session team-1" || len(proposed) != 1 || proposed[0] != "ada@example.com, in session team-1|I like tea." {
+		t.Errorf("kept %q, proposed %q", kept, proposed)
+	}
+	r.m.write("groups: {}")
+	do(doKeep)
+	if len(kept) != 1 {
+		t.Errorf("kept after the right was lost: %q", kept)
+	}
+}
+
+func TestAPeoplesViewSaysOnlyThatMemoryWasLookedInto(t *testing.T) {
+	b := []byte(`{"type":"assistant","uuid":"u","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"fleetctl memory recall \\"ada's pay\\""}},{"type":"tool_use","id":"v","name":"Bash","input":{"command":"ls"}}]}}` + "\n")
+	ms, _ := chatMessages(b, 0)
+	if len(ms) != 2 || ms[0].Text != "Looked into memory" || !strings.Contains(ms[1].Text, "ls") {
+		t.Errorf("%+v", ms)
 	}
 }

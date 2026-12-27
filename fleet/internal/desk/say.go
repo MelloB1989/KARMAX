@@ -129,6 +129,7 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 	// From here to its Enter it is one act: half of one would go with the next person's message.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sayAct)
 	defer cancel()
+	m.saidBy(ctx, name, text)
 	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 	box, _, err := m.inputBox(ctx, name)
 	if err != nil {

@@ -87,3 +87,21 @@ func (k Karmax) RecallFor(ctx context.Context, query string, limit int, who Memo
 	}
 	return out, nil
 }
+
+// KeepFor files what a person said to keep in their own memory.
+func (k Karmax) KeepFor(ctx context.Context, who MemoryAsker, text, session string) error {
+	if strings.TrimSpace(who.Login) == "" {
+		return ErrNoAsker
+	}
+	var out struct {
+		Kept bool `json:"kept"`
+	}
+	in := map[string]any{"text": text, "session": session, "asker": map[string]string{"login": who.Login, "email": who.Email}}
+	if err := k.api(ctx, http.MethodPost, "/api/memory/keep-for", in, &out, 30*time.Second); err != nil {
+		return err
+	}
+	if !out.Kept {
+		return ErrOldKarmax
+	}
+	return nil
+}

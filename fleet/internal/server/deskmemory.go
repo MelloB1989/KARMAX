@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,13 +20,15 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // Memory in the sessions of the desk. Before a message is read, a hook of
 // Claude Code asks fleetd for what memory has on it. Who wrote it is never
 // taken from the text, where anybody could write a From: line: fleetd knows
 // what it typed into a session and for whom, and tells memory only for such a
-// message. What was typed at a terminal is nobody's for sure.
+// message, or for an Enter that came through fleetd just before. What is typed
+// at the host itself is nobody's for sure.
 
 const (
 	memoryFew    = 5                      // memories added to a message
@@ -33,6 +37,7 @@ const (
 	memoryWait   = 300 * time.Millisecond // how long a message waits for them
 	memorySearch = 10 * time.Second       // and a search
 	writtenFor   = time.Hour              // how long a message may wait for its turn
+	enterFor     = 2 * time.Second        // from an Enter to its hook
 	writtenMost  = 50                     // that wait in one session
 )
 
@@ -41,6 +46,10 @@ type DeskMemory struct {
 	Groups *Groups
 	// Ask is KARMAX's memory for one person.
 	Ask func(ctx context.Context, query string, limit int, who outbound.MemoryAsker) (outbound.PersonNotes, error)
+	// Keep files something in one person's own memory, and Suggest proposes it
+	// for everybody's.
+	Keep    func(ctx context.Context, who outbound.MemoryAsker, text, session string) error
+	Suggest func(ctx context.Context, from, text, why string, now time.Time) (string, error)
 	// Session is a session of the desk, as it is now.
 	Session func(ctx context.Context, name string) (fleetapi.DeskSession, bool)
 	// Secret makes the keys that the hooks show (desk.MemoryKey).
@@ -61,6 +70,8 @@ type deskWriter struct {
 
 type deskWriters struct {
 	waits []deskWriter // typed in, and not yet read by its Claude Code
+	keys  []string     // the logins that typed at its terminal since the last Enter, "" for one not known
+	enter *deskWriter  // whose Enter was the last, when all before it was theirs too
 	now   *deskWriter  // whose message is being answered; nil when that is not sure
 }
 
@@ -153,6 +164,29 @@ func (d *DeskMemory) answers(ctx context.Context, session string) {
 	d.of(session).now = w
 }
 
+// types notes what the caller of ctx types at the session's terminal. Words
+// that two people typed are nobody's.
+func (d *DeskMemory) types(ctx context.Context, session string, keys []byte) {
+	w, login := writerOf(ctx), ""
+	if w != nil {
+		login = w.login
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	s := d.of(session)
+	if !slices.Contains(s.keys, login) {
+		s.keys = append(s.keys, login)
+	}
+	if !bytes.ContainsAny(keys, "\r\n") && !bytes.Contains(keys, []byte("\x1b[13")) { // as desk.Typist knows an Enter
+		return
+	}
+	s.enter = nil
+	if w != nil && len(s.keys) == 1 {
+		w.at, s.enter = time.Now(), w
+	}
+	s.keys = nil
+}
+
 // reads is whose message a session reads now, nil when it is not sure.
 func (d *DeskMemory) reads(session, text string) *deskWriter {
 	sum := saidSum(text)
@@ -163,9 +197,13 @@ func (d *DeskMemory) reads(session, text string) *deskWriter {
 	for i, w := range s.waits {
 		if w.sum == sum && time.Since(w.at) < writtenFor {
 			s.waits, s.now = s.waits[i+1:], &w
-			break
+			return s.now
 		}
 	}
+	if s.enter != nil && time.Since(s.enter.at) < enterFor {
+		s.now = s.enter
+	}
+	s.enter = nil
 	return s.now
 }
 
@@ -185,21 +223,56 @@ func (d *DeskMemory) writer(session string) *deskWriter {
 
 var errNoReach = errors.New("this person's groups give no memory in this session")
 
-func (d *DeskMemory) recall(ctx context.Context, w *deskWriter, session, query string, asked bool) ([]outbound.PersonNote, error) {
+// who is the writer as they are now, and how far memory reaches for them.
+func (d *DeskMemory) who(ctx context.Context, w *deskWriter, session string) (c *Caller, is memoryReach, err error) {
 	if w == nil {
-		return nil, outbound.ErrNoAsker
+		return nil, is, outbound.ErrNoAsker
 	}
-	c, err := w.again()
+	c, err = w.again()
 	if err != nil || c == nil || !strings.EqualFold(c.Login, w.login) || c.Login == "" {
-		return nil, outbound.ErrNoAsker
+		return nil, is, outbound.ErrNoAsker
 	}
 	s, ok := d.Session(ctx, session)
 	if !ok {
-		return nil, outbound.ErrNoAsker
+		return nil, is, outbound.ErrNoAsker
 	}
-	is := d.Groups.DeskReach(c.Groups, c.Role == string(fleetapi.RoleAdmin) && !c.Own, s)
-	if is.Reach == "" {
-		return nil, errNoReach
+	if is = d.Groups.DeskReach(c.Groups, c.Role == string(fleetapi.RoleAdmin) && !c.Own, s); is.Reach == "" {
+		return nil, is, errNoReach
+	}
+	return c, is, nil
+}
+
+// files keeps a text for the writer alone, or proposes it for all.
+func (d *DeskMemory) files(ctx context.Context, session, do, text string) string {
+	c, _, err := d.who(ctx, d.writer(session), session)
+	if err != nil {
+		return "It was not kept: " + err.Error() + "."
+	}
+	return fileMemory(ctx, d.Keep, d.Suggest, c.Person, "session "+session, do == doSuggest, text)
+}
+
+type (
+	keepFunc    = func(ctx context.Context, who outbound.MemoryAsker, text, session string) error
+	suggestFunc = func(ctx context.Context, from, text, why string, now time.Time) (string, error)
+)
+
+func fileMemory(ctx context.Context, keep keepFunc, suggest suggestFunc, by who.Person, where string, all bool, text string) string {
+	if all {
+		if _, err := suggest(ctx, noteLine(by.Login+", in "+where, 300), text, "", time.Now()); err != nil {
+			return "It was not proposed: " + err.Error() + "."
+		}
+		return "Proposed for everybody's memory. It is not there before somebody has said yes."
+	}
+	if err := keep(ctx, outbound.MemoryAsker{Login: by.Login, Email: by.Email}, text, where); err != nil {
+		return "It was not kept: " + err.Error() + "."
+	}
+	return "Kept in the own memory of " + by.Login + "."
+}
+
+func (d *DeskMemory) recall(ctx context.Context, w *deskWriter, session, query string, asked bool) ([]outbound.PersonNote, error) {
+	c, is, err := d.who(ctx, w, session)
+	if err != nil {
+		return nil, err
 	}
 	wait, few := memoryWait, memoryFew
 	if asked {
@@ -254,7 +327,9 @@ func memoryNotes(notes []outbound.PersonNote, asked bool) string {
 const (
 	unsureWriter = "Memory was not read for this message: it is not sure who wrote it."
 	headSession  = "X-Fleet-Desk-Session"
-	headSearch   = "X-Fleet-Desk-Search"
+	headDo       = "X-Fleet-Desk-Do" // one of these; without it, it is the hook
+
+	doSearch, doKeep, doSuggest = "search", "keep", "suggest"
 )
 
 // serve is POST /v1/desk/memory: the hook's own JSON, or a search of the
@@ -277,7 +352,17 @@ func (d *DeskMemory) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	asked := r.Header.Get(headSearch) != ""
+	do := r.Header.Get(headDo)
+	switch do {
+	case "", doSearch:
+	case doKeep, doSuggest:
+		fmt.Fprintln(w, d.files(r.Context(), name, do, in.Prompt))
+		return
+	default:
+		http.Error(w, "no such thing to do", http.StatusBadRequest)
+		return
+	}
+	asked := do == doSearch
 	var by *deskWriter
 	if asked {
 		by = d.writer(name)

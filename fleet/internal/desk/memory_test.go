@@ -64,7 +64,7 @@ func TestTheMemoryHookAsksFleetd(t *testing.T) {
 	if (&Manager{Home: home}).memoryKey("") {
 		t.Error("a hook without fleetd's address")
 	}
-	if got := string(hookSettings("/x", "/y", true)); strings.Count(got, "/v1/desk/memory") != 1 || strings.Contains(got, MemoryKey([]byte("test"), "")) {
+	if got := string(hookSettings("/x", "/y", "", true)); strings.Count(got, "/v1/desk/memory") != 1 || strings.Contains(got, MemoryKey([]byte("test"), "")) {
 		t.Errorf("settings: %s", got)
 	}
 }

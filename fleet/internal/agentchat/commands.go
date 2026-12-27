@@ -106,7 +106,7 @@ func commandFiles(p custom.Profile) (list, brief string) {
 
 // serveCalls answers what a turn asks of its commands until the turn is over. It is safe to ask for again.
 func (m *Manager) serveCalls(ctx context.Context, c Chat) {
-	if len(m.Config().Profiles[c.Profile].Commands) == 0 {
+	if len(m.withRecall(m.Config().Profiles[c.Profile]).Commands) == 0 {
 		return
 	}
 	h, ok := m.Host(c.Turn.Agent).(PoolHost)
@@ -167,7 +167,7 @@ func (m *Manager) runs(c Chat) bool {
 
 // call runs one command and answers with what the model is told.
 func (m *Manager) call(ctx context.Context, h PoolHost, c Chat, call Call) string {
-	x, ok := m.Config().Profiles[c.Profile].Commands[call.Name]
+	x, ok := m.withRecall(m.Config().Profiles[c.Profile]).Commands[call.Name]
 	switch {
 	case call.lost:
 		return "No answer came: it may have run. Ask again if you still need it."
@@ -177,6 +177,12 @@ func (m *Manager) call(ctx context.Context, h PoolHost, c Chat, call Call) strin
 		return "Refused: the person has no right to this chat now."
 	case !ok:
 		return "Refused: there is no such command."
+	}
+	if len(x.Run) == 0 && call.Name == RecallTool {
+		return m.recall(ctx, c, call.Args)
+	}
+	if len(x.Run) == 0 && call.Name == RememberTool {
+		return m.remember(ctx, c, call.Args)
 	}
 	if err := x.Takes(call.Args); err != nil {
 		m.Log("chat %s: command %s refused: %v", c.ID, call.Name, err)

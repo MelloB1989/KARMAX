@@ -233,3 +233,21 @@ func TestSharedSectionsAreTheirOwn(t *testing.T) {
 		}
 	}
 }
+
+func TestAPersonKeepsSomething(t *testing.T) {
+	p, ctx := somePeople(t), context.Background()
+	if err := p.KeepFor(ctx, PersonAsker{Login: "ADA@example.com"}, "Osprey is what ADA likes.", "team-1"); err != nil {
+		t.Fatal(err)
+	}
+	for who, want := range map[string]string{"ada@example.com": "ADA", "bob@example.com": ""} {
+		if got, _ := p.told("Osprey", PersonAsker{Login: who, Reach: ReachOrganisation}); got != want {
+			t.Errorf("%s: %q", who, got)
+		}
+	}
+	if got, _ := p.told("Osprey", PersonAsker{Login: "op@example.com", Reach: ReachAll}); got != "" {
+		t.Errorf("an operator: %q", got)
+	}
+	if err := p.KeepFor(ctx, PersonAsker{Login: "eve@example.org", Email: "ada@example.com"}, "Osprey.", "x"); !errors.Is(err, ErrNotKept) {
+		t.Errorf("somebody unknown: %v", err)
+	}
+}

@@ -98,7 +98,7 @@ func TestAnAnswerReachesTheBlockedAskAsItsOutputAndNotAsAMessage(t *testing.T) {
 		t.Fatalf("answer = %v, %v", blocked, err)
 	}
 	r := within(t, done)
-	if r.err != nil || r.rep.Answer != "origin/main" || r.rep.TimedOut {
+	if r.err != nil || r.rep.Answer != "From: the operator <no email known> (operator, fleetctl)\norigin/main" || r.rep.TimedOut {
 		t.Fatalf("ask = %+v, %v", r.rep, r.err)
 	}
 	if calls := boxes["agent-01"].snapshotCalls(); len(calls) != 1 { // the brief, and nothing after
@@ -155,7 +155,7 @@ func TestAFollowupOnATaskWithAPendingQuestionAnswersIt(t *testing.T) {
 	if err := f.Followup(ctx, "T1", "operator", "the first", t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if r := within(t, done); r.rep.Answer != "the first" {
+	if r := within(t, done); r.rep.Answer != "From: the operator <no email known> (operator, fleetctl)\nthe first" {
 		t.Fatalf("ask = %+v", r.rep)
 	}
 	if len(boxes["agent-01"].snapshotCalls()) != 1 {
@@ -193,7 +193,7 @@ func TestAQuestionToTheOrchestratorIsRelayedWithHowToAnswerIt(t *testing.T) {
 	if _, err := f.Answer(ctx, "T1", "karmax", "merge", t0); err != nil {
 		t.Fatal(err)
 	}
-	if r := within(t, done); r.rep.Answer != "merge" {
+	if r := within(t, done); r.rep.Answer != "From: session karmax\nmerge" {
 		t.Fatalf("ask = %+v", r.rep)
 	}
 }
@@ -261,7 +261,7 @@ func TestTheOrchestratorsAnswerStopsTheEscalation(t *testing.T) {
 	if _, err := f.Answer(ctx, "T1", "karmax", "this one", t0.Add(window)); err != nil {
 		t.Fatal(err)
 	}
-	if r := within(t, done); r.rep.Answer != "this one" {
+	if r := within(t, done); r.rep.Answer != "From: session karmax\nthis one" {
 		t.Fatalf("ask = %+v", r.rep)
 	}
 	f.escalate(ctx, t0.Add(3*window))

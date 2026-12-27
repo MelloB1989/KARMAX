@@ -85,3 +85,44 @@ func (s *Server) handleRecallFor(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"asker_applied": true, "memories": out, "own": got.Own, "why": got.Why, "degraded": got.Degraded})
 }
+
+// handleKeepFor files what a person said to keep in their own memory.
+func (s *Server) handleKeepFor(w http.ResponseWriter, r *http.Request) {
+	if scopeFromContext(r.Context()) != scopeFull {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "only the operator's own token may keep something for somebody"})
+		return
+	}
+	var in struct {
+		Text    string `json:"text"`
+		Session string `json:"session"`
+		Asker   struct {
+			Login string `json:"login"`
+			Email string `json:"email"`
+		} `json:"asker"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	ag := s.defaultAgent()
+	if ag == nil || s.mem == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "memory is not configured"})
+		return
+	}
+	scopes := memory.NewScopes(s.mem, s.store, ag.Def().ID, s.defaultNamespace(), s.log)
+	err := scopes.UseShared(s.cfg.Memory.Shared)
+	if err == nil {
+		err = scopes.KeepFor(r.Context(), memory.PersonAsker{Login: in.Asker.Login, Email: in.Asker.Email}, in.Text, in.Session)
+	}
+	switch {
+	case errors.Is(err, memory.ErrBadAsker):
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "asker.login and text are required"})
+	case errors.Is(err, memory.ErrNotKept):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+	case err != nil:
+		s.log.Warn("api: could not keep something for a person", zap.Error(err))
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "it was not kept"})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"kept": true})
+	}
+}

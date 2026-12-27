@@ -6,6 +6,7 @@ package fleetd
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -45,6 +46,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 func defaultConfig() string {
@@ -298,6 +300,7 @@ func run(cfgPath string, once bool) error {
 		dk.RelayAs = func(ctx context.Context, user, to, from, text string) error {
 			return (&agent.Agent{Name: "desk", C: target.Container{}, User: user}).Relay(ctx, to, from, text)
 		}
+		dk.AtHost = f.AtHost
 		ops = server.WithDesk(f, dk)
 		f.SetLeadDesk(dk) // project leads run on the desk
 	}
@@ -324,6 +327,12 @@ func run(cfgPath string, once bool) error {
 		ops = server.WithFiles(ops, server.HostFiles(fm), lan)
 	}
 	var groups *server.Groups
+	f.SetPeople(func() map[string]who.Entry {
+		if groups == nil {
+			return nil
+		}
+		return groups.Config().People
+	})
 	if cfg.Tailnet != nil {
 		fits := daemon.AgentsOf(cfg)
 		groups = &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
@@ -346,14 +355,19 @@ func run(cfgPath string, once bool) error {
 					}()
 				}
 			}}
-		chats := &agentchat.Manager{Persona: cfg.Persona.Read, Dir: filepath.Dir(cfgPath), Config: groups.Config, MaySet: groups.ChatMaySet, Turns: groups.ChatTurns, Wake: groups.ChatWake, May: func(c agentchat.Chat) bool {
-			return groups.MayChat(c, func(device string) bool {
+		ownAdmin := func(c agentchat.Chat) func(device string) bool {
+			return func(device string) bool {
 				l, err := f.AccessList()
 				return err == nil && slices.ContainsFunc(l.Devices, func(d fleetapi.Device) bool {
 					return d.StableID == device && d.Role == fleetapi.RoleAdmin && strings.EqualFold(d.Login, c.Owner)
 				})
-			})
-		}}
+			}
+		}
+		chats := &agentchat.Manager{Persona: cfg.Persona.Read, Dir: filepath.Dir(cfgPath), Config: groups.Config, MaySet: groups.ChatMaySet, Turns: groups.ChatTurns, Wake: groups.ChatWake,
+			May: func(c agentchat.Chat) bool { return groups.MayChat(c, ownAdmin(c)) }}
+		if cfg.Karmax.APIURL != "" {
+			chats.Memory = server.ChatMemory{Groups: groups, Ask: karmax.RecallFor, KeepOwn: karmax.KeepFor, Suggest: f.Suggest, Admin: func(c agentchat.Chat) bool { return ownAdmin(c)(c.Device) }}
+		}
 		if err := f.SetAgentChats(chats, func(n string) agentchat.Host {
 			a, ok := cfg.Agents[n]
 			if !ok {
@@ -370,7 +384,7 @@ func run(cfgPath string, once bool) error {
 				return err
 			}
 			dk.MemoryURL, dk.MemorySecret = "http://"+cfg.Listen, secret
-			ops = server.WithDeskMemory(ops, &server.DeskMemory{Groups: groups, Ask: karmax.RecallFor, Secret: secret, Log: log.Printf,
+			ops = server.WithDeskMemory(ops, &server.DeskMemory{Groups: groups, Ask: karmax.RecallFor, Keep: karmax.KeepFor, Suggest: f.Suggest, Secret: secret, Log: log.Printf,
 				Session: func(ctx context.Context, name string) (fleetapi.DeskSession, bool) {
 					l, err := dk.List(ctx, 0)
 					i := slices.IndexFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == name })

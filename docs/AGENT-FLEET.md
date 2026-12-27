@@ -486,6 +486,26 @@ Plus the archives (transcripts and manifests) and fleetd's own log in journald.
 - `cost.total_cost_usd` is a list-price estimate. On subscriptions nothing is billed per token; it's
   kept to compare tasks and agents, labelled as such.
 
+### Who writes
+
+Whatever comes to an agent or the orchestrator begins with who wrote it (`internal/who`), after the relay's own first
+line: a brief, a follow-up, an answer, a cancel's reason, a `tell`. So does `fleetctl desk tell`.
+
+```
+From: Ada Example <ada@example.com> (operator, fleetctl)
+From: session review, for Ada Example <ada@example.com>
+From: session agent-03, for Ada Example <ada@example.com>
+```
+
+- A person is who Tailscale says asked, whatever `--from` says. A request with fleetd's own token is
+  `the operator`, or `host` of `customize.yaml`'s `people:`.
+- A session has "for" where fleetd knows whose it is: the person who asked on the tailnet, or for an agent the person
+  who gave its task. The words of fleetd itself (`[fleetd] …`) have no line.
+- The ledger keeps the text as it was sent and the line beside it, so a held message still names its writer, and
+  `fleetctl` and the console show the text without it. A line of the text that could pass for one is quoted with `> `.
+- What the line looks like, what it means to a session and `people:` are in
+  [FLEET-CHAT-API.md](FLEET-CHAT-API.md#who-writes).
+
 ### Who sees it
 
 | reader | how |
@@ -554,6 +574,37 @@ The orchestrator keeps the operator's long-term memory in a gitloom namespace. f
   anyone fleetd cannot place, sees none of them, and a `tools/call` of one is refused with JSON-RPC
   error -32602 before fleetd is asked. fleetd still decides each call; this only keeps a session from
   being offered tools it would be refused. A whoami that fails is asked again on the next request.
+
+## Memory in people's sessions
+
+Desk and lead sessions, and chats with agents, are told what KARMAX's memory has on a message. It is read for the person who
+wrote that message, by the right `memory.recall` ([FLEET-ACCESS.md](FLEET-ACCESS.md)), and asked of KARMAX
+(`karmax.api_url`), not of gitloom. The fleet's workers are not part of it.
+
+- **Who asks** is what fleetd knows: the caller whose message it typed in, or whose Enter came through it. A `From:` line in a text
+  proves nothing. When it is not sure, no memory is read and the session is told so. That is so for two people's words in one message, for
+  words typed on fleetd's host itself, and while somebody else's message waits.
+- **What they are told**: `own` is their member namespace in KARMAX, `organisation` that and their company's shared section, `all` that and the
+  operator's memory. The directory must map their login (`karmax directory map tailnet <login> <member>`), and their person needs the company.
+  Where others may read the session, `all` is cut to `organisation`, and what is theirs alone is only told when it is searched for.
+- **Beside a message** stand at most 5 notes of 1,500 characters, within 300 ms. In a session: `fleetctl memory recall`, `memory keep` (the
+  writer's own memory) and `memory suggest` (for all, after a yes). In a chat: the tools `recall` and `remember`.
+- **The app** shows only "Looked into memory".
+- **An older KARMAX** gives no memories, and the log says why.
+
+A session that runs as fleetd's own user can read that user's files, its tokens too. Give people sessions of another OS user if they must not have
+the operator's memory.
+
+In karmax.yaml:
+
+    memory:
+      shared: {acme: acme-shared}            # what each boundary shares: a namespace of its own
+      sources: [{boundary: acme, repo: acme/web}, {boundary: acme, channel: slack, chat: C0123}]   # their facts may be shared; never a direct chat
+
+    karmax memory open propose --boundary acme --dry-run          # how many calls of the model it would take
+    karmax memory open propose --boundary acme --out list.json    # sorts the notes, opens nothing
+    karmax memory open --boundary acme --list list.json           # after you have read and cut the list
+    karmax memory close --boundary acme --list list.json          # all of it back; or close <id>...
 
 ## From anyone's machine — the tailnet
 

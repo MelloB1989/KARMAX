@@ -44,16 +44,19 @@ t="$d/.$s.$$"
 if [ "$1" = notification ]; then
 	{ printf '%s %s\n' "$1" "$(date +%s)"; cat; } >"$t" 2>/dev/null
 else
-	cat >/dev/null
+	p=$(cat)
 	printf '%s %s\n' "$1" "$(date +%s)" >"$t" 2>/dev/null
 fi
 mv -f "$t" "$d/$s" 2>/dev/null
+[ "$1" = prompt ] || exit 0
+w="$d/.who/$s"; h="$d/.who/.host"
+` + whoTyped + `who_typed
 exit 0
 `
 
 // hookSettings is HookSettings for the note script and the continue script at their paths; without a note script (a
 // session of another OS user, who cannot write the desk's notes) it has only the hooks that keep a session going.
-func hookSettings(script, cont string, memory bool) []byte {
+func hookSettings(script, cont, typed string, memory bool) []byte {
 	cmd := func(ev string) []map[string]any {
 		return []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": shq(script) + " " + ev, "timeout": 10}}}}
 	}
@@ -68,6 +71,8 @@ func hookSettings(script, cont string, memory bool) []byte {
 	if script != "" {
 		hooks["Notification"], hooks["Stop"], hooks["UserPromptSubmit"] = cmd("notification"), cmd("stop"), cmd("prompt")
 		hooks["PreToolUse"] = tool
+	} else if typed != "" {
+		hooks["UserPromptSubmit"] = []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": shq(typed), "timeout": 1}}}}
 	}
 	if memory { // an entry of its own: Claude Code runs each, and adds what it prints
 		had, _ := hooks["UserPromptSubmit"].([]map[string]any)
@@ -105,9 +110,13 @@ func (m *Manager) userHooks(user string) string {
 		return ""
 	}
 	cont, err := m.runAs(context.Background(), user, bytes.NewReader(claudehooks.Continue), putHookScript, "desk-continue.sh")
+	var typed []byte
+	if err == nil {
+		typed, err = m.runAs(context.Background(), user, strings.NewReader(whoScript), putHookScript, "desk-who.sh")
+	}
 	if err == nil {
 		var file []byte
-		if file, err = m.runAs(context.Background(), user, bytes.NewReader(hookSettings("", string(cont), m.memoryKey(user))), putHookScript, hookSettingsFile); err == nil {
+		if file, err = m.runAs(context.Background(), user, bytes.NewReader(hookSettings("", string(cont), string(typed), m.memoryKey(user))), putHookScript, hookSettingsFile); err == nil {
 			return string(file)
 		}
 	}
@@ -141,7 +150,7 @@ func (m *Manager) hooks() bool {
 		return true
 	}
 	return ok(m.HookScript, []byte(hookScript), 0o700) && ok(m.continueScript(), claudehooks.Continue, 0o700) &&
-		ok(m.HookSettings, hookSettings(m.HookScript, m.continueScript(), m.memoryKey("")), 0o600)
+		ok(m.HookSettings, hookSettings(m.HookScript, m.continueScript(), "", m.memoryKey("")), 0o600)
 }
 
 func (m *Manager) notesDir() string {
@@ -280,6 +289,7 @@ func oneLine(s string) string {
 
 // forgetNote removes a session's note: the session ended.
 func (m *Manager) forgetNote(name string) {
+	m.forgetWho(name)
 	os.Remove(filepath.Join(m.notesDir(), name))
 	m.notes.mu.Lock()
 	delete(m.notes.m, name)

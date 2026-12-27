@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -260,4 +261,34 @@ func (s *Scopes) RecallFor(ctx context.Context, q Query, who PersonAsker) (Perso
 		out.Results = out.Results[:q.TopK]
 	}
 	return out, nil
+}
+
+// ErrNotKept is a person who has no memory of their own to keep something in.
+var ErrNotKept = errors.New("memory: it was not kept")
+
+// KeepFor files what a person said to keep, in their own memory. session is
+// where they said it.
+func (s *Scopes) KeepFor(ctx context.Context, who PersonAsker, text, session string) error {
+	if strings.TrimSpace(who.Login) == "" || strings.TrimSpace(text) == "" {
+		return ErrBadAsker
+	}
+	member, why, err := s.member(who)
+	if err != nil {
+		return fmt.Errorf("memory: look up who asks: %w", err)
+	}
+	if why != "" {
+		return fmt.Errorf("%w: %s", ErrNotKept, why)
+	}
+	if p, _, err := s.store.PersonByMember(member); err != nil {
+		return fmt.Errorf("memory: look up who asks: %w", err)
+	} else if p.Gone(time.Now()) {
+		return fmt.Errorf("%w: they have left", ErrNotKept)
+	}
+	src := Source{Channel: FleetChannel, Conversation: FleetChannel + ":" + session, Person: member, At: time.Now()}
+	_, err = s.Put(ctx, MemoryEntry{Role: "system", Content: text, Category: "context", Source: src}, For{Members: []string{member}},
+		Trail{ID: "keep-" + uuid.NewString(), By: "person:" + strings.ToLower(strings.TrimSpace(who.Login))})
+	if errors.Is(err, ErrNoPlace) {
+		return fmt.Errorf("%w: %w", ErrNotKept, err)
+	}
+	return err
 }

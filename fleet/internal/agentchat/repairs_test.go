@@ -51,10 +51,15 @@ func TestAContainerThatIsOpenTakesNoChat(t *testing.T) {
 	if err := h.Start(t.Context(), x); !errors.Is(err, ErrUnready) {
 		t.Errorf("another user's folder: %v", err)
 	}
+	if s, err := h.Look(t.Context(), x.Chat, x.ID); err != nil || s.State != "none" {
+		t.Errorf("a refused turn began: %+v %v", s, err)
+	}
 	x.UID--
 	if err := h.Start(t.Context(), x); err != nil {
-		t.Error(err)
+		t.Fatal(err)
 	}
+	// The turn goes on by itself and writes into the folder, which goes with the test.
+	until(t, "the end", func() bool { s, _ := h.Look(t.Context(), x.Chat, x.ID); return s.State == "done" })
 }
 
 type openHost struct{ *poolHost }

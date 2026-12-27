@@ -7,6 +7,9 @@ that, has what the groups of `customize.yaml` give. The file lies beside `fleet.
 What a group can be given is one table in the code (`fleet/internal/allow`). A route that is not in it is closed to
 groups, and a test over all of fleetd's routes fails for a new one that nobody decided about.
 
+A login that is no email, or has no name at Tailscale, gets both under `people:`, which gives no right:
+[Who writes](FLEET-CHAT-API.md#who-writes).
+
 ## A full example
 
 ```yaml

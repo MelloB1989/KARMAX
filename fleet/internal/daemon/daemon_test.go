@@ -465,7 +465,7 @@ func TestTellRelaysInTheReceiversContainer(t *testing.T) {
 	if err := f.Tell(context.Background(), "agent-03", "agent-05", "please rebase", t0); err != nil {
 		t.Fatal(err)
 	}
-	if got := boxes["agent-05"].calls; len(got) != 1 || got[0] != "relay agent-03→agent-05: please rebase" {
+	if got := boxes["agent-05"].calls; len(got) != 1 || got[0] != "relay agent-03→agent-05: From: session agent-03\nplease rebase" {
 		t.Fatalf("relay calls = %q", got)
 	}
 	if err := f.Tell(context.Background(), "agent-05", "karmax", "done with T1", t0); err != nil {
@@ -642,7 +642,7 @@ func TestAssignWithBriefRecordsAssignerAndDeliversTheBrief(t *testing.T) {
 	if err != nil || task.Assigner != "operator" || task.Agent != "agent-05" {
 		t.Fatalf("task = %+v, %v", task, err)
 	}
-	if want := "relay operator→agent-05: build the thing"; !slices.Contains(boxes["agent-05"].calls, want) {
+	if want := "relay operator→agent-05: From: the operator <no email known> (operator, fleetctl)\nbuild the thing"; !slices.Contains(boxes["agent-05"].calls, want) {
 		t.Fatalf("calls = %v, want %q", boxes["agent-05"].calls, want)
 	}
 }

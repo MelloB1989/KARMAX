@@ -575,4 +575,15 @@ type MemoryConfig struct {
 	// Shared is the namespace of what each boundary shares with all its
 	// people, by the boundary's name. Nothing gets there unasked.
 	Shared map[string]string `yaml:"shared"`
+	// Sources are places whose facts are a boundary's to share.
+	Sources []MemorySource `yaml:"sources"`
+}
+
+// MemorySource is one repo, or one chat of several people. A direct chat is
+// never one, whatever is named here.
+type MemorySource struct {
+	Boundary string `yaml:"boundary"`
+	Repo     string `yaml:"repo"` // owner/name
+	Channel  string `yaml:"channel"`
+	Chat     string `yaml:"chat"`
 }

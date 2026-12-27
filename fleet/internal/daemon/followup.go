@@ -39,11 +39,11 @@ func (f *Fleet) Followup(ctx context.Context, task, from, text string, now time.
 	if err != nil {
 		return err
 	}
-	if f.answerBlocked(task, from, t.Agent, text, now) {
+	if f.answerBlocked(ctx, task, from, t.Agent, text, now) {
 		return nil
 	}
 	f.modelWhenIdle(ctx, t.Agent)
-	return f.send(ctx, from, t.Agent, fmt.Sprintf("Task %s follow-up from %s. %s", task, from, text), task, now)
+	return f.send(ctx, from, t.Agent, fmt.Sprintf("Task %s follow-up from %s. %s", task, from, words(from, text)), task, now)
 }
 
 // Cancel stops an agent's work on a task: it presses Escape in the agent's
@@ -56,7 +56,7 @@ func (f *Fleet) Cancel(ctx context.Context, task, from, reason string, now time.
 		return err
 	}
 	notice := fmt.Sprintf("Task %s was cancelled by %s: stop work on it now, leave the branch as it is, and report nothing further.", task, from)
-	if reason = strings.TrimSpace(reason); reason != "" {
+	if reason = words(from, strings.TrimSpace(reason)); reason != "" {
 		notice += " " + reason
 	}
 	var errs []error
