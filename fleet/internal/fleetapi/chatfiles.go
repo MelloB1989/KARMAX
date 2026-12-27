@@ -65,6 +65,7 @@ type AttachInfo struct {
 	Chat   string    `json:"chat"`
 	Owner  string    `json:"owner"`
 	Time   time.Time `json:"time"`
+	Sent   bool      `json:"sent"` // its message went, or is going in right now
 }
 
 // AttachGet is a file and how to fetch it.

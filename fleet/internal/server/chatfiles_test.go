@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -526,4 +527,34 @@ func TestMessagesGoInAsTheyCame(t *testing.T) {
 	}
 	first()
 	<-in
+}
+
+// Who does not know whether a message arrived asks its file.
+func TestAFileSaysWhetherItWasSent(t *testing.T) {
+	c := newChatRig(t)
+	r := c.files(t)
+	id := r.attach(outIP, "chat-out", "the notes")
+	want := func(sent bool) {
+		t.Helper()
+		is := fmt.Sprintf(`"sent":%v`, sent)
+		for _, path := range []string{"/v1/files/" + id, "/v1/files?chat=chat-out"} {
+			if b := r.code(200, outIP, "GET", path, ""); !strings.Contains(b, is) {
+				t.Errorf("GET %s: want %s in %s", path, is, b)
+			}
+		}
+	}
+	fails := func(err error) {
+		c.f.mu.Lock()
+		defer c.f.mu.Unlock()
+		c.f.sayErr = err
+	}
+	want(false)
+	fails(errors.New("no such pane"))
+	if rec := r.do(outIP, "POST", chats+"/chat-out/messages", send("look", id)); rec.Code == 200 {
+		t.Error("it went")
+	}
+	want(false)
+	fails(nil)
+	r.code(200, outIP, "POST", chats+"/chat-out/messages", send("look", id))
+	want(true)
 }
