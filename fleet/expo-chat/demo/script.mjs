@@ -45,10 +45,10 @@ const talk = [
 ];
 
 export const sessions = [
-  { id: 'agent-helper-01', kind: 'agent', profile: 'helper', title: 'The import', messages: talk.filter(({ role }) => role !== 'tool'), can: ['send', 'end'] },
+  { id: 'agent-helper-01', kind: 'agent', profile: 'helper', subject: 'plan:import', title: 'The import', messages: talk.filter(({ role }) => role !== 'tool'), can: ['send', 'end'] },
   { id: 'lead-weather', kind: 'lead', project: 'weather', title: 'weather', status: 'idle', messages: talk },
   { id: 'lead-garden', kind: 'lead', project: 'garden', title: 'garden', messages: [{ role: 'assistant', text: 'The beds are planned. I wait for the order of the seeds.' }] },
   { id: 'chat-old-server', kind: 'chat', title: 'A server without a stream', old: true, messages: talk },
   { id: 'chat-ended', kind: 'chat', title: 'Ended yesterday', status: 'ended', messages: talk },
-  { id: 'chat-limit', kind: 'agent', profile: 'helper', title: 'No answers left today', refuse: { status: 429, error: 'No more answers today. The next is possible in 3 hours.' }, messages: [] },
+  { id: 'chat-limit', kind: 'agent', profile: 'helper', subject: 'plan:limit', title: 'No answers left today', refuse: { status: 429, error: 'No more answers today. The next is possible in 3 hours.' }, messages: [] },
 ];
