@@ -60,6 +60,12 @@ function stageOf({ moon: { stages } }: Colors, progress: number): MoonStage {
   };
 }
 
+/** What is broken has a broken ring: two gaps of 50°, at the upper right and the lower left. */
+const cracks = (r: number) => {
+  const degree = (2 * Math.PI * r) / 360;
+  return { strokeDasharray: `${130 * degree} ${50 * degree}`, strokeDashoffset: -160 * degree };
+};
+
 const rimOf = (color: Colors, tone: Tone) =>
   tone === 'plain' ? undefined : tone === 'broken' ? color.broken : color.waiting;
 
@@ -137,8 +143,8 @@ export const Moon = memo(function Moon({
             />
           ))
         : null}
-      {rim && !soft ? (
-        <circle cx={r} cy={r} r={r - 0.75} fill="none" stroke={rim} strokeWidth={1.5} />
+      {rim && (!soft || tone === 'broken') ? (
+        <circle cx={r} cy={r} r={r - 0.75} fill="none" stroke={rim} strokeWidth={1.5} {...(tone === 'broken' ? cracks(r - 0.75) : {})} />
       ) : null}
     </svg>
   );

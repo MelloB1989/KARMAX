@@ -79,6 +79,14 @@ on anything but the figure and, in an empty chat, the aurora behind it. `done` (
 
 **Under the header** (`insets.top`) and above the composer the text fades out.
 
+### Colours
+
+`themes` has four sets, each light and dark: `rose` (the default), `dusk`, `ember`, `aurora`.
+`themes.dusk.theme` goes into the `theme` property as it is, with whatever else is one's
+own. `name` and three `swatches` are for a list to choose from. They are plain data in
+`@karmax/expo-chat/build/themes`. When the set changes while the chat is there, the host
+makes the crossing; the view only takes the new colours, without moving anything.
+
 ### Movement
 
 Everything springs with damping 0.82 and has settled when its time is over (web:
@@ -118,6 +126,7 @@ A photograph of the moon in calm, not an icon of it. `r` is its radius; colours 
 | Terminator | that shape 8 times (20 times from 56 pt), the phase shifted from +0.05 to −0.05, with opacities whose sum is a smoothstep. Near new and full the shift shrinks to nothing |
 | Relief | from 56 pt only: three ellipses of `relief`, 9 % in the middle, 5.5 % at 0.55, nothing at the edge. Centre and radii in r: (−0.34, −0.30, 0.52, 0.44), (0.28, −0.12, 0.42, 0.50), (−0.10, 0.46, 0.50, 0.26) |
 | Colour | `shine`, `limb` and the glow (`halo`) come from `moon.stages` by `progress`, not by the phase it turns through; between two stages they mix in sRGB |
+| Broken | a sign goes with the colour: at every size a ring of 1.5 pt in `broken` with two gaps of 50°, centred at −45° and 135°, instead of a rim. A failed message or card has a circled `!` before its words |
 | Tone | the light stays white. The last 12 % of the limb and the glow take `waiting` or `broken` |
 | Below 28 pt, at rest | two clean shapes, no falloff; a tone is a ring of 1.5 pt |
 | Glow | out to 2 r: 26 % at the disc, 10 % at 1.2 r, 2.5 % at 1.6 r, 0 at 2 r, times its brightness |
