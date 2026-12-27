@@ -177,7 +177,7 @@ export type Presence = {
   figure: 'moon' | 'orb';
   /** The phase it rests at, 0..1. */
   progress: number;
-  /** Beside the figure, while it is not idle: "Thinking". Nothing = no words. */
+  /** Beside the figure, while it is not idle: "Thinks". Also between two tools, and gone with the first words. */
   label?: string;
 };
 

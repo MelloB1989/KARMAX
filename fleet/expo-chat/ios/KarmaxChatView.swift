@@ -269,6 +269,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     if changed.contains(where: { if case .mine(_, _, .failed) = $0.1.content { return true } else { return false } }) { eager = false }
     if !order.isEmpty { opened = true }
     placeFigure()
+    // What stands beside the figure depends on the last row as well.
+    showPresence()
     if style.reduceMotion { _ = follow(0) }
     older.isHidden = !hasOlder
     if askedAt != list.rows.first?.item.id { older.stopAnimating() }
@@ -537,11 +539,16 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     wrote = writes
     pane.writing = writes
     // The server may be done before the last words are out.
-    if now.state == .idle { now.state = eager ? .thinking : writes ? .writing : .idle }
+    if writes, now.state == .idle || now.state == .thinking { now.state = .writing }
+    if now.state == .idle, eager { now.state = .thinking }
     moon.apply(now, style: style)
     rest(now.state == .idle && !isEmpty)
-    let beside = (list.rows.last as? WorkRow)?.runs ?? false
-    let text = isEmpty || beside || state.state == .idle ? nil : state.label
+    let work = (list.rows.last as? WorkRow).flatMap { $0.runs ? $0 : nil }
+    let thinks = state.state == .thinking
+    let said = (state.label ?? "").isEmpty ? nil : state.label
+    work?.think(thinks && !writes ? said : nil)
+    // With the first words it thinks no more.
+    let text = isEmpty || work != nil || state.state == .idle || (thinks && writes) ? nil : said
     let shown = !(text ?? "").isEmpty
     if shown, label.text != text {
       if label.alpha > 0.5 {

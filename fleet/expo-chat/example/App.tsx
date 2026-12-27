@@ -201,7 +201,7 @@ export default function App() {
         ref={chat}
         items={items}
         theme={theme}
-        presence={{ state, figure: 'moon', progress: 0.62, ...(state === 'thinking' ? { label: 'Thinking' } : {}) }}
+        presence={{ state, figure: 'moon', progress: 0.62, ...(state === 'thinking' ? { label: 'Thinks' } : {}) }}
         greeting="What about the import?"
         starters={[
           { text: 'Why does it wait?' },

@@ -258,7 +258,8 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
   if (working) ran.current = working.id;
   const empty = drawn.length === 0;
   // The words may all be here and not yet be on the page: until then it writes.
-  const seen = writing && presence.state === 'idle' ? { ...presence, state: 'writing' as const } : presence;
+  const seen = writing && (presence.state === 'idle' || presence.state === 'thinking')
+    ? { ...presence, state: 'writing' as const, label: undefined } : presence;
   useLayoutEffect(() => {
     if (empty) largeAt.current = large.current?.getBoundingClientRect();
   });
@@ -318,7 +319,7 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
                   <div ref={end} className="kc-end" data-off={resting || undefined}>
                     <LivingMoon px={26} presence={seen} color={color} beat={live.beat} from={largeAt.current}
                       step={working ? `${working.id} ${working.steps.length}` : undefined} />
-                    <Now item={working} label={seen.state === 'idle' ? undefined : seen.label} />
+                    <Now item={working} label={seen.state === 'idle' ? undefined : seen.label} thinks={seen.state === 'thinking'} />
                   </div>
                 </>
               )}
