@@ -27,6 +27,9 @@ final class QuestionRow: BoxRow {
   private var optionViews: [(question: Int, option: Int, view: OptionView)] = []
   private var sent = false
   private var fresh = false
+  /// The lines that hold an answer, and their views.
+  private var answerLines: [Int: Int] = [:]
+  private var answers: [(question: Int, canvas: TextCanvas)] = []
 
   private var parts: (questions: [Question], answered: [Answer]?, state: Item.QuestionState?) {
     guard case .question(let questions, let answered, let state) = item.content else { return ([], nil, nil) }
@@ -56,11 +59,59 @@ final class QuestionRow: BoxRow {
     }.joined(separator: "\n\n")
   }
 
+  override var changeTime: TimeInterval { folded ? 0.38 : 0.42 }
+
+  override func arrive() {
+    guard !folded else { return super.arrive() }
+    rise()
+    for (index, entry) in optionViews.enumerated() {
+      let view = entry.view
+      view.alpha = 0
+      if !style.reduceMotion { view.transform = CGAffineTransform(translationX: 0, y: 14) }
+      Motion.spring(style, 0.34, delay: 0.12 + 0.04 * Double(index)) {
+        view.alpha = 1
+        view.transform = .identity
+      }
+    }
+  }
+
+  /// Where the words of each answer stand before the card folds; nil where
+  /// there is more than one place.
+  private func places() -> [CGPoint?] {
+    parts.questions.indices.map { question in
+      if chosen[question].count == 1, own[question].isEmpty {
+        return optionViews.first { $0.question == question && $0.option == chosen[question].first }.map { entry in
+          CGPoint(x: entry.view.frame.minX + entry.view.words.x, y: entry.view.frame.minY + entry.view.words.y)
+        }
+      }
+      guard chosen[question].isEmpty, let frame = fields.first(where: { $0.question == question })?.frame else { return nil }
+      return CGPoint(x: frame.minX + 14, y: frame.minY + style.space(10))
+    }
+  }
+
+  /// The chosen words go from there to their line.
+  private func travel(from places: [CGPoint?]) {
+    guard !style.reduceMotion, let ground, let content else { return }
+    for (index, canvas) in answers {
+      guard index < places.count, let from = places[index] else { continue }
+      let to = canvas.frame.origin
+      // Above what fades in, so that they never fade themselves.
+      ground.addSubview(canvas)
+      canvas.transform = CGAffineTransform(translationX: from.x - to.x, y: from.y - to.y)
+      Motion.spring(style, 0.42) { canvas.transform = .identity } done: { [weak content, weak canvas] _ in
+        if let content, let canvas, canvas.superview != nil { content.addSubview(canvas) }
+      }
+    }
+  }
+
   override func changed(from old: Item) {
+    let places = view == nil ? [] : self.places()
+    let wasOpen = !optionViews.isEmpty || !fields.isEmpty
     prepare()
     if parts.state != .busy, parts.answered == nil { sent = false }
     if case .question(_, let before, _) = old.content { fresh = before == nil && parts.answered != nil }
     refresh(animated: true)
+    if fresh, wasOpen { travel(from: places) }
     fresh = false
   }
 
@@ -87,6 +138,7 @@ final class QuestionRow: BoxRow {
     fields = []
     checks = []
     button = nil
+    answerLines = [:]
     var y = pad
     func add(_ text: String, _ role: Style.Role, _ colour: UIColor, x: CGFloat = 0, gap: CGFloat = 0) {
       guard !text.isEmpty else { return }
@@ -102,6 +154,7 @@ final class QuestionRow: BoxRow {
         if side > 0 { checks.append(CGRect(x: pad, y: y, width: side - 6, height: style.line(.body))) }
         add(question.text, .small, style.palette.muted, x: side)
         if let answers = parts.answered, index < answers.count {
+          answerLines[lines.count] = index
           add(answers[index].words.joined(separator: ", "), .medium, style.palette.text, x: side)
         } else {
           add(Reader.string(words["closed"]), .small, style.palette.muted)
@@ -138,19 +191,23 @@ final class QuestionRow: BoxRow {
   }
 
   override func build(on content: UIView) {
-    for line in lines {
+    answers = []
+    for (index, line) in lines.enumerated() {
       let canvas = line.box.put(in: content, x: line.at.x, y: line.at.y)
+      if let question = answerLines[index] { answers.append((question, canvas)) }
       canvas.isAccessibilityElement = true
       canvas.accessibilityLabel = line.box.layout.text.string
     }
     for frame in checks {
-      let sign = UIImageView(frame: frame)
-      sign.contentMode = .left
-      sign.tintColor = fresh ? style.palette.done : style.palette.muted
-      if fresh { UIView.animate(withDuration: 0.7, delay: 0.9, options: [.allowUserInteraction]) { sign.tintColor = self.style.palette.muted } }
-      sign.image = UIImage(
-        systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: style.font(.small).pointSize, weight: .semibold))
-      content.addSubview(sign)
+      let side = style.space(14)
+      let tick = Tick(side: side, colour: style.palette.muted)
+      tick.center = CGPoint(x: frame.minX + side / 2, y: frame.midY)
+      if fresh {
+        tick.turn(style.palette.done, after: 0, 0.01)
+        tick.turn(style.palette.muted, after: 0.9, 0.7)
+        tick.draw(after: 0.2)
+      }
+      content.addSubview(tick)
     }
     optionViews = []
     for choice in choices {
@@ -291,6 +348,11 @@ private final class OptionView: PressControl {
   private var plain: [TextCanvas] = []
   private var lit: [TextCanvas] = []
   private var on = false
+  /// The light that fills it, and what keeps it within the corners.
+  private let pool = UIView()
+  private let drop = UIView()
+  /// Where its label begins.
+  private(set) var words = CGPoint.zero
 
   private static func texts(_ option: Question.Option, width: CGFloat, style: Style, lit: Bool) -> [TextBox] {
     let room = width - 14 * 2 - 20 - 14
@@ -311,9 +373,18 @@ private final class OptionView: PressControl {
     pressScale = 0.985
     layer.cornerRadius = max(style.radius.card - 8, 0)
     layer.cornerCurve = .continuous
+    pool.frame = bounds
+    pool.isUserInteractionEnabled = false
+    pool.layer.cornerRadius = layer.cornerRadius
+    pool.layer.cornerCurve = .continuous
+    pool.clipsToBounds = true
+    drop.backgroundColor = style.palette.added
+    pool.addSubview(drop)
+    addSubview(pool)
     for isLit in [false, true] {
       let boxes = OptionView.texts(option, width: frame.width, style: style, lit: isLit)
       var y = ((frame.height - boxes.reduce(0) { $0 + $1.size.height }) / 2).rounded()
+      words = CGPoint(x: 14 + 20 + 14, y: y)
       for box in boxes {
         let canvas = box.put(in: self, x: 14 + 20 + 14, y: y)
         if isLit { lit.append(canvas) } else { plain.append(canvas) }
@@ -340,8 +411,9 @@ private final class OptionView: PressControl {
     accessibilityTraits = new ? [.button, .selected] : .button
     if animated, new == on { return }
     on = new
+    if new { fill(animated: animated) }
     let change = {
-      self.backgroundColor = new ? self.style.palette.added : self.style.palette.added.withAlphaComponent(0)
+      self.pool.alpha = new ? 1 : 0
       self.mark.backgroundColor = new ? self.style.palette.accent : .clear
       self.mark.layer.borderWidth = new ? 0 : 1.5
       self.plain.forEach { $0.alpha = new ? 0 : 1 }
@@ -351,5 +423,17 @@ private final class OptionView: PressControl {
     guard animated else { change(); return spring() }
     UIView.animate(withDuration: 0.18, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: change)
     if style.reduceMotion { spring() } else { Motion.spring(style, 0.3, damping: 0.62, spring) }
+  }
+
+  /// From the finger outwards; without one, from the middle.
+  private func fill(animated: Bool) {
+    let at = touched ?? CGPoint(x: bounds.midX, y: bounds.midY)
+    let radius = hypot(max(at.x, bounds.width - at.x), max(at.y, bounds.height - at.y)) + 2
+    drop.transform = .identity
+    drop.frame = CGRect(x: at.x - radius, y: at.y - radius, width: radius * 2, height: radius * 2)
+    drop.layer.cornerRadius = radius
+    guard animated, !style.reduceMotion else { return }
+    drop.transform = CGAffineTransform(scaleX: 0.02, y: 0.02)
+    Motion.spring(style, 0.48) { self.drop.transform = .identity }
   }
 }

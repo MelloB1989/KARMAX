@@ -283,9 +283,12 @@ final class CopyButton: PressControl {
   private let label = UILabel()
   private let words: JSON
   private var back: DispatchWorkItem?
+  private let style: Style
+  private var tick: Tick?
 
   init(style: Style, words: JSON) {
     self.words = words
+    self.style = style
     super.init(frame: .zero)
     label.font = style.font(.small)
     label.textColor = style.palette.muted
@@ -298,10 +301,8 @@ final class CopyButton: PressControl {
 
   required init?(coder: NSCoder) { nil }
 
-  /// Wide enough for both words, so that nothing moves.
   override func sizeThatFits(_ size: CGSize) -> CGSize {
-    let widths = ["copy", "copied"].map { (Reader.string(words[$0]) as NSString).size(withAttributes: [.font: label.font as Any]).width }
-    return CGSize(width: max(ceil(widths.max() ?? 0) + 24, 44), height: 44)
+    CGSize(width: max(ceil(label.intrinsicContentSize.width) + 24, 44), height: 44)
   }
 
   override func layoutSubviews() {
@@ -309,18 +310,28 @@ final class CopyButton: PressControl {
     label.frame = CGRect(x: 0, y: 0, width: bounds.width - 12, height: bounds.height)
   }
 
-  private func say(_ word: String) {
-    UIView.transition(with: label, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) {
-      self.label.text = Reader.string(self.words[word])
-    }
-  }
-
   private func copyNow() {
     UIPasteboard.general.string = text
-    say("copied")
     UIAccessibility.post(notification: .announcement, argument: Reader.string(words["copied"]))
+    if tick == nil {
+      let side = style.space(16)
+      let made = Tick(side: side, colour: style.palette.done)
+      made.center = CGPoint(x: label.frame.maxX - side / 2, y: bounds.midY)
+      addSubview(made)
+      tick = made
+      let line = style.line(.small)
+      Roll.out(label, height: line, style) {}
+      Roll.in(made, height: line, style)
+      made.draw(after: 0.08)
+    }
     back?.cancel()
-    let work = DispatchWorkItem { [weak self] in self?.say("copy") }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, let old = self.tick else { return }
+      self.tick = nil
+      let line = self.style.line(.small)
+      Roll.out(old, height: line, self.style) { old.removeFromSuperview() }
+      Roll.in(self.label, height: line, self.style)
+    }
     back = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
   }

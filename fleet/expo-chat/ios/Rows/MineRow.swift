@@ -109,6 +109,8 @@ final class MineRow: Row {
   /// The bubble within the row.
   var bubbleFrame: CGRect { bubble }
 
+  func shine() { bubbleView?.shine(style) }
+
   /// A second one, for the flight: its words begin in the colour of the field.
   func makeBubble() -> (view: BubbleView, before: TextCanvas) {
     let pad = MineRow.pad(style)
@@ -172,6 +174,28 @@ final class Ground: UIView {
 
 @MainActor
 final class BubbleView: UIView {
+  /// It was sent: a light from the upper left comes and goes, once.
+  func shine(_ style: Style) {
+    guard !style.reduceMotion, style.aurora.count >= 3 else { return }
+    let t = style.aurora[2]
+    let colour = UIColor(red: CGFloat(t.r), green: CGFloat(t.g), blue: CGFloat(t.b), alpha: 1)
+    let light = CAGradientLayer()
+    light.type = .radial
+    light.frame = ground.bounds
+    light.startPoint = .zero
+    light.endPoint = CGPoint(x: 0.9, y: 1.2)
+    light.colors = [colour.withAlphaComponent(0.55).cgColor, colour.withAlphaComponent(0).cgColor]
+    light.opacity = 0
+    ground.layer.addSublayer(light)
+    let pass = CAKeyframeAnimation(keyPath: "opacity")
+    pass.values = [0, 1, 0]
+    pass.keyTimes = [0, 0.35, 1]
+    pass.duration = 0.48
+    pass.beginTime = CACurrentMediaTime() + 0.23
+    light.add(pass, forKey: "pass")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { light.removeFromSuperlayer() }
+  }
+
   let ground = Ground()
   private let box: TextBox
   let text: TextCanvas
@@ -186,6 +210,7 @@ final class BubbleView: UIView {
     ground.fill(style.palette.mine)
     ground.layer.cornerRadius = min(style.radius.bubble, size.height / 2)
     ground.layer.cornerCurve = .continuous
+    ground.clipsToBounds = true
     insertSubview(ground, at: 0)
     // The text stands on the bubble, not in it: in flight the two move apart.
     text.frame.origin = CGPoint(x: text.frame.minX, y: pad.height)

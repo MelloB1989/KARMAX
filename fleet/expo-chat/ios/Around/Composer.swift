@@ -16,6 +16,7 @@ final class Composer: UIView {
   private let disc = UIView()
   private let chooser = UIButton(type: .system)
   private var choices: [Choice] = []
+  private var shownChoice: String?
   private var signs: [Face: UIImageView] = [:]
   private var face = Face.send
   private var style: Style?
@@ -24,6 +25,8 @@ final class Composer: UIView {
 
   private(set) var enabled = true
   private(set) var canStop = false
+  /// Words are still being drawn, though the server may be done.
+  var writing = false { didSet { if writing != oldValue { refresh(animated: window != nil) } } }
 
   var onSend: ((String) -> Void)?
   var onStop: (() -> Void)?
@@ -162,6 +165,17 @@ final class Composer: UIView {
   private func choose(from new: [Choice], style: Style) {
     choices = new
     let word = Choice.summary(new)
+    if window != nil, let old = shownChoice, !old.isEmpty, old != word {
+      let leaving = UILabel(frame: chooser.frame)
+      leaving.text = old
+      leaving.font = chooser.titleLabel?.font
+      leaving.textColor = style.palette.muted
+      glass.content.addSubview(leaving)
+      let line = style.line(.small)
+      Roll.out(leaving, height: line, style) { leaving.removeFromSuperview() }
+      Roll.in(chooser, height: line, style)
+    }
+    shownChoice = word
     UIView.performWithoutAnimation {
       chooser.titleLabel?.font = style.font(.medium).withSize(style.font(.small).pointSize)
       chooser.tintColor = style.palette.muted
@@ -206,7 +220,7 @@ final class Composer: UIView {
   private func refresh(animated: Bool) {
     guard let style else { return }
     let empty = clean.isEmpty
-    let new: Face = empty && canStop ? .stop : .send
+    let new: Face = empty && (canStop || writing) ? .stop : .send
     let ready = new == .stop || (!empty && !tooLong)
     // On its way out it keeps the sign it had.
     if ready { face = new }
@@ -221,10 +235,12 @@ final class Composer: UIView {
       for (key, sign) in self.signs {
         sign.tintColor = style.palette.onAccent
         sign.alpha = key == shown ? 1 : 0
-        sign.transform = key == shown || style.reduceMotion ? .identity : CGAffineTransform(scaleX: 0.3, y: 0.3)
+        sign.transform = key == shown || style.reduceMotion ? .identity
+          : key == .send ? CGAffineTransform(translationX: 0, y: -16).scaledBy(x: 0.4, y: 0.4)
+          : CGAffineTransform(rotationAngle: -.pi / 2).scaledBy(x: 0.3, y: 0.3)
       }
     }
-    if animated { Motion.spring(style, 0.32, damping: 0.75, change) } else { change() }
+    if animated { Motion.spring(style, 0.3, change) } else { change() }
     if let most, clean.count > most * 9 / 10 {
       counter.text = "\(clean.count) / \(most)"
       counter.textColor = tooLong ? style.palette.broken : style.palette.muted
