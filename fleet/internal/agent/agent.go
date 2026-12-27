@@ -693,6 +693,18 @@ var (
 	errWrongArrived = fmt.Errorf("%w, and what it sent arrived", ErrOtherWords)
 )
 
+// ErrUnsent is a relay that ended before its model sent anything, by the time
+// for it or by the API, which did not take the request. That may be the
+// message's fault or not: it is worth another try, as a file (AsFile), but
+// not tries without end.
+var ErrUnsent = errors.New("the relay ended before its model sent the message")
+
+type asFileKey struct{}
+
+// AsFile is ctx for a Relay that lays the message down as a file at once,
+// where it can, as its model did not get to sending the whole of it.
+func AsFile(ctx context.Context) context.Context { return context.WithValue(ctx, asFileKey{}, true) }
+
 // relaySettings is all the settings a relay session has (--setting-sources ""
 // leaves out the agent's own). So no hook and no status line of the agent
 // runs, and the delivery's SessionStart/UserPromptSubmit/Stop/SessionEnd never
@@ -800,8 +812,9 @@ func (a *Agent) Relay(ctx context.Context, to, from, text string) error {
 	if from == "operator" {
 		header = `[relayed from the operator, through the fleet — reply with: fleetctl tell operator "<text>"; to ask a question and wait for the answer: fleetctl ask "<question>"]`
 	}
+	a.sweepHere(time.Now())
 	short, laid := "", false
-	if len(text) > relayLong {
+	if len(text) > relayLong || ctx.Value(asFileKey{}) != nil {
 		short, laid = a.inFile(ctx, text)
 	}
 	if laid {
@@ -836,7 +849,11 @@ func (a *Agent) inFile(ctx context.Context, text string) (string, bool) {
 	name, dir := "message-"+rand.Text()+".txt", "/work/inbox/messages"
 	if a.RelayDir != "" {
 		dir = filepath.Join(a.RelayDir, "messages")
-		if os.MkdirAll(dir, 0o700) != nil || os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600) != nil {
+		if os.MkdirAll(dir, 0o700) != nil {
+			return "", false
+		}
+		if os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600) != nil {
+			_ = os.Remove(filepath.Join(dir, name)) // what there is of it
 			return "", false
 		}
 	} else {
@@ -845,8 +862,12 @@ func (a *Agent) inFile(ctx context.Context, text string) (string, bool) {
 		_ = w.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(text)), Typeflag: tar.TypeReg, ModTime: time.Now()})
 		_, _ = io.WriteString(w, text)
 		if w.Close() != nil || a.PutFiles(ctx, dir, &b) != nil {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second) // the time may be what it failed on
+			defer cancel()
+			_, _ = a.C.Stream(rctx, nil, io.Discard, "sh", "-c", dropMessage, "sh", name)
 			return "", false
 		}
+		_, _ = a.C.Stream(ctx, nil, io.Discard, "sh", "-c", sweepMessages) // those that stay go with the next one
 	}
 	line, _, _ := strings.Cut(text, "\n")
 	if !strings.HasPrefix(line, "From: ") {
@@ -855,6 +876,40 @@ func (a *Agent) inFile(ctx context.Context, text string) (string, bool) {
 		line += "\n"
 	}
 	return line + "[fleetd] This message is in a file, because of its length or its characters. Read all of it now, it is the message itself: " + filepath.Join(dir, name), true
+}
+
+// messagesKept is how long a message's file is kept, and messageName a glob of
+// what inFile calls it.
+const messagesKept = 14 * 24 * time.Hour
+
+var messageName = "message-" + strings.Repeat("[A-Z2-7]", 26) + ".txt"
+
+// sweepMessages deletes the old ones in a container, after each new one: plain
+// files of that name, in that folder and in none that a link leads to.
+var sweepMessages = fmt.Sprintf(`w=$(readlink -f -- "${FLEET_WORK:-/work}") && d=$w/inbox/messages && [ "$(readlink -f -- "$d")" = "$d" ] || exit 0
+LC_ALL=C find "$d" -mindepth 1 -maxdepth 1 -type f -name '%s' -mmin +%d -delete`, messageName, int(messagesKept/time.Minute))
+
+// dropMessage deletes one in a container, of which only a part may be there.
+const dropMessage = `w=$(readlink -f -- "${FLEET_WORK:-/work}") && d=$w/inbox/messages && [ "$(readlink -f -- "$d")" = "$d" ] && rm -f -- "$d/$1"`
+
+// sweepHere is sweepMessages for relays on this machine, before each of them.
+func (a *Agent) sweepHere(now time.Time) {
+	if a.RelayDir == "" {
+		return
+	}
+	dir := filepath.Join(a.RelayDir, "messages")
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return
+	}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if ok, _ := filepath.Match(messageName, f.Name()); !ok || !f.Type().IsRegular() {
+			continue
+		}
+		if fi, err := f.Info(); err == nil && fi.Mode().IsRegular() && now.Sub(fi.ModTime()) > messagesKept {
+			_ = os.Remove(filepath.Join(dir, f.Name())) // tried again with the next relay
+		}
+	}
 }
 
 // relayWords has a relay's model send message, once.
@@ -875,8 +930,11 @@ func (a *Agent) relayWords(ctx context.Context, to, from, message string) error 
 	}
 	out, err := a.C.RunInEnv(ctx, env, strings.NewReader(prompt), argv...)
 	said := sent(out, to, message)
-	if err == nil || said == nil || errors.Is(said, ErrWrongSession) || errors.Is(said, ErrOtherWords) {
+	if err == nil || said == nil || errors.Is(said, ErrWrongSession) || errors.Is(said, ErrOtherWords) || errors.Is(said, ErrUnsent) {
 		return said // also when the relay was cut short, or gave up, after that
+	}
+	if errors.Is(said, errNothing) && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		return fmt.Errorf("relay to %s: %w: its time was over (%s)", to, ErrUnsent, clip(strings.TrimSpace(string(out)), 400))
 	}
 	return fmt.Errorf("relay to %s: %w (%s)", to, err, clip(strings.TrimSpace(string(out)), 400))
 }
@@ -923,6 +981,10 @@ func wordsGate(message string) string {
 		`[ "${s%%%% *}" = %x ] || { echo '`+notTheWords+`. Send all that stands between the two marks, word for word, and nothing else' >&2; exit 2; }`, sha256.Sum256([]byte(b.String())))
 }
 
+// errNothing is a relay that says neither that anything was sent, nor that the
+// receiver did not take it, nor that the API was out of reach.
+var errNothing = errors.New("not delivered")
+
 // sent reads a relay's stream-json and reports whether a SendMessage of
 // message to `to` got through, whatever else the model sent. The relay's claude exits 0
 // either way — a receiver with no session registered (restarting,
@@ -930,7 +992,11 @@ func wordsGate(message string) string {
 // exit status says nothing about delivery. A SendMessage to someone else
 // whose result was seen and is no refusal is ErrWrongSession: sent again, it
 // could land there again. Without a result it reached nobody, as the gate
-// (relaySettings) lets no other name through.
+// (relaySettings) lets no other name through. A model that came to its end
+// without a SendMessage to `to` is ErrOtherWords too: it answered in words of
+// its own, used up its turns, or was stopped over what the message says. An
+// API that did not take the request is ErrUnsent; one that is down, or lets
+// this account do nothing now, is neither.
 func sent(out []byte, to, message string) error {
 	type block struct {
 		Type      string          `json:"type"`
@@ -942,28 +1008,41 @@ func sent(out []byte, to, message string) error {
 		Content   json.RawMessage `json:"content"`
 		Text      string          `json:"text"`
 	}
-	var line struct {
+	type output struct {
 		Type    string `json:"type"`
+		Subtype string `json:"subtype"`
 		Result  string `json:"result"`
 		Message struct {
 			Content []block `json:"content"`
 		} `json:"message"`
+		IsError        bool            `json:"is_error"`
+		StopReason     string          `json:"stop_reason"`
+		TerminalReason string          `json:"terminal_reason"`
+		APIErrorStatus json.RawMessage `json:"api_error_status"`
 	}
 	calls := map[string]bool{}    // SendMessage tool_use ids addressed to `to`: with the words that were given?
 	others := map[string]string{} // the rest: what they said
 	astray := ""                  // one of those that went through
 	// arrived: the right words; wrong: others did; refused: others were kept back; away: nobody took the right ones.
 	arrived, wrong, refused, away := false, false, false, false
+	ended, notTaken, down := false, false, false // the model did; the API refused the request; the API or the receiver could not be reached
 	why := "the relay sent nothing"
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
 	for sc.Scan() {
-		line.Type, line.Result, line.Message.Content = "", "", nil
+		var line output
 		if json.Unmarshal(sc.Bytes(), &line) != nil {
 			continue
 		}
 		if line.Type == "result" && line.Result != "" && len(calls) == 0 {
 			why = "the relay sent nothing: " + line.Result
+		}
+		switch {
+		case line.Type == "system" && line.Subtype == "api_retry":
+			down = true
+		case line.Type == "result":
+			ended = !line.IsError || line.Subtype == "error_max_turns" || line.StopReason == "refusal" || line.TerminalReason == "prompt_too_long"
+			notTaken = string(line.APIErrorStatus) == "400"
 		}
 		for _, b := range line.Message.Content {
 			switch b.Type {
@@ -1001,6 +1080,7 @@ func sent(out []byte, to, message string) error {
 				kept := b.IsError && (!given || strings.Contains(text, notTheWords))
 				away, refused = away || given && !kept, refused || kept
 				if known {
+					down = true // the receiver, that is: it says the message was not taken
 					why = res.Message
 				} else {
 					why = "SendMessage said: " + text
@@ -1019,6 +1099,14 @@ func sent(out []byte, to, message string) error {
 	}
 	if refused && !away {
 		return fmt.Errorf("relay to %s: not delivered: %w: %s", to, ErrOtherWords, clip(why, 300))
+	}
+	switch {
+	case ended && len(calls) == 0:
+		return fmt.Errorf("relay to %s: not delivered: %w: %s", to, ErrOtherWords, clip(why, 300))
+	case notTaken && len(calls) == 0:
+		return fmt.Errorf("relay to %s: not delivered: %w: %s", to, ErrUnsent, clip(why, 300))
+	case !away && !down:
+		return fmt.Errorf("relay to %s: %w: %s", to, errNothing, clip(why, 300))
 	}
 	return fmt.Errorf("relay to %s: not delivered: %s", to, clip(why, 300))
 }
