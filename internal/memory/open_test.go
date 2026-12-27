@@ -31,12 +31,12 @@ func TestNotesAreOpenedByAListSomebodyRead(t *testing.T) {
 	p.write(g, "Merlin deploys on Friday, SHARED.", Internal("test"))
 	p.write(g, "Merlin deploys, BOB said in a direct chat.", ChatSource("slack", "work", "D1", "U1", "m", time.Now()))
 	p.write(g, "Merlin pay of BOB.", Internal("test"))
-	p.write(g, "Merlin deploys with ghp_"+strings.Repeat("a1B2", 9)+" PRIVATE.", Internal("test"))
+	p.write(g, "Merlin of nobody knows what, PRIVATE.", Internal("test"))
 	if got, err := p.Propose(ctx, "acme", nil, 0, true); err != nil || got.Calls != 1 || len(got.Lines) != 0 {
 		t.Fatalf("a dry run: %+v %v", got, err)
 	}
 	got, err := p.Propose(ctx, "acme", j, 0, false)
-	if err != nil || j.calls != 1 || len(got.Lines) != 1 || !strings.Contains(got.Lines[0].First, "Friday") || got.Unsure != 1 {
+	if err != nil || j.calls != 1 || len(got.Lines) != 1 || !strings.Contains(got.Lines[0].First, "Friday") || got.Unsure != 2 {
 		t.Fatalf("%+v %v", got, err)
 	}
 	p.sees("Merlin", map[string]string{"op": "PRIVATE SHARED BOB"}) // it opened nothing

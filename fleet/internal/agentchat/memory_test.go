@@ -36,7 +36,6 @@ func TestAChatIsToldWhatItsWriterMayBe(t *testing.T) {
 	r := newRig(t)
 	mem := &someMemory{reach: map[string]string{"ada": "organisation", "op": "all"}}
 	r.Memory = mem
-	h := r.hosts["a1"]
 	id := r.open("ada", "one")
 	turn := func() (prev, prompt string) {
 		t.Helper()
@@ -46,7 +45,7 @@ func TestAChatIsToldWhatItsWriterMayBe(t *testing.T) {
 			t.Fatal("no turn runs")
 		}
 		prev = c.Turn.Prev
-		prompt = strings.Join(h.finish(ok("fine")), "")
+		prompt = strings.Join(r.hosts[c.Turn.Agent].finish(ok("fine")), "")
 		r.step(1)
 		return prev, prompt
 	}
@@ -100,7 +99,7 @@ func TestTheModelSearchesMemoryForTheWriter(t *testing.T) {
 	mem := &someMemory{reach: map[string]string{"ada": "organisation"}}
 	r.Memory = mem
 	id := r.open("ada", "one")
-	r.step(1)
+	r.step(2) // the second look serves what the turn asks
 	c, _ := r.Get(id)
 	if c.Turn == nil {
 		t.Fatal("no turn runs")
