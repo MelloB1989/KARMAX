@@ -10,7 +10,7 @@ class KarmaxChatModule : Module() {
     Name("KarmaxChat")
 
     View(KarmaxChatView::class) {
-      Events("onSend", "onStop", "onAnswer", "onAction", "onLink", "onDraft", "onOlder", "onRetry")
+      Events("onSend", "onStop", "onAttach", "onAnswer", "onAction", "onLink", "onDraft", "onOlder", "onRetry")
 
       Prop("rows") { view: KarmaxChatView, value: List<List<String>> -> view.rows = value }
       Prop("presence") { view: KarmaxChatView, value: Map<String, Any?> -> view.presence = value }

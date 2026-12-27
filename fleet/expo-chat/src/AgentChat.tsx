@@ -11,6 +11,7 @@ type NativeProps = NativeChatProps & {
   style?: StyleProp<ViewStyle>;
   onSend: Told<{ id: string; text: string }>;
   onStop: Told<object>;
+  onAttach: Told<object>;
   onAnswer: Told<{ question: string; answers: Answer[] }>;
   onAction: Told<{ item: string; action: string }>;
   onLink: Told<{ url: string }>;
@@ -64,6 +65,7 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       insets={{ top: insets?.top ?? 0, bottom: insets?.bottom ?? 0 }}
       onSend={({ nativeEvent: { id, text } }) => props.onSend({ id, text })}
       onStop={() => props.onStop?.()}
+      onAttach={() => props.onAttach?.()}
       onAnswer={({ nativeEvent: { question, answers } }) => props.onAnswer?.({ question, answers })}
       onAction={({ nativeEvent: { item, action } }) => props.onAction?.({ item, action })}
       onLink={({ nativeEvent: { url } }) => props.onLink?.({ url })}

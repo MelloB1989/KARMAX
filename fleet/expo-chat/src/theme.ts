@@ -86,6 +86,7 @@ export function mergeTheme(input: ThemeInput = {}): Theme {
 export const defaultWords: Words = {
   send: 'Send',
   stop: 'Stop',
+  attach: 'Add a file or picture',
   copy: 'Copy',
   copied: 'Copied',
   share: 'Share',

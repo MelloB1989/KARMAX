@@ -19,6 +19,7 @@ class KarmaxChatView(context: Context, appContext: AppContext) : ExpoView(contex
 
   val onSend by EventDispatcher()
   val onStop by EventDispatcher()
+  val onAttach by EventDispatcher()
   val onAnswer by EventDispatcher()
   val onAction by EventDispatcher()
   val onLink by EventDispatcher()
