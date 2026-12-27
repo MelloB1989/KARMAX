@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -27,6 +28,11 @@ func chatAnswerRoute(handle func(string, func(http.ResponseWriter, *http.Request
 		if in.Question == "" || len(in.Answers) == 0 {
 			return nil, badRequest{errors.New("question and answers are required")}
 		}
+		for i, a := range in.Answers {
+			if len(a.Text) > fleetapi.ChatAnswerText {
+				return nil, badRequest{fmt.Errorf("question %d: text of %d bytes, the most is %d", i+1, len(a.Text), fleetapi.ChatAnswerText)}
+			}
+		}
 		// As for a message: rights are read again after the body, and right before the first key.
 		if c, err = chatNow(r); err != nil {
 			return nil, err
@@ -42,7 +48,7 @@ func chatAnswerRoute(handle func(string, func(http.ResponseWriter, *http.Request
 			}
 			return c.may(chatAnswer, s)
 		}
-		if err := d.Answer(r.Context(), s.Name, in.Question, in.Answers, still); err != nil {
+		if err := d.Answer(r.Context(), s.Name, in.Question, c.signedAnswers(s, in.Answers), still); err != nil {
 			return nil, err
 		}
 		chatLog("chat: %q answered question %q of session %s", c.login, in.Question, s.Name)

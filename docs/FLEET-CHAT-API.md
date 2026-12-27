@@ -121,7 +121,20 @@ curl -d '{"title":"Fix the build","dir":"/srv/projects/app","model":"opus","text
 **Answer** what a session asks with Claude Code's AskUserQuestion. A question is
 `{"id":"…","questions":[{"header":"…","text":"…","multi":false,"options":[{"label":"…","about":"…"}]}]}`; the answer has
 one entry for each of its questions, in their order: the labels chosen, or `text` for one's own words (at most 2000
-bytes), and for a `multi` one both.
+bytes; line breaks become spaces), and for a `multi` one both. The open question is `question` in **Settings.** `POST …/settings` with `model`, `effort` or both switches a session from its next turn on, and answers with
+what it runs with now and what you `may` switch to:
+
+```sh
+curl -d '{"model":"sonnet","effort":"high"}' $F/v1/chat/sessions/lead-shop/settings
+# {"model":{"id":"sonnet","label":"Sonnet"},"effort":"high","may":{"models":[{"id":"sonnet","label":"Sonnet","efforts":["low","high"]}]}}
+```
+
+For a session of the desk it takes `desk.send` with `models` (and `efforts`) in its entry. fleetd types it into the
+session, so it must be idle, ask nothing, and have an empty input box: 409 says which it is not. It holds for that
+session alone and is not saved as the OS user's default. A session that is started anew after a reboot has the model it
+was started with again.
+
+**One session**.
 
 ```sh
 curl -d '{"question":"toolu_0123","answers":[{"choices":["Blue"]},{"choices":["Cheese","Basil"],"text":"and nuts"}]}' \
@@ -130,12 +143,46 @@ curl -d '{"question":"toolu_0123","answers":[{"choices":["Blue"]},{"choices":["C
 
 It takes `chat.send` for a chat session and `desk.answer` for a named one of the desk. fleetd presses the keys of that
 question's dialog, only while that very dialog is on the screen, and answers 200 once the session's transcript has the
-answer. 409: the question is not open any more, or its dialog is not on the screen as fleetd knows it (another dialog, a
-window too small for it, somebody at its keyboard). Other dialogs, a permission or a folder's trust, are never answered.
+answer. 409: the question is not open any more, its dialog is not on the screen as fleetd knows it (another dialog,
+somebody at its keyboard), it does not fit its window with these words in it (use fewer), or two of its questions read
+alike. fleetd then takes back the ticks and words it had put in, and sends nothing. A chat with a fleet agent has no
+such questions: 409. Other dialogs, a permission or a folder's trust, are never answered.
+Sessions started here ask in words and have no such dialog.
+
+**A session of the desk.** It takes `desk.create`. `GET /v1/chat/folders` has the folders you may choose by name (those of
+the entry's `dirs`, and what is right below them), each with the `models` that may be named there (and in `may`, once Claude Code has said them, their labels and efforts;
+`effort` goes beside `model`):
+
+```sh
+curl $F/v1/chat/folders
+# {"folders":[{"name":"docs","models":["opus"]},{"name":"shop","models":["opus"]}]}
+curl -d '{"folder":"shop","title":"Fix the build","model":"opus"}' $F/v1/chat/sessions
+# {"id":"op-fix-the-build","title":"Fix the build","status":"starting",…}
+```
+
+The name, which is its id, is the prefix that `desk.create` gives you and the title in small letters, with a number when
+it is taken. To choose it, give `name` (letters, digits, `-` and `_`, at most 40; `chat-`, `agent-` and `lead-` are
+fleetd's); 409: there is a session by that name. `dir`, a path, may stand for `folder` when there is a `name`. Without
+`text` the answer comes at once, and the session can be read right away: send the first message with **Write**, which waits
+until Claude Code takes it.
+
+**One session**.
+
+```sh
+curl -d '{"question":"toolu_0123","answers":[{"choices":["Blue"]},{"choices":["Cheese","Basil"],"text":"and nuts"}]}' \
+  $F/v1/chat/sessions/lead-shop/answer
+```
+
+It takes `chat.send` for a chat session and `desk.answer` for a named one of the desk. fleetd presses the keys of that
+question's dialog, only while that very dialog is on the screen, and answers 200 once the session's transcript has the
+answer. 409: the question is not open any more, its dialog is not on the screen as fleetd knows it (another dialog,
+somebody at its keyboard), it does not fit its window with these words in it (use fewer), or two of its questions read
+alike. fleetd then takes back the ticks and words it had put in, and sends nothing. A chat with a fleet agent has no
+such questions: 409. Other dialogs, a permission or a folder's trust, are never answered.
 Sessions started here ask in words and have no such dialog.
 
 **A session of the desk** by a name of your own: `POST /v1/chat/sessions` with `name` (letters, digits, `-` and `_`, at
-most 40; `chat-` and `agent-` are fleetd's) beside `dir`, `title`, `model` and `text`. It takes `desk.create`. The name
+most 40; `chat-`, `agent-` and `lead-` are fleetd's) beside `dir`, `title`, `model` and `text`. It takes `desk.create`. The name
 is its id; 409: there is a session by that name.
 
 **One session**
@@ -143,6 +190,8 @@ is its id; 409: there is a session by that name.
 ```sh
 curl $F/v1/chat/sessions/chat-0123456789abcdef
 ```
+
+As in the list, and with the whole `question` (see **Answer**) while one is open that can be answered here.
 
 **Read**, oldest first. Give the `cursor` back as `after`; `wait` (seconds, at most 50) holds the request until there is
 something new. `"more":true` says to ask again at once.
@@ -187,7 +236,8 @@ curl -d '{"text":"Fix it, and add a test."}' $F/v1/chat/sessions/chat-0123456789
 
 The text is pasted into the session as plain words. Control characters go, and tabs become spaces. A text that starts
 with anything but a letter or a digit (`/clear`, `!ls`), or is only `exit`, gets `Message: ` in front: it is never a command.
-While Claude Code works, the message waits for a pause in its turn. 409 says the session cannot take one now.
+While Claude Code works, the message waits for a pause in its turn. 409 says the session cannot take one now: a
+dialog is up, or somebody is typing at its terminal, whose half line would go with it.
 
 **End.** Its transcript stays on the host, in its OS user's `~/.claude/projects`.
 

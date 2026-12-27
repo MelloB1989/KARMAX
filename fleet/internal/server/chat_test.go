@@ -26,6 +26,7 @@ import (
 // chatFake is a desk with no tmux and no Claude Code behind it.
 type chatFake struct {
 	said      string                            // by Say, last
+	answered  []fleetapi.ChatAnswerPart         // to Answer, last
 	questions map[string]*fleetapi.ChatQuestion // by Claude Code session
 	DeskOps
 	mu         sync.Mutex
@@ -105,7 +106,7 @@ func (f *chatFake) Question(_ context.Context, _, id string) (*fleetapi.ChatQues
 	return f.questions[id], nil
 }
 
-func (f *chatFake) Answer(_ context.Context, name, id string, _ []fleetapi.ChatAnswerPart, may func() error) error {
+func (f *chatFake) Answer(_ context.Context, name, id string, in []fleetapi.ChatAnswerPart, may func() error) error {
 	if err := may(); err != nil {
 		return err
 	}
@@ -115,6 +116,7 @@ func (f *chatFake) Answer(_ context.Context, name, id string, _ []fleetapi.ChatA
 		return desk.ErrNotAsked
 	}
 	f.calls = append(f.calls, "answer "+name)
+	f.answered = in
 	return nil
 }
 
@@ -147,6 +149,7 @@ type chatRig struct {
 	root   string // the builders' folder
 	logged []string
 	cfg    *config.Tailnet
+	who    fakeWho
 }
 
 func (c *chatRig) yaml(text string) {
@@ -206,12 +209,18 @@ func newChatRig(t *testing.T) *chatRig {
 	for ip, w := range tailnetWho {
 		who[ip] = w
 	}
-	c.api = Handler(WithDesk(&fake{}, c.f), Tokens{Full: "full", Relay: "relay", Console: "console", OperatorSHA256: TokenSHA256("op-token"),
-		Leads: func(s string) (string, bool) { return "shop", s == "lead-token" }}, nil)
-	c.cfg = &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()}
-	c.h = Tailnet(c.api, who, c.d, c.cfg, WithGroups(c.g),
-		WithHost(c.self))
+	c.who = who
+	c.useDesk(c.f)
 	return c
+}
+
+// useDesk has the rig's fleetd run with d as its desk.
+func (c *chatRig) useDesk(d ChatDesk) {
+	c.api = Handler(WithDesk(&fake{}, d.(DeskOps)), Tokens{Full: "full", Relay: "relay", Console: "console", OperatorSHA256: TokenSHA256("op-token"),
+		Leads: func(s string) (string, bool) { return "shop", s == "lead-token" }}, nil)
+	c.cfg = &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: c.t.TempDir()}
+	c.h = Tailnet(c.api, c.who, c.d, c.cfg, WithGroups(c.g),
+		WithHost(c.self))
 }
 
 func (c *chatRig) do(ip, method, path, body string) *httptest.ResponseRecorder {

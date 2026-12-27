@@ -79,10 +79,15 @@ type ChatCreate struct {
 	Dir   string `json:"dir,omitempty"`
 	// Name starts a session of the desk by this name (desk.create), not a chat session.
 	Name string `json:"name,omitempty"`
+	// Folder, in place of Dir, starts one in a folder of ChatFolders; without
+	// Name its name is made of what desk.create allows and Title.
+	Folder string `json:"folder,omitempty"`
 	// Profile starts a chat with a fleet agent, in place of Dir and Model.
 	Profile string `json:"profile,omitempty"`
 	Model   string `json:"model,omitempty"`
-	Text    string `json:"text,omitempty"`
+	// Effort is how hard it thinks: low, medium, high, xhigh or max. For sessions of the desk (desk.create).
+	Effort string `json:"effort,omitempty"`
+	Text   string `json:"text,omitempty"`
 	// Subject, of a chat with a fleet agent, is the app's own key for what it
 	// is about ([a-z0-9._:/-], at most 80); a group's per_subject counts by it.
 	Subject string `json:"subject,omitempty"`

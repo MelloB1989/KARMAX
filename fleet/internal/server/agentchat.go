@@ -49,6 +49,9 @@ func (a agentChats) manager() *agentchat.Manager {
 
 // chatAPI is which API a chat request turned out to be, for the access log.
 func chatAPI(r *http.Request) string {
+	if r.URL.Path == fleetapi.PathChatFolders {
+		return allow.DeskCreate
+	}
 	if r.URL.Path == fleetapi.PathChatProfiles || strings.HasPrefix(r.PathValue("id"), agentChatID) {
 		return allow.AgentsChat
 	}
@@ -326,6 +329,8 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	}
 	messages := strings.HasSuffix(r.URL.Path, fleetapi.PathChatMessages)
 	switch {
+	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatAnswer):
+		return nil, conflict{errors.New("an agent asks in its text, and has no question open: answer with a message")}
 	case r.Method == http.MethodDelete:
 		if err := m.End(x.ID, time.Now()); err != nil {
 			return nil, err

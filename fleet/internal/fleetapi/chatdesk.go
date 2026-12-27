@@ -7,9 +7,21 @@ import "time"
 const (
 	// PathChatAnswer, after PathChat + "/{id}": POST answers the open question of a session (ChatAnswer).
 	PathChatAnswer = "/answer"
+	// PathChatFolders: GET is where the caller may start a session of the desk (ChatFolders).
+	PathChatFolders = "/v1/chat/folders"
 	// PathBoard: GET is what the fleet does now (Board).
 	PathBoard = "/v1/board"
+
+	// ChatAnswerText is how many bytes one's own words in an answer may have.
+	ChatAnswerText = 2000
 )
+
+// ChatSessionOne is GET PathChat + "/{id}": the session, and in place of the
+// list's mark the question itself, when it asks one that can be answered here.
+type ChatSessionOne struct {
+	ChatSession
+	Question *ChatQuestion `json:"question,omitempty"`
+}
 
 // ChatQuestion is what a session's Claude Code asks with AskUserQuestion:
 // one dialog, of one or more questions, answered all at once.
@@ -41,6 +53,20 @@ type ChatAnswer struct {
 type ChatAnswerPart struct {
 	Choices []string `json:"choices"`
 	Text    string   `json:"text,omitempty"`
+}
+
+// ChatFolders is GET PathChatFolders: what desk.create gives the caller.
+type ChatFolders struct {
+	Folders []ChatFolder `json:"folders"`
+}
+
+// ChatFolder is a folder by the name that ChatCreate.Folder takes; its path is
+// not told. Models are the ones that may be named there, as the entry has them:
+// none is any, or none. May has them with the efforts, as Claude Code calls them.
+type ChatFolder struct {
+	Name   string   `json:"name"`
+	Models []string `json:"models,omitempty"`
+	May    *ChatMay `json:"may,omitempty"`
 }
 
 // Board is GET PathBoard.
