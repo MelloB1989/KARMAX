@@ -5,7 +5,7 @@ import { BURST } from '../../../expo-chat/demo/script.mjs';
 import { createFleet } from '../../../expo-chat/demo/server.mjs';
 import { ItemMaker, readable } from './items';
 import { ChatLine } from './line';
-import { giveSubject, ownChat, startChat } from './start';
+import { giveSubject, ownChat, removeChat, startChat } from './start';
 import type { Ask, ChatState, Entry } from './types';
 import { EventReader } from './sse';
 
@@ -89,6 +89,10 @@ test('an answer that comes in one piece after a silence is one answer', async ()
   const { line, texts, until } = open('agent-helper-01', true, undefined, await own.listen());
   await until('what was before', (s) => s.loaded);
   await line.send('client-id-0001', 'burst');
+  const silent = await until('it thinks', (s) => s.thinking === true);
+  assert.equal(silent.entries.at(-1)?.role, 'tool');
+  const first = await until('the first words', (s) => s.entries.at(-1)?.role === 'assistant' && s.entries.length > 3);
+  assert.equal(first.thinking, undefined);
   const state = await until('the whole message', (s) => s.status === 'idle' && s.entries.at(-1)?.text === BURST);
   const answer = state.entries.at(-1) as Entry;
   assert.equal(answer.done, true);
@@ -190,6 +194,20 @@ test('refusals say why, and keep what was written', async () => {
   limit.line.stop();
   const gone = open('chat-nobody-knows');
   await gone.until('gone', (s) => s.connection === 'gone');
+});
+
+test('a chat that has ended is removed, one that goes on is not', async () => {
+  const made = await startChat(ask, { profile: 'helper', id: 'client-id-0030', text: 'Begin' });
+  assert.ok(made.ok);
+  const { id } = made.session;
+  const early = await removeChat(ask, id);
+  assert.equal(!early.ok && early.why, 'closed');
+  await ask(`/v1/chat/sessions/${id}`, { method: 'DELETE' });
+  const ended = (await (await ask(`/v1/chat/sessions/${id}`)).json()) as { status: string; can: string[] };
+  assert.deepEqual([ended.status, ended.can], ['ended', ['remove']]);
+  assert.deepEqual(await removeChat(ask, id), { ok: true });
+  assert.equal((await ask(`/v1/chat/sessions/${id}`)).status, 404);
+  assert.deepEqual(await removeChat(ask, id), { ok: true }, 'a second time is no error');
 });
 
 test('one chat on a subject: a start finds it, and the first message is there once', async () => {

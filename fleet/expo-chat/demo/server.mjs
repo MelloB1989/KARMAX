@@ -174,7 +174,7 @@ export function createFleet({
       ...(settings ? { settings: settingsOf({ settings }) } : {}),
       ...(question ? { question: true } : {}),
       ...(last ? { last: { role: last.role, text: lastWords(last.text), time: last.time } } : {}),
-      can: status === 'ended' ? can.filter((may) => may === 'end') : can,
+      can: status !== 'ended' ? can : kind === 'agent' ? ['remove'] : can.filter((may) => may === 'end'),
     };
   };
 
@@ -255,7 +255,11 @@ export function createFleet({
 
     if (rest === '' && request.method === 'GET') return send(200, listed(session));
     if (rest === '' && request.method === 'DELETE') {
-      all.delete(session.id);
+      const remove = url.searchParams.get('remove') === '1';
+      if (remove && session.status !== 'ended') return no(409, 'the chat has not ended');
+      // An agent's chat stays in the list until it is removed.
+      if (session.kind === 'agent' && !remove) setStatus(session, 'ended');
+      else all.delete(session.id);
       return send(200, { ok: true });
     }
     if (rest === '' && request.method === 'PATCH') {

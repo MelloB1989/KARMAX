@@ -16,6 +16,8 @@ export type SessionWords = {
   ago: (time: string) => string;
   /** On the button behind a row that can be ended. */
   end?: string;
+  /** On the button behind one that has ended and can be removed. */
+  remove?: string;
 };
 
 type RowProps = {
@@ -25,6 +27,8 @@ type RowProps = {
   onOpen: (session: Session) => void;
   /** Asked for by a swipe, and only where the fleet lets this person end it. */
   onEnd?: (session: Session) => void;
+  /** The same for one that has ended: it leaves the list for good. */
+  onRemove?: (session: Session) => void;
 };
 
 export function SessionList({ sessions, ...rest }: RowProps & { sessions: readonly Session[] }) {
@@ -37,6 +41,7 @@ export function SessionRow({
   note,
   onOpen,
   onEnd,
+  onRemove,
   search,
   still,
 }: RowProps & {
@@ -48,7 +53,12 @@ export function SessionRow({
 }) {
   const at = session.last?.time;
   const mayEnd = onEnd && words.end && session.can.includes('end');
-  const act = mayEnd ? { label: words.end ?? '', run: () => onEnd(session) } : undefined;
+  const mayRemove = onRemove && words.remove && session.can.includes('remove');
+  const act = mayEnd
+    ? { label: words.end ?? '', run: () => onEnd(session) }
+    : mayRemove
+      ? { label: words.remove ?? '', run: () => onRemove(session) }
+      : undefined;
   const said = plainWords(session.last?.text ?? '');
   const found = search?.words.some((word) => hasWords([said], [word]));
   const line = (

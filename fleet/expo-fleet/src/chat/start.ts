@@ -70,6 +70,19 @@ export async function ownChat(
   );
 }
 
+/** Takes a chat that has ended out of the list, for good: where its `can` has `remove`. */
+export async function removeChat(ask: Ask, session: string): Promise<Outcome> {
+  try {
+    const response = await ask(`/v1/chat/sessions/${encodeURIComponent(session)}?remove=1`, { method: 'DELETE' });
+    // Not there: an answer that was lost had removed it.
+    if (response.ok || response.status === 404) return { ok: true };
+    const refused = await read(response);
+    return refused.ok ? { ok: true } : refused;
+  } catch {
+    return { ok: false, why: 'lost' };
+  }
+}
+
 /** Gives a chat without a subject its own. */
 export async function giveSubject(ask: Ask, session: string, subject: string): Promise<Started> {
   try {

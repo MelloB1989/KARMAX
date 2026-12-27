@@ -58,7 +58,7 @@ export type FleetSession = {
   last?: { role: FleetMessage['role']; text: string; time: string };
   question?: boolean;
   /** What the caller may do now. */
-  can?: ('send' | 'answer' | 'end')[];
+  can?: ('send' | 'answer' | 'end' | 'remove')[];
   /** Of a start: there was one on this subject already, and this is it. */
   existing?: boolean;
   warning?: string;
@@ -122,6 +122,8 @@ export type ChatState = {
   since?: number;
   why?: string;
   place?: number;
+  /** It thinks, after its tools or before its words. Older servers do not tell. */
+  thinking?: boolean;
   entries: Entry[];
   /** Its title, rights and settings; absent until they are here. */
   session?: FleetSession;

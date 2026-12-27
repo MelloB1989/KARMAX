@@ -12,7 +12,7 @@ colour, no font and no sentence: the app gives them.
 | `sessionItems(options)`, `filtersOf(sessions)` | The sessions as one flat list for a virtualized view: under their workspaces, folded, filtered or searched; and the filters worth showing, with their numbers. |
 | `wordsOf`, `hasWords`, `markWords`, `around` | Search without accents and capitals, and the text with what was found marked. |
 | `plainWords(markdown)` | What a session said last, for one line of a list. |
-| `useChat`, `ChatLine`, `ItemMaker`, `startChat`, `ownChat`, `giveSubject` | One chat over the stream, for `@karmax/expo-chat`. |
+| `useChat`, `ChatLine`, `ItemMaker`, `startChat`, `ownChat`, `giveSubject`, `removeChat` | One chat over the stream, for `@karmax/expo-chat`. `state.thinking` is true while the agent thinks: give the chat `presence={{ state: 'thinking', label: 'Thinks' }}` then. `removeChat` takes a chat that has ended out of the list, where `can` has `remove`. |
 | `createGitHubSignIn(options)` | Sign-in with the device flow of a GitHub App, renewal, and the pair of tokens behind a face or a passcode. |
 | `<SessionRow>`, `<GroupHead>`, `<FilterRow>` | The pieces of that list. The app brings the list view itself. |
 | `<SessionList>`, `<AgentList>` | Lead sessions and agents. They need a `<FleetThemeProvider>` above them. |

@@ -237,6 +237,8 @@ export class ChatLine {
       if (!response.body) throw new Error('no body');
       const reader = response.body.getReader();
       const events = new EventReader();
+      // Told again at the start of a stream, if it is still so.
+      this.thinks(false);
       this.live();
       for (;;) {
         const { done, value } = await reader.read();
@@ -265,6 +267,7 @@ export class ChatLine {
       }
       case 'delta': {
         const { id: answer, text, new: anew } = body as { id: string; text: string; new?: boolean };
+        this.thinks(false);
         const shown = this.names.get(answer) ?? answer;
         const old = this.state.entries.find((entry) => entry.id === shown);
         if (old?.done) return;
@@ -289,6 +292,9 @@ export class ChatLine {
         if (this.state.session)
           this.set({ session: { ...this.state.session, settings: body as FleetSettings } });
         return;
+      case 'thinking':
+        this.thinks(body.on === true);
+        return;
       case 'question': {
         const question = body as unknown as FleetQuestion;
         if (question.questions?.length) this.set({ question });
@@ -310,6 +316,7 @@ export class ChatLine {
       status,
       since: since ? Date.parse(since) : same ? this.state.since : Date.now(),
       why,
+      ...(status === 'working' ? {} : { thinking: undefined }),
       place,
       ...(status === 'asking' ? {} : { question: undefined }),
       // Whatever ran when it stopped does not run any more.
@@ -317,6 +324,10 @@ export class ChatLine {
         ? { entries: closeAll(this.state.entries) }
         : {}),
     });
+  }
+
+  private thinks(on: boolean) {
+    if (on !== !!this.state.thinking) this.set({ thinking: on || undefined });
   }
 
   private waitedFor() {
