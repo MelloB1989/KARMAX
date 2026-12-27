@@ -386,7 +386,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private func leaveOpening() {
     let views = opening.views
     greetingShown = nil
-    UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut]) {
+    // From where they are: rows that come a moment after the view find the
+    // greeting not yet there, and it must not flash up over them.
+    UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
       views.forEach { $0.alpha = 0 }
       self.aurora.alpha = 0
     } completion: { _ in
@@ -465,8 +467,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     }
     let part = CGFloat(1 - exp(-dt * KarmaxChatView.pace))
     moonSize += ds * part
-    // Never so far behind that it lies on the new lines.
-    let from = abs(ds) < 1 ? moonGoal.y - min(max(dy, -28), 28) : moon.center.y
+    // Never so far behind that it lies on the new lines. Upwards it takes its
+    // time: what folds away above it is still there for a moment.
+    let from = abs(ds) < 1 ? moonGoal.y - min(dy, style.space(style.itemGap) - 4) : moon.center.y
     setMoon(at: CGPoint(x: moon.center.x + dx * part, y: from + (moonGoal.y - from) * part), size: moonSize, resting: false)
     return true
   }
