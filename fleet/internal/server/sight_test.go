@@ -1016,6 +1016,7 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/chat/sessions/{id}/messages":   {no, no, no, ""},
 	"POST /v1/chat/sessions/{id}/answer":     {no, no, no, ""},
 	"DELETE /v1/chat/sessions/{id}":          {no, no, no, ""},
+	"PATCH /v1/chat/sessions/{id}":           {no, no, no, ""},
 	"POST /v1/merges/cancel":                 {no, no, no, ""},
 }
 

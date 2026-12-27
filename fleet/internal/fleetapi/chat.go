@@ -48,6 +48,7 @@ type ChatSession struct {
 	Title   string    `json:"title"`
 	Dir     string    `json:"dir,omitempty"`
 	Profile string    `json:"profile,omitempty"` // of a chat with a fleet agent, which has no dir
+	Subject string    `json:"subject,omitempty"` // of a chat with a fleet agent: the app's own key
 	Place   int       `json:"place,omitempty"`   // queued: 1 is next
 	Why     string    `json:"why,omitempty"`     // paused: for what; else, that the answer is tried again
 	Status  string    `json:"status"`
@@ -56,6 +57,8 @@ type ChatSession struct {
 	Model   string    `json:"model,omitempty"` // as asked for at its start
 	// Warning is why the first message of a new session was not delivered.
 	Warning string `json:"warning,omitempty"`
+	// Existing, of a start's answer: per_subject lets no other be, and this one was there.
+	Existing bool `json:"existing,omitempty"`
 }
 
 // ChatList is GET PathChat.
@@ -73,6 +76,9 @@ type ChatCreate struct {
 	Profile string `json:"profile,omitempty"`
 	Model   string `json:"model,omitempty"`
 	Text    string `json:"text,omitempty"`
+	// Subject, of a chat with a fleet agent, is the app's own key for what it
+	// is about ([a-z0-9._:/-], at most 80); a group's per_subject counts by it.
+	Subject string `json:"subject,omitempty"`
 	// ID, of a chat with a fleet agent, is the client's own for this request
 	// ([a-z0-9-], 8 to 64): sent again with the same text, it answers with what the first made.
 	ID string `json:"id,omitempty"`
@@ -91,6 +97,11 @@ type ChatProfile struct {
 	About string `json:"about"`
 	Open  int    `json:"open"`
 	Limit int    `json:"limit"`
+}
+
+// ChatPatch is PATCH PathChat + "/{id}"'s body: a subject for a chat with a fleet agent that has none.
+type ChatPatch struct {
+	Subject string `json:"subject"`
 }
 
 // ChatSend is a message to a session.

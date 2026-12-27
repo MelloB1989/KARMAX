@@ -296,7 +296,7 @@ func TestAsleepAndAwake(t *testing.T) {
 		t.Errorf("a1 cleaned %q, the chat has %+v", hs["a1"].ended, c)
 	}
 	open := func() (n int) {
-		_, err := r.Create(Chat{Profile: "help", Owner: "ada"}, "", "", r.now, func(o, _ []Chat) error { n = len(o); return errors.New("only asked") }, nil)
+		_, err := r.Create(Chat{Profile: "help", Owner: "ada"}, "", "", r.now, func(o, _ []Chat) error { n = len(slices.DeleteFunc(o, Chat.Sleeps)); return errors.New("only asked") }, nil)
 		if err == nil {
 			t.Error("made")
 		}

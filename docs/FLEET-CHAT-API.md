@@ -199,6 +199,17 @@ curl -d '{"profile":"helpdesk","title":"Prices","text":"Where are prices rounded
 #  "created":"2026-01-02T03:04:05Z","owner":"ada@example.com"}
 ```
 
+**Subject.** `subject` at the start is the app's own key for what the chat is about: `[a-z0-9]` first, then also `._:/-`, at most 80.
+It is in the list and the single chat; `?subject=order:17` lists the chats on one, `?subject=none` those without. Where the group has
+[`per_subject: 1`](FLEET-ACCESS.md), a start on a subject that has a chat answers with that chat, `"existing": true`, and says its `text` there;
+the title is not changed. With a higher number, one too many is a 409 that names the chats there are. A chat without a subject can be given one by its owner,
+once, where the count allows it; else 409.
+
+```sh
+curl -d '{"profile":"helpdesk","subject":"order:17","text":"Where is it?","id":"3f0c9a52-again"}' $F/v1/chat/sessions
+curl -X PATCH -d '{"subject":"order:17"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567
+```
+
 | `status` | |
 |---|---|
 | `queued` | a message waits for a free slot; `place` 1 is next among the profile's. Logins take turns, one chat of each |
