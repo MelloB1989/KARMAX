@@ -176,6 +176,41 @@ func TestACommandIsBounded(t *testing.T) {
 	}
 }
 
+// What is lent is in the environment of the program and of nothing that starts it.
+func TestALentSecretIsInOneEnvironment(t *testing.T) {
+	t.Parallel()
+	h, bin := newBox(t, "exit 0\n")
+	seen := t.TempDir()
+	for _, n := range []string{"timeout", "base64"} { // each says what it was started with
+		real, err := exec.LookPath(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script(t, bin, n, `tr '\0' '\n' < /proc/$$/environ > "`+seen+`/`+n+`.$$"; exec `+real+` "$@"`+"\n")
+	}
+	script(t, bin, "teller", `p=$$; while [ "$p" -gt 1 ]; do
+  p=$(sed 's/.*) . //; s/ .*//' "/proc/$p/stat"); [ "$p" -gt 1 ] || break
+  tr '\0' '\n' < "/proc/$p/environ" > "`+seen+`/above.$p" 2>/dev/null
+done
+printf '%s|%s|%s|' "$ONE" "$TWO" "$(pwd)"; [ "$(pwd)" = "$HOME" ] && cat; echo "${n-}${v-}${all-}"`+"\n")
+	if err := h.Prepare(t.Context(), "agent-1", 200001, laid(t, "sum")); err != nil {
+		t.Fatal(err)
+	}
+	one, two := secret+" $(id) 'q' \"r\" \\", secret+"\nof two lines"
+	out, err := h.Command(t.Context(), "agent-1", "1-1", map[string][]byte{"ONE": []byte(one), "TWO": []byte(two)}, []string{"teller"})
+	if err != nil || out.Code != "0" || !strings.HasPrefix(out.Text, one+"|"+two+"|/tmp/fleet-call.") || !strings.HasSuffix(out.Text, "|\n") {
+		t.Fatalf("ran: %+v %v", out, err)
+	}
+	for _, n := range []string{"timeout.*", "base64.*", "above.*"} {
+		if l, _ := filepath.Glob(filepath.Join(seen, n)); len(l) == 0 {
+			t.Errorf("%s was not looked at", n)
+		}
+	}
+	if in := inFiles(t, seen, secret); len(in) > 0 {
+		t.Errorf("it is in the environment of %q", in)
+	}
+}
+
 func TestTheScriptsAreScripts(t *testing.T) {
 	t.Parallel()
 	for n, s := range map[string]string{"mcp": mcp, "guard": guard, "session": sessionScript, "restore": restoreScript, "call": callScript, "answer": answerScript, "command": commandScript} {
