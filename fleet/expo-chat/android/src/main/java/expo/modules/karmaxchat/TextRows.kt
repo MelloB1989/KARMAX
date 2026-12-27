@@ -706,7 +706,7 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
   }
 
   private val rest = Runnable {
-    figure.animate().alpha(0f).setDuration(1400).withEndAction { figure.visibility = INVISIBLE }.start()
+    figure.animate().alpha(0f).setDuration(900).withEndAction { figure.visibility = INVISIBLE }.start()
   }
   private var resting = false
 
@@ -780,7 +780,7 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
     const val SIZE = 26f
     const val TALL = 28f
     private const val BESIDE = 16f
-    private const val REST = 6000L
+    private const val REST = 7000L
   }
 }
 

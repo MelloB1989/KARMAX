@@ -25,6 +25,7 @@ data class Composer(
   val placeholder: String,
   val enabled: Boolean,
   val canStop: Boolean,
+  val canAttach: Boolean,
   val note: String?,
   val max: Int?,
   val draft: String?
@@ -36,15 +37,17 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
   interface Events {
     fun send(text: String)
     fun stop()
+    fun attach()
     fun draft(text: String)
     fun grown()
   }
 
   private val style = stage.style
-  private var state = Composer("", true, false, null, null, null)
+  private var state = Composer("", true, false, false, null, null, null)
   private val note: TextView = stage.label("", style.fact)
   private val count: TextView = stage.label("", style.fact)
   private val button = SendButton()
+  private val plus = PlusButton()
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
   /** The ground of the field in this view. */
@@ -95,6 +98,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     clipChildren = false
     addView(field)
     addView(button)
+    addView(plus)
     addView(note)
     addView(count)
     field.addTextChangedListener(object : TextWatcher {
@@ -129,6 +133,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     field.hint = next.placeholder
     field.visibility = if (next.enabled) VISIBLE else GONE
     button.visibility = if (next.enabled) VISIBLE else GONE
+    plus.visibility = if (next.enabled && next.canAttach) VISIBLE else GONE
     note.text = next.note ?: ""
     note.visibility = if (next.note != null) VISIBLE else GONE
     refresh()
@@ -206,8 +211,9 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
       return setMeasuredDimension(width, top)
     }
     button.measure(exactly(style.target), exactly(style.target))
+    plus.measure(exactly(style.target), exactly(style.target))
     if (count.visibility == VISIBLE) count.measure(free, free)
-    field.measure(exactly(inner - style.px(20f) - style.px(52f)), free)
+    field.measure(exactly(inner - before - style.px(52f)), free)
     val most = (style.field.lineHeight * (LINES + 0.4f)).toInt()
     val lines = min(field.measuredHeight, most)
     val next = max(lines + 2 * style.px(15f), style.px(52f))
@@ -231,6 +237,9 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     setMeasuredDimension(width, top + shown.roundToInt())
   }
 
+  /** From the edge of the field to its text. */
+  private val before get() = style.px(if (state.canAttach) 48f else 20f)
+
   private fun side(width: Int) = max(style.px(12f), stage.side(width) - style.px(8f))
 
   override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -241,7 +250,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     if (!state.enabled) return box.setEmpty()
     box.set(side.toFloat(), height - shown, (width - side).toFloat(), height.toFloat())
     invalidateOutline()
-    val x = side + style.px(20f)
+    val x = side + before
     val room = min(shown.roundToInt() - 2 * style.px(15f) + 1, field.measuredHeight)
     val y = height - ((shown + room) / 2).roundToInt()
     field.layout(x, y, x + field.measuredWidth, y + room)
@@ -249,6 +258,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     val right = width - side - inset + extra
     val bottom = height - inset + extra
     button.layout(right - style.target, bottom - style.target, right, bottom)
+    plus.layout(side, bottom - style.target, side + style.target, bottom)
     if (count.visibility == VISIBLE) {
       val cx = width - side - inset - round / 2
       val cy = box.top.toInt() + inset
@@ -276,6 +286,24 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     if (!state.enabled || !box.contains(event.x, event.y)) return false
     if (event.actionMasked == android.view.MotionEvent.ACTION_UP) focusField()
     return true
+  }
+
+  private inner class PlusButton : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    init {
+      contentDescription = stage.words["attach"]
+      accessibilityDelegate = AsButton
+      background = ripple(style, 0, style.dp(24f))
+      setOnClickListener { events.attach() }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+      val s = style.dp(7f)
+      line(paint, style.colors.muted, style.dp(1.75f))
+      canvas.drawLine(width / 2f - s, height / 2f, width / 2f + s, height / 2f, paint)
+      canvas.drawLine(width / 2f, height / 2f - s, width / 2f, height / 2f + s, paint)
+    }
   }
 
   /** An arrow to send, a square to stop; one becomes the other. */

@@ -63,6 +63,7 @@ class ChatView(
   interface Out {
     fun send(id: String, text: String)
     fun stop()
+    fun attach()
     fun answer(question: String, answers: List<Answer>)
     fun action(item: String, action: String)
     fun link(url: String)
@@ -832,6 +833,7 @@ class ChatView(
   }
 
   override fun stop() = out.stop()
+  override fun attach() = out.attach()
   override fun draft(text: String) = out.draft(text)
 
   fun setDraft(text: String) {
