@@ -56,9 +56,12 @@ before its row: keep it. There is one markdown parser, `src/markdown.ts`, and it
 lets a half-written marker through.
 
 **Text.** Words are let out at 22 a second, faster when many wait (never more than 0.45 s
-behind), each fading in over 240 ms, from `accent` to `text`: it arrives in moonlight and
-settles into the ink (with Reduce Motion only the fade). A line of code or a row of a table is one step. The
-end is followed smoothly, never jumped to; whoever scrolled up stays where they are and
+behind). A burst, 60 words or more at once, as after a long thought, flows at one even pace
+until it is out, also when the answer is `done` meanwhile: 1,600 letters in about two seconds,
+longer ones faster, none for longer than four. Each word fades in over 240 ms, from
+`accent` to `text`: it arrives in moonlight and settles into the ink (with Reduce Motion all
+that is here at once, with only the fade). A line of code or a row of a table is one step.
+The end is followed smoothly, never jumped to; whoever scrolled up stays where they are and
 gets the "new below" button.
 
 **Sending.** The text leaves the composer and becomes the bubble in one movement
@@ -101,7 +104,7 @@ fade, and nothing travels, rolls, strikes or orbits. Nothing runs while nothing 
 | New step | the words roll: old ones up by 70 % of the line and out in 200 ms, new ones from 80 % below in 340 ms. A ring of 2 pt, 5 pt off the figure, violet to blue to aqua, turns once by 370° in 500 ms |
 | Work is over | its line folds in from 40 pt right, 12 pt below, 420 ms |
 | Text grows | the figure glides after it: what is left of the way shrinks by e^(−14 t), never more than 28 pt behind |
-| Whole answers | one that arrives whole while somebody looks is written like a streamed one; history is not. Until the last word is drawn the figure writes and the button is Stop; Stop shows the rest at once and calls `onStop` only while `canStop` |
+| Whole answers | one that arrives whole while somebody looks is written like a streamed one; history is not. Until the last word is drawn the figure writes and the button is Stop; Stop, a tap on the page or scrolling up shows the rest at once; Stop also calls `onStop`, only while `canStop` |
 | Question | the card rises 28 pt from 97 %, 420 ms; its options follow after 120 ms, 40 ms apart, 340 ms each. The chosen one fills with `added` from the touch point, 480 ms. Answered: the card shrinks to its line in 380 ms while the chosen words travel there in 420 ms, and the tick is drawn |
 | Change | rises the same way. From 360 ms the old text is struck through from left to right, 400 ms; from 720 ms the new one is uncovered the same way, 440 ms |
 | Card done | the button becomes a `done` pill with a tick, holds until 520 ms, shrinks to a 28 pt circle at the left in 420 ms; the note comes at 740 ms; by 1.7 s the circle is `added` |

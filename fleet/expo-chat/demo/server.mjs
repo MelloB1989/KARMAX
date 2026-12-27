@@ -123,7 +123,9 @@ export function createFleet({
       const id = `answer-${session.messages.filter(({ role }) => role === 'assistant').length + 1}`;
       let first = true;
       let n = 0;
-      const pieces = turn.text.match(/\S+\s*/g) ?? [];
+      if (turn.silence) await wait(turn.silence);
+      // All that was thought of at once, and the whole message a moment later.
+      const pieces = turn.burst ? [turn.text.slice(0, turn.burst)] : (turn.text.match(/\S+\s*/g) ?? []);
       for (const piece of pieces) {
         n += 1;
         // It arrives in gusts, a few words together, with a breath after a paragraph.
@@ -137,6 +139,7 @@ export function createFleet({
           await wait(2500);
         }
       }
+      if (turn.burst) await wait(100);
       say(session, { role: 'assistant', text: turn.text });
     }
     if (turn.question) {

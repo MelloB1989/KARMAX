@@ -35,6 +35,19 @@ export const BEFORE = `It waits for one thing only: somebody has to say which da
 - The page that shows the rows is in review
 - Nothing else depends on it`;
 
+/** All of it comes at once, after a long thought. */
+export const BURST = `${ANSWER}
+
+## What it takes
+
+${BEFORE}
+
+The rows that were read with day and month changed over have to be read again. They can be found by their run, so nothing else is touched, and the page that shows them needs no change.
+
+A reader that looks at the whole column first needs to ask only when no day in it is above twelve. In the files we have that is never so, and whoever sends the next one is asked once, not for every row.
+
+Shall I begin with the reader? What is wrong today stays marked until the next run is through.`;
+
 /** What the chat shows when it opens. */
 export const opening: Item[] = [
   { kind: 'day', id: 'd1', text: 'Today' },

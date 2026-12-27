@@ -91,5 +91,29 @@ export function cut(block: Block, beats: number): Block {
 /** Words per second: calm while little waits, and never further behind than this. */
 const CALM = 22;
 const BEHIND_S = 0.45;
+/** So many words at once are not a gust any more: somebody has thought, and says it all. */
+const BURST = 60;
+const LONGEST_S = 3.5;
 
-export const paceFor = (waiting: number): number => Math.max(CALM, waiting / BEHIND_S);
+/** The time in which that much is written: a page in two seconds, a book in three and a half. */
+const spread = (waiting: number) => Math.min(LONGEST_S, 0.6 + waiting * 0.005);
+
+/**
+ * How fast an answer is let out. Small pieces are caught up with at once. A burst flows at
+ * one even pace until it is out, and what comes meanwhile flows with it: the end of the
+ * text arriving does not hurry its beginning.
+ */
+export class Pace {
+  private left = 0;
+  private even = 0;
+
+  /** Beats that are due after `dt` seconds, when `waiting` are not shown yet. */
+  due(waiting: number, dt: number): number {
+    if (waiting - this.left >= BURST) this.even = Math.max(this.even, waiting / spread(waiting));
+    const speed = this.even ? Math.max(this.even, waiting / LONGEST_S) : Math.max(CALM, waiting / BEHIND_S);
+    const out = Math.min(waiting, speed * dt);
+    this.left = waiting - out;
+    if (this.left <= 0) this.even = 0;
+    return out;
+  }
+}

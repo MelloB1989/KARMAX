@@ -13,14 +13,15 @@ import {
   type ThemeInput,
   type ThemeName,
 } from '@karmax/expo-chat';
-import { ANSWER, asked, card, long, opening, question, steps } from './script';
+import { ANSWER, asked, BURST, card, long, opening, question, steps } from './script';
 
 /**
  * Plays a made-up conversation by itself, once. `?scene=` (or agentchat://?scene=)
  * shows one state instead: empty, long, away, keyboard (the field is open, a text is in
  * it, and a message goes up), choices (the field has its lower row), question or card
  * (it comes after two seconds, and waits for a finger), buttons (all the small ones: what
- * a tap told the app is said below), colours (500 items, and every
+ * a tap told the app is said below), burst (tools, four seconds of silence, and the whole
+ * answer at once), colours (500 items, and every
  * two seconds another set of colours: scroll, and nothing may move).
  */
 export default function App() {
@@ -130,6 +131,37 @@ export default function App() {
         put({ kind: 'mine', id: 'm2', text: asked, at: Date.now(), state: 'sent' });
         await wait(1500);
         if (on) chat.current?.setDraft('And what would you do next?');
+      })();
+      return () => {
+        on = false;
+      };
+    }
+    if (scene === 'burst') {
+      void (async () => {
+        await wait(1500);
+        if (!on) return;
+        put({ kind: 'mine', id: 'm2', text: asked, at: Date.now(), state: 'sent' });
+        setState('thinking');
+        const since = Date.now();
+        const work = (n: number, state: 'running' | 'done'): Item => ({
+          kind: 'work', id: 'w2', since,
+          steps: steps.slice(0, n).map((step, at) => ({ ...step, state: at < n - 1 ? 'done' : state })),
+        });
+        for (let n = 1; n <= steps.length; n++) {
+          await wait(600);
+          if (on) put(work(n, 'running'));
+        }
+        await wait(600);
+        if (on) put(work(steps.length, 'done'));
+        await wait(4000);
+        if (!on) return;
+        put({ ...work(steps.length, 'done'), seconds: Math.round((Date.now() - since) / 1000) } as Item);
+        put({ kind: 'answer', id: 'a2', text: '', done: false });
+        chat.current?.append('a2', BURST.slice(0, -110));
+        await wait(100);
+        if (!on) return;
+        put({ kind: 'answer', id: 'a2', text: BURST, done: true, at: Date.now() });
+        setState('idle');
       })();
       return () => {
         on = false;

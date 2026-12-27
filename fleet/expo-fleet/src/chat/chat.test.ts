@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 // The made-up fleet server of the chat module.
+import { BURST } from '../../../expo-chat/demo/script.mjs';
 import { createFleet } from '../../../expo-chat/demo/server.mjs';
 import { ItemMaker, readable } from './items';
 import { ChatLine } from './line';
@@ -81,6 +82,20 @@ test('one sends, tools run, text streams, and nothing is there twice', async () 
   const answer = state.entries[6] as Entry;
   assert.equal(texts.get(answer.id), answer.text, 'the streamed text is the whole text');
   line.stop();
+});
+
+test('an answer that comes in one piece after a silence is one answer', async () => {
+  const own = createFleet({ pace: 0.02 });
+  const { line, texts, until } = open('agent-helper-01', true, undefined, await own.listen());
+  await until('what was before', (s) => s.loaded);
+  await line.send('client-id-0001', 'burst');
+  const state = await until('the whole message', (s) => s.status === 'idle' && s.entries.at(-1)?.text === BURST);
+  const answer = state.entries.at(-1) as Entry;
+  assert.equal(answer.done, true);
+  assert.equal(texts.get(answer.id), BURST.slice(0, 1521));
+  assert.equal(state.entries.filter(({ text }) => text.startsWith(BURST.slice(0, 40))).length, 1);
+  line.stop();
+  await own.close();
 });
 
 test('a lost answer to a message does not send it twice', async () => {

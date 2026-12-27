@@ -15,6 +15,7 @@ import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -134,9 +135,24 @@ class ChatView(
       }
 
       override fun onScrolled(view: RecyclerView, dx: Int, dy: Int) {
+        // Not in here: the list may not get other rows while it moves.
+        if (view.scrollState == RecyclerView.SCROLL_STATE_DRAGGING && dy < 0 && writing) view.post(::hurry)
         if (view.scrollState != RecyclerView.SCROLL_STATE_IDLE && dy > 0 && distance() < near / 6) pinned = true
         older()
         showBelow()
+      }
+    })
+    val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+      override fun onSingleTapUp(e: MotionEvent): Boolean {
+        hurry()
+        return false
+      }
+    })
+    // It only listens: a link or a button under the finger gets its tap as well.
+    list.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+      override fun onInterceptTouchEvent(view: RecyclerView, e: MotionEvent): Boolean {
+        taps.onTouchEvent(e)
+        return false
       }
     })
     addView(list)
@@ -271,8 +287,8 @@ class ChatView(
         // What was there when the chat was opened was read long ago.
         it.rows = flat?.answer(item.id, item.blocks, !item.done) ?: emptyList()
         if (!new) it.reveal.all(it.rows)
-        // Whole at once, but somebody is looking: it is written all the same.
-        it.began = item.done
+        // Whole at once, or its first text faster than its row: somebody is looking, it is written.
+        it.began = item.done || (new && item.blocks.isNotEmpty())
         it.cut = it.reveal.cut(it.rows)
       }
       return
@@ -497,9 +513,8 @@ class ChatView(
         val old = stream.cut
         val cut = stream.reveal.cut(stream.rows)
         if (cut != old) {
-          if (!still) {
-            for (i in cut.indices) if (old.getOrNull(i)?.let { it == cut[i] } != true) cut[i].fade = now
-          }
+          // Without movement too: all of it is there at once, and only its colour comes.
+          for (i in cut.indices) if (old.getOrNull(i)?.let { it == cut[i] } != true) cut[i].fade = now
           stream.cut = cut
           changed = true
         }
@@ -585,7 +600,9 @@ class ChatView(
       wake()
     }
     stood = y
-    view.translationY = -lag
+    // A whole block at once is more than that: still it never goes down into the field.
+    val sunk = if (writing && pinned && motionAllowed()) way().coerceAtMost(height / 3) - (stage?.style?.itemGap ?: 0) / 2f else 0f
+    view.translationY = -maxOf(lag, sunk)
   }
 
   /** How fast the page moves after the end, in px a second. */
@@ -605,7 +622,9 @@ class ChatView(
     // After the end like something on a soft spring: a new line lifts the page, it does not
     // kick it, and before a large card the page first has to gather speed.
     val time = dt.coerceAtLeast(0.001f)
-    pace = minOf(pace + (stage?.style?.px(GATHER) ?: 0) * time, far * (1 - exp(-time * 14f)) / time)
+    // While words come it follows closer than the figure glides, or the figure sinks into the field.
+    val close = if (writing) 24f else 14f
+    pace = minOf(pace + (stage?.style?.px(GATHER) ?: 0) * time, far * (1 - exp(-time * close)) / time)
     val step = ceil(pace * time).toInt().coerceIn(1, far)
     list.scrollBy(0, step)
     val on = step < far && list.canScrollVertically(1)
@@ -987,6 +1006,13 @@ class ChatView(
 
   /** The rest of the text at once; the host is asked only while it has something to stop. */
   override fun stop() {
+    hurry()
+    if (setup?.composer?.canStop == true) out.stop()
+  }
+
+  /** Whoever taps the page or reads back does not wait for the words either. */
+  private fun hurry() {
+    if (!writing) return
     for ((id, stream) in streams) {
       if (id !in entries || !stream.busy) continue
       stream.reveal.all(stream.rows)
@@ -994,7 +1020,6 @@ class ChatView(
     }
     show()
     wake()
-    if (setup?.composer?.canStop == true) out.stop()
   }
   private val light = Paint(Paint.ANTI_ALIAS_FLAG)
 

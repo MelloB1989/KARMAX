@@ -87,6 +87,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     clipsToBounds = true
     list.delegate = self
     list.onArrange = { [weak self] shift in self?.placeFigure(shift) }
+    let tap = QuietTap(target: self, action: #selector(hurry))
+    tap.cancelsTouchesInView = false
+    list.addGestureRecognizer(tap)
     addSubview(list)
     aurora.alpha = 0
     list.addSubview(aurora)
@@ -622,6 +625,13 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     onSend(["id": item.id, "text": text])
   }
 
+  /// Whoever taps the page or reads back does not wait for the words either.
+  @objc private func hurry() {
+    guard wrote else { return }
+    list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
+    showPresence()
+  }
+
   /// What is here at once; and if there is somebody to stop, stop them.
   private func stopNow() {
     list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
@@ -764,6 +774,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       list.pinned = list.distanceToEnd < 24
       if list.pinned { below.news = false }
     }
+    if list.isDragging, !list.pinned, list.panGestureRecognizer.translation(in: list).y > 0 { hurry() }
     list.fill()
     below.show(!list.pinned && list.distanceToEnd > 160)
     askOlder()
@@ -774,6 +785,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
     list.pinned = false
+    hurry()
     return true
   }
 

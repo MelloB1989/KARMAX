@@ -2,39 +2,41 @@ import { useEffect, useMemo, useState } from 'react';
 import type { NativeAnswer } from '../types';
 import { BlockView } from './blocks';
 import type { Live } from './live';
-import { cut, paceFor, sizeOf } from './pace';
+import { calm } from './motion';
+import { cut, Pace, sizeOf } from './pace';
 
 /** An answer: whole, or let out word by word as it arrives. */
 export function AnswerView({ item, live, fresh }: { item: NativeAnswer; live: Live; fresh: boolean }) {
   // Once it has streamed here it stays drawn as it was: nothing is laid out again.
   // One that came whole while somebody looks is written too, not put there.
   const [streamed] = useState(!item.done || fresh);
-  const [whole] = useState(item.done);
   if (!streamed)
     return (
       <div className="kc-page">
         {item.blocks.map((block, at) => <BlockView key={at} block={block} fresh={false} />)}
       </div>
     );
-  return <Streamed item={item} live={live} whole={whole} />;
+  return <Streamed item={item} live={live} fresh={fresh} />;
 }
 
-function Streamed({ item, live, whole }: { item: NativeAnswer; live: Live; whole: boolean }) {
+function Streamed({ item, live, fresh }: { item: NativeAnswer; live: Live; fresh: boolean }) {
   const { id } = item;
   useMemo(() => live.begin(id, item.blocks), [id, item.blocks, live]);
-  // What was there before anybody looked is not written again.
-  const [shown, setShown] = useState(() => (whole ? 0 : item.blocks.reduce((sum, b) => sum + sizeOf(b), 0)));
+  // What was there before anybody looked is not written again. Text can be faster than its
+  // item: what a new answer brings with it was not seen by anybody either.
+  const [shown, setShown] = useState(() => (fresh ? 0 : item.blocks.reduce((sum, b) => sum + sizeOf(b), 0)));
 
   useEffect(() => {
     let frame = 0;
     let last = 0;
     let exact = shown;
+    const pace = new Pace();
     const tick = (now: number) => {
       const all = (live.get(id)?.blocks ?? []).reduce((sum, block) => sum + sizeOf(block), 0);
-      // The text began again, or became shorter.
-      if (exact > all || live.hurries(id)) exact = all;
       const before = Math.floor(exact);
-      exact = Math.min(all, exact + Math.min(0.05, (now - last) / 1000) * paceFor(all - exact));
+      // Somebody does not want to wait or to see it move, or the text became shorter.
+      if (live.hurries(id) || exact > all || calm()) exact = all;
+      exact += pace.due(all - exact, Math.min(0.05, (now - last) / 1000));
       last = now;
       if (Math.floor(exact) !== before) live.beat.current += 1;
       setShown(Math.floor(exact));

@@ -9,7 +9,54 @@ const REPORT = `The import stops because **two files use another date format**. 
 
 I would read both formats, and ask only where a date could be either.`;
 
+/**
+ * An answer after a long thought, as a real chat gave it: many tools, four seconds of
+ * nothing, then nearly all of the text as one piece, and the whole message right after it.
+ */
+export const BURST = `I have read all eight files. The import does not stop because of its size: **two of the files write their dates another way**, and the reader takes the first number for the month.
+
+## What I found
+
+| File | Rows | State |
+|:--|--:|:--|
+| spring.csv | 1,204 | read |
+| summer.csv | 988 | read |
+| autumn.csv | 1,377 | stops at row 41 |
+| winter.csv | 1,112 | stops at row 13 |
+
+In \`autumn.csv\` the day comes first. Up to row 40 every day is twelve or less, so nothing looks wrong, and forty rows are read with day and month changed over. That is worse than the stop itself, because nobody is told.
+
+\`\`\`ts
+const date = parse(row.date, 'dd/MM/yyyy');
+if (!date.valid) throw new RowError(row.line);
+\`\`\`
+
+There are three ways on:
+
+1. Read both formats, and ask only where a date could be either
+2. Refuse the whole file and say which rows are wrong
+3. Let whoever sends the file say its format once, and keep that
+
+I would take the first and add the third later. The reader looks at the whole column before it reads a single row: one day above twelve settles the format for all of them. Only a file without such a day needs a question, and of the eight files here that is not one.
+
+The forty rows that were read wrongly have to be read again. They can be found by their run, so nothing else is touched, and the page that shows them needs no change.
+
+## What it takes
+
+- The reader learns the second format, with a test for each file
+- The last run is taken back and started again
+- The list of runs says which format was used
+
+Shall I now begin with the reader? The rows that are wrong today stay marked until the next run is through.`;
+
 export const turns = [
+  {
+    match: /burst/i,
+    tools: ['spring', 'summer', 'autumn', 'winter', 'plan', 'runs', 'reader', 'rows'].map((name) => ({ tool: 'Read', input: { file_path: `data/${name}.csv` }, ms: 420 })),
+    silence: 4000,
+    text: BURST,
+    burst: 1521,
+  },
   {
     match: /which|format|choose/i,
     tools: [{ tool: 'Read', input: { file_path: 'data/autumn.csv' } }],

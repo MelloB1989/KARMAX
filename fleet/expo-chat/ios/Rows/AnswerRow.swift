@@ -92,7 +92,10 @@ final class AnswerRow: Row {
     var busy = false
     if reveal.hasMore || (isStreaming && reveal.done) {
       let from = reveal.index
-      let words = reveal.advance(dt)
+      // Without movement what is here fades in at once.
+      let still = style.reduceMotion && reveal.hasMore
+      if still { reveal.finish() }
+      let words = still ? 1 : reveal.advance(dt)
       if words > 0 {
         host.wordsCame()
         redo(from: from, birth: now)
@@ -198,6 +201,13 @@ private final class AnswerView: UIView {
     get { row?.elements(in: self) }
     set {}
   }
+}
+
+/// A tap anywhere on the page that takes nothing from what lies under the finger.
+@MainActor
+final class QuietTap: UITapGestureRecognizer {
+  override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+  override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
 }
 
 /// A tap that begins only on a link, and shows at once that it was hit.

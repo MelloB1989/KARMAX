@@ -47,7 +47,8 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
   if (known.current.drawn !== drawn) {
     const had = new Set(known.current.drawn.map(({ id }) => id));
     const from = drawn.findLastIndex(({ id }) => had.has(id)) + 1;
-    known.current = { drawn, from: drawn.length - from <= 2 ? from : drawn.length };
+    // The first that is there is what the chat was opened with, however short it is.
+    known.current = { drawn, from: had.size && drawn.length - from <= 2 ? from : drawn.length };
   }
   const freshFrom = known.current.from;
 
@@ -139,20 +140,26 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       const up = now < last - 1;
       last = now;
       if (now < box.clientHeight && up && latest.current.hasOlder) latest.current.onOlder?.();
-      if (up && performance.now() - touched < 1200 && end() - now > NEAR) pin(false);
-      else if (!pinned.current && end() - now <= NEAR) pin(true);
+      if (up && performance.now() - touched < 1200 && end() - now > NEAR) {
+        // Whoever reads back does not wait for the rest either.
+        live.finish();
+        pin(false);
+      } else if (!pinned.current && end() - now <= NEAR) pin(true);
     };
+    const all = () => live.finish();
+    box.addEventListener('click', all);
     box.addEventListener('scroll', moved, { passive: true });
     for (const name of ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const)
       box.addEventListener(name, touch, { passive: true });
     return () => {
       sizes.disconnect();
       cancelAnimationFrame(frame);
+      box.removeEventListener('click', all);
       box.removeEventListener('scroll', moved);
       for (const name of ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const)
         box.removeEventListener(name, touch);
     };
-  }, [pin]);
+  }, [live, pin]);
 
   // Older ones came above: what one reads stays where it is.
   const first = useRef<{ id?: string; height: number }>({ height: 0 });

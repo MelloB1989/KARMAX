@@ -16,6 +16,10 @@ struct Reveal {
   private(set) var shown = 0
   private var budget = 0.0
   private var quiet = 0.0
+  /// What was still waiting after the last step, in words, and the even pace of a
+  /// burst; 0 = none.
+  private var left = 0.0
+  private var even = 0.0
 
   /// Words per second when little is waiting.
   static let floor = 22.0
@@ -23,6 +27,10 @@ struct Reveal {
   static let perWord = 6.0
   /// The time in which a backlog would be caught up, in seconds.
   static let lag = 0.45
+  /// So many words at once are not a gust any more, and the longest time a burst
+  /// is written in.
+  static let burst = 60.0
+  static let longest = 3.5
 
   init(blocks: [Block] = [], done: Bool = false, whole: Bool = false) {
     self.blocks = blocks
@@ -62,9 +70,17 @@ struct Reveal {
     }
   }
 
+  /// Words that are here and not shown; an estimate is enough, it only sets the pace.
+  private var waiting: Double {
+    guard index < blocks.count else { return 0 }
+    return Double(blocks[index...].reduce(-shown) { $0 + $1.length + 1 }) / Reveal.perWord
+  }
+
   mutating func finish() {
     index = blocks.count
     shown = 0
+    left = 0
+    even = 0
   }
 
   /// Moves on by `dt` seconds. Returns the number of words that came out.
@@ -72,9 +88,18 @@ struct Reveal {
   mutating func advance(_ dt: Double) -> Int {
     guard index < blocks.count else { return 0 }
     quiet += dt
-    var waiting = -shown
-    for i in index..<blocks.count { waiting += blocks[i].length + 1 }
-    budget += dt * max(Reveal.floor, Double(waiting) / Reveal.perWord / Reveal.lag)
+    let waiting = self.waiting
+    // Small pieces are caught up with at once. A burst flows at one even pace until
+    // it is out, and what comes meanwhile flows with it: the end arriving does not
+    // hurry the beginning.
+    if waiting - left >= Reveal.burst {
+      even = max(even, waiting / min(Reveal.longest, 0.6 + waiting * 0.005))
+    }
+    budget += dt * (even > 0 ? max(even, waiting / Reveal.longest) : max(Reveal.floor, waiting / Reveal.lag))
+    defer {
+      left = self.waiting
+      if !hasMore { even = 0 }
+    }
     var words = 0
     while index < blocks.count {
       let block = blocks[index]

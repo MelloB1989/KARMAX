@@ -219,9 +219,15 @@ class Reveal {
     private set
   private var credit = 0f
 
+  /** What was still waiting after the last step, and the even pace of a burst; 0 = none. */
+  private var left = 0f
+  private var even = 0f
+
   fun all(rows: List<Row>) {
     position = rows.sumOf { it.size }
     credit = 0f
+    left = 0f
+    even = 0f
   }
 
   /**
@@ -233,9 +239,14 @@ class Reveal {
     val waiting = (rows.sumOf { it.size } - position) / 5.5f
     if (waiting <= 0f) {
       credit = 0f
+      left = 0f
+      even = 0f
       return false
     }
-    credit += maxOf(CALM, waiting / BEHIND) * dt
+    // Small pieces are caught up with at once. A burst flows at one even pace until it is out,
+    // and what comes meanwhile flows with it: the end arriving does not hurry the beginning.
+    if (waiting - left >= BURST) even = maxOf(even, waiting / minOf(LONGEST, 0.6f + waiting * 0.005f))
+    credit += (if (even > 0f) maxOf(even, waiting / LONGEST) else maxOf(CALM, waiting / BEHIND)) * dt
     while (credit > 0f) {
       val step = next(rows, closed)
       if (step == 0L) {
@@ -245,6 +256,7 @@ class Reveal {
       position = (step ushr 8).toInt()
       credit -= (step and 0xFF).toFloat()
     }
+    left = (rows.sumOf { it.size } - position) / 5.5f
     return position != before
   }
 
@@ -328,6 +340,10 @@ class Reveal {
     /** Words in a second while little waits, and never further behind than this. */
     private const val CALM = 22f
     private const val BEHIND = 0.45f
+
+    /** So many words at once are not a gust any more, and the longest time a burst is written in. */
+    private const val BURST = 60f
+    private const val LONGEST = 3.5f
     private const val LONG = 32
   }
 }
