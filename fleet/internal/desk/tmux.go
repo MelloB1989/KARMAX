@@ -192,6 +192,8 @@ type pane struct {
 	status   string    // fleetapi.Status*, when Claude Code runs in it
 	statusAt time.Time // when Claude Code wrote status; zero when it did not say
 	asked    bool      // it waits for an answer to something it asked
+	dialog   bool      // a dialog that was opened at its terminal stands in it, /model's too: no question of its own
+	version  string    // its Claude Code's version
 	peer     string    // the name its Claude Code answers to as a peer
 	cwd      string    // the pane's directory now
 	title    string    // the pane's title, as the program in it set it

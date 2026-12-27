@@ -254,8 +254,7 @@ func (m *Manager) Switch(ctx context.Context, name string, want fleetapi.ChatSet
 		return err
 	}
 	if err := m.useMenu(ctx, name, &d); err != nil {
-		m.closeMenu(ctx, name)
-		return err
+		return m.leaveMenu(ctx, name, err)
 	}
 	m.remember(m.claudeOf(name), d)
 	m.touch()
@@ -306,20 +305,32 @@ func (m *Manager) idle(ctx context.Context, name string) error {
 	if _, err := m.takes(ctx, name); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	live, err := m.sync(ctx)
-	m.mu.Unlock()
-	if err != nil {
+	if err := m.rests(ctx, name); err != nil {
 		return err
-	}
-	if p, up := live[name]; !up || p.status != fleetapi.StatusIdle {
-		return fmt.Errorf("%w: it is at work; switch when it is done", ErrNotTaking)
 	}
 	box, _, err := m.inputBox(ctx, name)
 	if err == nil && box != "" {
 		err = errTyping
 	}
 	return err
+}
+
+// rests is nil when session name's Claude Code says that it is idle.
+func (m *Manager) rests(ctx context.Context, name string) error {
+	p, up, err := m.paneOf(ctx, name)
+	if err == nil && (!up || p.status != fleetapi.StatusIdle) {
+		err = fmt.Errorf("%w: it is at work; switch when it is done", ErrNotTaking)
+	}
+	return err
+}
+
+// paneOf is session name's pane as it is now.
+func (m *Manager) paneOf(ctx context.Context, name string) (p pane, up bool, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	live, err := m.sync(ctx)
+	p, up = live[name]
+	return p, up, err
 }
 
 const menuCommand = "/model"
@@ -347,6 +358,11 @@ func (m *Manager) openMenu(ctx context.Context, name string) error {
 		}
 		box, at := commandBox(screen)
 		if box == menuCommand {
+			// A turn may have begun since: a peer's message, or a task of its own that ended.
+			if err := m.rests(ctx, name); err != nil {
+				m.clearCommand(ctx, name)
+				return err
+			}
 			// What it completes to is drawn below it a moment later, /model itself first: then this is pressed again.
 			if err := m.askPress(ctx, name, at, askKey{key: "Enter"}); err == nil || !errors.Is(err, ErrNotTaking) {
 				return err
@@ -442,21 +458,71 @@ func (m *Manager) menuMoved(ctx context.Context, name, from string) error {
 	return fmt.Errorf("%w: its /model dialog does not take the keys", ErrNotTaking)
 }
 
-// closeMenu leaves a /model dialog, or its question, without a change.
-func (m *Manager) closeMenu(ctx context.Context, name string) {
-	for range 3 {
+// leaveMenu ends a switch that failed with cause and did open a dialog. It
+// takes back only what is surely its own: Escape goes once to a /model dialog,
+// and once to the question that follows it, while the screen shows that and
+// Claude Code says that a dialog, no question and no turn, holds the session.
+// The error says what became of the dialog.
+func (m *Manager) leaveMenu(ctx context.Context, name string, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), setMenu)
+	defer cancel()
+	version, pressed := "", map[string]bool{}
+	for range askLooks {
 		screen, err := m.screen(ctx, name)
 		if err != nil {
-			return
+			break
 		}
-		from := fromMenu(screen)
-		if from == "" {
-			return
+		if _, box := commandBox(screen); box != "" { // the input line is back
+			if len(pressed) == 0 {
+				return cause
+			}
+			m.logf("%s: closed the /model dialog of Claude Code %s with Escape: %v", name, version, cause)
+			return fmt.Errorf("%w; fleetd closed the dialog with Escape", cause)
 		}
-		_ = m.askPress(ctx, name, from, askKey{key: "Escape"})
-		_ = m.menuMoved(ctx, name, from)
+		p, _, err := m.paneOf(ctx, name)
+		if err != nil {
+			break
+		}
+		version = cmp.Or(p.version, version, "(version not known)")
+		if title, from := ownMenu(screen); from != "" && p.dialog && !pressed[title] {
+			if err := m.askPress(ctx, name, from, askKey{key: "Escape"}); err == nil {
+				pressed[title] = true
+			} else if !errors.Is(err, ErrNotTaking) {
+				break
+			}
+		}
+		if pause(ctx, askEvery) != nil {
+			break
+		}
 	}
-	m.logf("%s: a /model dialog stands open", name)
+	did := "fleetd cannot tell that it is its own /model dialog and pressed nothing"
+	if len(pressed) > 0 {
+		did = "fleetd pressed Escape and its input line did not come back"
+	}
+	m.logf("%s: a dialog of Claude Code %s stands open after a switch: %s: %v", name, cmp.Or(version, "(version not known)"), did, cause)
+	return fmt.Errorf("%w; a dialog is open at its terminal and holds the session until somebody closes it there: %s", cause, did)
+}
+
+// ownMenu is a screen from the last rule on, and the title there, when that is
+// a /model dialog or its question, however the rest of it is drawn.
+func ownMenu(screen string) (title, from string) {
+	lines := strings.Split(strings.TrimRight(screen, "\n "), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !strings.HasPrefix(lines[i], "▔▔") && !strings.HasPrefix(lines[i], "──") {
+			continue
+		}
+		from = strings.Join(lines[i:], "\n")
+		for _, l := range lines[i+1:] {
+			if title = strings.ToLower(strings.TrimSpace(l)); title != "" {
+				break
+			}
+		}
+		if (title == "select model" || title == "switch model?") && strings.Contains(strings.ToLower(from), "esc to ") {
+			return title, from
+		}
+		break
+	}
+	return "", ""
 }
 
 // fromMenu is a screen from the rule of a /model dialog on, "" when none is its last thing.
