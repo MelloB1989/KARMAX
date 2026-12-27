@@ -17,6 +17,9 @@ data class Words(private val all: Map<String, String>) {
     return text
   }
 
+  /** For somebody who listens: the word that says what the text is, and the text. */
+  fun said(name: String, text: String) = if (this[name].isEmpty()) text else this[name] + ": " + text
+
   /** "12 s", "2 min", "1 h 5 min". */
   fun time(seconds: Int): String = when {
     seconds < 60 -> with("seconds", "n" to seconds.toString())
