@@ -30,14 +30,15 @@ func (m ChatMemory) Keep(ctx context.Context, c agentchat.Chat, by who.Person, t
 // keeps the login alone, which gives only what a group gives to that login.
 func (m ChatMemory) reach(c agentchat.Chat, by who.Person) memoryReach {
 	w, admin := tailnet.Who{Login: by.Login, Shared: true}, false
-	if by.Login == "" {
+	if !sameLogin(by.Login, by.Login) {
 		return memoryReach{}
 	}
-	if strings.EqualFold(by.Login, c.Owner) {
+	owns := sameLogin(by.Login, c.Owner)
+	if owns {
 		w = tailnet.Who{Login: c.Owner, StableID: c.Device, Shared: c.Shared}
 		admin = c.Admin && m.Admin != nil && m.Admin(c)
 	}
-	return m.Groups.ChatReach(m.Groups.Of(w), admin, c)
+	return m.Groups.ChatReach(m.Groups.Of(w), admin, c).readBy(!owns)
 }
 
 func (m ChatMemory) Reach(c agentchat.Chat, by who.Person) string {
@@ -59,9 +60,9 @@ func (m ChatMemory) Notes(ctx context.Context, c agentchat.Chat, by who.Person, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	got, err := m.Ask(ctx, text, few, outbound.MemoryAsker{Login: by.Login, Email: by.Email, Reach: is.Reach, WithoutOwn: is.Along && !asked})
+	got, err := m.Ask(ctx, text, few, outbound.MemoryAsker{Login: by.Login, Email: by.Email, Reach: is.Reach, WithoutOwn: is.Along})
 	if err != nil {
 		return "", err
 	}
-	return memoryNotes(got.Notes, asked), nil
+	return foundNotes(memoryNotes(got.Notes, asked), asked, is.Along), nil
 }

@@ -29,6 +29,7 @@ func chatsWithMemory(t *testing.T) (c *chatRig, m *DeskMemory, asked *[]outbound
 			}
 			return fleetapi.DeskSession{}, false
 		},
+		Sessions: func(context.Context) ([]fleetapi.DeskSession, error) { return c.f.sessions, nil },
 		Ask: func(_ context.Context, _ string, _ int, w outbound.MemoryAsker) (outbound.PersonNotes, error) {
 			*asked = append(*asked, w)
 			return outbound.PersonNotes{Applied: true, Notes: []outbound.PersonNote{{Content: "A NOTE", Score: 1}}}, nil
@@ -39,11 +40,17 @@ func chatsWithMemory(t *testing.T) (c *chatRig, m *DeskMemory, asked *[]outbound
 	return c, m, asked
 }
 
-// hookOf is a request with the key of an OS user, as the hook or a program in one of that user's sessions makes it.
+// hookOf is a request with a session's own key, as its hook makes it.
 func hookOf(m *DeskMemory, user, session, do, text string) string {
+	return hookFrom(m, user, session, session, do, text)
+}
+
+// hookFrom is a request about a session with the key of another, as a program in that one makes it.
+func hookFrom(m *DeskMemory, user, from, session, do, text string) string {
+	s, _ := m.Session(context.Background(), from)
 	req := httptest.NewRequest("POST", "/v1/desk/memory", strings.NewReader(`{"prompt":`+quote(text)+`}`))
 	req.Header.Set(headSession, session)
-	req.Header.Set(desk.MemoryKeyHeader, desk.MemoryKey(m.Secret, user))
+	req.Header.Set(desk.MemoryKeyHeader, desk.MemoryKey(m.Secret, user, from, s.Created))
 	if do != "" {
 		req.Header.Set(headDo, do)
 	}
@@ -96,7 +103,7 @@ func TestReviewAnotherSessionOfTheSameOSUser(t *testing.T) {
 	}
 	*asked = nil
 	// From chat-friend: FLEET_DESK_SESSION=chat-out fleetctl memory recall "pay"
-	got := hookOf(m, "builder", "chat-out", doSearch, "pay")
+	got := hookFrom(m, "builder", "chat-friend", "chat-out", doSearch, "pay")
 	if len(*asked) != 0 {
 		t.Errorf("a program in friend's session is told %q, asked for %+v", got, (*asked)[0])
 	}

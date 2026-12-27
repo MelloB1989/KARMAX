@@ -99,7 +99,12 @@ func (s *Scopes) member(who PersonAsker) (member, why string, err error) {
 	if err != nil {
 		return "", "", err
 	}
+	// ToLower makes other characters into ASCII letters, the Kelvin sign into a
+	// k. An email only speaks against a member, so there that is no harm.
 	login, email := strings.ToLower(strings.TrimSpace(who.Login)), strings.ToLower(strings.TrimSpace(who.Email))
+	if !plainASCII(strings.TrimSpace(who.Login)) {
+		return "", "the login has characters that are not plain ASCII", nil
+	}
 	var byLogin, byEmail []string
 	add := func(to *[]string, m string) {
 		if !slices.Contains(*to, m) {
@@ -111,7 +116,7 @@ func (s *Scopes) member(who PersonAsker) (member, why string, err error) {
 		if id == "" || d.Member == "" || d.ExternalKind != kindTailnet && d.ExternalKind != kindEmail {
 			continue
 		}
-		if id == login {
+		if id == login && plainASCII(strings.TrimSpace(d.ExternalID)) {
 			add(&byLogin, d.Member)
 		}
 		if id == email && d.ExternalKind == kindEmail {
@@ -127,6 +132,10 @@ func (s *Scopes) member(who PersonAsker) (member, why string, err error) {
 		return "", "the directory names another member for this email than for this login", nil
 	}
 	return byLogin[0], "", nil
+}
+
+func plainASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' })
 }
 
 // ownNamespace is where a member's own memory is, or why it cannot be told

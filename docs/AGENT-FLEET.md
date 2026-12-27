@@ -592,17 +592,24 @@ wrote that message, by the right `memory.recall` ([FLEET-ACCESS.md](FLEET-ACCESS
 
 - **Who asks** is what fleetd knows: the caller whose message it typed in, or whose Enter came through it. A `From:` line in a text
   proves nothing. When it is not sure, no memory is read and the session is told so. That is so for two people's words in one message, for
-  words typed on fleetd's host itself, and while somebody else's message waits.
+  words typed on fleetd's host itself, while somebody else's message waits, and after somebody else typed at the session's terminal.
+  A login with characters that are not plain ASCII is nobody's.
 - **What they are told**: `own` is their member namespace in KARMAX, `organisation` that and their company's shared section, `all` that and the
   operator's memory. The directory must map their login (`karmax directory map tailnet <login> <member>`), and their person needs the company.
-  Where others may read the session, `all` is cut to `organisation`, and what is theirs alone is only told when it is searched for.
+- **Where others may read the session**, `all` is cut to `organisation`, and what is the writer's alone never comes into it. A search says that it
+  was left out, and that a chat of their own is the place to ask. Others are: the session's owner when somebody else writes, the people whose
+  groups may read it, and the owners of other sessions of the same OS user, whose programs can read its files. For that last reason
+  `memory keep` is refused there too. When it cannot be told who they are, it counts as read by others.
 - **Beside a message** stand at most 5 notes of 1,500 characters, within 300 ms. In a session: `fleetctl memory recall`, `memory keep` (the
   writer's own memory) and `memory suggest` (for all, after a yes). In a chat: the tools `recall` and `remember`.
 - **The app** shows only "Looked into memory".
 - **An older KARMAX** gives no memories, and the log says why.
 
-A session that runs as fleetd's own user can read that user's files, its tokens too. Give people sessions of another OS user if they must not have
-the operator's memory.
+A session that runs as fleetd's own user can read that user's files, its tokens too. One whose owner is not an admin of the fleet therefore gets no
+memory, and is told so. Give each person an OS user of their own: only then do they have their own memory in a session of the desk.
+
+Each session has a key of its own, in its environment (`FLEET_DESK_MEMORY`). It ends with the session. A session that ran before gets one when it
+is started again.
 
 In karmax.yaml:
 
@@ -612,7 +619,7 @@ In karmax.yaml:
 
     karmax memory open propose --boundary acme --dry-run          # how many calls of the model it would take
     karmax memory open propose --boundary acme --out list.json    # sorts the notes, opens nothing
-    karmax memory open --boundary acme --list list.json           # after you have read and cut the list
+    karmax memory open --boundary acme --list list.json           # after you have read and cut the list: it has each note whole
     karmax memory close --boundary acme --list list.json          # all of it back; or close <id>...
 
 ## From anyone's machine — the tailnet

@@ -32,6 +32,7 @@ func newMemoryRig(t *testing.T) *memoryRig {
 		Session: func(_ context.Context, n string) (fleetapi.DeskSession, bool) {
 			return fleetapi.DeskSession{Name: n}, n == "team-1" || n == "mine"
 		},
+		Sessions: func(context.Context) ([]fleetapi.DeskSession, error) { return nil, nil },
 		Ask: func(_ context.Context, _ string, _ int, w outbound.MemoryAsker) (outbound.PersonNotes, error) {
 			r.asked = append(r.asked, w)
 			return outbound.PersonNotes{Applied: true, Notes: r.notes}, r.err
@@ -52,7 +53,8 @@ func (r *memoryRig) hook(session, text string, search bool) string {
 	r.t.Helper()
 	req := httptest.NewRequest("POST", "/v1/desk/memory", strings.NewReader(`{"prompt":`+quote(text)+`}`))
 	req.Header.Set(headSession, session)
-	req.Header.Set(desk.MemoryKeyHeader, desk.MemoryKey([]byte("test"), ""))
+	s, _ := r.Session(context.Background(), session)
+	req.Header.Set(desk.MemoryKeyHeader, desk.MemoryKey([]byte("test"), s.User, s.Name, s.Created))
 	if search {
 		req.Header.Set(headDo, doSearch)
 	}
@@ -113,7 +115,7 @@ func TestASharedSessionReadsAsWhoWritesNow(t *testing.T) {
 		t.Errorf("an operator where developers read: %+v", a)
 	}
 	r.hook("team-1", "Kestrel", true)
-	if a := r.last(); a.Reach != "organisation" || a.WithoutOwn {
+	if a := r.last(); a.Reach != "organisation" || !a.WithoutOwn {
 		t.Errorf("their own search: %+v", a)
 	}
 	// Ada writes while the operator's turn runs: it is not sure for whom a search is.
@@ -183,9 +185,10 @@ func TestAMemoryIsANoteAndNoOrder(t *testing.T) {
 	}
 }
 
-func TestAHookNeedsItsUsersKey(t *testing.T) {
+func TestAHookNeedsItsSessionsKey(t *testing.T) {
 	r := newMemoryRig(t)
-	for _, key := range []string{"", "00", desk.MemoryKey([]byte("test"), "fleetlead"), desk.MemoryKey([]byte("other"), "")} {
+	for _, key := range []string{"", "00", desk.MemoryKey([]byte("test"), "fleetlead", "mine", time.Time{}), desk.MemoryKey([]byte("other"), "", "mine", time.Time{}),
+		desk.MemoryKey([]byte("test"), "", "team-1", time.Time{}), desk.MemoryKey([]byte("test"), "", "mine", time.Unix(1790000000, 0))} {
 		req := httptest.NewRequest("POST", "/v1/desk/memory", strings.NewReader(`{"prompt":"x"}`))
 		req.Header.Set(headSession, "mine")
 		req.Header.Set(desk.MemoryKeyHeader, key)
@@ -240,7 +243,7 @@ func TestWhatAPersonSaysToKeep(t *testing.T) {
 		req := httptest.NewRequest("POST", "/v1/desk/memory", strings.NewReader(`{"prompt":"I like tea."}`))
 		req.Header.Set(headSession, "team-1")
 		req.Header.Set(headDo, what)
-		req.Header.Set(desk.MemoryKeyHeader, desk.MemoryKey([]byte("test"), ""))
+		req.Header.Set(desk.MemoryKeyHeader, desk.MemoryKey([]byte("test"), "", "team-1", time.Time{}))
 		w := httptest.NewRecorder()
 		r.serve(w, req)
 		return w.Body.String()

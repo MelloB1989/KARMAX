@@ -42,7 +42,8 @@ type OpenLine struct {
 	Title  string    `json:"title"`
 	Date   time.Time `json:"date,omitzero"`
 	From   string    `json:"from"`
-	First  string    `json:"first"`
+	// Text is the whole note, on one line: who opens it has read all of it.
+	Text string `json:"text"`
 	// Older is a note that is open already, by a copy older than itself.
 	Older bool `json:"older,omitempty"`
 }
@@ -153,8 +154,7 @@ func (s *Scopes) Propose(ctx context.Context, boundary string, judge ShareJudge,
 			at = e.CreatedAt
 		}
 		text := strings.Join(strings.Fields(WithoutFactMeta(e.Content)), " ")
-		first := []rune(text)
-		lines = append(lines, OpenLine{ID: e.ID, Sum: textSum(e.Content), Folder: folder, Title: title, Date: at, From: from, First: string(first[:min(len(first), 160)]), Older: open})
+		lines = append(lines, OpenLine{ID: e.ID, Sum: textSum(e.Content), Folder: folder, Title: title, Date: at, From: from, Text: text, Older: open})
 		texts = append(texts, text)
 	}
 	for i := 0; i < len(lines); i += judgedAtOnce {

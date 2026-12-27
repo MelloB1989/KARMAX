@@ -63,7 +63,7 @@ func TestReviewWhatWasSaidAloneIsNotShared(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, l := range got.Lines {
-		if strings.Contains(l.First, "ADA") {
+		if strings.Contains(l.Text, "ADA") {
 			t.Errorf("proposed: %+v", l)
 		}
 	}
@@ -91,8 +91,8 @@ func TestReviewTheListShowsWhatIsOpened(t *testing.T) {
 	if _, err := p.Open(ctx, "acme", "list-1", "op@example.com", got.Lines); err != nil {
 		t.Fatal(err)
 	}
-	if told, _ := p.told("Merlin", ada); strings.Contains(told, "BOB") && !strings.Contains(l.First, "BOB") && !strings.Contains(l.First, "…") {
-		t.Errorf("ada is told of BOB, and the list had only: %s", l.First)
+	if told, _ := p.told("Merlin", ada); strings.Contains(told, "BOB") && !strings.Contains(l.Text, "BOB") && !strings.Contains(l.Text, "…") {
+		t.Errorf("ada is told of BOB, and the list had only: %s", l.Text)
 	}
 }
 

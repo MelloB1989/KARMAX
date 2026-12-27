@@ -117,7 +117,7 @@ func (m *Manager) userHooks(user string) string {
 	}
 	if err == nil {
 		var file []byte
-		if file, err = m.runAs(context.Background(), user, bytes.NewReader(hookSettings("", string(cont), string(typed), m.memoryKey(user))), putHookScript, hookSettingsFile); err == nil {
+		if file, err = m.runAs(context.Background(), user, bytes.NewReader(hookSettings("", string(cont), string(typed), m.remembers())), putHookScript, hookSettingsFile); err == nil {
 			return string(file)
 		}
 	}
@@ -151,7 +151,7 @@ func (m *Manager) hooks() bool {
 		return true
 	}
 	return ok(m.HookScript, []byte(hookScript), 0o700) && ok(m.continueScript(), claudehooks.Continue, 0o700) &&
-		ok(m.HookSettings, hookSettings(m.HookScript, m.continueScript(), "", m.memoryKey("")), 0o600)
+		ok(m.HookSettings, hookSettings(m.HookScript, m.continueScript(), "", m.remembers()), 0o600)
 }
 
 func (m *Manager) notesDir() string {

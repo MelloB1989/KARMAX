@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -169,27 +168,16 @@ func deskTool(session, do, text string) (string, error) {
 }
 
 func askDesk(w io.Writer, session, do, text string) error {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	b, err := os.ReadFile(filepath.Join(home, desk.MemoryKeyFile))
-	if err != nil {
+	key, base, ok := strings.Cut(os.Getenv(desk.MemoryEnv), " ")
+	if !ok {
 		return errors.New("memory is not there for this session: fleetd has given it no key")
 	}
 	body, _ := json.Marshal(map[string]string{"prompt": text})
-	head, base := http.Header{}, ""
-	for l := range strings.Lines(string(b)) {
-		k, v, _ := strings.Cut(strings.TrimSpace(l), ": ")
-		if head.Set(k, v); k == "X-Fleet-Url" {
-			base = v
-		}
-	}
 	req, err := http.NewRequest("POST", base+"/v1/desk/memory", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	req.Header = head
+	req.Header.Set(desk.MemoryKeyHeader, key)
 	req.Header.Set("X-Fleet-Desk-Session", session)
 	req.Header.Set("X-Fleet-Desk-Do", do)
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)

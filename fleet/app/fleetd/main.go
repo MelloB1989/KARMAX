@@ -399,6 +399,11 @@ func run(cfgPath string, once bool) error {
 			}
 			dk.MemoryURL, dk.MemorySecret = "http://"+cfg.Listen, secret
 			ops = server.WithDeskMemory(ops, &server.DeskMemory{Groups: groups, Ask: karmax.RecallFor, Keep: karmax.KeepFor, Suggest: f.Suggest, Secret: secret, Log: log.Printf,
+				Sessions: func(ctx context.Context) ([]fleetapi.DeskSession, error) {
+					l, err := dk.List(ctx, 0)
+					return l.Sessions, err
+				},
+				Operator: func(s fleetapi.DeskSession) bool { return ownAdmin(agentchat.Chat{Owner: s.Owner})(s.OwnerDevice) },
 				Session: func(ctx context.Context, name string) (fleetapi.DeskSession, bool) {
 					l, err := dk.List(ctx, 0)
 					i := slices.IndexFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == name })

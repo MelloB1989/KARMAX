@@ -280,7 +280,8 @@ func (m *Manager) paneArgv(r record, restart bool) []string {
 		return []string{m.Shell, "-lc", "exec " + m.userShell(r)}
 	case r.User != "":
 		// Never a shell of the desk's own user after it: that would undo the isolation.
-		return []string{m.Shell, "-lc", m.asUser(r, restart && m.comesBack(r)) + "; exec " + m.userShell(r)}
+		hand, take := m.handMemory(r)
+		return []string{m.Shell, "-lc", hand + m.asUser(r, restart && m.comesBack(r), take) + "; exec " + m.userShell(r)}
 	case cmd == runShell:
 		return []string{m.Shell, "-l"}
 	}
@@ -299,13 +300,14 @@ func (m *Manager) paneArgv(r record, restart bool) []string {
 	if ex := exports(r.Env); ex != "" {
 		line = ex + "; " + line
 	}
+	line = m.memoryLine(r) + line
 	return []string{m.Shell, "-lc", line + "; exec " + shq(m.Shell) + " -l"}
 }
 
 // asUser is a session's command as its own OS user: a login shell of that user's, with their HOME (so their own
 // ~/.claude), in the session's dir, with only the session's own environment (sudo drops the desk's, and no TMUX
-// names the desk's server), and no desk hooks, whose file that user cannot read.
-func (m *Manager) asUser(r record, resume bool) string {
+// names the desk's server), and no desk hooks, whose file that user cannot read. first is what its shell runs before.
+func (m *Manager) asUser(r record, resume bool, first string) string {
 	cmd := r.Command
 	if isClaude(cmd) {
 		cmd = claudeLine("claude", cmd, r.Claude, resume)
@@ -328,7 +330,7 @@ func (m *Manager) asUser(r record, resume bool) string {
 	if p := m.whoFile(r.Name, r.User); p != "" {
 		env = append(env, "FLEET_DESK_WHO="+shq(p))
 	}
-	inner := "cd " + shq(r.Dir) + " && exec env -u TMUX -u TMUX_PANE " + strings.Join(append(unset, env...), " ") + " " + cmd
+	inner := first + "cd " + shq(r.Dir) + " && exec env -u TMUX -u TMUX_PANE " + strings.Join(append(unset, env...), " ") + " " + cmd
 	return shq(m.sudo()) + " -n -u " + shq(r.User) + " -H -- /bin/sh -lc " + shq(inner)
 }
 

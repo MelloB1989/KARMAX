@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The hook as Claude Code runs it: the message on standard input, and what it
@@ -28,11 +29,14 @@ func TestTheMemoryHookAsksFleetd(t *testing.T) {
 		io.WriteString(w, "a note")
 	}))
 	defer s.Close()
-	home := t.TempDir()
-	m := &Manager{Home: home, MemoryURL: s.URL, MemorySecret: []byte("test")}
+	state := t.TempDir()
+	made := time.Unix(1790000000, 5)
+	m := &Manager{Shell: "/bin/sh", MemoryURL: s.URL, MemorySecret: []byte("test"), HookSettings: filepath.Join(state, hookSettingsFile)}
+	key := MemoryKey([]byte("test"), "", "team-1", made)
+	in := "" // what the session has in its environment
 	run := func(session string) string {
 		c := exec.Command("/bin/sh", "-c", memoryHook)
-		c.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "FLEET_DESK_SESSION=" + session}
+		c.Env = []string{"PATH=" + os.Getenv("PATH"), "FLEET_DESK_SESSION=" + session, MemoryEnv + "=" + in}
 		c.Stdin = strings.NewReader(`{"prompt":"it's $(id) \"quoted\""}`)
 		out, err := c.CombinedOutput()
 		if err != nil {
@@ -43,13 +47,8 @@ func TestTheMemoryHookAsksFleetd(t *testing.T) {
 	if got := run("team-1"); got != "" || head != nil {
 		t.Errorf("without a key: %q", got)
 	}
-	if !m.memoryKey("") {
-		t.Fatal("no key was written")
-	}
-	if fi, err := os.Stat(filepath.Join(home, MemoryKeyFile)); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("the key's file: %v %v", fi, err)
-	}
-	if got := run("team-1"); got != "a note" || head.Get(MemoryKeyHeader) != MemoryKey([]byte("test"), "") || head.Get("X-Fleet-Desk-Session") != "team-1" ||
+	in = key + " " + s.URL
+	if got := run("team-1"); got != "a note" || head.Get(MemoryKeyHeader) != key || head.Get("X-Fleet-Desk-Session") != "team-1" ||
 		body != `{"prompt":"it's $(id) \"quoted\""}` {
 		t.Errorf("%q, sent %v %q", got, head, body)
 	}
@@ -61,10 +60,58 @@ func TestTheMemoryHookAsksFleetd(t *testing.T) {
 	if got := run("team-1"); got != "" {
 		t.Errorf("fleetd is away: %q", got)
 	}
-	if (&Manager{Home: home}).memoryKey("") {
+	if got := string(hookSettings("/x", "/y", "", true)); strings.Count(got, "/v1/desk/memory") != 1 || strings.Contains(got, key) {
+		t.Errorf("settings: %s", got)
+	}
+	if m.MemoryURL = ""; m.remembers() || m.memoryLine(record{Name: "team-1", Command: "claude"}) != "" {
 		t.Error("a hook without fleetd's address")
 	}
-	if got := string(hookSettings("/x", "/y", "", true)); strings.Count(got, "/v1/desk/memory") != 1 || strings.Contains(got, MemoryKey([]byte("test"), "")) {
-		t.Errorf("settings: %s", got)
+}
+
+// A session has the key of its own in its environment. No command line has it, and no file once the session runs.
+func TestASessionHasAKeyOfItsOwn(t *testing.T) {
+	t.Parallel()
+	state, home, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	log := filepath.Join(state, "sudo.log")
+	claude := filepath.Join(bin, "claude")
+	if err := os.WriteFile(claude, []byte("#!/bin/sh\nprintf 'has %s of %s\\n' \"$"+MemoryEnv+"\" \"$FLEET_DESK_SESSION\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{Shell: "/bin/sh", Claude: claude, Sudo: sudoShim(t, home, bin, log), MemoryURL: "http://192.0.2.1:7878", MemorySecret: []byte("test"),
+		HookScript: filepath.Join(state, "desk-hook.sh"), HookSettings: filepath.Join(state, hookSettingsFile)}
+	seen := map[string]bool{}
+	for _, r := range []record{{Name: "one"}, {Name: "two"}, {Name: "one", Created: time.Unix(1790000000, 0)}, {Name: "one", User: leadUser}, {Name: "two", User: leadUser}} {
+		r.Command, r.Dir = "claude", state
+		want := MemoryKey([]byte("test"), r.User, r.Name, r.Created)
+		if seen[want] {
+			t.Errorf("%+v has the key of another", r)
+		}
+		seen[want] = true
+		for _, again := range []bool{false, true} { // a restart lays it out anew
+			argv := m.paneArgv(r, again)
+			if strings.Contains(strings.Join(argv, " "), want) {
+				t.Errorf("%s: the key is in its command line: %q", r.Name, argv)
+			}
+			line, _, _ := strings.Cut(argv[2], "; exec ") // without the shell that stays
+			c := exec.Command(argv[0], "-c", line)
+			c.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + state, "FLEET_DESK_SESSION=" + r.Name}
+			out, err := c.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "has "+want+" "+m.MemoryURL+" of "+r.Name) {
+				t.Errorf("%s of %q, again %v: %v %s\n%s", r.Name, r.User, again, err, out, argv[2])
+			}
+			for _, dir := range []string{state, home} {
+				filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+					if err == nil && !d.IsDir() {
+						if b, _ := os.ReadFile(p); strings.Contains(string(b), want) {
+							t.Errorf("%s still has the key", p)
+						}
+					}
+					return nil
+				})
+			}
+		}
+	}
+	if got := strings.Join(m.paneArgv(record{Name: "sh", Command: runShell}, false), " "); strings.Contains(got, MemoryEnv) {
+		t.Errorf("a shell: %s", got)
 	}
 }

@@ -36,7 +36,7 @@ func TestNotesAreOpenedByAListSomebodyRead(t *testing.T) {
 		t.Fatalf("a dry run: %+v %v", got, err)
 	}
 	got, err := p.Propose(ctx, "acme", j, 0, false)
-	if err != nil || j.calls != 1 || len(got.Lines) != 1 || !strings.Contains(got.Lines[0].First, "Friday") || got.Unsure != 2 {
+	if err != nil || j.calls != 1 || len(got.Lines) != 1 || !strings.Contains(got.Lines[0].Text, "Friday") || got.Unsure != 2 {
 		t.Fatalf("%+v %v", got, err)
 	}
 	p.sees("Merlin", map[string]string{"op": "PRIVATE SHARED BOB"}) // it opened nothing
