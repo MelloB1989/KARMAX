@@ -580,6 +580,7 @@ class ChatView(
     return view.bottom - (list.height - list.paddingBottom) + (stage?.style?.px(160f) ?: 0)
   }
 
+  private var hurried = false
   private var lag = 0f
   private var stood = Int.MIN_VALUE
 
@@ -603,6 +604,13 @@ class ChatView(
     // A whole block at once is more than that: still it never goes down into the field.
     val sunk = if (writing && pinned && motionAllowed()) way().coerceAtMost(height / 3) - (stage?.style?.itemGap ?: 0) / 2f else 0f
     view.translationY = -maxOf(lag, sunk)
+    // Behind words that were asked for all at once it is gone until the page has come to it.
+    if (hurried && !list.hasPendingAdapterUpdates()) {
+      val room = (stage?.style?.itemGap ?: 0).toFloat()
+      val under = if (pinned && motionAllowed()) way().toFloat() else 0f
+      if (under <= room / 2) hurried = false
+      view.alpha = if (hurried && room > 0) (1.5f - under / room).coerceIn(0f, 1f) else 1f
+    }
   }
 
   /** How fast the page moves after the end, in px a second. */
@@ -1018,6 +1026,7 @@ class ChatView(
       stream.reveal.all(stream.rows)
       stream.cut = stream.rows
     }
+    hurried = true
     show()
     wake()
   }
