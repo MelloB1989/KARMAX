@@ -95,7 +95,8 @@ export class ItemMaker {
     const { id, text, at, done, sent } = entry;
     if (entry.role === 'user') return [{ kind: 'mine', id, text, at, state: sent ?? 'sent' }];
     const { card } = this.options;
-    if (!done) return [{ kind: 'answer', id, text: readable(text, card?.lang), done, at }];
+    // Its text goes to the chat piece by piece (`onText`); here too it would be there twice.
+    if (!done) return [{ kind: 'answer', id, text: '', done, at }];
     if (!card) return [{ kind: 'answer', id, text, done, at }];
 
     const items: Item[] = [];
