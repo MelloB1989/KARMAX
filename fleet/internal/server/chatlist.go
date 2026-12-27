@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
@@ -28,8 +29,9 @@ type chatEnder interface {
 
 // lastSaid are sessions' last words and settings as last read, by Claude Code session.
 type lastSaid struct {
-	mu sync.Mutex
-	m  map[string]lastAt
+	mu     sync.Mutex
+	m      map[string]lastAt
+	forgot atomic.Uint64 // times that forget was called: an open stream reads anew then
 }
 
 type lastAt struct {
@@ -59,6 +61,7 @@ func (l *lastSaid) forget(claude string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.m, claude)
+	l.forgot.Add(1)
 }
 
 // read has the last words of ss be known, and is which of them ask a question, as far as both can be read in time.

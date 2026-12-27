@@ -427,7 +427,7 @@ type deskPiece struct {
 }
 
 // chatStream is a session on fleetd's machine as it goes.
-func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights, open *held) (any, error) {
+func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights, open *held, last *lastSaid) (any, error) {
 	pos, err := parseDeskPos(streamFrom(r))
 	if err != nil {
 		return nil, err
@@ -467,6 +467,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 	have, fails := 0, 0
 	var q streamAsks
 	var set streamSettings
+	var forgot uint64
 	for first := true; ; first = false {
 		if !first {
 			if s, err = find(); err != nil {
@@ -517,7 +518,9 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 			now.Since = time.Now().UTC()
 		}
 		q.look(r.Context(), d, s)
-		set.look(r.Context(), d, s, got != nil && len(got.b) > 0 || e.status.Status != now.Status)
+		n := last.forgot.Load() // somebody switched a session over the API
+		set.look(r.Context(), d, s, n != forgot || got != nil && len(got.b) > 0 || e.status.Status != now.Status)
+		forgot = n
 		if e.is(now) != nil || q.tell(e, now.Status == fleetapi.ChatEnded) != nil || set.tell(e, still.maySet(d, s)) != nil || e.flush() != nil {
 			return streamed{}, nil
 		}
