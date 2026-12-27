@@ -32,6 +32,7 @@ const (
 	fetchWait  = 25 * time.Second // a chat waits so long for the first
 	againWait  = 10 * time.Second // and so long for a newer one
 	fetchSorry = time.Minute      // why it failed is the answer for so long
+	staleAfter = 24 * time.Hour   // the list then says how old a clone is
 	maxFetched = 2 << 30          // of one repo
 
 	// fetchedMark is in every folder that fleetd made here, from its first
@@ -205,8 +206,13 @@ func (f *Fleet) fetchRepo(ctx context.Context, repo string) error {
 	}
 	to := filepath.Join(base, repo+".git")
 	dir, fresh := f.fetched(repo), false
+	anew := dir != "" && unlock(dir) // the old one serves until the new one is whole
+	if anew {
+		f.Log("chat: the clone of repo %s has a lock that nobody holds: it is made anew", repo)
+		dir = ""
+	}
 	if dir == "" {
-		if _, err := os.Lstat(to); err == nil {
+		if _, err := os.Lstat(to); err == nil && !anew {
 			return fmt.Errorf("%s is there, and fleetd did not make it", to)
 		}
 		if dir, err = os.MkdirTemp(base, ".new-"); err != nil {
@@ -252,10 +258,14 @@ func (f *Fleet) fetchRepo(ctx context.Context, repo string) error {
 	if err := os.Chtimes(filepath.Join(dir, fetchedAt), now, now); err != nil {
 		return err
 	}
-	if fresh {
-		return os.Rename(dir, to)
+	if !fresh {
+		return nil
 	}
-	return nil
+	if anew && !f.dropFetched(repo) {
+		_ = os.RemoveAll(dir)
+		return errors.New("its clone is being read, and is made anew the next time")
+	}
+	return os.Rename(dir, to)
 }
 
 // hide takes a token out of what an error says.
@@ -270,6 +280,48 @@ func hide(err error, secrets ...string) error {
 		return err
 	}
 	return errors.New(text)
+}
+
+// gitLocks are the files by which git keeps another git out of a bare clone.
+var gitLocks = []string{"HEAD.lock", "config.lock", "packed-refs.lock", "shallow.lock", "refs/heads/main.lock"}
+
+// unlock takes away the locks that a git left in a clone when it was killed or
+// the power went, which would keep it as it is for ever. A git that outlived
+// its fleetd may still hold a younger one. It says whether an old lock is left
+// that is none of the known ones. The one lock is held.
+func unlock(dir string) (stuck bool) {
+	old := func(p string) bool {
+		fi, err := os.Lstat(p)
+		return err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > fetchTime
+	}
+	for _, l := range gitLocks {
+		if p := filepath.Join(dir, l); old(p) && os.Remove(p) != nil {
+			stuck = true
+		}
+	}
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(p, ".lock") && old(p) {
+			stuck = true
+		}
+		return nil
+	})
+	return stuck
+}
+
+// staleFrom is when a clone that chats still open was last fetched, if every
+// try has failed for a day; else the zero time.
+func (f *Fleet) staleFrom(repo string) time.Time {
+	c := &f.chatFetches
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if f.inCode(repo) || c.failed[repo] == nil {
+		return time.Time{}
+	}
+	fi, err := os.Stat(filepath.Join(f.fetchedDir(), repo+".git", fetchedAt))
+	if err != nil || time.Since(fi.ModTime()) < staleAfter {
+		return time.Time{}
+	}
+	return fi.ModTime()
 }
 
 // fetchToken is the token that chat_fetch names, "" for none.

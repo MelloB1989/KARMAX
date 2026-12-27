@@ -56,6 +56,29 @@ func openChatRepo(code, repo string) (r chatRepo, err error) {
 	return r, nil
 }
 
+// noLinks refuses a repo with a link anywhere in what git reads commits from:
+// a pack folder that is a link has another repo's files.
+func (r chatRepo) noLinks(repo string) error {
+	for _, p := range []string{".git/objects", ".git/refs", ".git/packed-refs"} {
+		err := filepath.WalkDir(filepath.Join(r.dir, p), func(at string, d fs.DirEntry, err error) error {
+			switch {
+			case errors.Is(err, fs.ErrNotExist): // git packs, and removes what it packed
+				return nil
+			case err != nil:
+				return err
+			case !d.IsDir() && !d.Type().IsRegular():
+				in, _ := filepath.Rel(r.dir, at)
+				return fmt.Errorf("repo %q: %s is a link, or not what it is in a repo", repo, in)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // still says the repo is the one that was opened, not swapped for another meanwhile.
 func (r chatRepo) still(code, repo string) error {
 	now, err := openChatRepo(code, repo)
@@ -67,7 +90,7 @@ func (r chatRepo) still(code, repo string) error {
 			return fmt.Errorf("repo %q was swapped while it was read", repo)
 		}
 	}
-	return nil
+	return now.noLinks(repo)
 }
 
 // ChatRepos are the repos right in the code folder, those that a "*" of more_repos takes.

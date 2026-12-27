@@ -111,3 +111,47 @@ func TestARepoSwappedWhileItIsRead(t *testing.T) {
 		}
 	}
 }
+
+// A link deeper in .git leads to another repo's files as well.
+func TestALinkDeepInARepo(t *testing.T) {
+	f, _, _ := newFleet(t)
+	f.cfg.Code = t.TempDir()
+	infra := filepath.Join(f.cfg.Code, "infra")
+	aRepoWith(t, infra, "# not for you\n")
+	if out, err := exec.Command("git", "-C", infra, "pack-refs", "--all").CombinedOutput(); err != nil {
+		t.Fatal(string(out))
+	}
+	if out, err := exec.Command("git", "-C", infra, "repack", "-adq").CombinedOutput(); err != nil {
+		t.Fatal(string(out))
+	}
+	packs, _ := filepath.Glob(filepath.Join(infra, ".git/objects/pack/*.pack"))
+	if len(packs) != 1 {
+		t.Fatal(packs)
+	}
+	for name, links := range map[string][]string{
+		"folders": {"refs/remotes", "objects/pack"}, "pack": {"objects/pack"}, "ref": {"refs/heads"},
+		"file": {"objects/pack/" + filepath.Base(packs[0])}, "packed": {"packed-refs"},
+	} {
+		dir := filepath.Join(f.cfg.Code, name)
+		aRepoWith(t, dir, "# "+name+"\n")
+		if got := chatText(t, f, name); !strings.Contains(got, "# "+name) {
+			t.Fatalf("%s before: %.200q", name, got)
+		}
+		for _, l := range links {
+			os.RemoveAll(filepath.Join(dir, ".git", l))
+			if err := os.Symlink(filepath.Join(infra, ".git", l), filepath.Join(dir, ".git", l)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := chatText(t, f, name); !strings.Contains(got, "is a link") {
+			t.Errorf("%s: %.200q", name, got)
+		}
+	}
+	// One that is put there while it is read is seen too.
+	dir := filepath.Join(f.cfg.Code, "web")
+	aRepoWith(t, dir, "# web\n")
+	var b bytes.Buffer
+	if _, err := f.chatArchive(t.Context(), "web", &swaps{&b, func() { os.Symlink(infra, filepath.Join(dir, ".git/refs/x")) }}); err == nil {
+		t.Error("a link that came meanwhile went through")
+	}
+}

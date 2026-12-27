@@ -465,6 +465,11 @@ func (m *Manager) listed(ctx context.Context, c Chat, p custom.Profile, r readab
 		if a := cmp.Or(p.MoreRepos.About[n], about[n]); a != "" {
 			line += ": " + a
 		}
+		if m.Stale != nil {
+			if at := m.Stale(n); !at.IsZero() {
+				line += " [as it was on " + at.UTC().Format(time.DateOnly) + ": fetching it anew has failed since]"
+			}
+		}
 		if b.Len()+len(line) > maxOutput-100 {
 			fmt.Fprintf(&b, "and %d more\n", len(names)-i)
 			break

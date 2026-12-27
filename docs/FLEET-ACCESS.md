@@ -266,7 +266,7 @@ profiles:
   `sessions: all` only to those who may see all of a profile's repos.
 - **A repo that is not in the code folder** is fetched when it is first asked for, if its name is written out and `fleet.yaml` has `chat_fetch`.
   The model is told to ask again in a minute when that takes longer than 25 seconds. It is a shallow clone in `chat-repos/` of fleetd's state
-  folder, never in the code folder, and is fetched again when it is opened and older than 10 minutes. One is fetched at a time, for at most 10
+  folder, never in the code folder, and is fetched again when it is opened and older than 10 minutes; when that has failed for a day, the list says of which day the clone is. One is fetched at a time, for at most 10
   minutes and 2 GB.
 
   ```yaml

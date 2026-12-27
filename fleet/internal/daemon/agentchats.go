@@ -23,6 +23,7 @@ func (f *Fleet) SetAgentChats(m *agentchat.Manager, host func(agent string) agen
 	m.Host, m.Free, m.Archive, m.DB = host, f.chatFree, f.chatArchive, f.db
 	m.Allows = f.chatAllows
 	m.Here, m.About = func() []string { return ChatRepos(f.cfg.Code) }, f.chatAbout
+	m.Stale = f.staleFrom
 	m.Fetch, m.Floor = f.chatFetch, f.cfg.ChatFetch.FloorBytes()
 	m.Pool, m.Lend, m.Sessions = f.chatPool, f.chatLend, filepath.Join(f.cfg.StateDir, "chat-sessions")
 	if m.Log == nil {
@@ -62,6 +63,9 @@ func (f *Fleet) chatSource(ctx context.Context, repo string) (dir, sha string, a
 	if f.inCode(repo) {
 		r, err := openChatRepo(f.cfg.Code, repo)
 		if err != nil {
+			return "", "", at, still, done, err
+		}
+		if err := r.noLinks(repo); err != nil {
 			return "", "", at, still, done, err
 		}
 		still = func() error { return r.still(f.cfg.Code, repo) }

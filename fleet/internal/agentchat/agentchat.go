@@ -180,6 +180,8 @@ type Manager struct {
 	// It is asked for repos that a profile writes out, and none other. What it
 	// began may go on until ctx ends, which is fleetd's.
 	Fetch func(ctx context.Context, repo string) error
+	// Stale is when a repo was last fetched, if that has failed for long; else the zero time.
+	Stale func(repo string) time.Time
 	// Floor is how many bytes stay free on an agent's disk; DefaultFloor.
 	Floor int64
 	Log   func(format string, args ...any)

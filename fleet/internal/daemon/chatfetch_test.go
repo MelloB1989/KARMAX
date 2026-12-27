@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -240,5 +241,60 @@ func TestATokenIsNowhere(t *testing.T) {
 	f.cfg.ChatFetch.TokenFile, f.cfg.ChatFetch.TokenEnv = "", "NO_SUCH_TOKEN_HERE"
 	if _, err := f.fetchToken(); err == nil || !strings.Contains(err.Error(), "NO_SUCH_TOKEN_HERE") {
 		t.Errorf("%v", err)
+	}
+}
+
+// A lock that a killed git left does not keep a clone as it is for ever.
+func TestALockThatGitLeftBehind(t *testing.T) {
+	f, from := newFetches(t, "api")
+	if err := f.chatFetch(t.Context(), "api"); err != nil {
+		t.Fatal(err)
+	}
+	again := func() string {
+		t.Helper()
+		f.aged(t, "api", fetchedAt, 25*time.Hour)
+		delete(f.chatFetches.failed, "api")
+		if err := f.chatFetch(t.Context(), "api"); err != nil {
+			t.Fatal(err)
+		}
+		return chatText(t, f, "api")
+	}
+	for i, l := range append(slices.Clone(gitLocks), "objects/made-up.lock") {
+		text := fmt.Sprintf("# number %d", i)
+		aRepoCommit(t, filepath.Join(from, "api"), text+"\n")
+		if err := os.WriteFile(filepath.Join(f.fetched("api"), l), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// A young one may be a git's that still runs: it is let be.
+		if l == "shallow.lock" || l == "refs/heads/main.lock" {
+			if got := again(); strings.Contains(got, text) {
+				t.Errorf("%s: a young lock was taken away", l)
+			}
+			if at := f.staleFrom("api"); time.Since(at) < 24*time.Hour || at.IsZero() {
+				t.Errorf("%s: the clone is of %v", l, at)
+			}
+		}
+		f.aged(t, "api", l, fetchTime+time.Minute)
+		if got := again(); !strings.Contains(got, text) {
+			t.Errorf("%s: still %.600q", l, got)
+		}
+		if at := f.staleFrom("api"); !at.IsZero() {
+			t.Errorf("%s: fetched, and said to be of %v", l, at)
+		}
+	}
+	// One that must be made anew is not while it is read, and not lost.
+	os.WriteFile(filepath.Join(f.fetched("api"), "x.lock"), nil, 0o600)
+	f.aged(t, "api", "x.lock", time.Hour)
+	_, done := f.useFetched("api")
+	if got := again(); !strings.Contains(got, "# number") {
+		t.Errorf("%.200q", got)
+	}
+	done()
+	if ents, _ := os.ReadDir(f.fetchedDir()); len(ents) != 1 {
+		t.Errorf("left: %v", ents)
+	}
+	again()
+	if _, err := os.Lstat(filepath.Join(f.fetched("api"), "x.lock")); err == nil {
+		t.Error("the lock is still there")
 	}
 }

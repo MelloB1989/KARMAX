@@ -868,3 +868,20 @@ func TestTheListSaysNothingOfAFileThatIsLeftOut(t *testing.T) {
 		}
 	}
 }
+
+func TestTheListSaysHowOldACloneIs(t *testing.T) {
+	t.Parallel()
+	r := newRepos(t)
+	r.let("ada", "web", "api", "docs")
+	r.Stale = func(repo string) (at time.Time) {
+		if repo == "api" {
+			at = time.Date(2026, 5, 4, 3, 0, 0, 0, time.UTC)
+		}
+		return at
+	}
+	id := r.open("ada", "hi")
+	r.step(1)
+	if got := r.ask(id); !strings.Contains(got, "api: The interface [as it was on 2026-05-04: fetching it anew has failed since]\ndocs\n") {
+		t.Errorf("%q", got)
+	}
+}
