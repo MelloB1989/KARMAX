@@ -26,15 +26,16 @@ type chatEnder interface {
 	TranscriptEnd(ctx context.Context, user, id string, limit int) ([]byte, error)
 }
 
-// lastSaid are sessions' last words as last read, by Claude Code session.
+// lastSaid are sessions' last words and settings as last read, by Claude Code session.
 type lastSaid struct {
 	mu sync.Mutex
 	m  map[string]lastAt
 }
 
 type lastAt struct {
-	last *fleetapi.ChatLast
-	at   time.Time
+	last     *fleetapi.ChatLast
+	settings *fleetapi.ChatSettings
+	at       time.Time
 }
 
 func (l *lastSaid) get(claude string) (lastAt, bool) {
@@ -44,13 +45,20 @@ func (l *lastSaid) get(claude string) (lastAt, bool) {
 	return x, ok && time.Since(x.at) < lastFor
 }
 
-func (l *lastSaid) put(claude string, last *fleetapi.ChatLast) {
+func (l *lastSaid) put(claude string, last *fleetapi.ChatLast, set *fleetapi.ChatSettings) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.m == nil || len(l.m) > 1000 {
 		l.m = map[string]lastAt{}
 	}
-	l.m[claude] = lastAt{last, time.Now()}
+	l.m[claude] = lastAt{last, set, time.Now()}
+}
+
+// forget has a session be read anew at the next list: for whoever just changed something of it.
+func (l *lastSaid) forget(claude string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.m, claude)
 }
 
 // read has the last words of ss be known, and is which of them ask a question, as far as both can be read in time.
@@ -99,8 +107,9 @@ func (l *lastSaid) read(ctx context.Context, d ChatDesk, ss []fleetapi.DeskSessi
 					}
 					b = b[used:]
 				}
-				l.put(s.Claude, last)
-				return nil
+				set, err := deskSettings(ctx, d, s)
+				l.put(s.Claude, last, set)
+				return err
 			})
 		}()
 	}
@@ -124,14 +133,20 @@ func (a agentChats) sessions(ctx context.Context, d ChatDesk, c chatRights, ss .
 		}
 		x, _ := a.last.get(s.Claude)
 		v.Last, v.Question, v.Can = x.last, question[i], c.can(s)
+		if x.settings != nil {
+			set := *x.settings // the cached one is everybody's
+			set.May = c.maySet(d, s)
+			v.Settings = &set
+		}
 		out = append(out, v)
 	}
 	return out
 }
 
-// kind adds to a chat with an agent what the list says of it.
-func (a agentChats) kind(m *agentchat.Manager, v fleetapi.ChatSession) fleetapi.ChatSession {
-	v.Kind = fleetapi.KindAgent
+// kind is a chat with an agent as the list has it for c.
+func (a agentChats) kind(c *Caller, m *agentchat.Manager, x agentchat.Chat) fleetapi.ChatSession {
+	v := a.view(m, x)
+	v.Kind, v.Settings = fleetapi.KindAgent, a.settings(c, m, x)
 	if v.Status != fleetapi.ChatEnded {
 		v.Can = []string{fleetapi.CanSend, fleetapi.CanEnd}
 	}

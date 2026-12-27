@@ -105,6 +105,8 @@ curl $F/v1/chat/sessions
 
 Each also has `kind` (`lead`, `desk`, `chat`, `agent`), `project` (a lead's), `last` (`role`, `text` of at most 160
 characters, `time`), `question` when it asks one (see **Answer**; a permission dialog is none), and `can`: what you may do now, of `send`, `answer`, `end`.
+`settings`, once known, is what it answers with: `model` (`id`, `label`), `effort` (`low`, `medium`, `high`, `xhigh`, `max`) and, for
+whoever may switch, `may` (`models`, each `id`, `label`, `efforts`). The older `model` beside it is the one asked for at the start.
 
 `status` is `starting`, `working`, `idle`, `asking` (a dialog waits: a question, see **Answer**, or one for a person at its terminal) or `ended` (Claude Code
 is gone; delete it). The id stays the same over a restart of fleetd or of the machine.
@@ -167,6 +169,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 | `tool` | `{id, tool, text, state}`: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
 | `status` | `{status, since?, why?, place?}`, at the start and when it changes |
 | `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over |
+| `settings` | `{model: {id, label}, effort, may}`, at the start and when it changes, for whoever may switch them only |
 | `ping` | `{}`, every 15 s |
 
 - After a cut send the last event's `id` as `Last-Event-ID` (a browser does) or `after`: nothing is lost or comes twice.
@@ -234,6 +237,16 @@ once, where the count allows it; else 409.
 curl -d '{"profile":"helpdesk","subject":"order:17","text":"Where is it?","id":"3f0c9a52-again"}' $F/v1/chat/sessions
 curl -X PATCH -d '{"subject":"order:17"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567
 ```
+
+**Model and effort.** Where the group has `models` for it, the chat's `settings.may` lists what its owner can switch to, and this does, from the next answer on:
+
+```sh
+curl -d '{"model":"opus","effort":"high"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567/settings
+# {"model":{"id":"opus","label":"Opus"},"effort":"high","may":{"models":[{"id":"opus","label":"Opus","efforts":["low","medium","high"]}]}}
+```
+
+One of the two may be left out; a new model keeps the effort if it has it. 400 says in words what cannot be chosen, or that the models are not known yet
+(a moment after the first chat); 403: no right to switch; 409: no agent of the profile may run that model.
 
 | `status` | |
 |---|---|
