@@ -353,7 +353,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		return fleetapi.ChatSessionOne{ChatSession: ac.sessions(r.Context(), d, c, s)[0], Question: q}, err
 	})
 	handle("GET "+one+fleetapi.PathChatStream, func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
-		return chatStream(w, r, d, c, ac.streams)
+		return chatStream(w, r, d, c, ac.streams, ac.last)
 	})
 	handle("POST "+fleetapi.PathChat, func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		if !c.has(custom.ChatCreate) && !c.given(allow.DeskCreate) { // before anything is read

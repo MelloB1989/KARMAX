@@ -38,8 +38,9 @@ func (a agentChats) setSettings(w http.ResponseWriter, r *http.Request, m *agent
 	case m.MaySet == nil:
 		return nil, forbidden{errors.New("no model can be switched here")}
 	}
-	may := a.maySet(c, m, x)
-	if may == nil && len(m.Known(x)) > 0 {
+	known := m.Known(x) // once: they may arrive between two looks
+	may := m.MaySet(x, known)
+	if may == nil && len(known) > 0 {
 		return nil, forbidden{errors.New("your groups do not let you switch this chat's model or effort")}
 	}
 	if err := m.Switch(x.ID, in, may); err != nil {

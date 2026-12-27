@@ -72,3 +72,48 @@ func TestWhoMaySwitchAChatsModel(t *testing.T) {
 	}
 	m.codes(adaIP, map[string]int{"DELETE " + chats + "/" + hers.ID: 200})
 }
+
+// A switch over the API is in the open streams of the chat's owner, and of nobody who may not switch.
+func TestASwitchOfAChatInTheStream(t *testing.T) {
+	t.Parallel()
+	m, man := newAgentChatRig(t)
+	m.write(settingGroups)
+	man.Host, man.MaySet = func(string) agentchat.Host { return modelsHost{} }, m.g.ChatMaySet
+	hers, his := chats+"/"+m.chat(adaIP, `{"profile":"helpdesk"}`).ID, chats+"/"+m.chat(bobIP, `{"profile":"helpdesk"}`).ID
+	s, other := streamOf(t, m.h, adaIP, hers+"/stream", ""), streamOf(t, m.h, bobIP, his+"/stream", "")
+	s.until("what she may switch to", named("settings", `"may":{"models":[{"id":"big","label":"Big","efforts":["low","high"]}]}`))
+	for _, x := range []struct{ body, want string }{
+		{`{"model":"big","effort":"high"}`, `{"model":{"id":"big","label":"Big"},"effort":"high","may":`},
+		{`{"effort":"low"}`, `{"model":{"id":"big","label":"Big"},"effort":"low","may":`},
+	} {
+		if rec := m.do(adaIP, "POST", hers+fleetapi.PathChatSettings, x.body); rec.Code != 200 {
+			t.Fatalf("%s: %d %s", x.body, rec.Code, rec.Body)
+		}
+		all := s.until("the switch", named("settings", ""))
+		if got := all[len(all)-1].data; !strings.HasPrefix(got, x.want) {
+			t.Errorf("%s: %s", x.body, got)
+		}
+	}
+	if rec := m.do(bobIP, "POST", his+fleetapi.PathChatSettings, `{"model":"big"}`); rec.Code != 403 {
+		t.Errorf("one who may not: %d", rec.Code)
+	}
+	if rec := m.do(bobIP, "DELETE", his, ""); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	for _, e := range other.until("its end", named("status", "ended")) {
+		if e.name == "settings" {
+			t.Errorf("told to one who may not switch: %+v", e)
+		}
+	}
+	// The right to switch goes, the one to chat stays: the stream lives on without a word of settings.
+	m.write(strings.Replace(settingGroups, ", models: [big], efforts: [low, high]", "", 1))
+	time.Sleep(2 * streamLook)
+	if rec := m.do(adaIP, "DELETE", hers, ""); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	for _, e := range s.until("its end", named("status", "ended")) {
+		if e.name == "settings" {
+			t.Errorf("without the right: %+v", e)
+		}
+	}
+}

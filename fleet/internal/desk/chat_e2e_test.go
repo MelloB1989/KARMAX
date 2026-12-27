@@ -39,6 +39,13 @@ export FAKE_ASK='`+file+`' FAKE_ASK_MODE= FAKE_ASK_LOG='`+cdir+`/projects/x/'$id
 	return d.Manager
 }
 
+// SwitchDesk is a real desk whose one session, lead-shop, shows the /model
+// dialog; saved is a file that is there once a default was saved in it.
+func SwitchDesk(t *testing.T) (m *Manager, saved string) {
+	d, _, _, saved := menuDesk(t, "idle", "")
+	return d.Manager, saved
+}
+
 // TestFakeChat is no test: it is ChatDesk's claude, before and with its dialog.
 func TestFakeChat(t *testing.T) {
 	session := os.Getenv("FAKE_CHAT_SESSION")
