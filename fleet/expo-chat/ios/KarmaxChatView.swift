@@ -68,6 +68,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private var eager = false
   private var eagerEnd: DispatchWorkItem?
   private var moonRests = false
+  /// The empty chat has come in once.
+  private var risen = false
+  private var wrote = false
   private var resting: DispatchWorkItem?
 
   private var link: CADisplayLink?
@@ -110,7 +113,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     ])
 
     pane.onSend = { [weak self] text in self?.sendWritten(text) }
-    pane.onStop = { [weak self] in self?.onStop([:]) }
+    pane.onStop = { [weak self] in self?.stopNow() }
     pane.onAttach = { [weak self] in self?.onAttach([:]) }
     pane.onChoice = { [weak self] id, value in self?.onChoice(["id": id, "value": value]) }
     pane.onText = { [weak self] text in self?.note(draft: text) }
@@ -188,22 +191,27 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     var order: [Row] = []
     var changed: [(Row, Item)] = []
     var added: [Row] = []
+    // Only what comes after what is there comes now. Older ones, and another
+    // conversation, stand there from the beginning.
+    var after = !mine.isEmpty
     for pair in rows where pair.count == 2 && next[pair[0]] == nil {
       let (id, json) = (pair[0], pair[1])
       if let old = known[id], old.json == json {
         next[id] = old
         order.append(old.row)
+        after = true
         continue
       }
       guard let raw = Reader.parse(json) as? JSON, let item = Reader.item(raw) else { continue }
+      if known[id] != nil { after = true }
       let present = known[id]?.row ?? mine.first { $0.item.id == id }
       let row: Row
       if let present, present.canBecome(item) {
         row = present
         if present.item != item { changed.append((present, item)) }
       } else {
-        row = Row.make(item, host: self, live: opened)
-        added.append(row)
+        row = Row.make(item, host: self, live: opened && after)
+        if after { added.append(row) }
       }
       next[id] = (json, row)
       order.append(row)
@@ -215,8 +223,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     if !same { show(order, added: added) }
     // Only now: a row that changes its height must know its place.
     for (row, item) in changed { row.become(item) }
-    for row in added {
-      guard let answer = row as? AnswerRow, let waiting = early.removeValue(forKey: row.item.id) else { continue }
+    for row in order {
+      guard !early.isEmpty, let answer = row as? AnswerRow, let waiting = early.removeValue(forKey: row.item.id) else { continue }
       for one in waiting { answer.patch(from: one.from, blocks: one.blocks, done: one.done) }
     }
     if changed.contains(where: { if case .mine(_, _, .failed) = $0.1.content { return true } else { return false } }) { eager = false }
@@ -243,15 +251,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       return
     }
     if more { below.news = true }
-    for row in added where !(row is AnswerRow && row.item.isOpenAnswer) && !row.hidden {
-      guard let view = row.view else { continue }
-      view.alpha = 0
-      if !style.reduceMotion { view.transform = CGAffineTransform(translationX: 0, y: 10) }
-      Motion.spring(style, 0.36, damping: 0.95) {
-        view.alpha = 1
-        view.transform = .identity
-      }
-    }
+    for row in added where !((row as? AnswerRow)?.isStreaming ?? false) && !row.hidden { row.arrive() }
   }
 
   func patch(id: String, from: Int, blocks: String, done: Bool) {
@@ -350,12 +350,36 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     list.contentSize = CGSize(width: bounds.width, height: height)
     moonGoal = middle
     moonSize = figure
-    aurora.bounds.size = CGSize(width: figure * 4.6, height: figure * 3.8)
-    aurora.center = middle
-    aurora.alpha = 1
+    aurora.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(room, 1))
     setMoon(at: middle, size: figure)
     moonPlaced = true
     label.alpha = 0
+    comeIn()
+  }
+
+  /// The figure rises, the light behind it grows, the words follow. Once.
+  private func comeIn() {
+    guard window != nil else { return }
+    guard !risen else {
+      if aurora.alpha == 0 { UIView.animate(withDuration: 0.7) { self.aurora.alpha = 1 } }
+      return
+    }
+    risen = true
+    UIView.animate(withDuration: 0.7, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { self.aurora.alpha = 1 }
+    moon.alpha = 0
+    if !style.reduceMotion { moon.transform = CGAffineTransform(translationX: 0, y: 144).scaledBy(x: 0.72, y: 0.72) }
+    Motion.spring(style, 0.7) {
+      self.moon.alpha = 1
+      self.moon.transform = .identity
+    }
+    for (index, view) in opening.views.enumerated() {
+      view.alpha = 0
+      if !style.reduceMotion { view.transform = CGAffineTransform(translationX: 0, y: 14) }
+      Motion.spring(style, 0.42, delay: index == 0 ? 0.3 : 0.4 + 0.05 * Double(index - 1)) {
+        view.alpha = 1
+        view.transform = .identity
+      }
+    }
   }
 
   private func leaveOpening() {
@@ -378,9 +402,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private func placeFigure() {
     guard !isEmpty else { return }
     let radius = KarmaxChatView.small / 2
-    for case let row as WorkRow in list.rows where row !== list.rows.last && row.indent != 0 { row.indent = 0 }
+    for case let row as WorkRow in list.rows where row !== list.rows.last && row.indent != 0 { row.setIndent(0) }
     if let work = list.rows.last as? WorkRow, let frame = list.frame(of: work) {
-      work.indent = work.runs ? KarmaxChatView.small + 16 : 0
+      work.setIndent(work.runs ? KarmaxChatView.small + 16 : 0)
       if work.runs {
         list.tail = 0
         moonGoal = CGPoint(x: style.gutter + 2 + radius, y: frame.minY + work.headMiddle)
@@ -435,13 +459,17 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     }
     let part = CGFloat(1 - exp(-dt * KarmaxChatView.pace))
     moonSize += ds * part
-    setMoon(at: CGPoint(x: moon.center.x + dx * part, y: moon.center.y + dy * part), size: moonSize, resting: false)
+    // Never so far behind that it lies on the new lines.
+    let from = abs(ds) < 1 ? moonGoal.y - min(max(dy, -28), 28) : moon.center.y
+    setMoon(at: CGPoint(x: moon.center.x + dx * part, y: from + (moonGoal.y - from) * part), size: moonSize, resting: false)
     return true
   }
 
   private func showPresence() {
     var now = state
-    let writes = list.rows.contains { ($0 as? AnswerRow)?.isStreaming ?? false }
+    let writes = list.rows.contains { ($0 as? AnswerRow)?.isWriting ?? false }
+    wrote = writes
+    pane.writing = writes
     // The server may be done before the last words are out.
     if now.state == .idle { now.state = eager ? .thinking : writes ? .writing : .idle }
     moon.apply(now, style: style)
@@ -523,10 +551,19 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
         row: row, bubble: bubble, before: before, from: CGPoint(x: origin.x - before.frame.minX, y: origin.y - before.frame.minY),
         gap: list.distanceToEnd, moon: moon.center, size: moonSize)
       insertSubview(bubble, aboveSubview: pane)
+      bubble.shine(style)
+      row.shine()
     }
     showPresence()
     wake()
     onSend(["id": item.id, "text": text])
+  }
+
+  /// What is here at once; and if there is somebody to stop, stop them.
+  private func stopNow() {
+    list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
+    showPresence()
+    if pane.canStop { onStop([:]) }
   }
 
   private func think() {
@@ -566,7 +603,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window != nil { wake() }
+    guard window != nil else { return }
+    wake()
+    setNeedsLayout()
   }
 
   @objc private func wentAway() {
@@ -579,7 +618,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   // MARK: - The clock
 
   /// How fast the end of the page and the figure follow, per second.
-  static let pace = 10.5
+  static let pace = 14.0
 
   private func wake() {
     guard link == nil, window != nil else { return }
@@ -600,18 +639,24 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     let dt = last == 0 ? 1.0 / 60 : min(link.timestamp - last, 0.1)
     last = link.timestamp
     var busy = false
-    for row in list.rows where row.tick(now, dt) { busy = true }
+    var writes = false
+    for row in list.rows {
+      if row.tick(now, dt) { busy = true }
+      if let answer = row as? AnswerRow, answer.isWriting { writes = true }
+    }
+    if writes != wrote { showPresence() }
     if let flight, !list.isTracking {
       // The bubble, the page and the figure move on one curve.
       busy = true
       let part = flight.advance(dt)
       if list.pinned { list.contentOffset.y = list.endOffset - flight.gap * (1 - part) }
-      moonSize = flight.size + (KarmaxChatView.small - flight.size) * part
+      let way = flight.moonPart
+      moonSize = flight.size + (KarmaxChatView.small - flight.size) * way
       setMoon(
-        at: CGPoint(x: flight.moon.x + (moonGoal.x - flight.moon.x) * part, y: flight.moon.y + (moonGoal.y - flight.moon.y) * part),
-        size: moonSize, resting: part >= 1)
+        at: CGPoint(x: flight.moon.x + (moonGoal.x - flight.moon.x) * way, y: flight.moon.y + (moonGoal.y - flight.moon.y) * way),
+        size: moonSize, resting: way >= 1)
       flight.place(part, in: self, list: list)
-      if part >= 1 {
+      if part >= 1, way >= 1 {
         flight.end()
         self.flight = nil
       }
@@ -690,7 +735,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   func rowChanged(_ row: Row, animated: Bool) {
     let change = { self.list.changed(row, animated: animated) }
-    if animated, window != nil { Motion.spring(style, 0.42, change) } else { change() }
+    if animated, window != nil { Motion.spring(style, row.changeTime, change) } else { change() }
     wake()
   }
 
@@ -716,6 +761,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     let offset = min(max(wanted.maxY - list.bounds.height + list.contentInset.bottom, -list.contentInset.top), list.endOffset)
     Motion.spring(style, 0.4) { self.list.contentOffset.y = offset }
   }
+
+  func stepCame() { if list.rows.last is WorkRow { moon.orbit() } }
 
   func wordsCame() { moon.brighten() }
 
@@ -764,13 +811,6 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   }
 }
 
-extension Item {
-  var isOpenAnswer: Bool {
-    if case .answer(_, let done, _) = content { return !done }
-    return false
-  }
-}
-
 // MARK: - A text on its way from the field to its place
 
 /// The words lift off where they were written and become the bubble. The place
@@ -805,6 +845,9 @@ private final class Flight {
     time += dt
     return SendCurve.at(time / SendCurve.time)
   }
+
+  /// From the middle of an empty chat the figure has a longer way.
+  var moonPart: CGFloat { SendCurve.at(time / (size > KarmaxChatView.small + 1 ? 0.48 : SendCurve.time)) }
 
   func place(_ part: CGFloat, in chat: UIView, list: ListView) {
     guard let frame = list.frame(of: row) else { return }

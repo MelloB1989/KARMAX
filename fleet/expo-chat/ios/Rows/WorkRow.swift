@@ -51,7 +51,19 @@ final class WorkRow: Row {
 
   override func changed(from old: Item) {
     let line = headline
-    made?.head.show(line.text, time: line.time, over: !runs, open: open)
+    var before = "", ran = false
+    if case .work(let steps, _, let seconds) = old.content {
+      ran = seconds == nil
+      before = (steps.last { $0.state == .running } ?? steps.last)?.label ?? ""
+    }
+    let ends = ran && !runs
+    if ends {
+      // The way in from the right is the movement of the words, not of the row.
+      setIndent(0, animated: false)
+    } else if runs, before != line.text {
+      host.stepCame()
+    }
+    made?.head.show(line.text, time: line.time, over: !runs, open: open, folds: ends)
     if open { made?.setSteps(parts.steps, open: true) }
     count()
     resize(animated: true)
@@ -69,7 +81,7 @@ final class WorkRow: Row {
     view.head.show(line.text, time: line.time, over: !runs, open: open, animated: false)
     view.head.accessibilityHint = Reader.string(words[open ? "hideSteps" : "showSteps"])
     view.headHeight = { [weak self] in self?.headHeight ?? 24 }
-    view.indent = indent
+    view.setIndent(indent, animated: false)
     view.setSteps(parts.steps, open: open)
     view.head.onTap = { [weak self] in self?.toggle() }
     made = view
@@ -108,8 +120,12 @@ final class WorkRow: Row {
 
   /// The figure stands at the beginning of this line while it is the last one
   /// and still going on; the words make room for it.
-  var indent: CGFloat = 0 {
-    didSet { if indent != oldValue { made?.indent = indent } }
+  private(set) var indent: CGFloat = 0
+
+  func setIndent(_ new: CGFloat, animated: Bool = true) {
+    guard new != indent else { return }
+    indent = new
+    made?.setIndent(new, animated: animated)
   }
 }
 
@@ -121,11 +137,12 @@ private final class WorkView: UIView {
   private let style: Style
   private var shown: [WorkStep] = []
 
-  var indent: CGFloat = 0 {
-    didSet {
-      setNeedsLayout()
-      if window != nil { Motion.spring(style, 0.4) { self.layoutIfNeeded() } }
-    }
+  private var indent: CGFloat = 0
+
+  func setIndent(_ new: CGFloat, animated: Bool) {
+    indent = new
+    setNeedsLayout()
+    if animated, window != nil { Motion.spring(style, 0.4) { self.layoutIfNeeded() } }
   }
 
   init(frame: CGRect, style: Style) {
@@ -227,7 +244,7 @@ private final class WorkHead: PressControl {
     over && bounds.insetBy(dx: -8, dy: min((bounds.height - 44) / 2, 0)).contains(point)
   }
 
-  func show(_ text: String, time clock: String, over: Bool, open: Bool, animated: Bool = true) {
+  func show(_ text: String, time clock: String, over: Bool, open: Bool, animated: Bool = true, folds: Bool = false) {
     accessibilityLabel = text
     accessibilityValue = clock
     accessibilityTraits = over ? .button : [.staticText, .updatesFrequently]
@@ -244,16 +261,17 @@ private final class WorkHead: PressControl {
     layoutSubviews()
     if label !== old {
       if animated, window != nil, old.text?.isEmpty == false {
-        let shift: CGFloat = style.reduceMotion ? 0 : 8
-        let fresh = label
-        fresh.alpha = 0
-        fresh.transform = CGAffineTransform(translationX: 0, y: shift)
-        UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseOut]) {
-          old.alpha = 0
-        } completion: { _ in old.removeFromSuperview() }
-        Motion.spring(style, 0.36, damping: 0.95) {
-          fresh.alpha = 1
-          fresh.transform = .identity
+        Roll.out(old, height: bounds.height, style) { old.removeFromSuperview() }
+        if folds {
+          let fresh = label
+          fresh.alpha = 0
+          if !style.reduceMotion { fresh.transform = CGAffineTransform(translationX: 40, y: 12) }
+          Motion.spring(style, 0.42) {
+            fresh.alpha = 1
+            fresh.transform = .identity
+          }
+        } else {
+          Roll.in(label, height: bounds.height, style)
         }
       } else {
         old.removeFromSuperview()

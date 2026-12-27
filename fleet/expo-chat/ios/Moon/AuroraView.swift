@@ -64,7 +64,8 @@ final class AuroraView: UIView {
     pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
     pass.colorAttachments[0].storeAction = .store
     guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-    func four(_ t: MoonLook.Tint) -> SIMD4<Float> { SIMD4(Float(t.r), Float(t.g), Float(t.b), 0.16) }
+    // Where all three meet they are 22 % together, and never more.
+    func four(_ t: MoonLook.Tint) -> SIMD4<Float> { SIMD4(Float(t.r), Float(t.g), Float(t.b), 0.145) }
     var frame = AuroraFrame(first: four(colours[0]), second: four(colours[1]), third: four(colours[2]))
     encoder.setRenderPipelineState(pipeline)
     encoder.setVertexBytes(&frame, length: MemoryLayout<AuroraFrame>.stride, index: 0)

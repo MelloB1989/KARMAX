@@ -16,6 +16,8 @@ protocol RowHost: AnyObject {
   func wordsCame()
   /// A streamed answer stands there whole.
   func answerArrived(_ row: Row)
+  /// The work that goes on is at another step.
+  func stepCame()
 }
 
 /// One item of the conversation. It lives as long as the item does and holds
@@ -109,6 +111,31 @@ class Row: NSObject, UIContextMenuInteractionDelegate {
   /// A guess for rows that were never near the screen.
   func estimate(_ width: CGFloat) -> CGFloat { 80 }
 
+  /// How long those below take to make room when this one changes.
+  var changeTime: TimeInterval { 0.42 }
+
+  /// It came while somebody looks.
+  func arrive() {
+    guard let view else { return }
+    view.alpha = 0
+    if !style.reduceMotion { view.transform = CGAffineTransform(translationX: 0, y: 10) }
+    Motion.spring(style, 0.36) {
+      view.alpha = 1
+      view.transform = .identity
+    }
+  }
+
+  /// A card rises.
+  final func rise() {
+    guard let view else { return }
+    view.alpha = 0
+    if !style.reduceMotion { view.transform = CGAffineTransform(translationX: 0, y: 28).scaledBy(x: 0.97, y: 0.97) }
+    Motion.spring(style, 0.42) {
+      view.alpha = 1
+      view.transform = .identity
+    }
+  }
+
   // What a kind of row does itself.
   func changed(from old: Item) {}
   func reset() {}
@@ -172,7 +199,7 @@ class Row: NSObject, UIContextMenuInteractionDelegate {
 @MainActor
 class BoxRow: Row {
   private(set) var ground: UIView?
-  private weak var content: UIView?
+  private(set) weak var content: UIView?
 
   /// The ground within the row.
   func groundInsets() -> UIEdgeInsets { UIEdgeInsets(top: 0, left: gutter, bottom: 0, right: gutter) }

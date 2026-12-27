@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import { useColorScheme, View } from 'react-native';
 import { Rows } from './rows';
 import { defaultWords, mergeTheme } from './theme';
@@ -7,10 +7,11 @@ import { AnswerView } from './web/answer';
 import { Composer, type ComposerRef } from './web/composer';
 import { css } from './web/css';
 import { Down } from './web/icons';
-import { CardView, Mine, QuestionView, Worked, WorkNow, type Calls } from './web/items';
+import { CardView, Mine, Now, QuestionView, Worked, type Calls } from './web/items';
 import { Live } from './web/live';
 import { copyText, LookContext, type Look } from './web/look';
 import { LivingMoon } from './web/moon';
+import { calm, SPRING, useGlide } from './web/motion';
 import { varsOf } from './web/vars';
 
 /** As near to the end as this counts as being there. */
@@ -22,7 +23,6 @@ const FADE = 40;
 /** So long the figure stays after the last word. */
 const RESTS_MS = 7000;
 const SEND_MS = 420;
-const SEND_EASE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
 
 export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentChatRef> }) {
   const { items, presence, composer, resolveLink, starters = [], greeting } = props;
@@ -40,6 +40,11 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
     rows.setResolver(resolveLink);
     return rows.of(items);
   }, [items, resolveLink, rows]);
+
+  // What comes one by one while somebody looks may move; a page that is loaded stands.
+  const known = useRef({ drawn, before: drawn.length });
+  if (known.current.drawn !== drawn) known.current = { drawn, before: known.current.drawn.length };
+  const freshFrom = drawn.length - known.current.before <= 2 ? known.current.before : drawn.length;
 
   // The callbacks may be new with every render of the host; what is drawn is not.
   const latest = useRef(props);
@@ -62,6 +67,12 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
   const list = useRef<HTMLDivElement>(null);
   const foot = useRef<HTMLDivElement>(null);
   const field = useRef<ComposerRef>(null);
+  const end = useRef<HTMLDivElement>(null);
+  const large = useRef<HTMLDivElement>(null);
+  const largeAt = useRef<DOMRect>(undefined);
+  const still = useGlide(list, end);
+  const [writing, setWriting] = useState(false);
+  live.onWriting = setWriting;
   const pinned = useRef(true);
   const [away, setAway] = useState(false);
   const [below, setBelow] = useState(false);
@@ -160,8 +171,9 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
     if (!bubble) return;
     flight.current = undefined;
     box.scrollTop = box.scrollHeight;
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const timing = { duration: SEND_MS, easing: SEND_EASE, fill: 'backwards' } as const;
+    still.current = true;
+    if (calm()) return;
+    const timing = { duration: SEND_MS, easing: SPRING, fill: 'backwards' } as const;
     const mine = bubble.closest('.kc-item');
     const others = [...inner.children].filter((child) => child !== mine).slice(-NEW);
     const moved = inner.offsetHeight - going.height;
@@ -181,7 +193,13 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       ...timing,
       pseudoElement: '::before',
     });
-  }, [color, drawn]);
+    // It has arrived: its light goes on, once.
+    bubble.animate([{ opacity: 0 }, { opacity: 1, offset: 0.35 }, { opacity: 0 }], {
+      duration: 480,
+      delay: SEND_MS * 0.55,
+      pseudoElement: '::after',
+    });
+  }, [color, drawn, still]);
 
   const send = (text: string, from: DOMRect) => {
     const id = crypto.randomUUID?.() ?? `m${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -223,11 +241,18 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
   }, [said]);
 
   const working = last?.kind === 'work' && last.seconds === undefined ? last : undefined;
+  const ran = useRef<string>(undefined);
+  if (working) ran.current = working.id;
   const empty = drawn.length === 0;
+  // The words may all be here and not yet be on the page: until then it writes.
+  const seen = writing && presence.state === 'idle' ? { ...presence, state: 'writing' as const } : presence;
+  useLayoutEffect(() => {
+    if (empty) largeAt.current = large.current?.getBoundingClientRect();
+  });
 
   // With nothing to do and the answer read, the figure leaves the page to the words.
   const [resting, setResting] = useState(false);
-  const quiet = presence.state === 'idle' && !working;
+  const quiet = seen.state === 'idle' && !working;
   useEffect(() => {
     setResting(false);
     if (!quiet) return;
@@ -253,12 +278,15 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
               {empty ? (
                 <>
                   <div className="kc-empty">
-                    <LivingMoon px={112} presence={presence} color={color} beat={live.beat} />
+                    <div className="kc-aurora" aria-hidden />
+                    <div className="kc-moonrise">
+                      <div ref={large}><LivingMoon px={112} presence={presence} color={color} beat={live.beat} /></div>
+                    </div>
                     {greeting ? <h1>{greeting}</h1> : null}
                   </div>
                   <div className="kc-starters">
-                    {starters.map((starter) => (
-                      <button key={starter.text} type="button" className="kc-starter" onClick={(event) => {
+                    {starters.map((starter, nth) => (
+                      <button key={starter.text} type="button" className="kc-starter" style={{ '--nth': nth } as CSSProperties} onClick={(event) => {
                         const box = event.currentTarget.getBoundingClientRect();
                         send(starter.send ?? starter.text, new DOMRect(box.left + 18, box.top + 14, box.width, box.height));
                       }}>
@@ -271,16 +299,13 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
                 <>
                   {drawn.map((item, at) =>
                     item === working ? null : (
-                      <ItemView key={item.id} item={item} old={at < drawn.length - NEW} live={live} calls={calls} />
+                      <ItemView key={item.id} item={item} old={at < drawn.length - NEW} fresh={at >= freshFrom || item.id === ran.current} live={live} calls={calls} />
                     ),
                   )}
-                  <div className="kc-end" data-off={resting || undefined}>
-                    <LivingMoon px={26} presence={presence} color={color} beat={live.beat} />
-                    {working ? (
-                      <WorkNow key={working.id} item={working} />
-                    ) : presence.label && presence.state !== 'idle' ? (
-                      <div key={presence.label} className="kc-now"><span><span>{presence.label}</span></span></div>
-                    ) : null}
+                  <div ref={end} className="kc-end" data-off={resting || undefined}>
+                    <LivingMoon px={26} presence={seen} color={color} beat={live.beat} from={largeAt.current}
+                      step={working ? `${working.id} ${working.steps.length}` : undefined} />
+                    <Now item={working} label={seen.state === 'idle' ? undefined : seen.label} />
                   </div>
                 </>
               )}
@@ -290,10 +315,13 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
           <div ref={foot} className="kc-foot" style={{ paddingBottom: Math.max(12, bottom) }}>
             <button type="button" className="kc-new" data-off={!away || undefined} data-bare={!below || undefined}
               aria-label={words.newBelow} onClick={() => toEnd()}>
-              <Down />
+              <i><Down /></i>
               {below ? <span className="kc-medium">{words.newBelow}</span> : null}
             </button>
-            <Composer ref={field} composer={composer} onSend={send} onStop={props.onStop} onDraft={props.onDraft} onAttach={props.onAttach} />
+            <Composer ref={field} composer={composer} onSend={send} onStop={() => {
+              live.finish();
+              if (composer.canStop) props.onStop?.();
+            }} writing={writing} onDraft={props.onDraft} onAttach={props.onAttach} onChoice={props.onChoice} />
           </div>
           {menu ? <Menu {...menu} close={() => setMenu(undefined)} quote={(text) => field.current?.quote(text)} words={words} /> : null}
           <div className="kc-said" aria-live="polite">{toSay}</div>
@@ -303,14 +331,21 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
   );
 }
 
-const ItemView = memo(function ItemView({ item, old, live, calls }: { item: NativeItem; old: boolean; live: Live; calls: Calls }) {
+const ItemView = memo(function ItemView({ item, old, fresh: now, live, calls }: {
+  item: NativeItem;
+  old: boolean;
+  fresh: boolean;
+  live: Live;
+  calls: Calls;
+}) {
+  const [fresh] = useState(now);
   return (
     <div className="kc-item" data-kind={item.kind} data-id={item.id} data-old={old || undefined}>
       {item.kind === 'mine' ? <Mine item={item} calls={calls} />
-        : item.kind === 'answer' ? <AnswerView item={item} live={live} />
-        : item.kind === 'work' ? <Worked item={item} />
-        : item.kind === 'question' ? <QuestionView item={item} calls={calls} />
-        : item.kind === 'card' ? <CardView item={item} calls={calls} />
+        : item.kind === 'answer' ? <AnswerView item={item} live={live} fresh={fresh} />
+        : item.kind === 'work' ? <Worked item={item} fresh={fresh} />
+        : item.kind === 'question' ? <QuestionView item={item} calls={calls} fresh={fresh} />
+        : item.kind === 'card' ? <CardView item={item} calls={calls} fresh={fresh} />
         : item.kind === 'day' ? <div className="kc-day kc-fact">{item.text}</div>
         : (
           <div className="kc-notice" role="status">

@@ -14,13 +14,16 @@ final class AnswerRow: Row {
     var blocks: [Block] = [], done = true, plain = ""
     if case .answer(let b, let d, let p) = item.content { (blocks, done, plain) = (b, d, p) }
     // What was there when the chat opened stands there; what comes now, comes.
-    reveal = Reveal(blocks: live && !done ? [] : blocks, done: done, whole: true)
-    if live, !done { reveal.patch(from: 0, blocks: blocks, done: false) }
-    isStreaming = !done
+    reveal = Reveal(blocks: live ? [] : blocks, done: done && !live, whole: true)
+    if live { reveal.patch(from: 0, blocks: blocks, done: done) }
+    isStreaming = live || !done
     spoken = plain
     super.init(item, host: host)
     if isStreaming { host.rowNeedsTicks() }
   }
+
+  /// Words are here that are not on the page yet.
+  var isWriting: Bool { reveal.hasMore }
 
   override var plain: String { isStreaming || spoken.isEmpty ? reveal.blocks.plain : spoken }
 
@@ -116,12 +119,13 @@ final class AnswerRow: Row {
     }
   }
 
-  /// Everything at once: the app went away, or nobody looks.
+  /// Everything at once: the app went away, or somebody does not want to wait.
   func finishNow() {
     guard !reveal.caughtUp else { return }
     reveal.finish()
     redo(birth: nil)
     page?.settle()
+    host.rowNeedsTicks()
   }
 
   // MARK: Links

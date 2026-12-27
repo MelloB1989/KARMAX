@@ -74,6 +74,7 @@ final class MoonView: UIView {
   private var flash = 0.0
   private var tone = 0.0
   private var ring: Double?
+  private weak var circling: CALayer?
   /// `far` as it is drawn: it follows, so that a colour never jumps.
   private var hue = 1.0
 
@@ -164,6 +165,43 @@ final class MoonView: UIView {
   private func drawStill() {
     guard !still.isHidden, let style, diameter > 2 else { return }
     still.image = MoonImage.make(diameter: diameter, progress: MoonMath.phase(home), tint: far, style: style)
+  }
+
+  /// Another step: a light goes once around it.
+  func orbit() {
+    guard let style, !style.reduceMotion, style.aurora.count >= 3, window != nil else { return }
+    circling?.removeFromSuperlayer()
+    let radius = diameter / 2 + 5 + 1
+    let side = (radius + 2) * 2
+    let light = CAGradientLayer()
+    light.type = .conic
+    light.frame = CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
+    light.startPoint = CGPoint(x: 0.5, y: 0.5)
+    light.endPoint = CGPoint(x: 0.5, y: 0)
+    let c = style.aurora.map { UIColor(red: CGFloat($0.r), green: CGFloat($0.g), blue: CGFloat($0.b), alpha: 1) }
+    light.colors = [c[0].withAlphaComponent(0), c[0].withAlphaComponent(0), c[0], c[1], c[2], c[2].withAlphaComponent(0)].map(\.cgColor)
+    light.locations = [0, 0.3, 0.6, 0.8, 0.98, 1]
+    let line = CAShapeLayer()
+    line.path = UIBezierPath(ovalIn: CGRect(x: 2, y: 2, width: radius * 2, height: radius * 2)).cgPath
+    line.fillColor = nil
+    line.strokeColor = UIColor.black.cgColor
+    line.lineWidth = 2
+    light.mask = line
+    light.opacity = 0
+    layer.addSublayer(light)
+    circling = light
+    let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+    turn.fromValue = 0
+    turn.toValue = 370 * Double.pi / 180
+    turn.duration = 0.5
+    turn.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+    let seen = CAKeyframeAnimation(keyPath: "opacity")
+    seen.values = [0, 1, 1, 0]
+    seen.keyTimes = [0, 0.2, 0.65, 1]
+    seen.duration = 0.5
+    light.add(turn, forKey: "turn")
+    light.add(seen, forKey: "seen")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { light.removeFromSuperlayer() }
   }
 
   // MARK: Frames

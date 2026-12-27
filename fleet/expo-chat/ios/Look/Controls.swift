@@ -4,7 +4,7 @@ import UIKit
 @MainActor
 enum Motion {
   static func spring(
-    _ style: Style, _ duration: TimeInterval = 0.42, damping: CGFloat = 0.86, delay: TimeInterval = 0,
+    _ style: Style, _ duration: TimeInterval = 0.42, damping: CGFloat = 0.82, delay: TimeInterval = 0,
     _ changes: @escaping () -> Void, done: ((Bool) -> Void)? = nil
   ) {
     if style.reduceMotion {
@@ -15,6 +15,95 @@ enum Motion {
     UIView.animate(
       withDuration: duration, delay: delay, usingSpringWithDamping: damping, initialSpringVelocity: 0,
       options: [.allowUserInteraction, .beginFromCurrentState], animations: changes, completion: done)
+  }
+}
+
+/// A tick that is drawn, not shown.
+@MainActor
+final class Tick: UIView {
+  private let shape = CAShapeLayer()
+
+  init(side: CGFloat, colour: UIColor, line: CGFloat = 2) {
+    super.init(frame: CGRect(x: 0, y: 0, width: side, height: side))
+    isUserInteractionEnabled = false
+    let path = UIBezierPath()
+    path.move(to: CGPoint(x: side * 0.16, y: side * 0.54))
+    path.addLine(to: CGPoint(x: side * 0.40, y: side * 0.77))
+    path.addLine(to: CGPoint(x: side * 0.85, y: side * 0.27))
+    shape.path = path.cgPath
+    shape.fillColor = nil
+    shape.lineWidth = line
+    shape.lineCap = .round
+    shape.lineJoin = .round
+    shape.strokeColor = colour.cgColor
+    layer.addSublayer(shape)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  /// Another colour, after a while.
+  func turn(_ colour: UIColor, after delay: TimeInterval, _ duration: TimeInterval) {
+    let old = shape.strokeColor
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    shape.strokeColor = colour.cgColor
+    CATransaction.commit()
+    let fade = CABasicAnimation(keyPath: "strokeColor")
+    fade.fromValue = old
+    fade.toValue = colour.cgColor
+    fade.duration = duration
+    fade.beginTime = CACurrentMediaTime() + delay
+    fade.fillMode = .backwards
+    shape.add(fade, forKey: "turn")
+  }
+
+  func draw(after delay: TimeInterval = 0) {
+    guard !UIAccessibility.isReduceMotionEnabled else { return }
+    let stroke = CABasicAnimation(keyPath: "strokeEnd")
+    stroke.fromValue = 0
+    stroke.toValue = 1
+    stroke.duration = 0.28
+    stroke.beginTime = CACurrentMediaTime() + delay
+    stroke.fillMode = .backwards
+    stroke.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    shape.add(stroke, forKey: "draw")
+  }
+}
+
+/// Words change like a counter: the old ones leave upwards, the new ones come
+/// from below. The numbers are in README.md, "Movement".
+@MainActor
+enum Roll {
+  static func out(_ view: UIView, height: CGFloat, _ style: Style, done: @escaping () -> Void) {
+    UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseIn, .allowUserInteraction]) {
+      view.alpha = 0
+      if !style.reduceMotion { view.transform = CGAffineTransform(translationX: 0, y: -0.7 * height) }
+    } completion: { _ in done() }
+  }
+
+  static func `in`(_ view: UIView, height: CGFloat, _ style: Style) {
+    view.alpha = 0
+    if !style.reduceMotion { view.transform = CGAffineTransform(translationX: 0, y: 0.8 * height) }
+    Motion.spring(style, 0.34) {
+      view.alpha = 1
+      view.transform = .identity
+    }
+  }
+}
+
+extension UIView {
+  /// Uncovers the view from left to right.
+  @MainActor
+  func uncover(_ style: Style, after delay: TimeInterval, _ duration: TimeInterval, done: (() -> Void)? = nil) {
+    let cover = UIView(frame: CGRect(x: -4, y: -4, width: 0, height: bounds.height + 8))
+    cover.backgroundColor = .black
+    mask = cover
+    Motion.spring(style, duration, delay: delay) {
+      cover.frame.size.width = self.bounds.width + 8
+    } done: { [weak self] _ in
+      self?.mask = nil
+      done?()
+    }
   }
 }
 
@@ -51,6 +140,8 @@ enum Haptic {
 class PressControl: UIControl {
   var pressScale: CGFloat = 0.97
   var onTap: (() -> Void)?
+  /// Where the finger went down; nil for a tap without one.
+  private(set) var touched: CGPoint?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -60,6 +151,11 @@ class PressControl: UIControl {
   }
 
   required init?(coder: NSCoder) { nil }
+
+  override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    touched = touch.location(in: self)
+    return super.beginTracking(touch, with: event)
+  }
 
   override var isHighlighted: Bool {
     didSet {

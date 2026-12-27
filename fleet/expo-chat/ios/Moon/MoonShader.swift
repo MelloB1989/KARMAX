@@ -159,25 +159,24 @@ enum MoonShader {
   }
 
   static float veil_at(float2 q, float2 middle, float2 radii) {
-    float d = min(length((q - middle) / radii), 1.0);
-    float t = 1 - d * d;
-    return t * t * t;
+    float2 d = (q - middle) / radii;
+    float t = max(1 - dot(d, d), 0.0);
+    return t * t;
   }
 
-  // `at` goes from -1 to 1 over the picture; the glow is nothing at its edges.
+  static float4 over(float4 below, float3 colour, float a) { return below * (1 - a) + float4(colour, 1) * a; }
+
+  // In parts of the area, from the upper left. The last value of each colour is
+  // its strength.
   fragment float4 aurora_point(Corner in [[stage_in]], constant Frame &f [[buffer(0)]]) {
-    float2 q = in.at;
-    float a = veil_at(q, float2(-0.30, -0.10), float2(0.68, 0.80)) * f.night.a;
-    float b = veil_at(q, float2(0.06, 0.12), float2(0.80, 0.84)) * f.shine.a;
-    float c = veil_at(q, float2(0.34, -0.08), float2(0.64, 0.76)) * f.light.a;
-    float sum = a + b + c;
-    if (sum <= 0) return float4(0);
-    float3 colour = (f.night.rgb * a + f.shine.rgb * b + f.light.rgb * c) / sum;
-    float strength = min(sum, 0.22);
-    float4 out = float4(colour, 1) * strength;
+    float2 q = (in.at + 1) / 2;
+    float4 out = float4(0);
+    out = over(out, f.light.rgb, veil_at(q, float2(0.80, 0.54), float2(0.46, 0.36)) * f.light.a);
+    out = over(out, f.shine.rgb, veil_at(q, float2(0.56, 0.34), float2(0.56, 0.32)) * f.shine.a);
+    out = over(out, f.night.rgb, veil_at(q, float2(0.24, 0.46), float2(0.52, 0.38)) * f.night.a);
+    if (out.a < 0.002) return float4(0);
     // Such a faint light has few steps: grain hides where one ends.
-    out += (moon_hash(float3(in.position.xy, 2.0)) - 0.5) / 255.0;
-    return clamp(out, 0.0, 1.0) * step(0.002, strength);
+    return clamp(out + (moon_hash(float3(in.position.xy, 2.0)) - 0.5) / 255.0, 0.0, 1.0);
   }
   """
 }
