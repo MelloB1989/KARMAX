@@ -318,3 +318,53 @@ more from an earlier one.
 
 An answer that cannot be had after three tries is a message that says so. 429 is a limit, and says which: chats open, chats in a day, answers in a day (its text has the time until the next), messages that wait, or requests
 a minute; 409 a session that has ended.
+
+## Watching an agent
+
+With `agents.watch`. `{slot}` is a name as `GET /v1/board` has it; escape its colon: `agent-02%3A2`.
+
+```sh
+curl $F/v1/agents/agent-02%3A2/chat
+# {"agent":"agent-02:2","state":"working","since":"2026-01-02T03:04:05Z","title":"The cart page","project":"shop",
+#  "repo":"shop-web","settings":{"model":{"id":"opus","label":"Opus"},"effort":"high"},"can":["read"],
+#  "session":"5a792d8bcd7a489e","why":""}
+curl "$F/v1/agents/agent-02%3A2/chat/messages?after=$CURSOR&wait=50"
+curl -N $F/v1/agents/agent-02%3A2/chat/stream
+```
+
+`messages` and `stream` are as those of a session above, with these differences:
+
+- Without `after` they begin with about the last 200 messages, not at the start. A brief and what other agents write to
+  this one are messages of role `user` that begin with `[from <name>]`.
+- `why` says why nothing is shown: `idle` (it has no task), `private` (another person's; no title then) or `offline` (its
+  host or container does not answer). It is in the answer of the first, of `messages`, and in the event `status`. An
+  empty answer with a `why` comes at once, whatever `wait` is.
+- `stream` goes on from one task to the next. The event `session`, `{title, project, repo, since, session}`, says that
+  another begins: drop what you show, what follows is the new one's. It also comes first when the `Last-Event-ID` is
+  of a session that is over.
+- 403: no right to this agent. 429: too many streams of yours, or too many agents watched at once.
+
+**Write to it**, when `can` has `write` (`agents.steer`):
+
+```sh
+curl -d '{"text":"Leave the footer as it is","request":"6f1c2a90-1","seen":"5a792d8bcd7a489e"}' \
+  $F/v1/agents/agent-02%3A2/chat/messages
+# {"ok":true}
+```
+
+`seen` is the `session` of the answer or the event you show, an id that says nothing by itself; there is none when
+nothing is shown. When the agent is at another task by now, it is 409 and nothing is sent. `request` is your own id of the message, 8 to 64 of `a-z`, `0-9` and `-`: the same one again is not sent twice (as
+long as fleetd runs). 202 with `queued`: the agent is away and gets it when it is back. A question the agent waits on is
+answered by it. It is always plain words to the agent, also when it begins with `/` or `!`.
+
+**A question** that the agent waits on is `question` in the first answer and the event `question` of the stream, as a
+session's; it has one part, without options. Its end is the same event with `answered`, or `closed` when the task is over.
+
+```sh
+curl -d '{"question":"q41","answers":[{"text":"The second one"}],"seen":"5a792d8bcd7a489e"}' $F/v1/agents/agent-02%3A2/chat/answer
+```
+
+The first answer counts, whoever gives it, the lead with `fleetctl answer` too: after that it is 409.
+
+The desk's sessions have their place in `GET /v1/chat/sessions`: `workspace`, `{id, name, order}`, of those of kind `lead`
+and `desk`.

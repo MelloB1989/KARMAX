@@ -22,6 +22,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/agentwatch"
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
@@ -145,8 +146,9 @@ type Fleet struct {
 	// waitEvery is how often Wait looks again.
 	waitEvery time.Duration
 	// asks are the questions agents are blocked on (fleetctl ask), by task.
-	askMu sync.Mutex
-	asks  map[string]*ask
+	askMu    sync.Mutex
+	answerMu sync.Mutex // AnswerQuestion; taken before askMu
+	asks     map[string]*ask
 	// git runs git in a directory; tests replace it.
 	git func(ctx context.Context, dir string, args ...string) (string, error)
 	// The pacing and outside calls below are their package defaults; tests replace them per fleet.
@@ -195,6 +197,9 @@ type Fleet struct {
 	refusals refusalState // gitrefusals.go: refused repos not told yet
 
 	chats *agentchat.Manager // agentchats.go; nil without a tailnet
+
+	watchOnce sync.Once // agentwatch.go
+	watching  *agentwatch.Manager
 
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }

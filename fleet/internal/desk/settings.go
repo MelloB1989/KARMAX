@@ -132,6 +132,19 @@ func (m *Manager) Settings(ctx context.Context, user, claude string) (out fleeta
 	return out, nil
 }
 
+// RanWith is the model and the effort that a transcript's end says, by the names of known.
+func RanWith(b []byte, known []claudemodels.Model) (out fleetapi.ChatSettings) {
+	model, effort, _ := ranWith(b)
+	out.Effort = effort
+	if model != "" {
+		out.Model = &fleetapi.ChatModel{ID: model, Label: model}
+		if k, ok := modelNamed(claudemodels.Named(known), model); ok {
+			*out.Model = fleetapi.ChatModel{ID: k.ID, Label: k.Label}
+		}
+	}
+	return out
+}
+
 // ranWith is the model and the effort a transcript's end says, and when its last answer came.
 func ranWith(b []byte) (model, effort string, at time.Time) {
 	for line := range bytes.Lines(b) {
