@@ -135,6 +135,7 @@ func migrate(db *sql.DB) error {
 		{"relays", "read_at", "INTEGER"},
 		{"relays", "from_task", "TEXT"},
 		{"relays", "writer", "TEXT"},
+		{"relays", "unsent", "INTEGER"},
 		{"relays", "why", "TEXT"},
 		{"relays", "about", "INTEGER"},
 		{"plan_tasks", "tries", "INTEGER"},
@@ -866,6 +867,8 @@ type Relay struct {
 	About int64 `json:"-"`
 	// Why is why a held message last did not go; "" when that was not recorded.
 	Why string `json:"-"`
+	// Unsent is how many relays ended before their model sent it (CountUnsent).
+	Unsent int `json:"-"`
 	// Alerted: you were told it has been held a long time (HeldBefore).
 	Alerted bool `json:"-"`
 	// Thread metadata of a message between agents (threads.go).
@@ -1186,6 +1189,12 @@ func (db *DB) HoldRelayWhy(id int64, why error) error {
 	return err
 }
 
+// CountUnsent counts a relay that ended before its model sent the message.
+func (db *DB) CountUnsent(id int64) error {
+	_, err := db.sql.Exec(`UPDATE relays SET unsent=COALESCE(unsent,0)+1 WHERE id=?`, id)
+	return err
+}
+
 // InterruptRelays marks the relays a previous fleetd left on their way as
 // interrupted, and counts them. fleetd calls it once, when it starts.
 func (db *DB) InterruptRelays() (int, error) {
@@ -1213,7 +1222,7 @@ const pendingWhere = `r.error IN (?, ?) AND (r.task IS NULL OR (
 // first. A zero since is all of them: a held message has no age limit.
 func (db *DB) Pending(agent string, since time.Time) ([]Relay, error) {
 	rows, err := db.sql.Query(`SELECT r.id, COALESCE(r.sender,''), r.at, COALESCE(r.text,''), COALESCE(r.task,''), r.error,
-		COALESCE(r.alerted,0), COALESCE(r.writer,''), COALESCE(r.why,'') FROM relays r WHERE r.recipient=? AND r.at >= ? AND `+pendingWhere+` ORDER BY r.id`,
+		COALESCE(r.alerted,0), COALESCE(r.writer,''), COALESCE(r.why,''), COALESCE(r.unsent,0) FROM relays r WHERE r.recipient=? AND r.at >= ? AND `+pendingWhere+` ORDER BY r.id`,
 		agent, since.Unix(), Interrupted, Held)
 	if err != nil {
 		return nil, err
@@ -1223,7 +1232,7 @@ func (db *DB) Pending(agent string, since time.Time) ([]Relay, error) {
 	for rows.Next() {
 		r := Relay{To: agent, Held: true}
 		var at int64
-		if err := rows.Scan(&r.ID, &r.From, &at, &r.Text, &r.Task, &r.Error, &r.Alerted, &r.Writer, &r.Why); err != nil {
+		if err := rows.Scan(&r.ID, &r.From, &at, &r.Text, &r.Task, &r.Error, &r.Alerted, &r.Writer, &r.Why, &r.Unsent); err != nil {
 			return nil, err
 		}
 		r.At = time.Unix(at, 0)
