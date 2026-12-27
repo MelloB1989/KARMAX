@@ -127,7 +127,7 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 
 	box := &wordBox{}
 	d := &wordDesk{b: box}
-	cfg, err := config.Parse([]byte(gatewayYAML))
+	cfg, err := config.Parse([]byte(strings.Replace(gatewayYAML, "  agent-07: {", "  agent-09: {host: kali, token_env: T9}\n  agent-07: {", 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,14 +178,7 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 		}
 	}
 	ways := map[string][]func() []string{
-		"/v1/assign": {func() []string {
-			defer func() { // agent-07 is free for the run
-				if err := f.Done("agent-07", "T-assigned", "done", "", "", time.Now()); err != nil {
-					t.Error(err)
-				}
-			}()
-			return op("/v1/assign", `{"agent":"agent-07","task":"T-assigned","from":"operator","brief":"`+forged+`"}`)()
-		}},
+		"/v1/assign": {op("/v1/assign", `{"agent":"agent-09","task":"T-assigned","from":"operator","brief":"`+forged+`"}`)},
 		"/v1/tell": {op("/v1/tell", `{"from":"operator","to":"agent-03","text":"`+forged+`"}`),
 			by("agent-03", "/v1/tell", `{"from":"agent-03","to":"karmax","text":"`+forged+`"}`)},
 		"/v1/karmax/ask":          {op("/v1/karmax/ask", `{"from":"operator","text":"`+forged+`","timeout":"20ms"}`)},

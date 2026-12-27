@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -22,9 +23,33 @@ type fakeRunner struct {
 	calls  [][]string
 	stdins []string
 	answer func(argv []string) (string, error)
+	// What a relay's look at the sessions finds: names (nil is agent-03),
+	// or list as it is, or listErr. It is not one of the calls.
+	names   []string
+	list    string
+	listErr error
+}
+
+// sessionList answers a relay's look at the sessions.
+func (f *fakeRunner) sessionList() ([]byte, error) {
+	if f.list != "" || f.listErr != nil {
+		return []byte(f.list), f.listErr
+	}
+	names := f.names
+	if names == nil {
+		names = []string{"agent-03"}
+	}
+	rows := make([]string, len(names))
+	for i, n := range names {
+		rows[i] = fmt.Sprintf(`{"pid":%d,"kind":"interactive","name":%q}`, i+1, n)
+	}
+	return []byte("[" + strings.Join(rows, ",") + "]"), nil
 }
 
 func (f *fakeRunner) Run(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+	if all := strings.Join(argv, " "); strings.Contains(all, "claude agents --json") && !strings.Contains(all, "==pane==") {
+		return f.sessionList()
+	}
 	f.calls = append(f.calls, argv)
 	in := ""
 	if stdin != nil {
@@ -337,7 +362,7 @@ func TestRelayArgv(t *testing.T) {
 	// cover MCP tools, which bypass would run unasked).
 	for _, want := range []string{"claude -p", "--model haiku", "--name relay-from-agent-05",
 		"--permission-mode bypassPermissions", "--tools SendMessage,ListAgents", "--allowedTools SendMessage,ListAgents",
-		"--strict-mcp-config", "--max-turns", `--settings {"disableAllHooks":true}`, "--output-format stream-json --verbose"} {
+		"--strict-mcp-config", "--max-turns", `--setting-sources  --settings {"hooks":{"PreToolUse":[`, "--output-format stream-json --verbose"} {
 		if !strings.Contains(rest, want) {
 			t.Errorf("relay argv lacks %q: %s", want, rest)
 		}

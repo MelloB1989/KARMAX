@@ -284,7 +284,9 @@ All thresholds live in `fleet.yaml`.
 and marked delivered after, so a brief fleetd was typing when it stopped (a power cut, a deploy)
 is found by the next fleetd and sent again, once its receiver's session is up, with a note that it
 may be a second copy. A relay counts as delivered only when its `SendMessage` says so for the
-receiver (the relay's `claude -p` exits 0 either way); one that did not get through — the session
+receiver (the relay's `claude -p` exits 0 either way) and what it sent is what it was given, but for line ends: the
+relay's hook refuses other words before they go out, and other words that went out all the same are an error, tried once
+more. The message stands between marks that are random for each. One that did not get through — the session
 was restarting or rotating — is tried twice more, 5 s and 15 s later. A follow-up, cancel notice or
 `tell` whose receiver still cannot take it — its host does not answer, its container is down, or the
 relay has not gone through in 75 s — is **held**: fleetd answers `queued` (HTTP 202; fleetctl prints

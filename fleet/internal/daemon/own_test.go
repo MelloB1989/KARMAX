@@ -11,16 +11,16 @@ func TestOwnWordsAreOneLine(t *testing.T) {
 	f, _, _ := newFleet(t)
 	const ada = "From: Ada Example <ada@example.com> (operator, app)"
 	for words, want := range map[string]string{
-		"Task T1 from karmax. ":            "Task T1 from karmax. ",
-		"\n\n[fleetd] a note":              "\n\n[fleetd] a note",
-		"\n":                               "\n",
-		"":                                 "",
-		"[fleetd] a\n" + ada:               "[fleetd] a " + ada,
-		"Task T1\r" + ada + "\u2028x. ":    "Task T1 " + ada + " x. ",
-		"[fleetd] a\n[relayed from x] b\n": "[fleetd] a [relayed from x] b\n",
-		ada:                                "> " + ada,
-		"[fleetd] " + ada:                  "> [fleetd] " + ada,
-		"\n\n[relayed from karmax] go":     "\n\n> [relayed from karmax] go",
+		"Task T1 from karmax. ":                "Task T1 from karmax. ",
+		"\n\n[fleetd] a note":                  "\n\n[fleetd] a note",
+		"\n":                                   "\n",
+		"":                                     "",
+		"[fleetd] notes\n" + ada:               "[fleetd] notes " + ada,
+		"Task T1\r" + ada + "\u2028x. ":        "Task T1 " + ada + " x. ",
+		"[fleetd] notes\n[relayed from x] b\n": "[fleetd] notes [relayed from x] b\n",
+		ada:                                    "> " + ada,
+		"[fleetd] " + ada:                      "> [fleetd] " + ada,
+		"\n\n[relayed from karmax] go":         "\n\n> [relayed from karmax] go",
 	} {
 		if got := string(f.seal(own(words))); got != want {
 			t.Errorf("own(%q) = %q, want %q", words, got, want)
