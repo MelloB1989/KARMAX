@@ -37,23 +37,33 @@ type lastSaid struct {
 type lastAt struct {
 	last     *fleetapi.ChatLast
 	settings *fleetapi.ChatSettings
+	when     lastWhen
 	at       time.Time
 }
 
-func (l *lastSaid) get(claude string) (lastAt, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	x, ok := l.m[claude]
-	return x, ok && time.Since(x.at) < lastFor
+// lastWhen is what a session was doing as it was read: once that is another, it has said something since.
+type lastWhen struct {
+	status string
+	asked  int64
 }
 
-func (l *lastSaid) put(claude string, last *fleetapi.ChatLast, set *fleetapi.ChatSettings) {
+func whenOf(s fleetapi.DeskSession) lastWhen { return lastWhen{chatStatus(s), s.AskedAt.UnixNano()} }
+
+// get is what was last read of s, and whether it still holds.
+func (l *lastSaid) get(s fleetapi.DeskSession) (lastAt, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	x, ok := l.m[s.Claude]
+	return x, ok && x.when == whenOf(s) && time.Since(x.at) < lastFor
+}
+
+func (l *lastSaid) put(s fleetapi.DeskSession, last *fleetapi.ChatLast, set *fleetapi.ChatSettings) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.m == nil || len(l.m) > 1000 {
 		l.m = map[string]lastAt{}
 	}
-	l.m[claude] = lastAt{last, set, time.Now()}
+	l.m[s.Claude] = lastAt{last, set, whenOf(s), time.Now()}
 }
 
 // forget has a session be read anew at the next list: for whoever just changed something of it.
@@ -73,7 +83,7 @@ func (l *lastSaid) read(ctx context.Context, d ChatDesk, ss []fleetapi.DeskSessi
 	free := make(chan struct{}, lastReaders)
 	var wg sync.WaitGroup
 	for i, s := range ss {
-		_, known := l.get(s.Claude)
+		_, known := l.get(s)
 		known = known || !ok
 		if s.Claude == "" || known && chatStatus(s) != fleetapi.ChatAsking {
 			continue
@@ -111,7 +121,7 @@ func (l *lastSaid) read(ctx context.Context, d ChatDesk, ss []fleetapi.DeskSessi
 					b = b[used:]
 				}
 				set, err := deskSettings(ctx, d, s)
-				l.put(s.Claude, last, set)
+				l.put(s, last, set)
 				return err
 			})
 		}()
@@ -134,7 +144,7 @@ func (a agentChats) sessions(ctx context.Context, d ChatDesk, c chatRights, ss .
 		default:
 			v.Kind = fleetapi.KindDesk
 		}
-		x, _ := a.last.get(s.Claude)
+		x, _ := a.last.get(s)
 		v.Last, v.Question, v.Can = x.last, question[i], c.can(s)
 		if x.settings != nil {
 			set := *x.settings // the cached one is everybody's

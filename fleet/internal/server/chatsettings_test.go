@@ -106,3 +106,26 @@ func TestTheListHasTheSettings(t *testing.T) {
 		t.Errorf("not known: %s", got)
 	}
 }
+
+// A session that has gone on is read anew at once: a list never shows its question beside words from before it.
+func TestTheListsLastWordsGoWithTheStatus(t *testing.T) {
+	t.Parallel()
+	d := &setDesk{chatFake: newChatRig(t).f}
+	d.write("claude-out", userLine("u1", "hi"))
+	a := agentChats{last: &lastSaid{}}
+	s := fleetapi.DeskSession{Name: "chat-out", Command: "claude", Claude: "claude-out", Running: true, Status: fleetapi.StatusIdle}
+	is := func(want string) {
+		t.Helper()
+		if got := a.sessions(t.Context(), d, chatRights{}, s)[0].Last; got == nil || got.Text != want {
+			t.Errorf("last %+v, want %q", got, want)
+		}
+	}
+	is("hi")
+	d.write("claude-out", userLine("u2", "one"))
+	is("hi") // nothing says it went on: read again after lastFor
+	s.Status, s.AskedAt = fleetapi.StatusWaiting, time.Unix(1, 0)
+	is("one")
+	d.write("claude-out", userLine("u3", "two"))
+	s.AskedAt = time.Unix(2, 0) // the next question
+	is("two")
+}
