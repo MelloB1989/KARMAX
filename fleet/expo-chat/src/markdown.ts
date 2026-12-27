@@ -34,6 +34,12 @@ function blocksOf(lines: string[], options: ParseOptions): Placed[] {
   // The last line of a text that is arriving has no end yet.
   const tail = open ? lines[end - 1] : undefined;
   if (tail !== undefined && HALF_LINE.test(tail) && !insideFence(lines, end - 1)) end -= 1;
+  // The head of a table is one only when its rule is there.
+  if (open) {
+    const last = lines[end - 1] === '' ? end - 2 : end - 1;
+    const head = (line: string | undefined) => line?.trimStart().startsWith('|') ?? false;
+    if (head(lines[last]) && !head(lines[last - 1]) && !insideFence(lines, last)) end = last;
+  }
 
   const spans = (source: string, line: number) =>
     inline(source, { ...options, open: open && line >= end - 1 });
