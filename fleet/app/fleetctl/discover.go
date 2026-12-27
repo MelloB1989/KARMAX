@@ -127,7 +127,7 @@ func probeWhoami(ctx context.Context, base string) (whoAnswer, error) {
 	if err != nil {
 		return w, err
 	}
-	hc := &http.Client{Transport: &http.Transport{DialContext: (&net.Dialer{}).DialContext}}
+	hc := &http.Client{Transport: &http.Transport{DialContext: (&net.Dialer{}).DialContext, DisableKeepAlives: true}}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return w, err

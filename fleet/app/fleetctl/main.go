@@ -420,7 +420,8 @@ func (c *client) send(method, path string, in, out any) error {
 	}
 	// A connect fleetd does not answer (its host is down) fails in seconds,
 	// not the minutes TCP would wait: callers retry, or queue (tell).
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}
+	// One request, one connection: kept, each would stay open for good, for no other call has this transport.
+	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, DisableKeepAlives: true}
 	resp, err := (&http.Client{Timeout: timeout, Transport: tr}).Do(req)
 	if err != nil {
 		return fmt.Errorf("fleetd unreachable at %s: %w", c.base, err)
