@@ -241,13 +241,15 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 			if time.Now().After(a.Expires) { // approved, but nobody came for it in time
 				return reply, fmt.Errorf("%w: approval %d was approved after its wait ended; ask again", ErrRefused, id)
 			}
+			f.calls.Store(id, true) // before the mark, so that nobody finds one without the other
 			won, err := f.db.MoveApproval(id, ledger.Approved, ledger.Ran, "", "", time.Now())
 			if err != nil {
 				return reply, err
 			}
 			if !won {
-				break // another waiter took it; look again
+				break // another waiter took it, and takes it off; look again
 			}
+			defer f.calls.Delete(id)
 			var args map[string]any
 			_ = json.Unmarshal(a.Args, &args)
 			// It runs to the end even if the caller stops waiting now: it is
@@ -291,11 +293,11 @@ func refusal(a ledger.Approval) error {
 		if a.Note != "" {
 			why = ": " + a.Note
 		}
-		return fmt.Errorf("%w: %s denied approval %d%s", ErrRefused, a.DecidedBy, a.ID, why)
+		return fmt.Errorf("%w: %s denied approval %d%s", ErrRefused, decider(a), a.ID, why)
 	case ledger.Expired:
 		return fmt.Errorf("%w: approval %d expired with no decision", ErrRefused, a.ID)
 	}
-	return fmt.Errorf("%w: approval %d has already run", ErrRefused, a.ID)
+	return fmt.Errorf("%w: approval %d has already run (%s)", ErrRefused, a.ID, a.Note)
 }
 
 func (f *Fleet) approval(id int64) (ledger.Approval, error) {
@@ -303,7 +305,7 @@ func (f *Fleet) approval(id int64) (ledger.Approval, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, fmt.Errorf("%w: no approval %d", ErrNoTask, id)
 	}
-	return a, err
+	return f.noted([]ledger.Approval{a})[0], err
 }
 
 // expire moves every request past its time to expired, each one an event.
@@ -321,7 +323,8 @@ func (f *Fleet) expire(now time.Time) {
 // Approvals lists requests in a state ("" for all, newest limit of them).
 func (f *Fleet) Approvals(state string, limit int) ([]ledger.Approval, error) {
 	f.expire(time.Now())
-	return f.db.Approvals(state, limit)
+	l, err := f.db.Approvals(state, limit)
+	return f.noted(l), err
 }
 
 // Decide approves or denies a pending request. Nobody decides on their own
@@ -341,23 +344,37 @@ func (f *Fleet) Decide(id int64, by string, operator, approve bool, reason strin
 	if by == "" {
 		return a, fmt.Errorf("%w: a decision needs who made it", ErrBadInput)
 	}
+	if err := f.refuses(a, by, operator); err != nil {
+		return a, err
+	}
+	return f.decide(a, Decider{Login: by, Operator: operator}, approve, reason, now)
+}
+
+// refuses is why by may not decide on a, nil when they may; operator says they were verified as the operator.
+func (f *Fleet) refuses(a ledger.Approval, by string, operator bool) error {
 	if !operator && f.known(a.Agent) != nil {
-		return a, fmt.Errorf("%w: approval %d was asked for with the full token: only the operator decides it", ErrRefused, id)
+		return fmt.Errorf("%w: approval %d was asked for with the full token: only the operator decides it", ErrRefused, a.ID)
 	}
 	if by == a.Agent {
-		return a, fmt.Errorf("%w: %s asked for approval %d and cannot decide on it", ErrRefused, by, id)
+		return fmt.Errorf("%w: %s asked for approval %d and cannot decide on it", ErrRefused, by, a.ID)
 	}
 	if a.Kind == ledger.ApprovalView && (by == f.cfg.Orchestrator.Name || f.known(by) == nil || strings.HasPrefix(by, leadName(""))) {
-		return a, fmt.Errorf("%w: approval %d runs a command on fleetd's host: only the operator decides it", ErrRefused, id)
+		return fmt.Errorf("%w: approval %d runs a command on fleetd's host: only the operator decides it", ErrRefused, a.ID)
 	}
 	if a.Kind != ledger.ApprovalKarmax && !operator {
-		return a, fmt.Errorf("%w: approval %d is a project %s gate: only the operator decides it (an operator token, an admin device, or the chat)", ErrRefused, id, a.Kind)
+		return fmt.Errorf("%w: approval %d is a project %s gate: only the operator decides it (an operator token, an admin device, or the chat)", ErrRefused, a.ID, a.Kind)
 	}
+	return nil
+}
+
+// decide moves a pending request as who decided, and acts on it: who may was asked before.
+func (f *Fleet) decide(a ledger.Approval, who Decider, approve bool, reason string, now time.Time) (ledger.Approval, error) {
+	id, by := a.ID, who.Login
 	to := ledger.Denied
 	if approve {
 		to, reason = ledger.Approved, ""
 	}
-	won, err := f.db.DecideApproval(id, to, by, reason, now)
+	won, err := f.db.DecideApprovalAs(id, to, by, who.Name, reason, now)
 	if err != nil {
 		return a, err
 	}

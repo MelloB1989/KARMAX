@@ -25,7 +25,11 @@ import (
 )
 
 // DB is the ledger.
-type DB struct{ sql *sql.DB }
+type DB struct {
+	sql       *sql.DB
+	approvals signal // approvals.go
+	notes     signal // notifications.go
+}
 
 const schema = `
 CREATE TABLE IF NOT EXISTS state (
@@ -92,7 +96,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
@@ -133,6 +137,7 @@ func migrate(db *sql.DB) error {
 		{"approvals", "ask_id", "TEXT"},
 		{"approvals", "ask_token", "TEXT"},
 		{"approvals", "head", "TEXT"},
+		{"approvals", "decided_name", "TEXT"},
 		{"merges", "head", "TEXT"},
 		{"merges", "checked", "TEXT"},
 		{"merges", "nonce", "TEXT"},
@@ -889,8 +894,11 @@ func OwnerOf(assigner string) string {
 	return owner
 }
 
-// OwnedBy reports whether a task's assigner is login or one of their sessions.
-func OwnedBy(assigner, login string) bool { return login != "" && OwnerOf(assigner) == login }
+// OwnedBy reports whether a task's assigner is login or one of their sessions,
+// in capitals or not: the same login comes from Tailscale and from files.
+func OwnedBy(assigner, login string) bool {
+	return login != "" && strings.EqualFold(OwnerOf(assigner), login)
+}
 
 // IsSession reports whether a name is a session that assigned a task: a
 // Claude session that ran fleetctl run under a name of its own. Like a
@@ -1011,6 +1019,33 @@ func (db *DB) Unanswered() ([]Question, error) {
 		}
 		q.At, q.Escalated, q.Alerted = time.Unix(at, 0), fromUnix(esc), fromUnix(al)
 		out = append(out, q)
+	}
+	return out, rows.Err()
+}
+
+// QuestionByID is a question an agent asked under a task, answered or not; sql.ErrNoRows when there is none.
+func (db *DB) QuestionByID(id int64) (q Question, err error) {
+	var at int64
+	err = db.sql.QueryRow(`SELECT r.id, r.task, COALESCE(t.agent,''), COALESCE(t.assigner,''), COALESCE(r.text,''), r.at
+		FROM relays r JOIN tasks t ON t.id = r.task WHERE r.id=? AND r.kind=?`, id, KindQuestion).Scan(&q.ID, &q.Task, &q.Agent, &q.Assigner, &q.Text, &at)
+	q.At = time.Unix(at, 0)
+	return q, err
+}
+
+// WroteTo are the names under which an agent was written to: about a task, or at all since then.
+func (db *DB) WroteTo(agent, task string, since time.Time) ([]string, error) {
+	rows, err := db.sql.Query(`SELECT DISTINCT sender FROM relays WHERE recipient=? AND sender IS NOT NULL AND (task=? OR at>=?)`, agent, task, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
 	}
 	return out, rows.Err()
 }

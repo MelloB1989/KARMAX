@@ -333,7 +333,7 @@ func TestAGroupOpensNothingElse(t *testing.T) {
 	c := newChatRig(t)
 	for _, rt := range routeIndex(t, c.api) {
 		method, path, _ := strings.Cut(rt.Route, " ")
-		if strings.HasPrefix(path, "/v1/chat/") || allow.Always(rt.Route) {
+		if strings.HasPrefix(path, "/v1/chat/") || allow.Always(rt.Route) || allow.Own(rt.Route) {
 			continue
 		}
 		path = pathValue.ReplaceAllString(path, "x")

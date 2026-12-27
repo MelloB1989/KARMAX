@@ -66,20 +66,24 @@ type memberHandler func(w http.ResponseWriter, r *http.Request, c *Caller) (any,
 
 // memberRoutes are the handlers for members, by pattern.
 func memberRoutes(ops Ops) map[string]memberHandler {
-	m := members{ops: ops, plans: &boardPlans{ops: ops}, waits: &held{}, runs: &held{}}
+	m := members{ops: ops, approvals: &approvals{ops: ops}, plans: &boardPlans{ops: ops}, waits: &held{}, runs: &held{}}
 	out := map[string]memberHandler{
-		"GET /v1/status":               m.roster,
-		"GET /v1/quota":                m.quota,
-		"GET /v1/tasks":                m.tasks,
-		"GET /v1/tasks/{id}":           m.task,
-		"GET /v1/wait":                 m.wait,
-		"POST /v1/run":                 m.run,
-		"POST /v1/tasks/{id}/followup": m.followup,
-		"POST /v1/tasks/{id}/answer":   m.answer,
-		"POST /v1/tasks/{id}/cancel":   m.cancel,
-		"GET /v1/projects":             m.projects,
-		"GET /v1/projects/{id}":        m.project,
-		"GET " + fleetapi.PathBoard:    m.board,
+		"GET /v1/status":                                 m.roster,
+		"GET /v1/quota":                                  m.quota,
+		"GET /v1/tasks":                                  m.tasks,
+		"GET /v1/tasks/{id}":                             m.task,
+		"GET /v1/wait":                                   m.wait,
+		"POST /v1/run":                                   m.run,
+		"POST /v1/tasks/{id}/followup":                   m.followup,
+		"POST /v1/tasks/{id}/answer":                     m.answer,
+		"POST /v1/tasks/{id}/cancel":                     m.cancel,
+		"GET /v1/projects":                               m.projects,
+		"GET /v1/projects/{id}":                          m.project,
+		"GET " + fleetapi.PathBoard:                      m.board,
+		"POST " + fleetapi.PathNotifySend:                notifierOf(ops).message,
+		"GET " + fleetapi.PathApprovalBoard:              m.approvals.board,
+		"GET " + fleetapi.PathApprovals + "{id}/detail":  m.approvals.detail,
+		"POST " + fleetapi.PathApprovals + "{id}/decide": m.approvals.decide,
 	}
 	extensionMembers(ops, out)
 	return out
@@ -88,6 +92,7 @@ func memberRoutes(ops Ops) map[string]memberHandler {
 type members struct {
 	ops         Ops
 	plans       *boardPlans
+	approvals   *approvals
 	waits, runs *held // by login: each one open costs fleetd a look every moment
 }
 

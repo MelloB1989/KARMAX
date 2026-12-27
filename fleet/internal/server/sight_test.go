@@ -537,6 +537,11 @@ var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1/karmax/notes":                {no, no, no},
 	"GET /v1/archives/{id...}":            {no, no, no},
 	"GET /v1/approvals":                   {no, no, no},
+	"GET /v1/approvals/board":             {no, no, no}, // an admin's, or approvals.view: approvals_test.go
+	"GET /v1/approvals/{id}/detail":       {no, no, no},
+	"GET /v1/devices":                     {no, noTasks, no}, // one's own alone: notifications_test.go
+	"GET /v1/notifications":               {no, noTasks, no},
+	"GET /v1/notifications/settings":      {no, noTasks, no},
 	"GET /v1/secrets":                     {no, no, no},
 	"GET /v1/secrets/audit":               {no, no, no},
 	"GET /v1/access":                      {no, no, no},
@@ -994,6 +999,12 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"DELETE /v1/secrets/{name}":              {no, no, no, ""},
 	"POST /v1/approvals/{id}/approve":        {no, no, no, ""},
 	"POST /v1/approvals/{id}/deny":           {no, no, no, ""},
+	"POST /v1/approvals/{id}/decide":         {no, no, no, ""}, // an admin's, or approvals.decide: approvals_test.go
+	"POST /v1/notifications/send":            {no, no, no, ""}, // an admin's, or notify.send: notifications_test.go
+	"POST /v1/devices":                       {no, itself, no, ""},
+	"DELETE /v1/devices/{id}":                {no, itself, no, ""},
+	"POST /v1/notifications/read":            {no, itself, no, ""},
+	"PUT /v1/notifications/settings":         {no, itself, no, ""},
 	"POST /v1/approvals/{id}/callback":       {no, no, no, ""},
 	"POST /v1/access":                        {no, no, no, ""},
 	"POST /v1/access/check":                  {no, no, no, ""},
