@@ -49,6 +49,7 @@ type Call struct {
 	Name string   `json:"name"`
 	Args []string `json:"args"`
 	bad  error
+	lost bool // taken before, by a fleetd or a look that is gone
 }
 
 // Output is what a command printed, on both its outputs, and how it ended.
@@ -82,6 +83,7 @@ func commandFiles(p custom.Profile) (list, brief string) {
 		Name        string         `json:"name"`
 		Description string         `json:"description"`
 		Input       map[string]any `json:"inputSchema"`
+		Meta        map[string]any `json:"_meta"`
 	}
 	tools := []tool{}
 	for _, n := range slices.Sorted(maps.Keys(p.Commands)) {
@@ -93,7 +95,9 @@ func commandFiles(p custom.Profile) (list, brief string) {
 			about += " args, joined by a space, must match " + c.Args + " as a whole; no argument has a space or starts with a dash."
 		}
 		tools = append(tools, tool{n, about, map[string]any{"type": "object", "additionalProperties": false,
-			"properties": map[string]any{"args": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}}})
+			"properties": map[string]any{"args": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}},
+			// Beyond a size of its own Claude Code puts an answer into a file, which the guard keeps from the model.
+			map[string]any{"anthropic/maxResultSizeChars": maxOutput + 1000}})
 	}
 	b, _ := json.Marshal(tools)
 	return string(b), "\n\nBeside the tools for files you have " + strings.Join(namesOf(p)[len(p.ToolsOf()):], ", ") +
@@ -145,6 +149,10 @@ func (m *Manager) serveCalls(ctx context.Context, c Chat) {
 			actx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			if err := h.Answer(actx, c.ID, call.ID, text); err != nil {
 				m.Log("chat %s: the result of a command did not get to %s: %v", c.ID, c.Turn.Agent, err)
+				select { // it is found again, as lost
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+				}
 			}
 			cancel()
 		}
@@ -161,6 +169,8 @@ func (m *Manager) runs(c Chat) bool {
 func (m *Manager) call(ctx context.Context, h PoolHost, c Chat, call Call) string {
 	x, ok := m.Config().Profiles[c.Profile].Commands[call.Name]
 	switch {
+	case call.lost:
+		return "No answer came: it may have run. Ask again if you still need it."
 	case call.bad != nil:
 		return "Refused: the request was not understood."
 	case !m.May(c):
@@ -217,17 +227,17 @@ func (m *Manager) lend(c Chat, secret string) ([]byte, error) {
 	if m.Lend == nil {
 		return nil, errors.New("there are no secrets here")
 	}
-	b, err := m.Lend(c, secret)
-	if err != nil {
+	if err := m.lending(c.ID, at, secret); err != nil { // before it is opened: a restart must know of it
 		return nil, err
 	}
-	if b = bytes.TrimSpace(b); len(b) < minLent {
-		return nil, fmt.Errorf("it is under %d bytes, too short to keep out of an answer", minLent)
+	b, err := m.open(c, secret)
+	if err != nil {
+		return nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if x := m.chats[c.ID]; x == nil || x.Turn == nil || x.Turn.key() != at {
-		return nil, errors.New("the turn is over")
+		return nil, errTurnOver
 	}
 	l := lent{turn: at, values: map[string][]byte{secret: b}, keys: forms(string(b))}
 	if was := m.lent[c.ID]; was.turn == at {
@@ -236,6 +246,63 @@ func (m *Manager) lend(c Chat, secret string) ([]byte, error) {
 	}
 	m.lent[c.ID] = l
 	return b, nil
+}
+
+var errTurnOver = errors.New("the turn is over")
+
+// open is a secret's value from fleetd.
+func (m *Manager) open(c Chat, secret string) ([]byte, error) {
+	b, err := m.Lend(c, secret)
+	if err != nil {
+		return nil, err
+	}
+	if b = bytes.TrimSpace(b); len(b) < minLent {
+		return nil, fmt.Errorf("it is under %d bytes, too short to keep out of an answer", minLent)
+	}
+	return b, nil
+}
+
+// lending files the name of a secret with the turn that is given it.
+func (m *Manager) lending(chat, at, secret string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.chats[chat]
+	if c == nil || c.Turn == nil || c.Turn.key() != at {
+		return errTurnOver
+	}
+	if slices.Contains(c.Turn.Lent, secret) {
+		return nil
+	}
+	x, t := *c, *c.Turn
+	t.Lent = append(slices.Clone(t.Lent), secret)
+	x.Turn = &t
+	return m.save(x)
+}
+
+// lentBefore opens again what the turns that run were lent by a fleetd that is
+// gone, to know it in their answers. One that does not open any more leaves the
+// turn's answer unknown, and it is kept back. m.mu is held, or nobody else has m.
+func (m *Manager) lentBefore() {
+	for _, c := range m.chats {
+		if c.Turn == nil || len(c.Turn.Lent) == 0 || !c.Ended.IsZero() {
+			continue
+		}
+		l := lent{turn: c.Turn.key(), values: map[string][]byte{}}
+		for _, s := range c.Turn.Lent {
+			b, err := []byte(nil), errors.New("there are no secrets here")
+			if m.Lend != nil {
+				b, err = m.open(*c, s)
+			}
+			if err != nil {
+				m.Log("chat %s: what its turn was lent (%s) is not known any more, so its answer is kept back: %v", c.ID, s, err)
+				l.keys = append(l.keys, unknown)
+				continue
+			}
+			l.values[s] = b
+			l.keys = append(l.keys, forms(string(b))...)
+		}
+		m.lent[c.ID] = l
+	}
 }
 
 // takeBack drops what was lent for a turn that is not c's any more. m.mu is held.
@@ -253,6 +320,9 @@ func (m *Manager) keysOf(chat string) keys {
 }
 
 type keys []string
+
+// unknown is a secret that cannot be told from other text: every text may have it.
+const unknown = ""
 
 // forms are a secret as written, each line of a long one, and as base64
 // (wherever in a text it began), hex or part of an address would have it.
@@ -297,6 +367,9 @@ func (k keys) in(text string) bool {
 
 // clean is a text without them.
 func (k keys) clean(text string) string {
+	if slices.Contains(k, unknown) {
+		return blanked
+	}
 	for _, s := range k {
 		text = strings.ReplaceAll(text, s, blanked)
 	}
@@ -317,17 +390,25 @@ func (k keys) safe(text string) int {
 	return n
 }
 
-// callScript waits for a request that mcp.sh left, and takes it: one is run once at most.
+// callScript waits for a request that mcp.sh left, and takes it: one is run
+// once at most. The commands of a turn come one after the other, so one that is
+// taken and has no answer as the next is asked for was lost on the way.
 const callScript = asChat + `as 25 'cd "$HOME/calls" 2>/dev/null || { sleep 1; exit 0; }
+for f in *.taken; do
+  if [ -f "$f" ] && [ ! -L "$f" ]; then echo "lost ${f%.taken}"; exit 0; fi
+done
 n=0; while [ "$n" -lt "$1" ]; do
   for f in *.req; do
-    if [ -f "$f" ] && [ ! -L "$f" ]; then echo "${f%.req}"; head -c "$2" "$f"; rm -f "$f"; exit 0; fi
+    if [ -f "$f" ] && [ ! -L "$f" ]; then
+      t="${f%.req}.taken"; mv -f "$f" "$t"
+      echo "${f%.req}"; head -c "$2" "$t"; exit 0
+    fi
   done
   n=$((n+1)); sleep 0.1
 done' sh "$3" "$4" < /dev/null
 `
 
-const answerScript = asChat + `as 25 'cd "$HOME/calls"; cat > "$1.part"; mv -f "$1.part" "$1.res"' sh "$3"
+const answerScript = asChat + `as 25 'cd "$HOME/calls"; cat > "$1.part"; mv -f "$1.part" "$1.res"; rm -f "$1.taken"' sh "$3"
 `
 
 // The program runs as a user of its own, whose number no other user has, in a
@@ -351,6 +432,7 @@ watch=$!
 } | head -c "$size"
 kill "$watch" 2>/dev/null || :
 pkill -KILL -U "$u" 2>/dev/null || :
+find /tmp /var/tmp /dev/shm -maxdepth 1 -uid "$u" -exec rm -rf {} + 2>/dev/null || :
 rm -rf "$w"
 printf '\n%s' "$(cat "$code" 2>/dev/null)"; rm -f "$code"
 `
@@ -365,13 +447,17 @@ func (h Container) Call(ctx context.Context, chat string) (Call, error) {
 		return Call{}, err
 	}
 	id, req, _ := strings.Cut(string(b), "\n")
+	id, lost := strings.CutPrefix(id, "lost ")
 	if id == "" {
 		return Call{}, nil
 	}
 	if strings.Trim(id, "0123456789-") != "" || len(id) > 60 {
 		return Call{}, fmt.Errorf("a request with a name that mcp.sh does not give")
 	}
-	c := Call{ID: id}
+	c := Call{ID: id, lost: lost}
+	if lost {
+		return c, nil
+	}
 	if len(req) > maxCall {
 		c.bad = errors.New("too long")
 	} else if err := json.Unmarshal([]byte(req), &c); err != nil {

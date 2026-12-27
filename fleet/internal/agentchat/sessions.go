@@ -2,12 +2,14 @@ package agentchat
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +21,10 @@ import (
 
 // maxSession is the largest that is kept; a chat beyond it goes on from what was said.
 const maxSession = 32 << 20
+
+// maxSessions is the most that is kept of one login: beyond it the chats
+// longest without a word go on from what was said.
+const maxSessions = 512 << 20
 
 // PoolHost is a Host whose chats can move, and whose turns have commands.
 type PoolHost interface {
@@ -49,10 +55,18 @@ func (m *Manager) stored(chat, session string) bool {
 
 // keepSession takes a chat's session from its agent. Without it the chat goes
 // on all the same: from the agent's own while that has it, else from what was said.
-func (m *Manager) keepSession(ctx context.Context, c Chat, agent, session string) {
+//
+// It says whether the chat may go on from the session at all. What a turn was
+// lent is forgotten with the turn, so a session of one that was lent something
+// is looked through now or never used again.
+func (m *Manager) keepSession(ctx context.Context, c Chat, agent, session string) (use bool) {
 	h, ok := m.Host(agent).(PoolHost)
+	m.mu.Lock()
+	x := m.chats[c.ID]
+	clear := x == nil || x.Turn == nil || len(x.Turn.Lent) == 0
+	m.mu.Unlock()
 	if !ok || m.Sessions == "" {
-		return
+		return clear
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -64,11 +78,13 @@ func (m *Manager) keepSession(ctx context.Context, c Chat, agent, session string
 	case m.keysOf(c.ID).in(string(b)):
 		err = errors.New("it has a lent secret in it")
 	default:
+		clear = true
 		err = m.store(c.ID, session, b)
 	}
 	if err != nil {
 		m.Log("chat %s: its session on %s is not kept: %v", c.ID, agent, err)
 	}
+	return clear
 }
 
 // store writes a session's file whole or not at all, unless the chat ended meanwhile.
@@ -96,7 +112,36 @@ func (m *Manager) store(chat, session string, b []byte) error {
 	if x := m.chats[chat]; x == nil || !x.Ended.IsZero() {
 		return nil
 	}
+	m.makeRoom(chat, int64(len(b)))
 	return os.Rename(f.Name(), m.sessionPath(chat, session))
+}
+
+// makeRoom removes sessions of a chat's owner, those of the chats longest
+// without a word first, until one of so many bytes fits. m.mu is held.
+func (m *Manager) makeRoom(chat string, size int64) {
+	type file struct {
+		of   *Chat
+		size int64
+	}
+	var have []file
+	most := cmp.Or(m.mostKept, maxSessions)
+	for _, c := range m.chats {
+		if c.ID == chat || !strings.EqualFold(c.Owner, m.chats[chat].Owner) || c.Session == "" {
+			continue
+		}
+		if fi, err := os.Lstat(m.sessionPath(c.ID, c.Session)); err == nil {
+			have, size = append(have, file{c, fi.Size()}), size+fi.Size()
+		}
+	}
+	slices.SortFunc(have, func(a, b file) int { return a.of.Last.Compare(b.of.Last) })
+	for _, f := range have {
+		if size <= most {
+			return
+		}
+		m.Log("chat %s: its session is let go: %s has more than %d MB of them", f.of.ID, f.of.Owner, most>>20)
+		m.dropSessions(f.of.ID, "")
+		size -= f.size
+	}
 }
 
 // dropSessions removes what is kept of a chat but one session, "" for all.

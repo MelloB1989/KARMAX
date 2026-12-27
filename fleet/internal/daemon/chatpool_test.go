@@ -59,3 +59,17 @@ func TestASecretLentToAChatIsWrittenDown(t *testing.T) {
 		t.Error("lent a secret that is not there")
 	}
 }
+
+func TestAMirrorBesideAChatIsSaid(t *testing.T) {
+	t.Parallel()
+	f, _ := newPool(t)
+	conf := custom.Config{Profiles: map[string]custom.Profile{"helpdesk": {Agents: []string{"*"}, Trusted: true}}}
+	if out := OpenToChats(f.cfg, conf); len(out) != 0 {
+		t.Errorf("code in the home: %q", out)
+	}
+	c := *f.cfg
+	c.Code = "/srv/code"
+	if out := OpenToChats(&c, conf); len(out) != 3 || !strings.Contains(out[0], "/srv/code") {
+		t.Errorf("code beside it: %q", out)
+	}
+}

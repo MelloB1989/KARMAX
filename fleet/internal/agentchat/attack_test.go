@@ -384,11 +384,11 @@ func TestAUserIDIsNeverUsedTwice(t *testing.T) {
 		t.Fatalf("it is %s", s)
 	}
 	for _, turn := range x.turns {
-		if turn.UID != firstUID+41 {
+		if turn.UID != firstSpare+1 {
 			t.Errorf("it runs as %d", turn.UID)
 		}
 	}
-	if c, _ := r.Get(id); c.uid() != firstUID+41 {
+	if c, _ := r.Get(id); c.uid() != firstSpare+1 {
 		t.Errorf("the chat keeps %d", c.uid())
 	}
 }

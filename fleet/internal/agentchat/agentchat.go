@@ -105,6 +105,7 @@ type running struct {
 	Live    bool      `json:"live,omitempty"` // it is known to run
 	Seen    time.Time `json:"seen"`           // its host last answered
 	Set     *Choice   `json:"set,omitempty"`  // runs with this in place of the profile's model
+	Lent    []string  `json:"lent,omitempty"` // the names of the secrets it was given
 }
 
 func (c Chat) waits() bool { return c.Ended.IsZero() && c.Turn == nil && c.Said > c.Answered }
@@ -135,6 +136,8 @@ type Manager struct {
 	Allows func(agent, model string) bool
 	// MaySet is what a chat's owner may switch it to now, of the known models; nil for nothing.
 	MaySet func(c Chat, known []claudemodels.Model) *fleetapi.ChatMay
+	// Wake says whether a sleeping chat may be open again, of its owner's chats that are.
+	Wake func(c Chat, open []Chat) error
 	// Sessions is the folder of the kept sessions, "" to keep none.
 	Sessions string
 	// Lend opens a secret for a command of a chat's turn, and writes down that it did.
@@ -157,6 +160,9 @@ type Manager struct {
 	serving map[string]bool // chat and turn → its commands are answered
 	calls   sync.WaitGroup
 	models  catalogue
+	unfits  map[string]unfit // agent → why no chat runs there
+
+	mostKept int64 // maxSessions but in tests
 }
 
 // Load reads the chats from the ledger.
@@ -169,6 +175,7 @@ func (m *Manager) Load() error {
 	defer m.mu.Unlock()
 	m.chats, m.busy, m.limited, m.served = map[string]*Chat{}, map[string]bool{}, map[string]time.Time{}, map[string]time.Time{}
 	m.cleanAt, m.lent, m.serving = map[string]time.Time{}, map[string]lent{}, map[string]bool{}
+	m.unfits = map[string]unfit{}
 	m.changed, m.woken = make(chan struct{}), make(chan struct{}, 1)
 	for _, r := range rows {
 		c := &Chat{}
@@ -179,6 +186,7 @@ func (m *Manager) Load() error {
 		m.chats[c.ID] = c
 	}
 	m.sweepSessions()
+	m.lentBefore()
 	return nil
 }
 
@@ -533,6 +541,9 @@ func (m *Manager) free(agent string, now time.Time) (string, bool) {
 	if m.limited[agent].After(now) {
 		return "the agent's account is at its limit", true
 	}
+	if m.unfits[agent].until.After(now) {
+		return "the agent's container is not closed to chats: fleetd's log says how", false
+	}
 	return m.Free(agent)
 }
 
@@ -722,8 +733,11 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 			err = m.prepare(ctx, h, t, p, brief)
 			if taken := (ErrTaken{}); errors.As(err, &taken) {
 				m.Log("chat %s: on %s %v: it takes the next", c.ID, c.Turn.Agent, taken)
-				t.UID = max(taken.Highest, firstUID) + 1
-				m.turnNow(c, func(x *Chat) []ledger.ChatMessage { x.UID = t.UID; return nil })
+				m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
+					t.UID = m.spareUID(taken.Highest)
+					x.UID = t.UID
+					return nil
+				})
 				err = m.prepare(ctx, h, t, p, brief)
 			}
 			if err == nil {
@@ -733,6 +747,10 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 				err = h.Start(ctx, t)
 			}
 		}
+	}
+	if open := (ErrOpen{}); errors.As(err, &open) {
+		m.passOver(c, open)
+		return
 	}
 	if err != nil {
 		if ctx.Err() == nil {
@@ -909,13 +927,17 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 			m.turnNow(c, func(x *Chat) []ledger.ChatMessage { x.Turn.Live, x.Turn.Seen = true, now.UTC(); return nil })
 		}
 	case s.State == "done" && s.Err == "":
+		use := true
 		if c.Keep > 0 { // before the answer is filed: what comes next may be on another agent
-			m.keepSession(ctx, c, c.Turn.Agent, c.Turn.Session)
+			use = m.keepSession(ctx, c, c.Turn.Agent, c.Turn.Session)
 			defer func() { m.dropOld(c.ID) }()
 		}
 		m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
 			x.Agent, x.Session, x.Answered = x.Turn.Agent, x.Turn.Session, x.Turn.Upto
 			x.On, x.Moves, x.Fresh = x.Agent, 0, false
+			if !use {
+				x.Session, x.On = "", ""
+			}
 			x.Turn, x.Tries, x.Last, x.Since, x.After = nil, 0, now.UTC(), now.UTC(), time.Time{}
 			return []ledger.ChatMessage{{Role: fleetapi.TurnAssistant, Text: s.Text, At: now}}
 		})

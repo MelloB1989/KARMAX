@@ -7,7 +7,7 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
 umask 077
 q="$HOME/calls"
 mkdir -p "$q" && cd "$q" || exit 1
-rm -f ./*.req ./*.res ./*.part
+rm -f ./*.req ./*.taken ./*.res ./*.part
 n=0
 while IFS= read -r line; do
   id=$(printf %s "$line" | jq -c 'if has("id") then .id else empty end') || continue
@@ -22,7 +22,10 @@ while IFS= read -r line; do
     printf %s "$line" | jq -c '{name: .params.name, args: (.params.arguments.args // [])}' > "$c.part" && mv "$c.part" "$c.req"
     i=0
     while [ ! -e "$c.res" ] && [ "$i" -lt 1800 ]; do i=$((i + 1)); sleep 0.1; done
-    [ -e "$c.res" ] || { rm -f "$c.req"; printf 'It did not run: nobody took the request.' > "$c.res"; }
+    if [ ! -e "$c.res" ]; then
+      if rm "$c.req" 2>/dev/null; then printf 'It did not run: nobody took the request.' > "$c.res"
+      else rm -f "$c.taken"; printf 'No answer came: it may have run.' > "$c.res"; fi
+    fi
     jq -Rsc --argjson id "$id" '{jsonrpc: "2.0", $id, result: {content: [{type: "text", text: .}]}}' "$c.res"
     rm -f "$c.res" ;;
   *) jq -nc --argjson id "$id" '{jsonrpc: "2.0", $id, error: {code: -32601, message: "no such method"}}' ;;
