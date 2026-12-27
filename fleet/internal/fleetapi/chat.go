@@ -97,6 +97,8 @@ type ChatCreate struct {
 	// Effort is how hard it thinks: low, medium, high, xhigh or max. For sessions of the desk (desk.create).
 	Effort string `json:"effort,omitempty"`
 	Text   string `json:"text,omitempty"`
+	// Files are the ids of files (PathFiles) that go with the first message.
+	Files []string `json:"files,omitempty"`
 	// Subject, of a chat with a fleet agent, is the app's own key for what it
 	// is about ([a-z0-9._:/-], at most 80); a group's per_subject counts by it.
 	Subject string `json:"subject,omitempty"`
@@ -127,8 +129,9 @@ type ChatPatch struct {
 
 // ChatSend is a message to a session.
 type ChatSend struct {
-	Text string `json:"text"`
-	ID   string `json:"id,omitempty"` // as ChatCreate's
+	Text  string   `json:"text"`
+	Files []string `json:"files,omitempty"` // ids of files (PathFiles); Text may then be empty
+	ID    string   `json:"id,omitempty"`    // as ChatCreate's, for a session of any kind; one on the host has it in fleetd's memory alone, until that restarts
 }
 
 // ChatWaiting is the State of a message that is not with the agent yet.
@@ -142,6 +145,8 @@ type ChatMessage struct {
 	Text string    `json:"text"`
 	Tool string    `json:"tool,omitempty"`
 	Time time.Time `json:"time"`
+	// Files are those that came with a message of the person's.
+	Files []ChatFile `json:"files,omitempty"`
 	// By is who wrote a user's message, where the session was told; Text is without that line.
 	By *ChatBy `json:"by,omitempty"`
 	// State is ChatWaiting, or "", in a chat with a fleet agent.

@@ -56,6 +56,7 @@ type agentWatchOps interface {
 type agentWatch struct {
 	ops    Ops
 	plans  *boardPlans
+	files  *chatFiles
 	open   held // streams and reads, by login
 	writes held
 
@@ -98,7 +99,7 @@ func (v watched) watcher(r *http.Request) agentwatch.Watcher {
 
 func watchedRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope),
 	long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops) {
-	a := &agentWatch{ops: ops, plans: &boardPlans{ops: ops}}
+	a := &agentWatch{ops: ops, plans: &boardPlans{ops: ops}, files: newChatFiles(ops)}
 	handle := func(pattern, api string, h func(w http.ResponseWriter, r *http.Request, m *agentwatch.Manager, c *Caller) (any, error)) {
 		route(pattern, long(live(func(w http.ResponseWriter, r *http.Request) (any, error) {
 			if _, err := chatCaller(r); err != nil {
@@ -247,8 +248,8 @@ func (a *agentWatch) see(c *Caller, slot string, since time.Time) (v watched, er
 		return v, nil
 	}
 	v.task = row.Task
-	sum := sha256.Sum256([]byte(row.Task + "\n" + task.Assigned.String()))
-	v.seen = hex.EncodeToString(sum[:8])
+	task.ID = row.Task
+	v.seen = taskSeen(task)
 	for _, x := range steer {
 		if allow.Has(x.Projects, p.project) {
 			v.Can = []string{fleetapi.CanRead, fleetapi.CanWrite}
@@ -261,6 +262,12 @@ func (a *agentWatch) see(c *Caller, slot string, since time.Time) (v watched, er
 		}
 	}
 	return v, nil
+}
+
+// taskSeen names a task as one that was given at its time: AgentChat.Session.
+func taskSeen(t ledger.Task) string {
+	sum := sha256.Sum256([]byte(t.ID + "\n" + t.Assigned.String()))
+	return hex.EncodeToString(sum[:8])
 }
 
 // shows says the caller may see a task's work: the operator's side gave it, or
@@ -278,12 +285,12 @@ func (v watched) status() string {
 }
 
 // show is what is shown of the transcript's texts.
-func (v watched) show(r *agentwatch.Reader) (transcriptView, error) {
+func (v watched) show(ctx context.Context, r *agentwatch.Reader) (chatReader, error) {
 	mask, err := r.Mask()
 	if err != nil {
-		return transcriptView{}, err
+		return chatReader{}, err
 	}
-	return transcriptView{peer: v.peer, show: func(tool, text string) string {
+	return chatReader{peer: v.peer, files: filesIn(ctx, v.Agent), show: func(tool, text string) string {
 		switch {
 		case tool == "":
 			return mask(text)
@@ -298,13 +305,14 @@ func (v watched) show(r *agentwatch.Reader) (transcriptView, error) {
 // The writer comes from fleetd's own record of what it sent: a line in the text
 // proves nothing. All who watch see the name; the email is for admins and for
 // the writer, so for others it is taken out of the text too.
-func (v watched) peer(from, words string, at time.Time) (*fleetapi.ChatBy, string) {
+func (v watched) peer(from, words string, at time.Time, cut func(string) string) (*fleetapi.ChatBy, string) {
 	var p *who.Person
 	if from != "" && v.wrote != nil {
 		if by, text := v.wrote(v.Agent, from, words, at); by != nil {
 			p, words = by, text
 		}
 	}
+	words = cut(words) // after the record is asked, which has the whole, and before an address is taken out
 	by, claimed := chatBy(p), p
 	if claimed == nil {
 		claimed, _ = who.Read(words)
@@ -412,7 +420,7 @@ func firstPos(session string, b []byte, start int64) deskPos {
 		if line == 0 && start > 0 { // a part of one
 			break
 		}
-		ms, _ := chatMessagesAs(b[line:at], 0, transcriptView{show: func(_, s string) string { return s }})
+		ms, _ := chatMessagesAs(b[line:at], 0, chatReader{show: func(_, s string) string { return s }})
 		n, at = n+len(ms), line
 	}
 	return deskPos{claude: session, at: start + int64(at)}
@@ -453,7 +461,7 @@ func readBefore(ctx context.Context, rd *agentwatch.Reader) transcript {
 
 // piece is what comes at pos, as events, and pos behind them.
 func (v watched) piece(ctx context.Context, rd *agentwatch.Reader, pos *deskPos, tools map[string]fleetapi.ChatTool) (evs []deskEvent, more bool, err error) {
-	show, err := v.show(rd)
+	show, err := v.show(ctx, rd)
 	if errors.Is(err, agentwatch.ErrNoKeys) { // there is no transcript yet
 		return nil, false, nil
 	}
@@ -474,7 +482,7 @@ func (v watched) piece(ctx context.Context, rd *agentwatch.Reader, pos *deskPos,
 }
 
 // pageBack is a page from the end of what an agent's session has, or before a cursor. view has no show when it has no transcript yet.
-func (v watched) pageBack(ctx context.Context, rd *agentwatch.Reader, page chatPage, view transcriptView, out fleetapi.ChatMessages) (fleetapi.ChatMessages, error) {
+func (v watched) pageBack(ctx context.Context, rd *agentwatch.Reader, page chatPage, view chatReader, out fleetapi.ChatMessages) (fleetapi.ChatMessages, error) {
 	_, start := rd.Held()
 	none := ""
 	pos, err := parseDeskPos(page.before)
@@ -558,7 +566,7 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 				return nil, err
 			}
 			out.Anew = anew && pos.claude != ""
-			show, err := v.show(rd)
+			show, err := v.show(r.Context(), rd)
 			none := errors.Is(err, agentwatch.ErrNoKeys) // there is no transcript yet
 			if err != nil && !none {
 				return nil, err
@@ -705,7 +713,7 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 				if !anew { // what began before the cursor may end after it
 					b, start := rd.Held()
 					if back := max(start, at.at-streamBack); back < at.at {
-						show, err := v.show(rd)
+						show, err := v.show(r.Context(), rd)
 						if err != nil {
 							chatLog("watch: %s: %v", v.Agent, err)
 							return streamed{}, nil
@@ -857,8 +865,10 @@ func (a *agentWatch) steer(w http.ResponseWriter, r *http.Request, _ *agentwatch
 		return nil, err
 	}
 	defer leave()
-	if err := wordsOK(in.Text); err != nil {
-		return nil, err
+	if len(in.Files) == 0 || strings.TrimSpace(in.Text) != "" {
+		if err := wordsOK(in.Text); err != nil {
+			return nil, err
+		}
 	}
 	switch {
 	case !plainAsk.MatchString(in.Request):
@@ -870,7 +880,11 @@ func (a *agentWatch) steer(w http.ResponseWriter, r *http.Request, _ *agentwatch
 	if err != nil {
 		return nil, err
 	}
-	what := sha256.Sum256([]byte(v.Agent + "\n" + in.Seen + "\n" + in.Text))
+	asked := v.Agent + "\n" + in.Seen + "\n" + in.Text
+	if len(in.Files) > 0 {
+		asked += "\n" + strings.Join(in.Files, "\n")
+	}
+	what := sha256.Sum256([]byte(asked))
 	id := strings.ToLower(login) + "\n" + in.Request
 	x, mine := a.request(id, string(what[:]))
 	if x == nil {
@@ -896,10 +910,31 @@ func (a *agentWatch) steer(w http.ResponseWriter, r *http.Request, _ *agentwatch
 			return
 		}
 		// Once it is on its way it is sent, whether the writer waits for it or not: they may ask again.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Minute)
+		away := r.WithContext(context.WithoutCancel(r.Context()))
+		files, err := a.files.take(away, v.at(), in.Files)
+		if err != nil {
+			x.err = err
+			return
+		}
+		text, err := a.files.lay(away, v.at(), in.Text, files) // it takes the time that their size gives it
+		if err != nil {
+			x.err = err
+			return
+		}
+		ctx, cancel := context.WithTimeout(away.Context(), 3*time.Minute)
 		defer cancel()
-		x.err = a.ops.Followup(ctx, v.task, login, in.Text, time.Now())
-		if x.err == nil || errors.As(x.err, new(*daemon.Held)) {
+		held := (*daemon.Held)(nil)
+		err = a.files.going(v.at(), files, func() error {
+			err := a.ops.Followup(ctx, v.task, login, text, time.Now())
+			if errors.As(err, &held) { // it is kept, and goes out later
+				return nil
+			}
+			return err
+		})
+		if x.err = err; held != nil {
+			x.err = held
+		}
+		if err == nil {
 			chatLog("watch: %q wrote to %s about its task %s", login, v.Agent, v.task)
 		}
 	}()

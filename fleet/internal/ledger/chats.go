@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
@@ -33,7 +34,9 @@ type ChatMessage struct {
 	Role string
 	Text string
 	At   time.Time
-	By   *who.Person // who wrote it: nil for an agent's, and for one filed before that was kept
+	// Files are those that came with it.
+	Files []fleetapi.ChatFile
+	By    *who.Person // who wrote it: nil for an agent's, and for one filed before that was kept
 }
 
 // ChatRow is a chat as it is kept: N is its number, never used again.
@@ -83,13 +86,21 @@ func (db *DB) fileChat(id string, owner *string, state func(msg int64) any, add 
 	defer tx.Rollback()
 	var msg int64
 	if add != nil {
+		var files any
+		if len(add.Files) > 0 {
+			b, err := json.Marshal(add.Files)
+			if err != nil {
+				return 0, err
+			}
+			files = string(b)
+		}
 		var by []byte
 		if add.By != nil {
 			if by, err = json.Marshal(add.By); err != nil {
 				return 0, err
 			}
 		}
-		res, err := tx.Exec(`INSERT INTO agent_chat_messages(chat, role, text, at, writer) VALUES(?,?,?,?,?)`, id, add.Role, add.Text, add.At.UnixMilli(), string(by))
+		res, err := tx.Exec(`INSERT INTO agent_chat_messages(chat, role, text, at, files, writer) VALUES(?,?,?,?,?,?)`, id, add.Role, add.Text, add.At.UnixMilli(), files, string(by))
 		if err != nil {
 			return 0, err
 		}
@@ -174,7 +185,7 @@ func (db *DB) DropChat(id string) error {
 
 // ChatMessages are a chat's messages after one, oldest first, at most limit.
 func (db *DB) ChatMessages(chat string, after int64, limit int) ([]ChatMessage, error) {
-	return chatRows(db.sql.Query(`SELECT id, role, text, at, writer FROM agent_chat_messages WHERE chat=? AND id>? ORDER BY id LIMIT ?`, chat, after, limit))
+	return chatRows(db.sql.Query(`SELECT id, role, text, at, files, writer FROM agent_chat_messages WHERE chat=? AND id>? ORDER BY id LIMIT ?`, chat, after, limit))
 }
 
 // ChatMessagesUpTo are a chat's last messages up to one, that one too, oldest first, at most limit; upto 0 is its end.
@@ -182,7 +193,7 @@ func (db *DB) ChatMessagesUpTo(chat string, upto int64, limit int) ([]ChatMessag
 	if upto <= 0 {
 		upto = math.MaxInt64
 	}
-	ms, err := chatRows(db.sql.Query(`SELECT id, role, text, at, writer FROM agent_chat_messages WHERE chat=? AND id<=? ORDER BY id DESC LIMIT ?`, chat, upto, limit))
+	ms, err := chatRows(db.sql.Query(`SELECT id, role, text, at, files, writer FROM agent_chat_messages WHERE chat=? AND id<=? ORDER BY id DESC LIMIT ?`, chat, upto, limit))
 	slices.Reverse(ms)
 	return ms, err
 }
@@ -202,8 +213,11 @@ func chatRows(rows *sql.Rows, err error) ([]ChatMessage, error) {
 	for rows.Next() {
 		var m ChatMessage
 		var at int64
-		var by sql.NullString
-		if err := rows.Scan(&m.ID, &m.Role, &m.Text, &at, &by); err != nil {
+		var files, by sql.NullString
+		if err := rows.Scan(&m.ID, &m.Role, &m.Text, &at, &files, &by); err != nil {
+			return nil, err
+		}
+		if err := m.readFiles(files); err != nil {
 			return nil, err
 		}
 		m.At, m.By = time.UnixMilli(at).UTC(), writer(by)
@@ -230,11 +244,18 @@ func writer(s sql.NullString) *who.Person {
 // LastChatMessage is a chat's last message, the zero one when it has none.
 func (db *DB) LastChatMessage(chat string) (m ChatMessage, err error) {
 	var at int64
-	var by sql.NullString
-	err = db.sql.QueryRow(`SELECT id, role, text, at, writer FROM agent_chat_messages WHERE chat=? ORDER BY id DESC LIMIT 1`, chat).Scan(&m.ID, &m.Role, &m.Text, &at, &by)
+	var files, by sql.NullString
+	err = db.sql.QueryRow(`SELECT id, role, text, at, files, writer FROM agent_chat_messages WHERE chat=? ORDER BY id DESC LIMIT 1`, chat).Scan(&m.ID, &m.Role, &m.Text, &at, &files, &by)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ChatMessage{}, nil
 	}
 	m.At, m.By = time.UnixMilli(at).UTC(), writer(by)
-	return m, err
+	return m, errors.Join(err, m.readFiles(files))
+}
+
+func (m *ChatMessage) readFiles(s sql.NullString) error {
+	if s.String == "" {
+		return nil
+	}
+	return json.Unmarshal([]byte(s.String), &m.Files)
 }

@@ -294,6 +294,11 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/desk/file` | full | `fleetctl tui` (Sessions) | the regular file at `path` on fleetd's machine, as a download |
 | `GET /v1/chat/profiles` | tailscale | your own client | the kinds of chat with a fleet agent the caller may start (`FLEET-CHAT-API.md`) |
 | `GET /v1/chat/folders` | tailscale | your own client | the folders `desk.create` lets the caller start a session in, by name |
+| `GET /v1/about` | tailscale | your own client | fleetd's version, and what may be attached, `files`, when it has a store (`FLEET-FILES.md`) |
+| `POST /v1/files` | tailscale | your own client | announce a file for a chat; answers a signed upload to the store |
+| `POST /v1/files/{id}/done` | tailscale | your own client | it is uploaded: fleetd looks whether the store has it as announced |
+| `GET /v1/files/{id}` | tailscale | your own client, `fleetctl files get` | a file's facts and a signed download, for who may read its chat; an agent (`FLEET_AGENT_KEY`) or a desk session (`X-Fleet-Session`): its own |
+| `GET /v1/chat/files` | tailscale | your own client, `fleetctl files ls` | the files of `chat`, newest first; also as `GET /v1/files?chat=` |
 | `GET /v1/chat/sessions` | tailscale | your own client | the chat sessions the caller may see. No token opens the chat routes: admin devices and `customize.yaml`'s groups (`FLEET-CHAT-API.md`) |
 | `GET /v1/chat/sessions/{id}` | tailscale | your own client | one chat session |
 | `POST /v1/chat/sessions` | tailscale | your own client | start Claude Code in a folder, with a first message |

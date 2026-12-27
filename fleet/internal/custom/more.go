@@ -32,6 +32,10 @@ const maxAbout = 200
 // aRepo is a repo right in the code folder: a slash or a dot first would lead elsewhere.
 var aRepo = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$`)
 
+// attachedFolder is where a chat's attached files lie, beside its repos: one
+// laid out there or put away would take them with it.
+const attachedFolder = "files"
+
 // PlainRepo says a name is one plain folder's.
 func PlainRepo(name string) bool { return aRepo.MatchString(name) && !strings.Contains(name, "..") }
 
@@ -64,7 +68,7 @@ func (p Profile) More(here []string) []string {
 }
 
 func (p Profile) opens(name string) bool {
-	return PlainRepo(name) && !slices.ContainsFunc(p.Repos, func(r string) bool { return r == name || strings.HasPrefix(r, name+"/") }) &&
+	return PlainRepo(name) && name != attachedFolder && !slices.ContainsFunc(p.Repos, func(r string) bool { return r == name || strings.HasPrefix(r, name+"/") }) &&
 		!slices.ContainsFunc(p.MoreRepos.Except, func(x string) bool { return fold(x, name) })
 }
 

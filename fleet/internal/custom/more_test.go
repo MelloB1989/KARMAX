@@ -82,3 +82,14 @@ func TestWhatMoreReposRefuses(t *testing.T) {
 		t.Errorf("%q", w)
 	}
 }
+
+// A chat's attached files lie in the folder files/, beside its repos: a repo of that name would replace them.
+func TestNoRepoIsLaidOverTheAttachedFiles(t *testing.T) {
+	p := Profile{MoreRepos: MoreRepos{Names: []string{"*", "files", "api"}}}
+	if got := p.Written(); !slices.Equal(got, []string{"api"}) {
+		t.Errorf("written: %v", got)
+	}
+	if p.opens("files") || !p.opens("api") {
+		t.Error("the folder of the attached files is a repo's")
+	}
+}

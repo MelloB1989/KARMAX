@@ -130,6 +130,7 @@ type Manager struct {
 	models   modelList
 	saying   sayLocks             // one message at a time into a session (say.go)
 	gates    userGates            // calls as sessions' own users (bounded.go)
+	laying   userGates            // those with files, which may take long (files.go)
 	files    userFiles            // their Claude Code session files, as last read (bounded.go)
 	hookFile map[string]string    // each user's hooks' settings file, written before a start (m.mu)
 	asked    map[string]*comeback // chat sessions on their way back after a boot, by name (m.mu)

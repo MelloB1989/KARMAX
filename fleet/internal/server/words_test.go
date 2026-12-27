@@ -64,6 +64,8 @@ var noWords = map[string]string{
 	"/v1/desk/paste":                  "file",
 	"/v1/chat/sessions/{id}":          "names",
 	"/v1/chat/sessions/{id}/settings": "names",
+	"/v1/files":                       "file",
+	"/v1/files/{id}/done":             "nothing",
 	"/v1/files/op":                    "file",
 	"/v1/files/put":                   "file",
 	"/v1/files/untar":                 "file",

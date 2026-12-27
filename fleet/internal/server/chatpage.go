@@ -55,7 +55,7 @@ type transcript func(to int64, limit int) (b []byte, from int64, err error)
 // chatBack is about the last messages before a place, whole lines of the
 // transcript, each with the cursor after it; the place behind them, and the one
 // before them, "" when there is nothing.
-func chatBack(read transcript, claude string, to int64, last int, view transcriptView) (ms []fleetapi.ChatMessage, end int64, older string, err error) {
+func chatBack(read transcript, claude string, to int64, last int, seen chatReader) (ms []fleetapi.ChatMessage, end int64, older string, err error) {
 	end = to
 	limit := min(pageFirst, chatPiece)
 	var back [][]fleetapi.ChatMessage // by line, the last first
@@ -78,7 +78,7 @@ func chatBack(read transcript, claude string, to int64, last int, view transcrip
 				break
 			}
 			if stop-line <= chatPiece { // a longer one is passed over, as by who reads on
-				if got := linePage(claude, b[line:stop], from+int64(line), view); len(got) > 0 {
+				if got := linePage(claude, b[line:stop], from+int64(line), seen); len(got) > 0 {
 					back, n = append(back, got), n+len(got)
 				}
 			}
@@ -107,8 +107,8 @@ func chatBack(read transcript, claude string, to int64, last int, view transcrip
 }
 
 // linePage is one line's messages, each with the cursor after it.
-func linePage(claude string, line []byte, at int64, view transcriptView) []fleetapi.ChatMessage {
-	ms, _ := chatMessagesAs(line, at, view)
+func linePage(claude string, line []byte, at int64, seen chatReader) []fleetapi.ChatMessage {
+	ms, _ := chatMessagesAs(line, at, seen)
 	for i := range ms {
 		p := deskPos{claude: claude, at: at, had: i + 1}
 		if i == len(ms)-1 {
@@ -121,7 +121,7 @@ func linePage(claude string, line []byte, at int64, view transcriptView) []fleet
 
 // pageBefore is chatBack for what a client asks: before a cursor, which may be
 // in the middle of a line, or the end. begins: the place is no longer one.
-func pageBefore(read transcript, line func(at int64) ([]byte, error), claude string, p chatPage, view transcriptView) (out fleetapi.ChatMessages, begins bool, err error) {
+func pageBefore(read transcript, line func(at int64) ([]byte, error), claude string, p chatPage, seen chatReader) (out fleetapi.ChatMessages, begins bool, err error) {
 	to := deskPos{claude: claude, at: -1}
 	if p.before != "" {
 		if to, err = parseDeskPos(p.before); err != nil {
@@ -141,11 +141,11 @@ func pageBefore(read transcript, line func(at int64) ([]byte, error), claude str
 			return out, false, err
 		}
 		if end := bytes.IndexByte(b, '\n') + 1; end > 0 {
-			some = linePage(claude, b[:end], to.at, view)
+			some = linePage(claude, b[:end], to.at, seen)
 			some = some[:min(to.had, len(some))]
 		}
 	}
-	ms, end, older, err := chatBack(read, claude, to.at, max(p.last-len(some), 1), view)
+	ms, end, older, err := chatBack(read, claude, to.at, max(p.last-len(some), 1), seen)
 	if err != nil {
 		return out, false, err
 	}
@@ -194,7 +194,7 @@ func chatPageOf(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, p chatP
 		return empty, nil
 	}
 	line := func(at int64) ([]byte, error) { return d.TranscriptFrom(ctx, s.User, s.Claude, at, chatPiece) }
-	out, begins, err := pageBefore(transcriptOf(ctx, d, s), line, s.Claude, p, transcriptView{wrote: wroteIn(d)})
+	out, begins, err := pageBefore(transcriptOf(ctx, d, s), line, s.Claude, p, deskSeen(ctx, d, s))
 	switch {
 	case errors.Is(err, os.ErrNotExist): // nothing was said yet
 		if p.before == "" {

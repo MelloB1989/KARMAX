@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
+	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/claudemodels"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
@@ -307,7 +308,7 @@ var deskStarts sync.Map // login → chan
 
 // deskStart starts a session of the desk by a name the caller chose. It has
 // an owner and no groups: access: gives nobody anything of it, desk.* does.
-func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate) (any, error) {
+func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate, files *chatFiles) (any, error) {
 	usedAPI(r, allow.DeskCreate)
 	title := strings.Fields(strings.ToLower(desk.CleanLabel(in.Title)))
 	switch {
@@ -351,6 +352,10 @@ func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	with, err := files.take(r, attach.At{}, in.Files)
+	if err != nil {
+		return nil, err
+	}
 	// Asked by the desk with its lock held, so it counts no sessions again.
 	still := func() error {
 		now, err := chatNow(r)
@@ -388,8 +393,8 @@ func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate) (any, error)
 	}
 	chatLog("chat: %q started desk session %s", c.login, s.Name)
 	out := chatView(s)
-	if strings.TrimSpace(in.Text) != "" {
-		if err := d.Say(r.Context(), s.Name, c.who.Sign(in.Text), still); err != nil {
+	if strings.TrimSpace(in.Text) != "" || len(with) > 0 {
+		if err := files.give(r, d, s, c.who, in.Text, with, still); err != nil {
 			chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
 			out.Warning = "the session runs, but its first message was not delivered: " + chatErr(r, err).Error()
 		} else {

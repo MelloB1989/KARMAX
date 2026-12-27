@@ -106,15 +106,34 @@ const (
 	watched  = "/v1/agents/{slot}/chat"
 )
 
+// Attached files go with the right to the chat they are for: who may write to
+// it, or start it, attaches; who may read it opens them.
+var (
+	about       = []string{"GET /v1/about"}
+	filesAttach = append([]string{"POST /v1/files", "POST /v1/files/{id}/done"}, about...)
+	filesOpen   = append([]string{"GET /v1/files/{id}", "GET /v1/chat/files"}, about...)
+)
+
+func with(routes []string, more ...[]string) []string {
+	for _, m := range more {
+		for _, r := range m {
+			if !slices.Contains(routes, r) {
+				routes = append(routes, r)
+			}
+		}
+	}
+	return routes
+}
+
 // Table is every API a group can be given.
 var Table = []API{
 	{Name: ChatView, Access: true, About: "list and read chat sessions on fleetd's host",
-		Routes: []string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}},
-	{Name: ChatCreate, Access: true, About: "start a chat session on fleetd's host", Routes: []string{"POST " + chats}},
-	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: []string{"POST " + chatMsgs, "POST " + chatAnsw}},
+		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, filesOpen)},
+	{Name: ChatCreate, Access: true, About: "start a chat session on fleetd's host", Routes: with([]string{"POST " + chats}, filesAttach)},
+	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: with([]string{"POST " + chatMsgs, "POST " + chatAnsw}, filesAttach)},
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
-		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs, "POST " + chatSets},
+		Routes: with([]string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs, "POST " + chatSets}, filesAttach, filesOpen),
 		Limits: []string{Profiles, Repos, Sessions, Models, Efforts, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
 	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
 		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},
@@ -129,13 +148,13 @@ var Table = []API{
 	{Name: Projects, About: "projects and their plans' progress, without briefs",
 		Routes: []string{"GET /v1/projects", "GET /v1/projects/{id}"}, Limits: []string{ProjectN}, Needs: []string{ProjectN}},
 	{Name: DeskView, Named: true, About: "list and read the named sessions of the desk, a project's lead among them",
-		Routes: []string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, Limits: []string{Sessions, ProjectN}},
+		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, filesOpen), Limits: []string{Sessions, ProjectN}},
 	{Name: DeskSend, Named: true, About: "write to the named sessions of the desk: a shell as the OS user each runs as",
-		Routes: []string{"POST " + chatMsgs, "POST " + chatSets}, Limits: []string{Sessions, ProjectN, Models, Efforts}},
+		Routes: with([]string{"POST " + chatMsgs, "POST " + chatSets}, filesAttach), Limits: []string{Sessions, ProjectN, Models, Efforts}},
 	{Name: DeskAnswer, Named: true, About: "answer the questions of the named sessions of the desk, in one's own words too",
 		Routes: []string{"POST " + chatAnsw}, Limits: []string{Sessions, ProjectN}},
 	{Name: DeskCreate, Named: true, About: "start a session of the desk by one of these names: a shell as the group's OS user, or as fleetd's own with as_operator",
-		Routes: []string{"GET /v1/chat/folders", "POST " + chats}, Limits: []string{Sessions, Dirs, Models, Efforts, Open}, Needs: []string{Dirs}},
+		Routes: with([]string{"GET /v1/chat/folders", "POST " + chats}, filesAttach), Limits: []string{Sessions, Dirs, Models, Efforts, Open}, Needs: []string{Dirs}},
 	{Name: DeskEnd, Named: true, About: "end the named sessions of the desk",
 		Routes: []string{"DELETE " + chatOne}, Limits: []string{Sessions, ProjectN}},
 	{Name: FleetBoard, About: "the board: each agent, its state and the title, project and repo of its task, never a brief",
@@ -147,9 +166,9 @@ var Table = []API{
 	{Name: NotifySend, About: "send a notification to people of the fleet, in one's own name",
 		Routes: []string{"POST /v1/notifications/send"}, Limits: []string{Groups, Day}},
 	{Name: AgentsWatch, Named: true, About: "watch the named agents at their work, read only: who has it reads their briefs, code and tool output",
-		Routes: []string{"GET " + watched, "GET " + watched + "/messages", "GET " + watched + "/stream"}, Limits: []string{Agents, ProjectN, Detail}, Needs: []string{Agents}},
+		Routes: with([]string{"GET " + watched, "GET " + watched + "/messages", "GET " + watched + "/stream"}, filesOpen), Limits: []string{Agents, ProjectN, Detail}, Needs: []string{Agents}},
 	{Name: AgentsSteer, Named: true, About: "write to the named agents about their open task, beside agents.watch: who has it makes an agent do things with the agent's rights",
-		Routes: []string{"POST " + watched + "/messages", "POST " + watched + "/answer"}, Limits: []string{Agents, ProjectN}, Needs: []string{Agents}},
+		Routes: with([]string{"POST " + watched + "/messages", "POST " + watched + "/answer"}, filesAttach), Limits: []string{Agents, ProjectN}, Needs: []string{Agents}},
 	{Name: FilesGet, About: "download from a folder of files:", Limits: []string{Files}, Needs: []string{Files}},
 }
 

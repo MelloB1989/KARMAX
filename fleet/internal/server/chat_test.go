@@ -27,6 +27,7 @@ import (
 // chatFake is a desk with no tmux and no Claude Code behind it.
 type chatFake struct {
 	said      string                            // by Say, last
+	sent      map[string]bool                   // by Say, all
 	answered  []fleetapi.ChatAnswerPart         // to Answer, last
 	questions map[string]*fleetapi.ChatQuestion // by Claude Code session
 	DeskOps
@@ -83,7 +84,25 @@ func (f *chatFake) Say(_ context.Context, name, text string, may func() error) e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls, f.said = append(f.calls, "say "+name), text
+	if f.sent == nil {
+		f.sent = map[string]bool{}
+	}
+	f.sent[text] = true
 	return f.sayErr
+}
+
+// Wrote knows what Say sent, as the desk's record does, unless a test has a record of its own.
+func (f *chatFake) Wrote(id, text string, _ time.Time) *who.Person {
+	if f.wrote != nil {
+		return f.wrote(id, text)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.sent[text] {
+		return nil
+	}
+	by, _ := who.Read(text)
+	return by
 }
 
 func (f *chatFake) TranscriptFrom(_ context.Context, _, id string, from int64, limit int) ([]byte, error) {
@@ -198,13 +217,6 @@ func (c *chatRig) groups() string {
 
 func (c *chatRig) self(context.Context) (tailnet.Peer, error) {
 	return tailnet.Peer{DNSName: "kali.tailnet-example.ts.net", HostName: "box", IPs: []netip.Addr{netip.MustParseAddr("100.64.0.1"), netip.MustParseAddr("fd7a::1")}}, nil
-}
-
-func (f *chatFake) Wrote(id, text string, _ time.Time) *who.Person {
-	if f.wrote == nil {
-		return nil
-	}
-	return f.wrote(id, text)
 }
 
 func newChatRig(t *testing.T) *chatRig {
@@ -342,7 +354,7 @@ func TestAGroupOpensNothingElse(t *testing.T) {
 	c := newChatRig(t)
 	for _, rt := range routeIndex(t, c.api) {
 		method, path, _ := strings.Cut(rt.Route, " ")
-		if strings.HasPrefix(path, "/v1/chat/") || allow.Always(rt.Route) || allow.Own(rt.Route) {
+		if strings.HasPrefix(path, "/v1/chat/") || allow.Always(rt.Route) || allow.Own(rt.Route) || rt.Route == "GET /v1/about" || rt.Route == "POST /v1/files" { // a chat's: chatfiles_test.go
 			continue
 		}
 		path = pathValue.ReplaceAllString(path, "x")

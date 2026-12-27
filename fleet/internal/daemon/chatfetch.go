@@ -49,7 +49,7 @@ type chatFetches struct {
 	using   map[string]int // repos that are being read
 
 	look time.Duration          // how often a fetch is looked at; less in tests
-	free func(dir string) int64 // hostfiles.Free but in tests
+	free func(dir string) int64 // hostfiles.FreeSpace but in tests
 }
 
 type fetching struct {
@@ -365,7 +365,7 @@ func (f *Fleet) leftovers() (out []string) {
 
 // fetchRoom says whether the disk has what must stay free.
 func (f *Fleet) fetchRoom() error {
-	free := hostfiles.Free
+	free := hostfiles.FreeSpace
 	if f.chatFetches.free != nil {
 		free = f.chatFetches.free
 	}

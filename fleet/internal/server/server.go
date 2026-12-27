@@ -309,6 +309,12 @@ func answer(w http.ResponseWriter, v any, err error) {
 		if ue, ok := err.(unauthorized); ok {
 			code, err = http.StatusUnauthorized, ue.error
 		}
+		if ue, ok := err.(unavailable); ok {
+			code, err = http.StatusServiceUnavailable, ue.error
+		}
+		if ue, ok := err.(unsupported); ok {
+			code, err = http.StatusUnsupportedMediaType, ue.error
+		}
 		if te, ok := err.(tooMany); ok {
 			code, err = http.StatusTooManyRequests, te.error
 		}
@@ -335,6 +341,10 @@ func answer(w http.ResponseWriter, v any, err error) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if c, ok := v.(created); ok {
+		w.WriteHeader(http.StatusCreated)
+		v = c.v
+	}
 	_ = json.NewEncoder(w).Encode(v)
 }
 
@@ -1392,7 +1402,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	awsRoutes(route, ops)
 	repoRoutes(route, ops) // aws.go
 	deskRoutes(route, long, ops)
-	chatRoutes(route, long, ops) // chat.go
+	chatRoutes(route, long, ops)          // chat.go
+	chatFileRoutes(route, long, ops, tok) // chatfiles.go
 	fileRoutes(route, ops)
 	skillRoutes(route, ops)
 	skillLibRoutes(route, ops) // skilllib.go
@@ -1402,7 +1413,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	diffRoutes(route, ops)     // diff.go
 	viewFileRoutes(route, ops) // viewfile.go
 
-	return recovered(withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, mux)))
+	return recovered(withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, chatFilesList(attachOf(ops), mux))))
 }
 
 type agentKey struct{}
