@@ -135,6 +135,7 @@ type Fleet struct {
 	// resendFails counts them).
 	resendFailed map[string]time.Time
 	resendFails  map[string]int
+	orch orchestratorWatch // orchestrator.go
 	// archiveWaits holds back a rotation that failed (rotatewait.go).
 	archiveWaits archiveWaits
 	// outboxAlerted keys the queued messages you were told cannot be sent.
@@ -195,8 +196,6 @@ type Fleet struct {
 	refusals refusalState // gitrefusals.go: refused repos not told yet
 
 	chats *agentchat.Manager // agentchats.go; nil without a tailnet
-
-	orch orchestratorWatch // orchestrator.go
 
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
