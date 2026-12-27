@@ -138,6 +138,7 @@ func migrate(db *sql.DB) error {
 		{"merges", "nonce", "TEXT"},
 		{"projects", "close_at", "INTEGER"},
 		{"projects", "closed_at", "INTEGER"},
+		{"agent_chat_messages", "writer", "TEXT"},
 	}
 	for _, a := range adds {
 		var n int

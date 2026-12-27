@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +21,9 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // Claude Code trims a path and knows ~: the guard must not read it otherwise.
@@ -92,7 +95,7 @@ func TestOneChatDoesNotRunAllDay(t *testing.T) {
 		r.step(1)
 		r.hosts["a1"].finish(ok("x"))
 		r.step(1)
-		if _, err := r.Send(id, fmt.Sprint(i), "ada", "", r.now, func() error { return nil }); err != nil {
+		if _, err := r.Send(id, fmt.Sprint(i), who.Person{Login: "ada"}, "", r.now, func() error { return nil }); err != nil {
 			return
 		}
 	}
@@ -418,7 +421,7 @@ func TestTheAnswersOfADay(t *testing.T) {
 	r.send(two, "3") // kept, and answered with the one before it
 	answer()
 	many := ErrTooMany{}
-	_, err := r.Send(one, "4", "Ada", "", r.now, yes)
+	_, err := r.Send(one, "4", who.Person{Login: "Ada"}, "", r.now, yes)
 	if !errors.As(err, &many) || !strings.Contains(err.Error(), "2 answers in the last 24 hours") || !strings.Contains(err.Error(), "the next is possible in") {
 		t.Errorf("the third: %v", err)
 	}
@@ -431,8 +434,68 @@ func TestTheAnswersOfADay(t *testing.T) {
 		t.Errorf("another login is %s", s)
 	}
 	r.now = r.now.Add(turnsIn)
-	if _, err := r.Send(two, "5", "ada", "", r.now, yes); err != nil {
+	if _, err := r.Send(two, "5", who.Person{Login: "ada"}, "", r.now, yes); err != nil {
 		t.Errorf("a day later: %v", err)
+	}
+}
+
+// A chat is removed once it has ended, with its words and files; its answers still count for the day, also after a restart.
+func TestAChatIsRemoved(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.Sessions = t.TempDir()
+	r.Turns = func(Chat) []Turns { return []Turns{{Most: 1, Of: func(string) bool { return true }}} }
+	id := r.open("ada", "my words")
+	r.step(1)
+	r.hosts["a1"].finish(ok("x"))
+	r.step(1)
+	if err := r.Remove(id, r.now); !errors.Is(err, ErrGoesOn) {
+		t.Errorf("one that goes on: %v", err)
+	}
+	if err := r.End(id, r.now); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(r.Sessions, id+".s.jsonl")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Remove(id, r.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Remove(id, r.now); !errors.Is(err, ledger.ErrNoChat) {
+		t.Errorf("once more: %v", err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("its file: %v", err)
+	}
+	gone := func(when string) {
+		t.Helper()
+		if _, there := r.Get(id); there || len(r.All()) != 0 {
+			t.Errorf("%s it is there", when)
+		}
+		if ms, _, err := r.Messages(id, 0); err != nil || len(ms) != 0 {
+			t.Errorf("%s its words: %+v %v", when, ms, err)
+		}
+		many := ErrTooMany{}
+		if _, err := r.Create(Chat{Profile: "help", Owner: "ada"}, "2", "", r.now, func(_, _ []Chat) error { return nil }, nil); !errors.As(err, &many) {
+			t.Errorf("%s its answer does not count: %v", when, err)
+		}
+	}
+	gone("removed,")
+	r.boot(r.DB, r.Dir)
+	r.Turns = func(Chat) []Turns { return []Turns{{Most: 1, Of: func(string) bool { return true }}} }
+	gone("after a restart,")
+	r.step(1) // the agent lets go of it
+	if h := r.hosts["a1"]; !slices.Contains(h.ended, id) {
+		t.Errorf("its agent still has it: %v", h.ended)
+	}
+	if rows, _ := r.DB.Chats(); len(rows) != 1 || strings.Contains(string(rows[0].State), "my words") {
+		t.Errorf("kept for the day: %+v", rows)
+	}
+	r.now = r.now.Add(turnsIn)
+	r.step(1)
+	if rows, err := r.DB.Chats(); err != nil || len(rows) != 0 {
+		t.Errorf("a day later: %+v %v", rows, err)
 	}
 }
 

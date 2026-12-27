@@ -48,7 +48,7 @@ func chatAnswerRoute(handle func(string, func(http.ResponseWriter, *http.Request
 			}
 			return c.may(chatAnswer, s)
 		}
-		if err := d.Answer(r.Context(), s.Name, in.Question, c.signedAnswers(s, in.Answers), still); err != nil {
+		if err := d.Answer(r.Context(), s.Name, in.Question, c.signedAnswers(in.Answers), still); err != nil {
 			return nil, err
 		}
 		chatLog("chat: %q answered question %q of session %s", c.login, in.Question, s.Name)

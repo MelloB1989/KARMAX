@@ -249,7 +249,7 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 		return nil, err
 	}
 	who, _ := r.Context().Value(whoKey{}).(tailnet.Who)
-	x := agentchat.Chat{Profile: in.Profile, Title: in.Title, Subject: in.Subject, Owner: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin)}
+	x := agentchat.Chat{Profile: in.Profile, Title: in.Title, Subject: in.Subject, Owner: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin), By: c.Person}
 	if x.Title == "" {
 		x.Title = in.Profile
 	}
@@ -333,6 +333,14 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	switch {
 	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatAnswer):
 		return nil, conflict{errors.New("an agent asks in its text, and has no question open: answer with a message")}
+	case r.Method == http.MethodDelete && r.URL.Query().Get("remove") == "1":
+		if err := m.Remove(x.ID, time.Now()); errors.Is(err, agentchat.ErrGoesOn) {
+			return nil, conflict{err}
+		} else if err != nil {
+			return nil, err
+		}
+		chatLog("chat: %q removed %s", c.Login, x.ID)
+		return map[string]bool{"ok": true}, nil
 	case r.Method == http.MethodDelete:
 		if err := m.End(x.ID, time.Now()); err != nil {
 			return nil, err
@@ -381,7 +389,7 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 		}
 		return err
 	}
-	id, err := m.Send(x.ID, in.Text, c.Login, in.ID, time.Now(), still)
+	id, err := m.Send(x.ID, in.Text, c.Person, in.ID, time.Now(), still)
 	if err != nil {
 		return nil, err
 	}

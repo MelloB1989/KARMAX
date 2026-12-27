@@ -29,6 +29,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 const (
@@ -69,6 +70,10 @@ type Chat struct {
 	Created time.Time `json:"created"`
 	Last    time.Time `json:"last"` // the last word in it
 	Ended   time.Time `json:"ended,omitzero"`
+	// Removed is when its owner removed it. Nobody sees it from then on; it is
+	// kept until the agents have let go of its files and its answers no longer
+	// count for the day.
+	Removed time.Time `json:"removed,omitzero"`
 
 	Agent    string    `json:"agent,omitempty"` // has its files
 	Session  string    `json:"session,omitempty"`
@@ -92,7 +97,8 @@ type Chat struct {
 
 	Set *Choice `json:"set,omitempty"` // what its owner switched it to (settings.go)
 
-	Existing bool `json:"-"` // of Create's answer: a start was answered with a chat that was there
+	By       who.Person `json:"-"` // for Create: who writes the first message
+	Existing bool       `json:"-"` // of Create's answer: a start was answered with a chat that was there
 }
 
 type running struct {
@@ -308,7 +314,7 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(h
 	}
 	err = allowed(held, day)
 	if there := (*TakenError)(nil); errors.As(err, &there) && there.Join {
-		return m.join(there.Chats[0].ID, text, filed, now, mine)
+		return m.join(there.Chats[0].ID, text, c.By, filed, now, mine)
 	}
 	if err != nil {
 		return Chat{}, err
@@ -318,7 +324,7 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(h
 		if err := m.spent(c, now); err != nil {
 			return Chat{}, err
 		}
-		add, c.Since = &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now}, now.UTC()
+		add, c.Since = &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now, By: &c.By}, now.UTC()
 	}
 	if c.N, err = m.DB.AddChat(c.ID, c.Owner, func(id int64) any { c.Said = id; return c }, add, filed); err != nil {
 		return Chat{}, err
@@ -345,7 +351,7 @@ func (m *Manager) asked(login, scope, id string, what ...string) (filed, had *le
 
 // Send adds a person's message and answers its id: it is kept from here on,
 // and answered in its turn. ask is as Create's, of the login that writes.
-func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() error) (int64, error) {
+func (m *Manager) Send(id, text string, by who.Person, ask string, now time.Time, still func() error) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.chats[id]
@@ -355,7 +361,7 @@ func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() 
 	if err := still(); err != nil {
 		return 0, err
 	}
-	filed, had, err := m.asked(login, id, ask, text)
+	filed, had, err := m.asked(by.Login, id, ask, text)
 	switch {
 	case err != nil:
 		return 0, err
@@ -364,7 +370,7 @@ func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() 
 	case !c.Ended.IsZero():
 		return 0, ErrEnded
 	}
-	if err := m.say(c, text, filed, now); err != nil {
+	if err := m.say(c, text, by, filed, now); err != nil {
 		return 0, err
 	}
 	return m.chats[id].Said, nil
@@ -426,6 +432,29 @@ func (m *Manager) End(id string, now time.Time) error {
 	return m.save(over(*c, now))
 }
 
+// ErrGoesOn is a chat that has not ended.
+var ErrGoesOn = errors.New("this chat has not ended: end it first")
+
+// Remove takes a chat that has ended away, with its messages and its files.
+func (m *Manager) Remove(id string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.chats[id]
+	switch {
+	case c == nil || !c.Removed.IsZero():
+		return ledger.ErrNoChat
+	case c.Ended.IsZero():
+		return ErrGoesOn
+	}
+	x := Chat{N: c.N, ID: c.ID, Profile: c.Profile, Owner: c.Owner, Created: c.Created, Last: c.Last, Ended: c.Ended, Removed: now.UTC(), Used: c.Used, Ran: c.Ran, UID: c.UID}
+	if err := m.DB.ClearChat(id, x); err != nil {
+		return err
+	}
+	m.dropSessions(id, "")
+	m.now(&x)
+	return nil
+}
+
 func over(c Chat, now time.Time) Chat {
 	c.Ended = now.UTC()
 	c.Turn = nil
@@ -436,7 +465,7 @@ func over(c Chat, now time.Time) Chat {
 func (m *Manager) Get(id string) (Chat, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if c := m.chats[id]; c != nil {
+	if c := m.chats[id]; c != nil && c.Removed.IsZero() {
 		return *c, true
 	}
 	return Chat{}, false
@@ -448,7 +477,9 @@ func (m *Manager) All() []Chat {
 	defer m.mu.Unlock()
 	out := make([]Chat, 0, len(m.chats))
 	for _, c := range m.chats {
-		out = append(out, *c)
+		if c.Removed.IsZero() {
+			out = append(out, *c)
+		}
 	}
 	slices.SortFunc(out, func(a, b Chat) int { return cmp.Compare(a.N, b.N) })
 	return out
@@ -616,6 +647,13 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			if len(c.Used) > 0 && !now.Before(m.cleanAt[c.ID]) {
 				m.cleanAt[c.ID] = now.Add(cleanEvery)
 				do(c.ID, func() { m.clean(ctx, x) })
+			} else if len(c.Used) == 0 && !c.Removed.IsZero() && now.Sub(c.Created) >= turnsIn && len(lately(c.Ran, now)) == 0 {
+				if err := m.DB.DropChat(c.ID); err != nil {
+					m.Log("chat %s: ledger: %v", c.ID, err)
+					continue
+				}
+				delete(m.chats, c.ID)
+				delete(m.cleanAt, c.ID)
 			}
 		case c.Turn != nil:
 			do(c.ID, func() { m.follow(ctx, x, now) })
@@ -765,12 +803,24 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 // with an @ by itself, asking no hook and no permission: the @ gets a
 // character of no width after it, which leaves no path. And what does not
 // start with a letter or a digit could be a command of its own.
-func plain(p string) string {
-	p = strings.ReplaceAll(p, "@", "@\u2060")
+func plain(p string) string { return strings.ReplaceAll(p, "@", "@\u2060") }
+
+// lettered has a prompt begin with a letter or a digit: another first sign is a command.
+func lettered(p string) string {
 	if r, _ := utf8.DecodeRuneInString(p); !unicode.IsLetter(r) && !unicode.IsDigit(r) {
 		p = "Message: " + p
 	}
 	return p
+}
+
+// signed is a message with the line of who wrote it. None of its own lines
+// can pass for one, an answer's neither: it stands among them when a turn
+// begins anew.
+func signed(x ledger.ChatMessage) string {
+	if x.By == nil {
+		return plain(who.Quote(x.Text))
+	}
+	return x.By.Line() + "\n" + plain(who.Quote(x.Text))
 }
 
 // prompt is what the person said since the last answer; without a session to go on from, all that was said before it.
@@ -786,10 +836,10 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 			after = x.ID
 			switch {
 			case x.Role == fleetapi.TurnUser && x.ID > c.Answered && x.ID <= c.Turn.Upto:
-				news = append(news, x.Text)
+				news = append(news, signed(x))
 			case x.ID <= c.Turn.Upto:
-				before = append(before, x.Role+": "+x.Text)
-				size += len(x.Text)
+				before = append(before, x.Role+": "+signed(x))
+				size += len(before[len(before)-1])
 			}
 		}
 		if !more {
@@ -797,7 +847,7 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 		}
 	}
 	t.Prompt = strings.Join(news, "\n\n")
-	defer func() { t.Prompt = plain(t.Prompt) }()
+	defer func() { t.Prompt = lettered(t.Prompt) }()
 	if t.Prev != "" || len(before) == 0 {
 		return nil
 	}
@@ -860,7 +910,7 @@ func (m *Manager) prepare(ctx context.Context, h Host, t Turn, p custom.Profile,
 }
 
 // rules end every brief.
-const rules = "\n\nYou talk with a person over a chat. Your last message of a turn is all they see. The folder you are in has what you may read; you have no other files, accounts, agents or tools. Files that may hold secrets are left out; say so instead of saying they do not exist.\n"
+const rules = "\n\nYou talk with people over a chat. " + who.Rules + " Your last message of a turn is all they see. The folder you are in has what you may read; you have no other files, accounts, agents or tools. Files that may hold secrets are left out; say so instead of saying they do not exist.\n"
 
 func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 	h := m.Host(c.Turn.Agent)

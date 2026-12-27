@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -25,6 +26,10 @@ func says(text string) string {
 
 const begins = `{"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":null}` + "\n"
 
+// toolRound is a tool's use and its result, after which the next message begins.
+const toolRound = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"x"}}]},"parent_tool_use_id":null}` + "\n" +
+	`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"code"}]},"parent_tool_use_id":null}` + "\n" + begins
+
 // heard is all that a reader ever shows of what is written to it.
 func heard(lines ...string) (shown []Live, leak bool) {
 	r := &reader{turn: "1-1", tell: func(l Live) { shown = append(shown, l) }, end: func() {}, lent: func() keys { return nil }}
@@ -41,7 +46,7 @@ func TestAKeyInPiecesIsNotShown(t *testing.T) {
 	t.Parallel()
 	const before = "The words before it. "
 	for at := range len(madeUpKey) + 1 {
-		for name, between := range map[string]string{"two deltas": "", "two messages": begins} {
+		for name, between := range map[string]string{"two deltas": "", "two messages": begins, "a tool round": toolRound} {
 			shown, leak := heard(madeUpKey+"\nshort-key\n\n", begins, says(before), says(madeUpKey[:at]), between, says(madeUpKey[at:]), says(strings.Repeat(" and after", 20)))
 			if !leak {
 				t.Errorf("cut at %d by %s: not seen", at, name)
@@ -73,7 +78,7 @@ func TestALentSecretInPiecesIsNotShown(t *testing.T) {
 	all := forms(secret)
 	for _, form := range all {
 		for at := 1; at < len(form); at++ {
-			for name, between := range map[string]string{"two deltas": "", "two messages": begins} {
+			for name, between := range map[string]string{"two deltas": "", "two messages": begins, "a tool round": toolRound} {
 				var given keys
 				var shown []Live
 				r := &reader{turn: "1-1", tell: func(l Live) { shown = append(shown, l) }, end: func() {}, lent: func() keys { return given }}
@@ -105,11 +110,11 @@ func TestWhatATurnSays(t *testing.T) {
 		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"x"}}]}}`+"\n",
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"code"}]}}`+"\n",
 		long, "no json\n", strings.Replace(says("of a helper"), `:null}`, `:"t9"}`, 1), begins, says("It is é."))
-	if leak || len(shown) != 5 {
+	if leak || len(shown) != 7 { // two of them are that it thinks after the tool, and no more
 		t.Fatalf("%v %+v", leak, shown)
 	}
-	last := shown[4]
-	if shown[1].Text != "Let me look." || shown[1].Said != 1 || last.Text != "It is é." || last.Said != 2 || last.Turn != "1-1" ||
+	last := shown[6]
+	if shown[1].Text != "Let me look." || shown[1].Said != 1 || last.Text != "It is é." || last.Said != 2 || last.Turn != "1-1" || !shown[4].Thinks || last.Thinks ||
 		fmt.Sprint(last.Tools) != `[{t1 Read {"file_path":"x"} running} {t1 Read {"file_path":"x"} done}]` {
 		t.Errorf("%+v", shown)
 	}
@@ -240,5 +245,67 @@ func TestACutTurnTellsNothingOfItsWords(t *testing.T) {
 	until(t, "the end", func() bool { s, _ = h.Look(t.Context(), turn.Chat, turn.ID); return s.State == "done" })
 	if !strings.Contains(s.Err, "it was cut") || strings.Contains(s.Err, "private") {
 		t.Errorf("%+v", s)
+	}
+}
+
+// A turn that is slow to write its first line is followed all the same, not taken for one that said nothing.
+func TestATurnIsFollowedFromItsStart(t *testing.T) {
+	t.Parallel()
+	h, bin := newBox(t, saysClaude)
+	script(t, bin, "setsid", "sleep 1; exec \"$@\"\n")
+	turn := Turn{Chat: "agent-1", UID: 200001, ID: "5-1", Session: "s1", Tools: custom.DefaultTools, Prompt: "hi", Files: "sum"}
+	if err := h.Prepare(t.Context(), turn.Chat, turn.UID, laid(t, "sum")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Start(t.Context(), turn); err != nil {
+		t.Fatal(err)
+	}
+	var g growing
+	ended := make(chan error, 1)
+	go func() {
+		ended <- h.Tail(t.Context(), turn.Chat, turn.ID, &reader{turn: "5-1", tell: g.set, end: func() {}, lent: func() keys { return nil }})
+	}()
+	home := h.Base + "/agent-1/home"
+	defer os.WriteFile(home+"/end", nil, 0o600)
+	until(t, "claude runs", func() bool { _, err := os.Stat(home + "/say"); return err == nil })
+	if err := os.WriteFile(home+"/say", []byte(begins+says("Hello there.")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "its words", func() bool { return g.get().Text == "Hello there." })
+	if err := os.WriteFile(home+"/end", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+}
+
+// Between a tool's result and the next words there may be many seconds: the turn says that the model thinks, whether or not it says so itself.
+func TestATurnThinks(t *testing.T) {
+	t.Parallel()
+	block := func(kind string) string {
+		return `{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"` + kind + `"}},"parent_tool_use_id":null}` + "\n"
+	}
+	use := func(id string) string {
+		return `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"` + id + `","name":"Read","input":{}}]},"parent_tool_use_id":null}` + "\n"
+	}
+	result := func(id string) string {
+		return `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `"}]},"parent_tool_use_id":null}` + "\n"
+	}
+	var now Live
+	r := &reader{turn: "1-1", tell: func(n Live) { now = n }, end: func() {}, lent: func() keys { return nil }}
+	for i, x := range []struct {
+		line   string
+		thinks bool
+	}{
+		{"\n", false}, {begins, false}, {block("thinking"), true}, {block("tool_use"), false}, {use("t1"), false}, {use("t2"), false},
+		{result("t1"), false}, {result("t2"), true}, {begins, true}, {block("text"), false}, {says("It is so."), false},
+	} {
+		if _, err := r.Write([]byte(x.line)); err != nil {
+			t.Fatal(err)
+		}
+		if now.Thinks != x.thinks {
+			t.Errorf("after line %d: thinks %v", i, now.Thinks)
+		}
 	}
 }

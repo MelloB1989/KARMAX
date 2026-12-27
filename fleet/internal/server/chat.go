@@ -25,6 +25,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // The chat API (fleetapi/chat.go): Claude Code sessions on the desk, for the
@@ -69,13 +70,14 @@ type chatRights struct {
 	admin  bool
 	login  string
 	groups []Grant
+	who    who.Person // who they are to a session
 }
 
 func (c *Caller) chat() chatRights {
 	if c.Own {
 		return chatRights{login: c.Login}
 	}
-	return chatRights{admin: c.Role == string(fleetapi.RoleAdmin), login: c.Login, groups: c.Groups}
+	return chatRights{admin: c.Role == string(fleetapi.RoleAdmin), login: c.Login, groups: c.Groups, who: c.Person}
 }
 
 // says is the caller's groups and accesses for whoami.
@@ -440,7 +442,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		s.Owner = c.login
 		out := chatView(s)
 		if strings.TrimSpace(in.Text) != "" {
-			if err := d.Say(r.Context(), s.Name, in.Text, still); err != nil {
+			if err := d.Say(r.Context(), s.Name, c.who.Sign(in.Text), still); err != nil {
 				chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
 				out.Warning = "the session runs, but its first message was not delivered: " + chatErr(r, err).Error()
 			} else {
@@ -498,7 +500,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			}
 			return c.may(custom.ChatSend, s)
 		}
-		if err := d.Say(r.Context(), s.Name, c.signed(s, in.Text), still); err != nil {
+		if err := d.Say(r.Context(), s.Name, c.who.Sign(in.Text), still); err != nil {
 			return nil, err
 		}
 		chatLog("chat: %q sent a message to session %s", c.login, s.Name)
@@ -511,6 +513,9 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		s, err := chatFind(r, d, c, custom.ChatDelete)
 		if err != nil {
 			return nil, err
+		}
+		if r.URL.Query().Has("remove") { // it would end one that runs
+			return nil, badRequest{errors.New("only a chat with an agent is removed: this session is gone from the list once it ends")}
 		}
 		if err := d.End(r.Context(), s.Name); err != nil {
 			return nil, err
@@ -692,6 +697,15 @@ type chatOrigin struct {
 	Kind string `json:"kind"`
 }
 
+// chatBy is a person as the API names them.
+func chatBy(p *who.Person) *fleetapi.ChatBy {
+	if p == nil {
+		return nil
+	}
+	name, email := p.Shown()
+	return &fleetapi.ChatBy{Name: name, Email: email}
+}
+
 // pastedTag is what Claude Code puts around a long paste: every long message is one here.
 var pastedTag = regexp.MustCompile(`</?pasted_content[^>]*>\n?`)
 
@@ -723,6 +737,12 @@ func chatMessages(b []byte, from int64) ([]fleetapi.ChatMessage, int) {
 		add := func(n int, m fleetapi.ChatMessage) {
 			if m.Role == fleetapi.TurnUser {
 				m.Text = pastedTag.ReplaceAllString(m.Text, "")
+			}
+			m.Text = strings.TrimSpace(m.Text)
+			if m.Role == fleetapi.TurnUser {
+				var by *who.Person
+				by, m.Text = who.Read(m.Text)
+				m.By = chatBy(by)
 			}
 			if m.Text = strings.TrimSpace(m.Text); m.Text == "" && m.Tool == "" {
 				return

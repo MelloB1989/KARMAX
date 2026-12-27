@@ -176,6 +176,7 @@ set -- -p --output-format stream-json --verbose --include-partial-messages --too
 [ -z "$prev" ] || set -- "$@" --resume "$prev" --fork-session
 [ ! -e "$d/mcp.sh" ] || set -- "$@" --mcp-config "{\"mcpServers\":{\"fleet\":{\"command\":\"/bin/sh\",\"args\":[\"$d/mcp.sh\",\"$d/commands.json\"]}}}"
 exec 9> "$t.lock"; flock 9
+: > "$t.out" # there before anybody follows it: Claude Code's first line may take seconds
 : > "$t.started"
 D="$d" T="$t" U="$uid" S="$secs" C="$claude" setsid sh -c '
   code=0

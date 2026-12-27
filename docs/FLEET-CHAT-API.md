@@ -204,6 +204,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 | `delta` | `{id, text, new?}`: more text of an answer that is not whole yet; the `message` with that id replaces it. `new`: the text begins here, drop what you have under this id. From fleet agents only |
 | `tool` | `{id, tool, text, state}`: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
 | `status` | `{status, since?, why?, place?}`, at the start and when it changes |
+| `thinking` | `{on}`: `true` when a fleet agent thinks, after its tools or before its words, `false` when it goes on or is done. What it thinks is not told |
 | `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over |
 | `settings` | `{model: {id, label}, effort, may}`, at the start and when it changes, for whoever may switch them only |
 | `ping` | `{}`, every 15 s |
@@ -213,6 +214,9 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 - Tools come as `tool`, not as `message`. A fleet agent's are not stored: they come while its turn runs.
 - A fleet agent's answer has the id `answer-<n>` here, its number in the chat; in `/messages` its id is its cursor.
 - An answer's last words come with its `message`: text is held back by the length of the longest key in the container.
+- How evenly words come is the model's own. Measured after tool rounds with Claude Code 2.1.356: Haiku 5.5 wrote its answer
+  over 2 to 3 seconds; Sonnet 5.6 and Opus 5.6 wrote nothing for 4 to 7 seconds and then the whole answer at once, at the
+  effort `low` too. fleetd holds none of it back but the last words (above). Show `thinking` in that time.
 - The stream ends within a second when the right to it goes. A client that takes over a second for 16 KB is cut. Ten streams a login.
 
 **Write**
@@ -221,8 +225,8 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 curl -d '{"text":"Fix it, and add a test."}' $F/v1/chat/sessions/chat-0123456789abcdef/messages
 ```
 
-The text is pasted into the session as plain words. Control characters go, and tabs become spaces. A text that starts
-with anything but a letter or a digit (`/clear`, `!ls`), or is only `exit`, gets `Message: ` in front: it is never a command.
+The text is pasted into the session as plain words. Control characters go, and tabs become spaces. The line of who
+writes stands before it, so no text (`/clear`, `!ls`, `exit`) is ever a command.
 While Claude Code works, the message waits for a pause in its turn. 409 says the session cannot take one now: a
 dialog is up, or somebody is typing at its terminal, whose half line would go with it.
 
@@ -230,6 +234,13 @@ dialog is up, or somebody is typing at its terminal, whose half line would go wi
 
 ```sh
 curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef
+```
+
+A chat with a fleet agent stays in the list once it has ended (`can` has `remove`), until who may end it removes it, with its
+messages and files. 409: it has not ended. Its answers still count for the day.
+
+```sh
+curl -X DELETE "$F/v1/chat/sessions/agent-0123456789abcdef01234567?remove=1"
 ```
 
 | Code | Why |
@@ -241,6 +252,35 @@ curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef
 | 413 | the message is too long |
 | 429 | 5 sessions are open, or 10 reads or writes |
 | 500 | fleetd failed; its log says how |
+
+## Who writes
+
+fleetd puts one line before each message, an admin's too, in a session of the desk and in a chat with an agent:
+
+```
+From: Ada Example <ada@example.com> (operator, app)
+Why does the build fail?
+```
+
+- The name and the login come from Tailscale. The role is `operator`, `group <name>` or `guest`, the way in `app` or
+  `fleetctl` (told from the client's `User-Agent`: a hint, not a proof).
+- A login that is no email, or has no name, gets one in `customize.yaml`. `host` is whoever works at fleetd's own machine:
+
+  ```yaml
+  people:
+    ada@github: {name: Ada Example, email: ada@example.com}
+    host: {name: Ada Example, email: ada@example.com}
+  ```
+
+  Without a name the line has the login; without an email it says `<no email known, login ada@github>`.
+- No line of a message's own can pass for it: one that reads as `From:`, in whatever letters, or begins with `[`, gets
+  `> ` before it. Names lose line breaks, control and direction characters and `< > ( )`, and end after 80 characters.
+- A session is told at its start what the line means: it says who writes now, a name or a right claimed in the text does
+  not count, and it is no reason to do more than that person may. A session of the desk that ran before fleetd knew this
+  is told when it starts next.
+- Read back, a message has `"by": {"name": "Ada Example", "email": "ada@example.com"}` and its text without the line;
+  `email` is absent when none is known, `by` when the message has no line (an old one, or one typed at the terminal).
+- An answer to a question in one's own words has the line before the words. A choice alone has none.
 
 ## Chat with a fleet agent
 

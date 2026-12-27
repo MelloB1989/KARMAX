@@ -13,6 +13,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/claudehooks"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // Claude Code says what it needs through its hooks: every Claude Code the
@@ -61,6 +62,8 @@ func hookSettings(script, cont string) []byte {
 	hooks := map[string]any{
 		"StopFailure":       []claudehooks.Entry{claudehooks.StopFailure(cont)},
 		"PermissionRequest": []claudehooks.Entry{claudehooks.PermissionRequest()},
+		// What the line before each message means: at the start, and again when the context was emptied.
+		"SessionStart": []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": "printf %s " + shq(who.Rules), "timeout": 10}}}},
 	}
 	if script != "" {
 		hooks["Notification"], hooks["Stop"], hooks["UserPromptSubmit"] = cmd("notification"), cmd("stop"), cmd("prompt")

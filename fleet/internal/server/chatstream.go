@@ -224,6 +224,7 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 	}
 	e := newEvents(w, may)
 	var set streamSettings
+	thinks := false // as last told
 	look := time.NewTicker(streamLook)
 	defer look.Stop()
 	for {
@@ -254,7 +255,10 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 			}
 		}
 		status, place, why := m.Status(x.ID)
-		is, _ := m.Get(x.ID)
+		is, there := m.Get(x.ID)
+		if !there { // it was removed
+			return streamed{}, nil
+		}
 		if e.is(fleetapi.ChatStatus{Status: status, Since: is.StatusSince(status), Why: why, Place: place}) != nil {
 			return streamed{}, nil
 		}
@@ -262,8 +266,15 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 			return streamed{}, nil
 		}
 		// The words are those of the answer after the last one sent: of a turn that is there before and after the messages were read.
-		if l, _ := said(); l.Turn != "" && l.Turn == was.TurnID() && l.Turn == is.TurnID() && pos.more(e, l, answerID(answers+1)) != nil {
+		l, _ := said()
+		its := l.Turn != "" && l.Turn == was.TurnID() && l.Turn == is.TurnID()
+		if its && pos.more(e, l, answerID(answers+1)) != nil {
 			return streamed{}, nil
+		}
+		if now := its && l.Thinks; now != thinks {
+			if thinks = now; e.send(fleetapi.EventThinking, "", fleetapi.ChatThinking{On: now}) != nil {
+				return streamed{}, nil
+			}
 		}
 		if e.flush() != nil {
 			return streamed{}, nil
@@ -585,7 +596,7 @@ func lastWords(m fleetapi.ChatMessage) *fleetapi.ChatLast {
 
 // agentMessage is a message of a chat with an agent as the API gives it.
 func agentMessage(x agentchat.Chat, y ledger.ChatMessage) fleetapi.ChatMessage {
-	msg := fleetapi.ChatMessage{ID: strconv.FormatInt(y.ID, 10), Role: y.Role, Text: y.Text, Time: y.At}
+	msg := fleetapi.ChatMessage{ID: strconv.FormatInt(y.ID, 10), Role: y.Role, Text: y.Text, Time: y.At, By: chatBy(y.By)}
 	if x.Waiting(y) {
 		msg.State = fleetapi.ChatWaiting
 	}
