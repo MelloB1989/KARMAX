@@ -81,10 +81,14 @@ export type Place = {
   forget: () => void;
   /**
    * The server does not let it be read. Once can be a mistake: nothing of it is given out until
-   * it is written anew. True: it was the second time in a row, or there was nothing, and it is gone.
+   * it is written anew. True: it was refused a minute before too, or there was nothing, and it is
+   * gone. While nobody knows who looks no refusal counts.
    */
   refuse: () => boolean;
 };
+
+/** A refusal within this time of the first one is still the same mistake. */
+const STILL_REFUSED_MS = 60_000;
 
 /**
  * What was said in the sessions one has opened, on the device. An app has one, for as
@@ -173,10 +177,8 @@ export class ChatCache {
     const gone = this.gone.get(session);
     const by = ++this.places;
     const box = watch ? this.memory : this.disk;
-    const shelf = () =>
-      round === this.round && gone === this.gone.get(session) && this.whose !== undefined && !this.rests
-        ? box.shelf(session)
-        : undefined;
+    const counts = () => round === this.round && gone === this.gone.get(session) && this.whose !== undefined;
+    const shelf = () => (counts() && !this.rests ? box.shelf(session) : undefined);
     return {
       read: () => shelf()?.read(),
       write: (kept) => shelf()?.write(kept, by) ?? false,
@@ -184,7 +186,7 @@ export class ChatCache {
       page: (n) => shelf()?.page(n),
       push: (entries, older, at) => shelf()?.push(entries, older, at) ?? false,
       forget: () => void (shelf() && box.drop(session)),
-      refuse: () => shelf()?.refuse() ?? true,
+      refuse: () => shelf()?.refuse() ?? !(counts() && this.rests),
     };
   }
 }
@@ -199,8 +201,8 @@ type Head = Kept & {
   sizes: number[];
   /** The last entry that is in a page. */
   last?: string;
-  /** The server refused it once since it was written. */
-  refused?: boolean;
+  /** When the server refused it first since it was written. */
+  refusedAt?: number;
 };
 
 /** What is written of the next head: pages after those of the head, which nobody reads yet. */
@@ -237,11 +239,14 @@ class Shelf {
 
   refuse(): boolean {
     const head = this.known();
-    if (head && !head.refused) {
+    const since = head?.refusedAt === undefined ? undefined : Date.now() - head.refusedAt;
+    // The clock of the device may have been set back: then it begins with this one.
+    if (head && (since === undefined || since < 0)) {
       this.draft = undefined;
-      this.save({ ...head, refused: true });
+      this.save({ ...head, refusedAt: Date.now() });
       return false;
     }
+    if (since !== undefined && since < STILL_REFUSED_MS) return false;
     this.box.drop(this.id);
     return true;
   }
@@ -272,7 +277,7 @@ class Shelf {
   write({ entries, cursor, older, of, settings }: Kept, by: number): boolean {
     if (this.draft && this.draft.by > by) return false;
     // Only what is read from the server after a refusal counts, and that takes this away first.
-    if (this.known()?.refused) return false;
+    if (this.known()?.refusedAt !== undefined) return false;
     const [first] = entries;
     if (!first || (this.known() && this.known()?.of !== of)) this.box.drop(this.id);
     if (!first) return false;
@@ -401,7 +406,7 @@ class Shelf {
   /** What may be shown. */
   private open(): Head | undefined {
     const head = this.known();
-    return head?.refused ? undefined : head;
+    return head?.refusedAt === undefined ? head : undefined;
   }
 
   private known(): Head | undefined {

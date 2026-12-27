@@ -47,8 +47,8 @@ await removeChat(ask, session, chats); // from the list, and from the device
 - Kept are 2 MB of a session, 10 MB of all and 40 sessions; the one not used for longest goes first. A session is in
   pieces of 30 messages or 32 KB, and an end of 60 messages or 64 KB. Each sign-in has names of its own in the store. Not kept: what is half written, an open question, a
   message the server has not confirmed.
-- When the server answers 403 or 404 for a chat, nothing of it is shown any more; it is asked once more, and its
-  messages go when that is refused too. They also go with `chats.keepOnly(ids)` when they are missing in
+- When the server answers 403 or 404 for a chat, nothing of it is shown any more; it is asked again, and its
+  messages go when that is still refused a minute later. While the cache rests they stay. They also go with `chats.keepOnly(ids)` when they are missing in
   two whole lists of sessions, one after the other. Do not give it a filtered list.
 - `chat.state.settings`, the model and the effort, is kept with the messages: a line that shows them
   is there in the first frame. `chat.state.session` comes from the server.

@@ -156,7 +156,7 @@ export type ChatState = {
   entries: Entry[];
   /** Its title, rights and settings; absent until they are here. */
   session?: FleetSession;
-  /** The server refused this chat once: nothing of it is shown, and it is asked a second time. */
+  /** The server refuses this chat, which can be a mistake: nothing of it is shown, and it is asked again. */
   asksAgain?: boolean;
   /** Those of `session`, and until that is here those it had when the chat was open last. */
   settings?: FleetSettings;
