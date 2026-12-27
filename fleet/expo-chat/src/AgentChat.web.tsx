@@ -103,7 +103,7 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
     const end = () => box.scrollHeight - box.clientHeight;
     const follow = () => {
       frame = 0;
-      if (!pinned.current) return;
+      if (!pinned.current || inner.querySelector('.kc-empty')) return;
       const rest = end() - exact;
       if (rest < 0.5 || rest > box.clientHeight * 0.8) {
         box.scrollTop = exact = end();
@@ -128,7 +128,8 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
     sizes.observe(inner);
     sizes.observe(under);
     sizes.observe(box);
-    box.scrollTop = end();
+    // An empty chat taller than the screen begins at its top; there is no end to follow yet.
+    box.scrollTop = inner.querySelector('.kc-empty') ? 0 : end();
 
     let last = box.scrollTop;
     let touched = 0;

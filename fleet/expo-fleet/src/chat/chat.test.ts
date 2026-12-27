@@ -124,6 +124,21 @@ test('a message sent into a turn waits, and is with the agent once that is over'
   line.stop();
 });
 
+test('one turn right after another takes the message that waited', async () => {
+  const { line, until } = open('agent-helper-01');
+  const { since = 0 } = await until('open', (s) => s.loaded);
+  const told = line as unknown as { status(next: object): void; add(entry: object): void };
+  const at = Math.max(since, Date.now());
+  told.status({ status: 'working', since: new Date(at + 1000).toISOString() });
+  told.add({ id: 'w', role: 'user', text: 'x', at, done: true, sent: 'waiting' });
+  const sent = async () => (await until('it', () => true)).entries.find(({ id }) => id === 'w')?.sent;
+  told.status({ status: 'working', since: new Date(at + 1000).toISOString() });
+  assert.equal(await sent(), 'waiting', 'the same turn told again');
+  told.status({ status: 'working', since: new Date(at + 2000).toISOString() });
+  assert.equal(await sent(), 'sent');
+  line.stop();
+});
+
 test('a question comes, is answered once, and is closed after that', async () => {
   const { line, until } = open('lead-weather', false);
   await until('open', (s) => s.loaded);

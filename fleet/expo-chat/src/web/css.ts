@@ -65,6 +65,7 @@ export const css = `
 .kc .kc-chip{display:inline-flex;align-items:center;gap:.4375rem;max-width:100%;vertical-align:bottom;height:1.625rem;padding:0 .6875rem 0 .375rem;border-radius:1rem;background:var(--raised);
   font-family:var(--f-medium);font-weight:var(--w-medium);font-size:.9375em;line-height:1.625rem;transition:transform .16s cubic-bezier(.22,1,.36,1)}
 .kc-chip:active{transform:scale(.97)}
+.kc-chip svg{flex:none;border-radius:50%;box-shadow:0 0 0 1px color-mix(in srgb,var(--muted) 45%,transparent)}
 .kc-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kc-w{animation:kc-word .24s ease-out both}
 @keyframes kc-word{from{opacity:0;color:var(--accent)}}
@@ -194,7 +195,7 @@ export const css = `
 .kc-plus+textarea+.kc-choices{padding-left:0}
 .kc-choice{display:inline-flex;align-items:center;max-width:100%;min-height:2.75rem;padding:0 .75rem;border-radius:1.375rem;color:var(--muted);font-size:var(--fact);transition:color .16s}
 .kc-choice:hover,.kc-choice[aria-expanded=true]{color:var(--text)}
-.kc-choices .kc-menu{bottom:calc(100% + .375rem);left:0;width:min(17rem,calc(100vw - 3rem));max-height:min(26rem,60vh);overflow-y:auto;transform-origin:0 100%;backdrop-filter:none}
+.kc-choices .kc-menu{bottom:calc(100% + .375rem);left:0;width:min(17rem,100vw - 48px);max-height:min(26rem,60vh);overflow-y:auto;transform-origin:0 100%;backdrop-filter:none}
 .kc-choices .kc-menu>div>.kc-fact:first-child{padding:.625rem .875rem .25rem}
 .kc-choices .kc-menu button{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding-block:.375rem}
 .kc-choices .kc-menu small{display:block}
