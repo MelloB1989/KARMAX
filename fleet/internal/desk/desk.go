@@ -61,8 +61,12 @@ var SyncEvery = 30 * time.Second
 type Manager struct {
 	// Persona, when set, is how the assistant speaks: a text for the system
 	// prompt of every Claude Code the desk starts, "" for none.
-	Persona     func() (string, error)
-	personaFile sync.Map // by OS user, the file of another user's sessions
+	Persona func() (string, error)
+	// MemoryURL is where the hooks of sessions find fleetd, and MemorySecret
+	// what their keys are made with; without them no session asks for memory.
+	MemoryURL    string
+	MemorySecret []byte
+	personaFile  sync.Map // by OS user, the file of another user's sessions
 
 	Socket string // tmux -L
 	State  string // desk.json

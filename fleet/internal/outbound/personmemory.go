@@ -17,6 +17,8 @@ type MemoryAsker struct {
 	Login string `json:"login"`
 	Email string `json:"email,omitempty"`
 	Reach string `json:"reach"`
+	// WithoutOwn leaves out what is theirs alone.
+	WithoutOwn bool `json:"without_own,omitempty"`
 }
 
 // PersonNote is one memory that a person may be told.

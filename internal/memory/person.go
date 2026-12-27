@@ -50,6 +50,8 @@ const (
 type PersonAsker struct {
 	Login, Email string
 	Reach        Reach
+	// WithoutOwn leaves out what is theirs alone: others read the answer too.
+	WithoutOwn bool
 }
 
 // ErrBadAsker is an asker that does not say who they are or how far they reach.
@@ -200,7 +202,7 @@ func (s *Scopes) RecallFor(ctx context.Context, q Query, who PersonAsker) (Perso
 		who Asker
 	}
 	var reads []read
-	if member != "" {
+	if member != "" && !who.WithoutOwn {
 		ns, why, err := s.ownNamespace(member)
 		if err != nil {
 			return PersonRecall{}, fmt.Errorf("memory: find the asker's own memory: %w", err)

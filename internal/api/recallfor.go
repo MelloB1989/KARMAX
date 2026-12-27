@@ -38,6 +38,8 @@ func (s *Server) handleRecallFor(w http.ResponseWriter, r *http.Request) {
 			Login string       `json:"login"`
 			Email string       `json:"email"`
 			Reach memory.Reach `json:"reach"`
+			// WithoutOwn: others read along, so what is theirs alone stays out.
+			WithoutOwn bool `json:"without_own"`
 		} `json:"asker"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
@@ -63,7 +65,7 @@ func (s *Server) handleRecallFor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	got, err := scopes.RecallFor(r.Context(), memory.Query{Text: in.Query, TopK: in.Limit},
-		memory.PersonAsker{Login: in.Asker.Login, Email: in.Asker.Email, Reach: in.Asker.Reach})
+		memory.PersonAsker{Login: in.Asker.Login, Email: in.Asker.Email, Reach: in.Asker.Reach, WithoutOwn: in.Asker.WithoutOwn})
 	if errors.Is(err, memory.ErrBadAsker) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

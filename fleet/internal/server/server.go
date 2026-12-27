@@ -453,6 +453,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	}
 	ok := map[string]bool{"ok": true}
 
+	if m := deskMemoryOf(ops); m != nil {
+		mux.HandleFunc("POST /v1/desk/memory", m.serve) // by a key of its own
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"version": Version, "uptime_s": int64(time.Since(started).Seconds())})

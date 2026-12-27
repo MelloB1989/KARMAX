@@ -99,6 +99,8 @@ func TestWhoIsToldWhatOverTheFleet(t *testing.T) {
 			{"an operator without a member", PersonAsker{Login: "op@example.com", Reach: ReachAll}, "PRIVATE SHARED ELSEWHERE"},
 			{"a login in other letters", PersonAsker{Login: "ADA@Example.com", Reach: ReachOwn}, "ADA"},
 			{"a login that only looks alike", PersonAsker{Login: "ada@example.com.example.net", Reach: ReachOrganisation}, ""},
+			{"read along by others", PersonAsker{Login: "ada@example.com", Reach: ReachOrganisation, WithoutOwn: true}, "SHARED"},
+			{"own, read along by others", PersonAsker{Login: "ada@example.com", Reach: ReachOwn, WithoutOwn: true}, ""},
 			{"unknown", PersonAsker{Login: "eve@example.org", Reach: ReachOrganisation}, ""},
 			{"unknown, with a known email", PersonAsker{Login: "eve@example.org", Email: "ada@example.com", Reach: ReachOrganisation}, ""},
 		} {

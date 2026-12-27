@@ -53,7 +53,7 @@ func TestHowFarMemoryReaches(t *testing.T) {
 		{"eve@example.org", false, team, ""},
 		{"", false, team, ""},
 	} {
-		if got := m.g.DeskReach(who(x.login), x.admin, x.s); got != x.want {
+		if got := m.g.DeskReach(m.g.Of(who(x.login)), x.admin, x.s).Reach; got != x.want {
 			t.Errorf("%s (admin %v) in %s: %q, want %q", x.login, x.admin, x.s.Name, got, x.want)
 		}
 	}
@@ -62,13 +62,13 @@ func TestHowFarMemoryReaches(t *testing.T) {
 		{"ada@example.com", "help", "organisation"}, {"ada@example.com", "open", ""},
 		{"bob@example.com", "open", ""}, {"eve@example.org", "help", ""},
 	} {
-		if got := m.g.ChatReach(who(x.login), false, agentchat.Chat{Profile: x.profile}); got != x.want {
+		if got := m.g.ChatReach(m.g.Of(who(x.login)), false, agentchat.Chat{Profile: x.profile}).Reach; got != x.want {
 			t.Errorf("%s in a chat of %s: %q, want %q", x.login, x.profile, got, x.want)
 		}
 	}
 	// The right is lost with the file, for the next message.
 	m.write(`groups: {}`)
-	if got := m.g.DeskReach(who("ada@example.com"), false, team); got != "" {
+	if got := m.g.DeskReach(m.g.Of(who("ada@example.com")), false, team).Reach; got != "" {
 		t.Errorf("after the right was lost: %q", got)
 	}
 }

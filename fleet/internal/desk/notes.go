@@ -53,7 +53,7 @@ exit 0
 
 // hookSettings is HookSettings for the note script and the continue script at their paths; without a note script (a
 // session of another OS user, who cannot write the desk's notes) it has only the hooks that keep a session going.
-func hookSettings(script, cont string) []byte {
+func hookSettings(script, cont string, memory bool) []byte {
 	cmd := func(ev string) []map[string]any {
 		return []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": shq(script) + " " + ev, "timeout": 10}}}}
 	}
@@ -68,6 +68,10 @@ func hookSettings(script, cont string) []byte {
 	if script != "" {
 		hooks["Notification"], hooks["Stop"], hooks["UserPromptSubmit"] = cmd("notification"), cmd("stop"), cmd("prompt")
 		hooks["PreToolUse"] = tool
+	}
+	if memory { // an entry of its own: Claude Code runs each, and adds what it prints
+		had, _ := hooks["UserPromptSubmit"].([]map[string]any)
+		hooks["UserPromptSubmit"] = append(had, map[string]any{"hooks": []map[string]any{{"type": "command", "command": memoryHook, "timeout": 5}}})
 	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
@@ -103,7 +107,7 @@ func (m *Manager) userHooks(user string) string {
 	cont, err := m.runAs(context.Background(), user, bytes.NewReader(claudehooks.Continue), putHookScript, "desk-continue.sh")
 	if err == nil {
 		var file []byte
-		if file, err = m.runAs(context.Background(), user, bytes.NewReader(hookSettings("", string(cont))), putHookScript, hookSettingsFile); err == nil {
+		if file, err = m.runAs(context.Background(), user, bytes.NewReader(hookSettings("", string(cont), m.memoryKey(user))), putHookScript, hookSettingsFile); err == nil {
 			return string(file)
 		}
 	}
@@ -137,7 +141,7 @@ func (m *Manager) hooks() bool {
 		return true
 	}
 	return ok(m.HookScript, []byte(hookScript), 0o700) && ok(m.continueScript(), claudehooks.Continue, 0o700) &&
-		ok(m.HookSettings, hookSettings(m.HookScript, m.continueScript()), 0o600)
+		ok(m.HookSettings, hookSettings(m.HookScript, m.continueScript(), m.memoryKey("")), 0o600)
 }
 
 func (m *Manager) notesDir() string {

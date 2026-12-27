@@ -364,6 +364,22 @@ func run(cfgPath string, once bool) error {
 			return err
 		}
 		ops = server.WithAccess(ops, groups)
+		if dk != nil && cfg.Karmax.APIURL != "" {
+			secret, err := deskMemorySecret(cfg.StateDir)
+			if err != nil {
+				return err
+			}
+			dk.MemoryURL, dk.MemorySecret = "http://"+cfg.Listen, secret
+			ops = server.WithDeskMemory(ops, &server.DeskMemory{Groups: groups, Ask: karmax.RecallFor, Secret: secret, Log: log.Printf,
+				Session: func(ctx context.Context, name string) (fleetapi.DeskSession, bool) {
+					l, err := dk.List(ctx, 0)
+					i := slices.IndexFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == name })
+					if err != nil || name == "" || i < 0 {
+						return fleetapi.DeskSession{}, false
+					}
+					return l.Sessions[i], true
+				}})
+		}
 	}
 	tokens.Leads = f.LeadProject // each project lead's own token (lead.go)
 	tokens.RightsChanged = f.RightsChanged
@@ -564,4 +580,22 @@ func claudeLogin(file string) func() string {
 		}
 		return c.Oauth.Token
 	}
+}
+
+// deskMemorySecret is what the keys of the desk's memory hooks are made with,
+// made once and kept in the state folder.
+func deskMemorySecret(dir string) ([]byte, error) {
+	file := filepath.Join(dir, "desk-memory-secret")
+	b, err := os.ReadFile(file)
+	if err == nil && len(b) == 32 {
+		return b, nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	b = make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	return b, os.WriteFile(file, b, 0o600)
 }
