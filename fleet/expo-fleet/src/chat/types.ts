@@ -19,7 +19,11 @@ export type FleetMessage = {
   time: string;
   /** `waiting`: it is not with the agent yet. */
   state?: string;
+  /** The person who wrote it, where the server says so. */
+  by?: Writer;
 };
+
+export type Writer = { name?: string; email?: string };
 
 export type FleetQuestion = {
   id: string;
@@ -100,6 +104,7 @@ export type Entry = {
   done: boolean;
   /** Of a message of one's own. */
   sent?: 'sending' | 'waiting' | 'sent' | 'failed';
+  by?: Writer;
 };
 
 export type Connection =
@@ -112,6 +117,26 @@ export type Connection =
   | 'denied'
   /** 404: there is no such session any more. */
   | 'gone';
+
+/**
+ * What an agent's slot shows now, of `/v1/agents/{slot}/chat`. It changes when the agent
+ * begins something else.
+ */
+export type Watched = {
+  agent: string;
+  /** As on the board. */
+  state?: string;
+  since?: string;
+  title?: string;
+  project?: string;
+  repo?: string;
+  settings?: FleetSettings;
+  can?: ('read' | 'write')[];
+  /** Why there is nothing to see; empty when there is. */
+  why?: 'idle' | 'private' | 'offline' | (string & {});
+  /** What one is looking at. It goes back with every word, so that none lands in another task. */
+  session?: string;
+};
 
 export type ChatState = {
   connection: Connection;
@@ -127,6 +152,8 @@ export type ChatState = {
   entries: Entry[];
   /** Its title, rights and settings; absent until they are here. */
   session?: FleetSession;
+  /** Only while an agent is watched. */
+  watched?: Watched;
   question?: FleetQuestion;
 };
 
