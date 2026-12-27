@@ -30,6 +30,7 @@ type Scopes struct {
 	store   *store.Store
 	agentID string
 	global  string
+	shared  map[string]string // the namespace of what each boundary shares (UseShared)
 	log     *zap.Logger
 }
 

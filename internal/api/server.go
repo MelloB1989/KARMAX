@@ -293,6 +293,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("DELETE /api/loops/registry/{name}", srv.auth(srv.handleLoopsRegistryUninstall))
 	mux.HandleFunc("GET /api/memory/tree", srv.appAuth(srv.handleMemoryTree))
 	mux.HandleFunc("GET /api/memory/entries", srv.appAuth(srv.handleMemoryEntries))
+	mux.HandleFunc("POST /api/memory/recall-for", srv.auth(srv.handleRecallFor))
 	mux.HandleFunc("GET /api/memory/cleanup/question", srv.auth(srv.handleCleanupQuestion))
 	mux.HandleFunc("POST /api/memory/cleanup/answer", srv.auth(srv.handleCleanupAnswer))
 	mux.HandleFunc("GET /api/memory/marks", srv.auth(srv.handleMemoryMarks))

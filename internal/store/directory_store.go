@@ -104,3 +104,29 @@ func (s *Store) UnmapMember(kind, id string) error {
 	_, err := s.exec(`DELETE FROM directory WHERE external_kind = ? AND external_id = ?`, kind, id)
 	return err
 }
+
+// MemberKeys is every member anything here knows: of an org, of the directory
+// and of the people.
+func (s *Store) MemberKeys() ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.query(`
+SELECT member FROM org_members WHERE member <> ''
+UNION SELECT member FROM directory WHERE member <> ''
+UNION SELECT member FROM people WHERE member IS NOT NULL AND member <> ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var m string
+		if err := rows.Scan(&m); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}

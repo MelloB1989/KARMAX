@@ -20,6 +20,7 @@ type KarmaxConfig struct {
 	MCPs     []mcp.MCPServerConfig `yaml:"mcps"`
 	Comms    CommsConfig           `yaml:"comms"`
 	Agents   []AgentDefConfig      `yaml:"agents"`
+	Memory   MemoryConfig          `yaml:"memory"`
 	Loops    []LoopConfig          `yaml:"loops"`
 	ColdScan ColdScanConfig        `yaml:"cold_scan"`
 	Harness  HarnessConfig         `yaml:"harness"`
@@ -566,4 +567,12 @@ type HostWatchConfig struct {
 type HarnessLimits struct {
 	CPUQuota  string `yaml:"cpu_quota"`
 	MemoryMax string `yaml:"memory_max"`
+}
+
+// MemoryConfig is what is said of memory as a whole; an agent's own is under
+// the agent.
+type MemoryConfig struct {
+	// Shared is the namespace of what each boundary shares with all its
+	// people, by the boundary's name. Nothing gets there unasked.
+	Shared map[string]string `yaml:"shared"`
 }
