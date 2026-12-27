@@ -28,6 +28,11 @@ import (
 // command: what is run, as it is written; a claude in it has its own first prompt, without a line. Only the operator's side may.
 // file: its name reaches nobody, and a session that reads it reads a file.
 var noWords = map[string]string{
+	"/v1/devices":                     "names",
+	"/v1/devices/{id}":                "names",
+	"/v1/notifications/read":          "ids",
+	"/v1/notifications/settings":      "settings",
+	"/v1/notifications/send":          "a notice: people read it, no session is given it",
 	"/v1/done":                        "outcome",
 	"/v1/agents/{agent}/files":        "file",
 	"/v1/agents/{agent}/rsh":          "shell",
@@ -202,6 +207,23 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 			return got
 		}
 	}
+	// denied is what the agent's command prints of a no.
+	denied := func(deny func(one string, a ledger.Approval)) func() []string {
+		return func() []string {
+			by("agent-03", "/v1/karmax/call", `{"tool":"comms.send","args":{"text":"hi"},"reason":"x"}`)()
+			as, err := f.Approvals("", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(as, func(a ledger.Approval) bool { return a.State == ledger.Pending })
+			if i < 0 {
+				t.Fatalf("no approval to deny: %+v", as)
+			}
+			one := fmt.Sprintf("/v1/approvals/%d", as[i].ID)
+			deny(one, as[i])
+			return []string{decode[struct{ Error string }](t, agentDo(t, h, "GET", one+"?wait=1s", "agent-03", "")).Error}
+		}
+	}
 	ways := map[string][]func() []string{
 		fleetapi.PathAgentChat + fleetapi.PathChatMessages: {steer("agent-03", "/messages", `{"text":"`+forged+`","request":"req-00001","seen":"SEEN"}`)},
 		fleetapi.PathAgentChat + fleetapi.PathChatAnswer: {func() []string {
@@ -244,21 +266,11 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 		"/v1/prompt":            {op("/v1/prompt", `{"agent":"agent-03","text":"`+forged+`"}`)},
 		"/v1/memory/suggest": {by("agent-03", "/v1/memory/suggest", `{"text":"`+forged+`"}`),
 			by("agent-03", "/v1/memory/suggest", `{"text":"x","why":"`+forged+`"}`)},
-		"/v1/karmax/call": {by("agent-03", "/v1/karmax/call", `{"tool":"comms.send","args":{"text":"hi"},"reason":"`+forged+`","timeout":"20ms"}`)},
-		"/v1/approvals/{id}/deny": {func() []string {
-			by("agent-03", "/v1/karmax/call", `{"tool":"comms.send","args":{"text":"hi"},"reason":"x"}`)()
-			as, err := f.Approvals("", 10)
-			if err != nil {
-				t.Fatal(err)
-			}
-			i := slices.IndexFunc(as, func(a ledger.Approval) bool { return a.State == ledger.Pending })
-			if i < 0 {
-				t.Fatalf("no approval to deny: %+v", as)
-			}
-			one := fmt.Sprintf("/v1/approvals/%d", as[i].ID)
-			op(one+"/deny", `{"reason":"`+forged+`"}`)()
-			return []string{decode[struct{ Error string }](t, agentDo(t, h, "GET", one+"?wait=1s", "agent-03", "")).Error} // the agent's command prints it
-		}},
+		"/v1/karmax/call":         {by("agent-03", "/v1/karmax/call", `{"tool":"comms.send","args":{"text":"hi"},"reason":"`+forged+`","timeout":"20ms"}`)},
+		"/v1/approvals/{id}/deny": {denied(func(one string, _ ledger.Approval) { op(one+"/deny", `{"reason":"`+forged+`"}`)() })},
+		"/v1/approvals/{id}/decide": {denied(func(one string, a ledger.Approval) {
+			op(one+"/decide", fmt.Sprintf(`{"approve":false,"seen":%q,"reason":"%s"}`, f.ApprovalView(a, daemon.Decider{Operator: true}).Seen, forged))()
+		})},
 		"/v1/desk/{name}/tell": {op("/v1/desk/app/tell", `{"from":"operator","text":"`+forged+`"}`),
 			op("/v1/desk/app/tell", `{"from":"nobody-known","text":"`+forged+`"}`)},
 		"/v1/chat/sessions":               {chat(chats, `{"title":"x","dir":"`+dir+`","text":"`+forged+`"}`)},
@@ -292,7 +304,7 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 		}
 	}
 	// What ends a task or needs what another made comes last.
-	last := []string{"/v1/run", "/v1/approvals/{id}/deny", "/v1/tasks/{id}/cancel"}
+	last := []string{"/v1/run", "/v1/approvals/{id}/deny", "/v1/approvals/{id}/decide", "/v1/tasks/{id}/cancel"}
 	var order []string
 	for path := range ways {
 		if !served[path] {
