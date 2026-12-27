@@ -868,3 +868,12 @@ func TestASessionsOwnEnvironmentWinsOverTheLoginProfile(t *testing.T) {
 		return strings.Contains(d.list(10)[0].Text, "tok=[] file=[/var/lib/fleet/leads/it's.token] op=[]")
 	})
 }
+
+func TestAVariableThatFleetdNamesIsHidden(t *testing.T) {
+	t.Setenv("CHAT_FETCH_PAT", "made-up")
+	t.Setenv("CHAT_FETCH_PATH", "stays")
+	got := (&Manager{Hide: []string{"CHAT_FETCH_PAT"}}).env()
+	if slices.Contains(got, "CHAT_FETCH_PAT=made-up") || !slices.Contains(got, "CHAT_FETCH_PATH=stays") {
+		t.Errorf("%q", got)
+	}
+}

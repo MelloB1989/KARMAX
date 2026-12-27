@@ -290,6 +290,9 @@ func run(cfgPath string, once bool) error {
 	if cfg.Desk.On() {
 		dk = desk.New(cfg.Desk.Socket, cfg.StateDir)
 		dk.Log = log.Printf
+		if n := cfg.ChatFetch.TokenEnv; n != "" {
+			dk.Hide = []string{n}
+		}
 		// A word to a session's Claude Code goes the way a word to the
 		// orchestrator does: a relay on this machine, under its own login.
 		dk.Relay = (&agent.Agent{Name: "desk", C: target.Container{}, RelayDir: filepath.Join(cfg.StateDir, "relay")}).Relay
