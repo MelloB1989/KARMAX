@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["ExpoChatModule"] },
+  "android": { "modules": ["expo.modules.chat.ExpoChatModule"] }
+}

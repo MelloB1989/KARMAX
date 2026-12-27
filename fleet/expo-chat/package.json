@@ -1,0 +1,7 @@
+{
+  "name": "@karmax/expo-chat",
+  "version": "0.1.0",
+  "description": "Probe module for the build workflow",
+  "main": "src/index.ts",
+  "license": "Apache-2.0"
+}
