@@ -21,6 +21,9 @@ final class CardRow: BoxRow {
   private var doneFrom: CGRect?
   private var mainButton: CGRect?
   private weak var note: UIView?
+  private weak var mark: DoneMark?
+  /// Only the state is another; what the card says is the same.
+  private var same = false
   private var strikes: [(plain: UIView, struck: UIView)] = []
   private var covers: [UIView] = []
   static let circle: CGFloat = 28
@@ -48,6 +51,10 @@ final class CardRow: BoxRow {
     var ends = false
     if case .card(_, _, _, _, _, let before, _) = old.content { ends = before != .done && parts.state == .done }
     if ends { doneFrom = mainButton }
+    same = false
+    if case .card(_, let title, let detail, let body, _, _, _) = old.content {
+      same = title == parts.title && detail == parts.detail && body == parts.parts
+    }
     if parts.state != .busy { tapped = nil }
     refresh(animated: true)
     doneFrom = nil
@@ -213,15 +220,9 @@ final class CardRow: BoxRow {
       content.addSubview(view)
     }
     if let signAt, parts.state == .done {
-      let mark = DoneMark(style: style, frame: signAt)
-      content.addSubview(mark)
-      if let from = doneFrom {
-        mark.shrink(from: CGRect(x: from.minX, y: signAt.midY - from.height / 2, width: from.width, height: from.height))
-        if !(parts.note ?? "").isEmpty, let words = note {
-          words.alpha = 0
-          UIView.animate(withDuration: 0.3, delay: 0.74, options: [.curveEaseOut, .allowUserInteraction]) { words.alpha = 1 }
-        }
-      }
+      let made = DoneMark(style: style, frame: signAt)
+      content.addSubview(made)
+      mark = made
     } else if let signAt {
       let point = UIView(frame: signAt)
       point.layer.cornerRadius = signAt.width / 2
@@ -236,6 +237,30 @@ final class CardRow: BoxRow {
       mainButton = made.first { $0.main }?.frame
     }
     if content.interactions.isEmpty { addMenu(to: content) }
+  }
+
+  override var swaps: Bool { same }
+
+  override func swapped(from old: UIView?) {
+    if let content, let old {
+      // The quiet buttons go; the main one becomes the mark.
+      let left = old.subviews.compactMap { $0 as? WordButton }.filter { !showsActions && (!$0.main || doneFrom == nil) }
+      for button in left {
+        button.leaves = true
+        button.isUserInteractionEnabled = false
+        content.addSubview(button)
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut]) { button.alpha = 0 } completion: { _ in button.removeFromSuperview() }
+      }
+    }
+    var delay = 0.0
+    if let from = doneFrom, let signAt, let mark {
+      mark.shrink(from: CGRect(x: from.minX, y: signAt.midY - from.height / 2, width: from.width, height: from.height))
+      delay = style.reduceMotion ? 0 : 0.74
+    }
+    if !(parts.note ?? "").isEmpty, let words = note {
+      words.alpha = 0
+      UIView.animate(withDuration: 0.3, delay: delay, options: [.curveEaseOut, .allowUserInteraction]) { words.alpha = 1 }
+    }
   }
 
   override var lifted: UIView? { ground }

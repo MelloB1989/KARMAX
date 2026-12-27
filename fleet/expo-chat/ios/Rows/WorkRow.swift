@@ -249,7 +249,7 @@ private final class WorkHead: PressControl {
     accessibilityValue = clock
     accessibilityTraits = over ? .button : [.staticText, .updatesFrequently]
     self.over = over
-    let old = label
+    let old = label, clockAt = time.center
     if text != old.text {
       label = UILabel()
       label.textColor = style.palette.muted
@@ -261,8 +261,14 @@ private final class WorkHead: PressControl {
     layoutSubviews()
     if label !== old {
       if animated, window != nil, old.text?.isEmpty == false {
-        Roll.out(old, height: bounds.height, style) { old.removeFromSuperview() }
+        if !clock.isEmpty, abs(time.center.x - clockAt.x) > 1 {
+          // It stands after the new words now, where the old ones still are.
+          time.alpha = 0
+          UIView.animate(withDuration: 0.2, delay: 0.16, options: [.curveEaseOut]) { self.time.alpha = 1 }
+        }
         if folds {
+          // Two lines of about the same height: the old one is quickly gone.
+          UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseOut]) { old.alpha = 0 } completion: { _ in old.removeFromSuperview() }
           let fresh = label
           fresh.alpha = 0
           if !style.reduceMotion { fresh.transform = CGAffineTransform(translationX: 40, y: 12) }
@@ -271,6 +277,7 @@ private final class WorkHead: PressControl {
             fresh.transform = .identity
           }
         } else {
+          Roll.out(old, height: bounds.height, style) { old.removeFromSuperview() }
           Roll.in(label, height: bounds.height, style)
         }
       } else {

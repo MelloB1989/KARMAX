@@ -216,6 +216,10 @@ class BoxRow: Row {
   func dress(_ ground: UIView) {}
   /// Puts things on the ground, at places `layout` has worked out.
   func build(on content: UIView) {}
+  /// What is new is the same but for a detail: nothing fades, and `swapped`
+  /// moves the detail. `build` runs without animations, so nothing can there.
+  var swaps: Bool { false }
+  func swapped(from old: UIView?) {}
 
   final override func makeView() -> UIView {
     let made = UIView(frame: CGRect(x: 0, y: 0, width: width, height: height ?? 0))
@@ -242,7 +246,10 @@ class BoxRow: Row {
         ground.addSubview(fresh)
       }
       content = fresh
-      if animated {
+      if animated, swaps {
+        swapped(from: old)
+        old?.removeFromSuperview()
+      } else if animated {
         fresh.alpha = 0
         UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseIn, .allowUserInteraction]) {
           old?.alpha = 0
