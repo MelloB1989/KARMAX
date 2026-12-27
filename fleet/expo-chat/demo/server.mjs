@@ -18,11 +18,13 @@ export function createFleet({
   /** (request, url) => { status?, body } | undefined, for routes this server does not know. */
   routes,
   profiles = [{ name: 'helper', open: 0, limit: 5 }],
-  /** What may be switched, made up; undefined where nobody may. */
+  /** What may be switched, made up; null where nobody may. */
   models = [
     { id: 'large', label: 'Large', efforts: ['low', 'medium', 'high'] },
     { id: 'small', label: 'Small', efforts: ['low', 'medium'] },
   ],
+  /** Where a session of the desk may be started, by name; null where nobody may. */
+  folders = ['notes', 'shop'],
   /** 1 is the real rhythm; a test takes less. */
   pace = 1,
 } = {}) {
@@ -191,6 +193,10 @@ export function createFleet({
     const path = url.pathname;
     if (path === '/v1/whoami') return send(200, { name: 'ada@example.com' });
     if (path === '/v1/chat/profiles') return send(200, { profiles, ids: true });
+    if (path === '/v1/chat/folders' && folders) {
+      const named = models && { models: models.map((one) => one.id), may: { models } };
+      return send(200, { folders: folders.map((name) => ({ name, ...named })) });
+    }
     if (path === '/v1/chat/sessions') {
       if (request.method === 'GET') {
         const about = url.searchParams.get('subject');
@@ -205,11 +211,14 @@ export function createFleet({
         if (body.text) take(same, body.text);
         return send(200, { ...listed(same), existing: true });
       }
+      if (body.folder && !folders?.includes(body.folder)) return no(403, 'you may not start one there');
+      const model = models?.find((one) => one.id === body.model);
       const session = open({
+        ...(model && { settings: { model, effort: body.effort ?? model.efforts.at(-1) } }),
         id: `agent-${randomBytes(8).toString('hex')}`,
         kind: body.profile ? 'agent' : 'desk',
         subject: body.subject,
-        dir: body.dir,
+        dir: body.dir ?? body.folder,
         profile: body.profile,
         title: body.title || body.name || 'New chat',
         asked: body.id,
