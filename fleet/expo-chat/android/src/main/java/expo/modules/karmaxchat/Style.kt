@@ -10,14 +10,20 @@ import android.text.TextPaint
 import android.util.TypedValue
 import kotlin.math.roundToInt
 
-data class MoonColors(
-  val night: Int,
-  val shine: Int,
-  val light: Int,
-  val limb: Int,
-  val relief: Int,
-  val halo: Int
-)
+data class MoonStage(val at: Float, val shine: Int, val limb: Int, val halo: Int)
+
+data class MoonColors(val night: Int, val light: Int, val relief: Int, val stages: List<MoonStage>) {
+  /** What stands between two stages is mixed; outside the nearest one holds. */
+  fun at(progress: Float): MoonStage {
+    val after = stages.indexOfFirst { it.at >= progress }
+    if (after < 0) return stages.lastOrNull() ?: MoonStage(0f, night, light, light)
+    if (after == 0) return stages[0]
+    val a = stages[after - 1]
+    val b = stages[after]
+    val t = if (b.at > a.at) (progress - a.at) / (b.at - a.at) else 1f
+    return MoonStage(progress, mix(a.shine, b.shine, t), mix(a.limb, b.limb, t), mix(a.halo, b.halo, t))
+  }
+}
 
 data class Colors(
   val background: Int,
@@ -29,13 +35,16 @@ data class Colors(
   val line: Int,
   val accent: Int,
   val onAccent: Int,
-  val mine: Int,
+  val live: Int,
+  /** From the upper left to the lower right. */
+  val mine: List<Int>,
   val onMine: Int,
   val waiting: Int,
   val broken: Int,
   val done: Int,
   val added: Int,
   val onAdded: Int,
+  val aurora: List<Int>,
   val moon: MoonColors
 ) {
   fun of(tone: Tone) = when (tone) {
@@ -177,6 +186,24 @@ class Style(
   companion object {
     private const val FACT = 1.4f
     private const val SHORT = 1.4f
+  }
+}
+
+/** The ground of what the reader wrote: one gradient, stretched over whatever box it gets. */
+class MineGround(colors: Colors) {
+  private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+  private val shader = android.graphics.LinearGradient(
+    0f, 0f, 1f, 1f, colors.mine.first(), colors.mine.last(), android.graphics.Shader.TileMode.CLAMP
+  )
+  private val place = android.graphics.Matrix()
+
+  fun draw(canvas: android.graphics.Canvas, box: android.graphics.RectF, radius: Float, alpha: Float = 1f) {
+    place.setScale(box.width(), box.height())
+    place.postTranslate(box.left, box.top)
+    shader.setLocalMatrix(place)
+    paint.shader = shader
+    paint.alpha = (255 * alpha).roundToInt()
+    canvas.drawRoundRect(box, radius, radius, paint)
   }
 }
 

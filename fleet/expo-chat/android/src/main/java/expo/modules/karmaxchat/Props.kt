@@ -36,11 +36,17 @@ object Props {
     fun of(name: String) = color(map[name] as? String ?: "")
     val moon = map.map("moon")
     fun moon(name: String) = color(moon[name] as? String ?: "")
+    fun several(name: String) = (map[name] as? List<*>)?.map { color(it as? String ?: "") }
+      ?.ifEmpty { null } ?: listOf(of(name))
+    val stages = moon.maps("stages").map { stage ->
+      fun of(name: String) = color(stage[name] as? String ?: "")
+      MoonStage(stage.number("at", 0f), of("shine"), of("limb"), of("halo"))
+    }
     return Colors(
       of("background"), of("surface"), of("raised"), of("glass"), of("text"), of("muted"), of("line"),
-      of("accent"), of("onAccent"), of("mine"), of("onMine"), of("waiting"), of("broken"), of("done"),
-      of("added"), of("onAdded"),
-      MoonColors(moon("night"), moon("shine"), moon("light"), moon("limb"), moon("relief"), moon("halo"))
+      of("accent"), of("onAccent"), of("live"), several("mine"), of("onMine"), of("waiting"), of("broken"), of("done"),
+      of("added"), of("onAdded"), several("aurora"),
+      MoonColors(moon("night"), moon("light"), moon("relief"), stages)
     )
   }
 
@@ -64,7 +70,17 @@ object Props {
     canAttach = map["canAttach"] as? Boolean ?: false,
     note = (map["note"] as? String)?.ifEmpty { null },
     max = (map["max"] as? Number)?.toInt(),
-    draft = map["draft"] as? String
+    draft = map["draft"] as? String,
+    choices = map.maps("choices").map { choice ->
+      Choice(
+        choice["id"] as? String ?: "",
+        choice["label"] as? String ?: "",
+        choice["value"] as? String,
+        choice.maps("options").map {
+          ChoiceOption(it["id"] as? String ?: "", it["label"] as? String ?: "", it["note"] as? String)
+        }
+      )
+    }
   )
 
   fun starters(list: List<Map<String, String>>) = list.map { Starter(it["text"] ?: "", it["send"]) }
@@ -74,6 +90,10 @@ object Props {
 
   @Suppress("UNCHECKED_CAST")
   private fun Map<String, Any?>.map(name: String) = this[name] as? Map<String, Any?> ?: emptyMap()
+
+  @Suppress("UNCHECKED_CAST")
+  private fun Map<String, Any?>.maps(name: String) =
+    (this[name] as? List<*>)?.filterIsInstance<Map<*, *>>()?.map { it as Map<String, Any?> } ?: emptyList()
 
   private fun Map<String, Any?>.number(name: String, usual: Float) = (this[name] as? Number)?.toFloat() ?: usual
 }

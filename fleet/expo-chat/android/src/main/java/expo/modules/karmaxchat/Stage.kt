@@ -51,6 +51,7 @@ class Picks(count: Int) {
 /** What all rows share. A new look or new words make a new one. */
 class Stage(val context: Context, val style: Style, val words: Words, val host: Host) {
   val moon = MoonPainter(style.colors.moon, style.dp(1f))
+  val mine = MineGround(style.colors)
 
   /** The width of a page: a tablet does not get lines nobody can follow. */
   fun side(width: Int): Int = maxOf(style.gutter, (width - style.px(720f * style.scale.coerceAtMost(1.3f))) / 2)

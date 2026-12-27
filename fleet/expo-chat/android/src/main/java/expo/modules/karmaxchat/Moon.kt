@@ -35,25 +35,26 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
   private val shape = Path()
   private val disc = RectF(-1f, -1f, 1f, 1f)
   private val ellipse = RectF()
-  private val toned = HashMap<Int, Toned>(3)
+  private val toned = HashMap<Long, Toned>()
 
   // Everything is drawn in a circle of radius 1 and scaled: one set of shaders for all sizes.
-  private val night = RadialGradient(
-    -0.3f, -0.15f, 1.35f, colors.shine, colors.night, Shader.TileMode.CLAMP
-  )
+  private class Toned(val night: Shader, val face: Shader, val halo: Shader, val glow: Int)
 
-  private class Toned(val face: Shader, val halo: Shader)
-
-  private fun toned(tone: Int) = toned.getOrPut(tone) {
-    val limb = if (tone == 0) colors.limb else tone or (0xFF shl 24)
-    val halo = if (tone == 0) colors.halo or (0xFF shl 24) else limb
+  private fun toned(tone: Int, progress: Float) = toned.getOrPut(
+    (tone.toLong() shl 8) or (progress.coerceIn(0f, 1f) * 100).roundToInt().toLong()
+  ) {
+    if (toned.size > 40) toned.clear()
+    val stage = colors.at(progress)
+    val limb = if (tone == 0) stage.limb else tone or (0xFF shl 24)
+    val halo = if (tone == 0) stage.halo or (0xFF shl 24) else limb
     Toned(
+      RadialGradient(-0.3f, -0.15f, 1.35f, stage.shine, colors.night, Shader.TileMode.CLAMP),
       RadialGradient(
         0f, 0f, 1f,
         if (tone == 0) {
-          intArrayOf(colors.light, colors.light, mix(colors.light, colors.limb, 0.35f), limb)
+          intArrayOf(colors.light, colors.light, mix(colors.light, stage.limb, 0.35f), limb)
         } else {
-          intArrayOf(colors.light, colors.light, mix(colors.light, colors.limb, 0.55f), limb)
+          intArrayOf(colors.light, colors.light, mix(colors.light, stage.limb, 0.55f), limb)
         },
         floatArrayOf(0f, 0.35f, if (tone == 0) 0.8f else 0.88f, 1f),
         Shader.TileMode.CLAMP
@@ -65,7 +66,8 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
         ),
         floatArrayOf(0f, 1f / HALO, 1.2f / HALO, 1.6f / HALO, 1f),
         Shader.TileMode.CLAMP
-      )
+      ),
+      halo
     )
   }
 
@@ -76,6 +78,8 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
     y: Float,
     radius: Float,
     angle: Float,
+    /** Says the colours; the phase is `angle`, which also turns. */
+    progress: Float,
     bright: Float = 0f,
     alpha: Float = 1f,
     tone: Int = 0,
@@ -84,7 +88,7 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
   ) {
     val small = !alive && radius * 2 < 28 * density
     val large = radius * 2 >= 56 * density
-    val tint = toned(if (small) 0 else tone)
+    val tint = toned(if (small) 0 else tone, progress)
     canvas.save()
     canvas.translate(x, y)
     canvas.scale(radius, radius)
@@ -99,11 +103,11 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
     if (pulse in 0f..1f) {
       // Fast at first, then slower and slower.
       val out = 1 - (1 - pulse) * (1 - pulse) * (1 - pulse)
-      ring.color = colors.halo.faded(0.5f * (1 - out) * alpha)
+      ring.color = tint.glow.faded(0.5f * (1 - out) * alpha)
       ring.strokeWidth = density / radius
       canvas.drawCircle(0f, 0f, 1f + 0.7f * out, ring)
     }
-    fill.shader = night
+    fill.shader = tint.night
     fill.alpha = (255 * alpha).roundToInt()
     canvas.drawCircle(0f, 0f, 1f, fill)
 
@@ -191,27 +195,33 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
 }
 
 /** A sphere for whoever is not the moon: the light wanders over it instead of a phase. */
-class OrbPainter(colors: MoonColors, density: Float) {
+class OrbPainter(private val colors: MoonColors, density: Float) {
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
   private val moon = MoonPainter(colors, density)
-  private val body = RadialGradient(
-    0f, 0f, 1f,
-    intArrayOf(colors.light, colors.limb, colors.shine, colors.night),
-    floatArrayOf(0f, 0.38f, 0.78f, 1f),
-    Shader.TileMode.CLAMP
-  )
+  private var progress = -1f
+  private var body: Shader? = null
   private val place = Matrix()
 
   fun draw(
     canvas: Canvas, x: Float, y: Float, radius: Float,
-    angle: Float, bright: Float, alpha: Float, tone: Int, pulse: Float
+    angle: Float, progress: Float, bright: Float, alpha: Float, tone: Int, pulse: Float
   ) {
     // The moon's halo and rim, with nothing lit, then the ball on it.
-    moon.draw(canvas, x, y, radius, 0f, bright, alpha, tone, pulse, alive = true)
+    moon.draw(canvas, x, y, radius, 0f, progress, bright, alpha, tone, pulse, alive = true)
+    if (body == null || this.progress != progress) {
+      this.progress = progress
+      val stage = colors.at(progress)
+      body = RadialGradient(
+        0f, 0f, 1f,
+        intArrayOf(colors.light, stage.limb, stage.shine, colors.night),
+        floatArrayOf(0f, 0.38f, 0.78f, 1f),
+        Shader.TileMode.CLAMP
+      )
+    }
     val reach = 0.36f * radius
     place.setScale(radius * (1.35f + 0.25f * bright), radius * (1.35f + 0.25f * bright))
     place.postTranslate(x + sin(angle) * reach, y - cos(angle) * reach)
-    body.setLocalMatrix(place)
+    body?.setLocalMatrix(place)
     paint.shader = body
     paint.alpha = (255 * alpha).roundToInt()
     canvas.drawCircle(x, y, radius, paint)
@@ -393,9 +403,9 @@ class FigureView(context: Context) : View(context) {
     val x = width / 2f
     val y = height / 2f
     if (presence.orb) {
-      orb?.draw(canvas, x, y, radius, motion.angle, motion.bright, 1f, tone, motion.pulse)
+      orb?.draw(canvas, x, y, radius, motion.angle, presence.progress, motion.bright, 1f, tone, motion.pulse)
     } else {
-      moon?.draw(canvas, x, y, radius, motion.angle, motion.bright, 1f, tone, motion.pulse, alive = true)
+      moon?.draw(canvas, x, y, radius, motion.angle, presence.progress, motion.bright, 1f, tone, motion.pulse, alive = true)
     }
     when {
       motion.still -> Unit

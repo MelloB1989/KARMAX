@@ -144,7 +144,7 @@ class Chip(
     if (figure > 0) {
       moon.draw(
         canvas, at + figure / 2, middle, figure / 2,
-        MoonPainter.angle(span.progress ?: 0f), alpha = alpha,
+        MoonPainter.angle(span.progress ?: 0f), span.progress ?: 0f, alpha = alpha,
         tone = if (span.tone == Tone.PLAIN) 0 else style.colors.of(span.tone)
       )
       at += figure + between

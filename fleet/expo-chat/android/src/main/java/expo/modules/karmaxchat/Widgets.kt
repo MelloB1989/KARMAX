@@ -146,7 +146,7 @@ class MarkView(private val stage: Stage, private val square: Boolean) : View(sta
 }
 
 /** A tick that is green for a moment and then as quiet as the words beside it. */
-class DoneMark(private val stage: Stage, private val fresh: Long) : View(stage.context) {
+class DoneMark(private val stage: Stage, private val fresh: Long, private val rest: Int = stage.style.colors.muted) : View(stage.context) {
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
   private val path = Path()
   private val box = RectF()
@@ -165,7 +165,7 @@ class DoneMark(private val stage: Stage, private val fresh: Long) : View(stage.c
     val quiet = ((age - 2.2f) / 0.8f).coerceIn(0f, 1f)
     box.set(0f, 0f, width.toFloat(), height.toFloat())
     tick(path, box)
-    line(paint, mix(stage.style.colors.done, stage.style.colors.muted, quiet), width * 0.11f)
+    line(paint, mix(stage.style.colors.done, rest, quiet), width * 0.11f)
     canvas.drawPath(path, paint)
     if (quiet < 1f) postInvalidateDelayed(if (age < 2.2f) 200 else 16)
   }

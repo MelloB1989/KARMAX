@@ -28,8 +28,13 @@ data class Composer(
   val canAttach: Boolean,
   val note: String?,
   val max: Int?,
-  val draft: String?
+  val draft: String?,
+  val choices: List<Choice> = emptyList()
 )
+
+data class ChoiceOption(val id: String, val label: String, val note: String?)
+
+data class Choice(val id: String, val label: String, val value: String?, val options: List<ChoiceOption>)
 
 /** The field and its one button. It grows with the text up to six lines and then scrolls. */
 @SuppressLint("ViewConstructor")
@@ -38,6 +43,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     fun send(text: String)
     fun stop()
     fun attach()
+    fun choose(id: String, value: String)
     fun draft(text: String)
     fun grown()
   }
@@ -48,6 +54,14 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
   private val count: TextView = stage.label("", style.fact)
   private val button = SendButton()
   private val plus = PlusButton()
+  private val choice: TextView = stage.label("", style.fact).apply {
+    gravity = android.view.Gravity.CENTER_VERTICAL
+    maxLines = 1
+    ellipsize = android.text.TextUtils.TruncateAt.END
+    background = ripple(style, 0, style.dp(24f))
+    accessibilityDelegate = AsButton
+    setOnClickListener { choose() }
+  }
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
   /** The ground of the field in this view. */
@@ -99,6 +113,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     addView(field)
     addView(button)
     addView(plus)
+    addView(choice)
     addView(note)
     addView(count)
     field.addTextChangedListener(object : TextWatcher {
@@ -134,6 +149,9 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     field.visibility = if (next.enabled) VISIBLE else GONE
     button.visibility = if (next.enabled) VISIBLE else GONE
     plus.visibility = if (next.enabled && next.canAttach) VISIBLE else GONE
+    choice.visibility = if (low) VISIBLE else GONE
+    choice.text = next.choices.mapNotNull { c -> c.options.find { it.id == c.value }?.label }
+      .ifEmpty { next.choices.map { it.label } }.joinToString(", ")
     note.text = next.note ?: ""
     note.visibility = if (next.note != null) VISIBLE else GONE
     refresh()
@@ -213,10 +231,16 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     button.measure(exactly(style.target), exactly(style.target))
     plus.measure(exactly(style.target), exactly(style.target))
     if (count.visibility == VISIBLE) count.measure(free, free)
-    field.measure(exactly(inner - before - style.px(52f)), free)
+    field.measure(exactly(inner - before - style.px(if (low) 20f else 52f)), free)
     val most = (style.field.lineHeight * (LINES + 0.4f)).toInt()
     val lines = min(field.measuredHeight, most)
-    val next = max(lines + 2 * style.px(15f), style.px(52f))
+    if (low) {
+      choice.setPadding(style.px(12f), 0, style.px(12f), 0)
+      choice.measure(
+        MeasureSpec.makeMeasureSpec(inner - 2 * style.px(52f), MeasureSpec.AT_MOST), exactly(row)
+      )
+    }
+    val next = max(lines + 2 * style.px(15f), style.px(52f)) + if (low) row - style.px(8f) else 0
     if (goal == 0 || !motionAllowed()) {
       goal = next
       shown = next.toFloat()
@@ -237,8 +261,29 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     setMeasuredDimension(width, top + shown.roundToInt())
   }
 
+  /** With something to choose the field has a second row, and the text the whole width. */
+  private val low get() = state.enabled && state.choices.isNotEmpty()
+  private val row get() = if (low) max(style.target, style.fact.lineHeight + style.px(16f)) else 0
+
   /** From the edge of the field to its text. */
-  private val before get() = style.px(if (state.canAttach) 48f else 20f)
+  private val before get() = style.px(if (state.canAttach && !low) 48f else 20f)
+
+  private fun choose() {
+    popup(stage, choice, choice.width / 2f, 0f) { column, close ->
+      if (state.canStop) column.below(stage.menuHead(stage.words["nextAnswer"]))
+      for (one in state.choices) {
+        column.below(stage.menuHead(one.label))
+        for (option in one.options) {
+          column.below(
+            stage.menuRow(option.label, option.note, option.id == one.value) {
+              close()
+              if (option.id != one.value) events.choose(one.id, option.id)
+            }
+          )
+        }
+      }
+    }
+  }
 
   private fun side(width: Int) = max(style.px(12f), stage.side(width) - style.px(8f))
 
@@ -251,14 +296,19 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     box.set(side.toFloat(), height - shown, (width - side).toFloat(), height.toFloat())
     invalidateOutline()
     val x = side + before
-    val room = min(shown.roundToInt() - 2 * style.px(15f) + 1, field.measuredHeight)
-    val y = height - ((shown + room) / 2).roundToInt()
+    val text = shown.roundToInt() - if (low) row - style.px(8f) else 0
+    val room = min(text - 2 * style.px(15f) + 1, field.measuredHeight)
+    val y = box.top.roundToInt() + (text - room) / 2
     field.layout(x, y, x + field.measuredWidth, y + room)
     val extra = (style.target - round) / 2
     val right = width - side - inset + extra
     val bottom = height - inset + extra
     button.layout(right - style.target, bottom - style.target, right, bottom)
     plus.layout(side, bottom - style.target, side + style.target, bottom)
+    if (low) {
+      val from = side + if (state.canAttach) style.px(44f) else style.px(8f)
+      choice.layout(from, height - row, from + choice.measuredWidth, height)
+    }
     if (count.visibility == VISIBLE) {
       val cx = width - side - inset - round / 2
       val cy = box.top.toInt() + inset

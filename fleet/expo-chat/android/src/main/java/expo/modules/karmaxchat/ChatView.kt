@@ -64,6 +64,7 @@ class ChatView(
     fun send(id: String, text: String)
     fun stop()
     fun attach()
+    fun choice(id: String, value: String)
     fun answer(question: String, answers: List<Answer>)
     fun action(item: String, action: String)
     fun link(url: String)
@@ -815,8 +816,9 @@ class ChatView(
     val r = minOf(lerp(style.dp(style.theme.field), style.dp(style.theme.bubble), across), box.height() / 2)
     shade.shader = null
     shade.isAntiAlias = true
-    shade.color = mix(style.colors.raised, style.colors.mine, (t * 3f).coerceAtMost(1f))
-    canvas.drawRoundRect(box, r, r, shade)
+    shade.color = style.colors.raised
+    if (t < 0.34f) canvas.drawRoundRect(box, r, r, shade)
+    stage.mine.draw(canvas, box, r, (t * 3f).coerceAtMost(1f))
     val x = lerp(flight.textX, bx + row.padX, across)
     val y = lerp(flight.textY, by + row.padY, up)
     canvas.save()
@@ -836,6 +838,7 @@ class ChatView(
 
   override fun stop() = out.stop()
   override fun attach() = out.attach()
+  override fun choose(id: String, value: String) = out.choice(id, value)
   override fun draft(text: String) = out.draft(text)
 
   fun setDraft(text: String) {

@@ -3,7 +3,10 @@ package expo.modules.karmaxchat
 import android.annotation.SuppressLint
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.drawable.ColorDrawable
 import android.text.TextPaint
 import android.view.Gravity
@@ -63,6 +66,37 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
 
   fun presence(presence: Presence) = figure.set(style, presence, FIGURE)
 
+  // The one glow there is: three soft lights that run into each other behind the figure.
+  private val glow = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+  private val lights = style.colors.aurora.map { color ->
+    val steps = 9
+    RadialGradient(
+      0f, 0f, 1f,
+      // A bell and not a cone: no edge at the rim, no point in the middle.
+      IntArray(steps) { i ->
+        val t = 1f - i / (steps - 1f)
+        color.faded(GLOW * t * t * (3 - 2 * t))
+      },
+      null, Shader.TileMode.CLAMP
+    )
+  }
+  private val place = Matrix()
+
+  override fun dispatchDraw(canvas: Canvas) {
+    val y = figure.translationY + figure.height / 2f
+    val r = minOf(width.toFloat(), style.dp(480f))
+    lights.forEachIndexed { i, light ->
+      val side = i - (lights.size - 1) / 2f
+      place.setScale(r * 0.62f, r * 0.5f)
+      place.postTranslate(width / 2f + side * r * 0.3f, y + (if (i % 2 == 0) 0.06f else -0.1f) * r)
+      light.setLocalMatrix(place)
+      glow.shader = light
+      glow.alpha = (255 * figure.alpha).toInt()
+      canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), glow)
+    }
+    super.dispatchDraw(canvas)
+  }
+
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
     val width = MeasureSpec.getSize(widthMeasureSpec)
     val inner = width - 2 * stage.side(width)
@@ -98,10 +132,14 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
     val k = ((room / need - 0.72f) / 0.28f).coerceIn(0f, 1f)
     figure.alpha = k
     greeting.alpha = k
+    invalidate()
   }
 
   companion object {
     private const val FIGURE = 112f
+
+    /** Where all three lie over each other it is at most 22 %. */
+    private const val GLOW = 0.13f
   }
 }
 
@@ -169,57 +207,91 @@ class BelowButton(private val stage: Stage, go: () -> Unit) : View(stage.context
 
 /** What one can do with a text, beside the finger. */
 class Menu(private val stage: Stage, private val choices: List<Pair<String, () -> Unit>>) {
-  fun show(view: View, x: Float, y: Float) {
-    val style = stage.style
-    val column = stage.column().apply { setPadding(0, style.px(6f), 0, style.px(6f)) }
-    val window = PopupWindow(stage.context)
+  fun show(view: View, x: Float, y: Float) = popup(stage, view, x, y) { column, close ->
     for ((name, act) in choices) {
-      column.addView(
-        stage.label(name, style.body).apply {
-          gravity = Gravity.CENTER_VERTICAL
-          minHeight = style.target
-          minWidth = style.px(168f)
-          setPadding(style.px(20f), style.px(10f), style.px(28f), style.px(10f))
-          background = ripple(style, 0, 0f)
-          accessibilityDelegate = AsButton
-          setOnClickListener {
-            window.dismiss()
-            act()
-          }
-        },
-        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+      column.below(
+        stage.menuRow(name, null, null) {
+          close()
+          act()
+        }
       )
     }
-    val content = ScrollView(stage.context).apply {
-      background = rounded(style.colors.raised, style.dp(18f))
-      clipToOutline = true
-      addView(column)
-    }
-    content.measure(0, 0)
-    window.contentView = content
-    window.width = content.measuredWidth
-    window.height = ViewGroup.LayoutParams.WRAP_CONTENT
-    window.isFocusable = true
-    window.isOutsideTouchable = true
-    window.elevation = style.dp(12f)
-    window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-    val spot = IntArray(2)
-    view.getLocationInWindow(spot)
-    val root = view.rootView
-    val margin = style.px(12f)
-    val left = (spot[0] + x - content.measuredWidth / 2f).toInt()
-      .coerceIn(margin, max(margin, root.width - content.measuredWidth - margin))
-    // Above the finger, where the hand does not cover it; below when there is no room.
-    val above = (spot[1] + y - content.measuredHeight - style.dp(16f)).toInt()
-    val top = if (above > style.px(48f)) above else (spot[1] + y + style.dp(20f)).toInt()
-    window.showAtLocation(view, Gravity.NO_GRAVITY, left, top)
-    if (motionAllowed()) {
-      content.pivotX = (spot[0] + x - left).coerceIn(0f, content.measuredWidth.toFloat())
-      content.pivotY = if (above > style.px(48f)) content.measuredHeight.toFloat() else 0f
-      content.scaleX = 0.8f
-      content.scaleY = 0.8f
-      content.alpha = 0f
-      content.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(170).setInterpolator(ChatView.EASE).start()
-    }
+  }
+}
+
+fun Stage.menuHead(text: String) = label(text, style.fact).apply {
+  setPadding(style.px(20f), style.px(10f), style.px(20f), style.px(4f))
+  ViewCompat.setAccessibilityHeading(this, true)
+}
+
+/** `on` null: something to do, not something to choose. */
+fun Stage.menuRow(name: String, note: String?, on: Boolean?, tap: () -> Unit) = LinearLayout(context).apply {
+  gravity = Gravity.CENTER_VERTICAL
+  minimumHeight = style.target
+  minimumWidth = style.px(168f)
+  setPadding(style.px(20f), style.px(10f), style.px(20f), style.px(10f))
+  background = ripple(style, 0, 0f)
+  isSelected = on == true
+  contentDescription = listOfNotNull(name, note).joinToString(". ")
+  accessibilityDelegate = AsButton
+  setOnClickListener { tap() }
+  addView(
+    column().apply {
+      below(label(name, style.field))
+      if (note != null) below(label(note, style.fact))
+    },
+    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+  )
+  if (on != null) {
+    addView(
+      DoneMark(this@menuRow, 0L, style.colors.accent).also { if (!on) it.visibility = View.INVISIBLE },
+      LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        .also { it.marginStart = style.px(16f) }
+    )
+  }
+}
+
+fun popup(stage: Stage, view: View, x: Float, y: Float, fill: (LinearLayout, () -> Unit) -> Unit) {
+  val style = stage.style
+  val column = stage.column().apply { setPadding(0, style.px(6f), 0, style.px(6f)) }
+  val window = PopupWindow(stage.context)
+  fill(column) { window.dismiss() }
+  val content = ScrollView(stage.context).apply {
+    background = rounded(style.colors.raised, style.dp(18f))
+    clipToOutline = true
+    addView(column)
+  }
+  val frame = view.rootView
+  val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+  // A row shares its width by weight, so ask the widest first.
+  content.measure(free, free)
+  val wide = content.measuredWidth.coerceIn(style.px(200f), max(style.px(200f), frame.width - style.px(48f)))
+  content.measure(exactly(wide), View.MeasureSpec.makeMeasureSpec((frame.height * 0.7f).toInt(), View.MeasureSpec.AT_MOST))
+  window.contentView = content
+  window.width = wide
+  window.height = content.measuredHeight
+  window.isFocusable = true
+  window.isOutsideTouchable = true
+  // The keyboard stays as it is.
+  window.inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+  window.elevation = style.dp(12f)
+  window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+  val spot = IntArray(2)
+  view.getLocationInWindow(spot)
+  val root = view.rootView
+  val margin = style.px(12f)
+  val left = (spot[0] + x - content.measuredWidth / 2f).toInt()
+    .coerceIn(margin, max(margin, root.width - content.measuredWidth - margin))
+  // Above the finger, where the hand does not cover it; below when there is no room.
+  val above = (spot[1] + y - content.measuredHeight - style.dp(16f)).toInt()
+  val top = if (above > style.px(48f)) above else (spot[1] + y + style.dp(20f)).toInt()
+  window.showAtLocation(view, Gravity.NO_GRAVITY, left, top)
+  if (motionAllowed()) {
+    content.pivotX = (spot[0] + x - left).coerceIn(0f, content.measuredWidth.toFloat())
+    content.pivotY = if (above > style.px(48f)) content.measuredHeight.toFloat() else 0f
+    content.scaleX = 0.8f
+    content.scaleY = 0.8f
+    content.alpha = 0f
+    content.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(170).setInterpolator(ChatView.EASE).start()
   }
 }

@@ -23,6 +23,7 @@ class KarmaxChatView(context: Context, appContext: AppContext) : ExpoView(contex
   val onSend by EventDispatcher()
   val onStop by EventDispatcher()
   val onAttach by EventDispatcher()
+  val onChoice by EventDispatcher()
   val onAnswer by EventDispatcher()
   val onAction by EventDispatcher()
   val onLink by EventDispatcher()
@@ -62,6 +63,7 @@ class KarmaxChatView(context: Context, appContext: AppContext) : ExpoView(contex
   override fun send(id: String, text: String) = onSend(mapOf("id" to id, "text" to text))
   override fun stop() = onStop(emptyMap())
   override fun attach() = onAttach(emptyMap())
+  override fun choice(id: String, value: String) = onChoice(mapOf("id" to id, "value" to value))
   override fun answer(question: String, answers: List<Answer>) = onAnswer(
     mapOf(
       "question" to question,

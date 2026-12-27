@@ -625,9 +625,7 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
       )
     }
     if (!hidden) {
-      paint.color = style.colors.mine
-      val r = minOf(style.dp(style.theme.bubble), bubble.height() / 2)
-      canvas.drawRoundRect(bubble, r, r, paint)
+      stage.mine.draw(canvas, bubble, minOf(style.dp(style.theme.bubble), bubble.height() / 2))
       text.draw(canvas, bubble.left + padX, bubble.top + padY, 0, paint)
     }
     val words = state(row) ?: return
@@ -959,7 +957,7 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     canvas.drawText(title, left, baseline + shift * (1 - k), words)
     var x = left + words.measureText(title)
     if (time.isNotEmpty()) {
-      figures.color = base
+      figures.color = style.colors.live
       canvas.drawText(time, x + style.dp(10f), baseline, figures)
       x += beside
     }
@@ -1016,7 +1014,7 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
           line(paint, style.colors.muted, style.dp(1.5f))
           canvas.drawPath(tick, paint)
         } else {
-          paint.color = style.colors.accent
+          paint.color = style.colors.live
           canvas.drawCircle(box.centerX(), middle, style.dp(3f), paint)
         }
         paint.style = Paint.Style.FILL
