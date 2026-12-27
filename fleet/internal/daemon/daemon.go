@@ -135,7 +135,7 @@ type Fleet struct {
 	// resendFails counts them).
 	resendFailed map[string]time.Time
 	resendFails  map[string]int
-	orch orchestratorWatch // orchestrator.go
+	orch         orchestratorWatch // orchestrator.go
 	// archiveWaits holds back a rotation that failed (rotatewait.go).
 	archiveWaits archiveWaits
 	// outboxAlerted keys the queued messages you were told cannot be sent.
