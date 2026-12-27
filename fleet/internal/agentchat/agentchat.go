@@ -59,6 +59,8 @@ type Chat struct {
 	ID      string    `json:"id"`
 	Profile string    `json:"profile"`
 	Title   string    `json:"title"`
+	Subject string    `json:"subject,omitempty"` // the app's own key, given once
+	Began   string    `json:"began,omitempty"`   // the request that made it, by its id
 	Owner   string    `json:"owner"`
 	Device  string    `json:"device"` // the StableID it was started from
 	Shared  bool      `json:"shared"` // that device is of another tailnet
@@ -86,6 +88,8 @@ type Chat struct {
 	Moves  int           `json:"moves,omitempty"` // tries that an account's limit ended: they do not count
 	Fresh  bool          `json:"fresh,omitempty"` // Session gave no answer: the next try goes on from what was said
 	Asleep time.Time     `json:"asleep,omitzero"` // when it went to sleep
+
+	Existing bool `json:"-"` // of Create's answer: a start was answered with a chat that was there
 }
 
 type running struct {
@@ -245,17 +249,21 @@ var ErrOtherAsk = errors.New("this id was used for another request: make a new o
 
 // Create files a new chat, with its first message when text is one. ask is the
 // client's own id of the request, "" for none: the same one again answers with
-// the chat the first made. allowed is asked with the owner's open chats and
-// those of the last day, as it is filed; mine, of a chat made before.
+// the chat the first made. allowed is asked with the owner's chats that have
+// not ended and those of the last day, as it is filed; mine, of a chat made before.
 //
 // A login's answers of the day bound a new chat with a first message too.
-func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(open, day []Chat) error, mine func(Chat) error) (Chat, error) {
+func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(held, day []Chat) error, mine func(Chat) error) (Chat, error) {
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)
 	c.ID, c.Created, c.Last = "agent-"+hex.EncodeToString(b), now.UTC(), now.UTC()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	filed, had, err := m.asked(c.Owner, "", ask, c.Profile, c.Title, text)
+	what := []string{c.Profile, c.Title, text}
+	if c.Subject != "" {
+		what = append(what, c.Subject)
+	}
+	filed, had, err := m.asked(c.Owner, "", ask, what...)
 	if err != nil {
 		return Chat{}, err
 	}
@@ -264,21 +272,28 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(o
 		if x == nil {
 			return Chat{}, ledger.ErrNoChat
 		}
-		return *x, mine(*x)
+		again := *x
+		again.Existing = x.Began != "" && x.Began != ask
+		return again, mine(*x)
 	}
-	var open, day []Chat
+	c.Began = cmp.Or(ask, c.ID)
+	var held, day []Chat
 	for _, x := range m.chats {
 		if !strings.EqualFold(x.Owner, c.Owner) {
 			continue
 		}
-		if x.Ended.IsZero() && !x.Sleeps() {
-			open = append(open, *x)
+		if x.Ended.IsZero() {
+			held = append(held, *x)
 		}
 		if now.Sub(x.Created) < 24*time.Hour {
 			day = append(day, *x)
 		}
 	}
-	if err := allowed(open, day); err != nil {
+	err = allowed(held, day)
+	if there := (*TakenError)(nil); errors.As(err, &there) && there.Join {
+		return m.join(there.Chats[0].ID, text, filed, now, mine)
+	}
+	if err != nil {
 		return Chat{}, err
 	}
 	var add *ledger.ChatMessage
@@ -332,25 +347,9 @@ func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() 
 	case !c.Ended.IsZero():
 		return 0, ErrEnded
 	}
-	if err := m.spent(*c, now); err != nil {
+	if err := m.say(c, text, filed, now); err != nil {
 		return 0, err
 	}
-	ms, err := m.DB.ChatMessages(id, c.Answered, 10*MaxPending)
-	if err != nil {
-		return 0, err
-	}
-	if n := len(slices.DeleteFunc(ms, func(x ledger.ChatMessage) bool { return x.Role != fleetapi.TurnUser })); n >= MaxPending {
-		return 0, ErrTooMany{fmt.Errorf("%d messages wait for an answer in this chat already", n)}
-	}
-	x := *c
-	x.Last = now.UTC()
-	if x.Said <= x.Answered {
-		x.Since = now.UTC()
-	}
-	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now}, filed); err != nil {
-		return 0, err
-	}
-	m.wake()
 	return m.chats[id].Said, nil
 }
 

@@ -501,6 +501,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		return map[string]bool{"ok": true}, nil
 	})
 	chatAnswerRoute(handle, d, &writes)
+	chatSubjectRoute(handle)
 	handle("DELETE "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatDelete)
 		if err != nil {
