@@ -821,7 +821,7 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 			} else if e := f.db.StampDelivered(r.ID, now); e != nil {
 				f.Log("ledger: stamp relay %d: %v", r.ID, e)
 			}
-			if no := f.takeBack(ctx, r.From, name, r.Task, f.overtakenHeld(ctx, r, name), now); no != nil {
+			if no := f.takeBack(ctx, r.From, name, r.Task, f.overtakenHeld(asLanded(ctx), r, name), now); no != nil {
 				f.Log("relay %d: %v", r.ID, no)
 			}
 			continue
@@ -1523,7 +1523,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	}
 	landed := err == nil
 	if landed {
-		err = f.takeBack(ctx, from, to, task, f.overtaken(ctx, from, to, task), now) // overtaken.go; before anything else is sent to it
+		err = f.takeBack(ctx, from, to, task, f.overtaken(asLanded(ctx), from, to, task), now) // overtaken.go; before anything else is sent to it
 	}
 	if berr == nil {
 		var failed error
