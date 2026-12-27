@@ -1,0 +1,388 @@
+import type { StyleProp, ViewStyle } from 'react-native';
+
+/*
+ * The contract of the chat. iOS (Swift), Android (Kotlin) and the web version draw the
+ * same picture from the same values. Whoever uses it brings theme, words and figure;
+ * nothing here knows an app, a server or a person.
+ */
+
+// ---------------------------------------------------------------------------- text
+
+export type TextSpan = {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  code?: boolean;
+  strike?: boolean;
+  /** A tap sends it to `onLink`. */
+  href?: string;
+};
+
+/** A link that is alive: a title with its own small figure. */
+export type ChipSpan = {
+  chip: { title: string; /** 0..1, the phase of the moon */ progress?: number; tone?: Tone };
+  href: string;
+};
+
+export type Span = TextSpan | ChipSpan;
+
+/** `waiting` is amber, `broken` is red: the rim of the figure, never its light. */
+export type Tone = 'plain' | 'waiting' | 'broken';
+
+export type ListEntry = {
+  spans: Span[];
+  /** 0 is the outermost list. */
+  depth: number;
+  /** The number or sign to draw: "1.", "2.", "•". Counted by the parser. */
+  marker: string;
+  /** A task list: ticked or not. */
+  checked?: boolean;
+};
+
+export type Block =
+  | { type: 'heading'; level: 1 | 2 | 3; spans: Span[] }
+  | { type: 'text'; spans: Span[] }
+  | { type: 'list'; ordered: boolean; items: ListEntry[] }
+  | { type: 'code'; lang?: string; text: string }
+  | { type: 'quote'; blocks: Block[] }
+  | { type: 'table'; align: ('left' | 'center' | 'right')[]; head: Span[][]; rows: Span[][][] }
+  | { type: 'rule' };
+
+// ---------------------------------------------------------------------------- items
+
+/** All times are milliseconds since 1970. */
+export type Item =
+  | MineItem
+  | AnswerItem
+  | WorkItem
+  | QuestionItem
+  | CardItem
+  | NoticeItem
+  | DayItem;
+
+export type MineItem = {
+  kind: 'mine';
+  /** The id that `onSend` gave. The bubble is already there under this id. */
+  id: string;
+  text: string;
+  /** Shown above it, when somebody else than the reader wrote it. */
+  author?: string;
+  at?: number;
+  /** `waiting`: it is with the server, which is still busy with something else. */
+  state: 'sending' | 'waiting' | 'sent' | 'failed';
+};
+
+export type AnswerItem = {
+  kind: 'answer';
+  id: string;
+  /**
+   * Markdown. While `done` is false this is what had arrived when the item was first
+   * given; more comes by `ref.append(id, delta)`. With `done` it is the whole answer.
+   */
+  text: string;
+  done: boolean;
+  at?: number;
+};
+
+export type WorkStep = {
+  id?: string;
+  label: string;
+  /** Mono, one line: a file, a command. */
+  detail?: string;
+  state: 'running' | 'done' | 'failed';
+};
+
+export type WorkItem = {
+  kind: 'work';
+  id: string;
+  steps: WorkStep[];
+  /** When it began: the elapsed time counts on by itself while `seconds` is missing. */
+  since: number;
+  /** How long it took. Given = it is over, and folds to one line. */
+  seconds?: number;
+};
+
+export type Answer = {
+  choices: string[];
+  /** Own words. */
+  text?: string;
+};
+
+export type Question = {
+  header?: string;
+  text: string;
+  multi?: boolean;
+  options: { label: string; about?: string }[];
+  /** Whether own words are possible. */
+  own?: boolean;
+};
+
+export type QuestionItem = {
+  kind: 'question';
+  id: string;
+  questions: Question[];
+  /** One for each question. Given = it folds to the choice. */
+  answered?: Answer[];
+  /** `busy` between the tap and the server's word; `closed`: nobody can answer it any more. */
+  state?: 'busy' | 'closed';
+};
+
+export type CardPart =
+  | { as: 'text'; text: string }
+  /** What it says now: struck. */
+  | { as: 'before'; label?: string; text: string }
+  /** What it would say: highlighted. */
+  | { as: 'after'; label?: string; text: string }
+  | { as: 'facts'; facts: { label: string; value: string }[] }
+  | { as: 'link'; title: string; detail?: string; href: string };
+
+export type Action = { id: string; label: string; main?: boolean };
+
+export type CardItem = {
+  kind: 'card';
+  id: string;
+  tone: 'plain' | 'change';
+  title: string;
+  /** One quiet line below the title. */
+  detail?: string;
+  parts: CardPart[];
+  actions: Action[];
+  state?: 'busy' | 'done' | 'failed';
+  /** What became of it, in one sentence. */
+  note?: string;
+};
+
+export type NoticeItem = {
+  kind: 'notice';
+  id: string;
+  text: string;
+  tone?: Tone;
+  action?: Action;
+};
+
+export type DayItem = { kind: 'day'; id: string; text: string };
+
+// ---------------------------------------------------------------------------- around
+
+export type Presence = {
+  /**
+   * idle      the light drifts
+   * thinking  the terminator goes round, once in 3 s
+   * writing   it brightens with each piece of text
+   * asking    it stands still and waits, with the waiting rim
+   * away      a new moon: ended, or cut off
+   * From `writing` or `thinking` to `idle` there is one soft pulse.
+   */
+  state: 'idle' | 'thinking' | 'writing' | 'asking' | 'away';
+  figure: 'moon' | 'orb';
+  /** The phase it rests at, 0..1. */
+  progress: number;
+  /** Beside the figure, while it is not idle: "Thinking". Nothing = no words. */
+  label?: string;
+};
+
+export type Composer = {
+  placeholder: string;
+  /** false: there is no field, only `note`. */
+  enabled: boolean;
+  /** true while the server can be stopped: with an empty field, send becomes stop. */
+  canStop: boolean;
+  /** One sentence above the field, or in its place. */
+  note?: string;
+  /** Most characters that can be sent. */
+  max?: number;
+  /** What was in the field the last time. Read once; afterwards `ref.setDraft`. */
+  draft?: string;
+};
+
+export type Starter = { text: string; /** What is sent, when it is more than what is shown. */ send?: string };
+
+export type Insets = {
+  /** What lies over the list at the top: a translucent header. */
+  top: number;
+  /** What lies over the bottom when the keyboard is down: a tab bar, the home indicator. */
+  bottom: number;
+};
+
+/** Every visible word. `{n}` and `{time}` are filled in. */
+export type Words = {
+  send: string;
+  stop: string;
+  copy: string;
+  copied: string;
+  share: string;
+  quote: string;
+  retry: string;
+  /** The button that goes to the end. */
+  newBelow: string;
+  /** Below a bubble. */
+  sending: string;
+  waiting: string;
+  failed: string;
+  /** "Worked {time}, {n} steps", and for one step. */
+  worked: string;
+  workedOne: string;
+  seconds: string;
+  minutes: string;
+  hours: string;
+  /** Questions: the field for own words, the button, and what a closed one says. */
+  ownWords: string;
+  answer: string;
+  closed: string;
+  /** Said by a screen reader. */
+  you: string;
+  them: string;
+  showSteps: string;
+  hideSteps: string;
+};
+
+// ---------------------------------------------------------------------------- theme
+
+/** `#RRGGBB` or `#RRGGBBAA`, nothing else. */
+export type Color = string;
+
+export type ThemeColors = {
+  background: Color;
+  /** One step nearer: code, table heads, the ground of a question. */
+  surface: Color;
+  /** Two steps nearer: cards, the composer where there is no glass. */
+  raised: Color;
+  /** Over the blur of the composer, where the system has no glass of its own. */
+  glass: Color;
+  text: Color;
+  /** Second line, facts, placeholders. AA on `background` and `raised`. */
+  muted: Color;
+  /** The few lines there are: a table's, a checkbox. */
+  line: Color;
+  accent: Color;
+  onAccent: Color;
+  /** The bubble. */
+  mine: Color;
+  onMine: Color;
+  waiting: Color;
+  broken: Color;
+  /** Only in the moment something is done. */
+  done: Color;
+  /** Ground and text of what a change adds. */
+  added: Color;
+  onAdded: Color;
+  moon: { night: Color; shine: Color; light: Color; limb: Color; relief: Color; halo: Color };
+};
+
+export type Theme = {
+  /** `system` follows the phone. */
+  scheme: 'system' | 'light' | 'dark';
+  light: ThemeColors;
+  dark: ThemeColors;
+  /**
+   * PostScript names of fonts the app has in its bundle, one per weight; `undefined`
+   * is the system's font in that weight. Never ask for a weight next to a name.
+   */
+  font: {
+    regular?: string;
+    medium?: string;
+    semibold?: string;
+    italic?: string;
+    display?: string;
+    mono?: string;
+  };
+  /** Points at 100 %; the system's text size scales them, up to 200 %. */
+  size: { display: number; title: number; heading: number; body: number; fact: number; mono: number };
+  /** Lines, as a multiple of the size. */
+  leading: { tight: number; body: number };
+  radius: { bubble: number; card: number; field: number; code: number };
+  space: { gutter: number; /** between items */ item: number; /** between blocks */ block: number };
+};
+
+/** Every group may be given in part; the rest is the default of `theme.ts`. */
+export type ThemeInput = {
+  [K in keyof Theme]?: K extends 'light' | 'dark'
+    ? Partial<Omit<ThemeColors, 'moon'>> & { moon?: Partial<ThemeColors['moon']> }
+    : Theme[K] extends object
+      ? Partial<Theme[K]>
+      : Theme[K];
+};
+
+// ---------------------------------------------------------------------------- the view
+
+/** What a link is shown as; `undefined` leaves it a link. */
+export type LinkResolver = (href: string, text: string) => ChipSpan['chip'] | undefined;
+
+export type AgentChatProps = {
+  /** Oldest first. Diffed by id; keep the object of an item that did not change. */
+  items: Item[];
+  presence: Presence;
+  theme?: ThemeInput;
+  words?: Partial<Words>;
+  composer: Composer;
+  /** The empty chat: a large figure, a line in display type, and what one could ask. */
+  greeting?: string;
+  starters?: Starter[];
+  /** Whether `onOlder` can bring more. */
+  hasOlder?: boolean;
+  insets?: Partial<Insets>;
+  resolveLink?: LinkResolver;
+  style?: StyleProp<ViewStyle>;
+
+  /** The bubble is already shown under this id: put a `mine` item with it into `items`. */
+  onSend: (event: { id: string; text: string }) => void;
+  onStop?: () => void;
+  /** `question` is the item's id. One answer for each of its questions. */
+  onAnswer?: (event: { question: string; answers: Answer[] }) => void;
+  /** Of a card or a notice. */
+  onAction?: (event: { item: string; action: string }) => void;
+  onLink?: (event: { url: string }) => void;
+  /** At most every 300 ms, and at once when the view goes. */
+  onDraft?: (event: { text: string }) => void;
+  onOlder?: () => void;
+  onRetry?: (event: { id: string }) => void;
+};
+
+export type AgentChatRef = {
+  /** More text of an answer that is not done. It never goes through props. */
+  append: (id: string, delta: string) => void;
+  scrollToEnd: (animated?: boolean) => void;
+  focus: () => void;
+  setDraft: (text: string) => void;
+};
+
+// ---------------------------------------------------------------------------- the native side
+
+/** What an answer is by the time it gets there: parsed, with clean text for copy and speech. */
+export type NativeAnswer = Omit<AnswerItem, 'text'> & { blocks: Block[]; plain: string };
+export type NativeItem = Exclude<Item, AnswerItem> | NativeAnswer;
+
+/**
+ * [id, the JSON text of a NativeItem]. The same item gives the same string, so a
+ * native side compares strings and parses only what changed.
+ */
+export type NativeRow = [id: string, json: string];
+
+/** The props of the native view `KarmaxChat`. The events carry the same payloads as above. */
+export type NativeChatProps = {
+  rows: NativeRow[];
+  presence: Presence;
+  theme: Theme;
+  words: Words;
+  composer: Composer;
+  greeting?: string;
+  starters: Starter[];
+  hasOlder: boolean;
+  insets: Insets;
+};
+
+/** The functions of the native view. */
+export type NativeChatRef = {
+  /**
+   * The blocks from index `from` on are now these (JSON text of Block[]). What is before
+   * `from` is final and is never touched again. What is new in the last block fades in by
+   * words; a block that changes its kind is replaced in place. At most once per frame.
+   * For an id that has no row yet: keep it until the row comes. While an answer is not
+   * done the row counts only the first time, afterwards the patches lead; a row with
+   * `done` that has the same blocks changes nothing.
+   */
+  patch: (id: string, from: number, blocks: string, done: boolean) => Promise<void>;
+  scrollToEnd: (animated: boolean) => Promise<void>;
+  focus: () => Promise<void>;
+  setDraft: (text: string) => Promise<void>;
+};
