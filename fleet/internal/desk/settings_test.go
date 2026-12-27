@@ -108,7 +108,7 @@ func menuDesk(t *testing.T, status, box string) (d *testDesk, name, keys, saved 
 	keys, saved = filepath.Join(t.TempDir(), "keys"), filepath.Join(d.home, "saved")
 	cdir := filepath.Join(d.home, ".claude")
 	testexec.WriteScript(t, d.Claude, `#!/usr/bin/env python3
-import os,sys,tty,json,re
+import os,sys,tty,json,re,time
 odd={}
 def status(s,w=""):
     f="`+cdir+`/sessions/%d.json"%os.getpid()
@@ -118,7 +118,12 @@ R="─"*60; models=["Default (recommended)","Opus","Fable","Sonnet","Haiku"]; fu
 E=["Low","Medium","High","xHigh","Max"]
 tty.setraw(0); os.makedirs("`+cdir+`/sessions",exist_ok=True)
 said=[];box="";hint="`+box+`";mode="";cur=0;now=0;eff=1
-def put(L): os.write(1,("\x1b[?2004h\x1b[H\x1b[2J"+"\r\n".join(L)).encode())
+def put(L):
+    b="\x1b[?2004h\x1b[H\x1b[2J"+"\r\n".join(L)
+    if os.path.exists("`+d.home+`/torn"): # drawn in two parts, the first up to the middle of what was said or offered
+        i=b.rfind(" with ") if not mode else len(b)*2//3
+        if i>0: os.write(1,b[:i].encode()); time.sleep(0.4); b=b[i:]
+    os.write(1,b.encode())
 def draw():
     if mode: status("waiting",odd.get("waits","dialog open"))
     if mode and odd: put(said+["▔"*60,"  "+odd["title"],"","  > Opus | Sonnet","",odd.get("foot","  esc to close · enter to save")])
@@ -302,5 +307,26 @@ func TestOwnMenu(t *testing.T) {
 		if got, _ := ownMenu(string(b) + "\n" + strings.Repeat("─", 60) + "\n❯ \n"); got != "" {
 			t.Errorf("%s above an input line: %q", file, got)
 		}
+	}
+}
+
+// A screen that is looked at while it is half drawn is looked at again: neither a failure nor what was set.
+func TestSwitchOnAHalfDrawnScreen(t *testing.T) {
+	t.Parallel()
+	d, s, keys, saved := menuDesk(t, "idle", "")
+	if err := os.WriteFile(filepath.Join(d.home, "torn"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []struct{ model, effort, now string }{{"sonnet", "high", "high"}, {"haiku", "", "high"}} {
+		if err := d.Switch(context.Background(), s, fleetapi.ChatSet{Model: k.model, Effort: k.effort}, nil); err != nil {
+			t.Fatalf("%s: %v\n%s", k.model, err, typed(keys))
+		}
+		got, err := d.Settings(context.Background(), "", d.claudeOf(s))
+		if err != nil || got.Model == nil || got.Model.ID != k.model || got.Effort != k.now {
+			t.Errorf("%s: now %+v %v", k.model, got, err)
+		}
+	}
+	if got := typed(saved); got != "" {
+		t.Errorf("a default was saved by %q", got)
 	}
 }

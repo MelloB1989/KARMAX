@@ -167,7 +167,7 @@ session alone and is not saved as the OS user's default. A session that is start
 was started with again.
 
 It goes through Claude Code's own `/model` dialog, as versions 2.1.356 and 2.1.358 draw it. Where another version draws it
-in another way, the switch fails: after about 10 seconds the answer is 409, and fleetd closes the dialog with one Escape
+in another way, the switch fails: within about 10 seconds the answer is 409, and fleetd closes the dialog with one Escape
 if the screen and Claude Code both say that it is that dialog. If not, it presses nothing, and the 409 says that a dialog is
 open: close it at the session's terminal. fleetd looks once more whether the session is idle right before it sends `/model`;
 a turn that begins in the milliseconds after that goes on, and the dialog opens beside it.
