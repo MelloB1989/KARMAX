@@ -4,8 +4,15 @@ import QuartzCore
 /// What the living moon is told for one frame. The order of the fields is the
 /// order in the shader.
 struct MoonFrame {
+  var night: SIMD4<Float>
+  var shine: SIMD4<Float>
   var light: SIMD4<Float>
-  var dark: SIMD4<Float>
+  var limb: SIMD4<Float>
+  var relief: SIMD4<Float>
+  /// The last value is how strong the halo may get.
+  var halo: SIMD4<Float>
+  /// The colour of the rim; the last value is how much of it there is.
+  var rim: SIMD4<Float>
   /// phase, time, glow, detail
   var state: SIMD4<Float>
   /// figure (0 moon, 1 orb), half the side in radii, one pixel in radii, sweep
@@ -52,7 +59,7 @@ enum MoonShader {
   #include <metal_stdlib>
   using namespace metal;
 
-  struct Frame { float4 light; float4 dark; float4 state; float4 shape; };
+  struct Frame { float4 night, shine, light, limb, relief, halo, rim, state, shape; };
   struct Corner { float4 position [[position]]; float2 at; };
 
   vertex Corner moon_corner(uint i [[vertex_id]], constant Frame &f [[buffer(0)]]) {
@@ -85,7 +92,7 @@ enum MoonShader {
     w.y += 0.55 * (noise(p * 2.6 + float3(2.9, 7.1, 6.3)) - 0.5);
     float seas = noise(w * 1.7 + float3(3.1, 1.7, 5.2)) * 0.60 + noise(w * 4.3 + float3(8.3, 2.8, 0.4)) * 0.40;
     float grain = noise(p * 11) * 0.6 + noise(p * 23) * 0.4;
-    return 1 - 0.30 * smoothstep(0.42, 0.68, seas) - 0.13 * (grain - 0.5);
+    return clamp(0.82 * smoothstep(0.42, 0.68, seas) + 0.30 * (grain - 0.5), 0.0, 1.0);
   }
 
   fragment float4 moon_point(Corner in [[stage_in]], constant Frame &f [[buffer(0)]]) {
@@ -100,7 +107,11 @@ enum MoonShader {
     float air = exp(-away * 5.5) * smoothstep(reach, reach * 0.35, away);
     float side = 0.55 + 0.45 * clamp(q.x * sin((1 - phase) * M_PI_F) + phase, 0.0, 1.0);
     float halo = air * side * (0.05 + 0.40 * glow) * (0.25 + 0.75 * phase);
-    float4 out = float4(f.light.rgb, 1) * halo * f.light.a;
+    float4 out = float4(f.halo.rgb, 1) * halo * f.halo.a;
+
+    // The rim says that it waits or that something broke; the light stays as it is.
+    float band = 1 - smoothstep(edge * 0.8 + 0.035, edge * 1.6 + 0.045, abs(r - 1.13));
+    out = mix(out, float4(f.rim.rgb, 1), band * f.rim.a);
 
     float cover = 1 - smoothstep(1 - edge, 1 + edge * 0.2, r);
     if (cover <= 0) return out;
@@ -109,7 +120,7 @@ enum MoonShader {
     float4 ball;
     if (f.shape.x < 0.5) {
       float turn = (1 - phase) * M_PI_F + f.shape.w;
-      float tilt = 0.32 + 0.05 * sin(time * 0.23);
+      float tilt = 0.349 + 0.05 * sin(time * 0.23);
       float3 sun = float3(sin(turn) * cos(tilt), sin(turn) * sin(tilt), cos(turn));
       float facing = dot(p, sun);
       float soft = 0.10 + 0.10 * detail;
@@ -117,17 +128,19 @@ enum MoonShader {
       // The ground turns by a few degrees and back: it is a ball, not a disc.
       float sway = 0.10 * sin(time * 0.31);
       float3 g = float3(p.x * cos(sway) + p.z * sin(sway), p.y, p.z * cos(sway) - p.x * sin(sway));
-      float earth = 1 + (ground(g) - 1) * detail;
-      float day = earth * (0.86 + 0.14 * z) * (1 + 0.10 * glow);
-      float night = (0.82 + 0.18 * earth) * (0.72 + 0.28 * (1 - z)) * (1 + 0.5 * glow);
-      ball = float4(f.dark.rgb * night * (1 - lit) + f.light.rgb * min(day, 1.0) * lit, 1);
+      float sea = ground(g) * detail;
+      float edgeward = pow(1 - z, 1.6);
+      float3 day = mix(mix(f.light.rgb, f.relief.rgb, sea), f.limb.rgb, edgeward * 0.8);
+      day = mix(day, f.light.rgb, 0.35 * glow);
+      float3 dim = mix(f.night.rgb, f.shine.rgb, clamp(0.25 + 0.75 * edgeward - 0.2 * sea + 0.5 * glow, 0.0, 1.0));
+      ball = float4(mix(dim, day, lit), 1);
     } else {
       float3 w = p * 1.3 + float3(0.10, 0.17, 0.07) * time;
       float cloud = noise(w + 1.6 * noise(w * 1.4 + 4.0));
-      float band = smoothstep(0.25, 0.75, cloud);
-      float rim = pow(1 - z, 2.2);
-      float body = mix(0.22 + 0.25 * phase, 0.95, band * (0.55 + 0.45 * glow));
-      ball = float4(mix(f.dark.rgb, f.light.rgb, clamp(body * (0.55 + 0.45 * z) + rim * 0.5, 0.0, 1.0)), 1);
+      float veil = smoothstep(0.25, 0.75, cloud);
+      float limb = pow(1 - z, 2.2);
+      float body = mix(0.22 + 0.25 * phase, 0.95, veil * (0.55 + 0.45 * glow));
+      ball = float4(mix(f.night.rgb, f.light.rgb, clamp(body * (0.55 + 0.45 * z) + limb * 0.5, 0.0, 1.0)), 1);
     }
     return mix(out, ball, cover);
   }

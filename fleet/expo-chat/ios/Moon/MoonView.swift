@@ -6,25 +6,12 @@ import UIKit
 enum MoonImage {
   private static let cache = NSCache<NSString, UIImage>()
 
-  static func look(_ style: Style, detail: Double) -> MoonLook {
-    let (light, dark) = colours(style)
-    return MoonLook(light: light.doubles, dark: dark.doubles, detail: detail)
-  }
-
-  /// On a dark ground the lit side is moonlight and the rest a trace of it. On
-  /// a light ground the moon is drawn in ink: the lit side is the accent.
-  static func colours(_ style: Style) -> (light: UIColor, dark: UIColor) {
-    let p = style.palette
-    return style.isDark
-      ? (p.accent.mixed(with: .white, 0.35), p.background.mixed(with: p.accent, 0.20))
-      : (p.accent.mixed(with: .white, 0.12), p.background.mixed(with: p.accent, 0.22))
-  }
-
   static func make(diameter: CGFloat, progress: Double, style: Style) -> UIImage {
     let scale = UIScreen.main.scale
     let side = max(Int((diameter * scale).rounded()), 4)
     let step = (min(max(progress, 0), 1) * 50).rounded() / 50
-    let look = look(style, detail: diameter < 20 ? 0.3 : diameter < 48 ? 0.7 : 1)
+    var look = style.moon
+    look.detail = diameter < 20 ? 0.35 : diameter < 48 ? 0.7 : 1
     let key = "\(side)|\(step)|\(look)" as NSString
     if let image = cache.object(forKey: key) { return image }
     let bytes = MoonMath.pixels(size: side, phase: step, look: look)
@@ -41,20 +28,22 @@ enum MoonImage {
   }
 }
 
-extension UIColor {
-  fileprivate var doubles: (Double, Double, Double) {
-    var r = CGFloat(0), g = r, b = r, a = r
-    getRed(&r, green: &g, blue: &b, alpha: &a)
-    return (Double(r), Double(g), Double(b))
-  }
-}
-
 struct Presence: Equatable {
   enum State: String { case idle, thinking, writing, asking, away }
   enum Figure: String { case moon, orb }
   var state = State.idle
   var figure = Figure.moon
   var progress = 1.0
+  var label: String?
+
+  init() {}
+
+  init(_ j: JSON) {
+    state = State(rawValue: Reader.string(j["state"])) ?? .idle
+    figure = Figure(rawValue: Reader.string(j["figure"])) ?? .moon
+    progress = min(max(Reader.number(j["progress"]) ?? 1, 0), 1)
+    label = j["label"] as? String
+  }
 }
 
 /// The one living thing in the chat.
@@ -63,7 +52,7 @@ struct Presence: Equatable {
 /// - thinking: the light goes round the ball, so the shadow sweeps over it;
 /// - writing: each word that comes out makes it a little brighter;
 /// - done: one soft pulse;
-/// - asking: it breathes; away: a new moon.
+/// - asking: it stands still, with an amber rim; away: a new moon.
 ///
 /// With Reduce Motion it stands still and only its phase and light change.
 @MainActor
@@ -86,6 +75,7 @@ final class MoonView: UIView {
   private var sweep = 0.0
   private var sweeping = 0.0
   private var pulse: Double?
+  private var rim = 0.0
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -140,7 +130,7 @@ final class MoonView: UIView {
     self.style = style
     presence = new
     if first { phase = goal }
-    if old.state == .writing, new.state == .idle { beat() }
+    if old.state == .writing || old.state == .thinking, new.state == .idle { beat() }
     drawStill()
     wake()
   }
@@ -155,7 +145,7 @@ final class MoonView: UIView {
   func beat() { pulse = 0; wake() }
 
   private var goal: Double {
-    presence.state == .away ? 0.04 : 0.12 + 0.88 * min(max(presence.progress, 0), 1)
+    presence.state == .away ? 0 : presence.progress
   }
 
   private func drawStill() {
@@ -196,7 +186,7 @@ final class MoonView: UIView {
     phase += (goal - phase) * (1 - exp(-dt * 3))
     target *= exp(-dt * 2.2)
     var wanted = target
-    if presence.state == .asking, !calm { wanted = 0.30 + 0.22 * sin(time * 2.1) }
+    rim += ((presence.state == .asking ? 1 : 0) - rim) * (1 - exp(-dt * 6))
     if presence.state == .thinking { wanted = max(wanted, 0.22) }
     if let p = pulse {
       let next = p + dt / 1.1
@@ -208,19 +198,19 @@ final class MoonView: UIView {
     // The sweep gathers speed and, when the thinking ends, runs out to a whole
     // turn: the shadow never jumps back.
     let turning = presence.state == .thinking && !calm
-    sweeping += ((turning ? 1 : 0) - sweeping) * (1 - exp(-dt * 2.5))
     let round = 2 * Double.pi
+    sweeping += ((turning ? 1 : 0) - sweeping) * (1 - exp(-dt * 2.5))
     if turning {
-      sweep += dt * 2.3 * sweeping
+      sweep += dt * round / 3 * sweeping
       if sweep > round { sweep -= round }
     } else if sweep > 0 {
       let left = round - sweep
-      sweep += max(dt * 2.3 * sweeping, left * (1 - exp(-dt * 3.2)))
+      sweep += max(dt * round / 3 * sweeping, left * (1 - exp(-dt * 3.2)))
       if left < 0.004 { sweep = 0 }
     }
     setPace()
     render()
-    if calm, abs(goal - phase) < 0.002, glow < 0.004, pulse == nil, target < 0.004, presence.state != .thinking { pause() }
+    if calm, abs(goal - phase) < 0.002, glow < 0.004, abs(rim - (presence.state == .asking ? 1 : 0)) < 0.01, pulse == nil, target < 0.004, presence.state != .thinking { pause() }
   }
 
   private func render() {
@@ -233,12 +223,14 @@ final class MoonView: UIView {
     pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
     pass.colorAttachments[0].storeAction = .store
     guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-    let (light, dark) = MoonImage.colours(style)
-    let l = light.doubles, d = dark.doubles
+    let look = style.moon
+    func four(_ t: MoonLook.Tint, _ last: Double = 1) -> SIMD4<Float> {
+      SIMD4(Float(t.r), Float(t.g), Float(t.b), Float(last))
+    }
     let radius = Double(diameter / 2 * metal.contentsScale)
     var frame = MoonFrame(
-      light: SIMD4(Float(l.0), Float(l.1), Float(l.2), style.isDark ? 1 : 0.7),
-      dark: SIMD4(Float(d.0), Float(d.1), Float(d.2), 1),
+      night: four(look.night), shine: four(look.shine), light: four(look.light), limb: four(look.limb),
+      relief: four(look.relief), halo: four(style.halo, style.isDark ? 1 : 0.7), rim: four(style.palette.waiting.tint, rim),
       state: SIMD4(Float(phase), Float(time), Float(glow), diameter < 48 ? 0.75 : 1),
       shape: SIMD4(presence.figure == .orb ? 1 : 0, Float(MoonView.room), Float(1 / max(radius, 1)), Float(sweep)))
     encoder.setRenderPipelineState(pipeline)

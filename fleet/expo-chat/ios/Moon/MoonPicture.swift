@@ -6,10 +6,15 @@ import Foundation
 /// The ball is lit by a far light that goes round it: `phase` 0 is a new moon,
 /// 0.5 a half and 1 a full one. The dark side keeps a trace of earthshine, so
 /// that a new moon is still a thing and not a hole.
-struct MoonLook {
-  /// The lit ground and the dark side, linear 0...1.
-  var light: (Double, Double, Double) = (0.90, 0.93, 1.0)
-  var dark: (Double, Double, Double) = (0.16, 0.19, 0.27)
+struct MoonLook: Hashable {
+  struct Tint: Hashable { var r: Double, g: Double, b: Double }
+  /// The dark side, and the earthshine on it.
+  var night = Tint(r: 0.12, g: 0.15, b: 0.22)
+  var shine = Tint(r: 0.20, g: 0.24, b: 0.33)
+  /// The lit side: the high ground, the ground near the edge, the seas.
+  var light = Tint(r: 0.93, g: 0.95, b: 1.0)
+  var limb = Tint(r: 0.72, g: 0.78, b: 0.92)
+  var relief = Tint(r: 0.60, g: 0.66, b: 0.80)
   /// 0 for a small sign that must read at 12 points, 1 for the big one.
   var detail = 1.0
 }
@@ -42,7 +47,7 @@ enum MoonMath {
     return mix(mix(a, b, uy), mix(c, d, uy), uz)
   }
 
-  /// How bright the ground is at a point of the ball: seas and highlands.
+  /// How much of a point is sea (0...1), with a little grain.
   static func ground(_ x: Double, _ y: Double, _ z: Double) -> Double {
     // Pushed about by a second noise, so that the shores are ragged.
     let wx = x + 0.55 * (noise(x * 2.6 + 9.2, y * 2.6 + 1.3, z * 2.6 + 4.7) - 0.5)
@@ -50,7 +55,7 @@ enum MoonMath {
     let seas = noise(wx * 1.7 + 3.1, wy * 1.7 + 1.7, z * 1.7 + 5.2) * 0.60
       + noise(wx * 4.3 + 8.3, wy * 4.3 + 2.8, z * 4.3 + 0.4) * 0.40
     let grain = noise(x * 11, y * 11, z * 11) * 0.6 + noise(x * 23, y * 23, z * 23) * 0.4
-    return 1 - 0.30 * smooth(0.42, 0.68, seas) - 0.13 * (grain - 0.5)
+    return min(max(0.82 * smooth(0.42, 0.68, seas) + 0.30 * (grain - 0.5), 0), 1)
   }
 
   /// Colour (premultiplied) at (x, y), in units of the radius, y upwards.
@@ -65,17 +70,20 @@ enum MoonMath {
     // The light goes from behind (new) over the right side to the front (full),
     // tilted a little, as one sees it from the middle latitudes.
     let turn = (1 - min(max(phase, 0), 1)) * Double.pi
-    let tilt = 0.32
+    let tilt = 20 * Double.pi / 180
     let lx = sin(turn) * cos(tilt), ly = sin(turn) * sin(tilt), lz = cos(turn)
     let facing = x * lx + y * ly + z * lz
     let soft = 0.10 + 0.10 * look.detail
     let lit = smooth(-soft * 0.35, soft * 1.9, facing) * (0.80 + 0.20 * max(facing, 0))
-    let ground = 1 + (MoonMath.ground(x, y, z) - 1) * look.detail
-    let limb = 0.86 + 0.14 * z
-    let day = ground * limb
-    let night = (0.82 + 0.18 * ground) * (0.72 + 0.28 * (1 - z))
-    func mix(_ d: Double, _ l: Double) -> Double { (d * night * (1 - lit) + l * day * lit) * cover }
-    return (mix(look.dark.0, look.light.0), mix(look.dark.1, look.light.1), mix(look.dark.2, look.light.2), cover)
+    let sea = MoonMath.ground(x, y, z) * look.detail
+    let edgeward = pow(1 - z, 1.6)
+    func mix(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
+    func channel(_ c: KeyPath<MoonLook.Tint, Double>) -> Double {
+      let day = mix(mix(look.light[keyPath: c], look.relief[keyPath: c], sea), look.limb[keyPath: c], edgeward * 0.8)
+      let night = mix(look.night[keyPath: c], look.shine[keyPath: c], 0.25 + 0.75 * edgeward - 0.2 * sea)
+      return mix(night, day, lit) * cover
+    }
+    return (channel(\.r), channel(\.g), channel(\.b), cover)
   }
 
   /// A square picture, RGBA with premultiplied alpha.

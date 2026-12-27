@@ -5,10 +5,13 @@ import Foundation
 
 typealias JSON = [String: Any]
 
+enum Tone: String { case plain, waiting, broken }
+
 struct Span: Equatable {
   struct Chip: Equatable {
     var title: String
     var progress: Double
+    var tone = Tone.plain
   }
 
   var text: String
@@ -23,8 +26,8 @@ struct Span: Equatable {
 struct ListItem: Equatable {
   var spans: [Span]
   var depth: Int
-  /// The number or bullet this line starts with; nil means a bullet.
-  var number: Int?
+  /// The number or sign to draw, counted by the parser.
+  var marker: String
   var checked: Bool?
 }
 
@@ -45,6 +48,14 @@ struct WorkStep: Equatable {
   var state: State
 }
 
+struct Answer: Equatable {
+  var choices: [String]
+  var text: String?
+
+  var words: [String] { choices + (text.map { $0.isEmpty ? [] : [$0] } ?? []) }
+  var json: JSON { text.map { ["choices": choices, "text": $0] } ?? ["choices": choices] }
+}
+
 struct Question: Equatable {
   struct Option: Equatable {
     var label: String
@@ -61,6 +72,8 @@ struct Question: Equatable {
 struct CardPart: Equatable {
   enum Kind: String { case text, before, after, facts, link }
   var kind: Kind
+  /// The label of a before or after, the title of a link.
+  var label: String?
   var text: String
   var facts: [[String]]
   var url: String?
@@ -75,14 +88,15 @@ struct CardAction: Equatable {
 struct Item: Equatable {
   enum SendState: String { case sending, waiting, sent, failed }
   enum CardState: String { case busy, done, failed }
+  enum QuestionState: String { case busy, closed }
 
   enum Content: Equatable {
     case mine(text: String, author: String?, state: SendState)
-    case answer(blocks: [Block], done: Bool)
+    case answer(blocks: [Block], done: Bool, plain: String)
     case work(steps: [WorkStep], since: Double, seconds: Double?)
-    case question([Question], answered: [[String]]?)
-    case card(change: Bool, title: String, parts: [CardPart], actions: [CardAction], state: CardState?, note: String?)
-    case notice(text: String, action: CardAction?)
+    case question([Question], answered: [Answer]?, state: QuestionState?)
+    case card(change: Bool, title: String, detail: String?, parts: [CardPart], actions: [CardAction], state: CardState?, note: String?)
+    case notice(text: String, tone: Tone, action: CardAction?)
     case day(String)
   }
 
@@ -97,11 +111,6 @@ struct Item: Equatable {
 /// its empty value, and an item of an unknown kind is left out. A chat must
 /// not go blank because one message is newer than the app.
 enum Reader {
-  static func items(_ raw: [JSON]) -> [Item] {
-    var seen = Set<String>()
-    return raw.compactMap(item).filter { seen.insert($0.id).inserted }
-  }
-
   static func item(_ j: JSON) -> Item? {
     guard let id = j["id"] as? String, let kind = j["kind"] as? String else { return nil }
     let content: Item.Content
@@ -111,7 +120,7 @@ enum Reader {
         text: string(j["text"]), author: j["author"] as? String,
         state: Item.SendState(rawValue: string(j["state"])) ?? .sent)
     case "answer":
-      content = .answer(blocks: blocks(j["blocks"]), done: bool(j["done"]))
+      content = .answer(blocks: blocks(j["blocks"]), done: bool(j["done"]), plain: string(j["plain"]))
     case "work":
       content = .work(
         steps: list(j["steps"]).map {
@@ -120,14 +129,16 @@ enum Reader {
             state: WorkStep.State(rawValue: string($0["state"])) ?? .done)
         }, since: time(j["since"]), seconds: number(j["seconds"]))
     case "question":
-      content = .question(list(j["questions"]).map(question), answered: answers(j["answered"]))
+      content = .question(list(j["questions"]).map(question), answered: answers(j["answered"]),
+        state: Item.QuestionState(rawValue: string(j["state"])))
     case "card":
       content = .card(
         change: string(j["tone"]) == "change", title: string(j["title"]),
-        parts: list(j["parts"]).compactMap(part), actions: list(j["actions"]).map(action),
+        detail: j["detail"] as? String, parts: list(j["parts"]).compactMap(part), actions: list(j["actions"]).map(action),
         state: Item.CardState(rawValue: string(j["state"])), note: j["note"] as? String)
     case "notice":
-      content = .notice(text: string(j["text"]), action: (j["action"] as? JSON).map(action))
+      content = .notice(
+        text: string(j["text"]), tone: Tone(rawValue: string(j["tone"])) ?? .plain, action: (j["action"] as? JSON).map(action))
     case "day":
       content = .day(string(j["text"]))
     default:
@@ -139,28 +150,20 @@ enum Reader {
   static func blocks(_ raw: Any?) -> [Block] { list(raw).compactMap(block) }
 
   static func block(_ j: JSON) -> Block? {
-    switch string(j["type"] ?? j["kind"]) {
+    switch string(j["type"]) {
     case "heading": return .heading(level: Int(number(j["level"]) ?? 2), spans: spans(j["spans"]))
     case "text": return .text(spans(j["spans"]))
     case "list":
-      let ordered = bool(j["ordered"])
-      var next: [Int: Int] = [0: Int(number(j["start"]) ?? 1)]
       return .list(
         list(j["items"]).map { raw in
-          let depth = min(max(Int(number(raw["depth"]) ?? 0), 0), 5)
-          let own = raw["ordered"].map(bool) ?? ordered
-          let n = next[depth] ?? 1
-          next[depth] = n + 1
-          for deeper in (depth + 1)...6 { next[deeper] = nil }
-          return ListItem(
-            spans: spans(raw["spans"]), depth: depth, number: own ? n : nil,
-            checked: raw["checked"] as? Bool)
+          ListItem(
+            spans: spans(raw["spans"]), depth: min(max(Int(number(raw["depth"]) ?? 0), 0), 5),
+            marker: raw["marker"] as? String ?? "•", checked: raw["checked"] as? Bool)
         })
     case "code":
-      return .code(language: (j["lang"] ?? j["language"]) as? String, text: string(j["text"]))
+      return .code(language: j["lang"] as? String, text: string(j["text"]))
     case "quote":
-      if let inner = j["blocks"] { return .quote(blocks(inner)) }
-      return .quote([.text(spans(j["spans"]))])
+      return .quote(blocks(j["blocks"]))
     case "table":
       let head: [[Span]] = cells(j["head"])
       let rows: [[[Span]]] = (j["rows"] as? [Any] ?? []).map { cells($0) }
@@ -182,10 +185,10 @@ enum Reader {
       span.italic = bool(j["italic"])
       span.code = bool(j["code"])
       span.strike = bool(j["strike"])
-      span.href = (j["href"] ?? j["link"]) as? String
+      span.href = j["href"] as? String
       if let chip = j["chip"] as? JSON {
-        span.chip = .init(title: string(chip["title"]), progress: number(chip["progress"]) ?? 0)
-        if span.href == nil { span.href = (chip["href"] ?? chip["url"]) as? String }
+        span.chip = .init(title: string(chip["title"]), progress: number(chip["progress"]) ?? 1,
+          tone: Tone(rawValue: string(chip["tone"])) ?? .plain)
         if span.text.isEmpty { span.text = string(chip["title"]) }
       }
       return span
@@ -201,26 +204,23 @@ enum Reader {
 
   private static func part(_ j: JSON) -> CardPart? {
     guard let kind = CardPart.Kind(rawValue: string(j["as"])) else { return nil }
-    let facts: [[String]] = (j["facts"] as? [Any] ?? []).compactMap { raw in
-      if let pair = raw as? [Any], pair.count >= 2 { return [string(pair[0]), string(pair[1])] }
-      if let pair = raw as? JSON { return [string(pair["label"]), string(pair["value"] ?? pair["text"])] }
-      return nil
-    }
+    let facts = list(j["facts"]).map { [string($0["label"]), string($0["value"])] }
+    let label = (kind == .link ? j["title"] : j["label"]) as? String
     return CardPart(
-      kind: kind, text: string(j["text"] ?? j["label"]), facts: facts,
-      url: (j["url"] ?? j["href"]) as? String)
+      kind: kind, label: label, text: string(kind == .link ? j["detail"] : j["text"]), facts: facts,
+      url: j["href"] as? String)
   }
 
   static func action(_ j: JSON) -> CardAction {
     CardAction(id: string(j["id"]), label: string(j["label"]), main: bool(j["main"]))
   }
 
-  /// One list of chosen words per question, in the order of the questions.
-  private static func answers(_ raw: Any?) -> [[String]]? {
-    if let one = raw as? String { return [[one]] }
-    guard let all = raw as? [Any], !(raw is NSNull) else { return nil }
-    return all.map { ($0 as? [Any])?.map(string) ?? [string($0)] }
+  private static func answers(_ raw: Any?) -> [Answer]? {
+    guard raw is [Any] else { return nil }
+    return list(raw).map { Answer(choices: ($0["choices"] as? [Any] ?? []).map(string), text: $0["text"] as? String) }
   }
+
+  static func parse(_ text: String) -> Any? { try? JSONSerialization.jsonObject(with: Data(text.utf8)) }
 
   private static func list(_ raw: Any?) -> [JSON] { (raw as? [Any] ?? []).compactMap { $0 as? JSON } }
   static func string(_ raw: Any?) -> String { raw as? String ?? "" }
@@ -229,16 +229,8 @@ enum Reader {
     let value = (raw as? NSNumber)?.doubleValue ?? raw as? Double ?? (raw as? Int).map(Double.init)
     return value.flatMap { $0.isFinite ? $0 : nil }
   }
-  /// Milliseconds since 1970, or an ISO date.
-  static func time(_ raw: Any?) -> Double {
-    if let n = number(raw) { return n }
-    guard let s = raw as? String else { return 0 }
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let d = f.date(from: s) { return d.timeIntervalSince1970 * 1000 }
-    f.formatOptions = [.withInternetDateTime]
-    return (f.date(from: s)?.timeIntervalSince1970 ?? 0) * 1000
-  }
+  /// Milliseconds since 1970.
+  static func time(_ raw: Any?) -> Double { number(raw) ?? 0 }
 }
 
 // MARK: - Clean text, for copying and for VoiceOver
@@ -253,7 +245,7 @@ extension Block {
     case .heading(_, let spans), .text(let spans): return spans.plain
     case .list(let items):
       return items.map { item in
-        let mark = item.checked.map { $0 ? "☑ " : "☐ " } ?? item.number.map { "\($0). " } ?? "• "
+        let mark = item.checked.map { $0 ? "☑ " : "☐ " } ?? item.marker + " "
         return String(repeating: "  ", count: item.depth) + mark + item.spans.plain
       }.joined(separator: "\n")
     case .code(_, let text): return text

@@ -5,67 +5,69 @@ import UIKit
 @MainActor
 final class Style {
   struct Palette {
-    var background: UIColor
-    var surface: UIColor
-    var raised: UIColor
-    var text: UIColor
-    var muted: UIColor
-    var accent: UIColor
-    var onAccent: UIColor
-    var waiting: UIColor
-    var broken: UIColor
-    var done: UIColor
+    var background, surface, raised, glass, text, muted, line, accent, onAccent: UIColor
+    var mine, onMine, waiting, broken, done, added, onAdded: UIColor
   }
 
-  enum Role {
-    case body, bodyStrong, small, smallStrong, code, title1, title2, title3, display
-
-    /// Size and line height at the normal text size.
-    var metrics: (size: CGFloat, line: CGFloat) {
-      switch self {
-      case .body, .bodyStrong: return (16, 24)
-      case .small, .smallStrong: return (13, 18)
-      case .code: return (13.5, 20)
-      case .title1: return (24, 30)
-      case .title2: return (20, 26)
-      case .title3: return (17, 24)
-      case .display: return (34, 39)
-      }
-    }
-  }
+  enum Role { case body, bodyStrong, medium, small, smallStrong, code, title1, title2, title3, display }
 
   let palette: Palette
+  let moon: MoonLook
+  let halo: MoonLook.Tint
   let isDark: Bool
-  let radius: CGFloat
+  let radius: (bubble: CGFloat, card: CGFloat, field: CGFloat, code: CGFloat)
+  let gutter: CGFloat
+  let itemGap: CGFloat
+  let blockGap: CGFloat
   /// How much larger than normal text is, from 0.8 to 2.
   let scale: CGFloat
   let reduceMotion = UIAccessibility.isReduceMotionEnabled
   let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
-  private let families: (text: String?, display: String?, mono: String?)
+  private let sizes: (display: CGFloat, title: CGFloat, heading: CGFloat, body: CGFloat, fact: CGFloat, mono: CGFloat)
+  private let leading: (tight: CGFloat, body: CGFloat)
+  private let faces: [String: String]
   private var fonts: [String: UIFont] = [:]
 
   init(theme: JSON, traits: UITraitCollection) {
     isDark = traits.userInterfaceStyle == .dark
-    let given = theme[isDark ? "dark" : "light"] as? JSON ?? [:]
-    func colour(_ name: String, _ standard: UInt32) -> UIColor {
-      UIColor(css: given[name] as? String) ?? UIColor(hex: standard)
+    let dark = isDark
+    let given = theme[dark ? "dark" : "light"] as? JSON ?? [:]
+    func colour(_ name: String, _ forLight: UInt32, _ forDark: UInt32) -> UIColor {
+      UIColor(css: given[name] as? String) ?? UIColor(hex: dark ? forDark : forLight)
     }
-    if isDark {
-      palette = Palette(
-        background: colour("background", 0x0B0F1A), surface: colour("surface", 0x141A28),
-        raised: colour("raised", 0x1E2638), text: colour("text", 0xE9EDF6), muted: colour("muted", 0x97A1B8),
-        accent: colour("accent", 0xC9D8FF), onAccent: colour("onAccent", 0x0B0F1A),
-        waiting: colour("waiting", 0xF0B95B), broken: colour("broken", 0xFF8078), done: colour("done", 0x7ED6A5))
-    } else {
-      palette = Palette(
-        background: colour("background", 0xF6F8FB), surface: colour("surface", 0xEBEFF5),
-        raised: colour("raised", 0xFFFFFF), text: colour("text", 0x121826), muted: colour("muted", 0x576178),
-        accent: colour("accent", 0x24408F), onAccent: colour("onAccent", 0xFFFFFF),
-        waiting: colour("waiting", 0x8F5A00), broken: colour("broken", 0xB3261E), done: colour("done", 0x1C6B44))
+    let background = colour("background", 0xF6F8FB, 0x0B0F1A)
+    let raised = colour("raised", 0xFFFFFF, 0x1C2334)
+    palette = Palette(
+      background: background, surface: colour("surface", 0xEBEFF5, 0x131929), raised: raised,
+      glass: UIColor(css: given["glass"] as? String) ?? raised.withAlphaComponent(0.6),
+      text: colour("text", 0x121826, 0xE9EDF6), muted: colour("muted", 0x576178, 0x97A1B8),
+      line: colour("line", 0xD8DEE8, 0x2A3348), accent: colour("accent", 0x24408F, 0xC9D8FF),
+      onAccent: colour("onAccent", 0xFFFFFF, 0x0B0F1A), mine: colour("mine", 0xDDE5F5, 0x26304A),
+      onMine: colour("onMine", 0x121826, 0xE9EDF6), waiting: colour("waiting", 0x8F5A00, 0xF0B95B),
+      broken: colour("broken", 0xB3261E, 0xFF8078), done: colour("done", 0x1C6B44, 0x7ED6A5),
+      added: colour("added", 0xE0EAFF, 0x1D2B4D), onAdded: colour("onAdded", 0x14275C, 0xDCE6FF))
+    let sky = given["moon"] as? JSON ?? [:]
+    let plain = MoonLook()
+    func tint(_ name: String, _ standard: MoonLook.Tint) -> MoonLook.Tint {
+      UIColor(css: sky[name] as? String)?.tint ?? standard
     }
-    radius = Reader.number(theme["radius"]).map { CGFloat($0) } ?? 20
-    let names = theme["font"] as? JSON ?? [:]
-    families = (names["text"] as? String, names["display"] as? String, names["mono"] as? String)
+    moon = MoonLook(
+      night: tint("night", plain.night), shine: tint("shine", plain.shine), light: tint("light", plain.light),
+      limb: tint("limb", plain.limb), relief: tint("relief", plain.relief))
+    halo = tint("halo", plain.light)
+
+    func group(_ name: String) -> (String, CGFloat) -> CGFloat {
+      let values = theme[name] as? JSON ?? [:]
+      return { key, standard in Reader.number(values[key]).map { CGFloat($0) } ?? standard }
+    }
+    let size = group("size"), lead = group("leading"), round = group("radius"), space = group("space")
+    sizes = (size("display", 34), size("title", 22), size("heading", 18), size("body", 16), size("fact", 13), size("mono", 13.5))
+    leading = (lead("tight", 1.18), lead("body", 1.5))
+    radius = (round("bubble", 20), round("card", 22), round("field", 24), round("code", 14))
+    gutter = space("gutter", 20)
+    itemGap = space("item", 20)
+    blockGap = space("block", 12)
+    faces = (theme["font"] as? JSON ?? [:]).compactMapValues { $0 as? String }
     let body = UIFontMetrics(forTextStyle: .body).scaledValue(for: 100, compatibleWith: traits)
     scale = min(max(body / 100, 0.8), 2)
   }
@@ -79,7 +81,27 @@ final class Style {
     }
   }
 
-  func line(_ role: Role) -> CGFloat { (role.metrics.line * factor(role)).rounded() }
+  private func size(_ role: Role) -> CGFloat {
+    switch role {
+    case .body, .bodyStrong, .medium, .title3: return sizes.body
+    case .small, .smallStrong: return sizes.fact
+    case .code: return sizes.mono
+    case .title1: return sizes.title
+    case .title2: return sizes.heading
+    case .display: return sizes.display
+    }
+  }
+
+  func line(_ role: Role) -> CGFloat {
+    let factor: CGFloat
+    switch role {
+    case .display: factor = leading.tight
+    case .title1: factor = (leading.tight + leading.body) / 2 - 0.06
+    case .title2, .small, .smallStrong: factor = (leading.tight + leading.body) / 2 + 0.03
+    default: factor = leading.body
+    }
+    return (size(role) * factor * self.factor(role)).rounded()
+  }
 
   /// A length that belongs to text and grows with it, though not as fast.
   func space(_ points: CGFloat) -> CGFloat { (points * (1 + (scale - 1) * 0.4)).rounded() }
@@ -87,20 +109,32 @@ final class Style {
   func font(_ role: Role, bold: Bool = false, italic: Bool = false) -> UIFont {
     let key = "\(role)\(bold)\(italic)"
     if let font = fonts[key] { return font }
-    let size = role.metrics.size * factor(role)
+    let points = size(role) * factor(role)
     let weight: UIFont.Weight
-    let family: String?
+    let face: String?
     switch role {
-    case .body, .small: (weight, family) = (bold ? .semibold : .regular, families.text)
-    case .bodyStrong, .smallStrong: (weight, family) = (.semibold, families.text)
-    case .code: (weight, family) = (bold ? .semibold : .regular, families.mono)
-    case .title1, .title2, .title3, .display: (weight, family) = (.semibold, families.display ?? families.text)
+    case .body, .small:
+      weight = bold ? .semibold : .regular
+      face = bold ? faces["semibold"] : italic ? faces["italic"] : faces["regular"]
+    case .medium: (weight, face) = (.medium, faces["medium"])
+    case .bodyStrong, .smallStrong, .title3: (weight, face) = (.semibold, faces["semibold"])
+    case .title1, .title2, .display: (weight, face) = (.semibold, faces["display"] ?? faces["semibold"])
+    case .code: (weight, face) = (bold ? .semibold : .regular, faces["mono"])
     }
-    var font = role == .code
-      ? UIFont.monospacedSystemFont(ofSize: size, weight: weight) : UIFont.systemFont(ofSize: size, weight: weight)
-    if let family, let own = Style.find(family, size: size, weight: weight) { font = own }
-    if italic, let slanted = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
-      font = UIFont(descriptor: slanted, size: size)
+    var font: UIFont
+    if let face, let own = UIFont(name: face, size: points) {
+      font = own
+    } else {
+      font = role == .code ? .monospacedSystemFont(ofSize: points, weight: weight) : .systemFont(ofSize: points, weight: weight)
+    }
+    let traits = font.fontDescriptor.symbolicTraits
+    if italic, !traits.contains(.traitItalic) {
+      if let slanted = font.fontDescriptor.withSymbolicTraits(traits.union(.traitItalic)) {
+        font = UIFont(descriptor: slanted, size: points)
+      } else {
+        let lean = UIFontDescriptor(name: font.fontName, matrix: CGAffineTransform(a: 1, b: 0, c: 0.2, d: 1, tx: 0, ty: 0))
+        font = UIFont(descriptor: lean, size: points)
+      }
     }
     fonts[key] = font
     return font
@@ -116,25 +150,6 @@ final class Style {
       ]]
     ])
     return UIFont(descriptor: descriptor, size: base.pointSize)
-  }
-
-  /// A family name with the right weight, or the exact name of one face. In
-  /// the second case "Inter-Regular" also leads to "Inter-SemiBold".
-  private static func find(_ name: String, size: CGFloat, weight: UIFont.Weight) -> UIFont? {
-    let strong = weight.rawValue >= UIFont.Weight.semibold.rawValue
-    let stem = name.split(separator: "-").first.map(String.init) ?? name
-    if strong {
-      for suffix in ["SemiBold", "Semibold", "DemiBold", "Bold", "Medium"] {
-        if let font = UIFont(name: "\(stem)-\(suffix)", size: size) { return font }
-      }
-    }
-    if UIFont.familyNames.contains(name) {
-      let descriptor = UIFontDescriptor(fontAttributes: [
-        .family: name, .traits: [UIFontDescriptor.TraitKey.weight: weight],
-      ])
-      return UIFont(descriptor: descriptor, size: size)
-    }
-    return UIFont(name: name, size: size)
   }
 
   // MARK: Attributes
@@ -163,6 +178,12 @@ final class Style {
 }
 
 extension UIColor {
+  var tint: MoonLook.Tint {
+    var r = CGFloat(0), g = r, b = r, a = r
+    getRed(&r, green: &g, blue: &b, alpha: &a)
+    return .init(r: Double(r), g: Double(g), b: Double(b))
+  }
+
   convenience init(hex: UInt32) {
     self.init(
       red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,

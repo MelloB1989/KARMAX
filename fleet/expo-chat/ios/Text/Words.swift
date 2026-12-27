@@ -22,7 +22,7 @@ enum Typeset {
       if span.code {
         let size = style.font(role).pointSize * 0.9
         attributes[.font] = style.font(.code, bold: span.bold).withSize(size)
-        attributes[.inlineCode] = style.palette.surface.mixed(with: style.palette.text, 0.06)
+        attributes[.inlineCode] = style.palette.surface
       }
       if span.strike {
         attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
@@ -55,10 +55,10 @@ enum Typeset {
     let out = NSMutableAttributedString()
     let body = style.font(.body)
     let step = (22 * style.factor(.body)).rounded()
-    let widest = items.compactMap(\.number).max() ?? 0
-    let numberWidth = ceil(("\(widest)." as NSString).size(withAttributes: [.font: style.digits(.body)]).width)
+    let digits: [NSAttributedString.Key: Any] = [.font: style.digits(.body)]
+    let widest = ceil(items.map { ($0.marker as NSString).size(withAttributes: digits).width }.max() ?? 0)
     for (index, item) in items.enumerated() {
-      let hang = item.number == nil ? step : max(step, numberWidth + 9)
+      let hang = max(step, widest + 9)
       let left = CGFloat(item.depth) * step
       let paragraph = NSMutableParagraphStyle()
       paragraph.lineBreakStrategy = []
@@ -80,9 +80,8 @@ enum Typeset {
         line.append(NSAttributedString(string: "\t"))
         line.addAttributes(mark, range: NSRange(location: 0, length: line.length))
       } else {
-        if item.number != nil { mark[.font] = style.digits(.body) }
-        let sign = item.number.map { "\($0)." } ?? (item.depth % 2 == 0 ? "•" : "–")
-        line.append(NSAttributedString(string: sign + "\t", attributes: mark))
+        mark[.font] = style.digits(.body)
+        line.append(NSAttributedString(string: item.marker + "\t", attributes: mark))
       }
       line.append(spans(item.spans, role: .body, colour: colour, style: style, width: width - left - hang))
       if index < items.count - 1 {
@@ -107,7 +106,7 @@ final class ChipAttachment: NSTextAttachment {
 
   init(chip: Span.Chip, style: Style, maxWidth: CGFloat) {
     let font = style.font(.body)
-    key = "\(chip.title)|\(chip.progress)|\(style.isDark)|\(font.pointSize)|\(Int(maxWidth))"
+    key = "\(chip.title)|\(chip.progress)|\(chip.tone)|\(style.isDark)|\(font.pointSize)|\(Int(maxWidth))"
     super.init(data: nil, ofType: nil)
     let picture = ChipAttachment.draw(chip, style: style, maxWidth: maxWidth)
     image = picture
@@ -137,6 +136,12 @@ final class ChipAttachment: NSTextAttachment {
       UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: height / 2).fill()
       MoonImage.make(diameter: moon, progress: chip.progress, style: style)
         .draw(in: CGRect(x: side - 1, y: (height - moon) / 2, width: moon, height: moon))
+      if chip.tone != .plain {
+        let rim = UIBezierPath(ovalIn: CGRect(x: side - 1, y: (height - moon) / 2, width: moon, height: moon).insetBy(dx: -1.5, dy: -1.5))
+        rim.lineWidth = 1.2
+        (chip.tone == .waiting ? style.palette.waiting : style.palette.broken).setStroke()
+        rim.stroke()
+      }
       let paragraph = NSMutableParagraphStyle()
       paragraph.lineBreakMode = .byTruncatingTail
       var drawn = attributes
