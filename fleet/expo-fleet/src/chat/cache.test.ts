@@ -48,7 +48,7 @@ before(async () => {
 after(() => fleet.close());
 
 /** Opens a chat and counts what comes over the wire. */
-function open(session: string, cache?: ChatCache, watch = false) {
+function open(session: string, cache?: ChatCache, watch = false, settled?: Promise<unknown>) {
   const wire = { bytes: 0, paths: [] as string[] };
   const looks = new Set<() => void>();
   const texts = new Map<string, string>();
@@ -71,6 +71,7 @@ function open(session: string, cache?: ChatCache, watch = false) {
     watch,
     ids: session === 'agent',
     cache,
+    settled,
     ask: (path, { method = 'GET', body, signal } = {}) =>
       get(path, { method, signal, ...(body ? { body: JSON.stringify(body) } : {}) }),
     open: (path, options) => get(path, options as RequestInit) as never,
@@ -116,11 +117,12 @@ for (const kind of ['', '-today']) {
     assert.equal(one.first.entries.length, 0);
 
     const two = open(id, cache);
-    assert.deepEqual(texts(two.first as ChatState), last(id, Math.min(200, was.entries.length)));
+    assert.deepEqual(texts(two.first as ChatState), last(id, two.first.entries.length));
+    assert.ok(two.first.entries.length >= Math.min(30, was.entries.length));
     assert.equal(two.first.loaded, true);
     const now = await two.until('live', live);
     await pause(100);
-    assert.deepEqual(two.wire.paths.map((p) => p.split('?')[0]).sort(), ['', '/stream']);
+    assert.deepEqual(two.wire.paths.map((p) => p.split('?')[0]).sort(), ['', '/messages', '/stream']);
     assert.ok(two.wire.bytes < 2000, `${two.wire.bytes} bytes, ${one.wire.bytes} the first time`);
     assert.deepEqual(texts(now), texts(two.first as ChatState));
 
@@ -143,7 +145,7 @@ for (const kind of ['', '-today']) {
     const two = open(id, cache);
     await two.until('live', live);
     assert.equal(two.line.state.older, true);
-    for (let n = 0; two.line.state.older && n < 9; n++) await two.line.older();
+    for (let n = 0; two.line.state.older && n < 60; n++) await two.line.older();
     assert.deepEqual(texts(two.line.state), serverHas(id));
     assert.equal(two.line.state.older, false);
     assert.equal(new Set(two.line.state.entries.map(({ id: one }) => one)).size, serverHas(id).length);
@@ -179,7 +181,7 @@ for (const kind of ['', '-today']) {
     const two = open(id, cache);
     const end = await two.until('its end', (s) => s.entries.at(-1)?.text.startsWith('3399:') === true && live(s));
     assert.deepEqual(texts(end), last(id, end.entries.length));
-    for (let n = 0; two.line.state.older && n < 12; n++) await two.line.older();
+    for (let n = 0; two.line.state.older && n < 60; n++) await two.line.older();
     assert.deepEqual(texts(two.line.state), serverHas(id));
     two.line.stop();
   });
@@ -188,7 +190,7 @@ for (const kind of ['', '-today']) {
 test('it opens with the end only, where the server knows how', async () => {
   const one = open('two');
   const state = await one.until('open', live);
-  assert.equal(state.entries.length, 100);
+  assert.equal(state.entries.length, 40);
   assert.equal(state.older, true);
   one.line.stop();
 });
@@ -221,7 +223,7 @@ test('a chat with an agent, whose answers have two names, is kept without a doub
   one.line.stop();
   const two = open('agent', cache);
   await two.until('live', live);
-  for (let n = 0; two.line.state.older && n < 9; n++) await two.line.older();
+  for (let n = 0; two.line.state.older && n < 60; n++) await two.line.older();
   const spoken = (s: ChatState) => s.entries.filter(({ role }) => role !== 'tool').map(({ text }) => text);
   const server = fleet.sessions.get('agent').messages.filter(({ role }: FleetMessage) => role !== 'tool');
   assert.deepEqual(spoken(two.line.state), server.map(({ text }: FleetMessage) => text));
@@ -240,6 +242,39 @@ test('a server without a stream goes on from the cursor too', async () => {
   assert.deepEqual(texts(state), last('poll', state.entries.length));
   assert.ok(two.wire.bytes < 3000, String(two.wire.bytes));
   two.line.stop();
+});
+
+test('what is older comes to the device by itself, and is not in the list', async () => {
+  const { cache } = device();
+  const one = open('two', cache);
+  await one.until('open', live);
+  one.line.hold();
+  const { length } = one.line.state.entries;
+  const place = cache.place('two');
+  for (let n = 0; n < 200 && place.stock()?.older !== false; n++) await pause(50);
+  assert.equal(place.stock()?.older, false);
+  assert.equal(one.line.state.entries.length, length);
+  one.line.stop();
+  assert.deepEqual(all(cache, 'two').length, serverHas('two').length);
+  // Scrolling up then asks nobody.
+  const two = open('two', cache);
+  await two.until('live', live);
+  const { length: asked } = two.wire.paths;
+  for (let n = 0; two.line.state.older && n < 20; n++) await two.line.older();
+  assert.deepEqual(texts(two.line.state), serverHas('two'));
+  assert.equal(two.wire.paths.length, asked);
+  two.line.stop();
+});
+
+test('while the screen moves in nothing that is fetched is shown', async () => {
+  let settle = () => {};
+  const settled = new Promise<void>((done) => (settle = done));
+  const one = open('two', undefined, false, settled);
+  await pause(300);
+  assert.equal(one.line.state.entries.length, 0);
+  settle();
+  await one.until('open', live);
+  one.line.stop();
 });
 
 test('nothing half written, nothing unconfirmed and no question is on the device', async () => {
@@ -347,35 +382,86 @@ test('another login, another address or a sign-out empties it; a line that still
   assert.equal(back.place('a').read(), undefined, 'nor does it come back');
 });
 
-test('200 messages, 256 KB and 40 sessions, the oldest out first', () => {
+/** All of a place, the oldest first. */
+const all = (cache: ChatCache, id: string) => {
+  const place = cache.place(id);
+  const end = place.read()?.entries ?? [];
+  const stock = place.stock();
+  const pages = stock ? Array.from({ length: stock.to - stock.from }, (_, n) => place.page(stock.from + n) ?? []) : [];
+  return [...pages.flat(), ...end].map(({ id: one }) => one);
+};
+const names = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, n) => `m${from + n}`);
+const writeAll = (cache: ChatCache, id: string, what: Kept) => {
+  for (let n = 0; cache.place(id).write(what); n++) assert.ok(n < 500);
+};
+
+test('a session is an end and pages, each of them small, and nothing of it is lost or doubled', () => {
   const { cache, map, store } = device();
-  cache.place('a').write(kept(500));
-  const a = cache.place('a').read();
-  assert.deepEqual([a?.entries.length, a?.entries[0]?.id, a?.older], [200, 'm301', 't.300']);
-  cache.place('b').write(kept(100, 'ü🌙'.repeat(1500)));
-  const size = Buffer.byteLength([...map].find(([key]) => key.endsWith('.b'))?.[1] ?? '');
-  assert.ok(size <= 256 << 10 && size > 230 << 10, String(size));
-  for (let n = 0; n < 38; n++) cache.place(`s${n}`).write(kept(1));
-  cache.place('b').write(kept(1));
-  cache.place('a').read();
+  const text = 'ü🌙 "word" '.repeat(120);
+  const whole = kept(700, text);
+  // It grows, a few at a time, and once by a lot; the list has all of it, or only its end.
+  for (const n of [1, 2, 40, 61, 62, 90, 200, 640, 700])
+    writeAll(cache, 'a', { ...whole, entries: whole.entries.slice(n > 61 && n < 100 ? 20 : 0, n), cursor: `t.${n}` });
+  assert.deepEqual(all(cache, 'a'), names(1, 700));
+  for (const [key, value] of map) if (/session|page/.test(key)) assert.ok(Buffer.byteLength(value) < 70 << 10, key);
   const next = new ChatCache(store);
   next.use(ME);
-  assert.ok(next.place('a').read());
-  next.place('one more').write(kept(1));
-  assert.equal(next.place('s0').read(), undefined);
-  assert.ok(next.place('b').read() && next.place('s1').read());
-  assert.equal([...map.keys()].filter((key) => key.includes('session')).length, 40);
-  next.keepOnly(['a']);
-  assert.ok(next.place('a').read());
-  assert.equal(next.place('b').read(), undefined);
+  const place = next.place('a');
+  const end = place.read()?.entries ?? [];
+  assert.ok(end.length <= 60 && place.read()?.older === true);
+  // Only the end is known after it was opened again: it goes on.
+  writeAll(next, 'a', { ...whole, entries: [...end, entry(701)], cursor: 't.701' });
+  // What is older is put before it.
+  assert.equal(place.push([entry(-1), entry(0)], 't.-2'), true);
+  assert.deepEqual(all(next, 'a'), ['m-1', 'm0', ...names(1, 701)]);
+  assert.equal(place.stock()?.older, 't.-2');
 });
 
-test('where no cursor is near the cut, it says only that there is more', () => {
-  const { cache } = device();
-  const all = kept(300);
-  all.entries = all.entries.map(({ cursor: _, ...one }, n) => (n === 299 ? { ...one, cursor: 't.300' } : one));
-  cache.place('a').write(all);
-  assert.deepEqual([cache.place('a').read()?.entries.length, cache.place('a').read()?.older], [200, true]);
+test('until all of a large piece is written, the device has what it had', () => {
+  const { cache, store } = device();
+  cache.place('a').write(kept(10));
+  assert.equal(cache.place('a').write(kept(900)), true);
+  const next = new ChatCache(store);
+  next.use(ME);
+  assert.deepEqual(all(next, 'a'), names(1, 10));
+  writeAll(next, 'a', kept(900));
+  assert.deepEqual(all(next, 'a'), names(1, 900));
+});
+
+test('a bound for a session, for all, and for their number: the oldest out first', () => {
+  const map = new Map<string, string>();
+  const store: ChatStore = { get: (k) => map.get(k), set: (k, v) => void map.set(k, v), remove: (k) => void map.delete(k), keys: () => [...map.keys()] };
+  const cache = new ChatCache(store, { session: 200_000, all: 600_000, sessions: 5 });
+  cache.use(ME);
+  const text = 'x'.repeat(2000);
+  writeAll(cache, 'a', kept(400, text));
+  const there = all(cache, 'a');
+  assert.deepEqual(there, names(401 - there.length, 400));
+  assert.ok(there.length > 90 && there.length < 150, String(there.length));
+  assert.equal(cache.place('a').stock()?.older, true);
+  for (const id of ['b', 'c', 'd']) writeAll(cache, id, kept(400, text));
+  assert.equal(cache.place('a').read(), undefined, 'too much for all');
+  assert.ok(cache.place('d').read());
+  const bytes = [...map.values()].reduce((sum, value) => sum + value.length, 0);
+  assert.ok(bytes < 700_000, String(bytes));
+  for (let n = 0; n < 6; n++) cache.place(`s${n}`).write(kept(1));
+  assert.equal([...map.keys()].filter((key) => key.includes('session')).length, 5);
+  assert.ok(![...map.keys()].some((key) => /page\.[abcd]\//.test(key)), 'no page without its session');
+  cache.keepOnly(['s5']);
+  assert.deepEqual([...map.keys()].filter((key) => key.includes('session')).length, 1);
+});
+
+test('a broken page ends what is kept before it, and it is fetched again', () => {
+  const { cache, map, store } = device();
+  writeAll(cache, 'a', kept(200));
+  const next = new ChatCache(store);
+  next.use(ME);
+  const { from, to } = next.place('a').stock() ?? { from: 0, to: 0 };
+  assert.ok(to - from > 3);
+  map.set(`fleet-chat.2.page.a/${to - 2}`, '[{"id":');
+  assert.equal(next.place('a').page(to - 2), undefined);
+  assert.deepEqual([next.place('a').stock()?.from, next.place('a').stock()?.older], [to - 1, true]);
+  assert.ok(next.place('a').page(to - 1));
 });
 
 test('a full store makes room; one that takes nothing at all breaks nothing', () => {
@@ -399,16 +485,16 @@ test('a full store makes room; one that takes nothing at all breaks nothing', ()
 });
 
 test('a broken entry, and one of another version, is thrown away', () => {
-  const good = JSON.stringify(kept(2));
+  const good = JSON.stringify({ ...kept(2), from: 0, sizes: [] });
   const broken = ['', '{', 'null', '[]', '{}', good.slice(0, -4), good.replace('"m2"', '"m1"'), good.replace('"done":true', '"done":false'),
-    good.replace('"assistant"', '"system"'), good.replace('"cursor":"t.2","older"', '"cursor":"","older"'), good.replace('"at":1', '"at":"1"')];
+    good.replace('"assistant"', '"system"'), good.replace('"cursor":"t.2","older"', '"cursor":"","older"'), good.replace('"at":1', '"at":"1"'), good.replace('[]', '{}')];
   for (const text of broken) {
     const { cache, map } = device();
-    const key = 'fleet-chat.1.session.a';
+    const key = 'fleet-chat.2.session.a';
     cache.place('a').write(kept(2));
     assert.ok(map.has(key));
     map.set(key, text);
-    map.set('fleet-chat.1.order', '{');
+    map.set('fleet-chat.2.order', '{');
     const next = new ChatCache({ get: (k) => map.get(k), set: (k, v) => void map.set(k, v), remove: (k) => void map.delete(k), keys: () => [...map.keys()] });
     map.set('fleet-chat.0.session.a', good);
     map.set('the-apps-own', 'stays');

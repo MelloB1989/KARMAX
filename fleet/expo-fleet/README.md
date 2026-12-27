@@ -40,14 +40,19 @@ await removeChat(ask, session, chats); // from the list, and from the device
 
 - Call `use(undefined)` only once it is known that nobody is signed in. Until the first `use` the cache is empty and
   leaves the store alone.
-- Kept are the last 200 messages or 256 KB of a session, and 40 sessions; the one not used for longest goes first. Not
-  kept: what is half written, an open question, a message the server has not confirmed.
+- A chat opens with its last 40 messages, asked for alone. What is older is fetched a little at a time while nobody
+  scrolls, types or waits for an answer, and goes to the store, not into the list; `older` reads it from there, page by
+  page. Leaving the chat stops it, and it goes on the next time. Call `chat.hold()` from `onDraft`.
+- `settled` is a promise of the end of the screen's own movement: until then nothing that was fetched is read or shown.
+- Kept are 2 MB of a session, 10 MB of all and 40 sessions; the one not used for longest goes first. A session is in
+  pieces of 30 messages or 32 KB, and an end of 60 messages or 64 KB. Not kept: what is half written, an open question, a
+  message the server has not confirmed.
 - A chat's messages go when the server answers 403 or 404 for it, and with `chats.keepOnly(ids)` when they are not in a
   whole list of sessions. Do not give it a filtered list.
 - What a watched agent says stays in memory and is never written to the store.
 - A session that was cleared, or has another transcript, begins anew; what was shown stays until the new one is read.
-- An older fleetd has no page of the last messages: the first time all of them are read, and scrolling up past what is
-  kept reads from the start again.
+- An older fleetd has no page of the last messages: the first time all of them are read, the end is shown, and the rest
+  goes to the store as far as there is room.
 
 ## Signing in to GitHub
 

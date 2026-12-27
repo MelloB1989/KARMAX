@@ -20,6 +20,11 @@ export type ChatOptions = {
   onText: (entry: string, text: string, anew: boolean) => void;
   /** With it a chat one had open is there in the first frame, and only what is new is fetched. */
   cache?: ChatCache;
+  /**
+   * Until then nothing that is fetched is read or shown: give the end of the screen's own
+   * movement. What the cache has is there at once.
+   */
+  settled?: Promise<unknown>;
 };
 
 /** One chat on a screen: opens with it, closes with it, and starts it when need be. */
@@ -48,6 +53,7 @@ export function useChat(options: ChatOptions) {
       ids,
       said: said.current,
       cache,
+      settled: latest.current.settled,
       ask: (path, more) => latest.current.ask(path, more),
       open: (path, more) => latest.current.open(path, more),
       onChange: setState,
@@ -104,7 +110,9 @@ export function useChat(options: ChatOptions) {
   const wake = useCallback(() => line.current?.wake(), []);
   /** For the chat's `onOlder`, with `hasOlder={state.older}`. */
   const older = useCallback(() => void line.current?.older(), []);
+  /** Call it when somebody scrolls or types: what is only fetched to be kept waits then. */
+  const hold = useCallback(() => line.current?.hold(), []);
   // The session is known one render before its line is: nothing may be sent in between.
   const settled = session === shown ? state : (kept ?? { ...state, loaded: false });
-  return { session, state: settled, send, answer, choose, drop, wake, older };
+  return { session, state: settled, send, answer, choose, drop, wake, older, hold };
 }

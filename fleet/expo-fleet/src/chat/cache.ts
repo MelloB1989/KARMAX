@@ -11,10 +11,10 @@ export type ChatStore = {
   keys: () => string[];
 };
 
-/** `cursor`: where the server goes on after this one, as far as it said so. */
+/** An entry the server has, by the server's name for it, and where one goes on after it. */
 export type KeptEntry = Entry & { cursor?: string };
 
-/** The end of a conversation, whole messages only, and where to go on from. */
+/** The end of a session, as the screen opens with it. */
 export type Kept = {
   entries: KeptEntry[];
   /** What comes after the last entry. */
@@ -25,31 +25,57 @@ export type Kept = {
   of?: string;
 };
 
-/** Whose messages they are. Both have to be the same for any of them to be shown again. */
 export type Whose = { address: string; login: string };
 
-export type CacheLimits = { messages: number; bytes: number; sessions: number };
-const LIMITS: CacheLimits = { messages: 200, bytes: 256 << 10, sessions: 40 };
+/** `session` and `all` are bytes; `sessions` is how many. */
+export type CacheLimits = { session: number; all: number; sessions: number };
+const LIMITS: CacheLimits = { session: 2 << 20, all: 10 << 20, sessions: 40 };
+
+/**
+ * A session is its end, which the first frame reads, and pages of what is before it. Each is
+ * small enough to be read or written between two frames.
+ */
+const END = { entries: 60, bytes: 64 << 10 };
+const PAGE = { entries: 30, bytes: 32 << 10 };
+/** So many pages are written in one go. */
+const AT_ONCE = 3;
 
 const ALL = 'fleet-chat.';
 /** The number is the format's: what an app of another version wrote is thrown away. */
-const FORMAT = `${ALL}1.`;
+const FORMAT = `${ALL}2.`;
 const SESSION = `${FORMAT}session.`;
+const PAGES = `${FORMAT}page.`;
 const WHOSE = `${FORMAT}whose`;
-/** The sessions by their last use, the newest first. */
+/** The sessions and their bytes by their last use, the newest first. */
 const ORDER = `${FORMAT}order`;
-/** So many messages more may go, for the list to begin where the server can go on from. */
-const SLACK = 20;
+
+/** What is kept of what is before the end: the pages `from` to `to`, that one not. */
+export type Stock = {
+  from: number;
+  to: number;
+  /** What is before the first page. */
+  older: string | boolean;
+  /** Whether more of it may be fetched only to be kept. */
+  room: boolean;
+};
 
 /** One conversation's place in the cache. Once the cache is somebody else's it is dead. */
 export type Place = {
   read: () => Kept | undefined;
-  write: (kept: Kept) => void;
+  /**
+   * The conversation from any point in its end, or before it, up to now. True: it was too much
+   * for one go, and is to be called again; until then the device has what it had.
+   */
+  write: (kept: Kept) => boolean;
+  stock: () => Stock | undefined;
+  page: (n: number) => KeptEntry[] | undefined;
+  /** What was said just before all that is kept. False: there is no place for it. */
+  push: (entries: KeptEntry[], older: string | boolean) => boolean;
   forget: () => void;
 };
 
 /**
- * The last messages of the sessions one has opened, on the device. An app has one, for as
+ * What was said in the sessions one has opened, on the device. An app has one, for as
  * long as it runs, and says whose they are:
  *
  *     const cache = new ChatCache(store);
@@ -63,16 +89,14 @@ export class ChatCache {
   private whose: string | undefined;
   /** Goes up when all that was is void: a line that still runs may not write any more. */
   private round = 0;
-  private watched = new Map<string, Kept>();
-  /** The one that was read or written last: a screen asks twice when it opens. */
-  private last: { session: string; kept: Kept } | undefined;
+  private disk: Box;
+  private memory: Box;
   private limits: CacheLimits;
 
-  constructor(
-    private store: ChatStore,
-    limits: Partial<CacheLimits> = {},
-  ) {
+  constructor(store: ChatStore, limits: Partial<CacheLimits> = {}) {
     this.limits = { ...LIMITS, ...limits };
+    this.disk = new Box(store, this.limits);
+    this.memory = new Box(inMemory(), this.limits);
   }
 
   /** Whose messages are kept from now on. Those of anybody else are removed first. */
@@ -82,108 +106,245 @@ export class ChatCache {
     if (next !== undefined && next === this.whose) return;
     this.round += 1;
     this.whose = undefined;
-    this.last = undefined;
-    this.watched.clear();
-    if (next === undefined) return this.sweep('');
-    if (this.get(WHOSE) !== next) {
-      this.sweep('');
+    this.disk.shelves.clear();
+    this.memory = new Box(inMemory(), this.limits);
+    if (next === undefined) return this.disk.sweep('');
+    if (this.disk.get(WHOSE) !== next) {
+      this.disk.sweep('');
       // Without its owner's name nothing may be kept: nobody could tell whose it was.
-      if (!this.set(WHOSE, next)) return;
-    } else this.sweep(FORMAT);
+      if (!this.disk.set(WHOSE, next)) return;
+    } else this.disk.sweep(FORMAT);
     this.whose = next;
   }
 
   /** The person took a chat away, or it is known to be gone. */
   forget(session: string) {
-    this.watched.delete(session);
-    this.drop(session);
+    this.memory.drop(session);
+    this.disk.drop(session);
   }
 
   /** The whole list as the server has it now: what is no longer in it goes from here too. */
   keepOnly(sessions: string[]) {
     if (this.whose === undefined) return;
     const there = new Set(sessions);
-    for (const session of this.order()) if (!there.has(session)) this.drop(session);
+    for (const [session] of this.disk.order()) if (!there.has(session)) this.disk.drop(session);
   }
 
   /** The place of a session, or with `watch` of an agent's slot. */
   place(session: string, watch = false): Place {
     const { round } = this;
-    const good = () => round === this.round && this.whose !== undefined;
-    if (watch)
-      return {
-        read: () => (good() ? this.watched.get(session) : undefined),
-        write: (kept) => {
-          if (!good()) return;
-          this.watched.delete(session);
-          this.watched.set(session, this.cut(kept).kept);
-          const [oldest] = this.watched.keys();
-          if (this.watched.size > this.limits.sessions && oldest !== undefined) this.watched.delete(oldest);
-        },
-        forget: () => void (good() && this.watched.delete(session)),
-      };
+    const box = watch ? this.memory : this.disk;
+    const shelf = () => (round === this.round && this.whose !== undefined ? box.shelf(session) : undefined);
     return {
-      read: () => (good() ? this.read(session) : undefined),
-      write: (kept) => {
-        if (good()) this.write(session, kept);
-      },
-      forget: () => {
-        if (good()) this.drop(session);
-      },
+      read: () => shelf()?.read(),
+      write: (kept) => shelf()?.write(kept) ?? false,
+      stock: () => shelf()?.stock(),
+      page: (n) => shelf()?.page(n),
+      push: (entries, older) => shelf()?.push(entries, older) ?? false,
+      forget: () => void (shelf() && box.drop(session)),
     };
   }
+}
 
-  // -------------------------------------------------------------------------- the store
+// ---------------------------------------------------------------------------- one session
 
-  /** Removes what does not begin with `but`; all of it when that is empty. */
-  private sweep(but: string) {
-    for (const key of this.keys()) if (!but || !key.startsWith(but)) this.remove(key);
+type Head = Kept & {
+  from: number;
+  /** The bytes of each page, from `from` on. */
+  sizes: number[];
+  /** The last entry that is in a page. */
+  last?: string;
+};
+
+class Shelf {
+  /** As it is in memory; null: not looked for yet. */
+  private head: Head | undefined | null = null;
+
+  constructor(
+    private box: Box,
+    private id: string,
+  ) {}
+
+  read(): Kept | undefined {
+    const first = this.head === null;
+    const head = this.known();
+    if (!head) return undefined;
+    if (first) this.box.used(this.id, this.bytes(head));
+    const { entries, cursor, older, of, sizes } = head;
+    return { entries, cursor, older: sizes.length > 0 || older, ...(of === undefined ? {} : { of }) };
   }
 
-  private read(session: string): Kept | undefined {
-    if (this.last?.session === session) return this.last.kept;
-    const text = this.get(SESSION + session);
-    if (text === undefined) return undefined;
-    const kept = readKept(text);
-    if (!kept) {
-      this.drop(session);
-      return undefined;
+  stock(): Stock | undefined {
+    const head = this.known();
+    if (!head) return undefined;
+    const { from, sizes, older } = head;
+    return { from, to: from + sizes.length, older, room: sum(sizes) < this.box.limits.session * 0.8 };
+  }
+
+  write({ entries, cursor, older, of }: Kept): boolean {
+    let head = this.known();
+    if (entries.length === 0) {
+      this.box.drop(this.id);
+      return false;
     }
-    this.last = { session, kept };
-    this.touch(session);
-    return kept;
-  }
-
-  private write(session: string, all: Kept) {
-    const { kept, text } = this.cut(all);
-    if (kept.entries.length === 0) return this.drop(session);
-    // A full store makes room, the oldest first, until only this one is left.
-    while (!this.set(SESSION + session, text)) {
-      const oldest = this.order().findLast((other) => other !== session);
-      if (oldest === undefined) return this.drop(session);
-      this.drop(oldest);
+    if (!head || head.of !== of) {
+      if (head) this.box.drop(this.id);
+      head = { entries: [], cursor, older, from: 0, sizes: [], of };
     }
-    this.last = { session, kept };
-    this.touch(session);
+    const { last } = head;
+    let end = last === undefined ? entries : entries.slice(entries.findLastIndex(({ id }) => id === last) + 1);
+    let left = sum(end.map((entry) => written(entry).size));
+    for (let n = 0; end.length > 1 && (end.length > END.entries || left > END.bytes); n++) {
+      if (n === AT_ONCE) {
+        this.head = head;
+        return true;
+      }
+      const page = end.slice(0, pieceOf(end));
+      const size = this.box.put(this.pageKey(head.from + head.sizes.length), textOf(page), this.id);
+      if (size === undefined) return false;
+      head.sizes.push(size);
+      head.last = page.at(-1)?.id;
+      end = end.slice(page.length);
+      left -= sum(page.map((entry) => written(entry).size));
+    }
+    head.entries = end;
+    head.cursor = cursor;
+    // The oldest goes, and a little more, so that this is not done for every page.
+    if (sum(head.sizes) > this.box.limits.session)
+      while (sum(head.sizes) > this.box.limits.session * 0.9) this.trim(head);
+    this.save(head);
+    return false;
   }
 
-  private drop(session: string) {
-    if (this.last?.session === session) this.last = undefined;
-    this.remove(SESSION + session);
-    const order = this.order();
-    if (order.includes(session)) this.set(ORDER, JSON.stringify(order.filter((other) => other !== session)));
+  page(n: number): KeptEntry[] | undefined {
+    const head = this.known();
+    if (!head || n < head.from || n >= head.from + head.sizes.length) return undefined;
+    const found = readEntries(this.box.get(this.pageKey(n)));
+    if (found) return found;
+    // Broken: what is before it cannot be joined to the rest any more.
+    while (head.from <= n) this.trim(head);
+    this.save(head);
+    return undefined;
   }
 
-  private touch(session: string) {
-    const order = this.order();
-    if (order[0] === session && order.length <= this.limits.sessions) return;
-    const next = [session, ...order.filter((other) => other !== session)];
-    for (const old of next.splice(this.limits.sessions)) this.remove(SESSION + old);
+  push(entries: KeptEntry[], older: string | boolean): boolean {
+    const head = this.known();
+    if (!head || sum(head.sizes) >= this.box.limits.session) return false;
+    const pages: KeptEntry[][] = [];
+    for (let end = entries.length; end > 0; ) {
+      const page = entries.slice(end - pieceOf(entries.slice(0, end).reverse()), end);
+      pages.push(page);
+      end -= page.length;
+    }
+    for (const page of pages) {
+      const size = this.box.put(this.pageKey(head.from - 1), textOf(page), this.id);
+      // Dropped, or without what is before it.
+      if (size === undefined || this.head !== head) return false;
+      head.from -= 1;
+      head.sizes.unshift(size);
+      head.older = true;
+      head.last ??= page.at(-1)?.id;
+    }
+    head.older = older;
+    this.save(head);
+    return this.head === head;
+  }
+
+  /** Away, the pages too. Only the box calls it. */
+  clear() {
+    for (const key of this.box.keys())
+      if (key === SESSION + this.id || key.startsWith(this.pageKey(''))) this.box.remove(key);
+    this.head = undefined;
+  }
+
+  /** Makes room by its oldest page. False: it has none. */
+  shrink(): boolean {
+    const head = this.known();
+    if (!head || head.sizes.length === 0) return false;
+    this.trim(head);
+    return true;
+  }
+
+  private trim(head: Head) {
+    this.box.remove(this.pageKey(head.from));
+    head.from += 1;
+    head.sizes.shift();
+    head.older = true;
+    if (head.sizes.length === 0) head.last = undefined;
+  }
+
+  private known(): Head | undefined {
+    if (this.head !== null) return this.head;
+    const text = this.box.get(SESSION + this.id);
+    this.head = text === undefined ? undefined : readHead(text);
+    if (text !== undefined && !this.head) this.box.drop(this.id);
+    return this.head;
+  }
+
+  private save(head: Head) {
+    this.head = head;
+    const { entries, ...rest } = head;
+    const text = `${JSON.stringify(rest).slice(0, -1)},"entries":${textOf(entries)}}`;
+    if (this.box.put(SESSION + this.id, text, this.id) !== undefined) this.box.used(this.id, this.bytes(head));
+  }
+
+  private bytes = ({ sizes, entries }: Head) =>
+    sum(sizes) + sum(entries.map((entry) => written(entry).size));
+  private pageKey = (n: number | '') => `${PAGES}${this.id}/${n}`;
+}
+
+// -------------------------------------------------------------------------------- a store
+
+/** A store that never throws, and what is in it by its last use. */
+class Box {
+  shelves = new Map<string, Shelf>();
+
+  constructor(
+    private store: ChatStore,
+    readonly limits: CacheLimits,
+  ) {}
+
+  shelf(session: string): Shelf {
+    let shelf = this.shelves.get(session);
+    if (!shelf) this.shelves.set(session, (shelf = new Shelf(this, session)));
+    return shelf;
+  }
+
+  /** Writes, and makes room for it when there is none: the bytes, or undefined and the session is dropped. */
+  put(key: string, text: string, session: string): number | undefined {
+    while (!this.set(key, text)) {
+      const oldest = this.order().findLast(([other]) => other !== session)?.[0];
+      if (oldest !== undefined) this.drop(oldest);
+      else if (!this.shelf(session).shrink()) {
+        this.drop(session);
+        return undefined;
+      }
+    }
+    return bytesOf(text);
+  }
+
+  /** The newest now. What is too much goes, the one not used for longest first. */
+  used(session: string, bytes: number) {
+    const next: Used[] = [[session, bytes], ...this.order().filter(([other]) => other !== session)];
+    let all = sum(next.map(([, size]) => size));
+    while (next.length > 1 && (next.length > this.limits.sessions || all > this.limits.all)) {
+      const [oldest, size] = next.pop() as Used;
+      all -= size;
+      this.shelf(oldest).clear();
+      this.shelves.delete(oldest);
+    }
     this.set(ORDER, JSON.stringify(next));
   }
 
+  drop(session: string) {
+    this.shelf(session).clear();
+    const order = this.order();
+    if (order.some(([other]) => other === session))
+      this.set(ORDER, JSON.stringify(order.filter(([other]) => other !== session)));
+  }
+
   /** What is in the store decides; the list only says in what order it was used. */
-  private order(): string[] {
+  order(): Used[] {
     const there = new Set(
       this.keys().flatMap((key) => (key.startsWith(SESSION) ? [key.slice(SESSION.length)] : [])),
     );
@@ -193,54 +354,26 @@ export class ChatCache {
     } catch {
       // Broken: all of them count as old.
     }
-    const known = Array.isArray(used) ? used.filter((one): one is string => there.delete(one)) : [];
-    return [...known, ...there];
+    const known = Array.isArray(used)
+      ? used.filter((one): one is Used => Array.isArray(one) && typeof one[1] === 'number' && there.delete(one[0] as string))
+      : [];
+    return [...known, ...[...there].map((session): Used => [session, END.bytes])];
   }
 
-  /** The end of it that fits. */
-  private cut(all: Kept): { kept: Kept; text: string } {
-    const { entries } = all;
-    const texts: string[] = [];
-    let bytes = 512;
-    let from = entries.length;
-    while (from > 0 && entries.length - from < this.limits.messages) {
-      const { text, size } = written(entries[from - 1] as KeptEntry);
-      bytes += size + 1;
-      if (bytes > this.limits.bytes) break;
-      texts.unshift(text);
-      from -= 1;
-    }
-    let { older } = all;
-    if (from > 0) {
-      const last = Math.min(entries.length - 1, from + SLACK);
-      let begin = from;
-      while (begin < last && !entries[begin - 1]?.cursor) begin += 1;
-      const cursor = entries[begin - 1]?.cursor;
-      older = cursor ?? true;
-      if (cursor) {
-        texts.splice(0, begin - from);
-        from = begin;
-      }
-    }
-    const { cursor, of } = all;
-    const head = JSON.stringify({ cursor, older, of }).slice(0, -1);
-    return {
-      kept: { cursor, older, ...(of === undefined ? {} : { of }), entries: from ? entries.slice(from) : entries },
-      text: `${head},"entries":[${texts.join()}]}`,
-    };
+  /** Removes what does not begin with `but`; all of it when that is empty. */
+  sweep(but: string) {
+    for (const key of this.keys()) if (!but || !key.startsWith(but)) this.remove(key);
   }
 
-  // A store that throws, because it is full or broken, is one that has nothing.
-
-  private get(key: string): string | undefined {
+  get(key: string): string | undefined {
     try {
-      return this.store.get(key) ?? undefined;
+      return this.store.get(key);
     } catch {
       return undefined;
     }
   }
 
-  private set(key: string, value: string): boolean {
+  set(key: string, value: string): boolean {
     try {
       this.store.set(key, value);
       return true;
@@ -249,7 +382,7 @@ export class ChatCache {
     }
   }
 
-  private remove(key: string) {
+  remove(key: string) {
     try {
       this.store.remove(key);
     } catch {
@@ -257,7 +390,8 @@ export class ChatCache {
     }
   }
 
-  private keys(): string[] {
+  /** Only one's own: the app may keep other things in the same store. */
+  keys(): string[] {
     try {
       return this.store.keys().filter((key) => key.startsWith(ALL));
     } catch {
@@ -265,6 +399,36 @@ export class ChatCache {
     }
   }
 }
+
+type Used = [session: string, bytes: number];
+
+function inMemory(): ChatStore {
+  const map = new Map<string, string>();
+  return {
+    get: (key) => map.get(key),
+    set: (key, value) => void map.set(key, value),
+    remove: (key) => void map.delete(key),
+    keys: () => [...map.keys()],
+  };
+}
+
+// --------------------------------------------------------------------------------- pieces
+
+const sum = (all: number[]) => all.reduce((one, other) => one + other, 0);
+
+/** How many of the first make a page: at least one, however long it is. */
+function pieceOf(entries: KeptEntry[]): number {
+  let bytes = 0;
+  let n = 0;
+  for (const entry of entries.slice(0, PAGE.entries)) {
+    bytes += written(entry).size + 1;
+    if (n > 0 && bytes > PAGE.bytes) break;
+    n += 1;
+  }
+  return n;
+}
+
+const textOf = (entries: KeptEntry[]) => `[${entries.map((entry) => written(entry).text).join(',')}]`;
 
 // An entry that did not change is not written out a second time.
 const texts = new WeakMap<KeptEntry, { text: string; size: number }>();
@@ -310,15 +474,30 @@ function isEntry(value: unknown): value is KeptEntry {
 }
 
 /** All of it, or nothing: a list with a hole would look whole. */
-function readKept(text: string): Kept | undefined {
+const areEntries = (value: unknown): value is KeptEntry[] =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every(isEntry) &&
+  new Set(value.map(({ id }) => id)).size === value.length;
+
+function readEntries(text: string | undefined): KeptEntry[] | undefined {
   try {
-    const kept: unknown = JSON.parse(text);
-    if (!isObject(kept)) return undefined;
-    const { entries, cursor, older } = kept;
+    const entries: unknown = JSON.parse(text ?? '');
+    return areEntries(entries) ? entries : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readHead(text: string): Head | undefined {
+  try {
+    const head: unknown = JSON.parse(text);
+    if (!isObject(head)) return undefined;
+    const { entries, cursor, older, from, sizes, last } = head;
     if (!isText(cursor) || !cursor || !(isText(older) || typeof older === 'boolean')) return undefined;
-    if (!Array.isArray(entries) || entries.length === 0 || !entries.every(isEntry)) return undefined;
-    if (new Set(entries.map(({ id }) => id)).size !== entries.length) return undefined;
-    return kept as Kept;
+    if (!Number.isInteger(from) || !Array.isArray(sizes) || !sizes.every(Number.isFinite)) return undefined;
+    if (!maybeText(last) || !areEntries(entries)) return undefined;
+    return head as Head;
   } catch {
     return undefined;
   }
