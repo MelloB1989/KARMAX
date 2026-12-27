@@ -461,10 +461,12 @@ func (g *Groups) ChatTurns(x agentchat.Chat) (out []agentchat.Turns) {
 // ChatWake says whether a sleeping chat may be open again: as many of its
 // owner's may be at once as an entry that gives them its profile has room for.
 func (g *Groups) ChatWake(x agentchat.Chat, open []agentchat.Chat) error {
-	if x.Admin && len(open) < fleetapi.ChatMaxOpen {
+	var rules []allow.Rule
+	if !x.Admin { // whose bound is one for all profiles, as when a chat is made
+		rules = g.chatRules(x)
+	} else if len(open) < fleetapi.ChatMaxOpen {
 		return nil
 	}
-	rules := g.chatRules(x)
 	for _, r := range rules {
 		n := 0
 		for _, o := range open {
