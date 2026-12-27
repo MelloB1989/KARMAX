@@ -16,7 +16,8 @@ import { ANSWER, asked, card, long, opening, question, steps } from './script';
 /**
  * Plays a made-up conversation by itself, once. `?scene=` (or agentchat://?scene=)
  * shows one state instead: empty, long, away, keyboard (the field is open, a text is in
- * it, and a message goes up), or choices (the field has its lower row).
+ * it, and a message goes up), choices (the field has its lower row), question or card
+ * (it comes after two seconds, and waits for a finger).
  */
 export default function App() {
   const ready = useBundledFonts();
@@ -86,6 +87,16 @@ export default function App() {
       return setState('away');
     }
     if (scene === 'choices') return;
+    if (scene === 'question' || scene === 'card') {
+      void wait(2000).then(() => {
+        if (!on) return;
+        put(scene === 'card' ? card : question);
+        setState(scene === 'card' ? 'idle' : 'asking');
+      });
+      return () => {
+        on = false;
+      };
+    }
     if (scene === 'keyboard') {
       void (async () => {
         await wait(1500);
