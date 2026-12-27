@@ -779,7 +779,8 @@ the tools for them, under the operator's rules:
 ## Project approvals — the operator's alone
 
 A project's gates (a merge that touches risky paths, a change to the plan or
-the specs, a milestone's sign-off) are decided by the operator only:
+the specs, a milestone's sign-off) are decided by the operator only, and by
+whom the operator gave `approvals.decide` for them (FLEET-ACCESS.md, Approvals):
 
 - by KARMAX's callback, when the operator answers the ask in a chat. It is
   taken only on the listener `karmax.asks.callback_listen` names (`api`, the

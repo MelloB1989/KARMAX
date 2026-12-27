@@ -87,6 +87,8 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 | `desk.create` | `GET /v1/chat/folders`, and `POST /v1/chat/sessions` with a `folder` or a `name`: start a session of the desk by such a name. The first of `sessions` that ends in `*` is the prefix of names made from a title | **`sessions`**, **`dirs`** (and below), `models`, `efforts`, `open` (2 of one's own at a time) |
 | `desk.end` | `DELETE /v1/chat/sessions/{id}` of the named ones | `sessions` or `projects` |
 | `fleet.board` | `GET /v1/board`: each agent, its state, and the title, project and repo of its task | `agents`, `projects` |
+| `approvals.view` | `GET /v1/approvals/board`, `/v1/approvals/{id}/detail`: what waits for a yes or no, and what was decided in the last 7 days, with the exact arguments | `agents`, `projects`, `kinds` |
+| `approvals.decide` | `POST /v1/approvals/{id}/decide`, on one that `approvals.view` shows too | **`kinds`**, `agents`, `projects` |
 | `files.get` | `GET` and `HEAD` of a folder of `files:` | **`files`** |
 
 Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with its line and limits.
@@ -283,6 +285,39 @@ A right that is lost while the agent works ends the work within about ten second
 Each request made with a group's rights is an event in fleetd's ledger: login, device, API, route, path, status, allowed or
 refused. What was said is never in it. A read, a refusal or a request over the rate is noted once a minute for each login. A route
 that groups cannot be given is noted as `(closed)`.
+
+## Approvals
+
+```yaml
+groups:
+  release:
+    logins: [asha@example.com]
+    allow:
+      - {api: approvals.view, projects: [shop]}
+      - {api: approvals.decide, projects: [shop], kinds: [merge, plan, spec]}
+```
+
+An admin device sees and decides all of them. A member of a group with `approvals.decide` counts as the operator for the
+approvals the entry covers, and for nothing else.
+
+| Kind | What a yes does |
+|---|---|
+| `karmax` | The tool call runs once, with these arguments, **in the operator's accounts** (a mail goes out in their name). |
+| `merge`, `plan`, `spec` | The gate of a project's merge opens for this one commit; fleetd merges when the review and the checks have passed too. |
+| `view` | fleetd runs the command of a view **on its own host, as its own user**: a shell. It must be written out in `kinds`; `"*"` does not cover it. |
+
+- `projects` goes by the gate's project, or by the project of the task the agent works on. With `projects` set, a call on
+  a task of no project is not covered. `agents` goes by who asks; for a project's gate that is its lead, `lead-shop`.
+- `approvals.view` shows what an agent wants to send, the text of a mail too. Values that fleetd knows as secrets, or that
+  look like one, are shown as `[secret]`, and `masked` says so.
+- Nobody decides on their own request: not one they made, nor one of an agent on a task they gave. What was asked for with
+  the full token is the operator's alone, as fleetd cannot tell whose session it was.
+- While leads run as fleetd's user (`leads.user` is not set), a yes to `merge`, `plan`, `spec` and `view` also takes the code that
+  fleetd sends to the operator's chat (`needs_code`), from a member as from the operator.
+- A decision sends `seen`, the version it was made on. If that is no longer what waits, or somebody was faster, the answer is
+  409. The same decision by the same person again changes nothing. A no needs a reason. Who decided, by name and
+  login, is kept and told to the agent or the lead.
+- The board has an `ETag`. A request with `If-None-Match` and `?wait=50s` is held until something changes (304 if nothing does).
 
 ## Files
 

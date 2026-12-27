@@ -25,7 +25,10 @@ import (
 )
 
 // DB is the ledger.
-type DB struct{ sql *sql.DB }
+type DB struct {
+	sql       *sql.DB
+	approvals signal // approvals.go
+}
 
 const schema = `
 CREATE TABLE IF NOT EXISTS state (
@@ -133,6 +136,7 @@ func migrate(db *sql.DB) error {
 		{"approvals", "ask_id", "TEXT"},
 		{"approvals", "ask_token", "TEXT"},
 		{"approvals", "head", "TEXT"},
+		{"approvals", "decided_name", "TEXT"},
 		{"merges", "head", "TEXT"},
 		{"merges", "checked", "TEXT"},
 		{"merges", "nonce", "TEXT"},

@@ -291,7 +291,7 @@ func refusal(a ledger.Approval) error {
 		if a.Note != "" {
 			why = ": " + a.Note
 		}
-		return fmt.Errorf("%w: %s denied approval %d%s", ErrRefused, a.DecidedBy, a.ID, why)
+		return fmt.Errorf("%w: %s denied approval %d%s", ErrRefused, decider(a), a.ID, why)
 	case ledger.Expired:
 		return fmt.Errorf("%w: approval %d expired with no decision", ErrRefused, a.ID)
 	}
@@ -341,23 +341,37 @@ func (f *Fleet) Decide(id int64, by string, operator, approve bool, reason strin
 	if by == "" {
 		return a, fmt.Errorf("%w: a decision needs who made it", ErrBadInput)
 	}
+	if err := f.refuses(a, by, operator); err != nil {
+		return a, err
+	}
+	return f.decide(a, Decider{Login: by, Operator: operator}, approve, reason, now)
+}
+
+// refuses is why by may not decide on a, nil when they may; operator says they were verified as the operator.
+func (f *Fleet) refuses(a ledger.Approval, by string, operator bool) error {
 	if !operator && f.known(a.Agent) != nil {
-		return a, fmt.Errorf("%w: approval %d was asked for with the full token: only the operator decides it", ErrRefused, id)
+		return fmt.Errorf("%w: approval %d was asked for with the full token: only the operator decides it", ErrRefused, a.ID)
 	}
 	if by == a.Agent {
-		return a, fmt.Errorf("%w: %s asked for approval %d and cannot decide on it", ErrRefused, by, id)
+		return fmt.Errorf("%w: %s asked for approval %d and cannot decide on it", ErrRefused, by, a.ID)
 	}
 	if a.Kind == ledger.ApprovalView && (by == f.cfg.Orchestrator.Name || f.known(by) == nil || strings.HasPrefix(by, leadName(""))) {
-		return a, fmt.Errorf("%w: approval %d runs a command on fleetd's host: only the operator decides it", ErrRefused, id)
+		return fmt.Errorf("%w: approval %d runs a command on fleetd's host: only the operator decides it", ErrRefused, a.ID)
 	}
 	if a.Kind != ledger.ApprovalKarmax && !operator {
-		return a, fmt.Errorf("%w: approval %d is a project %s gate: only the operator decides it (an operator token, an admin device, or the chat)", ErrRefused, id, a.Kind)
+		return fmt.Errorf("%w: approval %d is a project %s gate: only the operator decides it (an operator token, an admin device, or the chat)", ErrRefused, a.ID, a.Kind)
 	}
+	return nil
+}
+
+// decide moves a pending request as who decided, and acts on it: who may was asked before.
+func (f *Fleet) decide(a ledger.Approval, who Decider, approve bool, reason string, now time.Time) (ledger.Approval, error) {
+	id, by := a.ID, who.Login
 	to := ledger.Denied
 	if approve {
 		to, reason = ledger.Approved, ""
 	}
-	won, err := f.db.DecideApproval(id, to, by, reason, now)
+	won, err := f.db.DecideApprovalAs(id, to, by, who.Name, reason, now)
 	if err != nil {
 		return a, err
 	}

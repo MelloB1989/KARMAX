@@ -32,12 +32,16 @@ const (
 	TasksCancel = "tasks.cancel"
 	Projects    = "projects.view"
 	FilesGet    = "files.get"
-	DeskView    = "desk.view"
-	DeskSend    = "desk.send"
-	DeskAnswer  = "desk.answer"
-	DeskCreate  = "desk.create"
-	DeskEnd     = "desk.end"
-	FleetBoard  = "fleet.board"
+	// ApprovalsView and ApprovalsDecide are the fleet's approvals: ApprovalView names the kind that is a command on
+	// fleetd's host.
+	ApprovalsView   = "approvals.view"
+	ApprovalsDecide = "approvals.decide"
+	DeskView        = "desk.view"
+	DeskSend        = "desk.send"
+	DeskAnswer      = "desk.answer"
+	DeskCreate      = "desk.create"
+	DeskEnd         = "desk.end"
+	FleetBoard      = "fleet.board"
 )
 
 // The limits an entry can set.
@@ -57,6 +61,7 @@ const (
 	TurnsDay = "turns"    // how many answers of an agent in 24 hours, per login
 	// PerSubject is how many chats on one subject that are not ended, per login; not set, no limit.
 	PerSubject = "per_subject"
+	Kinds      = "kinds"   // kinds of approvals
 	Trusted    = "trusted" // true: the agents need not be sandboxes
 )
 
@@ -129,6 +134,10 @@ var Table = []API{
 		Routes: []string{"DELETE " + chatOne}, Limits: []string{Sessions, ProjectN}},
 	{Name: FleetBoard, About: "the board: each agent, its state and the title, project and repo of its task, never a brief",
 		Routes: []string{"GET /v1/board"}, Limits: []string{Agents, ProjectN}},
+	{Name: ApprovalsView, About: "the approvals that wait and the ones decided in the last 7 days, with their arguments: what an agent wants to send too",
+		Routes: []string{"GET /v1/approvals/board", "GET /v1/approvals/{id}/detail"}, Limits: []string{Agents, ProjectN, Kinds}},
+	{Name: ApprovalsDecide, About: "say yes or no to an approval one sees, for the operator: a karmax call runs in the operator's accounts, a view's command on fleetd's host",
+		Routes: []string{"POST /v1/approvals/{id}/decide"}, Limits: []string{Agents, ProjectN, Kinds}, Needs: []string{Kinds}},
 	{Name: FilesGet, About: "download from a folder of files:", Limits: []string{Files}, Needs: []string{Files}},
 }
 
@@ -254,6 +263,7 @@ type Rule struct {
 	Day      int      `yaml:"day,omitempty"`
 	Turns    int      `yaml:"turns,omitempty"`
 	Trusted  bool     `yaml:"trusted,omitempty"`
+	Kinds    []string `yaml:"kinds,omitempty"`
 	// PerSubject has no default: 0 is no limit.
 	PerSubject int `yaml:"per_subject,omitempty"`
 
@@ -390,6 +400,8 @@ func (r Rule) list(limit string) []string {
 		return r.Files
 	case Dirs:
 		return r.Dirs
+	case Kinds:
+		return r.Kinds
 	}
 	return nil
 }
@@ -487,4 +499,19 @@ func orNone(l []string) string {
 		return "no limits"
 	}
 	return strings.Join(l, ", ")
+}
+
+// ApprovalKinds are the kinds of approvals that kinds: names, as the ledger has them.
+var ApprovalKinds = []string{"karmax", "merge", "plan", "spec", ApprovalOfView}
+
+// ApprovalOfView is the approval of a view's command, a shell on fleetd's host: a decide entry must name it, no
+// pattern covers it.
+const ApprovalOfView = "view"
+
+// Approval says an entry covers an approval of a kind, by an agent, in a project ("" is none).
+func (r Rule) Approval(kind, agent, project string) bool {
+	if r.API == ApprovalsDecide && kind == ApprovalOfView && !slices.Contains(r.Kinds, kind) {
+		return false
+	}
+	return Has(r.Kinds, kind) && Has(r.Agents, agent) && Has(r.Projects, project)
 }
