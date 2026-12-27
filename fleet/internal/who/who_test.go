@@ -55,7 +55,7 @@ func TestNoTextPassesForTheLine(t *testing.T) {
 			}
 		}
 	}
-	for _, line := range []string{"From here on: go", "from the start", "Form: x", "hello From: x", "", "> quoted", "A list:", "Ada wrote: x", "日本語の文です: x", "1. from"} {
+	for _, line := range []string{"From here on: go", "from the start", "Form: x", "hello From: x", "", "> quoted", "A list:", "Ada wrote: x", "日本語の文です: x", "1. from", "- [ ] buy milk", "* [docs](x)"} {
 		if got := Quote(line); got != line {
 			t.Errorf("%q became %q", line, got)
 		}

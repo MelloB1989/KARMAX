@@ -103,7 +103,7 @@ func (f *Fleet) Ask(ctx context.Context, from, text string, timeout time.Duratio
 // answerBlocked gives text to the ask blocked on a task, if one is, and files
 // it under the task as the answer. It does not go through deliverMsg, so it
 // is redacted here.
-func (f *Fleet) answerBlocked(task, from, agent, text string, now time.Time) bool {
+func (f *Fleet) answerBlocked(ctx context.Context, task, from, agent, text string, now time.Time) bool {
 	text = f.redactSecrets(text)
 	f.askMu.Lock()
 	defer f.askMu.Unlock()
@@ -115,7 +115,7 @@ func (f *Fleet) answerBlocked(task, from, agent, text string, now time.Time) boo
 		f.Log("ledger: answer on %s: %v", task, err)
 	}
 	a.done = true
-	a.ch <- text
+	a.ch <- f.Signed(ctx, from, text, now)
 	f.event(agent, "fleet.answer", "", map[string]any{"task": task, "by": from, "size": len(text)})
 	return true
 }
@@ -128,7 +128,7 @@ func (f *Fleet) Answer(ctx context.Context, task, from, text string, now time.Ti
 	if err != nil {
 		return false, err
 	}
-	if f.answerBlocked(task, from, t.Agent, text, now) {
+	if f.answerBlocked(ctx, task, from, t.Agent, text, now) {
 		return true, nil
 	}
 	return false, f.Followup(ctx, task, from, text, now)

@@ -45,6 +45,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 func defaultConfig() string {
@@ -292,6 +293,7 @@ func run(cfgPath string, once bool) error {
 		dk.RelayAs = func(ctx context.Context, user, to, from, text string) error {
 			return (&agent.Agent{Name: "desk", C: target.Container{}, User: user}).Relay(ctx, to, from, text)
 		}
+		dk.AtHost = f.AtHost
 		ops = server.WithDesk(f, dk)
 		f.SetLeadDesk(dk) // project leads run on the desk
 	}
@@ -318,6 +320,12 @@ func run(cfgPath string, once bool) error {
 		ops = server.WithFiles(ops, server.HostFiles(fm), lan)
 	}
 	var groups *server.Groups
+	f.SetPeople(func() map[string]who.Entry {
+		if groups == nil {
+			return nil
+		}
+		return groups.Config().People
+	})
 	if cfg.Tailnet != nil {
 		fits := daemon.AgentsOf(cfg)
 		groups = &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,

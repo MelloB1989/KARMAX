@@ -4,6 +4,7 @@
 package who
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strings"
@@ -230,19 +231,20 @@ func passes(line string) bool {
 		}
 		line = rest
 	}
-	want, at := "from", 0
+	want, at, signs := "from", 0, false
 	for _, r := range norm.NFKD.String(line) {
 		switch {
 		case unicode.IsSpace(r) || unicode.In(r, unicode.M, unicode.C):
 			continue
 		case at == 0 && r == '[':
-			return true
+			return !signs // "- [ ] buy milk" is a list
 		case at == len(want):
 			return strings.ContainsRune(":˸։׃܃܄᛬᠃⁚∶ꓽ꞉︰ː", r)
 		case r < utf8.RuneSelf && !unicode.IsLetter(r) && !unicode.IsDigit(r), at == 0 && !unicode.IsLetter(r) && r >= utf8.RuneSelf && !unicode.IsSymbol(r):
 			if at > 0 {
 				return false
 			}
+			signs = signs || r != '>'
 			continue // a sign before it: "- ", "> ", "**"
 		case r < utf8.RuneSelf && unicode.ToLower(r) != rune(want[at]) && !(r == '0' && want[at] == 'o'):
 			return false
@@ -275,6 +277,21 @@ func Read(message string) (*Person, string) {
 		p.Login = strings.TrimPrefix(at, ", login ")
 	}
 	return p, unquote(text)
+}
+
+type personKey struct{}
+
+// With is ctx of what p asked for: what is written to a session in it is p's.
+func With(ctx context.Context, p Person) context.Context {
+	return context.WithValue(ctx, personKey{}, p)
+}
+
+// From is the person With put into ctx, nil without one.
+func From(ctx context.Context) *Person {
+	if p, ok := ctx.Value(personKey{}).(Person); ok {
+		return &p
+	}
+	return nil
 }
 
 // Rules is what a session is told once of the line.

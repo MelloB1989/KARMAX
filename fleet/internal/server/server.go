@@ -1669,8 +1669,12 @@ func leadOf(r *http.Request) (string, bool) {
 	return p, ok && p != ""
 }
 
-// asLead makes a lead's request its own: it speaks as lead-<project>, never as a name it gives.
+// asLead makes a lead's request its own: it speaks as lead-<project>, never as a name it gives. No request at all
+// speaks as fleetd, whose words have no writer's line.
 func asLead(r *http.Request, from *string) {
+	if *from == "fleetd" {
+		*from = ledger.Operator
+	}
 	if p, ok := leadOf(r); ok {
 		*from = "lead-" + p
 	}

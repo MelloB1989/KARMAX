@@ -414,7 +414,7 @@ func TestASlotsAskAnswerAndModelAreItsOwn(t *testing.T) {
 	if blocked, err := f.Answer(ctx, "t-agent-01:2", "operator", "origin/main", t0); err != nil || !blocked {
 		t.Fatalf("answer = %v, %v", blocked, err)
 	}
-	if r := within(t, done); r.err != nil || r.rep.Answer != "origin/main" {
+	if r := within(t, done); r.err != nil || r.rep.Answer != "From: the operator <no email known> (operator, fleetctl)\norigin/main" {
 		t.Fatalf("slot 2's ask = %+v, %v", r.rep, r.err)
 	}
 	if c := boxes["agent-01"].snapshotCalls(); len(c) != 0 {

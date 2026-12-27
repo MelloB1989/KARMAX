@@ -55,11 +55,11 @@ func TestLinksOffByDefault(t *testing.T) {
 	if err := f.Tell(context.Background(), "agent-02", "karmax", "done: fleet/agent-02/x", t0); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"relay karmax→agent-02: Task T1 from karmax. Repo: KARMAX. go"}
+	want := []string{"relay karmax→agent-02: From: session karmax\nTask T1 from karmax. Repo: KARMAX. go"}
 	if got := relays(boxes["agent-02"]); !slices.Equal(got, want) {
 		t.Errorf("brief = %q, want %q", got, want)
 	}
-	if got := relays(boxes["karmax"]); len(got) != 1 || !strings.HasSuffix(got[0], ": done: fleet/agent-02/x") {
+	if got := relays(boxes["karmax"]); len(got) != 1 || !strings.HasSuffix(got[0], ": From: session agent-02\ndone: fleet/agent-02/x") {
 		t.Errorf("report = %q", got)
 	}
 	if r, err := f.Result("T1"); err != nil || r.Stale != "" {

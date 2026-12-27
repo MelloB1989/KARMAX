@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/term"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // DeskOps is the desk (internal/desk): the operator's tmux sessions on
@@ -48,6 +49,11 @@ func WithDesk(ops Ops, d DeskOps) Ops { return withDesk{layer: layer{ops}, desk:
 // answerable is fleetd's check that a reply can reach a sender (*daemon.Fleet).
 type answerable interface {
 	CanAnswer(name string) bool
+}
+
+// writes says who writes, as a session is told (daemon.Fleet).
+type writes interface {
+	Writer(ctx context.Context, from string, now time.Time) string
 }
 
 type withDesk struct {
@@ -129,14 +135,21 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
+		asLead(r, &in.From)
 		if in.From == "" {
 			// It is told who to answer, so it must be someone.
 			return nil, badRequest{errors.New("from is required: the name the session answers with `fleetctl tell`")}
 		}
 		var out fleetapi.DeskTold
+		if strings.TrimSpace(in.Text) != "" {
+			in.Text = who.Quote(in.Text)
+		}
 		if a, err := opsAs[answerable](ops); err == nil && !a.CanAnswer(in.From) && strings.TrimSpace(in.Text) != "" {
 			in.Text = fmt.Sprintf("(from %s: no reply path)\n%s", in.From, in.Text)
 			out.Warning = fmt.Sprintf("replies will not reach %s: fleetd knows no such agent or session. To get them, send with --from operator (they wait in the operator's inbox), or as a session that has given a task (fleetctl run)", in.From)
+		}
+		if w, err := opsAs[writes](ops); err == nil && strings.TrimSpace(in.Text) != "" {
+			in.Text = w.Writer(r.Context(), in.From, time.Now()) + "\n" + in.Text
 		}
 		if err := d.Tell(r.Context(), r.PathValue("name"), in.From, in.Text); err != nil {
 			return nil, err

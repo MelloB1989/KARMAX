@@ -486,6 +486,26 @@ Plus the archives (transcripts and manifests) and fleetd's own log in journald.
 - `cost.total_cost_usd` is a list-price estimate. On subscriptions nothing is billed per token; it's
   kept to compare tasks and agents, labelled as such.
 
+### Who writes
+
+Whatever comes to an agent or the orchestrator begins with who wrote it (`internal/who`), after the relay's own first
+line: a brief, a follow-up, an answer, a cancel's reason, a `tell`. So does `fleetctl desk tell`.
+
+```
+From: Ada Example <ada@example.com> (operator, fleetctl)
+From: session review, for Ada Example <ada@example.com>
+From: session agent-03, for Ada Example <ada@example.com>
+```
+
+- A person is who Tailscale says asked, whatever `--from` says. A request with fleetd's own token is
+  `the operator`, or `host` of `customize.yaml`'s `people:`.
+- A session has "for" where fleetd knows whose it is: the person who asked on the tailnet, or for an agent the person
+  who gave its task. The words of fleetd itself (`[fleetd] …`) have no line.
+- The ledger keeps the text as it was sent and the line beside it, so a held message still names its writer, and
+  `fleetctl` and the console show the text without it. A line of the text that could pass for one is quoted with `> `.
+- What the line looks like, what it means to a session and `people:` are in
+  [FLEET-CHAT-API.md](FLEET-CHAT-API.md#who-writes).
+
 ### Who sees it
 
 | reader | how |

@@ -279,7 +279,7 @@ func TestAttachedFilesAreInTheInboxBeforeTheBriefIsDelivered(t *testing.T) {
 	if err := f.Brief(ctx, "T-att", "ram@example.com", "", "look at the files", t0); err != nil {
 		t.Fatal(err)
 	}
-	want := "relay ram@example.com→agent-03: Task T-att from ram@example.com. Files sent with it are in /work/inbox/T-att/. look at the files"
+	want := "relay ram@example.com→agent-03: From: ram@example.com <ram@example.com> (no role, fleetctl)\nTask T-att from ram@example.com. Files sent with it are in /work/inbox/T-att/. look at the files"
 	if calls := fb.box.calls; len(calls) != 1 || calls[0] != want {
 		t.Errorf("calls = %q, want %q", calls, want)
 	}
