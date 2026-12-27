@@ -370,7 +370,7 @@ func run(cfgPath string, once bool) error {
 		notices = &server.Notices{N: notifier, Of: f, Log: log.Printf, Chats: func() []server.ChatAnswers {
 			var out []server.ChatAnswers
 			for _, c := range chats.All() {
-				out = append(out, server.ChatAnswers{ID: c.ID, Owner: c.Owner, Title: c.Title, Answered: c.Answered})
+				out = append(out, server.ChatAnswers{ID: c.ID, Owner: c.Owner, Title: c.Title, Profile: c.Profile, Answered: c.Answered})
 			}
 			return out
 		}}
@@ -388,6 +388,7 @@ func run(cfgPath string, once bool) error {
 	} else {
 		hosts := exthost.Start(ctx, conf, f, cfg.StateDir, log.Printf)
 		if notices != nil {
+			notices.N.AskExtensions(hosts.MayRead)
 			hosts.Tell(func(from string, n ext.Notice) error {
 				return notices.N.NotifyChange(from, n.To, n.Title, n.Body, n.Link, n.Key)
 			})

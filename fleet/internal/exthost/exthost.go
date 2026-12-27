@@ -68,6 +68,7 @@ type host struct {
 	mu       sync.Mutex
 	handlers map[string]http.Handler // by route; nil until it has started
 	failed   error                   // why it does not run
+	reads    func(ctx context.Context, p ext.Person, keys []string) ([]string, error)
 }
 
 // Check is what is wrong with the extensions' part of customize.yaml: a name
@@ -261,6 +262,7 @@ var (
 	ErrFailed   = errors.New("the extension does not run: fleetd's log says why")
 	ErrBusy     = errors.New("the extension has too many requests open; try again in a moment")
 	ErrPanicked = errors.New("the extension failed on this request: fleetd's log says why")
+	ErrNoReads  = errors.New("the extension does not say who may read its notices")
 	ErrSlow     = errors.New("the extension did not answer in time")
 	errTooBig   = errors.New("the extension's answer is too big")
 )
@@ -339,6 +341,58 @@ func (h *host) Notify(n ext.Notice) error {
 		return errors.New("this fleetd sends no notifications")
 	}
 	return (*f)(h.ext.Name, n)
+}
+
+func (h *host) Reads(f func(ctx context.Context, p ext.Person, keys []string) ([]string, error)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.reads = f
+}
+
+// readsFor is how long an extension has to say what somebody may read.
+const readsFor = 2 * time.Second
+
+// MayRead asks an extension which of its notices, by their keys, a person may read now.
+func (hs *Hosts) MayRead(ctx context.Context, name string, p ext.Person, keys []string) ([]string, error) {
+	if !hs.On(name) {
+		return nil, ErrOff
+	}
+	h := hs.by[name]
+	h.mu.Lock()
+	f := h.reads
+	h.mu.Unlock()
+	if f == nil {
+		return nil, ErrNoReads
+	}
+	select {
+	case h.open <- struct{}{}:
+	default:
+		return nil, ErrBusy
+	}
+	ctx, cancel := context.WithTimeout(ctx, readsFor)
+	defer cancel()
+	type said struct {
+		keys []string
+		err  error
+	}
+	done := make(chan said, 1)
+	go func() {
+		defer func() { <-h.open }()
+		defer func() {
+			if x := recover(); x != nil {
+				h.log("panic in Reads: %s\n%s", quoted(fmt.Sprint(x)), debug.Stack())
+				done <- said{err: ErrPanicked}
+			}
+		}()
+		may, err := f(ctx, p, slices.Clone(keys))
+		done <- said{may, err}
+	}()
+	select {
+	case s := <-done:
+		return s.keys, s.err
+	case <-ctx.Done():
+		return nil, ErrSlow
+	}
 }
 
 func (h *host) StateDir() string { return h.dir }

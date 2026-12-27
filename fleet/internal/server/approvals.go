@@ -57,12 +57,23 @@ func (a *approvals) sight(r *http.Request, member *Caller) (approvalSight, error
 	if err != nil {
 		return approvalSight{}, err
 	}
-	s := approvalSight{desk: desk, member: member, who: daemon.Decider{Login: ledger.Operator}}
+	s := approvalSight{desk: desk, member: member} // with the full token nobody is named: it is the orchestrator's
+	if s.who.Operator = member == nil && isOperator(r); s.who.Operator {
+		s.who.Login = ledger.Operator
+	}
 	if c := cmp.Or(member, callerOf(r)); c != nil {
 		s.who.Login, s.who.Name = c.Login, c.Name
 	}
-	s.who.Operator = member == nil && isOperator(r)
 	return s, nil
+}
+
+// sightOf is what a person's device sees of the approvals, asked by nobody's request.
+func sightOf(desk ApprovalOps, c *Caller) approvalSight {
+	s := approvalSight{desk: desk, member: c, who: daemon.Decider{Login: c.Login, Name: c.Name}}
+	if c.Role == string(fleetapi.RoleAdmin) && !c.Own {
+		s.member, s.who.Operator = nil, true
+	}
+	return s
 }
 
 // given says an entry of the member's covers an approval.

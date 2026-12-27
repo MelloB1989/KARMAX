@@ -3,6 +3,7 @@
 package notify
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -33,7 +34,7 @@ const (
 	keepFor      = 30 * 24 * time.Hour
 	unseenFor    = 60 * 24 * time.Hour
 	mostDevices  = 10
-	hourly       = 12 // pushes to a person in an hour; what comes on top is told in one when there is room again
+	hourly       = 12 // pushes of a class to a person in an hour; what comes on top is told in one when there is room again
 	bundleFor    = 5 * time.Second
 	retryAfter   = time.Minute
 	giveUpAfter  = time.Hour
@@ -43,6 +44,32 @@ const (
 	maxBody      = 4000
 	maxPushBody  = 500
 )
+
+// Assistant is who sent a message that no person sent.
+const Assistant = "The fleet's assistant"
+
+// The classes of pushes, each with an hour of its own: messages cannot use up that of what waits for a person.
+const (
+	classWaits = "waits"
+	classOther = "other"
+)
+
+func classOf(kind string) string {
+	if kind == fleetapi.NotifyApproval || kind == fleetapi.NotifyQuestion {
+		return classWaits
+	}
+	return classOther
+}
+
+// Device is a login's device on the tailnet, by its StableID. A right belongs to it, not to the login.
+type Device struct {
+	Login, ID string
+	Shared    bool // it is of another tailnet
+}
+
+// Shows gives those of a login's notifications that one may read now, as they may read them. The ones of which that
+// cannot be said now are unsure.
+type Shows func([]ledger.Notification) (may, unsure []ledger.Notification, err error)
 
 // Service is fleetd's one sender.
 type Service struct {
@@ -56,8 +83,10 @@ type Service struct {
 	Log   func(format string, args ...any)
 	// Name is a login's name, "" for none known.
 	Name func(login string) string
-	// Known says whether a login still has a right here: nothing is pushed to one who left. nil: all are.
-	Known func(login string) (bool, error)
+	// Known says whether a device still has a right here; the token of one that has none is forgotten. nil: all have.
+	Known func(Device) (bool, error)
+	// Shows is Shows for a device, asked as a push goes out. nil: it may read all.
+	Shows func(context.Context, Device, []ledger.Notification) (may, unsure []ledger.Notification, err error)
 	Now   func() time.Time // a test's own
 
 	mu   sync.Mutex
@@ -83,7 +112,7 @@ func (s *Service) now() time.Time {
 
 func (s *Service) log(format string, args ...any) {
 	if s.Log != nil {
-		s.Log(format, args...)
+		s.Log("%s", tokenIn.ReplaceAllString(fmt.Sprintf(format, args...), "[push token]")) // Expo's words may name one
 	}
 }
 
@@ -134,68 +163,40 @@ func (s *Service) Notify(to []string, n Note) error {
 
 // Tell is Notify that pushes at once and says what became of it, by login.
 func (s *Service) Tell(ctx context.Context, to []string, n Note) (map[string]Told, error) {
-	now := s.now()
-	ids, err := s.file(to, n, now)
+	ids, err := s.file(to, n, s.now())
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]Told{}
-	for login, f := range ids {
-		if f.id == 0 {
+	for login, id := range ids {
+		if id == 0 {
 			out[login] = Told{Why: "it was sent before"}
 			continue
 		}
-		if f.why == "" {
-			f.devices, f.why = s.flush(ctx, login, f.id)
-		}
-		out[login] = Told{Devices: f.devices, Why: f.why}
+		devices, why := s.flush(ctx, login, id)
+		out[login] = Told{Devices: devices, Why: why}
 	}
 	return out, nil
 }
 
-type filed struct {
-	id      int64
-	devices int
-	why     string
-}
-
-func (s *Service) file(to []string, n Note, due time.Time) (map[string]filed, error) {
+// file puts a note into each login's inbox and says its id there, 0 when its key was told before.
+func (s *Service) file(to []string, n Note, due time.Time) (map[string]int64, error) {
 	n.Title, n.Body = oneLine(s.clean(n.Title)), strings.TrimSpace(s.clean(n.Body))
 	if err := n.Check(); err != nil {
 		return nil, err
 	}
-	now, out := s.now(), map[string]filed{}
+	out := map[string]int64{}
 	for _, login := range to {
 		login = strings.ToLower(login)
 		if _, ok := out[login]; ok || login == "" {
 			continue
 		}
-		row := ledger.Notification{Login: login, Kind: n.Kind, Key: n.Key, Title: n.Title, Body: n.Body, Link: n.Link, Sender: n.Sender,
-			At: now, Push: ledger.PushWaits, Due: due}
-		set, err := s.Settings(login)
+		id, err := s.DB.AddNotification(ledger.Notification{Login: login, Kind: n.Kind, Key: n.Key, Title: n.Title, Body: n.Body, Link: n.Link, Sender: n.Sender,
+			At: s.now(), Push: ledger.PushWaits, Due: due})
 		if err != nil {
 			return out, err
 		}
-		devices, err := s.DB.NotifyDevices(login)
-		if err != nil {
-			return out, err
-		}
-		why := ""
-		switch until := set.quietUntil(due); {
-		case s.Push == nil:
-			why, row.Push = "this fleet pushes to no device", ledger.PushNone
-		case len(devices) == 0:
-			why, row.Push = "they have no device", ledger.PushNone
-		case slices.Contains(set.Off, n.Kind):
-			why, row.Push = "they switched pushes of this kind off", ledger.PushNone
-		case !until.IsZero() && !(n.Kind == fleetapi.NotifyApproval && set.Approvals):
-			why, row.Due = "it is their quiet time until "+until.Format("15:04 MST")+"; their devices are told then", until
-		}
-		id, err := s.DB.AddNotification(row)
-		if err != nil {
-			return out, err
-		}
-		out[login] = filed{id: id, why: why}
+		out[login] = id
 	}
 	return out, nil
 }
@@ -266,70 +267,171 @@ func (s *Service) lock(login string) func() {
 	return m.Unlock
 }
 
-// flush pushes all that is due for a login in one push. For the notification id, when it was among them, it says how
-// many devices were reached, or why none was.
-func (s *Service) flush(ctx context.Context, login string, id int64) (int, string) {
+// flush pushes all that is due for a login, one push to each device with what that device may read. Whether something
+// may go out is asked here and not when it is filed: rights and settings change while it waits. For the notification id
+// it says how many devices were reached, or why none was.
+func (s *Service) flush(ctx context.Context, login string, id int64) (reached int, why string) {
 	defer s.lock(login)()
 	now := s.now()
+	const failed = "fleetd's ledger failed"
 	due, err := s.DB.DueNotifications(login, now)
 	if err != nil {
 		s.log("notifications: ledger: %v", err)
-		return 0, "fleetd's ledger failed"
+		return 0, failed
 	}
-	if len(due) == 0 {
-		return 0, "it was pushed or read already"
-	}
-	mark := func(push string, at time.Time) {
-		for _, n := range due {
+	why = "it was pushed or read already"
+	mark := func(l []ledger.Notification, push string, at time.Time, because string) {
+		for _, n := range l {
+			if n.ID == id {
+				why = because
+			}
 			if err := s.DB.PushNotification(n.ID, push, at); err != nil {
 				s.log("notifications: ledger: %v", err)
 			}
 		}
 	}
-	if s.Known != nil {
-		if ok, err := s.Known(login); err != nil {
-			s.log("notifications: %v", err)
-			mark(ledger.PushWaits, now.Add(retryAfter))
-			return 0, "fleetd cannot say now who may be told; it is tried again"
-		} else if !ok {
-			mark(ledger.PushNone, now)
-			return 0, "they have no right here any more"
-		}
+	if len(due) == 0 {
+		return 0, why
+	}
+	set, err := s.Settings(login)
+	if err != nil {
+		s.log("notifications: settings: %v", err)
+		mark(due, ledger.PushWaits, now.Add(retryAfter), failed)
+		return 0, failed
 	}
 	devices, err := s.DB.NotifyDevices(login)
-	if err != nil || len(devices) == 0 || s.Push == nil {
-		mark(ledger.PushNone, now)
-		return 0, "they have no device"
-	}
-	past, err := s.DB.Pushes(login, now.Add(-time.Hour))
 	if err != nil {
 		s.log("notifications: ledger: %v", err)
-		return 0, "fleetd's ledger failed"
+		mark(due, ledger.PushWaits, now.Add(retryAfter), failed)
+		return 0, failed
 	}
-	if len(past) >= hourly {
-		at := past[len(past)-hourly].Add(time.Hour + time.Second)
-		mark(ledger.PushWaits, at)
-		return 0, "they had many in the last hour; their devices are told at " + at.Format("15:04 MST")
+	switch {
+	case s.Push == nil:
+		mark(due, ledger.PushNone, now, "this fleet pushes to no device")
+		return 0, why
+	case len(devices) == 0:
+		mark(due, ledger.PushNone, now, "they have no device")
+		return 0, why
 	}
-	msg := s.push(due)
-	msgs := make([]Message, len(devices))
-	for i, d := range devices {
-		msgs[i] = msg
-		msgs[i].To = d.Token
+
+	quiet, full := set.quietUntil(now), map[string]time.Time{}
+	for _, class := range []string{classWaits, classOther} {
+		past, err := s.DB.Pushes(login, class, now.Add(-time.Hour))
+		if err != nil {
+			s.log("notifications: ledger: %v", err)
+			mark(due, ledger.PushWaits, now.Add(retryAfter), failed)
+			return 0, failed
+		}
+		if len(past) >= hourly {
+			full[class] = past[len(past)-hourly].Add(time.Hour + time.Second)
+		}
 	}
+	var out []ledger.Notification
+	for _, n := range due {
+		one := []ledger.Notification{n}
+		at, many := full[classOf(n.Kind)]
+		switch {
+		case slices.Contains(set.Off, n.Kind):
+			mark(one, ledger.PushNone, now, "they switched pushes of this kind off")
+		case !quiet.IsZero() && !(n.Kind == fleetapi.NotifyApproval && set.Approvals):
+			mark(one, ledger.PushWaits, quiet, "it is their quiet time until "+quiet.Format("15:04 MST")+"; their devices are told then")
+		case many:
+			mark(one, ledger.PushWaits, at, "they had many in the last hour; their devices are told at "+at.Format("15:04 MST"))
+		default:
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		return 0, why
+	}
+
+	var to []string // the tokens, and what each device may read
+	var reads [][]ledger.Notification
+	left, unsure := true, map[int64]bool{}
+	for _, d := range devices {
+		dev := Device{Login: login, ID: d.StableID, Shared: d.Shared}
+		if s.Known != nil {
+			ok, err := s.Known(dev)
+			if err != nil {
+				s.log("notifications: %v", err)
+				mark(out, ledger.PushWaits, now.Add(retryAfter), "fleetd cannot say now who may be told; it is tried again")
+				return 0, why
+			}
+			if !ok {
+				if _, err := s.DB.DropNotifyDevice(login, d.ID); err != nil {
+					s.log("notifications: ledger: %v", err)
+				}
+				continue
+			}
+		}
+		left = false
+		may := out
+		if s.Shows != nil {
+			var not []ledger.Notification
+			may, not, err = s.Shows(ctx, dev, out)
+			for _, n := range not {
+				unsure[n.ID] = true
+			}
+			if err != nil {
+				s.log("notifications: %v", err)
+				mark(out, ledger.PushWaits, now.Add(retryAfter), "fleetd cannot say now who may be told; it is tried again")
+				return 0, why
+			}
+		}
+		to, reads = append(to, d.Token), append(reads, may)
+	}
+	if left {
+		mark(out, ledger.PushNone, now, "they have no right here any more")
+		return 0, why
+	}
+	var msgs []Message
+	var shown []map[int64]bool // by message
+	for i, may := range reads {
+		may = slices.DeleteFunc(slices.Clone(may), func(n ledger.Notification) bool { return unsure[n.ID] })
+		if len(may) == 0 {
+			continue
+		}
+		m, ids := s.push(may), map[int64]bool{}
+		m.To = to[i]
+		for _, n := range may {
+			ids[n.ID] = true
+		}
+		msgs, shown = append(msgs, m), append(shown, ids)
+	}
+	seen := func(n ledger.Notification) bool {
+		return slices.ContainsFunc(shown, func(ids map[int64]bool) bool { return ids[n.ID] })
+	}
+	var sends []ledger.Notification
+	for _, n := range out {
+		switch {
+		case unsure[n.ID]:
+			mark([]ledger.Notification{n}, ledger.PushWaits, now.Add(retryAfter), "fleetd cannot say now who may read it; it is tried again")
+		case seen(n):
+			sends = append(sends, n)
+		default:
+			mark([]ledger.Notification{n}, ledger.PushNone, now, "none of their devices may read it")
+		}
+	}
+	if len(sends) == 0 {
+		return 0, why
+	}
+
 	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	tickets, err := s.Push.Send(sctx, msgs)
-	reached := 0
+	any := false
 	for i, t := range tickets {
 		switch {
 		case t.Gone:
-			if err := s.DB.DropNotifyToken(devices[i].Token); err != nil {
+			if err := s.DB.DropNotifyToken(msgs[i].To); err != nil {
 				s.log("notifications: ledger: %v", err)
 			}
 		case t.ID != "":
-			reached++
-			if err := s.DB.AddReceipt(t.ID, devices[i].Token, now); err != nil {
+			any = true
+			if shown[i][id] {
+				reached++
+			}
+			if err := s.DB.AddReceipt(t.ID, msgs[i].To, now); err != nil {
 				s.log("notifications: ledger: %v", err)
 			}
 		default:
@@ -337,23 +439,29 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (int, strin
 		}
 	}
 	if err != nil {
-		s.log("notifications: %v", err) // no token is in it
+		s.log("notifications: %v", err)
 	}
 	var st Status
 	refused := errors.As(err, &st) && st >= 400 && st < 500 && st != 429 // the same again would be refused again
 	switch {
-	case reached > 0:
-		mark(ledger.PushSent, now)
-		if err := s.DB.Pushed(login, now); err != nil {
-			s.log("notifications: ledger: %v", err)
+	case any:
+		mark(sends, ledger.PushSent, now, "no device of theirs could be reached")
+		for _, class := range []string{classWaits, classOther} {
+			if slices.ContainsFunc(sends, func(n ledger.Notification) bool { return classOf(n.Kind) == class }) {
+				if err := s.DB.Pushed(login, class, now); err != nil {
+					s.log("notifications: ledger: %v", err)
+				}
+			}
 		}
-		return reached, ""
-	case err != nil && !refused && now.Sub(due[0].At) < giveUpAfter:
-		mark(ledger.PushWaits, now.Add(retryAfter))
-		return 0, "the push service does not answer; it is tried again"
+	case err != nil && !refused && now.Sub(sends[0].At) < giveUpAfter:
+		mark(sends, ledger.PushWaits, now.Add(retryAfter), "the push service does not answer; it is tried again")
+	default:
+		mark(sends, ledger.PushNone, now, "no device of theirs could be reached")
 	}
-	mark(ledger.PushNone, now)
-	return 0, "no device of theirs could be reached"
+	if reached > 0 {
+		why = ""
+	}
+	return reached, why
 }
 
 // push is what a phone shows for these: the one, or how many there are.
@@ -362,11 +470,11 @@ func (s *Service) push(due []ledger.Notification) Message {
 	m := Message{Sound: "default", Data: map[string]any{"id": last.ID, "kind": last.Kind}}
 	one := func(n ledger.Notification) string {
 		title := pushText(s.clean(n.Title), maxTitle)
-		if n.Sender == "" {
+		if n.Kind != fleetapi.NotifyMessage {
 			return title
 		}
-		from := n.Sender // who sent it is fleetd's to say, not the title's
-		if s.Name != nil && s.Name(n.Sender) != "" {
+		from := cmp.Or(n.Sender, Assistant) // who sent it is fleetd's to say, not the title's
+		if n.Sender != "" && s.Name != nil && s.Name(n.Sender) != "" {
 			from = clip(oneLine(s.Name(n.Sender)), 40)
 		}
 		return from + ": " + title
@@ -379,7 +487,9 @@ func (s *Service) push(due []ledger.Notification) Message {
 	case len(due) == 1:
 		m.Title = one(last)
 		if s.Content == ContentFull {
-			m.Body = pushText(s.clean(last.Body), maxPushBody)
+			if last.Kind != fleetapi.NotifyApproval { // its body names the call
+				m.Body = pushText(s.clean(last.Body), maxPushBody)
+			}
 			if last.Link != "" {
 				m.Data["link"] = last.Link
 			}
@@ -432,10 +542,12 @@ func (s *Service) receipts(ctx context.Context, now time.Time) {
 	}
 }
 
+var tokenIn = regexp.MustCompile(`Expo(nent)?PushToken[^\s"',]*`)
+
 var tokenOK = regexp.MustCompile(`^Expo(nent)?PushToken\[[A-Za-z0-9_-]{8,200}\]$`)
 
-// Register has a device get a login's notifications.
-func (s *Service) Register(login string, in fleetapi.NotifyRegister) (fleetapi.NotifyDevice, error) {
+// Register has a device get its login's notifications.
+func (s *Service) Register(of Device, in fleetapi.NotifyRegister) (fleetapi.NotifyDevice, error) {
 	switch {
 	case !tokenOK.MatchString(in.Token):
 		return fleetapi.NotifyDevice{}, fmt.Errorf("%w: token: want an Expo push token", ErrBad)
@@ -444,12 +556,12 @@ func (s *Service) Register(login string, in fleetapi.NotifyRegister) (fleetapi.N
 	}
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
-	id, err := s.DB.PutNotifyDevice(ledger.NotifyDevice{ID: hex.EncodeToString(b), Login: login, Token: in.Token, Platform: in.Platform,
+	id, err := s.DB.PutNotifyDevice(ledger.NotifyDevice{ID: hex.EncodeToString(b), Login: of.Login, StableID: of.ID, Shared: of.Shared, Token: in.Token, Platform: in.Platform,
 		Version: clip(oneLine(in.Version), 40)}, mostDevices, s.now())
 	if err != nil {
 		return fleetapi.NotifyDevice{}, err
 	}
-	l, err := s.Devices(login)
+	l, err := s.Devices(of.Login)
 	if err != nil {
 		return fleetapi.NotifyDevice{}, err
 	}
@@ -470,27 +582,70 @@ func (s *Service) Devices(login string) ([]fleetapi.NotifyDevice, error) {
 	return out, err
 }
 
-// Inbox is a login's, from before an id on (0: the start). name gives a sender's name.
-func (s *Service) Inbox(login string, before int64, name func(login string) string) (fleetapi.Inbox, error) {
+// Inbox is a login's as shows shows it, from before an id on (0: the start). name gives a sender's name.
+func (s *Service) Inbox(login string, before int64, name func(login string) string, shows Shows) (fleetapi.Inbox, error) {
 	out := fleetapi.Inbox{Items: []fleetapi.Notification{}}
-	l, err := s.DB.Notifications(login, before, page+1)
+	unread, err := s.DB.UnreadNotifications(login)
+	if err == nil {
+		unread, _, err = shows(unread)
+	}
 	if err != nil {
 		return out, err
 	}
-	if out.Unread, err = s.DB.UnreadNotifications(login); err != nil {
-		return out, err
+	out.Unread = len(unread)
+	var l []ledger.Notification
+	for len(l) <= page { // until the page is full of what may be read
+		more, err := s.DB.Notifications(login, before, page+1)
+		if err != nil {
+			return out, err
+		}
+		may, _, err := shows(more)
+		if err != nil {
+			return out, err
+		}
+		l = append(l, may...)
+		if len(more) <= page {
+			break
+		}
+		before = more[len(more)-1].ID
 	}
 	if out.More = len(l) > page; out.More {
 		l = l[:page]
 	}
 	for _, n := range l {
 		x := fleetapi.Notification{ID: n.ID, Kind: n.Kind, Title: n.Title, Body: n.Body, Link: n.Link, At: n.At, Read: n.Read}
-		if n.Sender != "" {
+		switch {
+		case n.Sender != "":
 			x.From = &fleetapi.Person{Login: n.Sender, Name: name(n.Sender)}
+		case n.Kind == fleetapi.NotifyMessage:
+			x.From = &fleetapi.Person{Name: Assistant}
 		}
 		out.Items = append(out.Items, x)
 	}
 	return out, nil
+}
+
+// Read marks these of a login's as read, or all up to upto, as far as shows shows them: what a device may not read
+// stays unread for the one that may.
+func (s *Service) Read(login string, ids []int64, upto int64, shows Shows) error {
+	l, err := s.DB.UnreadNotifications(login)
+	if err != nil {
+		return err
+	}
+	l = slices.DeleteFunc(l, func(n ledger.Notification) bool {
+		if len(ids) > 0 {
+			return !slices.Contains(ids, n.ID)
+		}
+		return n.ID > upto
+	})
+	if l, _, err = shows(l); err != nil {
+		return err
+	}
+	ids = nil
+	for _, n := range l {
+		ids = append(ids, n.ID)
+	}
+	return s.DB.ReadNotifications(login, ids, s.now())
 }
 
 // Settings are a login's.

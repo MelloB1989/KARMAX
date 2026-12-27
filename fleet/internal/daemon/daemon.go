@@ -93,6 +93,7 @@ type Fleet struct {
 	locks  map[string]*sync.Mutex
 	mu     sync.Mutex // guards states
 	runMu  sync.Mutex // Run, Assign: pick and assign are one critical section
+	calls  sync.Map   // the approvals whose call this fleetd is making now, by id
 	states map[string]reconcile.State
 	// held is what each worker's session was given (held.go); under mu.
 	held map[string]heldWork

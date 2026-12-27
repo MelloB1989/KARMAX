@@ -100,7 +100,7 @@ func (db *DB) Tag(d fleetapi.Device) error {
 	return tx.Commit()
 }
 
-// Untag removes a device's tag and its lends.
+// Untag removes a device's tag, its lends and its push token.
 func (db *DB) Untag(stableID string) error {
 	tx, err := db.sql.Begin()
 	if err != nil {
@@ -111,6 +111,9 @@ func (db *DB) Untag(stableID string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM devices WHERE stable_id=?`, stableID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM notify_devices WHERE stable_id=?`, stableID); err != nil {
 		return err
 	}
 	return tx.Commit()

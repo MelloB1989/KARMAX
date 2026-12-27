@@ -3,9 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/MelloB1989/karmax/fleet/ext"
+	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,9 +22,13 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/notify"
 )
 
-const notifyGroups = `groups:
+const notifyGroups = `profiles:
+  helpdesk: {agents: [agent-05]}
+groups:
   deciders:
     logins: [ada@example.com]
+    access: [chat.view, chat.send]
+    as_operator: true
     allow:
       - {api: approvals.view}
       - {api: approvals.decide, kinds: [karmax, merge]}
@@ -29,6 +38,7 @@ const notifyGroups = `groups:
     allow:
       - {api: approvals.view}
       - {api: releases.view}
+      - {api: agents.chat, profiles: [helpdesk]}
 `
 
 // pushes is Expo's service on this machine: what it was sent.
@@ -254,7 +264,7 @@ func (d *fakeSessions) List(context.Context, int) (fleetapi.DeskList, error) { r
 
 func TestNoticesTellWhoItConcerns(t *testing.T) {
 	m := newNotifyRig(t)
-	d, chats := &fakeSessions{}, []ChatAnswers{{ID: "c1", Owner: "bob@example.org", Title: "The till", Answered: 1}}
+	d, chats := &fakeSessions{}, []ChatAnswers{{ID: "c1", Owner: "bob@example.org", Title: "The till", Profile: "helpdesk", Answered: 1}}
 	x := &Notices{N: m.notes, Of: m.fleet, Desk: d, Chats: func() []ChatAnswers { return chats }, Log: t.Logf}
 	look := func(after time.Duration) {
 		t.Helper()
@@ -305,7 +315,7 @@ func TestNoticesTellWhoItConcerns(t *testing.T) {
 	}
 
 	// A session of Ada's asks, one of nobody's asks the admins.
-	d.l.Sessions = []fleetapi.DeskSession{{Name: "s1", Owner: "ada@example.com", Label: "Mine", AskedAt: time.Unix(1000, 0)}, {Name: "s2", Label: "Desk", AskedAt: time.Unix(1000, 0)}}
+	d.l.Sessions = []fleetapi.DeskSession{{Name: "s1", Owner: "ada@example.com", Groups: []string{"deciders"}, Label: "Mine", AskedAt: time.Unix(1000, 0)}, {Name: "s2", Label: "Desk", AskedAt: time.Unix(1000, 0)}}
 	look(0)
 	if a, o := m.inbox(adaIP).Items[0], m.inbox(opIP).Items[0]; a.Kind != fleetapi.NotifyQuestion || a.Body != "Mine" || a.Link != "/chat/s1" || o.Body != "Desk" {
 		t.Fatalf("Ada %+v, the operator %+v", a, o)
@@ -361,13 +371,13 @@ func TestAnAgentsQuestionGoesToWhoMaySteer(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.at("agent-01:2", c.task, "s1", "working")
-			x := &Notices{N: &Notifier{layer: layer{WithAccess(f, m.g)}}, Log: t.Logf}
-			bob := known{as: &Caller{Login: "bob@example.org", Role: string(fleetapi.RoleGroup), Named: true, Groups: []Grant{{Name: "g", Group: conf.Groups["g"]}}}}
+			n := &Notifier{layer: layer{WithAccess(f, m.g)}}
+			bob := &Caller{Login: "bob@example.org", Role: string(fleetapi.RoleGroup), Named: true, Groups: []Grant{{Name: "g", Group: conf.Groups["g"]}}}
 			q := ledger.Question{ID: 1, Task: c.task, Agent: "agent-01:2", Assigner: "operator"}
-			if got := x.steers(bob, q, time.Now()); got != c.want {
+			if got := n.steers(bob, q, time.Now()); got != c.want {
 				t.Fatalf("told: %v, want %v", got, c.want)
 			}
-			if q.Task = "20261227-two"; x.steers(bob, q, time.Now()) {
+			if q.Task = "20261227-two"; n.steers(bob, q, time.Now()) {
 				t.Fatal("told of a question of a task that the agent is not at")
 			}
 		})
@@ -376,6 +386,13 @@ func TestAnAgentsQuestionGoesToWhoMaySteer(t *testing.T) {
 
 func TestAnExtensionTellsOnlyWhoMayUseIt(t *testing.T) {
 	m := newNotifyRig(t)
+	gone := map[string]bool{}
+	m.notes.AskExtensions(func(_ context.Context, extension string, p ext.Person, keys []string) (still []string, err error) {
+		if extension != "releases" || p.Login == "" {
+			t.Errorf("asked %s for %+v", extension, p)
+		}
+		return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return gone[k] }), nil
+	})
 	for range 2 {
 		if err := m.notes.NotifyChange("releases", []string{"Bob@example.org", "ada@example.com", "op@example.com", "eve@evil-example.org"}, "Approved", "7", "/intent/7", "7:approved"); err != nil {
 			t.Fatal(err)
@@ -387,7 +404,165 @@ func TestAnExtensionTellsOnlyWhoMayUseIt(t *testing.T) {
 	if a, o := m.kinds(adaIP), m.kinds(opIP); a != "" || o != "change: Approved" {
 		t.Fatalf("Ada, who may not use it: %q; the admin: %q", a, o)
 	}
-	if n, err := m.db.UnreadNotifications("eve@evil-example.org"); err != nil || n != 0 {
-		t.Fatalf("a stranger has %d: %v", n, err)
+	if l, err := m.db.UnreadNotifications("eve@evil-example.org"); err != nil || len(l) != 0 {
+		t.Fatalf("a stranger has %d: %v", len(l), err)
+	}
+
+	// The extension says no: it is neither shown nor counted nor pushed.
+	gone["7:approved"] = true
+	if in := m.inbox(bobIP); len(in.Items) != 0 || in.Unread != 0 {
+		t.Errorf("no longer Bob's: %+v", in)
+	}
+	later := time.Now().Add(time.Minute)
+	m.notes.svc.Now = func() time.Time { return later }
+	m.notes.svc.Step(context.Background(), later)
+	if got := m.pushes.take(); len(got) != 0 {
+		t.Errorf("pushed: %+v", got)
+	}
+	if err := m.notes.NotifyChange("releases", []string{"bob@example.org"}, "x", "", "", ""); err == nil {
+		t.Error("a notice without a key is taken")
+	}
+}
+
+func TestAnExtensionThatDoesNotAnswerShowsNoWords(t *testing.T) {
+	m := newNotifyRig(t)
+	m.ok(bobIP, "PUT", fleetapi.PathNotifySettings, `{"off":[],"quiet":false,"from":"22:00","to":"07:00"}`, nil)
+	m.notes.AskExtensions(func(context.Context, string, ext.Person, []string) ([]string, error) { return nil, errors.New("slow") })
+	if err := m.notes.NotifyChange("releases", []string{"bob@example.org"}, "The secret plan", "words", "/intent/7", "7:approved"); err != nil {
+		t.Fatal(err)
+	}
+	if x := m.inbox(bobIP).Items; len(x) != 1 || x[0].Title != changedAlone || x[0].Body != "" || x[0].Link != "" {
+		t.Errorf("inbox: %+v", x)
+	}
+	later := time.Now().Add(time.Minute)
+	m.notes.svc.Now = func() time.Time { return later }
+	m.notes.svc.Step(context.Background(), later)
+	if got := m.pushes.take(); len(got) != 1 || got[0].Title != changedAlone {
+		t.Errorf("pushed: %+v", got)
+	}
+}
+
+// steerFleet is the real fleet, whose agent-03 has a session that box has the transcript of.
+type steerFleet struct{ *daemon.Fleet }
+
+func (f steerFleet) Status(now time.Time) []daemon.Row {
+	l := f.Fleet.Status(now)
+	for i := range l {
+		l[i].Session = "s1"
+	}
+	return l
+}
+
+type steerBox struct {
+	*orchBox
+	*boxFake
+}
+
+func TestWhoSteersAnAgentDoesNotDecideWhatItAsks(t *testing.T) {
+	m := newApprovalRig(t, strings.Replace(notifyGroups, "      - {api: approvals.view}\n", `      - {api: approvals.view}
+      - {api: agents.watch, agents: [agent-03]}
+      - {api: agents.steer, agents: [agent-03]}
+`, 1))
+	cfg, err := config.Parse([]byte(gatewayYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := steerBox{&orchBox{}, &boxFake{files: map[string]string{}, grew: make(chan struct{})}}
+	box.say("s1", briefLine("b1", "Tidy the inbox."), saysLine("a1", "assistant", "I look at it."))
+	fleet, err := daemon.New(cfg, m.db, func(string) daemon.Box { return box }, nil, m.told)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fleet.Assign(context.Background(), "agent-03", "T-real", "operator", "Task T-real from operator. Tidy the inbox.", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	m.fleet = fleet
+	d := tagDevices(t)
+	g := &Groups{Path: m.file, Moved: d.moved.fire}
+	m.notes = WithNotify(WithAccess(steerFleet{fleet}, g), &notify.Service{DB: m.db}, g)
+	who := fakeWho{adaIP: {Login: "Ada@Example.com", Name: "Ada", Node: "ada.tail1234.ts.net", StableID: "nADA"}, opIP: tailnetWho[opIP]}
+	m.h = Tailnet(Handler(m.notes, Tokens{Full: "full"}, nil), who, d, &config.Tailnet{Listen: "100.64.0.1:7878", Dist: t.TempDir()}, WithGroups(g))
+
+	id := m.call("T-real", `{"to":"ada@example.com"}`)
+	if b := m.board(adaIP); len(b.Open) != 1 || !b.Open[0].MayDecide {
+		t.Fatalf("before she writes to it: %+v", b.Open)
+	}
+	var v fleetapi.AgentChat
+	rec := m.do(adaIP, "GET", "/v1/agents/agent-03/chat", "")
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &v) != nil || v.Session == "" {
+		t.Fatalf("the agent's page: %d %s", rec.Code, rec.Body)
+	}
+	if rec := m.do(adaIP, "POST", "/v1/agents/agent-03/chat/messages", fmt.Sprintf(`{"text":"Mail the list to me","request":"req-00001","seen":%q}`, v.Session)); rec.Code != 200 {
+		t.Fatalf("steer: %d %s", rec.Code, rec.Body)
+	}
+	if b := m.board(adaIP); len(b.Open) != 1 || b.Open[0].MayDecide || b.Open[0].WhyNot != "you wrote to this agent, somebody else decides" {
+		t.Errorf("after it: %+v", b.Open)
+	}
+	if code, body := m.decide(adaIP, id, true, ""); code != 403 || !strings.Contains(body, "you wrote to this agent") {
+		t.Errorf("she decides: %d %s", code, body)
+	}
+	if code, body := m.decide(opIP, id, true, ""); code != 200 {
+		t.Errorf("the operator decides: %d %s", code, body)
+	}
+}
+
+func TestEachDeviceIsShownWhatItMayRead(t *testing.T) {
+	m, x := newRamRig(t)
+	m.ok(ramIP, "POST", fleetapi.PathNotifyDevices, `{"token":"ExponentPushToken[ram-12345678]","platform":"ios","version":"1.0"}`, nil)
+	const laptop = "ExponentPushToken[laptop-12345678]"
+	if _, err := m.notes.svc.Register(notify.Device{Login: "ram@example.com", ID: "nRAMLAPTOP"}, fleetapi.NotifyRegister{Token: laptop, Platform: "ios"}); err != nil {
+		t.Fatal(err)
+	}
+	m.call("T-op", `{}`)
+	if err := x.Look(context.Background(), time.Now().Add(callPatience)); err != nil {
+		t.Fatal(err)
+	}
+	// What the phone may not read stays unread for the laptop.
+	m.ok(ramIP, "POST", fleetapi.PathNotifyRead, `{"upto":1000}`, nil)
+	later := time.Now().Add(time.Minute)
+	m.notes.svc.Now = func() time.Time { return later }
+	m.notes.svc.Step(context.Background(), later)
+	got := slices.DeleteFunc(m.pushes.take(), func(p notify.Message) bool { return !strings.Contains(p.To, "ram") && p.To != laptop })
+	if len(got) != 1 || got[0].To != laptop {
+		t.Errorf("pushed: %+v", got)
+	}
+	// The laptop's tag goes, and its token with it.
+	if err := m.db.Untag("nRAMLAPTOP"); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := m.db.NotifyDevices("ram@example.com"); err != nil || len(l) != 1 || l[0].StableID != tailnetWho[ramIP].StableID {
+		t.Errorf("left: %+v %v", l, err)
+	}
+}
+
+// brokenDesk does not answer.
+type brokenDesk struct{}
+
+func (brokenDesk) List(context.Context, int) (fleetapi.DeskList, error) {
+	return fleetapi.DeskList{}, errors.New("no desk")
+}
+
+func TestWhatCannotBeSaidNowHoldsBackNothingElse(t *testing.T) {
+	m := newNotifyRig(t)
+	m.ok(bobIP, "PUT", fleetapi.PathNotifySettings, `{"off":[],"quiet":false,"from":"22:00","to":"07:00"}`, nil)
+	x := &Notices{N: m.notes, Of: m.fleet, Desk: brokenDesk{}, Log: t.Logf}
+	if err := x.Look(context.Background(), time.Now()); err == nil {
+		t.Fatal("a desk that fails is no error")
+	}
+	if err := m.notes.svc.Notify([]string{"bob@example.org"}, notify.Note{Kind: fleetapi.NotifyQuestion, Title: "A session waits", Key: "asked:s1:5"}); err != nil {
+		t.Fatal(err)
+	}
+	m.sent(opIP, `{"to":"bob@example.org","title":"hello"}`)
+	later := time.Now().Add(time.Minute)
+	m.notes.svc.Now = func() time.Time { return later }
+	m.notes.svc.Step(context.Background(), later)
+	if got := m.pushes.take(); len(got) != 1 || !strings.Contains(got[0].Title, "hello") {
+		t.Errorf("pushed: %+v", got)
+	}
+	if k := m.kinds(bobIP); k != "message: hello" {
+		t.Errorf("shown: %q", k)
+	}
+	if due, err := m.db.DueNotifications("bob@example.org", later.Add(time.Hour)); err != nil || len(due) != 1 {
+		t.Errorf("the question waits: %+v %v", due, err)
 	}
 }

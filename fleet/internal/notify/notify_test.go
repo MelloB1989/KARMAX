@@ -126,7 +126,7 @@ func newRig(t *testing.T) *rig {
 
 func (r *rig) device(login, name string) {
 	r.t.Helper()
-	if _, err := r.Register(login, fleetapi.NotifyRegister{Token: token(name), Platform: "ios", Version: "1.0"}); err != nil {
+	if _, err := r.Register(Device{Login: login}, fleetapi.NotifyRegister{Token: token(name), Platform: "ios", Version: "1.0"}); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -174,7 +174,7 @@ func (r *rig) devices(login string) int {
 }
 
 func (r *rig) inbox(login string) fleetapi.Inbox {
-	in, err := r.Inbox(login, 0, func(string) string { return "" })
+	in, err := r.Inbox(login, 0, func(string) string { return "" }, func(l []ledger.Notification) (may, unsure []ledger.Notification, err error) { return l, nil, nil })
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestTheSameKeyIsToldOnceAndSeveralInOnePush(t *testing.T) {
 	if err := r.Settle("approval:9"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.DB.ReadNotifications(ada, nil, r.inbox(ada).Items[0].ID, r.now); err != nil {
+	if err := r.Read(ada, nil, r.inbox(ada).Items[0].ID, func(l []ledger.Notification) (may, unsure []ledger.Notification, err error) { return l, nil, nil }); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.step(bundleFor); len(got) != 0 || r.inbox(ada).Unread != 0 {
@@ -375,7 +375,7 @@ func TestAPushThatFailedIsTriedAgain(t *testing.T) {
 func TestNothingIsPushedToOneWhoLeft(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	r.Known = func(login string) (bool, error) { return login != ada, nil }
+	r.Known = func(d Device) (bool, error) { return d.Login != ada, nil }
 	if told := r.tell(ada, Note{Kind: fleetapi.NotifyMessage, Title: "x"}); told.Devices != 0 || len(r.x.take()) != 0 {
 		t.Fatalf("told %+v", told)
 	}
@@ -405,7 +405,7 @@ func TestADeviceBelongsToWhoSignedInLast(t *testing.T) {
 		t.Error("what is old is kept")
 	}
 	for _, bad := range []fleetapi.NotifyRegister{{Token: "x", Platform: "ios"}, {Token: token("x"), Platform: "web"}} {
-		if _, err := r.Register(ada, bad); err == nil {
+		if _, err := r.Register(Device{Login: ada}, bad); err == nil {
 			t.Errorf("%+v was taken", bad)
 		}
 	}
@@ -453,5 +453,44 @@ func TestAWordForAPerson(t *testing.T) {
 		if s := strings.Join(got, " "); s != want {
 			t.Errorf("%q means %q, want %q", to, s, want)
 		}
+	}
+}
+
+func TestNoPushNamesTheCallOfAnApproval(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.Content = ContentFull
+	r.note(ada, Note{Kind: fleetapi.NotifyApproval, Title: "agent-03 waits for an approval", Body: "agent-03 wants to call google.mail.send", Key: "a"})
+	if got := r.step(time.Minute); len(got) != 1 || got[0].Body != "" || strings.Contains(got[0].Title, "google") {
+		t.Errorf("pushed: %+v", got)
+	}
+}
+
+func TestWhatADeviceMayNotReadIsNotPushedToIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sure := false
+	r.Shows = func(_ context.Context, d Device, l []ledger.Notification) (may, unsure []ledger.Notification, err error) {
+		for _, n := range l {
+			switch {
+			case n.Title == "open":
+				may = append(may, n)
+			case !sure:
+				unsure = append(unsure, n)
+			}
+		}
+		return may, unsure, nil
+	}
+	r.note(ada, Note{Kind: fleetapi.NotifyMessage, Title: "open", Sender: bob})
+	r.note(ada, Note{Kind: fleetapi.NotifyMessage, Title: "shut", Sender: bob})
+	if got := r.step(time.Minute); len(got) != 1 || !strings.HasSuffix(got[0].Title, "open") {
+		t.Errorf("pushed: %+v", got)
+	}
+	sure = true
+	if got := r.step(2 * time.Minute); len(got) != 0 {
+		t.Errorf("pushed what it may not read: %+v", got)
+	}
+	if due, err := r.DB.DueNotifications(ada, r.now.Add(time.Hour)); err != nil || len(due) != 0 {
+		t.Errorf("still waits: %+v %v", due, err)
 	}
 }

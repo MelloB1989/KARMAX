@@ -3,11 +3,13 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,7 +32,8 @@ func (f *Fleet) ApprovalsChanged() <-chan struct{} { return f.db.ApprovalsChange
 // ApprovalsSince is every approval that waits, and each one decided since then, oldest first.
 func (f *Fleet) ApprovalsSince(since time.Time) ([]ledger.Approval, error) {
 	f.expire(time.Now())
-	return f.db.ApprovalsSince(since)
+	l, err := f.db.ApprovalsSince(since)
+	return f.noted(l), err
 }
 
 // ApprovalByID is one approval, ErrNoTask when there is none.
@@ -50,8 +53,11 @@ func (f *Fleet) ApprovalProject(a ledger.Approval) string {
 
 // ApprovalView is an approval as who sees it.
 func (f *Fleet) ApprovalView(a ledger.Approval, who Decider) fleetapi.ApprovalItem {
+	who = f.decides(who)
+	seen := approvalSeen(a) // of what was asked, not of what is shown
+	a.Reason, a.Note = f.Clean(a.Reason), f.Clean(a.Note)
 	out := fleetapi.ApprovalItem{ID: a.ID, Kind: a.Kind, Agent: a.Agent, Task: a.Task, Project: f.ApprovalProject(a), Tool: a.Tool,
-		Reason: f.redactSecrets(a.Reason), At: a.At, Expires: a.Expires, State: a.State, Decided: a.Decided, Note: f.redactSecrets(a.Note), Seen: approvalSeen(a)}
+		Reason: a.Reason, At: a.At, Expires: a.Expires, State: a.State, Decided: a.Decided, Note: a.Note, Seen: seen}
 	out.Args, out.Masked = f.maskArgs(a.Args)
 	out.Title, out.Effect = approvalWords(a, out.Args)
 	if out.Reason == out.Title {
@@ -157,26 +163,63 @@ func (f *Fleet) mayDecide(a ledger.Approval, who Decider) error {
 		if a.Kind == ledger.ApprovalKarmax && f.known(a.Agent) != nil {
 			return fmt.Errorf("%w: approval %d was asked for with the full token: only the operator decides it", ErrRefused, a.ID)
 		}
-		if f.askedBy(a, who.Login) {
-			return fmt.Errorf("%w: approval %d comes from your own work: somebody else decides it", ErrRefused, a.ID)
+		if why := f.askedBy(a, who.Login); why != "" {
+			return fmt.Errorf("%w: %s, somebody else decides", ErrRefused, why)
 		}
 	}
 	return f.refuses(a, who.Login, who.Operator || who.Vouched)
 }
 
-// askedBy says an approval is a person's own: they asked, or an agent did on a task they gave.
-func (f *Fleet) askedBy(a ledger.Approval, login string) bool {
-	if strings.EqualFold(a.Agent, login) || ledger.OwnedBy(a.Agent, login) {
-		return true
+// askedBy is why an approval is a person's own, "" when it is not: they asked, or an agent did on a task that they
+// gave, or since it was given they wrote to that agent.
+func (f *Fleet) askedBy(a ledger.Approval, login string) string {
+	if ledger.OwnedBy(a.Agent, login) {
+		return "you asked for this yourself"
 	}
 	if a.Task == "" {
-		return false
+		return ""
 	}
+	const unread = "fleetd cannot read now who asked for this" // which does not say that it was another
 	t, err := f.TaskAgent(a.Task)
-	if errors.Is(err, ErrNoTask) {
-		return false
+	switch {
+	case errors.Is(err, ErrNoTask):
+		return ""
+	case err != nil:
+		return unread
+	case ledger.OwnedBy(t.Assigner, login):
+		return "you gave this agent its task"
 	}
-	return err != nil || ledger.OwnedBy(t.Assigner, login) // a ledger that cannot be read does not say it is another's
+	wrote, err := f.db.WroteTo(a.Agent, a.Task, t.Assigned)
+	if err != nil {
+		return unread
+	}
+	if slices.ContainsFunc(wrote, func(from string) bool { return ledger.OwnedBy(from, login) }) {
+		return "you wrote to this agent"
+	}
+	return ""
+}
+
+// decides is who with the name of the full token's holder, who gives none: the orchestrator.
+func (f *Fleet) decides(who Decider) Decider {
+	if who.Login == "" && !who.Operator {
+		who.Login = f.cfg.Orchestrator.Name
+	}
+	return who
+}
+
+// noted is l with a word on each call that has begun and of which fleetd has no answer: it runs now, or fleetd ended
+// before the answer came.
+func (f *Fleet) noted(l []ledger.Approval) []ledger.Approval {
+	for i, a := range l {
+		if a.State != ledger.Ran || a.Note != "" {
+			continue
+		}
+		l[i].Note = "not known whether it was done: fleetd stopped before the answer came. Look there before it is asked for again"
+		if _, runs := f.calls.Load(a.ID); runs {
+			l[i].Note = "it runs now"
+		}
+	}
+	return l
 }
 
 // DecideSeen decides an approval as who saw it: in.Seen is the version they looked at. The same decision by the same
@@ -197,9 +240,7 @@ func (f *Fleet) DecideSeen(ctx context.Context, id int64, who Decider, in fleeta
 	if err != nil {
 		return a, err
 	}
-	if who.Login == "" && !who.Operator {
-		who.Login = f.cfg.Orchestrator.Name // the full token
-	}
+	who = f.decides(who)
 	if err := f.mayDecide(a, who); err != nil {
 		return a, err
 	}
@@ -253,6 +294,15 @@ func byWhom(a ledger.Approval) string {
 
 // Unanswered are the questions of agents that wait for an answer.
 func (f *Fleet) Unanswered() ([]ledger.Question, error) { return f.db.Unanswered() }
+
+// Question is one an agent asked, answered or not; ErrNoTask when there is none.
+func (f *Fleet) Question(id int64) (ledger.Question, error) {
+	q, err := f.db.QuestionByID(id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return q, fmt.Errorf("%w: no question %d", ErrNoTask, id)
+	}
+	return q, err
+}
 
 // Clean is a text without the secrets in it.
 func (f *Fleet) Clean(text string) string {

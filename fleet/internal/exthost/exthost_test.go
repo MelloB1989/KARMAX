@@ -289,6 +289,32 @@ func TestRegisterRefusesMistakes(t *testing.T) {
 	}
 }
 
+func TestAnExtensionSaysWhoMayRead(t *testing.T) {
+	h := &host{ext: ext.Extension{Name: "board"}, open: make(chan struct{}, 4), log: t.Logf}
+	hs := &Hosts{by: map[string]*host{"board": h}}
+	ask := func() ([]string, error) {
+		return hs.MayRead(context.Background(), "board", ext.Person{Login: "ram@example.com"}, []string{"a", "b"})
+	}
+	if _, err := ask(); !errors.Is(err, ErrNoReads) {
+		t.Errorf("before it says: %v", err)
+	}
+	if _, err := hs.MayRead(context.Background(), "none", ext.Person{}, nil); !errors.Is(err, ErrOff) {
+		t.Errorf("one that is off: %v", err)
+	}
+	h.Reads(func(_ context.Context, p ext.Person, keys []string) ([]string, error) { return keys[:1], nil })
+	if got, err := ask(); err != nil || len(got) != 1 || got[0] != "a" {
+		t.Errorf("%q %v", got, err)
+	}
+	h.Reads(func(context.Context, ext.Person, []string) ([]string, error) { panic("x") })
+	if _, err := ask(); !errors.Is(err, ErrPanicked) {
+		t.Errorf("a panic: %v", err)
+	}
+	h.Reads(func(ctx context.Context, _ ext.Person, _ []string) ([]string, error) { select {} })
+	if _, err := ask(); !errors.Is(err, ErrSlow) {
+		t.Errorf("one that hangs: %v", err)
+	}
+}
+
 func TestAnExtensionTellsPeople(t *testing.T) {
 	hs := &Hosts{}
 	h := &host{ext: ext.Extension{Name: "board"}, all: hs}

@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS notify_people (
   login TEXT PRIMARY KEY, name TEXT NOT NULL, stable_id TEXT NOT NULL, shared INTEGER NOT NULL, seen INTEGER NOT NULL, settings TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS notify_devices (
   id TEXT PRIMARY KEY, login TEXT NOT NULL, token TEXT NOT NULL UNIQUE, platform TEXT NOT NULL, version TEXT NOT NULL,
-  added INTEGER NOT NULL, seen INTEGER NOT NULL);
+  added INTEGER NOT NULL, seen INTEGER NOT NULL, stable_id TEXT NOT NULL, shared INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT, login TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
   body TEXT NOT NULL, link TEXT NOT NULL, sender TEXT NOT NULL, at INTEGER NOT NULL, read INTEGER,
@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS notifications (
 CREATE UNIQUE INDEX IF NOT EXISTS notifications_key ON notifications(login, key) WHERE key <> '';
 CREATE INDEX IF NOT EXISTS notifications_login ON notifications(login, id);
 CREATE INDEX IF NOT EXISTS notifications_due ON notifications(push, due);
-CREATE TABLE IF NOT EXISTS notify_pushes (login TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS notify_pushes (login TEXT NOT NULL, at INTEGER NOT NULL, class TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS notify_receipts (
   ticket TEXT PRIMARY KEY, token TEXT NOT NULL, at INTEGER NOT NULL);
 `
@@ -42,6 +42,8 @@ type NotifyPerson struct {
 // NotifyDevice is a device that takes a login's notifications.
 type NotifyDevice struct {
 	ID, Login, Token, Platform, Version string
+	StableID                            string // the tailnet device that registered it
+	Shared                              bool   // that device is of another tailnet
 	Added, Seen                         time.Time
 }
 
@@ -54,8 +56,11 @@ type Notification struct {
 	Due                                         time.Time
 }
 
-// SawPerson files who signed in.
+// SawPerson files who signed in. The device is theirs from now on: it takes nobody else's notifications.
 func (db *DB) SawPerson(p NotifyPerson, now time.Time) error {
+	if _, err := db.sql.Exec(`DELETE FROM notify_devices WHERE stable_id=? AND stable_id<>'' AND login<>lower(?)`, p.StableID, p.Login); err != nil {
+		return err
+	}
 	_, err := db.sql.Exec(`INSERT INTO notify_people(login, name, stable_id, shared, seen) VALUES(lower(?),?,?,?,?)
 		ON CONFLICT(login) DO UPDATE SET name=excluded.name, stable_id=excluded.stable_id, shared=excluded.shared, seen=excluded.seen`,
 		p.Login, p.Name, p.StableID, p.Shared, now.Unix())
@@ -107,9 +112,9 @@ func (db *DB) PutNotifyDevice(d NotifyDevice, most int, now time.Time) (id strin
 	if _, err := tx.Exec(`DELETE FROM notify_devices WHERE token=? AND login<>lower(?)`, d.Token, d.Login); err != nil {
 		return "", err
 	}
-	if err := tx.QueryRow(`INSERT INTO notify_devices(id, login, token, platform, version, added, seen) VALUES(?,lower(?),?,?,?,?,?)
-		ON CONFLICT(token) DO UPDATE SET platform=excluded.platform, version=excluded.version, seen=excluded.seen RETURNING id`,
-		d.ID, d.Login, d.Token, d.Platform, d.Version, now.Unix(), now.Unix()).Scan(&id); err != nil {
+	if err := tx.QueryRow(`INSERT INTO notify_devices(id, login, token, platform, version, added, seen, stable_id, shared) VALUES(?,lower(?),?,?,?,?,?,?,?)
+		ON CONFLICT(token) DO UPDATE SET platform=excluded.platform, version=excluded.version, seen=excluded.seen, stable_id=excluded.stable_id, shared=excluded.shared RETURNING id`,
+		d.ID, d.Login, d.Token, d.Platform, d.Version, now.Unix(), now.Unix(), d.StableID, d.Shared).Scan(&id); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`DELETE FROM notify_devices WHERE login=lower(?) AND id<>? AND id NOT IN (
@@ -119,9 +124,9 @@ func (db *DB) PutNotifyDevice(d NotifyDevice, most int, now time.Time) (id strin
 	return id, tx.Commit()
 }
 
-// NotifyDevices are a login's.
+// NotifyDevices are a login's, or everybody's with "".
 func (db *DB) NotifyDevices(login string) ([]NotifyDevice, error) {
-	rows, err := db.sql.Query(`SELECT id, login, token, platform, version, added, seen FROM notify_devices WHERE login=lower(?) ORDER BY added, rowid`, login)
+	rows, err := db.sql.Query(`SELECT id, login, token, platform, version, added, seen, stable_id, shared FROM notify_devices WHERE ?='' OR login=lower(?) ORDER BY added, rowid`, login, login)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +135,7 @@ func (db *DB) NotifyDevices(login string) ([]NotifyDevice, error) {
 	for rows.Next() {
 		var d NotifyDevice
 		var added, seen int64
-		if err := rows.Scan(&d.ID, &d.Login, &d.Token, &d.Platform, &d.Version, &added, &seen); err != nil {
+		if err := rows.Scan(&d.ID, &d.Login, &d.Token, &d.Platform, &d.Version, &added, &seen, &d.StableID, &d.Shared); err != nil {
 			return nil, err
 		}
 		d.Added, d.Seen = time.Unix(added, 0), time.Unix(seen, 0)
@@ -199,20 +204,15 @@ func (db *DB) Notifications(login string, before int64, limit int) ([]Notificati
 	return db.notifications(`login=lower(?) AND (?=0 OR id<?) ORDER BY id DESC LIMIT ?`, login, before, before, limit)
 }
 
-// UnreadNotifications counts a login's.
-func (db *DB) UnreadNotifications(login string) (n int, err error) {
-	err = db.sql.QueryRow(`SELECT COUNT(*) FROM notifications WHERE login=lower(?) AND read IS NULL`, login).Scan(&n)
-	return n, err
+// UnreadNotifications are a login's, the newest first.
+func (db *DB) UnreadNotifications(login string) ([]Notification, error) {
+	return db.notifications(`login=lower(?) AND read IS NULL ORDER BY id DESC`, login)
 }
 
-// ReadNotifications marks a login's as read: these ids, or with none every one up to upto. What was read is not pushed.
-func (db *DB) ReadNotifications(login string, ids []int64, upto int64, now time.Time) error {
+// ReadNotifications marks these of a login's as read. What was read is not pushed.
+func (db *DB) ReadNotifications(login string, ids []int64, now time.Time) error {
 	const set = `UPDATE notifications SET read=?, push=CASE push WHEN 'waits' THEN 'none' ELSE push END WHERE login=lower(?) AND read IS NULL AND `
 	defer db.notes.fire()
-	if len(ids) == 0 {
-		_, err := db.sql.Exec(set+`id<=?`, now.Unix(), login, upto)
-		return err
-	}
 	for _, id := range ids {
 		if _, err := db.sql.Exec(set+`id=?`, now.Unix(), login, id); err != nil {
 			return err
@@ -262,21 +262,34 @@ func (db *DB) PushNotification(id int64, push string, due time.Time) error {
 	return err
 }
 
-// SentSince counts what a sender sent since then, by its receivers' inboxes.
-func (db *DB) SentSince(sender string, since time.Time) (n int, err error) {
-	err = db.sql.QueryRow(`SELECT COUNT(*) FROM notifications WHERE sender=? AND at>=?`, sender, since.Unix()).Scan(&n)
-	return n, err
+// SentSince counts what a sender sent since then, by receiver.
+func (db *DB) SentSince(sender string, since time.Time) (map[string]int, error) {
+	rows, err := db.sql.Query(`SELECT login, COUNT(*) FROM notifications WHERE sender=? AND at>=? GROUP BY login`, sender, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var login string
+		var n int
+		if err := rows.Scan(&login, &n); err != nil {
+			return nil, err
+		}
+		out[login] = n
+	}
+	return out, rows.Err()
 }
 
-// Pushed files a push to a login's devices, and Pushes are when the ones since then were.
-func (db *DB) Pushed(login string, now time.Time) error {
-	_, err := db.sql.Exec(`INSERT INTO notify_pushes(login, at) VALUES(lower(?),?)`, login, now.Unix())
+// Pushed files a push of a class to a login's devices, and Pushes are when the ones since then were.
+func (db *DB) Pushed(login, class string, now time.Time) error {
+	_, err := db.sql.Exec(`INSERT INTO notify_pushes(login, class, at) VALUES(lower(?),?,?)`, login, class, now.Unix())
 	return err
 }
 
-// Pushes are when a login was pushed to since then, oldest first.
-func (db *DB) Pushes(login string, since time.Time) ([]time.Time, error) {
-	rows, err := db.sql.Query(`SELECT at FROM notify_pushes WHERE login=lower(?) AND at>? ORDER BY at`, login, since.Unix())
+// Pushes are when a login was pushed one of a class since then, oldest first.
+func (db *DB) Pushes(login, class string, since time.Time) ([]time.Time, error) {
+	rows, err := db.sql.Query(`SELECT at FROM notify_pushes WHERE login=lower(?) AND class=? AND at>? ORDER BY at`, login, class, since.Unix())
 	if err != nil {
 		return nil, err
 	}

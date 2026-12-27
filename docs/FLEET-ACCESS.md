@@ -344,13 +344,17 @@ approvals the entry covers, and for nothing else.
   a task of no project is not covered. `agents` goes by who asks; for a project's gate that is its lead, `lead-shop`.
 - `approvals.view` shows what an agent wants to send, the text of a mail too. Values that fleetd knows as secrets, or that
   look like one, are shown as `[secret]`, and `masked` says so.
-- Nobody decides on their own request: not one they made, nor one of an agent on a task they gave. What was asked for with
+- Nobody decides on their own request: not one they made, nor one of an agent on a task they gave, nor one of an agent
+  they wrote to about its task or since it was given (a message, an answer). `why_not` says which. What was asked for with
   the full token is the operator's alone, as fleetd cannot tell whose session it was.
 - While leads run as fleetd's user (`leads.user` is not set), a yes to `merge`, `plan`, `spec` and `view` also takes the code that
   fleetd sends to the operator's chat (`needs_code`), from a member as from the operator.
 - A decision sends `seen`, the version it was made on. If that is no longer what waits, or somebody was faster, the answer is
   409. The same decision by the same person again changes nothing. A no needs a reason. Who decided, by name and
-  login, is kept and told to the agent or the lead.
+  login, is kept and told to the agent or the lead; what is decided with the full token is on record as the
+  orchestrator's.
+- A call that was approved and begun is never made twice. While it runs, or when fleetd stopped before its answer came,
+  `note` says so: then nobody knows whether it was done.
 - The board has an `ETag`. A request with `If-None-Match` and `?wait=50s` is held until something changes (304 if nothing does).
 
 ## Notifications
@@ -358,19 +362,23 @@ approvals the entry covers, and for nothing else.
 Everybody with a tagged device or in a group has an inbox with fleetd, kept for 30 days, and may register phones for it. All of it is by
 login and a person's own: nobody reads another's, no admin either, and a token has none.
 
+A right belongs to a device, and so does what is shown: with an admin laptop and a guest phone, the phone neither lists
+nor is pushed what only the laptop may read. Rights are asked again each time an inbox is read and as a push goes out:
+what one may read no more is gone from both.
+
 | Route | |
 |---|---|
-| `POST /v1/devices` | `{token, platform, version}`: this phone (its Expo push token) takes my notifications. The app sends it at each start. The one who signed in last on a phone has it |
+| `POST /v1/devices` | `{token, platform, version}`: this phone (its Expo push token) takes my notifications. The app sends it at each start. It belongs to the tailnet device that sent it and is forgotten when that device loses its access, or somebody else signs in on it |
 | `GET /v1/devices`, `DELETE /v1/devices/{id}` | my phones; signing out deletes one |
 | `GET /v1/notifications` | my inbox, the newest first, with `unread`; `before` for older ones, `ETag` and `wait=50s` as on the approvals' board |
-| `POST /v1/notifications/read` | `{ids}` or `{upto}` |
+| `POST /v1/notifications/read` | `{ids}` or `{upto}`; only what this device may read |
 | `GET`, `PUT /v1/notifications/settings` | the kinds that stay in the inbox (`off`), and quiet hours (`quiet`, `from`, `to`, `zone`; 22:00 to 07:00 in fleetd's zone unless set); `approvals: true` lets approvals pass them |
 | `POST /v1/notifications/send` | `{to` or `group, title, body, link, dedupe}`: admins, the full token, and `notify.send` |
 
 | Kind | Who is told, and when |
 |---|---|
-| `message` | whom somebody, or the assistant, wrote to |
-| `approval` | who may decide on it (admins and `approvals.decide`): a gate at once, an agent's tool call when it has waited 30 seconds. It counts as read once it is decided. A push names the agent or the project, never the call or a command |
+| `message` | whom somebody wrote to. One sent with a token is from "The fleet's assistant", never from a person |
+| `approval` | who may decide on it (admins and `approvals.decide`): a gate at once, an agent's tool call when it has waited 30 seconds. It counts as read once it is decided. A push names the agent or the project, never the call or a command, with `content: full` too |
 | `question` | an agent's: who gave the task, admins when that was the operator, and who may write to the agent about that task (`agents.steer` with `agents.watch`). A desk session's: who started it, else admins and who may answer it |
 | `answer` | whose chat or session has answered, when they have not looked at it for 30 seconds |
 | `change` | whom an extension names ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md)) |
@@ -387,7 +395,9 @@ notifications:
 - Expo and Apple can read what a push carries. With `title` that is the title and, for a message, who sent it; with `none` only that there is news. The
   body stays with fleetd, where the app gets it. In no setting does a push have a value that fleetd knows as a secret, or code (what stands
   between backticks). fleetd cannot tell what else is private: the title is for others' servers.
-- What comes within 5 seconds is one push ("3 approvals wait"). A person gets at most 12 pushes an hour; the rest come in one when there is room.
+- What comes within 5 seconds is one push ("3 approvals wait"). A person gets at most 12 pushes an hour of approvals and
+  questions, and 12 of the rest: messages cannot hold up an approval. What comes on top comes in one when there is room.
+- The settings, quiet hours and rights that count are those at the moment a push goes out.
 - A phone is forgotten when Expo says that it is not registered any more, and after 60 days without the app. Who lost their rights gets nothing.
 - `to` is a login, an email or a name, whole or in part. If it fits several people nothing is sent, and the answer (`outcome: several`) says who they are. A name
   is known from the first time a person used the fleet. `outcome: sent` says for each receiver how many phones the push service took it for, or why none.

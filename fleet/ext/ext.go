@@ -75,8 +75,14 @@ type Host interface {
 	// Notify tells people that something of theirs changed: it is in their
 	// inbox, and on their devices as they set it. It wakes no agent and no
 	// assistant. Who the fleet does not know, or who may not use the
-	// extension, is left out.
+	// extension, is left out. What they read is asked of Reads each time.
 	Notify(n Notice) error
+	// Reads sets what says which notices somebody may still read, by their
+	// keys: f returns those of keys that p may. fleetd asks when it pushes and
+	// each time p looks into their inbox, and shows none of the others. Set it
+	// in Start. While there is none, or it fails or takes more than two
+	// seconds, a notice is "Something changed", without its words and link.
+	Reads(f func(ctx context.Context, p Person, keys []string) ([]string, error))
 	// Go runs f in the background until the extension ends. When f panics it
 	// is logged and f is started again after a while; when f returns, it is done.
 	Go(what string, f func(ctx context.Context))
@@ -89,11 +95,12 @@ type Notice struct {
 	// stays with fleetd unless fleet.yaml says otherwise. Link is a path of the
 	// app ("/intent/7") or an https address.
 	Title, Body, Link string
-	// Key, when set, is told to a person once: "7:approved".
+	// Key names what is told: "7:approved". It is required, and told to a
+	// person once.
 	Key string
 }
 
-// Person is who made a request.
+// Person is who made a request, or whose device a notice is for.
 type Person struct {
 	// Login is the Tailscale login; "" for the operator's own token on
 	// fleetd's machine, which has no login.
