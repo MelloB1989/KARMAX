@@ -40,6 +40,10 @@ interface Host {
   fun retry(id: String)
   fun menu(row: Row, view: View, x: Float, y: Float)
   fun copy(text: String)
+  fun open(item: String, file: ChatFile)
+
+  /** Where a picture is on the device. null: it is asked for. Empty: it could not be had. */
+  fun picture(file: ChatFile): String?
 
   /** A row opened or folded: it has another height now. */
   fun resized(key: String)

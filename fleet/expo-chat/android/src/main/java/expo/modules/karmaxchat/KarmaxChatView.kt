@@ -18,6 +18,7 @@ class KarmaxChatView(context: Context, appContext: AppContext) : ExpoView(contex
   var greeting: String? = null
   var starters: List<Map<String, String>> = emptyList()
   var hasOlder = false
+  var pictures: Map<String, String> = emptyMap()
   var insets: Map<String, Double> = emptyMap()
 
   val onSend by EventDispatcher()
@@ -30,6 +31,11 @@ class KarmaxChatView(context: Context, appContext: AppContext) : ExpoView(contex
   val onDraft by EventDispatcher()
   val onOlder by EventDispatcher()
   val onRetry by EventDispatcher()
+  val onPaste by EventDispatcher()
+  val onFile by EventDispatcher()
+  val onFileRemove by EventDispatcher()
+  val onFileRetry by EventDispatcher()
+  val onPictures by EventDispatcher()
 
   private val chat = ChatView(context, this, ::font)
   private var shown: List<List<String>>? = null
@@ -49,6 +55,7 @@ class KarmaxChatView(context: Context, appContext: AppContext) : ExpoView(contex
         Props.starters(starters), hasOlder, Props.insets(insets)
       )
     )
+    chat.pictures(pictures)
     if (rows !== shown) {
       shown = rows
       chat.rows(rows)
@@ -60,9 +67,16 @@ class KarmaxChatView(context: Context, appContext: AppContext) : ExpoView(contex
   fun focusField() = chat.focusField()
   fun setDraft(text: String) = chat.setDraft(text)
 
-  override fun send(id: String, text: String) = onSend(mapOf("id" to id, "text" to text))
+  override fun send(id: String, text: String, files: List<String>) =
+    onSend(mapOf("id" to id, "text" to text, "files" to files))
   override fun stop() = onStop(emptyMap())
-  override fun attach() = onAttach(emptyMap())
+  override fun attach(id: String?) = onAttach(if (id == null) emptyMap() else mapOf("id" to id))
+  override fun paste(files: List<Map<String, String>>) = onPaste(mapOf("files" to files))
+  override fun file(file: String, item: String?) =
+    onFile(if (item == null) mapOf("file" to file) else mapOf("file" to file, "item" to item))
+  override fun fileRemove(file: String) = onFileRemove(mapOf("file" to file))
+  override fun fileRetry(file: String) = onFileRetry(mapOf("file" to file))
+  override fun missing(files: List<String>) = onPictures(mapOf("files" to files))
   override fun choice(id: String, value: String) = onChoice(mapOf("id" to id, "value" to value))
   override fun answer(question: String, answers: List<Answer>) = onAnswer(
     mapOf(

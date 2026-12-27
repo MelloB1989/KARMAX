@@ -1,10 +1,12 @@
 package expo.modules.karmaxchat
 
 import android.annotation.SuppressLint
+import android.content.ClipData
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.net.Uri
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
@@ -13,9 +15,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.MimeTypeMap
 import android.widget.EditText
 import android.widget.TextView
+import androidx.core.view.ContentInfoCompat
 import androidx.core.view.ViewCompat
+import java.io.File
+import java.util.UUID
+import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -29,6 +36,9 @@ data class Composer(
   val note: String?,
   val max: Int?,
   val draft: String?,
+  /** With these the plus opens a menu. */
+  val attach: List<AttachOption> = emptyList(),
+  val files: List<FieldFile> = emptyList(),
   val choices: List<Choice> = emptyList()
 )
 
@@ -39,10 +49,11 @@ data class Choice(val id: String, val label: String, val value: String?, val opt
 /** The field and its one button. It grows with the text up to six lines and then scrolls. */
 @SuppressLint("ViewConstructor")
 class ComposerView(private val stage: Stage, private val events: Events) : ViewGroup(stage.context) {
-  interface Events {
-    fun send(text: String)
+  interface Events : TrayView.Events {
+    fun send(text: String, files: List<ChatFile>)
     fun stop()
-    fun attach()
+    fun attach(id: String?)
+    fun paste(files: List<Map<String, String>>)
     fun choose(id: String, value: String)
     fun draft(text: String)
     fun grown()
@@ -54,6 +65,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
   private val count: TextView = stage.label("", style.fact)
   private val button = SendButton()
   private val plus = PlusButton()
+  private val tray = TrayView(stage, events)
   private val choice = RollLabel(stage, style.fact).apply {
     background = ripple(style, 0, style.dp(24f))
     accessibilityDelegate = AsButton
@@ -96,6 +108,13 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     field.setOnFocusChangeListener { _, _ -> invalidate() }
   }
 
+  /** Named by `send` and still in what the host gives: no longer here. */
+  private val gone = HashSet<String>()
+  private var files: List<FieldFile> = emptyList()
+
+  /** Send was pressed, and goes once the files are there. */
+  private var waits = false
+
   private var shown = 0f
   private var since = 0L
   private var from = 0f
@@ -120,6 +139,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     addView(field)
     addView(button)
     addView(plus)
+    addView(tray)
     addView(choice)
     addView(note)
     addView(count)
@@ -134,6 +154,9 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
         }
       }
     })
+    ViewCompat.setOnReceiveContentListener(field, arrayOf("image/*")) { _, content ->
+      if (state.canAttach) pasted(content) else content
+    }
     // A keyboard at a tablet: Enter sends, Shift+Enter makes a line.
     field.setOnKeyListener { _, code, event ->
       if (code == android.view.KeyEvent.KEYCODE_ENTER && !event.isShiftPressed &&
@@ -161,11 +184,50 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
       next.choices.mapNotNull { c -> c.options.find { it.id == c.value }?.label }
         .ifEmpty { next.choices.map { it.label } }.joinToString(", ")
     )
-    note.text = next.note ?: ""
-    note.visibility = if (next.note != null) VISIBLE else GONE
-    refresh()
-    requestLayout()
+    showFiles()
     invalidate()
+    if (waits && sendingOf(files) == Upload.READY) post { if (waits) press() }
+  }
+
+  private fun showFiles() {
+    gone.retainAll(state.files.map { it.file.id }.toSet())
+    files = state.files.filter { it.file.id !in gone }
+    if (sendingOf(files) == Upload.FAILED) waits = false
+    tray.set(files)
+    tray.visibility = if (state.enabled && files.isNotEmpty()) VISIBLE else GONE
+    refresh()
+  }
+
+  /** The words of a message that did not go, and what it took along. */
+  fun restore(text: String) {
+    gone.clear()
+    write(text)
+    showFiles()
+  }
+
+  /** Pictures from the clipboard or the keyboard become files of our own; the rest is for the field. */
+  private fun pasted(content: ContentInfoCompat): ContentInfoCompat? {
+    val resolver = context.contentResolver
+    val parts = content.partition { item: ClipData.Item ->
+      item.uri?.let { resolver.getType(it) }?.startsWith("image/") == true
+    }
+    val pictures = parts.first ?: return content
+    val folder = File(context.cacheDir, "pasted")
+    thread {
+      val made = (0 until pictures.clip.itemCount).mapNotNull { i ->
+        runCatching {
+          val uri = pictures.clip.getItemAt(i).uri
+          val type = resolver.getType(uri) ?: "image/png"
+          val end = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "png"
+          folder.mkdirs()
+          val file = File(folder, UUID.randomUUID().toString() + "." + end)
+          resolver.openInputStream(uri)!!.use { from -> file.outputStream().use { from.copyTo(it) } }
+          mapOf("uri" to Uri.fromFile(file).toString(), "name" to "image.$end", "type" to type)
+        }.getOrNull()
+      }
+      if (made.isNotEmpty()) post { events.paste(made) }
+    }
+    return parts.second
   }
 
   /** Puts text into the field without telling anybody that it was typed. */
@@ -178,6 +240,8 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
 
   fun take(from: ComposerView) {
     write(from.field.text.toString())
+    gone.addAll(from.gone)
+    waits = from.waits
     set(from.state.copy(draft = null))
   }
 
@@ -206,16 +270,36 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
       count.text = "$length / $max"
       count.setTextColor(if (length > max!!) style.colors.broken else style.colors.muted)
     }
-    button.set(stops = length == 0 && stops, on = if (length == 0) stops else max == null || length <= max)
+    val empty = length == 0 && files.isEmpty()
+    if (empty) waits = false
+    button.set(stops = empty && stops, on = if (empty) stops else max == null || length <= max)
+    val said = when {
+      waits -> stage.words["filesWait"]
+      sendingOf(files) == Upload.FAILED -> stage.words["filesFailed"]
+      else -> state.note
+    }
+    if (note.text.toString() != (said ?: "")) note.text = said ?: ""
+    note.visibility = if (said != null) VISIBLE else GONE
     requestLayout()
   }
 
   private fun press() {
     val text = text
     when {
-      text.isEmpty() && stops -> events.stop()
-      text.isEmpty() || state.max?.let { text.length > it } == true -> Unit
-      else -> events.send(text)
+      text.isEmpty() && files.isEmpty() -> if (stops) events.stop()
+      state.max?.let { text.length > it } == true -> Unit
+      sendingOf(files) != Upload.READY -> {
+        // A second press takes it back.
+        waits = sendingOf(files) == Upload.WAITING && !waits
+        refresh()
+      }
+      else -> {
+        waits = false
+        val sent = files.map { it.file }
+        gone.addAll(sent.map { it.id })
+        events.send(text, sent)
+        showFiles()
+      }
     }
   }
 
@@ -255,7 +339,8 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
         MeasureSpec.makeMeasureSpec(inner - 2 * style.px(52f), MeasureSpec.AT_MOST), exactly(row)
       )
     }
-    val next = max(lines + 2 * style.px(15f), style.px(52f)) + if (low) row - style.px(8f) else 0
+    if (tray.visibility == VISIBLE) tray.measure(exactly(inner - 2 * style.px(12f)), free)
+    val next = lead + max(lines + 2 * style.px(15f), style.px(52f)) + if (low) row - style.px(8f) else 0
     if (goal == 0 || !motionAllowed()) {
       goal = next
       shown = next.toFloat()
@@ -278,6 +363,9 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
 
   /** With something to choose the field has a second row, and the text the whole width. */
   private val low get() = state.enabled && state.choices.isNotEmpty()
+
+  /** What the files take above the text. */
+  private val lead get() = if (tray.visibility == VISIBLE) style.px(12f) + tray.measuredHeight else 0
   private val row get() = if (low) max(style.target, style.fact.lineHeight + style.px(16f)) else 0
 
   /** From the edge of the field to its text. */
@@ -311,10 +399,15 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     box.set(side.toFloat(), height - shown, (width - side).toFloat(), height.toFloat())
     invalidateOutline()
     val x = side + before
-    val text = goal - if (low) row - style.px(8f) else 0
+    val text = goal - lead - if (low) row - style.px(8f) else 0
+    if (tray.visibility == VISIBLE) {
+      val from = side + style.px(12f)
+      val above = box.top.roundToInt() + style.px(12f)
+      tray.layout(from, above, from + tray.measuredWidth, above + tray.measuredHeight)
+    }
     // It has its last height at once and only the ground grows, or the text would scroll in it.
     val room = min(field.measuredHeight, (style.field.lineHeight * (LINES + 0.4f)).toInt())
-    val y = box.top.roundToInt() + (text - room) / 2
+    val y = box.top.roundToInt() + lead + (text - room) / 2
     if (room >= field.measuredHeight && field.scrollY != 0) field.scrollTo(0, 0)
     field.layout(x, y, x + field.measuredWidth, y + room)
     val extra = (style.target - round) / 2
@@ -328,7 +421,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     }
     if (count.visibility == VISIBLE) {
       val cx = width - side - inset - round / 2
-      val cy = box.top.toInt() + inset
+      val cy = box.top.toInt() + lead + inset
       count.layout(cx - count.measuredWidth / 2, cy, cx + count.measuredWidth / 2 + 1, cy + count.measuredHeight)
       if (cy + count.measuredHeight > button.top + extra) count.offsetTopAndBottom(-count.measuredHeight - 2 * inset)
     }
@@ -362,7 +455,19 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
       contentDescription = stage.words["attach"]
       accessibilityDelegate = AsButton
       background = ripple(style, 0, style.dp(24f))
-      setOnClickListener { events.attach() }
+      setOnClickListener {
+        if (state.attach.isEmpty()) return@setOnClickListener events.attach(null)
+        popup(stage, this, width / 2f, 0f) { column, close ->
+          for (option in state.attach) {
+            column.below(
+              stage.menuRow(option.label, null, null) {
+                close()
+                events.attach(option.id)
+              }
+            )
+          }
+        }
+      }
     }
 
     override fun onDraw(canvas: Canvas) {

@@ -10,7 +10,10 @@ class KarmaxChatModule : Module() {
     Name("KarmaxChat")
 
     View(KarmaxChatView::class) {
-      Events("onSend", "onStop", "onAttach", "onChoice", "onAnswer", "onAction", "onLink", "onDraft", "onOlder", "onRetry")
+      Events(
+        "onSend", "onStop", "onAttach", "onChoice", "onAnswer", "onAction", "onLink", "onDraft", "onOlder", "onRetry",
+        "onPaste", "onFile", "onFileRemove", "onFileRetry", "onPictures"
+      )
 
       Prop("rows") { view: KarmaxChatView, value: List<List<String>> -> view.rows = value }
       Prop("presence") { view: KarmaxChatView, value: Map<String, Any?> -> view.presence = value }
@@ -22,6 +25,7 @@ class KarmaxChatModule : Module() {
         view.starters = value
       }
       Prop("hasOlder") { view: KarmaxChatView, value: Boolean -> view.hasOlder = value }
+      Prop("pictures") { view: KarmaxChatView, value: Map<String, String> -> view.pictures = value }
       Prop("insets") { view: KarmaxChatView, value: Map<String, Double> -> view.insets = value }
 
       // All props of one commit are in: the moment to draw, once.
@@ -37,6 +41,10 @@ class KarmaxChatModule : Module() {
       AsyncFunction("focus") { view: KarmaxChatView -> view.focusField() }.runOnQueue(Queues.MAIN)
       AsyncFunction("setDraft") { view: KarmaxChatView, text: String -> view.setDraft(text) }
         .runOnQueue(Queues.MAIN)
+      AsyncFunction("openFile") {
+          view: KarmaxChatView, uri: String, name: String, _: String, type: String ->
+        openFile(view.context, uri, name, type)
+      }.runOnQueue(Queues.MAIN)
     }
   }
 }

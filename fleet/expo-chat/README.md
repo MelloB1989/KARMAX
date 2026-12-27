@@ -56,7 +56,7 @@ The chat shows files and asks for them; it uploads nothing, fetches nothing and 
   The bubble has its height before a picture is there. `onPictures` asks for those that come into sight, once each, and
   `pictures` says where they are on the device; an empty string is one that could not be had.
 - `onFile` is a tap on one. `ref.openFile` shows a file that is on the device: on iOS with the system's viewer, which
-  can pinch and share.
+  can pinch and share; on Android with the app the phone has for it, and without one it is offered for sharing.
 
 ## Rules for the ones who draw it
 

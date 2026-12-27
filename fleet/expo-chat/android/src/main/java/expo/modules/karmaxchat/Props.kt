@@ -71,6 +71,23 @@ object Props {
     note = (map["note"] as? String)?.ifEmpty { null },
     max = (map["max"] as? Number)?.toInt(),
     draft = map["draft"] as? String,
+    attach = map.maps("attach").map { AttachOption(it["id"] as? String ?: "", it["label"] as? String ?: "") },
+    files = map.maps("files").map {
+      FieldFile(
+        ChatFile(
+          it["id"] as? String ?: "", it["name"] as? String ?: "", (it["size"] as? Number)?.toDouble(),
+          it["type"] as? String, (it["uri"] as? String)?.ifEmpty { null }
+        ),
+        when (it["state"]) {
+          "uploading" -> Upload.UPLOADING
+          "ready" -> Upload.READY
+          "failed" -> Upload.FAILED
+          else -> Upload.WAITING
+        },
+        it.number("progress", 0f),
+        it["note"] as? String
+      )
+    },
     choices = map.maps("choices").map { choice ->
       Choice(
         choice["id"] as? String ?: "",

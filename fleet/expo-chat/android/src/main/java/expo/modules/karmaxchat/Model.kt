@@ -95,7 +95,8 @@ sealed interface Item {
     override val id: String,
     val text: String,
     val author: String?,
-    val state: State
+    val state: State,
+    val files: List<ChatFile> = emptyList()
   ) : Item {
     enum class State { SENDING, WAITING, SENT, FAILED }
   }
@@ -164,7 +165,8 @@ object Reader {
           "waiting" -> Item.Mine.State.WAITING
           "failed" -> Item.Mine.State.FAILED
           else -> Item.Mine.State.SENT
-        }
+        },
+        inOrder(o.list("files", ::file))
       )
       "answer" -> Item.Reply(
         id,
@@ -308,6 +310,14 @@ object Reader {
       }
     }
   }
+
+  private fun file(o: JSONObject) = ChatFile(
+    o.optString("id"),
+    o.optString("name"),
+    if (o.isNull("size")) null else o.optDouble("size"),
+    o.text("type"),
+    o.text("uri")
+  )
 
   private fun tone(name: String) = when (name) {
     "waiting" -> Tone.WAITING
