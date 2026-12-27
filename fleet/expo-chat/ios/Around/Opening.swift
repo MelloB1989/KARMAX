@@ -36,10 +36,10 @@ final class Opening {
     title.subviews.forEach { $0.removeFromSuperview() }
     box = nil
     if let greeting, !greeting.isEmpty {
-      let made = TextBox(Typeset.plain(greeting, .display, style: style, centred: true), width: min(inner, 320 * style.factor(.display)))
+      let given = Opening.balanced(greeting, most: min(inner, 320 * style.factor(.display)), style: style)
+      let made = TextBox(Typeset.plain(greeting, .display, style: style, centred: true), width: given)
       let canvas = made.put(in: title, x: 0, y: 0)
       // The lines are centred in the width they were given, not in their own.
-      let given = min(inner, 320 * style.factor(.display))
       canvas.frame = CGRect(x: ((inner - given) / 2).rounded(), y: 0, width: given, height: made.size.height)
       canvas.show(canvas.bounds)
       title.frame.size = CGSize(width: inner, height: made.size.height)
@@ -56,6 +56,21 @@ final class Opening {
       view.onTap = { [weak view] in if let view { use(view, entry["send"] ?? text) } }
       return view
     }
+  }
+
+  /// The narrowest width that needs no more lines: so none of them is a single
+  /// short word.
+  private static func balanced(_ text: String, most: CGFloat, style: Style) -> CGFloat {
+    func height(_ width: CGFloat) -> CGFloat {
+      TextLayout(Typeset.plain(text, .display, style: style), width: width).size.height
+    }
+    let wanted = height(most)
+    var low = most / 3, high = most
+    while high - low > 2 {
+      let middle = (low + high) / 2
+      if height(middle) > wanted { low = middle } else { high = middle }
+    }
+    return ceil(high)
   }
 
   func remove() { views.forEach { $0.removeFromSuperview() } }

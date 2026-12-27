@@ -198,9 +198,9 @@ class BoxRow: Row {
     if let ground, view != nil {
       let old = content
       let fresh = UIView(frame: ground.bounds)
-      _ = measure(again: true)
+      setHeight(layout(width))
+      dress(ground)
       UIView.performWithoutAnimation {
-        self.dress(ground)
         self.build(on: fresh)
         ground.addSubview(fresh)
       }
@@ -214,14 +214,10 @@ class BoxRow: Row {
       } else {
         old?.removeFromSuperview()
       }
+      host.rowChanged(self, animated: animated)
+    } else {
+      resize(animated: false)
     }
-    resize(animated: animated)
-  }
-
-  private func measure(again: Bool) -> CGFloat {
-    let made = layout(width)
-    setHeight(made)
-    return made
   }
 
   override func willDrop() { ground = nil }

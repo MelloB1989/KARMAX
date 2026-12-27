@@ -32,6 +32,11 @@ struct Reveal {
 
   var caughtUp: Bool { index >= blocks.count }
   var finished: Bool { done && caughtUp }
+  /// False also when all that has arrived is out and one waits for more.
+  var hasMore: Bool {
+    guard index < blocks.count else { return false }
+    return done || index < blocks.count - 1 || shown < blocks[index].length
+  }
 
   /// Replaces everything from block `from` on. What is shown stays shown.
   mutating func patch(from: Int, blocks tail: [Block], done: Bool) {

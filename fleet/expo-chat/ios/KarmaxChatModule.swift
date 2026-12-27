@@ -43,20 +43,20 @@ public class KarmaxChatModule: Module {
         view.update()
       }
 
-      // Functions of a view run on the main queue; the compiler is not told so.
+      // On the main queue, said out loud: the default is a queue of the module.
       AsyncFunction("patch") {
         (view: KarmaxChatView, id: String, from: Int, blocks: String, done: Bool) in
         MainActor.assumeIsolated { view.patch(id: id, from: from, blocks: blocks, done: done) }
-      }
+      }.runOnQueue(.main)
       AsyncFunction("scrollToEnd") { (view: KarmaxChatView, animated: Bool) in
         MainActor.assumeIsolated { view.scrollToEnd(animated: animated) }
-      }
+      }.runOnQueue(.main)
       AsyncFunction("focus") { (view: KarmaxChatView) in
         MainActor.assumeIsolated { view.focusField() }
-      }
+      }.runOnQueue(.main)
       AsyncFunction("setDraft") { (view: KarmaxChatView, text: String) in
         MainActor.assumeIsolated { view.setDraft(text) }
-      }
+      }.runOnQueue(.main)
     }
   }
 }

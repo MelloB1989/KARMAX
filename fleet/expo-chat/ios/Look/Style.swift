@@ -6,7 +6,10 @@ import UIKit
 final class Style {
   struct Palette {
     var background, surface, raised, glass, text, muted, line, accent, onAccent: UIColor
-    var mine, onMine, waiting, broken, done, added, onAdded: UIColor
+    var mine: [UIColor]
+    /// What has just come.
+    var live: UIColor
+    var onMine, waiting, broken, done, added, onAdded: UIColor
   }
 
   enum Role { case body, bodyStrong, medium, tight, tightMedium, small, smallStrong, code, title1, title2, title3, display }
@@ -44,7 +47,8 @@ final class Style {
       glass: UIColor(css: given["glass"] as? String) ?? raised.withAlphaComponent(0.6),
       text: colour("text", 0x121826, 0xE9EDF6), muted: colour("muted", 0x576178, 0x97A1B8),
       line: colour("line", 0xD8DEE8, 0x2A3348), accent: colour("accent", 0x24408F, 0xC9D8FF),
-      onAccent: colour("onAccent", 0xFFFFFF, 0x0B0F1A), mine: colour("mine", 0xDDE5F5, 0x26304A),
+      onAccent: colour("onAccent", 0xFFFFFF, 0x0B0F1A), mine: Style.gradient(given["mine"]) ?? [colour("mine", 0x1F305B, 0x26304A)],
+      live: UIColor(css: given["live"] as? String) ?? colour("accent", 0x24408F, 0xC9D8FF),
       onMine: colour("onMine", 0x121826, 0xE9EDF6), waiting: colour("waiting", 0x8F5A00, 0xF0B95B),
       broken: colour("broken", 0xB3261E, 0xFF8078), done: colour("done", 0x1C6B44, 0x7ED6A5),
       added: colour("added", 0xE0EAFF, 0x1D2B4D), onAdded: colour("onAdded", 0x14275C, 0xDCE6FF))
@@ -73,6 +77,13 @@ final class Style {
     faces = (theme["font"] as? JSON ?? [:]).compactMapValues { $0 as? String }
     let body = UIFontMetrics(forTextStyle: .body).scaledValue(for: 100, compatibleWith: traits)
     scale = min(max(body / 100, 0.8), 2)
+  }
+
+  /// One colour, or two for a gradient.
+  private static func gradient(_ raw: Any?) -> [UIColor]? {
+    let names = raw as? [String] ?? (raw as? String).map { [$0] } ?? []
+    let colours = names.compactMap { UIColor(css: $0) }
+    return colours.isEmpty ? nil : colours
   }
 
   func fit(_ width: CGFloat) { gutter = max(leastGutter, ((width - 720) / 2).rounded()) }

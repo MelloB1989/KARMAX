@@ -107,6 +107,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
     pane.onSend = { [weak self] text in self?.sendWritten(text) }
     pane.onStop = { [weak self] in self?.onStop([:]) }
+    pane.onAttach = { [weak self] in self?.onAttach([:]) }
     pane.onText = { [weak self] text in self?.note(draft: text) }
     pane.onHeight = { [weak self] in self?.sizePane() }
     below.onTap = { [weak self] in self?.scrollToEnd(animated: true) }
@@ -216,6 +217,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     if !order.isEmpty { opened = true }
     placeFigure()
     older.isHidden = !hasOlder
+    if askedAt != list.rows.first?.item.id { older.stopAnimating() }
     wake()
   }
 
@@ -376,7 +378,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       }
     }
     let gap = style.space(style.itemGap)
-    list.tail = moonRests ? 0 : gap + KarmaxChatView.small
+    list.tail = gap + KarmaxChatView.small
     moonGoal = CGPoint(x: style.gutter + 2 + radius, y: list.contentEnd + gap + radius)
     landed()
   }
@@ -455,7 +457,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       guard !moonRests else { return }
       let work = DispatchWorkItem { [weak self] in self?.setRests(true) }
       resting = work
-      DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 7, execute: work)
     } else if moonRests {
       setRests(false)
     }
@@ -464,8 +466,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private func setRests(_ on: Bool) {
     moonRests = on
     if !on { moon.isAsleep = false }
-    placeFigure()
-    UIView.animate(withDuration: on ? 0.8 : 0.3, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+    UIView.animate(withDuration: on ? 0.9 : 0.3, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
       self.moon.alpha = on ? 0 : 1
     } completion: { _ in
       if self.moonRests { self.moon.isAsleep = true }
@@ -617,16 +618,13 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   /// The end glides into view instead of jumping by a line.
   private func follow(_ dt: CFTimeInterval) -> Bool {
     guard list.pinned, !isEmpty, !list.isTracking, !list.isDecelerating else {
-      list.following = false
       return false
     }
     let gap = list.distanceToEnd
     if abs(gap) < 0.4 || style.reduceMotion {
-      list.following = false
       if abs(gap) > 0.01 { list.contentOffset.y = list.endOffset }
       return false
     }
-    list.following = true
     list.contentOffset.y += gap * CGFloat(1 - exp(-dt * KarmaxChatView.pace))
     return true
   }
@@ -672,7 +670,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   }
 
   @objc private func keyboardComes() {
-    guard let wanted = wantedArea else { return }
+    guard let wanted = wantedArea, !pane.field.isFirstResponder else { return }
     DispatchQueue.main.async { [weak self] in self?.bringIntoView(wanted.row, wanted.area) }
   }
 

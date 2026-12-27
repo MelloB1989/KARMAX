@@ -54,8 +54,14 @@ final class ListView: UIScrollView {
     let anchor = self.anchor()
     let staying = Set(new.map(ObjectIdentifier.init))
     for row in rows where !staying.contains(ObjectIdentifier(row)) { row.drop() }
+    let had = Set(rows.map(ObjectIdentifier.init))
     rows = new
     unmeasured = true
+    // What is new at the end is measured at once: the page then grows by just
+    // that, and the end can glide there.
+    if width > 0 {
+      for row in new.suffix(4) where row.height == nil && !had.contains(ObjectIdentifier(row)) { _ = row.measure(width) }
+    }
     arrange()
     hold(anchor)
     fill()
@@ -103,16 +109,18 @@ final class ListView: UIScrollView {
 
   /// Measures what is near the screen, makes the views there, drops the others.
   func fill() {
-    guard width > 0 else { return }
+    guard width > 0, !filling else { return }
+    filling = true
+    defer { filling = false }
     for _ in 0..<12 {
       let area = near
       guard let first = rows.indices.first(where: { rows[$0].height == nil && tops[$0] < area.maxY && tops[$0] + height($0) > area.minY })
       else { break }
-      let anchor = self.anchor()
+      let anchor = self.anchor(), gap = distanceToEnd
       for index in first..<rows.count where tops[index] < area.maxY && rows[index].height == nil { _ = rows[index].measure(width) }
       arrange(from: first)
       hold(anchor)
-      if pinned, !isTracking, !isDecelerating, !following { bounds.origin.y = endOffset }
+      if pinned { bounds.origin.y = endOffset - gap }
     }
     let area = near
     for (index, row) in rows.enumerated() {
@@ -133,8 +141,7 @@ final class ListView: UIScrollView {
     }
   }
 
-  /// While the end glides into view it is not to be jumped to.
-  var following = false
+  private var filling = false
 
   private var near: CGRect { CGRect(x: 0, y: bounds.minY - 500, width: width, height: bounds.height + 1000) }
 
@@ -172,6 +179,7 @@ final class ListView: UIScrollView {
     unmeasured = true
     arrange()
     hold(anchor)
+    if pinned { bounds.origin.y = endOffset }
     fill()
   }
 }

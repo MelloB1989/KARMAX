@@ -40,11 +40,12 @@ final class AnswerRow: Row {
     // Blocks that are already shown may have been put right.
     if height != nil, from < reveal.index { redo(birth: nil) }
     if !done { isStreaming = true }
-    if view == nil, !isNear { reveal.finish() }
+    if view == nil, height != nil {
+      reveal.finish()
+      redo(birth: nil)
+    }
     host.rowNeedsTicks()
   }
-
-  private var isNear: Bool { height == nil || view != nil }
 
   override func reset() { page = nil }
 
@@ -86,7 +87,7 @@ final class AnswerRow: Row {
 
   override func tick(_ now: CFTimeInterval, _ dt: CFTimeInterval) -> Bool {
     var busy = false
-    if !reveal.caughtUp || (isStreaming && reveal.done) {
+    if reveal.hasMore || (isStreaming && reveal.done) {
       let from = reveal.index
       let words = reveal.advance(dt)
       if words > 0 {

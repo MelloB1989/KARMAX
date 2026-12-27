@@ -70,19 +70,19 @@ enum MoonShader {
     return c;
   }
 
-  static float hash(float3 p) {
+  static float moon_hash(float3 p) {
     p = fract(p * float3(0.1031, 0.1030, 0.0973) + 0.137);
     p += dot(p, p.yzx + 33.33);
     return fract((p.x + p.y) * p.z);
   }
 
-  static float noise(float3 p) {
+  static float moon_noise(float3 p) {
     float3 i = floor(p), f = p - i;
     f = f * f * (3 - 2 * f);
-    float a = mix(hash(i), hash(i + float3(1, 0, 0)), f.x);
-    float b = mix(hash(i + float3(0, 1, 0)), hash(i + float3(1, 1, 0)), f.x);
-    float c = mix(hash(i + float3(0, 0, 1)), hash(i + float3(1, 0, 1)), f.x);
-    float d = mix(hash(i + float3(0, 1, 1)), hash(i + float3(1, 1, 1)), f.x);
+    float a = mix(moon_hash(i), moon_hash(i + float3(1, 0, 0)), f.x);
+    float b = mix(moon_hash(i + float3(0, 1, 0)), moon_hash(i + float3(1, 1, 0)), f.x);
+    float c = mix(moon_hash(i + float3(0, 0, 1)), moon_hash(i + float3(1, 0, 1)), f.x);
+    float d = mix(moon_hash(i + float3(0, 1, 1)), moon_hash(i + float3(1, 1, 1)), f.x);
     return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
   }
 
@@ -132,11 +132,11 @@ enum MoonShader {
     } else {
       float z = sqrt(max(1 - r * r, 0.0));
       float3 w = float3(q, z) * 1.3 + float3(0.10, 0.17, 0.07) * f.shape.w;
-      float veil = smoothstep(0.25, 0.75, noise(w + 1.6 * noise(w * 1.4 + 4.0)));
+      float veil = smoothstep(0.25, 0.75, moon_noise(w + 1.6 * moon_noise(w * 1.4 + 4.0)));
       ball = mix(mix(f.limb.rgb, night, 0.35), day, veil * (0.6 + 0.4 * bright));
     }
     // A trace of grain keeps the wide gradients from showing steps.
-    ball += (hash(float3(in.position.xy, 1.0)) - 0.5) / 255.0;
+    ball += (moon_hash(float3(in.position.xy, 1.0)) - 0.5) / 255.0;
     return mix(out, float4(ball, 1), cover);
   }
   """

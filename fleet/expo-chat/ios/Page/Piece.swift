@@ -92,7 +92,7 @@ final class TextPiece: Piece {
       if let dirty { canvas?.redraw(dirty) }
     } else if birth != nil {
       let fresh = TextLayout(NSAttributedString(), width: width)
-      fresh.arrival = style.palette.accent
+      fresh.arrival = style.palette.live
       _ = fresh.grow(to: text, birth: birth)
       layout = fresh
     } else {
@@ -165,7 +165,7 @@ final class CodePiece: Piece {
       if let dirty = layout.grow(to: set, birth: birth) { view?.canvas.redraw(dirty) }
     } else {
       layout = TextLayout(birth == nil ? set : NSAttributedString(), width: 6000)
-      layout?.arrival = style.palette.accent
+      layout?.arrival = style.palette.live
       if birth != nil { _ = layout?.grow(to: set, birth: birth) }
     }
     let size = layout!.size
@@ -197,14 +197,16 @@ final class CodePiece: Piece {
 }
 
 @MainActor
-final class CodeView: UIView {
+final class CodeView: UIView, UIScrollViewDelegate {
   let canvas: TextCanvas
+  private let frameOfCode = UIView()
   private let scroll = UIScrollView()
   private let label = UILabel()
   private let copy: CopyButton
   private let head: CGFloat
   private let pad: CGFloat
   private var seen = CGRect.zero
+  private let edge = CAGradientLayer()
 
   init(_ layout: TextLayout, style: Style, words: JSON, head: CGFloat, pad: CGFloat) {
     canvas = TextCanvas(layout)
@@ -222,7 +224,12 @@ final class CodeView: UIView {
     scroll.alwaysBounceHorizontal = false
     scroll.contentInsetAdjustmentBehavior = .never
     scroll.scrollsToTop = false
-    addSubview(scroll)
+    scroll.delegate = self
+    edge.startPoint = CGPoint(x: 0, y: 0.5)
+    edge.endPoint = CGPoint(x: 1, y: 0.5)
+    frameOfCode.layer.mask = edge
+    addSubview(frameOfCode)
+    frameOfCode.addSubview(scroll)
     scroll.addSubview(canvas)
     addSubview(label)
     addSubview(copy)
@@ -244,7 +251,23 @@ final class CodeView: UIView {
     let button = copy.sizeThatFits(bounds.size)
     copy.frame = CGRect(x: bounds.width - button.width - 4, y: 0, width: button.width, height: head)
     label.frame = CGRect(x: pad, y: 0, width: max(copy.frame.minX - pad - 8, 0), height: head)
-    scroll.frame = CGRect(x: 0, y: head, width: bounds.width, height: max(bounds.height - head, 0))
+    frameOfCode.frame = CGRect(x: 0, y: head, width: bounds.width, height: max(bounds.height - head, 0))
+    scroll.frame = frameOfCode.bounds
+    fade()
+  }
+
+  func scrollViewDidScroll(_ scrollView: UIScrollView) { fade() }
+
+  /// Lines that run out at the right fade there, so that one sees they go on.
+  private func fade() {
+    let more = scroll.contentSize.width - scroll.contentOffset.x - scroll.bounds.width
+    let most = min(max(more / 24, 0), 1)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    edge.frame = frameOfCode.bounds
+    edge.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.black.withAlphaComponent(1 - most).cgColor]
+    edge.locations = [0, NSNumber(value: Double(1 - 40 / max(bounds.width, 41))), 1]
+    CATransaction.commit()
   }
 
   func show(_ visible: CGRect) {

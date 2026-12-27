@@ -157,9 +157,22 @@ final class MineRow: Row {
   }
 }
 
+/// A ground of one colour or of two, with the light from the upper left.
+@MainActor
+final class Ground: UIView {
+  override class var layerClass: AnyClass { CAGradientLayer.self }
+
+  func fill(_ colours: [UIColor]) {
+    guard let gradient = layer as? CAGradientLayer, let first = colours.first else { return }
+    gradient.colors = [first.cgColor, (colours.count > 1 ? colours[1] : first).cgColor]
+    gradient.startPoint = CGPoint(x: 0, y: 0)
+    gradient.endPoint = CGPoint(x: 1, y: 1)
+  }
+}
+
 @MainActor
 final class BubbleView: UIView {
-  let ground = UIView()
+  let ground = Ground()
   private let box: TextBox
   let text: TextCanvas
 
@@ -170,7 +183,7 @@ final class BubbleView: UIView {
     super.init(frame: CGRect(origin: .zero, size: size))
     ground.frame = bounds
     ground.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    ground.backgroundColor = style.palette.mine
+    ground.fill(style.palette.mine)
     ground.layer.cornerRadius = min(style.radius.bubble, size.height / 2)
     ground.layer.cornerCurve = .continuous
     insertSubview(ground, at: 0)

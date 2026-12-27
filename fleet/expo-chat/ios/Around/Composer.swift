@@ -11,6 +11,8 @@ final class Composer: UIView {
   private let note = UILabel()
   private let counter = UILabel()
   private let button = PressControl()
+  private let plus = PressControl()
+  private let plusSign = UIImageView()
   private let disc = UIView()
   private var signs: [Face: UIImageView] = [:]
   private var face = Face.send
@@ -23,6 +25,7 @@ final class Composer: UIView {
 
   var onSend: ((String) -> Void)?
   var onStop: (() -> Void)?
+  var onAttach: (() -> Void)?
   var onText: ((String) -> Void)?
   var onHeight: (() -> Void)?
 
@@ -33,6 +36,11 @@ final class Composer: UIView {
     glass.content.addSubview(field)
     glass.content.addSubview(counter)
     glass.content.addSubview(button)
+    glass.content.addSubview(plus)
+    plusSign.contentMode = .center
+    plus.addSubview(plusSign)
+    plus.pressScale = 0.88
+    plus.onTap = { [weak self] in self?.onAttach?() }
     note.numberOfLines = 0
     note.textAlignment = .center
     counter.textAlignment = .right
@@ -62,6 +70,11 @@ final class Composer: UIView {
     self.words = words
     enabled = composer["enabled"] == nil || Reader.bool(composer["enabled"])
     canStop = Reader.bool(composer["canStop"])
+    plus.isHidden = !Reader.bool(composer["canAttach"])
+    plus.accessibilityLabel = Reader.string(words["attach"])
+    plusSign.tintColor = style.palette.muted
+    plusSign.image = UIImage(
+      systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: min(style.font(.body).pointSize, 24) * 1.1, weight: .regular))
     most = Reader.number(composer["max"]).map { Int($0) }
     glass.apply(style)
     field.apply(style, hint: Reader.string(composer["placeholder"]))
@@ -86,6 +99,8 @@ final class Composer: UIView {
   private var pad: CGFloat { 14 }
   private var side: CGFloat { min(style?.space(36) ?? 36, 44) }
   private var room: CGFloat { side + 16 }
+  /// Where the text begins.
+  private var left: CGFloat { plus.isHidden ? 20 : 48 }
 
   private func noteHeight(_ width: CGFloat) -> CGFloat {
     guard let text = note.text, !text.isEmpty else { return 0 }
@@ -95,7 +110,7 @@ final class Composer: UIView {
   func height(_ width: CGFloat) -> CGFloat {
     let above = noteHeight(width)
     guard enabled else { return max(above, 44) }
-    return above + max(field.wanted(width - 20 - room - 4) + pad * 2, side + 16)
+    return above + max(field.wanted(width - left - room - 4) + pad * 2, side + 16)
   }
 
   override func layoutSubviews() {
@@ -105,7 +120,7 @@ final class Composer: UIView {
     guard enabled, let style else { return }
     glass.frame = CGRect(x: 0, y: above, width: bounds.width, height: bounds.height - above)
     glass.round(min(style.radius.field, glass.bounds.height / 2))
-    field.frame = CGRect(x: 20, y: pad, width: glass.bounds.width - 20 - room - 4, height: glass.bounds.height - pad * 2)
+    field.frame = CGRect(x: left, y: pad, width: glass.bounds.width - left - room - 4, height: glass.bounds.height - pad * 2)
     let touch: CGFloat = max(side + 16, 48)
     button.bounds = CGRect(x: 0, y: 0, width: touch, height: touch)
     button.center = CGPoint(x: glass.bounds.width - 8 - side / 2, y: glass.bounds.height - 8 - side / 2)
@@ -116,6 +131,8 @@ final class Composer: UIView {
       $0.bounds = disc.bounds
       $0.center = CGPoint(x: side / 2, y: side / 2)
     }
+    plus.frame = CGRect(x: 0, y: glass.bounds.height - (side + 16), width: 48, height: side + 16)
+    plusSign.frame = plus.bounds
     counter.frame = CGRect(x: glass.bounds.width - 100, y: 8, width: 88, height: style.line(.small))
   }
 
