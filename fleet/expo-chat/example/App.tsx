@@ -3,13 +3,15 @@ import { useBundledFonts } from './fonts';
 import { Linking, StyleSheet, useColorScheme, View } from 'react-native';
 import {
   AgentChat,
-  defaultTheme,
+  mergeTheme,
+  themes,
   type AgentChatRef,
   type Choice,
   type Item,
   type LinkResolver,
   type Presence,
   type ThemeInput,
+  type ThemeName,
 } from '@karmax/expo-chat';
 import { ANSWER, asked, card, long, opening, question, steps } from './script';
 
@@ -17,7 +19,8 @@ import { ANSWER, asked, card, long, opening, question, steps } from './script';
  * Plays a made-up conversation by itself, once. `?scene=` (or agentchat://?scene=)
  * shows one state instead: empty, long, away, keyboard (the field is open, a text is in
  * it, and a message goes up), choices (the field has its lower row), question or card
- * (it comes after two seconds, and waits for a finger).
+ * (it comes after two seconds, and waits for a finger), colours (500 items, and every
+ * two seconds another set of colours: scroll, and nothing may move).
  */
 export default function App() {
   const ready = useBundledFonts();
@@ -28,7 +31,10 @@ export default function App() {
   const [choices, setChoices] = useState(CHOICES);
   // The answer that is being written, and what there is of it.
   const running = useRef({ n: 0, text: '' });
-  const dark = useColorScheme() !== 'light';
+  const [look, setLook] = useState(0);
+  const theme = LOOKS[look % LOOKS.length]!;
+  const system = useColorScheme() !== 'light';
+  const dark = theme.scheme ? theme.scheme === 'dark' : system;
 
   useEffect(() => {
     void Linking.getInitialURL().then((url) =>
@@ -87,6 +93,11 @@ export default function App() {
     const alive = () => on;
     if (scene === 'empty') return;
     if (scene === 'long') return setItems(long);
+    if (scene === 'colours') {
+      setItems(long);
+      const next = setInterval(() => setLook((now) => now + 1), 2000);
+      return () => clearInterval(next);
+    }
     setItems(opening);
     if (scene === 'away') {
       put({ kind: 'notice', id: 'n1', text: 'The line is cut. What you write is kept.', tone: 'broken', action: { id: 'again', label: 'Try again' } });
@@ -143,11 +154,11 @@ export default function App() {
 
   if (!ready || !scene) return null;
   return (
-    <View style={[styles.all, { backgroundColor: (dark ? defaultTheme.dark : defaultTheme.light).background }]}>
+    <View style={[styles.all, { backgroundColor: mergeTheme(theme)[dark ? 'dark' : 'light'].background }]}>
       <AgentChat
         ref={chat}
         items={items}
-        theme={THEME}
+        theme={theme}
         presence={{ state, figure: 'moon', progress: 0.62, ...(state === 'thinking' ? { label: 'Thinking' } : {}) }}
         greeting="What about the import?"
         starters={[
@@ -231,6 +242,14 @@ const THEME: ThemeInput = {
     mono: 'GeistMono-Regular',
   },
 };
+
+/** What `?scene=colours` goes through; the first is the example's own. */
+const LOOKS: ThemeInput[] = [
+  THEME,
+  ...(['dusk', 'ember', 'aurora'] as ThemeName[]).map((name) => ({ ...THEME, ...themes[name].theme })),
+  { ...THEME, scheme: 'light' },
+  { ...THEME, scheme: 'dark' },
+];
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 

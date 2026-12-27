@@ -136,7 +136,9 @@ final class MoonView: UIView {
   private static let brightness: [Presence.State: Double] = [.idle: 0.42, .thinking: 0.6, .writing: 0.62, .asking: 0.5, .away: 0]
 
   func apply(_ new: Presence, style: Style) {
-    let old = presence, first = self.style == nil
+    let old = presence
+    // Until it has been drawn once there is nothing to move from.
+    let first = self.style == nil || time == 0
     self.style = style
     guard first || new.state != old.state || new.progress != old.progress || new.figure != old.figure else {
       drawStill()

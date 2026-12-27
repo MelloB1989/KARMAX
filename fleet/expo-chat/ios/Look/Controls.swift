@@ -142,6 +142,8 @@ class PressControl: UIControl {
   var onTap: (() -> Void)?
   /// Where the finger went down; nil for a tap without one.
   private(set) var touched: CGPoint?
+  /// It is on its way out: the finger that lifts does not light it up again.
+  var leaves = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -169,6 +171,7 @@ class PressControl: UIControl {
   }
 
   func pressed(_ down: Bool) {
+    guard !leaves else { return }
     if !UIAccessibility.isReduceMotionEnabled { transform = down ? CGAffineTransform(scaleX: pressScale, y: pressScale) : .identity }
     alpha = down ? 0.8 : 1
   }

@@ -134,6 +134,8 @@ final class QuestionRow: BoxRow {
   override func dress(_ ground: UIView) {
     ground.layer.cornerRadius = style.radius.card
     ground.layer.cornerCurve = .continuous
+    // While it grows, what is new at its end comes out from behind the edge.
+    ground.clipsToBounds = true
     let colour = folded ? style.palette.raised.withAlphaComponent(0) : style.palette.raised
     if ground.window == nil {
       ground.backgroundColor = colour

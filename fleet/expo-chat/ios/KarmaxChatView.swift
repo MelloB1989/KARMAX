@@ -420,6 +420,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private func leaveOpening() {
     let views = opening.views
     greetingShown = nil
+    opening.starters.forEach { $0.leaves = true }
     // From where they are: rows that come a moment after the view find the
     // greeting not yet there, and it must not flash up over them.
     UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
@@ -486,26 +487,32 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private func glideMoon(_ dt: CFTimeInterval) -> Bool {
     guard moonPlaced, !isEmpty else { return false }
     let goalSize = KarmaxChatView.small
-    let dx = moonGoal.x - moon.center.x, dy = moonGoal.y - moon.center.y, ds = goalSize - moonSize
+    // Rows shrink and move in springs of their own. The figure goes with their
+    // edge as it is seen, not with where it will be.
+    let late = style.reduceMotion ? 0 : lateness()
+    let goal = CGPoint(x: moonGoal.x, y: moonGoal.y + late)
+    let dx = goal.x - moon.center.x, dy = goal.y - moon.center.y, ds = goalSize - moonSize
     if abs(dx) < 0.3, abs(dy) < 0.3, abs(ds) < 0.3 || style.reduceMotion {
-      if moon.center != moonGoal || drawnSize != goalSize || moonSize != goalSize {
+      if moon.center != goal || drawnSize != goalSize || moonSize != goalSize {
         moonSize = goalSize
-        setMoon(at: moonGoal, size: goalSize)
+        setMoon(at: goal, size: goalSize)
       }
-      return false
-    }
-    if style.reduceMotion {
-      moonSize = goalSize
-      setMoon(at: moonGoal, size: goalSize)
-      return false
+      return late != 0
     }
     let part = CGFloat(1 - exp(-dt * KarmaxChatView.pace))
     moonSize += ds * part
-    // Never so far behind that it lies on the new lines. Upwards it takes its
-    // time: what folds away above it is still there for a moment.
-    let from = abs(ds) < 1 ? moonGoal.y - min(dy, style.space(style.itemGap) - 4) : moon.center.y
-    setMoon(at: CGPoint(x: moon.center.x + dx * part, y: from + (moonGoal.y - from) * part), size: moonSize, resting: false)
+    // Never so far behind that it lies on the new lines.
+    let from = abs(ds) < 1 ? goal.y - min(dy, style.space(style.itemGap) - 4) : moon.center.y
+    setMoon(at: CGPoint(x: moon.center.x + dx * part, y: from + (goal.y - from) * part), size: moonSize, resting: false)
     return true
+  }
+
+  /// How far below its place the edge still is that the figure stands at.
+  private func lateness() -> CGFloat {
+    guard let row = list.rows.last, let view = row.view, let seen = view.layer.presentation()?.frame else { return 0 }
+    let beside = (row as? WorkRow)?.runs ?? false
+    let late = beside ? seen.minY - view.frame.minY : seen.maxY - view.frame.maxY
+    return late > 0.5 ? late : 0
   }
 
   private func showPresence() {
@@ -885,7 +892,9 @@ private final class Flight {
   }
 
   func advance(_ dt: CFTimeInterval) -> CGFloat {
-    time += dt
+    // A busy moment makes the way longer; it never skips the beginning, which
+    // is most of it.
+    time += min(dt, 1.0 / 40)
     return SendCurve.at(time / SendCurve.time)
   }
 
