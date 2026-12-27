@@ -195,7 +195,7 @@ export const css = `
 .kc-plus+textarea+.kc-choices{padding-left:0}
 .kc-choice{display:inline-flex;align-items:center;max-width:100%;min-height:2.75rem;padding:0 .75rem;border-radius:1.375rem;color:var(--muted);font-size:var(--fact);transition:color .16s}
 .kc-choice:hover,.kc-choice[aria-expanded=true]{color:var(--text)}
-.kc-choices .kc-menu{bottom:calc(100% + .375rem);left:0;width:min(17rem,100vw - 48px);max-height:min(26rem,60vh);overflow-y:auto;transform-origin:0 100%;backdrop-filter:none}
+.kc-choices .kc-menu{bottom:calc(100% + .375rem);left:0;min-width:0;width:min(17rem,100vw - 48px);max-height:min(26rem,60vh);overflow-y:auto;transform-origin:0 100%;backdrop-filter:none}
 .kc-choices .kc-menu>div>.kc-fact:first-child{padding:.625rem .875rem .25rem}
 .kc-choices .kc-menu button{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding-block:.375rem}
 .kc-choices .kc-menu small{display:block}
