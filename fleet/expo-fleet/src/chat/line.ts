@@ -94,21 +94,24 @@ export class ChatLine {
     this.pause?.go();
   }
 
-  /** Sends once. The id is the client's own: 8 to 64 of a-z, 0-9 and "-". */
-  async send(id: string, text: string): Promise<Outcome> {
+  /**
+   * Sends once. The id is the client's own: 8 to 64 of a-z, 0-9 and "-". To a watched agent
+   * it is meant for what one looked at when one sent it, however long it takes to arrive.
+   */
+  async send(id: string, text: string, seen = this.state.watched?.session): Promise<Outcome> {
     const old = this.state.entries.find((entry) => entry.id === id);
     if (old?.sent === 'sending') return { ok: true };
     if (old) this.edit(id, { sent: 'sending' });
     else this.add({ id, role: 'user', text, at: Date.now(), done: true, sent: 'sending' });
 
-    // It is meant for what one looks at now, however long it takes to arrive.
-    const seen = this.state.watched?.session;
     const tries = this.options.ids ? 3 : 1;
     let outcome: Outcome = { ok: false, why: 'lost' };
+    let queued = false;
     for (let n = 0; n < tries; n++) {
       if (n > 0) await wait(FIRST_WAIT_MS * 2 ** n);
       outcome = await this.post('/messages', this.words(id, text, seen), (body) => {
-        const server = (body as { message?: unknown }).message;
+        const { message: server, queued: waits } = body as { message?: unknown; queued?: unknown };
+        queued = Boolean(waits);
         if (typeof server === 'string' && !this.names.has(server)) this.names.set(server, id);
       });
       if (outcome.ok || outcome.why !== 'lost') break;
@@ -119,7 +122,7 @@ export class ChatLine {
       if (this.sentOf(id) !== 'sending') return { ok: true };
     }
     if (outcome.ok) {
-      if (this.sentOf(id) === 'sending') this.edit(id, { sent: 'sent' });
+      if (this.sentOf(id) === 'sending') this.edit(id, { sent: queued ? 'waiting' : 'sent' });
     } else this.edit(id, { sent: 'failed' });
     if (this.options.watch && !outcome.ok && outcome.why === 'closed') void this.about().catch(() => {});
     return outcome;
@@ -376,7 +379,8 @@ export class ChatLine {
 
   /** A whole message: a new one, the end of one that was arriving, or one of one's own. */
   private take(message: FleetMessage, listed = false) {
-    const { id: server, role, text, tool, state } = message;
+    const { id: server, role, tool, state } = message;
+    const { text, by } = this.options.watch ? signed(message) : message;
     const at = Date.parse(message.time) || Date.now();
     const sent = role === 'user' ? (state === 'waiting' ? 'waiting' : 'sent') : undefined;
     const known = this.names.get(server) ?? server;
@@ -385,23 +389,30 @@ export class ChatLine {
     if (!old && role === 'user') {
       const taken = new Set(this.names.values());
       old = this.state.entries.find(
-        (entry) => entry.sent && !taken.has(entry.id) && entry.text.trim() === text.trim(),
+        (entry) => entry.sent && !taken.has(entry.id) && this.same(entry.text, text),
       );
       if (old) this.names.set(server, old.id);
     }
     // A list calls an agent's answer by another name than the stream did.
     if (!old && listed && role === 'assistant')
       old = this.state.entries.find((entry) => entry.role === 'assistant' && !entry.done);
-    const entry: Entry = { id: old?.id ?? known, role, text, at, done: true };
+    const own = old?.role === 'user' && this.same(old.text, text) ? old.text : text;
+    const entry: Entry = { id: old?.id ?? known, role, text: own, at, done: true };
     if (tool) entry.tool = tool;
     if (sent) entry.sent = sent;
-    if (message.by) entry.by = message.by;
+    if (by) entry.by = by;
     if (old && this.state.loaded) this.edit(old.id, entry);
     else {
       // The history comes in order, and so does the one that was here before it.
       const others = this.state.entries.filter(({ id }) => id !== entry.id);
       this.set({ entries: [...others, entry] });
     }
+  }
+
+  /** What one told an agent comes back with a line of the fleet's own before it. */
+  private same(mine: string, theirs: string) {
+    const [said, told] = [mine.trim(), theirs.trim()];
+    return told === said || (this.options.watch === true && told.endsWith(`\n${said}`));
   }
 
   // -------------------------------------------------------------------------- small things
@@ -486,6 +497,12 @@ class Closed extends Error {
   constructor(readonly connection: 'denied' | 'gone') {
     super(connection);
   }
+}
+
+/** To a watched agent the fleet writes `[from <name>] ` before what others tell it. */
+function signed({ role, text, by }: FleetMessage): Pick<FleetMessage, 'text' | 'by'> {
+  const found = role === 'user' && !by && /^\[from ([^\]\n]{1,80})\] (?=\S)/.exec(text);
+  return found ? { text: text.slice(found[0].length), by: { name: found[1] } } : { text, by };
 }
 
 const closeAll = (entries: Entry[]) =>

@@ -56,8 +56,9 @@ export function useChat(options: ChatOptions) {
     };
   }, [session, ids, watch]);
 
-  const send = useCallback(async (id: string, text: string): Promise<Outcome> => {
-    if (line.current) return line.current.send(id, text);
+  /** `seen` is what a watched agent was at when one pressed; without it, what it is at now. */
+  const send = useCallback(async (id: string, text: string, seen?: string): Promise<Outcome> => {
+    if (line.current) return line.current.send(id, text, seen);
     const show = (sent: Entry['sent']) => {
       const entry: Entry = { id, role: 'user', text, at: Date.now(), done: true, sent };
       said.current = [...said.current.filter((old) => old.id !== id), entry];
