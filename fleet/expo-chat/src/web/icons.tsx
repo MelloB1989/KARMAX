@@ -21,8 +21,8 @@ export const Stop = () => (
     <rect x="1" y="1" width="12" height="12" rx="3" fill="currentColor" />
   </svg>
 );
-export const Check = ({ size = 12 }: { size?: number }) => (
-  <svg width={size} height={size} viewBox="0 0 12 12" strokeWidth="2" {...stroke}>
+export const Check = ({ size = 12, drawn = false }: { size?: number; drawn?: boolean }) => (
+  <svg className={drawn ? 'kc-draws' : undefined} width={size} height={size} viewBox="0 0 12 12" strokeWidth="2" {...stroke}>
     <path d="m2.4 6.4 2.5 2.5 4.8-5.4" />
   </svg>
 );

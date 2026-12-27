@@ -1,4 +1,5 @@
-import { memo, useEffect, useId, useRef } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { fly } from './motion';
 import type { MoonStage, Presence, ThemeColors, Tone } from '../types';
 
 /* The moon of README.md, "The figure". The numbers are the same on all three. */
@@ -149,11 +150,17 @@ export function LivingMoon({
   presence,
   color,
   beat,
+  step,
+  from,
 }: {
   px: number;
   presence: Presence;
   color: Colors;
   beat: { current: number };
+  /** Another one at each new step: a thin light runs around it once. */
+  step?: string;
+  /** Where the large one of the empty chat stood: it comes from there. */
+  from?: DOMRect;
 }) {
   const { state, progress, figure } = presence;
   const root = useRef<HTMLDivElement>(null);
@@ -163,6 +170,11 @@ export function LivingMoon({
   const body = useRef({ angle: angleOf(progress), speed: 0, glow: GLOW[state] as number });
   const before = useRef(state);
   const orb = figure === 'orb';
+  const [came] = useState(from);
+
+  useLayoutEffect(() => {
+    if (came && root.current) fly(root.current, came, 480, true);
+  }, [came]);
 
   useEffect(() => {
     const was = before.current;
@@ -267,6 +279,7 @@ export function LivingMoon({
           boxShadow: `0 0 0 1px ${glow}`,
         }}
       />
+      {step ? <div key={step} className="kc-orbit" /> : null}
       <div style={{ position: 'relative' }}>
         <Moon
           px={px}

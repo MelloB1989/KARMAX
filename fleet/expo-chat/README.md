@@ -62,7 +62,7 @@ end is followed smoothly, never jumped to; whoever scrolled up stays where they 
 gets the "new below" button.
 
 **Sending.** The text leaves the composer and becomes the bubble in one movement
-(420 ms, `cubic-bezier(0.2, 0.9, 0.25, 1)`); what is above makes room in the same time.
+(420 ms, the spring below); what is above makes room in the same time.
 "Sending" is said only after 1.2 s.
 
 **The end of the list.** The figure stands there, 26 pt, at the left. While the last item is
@@ -78,6 +78,33 @@ In an empty chat the figure is 112 pt, above the greeting.
 on anything but the figure and, in an empty chat, the aurora behind it. `done` (green) is there for a moment and goes.
 
 **Under the header** (`insets.top`) and above the composer the text fades out.
+
+### Movement
+
+Everything springs with damping 0.82 and has settled when its time is over (web:
+`SPRING` in `src/web/motion.ts`; native: damping ratio 0.82, the time as settling time).
+Only transform, opacity and clip move. All of it can be interrupted. Only what arrives
+while somebody looks moves: a page that is loaded stands. With Reduce Motion things
+fade, and nothing travels, rolls, strikes or orbits. Nothing runs while nothing happens.
+
+| What | How |
+|:--|:--|
+| Sent | after 230 ms a light (`aurora[2]`, 55 %, from the upper left) comes and goes over the bubble once, 480 ms, strongest at 35 % |
+| New step | the words roll: old ones up by 70 % of the line and out in 200 ms, new ones from 80 % below in 340 ms. A ring of 2 pt, 5 pt off the figure, violet to blue to aqua, turns once by 370° in 500 ms |
+| Work is over | its line folds in from 40 pt right, 12 pt below, 420 ms |
+| Text grows | the figure glides after it: what is left of the way shrinks by e^(−14 t), never more than 28 pt behind |
+| Whole answers | one that arrives whole while somebody looks is written like a streamed one; history is not. Until the last word is drawn the figure writes and the button is Stop; Stop shows the rest at once and calls `onStop` only while `canStop` |
+| Question | the card rises 28 pt from 97 %, 420 ms; its options follow after 120 ms, 40 ms apart, 340 ms each. The chosen one fills with `added` from the touch point, 480 ms. Answered: the card shrinks to its line in 380 ms while the chosen words travel there in 420 ms, and the tick is drawn |
+| Change | rises the same way. From 360 ms the old text is struck through from left to right, 400 ms; from 720 ms the new one is uncovered the same way, 440 ms |
+| Card done | the button becomes a `done` pill with a tick, holds until 520 ms, shrinks to a 28 pt circle at the left in 420 ms; the note comes at 740 ms; by 1.7 s the circle is `added` |
+| Empty chat | the figure rises 144 pt from 72 %, 700 ms; greeting after 300 ms, starters after 400 ms, 50 ms apart. At the first message it flies to its small place, 480 ms |
+| Button | the arrow leaves upwards and shrinks, the square turns in by 90°, 300 ms. Copy rolls to a drawn tick |
+| Choices | the word rolls like a step |
+
+**The aurora** stands behind the large figure of an empty chat, as wide as the view: three
+ellipses with centre and radii in parts of the greeting area, `aurora[0]` (0.24, 0.46, 0.52,
+0.38), `aurora[1]` (0.56, 0.34, 0.56, 0.32), `aurora[2]` (0.80, 0.54, 0.46, 0.36), each
+17 % · (1 − d²)², in at least 9 stops. It fades in over 700 ms and then stands still.
 
 ### The figure
 
