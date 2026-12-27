@@ -143,7 +143,7 @@ func TestOnlyTheOperatorsIdentityReachesADecision(t *testing.T) {
 		code  int
 		call  string
 	}{
-		{"full", 200, `decide 1 by="operator" operator=false`},
+		{"full", 200, `decide 1 by="" operator=false`},
 		{"op-token", 200, `decide 1 by="operator" operator=true`},
 		{"lead-token", 403, ""},
 		{"relay", 403, ""},
