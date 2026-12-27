@@ -19,7 +19,8 @@ import { ANSWER, asked, card, long, opening, question, steps } from './script';
  * Plays a made-up conversation by itself, once. `?scene=` (or agentchat://?scene=)
  * shows one state instead: empty, long, away, keyboard (the field is open, a text is in
  * it, and a message goes up), choices (the field has its lower row), question or card
- * (it comes after two seconds, and waits for a finger), colours (500 items, and every
+ * (it comes after two seconds, and waits for a finger), buttons (all the small ones: what
+ * a tap told the app is said below), colours (500 items, and every
  * two seconds another set of colours: scroll, and nothing may move).
  */
 export default function App() {
@@ -29,12 +30,12 @@ export default function App() {
   const [items, setItems] = useState<Item[]>([]);
   const [state, setState] = useState<Presence['state']>('idle');
   const [choices, setChoices] = useState(CHOICES);
-  // The answer that is being written, and what there is of it.
-  const running = useRef({ n: 0, text: '' });
   const [look, setLook] = useState(0);
   const theme = LOOKS[look % LOOKS.length]!;
   const system = useColorScheme() !== 'light';
   const dark = theme.scheme ? theme.scheme === 'dark' : system;
+  // The answer that is being written, and what there is of it.
+  const running = useRef({ n: 0, text: '' });
 
   useEffect(() => {
     void Linking.getInitialURL().then((url) =>
@@ -104,6 +105,11 @@ export default function App() {
       return setState('away');
     }
     if (scene === 'choices') return;
+    if (scene === 'buttons') {
+      put({ kind: 'answer', id: 'b1', text: BUTTONS, done: true, at: Date.now() });
+      put({ kind: 'mine', id: 'b2', text: 'And the other files?', at: Date.now(), state: 'failed' });
+      return put({ kind: 'notice', id: 'b3', text: 'The line is cut.', tone: 'broken', action: { id: 'again', label: 'Connect again' } });
+    }
     if (scene === 'question' || scene === 'card') {
       void wait(2000).then(() => {
         if (!on) return;
@@ -151,6 +157,9 @@ export default function App() {
       on = false;
     };
   }, [answer, put, scene]);
+
+  const told = (what: string) =>
+    put({ kind: 'notice', id: `told ${what}`, text: `Told: ${what}`, tone: 'plain' } as Item);
 
   if (!ready || !scene) return null;
   return (
@@ -203,12 +212,19 @@ export default function App() {
         onAction={({ item, action }) => {
           if (item === card.id && action === 'send')
             put({ ...card, state: 'done', note: 'Sent in your name.' } as Item);
+          else told(`${action} of ${item}`);
         }}
-        onRetry={({ id }) => put({ kind: 'mine', id, text: asked, state: 'sent' })}
+        onRetry={({ id }) => {
+          put({ kind: 'mine', id, text: 'And the other files?', at: Date.now(), state: 'sent' });
+          told(`retry of ${id}`);
+        }}
+        onLink={({ url }) => told(`link ${url}`)}
       />
     </View>
   );
 }
+
+const BUTTONS = 'It touches [Import](example:import).\n\n```ts\nconst date = parse(row.date);\n```\n';
 
 const CHOICES: Choice[] = [
   {
