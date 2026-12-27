@@ -4,7 +4,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import { createFleet } from '../../../expo-chat/demo/server.mjs';
 import { ChatLine } from '../chat/line';
 import { startChat } from '../chat/start';
-import type { Ask, ChatState } from '../chat/types';
+import type { Ask, ChatState, FleetFile } from '../chat/types';
 import { aboutFleet } from './about';
 import { arrivedAt } from './arrived';
 import { FleetFiles } from './fleet-files';
@@ -214,24 +214,24 @@ test('the app is ended in the middle: the draft is there, and nothing is uploade
   assert.equal(new Set(served.puts).size, served.puts.length);
 });
 
-test('ended while a message was on its way: it has arrived, or it is said again with its id', async () => {
+test('ended while a message was on its way: it has arrived, or it waits for a press and goes with its id', async () => {
   for (const arrived of [true, false]) {
     const { tray: make, own } = phone();
     const first = make('');
     first.add([text('one')]);
     await until('ready', () => states(first) === 'ready');
     const files = first.take('m1', 'Look at this', [first.current()[0]?.id as string]);
-    assert.deepEqual(await first.settle([]), { again: [] }, 'in the same run it is still on its way');
+    assert.deepEqual(await first.settle([]), [], 'in the same run it is still on its way');
     const second = make('');
     assert.equal(second.current().length, 0);
-    const { again } = await second.settle(arrived ? [files?.[0]?.id as string] : ['another']);
-    assert.deepEqual(again, arrived ? [] : [{ id: 'm1', text: 'Look at this', files, failed: false }]);
+    const unsent = await second.settle(arrived ? [files?.[0]?.id as string] : ['another']);
+    assert.deepEqual(unsent, arrived ? [] : [{ id: 'm1', text: 'Look at this', files }]);
     assert.equal(own.size, arrived ? 0 : 1);
     assert.deepEqual(second.unsettled, arrived ? [] : ['m1']);
     if (arrived) continue;
     assert.deepEqual(await second.again('m1'), files, 'the same id and the same files');
     second.sent('m1', 'arrived');
-    assert.deepEqual(await second.settle([]), { again: [] }, 'once');
+    assert.deepEqual([await second.settle([]), second.holds('m1')], [[], false], 'once');
   }
 });
 
@@ -272,12 +272,12 @@ test('one that did not go is at the field again, and one taken away stops', asyn
   assert.equal(tray.onItsWay('m'), true);
   tray.sent('m', 'failed');
   // It failed, and the server threw the file away: a second try has it again.
-  const [old] = (await tray.again('m')) ?? [];
+  const [old] = ((await tray.again('m')) ?? []) as FleetFile[];
   assert.ok(old);
   assert.equal(await tray.again('m'), undefined, 'a second press');
   tray.sent('m', 'failed');
   served.all.delete(old.id);
-  const [new_] = (await tray.again('m')) ?? [];
+  const [new_] = ((await tray.again('m')) ?? []) as FleetFile[];
   assert.ok(new_ && new_.id !== old.id);
   tray.sent('m', 'failed');
   offline = true;
@@ -319,10 +319,10 @@ test('one that failed says so when the chat is opened anew', async () => {
   tray.sent('m', 'failed');
   // Sent again from its bubble it is on its way once more.
   assert.equal((await tray.again('m'))?.length, 1);
-  assert.deepEqual(await tray.settle([]), { again: [] });
+  assert.deepEqual(await tray.settle([]), []);
   tray.sent('m', 'failed');
   assert.equal(make('').unsettled.length, 1);
-  assert.deepEqual((await make('').settle([])).again.map(({ id, failed }) => [id, failed]), [['m', true]]);
+  assert.deepEqual((await make('').settle([])).map(({ id }) => id), ['m']);
 });
 
 test('the chat went on by many pages while the app was ended: the server is asked, and nothing is sent twice', async () => {
@@ -337,15 +337,15 @@ test('the chat went on by many pages while the app was ended: the server is aske
     for (let n = 0; n < 350; n++) session.messages.push({ id: `later-${arrived}-${n}`, role: 'assistant', text: 'x', time: new Date().toISOString() });
     const second = make(session.id);
     offline = true;
-    assert.deepEqual(await second.settle([]), { again: [] }, 'nobody answers: it is not known');
+    assert.deepEqual(await second.settle([]), [], 'nobody answers: it is not known');
     assert.equal(second.unsettled.length, 1);
     assert.equal(second.current().length, 0);
     offline = false;
     const gone = new AbortController();
     gone.abort();
-    assert.deepEqual(await second.settle([], { signal: gone.signal }), { again: [] }, 'the screen was left');
+    assert.deepEqual(await second.settle([], gone.signal), [], 'the screen was left');
     assert.equal(second.unsettled.length, 1);
-    assert.deepEqual((await second.settle([])).again.map(({ id, text }) => [id, text]), arrived ? [] : [['m1', 'Look']]);
+    assert.deepEqual((await second.settle([])).map(({ id, text }) => [id, text]), arrived ? [] : [['m1', 'Look']]);
     assert.equal(second.unsettled.length, arrived ? 0 : 1);
   }
 });
@@ -380,14 +380,46 @@ test('somebody else for a while: the uploads end, and the draft waits for who it
   assert.equal(own.size, 1);
 });
 
-test('words for a task that is over come back to the field, for the agent is at another one', async () => {
+test('a message for a task that is over does not go to the next one: its words and files come back', async () => {
   const { tray: make } = phone();
   const first = make('agent-x', undefined, 'task-1');
   first.add([text('one')]);
   await until('ready', () => states(first) === 'ready');
   first.take('m1', 'Look', [first.current()[0]?.id as string]);
-  const never: Ask = async (path, options) => (options?.method === undefined && path.startsWith('/v1/files/') ? Response.json({ sent: false }) : ask(path, options));
-  const second = make('agent-x', undefined, 'task-2', never);
-  assert.deepEqual(await second.settle([]), { again: [], back: 'Look' });
-  assert.equal(second.current().length, 1);
+  let slow: Promise<unknown> | undefined;
+  const never: Ask = async (path, options) => {
+    if (options?.method === undefined && path.startsWith('/v1/files/')) return Response.json({ sent: false });
+    if (path.endsWith('/done')) await slow;
+    return ask(path, options);
+  };
+  const second = make('agent-x', undefined, 'task-1', never);
+  assert.deepEqual((await second.settle([])).map(({ id, text }) => [id, text]), [['m1', 'Look']]);
+  assert.equal(second.taskOf('m1'), 'task-1');
+  // It begins another task while the server looks for the file.
+  let go: (value?: unknown) => void = () => {};
+  slow = new Promise((resolve) => (go = resolve));
+  const again = second.again('m1');
+  second.serve('agent-x', offer, 'task-2');
+  go();
+  assert.equal(await again, 'moved');
+  const puts = served.puts.length;
+  assert.equal(await second.again('m1'), 'moved', 'and nothing is uploaded for it');
+  assert.equal(served.puts.length, puts);
+  assert.equal(second.current().length, 0);
+  second.sent('m1', 'back');
+  assert.deepEqual([second.current().length, second.unsettled], [1, []]);
+});
+
+test('one that fails after its screen was left is told to the screen that is there now', async () => {
+  const { tray: make } = phone();
+  const tray = make('');
+  tray.add([text('one')]);
+  await until('ready', () => states(tray) === 'ready');
+  tray.take('m', 'Look', [tray.current()[0]?.id as string]);
+  const told: string[][] = [];
+  tray.subscribe(() => told.push(tray.unsettled));
+  assert.deepEqual(await tray.settle([]), []);
+  tray.sent('m', 'failed');
+  assert.deepEqual(told.at(-1), ['m']);
+  assert.deepEqual((await tray.settle([])).map(({ id }) => id), ['m']);
 });
