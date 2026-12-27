@@ -359,7 +359,7 @@ class CopyButton(private val stage: Stage, private val copy: () -> Unit) : View(
   }
 }
 
-/** A table keeps its columns and scrolls by itself, out over the edge of the page. */
+/** A table keeps its columns and scrolls by itself; where there is more it fades at the edge. */
 class TableRowView(private val stage: Stage) : HorizontalScrollView(stage.context), RowView {
   private val style = stage.style
   private var row: Row.Table? = null
@@ -369,8 +369,10 @@ class TableRowView(private val stage: Stage) : HorizontalScrollView(stage.contex
   init {
     isHorizontalScrollBarEnabled = false
     overScrollMode = OVER_SCROLL_NEVER
-    clipToPadding = false
+    clipToPadding = true
     isFillViewport = false
+    isHorizontalFadingEdgeEnabled = true
+    setFadingEdgeLength(style.px(32f))
     addView(grid)
     Taps(grid, grid::tap) { x, y -> row?.let { stage.host.menu(it, grid, x, y) } }
   }

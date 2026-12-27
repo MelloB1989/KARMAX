@@ -130,14 +130,19 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
     row as Row.Ask
     val old = this.row
     if (old?.ask == row.ask && old.place == row.place) return
+    if (old?.key != row.key) {
+      spots.clear()
+      labels = emptyList()
+    }
     this.row = row
     val ask = row.ask
+    keep()
     val content = when {
       ask.answered != null || ask.state == Item.Ask.State.CLOSED -> folded(ask, ask.answered)
       else -> open(ask)
     }
     val over = ask.answered != null && old?.ask?.id == ask.id && old.ask.answered == null
-    val places = if (over) chosen.map { it?.let(::place) } else emptyList()
+    val places = if (over) ask.questions.indices.map { q -> spot(q, ask.answered?.getOrNull(q)) } else emptyList()
     show(row, content, !over)
     if (over && height > 0 && motionAllowed()) {
       grow()
@@ -146,8 +151,20 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
     }
   }
 
-  /** The label of what was chosen, per question; and where the answer stands when it is over. */
-  private var chosen: Array<View?> = emptyArray()
+  /** The labels of the options, per question, and where each stood when it was last on the screen. */
+  private var labels: List<Map<String, View>> = emptyList()
+  private val spots = HashMap<Pair<Int, String>, IntArray>()
+
+  private fun keep() {
+    labels.forEachIndexed { q, all ->
+      for ((label, view) in all) place(view)?.let { spots[q to label] = it }
+    }
+  }
+
+  /** Where the answer comes from, whoever has given it: here, or on another device. */
+  private fun spot(q: Int, answer: Answer?): IntArray? =
+    answer?.choices?.firstNotNullOfOrNull { spots[q to it] }
+
   private var said: List<View> = emptyList()
   private var lines: List<View> = emptyList()
 
@@ -195,7 +212,8 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
     val card = ground()
     val picks = picks(ask)
     val busy = ask.state == Item.Ask.State.BUSY
-    chosen = arrayOfNulls(ask.questions.size)
+    val names = List(ask.questions.size) { HashMap<String, View>() }
+    labels = names
     val rows = ArrayList<View>()
     ask.questions.forEachIndexed { q, question ->
       if (question.header != null) {
@@ -231,7 +249,7 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
         }
         val choice = Choice(mark, line, name, about)
         choice.set(i in picks.choices[q], false)
-        if (i in picks.choices[q]) chosen[q] = name
+        names[q][option.label] = name
         rows.add(line)
         line.accessibilityDelegate = object : View.AccessibilityDelegate() {
           override fun onInitializeAccessibilityNodeInfo(
@@ -256,7 +274,6 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
               if (!was) own?.text?.clear()
             }
             marks.forEachIndexed { n, choice -> choice.set(n in chosen, true) }
-            this@AskRowView.chosen[q] = marks.getOrNull(chosen.firstOrNull() ?: -1)?.name
             ready(ask)
           }
         }
