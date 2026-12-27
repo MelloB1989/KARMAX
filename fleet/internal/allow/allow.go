@@ -38,6 +38,8 @@ const (
 	DeskCreate  = "desk.create"
 	DeskEnd     = "desk.end"
 	FleetBoard  = "fleet.board"
+	// MemoryRecall has no route: it is about what fleetd adds to a session.
+	MemoryRecall = "memory.recall"
 )
 
 // The limits an entry can set.
@@ -57,6 +59,7 @@ const (
 	TurnsDay = "turns"    // how many answers of an agent in 24 hours, per login
 	// PerSubject is how many chats on one subject that are not ended, per login; not set, no limit.
 	PerSubject = "per_subject"
+	Reach      = "reach"   // of memory: own | organisation | all
 	Trusted    = "trusted" // true: the agents need not be sandboxes
 )
 
@@ -78,8 +81,8 @@ type API struct {
 	Limits []string
 	Needs  []string
 	// Named: the entry is about the desk sessions it names, by sessions: (a
-	// list, never own or all) or, for projects' leads, by projects:; it must
-	// have one of its two.
+	// list, never own or all) or, for projects' leads, by projects:, or about
+	// the chats of its profiles:; it must have one that its limits have.
 	Named bool
 	// Access: given with a group's access: list, with the group's own dirs,
 	// sessions, user and as_operator; every other API with allow:.
@@ -129,6 +132,8 @@ var Table = []API{
 		Routes: []string{"DELETE " + chatOne}, Limits: []string{Sessions, ProjectN}},
 	{Name: FleetBoard, About: "the board: each agent, its state and the title, project and repo of its task, never a brief",
 		Routes: []string{"GET /v1/board"}, Limits: []string{Agents, ProjectN}},
+	{Name: MemoryRecall, Named: true, About: "what memory tells the person in the named sessions of the desk, and in their chats with an agent by these profiles",
+		Limits: []string{Sessions, ProjectN, Profiles, Reach}, Needs: []string{Reach}},
 	{Name: FilesGet, About: "download from a folder of files:", Limits: []string{Files}, Needs: []string{Files}},
 }
 
@@ -254,6 +259,7 @@ type Rule struct {
 	Day      int      `yaml:"day,omitempty"`
 	Turns    int      `yaml:"turns,omitempty"`
 	Trusted  bool     `yaml:"trusted,omitempty"`
+	Reach    string   `yaml:"reach,omitempty"`
 	// PerSubject has no default: 0 is no limit.
 	PerSubject int `yaml:"per_subject,omitempty"`
 
@@ -316,6 +322,11 @@ func orDefault(n, def int) int {
 	return n
 }
 
+// Reaches are what reach: can be, the least first: what a person told
+// themselves, that with what their company shares, and that with everything
+// that is no other person's, which is for operators.
+var Reaches = []string{"own", "organisation", "all"}
+
 // Has says a list limit takes a name: by one of its globs, or because the
 // entry does not set it. A * takes a / too.
 func Has(list []string, name string) bool {
@@ -363,6 +374,8 @@ func (r Rule) Limited() string {
 			if r.PerSubject > 0 {
 				out = append(out, l+": "+strconv.Itoa(r.PerSubject))
 			}
+		case Reach:
+			out = append(out, l+": "+r.Reach)
 		case Trusted:
 			if r.Trusted {
 				out = append(out, "trusted: true")
@@ -415,7 +428,7 @@ func (r Rule) Check(set []string) (errs []error) {
 	if slices.Contains(set, Efforts) && slices.Contains(a.Limits, Efforts) && !slices.Contains(set, Models) {
 		bad("%s: efforts needs models, the ones it is for", r.API)
 	}
-	if a.Named && !slices.Contains(set, Sessions) && !(slices.Contains(a.Limits, ProjectN) && slices.Contains(set, ProjectN)) {
+	if a.Named && !slices.ContainsFunc([]string{Sessions, ProjectN, Profiles}, func(l string) bool { return slices.Contains(a.Limits, l) && slices.Contains(set, l) }) {
 		bad("%s needs %s, a list of session names", r.API, Sessions)
 	}
 	for _, l := range a.Limits {
@@ -457,6 +470,10 @@ func (r Rule) Check(set []string) (errs []error) {
 		case PerSubject:
 			if r.PerSubject < 1 {
 				bad("per_subject: want 1 or more; without it there is no limit")
+			}
+		case Reach:
+			if !slices.Contains(Reaches, r.Reach) {
+				bad("reach %q: want one of %s", r.Reach, strings.Join(Reaches, ", "))
 			}
 		case Trusted:
 		default:

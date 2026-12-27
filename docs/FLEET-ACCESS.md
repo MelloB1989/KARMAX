@@ -86,6 +86,7 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 | `desk.answer` | `POST /v1/chat/sessions/{id}/answer`: answer what the named ones ask, in one's own words too | the same |
 | `desk.create` | `GET /v1/chat/folders`, and `POST /v1/chat/sessions` with a `folder` or a `name`: start a session of the desk by such a name. The first of `sessions` that ends in `*` is the prefix of names made from a title | **`sessions`**, **`dirs`** (and below), `models`, `efforts`, `open` (2 of one's own at a time) |
 | `desk.end` | `DELETE /v1/chat/sessions/{id}` of the named ones | `sessions` or `projects` |
+| `memory.recall` | No route: how much of KARMAX's memory a person's own messages may draw on, in the sessions of the desk and the chats it names. Asked anew for every message | **`reach`**: `own` (what they told themselves), `organisation` (that, and their company's shared section), `all` (that, and the operator's memory: for operators); and one or more of **`sessions`** (names or patterns), **`projects`** (their leads), **`profiles`** (chats with agents). `all` is cut to `organisation` where a group that may read the session does not have it |
 | `fleet.board` | `GET /v1/board`: each agent, its state, and the title, project and repo of its task | `agents`, `projects` |
 | `files.get` | `GET` and `HEAD` of a folder of `files:` | **`files`** |
 
