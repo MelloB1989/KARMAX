@@ -374,7 +374,8 @@ func run(cfgPath string, once bool) error {
 		if addr == "" {
 			return
 		}
-		s := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+		s := newServer(h)
+		s.Addr = addr
 		// Which listener a request came in on: KARMAX's callback is taken on one only.
 		name := map[string]string{"api": "api", "relay api": "relay", "tailnet api": "tailnet"}[what]
 		s.BaseContext = func(net.Listener) context.Context { return server.OnListener(context.Background(), name) }
@@ -428,7 +429,8 @@ func run(cfgPath string, once bool) error {
 	}
 
 	if lan != nil {
-		s := &http.Server{Handler: lan.Handler(ops), TLSConfig: lan.TLS(), ReadHeaderTimeout: 10 * time.Second}
+		s := newServer(lan.Handler(ops))
+		s.TLSConfig = lan.TLS()
 		servers = append(servers, s)
 		go func() {
 			addr := cfg.HostFiles.LAN()

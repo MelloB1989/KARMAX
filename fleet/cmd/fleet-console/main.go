@@ -54,7 +54,7 @@ func run() int {
 	hub := console.NewHub(src)
 	go hub.Run(ctx)
 	srv := &http.Server{Addr: cfg.Listen, Handler: console.Handler(hub, terms, clientToken, src.Fleetd()),
-		ReadHeaderTimeout: 10 * time.Second}
+		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 150 * time.Second}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	fmt.Fprintln(os.Stderr, "fleet-console", console.Version, "listening on", cfg.Listen)
