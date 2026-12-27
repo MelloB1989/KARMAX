@@ -82,11 +82,27 @@ export function SessionRow({
       testID={`session-${session.id}`}
     />
   );
-  if (!act) return line;
+  return (
+    <SwipeAct key={session.id} act={act}>
+      {line}
+    </SwipeAct>
+  );
+}
+
+/**
+ * A button behind a row, found by a swipe. The row itself needs the same as an action for a
+ * screen reader. In a list whose rows are used again it takes a `key`, so that it begins closed.
+ */
+export function SwipeAct({
+  act,
+  children,
+}: {
+  act?: { label: string; run: () => void };
+  children: ReactNode;
+}) {
+  if (!act) return children;
   return (
     <ReanimatedSwipeable
-      // A row that is used again for another session begins closed.
-      key={session.id}
       friction={1.5}
       overshootFriction={8}
       renderRightActions={(_progress, _drag, swipe) => (
@@ -99,7 +115,7 @@ export function SessionRow({
         />
       )}
     >
-      {line}
+      {children}
     </ReanimatedSwipeable>
   );
 }
