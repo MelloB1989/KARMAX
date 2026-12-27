@@ -101,8 +101,6 @@ export class ChatCache {
   private whose: string | undefined;
   /** It is not known who looks: nothing is read or written, and nothing is lost. */
   private rests = false;
-  /** What was not in the last whole list. */
-  private missed = new Set<string>();
   /** Goes up when all that was is void: a line that still runs may not write any more. */
   private round = 0;
   private disk: Box;
@@ -126,7 +124,6 @@ export class ChatCache {
     if (next !== undefined && next === this.whose) return;
     this.round += 1;
     this.whose = undefined;
-    this.missed.clear();
     this.disk.shelves.clear();
     this.memory = new Box(inMemory(), this.limits);
     if (next === undefined) return void this.disk.sweep('');
@@ -157,14 +154,17 @@ export class ChatCache {
 
   /**
    * The whole list as the server has it now: what is no longer in it goes from here too. A list
-   * may be short once, so a session goes when it is missing in two of them, one after the other.
+   * may be short once, so a session goes when it is missing in two of them, one after the other,
+   * also when the app ended between the two.
    */
   keepOnly(sessions: string[]) {
     if (this.whose === undefined || this.rests) return;
     const there = new Set(sessions);
     const missing = this.disk.order().flatMap(([session]) => (there.has(session) ? [] : [session]));
-    for (const session of missing) if (this.missed.has(session)) this.disk.drop(session);
-    this.missed = new Set(missing);
+    const before = this.disk.missed();
+    const gone = missing.filter((session) => before.includes(session));
+    for (const session of gone) this.disk.drop(session);
+    this.disk.miss(missing.filter((session) => !gone.includes(session)));
   }
 
   /** The place of a session, or with `watch` of an agent's slot. */
@@ -447,6 +447,20 @@ class Box {
   /** The sessions and their bytes by their last use, the newest first. */
   private get orderKey() {
     return `${this.name}order`;
+  }
+
+  /** What was not in the last whole list. */
+  missed(): string[] {
+    try {
+      const missed: unknown = JSON.parse(this.get(`${this.name}missed`) ?? '[]');
+      return Array.isArray(missed) ? missed.filter(isText) : [];
+    } catch {
+      return [];
+    }
+  }
+  miss(sessions: string[]) {
+    if (sessions.length > 0) this.set(`${this.name}missed`, JSON.stringify(sessions));
+    else this.remove(`${this.name}missed`);
   }
 
   shelf(session: string): Shelf {
