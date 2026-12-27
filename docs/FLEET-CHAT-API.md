@@ -190,6 +190,30 @@ curl "$F/v1/chat/sessions/chat-0123456789abcdef/messages?after=$CURSOR&wait=50"
 #   {"id":"…-0","role":"assistant","text":"A test needs …","time":"…"}],"cursor":"….4096","status":"working"}
 ```
 
+**The end first, and only what is new**, for a client that keeps what it has read. The same for a session here, a chat
+with a fleet agent and an agent that is watched:
+
+```sh
+curl "$F/v1/chat/sessions/chat-0123456789abcdef/messages?last=100"
+# {"messages":[{"id":"…","role":"user","text":"…","time":"…","cursor":"….51200"}, …],"cursor":"….98304","older":"….40960","status":"idle"}
+curl "$F/v1/chat/sessions/chat-0123456789abcdef/messages?last=100&before=$OLDER"
+curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR&last=100"
+```
+
+- `last` (at most 500) is how many, a few more where one line has several. `older` is the `before` of the page in front of
+  it, `""` when there is none. Such a page comes at once, whatever `wait` is.
+- Each of its messages has a `cursor` of its own, good for `after` (what comes behind it) and for `before` (it, and what
+  is in front of it).
+- Go on from the page's `cursor` with `after`, in `/messages` or `/stream`. Nothing new is an answer without messages, or
+  a stream that says the status and no more.
+- `"anew":true`, and the stream's event `anew`, say that the cursor is no longer a place in this session: it was cleared,
+  has another transcript, or its transcript was cut. Drop what you have and read the end again. After `after` the messages
+  with it are the new ones from their beginning (of a watched agent, their end); after `before` there are none.
+- With `last` on `/stream`, `anew` also comes when more than that many messages came since the cursor, and the stream ends:
+  the end is read quicker than all of it. Without `last` everything since is sent.
+- A cursor's form is fleetd's own: compare it, keep it, do not read it. One that fleetd cannot read is a 400.
+- A compacted session goes on in the same transcript: its cursors stay good.
+
 A tool's `text` is its input, cut at 2000 characters; its output is not shown.
 
 **As it goes**: `text/event-stream`, for both kinds of session.
@@ -207,6 +231,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 | `thinking` | `{on}`: `true` when a fleet agent thinks, after its tools or before its words, `false` when it goes on or is done. What it thinks is not told |
 | `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over |
 | `settings` | `{model: {id, label}, effort, may}`, at the start and when it changes, for whoever may switch them only |
+| `anew` | `{}`: what you have is no longer this session's, or too much came since (above) |
 | `ping` | `{}`, every 15 s |
 
 - After a cut send the last event's `id` as `Last-Event-ID` (a browser does) or `after`: nothing is lost or comes twice.

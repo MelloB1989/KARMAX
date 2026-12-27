@@ -384,6 +384,42 @@ func (v watched) piece(ctx context.Context, rd *agentwatch.Reader, pos *deskPos,
 	return evs, pos.at != was && (pos.at < start || bytes.IndexByte(held[min(pos.at-start, int64(len(held))):], '\n') >= 0), nil
 }
 
+// pageBack is a page from the end of what an agent's session has, or before a cursor.
+func (v watched) pageBack(ctx context.Context, rd *agentwatch.Reader, page chatPage, show chatShow, out fleetapi.ChatMessages) (fleetapi.ChatMessages, error) {
+	held, start := rd.Held()
+	read := func(to int64, limit int) ([]byte, int64, error) {
+		size := start + int64(len(held))
+		if to < 0 || to > size {
+			to = size
+		}
+		from := max(0, to-int64(limit))
+		if from >= start {
+			return held[from-start : to-start], from, nil
+		}
+		b, err := rd.From(ctx, from, int(to-from))
+		return b, from, err
+	}
+	none := ""
+	pos, err := parseDeskPos(page.before)
+	if err != nil {
+		return out, err
+	}
+	if page.before != "" && pos.claude == v.session && pos.at < start-watchBehind { // no further back than a reader goes on from
+		out.Older = &none
+		return out, nil
+	}
+	got, begins, err := pageBefore(read, func(at int64) ([]byte, error) { return rd.From(ctx, at, chatPiece) }, v.session, page, show)
+	if err != nil {
+		return out, err
+	}
+	if begins {
+		out.Anew, out.Older, out.Cursor = true, &none, ""
+		return out, nil
+	}
+	out.Messages, out.Older, out.Cursor = got.Messages, got.Older, got.Cursor
+	return out, nil
+}
+
 func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.Manager, _ *Caller) (any, error) {
 	wait, err := intParam(r, "wait")
 	if err != nil {
@@ -391,6 +427,10 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 	}
 	cursor := r.URL.Query().Get("after")
 	pos, err := parseDeskPos(cursor)
+	if err != nil {
+		return nil, err
+	}
+	page, err := pageOf(r)
 	if err != nil {
 		return nil, err
 	}
@@ -429,12 +469,18 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 				out.Why, out.Status = fleetapi.WatchOffline, fleetapi.ChatIdle
 				return out, nil
 			}
-			at, _ := v.from(rd, pos)
+			at, anew := v.from(rd, pos)
+			out.Anew = anew && pos.claude != ""
 			show, err := v.show(rd)
 			if err != nil {
 				return nil, err
 			}
-			for {
+			if page.back() {
+				if out, err = v.pageBack(r.Context(), rd, page, show, out); err != nil {
+					return nil, err
+				}
+			}
+			for !page.back() {
 				b, err := rd.From(r.Context(), at.at, chatPiece)
 				if err != nil && !errors.Is(err, os.ErrNotExist) {
 					return nil, err
@@ -454,13 +500,13 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 					break
 				}
 			}
-			if at.at > 0 {
+			if at.at > 0 && !page.back() {
 				out.Cursor = at.String()
 			}
 		} else {
 			last = true // nothing to wait on: the caller asks again
 		}
-		if len(out.Messages) > 0 || last || r.Context().Err() != nil {
+		if len(out.Messages) > 0 || out.Anew || page.back() || last || r.Context().Err() != nil {
 			if still, err := a.look(r); err != nil { // the read took a while
 				return nil, err
 			} else if !v.same(still) { // nothing of it is sent: it is read again, as it is now

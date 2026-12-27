@@ -40,6 +40,8 @@ type ChatDesk interface {
 	Say(ctx context.Context, name, text string, may func() error) error
 	// TranscriptFrom is a piece of a Claude Code session's transcript, os.ErrNotExist when there is none yet.
 	TranscriptFrom(ctx context.Context, user, id string, from int64, limit int) ([]byte, error)
+	// TranscriptBefore is one that ends at byte to, at its end when that is below 0 or beyond it, and where it begins.
+	TranscriptBefore(ctx context.Context, user, id string, to int64, limit int) ([]byte, int64, error)
 	// Question is what a Claude Code session asked last and has no answer to, nil when there is nothing.
 	Question(ctx context.Context, user, id string) (*fleetapi.ChatQuestion, error)
 	// Answer types the answers to question id into its dialog, desk.ErrNotAsked when it is over; may is asked last.
@@ -459,7 +461,11 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return nil, err
 		}
 		defer leave()
-		return chatRead(r, d, r.URL.Query().Get("after"), time.Duration(min(wait, fleetapi.ChatMaxWait))*time.Second)
+		page, err := pageOf(r)
+		if err != nil {
+			return nil, err
+		}
+		return chatRead(r, d, r.URL.Query().Get("after"), page, time.Duration(min(wait, fleetapi.ChatMaxWait))*time.Second)
 	})
 	handle("POST "+one+fleetapi.PathChatMessages, func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		if _, err := chatFind(r, d, c, custom.ChatSend); err != nil { // before anything is read
@@ -597,9 +603,9 @@ func chatStatus(s fleetapi.DeskSession) string {
 // chatRead answers with the messages after cursor, once there are any, the
 // session has ended, or wait is over. The caller's rights are asked again at
 // every look: one taken away ends it.
-func chatRead(r *http.Request, d ChatDesk, after string, wait time.Duration) (any, error) {
+func chatRead(r *http.Request, d ChatDesk, after string, page chatPage, wait time.Duration) (any, error) {
 	ctx, deadline := r.Context(), time.Now().Add(wait)
-	for {
+	for first := true; ; first = false {
 		renewed := standingOf(r).renewal() // before the rights are read
 		look := func() (fleetapi.DeskSession, error) {
 			if err := standingOf(r).check(); err != nil {
@@ -615,7 +621,12 @@ func chatRead(r *http.Request, d ChatDesk, after string, wait time.Duration) (an
 		if err != nil {
 			return nil, err
 		}
-		out, err := chatAfter(ctx, d, s, after)
+		var out fleetapi.ChatMessages
+		if page.back() {
+			out, err = chatPageOf(ctx, d, s, page)
+		} else {
+			out, err = chatAfter(ctx, d, s, after, first)
+		}
 		if err != nil {
 			return nil, because(ctx, err)
 		}
@@ -624,7 +635,7 @@ func chatRead(r *http.Request, d ChatDesk, after string, wait time.Duration) (an
 		}
 		after = out.Cursor
 		left := time.Until(deadline)
-		if len(out.Messages) > 0 || out.More || out.Status == fleetapi.ChatEnded || left <= 0 || ctx.Err() != nil {
+		if page.back() || out.Anew || len(out.Messages) > 0 || out.More || out.Status == fleetapi.ChatEnded || left <= 0 || ctx.Err() != nil {
 			return out, nil
 		}
 		every := chatPoll
@@ -643,20 +654,29 @@ func chatRead(r *http.Request, d ChatDesk, after string, wait time.Duration) (an
 
 // chatAfter is a session's messages after cursor ("<Claude Code session>.<byte>";
 // "" is its beginning). One of an earlier Claude Code session, before a
-// /clear, is the new one's beginning.
-func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor string) (fleetapi.ChatMessages, error) {
+// /clear, or a byte that is no line's beginning any more, is its beginning,
+// and Anew says so. theirs: the cursor is a client's, not one made just now.
+func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor string, theirs bool) (fleetapi.ChatMessages, error) {
 	out := fleetapi.ChatMessages{Messages: []fleetapi.ChatMessage{}, Cursor: cursor, Status: chatStatus(s)}
 	pos, err := parseDeskPos(cursor)
 	if err != nil {
 		return out, err
 	}
-	if pos.claude != s.Claude {
-		pos = deskPos{}
-	}
-	from := pos.at
 	if s.Claude == "" {
 		return out, nil
 	}
+	good := pos.claude == s.Claude
+	if good && theirs && pos.at > 0 {
+		if good, err = isPlace(transcriptOf(ctx, d, s), pos.at); errors.Is(err, os.ErrNotExist) {
+			return out, nil
+		} else if err != nil {
+			return out, err
+		}
+	}
+	if !good {
+		out.Anew, pos = cursor != "", deskPos{}
+	}
+	from := pos.at
 	b, err := d.TranscriptFrom(ctx, s.User, s.Claude, from, chatPiece)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return out, err

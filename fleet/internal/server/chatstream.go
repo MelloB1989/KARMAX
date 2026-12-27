@@ -202,6 +202,20 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 	if err != nil {
 		return nil, err
 	}
+	most, err := streamLast(r)
+	if err != nil {
+		return nil, err
+	}
+	anew := false
+	if pos.after > 0 {
+		there, err := m.HasMessage(x.ID, pos.after)
+		if err != nil {
+			return nil, err
+		}
+		if !there {
+			anew, pos = true, agentPos{}
+		}
+	}
 	answers, err := m.Answers(x.ID, pos.after)
 	if err != nil {
 		return nil, err
@@ -224,6 +238,20 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 	}
 	e := newEvents(w, may)
 	var set streamSettings
+	if most > 0 && !anew {
+		since, more, err := m.Messages(x.ID, pos.after)
+		if err != nil {
+			return streamed{}, nil
+		}
+		if more || len(since) > most {
+			_ = e.send(fleetapi.EventAnew, "", struct{}{})
+			_ = e.flush()
+			return streamed{}, nil
+		}
+	}
+	if anew && e.send(fleetapi.EventAnew, "", struct{}{}) != nil {
+		return streamed{}, nil
+	}
 	thinks := false // as last told
 	look := time.NewTicker(streamLook)
 	defer look.Stop()
@@ -408,6 +436,16 @@ func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, show ch
 	return out
 }
 
+// manyShown is how many messages evs are, a tool counted once.
+func manyShown(evs []deskEvent) (n int) {
+	for _, v := range evs {
+		if v.msg != nil || v.tool != nil && v.tool.State == fleetapi.ToolRunning {
+			n++
+		}
+	}
+	return n
+}
+
 // deskRead is what a transcript has from a byte on, once that is more than have bytes; nothing after a while.
 func deskRead(ctx context.Context, d ChatDesk, user, claude string, from int64, have int) ([]byte, error) {
 	for range 40 {
@@ -443,6 +481,10 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 	if err != nil {
 		return nil, err
 	}
+	most, err := streamLast(r)
+	if err != nil {
+		return nil, err
+	}
 	still := c // the caller's rights, as find last had them
 	find := func() (s fleetapi.DeskSession, err error) {
 		if still, err = chatStill(r); err != nil {
@@ -460,7 +502,15 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 	}
 	defer leave()
 	tools := map[string]fleetapi.ChatTool{}
-	if pos.at > 0 && pos.claude == s.Claude { // what began before the cursor may end after it
+	moved := false // the cursor is of a transcript that was cut, or written anew
+	if pos.at > 0 && pos.claude == s.Claude {
+		good, err := isPlace(transcriptOf(r.Context(), d, s), pos.at)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		moved = err == nil && !good
+	}
+	if pos.at > 0 && pos.claude == s.Claude && !moved { // what began before the cursor may end after it
 		back := deskPos{claude: pos.claude, at: max(0, pos.at-streamBack)}
 		b, err := d.TranscriptFrom(r.Context(), s.User, s.Claude, back.at, int(pos.at-back.at))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -485,7 +535,11 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 				return streamed{}, nil
 			}
 		}
-		if s.Claude != "" && s.Claude != pos.claude { // a new one, or a /clear: from its beginning; what still reads the old one ends by itself
+		if s.Claude != "" && (s.Claude != pos.claude || moved) { // a new one, or a /clear: from its beginning; what still reads the old one ends by itself
+			if pos.claude != "" && e.send(fleetapi.EventAnew, "", struct{}{}) != nil {
+				return streamed{}, nil
+			}
+			moved, most = false, 0
 			if q.tell(e, true) != nil {
 				return streamed{}, nil
 			}
@@ -503,6 +557,14 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 			}
 			if have == chatPiece { // one line longer than a piece (an image): passed over
 				pos.at, have = pos.at+chatPiece, 0
+			}
+			if len(got.b) > 0 {
+				if most > 0 && (len(got.b) == chatPiece || manyShown(evs) > most) {
+					_ = e.send(fleetapi.EventAnew, "", struct{}{})
+					_ = e.flush()
+					return streamed{}, nil
+				}
+				most = 0
 			}
 			for _, v := range evs {
 				switch {
