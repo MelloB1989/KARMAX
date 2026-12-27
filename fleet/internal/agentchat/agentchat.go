@@ -171,6 +171,8 @@ type Manager struct {
 	// Reads says which of repos a chat's owner may read. A nil map is all of
 	// its profile's own; known is false when nobody could say.
 	Reads func(ctx context.Context, c Chat, repos []string) (may map[string]bool, known bool)
+	// Hold is why no chat may take a turn now, "" when they may.
+	Hold func() string
 	// About is a line about each of some repos that is known.
 	About func(ctx context.Context, repos []string) map[string]string
 	// Fetch has a repo that is not in the code folder be here for Archive, or
@@ -532,6 +534,9 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 	}
 	now := time.Now()
 	p, chosen := m.chosen(*c, p)
+	if why := m.held(); why != "" {
+		return fleetapi.ChatPaused, 0, why
+	}
 	if held := m.pausedFor(p, chosen, now); held != "" {
 		return fleetapi.ChatPaused, 0, held
 	}
@@ -670,6 +675,9 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 		}
 	}
 	for _, c := range m.queue(now) {
+		if m.held() != "" {
+			break
+		}
 		p, ok := conf.Profiles[c.Profile]
 		if !ok || !m.May(*c) || !c.begun() && m.spent(*c, now) != nil {
 			continue
@@ -750,6 +758,9 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 	p, h := conf.Profiles[c.Profile], m.Host(c.Turn.Agent)
 	if h == nil {
 		return
+	}
+	if m.held() != "" {
+		return // follow asks again
 	}
 	all, r := p, m.reads(ctx, c, p)
 	if p.Repos = r.of(p.Repos); len(p.Repos) < len(all.Repos) {

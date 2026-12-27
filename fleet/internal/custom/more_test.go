@@ -76,7 +76,9 @@ func TestWhatMoreReposRefuses(t *testing.T) {
 	if _, err := Parse("customize.yaml", []byte(strings.Replace(opening[:strings.Index(opening, "    more_repos")], `, repos: ["*"]`, "", 1))); err != nil {
 		t.Error(err)
 	}
-	if _, err := Parse("customize.yaml", []byte("extensions: {who: {}}\nrepo_rights: who\n"+strings.Replace(opening, `, repos: ["*"]`, "", 1))); err != nil {
+	if c, err := Parse("customize.yaml", []byte("extensions: {who: {}}\nrepo_rights: who\n"+strings.Replace(opening, `, repos: ["*"]`, "", 1))); err != nil {
 		t.Error(err)
+	} else if w := c.Warnings(); len(w) != 1 || !strings.Contains(w[0], "line 2: repo_rights: fleetd takes it") {
+		t.Errorf("%q", w)
 	}
 }

@@ -800,3 +800,27 @@ func TestARepoMovedToMoreRepos(t *testing.T) {
 		}
 	}
 }
+
+func TestHeldChatsKeepWhatTheyHave(t *testing.T) {
+	t.Parallel()
+	r := newRepos(t)
+	r.let("ada", "web", "api")
+	id := r.open("ada", "hi")
+	r.step(1)
+	r.ask(id, "api")
+	r.say(id, "a1", "one")
+	why := "nobody can be asked"
+	r.Hold = func() string { return why }
+	r.away = true
+	r.send(id, "two")
+	r.step(2)
+	if status, _, got := r.Status(id); status != "paused" || got != why {
+		t.Errorf("%s %q", status, got)
+	}
+	r.has("a1", id, "api", "web")
+	why, r.away = "", false
+	r.step(1)
+	if turn := r.say(id, "a1", "three"); turn.Prev == "" {
+		t.Error("its session is gone")
+	}
+}

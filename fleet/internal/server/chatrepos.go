@@ -27,9 +27,51 @@ type RepoRights struct {
 	Ask func(ctx context.Context, extension string, who ext.Person, repos []string) (map[string]bool, error)
 	Log func(format string, a ...any)
 
+	by   string // the extension that is asked, as fleetd started with it
+	hold string // why no chat takes a turn
+	told string // mu: the repo_rights that waits for a restart
+
 	clock func() time.Time // time.Now but in tests
 	mu    sync.Mutex
 	asked map[string]*asked
+}
+
+// Started has the rights be asked for as the file said when fleetd started:
+// extensions start only then, so a repo_rights that came later would be a no to
+// everything. on says that the extension runs; good that the file could be read.
+// A right that cannot be asked for at all stops the chats: a no would cost them
+// what they have. It is called once, before the chats run.
+func (r *RepoRights) Started(by string, on, good bool) {
+	if !good {
+		by = "" // what a broken file says is nothing
+	}
+	switch r.by = by; {
+	case good && by != "" && !on:
+		r.hold = "who may read which repo cannot be asked: the extension that repo_rights names does not run"
+	case !good:
+		r.hold = "who may read which repo cannot be asked until fleetd is restarted: it started with a broken customize.yaml"
+	}
+	if r.hold != "" {
+		r.Log("chats: %s", r.hold)
+	}
+}
+
+// Hold is agentchat.Manager's: why chats wait, "" when they do not.
+func (r *RepoRights) Hold() string {
+	if r.by == "" && r.Groups.Config().RepoRights == "" { // nobody is to be asked
+		return ""
+	}
+	return r.hold
+}
+
+// waits says once that a changed repo_rights is not in force yet.
+func (r *RepoRights) waits(now string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if now != r.by && now != r.told {
+		r.Log("repo_rights is %q now, and fleetd started with %q: it changes when fleetd is restarted", now, r.by)
+	}
+	r.told = now
 }
 
 // asked is one question, for all who have it at once.
@@ -44,13 +86,16 @@ type asked struct {
 // time; what the extension said is kept for a while.
 func (r *RepoRights) Reads(ctx context.Context, c agentchat.Chat, repos []string) (map[string]bool, bool) {
 	conf := r.Groups.Config()
-	more, by := conf.Profiles[c.Profile].HasMore(), conf.RepoRights
+	p, by := conf.Profiles[c.Profile], r.by
+	more := p.HasMore()
+	r.waits(conf.RepoRights)
 	may, all := map[string]bool{}, true
 	rules := r.Groups.chatRules(c)
 	for _, n := range repos {
 		may[n] = c.Admin || slices.ContainsFunc(rules, func(x allow.Rule) bool {
 			if x.Repos == nil { // the check of the file wants them where nobody else says it
-				return !more || by != ""
+				// A repo_rights that waits for a restart leaves the start as it was, and opens nothing more.
+				return !more || by != "" || slices.Contains(p.Repos, n)
 			}
 			return allow.Has(x.Repos, n)
 		})

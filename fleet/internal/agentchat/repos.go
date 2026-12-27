@@ -164,6 +164,13 @@ func (r readable) lost(c Chat) (out []string) {
 // unknown says that what a chat has read is not written down: it is from before that was done.
 func (c Chat) unknown() bool { return c.Had == nil && (c.Session != "" || c.Agent != "") }
 
+func (m *Manager) held() string {
+	if m.Hold == nil {
+		return ""
+	}
+	return m.Hold()
+}
+
 // change files a chat's new state, unless it has ended.
 func (m *Manager) change(id string, f func(*Chat)) error {
 	m.mu.Lock()

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -70,7 +71,7 @@ func TestWhoReadsWhichRepoByAnExtension(t *testing.T) {
 	var asked []ext.Person
 	says, fails := map[string]bool{"web": true, "api": true, "infra": true}, error(nil)
 	var mu sync.Mutex
-	r := &RepoRights{Groups: m.g, Log: t.Logf, clock: func() time.Time { return now },
+	r := &RepoRights{Groups: m.g, Log: t.Logf, by: "who", clock: func() time.Time { return now },
 		Ask: func(_ context.Context, name string, who ext.Person, repos []string) (map[string]bool, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -163,5 +164,49 @@ profiles:
 	may, _ := (&RepoRights{Groups: m.g, Log: t.Logf}).Reads(t.Context(), agentchat.Chat{Owner: w.Login, Device: w.Device, Shared: w.Shared, Admin: w.Admin, Profile: "other"}, []string{"web", "infra"})
 	if !may["web"] || may["infra"] {
 		t.Errorf("%v", may)
+	}
+}
+
+// repo_rights is what fleetd started with: extensions start only then.
+func TestRepoRightsNamedWhileFleetdRuns(t *testing.T) {
+	m := newMemberRig(t, repoGroups)
+	r := &RepoRights{Groups: m.g, Log: t.Logf, Ask: func(context.Context, string, ext.Person, []string) (map[string]bool, error) {
+		t.Error("an extension was asked that is not started")
+		return nil, errors.New("off")
+	}}
+	r.Started("", false, true)
+	m.write("extensions: {who: {}}\nrepo_rights: who\n" + repoGroups)
+	repos := []string{"web", "infra"}
+	if may, known := r.Reads(t.Context(), agentchat.Chat{Owner: "sam@example.org", Profile: "plain"}, repos); may != nil || !known {
+		t.Errorf("a plain profile: %v %v", may, known)
+	}
+	if may, known := r.Reads(t.Context(), agentchat.Chat{Owner: "ada@example.com", Profile: "help"}, repos); !may["web"] || may["infra"] || !known {
+		t.Errorf("by the entry: %v %v", may, known)
+	}
+	if why := r.Hold(); why != "" {
+		t.Error(why)
+	}
+	// An entry without repos may leave them to the extension: what is laid out at the start stays, no more opens.
+	m.write("extensions: {who: {}}\nrepo_rights: who\n" + strings.Replace(repoGroups, `, repos: [web, "api*"]`, "", 1))
+	if may, known := r.Reads(t.Context(), agentchat.Chat{Owner: "ada@example.com", Profile: "help"}, repos); !may["web"] || may["infra"] || !known {
+		t.Errorf("left to the extension: %v %v", may, known)
+	}
+	// One that does not run, and a file that was broken at the start, stop the chats and cost them nothing.
+	for _, x := range []struct {
+		by       string
+		on, good bool
+		held     bool
+	}{{"who", true, true, false}, {"who", false, true, true}, {"", false, false, true}, {"", false, true, false}} {
+		r := &RepoRights{Groups: m.g, Log: t.Logf}
+		r.Started(x.by, x.on, x.good)
+		if got := r.Hold(); (got != "") != x.held {
+			t.Errorf("%+v: %q", x, got)
+		}
+	}
+	m.write(repoGroups)
+	r = &RepoRights{Groups: m.g, Log: t.Logf}
+	r.Started("", false, false)
+	if got := r.Hold(); got != "" {
+		t.Errorf("with nobody to ask: %q", got)
 	}
 }

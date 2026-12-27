@@ -254,6 +254,8 @@ profiles:
   that gives a profile with `more_repos` must have them, and `"*"` is all. With `repo_rights` the extension is asked
   ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md#say-who-may-read-a-repo)), for the profiles without `more_repos` as well, and where the entry has
   `repos` both must say yes. Admins may read all, but where an extension says it they are asked about like everybody.
+- `repo_rights` holds as fleetd started with it, for extensions start only then: after a change, restart fleetd (`-check` says so). An
+  extension that does not run then stops the chats, which say why, and costs them nothing they have.
 - A repo that somebody may not read is not laid out for them, not in the list and not in the brief, and `open_repo` answers as for a name that
   does not exist. fleetd's log has the reason. No answer from the extension is a no.
 - The right is asked for before each answer and whenever a repo is opened. One that is lost while an answer is being written takes effect before

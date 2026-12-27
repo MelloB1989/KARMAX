@@ -117,6 +117,9 @@ func (c Config) named(r allow.Rule) (errs []error) {
 
 // Warnings are what is allowed and should be known.
 func (c Config) Warnings() (out []string) {
+	if c.RepoRights != "" {
+		out = append(out, c.line("repo_rights")+"repo_rights: fleetd takes it, and a change of it, when it is restarted")
+	}
 	for _, name := range slices.Sorted(maps.Keys(c.Profiles)) {
 		if slices.Contains(c.Profiles[name].Tools, "Bash") {
 			out = append(out, fmt.Sprintf("%sprofiles.%s: with Bash in tools, whoever chats can have the agent's Claude login read out", c.line("profiles."+name+".tools"), name))
