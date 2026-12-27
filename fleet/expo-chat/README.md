@@ -68,6 +68,14 @@ gets the "new below" button.
 (420 ms, the spring below); what is above makes room in the same time.
 "Sending" is said only after 1.2 s.
 
+**Long prompts.** A person's own message keeps its first `promptLines` lines (10; 0 cuts
+none) when at least four more would be hidden. It fades out over the last 2.5 lines, by
+the words becoming clear, so it is always the bubble's own colour; "Show all" stands below,
+inside the bubble. Only the beginning of the text is laid out until somebody opens it.
+Copy, share and quote take all of it. Opened, its upper edge stays where it is; folded from
+further down, that edge comes into view, and from more than a screen away the page is
+exchanged and does not travel. It stays open until the chat goes. On Android messages are not cut yet.
+
 **The end of the list.** The figure stands there, 26 pt, at the left. While the last item is
 running work, that line (label and elapsed time) stands beside it, and between two tools
 `presence.label`, if the state is `thinking`; that goes with the first words. Otherwise
@@ -104,6 +112,7 @@ fade, and nothing travels, rolls, strikes or orbits. Nothing runs while nothing 
 | Sent | after 230 ms a light (`aurora[2]`, 55 %, from the upper left) comes and goes over the bubble once, 480 ms, strongest at 35 % |
 | New step | the words roll: old ones up by 70 % of the line and out in 200 ms, new ones from 80 % below in 340 ms. A ring of 2 pt, 5 pt off the figure, violet to blue to aqua, turns once by 370° in 500 ms |
 | Work is over | its line folds in from 40 pt right, 12 pt below, 420 ms |
+| Long prompt | the bubble grows and shrinks in 460 ms; the arrow turns by 180° |
 | Text grows | the figure glides after it: what is left of the way shrinks by e^(−14 t), never more than 28 pt behind |
 | Whole answers | one that arrives whole while somebody looks is written like a streamed one; history is not. Until the last word is drawn the figure writes and the button is Stop; Stop, a tap on the page or scrolling up shows the rest at once; Stop also calls `onStop`, only while `canStop` |
 | Question | the card rises 28 pt from 97 %, 420 ms; its options follow after 120 ms, 40 ms apart, 340 ms each. The chosen one fills with `added` from the touch point, 480 ms. Answered: the card shrinks to its line in 380 ms while the chosen words travel there in 420 ms, and the tick is drawn |

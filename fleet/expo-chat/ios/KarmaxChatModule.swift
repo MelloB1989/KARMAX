@@ -34,6 +34,9 @@ public class KarmaxChatModule: Module {
       Prop("hasOlder") { (view: KarmaxChatView, value: Bool) in
         view.hasOlder = value
       }
+      Prop("promptLines") { (view: KarmaxChatView, value: Int) in
+        view.promptLines = value
+      }
       Prop("insets") { (view: KarmaxChatView, value: [String: Double]) in
         view.insets = value
       }

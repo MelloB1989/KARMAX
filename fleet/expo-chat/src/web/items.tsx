@@ -1,11 +1,15 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { AgentChatProps, Answer, CardItem, MineItem, QuestionItem, WorkItem } from '../types';
+import { foldsFrom, headOf } from '../fold';
 import { Alert, Check, Cross, More } from './icons';
 import { timeText, useLook } from './look';
 import { calm, fly, SPRING } from './motion';
 import { Roll } from './roll';
 
-export type Calls = Pick<AgentChatProps, 'onAnswer' | 'onAction' | 'onRetry' | 'onLink'>;
+export type Calls = Pick<AgentChatProps, 'onAnswer' | 'onAction' | 'onRetry' | 'onLink'> & {
+  /** A message grows or shrinks from now on, or has done so. */
+  onFold: (on: boolean) => void;
+};
 
 export function Mine({ item, calls }: { item: MineItem; calls: Calls }) {
   const { words } = useLook();
@@ -21,7 +25,7 @@ export function Mine({ item, calls }: { item: MineItem; calls: Calls }) {
   return (
     <div className="kc-mine">
       {item.author ? <div className="kc-fact" style={{ padding: '0 .375rem .25rem' }}>{item.author}</div> : null}
-      <div className="kc-bubble" data-bubble={item.id}><span>{item.text}</span></div>
+      <Bubble id={item.id} text={item.text} onFold={calls.onFold} />
       {below ? (
         <div className="kc-below kc-fact kc-in">
           {state === 'failed' ? <Alert /> : null}
@@ -30,6 +34,106 @@ export function Mine({ item, calls }: { item: MineItem; calls: Calls }) {
             <button type="button" className="kc-medium" onClick={() => calls.onRetry?.({ id: item.id })}>{words.retry}</button>
           ) : null}
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The person's words, cut after some lines when there are many more. Whether they are is
+ * measured before the first paint and written to the page at once (`data-cut`), so that
+ * what has just been sent is never seen whole first.
+ */
+function Bubble({ id, text, onFold }: { id: string; text: string; onFold: Calls['onFold'] }) {
+  const { words, promptLines: lines } = useLook();
+  const [open, setOpen] = useState(false);
+  /** All of the text is on the page: while it is open, and until it has shrunk. */
+  const [whole, setWhole] = useState(false);
+  const bubble = useRef<HTMLDivElement>(null);
+  /** How high the page of words was before the tap, until it has moved from there. */
+  const from = useRef<number>(undefined);
+  const stop = useRef<() => void>(undefined);
+  const head = useMemo(() => headOf(text, lines), [text, lines]);
+  const may = head !== text || text.length > lines;
+
+  useLayoutEffect(() => {
+    const box = bubble.current;
+    const page = box?.firstElementChild as HTMLElement | undefined;
+    if (!box || !page) return;
+    const look = () => {
+      const all = page.firstElementChild as HTMLElement;
+      const line = parseFloat(getComputedStyle(all).lineHeight);
+      box.toggleAttribute('data-cut', head !== text || Math.round(all.offsetHeight / line) >= foldsFrom(lines));
+    };
+    look();
+    if (!may || head !== text) return;
+    const sizes = new ResizeObserver(look);
+    sizes.observe(box.parentElement!);
+    return () => sizes.disconnect();
+  }, [text, head, lines, may]);
+
+  useLayoutEffect(() => {
+    const box = bubble.current;
+    const page = box?.firstElementChild as HTMLElement | undefined;
+    const scroll = box?.closest<HTMLElement>('.kc-scroll');
+    const was = from.current;
+    from.current = undefined;
+    if (!box || !page || !scroll || was === undefined) return;
+    const now = page.offsetHeight;
+    const room = scroll.clientHeight;
+    const above = scroll.getBoundingClientRect().top + parseFloat(getComputedStyle(page.closest('.kc-list')!).paddingTop) - box.getBoundingClientRect().top;
+    // Folded from far down: its upper edge comes into view.
+    const back = open ? 0 : Math.max(0, above);
+    const start = scroll.scrollTop;
+    const goal = Math.max(0, start - back);
+    const done = () => {
+      stop.current = undefined;
+      if (!open) setWhole(false);
+      onFold(false);
+    };
+    if (calm() || back > room) {
+      scroll.scrollTop = goal;
+      return done();
+    }
+    // Further than a screen nobody sees it move.
+    const end = Math.min(now, was + room * 1.5);
+    const move = page.animate([{ height: `${was}px` }, { height: `${end}px` }], { duration: 460, easing: SPRING });
+    let frame = 0;
+    const follow = () => {
+      const part = move.effect?.getComputedTiming().progress ?? 1;
+      scroll.scrollTop = start + (goal - start) * part;
+      if (part < 1) frame = requestAnimationFrame(follow);
+    };
+    if (back) follow();
+    const over = () => {
+      if (back) scroll.scrollTop = goal;
+      done();
+    };
+    move.onfinish = over;
+    stop.current = () => {
+      cancelAnimationFrame(frame);
+      move.onfinish = null;
+      move.cancel();
+    };
+  }, [open, onFold]);
+  useEffect(() => () => stop.current?.(), []);
+
+  const turn = () => {
+    const height = (bubble.current?.firstElementChild as HTMLElement | undefined)?.offsetHeight;
+    stop.current?.();
+    from.current = height;
+    onFold(true);
+    setOpen(!open);
+    setWhole(true);
+  };
+  return (
+    <div ref={bubble} className="kc-bubble" data-bubble={id} data-open={open || undefined} style={{ '--lines': lines } as CSSProperties}>
+      <div className="kc-prompt"><span>{whole ? text : head}</span></div>
+      {may ? (
+        <button type="button" className="kc-all kc-medium" aria-expanded={open} onClick={turn}>
+          {open ? words.showLess : words.showAll}
+          <More />
+        </button>
       ) : null}
     </div>
   );

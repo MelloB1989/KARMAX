@@ -27,7 +27,15 @@ export const css = `
 .kc-bubble{position:relative;max-width:100%;padding:.625rem 1rem;color:var(--onMine);white-space:pre-wrap;line-height:1.4}
 .kc-bubble::before{content:"";position:absolute;inset:0;border-radius:var(--r-bubble);background:var(--mine);z-index:0}
 .kc-bubble::after{content:"";position:absolute;inset:0;border-radius:var(--r-bubble);opacity:0;pointer-events:none;background:radial-gradient(120% 160% at 0 0,color-mix(in srgb,var(--aurora3) 55%,transparent),transparent 75%)}
-.kc-bubble>span{position:relative;z-index:1}
+.kc-prompt{position:relative;z-index:1}
+.kc-prompt>span{display:block}
+.kc-all{display:none;position:relative;z-index:1;align-items:center;gap:.375rem;width:calc(100% + 2rem);min-height:2.75rem;margin:0 -1rem -.625rem;padding:0 1rem;color:inherit;font-size:var(--fact);text-align:left}
+.kc-all svg{transform:rotate(90deg);transition:transform .3s cubic-bezier(.22,1,.36,1)}
+.kc-all[aria-expanded=true] svg{transform:rotate(270deg)}
+.kc-bubble[data-cut]{width:100%}
+.kc-bubble[data-cut]>.kc-all{display:flex}
+.kc-bubble[data-cut]>.kc-prompt{overflow:hidden}
+.kc-bubble[data-cut]:not([data-open])>.kc-prompt{height:calc(var(--lines)*1lh);mask-image:linear-gradient(to top,transparent,#000 2.5lh)}
 .kc-below{display:flex;gap:.5rem;align-items:center;padding:.375rem .375rem 0;min-height:1.5rem}
 .kc-below button{min-height:2.75rem;margin:-.75rem -.5rem;padding:0 .5rem;color:var(--text)}
 

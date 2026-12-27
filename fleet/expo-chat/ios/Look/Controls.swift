@@ -281,11 +281,11 @@ final class TextBox {
   var size: CGSize { layout.size }
 
   @discardableResult
-  func put(in view: UIView, x: CGFloat, y: CGFloat) -> TextCanvas {
+  func put(in view: UIView, x: CGFloat, y: CGFloat, visible: CGRect? = nil) -> TextCanvas {
     let made = canvas ?? TextCanvas(layout)
     made.frame = CGRect(x: x, y: y, width: layout.size.width, height: layout.size.height)
     if made.superview !== view { view.addSubview(made) }
-    made.show(made.bounds)
+    made.show(visible ?? made.bounds)
     canvas = made
     return made
   }

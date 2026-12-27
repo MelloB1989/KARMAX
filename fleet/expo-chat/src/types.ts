@@ -252,6 +252,11 @@ export type Words = {
   them: string;
   showSteps: string;
   hideSteps: string;
+  /** At the foot of a person's message that is cut, and of one that was. */
+  showAll: string;
+  showLess: string;
+  /** Said by a screen reader of one that is cut. */
+  shortened: string;
   /** In the menu of the choices, while an answer runs. */
   nextAnswer: string;
   /** For a screen reader, before the old and the new text of a card that has no label of its own. */
@@ -361,6 +366,11 @@ export type AgentChatProps = {
   starters?: Starter[];
   /** Whether `onOlder` can bring more. */
   hasOlder?: boolean;
+  /**
+   * How many lines of a person's own message stay when it is long; the rest comes with
+   * `words.showAll`. It is cut only when at least four more would be hidden. Default 10; 0 cuts none.
+   */
+  promptLines?: number;
   insets?: Partial<Insets>;
   resolveLink?: LinkResolver;
   style?: StyleProp<ViewStyle>;
@@ -413,6 +423,7 @@ export type NativeChatProps = {
   greeting?: string;
   starters: Starter[];
   hasOlder: boolean;
+  promptLines: number;
   insets: Insets;
 };
 

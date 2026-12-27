@@ -2,6 +2,7 @@ import { requireNativeView } from 'expo';
 import { useImperativeHandle, useMemo, useRef, useState, type ComponentType, type Ref } from 'react';
 import type { NativeSyntheticEvent, StyleProp, ViewStyle } from 'react-native';
 import { Rows } from './rows';
+import { PROMPT_LINES } from './fold';
 import { defaultWords, mergeTheme } from './theme';
 import type { AgentChatProps, AgentChatRef, Answer, NativeChatProps, NativeChatRef } from './types';
 
@@ -63,6 +64,7 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       greeting={props.greeting}
       starters={props.starters ?? NONE}
       hasOlder={props.hasOlder ?? false}
+      promptLines={Math.max(0, Math.round(props.promptLines ?? PROMPT_LINES))}
       insets={{ top: insets?.top ?? 0, bottom: insets?.bottom ?? 0 }}
       onSend={({ nativeEvent: { id, text } }) => props.onSend({ id, text })}
       onStop={() => props.onStop?.()}
