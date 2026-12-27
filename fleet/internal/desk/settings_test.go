@@ -3,9 +3,11 @@ package desk
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,14 +108,26 @@ func menuDesk(t *testing.T, status, box string) (d *testDesk, name, keys, saved 
 	keys, saved = filepath.Join(t.TempDir(), "keys"), filepath.Join(d.home, "saved")
 	cdir := filepath.Join(d.home, ".claude")
 	testexec.WriteScript(t, d.Claude, `#!/usr/bin/env python3
-import os,sys,tty,json,re
+import os,sys,tty,json,re,time
+odd={}
+def status(s,w=""):
+    f="`+cdir+`/sessions/%d.json"%os.getpid()
+    json.dump({"pid":os.getpid(),"sessionId":sys.argv[2],"status":s,"waitingFor":w,"version":"9.9.9","name":"x"},open(f+".new","w"))
+    os.rename(f+".new",f)
 R="─"*60; models=["Default (recommended)","Opus","Fable","Sonnet","Haiku"]; full=["Opus 5.6","Opus 5.6","Fable 5.2","Sonnet 5.6","Haiku 5.5"]
 E=["Low","Medium","High","xHigh","Max"]
 tty.setraw(0); os.makedirs("`+cdir+`/sessions",exist_ok=True)
 said=[];box="";hint="`+box+`";mode="";cur=0;now=0;eff=1
-def put(L): os.write(1,("\x1b[?2004h\x1b[H\x1b[2J"+"\r\n".join(L)).encode())
+def put(L):
+    b="\x1b[?2004h\x1b[H\x1b[2J"+"\r\n".join(L)
+    if os.path.exists("`+d.home+`/torn"): # drawn in two parts, the first up to the middle of what was said or offered
+        i=b.rfind(" with ") if not mode else len(b)*2//3
+        if i>0: os.write(1,b[:i].encode()); time.sleep(0.4); b=b[i:]
+    os.write(1,b.encode())
 def draw():
-    if mode=="pick":
+    if mode: status("waiting",odd.get("waits","dialog open"))
+    if mode and odd: put(said+["▔"*60,"  "+odd["title"],"","  > Opus | Sonnet","",odd.get("foot","  esc to close · enter to save")])
+    elif mode=="pick":
         L=["▔"*60,"  Select model","  Your pick is the default for new sessions.",""]+["  %s %d. %-24s%s  %s · words · $1"%("❯" if i==cur else " ",i+1,m," ✔" if i==now else "",full[i]) for i,m in enumerate(models)]
         put(said+L+["","  ◐ %s effort ←/→ to adjust"%E[eff],"","  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"])
     elif mode=="ask":
@@ -124,7 +138,7 @@ def done():
     global now,mode
     now=cur; mode=""; said.append("❯ /model"); said.append("  ⎿  Set model to "+full[cur]+" for this session only with "+E[eff].lower()+" effort")
 draw()
-json.dump({"pid":os.getpid(),"sessionId":sys.argv[2],"status":"`+status+`","name":"x"},open("`+cdir+`/sessions/%d.json"%os.getpid(),"w"))
+status("`+status+`")
 while True:
     k=os.read(0,64).decode()
     open("`+keys+`","a").write(repr(k)+"\n")
@@ -133,7 +147,7 @@ while True:
         elif k=="\x1b[B": cur=min(cur+1,4)
         elif k=="\x1b[C": eff=min(eff+1,4)
         elif k=="\x1b[D": eff=max(eff-1,0)
-        elif k=="\x1b": mode=""
+        elif k=="\x1b": mode="pick" if odd.get("stays") else ""
         elif k=="s":
             if cur==4: mode="ask"
             else: done()
@@ -141,9 +155,14 @@ while True:
     elif mode=="ask":
         if k=="\r": done()
         else: mode=""
-    elif k=="\r" and box=="/model": box="";mode="pick";cur=now
+    elif k=="\r" and box=="/model":
+        box="";mode="pick";cur=now
+        if os.path.exists("`+d.home+`/odd"): odd=json.load(open("`+d.home+`/odd"))
     elif k=="\x15": box=""
-    else: box+=k
+    else:
+        box+=k
+        if os.path.exists("`+d.home+`/busy"): status("busy")
+    if not mode and not os.path.exists("`+d.home+`/busy"): status("`+status+`")
     draw()
 `)
 	s := d.create(fleetapi.DeskCreate{Name: "lead-shop", Dir: "~/code"})
@@ -209,5 +228,105 @@ func TestSwitchOnlyWhenIdle(t *testing.T) {
 				t.Errorf("keys %s", got)
 			}
 		})
+	}
+}
+
+// A /model dialog that is drawn in another way is closed again, once and only when it is surely that.
+func TestSwitchLeavesItsDialog(t *testing.T) {
+	t.Parallel()
+	const all = `'/model' '\r'`
+	for name, k := range map[string]struct{ odd, keys, says string }{
+		"another layout":       {`{"title":"Select model"}`, all + ` '\x1b'`, "fleetd closed the dialog with Escape"},
+		"other rows":           {`{"title":"Select model","foot":"  esc to cancel"}`, all + ` '\x1b'`, "fleetd closed the dialog with Escape"},
+		"it stays":             {`{"title":"Select model","stays":true}`, all + ` '\x1b'`, "did not come back"},
+		"another dialog":       {`{"title":"Settings"}`, all, "pressed nothing"},
+		"a question":           {`{"title":"Select model","waits":"input needed"}`, all, "pressed nothing"},
+		"a permission's words": {`{"title":"Bash command","waits":"permission prompt","foot":"  esc to cancel"}`, all, "pressed nothing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d, s, keys, saved := menuDesk(t, "idle", "")
+			var mu sync.Mutex
+			var logged []string
+			log := d.Log
+			d.Log = func(f string, a ...any) {
+				mu.Lock()
+				logged = append(logged, fmt.Sprintf(f, a...))
+				mu.Unlock()
+				log(f, a...)
+			}
+			if err := os.WriteFile(filepath.Join(d.home, "odd"), []byte(k.odd), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := d.Switch(context.Background(), s, fleetapi.ChatSet{Model: "opus"}, nil)
+			if !errors.Is(err, ErrNotTaking) || !strings.Contains(err.Error(), k.says) {
+				t.Errorf("%v, want %q", err, k.says)
+			}
+			if got := strings.Join(strings.Fields(typed(keys)), " "); got != k.keys {
+				t.Errorf("keys %s, want %s", got, k.keys)
+			}
+			if b, err := os.ReadFile(saved); err == nil {
+				t.Errorf("saved a default with %q", b)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if all := strings.Join(logged, "\n"); !strings.Contains(all, s+": ") || !strings.Contains(all, "Claude Code 9.9.9") {
+				t.Errorf("logged %s", all)
+			}
+		})
+	}
+}
+
+// A turn that begins while /model is typed is left alone: the command is taken back, not sent.
+func TestSwitchNotIntoATurn(t *testing.T) {
+	t.Parallel()
+	d, s, keys, _ := menuDesk(t, "idle", "")
+	if err := os.WriteFile(filepath.Join(d.home, "busy"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Switch(context.Background(), s, fleetapi.ChatSet{Model: "opus"}, nil); !errors.Is(err, ErrNotTaking) || !strings.Contains(err.Error(), "at work") {
+		t.Errorf("%v", err)
+	}
+	eventually(t, "the command taken back", func() bool { return strings.Contains(typed(keys), `\x15`) })
+	if got := typed(keys); strings.Contains(got, `\r`) {
+		t.Errorf("keys %s", got)
+	}
+}
+
+// The dialogs of Claude Code itself are known as fleetd's own by their titles; what is below an input line is none.
+func TestOwnMenu(t *testing.T) {
+	t.Parallel()
+	for file, want := range map[string]string{"picker": "select model", "confirm": "switch model?"} {
+		b, err := os.ReadFile("testdata/models/" + file + ".txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, from := ownMenu(string(b)); got != want || from == "" {
+			t.Errorf("%s: %q", file, got)
+		}
+		if got, _ := ownMenu(string(b) + "\n" + strings.Repeat("─", 60) + "\n❯ \n"); got != "" {
+			t.Errorf("%s above an input line: %q", file, got)
+		}
+	}
+}
+
+// A screen that is looked at while it is half drawn is looked at again: neither a failure nor what was set.
+func TestSwitchOnAHalfDrawnScreen(t *testing.T) {
+	t.Parallel()
+	d, s, keys, saved := menuDesk(t, "idle", "")
+	if err := os.WriteFile(filepath.Join(d.home, "torn"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []struct{ model, effort, now string }{{"sonnet", "high", "high"}, {"haiku", "", "high"}} {
+		if err := d.Switch(context.Background(), s, fleetapi.ChatSet{Model: k.model, Effort: k.effort}, nil); err != nil {
+			t.Fatalf("%s: %v\n%s", k.model, err, typed(keys))
+		}
+		got, err := d.Settings(context.Background(), "", d.claudeOf(s))
+		if err != nil || got.Model == nil || got.Model.ID != k.model || got.Effort != k.now {
+			t.Errorf("%s: now %+v %v", k.model, got, err)
+		}
+	}
+	if got := typed(saved); got != "" {
+		t.Errorf("a default was saved by %q", got)
 	}
 }

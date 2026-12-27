@@ -166,6 +166,12 @@ session, so it must be idle, ask nothing, and have an empty input box: 409 says 
 session alone and is not saved as the OS user's default. A session that is started anew after a reboot has the model it
 was started with again.
 
+It goes through Claude Code's own `/model` dialog, as versions 2.1.356 and 2.1.358 draw it. Where another version draws it
+in another way, the switch fails: within about 10 seconds the answer is 409, and fleetd closes the dialog with one Escape
+if the screen and Claude Code both say that it is that dialog. If not, it presses nothing, and the 409 says that a dialog is
+open: close it at the session's terminal. fleetd looks once more whether the session is idle right before it sends `/model`;
+a turn that begins in the milliseconds after that goes on, and the dialog opens beside it.
+
 **One session**
 
 ```sh
@@ -198,6 +204,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 | `delta` | `{id, text, new?}`: more text of an answer that is not whole yet; the `message` with that id replaces it. `new`: the text begins here, drop what you have under this id. From fleet agents only |
 | `tool` | `{id, tool, text, state}`: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
 | `status` | `{status, since?, why?, place?}`, at the start and when it changes |
+| `thinking` | `{on}`: `true` when a fleet agent thinks, after its tools or before its words, `false` when it goes on or is done. What it thinks is not told |
 | `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over |
 | `settings` | `{model: {id, label}, effort, may}`, at the start and when it changes, for whoever may switch them only |
 | `ping` | `{}`, every 15 s |
@@ -207,6 +214,9 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 - Tools come as `tool`, not as `message`. A fleet agent's are not stored: they come while its turn runs.
 - A fleet agent's answer has the id `answer-<n>` here, its number in the chat; in `/messages` its id is its cursor.
 - An answer's last words come with its `message`: text is held back by the length of the longest key in the container.
+- How evenly words come is the model's own. Measured after tool rounds with Claude Code 2.1.356: Haiku 5.5 wrote its answer
+  over 2 to 3 seconds; Sonnet 5.6 and Opus 5.6 wrote nothing for 4 to 7 seconds and then the whole answer at once, at the
+  effort `low` too. fleetd holds none of it back but the last words (above). Show `thinking` in that time.
 - The stream ends within a second when the right to it goes. A client that takes over a second for 16 KB is cut. Ten streams a login.
 
 **Write**
@@ -224,6 +234,13 @@ dialog is up, or somebody is typing at its terminal, whose half line would go wi
 
 ```sh
 curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef
+```
+
+A chat with a fleet agent stays in the list once it has ended (`can` has `remove`), until who may end it removes it, with its
+messages and files. 409: it has not ended. Its answers still count for the day.
+
+```sh
+curl -X DELETE "$F/v1/chat/sessions/agent-0123456789abcdef01234567?remove=1"
 ```
 
 | Code | Why |
@@ -312,3 +329,55 @@ more from an earlier one.
 
 An answer that cannot be had after three tries is a message that says so. 429 is a limit, and says which: chats open, chats in a day, answers in a day (its text has the time until the next), messages that wait, or requests
 a minute; 409 a session that has ended.
+
+## Watching an agent
+
+With `agents.watch`. `{slot}` is a name as `GET /v1/board` has it; escape its colon: `agent-02%3A2`.
+
+```sh
+curl $F/v1/agents/agent-02%3A2/chat
+# {"agent":"agent-02:2","state":"working","since":"2026-01-02T03:04:05Z","title":"The cart page","project":"shop",
+#  "repo":"shop-web","settings":{"model":{"id":"opus","label":"Opus"},"effort":"high"},"can":["read"],
+#  "session":"5a792d8bcd7a489e","why":""}
+curl "$F/v1/agents/agent-02%3A2/chat/messages?after=$CURSOR&wait=50"
+curl -N $F/v1/agents/agent-02%3A2/chat/stream
+```
+
+`messages` and `stream` are as those of a session above, with these differences:
+
+- Without `after` they begin with about the last 200 messages, not at the start. A brief and what other agents write to
+  this one are messages of role `user` that begin with `[from <name>]`.
+- `why` says why nothing is shown: `idle` (it has no task), `private` (another person's; no title then) or `offline` (its
+  host or container does not answer). It is in the answer of the first, of `messages`, and in the event `status`. An
+  empty answer with a `why` comes at once, whatever `wait` is.
+- `stream` goes on from one task to the next. The event `session`, `{title, project, repo, since, session}`, says that
+  another begins: drop what you show, what follows is the new one's. It also comes first when the `Last-Event-ID` is
+  of a session that is over.
+- 403: no right to this agent. 429: too many streams of yours, or too many agents watched at once. With
+  `agents.watch` alone you can watch two agents of one host at a time.
+
+**Write to it**, when `can` has `write` (`agents.steer`):
+
+```sh
+curl -d '{"text":"Leave the footer as it is","request":"6f1c2a90-1","seen":"5a792d8bcd7a489e"}' \
+  $F/v1/agents/agent-02%3A2/chat/messages
+# {"ok":true}
+```
+
+`seen` is the `session` of the answer or the event you show, an id that says nothing by itself; there is none when
+nothing is shown. When the agent is at another task by now, it is 409 and nothing is sent. `request` is your own id of the message, 8 to 64 of `a-z`, `0-9` and `-`: the same one again is not sent twice (as
+long as fleetd runs). 202 with `queued`: the agent is away and gets it when it is back. A question the agent waits on is
+answered by it. It is always plain words to the agent, also when it begins with `/` or `!`.
+
+**A question** that the agent waits on is `question` in the first answer and the event `question` of the stream, as a
+session's; it has one part, without options. It is shown only while the agent's session can be read (its container says
+which keys are its own, and they are blanked in it). Its end is the same event with `answered`, or `closed` when the task is over.
+
+```sh
+curl -d '{"question":"q41","answers":[{"text":"The second one"}],"seen":"5a792d8bcd7a489e"}' $F/v1/agents/agent-02%3A2/chat/answer
+```
+
+The first answer counts, whoever gives it, the lead with `fleetctl answer` too: after that it is 409.
+
+The desk's sessions have their place in `GET /v1/chat/sessions`: `workspace`, `{id, name, order}`, of those of kind `lead`
+and `desk`.

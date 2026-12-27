@@ -100,6 +100,7 @@ type claudeSession struct {
 	// approval too), "dialog open" (one the person opened, /model).
 	WaitingFor string `json:"waitingFor"`
 	ProcStart  string `json:"procStart"`
+	Version    string `json:"version"` // Claude Code's
 	// Name is what other Claude Code sessions on this machine call it: the
 	// address of a peer message.
 	Name string `json:"name"`
