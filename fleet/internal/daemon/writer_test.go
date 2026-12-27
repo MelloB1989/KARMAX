@@ -190,6 +190,14 @@ func TestWhoWroteToAnAgentDoesNotDecideForIt(t *testing.T) {
 			if got := f.askedBy(ledger.Approval{Agent: "agent-05", Task: "T1", At: t0}, "Ada@example.com"); got != c.want {
 				t.Errorf("%q, want %q", got, c.want)
 			}
+			// Its merge is asked for in the lead's name.
+			want := c.want
+			if want != "" {
+				want = "you wrote to the agent that did this work"
+			}
+			if got := f.askedBy(ledger.Approval{Agent: "lead-shop", Kind: "merge", Task: "T1", At: t0}, "ada@example.com"); got != want {
+				t.Errorf("its merge: %q, want %q", got, want)
+			}
 		})
 	}
 }

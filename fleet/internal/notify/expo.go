@@ -35,9 +35,10 @@ type Message struct {
 
 // Ticket is what became of a message: taken (ID), its device Gone, or neither, when Why says why.
 type Ticket struct {
-	ID   string
-	Gone bool
-	Why  string
+	ID    string
+	Gone  bool
+	Again bool // it may be taken later
+	Why   string
 }
 
 // Status is an answer of the push service that is no 200.
@@ -54,7 +55,10 @@ type expoStatus struct {
 	} `json:"details"`
 }
 
-const expoGone = "DeviceNotRegistered"
+const (
+	expoGone = "DeviceNotRegistered"
+	expoBusy = "MessageRateExceeded" // too many to this device just now
+)
 
 // Send sends the messages and returns a ticket for each, by its place. With an error, those without a ticket may be sent again.
 func (e Expo) Send(ctx context.Context, msgs []Message) ([]Ticket, error) {
@@ -82,7 +86,7 @@ func (e Expo) Send(ctx context.Context, msgs []Message) ([]Ticket, error) {
 			case t.Details.Error == expoGone:
 				out = append(out, Ticket{Gone: true, Why: "the device is not registered any more"})
 			default:
-				out = append(out, Ticket{Why: clip(t.Details.Error+" "+t.Message, 200)})
+				out = append(out, Ticket{Again: t.Details.Error == expoBusy, Why: clip(t.Details.Error+" "+t.Message, 200)})
 			}
 		}
 		msgs = msgs[len(batch):]

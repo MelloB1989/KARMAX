@@ -13,7 +13,6 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
-
 )
 
 func TestALongAnswerOfACommandReachesTheModel(t *testing.T) {
