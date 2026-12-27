@@ -309,8 +309,10 @@ func askID(id string) error {
 func agentErr(err error) error {
 	many := agentchat.ErrTooMany{}
 	switch {
-	case errors.Is(err, agentchat.ErrEnded), errors.Is(err, agentchat.ErrOtherAsk), errors.Is(err, agentchat.ErrSubject), errors.As(err, new(*agentchat.TakenError)):
+	case errors.Is(err, agentchat.ErrEnded), errors.Is(err, agentchat.ErrOtherAsk), errors.Is(err, agentchat.ErrSubject), errors.As(err, new(*agentchat.TakenError)), errors.As(err, new(agentchat.ErrNoAgentFor)):
 		return conflict{err}
+	case errors.As(err, new(agentchat.ErrSwitch)):
+		return badRequest{err}
 	case errors.As(err, &many):
 		return tooMany{many}
 	case errors.Is(err, ledger.ErrNoChat):
@@ -334,6 +336,8 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 		return map[string]bool{"ok": true}, nil
 	case r.Method == http.MethodPatch:
 		return a.setSubject(w, r, m, x)
+	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatSettings):
+		return a.setSettings(w, r, m, x)
 	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatStream):
 		return a.stream(w, r, m, c, x)
 	case !messages:

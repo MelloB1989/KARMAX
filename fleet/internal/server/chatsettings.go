@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"strings"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -25,5 +26,8 @@ func (c chatRights) maySet(s fleetapi.DeskSession) *fleetapi.ChatMay { return ni
 
 // maySet is what c may switch a chat with an agent to, nil for nothing.
 func (a agentChats) maySet(c *Caller, m *agentchat.Manager, x agentchat.Chat) *fleetapi.ChatMay {
-	return nil
+	if m.MaySet == nil || !strings.EqualFold(x.Owner, c.Login) {
+		return nil
+	}
+	return m.MaySet(x, m.Known(x)) // as each turn asks: what is offered is what runs
 }
