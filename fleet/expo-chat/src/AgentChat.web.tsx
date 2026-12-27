@@ -42,9 +42,14 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
   }, [items, resolveLink, rows]);
 
   // What comes one by one while somebody looks may move; a page that is loaded stands.
-  const known = useRef({ drawn, before: drawn.length });
-  if (known.current.drawn !== drawn) known.current = { drawn, before: known.current.drawn.length };
-  const freshFrom = drawn.length - known.current.before <= 2 ? known.current.before : drawn.length;
+  // Only what comes after the last one that was there is new: older ones may be put before it.
+  const known = useRef({ drawn, from: drawn.length });
+  if (known.current.drawn !== drawn) {
+    const had = new Set(known.current.drawn.map(({ id }) => id));
+    const from = drawn.findLastIndex(({ id }) => had.has(id)) + 1;
+    known.current = { drawn, from: drawn.length - from <= 2 ? from : drawn.length };
+  }
+  const freshFrom = known.current.from;
 
   // The callbacks may be new with every render of the host; what is drawn is not.
   const latest = useRef(props);
