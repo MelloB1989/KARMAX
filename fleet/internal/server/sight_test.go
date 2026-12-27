@@ -559,6 +559,9 @@ var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1/chat/sessions/{id}":          {no, no, no},
 	"GET /v1/chat/sessions/{id}/messages": {no, no, no},
 	"GET /v1/chat/sessions/{id}/stream":   {no, no, no},
+	"GET /v1/agents/{slot}/chat":          {no, no, no}, // agents.watch: agentwatch_test.go
+	"GET /v1/agents/{slot}/chat/messages": {no, no, no},
+	"GET /v1/agents/{slot}/chat/stream":   {no, no, no},
 	"GET /v1/desk/dirs":                   {no, no, no},
 	"GET /v1/desk/file":                   {no, no, no},
 	"GET /v1/files":                       {no, no, no},
@@ -1029,6 +1032,8 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/chat/sessions/{id}/messages":   {no, no, no, ""},
 	"POST /v1/chat/sessions/{id}/answer":     {no, no, no, ""},
 	"POST /v1/chat/sessions/{id}/settings":   {no, no, no, ""},
+	"POST /v1/agents/{slot}/chat/messages":   {no, no, no, ""}, // agents.steer: agentwatch_test.go
+	"POST /v1/agents/{slot}/chat/answer":     {no, no, no, ""},
 	"DELETE /v1/chat/sessions/{id}":          {no, no, no, ""},
 	"PATCH /v1/chat/sessions/{id}":           {no, no, no, ""},
 	"POST /v1/merges/cancel":                 {no, no, no, ""},

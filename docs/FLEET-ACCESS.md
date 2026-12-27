@@ -90,6 +90,8 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 | `approvals.view` | `GET /v1/approvals/board`, `/v1/approvals/{id}/detail`: what waits for a yes or no, and what was decided in the last 7 days, with the exact arguments | `agents`, `projects`, `kinds` |
 | `approvals.decide` | `POST /v1/approvals/{id}/decide`, on one that `approvals.view` shows too | **`kinds`**, `agents`, `projects` |
 | `notify.send` | `POST /v1/notifications/send`: a message to a person's inbox and phone, under the sender's name | `groups` (whose members they may write to), `day` (messages in 24 hours, one per receiver; 20 unless set) |
+| `agents.watch` | `GET /v1/agents/{slot}/chat`, `/messages`, `/stream`: watch these agents at their work, read only | **`agents`**, `projects`, `detail`: all or words (`all`) |
+| `agents.steer` | `POST /v1/agents/{slot}/chat/messages`, `/answer`: write to these agents about their open task | **`agents`**, `projects` |
 | `files.get` | `GET` and `HEAD` of a folder of `files:` | **`files`** |
 
 Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with its line and limits.
@@ -174,6 +176,36 @@ Renaming, workspaces, pasting, files and terminals of the desk (`/v1/desk…`) s
 `efforts: [low, high]` beside it to these efforts (`low`, `medium`, `high`, `xhigh`, `max`; `["*"]` is all). Without
 `models` they switch nothing; they still write. A model goes by the name Claude Code takes, short or full; one it does not
 have is left out. In `desk.create` the two are what a session may be started with.
+
+**`agents.watch`: who has it reads these agents' briefs, code and what their tools are given** (a command, the text of
+an edit). What a tool puts out is not shown, and of a subagent only what it is for. `detail: words` shows what the agent
+says and is told and, of a tool, its name and the file or program alone. No other right gives it, and it is asked again
+while a stream is open. Two things are never shown:
+
+- **Secrets**: those fleetd holds, the container's own keys, and what looks like one (known tokens, private keys,
+  passwords in addresses, whatever a name that sounds secret is given) are blanked. Of a tool that has a file of
+  secrets by its path (`.env*`, `*.pem`, `*.key`, `kubeconfig`, `credentials*` and the like) only the path is shown. That is a net, not a wall: a password in plain
+  words that nothing marks as one goes through. Give `agents.watch` to those who may read the code.
+- **Another person's work**: a task that a member or a guest gave is theirs alone to watch, also for an admin; so is a
+  session that had such a task before, and an agent that has a person's chat. All that is said is `private`.
+
+**`agents.steer`: who has it makes these agents do things, with the agents' rights**, whatever those are: their
+repositories, accounts and hosts. It takes `agents.watch` of the same agent and project. A message is a follow-up to the
+agent's open task, in the writer's name, filed under the task for whoever gave it. It goes only while that task is open
+and that agent's: when it is over by the time the message can go out, it is not sent.
+
+```yaml
+groups:
+  developers:            # see the fleet
+    allow:
+      - {api: fleet.board}
+      - {api: agents.watch, agents: ["agent-*"], detail: words}
+  operators:             # and steer it
+    allow:
+      - {api: fleet.board}
+      - {api: agents.watch, agents: ["agent-*"]}
+      - {api: agents.steer, agents: ["agent-*"], projects: [shop]}
+```
 
 `fleet.board` has no briefs and no messages. A task's title is its plan's; a task outside a plan has none, so the board
 shows its id as words, which are the first four of its brief when fleetd made the id. With `projects`, an agent whose
@@ -339,7 +371,7 @@ login and a person's own: nobody reads another's, no admin either, and a token h
 |---|---|
 | `message` | whom somebody, or the assistant, wrote to |
 | `approval` | who may decide on it (admins and `approvals.decide`): a gate at once, an agent's tool call when it has waited 30 seconds. It counts as read once it is decided. A push names the agent or the project, never the call or a command |
-| `question` | an agent's: who gave the task, and admins when that was the operator. A desk session's: who started it, else admins and who may answer it |
+| `question` | an agent's: who gave the task, admins when that was the operator, and who may write to the agent about that task (`agents.steer` with `agents.watch`). A desk session's: who started it, else admins and who may answer it |
 | `answer` | whose chat or session has answered, when they have not looked at it for 30 seconds |
 | `change` | whom an extension names ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md)) |
 

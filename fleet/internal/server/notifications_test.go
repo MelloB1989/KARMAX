@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/notify"
@@ -27,6 +28,7 @@ const notifyGroups = `groups:
     logins: [bob@example.org, asha@example.com, asha@example.org]
     allow:
       - {api: approvals.view}
+      - {api: releases.view}
 `
 
 // pushes is Expo's service on this machine: what it was sent.
@@ -335,15 +337,55 @@ func TestAnAgentsQuestionGoesToWhoGaveTheTask(t *testing.T) {
 	}
 }
 
-func TestAnExtensionTellsOnlyWhoIsKnown(t *testing.T) {
+// Who may write to an agent about its task is told of its question, and nobody whom the agent's own page refuses.
+func TestAnAgentsQuestionGoesToWhoMaySteer(t *testing.T) {
+	m, f := newWatchRig(t)
+	f.projects = map[string][]string{"shop": {"20261227-one"}}
+	const watch, steer = "{api: agents.watch, agents: [agent-01]}", "{api: agents.steer, agents: [agent-01]}"
+	for _, c := range []struct {
+		name, allow, task string
+		want              bool
+	}{
+		{"both rights", watch + ", " + steer, "20261227-one", true},
+		{"steer alone", steer, "20261227-one", false},
+		{"watch alone", watch, "20261227-one", false},
+		{"another agent", watch + ", {api: agents.steer, agents: [agent-07]}", "20261227-one", false},
+		{"its project", watch + ", {api: agents.steer, agents: [agent-01], projects: [shop]}", "20261227-one", true},
+		{"another project", watch + ", {api: agents.steer, agents: [agent-01], projects: [bank]}", "20261227-one", false},
+		{"a project not watched", "{api: agents.watch, agents: [agent-01], projects: [bank]}, " + steer, "20261227-one", false},
+		{"a person's own task", watch + ", " + steer, "20261227-ada", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			conf, err := custom.Parse(custom.File, []byte("groups:\n  g:\n    logins: [bob@example.org]\n    allow: ["+c.allow+"]\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.at("agent-01:2", c.task, "s1", "working")
+			x := &Notices{N: &Notifier{layer: layer{WithAccess(f, m.g)}}, Log: t.Logf}
+			bob := known{as: &Caller{Login: "bob@example.org", Role: string(fleetapi.RoleGroup), Named: true, Groups: []Grant{{Name: "g", Group: conf.Groups["g"]}}}}
+			q := ledger.Question{ID: 1, Task: c.task, Agent: "agent-01:2", Assigner: "operator"}
+			if got := x.steers(bob, q, time.Now()); got != c.want {
+				t.Fatalf("told: %v, want %v", got, c.want)
+			}
+			if q.Task = "20261227-two"; x.steers(bob, q, time.Now()) {
+				t.Fatal("told of a question of a task that the agent is not at")
+			}
+		})
+	}
+}
+
+func TestAnExtensionTellsOnlyWhoMayUseIt(t *testing.T) {
 	m := newNotifyRig(t)
 	for range 2 {
-		if err := m.notes.NotifyChange("board", []string{"Bob@example.org", "eve@evil-example.org"}, "Approved", "7", "/intent/7", "7:approved"); err != nil {
+		if err := m.notes.NotifyChange("releases", []string{"Bob@example.org", "ada@example.com", "op@example.com", "eve@evil-example.org"}, "Approved", "7", "/intent/7", "7:approved"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if b := m.kinds(bobIP); b != "change: Approved" {
 		t.Fatalf("Bob %q", b)
+	}
+	if a, o := m.kinds(adaIP), m.kinds(opIP); a != "" || o != "change: Approved" {
+		t.Fatalf("Ada, who may not use it: %q; the admin: %q", a, o)
 	}
 	if n, err := m.db.UnreadNotifications("eve@evil-example.org"); err != nil || n != 0 {
 		t.Fatalf("a stranger has %d: %v", n, err)

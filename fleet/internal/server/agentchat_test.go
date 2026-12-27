@@ -209,3 +209,14 @@ func TestAPollWakesAndCursorsAreChecked(t *testing.T) {
 	}
 	m.codes(adaIP, map[string]int{"GET " + path + "?after=x": 400, "GET " + path + "?after=-1": 400, "GET " + path + "?wait=x": 400})
 }
+
+// Where a session may start is the desk's to say, for who may talk to an agent too: it was
+// answered with the list of the chats.
+func TestTheFoldersAreNotTheChats(t *testing.T) {
+	t.Parallel()
+	m, _ := newAgentChatRig(t)
+	m.chat(adaIP, `{"profile":"helpdesk"}`)
+	if rec := m.do(adaIP, "GET", fleetapi.PathChatFolders, ""); rec.Code == 200 || strings.Contains(rec.Body.String(), `"sessions"`) {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+}

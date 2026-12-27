@@ -302,6 +302,11 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/chat/sessions/{id}/messages` | tailscale | your own client | write to it |
 | `POST /v1/chat/sessions/{id}/answer` | tailscale | your own client | answer the question it asks |
 | `POST /v1/chat/sessions/{id}/settings` | tailscale | your own client | switch its model or effort, from its next turn on |
+| `GET /v1/agents/{slot}/chat` | tailscale | your own client | what a slot is at, for `agents.watch` |
+| `GET /v1/agents/{slot}/chat/messages` | tailscale | your own client | its session's messages, held open for new ones |
+| `GET /v1/agents/{slot}/chat/stream` | tailscale | your own client | it as it goes, `text/event-stream`, from one task to the next |
+| `POST /v1/agents/{slot}/chat/messages` | tailscale | your own client | a word to it about its open task, for `agents.steer` |
+| `POST /v1/agents/{slot}/chat/answer` | tailscale | your own client | the answer to the question it waits on, for `agents.steer` |
 | `PATCH /v1/chat/sessions/{id}` | tailscale | your own client | give a chat with an agent another subject |
 | `DELETE /v1/chat/sessions/{id}` | tailscale | your own client | end it |
 | `GET /v1/files` | full | `fleetctl tui` (Files) | the folder at `path` on fleetd's machine (a file's path: its folder, the file as `focus`), gzipped when big |

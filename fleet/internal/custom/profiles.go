@@ -114,6 +114,22 @@ func (c Config) named(r allow.Rule) (errs []error) {
 
 // Warnings are what is allowed and should be known.
 func (c Config) Warnings() (out []string) {
+	for _, name := range slices.Sorted(maps.Keys(c.Groups)) {
+		g := c.Groups[name]
+		for _, r := range g.Allow {
+			switch at := fmt.Sprintf("line %d: groups.%s: ", r.Line, name); r.API {
+			case allow.AgentsWatch:
+				if r.Detail != "words" {
+					out = append(out, at+"agents.watch: who has it reads the briefs, code and tool output of these agents; detail: words shows less")
+				}
+			case allow.AgentsSteer:
+				out = append(out, at+"agents.steer: who has it makes these agents do things with the agents' rights")
+				if !slices.ContainsFunc(g.Allow, func(w allow.Rule) bool { return w.API == allow.AgentsWatch }) {
+					out = append(out, at+"agents.steer does nothing for agents that no agents.watch of theirs names")
+				}
+			}
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(c.Profiles)) {
 		if slices.Contains(c.Profiles[name].Tools, "Bash") {
 			out = append(out, fmt.Sprintf("%sprofiles.%s: with Bash in tools, whoever chats can have the agent's Claude login read out", c.line("profiles."+name+".tools"), name))
