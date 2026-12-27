@@ -13,6 +13,10 @@ protocol RowHost: AnyObject {
   func rowNeedsTicks()
   /// How many lines of a person's message stay when it is cut; 0 cuts none.
   var promptLines: Int { get }
+  /// Where the pictures of the messages are on the device.
+  var pictures: [String: String] { get }
+  /// These come into sight and are not on the device yet.
+  func want(_ files: [String])
   /// Shows all of a message that was cut, or cuts it again.
   func turn(_ row: MineRow)
   func send(_ name: String, _ payload: JSON)

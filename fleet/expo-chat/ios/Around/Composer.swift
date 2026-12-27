@@ -13,6 +13,17 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
   private let button = PressControl()
   private let plus = PressControl()
   private let plusSign = UIImageView()
+  /// Over the plus when there is more than one thing to choose: only UIKit's own button opens a menu.
+  private let plusMenu = UIButton(type: .custom)
+  private var options: [AttachOption] = []
+  private let tray = Tray()
+  private var files: [FieldFile] = []
+  /// Named in a message already; the host takes them away in a moment.
+  private var gone: Set<String> = []
+  /// Send was pressed, and goes once the files are there.
+  private var waits = false
+  private let ring = Ring(colour: .clear, still: false)
+  private var hostNote: String?
   private let disc = UIView()
   private let chooser = UIButton(type: .system)
   private var choices: [Choice] = []
@@ -28,9 +39,12 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
   /// Words are still being drawn, though the server may be done.
   var writing = false { didSet { if writing != oldValue { refresh(animated: window != nil) } } }
 
-  var onSend: ((String) -> Void)?
+  var onSend: ((String, [ChatFile]) -> Void)?
   var onStop: (() -> Void)?
-  var onAttach: (() -> Void)?
+  var onAttach: ((String?) -> Void)?
+  var onFile: ((String) -> Void)?
+  var onFileRemove: ((String) -> Void)?
+  var onFileRetry: ((String) -> Void)?
   var onChoice: ((String, String) -> Void)?
   var onText: ((String) -> Void)?
   var onHeight: (() -> Void)?
@@ -46,7 +60,14 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
     plusSign.contentMode = .center
     plus.addSubview(plusSign)
     plus.pressScale = 0.88
-    plus.onTap = { [weak self] in self?.onAttach?() }
+    plus.onTap = { [weak self] in self?.onAttach?(nil) }
+    glass.content.addSubview(plusMenu)
+    plusMenu.showsMenuAsPrimaryAction = true
+    plusMenu.preferredMenuElementOrder = .fixed
+    glass.content.addSubview(tray)
+    tray.onOpen = { [weak self] in self?.onFile?($0) }
+    tray.onRemove = { [weak self] in self?.onFileRemove?($0) }
+    tray.onRetry = { [weak self] in self?.onFileRetry?($0) }
     glass.content.addSubview(chooser)
     chooser.showsMenuAsPrimaryAction = true
     // It opens upwards, where the system would turn the order round.
@@ -66,6 +87,7 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
       disc.addSubview(sign)
       signs[face] = sign
     }
+    disc.addSubview(ring)
     button.onTap = { [weak self] in self?.tapped() }
     field.onChange = { [weak self] in self?.typed() }
     field.onReturn = { [weak self] in self?.sendNow() }
@@ -85,6 +107,7 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
   }
 
   func apply(_ composer: JSON, style: Style, words: JSON) {
+    let anew = self.style !== style
     self.style = style
     self.words = words
     enabled = composer["enabled"] == nil || Reader.bool(composer["enabled"])
@@ -94,10 +117,26 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
     plusSign.tintColor = style.palette.muted
     plusSign.image = UIImage(
       systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: min(style.font(.body).pointSize, 24) * 1.1, weight: .regular))
+    let before = options
+    options = Reader.attach(composer["attach"])
+    plusMenu.isHidden = plus.isHidden || options.isEmpty
+    plus.isAccessibilityElement = plusMenu.isHidden
+    plusMenu.accessibilityLabel = plus.accessibilityLabel
+    // One that is open stays open while an upload goes on.
+    if anew || options != before { plusMenu.menu = UIMenu(children: options.map { option in
+      let sign = ["photos": "photo.on.rectangle", "camera": "camera", "file": "folder"][option.icon] ?? "paperclip"
+      return UIAction(title: option.label, image: UIImage(systemName: sign)) { [weak self] _ in self?.onAttach?(option.id) }
+    }) }
+    field.takesPictures = !plus.isHidden
+    let all = Reader.fieldFiles(composer["files"])
+    gone.formIntersection(all.map(\.file.id))
+    files = all.filter { !gone.contains($0.file.id) }
+    tray.set(files, style: style, words: words, anew: anew)
+    ring.tint(style.palette.onAccent)
     most = Reader.number(composer["max"]).map { Int($0) }
     glass.apply(style)
     field.apply(style, hint: Reader.string(composer["placeholder"]))
-    note.text = composer["note"] as? String
+    hostNote = composer["note"] as? String
     note.font = style.font(enabled ? .small : .body)
     note.textColor = style.palette.muted
     counter.font = style.digits(.small)
@@ -109,6 +148,8 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
     choose(from: Choice.read(composer["choices"]), style: style)
     glass.isHidden = !enabled
     if !enabled, field.isFirstResponder { field.resignFirstResponder() }
+    if waits, enabled, Uploads.of(files) == .ready { return sendNow() }
+    if Uploads.of(files) == .failed { waits = false }
     refresh(animated: window != nil)
     setNeedsLayout()
     onHeight?()
@@ -134,7 +175,7 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
   func height(_ width: CGFloat) -> CGFloat {
     let above = noteHeight(width)
     guard enabled else { return max(above, 44) }
-    return above + max(field.wanted(width - left - textWidth) + (row > 0 ? pad + row : pad * 2), side + 16)
+    return above + tray.wanted + max(field.wanted(width - left - textWidth) + (row > 0 ? pad + row : pad * 2), side + 16)
   }
 
   override func layoutSubviews() {
@@ -144,7 +185,11 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
     guard enabled, let style else { return }
     glass.frame = CGRect(x: 0, y: above, width: bounds.width, height: bounds.height - above)
     glass.round(min(style.radius.field, glass.bounds.height / 2))
-    field.frame = CGRect(x: left, y: pad, width: glass.bounds.width - left - textWidth, height: glass.bounds.height - (row > 0 ? pad + row : pad * 2))
+    let top = tray.wanted
+    tray.frame = CGRect(x: 0, y: 0, width: glass.bounds.width, height: top)
+    field.frame = CGRect(
+      x: left, y: top + pad, width: glass.bounds.width - left - textWidth,
+      height: glass.bounds.height - top - (row > 0 ? pad + row : pad * 2))
     let touch: CGFloat = max(side + 16, 48)
     button.bounds = CGRect(x: 0, y: 0, width: touch, height: touch)
     button.center = CGPoint(x: glass.bounds.width - 8 - side / 2, y: glass.bounds.height - 8 - side / 2)
@@ -155,8 +200,10 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
       $0.bounds = disc.bounds
       $0.center = CGPoint(x: side / 2, y: side / 2)
     }
+    ring.center = CGPoint(x: side / 2, y: side / 2)
     plus.frame = CGRect(x: 0, y: glass.bounds.height - (side + 16), width: 48, height: side + 16)
     plusSign.frame = plus.bounds
+    plusMenu.frame = plus.frame
     let last = glass.bounds.height - row
     counter.frame = row > 0
       ? CGRect(x: glass.bounds.width - room - 96, y: last, width: 88, height: row)
@@ -228,12 +275,19 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
 
   private func refresh(animated: Bool) {
     guard let style else { return }
-    let empty = clean.isEmpty
+    if clean.isEmpty, files.isEmpty { waits = false }
+    let empty = clean.isEmpty && files.isEmpty
     let new: Face = empty && (canStop || writing) ? .stop : .send
     let ready = new == .stop || (!empty && !tooLong)
     // On its way out it keeps the sign it had.
     if ready { face = new }
     let shown = face
+    let waiting = waits && new == .send && Uploads.of(files) == .waits
+    note.text = !(hostNote ?? "").isEmpty || !enabled ? hostNote
+      : waiting ? Reader.string(words["filesWait"])
+      : Uploads.of(files) == .failed ? Reader.string(words["filesFailed"]) : nil
+    ring.isHidden = !waiting
+    button.accessibilityValue = waiting ? note.text : nil
     button.isUserInteractionEnabled = ready
     button.accessibilityLabel = Reader.string(words[new == .stop ? "stop" : "send"])
     button.accessibilityTraits = ready ? .button : [.button, .notEnabled]
@@ -243,7 +297,7 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
       self.disc.transform = ready || style.reduceMotion ? .identity : CGAffineTransform(scaleX: 0.5, y: 0.5)
       for (key, sign) in self.signs {
         sign.tintColor = style.palette.onAccent
-        sign.alpha = key == shown ? 1 : 0
+        sign.alpha = key == shown && !waiting ? 1 : 0
         sign.transform = key == shown || style.reduceMotion ? .identity
           : key == .send ? CGAffineTransform(translationX: 0, y: -16).scaledBy(x: 0.4, y: 0.4)
           : CGAffineTransform(rotationAngle: -.pi / 2).scaledBy(x: 0.3, y: 0.3)
@@ -270,9 +324,25 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
   }
 
   private func sendNow() {
-    guard enabled, !clean.isEmpty, !tooLong else { return }
-    onSend?(clean)
+    guard enabled, !clean.isEmpty || !files.isEmpty, !tooLong else { return }
+    let uploads = Uploads.of(files)
+    guard uploads == .ready else {
+      // A second tap takes it back.
+      waits = uploads == .waits && !waits
+      refresh(animated: true)
+      onHeight?()
+      if UIAccessibility.isVoiceOverRunning, let said = note.text { UIAccessibility.post(notification: .announcement, argument: said) }
+      return
+    }
+    waits = false
+    let sent = files.map(\.file)
+    gone.formUnion(sent.map(\.id))
+    files = []
+    if let style { tray.set([], style: style, words: words, anew: false) }
+    onSend?(clean, sent)
   }
+
+  func thumbnail(_ file: String) -> UIView? { tray.thumbnail(file) }
 
   /// Where the written text begins, for the moment it takes off.
   func lift(in view: UIView) -> CGPoint {
