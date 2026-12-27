@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.drawable.ColorDrawable
+import android.os.SystemClock
 import android.text.TextPaint
 import android.view.Gravity
 import android.view.View
@@ -66,16 +67,36 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
 
   fun presence(presence: Presence) = figure.set(style, presence, FIGURE)
 
+  /** The middle and the size of the large figure, for the small one that comes from there. */
+  fun figureAt() = floatArrayOf(
+    width / 2f, figure.translationY + figure.height / 2f, style.dp(FIGURE) * figure.scaleX
+  )
+
+  private var began = 0L
+  private val rise = Runnable { arrange() }
+
+  fun appear() {
+    animate().cancel()
+    alpha = 1f
+    figure.visibility = VISIBLE
+    visibility = VISIBLE
+    began = if (motionAllowed()) SystemClock.uptimeMillis() else 0L
+  }
+
+  /** The figure is taken over by the small one; the words just go. */
+  fun leave() {
+    figure.visibility = INVISIBLE
+    animate().alpha(0f).setDuration(180).withEndAction { visibility = GONE }.start()
+  }
+
   // The one glow there is: three soft lights that run into each other behind the figure.
   private val glow = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
   private val lights = style.colors.aurora.map { color ->
-    val steps = 9
     RadialGradient(
       0f, 0f, 1f,
-      // A bell and not a cone: no edge at the rim, no point in the middle.
-      IntArray(steps) { i ->
-        val t = 1f - i / (steps - 1f)
-        color.faded(GLOW * t * t * (3 - 2 * t))
+      IntArray(STEPS) { i ->
+        val d = i / (STEPS - 1f)
+        color.faded(GLOW * (1 - d * d) * (1 - d * d))
       },
       null, Shader.TileMode.CLAMP
     )
@@ -83,15 +104,14 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
   private val place = Matrix()
 
   override fun dispatchDraw(canvas: Canvas) {
-    val y = figure.translationY + figure.height / 2f
-    val r = minOf(width.toFloat(), style.dp(480f))
+    val high = height - foot - starters.height.toFloat()
+    glow.alpha = (255 * part(began, SystemClock.uptimeMillis(), 0, 700)).toInt()
     lights.forEachIndexed { i, light ->
-      val side = i - (lights.size - 1) / 2f
-      place.setScale(r * 0.62f, r * 0.5f)
-      place.postTranslate(width / 2f + side * r * 0.3f, y + (if (i % 2 == 0) 0.06f else -0.1f) * r)
+      val at = PLACES.getOrNull(i) ?: return@forEachIndexed
+      place.setScale(at[2] * width, at[3] * high)
+      place.postTranslate(at[0] * width, at[1] * high)
       light.setLocalMatrix(place)
       glow.shader = light
-      glow.alpha = (255 * figure.alpha).toInt()
       canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), glow)
     }
     super.dispatchDraw(canvas)
@@ -130,16 +150,39 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
     figure.translationY = y + disc / 2 - figure.height / 2f
     greeting.translationY = y + disc + between
     val k = ((room / need - 0.72f) / 0.28f).coerceIn(0f, 1f)
-    figure.alpha = k
-    greeting.alpha = k
+    val now = SystemClock.uptimeMillis()
+    val up = spring(began, now, 0, 700)
+    figure.translationY += style.dp(144f) * (1 - up)
+    figure.scaleX = 0.72f + 0.28f * up
+    figure.scaleY = figure.scaleX
+    figure.alpha = k * part(began, now, 0, 240)
+    val line = spring(began, now, 300, 420)
+    greeting.translationY += style.dp(16f) * (1 - line)
+    greeting.alpha = k * line.coerceIn(0f, 1f)
+    for (i in 0 until starters.childCount) {
+      val t = spring(began, now, 400 + 50 * i, 420)
+      starters.getChildAt(i).translationY = style.dp(16f) * (1 - t)
+      starters.getChildAt(i).alpha = t.coerceIn(0f, 1f)
+    }
     invalidate()
+    if (began != 0L && now - began < 900 + 50 * starters.childCount) {
+      removeCallbacks(rise)
+      postOnAnimation(rise)
+    }
   }
 
   companion object {
     private const val FIGURE = 112f
 
-    /** Where all three lie over each other it is at most 22 %. */
-    private const val GLOW = 0.13f
+    private const val GLOW = 0.145f
+    private const val STEPS = 13
+
+    /** Centre and radii, in parts of the area of the greeting. */
+    private val PLACES = arrayOf(
+      floatArrayOf(0.24f, 0.46f, 0.52f, 0.38f),
+      floatArrayOf(0.56f, 0.34f, 0.56f, 0.32f),
+      floatArrayOf(0.80f, 0.54f, 0.46f, 0.36f)
+    )
   }
 }
 

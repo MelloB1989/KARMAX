@@ -302,32 +302,37 @@ class CodeRowView(private val stage: Stage) : ViewGroup(stage.context), RowView 
 
 fun exactly(size: Int) = View.MeasureSpec.makeMeasureSpec(size.coerceAtLeast(0), View.MeasureSpec.EXACTLY)
 
-/** "Copy", and for a moment "Copied". */
+/** "Copy"; after a tap the word rolls away and a tick is written. */
 class CopyButton(private val stage: Stage, private val copy: () -> Unit) : View(stage.context) {
   private val style = stage.style
   private val paint = TextPaint(style.fact.paint)
+  private val stroke = Paint(Paint.ANTI_ALIAS_FLAG)
+  private val word = stage.words["copy"]
+  private val mark = TickMark()
+  private val box = RectF()
   private var copied = false
-  private val back = Runnable {
-    copied = false
-    requestLayout()
-    invalidate()
-  }
+  private var since = 0L
+  private val back = Runnable { turn(false) }
 
   init {
     isClickable = true
-    contentDescription = stage.words["copy"]
+    contentDescription = word
+    ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
     background = ripple(style, 0, style.dp(style.theme.code))
     setOnClickListener {
       copy()
-      copied = true
-      requestLayout()
-      invalidate()
+      if (!copied) turn(true)
       removeCallbacks(back)
       postDelayed(back, 1600)
     }
   }
 
-  private val word get() = stage.words[if (copied) "copied" else "copy"]
+  private fun turn(to: Boolean) {
+    copied = to
+    since = SystemClock.uptimeMillis()
+    contentDescription = if (to) stage.words["copied"] else word
+    invalidate()
+  }
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) = setMeasuredDimension(
     max(style.target, ceil(paint.measureText(word)).toInt() + style.px(32f)),
@@ -335,10 +340,22 @@ class CopyButton(private val stage: Stage, private val copy: () -> Unit) : View(
   )
 
   override fun onDraw(canvas: Canvas) {
-    paint.color = if (copied) style.colors.text else style.colors.muted
+    val now = SystemClock.uptimeMillis()
+    val t = spring(since, now, 0, 340)
+    val gone = if (copied) t else 1 - t
+    val line = style.fact.lineHeight
+    paint.color = style.colors.muted.faded(1 - gone)
     canvas.drawText(
-      word, (width - paint.measureText(word)) / 2, height / 2f + paint.textSize * 0.35f, paint
+      word, (width - paint.measureText(word)) / 2,
+      height / 2f + paint.textSize * 0.35f - (if (copied) 0.7f else -0.8f) * line * gone, paint
     )
+    if (gone > 0f) {
+      val s = paint.textSize * 0.65f
+      box.set(width / 2f - s, height / 2f - s, width / 2f + s, height / 2f + s)
+      line(stroke, style.colors.text.faded(if (copied) 1f else gone), style.dp(1.75f))
+      mark.draw(canvas, box, stroke, if (copied) part(since, now, 80, 240) else 1f)
+    }
+    if (since != 0L && now - since < 360) postInvalidateOnAnimation()
   }
 }
 
@@ -697,10 +714,38 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
     row as Row.Figure
     this.row = row
     work.visibility = if (row.work != null) VISIBLE else GONE
-    if (row.work != null) work.bind(Row.Work(Place(0), row.work))
+    if (row.work != null) {
+      val step = row.work.steps.lastOrNull { it.state == Step.State.RUNNING }?.label
+      if (step != null && step != at) figure.orbit()
+      at = step
+      work.bind(Row.Work(Place(0), row.work))
+    } else {
+      at = null
+    }
     speak()
     requestLayout()
     invalidate()
+  }
+
+  private var at: String? = null
+  private var origin: FloatArray? = null
+
+  /** It was large a moment ago, with its middle there, and comes from there to its place. */
+  fun from(x: Float, y: Float, diameter: Float) {
+    origin = floatArrayOf(x, y, diameter)
+    requestLayout()
+  }
+
+  private fun land() {
+    val from = origin ?: return
+    origin = null
+    val scale = from[2] / style.dp(SIZE)
+    figure.scaleX = scale
+    figure.scaleY = scale
+    figure.translationX = from[0] - (left + figure.left + figure.width / 2f)
+    figure.translationY = from[1] - (top + figure.top + figure.height / 2f)
+    figure.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
+      .setDuration(480).setInterpolator(Spring).start()
   }
 
   private val rest = Runnable {
@@ -755,6 +800,7 @@ class FigureRowView(private val stage: Stage) : ViewGroup(stage.context), RowVie
     val y = row.place.gap + tall / 2 - figure.measuredHeight / 2
     figure.layout(x, y, x + figure.measuredWidth, y + figure.measuredHeight)
     if (row.work != null) work.layout(0, row.place.gap, width, row.place.gap + work.measuredHeight)
+    land()
   }
 
   override fun onDraw(canvas: Canvas) {
@@ -795,9 +841,7 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
   private val box = RectF()
   private var opened = 0f
   private var last = 0L
-  private var before: String? = null
-  private var line = ""
-  private var changed = 0L
+  private val roll = Roll()
   private var steps: List<GrowingText> = emptyList()
   private var laidFor = 0
   private val clock = Handler(Looper.getMainLooper())
@@ -833,17 +877,8 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     row as Row.Work
     val old = this.row
     this.row = row
-    val next = title(row.work)
-    if (old?.key == row.key) {
-      if (next != line) {
-        before = line
-        changed = SystemClock.uptimeMillis()
-      }
-    } else {
-      before = null
-      opened = if (row.key in stage.open) 1f else 0f
-    }
-    line = next
+    if (old?.key != row.key) opened = if (row.key in stage.open) 1f else 0f
+    roll.set(title(row.work), old?.key == row.key)
     if (old?.key != row.key || old.work.steps != row.work.steps) {
       steps = emptyList()
       laidFor = 0
@@ -938,23 +973,10 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     val time = if (seconds == null && passed >= 2) stage.words.time(passed) else ""
     val beside = if (time.isEmpty()) 0f else figures.measureText(time) + style.dp(10f)
     val space = room - beside - rail
-    val title = TextUtils.ellipsize(line, words, space, TextUtils.TruncateAt.END).toString()
-
-    // The old line leaves upwards, the new one comes from below.
-    val t = if (before == null || !motionAllowed()) 1f else ((now - changed) / 320f).coerceIn(0f, 1f)
-    val k = ease(t)
-    val shift = words.textSize * 0.55f
+    words.color = style.colors.muted
     val base = style.colors.muted
-    if (t < 1f) {
-      again = true
-      words.color = base.faded(1 - k)
-      val old = TextUtils.ellipsize(before, words, space, TextUtils.TruncateAt.END).toString()
-      canvas.drawText(old, left, baseline - shift * k, words)
-    } else {
-      before = null
-    }
-    words.color = base.faded(k)
-    canvas.drawText(title, left, baseline + shift * (1 - k), words)
+    val title = roll.cut(roll.text, words, space)
+    if (roll.draw(canvas, words, left, baseline, look.lineHeight.toFloat(), space)) again = true
     var x = left + words.measureText(title)
     if (time.isNotEmpty()) {
       figures.color = style.colors.live

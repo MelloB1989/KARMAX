@@ -54,10 +54,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
   private val count: TextView = stage.label("", style.fact)
   private val button = SendButton()
   private val plus = PlusButton()
-  private val choice: TextView = stage.label("", style.fact).apply {
-    gravity = android.view.Gravity.CENTER_VERTICAL
-    maxLines = 1
-    ellipsize = android.text.TextUtils.TruncateAt.END
+  private val choice = RollLabel(stage, style.fact).apply {
     background = ripple(style, 0, style.dp(24f))
     accessibilityDelegate = AsButton
     setOnClickListener { choose() }
@@ -105,6 +102,16 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
   private var goal = 0
   private var quiet = false
 
+  /** The answer is still being written out here, whatever the host says. */
+  var writing = false
+    set(value) {
+      if (field == value) return
+      field = value
+      refresh()
+    }
+
+  private val stops get() = state.canStop || writing
+
   private val tell = Runnable { events.draft(field.text.toString()) }
 
   init {
@@ -150,8 +157,10 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     button.visibility = if (next.enabled) VISIBLE else GONE
     plus.visibility = if (next.enabled && next.canAttach) VISIBLE else GONE
     choice.visibility = if (low) VISIBLE else GONE
-    choice.text = next.choices.mapNotNull { c -> c.options.find { it.id == c.value }?.label }
-      .ifEmpty { next.choices.map { it.label } }.joinToString(", ")
+    choice.set(
+      next.choices.mapNotNull { c -> c.options.find { it.id == c.value }?.label }
+        .ifEmpty { next.choices.map { it.label } }.joinToString(", ")
+    )
     note.text = next.note ?: ""
     note.visibility = if (next.note != null) VISIBLE else GONE
     refresh()
@@ -190,14 +199,14 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
       count.text = "$length / $max"
       count.setTextColor(if (length > max!!) style.colors.broken else style.colors.muted)
     }
-    button.set(stops = length == 0 && state.canStop, on = if (length == 0) state.canStop else max == null || length <= max)
+    button.set(stops = length == 0 && stops, on = if (length == 0) stops else max == null || length <= max)
     requestLayout()
   }
 
   private fun press() {
     val text = text
     when {
-      text.isEmpty() && state.canStop -> events.stop()
+      text.isEmpty() && stops -> events.stop()
       text.isEmpty() || state.max?.let { text.length > it } == true -> Unit
       else -> events.send(text)
     }
@@ -235,7 +244,6 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     val most = (style.field.lineHeight * (LINES + 0.4f)).toInt()
     val lines = min(field.measuredHeight, most)
     if (low) {
-      choice.setPadding(style.px(12f), 0, style.px(12f), 0)
       choice.measure(
         MeasureSpec.makeMeasureSpec(inner - 2 * style.px(52f), MeasureSpec.AT_MOST), exactly(row)
       )
@@ -390,11 +398,18 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
       !motionAllowed() || abs(goal - now) < 0.02f -> goal
       else -> {
         postInvalidateOnAnimation()
-        now + (goal - now) * 0.28f
+        now + (goal - now) * step
       }
     }
 
+    private var last = 0L
+    private var step = 1f
+
     override fun onDraw(canvas: Canvas) {
+      val time = SystemClock.uptimeMillis()
+      // As fast on a screen with 120 pictures a second as on one with 60.
+      step = 1 - kotlin.math.exp(-(time - last).coerceIn(8, 40) / 55f)
+      last = time
       square = near(square, if (stops) 1f else 0f)
       light = near(light, if (on) 1f else 0f)
       val c = style.colors
@@ -411,12 +426,16 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
         val s = r * 0.32f * square
         box.set(x - s, y - s, x + s, y + s)
         paint.color = ink.faded(square)
+        canvas.save()
+        canvas.rotate(-90f * (1 - square), x, y)
         canvas.drawRoundRect(box, r * 0.1f, r * 0.1f, paint)
+        canvas.restore()
       }
       if (square < 1f) {
         val s = r * 0.36f
         canvas.save()
-        canvas.translate(0f, -r * 0.5f * square)
+        canvas.translate(0f, -r * 0.7f * square)
+        canvas.scale(1 - 0.6f * square, 1 - 0.6f * square, x, y)
         path.rewind()
         path.moveTo(x, y + s * 1.05f)
         path.lineTo(x, y - s * 1.05f)

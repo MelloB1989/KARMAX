@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.os.Build
 import android.os.SystemClock
 import android.view.View
@@ -378,10 +379,50 @@ class FigureView(context: Context) : View(context) {
     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
   }
 
+  private var turned = 0L
+  private var sweep: Shader? = null
+  private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeCap = Paint.Cap.ROUND
+  }
+
+  /** Once around it: something new has begun. */
+  fun orbit() {
+    if (!motionAllowed()) return
+    turned = SystemClock.uptimeMillis()
+    invalidate()
+  }
+
+  private fun orbit(canvas: Canvas, x: Float, y: Float) {
+    if (turned == 0L) return
+    val t = (SystemClock.uptimeMillis() - turned) / 500f
+    val colors = colors
+    if (t >= 1f || colors == null) {
+      turned = 0L
+      return
+    }
+    val shader = sweep ?: SweepGradient(
+      0f, 0f,
+      intArrayOf(colors.aurora.first().faded(0f)) + colors.aurora.toIntArray() + colors.aurora.last().faded(0f),
+      floatArrayOf(0f, 0.3f, 0.6f, 0.92f, 1f)
+    ).also { sweep = it }
+    val dp = resources.displayMetrics.density
+    track.shader = shader
+    track.strokeWidth = 2 * dp
+    track.alpha = (255 * sin(PI * t).toFloat().coerceIn(0f, 1f)).roundToInt()
+    canvas.save()
+    canvas.translate(x, y)
+    canvas.rotate(-90f + 370f * Spring.getInterpolation(t))
+    canvas.drawCircle(0f, 0f, radius + 5 * dp, track)
+    canvas.restore()
+    postInvalidateOnAnimation()
+  }
+
   fun set(style: Style, presence: Presence, diameter: Float) {
     radius = style.dp(diameter) / 2f
     if (colors != style.colors) {
       colors = style.colors
+      sweep = null
       moon = MoonPainter(style.colors.moon, style.dp(1f))
       orb = OrbPainter(style.colors.moon, style.dp(1f))
     }
@@ -407,6 +448,7 @@ class FigureView(context: Context) : View(context) {
     } else {
       moon?.draw(canvas, x, y, radius, motion.angle, presence.progress, motion.bright, 1f, tone, motion.pulse, alive = true)
     }
+    orbit(canvas, x, y)
     when {
       motion.still -> Unit
       // At rest the light moves less than a pixel in a tenth of a second.

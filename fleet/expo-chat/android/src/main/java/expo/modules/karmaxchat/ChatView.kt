@@ -98,6 +98,9 @@ class ChatView(
     var gap = 0
     var began = false
     var greeted = false
+
+    /** There is text that has not been drawn yet. */
+    val busy get() = began && reveal.position < rows.sumOf { it.size }
   }
 
   private var order: List<String> = emptyList()
@@ -108,6 +111,7 @@ class ChatView(
   private var opened = false
   private var eager = 0L
   private val arriving = HashSet<String>()
+  private val folding = HashSet<String>()
 
   init {
     clipChildren = false
@@ -193,11 +197,13 @@ class ChatView(
       it.visibility = GONE
       addView(it)
     }
+    greeting = false
     below?.let(::removeView)
     below = BelowButton(stage) { scrollToEnd(true) }.also { addView(it) }
     before?.let(::removeView)
     addView(composer)
     fadeKey = 0
+    composer?.writing = writing
     show()
   }
 
@@ -205,7 +211,9 @@ class ChatView(
     val flat = flat
     val ids = ArrayList<String>(next.size)
     val seen = HashSet<String>(next.size)
-    for (row in next) {
+    // What stands above something known is history that was loaded, not news.
+    val news = next.indexOfLast { it.getOrNull(0).let { id -> id in entries || id in local } }
+    for ((at, row) in next.withIndex()) {
       val id = row.getOrNull(0) ?: continue
       val json = row.getOrNull(1) ?: continue
       if (!seen.add(id)) continue
@@ -216,8 +224,12 @@ class ChatView(
       }
       val item = runCatching { Reader.item(json) }.getOrNull() ?: continue
       ids.add(id)
-      if (opened && old == null && id !in local) arriving.add(id)
-      if (item is Item.Reply) follow(item, old)
+      val new = opened && old == null && id !in local && at > news
+      if (new) arriving.add(id)
+      if (item is Item.Reply) follow(item, new)
+      if (item is Item.Work && item.seconds != null && (old?.item as? Item.Work)?.seconds == null && old != null) {
+        folding.add(id)
+      }
       if (item is Item.Mine) {
         if (item.state == Item.Mine.State.SENDING) lateSoon(id) else late.remove(id)
         if (item.state == Item.Mine.State.FAILED) eager = 0L
@@ -240,14 +252,16 @@ class ChatView(
   }
 
   /** What a row says about an answer: all of it when it is done, else only the first time. */
-  private fun follow(item: Item.Reply, old: Entry?) {
+  private fun follow(item: Item.Reply, new: Boolean) {
     val stream = streams[item.id]
     if (stream == null) {
-      if (item.done && (old == null || !opened)) return
+      if (item.done && !new) return
       streams[item.id] = Stream(item.blocks, item.done).also {
         // What was there when the chat was opened was read long ago.
         it.rows = flat?.answer(item.id, item.blocks, !item.done) ?: emptyList()
-        if (!opened) it.reveal.all(it.rows)
+        if (!new) it.reveal.all(it.rows)
+        // Whole at once, but somebody is looking: it is written all the same.
+        it.began = item.done
         it.cut = it.reveal.cut(it.rows)
       }
       return
@@ -275,6 +289,11 @@ class ChatView(
     wake()
   }
 
+  private var greeting = false
+
+  /** Where the large figure of the empty chat stood, for the moment in which the small one appears. */
+  private var landing: FloatArray? = null
+
   /** The rows of the list, from what is known now. */
   private fun show() {
     val stage = stage ?: return
@@ -282,12 +301,16 @@ class ChatView(
     val flat = flat ?: return
     val all = ArrayList<Row>(adapter.itemCount + 8)
     var last: Item? = null
+    var held = false
     for (id in order) {
       val entry = entries[id] ?: continue
+      // What follows an answer waits until the answer has been written.
+      if (held && entry.item !is Item.Mine) continue
       val gap = flat.gap(last, entry.item)
       last = entry.item
       val stream = streams[id]
       if (stream != null) {
+        if (stream.busy) held = true
         if (stream.gap != gap) {
           stream.gap = gap
           stream.rows = stream.rows.spaced(gap)
@@ -315,8 +338,18 @@ class ChatView(
     adapter.submit(all, list)
     val nothing = all.isEmpty() && setup?.greeting != null
     empty?.let {
-      if (nothing != (it.visibility == VISIBLE)) {
-        it.visibility = if (nothing) VISIBLE else GONE
+      if (nothing != greeting) {
+        greeting = nothing
+        if (nothing) {
+          it.appear()
+        } else {
+          if (motionAllowed() && it.width > 0) {
+            val from = it.figureAt()
+            landing = from
+            main.post { landing = null }
+          }
+          it.leave()
+        }
         requestLayout()
       }
     }
@@ -328,21 +361,50 @@ class ChatView(
 
   /** Every time a view gets its row. */
   private fun bound(view: View, row: Row) {
-    if (view is FigureRowView) view.set(now())
+    if (view is FigureRowView) {
+      view.set(now())
+      landing?.let { view.from(it[0], it[1], it[2]) }
+      landing = null
+    }
     if (view is MineRowView) view.hidden = flight?.id == row.key
-    if (arriving.contains(row.item) && row !is Row.Mine) {
-      if (row !is Row.Text || !row.live) {
-        view.alpha = 0f
-        view.translationY = stage!!.style.dp(10f)
-        view.animate().alpha(1f).translationY(0f).setDuration(320).setInterpolator(EASE).start()
+    val style = stage!!.style
+    val fold = row is Row.Work && folding.remove(row.item)
+    if (fold) {
+      arriving.remove(row.item)
+      enter(view, style.dp(40f), style.dp(12f), 1f, 420)
+    } else if (row.item in arriving && row !is Row.Mine) {
+      // Text that is being written comes word by word and not as a block.
+      if (streams[row.item]?.began != true) {
+        if (view is CardRowView && row !is Row.Notice) {
+          enter(view, 0f, style.dp(28f), 0.97f, 420)
+          if (motionAllowed()) main.post { view.enter() }
+        } else {
+          enter(view, 0f, style.dp(10f), 1f, 340)
+        }
       }
       main.post { arriving.remove(row.item) }
-    } else if (view.alpha != 1f && view.tag != row.key) {
+    } else if (view.tag != row.key) {
       view.animate().cancel()
       view.alpha = 1f
+      view.translationX = 0f
       view.translationY = 0f
+      view.scaleX = 1f
+      view.scaleY = 1f
     }
     view.tag = row.key
+  }
+
+  private fun enter(view: View, x: Float, y: Float, scale: Float, time: Long) {
+    val moves = motionAllowed()
+    view.alpha = 0f
+    if (moves) {
+      view.translationX = x
+      view.translationY = y
+      view.scaleX = scale
+      view.scaleY = scale
+    }
+    view.animate().alpha(1f).translationX(0f).translationY(0f).scaleX(1f).scaleY(1f)
+      .setDuration(time).setInterpolator(if (moves) Spring else EASE).start()
   }
 
   // ---------------------------------------------------------------- the figure
@@ -350,6 +412,8 @@ class ChatView(
   /** The figure begins to think at once, before a server has said anything. */
   private fun now(): Presence {
     val presence = setup?.presence ?: Presence(Presence.State.IDLE, false, 0f, null)
+    val quiet = presence.state == Presence.State.IDLE || presence.state == Presence.State.THINKING
+    if (writing && quiet) return presence.copy(state = Presence.State.WRITING, label = null)
     if (eager == 0L || presence.state != Presence.State.IDLE) return presence
     return presence.copy(state = Presence.State.THINKING, label = null)
   }
@@ -426,6 +490,7 @@ class ChatView(
         more = true
       } else if (stream.done) {
         stream.began = false
+        changed = true
         announce(id)
       }
     }
@@ -433,7 +498,18 @@ class ChatView(
       show()
       showBelow()
     }
+    writing(more)
     return more
+  }
+
+  private var writing = false
+
+  /** Until the last word is drawn the figure writes and the button is Stop. */
+  private fun writing(now: Boolean) {
+    if (writing == now) return
+    writing = now
+    composer?.writing = now
+    presence()
   }
 
   @Suppress("DEPRECATION")
@@ -467,7 +543,11 @@ class ChatView(
       return false
     }
     // After the end like something on a soft spring: a new line lifts the page, it does not kick it.
-    val step = ceil(far * (1 - exp(-dt * 13f))).toInt().coerceAtLeast(1)
+    val step = maxOf(
+      ceil(far * (1 - exp(-dt * 14f))).toInt(),
+      // Growing text never runs away from the eye; something large may take its time.
+      if (writing) far - (stage?.style?.px(28f) ?: 0) else 0
+    ).coerceAtLeast(1)
     list.scrollBy(0, step)
     return step < far
   }
@@ -796,13 +876,13 @@ class ChatView(
       if (view is MineRowView && view.tag == flight.id) row = view
     }
     val text = row?.text
-    if (t >= 1f || row == null || text == null) {
+    if (t >= OVER || row == null || text == null) {
       if (t < 0.2f) return postInvalidateOnAnimation()
       row?.hidden = false
       this.flight = null
       return
     }
-    val up = RISE.getInterpolation(t)
+    val up = Spring.getInterpolation(t)
     val across = up
     val b = row.bubble
     val bx = b.left + row.left
@@ -819,6 +899,7 @@ class ChatView(
     shade.color = style.colors.raised
     if (t < 0.34f) canvas.drawRoundRect(box, r, r, shade)
     stage.mine.draw(canvas, box, r, (t * 3f).coerceAtMost(1f))
+    glint(canvas, style, r, (t * FLIGHT - 230f) / 480f)
     val x = lerp(flight.textX, bx + row.padX, across)
     val y = lerp(flight.textY, by + row.padY, up)
     canvas.save()
@@ -836,7 +917,31 @@ class ChatView(
     postInvalidateOnAnimation()
   }
 
-  override fun stop() = out.stop()
+  /** The rest of the text at once; the host is asked only while it has something to stop. */
+  override fun stop() {
+    for ((id, stream) in streams) {
+      if (id !in entries || !stream.busy) continue
+      stream.reveal.all(stream.rows)
+      stream.cut = stream.rows
+    }
+    show()
+    wake()
+    if (setup?.composer?.canStop == true) out.stop()
+  }
+  private val light = Paint(Paint.ANTI_ALIAS_FLAG)
+
+  /** A light goes over the bubble once when it has been sent. */
+  private fun glint(canvas: Canvas, style: Style, radius: Float, t: Float) {
+    if (t <= 0f || t >= 1f) return
+    val strong = if (t < 0.35f) t / 0.35f else (1 - t) / 0.65f
+    light.shader = android.graphics.RadialGradient(
+      box.left + box.width() * 0.15f, box.top, max(box.width(), box.height()) * 0.9f,
+      style.colors.aurora.last().faded(0.55f), style.colors.aurora.last().faded(0f), Shader.TileMode.CLAMP
+    )
+    light.alpha = (255 * strong * strong * (3 - 2 * strong)).roundToInt()
+    canvas.drawRoundRect(box, radius, radius, light)
+  }
+
   override fun attach() = out.attach()
   override fun choose(id: String, value: String) = out.choice(id, value)
   override fun draft(text: String) = out.draft(text)
@@ -927,9 +1032,11 @@ class ChatView(
 
   companion object {
     private const val FLIGHT = 420f
+
+    /** In flights: until the light has gone over it too. */
+    private const val OVER = 1.7f
     private const val PATIENCE = 10_000L
     val EASE = PathInterpolator(0.22f, 1f, 0.36f, 1f)
-    private val RISE = PathInterpolator(0.2f, 0.9f, 0.25f, 1f)
     private val layouts = Executors.newSingleThreadExecutor { Thread(it, "karmax-chat-text") }
   }
 }
