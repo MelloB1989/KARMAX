@@ -170,13 +170,44 @@ stands in the broken text loses its rights at once. fleetd's log says so when it
 over, the operator is notified, and an admin's `whoami` and `access explain` warn with the time left. A file that is gone, empty or
 unreadable gives nobody anything, and so does a broken one when fleetd starts.
 
+## Profiles: chats that belong to no agent, and commands with lent access
+
+```yaml
+profiles:
+  helpdesk:
+    agents: ["*"]          # names or patterns; a pattern takes only sandboxes, unless trusted: true
+    idle: 2h               # then the chat sleeps: its files, processes and user's folder go from the agents
+    keep: 90d              # then it is ended; 90d is the default
+    lend: [gh-read]        # secrets of `fleetctl secret` that the commands below may be given
+    commands:
+      github:              # the model's tool mcp__fleet__github
+        about: Reads issues and pull requests of acme/web
+        run: [gh, api, --method, GET]          # no shell; the program by its name, from root's folders
+        secret: {GH_TOKEN: gh-read}            # variable: secret
+        args: "repos/acme/web/(issues|pulls)(/[0-9]+)?"   # all the model's arguments, joined by a space, as a whole
+```
+
+**Pool.** With a pattern in `agents`, or with `keep`, each answer comes from the agent that already has the chat, else from the one with
+the most room: fewest chats, no busy slot, then quota, as `fleetctl pick` counts it. One that is held back or down is passed over. When an
+account runs out in the middle, the same message goes to another agent and the person sees no error. After each answer fleetd takes Claude
+Code's own session file (at most 32 MB, `chat-sessions/` in its state folder, 0600) and gives it to the agent of the next one. Without that
+file the chat goes on from the text of what was said. It goes when the chat ends. A profile with neither key is as before: `idle` ends its chats.
+
+**Commands.** The model only asks. fleetd checks the arguments and runs the program in the container as a third user, which the chat's user
+cannot look into, for at most 60 seconds and 64 KB of output. An argument has no space, is no option and has no `..`. The secret is opened
+when a turn first needs it, is in that program's environment alone, and is forgotten with the turn; each opening is in `fleetctl secret`'s
+audit as `chat:<profile>`. What the program prints is cleaned of it, also as base64, hex or in an address, and an answer or session with it in is kept back.
+Whoever chats can have the model send anything `args` lets through: name hosts and paths, never `.*`. Lend a token that can only read.
+
+`fleetd -check` checks all of this but whether the secret exists; `fleetctl access explain <login>` says it in words.
+
 ## Profiles: what a chat's agent can reach
 
 Each answer is one run of Claude Code in the agent's container, beside its own work and taking none of its slots.
 
 | What | How it is closed |
 |---|---|
-| The operator's tools, memory, secrets, other agents, `tell` | The run has no fleet token and no key: its environment is made anew with a path, a home and the locale. No MCP server, plugin, skill or settings file is loaded |
+| The operator's tools, memory, secrets, other agents, `tell` | The run has no fleet token and no key: its environment is made anew with a path, a home and the locale. No plugin, skill or settings file is loaded, and no MCP server but the one that passes on requests for the profile's `commands` |
 | GitHub | It has no token, and a checkout has no `.git` |
 | Other tasks, their worktrees, other chats | It runs as an OS user of the chat's own, without capabilities and with no way to gain any. `/work` is closed to it. It can read what else everybody in the container can, which is why the next row matters |
 | What the agent's user could plant | Root's scripts, the hook and the run look programs up in root's folders alone. `claude` is a copy that root makes, of a file and folders that are root's own and, where the image wrote its sha256 down, of that very file; else no chat starts, and fleetd's log says why. With `Bash` in `tools`, `node`, `go` and the rest of `/usr/local/bin` are therefore not on the path |

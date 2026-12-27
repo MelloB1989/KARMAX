@@ -35,6 +35,7 @@ const (
 	ChatWorking  = "working"  // in a turn; a message waits for a pause in it
 	ChatIdle     = "idle"     // its turn is over
 	ChatAsking   = "asking"   // a dialog waits for a person at its terminal
+	ChatAsleep   = "asleep"   // of a profile that keeps: no agent has it, and a message wakes it
 	ChatEnded    = "ended"    // no Claude Code runs in it any more
 	// A chat with a fleet agent also has:
 	ChatQueued = "queued" // its message waits for a free slot (Place)
@@ -55,6 +56,12 @@ type ChatSession struct {
 	Model   string    `json:"model,omitempty"` // as asked for at its start
 	// Warning is why the first message of a new session was not delivered.
 	Warning string `json:"warning,omitempty"`
+
+	Kind     string    `json:"kind,omitempty"`     // Kind*
+	Project  string    `json:"project,omitempty"`  // a lead's
+	Last     *ChatLast `json:"last,omitempty"`     // the last thing said, by either side
+	Question bool      `json:"question,omitempty"` // it asks something
+	Can      []string  `json:"can,omitempty"`      // Can*: what the caller may do now
 }
 
 // ChatList is GET PathChat.

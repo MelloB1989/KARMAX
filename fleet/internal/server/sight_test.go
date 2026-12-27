@@ -553,6 +553,7 @@ var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1/chat/sessions":               {no, no, no}, // Tailscale and customize.yaml's groups decide: chat_test.go
 	"GET /v1/chat/sessions/{id}":          {no, no, no},
 	"GET /v1/chat/sessions/{id}/messages": {no, no, no},
+	"GET /v1/chat/sessions/{id}/stream":   {no, no, no},
 	"GET /v1/desk/dirs":                   {no, no, no},
 	"GET /v1/desk/file":                   {no, no, no},
 	"GET /v1/files":                       {no, no, no},
