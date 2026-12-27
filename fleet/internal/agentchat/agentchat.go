@@ -79,6 +79,13 @@ type Chat struct {
 	Used     []string  `json:"used,omitempty"` // the agents that may still have files of it
 	Ran      []int64   `json:"ran,omitempty"`  // when its answers of the last day were begun, in Unix seconds
 	UID      int       `json:"uid,omitempty"`  // its user in the containers, when its number's was taken
+
+	// Of a chat of a profile that Keeps (pool.go).
+	Keep   time.Duration `json:"keep,omitempty"`  // how long after its last word it is kept
+	On     string        `json:"on,omitempty"`    // the agent that has Session
+	Moves  int           `json:"moves,omitempty"` // tries that an account's limit ended: they do not count
+	Fresh  bool          `json:"fresh,omitempty"` // Session gave no answer: the next try goes on from what was said
+	Asleep time.Time     `json:"asleep,omitzero"` // when it went to sleep
 }
 
 type running struct {
@@ -86,6 +93,7 @@ type running struct {
 	Agent   string    `json:"agent"`
 	Session string    `json:"session"`
 	Prev    string    `json:"prev,omitempty"`
+	Bring   bool      `json:"bring,omitempty"` // Prev must be put there first
 	Upto    int64     `json:"upto"`
 	Live    bool      `json:"live,omitempty"` // it is known to run
 	Seen    time.Time `json:"seen"`           // its host last answered
@@ -113,6 +121,12 @@ type Manager struct {
 	// Free is why an agent takes no turn now, "" when it does; held is for its account's quota.
 	Free func(agent string) (why string, held bool)
 	Host func(agent string) Host
+	// Pool are the agents that a profile which Keeps runs on, when ranked the one with the most room first.
+	Pool func(p custom.Profile, ranked bool) []string
+	// Sessions is the folder of the kept sessions, "" to keep none.
+	Sessions string
+	// Lend opens a secret for a command of a chat's turn, and writes down that it did.
+	Lend func(c Chat, secret string) ([]byte, error)
 	// Archive writes the files of a repo's default branch, as last fetched, as a tar, and says of when its commit is.
 	Archive func(ctx context.Context, repo string, w io.Writer) (time.Time, error)
 	Log     func(format string, args ...any)
@@ -126,6 +140,9 @@ type Manager struct {
 	changed chan struct{}
 	woken   chan struct{} // something is due before the next look
 	wg      sync.WaitGroup
+	lent    map[string]lent // chat → what its turn was given
+	serving map[string]bool // chat and turn → its commands are answered
+	calls   sync.WaitGroup
 }
 
 // Load reads the chats from the ledger.
@@ -137,7 +154,7 @@ func (m *Manager) Load() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.chats, m.busy, m.limited, m.served = map[string]*Chat{}, map[string]bool{}, map[string]time.Time{}, map[string]time.Time{}
-	m.cleanAt = map[string]time.Time{}
+	m.cleanAt, m.lent, m.serving = map[string]time.Time{}, map[string]lent{}, map[string]bool{}
 	m.changed, m.woken = make(chan struct{}), make(chan struct{}, 1)
 	for _, r := range rows {
 		c := &Chat{}
@@ -147,6 +164,7 @@ func (m *Manager) Load() error {
 		c.N = r.N
 		m.chats[c.ID] = c
 	}
+	m.sweepSessions()
 	return nil
 }
 
@@ -159,6 +177,7 @@ func (m *Manager) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			m.wg.Wait()
+			m.calls.Wait()
 			return
 		case <-t.C:
 		case <-m.woken:
@@ -184,6 +203,9 @@ func (m *Manager) file(c Chat, add *ledger.ChatMessage, ask *ledger.ChatAsk) err
 		m.Log("chat %s: ledger: %v", c.ID, err)
 		return err
 	}
+	if !c.Ended.IsZero() {
+		m.dropSessions(c.ID, "")
+	}
 	m.now(&c)
 	return nil
 }
@@ -191,6 +213,7 @@ func (m *Manager) file(c Chat, add *ledger.ChatMessage, ask *ledger.ChatAsk) err
 // now has a chat be what it is from here on. m.mu is held.
 func (m *Manager) now(c *Chat) {
 	m.chats[c.ID] = c
+	m.takeBack(c)
 	close(m.changed)
 	m.changed = make(chan struct{})
 }
@@ -247,7 +270,7 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(o
 		if !strings.EqualFold(x.Owner, c.Owner) {
 			continue
 		}
-		if x.Ended.IsZero() {
+		if x.Ended.IsZero() && !x.Sleeps() {
 			open = append(open, *x)
 		}
 		if now.Sub(x.Created) < 24*time.Hour {
@@ -440,6 +463,8 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 			why, _ = m.free(c.Turn.Agent, time.Now())
 		}
 		return status, 0, why
+	case c.Sleeps():
+		return fleetapi.ChatAsleep, 0, ""
 	case !c.waits():
 		return fleetapi.ChatIdle, 0, ""
 	}
@@ -483,8 +508,8 @@ func (c Chat) again() string {
 
 // pausedFor says why no agent of a profile takes turns: "" when one does, if only once a slot is free.
 func (m *Manager) pausedFor(p custom.Profile, now time.Time) string {
-	why := ""
-	for _, a := range p.Agents {
+	why := "no agent of the fleet fits its profile"
+	for _, a := range m.agents(p, false) {
 		w, _ := m.free(a, now)
 		if w == "" {
 			return ""
@@ -573,6 +598,8 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			}
 		case c.Turn != nil:
 			do(c.ID, func() { m.follow(ctx, x, now) })
+		case c.keeps(conf.Profiles[c.Profile], has(conf, c.Profile)) > 0:
+			m.rest(ctx, x, conf.Profiles[c.Profile].IdleOf(), c.keeps(conf.Profiles[c.Profile], has(conf, c.Profile)), now, do)
 		case !c.waits():
 			if idle := conf.Profiles[c.Profile].IdleOf(); now.Sub(c.Last) >= idle {
 				m.save(over(x, now))
@@ -583,15 +610,19 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 	}
 	for _, c := range m.queue(now) {
 		p, ok := conf.Profiles[c.Profile]
-		if !ok || !m.May(*c) || c.Tries == 0 && m.spent(*c, now) != nil {
+		if !ok || !m.May(*c) || !c.begun() && m.spent(*c, now) != nil {
 			continue
 		}
-		agent := ""
-		for _, a := range p.Agents { // the one that has the chat, else the one with the fewest turns
+		agent, last := "", ""
+		for _, a := range m.agents(p, true) { // the one that has the chat, else the one with the fewest turns
 			if why, _ := m.free(a, now); why != "" || runs[a] >= p.SlotsOf() {
 				continue
 			}
 			if runs[a] == p.SlotsOf()-1 && whose[key(a, c)] > 0 { // the last free one is for somebody else
+				continue
+			}
+			if a == c.Agent && c.astray(p) {
+				last = a
 				continue
 			}
 			if a == c.Agent {
@@ -602,17 +633,19 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 				agent = a
 			}
 		}
-		if agent == "" {
+		if agent = cmp.Or(agent, last); agent == "" {
 			continue
 		}
 		x := *c
-		if x.Tries++; x.Tries == 1 {
+		x.Keep, x.Asleep = 0, time.Time{}
+		if p.Keeps() {
+			x.Keep = p.KeepOf()
+		}
+		if x.Tries++; x.Tries+x.Moves == 1 {
 			x.First, x.Ran = now.UTC(), append(lately(x.Ran, now), now.Unix())
 		}
-		x.Turn = &running{ID: fmt.Sprintf("%d-%d", x.Said, x.Tries), Agent: agent, Session: newSession(), Upto: x.Said, Seen: now.UTC()}
-		if agent == c.Agent && x.Tries == 1 {
-			x.Turn.Prev = c.Session
-		}
+		x.Turn = &running{ID: fmt.Sprintf("%d-%d", x.Said, x.Tries+x.Moves), Agent: agent, Session: newSession(), Upto: x.Said, Seen: now.UTC()}
+		x.Turn.Prev, x.Turn.Bring = m.prev(x, agent)
 		if !slices.Contains(x.Used, agent) {
 			x.Used = append(slices.Clone(x.Used), agent)
 		}
@@ -655,17 +688,22 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 	if h == nil {
 		return
 	}
-	t := Turn{Chat: c.ID, UID: c.uid(), ID: c.Turn.ID, Session: c.Turn.Session, Prev: c.Turn.Prev, Model: p.Model, Tools: p.ToolsOf()}
+	t := Turn{Chat: c.ID, UID: c.uid(), ID: c.Turn.ID, Session: c.Turn.Session, Prev: c.Turn.Prev, Model: p.Model, Tools: namesOf(p)}
 	brief, err := custom.ReadBrief(m.Dir, p.Brief)
 	t.Files = filesSum(brief, p)
 	if err == nil {
 		err = m.prompt(&t, c)
 	}
+	if err == nil && c.Turn.Bring {
+		err = m.bring(ctx, h, &t, c)
+	}
 	if err == nil {
 		err = h.Start(ctx, t)
 	}
 	if errors.Is(err, ErrUnready) { // a new chat, one that moved, or a container made anew
-		t.Prev = ""
+		if !m.stored(c.ID, t.Prev) {
+			t.Prev = ""
+		}
 		if err = m.prompt(&t, c); err == nil {
 			err = m.prepare(ctx, h, t, p, brief)
 			if taken := (ErrTaken{}); errors.As(err, &taken) {
@@ -673,6 +711,9 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 				t.UID = max(taken.Highest, firstUID) + 1
 				m.turnNow(c, func(x *Chat) []ledger.ChatMessage { x.UID = t.UID; return nil })
 				err = m.prepare(ctx, h, t, p, brief)
+			}
+			if err == nil {
+				err = m.bring(ctx, h, &t, c)
 			}
 			if err == nil {
 				err = h.Start(ctx, t)
@@ -739,7 +780,11 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 
 // filesSum tells apart what a profile lays out in a chat's folder.
 func filesSum(brief string, p custom.Profile) string {
-	b, _ := json.Marshal([]any{brief, rules, guard, p.Repos, custom.DefaultExclude, p.Exclude})
+	all := []any{brief, rules, guard, p.Repos, custom.DefaultExclude, p.Exclude}
+	if len(p.Commands) > 0 {
+		all = append(all, p.Commands, mcp)
+	}
+	b, _ := json.Marshal(all)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -759,7 +804,15 @@ func (m *Manager) prepare(ctx context.Context, h Host, t Turn, p custom.Profile,
 		}
 		brief += fmt.Sprintf("\n\nThe folder %s has the repository %s as it was at its commit of %s.", r, r, at.UTC().Format("2006-01-02 15:04 UTC"))
 	}
-	if err := oneFile(f, "brief.md", brief+rules); err != nil {
+	brief += rules
+	if len(p.Commands) > 0 {
+		list, about := commandFiles(p)
+		brief += about
+		if err := errors.Join(oneFile(f, "mcp.sh", mcp), oneFile(f, "commands.json", list)); err != nil {
+			return err
+		}
+	}
+	if err := oneFile(f, "brief.md", brief); err != nil {
 		return err
 	}
 	if err := oneFile(f, "guard.sh", guard); err != nil {
@@ -779,6 +832,7 @@ const rules = "\n\nYou talk with a person over a chat. Your last message of a tu
 
 func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 	h := m.Host(c.Turn.Agent)
+	m.serveCalls(ctx, c)
 	var s Seen
 	err := errors.New("the agent is not in the fleet any more")
 	for h != nil { // a look waits a while for the turn's end: the next follows at once
@@ -804,16 +858,31 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 			return // asked again
 		}
 		m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
-			x.Agent, x.Session, x.Turn, x.Tries, x.After = "", "", nil, 0, time.Time{}
+			x.Agent, x.Turn, x.Tries, x.Moves, x.After = "", nil, 0, 0, time.Time{}
+			if x.On == c.Turn.Agent {
+				x.On = ""
+			}
+			if x.Keep == 0 {
+				x.Session = ""
+			}
 			return nil
 		})
 		return
+	}
+	if err == nil && s.State == "done" && m.keysOf(c.ID).in(s.Text+"\n"+s.Err) {
+		s = Seen{State: "done", Leak: true, Err: "the answer had a lent secret in it: it was kept back"}
 	}
 	switch {
 	case err != nil:
 		if now.Sub(c.Turn.Seen) >= lostAfter || h == nil {
 			m.Log("chat %s: %s is out of reach, another turn takes over: %v", c.ID, c.Turn.Agent, err)
-			m.turnNow(c, func(x *Chat) []ledger.ChatMessage { x.Agent, x.Session, x.Turn = "", "", nil; return nil })
+			m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
+				x.Agent, x.Turn = "", nil
+				if x.Keep == 0 {
+					x.Session = ""
+				}
+				return nil
+			})
 		}
 	case s.State == "none":
 		if now.Sub(c.Turn.Seen) >= lostAfter { // it cannot be started there
@@ -826,8 +895,13 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 			m.turnNow(c, func(x *Chat) []ledger.ChatMessage { x.Turn.Live, x.Turn.Seen = true, now.UTC(); return nil })
 		}
 	case s.State == "done" && s.Err == "":
+		if c.Keep > 0 { // before the answer is filed: what comes next may be on another agent
+			m.keepSession(ctx, c, c.Turn.Agent, c.Turn.Session)
+			defer func() { m.dropOld(c.ID) }()
+		}
 		m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
 			x.Agent, x.Session, x.Answered = x.Turn.Agent, x.Turn.Session, x.Turn.Upto
+			x.On, x.Moves, x.Fresh = x.Agent, 0, false
 			x.Turn, x.Tries, x.Last, x.Since, x.After = nil, 0, now.UTC(), now.UTC(), time.Time{}
 			return []ledger.ChatMessage{{Role: fleetapi.TurnAssistant, Text: s.Text, At: now}}
 		})
@@ -844,6 +918,13 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 					x.Tries = tries
 				}
 				x.After = now.UTC().Add(time.Duration(x.Tries) * busyWait)
+			}
+			switch {
+			case x.Keep == 0 || s.Busy:
+			case s.Limit: // another account's turn, and nothing the person is told of
+				x.Tries, x.Moves = x.Tries-1, x.Moves+1
+			default:
+				x.Fresh = true
 			}
 			if s.Leak { // not again, and not from that session
 				x.Tries = tries
@@ -867,6 +948,7 @@ func (m *Manager) failed(x *Chat, now time.Time) []ledger.ChatMessage {
 		return nil
 	}
 	x.Answered, x.Tries, x.Session, x.Last, x.Since, x.After = upto, 0, "", now.UTC(), now.UTC(), time.Time{}
+	x.On, x.Moves, x.Fresh = "", 0, false
 	return []ledger.ChatMessage{{Role: fleetapi.TurnAssistant, Text: "(The agent could not answer this. Try again, or ask in other words.)", At: now}}
 }
 
@@ -889,5 +971,11 @@ func (m *Manager) clean(ctx context.Context, c Chat) {
 	defer m.mu.Unlock()
 	x := *m.chats[c.ID]
 	x.Used = left
+	if !slices.Contains(left, x.On) {
+		x.On = ""
+	}
+	if !slices.Contains(left, x.Agent) {
+		x.Agent = ""
+	}
 	m.save(x)
 }

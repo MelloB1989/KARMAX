@@ -195,7 +195,7 @@ func (a agentChats) profiles(c *Caller, m *agentchat.Manager, rights []profileRi
 	conf := m.Config()
 	open := map[string]int{}
 	for _, x := range m.All() {
-		if x.Ended.IsZero() && strings.EqualFold(x.Owner, c.Login) {
+		if x.Ended.IsZero() && !x.Sleeps() && strings.EqualFold(x.Owner, c.Login) {
 			open[x.Profile]++
 		}
 	}
