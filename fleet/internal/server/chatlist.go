@@ -135,7 +135,7 @@ func (a agentChats) sessions(ctx context.Context, d ChatDesk, c chatRights, ss .
 		v.Last, v.Question, v.Can = x.last, question[i], c.can(s)
 		if x.settings != nil {
 			set := *x.settings // the cached one is everybody's
-			set.May = c.maySet(s)
+			set.May = c.maySet(d, s)
 			v.Settings = &set
 		}
 		out = append(out, v)

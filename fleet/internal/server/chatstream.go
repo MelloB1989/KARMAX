@@ -518,7 +518,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 		}
 		q.look(r.Context(), d, s)
 		set.look(r.Context(), d, s, got != nil && len(got.b) > 0 || e.status.Status != now.Status)
-		if e.is(now) != nil || q.tell(e, now.Status == fleetapi.ChatEnded) != nil || set.tell(e, still.maySet(s)) != nil || e.flush() != nil {
+		if e.is(now) != nil || q.tell(e, now.Status == fleetapi.ChatEnded) != nil || set.tell(e, still.maySet(d, s)) != nil || e.flush() != nil {
 			return streamed{}, nil
 		}
 		if reading == nil && s.Claude != "" {
