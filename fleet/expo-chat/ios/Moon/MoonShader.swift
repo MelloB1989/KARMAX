@@ -9,14 +9,15 @@ struct MoonFrame {
   var light: SIMD4<Float>
   var limb: SIMD4<Float>
   var relief: SIMD4<Float>
-  /// The last value is how strong the halo may get.
   var halo: SIMD4<Float>
-  /// The colour of the rim; the last value is how much of it there is.
-  var rim: SIMD4<Float>
-  /// phase, time, glow, detail
+  /// The colour of the tone; the last value is how much of it there is.
+  var tone: SIMD4<Float>
+  /// phase, side of the light (1 right, -1 left), brightness, relief (0 or 1)
   var state: SIMD4<Float>
-  /// figure (0 moon, 1 orb), half the side in radii, one pixel in radii, sweep
+  /// figure (0 moon, 1 orb), half the side in radii, one pixel in radii, time
   var shape: SIMD4<Float>
+  /// The ring: its radius, its opacity.
+  var ring: SIMD4<Float>
 }
 
 /// The pipeline all moons share. The shader is compiled from its text when it is
@@ -58,14 +59,14 @@ enum MoonShader {
   #include <metal_stdlib>
   using namespace metal;
 
-  struct Frame { float4 night, shine, light, limb, relief, halo, rim, state, shape; };
+  struct Frame { float4 night, shine, light, limb, relief, halo, tone, state, shape, ring; };
   struct Corner { float4 position [[position]]; float2 at; };
 
   vertex Corner moon_corner(uint i [[vertex_id]], constant Frame &f [[buffer(0)]]) {
     float2 p = float2(i == 1 ? 3.0 : -1.0, i == 2 ? 3.0 : -1.0);
     Corner c;
     c.position = float4(p, 0, 1);
-    c.at = p * f.shape.y;
+    c.at = float2(p.x, -p.y) * f.shape.y;
     return c;
   }
 
@@ -85,63 +86,58 @@ enum MoonShader {
     return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
   }
 
-  static float ground(float3 p) {
-    float3 w = p;
-    w.x += 0.55 * (noise(p * 2.6 + float3(9.2, 1.3, 4.7)) - 0.5);
-    w.y += 0.55 * (noise(p * 2.6 + float3(2.9, 7.1, 6.3)) - 0.5);
-    float seas = noise(w * 1.7 + float3(3.1, 1.7, 5.2)) * 0.60 + noise(w * 4.3 + float3(8.3, 2.8, 0.4)) * 0.40;
-    float grain = noise(p * 11) * 0.6 + noise(p * 23) * 0.4;
-    return clamp(0.82 * smoothstep(0.42, 0.68, seas) + 0.30 * (grain - 0.5), 0.0, 1.0);
+  static float spot(float2 q, float2 middle, float2 radii) {
+    float d = length((q - middle) / radii);
+    return d < 0.55 ? mix(0.09, 0.055, d / 0.55) : mix(0.055, 0.0, min((d - 0.55) / 0.45, 1.0));
+  }
+
+  static float glow_at(float r) {
+    if (r < 1.2) return mix(0.26, 0.10, max(r - 1.0, 0.0) / 0.2);
+    if (r < 1.6) return mix(0.10, 0.025, (r - 1.2) / 0.4);
+    return mix(0.025, 0.0, min((r - 1.6) / 0.4, 1.0));
   }
 
   fragment float4 moon_point(Corner in [[stage_in]], constant Frame &f [[buffer(0)]]) {
     float2 q = in.at;
-    float phase = f.state.x, time = f.state.y, glow = f.state.z, detail = f.state.w;
-    float edge = f.shape.z * 1.4;
+    float phase = f.state.x, bright = f.state.z, pixel = f.shape.z;
     float r = length(q);
+    float3 air = mix(f.halo.rgb, f.tone.rgb, f.tone.a);
 
-    // Light in the air around it: only what the lit side gives off.
-    float away = max(r - 1, 0.0);
-    float reach = max(f.shape.y - 1, 0.001);
-    float air = exp(-away * 5.5) * smoothstep(reach, reach * 0.35, away);
-    float side = 0.55 + 0.45 * clamp(q.x * sin((1 - phase) * M_PI_F) + phase, 0.0, 1.0);
-    float halo = air * side * (0.05 + 0.40 * glow) * (0.25 + 0.75 * phase);
-    float4 out = float4(f.halo.rgb, 1) * halo * f.halo.a;
+    float4 out = float4(air, 1) * glow_at(r / (0.92 + 0.12 * bright)) * bright;
+    float line = clamp(1.0 - abs(r - f.ring.x) / pixel, 0.0, 1.0) * f.ring.y;
+    out = mix(out, float4(air, 1), line);
 
-    // The rim says that it waits or that something broke; the light stays as it is.
-    float band = 1 - smoothstep(edge * 0.8 + 0.035, edge * 1.6 + 0.045, abs(r - 1.13));
-    out = mix(out, float4(f.rim.rgb, 1), band * f.rim.a);
-
-    float cover = 1 - smoothstep(1 - edge, 1 + edge * 0.2, r);
+    float cover = clamp((1 - r) / pixel + 0.5, 0.0, 1.0);
     if (cover <= 0) return out;
-    float z = sqrt(max(1 - r * r, 0.0));
-    float3 p = float3(q, z);
-    float4 ball;
+
+    float deep = min(length(q - float2(-0.3, -0.15)) / 1.35, 1.0);
+    float3 night = mix(f.shine.rgb, f.night.rgb, deep);
+    float rim = r < 0.8 ? 0.35 * max(r - 0.35, 0.0) / 0.45 : 0.35 + 0.65 * min((r - 0.8) / 0.2, 1.0);
+    float3 day = mix(f.light.rgb, f.limb.rgb, rim);
+    day = mix(day, f.tone.rgb, smoothstep(0.88, 1.0, r) * f.tone.a);
+
+    float3 ball;
     if (f.shape.x < 0.5) {
-      float turn = (1 - phase) * M_PI_F + f.shape.w;
-      float tilt = 0.349 + 0.05 * sin(time * 0.23);
-      float3 sun = float3(sin(turn) * cos(tilt), sin(turn) * sin(tilt), cos(turn));
-      float facing = dot(p, sun);
-      float soft = 0.10 + 0.10 * detail;
-      float lit = smoothstep(-soft * 0.35, soft * 1.9, facing) * (0.80 + 0.20 * max(facing, 0.0));
-      // The ground turns by a few degrees and back: it is a ball, not a disc.
-      float sway = 0.10 * sin(time * 0.31);
-      float3 g = float3(p.x * cos(sway) + p.z * sin(sway), p.y, p.z * cos(sway) - p.x * sin(sway));
-      float sea = ground(g) * detail;
-      float edgeward = pow(1 - z, 1.6);
-      float3 day = mix(mix(f.light.rgb, f.relief.rgb, sea), f.limb.rgb, edgeward * 0.8);
-      day = mix(day, f.light.rgb, 0.35 * glow);
-      float3 dim = mix(f.night.rgb, f.shine.rgb, clamp(0.25 + 0.75 * edgeward - 0.2 * sea + 0.5 * glow, 0.0, 1.0));
-      ball = float4(mix(dim, day, lit), 1);
+      float half_ = sqrt(max(1 - q.y * q.y, 0.0001));
+      float reached = (1 - clamp(q.x * f.state.y / half_, -1.0, 1.0)) / 2;
+      float shift = max(0.05 * min(1.0, min(phase, 1 - phase) * 20), pixel * 0.25 / half_);
+      float lit = 1 - smoothstep(phase - shift, phase + shift, reached);
+      lit = phase < 0.004 ? 0.0 : phase > 0.996 ? 1.0 : lit;
+      ball = mix(night, day, lit);
+      if (f.state.w > 0.5) {
+        ball = mix(ball, f.relief.rgb, spot(q, float2(-0.34, -0.30), float2(0.52, 0.44)));
+        ball = mix(ball, f.relief.rgb, spot(q, float2(0.28, -0.12), float2(0.42, 0.50)));
+        ball = mix(ball, f.relief.rgb, spot(q, float2(-0.10, 0.46), float2(0.50, 0.26)));
+      }
     } else {
-      float3 w = p * 1.3 + float3(0.10, 0.17, 0.07) * time;
-      float cloud = noise(w + 1.6 * noise(w * 1.4 + 4.0));
-      float veil = smoothstep(0.25, 0.75, cloud);
-      float limb = pow(1 - z, 2.2);
-      float body = mix(0.22 + 0.25 * phase, 0.95, veil * (0.55 + 0.45 * glow));
-      ball = float4(mix(f.night.rgb, f.light.rgb, clamp(body * (0.55 + 0.45 * z) + limb * 0.5, 0.0, 1.0)), 1);
+      float z = sqrt(max(1 - r * r, 0.0));
+      float3 w = float3(q, z) * 1.3 + float3(0.10, 0.17, 0.07) * f.shape.w;
+      float veil = smoothstep(0.25, 0.75, noise(w + 1.6 * noise(w * 1.4 + 4.0)));
+      ball = mix(mix(f.limb.rgb, night, 0.35), day, veil * (0.6 + 0.4 * bright));
     }
-    return mix(out, ball, cover);
+    // A trace of grain keeps the wide gradients from showing steps.
+    ball += (hash(float3(in.position.xy, 1.0)) - 0.5) / 255.0;
+    return mix(out, float4(ball, 1), cover);
   }
   """
 }

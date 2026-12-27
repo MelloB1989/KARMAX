@@ -10,11 +10,11 @@ enum MoonImage {
     let scale = UIScreen.main.scale
     let side = max(Int((diameter * scale).rounded()), 4)
     let step = (min(max(progress, 0), 1) * 50).rounded() / 50
-    var look = style.moon
-    look.detail = diameter < 20 ? 0.35 : diameter < 48 ? 0.7 : 1
-    let key = "\(side)|\(step)|\(look)" as NSString
+    // At rest a small one is two clean shapes.
+    let soft = diameter >= 28
+    let key = "\(side)|\(step)|\(soft)|\(style.moon)" as NSString
     if let image = cache.object(forKey: key) { return image }
-    let bytes = MoonMath.pixels(size: side, phase: step, look: look)
+    let bytes = MoonMath.pixels(size: side, phase: step, soft: soft, look: style.moon)
     guard let provider = CGDataProvider(data: Data(bytes) as CFData),
       let picture = CGImage(
         width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
@@ -46,19 +46,14 @@ struct Presence: Equatable {
   }
 }
 
-/// The one living thing in the chat.
-///
-/// - idle: the light drifts, slowly enough that one only notices later;
-/// - thinking: the light goes round the ball, so the shadow sweeps over it;
-/// - writing: each word that comes out makes it a little brighter;
-/// - done: one soft pulse;
-/// - asking: it stands still, with an amber rim; away: a new moon.
+/// The one living thing in the chat. What it does in which state is a table in
+/// README.md, "The figure"; the light only ever goes on, never back.
 ///
 /// With Reduce Motion it stands still and only its phase and light change.
 @MainActor
 final class MoonView: UIView {
   /// The view is larger than the ball by this much, for the light around it.
-  static let room: CGFloat = 1.9
+  static let room: CGFloat = 2
 
   private let metal = CAMetalLayer()
   private let still = UIImageView()
@@ -68,14 +63,16 @@ final class MoonView: UIView {
   private(set) var presence = Presence()
 
   private var last: CFTimeInterval = 0
-  private var time = Double.random(in: 0..<20)
-  private var phase = 1.0
-  private var glow = 0.0
-  private var target = 0.0
-  private var sweep = 0.0
-  private var sweeping = 0.0
-  private var pulse: Double?
-  private var rim = 0.0
+  private var time = 0.0
+  /// Since the present state began.
+  private var since = 0.0
+  private var angle = Double.pi
+  private var speed = 0.0
+  private var goal = Double.pi
+  private var glow = 0.42
+  private var flash = 0.0
+  private var tone = 0.0
+  private var ring: Double?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -110,7 +107,7 @@ final class MoonView: UIView {
     metal.frame = bounds
     let scale = window?.screen.scale ?? UIScreen.main.scale
     metal.contentsScale = scale
-    let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+    let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
     if size.width >= 1, metal.drawableSize != size { metal.drawableSize = size }
     CATransaction.commit()
     let inset = (bounds.width - diameter) / 2
@@ -124,36 +121,48 @@ final class MoonView: UIView {
     window == nil ? pause() : wake()
   }
 
+  private var home: Double {
+    presence.state == .away ? 0 : MoonMath.angle(presence.figure == .orb ? 1 : presence.progress)
+  }
+
+  private static let brightness: [Presence.State: Double] = [.idle: 0.42, .thinking: 0.6, .writing: 0.62, .asking: 0.5, .away: 0]
+
   func apply(_ new: Presence, style: Style) {
-    let old = presence
-    let first = self.style == nil
+    let old = presence, first = self.style == nil
     self.style = style
+    guard first || new.state != old.state || new.progress != old.progress || new.figure != old.figure else {
+      drawStill()
+      return wake()
+    }
     presence = new
-    if first { phase = goal }
-    if old.state == .writing || old.state == .thinking, new.state == .idle { beat() }
+    since = 0
+    if first { angle = home }
+    let turn = 2 * Double.pi
+    let to = new.state == .writing ? MoonMath.angle(0.72) : home
+    goal = to + turn * ((angle - to - 0.2) / turn).rounded(.up)
+    if new.state == .idle, old.state == .writing || old.state == .thinking {
+      flash = 1
+      ring = style.reduceMotion ? nil : 0
+    }
     drawStill()
     wake()
   }
 
   /// Words came out: a little more light.
-  func brighten(_ words: Int) {
-    target = min(target + 0.10 * Double(words), 1)
+  func brighten() {
+    if presence.state == .writing { flash = min(flash + 0.5, 1) }
     wake()
-  }
-
-  /// One soft pulse.
-  func beat() { pulse = 0; wake() }
-
-  private var goal: Double {
-    presence.state == .away ? 0 : presence.progress
   }
 
   private func drawStill() {
     guard !still.isHidden, let style, diameter > 2 else { return }
-    still.image = MoonImage.make(diameter: diameter, progress: goal, style: style)
+    still.image = MoonImage.make(diameter: diameter, progress: MoonMath.phase(home), style: style)
   }
 
   // MARK: Frames
+
+  /// Nothing is drawn while it cannot be seen.
+  var isAsleep = false { didSet { isAsleep ? pause() : wake() } }
 
   @objc func pause() {
     link?.invalidate()
@@ -161,7 +170,7 @@ final class MoonView: UIView {
   }
 
   @objc func wake() {
-    guard link == nil, window != nil, pipeline != nil, style != nil else { return }
+    guard link == nil, !isAsleep, window != nil, pipeline != nil, style != nil else { return }
     last = 0
     let link = CADisplayLink(target: Beat(self), selector: #selector(Beat.tick(_:)))
     link.add(to: .main, forMode: .common)
@@ -169,48 +178,42 @@ final class MoonView: UIView {
     setPace()
   }
 
-  /// Full speed while something happens, half of it for the slow drift.
+  /// Full speed while something happens, less for the slow drift.
   private func setPace() {
-    let busy = presence.state == .thinking || presence.state == .writing || pulse != nil || glow > 0.03
-    let rate: Float = busy ? 60 : 24
+    let busy = presence.state == .thinking || presence.state == .writing || ring != nil || flash > 0.03 || abs(speed) > 0.2
+    let rate: Float = busy ? 60 : 30
     guard link?.preferredFrameRateRange.preferred != rate else { return }
     link?.preferredFrameRateRange = CAFrameRateRange(minimum: busy ? 30 : 15, maximum: rate, preferred: rate)
   }
 
   fileprivate func tick(_ link: CADisplayLink) {
-    let dt = last == 0 ? 1.0 / 60 : min(link.timestamp - last, 0.1)
+    let dt = last == 0 ? 1.0 / 60 : min(link.timestamp - last, 0.05)
     last = link.timestamp
     let calm = style?.reduceMotion ?? false
-    if !calm { time += dt }
-
-    phase += (goal - phase) * (1 - exp(-dt * 3))
-    target *= exp(-dt * 2.2)
-    var wanted = target
-    rim += ((presence.state == .asking ? 1 : 0) - rim) * (1 - exp(-dt * 6))
-    if presence.state == .thinking { wanted = max(wanted, 0.22) }
-    if let p = pulse {
-      let next = p + dt / 1.1
-      pulse = next >= 1 ? nil : next
-      wanted = max(wanted, pow(sin(Double.pi * min(next, 1)), 2) * 0.95)
+    if calm {
+      angle = presence.state == .thinking ? .pi / 2 : presence.state == .writing ? MoonMath.angle(0.8) : home
+      speed = 0
+    } else {
+      time += dt
+      since += dt
+      if presence.state == .thinking {
+        speed += (2 * Double.pi / 3 - speed) * min(1, dt * 5)
+      } else {
+        let drift = presence.state == .idle && presence.figure == .moon ? 0.04 + 0.09 * sin(since / 5.2 * .pi) : 0
+        speed += ((goal + drift - angle) * 22 - speed * 9.4) * dt
+      }
+      angle += speed * dt
     }
-    glow += (wanted - glow) * (1 - exp(-dt * 9))
-
-    // The sweep gathers speed and, when the thinking ends, runs out to a whole
-    // turn: the shadow never jumps back.
-    let turning = presence.state == .thinking && !calm
-    let round = 2 * Double.pi
-    sweeping += ((turning ? 1 : 0) - sweeping) * (1 - exp(-dt * 2.5))
-    if turning {
-      sweep += dt * round / 3 * sweeping
-      if sweep > round { sweep -= round }
-    } else if sweep > 0 {
-      let left = round - sweep
-      sweep += max(dt * round / 3 * sweeping, left * (1 - exp(-dt * 3.2)))
-      if left < 0.004 { sweep = 0 }
-    }
+    flash *= exp(-dt * 3.2)
+    let base = MoonView.brightness[presence.state] ?? 0.42
+    let wanted = base + (1 - base) * (presence.state == .away ? 0 : flash)
+    glow += (wanted - glow) * min(1, dt * 9)
+    let toned: Double = presence.state == .asking ? 1 : 0
+    tone += (toned - tone) * min(1, dt * 7)
+    if let at = ring { ring = at + dt / 0.9 >= 1 ? nil : at + dt / 0.9 }
     setPace()
     render()
-    if calm, abs(goal - phase) < 0.002, glow < 0.004, abs(rim - (presence.state == .asking ? 1 : 0)) < 0.01, pulse == nil, target < 0.004, presence.state != .thinking { pause() }
+    if calm, abs(wanted - glow) < 0.004, flash < 0.004, abs(toned - tone) < 0.01, ring == nil { pause() }
   }
 
   private func render() {
@@ -227,12 +230,17 @@ final class MoonView: UIView {
     func four(_ t: MoonLook.Tint, _ last: Double = 1) -> SIMD4<Float> {
       SIMD4(Float(t.r), Float(t.g), Float(t.b), Float(last))
     }
+    let turn = 2 * Double.pi
+    let turned = angle - turn * (angle / turn).rounded(.down)
     let radius = Double(diameter / 2 * metal.contentsScale)
+    // Quick at first, then slower: 1 - (1 - t)^4.
+    let out = ring.map { 1 - pow(1 - $0, 4) } ?? 0
     var frame = MoonFrame(
       night: four(look.night), shine: four(look.shine), light: four(look.light), limb: four(look.limb),
-      relief: four(look.relief), halo: four(style.halo, style.isDark ? 1 : 0.7), rim: four(style.palette.waiting.tint, rim),
-      state: SIMD4(Float(phase), Float(time), Float(glow), diameter < 48 ? 0.75 : 1),
-      shape: SIMD4(presence.figure == .orb ? 1 : 0, Float(MoonView.room), Float(1 / max(radius, 1)), Float(sweep)))
+      relief: four(look.relief), halo: four(style.halo), tone: four(style.palette.waiting.tint, tone),
+      state: SIMD4(Float(MoonMath.phase(turned)), turned > .pi ? -1 : 1, Float(glow), diameter >= 56 ? 1 : 0),
+      shape: SIMD4(presence.figure == .orb ? 1 : 0, Float(MoonView.room), Float(1 / max(radius, 1)), Float(time)),
+      ring: SIMD4(Float(1 + 0.7 * out), Float(ring == nil ? 0 : 0.5 * (1 - out)), 0, 0))
     encoder.setRenderPipelineState(pipeline)
     encoder.setVertexBytes(&frame, length: MemoryLayout<MoonFrame>.stride, index: 0)
     encoder.setFragmentBytes(&frame, length: MemoryLayout<MoonFrame>.stride, index: 0)
