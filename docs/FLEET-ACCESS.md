@@ -111,7 +111,7 @@ Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with 
       logins: [ada@example.com]
       allow: [{api: agents.chat, profiles: [helpdesk, operations], open: 5, per_subject: 1}]
   ```
-- `models` and `efforts` of `agents.chat` let a person switch their own chat: `models: [opus, sonnet]`, `efforts: [low, medium, high]`. Which
+- `models` and `efforts` of `agents.chat` let a person switch their own chat (see the paragraph on `models: [opus, sonnet]` below). Which
   models there are, their labels and the efforts of each is Claude Code's word, asked of an agent once an hour while any entry has `models`. The choice
   stays with the chat on every agent and after a sleep. It is checked at each answer: what the entry no longer gives, the profile's own `model`
   replaces, and it comes back with the right. An agent whose `models:` in fleet.yaml do not have it is passed over.
