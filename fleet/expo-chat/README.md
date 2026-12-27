@@ -75,7 +75,7 @@ In an empty chat the figure is 112 pt, above the greeting.
 **Code** that runs out at the right fades at that edge while there is more.
 
 **Depth** is a tone: `background`, `surface`, `raised`. No borders around cards, no glow
-on anything but the figure. `done` (green) is there for a moment and goes.
+on anything but the figure and, in an empty chat, the aurora behind it. `done` (green) is there for a moment and goes.
 
 **Under the header** (`insets.top`) and above the composer the text fades out.
 
@@ -90,6 +90,7 @@ A photograph of the moon in calm, not an icon of it. `r` is its radius; colours 
 | Light | half a circle and half an ellipse, `x = r · cos(angle)` at the equator, always ending exactly in both poles; radial from the middle: `light` until 0.35, 35 % `limb` at 0.8, `limb` at 1 |
 | Terminator | that shape 8 times (20 times from 56 pt), the phase shifted from +0.05 to −0.05, with opacities whose sum is a smoothstep. Near new and full the shift shrinks to nothing |
 | Relief | from 56 pt only: three ellipses of `relief`, 9 % in the middle, 5.5 % at 0.55, nothing at the edge. Centre and radii in r: (−0.34, −0.30, 0.52, 0.44), (0.28, −0.12, 0.42, 0.50), (−0.10, 0.46, 0.50, 0.26) |
+| Colour | `shine`, `limb` and the glow (`halo`) come from `moon.stages` by `progress`, not by the phase it turns through; between two stages they mix in sRGB |
 | Tone | the light stays white. The last 12 % of the limb and the glow take `waiting` or `broken` |
 | Below 28 pt, at rest | two clean shapes, no falloff; a tone is a ring of 1.5 pt |
 | Glow | out to 2 r: 26 % at the disc, 10 % at 1.2 r, 2.5 % at 1.6 r, 0 at 2 r, times its brightness |

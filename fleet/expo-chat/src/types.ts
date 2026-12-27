@@ -244,6 +244,8 @@ export type Words = {
 /** `#RRGGBB` or `#RRGGBBAA`, nothing else. */
 export type Color = string;
 
+export type MoonStage = { at: number; shine: Color; limb: Color; halo: Color };
+
 export type ThemeColors = {
   background: Color;
   /** One step nearer: code, table heads, the ground of a question. */
@@ -259,8 +261,10 @@ export type ThemeColors = {
   line: Color;
   accent: Color;
   onAccent: Color;
-  /** The bubble. */
-  mine: Color;
+  /** Something is at work right now: the running step's time, a mark. Never a lasting state. */
+  live: Color;
+  /** The bubble: a gradient, lit from the upper left. `onMine` is read on both ends. */
+  mine: readonly [Color, Color];
   onMine: Color;
   waiting: Color;
   broken: Color;
@@ -269,7 +273,21 @@ export type ThemeColors = {
   /** Ground and text of what a change adds. */
   added: Color;
   onAdded: Color;
-  moon: { night: Color; shine: Color; light: Color; limb: Color; relief: Color; halo: Color };
+  /**
+   * The one glow: behind the large figure of an empty chat, and once around the small
+   * one at a new step. Never on text.
+   */
+  aurora: readonly [Color, Color, Color];
+  moon: {
+    night: Color;
+    light: Color;
+    relief: Color;
+    /**
+     * Its colours by `progress`, sorted by `at`: the earth's light on the dark side, the
+     * edge of the lit one, the glow. Between two stages they mix; outside the nearest holds.
+     */
+    stages: readonly MoonStage[];
+  };
 };
 
 export type Theme = {
