@@ -3,7 +3,7 @@ import UIKit
 /// Where one writes. A pane of glass that grows with the text; its button sends,
 /// or stops the agent when there is nothing to send and it can be stopped.
 @MainActor
-final class Composer: UIView {
+final class Composer: UIView, UIGestureRecognizerDelegate {
   private enum Face { case send, stop }
 
   let field = Field()
@@ -49,6 +49,8 @@ final class Composer: UIView {
     plus.onTap = { [weak self] in self?.onAttach?() }
     glass.content.addSubview(chooser)
     chooser.showsMenuAsPrimaryAction = true
+    // It opens upwards, where the system would turn the order round.
+    chooser.preferredMenuElementOrder = .fixed
     chooser.contentHorizontalAlignment = .leading
     chooser.titleLabel?.lineBreakMode = .byTruncatingTail
     note.numberOfLines = 0
@@ -68,12 +70,19 @@ final class Composer: UIView {
     field.onChange = { [weak self] in self?.typed() }
     field.onReturn = { [weak self] in self?.sendNow() }
     // Everything on the pane that is not the button leads into the field.
-    glass.content.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(focusField)))
+    let tap = UITapGestureRecognizer(target: self, action: #selector(focusField))
+    tap.delegate = self
+    glass.content.addGestureRecognizer(tap)
   }
 
   required init?(coder: NSCoder) { nil }
 
   @objc private func focusField() { field.becomeFirstResponder() }
+
+  /// A recogniser takes the touch from a control of our own; only UIKit's buttons are spared.
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    !(touch.view is UIControl)
+  }
 
   func apply(_ composer: JSON, style: Style, words: JSON) {
     self.style = style

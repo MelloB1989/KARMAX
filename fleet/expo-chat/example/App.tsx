@@ -33,6 +33,8 @@ export default function App() {
   const theme = LOOKS[look % LOOKS.length]!;
   const system = useColorScheme() !== 'light';
   const dark = theme.scheme ? theme.scheme === 'dark' : system;
+  // The answer that is being written, and what there is of it.
+  const running = useRef({ n: 0, text: '' });
 
   useEffect(() => {
     void Linking.getInitialURL().then((url) =>
@@ -51,11 +53,14 @@ export default function App() {
   );
 
   const answer = useCallback(
-    async (n: number, alive: () => boolean) => {
+    async (n: number, wanted: () => boolean) => {
+      running.current = { n, text: '' };
+      const alive = () => wanted() && running.current.n === n;
       setState('thinking');
       const since = Date.now();
       for (let i = 0; i <= steps.length && alive(); i++) {
         await wait(i === 0 ? 700 : 1500);
+        if (!alive()) return;
         put({
           kind: 'work',
           id: `w${n}`,
@@ -73,6 +78,7 @@ export default function App() {
       for (const piece of ANSWER.match(/\S+\s*/g) ?? []) {
         await wait(piece.endsWith('\n\n') ? 160 : 26 + ((piece.length * 13) % 40));
         if (!alive()) return;
+        running.current.text += piece;
         chat.current?.append(`a${n}`, piece);
       }
       put({ kind: 'answer', id: `a${n}`, text: ANSWER, done: true, at: Date.now() });
@@ -164,7 +170,7 @@ export default function App() {
           placeholder: 'Ask about this',
           enabled: true,
           canStop: state === 'thinking' || state === 'writing',
-          ...(scene === 'choices' ? { choices } : {}),
+          ...(scene === 'choices' ? { choices, canAttach: true } : {}),
         }}
         onChoice={({ id, value }) =>
           setChoices((now) => now.map((choice) => (choice.id === id ? { ...choice, value } : choice)))
@@ -175,6 +181,21 @@ export default function App() {
           put({ kind: 'mine', id, text, at: Date.now(), state: 'sent' });
           void answer(Date.now(), () => true);
         }}
+        onStop={() => {
+          const { text } = running.current;
+          running.current = { n: 0, text: '' };
+          setItems((now) =>
+            now.map((item) =>
+              item.kind === 'answer' && !item.done
+                ? { ...item, text, done: true }
+                : item.kind === 'work' && item.seconds === undefined
+                  ? { ...item, seconds: 1 }
+                  : item,
+            ),
+          );
+          setState('idle');
+        }}
+        onAttach={() => put({ kind: 'notice', id: 'attach', text: 'Here one would choose a file.', tone: 'plain' } as Item)}
         onAnswer={({ answers }) => {
           put({ ...question, answered: answers } as Item);
           setState('idle');
