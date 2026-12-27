@@ -246,6 +246,7 @@ func (r *reader) line(b []byte) {
 		case l.Event.Type == "content_block_start":
 			r.thinks(l.Event.Block.Type == "thinking" || l.Event.Block.Type == "redacted_thinking")
 		case l.Event.Type == "content_block_delta" && l.Event.Delta.Type == "text_delta":
+			r.thinks(false)
 			r.say(l.Event.Delta.Text)
 		}
 	case "assistant", "user":

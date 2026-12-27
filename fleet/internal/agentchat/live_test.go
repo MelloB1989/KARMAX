@@ -110,11 +110,11 @@ func TestWhatATurnSays(t *testing.T) {
 		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"x"}}]}}`+"\n",
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"code"}]}}`+"\n",
 		long, "no json\n", strings.Replace(says("of a helper"), `:null}`, `:"t9"}`, 1), begins, says("It is é."))
-	if leak || len(shown) != 5 {
+	if leak || len(shown) != 7 { // two of them are that it thinks after the tool, and no more
 		t.Fatalf("%v %+v", leak, shown)
 	}
-	last := shown[4]
-	if shown[1].Text != "Let me look." || shown[1].Said != 1 || last.Text != "It is é." || last.Said != 2 || last.Turn != "1-1" ||
+	last := shown[6]
+	if shown[1].Text != "Let me look." || shown[1].Said != 1 || last.Text != "It is é." || last.Said != 2 || last.Turn != "1-1" || !shown[4].Thinks || last.Thinks ||
 		fmt.Sprint(last.Tools) != `[{t1 Read {"file_path":"x"} running} {t1 Read {"file_path":"x"} done}]` {
 		t.Errorf("%+v", shown)
 	}
