@@ -14,6 +14,7 @@ colour, no font and no sentence: the app gives them.
 | `plainWords(markdown)` | What a session said last, for one line of a list. |
 | `agentGroups(agents)` | The slots by what they do: working, waiting, free, offline. |
 | `readApprovals`, `readApproval`, `decideApproval` | What waits for a yes or no, held open until it changes; and the decision, with the version that was on the screen. |
+| `readInbox`, `markRead`, `registerDevice`, `forgetDevice`, `readNotifySettings`, `saveNotifySettings`, `openedBy` | One's own notifications, this phone among those that get them, the kinds and quiet hours one wants, and what a tap on a push opens. |
 | `useChat({ session: slot, watch: true })` | What an agent's slot does now, read along; the list begins anew with its next task. |
 | `useChat`, `ChatLine`, `ItemMaker`, `startChat`, `ownChat`, `giveSubject` | One chat over the stream, for `@karmax/expo-chat`. |
 | `createGitHubSignIn(options)` | Sign-in with the device flow of a GitHub App, renewal, and the pair of tokens behind a face or a passcode. |
