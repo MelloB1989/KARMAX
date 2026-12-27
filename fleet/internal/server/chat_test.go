@@ -31,6 +31,7 @@ type chatFake struct {
 	DeskOps
 	mu         sync.Mutex
 	sessions   []fleetapi.DeskSession
+	spaces     []fleetapi.DeskWorkspace
 	made       []fleetapi.DeskCreate
 	calls      []string
 	transcript map[string]string // by Claude Code session
@@ -42,7 +43,7 @@ type chatFake struct {
 func (f *chatFake) Changes(context.Context, string, time.Duration) (fleetapi.DeskList, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return fleetapi.DeskList{Sessions: slices.Clone(f.sessions)}, nil
+	return fleetapi.DeskList{Sessions: slices.Clone(f.sessions), Workspaces: f.spaces}, nil
 }
 
 func (f *chatFake) Create(_ context.Context, c fleetapi.DeskCreate) (fleetapi.DeskSession, error) {

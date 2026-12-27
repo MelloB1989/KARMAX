@@ -133,6 +133,12 @@ func (l *lastSaid) read(ctx context.Context, d ChatDesk, ss []fleetapi.DeskSessi
 // sessions are the desk's sessions ss as c sees them.
 func (a agentChats) sessions(ctx context.Context, d ChatDesk, c chatRights, ss ...fleetapi.DeskSession) []fleetapi.ChatSession {
 	question := a.last.read(ctx, d, ss)
+	spaces := map[string]*fleetapi.ChatWorkspace{}
+	if l, err := d.Changes(ctx, "", 0); err == nil {
+		for _, w := range l.Workspaces {
+			spaces[w.ID] = &fleetapi.ChatWorkspace{ID: w.ID, Name: w.Name, Order: w.Order}
+		}
+	}
 	out := make([]fleetapi.ChatSession, 0, len(ss))
 	for i, s := range ss {
 		v := chatView(s)
@@ -143,6 +149,9 @@ func (a agentChats) sessions(ctx context.Context, d ChatDesk, c chatRights, ss .
 			v.Kind = fleetapi.KindChat
 		default:
 			v.Kind = fleetapi.KindDesk
+		}
+		if v.Kind != fleetapi.KindChat {
+			v.Workspace = spaces[s.Workspace]
 		}
 		x, _ := a.last.get(s)
 		v.Last, v.Question, v.Can = x.last, question[i], c.can(s)
@@ -162,6 +171,8 @@ func (a agentChats) kind(c *Caller, m *agentchat.Manager, x agentchat.Chat) flee
 	v.Kind, v.Settings = fleetapi.KindAgent, a.settings(c, m, x)
 	if v.Status != fleetapi.ChatEnded {
 		v.Can = []string{fleetapi.CanSend, fleetapi.CanEnd}
+	} else {
+		v.Can = []string{fleetapi.CanRemove}
 	}
 	if y, err := m.LastMessage(v.ID); err == nil && y.Role != "" {
 		v.Last = lastWords(fleetapi.ChatMessage{Role: y.Role, Text: y.Text, Time: y.At})
