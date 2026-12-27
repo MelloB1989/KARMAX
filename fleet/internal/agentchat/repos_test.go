@@ -824,3 +824,47 @@ func TestHeldChatsKeepWhatTheyHave(t *testing.T) {
 		t.Error("its session is gone")
 	}
 }
+
+// A repo that is put away while it is on its way back does not come.
+func TestPutAwayWhileItIsOnItsWay(t *testing.T) {
+	t.Parallel()
+	r := newRepos(t)
+	p := r.conf.Profiles["help"]
+	p.MoreRepos.Names = []string{"*", "api"}
+	r.conf.Profiles["help"] = p
+	r.let("ada", "web", "api", "docs")
+	id := r.open("ada", "hi")
+	r.step(1)
+	r.ask(id, "api")
+	c, _ := r.Get(id)
+	h := r.hs[c.Turn.Agent]
+	h.Unlay(t.Context(), id, "api") // as after a wake
+	r.Fetch = func(context.Context, string) error {
+		if got := r.ask(id, "docs", "api"); !strings.HasSuffix(got, "api is put away.") {
+			t.Error(got)
+		}
+		return nil
+	}
+	r.restored(t.Context(), h, c, p)
+	r.has("a1", id, "docs", "web")
+}
+
+func TestTheListSaysNothingOfAFileThatIsLeftOut(t *testing.T) {
+	t.Parallel()
+	r := newRepos(t)
+	r.let("ada", "web", "api", "docs")
+	r.About = func(context.Context, []string) map[string]string { return map[string]string{"docs": "of its README"} }
+	id := r.open("ada", "hi")
+	r.step(1)
+	if got := r.ask(id); !strings.Contains(got, "docs: of its README") {
+		t.Errorf("%q", got)
+	}
+	for _, x := range []string{"README.md", "*.md", "readme*"} {
+		p := r.conf.Profiles["help"]
+		p.Exclude = []string{x}
+		r.conf.Profiles["help"] = p
+		if got := r.ask(id); strings.Contains(got, "of its README") || !strings.Contains(got, "docs\n") || !strings.Contains(got, "api: The interface") {
+			t.Errorf("exclude %s: %q", x, got)
+		}
+	}
+}

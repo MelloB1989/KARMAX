@@ -51,6 +51,9 @@ var (
 // ErrFull is a container whose disk has less room than must stay free.
 var ErrFull = errors.New("the agent's disk is too full")
 
+// errUnwanted is a repo that was put away while it was on its way.
+var errUnwanted = errors.New("it is not wanted any more")
+
 // RepoHost is a Host that lays out repos in a chat that runs.
 type RepoHost interface {
 	PoolHost
@@ -317,7 +320,8 @@ func (m *Manager) laying(ctx context.Context, chat string, d time.Duration) (con
 }
 
 // lay lays out one repo in the folder that c's turn was started in. That its owner may read it was just asked.
-func (m *Manager) lay(ctx context.Context, h RepoHost, c Chat, p custom.Profile, repo string) (at time.Time, err error) {
+// wanted is asked once nothing else can change the chat's folder, for the repo's fetch may have taken a while.
+func (m *Manager) lay(ctx context.Context, h RepoHost, c Chat, p custom.Profile, repo string, wanted func() bool) (at time.Time, err error) {
 	if m.Fetch != nil && slices.Contains(p.Written(), repo) {
 		if err := m.Fetch(ctx, repo); err != nil {
 			return at, err
@@ -328,6 +332,9 @@ func (m *Manager) lay(ctx context.Context, h RepoHost, c Chat, p custom.Profile,
 		return at, err
 	}
 	defer done()
+	if !wanted() {
+		return at, errUnwanted
+	}
 	if err := m.had(c.ID, repo); err != nil {
 		return at, err
 	}
@@ -393,7 +400,7 @@ func (m *Manager) openRepo(ctx context.Context, ph PoolHost, c Chat, args []stri
 		return fmt.Sprintf("Refused: %d repositories are open, the most there may be: %s. Give the name of one of them as the second, and it is put away for this one.",
 			len(is.Open), strings.Join(r.of(is.Open), ", "))
 	}
-	at, err := m.lay(ctx, h, c, p, repo)
+	at, err := m.lay(ctx, h, c, p, repo, func() bool { return true })
 	if err != nil {
 		m.Log("chat %s: repo %s is not laid out on %s: %v", c.ID, repo, c.Turn.Agent, err)
 	}
@@ -445,7 +452,7 @@ func (m *Manager) listed(ctx context.Context, c Chat, p custom.Profile, r readab
 		return "There are no repositories that this chat can open."
 	}
 	about := map[string]string{}
-	if m.About != nil {
+	if m.About != nil && !leftOut(p.Exclude, "README.md") { // its first line is of a file that they do not get
 		about = m.About(ctx, names)
 	}
 	var b strings.Builder
@@ -523,12 +530,15 @@ func (m *Manager) restored(ctx context.Context, h RepoHost, c Chat, p custom.Pro
 			continue
 		}
 		if err == nil {
-			_, err = m.lay(ctx, h, c, p, repo)
+			_, err = m.lay(ctx, h, c, p, repo, func() bool {
+				is, ok := m.Get(c.ID)
+				return ok && is.Gen == c.Gen && slices.Contains(is.Open, repo)
+			})
 		}
 		switch {
 		case errors.Is(err, ErrFetching):
 			later++
-		case err != nil && !errors.Is(err, errTurnOver):
+		case err != nil && !errors.Is(err, errTurnOver) && !errors.Is(err, errUnwanted):
 			m.Log("chat %s: repo %s, which was open, is not laid out again on %s: %v", c.ID, repo, c.Turn.Agent, err)
 		}
 	}
