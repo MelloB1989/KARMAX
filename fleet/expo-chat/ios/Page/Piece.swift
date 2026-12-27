@@ -310,9 +310,14 @@ final class CopyButton: PressControl {
     label.frame = CGRect(x: 0, y: 0, width: bounds.width - 12, height: bounds.height)
   }
 
-  private func copyNow() {
+  /// Also for the screen reader, which copies without the button.
+  static func copy(_ text: String, words: JSON) {
     UIPasteboard.general.string = text
     UIAccessibility.post(notification: .announcement, argument: Reader.string(words["copied"]))
+  }
+
+  private func copyNow() {
+    CopyButton.copy(text, words: words)
     if tick == nil {
       let side = style.space(16)
       let made = Tick(side: side, colour: style.palette.done)
