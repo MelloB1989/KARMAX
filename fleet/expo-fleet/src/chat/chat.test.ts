@@ -22,12 +22,13 @@ const askAt = (at: string): Ask => (path, { method = 'GET', body, signal } = {})
 
 const ask: Ask = (path, options) => askAt(base)(path, options);
 
-function open(session: string, ids = true, said?: Entry[], at = base) {
+function open(session: string, ids = true, said?: Entry[], at = base, watch = false) {
   let state: ChatState | undefined;
   const texts = new Map<string, string>();
   const looks = new Set<() => void>();
   const line = new ChatLine({
     session,
+    watch,
     ids,
     said,
     ask: at === base ? ask : askAt(at),
@@ -277,4 +278,85 @@ test('entries become items: work folds, cards are read, broken ones stay text', 
   assert.equal(readable('Like this:\n\n```x-ch', 'x-change'), 'Like this:\n\n');
   assert.equal(readable('Like this:\n\n```x-change\n{"a', 'x-change'), 'Like this:\n');
   assert.equal(readable('A `code` word', 'x-change'), 'A `code` word');
+});
+
+const slotFleet = async (slot: object) => {
+  const own = createFleet({ pace: 0.02, watched: [{ agent: 'agent-02:2', title: 'The report', ...slot }] });
+  return { own, at: await own.listen() };
+};
+const told = [{ role: 'user', text: 'Build the report.', by: { name: 'Ravi', email: 'ravi@example.com' } }];
+
+test('one watches an agent, and the list begins anew with its next task', async () => {
+  const { own, at } = await slotFleet({
+    messages: told,
+    play: { tools: [{ tool: 'Read', input: {} }], text: 'I read it.' },
+    next: { after: 15_000, title: 'The mail', messages: [{ role: 'user', text: 'Now the mail.' }] },
+  });
+  const { line, until } = open('agent-02:2', true, undefined, at, true);
+  try {
+    const first = await until('the first task', (s) => s.entries.some(({ text }) => text === 'I read it.'));
+    assert.equal(first.watched?.title, 'The report');
+    assert.deepEqual(first.watched?.can, ['read']);
+    assert.deepEqual(first.entries[0]?.by, told[0]?.by);
+    const next = await until('the next task', (s) => s.watched?.title === 'The mail' && s.entries.length > 0);
+    assert.deepEqual(words(next.entries), ['user: Now the mail.']);
+    const about = await until('its session', (s) => s.watched?.session === 'agent-02:2-2');
+    assert.equal(about.watched?.agent, 'agent-02:2');
+  } finally {
+    line.stop();
+    own.close();
+  }
+});
+
+test('what one tells an agent goes to the task one saw, or nowhere', async () => {
+  const { own, at } = await slotFleet({ can: ['read', 'write'], messages: told });
+  const { line, until } = open('agent-02:2', true, undefined, at, true);
+  try {
+    await until('it is there', (s) => s.loaded && s.watched?.session !== undefined);
+    assert.deepEqual(await line.send('request-0001', 'Use tabs.'), { ok: true });
+    const said = await until('my words with my name', (s) => s.entries.some(({ by }) => by?.name === 'Ada'));
+    assert.equal(said.entries.filter(({ text }) => text === 'Use tabs.').length, 1);
+
+    // It begins something else, and the word of it is still on its way.
+    const slot = own.slots.get('agent-02:2') as { id: string; title: string };
+    slot.id = 'another';
+    slot.title = 'The mail';
+    const outcome = await line.send('request-0002', 'And bold.');
+    assert.equal(outcome.ok, false);
+    assert.equal(!outcome.ok && outcome.why, 'closed');
+    await until('the new title', (s) => s.watched?.title === 'The mail' && s.watched.session === 'another');
+  } finally {
+    line.stop();
+    own.close();
+  }
+});
+
+test('an agent that only may be watched takes no word; one that is idle says so', async () => {
+  const { own, at } = await slotFleet({ why: 'idle' });
+  const { line, until } = open('agent-02:2', true, undefined, at, true);
+  try {
+    const state = await until('it is there', (s) => s.loaded && s.watched !== undefined);
+    assert.equal(state.watched?.why, 'idle');
+    assert.equal(state.watched?.session, undefined);
+    const outcome = await line.send('request-0003', 'Hello');
+    assert.equal(!outcome.ok && outcome.why, 'denied');
+  } finally {
+    line.stop();
+    own.close();
+  }
+});
+
+test('a name stands above what another person wrote', () => {
+  const maker = new ItemMaker({
+    step: (label) => ({ label }),
+    day: () => '',
+    author: ({ name, email }) => (email === 'ada@example.com' ? undefined : name),
+  });
+  const entry = (id: string, by?: Entry['by']): Entry => ({ id, role: 'user', text: 'x', at: 1, done: true, by });
+  const state: ChatState = {
+    connection: 'live', loaded: true, status: 'idle',
+    entries: [entry('1', { name: 'Ada', email: 'ada@example.com' }), entry('2', { name: 'Ravi', email: 'ravi@example.com' }), entry('3')],
+  };
+  const authors = maker.of(state).flatMap((item) => (item.kind === 'mine' ? [item.author] : []));
+  assert.deepEqual(authors, [undefined, 'Ravi', undefined]);
 });

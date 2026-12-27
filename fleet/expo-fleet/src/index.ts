@@ -25,7 +25,9 @@ export {
 export * from './github';
 export { FleetThemeProvider, useFleetTheme, type FleetTheme } from './theme';
 export { AgentList, type AgentWords } from './parts/agent-list';
+export { AgentRow } from './parts/agent-row';
 export { FilterRow } from './parts/filter-row';
 export { GroupHead } from './parts/group-head';
 export { SessionList, SessionRow, type SessionWords } from './parts/session-list';
 export { SlideToConfirm, type SlideLook } from './parts/slide-to-confirm';
+export { agentGroups, placeOfAgent, type AgentPlace } from './agent-groups';

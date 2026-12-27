@@ -9,6 +9,8 @@ const LOADING: ChatState = { ...NOTHING, connection: 'connecting', loaded: false
 export type ChatOptions = {
   /** Without one the chat is empty, and the first message starts it. */
   session?: string;
+  /** `session` is the name of an agent's slot: what it does now is shown. */
+  watch?: boolean;
   /** Makes the session of the first message. */
   start: (id: string, text: string) => Promise<Started>;
   ask: Ask;
@@ -30,11 +32,12 @@ export function useChat(options: ChatOptions) {
     latest.current = options;
   });
 
-  const { ids } = options;
+  const { ids, watch } = options;
   useEffect(() => {
     if (!session) return;
     const now = new ChatLine({
       session,
+      watch,
       ids,
       said: said.current,
       ask: (path, more) => latest.current.ask(path, more),
@@ -51,7 +54,7 @@ export function useChat(options: ChatOptions) {
       line.current = undefined;
       now.stop();
     };
-  }, [session, ids]);
+  }, [session, ids, watch]);
 
   const send = useCallback(async (id: string, text: string): Promise<Outcome> => {
     if (line.current) return line.current.send(id, text);

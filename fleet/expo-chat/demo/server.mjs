@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import { sessions as madeUp, turns as script } from './script.mjs';
 
 const LIMIT_TEXT = 64 << 10;
+const ME = { name: 'Ada', email: 'ada@example.com' };
 
 export function createFleet({
   sessions = madeUp,
@@ -27,10 +28,18 @@ export function createFleet({
   folders = ['notes', 'shop'],
   /** 1 is the real rhythm; a test takes less. */
   pace = 1,
+  /**
+   * What the agents do, one a slot: `{ agent, title, can, why, messages, play, next }`. `play`
+   * is a turn it is in the middle of; `next: { after, ...}` what it begins some time after
+   * somebody looks.
+   */
+  watched = /** @type {any[]} */ ([]),
 } = {}) {
   const wait = (ms) => new Promise((done) => setTimeout(done, ms * pace));
   const all = new Map();
   for (const session of sessions) all.set(session.id, open(session));
+  const slots = new Map();
+  for (const slot of watched) slots.set(slot.agent, open({ can: ['read'], ...slot, id: `${slot.agent}-1`, kind: 'agent' }));
 
   function open(session) {
     let clock = Date.now() - (session.messages?.length ?? 0) * 60_000;
@@ -178,6 +187,33 @@ export function createFleet({
     };
   };
 
+  const aboutSlot = ({ id, agent, state = 'working', since, title, project, repo, settings, can, why = '', question }) => ({
+    agent, state, since, title, project, repo, can, why, question,
+    ...(settings && !why ? { settings: { model: settings.model, effort: settings.effort } } : {}),
+    ...(why ? {} : { session: id }),
+  });
+  /** Somebody looks at it: it works, and later begins something else. */
+  function looked(slot) {
+    if (slot.looked) return;
+    slot.looked = true;
+    if (slot.play) void play(slot, slot.play).then(() => slot.question || setStatus(slot, 'idle'));
+    const { next } = slot;
+    if (!next) return;
+    setTimeout(() => {
+      const { after: _, messages = [], play: turn, ...about } = next;
+      // What still plays of the last task plays for nobody.
+      const fresh = open({ ...slot, play: undefined, next: undefined, question: undefined, ...about, id: `${slot.agent}-2`, since: new Date().toISOString(), messages });
+      fresh.hears = slot.hears;
+      slot.hears = new Set();
+      fresh.looked = true;
+      slots.set(slot.agent, fresh);
+      const { session, title, project, repo, since } = aboutSlot(fresh);
+      tell(fresh, 'session', { session, title, project, repo, since });
+      fresh.messages.forEach((_message, n) => tell(fresh, ...streamed(fresh, n + 1), String(n + 1)));
+      if (turn) void play(fresh, turn).then(() => setStatus(fresh, 'idle'));
+    }, next.after * pace).unref();
+  }
+
   async function route(request, response) {
     const url = new URL(request.url, 'http://demo.example.com');
     const send = (status, body) => {
@@ -241,8 +277,20 @@ export function createFleet({
       return send(200, listed(session));
     }
 
-    const [, id, rest = ''] = /^\/v1\/chat\/sessions\/([^/]+)(\/\w+)?$/.exec(path) ?? [];
-    if (!id) {
+    const [, name, part = ''] = /^\/v1\/agents\/([^/]+)\/chat(\/\w+)?$/.exec(path) ?? [];
+    const slot = name && slots.get(decodeURIComponent(name));
+    if (slot) {
+      if (!slot.can.includes('read')) return no(403, 'you may not see it');
+      if (part === '' && request.method === 'GET') return send(200, aboutSlot(slot));
+      if (request.method === 'POST') {
+        if (!slot.can.includes('write')) return no(403, 'you may only watch');
+        if (slot.why || body.seen !== slot.id) return no(409, 'it has begun something else');
+        body.id = body.request;
+      }
+    }
+
+    const [, id, rest = part] = /^\/v1\/chat\/sessions\/([^/]+)(\/\w+)?$/.exec(path) ?? [];
+    if (!id && !slot) {
       const own = await routes?.(request, url, body);
       if (own) {
         for (const [name, value] of Object.entries(own.headers ?? {})) response.setHeader(name, value);
@@ -250,7 +298,7 @@ export function createFleet({
       }
       return no(404, 'no such path');
     }
-    const session = all.get(decodeURIComponent(id));
+    const session = slot || all.get(decodeURIComponent(id));
     if (!session) return no(404, 'no such session');
 
     if (rest === '' && request.method === 'GET') return send(200, listed(session));
@@ -319,7 +367,7 @@ export function createFleet({
       const ping = setInterval(() => response.write('event: ping\ndata: {}\n\n'), 15_000);
       response.on('close', () => {
         clearInterval(ping);
-        session.hears.delete(response);
+        (slot ? slots.get(slot.agent) : session).hears.delete(response);
       });
       const write = ([event, data], place) =>
         response.write(`event: ${event}\nid: ${place}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -330,13 +378,14 @@ export function createFleet({
       });
       response.write(`event: status\ndata: ${JSON.stringify({ status: session.status })}\n\n`);
       if (session.question) response.write(`event: question\ndata: ${JSON.stringify(session.question)}\n\n`);
+      if (slot) looked(slot);
       return;
     }
     return no(404, 'no such path');
   }
 
   function take(session, text) {
-    const asked = say(session, { role: 'user', text, ...(session.busy ? { state: 'waiting' } : {}) });
+    const asked = say(session, { role: 'user', text, ...(session.agent ? { by: ME } : {}), ...(session.busy ? { state: 'waiting' } : {}) });
     session.queue.push(asked);
     void work(session);
     return asked.id;
@@ -351,6 +400,7 @@ export function createFleet({
   return {
     server,
     sessions: all,
+    slots,
     listen: (port = 0, host = '127.0.0.1') =>
       new Promise((done) => server.listen(port, host, () => done(`http://${host}:${server.address().port}`))),
     close: () => {
