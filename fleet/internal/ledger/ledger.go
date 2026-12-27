@@ -107,6 +107,14 @@ func Open(path string) (*DB, error) {
 	return &DB{sql: db}, nil
 }
 
+// linkEscalations ties the escalations an older fleetd still held to their
+// questions, by how their text begins (daemon's escalation): they were filed
+// with nothing that would end them.
+const linkEscalations = `UPDATE relays SET about = (SELECT MAX(q.id) FROM relays q
+		WHERE q.kind = ? AND q.sender = relays.sender AND q.id < relays.id
+		AND instr(relays.text, 'Task ' || q.task || ': ' || q.sender || ' asked ' || q.recipient || ' a question ') = 1)
+	WHERE task IS NULL AND error IN (?, ?, ?)`
+
 // migrate adds the columns a ledger made by an older fleetd lacks.
 func migrate(db *sql.DB) error {
 	adds := []struct{ table, column, decl string }{
@@ -131,6 +139,8 @@ func migrate(db *sql.DB) error {
 		{"relays", "read_at", "INTEGER"},
 		{"relays", "from_task", "TEXT"},
 		{"relays", "writer", "TEXT"},
+		{"relays", "why", "TEXT"},
+		{"relays", "about", "INTEGER"},
 		{"plan_tasks", "tries", "INTEGER"},
 		{"approvals", "kind", "TEXT"},
 		{"approvals", "project", "TEXT"},
@@ -154,6 +164,11 @@ func migrate(db *sql.DB) error {
 		if n == 0 {
 			if _, err := db.Exec(`ALTER TABLE ` + a.table + ` ADD COLUMN ` + a.column + ` ` + a.decl); err != nil {
 				return err
+			}
+			if a.column == "about" {
+				if _, err := db.Exec(linkEscalations, KindQuestion, Sending, Interrupted, Held); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -851,6 +866,12 @@ type Relay struct {
 	// Held: fleetd has not delivered it yet and is keeping it for a receiver
 	// that cannot take it (Error says held or interrupted).
 	Held bool `json:"held,omitempty"`
+	// About is the question an escalation is about: it is worth sending only
+	// while the question waits for its answer (pendingWhere). It is filed
+	// under no task, so it is no answer, question or report there.
+	About int64 `json:"-"`
+	// Why is why a held message last did not go; "" when that was not recorded.
+	Why string `json:"-"`
 	// Alerted: you were told it has been held a long time (HeldBefore).
 	Alerted bool `json:"-"`
 	// Thread metadata of a message between agents (threads.go).
@@ -1145,10 +1166,10 @@ func (db *DB) addRelay(r Relay) (int64, error) {
 	if r.Kind == "" {
 		r.Kind = KindReport
 	}
-	res, err := db.sql.Exec(`INSERT INTO relays(sender, recipient, at, size, delivered, text, error, task, kind, project, from_task, to_task, reply_to, thread, writer)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	res, err := db.sql.Exec(`INSERT INTO relays(sender, recipient, at, size, delivered, text, error, task, kind, project, from_task, to_task, reply_to, thread, writer, about)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.From, r.To, r.At.Unix(), len(r.Text), r.Delivered, r.Text, nullStr(r.Error), nullStr(r.Task), r.Kind,
-		nullStr(r.Project), nullStr(r.FromTask), nullStr(r.ToTask), nullInt(r.ReplyTo), nullInt(r.Thread), nullStr(r.Writer))
+		nullStr(r.Project), nullStr(r.FromTask), nullStr(r.ToTask), nullInt(r.ReplyTo), nullInt(r.Thread), nullStr(r.Writer), nullInt(r.About))
 	if err != nil {
 		return 0, err
 	}
@@ -1196,6 +1217,12 @@ func (db *DB) HoldRelay(id int64) error {
 	return err
 }
 
+// HoldRelayWhy is HoldRelay with why it did not get through.
+func (db *DB) HoldRelayWhy(id int64, why error) error {
+	_, err := db.sql.Exec(`UPDATE relays SET delivered=0, error=?, why=? WHERE id=?`, Held, why.Error(), id)
+	return err
+}
+
 // InterruptRelays marks the relays a previous fleetd left on their way as
 // interrupted, and counts them. fleetd calls it once, when it starts.
 func (db *DB) InterruptRelays() (int, error) {
@@ -1209,11 +1236,14 @@ func (db *DB) InterruptRelays() (int, error) {
 
 // pendingWhere is what makes a relay still worth sending: no task, or a task
 // still open whose receiver no later message got through to. A closed task's
-// last word (the cancel notice, written as it closed) still goes.
+// last word (the cancel notice, written as it closed) still goes. One about a
+// question goes only while Unanswered has the question.
 const pendingWhere = `r.error IN (?, ?) AND (r.task IS NULL OR (
 			EXISTS (SELECT 1 FROM tasks t WHERE t.id=r.task AND (t.closed IS NULL OR r.at >= t.closed))
 			AND NOT EXISTS (SELECT 1 FROM relays l WHERE l.task=r.task AND l.recipient=r.recipient
-				AND l.id > r.id AND COALESCE(l.delivered,0))))`
+				AND l.id > r.id AND COALESCE(l.delivered,0))))
+		AND (r.about IS NULL OR EXISTS (SELECT 1 FROM relays q JOIN tasks t ON t.id=q.task WHERE q.id=r.about AND t.closed IS NULL
+			AND NOT EXISTS (SELECT 1 FROM relays l WHERE l.task=q.task AND l.id > q.id)))`
 
 // Written is the relays from one to another that have a writer and can have
 // reached the receiver between two times, the newest first. One on its way
@@ -1243,7 +1273,7 @@ func (db *DB) Written(to, from string, since, until time.Time) ([]Relay, error) 
 // first. A zero since is all of them: a held message has no age limit.
 func (db *DB) Pending(agent string, since time.Time) ([]Relay, error) {
 	rows, err := db.sql.Query(`SELECT r.id, COALESCE(r.sender,''), r.at, COALESCE(r.text,''), COALESCE(r.task,''), r.error,
-		COALESCE(r.alerted,0), COALESCE(r.writer,'') FROM relays r WHERE r.recipient=? AND r.at >= ? AND `+pendingWhere+` ORDER BY r.id`,
+		COALESCE(r.alerted,0), COALESCE(r.writer,''), COALESCE(r.why,'') FROM relays r WHERE r.recipient=? AND r.at >= ? AND `+pendingWhere+` ORDER BY r.id`,
 		agent, since.Unix(), Interrupted, Held)
 	if err != nil {
 		return nil, err
@@ -1253,13 +1283,21 @@ func (db *DB) Pending(agent string, since time.Time) ([]Relay, error) {
 	for rows.Next() {
 		r := Relay{To: agent, Held: true}
 		var at int64
-		if err := rows.Scan(&r.ID, &r.From, &at, &r.Text, &r.Task, &r.Error, &r.Alerted, &r.Writer); err != nil {
+		if err := rows.Scan(&r.ID, &r.From, &at, &r.Text, &r.Task, &r.Error, &r.Alerted, &r.Writer, &r.Why); err != nil {
 			return nil, err
 		}
 		r.At = time.Unix(at, 0)
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// StillPending reports whether a relay Pending gave is still to be sent: its
+// task may have closed since, or its question been answered.
+func (db *DB) StillPending(id int64) (bool, error) {
+	var n int
+	err := db.sql.QueryRow(`SELECT count(*) FROM relays r WHERE r.id=? AND `+pendingWhere, id, Interrupted, Held).Scan(&n)
+	return n > 0, err
 }
 
 // HeldBefore is the pending relays, to any receiver, written before a time

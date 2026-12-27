@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -22,16 +23,59 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 )
 
-// noWords are the routes that bring nobody's words to a session: they change fleetd's own state, or say names only.
-var noWords = strings.Fields(`
-	/v1/assign /v1/done /v1/agents/{agent}/files /v1/agents/{agent}/rsh /v1/rotate /v1/enable /v1/agents/{agent}/model /v1/restore
-	/v1/quota/refresh /v1/archives /v1/cleanup /v1/cleanup/release /v1/up /v1/down /v1/render /v1/repos/trust
-	/v1/secrets /v1/secrets/{name} /v1/secrets/{name}/grant /v1/secrets/{name}/revoke /v1/secrets/{name}/read
-	/v1/approvals/{id}/approve /v1/approvals/{id}/callback /v1/access /v1/access/check
-	/v1/desk /v1/desk/{name} /v1/desk/workspaces /v1/desk/workspaces/{id} /v1/desk/paste
-	/v1/chat/sessions/{id} /v1/chat/sessions/{id}/settings /v1/files/op /v1/files/put /v1/files/untar
-	/v1/projects /v1/projects/{id}/skills /v1/projects/{id}/skills/{name} /v1/projects/{id}/import /v1/projects/{id}/dispatch
-	/v1/projects/{id}/close /v1/projects/{id}/reopen /v1/jobs /v1/jobs/{id}/cancel /v1/merges /v1/merges/cancel /v1/artifacts /v1/views/run`)
+// noWords are the routes whose request brings nobody's words to a session as a message, each with what it brings instead.
+// plan: a plan's briefs do reach agents later, and go through daemon's seal then (TestEveryWayOfAProjectQuotes).
+// command: what is run, as it is written; a claude in it has its own first prompt, without a line. Only the operator's side may.
+// file: its name reaches nobody, and a session that reads it reads a file.
+var noWords = map[string]string{
+	"/v1/done":                        "outcome",
+	"/v1/agents/{agent}/files":        "file",
+	"/v1/agents/{agent}/rsh":          "shell",
+	"/v1/rotate":                      "names",
+	"/v1/enable":                      "names",
+	"/v1/agents/{agent}/model":        "names",
+	"/v1/restore":                     "names",
+	"/v1/quota/refresh":               "nothing",
+	"/v1/archives":                    "dates",
+	"/v1/cleanup":                     "names",
+	"/v1/cleanup/release":             "names",
+	"/v1/up":                          "names",
+	"/v1/down":                        "names",
+	"/v1/render":                      "nothing",
+	"/v1/repos/trust":                 "names",
+	"/v1/secrets":                     "secret",
+	"/v1/secrets/{name}":              "secret",
+	"/v1/secrets/{name}/grant":        "names",
+	"/v1/secrets/{name}/revoke":       "names",
+	"/v1/secrets/{name}/read":         "names",
+	"/v1/approvals/{id}/approve":      "decision",
+	"/v1/approvals/{id}/callback":     "decision",
+	"/v1/access":                      "rights",
+	"/v1/access/check":                "rights",
+	"/v1/desk":                        "command",
+	"/v1/desk/{name}":                 "names",
+	"/v1/desk/workspaces":             "names",
+	"/v1/desk/workspaces/{id}":        "names",
+	"/v1/desk/paste":                  "file",
+	"/v1/chat/sessions/{id}":          "names",
+	"/v1/chat/sessions/{id}/settings": "names",
+	"/v1/files/op":                    "file",
+	"/v1/files/put":                   "file",
+	"/v1/files/untar":                 "file",
+	"/v1/projects":                    "plan",
+	"/v1/projects/{id}/skills":        "file",
+	"/v1/projects/{id}/skills/{name}": "file",
+	"/v1/projects/{id}/import":        "plan",
+	"/v1/projects/{id}/dispatch":      "plan",
+	"/v1/projects/{id}/close":         "names",
+	"/v1/projects/{id}/reopen":        "names",
+	"/v1/jobs":                        "command",
+	"/v1/jobs/{id}/cancel":            "names",
+	"/v1/merges":                      "names",
+	"/v1/merges/cancel":               "names",
+	"/v1/artifacts":                   "file",
+	"/v1/views/run":                   "command",
+}
 
 // inProjects need a project's tasks: internal/daemon's TestEveryWayOfAProjectQuotes tries them.
 var inProjects = strings.Fields(`/v1/threads /v1/block /v1/park`)
@@ -84,7 +128,7 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 
 	box := &wordBox{}
 	d := &wordDesk{b: box}
-	cfg, err := config.Parse([]byte(gatewayYAML))
+	cfg, err := config.Parse([]byte(strings.Replace(gatewayYAML, "  agent-07: {", "  agent-09: {host: kali, token_env: T9}\n  agent-07: {", 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,6 +219,7 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 			steer("agent-03", "/answer", fmt.Sprintf(`{"question":"q%d","answers":[{"text":"%s"}],"seen":"SEEN"}`, q.ID, forged))()
 			return []string{<-got}
 		}},
+		"/v1/assign": {op("/v1/assign", `{"agent":"agent-09","task":"T-assigned","from":"operator","brief":"`+forged+`"}`)},
 		"/v1/tell": {op("/v1/tell", `{"from":"operator","to":"agent-03","text":"`+forged+`"}`),
 			by("agent-03", "/v1/tell", `{"from":"agent-03","to":"karmax","text":"`+forged+`"}`)},
 		"/v1/karmax/ask":          {op("/v1/karmax/ask", `{"from":"operator","text":"`+forged+`","timeout":"20ms"}`)},
@@ -237,11 +282,11 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 			continue
 		}
 		served[path] = true
-		if ways[path] == nil && !slices.Contains(noWords, path) && !slices.Contains(inProjects, path) {
+		if ways[path] == nil && noWords[path] == "" && !slices.Contains(inProjects, path) {
 			t.Errorf("%s is new here: try it with a forged line, or list it as one that brings no words", r.Route)
 		}
 	}
-	for _, path := range slices.Concat(noWords, inProjects) {
+	for _, path := range slices.Concat(slices.Collect(maps.Keys(noWords)), inProjects) {
 		if !served[path] {
 			t.Errorf("%s is listed, and not served", path)
 		}

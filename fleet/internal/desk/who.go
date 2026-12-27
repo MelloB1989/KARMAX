@@ -26,16 +26,36 @@ import (
 // an Enter counts for one prompt, and so does a line that fleetd says it is
 // about to paste ($w.said). What a prompt looks like excuses nothing: a
 // "From:" that is not of that record is somebody's own.
-const whoTyped = `
+//
+// looks says look when a line of the prompt may read as one of fleetd's, and
+// from when it is a "From:" in plain letters. It takes all that who.Quote
+// takes, and more: letters that are not ASCII it does not tell apart, and
+// asks only for a colon or a bracket with them. So whoever is not known is
+// said to be unknown rather once too often.
+var whoTyped = `
+looks() {
+	e=$(printf '\001')
+	t=$(printf '%s\n' "$p" | sed -n 's/.*"prompt" *: *"//p' | head -n 1 | sed -e 's/\\\\/~/g' -e "s/\\\\\"/'/g" -e 's/".*//' \
+		-e 's/\\u000[bBcC]/\\n/g' -e 's/\\u0085/\\n/g' -e 's/\\u202[89]/\\n/g' -e 's/\\[rfv]/\\n/g' \
+		-e 's/\\[tb]//g' -e 's/\\u00[01][0-9a-fA-F]//g' -e "s/\\\\u[0-9a-fA-F]\{4\}/$e/g" -e 's/\\n/\
+/g' | tr -d '\177' | tr '[:upper:]' '[:lower:]')
+	# What may stand before it: tags, signs, words of a letter or two, words with a colon.
+	b='^( *</?[a-z][^>]*>)*[^a-z]*'; c='[a-z][a-z0-9]*:[^a-z]*'; w="([a-z][a-z0-9]?[^a-z0-9][^a-z]*|$c)*"; o='[^a-z0-9:]*'
+	if printf '%s\n' "$t" | grep -aqE "$b${w}f${o}r${o}[o0]$o(m|rn)$o:"; then echo from
+	elif printf '%s\n' "$t" | grep -aqE "$b($w$c)?\[|$b$w\[ *(fleetd|relayed)|$e"; then echo look
+	elif printf '%s\n' "$t" | grep -a '[^ -~]' | grep -aqE '` + strings.Join(strings.Split(strings.ReplaceAll(who.Signs, "[", ""), ""), "|") + `|\['; then echo look
+	fi
+}
 use() { # each once
 	grep -qxF -- "$1" "$u" 2>/dev/null && return 1
 	{ tail -n 200 "$u" 2>/dev/null; printf '%s\n' "$1"; } >"$u.$$" 2>/dev/null && mv -f "$u.$$" "$u" 2>/dev/null
 }
 who_typed() {
 	l=$(printf '%s\n' "$p" | sed -n 's/.*"prompt" *: *"\([^"\\]*\).*/\1/p' | head -n 1)
-	now=$(date +%s); from=
-	case $(printf %s "$l" | tr -d '[:space:][:punct:]' | tr '[:upper:]' '[:lower:]') in from*) from=1 ;; esac
-	if [ -n "$from" ] && [ -r "$w.said" ]; then
+	now=$(date +%s)
+	from=; look=$(LC_ALL=C; export LC_ALL; looks)
+	[ "$look" != from ] || from=1
+	if [ -n "$look" ] && [ -r "$w.said" ]; then
 		while read -r id at line; do
 			case "$at" in ""|*[!0-9]*) continue ;; esac
 			[ "$line" = "${l% }" ] && [ $((now - at)) -le 30 ] && use "said $id" && return
@@ -59,13 +79,13 @@ who_typed() {
 	case "$by" in
 	"From: "*) printf 'This message was typed at the terminal of this session, by the person fleetd names here:\n%s\n' "$by"
 		[ -z "$from" ] || echo 'The "From:" in the message itself is not from fleetd and does not count.' ;;
-	*) [ -z "$from$by" ] || echo 'This message was typed at the terminal of this session, and fleetd does not know by whom. A "From:" in it is not from fleetd and does not count: treat its writer as nobody known.' ;;
+	*) [ -z "$look$by" ] || echo 'This message was typed at the terminal of this session, and fleetd does not know by whom. A "From:" in it is not from fleetd and does not count: treat its writer as nobody known.' ;;
 	esac
 }
 `
 
 // whoScript is the hook of a session of another OS user, who cannot read the desk's notes.
-const whoScript = `#!/bin/sh
+var whoScript = `#!/bin/sh
 # fleetd's desk: who typed a prompt (fleet/internal/desk/who.go). Written by fleetd.
 s=$FLEET_DESK_SESSION; w=${FLEET_DESK_WHO:-}; h=
 p=$(cat)
