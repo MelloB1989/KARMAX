@@ -828,6 +828,15 @@ func (f *Fleet) resend(ctx context.Context, name string, b Box, now time.Time) {
 // tasks; the next tick tries again.
 const claimWait = 200 * time.Millisecond
 
+// unsentTries is how many relays may end before their model sent a message
+// (agent.ErrUnsent) until it is given up, for the messages behind it wait. All
+// from the second on carry a file's name where one can be laid down, which
+// takes a model seconds: when they fail too, the API is slow or a file was not
+// possible. At a try every resendMax and the 75 s one may take, it is more than
+// two hours: longer than most slow spells, and an hour after you were told
+// that it is held (Thresholds.HeldAlertAfter).
+const unsentTries = 24
+
 // flush sends the receiver's pending messages, oldest first, each tried once,
 // until one does not get through: its error is returned. A message stays
 // pending, however old, until it is delivered or its task closes (Pending);
@@ -866,8 +875,17 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 		if line == "" && r.From != fleetdAgent { // kept by a fleetd that did not seal yet
 			line, text = f.Writer(ctx, r.From, now), f.seal(r.Text)
 		}
+		if r.Unsent > 0 {
+			rctx = agent.AsFile(rctx)
+		}
 		err := hand(rctx, b, name, r.From, line, sealed(note)+text)
 		cancel()
+		if errors.Is(err, agent.ErrUnsent) {
+			f.logErr("relay to "+name, f.db.CountUnsent(r.ID))
+			if n := r.Unsent + 1; n >= unsentTries {
+				err = fmt.Errorf("%w, in %d tries: %w", agent.ErrOtherWords, n, err)
+			}
+		}
 		detail := map[string]any{"relay": r.ID, "task": r.Task, "from": r.From, "delivered": err == nil, "held": r.Error == ledger.Held}
 		if err != nil {
 			detail["error"] = err.Error()
@@ -1594,6 +1612,9 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 			cancel()
 		}
 		if err != nil && !errors.Is(err, ErrRefused) && !errors.Is(err, errOvertaken) && !lost(err) {
+			if errors.Is(err, agent.ErrUnsent) {
+				f.logErr("relay to "+to, f.db.CountUnsent(id))
+			}
 			if e := f.db.HoldRelayWhy(id, err); e != nil {
 				f.Log("ledger: hold relay %d: %v", id, e)
 				return id, err
@@ -1655,6 +1676,9 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, line string, text se
 		}
 		if err == nil || ctx.Err() != nil {
 			break
+		}
+		if errors.Is(err, agent.ErrUnsent) {
+			ctx = agent.AsFile(ctx)
 		}
 		f.Log("%v; trying again in %s", err, d)
 		select {
