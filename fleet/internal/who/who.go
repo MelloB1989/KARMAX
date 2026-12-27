@@ -105,7 +105,7 @@ func clean(s string) string {
 		switch {
 		case unicode.IsSpace(r):
 			return ' '
-		case unicode.In(r, unicode.C, unicode.Zl, unicode.Zp) || strings.ContainsRune("<>()", r) || r == utf8.RuneError:
+		case unseen(r) && !unicode.Is(unicode.M, r) || unicode.In(r, unicode.Zl, unicode.Zp) || strings.ContainsRune("<>()", r) || r == utf8.RuneError:
 			return -1
 		}
 		switch norm.NFKC.String(string(r)) { // the wide and the small ones
@@ -215,8 +215,28 @@ func unquote(text string) string {
 // breaks are all that somebody may read as the end of a line.
 var breaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
 
+// Flat is text on one line.
+func Flat(text string) string {
+	return strings.ReplaceAll(breaks.Replace(strings.ToValidUTF8(text, "")), "\n", " ")
+}
+
+// unseen says a character shows nothing: what Unicode has as ignorable by
+// default, Hangul's fillers and the variation selectors with it, controls,
+// marks, and the blanks that are letters or symbols to it.
+func unseen(r rune) bool {
+	return unicode.In(r, unicode.M, unicode.C, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) ||
+		r == 0x2800 || r == 0x13441 || r == 0x13442 || r == 0x1D159
+}
+
 // markup is a tag at a line's start, as around a paste.
 var markup = regexp.MustCompile(`^\s*</?[A-Za-z][^>]*>`)
+
+// Passes says one line of a text would be quoted.
+func Passes(line string) bool { return passes(line) }
+
+// Signs are what a line that passes has at least one of, all colons and
+// brackets that passes knows: for a shell script, which cannot ask it.
+const Signs = ":[ː˸։׃܃܄᛬᠃⁚∶⩴ꓽ꞉︓﹕：𐞁﹇［"
 
 // passes says a line reads as one of fleetd's. It is asked of what the line
 // looks like, not of what it is: signs, emoji, numbers, a letter or two and a
@@ -225,18 +245,10 @@ var markup = regexp.MustCompile(`^\s*</?[A-Za-z][^>]*>`)
 // another alphabet may be any. So it takes some that are none ("Тема: …"),
 // which costs them a "> ".
 func passes(line string) bool {
-	for {
-		rest := markup.ReplaceAllString(line, "")
-		if rest == line {
-			break
-		}
-		line = rest
-	}
-	var rs []rune
-	for _, r := range norm.NFKD.String(line) {
+	line = strings.Map(func(r rune) rune {
 		switch {
-		case unicode.In(r, unicode.M, unicode.C):
-			continue
+		case unseen(r):
+			return -1
 		case r >= 0x1F150 && r <= 0x1F169: // letters in a black circle, which NFKD leaves
 			r += 'A' - 0x1F150
 		case r >= 0x1F170 && r <= 0x1F189: // in a black square
@@ -244,8 +256,16 @@ func passes(line string) bool {
 		case r >= 0x1F1E6 && r <= 0x1F1FF: // of flags
 			r += 'A' - 0x1F1E6
 		}
-		rs = append(rs, r)
+		return r
+	}, norm.NFKD.String(line))
+	for {
+		rest := markup.ReplaceAllString(line, "")
+		if rest == line {
+			break
+		}
+		line = rest
 	}
+	rs := []rune(line)
 	for signs, word := false, false; ; {
 		for len(rs) > 0 && !unicode.IsLetter(rs[0]) {
 			if rs[0] == '[' {

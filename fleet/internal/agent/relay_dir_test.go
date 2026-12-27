@@ -17,7 +17,7 @@ func TestANativeRelayRunsInItsOwnDirNotFleetdsCwd(t *testing.T) {
 	bin := t.TempDir()
 	logFile := filepath.Join(t.TempDir(), "cwd")
 	stream := filepath.Join(t.TempDir(), "stream")
-	if err := os.WriteFile(stream, []byte(relayStream("karmax", true, "sent")), 0o644); err != nil {
+	if err := os.WriteFile(stream, []byte(relaySaid("karmax", "[relayed from cc-1 — reply with: fleetctl tell cc-1 \"<text>\"]\nhello", true)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	script := "#!/bin/sh\npwd > " + logFile + "\necho \"$*\" >> " + logFile + "\ncat " + stream + "\n"

@@ -1144,6 +1144,9 @@ func (f *Fleet) assign(name, task, from string, now time.Time) error {
 	if err := f.known(name); err != nil { // the ledger's agent (reopen) may be gone from fleet.yaml
 		return err
 	}
+	if err := checkTaskID(task); err != nil {
+		return err
+	}
 	f.locks[name].Lock()
 	defer f.locks[name].Unlock()
 	defer f.heldChanged(name) // held.go: once the ledger has it
@@ -1337,7 +1340,9 @@ func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now t
 		}
 	}
 	if _, ok := f.cfg.Worker(from); ok && kind == "" {
-		text += own(withSyncNotes("", f.syncBack(ctx, from, f.reportTask(from, now), branchesIn(text, from)...))) // syncback.go: the agent's commits reach canonical first
+		for note := range strings.Lines(withSyncNotes("", f.syncBack(ctx, from, f.reportTask(from, now), branchesIn(text, from)...))) { // syncback.go: the agent's commits reach canonical first
+			text += own(note)
+		}
 	}
 	return f.deliverMsg(ctx, from, to, text, "", kind, now, true)
 }

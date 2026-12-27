@@ -111,8 +111,21 @@ var ownOpen, ownShut = "\x01" + rand.Text(), "\x02" + rand.Text()
 
 // own marks words of fleetd's own in a message, which seal leaves as they
 // are. All else is quoted where it could pass for a line of fleetd's, so
-// forgetting own costs a "> " and nothing more. A name in them must be one line.
-func own(words string) string { return ownOpen + words + ownShut }
+// forgetting own costs a "> " and nothing more. They are one line, with the
+// line ends before and after it: names, ids and notes in them bring none of
+// their own. Words that read as a sender's line are not marked: seal quotes them.
+func own(words string) string {
+	line := strings.Trim(words, "\n")
+	if line == "" {
+		return words
+	}
+	before, after, _ := strings.Cut(words, line)
+	line = who.Flat(line)
+	if who.Passes(strings.TrimPrefix(line, syncNotePrefix)) {
+		return before + line + after
+	}
+	return before + ownOpen + line + ownShut + after
+}
 
 // seal is a message without secrets, all but fleetd's own words in it quoted.
 func (f *Fleet) seal(text string) sealed {
