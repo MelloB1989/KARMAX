@@ -506,11 +506,6 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return nil, err
 		}
 		return files.onces.once(r, c.login, in.ID, s.Name, []any{in.Text, in.Files}, func(r *http.Request) (any, error) {
-			leave, err := files.turns.enter(r.Context(), s.Name) // messages go in as they came, though one waits for its files
-			if err != nil {
-				return nil, err
-			}
-			defer leave()
 			still := func() error {
 				c, err := chatNow(r)
 				if err != nil {
