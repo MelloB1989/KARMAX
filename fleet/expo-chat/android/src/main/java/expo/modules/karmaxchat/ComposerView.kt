@@ -311,9 +311,11 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     box.set(side.toFloat(), height - shown, (width - side).toFloat(), height.toFloat())
     invalidateOutline()
     val x = side + before
-    val text = shown.roundToInt() - if (low) row - style.px(8f) else 0
-    val room = min(text - 2 * style.px(15f) + 1, field.measuredHeight)
+    val text = goal - if (low) row - style.px(8f) else 0
+    // It has its last height at once and only the ground grows, or the text would scroll in it.
+    val room = min(field.measuredHeight, (style.field.lineHeight * (LINES + 0.4f)).toInt())
     val y = box.top.roundToInt() + (text - room) / 2
+    if (room >= field.measuredHeight && field.scrollY != 0) field.scrollTo(0, 0)
     field.layout(x, y, x + field.measuredWidth, y + room)
     val extra = (style.target - round) / 2
     val right = width - side - inset + extra

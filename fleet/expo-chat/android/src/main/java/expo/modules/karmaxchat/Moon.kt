@@ -85,11 +85,13 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
     alpha: Float = 1f,
     tone: Int = 0,
     pulse: Float = -1f,
+    /** `tone` is said by a ring with two gaps: a sign and not only a colour. */
+    broken: Boolean = false,
     alive: Boolean = false
   ) {
     val small = !alive && radius * 2 < 28 * density
     val large = radius * 2 >= 56 * density
-    val tint = toned(if (small) 0 else tone, progress)
+    val tint = toned(if (!alive) 0 else tone, progress)
     canvas.save()
     canvas.translate(x, y)
     canvas.scale(radius, radius)
@@ -146,7 +148,13 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
       }
     }
     canvas.restore()
-    if (small && tone != 0) {
+    if (broken && tone != 0) {
+      ring.color = tone.faded(alpha)
+      ring.strokeWidth = 1.5f * density / radius
+      val r = 1f + ring.strokeWidth * 1.3f
+      canvas.drawArc(-r, -r, r, r, -20f, 130f, false, ring)
+      canvas.drawArc(-r, -r, r, r, 160f, 130f, false, ring)
+    } else if (!alive && tone != 0) {
       ring.color = tone.faded(alpha)
       ring.strokeWidth = 1.5f * density / radius
       canvas.drawCircle(0f, 0f, 1f + ring.strokeWidth, ring)

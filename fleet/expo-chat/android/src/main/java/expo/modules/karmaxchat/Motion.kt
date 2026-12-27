@@ -72,6 +72,15 @@ class Roll {
     return old != null
   }
 
+  /** What stands behind the words waits until the old ones are gone: where, and how visible. */
+  fun behind(paint: TextPaint, room: Float): Pair<Float, Float> {
+    val age = (SystemClock.uptimeMillis() - since).toFloat()
+    val before = old
+    if (before == null || age >= IN) return paint.measureText(cut(text, paint, room)) to 1f
+    if (age < OUT) return paint.measureText(cut(before, paint, room)) to (1 - age / 100f).coerceAtLeast(0f)
+    return paint.measureText(cut(text, paint, room)) to ((age - OUT) / (IN - OUT)).coerceIn(0f, 1f)
+  }
+
   fun cut(words: String, paint: TextPaint, room: Float) =
     TextUtils.ellipsize(words, paint, room, TextUtils.TruncateAt.END).toString()
 

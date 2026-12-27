@@ -130,14 +130,19 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
     row as Row.Ask
     val old = this.row
     if (old?.ask == row.ask && old.place == row.place) return
+    if (old?.key != row.key) {
+      spots.clear()
+      labels = emptyList()
+    }
     this.row = row
     val ask = row.ask
+    keep()
     val content = when {
       ask.answered != null || ask.state == Item.Ask.State.CLOSED -> folded(ask, ask.answered)
       else -> open(ask)
     }
     val over = ask.answered != null && old?.ask?.id == ask.id && old.ask.answered == null
-    val places = if (over) chosen.map { it?.let(::place) } else emptyList()
+    val places = if (over) ask.questions.indices.map { q -> spot(q, ask.answered?.getOrNull(q)) } else emptyList()
     show(row, content, !over)
     if (over && height > 0 && motionAllowed()) {
       grow()
@@ -146,8 +151,20 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
     }
   }
 
-  /** The label of what was chosen, per question; and where the answer stands when it is over. */
-  private var chosen: Array<View?> = emptyArray()
+  /** The labels of the options, per question, and where each stood when it was last on the screen. */
+  private var labels: List<Map<String, View>> = emptyList()
+  private val spots = HashMap<Pair<Int, String>, IntArray>()
+
+  private fun keep() {
+    labels.forEachIndexed { q, all ->
+      for ((label, view) in all) place(view)?.let { spots[q to label] = it }
+    }
+  }
+
+  /** Where the answer comes from, whoever has given it: here, or on another device. */
+  private fun spot(q: Int, answer: Answer?): IntArray? =
+    answer?.choices?.firstNotNullOfOrNull { spots[q to it] }
+
   private var said: List<View> = emptyList()
   private var lines: List<View> = emptyList()
 
@@ -195,7 +212,8 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
     val card = ground()
     val picks = picks(ask)
     val busy = ask.state == Item.Ask.State.BUSY
-    chosen = arrayOfNulls(ask.questions.size)
+    val names = List(ask.questions.size) { HashMap<String, View>() }
+    labels = names
     val rows = ArrayList<View>()
     ask.questions.forEachIndexed { q, question ->
       if (question.header != null) {
@@ -231,7 +249,7 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
         }
         val choice = Choice(mark, line, name, about)
         choice.set(i in picks.choices[q], false)
-        if (i in picks.choices[q]) chosen[q] = name
+        names[q][option.label] = name
         rows.add(line)
         line.accessibilityDelegate = object : View.AccessibilityDelegate() {
           override fun onInitializeAccessibilityNodeInfo(
@@ -256,7 +274,6 @@ class AskRowView(stage: Stage) : CardRowView(stage) {
               if (!was) own?.text?.clear()
             }
             marks.forEachIndexed { n, choice -> choice.set(n in chosen, true) }
-            this@AskRowView.chosen[q] = marks.getOrNull(chosen.firstOrNull() ?: -1)?.name
             ready(ask)
           }
         }
@@ -426,11 +443,15 @@ class ProposalRowView(stage: Stage) : CardRowView(stage) {
     if (old?.card == row.card && old.place == row.place) return
     this.row = row
     val turned = old?.card?.id == row.card.id && old.card.state != row.card.state
+    buttons = if (turned && row.card.state == Item.Card.State.DONE) actions?.places(old.card.actions) else null
     val fresh = if (isAttachedToWindow && row.key == arrived) born else 0L
     show(row, card(row.card, turned, fresh), !turned || row.card.state != Item.Card.State.DONE)
     if (turned && row.card.state == Item.Card.State.DONE) grow()
     content(row)
   }
+
+  private var actions: ActionsView? = null
+  private var buttons: List<ButtonPlace>? = null
 
   private var arrived: String? = null
   private var born = 0L
@@ -471,25 +492,22 @@ class ProposalRowView(stage: Stage) : CardRowView(stage) {
     val busy = card.state == Item.Card.State.BUSY
     val done = card.state == Item.Card.State.DONE
     if (done) {
-      ground.below(DoneLine(stage, card.note ?: "", if (turned) SystemClock.uptimeMillis() else 0L), style.px(12f))
-    } else if (card.note != null || busy) {
+      ground.below(DoneLine(stage, card.note ?: "", if (turned) SystemClock.uptimeMillis() else 0L, buttons), style.px(18f))
+      (ground.getChildAt(ground.childCount - 1).layoutParams as LinearLayout.LayoutParams).bottomMargin = -style.px(6f)
+    } else if (card.note != null) {
       ground.below(
         LinearLayout(context).apply {
           gravity = Gravity.CENTER_VERTICAL
-          if (busy) {
+          if (card.state == Item.Card.State.FAILED) {
             addView(
-              FigureView(context).also {
-                it.set(style, Presence(Presence.State.THINKING, false, 0.5f, null), 18f)
-              },
-              LinearLayout.LayoutParams(style.px(36f), style.px(36f)).also {
-                it.marginStart = -style.px(9f)
-              }
+              AlertMark(stage),
+              LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .also { it.marginEnd = style.px(8f) }
             )
           }
-          val words = card.note ?: card.actions.firstOrNull { it.main }?.label ?: ""
           addView(
             stage.label(
-              words, style.quiet,
+              card.note, style.quiet,
               if (card.state == Item.Card.State.FAILED) style.colors.broken else style.colors.muted
             ),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -499,14 +517,18 @@ class ProposalRowView(stage: Stage) : CardRowView(stage) {
         style.px(16f)
       )
     }
-    if (!busy && !done) {
+    if (!done) {
       if (card.actions.isNotEmpty()) {
         val actions = ActionsView(stage)
+        this.actions = actions
         for (action in card.actions) {
           actions.addView(
             stage.button(action.label, action.main) {
               if (action.main) confirmed()
               stage.host.action(card.id, action.id)
+            }.apply {
+              isEnabled = !busy
+              if (busy) alpha = 0.6f
             }
           )
         }
@@ -525,7 +547,9 @@ class ProposalRowView(stage: Stage) : CardRowView(stage) {
     is Part.Text -> stage.label(part.text, style.body)
     is Part.Before -> stage.column().apply {
       if (part.label != null) below(stage.label(part.label, style.fact))
-      below(StruckText(stage, part.text, fresh))
+      val old = StruckText(stage, part.text, fresh)
+      if (part.label == null) old.contentDescription = stage.words.said("before", part.text)
+      below(old)
     }
     is Part.After -> Uncovered(stage, fresh).apply {
       background = rounded(style.colors.added, style.dp(14f))
@@ -533,7 +557,9 @@ class ProposalRowView(stage: Stage) : CardRowView(stage) {
       if (part.label != null) {
         below(stage.label(part.label, style.fact, style.colors.onAdded.faded(0.8f)))
       }
-      below(stage.label(part.text, style.card, style.colors.onAdded))
+      val new = stage.label(part.text, style.card, style.colors.onAdded)
+      if (part.label == null) new.contentDescription = stage.words.said("after", part.text)
+      below(new)
     }
     is Part.Facts -> stage.column().apply {
       part.facts.forEachIndexed { i, (name, value) ->
@@ -600,6 +626,18 @@ private class ChevronView(private val stage: Stage) : View(stage.context) {
 private class ActionsView(stage: Stage) : ViewGroup(stage.context) {
   private val gap = stage.style.px(6f)
   private var stacked = false
+
+  /** Where its buttons stand, seen from the words of the card. */
+  fun places(actions: List<Action>): List<ButtonPlace>? {
+    if (width == 0 || actions.size != childCount) return null
+    return actions.mapIndexed { i, action ->
+      val view = getChildAt(i)
+      ButtonPlace(
+        android.graphics.RectF(view.left - gap.toFloat(), view.top.toFloat(), view.right - gap.toFloat(), view.bottom.toFloat()),
+        action.label, action.main
+      )
+    }
+  }
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
     val width = MeasureSpec.getSize(widthMeasureSpec)

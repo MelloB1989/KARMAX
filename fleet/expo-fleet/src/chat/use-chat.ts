@@ -22,6 +22,7 @@ export function useChat(options: ChatOptions) {
   const [started, setStarted] = useState<string>();
   const session = options.session ?? started;
   const [state, setState] = useState<ChatState>(session ? LOADING : NOTHING);
+  const [shown, setShown] = useState(session);
   const line = useRef<ChatLine>(undefined);
   const said = useRef<Entry[]>([]);
   const latest = useRef(options);
@@ -44,6 +45,7 @@ export function useChat(options: ChatOptions) {
     said.current = [];
     line.current = now;
     setState(now.state);
+    setShown(session);
     now.start();
     return () => {
       line.current = undefined;
@@ -86,5 +88,7 @@ export function useChat(options: ChatOptions) {
     setState((now) => ({ ...now, entries: said.current }));
   }, []);
   const wake = useCallback(() => line.current?.wake(), []);
-  return { session, state, send, answer, choose, drop, wake };
+  // The session is known one render before its line is: nothing may be sent in between.
+  const settled = session === shown ? state : { ...state, loaded: false };
+  return { session, state: settled, send, answer, choose, drop, wake };
 }

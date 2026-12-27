@@ -171,6 +171,33 @@ class DoneMark(private val stage: Stage, private val fresh: Long, private val re
   }
 }
 
+/** A circled exclamation mark. */
+fun alert(canvas: Canvas, x: Float, y: Float, radius: Float, paint: Paint, color: Int) {
+  val stroke = radius * 0.22f
+  line(paint, color, stroke)
+  canvas.drawCircle(x, y, radius - stroke / 2, paint)
+  canvas.drawLine(x, y - radius * 0.46f, x, y + radius * 0.08f, paint)
+  paint.style = Paint.Style.FILL
+  canvas.drawCircle(x, y + radius * 0.46f, stroke * 0.62f, paint)
+}
+
+@android.annotation.SuppressLint("ViewConstructor")
+class AlertMark(private val stage: Stage) : View(stage.context) {
+  private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+  init {
+    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+  }
+
+  override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    val size = (stage.style.body.paint.textSize * 1.1f).toInt()
+    setMeasuredDimension(size, size)
+  }
+
+  override fun onDraw(canvas: Canvas) =
+    alert(canvas, width / 2f, height / 2f, width / 2f, paint, stage.style.colors.broken)
+}
+
 /** A row that fills with a colour from where it was touched. */
 class FillLine(private val stage: Stage, private val radius: Float) : LinearLayout(stage.context) {
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -280,9 +307,13 @@ class Uncovered(private val stage: Stage, private val since: Long) : LinearLayou
   }
 }
 
+class ButtonPlace(val box: RectF, val label: String, val main: Boolean)
+
 /** What the button of a card becomes when the thing is done: a pill, a circle, a quiet mark with a note. */
 @android.annotation.SuppressLint("ViewConstructor")
-class DoneLine(private val stage: Stage, words: String, private val since: Long) : ViewGroup(stage.context) {
+class DoneLine(
+  private val stage: Stage, words: String, private val since: Long, private val buttons: List<ButtonPlace>?
+) : ViewGroup(stage.context) {
   private val style = stage.style
   private val note = stage.label(words, style.card, style.colors.muted)
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -314,6 +345,25 @@ class DoneLine(private val stage: Stage, words: String, private val since: Long)
     }
   }
 
+  private val words = android.text.TextPaint(style.medium.paint)
+
+  /** A button as it was, on its way out. */
+  private fun button(canvas: Canvas, box: RectF, label: String, ground: Int, ink: Int, alpha: Float) {
+    val r = minOf(style.dp(24f), box.height() / 2)
+    if (ground != 0) {
+      paint.style = Paint.Style.FILL
+      paint.color = ground.faded(alpha)
+      canvas.drawRoundRect(box, r, r, paint)
+    }
+    words.color = ink.faded(alpha)
+    val text = android.text.TextUtils.ellipsize(
+      label, words, maxOf(0f, box.width() - r), android.text.TextUtils.TruncateAt.END
+    ).toString()
+    canvas.drawText(
+      text, box.centerX() - words.measureText(text) / 2, box.centerY() + words.textSize * 0.35f, words
+    )
+  }
+
   override fun onDraw(canvas: Canvas) {
     val now = android.os.SystemClock.uptimeMillis()
     val c = style.colors
@@ -321,19 +371,27 @@ class DoneLine(private val stage: Stage, words: String, private val since: Long)
     val quiet = part(since, now, 1200, 500)
     val turn = part(since, now, 0, 180)
     note.alpha = part(since, now, 740, 260)
-    val wide = lerp(width.toFloat(), small, shrink)
-    val high = lerp(style.target.toFloat(), small, shrink)
-    val x = if (layoutDirection == LAYOUT_DIRECTION_RTL) width - wide else 0f
-    box.set(x, (height - high) / 2, x + wide, (height + high) / 2)
+    val main = buttons?.firstOrNull { it.main }?.box
+    val grown = if (main == null) 1f else spring(since, now, 0, 340)
+    val gone = part(since, now, 0, 180)
+    if (gone < 1f) buttons?.forEach { if (!it.main) button(canvas, it.box, it.label, c.surface, c.text, 1 - gone) }
+    val full = main?.height()?.coerceAtMost(height.toFloat()) ?: style.target.toFloat()
+    val wide = lerp(lerp(main?.width() ?: 0f, width.toFloat(), grown), small, shrink)
+    val high = lerp(full, small, shrink)
+    val right = layoutDirection == LAYOUT_DIRECTION_RTL
+    val x = if (right) lerp(main?.left ?: 0f, width - wide, grown) else (main?.left ?: 0f) * (1 - grown)
+    val y = lerp(main?.centerY() ?: 0f, height / 2f, grown)
+    box.set(x, y - high / 2, x + wide, y + high / 2)
     paint.style = Paint.Style.FILL
     paint.color = mix(mix(c.accent, c.done, turn), c.added, quiet)
     canvas.drawRoundRect(box, high / 2, high / 2, paint)
+    if (gone < 1f) buttons?.firstOrNull { it.main }?.let { button(canvas, box, it.label, 0, c.onAccent, 1 - gone) }
     val s = lerp(style.dp(12f), style.dp(10f), shrink)
     val mx = box.centerX()
     val my = box.centerY()
     box.set(mx - s, my - s, mx + s, my + s)
     line(paint, mix(c.background, c.onAdded, quiet), style.dp(2f))
-    mark.draw(canvas, box, paint, part(since, now, 120, 280))
+    mark.draw(canvas, box, paint, part(since, now, 160, 260))
     if (since != 0L && now - since < 1750) postInvalidateOnAnimation()
   }
 }

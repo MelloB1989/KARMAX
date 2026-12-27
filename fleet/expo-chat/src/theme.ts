@@ -58,4 +58,6 @@ export const defaultWords: Words = {
   showSteps: 'Show the steps',
   hideSteps: 'Hide the steps',
   nextAnswer: 'From the next answer',
+  before: 'Before',
+  after: 'After',
 };

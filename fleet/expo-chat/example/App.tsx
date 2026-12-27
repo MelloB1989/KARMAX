@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useBundledFonts } from './fonts';
-import { Linking, StyleSheet, useColorScheme, View } from 'react-native';
+import { Linking, StatusBar, StyleSheet, useColorScheme, View } from 'react-native';
 import {
   AgentChat,
   mergeTheme,
@@ -164,6 +164,7 @@ export default function App() {
   if (!ready || !scene) return null;
   return (
     <View style={[styles.all, { backgroundColor: mergeTheme(theme)[dark ? 'dark' : 'light'].background }]}>
+      <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
       <AgentChat
         ref={chat}
         items={items}

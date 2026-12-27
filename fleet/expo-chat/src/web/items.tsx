@@ -201,6 +201,7 @@ export const QuestionView = memo(function QuestionView({ item, calls, fresh }: {
 });
 
 export const CardView = memo(function CardView({ item, calls, fresh }: { item: CardItem; calls: Calls; fresh: boolean }) {
+  const { words } = useLook();
   const { state, note } = item;
   // Whoever sees it done from the start sees no more than that it is.
   const [open] = useState(state !== 'done');
@@ -220,6 +221,7 @@ export const CardView = memo(function CardView({ item, calls, fresh }: { item: C
             return (
               <div key={at} className={part.as === 'before' ? 'kc-before' : 'kc-after'}>
                 {part.label ? <div className="kc-fact" style={{ color: 'inherit', opacity: 0.8 }}>{part.label}</div> : null}
+                {part.label ? null : <span className="kc-said">{words[part.as]}: </span>}
                 <Tag>{part.text}</Tag>
               </div>
             );
