@@ -42,12 +42,19 @@ exec "$@"
 }
 
 // leadClaude is the lead user's claude: a session writes its file in $HOME/.claude/sessions; a relay (-p) logs who
-// and where it ran and says SendMessage got through.
+// and where it ran, sends what it was given, and says SendMessage got through.
 const leadClaude = `#!/bin/sh
 if [ "$1" = -p ]; then
 	echo "relay home=$HOME pwd=$PWD role=$FLEET_ROLE" >> "$HOME/relays"
-	echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"SendMessage","input":{"to":"lead-shop-peer"}}]}}'
+	words=$(sed -n '/^<message-[A-Z2-7]*>$/,/^<\/message-/p' | sed -e '1d;$d' -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/$/\\n/' | tr -d '\n')
+	printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"SendMessage","input":{"to":"lead-shop-peer","message":"%s"}}]}}\n' "$words"
 	echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"{\"success\":true}"}]}}'
+	exit 0
+fi
+if [ "$1" = agents ]; then
+	printf '['; sep=
+	for f in "$HOME"/.claude/sessions/*.json; do printf '%s' "$sep"; cat "$f"; sep=,; done
+	echo ']'
 	exit 0
 fi
 id=

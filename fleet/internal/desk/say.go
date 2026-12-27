@@ -100,7 +100,7 @@ func (l *sayLocks) enter(ctx context.Context, name string) (leave func(), err er
 // starting is waited for, up to SayWait. may, when given, is asked right
 // before the paste whether the message may still be said; one that is pasted
 // is sent, whatever becomes of its sender.
-func (m *Manager) Say(ctx context.Context, name, text string, may func() error) error {
+func (m *Manager) Say(ctx context.Context, name, text string, may func() error) (err error) {
 	if text = plainMessage(text); text == "" {
 		return invalidf("an empty message")
 	}
@@ -129,7 +129,13 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 	// From here to its Enter it is one act: half of one would go with the next person's message.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sayAct)
 	defer cancel()
-	m.saidBy(ctx, name, text)
+	drop, unsend := m.saidBy(ctx, name, text), m.sends(text)
+	defer func() {
+		if err != nil {
+			drop()
+			unsend()
+		}
+	}()
 	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 	box, _, err := m.inputBox(ctx, name)
 	if err != nil {

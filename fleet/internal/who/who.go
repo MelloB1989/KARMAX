@@ -105,7 +105,7 @@ func clean(s string) string {
 		switch {
 		case unicode.IsSpace(r):
 			return ' '
-		case unicode.In(r, unicode.C, unicode.Zl, unicode.Zp) || strings.ContainsRune("<>()", r) || r == utf8.RuneError:
+		case unseen(r) && !unicode.Is(unicode.M, r) || unicode.In(r, unicode.Zl, unicode.Zp) || strings.ContainsRune("<>()", r) || r == utf8.RuneError:
 			return -1
 		}
 		switch norm.NFKC.String(string(r)) { // the wide and the small ones
@@ -215,15 +215,49 @@ func unquote(text string) string {
 // breaks are all that somebody may read as the end of a line.
 var breaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
 
+// Flat is text on one line.
+func Flat(text string) string {
+	return strings.ReplaceAll(breaks.Replace(strings.ToValidUTF8(text, "")), "\n", " ")
+}
+
+// unseen says a character shows nothing: what Unicode has as ignorable by
+// default, Hangul's fillers and the variation selectors with it, controls,
+// marks, and the blanks that are letters or symbols to it.
+func unseen(r rune) bool {
+	return unicode.In(r, unicode.M, unicode.C, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) ||
+		r == 0x2800 || r == 0x13441 || r == 0x13442 || r == 0x1D159
+}
+
 // markup is a tag at a line's start, as around a paste.
 var markup = regexp.MustCompile(`^\s*</?[A-Za-z][^>]*>`)
 
+// Passes says one line of a text would be quoted.
+func Passes(line string) bool { return passes(line) }
+
+// Signs are what a line that passes has at least one of, all colons and
+// brackets that passes knows: for a shell script, which cannot ask it.
+const Signs = ":[ː˸։׃܃܄᛬᠃⁚∶⩴ꓽ꞉︓﹕：𐞁﹇［"
+
 // passes says a line reads as one of fleetd's. It is asked of what the line
-// looks like: signs and spaces before the first letter do not count, nor do
-// marks, invisible characters and spaces between letters, and a letter of
+// looks like, not of what it is: signs, emoji, numbers, a letter or two and a
+// word with a colon ("user:") may stand before it; marks, invisible
+// characters, signs and spaces between letters do not count; a letter of
 // another alphabet may be any. So it takes some that are none ("Тема: …"),
 // which costs them a "> ".
 func passes(line string) bool {
+	line = strings.Map(func(r rune) rune {
+		switch {
+		case unseen(r):
+			return -1
+		case r >= 0x1F150 && r <= 0x1F169: // letters in a black circle, which NFKD leaves
+			r += 'A' - 0x1F150
+		case r >= 0x1F170 && r <= 0x1F189: // in a black square
+			r += 'A' - 0x1F170
+		case r >= 0x1F1E6 && r <= 0x1F1FF: // of flags
+			r += 'A' - 0x1F1E6
+		}
+		return r
+	}, norm.NFKD.String(line))
 	for {
 		rest := markup.ReplaceAllString(line, "")
 		if rest == line {
@@ -231,22 +265,64 @@ func passes(line string) bool {
 		}
 		line = rest
 	}
-	want, at, signs := "from", 0, false
-	for _, r := range norm.NFKD.String(line) {
+	rs := []rune(line)
+	for signs, word := false, false; ; {
+		for len(rs) > 0 && !unicode.IsLetter(rs[0]) {
+			if rs[0] == '[' {
+				// "- [ ] milk" and "* [docs](x)" are lists, "is [this] it" is a sentence.
+				if rest := string(rs); word && ours.MatchString(rest) || !word && (!signs || !listed.MatchString(rest)) {
+					return true
+				}
+			}
+			signs = signs || !unicode.IsSpace(rs[0]) && rs[0] != '>'
+			rs = rs[1:]
+		}
+		if len(rs) == 0 {
+			return false
+		}
+		if from(rs) {
+			return true
+		}
+		n := 0
+		for n < len(rs) && (unicode.IsLetter(rs[n]) || unicode.IsDigit(rs[n])) {
+			n++
+		}
+		if n > 2 && (n == len(rs) || !colon(rs[n])) {
+			return false
+		}
+		word = n == len(rs) || !colon(rs[n])
+		rs, signs = rs[n:], true
+	}
+}
+
+// ours is a mark of fleetd's own behind a short word.
+var ours = regexp.MustCompile(`(?i)^\[\s*(?:fleetd|relayed)\b`)
+
+// listed is what a list's item may begin with: a box to tick, or a link.
+var listed = regexp.MustCompile(`^\[(?:[ xX]\]|[^\]]*\]\()`)
+
+func colon(r rune) bool { return strings.ContainsRune(":˸։׃܃܄᛬᠃⁚∶ꓽ꞉︰ː", r) }
+
+// from says rs begins with something that looks like "From:".
+func from(rs []rune) bool {
+	const want = "from"
+	at := 0
+	for i := 0; i < len(rs); i++ {
+		r := unicode.ToLower(rs[i])
 		switch {
-		case unicode.IsSpace(r) || unicode.In(r, unicode.M, unicode.C):
-			continue
-		case at == 0 && r == '[':
-			return !signs // "- [ ] buy milk" is a list
-		case at == len(want):
-			return strings.ContainsRune(":˸։׃܃܄᛬᠃⁚∶ꓽ꞉︰ː", r)
-		case r < utf8.RuneSelf && !unicode.IsLetter(r) && !unicode.IsDigit(r), at == 0 && !unicode.IsLetter(r) && r >= utf8.RuneSelf && !unicode.IsSymbol(r):
-			if at > 0 {
+		case at == len(want) && colon(r):
+			return true
+		case !unicode.IsLetter(r) && !unicode.IsDigit(r):
+			if colon(r) {
 				return false
 			}
-			signs = signs || r != '>'
-			continue // a sign before it: "- ", "> ", "**"
-		case r < utf8.RuneSelf && unicode.ToLower(r) != rune(want[at]) && !(r == '0' && want[at] == 'o'):
+			continue
+		case at == len(want):
+			return false
+		case r == rune(want[at]), r >= utf8.RuneSelf, r == '0' && want[at] == 'o':
+		case want[at] == 'm' && r == 'r' && i+1 < len(rs) && unicode.ToLower(rs[i+1]) == 'n':
+			i++
+		default:
 			return false
 		}
 		at++
@@ -279,19 +355,45 @@ func Read(message string) (*Person, string) {
 	return p, unquote(text)
 }
 
-type personKey struct{}
+// Asker is who made the request that a context belongs to. fleetd's own work has none.
+type Asker struct {
+	Person *Person // the tailnet's
+	Agent  string  // the agent whose key it proved
+	Full   bool    // fleetd's own token: whoever has the host
+}
+
+type askerKey struct{}
+
+// WithAsker is ctx of a request of a's.
+func WithAsker(ctx context.Context, a Asker) context.Context {
+	return context.WithValue(ctx, askerKey{}, a)
+}
 
 // With is ctx of what p asked for: what is written to a session in it is p's.
-func With(ctx context.Context, p Person) context.Context {
-	return context.WithValue(ctx, personKey{}, p)
+func With(ctx context.Context, p Person) context.Context { return WithAsker(ctx, Asker{Person: &p}) }
+
+// AskerOf is who asked for what ctx is of, nil for fleetd itself.
+func AskerOf(ctx context.Context) *Asker {
+	if a, ok := ctx.Value(askerKey{}).(Asker); ok {
+		return &a
+	}
+	return nil
 }
 
 // From is the person With put into ctx, nil without one.
 func From(ctx context.Context) *Person {
-	if p, ok := ctx.Value(personKey{}).(Person); ok {
-		return &p
+	if a := AskerOf(ctx); a != nil {
+		return a.Person
 	}
 	return nil
+}
+
+// Clean is a name from outside as it may stand in words of fleetd's: one line, and nothing that hides or turns round.
+func Clean(name string) string { return clean(name) }
+
+// OneLine says a name has nothing that could begin a line or hide one.
+func OneLine(name string) bool {
+	return utf8.ValidString(name) && !strings.ContainsFunc(name, func(r rune) bool { return unicode.In(r, unicode.C, unicode.Zl, unicode.Zp) })
 }
 
 // Rules is what a session is told once of the line.

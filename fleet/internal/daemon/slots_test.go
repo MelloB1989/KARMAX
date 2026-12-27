@@ -403,15 +403,15 @@ func TestASlotsAskAnswerAndModelAreItsOwn(t *testing.T) {
 	f.Tick(context.Background(), t0)
 	ctx := context.Background()
 	for _, w := range []string{"agent-01", "agent-01:2"} {
-		if err := f.Assign(ctx, w, "t-"+w, "operator", "", t0); err != nil {
+		if err := f.Assign(ctx, w, "t-"+strings.ReplaceAll(w, ":", "-"), "operator", "", t0); err != nil {
 			t.Fatal(err)
 		}
 	}
-	done := askOn(t, f, ctx, "agent-01:2", "t-agent-01:2", "which base?", time.Minute, t0)
-	if in, _ := f.db.Inbox(0); len(in) != 1 || in[0].From != "agent-01:2" || in[0].Task != "t-agent-01:2" {
+	done := askOn(t, f, ctx, "agent-01:2", "t-agent-01-2", "which base?", time.Minute, t0)
+	if in, _ := f.db.Inbox(0); len(in) != 1 || in[0].From != "agent-01:2" || in[0].Task != "t-agent-01-2" {
 		t.Fatalf("the question is filed as %+v, want slot 2's on its task", in)
 	}
-	if blocked, err := f.Answer(ctx, "t-agent-01:2", "operator", "origin/main", t0); err != nil || !blocked {
+	if blocked, err := f.Answer(ctx, "t-agent-01-2", "operator", "origin/main", t0); err != nil || !blocked {
 		t.Fatalf("answer = %v, %v", blocked, err)
 	}
 	if r := within(t, done); r.err != nil || r.rep.Answer != "From: the operator <no email known> (operator, fleetctl)\norigin/main" {

@@ -225,11 +225,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 				g.now()
 			}
 		}
-		ctx := r.Context()
-		if c := st.caller(); c != nil {
-			ctx = asking(ctx, c.Person)
-		}
-		r = r.WithContext(context.WithValue(ctx, standingKey{}, st))
+		r = r.WithContext(context.WithValue(r.Context(), standingKey{}, st))
 		if folder != "" && caller(d, grants).getsFiles(folder) {
 			if crossSite(r) {
 				writeErr(w, http.StatusForbidden, errors.New("a request from a web page: fleetd takes none"))

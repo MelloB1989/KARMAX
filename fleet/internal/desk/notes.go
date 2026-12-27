@@ -26,7 +26,7 @@ import (
 
 // hookScript is HookScript: it never fails Claude Code, and keeps only a
 // notification's payload (Claude Code's message), never a prompt.
-const hookScript = `#!/bin/sh
+var hookScript = `#!/bin/sh
 # fleetd's desk: Claude Code's hooks leave a note of what it needs
 # (fleet/internal/desk/notes.go). Written by fleetd.
 s=$FLEET_DESK_SESSION
@@ -49,7 +49,8 @@ else
 fi
 mv -f "$t" "$d/$s" 2>/dev/null
 [ "$1" = prompt ] || exit 0
-w="$d/.who/$s"; h="$d/.who/.host"
+w="$d/.who/$s"; h="$d/.who/.host"; u="$w.used"
+mkdir -p "$d/.who" 2>/dev/null
 ` + whoTyped + `who_typed
 exit 0
 `

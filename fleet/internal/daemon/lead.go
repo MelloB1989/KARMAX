@@ -155,7 +155,7 @@ func (f *Fleet) briefLeadSoon(ctx context.Context, p ledger.Project, note string
 		if !briefed && f.briefLead(ctx, p) == nil {
 			briefed = true
 		}
-		if briefed && (note == "" || f.leadDesk().Tell(ctx, p.Lead, "fleetd", note) == nil) {
+		if briefed && (note == "" || f.tellLeadDesk(ctx, f.leadDesk(), p.Lead, note) == nil) {
 			return
 		}
 		select {
@@ -202,7 +202,7 @@ func (f *Fleet) briefLead(ctx context.Context, p ledger.Project) error {
 	if b, err := os.ReadFile(file); err == nil && string(b) == key {
 		return nil
 	}
-	if err := d.Tell(ctx, p.Lead, "fleetd", f.leadBrief(p)); err != nil {
+	if err := f.tellLeadDesk(ctx, d, p.Lead, f.leadBrief(p)); err != nil {
 		return err
 	}
 	f.event(p.Lead, "fleet.lead_briefed", "", map[string]string{"project": p.ID})
@@ -257,7 +257,7 @@ func (f *Fleet) tellLead(ctx context.Context, p ledger.Project, text string, now
 		_ = f.briefLead(ctx, p) // the brief comes first, as a restart may have cut it off
 		err := f.leadIsOurs(ctx, p)
 		if err == nil {
-			err = d.Tell(ctx, p.Lead, "fleetd", text)
+			err = f.tellLeadDesk(ctx, d, p.Lead, text)
 		}
 		if err == nil {
 			f.event(p.Lead, "fleet.lead_told", "", map[string]string{"project": p.ID, "text": clip(text, 200)})

@@ -158,9 +158,9 @@ func (f *Fleet) escalate(ctx context.Context, now time.Time) {
 		switch {
 		case q.Escalated.IsZero() && now.Sub(q.At) >= window:
 			if orch != "" {
-				if err := f.deliverMsg(ctx, q.Agent, orch, f.escalation(q, now), noTask, "", now, true); err != nil {
+				if err := f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, orch, f.escalation(q, now), noTask, "", now, true); err != nil {
 					var held *Held
-					if !errors.As(err, &held) {
+					if !errors.As(err, &held) && !lost(err) {
 						f.Log("escalate question %d of %s: %v; trying again next tick", q.ID, q.Task, err)
 						continue
 					}

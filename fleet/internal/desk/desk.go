@@ -113,6 +113,8 @@ type Manager struct {
 	// AtHost is who works at this machine itself (customize.yaml's people: host); nil: nobody is known.
 	AtHost        func() who.Person
 	whoMu, saidMu sync.Mutex
+	enters        map[string]enter // under saidMu
+	sent          sentLog
 	// Relay sends a message to the Claude Code session named to on this
 	// machine, from another session (Tell); nil and nobody can.
 	Relay func(ctx context.Context, to, from, text string) error

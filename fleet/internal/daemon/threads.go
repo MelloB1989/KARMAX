@@ -10,7 +10,6 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
-	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // threadMeta files a message between two agents with its project, both tasks and its thread; peer says it is one.
@@ -50,9 +49,9 @@ func (f *Fleet) threadMeta(r ledger.Relay, now time.Time) (_ ledger.Relay, peer 
 var threadTag = regexp.MustCompile(`^\[[a-z]+ #\d+(, re #\d+)?: reply with --reply-to \d+\] `)
 
 // threadStarted makes a new peer message its thread's root and tags its text with its id; it returns the text to send.
-func (f *Fleet) threadStarted(id int64, r ledger.Relay, peer bool) string {
+func (f *Fleet) threadStarted(id int64, r ledger.Relay, peer bool) sealed {
 	if !peer {
-		return r.Text
+		return sealed(r.Text)
 	}
 	if r.Thread == 0 {
 		if err := f.db.StartThread(id); err != nil {
@@ -64,7 +63,7 @@ func (f *Fleet) threadStarted(id int64, r ledger.Relay, peer bool) string {
 	case ledger.KindAnswer, ledger.KindBlocker, ledger.KindHandoff:
 	default:
 		if r.Project == "" && r.ReplyTo == 0 {
-			return r.Text
+			return sealed(r.Text)
 		}
 	}
 	tag := fmt.Sprintf("[%s #%d", ledger.KindOr(r.Kind), id)
@@ -74,9 +73,9 @@ func (f *Fleet) threadStarted(id int64, r ledger.Relay, peer bool) string {
 	text := tag + fmt.Sprintf(": reply with --reply-to %d] ", id) + r.Text
 	if err := f.db.SetRelayText(id, text); err != nil {
 		f.Log("ledger: tag relay %d: %v", id, err)
-		return r.Text
+		return sealed(r.Text)
 	}
-	return text
+	return sealed(text)
 }
 
 // Threads lists messages between agents for the orchestrator and the leads.
@@ -117,7 +116,6 @@ func (f *Fleet) SendThread(ctx context.Context, m fleetapi.ThreadSend, now time.
 	if err := f.known(m.From); err != nil {
 		return 0, fmt.Errorf("%w: %v", ErrBadInput, err)
 	}
-	m.Text = who.Quote(m.Text)
 	kind := m.Kind
 	if kind == "" {
 		kind = ledger.KindFYI
@@ -130,7 +128,7 @@ func (f *Fleet) SendThread(ctx context.Context, m fleetapi.ThreadSend, now time.
 		}
 		agent := f.agentOn(pt)
 		if agent == "" {
-			return f.holdForTask(m.From, project, pt.ID, kind, m.Text, f.Writer(ctx, m.From, now), m.ReplyTo, now)
+			return f.holdForTask(m.From, project, pt.ID, kind, f.seal(m.Text), f.Writer(ctx, m.From, now), m.ReplyTo, now)
 		}
 		to = agent
 	}
@@ -196,8 +194,8 @@ func (f *Fleet) agentOn(pt *ledger.PlanTask) string {
 }
 
 // holdForTask keeps a message for whoever takes a plan task next.
-func (f *Fleet) holdForTask(from, project, planTask, kind, text, line string, replyTo int64, now time.Time) (int64, error) {
-	r, _ := f.threadMeta(ledger.Relay{From: from, To: from, Text: f.redactSecrets(text), Kind: kind, At: now, ReplyTo: replyTo, Writer: line}, now)
+func (f *Fleet) holdForTask(from, project, planTask, kind string, text sealed, line string, replyTo int64, now time.Time) (int64, error) {
+	r, _ := f.threadMeta(ledger.Relay{From: from, To: from, Text: string(text), Kind: kind, At: now, ReplyTo: replyTo, Writer: line}, now)
 	r.To, r.ToTask, r.Error = ledger.PlanTaskAddr(project, planTask), "", ledger.HeldForTask
 	if r.Project == "" {
 		r.Project = project
