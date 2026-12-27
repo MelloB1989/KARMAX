@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -54,3 +56,5 @@ func (a agentsOf) SandboxAgent(name string) (known, sandbox bool) {
 	x, ok := a.c.Agents[name]
 	return ok, x.Sandbox
 }
+
+func (a agentsOf) AgentNames() []string { return slices.Sorted(maps.Keys(a.c.Agents)) }

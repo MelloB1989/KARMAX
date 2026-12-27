@@ -302,3 +302,58 @@ func TestInABoxTrailingSpace(t *testing.T) {
 		}
 	}
 }
+
+// While a command runs, neither the chat's user nor the agent's sees what it was lent, and nothing of it stays.
+func TestInABoxALentSecretIsTheCommandsAlone(t *testing.T) {
+	b := newRealBox(t)
+	b.plan(map[string]any{"say": "ok"})
+	x := b.chat("agent-boxlent", 200182)
+	type ran struct {
+		out Output
+		err error
+	}
+	done := make(chan ran, 1)
+	// No turn holds the lock here, so the script's watch is given one that does.
+	b.root(`d=/var/lib/fleet-chat/agent-boxlent/turns; (flock 9; sleep 20) 9> "$d/1-1.lock" > /dev/null 2>&1 &`)
+	go func() {
+		out, err := b.h.Command(t.Context(), x.Chat, x.ID, map[string][]byte{"LENT": []byte(secret)}, []string{"sh", "-c", `id -u; [ -n "$LENT" ] && echo has it; echo > "$HOME/f"; sleep 4`})
+		done <- ran{out, err}
+	}()
+	time.Sleep(2 * time.Second)
+	look := `ps axww -o user,args; cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' '\n'; grep -r lent-made-up /tmp /var/tmp /dev/shm 2>/dev/null`
+	for who, got := range map[string]string{"the chat's user": b.root("setpriv --reuid 200182 --regid 200182 --clear-groups sh -c '" + strings.ReplaceAll(look, "'", `'\''`) + "'"), "the agent's user": b.agent(look)} {
+		if strings.Contains(got, secret) || !strings.Contains(got, "sleep 4") {
+			t.Errorf("%s sees it, or no command ran: %q", who, got)
+		}
+	}
+	if r := <-done; r.err != nil || r.out.Text != "1000200182\nhas it\n" || r.out.Code != "0" {
+		t.Errorf("ran %+v", r)
+	}
+	if left := b.root("find / -xdev -uid 1000200182 -not -path '/proc/*' 2>/dev/null; grep -rl lent-made-up /tmp /var/lib/fleet-chat 2>/dev/null"); left != "" {
+		t.Errorf("left: %s", left)
+	}
+}
+
+// Claude Code goes on from a session that came from elsewhere, tools' results too.
+func TestInABoxASessionMoves(t *testing.T) {
+	b := newRealBox(t)
+	b.plan(map[string]any{"calls": [][]any{{"Read", map[string]any{"file_path": "web/x.txt"}}}, "say": "read"})
+	x := b.chat("agent-boxmove", 200183)
+	b.run(x)
+	s, err := b.h.Session(t.Context(), x.Chat, x.Session)
+	if err != nil || !bytes.Contains(s, []byte("the-code")) {
+		t.Fatalf("%d bytes: %v", len(s), err)
+	}
+	if err := b.h.End(t.Context(), x.Chat); err != nil {
+		t.Fatal(err)
+	}
+	y := b.chat("agent-boxmove", 200184) // laid out anew, as another agent has it
+	if err := b.h.Restore(t.Context(), y.Chat, x.Session, int64(len(s)), bytes.NewReader(s)); err != nil {
+		t.Fatal(err)
+	}
+	b.plan(map[string]any{"say": "again"})
+	y.ID, y.Prev, y.Prompt = "2-1", x.Session, "go on"
+	if s, sent := b.run(y); s.Err != "" || !strings.Contains(sent, "the-code") {
+		t.Errorf("%+v, the model was not sent what the tool gave", s)
+	}
+}
