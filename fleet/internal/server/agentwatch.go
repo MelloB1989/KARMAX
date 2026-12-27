@@ -34,6 +34,7 @@ import (
 const (
 	watchFirst  = 200                    // messages of a first page, about
 	watchLook   = 500 * time.Millisecond // how often a stream looks at the rights and the slot
+	watchPause  = 50 * time.Millisecond  // after a transcript grew
 	watchBegin  = 10 * time.Second       // for a reader to have begun
 	watchHead   = 3 * time.Second        // for it, when only the settings are asked for
 	watchGone   = 5 * time.Second        // of a transcript that does not come through before the agent is offline
@@ -54,6 +55,10 @@ type agentWatch struct {
 	plans  *boardPlans
 	open   held // streams and reads, by login
 	writes held
+
+	rowsMu  sync.Mutex
+	rowsAt  time.Time
+	rowsWas []daemon.Row
 
 	mu    sync.Mutex
 	asked map[string]*steered // by login and request
@@ -111,8 +116,24 @@ func watchedRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 	handle("POST "+fleetapi.PathAgentChat+fleetapi.PathChatAnswer, allow.AgentsSteer, a.answer)
 }
 
+// rows are the fleet's slots; those of up to watchLook ago will do for who follows one.
+func (a *agentWatch) rows(old bool) []daemon.Row {
+	a.rowsMu.Lock()
+	defer a.rowsMu.Unlock()
+	if !old || time.Since(a.rowsAt) > watchLook {
+		a.rowsWas = a.ops.Status(time.Now())
+		a.rowsAt = time.Now()
+	}
+	return a.rowsWas
+}
+
 // look is the slot a request names, as the caller may see it at this moment.
-func (a *agentWatch) look(r *http.Request) (v watched, err error) {
+func (a *agentWatch) look(r *http.Request) (watched, error) { return a.lookAt(r, false) }
+
+// lookAgain is look on the way: the rights as they are now, the slot as it was a moment ago at most.
+func (a *agentWatch) lookAgain(r *http.Request) (watched, error) { return a.lookAt(r, true) }
+
+func (a *agentWatch) lookAt(r *http.Request, old bool) (v watched, err error) {
 	if _, err := chatStill(r); err != nil {
 		return v, err
 	}
@@ -135,7 +156,7 @@ func (a *agentWatch) look(r *http.Request) (v watched, err error) {
 		return v, c.refuses(allow.AgentsWatch, "no entry of theirs names this agent")
 	}
 	now := time.Now()
-	rows := a.ops.Status(now)
+	rows := a.rows(old)
 	i := -1
 	for n := range rows {
 		if rows[n].Agent == slot {
@@ -363,8 +384,10 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 	defer func() { leave() }()
 	var rd *agentwatch.Reader
 	of := ""
+	see := a.look
 	for last := wait <= 0; ; {
-		v, err := a.look(r)
+		v, err := see(r)
+		see = a.lookAgain
 		if err != nil {
 			return nil, err
 		}
@@ -433,6 +456,7 @@ func (a *agentWatch) read(_ http.ResponseWriter, r *http.Request, m *agentwatch.
 		}
 		select {
 		case <-grew:
+			time.Sleep(watchPause)
 		case <-look.C:
 		case <-end.C:
 			last = true
@@ -461,19 +485,18 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 		}
 	}
 	of := v.session
-	e := newEvents(w, func() error { _, err := a.look(r); return err })
+	e := newEvents(w, func() error { _, err := a.lookAgain(r); return err })
 	tick := time.NewTicker(watchLook)
 	defer tick.Stop()
 	tools := map[string]fleetapi.ChatTool{}
 	var set streamSettings
-	asked, askedAt := "", "" // the question the client has, and the task it is of
-	seen, placed, busy := v.seen, false, false
-	if pos.claude == "" {
-		seen = "" // it has nothing yet: no other task's to clear
-	}
+	asked, askedAt := "", ""                   // the question the client has, and the task it is of
+	seen, placed, busy := v.seen, false, false // seen: the task the client knows of
+	var askNext time.Time
+	var q *fleetapi.ChatQuestion
 	for first := true; ; first = false {
 		if !first {
-			if v, err = a.look(r); err != nil {
+			if v, err = a.lookAgain(r); err != nil {
 				return streamed{}, nil
 			}
 		}
@@ -498,7 +521,7 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 			if ready && !placed {
 				at, anew := v.from(rd, pos)
 				// Another task or session than the client has, or one too far on: what it has goes.
-				if anew && pos.claude != "" || seen != "" && seen != v.seen {
+				if anew && pos.claude != "" || seen != v.seen {
 					if e.send(fleetapi.EventSession, "", v.told()) != nil {
 						return streamed{}, nil
 					}
@@ -547,7 +570,7 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 					set.now = a.settings(rd)
 				}
 				if more { // a long way to go: the rights are asked again on it
-					if x, err := a.look(r); err != nil {
+					if x, err := a.lookAgain(r); err != nil {
 						return streamed{}, nil
 					} else if x.session != v.session {
 						more = false
@@ -555,19 +578,20 @@ func (a *agentWatch) stream(w http.ResponseWriter, r *http.Request, m *agentwatc
 				}
 			}
 		}
-		q, err := a.question(m, v)
-		if err != nil {
-			chatLog("watch: %s: its question: %v", v.Agent, err)
-			return streamed{}, nil
+		if time.Now().After(askNext) || askedAt != v.seen {
+			if q, err = a.question(m, v); err != nil {
+				chatLog("watch: %s: its question: %v", v.Agent, err)
+				return streamed{}, nil
+			}
+			askNext = time.Now().Add(watchLook)
 		}
 		if e.is(now) != nil || e.asks(q, &asked, askedAt == v.seen) != nil || set.tellAll(e) != nil || e.flush() != nil {
 			return streamed{}, nil
 		}
-		if q != nil {
-			askedAt = v.seen
-		}
+		askedAt = v.seen
 		select {
 		case <-grew:
+			time.Sleep(watchPause) // what comes in many pieces is one look
 		case <-tick.C:
 		case <-r.Context().Done():
 			return streamed{}, nil

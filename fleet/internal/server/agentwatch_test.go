@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -743,5 +744,20 @@ func TestAnEarlierProjectIsNotShown(t *testing.T) {
 	}
 	if l, b := readOf(t, m, bobIP, slot2+"/messages"); len(l.Messages) != 0 {
 		t.Errorf("%s", b)
+	}
+}
+
+// Who opens the stream while the slot is idle hears of the task that begins, and its id.
+func TestATaskBeginsWhileWatching(t *testing.T) {
+	t.Parallel()
+	m, f := newWatchRig(t)
+	f.at("agent-01:2", "", "", "standby")
+	s := streamOf(t, m.h, adaIP, slot2+"/stream", "")
+	s.until("that it is idle", named("status", `"why":"idle"`))
+	f.box.say("s1", worked()...)
+	f.at("agent-01:2", "20261227-one", "s1", "working")
+	all := s.until("its first word", named("message", "Task 20261227-one"))
+	if v := watchHeadOf(t, m, adaIP, slot2); v.Session == "" || len(all) < 2 || !slices.ContainsFunc(all[:len(all)-1], func(e sseEvent) bool { return e.name == "session" && strings.Contains(e.data, v.Session) }) {
+		t.Errorf("%+v %+v", v, all)
 	}
 }
