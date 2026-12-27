@@ -507,6 +507,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	chatAnswerRoute(handle, d, &writes)
 	chatSettingsRoute(handle, d, &writes, ac.last.forget)
 	chatSubjectRoute(handle)
+	watchedRoutes(route, long, ops)
 	handle("DELETE "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatDelete)
 		if err != nil {
@@ -678,6 +679,7 @@ type chatLine struct {
 	Timestamp time.Time   `json:"timestamp"`
 	Meta      bool        `json:"isMeta"`
 	Side      bool        `json:"isSidechain"`
+	Compact   bool        `json:"isCompactSummary"` // what a compacted session goes on from: all of it, tools' output too
 	Origin    *chatOrigin `json:"origin"`
 	Message   *struct {
 		Content json.RawMessage `json:"content"`
@@ -688,19 +690,47 @@ type chatLine struct {
 		Mode   string          `json:"commandMode"`
 		Meta   bool            `json:"isMeta"`
 		Prompt json.RawMessage `json:"prompt"`
+		Origin *chatOrigin     `json:"origin"`
 	} `json:"attachment"`
 }
 
 type chatOrigin struct {
 	Kind string `json:"kind"`
+	Body string `json:"body"` // of a peer's message: its words
+}
+
+// relayedTag is what fleetd puts before a message to an agent.
+var relayedTag = regexp.MustCompile(`^\s*\[relayed from ([^\s\]]+)[^\]\n]*\]\s*`)
+
+// peerWords is a line that is a message of the fleet's to an agent, a brief or
+// a follow-up: the desk's sessions are not shown those, who watches an agent is.
+func (l chatLine) peerWords() string {
+	o := l.Origin
+	if l.Attachment != nil && l.Attachment.Type == "queued_command" {
+		o = l.Attachment.Origin
+	}
+	if o == nil || o.Kind != "peer" || l.Side {
+		return ""
+	}
+	return relayedTag.ReplaceAllString(o.Body, "[from $1] ")
 }
 
 // pastedTag is what Claude Code puts around a long paste: every long message is one here.
 var pastedTag = regexp.MustCompile(`</?pasted_content[^>]*>\n?`)
 
+// shellTag is in a line of what was run at the prompt itself (!command, /command), and what it put out.
+var shellTag = regexp.MustCompile(`</?(?:bash-(?:input|stdout|stderr)|local-command-(?:stdout|stderr))>`)
+
 // chatMessages is the messages of b's whole lines, b starting at byte from,
 // and how much of b they are.
 func chatMessages(b []byte, from int64) ([]fleetapi.ChatMessage, int) {
+	return chatMessagesAs(b, from, nil)
+}
+
+// chatShow is what is shown of a text; tool is "" for words, else text is that tool's whole input.
+type chatShow func(tool, text string) string
+
+func chatMessagesAs(b []byte, from int64, show chatShow) ([]fleetapi.ChatMessage, int) {
 	out, used := []fleetapi.ChatMessage{}, 0
 	for len(out) < chatMany {
 		end := bytes.IndexByte(b[used:], '\n')
@@ -710,7 +740,19 @@ func chatMessages(b []byte, from int64) ([]fleetapi.ChatMessage, int) {
 		raw, at := b[used:used+end], from+int64(used)
 		used += end + 1
 		var l chatLine
-		if json.Unmarshal(raw, &l) != nil || l.Meta || l.Side || l.Origin != nil && l.Origin.Kind != "human" {
+		if json.Unmarshal(raw, &l) != nil {
+			continue
+		}
+		if show != nil {
+			if s := strings.TrimSpace(l.peerWords()); s != "" {
+				out = append(out, fleetapi.ChatMessage{ID: cmp.Or(l.UUID, strconv.FormatInt(at, 10)) + "-0", Role: fleetapi.TurnUser, Text: show("", s), Time: l.Timestamp})
+				continue
+			}
+		}
+		if show != nil && l.Compact {
+			continue
+		}
+		if l.Meta || l.Side || l.Origin != nil && l.Origin.Kind != "human" {
 			continue
 		}
 		role, content := l.Type, json.RawMessage(nil)
@@ -726,6 +768,12 @@ func chatMessages(b []byte, from int64) ([]fleetapi.ChatMessage, int) {
 		add := func(n int, m fleetapi.ChatMessage) {
 			if m.Role == fleetapi.TurnUser {
 				m.Text = pastedTag.ReplaceAllString(m.Text, "")
+			}
+			if show != nil && m.Role == fleetapi.TurnUser && shellTag.MatchString(m.Text) {
+				return
+			}
+			if show != nil && m.Role != fleetapi.TurnTool {
+				m.Text = show("", m.Text)
 			}
 			if m.Text = strings.TrimSpace(m.Text); m.Text == "" && m.Tool == "" {
 				return
@@ -750,7 +798,11 @@ func chatMessages(b []byte, from int64) ([]fleetapi.ChatMessage, int) {
 			case "text":
 				add(n, fleetapi.ChatMessage{Role: role, Text: bl.Text})
 			case "tool_use":
-				in := []rune(string(bl.Input))
+				whole := string(bl.Input)
+				if show != nil {
+					whole = show(cmp.Or(bl.Name, "?"), whole)
+				}
+				in := []rune(whole)
 				if len(in) > toolRunes {
 					in = append(in[:toolRunes], '…')
 				}

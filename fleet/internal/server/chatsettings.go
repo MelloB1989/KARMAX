@@ -107,6 +107,19 @@ func (t *streamSettings) look(ctx context.Context, d ChatDesk, s fleetapi.DeskSe
 	}(t.read)
 }
 
+// tellAll sends them when they changed, to whoever may switch nothing too.
+func (t *streamSettings) tellAll(e *events) error {
+	if t.now == nil {
+		return nil
+	}
+	b, err := json.Marshal(t.now)
+	if err != nil || string(b) == t.told {
+		return err
+	}
+	t.told = string(b)
+	return e.send(fleetapi.EventSettings, "", t.now)
+}
+
 // tell sends them when they, or what the caller may switch, changed; nothing to one who may not switch.
 func (t *streamSettings) tell(e *events, may *fleetapi.ChatMay) error {
 	if t.now == nil || may == nil {
