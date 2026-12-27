@@ -368,8 +368,8 @@ what one may read no more is gone from both.
 
 | Route | |
 |---|---|
-| `POST /v1/devices` | `{token, platform, version}`: this phone (its Expo push token) takes my notifications. The app sends it at each start. It belongs to the tailnet device that sent it and is forgotten when that device loses its access, or somebody else signs in on it |
-| `GET /v1/devices`, `DELETE /v1/devices/{id}` | my phones; signing out deletes one |
+| `POST /v1/devices` | `{token, platform, version}`: this phone (its Expo push token) takes my notifications. The app sends it at each start. It belongs to the tailnet device that sent it and is forgotten when that device has had no access for a minute, or somebody else signs in on it |
+| `GET /v1/devices`, `DELETE /v1/devices/{id}` | my phones; signing out deletes one. fleetd does not see that a phone was removed from the tailnet: drop it with `DELETE /v1/devices/{id}` from another device of yours |
 | `GET /v1/notifications` | my inbox, the newest first, with `unread`; `before` for older ones, `ETag` and `wait=50s` as on the approvals' board |
 | `POST /v1/notifications/read` | `{ids}` or `{upto}`; only what this device may read |
 | `GET`, `PUT /v1/notifications/settings` | the kinds that stay in the inbox (`off`), and quiet hours (`quiet`, `from`, `to`, `zone`; 22:00 to 07:00 in fleetd's zone unless set); `approvals: true` lets approvals pass them |

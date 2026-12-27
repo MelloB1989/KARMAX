@@ -36,8 +36,8 @@ func WithNotify(ops Ops, s *notify.Service, groups *Groups) *Notifier {
 	}
 	s.Shows = func(ctx context.Context, d notify.Device, l []ledger.Notification) (may, unsure []ledger.Notification, err error) {
 		c, err := n.device(d)
-		if c == nil || err != nil {
-			return nil, nil, err
+		if c == nil || err != nil { // it had a right when Known was asked: the next look says
+			return nil, l, err
 		}
 		return n.shows(ctx, c, l)
 	}

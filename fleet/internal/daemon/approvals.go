@@ -171,7 +171,7 @@ func (f *Fleet) mayDecide(a ledger.Approval, who Decider) error {
 }
 
 // askedBy is why an approval is a person's own, "" when it is not: they asked, or an agent did on a task that they
-// gave, or since it was given they wrote to that agent.
+// gave, or since it was given they wrote to that agent or to the one whose task it is.
 func (f *Fleet) askedBy(a ledger.Approval, login string) string {
 	if ledger.OwnedBy(a.Agent, login) {
 		return "you asked for this yourself"
@@ -189,12 +189,18 @@ func (f *Fleet) askedBy(a ledger.Approval, login string) string {
 	case ledger.OwnedBy(t.Assigner, login):
 		return "you gave this agent its task"
 	}
-	wrote, err := f.db.WroteTo(a.Agent, a.Task, t.Assigned)
-	if err != nil {
-		return unread
-	}
-	if slices.ContainsFunc(wrote, func(from string) bool { return ledger.OwnedBy(from, login) }) {
-		return "you wrote to this agent"
+	// A merge is asked for in the lead's name, about the task of the agent that wrote what is merged.
+	for _, agent := range []string{a.Agent, t.Agent} {
+		wrote, err := f.db.WroteTo(agent, a.Task, t.Assigned)
+		if err != nil {
+			return unread
+		}
+		if slices.ContainsFunc(wrote, func(from string) bool { return ledger.OwnedBy(from, login) }) {
+			if agent != a.Agent {
+				return "you wrote to the agent that did this work"
+			}
+			return "you wrote to this agent"
+		}
 	}
 	return ""
 }
