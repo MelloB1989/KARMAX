@@ -22,6 +22,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/agentwatch"
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
@@ -146,8 +147,9 @@ type Fleet struct {
 	// waitEvery is how often Wait looks again.
 	waitEvery time.Duration
 	// asks are the questions agents are blocked on (fleetctl ask), by task.
-	askMu sync.Mutex
-	asks  map[string]*ask
+	askMu    sync.Mutex
+	answerMu sync.Mutex // AnswerQuestion; taken before askMu
+	asks     map[string]*ask
 	// git runs git in a directory; tests replace it.
 	git func(ctx context.Context, dir string, args ...string) (string, error)
 	// The pacing and outside calls below are their package defaults; tests replace them per fleet.
@@ -171,6 +173,8 @@ type Fleet struct {
 	AWSDash AWSReader
 	// qprobe reads each account's live windows (probe.go); nil is off.
 	qprobe *quotaProbe
+	// quotas is the newest known of each account's windows (learnQuota), under mu.
+	quotas map[string]reconcile.Quota
 	// Log receives fleetd's own diagnostics.
 	Log func(format string, args ...any)
 	// vault seals the secrets the operator hands agents (secrets.go).
@@ -197,12 +201,19 @@ type Fleet struct {
 
 	chats *agentchat.Manager // agentchats.go; nil without a tailnet
 
+	watchOnce sync.Once // agentwatch.go
+	watching  *agentwatch.Manager
+
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
 
 // New loads the fleet's remembered state.
 func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, notify Notifier) (*Fleet, error) {
 	states, err := db.States()
+	if err != nil {
+		return nil, err
+	}
+	quotas, err := ledgerQuotas(db)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +224,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		return box(name)
 	}
 	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
-		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, Log: func(string, ...any) {},
+		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, Log: func(string, ...any) {},
 		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
@@ -237,6 +248,9 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		st, ok := states[w.Name]
 		if !ok {
 			st = reconcile.State{Name: w.Name, Phase: reconcile.Standby}
+		}
+		if _, ok := quotas[w.Account]; ok {
+			st = f.withQuota(st, f.learnQuota(w.Account, st.Quota, time.Now()))
 		}
 		f.states[w.Name] = st
 		f.locks[w.Name] = &sync.Mutex{}
@@ -453,7 +467,7 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 		o.Asking = o.Asking || blocked
 	}
 	o.Sibling = w.Slot > 1
-	next, acts := reconcile.Decide(f.cfg.Thresholds, f.sharedCooling(old, now), o)
+	next, acts := reconcile.Decide(f.cfg.Thresholds, f.sharedQuota(f.sharedCooling(old, now), now), o)
 	next = f.sharedQuota(next, now)
 	if o.Sibling && o.Unreachable == "" && !o.ContainerUp {
 		next = followContainer(next, f.State(w.Agent))
@@ -486,7 +500,7 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	if !done {
 		// Keep what was observed, forget what was decided: the next tick
 		// decides again from the same place.
-		old.Quota, old.Low, old.Reserved = next.Quota, next.Low, next.Reserved
+		old.Quota, old.Low, old.Reserved, old.Line = next.Quota, next.Low, next.Reserved, next.Line
 		old.ContextPct, old.CostUSD = next.ContextPct, next.CostUSD
 		next = old
 	}
@@ -547,81 +561,101 @@ func (f *Fleet) sharedCooling(st reconcile.State, now time.Time) reconcile.State
 	return st
 }
 
-// sharedQuota gives a worker its account's quota as its siblings last saw
-// it. Each session's status line has the windows as of its own last turn,
-// so an idle slot's are old: of two readings of a window, the one that
-// resets later is a newer window, and within one window use only grows. A
-// sibling's reading is aged first: it was last cleared at its own tick, and
-// a window that has reset since must not come back from it.
+// sharedQuota gives a worker its account's quota: of what its own status line
+// last measured and what is known of the account (its other workers' status
+// lines, the live reading, the ledger's last value), the newest measurement of
+// each window. A status line has the windows as of its session's last turn, so
+// an idle session's never stands over a later one, higher or lower.
 func (f *Fleet) sharedQuota(st reconcile.State, now time.Time) reconcile.State {
-	sibs := f.cfg.Siblings(st.Name)
-	q, live := st.Quota, false
-	if w, ok := f.cfg.Worker(st.Name); ok {
-		if pq, ok := f.Probed(w.Account, now, 15*time.Minute); ok {
-			q, live = newerQuota(q, pq), true
-		}
-	}
-	if len(sibs) == 0 && !live {
+	w, ok := f.cfg.Worker(st.Name)
+	if !ok {
 		return st
 	}
-	for _, sib := range sibs {
-		q = newerQuota(q, f.State(sib).Quota.Aged(now))
-	}
+	return f.withQuota(st, f.learnQuota(w.Account, st.Quota, now).Aged(now))
+}
+
+// withQuota is a worker's state with its account's quota, and the flags it sets.
+func (f *Fleet) withQuota(st reconcile.State, q reconcile.Quota) reconcile.State {
 	st.Quota = q
 	st.Low = q.FiveHour >= f.cfg.Thresholds.Low5h
 	st.Reserved = q.SevenDay >= f.cfg.Thresholds.Reserved7d
 	return st
 }
 
-// newerQuota is q with what o knows that q does not, window by window.
-func newerQuota(q, o reconcile.Quota) reconcile.Quota {
-	if o.FiveHourResets.After(q.FiveHourResets) || o.FiveHourResets.Equal(q.FiveHourResets) && o.FiveHour > q.FiveHour {
-		q.FiveHour, q.FiveHourResets = o.FiveHour, o.FiveHourResets
-	}
-	if o.SevenDayResets.After(q.SevenDayResets) || o.SevenDayResets.Equal(q.SevenDayResets) && o.SevenDay > q.SevenDay {
-		q.SevenDay, q.SevenDayResets = o.SevenDay, o.SevenDayResets
-	}
-	if o.At.After(q.At) {
-		q.At = o.At
-	}
+// learnQuota adds a measurement to what is known of an account, and returns
+// the newest known. One dated after now, by a clock that was wrong, does not
+// win, whether it is the new one or the one known.
+func (f *Fleet) learnQuota(account string, q reconcile.Quota, now time.Time) reconcile.Quota {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	q = f.quotas[account].Known(now).Newest(q.Known(now))
+	f.quotas[account] = q
 	return q
 }
 
-// recordQuota writes, once every worker has been looked at, one sample per
-// account that a status line reported this tick: its windows merged over
-// every worker on it (newerQuota). One worker's own reading may be an idle
-// session's, from its last turn, and must not stand for the account.
+// recordQuota ends a tick, once every worker has been looked at: every worker
+// of an account gets the account's one value, whichever of them ticked first,
+// and the ledger one sample of it, with what measured it. An account that
+// neither a status line nor a live reading spoke for this tick has none, nor
+// has one whose newest measurement is a live reading of more than ProbeLive
+// ago: a row is dated now, and would pass it off as made now.
 func (f *Fleet) recordQuota(now time.Time) {
-	byAccount := map[string]reconcile.Quota{}
+	seen := map[string]bool{}
 	var accounts []string
 	for _, name := range f.cfg.WorkerNames() {
 		w, _ := f.cfg.Worker(name)
-		q, seen := byAccount[w.Account]
-		if !seen {
+		if _, ok := seen[w.Account]; !ok {
 			accounts = append(accounts, w.Account)
+			seen[w.Account] = false
 		}
-		byAccount[w.Account] = newerQuota(q, f.State(name).Quota)
+		st := f.State(name)
+		q := f.learnQuota(w.Account, st.Quota, now)
+		seen[w.Account] = seen[w.Account] || q.At.Equal(now) || st.Line.Seen.Equal(now)
 	}
-	live := map[string]bool{}
-	for acct, q := range byAccount {
-		if pq, ok := f.Probed(acct, now, 15*time.Minute); ok {
-			byAccount[acct], live[acct] = newerQuota(q, pq), true
+	for _, name := range f.cfg.WorkerNames() {
+		w, _ := f.cfg.Worker(name)
+		f.mu.Lock()
+		st := f.states[name]
+		// In memory only: a save here could undo one made meanwhile. The
+		// worker's next tick saves it, and a restart starts from the ledger.
+		f.states[name] = f.withQuota(st, f.quotas[w.Account].Aged(now))
+		f.mu.Unlock()
+	}
+	for _, acct := range f.probedAccounts() { // the orchestrator's has no worker
+		if _, ok := seen[acct]; !ok {
+			accounts = append(accounts, acct)
 		}
 	}
 	for _, acct := range accounts {
-		q := byAccount[acct]
-		if q.At.Before(now) {
-			continue // no status line this tick: nothing new to record
+		if _, live := f.Probed(acct, now, ProbeLive); !live && !seen[acct] {
+			continue // nothing new to record
 		}
-		src := "statusline"
-		if live[acct] {
-			src = "probe" // the newest of the two, the live reading among them
+		f.mu.Lock()
+		q := f.quotas[acct].Aged(now)
+		f.mu.Unlock()
+		if q.Source() == reconcile.SourceProbe && now.Sub(q.At) > ProbeLive {
+			continue
 		}
 		if err := f.db.AddQuota(ledger.Quota{Account: acct, At: now, FiveHour: q.FiveHour, FiveResets: q.FiveHourResets,
-			SevenDay: q.SevenDay, SevenResets: q.SevenDayResets, Source: src}); err != nil {
+			SevenDay: q.SevenDay, SevenResets: q.SevenDayResets, Source: q.Source()}); err != nil {
 			f.Log("ledger: quota %s: %v", acct, err)
 		}
 	}
+}
+
+// ledgerQuotas is each account's last value in the ledger, as measured when
+// it was written: it had taken in every status line of that moment.
+func ledgerQuotas(db *ledger.DB) (map[string]reconcile.Quota, error) {
+	latest, err := db.LatestQuota()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]reconcile.Quota{}
+	for acct, q := range latest {
+		out[acct] = reconcile.Quota{FiveHour: q.FiveHour, FiveHourResets: q.FiveResets, FiveHourAt: q.At, FiveHourSource: q.Source,
+			SevenDay: q.SevenDay, SevenDayResets: q.SevenResets, SevenDayAt: q.At, SevenDaySource: q.Source, At: q.At}
+	}
+	return out, nil
 }
 
 // followContainer is a sibling slot's state while its container is not
@@ -858,7 +892,7 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 			} else if e := f.db.StampDelivered(r.ID, now); e != nil {
 				f.Log("ledger: stamp relay %d: %v", r.ID, e)
 			}
-			if no := f.takeBack(ctx, r.From, name, r.Task, f.overtakenHeld(ctx, r, name), now); no != nil {
+			if no := f.takeBack(ctx, r.From, name, r.Task, f.overtakenHeld(asLanded(ctx), r, name), now); no != nil {
 				f.Log("relay %d: %v", r.ID, no)
 			}
 			continue
@@ -1561,7 +1595,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	}
 	landed := err == nil
 	if landed {
-		err = f.takeBack(ctx, from, to, task, f.overtaken(ctx, from, to, task), now) // overtaken.go; before anything else is sent to it
+		err = f.takeBack(ctx, from, to, task, f.overtaken(asLanded(ctx), from, to, task), now) // overtaken.go; before anything else is sent to it
 	}
 	if berr == nil {
 		var failed error

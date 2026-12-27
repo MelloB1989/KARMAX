@@ -25,6 +25,23 @@ func TestFollowupRelaysToTaskAgent(t *testing.T) {
 	}
 }
 
+// A person who may steer an agent writes under the task of the one who gave it, who finds it there.
+func TestAFollowupByAnotherIsFiledUnderTheTask(t *testing.T) {
+	t.Parallel()
+	f, boxes, _ := newFleet(t)
+	_ = f.Assign(context.Background(), "agent-03", "T1", "karmax", "", t0)
+	if err := f.Followup(context.Background(), "T1", "ada@example.com", "/clear", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if want := "relay ada@example.com→agent-03: Task T1 follow-up from ada@example.com. /clear"; !slices.Contains(boxes["agent-03"].calls, want) {
+		t.Fatalf("calls = %q, want %q", boxes["agent-03"].calls, want)
+	}
+	l, err := f.db.TaskThread("T1")
+	if err != nil || !slices.ContainsFunc(l, func(r ledger.Relay) bool { return r.From == "ada@example.com" && strings.Contains(r.Text, "/clear") }) {
+		t.Errorf("filed %+v %v", l, err)
+	}
+}
+
 func TestFollowupClosedTask409(t *testing.T) {
 	t.Parallel()
 	f, boxes, _ := newFleet(t)

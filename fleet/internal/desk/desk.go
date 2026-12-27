@@ -327,7 +327,9 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			p.claude = true
 			p.busy = c.Status == "busy"
 			p.status = claudeStatus(c.Status)
-			p.asked = p.status == fleetapi.StatusWaiting && c.WaitingFor != "dialog open"
+			p.dialog = p.status == fleetapi.StatusWaiting && c.WaitingFor == "dialog open"
+			p.asked = p.status == fleetapi.StatusWaiting && !p.dialog
+			p.version = c.Version
 			if c.StatusAt > 0 {
 				p.statusAt = time.UnixMilli(c.StatusAt)
 			}

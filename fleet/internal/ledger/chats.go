@@ -135,6 +135,32 @@ func (db *DB) Chats() ([]ChatRow, error) {
 	return out, rows.Err()
 }
 
+// ClearChat keeps a chat's state and removes its messages.
+func (db *DB) ClearChat(id string, state any) error {
+	b, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE agent_chats SET state=? WHERE id=?`, string(b), id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM agent_chat_messages WHERE chat=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DropChat removes a chat that ClearChat cleared.
+func (db *DB) DropChat(id string) error {
+	_, err := db.sql.Exec(`DELETE FROM agent_chats WHERE id=?`, id)
+	return err
+}
+
 // ChatMessages are a chat's messages after one, oldest first, at most limit.
 func (db *DB) ChatMessages(chat string, after int64, limit int) ([]ChatMessage, error) {
 	rows, err := db.sql.Query(`SELECT id, role, text, at FROM agent_chat_messages WHERE chat=? AND id>? ORDER BY id LIMIT ?`, chat, after, limit)

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +45,8 @@ type Live struct {
 	Said int
 	// Tools are the changes of its tools, one after the other.
 	Tools []fleetapi.ChatTool
+	// Thinks says that the model has all it asked for and writes nothing yet. What it thinks is not shown.
+	Thinks bool
 }
 
 // ahead says a is not behind b, of the same turn.
@@ -218,6 +222,9 @@ func (r *reader) line(b []byte) {
 		Parent *string `json:"parent_tool_use_id"`
 		Event  struct {
 			Type  string `json:"type"`
+			Block struct {
+				Type string `json:"type"`
+			} `json:"content_block"`
 			Delta struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -236,7 +243,10 @@ func (r *reader) line(b []byte) {
 		case l.Event.Type == "message_start":
 			r.now.Said++
 			r.text, r.now.Text, r.from = "", "", r.past
+		case l.Event.Type == "content_block_start":
+			r.thinks(l.Event.Block.Type == "thinking" || l.Event.Block.Type == "redacted_thinking")
 		case l.Event.Type == "content_block_delta" && l.Event.Delta.Type == "text_delta":
+			r.thinks(false)
 			r.say(l.Event.Delta.Text)
 		}
 	case "assistant", "user":
@@ -255,8 +265,17 @@ func (r *reader) line(b []byte) {
 			case bl.Type == "tool_result" && known && was.State == fleetapi.ToolRunning:
 				was.State = fleetapi.ToolDone
 				r.tool(was)
+				// Some models say that they think only once they have, or not at all.
+				r.thinks(!slices.ContainsFunc(slices.Collect(maps.Values(r.open)), func(t fleetapi.ChatTool) bool { return t.State == fleetapi.ToolRunning }))
 			}
 		}
+	}
+}
+
+func (r *reader) thinks(now bool) {
+	if r.now.Thinks != now {
+		r.now.Thinks = now
+		r.told()
 	}
 }
 

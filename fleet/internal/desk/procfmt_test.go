@@ -95,7 +95,7 @@ func TestDarwinSessionFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := claudeSession{PID: 4242, ID: "0b6f3c2e-5d1a-4e8b-9c7f-2a4d6e8f0a1b", Status: "idle", StatusAt: 1797864360000,
-		ProcStart: "Mon Dec 21 14:45:01 2026", Name: "app"}
+		ProcStart: "Mon Dec 21 14:45:01 2026", Version: "2.1.0", Name: "app"}
 	if s != want {
 		t.Fatalf("decoded %+v, want %+v", s, want)
 	}

@@ -256,3 +256,47 @@ func TestAnAttachedBriefIsJudgedByItsTasksGiver(t *testing.T) {
 		t.Errorf("sent %q", got)
 	}
 }
+
+// A person's word is for the task it names, and only while that is open; their
+// cancel notice may follow the close, until the agent has other work.
+func TestAPersonsWordIsForAnOpenTask(t *testing.T) {
+	t.Parallel()
+	const ada = "ada@example.com"
+	for _, c := range []struct {
+		name, from, text, outcome, next string
+		sent                            bool
+	}{
+		{"open", ada, "Task T1 follow-up from " + ada + ". and this", "", "", true},
+		{"done", ada, "Task T1 follow-up from " + ada + ". and this", "done", "", false},
+		{"done, and other work", ada, "Task T1 follow-up from " + ada + ". and this", "done", "T2", false},
+		{"their session's", ada + "/review", "Task T1 follow-up from " + ada + "/review. and this", "done", "T2", false},
+		{"a cancel notice", ada, "Task T1 was cancelled by " + ada + ": stop work on it now", "cancelled", "", true},
+		{"a cancel notice, and other work", ada, "Task T1 was cancelled by " + ada + ": stop work on it now", "cancelled", "T2", false},
+		{"a word that is no notice", ada, "Task T1 follow-up from " + ada + ". Task T1 was cancelled by " + ada + ": x", "cancelled", "", false},
+		{"the operator's is not held back", "operator", "Task T1 follow-up from operator. and this", "done", "T2", true},
+	} {
+		f, boxes := newPool(t)
+		assignAs(t, f, "agent-01", "T1", ada)
+		if c.outcome != "" {
+			if err := f.Close("agent-01", "T1", c.outcome, "", "", t0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.next != "" {
+			assignAs(t, f, "agent-01", c.next, "bob@example.org")
+		}
+		id, err := f.db.BeginRelay(ledger.Relay{From: c.from, To: "agent-01", Task: "T1", Text: c.text, At: t0.Add(time.Second)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.HoldRelay(id); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.flush(context.Background(), "agent-01", boxes["agent-01"], t0.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if got := sentTo(boxes["agent-01"]); (len(got) == 1) != c.sent {
+			t.Errorf("%s: sent %q", c.name, got)
+		}
+	}
+}

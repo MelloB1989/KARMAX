@@ -14,6 +14,7 @@ const (
 	EventStatus   = "status"   // ChatStatus
 	EventTool     = "tool"     // ChatTool
 	EventQuestion = "question" // ChatQuestion when it opens, ChatQuestionOver when it ends
+	EventThinking = "thinking" // ChatThinking, when it changes
 	EventPing     = "ping"     // {}
 )
 
@@ -30,6 +31,12 @@ type ChatDelta struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
 	New  bool   `json:"new,omitempty"`
+}
+
+// ChatThinking says whether the model thinks now: after its tools, or before
+// its words. What it thinks is not told.
+type ChatThinking struct {
+	On bool `json:"on"`
 }
 
 // ChatQuestionOver is a question's end: Answered, or Closed without an answer.
@@ -73,6 +80,7 @@ const (
 	CanSend   = "send"
 	CanAnswer = "answer"
 	CanEnd    = "end"
+	CanRemove = "remove" // once it has ended: DELETE with ?remove=1
 )
 
 // ChatLast is the last words of a session, cut when long.
