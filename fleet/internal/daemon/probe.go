@@ -3,10 +3,11 @@ package daemon
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
-	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/quotaprobe"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
@@ -33,8 +34,12 @@ type quotaProbe struct {
 	fails map[string]string // account -> the last failure told
 }
 
+// ProbeLive is how long a live reading speaks for its account by itself, with
+// no status line seen. Its measurement stands until there is a newer one.
+const ProbeLive = 15 * time.Minute
+
 // ProbeQuota turns on the live reading: each account's windows are read by
-// its own token every `every`, and win over what a status line last said.
+// its own token every `every`, and win over any status line of a turn before.
 func (f *Fleet) ProbeQuota(r QuotaReader, tokens map[string]func() string, every time.Duration) {
 	f.qprobe = &quotaProbe{read: r, tokens: tokens, every: every, got: map[string]reconcile.Quota{}, fails: map[string]string{}}
 }
@@ -49,6 +54,17 @@ func (f *Fleet) Probed(account string, now time.Time, max time.Duration) (reconc
 	defer p.mu.Unlock()
 	q, ok := p.got[account]
 	return q, ok && now.Sub(q.At) <= max
+}
+
+// probedAccounts are the accounts with a live reading, however old, sorted.
+func (f *Fleet) probedAccounts() []string {
+	p := f.qprobe
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Sorted(maps.Keys(p.got))
 }
 
 // probeDue starts a read of every account in the background when the last is
@@ -98,13 +114,17 @@ func (f *Fleet) probeAll(ctx context.Context, now time.Time) {
 				return
 			}
 			delete(p.fails, acct)
-			q := reconcile.Quota{FiveHour: r.FiveHour, FiveHourResets: r.FiveResets, SevenDay: r.SevenDay, SevenDayResets: r.SevenResets, At: now}
+			q := reconcile.Quota{FiveHour: r.FiveHour, FiveHourResets: r.FiveResets, FiveHourAt: now, FiveHourSource: reconcile.SourceProbe,
+				SevenDay: r.SevenDay, SevenDayResets: r.SevenResets, SevenDayAt: now, SevenDaySource: reconcile.SourceProbe, At: now}
+			if r.NoFive { // not told: undated, so what is known stands
+				q.FiveHourAt = time.Time{}
+			}
+			if r.NoSeven {
+				q.SevenDayAt = time.Time{}
+			}
 			p.got[acct] = q
 			p.mu.Unlock()
-			if err := f.db.AddQuota(ledger.Quota{Account: acct, At: now, FiveHour: r.FiveHour, FiveResets: r.FiveResets,
-				SevenDay: r.SevenDay, SevenResets: r.SevenResets, Source: "probe"}); err != nil {
-				f.Log("ledger: quota %s: %v", acct, err)
-			}
+			f.learnQuota(acct, q) // the tick writes it to the ledger (recordQuota)
 		}()
 	}
 	wg.Wait()
@@ -128,6 +148,7 @@ func (f *Fleet) RefreshQuota(ctx context.Context) error {
 	defer cancel()
 	now := time.Now()
 	f.probeAll(ctx, now)
+	f.recordQuota(now)
 	p.refAt = time.Now()
 	return nil
 }

@@ -33,6 +33,7 @@ func TestTheLiveReadingBeatsAnIdleStatusLine(t *testing.T) {
 	f.ProbeQuota(fakeReader{"tok-1": {FiveHour: 55, FiveResets: resets, SevenDay: 70, SevenResets: week}},
 		map[string]func() string{acct("agent-01"): func() string { return "tok-1" }, acct("agent-02"): func() string { return "tok-bad" }, "gone": func() string { return "" }}, time.Minute)
 	f.probeAll(context.Background(), t0)
+	f.recordQuota(t0)
 
 	st := f.sharedQuota(f.State("agent-01"), t0)
 	if st.Quota.FiveHour != 55 || st.Quota.SevenDay != 70 {
