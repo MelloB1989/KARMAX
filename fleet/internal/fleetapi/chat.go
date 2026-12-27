@@ -35,6 +35,7 @@ const (
 	ChatWorking  = "working"  // in a turn; a message waits for a pause in it
 	ChatIdle     = "idle"     // its turn is over
 	ChatAsking   = "asking"   // a dialog waits for a person at its terminal
+	ChatAsleep   = "asleep"   // of a profile that keeps: no agent has it, and a message wakes it
 	ChatEnded    = "ended"    // no Claude Code runs in it any more
 	// A chat with a fleet agent also has:
 	ChatQueued = "queued" // its message waits for a free slot (Place)

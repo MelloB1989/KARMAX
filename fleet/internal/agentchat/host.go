@@ -154,6 +154,7 @@ set -- -p --output-format json --tools "$tools" --allowedTools "$tools" --permis
   --settings "{\"permissions\":{\"deny\":[\"Read(//proc/**)\",\"Read(//sys/**)\",\"Read(~/**)\"]},\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"timeout -k 1 20 $d/guard.sh '$d/cwd' '$tools' || exit 2\"}]}]}}"
 [ -z "$model" ] || set -- "$@" --model "$model"
 [ -z "$prev" ] || set -- "$@" --resume "$prev" --fork-session
+[ ! -e "$d/mcp.sh" ] || set -- "$@" --mcp-config "{\"mcpServers\":{\"fleet\":{\"command\":\"/bin/sh\",\"args\":[\"$d/mcp.sh\",\"$d/commands.json\"]}}}"
 exec 9> "$t.lock"; flock 9
 : > "$t.started"
 D="$d" T="$t" U="$uid" S="$secs" C="$claude" setsid sh -c '

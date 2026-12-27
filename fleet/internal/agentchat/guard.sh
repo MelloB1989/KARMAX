@@ -30,6 +30,7 @@ Read)
 Grep) f=$(field path); inside "${f:-.}"; pattern "$(field glob)" ;;
 Glob) f=$(field path); inside "${f:-.}"; pattern "$(field pattern)" ;;
 WebSearch | WebFetch | Bash) ;;
+mcp__fleet__*) ;; # a command of the profile: fleetd checks what it is given
 *) no "$tool is not known here" ;;
 esac
 exit 0
