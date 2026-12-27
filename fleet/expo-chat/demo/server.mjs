@@ -1,0 +1,339 @@
+/*
+ * A made-up fleet server: the chat routes of docs/FLEET-CHAT-API.md with sessions that
+ * answer from a script, in a real rhythm. No dependencies, nothing leaves this machine.
+ *
+ *   node demo/main.mjs [port]
+ *
+ * An app with data of its own: `createFleet({ sessions, turns, routes })`.
+ */
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { sessions as madeUp, turns as script } from './script.mjs';
+
+const LIMIT_TEXT = 64 << 10;
+
+export function createFleet({
+  sessions = madeUp,
+  turns = script,
+  /** (request, url) => { status?, body } | undefined, for routes this server does not know. */
+  routes,
+  profiles = [{ name: 'helper', open: 0, limit: 5 }],
+  /** What may be switched, made up; undefined where nobody may. */
+  models = [
+    { id: 'large', label: 'Large', efforts: ['low', 'medium', 'high'] },
+    { id: 'small', label: 'Small', efforts: ['low', 'medium'] },
+  ],
+  /** 1 is the real rhythm; a test takes less. */
+  pace = 1,
+} = {}) {
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms * pace));
+  const all = new Map();
+  for (const session of sessions) all.set(session.id, open(session));
+
+  function open(session) {
+    let clock = Date.now() - (session.messages?.length ?? 0) * 60_000;
+    return {
+      status: 'idle',
+      kind: 'chat',
+      created: new Date(clock).toISOString(),
+      owner: 'ada@example.com',
+      can: ['send', 'answer'],
+      settings: models && { model: models[0], effort: 'high' },
+      ...session,
+      messages: (session.messages ?? []).map((message, n) => ({
+        id: `${session.id}-${n + 1}`,
+        time: new Date((clock += 60_000)).toISOString(),
+        ...message,
+      })),
+      hears: new Set(),
+      made: new Map(),
+      queue: [],
+      turn: 0,
+      /** What this turn has said so far: a client that was cut off gets the rest of it. */
+      live: [],
+    };
+  }
+
+  const tell = (session, event, data, id) => {
+    const text = `event: ${event}\n${id ? `id: ${id}\n` : ''}data: ${JSON.stringify(data)}\n\n`;
+    for (const response of session.hears) response.write(text);
+  };
+  const setStatus = (session, status, more = {}) => {
+    Object.assign(session, { status, place: undefined, why: undefined }, more);
+    tell(session, 'status', { status, since: new Date().toISOString(), ...more });
+  };
+  const answerOf = (session, upTo = session.messages.length) =>
+    `answer-${session.messages.slice(0, upTo).filter(({ role }) => role === 'assistant').length}`;
+  /** A part of the turn: its id is the last whole message and its number after that. */
+  const tellLive = (session, event, data) => {
+    session.live.push([event, data]);
+    tell(session, event, data, `${session.messages.length}~${session.live.length}`);
+  };
+  /** A message as the stream gives it: an agent's answer has another id there. */
+  const streamed = (session, at) => {
+    const message = session.messages[at - 1];
+    if (message.role === 'tool') return ['tool', { ...message, state: 'done' }];
+    const id = session.kind === 'agent' && message.role === 'assistant' ? answerOf(session, at) : message.id;
+    return ['message', { ...message, id, cursor: String(at) }];
+  };
+  const say = (session, message) => {
+    const whole = { id: `${session.id}-${session.messages.length + 1}`, time: new Date().toISOString(), ...message };
+    session.messages.push(whole);
+    if (message.role !== 'user') session.live = [];
+    const at = session.messages.length;
+    // A tool was told as it ran.
+    if (message.role !== 'tool') tell(session, ...streamed(session, at), String(at));
+    for (const wake of session.waits ?? []) wake();
+    return whole;
+  };
+
+  async function work(session) {
+    if (session.busy) return;
+    session.busy = true;
+    for (let asked = session.queue.shift(); asked; asked = session.queue.shift()) {
+      // Nobody is told: /messages says it to whoever reads again.
+      delete asked.state;
+      const own = session.turns ?? turns;
+      const turn = own.find(({ match }) => match?.test(asked.text)) ?? own.filter(({ match }) => !match)[session.turn++ % own.filter(({ match }) => !match).length];
+      await play(session, turn);
+    }
+    session.busy = false;
+    if (session.status !== 'ended') setStatus(session, 'idle');
+  }
+
+  async function play(session, turn) {
+    if (session.kind === 'agent' && turn.queued) {
+      setStatus(session, 'queued', { place: 1 });
+      await wait(1800);
+    }
+    setStatus(session, 'working');
+    await wait(turn.think ?? 900);
+    for (const { tool, input, ms = 1500 } of turn.tools ?? []) {
+      const id = `tool-${randomBytes(4).toString('hex')}`;
+      const text = JSON.stringify(input);
+      tellLive(session, 'tool', { id, tool, text, state: 'running' });
+      await wait(ms);
+      tellLive(session, 'tool', { id, tool, text, state: 'done' });
+      // Only a session on the host keeps what its tools did.
+      if (session.kind !== 'agent') say(session, { id, role: 'tool', tool, text });
+    }
+    if (turn.text) {
+      const id = `answer-${session.messages.filter(({ role }) => role === 'assistant').length + 1}`;
+      let first = true;
+      let n = 0;
+      const pieces = turn.text.match(/\S+\s*/g) ?? [];
+      for (const piece of pieces) {
+        n += 1;
+        // It arrives in gusts, a few words together, with a breath after a paragraph.
+        await wait(piece.endsWith('\n\n') ? 190 : n % 4 === 0 ? 120 : 14);
+        if (session.kind === 'agent') {
+          tellLive(session, 'delta', { id, text: piece, ...(first ? { new: true } : {}) });
+          first = false;
+        }
+        if (turn.cut && n === Math.floor(pieces.length / 2)) {
+          for (const response of session.hears) response.destroy();
+          await wait(2500);
+        }
+      }
+      say(session, { role: 'assistant', text: turn.text });
+    }
+    if (turn.question) {
+      const question = { id: `ask-${randomBytes(4).toString('hex')}`, questions: turn.question };
+      session.question = question;
+      setStatus(session, 'asking');
+      tell(session, 'question', question);
+      const answers = await new Promise((done) => (session.answered = done));
+      session.question = undefined;
+      tell(session, 'question', { id: question.id, answered: true });
+      setStatus(session, 'working');
+      await wait(700);
+      if (turn.then) await play(session, typeof turn.then === 'function' ? turn.then(answers) : turn.then);
+    }
+  }
+
+  const settingsOf = ({ settings }) =>
+    settings && { ...settings, model: { id: settings.model.id, label: settings.model.label }, may: { models } };
+  const listed = ({ id, title, kind, project, profile, dir, status, created, owner, question, messages, can, subject, settings }) => {
+    const last = messages.findLast(({ role }) => role !== 'tool');
+    return {
+      id, title, kind, project, profile, dir, status, created, owner, subject,
+      ...(settings ? { settings: settingsOf({ settings }) } : {}),
+      ...(question ? { question: true } : {}),
+      ...(last ? { last: { role: last.role, text: last.text.slice(0, 160), time: last.time } } : {}),
+      can: status === 'ended' ? can.filter((may) => may === 'end') : can,
+    };
+  };
+
+  async function route(request, response) {
+    const url = new URL(request.url, 'http://demo.example.com');
+    const send = (status, body) => {
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(body));
+    };
+    const no = (status, error) => send(status, { error });
+    response.setHeader('access-control-allow-origin', '*');
+    response.setHeader('access-control-allow-headers', '*');
+    response.setHeader('access-control-allow-methods', '*');
+    response.setHeader('access-control-expose-headers', '*');
+    if (request.method === 'OPTIONS') return response.writeHead(204).end();
+
+    let body = {};
+    if (request.method === 'POST' || request.method === 'PATCH') {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+      } catch {
+        return no(400, 'not JSON');
+      }
+    }
+
+    const path = url.pathname;
+    if (path === '/v1/chat/profiles') return send(200, { profiles, ids: true });
+    if (path === '/v1/chat/sessions') {
+      if (request.method === 'GET') {
+        const about = url.searchParams.get('subject');
+        const fits = ({ subject }) => !about || (about === 'none' ? !subject : subject === about);
+        return send(200, { sessions: [...all.values()].filter(fits).map(listed) });
+      }
+      const old = body.id && [...all.values()].find(({ asked }) => asked === body.id);
+      if (old) return send(200, listed(old));
+      // One chat on a subject: a start on it says its text there.
+      const same = body.subject && [...all.values()].find(({ subject }) => subject === body.subject);
+      if (same) {
+        if (body.text) take(same, body.text);
+        return send(200, { ...listed(same), existing: true });
+      }
+      const session = open({
+        id: `agent-${randomBytes(8).toString('hex')}`,
+        kind: body.profile ? 'agent' : 'desk',
+        subject: body.subject,
+        dir: body.dir,
+        profile: body.profile,
+        title: body.title || body.name || 'New chat',
+        asked: body.id,
+        can: ['send', 'end'],
+      });
+      all.set(session.id, session);
+      if (body.text) take(session, body.text);
+      return send(200, listed(session));
+    }
+
+    const [, id, rest = ''] = /^\/v1\/chat\/sessions\/([^/]+)(\/\w+)?$/.exec(path) ?? [];
+    if (!id) {
+      const own = await routes?.(request, url, body);
+      if (own) {
+        for (const [name, value] of Object.entries(own.headers ?? {})) response.setHeader(name, value);
+        return own.status === 304 ? response.writeHead(304).end() : send(own.status ?? 200, own.body);
+      }
+      return no(404, 'no such path');
+    }
+    const session = all.get(decodeURIComponent(id));
+    if (!session) return no(404, 'no such session');
+
+    if (rest === '' && request.method === 'GET') return send(200, listed(session));
+    if (rest === '' && request.method === 'DELETE') {
+      all.delete(session.id);
+      return send(200, { ok: true });
+    }
+    if (rest === '' && request.method === 'PATCH') {
+      const taken = [...all.values()].some(({ subject }) => subject === body.subject);
+      if (session.subject || taken) return no(409, 'there is a chat on this already');
+      session.subject = body.subject;
+      return send(200, listed(session));
+    }
+    if (rest === '/settings') {
+      const model = models?.find(({ id }) => id === (body.model ?? session.settings?.model.id));
+      if (!model || (body.effort && !model.efforts.includes(body.effort))) return no(403, 'not one you may choose');
+      const effort = body.effort ?? session.settings.effort;
+      session.settings = { model, effort: model.efforts.includes(effort) ? effort : model.efforts.at(-1) };
+      tell(session, 'settings', settingsOf(session));
+      return send(200, settingsOf(session));
+    }
+    if (rest === '/answer') {
+      if (session.question?.id !== body.question) return no(409, 'that question is no longer open');
+      session.answered(body.answers);
+      return send(200, { ok: true });
+    }
+    if (rest === '/messages' && request.method === 'POST') {
+      if (session.status === 'ended') return no(409, 'the session has ended');
+      if (session.refuse) return no(session.refuse.status, session.refuse.error);
+      if (!body.text || body.text.length > LIMIT_TEXT) return no(400, 'no text, or too long');
+      const known = body.id && session.made.get(body.id);
+      if (known) return known.text === body.text ? send(200, { ok: true, message: known.message }) : no(409, 'this id was another text');
+      const message = take(session, body.text);
+      if (body.id) session.made.set(body.id, { text: body.text, message });
+      // Once in a while the answer is lost, and only the id saves it from being sent twice.
+      if (session.loses) {
+        session.loses = false;
+        return response.destroy();
+      }
+      return send(200, { ok: true, message });
+    }
+    const [after = 0, had = 0] = String(request.headers['last-event-id'] || url.searchParams.get('after') || 0).split('~').map(Number);
+    if (rest === '/messages') {
+      const hold = Math.min(50, Number(url.searchParams.get('wait') || 0));
+      if (session.messages.length <= after && hold)
+        await new Promise((done) => {
+          const waits = (session.waits ??= new Set());
+          const go = () => {
+            waits.delete(go);
+            clearTimeout(timer);
+            done();
+          };
+          const timer = setTimeout(go, hold * 1000);
+          waits.add(go);
+          response.on('close', go);
+        });
+      return send(200, {
+        messages: session.messages.slice(after),
+        cursor: String(session.messages.length),
+        status: session.status,
+      });
+    }
+    if (rest === '/stream' && !session.old) {
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      session.hears.add(response);
+      const ping = setInterval(() => response.write('event: ping\ndata: {}\n\n'), 15_000);
+      response.on('close', () => {
+        clearInterval(ping);
+        session.hears.delete(response);
+      });
+      const write = ([event, data], place) =>
+        response.write(`event: ${event}\nid: ${place}\ndata: ${JSON.stringify(data)}\n\n`);
+      const { length } = session.messages;
+      for (let at = after + 1; at <= length; at++) write(streamed(session, at), at);
+      session.live.forEach((part, n) => {
+        if (after < length || n >= had) write(part, `${length}~${n + 1}`);
+      });
+      response.write(`event: status\ndata: ${JSON.stringify({ status: session.status })}\n\n`);
+      if (session.question) response.write(`event: question\ndata: ${JSON.stringify(session.question)}\n\n`);
+      return;
+    }
+    return no(404, 'no such path');
+  }
+
+  function take(session, text) {
+    const asked = say(session, { role: 'user', text, ...(session.busy ? { state: 'waiting' } : {}) });
+    session.queue.push(asked);
+    void work(session);
+    return asked.id;
+  }
+
+  const server = createServer((request, response) => {
+    route(request, response).catch((error) => {
+      console.error(error);
+      response.destroy();
+    });
+  });
+  return {
+    server,
+    sessions: all,
+    listen: (port = 0, host = '127.0.0.1') =>
+      new Promise((done) => server.listen(port, host, () => done(`http://${host}:${server.address().port}`))),
+    close: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
