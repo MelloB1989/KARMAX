@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/claudemodels"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -49,6 +50,7 @@ func mayAll(models, efforts []string) func(Chat, []claudemodels.Model) *fleetapi
 func newSet(t *testing.T) (*rig, map[string]*poolHost, *[]string) {
 	r, hs, order := newPool(t)
 	r.MaySet = mayAll([]string{"big", "small", "plain"}, []string{"low", "high"})
+	r.conf.Groups = map[string]custom.Group{"dev": {Allow: []allow.Rule{{API: allow.AgentsChat, Models: []string{"*"}}}}}
 	return r, hs, order
 }
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/claudemodels"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -51,7 +52,7 @@ type ErrNoAgentFor struct{ error }
 // anew from an agent that a chat can run on. m.mu is held.
 func (m *Manager) known(c Chat) []claudemodels.Model {
 	now := time.Now()
-	if m.models.asking || now.Before(m.models.due) || m.Host == nil {
+	if m.models.asking || now.Before(m.models.due) || m.Host == nil || !switching(m.Config()) {
 		return m.models.all
 	}
 	var from ModelsHost
@@ -84,6 +85,16 @@ func (m *Manager) known(c Chat) []claudemodels.Model {
 		m.changed = make(chan struct{})
 	}()
 	return m.models.all
+}
+
+// switching says that some entry lets people switch: without one no agent is asked.
+func switching(conf custom.Config) bool {
+	for _, g := range conf.Groups {
+		if slices.ContainsFunc(g.Allow, func(r allow.Rule) bool { return r.API == allow.AgentsChat && len(r.Models) > 0 }) {
+			return true
+		}
+	}
+	return false
 }
 
 // Known are the models that can be chosen for a chat, none until an agent has said them.
