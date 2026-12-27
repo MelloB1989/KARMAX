@@ -9,7 +9,7 @@ import { css } from './web/css';
 import { Down } from './web/icons';
 import { CardView, Mine, QuestionView, Worked, WorkNow, type Calls } from './web/items';
 import { Live } from './web/live';
-import { LookContext, type Look } from './web/look';
+import { copyText, LookContext, type Look } from './web/look';
 import { LivingMoon } from './web/moon';
 import { varsOf } from './web/vars';
 
@@ -17,6 +17,10 @@ import { varsOf } from './web/vars';
 const NEAR = 48;
 /** So many at the end are always laid out; the ones before only when they are seen. */
 const NEW = 12;
+/** How far the ground reaches up behind the field, to fade the text out (.kc-foot). */
+const FADE = 40;
+/** So long the figure stays after the last word. */
+const RESTS_MS = 7000;
 const SEND_MS = 420;
 const SEND_EASE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
 
@@ -221,6 +225,16 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
   const working = last?.kind === 'work' && last.seconds === undefined ? last : undefined;
   const empty = drawn.length === 0;
 
+  // With nothing to do and the answer read, the figure leaves the page to the words.
+  const [resting, setResting] = useState(false);
+  const quiet = presence.state === 'idle' && !working;
+  useEffect(() => {
+    setResting(false);
+    if (!quiet) return;
+    const timer = setTimeout(() => setResting(true), RESTS_MS);
+    return () => clearTimeout(timer);
+  }, [quiet, last?.id]);
+
   return (
     <View style={[{ flex: 1 }, props.style]}>
       <style href="karmax-expo-chat" precedence="medium">{css}</style>
@@ -235,7 +249,7 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
           setMenu({ text, x: Math.min(event.clientX - box.left, box.width - 192), y: Math.min(event.clientY - box.top, box.height - 160) });
         }}>
           <div ref={scroll} className="kc-scroll" tabIndex={-1}>
-            <div ref={list} className="kc-list" style={{ paddingTop: top, paddingBottom: footHeight + 4 }}>
+            <div ref={list} className="kc-list" style={{ paddingTop: top, paddingBottom: footHeight - FADE + 24 }}>
               {empty ? (
                 <>
                   <div className="kc-empty">
@@ -260,7 +274,7 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
                       <ItemView key={item.id} item={item} old={at < drawn.length - NEW} live={live} calls={calls} />
                     ),
                   )}
-                  <div className="kc-end">
+                  <div className="kc-end" data-off={resting || undefined}>
                     <LivingMoon px={26} presence={presence} color={color} beat={live.beat} />
                     {working ? (
                       <WorkNow key={working.id} item={working} />
@@ -279,7 +293,7 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
               <Down />
               {below ? <span className="kc-medium">{words.newBelow}</span> : null}
             </button>
-            <Composer ref={field} composer={composer} onSend={send} onStop={props.onStop} onDraft={props.onDraft} />
+            <Composer ref={field} composer={composer} onSend={send} onStop={props.onStop} onDraft={props.onDraft} onAttach={props.onAttach} />
           </div>
           {menu ? <Menu {...menu} close={() => setMenu(undefined)} quote={(text) => field.current?.quote(text)} words={words} /> : null}
           <div className="kc-said" aria-live="polite">{toSay}</div>
@@ -342,7 +356,7 @@ function Menu({ x, y, text, close, quote, words }: {
   };
   return (
     <div ref={box} className="kc-menu" role="menu" style={{ left: x, top: y }}>
-      <button type="button" role="menuitem" onClick={does(() => void navigator.clipboard?.writeText(text))}>{words.copy}</button>
+      <button type="button" role="menuitem" onClick={does(() => void copyText(text))}>{words.copy}</button>
       {typeof navigator.share === 'function' ? (
         <button type="button" role="menuitem" onClick={does(() => void navigator.share({ text }).catch(() => {}))}>{words.share}</button>
       ) : null}

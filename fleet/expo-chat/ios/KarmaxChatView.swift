@@ -15,6 +15,7 @@ final class KarmaxChatView: ExpoView {
 
   let onSend = EventDispatcher()
   let onStop = EventDispatcher()
+  let onAttach = EventDispatcher()
   let onAnswer = EventDispatcher()
   let onAction = EventDispatcher()
   let onLink = EventDispatcher()

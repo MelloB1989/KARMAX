@@ -187,6 +187,8 @@ export type Composer = {
   enabled: boolean;
   /** true while the server can be stopped: with an empty field, send becomes stop. */
   canStop: boolean;
+  /** A quiet plus at the left of the field; a tap is `onAttach`. Without it there is nothing. */
+  canAttach?: boolean;
   /** One sentence above the field, or in its place. */
   note?: string;
   /** Most characters that can be sent. */
@@ -208,6 +210,7 @@ export type Insets = {
 export type Words = {
   send: string;
   stop: string;
+  attach: string;
   copy: string;
   copied: string;
   share: string;
@@ -327,6 +330,8 @@ export type AgentChatProps = {
   /** The bubble is already shown under this id: put a `mine` item with it into `items`. */
   onSend: (event: { id: string; text: string }) => void;
   onStop?: () => void;
+  /** The host picks the file or picture; the chat only asks for it. */
+  onAttach?: () => void;
   /** `question` is the item's id. One answer for each of its questions. */
   onAnswer?: (event: { question: string; answers: Answer[] }) => void;
   /** Of a card or a notice. */

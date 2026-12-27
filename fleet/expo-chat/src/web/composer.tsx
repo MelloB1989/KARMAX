@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import type { Composer as Props } from '../types';
-import { Stop, Up } from './icons';
+import { Plus, Stop, Up } from './icons';
 import { useLook } from './look';
 
 export type ComposerRef = {
@@ -9,13 +9,14 @@ export type ComposerRef = {
   quote: (text: string) => void;
 };
 
-export function Composer({ ref, composer, onSend, onStop, onDraft }: {
+export function Composer({ ref, composer, onSend, onStop, onDraft, onAttach }: {
   ref: Ref<ComposerRef>;
   composer: Props;
   /** `from`: where the text stood, for its way into the list. */
   onSend: (text: string, from: DOMRect) => void;
   onStop?: () => void;
   onDraft?: (event: { text: string }) => void;
+  onAttach?: () => void;
 }) {
   const { words } = useLook();
   const [text, setText] = useState(composer.draft ?? '');
@@ -73,6 +74,9 @@ export function Composer({ ref, composer, onSend, onStop, onDraft }: {
       {composer.note ? <div className="kc-note kc-fact" role="status">{composer.note}</div> : null}
       {composer.enabled ? (
         <div className="kc-field">
+          {composer.canAttach ? (
+            <button type="button" className="kc-plus" aria-label={words.attach} onClick={onAttach}><Plus /></button>
+          ) : null}
           <textarea ref={field} rows={1} value={text} placeholder={composer.placeholder} aria-label={composer.placeholder}
             onChange={({ target }) => change(target.value)}
             onKeyDown={(event) => {
