@@ -34,6 +34,8 @@ const FAR = 4;
 const KEEP_MS = 2_000;
 /** A place that is no longer good twice in this time: the server means something else. */
 const ANEW_MS = 5_000;
+/** After a refusal the server is asked once more, before what is kept goes. */
+const REFUSED_MS = 3_000;
 /** What is older is fetched only to be kept: a little at a time, and while nobody does anything. */
 const FILL_MS = 600;
 const QUIET_MS = 1_500;
@@ -269,10 +271,14 @@ export class ChatLine {
         if (error instanceof Closed) {
           // Not to be read here either, by who may not or when it is gone; a sign-in that has
           // run out says nothing about that.
-          if (error.over) this.forget();
+          const once = error.over && this.shelf?.refuse() === false;
+          if (error.over && !once) this.forget();
           const entries = error.over ? this.state.entries.filter(({ id, sent }) => sent && !this.marks.has(id)) : this.state.entries;
-          this.set({ connection: error.connection, entries, ...(error.over ? { older: undefined, question: undefined, settings: undefined } : {}) });
-          return;
+          this.set({ connection: error.connection, entries, asksAgain: once || undefined, ...(error.over ? { older: undefined, question: undefined, settings: undefined } : {}) });
+          if (!once) return;
+          this.hidden();
+          await this.rest(REFUSED_MS);
+          continue;
         }
         // At once, unless that is all it ever says.
         if (error instanceof Anew) {
@@ -379,6 +385,7 @@ export class ChatLine {
       this.stale = false;
       this.set({
         loaded: true,
+        asksAgain: undefined,
         older: this.before !== false,
         connection: 'live',
         entries: [...entries.filter((entry) => !own(entry)), ...entries.filter(own)],
@@ -981,6 +988,16 @@ export class ChatLine {
     this.keeping = undefined;
     this.shelf?.forget();
     if (!goesOn) this.shelf = undefined;
+  }
+
+  /** Nothing of it is on the screen, and what is on its way for it is void: it is read as if for the first time. */
+  private hidden() {
+    clearTimeout(this.keeping);
+    this.keeping = undefined;
+    this.outdated();
+    this.anew();
+    this.before = false;
+    this.joins(undefined);
   }
 
   /** What is here stays on the screen until what the server has now is read. */

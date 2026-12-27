@@ -156,6 +156,8 @@ export type ChatState = {
   entries: Entry[];
   /** Its title, rights and settings; absent until they are here. */
   session?: FleetSession;
+  /** The server refused this chat once: nothing of it is shown, and it is asked a second time. */
+  asksAgain?: boolean;
   /** Those of `session`, and until that is here those it had when the chat was open last. */
   settings?: FleetSettings;
   /** Only while an agent is watched. */

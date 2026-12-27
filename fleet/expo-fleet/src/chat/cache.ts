@@ -79,6 +79,11 @@ export type Place = {
   /** What was said just before all that was kept at `at`. False: something else is before it by now, or there is no place. */
   push: (entries: KeptEntry[], older: string | boolean, at: Stock) => boolean;
   forget: () => void;
+  /**
+   * The server does not let it be read. Once can be a mistake: nothing of it is given out until
+   * it is written anew. True: it was the second time in a row, or there was nothing, and it is gone.
+   */
+  refuse: () => boolean;
 };
 
 /**
@@ -179,6 +184,7 @@ export class ChatCache {
       page: (n) => shelf()?.page(n),
       push: (entries, older, at) => shelf()?.push(entries, older, at) ?? false,
       forget: () => void (shelf() && box.drop(session)),
+      refuse: () => shelf()?.refuse() ?? true,
     };
   }
 }
@@ -193,6 +199,8 @@ type Head = Kept & {
   sizes: number[];
   /** The last entry that is in a page. */
   last?: string;
+  /** The server refused it once since it was written. */
+  refused?: boolean;
 };
 
 /** What is written of the next head: pages after those of the head, which nobody reads yet. */
@@ -227,9 +235,20 @@ class Shelf {
     private id: string,
   ) {}
 
+  refuse(): boolean {
+    const head = this.known();
+    if (head && !head.refused) {
+      this.draft = undefined;
+      this.save({ ...head, refused: true });
+      return false;
+    }
+    this.box.drop(this.id);
+    return true;
+  }
+
   read(): Kept | undefined {
     const first = this.head === null;
-    const head = this.known();
+    const head = this.open();
     if (!head) return undefined;
     if (first) this.box.used(this.id, this.bytes(head));
     const { entries, cursor, older, of, settings, sizes } = head;
@@ -243,7 +262,7 @@ class Shelf {
   }
 
   stock(): Stock | undefined {
-    const head = this.known();
+    const head = this.open();
     if (!head) return undefined;
     const { name, from, sizes, older } = head;
     const room = !this.full && sum(sizes) < this.box.limits.session * 0.8;
@@ -252,6 +271,8 @@ class Shelf {
 
   write({ entries, cursor, older, of, settings }: Kept, by: number): boolean {
     if (this.draft && this.draft.by > by) return false;
+    // Only what is read from the server after a refusal counts, and that takes this away first.
+    if (this.known()?.refused) return false;
     const [first] = entries;
     if (!first || (this.known() && this.known()?.of !== of)) this.box.drop(this.id);
     if (!first) return false;
@@ -308,7 +329,7 @@ class Shelf {
   }
 
   page(n: number): KeptEntry[] | undefined {
-    const head = this.known();
+    const head = this.open();
     if (!head || n < head.from || n >= head.from + head.sizes.length) return undefined;
     const found = readEntries(this.box.get(this.pageKey(head, n)));
     if (found) return found;
@@ -320,7 +341,7 @@ class Shelf {
 
   push(entries: KeptEntry[], older: string | boolean, at: Stock): boolean {
     if (this.head && this.behind) this.save(this.head);
-    const head = this.known();
+    const head = this.open();
     if (!head || head.name !== at.name || head.from !== at.from || head.older !== at.older) return false;
     if (sum(head.sizes) >= this.box.limits.session) return false;
     const pages: KeptEntry[][] = [];
@@ -375,6 +396,12 @@ class Shelf {
     this.cut = Math.max(this.cut, head.from);
     this.full = false;
     if (head.sizes.length === 0) head.last = undefined;
+  }
+
+  /** What may be shown. */
+  private open(): Head | undefined {
+    const head = this.known();
+    return head?.refused ? undefined : head;
   }
 
   private known(): Head | undefined {

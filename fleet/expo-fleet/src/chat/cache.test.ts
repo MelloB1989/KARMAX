@@ -330,10 +330,60 @@ test('without the right, or without the session, it is gone from the device and 
     const line = closed(status, id);
     assert.ok(line.state.entries.length > 0);
     await pause(50);
-    assert.equal(line.state.entries.length, 0);
+    assert.equal(line.state.entries.length, 0, 'at the first refusal');
     assert.equal(cache.place(id).read(), undefined);
+    assert.match([...map.entries()].filter(([key]) => key.includes(`.${id}`)).join(), /word/, 'one refusal can be a mistake');
+    line.wake();
+    await pause(50);
+    assert.equal(line.state.connection, status === 403 ? 'denied' : 'gone');
+    assert.equal(line.state.asksAgain, undefined);
+    line.stop();
+    assert.ok(![...map.keys()].some((key) => key.endsWith(`.${id}`) || key.includes(`.${id}/`)), 'the second is an answer');
   }
   assert.doesNotMatch([...map.values()].join(), /word/);
+});
+
+test('a chat that is refused once is hidden, also when it is opened again, and there again when it may be read', async () => {
+  const { cache, store, map } = device();
+  const one = open('rights', cache);
+  await one.until('open', live);
+  one.line.stop();
+  const shown = texts(one.line.state);
+  let refused = true;
+  const no = async () => Response.json({ error: 'no' }, { status: 403 });
+  const line = new ChatLine({
+    session: 'rights', ids: false, cache, onChange: () => {},
+    ask: (path, { signal } = {}) => (refused ? no() : fetch(base + path, { signal })),
+    open: (path, options) => (refused ? no() : fetch(base + path, options as RequestInit)) as never,
+  });
+  line.start();
+  await pause(50);
+  assert.deepEqual([line.state.entries.length, line.state.older, line.state.connection, line.state.asksAgain], [0, undefined, 'denied', true]);
+  // Left there, or the app ended: the next one shows nothing either before the server lets it.
+  const next = new ChatCache(store);
+  next.use(ME);
+  assert.equal(next.place('rights').read(), undefined);
+  assert.equal(next.place('rights').stock(), undefined);
+  assert.match([...map.values()].join(), /word/);
+  refused = false;
+  line.wake();
+  for (let n = 0; n < 200 && line.state.connection !== 'live'; n++) await pause(10);
+  assert.deepEqual(texts(line.state), shown);
+  assert.equal(line.state.asksAgain, undefined);
+  await pause(50);
+  line.stop();
+  assert.ok(cache.place('rights').read(), 'and it is kept again');
+});
+
+test('refused at the end of one opening and at the start of the next: it is gone', () => {
+  const { cache, store, map } = device();
+  writeAll(cache, 'a', kept(900));
+  assert.equal(cache.place('a').refuse(), false);
+  const next = new ChatCache(store);
+  next.use(ME);
+  assert.equal(next.place('a').write(kept(901)), false);
+  assert.equal(next.place('a').refuse(), true);
+  assert.ok(![...map.keys()].some((key) => /session|page/.test(key)));
 });
 
 test('a chat that is removed is gone from the device', async () => {
