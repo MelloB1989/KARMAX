@@ -1,6 +1,7 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { AgentChatProps, Answer, CardItem, MineItem, QuestionItem, WorkItem } from '../types';
 import { foldsFrom, headOf } from '../fold';
+import { Files } from './files';
 import { Alert, Check, Cross, More } from './icons';
 import { timeText, useLook } from './look';
 import { calm, fly, SPRING } from './motion';
@@ -25,7 +26,7 @@ export function Mine({ item, calls }: { item: MineItem; calls: Calls }) {
   return (
     <div className="kc-mine">
       {item.author ? <div className="kc-fact" style={{ padding: '0 .375rem .25rem' }}>{item.author}</div> : null}
-      <Bubble id={item.id} text={item.text} onFold={calls.onFold} />
+      <Bubble id={item.id} text={item.text} files={item.files} onFold={calls.onFold} />
       {below ? (
         <div className="kc-below kc-fact kc-in">
           {state === 'failed' ? <Alert /> : null}
@@ -44,7 +45,9 @@ export function Mine({ item, calls }: { item: MineItem; calls: Calls }) {
  * measured before the first paint and written to the page at once (`data-cut`), so that
  * what has just been sent is never seen whole first.
  */
-function Bubble({ id, text, onFold }: { id: string; text: string; onFold: Calls['onFold'] }) {
+const pageOf = (bubble: HTMLElement | null) => bubble?.querySelector<HTMLElement>(':scope>.kc-prompt') ?? undefined;
+
+function Bubble({ id, text, files, onFold }: { id: string; text: string; files?: MineItem['files']; onFold: Calls['onFold'] }) {
   const { words, promptLines: lines } = useLook();
   const [open, setOpen] = useState(false);
   /** All of the text is on the page: while it is open, and until it has shrunk. */
@@ -58,7 +61,7 @@ function Bubble({ id, text, onFold }: { id: string; text: string; onFold: Calls[
 
   useLayoutEffect(() => {
     const box = bubble.current;
-    const page = box?.firstElementChild as HTMLElement | undefined;
+    const page = pageOf(box);
     if (!box || !page) return;
     const look = () => {
       const all = page.firstElementChild as HTMLElement;
@@ -74,7 +77,7 @@ function Bubble({ id, text, onFold }: { id: string; text: string; onFold: Calls[
 
   useLayoutEffect(() => {
     const box = bubble.current;
-    const page = box?.firstElementChild as HTMLElement | undefined;
+    const page = pageOf(box);
     const scroll = box?.closest<HTMLElement>('.kc-scroll');
     const was = from.current;
     from.current = undefined;
@@ -119,7 +122,7 @@ function Bubble({ id, text, onFold }: { id: string; text: string; onFold: Calls[
   useEffect(() => () => stop.current?.(), []);
 
   const turn = () => {
-    const height = (bubble.current?.firstElementChild as HTMLElement | undefined)?.offsetHeight;
+    const height = pageOf(bubble.current)?.offsetHeight;
     stop.current?.();
     from.current = height;
     onFold(true);
@@ -128,7 +131,8 @@ function Bubble({ id, text, onFold }: { id: string; text: string; onFold: Calls[
   };
   return (
     <div ref={bubble} className="kc-bubble" data-bubble={id} data-open={open || undefined} style={{ '--lines': lines } as CSSProperties}>
-      <div className="kc-prompt"><span>{whole ? text : head}</span></div>
+      {files?.length ? <Files item={id} files={files} /> : null}
+      {text || !files?.length ? <div className="kc-prompt"><span>{whole ? text : head}</span></div> : null}
       {may ? (
         <button type="button" className="kc-all kc-medium" aria-expanded={open} onClick={turn}>
           {open ? words.showLess : words.showAll}

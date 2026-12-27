@@ -48,3 +48,14 @@ export const Plus = () => (
     <path d="M10 4v12M4 10h12" />
   </svg>
 );
+/** A file that is no picture. */
+export const Sheet = () => (
+  <svg width="22" height="22" viewBox="0 0 22 22" strokeWidth="1.6" {...stroke}>
+    <path d="M12.5 2.5H6A1.5 1.5 0 0 0 4.5 4v14A1.5 1.5 0 0 0 6 19.5h10a1.5 1.5 0 0 0 1.5-1.5V7.5zM12.5 2.5v5h5" />
+  </svg>
+);
+export const Again = () => (
+  <svg width="20" height="20" viewBox="0 0 20 20" strokeWidth="1.9" {...stroke}>
+    <path d="M16 10a6 6 0 1 1-1.9-4.4M16 3v3.5h-3.5" />
+  </svg>
+);

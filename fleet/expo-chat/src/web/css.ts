@@ -188,7 +188,10 @@ export const css = `
 .kc-field:focus-within{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent),0 8px 28px -12px rgba(5,8,16,.28)}
 .kc-plus{flex:none;width:3rem;height:3.25rem;display:grid;place-items:center;color:var(--muted)}
 .kc-plus:hover{color:var(--text)}
-.kc-field .kc-plus+textarea{padding-left:0}
+.kc-attach{flex:none;position:relative}
+.kc-attach .kc-menu{bottom:calc(100% + .375rem);left:.375rem;transform-origin:0 100%;backdrop-filter:none}
+.kc-field[data-files]{flex-wrap:wrap}
+.kc-field .kc-attach+textarea{padding-left:0}
 .kc-go{flex:none;width:3.25rem;height:3.25rem;display:grid;place-items:center;transition:transform .28s cubic-bezier(.34,1.3,.64,1),opacity .18s}
 .kc-go>span{width:2.25rem;height:2.25rem;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:var(--onAccent)}
 .kc-go[data-off]{transform:scale(.5);opacity:0;pointer-events:none}
@@ -200,7 +203,7 @@ export const css = `
 .kc-field[data-choices]{flex-wrap:wrap}
 .kc-field[data-choices] textarea{order:-1;flex:1 0 100%;padding:.9375rem 1.25rem .125rem}
 .kc-choices{position:relative;flex:1;min-width:0;align-self:center;padding-left:.5rem}
-.kc-plus+textarea+.kc-choices{padding-left:0}
+.kc-attach+textarea+.kc-choices{padding-left:0}
 .kc-choice{display:inline-flex;align-items:center;max-width:100%;min-height:2.75rem;padding:0 .75rem;border-radius:1.375rem;color:var(--muted);font-size:var(--fact);transition:color .16s}
 .kc-choice:hover,.kc-choice[aria-expanded=true]{color:var(--text)}
 .kc-choices .kc-menu{bottom:calc(100% + .375rem);left:0;min-width:0;width:min(17rem,100vw - 48px);max-height:min(26rem,60vh);overflow-y:auto;transform-origin:0 100%;backdrop-filter:none}

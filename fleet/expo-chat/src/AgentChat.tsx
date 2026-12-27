@@ -10,9 +10,14 @@ type Told<T> = (event: NativeSyntheticEvent<T>) => void;
 type NativeProps = NativeChatProps & {
   ref: Ref<NativeChatRef>;
   style?: StyleProp<ViewStyle>;
-  onSend: Told<{ id: string; text: string }>;
+  onSend: Told<{ id: string; text: string; files?: string[] }>;
   onStop: Told<object>;
-  onAttach: Told<object>;
+  onAttach: Told<{ id?: string }>;
+  onPaste: Told<{ files: { uri: string; name: string; type: string }[] }>;
+  onFile: Told<{ file: string; item?: string }>;
+  onFileRemove: Told<{ file: string }>;
+  onFileRetry: Told<{ file: string }>;
+  onPictures: Told<{ files: string[] }>;
   onAnswer: Told<{ question: string; answers: Answer[] }>;
   onAction: Told<{ item: string; action: string }>;
   onLink: Told<{ url: string }>;
@@ -48,6 +53,7 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       scrollToEnd: (animated = true) => void native.current?.scrollToEnd(animated),
       focus: () => void native.current?.focus(),
       setDraft: (text) => void native.current?.setDraft(text),
+      openFile: ({ uri, name, file, type }) => void native.current?.openFile(uri, name, file ?? '', type ?? ''),
     }),
     [rows],
   );
@@ -65,10 +71,16 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       starters={props.starters ?? NONE}
       hasOlder={props.hasOlder ?? false}
       promptLines={Math.max(0, Math.round(props.promptLines ?? PROMPT_LINES))}
+      pictures={props.pictures ?? NO_PICTURES}
       insets={{ top: insets?.top ?? 0, bottom: insets?.bottom ?? 0 }}
-      onSend={({ nativeEvent: { id, text } }) => props.onSend({ id, text })}
+      onSend={({ nativeEvent: { id, text, files } }) => props.onSend({ id, text, ...(files?.length ? { files } : {}) })}
       onStop={() => props.onStop?.()}
-      onAttach={() => props.onAttach?.()}
+      onAttach={({ nativeEvent: { id } }) => props.onAttach?.({ ...(id ? { id } : {}) })}
+      onPaste={({ nativeEvent: { files } }) => props.onPaste?.({ files })}
+      onFile={({ nativeEvent: { file, item } }) => props.onFile?.({ file, ...(item ? { item } : {}) })}
+      onFileRemove={({ nativeEvent: { file } }) => props.onFileRemove?.({ file })}
+      onFileRetry={({ nativeEvent: { file } }) => props.onFileRetry?.({ file })}
+      onPictures={({ nativeEvent: { files } }) => props.onPictures?.({ files })}
       onAnswer={({ nativeEvent: { question, answers } }) => props.onAnswer?.({ question, answers })}
       onAction={({ nativeEvent: { item, action } }) => props.onAction?.({ item, action })}
       onLink={({ nativeEvent: { url } }) => props.onLink?.({ url })}
@@ -81,3 +93,4 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
 }
 
 const NONE: never[] = [];
+const NO_PICTURES: Record<string, string> = {};

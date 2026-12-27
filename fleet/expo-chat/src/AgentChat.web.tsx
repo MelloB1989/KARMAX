@@ -10,6 +10,7 @@ import { css } from './web/css';
 import { Down } from './web/icons';
 import { CardView, Mine, Now, QuestionView, Worked, type Calls } from './web/items';
 import { Live } from './web/live';
+import { filesCss, PicturesContext, Viewer, type Shown } from './web/files';
 import { copyText, LookContext, type Look } from './web/look';
 import { LivingMoon } from './web/moon';
 import { calm, SPRING, useGlide } from './web/motion';
@@ -78,6 +79,22 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
     () => ({ color, theme, words, promptLines, onLink: (url) => latest.current.onLink?.({ url }) }),
     [color, theme, words, promptLines],
   );
+
+  // What comes into sight in one frame is asked for together, and once.
+  const wanted = useRef({ asked: new Set<string>(), next: [] as string[] });
+  const want = useCallback((file: string) => {
+    const { asked, next } = wanted.current;
+    if (asked.has(file)) return;
+    asked.add(file);
+    if (next.push(file) > 1) return;
+    requestAnimationFrame(() => latest.current.onPictures?.({ files: next.splice(0) }));
+  }, []);
+  const pictures = props.pictures ?? NO_PICTURES;
+  const shelf = useMemo(
+    () => ({ pictures, want, onFile: (event: { file: string; item?: string }) => latest.current.onFile?.(event) }),
+    [pictures, want],
+  );
+  const [shown, setShown] = useState<Shown>();
 
   const scroll = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -208,7 +225,7 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
     if (going.top > 0)
       for (const other of others)
         other.animate([{ transform: `translateY(${moved}px)` }, { transform: 'none' }], timing);
-    const words_ = bubble.firstElementChild?.getBoundingClientRect() ?? bubble.getBoundingClientRect();
+    const words_ = bubble.querySelector(':scope>.kc-prompt')?.getBoundingClientRect() ?? bubble.getBoundingClientRect();
     bubble.animate(
       [
         { transform: `translate(${going.from.left - words_.left}px, ${going.from.top - words_.top}px)` },
@@ -229,11 +246,11 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
     });
   }, [color, drawn, still]);
 
-  const send = (text: string, from: DOMRect) => {
+  const send = (text: string, from: DOMRect, files: string[] = []) => {
     const id = crypto.randomUUID?.() ?? `m${Date.now()}-${Math.random().toString(36).slice(2)}`;
     flight.current = { id, from, height: list.current?.offsetHeight ?? 0, top: scroll.current?.scrollHeight ?? 0 };
     pin(true);
-    props.onSend({ id, text });
+    props.onSend({ id, text, ...(files.length ? { files } : {}) });
   };
 
   const toEnd = useCallback(
@@ -254,6 +271,11 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
       scrollToEnd: toEnd,
       focus: () => field.current?.focus(),
       setDraft: (text) => field.current?.set(text),
+      openFile: ({ uri, name, file, type }) => {
+        if (type && !type.startsWith('image/')) return void window.open(uri, '_blank', 'noopener');
+        const from = file ? scroll.current?.querySelector(`[data-file="${CSS.escape(file)}"]`)?.getBoundingClientRect() : undefined;
+        setShown({ uri, name, type, from });
+      },
     }),
     [rows, toEnd],
   );
@@ -291,8 +313,8 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
 
   return (
     <View style={[{ flex: 1 }, props.style]}>
-      <style href="karmax-expo-chat" precedence="medium">{css}</style>
-      <LookContext value={look}>
+      <style href="karmax-expo-chat" precedence="medium">{css + filesCss}</style>
+      <LookContext value={look}><PicturesContext value={shelf}>
         <div className="kc" style={vars} onContextMenu={(event) => {
           const item = (event.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id;
           const found = drawn.find(({ id }) => id === item);
@@ -350,15 +372,19 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
             <Composer ref={field} composer={composer} onSend={send} onStop={() => {
               live.finish();
               if (composer.canStop) props.onStop?.();
-            }} writing={writing} onDraft={props.onDraft} onAttach={props.onAttach} onChoice={props.onChoice} />
+            }} writing={writing} onDraft={props.onDraft} onAttach={props.onAttach} onPaste={props.onPaste} onFile={props.onFile}
+              onFileRemove={props.onFileRemove} onFileRetry={props.onFileRetry} onChoice={props.onChoice} />
           </div>
           {menu ? <Menu {...menu} close={() => setMenu(undefined)} quote={(text) => field.current?.quote(text)} words={words} /> : null}
+          {shown ? <Viewer {...shown} close={() => setShown(undefined)} /> : null}
           <div className="kc-said" aria-live="polite">{toSay}</div>
         </div>
-      </LookContext>
+      </PicturesContext></LookContext>
     </View>
   );
 }
+
+const NO_PICTURES: Record<string, string> = {};
 
 const ItemView = memo(function ItemView({ item, old, fresh: now, live, calls }: {
   item: NativeItem;

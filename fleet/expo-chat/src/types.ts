@@ -60,11 +60,28 @@ export type Item =
   | NoticeItem
   | DayItem;
 
+/**
+ * A file in a message or at the field. A picture (`type` begins with "image/") is a
+ * thumbnail of a size that is known before it is there, everything else a card.
+ */
+export type ChatFile = {
+  id: string;
+  name: string;
+  /** Bytes. */
+  size?: number;
+  /** The media type, "image/jpeg". */
+  type?: string;
+  /** Where the picture is on the device. Without it `pictures` says so, once `onPictures` asked. */
+  uri?: string;
+};
+
 export type MineItem = {
   kind: 'mine';
   /** The id that `onSend` gave. The bubble is already there under this id. */
   id: string;
+  /** May be empty when there are files. */
   text: string;
+  files?: ChatFile[];
   /** Shown above it, when somebody else than the reader wrote it. */
   author?: string;
   at?: number;
@@ -189,6 +206,14 @@ export type Composer = {
   canStop: boolean;
   /** A quiet plus at the left of the field; a tap is `onAttach`. Without it there is nothing. */
   canAttach?: boolean;
+  /** With these a tap on the plus opens the platform's menu, and `onAttach` says which one it was. */
+  attach?: AttachOption[];
+  /**
+   * What goes with the next message, small above the text. While one is not `ready`, send
+   * waits for it and says `words.filesWait`; one that failed holds it until it is removed
+   * or tried again. The host takes them away when `onSend` names them.
+   */
+  files?: ComposerFile[];
   /** One sentence above the field, or in its place. */
   note?: string;
   /** Most characters that can be sent. */
@@ -202,6 +227,16 @@ export type Composer = {
    * the field has no lower row.
    */
   choices?: Choice[];
+};
+
+export type AttachOption = { id: string; label: string; icon: 'photos' | 'camera' | 'file' };
+
+export type ComposerFile = ChatFile & {
+  state: 'waiting' | 'uploading' | 'ready' | 'failed';
+  /** 0 to 1, while it is `uploading`. */
+  progress?: number;
+  /** Why it failed, in a few words. */
+  note?: string;
 };
 
 export type Choice = {
@@ -257,6 +292,22 @@ export type Words = {
   showLess: string;
   /** Said by a screen reader of one that is cut. */
   shortened: string;
+  /** Above the field, while send waits for files. */
+  filesWait: string;
+  /** The same, when one of them failed. */
+  filesFailed: string;
+  /** For a screen reader, with the name of the file. */
+  openFile: string;
+  removeFile: string;
+  /** Leaves the picture that is shown large. */
+  close: string;
+  retryFile: string;
+  uploading: string;
+  uploaded: string;
+  /** Sizes of files. */
+  bytes: string;
+  kilobytes: string;
+  megabytes: string;
   /** In the menu of the choices, while an answer runs. */
   nextAnswer: string;
   /** For a screen reader, before the old and the new text of a card that has no label of its own. */
@@ -371,15 +422,28 @@ export type AgentChatProps = {
    * `words.showAll`. It is cut only when at least four more would be hidden. Default 10; 0 cuts none.
    */
   promptLines?: number;
+  /**
+   * Where the pictures of the messages are on the device, by the id of the file. An empty
+   * string: it could not be had. `onPictures` asks for those that are missing.
+   */
+  pictures?: Record<string, string>;
   insets?: Partial<Insets>;
   resolveLink?: LinkResolver;
   style?: StyleProp<ViewStyle>;
 
   /** The bubble is already shown under this id: put a `mine` item with it into `items`. */
-  onSend: (event: { id: string; text: string }) => void;
+  onSend: (event: { id: string; text: string; files?: string[] }) => void;
   onStop?: () => void;
-  /** The host picks the file or picture; the chat only asks for it. */
-  onAttach?: () => void;
+  /** The host picks the file or picture; the chat only asks for it. `id` is that of `composer.attach`. */
+  onAttach?: (event: { id?: string }) => void;
+  /** Pictures from the clipboard, already files on the device. Only with `canAttach`. */
+  onPaste?: (event: { files: { uri: string; name: string; type: string }[] }) => void;
+  /** A tap on a file in a message, `item`, or at the field. `ref.openFile` shows it. */
+  onFile?: (event: { file: string; item?: string }) => void;
+  onFileRemove?: (event: { file: string }) => void;
+  onFileRetry?: (event: { file: string }) => void;
+  /** These pictures come into sight and are not on the device yet: `pictures` answers. */
+  onPictures?: (event: { files: string[] }) => void;
   /** `question` is the item's id. One answer for each of its questions. */
   onAnswer?: (event: { question: string; answers: Answer[] }) => void;
   /** Of a card or a notice. */
@@ -399,6 +463,11 @@ export type AgentChatRef = {
   scrollToEnd: (animated?: boolean) => void;
   focus: () => void;
   setDraft: (text: string) => void;
+  /**
+   * Shows a file that is on the device, large and with the platform's own way to share it.
+   * It grows out of the thumbnail of `file`, where that is on the screen.
+   */
+  openFile: (open: { uri: string; name: string; file?: string; type?: string }) => void;
 };
 
 // ---------------------------------------------------------------------------- the native side
@@ -424,6 +493,7 @@ export type NativeChatProps = {
   starters: Starter[];
   hasOlder: boolean;
   promptLines: number;
+  pictures: Record<string, string>;
   insets: Insets;
 };
 
@@ -441,4 +511,5 @@ export type NativeChatRef = {
   scrollToEnd: (animated: boolean) => Promise<void>;
   focus: () => Promise<void>;
   setDraft: (text: string) => Promise<void>;
+  openFile: (uri: string, name: string, file: string, type: string) => Promise<void>;
 };
