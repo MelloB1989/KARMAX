@@ -50,6 +50,12 @@ if [ "$1" = -p ]; then
 	echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"{\"success\":true}"}]}}'
 	exit 0
 fi
+if [ "$1" = agents ]; then
+	printf '['; sep=
+	for f in "$HOME"/.claude/sessions/*.json; do printf '%s' "$sep"; cat "$f"; sep=,; done
+	echo ']'
+	exit 0
+fi
 id=
 while [ $# -gt 0 ]; do
 	case "$1" in
