@@ -195,6 +195,21 @@ export type Composer = {
   max?: number;
   /** What was in the field the last time. Read once; afterwards `ref.setDraft`. */
   draft?: string;
+  /**
+   * What one may switch for the answers to come. One quiet word in a lower row of the
+   * field: the labels of what is chosen, with commas. A tap opens the platform's menu,
+   * one group each; while `canStop` it says `words.nextAnswer` there. Without choices
+   * the field has no lower row.
+   */
+  choices?: Choice[];
+};
+
+export type Choice = {
+  id: string;
+  label: string;
+  /** The `id` of the option in force; the host changes it after `onChoice`. */
+  value?: string;
+  options: { id: string; label: string; note?: string }[];
 };
 
 export type Starter = { text: string; /** What is sent, when it is more than what is shown. */ send?: string };
@@ -237,6 +252,8 @@ export type Words = {
   them: string;
   showSteps: string;
   hideSteps: string;
+  /** In the menu of the choices, while an answer runs. */
+  nextAnswer: string;
 };
 
 // ---------------------------------------------------------------------------- theme
@@ -359,6 +376,8 @@ export type AgentChatProps = {
   onDraft?: (event: { text: string }) => void;
   onOlder?: () => void;
   onRetry?: (event: { id: string }) => void;
+  /** `id` of the choice, `value` the option's id. */
+  onChoice?: (event: { id: string; value: string }) => void;
 };
 
 export type AgentChatRef = {

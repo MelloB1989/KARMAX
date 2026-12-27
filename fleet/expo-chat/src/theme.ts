@@ -120,4 +120,5 @@ export const defaultWords: Words = {
   them: 'Answer',
   showSteps: 'Show the steps',
   hideSteps: 'Hide the steps',
+  nextAnswer: 'From the next answer',
 };
