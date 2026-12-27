@@ -51,7 +51,7 @@ func TestAChatIsToldWhatItsWriterMayBe(t *testing.T) {
 	}
 	say := func(login, text string) {
 		t.Helper()
-		if _, err := r.Send(id, text, who.Person{Login: login}, "", r.now, nil); err != nil {
+		if _, err := r.Send(id, text, who.Person{Login: login}, "", r.now, func() error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
