@@ -70,6 +70,13 @@ final class TextLayout: NSObject, NSLayoutManagerDelegate {
     let old = storage.length
     let removed = NSRange(location: keep, length: old - keep)
     let added = NSRange(location: keep, length: new.length - keep)
+    // Where the change stood before it. A word that goes to the next line, or a link that
+    // becomes a chip there, leaves a line above what is new, and that has to be drawn too.
+    var before = CGFloat.greatestFiniteMagnitude
+    if old > 0 {
+      let glyph = manager.glyphIndexForCharacter(at: min(max(keep - 1, 0), old - 1))
+      before = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+    }
     storage.beginEditing()
     storage.replaceCharacters(in: removed, with: new.attributedSubstring(from: added))
     storage.endEditing()
@@ -92,8 +99,9 @@ final class TextLayout: NSObject, NSLayoutManagerDelegate {
     var dirty = manager.boundingRect(forGlyphRange: glyphs, in: container)
     dirty.origin.x = 0
     dirty.size.width = container.size.width
-    dirty.origin.y -= 4
-    dirty.size.height = max(size.height - dirty.minY, dirty.height) + 40
+    let bottom = max(size.height, dirty.maxY)
+    dirty.origin.y = min(dirty.minY, before) - 4
+    dirty.size.height = bottom - dirty.minY + 40
     return dirty
   }
 
