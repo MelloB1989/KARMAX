@@ -48,7 +48,7 @@ final class Field: UITextView, UITextViewDelegate {
     hint.text = words
     accessibilityLabel = words
     keyboardAppearance = style.isDark ? .dark : .light
-    let pad = ((style.line(.body) - (font?.lineHeight ?? 20)) / 2).rounded()
+    let pad = ((style.line(.tight) - (font?.lineHeight ?? 20)) / 2).rounded()
     textContainerInset = UIEdgeInsets(top: pad, left: 0, bottom: pad, right: 0)
     refresh()
   }

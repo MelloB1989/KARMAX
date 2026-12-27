@@ -83,9 +83,9 @@ final class Composer: UIView {
 
   // MARK: Size
 
-  private var pad: CGFloat { 12 }
-  private var side: CGFloat { min(style?.space(34) ?? 34, 44) }
-  private var room: CGFloat { side + 14 }
+  private var pad: CGFloat { 14 }
+  private var side: CGFloat { min(style?.space(36) ?? 36, 44) }
+  private var room: CGFloat { side + 16 }
 
   private func noteHeight(_ width: CGFloat) -> CGFloat {
     guard let text = note.text, !text.isEmpty else { return 0 }
@@ -95,7 +95,7 @@ final class Composer: UIView {
   func height(_ width: CGFloat) -> CGFloat {
     let above = noteHeight(width)
     guard enabled else { return max(above, 44) }
-    return above + max(field.wanted(width - 18 - room - 4) + pad * 2, side + 14)
+    return above + max(field.wanted(width - 20 - room - 4) + pad * 2, side + 16)
   }
 
   override func layoutSubviews() {
@@ -105,11 +105,12 @@ final class Composer: UIView {
     guard enabled, let style else { return }
     glass.frame = CGRect(x: 0, y: above, width: bounds.width, height: bounds.height - above)
     glass.round(min(style.radius.field, glass.bounds.height / 2))
-    field.frame = CGRect(x: 18, y: pad, width: glass.bounds.width - 18 - room - 4, height: glass.bounds.height - pad * 2)
-    let touch: CGFloat = max(side + 14, 48)
+    field.frame = CGRect(x: 20, y: pad, width: glass.bounds.width - 20 - room - 4, height: glass.bounds.height - pad * 2)
+    let touch: CGFloat = max(side + 16, 48)
     button.bounds = CGRect(x: 0, y: 0, width: touch, height: touch)
-    button.center = CGPoint(x: glass.bounds.width - 7 - side / 2, y: glass.bounds.height - 7 - side / 2)
-    disc.frame = CGRect(x: (touch - side) / 2, y: (touch - side) / 2, width: side, height: side)
+    button.center = CGPoint(x: glass.bounds.width - 8 - side / 2, y: glass.bounds.height - 8 - side / 2)
+    disc.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+    disc.center = CGPoint(x: touch / 2, y: touch / 2)
     disc.layer.cornerRadius = side / 2
     signs.values.forEach {
       $0.bounds = disc.bounds
@@ -140,16 +141,20 @@ final class Composer: UIView {
     let empty = clean.isEmpty
     let new: Face = empty && canStop ? .stop : .send
     let ready = new == .stop || (!empty && !tooLong)
-    face = new
+    // On its way out it keeps the sign it had.
+    if ready { face = new }
+    let shown = face
     button.isUserInteractionEnabled = ready
     button.accessibilityLabel = Reader.string(words[new == .stop ? "stop" : "send"])
     button.accessibilityTraits = ready ? .button : [.button, .notEnabled]
     let change = {
-      self.disc.backgroundColor = ready ? style.palette.accent : style.palette.text.withAlphaComponent(0.08)
+      self.disc.backgroundColor = style.palette.accent
+      self.disc.alpha = ready ? 1 : 0
+      self.disc.transform = ready || style.reduceMotion ? .identity : CGAffineTransform(scaleX: 0.5, y: 0.5)
       for (key, sign) in self.signs {
-        sign.tintColor = ready ? style.palette.onAccent : style.palette.muted
-        sign.alpha = key == new ? 1 : 0
-        sign.transform = key == new || style.reduceMotion ? .identity : CGAffineTransform(scaleX: 0.3, y: 0.3)
+        sign.tintColor = style.palette.onAccent
+        sign.alpha = key == shown ? 1 : 0
+        sign.transform = key == shown || style.reduceMotion ? .identity : CGAffineTransform(scaleX: 0.3, y: 0.3)
       }
     }
     if animated { Motion.spring(style, 0.32, damping: 0.75, change) } else { change() }
@@ -176,16 +181,8 @@ final class Composer: UIView {
     onSend?(clean)
   }
 
-  /// The written text as it stands there, for the moment it takes off.
-  func lift(in view: UIView) -> (picture: UIView?, origin: CGPoint) {
-    let inset = field.textContainerInset.top
-    let origin = field.convert(CGPoint(x: 0, y: field.contentOffset.y + inset), to: view)
-    let area = CGRect(x: 0, y: field.contentOffset.y, width: field.bounds.width, height: field.bounds.height)
-    let tint = field.tintColor
-    // Without the caret.
-    field.tintColor = .clear
-    let picture = field.resizableSnapshotView(from: area, afterScreenUpdates: false, withCapInsets: .zero)
-    field.tintColor = tint
-    return (picture, CGPoint(x: origin.x, y: origin.y - inset))
+  /// Where the written text begins, for the moment it takes off.
+  func lift(in view: UIView) -> CGPoint {
+    field.convert(CGPoint(x: 0, y: field.contentOffset.y + field.textContainerInset.top), to: view)
   }
 }

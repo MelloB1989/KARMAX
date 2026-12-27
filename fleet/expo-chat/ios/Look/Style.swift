@@ -9,7 +9,7 @@ final class Style {
     var mine, onMine, waiting, broken, done, added, onAdded: UIColor
   }
 
-  enum Role { case body, bodyStrong, medium, small, smallStrong, code, title1, title2, title3, display }
+  enum Role { case body, bodyStrong, medium, tight, tightMedium, small, smallStrong, code, title1, title2, title3, display }
 
   let palette: Palette
   let moon: MoonLook
@@ -88,7 +88,7 @@ final class Style {
 
   private func size(_ role: Role) -> CGFloat {
     switch role {
-    case .body, .bodyStrong, .medium, .title3: return sizes.body
+    case .body, .bodyStrong, .medium, .tight, .tightMedium, .title3: return sizes.body
     case .small, .smallStrong: return sizes.fact
     case .code: return sizes.mono
     case .title1: return sizes.title
@@ -101,8 +101,9 @@ final class Style {
     let factor: CGFloat
     switch role {
     case .display: factor = leading.tight
-    case .title1: factor = (leading.tight + leading.body) / 2 - 0.06
-    case .title2, .small, .smallStrong: factor = (leading.tight + leading.body) / 2 + 0.03
+    case .title1, .title2, .title3: factor = 1.3
+    case .small, .smallStrong, .tight, .tightMedium: factor = 1.4
+    case .code: factor = 1.55
     default: factor = leading.body
     }
     return (size(role) * factor * self.factor(role)).rounded()
@@ -118,12 +119,13 @@ final class Style {
     let weight: UIFont.Weight
     let face: String?
     switch role {
-    case .body, .small:
+    case .body, .tight, .small:
       weight = bold ? .semibold : .regular
       face = bold ? faces["semibold"] : italic ? faces["italic"] : faces["regular"]
-    case .medium: (weight, face) = (.medium, faces["medium"])
+    case .medium, .tightMedium: (weight, face) = (.medium, faces["medium"])
     case .bodyStrong, .smallStrong, .title3: (weight, face) = (.semibold, faces["semibold"])
-    case .title1, .title2, .display: (weight, face) = (.semibold, faces["display"] ?? faces["semibold"])
+    case .title1, .title2: (weight, face) = (.semibold, faces["semibold"])
+    case .display: (weight, face) = (.medium, faces["display"] ?? faces["medium"])
     case .code: (weight, face) = (bold ? .semibold : .regular, faces["mono"])
     }
     var font: UIFont
@@ -166,9 +168,9 @@ final class Style {
     ]
     // Large letters want to stand closer together.
     switch role {
-    case .display: out[.kern] = -0.022 * font(role).pointSize
-    case .title1: out[.kern] = -0.016 * font(role).pointSize
-    case .title2: out[.kern] = -0.010 * font(role).pointSize
+    case .display: out[.kern] = -0.04 * font(role).pointSize
+    case .title1: out[.kern] = -0.02 * font(role).pointSize
+    case .title2, .title3: out[.kern] = -0.012 * font(role).pointSize
     default: break
     }
     return out

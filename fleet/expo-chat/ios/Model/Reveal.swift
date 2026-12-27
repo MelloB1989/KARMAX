@@ -17,8 +17,10 @@ struct Reveal {
   private var budget = 0.0
   private var quiet = 0.0
 
-  /// Characters per second when little is waiting: a fast reader's pace.
-  static let floor = 90.0
+  /// Words per second when little is waiting.
+  static let floor = 22.0
+  /// What is waiting is counted in characters; so many make a word.
+  static let perWord = 6.0
   /// The time in which a backlog would be caught up, in seconds.
   static let lag = 0.45
 
@@ -67,7 +69,7 @@ struct Reveal {
     quiet += dt
     var waiting = -shown
     for i in index..<blocks.count { waiting += blocks[i].length + 1 }
-    budget += dt * max(Reveal.floor, Double(waiting) / Reveal.lag)
+    budget += dt * max(Reveal.floor, Double(waiting) / Reveal.perWord / Reveal.lag)
     var words = 0
     while index < blocks.count {
       let block = blocks[index]
@@ -79,17 +81,17 @@ struct Reveal {
         continue
       }
       guard let next = block.wordEnd(after: shown) else {
-        if open { budget = min(budget, 12); return words }
+        if open { budget = min(budget, 1); return words }
         index += 1
         shown = 0
         continue
       }
       // The last word may still grow ("Tues" + "day"): wait for what follows,
       // but not for long, a stream may well pause right after a word.
-      if open, next == block.length, quiet < 0.18 { budget = min(budget, 40); return words }
-      let cost = Double(next - shown)
-      if budget < cost { return words }
-      budget -= cost
+      if open, next == block.length, quiet < 0.18 { budget = min(budget, 1); return words }
+      // A word, a line of code and a row of a table are one step each.
+      if budget < 1 { return words }
+      budget -= 1
       shown = next
       words += 1
     }

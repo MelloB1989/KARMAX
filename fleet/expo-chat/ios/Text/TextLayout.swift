@@ -21,7 +21,10 @@ final class TextLayout: NSObject, NSLayoutManagerDelegate {
     var birth: CFTimeInterval
   }
 
-  static let fadeTime: CFTimeInterval = 0.32
+  static let fadeTime: CFTimeInterval = 0.24
+
+  /// The colour in which new words arrive; they settle into their own.
+  var arrival: UIColor?
 
   private let storage = NSTextStorage()
   private let manager = NSLayoutManager()
@@ -80,7 +83,7 @@ final class TextLayout: NSObject, NSLayoutManagerDelegate {
         in: fresh, options: [.byWords, .substringNotRequired]
       ) { [self] _, _, enclosing, _ in
         fades.append(Fade(range: enclosing, birth: birth + delay))
-        delay += 0.018
+        delay += 0.012
       }
       if delay == 0, fresh.length > 0 { fades.append(Fade(range: fresh, birth: birth)) }
     }
@@ -126,7 +129,7 @@ final class TextLayout: NSObject, NSLayoutManagerDelegate {
 
   // MARK: Drawing
 
-  func draw(in area: CGRect, now: CFTimeInterval, rise: CGFloat) {
+  func draw(in area: CGRect, now: CFTimeInterval) {
     guard storage.length > 0, let context = UIGraphicsGetCurrentContext() else { return }
     let wanted = manager.glyphRange(forBoundingRect: area, in: container)
     drawCodeGround(wanted)
@@ -138,13 +141,20 @@ final class TextLayout: NSObject, NSLayoutManagerDelegate {
       if glyphs.location >= end { break }
       if glyphs.location > from { drawGlyphs(from, glyphs.location) }
       let t = min(max((now - fade.birth) / TextLayout.fadeTime, 0), 1)
-      let shown = 1 - pow(1 - t, 3)
+      let shown = 1 - pow(1 - t, 2)
       if shown > 0 {
+        let box = manager.boundingRect(forGlyphRange: glyphs, in: container).insetBy(dx: -4, dy: -4)
         context.saveGState()
         context.setAlpha(shown)
-        let shift = CGPoint(x: 0, y: rise * (1 - shown))
-        manager.drawBackground(forGlyphRange: glyphs, at: shift)
-        manager.drawGlyphs(forGlyphRange: glyphs, at: shift)
+        context.beginTransparencyLayer(in: box, auxiliaryInfo: nil)
+        context.setAlpha(1)
+        drawGlyphs(glyphs.location, NSMaxRange(glyphs))
+        if let arrival {
+          context.setBlendMode(.sourceAtop)
+          arrival.withAlphaComponent(1 - t).setFill()
+          context.fill(box)
+        }
+        context.endTransparencyLayer()
         context.restoreGState()
       }
       from = NSMaxRange(glyphs)

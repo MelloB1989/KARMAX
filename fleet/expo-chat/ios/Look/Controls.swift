@@ -18,6 +18,27 @@ enum Motion {
   }
 }
 
+/// The movement in which a sent text becomes a bubble and all else makes room.
+enum SendCurve {
+  static let time = 0.42
+
+  /// cubic-bezier(0.2, 0.9, 0.25, 1) at `x`, 0 to 1.
+  static func at(_ x: Double) -> CGFloat {
+    if x <= 0 { return 0 }
+    if x >= 1 { return 1 }
+    func bezier(_ a: Double, _ b: Double, _ t: Double) -> Double {
+      let u = 1 - t
+      return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t
+    }
+    var low = 0.0, high = 1.0
+    for _ in 0..<24 {
+      let middle = (low + high) / 2
+      if bezier(0.2, 0.25, middle) < x { low = middle } else { high = middle }
+    }
+    return CGFloat(bezier(0.9, 1, (low + high) / 2))
+  }
+}
+
 @MainActor
 enum Haptic {
   static func send() { UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.9) }
@@ -70,11 +91,11 @@ final class WordButton: PressControl {
     self.main = main
     super.init(frame: .zero)
     label.text = title
-    label.font = style.font(.bodyStrong).withSize(style.font(.body).pointSize * 0.97)
+    label.font = style.font(.medium)
     label.numberOfLines = 0
     label.textAlignment = .center
-    label.textColor = main ? style.palette.onAccent : style.palette.accent
-    backgroundColor = main ? style.palette.accent : style.palette.accent.withAlphaComponent(style.isDark ? 0.12 : 0.08)
+    label.textColor = main ? style.palette.onAccent : style.palette.text
+    backgroundColor = main ? style.palette.accent : .clear
     layer.cornerCurve = .continuous
     spinner.color = label.textColor
     addSubview(label)
@@ -107,20 +128,20 @@ final class WordButton: PressControl {
 
   override func sizeThatFits(_ size: CGSize) -> CGSize {
     let text = label.sizeThatFits(CGSize(width: max(size.width - side * 2, 40), height: .greatestFiniteMagnitude))
-    return CGSize(width: ceil(text.width) + side * 2, height: max(ceil(text.height) + style.space(18), 44))
+    return CGSize(width: ceil(text.width) + side * 2, height: max(ceil(text.height) + style.space(16), 44))
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     label.frame = bounds.insetBy(dx: side, dy: 0)
     spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
-    layer.cornerRadius = min(bounds.height / 2, 24)
+    layer.cornerRadius = min(bounds.height / 2, 22)
   }
 
   /// Side by side where they fit, else one below the other.
   static func arrange(_ buttons: [WordButton], width: CGFloat, place: Bool, at origin: CGPoint = .zero) -> CGFloat {
     guard !buttons.isEmpty else { return 0 }
-    let gap: CGFloat = 10
+    let gap: CGFloat = 4
     let sizes = buttons.map { $0.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)) }
     let total = sizes.reduce(0) { $0 + $1.width } + gap * CGFloat(buttons.count - 1)
     if total <= width {

@@ -90,7 +90,7 @@ final class AnswerRow: Row {
       let from = reveal.index
       let words = reveal.advance(dt)
       if words > 0 {
-        host.wordsCame(words)
+        host.wordsCame()
         redo(from: from, birth: now)
       } else if reveal.index != from {
         redo(from: from, birth: now)

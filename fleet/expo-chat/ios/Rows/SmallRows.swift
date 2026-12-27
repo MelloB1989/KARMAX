@@ -18,22 +18,21 @@ final class NoticeRow: BoxRow {
 
   override func layout(_ width: CGFloat) -> CGFloat {
     let inner = width - gutter * 2
-    let made = TextBox(Typeset.plain(parts.text, .body, colour: style.palette.muted, style: style), width: inner - indent)
+    let made = TextBox(Typeset.plain(parts.text, .tight, colour: style.palette.muted, style: style), width: inner - indent)
     box = made
     var y = made.size.height
     button = nil
     if let action = parts.action {
-      let size = WordButton(action.label, main: action.main, style: style).sizeThatFits(CGSize(width: inner - indent, height: 1000))
-      y += style.space(10)
-      button = CGRect(x: indent, y: y, width: min(size.width, inner - indent), height: size.height)
-      y += size.height
+      let size = TextBox(Typeset.plain(action.label, .tightMedium, style: style), width: inner - indent).size
+      button = CGRect(x: indent, y: y, width: size.width, height: max(size.height, 44))
+      y += max(size.height, 44)
     }
     return y
   }
 
   override func build(on content: UIView) {
     if parts.tone != .plain {
-      let point = UIView(frame: CGRect(x: 1, y: (style.line(.body) - 8) / 2, width: 8, height: 8))
+      let point = UIView(frame: CGRect(x: 1, y: (style.line(.tight) - 8) / 2, width: 8, height: 8))
       point.layer.cornerRadius = 4
       point.backgroundColor = parts.tone == .waiting ? style.palette.waiting : style.palette.broken
       content.addSubview(point)
@@ -43,8 +42,10 @@ final class NoticeRow: BoxRow {
       canvas.accessibilityLabel = parts.text
     }
     if let button, let action = parts.action {
-      let view = WordButton(action.label, main: action.main, style: style)
-      view.frame = button
+      let view = PressControl(frame: button)
+      let words = TextBox(Typeset.plain(action.label, .tightMedium, style: style), width: button.width + 1)
+      words.put(in: view, x: 0, y: ((button.height - words.size.height) / 2).rounded())
+      view.accessibilityLabel = action.label
       view.onTap = { [weak self] in
         guard let self else { return }
         self.host.send("onAction", ["item": self.item.id, "action": action.id])

@@ -39,12 +39,27 @@ final class MineRow: Row {
   override var lifted: UIView? { bubbleView }
   override var liftedRadius: CGFloat { style.radius.bubble }
 
-  private var noteText: (String, UIColor)? {
+  private var noteText: (String, NSAttributedString)? {
+    func quiet(_ key: String) -> (String, NSAttributedString) {
+      let word = Reader.string(words[key])
+      return (word, NSAttributedString(string: word, attributes: [.font: style.font(.small), .foregroundColor: style.palette.muted]))
+    }
     switch parts.state {
     case .sent: return nil
-    case .sending: return slow ? (Reader.string(words["sending"]), style.palette.muted) : nil
-    case .waiting: return (Reader.string(words["waiting"]), style.palette.muted)
-    case .failed: return (Reader.string(words["failed"]) + "  " + Reader.string(words["retry"]), style.palette.broken)
+    case .sending: return slow ? quiet("sending") : nil
+    case .waiting: return quiet("waiting")
+    case .failed: 
+      let (failed, line) = quiet("failed")
+      let all = NSMutableAttributedString(string: "●  ", attributes: [
+        .font: style.font(.small).withSize(style.font(.small).pointSize * 0.62), .foregroundColor: style.palette.broken,
+        .baselineOffset: 1.5,
+      ])
+      all.append(line)
+      let retry = Reader.string(words["retry"])
+      all.append(NSAttributedString(string: "   " + retry, attributes: [
+        .font: style.font(.medium).withSize(style.font(.small).pointSize), .foregroundColor: style.palette.text,
+      ]))
+      return (failed + ", " + retry, all)
     }
   }
 
@@ -59,7 +74,6 @@ final class MineRow: Row {
     resize(animated: true)
     showNote()
     bubbleView?.accessibilityLabel = spoken
-    Motion.spring(style) { self.bubbleView?.quiet = self.parts.state == .waiting }
   }
 
   private var spoken: String {
@@ -68,12 +82,12 @@ final class MineRow: Row {
 
   override func reset() { box = nil; author = nil }
 
-  static func pad(_ style: Style) -> CGSize { CGSize(width: 16, height: style.space(9)) }
+  static func pad(_ style: Style) -> CGSize { CGSize(width: 16, height: style.space(10)) }
 
   override func layout(_ width: CGFloat) -> CGFloat {
     let pad = MineRow.pad(style)
-    let most = ((width - gutter * 2) * 0.8).rounded()
-    let box = TextBox(Typeset.plain(parts.text, .body, colour: style.palette.onMine, style: style), width: most - pad.width * 2)
+    let most = ((width - gutter * 2) * 0.82).rounded()
+    let box = TextBox(Typeset.plain(parts.text, .tight, colour: style.palette.onMine, style: style), width: most - pad.width * 2)
     self.box = box
     var y: CGFloat = 0
     if let name = parts.author {
@@ -83,7 +97,7 @@ final class MineRow: Row {
     let size = CGSize(width: max(box.size.width + pad.width * 2, style.space(44)), height: box.size.height + pad.height * 2)
     bubble = CGRect(x: width - gutter - size.width, y: y, width: size.width, height: size.height)
     y = bubble.maxY
-    if noteText != nil { y += 4 + style.line(.small) }
+    if noteText != nil { y += 6 + style.line(.small) }
     return y
   }
 
@@ -95,10 +109,15 @@ final class MineRow: Row {
   /// The bubble within the row.
   var bubbleFrame: CGRect { bubble }
 
-  func makeBubble() -> BubbleView {
+  /// A second one, for the flight: its words begin in the colour of the field.
+  func makeBubble() -> (view: BubbleView, before: TextCanvas) {
     let pad = MineRow.pad(style)
-    let text = TextBox(Typeset.plain(parts.text, .body, colour: style.palette.onMine, style: style), width: bubble.width - pad.width * 2 + 1)
-    return BubbleView(text, style: style, size: bubble.size)
+    func box(_ colour: UIColor) -> TextBox {
+      TextBox(Typeset.plain(parts.text, .tight, colour: colour, style: style), width: bubble.width - pad.width * 2 + 1)
+    }
+    let view = BubbleView(box(style.palette.onMine), style: style, size: bubble.size)
+    let before = box(style.palette.text).put(in: view, x: view.text.frame.minX, y: view.text.frame.minY)
+    return (view, before)
   }
 
   override func makeView() -> UIView {
@@ -106,7 +125,6 @@ final class MineRow: Row {
     if let author { author.put(in: made, x: width - gutter - 6 - author.size.width, y: 0) }
     let bubbleView = BubbleView(box!, style: style, size: bubble.size)
     bubbleView.frame = bubble
-    bubbleView.quiet = parts.state == .waiting
     bubbleView.isAccessibilityElement = true
     bubbleView.accessibilityLabel = spoken
     bubbleView.accessibilityTraits = .staticText
@@ -115,7 +133,6 @@ final class MineRow: Row {
     self.bubbleView = bubbleView
     let label = UILabel()
     label.textAlignment = .right
-    label.font = style.font(.small)
     made.addSubview(label)
     note = label
     made.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
@@ -125,9 +142,8 @@ final class MineRow: Row {
 
   private func placeNote() {
     guard let note else { return }
-    note.frame = CGRect(x: gutter, y: bubble.maxY + 4, width: width - gutter * 2 - 6, height: style.line(.small))
-    note.text = noteText?.0
-    note.textColor = noteText?.1
+    note.frame = CGRect(x: gutter, y: bubble.maxY + 6, width: width - gutter * 2 - 6, height: style.line(.small))
+    note.attributedText = noteText?.1
     note.alpha = noteText == nil ? 0 : 1
   }
 
@@ -164,6 +180,4 @@ final class BubbleView: UIView {
   }
 
   required init?(coder: NSCoder) { nil }
-
-  var quiet = false { didSet { ground.alpha = quiet ? 0.6 : 1 } }
 }

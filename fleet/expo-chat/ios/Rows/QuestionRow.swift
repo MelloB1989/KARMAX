@@ -26,6 +26,7 @@ final class QuestionRow: BoxRow {
   private weak var send: WordButton?
   private var optionViews: [(question: Int, option: Int, view: OptionView)] = []
   private var sent = false
+  private var fresh = false
 
   private var parts: (questions: [Question], answered: [Answer]?, state: Item.QuestionState?) {
     guard case .question(let questions, let answered, let state) = item.content else { return ([], nil, nil) }
@@ -33,7 +34,7 @@ final class QuestionRow: BoxRow {
   }
 
   private var folded: Bool { parts.answered != nil || parts.state == .closed }
-  private var pad: CGFloat { 16 }
+  private var pad: CGFloat { folded ? 0 : 20 }
 
   override init(_ item: Item, host: RowHost) {
     super.init(item, host: host)
@@ -58,7 +59,9 @@ final class QuestionRow: BoxRow {
   override func changed(from old: Item) {
     prepare()
     if parts.state != .busy, parts.answered == nil { sent = false }
+    if case .question(_, let before, _) = old.content { fresh = before == nil && parts.answered != nil }
     refresh(animated: true)
+    fresh = false
   }
 
   override func reset() {
@@ -67,10 +70,14 @@ final class QuestionRow: BoxRow {
   }
 
   override func dress(_ ground: UIView) {
-    ground.backgroundColor = style.palette.surface
     ground.layer.cornerRadius = style.radius.card
     ground.layer.cornerCurve = .continuous
-    ground.clipsToBounds = true
+    let colour = folded ? style.palette.raised.withAlphaComponent(0) : style.palette.raised
+    if ground.window == nil {
+      ground.backgroundColor = colour
+    } else {
+      UIView.animate(withDuration: 0.3, delay: 0, options: [.allowUserInteraction]) { ground.backgroundColor = colour }
+    }
   }
 
   override func layout(_ width: CGFloat) -> CGFloat {
@@ -80,7 +87,7 @@ final class QuestionRow: BoxRow {
     fields = []
     checks = []
     button = nil
-    var y = style.space(16)
+    var y = pad
     func add(_ text: String, _ role: Style.Role, _ colour: UIColor, x: CGFloat = 0, gap: CGFloat = 0) {
       guard !text.isEmpty else { return }
       let box = TextBox(Typeset.plain(text, role, colour: colour, style: style), width: inner - x)
@@ -90,39 +97,40 @@ final class QuestionRow: BoxRow {
     }
     if folded {
       for (index, question) in parts.questions.enumerated() {
-        if index > 0 { y += style.space(14) }
-        add(question.text, .small, style.palette.muted)
+        if index > 0 { y += style.space(8) }
+        let side = parts.answered == nil ? 0 : style.space(24)
+        if side > 0 { checks.append(CGRect(x: pad, y: y, width: side - 6, height: style.line(.body))) }
+        add(question.text, .small, style.palette.muted, x: side)
         if let answers = parts.answered, index < answers.count {
-          let side = style.space(24)
-          checks.append(CGRect(x: pad, y: y + 3, width: side - 6, height: style.line(.body)))
-          add(answers[index].words.joined(separator: ", "), .medium, style.palette.text, x: side, gap: 3)
+          add(answers[index].words.joined(separator: ", "), .medium, style.palette.text, x: side)
         } else {
-          add(Reader.string(words["closed"]), .body, style.palette.muted, gap: 3)
+          add(Reader.string(words["closed"]), .small, style.palette.muted)
         }
       }
-      return y + style.space(16)
+      return y
     }
     for (index, question) in parts.questions.enumerated() {
-      if index > 0 { y += style.space(26) }
-      add(question.header, .smallStrong, style.palette.muted)
-      add(question.text, .title3, style.palette.text, gap: question.header.isEmpty ? 0 : 3)
+      if index > 0 { y += style.space(16) }
+      add(question.header, .small, style.palette.muted)
+      add(question.text, .title3, style.palette.text, gap: question.header.isEmpty ? 0 : 4)
       y += style.space(12)
       for option in question.options.indices {
-        let height = OptionView.height(question.options[option], width: inner, style: style)
-        choices.append(Choice(question: index, option: option, frame: CGRect(x: pad, y: y, width: inner, height: height)))
-        y += height + 8
+        let height = OptionView.height(question.options[option], width: inner + 16, style: style)
+        choices.append(Choice(question: index, option: option, frame: CGRect(x: pad - 8, y: y, width: inner + 16, height: height)))
+        y += height + 6
       }
       if question.own {
-        let height = (fieldHeights[index] ?? style.line(.body)) + style.space(24)
-        fields.append((index, CGRect(x: pad, y: y, width: inner, height: height)))
-        y += height + 8
+        let height = (fieldHeights[index] ?? style.line(.tight)) + style.space(20)
+        fields.append((index, CGRect(x: pad - 8, y: y, width: inner + 16, height: height)))
+        y += height + 6
       }
-      y -= 8
+      y -= 6
     }
+    guard complete || sent || parts.state == .busy else { return y + pad }
     y += style.space(16)
-    let height = WordButton(Reader.string(words["answer"]), main: true, style: style).sizeThatFits(CGSize(width: inner, height: 1000)).height
-    button = CGRect(x: pad, y: y, width: inner, height: height)
-    return y + height + pad
+    let height = WordButton(Reader.string(words["answer"]), main: true, style: style).sizeThatFits(CGSize(width: inner + 8, height: 1000)).height
+    button = CGRect(x: pad - 4, y: y, width: inner + 8, height: height)
+    return y + height + pad - 4
   }
 
   override func estimate(_ width: CGFloat) -> CGFloat {
@@ -138,7 +146,8 @@ final class QuestionRow: BoxRow {
     for frame in checks {
       let sign = UIImageView(frame: frame)
       sign.contentMode = .left
-      sign.tintColor = style.palette.accent
+      sign.tintColor = fresh ? style.palette.done : style.palette.muted
+      if fresh { UIView.animate(withDuration: 0.7, delay: 0.9, options: [.allowUserInteraction]) { sign.tintColor = self.style.palette.muted } }
       sign.image = UIImage(
         systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: style.font(.small).pointSize, weight: .semibold))
       content.addSubview(sign)
@@ -154,26 +163,20 @@ final class QuestionRow: BoxRow {
     }
     for (question, frame) in fields { content.addSubview(makeField(question, frame)) }
     if let button {
-      let view = WordButton(Reader.string(words["answer"]), main: true, style: style)
-      view.frame = button
-      view.onTap = { [weak self] in self?.answer() }
-      view.isEnabled = complete
-      view.busy = sent || parts.state == .busy
-      content.addSubview(view)
-      send = view
+      content.addSubview(makeSend(button))
     }
   }
 
   private func makeField(_ question: Int, _ frame: CGRect) -> UIView {
     let ground = UIView(frame: frame)
-    ground.backgroundColor = style.palette.raised
-    ground.layer.cornerRadius = style.radius.code
+    ground.backgroundColor = style.palette.surface
+    ground.layer.cornerRadius = max(style.radius.card - 8, 0)
     ground.layer.cornerCurve = .continuous
     let field = Field()
     field.maxLines = 5
     field.apply(style, hint: Reader.string(words["ownWords"]))
     field.set(own[question])
-    let inset = style.space(12)
+    let inset = style.space(10)
     field.frame = ground.bounds.insetBy(dx: 14, dy: inset)
     field.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     ground.addSubview(field)
@@ -186,8 +189,9 @@ final class QuestionRow: BoxRow {
       self.own[question] = field.text
       if !self.parts.questions[question].multi, !field.text.isEmpty { self.chosen[question] = [] }
       self.show()
+      self.offer(ground)
       let wanted = field.wanted(field.bounds.width)
-      if abs(wanted - (self.fieldHeights[question] ?? self.style.line(.body))) > 1 {
+      if abs(wanted - (self.fieldHeights[question] ?? self.style.line(.tight))) > 1 {
         self.fieldHeights[question] = wanted
         self.moved(ground, question)
       }
@@ -228,11 +232,40 @@ final class QuestionRow: BoxRow {
       chosen[question] = chosen[question] == [option] ? [] : [option]
     }
     show()
+    if let content = optionViews.first?.view.superview?.subviews.first { offer(content) }
   }
 
   private func show() {
     for entry in optionViews { entry.view.set(chosen[entry.question].contains(entry.option), animated: true) }
-    if send?.isEnabled != complete { send?.isEnabled = complete }
+  }
+
+  /// The button is there as soon as there is an answer, and goes without one.
+  private func offer(_ sibling: UIView) {
+    guard let content = sibling.superview, complete != (send != nil) else { return }
+    setHeight(layout(width))
+    if let button {
+      let view = makeSend(button)
+      view.alpha = 0
+      if !style.reduceMotion { view.transform = CGAffineTransform(translationX: 0, y: 10) }
+      content.addSubview(view)
+      Motion.spring(style, 0.36, damping: 0.95) {
+        view.alpha = 1
+        view.transform = .identity
+      }
+    } else if let old = send {
+      send = nil
+      UIView.animate(withDuration: 0.15, delay: 0, options: []) { old.alpha = 0 } completion: { _ in old.removeFromSuperview() }
+    }
+    host.rowChanged(self, animated: true)
+  }
+
+  private func makeSend(_ frame: CGRect) -> WordButton {
+    let view = WordButton(Reader.string(words["answer"]), main: true, style: style)
+    view.frame = frame
+    view.onTap = { [weak self] in self?.answer() }
+    view.busy = sent || parts.state == .busy
+    send = view
+    return view
   }
 
   private func answer() {
@@ -249,49 +282,50 @@ final class QuestionRow: BoxRow {
   }
 }
 
-/// One option: a large row that fills with light when it is chosen.
+/// One option: a large row that takes on light when it is chosen.
 @MainActor
 private final class OptionView: PressControl {
   private let style: Style
   private let mark = UIView()
   private let hook = UIImageView()
-  private let multi: Bool
+  private var plain: [TextCanvas] = []
+  private var lit: [TextCanvas] = []
   private var on = false
 
-  private static func texts(_ option: Question.Option, width: CGFloat, style: Style) -> (TextBox, TextBox?) {
-    let room = width - 16 - style.space(24) - 28
-    let label = TextBox(Typeset.plain(option.label, .medium, style: style), width: room)
-    let about = option.about.flatMap { $0.isEmpty ? nil : TextBox(Typeset.plain($0, .small, colour: style.palette.muted, style: style), width: room) }
-    return (label, about)
+  private static func texts(_ option: Question.Option, width: CGFloat, style: Style, lit: Bool) -> [TextBox] {
+    let room = width - 14 * 2 - 20 - 14
+    let ink = lit ? style.palette.onAdded : style.palette.text
+    let quiet = lit ? style.palette.onAdded.withAlphaComponent(0.8) : style.palette.muted
+    var out = [TextBox(Typeset.plain(option.label, .tightMedium, colour: ink, style: style), width: room)]
+    if let about = option.about, !about.isEmpty { out.append(TextBox(Typeset.plain(about, .small, colour: quiet, style: style), width: room)) }
+    return out
   }
 
   static func height(_ option: Question.Option, width: CGFloat, style: Style) -> CGFloat {
-    let (label, about) = texts(option, width: width, style: style)
-    return max(label.size.height + (about.map { $0.size.height + 2 } ?? 0) + style.space(24), 48)
+    max(texts(option, width: width, style: style, lit: false).reduce(0) { $0 + $1.size.height } + style.space(20), 52)
   }
 
   init(_ option: Question.Option, multi: Bool, style: Style, frame: CGRect) {
     self.style = style
-    self.multi = multi
     super.init(frame: frame)
     pressScale = 0.985
-    backgroundColor = style.palette.raised
-    layer.cornerRadius = style.radius.code
+    layer.cornerRadius = max(style.radius.card - 8, 0)
     layer.cornerCurve = .continuous
-    let (label, about) = OptionView.texts(option, width: frame.width, style: style)
-    let total = label.size.height + (about.map { $0.size.height + 2 } ?? 0)
-    let top = ((frame.height - total) / 2).rounded()
-    label.put(in: self, x: 16, y: top)
-    about?.put(in: self, x: 16, y: top + label.size.height + 2)
-    let side = style.space(24)
-    mark.frame = CGRect(x: frame.width - side - 14, y: (frame.height - side) / 2, width: side, height: side)
-    mark.layer.cornerRadius = multi ? side * 0.32 : side / 2
+    for isLit in [false, true] {
+      let boxes = OptionView.texts(option, width: frame.width, style: style, lit: isLit)
+      var y = ((frame.height - boxes.reduce(0) { $0 + $1.size.height }) / 2).rounded()
+      for box in boxes {
+        let canvas = box.put(in: self, x: 14 + 20 + 14, y: y)
+        if isLit { lit.append(canvas) } else { plain.append(canvas) }
+        y += box.size.height
+      }
+    }
+    mark.frame = CGRect(x: 14, y: ((frame.height - 20) / 2).rounded(), width: 20, height: 20)
+    mark.layer.cornerRadius = multi ? 6 : 10
     mark.layer.cornerCurve = .continuous
-    mark.layer.borderWidth = 1.5
-    mark.layer.borderColor = style.palette.muted.withAlphaComponent(0.55).cgColor
+    mark.layer.borderColor = style.palette.muted.cgColor
     mark.isUserInteractionEnabled = false
-    hook.image = UIImage(
-      systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: side * 0.5, weight: .bold))
+    hook.image = UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold))
     hook.tintColor = style.palette.onAccent
     hook.contentMode = .center
     hook.frame = mark.bounds
@@ -307,13 +341,15 @@ private final class OptionView: PressControl {
     if animated, new == on { return }
     on = new
     let change = {
-      self.backgroundColor = new
-        ? self.style.palette.raised.mixed(with: self.style.palette.accent, self.style.isDark ? 0.16 : 0.10) : self.style.palette.raised
+      self.backgroundColor = new ? self.style.palette.added : self.style.palette.added.withAlphaComponent(0)
       self.mark.backgroundColor = new ? self.style.palette.accent : .clear
       self.mark.layer.borderWidth = new ? 0 : 1.5
-      self.hook.alpha = new ? 1 : 0
-      self.hook.transform = new || self.style.reduceMotion ? .identity : CGAffineTransform(scaleX: 0.4, y: 0.4)
+      self.plain.forEach { $0.alpha = new ? 0 : 1 }
+      self.lit.forEach { $0.alpha = new ? 1 : 0 }
     }
-    if animated { Motion.spring(style, 0.32, damping: 0.7, change) } else { change() }
+    let spring = { self.hook.transform = new ? .identity : CGAffineTransform(scaleX: 0.01, y: 0.01) }
+    guard animated else { change(); return spring() }
+    UIView.animate(withDuration: 0.18, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: change)
+    if style.reduceMotion { spring() } else { Motion.spring(style, 0.3, damping: 0.62, spring) }
   }
 }

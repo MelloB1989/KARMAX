@@ -25,7 +25,7 @@ final class CardRow: BoxRow {
     return (change, title, detail, parts, actions, state, note)
   }
 
-  private var pad: CGFloat { 18 }
+  private var pad: CGFloat { 20 }
 
   override var plain: String {
     let p = parts
@@ -80,7 +80,7 @@ final class CardRow: BoxRow {
     links = []
     signAt = nil
     buttonsAt = nil
-    var y = style.space(17)
+    var y = pad
     func add(_ text: NSAttributedString, x: CGFloat = 0, gap: CGFloat = 0, width: CGFloat? = nil) {
       let box = TextBox(text, width: width ?? inner - x)
       y += gap
@@ -92,56 +92,58 @@ final class CardRow: BoxRow {
     }
     add(text(p.title, .title3, style.palette.text))
     if let detail = p.detail, !detail.isEmpty { add(text(detail, .small, style.palette.muted), gap: 2) }
+    var last: CardPart.Kind?
     for part in p.parts {
-      y += style.space(14)
+      y += style.space(part.kind == .after && last == .before ? 10 : 16)
+      last = part.kind
       switch part.kind {
       case .text: add(text(part.text, .body, style.palette.text))
       case .before:
-        if let label = part.label { add(text(label, .small, style.palette.muted)); y += 3 }
-        let struck = NSMutableAttributedString(attributedString: text(part.text, .body, style.palette.muted))
+        if let label = part.label { add(text(label, .small, style.palette.muted)) }
+        let struck = NSMutableAttributedString(attributedString: text(part.text, .tight, style.palette.muted))
         struck.addAttributes(
           [.strikethroughStyle: NSUnderlineStyle.single.rawValue, .strikethroughColor: style.palette.muted.withAlphaComponent(0.7)],
           range: NSRange(location: 0, length: struck.length))
         add(struck)
       case .after:
-        if let label = part.label { add(text(label, .small, style.palette.muted)); y += 6 }
-        let box = TextBox(text(part.text, .body, style.palette.onAdded), width: inner)
-        // The ground reaches a little to both sides, the text keeps its edge.
-        let ground = CGRect(x: pad - 10, y: y, width: inner + 20, height: box.size.height + style.space(16))
-        lines.append(Line(box: box, at: CGPoint(x: pad, y: y + style.space(8)), ground: ground))
+        let label = part.label.map { TextBox(text($0, .small, style.palette.onAdded.withAlphaComponent(0.8)), width: inner - 20) }
+        let box = TextBox(text(part.text, .tight, style.palette.onAdded), width: inner - 20)
+        let above = label?.size.height ?? 0, side = style.space(12)
+        // The ground reaches a little out of the text's edge.
+        let ground = CGRect(x: pad - 4, y: y, width: inner + 8, height: above + box.size.height + side * 2)
+        lines.append(Line(box: box, at: CGPoint(x: pad + 10, y: y + side + above), ground: ground))
+        if let label { lines.append(Line(box: label, at: CGPoint(x: pad + 10, y: y + side))) }
         y += ground.height
       case .facts:
-        let labels = part.facts.map { TextBox(text($0[0], .small, style.palette.muted), width: inner * 0.42) }
-        let left = (labels.map(\.size.width).max() ?? 0) + 14
+        let labels = part.facts.map { TextBox(text($0[0], .body, style.palette.muted), width: inner * 0.42) }
+        let left = (labels.map(\.size.width).max() ?? 0) + 20
         for (index, fact) in part.facts.enumerated() {
           let value = NSMutableAttributedString(attributedString: text(fact[1], .body, style.palette.text))
           value.addAttribute(.font, value: style.digits(.body), range: NSRange(location: 0, length: value.length))
           let box = TextBox(value, width: inner - left)
           let height = max(labels[index].size.height, box.size.height)
-          let lift = (style.line(.body) - style.line(.small)) / 2
-          lines.append(Line(box: labels[index], at: CGPoint(x: pad, y: y + lift)))
+          lines.append(Line(box: labels[index], at: CGPoint(x: pad, y: y)))
           lines.append(Line(box: box, at: CGPoint(x: pad + left, y: y)))
-          y += height + (index < part.facts.count - 1 ? 4 : 0)
+          y += height + (index < part.facts.count - 1 ? 6 : 0)
         }
       case .link:
-        let height = LinkView.height(part, width: inner + 16, style: style)
-        links.append((part, CGRect(x: pad - 8, y: y, width: inner + 16, height: height)))
+        let height = LinkView.height(part, width: inner, style: style)
+        links.append((part, CGRect(x: pad, y: y, width: inner, height: height)))
         y += height
       }
     }
     if let note = p.note, !note.isEmpty {
-      y += style.space(14)
+      y += style.space(16)
       let side = p.state == .done || p.state == .failed ? style.space(24) : 0
       if side > 0 { signAt = CGRect(x: pad, y: y, width: side - 6, height: style.line(.body)) }
-      add(text(note, .body, p.state == .failed ? style.palette.broken : fresh ? style.palette.done : style.palette.muted), x: side)
+      add(text(note, .body, p.state == .done ? style.palette.text : style.palette.muted), x: side)
     }
     if showsActions {
-      y += style.space(18)
-      buttonsAt = CGPoint(x: pad, y: y)
-      y += WordButton.arrange(buttons(), width: inner, place: false)
-      return y + pad
+      y += style.space(16)
+      buttonsAt = CGPoint(x: pad - 4, y: y)
+      return y + WordButton.arrange(buttons(), width: inner + 8, place: false) + pad - 4
     }
-    return y + style.space(17)
+    return y + pad
   }
 
   override func estimate(_ width: CGFloat) -> CGFloat { style.space(120) + CGFloat(parts.parts.count) * style.space(60) }
@@ -151,7 +153,7 @@ final class CardRow: BoxRow {
       if let frame = line.ground {
         let ground = UIView(frame: frame)
         ground.backgroundColor = style.palette.added
-        ground.layer.cornerRadius = min(style.radius.code, 12)
+        ground.layer.cornerRadius = max(style.radius.card - 10, 0)
         ground.layer.cornerCurve = .continuous
         content.addSubview(ground)
       }
@@ -169,14 +171,14 @@ final class CardRow: BoxRow {
       let failed = parts.state == .failed
       sign.contentMode = .left
       sign.image = UIImage(
-        systemName: failed ? "exclamationmark.circle" : "checkmark",
-        withConfiguration: UIImage.SymbolConfiguration(pointSize: style.font(.small).pointSize * 1.1, weight: .semibold))
+        systemName: failed ? "circle.fill" : "checkmark",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: failed ? 7 : style.font(.small).pointSize, weight: .medium))
       sign.tintColor = failed ? style.palette.broken : fresh ? style.palette.done : style.palette.muted
       content.addSubview(sign)
     }
     if let buttonsAt {
       let made = buttons()
-      _ = WordButton.arrange(made, width: width - gutter * 2 - pad * 2, place: true, at: buttonsAt)
+      _ = WordButton.arrange(made, width: width - gutter * 2 - pad * 2 + 8, place: true, at: buttonsAt)
       made.forEach(content.addSubview)
     }
     if content.interactions.isEmpty { addMenu(to: content) }
@@ -191,39 +193,28 @@ final class CardRow: BoxRow {
   }
 }
 
-/// A link within a card: its title, one line about it, and an arrow.
+/// A link within a card: its title and one line about it.
 @MainActor
 private final class LinkView: PressControl {
   private static func texts(_ part: CardPart, width: CGFloat, style: Style) -> (TextBox, TextBox?) {
-    let room = width - 12 - style.space(34)
-    return (
-      TextBox(Typeset.plain(part.label ?? part.url ?? "", .medium, colour: style.palette.accent, style: style), width: room),
-      part.text.isEmpty ? nil : TextBox(Typeset.plain(part.text, .small, colour: style.palette.muted, style: style), width: room, lines: 2)
+    (
+      TextBox(Typeset.plain(part.label ?? part.url ?? "", .tightMedium, style: style), width: width),
+      part.text.isEmpty ? nil : TextBox(Typeset.plain(part.text, .small, colour: style.palette.muted, style: style), width: width)
     )
   }
 
   static func height(_ part: CardPart, width: CGFloat, style: Style) -> CGFloat {
     let (title, about) = texts(part, width: width, style: style)
-    return max(title.size.height + (about?.size.height ?? 0) + style.space(18), 44)
+    return max(title.size.height + (about?.size.height ?? 0), 44)
   }
 
   init(_ part: CardPart, style: Style, frame: CGRect) {
     super.init(frame: frame)
     pressScale = 0.985
-    backgroundColor = style.palette.surface
-    layer.cornerRadius = min(style.radius.code, 14)
-    layer.cornerCurve = .continuous
     let (title, about) = LinkView.texts(part, width: frame.width, style: style)
     let top = ((frame.height - title.size.height - (about?.size.height ?? 0)) / 2).rounded()
-    title.put(in: self, x: 12, y: top)
-    about?.put(in: self, x: 12, y: top + title.size.height)
-    let arrow = UIImageView(frame: CGRect(x: frame.width - style.space(34), y: 0, width: style.space(26), height: frame.height))
-    arrow.contentMode = .center
-    arrow.tintColor = style.palette.muted
-    arrow.image = UIImage(
-      systemName: "arrow.up.right",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: style.font(.small).pointSize * 0.9, weight: .semibold))
-    addSubview(arrow)
+    title.put(in: self, x: 0, y: top)
+    about?.put(in: self, x: 0, y: top + title.size.height)
     accessibilityTraits = .link
     accessibilityLabel = [part.label, part.text.isEmpty ? nil : part.text].compactMap { $0 }.joined(separator: ", ")
   }

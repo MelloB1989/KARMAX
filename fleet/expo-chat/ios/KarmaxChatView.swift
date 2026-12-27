@@ -34,6 +34,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private let label = UILabel()
   private let opening = Opening()
   private let veil = Veil()
+  private let head = Veil()
   private let pane = Composer()
   private let below = Below()
   private let older = UIActivityIndicatorView(style: .medium)
@@ -63,6 +64,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   /// Between sending and the server's first word it already thinks.
   private var eager = false
   private var eagerEnd: DispatchWorkItem?
+  private var moonRests = false
+  private var resting: DispatchWorkItem?
 
   private var link: CADisplayLink?
   private var last: CFTimeInterval = 0
@@ -81,6 +84,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     list.addSubview(label)
     list.addSubview(moon)
     addSubview(veil)
+    head.fromTop = true
+    addSubview(head)
     addSubview(below)
     addSubview(pane)
     label.alpha = 0
@@ -145,6 +150,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     backgroundColor = style.palette.background
     list.indicatorStyle = style.isDark ? .white : .black
     veil.apply(style.palette.background)
+    head.apply(style.palette.background)
     below.apply(style, words: words)
     label.font = style.font(.body)
     label.textColor = style.palette.muted
@@ -231,7 +237,11 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     for row in added where !(row is AnswerRow && row.item.isOpenAnswer) && !row.hidden {
       guard let view = row.view else { continue }
       view.alpha = 0
-      UIView.animate(withDuration: 0.3, delay: 0.04, options: [.curveEaseOut, .allowUserInteraction]) { view.alpha = 1 }
+      if !style.reduceMotion { view.transform = CGAffineTransform(translationX: 0, y: 10) }
+      Motion.spring(style, 0.36, damping: 0.95) {
+        view.alpha = 1
+        view.transform = .identity
+      }
     }
   }
 
@@ -279,7 +289,10 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     if list.frame.size != bounds.size { list.frame = bounds }
     fitInsets()
     let top = pane.frame.minY
-    veil.frame = CGRect(x: 0, y: top - 24, width: bounds.width, height: max(bounds.height - top + 24, 0))
+    veil.frame = CGRect(x: 0, y: top - 40, width: bounds.width, height: max(bounds.height - top + 40, 0))
+    let above = CGFloat(insets["top"] ?? 0)
+    head.isHidden = above <= 0
+    head.frame = CGRect(x: 0, y: 0, width: bounds.width, height: above + 16)
     let size = below.wanted
     below.bounds.size = size
     below.center = CGPoint(x: bounds.midX, y: top - 14 - size.height / 2)
@@ -298,12 +311,12 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   /// The page ends above the composer, wherever the keyboard carries it.
   private func fitInsets() {
     let top = CGFloat(insets["top"] ?? 0) + 12
-    let bottom = bounds.height - pane.frame.minY + 14
+    let bottom = bounds.height - pane.frame.minY + 24
     let before = list.contentInset
     guard abs(before.top - top) > 0.1 || abs(before.bottom - bottom) > 0.1 else { return }
     let atTop = list.contentOffset.y <= -before.top + 0.5
     list.contentInset = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
-    list.verticalScrollIndicatorInsets = UIEdgeInsets(top: top - 12, left: 0, bottom: bottom - 14, right: 0)
+    list.verticalScrollIndicatorInsets = UIEdgeInsets(top: top - 12, left: 0, bottom: bottom - 24, right: 0)
     guard !list.isTracking, !list.isDecelerating, !isEmpty else { return }
     let wanted = list.pinned ? list.endOffset : list.contentOffset.y + bottom - before.bottom
     if list.pinned || !atTop { list.contentOffset.y = min(max(wanted, -top), list.endOffset) }
@@ -354,16 +367,16 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     let radius = KarmaxChatView.small / 2
     for case let row as WorkRow in list.rows where row !== list.rows.last && row.indent != 0 { row.indent = 0 }
     if let work = list.rows.last as? WorkRow, let frame = list.frame(of: work) {
-      work.indent = work.runs ? KarmaxChatView.small + 10 : 0
+      work.indent = work.runs ? KarmaxChatView.small + 16 : 0
       if work.runs {
-        list.tail = 8
-        moonGoal = CGPoint(x: style.gutter + radius, y: frame.minY + work.headMiddle)
+        list.tail = 0
+        moonGoal = CGPoint(x: style.gutter + 2 + radius, y: frame.minY + work.headMiddle)
         return landed()
       }
     }
     let gap = style.space(style.itemGap)
-    list.tail = gap + KarmaxChatView.small + 6
-    moonGoal = CGPoint(x: style.gutter + radius, y: list.contentEnd + gap + radius)
+    list.tail = moonRests ? 0 : gap + KarmaxChatView.small
+    moonGoal = CGPoint(x: style.gutter + 2 + radius, y: list.contentEnd + gap + radius)
     landed()
   }
 
@@ -387,7 +400,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       moon.transform = abs(scale - 1) < 0.001 ? .identity : CGAffineTransform(scaleX: scale, y: scale)
     }
     moon.center = point
-    let left = point.x + KarmaxChatView.small / 2 + 10
+    let left = point.x + KarmaxChatView.small / 2 + 14
     label.frame = CGRect(x: left, y: point.y - style.line(.body) / 2, width: max(bounds.width - left - style.gutter, 0), height: style.line(.body))
   }
 
@@ -419,6 +432,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     // The server may be done before the last words are out.
     if now.state == .idle { now.state = eager ? .thinking : writes ? .writing : .idle }
     moon.apply(now, style: style)
+    rest(now.state == .idle && !isEmpty)
     let beside = (list.rows.last as? WorkRow)?.runs ?? false
     let text = isEmpty || beside || state.state == .idle ? nil : state.label
     let shown = !(text ?? "").isEmpty
@@ -432,12 +446,37 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     if (label.alpha > 0.5) != shown { UIView.animate(withDuration: 0.25) { self.label.alpha = shown ? 1 : 0 } }
   }
 
+  /// Some seconds after the last word it goes, and comes back with the next one.
+  private func rest(_ on: Bool) {
+    resting?.cancel()
+    resting = nil
+    if on {
+      guard !moonRests else { return }
+      let work = DispatchWorkItem { [weak self] in self?.setRests(true) }
+      resting = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
+    } else if moonRests {
+      setRests(false)
+    }
+  }
+
+  private func setRests(_ on: Bool) {
+    moonRests = on
+    if !on { moon.isAsleep = false }
+    placeFigure()
+    UIView.animate(withDuration: on ? 0.8 : 0.3, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+      self.moon.alpha = on ? 0 : 1
+    } completion: { _ in
+      if self.moonRests { self.moon.isAsleep = true }
+    }
+  }
+
   // MARK: - Sending
 
   private func sendWritten(_ text: String) {
-    let (picture, origin) = pane.lift(in: self)
+    let origin = pane.lift(in: self)
     pane.set("")
-    send(text, from: origin, picture: picture)
+    send(text, from: origin)
     draftWait?.cancel()
     draft = nil
     onDraft(["text": ""])
@@ -446,10 +485,10 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private func sendStarter(_ view: Opening.Starter, _ text: String) {
     guard pane.enabled else { return }
     let origin = view.convert(view.textOrigin, to: self)
-    send(text, from: origin, picture: nil)
+    send(text, from: origin)
   }
 
-  private func send(_ text: String, from origin: CGPoint, picture: UIView?) {
+  private func send(_ text: String, from origin: CGPoint) {
     Haptic.send()
     let item = Item(
       id: UUID().uuidString.lowercased(), at: Date().timeIntervalSince1970 * 1000,
@@ -467,10 +506,11 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     if state.state == .idle { think() }
     placeFigure()
     if flies {
-      let bubble = row.makeBubble()
-      let pad = MineRow.pad(style)
-      flight = Flight(row: row, bubble: bubble, picture: picture, from: CGPoint(x: origin.x - pad.width, y: origin.y - pad.height), pad: pad)
-      insertSubview(bubble, belowSubview: pane)
+      let (bubble, before) = row.makeBubble()
+      flight = Flight(
+        row: row, bubble: bubble, before: before, from: CGPoint(x: origin.x - before.frame.minX, y: origin.y - before.frame.minY),
+        gap: list.distanceToEnd, moon: moon.center, size: moonSize)
+      insertSubview(bubble, aboveSubview: pane)
     }
     showPresence()
     wake()
@@ -527,7 +567,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   // MARK: - The clock
 
   /// How fast the end of the page and the figure follow, per second.
-  static let pace = 11.0
+  static let pace = 10.5
 
   private func wake() {
     guard link == nil, window != nil else { return }
@@ -549,15 +589,25 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     last = link.timestamp
     var busy = false
     for row in list.rows where row.tick(now, dt) { busy = true }
-    if follow(dt) { busy = true }
-    if glideMoon(dt) { busy = true }
-    if let flight {
-      if flight.step(dt, in: self, list: list) {
-        busy = true
-      } else {
+    if let flight, !list.isTracking {
+      // The bubble, the page and the figure move on one curve.
+      busy = true
+      let part = flight.advance(dt)
+      if list.pinned { list.contentOffset.y = list.endOffset - flight.gap * (1 - part) }
+      moonSize = flight.size + (KarmaxChatView.small - flight.size) * part
+      setMoon(
+        at: CGPoint(x: flight.moon.x + (moonGoal.x - flight.moon.x) * part, y: flight.moon.y + (moonGoal.y - flight.moon.y) * part),
+        size: moonSize, resting: part >= 1)
+      flight.place(part, in: self, list: list)
+      if part >= 1 {
         flight.end()
         self.flight = nil
       }
+    } else {
+      flight?.end()
+      flight = nil
+      if follow(dt) { busy = true }
+      if glideMoon(dt) { busy = true }
     }
     if !busy, list.measureSome(until: now + 0.004) { busy = true }
     if !busy { stop() }
@@ -658,7 +708,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     Motion.spring(style, 0.4) { self.list.contentOffset.y = offset }
   }
 
-  func wordsCame(_ count: Int) { moon.brighten(count) }
+  func wordsCame() { moon.brighten() }
 
   func answerArrived(_ row: Row) {
     Haptic.arrival()
@@ -719,45 +769,43 @@ extension Item {
 /// anew.
 @MainActor
 private final class Flight {
+  let gap: CGFloat
+  let moon: CGPoint
+  let size: CGFloat
   private let row: MineRow
   private let bubble: BubbleView
-  private let picture: UIView?
+  private let before: TextCanvas
   private let from: CGPoint
   private var time = 0.0
 
-  init(row: MineRow, bubble: BubbleView, picture: UIView?, from: CGPoint, pad: CGSize) {
+  init(row: MineRow, bubble: BubbleView, before: TextCanvas, from: CGPoint, gap: CGFloat, moon: CGPoint, size: CGFloat) {
     self.row = row
     self.bubble = bubble
-    self.picture = picture
+    self.before = before
     self.from = from
+    self.gap = gap
+    self.moon = moon
+    self.size = size
     bubble.isUserInteractionEnabled = false
     bubble.frame.origin = from
     bubble.ground.alpha = 0
     bubble.text.alpha = 0
-    if let picture {
-      picture.frame.origin = CGPoint(x: pad.width, y: pad.height)
-      bubble.addSubview(picture)
-    }
   }
 
-  /// A spring without a visible overshoot, 0 to 1.
-  private func spring(_ t: Double, _ response: Double) -> CGFloat {
-    let damping = 0.9, w = 2 * Double.pi / response, d = w * (1 - damping * damping).squareRoot()
-    return CGFloat(1 - exp(-damping * w * t) * (cos(d * t) + damping * w / d * sin(d * t)))
-  }
-
-  func step(_ dt: CFTimeInterval, in chat: UIView, list: ListView) -> Bool {
+  func advance(_ dt: CFTimeInterval) -> CGFloat {
     time += dt
-    guard let frame = list.frame(of: row), time < 0.75 else { return false }
+    return SendCurve.at(time / SendCurve.time)
+  }
+
+  func place(_ part: CGFloat, in chat: UIView, list: ListView) {
+    guard let frame = list.frame(of: row) else { return }
     let goal = list.convert(CGPoint(x: row.bubbleFrame.minX, y: frame.minY + row.bubbleFrame.minY), to: chat)
-    // Sideways a little ahead of upwards: the way is an arc, not a ruler's line.
-    let x = spring(time, 0.40), y = spring(time, 0.48)
-    bubble.frame.origin = CGPoint(x: from.x + (goal.x - from.x) * x, y: from.y + (goal.y - from.y) * y)
-    let seen = CGFloat(min(time / 0.16, 1))
-    bubble.ground.alpha = seen
-    bubble.text.alpha = seen
-    picture?.alpha = 1 - CGFloat(min(time / 0.12, 1))
-    return true
+    bubble.frame.origin = CGPoint(x: from.x + (goal.x - from.x) * part, y: from.y + (goal.y - from.y) * part)
+    bubble.ground.alpha = part
+    bubble.ground.transform = CGAffineTransform(scaleX: 1.04 - 0.04 * part, y: 1.1 - 0.1 * part)
+    let ink = SendCurve.at(time / (SendCurve.time * 0.6))
+    bubble.text.alpha = ink
+    before.alpha = 1 - ink
   }
 
   func end() {

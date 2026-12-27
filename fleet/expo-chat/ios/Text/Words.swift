@@ -30,9 +30,8 @@ enum Typeset {
       }
       if let href = span.href {
         attributes[.target] = href
-        attributes[.foregroundColor] = style.palette.accent
         attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-        attributes[.underlineColor] = style.palette.accent.withAlphaComponent(0.35)
+        attributes[.underlineColor] = style.palette.muted.withAlphaComponent(0.6)
       }
       out.append(NSAttributedString(string: span.text, attributes: attributes))
     }
@@ -106,7 +105,7 @@ final class ChipAttachment: NSTextAttachment {
 
   init(chip: Span.Chip, style: Style, maxWidth: CGFloat) {
     let font = style.font(.body)
-    key = "\(chip.title)|\(chip.progress)|\(chip.tone)|\(style.isDark)|\(font.pointSize)|\(Int(maxWidth))"
+    key = "\(chip.title)|\(chip.progress ?? -1)|\(chip.tone)|\(style.isDark)|\(font.pointSize)|\(Int(maxWidth))"
     super.init(data: nil, ofType: nil)
     let picture = ChipAttachment.draw(chip, style: style, maxWidth: maxWidth)
     image = picture
@@ -122,23 +121,25 @@ final class ChipAttachment: NSTextAttachment {
   override var hash: Int { key.hashValue }
 
   private static func draw(_ chip: Span.Chip, style: Style, maxWidth: CGFloat) -> UIImage {
-    let label = style.font(.body, bold: false).withSize(style.font(.body).pointSize * 0.92)
-    let height = (style.line(.body) - 1).rounded()
-    let moon = (label.pointSize * 0.95).rounded()
-    let side = (height * 0.34).rounded()
-    let gap = (moon * 0.42).rounded()
+    let label = style.font(.medium).withSize(style.font(.medium).pointSize * 0.94)
+    let grow = style.factor(.body)
+    let height = (26 * grow).rounded()
+    let moon = chip.progress == nil ? 0 : (16 * grow).rounded()
+    let side = ((moon > 0 ? 6 : 11) * grow).rounded()
+    let end = (11 * grow).rounded()
+    let gap = moon > 0 ? (7 * grow).rounded() : 0
     let attributes: [NSAttributedString.Key: Any] = [.font: label, .foregroundColor: style.palette.text]
     let natural = ceil((chip.title as NSString).size(withAttributes: attributes).width)
-    let textWidth = max(min(natural, maxWidth - side * 2 - moon - gap - 2), 20)
-    let size = CGSize(width: side + moon + gap + textWidth + side, height: height)
+    let textWidth = max(min(natural, maxWidth - side - end - moon - gap - 2), 20)
+    let size = CGSize(width: side + moon + gap + textWidth + end, height: height)
     return UIGraphicsImageRenderer(size: size).image { _ in
-      style.palette.raised.mixed(with: style.palette.accent, style.isDark ? 0.07 : 0.05).setFill()
+      style.palette.raised.setFill()
       UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: height / 2).fill()
-      MoonImage.make(diameter: moon, progress: chip.progress, style: style)
-        .draw(in: CGRect(x: side - 1, y: (height - moon) / 2, width: moon, height: moon))
-      if chip.tone != .plain {
-        let rim = UIBezierPath(ovalIn: CGRect(x: side - 1, y: (height - moon) / 2, width: moon, height: moon).insetBy(dx: -1.5, dy: -1.5))
-        rim.lineWidth = 1.2
+      let disc = CGRect(x: side, y: (height - moon) / 2, width: moon, height: moon)
+      if let progress = chip.progress { MoonImage.make(diameter: moon, progress: progress, style: style).draw(in: disc) }
+      if chip.tone != .plain, chip.progress != nil {
+        let rim = UIBezierPath(ovalIn: disc.insetBy(dx: 0.75, dy: 0.75))
+        rim.lineWidth = 1.5
         (chip.tone == .waiting ? style.palette.waiting : style.palette.broken).setStroke()
         rim.stroke()
       }

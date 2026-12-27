@@ -12,11 +12,9 @@ final class TextCanvas: UIView {
   let layout: TextLayout
   private var tiles: [Int: Tile] = [:]
   private var flash: CAShapeLayer?
-  private let rise: CGFloat
 
-  init(_ layout: TextLayout, rise: CGFloat = 0) {
+  init(_ layout: TextLayout) {
     self.layout = layout
-    self.rise = rise
     super.init(frame: CGRect(origin: .zero, size: layout.size))
     isOpaque = false
     isUserInteractionEnabled = false
@@ -64,7 +62,7 @@ final class TextCanvas: UIView {
     guard let context = UIGraphicsGetCurrentContext() else { return }
     context.translateBy(x: -tile.frame.minX, y: -tile.frame.minY)
     // Lines at the seam belong to both tiles; each draws its half of them.
-    layout.draw(in: rect.offsetBy(dx: tile.frame.minX, dy: tile.frame.minY).insetBy(dx: 0, dy: -rise), now: CACurrentMediaTime(), rise: rise)
+    layout.draw(in: rect.offsetBy(dx: tile.frame.minX, dy: tile.frame.minY), now: CACurrentMediaTime())
   }
 
   /// A soft ground behind a link while it is touched.

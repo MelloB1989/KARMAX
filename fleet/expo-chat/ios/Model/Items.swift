@@ -10,7 +10,8 @@ enum Tone: String { case plain, waiting, broken }
 struct Span: Equatable {
   struct Chip: Equatable {
     var title: String
-    var progress: Double
+    /// nil: a link to something that has no way to go.
+    var progress: Double?
     var tone = Tone.plain
   }
 
@@ -187,7 +188,7 @@ enum Reader {
       span.strike = bool(j["strike"])
       span.href = j["href"] as? String
       if let chip = j["chip"] as? JSON {
-        span.chip = .init(title: string(chip["title"]), progress: number(chip["progress"]) ?? 1,
+        span.chip = .init(title: string(chip["title"]), progress: number(chip["progress"]),
           tone: Tone(rawValue: string(chip["tone"])) ?? .plain)
         if span.text.isEmpty { span.text = string(chip["title"]) }
       }

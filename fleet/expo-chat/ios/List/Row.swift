@@ -13,7 +13,7 @@ protocol RowHost: AnyObject {
   /// Scrolls so that this part of the row can be seen above the keyboard.
   func bringIntoView(_ row: Row, _ area: CGRect)
   /// Words of an answer have just come out.
-  func wordsCame(_ count: Int)
+  func wordsCame()
   /// A streamed answer stands there whole.
   func answerArrived(_ row: Row)
 }
@@ -128,9 +128,9 @@ class Row: NSObject, UIContextMenuInteractionDelegate {
   func gap(after previous: Row?) -> CGFloat {
     guard let previous else { return 0 }
     let base = style.space(style.itemGap)
-    if previous is MineRow, self is MineRow { return (base * 0.4).rounded() }
-    if previous is WorkRow, self is WorkRow { return (base * 0.3).rounded() }
-    if self is MineRow { return (base * 1.4).rounded() }
+    if previous is MineRow, self is MineRow { return 6 }
+    if let work = self as? WorkRow, !work.runs { return (base * 0.75).rounded() }
+    if previous is WorkRow, self is AnswerRow { return (base * 0.5).rounded() }
     return base
   }
 

@@ -26,7 +26,7 @@ final class Below: PressControl {
   func apply(_ style: Style, words: JSON) {
     self.style = style
     glass.apply(style)
-    label.font = style.font(.small)
+    label.font = style.font(.medium).withSize(style.font(.small).pointSize)
     label.textColor = style.palette.text
     label.text = Reader.string(words["newBelow"])
     arrow.tintColor = style.palette.text
@@ -38,8 +38,8 @@ final class Below: PressControl {
   }
 
   var wanted: CGSize {
-    let height = max(style?.space(36) ?? 36, 36)
-    return CGSize(width: news ? ceil(label.intrinsicContentSize.width) + height + 14 : height, height: height)
+    let height = max(style?.space(44) ?? 44, 44)
+    return CGSize(width: news ? ceil(label.intrinsicContentSize.width) + height + 12 : height, height: height)
   }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { bounds.insetBy(dx: -8, dy: -8).contains(point) }
@@ -49,8 +49,8 @@ final class Below: PressControl {
     glass.frame = bounds
     glass.round(bounds.height / 2)
     label.alpha = news ? 1 : 0
-    label.frame = CGRect(x: 16, y: 0, width: max(bounds.width - bounds.height - 12, 0), height: bounds.height)
-    arrow.frame = CGRect(x: bounds.width - bounds.height, y: 0, width: bounds.height, height: bounds.height)
+    label.frame = CGRect(x: bounds.height - 4, y: 0, width: max(bounds.width - bounds.height - 12, 0), height: bounds.height)
+    arrow.frame = CGRect(x: 0, y: 0, width: bounds.height, height: bounds.height)
   }
 
   func show(_ on: Bool) {
@@ -73,10 +73,18 @@ final class Below: PressControl {
 final class Veil: UIView {
   override class var layerClass: AnyClass { CAGradientLayer.self }
 
+  /// Under the header it is the other way round.
+  var fromTop = false
+
   func apply(_ colour: UIColor) {
     isUserInteractionEnabled = false
     guard let gradient = layer as? CAGradientLayer else { return }
-    gradient.colors = [0, 0.55, 0.9, 1].map { colour.withAlphaComponent($0).cgColor }
-    gradient.locations = [0, 0.35, 0.75, 1]
+    gradient.colors = [0, 1, 1].map { colour.withAlphaComponent($0).cgColor }
+    gradient.locations = [0, 0.65, 1]
+    if fromTop {
+      gradient.startPoint = CGPoint(x: 0.5, y: 1)
+      gradient.endPoint = CGPoint(x: 0.5, y: 0)
+      gradient.locations = [0, 0.55, 1]
+    }
   }
 }

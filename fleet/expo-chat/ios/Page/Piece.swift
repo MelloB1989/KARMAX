@@ -52,12 +52,10 @@ class Piece {
   func gap(after previous: Block?) -> CGFloat {
     guard let previous else { return 0 }
     let base = style.space(style.blockGap)
+    if case .heading = block { return base * 2 }
     if case .heading = previous { return (base * 0.6).rounded() }
-    if case .heading(let level, _) = block { return (base * (level == 1 ? 2.2 : 1.8)).rounded() }
     switch (previous, block) {
-    case (.text, .list): return (base * 0.75).rounded()
-    case (.rule, _), (_, .rule): return (base * 1.5).rounded()
-    case (.code, _), (_, .code), (.table, _), (_, .table): return (base * 1.25).rounded()
+    case (.rule, _), (_, .rule): return (base * 1.6).rounded()
     default: return base
     }
   }
@@ -94,6 +92,7 @@ final class TextPiece: Piece {
       if let dirty { canvas?.redraw(dirty) }
     } else if birth != nil {
       let fresh = TextLayout(NSAttributedString(), width: width)
+      fresh.arrival = style.palette.accent
       _ = fresh.grow(to: text, birth: birth)
       layout = fresh
     } else {
@@ -103,7 +102,7 @@ final class TextPiece: Piece {
   }
 
   override func makeView() -> UIView {
-    let view = TextCanvas(layout!, rise: style.reduceMotion ? 0 : 2)
+    let view = TextCanvas(layout!)
     view.frame.size.width = width
     canvas = view
     return view
@@ -166,10 +165,11 @@ final class CodePiece: Piece {
       if let dirty = layout.grow(to: set, birth: birth) { view?.canvas.redraw(dirty) }
     } else {
       layout = TextLayout(birth == nil ? set : NSAttributedString(), width: 6000)
+      layout?.arrival = style.palette.accent
       if birth != nil { _ = layout?.grow(to: set, birth: birth) }
     }
     let size = layout!.size
-    height = head + size.height + pad - 2
+    height = head + size.height + pad
     view?.set(size: size, language: language, text: text)
   }
 
@@ -255,58 +255,49 @@ final class CodeView: UIView {
 
 /// Copies and says so, for a moment, in its own place.
 @MainActor
-final class CopyButton: UIControl {
+final class CopyButton: PressControl {
   var text = ""
-  private let icon = UIImageView()
-  private let style: Style
+  private let label = UILabel()
   private let words: JSON
   private var back: DispatchWorkItem?
 
   init(style: Style, words: JSON) {
-    self.style = style
     self.words = words
     super.init(frame: .zero)
-    icon.contentMode = .center
-    icon.tintColor = style.palette.muted
-    icon.image = symbol("square.on.square")
-    addSubview(icon)
-    isAccessibilityElement = true
-    accessibilityTraits = .button
-    accessibilityLabel = Reader.string(words["copy"])
-    addAction(UIAction { [weak self] _ in self?.copyNow() }, for: .touchUpInside)
+    label.font = style.font(.small)
+    label.textColor = style.palette.muted
+    label.textAlignment = .right
+    label.text = Reader.string(words["copy"])
+    addSubview(label)
+    accessibilityLabel = label.text
+    onTap = { [weak self] in self?.copyNow() }
   }
 
   required init?(coder: NSCoder) { nil }
 
-  private func symbol(_ name: String) -> UIImage? {
-    UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13 * min(style.scale, 1.5), weight: .medium))
+  /// Wide enough for both words, so that nothing moves.
+  override func sizeThatFits(_ size: CGSize) -> CGSize {
+    let widths = ["copy", "copied"].map { (Reader.string(words[$0]) as NSString).size(withAttributes: [.font: label.font as Any]).width }
+    return CGSize(width: max(ceil(widths.max() ?? 0) + 24, 44), height: 44)
   }
-
-  override func sizeThatFits(_ size: CGSize) -> CGSize { CGSize(width: 44, height: 44) }
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    icon.frame = bounds
+    label.frame = CGRect(x: 0, y: 0, width: bounds.width - 12, height: bounds.height)
   }
 
-  override var isHighlighted: Bool { didSet { icon.alpha = isHighlighted ? 0.45 : 1 } }
-
-  private func change(to name: String, _ colour: UIColor) {
-    UIView.transition(with: icon, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) {
-      self.icon.image = self.symbol(name)
-      self.icon.tintColor = colour
+  private func say(_ word: String) {
+    UIView.transition(with: label, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+      self.label.text = Reader.string(self.words[word])
     }
   }
 
   private func copyNow() {
     UIPasteboard.general.string = text
-    change(to: "checkmark", style.palette.done)
+    say("copied")
     UIAccessibility.post(notification: .announcement, argument: Reader.string(words["copied"]))
     back?.cancel()
-    let work = DispatchWorkItem { [weak self] in
-      guard let self else { return }
-      self.change(to: "square.on.square", self.style.palette.muted)
-    }
+    let work = DispatchWorkItem { [weak self] in self?.say("copy") }
     back = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
   }
@@ -364,8 +355,9 @@ final class TablePiece: Piece {
   private var rowHeights: [CGFloat] = []
   private weak var view: TableView?
 
-  private var padX: CGFloat { 14 }
-  private var padY: CGFloat { style.space(9) }
+  /// Room between two columns; the last one has none.
+  private var between: CGFloat { 20 }
+  private var padY: CGFloat { style.space(10) }
 
   override func update(birth: CFTimeInterval?) {
     guard case .table(_, let head, let rows) = block else { return }
@@ -374,21 +366,24 @@ final class TablePiece: Piece {
     let old = cells.count
     texts = all
     let count = all.map(\.count).max() ?? 0
-    let widest = min(width * 0.62, 260 * style.space(100) / 100)
+    let widest = min(width * 0.75, 288 * style.space(100) / 100)
     cells = all.enumerated().map { index, row in
       row.map { spans in
-        let text = Typeset.spans(spans, role: index == 0 && !head.isEmpty ? .smallStrong : .body, colour: index == 0 && !head.isEmpty ? style.palette.muted : colour, style: style, width: widest)
+        let text = Typeset.spans(spans, role: index == 0 && !head.isEmpty ? .small : .tight, colour: index == 0 && !head.isEmpty ? style.palette.muted : colour, style: style, width: widest)
         return TextLayout(text, width: widest)
       }
     }
     columns = (0..<count).map { c in cells.compactMap { c < $0.count ? $0[c].size.width : nil }.max() ?? 0 }
     // A table that is a little narrower than the page fills it.
-    let natural = columns.reduce(0) { $0 + $1 + padX * 2 }
+    let natural = columns.reduce(0, +) + between * CGFloat(max(count - 1, 0))
     if natural < width, count > 0 {
       let extra = (width - natural) / CGFloat(count)
       columns = columns.map { $0 + extra }
     }
-    rowHeights = cells.map { row in (row.map(\.size.height).max() ?? style.line(.body)) + padY * 2 }
+    rowHeights = cells.enumerated().map { index, row in
+      let text = row.map(\.size.height).max() ?? style.line(.tight)
+      return index == 0 && !head.isEmpty ? text + style.space(8) : text + padY * 2
+    }
     height = rowHeights.reduce(0, +)
     if let view { fill(view, fresh: birth == nil ? nil : old) }
   }
@@ -396,7 +391,7 @@ final class TablePiece: Piece {
   private func fill(_ view: TableView, fresh: Int?) {
     guard case .table(let align, let head, _) = block else { return }
     view.set(
-      cells: cells, columns: columns, heights: rowHeights, align: align, hasHead: !head.isEmpty, padX: padX, padY: padY, fresh: fresh)
+      cells: cells, columns: columns, heights: rowHeights, align: align, hasHead: !head.isEmpty, between: between, padY: padY, fresh: fresh)
   }
 
   override func makeView() -> UIView {
@@ -419,37 +414,34 @@ final class TableView: UIView {
   private let style: Style
   private let scroll = UIScrollView()
   private let content = UIView()
-  private let headGround = UIView()
   private var canvases: [TextCanvas] = []
+  private var placed = false
 
   init(style: Style) {
     self.style = style
     super.init(frame: .zero)
-    layer.cornerRadius = style.radius.code
-    layer.cornerCurve = .continuous
-    layer.borderColor = style.palette.line.cgColor
-    layer.borderWidth = 1 / UIScreen.main.scale
-    clipsToBounds = true
     scroll.showsHorizontalScrollIndicator = false
     scroll.contentInsetAdjustmentBehavior = .never
     scroll.scrollsToTop = false
-    headGround.backgroundColor = style.palette.surface
     addSubview(scroll)
     scroll.addSubview(content)
-    content.addSubview(headGround)
   }
 
   required init?(coder: NSCoder) { nil }
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    scroll.frame = bounds
+    // Out over the margins, so that a wide table runs off the screen and does
+    // not end at an edge that nobody sees.
+    scroll.frame = bounds.insetBy(dx: -style.gutter, dy: 0)
+    scroll.contentInset = UIEdgeInsets(top: 0, left: style.gutter, bottom: 0, right: style.gutter)
+    if !placed { scroll.contentOffset.x = -style.gutter; placed = bounds.width > 0 }
   }
 
-  func set(cells: [[TextLayout]], columns: [CGFloat], heights: [CGFloat], align: [String], hasHead: Bool, padX: CGFloat, padY: CGFloat, fresh: Int?) {
+  func set(cells: [[TextLayout]], columns: [CGFloat], heights: [CGFloat], align: [String], hasHead: Bool, between: CGFloat, padY: CGFloat, fresh: Int?) {
     canvases.forEach { $0.superview?.removeFromSuperview() }
     canvases = []
-    let total = columns.reduce(0) { $0 + $1 + padX * 2 }
+    let total = columns.reduce(0, +) + between * CGFloat(max(columns.count - 1, 0))
     var y: CGFloat = 0
     for (r, row) in cells.enumerated() {
       let line = UIView(frame: CGRect(x: 0, y: y, width: total, height: heights[r]))
@@ -464,11 +456,11 @@ final class TableView: UIView {
         let free = columns[c] - layout.size.width
         let side = c < align.count ? align[c] : "left"
         let shift = side == "right" ? free : side == "center" ? (free / 2).rounded() : 0
-        canvas.frame = CGRect(x: x + padX + shift, y: padY, width: layout.size.width, height: layout.size.height)
+        canvas.frame = CGRect(x: x + shift, y: r == 0 && hasHead ? 0 : padY, width: layout.size.width, height: layout.size.height)
         canvas.show(canvas.bounds)
         line.addSubview(canvas)
         canvases.append(canvas)
-        x += columns[c] + padX * 2
+        x += columns[c] + between
       }
       content.addSubview(line)
       if let fresh, r >= fresh {
@@ -477,11 +469,9 @@ final class TableView: UIView {
       }
       y += heights[r]
     }
-    headGround.isHidden = !hasHead
-    headGround.frame = CGRect(x: 0, y: 0, width: total, height: heights.first ?? 0)
     content.frame = CGRect(x: 0, y: 0, width: total, height: y)
     scroll.contentSize = content.frame.size
-    scroll.isScrollEnabled = total > bounds.width + 1
+    scroll.isScrollEnabled = total > frame.width + 1
   }
 
   func target(at point: CGPoint) -> Target? {
