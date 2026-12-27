@@ -177,7 +177,7 @@ func TestASessionGoesToTheNextAgent(t *testing.T) {
 	r.step(1)
 	r.on(id, "a2")
 	third := hs["a2"].answer(t, r, id, "third")
-	if third.Prev != second.Session || third.Prompt != "three" {
+	if third.Prev != second.Session || third.Prompt != from("ada", "three") {
 		t.Errorf("it goes on from %q, want %q, asked %q", third.Prev, second.Session, third.Prompt)
 	}
 	if s := hs["a2"].sessions[id+"/"+third.Session]; !strings.Contains(s, "result for first") || !strings.Contains(s, "result for second") {
@@ -226,7 +226,7 @@ func TestWithoutItsSessionAChatGoesOnFromWhatWasSaid(t *testing.T) {
 			r.step(2)
 		}
 		got := hs["a2"].answer(t, r, id, "second")
-		if got.Prev != "" || !strings.Contains(got.Prompt, "user: one") || !strings.Contains(got.Prompt, "assistant: first") {
+		if got.Prev != "" || !strings.Contains(got.Prompt, "user: "+from("ada", "one")) || !strings.Contains(got.Prompt, "assistant: first") {
 			t.Errorf("%s: from %q, asked %q", how, got.Prev, got.Prompt)
 		}
 		r.step(1)
@@ -258,7 +258,7 @@ func TestAQuotaThatEndsInTheMiddle(t *testing.T) {
 		r.step(1)
 	}
 	r.on(id, "a5")
-	if got := hs["a5"].answer(t, r, id, "second"); got.Prev != first.Session || got.Prompt != "two" {
+	if got := hs["a5"].answer(t, r, id, "second"); got.Prev != first.Session || got.Prompt != from("ada", "two") {
 		t.Errorf("tried again from %q, asked %q", got.Prev, got.Prompt)
 	}
 	r.step(1)
@@ -320,7 +320,7 @@ func TestAsleepAndAwake(t *testing.T) {
 	}
 	r.step(1)
 	r.on(id, "a3")
-	if got := hs["a3"].answer(t, r, id, "second"); got.Prev != first.Session || got.Prompt != "two" {
+	if got := hs["a3"].answer(t, r, id, "second"); got.Prev != first.Session || got.Prompt != from("ada", "two") {
 		t.Errorf("awake from %q, asked %q", got.Prev, got.Prompt)
 	}
 	r.step(1)

@@ -25,6 +25,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // The chat API (fleetapi/chat.go): Claude Code sessions on the desk, for the
@@ -69,13 +70,14 @@ type chatRights struct {
 	admin  bool
 	login  string
 	groups []Grant
+	who    who.Person // who they are to a session
 }
 
 func (c *Caller) chat() chatRights {
 	if c.Own {
 		return chatRights{login: c.Login}
 	}
-	return chatRights{admin: c.Role == string(fleetapi.RoleAdmin), login: c.Login, groups: c.Groups}
+	return chatRights{admin: c.Role == string(fleetapi.RoleAdmin), login: c.Login, groups: c.Groups, who: c.Person}
 }
 
 // says is the caller's groups and accesses for whoami.
@@ -440,7 +442,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		s.Owner = c.login
 		out := chatView(s)
 		if strings.TrimSpace(in.Text) != "" {
-			if err := d.Say(r.Context(), s.Name, in.Text, still); err != nil {
+			if err := d.Say(r.Context(), s.Name, c.who.Sign(in.Text), still); err != nil {
 				chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
 				out.Warning = "the session runs, but its first message was not delivered: " + chatErr(r, err).Error()
 			} else {
@@ -498,7 +500,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			}
 			return c.may(custom.ChatSend, s)
 		}
-		if err := d.Say(r.Context(), s.Name, c.signed(s, in.Text), still); err != nil {
+		if err := d.Say(r.Context(), s.Name, c.who.Sign(in.Text), still); err != nil {
 			return nil, err
 		}
 		chatLog("chat: %q sent a message to session %s", c.login, s.Name)
@@ -662,7 +664,7 @@ func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor s
 		return out, err
 	}
 	var used int
-	out.Messages, used = chatMessages(b, from)
+	out.Messages, used = chatMessages(b, from, wroteIn(d))
 	out.Messages = pos.after(b, out.Messages)
 	if used == 0 && len(b) == chatPiece {
 		used = len(b) // one line longer than a piece (an image): passed over
@@ -700,19 +702,51 @@ type chatOrigin struct {
 }
 
 // relayedTag is what fleetd puts before a message to an agent.
-var relayedTag = regexp.MustCompile(`^\s*\[relayed from ([^\s\]]+)[^\]\n]*\]\s*`)
+var relayedTag = regexp.MustCompile(`^\s*\[relayed from (?:the )?([^\s,\]]+)[^\]\n]*\]\s*`)
 
 // peerWords is a line that is a message of the fleet's to an agent, a brief or
 // a follow-up: the desk's sessions are not shown those, who watches an agent is.
-func (l chatLine) peerWords() string {
+func (l chatLine) peerWords() (from, words string) {
 	o := l.Origin
 	if l.Attachment != nil && l.Attachment.Type == "queued_command" {
 		o = l.Attachment.Origin
 	}
 	if o == nil || o.Kind != "peer" || l.Side {
-		return ""
+		return "", ""
 	}
-	return relayedTag.ReplaceAllString(o.Body, "[from $1] ")
+	if m := relayedTag.FindStringSubmatchIndex(o.Body); m != nil {
+		return o.Body[m[2]:m[3]], strings.TrimSpace(o.Body[m[1]:])
+	}
+	return "", strings.TrimSpace(o.Body)
+}
+
+// chatBy is a person as the API names them.
+func chatBy(p *who.Person) *fleetapi.ChatBy {
+	if p == nil {
+		return nil
+	}
+	name, email := p.Shown()
+	return &fleetapi.ChatBy{Name: name, Email: email}
+}
+
+// wroteBy is the desk's record of who wrote a transcript's message, nil when fleetd did not send it. The text alone
+// proves nothing: somebody may have typed a line like fleetd's.
+type wroteBy func(id, text string, at time.Time) *who.Person
+
+func (w wroteBy) of(id, text string, at time.Time) *who.Person {
+	if w == nil {
+		return nil
+	}
+	return w(id, text, at)
+}
+
+func wroteIn(d any) wroteBy {
+	if x, ok := d.(interface {
+		Wrote(id, text string, at time.Time) *who.Person
+	}); ok {
+		return x.Wrote
+	}
+	return nil
 }
 
 // pastedTag is what Claude Code puts around a long paste: every long message is one here.
@@ -723,14 +757,23 @@ var shellTag = regexp.MustCompile(`</?(?:bash-(?:input|stdout|stderr)|local-comm
 
 // chatMessages is the messages of b's whole lines, b starting at byte from,
 // and how much of b they are.
-func chatMessages(b []byte, from int64) ([]fleetapi.ChatMessage, int) {
-	return chatMessagesAs(b, from, nil)
+func chatMessages(b []byte, from int64, wrote wroteBy) ([]fleetapi.ChatMessage, int) {
+	return chatMessagesAs(b, from, transcriptView{wrote: wrote})
 }
 
 // chatShow is what is shown of a text; tool is "" for words, else text is that tool's whole input.
 type chatShow func(tool, text string) string
 
-func chatMessagesAs(b []byte, from int64, show chatShow) ([]fleetapi.ChatMessage, int) {
+// transcriptView is how a transcript is read: one of the desk with the record of who
+// wrote in it, one of the fleet's agents with show and peer.
+type transcriptView struct {
+	wrote wroteBy
+	show  chatShow
+	peer  func(from, words string, at time.Time) (*fleetapi.ChatBy, string) // a message of the fleet's, as the viewer may see it
+}
+
+func chatMessagesAs(b []byte, from int64, view transcriptView) ([]fleetapi.ChatMessage, int) {
+	show := view.show
 	out, used := []fleetapi.ChatMessage{}, 0
 	for len(out) < chatMany {
 		end := bytes.IndexByte(b[used:], '\n')
@@ -744,8 +787,14 @@ func chatMessagesAs(b []byte, from int64, show chatShow) ([]fleetapi.ChatMessage
 			continue
 		}
 		if show != nil {
-			if s := strings.TrimSpace(l.peerWords()); s != "" {
-				out = append(out, fleetapi.ChatMessage{ID: cmp.Or(l.UUID, strconv.FormatInt(at, 10)) + "-0", Role: fleetapi.TurnUser, Text: show("", s), Time: l.Timestamp})
+			if sender, s := l.peerWords(); s != "" {
+				var by *fleetapi.ChatBy
+				if view.peer != nil {
+					by, s = view.peer(sender, s, l.Timestamp)
+				} else if sender != "" {
+					s = "[from " + sender + "] " + s
+				}
+				out = append(out, fleetapi.ChatMessage{ID: cmp.Or(l.UUID, strconv.FormatInt(at, 10)) + "-0", Role: fleetapi.TurnUser, Text: show("", s), Time: l.Timestamp, By: by})
 				continue
 			}
 		}
@@ -771,6 +820,15 @@ func chatMessagesAs(b []byte, from int64, show chatShow) ([]fleetapi.ChatMessage
 			}
 			if show != nil && m.Role == fleetapi.TurnUser && shellTag.MatchString(m.Text) {
 				return
+			}
+			m.Text = strings.TrimSpace(m.Text)
+			if m.Role == fleetapi.TurnUser {
+				if by := view.wrote.of(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp); by != nil {
+					_, m.Text = who.Read(m.Text)
+					m.By = chatBy(by)
+				} else if view.peer != nil { // typed at the agent's own screen
+					_, m.Text = view.peer("", m.Text, l.Timestamp)
+				}
 			}
 			if show != nil && m.Role != fleetapi.TurnTool {
 				m.Text = show("", m.Text)

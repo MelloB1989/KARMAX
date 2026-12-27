@@ -150,7 +150,7 @@ func TestTwoPeopleAndALead(t *testing.T) {
 	adas("status", "")
 	want(bob, "POST", "/lead-shop/messages", `{"text":"hi"}`, 403)
 	want(ada, "POST", "/lead-shop/messages", `{"text":"paint the shop"}`, 200)
-	adas("message", "[ada@example.com] paint the shop")
+	adas("message", `"by":{"name":"ada@example.com","email":"ada@example.com"}`)
 	bobs("message", "One thing first.")
 	adas("question", `"label":"Blue"`)
 	bobs("question", `"id":"toolu_1"`)

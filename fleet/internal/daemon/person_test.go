@@ -20,7 +20,7 @@ func TestAPersonOnTheTailnetRunsATaskAndReadsItsReport(t *testing.T) {
 	if _, err := f.Run(ctx, RunRequest{Brief: "fix it", Agent: "agent-01", From: ram, Task: "T1", Limit: 2}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if got := boxes["agent-01"].calls; len(got) != 1 || got[0] != "relay "+ram+"→agent-01: Task T1 from "+ram+". fix it" {
+	if got := boxes["agent-01"].calls; len(got) != 1 || got[0] != "relay "+ram+"→agent-01: From: "+ram+" <"+ram+"> (no role, fleetctl)\nTask T1 from "+ram+". fix it" {
 		t.Fatalf("calls = %q", got)
 	}
 	if err := f.Tell(ctx, "agent-01", ram, "DONE T1: branch fleet/agent-01/fix", t0.Add(time.Minute)); err != nil {

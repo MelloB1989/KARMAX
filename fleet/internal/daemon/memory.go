@@ -40,6 +40,9 @@ func (f *Fleet) Suggest(ctx context.Context, from, text, why string, now time.Ti
 	if strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("%w: a suggestion needs text", ErrBadInput)
 	}
+	if err := asks(from); err != nil {
+		return "", err
+	}
 	head := "Memory suggestion from " + from
 	if _, ok := f.cfg.Worker(from); ok {
 		if task := f.reportTask(from, now); task != "" {

@@ -126,6 +126,7 @@ func migrate(db *sql.DB) error {
 		{"relays", "thread", "INTEGER"},
 		{"relays", "read_at", "INTEGER"},
 		{"relays", "from_task", "TEXT"},
+		{"relays", "writer", "TEXT"},
 		{"plan_tasks", "tries", "INTEGER"},
 		{"approvals", "kind", "TEXT"},
 		{"approvals", "project", "TEXT"},
@@ -138,6 +139,7 @@ func migrate(db *sql.DB) error {
 		{"merges", "nonce", "TEXT"},
 		{"projects", "close_at", "INTEGER"},
 		{"projects", "closed_at", "INTEGER"},
+		{"agent_chat_messages", "writer", "TEXT"},
 	}
 	for _, a := range adds {
 		var n int
@@ -854,6 +856,8 @@ type Relay struct {
 	ReadAt   time.Time `json:"read_at,omitzero"`
 	// DeliveredAt is when a held message got through; zero for one delivered as it was sent.
 	DeliveredAt time.Time `json:"delivered_at,omitzero"`
+	// Writer is the line of who wrote it (internal/who), which goes before Text to a session.
+	Writer string `json:"-"`
 }
 
 // What a message filed under a task is. An agent's report is the default; a
@@ -1104,10 +1108,10 @@ func (db *DB) addRelay(r Relay) (int64, error) {
 	if r.Kind == "" {
 		r.Kind = KindReport
 	}
-	res, err := db.sql.Exec(`INSERT INTO relays(sender, recipient, at, size, delivered, text, error, task, kind, project, from_task, to_task, reply_to, thread)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	res, err := db.sql.Exec(`INSERT INTO relays(sender, recipient, at, size, delivered, text, error, task, kind, project, from_task, to_task, reply_to, thread, writer)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.From, r.To, r.At.Unix(), len(r.Text), r.Delivered, r.Text, nullStr(r.Error), nullStr(r.Task), r.Kind,
-		nullStr(r.Project), nullStr(r.FromTask), nullStr(r.ToTask), nullInt(r.ReplyTo), nullInt(r.Thread))
+		nullStr(r.Project), nullStr(r.FromTask), nullStr(r.ToTask), nullInt(r.ReplyTo), nullInt(r.Thread), nullStr(r.Writer))
 	if err != nil {
 		return 0, err
 	}
@@ -1174,12 +1178,35 @@ const pendingWhere = `r.error IN (?, ?) AND (r.task IS NULL OR (
 			AND NOT EXISTS (SELECT 1 FROM relays l WHERE l.task=r.task AND l.recipient=r.recipient
 				AND l.id > r.id AND COALESCE(l.delivered,0))))`
 
+// Written is the relays from one to another that have a writer and can have
+// reached the receiver between two times, the newest first. One on its way
+// counts: the receiver has it before the ledger says so.
+func (db *DB) Written(to, from string, since, until time.Time) ([]Relay, error) {
+	rows, err := db.sql.Query(`SELECT id, at, COALESCE(text,''), writer FROM relays WHERE recipient=? AND sender=? AND writer IS NOT NULL
+		AND at <= ? AND (COALESCE(delivered_at, at) >= ? OR NOT COALESCE(delivered,0)) ORDER BY id DESC LIMIT 500`, to, from, until.Unix(), since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Relay
+	for rows.Next() {
+		r := Relay{From: from, To: to}
+		var at int64
+		if err := rows.Scan(&r.ID, &at, &r.Text, &r.Writer); err != nil {
+			return nil, err
+		}
+		r.At = time.Unix(at, 0)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // Pending is the relays to the receiver since a time that are still to be
 // sent — interrupted or held — and still matter (pendingWhere), oldest
 // first. A zero since is all of them: a held message has no age limit.
 func (db *DB) Pending(agent string, since time.Time) ([]Relay, error) {
 	rows, err := db.sql.Query(`SELECT r.id, COALESCE(r.sender,''), r.at, COALESCE(r.text,''), COALESCE(r.task,''), r.error,
-		COALESCE(r.alerted,0) FROM relays r WHERE r.recipient=? AND r.at >= ? AND `+pendingWhere+` ORDER BY r.id`,
+		COALESCE(r.alerted,0), COALESCE(r.writer,'') FROM relays r WHERE r.recipient=? AND r.at >= ? AND `+pendingWhere+` ORDER BY r.id`,
 		agent, since.Unix(), Interrupted, Held)
 	if err != nil {
 		return nil, err
@@ -1189,7 +1216,7 @@ func (db *DB) Pending(agent string, since time.Time) ([]Relay, error) {
 	for rows.Next() {
 		r := Relay{To: agent, Held: true}
 		var at int64
-		if err := rows.Scan(&r.ID, &r.From, &at, &r.Text, &r.Task, &r.Error, &r.Alerted); err != nil {
+		if err := rows.Scan(&r.ID, &r.From, &at, &r.Text, &r.Task, &r.Error, &r.Alerted, &r.Writer); err != nil {
 			return nil, err
 		}
 		r.At = time.Unix(at, 0)

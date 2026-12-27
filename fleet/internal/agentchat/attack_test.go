@@ -23,6 +23,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // Claude Code trims a path and knows ~: the guard must not read it otherwise.
@@ -94,7 +95,7 @@ func TestOneChatDoesNotRunAllDay(t *testing.T) {
 		r.step(1)
 		r.hosts["a1"].finish(ok("x"))
 		r.step(1)
-		if _, err := r.Send(id, fmt.Sprint(i), "ada", "", r.now, func() error { return nil }); err != nil {
+		if _, err := r.Send(id, fmt.Sprint(i), who.Person{Login: "ada"}, "", r.now, func() error { return nil }); err != nil {
 			return
 		}
 	}
@@ -420,7 +421,7 @@ func TestTheAnswersOfADay(t *testing.T) {
 	r.send(two, "3") // kept, and answered with the one before it
 	answer()
 	many := ErrTooMany{}
-	_, err := r.Send(one, "4", "Ada", "", r.now, yes)
+	_, err := r.Send(one, "4", who.Person{Login: "Ada"}, "", r.now, yes)
 	if !errors.As(err, &many) || !strings.Contains(err.Error(), "2 answers in the last 24 hours") || !strings.Contains(err.Error(), "the next is possible in") {
 		t.Errorf("the third: %v", err)
 	}
@@ -433,7 +434,7 @@ func TestTheAnswersOfADay(t *testing.T) {
 		t.Errorf("another login is %s", s)
 	}
 	r.now = r.now.Add(turnsIn)
-	if _, err := r.Send(two, "5", "ada", "", r.now, yes); err != nil {
+	if _, err := r.Send(two, "5", who.Person{Login: "ada"}, "", r.now, yes); err != nil {
 		t.Errorf("a day later: %v", err)
 	}
 }

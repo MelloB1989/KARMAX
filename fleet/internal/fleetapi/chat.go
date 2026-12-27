@@ -142,8 +142,16 @@ type ChatMessage struct {
 	Text string    `json:"text"`
 	Tool string    `json:"tool,omitempty"`
 	Time time.Time `json:"time"`
+	// By is who wrote a user's message, where the session was told; Text is without that line.
+	By *ChatBy `json:"by,omitempty"`
 	// State is ChatWaiting, or "", in a chat with a fleet agent.
 	State string `json:"state,omitempty"`
+}
+
+// ChatBy is a person as a chat names them; Email is absent when fleetd knows none.
+type ChatBy struct {
+	Name  string `json:"name"`
+	Email string `json:"email,omitempty"`
 }
 
 // ChatMessages is a session's messages after a cursor, oldest first. More

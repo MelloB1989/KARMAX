@@ -26,6 +26,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // Watching an agent at its work (fleetapi.PathAgentChat): its session's
@@ -49,6 +50,7 @@ type agentWatchOps interface {
 	ChatsOn(agent string) []string
 	OpenQuestion(task string) (*ledger.Question, error)
 	AnswerQuestion(ctx context.Context, task string, question int64, from, text string, now time.Time) error
+	WroteTo(to, from, words string, at time.Time) (*who.Person, string)
 }
 
 type agentWatch struct {
@@ -79,11 +81,14 @@ type watched struct {
 	task, session string
 	seen          string // names the task; AgentChat.Session, when there is something to show
 	words         bool   // of tools only what they are on
+	login         string // the viewer's
+	emails        bool   // the viewer may see the email of whoever wrote
+	wrote         func(to, from, words string, at time.Time) (*who.Person, string)
 }
 
 // same says that what was read for v may be shown to one who sees now.
 func (v watched) same(now watched) bool {
-	return v.session == now.session && v.seen == now.seen && v.task == now.task && v.words == now.words
+	return v.session == now.session && v.seen == now.seen && v.task == now.task && v.words == now.words && v.emails == now.emails
 }
 
 // watcher is the caller, as the readers count them.
@@ -151,6 +156,10 @@ func (a *agentWatch) lookAt(r *http.Request, since time.Time) (v watched, err er
 		return v, err
 	}
 	c, slot := callerOf(r), r.PathValue("slot")
+	v.login, v.emails = c.Login, c.Role == string(fleetapi.RoleAdmin) && !c.Own
+	if o, err := opsAs[agentWatchOps](a.ops); err == nil {
+		v.wrote = o.WroteTo
+	}
 	var watch, steer []allow.Rule
 	if c.Role == string(fleetapi.RoleAdmin) && !c.Own {
 		watch, steer = []allow.Rule{{}}, []allow.Rule{{}}
@@ -265,12 +274,12 @@ func (v watched) status() string {
 }
 
 // show is what is shown of the transcript's texts.
-func (v watched) show(r *agentwatch.Reader) (chatShow, error) {
+func (v watched) show(r *agentwatch.Reader) (transcriptView, error) {
 	mask, err := r.Mask()
 	if err != nil {
-		return nil, err
+		return transcriptView{}, err
 	}
-	return func(tool, text string) string {
+	return transcriptView{peer: v.peer, show: func(tool, text string) string {
 		switch {
 		case tool == "":
 			return mask(text)
@@ -278,7 +287,56 @@ func (v watched) show(r *agentwatch.Reader) (chatShow, error) {
 			return agentwatch.Target(tool, text, mask)
 		}
 		return agentwatch.Input(tool, text, mask)
-	}, nil
+	}}, nil
+}
+
+// peer is a message to the agent and who wrote it, as the viewer may see them.
+// The writer comes from fleetd's own record of what it sent: a line in the text
+// proves nothing. All who watch see the name; the email is for admins and for
+// the writer, so for others it is taken out of the text too.
+func (v watched) peer(from, words string, at time.Time) (*fleetapi.ChatBy, string) {
+	var p *who.Person
+	if from != "" && v.wrote != nil {
+		if by, text := v.wrote(v.Agent, from, words, at); by != nil {
+			p, words = by, text
+		}
+	}
+	by, claimed := chatBy(p), p
+	if claimed == nil {
+		claimed, _ = who.Read(words)
+	}
+	for _, at := range emailsOf(from, claimed) {
+		if v.emails || strings.EqualFold(at, v.login) {
+			continue
+		}
+		short, _, _ := strings.Cut(at, "@")
+		words = strings.ReplaceAll(words, at, short)
+		from = strings.ReplaceAll(from, at, short)
+		if by != nil {
+			by.Name = strings.ReplaceAll(by.Name, at, short)
+			if by.Email == at {
+				by.Email = ""
+			}
+		}
+	}
+	if by == nil && from != "" {
+		words = "[from " + from + "] " + words
+	}
+	return by, words
+}
+
+// emailsOf are the addresses that a message's sender and writer have.
+func emailsOf(from string, p *who.Person) (out []string) {
+	all := []string{from}
+	if p != nil {
+		all = append(all, p.Email, p.Login, p.Name)
+	}
+	for _, s := range all {
+		if i := strings.IndexByte(s, '@'); i > 0 && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // began waits until a reader has something to say; false when it has not in time.
@@ -350,7 +408,7 @@ func firstPos(session string, b []byte, start int64) deskPos {
 		if line == 0 && start > 0 { // a part of one
 			break
 		}
-		ms, _ := chatMessagesAs(b[line:at], 0, func(_, s string) string { return s })
+		ms, _ := chatMessagesAs(b[line:at], 0, transcriptView{show: func(_, s string) string { return s }})
 		n, at = n+len(ms), line
 	}
 	return deskPos{claude: session, at: start + int64(at)}
@@ -633,9 +691,6 @@ func (v watched) told() fleetapi.AgentSession {
 	return fleetapi.AgentSession{Title: v.Title, Project: v.Project, Repo: v.Repo, Since: v.Since, Session: v.Session}
 }
 
-// said is what a person writes to an agent, in their name: the one place it is signed.
-func (a *agentWatch) said(c chatRights, text string) string { return c.sign(text) }
-
 // steers is the slot, for who may write to it at this moment.
 func (a *agentWatch) steers(r *http.Request) (watched, error) {
 	if _, err := chatNow(r); err != nil {
@@ -730,15 +785,14 @@ func (a *agentWatch) steer(w http.ResponseWriter, r *http.Request, _ *agentwatch
 			x.err = v.moved()
 			return
 		}
-		rights, err := chatCaller(r)
-		if err != nil {
+		if _, err := chatCaller(r); err != nil {
 			x.err = err
 			return
 		}
 		// Once it is on its way it is sent, whether the writer waits for it or not: they may ask again.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Minute)
 		defer cancel()
-		x.err = a.ops.Followup(ctx, v.task, login, a.said(rights, in.Text), time.Now())
+		x.err = a.ops.Followup(ctx, v.task, login, in.Text, time.Now())
 		if x.err == nil || errors.As(x.err, new(*daemon.Held)) {
 			chatLog("watch: %q wrote to %s about its task %s", login, v.Agent, v.task)
 		}
@@ -776,8 +830,7 @@ func (a *agentWatch) answer(w http.ResponseWriter, r *http.Request, _ *agentwatc
 	if v.task == "" || v.seen != in.Seen {
 		return nil, v.moved()
 	}
-	rights, err := chatCaller(r)
-	if err != nil {
+	if _, err := chatCaller(r); err != nil {
 		return nil, err
 	}
 	o, err := opsAs[agentWatchOps](a.ops)
@@ -786,7 +839,7 @@ func (a *agentWatch) answer(w http.ResponseWriter, r *http.Request, _ *agentwatc
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Minute)
 	defer cancel()
-	err = o.AnswerQuestion(ctx, v.task, id, login, a.said(rights, in.Answers[0].Text), time.Now())
+	err = o.AnswerQuestion(ctx, v.task, id, login, in.Answers[0].Text, time.Now())
 	if err == nil || errors.As(err, new(*daemon.Held)) {
 		chatLog("watch: %q answered %s about its task %s", login, v.Agent, v.task)
 	}
