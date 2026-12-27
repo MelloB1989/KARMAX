@@ -154,6 +154,9 @@ func TestTwoPeopleAndALead(t *testing.T) {
 	bobs("message", "One thing first.")
 	adas("question", `"label":"Blue"`)
 	bobs("question", `"id":"toolu_1"`)
+	for end := time.Now().Add(5 * time.Second); list(bob).Last == nil && time.Now().Before(end); { // a list may be 2 s old
+		time.Sleep(100 * time.Millisecond)
+	}
 	if s := list(bob); !s.Question || s.Status != fleetapi.ChatAsking || strings.Join(s.Can, " ") != "answer" || s.Last == nil || s.Last.Text != "One thing first." {
 		t.Errorf("bob's list: %+v", s)
 	}
