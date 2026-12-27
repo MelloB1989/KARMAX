@@ -95,6 +95,20 @@ func (f *chatFake) TranscriptFrom(_ context.Context, _, id string, from int64, l
 	return []byte(t[:min(limit, len(t))]), nil
 }
 
+func (f *chatFake) TranscriptBefore(_ context.Context, _, id string, to int64, limit int) ([]byte, int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.transcript[id]
+	if !ok {
+		return nil, 0, os.ErrNotExist
+	}
+	if n := int64(len(t)); to < 0 || to > n {
+		to = n
+	}
+	from := max(0, to-int64(limit))
+	return []byte(t[from:to]), from, nil
+}
+
 func (f *chatFake) lastSaid() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

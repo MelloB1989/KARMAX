@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
+	"slices"
 	"time"
 )
 
@@ -163,7 +165,26 @@ func (db *DB) DropChat(id string) error {
 
 // ChatMessages are a chat's messages after one, oldest first, at most limit.
 func (db *DB) ChatMessages(chat string, after int64, limit int) ([]ChatMessage, error) {
-	rows, err := db.sql.Query(`SELECT id, role, text, at FROM agent_chat_messages WHERE chat=? AND id>? ORDER BY id LIMIT ?`, chat, after, limit)
+	return chatRows(db.sql.Query(`SELECT id, role, text, at FROM agent_chat_messages WHERE chat=? AND id>? ORDER BY id LIMIT ?`, chat, after, limit))
+}
+
+// ChatMessagesUpTo are a chat's last messages up to one, that one too, oldest first, at most limit; upto 0 is its end.
+func (db *DB) ChatMessagesUpTo(chat string, upto int64, limit int) ([]ChatMessage, error) {
+	if upto <= 0 {
+		upto = math.MaxInt64
+	}
+	ms, err := chatRows(db.sql.Query(`SELECT id, role, text, at FROM agent_chat_messages WHERE chat=? AND id<=? ORDER BY id DESC LIMIT ?`, chat, upto, limit))
+	slices.Reverse(ms)
+	return ms, err
+}
+
+// HasChatMessage says whether a message is one of a chat's.
+func (db *DB) HasChatMessage(chat string, id int64) (there bool, err error) {
+	err = db.sql.QueryRow(`SELECT EXISTS(SELECT 1 FROM agent_chat_messages WHERE chat=? AND id=?)`, chat, id).Scan(&there)
+	return there, err
+}
+
+func chatRows(rows *sql.Rows, err error) ([]ChatMessage, error) {
 	if err != nil {
 		return nil, err
 	}

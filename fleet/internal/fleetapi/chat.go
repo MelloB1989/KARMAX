@@ -144,6 +144,8 @@ type ChatMessage struct {
 	Time time.Time `json:"time"`
 	// State is ChatWaiting, or "", in a chat with a fleet agent.
 	State string `json:"state,omitempty"`
+	// Cursor is where one goes on after it, in a page from the end (last, before).
+	Cursor string `json:"cursor,omitempty"`
 }
 
 // ChatMessages is a session's messages after a cursor, oldest first. More
@@ -155,4 +157,11 @@ type ChatMessages struct {
 	More     bool          `json:"more,omitempty"`
 	// Why, of an agent that is watched, is why there are none (AgentChat.Why).
 	Why string `json:"why,omitempty"`
+	// Older, of a page from the end (last, before), is the cursor to ask for
+	// what is before it with (before), "" when there is nothing.
+	Older *string `json:"older,omitempty"`
+	// Anew says that the cursor asked with is no longer a place in this
+	// session, which was cleared, or has another transcript: what one has of it
+	// is to be dropped, and read again.
+	Anew bool `json:"anew,omitempty"`
 }

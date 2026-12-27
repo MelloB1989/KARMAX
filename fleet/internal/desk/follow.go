@@ -1,9 +1,12 @@
 package desk
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"strconv"
 	"time"
 )
@@ -57,6 +60,55 @@ func (m *Manager) TranscriptGrown(ctx context.Context, user, id string, size int
 	defer context.AfterFunc(ctx, func() { hold.Close() })()
 	_, err = bounded(ctx, m.sudoArgv(user, "/bin/sh", "-c", grownScript, "sh", id, strconv.FormatInt(size, 10), strconv.Itoa(int(growFor/growEvery))), stdin, 1<<10)
 	return err
+}
+
+// beforeScript prints where it begins, and then at most $3 bytes of the
+// transcript $1 of the user's that end at byte $2, at its end when that is
+// below 0; 3 is none there.
+const beforeScript = `n=$2; l=$3; set -- "$HOME"/.claude/projects/*/"$1".jsonl; [ -f "$1" ] || exit 3
+s=$(stat -L -c %s "$1") || exit 1
+{ [ "$n" -ge 0 ] && [ "$n" -le "$s" ]; } || n=$s
+a=$((n-l)); [ "$a" -ge 0 ] || a=0
+echo "$a"; tail -c +"$((a+1))" "$1" | head -c "$((n-a))"`
+
+// TranscriptBefore is at most limit bytes of a session's transcript that end
+// at byte to, or at its end when to is below 0 or beyond it, and the byte they
+// begin at; os.ErrNotExist when there is none.
+func (m *Manager) TranscriptBefore(ctx context.Context, user, id string, to int64, limit int) (b []byte, from int64, err error) {
+	if !sessionID.MatchString(id) || limit <= 0 {
+		return nil, 0, invalidf("transcript %q before %d", id, to)
+	}
+	if user != "" {
+		out, err := m.runAsUpTo(ctx, limit+32, user, nil, beforeScript, id, strconv.FormatInt(to, 10), strconv.Itoa(limit))
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 3 {
+			return nil, 0, fmt.Errorf("transcript %s: %w", id, os.ErrNotExist)
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		head, b, _ := bytes.Cut(out, []byte{'\n'})
+		if from, err = strconv.ParseInt(string(head), 10, 64); err != nil {
+			return nil, 0, fmt.Errorf("transcript %s: %w", id, err)
+		}
+		return b, from, nil
+	}
+	path := m.transcriptPath(id)
+	if path == "" {
+		return nil, 0, fmt.Errorf("transcript %s: %w", id, os.ErrNotExist)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	if to < 0 || to > fi.Size() {
+		to = fi.Size()
+	}
+	if from = max(0, to-int64(limit)); from == to {
+		return nil, from, nil
+	}
+	b, err = m.TranscriptFrom(ctx, "", id, from, int(to-from))
+	return b, from, err
 }
 
 // TranscriptEnd is at most the last limit bytes of a session's transcript, none when there is none.

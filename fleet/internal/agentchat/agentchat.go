@@ -492,6 +492,21 @@ func (m *Manager) Messages(id string, after int64) ([]ledger.ChatMessage, bool, 
 	return ms, false, err
 }
 
+// MessagesUpTo are a chat's last ones up to one, that one too (0: its end), and
+// the id of the one before them, 0 when there is none.
+func (m *Manager) MessagesUpTo(id string, upto int64, last int) (ms []ledger.ChatMessage, rest int64, err error) {
+	ms, err = m.DB.ChatMessagesUpTo(id, upto, last+1)
+	if len(ms) > last {
+		return ms[1:], ms[0].ID, err
+	}
+	return ms, 0, err
+}
+
+// HasMessage says whether a message is one of a chat's.
+func (m *Manager) HasMessage(id string, message int64) (bool, error) {
+	return m.DB.HasChatMessage(id, message)
+}
+
 // Status is a chat's, with its place in the queue and why it is paused, or tried again.
 func (m *Manager) Status(id string) (status string, place int, why string) {
 	m.mu.Lock()

@@ -396,6 +396,54 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	return map[string]any{"ok": true, "message": strconv.FormatInt(id, 10)}, nil
 }
 
+// messages puts ms into an answer, with the cursor after them.
+func (a agentChats) messages(m *agentchat.Manager, x agentchat.Chat, ms []ledger.ChatMessage, out fleetapi.ChatMessages) fleetapi.ChatMessages {
+	out.Status, _, _ = m.Status(x.ID)
+	out.Messages = []fleetapi.ChatMessage{}
+	for _, y := range ms {
+		out.Cursor = strconv.FormatInt(y.ID, 10)
+		out.Messages = append(out.Messages, agentMessage(x, y))
+	}
+	return out
+}
+
+// pageBack is a page from a chat's end, or before a cursor: up to the message it names.
+func (a agentChats) pageBack(r *http.Request, m *agentchat.Manager, page chatPage) (any, error) {
+	var before int64
+	if page.before != "" {
+		var err error
+		if before, err = strconv.ParseInt(page.before, 10, 64); err != nil || before <= 0 {
+			return nil, badPage("before", page.before)
+		}
+	}
+	_, x, err := a.find(r, m)
+	if err != nil {
+		return nil, err
+	}
+	older := ""
+	if before > 0 {
+		there, err := m.HasMessage(x.ID, before)
+		if err != nil {
+			return nil, err
+		}
+		if !there {
+			return a.messages(m, x, nil, fleetapi.ChatMessages{Older: &older, Anew: true}), nil
+		}
+	}
+	ms, rest, err := m.MessagesUpTo(x.ID, before, page.last)
+	if err != nil {
+		return nil, err
+	}
+	if rest > 0 {
+		older = strconv.FormatInt(rest, 10)
+	}
+	out := a.messages(m, x, ms, fleetapi.ChatMessages{Older: &older, Cursor: page.before})
+	for i := range out.Messages {
+		out.Messages[i].Cursor = out.Messages[i].ID
+	}
+	return out, nil
+}
+
 func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 	wait, err := intParam(r, "wait")
 	if err != nil {
@@ -406,6 +454,30 @@ func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 	if cursor != "" {
 		if after, err = strconv.ParseInt(cursor, 10, 64); err != nil || after < 0 {
 			return nil, badRequest{fmt.Errorf("after %q: want the cursor of an earlier answer", cursor)}
+		}
+	}
+	page, err := pageOf(r)
+	if err != nil {
+		return nil, err
+	}
+	if page.back() {
+		return a.pageBack(r, m, page)
+	}
+	if after > 0 {
+		_, x, err := a.find(r, m)
+		if err != nil {
+			return nil, err
+		}
+		there, err := m.HasMessage(x.ID, after)
+		if err != nil {
+			return nil, err
+		}
+		if !there { // from its beginning, at once
+			ms, more, err := m.Messages(x.ID, 0)
+			if err != nil {
+				return nil, err
+			}
+			return a.messages(m, x, ms, fleetapi.ChatMessages{More: more, Anew: true}), nil
 		}
 	}
 	end := time.NewTimer(time.Duration(min(max(wait, 0), fleetapi.ChatMaxWait)) * time.Second)
@@ -422,12 +494,7 @@ func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 		}
 		status, _, _ := m.Status(x.ID)
 		if len(ms) > 0 || status == fleetapi.ChatEnded || last {
-			out := fleetapi.ChatMessages{Messages: []fleetapi.ChatMessage{}, Cursor: cursor, More: more, Status: status}
-			for _, y := range ms {
-				out.Cursor = strconv.FormatInt(y.ID, 10)
-				out.Messages = append(out.Messages, agentMessage(x, y))
-			}
-			return out, nil
+			return a.messages(m, x, ms, fleetapi.ChatMessages{Cursor: cursor, More: more}), nil
 		}
 		select {
 		case <-changed:
