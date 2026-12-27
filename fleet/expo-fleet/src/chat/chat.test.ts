@@ -345,3 +345,46 @@ test('a name stands above what another person wrote', () => {
   const authors = maker.of(state).flatMap((item) => (item.kind === 'mine' ? [item.author] : []));
   assert.deepEqual(authors, [undefined, 'Ravi', undefined]);
 });
+
+test('what one told an agent comes back signed, and is one bubble; an agent that is away gets it later', async () => {
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const states: ChatState[] = [];
+  const line = new ChatLine({
+    session: 'agent-02:2',
+    watch: true,
+    ids: true,
+    onChange: (state) => states.push(state),
+    open: async () =>
+      new Response(new ReadableStream({ start: (control) => void (stream = control) }), {
+        headers: { 'content-type': 'text/event-stream' },
+      }) as never,
+    ask: async (path, { method } = {}) => {
+      if (method === 'POST') return Response.json({ ok: true, queued: true }, { status: 202 });
+      if (path.includes('/messages'))
+        return Response.json({ messages: [{ id: 'm1', role: 'user', text: '[from lead-shop] Build the page.', time: '' }] });
+      return Response.json({ agent: 'agent-02:2', can: ['read', 'write'], why: '', session: 's1' });
+    },
+  });
+  const until = async (find: (state: ChatState) => boolean) => {
+    for (let n = 0; n < 200; n++) {
+      const state = states.at(-1);
+      if (state && find(state)) return state;
+      await new Promise((go) => setTimeout(go, 10));
+    }
+    throw new Error(`never: ${JSON.stringify(states.at(-1))}`);
+  };
+  line.start();
+  try {
+    const first = await until((s) => s.connection === 'live' && s.watched?.session === 's1');
+    assert.deepEqual([first.entries[0]?.text, first.entries[0]?.by], ['Build the page.', { name: 'lead-shop' }]);
+    await line.send('request-0004', 'Leave the footer.');
+    assert.equal(states.at(-1)?.entries[1]?.sent, 'waiting');
+    const text = '[from ada@example.com] Task t1 follow-up from ada@example.com. From: Ada\nLeave the footer.';
+    stream.enqueue(new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ id: 'm2', role: 'user', text, time: '' })}\n\n`));
+    const back = await until((s) => s.entries[1]?.sent === 'sent');
+    assert.equal(back.entries.length, 2);
+    assert.equal(back.entries[1]?.text, 'Leave the footer.');
+  } finally {
+    line.stop();
+  }
+});
