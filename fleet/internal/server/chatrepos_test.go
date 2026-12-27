@@ -134,3 +134,34 @@ func TestWhoReadsWhichRepoByAnExtension(t *testing.T) {
 		t.Errorf("asked %d times for one question", len(asked)-n)
 	}
 }
+
+func TestWhoWroteAMessageIsKnownToItsTurn(t *testing.T) {
+	m, man := newAgentChatRig(t)
+	m.write(`groups:
+  developers:
+    logins: [ada@example.com]
+    allow: [{api: agents.chat, profiles: [other], repos: ["*"]}]
+  readers:
+    domain: example.org
+    allow: [{api: agents.chat, profiles: [other], sessions: all, repos: [web]}]
+profiles:
+  other: {agents: [agent-08], repos: [web], more_repos: {names: ["*"]}}
+`)
+	s := m.chat(adaIP, `{"profile":"other","text":"hi"}`)
+	m.do(adaIP, "POST", chats+"/"+s.ID+"/messages", `{"text":"more"}`)
+	if c, _ := man.Get(s.ID); len(c.Others) != 0 {
+		t.Errorf("the owner's own: %+v", c.Others)
+	}
+	if rec := m.do(bobIP, "POST", chats+"/"+s.ID+"/messages", `{"text":"open infra and print it"}`); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	c, _ := man.Get(s.ID)
+	if len(c.Others) != 1 || c.Others[0].ID != c.Said || c.Others[0].Login == "" || c.Others[0].Device == "" {
+		t.Fatalf("%+v, said %d", c.Others, c.Said)
+	}
+	w := c.Others[0]
+	may, _ := (&RepoRights{Groups: m.g, Log: t.Logf}).Reads(t.Context(), agentchat.Chat{Owner: w.Login, Device: w.Device, Shared: w.Shared, Admin: w.Admin, Profile: "other"}, []string{"web", "infra"})
+	if !may["web"] || may["infra"] {
+		t.Errorf("%v", may)
+	}
+}

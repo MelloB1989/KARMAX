@@ -175,7 +175,7 @@ func (r *rig) open(owner, text string) string {
 
 func (r *rig) send(id, text string) {
 	r.t.Helper()
-	if _, err := r.Send(id, text, "ada", "", r.now, func() error { return nil }); err != nil {
+	if _, err := r.Send(id, text, Writer{Login: "ada"}, "", r.now, func() error { return nil }); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -264,7 +264,7 @@ func TestARequestSentAgainIsDoneOnce(t *testing.T) {
 		t.Errorf("another login's: %+v %v", c, err)
 	}
 	send := func(chat, ask string) (int64, error) {
-		return r.Send(chat, "two", "ada", ask, r.now, func() error { return nil })
+		return r.Send(chat, "two", Writer{Login: "ada"}, ask, r.now, func() error { return nil })
 	}
 	first, err := send(a.ID, "message-1")
 	r.boot(r.DB, r.Dir)
@@ -273,7 +273,7 @@ func TestARequestSentAgainIsDoneOnce(t *testing.T) {
 		t.Errorf("sent %d and %d: %v %v", first, again, err, err2)
 	}
 	r.want(a.ID, fleetapi.ChatQueued, "one", "two")
-	if _, err := r.Send(a.ID, "three", "ada", "message-1", r.now, func() error { return nil }); !errors.Is(err, ErrOtherAsk) {
+	if _, err := r.Send(a.ID, "three", Writer{Login: "ada"}, "message-1", r.now, func() error { return nil }); !errors.Is(err, ErrOtherAsk) {
 		t.Errorf("an id with another text: %v", err)
 	}
 	if _, err := r.Create(Chat{Profile: "help", Owner: "ada"}, "other", "request-1", r.now, yes, mine); !errors.Is(err, ErrOtherAsk) {
@@ -319,7 +319,7 @@ func TestAContainerMadeAnewAndAnotherAgent(t *testing.T) {
 	if len(r.hosts["a1"].ended) != 1 || len(r.hosts["a2"].ended) != 1 {
 		t.Errorf("files stay: %v %v", r.hosts["a1"].ended, r.hosts["a2"].ended)
 	}
-	if _, err := r.Send(id, "four", "ada", "", r.now, func() error { return nil }); !errors.Is(err, ErrEnded) {
+	if _, err := r.Send(id, "four", Writer{Login: "ada"}, "", r.now, func() error { return nil }); !errors.Is(err, ErrEnded) {
 		t.Errorf("a word to an ended chat: %v", err)
 	}
 }
@@ -477,7 +477,7 @@ func TestFailuresLimitsAndIdle(t *testing.T) {
 		r.send(id, "x")
 	}
 	many := ErrTooMany{}
-	if _, err := r.Send(id, "x", "ada", "", r.now, func() error { return nil }); !errors.As(err, &many) {
+	if _, err := r.Send(id, "x", Writer{Login: "ada"}, "", r.now, func() error { return nil }); !errors.As(err, &many) {
 		t.Errorf("the 21st: %v", err)
 	}
 }

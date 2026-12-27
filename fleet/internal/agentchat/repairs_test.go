@@ -214,7 +214,7 @@ func TestWakingCountsAsOpen(t *testing.T) {
 	}
 	r.send(ids[0], "two")
 	r.send(ids[0], "three") // awake, it is asked nothing
-	if _, err := r.Send(ids[1], "two", "ada", "", r.now, func() error { return nil }); !errors.As(err, new(ErrTooMany)) {
+	if _, err := r.Send(ids[1], "two", Writer{Login: "ada"}, "", r.now, func() error { return nil }); !errors.As(err, new(ErrTooMany)) {
 		t.Errorf("a second one woke: %v", err)
 	}
 	if s, _, _ := r.Status(ids[1]); s != fleetapi.ChatAsleep {

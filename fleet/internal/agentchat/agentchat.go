@@ -54,6 +54,20 @@ const (
 	turnsIn = 24 * time.Hour
 )
 
+// Writer is who wrote a message, as fleetd knew them when it came.
+type Writer struct {
+	Login  string `json:"login"`
+	Device string `json:"device,omitempty"`
+	Shared bool   `json:"shared,omitempty"`
+	Admin  bool   `json:"admin,omitempty"`
+}
+
+// written is a message of somebody other than the chat's owner.
+type written struct {
+	ID int64 `json:"id"`
+	Writer
+}
+
 // Chat is one chat.
 type Chat struct {
 	N       int64     `json:"-"`
@@ -94,8 +108,11 @@ type Chat struct {
 
 	// Of a chat whose owner may not read every repo, or that opens some (repos.go).
 	Open []string `json:"open,omitempty"` // the repos it opened
-	Had  []string `json:"had"`            // the repos that its session may have read; nil is not known
-	Gen  int      `json:"gen,omitempty"`  // how often all of it was dropped, for a repo its owner may not read any more
+	// Others wrote those messages that had no answer yet when they came: a
+	// turn reads only what they may read as well.
+	Others []written `json:"others,omitempty"`
+	Had    []string  `json:"had"`           // the repos that its session may have read; nil is not known
+	Gen    int       `json:"gen,omitempty"` // how often all of it was dropped, for a repo its owner may not read any more
 
 	Existing bool `json:"-"` // of Create's answer: a start was answered with a chat that was there
 }
@@ -239,6 +256,9 @@ func (m *Manager) file(c Chat, add *ledger.ChatMessage, ask *ledger.ChatAsk) err
 	if err := m.DB.SaveChat(c.ID, func(id int64) any {
 		if add != nil && add.Role == fleetapi.TurnUser {
 			c.Said = id
+			if n := len(c.Others); n > 0 && c.Others[n-1].ID == 0 { // this one's (say)
+				c.Others[n-1].ID = id
+			}
 		}
 		return c
 	}, add, ask); err != nil {
@@ -328,7 +348,7 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(h
 	}
 	err = allowed(held, day)
 	if there := (*TakenError)(nil); errors.As(err, &there) && there.Join {
-		return m.join(there.Chats[0].ID, text, filed, now, mine)
+		return m.join(there.Chats[0].ID, text, Writer{c.Owner, c.Device, c.Shared, c.Admin}, filed, now, mine)
 	}
 	if err != nil {
 		return Chat{}, err
@@ -365,7 +385,7 @@ func (m *Manager) asked(login, scope, id string, what ...string) (filed, had *le
 
 // Send adds a person's message and answers its id: it is kept from here on,
 // and answered in its turn. ask is as Create's, of the login that writes.
-func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() error) (int64, error) {
+func (m *Manager) Send(id, text string, by Writer, ask string, now time.Time, still func() error) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.chats[id]
@@ -375,7 +395,7 @@ func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() 
 	if err := still(); err != nil {
 		return 0, err
 	}
-	filed, had, err := m.asked(login, id, ask, text)
+	filed, had, err := m.asked(by.Login, id, ask, text)
 	switch {
 	case err != nil:
 		return 0, err
@@ -384,7 +404,7 @@ func (m *Manager) Send(id, text, login, ask string, now time.Time, still func() 
 	case !c.Ended.IsZero():
 		return 0, ErrEnded
 	}
-	if err := m.say(c, text, filed, now); err != nil {
+	if err := m.say(c, text, by, filed, now); err != nil {
 		return 0, err
 	}
 	return m.chats[id].Said, nil
@@ -733,9 +753,9 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 	}
 	all, r := p, m.reads(ctx, c, p)
 	if p.Repos = r.of(p.Repos); len(p.Repos) < len(all.Repos) {
-		m.Log("chat %s: laid out without %s: its owner may not read it, or nobody could say (answered: %v)", c.ID, strings.Join(missing(all.Repos, p.Repos), ", "), r.known)
+		m.Log("chat %s: laid out without %s: who asks may not read it, or nobody could say (answered: %v)", c.ID, strings.Join(missing(all.Repos, p.Repos), ", "), r.known)
 	}
-	if lost := r.lost(c, all.Repos); len(lost) > 0 {
+	if lost := r.lost(c); len(lost) > 0 {
 		var err error
 		done := m.anew(c.ID)
 		c, err = m.forget(ctx, c, lost)
@@ -745,7 +765,7 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 			return // follow asks again
 		}
 	}
-	if !r.all && m.had(c.ID, p.Repos...) != nil {
+	if !(r.all && c.unknown()) && m.had(c.ID, p.Repos...) != nil {
 		return
 	}
 	t := Turn{Chat: c.ID, UID: c.uid(), ID: c.Turn.ID, Session: c.Turn.Session, Prev: c.Turn.Prev, Model: p.Model, Tools: namesOf(p)}

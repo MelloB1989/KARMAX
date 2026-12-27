@@ -259,6 +259,9 @@ profiles:
 - The right is asked for before each answer and whenever a repo is opened. One that is lost while an answer is being written takes effect before
   the next: all files of the chat go and are laid out without that repo, and Claude Code's session, which has the text it read, is dropped.
   The chat goes on from the messages, which stay as they are, even where they quote the repo.
+- With `sessions: all` somebody may write in another person's chat. An answer then reads only what the owner **and** everybody who wrote one of
+  the messages it answers may read. **Who reads along sees what earlier answers quote, also from repos that they may not read themselves**: give
+  `sessions: all` only to those who may see all of a profile's repos.
 - **A repo that is not in the code folder** is fetched when it is first asked for, if its name is written out and `fleet.yaml` has `chat_fetch`.
   The model is told to ask again in a minute when that takes longer than 25 seconds. It is a shallow clone in `chat-repos/` of fleetd's state
   folder, never in the code folder, and is fetched again when it is opened and older than 10 minutes. One is fetched at a time, for at most 10

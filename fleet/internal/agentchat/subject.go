@@ -49,7 +49,7 @@ var ErrSubject = errors.New("the chat has a subject already, and keeps it")
 
 // join answers a start with the chat that is there, and says its first text in
 // it. The request is filed with it: sent again, it says nothing twice. m.mu is held.
-func (m *Manager) join(id, text string, filed *ledger.ChatAsk, now time.Time, mine func(Chat) error) (Chat, error) {
+func (m *Manager) join(id, text string, by Writer, filed *ledger.ChatAsk, now time.Time, mine func(Chat) error) (Chat, error) {
 	c := m.chats[id]
 	if c == nil || !c.Ended.IsZero() {
 		return Chat{}, ledger.ErrNoChat
@@ -58,7 +58,7 @@ func (m *Manager) join(id, text string, filed *ledger.ChatAsk, now time.Time, mi
 		return Chat{}, err
 	}
 	if strings.TrimSpace(text) != "" {
-		if err := m.say(c, text, filed, now); err != nil {
+		if err := m.say(c, text, by, filed, now); err != nil {
 			return Chat{}, err
 		}
 	} else if filed != nil {
@@ -71,8 +71,8 @@ func (m *Manager) join(id, text string, filed *ledger.ChatAsk, now time.Time, mi
 	return x, nil
 }
 
-// say files a message of the person's in a chat that has not ended. m.mu is held.
-func (m *Manager) say(c *Chat, text string, filed *ledger.ChatAsk, now time.Time) error {
+// say files a message of a person's in a chat that has not ended. m.mu is held.
+func (m *Manager) say(c *Chat, text string, by Writer, filed *ledger.ChatAsk, now time.Time) error {
 	if err := m.spent(*c, now); err != nil {
 		return err
 	}
@@ -98,6 +98,10 @@ func (m *Manager) say(c *Chat, text string, filed *ledger.ChatAsk, now time.Time
 	x.Last = now.UTC()
 	if x.Said <= x.Answered {
 		x.Since = now.UTC()
+	}
+	x.Others = slices.DeleteFunc(slices.Clone(x.Others), func(w written) bool { return w.ID <= x.Answered })
+	if !strings.EqualFold(by.Login, x.Owner) {
+		x.Others = append(x.Others, written{Writer: by}) // file gives it its message's id
 	}
 	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now}, filed); err != nil {
 		return err

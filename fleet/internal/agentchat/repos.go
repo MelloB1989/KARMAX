@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -63,7 +64,8 @@ type RepoHost interface {
 	Unlay(ctx context.Context, chat, repo string) error
 }
 
-// readable is what a chat's owner may read of its profile's repos.
+// readable is what a chat's turn may read of its profile's repos: what its
+// owner may, and everybody who wrote one of the messages that it answers.
 type readable struct {
 	all   bool // of the profile's repos every one, and there is nobody to ask
 	may   map[string]bool
@@ -73,7 +75,44 @@ type readable struct {
 
 func (r readable) one(repo string) bool { return r.may[repo] }
 
-// reads asks what a chat's owner may read. It always asks about every repo of the profile.
+// askers are those whose words c's turn answers: its owner, as c itself, and
+// the others, each as an owner of this chat.
+func (c Chat) askers() []Chat {
+	out := []Chat{c}
+	for _, w := range c.Others {
+		if w.ID <= c.Answered || c.Turn != nil && w.ID > c.Turn.Upto || slices.ContainsFunc(out[1:], func(x Chat) bool {
+			return x.Owner == w.Login && x.Device == w.Device && x.Shared == w.Shared && x.Admin == w.Admin
+		}) {
+			continue
+		}
+		out = append(out, Chat{ID: c.ID, Profile: c.Profile, Owner: w.Login, Device: w.Device, Shared: w.Shared, Admin: w.Admin})
+	}
+	return out
+}
+
+// mayRead is what all of a turn's askers may read; nil is all of the profile's repos.
+func (m *Manager) mayRead(ctx context.Context, c Chat, repos []string) (map[string]bool, bool) {
+	var all map[string]bool
+	for _, x := range c.askers() {
+		may, known := m.Reads(ctx, x, slices.Clone(repos))
+		if !known {
+			return map[string]bool{}, false
+		}
+		if may == nil {
+			continue
+		}
+		if all == nil {
+			all = maps.Clone(may)
+			continue
+		}
+		for n := range all {
+			all[n] = all[n] && may[n]
+		}
+	}
+	return all, true
+}
+
+// reads asks what a chat's turn may read. It always asks about every repo of the profile.
 func (m *Manager) reads(ctx context.Context, c Chat, p custom.Profile) readable {
 	r := readable{known: true}
 	if p.HasMore() {
@@ -85,7 +124,7 @@ func (m *Manager) reads(ctx context.Context, c Chat, p custom.Profile) readable 
 	}
 	var may map[string]bool
 	if m.Reads != nil {
-		may, r.known = m.Reads(ctx, c, append(slices.Clone(p.Repos), r.more...))
+		may, r.known = m.mayRead(ctx, c, append(slices.Clone(p.Repos), r.more...))
 	}
 	r.all = may == nil && r.known
 	r.may = map[string]bool{}
@@ -107,18 +146,23 @@ func (r readable) of(list []string) []string {
 }
 
 // lost are the repos that a chat has read or may have, and may not any more.
-func (r readable) lost(c Chat, repos []string) (out []string) {
-	had := c.Had
-	if had == nil && !r.all && (c.Session != "" || c.Agent != "") { // from before it was written down
-		had = repos
+func (r readable) lost(c Chat) (out []string) {
+	if r.all {
+		return nil
 	}
-	for _, n := range had {
+	if c.unknown() { // the profile may have had other repos then
+		return []string{"what it read before that was written down"}
+	}
+	for _, n := range c.Had {
 		if !r.may[n] {
 			out = append(out, n)
 		}
 	}
 	return out
 }
+
+// unknown says that what a chat has read is not written down: it is from before that was done.
+func (c Chat) unknown() bool { return c.Had == nil && (c.Session != "" || c.Agent != "") }
 
 // change files a chat's new state, unless it has ended.
 func (m *Manager) change(id string, f func(*Chat)) error {
@@ -154,7 +198,7 @@ func (m *Manager) had(id string, repos ...string) error {
 // chat goes on from it. Its files are laid out anew in the turn that follows.
 // The chat's layer is held.
 func (m *Manager) forget(ctx context.Context, c Chat, lost []string) (Chat, error) {
-	m.Log("chat %s: its owner may not read %s now: its files and its session are dropped", c.ID, strings.Join(lost, ", "))
+	m.Log("chat %s: who asks may not read %s now: its files and its session are dropped", c.ID, strings.Join(lost, ", "))
 	var wg sync.WaitGroup
 	errs := make([]error, len(c.Used))
 	for i, a := range c.Used {
@@ -460,7 +504,7 @@ func (m *Manager) restored(ctx context.Context, h RepoHost, c Chat, p custom.Pro
 			continue // put away
 		}
 		if !r.one(repo) {
-			if r.known {
+			if r.known && len(c.askers()) == 1 { // else it is back when the owner is alone again
 				_ = m.change(c.ID, func(x *Chat) {
 					x.Open = slices.DeleteFunc(slices.Clone(x.Open), func(n string) bool { return n == repo })
 				})

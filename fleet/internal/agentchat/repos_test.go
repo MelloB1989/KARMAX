@@ -700,3 +700,103 @@ func TestAWakeWaitsForAFetch(t *testing.T) {
 	mu.Unlock()
 	until(t, "far is back", func() bool { got, _ := r.hs["a2"].Laid(t.Context(), id); return slices.Contains(got, "far") })
 }
+
+// Who writes in somebody else's chat reads through it only what they may read themselves.
+func TestAnotherWritersTurn(t *testing.T) {
+	t.Parallel()
+	r := newRepos(t)
+	r.let("ada", "web", "api", "docs", "infra")
+	r.let("bob", "web", "docs")
+	id := r.open("ada", "hi")
+	r.step(1)
+	r.ask(id, "api")
+	r.ask(id, "docs")
+	write := func(login, text string) {
+		t.Helper()
+		if _, err := r.Send(id, text, Writer{Login: login}, "", r.now, func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("bob", "while a turn of ada's runs") // which is still hers
+	if got := r.ask(id, "infra"); !strings.HasPrefix(got, "The folder infra") {
+		t.Error(got)
+	}
+	r.say(id, "a1", "one")
+	r.step(1)
+	until(t, "bob's turn has docs", func() bool {
+		got, _ := r.hs["a1"].Laid(t.Context(), id)
+		return slices.Equal(got, []string{"docs", "web"})
+	})
+	for _, n := range []string{"infra", "api"} {
+		if got := r.ask(id, n); got != noSuchRepo {
+			t.Errorf("bob's turn, %s: %q", n, got)
+		}
+	}
+	if list := r.ask(id); strings.Contains(list, "api") || strings.Contains(list, "infra") {
+		t.Errorf("bob's turn lists %q", list)
+	}
+	if turn := r.say(id, "a1", "two"); turn.Prev != "" {
+		t.Error("bob's turn goes on from the session that read api")
+	}
+	// Both at once: what both may read. And then ada's own again, with all she had open.
+	write("ada", "mine")
+	write("bob", "and mine")
+	r.step(1)
+	if got := r.ask(id, "api"); got != noSuchRepo {
+		t.Error(got)
+	}
+	r.say(id, "a1", "three")
+	write("ada", "alone")
+	r.step(1)
+	until(t, "ada's are back", func() bool {
+		got, _ := r.hs["a1"].Laid(t.Context(), id)
+		return slices.Equal(got, []string{"api", "docs", "infra", "web"})
+	})
+	if c, _ := r.Get(id); len(c.Others) != 0 {
+		t.Errorf("still kept: %+v", c.Others)
+	}
+}
+
+// A repo that moved from repos to more_repos was read all the same.
+func TestARepoMovedToMoreRepos(t *testing.T) {
+	t.Parallel()
+	for _, before := range []bool{false, true} { // the chat is from before it was written down
+		r := newRepos(t)
+		reads, p := r.Reads, r.conf.Profiles["help"]
+		more := p.MoreRepos
+		p.Repos, p.MoreRepos = []string{"web", "infra"}, custom.MoreRepos{}
+		r.conf.Profiles["help"] = p
+		r.Reads = func(context.Context, Chat, []string) (map[string]bool, bool) { return nil, true }
+		id := r.open("ada", "hi")
+		r.step(1)
+		r.say(id, "a1", "infra says 42")
+		if c, _ := r.Get(id); !slices.Equal(c.Had, []string{"web", "infra"}) {
+			t.Errorf("had %q", c.Had)
+		}
+		if before {
+			r.change(id, func(x *Chat) { x.Had = nil })
+			r.send(id, "all is still everybody's")
+			r.step(1)
+			if turn := r.say(id, "a1", "yes"); turn.Prev == "" {
+				t.Error("a session was dropped with nobody to ask")
+			}
+			if c, _ := r.Get(id); c.Had != nil {
+				t.Errorf("it is not known what it read, and yet %q", c.Had)
+			}
+		}
+		p.Repos, p.MoreRepos = []string{"web"}, more
+		r.conf.Profiles["help"] = p
+		r.Reads = reads
+		r.let("ada", "web")
+		r.send(id, "and now?")
+		r.step(1)
+		if turn := r.say(id, "a1", "x"); turn.Prev != "" {
+			t.Errorf("before %v: it goes on from the session that read infra", before)
+		}
+		r.send(id, "again")
+		r.step(1)
+		if turn := r.say(id, "a1", "y"); turn.Prev == "" {
+			t.Errorf("before %v: the new session is dropped too", before)
+		}
+	}
+}
