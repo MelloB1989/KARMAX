@@ -162,6 +162,8 @@ func (a agentChats) kind(c *Caller, m *agentchat.Manager, x agentchat.Chat) flee
 	v.Kind, v.Settings = fleetapi.KindAgent, a.settings(c, m, x)
 	if v.Status != fleetapi.ChatEnded {
 		v.Can = []string{fleetapi.CanSend, fleetapi.CanEnd}
+	} else {
+		v.Can = []string{fleetapi.CanRemove}
 	}
 	if y, err := m.LastMessage(v.ID); err == nil && y.Role != "" {
 		v.Last = lastWords(fleetapi.ChatMessage{Role: y.Role, Text: y.Text, Time: y.At})

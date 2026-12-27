@@ -512,6 +512,9 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		if r.URL.Query().Has("remove") { // it would end one that runs
+			return nil, badRequest{errors.New("only a chat with an agent is removed: this session is gone from the list once it ends")}
+		}
 		if err := d.End(r.Context(), s.Name); err != nil {
 			return nil, err
 		}
