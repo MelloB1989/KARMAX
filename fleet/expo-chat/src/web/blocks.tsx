@@ -4,6 +4,7 @@ import { Check } from './icons';
 import { copyText, useLook } from './look';
 import { Moon } from './moon';
 import { wordsOf } from './pace';
+import { Roll } from './roll';
 
 /** One block of an answer. `fresh`: its words fade in, each when it is first drawn. */
 export const BlockView = memo(function BlockView({ block, fresh }: { block: Block; fresh: boolean }) {
@@ -117,7 +118,7 @@ function Code({ text, lang, fresh }: { text: string; lang?: string; fresh: boole
     <div className="kc-code" data-more={more || undefined}>
       <header>
         <span className="kc-fact">{lang ?? ''}</span>
-        <button type="button" onClick={copy}>{copied ? words.copied : words.copy}</button>
+        <button type="button" onClick={copy}><Roll id={copied ? 'copied' : 'copy'}>{copied ? <><Check drawn /> {words.copied}</> : words.copy}</Roll></button>
       </header>
       <pre ref={pre} onScroll={look}>
         {fresh

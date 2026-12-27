@@ -1,7 +1,9 @@
-import { memo, useEffect, useId, useState } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import type { AgentChatProps, Answer, CardItem, MineItem, QuestionItem, WorkItem } from '../types';
 import { Check, Cross, More } from './icons';
 import { timeText, useLook } from './look';
+import { calm, fly, SPRING } from './motion';
+import { Roll } from './roll';
 
 export type Calls = Pick<AgentChatProps, 'onAnswer' | 'onAction' | 'onRetry' | 'onLink'>;
 
@@ -34,26 +36,29 @@ export function Mine({ item, calls }: { item: MineItem; calls: Calls }) {
 }
 
 /** What is being done now, beside the figure: one line that changes. */
-export function WorkNow({ item }: { item: WorkItem }) {
+export function Now({ item, label }: { item?: WorkItem; label?: string }) {
+  const step = item && (item.steps.findLast(({ state }) => state === 'running') ?? item.steps[item.steps.length - 1]);
+  const text = step?.label ?? label;
+  return (
+    <div className="kc-now">
+      <Roll id={item ? `${item.id} ${item.steps.length}` : (label ?? '')}>{text}</Roll>
+      {item ? <Since key={item.id} since={item.since} /> : null}
+    </div>
+  );
+}
+
+function Since({ since }: { since: number }) {
   const { words } = useLook();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const step = item.steps.findLast(({ state }) => state === 'running') ?? item.steps[item.steps.length - 1];
-  const seconds = (now - item.since) / 1000;
-  return (
-    <div className="kc-now">
-      <span key={item.steps.length}>
-        <span>{step?.label}</span>
-        {seconds >= 2 ? <span className="kc-fact" aria-hidden>{timeText(seconds, words)}</span> : null}
-      </span>
-    </div>
-  );
+  const seconds = (now - since) / 1000;
+  return seconds >= 2 ? <span className="kc-fact kc-since" aria-hidden>{timeText(seconds, words)}</span> : null;
 }
 
-export function Worked({ item }: { item: WorkItem }) {
+export function Worked({ item, fresh }: { item: WorkItem; fresh: boolean }) {
   const { words } = useLook();
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -62,7 +67,7 @@ export function Worked({ item }: { item: WorkItem }) {
     .replace('{time}', timeText(Math.max(1, item.seconds ?? 0), words))
     .replace('{n}', String(n));
   return (
-    <div>
+    <div className={fresh ? 'kc-folds' : undefined}>
       <button type="button" className="kc-worked kc-fact" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
         {line}
         <More />
@@ -89,19 +94,42 @@ export function Worked({ item }: { item: WorkItem }) {
 const said = (answer: Answer | undefined) =>
   [...(answer?.choices ?? []), answer?.text].filter(Boolean).join(', ');
 
-export const QuestionView = memo(function QuestionView({ item, calls }: { item: QuestionItem; calls: Calls }) {
+export const QuestionView = memo(function QuestionView({ item, calls, fresh }: { item: QuestionItem; calls: Calls; fresh: boolean }) {
   const { words } = useLook();
   const { questions, answered, state } = item;
   const [picked, setPicked] = useState<Answer[]>(() => questions.map(() => ({ choices: [] })));
+  const root = useRef<HTMLDivElement>(null);
+  /** The card and the words that were chosen in it, where they stood. */
+  const left = useRef<{ card: DOMRect; words: DOMRect[] }>(undefined);
+  // The card folds into one line, and the chosen words go there.
+  useLayoutEffect(() => {
+    const was = left.current;
+    const box = root.current;
+    if (!answered || !was || !box || calm()) return;
+    left.current = undefined;
+    const ghost = box.querySelector<HTMLElement>('.kc-ghost');
+    if (ghost) {
+      ghost.style.height = `${was.card.height}px`;
+      ghost.animate(
+        [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: `scaleY(${box.offsetHeight / was.card.height})` }],
+        { duration: 380, easing: SPRING, fill: 'backwards' },
+      );
+    }
+    box.querySelectorAll('[data-said]').forEach((words_, at) => {
+      const from = was.words[at];
+      if (from) fly(words_, new DOMRect(from.left, from.top, 0, 0), 420);
+    });
+  }, [answered]);
   if (answered || state === 'closed')
     return (
-      <div className="kc-in" style={{ display: 'grid', gap: '.5rem' }}>
+      <div ref={root} className={left.current ? 'kc-answered' : 'kc-answered kc-in'}>
+        <div className="kc-ghost" />
         {questions.map((question, at) => (
           <div key={at} className="kc-chosen">
-            {answered ? <Check size={14} /> : null}
+            {answered ? <Check size={14} drawn /> : null}
             <div style={{ minWidth: 0 }}>
               <div className="kc-fact">{question.text}</div>
-              <div className={answered ? 'kc-medium' : 'kc-fact'}>{answered ? said(answered[at]) : words.closed}</div>
+              <div className={answered ? 'kc-medium' : 'kc-fact'} data-said={answered ? '' : undefined}>{answered ? said(answered[at]) : words.closed}</div>
             </div>
           </div>
         ))}
@@ -110,7 +138,7 @@ export const QuestionView = memo(function QuestionView({ item, calls }: { item: 
   const change = (at: number, next: Answer) => setPicked(picked.map((old, i) => (i === at ? next : old)));
   const ready = picked.every(({ choices, text }) => choices.length > 0 || text?.trim());
   return (
-    <div className="kc-card kc-in">
+    <div ref={root} className="kc-card kc-rises" data-fresh={fresh || undefined}>
       {questions.map((question, at) => {
         const { choices, text } = picked[at] ?? { choices: [] };
         const multi = question.multi ?? false;
@@ -119,11 +147,18 @@ export const QuestionView = memo(function QuestionView({ item, calls }: { item: 
             {question.header ? <div className="kc-fact" style={{ paddingBottom: '.25rem' }}>{question.header}</div> : null}
             <h4 style={{ paddingBottom: '.75rem' }}>{question.text}</h4>
             <div className="kc-options">
-              {question.options.map(({ label, about }) => {
+              {question.options.map(({ label, about }, nth) => {
                 const on = choices.includes(label);
                 const next = multi ? (on ? choices.filter((c) => c !== label) : [...choices, label]) : [label];
                 return (
                   <button key={label} type="button" className="kc-option" role={multi ? 'checkbox' : 'radio'} aria-checked={on}
+                    style={{ '--nth': nth } as CSSProperties}
+                    onPointerDown={(event) => {
+                      // It fills from where it is touched.
+                      const { left: x, top: y } = event.currentTarget.getBoundingClientRect();
+                      event.currentTarget.style.setProperty('--x', `${event.clientX - x}px`);
+                      event.currentTarget.style.setProperty('--y', `${event.clientY - y}px`);
+                    }}
                     onClick={() => change(at, { choices: next, ...(multi && text ? { text } : {}) })}>
                     <span className="kc-mark" data-multi={multi || undefined}><Check /></span>
                     <span className="kc-medium">{label}</span>
@@ -142,12 +177,21 @@ export const QuestionView = memo(function QuestionView({ item, calls }: { item: 
       {ready ? (
         <div className="kc-actions kc-in">
           <button type="button" className="kc-action" data-main data-busy={state === 'busy' || undefined} disabled={state === 'busy'}
-            onClick={() =>
+            onClick={() => {
+              const box = root.current;
+              if (box)
+                left.current = {
+                  card: box.getBoundingClientRect(),
+                  words: [...box.querySelectorAll('.kc-options')].flatMap((group) => {
+                    const chosen = group.querySelector('[aria-checked=true]>.kc-medium') ?? group.querySelector('.kc-own');
+                    return chosen ? [chosen.getBoundingClientRect()] : [];
+                  }),
+                };
               calls.onAnswer?.({
                 question: item.id,
                 answers: picked.map(({ choices, text }) => ({ choices, ...(text?.trim() ? { text: text.trim() } : {}) })),
-              })
-            }>
+              });
+            }}>
             {words.answer}
           </button>
         </div>
@@ -156,10 +200,12 @@ export const QuestionView = memo(function QuestionView({ item, calls }: { item: 
   );
 });
 
-export const CardView = memo(function CardView({ item, calls }: { item: CardItem; calls: Calls }) {
+export const CardView = memo(function CardView({ item, calls, fresh }: { item: CardItem; calls: Calls; fresh: boolean }) {
   const { state, note } = item;
+  // Whoever sees it done from the start sees no more than that it is.
+  const [open] = useState(state !== 'done');
   return (
-    <div className="kc-card">
+    <div className="kc-card" data-fresh={fresh || undefined}>
       <div>
         <h4>{item.title}</h4>
         {item.detail ? <div className="kc-fact" style={{ paddingTop: '.125rem' }}>{item.detail}</div> : null}
@@ -174,7 +220,7 @@ export const CardView = memo(function CardView({ item, calls }: { item: CardItem
             return (
               <div key={at} className={part.as === 'before' ? 'kc-before' : 'kc-after'}>
                 {part.label ? <div className="kc-fact" style={{ color: 'inherit', opacity: 0.8 }}>{part.label}</div> : null}
-                <Tag style={{ textDecoration: 'inherit' }}>{part.text}</Tag>
+                <Tag>{part.text}</Tag>
               </div>
             );
           }
@@ -194,8 +240,8 @@ export const CardView = memo(function CardView({ item, calls }: { item: CardItem
         }
       })}
       {note ? (
-        <div className={state === 'done' ? 'kc-chosen kc-in' : 'kc-notice kc-in'} role="status">
-          {state === 'done' ? <Check size={14} /> : state === 'failed' ? <span className="kc-dot" data-tone="broken" /> : null}
+        <div className={state !== 'done' ? 'kc-notice kc-in' : open ? 'kc-sent kc-sends' : 'kc-sent'} role="status">
+          {state === 'done' ? <i><b><Check size={14} drawn={open} /></b></i> : state === 'failed' ? <span className="kc-dot" data-tone="broken" /> : null}
           <span>{note}</span>
         </div>
       ) : null}
