@@ -3,7 +3,7 @@ import type { FleetFile } from '../chat/types';
 /** What the server says it takes, in `GET /v1/about`. */
 export type FilesOffer = { max_bytes: number; max_per_message: number; types?: string[] };
 
-/** What a picker or the clipboard gave. `asIs`: chosen as a file, so a photo stays as it is. */
+/** What a picker or the clipboard gave. `asIs`: chosen as a file, so a photo stays as it is, but for the place. */
 export type Picked = { uri: string; name: string; type?: string; size?: number; asIs?: boolean };
 
 export type FileTrouble =
@@ -42,7 +42,8 @@ export type DraftFile = {
 export type FileDevice = {
   /**
    * A copy of the app's own, so that it is there when the picker's is gone. Unless `asIs`,
-   * a photo is made smaller and turned into a JPEG on the way.
+   * a photo is made smaller and turned into a JPEG on the way. The place where a picture
+   * was taken is never in the copy.
    */
   keep(picked: Picked, id: string): Promise<{ own: string; name: string; type: string; size: number }>;
   uri(own: string): string;

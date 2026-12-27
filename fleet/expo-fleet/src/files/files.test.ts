@@ -6,6 +6,7 @@ import { ChatLine } from '../chat/line';
 import { startChat } from '../chat/start';
 import type { Ask, ChatState } from '../chat/types';
 import { aboutFleet } from './about';
+import { arrivedAt } from './arrived';
 import { FleetFiles } from './fleet-files';
 import { FileShelf, filesOf } from './pictures';
 import { FileTray } from './tray';
@@ -220,13 +221,13 @@ test('ended while a message was on its way: it has arrived, or it is in the fiel
     first.add([text('one')]);
     await until('ready', () => states(first) === 'ready');
     const files = first.take('m1', 'Look at this', [first.current()[0]?.id as string]);
-    assert.equal(first.settle([]), undefined, 'in the same run it is still on its way');
+    assert.equal(await first.settle([]), undefined, 'in the same run it is still on its way');
     const second = make('');
     assert.equal(second.current().length, 0);
-    assert.equal(second.settle(arrived ? [files?.[0]?.id as string] : ['another']), arrived ? undefined : 'Look at this');
+    assert.equal(await second.settle(arrived ? [files?.[0]?.id as string] : ['another']), arrived ? undefined : 'Look at this');
     assert.equal(second.current().length, arrived ? 0 : 1);
     assert.equal(own.size, arrived ? 0 : 1);
-    assert.equal(second.settle([]), undefined, 'once');
+    assert.equal(await second.settle([]), undefined, 'once');
   }
 });
 
@@ -263,14 +264,21 @@ test('one that did not go is at the field again, and one taken away stops', asyn
   const id = tray.current()[0]?.id as string;
   assert.equal(tray.take('m', 't', [id, 'nobody']), undefined);
   tray.take('m', 't', [id]);
+  assert.equal(await tray.again('m'), undefined, 'it is on its way');
+  assert.equal(tray.onItsWay('m'), true);
+  tray.sent('m', 'failed');
   // It failed, and the server threw the file away: a second try has it again.
   const [old] = (await tray.again('m')) ?? [];
   assert.ok(old);
+  assert.equal(await tray.again('m'), undefined, 'a second press');
+  tray.sent('m', 'failed');
   served.all.delete(old.id);
   const [new_] = (await tray.again('m')) ?? [];
   assert.ok(new_ && new_.id !== old.id);
+  tray.sent('m', 'failed');
   offline = true;
   assert.equal(await tray.again('m'), undefined);
+  assert.equal(tray.onItsWay('m'), false);
   offline = false;
   served.all.delete(new_.id);
   tray.sent('m', 'back');
@@ -286,7 +294,7 @@ test('one that did not go is at the field again, and one taken away stops', asyn
 test('signed out: nothing stays, and what was on its way does not come back', async () => {
   const { own, kept, device } = phone();
   const store = { get: (key: string) => kept.get(key), set: (key: string, value: string) => void kept.set(key, value), remove: (key: string) => void kept.delete(key), keys: () => [...kept.keys()] };
-  const files = new FleetFiles({ ask, store, newId: () => 'x', device: { ...device, clear: () => own.clear() } });
+  const files = new FleetFiles({ whose: 'ram', ask, store, newId: () => 'x', device: { ...device, clear: () => own.clear() } });
   const tray = files.tray('a');
   assert.equal(files.tray('a'), tray);
   tray.serve('', await files.offer());
@@ -307,8 +315,62 @@ test('one that failed is at the field again when the chat is opened anew', async
   tray.sent('m', 'failed');
   // Sent again from its bubble it is on its way once more.
   assert.equal((await tray.again('m'))?.length, 1);
-  assert.equal(tray.settle([]), undefined);
+  assert.equal(await tray.settle([]), undefined);
   tray.sent('m', 'failed');
-  assert.equal(tray.settle([]), 'Look');
+  assert.equal(await tray.settle([]), 'Look');
   assert.equal(tray.current().length, 1);
+});
+
+test('the chat went on by many pages while the app was ended: the server is asked, and nothing is sent twice', async () => {
+  const session = [...fleet.sessions.values()].find(({ kind }) => kind === 'agent') as { id: string; messages: unknown[] };
+  for (const arrived of [true, false]) {
+    const { tray: make } = phone();
+    const first = make(session.id);
+    first.add([text('one')]);
+    await until('ready', () => states(first) === 'ready');
+    const files = first.take('m1', 'Look', [first.current()[0]?.id as string]);
+    if (arrived) session.messages.push({ id: 'far', role: 'user', text: 'Look', time: new Date().toISOString(), files });
+    for (let n = 0; n < 350; n++) session.messages.push({ id: `later-${arrived}-${n}`, role: 'assistant', text: 'x', time: new Date().toISOString() });
+    const second = make(session.id);
+    offline = true;
+    assert.equal(await second.settle([]), undefined, 'nobody answers: it is not known');
+    assert.equal(second.unsettled.length, 1);
+    assert.equal(second.current().length, 0);
+    offline = false;
+    const gone = new AbortController();
+    gone.abort();
+    assert.equal(await second.settle([], { signal: gone.signal }), undefined, 'the screen was left');
+    assert.equal(second.unsettled.length, 1);
+    assert.equal(await second.settle([]), arrived ? undefined : 'Look');
+    assert.equal(second.current().length, arrived ? 0 : 1);
+    assert.equal(second.unsettled.length, 0);
+  }
+});
+
+test('a server that knows whether a file was sent is believed, and one for no chat yet tells it by its chat', async () => {
+  const answer = (facts: object, status = 200): Ask => async () => Response.json(facts, { status });
+  const of = (at: string) => ({ chat: 'c', watch: false, files: [{ server: 'f', at }] });
+  assert.equal(await arrivedAt(answer({ chat: 'c', sent: true }), of('c')), true);
+  assert.equal(await arrivedAt(answer({ chat: 'c', sent: false }), of('c')), false);
+  assert.equal(await arrivedAt(answer({ chat: 'new' }), of('')), true);
+  assert.equal(await arrivedAt(answer({ chat: '' }), of('')), false);
+  assert.equal(await arrivedAt(answer({}, 404), of('c')), false);
+  assert.equal(await arrivedAt(answer({}, 503), of('c')), undefined);
+});
+
+test('somebody else for a while: the uploads end, and the draft waits for who it belongs to', async () => {
+  const { own, kept, device } = phone();
+  const store = { get: (key: string) => kept.get(key), set: (key: string, value: string) => void kept.set(key, value), remove: (key: string) => void kept.delete(key), keys: () => [...kept.keys()] };
+  let n = 0;
+  const of = (whose: string) => new FleetFiles({ whose, ask, store, newId: () => `${whose}-${n++}`, device });
+  const first = of('ram');
+  const tray = first.tray('a');
+  tray.serve('', offer);
+  tray.add([text('one')]);
+  await until('ready', () => states(tray) === 'ready');
+  first.close();
+  await new Promise((go) => setTimeout(go, 30));
+  assert.equal(of('sita').tray('a').current().length, 0);
+  assert.equal(of('ram').tray('a').current().length, 1);
+  assert.equal(own.size, 1);
 });

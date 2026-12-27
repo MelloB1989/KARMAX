@@ -24,7 +24,7 @@ enum FileWork {
 
   /// A photo as a JPEG whose longer side is `side` at most, upright, and without what the
   /// camera wrote into it, the place among it. False: it stays as it is, for it is small
-  /// and no photo, or it moves.
+  /// and no photo, or it moves; src/files/place.ts takes out what it says of itself.
   static func shrink(_ from: URL, to: URL, side: Int, quality: Double) throws -> Bool {
     let options = [kCGImageSourceShouldCache: false] as CFDictionary
     guard let source = CGImageSourceCreateWithURL(from as CFURL, options),
@@ -33,12 +33,9 @@ enum FileWork {
     else { throw Unreadable() }
     let width = facts[kCGImagePropertyPixelWidth] as? Int ?? 0
     let height = facts[kCGImagePropertyPixelHeight] as? Int ?? 0
-    let photo = kind.conforms(to: .jpeg) || kind.conforms(to: .heic) || kind.conforms(to: .heif)
-    if !photo {
-      if CGImageSourceGetCount(source) > 1 { return false }
-      let known = kind.conforms(to: .png) || kind.conforms(to: .gif) || kind.conforms(to: .webP)
-      if known, max(width, height) <= side { return false }
-    }
+    // Only these move, and only these may be drawings. Of all others, several images in one or not, it is the first.
+    let known = kind.conforms(to: .png) || kind.conforms(to: .gif) || kind.conforms(to: .webP)
+    if known, CGImageSourceGetCount(source) > 1 || max(width, height) <= side { return false }
     let wanted = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,

@@ -61,22 +61,26 @@ await removeChat(ask, session, chats); // from the list, and from the device
 `FleetFiles` has the files of one person at one fleet. It belongs to the app, not to a screen, so uploads go on:
 
 ```tsx
-const files = new FleetFiles({ ask, device: phoneFiles(whose), store: { get, set, remove, keys }, newId });
+const files = new FleetFiles({ whose, ask, device: phoneFiles(whose), store: { get, set, remove, keys }, newId });
 const tray = files.tray(nameOfTheField);
 const { files: drafts, pictures } = useFiles(tray, files.shelf);
 tray.serve(session, await files.offer()); // '' for a chat that is not there yet; no offer, no button
 tray.add(picked);                          // what a picker gave
 const sent = tray.take(id, text, ids);     // they leave the field, for `send(id, text, seen, sent)`
 tray.sent(id, 'arrived');                  // or 'back' to the field, or 'failed' and sent `again(id)`
-const text = tray.settle(idsInTheChat);    // once a chat is open: what was on its way when the app was ended
+const text = await tray.settle(idsInTheChat); // once a chat is open: what was on its way when the app was ended
+files.close();                             // somebody else is there now: their own `whose`, another FleetFiles
 files.clear();                             // signed out
 ```
 
 - A photo is made smaller (2,400 on its longer side, JPEG), and loses what the camera wrote into it, the place among it.
-  One chosen as a file (`asIs`) stays as it is. No file is ever in memory as a whole.
+  One chosen as a file (`asIs`) stays as it is, but for the place, which no picture takes along: JPEG, PNG, WebP, GIF,
+  TIFF and what is built like it, HEIC and AVIF, with every image in them. Other kinds of files, a film among them, go
+  as they are. No file is ever in memory as a whole.
 - The bytes go to the store with the signed address the fleet gives. A lost network, a store that is away and a link
   that ended are tried again by themselves, then the file says what is wrong. Nothing is uploaded twice: after a
-  restart the server is asked first whether it has the file.
+  restart the server is asked first whether it has the file, and whether a message that was on its way arrived. While
+  nobody answers, the message stays in `tray.unsettled`: call `settle` again later.
 - A file is tied to its chat, and for a watched agent to its task (`serve(slot, offer, task)`). For another one it is
   uploaded again.
 - `canCarryFiles()` is false in a build from before this, which an update over the air may reach.

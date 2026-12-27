@@ -61,8 +61,8 @@ public class KarmaxChatModule: Module {
       AsyncFunction("focus") { (view: KarmaxChatView) in
         MainActor.assumeIsolated { view.focusField() }
       }.runOnQueue(.main)
-      AsyncFunction("setDraft") { (view: KarmaxChatView, text: String) in
-        MainActor.assumeIsolated { view.setDraft(text) }
+      AsyncFunction("setDraft") { (view: KarmaxChatView, text: String, notSent: String) in
+        MainActor.assumeIsolated { view.setDraft(text, notSent: notSent) }
       }.runOnQueue(.main)
       AsyncFunction("openFile") { (view: KarmaxChatView, uri: String, name: String, file: String, type: String) in
         MainActor.assumeIsolated { view.openFile(uri: uri, name: name, file: file) }

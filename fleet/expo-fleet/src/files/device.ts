@@ -1,6 +1,7 @@
 import { requireOptionalNativeModule } from 'expo';
 import type { Directory, File } from 'expo-file-system';
 import type { FleetFile } from '../chat/types';
+import { forgetPlace } from './place';
 import type { FileDevice } from './types';
 
 type Native = {
@@ -66,6 +67,29 @@ export function phoneFiles(whose: string): FileDevice & { /** Of everybody: one 
     }
   };
 
+  /** Where a picture was taken stays here, whatever way it was chosen. Not one byte more moves. */
+  const withoutPlace = (file: File, all: boolean) => {
+    const open = file.open(at().disk.FileMode.ReadWrite);
+    try {
+      forgetPlace(
+        {
+          size: open.size ?? 0,
+          read(from, length) {
+            open.offset = from;
+            return open.readBytes(length);
+          },
+          write(from, bytes) {
+            open.offset = from;
+            open.writeBytes(bytes);
+          },
+        },
+        all,
+      );
+    } finally {
+      open.close();
+    }
+  };
+
   return {
     async keep({ uri, name, type, asIs }, id) {
       const { native, disk } = at();
@@ -81,6 +105,13 @@ export function phoneFiles(whose: string): FileDevice & { /** Of everybody: one 
       const to = draft(own);
       drop(to);
       await from.copy(to);
+      try {
+        withoutPlace(to, !asIs);
+      } catch (error) {
+        // Rather not at all than with the place in it.
+        drop(to);
+        throw error;
+      }
       done(from);
       return { own, name, type: type || to.type || 'application/octet-stream', size: to.size };
     },
@@ -122,7 +153,8 @@ export function phoneFiles(whose: string): FileDevice & { /** Of everybody: one 
       // Under another name until all of it is there.
       const part = new (at().disk.File)(folder, `${Date.now()}.part`);
       try {
-        await at().disk.File.downloadFileAsync(url, part);
+        // Not `downloadFileAsync`: on iOS that one uses the cache the whole app shares.
+        await at().disk.File.createDownloadTask(url, part, { sessionType: 'foreground' }).downloadAsync();
         drop(to);
         await part.move(to);
       } catch (error) {
@@ -138,6 +170,9 @@ export function phoneFiles(whose: string): FileDevice & { /** Of everybody: one 
         const all = new Directory(root, 'karmax-files');
         if (all.exists) all.delete();
       }
+      // What was pasted into the chat's field, before it was ours.
+      const pasted = new Directory(Paths.cache, 'karmax-chat');
+      if (pasted.exists) pasted.delete();
     },
   };
 }

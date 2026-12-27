@@ -132,6 +132,15 @@ final class MineRow: Row {
         return true
       }
     }
+    if parts.state == .failed {
+      // A double tap sends it again, wherever the finger is; the actions open and unfold it.
+      bubbleView.accessibilityTraits = .button
+      bubbleView.onActivate = { [weak self] in
+        guard let self else { return false }
+        self.host.send("onRetry", ["id": self.item.id])
+        return true
+      }
+    }
     guard cut != nil else { return }
     let turn: () -> Bool = { [weak self] in
       guard let self else { return false }
@@ -141,7 +150,6 @@ final class MineRow: Row {
     bubbleView.accessibilityCustomActions = [
       UIAccessibilityCustomAction(name: Reader.string(words[isOpen ? "showLess" : "showAll"])) { _ in turn() }
     ] + opens
-    // One that failed is sent again by a double tap; there the action alone unfolds it.
     guard parts.state != .failed else { return }
     if !isOpen { bubbleView.accessibilityHint = Reader.string(words["shortened"]) }
     bubbleView.onActivate = turn

@@ -356,7 +356,21 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   }
 
   func focusField() { if pane.enabled { pane.field.becomeFirstResponder() } }
-  func setDraft(_ text: String) { pane.restore(text) }
+
+  /// `notSent`: the message that did not go. Its bubble was drawn here, and the host never had it.
+  func setDraft(_ text: String, notSent: String) {
+    if let row = mine.first(where: { $0.item.id == notSent }) {
+      mine.removeAll { $0 === row }
+      flight?.end()
+      flight = nil
+      eager = false
+      show(list.rows.filter { $0 !== row }, added: [])
+      placeFigure()
+      showPresence()
+      wake()
+    }
+    pane.restore(text)
+  }
 
   // MARK: - Layout
 
@@ -882,9 +896,10 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   }
 
   func openFile(uri: String, name: String, file: String) {
-    guard let url = URL(string: uri), url.isFileURL, preview == nil else { return }
+    guard let url = URL(string: uri), url.isFileURL, preview?.isUp != true else { return }
     let from = list.rows.lazy.compactMap { ($0 as? MineRow)?.thumbnail(file) }.first ?? pane.thumbnail(file)
-    let made = Preview(url: url, title: name, from: from) { [weak self] in self?.preview = nil }
+    let made = Preview(url: url, title: name, from: from)
+    made.done = { [weak self, weak made] in if self?.preview === made { self?.preview = nil } }
     preview = made
     pane.field.resignFirstResponder()
     made.present(over: window?.rootViewController)
