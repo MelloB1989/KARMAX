@@ -86,6 +86,13 @@ export function useChat(options: ChatOptions) {
       show('failed');
       return outcome;
     }
+    if (outcome.session.warning) {
+      // The session is there and the message is not: it stands in it as one that failed.
+      show('failed');
+      said.current = said.current.filter((old) => old.id === id);
+      setStarted(outcome.session.id);
+      return { ok: false, why: 'server', text: outcome.session.warning };
+    }
     // It is in; the line finds it again in what the server has.
     said.current = said.current.filter((old) => old.id === id);
     setStarted(outcome.session.id);

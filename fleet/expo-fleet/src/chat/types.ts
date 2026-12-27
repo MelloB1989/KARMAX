@@ -72,6 +72,7 @@ export type FleetSession = {
   can?: ('send' | 'answer' | 'end' | 'remove')[];
   /** Of a start: there was one on this subject already, and this is it. */
   existing?: boolean;
+  /** Of a start: the session is there, but its first message did not reach it. */
   warning?: string;
 };
 

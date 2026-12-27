@@ -151,6 +151,9 @@ test('what cannot go says why, and does not hold the others', async () => {
   await until('all failed', () => states(tray) === 'too-large,type,unreadable');
   assert.deepEqual(asked, [], 'the server is not asked');
   tray.remove(tray.current()[0]?.id as string);
+  tray.add([text('')]);
+  await until('empty', () => states(tray).endsWith('empty'));
+  tray.remove(tray.current()[2]?.id as string);
   tray.add([text('good')]);
   await until('the good one', () => states(tray).endsWith('ready'));
 });

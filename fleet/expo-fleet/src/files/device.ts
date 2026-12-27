@@ -110,8 +110,11 @@ export function phoneFiles(whose: string): FileDevice & { /** Of everybody: one 
       if (!to.exists) draft(own).copySync(to);
     },
     shelved(file) {
-      const { file: there } = place(file);
-      return there.exists ? { uri: there.uri } : undefined;
+      // Alone in its folder: the server may call it a little differently than the phone did.
+      const { folder } = place(file);
+      if (!folder.exists) return undefined;
+      const there = folder.list().find(({ name }) => !name.endsWith('.part'));
+      return there && { uri: there.uri };
     },
     async fetch(url, file) {
       const { folder, file: to } = place(file);

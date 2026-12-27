@@ -238,7 +238,8 @@ export class FileTray {
       if (!this.files.includes(file)) return this.options.device.drop(own);
       Object.assign(file, { own, name, type, size });
       const { max_bytes = Infinity, types } = this.offer ?? {};
-      if (size > max_bytes) file.trouble = 'too-large';
+      if (size === 0) file.trouble = 'empty';
+      else if (size > max_bytes) file.trouble = 'too-large';
       else if (!takes(types, type, name)) file.trouble = 'type';
     } catch {
       file.trouble = 'unreadable';
@@ -417,7 +418,9 @@ export class FileTray {
 const named = ({ server, name, size, type }: Kept): FleetFile => ({ id: server as string, name, type, ...(size === undefined ? {} : { size }) });
 
 const troubleOf = (status: number): FileTrouble =>
-  status === 413 ? 'too-large'
+  status === 400 ? 'unreadable'
+  : status === 413 ? 'too-large'
+  : status === 429 ? 'too-many'
   : status === 415 ? 'type'
   : status === 503 ? 'store'
   : status === 401 || status === 403 ? 'denied'

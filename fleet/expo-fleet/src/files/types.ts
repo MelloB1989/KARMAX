@@ -13,7 +13,9 @@ export type FileTrouble =
   | 'store'
   | 'too-large'
   | 'type'
+  /** 429: too many that were uploaded and never sent. */
   | 'too-many'
+  | 'empty'
   /** 401, 403: not in this chat. */
   | 'denied'
   /** The device could not read it. */
