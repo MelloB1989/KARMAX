@@ -179,7 +179,7 @@ func whoScope() (scope string, noKarmax bool, err error) {
 		return "", false, errors.New("fleetd did not say which scope you have")
 	}
 	off := who.Karmax == "off"
-	if who.Memory == "shared" && who.Scope != "relay" {
+	if who.Memory == "shared" && who.Scope != "relay" && who.Scope != "full" { // these have more than that
 		return sharedMemory, off, nil
 	}
 	return who.Scope, off, nil

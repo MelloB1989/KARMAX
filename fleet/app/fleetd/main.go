@@ -428,6 +428,13 @@ func run(cfgPath string, once bool) error {
 		ops = server.WithAccess(ops, groups)
 		if cfg.Karmax.APIURL != "" {
 			people := &server.PeopleMemory{Groups: groups, Ask: karmax.RecallFor, Suggest: f.SuggestShared, Admin: isAdmin, Lead: f.LeadWork, Sandbox: f.Sandbox, Log: log.Printf}
+			people.InPlace = boundary != "" && !cfg.Memory.Reads()
+			if dk != nil {
+				people.Sessions = func(ctx context.Context) ([]fleetapi.DeskSession, error) {
+					l, err := dk.List(ctx, 0)
+					return l.Sessions, err
+				}
+			}
 			ops = server.WithPeopleMemory(ops, people)
 			f.BriefNotes = people.BriefNotes
 		}
