@@ -54,6 +54,7 @@ type Fleet interface {
 // Hosts are the extensions that run in this fleetd.
 type Hosts struct {
 	tell atomic.Pointer[func(from string, n ext.Notice) error] // see Tell
+	asks atomic.Pointer[Asks]                                  // see Ask
 	by   map[string]*host
 }
 
@@ -425,6 +426,31 @@ func (h *host) Notify(n ext.Notice) error {
 		return errors.New("this fleetd sends no notifications")
 	}
 	return (*f)(h.ext.Name, n)
+}
+
+// Asks takes the extensions' requests.
+type Asks interface {
+	ExtRequest(from string, r ext.Request) error
+	ExtSettle(from, key string, a ext.Answer) error
+}
+
+// Ask sets what takes the extensions' requests; until then they are refused.
+func (hs *Hosts) Ask(a Asks) { hs.asks.Store(&a) }
+
+func (h *host) Request(r ext.Request) error {
+	a := h.all.asks.Load()
+	if a == nil {
+		return errors.New("this fleetd takes no requests")
+	}
+	return (*a).ExtRequest(h.ext.Name, r)
+}
+
+func (h *host) Settle(key string, answer ext.Answer) error {
+	a := h.all.asks.Load()
+	if a == nil {
+		return errors.New("this fleetd takes no requests")
+	}
+	return (*a).ExtSettle(h.ext.Name, key, answer)
 }
 
 func (h *host) Reads(f func(ctx context.Context, p ext.Person, keys []string) ([]string, error)) {
