@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -33,6 +34,10 @@ type People struct {
 	cfg  PeopleConfig
 	log  *zap.Logger
 	kick chan struct{}
+
+	mu sync.Mutex
+	// unread is since when a chat could not be read, in this process.
+	unread map[string]time.Time
 }
 
 // ErrNoChat is a person with no one-to-one chat, and none that can be opened.
@@ -58,12 +63,15 @@ type PeopleRepo interface {
 	PeopleAskByKey(key string) (store.PeopleAsk, error)
 	LivePeopleAsks(closedSince time.Time) ([]store.PeopleAsk, error)
 	TryPeopleAsk(id string, tries int, next time.Time) (bool, error)
+	PeopleAskFound(id, space, user string) error
 	PeopleAskPosted(id, space, user, thread, message string) error
 	PeopleAskNotPosted(id, state, reason string) error
 	RequeuePeopleAsk(id string, now time.Time) error
 	ReadPeopleAsk(id string, at time.Time) error
-	AnswerPeopleAsk(id, choice, answer string, at, now time.Time) (bool, error)
-	NotePeopleAsk(id, note string, at time.Time) error
+	AnswerPeopleAsk(id, message, choice, answer string, at, now time.Time) (bool, error)
+	NotePeopleAsk(id, message, note string, at, now time.Time) error
+	PeopleMessageIsAsks(message string) (bool, error)
+	GivePeopleMessage(space, message string, now time.Time) (bool, error)
 	PeopleAskNoteTold(id string, seq int) error
 	RetryPeopleAnswer(id string, next time.Time) error
 	SettlePeopleAnswer(id, state, note string) error
@@ -100,6 +108,9 @@ type PersonMessage struct {
 	Choices []Choice `json:"choices"`
 	// Reply asks for an answer in the person's own words when there are no choices.
 	Reply bool `json:"reply"`
+	// Harmless says the answer can be taken back: then a bare choice word
+	// written right after the message gives it. Otherwise it needs the code.
+	Harmless bool `json:"harmless"`
 	// Key is the message's own: the same key is never sent twice.
 	Key           string `json:"key"`
 	Request       string `json:"request"`
@@ -151,7 +162,7 @@ func NewPeople(repo PeopleRepo, chat DirectChat, cfg PeopleConfig, log *zap.Logg
 	if log == nil {
 		log = zap.NewNop()
 	}
-	return &People{repo: repo, chat: chat, cfg: cfg, log: log, kick: make(chan struct{}, 1)}
+	return &People{repo: repo, chat: chat, cfg: cfg, log: log, kick: make(chan struct{}, 1), unread: map[string]time.Time{}}
 }
 
 // Send stores a message to a person and waits a moment for it to be posted.
@@ -243,7 +254,7 @@ func (p *People) create(in PersonMessage) (store.PeopleAsk, error) {
 	choices, _ := json.Marshal(in.Choices)
 	a := store.PeopleAsk{
 		ID: uuid.New().String(), Key: in.Key, Email: in.Email, Request: in.Request,
-		ChoicesJSON: string(choices), WantsReply: in.Reply, CallbackURL: in.CallbackURL, CallbackToken: in.CallbackToken,
+		ChoicesJSON: string(choices), WantsReply: in.Reply, Harmless: in.Harmless, CallbackURL: in.CallbackURL, CallbackToken: in.CallbackToken,
 		CreatedAt: now, ReadTo: now.Add(-clockSkew),
 	}
 	for attempt := 0; ; attempt++ {
@@ -373,6 +384,9 @@ func (p *People) post(ctx context.Context, a store.PeopleAsk, now time.Time) {
 	if err == nil && (space == "" || user == "") {
 		err = errors.New("the chat platform did not say who the person is")
 	}
+	if err == nil {
+		err = p.repo.PeopleAskFound(a.ID, space, user)
+	}
 	var thread, message string
 	if err == nil && a.Tries > 0 {
 		// An earlier try may have been posted with its outcome lost.
@@ -436,7 +450,7 @@ func (p *People) read(ctx context.Context) {
 	chats := map[string][]store.PeopleAsk{}
 	var order []string
 	for _, a := range p.live() {
-		if a.Message == "" || (!a.WantsReply && len(choicesOf(a)) == 0) {
+		if a.Message == "" || !answerable(a) {
 			continue
 		}
 		if _, ok := chats[a.Space]; !ok {
@@ -457,39 +471,176 @@ func (p *People) read(ctx context.Context) {
 		}
 		cctx, cancel := context.WithTimeout(ctx, p.cfg.CallTimeout)
 		ms, err := p.chat.Messages(cctx, space, after, readPage)
+		if err == nil {
+			err = p.take(cctx, asks, ms)
+		}
 		cancel()
+		p.noteRead(space, err)
 		if err != nil {
 			p.log.Warn("a person's chat could not be read; tried again", zap.Error(err))
-			continue
 		}
-		p.take(asks, ms)
 	}
 }
 
-// take gives each message to the ask it answers, and moves the reading on only
-// once that is written down.
-func (p *People) take(asks []store.PeopleAsk, ms []gchat.Message) {
-	for _, m := range ms {
-		if i, rest, ok := answered(asks, m); ok && m.Created.After(asks[i].ReadTo) {
-			if err := p.answer(asks[i], rest, m.Created); err != nil {
-				p.stored(asks[i], err)
-				return // read again from here
+func answerable(a store.PeopleAsk) bool { return a.WantsReply || len(choicesOf(a)) > 0 }
+
+func (p *People) noteRead(space string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil {
+		delete(p.unread, space)
+	} else if _, ok := p.unread[space]; !ok {
+		p.unread[space] = p.cfg.Now()
+	}
+}
+
+const (
+	// unreadLimit is how long a chat that cannot be read here holds its
+	// messages back from the agents, and sureTries how many tries to post one
+	// whose outcome is unknown do.
+	unreadLimit = 10 * time.Minute
+	sureTries   = 4
+)
+
+// Claim says whose a chat message is: an ask's, or the agents' who read the
+// account's chats (gchat.Claim). In a chat with an ask to answer it waits until
+// that ask has read as far as the message, so each has exactly one owner, also
+// over a restart. A chat that cannot be read here is let go after a while: then
+// the agents get what the person wrote rather than nobody.
+func (p *People) Claim(m gchat.Message) (gchat.Verdict, error) {
+	if asks, err := p.repo.PeopleMessageIsAsks(m.Name); err != nil {
+		return gchat.Wait, err
+	} else if asks {
+		return gchat.Skip, nil
+	}
+	now := p.cfg.Now()
+	live, err := p.repo.LivePeopleAsks(now.Add(-recentlyClosed))
+	if err != nil {
+		return gchat.Wait, err
+	}
+	p.mu.Lock()
+	since, failing := p.unread[m.Space]
+	p.mu.Unlock()
+	if !failing || now.Sub(since) < unreadLimit {
+		for _, a := range live {
+			if a.Space != m.Space || !answerable(a) || !m.Created.After(a.ReadTo) {
+				continue
 			}
-			asks[i].ReadTo = m.Created
-			if a, err := p.repo.PeopleAskByKey(asks[i].Key); err == nil {
-				asks[i] = a
+			if a.Message != "" || a.ClosedAt == nil && a.State == store.PeopleAskQueued && a.Tries <= sureTries {
+				return gchat.Wait, nil
+			}
+		}
+	}
+	given, err := p.repo.GivePeopleMessage(m.Space, m.Name, now)
+	switch {
+	case err != nil:
+		return gchat.Wait, err
+	case !given:
+		return gchat.Skip, nil
+	}
+	return gchat.Publish, nil
+}
+
+// take gives each message to the ask it answers, and moves the reading on only
+// once that is written down: after an error it is read again from there.
+func (p *People) take(ctx context.Context, asks []store.PeopleAsk, ms []gchat.Message) error {
+	for _, m := range ms {
+		i, rest, ok := answered(asks, m)
+		if ok && !m.Created.After(asks[i].ReadTo) {
+			continue
+		}
+		var err error
+		if ok {
+			err = p.answer(asks[i], rest, m)
+		} else if i, ok = bare(asks, m); ok {
+			ok, err = p.bareAnswer(ctx, asks[i], m)
+		}
+		if errors.Is(err, store.ErrPeopleMessageTaken) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if ok {
+			if asks[i], err = p.repo.PeopleAskByKey(asks[i].Key); err != nil {
+				return err
 			}
 		}
 	}
 	if len(ms) == 0 {
-		return
+		return nil
 	}
 	last := ms[len(ms)-1].Created
 	for _, a := range asks {
 		if last.After(a.ReadTo) {
-			p.stored(a, p.repo.ReadPeopleAsk(a.ID, last))
+			if err := p.repo.ReadPeopleAsk(a.ID, last); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
+}
+
+// bare finds the ask a message may mean that names none: it is nothing but one
+// of the choices, and only one ask in the chat is open to this person.
+func bare(asks []store.PeopleAsk, m gchat.Message) (int, bool) {
+	if m.Sender == "" || m.SenderType == "BOT" || m.QuotedMessage != "" {
+		return 0, false
+	}
+	found := -1
+	for i, a := range asks {
+		if a.PersonUser != m.Sender || a.ClosedAt != nil || a.AnswerState != "" {
+			continue
+		}
+		if found >= 0 {
+			return 0, false
+		}
+		found = i
+	}
+	if found < 0 || !m.Created.After(asks[found].ReadTo) {
+		return 0, false
+	}
+	_, ok := only(asks[found], m.Text)
+	return found, ok
+}
+
+// only reads a text that is one choice's word and nothing else. A question
+// asked in words has yes and no for its choices.
+func only(a store.PeopleAsk, text string) (string, bool) {
+	choices := choicesOf(a)
+	if len(choices) == 0 {
+		choices = []Choice{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}}
+	}
+	c, rest, ok := pick(choices, text)
+	return c.Label, ok && rest == "" && !strings.Contains(text, "?")
+}
+
+// bareAnswer takes a choice without a code when it is the next thing said
+// after the message: as the answer if that does no harm, else the person is
+// told, once, what to send. Said later it may mean anything, and is not ours.
+func (p *People) bareAnswer(ctx context.Context, a store.PeopleAsk, m gchat.Message) (bool, error) {
+	ms, err := p.chat.Messages(ctx, a.Space, a.CreatedAt.Add(-clockSkew), readPage)
+	if err != nil {
+		return false, err
+	}
+	asked, next := false, ""
+	for _, o := range ms {
+		if o.Name == a.Message {
+			asked = true
+		} else if own := o.Sender != a.PersonUser && strings.HasPrefix(o.Text, a.Code+": "); asked && !own && o.SenderType != "BOT" {
+			next = o.Name
+			break
+		}
+	}
+	if next != m.Name {
+		return false, nil
+	}
+	if a.Harmless {
+		return true, p.answer(a, strings.TrimSpace(m.Text), m)
+	}
+	label, _ := only(a, m.Text)
+	return true, p.repo.NotePeopleAsk(a.ID, m.Name, fmt.Sprintf("Not recorded yet. To answer %q with %s, please send: %s %s",
+		clip(strings.SplitN(a.Text, "\n", 2)[0], 120), label, label, a.Code), m.Created, p.cfg.Now())
 }
 
 // answered finds the ask a message answers: written by the very user the
@@ -499,16 +650,19 @@ func answered(asks []store.PeopleAsk, m gchat.Message) (int, string, bool) {
 	if m.Sender == "" || m.SenderType == "BOT" {
 		return 0, "", false
 	}
-	if words := strings.Fields(m.Text); len(words) > 0 {
-		for w := 0; w < len(words) && w < 2; w++ {
-			code := strings.Trim(words[w], trimPunct)
-			for i, a := range asks {
-				if a.PersonUser != m.Sender || !strings.EqualFold(code, a.Code) {
-					continue
-				}
-				before, after, _ := strings.Cut(m.Text, words[w])
-				return i, strings.TrimSpace(strings.TrimSpace(before) + " " + strings.TrimLeft(after, " \t\r\n:,-")), true
+	words := strings.Fields(m.Text)
+	for w, word := range words {
+		code := strings.Trim(word, trimPunct)
+		for i, a := range asks {
+			if a.PersonUser != m.Sender || !strings.EqualFold(code, a.Code) {
+				continue
 			}
+			before := strings.Join(words[:w], " ")
+			if _, choice := only(a, before); w > 1 && !choice {
+				continue // a code further on counts only right after a choice
+			}
+			_, after, _ := strings.Cut(m.Text, word)
+			return i, strings.TrimSpace(before + " " + strings.TrimLeft(after, " \t\r\n:,-")), true
 		}
 	}
 	for i, a := range asks {
@@ -522,29 +676,32 @@ func answered(asks []store.PeopleAsk, m gchat.Message) (int, string, bool) {
 
 // answer writes down what a message means for its ask: the answer, or the line
 // that says why it is none.
-func (p *People) answer(a store.PeopleAsk, rest string, at time.Time) error {
+func (p *People) answer(a store.PeopleAsk, rest string, m gchat.Message) error {
+	note := func(line string) error {
+		return p.repo.NotePeopleAsk(a.ID, m.Name, line, m.Created, p.cfg.Now())
+	}
 	switch {
 	case a.ClosedAt != nil:
-		return p.repo.NotePeopleAsk(a.ID, "Already done. "+a.CloseText, at)
+		return note("Already done. " + a.CloseText)
 	case a.AnswerState != "":
-		return p.repo.NotePeopleAsk(a.ID, "Your first answer counts: "+said(a), at)
+		return note("Your first answer counts: " + said(a))
 	}
 	choice, text := "", rest
 	if choices := choicesOf(a); len(choices) > 0 {
 		c, reason, ok := pick(choices, rest)
 		switch {
 		case !ok:
-			return p.repo.NotePeopleAsk(a.ID, "Not recorded. "+howToAnswer(a.Code, choices), at)
+			return note("Not recorded. " + howToAnswer(a.Code, choices))
 		case c.NeedsReason && reason == "":
-			return p.repo.NotePeopleAsk(a.ID, fmt.Sprintf("Not recorded: %q needs a reason. Reply \"%s %s <reason>\".", c.Label, a.Code, c.Label), at)
+			return note(fmt.Sprintf("Not recorded: %q needs a reason. Reply \"%s %s <reason>\".", c.Label, a.Code, c.Label))
 		}
 		choice, text = c.ID, reason
 	} else if rest == "" {
-		return p.repo.NotePeopleAsk(a.ID, "Not recorded: the answer is empty.", at)
+		return note("Not recorded: the answer is empty.")
 	}
-	won, err := p.repo.AnswerPeopleAsk(a.ID, choice, text, at, p.cfg.Now())
+	won, err := p.repo.AnswerPeopleAsk(a.ID, m.Name, choice, text, m.Created, p.cfg.Now())
 	if err == nil && !won { // closed since it was read
-		return p.repo.NotePeopleAsk(a.ID, "Already done.", at)
+		return note("Already done.")
 	}
 	return err
 }

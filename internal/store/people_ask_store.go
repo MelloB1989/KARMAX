@@ -18,7 +18,9 @@ type PeopleAsk struct {
 	ID, Code, Key, Email, Request string
 	Text, ChoicesJSON             string
 	WantsReply                    bool
-	CallbackURL, CallbackToken    string
+	// Harmless: an answer can be taken back, so a bare word may give it.
+	Harmless                   bool
+	CallbackURL, CallbackToken string
 	// State is where the message itself stands.
 	State, Error string
 	Tries        int
@@ -56,6 +58,8 @@ var (
 	ErrPeopleAskCode = errors.New("people ask code already in use")
 	// ErrPeopleAskKey is a key that already has its message.
 	ErrPeopleAskKey = errors.New("people ask key already in use")
+	// ErrPeopleMessageTaken is a chat message that already has its owner.
+	ErrPeopleMessageTaken = errors.New("the chat message was taken already")
 )
 
 var peopleAskDDL = []string{
@@ -68,6 +72,7 @@ var peopleAskDDL = []string{
 		body           TEXT NOT NULL DEFAULT '',
 		choices_json   TEXT NOT NULL DEFAULT '[]',
 		wants_reply    INTEGER NOT NULL DEFAULT 0,
+		harmless       INTEGER NOT NULL DEFAULT 0,
 		callback_url   TEXT NOT NULL DEFAULT '',
 		callback_token TEXT NOT NULL DEFAULT '',
 		state          TEXT NOT NULL DEFAULT 'queued',
@@ -93,6 +98,14 @@ var peopleAskDDL = []string{
 	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_people_asks_key ON people_asks(ask_key)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_people_asks_code ON people_asks(code)`,
+	`CREATE INDEX IF NOT EXISTS idx_people_asks_space ON people_asks(chat_space)`,
+	// Whose a message a person wrote is, once and for good: an ask's, or the
+	// agents' who read the account's chats.
+	`CREATE TABLE IF NOT EXISTS people_ask_messages (
+		message  TEXT PRIMARY KEY,
+		owner    TEXT NOT NULL,
+		taken_at DATETIME NOT NULL
+	)`,
 }
 
 var peopleAskReady sync.Map // *Store -> struct{}
@@ -116,21 +129,21 @@ func (s *Store) EnsurePeopleAsks() error {
 	return nil
 }
 
-const peopleAskColumns = `id, code, ask_key, email, request, body, choices_json, wants_reply, callback_url, callback_token,
+const peopleAskColumns = `id, code, ask_key, email, request, body, choices_json, wants_reply, harmless, callback_url, callback_token,
 	state, last_error, tries, next_at, chat_space, person_user, thread, message, read_to,
 	answer_state, choice, answer, answer_tries, answer_next_at, note, note_seq, created_at, closed_at, close_text, close_told`
 
 func scanPeopleAsk(row rowScanner) (PeopleAsk, error) {
 	var a PeopleAsk
-	var reply, told int
+	var reply, harmless, told int
 	var closed sql.NullTime
-	if err := row.Scan(&a.ID, &a.Code, &a.Key, &a.Email, &a.Request, &a.Text, &a.ChoicesJSON, &reply, &a.CallbackURL, &a.CallbackToken,
+	if err := row.Scan(&a.ID, &a.Code, &a.Key, &a.Email, &a.Request, &a.Text, &a.ChoicesJSON, &reply, &harmless, &a.CallbackURL, &a.CallbackToken,
 		&a.State, &a.Error, &a.Tries, &a.NextAt, &a.Space, &a.PersonUser, &a.Thread, &a.Message, &a.ReadTo,
 		&a.AnswerState, &a.Choice, &a.Answer, &a.AnswerTries, &a.AnswerNextAt, &a.Note, &a.NoteSeq, &a.CreatedAt, &closed,
 		&a.CloseText, &told); err != nil {
 		return PeopleAsk{}, err
 	}
-	a.WantsReply, a.CloseTold = reply != 0, told != 0
+	a.WantsReply, a.Harmless, a.CloseTold = reply != 0, harmless != 0, told != 0
 	if closed.Valid {
 		t := closed.Time
 		a.ClosedAt = &t
@@ -144,9 +157,11 @@ func (s *Store) CreatePeopleAsk(a PeopleAsk) error {
 	if err := s.EnsurePeopleAsks(); err != nil {
 		return err
 	}
-	reply := 0
-	if a.WantsReply {
-		reply = 1
+	flag := func(on bool) int {
+		if on {
+			return 1
+		}
+		return 0
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -170,10 +185,13 @@ func (s *Store) CreatePeopleAsk(a PeopleAsk) error {
 		return err
 	}
 	at := a.CreatedAt.UTC()
-	_, err := s.exec(`INSERT INTO people_asks (id, code, ask_key, email, request, body, choices_json, wants_reply,
+	if _, err := s.exec(`DELETE FROM people_ask_messages WHERE taken_at < ?`, at.Add(-peopleMessageKept)); err != nil {
+		return err
+	}
+	_, err := s.exec(`INSERT INTO people_asks (id, code, ask_key, email, request, body, choices_json, wants_reply, harmless,
 	callback_url, callback_token, state, next_at, read_to, answer_next_at, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.Code, a.Key, a.Email, a.Request, a.Text, a.ChoicesJSON, reply,
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Code, a.Key, a.Email, a.Request, a.Text, a.ChoicesJSON, flag(a.WantsReply), flag(a.Harmless),
 		a.CallbackURL, a.CallbackToken, PeopleAskQueued, at, a.ReadTo.UTC(), at, at)
 	if err != nil {
 		// Another process may have taken the key or the code in between.
@@ -238,6 +256,13 @@ func (s *Store) TryPeopleAsk(id string, tries int, next time.Time) (bool, error)
 WHERE id = ? AND tries = ? AND state = 'queued' AND closed_at IS NULL`, next.UTC(), id, tries)
 }
 
+// PeopleAskFound records where the message is about to go. It is written before
+// the message is, so that no answer can come from a chat not yet known here.
+func (s *Store) PeopleAskFound(id, space, user string) error {
+	_, err := s.peopleAskSet(`UPDATE people_asks SET chat_space = ?, person_user = ? WHERE id = ?`, space, user, id)
+	return err
+}
+
 // PeopleAskPosted records where the message went.
 func (s *Store) PeopleAskPosted(id, space, user, thread, message string) error {
 	_, err := s.peopleAskSet(`UPDATE people_asks SET state = 'sent', last_error = '', chat_space = ?, person_user = ?, thread = ?, message = ?
@@ -264,17 +289,86 @@ func (s *Store) ReadPeopleAsk(id string, at time.Time) error {
 	return err
 }
 
-// AnswerPeopleAsk records the person's answer, written at at, and moves the
-// reading on in the same write. The first answer wins; false is one too late.
-func (s *Store) AnswerPeopleAsk(id, choice, answer string, at, now time.Time) (bool, error) {
-	return s.peopleAskSet(`UPDATE people_asks SET answer_state = 'pending', choice = ?, answer = ?, answer_tries = 0, answer_next_at = ?, read_to = ?
+// How long a message's owner is remembered: longer than any reader looks back.
+const peopleMessageKept = 60 * 24 * time.Hour
+
+const (
+	peopleMessageAsk  = "ask"
+	peopleMessageChat = "chat"
+)
+
+// takePeopleMessage gives a chat message to an ask together with the one write
+// that says what it meant there. ErrPeopleMessageTaken when it has an owner;
+// false, and nothing written, when the ask can no longer take it.
+func (s *Store) takePeopleMessage(message string, at time.Time, query string, args ...any) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`INSERT OR IGNORE INTO people_ask_messages (message, owner, taken_at) VALUES (?, ?, ?)`, message, peopleMessageAsk, at.UTC())
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return false, err
+	} else if n == 0 {
+		return false, ErrPeopleMessageTaken
+	}
+	if res, err = tx.Exec(query, args...); err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// AnswerPeopleAsk records the person's answer, a message written at at, and
+// moves the reading on in the same write. The first answer wins; false is one
+// too late.
+func (s *Store) AnswerPeopleAsk(id, message, choice, answer string, at, now time.Time) (bool, error) {
+	return s.takePeopleMessage(message, now, `UPDATE people_asks SET answer_state = 'pending', choice = ?, answer = ?, answer_tries = 0, answer_next_at = ?, read_to = ?
 WHERE id = ? AND answer_state = '' AND closed_at IS NULL`, choice, answer, now.UTC(), at.UTC(), id)
 }
 
-// NotePeopleAsk owes the person a line about the message they wrote at at.
-func (s *Store) NotePeopleAsk(id, note string, at time.Time) error {
-	_, err := s.peopleAskSet(`UPDATE people_asks SET note = ?, note_seq = note_seq + 1, read_to = ? WHERE id = ?`, note, at.UTC(), id)
+// NotePeopleAsk owes the person a line about their message, written at at.
+func (s *Store) NotePeopleAsk(id, message, note string, at, now time.Time) error {
+	_, err := s.takePeopleMessage(message, now, `UPDATE people_asks SET note = ?, note_seq = note_seq + 1, read_to = ? WHERE id = ?`, note, at.UTC(), id)
 	return err
+}
+
+// PeopleMessageIsAsks reports whether an ask took a chat message.
+func (s *Store) PeopleMessageIsAsks(message string) (bool, error) {
+	if err := s.EnsurePeopleAsks(); err != nil {
+		return false, err
+	}
+	var owner string
+	err := s.queryRow(`SELECT owner FROM people_ask_messages WHERE message = ?`, message).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return owner == peopleMessageAsk, err
+}
+
+// GivePeopleMessage gives a chat message to the account's agents, for good:
+// no ask takes it after that. false when an ask has it. Outside a chat that
+// ever had an ask nothing is written.
+func (s *Store) GivePeopleMessage(space, message string, now time.Time) (bool, error) {
+	if err := s.EnsurePeopleAsks(); err != nil {
+		return false, err
+	}
+	var n int
+	if err := s.queryRow(`SELECT COUNT(*) FROM people_asks WHERE chat_space = ?`, space).Scan(&n); err != nil || n == 0 {
+		return err == nil, err
+	}
+	if _, err := s.peopleAskSet(`INSERT OR IGNORE INTO people_ask_messages (message, owner, taken_at) VALUES (?, ?, ?)`, message, peopleMessageChat, now.UTC()); err != nil {
+		return false, err
+	}
+	asks, err := s.PeopleMessageIsAsks(message)
+	return err == nil && !asks, err
 }
 
 // PeopleAskNoteTold clears a line once the person has it, unless a newer one

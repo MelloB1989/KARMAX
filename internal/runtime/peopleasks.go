@@ -26,6 +26,9 @@ func (rt *KarmaxRuntime) startPeopleAsks(ctx context.Context) {
 	}
 	people := opsask.NewPeople(rt.store, directChat{c: rt.google.client, account: account, sent: rt.google.sent},
 		opsask.PeopleConfig{CallbackHosts: rt.cfg.OpsAsk.AllowedCallbackHosts()}, rt.log.Named("people"))
+	if rt.google.chat != nil {
+		rt.google.chat.Claims(people.Claim) // before the loops start
+	}
 	go people.Run(ctx)
 	rt.api.SetPeople(people)
 }
@@ -57,5 +60,5 @@ func (d directChat) Post(ctx context.Context, space, thread, text, requestID str
 }
 
 func (d directChat) Messages(ctx context.Context, space string, after time.Time, max int) ([]gchat.Message, error) {
-	return d.c.Messages(ctx, d.account, space, after, max)
+	return d.c.DirectMessages(ctx, d.account, space, after, max)
 }

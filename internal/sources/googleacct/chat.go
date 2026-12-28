@@ -336,9 +336,16 @@ func (c *Client) ChatRecent(ctx context.Context, account, space string, max int)
 
 // Messages returns messages created after `after`, oldest first (gchat.API).
 func (c *Client) Messages(ctx context.Context, account, space string, after time.Time, max int) ([]gchat.Message, error) {
+	return c.messages(ctx, account, space, after, max, false)
+}
+
+func (c *Client) messages(ctx context.Context, account, space string, after time.Time, max int, onlyGws bool) ([]gchat.Message, error) {
 	var out []gchat.Message
 	err := c.with(ctx, account, "chat", func(l Login) error {
 		out = nil
+		if onlyGws && l.Path != Gws {
+			return errNeedsGws
+		}
 		if l.Path == Gws {
 			params := map[string]any{"parent": space, "pageSize": max}
 			if !after.IsZero() {

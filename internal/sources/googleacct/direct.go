@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/sources/gchat"
 )
 
 // ErrNoDirect is an address Google has no one-to-one chat for and will open none.
@@ -19,6 +21,19 @@ var errNeedsGws = errors.New("one-to-one messages to people need a gws login: go
 type Direct struct {
 	Space string // spaces/AAAA
 	User  string // users/123: who the address is, as Google says
+}
+
+type chatMember struct {
+	Member struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	} `json:"member"`
+}
+
+// DirectMessages is Messages over a login that says who wrote each one and
+// what it quotes; it fails rather than read them without.
+func (c *Client) DirectMessages(ctx context.Context, account, space string, after time.Time, max int) ([]gchat.Message, error) {
+	return c.messages(ctx, account, space, after, max, true)
 }
 
 // Direct finds the one-to-one chat with the person at an address, opening it
@@ -56,20 +71,44 @@ func (c *Client) Direct(ctx context.Context, account, email string) (Direct, err
 		if !strings.HasPrefix(sp.Name, "spaces/") || sp.SpaceType != "DIRECT_MESSAGE" {
 			return fmt.Errorf("Google named %q (%s) as the chat with %s, which is not one-to-one", sp.Name, sp.SpaceType, email)
 		}
-		var m struct {
-			Member struct {
-				Name string `json:"name"`
-				Type string `json:"type"`
-			} `json:"member"`
+		user := func(address string) (string, error) {
+			var m chatMember
+			if err := c.gws(ctx, l, "chat members get", &m, "chat", "spaces", "members", "get",
+				"--params", jsonArg(map[string]any{"name": sp.Name + "/members/" + address})); err != nil {
+				return "", err
+			}
+			if n := m.Member.Name; m.Member.Type == "HUMAN" && strings.HasPrefix(n, "users/") && !strings.Contains(n, "@") {
+				return n, nil
+			}
+			return "", fmt.Errorf("Google did not say which user %s is", address)
 		}
-		if err := c.gws(ctx, l, "chat members get", &m, "chat", "spaces", "members", "get",
-			"--params", jsonArg(map[string]any{"name": sp.Name + "/members/" + email})); err != nil {
+		person, err := user(email)
+		if err != nil {
 			return err
 		}
-		if !strings.HasPrefix(m.Member.Name, "users/") || strings.Contains(m.Member.Name, "@") || m.Member.Type != "HUMAN" {
-			return fmt.Errorf("Google did not say which user %s is", email)
+		self, err := user(strings.ToLower(strings.TrimSpace(account)))
+		if err != nil {
+			return err
 		}
-		out = Direct{Space: sp.Name, User: m.Member.Name}
+		var in struct {
+			Memberships   []chatMember `json:"memberships"`
+			NextPageToken string       `json:"nextPageToken"`
+		}
+		if err := c.gws(ctx, l, "chat members list", &in, "chat", "spaces", "members", "list",
+			"--params", jsonArg(map[string]any{"parent": sp.Name, "pageSize": 100})); err != nil {
+			return err
+		}
+		// Apps may sit in a one-to-one chat; the people in it are these two.
+		people := map[string]bool{}
+		for _, m := range in.Memberships {
+			if m.Member.Type != "BOT" {
+				people[m.Member.Name] = true
+			}
+		}
+		if person == self || len(people) != 2 || !people[person] || !people[self] || in.NextPageToken != "" {
+			return fmt.Errorf("%w: the chat Google names has other people in it than this address and the account", ErrNoDirect)
+		}
+		out = Direct{Space: sp.Name, User: person}
 		return nil
 	})
 	return out, err

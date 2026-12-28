@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -47,9 +48,23 @@ func livePeopleAsks(t *testing.T, s *Store) {
 
 	at := now.Add(1234567 * time.Microsecond)
 	for i, want := range []bool{true, false} { // the first answer wins
-		if won, err := s.AnswerPeopleAsk("p1", "yes", "", at, now); err != nil || won != want {
+		if won, err := s.AnswerPeopleAsk("p1", fmt.Sprintf("spaces/2/messages/a%d", i), "yes", "", at, now); err != nil || won != want {
 			t.Errorf("answer %d: %v %v", i, won, err)
 		}
+	}
+	// A message has one owner, whoever comes first; one that said nothing has none.
+	if _, err := s.AnswerPeopleAsk("p1", "spaces/2/messages/a0", "no", "", at, now); !errors.Is(err, ErrPeopleMessageTaken) {
+		t.Errorf("a message taken twice: %v", err)
+	}
+	for message, want := range map[string]bool{"spaces/2/messages/a0": false, "spaces/2/messages/a1": true} {
+		for i := 0; i < 2; i++ {
+			if given, err := s.GivePeopleMessage("spaces/2", message, now); err != nil || given != want {
+				t.Errorf("give %s: %v %v", message, given, err)
+			}
+		}
+	}
+	if err := s.NotePeopleAsk("p1", "spaces/2/messages/a1", "x", at, now); !errors.Is(err, ErrPeopleMessageTaken) {
+		t.Errorf("a message the agents have was taken: %v", err)
 	}
 	must("retry", s.RetryPeopleAnswer("p1", now))
 	must("settle", s.SettlePeopleAnswer("p1", PeopleAnswerTaken, "Recorded"))
