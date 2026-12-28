@@ -799,6 +799,14 @@ func (g *gitloomBackend) putHowto(ctx context.Context, e MemoryEntry, path strin
 // inTiers keeps the results in the tiers asked for. A queued how-to has no
 // path yet and is known by its tag.
 func (o SearchOpts) inTiers(rs []SearchResult) []SearchResult {
+	if len(o.Paths) > 0 {
+		rs = slices.DeleteFunc(slices.Clone(rs), func(r SearchResult) bool {
+			return !slices.ContainsFunc(o.Paths, func(p string) bool {
+				p = strings.Trim(p, "/")
+				return r.Entry.ID == p || strings.HasPrefix(r.Entry.ID, p+"/")
+			})
+		})
+	}
 	if len(o.Tiers) == 0 {
 		return rs
 	}

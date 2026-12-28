@@ -92,6 +92,9 @@ type Turn struct {
 	chats []Source // the chats it read, or documents of somebody in one, and for whom an open copy was (openTo)
 	of    []*Conversation
 	with  []*Turn // see JoinTurns; never changed, and none has any of its own
+
+	// What its reads counted (rulecount.go), one for all turns it is joined with.
+	count *turnCount
 }
 
 // JoinTurns is one turn that is all of these: what it is shown each of them was
@@ -334,7 +337,8 @@ func (s Source) after(seen Source, chats []Source) Source {
 			s.Unsure = s.Unsure || s.Boundary != boundary // to its own company it was opened by a person
 			continue
 		}
-		if c.Conversation != s.Conversation { // what is said in its own chat is its own
+		// What is said in its own chat, or another part of it, is its own.
+		if c.Conversation != s.Conversation && !sameWhole(c, s) {
 			s.Apart, s.Unsure = s.Apart || !c.several(), s.Unsure || c.several()
 		}
 	}

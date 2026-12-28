@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/selfcare"
@@ -139,9 +140,13 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		CheapModel:    cheap,
 		FallbackModel: strings.TrimSpace(hc.FallbackModel),
 		OnlyMCPConfig: rt.harnessMCPConfig(),
-		Plugins:       harnessPluginRefs(hc.Plugins),
-		Skills:        harnessSkillDirs(hc.Skills),
-		Settings:      hc.Settings,
+		MemoryServer:  rt.standsInFor(),
+		KeepApart: func() bool {
+			return rt.scopes() == memory.ScopesOn || rt.people.Mode() == identity.ModeOn
+		},
+		Plugins:  harnessPluginRefs(hc.Plugins),
+		Skills:   harnessSkillDirs(hc.Skills),
+		Settings: hc.Settings,
 		// Every session is told where heavy work goes, and held to limits.
 		Guard:  rt.sessionGuard(),
 		Limits: harness.Limits{CPUQuota: hc.Limits.CPUQuota, MemoryMax: hc.Limits.MemoryMax},
@@ -204,7 +209,7 @@ func backgroundTurnEvent(key, kind string, t harness.Turn) bus.Event {
 	if t.Err != nil {
 		payload["error"] = t.Err.Error()
 	}
-	return bus.NewEvent(bus.EventHarnessBackgroundTurn, strings.TrimPrefix(key, "agent:"), payload).By(bus.CauseRecord)
+	return bus.NewEvent(bus.EventHarnessBackgroundTurn, sessionOwnerID(key), payload).By(bus.CauseRecord)
 }
 
 // harnessPolicies turns the configured kinds into the supervisor's policies.
@@ -412,6 +417,7 @@ func (rt *KarmaxRuntime) startHarnessReaper(ctx context.Context) {
 			case now := <-t.C:
 				rt.harness.Reap(now)
 				rt.circles.reap()
+				rt.checkOperatorSet()
 				rt.harness.ReviveResident(ctx)
 			}
 		}
@@ -823,6 +829,10 @@ type harnessSenderFor struct {
 	circles *circleHost
 	// matter is the session of a matter's turn (workone.go); nil: key.
 	matter func(ctx context.Context, key string) string
+	// rights is the session of whoever the turn is for, and past what one that
+	// has had no turn is told of its chat (sessionrights.go); nil: key, nothing.
+	rights func(ctx context.Context, key string) string
+	past   func(ctx context.Context) func(text string) string
 }
 
 func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (agent.HarnessTurn, error) {
@@ -878,14 +888,19 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 	prompt := h.prompts[key]
 	if h.matter != nil {
 		key = h.matter(ctx, key) // a matter's own session has the agent's brief
-		if oneOff(key) {
-			defer h.sup.CloseIfIdle(key)
-		}
+	}
+	var past func(string) string
+	if h.rights != nil {
+		key, past = h.rights(ctx, key), h.past(ctx)
+	}
+	if oneOff(key) {
+		defer h.sup.CloseIfIdle(key)
 	}
 	lanes, _ := agent.LaneConfigFromEnv()
 	turn, err := h.sup.SendWith(ctx, key, kind, text, harness.Options{
 		MCPConfig:    browserMCPConfig(ctx, h.browser, kind),
 		SystemPrompt: prompt,
+		Past:         past,
 		OnLate:       lateReplyTo(agent.LateReplyFrom(ctx)),
 		// Without lanes nothing changes. And a request's late answer waits for
 		// this call's outcome (LateForRequest), unless the brain keeps it until
@@ -944,6 +959,12 @@ func (rt *KarmaxRuntime) circlesBeforeLanes() {
 	}
 }
 
+// harnessSender is the way an agent's turns reach this runtime's sessions.
+func (rt *KarmaxRuntime) harnessSender() harnessSenderFor {
+	return harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}, circles: rt.circles,
+		matter: rt.matterSession, rights: rt.sessionFor, past: rt.pastFor}
+}
+
 // wireHarnessBrains points each agent's thinking at a harness session.
 //
 // One session per agent, not per turn: the orchestrator's conversation is
@@ -954,7 +975,7 @@ func (rt *KarmaxRuntime) wireHarnessBrains() {
 	if rt.harness == nil {
 		return
 	}
-	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}, circles: rt.circles, matter: rt.matterSession}
+	sender := rt.harnessSender()
 	for _, a := range rt.agents.List() {
 		a.SetCircles(rt.circles != nil)
 		// No fallback means a declined turn has nowhere to go, and the agent

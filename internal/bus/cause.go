@@ -114,3 +114,14 @@ func Unwrap(payload map[string]any) map[string]any {
 	}
 	return out
 }
+
+// Posted reports an event that a webhook or a connector took in. Somebody else
+// wrote its payload, so what it says of a source or a sender proves nothing.
+func Posted(evt Event) bool {
+	for _, mark := range []string{"_webhook", "connector", "webhook_id"} {
+		if _, ok := evt.Payload[mark]; ok {
+			return true
+		}
+	}
+	return false
+}

@@ -45,6 +45,9 @@ func (rt *KarmaxRuntime) fromOperator(evt bus.Event) bool {
 type operatorChannel struct {
 	channel, kind string
 	chats         []string
+	// open is a webhook channel without a token: anybody could write there, so
+	// nothing in it is taken for the operator's (operatorNotices).
+	open bool
 }
 
 // operatorChatsByChannel says which chats are the operator's on which channel:
@@ -59,7 +62,7 @@ func operatorChatsByChannel(channels []config.ChannelConfig, whatsApp []string) 
 			chats = whatsApp
 		}
 		if len(chats) > 0 {
-			out = append(out, operatorChannel{channel: ch.ID, kind: kind, chats: chats})
+			out = append(out, operatorChannel{channel: ch.ID, kind: kind, chats: chats, open: kind == "webhook" && ch.Settings["inbound_token"] == ""})
 		}
 	}
 	return out

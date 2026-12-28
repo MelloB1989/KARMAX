@@ -319,6 +319,10 @@ func (p *People) Mode() Mode {
 	return p.mode
 }
 
+// OperatorSet says whether any message could be the operator's now: the last one
+// may have been taken out since NewPeople.
+func (p *People) OperatorSet() (bool, error) { return p.operatorSet() }
+
 // operatorSet says whether any message could be the operator's.
 func (p *People) operatorSet() (bool, error) {
 	for _, a := range p.dir.ownAccounts() {

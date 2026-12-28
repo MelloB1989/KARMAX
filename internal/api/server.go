@@ -16,9 +16,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"reflect"
 	"runtime/pprof"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
@@ -64,6 +66,8 @@ type Server struct {
 	sessionActor   func(run string) (work.Actor, bool)
 	sessionTurn    func(sessiontoken.Bearer) context.Context
 	sessionShown   func(sessiontoken.Bearer) *memory.Turn
+	sessionNotes   func(run string) *memory.Turn
+	toldFellBack   sync.Once
 	strictSessions bool
 	onPaired       func(store.Device)
 	agents         *agent.Registry
@@ -304,6 +308,8 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("DELETE /api/loops/registry/{name}", srv.auth(srv.handleLoopsRegistryUninstall))
 	mux.HandleFunc("GET /api/memory/tree", srv.appAuth(srv.handleMemoryTree))
 	mux.HandleFunc("GET /api/memory/entries", srv.appAuth(srv.handleMemoryEntries))
+	mux.HandleFunc("POST /api/memory/recall", srv.auth(srv.handleSessionRecall))
+	mux.HandleFunc("POST /api/memory/save", srv.auth(srv.handleSessionSave))
 	mux.HandleFunc("POST /api/memory/recall-for", srv.auth(srv.handleRecallFor))
 	mux.HandleFunc("POST /api/memory/keep-for", srv.auth(srv.handleKeepFor))
 	mux.HandleFunc("POST /api/memory/open", srv.auth(srv.handleOpenMemory))
@@ -404,6 +410,8 @@ var browserScopedRoutes = map[string]func(*http.Request) bool{
 	"GET /api/tools":          func(*http.Request) bool { return true },
 	"POST /api/tools/{name}":  func(*http.Request) bool { return true },
 	"GET /api/memory/entries": isMemorySearch,
+	"POST /api/memory/recall": func(*http.Request) bool { return true },
+	"POST /api/memory/save":   func(*http.Request) bool { return true }, // the operator's work alone: handleSessionSave
 }
 
 // sessionSearchLimit is how many memories one search from a session returns:
@@ -479,8 +487,11 @@ type sessionCtxKey struct{}
 // and its name in the record of live work, zero where the token names no run
 // that still goes on.
 type apiSession struct {
-	who memory.Asker
-	by  work.Actor
+	// same reports that the session is still on the turn of the request.
+	same func() bool
+	who  memory.Asker
+	from memory.Source
+	by   work.Actor
 }
 
 // SetSessionSource gives the server where the work of one of the supervisor's
@@ -508,8 +519,66 @@ func (s *Server) SetSessionTurn(fn func(sessiontoken.Bearer) context.Context) { 
 // of memory here, nil for none. Call it before the server starts.
 func (s *Server) SetSessionShown(fn func(sessiontoken.Bearer) *memory.Turn) { s.sessionShown = fn }
 
+// SetSessionNotes gives the server where one run of a session notes what its
+// turn was shown of memory, nil between turns: for the sessions SetSessionTurn
+// says nothing of. Call it before the server starts.
+func (s *Server) SetSessionNotes(fn func(run string) *memory.Turn) { s.sessionNotes = fn }
+
 // asSession keeps with a request who the session that makes it works for.
+//
+// Source, context and notes are asked for one after the other. When the turn
+// changes meanwhile they are of two turns, and the request is then nobody's.
 func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.Context {
+	before := s.turnOf(b)
+	as := s.asSessionNow(ctx, b)
+	is := sessionOf(as)
+	is.same = func() bool { return before.same(s.turnOf(b)) }
+	if !is.same() {
+		is.who, is.from = memory.Asker{Strict: s.strictSessions}, memory.Source{}
+		return context.WithValue(memory.InTurn(ctx, new(memory.Turn)), sessionCtxKey{}, is)
+	}
+	return context.WithValue(as, sessionCtxKey{}, is)
+}
+
+// sessionTurnMark tells one turn of a session from the next.
+type sessionTurnMark struct {
+	notes  *memory.Turn
+	agents *memory.Turn // of SetSessionTurn
+	from   memory.Source
+}
+
+func (a sessionTurnMark) same(b sessionTurnMark) bool {
+	return a.notes == b.notes && a.agents == b.agents && reflect.DeepEqual(a.from, b.from)
+}
+
+func (s *Server) turnOf(b sessiontoken.Bearer) (m sessionTurnMark) {
+	if s.sessionTurn != nil {
+		if turn := s.sessionTurn(b); turn != nil {
+			m.agents, m.from = memory.TurnFrom(turn), memory.SourceFrom(turn)
+		}
+	}
+	if b.Session == "" {
+		return m
+	}
+	if s.sessionNotes != nil {
+		m.notes = s.sessionNotes(b.Session)
+	}
+	if s.sessionSource != nil {
+		m.from = s.sessionSource(b.Session)
+	}
+	return m
+}
+
+// turnOver reports that the session a request is from is no longer on the turn
+// it was judged for, and so must not be handed what that turn may be told.
+func turnOver(ctx context.Context) bool {
+	is := sessionOf(ctx)
+	return is.same != nil && !is.same()
+}
+
+const turnOverText = "The turn this was asked in is over, so it is not answered. Ask again if you still need it."
+
+func (s *Server) asSessionNow(ctx context.Context, b sessiontoken.Bearer) context.Context {
 	var from memory.Source
 	switch {
 	case b.Source != nil:
@@ -517,7 +586,7 @@ func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.C
 	case b.Session != "" && s.sessionSource != nil:
 		from = s.sessionSource(b.Session)
 	}
-	is := apiSession{who: from.Asker()}
+	is := apiSession{who: from.Asker(), from: from}
 	is.who.Strict = s.strictSessions
 	if b.Session != "" && s.sessionActor != nil {
 		if by, ok := s.sessionActor(b.Session); ok {
@@ -550,6 +619,9 @@ func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.C
 				ctx = memory.InTurn(ctx, t)
 			}
 		}
+	}
+	if b.Session != "" && s.sessionNotes != nil && memory.TurnFrom(ctx) == nil {
+		ctx = memory.InTurn(ctx, s.sessionNotes(b.Session))
 	}
 	return ctx
 }
@@ -1582,6 +1654,10 @@ func (s *Server) handleMemoryEntries(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	if turnOver(r.Context()) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": turnOverText})
+		return
+	}
 	for _, r := range results {
 		recent = append(recent, r.Entry)
 	}
@@ -2030,6 +2106,10 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 	}
 	if res.IsError {
 		writeJSON(w, http.StatusOK, map[string]any{"tool": name, "ok": false, "error": res.Error})
+		return
+	}
+	if strings.HasPrefix(tools.CanonicalName(name), "memory") && turnOver(r.Context()) {
+		writeJSON(w, http.StatusOK, map[string]any{"tool": name, "ok": false, "error": "it ran, but the turn it was asked in is over, so its answer is not given"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tool": name, "ok": true, "output": res.Output})
