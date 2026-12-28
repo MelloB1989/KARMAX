@@ -312,9 +312,7 @@ func chatErr(r *http.Request, err error) error {
 func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope),
 	long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops) {
 	d, _ := deskOf(ops).(ChatDesk)
-	if m := deskMemoryOf(ops); m != nil && d != nil {
-		d = heard{d, m}
-	}
+	memory := deskMemoryOf(ops)
 	files := newChatFiles(ops)
 	ac := agentChats{ops: ops, last: &lastSaid{}, streams: &held{}, files: files}
 	handle := func(pattern string, h func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error)) {
@@ -528,7 +526,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return map[string]bool{"ok": true}, nil
 		})
 	})
-	chatAnswerRoute(handle, d, &writes)
+	chatAnswerRoute(handle, d, memory, &writes)
 	chatSettingsRoute(handle, d, &writes, ac.last.forget)
 	chatSubjectRoute(handle)
 	watchedRoutes(route, long, ops)
@@ -543,6 +541,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := d.End(r.Context(), s.Name); err != nil {
 			return nil, err
 		}
+		memory.ended(s.Name)
 		chatLog("chat: %q ended session %s", c.login, s.Name)
 		return map[string]bool{"ok": true}, nil
 	})
@@ -777,9 +776,9 @@ func (w wroteBy) of(id, text string, at time.Time) *who.Person {
 }
 
 func wroteIn(d any) wroteBy {
-	if x, ok := deskAs[interface {
+	if x, ok := d.(interface {
 		Wrote(id, text string, at time.Time) *who.Person
-	}](d); ok {
+	}); ok {
 		return x.Wrote
 	}
 	return nil

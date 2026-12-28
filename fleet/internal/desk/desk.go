@@ -122,6 +122,9 @@ type Manager struct {
 	Relay func(ctx context.Context, to, from, text string) error
 	// RelayAs is Relay for a session of another OS user, sent as that user: their sessions are theirs to reach.
 	RelayAs func(ctx context.Context, user, to, from, text string) error
+	// Told, when set, is called with each message that Tell sends to a session,
+	// right before it goes: the session's hook can ask about it at once.
+	Told func(session, text string)
 	// Sudo runs a session's work as its own user (record.User); "" is sudo.
 	Sudo string
 
@@ -709,9 +712,17 @@ func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
 		if m.RelayAs == nil {
 			return invalidf("this fleetd cannot message sessions of %s", r.User)
 		}
+		m.told(r.Name, text)
 		return m.RelayAs(ctx, r.User, p.peer, from, text)
 	}
+	m.told(r.Name, text)
 	return m.Relay(ctx, p.peer, from, text)
+}
+
+func (m *Manager) told(session, text string) {
+	if m.Told != nil {
+		m.Told(session, text)
+	}
 }
 
 // Terminal is where the terminal route reaches a session: its tmux session

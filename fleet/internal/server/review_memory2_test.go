@@ -72,15 +72,22 @@ func TestReview2AnOSUserSharedLater(t *testing.T) {
 }
 
 // tellDesk is a desk that takes the messages of agents and other sessions.
-type tellDesk struct{ *chatFake }
+// As desk.Manager it calls Told.
+type tellDesk struct {
+	*chatFake
+	told func(session, text string)
+}
 
-func (tellDesk) Tell(context.Context, string, string, string) error { return nil }
+func (d tellDesk) Tell(_ context.Context, name, _, text string) error {
+	d.told(name, text)
+	return nil
+}
 
 // A message told to a session, by an agent or another session, is somebody else's too. When its hook fails nobody
 // tells fleetd, and the session goes on with the memory of whoever wrote before.
 func TestReview2AMessageToldToTheSession(t *testing.T) {
 	c, m, asked := chatsWithMemory(t)
-	c.api = Handler(WithDeskMemory(WithDesk(&fake{}, tellDesk{c.f}), m), Tokens{Full: "full"}, nil)
+	c.api = Handler(WithDeskMemory(WithDesk(&fake{}, tellDesk{c.f, m.Told}), m), Tokens{Full: "full"}, nil)
 	c.h = Tailnet(c.api, c.who, c.d, c.cfg, WithGroups(c.g), WithHost(c.self))
 	m.Operator = func(s fleetapi.DeskSession) bool { return true }
 	if rec := c.do(opIP, "POST", chats+"/chat-op/messages", `{"text":"Good morning."}`); rec.Code != http.StatusOK {

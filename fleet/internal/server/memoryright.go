@@ -22,7 +22,7 @@ type memoryReach struct {
 	Along bool
 	// None: one of them has no right to memory there, so the session gets none.
 	None bool
-	// Shared: the session's OS user has sessions of somebody else too.
+	// Shared: somebody else can use the session's OS user too.
 	Shared bool
 }
 
@@ -137,6 +137,32 @@ func (g *Groups) actsAs(is memoryReach, s fleetapi.DeskSession, login string, ad
 		}
 	}
 	return is, shared
+}
+
+// writeAs cuts is by the groups whose people may write or answer in another
+// session of the OS user of s: its Claude Code runs commands for them, which
+// read the files of s. some says that there are such people.
+func (g *Groups) writeAs(is memoryReach, s fleetapi.DeskSession, all []fleetapi.DeskSession, login string, admin func(string) bool) (_ memoryReach, some bool) {
+	for name, gr := range g.now() {
+		if !slices.ContainsFunc(all, func(o fleetapi.DeskSession) bool {
+			if o.User != s.User || o.Name == s.Name {
+				return false
+			}
+			if slices.Contains(gr.Access, custom.ChatSend) && slices.Contains(o.Groups, name) && gr.Sessions == "all" && (gr.AsOperator || gr.User == o.User) {
+				return true
+			}
+			about := aboutSession(o)
+			return slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
+				return (r.API == allow.DeskSend || r.API == allow.DeskAnswer) && about(r)
+			})
+		}) {
+			continue
+		}
+		if others, least := g.others(Grant{name, gr}, login, admin, aboutSession(s)); others {
+			is, some = is.readBy(least), true
+		}
+	}
+	return is, some
 }
 
 // DeskReach is the reach of somebody in these groups in a session of the desk,

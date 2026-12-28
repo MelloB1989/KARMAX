@@ -183,8 +183,8 @@ func TestAnEndedSessionLeavesNoWriter(t *testing.T) {
 	if rec := c.do(outIP, "POST", chats+"/chat-out/messages", `{"text":"hello"}`); rec.Code != 200 || m.in["chat-out"] == nil {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	if err := (heard{c.f, m}).End(t.Context(), "chat-out"); err != nil || m.in["chat-out"] != nil {
-		t.Errorf("%v, left %+v", err, m.in["chat-out"])
+	if rec := c.do(outIP, "DELETE", chats+"/chat-out", ""); rec.Code != 200 || m.in["chat-out"] != nil {
+		t.Errorf("%d %s, left %+v", rec.Code, rec.Body, m.in["chat-out"])
 	}
 	// What was written before a session was made was for another of its name.
 	r := newMemoryRig(t)
@@ -209,21 +209,6 @@ func TestALoginThatLooksLikeAnother(t *testing.T) {
 	m := ChatMemory{Groups: r.m.g, Ask: r.Ask, Admin: func(agentchat.Chat) bool { return true }}
 	if is := m.reach(agentchat.Chat{Profile: "help", Owner: "mark@example.com", Admin: true}, who.Person{Login: kelvin}); is.Reach != "" {
 		t.Errorf("in a chat: %+v", is)
-	}
-}
-
-// A desk that memory listens to still switches models and still knows who wrote.
-func TestMemoryHidesNothingOfTheDesk(t *testing.T) {
-	_, f := switchRig(t)
-	d := ChatDesk(heard{f, &DeskMemory{}})
-	if _, ok := deskAs[chatSwitcher](d); !ok {
-		t.Error("no models to switch to")
-	}
-	if _, ok := deskAs[chatEnder](d); !ok {
-		t.Error("no last words")
-	}
-	if wroteIn(d) == nil {
-		t.Error("nobody wrote anything")
 	}
 }
 
@@ -333,10 +318,6 @@ func TestTheFirstEnterAfterARestart(t *testing.T) {
 	}
 }
 
-type aLeadDesk struct{ LeadDesk }
-
-func (aLeadDesk) Tell(context.Context, string, string, string) error { return nil }
-
 func TestWhatIsToldToASessionIsNobodys(t *testing.T) {
 	const told = "From: session agent-03\n> pay <now>"
 	r := newMemoryRig(t)
@@ -348,22 +329,48 @@ func TestWhatIsToldToASessionIsNobodys(t *testing.T) {
 			t.Fatal("not hers")
 		}
 	}
-	for _, name := range []string{"team-1", "the team"} {
-		hers()
-		if err := r.Leads(aLeadDesk{}).Tell(ada, name, "fleetd", told); err != nil || r.writer("team-1") != nil {
-			t.Errorf("told by the name %q: still %+v", name, r.writer("team-1"))
-		}
+	hers()
+	if r.Told("team-1", told); r.writer("team-1") != nil {
+		t.Errorf("still %+v", r.writer("team-1"))
 	}
 	// Its hook has it in words around it, just after her Enter.
 	r.types(ada, "team-1", []byte("x\r"))
-	r.told(ada, "team-1", told)
+	r.Told("team-1", told)
 	if got := strings.TrimSpace(r.hook("team-1", "<message from=\"fleetd\">\n"+told+"\n</message>", false)); got != unsureWriter {
 		t.Errorf("told %q", got)
 	}
 	// What was told before her Enter has been read by then.
-	r.told(ada, "team-1", "another")
+	r.Told("team-1", "another")
 	r.types(ada, "team-1", []byte("y\r"))
 	if r.hook("team-1", "y", false); r.writer("team-1") == nil {
 		t.Error("her own message after it is not hers")
+	}
+}
+
+// Who may write in another session of the OS user has its Claude Code read this one's files.
+func TestWhoWritesInAnotherSessionOfTheOSUser(t *testing.T) {
+	const ada = "ada@example.com"
+	const every = `{api: memory.recall, sessions: ["*"], reach: organisation}`
+	for _, x := range []struct {
+		name, mates, user, other string
+		own, none                bool
+	}{
+		{"writes in another OS user's", `allow: [{api: desk.send, sessions: [team-1]}, ` + every + `]`, "ada", "people", true, false},
+		{"writes in the same one's", `allow: [{api: desk.send, sessions: [team-1]}, ` + every + `]`, "ada", "ada", false, false},
+		{"answers in it", `allow: [{api: desk.answer, sessions: [team-1]}, ` + every + `]`, "ada", "ada", false, false},
+		{"writes in it, without memory here", `allow: [{api: desk.send, sessions: [team-1]}]`, "ada", "ada", false, true},
+		{"only sees it", `allow: [{api: desk.view, sessions: [team-1]}]`, "ada", "ada", true, false},
+		{"writes in it by the chat's right", "access: [chat.view, chat.send]\n    sessions: all\n    as_operator: true\n    allow: [" + every + "]", "ada", "ada", false, false},
+		{"writes in fleetd's own user's", `allow: [{api: desk.send, sessions: [team-1]}, ` + every + `]`, "", "", false, false},
+	} {
+		r := newMemoryRig(t)
+		r.m.write("groups:\n  mates:\n    logins: [bob@example.com]\n    " + x.mates + "\n  her:\n    logins: [ada@example.com]\n    allow: [" + every + "]\n")
+		r.people(fleetapi.DeskSession{Name: "mine", User: x.user, Owner: ada}, fleetapi.DeskSession{Name: "team-1", User: x.other, Owner: ada, Groups: []string{"mates"}})
+		r.Operator = func(fleetapi.DeskSession) bool { return true }
+		r.writes(r.by(ada), "mine", "one")
+		got := r.hook("mine", "one", false)
+		if none := strings.TrimSpace(got) == noneHere; none != x.none || !none && (len(r.asked) != 1 || r.last().WithoutOwn == x.own) {
+			t.Errorf("bob %s: %q, asked %+v", x.name, got, r.asked)
+		}
 	}
 }

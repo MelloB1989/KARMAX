@@ -113,48 +113,6 @@ func lettersOf(text string) string {
 	}, text)
 }
 
-// heard is the desk whose messages memory knows the writers of.
-type heard struct {
-	ChatDesk
-	m *DeskMemory
-}
-
-func (h heard) Say(ctx context.Context, name, text string, may func() error) error {
-	h.m.writes(ctx, name, text)
-	return h.ChatDesk.Say(ctx, name, text, may)
-}
-
-func (h heard) Answer(ctx context.Context, name, id string, in []fleetapi.ChatAnswerPart, may func() error) error {
-	return h.ChatDesk.Answer(ctx, name, id, in, func() error { // when it is really theirs
-		if may != nil {
-			if err := may(); err != nil {
-				return err
-			}
-		}
-		h.m.answers(ctx, name)
-		return nil
-	})
-}
-
-func (h heard) End(ctx context.Context, name string) error {
-	err := h.ChatDesk.End(ctx, name)
-	if err == nil {
-		h.m.mu.Lock()
-		delete(h.m.in, name)
-		h.m.mu.Unlock()
-	}
-	return err
-}
-
-// deskAs is what else the desk can do, which a desk that memory listens to can too.
-func deskAs[T any](d any) (T, bool) {
-	if h, ok := d.(heard); ok {
-		d = h.ChatDesk
-	}
-	t, ok := d.(T)
-	return t, ok
-}
-
 // WithDeskMemory is ops with memory for the desk's sessions.
 func WithDeskMemory(ops Ops, m *DeskMemory) Ops { return withDeskMemory{layer{ops}, m} }
 
@@ -211,6 +169,9 @@ func (d *DeskMemory) is(now fleetapi.DeskSession) {
 // writes notes that the caller of ctx is about to have text typed into a
 // session. It stays when that fails: the text may have got there all the same.
 func (d *DeskMemory) writes(ctx context.Context, session, text string) {
+	if d == nil {
+		return
+	}
 	w := writerOf(ctx)
 	if w == nil {
 		w = nobody()
@@ -233,48 +194,30 @@ func (d *DeskMemory) waits(session, text string, w *deskWriter) {
 	}
 }
 
-// told notes that a message of an agent, another session or fleetd goes to a
-// session: it is nobody's. A session is named as desk.Manager.Tell takes it.
-func (d *DeskMemory) told(ctx context.Context, name, text string) {
-	names := []string{name}
-	if d.Sessions != nil {
-		all, _ := d.Sessions(ctx)
-		for _, s := range all {
-			if s.Label != "" && s.Owner == "" && s.Name != name && strings.EqualFold(s.Label, name) {
-				names = append(names, s.Name)
-			}
-		}
+// Told notes that a message of an agent, another session or fleetd goes to a
+// session: it is nobody's. It is desk.Manager's Told.
+func (d *DeskMemory) Told(session, text string) {
+	w := nobody()
+	w.told = lettersOf(text)
+	d.waits(session, text, w)
+}
+
+// ended forgets a session's writers. d may be nil, as in writes and answers.
+func (d *DeskMemory) ended(session string) {
+	if d == nil {
+		return
 	}
-	for _, n := range names {
-		w := nobody()
-		w.told = lettersOf(text)
-		d.waits(n, text, w)
-	}
-}
-
-// LeadDesk is the desk that fleetd tells its leads through.
-type LeadDesk interface {
-	Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.DeskSession, error)
-	List(ctx context.Context, lines int) (fleetapi.DeskList, error)
-	Tell(ctx context.Context, name, from, text string) error
-}
-
-// Leads is desk, with what is told through it noted.
-func (d *DeskMemory) Leads(desk LeadDesk) LeadDesk { return notedDesk{desk, d} }
-
-type notedDesk struct {
-	LeadDesk
-	m *DeskMemory
-}
-
-func (t notedDesk) Tell(ctx context.Context, name, from, text string) error {
-	t.m.told(ctx, name, text)
-	return t.LeadDesk.Tell(ctx, name, from, text)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.in, session)
 }
 
 // answers notes that the caller of ctx answered a question of the session: from
 // there on it works for them.
 func (d *DeskMemory) answers(ctx context.Context, session string) {
+	if d == nil {
+		return
+	}
 	w := writerOf(ctx)
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -366,11 +309,11 @@ var (
 	errNoRight  = errors.New("somebody who may read this session has no right to memory")
 	errNotKnown = errors.New("it cannot be told now who else can read this session")
 	errNoReach  = errors.New("this person's groups give no memory in this session")
-	errShared   = errors.New("this session's OS user has sessions of other people too, who could reach your own memory. Say it in a chat of your own")
+	errShared   = errors.New("other people can use this session's OS user too, and could reach your own memory. Say it in a chat of your own")
 )
 
-// sharedBy cuts is by whoever else has or may start sessions as the OS user of
-// s: their programs can read what s reads. The desk's own sessions are the
+// sharedBy cuts is by whoever else has, may start or may write in sessions of
+// the OS user of s: the programs there can read what s reads. The desk's own sessions are the
 // operators'. Of one who had a session there once, all that is known is that
 // they are somebody else.
 func (d *DeskMemory) sharedBy(ctx context.Context, is memoryReach, s fleetapi.DeskSession, login string) (memoryReach, error) {
@@ -410,7 +353,8 @@ func (d *DeskMemory) sharedBy(ctx context.Context, is memoryReach, s fleetapi.De
 		owner = login
 	}
 	is, more := d.Groups.actsAs(is, s, owner, d.Admin)
-	is.Shared = is.Shared || more
+	is, write := d.Groups.writeAs(is, s, all, owner, d.Admin)
+	is.Shared = is.Shared || more || write
 	return is, nil
 }
 

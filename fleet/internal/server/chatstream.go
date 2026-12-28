@@ -475,7 +475,7 @@ func deskRead(ctx context.Context, d ChatDesk, user, claude string, from int64, 
 		if len(b) > have {
 			return b, false, nil
 		}
-		if g, ok := deskAs[chatGrower](d); ok {
+		if g, ok := d.(chatGrower); ok {
 			if err := g.TranscriptGrown(ctx, user, claude, from+int64(len(b))); err != nil {
 				return nil, false, err
 			}

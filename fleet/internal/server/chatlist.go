@@ -77,7 +77,7 @@ func (l *lastSaid) forget(claude string) {
 // read has the last words of ss be known, and is which of them ask a question, as far as both can be read in time.
 func (l *lastSaid) read(ctx context.Context, d ChatDesk, ss []fleetapi.DeskSession) (question []bool) {
 	question = make([]bool, len(ss))
-	e, ok := deskAs[chatEnder](d)
+	e, ok := d.(chatEnder)
 	ctx, cancel := context.WithTimeout(ctx, lastFor)
 	defer cancel()
 	free := make(chan struct{}, lastReaders)

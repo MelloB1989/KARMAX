@@ -48,7 +48,8 @@ func TestReview3TheLeadsDeskCanDoWhatItCould(t *testing.T) {
 		InstallSkill(ctx context.Context, user, name string, body []byte) error
 	}
 	dk := desk.New("none", t.TempDir())
-	noted := newMemoryRig(t).Leads(dk)
+	dk.Told = newMemoryRig(t).Told
+	noted := any(dk) // nothing stands before it any more
 	if _, ok := any(dk).(closer); !ok {
 		t.Fatal("desk.Manager is no leadCloser")
 	}

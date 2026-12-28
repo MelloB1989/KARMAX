@@ -437,7 +437,7 @@ func run(cfgPath string, once bool) error {
 					return l.Sessions[i], true
 				}}
 			ops = server.WithDeskMemory(ops, memory)
-			f.SetLeadDesk(memory.Leads(dk))
+			dk.Told = memory.Told
 		}
 		sender := &notes.Service{DB: db, Content: cfg.Notifications.Content, Clean: f.Clean, Log: log.Printf}
 		if cfg.Notifications.Expo {

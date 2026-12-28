@@ -601,7 +601,8 @@ wrote that message, by the right `memory.recall` ([FLEET-ACCESS.md](FLEET-ACCESS
   out, and that a chat of their own is the place to ask. On the rest the reader with the fewest rights decides: `all` is cut to `organisation` where
   one has only that, and where one has no right to memory the session gets none, and says so once and at each search.
 - **Others are** the session's owner when somebody else writes, the people whose groups may read it, and those who can read the files of its OS
-  user: whoever has a session there, or may start one by `user:` or `as_operator`. Somebody who once had one there counts too, but only for what
+  user: whoever has a session there, may start one by `user:` or `as_operator`, or may write or answer in another session of that OS user
+  (`desk.send`, `desk.answer`, `chat.send`), whose Claude Code runs commands for them. Somebody who once had one there counts too, but only for what
   is the writer's alone; `desk.json` remembers them. Where an OS user is shared like that, `memory keep` is refused. While it cannot be told who
   shares it, the session gets no memory.
 - **An admin of the fleet reads every session**, with what its writer was told of their own in it. They count as others only where a group names them too, and then have `all`. The notes say so
@@ -613,8 +614,24 @@ wrote that message, by the right `memory.recall` ([FLEET-ACCESS.md](FLEET-ACCESS
 - **The app** shows only "Looked into memory".
 - **An older KARMAX** gives no memories, and the log says why.
 
-A session that runs as fleetd's own user can read that user's files, its tokens too. One whose owner is not an admin of the fleet therefore gets no
-memory, and is told so. Give each person an OS user of their own: only then do they have their own memory in a session of the desk.
+Which set-up gives a person their **own** notes in a session of the desk:
+
+| The session | Their own notes |
+|---|---|
+| Theirs, under an OS user of their own, and no group lets anybody else read it, or write in any session of that OS user | Yes |
+| The same, and a group lets others see, write or answer in it | No |
+| The same, and others may write or answer in **another** session of that OS user | No |
+| Theirs, under an OS user that a group's `user:` gives to others too, or to a whole domain or device | No |
+| Theirs, under an OS user where somebody else has a session, or once had one | No |
+| Somebody else's | No |
+| Under fleetd's own user, its owner no admin of the fleet | No memory at all: it can read that user's files, fleetd's tokens too |
+| Under fleetd's own user, an admin's or the desk's own, and only that one person may write in the sessions of that user or start them | Yes |
+| Under fleetd's own user, and a group lets anybody else, another admin too, write or answer in any session of that user | No |
+| Any, and one of those others has no `memory.recall` for this session | No memory at all, for nobody |
+| A chat with an agent, theirs, and no group lets others read the chats of its profile | Yes |
+
+So give each person an OS user of their own. A lead runs under one user with every other lead: who may write to one of them counts in all. Where
+a group may write in one session of an OS user, give it `memory.recall` for all sessions of that user, or the others there lose memory altogether.
 
 Each session has a key of its own, in its environment (`FLEET_DESK_MEMORY`). It ends with the session. A session that ran before gets one when it
 is started again.

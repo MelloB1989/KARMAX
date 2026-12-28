@@ -183,7 +183,7 @@ func (c chatRights) folders(d ChatDesk) (any, error) {
 	out := fleetapi.ChatFolders{Folders: []fleetapi.ChatFolder{}}
 	for _, p := range c.places() {
 		f := fleetapi.ChatFolder{Name: p.name, Models: p.rule.Models}
-		if w, ok := deskAs[chatSwitcher](d); ok {
+		if w, ok := d.(chatSwitcher); ok {
 			f.May = mayOf([]allow.Rule{p.rule.Rule}, w.Models())
 		}
 		out.Folders = append(out.Folders, f)
