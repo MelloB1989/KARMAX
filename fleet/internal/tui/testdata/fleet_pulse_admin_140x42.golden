@@ -14,7 +14,7 @@
 │ ┃  zᶻᶻ S2 standby   idle 25m            5h █░░░░░░░  12%                                                                                 │
 │                                                                      ┃ agent-10 · kali sandbox      5h 0% 7d 31% · cpu 39% · 1.0G / 1.5G │
 │ ┃ agent-04 · pc2              5h 51% 7d 59% · cpu 49% · 1.3G / 2.5G  ┃  zᶻᶻ S1 standby   idle 37m            5h ░░░░░░░░   0%            │
-│ ┃   ?  S1 waiting   access-3c4d         5h ████░░░░  51%                                                                                 │
+│ ┃   ?  S1 asks      access-3c4d         5h ████░░░░  51%                                                                                 │
 │ ┃  zᶻᶻ S2 standby   idle 27m            5h ████░░░░  51%             ┃ agent-11 · kali sandbox      5h 0% 7d 54% · cpu 56% · 1.0G / 1.5G │
 │                                                                      ┃  zᶻᶻ S1 standby   idle 38m            5h ░░░░░░░░   0%            │
 │ ┃ agent-05 · pc2              5h 43% 7d 61% · cpu 83% · 1.5G / 2.5G                                                                      │

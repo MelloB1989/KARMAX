@@ -11,7 +11,7 @@
 │ ┃  ❆⠁  S1 cooling   cools till 21:29             opus    ctx  52%            │
 │ ┃  zᶻᶻ S2 standby   idle 25m                     opus    ctx  65%            │
 │ ┃ agent-04 · pc2                       5h 51% 7d 59% · cpu 49% · 1.3G / 2.5G │
-│ ┃   ?  S1 waiting   access-3c4d                  opus    ctx   8%            │
+│ ┃   ?  S1 asks      access-3c4d                  opus    ctx   8%            │
 │ ┃  zᶻᶻ S2 standby   idle 27m                     opus    ctx  21%            │
 │ ┃ agent-05 · pc2                       5h 43% 7d 61% · cpu 83% · 1.5G / 2.5G │
 │ ┃  zᶻᶻ S1 standby   idle 28m                     opus    ctx  34%            │
