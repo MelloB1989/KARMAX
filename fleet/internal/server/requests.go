@@ -164,6 +164,9 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 		if c.Label = notify.Line(q.clean(c.Label)); len(c.Label) > 100 {
 			return bad("choice %s: a label of %d bytes: at most 100", c.ID, len(c.Label))
 		}
+		if c.Danger && in.Kind == fleetapi.RequestQuestion {
+			return bad("choice %s cannot be undone (danger): ask for it with the kind approval, not as a question", c.ID)
+		}
 		c.Label = cmp.Or(c.Label, c.ID)
 		r.Choices = append(r.Choices, ledger.RequestChoice(c))
 	}

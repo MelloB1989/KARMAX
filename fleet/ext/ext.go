@@ -157,6 +157,7 @@ type Request struct {
 type Choice struct {
 	ID, Label   string
 	NeedsReason bool
+	Danger      bool // it cannot be undone (delete, deploy, send, pay, merge): refused in a question, ask for an approval
 }
 
 // About is what a request is about: a type, its name and e.g. a head commit.

@@ -16,13 +16,15 @@ import (
 )
 
 const requestUsage = `usage: fleetctl request <role|person> --kind question|approval|uat|review|blocked|update|deploy|live "<text>"
-         [--body TEXT] [--choice id=label]... [--reason id]... [--topic T] [--about [type:]ref@version] [--link URL] [--key K]
+         [--body TEXT] [--choice id=label]... [--reason id]... [--danger id]... [--topic T] [--about [type:]ref@version] [--link URL] [--key K]
          [--authority fleet|karmax|github] [--deadline 48h] [--urgent] [--project P] [--json]
        fleetctl request ls [--all] [--project P] [--json]
        fleetctl request answer <id> [--choice ID] ["<text>"]
        fleetctl request withdraw <id>
 A role is one of the project's contacts (fleetctl project show); operator is the fleet's admins. --reason names a choice
-that needs words with it. The answer comes to whoever asked, as a message.`
+that needs words with it. The answer comes to whoever asked, as a message.
+What cannot be undone (delete, deploy, send, pay, merge) is asked with --kind approval, never as a question: a plain "yes"
+in a chat answers a question. --danger names a choice that cannot be undone; fleetd refuses it in a question.`
 
 func contactsFile(name string) ([]fleetapi.Contact, error) {
 	b, err := os.ReadFile(name)
@@ -92,7 +94,7 @@ func firstOf(l ...string) string {
 func requestOf(args []string, now time.Time) (in fleetapi.RequestAdd, asJSON bool, err error) {
 	var about string
 	var deadline time.Duration
-	reasons := map[string]bool{}
+	reasons, dangers := map[string]bool{}, map[string]bool{}
 	_, pos, err := flags("request", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&in.Kind, "kind", "", "")
 		fs.StringVar(&in.Body, "body", "", "")
@@ -111,6 +113,7 @@ func requestOf(args []string, now time.Time) (in fleetapi.RequestAdd, asJSON boo
 			return nil
 		})
 		fs.Func("reason", "", func(s string) error { reasons[s] = true; return nil })
+		fs.Func("danger", "", func(s string) error { dangers[s] = true; return nil })
 	})
 	if err != nil {
 		return in, false, err
@@ -123,11 +126,16 @@ func requestOf(args []string, now time.Time) (in fleetapi.RequestAdd, asJSON boo
 		in.Title, in.Body = t, strings.TrimSpace(rest)
 	}
 	for i := range in.Choices {
-		in.Choices[i].NeedsReason = reasons[in.Choices[i].ID]
-		delete(reasons, in.Choices[i].ID)
+		id := in.Choices[i].ID
+		in.Choices[i].NeedsReason, in.Choices[i].Danger = reasons[id], dangers[id]
+		delete(reasons, id)
+		delete(dangers, id)
 	}
 	for id := range reasons {
 		return in, false, fmt.Errorf("--reason %s: no --choice has this id", id)
+	}
+	for id := range dangers {
+		return in, false, fmt.Errorf("--danger %s: no --choice has this id", id)
 	}
 	if about != "" {
 		a := fleetapi.RequestAbout{Ref: about}

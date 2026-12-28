@@ -10,15 +10,15 @@ import (
 
 func TestRequestFlags(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	in, _, err := requestOf([]string{"owner", "--kind", "approval", "--choice", "yes=Do it", "--choice", "no=Leave it", "--reason", "no",
+	in, _, err := requestOf([]string{"owner", "--kind", "approval", "--choice", "yes=Do it", "--choice", "no=Leave it", "--reason", "no", "--danger", "yes",
 		"--about", "pr:shop#7@abc123", "--deadline", "2h", "Delete the old table?\nIt is empty."}, now)
 	want := fleetapi.RequestAdd{To: "owner", Kind: "approval", Title: "Delete the old table?", Body: "It is empty.", Deadline: now.Add(2 * time.Hour),
-		Choices: []fleetapi.RequestChoice{{ID: "yes", Label: "Do it"}, {ID: "no", Label: "Leave it", NeedsReason: true}},
+		Choices: []fleetapi.RequestChoice{{ID: "yes", Label: "Do it", Danger: true}, {ID: "no", Label: "Leave it", NeedsReason: true}},
 		About:   &fleetapi.RequestAbout{Type: "pr", Ref: "shop#7", Version: "abc123"}}
 	if err != nil || !reflect.DeepEqual(in, want) {
 		t.Errorf("%+v %v\nwant %+v", in, err, want)
 	}
-	for _, bad := range [][]string{{"owner", "no kind"}, {"owner", "--kind", "question"}, {"owner", "--kind", "question", "--reason", "x", "text"}} {
+	for _, bad := range [][]string{{"owner", "no kind"}, {"owner", "--kind", "question"}, {"owner", "--kind", "question", "--reason", "x", "text"}, {"owner", "--kind", "question", "--danger", "x", "text"}} {
 		if _, _, err := requestOf(bad, now); err == nil {
 			t.Errorf("%v is taken", bad)
 		}

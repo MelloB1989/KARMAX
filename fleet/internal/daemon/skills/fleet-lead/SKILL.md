@@ -288,6 +288,11 @@ one when nobody answers, and brings you the answer as a message. Go on with
 other work meanwhile, and do not ask twice: `fleetctl request ls` shows what is
 open.
 
+What cannot be undone (delete, deploy, send, pay, merge) you ask with
+`--kind approval`, never as a question: a plain "yes" in a chat answers a
+question. Mark such a choice with `--danger <id>`; fleetd refuses it in a
+question.
+
     fleetctl request owner --kind question "Blue or green for the header?"
     fleetctl request approver --kind approval --about specs/top.md@<sha> --link <url> "Approve the spec of m2?"
     fleetctl request owner --kind update "m1 is merged"      # told once a day

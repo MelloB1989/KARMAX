@@ -53,6 +53,7 @@ type RequestChoice struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
 	NeedsReason bool   `json:"needs_reason,omitempty"`
+	Danger      bool   `json:"danger,omitempty"` // it cannot be undone: refused in a question
 }
 
 // RequestAbout is what a request is about; Version is e.g. a head commit.

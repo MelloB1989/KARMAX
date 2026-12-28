@@ -31,6 +31,7 @@ type PersonChoice struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
 	NeedsReason bool   `json:"needs_reason,omitempty"`
+	Danger      bool   `json:"danger,omitempty"`
 }
 
 // ErrNoChat is a message that this person's chat never takes; any other error may pass.

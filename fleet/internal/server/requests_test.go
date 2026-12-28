@@ -848,3 +848,27 @@ func TestAPlainWordAnswersAQuestionOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestAQuestionOffersNothingThatCannotBeUndone(t *testing.T) {
+	m := newRequestRig(t)
+	body := func(kind string) string {
+		return fmt.Sprintf(`{"to":"owner","kind":%q,"title":"Delete it?","choices":[{"id":"yes","danger":true},{"id":"no"}]}`, kind)
+	}
+	if rec := m.api("POST", fleetapi.PathRequests, "lead-token-shop", body("question")); rec.Code != 400 || !strings.Contains(rec.Body.String(), "approval") {
+		t.Errorf("a question: %d %s", rec.Code, rec.Body)
+	}
+	if l, err := m.db.Requests("", "shop", "", 0, 10); err != nil || len(l) != 0 {
+		t.Errorf("it was filed: %+v %v", l, err)
+	}
+	if r := m.ask(body("approval")); len(r.Choices) != 2 || !r.Choices[0].Danger || r.Choices[1].Danger {
+		t.Errorf("an approval: %+v", r.Choices)
+	}
+	m.step()
+	if len(m.chat.sent) != 1 || m.chat.sent[0].Harmless || !m.chat.sent[0].Choices[0].Danger {
+		t.Errorf("sent %+v", m.chat.sent)
+	}
+	x := ext.Request{Notice: ext.Notice{To: []string{"bob@example.org"}, Title: "x", Key: "k"}, Kind: "question", Choices: []ext.Choice{{ID: "yes", Danger: true}}}
+	if err := m.q.ExtRequest("releases", x); err == nil {
+		t.Error("an extension's question")
+	}
+}
