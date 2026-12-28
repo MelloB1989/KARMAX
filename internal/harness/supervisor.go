@@ -168,6 +168,10 @@ type Config struct {
 	// (usage, breaker, audit) before this is called. Nil drops it after
 	// accounting.
 	OnBackgroundTurn func(key, kind string, t Turn)
+	// OnSend hears of every turn before it is written to its session, with the
+	// context of whoever asked for it, and gives the context the turn runs
+	// under. The store has the session's row by then.
+	OnSend func(ctx context.Context, key string) context.Context
 	// OnTurn hears how every SendWith ended, nil error for a turn that answered.
 	OnTurn func(key, kind string, err error)
 	// TranscriptGone says a conversation's transcript is no longer on disk, so a
@@ -355,6 +359,12 @@ func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt O
 		return Turn{}, err
 	}
 
+	onSend := func() {
+		if s.cfg.OnSend != nil {
+			ctx = s.cfg.OnSend(ctx, key)
+		}
+	}
+	onSend()
 	turn, err := sess.send(ctx, text, pol.TurnTimeout, opt.OnEvent, opt.OnLate, opt.OnWrite)
 	if conversationGone(sess, err) {
 		// The CLI cleans old transcripts up; resuming one it no longer has failed on every turn after.
@@ -365,6 +375,7 @@ func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt O
 		if sess, err = s.open(ctx, key, kind, pol, opt); err != nil {
 			return Turn{}, err
 		}
+		onSend()
 		turn, err = sess.send(ctx, text, pol.TurnTimeout, opt.OnEvent, opt.OnLate, opt.OnWrite)
 	}
 

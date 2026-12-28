@@ -63,6 +63,7 @@ type Server struct {
 	sessionCircle  func(run string) (circle.Circle, bool)
 	sessionActor   func(run string) (work.Actor, bool)
 	sessionTurn    func(sessiontoken.Bearer) context.Context
+	sessionShown   func(sessiontoken.Bearer) *memory.Turn
 	strictSessions bool
 	onPaired       func(store.Device)
 	agents         *agent.Registry
@@ -499,6 +500,10 @@ func (s *Server) SetSessionActor(fn func(run string) (work.Actor, bool)) { s.ses
 // changes no rights. Call it before the server starts.
 func (s *Server) SetSessionTurn(fn func(sessiontoken.Bearer) context.Context) { s.sessionTurn = fn }
 
+// SetSessionShown gives the server the turn that notes what a session is shown
+// of memory here, nil for none. Call it before the server starts.
+func (s *Server) SetSessionShown(fn func(sessiontoken.Bearer) *memory.Turn) { s.sessionShown = fn }
+
 // asSession keeps with a request who the session that makes it works for.
 func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.Context {
 	var from memory.Source
@@ -529,6 +534,11 @@ func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.C
 		}
 	}
 	ctx = context.WithValue(ctx, sessionCtxKey{}, is)
+	if s.sessionShown != nil {
+		if t := s.sessionShown(b); t != nil {
+			ctx = memory.InTurn(ctx, t)
+		}
+	}
 	if s.sessionTurn != nil {
 		if turn := s.sessionTurn(b); turn != nil {
 			ctx = agent.FromSession(ctx, turn)

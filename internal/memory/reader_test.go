@@ -83,7 +83,7 @@ func TestEveryReadAppliesTheRule(t *testing.T) {
 			reads["survey"] = func(r Reader) string { return texts(r.Survey(ctx, 5)) }
 			reads["older"] = func(r Reader) string { return texts(r.Older(ctx, time.Now().Add(time.Hour), 5)) }
 			reads["rows"] = func(r Reader) string {
-				rows, err := r.Rows(5)
+				rows, err := r.Rows(ctx, 5)
 				if err != nil {
 					t.Fatal(err)
 				}

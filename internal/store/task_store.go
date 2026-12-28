@@ -63,18 +63,21 @@ type Task struct {
 	// Circle is whom the turn that made the task answered, as internal/circle
 	// writes it; empty with KARMAX_PEOPLE off, and on tasks from before.
 	Circle string
+	// Source is where the words of the task are from, as memory.AddTold writes
+	// it; empty on tasks from before, which may be from anywhere.
+	Source string
 }
 
 const taskColumns = `id, agent_id, title, goal, status, session_key, workdir, channel_id, target,
 	progress, reported, last_error, attempts, next_action_at, created_at, updated_at,
-	request_id, context, circle`
+	request_id, context, circle, source`
 
 func scanTask(row rowScanner) (Task, error) {
 	var t Task
 	var next sql.NullTime
 	if err := row.Scan(&t.ID, &t.AgentID, &t.Title, &t.Goal, &t.Status, &t.SessionKey,
 		&t.Workdir, &t.ChannelID, &t.Target, &t.Progress, &t.Reported, &t.LastError,
-		&t.Attempts, &next, &t.CreatedAt, &t.UpdatedAt, &t.RequestID, &t.Context, &t.Circle); err != nil {
+		&t.Attempts, &next, &t.CreatedAt, &t.UpdatedAt, &t.RequestID, &t.Context, &t.Circle, &t.Source); err != nil {
 		return Task{}, err
 	}
 	if next.Valid {
@@ -120,12 +123,12 @@ func prepareTask(t Task) Task {
 
 const insertTaskSQL = `
 INSERT INTO tasks (` + taskColumns + `)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 func taskArgs(t Task) []any {
 	return []any{t.ID, t.AgentID, t.Title, t.Goal, t.Status, t.SessionKey, t.Workdir,
 		t.ChannelID, t.Target, t.Progress, t.Reported, t.LastError,
-		t.Attempts, t.NextActionAt, t.CreatedAt, t.UpdatedAt, t.RequestID, t.Context, t.Circle}
+		t.Attempts, t.NextActionAt, t.CreatedAt, t.UpdatedAt, t.RequestID, t.Context, t.Circle, t.Source}
 }
 
 // DueTasks returns work that should be picked up now, oldest first.
@@ -214,8 +217,11 @@ func (s *Store) GetTask(id string) (Task, bool, error) {
 
 // TaskUpdate is one round's outcome.
 type TaskUpdate struct {
-	Status       string
-	Progress     string
+	Status   string
+	Progress string
+	// Source goes with a Progress that says more than the task knew
+	// (memory.AddTold). Empty keeps what was there.
+	Source       string
 	LastError    string
 	NextActionAt *time.Time
 	// Reported is what the operator has now been told. Left empty it keeps
@@ -258,6 +264,10 @@ func updateTaskSQL(id string, u TaskUpdate) (string, []any) {
 	if u.Progress != "" {
 		sets = append(sets, "progress = ?")
 		args = append(args, u.Progress)
+	}
+	if u.Source != "" {
+		sets = append(sets, "source = ?")
+		args = append(args, u.Source)
 	}
 	if u.Reported != "" {
 		sets = append(sets, "reported = ?")

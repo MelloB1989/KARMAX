@@ -842,6 +842,7 @@ func (m *Manager) HowtoNote(ctx context.Context, task string, who Asker) string 
 	if err != nil || text == "" || len(splitFacts(text)) != 1 && !who.Operator {
 		return ""
 	}
+	whole := text
 	text = plainHowto(text)
 	if !m.fits(ctx, task, text, top.Score, teller.Operator) {
 		return ""
@@ -856,6 +857,7 @@ func (m *Manager) HowtoNote(ctx context.Context, task string, who Asker) string 
 			fmt.Sprintf("\n\nIt has %d steps and is too long to show here, and none of them may be missed: "+
 				"read all of it first, with `karmax memory howtos show %s`.", len(h.Steps), top.Entry.ID)
 	}
+	m.shown(ctx, []MemoryEntry{{ID: top.Entry.ID, Content: whole}})
 	return before + text + after
 }
 
