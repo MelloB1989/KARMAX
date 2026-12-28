@@ -41,7 +41,11 @@ const REFUSED_MS = 3_000;
 const FILL_MS = 600;
 const QUIET_MS = 1_500;
 
-export const unsentEntry = (id: string, text: string, files: FleetFile[]): Entry => ({ id, role: 'user', text, at: Date.now(), done: true, sent: 'failed', files });
+/** So far may the clocks of the phone and the server be apart. */
+const CLOCKS_MS = 10_000;
+
+/** `at` is when it was first sent. */
+export const unsentEntry = (id: string, text: string, files: FleetFile[], at = Date.now()): Entry => ({ id, role: 'user', text, at, done: true, sent: 'failed', files });
 
 export type LineOptions = {
   /** The id of a session, or with `watch` the name of an agent's slot. */
@@ -110,6 +114,8 @@ export class ChatLine {
   private busyTill = 0;
   /** What came while the chat was closed is in. */
   private caught = true;
+  /** What `unsent` found in the list, by the name there: which message it is. */
+  private readonly found = new Map<string, string>();
   /** Goes up when the list begins anew: what was asked for before that is void. */
   private round = 0;
   /** What is shown is no longer what the server has: all of it is read again. */
@@ -233,9 +239,22 @@ export class ChatLine {
     return outcome;
   }
 
-  /** A message of an earlier run that did not go: it stands there as one that failed. */
-  unsent(id: string, text: string, files: FleetFile[]) {
-    if (!this.state.entries.some((entry) => entry.id === id)) this.add(unsentEntry(id, text, files));
+  /**
+   * A message of an earlier run that did not go: it stands there as one that failed, unless it
+   * is in the list after all. `at` is when it was first sent: without it only what arrives from now on can be it.
+   */
+  unsent(id: string, text: string, files: FleetFile[], at?: number) {
+    const mine = unsentEntry(id, text, files, at);
+    // One that was sent in this run has an id of its own, and is another.
+    const own = new Set([...this.names].flatMap(([server, name]) => (server === name ? [] : [name])));
+    const { entries } = this.state;
+    if (entries.some((entry) => entry.id === id || this.found.get(entry.id) === id)) return;
+    const there = entries.find(
+      (entry) =>
+        entry.role === 'user' && entry.sent === 'sent' && !own.has(entry.id) && !this.found.has(entry.id) && this.arrived(mine, entry, entry.at),
+    );
+    if (there) this.found.set(there.id, id);
+    else this.add(mine);
   }
 
   /** A message that could not be sent, away from the list: its text goes back to the field. */
@@ -457,12 +476,17 @@ export class ChatLine {
     const kept = shelf?.read();
     if (kept?.cursor !== cursor) throw this.fromTheEnd();
     // One's own that the server has are in there under its names.
-    const waits = this.state.entries.filter(
-      (mine) =>
-        mine.sent &&
-        !this.marks.has(mine.id) &&
-        (mine.sent === 'failed' || !came.some((one) => one.role === 'user' && this.isOne(mine, one))),
-    );
+    const open = this.state.entries.filter(({ id, sent }) => sent && !this.marks.has(id));
+    const found = new Set<string>();
+    const there = new Set<FleetMessage>();
+    for (const mine of open.filter(({ sent }) => sent !== 'failed'))
+      for (const one of came) if (one.role === 'user' && this.isOne(mine, one)) found.add(mine.id) && there.add(one);
+    // Each message is one that failed at most once: the other one with these words did not arrive.
+    for (const mine of open.filter(({ sent }) => sent === 'failed')) {
+      const one = came.find((it) => it.role === 'user' && !there.has(it) && !this.names.has(it.id) && this.arrived(mine, it, Date.parse(it.time)));
+      if (one) found.add(mine.id) && there.add(one);
+    }
+    const waits = open.filter(({ id }) => !found.has(id));
     this.anew();
     this.names.clear();
     this.unmark();
@@ -863,12 +887,16 @@ export class ChatLine {
     // One's own comes back under the server's name: the same bubble, not a second one.
     if (!old && role === 'user') {
       const taken = new Set(this.names.values());
-      // One that failed can still turn out to be there, but only as something new: a list that is
-      // read again has what was said before too, and the same words there are another message.
+      // One that failed can still turn out to be there. A list that is read again has what was
+      // said before it too, and the same words there are another message.
       const news = this.state.loaded && this.caught;
       old = this.state.entries.find(
         (entry) =>
-          entry.sent && (news || entry.sent !== 'failed') && !taken.has(entry.id) && this.isOne(entry, { ...message, text }),
+          entry.sent &&
+          !taken.has(entry.id) &&
+          (news || entry.sent !== 'failed'
+            ? this.isOne(entry, { ...message, text })
+            : !this.names.has(server) && this.arrived(entry, { ...message, text }, at)),
       );
     }
     // A list calls an agent's answer by another name than the stream did.
@@ -1038,6 +1066,11 @@ export class ChatLine {
     // Of a message without words nothing else says which one it is.
     if (!mine.text.trim() && mine.files?.length) return false;
     return this.same(mine.text, theirs.text);
+  }
+
+  /** Whether one that failed is this one of the server's all the same: not one from before it was sent. */
+  private arrived(mine: Entry, theirs: Pick<FleetMessage, 'text' | 'files'>, at: number) {
+    return this.isOne(mine, theirs) && (Boolean(mine.files?.length && theirs.files?.length) || at >= mine.at - CLOCKS_MS);
   }
 
   private same(mine: string, theirs: string) {

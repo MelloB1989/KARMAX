@@ -69,7 +69,7 @@ tray.serve(session, await files.offer()); // '' for a chat that is not there yet
 tray.add(picked);                          // what a picker gave
 const sent = tray.take(id, text, ids);     // they leave the field, for `send(id, text, seen, sent)`
 tray.sent(id, 'arrived');                  // or 'back' to the field, or 'failed' and sent `again(id)`
-for (const { id, text, files } of await tray.settle(idsInTheChat)) unsent(id, text, files); // `unsent` of useChat
+for (const { id, text, files, at } of await tray.settle(idsInTheChat)) unsent(id, text, files, at); // `unsent` of useChat
 files.close();                             // somebody else is there now: their own `whose`, another FleetFiles
 files.clear();                             // signed out
 ```
