@@ -92,7 +92,7 @@ type Host interface {
 	// sent again. fleetd does not tell the extension of an answer in the fleet.
 	Request(r Request) error
 	// Settle ends what Request or Notify told under a key, for everybody: it is
-	// read, and shows who decided and where. No such key is no error.
+	// read, and a request shows who decided and where. No such key is no error.
 	Settle(key string, a Answer) error
 	// Reads sets what says which notices somebody may still read, by their
 	// keys: f returns those of keys that p may. fleetd asks when it pushes and

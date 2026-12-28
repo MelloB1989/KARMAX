@@ -155,6 +155,8 @@ the extension and its APIs. The other way round, before going back to a fleetd w
 | `Who(r)` | who asks: login, name, device, admin or not, groups |
 | `Projects(ctx)` | the open projects, their leads, their plans' tasks, and who works on what since when |
 | `Notify(notice)` | tell people (logins) that something of theirs changed: in their inbox, and on their phones as they set it ([FLEET-ACCESS.md](FLEET-ACCESS.md#notifications)). Who the fleet does not know, or who has none of the extension's APIs now, is left out; the same `Key` is told once, and every notice needs one. It wakes no agent |
+| `Request(request)` | ask people something, or tell them, as `Notify` does and under the same rules, `Reads` too: with a kind, choices, what it is about and where it is decided ([FLEET-ACCESS.md](FLEET-ACCESS.md#requests)). The extension is not told of an answer given in the fleet |
+| `Settle(key, answer)` | end what `Request` or `Notify` told under a key, for everybody: a request shows who decided and where, a notice is read. An unknown key is no error |
 | `Reads(f)` | set in `Start`: `f` says which notices, by their `Key`, somebody may still read. fleetd asks it as it pushes and each time an inbox is read, and shows none of the others. Without an answer in two seconds, or without `f`, a notice is only "Something changed" |
 | `Go(what, f)` | background work, started again 10 seconds after a panic |
 | `Log(format, ...)` | fleetd's log |
