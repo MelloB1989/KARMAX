@@ -113,9 +113,9 @@ func (m *memorySuggester) persons(ctx context.Context, service string, src chatm
 	if o, ok := src.(interface {
 		Own(ctx context.Context) ([]string, bool)
 	}); ok {
-		if own, ok = o.Own(ctx); !ok {
-			return nil, false
-		}
+		// One that is missing here counts for nobody unless the directory
+		// places it, and then it is who the directory says.
+		own, _ = o.Own(ctx)
 	}
 	all, err := m.store.Directory()
 	if err != nil {

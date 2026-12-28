@@ -86,20 +86,19 @@ func kind(spaceType string) string {
 	return strings.ToLower(strings.ReplaceAll(spaceType, "_", " "))
 }
 
-// Own are the operator's Chat users, one for each account. ok is false when
-// one of them cannot be told: that user would pass for somebody else.
-func (g *GChat) Own(ctx context.Context) (users []string, ok bool) {
-	if g.LeftOut != nil && g.LeftOut(ctx) {
-		return nil, false
-	}
+// Own are the operator's Chat users, one for each account. all is false when
+// the user of some account cannot be told, and so is not among them.
+func (g *GChat) Own(ctx context.Context) (users []string, all bool) {
+	all = g.LeftOut == nil || !g.LeftOut(ctx)
 	for _, a := range g.accounts(ctx) {
 		me, err := g.who(ctx, a)
 		if err != nil || me.User == "" {
-			return nil, false
+			all = false
+			continue
 		}
 		users = append(users, me.User)
 	}
-	return users, true
+	return users, all
 }
 
 // untyped says that a type is none that Google Chat is known to give a space.

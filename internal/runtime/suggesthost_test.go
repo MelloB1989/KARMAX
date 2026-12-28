@@ -232,9 +232,31 @@ func TestTheOperatorsLoginsAreOnePerson(t *testing.T) {
 	if room, ok := r.Readers(context.Background(), chatmemory.Chat{}); !ok || strings.Join(room.Members, " ") != "users/300 users/200" {
 		t.Errorf("%+v %v", room, ok)
 	}
-	r = m.withRoster("gchat", ownChats{users: []string{"users/100"}}).(chatmemory.Roster)
-	if room, ok := r.Readers(context.Background(), chatmemory.Chat{}); ok {
-		t.Errorf("a login nobody can place, and yet %+v", room)
+}
+
+// A login of the operator that is not read for Chat stops nothing: it counts
+// for nobody, or for the operator when the directory says so.
+func TestAnUnreadLoginOfTheOperatorIsNobodyElse(t *testing.T) {
+	for name, c := range map[string]struct {
+		unread []string // how the directory places it
+		room   string
+		want   int
+	}{
+		"not placed, one colleague":     {nil, "users/100 users/200 users/300", 2},
+		"not placed, two colleagues":    {nil, "users/100 users/200 users/300 users/400", 3},
+		"the operator's, one colleague": {[]string{"users/200", "quinn", ""}, "users/100 users/200 users/300", 2},
+		"the operator's, in it alone":   {[]string{"users/200", "quinn", ""}, "users/200 users/300 users/400", 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var fail error
+			m, _, _ := suggester(t, &fail)
+			place(t, m, "gchat", append([]string{"users/100", "quinn", "", "users/300", "asha", "", "users/400", "ravi", ""}, c.unread...)...)
+			m.setRoster("gchat", func(chatmemory.Chat) comms.Roster { return membersOf{People: strings.Fields(c.room)} })
+			r := m.withRoster("gchat", ownChats{users: []string{"users/100"}}).(chatmemory.Roster)
+			if room, ok := r.Readers(context.Background(), chatmemory.Chat{}); !ok || len(room.Members) != c.want {
+				t.Errorf("%+v %v, want %d", room, ok, c.want)
+			}
+		})
 	}
 }
 
@@ -297,9 +319,12 @@ func TestOnlyKnownAndDifferentPersonsCount(t *testing.T) {
 func TestTheOperatorsLoginsAreKnownBehindAnotherRoster(t *testing.T) {
 	var fail error
 	m, _, _ := suggester(t, &fail)
-	m.setRoster("gchat", func(chatmemory.Chat) comms.Roster { return membersOf{People: []string{"users/100"}} })
-	r := m.withRoster("gchat", rosterSource{Source: ownChats{}}).(chatmemory.Roster)
-	if room, ok := r.Readers(context.Background(), chatmemory.Chat{}); ok {
-		t.Errorf("a login nobody can place, and yet %+v", room)
+	place(t, m, "gchat", "users/100", "quinn", "")
+	m.setRoster("gchat", func(chatmemory.Chat) comms.Roster {
+		return membersOf{People: []string{"users/100", "users/200"}}
+	})
+	r := m.withRoster("gchat", rosterSource{Source: ownChats{users: []string{"users/100", "users/200"}}}).(chatmemory.Roster)
+	if room, ok := r.Readers(context.Background(), chatmemory.Chat{}); !ok || strings.Join(room.Members, " ") != "users/200" {
+		t.Errorf("%+v %v, want the operator once", room, ok)
 	}
 }
