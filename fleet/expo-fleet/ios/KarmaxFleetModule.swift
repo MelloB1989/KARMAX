@@ -2,13 +2,15 @@ import ExpoModulesCore
 import GameController
 import UIKit
 
-/// The contract is src/files/device.ts, src/on-mac.ts, src/keys.tsx, src/press.ts and src/tint.ts.
+/// The contract is src/files/device.ts, src/on-mac.ts, src/keys.tsx, src/corner.tsx, src/press.ts and
+/// src/tint.ts.
 public class KarmaxFleetModule: Module {
   public func definition() -> ModuleDefinition {
     Name("KarmaxFleet")
 
     Constant("onMac") { ProcessInfo.processInfo.isiOSAppOnMac }
     Constant("hasKeys") { true }
+    Constant("hasCorner") { true }
 
     // The first question is what makes the system look for keyboards; its answer may come too early.
     OnCreate { _ = GCKeyboard.coalesced }
@@ -31,6 +33,11 @@ public class KarmaxFleetModule: Module {
         }
       }
     }.runOnQueue(.main)
+
+    View(CornerView.self) {
+      ViewName("Corner")
+      Events("onCorner")
+    }
 
     View(KeysView.self) {
       ViewName("Keys")

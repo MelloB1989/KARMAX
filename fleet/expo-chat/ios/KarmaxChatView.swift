@@ -475,6 +475,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     head.isHidden = above <= 0
     head.frame = CGRect(x: 0, y: 0, width: bounds.width, height: above + 12)
     head.fade = 22
+    // On an iPad at the right edge: in the margin if that holds it, else over the ends of the lines.
+    below.isBeside = traitCollection.userInterfaceIdiom == .pad
     below.bounds.size = below.wanted
     placeBelow()
     if isEmpty { showOpening() }
@@ -496,7 +498,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       return Double(from + span.lowerBound)...Double(from + span.upperBound)
     }
     let top = Clear.top(pane.frame.minY - 14 - size.height, height: size.height, gap: 14, buttons: spans)
-    let place = CGPoint(x: bounds.midX, y: top + size.height / 2)
+    let place = CGPoint(x: below.isBeside ? bounds.width - max(style.gutter, size.width + 2) / 2 : bounds.midX, y: top + size.height / 2)
     // It goes along with the page, and only a leap over the buttons is a movement of its own.
     if below.shown, abs(place.y - below.center.y) > size.height {
       Motion.spring(style, 0.34, damping: 0.8) { self.below.center = place }

@@ -8,6 +8,9 @@ final class Below: PressControl {
   private let arrow = UIImageView()
   private var style: Style?
   private(set) var shown = false
+  /// It stands at the edge, where words would cover the text: then its colour says what is new.
+  var isBeside = false { didSet { if isBeside != oldValue { setNeedsLayout() } } }
+  private var speaks: Bool { news && !isBeside }
   var news = false { didSet { if news != oldValue { setNeedsLayout() } } }
 
   override init(frame: CGRect) {
@@ -39,7 +42,7 @@ final class Below: PressControl {
 
   var wanted: CGSize {
     let height = max(style?.space(44) ?? 44, 44)
-    return CGSize(width: news ? ceil(label.intrinsicContentSize.width) + height + 12 : height, height: height)
+    return CGSize(width: speaks ? ceil(label.intrinsicContentSize.width) + height + 12 : height, height: height)
   }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { bounds.insetBy(dx: -8, dy: -8).contains(point) }
@@ -48,7 +51,8 @@ final class Below: PressControl {
     super.layoutSubviews()
     glass.frame = bounds
     glass.round(bounds.height / 2)
-    label.alpha = news ? 1 : 0
+    label.alpha = speaks ? 1 : 0
+    if let style { arrow.tintColor = news && isBeside ? style.palette.accent : style.palette.text }
     label.frame = CGRect(x: bounds.height - 4, y: 0, width: max(bounds.width - bounds.height - 12, 0), height: bounds.height)
     arrow.frame = CGRect(x: 0, y: 0, width: bounds.height, height: bounds.height)
   }
