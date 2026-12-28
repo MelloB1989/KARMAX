@@ -744,11 +744,17 @@ func TestAnInvalidShipDenyGlobFailsTheLoad(t *testing.T) {
 		{`["*.pem", ".ssh/", "[Ss]ecret*"]`, true},
 		{`["[unclosed"]`, false},
 		{`["a\\"]`, false},
-		{`["keys/id_rsa"]`, false},
+		{`["keys/id_rsa"]`, true},
 		{`[""]`, false},
 		{`["/"]`, false},
 		{`[".env*", "!*.example"]`, true},
 		{`["!"]`, false},
+		{`["!__fixtures__/*.pem", "!__fixtures__/*/*.pem", "certs/live/"]`, true},
+		{`["/etc/x.pem"]`, false},
+		{`["a//b"]`, false},
+		{`["../x.pem"]`, false},
+		{`["!__fixtures__/**/*.pem"]`, false},
+		{`["a/[b/c]"]`, false},
 	} {
 		_, err := Parse([]byte(example + "compute: {ship_deny: " + c.deny + "}\n"))
 		if (err == nil) != c.ok {

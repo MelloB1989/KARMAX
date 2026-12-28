@@ -213,6 +213,11 @@ compute:
   alert_after: 10m              # a job that waited this long (e.g. builder stopped): tell the operator
   # public_repos: [wordcount]   # only these repos' jobs, committed and without secrets, may run on a `fleetctl host add` host
                                 # whose spec has no `private: true`
+  # What a job never gets, by name; a list here replaces the default one, so name all of it. `!` excepts: here the test
+  # certificates in a __fixtures__ directory, and one directory deeper; every other *.pem stays back.
+  # ship_deny: [".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*", .secrets, .npmrc, .netrc, .pypirc,
+  #   "*.p12", "*.pfx", .aws, "credentials*.json", .dev.vars, "*.tfstate*", .ssh/, "*service-account*.json", "*.keystore",
+  #   "*.jks", "!*.example", "!*.sample", "!*.template", "!__fixtures__/*.pem", "!__fixtures__/*/*.pem"]
 
 projects:
   plan_path: .fleet/plan.yaml
