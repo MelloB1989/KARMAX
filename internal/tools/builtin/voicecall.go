@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -87,8 +88,9 @@ func (t *VoiceCallTool) Execute(ctx context.Context, input map[string]any) (tool
 		opts.RingFor = int(n)
 	}
 	if err := t.Voice.Place(ctx, provider, strings.TrimSpace(to), opts); err != nil {
-		// A call one integration cannot carry may be one another can.
-		if names := t.Voice.Names(); len(names) > 1 {
+		// A call one integration cannot carry may be one another can. One that
+		// rang, or may have, is not to be tried on another line.
+		if names := t.Voice.Names(); len(names) > 1 && comms.DidNotSend(err) && !errors.Is(err, comms.ErrDuplicateSend) {
 			tried := strings.ToLower(strings.TrimSpace(provider))
 			if tried == "" {
 				tried = names[0]

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -56,5 +57,51 @@ func TestACallGoesThroughTheLedger(t *testing.T) {
 	answer = errors.New("the line went quiet")
 	if err := Door(ctx, Exit{Way: WayCall, Service: "voice:test", Target: "15550100002", Text: "hello"}, func(context.Context) error { return answer }); err == nil || DidNotSend(err) {
 		t.Errorf("a call nobody can be sure of: %v", err)
+	}
+}
+
+// The same call through another line is the double too. A line that surely did
+// not ring leaves the other one free, and one asked for again rings.
+func TestACallIsTheSameThroughAnotherLine(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	db, err := store.New(filepath.Join(t.TempDir(), "k.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	m := NewManager(nil, db, zap.NewNop())
+	was := defaultManager.Swap(m)
+	t.Cleanup(func() { defaultManager.Store(was) })
+
+	rang := ""
+	call := func(ctx context.Context, line, to string, answer error) error {
+		return Door(ctx, Exit{Way: WayCall, Service: "voice:" + line, Target: to, Text: "ask about Friday"},
+			func(context.Context) error { rang += line + " "; return answer })
+	}
+	ctx := WithTurn(context.Background(), "turn-1")
+	if err := call(ctx, "one", "15550100001", NotSent(errors.New("no such number"))); !DidNotSend(err) {
+		t.Fatal(err)
+	}
+	if err := call(ctx, "two", "15550100001", nil); err != nil {
+		t.Fatalf("the other line, after one that did not ring: %v", err)
+	}
+	err = call(ctx, "one", "15550100001", nil)
+	if !errors.Is(err, ErrDuplicateSend) || !strings.Contains(err.Error(), "if nobody picked up") || !strings.Contains(err.Error(), "repeat: true") {
+		t.Errorf("the double through the other line: %v", err)
+	}
+	if err := call(WithRepeat(ctx), "one", "15550100001", nil); err != nil {
+		t.Errorf("asked for again: %v", err)
+	}
+	if err := call(ctx, "one", "15550100002", nil); err != nil {
+		t.Errorf("somebody else: %v", err)
+	}
+	if rang != "one two one one " {
+		t.Errorf("rang: %s", rang)
+	}
+	// The ledger still names the line that rang.
+	for _, r := range m.SendsOfTurn("turn-1") {
+		if r.Service != "voice:one" {
+			t.Errorf("the ledger has %+v", r)
+		}
 	}
 }

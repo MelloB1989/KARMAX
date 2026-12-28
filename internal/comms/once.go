@@ -53,10 +53,17 @@ type Outgoing struct {
 	// once more): one sent before within the window goes out again, and
 	// so does one whose outcome is unknown. WithRepeat sets it for a path.
 	Repeat bool
+	// call: a call (Door). The same one through another line is the double too,
+	// so the ledger's key does not hold which line it was (Service).
+	call bool
 }
 
 // howToRepeat ends the refusal of a repeat: what to do when it is wanted.
 const howToRepeat = "; if the person asked for it again, send it once more marked as a repeat (repeat: true)"
+
+// howToRingAgain is howToRepeat for a call: that one was placed does not say
+// that anybody picked up.
+const howToRingAgain = "; if nobody picked up, or the person asked for it again, call once more marked as a repeat (repeat: true)"
 
 // SendState is what became of a send written down in the ledger.
 type SendState string
@@ -451,7 +458,11 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 	if words == "" || strings.TrimSpace(o.Target) == "" {
 		return &Pending{}, nil
 	}
-	id := strings.ToLower(o.Service) + "\x00" + strings.ToLower(o.Account) + "\x00" +
+	service, again := strings.ToLower(o.Service), howToRepeat
+	if o.call {
+		service, again = "call", howToRingAgain
+	}
+	id := service + "\x00" + strings.ToLower(o.Account) + "\x00" +
 		o.Target + "\x00" + o.Thread + "\x00" + words + "\x00" + o.Key
 	if o.Hidden != "" {
 		id += "\x00" + o.Hidden
@@ -544,7 +555,7 @@ claim:
 				}
 				continue
 			}
-			return refuse(fmt.Errorf("%w: an identical message went to %s %s ago%s", ErrDuplicateSend, o.Target, humanAge(time.Since(prev.At)), howToRepeat))
+			return refuse(fmt.Errorf("%w: an identical message went to %s %s ago%s", ErrDuplicateSend, o.Target, humanAge(time.Since(prev.At)), again))
 		case SendPending:
 			return refuse(fmt.Errorf("%w: an identical message to %s is being sent by another process; do not send it again yet",
 				ErrUnknownOutcome, o.Target))

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/voice"
 )
 
@@ -69,7 +70,7 @@ func (n *namedVoice) Place(context.Context, string, voice.CallOptions) error {
 // With more than one way to call, the model is told the names, and a call one
 // integration cannot carry says which others could.
 func TestACallNamesTheOtherIntegrations(t *testing.T) {
-	line := &namedVoice{name: "phone", refuse: errors.New("no telephone number here")}
+	line := &namedVoice{name: "phone", refuse: comms.NotSent(errors.New("no telephone number here"))}
 	chat := &namedVoice{name: "whatsapp"}
 	reg := voice.NewRegistry()
 	reg.Register(line)
