@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -51,11 +52,19 @@ func (m *Manager) tmuxArgs(args ...string) []string {
 }
 
 func (m *Manager) run(ctx context.Context, argv []string) ([]byte, error) {
+	return m.runIn(ctx, "", argv)
+}
+
+// runIn is run with in on the command's stdin: every user of the host reads a command line.
+func (m *Manager) runIn(ctx context.Context, in string, argv []string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, tmuxTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = m.env()
 	cmd.Dir = m.Home
+	if in != "" {
+		cmd.Stdin = strings.NewReader(in)
+	}
 	cmd.WaitDelay = time.Second // a server that kept a pipe must not hold the call
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -184,6 +193,8 @@ type pane struct {
 	status   string    // fleetapi.Status*, when Claude Code runs in it
 	statusAt time.Time // when Claude Code wrote status; zero when it did not say
 	asked    bool      // it waits for an answer to something it asked
+	dialog   bool      // a dialog that was opened at its terminal stands in it, /model's too: no question of its own
+	version  string    // its Claude Code's version
 	peer     string    // the name its Claude Code answers to as a peer
 	cwd      string    // the pane's directory now
 	title    string    // the pane's title, as the program in it set it
@@ -309,6 +320,10 @@ func (m *Manager) asUser(r record, resume bool) string {
 			unset = append(unset, "-u "+shq(k)) // a bare name is unset, even past sudo's env_keep
 		}
 	}
+	env = append(env, "FLEET_DESK_SESSION="+shq(r.Name))
+	if p := m.whoFile(r.Name, r.User); p != "" {
+		env = append(env, "FLEET_DESK_WHO="+shq(p))
+	}
 	inner := "cd " + shq(r.Dir) + " && exec env -u TMUX -u TMUX_PANE " + strings.Join(append(unset, env...), " ") + " " + cmd
 	return shq(m.sudo()) + " -n -u " + shq(r.User) + " -H -- /bin/sh -lc " + shq(inner)
 }
@@ -353,7 +368,10 @@ func (m *Manager) env() []string {
 	if m.Env != nil {
 		return m.Env
 	}
-	return sessionEnv(os.Environ())
+	return slices.DeleteFunc(sessionEnv(os.Environ()), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(m.Hide, k)
+	})
 }
 
 // systemdOwn is what systemd gives fleetd's service alone.

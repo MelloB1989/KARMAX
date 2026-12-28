@@ -165,7 +165,7 @@ func (a *apiClient) lookLAN(ctx context.Context) (base, token string, exp time.T
 		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSClientConfig:     tc,
 		TLSHandshakeTimeout: 5 * time.Second,
-		MaxIdleConnsPerHost: 8, IdleConnTimeout: 2 * time.Minute,
+		MaxIdleConnsPerHost: 8, IdleConnTimeout: time.Minute,
 		WriteBufferSize: 256 << 10, ReadBufferSize: 256 << 10,
 	}}
 	pctx, cancel := context.WithTimeout(ctx, lanProbe)

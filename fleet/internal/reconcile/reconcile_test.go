@@ -236,17 +236,20 @@ func TestQuotaFlags(t *testing.T) {
 	if !st.Low || st.Reserved || has(acts, Alert) != nil {
 		t.Fatalf("85%% 5h: low=%v reserved=%v acts=%v", st.Low, st.Reserved, kinds(acts))
 	}
+	o.Now = t0.Add(time.Second)
 	o.Status = status(10, 92, t0.Add(time.Hour))
 	st, acts = Decide(th(), st, o)
 	if st.Low || !st.Reserved || has(acts, Alert) == nil {
 		t.Fatalf("92%% 7d: low=%v reserved=%v acts=%v", st.Low, st.Reserved, kinds(acts))
 	}
-	_, acts = Decide(th(), st, o)
+	turned := o.Now
+	o.Now = turned.Add(time.Minute)
+	st, acts = Decide(th(), st, o)
 	if has(acts, Alert) != nil {
 		t.Error("the reserved alert fires once, not every tick")
 	}
-	if st.Quota.FiveHour != 10 || st.Quota.SevenDay != 92 || st.Quota.At != t0 {
-		t.Errorf("quota kept = %+v", st.Quota)
+	if st.Quota.FiveHour != 10 || st.Quota.SevenDay != 92 || st.Quota.At != turned {
+		t.Errorf("quota kept = %+v, want it as of the turn, not the last look", st.Quota)
 	}
 }
 

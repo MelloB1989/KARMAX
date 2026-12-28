@@ -16,6 +16,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
+	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -31,7 +32,12 @@ type AgentChatOps interface {
 	AgentChats() *agentchat.Manager
 }
 
-type agentChats struct{ ops Ops }
+type agentChats struct {
+	ops     Ops
+	last    *lastSaid
+	streams *held // of both kinds of chat, by login
+	files   *chatFiles
+}
 
 const agentChatID = "agent-"
 
@@ -45,14 +51,20 @@ func (a agentChats) manager() *agentchat.Manager {
 
 // chatAPI is which API a chat request turned out to be, for the access log.
 func chatAPI(r *http.Request) string {
+	if r.URL.Path == fleetapi.PathChatFolders {
+		return allow.DeskCreate
+	}
 	if r.URL.Path == fleetapi.PathChatProfiles || strings.HasPrefix(r.PathValue("id"), agentChatID) {
 		return allow.AgentsChat
 	}
 	names := slices.DeleteFunc(allow.For(r.Pattern), func(n string) bool { return n == allow.AgentsChat })
-	if c := callerOf(r); r.PathValue("id") == "" && len(names) > 0 && c != nil && !slices.ContainsFunc(c.Groups, func(g Grant) bool {
-		return slices.ContainsFunc(g.Access, func(x custom.Access) bool { return string(x) == names[0] })
-	}) {
-		return allow.AgentsChat
+	if c := callerOf(r); r.PathValue("id") == "" && len(names) > 0 && c != nil {
+		names = slices.DeleteFunc(names, func(n string) bool {
+			return len(c.rules(n)) == 0 && !slices.ContainsFunc(c.Groups, func(g Grant) bool { return slices.Contains(g.Access, custom.Access(n)) })
+		})
+		if len(names) == 0 {
+			return allow.AgentsChat
+		}
 	}
 	return strings.Join(names, " or ")
 }
@@ -90,7 +102,7 @@ func (a agentChats) may(c *Caller, m *agentchat.Manager, x agentchat.Chat) bool 
 }
 
 func (a agentChats) view(m *agentchat.Manager, x agentchat.Chat) fleetapi.ChatSession {
-	s := fleetapi.ChatSession{ID: x.ID, Title: x.Title, Profile: x.Profile, Created: x.Created, Owner: x.Owner}
+	s := fleetapi.ChatSession{ID: x.ID, Title: x.Title, Profile: x.Profile, Subject: x.Subject, Created: x.Created, Owner: x.Owner}
 	s.Status, s.Place, s.Why = m.Status(x.ID)
 	return s
 }
@@ -136,8 +148,11 @@ func (a agentChats) serve(w http.ResponseWriter, r *http.Request, _ chatRights) 
 	case strings.HasPrefix(id, agentChatID):
 		v, err = a.one(w, r, m)
 		return v, true, agentErr(err)
-	case id != "":
+	case id != "", r.URL.Path == fleetapi.PathChatFolders: // the desk's
 		return nil, false, nil
+	case r.Method == http.MethodGet && r.URL.Query().Has("subject"): // of this kind alone
+		v, err = a.withSubject(r, m)
+		return v, true, err
 	case r.Method == http.MethodGet: // both kinds in one list
 		if len(rights) == 0 {
 			return nil, false, nil
@@ -146,18 +161,14 @@ func (a agentChats) serve(w http.ResponseWriter, r *http.Request, _ chatRights) 
 		if d, _ := deskOf(a.ops).(ChatDesk); d != nil {
 			cr := c.chat()
 			if l, err := d.Changes(r.Context(), "", 0); err == nil {
-				for _, s := range l.Sessions {
-					if isChat(s) && cr.may("chat.view", s) == nil {
-						out.Sessions = append(out.Sessions, chatView(s))
-					}
-				}
-			} else if cr.admin || len(cr.groups) > 0 && cr.has("chat.view") {
+				out.Sessions = a.sessions(r.Context(), d, cr, chatSeen(cr, l.Sessions)...)
+			} else if cr.admin || len(cr.groups) > 0 && cr.lists() {
 				return nil, true, err
 			}
 		}
 		for _, x := range m.All() {
 			if a.may(c, m, x) {
-				out.Sessions = append(out.Sessions, a.view(m, x))
+				out.Sessions = append(out.Sessions, a.kind(c, m, x))
 			}
 		}
 		return out, true, nil
@@ -181,6 +192,9 @@ func (a agentChats) serve(w http.ResponseWriter, r *http.Request, _ chatRights) 
 		return nil, true, err
 	}
 	if in.Profile == "" {
+		if in.Subject != "" {
+			return nil, true, badRequest{errors.New("only a chat with a profile has a subject")}
+		}
 		r.Body = io.NopCloser(&raw)
 		return nil, false, nil
 	}
@@ -192,7 +206,7 @@ func (a agentChats) profiles(c *Caller, m *agentchat.Manager, rights []profileRi
 	conf := m.Config()
 	open := map[string]int{}
 	for _, x := range m.All() {
-		if x.Ended.IsZero() && strings.EqualFold(x.Owner, c.Login) {
+		if x.Ended.IsZero() && !x.Sleeps() && strings.EqualFold(x.Owner, c.Login) {
 			open[x.Profile]++
 		}
 	}
@@ -221,6 +235,11 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 	case len(in.Title) > 200 || strings.ContainsFunc(in.Title, func(r rune) bool { return !unicode.IsPrint(r) }):
 		return nil, badRequest{errors.New("title: at most 200 bytes of one line")}
 	}
+	if in.Subject != "" {
+		if err := agentchat.CheckSubject(in.Subject); err != nil {
+			return nil, badRequest{err}
+		}
+	}
 	if err := chatText(in.Text); err != nil {
 		return nil, err
 	}
@@ -232,17 +251,30 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 		return nil, err
 	}
 	who, _ := r.Context().Value(whoKey{}).(tailnet.Who)
-	x := agentchat.Chat{Profile: in.Profile, Title: in.Title, Owner: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin)}
+	x := agentchat.Chat{Profile: in.Profile, Title: in.Title, Subject: in.Subject, Owner: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin), By: c.Person}
 	if x.Title == "" {
 		x.Title = in.Profile
 	}
 	// Each entry is asked on its own: its counts are over its own profiles.
-	x, err = m.Create(x, in.Text, in.ID, time.Now(), func(open, day []agentchat.Chat) error {
+	at := attach.At{Kind: attach.KindChat}
+	if in.ID != "" && a.files.m != nil && len(in.Files) > 0 { // asked again, its files are that chat's already
+		if had, err := a.files.m.DB.ChatAsked(c.Login, "", in.ID); err != nil {
+			return nil, err
+		} else if had != nil {
+			at.Chat = had.Chat
+		}
+	}
+	with, facts, err := a.files.forChat(r, m, in.Profile, at, in.Text, in.Files)
+	if err != nil {
+		return nil, err
+	}
+	x, err = m.Create(x, in.Text, in.ID, time.Now(), func(held, day []agentchat.Chat) error {
+		open, ps := awake(held), a.starts(c, m, in.Profile)
+		if t := taken(ps, in.Profile, x.About(), held); t != nil {
+			return t
+		}
 		var why error = c.refuses(allow.AgentsChat, fmt.Sprintf("profile %q is not one of theirs", in.Profile))
-		for _, p := range a.rights(c, m) {
-			if !slices.Contains(p.names, in.Profile) {
-				continue
-			}
+		for _, p := range ps {
 			of := func(l []agentchat.Chat) (n int) {
 				for _, x := range l {
 					if slices.Contains(p.names, x.Profile) {
@@ -252,6 +284,7 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 				return n
 			}
 			switch {
+			case p.full(x.About(), held): // another entry has room on the subject, and must have the rest too
 			case of(open) >= p.MaxOpen():
 				why = tooMany{fmt.Errorf("%s has %d chats open, the most there may be: end one first", c.Login, of(open))}
 			case of(day) >= p.MaxDay():
@@ -266,12 +299,22 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 			return noChat(x.ID)
 		}
 		return nil
-	})
+	}, facts...)
 	if err != nil {
 		return nil, err
 	}
-	chatLog("chat: %q started %s with profile %s", c.Login, x.ID, x.Profile)
-	return a.view(m, x), nil
+	// Its id is new, so only now: a file that a stop leaves unmarked here is found by its message (ledger.DropUnsentFiles).
+	if err := a.files.going(attach.At{Chat: x.ID, Kind: attach.KindChat}, with, func() error { return nil }); err != nil {
+		chatLog("files: %s has its first message, and the ledger does not have its files: %v", x.ID, err)
+	}
+	did := "started"
+	if x.Existing {
+		did = "went on, by a start, in"
+	}
+	chatLog("chat: %q %s %s with profile %s", c.Login, did, x.ID, x.Profile)
+	s := a.view(m, x)
+	s.Existing = x.Existing
+	return s, nil
 }
 
 var plainAsk = regexp.MustCompile(`^[a-z0-9-]{8,64}$`)
@@ -287,8 +330,10 @@ func askID(id string) error {
 func agentErr(err error) error {
 	many := agentchat.ErrTooMany{}
 	switch {
-	case errors.Is(err, agentchat.ErrEnded), errors.Is(err, agentchat.ErrOtherAsk):
+	case errors.Is(err, agentchat.ErrEnded), errors.Is(err, agentchat.ErrOtherAsk), errors.Is(err, agentchat.ErrSubject), errors.As(err, new(*agentchat.TakenError)), errors.As(err, new(agentchat.ErrNoAgentFor)):
 		return conflict{err}
+	case errors.As(err, new(agentchat.ErrSwitch)):
+		return badRequest{err}
 	case errors.As(err, &many):
 		return tooMany{many}
 	case errors.Is(err, ledger.ErrNoChat):
@@ -304,14 +349,30 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	}
 	messages := strings.HasSuffix(r.URL.Path, fleetapi.PathChatMessages)
 	switch {
+	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatAnswer):
+		return nil, conflict{errors.New("an agent asks in its text, and has no question open: answer with a message")}
+	case r.Method == http.MethodDelete && r.URL.Query().Get("remove") == "1":
+		if err := m.Remove(x.ID, time.Now()); errors.Is(err, agentchat.ErrGoesOn) {
+			return nil, conflict{err}
+		} else if err != nil {
+			return nil, err
+		}
+		chatLog("chat: %q removed %s", c.Login, x.ID)
+		return map[string]bool{"ok": true}, nil
 	case r.Method == http.MethodDelete:
 		if err := m.End(x.ID, time.Now()); err != nil {
 			return nil, err
 		}
 		chatLog("chat: %q ended %s", c.Login, x.ID)
 		return map[string]bool{"ok": true}, nil
+	case r.Method == http.MethodPatch:
+		return a.setSubject(w, r, m, x)
+	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatSettings):
+		return a.setSettings(w, r, m, x)
+	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatStream):
+		return a.stream(w, r, m, c, x)
 	case !messages:
-		return a.view(m, x), nil
+		return a.kind(c, m, x), nil
 	case r.Method == http.MethodGet:
 		leave, err := agentReads.enter(c.Login, "reads")
 		if err != nil {
@@ -332,7 +393,7 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	if err := chatText(in.Text); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(in.Text) == "" {
+	if strings.TrimSpace(in.Text) == "" && len(in.Files) == 0 {
 		return nil, badRequest{errors.New("text is required")}
 	}
 	if err := askID(in.ID); err != nil {
@@ -346,11 +407,74 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 		}
 		return err
 	}
-	id, err := m.Send(x.ID, in.Text, c.Login, in.ID, time.Now(), still)
+	at := attach.At{Chat: x.ID, Kind: attach.KindChat}
+	with, facts, err := a.files.forChat(r, m, x.Profile, at, in.Text, in.Files)
+	if err != nil {
+		return nil, err
+	}
+	var id int64
+	err = a.files.going(at, with, func() (err error) {
+		id, err = m.Send(x.ID, in.Text, writer(r, c), in.ID, time.Now(), still, facts...)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true, "message": strconv.FormatInt(id, 10)}, nil
+}
+
+// messages puts ms into an answer, with the cursor after them.
+func (a agentChats) messages(m *agentchat.Manager, x agentchat.Chat, ms []ledger.ChatMessage, out fleetapi.ChatMessages) fleetapi.ChatMessages {
+	out.Status, _, _ = m.Status(x.ID)
+	out.Messages = []fleetapi.ChatMessage{}
+	for _, y := range ms {
+		out.Cursor = strconv.FormatInt(y.ID, 10)
+		out.Messages = append(out.Messages, agentMessage(x, y))
+	}
+	return out
+}
+
+// pageBack is a page from a chat's end, or before a cursor: up to the message it names.
+func (a agentChats) pageBack(r *http.Request, m *agentchat.Manager, page chatPage) (any, error) {
+	var before int64
+	if page.before != "" {
+		var err error
+		if before, err = strconv.ParseInt(page.before, 10, 64); err != nil || before <= 0 {
+			return nil, badPage("before", page.before)
+		}
+	}
+	_, x, err := a.find(r, m)
+	if err != nil {
+		return nil, err
+	}
+	older := ""
+	if before > 0 {
+		there, err := m.HasMessage(x.ID, before)
+		if err != nil {
+			return nil, err
+		}
+		if !there {
+			return a.messages(m, x, nil, fleetapi.ChatMessages{Older: &older, Anew: true}), nil
+		}
+	}
+	ms, rest, err := m.MessagesUpTo(x.ID, before, page.last)
+	if err != nil {
+		return nil, err
+	}
+	if rest > 0 {
+		older = strconv.FormatInt(rest, 10)
+	}
+	out := a.messages(m, x, ms, fleetapi.ChatMessages{Older: &older, Cursor: page.before})
+	for i := range out.Messages {
+		out.Messages[i].Cursor = out.Messages[i].ID
+	}
+	return out, nil
+}
+
+// writer is who a request's message is from.
+func writer(r *http.Request, c *Caller) agentchat.Writer {
+	who, _ := r.Context().Value(whoKey{}).(tailnet.Who)
+	return agentchat.Writer{Login: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin), Person: c.Person}
 }
 
 func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
@@ -363,6 +487,30 @@ func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 	if cursor != "" {
 		if after, err = strconv.ParseInt(cursor, 10, 64); err != nil || after < 0 {
 			return nil, badRequest{fmt.Errorf("after %q: want the cursor of an earlier answer", cursor)}
+		}
+	}
+	page, err := pageOf(r)
+	if err != nil {
+		return nil, err
+	}
+	if page.back() {
+		return a.pageBack(r, m, page)
+	}
+	if after > 0 {
+		_, x, err := a.find(r, m)
+		if err != nil {
+			return nil, err
+		}
+		there, err := m.HasMessage(x.ID, after)
+		if err != nil {
+			return nil, err
+		}
+		if !there { // from its beginning, at once
+			ms, more, err := m.Messages(x.ID, 0)
+			if err != nil {
+				return nil, err
+			}
+			return a.messages(m, x, ms, fleetapi.ChatMessages{More: more, Anew: true}), nil
 		}
 	}
 	end := time.NewTimer(time.Duration(min(max(wait, 0), fleetapi.ChatMaxWait)) * time.Second)
@@ -379,17 +527,7 @@ func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 		}
 		status, _, _ := m.Status(x.ID)
 		if len(ms) > 0 || status == fleetapi.ChatEnded || last {
-			out := fleetapi.ChatMessages{Messages: []fleetapi.ChatMessage{}, Cursor: cursor, More: more, Status: status}
-			for _, y := range ms {
-				id := strconv.FormatInt(y.ID, 10)
-				out.Cursor = id
-				msg := fleetapi.ChatMessage{ID: id, Role: y.Role, Text: y.Text, Time: y.At}
-				if x.Waiting(y) {
-					msg.State = fleetapi.ChatWaiting
-				}
-				out.Messages = append(out.Messages, msg)
-			}
-			return out, nil
+			return a.messages(m, x, ms, fleetapi.ChatMessages{Cursor: cursor, More: more}), nil
 		}
 		select {
 		case <-changed:
@@ -435,4 +573,30 @@ func (g *Groups) ChatTurns(x agentchat.Chat) (out []agentchat.Turns) {
 		out = append(out, agentchat.Turns{Most: r.MaxTurns(), Of: func(profile string) bool { return allow.Has(r.Profiles, profile) }})
 	}
 	return out
+}
+
+// ChatWake says whether a sleeping chat may be open again: as many of its
+// owner's may be at once as an entry that gives them its profile has room for.
+func (g *Groups) ChatWake(x agentchat.Chat, open []agentchat.Chat) error {
+	var rules []allow.Rule
+	if !x.Admin { // whose bound is one for all profiles, as when a chat is made
+		rules = g.chatRules(x)
+	} else if len(open) < fleetapi.ChatMaxOpen {
+		return nil
+	}
+	for _, r := range rules {
+		n := 0
+		for _, o := range open {
+			if allow.Has(r.Profiles, o.Profile) {
+				n++
+			}
+		}
+		if n < r.MaxOpen() {
+			return nil
+		}
+	}
+	if len(rules) == 0 && !x.Admin { // whether the owner has a right at all is MayChat's to say
+		return nil
+	}
+	return fmt.Errorf("%s has %d chats open, the most there may be: end one, or wait until one sleeps", x.Owner, len(open))
 }

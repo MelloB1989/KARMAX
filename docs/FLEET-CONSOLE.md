@@ -223,6 +223,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/events` | full, console, guest | `fleetctl events` | an agent's recorded events; a guest's lent agents' only, without other people's tasks; a project lead's its project's only |
 | `GET /v1/usage` | full, console, guest | `fleetctl usage` | tokens and cost, by agent or model; a guest's lent agents' only, by agent |
 | `GET /v1/history` | full, console | `fleetctl history` | an agent's past tasks; a project lead's its project's only |
+| `GET /v1/board` | full, group | your own client | each agent, its state and the title, project and repo of its task; no brief |
 | `GET /v1/quota` | full, console, guest, group | `fleetctl quota` | each subscription's 5 h and 7 d windows |
 | `POST /v1/quota/refresh` | full, console | `fleetctl quota refresh`, Quota tab `r` | fleetd reads every account's live windows now (one token of Haiku by each account's own token; the orchestrator's by this machine's Claude login) and answers when they are in; a refresh within 5 s of the last is that one; an error naming `quota_probe` when it is off in fleet.yaml |
 | `GET /v1/tasks/{id}` | full, console, guest, sandbox, group | `fleetctl result` | a task with its conversation (brief, reports, follow-ups, oldest first, each with from/to) and the commits on its branch; 404 unknown |
@@ -248,6 +249,17 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/approvals` | full | `fleetctl approvals` | approval requests (`state`: pending by default in fleetctl, or all; `n` newest) |
 | `POST /v1/approvals/{id}/approve` | full | `fleetctl approve` | approve a pending request (409 when it is not pending or past its time; 403 on one's own). A project's approval (merge, plan, spec, milestone) only with the operator's token or from an admin device; a `by` in the body is ignored, the caller's verified identity is recorded |
 | `POST /v1/approvals/{id}/deny` | full | `fleetctl deny` | deny a pending request; `reason` is required and the agent is told it; same rule as approve |
+| `GET /v1/approvals/board` | full, group | your own client | the approvals the caller may see: what waits, and what was decided in the last 7 days; with an ETag and `wait`, held until it changes ([FLEET-ACCESS.md](FLEET-ACCESS.md)) |
+| `GET /v1/approvals/{id}/detail` | full, group | your own client | one of them, with its exact arguments (secrets masked); 404 for one the caller may not see |
+| `POST /v1/approvals/{id}/decide` | full, group | your own client | yes or no to one by a person (`seen`: the version they looked at, 409 when it is another by now; a no wants a `reason`) |
+| `GET /v1/devices` | full, guest, group | your own client | the caller's devices that take notifications; like the next six, a person's own alone, from their device on the tailnet: a token has none ([FLEET-ACCESS.md](FLEET-ACCESS.md#notifications)) |
+| `POST /v1/devices` | full, guest, group | your own client | have this device (`token`, `platform`, `version`) take the caller's notifications, or say that it is still there |
+| `DELETE /v1/devices/{id}` | full, guest, group | your own client | it takes none any more: on signing out |
+| `GET /v1/notifications` | full, guest, group | your own client | the caller's inbox of the last 30 days, 100 at a time (`before`: go on from this id), and how many are unread; with an ETag and `wait`, held until it changes |
+| `POST /v1/notifications/read` | full, guest, group | your own client | mark `ids`, or all up to `upto`, as read |
+| `GET /v1/notifications/settings` | full, guest, group | your own client | the kinds the caller switched off, and their quiet hours |
+| `PUT /v1/notifications/settings` | full, guest, group | your own client | set them |
+| `POST /v1/notifications/send` | full, group | `app.notify` of KARMAX | send a message to a person (`to`: login, email or name) or a `group`; says for each whether it went to devices or is in the inbox alone, and sends nothing when nobody or several people fit |
 | `POST /v1/approvals/{id}/callback` | callback | KARMAX | KARMAX's answer to an approval's ask, with no fleet token: the approval's own callback token (401 with none, 403 when wrong or the approval is not there). Only on the listener `karmax.asks.callback_listen` names (default `api`), 10 a minute per address |
 | `POST /v1/secrets` | full | `fleetctl secret put` | store a secret (`name`, base64 `value`), sealed with fleetd's key; replaces one of that name |
 | `GET /v1/secrets` | full | `fleetctl secret ls` | each secret's name, grants and last read; never a value |
@@ -281,11 +293,26 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/desk/paste` | full | `fleetctl tui` (Sessions) | write a file pasted, dropped or Ctrl+V'd into session `session` (the body, at most 512 MB, named `file`; `kind=tar`: a folder's tar, unpacked) on fleetd's machine, kept 7 days; answers the `path` to type |
 | `GET /v1/desk/file` | full | `fleetctl tui` (Sessions) | the regular file at `path` on fleetd's machine, as a download |
 | `GET /v1/chat/profiles` | tailscale | your own client | the kinds of chat with a fleet agent the caller may start (`FLEET-CHAT-API.md`) |
+| `GET /v1/chat/folders` | tailscale | your own client | the folders `desk.create` lets the caller start a session in, by name |
+| `GET /v1/about` | tailscale | your own client | fleetd's version, and what may be attached, `files`, when it has a store (`FLEET-FILES.md`) |
+| `POST /v1/files` | tailscale | your own client | announce a file for a chat; answers a signed upload to the store |
+| `POST /v1/files/{id}/done` | tailscale | your own client | it is uploaded: fleetd looks whether the store has it as announced |
+| `GET /v1/files/{id}` | tailscale | your own client, `fleetctl files get` | a file's facts and a signed download, for who may read its chat; an agent (`FLEET_AGENT_KEY`) or a desk session (`X-Fleet-Session`): its own |
+| `GET /v1/chat/files` | tailscale | your own client, `fleetctl files ls` | the files of `chat`, newest first; also as `GET /v1/files?chat=` |
 | `GET /v1/chat/sessions` | tailscale | your own client | the chat sessions the caller may see. No token opens the chat routes: admin devices and `customize.yaml`'s groups (`FLEET-CHAT-API.md`) |
 | `GET /v1/chat/sessions/{id}` | tailscale | your own client | one chat session |
 | `POST /v1/chat/sessions` | tailscale | your own client | start Claude Code in a folder, with a first message |
 | `GET /v1/chat/sessions/{id}/messages` | tailscale | your own client | its messages after a cursor; a long poll with `wait` |
+| `GET /v1/chat/sessions/{id}/stream` | tailscale | your own client | it as it goes, `text/event-stream` |
 | `POST /v1/chat/sessions/{id}/messages` | tailscale | your own client | write to it |
+| `POST /v1/chat/sessions/{id}/answer` | tailscale | your own client | answer the question it asks |
+| `POST /v1/chat/sessions/{id}/settings` | tailscale | your own client | switch its model or effort, from its next turn on |
+| `GET /v1/agents/{slot}/chat` | tailscale | your own client | what a slot is at, for `agents.watch` |
+| `GET /v1/agents/{slot}/chat/messages` | tailscale | your own client | its session's messages, held open for new ones |
+| `GET /v1/agents/{slot}/chat/stream` | tailscale | your own client | it as it goes, `text/event-stream`, from one task to the next |
+| `POST /v1/agents/{slot}/chat/messages` | tailscale | your own client | a word to it about its open task, for `agents.steer` |
+| `POST /v1/agents/{slot}/chat/answer` | tailscale | your own client | the answer to the question it waits on, for `agents.steer` |
+| `PATCH /v1/chat/sessions/{id}` | tailscale | your own client | give a chat with an agent another subject |
 | `DELETE /v1/chat/sessions/{id}` | tailscale | your own client | end it |
 | `GET /v1/files` | full | `fleetctl tui` (Files) | the folder at `path` on fleetd's machine (a file's path: its folder, the file as `focus`), gzipped when big |
 | `POST /v1/files/op` | full | `fleetctl tui` (Files) | `mkdir`, `rename`, `trash` (kept a week) or `delete` (for good) |

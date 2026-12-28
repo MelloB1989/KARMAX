@@ -46,6 +46,15 @@ type Extension struct {
 	// background is started with Host.Go, never with a bare go: a panic there
 	// would end fleetd.
 	Start func(ctx context.Context, h Host) (map[string]http.Handler, error)
+	// MayRead, when there is one, says which of some repos a person may read:
+	// customize.yaml's repo_rights names the one extension that is asked. It
+	// is asked before each answer of a chat with an agent, and when the chat
+	// opens a repo; a yes or no is kept for five minutes. It has five
+	// seconds. A repo that is not in its answer, an error and no answer are a
+	// no. Always the whole list is asked about, so that how long it takes
+	// tells nobody which name is one they may not read. who has no Name and no
+	// Device.
+	MayRead func(ctx context.Context, h Host, who Person, repos []string) (map[string]bool, error)
 }
 
 // API is one right that a group can be given in customize.yaml.
@@ -72,12 +81,35 @@ type Host interface {
 	// Who is the person who made a request, as Tailscale and customize.yaml
 	// say. Use it with the request that the handler was given.
 	Who(r *http.Request) Person
+	// Notify tells people that something of theirs changed: it is in their
+	// inbox, and on their devices as they set it. It wakes no agent and no
+	// assistant. Who the fleet does not know, or who may not use the
+	// extension, is left out. What they read is asked of Reads each time.
+	Notify(n Notice) error
+	// Reads sets what says which notices somebody may still read, by their
+	// keys: f returns those of keys that p may. fleetd asks when it pushes and
+	// each time p looks into their inbox, and shows none of the others. Set it
+	// in Start. While there is none, or it fails or takes more than two
+	// seconds, a notice is "Something changed", without its words and link.
+	Reads(f func(ctx context.Context, p Person, keys []string) ([]string, error))
 	// Go runs f in the background until the extension ends. When f panics it
 	// is logged and f is started again after a while; when f returns, it is done.
 	Go(what string, f func(ctx context.Context))
 }
 
-// Person is who made a request.
+// Notice is one thing to tell people.
+type Notice struct {
+	To []string // logins
+	// Title goes through the servers of others to a phone's lock screen, Body
+	// stays with fleetd unless fleet.yaml says otherwise. Link is a path of the
+	// app ("/intent/7") or an https address.
+	Title, Body, Link string
+	// Key names what is told: "7:approved". It is required, and told to a
+	// person once.
+	Key string
+}
+
+// Person is who made a request, or whose device a notice is for.
 type Person struct {
 	// Login is the Tailscale login; "" for the operator's own token on
 	// fleetd's machine, which has no login.

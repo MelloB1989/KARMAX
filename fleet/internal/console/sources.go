@@ -280,6 +280,11 @@ func (s *Sources) Fill(snap *Snapshot) {
 				a.ContextPct, a.FiveHourPct, a.SevenDayPct = sl.ContextPct, sl.FiveHourPct, sl.SevenDayPct
 				a.FiveHourResets, a.StatuslineAt = sl.FiveHourResets, sl.At
 			}
+			// The status line has the quota as of its session's last turn; fleetd
+			// has the account's newest.
+			if r, ok := rows[c.Name]; ok && !r.QuotaAsOf.IsZero() {
+				a.FiveHourPct, a.SevenDayPct, a.FiveHourResets = r.FiveHourPct, r.SevenDayPct, r.FiveHourResets
+			}
 			a.CurrentTool, a.LastEventAt = s.events.tool(c.Name, s.currentSession(rows)(c.Name))
 			a.Container = s.docker.container(c.Container, now)
 		}

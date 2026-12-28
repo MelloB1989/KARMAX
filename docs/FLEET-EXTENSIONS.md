@@ -154,6 +154,8 @@ the extension and its APIs. The other way round, before going back to a fleetd w
 | `StateDir()` | a private directory in fleetd's state directory |
 | `Who(r)` | who asks: login, name, device, admin or not, groups |
 | `Projects(ctx)` | the open projects, their leads, their plans' tasks, and who works on what since when |
+| `Notify(notice)` | tell people (logins) that something of theirs changed: in their inbox, and on their phones as they set it ([FLEET-ACCESS.md](FLEET-ACCESS.md#notifications)). Who the fleet does not know, or who has none of the extension's APIs now, is left out; the same `Key` is told once, and every notice needs one. It wakes no agent |
+| `Reads(f)` | set in `Start`: `f` says which notices, by their `Key`, somebody may still read. fleetd asks it as it pushes and each time an inbox is read, and shows none of the others. Without an answer in two seconds, or without `f`, a notice is only "Something changed" |
 | `Go(what, f)` | background work, started again 10 seconds after a panic |
 | `Log(format, ...)` | fleetd's log |
 
@@ -170,6 +172,26 @@ are against mistakes, not against an extension that means harm.
   the caller loses the right, or fleetd stops.
 - A request's body may have 1 MB, an answer 16 MB. An answer is sent when the handler returns, so nothing can be
   streamed. An extension has at most 128 requests open.
+
+## Say who may read a repo
+
+An extension with `MayRead` can decide which repos a person sees in a chat with an agent
+([FLEET-ACCESS.md](FLEET-ACCESS.md), "More repos"). `repo_rights: <extension>` in `customize.yaml` has fleetd ask it; one
+extension alone is asked.
+
+```go
+MayRead: func(ctx context.Context, h ext.Host, who ext.Person, repos []string) (map[string]bool, error) {
+	return onTheCodeHost(ctx, who.Login, repos)
+},
+```
+
+- It is given the login, the groups and whether the person is an admin, and all repos of the profile at once. Answer for
+  each: one that is not in the map is a no.
+- It has 5 seconds. An error, a panic or no answer is a no to everything: chats lose what they had open and the session
+  that read it. So keep your own copy of the rights for when the code host is away, as long as you would trust it. An
+  extension that is starting or failed to start is not asked: the chats wait and lose nothing. So have `Start` fail when it cannot
+  answer for the rights.
+- A yes or no is kept for 5 minutes for the person, a failure for 20 seconds.
 
 ## The screen
 

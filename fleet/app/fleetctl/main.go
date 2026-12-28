@@ -117,6 +117,8 @@ Work (fleetd):
   cp <local>... <agent>[:<dir>]       copy files and directories into an agent's container (default /work/inbox/);
   cp <agent>:<path> [<localdir>]      or out of it. Under /work or /tmp only; symlinks are copied as links and
                                       never out of the tree; a guest: only its lent agents, not at work for others
+  files ls | files get <id> [--to P]   from inside a session: the files people attached to what they wrote to it, and
+                                      one of them again (into a new folder of /tmp, or to P)
   sync [--delete] [--dry-run] [--exclude P] <localdir> <agent>:<dir>   (or the reverse) rsync through fleetd
                                       (full scope; needs rsync here and in the image); --idle-timeout D (5m; 0 for none)
                                       stops a sync when nothing has moved either way for D
@@ -420,7 +422,8 @@ func (c *client) send(method, path string, in, out any) error {
 	}
 	// A connect fleetd does not answer (its host is down) fails in seconds,
 	// not the minutes TCP would wait: callers retry, or queue (tell).
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}
+	// One request, one connection: kept, each would stay open for good, for no other call has this transport.
+	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, DisableKeepAlives: true}
 	resp, err := (&http.Client{Timeout: timeout, Transport: tr}).Do(req)
 	if err != nil {
 		return fmt.Errorf("fleetd unreachable at %s: %w", c.base, err)
@@ -1066,6 +1069,8 @@ func run(cmd string, args []string) error {
 		return runCmd(args)
 	case "pick":
 		return pickCmd(args)
+	case "files":
+		return filesCmd(args) // attached.go
 	case "cp":
 		return cpCmd(args)
 	case "rsh":

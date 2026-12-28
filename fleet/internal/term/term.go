@@ -258,6 +258,8 @@ type Session struct {
 	// Resized is called after the pty takes a size the client sent: a
 	// typist sizes the tmux window to its terminal.
 	Resized func(cols, rows int)
+	// Typed is called with the client's keys before the command has them.
+	Typed func(keys []byte)
 	// Idle ends the session when the client sends nothing for this long; 0
 	// never does.
 	Idle time.Duration
@@ -329,6 +331,9 @@ func (s *Session) Run(ctx context.Context, c *Conn) Result {
 	keys := make(chan []byte, 64)
 	go func() {
 		for b := range keys {
+			if s.Typed != nil {
+				s.Typed(b)
+			}
 			if _, err := f.Write(b); err != nil {
 				return
 			}

@@ -21,13 +21,20 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // chatFake is a desk with no tmux and no Claude Code behind it.
 type chatFake struct {
+	said      string                            // by Say, last
+	sent      map[string]bool                   // by Say, all
+	answered  []fleetapi.ChatAnswerPart         // to Answer, last
+	questions map[string]*fleetapi.ChatQuestion // by Claude Code session
 	DeskOps
+	wrote      func(id, text string) *who.Person // the desk's record, nil for none
 	mu         sync.Mutex
 	sessions   []fleetapi.DeskSession
+	spaces     []fleetapi.DeskWorkspace
 	made       []fleetapi.DeskCreate
 	calls      []string
 	transcript map[string]string // by Claude Code session
@@ -39,7 +46,7 @@ type chatFake struct {
 func (f *chatFake) Changes(context.Context, string, time.Duration) (fleetapi.DeskList, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return fleetapi.DeskList{Sessions: slices.Clone(f.sessions)}, nil
+	return fleetapi.DeskList{Sessions: slices.Clone(f.sessions), Workspaces: f.spaces}, nil
 }
 
 func (f *chatFake) Create(_ context.Context, c fleetapi.DeskCreate) (fleetapi.DeskSession, error) {
@@ -76,8 +83,26 @@ func (f *chatFake) Say(_ context.Context, name, text string, may func() error) e
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, "say "+name)
+	f.calls, f.said = append(f.calls, "say "+name), text
+	if f.sent == nil {
+		f.sent = map[string]bool{}
+	}
+	f.sent[text] = true
 	return f.sayErr
+}
+
+// Wrote knows what Say sent, as the desk's record does, unless a test has a record of its own.
+func (f *chatFake) Wrote(id, text string, _ time.Time) *who.Person {
+	if f.wrote != nil {
+		return f.wrote(id, text)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.sent[text] {
+		return nil
+	}
+	by, _ := who.Read(text)
+	return by
 }
 
 func (f *chatFake) TranscriptFrom(_ context.Context, _, id string, from int64, limit int) ([]byte, error) {
@@ -89,6 +114,46 @@ func (f *chatFake) TranscriptFrom(_ context.Context, _, id string, from int64, l
 	}
 	t = t[min(from, int64(len(t))):]
 	return []byte(t[:min(limit, len(t))]), nil
+}
+
+func (f *chatFake) TranscriptBefore(_ context.Context, _, id string, to int64, limit int) ([]byte, int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.transcript[id]
+	if !ok {
+		return nil, 0, os.ErrNotExist
+	}
+	if n := int64(len(t)); to < 0 || to > n {
+		to = n
+	}
+	from := max(0, to-int64(limit))
+	return []byte(t[from:to]), from, nil
+}
+
+func (f *chatFake) lastSaid() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.said
+}
+
+func (f *chatFake) Question(_ context.Context, _, id string) (*fleetapi.ChatQuestion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.questions[id], nil
+}
+
+func (f *chatFake) Answer(_ context.Context, name, id string, in []fleetapi.ChatAnswerPart, may func() error) error {
+	if err := may(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if q := f.questions["claude-"+name]; q == nil || q.ID != id {
+		return desk.ErrNotAsked
+	}
+	f.calls = append(f.calls, "answer "+name)
+	f.answered = in
+	return nil
 }
 
 func (f *chatFake) did() []string {
@@ -120,6 +185,7 @@ type chatRig struct {
 	root   string // the builders' folder
 	logged []string
 	cfg    *config.Tailnet
+	who    fakeWho
 }
 
 func (c *chatRig) yaml(text string) {
@@ -179,12 +245,18 @@ func newChatRig(t *testing.T) *chatRig {
 	for ip, w := range tailnetWho {
 		who[ip] = w
 	}
-	c.api = Handler(WithDesk(&fake{}, c.f), Tokens{Full: "full", Relay: "relay", Console: "console", OperatorSHA256: TokenSHA256("op-token"),
-		Leads: func(s string) (string, bool) { return "shop", s == "lead-token" }}, nil)
-	c.cfg = &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()}
-	c.h = Tailnet(c.api, who, c.d, c.cfg, WithGroups(c.g),
-		WithHost(c.self))
+	c.who = who
+	c.useDesk(c.f)
 	return c
+}
+
+// useDesk has the rig's fleetd run with d as its desk.
+func (c *chatRig) useDesk(d ChatDesk) {
+	c.api = Handler(WithDesk(&fake{}, d.(DeskOps)), Tokens{Full: "full", Relay: "relay", Console: "console", OperatorSHA256: TokenSHA256("op-token"),
+		Leads: func(s string) (string, bool) { return "shop", s == "lead-token" }}, nil)
+	c.cfg = &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: c.t.TempDir()}
+	c.h = Tailnet(c.api, c.who, c.d, c.cfg, WithGroups(c.g),
+		WithHost(c.self))
 }
 
 func (c *chatRig) do(ip, method, path, body string) *httptest.ResponseRecorder {
@@ -282,7 +354,7 @@ func TestAGroupOpensNothingElse(t *testing.T) {
 	c := newChatRig(t)
 	for _, rt := range routeIndex(t, c.api) {
 		method, path, _ := strings.Cut(rt.Route, " ")
-		if strings.HasPrefix(path, "/v1/chat/") || allow.Always(rt.Route) {
+		if strings.HasPrefix(path, "/v1/chat/") || allow.Always(rt.Route) || allow.Own(rt.Route) || rt.Route == "GET /v1/about" || rt.Route == "POST /v1/files" { // a chat's: chatfiles_test.go
 			continue
 		}
 		path = pathValue.ReplaceAllString(path, "x")

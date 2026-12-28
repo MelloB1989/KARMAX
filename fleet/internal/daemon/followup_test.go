@@ -19,9 +19,26 @@ func TestFollowupRelaysToTaskAgent(t *testing.T) {
 	if err := f.Followup(context.Background(), "T1", "karmax", "also cover the empty case", t0); err != nil {
 		t.Fatal(err)
 	}
-	want := "relay karmax→agent-03: Task T1 follow-up from karmax. also cover the empty case"
+	want := "relay karmax→agent-03: From: session karmax\nTask T1 follow-up from karmax. also cover the empty case"
 	if !slices.Contains(boxes["agent-03"].calls, want) {
 		t.Fatalf("calls = %q, want %q", boxes["agent-03"].calls, want)
+	}
+}
+
+// A person who may steer an agent writes under the task of the one who gave it, who finds it there.
+func TestAFollowupByAnotherIsFiledUnderTheTask(t *testing.T) {
+	t.Parallel()
+	f, boxes, _ := newFleet(t)
+	_ = f.Assign(context.Background(), "agent-03", "T1", "karmax", "", t0)
+	if err := f.Followup(context.Background(), "T1", "ada@example.com", "/clear", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if want := "relay ada@example.com→agent-03: From: ada@example.com <ada@example.com> (no role, fleetctl)\nTask T1 follow-up from ada@example.com. /clear"; !slices.Contains(boxes["agent-03"].calls, want) {
+		t.Fatalf("calls = %q, want %q", boxes["agent-03"].calls, want)
+	}
+	l, err := f.db.TaskThread("T1")
+	if err != nil || !slices.ContainsFunc(l, func(r ledger.Relay) bool { return r.From == "ada@example.com" && strings.Contains(r.Text, "/clear") }) {
+		t.Errorf("filed %+v %v", l, err)
 	}
 }
 
@@ -59,7 +76,7 @@ func TestCancelInterruptsTellsCloses(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"interrupt",
-		"relay karmax→agent-03: Task T1 was cancelled by karmax: stop work on it now, leave the branch as it is, and report nothing further. wrong repo"}
+		"relay karmax→agent-03: From: session karmax\nTask T1 was cancelled by karmax: stop work on it now, leave the branch as it is, and report nothing further. wrong repo"}
 	if !slices.Equal(boxes["agent-03"].calls, want) {
 		t.Fatalf("calls = %q", boxes["agent-03"].calls)
 	}

@@ -70,9 +70,13 @@ var timeoutBin = sync.OnceValue(func() string { p, _ := exec.LookPath("timeout")
 // sudoArgv runs argv as user, never asking for a password. sudo is root's, so
 // fleetd cannot end it: timeout, as that user, ends what it runs.
 func (m *Manager) sudoArgv(user string, argv ...string) []string {
+	return m.sudoArgvFor(asUserTimeout, user, argv...)
+}
+
+func (m *Manager) sudoArgvFor(most time.Duration, user string, argv ...string) []string {
 	out := []string{m.sudo(), "-n", "-u", user, "-H", "--"}
 	if t := timeoutBin(); t != "" {
-		out = append(out, t, "-k", "1", strconv.Itoa(int(asUserTimeout/time.Second)))
+		out = append(out, t, "-k", "1", strconv.Itoa(max(1, int(most/time.Second))))
 	}
 	return append(out, argv...)
 }

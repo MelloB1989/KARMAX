@@ -103,21 +103,64 @@ func (f *Fleet) Ask(ctx context.Context, from, text string, timeout time.Duratio
 // answerBlocked gives text to the ask blocked on a task, if one is, and files
 // it under the task as the answer. It does not go through deliverMsg, so it
 // is redacted here.
-func (f *Fleet) answerBlocked(task, from, agent, text string, now time.Time) bool {
-	text = f.redactSecrets(text)
+func (f *Fleet) answerBlocked(ctx context.Context, task, from, agent, text string, now time.Time) bool {
 	f.askMu.Lock()
 	defer f.askMu.Unlock()
+	return f.answerHeld(ctx, task, from, agent, text, now)
+}
+
+// answerHeld is answerBlocked for who holds askMu.
+func (f *Fleet) answerHeld(ctx context.Context, task, from, agent, text string, now time.Time) bool {
+	text = f.redactSecrets(text)
 	a := f.asks[task]
 	if a == nil || a.done {
 		return false
 	}
-	if err := f.db.AddRelay(ledger.Relay{From: from, To: agent, Task: task, Text: text, Kind: ledger.KindAnswer, At: now, Delivered: true}); err != nil {
+	if err := f.db.AddRelay(ledger.Relay{From: from, To: agent, Task: task, Text: text, Kind: ledger.KindAnswer, At: now, Delivered: true, Writer: f.Writer(ctx, from, now)}); err != nil {
 		f.Log("ledger: answer on %s: %v", task, err)
 	}
 	a.done = true
-	a.ch <- text
+	a.ch <- f.Signed(ctx, from, text, now)
 	f.event(agent, "fleet.answer", "", map[string]any{"task": task, "by": from, "size": len(text)})
 	return true
+}
+
+// OpenQuestion is the question a task's agent waits for an answer to, nil for none.
+func (f *Fleet) OpenQuestion(task string) (*ledger.Question, error) {
+	qs, err := f.db.Unanswered()
+	for i := range qs {
+		if qs[i].Task == task {
+			return &qs[i], err
+		}
+	}
+	return nil, err
+}
+
+// AnswerQuestion is Answer to one question by its id: ErrConflict when it is
+// answered already, by whoever was first, or was not of this task.
+func (f *Fleet) AnswerQuestion(ctx context.Context, task string, question int64, from, text string, now time.Time) error {
+	f.answerMu.Lock() // one after the other: the second finds the first's on the ledger
+	defer f.answerMu.Unlock()
+	t, err := f.openTask(task)
+	if err != nil {
+		return err
+	}
+	blocked, err := func() (bool, error) {
+		f.askMu.Lock() // the lead's answer goes in under it
+		defer f.askMu.Unlock()
+		q, err := f.OpenQuestion(task)
+		if err != nil {
+			return false, err
+		}
+		if q == nil || q.ID != question {
+			return false, fmt.Errorf("%w: the question is already answered", ErrConflict)
+		}
+		return f.answerHeld(ctx, task, from, t.Agent, text, now), nil
+	}()
+	if err != nil || blocked {
+		return err
+	}
+	return f.Followup(ctx, task, from, text, now) // its ask ran out of time
 }
 
 // Answer answers the question an agent is blocked on under a task: the text
@@ -128,7 +171,7 @@ func (f *Fleet) Answer(ctx context.Context, task, from, text string, now time.Ti
 	if err != nil {
 		return false, err
 	}
-	if f.answerBlocked(task, from, t.Agent, text, now) {
+	if f.answerBlocked(ctx, task, from, t.Agent, text, now) {
 		return true, nil
 	}
 	return false, f.Followup(ctx, task, from, text, now)
@@ -158,9 +201,9 @@ func (f *Fleet) escalate(ctx context.Context, now time.Time) {
 		switch {
 		case q.Escalated.IsZero() && now.Sub(q.At) >= window:
 			if orch != "" {
-				if err := f.deliverMsg(ctx, q.Agent, orch, f.escalation(q, now), noTask, "", now, true); err != nil {
+				if err := f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, orch, f.escalation(q, now), noTask, "", now, true); err != nil {
 					var held *Held
-					if !errors.As(err, &held) {
+					if !errors.As(err, &held) && !lost(err) {
 						f.Log("escalate question %d of %s: %v; trying again next tick", q.ID, q.Task, err)
 						continue
 					}

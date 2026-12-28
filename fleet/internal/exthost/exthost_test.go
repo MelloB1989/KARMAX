@@ -211,13 +211,16 @@ func TestAnExtensionNeverHarmsFleetd(t *testing.T) {
 	if a, b := <-loops, <-loops; a != 1 || b != 2 {
 		t.Errorf("the loop ran %d, %d", a, b)
 	}
-	// Requests that never return have a bound.
-	for range maxOpen {
-		h := hs.by["good"]
-		select {
-		case h.open <- struct{}{}:
-		default:
+	// Requests that never return have a bound. One that was answered gives its place back a moment after its answer:
+	// only the one that hangs still has its own.
+	h := hs.by["good"]
+	for end := time.Now().Add(10 * time.Second); len(h.open) != 1; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d places are taken, want the hanging request's alone", len(h.open))
 		}
+	}
+	for range maxOpen - 1 {
+		h.open <- struct{}{}
 	}
 	if _, err := get(hs, "good", ""); !errors.Is(err, ErrBusy) {
 		t.Errorf("full: %v", err)
@@ -286,5 +289,47 @@ func TestRegisterRefusesMistakes(t *testing.T) {
 		if _, ok := ext.Find(e.Name); ok && e.Name != "good" {
 			t.Errorf("%s is registered", e.Name)
 		}
+	}
+}
+
+func TestAnExtensionSaysWhoMayRead(t *testing.T) {
+	h := &host{ext: ext.Extension{Name: "board"}, open: make(chan struct{}, 4), log: t.Logf}
+	hs := &Hosts{by: map[string]*host{"board": h}}
+	ask := func() ([]string, error) {
+		return hs.NoticesRead(context.Background(), "board", ext.Person{Login: "ram@example.com"}, []string{"a", "b"})
+	}
+	if _, err := ask(); !errors.Is(err, ErrNoReads) {
+		t.Errorf("before it says: %v", err)
+	}
+	if _, err := hs.NoticesRead(context.Background(), "none", ext.Person{}, nil); !errors.Is(err, ErrOff) {
+		t.Errorf("one that is off: %v", err)
+	}
+	h.Reads(func(_ context.Context, p ext.Person, keys []string) ([]string, error) { return keys[:1], nil })
+	if got, err := ask(); err != nil || len(got) != 1 || got[0] != "a" {
+		t.Errorf("%q %v", got, err)
+	}
+	h.Reads(func(context.Context, ext.Person, []string) ([]string, error) { panic("x") })
+	if _, err := ask(); !errors.Is(err, ErrPanicked) {
+		t.Errorf("a panic: %v", err)
+	}
+	h.Reads(func(ctx context.Context, _ ext.Person, _ []string) ([]string, error) { select {} })
+	if _, err := ask(); !errors.Is(err, ErrSlow) {
+		t.Errorf("one that hangs: %v", err)
+	}
+}
+
+func TestAnExtensionTellsPeople(t *testing.T) {
+	hs := &Hosts{}
+	h := &host{ext: ext.Extension{Name: "board"}, all: hs}
+	if err := h.Notify(ext.Notice{To: []string{"ram@example.com"}, Title: "Approved"}); err == nil {
+		t.Error("told with nobody to send it")
+	}
+	got := ""
+	hs.Tell(func(from string, n ext.Notice) error {
+		got = from + " " + n.To[0] + " " + n.Title
+		return nil
+	})
+	if err := h.Notify(ext.Notice{To: []string{"ram@example.com"}, Title: "Approved"}); err != nil || got != "board ram@example.com Approved" {
+		t.Errorf("%q %v", got, err)
 	}
 }

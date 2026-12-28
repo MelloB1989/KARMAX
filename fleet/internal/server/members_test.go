@@ -355,7 +355,7 @@ func TestEveryRouteIsGivenOrClosed(t *testing.T) {
 	var is []string
 	for _, r := range idx {
 		is = append(is, r.Route)
-		in, shut := allow.InTable(r.Route) || allow.Always(r.Route), slices.Contains(closed, r.Route)
+		in, shut := allow.InTable(r.Route) || allow.Always(r.Route) || allow.Own(r.Route), slices.Contains(closed, r.Route)
 		if in == shut {
 			t.Errorf("%s: in the table %v, closed to groups %v: put it in internal/allow's table, or in closedRoutes", r.Route, in, shut)
 		}
@@ -553,6 +553,31 @@ func TestABrokenFileHoldsForTenMinutes(t *testing.T) {
 	}
 	if m = newMemberRig(t, broken(memberGroups)); code(m, adaIP) != 403 {
 		t.Error("a start with a broken file has no last good one")
+	}
+}
+
+func TestExplainSaysHowAProfileKeepsAndLends(t *testing.T) {
+	t.Parallel()
+	m := newMemberRig(t, `groups:
+  developers:
+    logins: [ada@example.com]
+    allow: [{api: agents.chat, profiles: [helpdesk]}]
+profiles:
+  helpdesk:
+    agents: ["agent-0?"]
+    trusted: true
+    idle: 2h
+    lend: [gh-read]
+    commands: {github: {run: [gh, api], secret: {GH_TOKEN: gh-read}, args: "repos/acme/[a-z]+"}}
+  old: {agents: [agent-07]}
+`)
+	for login, want := range map[string]bool{"ada@example.com": true, "eve@evil-example.org": false} {
+		var x fleetapi.AccessExplained
+		json.Unmarshal(m.do(opIP, "GET", "/v1/access/explain?login="+login, "").Body.Bytes(), &x)
+		all := strings.Join(x.Notes, "\n")
+		if strings.Contains(all, "asleep after 2h; ended after 90d") != want || strings.Contains(all, "lent gh-read") != want || strings.Contains(all, "profile old") {
+			t.Errorf("%s: %q", login, x.Notes)
+		}
 	}
 }
 

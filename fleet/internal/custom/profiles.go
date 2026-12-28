@@ -20,22 +20,29 @@ import (
 // they are told and what Claude Code may use there.
 type Profile struct {
 	About  string   `yaml:"about,omitempty"`
-	Agents []string `yaml:"agents"`
+	Agents []string `yaml:"agents"` // names, or patterns
 	// Trusted lets the profile name agents that are not sandboxes.
 	Trusted bool `yaml:"trusted,omitempty"`
 	// Brief is the agent's instruction: a file beside customize.yaml.
 	Brief string   `yaml:"brief,omitempty"`
 	Model string   `yaml:"model,omitempty"`
 	Repos []string `yaml:"repos,omitempty"` // under the code directory
+	// MoreRepos are those a chat may open while it runs (more.go).
+	MoreRepos MoreRepos `yaml:"more_repos,omitempty"`
 	// Exclude leaves files of the repos out, by name or path, beside DefaultExclude's.
 	Exclude []string `yaml:"exclude,omitempty"`
 	// Tools is what Claude Code may use; DefaultTools when it is not set.
 	Tools []string `yaml:"tools,omitempty"`
-	// Idle is how long after its last word a chat is ended; DefaultIdle.
+	// Idle is how long after its last word a chat is ended, or put to sleep (Keeps); DefaultIdle.
 	Idle string `yaml:"idle,omitempty"`
 	// Slots is how many chats of the profile may be at work at once on each
 	// of its agents, beside the agent's own work; 1 when it is not set.
 	Slots int `yaml:"slots,omitempty"`
+	// Keep is how long after its last word a chat is ended that sleeps after Idle (Keeps); DefaultKeep.
+	Keep string `yaml:"keep,omitempty"`
+	// Lend names secrets of fleetd that Commands may be given, for one turn at a time.
+	Lend     []string           `yaml:"lend,omitempty"`
+	Commands map[string]Command `yaml:"commands,omitempty"`
 }
 
 // Folder is a folder of files served read-only.
@@ -99,6 +106,7 @@ func (c Config) named(r allow.Rule) (errs []error) {
 			errs = append(errs, fmt.Errorf("profiles: there is no profile %q", p))
 		}
 	}
+	errs = append(errs, c.checkReaders(r)...)
 	for _, f := range r.Files {
 		if _, ok := c.Files[f]; !ok {
 			errs = append(errs, fmt.Errorf("files: there is no folder %q", f))
@@ -109,9 +117,31 @@ func (c Config) named(r allow.Rule) (errs []error) {
 
 // Warnings are what is allowed and should be known.
 func (c Config) Warnings() (out []string) {
+	if c.RepoRights != "" {
+		out = append(out, c.line("repo_rights")+"repo_rights: fleetd takes it, and a change of it, when it is restarted")
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Groups)) {
+		g := c.Groups[name]
+		for _, r := range g.Allow {
+			switch at := fmt.Sprintf("line %d: groups.%s: ", r.Line, name); r.API {
+			case allow.AgentsWatch:
+				if r.Detail != "words" {
+					out = append(out, at+"agents.watch: who has it reads the briefs, code and tool output of these agents; detail: words shows less")
+				}
+			case allow.AgentsSteer:
+				out = append(out, at+"agents.steer: who has it makes these agents do things with the agents' rights")
+				if !slices.ContainsFunc(g.Allow, func(w allow.Rule) bool { return w.API == allow.AgentsWatch }) {
+					out = append(out, at+"agents.steer does nothing for agents that no agents.watch of theirs names")
+				}
+			}
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(c.Profiles)) {
 		if slices.Contains(c.Profiles[name].Tools, "Bash") {
 			out = append(out, fmt.Sprintf("%sprofiles.%s: with Bash in tools, whoever chats can have the agent's Claude login read out", c.line("profiles."+name+".tools"), name))
+		}
+		for _, x := range c.Profiles[name].wide() {
+			out = append(out, fmt.Sprintf("%sprofiles.%s: args of the command %s let any address through, and what it is lent goes there", c.line("profiles."+name+".commands."+x), name, x))
 		}
 	}
 	return out
@@ -140,6 +170,8 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 		for _, r := range p.Repos {
 			if !plainRepo.MatchString(r) || strings.Contains(r, "..") {
 				bad("repos", "repo %q: want a relative path of plain names under the code directory", r)
+			} else if overAttached(r) {
+				bad("repos", noFilesRepo, "repos", r)
 			}
 		}
 		for _, t := range p.Tools {
@@ -160,6 +192,8 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 		if c.written(at+".slots") && (p.Slots < 1 || p.Slots > maxSlots) {
 			bad("slots", "slots: want 1 to %d", maxSlots)
 		}
+		c.checkPool(p, at, bad)
+		c.checkMore(p, at, bad)
 		if c.written(at + ".brief") {
 			if _, err := ReadBrief(dir, p.Brief); err != nil {
 				bad("brief", "brief: %v", err)
@@ -256,8 +290,14 @@ func (c Config) Fits(f Fleet) error {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Profiles)) {
-		for _, a := range c.Profiles[name].Agents {
-			look("profiles."+name, "agents", a, c.Profiles[name].Trusted)
+		p := c.Profiles[name]
+		for _, a := range p.Agents {
+			if !isPattern(a) {
+				look("profiles."+name, "agents", a, p.Trusted)
+			}
+		}
+		if all, ok := f.(interface{ AgentNames() []string }); ok && slices.ContainsFunc(p.Agents, isPattern) && len(p.AgentsIn(f, all.AgentNames())) == 0 {
+			errs = append(errs, fmt.Errorf("%sprofiles.%s: agents: no sandbox of fleet.yaml matches; for other agents write trusted: true", c.line("profiles."+name+".agents"), name))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Groups)) {

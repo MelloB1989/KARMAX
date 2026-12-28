@@ -29,6 +29,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/term"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // ErrNoSession is a name the desk has no session by.
@@ -84,6 +85,8 @@ type Manager struct {
 	// (systemd-run --user --scope), outside fleetd's cgroup: a restart of
 	// fleetd ends everything in that. "" starts it plainly.
 	SystemdRun string
+	// Hide are variables of fleetd's that no session gets, whatever their names.
+	Hide []string
 	// BootID is this boot's id.
 	BootID func() string
 	// Env is the sessions' environment; nil is fleetd's, without what is
@@ -100,6 +103,11 @@ type Manager struct {
 	// written by fleetd; "" runs Claude Code without them. Notes is where
 	// the hooks leave their notes; "" is desk-notes beside State.
 	HookScript, HookSettings, Notes string
+	// AtHost is who works at this machine itself (customize.yaml's people: host); nil: nobody is known.
+	AtHost        func() who.Person
+	whoMu, saidMu sync.Mutex
+	enters        map[string]enter // under saidMu
+	sent          sentLog
 	// Relay sends a message to the Claude Code session named to on this
 	// machine, from another session (Tell); nil and nobody can.
 	Relay func(ctx context.Context, to, from, text string) error
@@ -119,11 +127,13 @@ type Manager struct {
 	held     heldCache             // what each tree holds open, where that is slow (run.go)
 	swept    time.Time             // pastes were last swept
 	optsSet  bool                  // the server's options are set (serverOptions)
-	saying   sayLocks              // one message at a time into a session (say.go)
-	gates    userGates             // calls as sessions' own users (bounded.go)
-	files    userFiles             // their Claude Code session files, as last read (bounded.go)
-	hookFile map[string]string     // each user's hooks' settings file, written before a start (m.mu)
-	asked    map[string]*comeback  // chat sessions on their way back after a boot, by name (m.mu)
+	models   modelList
+	saying   sayLocks             // one message at a time into a session (say.go)
+	gates    userGates            // calls as sessions' own users (bounded.go)
+	laying   userGates            // those with files, which may take long (files.go)
+	files    userFiles            // their Claude Code session files, as last read (bounded.go)
+	hookFile map[string]string    // each user's hooks' settings file, written before a start (m.mu)
+	asked    map[string]*comeback // chat sessions on their way back after a boot, by name (m.mu)
 }
 
 // state is desk.json.
@@ -173,7 +183,7 @@ type record struct {
 }
 
 // hookSettingsFile is new with each change of hooks: a running session keeps the file it was started with.
-const hookSettingsFile = "desk-hooks-v3.json"
+const hookSettingsFile = "desk-hooks-v4.json"
 
 // New is the desk on tmux socket, its record in stateDir.
 func New(socket, stateDir string) *Manager {
@@ -326,7 +336,9 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			p.claude = true
 			p.busy = c.Status == "busy"
 			p.status = claudeStatus(c.Status)
-			p.asked = p.status == fleetapi.StatusWaiting && c.WaitingFor != "dialog open"
+			p.dialog = p.status == fleetapi.StatusWaiting && c.WaitingFor == "dialog open"
+			p.asked = p.status == fleetapi.StatusWaiting && !p.dialog
+			p.version = c.Version
 			if c.StatusAt > 0 {
 				p.statusAt = time.UnixMilli(c.StatusAt)
 			}
@@ -362,6 +374,9 @@ func (m *Manager) renumber() {
 		m.st.Sessions[i].Order = i
 	}
 }
+
+// ErrTaken is a name that another session has.
+var ErrTaken = errors.New("there is a session by this name")
 
 // Create starts a session and records it.
 func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.DeskSession, error) {
@@ -403,10 +418,17 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 		return fleetapi.DeskSession{}, err
 	}
 	name := c.Name
-	if strings.TrimSpace(name) == "" {
+	if strings.TrimSpace(name) == "" && !c.Exact {
 		name = filepath.Base(dir)
 	}
-	name = m.unique(cleanName(name), live)
+	switch clean := cleanName(name); {
+	case c.Exact && clean != name:
+		return fleetapi.DeskSession{}, invalidf("name %q: want at most 40 letters, digits, single - and _", name)
+	case c.Exact && m.unique(name, live) != name:
+		return fleetapi.DeskSession{}, fmt.Errorf("%w: %q", ErrTaken, name)
+	default:
+		name = m.unique(clean, live)
+	}
 	ws := c.Workspace
 	if ws == "" {
 		ws = m.st.Workspaces[0].ID

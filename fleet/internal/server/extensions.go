@@ -96,6 +96,11 @@ func personOf(r *http.Request) ext.Person {
 	if c == nil {
 		return ext.Person{Name: "operator", Admin: scopeOf(r) == full}
 	}
+	return personAs(c)
+}
+
+// personAs is a caller, for an extension.
+func personAs(c *Caller) ext.Person {
 	p := ext.Person{Login: c.Login, Name: c.Name, Device: c.Device, Admin: c.Role == string(fleetapi.RoleAdmin)}
 	for _, g := range c.Groups {
 		p.Groups = append(p.Groups, g.Name)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
@@ -93,11 +95,12 @@ func (l *sayLocks) enter(ctx context.Context, name string) (leave func(), err er
 // Say gives the Claude Code in session name a message as a person at its
 // keyboard would, as plain words (plainMessage). It is one paste from a tmux
 // buffer (send-keys takes no more than 16 KB), then Enter, each only while
-// Claude Code's input box is on the screen and no dialog is. A session still
+// Claude Code's input box is on the screen, empty, and no dialog is: what
+// somebody is typing there would be sent with it (ErrNotTaking). A session still
 // starting is waited for, up to SayWait. may, when given, is asked right
 // before the paste whether the message may still be said; one that is pasted
 // is sent, whatever becomes of its sender.
-func (m *Manager) Say(ctx context.Context, name, text string, may func() error) error {
+func (m *Manager) Say(ctx context.Context, name, text string, may func() error) (err error) {
 	if text = plainMessage(text); text == "" {
 		return invalidf("an empty message")
 	}
@@ -126,14 +129,24 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 	// From here to its Enter it is one act: half of one would go with the next person's message.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sayAct)
 	defer cancel()
+	drop, unsend := m.saidBy(ctx, name, text), m.sends(text)
+	defer func() {
+		if err != nil {
+			drop()
+			unsend()
+		}
+	}()
 	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
-	box, err := m.inputBox(ctx, name)
+	box, _, err := m.inputBox(ctx, name)
 	if err != nil {
 		return err
 	}
 	// A dialog may have come between an earlier try's paste and its Enter: the text is still there.
 	typed, _ := m.tmux(ctx, "show-options", "-pqv", "-t", "="+name+":", "@fleet_typed")
-	if strings.TrimSpace(string(typed)) != mark || !holdsText(box, text) {
+	if strings.TrimSpace(string(typed)) != mark || !isOf(box, text) {
+		if box != "" {
+			return errTyping
+		}
 		if _, err := m.tmux(ctx, "set-option", "-p", "-t", "="+name+":", "@fleet_typed", mark); err != nil {
 			return fmt.Errorf("tmux: %w", err)
 		}
@@ -141,7 +154,7 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 		if err := m.loadBuffer(ctx, buf, text); err != nil {
 			return err
 		}
-		if err := m.press(ctx, name, buf); err != nil {
+		if err := m.press(ctx, name, buf, text); err != nil {
 			_, _ = m.tmux(context.WithoutCancel(ctx), "delete-buffer", "-b", buf)
 			return err
 		}
@@ -151,14 +164,14 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 			return err
 		}
 		if try > 1 {
-			if box, err := m.inputBox(ctx, name); err != nil || !holdsText(box, text) {
+			if box, _, err := m.inputBox(ctx, name); err != nil || !holdsText(box, text) {
 				break // sent: its turn may ask something already
 			}
 			if try > sayTries {
 				return fmt.Errorf("%w: the text stands in its input box, not sent", ErrNotTaking)
 			}
 		}
-		if err := m.press(ctx, name, ""); err != nil {
+		if err := m.press(ctx, name, "", text); err != nil {
 			return err
 		}
 	}
@@ -210,20 +223,142 @@ func (m *Manager) takes(ctx context.Context, name string) (starting bool, err er
 	if p.asked {
 		return false, fmt.Errorf("%w: it asks something, to be answered at its terminal", ErrNotTaking)
 	}
-	_, err = m.inputBox(ctx, name)
+	_, _, err = m.inputBox(ctx, name)
 	return starting && errors.Is(err, ErrNotTaking), err
 }
 
-// inputBox is what stands in the input box on session name's screen, "" when
-// empty; an error when a dialog or no box is there, or when it holds a
-// command or a shell line being typed, which a paste would become part of.
-func (m *Manager) inputBox(ctx context.Context, name string) (string, error) {
-	screen, err := m.screen(ctx, name)
+var errTyping = fmt.Errorf("%w: somebody is typing there", ErrNotTaking)
+
+// inputBox is what was typed into the input box on session name's screen, ""
+// when nothing was, and the screen from the box on; an error when a dialog or
+// no box is there, or when it holds a command or a shell line being typed.
+// What Claude Code suggests stands there dim, and is nobody's text.
+func (m *Manager) inputBox(ctx context.Context, name string) (box, from string, err error) {
+	out, err := m.tmux(ctx, "capture-pane", "-e", "-p", "-t", "="+name+":")
 	if err != nil {
-		return "", err
+		return "", "", fmt.Errorf("capture: %w", err)
 	}
-	box, _, err := readBox(screen)
-	return box, err
+	screen, dim := undim(string(out))
+	box, from, err = readBox(screen)
+	if err != nil || box == "" {
+		return "", from, err
+	}
+	lines := dim[len(dim)-strings.Count(from, "\n")-1:]
+	suggested := false
+	for i, l := range lines[1:] {
+		if strings.HasPrefix(strings.TrimSpace(strings.Split(from, "\n")[i+1]), "──") {
+			break
+		}
+		if l.typed {
+			return box, from, nil
+		}
+		suggested = suggested || l.dim
+	}
+	if suggested {
+		box = ""
+	}
+	return box, from, nil
+}
+
+// dimLine is how a line of a screen is drawn: with dim words, and with words
+// that are neither dim nor under the cursor nor the prompt.
+type dimLine struct{ dim, typed bool }
+
+// undim is a screen captured with its styles (capture-pane -e) as one without
+// them reads, and how each of its lines is drawn. The cursor is one reversed
+// character: on a suggestion it is on its first, which is then not dim.
+func undim(styled string) (screen string, lines []dimLine) {
+	var b, line strings.Builder
+	var l dimLine
+	dim, reversed := false, false
+	end := func() {
+		b.WriteString(strings.TrimRight(line.String(), " "))
+		line.Reset()
+		lines, l = append(lines, l), dimLine{}
+	}
+	for i := 0; i < len(styled); {
+		if styled[i] == 0x1b && i+1 < len(styled) {
+			if styled[i+1] == ']' { // a link, to its end
+				rest := styled[i:]
+				n := len(rest)
+				if e := strings.Index(rest, "\x1b\\"); e >= 0 {
+					n = e + 2
+				}
+				if e := strings.IndexByte(rest, 7); e >= 0 && e < n {
+					n = e + 1
+				}
+				i += n
+				continue
+			}
+			g := sgr.FindStringSubmatch(styled[i:])
+			if g == nil {
+				i += 2
+				continue
+			}
+			i += len(g[0])
+			p := strings.Split(g[1], ";")
+			for k := 0; k < len(p); k++ {
+				switch p[k] {
+				case "", "0":
+					dim, reversed = false, false
+				case "2":
+					dim = true
+				case "22":
+					dim = false
+				case "7":
+					reversed = true
+				case "27":
+					reversed = false
+				case "38", "48", "58": // a colour: 5;n or 2;r;g;b
+					if k+1 < len(p) && p[k+1] == "5" {
+						k += 2
+					} else {
+						k += 4
+					}
+				}
+			}
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(styled[i:])
+		i += n
+		if r == '\n' {
+			end()
+			b.WriteByte('\n')
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		if !unicode.IsSpace(r) && !(r == '❯' && strings.TrimSpace(line.String()) == "") {
+			l.dim = l.dim || dim
+			l.typed = l.typed || !dim && !reversed
+		}
+		line.WriteRune(r)
+	}
+	end()
+	screen = strings.TrimRight(b.String(), "\n")
+	return screen, lines[:strings.Count(screen, "\n")+1]
+}
+
+var sgr = regexp.MustCompile(`^\x1b\[([0-9;]*)m`)
+
+// aPaste is how the input box shows a long paste.
+var aPaste = regexp.MustCompile(`\[Pasted text #\d+(?: \+\d+ lines)?\]`)
+
+// isOf says an input box holds text, or a part of it, and nothing else.
+func isOf(box, text string) bool {
+	box = loose(box)
+	return box != "" && (strings.Contains(loose(text), box) || pasteAlone.MatchString(box))
+}
+
+var pasteAlone = regexp.MustCompile(`^\[Pastedtext#\d+(?:\+\d+lines)?\]$`)
+
+// besides says an input box holds text and something beside it.
+func besides(box, text string) bool {
+	if isOf(box, text) {
+		return false
+	}
+	return strings.Contains(loose(box), loose(text)) || aPaste.MatchString(box)
 }
 
 func (m *Manager) screen(ctx context.Context, name string) (string, error) {
@@ -281,10 +416,10 @@ func (m *Manager) loadBuffer(ctx context.Context, buf, text string) error {
 	return nil
 }
 
-// pressScript pastes tmux buffer $3 into pane $2, or with no buffer presses
-// Enter there, only if its screen still ends in $1; else it prints "moved".
-// From $4 on it is tmux itself. A pane someone scrolled back is brought out of that first.
-const pressScript = `want=$1; pane=$2; buf=$3; shift 3
+// pressScript pastes tmux buffer $2 into pane $1, or with no buffer presses
+// Enter there, only if its screen still ends in what is on stdin; else it
+// prints "moved". From $3 on it is tmux itself. A pane someone scrolled back is brought out of that first.
+const pressScript = `want=$(cat); pane=$1; buf=$2; shift 2
 now=$("$@" capture-pane -p -t "$pane") || exit 1
 case "$now" in "$want"|*"
 $want") ;; *) echo moved; exit 0 ;; esac
@@ -294,19 +429,19 @@ exec "$@" send-keys -t "$pane" Enter`
 
 const pressTries = 5
 
-// press pastes buffer buf into session name, or with "" presses Enter, looking
-// at the screen in the very command that does it: a dialog gets nothing.
-func (m *Manager) press(ctx context.Context, name, buf string) error {
+// press pastes buffer buf, which holds text, into session name, or with ""
+// presses Enter, looking at the screen in the very command that does it: a
+// dialog gets nothing, nor does a box where somebody typed something else.
+func (m *Manager) press(ctx context.Context, name, buf, text string) error {
 	for range pressTries {
-		screen, err := m.screen(ctx, name)
+		box, from, err := m.inputBox(ctx, name)
 		if err != nil {
 			return err
 		}
-		_, from, err := readBox(screen)
-		if err != nil {
-			return err
+		if buf != "" && box != "" || buf == "" && besides(box, text) {
+			return errTyping
 		}
-		out, err := m.run(ctx, append([]string{"/bin/sh", "-c", pressScript, "sh", from, "=" + name + ":", buf, m.Tmux}, m.tmuxArgs()...))
+		out, err := m.runIn(ctx, from, append([]string{"/bin/sh", "-c", pressScript, "sh", "=" + name + ":", buf, m.Tmux}, m.tmuxArgs()...))
 		if err != nil {
 			return fmt.Errorf("tmux: %w", err)
 		}

@@ -3,6 +3,7 @@ package ledger
 import (
 	"database/sql"
 	"encoding/json"
+	"sync"
 	"time"
 )
 
@@ -28,11 +29,13 @@ type Approval struct {
 	State  string          `json:"state"`
 	// DecidedBy is who approved or denied it; Note is the reason given for a
 	// deny, or how the run went.
-	DecidedBy string    `json:"decided_by,omitempty"`
-	Note      string    `json:"note,omitempty"`
-	At        time.Time `json:"at"`
-	Decided   time.Time `json:"decided,omitzero"`
-	Expires   time.Time `json:"expires"`
+	DecidedBy string `json:"decided_by,omitempty"`
+	// DecidedName is their name, where the request that decided it told it.
+	DecidedName string    `json:"decided_name,omitempty"`
+	Note        string    `json:"note,omitempty"`
+	At          time.Time `json:"at"`
+	Decided     time.Time `json:"decided,omitzero"`
+	Expires     time.Time `json:"expires"`
 	// Kind is what is asked (ApprovalKarmax when empty); Project and Ref say which project and what in it.
 	Kind    string `json:"kind"`
 	Project string `json:"project,omitempty"`
@@ -67,18 +70,19 @@ func (db *DB) AddApproval(a Approval) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	db.approvals.fire()
 	return res.LastInsertId()
 }
 
 const approvalCols = `id, agent, COALESCE(task,''), tool, COALESCE(args,'{}'), COALESCE(reason,''), state,
-	COALESCE(decided_by,''), COALESCE(note,''), at, decided, expires, COALESCE(kind,'karmax'), COALESCE(project,''), COALESCE(ref,''), COALESCE(ask_id,''), COALESCE(head,'')`
+	COALESCE(decided_by,''), COALESCE(note,''), at, decided, expires, COALESCE(kind,'karmax'), COALESCE(project,''), COALESCE(ref,''), COALESCE(ask_id,''), COALESCE(head,''), COALESCE(decided_name,'')`
 
 func scanApproval(row interface{ Scan(...any) error }) (Approval, error) {
 	var a Approval
 	var args string
 	var at, expires int64
 	var decided sql.NullInt64
-	err := row.Scan(&a.ID, &a.Agent, &a.Task, &a.Tool, &args, &a.Reason, &a.State, &a.DecidedBy, &a.Note, &at, &decided, &expires, &a.Kind, &a.Project, &a.Ref, &a.AskID, &a.Head)
+	err := row.Scan(&a.ID, &a.Agent, &a.Task, &a.Tool, &args, &a.Reason, &a.State, &a.DecidedBy, &a.Note, &at, &decided, &expires, &a.Kind, &a.Project, &a.Ref, &a.AskID, &a.Head, &a.DecidedName)
 	a.Args = json.RawMessage(args)
 	a.At, a.Decided, a.Expires = time.Unix(at, 0).UTC(), fromUnix(decided), time.Unix(expires, 0).UTC()
 	return a, err
@@ -142,17 +146,28 @@ func (db *DB) MoveApproval(id int64, from, to, by, note string, at time.Time) (b
 		return false, err
 	}
 	n, err := res.RowsAffected()
+	if n > 0 {
+		db.approvals.fire()
+	}
 	return n == 1, err
 }
 
 // DecideApproval moves a pending request that has not expired by now to to; one of two racing decisions wins.
 func (db *DB) DecideApproval(id int64, to, by, note string, now time.Time) (bool, error) {
+	return db.DecideApprovalAs(id, to, by, "", note, now)
+}
+
+// DecideApprovalAs is DecideApproval by somebody whose name is known.
+func (db *DB) DecideApprovalAs(id int64, to, by, name, note string, now time.Time) (bool, error) {
 	res, err := db.sql.Exec(`UPDATE approvals SET state=?, decided_by=COALESCE(?, decided_by), note=COALESCE(?, note),
-		decided=COALESCE(decided, ?) WHERE id=? AND state=? AND expires > ?`, to, nullStr(by), nullStr(note), now.Unix(), id, Pending, now.Unix())
+		decided=COALESCE(decided, ?), decided_name=? WHERE id=? AND state=? AND expires > ?`, to, nullStr(by), nullStr(note), now.Unix(), nullStr(name), id, Pending, now.Unix())
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
+	if n > 0 {
+		db.approvals.fire()
+	}
 	return n == 1, err
 }
 
@@ -200,4 +215,49 @@ func (db *DB) ApprovalAskToken(id int64) (string, error) {
 	var h string
 	err := db.sql.QueryRow(`SELECT COALESCE(ask_token,'') FROM approvals WHERE id=?`, id).Scan(&h)
 	return h, err
+}
+
+// ApprovalsSince is every pending request, and each one decided since then, oldest first.
+func (db *DB) ApprovalsSince(since time.Time) ([]Approval, error) {
+	rows, err := db.sql.Query(`SELECT `+approvalCols+` FROM approvals WHERE state=? OR decided >= ? ORDER BY id`, Pending, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Approval{}
+	for rows.Next() {
+		a, err := scanApproval(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ApprovalsChanged is closed at the next change of any request.
+func (db *DB) ApprovalsChanged() <-chan struct{} { return db.approvals.next() }
+
+// signal tells everybody who waits that something changed.
+type signal struct {
+	mu sync.Mutex
+	ch chan struct{}
+}
+
+func (s *signal) next() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ch == nil {
+		s.ch = make(chan struct{})
+	}
+	return s.ch
+}
+
+func (s *signal) fire() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ch != nil {
+		close(s.ch)
+		s.ch = nil
+	}
 }

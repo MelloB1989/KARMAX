@@ -45,6 +45,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/panics"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // repoPath is a relative path of plain names, none hidden, "..", or one a command takes for a flag.
@@ -308,6 +309,12 @@ func answer(w http.ResponseWriter, v any, err error) {
 		if ue, ok := err.(unauthorized); ok {
 			code, err = http.StatusUnauthorized, ue.error
 		}
+		if ue, ok := err.(unavailable); ok {
+			code, err = http.StatusServiceUnavailable, ue.error
+		}
+		if ue, ok := err.(unsupported); ok {
+			code, err = http.StatusUnsupportedMediaType, ue.error
+		}
 		if te, ok := err.(tooMany); ok {
 			code, err = http.StatusTooManyRequests, te.error
 		}
@@ -334,6 +341,10 @@ func answer(w http.ResponseWriter, v any, err error) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if c, ok := v.(created); ok {
+		w.WriteHeader(http.StatusCreated)
+		v = c.v
+	}
 	_ = json.NewEncoder(w).Encode(v)
 }
 
@@ -381,7 +392,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				writeErr(w, http.StatusForbidden, fmt.Errorf("a request from a web page (%s): fleetd's API takes none", cmp.Or(r.Header.Get("Origin"), r.Header.Get("Sec-Fetch-Site"))))
 				return
 			}
+			defer notifierOf(ops).looks(r)()
 			s := tok.scope(r)
+			r = r.WithContext(asked(r, s))
 			isOperator, leadOfToken := s == operator, ""
 			if c := callerOf(r); c != nil {
 				s = c.scope() // the tailnet: who, not a token
@@ -1375,6 +1388,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	watchRoutes(route, long, ops)
 	accessRoutes(route, ops)
 	explainRoutes(route, ops)
+	boardRoute(route, ops)
+	approvalRoutes(route, long, ops)
+	notifyRoutes(route, long, ops)
 	extensionRoutes(route, ops, long)
 	hostRoute("up", ops.Up)
 	hostRoute("down", ops.Down)
@@ -1386,7 +1402,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	awsRoutes(route, ops)
 	repoRoutes(route, ops) // aws.go
 	deskRoutes(route, long, ops)
-	chatRoutes(route, long, ops) // chat.go
+	chatRoutes(route, long, ops)          // chat.go
+	chatFileRoutes(route, long, ops, tok) // chatfiles.go
 	fileRoutes(route, ops)
 	skillRoutes(route, ops)
 	skillLibRoutes(route, ops) // skilllib.go
@@ -1396,7 +1413,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	diffRoutes(route, ops)     // diff.go
 	viewFileRoutes(route, ops) // viewfile.go
 
-	return recovered(withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, mux)))
+	return recovered(withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, chatFilesList(attachOf(ops), mux))))
 }
 
 type agentKey struct{}
@@ -1514,10 +1531,14 @@ type Caller struct {
 	MaxOpen int
 	// Device is the tailnet name, shown; StableID is what the tag binds.
 	Device, StableID string
+	// Shared: the device is another tailnet's.
+	Shared bool
 	// Lent is a guest device's agents.
 	Lent []string
 	// Groups are the groups of customize.yaml the caller is in: the chat API's rights.
 	Groups []Grant
+	// Person is who they are to a session they write to.
+	Person who.Person
 	// Named is a request that called fleetd by its own address or name: a web
 	// page led to that address has another.
 	Named bool
@@ -1824,7 +1845,7 @@ func body(r *http.Request, v any) error {
 	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(v); err != nil {
 		return badRequest{fmt.Errorf("bad JSON body: %w", err)}
 	}
-	return nil
+	return notFleetd(v)
 }
 
 func sinceParam(r *http.Request, def string) (time.Time, error) {

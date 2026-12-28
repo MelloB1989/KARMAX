@@ -193,6 +193,18 @@ func (c Container) Stream(ctx context.Context, stdin io.Reader, stdout io.Writer
 	return s.Stream(ctx, c.argv([]string{"-i"}, cmd), stdin, stdout)
 }
 
+// RootStream is Stream as root, for a container alone as RootIn.
+func (c Container) RootStream(ctx context.Context, stdin io.Reader, stdout io.Writer, cmd ...string) (Result, error) {
+	if c.native() {
+		return Result{Exit: -1}, errors.New("this agent runs in no container")
+	}
+	s, ok := c.runner().(Streamer)
+	if !ok {
+		return Result{Exit: -1}, errors.New("this host's runner cannot stream")
+	}
+	return s.Stream(ctx, c.argv([]string{"-u", "0:0", "-i"}, cmd), stdin, stdout)
+}
+
 // Sh runs a shell script inside the container, with args as $1….
 func (c Container) Sh(ctx context.Context, script string, args ...string) ([]byte, error) {
 	return c.Run(ctx, append([]string{"sh", "-c", script, "sh"}, args...)...)

@@ -21,6 +21,11 @@ func (f *Fleet) AgentChats() *agentchat.Manager { return f.chats }
 // one's container. A chat takes no slot: it says nothing to the agent's state.
 func (f *Fleet) SetAgentChats(m *agentchat.Manager, host func(agent string) agentchat.Host) error {
 	m.Host, m.Free, m.Archive, m.DB = host, f.chatFree, f.chatArchive, f.db
+	m.Allows = f.chatAllows
+	m.Here, m.About = func() []string { return ChatRepos(f.cfg.Code) }, f.chatAbout
+	m.Stale = f.staleFrom
+	m.Fetch, m.Floor = f.chatFetch, f.cfg.ChatFetch.FloorBytes()
+	m.Pool, m.Lend, m.Sessions = f.chatPool, f.chatLend, filepath.Join(f.cfg.StateDir, "chat-sessions")
 	if m.Log == nil {
 		m.Log = func(format string, args ...any) { f.Log(format, args...) }
 	}
@@ -50,37 +55,74 @@ func (f *Fleet) chatFree(agent string) (why string, held bool) {
 // maxCheckout bounds a repo's files in a chat.
 const maxCheckout = 512 << 20
 
-// chatArchive writes the files of a repo's default branch as it was last
-// fetched, as git has them: no history, nothing that is not committed.
-func (f *Fleet) chatArchive(ctx context.Context, repo string, w io.Writer) (at time.Time, err error) {
-	if strings.Contains(repo, "..") || filepath.IsAbs(repo) {
-		return at, fmt.Errorf("repo %q refused", repo)
+// chatSource is where a repo's files are read from for a chat: the code
+// folder, else fleetd's own clone. still says that it was the same repo all
+// along, and done that it is not needed any more.
+func (f *Fleet) chatSource(ctx context.Context, repo string) (dir, sha string, at time.Time, still func() error, done func(), err error) {
+	still, done = func() error { return nil }, func() {}
+	if f.inCode(repo) {
+		r, err := openChatRepo(f.cfg.Code, repo)
+		if err != nil {
+			return "", "", at, still, done, err
+		}
+		if err := r.noLinks(repo); err != nil {
+			return "", "", at, still, done, err
+		}
+		still = func() error { return r.still(f.cfg.Code, repo) }
+		sha, at, err = headOf(ctx, r.dir, "refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main")
+		return r.dir, sha, at, still, done, err
 	}
-	dir := filepath.Join(f.cfg.Code, repo)
-	var when, sha string
-	for _, ref := range []string{"refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main"} {
+	if dir, done = f.useFetched(repo); dir == "" {
+		return "", "", at, still, done, fmt.Errorf("repo %q is not here", repo)
+	}
+	sha, at, err = headOf(ctx, dir, "refs/heads/main")
+	return dir, sha, at, still, done, err
+}
+
+// headOf is the commit of the first of refs that is there.
+func headOf(ctx context.Context, dir string, refs ...string) (sha string, at time.Time, err error) {
+	var when string
+	for _, ref := range refs {
 		if when, err = runGit(ctx, dir, "log", "-1", "--format=%ct %H", "--end-of-options", ref); err == nil {
 			break
 		}
 	}
 	if err != nil {
-		return at, err
+		return "", at, err
 	}
 	when, sha, _ = strings.Cut(strings.TrimSpace(when), " ")
 	s, err := strconv.ParseInt(when, 10, 64)
 	if err != nil {
-		return at, fmt.Errorf("git log: %w", err)
+		return "", at, fmt.Errorf("git log: %w", err)
 	}
-	cmd, err := gitCommand(ctx, dir, nil, "archive", "--format=tar", sha)
+	return sha, time.Unix(s, 0), nil
+}
+
+// chatArchive writes the files of a repo's default branch as it was last
+// fetched, as git has them: no history, nothing that is not committed.
+func (f *Fleet) chatArchive(ctx context.Context, repo string, w io.Writer) (at time.Time, err error) {
+	dir, sha, at, still, done, err := f.chatSource(ctx, repo)
+	defer done()
 	if err != nil {
 		return at, err
+	}
+	if err := gitArchive(ctx, dir, sha, w); err != nil {
+		return at, err
+	}
+	return at, still()
+}
+
+func gitArchive(ctx context.Context, dir, sha string, w io.Writer) error {
+	cmd, err := gitCommand(ctx, dir, nil, "archive", "--format=tar", sha)
+	if err != nil {
+		return err
 	}
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &atMost{w: w, left: maxCheckout}, &stderr
 	if err := cmd.Run(); err != nil {
-		return at, fmt.Errorf("git archive: %w: %.300s", err, stderr.String())
+		return fmt.Errorf("git archive: %w: %.300s", err, stderr.String())
 	}
-	return time.Unix(s, 0), nil
+	return nil
 }
 
 type atMost struct {

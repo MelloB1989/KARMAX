@@ -119,7 +119,7 @@ Three users on the host, and agents can write nothing that a git running as flee
    ```
 
    The ssh user must be in the `docker` group (or otherwise able to use `docker_socket`): the git sandbox and its `docker image inspect` and `docker kill` run as it. The docker group is root on the host, so this account is for fleetd and nothing else.
-3. **Mirrors:** create `mirror_dir` owned `fleet-git:fleet-git`, mode `0755`. Nobody else may write to it or to its parents.
+3. **Mirrors:** create `mirror_dir` owned by `fleet-git`, its group the fleet image's gid (`gid` in fleet.yaml), mode `0750`: the agents read it, and nobody else gets in. An open one (`0755`) works for the agents, but no [chat of a pool](FLEET-ACCESS.md) runs on that host. To close it, change the group before the mode, so that running agents never lose it: `chown fleet-git:<gid> <mirror_dir>`, then `chmod 0750 <mirror_dir>`. The `.git` dirs inside stay as they are. Nobody else may write to it or to its parents, which stay root's, `0755`.
    - `fleetctl render` mounts it into that host's agent containers at the same path, read-only (`:ro`), so `origin` works for them, and sets `FLEET_MIRROR_DIR`.
    - The mirrors are another uid's. At container start, agent-run adds `safe.directory = $FLEET_MIRROR_DIR/*` to the agent's global gitconfig. This is not in the image's `/etc/gitconfig`, because `mirror_dir` can differ per host.
    - **Upgrading from group-shared mirrors:** remove the old `<repo>.git` dirs, which an agent could have written. fleetd refuses them and makes them again on the next sync.

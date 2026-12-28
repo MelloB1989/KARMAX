@@ -13,6 +13,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/claudehooks"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // Claude Code says what it needs through its hooks: every Claude Code the
@@ -25,7 +26,7 @@ import (
 
 // hookScript is HookScript: it never fails Claude Code, and keeps only a
 // notification's payload (Claude Code's message), never a prompt.
-const hookScript = `#!/bin/sh
+var hookScript = `#!/bin/sh
 # fleetd's desk: Claude Code's hooks leave a note of what it needs
 # (fleet/internal/desk/notes.go). Written by fleetd.
 s=$FLEET_DESK_SESSION
@@ -43,16 +44,20 @@ t="$d/.$s.$$"
 if [ "$1" = notification ]; then
 	{ printf '%s %s\n' "$1" "$(date +%s)"; cat; } >"$t" 2>/dev/null
 else
-	cat >/dev/null
+	p=$(cat)
 	printf '%s %s\n' "$1" "$(date +%s)" >"$t" 2>/dev/null
 fi
 mv -f "$t" "$d/$s" 2>/dev/null
+[ "$1" = prompt ] || exit 0
+w="$d/.who/$s"; h="$d/.who/.host"; u="$w.used"
+mkdir -p "$d/.who" 2>/dev/null
+` + whoTyped + `who_typed
 exit 0
 `
 
 // hookSettings is HookSettings for the note script and the continue script at their paths; without a note script (a
 // session of another OS user, who cannot write the desk's notes) it has only the hooks that keep a session going.
-func hookSettings(script, cont string) []byte {
+func hookSettings(script, cont, typed string) []byte {
 	cmd := func(ev string) []map[string]any {
 		return []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": shq(script) + " " + ev, "timeout": 10}}}}
 	}
@@ -61,10 +66,14 @@ func hookSettings(script, cont string) []byte {
 	hooks := map[string]any{
 		"StopFailure":       []claudehooks.Entry{claudehooks.StopFailure(cont)},
 		"PermissionRequest": []claudehooks.Entry{claudehooks.PermissionRequest()},
+		// What the line before each message means: at the start, and again when the context was emptied.
+		"SessionStart": []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": "printf %s " + shq(who.Rules), "timeout": 10}}}},
 	}
 	if script != "" {
 		hooks["Notification"], hooks["Stop"], hooks["UserPromptSubmit"] = cmd("notification"), cmd("stop"), cmd("prompt")
 		hooks["PreToolUse"] = tool
+	} else if typed != "" {
+		hooks["UserPromptSubmit"] = []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": shq(typed), "timeout": 1}}}}
 	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
@@ -97,9 +106,13 @@ func (m *Manager) userHooks(user string) string {
 		return ""
 	}
 	cont, err := m.runAs(context.Background(), user, bytes.NewReader(claudehooks.Continue), putHookScript, "desk-continue.sh")
+	var typed []byte
+	if err == nil {
+		typed, err = m.runAs(context.Background(), user, strings.NewReader(whoScript), putHookScript, "desk-who.sh")
+	}
 	if err == nil {
 		var file []byte
-		if file, err = m.runAs(context.Background(), user, bytes.NewReader(hookSettings("", string(cont))), putHookScript, hookSettingsFile); err == nil {
+		if file, err = m.runAs(context.Background(), user, bytes.NewReader(hookSettings("", string(cont), string(typed))), putHookScript, hookSettingsFile); err == nil {
 			return string(file)
 		}
 	}
@@ -133,7 +146,7 @@ func (m *Manager) hooks() bool {
 		return true
 	}
 	return ok(m.HookScript, []byte(hookScript), 0o700) && ok(m.continueScript(), claudehooks.Continue, 0o700) &&
-		ok(m.HookSettings, hookSettings(m.HookScript, m.continueScript()), 0o600)
+		ok(m.HookSettings, hookSettings(m.HookScript, m.continueScript(), ""), 0o600)
 }
 
 func (m *Manager) notesDir() string {
@@ -272,6 +285,7 @@ func oneLine(s string) string {
 
 // forgetNote removes a session's note: the session ended.
 func (m *Manager) forgetNote(name string) {
+	m.forgetWho(name)
 	os.Remove(filepath.Join(m.notesDir(), name))
 	m.notes.mu.Lock()
 	delete(m.notes.m, name)

@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -98,7 +100,7 @@ func TestAnAnswerReachesTheBlockedAskAsItsOutputAndNotAsAMessage(t *testing.T) {
 		t.Fatalf("answer = %v, %v", blocked, err)
 	}
 	r := within(t, done)
-	if r.err != nil || r.rep.Answer != "origin/main" || r.rep.TimedOut {
+	if r.err != nil || r.rep.Answer != "From: the operator <no email known> (operator, fleetctl)\norigin/main" || r.rep.TimedOut {
 		t.Fatalf("ask = %+v, %v", r.rep, r.err)
 	}
 	if calls := boxes["agent-01"].snapshotCalls(); len(calls) != 1 { // the brief, and nothing after
@@ -155,7 +157,7 @@ func TestAFollowupOnATaskWithAPendingQuestionAnswersIt(t *testing.T) {
 	if err := f.Followup(ctx, "T1", "operator", "the first", t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if r := within(t, done); r.rep.Answer != "the first" {
+	if r := within(t, done); r.rep.Answer != "From: the operator <no email known> (operator, fleetctl)\nthe first" {
 		t.Fatalf("ask = %+v", r.rep)
 	}
 	if len(boxes["agent-01"].snapshotCalls()) != 1 {
@@ -193,7 +195,7 @@ func TestAQuestionToTheOrchestratorIsRelayedWithHowToAnswerIt(t *testing.T) {
 	if _, err := f.Answer(ctx, "T1", "karmax", "merge", t0); err != nil {
 		t.Fatal(err)
 	}
-	if r := within(t, done); r.rep.Answer != "merge" {
+	if r := within(t, done); r.rep.Answer != "From: session karmax\nmerge" {
 		t.Fatalf("ask = %+v", r.rep)
 	}
 }
@@ -261,7 +263,7 @@ func TestTheOrchestratorsAnswerStopsTheEscalation(t *testing.T) {
 	if _, err := f.Answer(ctx, "T1", "karmax", "this one", t0.Add(window)); err != nil {
 		t.Fatal(err)
 	}
-	if r := within(t, done); r.rep.Answer != "this one" {
+	if r := within(t, done); r.rep.Answer != "From: session karmax\nthis one" {
 		t.Fatalf("ask = %+v", r.rep)
 	}
 	f.escalate(ctx, t0.Add(3*window))
@@ -435,5 +437,48 @@ func TestSessionSubnamesBelongToTheirPersonAndCountAgainstTheirLimit(t *testing.
 	}
 	if !ledger.OwnedBy(ram+"/sa", ram) || ledger.OwnedBy("x"+ram+"/sa", ram) || ledger.OwnedBy(ram, "") {
 		t.Fatal("OwnedBy")
+	}
+}
+
+// Of the lead and a person who steers, the first to answer is heard; the other is told.
+func TestAQuestionIsAnsweredOnce(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	ctx := context.Background()
+	_ = f.Assign(ctx, "agent-03", "T1", "operator", "", t0)
+	done := askOn(t, f, ctx, "agent-03", "T1", "which?", time.Minute, t0)
+	q, err := f.OpenQuestion("T1")
+	if err != nil || q == nil || q.Text != "which?" {
+		t.Fatalf("%+v %v", q, err)
+	}
+	if err := f.AnswerQuestion(ctx, "T1", q.ID+1, "ada@example.com", "none", t0); !errors.Is(err, ErrConflict) {
+		t.Errorf("another question: %v", err)
+	}
+	errs := make(chan error, 8)
+	for i := range 8 {
+		go func() { errs <- f.AnswerQuestion(ctx, "T1", q.ID, "ada@example.com", fmt.Sprint("answer ", i), t0) }()
+	}
+	ok := 0
+	for range 8 {
+		if err := <-errs; err == nil {
+			ok++
+		} else if !errors.Is(err, ErrConflict) {
+			t.Error(err)
+		}
+	}
+	if r := <-done; ok != 1 || r.err != nil || !strings.HasPrefix(r.rep.Answer, "From: ada@example.com <ada@example.com> (no role, fleetctl)\nanswer ") {
+		t.Errorf("%d were heard, and it got %+v", ok, r)
+	}
+	done = askOn(t, f, ctx, "agent-03", "T1", "and now?", time.Minute, t0)
+	q, _ = f.OpenQuestion("T1")
+	if ok, err := f.Answer(ctx, "T1", "operator", "the lead's", t0); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	<-done
+	if err := f.AnswerQuestion(ctx, "T1", q.ID, "ada@example.com", "late", t0); !errors.Is(err, ErrConflict) {
+		t.Errorf("after the lead: %v", err)
+	}
+	if q, _ := f.OpenQuestion("T1"); q != nil {
+		t.Errorf("still open: %+v", q)
 	}
 }

@@ -35,6 +35,7 @@ const (
 	ChatWorking  = "working"  // in a turn; a message waits for a pause in it
 	ChatIdle     = "idle"     // its turn is over
 	ChatAsking   = "asking"   // a dialog waits for a person at its terminal
+	ChatAsleep   = "asleep"   // of a profile that keeps: no agent has it, and a message wakes it
 	ChatEnded    = "ended"    // no Claude Code runs in it any more
 	// A chat with a fleet agent also has:
 	ChatQueued = "queued" // its message waits for a free slot (Place)
@@ -47,6 +48,7 @@ type ChatSession struct {
 	Title   string    `json:"title"`
 	Dir     string    `json:"dir,omitempty"`
 	Profile string    `json:"profile,omitempty"` // of a chat with a fleet agent, which has no dir
+	Subject string    `json:"subject,omitempty"` // of a chat with a fleet agent: the app's own key
 	Place   int       `json:"place,omitempty"`   // queued: 1 is next
 	Why     string    `json:"why,omitempty"`     // paused: for what; else, that the answer is tried again
 	Status  string    `json:"status"`
@@ -55,6 +57,24 @@ type ChatSession struct {
 	Model   string    `json:"model,omitempty"` // as asked for at its start
 	// Warning is why the first message of a new session was not delivered.
 	Warning string `json:"warning,omitempty"`
+	// Existing, of a start's answer: per_subject lets no other be, and this one was there.
+	Existing bool `json:"existing,omitempty"`
+
+	Kind     string        `json:"kind,omitempty"`     // Kind*
+	Settings *ChatSettings `json:"settings,omitempty"` // left out while they are not known
+	Project  string        `json:"project,omitempty"`  // a lead's
+	// Workspace is where the desk has it: of a session of kind lead or desk.
+	Workspace *ChatWorkspace `json:"workspace,omitempty"`
+	Last      *ChatLast      `json:"last,omitempty"`     // the last thing said, by either side
+	Question  bool           `json:"question,omitempty"` // it asks something
+	Can       []string       `json:"can,omitempty"`      // Can*: what the caller may do now
+}
+
+// ChatWorkspace is a workspace of the desk; Order is its place there.
+type ChatWorkspace struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Order int    `json:"order"`
 }
 
 // ChatList is GET PathChat.
@@ -66,10 +86,22 @@ type ChatList struct {
 type ChatCreate struct {
 	Title string `json:"title,omitempty"`
 	Dir   string `json:"dir,omitempty"`
+	// Name starts a session of the desk by this name (desk.create), not a chat session.
+	Name string `json:"name,omitempty"`
+	// Folder, in place of Dir, starts one in a folder of ChatFolders; without
+	// Name its name is made of what desk.create allows and Title.
+	Folder string `json:"folder,omitempty"`
 	// Profile starts a chat with a fleet agent, in place of Dir and Model.
 	Profile string `json:"profile,omitempty"`
 	Model   string `json:"model,omitempty"`
-	Text    string `json:"text,omitempty"`
+	// Effort is how hard it thinks: low, medium, high, xhigh or max. For sessions of the desk (desk.create).
+	Effort string `json:"effort,omitempty"`
+	Text   string `json:"text,omitempty"`
+	// Files are the ids of files (PathFiles) that go with the first message.
+	Files []string `json:"files,omitempty"`
+	// Subject, of a chat with a fleet agent, is the app's own key for what it
+	// is about ([a-z0-9._:/-], at most 80); a group's per_subject counts by it.
+	Subject string `json:"subject,omitempty"`
 	// ID, of a chat with a fleet agent, is the client's own for this request
 	// ([a-z0-9-], 8 to 64): sent again with the same text, it answers with what the first made.
 	ID string `json:"id,omitempty"`
@@ -90,10 +122,16 @@ type ChatProfile struct {
 	Limit int    `json:"limit"`
 }
 
+// ChatPatch is PATCH PathChat + "/{id}"'s body: a subject for a chat with a fleet agent that has none.
+type ChatPatch struct {
+	Subject string `json:"subject"`
+}
+
 // ChatSend is a message to a session.
 type ChatSend struct {
-	Text string `json:"text"`
-	ID   string `json:"id,omitempty"` // as ChatCreate's
+	Text  string   `json:"text"`
+	Files []string `json:"files,omitempty"` // ids of files (PathFiles); Text may then be empty
+	ID    string   `json:"id,omitempty"`    // as ChatCreate's, for a session of any kind; one on the host has it in fleetd's memory alone, until that restarts
 }
 
 // ChatWaiting is the State of a message that is not with the agent yet.
@@ -107,8 +145,20 @@ type ChatMessage struct {
 	Text string    `json:"text"`
 	Tool string    `json:"tool,omitempty"`
 	Time time.Time `json:"time"`
+	// Files are those that came with a message of the person's.
+	Files []ChatFile `json:"files,omitempty"`
+	// By is who wrote a user's message, where the session was told; Text is without that line.
+	By *ChatBy `json:"by,omitempty"`
 	// State is ChatWaiting, or "", in a chat with a fleet agent.
 	State string `json:"state,omitempty"`
+	// Cursor is where one goes on after it, in a page from the end (last, before).
+	Cursor string `json:"cursor,omitempty"`
+}
+
+// ChatBy is a person as a chat names them; Email is absent when fleetd knows none.
+type ChatBy struct {
+	Name  string `json:"name"`
+	Email string `json:"email,omitempty"`
 }
 
 // ChatMessages is a session's messages after a cursor, oldest first. More
@@ -118,4 +168,13 @@ type ChatMessages struct {
 	Cursor   string        `json:"cursor"`
 	Status   string        `json:"status"`
 	More     bool          `json:"more,omitempty"`
+	// Why, of an agent that is watched, is why there are none (AgentChat.Why).
+	Why string `json:"why,omitempty"`
+	// Older, of a page from the end (last, before), is the cursor to ask for
+	// what is before it with (before), "" when there is nothing.
+	Older *string `json:"older,omitempty"`
+	// Anew says that the cursor asked with is no longer a place in this
+	// session, which was cleared, or has another transcript: what one has of it
+	// is to be dropped, and read again.
+	Anew bool `json:"anew,omitempty"`
 }

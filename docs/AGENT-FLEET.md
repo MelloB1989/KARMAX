@@ -284,7 +284,12 @@ All thresholds live in `fleet.yaml`.
 and marked delivered after, so a brief fleetd was typing when it stopped (a power cut, a deploy)
 is found by the next fleetd and sent again, once its receiver's session is up, with a note that it
 may be a second copy. A relay counts as delivered only when its `SendMessage` says so for the
-receiver (the relay's `claude -p` exits 0 either way); one that did not get through — the session
+receiver (the relay's `claude -p` exits 0 either way) and what it sent is what it was given, but for line ends: the
+relay's hook refuses other words before they go out. The message stands between marks that are random for each. What the
+model does not copy is tried once more, and one over 12 KB is not given to it at all: such a message is laid down as a file
+(`/work/inbox/messages/`, on the host `messages/` beside the relays), and the receiver is told to read it, under the same
+line of who wrote it. Such files are deleted once they are older than 14 days. When that fails too, or other words did arrive, the message is over: you are alerted, its sender is
+told, and what is behind it goes on. One that did not get through — the session
 was restarting or rotating — is tried twice more, 5 s and 15 s later. A follow-up, cancel notice or
 `tell` whose receiver still cannot take it — its host does not answer, its container is down, or the
 relay has not gone through in 75 s — is **held**: fleetd answers `queued` (HTTP 202; fleetctl prints
@@ -485,6 +490,30 @@ Plus the archives (transcripts and manifests) and fleetd's own log in journald.
   so the roster covers all nine subscriptions.
 - `cost.total_cost_usd` is a list-price estimate. On subscriptions nothing is billed per token; it's
   kept to compare tasks and agents, labelled as such.
+
+### Who writes
+
+Whatever comes to an agent or the orchestrator begins with who wrote it (`internal/who`), after the relay's own first
+line: a brief, a follow-up, an answer, a cancel's reason, a `tell`, a memory suggestion, the reason of a gateway call. So
+does `fleetctl desk tell`, and `fleetctl prompt`, but for a command (`/compact`, `!ls`).
+
+```
+From: Ada Example <ada@example.com> (operator, fleetctl)
+From: session review, for Ada Example <ada@example.com>
+From: session agent-03, for Ada Example <ada@example.com>
+```
+
+- A person is who Tailscale says asked, whatever `--from` says. A request with fleetd's own token is
+  `the operator`, or `host` of `customize.yaml`'s `people:`.
+- An agent's name counts only with that agent's own key; with another's the line names who really asked. `fleetd` is
+  nobody's name: a request with it is refused.
+- A session has "for" where fleetd knows whose it is: the person who asked on the tailnet, or for an agent the person
+  who gave its task. The words of fleetd itself (`[fleetd] …`) have no line.
+- The ledger keeps the text as it was sent and the line beside it, so a held message still names its writer, and
+  `fleetctl` and the console show the text without it. A line of the text that could pass for one, or for fleetd's own
+  words (`[fleetd] …`), is quoted with `> `, in one place that every message passes (`seal` in `internal/daemon/writer.go`).
+- What the line looks like, what it means to a session and `people:` are in
+  [FLEET-CHAT-API.md](FLEET-CHAT-API.md#who-writes).
 
 ### Who sees it
 
@@ -779,7 +808,8 @@ the tools for them, under the operator's rules:
 ## Project approvals — the operator's alone
 
 A project's gates (a merge that touches risky paths, a change to the plan or
-the specs, a milestone's sign-off) are decided by the operator only:
+the specs, a milestone's sign-off) are decided by the operator only, and by
+whom the operator gave `approvals.decide` for them (FLEET-ACCESS.md, Approvals):
 
 - by KARMAX's callback, when the operator answers the ask in a chat. It is
   taken only on the listener `karmax.asks.callback_listen` names (`api`, the
@@ -1163,7 +1193,7 @@ desk:
   `set-clipboard on` (a program in a session may set the clipboard of the terminal looking at it, OSC 52),
   focus events and 20000 lines of history. They are set when the server starts, and when fleetd does.
 - **Nothing waits for you but a question.** Every Claude Code the desk starts, a project's lead too, gets these
-  hooks from the desk's settings file (`desk-hooks-v3.json` beside `desk.json`; a lead with `leads.user` has its own
+  hooks from the desk's settings file (`desk-hooks-v4.json` beside `desk.json`; a lead with `leads.user` has its own
   copy in that user's `~/.claude/fleet`). Code: `internal/claudehooks`.
   - A turn that ends on a temporary API error (`server_error`, `overloaded`, `rate_limit`, `unknown`) is continued
     after 30 s, then 60, 120, 240 and 300 s. It is not if you wrote in the session meanwhile, cleared it or closed
@@ -1188,7 +1218,7 @@ desk:
   `--install` added and nothing else, with a backup too; it leaves the script (`fleet/desk-continue.sh`), which a
   lead's session may run. `--print` only shows them. A desk session that has them twice is woken once.
 - **Claude Code's notes.**
-  - Every Claude Code the desk starts or resumes also runs with `--settings desk-hooks-v3.json` (fleetd
+  - Every Claude Code the desk starts or resumes also runs with `--settings desk-hooks-v4.json` (fleetd
     writes it, and `desk-hook.sh`, in its state directory). Sessions started before it keep
     `desk-hooks.json`, which is no longer written: the settings file gets a new name whenever the hooks
     change, so a running session's hooks never change under it.

@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/ext"
@@ -39,6 +40,8 @@ var (
 	deadline = 90 * time.Second
 	// restart is how long after a panic a background loop starts again.
 	restart = 10 * time.Second
+	// askTime is how long MayRead may take: an answer of a chat waits for it.
+	askTime = 5 * time.Second // less in tests
 )
 
 // Fleet is what the extensions may know of the fleet.
@@ -50,7 +53,8 @@ type Fleet interface {
 
 // Hosts are the extensions that run in this fleetd.
 type Hosts struct {
-	by map[string]*host
+	tell atomic.Pointer[func(from string, n ext.Notice) error] // see Tell
+	by   map[string]*host
 }
 
 type host struct {
@@ -59,12 +63,14 @@ type host struct {
 	dir  string
 	log  func(format string, a ...any)
 	of   Fleet
+	all  *Hosts
 	ctx  context.Context
 	open chan struct{} // a place for each request that is running
 
 	mu       sync.Mutex
 	handlers map[string]http.Handler // by route; nil until it has started
 	failed   error                   // why it does not run
+	reads    func(ctx context.Context, p ext.Person, keys []string) ([]string, error)
 }
 
 // Check is what is wrong with the extensions' part of customize.yaml: a name
@@ -74,6 +80,11 @@ func Check(c custom.Config) error {
 	for _, name := range c.ExtensionNames() {
 		if err := checkOne(c, name); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	if n := c.RepoRights; n != "" {
+		if e, ok := ext.Find(n); ok && e.MayRead == nil {
+			errs = append(errs, fmt.Errorf("%srepo_rights: the extension %s does not say who may read a repo", c.Line("repo_rights"), n))
 		}
 	}
 	return errors.Join(errs...)
@@ -124,7 +135,7 @@ func Start(ctx context.Context, c custom.Config, of Fleet, dir string, log func(
 			continue
 		}
 		e, _ := ext.Find(name)
-		h := &host{ext: e, conf: c, dir: filepath.Join(dir, "ext", name), of: of, ctx: ctx, open: make(chan struct{}, maxOpen),
+		h := &host{ext: e, conf: c, dir: filepath.Join(dir, "ext", name), of: of, all: hs, ctx: ctx, open: make(chan struct{}, maxOpen),
 			log: func(format string, a ...any) { log("extension "+name+": "+format, a...) }}
 		hs.by[name] = h
 		go h.start()
@@ -178,6 +189,24 @@ func (h *host) try() (handlers map[string]http.Handler, err error) {
 
 // On says an extension is switched on, whether it has started or not.
 func (hs *Hosts) On(name string) bool { return hs != nil && hs.by[name] != nil }
+
+// Runs is nil once an extension has started; else it is why it does not run:
+// ErrOff, ErrStarting or ErrFailed.
+func (hs *Hosts) Runs(name string) error {
+	if !hs.On(name) {
+		return ErrOff
+	}
+	h := hs.by[name]
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case h.failed != nil:
+		return ErrFailed
+	case h.handlers == nil:
+		return ErrStarting
+	}
+	return nil
+}
 
 type personKey struct{}
 
@@ -251,6 +280,65 @@ func (hs *Hosts) Serve(w http.ResponseWriter, r *http.Request, name, route strin
 	return ErrSlow
 }
 
+// MayRead asks an extension which of repos a person may read. An error is no
+// answer; one that never returns keeps its place among the open requests.
+func (hs *Hosts) MayRead(ctx context.Context, name string, who ext.Person, repos []string) (map[string]bool, error) {
+	if !hs.On(name) {
+		return nil, ErrOff
+	}
+	h := hs.by[name]
+	if h.ext.MayRead == nil {
+		return nil, errors.New("the extension does not say who may read a repo")
+	}
+	ctx, cancel := context.WithTimeout(ctx, askTime)
+	defer cancel()
+	for { // fleetd has just started: a no now would cost chats their sessions
+		err := hs.Runs(name)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, ErrStarting) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ErrStarting
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	select {
+	case h.open <- struct{}{}:
+	default:
+		return nil, ErrBusy
+	}
+	type said struct {
+		may map[string]bool
+		err error
+	}
+	done := make(chan said, 1)
+	go func() {
+		defer func() { <-h.open }()
+		defer func() {
+			if p := recover(); p != nil {
+				h.log("panic in MayRead: %s\n%s", quoted(fmt.Sprint(p)), debug.Stack())
+				done <- said{nil, ErrPanicked}
+			}
+		}()
+		who.Groups = slices.Clone(who.Groups)
+		may, err := h.ext.MayRead(ctx, h, who, slices.Clone(repos))
+		done <- said{maps.Clone(may), err}
+	}()
+	select {
+	case s := <-done:
+		if s.err != nil {
+			return nil, s.err
+		}
+		return s.may, nil
+	case <-ctx.Done():
+		return nil, ErrSlow
+	}
+}
+
 // Why an extension's route has no answer of its own.
 var (
 	ErrOff      = errors.New("this fleet has not switched the extension on (extensions: in customize.yaml)")
@@ -258,6 +346,7 @@ var (
 	ErrFailed   = errors.New("the extension does not run: fleetd's log says why")
 	ErrBusy     = errors.New("the extension has too many requests open; try again in a moment")
 	ErrPanicked = errors.New("the extension failed on this request: fleetd's log says why")
+	ErrNoReads  = errors.New("the extension does not say who may read its notices")
 	ErrSlow     = errors.New("the extension did not answer in time")
 	errTooBig   = errors.New("the extension's answer is too big")
 )
@@ -326,6 +415,69 @@ func (a *answer) send(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *host) Config(into any) error { return h.conf.Extension(h.ext.Name, into) }
+
+// Tell sets what sends the extensions' notices; until then they are refused.
+func (hs *Hosts) Tell(f func(from string, n ext.Notice) error) { hs.tell.Store(&f) }
+
+func (h *host) Notify(n ext.Notice) error {
+	f := h.all.tell.Load()
+	if f == nil {
+		return errors.New("this fleetd sends no notifications")
+	}
+	return (*f)(h.ext.Name, n)
+}
+
+func (h *host) Reads(f func(ctx context.Context, p ext.Person, keys []string) ([]string, error)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.reads = f
+}
+
+// readsFor is how long an extension has to say what somebody may read.
+const readsFor = 2 * time.Second
+
+// NoticesRead asks an extension which of its notices, by their keys, a person may read now.
+func (hs *Hosts) NoticesRead(ctx context.Context, name string, p ext.Person, keys []string) ([]string, error) {
+	if !hs.On(name) {
+		return nil, ErrOff
+	}
+	h := hs.by[name]
+	h.mu.Lock()
+	f := h.reads
+	h.mu.Unlock()
+	if f == nil {
+		return nil, ErrNoReads
+	}
+	select {
+	case h.open <- struct{}{}:
+	default:
+		return nil, ErrBusy
+	}
+	ctx, cancel := context.WithTimeout(ctx, readsFor)
+	defer cancel()
+	type said struct {
+		keys []string
+		err  error
+	}
+	done := make(chan said, 1)
+	go func() {
+		defer func() { <-h.open }()
+		defer func() {
+			if x := recover(); x != nil {
+				h.log("panic in Reads: %s\n%s", quoted(fmt.Sprint(x)), debug.Stack())
+				done <- said{err: ErrPanicked}
+			}
+		}()
+		may, err := f(ctx, p, slices.Clone(keys))
+		done <- said{may, err}
+	}()
+	select {
+	case s := <-done:
+		return s.keys, s.err
+	case <-ctx.Done():
+		return nil, ErrSlow
+	}
+}
 
 func (h *host) StateDir() string { return h.dir }
 

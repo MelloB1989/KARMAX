@@ -779,6 +779,10 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		toolReg.Register(&builtin.NtfyPushTool{Server: os.Getenv("NTFY_SERVER"), Topic: ntfyTopic})
 	}
 	toolReg.Register(&builtin.AppPushTool{Store: s})
+	// People of the fleet other than the operator are fleetd's to reach.
+	if u, tok := os.Getenv("FLEET_URL"), os.Getenv("FLEET_TOKEN"); u != "" && tok != "" {
+		toolReg.Register(&builtin.AppNotifyTool{URL: u, Token: tok})
+	}
 	// The tool enforces the operating policy: under act-then-report it is for
 	// the hard floor only.
 	operating := policy.New(cfg.Policy)

@@ -294,8 +294,8 @@ func TestALeadReachesItsOwnProjectOnly(t *testing.T) {
 }
 
 // Who decides an approval is who the request proved, never a by in the body: the operator's token and an admin device
-// decide as the operator (operator=true, which a project gate needs); the full token is recorded as the operator but is
-// no verified operator; a lead, an agent, the console and a guest decide nothing.
+// decide as the operator (operator=true, which a project gate needs); the full token names nobody, which fleetd
+// records as the orchestrator, and is no verified operator; a lead, an agent, the console and a guest decide nothing.
 func TestADecisionIsMadeAsTheProvenIdentity(t *testing.T) {
 	t.Parallel()
 	f := &fake{}
@@ -306,8 +306,8 @@ func TestADecisionIsMadeAsTheProvenIdentity(t *testing.T) {
 		code                     int
 		call                     string
 	}{
-		{"the full token", "full", "", `{"reason":"r"}`, 200, `decide 1 by="operator" operator=false`},
-		{"the full token, a by", "full", "", `{"by":"karmax","reason":"r"}`, 200, `decide 1 by="operator" operator=false`},
+		{"the full token", "full", "", `{"reason":"r"}`, 200, `decide 1 by="" operator=false`},
+		{"the full token, a by", "full", "", `{"by":"karmax","reason":"r"}`, 200, `decide 1 by="" operator=false`},
 		{"the operator's token", "op-token", "", `{"by":"lead-shop","reason":"r"}`, 200, `decide 1 by="operator" operator=true`},
 		{"a lead", "lead-token", "", `{"by":"operator","reason":"r"}`, 403, ""},
 		{"an agent", "relay", "agent-03", `{"by":"operator","reason":"r"}`, 403, ""},

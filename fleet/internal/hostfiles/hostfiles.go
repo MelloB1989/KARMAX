@@ -303,7 +303,7 @@ func (m *Manager) Put(dir, name, id string, off, size int64, body io.Reader) (fl
 		m.mu.Unlock()
 	}()
 	if off == 0 {
-		if free := freeSpace(d); free >= 0 && size > free-reserve {
+		if free := FreeSpace(d); free >= 0 && size > free-reserve {
 			return out, failf(ErrTooLarge, "%s does not fit: %s free on fleetd's disk", bytesOf(size), bytesOf(free))
 		}
 	}

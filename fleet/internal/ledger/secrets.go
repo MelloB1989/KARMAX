@@ -335,7 +335,7 @@ type Release struct {
 	Task    string    `json:"task,omitempty"`
 	Project string    `json:"project,omitempty"`
 	Job     string    `json:"job,omitempty"`
-	Via     string    `json:"via"` // exec, job, or log (an older fleetd's read, from its event log)
+	Via     string    `json:"via"` // exec, job, chat, or log (an older fleetd's read, from its event log)
 }
 
 // AddReleases records releases, all or none, and reports for each whether

@@ -1,0 +1,92 @@
+package fleetapi
+
+import "time"
+
+// PathChatStream: GET PathChat + "/{id}/stream?after=C" is a session as it
+// goes, text/event-stream: what is after cursor C, then what comes. An event's
+// id, sent back as Last-Event-ID or as after, goes on from there.
+const PathChatStream = "/stream"
+
+// The stream's events, each with its data as JSON.
+const (
+	EventMessage  = "message"  // ChatStreamMessage
+	EventDelta    = "delta"    // ChatDelta
+	EventStatus   = "status"   // ChatStatus
+	EventTool     = "tool"     // ChatTool
+	EventQuestion = "question" // ChatQuestion when it opens, ChatQuestionOver when it ends
+	EventThinking = "thinking" // ChatThinking, when it changes
+	EventAnew     = "anew"     // {}: ChatMessages.Anew, or more came since the cursor than the client asked for (last)
+	EventPing     = "ping"     // {}
+)
+
+// ChatStreamMessage is a message with its cursor, as PathChatMessages takes it.
+type ChatStreamMessage struct {
+	ChatMessage
+	Cursor string `json:"cursor"`
+}
+
+// ChatDelta is more text of an answer that is not whole yet; the message with
+// its ID replaces all of it. New says the text begins here: what was sent
+// under this ID before is void.
+type ChatDelta struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+	New  bool   `json:"new,omitempty"`
+}
+
+// ChatThinking says whether the model thinks now: after its tools, or before
+// its words. What it thinks is not told.
+type ChatThinking struct {
+	On bool `json:"on"`
+}
+
+// ChatQuestionOver is a question's end: Answered, or Closed without an answer.
+type ChatQuestionOver struct {
+	ID       string `json:"id"`
+	Answered bool   `json:"answered,omitempty"`
+	Closed   bool   `json:"closed,omitempty"`
+}
+
+// ChatStatus is a session's status when it changes. Since is left out when fleetd did not see it begin.
+type ChatStatus struct {
+	Status string    `json:"status"`
+	Since  time.Time `json:"since,omitzero"`
+	Why    string    `json:"why,omitempty"`
+	Place  int       `json:"place,omitempty"`
+}
+
+// ChatTool is a tool's use: Text is its input, as JSON, cut when long.
+type ChatTool struct {
+	ID    string `json:"id"`
+	Tool  string `json:"tool"`
+	Text  string `json:"text"`
+	State string `json:"state"` // ToolRunning or ToolDone
+}
+
+const (
+	ToolRunning = "running"
+	ToolDone    = "done"
+)
+
+// ChatSession.Kind.
+const (
+	KindLead  = "lead"  // a project's lead
+	KindDesk  = "desk"  // another of the desk's own
+	KindChat  = "chat"  // started through this API, on fleetd's machine
+	KindAgent = "agent" // with a fleet agent
+)
+
+// ChatSession.Can.
+const (
+	CanSend   = "send"
+	CanAnswer = "answer"
+	CanEnd    = "end"
+	CanRemove = "remove" // once it has ended: DELETE with ?remove=1
+)
+
+// ChatLast is the last words of a session, cut when long.
+type ChatLast struct {
+	Role string    `json:"role"`
+	Text string    `json:"text"`
+	Time time.Time `json:"time"`
+}

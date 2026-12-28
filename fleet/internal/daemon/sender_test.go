@@ -16,14 +16,14 @@ func TestCanAnswer(t *testing.T) {
 		name string
 		ok   bool
 	}{
-		{"agent-05", true}, {"karmax", true}, {"operator", true}, {"ram@example.com", true}, {"fleetd", true},
+		{"agent-05", true}, {"karmax", true}, {"operator", true}, {"ram@example.com", true}, {"fleetd", true}, // whose words nobody else may tell
 		{"review-1", true}, // it gave a task, so it has an inbox
 		{"fleet-setup", false}, {"", false},
 	} {
 		if got := f.CanAnswer(c.name); got != c.ok {
 			t.Errorf("%q: can answer %v, want %v", c.name, got, c.ok)
 		}
-		if err := f.Tell(context.Background(), c.name, "agent-03", "x", t0); (err == nil) != c.ok {
+		if err := f.Tell(context.Background(), c.name, "agent-03", "x", t0); (err == nil) != (c.ok && c.name != fleetdAgent) {
 			t.Errorf("tell from %q: %v, want ok %v", c.name, err, c.ok)
 		}
 	}

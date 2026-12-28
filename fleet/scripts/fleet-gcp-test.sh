@@ -380,7 +380,7 @@ has users-alias "$(fg up runner runner-1 --dry-run --ssh-key "$t/key.pub" --user
 # shellcheck disable=SC2016
 for pat in 'printf '"'"'%s ALL=(%s) NOPASSWD: ALL\n'"'"'' "visudo -cqf" 'install -o root -g root -m 0440' 'PermitUserRC no' 'AllowUsers $user' \
   'AuthorizedKeysFile $keys/%u' 'keys=/etc/ssh/authorized_keys ' 'GatewayPorts clientspecified' 'install -d -o root -g root -m 0755 /srv/fleet' \
-  'install -d -o "$git_user" -g "$git_user" -m 0755 "$mirror_dir"' 'useradd --system --user-group -M -d /nonexistent -s /usr/sbin/nologin' \
+  'useradd --system --user-group -M -d /nonexistent -s /usr/sbin/nologin' \
   'useradd -u "$uid" -g "$gid" -d "$home" -M -s /usr/sbin/nologin "$agent"' 'usermod -l "$agent" "$user"' '*env_reset*' 'report_to config'; do
   has startup-users "$(cat "$here/fleet-gcp-startup.sh")" "$pat"
 done
@@ -417,6 +417,30 @@ if command -v sshd >/dev/null && ssh-keygen -q -t ed25519 -N '' -f "$t/hostkey" 
   sed -i "s|/etc/ssh/sshd_config.d/|$t/sshd.d/|" "$t/sshd_main"
   has sshd-T-after "$(sshd -T -f "$t/sshd_main" -h "$t/hostkey" 2>&1)" "clientaliveinterval 15"
 else echo "skip sshd -T (no sshd)"; fi
+
+# mirror_dirs: a new dir, a second run, and one an earlier version left open (0755, setgid), without
+# root: this user is the code user, a group of theirs the agents', and what needs root is a stub
+# shellcheck disable=SC1090
+source <(sed -n '/^mirror_dirs() {/,/^}/p' "$here/fleet-gcp-startup.sh")
+# shellcheck disable=SC2329 # mirror_dirs calls them
+mirror_run() (
+  set -eEuo pipefail
+  mirror_dir=$t/srv/mirror git_user=$(id -un) gid=$(id -G | tr ' ' '\n' | tail -1)
+  die() { echo "die: $*"; exit 1; }
+  note() { echo "note: $*"; }
+  install() { :; } # /srv/fleet, root's
+  stat() { if [ "$*" = "-c %U $t/srv" ]; then echo root; else command stat "$@"; fi; }
+  chown() { echo "chown $1 at $(command stat -c %a "$mirror_dir")"; command chown "$@"; }
+  mirror_dirs
+  [ "$(command stat -c '%U %g %a' "$mirror_dir")" = "$git_user $gid 750" ] && echo closed
+)
+mkdir -m 0755 "$t/srv"
+out=$(mirror_run 2>&1); has mirror-new "$out" closed; has mirror-new-never-open "$out" "at 700"
+mkdir -m 0755 "$t/srv/mirror/a.git"
+out=$(mirror_run 2>&1); has mirror-again "$out" closed; has mirror-again-group "$out" "at 750"
+chgrp "$(id -g)" "$t/srv/mirror"; chmod 2755 "$t/srv/mirror"
+out=$(mirror_run 2>&1); has mirror-old "$out" closed; has mirror-group-before-mode "$out" "at 2755"
+has mirror-inside "$(stat -c %a "$t/srv/mirror/a.git") $(stat -c %a "$t/srv")" "755 755"
 
 # the startup script itself, with stubs for every command that touches the machine: old metadata
 # (fleet-user only) is migrated to defaults, and a failure inside a function is reported at once
