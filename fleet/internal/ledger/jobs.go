@@ -160,7 +160,7 @@ func (db *DB) UpdateJob(id string, u JobUpdate) error {
 		add("repo", nullStr(*u.Repo))
 	}
 	if u.Commit != nil {
-		add("commit_sha", nullStr(*u.Commit))
+		add("shipped_commit", nullStr(*u.Commit))
 	}
 	if len(u.Held) > 0 {
 		b, err := json.Marshal(u.Held[:min(len(u.Held), MaxHeld)])
@@ -221,7 +221,7 @@ func (db *DB) KeepPrivate(id, host string) (bool, error) {
 // RerunJob puts a job placed on host back in the queue, once in its life: false when it is no longer placed there or
 // was put back before. Its wait starts again, so the queue timeout counts from now.
 func (db *DB) RerunJob(id, host string, now time.Time) (bool, error) {
-	res, err := db.sql.Exec(`UPDATE jobs SET state=?, host=NULL, container=NULL, started=NULL, queued=?, reruns=1, commit_sha=NULL, clean=NULL, held=NULL, held_count=NULL, log_path=NULL
+	res, err := db.sql.Exec(`UPDATE jobs SET state=?, host=NULL, container=NULL, started=NULL, queued=?, reruns=1, shipped_commit=NULL, clean=NULL, held=NULL, held_count=NULL, log_path=NULL
 		WHERE id=? AND host=? AND state IN (?,?) AND COALESCE(reruns,0)=0`, JobQueued, now.Unix(), id, host, JobStarting, JobRunning)
 	if err != nil {
 		return false, err
@@ -234,7 +234,7 @@ const jobCols = `id, COALESCE(task,''), COALESCE(project,''), agent, kind, cmd, 
 	COALESCE(secrets,''), COALESCE(host,''), COALESCE(container,''), state, exit_code, queued, started, ended,
 	COALESCE(cache_key,''), COALESCE(cache_hit,0), COALESCE(log_path,''), COALESCE(error,''),
 	COALESCE(dir,''), COALESCE(artifacts,''), COALESCE(public,0),
-	COALESCE(jobs.commit_sha,''), COALESCE(job_specs.commit_sha,''), clean, COALESCE(held,''), COALESCE(held_count,0)`
+	COALESCE(shipped_commit,''), COALESCE(commit_sha,''), clean, COALESCE(held,''), COALESCE(held_count,0)`
 
 const jobFrom = ` FROM jobs LEFT JOIN job_specs USING(id)`
 
