@@ -61,7 +61,7 @@ func jobCmd(cmd string, args []string) error {
 		}
 		return post(fleetapi.PathJob+url.PathEscape(pos[0])+"/cancel", map[string]string{})
 	case "info":
-		_, pos, err := flags("job info", args, func(*flag.FlagSet) {})
+		_, pos, err := flags("job info", args, func(fs *flag.FlagSet) { fs.Bool("json", true, "") }) // JSON either way
 		if err != nil {
 			return err
 		}

@@ -40,6 +40,9 @@ type BuildHost struct {
 	Wake []string `yaml:"wake"`
 	// WakeTimeout is how long fleetd waits for a woken host to answer; default 5m.
 	WakeTimeout time.Duration `yaml:"wake_timeout"`
+	// Private is whether the code of a private repo may go here (Compute.PublicRepos says which are public).
+	// Unset, a host of fleet.yaml takes it and one added while fleetd runs (fleetctl host add) does not.
+	Private *bool `yaml:"private"`
 }
 
 // Capacity is what a build host may give jobs at once.
@@ -89,27 +92,32 @@ type Compute struct {
 	MaxShipBytes int64 `yaml:"max_ship_bytes"`
 	MaxShipFiles int   `yaml:"max_ship_files"`
 	// ShipDeny are file names (globs) never shipped, tracked or not, matched on each path element and
-	// ignoring case; one ending in / names a directory. Default DefaultShipDeny.
+	// ignoring case; one ending in / names a directory. One that starts with ! is a name shipped although
+	// another entry matches it. Default DefaultShipDeny.
 	ShipDeny []string `yaml:"ship_deny"`
 	// ShipTimeout bounds packing a worktree; copying it to the host gets this plus a second per ShipMBps MB; default 10m and 10.
 	ShipTimeout time.Duration `yaml:"ship_timeout"`
 	ShipMBps    float64       `yaml:"ship_mbps"`
 	// StartTimeout bounds writing a job's env file and starting its container; default 15m.
 	StartTimeout time.Duration `yaml:"start_timeout"`
+	// PublicRepos are the repos (their directory under code) whose jobs may run on a host not marked private.
+	// Every other repo's jobs, and every job that carries a secret, run only where private code may go; so does a
+	// job of theirs whose files are not all its commit's, for fleetd cannot tell where the others are from.
+	PublicRepos []string `yaml:"public_repos"`
 	// OrphanGrace is how long a running job's container may be missing while fleetd still follows it; default 2m.
 	OrphanGrace time.Duration `yaml:"orphan_grace"`
 }
 
-// DefaultShipDeny is what ShipDeny is when unset.
+// DefaultShipDeny is what ShipDeny is when unset. A template of a secret file, as .env.example, holds no secret.
 var DefaultShipDeny = []string{".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*", ".secrets",
 	".npmrc", ".netrc", ".pypirc", "*.p12", "*.pfx", ".aws", "credentials*.json", ".dev.vars", "*.tfstate*",
-	".ssh/", "*service-account*.json", "*.keystore", "*.jks"}
+	".ssh/", "*service-account*.json", "*.keystore", "*.jks", "!*.example", "!*.sample", "!*.template"}
 
 // checkShipDeny refuses a ship_deny glob that is empty, a path rather than
 // a name, or not a valid pattern.
 func checkShipDeny(pats []string) error {
 	for _, p := range pats {
-		name := strings.TrimSuffix(p, "/")
+		name := strings.TrimSuffix(strings.TrimPrefix(p, "!"), "/")
 		if name == "" || strings.ContainsAny(name, "/\n\r") {
 			return fmt.Errorf("compute: ship_deny %q: want a file or directory name (a glob), not a path", p)
 		}
@@ -364,9 +372,7 @@ func (c *Config) projectDefaults() {
 	}
 	var largest Capacity
 	for name, h := range c.BuildHosts {
-		or(&h.JobRoot, "/var/tmp/fleet-jobs")
-		or(&h.CacheDir, "/var/cache/fleet-deps")
-		dur(&h.WakeTimeout, 5*time.Minute)
+		h.defaults()
 		if h.Capacity.CPU > largest.CPU {
 			largest.CPU = h.Capacity.CPU
 		}
@@ -494,30 +500,8 @@ func (c *Config) projectValidate() error {
 		if _, clash := c.Hosts[name]; clash {
 			return fmt.Errorf("build_hosts: %q is also an agent host: give the build role its own name", name)
 		}
-		if len(h.Exec) == 0 {
-			return fmt.Errorf("build_hosts: %s: exec is empty (want e.g. [docker, --context, %s])", name, name)
-		}
-		if h.SSH == "" {
-			return fmt.Errorf("build_hosts: %s: ssh is empty (the rsync target, e.g. fleetbuild@%s)", name, name)
-		}
-		if h.HostKey != "" {
-			if err := checkHostKey(h.HostKey); err != nil {
-				return fmt.Errorf("build_hosts: %s: host_key: %w", name, err)
-			}
-		} else if !h.TrustFirstUse {
-			return fmt.Errorf("build_hosts: %s: host_key is empty: pin it (fleet-gcp hostkey prints it) or set trust_first_use: true", name)
-		}
-		if h.Capacity.CPU <= 0 || h.Capacity.MemGB <= 0 {
-			return fmt.Errorf("build_hosts: %s: capacity needs cpu and mem_gb", name)
-		}
-		if len(h.Wake) > 0 && strings.TrimSpace(h.Wake[0]) == "" {
-			return fmt.Errorf("build_hosts: %s: wake is an argv: its first word is empty", name)
-		}
-		if h.WakeTimeout < 0 {
-			return fmt.Errorf("build_hosts: %s: wake_timeout is negative", name)
-		}
-		if !filepath.IsAbs(h.JobRoot) || !filepath.IsAbs(h.CacheDir) {
-			return fmt.Errorf("build_hosts: %s: job_root and cache_dir must be absolute", name)
+		if err := h.check(name); err != nil {
+			return fmt.Errorf("build_hosts: %w", err)
 		}
 	}
 	cp := c.Compute

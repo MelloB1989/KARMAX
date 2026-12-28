@@ -469,7 +469,7 @@ func TestAJobRecordsItsCommitOnlyFromACleanWorktree(t *testing.T) {
 		if err != nil || got.State != ledger.JobDone {
 			t.Fatalf("%+v %v", got, err)
 		}
-		return got.Commit
+		return got.CleanCommit
 	}
 	if got := commit(wt); got != head {
 		t.Fatalf("clean: %q, want %q", got, head)

@@ -581,7 +581,7 @@ func (f *Fleet) startChecks(ctx context.Context, p *ledger.Project, m *ledger.Me
 	}
 	var ids []string
 	for _, c := range set.Checks {
-		j, err := f.submitFleetdJob(fleetapi.JobRequest{Kind: ledger.JobCheck, Cmd: c.Run, Repo: m.Repo, Dir: wt, CPU: c.CPU, MemGB: c.MemGB,
+		j, err := f.submitFleetdJob(ctx, fleetapi.JobRequest{Kind: ledger.JobCheck, Cmd: c.Run, Repo: m.Repo, Dir: wt, CPU: c.CPU, MemGB: c.MemGB,
 			DiskGB: c.DiskGB, TimeoutS: int64(c.Timeout / time.Second)}, m.Task, p.ID, now)
 		if err != nil {
 			f.setMerge(m, ledger.MergeUpdate{CIJob: ptr(strings.Join(ids, ","))}, now)

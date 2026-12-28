@@ -70,7 +70,7 @@ func (w *wakeState) pause(ctx context.Context, d time.Duration) {
 // job queued and asks again next tick. A host with no wake is just reported.
 // One the probes found down twice in a row is woken without a ping first.
 func (f *Fleet) EnsureHost(ctx context.Context, name string) bool {
-	h, ok := f.cfg.BuildHosts[name]
+	h, ok := f.buildHostCfg(name)
 	if !ok {
 		return false
 	}

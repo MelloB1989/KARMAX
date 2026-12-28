@@ -240,6 +240,15 @@ func TestTheDenyListIgnoresCaseAndKeepsBackKeystoresAndSSH(t *testing.T) {
 			t.Errorf("foldCase(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
+	if f := rsyncFilter([]string{".env*", "!*.ex"}); f != "- .git\n+ *.[eE][xX]\n- .[eE][nN][vV]*\n" {
+		t.Errorf("a name excepted: %q", f)
+	}
+	for name, want := range map[string]bool{".env": true, ".env.example": false, "a/.ENV.Sample": false, ".npmrc.template": false,
+		".env.example/id_rsa": true, ".ssh/config.example": true, ".env.examples": true} {
+		if _, got := shipDenied(name, config.DefaultShipDeny); got != want {
+			t.Errorf("%s denied: %v", name, got)
+		}
+	}
 	if f := rsyncFilter([]string{"*.jks"}); f != "- .git\n- *.[jJ][kK][sS]\n" {
 		t.Errorf("rsync filter %q", f)
 	}
