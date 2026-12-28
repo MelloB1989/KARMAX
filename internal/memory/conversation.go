@@ -121,16 +121,18 @@ func (c *Conversations) Went(key string) {
 
 // Of is the conversation that goes on under key now. id names it, and begun
 // says that a turn of it has ended before: one not begun, with another id than
-// the last, is a new one. What a begun one was shown before this was kept is
+// the last or with none, is a new one: an API session has no id, and is new when
+// its history is empty. What a begun one was shown before this was kept is
 // not known, nor what one was shown that has another id than the row, or went on
 // since: an older KARMAX ran it and noted nothing.
 func (c *Conversations) Of(key, id string, begun bool) *Conversation {
 	if c == nil {
 		return nil
 	}
+	same := func(was string) bool { return id != "" && was == id }
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if held := c.open[key]; held != nil && (begun || held.id == id) {
+	if held := c.open[key]; held != nil && (begun || same(held.id)) {
 		held.mu.Lock()
 		defer held.mu.Unlock()
 		c.save(key, held) // for as long again
@@ -143,7 +145,7 @@ func (c *Conversations) Of(key, id string, begun bool) *Conversation {
 	was, marks, _ := strings.Cut(value, " ")
 	conv := &Conversation{id: id}
 	switch {
-	case found && (begun || was == id):
+	case found && (begun || same(was)):
 		conv.id = was
 		at, known := c.stands(key)
 		conv.read(marks)
