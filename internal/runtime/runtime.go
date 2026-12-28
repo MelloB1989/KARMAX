@@ -1713,7 +1713,8 @@ func (rt *KarmaxRuntime) startRouting(ctx context.Context) {
 }
 
 // startAgentRouter delivers routed events to agent inboxes. No agent means
-// nowhere to go, which is fine; a full inbox is retried and then dead-lettered.
+// nowhere to go, which is fine; one that is not running is tried again and then
+// dead-lettered.
 //
 // Every delivery opens a turn row first. The bus advances its offset when this
 // handler returns, and this handler returns as soon as the event is in an

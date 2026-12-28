@@ -198,16 +198,9 @@ func TestKilledDaemon(t *testing.T) {
 		if accepted[e.ID] {
 			continue
 		}
-		// A refusal (a chat too far behind) is retried, as the bus does.
-		for try := 1; ; try++ {
-			err := rt.handTo(a, e)
-			if err == nil {
-				break
-			}
-			if try == 50 {
-				t.Fatal(err)
-			}
-			time.Sleep(20 * time.Millisecond)
+		// However far behind the chat is, its agent takes the message.
+		if err := rt.handTo(a, e); err != nil {
+			t.Fatal(err)
 		}
 		if err := appendSynced(filepath.Join(dir, "accepted"), e.ID); err != nil {
 			t.Fatal(err)
@@ -257,11 +250,9 @@ func TestAProcessKilledTwiceAtRandomMomentsLosesNothing(t *testing.T) {
 		runs = n
 	}
 	t.Run("3 messages", func(t *testing.T) { killTwice(t, killWords, runs, killTurn, 1) })
-	// More than a mailbox holds (32), with slow turns. One process has at most
-	// 33 open (a chat too far behind is refused); the one after it takes up
-	// those and is handed the rest, so a second kill soon after it starts
-	// leaves the next start more cut turns of the chat than its mailbox takes.
-	t.Run("45 messages", func(t *testing.T) { killTwice(t, killWordsN(45), max(runs/4, 4), 100*time.Millisecond, 2) })
+	// A chat far behind, with slow turns: nearly all of it still waits when the
+	// first kill comes, and again at a second one soon after the next start.
+	t.Run("60 messages", func(t *testing.T) { killTwice(t, killWordsN(60), max(runs/4, 4), 100*time.Millisecond, 2) })
 }
 
 // killTwice kills a process at a random moment of its work, then the one
