@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -187,6 +189,8 @@ type Fleet struct {
 	quotas map[string]reconcile.Quota
 	// Log receives fleetd's own diagnostics.
 	Log func(format string, args ...any)
+	// startLog is Log for what New itself has to say, before Log is set.
+	startLog func(format string, args ...any)
 	// vault seals the secrets the operator hands agents (secrets.go).
 	vault *vault.Vault
 
@@ -241,7 +245,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		return box(name)
 	}
 	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
-		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, Log: func(string, ...any) {},
+		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, Log: func(string, ...any) {}, startLog: log.Printf,
 		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
@@ -326,16 +330,22 @@ func clip(s string, n int) string {
 
 func (f *Fleet) archiveRoot() string { return f.cfg.StateDir + "/archive" }
 
-// State is a worker's current state.
+// State is a worker's current state. Its map is the caller's own: a tick
+// changes one while others read theirs. (Its slices are replaced, never
+// written to in place.)
 func (f *Fleet) State(name string) reconcile.State {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.states[name]
+	st := f.states[name]
+	st.Alerted = maps.Clone(st.Alerted)
+	return st
 }
 
 func (f *Fleet) setState(st reconcile.State) {
+	kept := st
+	kept.Alerted = maps.Clone(st.Alerted) // st stays the caller's to change
 	f.mu.Lock()
-	f.states[st.Name] = st
+	f.states[st.Name] = kept
 	f.mu.Unlock()
 	if err := f.db.SaveState(st); err != nil {
 		f.Log("ledger: save state of %s: %v", st.Name, err)
@@ -1942,7 +1952,10 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 	if curM != nil {
 		_ = b.DeleteTranscript(ctx, cur)
 	}
-	st.SessionID, st.Task, st.Done, st.Phase = m.SessionID, task, false, reconcile.Standby
+	if task == "" || st.Phase == reconcile.Waiting {
+		st.Phase = reconcile.Standby
+	} // else a look changed it since the worker was reserved (rate-limited, refused): it stays
+	st.SessionID, st.Task, st.Done = m.SessionID, task, false
 	st.LastBusy, st.NudgedAt, st.CompactedAt = now, time.Time{}, 0
 	st.TurnOpen = false           // that turn was the replaced session's
 	st.Model, st.ModelID = "", "" // and so was that model

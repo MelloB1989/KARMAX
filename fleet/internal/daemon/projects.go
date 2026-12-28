@@ -167,6 +167,9 @@ func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time
 	if _, err := f.db.Project(in.ID); err == nil {
 		return nil, fmt.Errorf("%w: project %s exists", ErrConflict, in.ID)
 	}
+	if err := f.leadNameFree(ctx, in.ID); err != nil { // leadname.go
+		return nil, err
+	}
 	p := ledger.Project{ID: in.ID, Repo: in.Repo, PlanPath: planPath, Base: base,
 		State: ledger.ProjectActive, Created: now, Updated: now}
 	if err := f.db.PutProject(p); err != nil {
@@ -180,9 +183,6 @@ func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time
 		p.Lead = lead
 		if err := f.db.PutProject(p); err != nil {
 			return nil, err
-		}
-		if err := f.oneLeadName(p, ""); err != nil {
-			f.Log("ledger: the names of %s: %v", lead, err)
 		}
 	}
 	if err := f.importPlan(ctx, p, true, now); err != nil {

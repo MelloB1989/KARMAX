@@ -65,7 +65,7 @@ func (f *Fleet) bringBack(ctx context.Context, t *ledger.Task, now time.Time) (s
 		return "", err
 	}
 	defer f.releaseSlots(t.ID, "")
-	worker, skills, err := f.reserveReopened(t, m.SessionID, now)
+	worker, skills, err := f.reserveReopened(ctx, t, m.SessionID, now)
 	if err != nil {
 		return "", err
 	}
@@ -394,8 +394,9 @@ func (f *Fleet) namesSecrets(who string) bool {
 // reserveReopened opens a closed task on a free slot of its agent, its own
 // first. A slot whose session was sent something a moment ago is not taken
 // from under it: with no other free, messages to it are held until a look has
-// seen that session quiet, quietWait at most. bringBack releases the slots.
-func (f *Fleet) reserveReopened(t *ledger.Task, session string, now time.Time) (string, []taskSkill, error) {
+// seen that session quiet, quietWait at most, and no longer than the sender
+// waits: who is gone may send it again. bringBack releases the slots.
+func (f *Fleet) reserveReopened(ctx context.Context, t *ledger.Task, session string, now time.Time) (string, []taskSkill, error) {
 	names, err := f.db.TaskSkills(t.ID)
 	if err != nil {
 		return "", nil, err
@@ -413,6 +414,9 @@ func (f *Fleet) reserveReopened(t *ledger.Task, session string, now time.Time) (
 	}
 	began, waited := time.Now(), false
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", nil, fmt.Errorf("task %s was not opened again, and this follow-up was not sent: its sender did not wait: %w", t.ID, err)
+		}
 		worker, busy, err := f.reserveSlot(t, session, skills, now.Add(time.Since(began)))
 		if worker != "" {
 			f.releaseSlots(t.ID, worker)
@@ -422,7 +426,10 @@ func (f *Fleet) reserveReopened(t *ledger.Task, session string, now time.Time) (
 		if !waited || time.Since(began) >= f.quietWait {
 			return "", nil, err
 		}
-		time.Sleep(f.waitEvery)
+		select {
+		case <-ctx.Done():
+		case <-time.After(f.waitEvery):
+		}
 	}
 }
 

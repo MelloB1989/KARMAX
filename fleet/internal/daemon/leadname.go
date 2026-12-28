@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"context"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -11,13 +14,44 @@ import (
 // (leadOf). That is lead-<project>, except for a lead started by a fleetd that cut names to 40 letters, or whose
 // project's id has letters no session name has. What still says another name of it means the same lead (leadCalled).
 
-// oldLeadName is the session name a fleetd before MaxSessionName gave a project's lead.
-func oldLeadName(project string) string {
+// leadSession is the session name the desk makes of a project's lead name.
+func leadSession(project string) string {
 	n := strings.ReplaceAll(leadName(project), ".", "_")
 	for strings.Contains(n, "--") {
 		n = strings.ReplaceAll(n, "--", "-")
 	}
-	n = strings.Trim(n, "-_")
+	return strings.Trim(n, "-_")
+}
+
+// leadNameFree refuses a new project whose lead would share a name with a session that is no lead: from then on
+// that session's tasks and messages would count as the lead's.
+func (f *Fleet) leadNameFree(ctx context.Context, project string) error {
+	all, err := f.db.Projects(true)
+	if err != nil {
+		return err
+	}
+	var live []fleetapi.DeskSession
+	if d := f.leadDesk(); d != nil {
+		l, err := d.List(ctx, 0)
+		if err != nil {
+			return fmt.Errorf("project %s was not added: whether a session has its lead's name already: %w", project, err)
+		}
+		live = l.Sessions
+	}
+	for _, n := range []string{leadName(project), leadSession(project), oldLeadName(project)} {
+		if leadCalled(all, n) != nil {
+			continue // another lead's: the desk gives this one its own
+		}
+		if f.db.IsSession(n) || slices.ContainsFunc(live, func(s fleetapi.DeskSession) bool { return s.Name == n }) {
+			return fmt.Errorf("%w: project %s was not added: its lead would be called %s, and an ordinary session already has that name. Choose another project id", ErrConflict, project, n)
+		}
+	}
+	return nil
+}
+
+// oldLeadName is the session name a fleetd before MaxSessionName gave a project's lead.
+func oldLeadName(project string) string {
+	n := leadSession(project)
 	if len(n) > 40 {
 		n = strings.Trim(n[:40], "-_")
 	}
@@ -97,13 +131,25 @@ func (f *Fleet) oneLeadName(p ledger.Project, was string) error {
 	return nil
 }
 
-// oneLeadNames is oneLeadName of every open project, as fleetd starts.
+// oneLeadNames is oneLeadName of every open project, as fleetd starts. It says so before the first name with
+// anything to move: on a very big ledger that takes a while, and fleetd answers nobody meanwhile.
 func (f *Fleet) oneLeadNames() error {
 	all, err := f.db.Projects(false)
 	if err != nil {
 		return err
 	}
+	said := false
 	for _, p := range all {
+		for _, n := range []string{leadName(p.ID), oldLeadName(p.ID)} {
+			if said || n == leadOf(p) {
+				continue
+			}
+			if said, err = f.db.HasName(n); err != nil {
+				return err
+			} else if said {
+				f.startLog("ledger: filing each project lead's tasks and messages under its one name; with a very big ledger this takes up to half a minute, and fleetd answers only after it")
+			}
+		}
 		if err := f.oneLeadName(p, ""); err != nil {
 			return err
 		}

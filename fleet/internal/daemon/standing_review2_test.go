@@ -291,7 +291,7 @@ func TestReview2AStaleReopeningDoesNotCloseATaskAtWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.reserveReopened(k, "s-agent-03", t0.Add(3*time.Hour)); err != nil {
+	if _, _, err := f.reserveReopened(ctx, k, "s-agent-03", t0.Add(3*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	// ...the older one, which knows no reopenings, sends the follow-up and its agent works...
