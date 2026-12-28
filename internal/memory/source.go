@@ -297,9 +297,7 @@ func shapeOf(evt bus.Event) chatShape {
 }
 
 // fromOutside reports an event whose payload somebody else wrote.
-func fromOutside(evt bus.Event) bool {
-	return slices.ContainsFunc([]string{"_webhook", "connector", "webhook_id"}, func(k string) bool { _, ok := evt.Payload[k]; return ok })
-}
+func fromOutside(evt bus.Event) bool { return bus.Posted(evt) }
 
 // sameChat reports two sources of one chat of which at most one says through
 // which account it was read, so that their keys differ.
