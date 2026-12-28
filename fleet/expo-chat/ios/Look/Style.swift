@@ -26,6 +26,8 @@ final class Style {
   /// Wider on a wide screen, so that lines stay readable.
   private(set) var gutter: CGFloat
   private let leastGutter: CGFloat
+  /// Room beside the text on a wide screen, which a wide table may use. None on a phone held upright.
+  var spare: CGFloat { gutter - leastGutter }
   let itemGap: CGFloat
   let blockGap: CGFloat
   /// How much larger than normal text is, from 0.8 to 2.

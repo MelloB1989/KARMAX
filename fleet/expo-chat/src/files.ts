@@ -14,6 +14,9 @@ export function sizeText(bytes: number | undefined, words: Pick<Words, 'bytes' |
 
 export const GAP = 6;
 export const WIDEST = 240;
+/** Where there is this much room, as on a tablet, the pictures are larger. */
+export const MUCH = 500;
+export const LARGER = 360;
 export const CARD = 56;
 
 /**
@@ -22,7 +25,7 @@ export const CARD = 56;
  * picture itself, so the height is right before it is there.
  */
 export function filesBox(files: Pick<ChatFile, 'type'>[], room: number, card = CARD) {
-  const width = Math.min(WIDEST, room);
+  const width = Math.min(room < MUCH ? WIDEST : LARGER, room);
   const pictures = files.filter(isPicture).length;
   const half = (width - GAP) / 2;
   const frames: { x: number; y: number; width: number; height: number }[] = [];

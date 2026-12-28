@@ -54,7 +54,7 @@ fun inOrder(files: List<ChatFile>) = files.filter { it.picture } + files.filter 
 
 /** `filesBox` in src/files.ts: the height is right before a picture is there. */
 class FilesBox(files: List<ChatFile>, room: Float, style: Style) {
-  val width = min(style.dp(240f), room)
+  val width = min(style.dp(if (room < style.dp(500f)) 240f else 360f), room)
   val frames = ArrayList<RectF>(files.size)
   val height: Float
 

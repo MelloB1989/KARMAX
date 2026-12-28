@@ -15,7 +15,7 @@ test('a size reads as the phone says it', () => {
 });
 
 test('files stand in rows that do not touch, and never wider than there is room', () => {
-  for (const room of [120, 240, 400])
+  for (const room of [120, 240, 400, 590])
     for (let pictures = 0; pictures < 6; pictures++)
       for (let cards = 0; cards < 3; cards++) {
         const { width, height, frames } = filesBox([...Array(pictures).fill(photo), ...Array(cards).fill(pdf)], room);

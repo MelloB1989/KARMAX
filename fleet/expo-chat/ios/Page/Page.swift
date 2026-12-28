@@ -30,6 +30,7 @@ final class Page {
   }
 
   var blocks: [Block] { places.map(\.piece.block) }
+  var tops: [Double] { places.map { Double($0.top) } }
 
   /// `from`: the caller knows that nothing before it has changed.
   func set(_ blocks: [Block], from: Int = 0, birth: CFTimeInterval? = nil) {

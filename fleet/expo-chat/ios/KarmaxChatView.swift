@@ -76,6 +76,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private var greetingShown: (String?, [[String: String]])?
   private var isEmpty = true
   private var lastWidth: CGFloat = 0
+  /// The width changes: what is read stays where it is, and nothing glides.
+  private var widens = false
   /// It has stood in the window as it is: from now on a change of size is a movement.
   private var settled = false
 
@@ -446,11 +448,19 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     super.layoutSubviews()
     if bounds.width != lastWidth, bounds.width > 0 {
       lastWidth = bounds.width
+      let reading = list.reading()
+      let writing = list.rows.lazy.compactMap { ($0 as? QuestionRow)?.focused }.first
+      widens = true
       style.fit(bounds.width)
       list.frame = bounds
-      list.rows.forEach { $0.restyle() }
+      (list.rows + waits).forEach { $0.restyle() }
       sizePane()
-      list.remeasure()
+      // The pane has its new height at once, and with it the end of the page.
+      super.layoutSubviews()
+      fitInsets()
+      list.rewiden(reading)
+      widens = false
+      writing?()
       if isEmpty { greetingShown = nil }
     }
     if list.frame.size != bounds.size { list.frame = bounds }
@@ -481,7 +491,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     paneHeight.constant = height
     pane.setNeedsLayout()
     // The first time, and after a change that nobody saw, it stands in its place at once.
-    guard window != nil, settled, UIApplication.shared.applicationState != .background else { return setNeedsLayout() }
+    guard window != nil, settled, !widens, UIApplication.shared.applicationState != .background else { return setNeedsLayout() }
     Motion.move(style, 0.3) { self.layoutIfNeeded() }
   }
 
@@ -494,7 +504,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     let atTop = list.contentOffset.y <= -before.top + 0.5
     list.contentInset = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
     list.verticalScrollIndicatorInsets = UIEdgeInsets(top: top - 12, left: 0, bottom: bottom - 24, right: 0)
-    guard !list.isTracking, !list.isDecelerating, !isEmpty else { return }
+    guard !list.isTracking, !list.isDecelerating, !isEmpty, !widens else { return }
     let wanted = list.pinned ? list.endOffset : list.contentOffset.y + bottom - before.bottom
     if list.pinned || !atTop { list.contentOffset.y = min(max(wanted, -top), list.endOffset) }
     list.fill()

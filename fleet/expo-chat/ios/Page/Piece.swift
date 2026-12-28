@@ -473,14 +473,20 @@ final class TableView: UIView {
     // Out over the margins, so that a wide table runs off the screen and does
     // not end at an edge that nobody sees.
     scroll.frame = bounds.insetBy(dx: -style.gutter, dy: 0)
-    scroll.contentInset = UIEdgeInsets(top: 0, left: style.gutter, bottom: 0, right: style.gutter)
-    if !placed { scroll.contentOffset.x = -style.gutter; placed = bounds.width > 0 }
+    // On a wide screen it grows out to both sides before it scrolls.
+    let side = style.gutter - min(max((content.frame.width - bounds.width) / 2, 0), style.spare)
+    scroll.contentInset = UIEdgeInsets(top: 0, left: side, bottom: 0, right: side)
+    if !placed { scroll.contentOffset.x = -side; placed = bounds.width > 0 }
   }
+
+  /// What stands out over the text can be touched too.
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { bounds.insetBy(dx: -style.spare, dy: 0).contains(point) }
 
   func set(cells: [[TextLayout]], columns: [CGFloat], heights: [CGFloat], align: [String], hasHead: Bool, between: CGFloat, padY: CGFloat, fresh: Int?) {
     canvases.forEach { $0.superview?.removeFromSuperview() }
     canvases = []
     let total = columns.reduce(0, +) + between * CGFloat(max(columns.count - 1, 0))
+    let before = content.frame.width
     var y: CGFloat = 0
     for (r, row) in cells.enumerated() {
       let line = UIView(frame: CGRect(x: 0, y: y, width: total, height: heights[r]))
@@ -510,7 +516,8 @@ final class TableView: UIView {
     }
     content.frame = CGRect(x: 0, y: 0, width: total, height: y)
     scroll.contentSize = content.frame.size
-    scroll.isScrollEnabled = total > frame.width + 1
+    scroll.isScrollEnabled = total > frame.width + style.spare * 2 + 1
+    if placed, style.spare > 0, total != before { placed = false; setNeedsLayout() }
   }
 
   func target(at point: CGPoint) -> Target? {

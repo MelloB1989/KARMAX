@@ -33,13 +33,16 @@ struct FilesBox {
   struct Frame: Equatable { var x: Double; var y: Double; var width: Double; var height: Double }
   static let gap = 6.0
   static let widest = 240.0
+  /// Where there is this much room, as on a tablet, the pictures are larger.
+  static let much = 500.0
+  static let larger = 360.0
   private(set) var width: Double
   private(set) var height = 0.0
   private(set) var frames: [Frame] = []
 
   /// Of files in the order of `sorted`.
   init(_ files: [ChatFile], room: Double, card: Double) {
-    width = min(FilesBox.widest, room)
+    width = min(room < FilesBox.much ? FilesBox.widest : FilesBox.larger, room)
     let pictures = files.filter(\.isPicture).count
     let half = (width - FilesBox.gap) / 2
     var y = 0.0

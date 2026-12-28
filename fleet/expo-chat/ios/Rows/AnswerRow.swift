@@ -51,6 +51,7 @@ final class AnswerRow: Row {
   }
 
   override func reset() { page = nil }
+  override var partTops: [Double] { page.map { $0.tops.isEmpty ? [0] : $0.tops } ?? [0] }
 
   override func layout(_ width: CGFloat) -> CGFloat {
     let inner = width - gutter * 2

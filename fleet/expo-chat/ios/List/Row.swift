@@ -129,6 +129,9 @@ class Row: NSObject, UIContextMenuInteractionDelegate {
     return estimate(width)
   }
 
+  /// Where the parts of it begin that keep their words in every width.
+  var partTops: [Double] { [0] }
+
   /// A guess for rows that were never near the screen.
   func estimate(_ width: CGFloat) -> CGFloat { 80 }
 

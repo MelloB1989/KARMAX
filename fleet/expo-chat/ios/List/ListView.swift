@@ -195,6 +195,43 @@ final class ListView: UIScrollView {
     fill()
   }
 
+  /// What stands at the top of the window, to be asked before the width changes. While a window is
+  /// dragged it stays the same: else each step would round it once more.
+  func reading() -> Reading? {
+    guard !pinned else { return nil }
+    if let kept, abs(contentOffset.y - kept.offset) < 0.5, rows.contains(where: { $0 === kept.row }) { return kept }
+    let line = contentOffset.y + contentInset.top
+    guard let index = rows.indices.first(where: { tops[$0] + height($0) > line }) else { return nil }
+    let held = Held(line: Double(line - tops[index]), tops: rows[index].partTops, height: Double(height(index)))
+    return Reading(row: rows[index], held: held, offset: contentOffset.y)
+  }
+
+  struct Reading {
+    let row: Row
+    let held: Held
+    var offset: CGFloat
+  }
+
+  private var kept: Reading?
+
+  /// All rows have another width, and the same words stand at the top again.
+  func rewiden(_ reading: Reading?) {
+    unmeasured = true
+    guard var reading, !pinned, let index = rows.firstIndex(where: { $0 === reading.row }) else { return remeasure() }
+    // From there on, so that the page is long enough to go there.
+    var room = bounds.height
+    for next in index..<rows.count where room > 0 || next == index {
+      let height = rows[next].measure(width)
+      if next > index { room -= height }
+    }
+    arrange(measured: true)
+    let line = reading.held.line(tops: reading.row.partTops, height: Double(height(index)))
+    bounds.origin.y = min(max(tops[index] + CGFloat(line) - contentInset.top, topOffset), endOffset)
+    fill()
+    reading.offset = contentOffset.y
+    kept = reading
+  }
+
   func remeasure() {
     let anchor = self.anchor()
     unmeasured = true

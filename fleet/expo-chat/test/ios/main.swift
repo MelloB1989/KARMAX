@@ -123,5 +123,17 @@ do {
   let same = stride(from: 3, to: without.count, by: 4).allSatisfy { without[$0] == with[$0] }
   check(same && without != with, "the same disc, another surface")
 }
+// Another width: the same words are at the top of the window again.
+do {
+  let (narrow, wide) = ([0.0, 200, 1000], [0.0, 150, 550])
+  let reads = Held(line: 600, tops: narrow, height: 1400)
+  check(reads.part == 1 && reads.line(tops: wide, height: 750) == 350, "half of the second part")
+  check(reads.line(tops: narrow, height: 1400) == 600, "and back")
+  check(Held(line: 1000, tops: narrow, height: 1400).line(tops: wide, height: 750) == 550, "where a part begins")
+  check(Held(line: 1400, tops: narrow, height: 1400).line(tops: wide, height: 750) == 750, "the end")
+  check(Held(line: -30, tops: narrow, height: 1400).line(tops: wide, height: 750) == -30, "a row that begins lower down")
+  check(Held(line: 40, tops: [0], height: 80).line(tops: [0], height: 60) == 30, "a row of one part")
+  check(Held(line: 0, tops: [0], height: 0).line(tops: [0], height: 0) == 0, "a row without a height")
+}
 print(failures == 0 ? "ok" : "\(failures) failures")
 exit(failures == 0 ? 0 : 1)
