@@ -141,7 +141,6 @@ func migrate(db *sql.DB) error {
 		{"tasks", "skills", "TEXT"},
 		{"tasks", "kind", "TEXT"},
 		{"plan_tasks", "kind", "TEXT"},
-		{"job_specs", "commit_sha", "TEXT"},
 		{"relays", "project", "TEXT"},
 		{"relays", "to_task", "TEXT"},
 		{"relays", "reply_to", "INTEGER"},

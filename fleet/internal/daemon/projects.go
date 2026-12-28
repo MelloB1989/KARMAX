@@ -1092,6 +1092,7 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 		return false
 	}
 	f.planTaskStarted(p, t, agent, id)
+	f.startedByRule(ctx, p, t, now)
 	text := fmt.Sprintf("Task %s from %s. You are resumed on plan task %s of project %s: what you parked for has landed. Carry on where you left off; report on this task id.",
 		id, from, t.ID, p.ID)
 	if note != "" {

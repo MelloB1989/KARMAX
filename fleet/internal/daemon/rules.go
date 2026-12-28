@@ -176,6 +176,7 @@ type change struct {
 type verdict struct {
 	bad       []string // what it lacks
 	unchecked []string // the rules it holds by a job whose command nobody named
+	held      []string // files a job that its report names did not get
 	checked   bool     // whether any check applied to it
 }
 
@@ -191,12 +192,15 @@ func (v verdict) note(missed string) string {
 	if len(v.unchecked) > 0 {
 		out = append(out, "command not checked: a job ended 0, but no command that counts is named by rule "+strings.Join(v.unchecked, ", "))
 	}
+	if len(v.held) > 0 {
+		out = append(out, "the job ran without files held back for their names: "+strings.Join(v.held, ", "))
+	}
 	return strings.Join(out, "; ")
 }
 
 // owed is what the rules of a change's repo, its kind and the paths it touched say of it.
 func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) (verdict, error) {
-	var out, unchecked []string
+	var out, unchecked, held []string
 	files, err := check.Changed(ctx, c.git, c.base, c.head)
 	if err != nil {
 		return verdict{}, err
@@ -229,10 +233,23 @@ func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) (verdi
 			unchecked = append(unchecked, r.Name)
 		}
 	}
+	if ks := in.Checks(); slices.Contains(ks, rules.CheckJob) || slices.Contains(ks, rules.CheckBrowser) {
+		done, err := f.doneJobs(c)
+		if err != nil {
+			return verdict{}, err
+		}
+		for _, j := range done {
+			if slices.Contains(c.report.Jobs, j.ID) {
+				held = append(held, j.Held...)
+			}
+		}
+		slices.Sort(held)
+		held = slices.Compact(held)
+	}
 	if s := touched.Skills(); len(out) > 0 && len(s) > 0 {
 		out = append(out, "the change touches paths with skills of their own; read them (~/.claude/skills/<name>/SKILL.md): "+strings.Join(s, ", "))
 	}
-	return verdict{bad: out, unchecked: unchecked, checked: len(in.Checks()) > 0}, nil
+	return verdict{bad: out, unchecked: unchecked, held: held, checked: len(in.Checks()) > 0}, nil
 }
 
 // doneJobs are the jobs of the change's task (its project's, when it has one) that ended 0 on its head, newest first.
@@ -243,9 +260,29 @@ func (f *Fleet) doneJobs(c change) ([]ledger.Job, error) {
 		q.Task, q.Project = "", c.project // a plan task may have had several runs
 	}
 	js, err := f.db.Jobs(q)
-	return slices.DeleteFunc(js, func(j ledger.Job) bool {
-		return j.Agent == fleetdAgent || j.CleanCommit != c.head || j.ExitCode == nil || *j.ExitCode != 0
-	}), err
+	return slices.DeleteFunc(js, func(j ledger.Job) bool { return j.Agent == fleetdAgent || noProof(j, c.head) != "" }), err
+}
+
+// noProof says why a job proves nothing of commit head, "" when it does: it ended 0, on exactly that commit's files as
+// fleetd shipped and compared them (shippedFrom), with no test among those held back by name.
+func noProof(j ledger.Job, head string) string {
+	switch {
+	case j.State != ledger.JobDone || j.ExitCode == nil || *j.ExitCode != 0:
+		return "did not end 0 (" + j.State + ")"
+	case j.Commit == "" || j.Clean == nil:
+		return "ran on files fleetd could not compare with a commit: run it from the top of your worktree, committed"
+	case j.Commit != head:
+		return "ran on " + shortSHA(j.Commit) + ", not on " + shortSHA(head)
+	case !*j.Clean:
+		return "ran on files that are not those of " + shortSHA(head) + ", whatever git status says: commit or remove the others, undo skip-worktree and assume-unchanged, then run it again from the top of the worktree"
+	}
+	if i := slices.IndexFunc(j.Held, check.IsTest); i >= 0 {
+		return "ran without the test " + j.Held[i] + ", which the host holds back for its name (compute.ship_deny): rename it"
+	}
+	if j.HeldCount > len(j.Held) {
+		return fmt.Sprintf("ran without %d files held back for their names, too many to name them all, so a test may be among them", j.HeldCount)
+	}
+	return ""
 }
 
 // jobProof says why no job proves the change: every job its report names must be one of doneJobs, it names one, and
@@ -266,14 +303,7 @@ func (f *Fleet) jobProof(c change, in rules.Set) ([]string, error) {
 		}
 		why := "is not a job of this task"
 		if j, err := f.db.GetJob(id); err == nil && (j.Task == c.task || c.project != "" && j.Project == c.project) {
-			switch {
-			case j.State != ledger.JobDone || j.ExitCode == nil || *j.ExitCode != 0:
-				why = "did not end 0 (" + j.State + ")"
-			case j.CleanCommit == "":
-				why = "ran on a worktree with uncommitted changes: commit, then run it again"
-			default:
-				why = "ran on " + shortSHA(j.CleanCommit) + ", not on " + shortSHA(c.head)
-			}
+			why = cmp.Or(noProof(*j, c.head), "is fleetd's own")
 		} else if err != nil && !errors.Is(err, ledger.ErrNoJob) {
 			return nil, err
 		}
@@ -532,25 +562,4 @@ func (f *Fleet) reportedAgain(m *ledger.Merge, now time.Time) bool {
 	}
 	first, err := f.db.Told(m.Project, reportKey(m, r), now)
 	return err == nil && first
-}
-
-// cleanCommitScript prints the commit of the worktree $1 is at the top of, when nothing in it is uncommitted:
-// from below its top the same command would do less.
-const cleanCommitScript = `cd "$1" && p=$(git rev-parse --show-prefix) && [ -z "$p" ] && s=$(git status --porcelain) && [ -z "$s" ] && git rev-parse --verify 'HEAD^{commit}'`
-
-// cleanCommit is the commit an agent's job is about to ship, "" when its worktree holds anything else or cannot say.
-func (f *Fleet) cleanCommit(ctx context.Context, j ledger.Job) string {
-	if j.Agent == fleetdAgent || len(f.cfg.Skills.Library) == 0 {
-		return ""
-	}
-	cctx, cancel := context.WithTimeout(ctx, reportCheckTimeout)
-	defer cancel()
-	var out strings.Builder
-	if res, err := f.box(j.Agent).Rsh(cctx, []string{"sh", "-c", cleanCommitScript, "sh", j.Dir}, nil, &out); err != nil || res.Exit != 0 {
-		return ""
-	}
-	if sha := strings.TrimSpace(out.String()); commitID.MatchString(sha) {
-		return sha
-	}
-	return ""
 }

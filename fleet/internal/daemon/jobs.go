@@ -1239,16 +1239,7 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		}
 		image := f.cfg.Compute.Image
 		var sh shipped
-		at := f.cleanCommit(ctx, j) // rules.go
 		sh, err = s.hosts.Ship(ctx, j.Agent, j.Dir, h, sc, j.ID, image)
-		if at != "" && (err != nil || f.cleanCommit(ctx, j) != at) { // it changed while it was packed
-			at = ""
-		}
-		if at != j.CleanCommit { // a job run again may have an earlier run's
-			if err := f.db.SetJobCommit(j.ID, at); err != nil {
-				f.Log("ledger: job %s: %v", j.ID, err)
-			}
-		}
 		mounts, skipped = sh.Mounts, sh.Skipped
 		if err == nil {
 			err = s.hosts.Start(ctx, h, sc, toSched(j), image, mounts, env)
