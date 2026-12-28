@@ -895,7 +895,8 @@ func (x *Notices) settle(prefix string, open map[string]bool) error {
 }
 
 func (x *Notices) approvals(all map[string]known, now time.Time) error {
-	away := x.Of.AssistantUnread() != ""
+	hides := func() bool { return x.Of.AssistantUnread() != "" || x.Of.AssistantMore() > 0 }
+	away := hides()
 	l, err := x.Of.ApprovalsSince(now)
 	if err != nil {
 		return err
@@ -935,7 +936,7 @@ func (x *Notices) approvals(all map[string]known, now time.Time) error {
 			err = errors.Join(err, x.tell(login, short(note)))
 		}
 	}
-	if away || x.Of.AssistantUnread() != "" { // asked before and after the list: what is not on it may wait still
+	if away || hides() { // asked before and after the list: what is not on it may wait still
 		keys, kerr := x.N.svc.DB.WaitingKeys("approval:")
 		err = errors.Join(err, kerr)
 		for _, k := range keys {

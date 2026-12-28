@@ -24,6 +24,14 @@ type ApprovalBoard struct {
 	// Unread are the sources that cannot be read now, for who may see theirs: without it an empty list would say that
 	// nothing waits.
 	Unread []UnreadSource `json:"unread"`
+	// More are the sources with more that wait than Open has, for who may see theirs.
+	More []MoreOpen `json:"more"`
+}
+
+// MoreOpen is how many approvals of a source wait that are not on the board: they are older than those that are.
+type MoreOpen struct {
+	Source string `json:"source"`
+	Open   int    `json:"open"`
 }
 
 // UnreadSource is a source of approvals that cannot be read now.

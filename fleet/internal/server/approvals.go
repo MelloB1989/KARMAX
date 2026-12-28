@@ -27,6 +27,8 @@ type ApprovalOps interface {
 	ApprovalsChanged() <-chan struct{}
 	// AssistantUnread is why the assistant's own approvals cannot be read now, "" when they can or are not to be.
 	AssistantUnread() string
+	// AssistantMore is how many more of the assistant's wait than are on the list.
+	AssistantMore() int
 	ApprovalView(a ledger.Approval, who daemon.Decider) fleetapi.ApprovalItem
 	DecideSeen(ctx context.Context, id int64, who daemon.Decider, in fleetapi.ApprovalDecide, now time.Time) (ledger.Approval, error)
 }
@@ -110,7 +112,7 @@ func (s approvalSight) item(a ledger.Approval) fleetapi.ApprovalItem {
 }
 
 func (s approvalSight) board(now time.Time) (fleetapi.ApprovalBoard, error) {
-	out := fleetapi.ApprovalBoard{Open: []fleetapi.ApprovalItem{}, Decided: []fleetapi.ApprovalItem{}, Unread: []fleetapi.UnreadSource{}}
+	out := fleetapi.ApprovalBoard{Open: []fleetapi.ApprovalItem{}, Decided: []fleetapi.ApprovalItem{}, Unread: []fleetapi.UnreadSource{}, More: []fleetapi.MoreOpen{}}
 	l, err := s.desk.ApprovalsSince(now.Add(-fleetapi.ApprovalsKept))
 	if err != nil {
 		return out, err
@@ -127,6 +129,9 @@ func (s approvalSight) board(now time.Time) (fleetapi.ApprovalBoard, error) {
 	}
 	if why := s.desk.AssistantUnread(); why != "" && s.given(allow.ApprovalsView, anyOfAssistant) {
 		out.Unread = append(out.Unread, fleetapi.UnreadSource{Source: fleetapi.SourceAssistant, Why: why})
+	}
+	if n := s.desk.AssistantMore(); n > 0 && s.given(allow.ApprovalsView, anyOfAssistant) {
+		out.More = append(out.More, fleetapi.MoreOpen{Source: fleetapi.SourceAssistant, Open: n})
 	}
 	slices.SortStableFunc(out.Open, func(a, b fleetapi.ApprovalItem) int { return a.At.Compare(b.At) })
 	slices.SortStableFunc(out.Decided, func(a, b fleetapi.ApprovalItem) int { return b.Decided.Compare(a.Decided) })

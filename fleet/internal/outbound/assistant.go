@@ -68,18 +68,20 @@ type AssistantRefused struct {
 
 func (e *AssistantRefused) Error() string { return e.Text }
 
-// List is every approval that waits, and those decided in the last 7 days.
-func (k AssistantApprovals) List(ctx context.Context) ([]AssistantApproval, error) {
+// List is the approvals that wait, and those decided in the last 7 days; more is how many wait that are older, which
+// KARMAX left out.
+func (k AssistantApprovals) List(ctx context.Context) (l []AssistantApproval, more int, err error) {
 	var out struct {
+		More      int                  `json:"more"`
 		Approvals *[]AssistantApproval `json:"approvals"`
 	}
 	if err := k.do(ctx, http.MethodGet, "/api/fleet/approvals", nil, &out); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if out.Approvals == nil {
-		return nil, errors.New("KARMAX gave no list of approvals")
+		return nil, 0, errors.New("KARMAX gave no list of approvals")
 	}
-	return *out.Approvals, nil
+	return *out.Approvals, max(0, out.More), nil
 }
 
 // Decide passes a decision on. An *AssistantRefused decided nothing; after any other error nobody knows.

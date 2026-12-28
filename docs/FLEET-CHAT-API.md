@@ -523,7 +523,7 @@ What waits for a person's yes or no, on one list: what the fleet's agents and pr
 
 | Route | |
 |---|---|
-| `GET /v1/approvals/board` | `open`, the oldest first; `decided`, those of the last 7 days, the newest first; `unread`, the sources that cannot be read now. It has an `ETag`; with `If-None-Match` and `?wait=50s` it is held until something changes (304 if nothing does) |
+| `GET /v1/approvals/board` | `open`, the oldest first; `decided`, those of the last 7 days, the newest first; `unread`, the sources that cannot be read now; `more`, how many wait that are not shown. It has an `ETag`; with `If-None-Match` and `?wait=50s` it is held until something changes (304 if nothing does) |
 | `GET /v1/approvals/{id}/detail` | one of them |
 | `POST /v1/approvals/{id}/decide` | `{approve, seen, reason, code}`; the answer is the approval as it is then |
 
@@ -601,9 +601,13 @@ curl -d '{"approve":false,"seen":"4be0c9a1772d3f58","reason":"Already paid"}' $F
 - `seen` is that of the entry you show. When the text has changed since, the answer is 409 and nothing is decided: get
   the entry again, show it anew, and ask again. Never send a new `seen` for the person without showing it.
 - `needs_code`: a yes also takes the code that is in the operator's own chat, under the same request. Ask for the code
-  in a field; a first yes without one has it sent there when it was not yet. After five wrong ones the code is void,
-  and the request is shown there again with a new one; after five more a yes counts only in the operator's own chat or
-  app. A no needs no code.
+  in a field; a first yes without one has it sent there when it was not yet. One person may have three
+  messages sent in an hour, all together six (a long request takes more than one); then the 403 says so and when the
+  next can be asked for: show its text. After ten wrong codes for one request, from whomever, a yes to it counts only in
+  the operator's own chat or app. Neither takes anything from the operator: their code stays good, and their chat has
+  its own share of messages. A no needs no code.
+- `yes_elsewhere` is set too when a word is masked, or can be read as another than it is (turned round, letters of two
+  alphabets): nobody can agree here to what they cannot see. A no is taken.
 - A no needs a `reason`. For the assistant's it is kept with the decision and is not given to the assistant as an
   instruction. A yes to one of the assistant's takes no `reason`: 400.
 - The first decision counts, wherever it is made; after that it is 409. The same one by the same person again changes
@@ -618,11 +622,19 @@ curl -d '{"approve":false,"seen":"4be0c9a1772d3f58","reason":"Already paid"}' $F
 fleet's own, and says so to whoever may see the assistant's:
 
 ```json
-{"open": [], "decided": [], "unread": [{"source": "assistant", "why": "the assistant's approvals cannot be read now: KARMAX does not answer"}]}
+{"open": [], "decided": [], "unread": [{"source": "assistant", "why": "the assistant's approvals cannot be read now: KARMAX does not answer"}], "more": []}
 ```
 
 Show that line; an empty list alone would say that nothing waits. `unread` is `[]` for everybody else, and also when
 fleetd is not set up to read the assistant's.
+
+**When more wait than are shown.** Of the assistant's the 200 newest that wait are on the board. `more` says how many
+older ones there are, to whoever may see the assistant's; it is `[]` when there are none. Show the number: they come up
+as the newer ones are decided, and the operator has them in their own app.
+
+```json
+{"open": [...], "decided": [...], "unread": [], "more": [{"source": "assistant", "open": 12}]}
+```
 
 **Notifications:** a new one is told once to each person who may decide it, as an `approval` with the link
 `/approvals/{id}` (see [Notifications](FLEET-ACCESS.md#notifications)). For one of the assistant's the text is only "The

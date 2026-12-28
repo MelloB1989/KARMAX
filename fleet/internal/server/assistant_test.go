@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 )
@@ -36,6 +37,7 @@ type fakeKarmax struct {
 	*httptest.Server
 	mu     sync.Mutex
 	all    []outbound.AssistantApproval
+	more   int           // how many it says it left out
 	status int           // answers every request with it when set
 	wait   time.Duration // before each answer
 	got    []outbound.AssistantDecision
@@ -71,7 +73,7 @@ func (k *fakeKarmax) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Header.Get("Authorization") != "Bearer "+assistantKey:
 		answer(401, map[string]string{"error": "unauthorized"})
 	case r.Method == http.MethodGet:
-		answer(200, map[string]any{"approvals": k.all})
+		answer(200, map[string]any{"approvals": k.all, "more": k.more})
 	default:
 		var in outbound.AssistantDecision
 		_ = json.Unmarshal(b, &in)
@@ -422,6 +424,14 @@ func TestANewOneOfTheAssistantsIsToldOnce(t *testing.T) {
 	k.set(func() { k.status = 0 })
 	look(callPatience)
 	check("back", want)
+	// So does one that is not among the newest any more.
+	all := k.all
+	k.set(func() { k.all, k.more = nil, 1 })
+	look(callPatience)
+	check("left out", want)
+	k.set(func() { k.all, k.more = all, 0 })
+	look(callPatience)
+	check("shown again", want)
 	// After a new start of fleetd too.
 	x = &Notices{N: m.notes, Of: m.fleet, Log: t.Logf}
 	look(callPatience)
@@ -429,4 +439,34 @@ func TestANewOneOfTheAssistantsIsToldOnce(t *testing.T) {
 	k.set(func() { k.all[0].State, k.all[0].Decided = "denied", time.Now().UTC() })
 	look(callPatience)
 	check("decided", want+" (read)")
+}
+
+func TestTheBoardSaysHowManyOfTheAssistantsAreLeftOut(t *testing.T) {
+	t.Parallel()
+	m, k := assistantRig(t, assistantGroups, askedByIt("p1", nil))
+	if b := m.board(adaIP); b.More == nil || len(b.More) != 0 {
+		t.Errorf("none is left out: %+v", b.More)
+	}
+	tag := m.do(adaIP, "GET", "/v1/approvals/board", "").Header().Get("ETag")
+	k.set(func() { k.more = 7 })
+	m.fleet.ReadAssistant(context.Background())
+	if rec := m.do(adaIP, "GET", "/v1/approvals/board", "", "If-None-Match", tag); rec.Code != 200 {
+		t.Errorf("the number alone is no change: %d", rec.Code)
+	}
+	for _, ip := range []string{adaIP, bobIP, opIP} {
+		if b := m.board(ip); len(b.More) != 1 || b.More[0] != (fleetapi.MoreOpen{Source: "assistant", Open: 7}) || len(b.Open) != 1 {
+			t.Errorf("%s: %+v", ip, b)
+		}
+	}
+	k.set(func() { k.status = 500 })
+	m.fleet.ReadAssistant(context.Background())
+	if b := m.board(adaIP); len(b.More) != 0 || len(b.Unread) != 1 {
+		t.Errorf("a number that was not read: %+v", b)
+	}
+	k.set(func() { k.status = 0 })
+	m.fleet.ReadAssistant(context.Background())
+	m.write("groups:\n  lookers:\n    logins: [bob@example.org]\n    allow:\n      - {api: approvals.view}\n")
+	if b := m.board(bobIP); len(b.More) != 0 {
+		t.Errorf("told to who may not see them: %+v", b)
+	}
 }

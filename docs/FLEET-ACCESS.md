@@ -452,7 +452,9 @@ approvals the entry covers, and for nothing else.
   from, nor what the assistant answered; but the title, the reason and the action are the assistant's words, and can
   name people, sums and what a message will say. A yes to what KARMAX does not know to be off the hard floor takes the
   code in the operator's own chat. What was asked for in somebody else's chat, or nobody knows where, only an admin
-  decides; and who work belongs to and how-tos get a yes only from the operator, elsewhere. The app's side is in
+  decides; that goes for what the assistant asks for by itself too, unless it is known to have read nobody's chat, mail
+  or ticket for it. A request with a masked word or one that looks like another, one about who work belongs to, and a
+  how-to get a yes only from the operator, elsewhere. The app's side is in
   [FLEET-CHAT-API.md](FLEET-CHAT-API.md#approvals).
 - The board has an `ETag`. A request with `If-None-Match` and `?wait=50s` is held until something changes (304 if nothing does).
 

@@ -32,7 +32,7 @@ var ErrAssistantAway = errors.New("the assistant's approvals cannot be read now"
 
 // Assistant is KARMAX, for its own approvals.
 type Assistant interface {
-	List(ctx context.Context) ([]outbound.AssistantApproval, error)
+	List(ctx context.Context) (l []outbound.AssistantApproval, more int, err error)
 	Decide(ctx context.Context, id string, in outbound.AssistantDecision) (outbound.AssistantApproval, error)
 }
 
@@ -44,6 +44,7 @@ type assistantDesk struct {
 	of   Assistant // nil: it has no token
 	why  string    // why it cannot be read now, "" when it was
 	read []ledger.Approval
+	more int              // how many more wait, which KARMAX left out
 	ids  map[string]int64 // the numbers given, by KARMAX's own id
 	// moved counts the decisions: a list that was asked for before one is older than it.
 	moved int
@@ -55,7 +56,7 @@ func (f *Fleet) SetAssistant(a Assistant) {
 	d := &f.assist
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.on, d.of, d.read = true, a, nil
+	d.on, d.of, d.read, d.more = true, a, nil, 0
 	if d.why = "they were not read yet"; a == nil {
 		d.why = "fleetd has no token for them"
 	}
@@ -92,7 +93,7 @@ func (f *Fleet) ReadAssistant(ctx context.Context) {
 	}
 	rctx, cancel := context.WithTimeout(ctx, assistantRead)
 	defer cancel()
-	l, err := of.List(rctx)
+	l, more, err := of.List(rctx)
 	if ctx.Err() != nil {
 		return
 	}
@@ -111,8 +112,8 @@ func (f *Fleet) ReadAssistant(ctx context.Context) {
 	was := d.why
 	changed := was != why
 	if d.why = why; why == "" {
-		changed = changed || !slices.EqualFunc(d.read, read, sameRow)
-		d.read = read
+		changed = changed || d.more != more || !slices.EqualFunc(d.read, read, sameRow)
+		d.read, d.more = read, more
 	}
 	d.mu.Unlock()
 	if was != why {
@@ -239,6 +240,16 @@ func (f *Fleet) AssistantUnread() string {
 		return ""
 	}
 	return ErrAssistantAway.Error() + ": " + f.assist.why
+}
+
+// AssistantMore is how many of them wait that are not on the list: KARMAX gives out the newest.
+func (f *Fleet) AssistantMore() int {
+	f.assist.mu.Lock()
+	defer f.assist.mu.Unlock()
+	if f.assist.why != "" {
+		return 0
+	}
+	return f.assist.more
 }
 
 func ofAssistant(a ledger.Approval) (x outbound.AssistantApproval) {
