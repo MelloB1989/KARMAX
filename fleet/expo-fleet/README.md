@@ -14,7 +14,7 @@ HTTP cache for `fetch` (below). Everything else it needs is a peer dependency. I
 | `plainWords(markdown)` | What a session said last, for one line of a list. |
 | `agentGroups(agents)` | The slots by what they do: working, waiting, free, offline. |
 | `readApprovals`, `readApproval`, `decideApproval` | What waits for a yes or no, held open until it changes; and the decision, with the version that was on the screen. |
-| `readInbox`, `markRead`, `registerDevice`, `forgetDevice`, `readNotifySettings`, `saveNotifySettings`, `openedBy` | One's own notifications, this phone among those that get them, the kinds and quiet hours one wants, and what a tap on a push opens. |
+| `readInbox`, `markRead`, `registerDevice`, `forgetDevice`, `forgetToken`, `readNotifySettings`, `saveNotifySettings`, `openedBy` | One's own notifications, this phone among those that get them, the kinds and quiet hours one wants, and what a tap on a push opens. |
 | `useChat({ session: slot, watch: true })` | What an agent's slot does now, read along; the list begins anew with its next task. |
 | `useChat`, `ChatLine`, `ItemMaker`, `startChat`, `ownChat`, `giveSubject`, `removeChat` | One chat over the stream, for `@karmax/expo-chat`. `state.thinking` is true while the agent thinks: give the chat `presence={{ state: 'thinking', label: 'Thinks' }}` then. `removeChat` takes a chat that has ended out of the list, where `can` has `remove`. |
 | `ChatCache` | The last messages of the chats one has opened, on the device: see [below](#a-chat-is-there-when-it-is-opened). |

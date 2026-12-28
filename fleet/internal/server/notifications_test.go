@@ -172,6 +172,82 @@ func TestNotificationsAreAPersonsOwn(t *testing.T) {
 	}
 }
 
+// A phone that another person, or another tailnet device, uses now has its old push token still.
+func TestAPhoneThatChangedHandsTakesNobodyElsesNotifications(t *testing.T) {
+	const adas = `"ExponentPushToken[ada-12345678]"`
+	devices := func(m *notifyRig, login string) []ledger.NotifyDevice {
+		t.Helper()
+		l, err := m.db.NotifyDevices(login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	register := `{"token":` + adas + `,"platform":"ios","version":"1.0"}`
+
+	t.Run("registering takes it over at once", func(t *testing.T) {
+		m := newNotifyRig(t)
+		old := devices(m, "ada@example.com")
+		var got fleetapi.NotifyDevice
+		m.ok(bobIP, "POST", fleetapi.PathNotifyDevices, register, &got)
+		if l := devices(m, "ada@example.com"); len(l) != 0 {
+			t.Errorf("Ada has it still: %+v", l)
+		}
+		if l := devices(m, "bob@example.org"); len(l) != 2 {
+			t.Errorf("Bob's: %+v", l)
+		}
+		if len(old) != 1 || got.ID == old[0].ID {
+			t.Errorf("Bob is told Ada's id %q: %+v", got.ID, old)
+		}
+		if rec := m.do(adaIP, "DELETE", fleetapi.PathNotifyDevices+"/"+old[0].ID, ""); rec.Code != 404 {
+			t.Errorf("the old id ends Bob's: %d", rec.Code)
+		}
+	})
+
+	t.Run("the same login on another tailnet device", func(t *testing.T) {
+		m := newNotifyRig(t)
+		d := devices(m, "ada@example.com")[0]
+		d.StableID = "nBEFORE"
+		if _, err := m.db.PutNotifyDevice(d, 10, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		m.ok(adaIP, "POST", fleetapi.PathNotifyDevices, register, nil)
+		if l := devices(m, "ada@example.com"); len(l) != 1 || l[0].StableID == "nBEFORE" {
+			t.Errorf("Ada's: %+v", l)
+		}
+	})
+
+	t.Run("the token ends it, whoever's it is", func(t *testing.T) {
+		m := newNotifyRig(t)
+		known := m.do(bobIP, "DELETE", fleetapi.PathNotifyDevices, `{"token":`+adas+`}`)
+		if l := devices(m, "ada@example.com"); len(l) != 0 {
+			t.Errorf("Ada has it still: %+v", l)
+		}
+		if l := devices(m, "bob@example.org"); len(l) != 1 {
+			t.Errorf("Bob's own went too: %+v", l)
+		}
+		unknown := m.do(bobIP, "DELETE", fleetapi.PathNotifyDevices, `{"token":"ExponentPushToken[nobodys-12345678]"}`)
+		if known.Code != 200 || known.Code != unknown.Code || known.Body.String() != unknown.Body.String() {
+			t.Errorf("a known token: %d %s, an unknown one: %d %s", known.Code, known.Body, unknown.Code, unknown.Body)
+		}
+	})
+
+	t.Run("nothing goes without a token, or for a stranger", func(t *testing.T) {
+		m := newNotifyRig(t)
+		for _, body := range []string{"", "{}", `{"token":""}`, `{"token":"%"}`} {
+			if rec := m.do(bobIP, "DELETE", fleetapi.PathNotifyDevices, body); rec.Code != 400 {
+				t.Errorf("%q: %d %s", body, rec.Code, rec.Body)
+			}
+		}
+		if rec := m.do(eveIP, "DELETE", fleetapi.PathNotifyDevices, `{"token":`+adas+`}`); rec.Code != 403 {
+			t.Errorf("a stranger: %d %s", rec.Code, rec.Body)
+		}
+		if l := devices(m, ""); len(l) != 2 {
+			t.Errorf("registered: %+v", l)
+		}
+	})
+}
+
 func TestAMessageGoesToTheOneWhoIsMeant(t *testing.T) {
 	m := newNotifyRig(t)
 	if r := m.sent(opIP, `{"to":"Bob","title":"hi"}`); r.Outcome != fleetapi.NotifySent || len(r.To) != 1 || r.To[0].Login != "bob@example.org" || r.To[0].Devices != 1 {
