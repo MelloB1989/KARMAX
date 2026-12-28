@@ -759,6 +759,8 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 				} else if r.entry.Retag != nil {
 					tags := r.entry.Retag.of(userTags(doc))
 					doc.Tags, doc.UserTags = tags, tags
+				} else if r.entry.Unmerge != nil {
+					r.entry.Unmerge.from(doc)
 				}
 			}
 			continue

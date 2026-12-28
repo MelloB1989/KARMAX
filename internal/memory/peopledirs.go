@@ -184,10 +184,20 @@ type peopleDirs struct {
 	// table keeps the names of the directory between two changes of it; nil
 	// reads them each time.
 	table *StoreSubjects
+	// asBefore reads names as they were read before initials and ordinary words
+	// were told apart: for the fact check's rows while the folders are not on.
+	asBefore bool
+	// rules has the operator's rules filed in a rules.md, which they alone read:
+	// only with KARMAX_MEMORY_SCOPES=on. Without it whoever answers a person
+	// finds the rules about them by searching, so they stay among the facts.
+	rules bool
 }
 
 // known is the names of the directory by their words, and whose a name is.
 func (p *peopleDirs) known() (nameIndex, func(string) []string) {
+	if t, ok := p.reg.(*subjectTable); ok && p.asBefore {
+		return t.before, t.Named
+	}
 	if p.table != nil {
 		if t := p.table.names(); t != nil {
 			return t.all, func(name string) []string { return peopleNamed(name, t.all.aliases, t.full[name]) }
@@ -208,7 +218,26 @@ func (f *ManagerFactory) UsePeopleDirs(mode PeopleDirsMode, reg Register) {
 				f.people = f.people.sharing(f.subjects)
 			}
 		}
+		f.tellSubjects()
+		f.tellRules()
 	})
+}
+
+// tellRules tells the folders whether scopes are on. Call it under each.
+func (f *ManagerFactory) tellRules() {
+	if on := f.scopes == ScopesOn; f.people != nil && f.people.rules != on {
+		with := *f.people
+		with.rules = on
+		f.people = &with
+	}
+}
+
+// tellSubjects tells the fact check's register whether the folders are on, so
+// that its rows stay as they were while they are not. Call it under each.
+func (f *ManagerFactory) tellSubjects() {
+	if s, ok := f.subjects.(*StoreSubjects); ok && s != nil {
+		s.folders.Store(f.people != nil && f.people.mode == PeopleDirsOn)
+	}
 }
 
 // sharing is p with the table of the fact check's register, which knows every
@@ -323,6 +352,9 @@ func (p *peopleDirs) place(e *MemoryEntry) []Folder {
 		found = []Folder{f}
 		placed.Tags = unionTags(placed.Tags, []string{PersonTag(f.Slug)})
 		placed.Person, placed.Part = f.Slug, partFor(*e)
+		if placed.Part == PartRules && !(p.rules && byOperator(e.Source)) {
+			placed.Part = PartFacts
+		}
 	}
 	if len(found) == 0 {
 		return nil
@@ -464,6 +496,14 @@ func (p *peopleDirs) aboutAnother(text, sender string) bool {
 		r, _ := utf8.DecodeRuneInString(words[i])
 		return unicode.IsLetter(r) && !unicode.IsLower(r)
 	}
+	// opens reports a word that begins a sentence, where any word has a capital.
+	from, begins := 0, make([]bool, len(words))
+	for i, w := range words {
+		at := from + strings.Index(text[from:], w)
+		begins[i] = i == 0 || strings.ContainsAny(text[from:at], ".!?:;\n\u0964")
+		from = at + len(w)
+	}
+	opens := func(i int) bool { return begins[i] && (i == 0 || !honorifics[folded[i-1]]) }
 	start := 0 // the first word that is no honorific
 	for start < len(words)-1 && honorifics[folded[start]] {
 		start++
@@ -471,7 +511,7 @@ func (p *peopleDirs) aboutAnother(text, sender string) bool {
 	for i := range words {
 		ids, n := known.at(folded[i:])
 		whole := n > 0
-		if !whole && capital(i) && !honorifics[folded[i]] {
+		if !whole && capital(i) && !honorifics[folded[i]] && (p.asBefore || !ordinary[folded[i]] || !opens(i) || i+1 < len(words) && honorifics[folded[i+1]]) {
 			ids = known.first[folded[i]]
 		}
 		if len(ids) == 0 {
@@ -485,6 +525,21 @@ func (p *peopleDirs) aboutAnother(text, sender string) bool {
 	}
 	return !pronouns[folded[0]]
 }
+
+// ordinary are words that are also somebody's first name. Where a sentence
+// begins with one, the capital does not tell which it is, so it names nobody
+// unless a surname or an honorific follows.
+var ordinary = wordSet(`a i an the this that these those it its he she they we you his her their our my your
+in on at by for from to with of about after before since until during while when where what who how why if as
+because but and or so also then now today tomorrow yesterday tonight last next every each all both some any no not
+only once per ask remind call tell note here there new
+am is are was were be been do did does done go got get had has have can may might must shall will would let see set yes ok okay
+one two first second old more most such see say said
+april august june march summer autumn dawn grace hope faith joy bliss mark bill art rich grant chase chance rose
+amber ruby pearl crystal jade olive sage drew frank sue guy max miles skip chip major judge king prince sunny
+aaj kal ab abhi aap hum tum main mein mai ye yeh wo woh vo kya kyu kyun kaise kab kahan kaun koi kuch sab sabhi bas haan
+han ha na nahi nahin mat toh par pe se ka ki ke ko aur ya phir fir lekin agar jab tab jo iska uska mera meri tera apna
+umeed asha puja pooja khushi sapna jai shubh bharat kripya subah shaam raat din dost`)
 
 // pronouns open a note that may be about who said it: "He is on leave".
 var pronouns = map[string]bool{"he": true, "she": true, "they": true}
@@ -512,10 +567,81 @@ type nameIndex struct {
 	names, aliases map[string][]string // as Register has them
 	first          map[string][]string // whose a name is that starts with a word
 	bare           map[string][]string // the same, and by the name without its honorific
+	short          map[string][]string // whose a name is when its leading initial is left out
 	longest        int                 // words in the longest name
 }
 
+// leading are words before a first name that are no honorific said after one.
+var leading = map[string]bool{"md": true, "mohd": true, "prof": true, "shri": true, "smt": true}
+
+// initial reports a word of one letter, of a script that has capitals.
+func initial(word string) bool {
+	r, n := utf8.DecodeRuneInString(word)
+	return n == len(word) && unicode.IsLetter(r) && unicode.ToUpper(r) != r
+}
+
+// afterInitials is a name from its first name on: "quinn rao" of "a quinn
+// rao" and of "dr k v quinn rao". A name that is nothing else has none.
+func afterInitials(words []string) []string {
+	for len(words) > 0 && (initial(words[0]) || honorifics[words[0]] || leading[words[0]]) {
+		words = words[1:]
+	}
+	return words
+}
+
 func indexNames(names, aliases map[string][]string) nameIndex {
+	x := nameIndex{names: names, aliases: aliases, first: map[string][]string{}, bare: map[string][]string{}, short: map[string][]string{}}
+	has := map[string][]string{} // whose names have a word anywhere
+	for key, ids := range names {
+		for _, w := range strings.Fields(key) {
+			has[w] = append(has[w], ids...)
+		}
+	}
+	add := func(to map[string][]string, key string, ids []string) {
+		for _, id := range ids {
+			if !slices.Contains(to[key], id) {
+				to[key] = append(to[key], id)
+			}
+		}
+	}
+	for key, ids := range names {
+		k := strings.Fields(key)
+		if len(k) == 0 {
+			continue
+		}
+		x.longest = max(x.longest, len(k))
+		x.bare[k[0]] = append(x.bare[k[0]], ids...)
+		if bare := bareName(key); bare != k[0] {
+			x.bare[bare] = append(x.bare[bare], ids...)
+		}
+		rest := afterInitials(k)
+		switch {
+		case len(rest) == 0:
+			continue // an initial alone, or an honorific, names nobody in a text
+		case len(rest) == len(k):
+			add(x.first, k[0], ids)
+			continue
+		}
+		add(x.bare, rest[0], ids)
+		if len(rest) == 1 {
+			// What is left of "K V Rao" may be a surname others have too.
+			others := slices.ContainsFunc(has[rest[0]], func(id string) bool { return !slices.Contains(ids, id) })
+			if others || ordinary[rest[0]] {
+				continue
+			}
+		}
+		add(x.first, rest[0], ids)
+		add(x.short, strings.Join(rest, " "), ids)
+		// "B Bela" of "B Bela Kumar"; "a" and "i" are words of their own.
+		if lead := k[len(k)-len(rest)-1]; len(rest) > 1 && initial(lead) && !openers[lead] {
+			add(x.short, lead+" "+rest[0], ids)
+		}
+	}
+	return x
+}
+
+// indexAsBefore is indexNames without the rules for initials (asBefore).
+func indexAsBefore(names, aliases map[string][]string) nameIndex {
 	x := nameIndex{names: names, aliases: aliases, first: map[string][]string{}, bare: map[string][]string{}}
 	for key, ids := range names {
 		k := strings.Fields(key)
@@ -541,11 +667,19 @@ func indexOf(reg Register) nameIndex {
 	return indexNames(reg.Names(), reg.Aliases())
 }
 
+// whole is whose a whole name is, or else whose it is without their initial.
+func (x nameIndex) whole(key string) []string {
+	if ids, ok := x.names[key]; ok {
+		return ids
+	}
+	return x.short[key]
+}
+
 // at is whose the longest name of more than one word is that words open with,
 // and how many words it has; 0 for none.
 func (x nameIndex) at(words []string) (ids []string, n int) {
 	for n := min(x.longest, len(words)); n > 1; n-- {
-		if ids, ok := x.names[strings.Join(words[:n], " ")]; ok {
+		if ids := x.whole(strings.Join(words[:n], " ")); len(ids) > 0 {
 			return ids, n
 		}
 	}
@@ -591,6 +725,9 @@ func (p *peopleDirs) named(name, sender, other string) (string, bool) {
 			return id, true
 		}
 		ids := whose(k)
+		if len(ids) == 0 && len(known.names[k]) == 0 {
+			ids = known.short[k]
+		}
 		switch {
 		case len(ids) == 1 && !known.firstOfOthers(k, ids[0]):
 			return ids[0], true
@@ -618,7 +755,10 @@ func (p *peopleDirs) sendersOwn(key, sender string) (string, bool) {
 	}
 	bare := bareName(key)
 	for _, n := range append([]string{f.Name}, f.Names...) {
-		if nk := store.AliasKey(n); nk == bare || strings.Fields(nk) != nil && strings.Fields(nk)[0] == bare {
+		nk := store.AliasKey(n)
+		if words := strings.Fields(nk); nk == bare || len(words) > 0 && words[0] == bare && (p.asBefore || !initial(bare)) {
+			return sender, true
+		} else if rest := afterInitials(words); !p.asBefore && len(rest) > 0 && len(rest) < len(words) && (rest[0] == bare || strings.Join(rest, " ") == bare) {
 			return sender, true
 		}
 	}
@@ -639,6 +779,10 @@ func subjectTag(e MemoryEntry) string {
 	}
 	return ""
 }
+
+// byOperator reports a note the operator said or wrote. A rule somebody else
+// told is no rule of the operator's, only what they said.
+func byOperator(s Source) bool { return s.Operator || s.WriterOperator }
 
 // partFor is the file of the folder a note goes to: the kind the extractor
 // gave, else what its own fields say.

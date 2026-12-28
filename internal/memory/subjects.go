@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/store"
@@ -26,6 +27,8 @@ type StoreSubjects struct {
 	mu    sync.Mutex
 	table *subjectTable
 	now   func() time.Time // nil is time.Now
+
+	folders atomic.Bool // people's folders are on (tellSubjects)
 }
 
 // tableFor is how long a table is read before it is loaded again although
@@ -42,6 +45,8 @@ type subjectTable struct {
 	names         map[string][]string  // everybody by either, the operator too
 	known         nameIndex            // names by their words
 	knownOthers   nameIndex            // others by their words
+	before        nameIndex            // known, as it was read before (peopleDirs.asBefore)
+	beforeOthers  nameIndex            // knownOthers likewise
 	all           nameIndex            // known, with the aliases of the operator too
 	others        map[string][]string  // as names, without the operator
 	folders       map[string]Folder    // of those who have one, by id
@@ -143,6 +148,7 @@ func (r *StoreSubjects) load() (*subjectTable, error) {
 		}
 	}
 	t.known, t.knownOthers = indexNames(t.names, t.aliases), indexNames(t.others, nil)
+	t.before, t.beforeOthers = indexAsBefore(t.names, t.aliases), indexAsBefore(t.others, nil)
 	t.all = t.known
 	t.all.aliases = aliases
 	for _, n := range operator {
@@ -255,7 +261,11 @@ func (r *StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
 			return store.OperatorSlug, e.Source.Operator
 		}
 	}
-	p := &peopleDirs{reg: t} // not on: folders are worked out, never given
+	// Not on: folders are worked out, never given.
+	p, others := &peopleDirs{reg: t, asBefore: !r.folders.Load()}, t.knownOthers
+	if p.asBefore {
+		others = t.beforeOthers
+	}
 	if p.namesNobody(e, name) {
 		return "", false
 	}
@@ -263,7 +273,7 @@ func (r *StoreSubjects) Person(e MemoryEntry, name string) (string, bool) {
 	if t.operators(name) {
 		// Somebody else of the same name, or first name, and it names neither.
 		key := store.AliasKey(name)
-		return store.OperatorSlug, !known && len(t.Named(key)) == 0 && !t.knownOthers.firstOfOthers(key, "")
+		return store.OperatorSlug, !known && len(t.Named(key)) == 0 && !others.firstOfOthers(key, "")
 	}
 	return f.Slug, ok && f.Slug != store.OperatorSlug
 }

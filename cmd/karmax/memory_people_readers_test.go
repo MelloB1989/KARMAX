@@ -34,7 +34,7 @@ type moveRig struct {
 
 func newMoveRig(t *testing.T) *moveRig {
 	t.Helper()
-	for k, v := range map[string]string{"OUTBOX": "1", "RECONCILE": "", "CAPTURE": "", "FACTS": ""} {
+	for k, v := range map[string]string{"OUTBOX": "1", "RECONCILE": "", "CAPTURE": "", "FACTS": "", "SCOPES": "on"} {
 		t.Setenv("KARMAX_MEMORY_"+k, v)
 	}
 	r := &moveRig{t: t, s: planStore(t), loom: &loomFake{docs: map[string]loomDoc{}}, dir: t.TempDir()}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,13 +227,26 @@ func TestAFactThatIsOverStillCorrects(t *testing.T) {
 					continue // sent at once; or only linked, as it was live when it was judged
 				}
 				t.Run(fmt.Sprintf("%s/outbox=%v/late=%v", name, outbox, late), func(t *testing.T) {
+					// The clock that ends are counted by stands still until the fact
+					// is saved: a computer that stalls does not end it before that.
+					var still atomic.Pointer[time.Time]
+					was := wallNow
+					wallNow = func() time.Time {
+						if at := still.Load(); at != nil {
+							return *at
+						}
+						return time.Now()
+					}
+					t.Cleanup(func() { wallNow = was }) // after what newEndRig starts has stopped
 					r := newEndRig(t, outbox, "RECONCILE")
 					held := "incidents/2026/12/other-until-2026-12-28.md"
 					r.hold(held, c.doc, now.Add(-90*time.Hour), now.Add(90*time.Hour))
 					r.m.reconcile, r.m.reconcileCfg.Merge = &c.d, c.merge
 					end := now.Add(-time.Hour)
 					if late {
-						end = time.Now().Add(700 * time.Millisecond)
+						at := time.Now()
+						still.Store(&at)
+						end = at.Add(700 * time.Millisecond)
 						r.takesWrites(false)
 					}
 					got, err := r.m.Save(context.Background(), withEnd(moved, now.Add(-2*time.Hour), end))
@@ -240,7 +254,8 @@ func TestAFactThatIsOverStillCorrects(t *testing.T) {
 						t.Fatalf("%+v, %v", got, err)
 					}
 					if late {
-						time.Sleep(time.Second)
+						still.Store(nil)
+						time.Sleep(time.Until(end.Add(300 * time.Millisecond)))
 						r.takesWrites(true)
 					}
 					r.flush()

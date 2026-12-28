@@ -82,6 +82,7 @@ func (f *ManagerFactory) UseSubjects(reg SubjectRegister) {
 	f.each(func() {
 		f.subjects = reg
 		f.people = f.people.sharing(reg)
+		f.tellSubjects()
 	})
 }
 
@@ -93,7 +94,10 @@ func (f *ManagerFactory) UseHowtos(j HowtoJudge) {
 
 // UseScopes sets how Recall applies its rule. It starts as ScopesFromEnv.
 func (f *ManagerFactory) UseScopes(s Scoping) {
-	f.each(func() { f.scopes = allowedScopes(s, f.log) })
+	f.each(func() {
+		f.scopes = allowedScopes(s, f.log)
+		f.tellRules()
+	})
 }
 
 // each changes a setting and gives it to every manager.
