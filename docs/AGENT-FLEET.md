@@ -1080,7 +1080,7 @@ the tools for them, under the operator's rules:
         linkedin.post: deny
         github.*: write
         x.post: deny
-      watched_tools: [github.read, github.issues] # the default: all that is open on an operator's task others may watch; full names only
+      watched_tools: []                  # the default; full names of the tools open on an operator's task that others may watch
 
 ## Project approvals — the operator's alone
 

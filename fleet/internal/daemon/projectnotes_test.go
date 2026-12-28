@@ -363,6 +363,10 @@ func TestAWatchedTaskCallsOnlyNamedTools(t *testing.T) {
 	if as, err := f.db.Approvals("", 0); err != nil || len(as) != 0 || len(g.ran) != 0 {
 		t.Fatalf("ran %v, filed %+v %v", g.ran, as, err)
 	}
+	if _, err := f.KarmaxCall(ctx, watched, "github.read", nil, "", 0, now); !errors.Is(err, ErrRefused) {
+		t.Errorf("nothing is named: %v", err)
+	}
+	f.cfg.Karmax.WatchedTools = []string{"github.read"}
 	if _, err := f.KarmaxCall(ctx, watched, "github.read", nil, "", 0, now); err != nil {
 		t.Errorf("a named one: %v", err)
 	}

@@ -856,7 +856,7 @@ func TestOnlyNamedToolsAreOpenOnAWatchedTask(t *testing.T) {
 		return c.Karmax
 	}
 	for yaml, open := range map[string][]string{
-		"tools: {'google.*': read}":           DefaultWatchedTools,
+		"tools: {'google.*': read}":           nil,
 		"watched_tools: []":                   nil,
 		"watched_tools: [web.search, x.read]": {"web.search", "x.read"},
 	} {

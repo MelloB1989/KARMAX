@@ -175,17 +175,9 @@ func (k Karmax) ToolClass(name string) string {
 	return ToolWrite
 }
 
-// DefaultWatchedTools read a code host and nothing of a person's. KARMAX has no tool that reads the public web alone:
-// its browser and http.request use the operator's sign-ins and network.
-var DefaultWatchedTools = []string{"github.read", "github.issues"}
-
 // OnWatched says that a tool is open on a watched task (WatchedTools). Only a name written out opens one.
 func (k Karmax) OnWatched(name string) bool {
-	names := k.WatchedTools
-	if names == nil {
-		names = DefaultWatchedTools
-	}
-	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
+	return slices.ContainsFunc(k.WatchedTools, func(n string) bool { return strings.EqualFold(n, name) })
 }
 
 // validateTools checks karmax.tools: each key a tool name, prefix* or a bare *,
