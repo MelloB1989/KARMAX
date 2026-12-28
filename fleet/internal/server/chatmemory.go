@@ -38,7 +38,14 @@ func (m ChatMemory) reach(c agentchat.Chat, by who.Person) memoryReach {
 		w = tailnet.Who{Login: c.Owner, StableID: c.Device, Shared: c.Shared}
 		admin = c.Admin && m.Admin != nil && m.Admin(c)
 	}
-	return m.Groups.ChatReach(m.Groups.Of(w), admin, c).readBy(!owns)
+	is := m.Groups.ChatReach(m.Groups.Of(w), by.Login, admin, c)
+	if owns {
+		return is
+	}
+	if c.Admin && m.Admin != nil && m.Admin(c) {
+		return is.readBy(reachAll)
+	}
+	return is.readBy(reachOf(m.Groups.Of(tailnet.Who{Login: c.Owner, StableID: c.Device, Shared: c.Shared}), aboutProfile(c.Profile)))
 }
 
 func (m ChatMemory) Reach(c agentchat.Chat, by who.Person) string {
@@ -46,13 +53,19 @@ func (m ChatMemory) Reach(c agentchat.Chat, by who.Person) string {
 	if is.Reach == "" {
 		return ""
 	}
-	return fmt.Sprintf("%s %s %v", strings.ToLower(by.Login), is.Reach, is.Along)
+	return fmt.Sprintf("%s %s %v %v", strings.ToLower(by.Login), is.Reach, is.Along, is.None)
 }
 
 func (m ChatMemory) Notes(ctx context.Context, c agentchat.Chat, by who.Person, text string, asked bool) (string, error) {
 	is := m.reach(c, by)
 	if is.Reach == "" {
 		return "", errNoReach
+	}
+	if is.None {
+		if !asked && c.Told == m.Reach(c, by) { // it has been said
+			return "", nil
+		}
+		return noneHere + "\n", nil
 	}
 	wait, few := memoryWait, memoryFew
 	if asked {

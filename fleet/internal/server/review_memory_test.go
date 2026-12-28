@@ -63,6 +63,7 @@ func hookFrom(m *DeskMemory, user, from, session, do, text string) string {
 func TestReviewAnAdminInADevelopersChat(t *testing.T) {
 	t.Parallel()
 	c, m, asked := chatsWithMemory(t)
+	c.yaml(c.groups() + "  remembers:\n    logins: [stranger@other.org, friend@example.com]\n    allow: [{api: memory.recall, sessions: [\"chat-*\"], reach: organisation}]\n")
 	if rec := c.do(opIP, "POST", chats+"/chat-out/messages", `{"text":"What is Kestrel?"}`); rec.Code != 200 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}

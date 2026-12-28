@@ -415,10 +415,16 @@ func run(cfgPath string, once bool) error {
 				return err
 			}
 			dk.MemoryURL, dk.MemorySecret = "http://"+cfg.Listen, secret
-			ops = server.WithDeskMemory(ops, &server.DeskMemory{Groups: groups, Ask: karmax.RecallFor, Keep: karmax.KeepFor, Suggest: f.Suggest, Secret: secret, Log: log.Printf,
+			memory := &server.DeskMemory{Began: time.Now(), Owners: dk.Owners, Groups: groups, Ask: karmax.RecallFor, Keep: karmax.KeepFor, Suggest: f.Suggest, Secret: secret, Log: log.Printf,
 				Sessions: func(ctx context.Context) ([]fleetapi.DeskSession, error) {
 					l, err := dk.List(ctx, 0)
 					return l.Sessions, err
+				},
+				Admin: func(login string) bool {
+					l, err := f.AccessList()
+					return err == nil && slices.ContainsFunc(l.Devices, func(d fleetapi.Device) bool {
+						return d.Role == fleetapi.RoleAdmin && strings.EqualFold(d.Login, login)
+					})
 				},
 				Operator: func(s fleetapi.DeskSession) bool { return ownAdmin(agentchat.Chat{Owner: s.Owner})(s.OwnerDevice) },
 				Session: func(ctx context.Context, name string) (fleetapi.DeskSession, bool) {
@@ -428,7 +434,9 @@ func run(cfgPath string, once bool) error {
 						return fleetapi.DeskSession{}, false
 					}
 					return l.Sessions[i], true
-				}})
+				}}
+			ops = server.WithDeskMemory(ops, memory)
+			f.SetLeadDesk(memory.Leads(dk))
 		}
 		sender := &notes.Service{DB: db, Content: cfg.Notifications.Content, Clean: f.Clean, Log: log.Printf}
 		if cfg.Notifications.Expo {

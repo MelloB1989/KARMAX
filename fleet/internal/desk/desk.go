@@ -150,6 +150,27 @@ type state struct {
 	Boot       string      `json:"boot_id"`
 	Workspaces []workspace `json:"workspaces"` // in their order
 	Sessions   []record    `json:"sessions"`   // in their order
+	// Owners are the logins that ever had a session as an OS user, "" for the
+	// desk's own: the files of theirs outlive the sessions.
+	Owners map[string][]string `json:"owners,omitempty"`
+}
+
+// owned notes whose a session is.
+func (s *state) owned(r record) {
+	if o := strings.ToLower(r.Owner); !slices.Contains(s.Owners[r.User], o) {
+		if s.Owners == nil {
+			s.Owners = map[string][]string{}
+		}
+		s.Owners[r.User] = append(s.Owners[r.User], o)
+	}
+}
+
+// Owners are the logins that ever had a session as an OS user.
+func (m *Manager) Owners(user string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.loadAll()
+	return slices.Clone(m.st.Owners[user])
 }
 
 // workspace is a group of sessions shown together.
@@ -454,6 +475,7 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 			return fleetapi.DeskSession{}, err
 		}
 	}
+	m.st.owned(r)
 	if err := m.started(ctx, r.Name, r.Dir, r.Env, m.paneArgv(r, false)); err != nil {
 		return fleetapi.DeskSession{}, err
 	}
@@ -738,6 +760,7 @@ func (m *Manager) loadAll() {
 		m.st.Workspaces = []workspace{{ID: fleetapi.DefaultWorkspace, Name: "Main", Layout: fleetapi.LayoutTabs, Created: m.Now()}}
 	}
 	for i := range m.st.Sessions {
+		m.st.owned(m.st.Sessions[i])
 		if m.workspace(m.st.Sessions[i].Workspace) < 0 {
 			m.st.Sessions[i].Workspace = m.st.Workspaces[0].ID
 		}

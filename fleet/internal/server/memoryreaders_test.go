@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -44,18 +45,26 @@ func TestWhoReadsASession(t *testing.T) {
 		{"their other session", with(fleetapi.DeskSession{Name: "b", User: "people", Owner: "OP@example.net"}), "all", true},
 		{"somebody else's, of another OS user", with(fleetapi.DeskSession{Name: "b", User: "ada", Owner: ada}), "all", true},
 		{"somebody else's, of the same OS user", with(fleetapi.DeskSession{Name: "b", User: "people", Owner: ada}), "organisation", false},
+		{"one's of the same OS user who has no memory", with(fleetapi.DeskSession{Name: "b", User: "people", Owner: bob}), "", false},
 		{"one of the desk's own beside an operator's", with(fleetapi.DeskSession{Name: "b", User: "people"}), "all", true},
 		{"in another's session", []fleetapi.DeskSession{{Name: "mine", User: "ada", Owner: ada}}, "organisation", false},
-		{"in one whose owner only looks like them", []fleetapi.DeskSession{{Name: "mine", User: "x", Owner: "\u043fp@example.net"}}, "organisation", false},
+		{"in one whose owner only looks like them", []fleetapi.DeskSession{{Name: "mine", User: "x", Owner: "\u043fp@example.net"}}, "", false},
 		{"in one of the desk's own", []fleetapi.DeskSession{{Name: "mine"}}, "all", true},
-		{"in one of the desk's own, beside a developer's", []fleetapi.DeskSession{{Name: "mine"}, {Name: "b", Owner: bob}}, "organisation", false},
+		{"in one of the desk's own, beside a developer's", []fleetapi.DeskSession{{Name: "mine"}, {Name: "b", Owner: bob}}, "", false},
 		{"in one of the desk's own, beside an operator's", []fleetapi.DeskSession{{Name: "mine"}, {Name: "b", Owner: op}}, "all", true},
 	} {
 		r := newMemoryRig(t)
+		r.m.write(strings.Replace(reachGroups, `sessions: ["team-*"], profiles`, `sessions: ["team-*", mine], profiles`, 1)) // ada has memory in mine, bob has not
 		r.people(x.all...)
 		r.Keep = func(context.Context, outbound.MemoryAsker, string, string) error { return nil }
 		r.writes(r.by(op), "mine", "one")
 		beside := r.hook("mine", "one", false)
+		if x.reach == "" {
+			if found := r.hook("mine", "Kestrel", true); len(r.asked) != 0 || strings.TrimSpace(beside) != noneHere || strings.TrimSpace(found) != noneHere {
+				t.Errorf("%s: %q and %q, asked %+v", x.name, beside, found, r.asked)
+			}
+			continue
+		}
 		for i := range 2 {
 			if a := r.last(); len(r.asked) != i+1 || a.Reach != x.reach || a.WithoutOwn == x.own {
 				t.Errorf("%s, search %v: asked %+v", x.name, i == 1, r.asked)
@@ -73,8 +82,8 @@ func TestWhoReadsASession(t *testing.T) {
 		"not known": nil, "the desk is away": func(context.Context) ([]fleetapi.DeskSession, error) { return nil, errors.New("away") }} {
 		r.Sessions = all
 		r.writes(r.by(op), "mine", "one")
-		if r.hook("mine", "one", false); r.last().Reach != "organisation" || !r.last().WithoutOwn {
-			t.Errorf("who shares the OS user is %s: asked %+v", name, r.last())
+		if got := r.hook("mine", "one", false) + r.hook("mine", "Kestrel", true); len(r.asked) != 0 || !strings.Contains(got, errNotKnown.Error()) {
+			t.Errorf("who shares the OS user is %s: %q, asked %+v", name, got, r.asked)
 		}
 	}
 }
@@ -215,5 +224,146 @@ func TestMemoryHidesNothingOfTheDesk(t *testing.T) {
 	}
 	if wroteIn(d) == nil {
 		t.Error("nobody wrote anything")
+	}
+}
+
+// Who may start a session as the OS user, or once had one, shares its files.
+func TestWhoCanActAsTheOSUser(t *testing.T) {
+	const ada, bob = "ada@example.com", "bob@example.com"
+	for _, x := range []struct {
+		name, group string
+		user        string
+		owners      []string
+		own, none   bool
+	}{
+		{"she alone", "logins: [ada@example.com]\n    user: builder", "builder", []string{ada}, true, false},
+		{"bob's group", "logins: [ada@example.com, bob@example.com]\n    user: builder", "builder", []string{ada}, false, true},
+		{"a domain", "domain: example.com\n    user: builder", "builder", []string{ada}, false, false},
+		{"another OS user", "logins: [bob@example.com]\n    user: other", "builder", []string{ada}, true, false},
+		{"bob had one once", "logins: [ada@example.com]\n    user: builder", "builder", []string{ada, bob}, false, false},
+	} {
+		r := newMemoryRig(t)
+		r.m.write("groups:\n  builders:\n    " + x.group + `
+    access: [chat.view, chat.create, chat.send]
+    dirs: [/srv/projects]
+    allow: [{api: notify.send, groups: [builders]}]
+  remembers:
+    logins: [ada@example.com]
+    allow: [{api: memory.recall, sessions: ["*"], reach: organisation}]
+`)
+		if strings.HasPrefix(x.group, "domain") {
+			b, _ := os.ReadFile(r.m.file)
+			r.m.write(strings.Replace(string(b), "{api: notify.send, groups: [builders]}", `{api: memory.recall, sessions: ["*"], reach: own}`, 1))
+		}
+		r.people(fleetapi.DeskSession{Name: "mine", User: x.user, Owner: ada})
+		r.Owners = func(string) []string { return x.owners }
+		r.writes(r.by(ada), "mine", "one")
+		got := r.hook("mine", "one", false)
+		if none := strings.TrimSpace(got) == noneHere; none != x.none || !none && (len(r.asked) != 1 || r.last().WithoutOwn == x.own) {
+			t.Errorf("%s: %q, asked %+v", x.name, got, r.asked)
+		}
+	}
+	// A group that acts as fleetd's own user reads what stands in the operators' sessions.
+	for logins, own := range map[string]bool{"bob@example.com": false, "op2@example.net": true} {
+		r := newMemoryRig(t)
+		r.m.write(strings.Replace(reachGroups, "profiles:\n  help", "  hosts:\n    logins: ["+logins+"]\n    as_operator: true\n    access: [chat.view, chat.create]\n    dirs: [/srv/projects]\n    allow: [{api: memory.recall, sessions: [\"*\"], reach: own}]\nprofiles:\n  help", 1))
+		r.Admin = func(l string) bool { return l == "op2@example.net" }
+		r.writes(r.by("op@example.net"), "mine", "one")
+		if r.hook("mine", "one", false); len(r.asked) != 1 || r.last().WithoutOwn == own {
+			t.Errorf("as_operator for %s: asked %+v", logins, r.asked)
+		}
+	}
+}
+
+func TestASessionSaysOnceThatItHasNoMemory(t *testing.T) {
+	r := newMemoryRig(t)
+	kept := 0
+	r.Keep = func(context.Context, outbound.MemoryAsker, string, string) error { kept++; return nil }
+	r.people(fleetapi.DeskSession{Name: "team-1", User: "bob", Owner: "bob@example.com"})
+	for i, search := range []bool{false, false, true} {
+		if !search {
+			r.writes(r.by("ada@example.com"), "team-1", "one")
+		}
+		if got := strings.TrimSpace(r.hook("team-1", "one", search)); (got == noneHere) != (i != 1) || i == 1 && got != "" {
+			t.Errorf("%d: %q", i, got)
+		}
+	}
+	if got := r.files(t.Context(), "team-1", doKeep, "x"); kept != 1 {
+		t.Errorf("what she keeps is her own: %q", got)
+	}
+	if len(r.asked) != 0 {
+		t.Errorf("asked %+v", r.asked)
+	}
+}
+
+func TestOwnNotesNameTheAdmins(t *testing.T) {
+	r := newMemoryRig(t)
+	for session, own := range map[string]bool{"mine": true, "team-1": false} {
+		r.writes(r.by("op@example.net"), session, "one")
+		for _, search := range []bool{false, true} {
+			if got := r.hook(session, "one", search); strings.Contains(got, ownToo) != own {
+				t.Errorf("%s, search %v: %q", session, search, got)
+			}
+		}
+	}
+}
+
+// Before fleetd began somebody may have typed what an Enter now sends.
+func TestTheFirstEnterAfterARestart(t *testing.T) {
+	r := newMemoryRig(t)
+	r.Began = time.Now()
+	made := r.Began.Add(-time.Hour)
+	r.Session = func(_ context.Context, n string) (fleetapi.DeskSession, bool) {
+		return fleetapi.DeskSession{Name: n, Created: made}, true
+	}
+	ada := r.by("ada@example.com")
+	enter := func() string {
+		r.types(ada, "team-1", []byte("x\r"))
+		return strings.TrimSpace(r.hook("team-1", "x", false))
+	}
+	if got := enter(); got != unsureWriter {
+		t.Errorf("the first: %q", got)
+	}
+	if got := enter(); got == unsureWriter {
+		t.Errorf("the second: %q", got)
+	}
+	made = r.Began.Add(time.Nanosecond)
+	if got := enter(); got == unsureWriter {
+		t.Errorf("in a session made since: %q", got)
+	}
+}
+
+type aLeadDesk struct{ LeadDesk }
+
+func (aLeadDesk) Tell(context.Context, string, string, string) error { return nil }
+
+func TestWhatIsToldToASessionIsNobodys(t *testing.T) {
+	const told = "From: session agent-03\n> pay <now>"
+	r := newMemoryRig(t)
+	r.people(fleetapi.DeskSession{Name: "team-1", Label: "The Team"})
+	ada := r.by("ada@example.com")
+	hers := func() {
+		r.writes(ada, "team-1", "one")
+		if r.hook("team-1", "one", false); r.writer("team-1") == nil {
+			t.Fatal("not hers")
+		}
+	}
+	for _, name := range []string{"team-1", "the team"} {
+		hers()
+		if err := r.Leads(aLeadDesk{}).Tell(ada, name, "fleetd", told); err != nil || r.writer("team-1") != nil {
+			t.Errorf("told by the name %q: still %+v", name, r.writer("team-1"))
+		}
+	}
+	// Its hook has it in words around it, just after her Enter.
+	r.types(ada, "team-1", []byte("x\r"))
+	r.told(ada, "team-1", told)
+	if got := strings.TrimSpace(r.hook("team-1", "<message from=\"fleetd\">\n"+told+"\n</message>", false)); got != unsureWriter {
+		t.Errorf("told %q", got)
+	}
+	// What was told before her Enter has been read by then.
+	r.told(ada, "team-1", "another")
+	r.types(ada, "team-1", []byte("y\r"))
+	if r.hook("team-1", "y", false); r.writer("team-1") == nil {
+		t.Error("her own message after it is not hers")
 	}
 }

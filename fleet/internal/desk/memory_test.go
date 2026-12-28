@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -113,5 +114,24 @@ func TestASessionHasAKeyOfItsOwn(t *testing.T) {
 	}
 	if got := strings.Join(m.paneArgv(record{Name: "sh", Command: runShell}, false), " "); strings.Contains(got, MemoryEnv) {
 		t.Errorf("a shell: %s", got)
+	}
+}
+
+// Whoever had a session as an OS user left files there: that is known after its end, and to the next fleetd.
+func TestTheOwnersOfAnOSUserAreRemembered(t *testing.T) {
+	dir := t.TempDir()
+	m := New("none", dir)
+	m.loadAll()
+	m.st.Sessions = []record{{Name: "a", User: "builder", Owner: "Ada@example.com"}, {Name: "b"}}
+	m.save()
+	m = New("none", dir) // of a file from before owners were kept
+	if got := m.Owners("builder"); !slices.Equal(got, []string{"ada@example.com"}) {
+		t.Errorf("builder: %q", got)
+	}
+	m.st.Sessions = nil
+	m.save()
+	m = New("none", dir)
+	if a, b := m.Owners("builder"), m.Owners(""); !slices.Equal(a, []string{"ada@example.com"}) || !slices.Equal(b, []string{""}) || m.Owners("other") != nil {
+		t.Errorf("after the end and a restart: %q, %q", a, b)
 	}
 }

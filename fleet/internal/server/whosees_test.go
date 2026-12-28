@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
@@ -23,12 +25,13 @@ func TestWhoSeesWhat(t *testing.T) {
     allow: [{api: desk.send, sessions: ["*"]}, {api: memory.recall, sessions: ["*"], profiles: ["*"], reach: all}]
   developers:
     logins: [ada@example.com, bob@example.com]
-    allow: [{api: desk.send, sessions: ["team-*"]}, {api: agents.chat, profiles: [help]}, {api: memory.recall, sessions: ["team-*"], profiles: [help], reach: organisation}]
+    allow: [{api: desk.send, sessions: ["team-*"]}, {api: agents.chat, profiles: [help]}, {api: memory.recall, sessions: ["team-*", solo, lea], profiles: [help, read], reach: organisation}]
   leaver:
     logins: [lea@example.com]
-    allow: [{api: desk.send, sessions: ["team-*"]}, {api: agents.chat, profiles: [help]}]
+    allow: [{api: desk.send, sessions: [lea]}, {api: agents.chat, profiles: [help]}, {api: agents.chat, profiles: [read], sessions: all}]
 profiles:
   help: {agents: [agent-07], repos: [web]}
+  read: {agents: [agent-07], repos: [web]}
 `
 	own := map[string]string{"ada@example.com": "ADA", "bob@example.com": "BOB", "op@example.net": "OP", "lea@example.com": "LEA"}
 	asked := 0
@@ -63,6 +66,9 @@ profiles:
 	r := newMemoryRig(t)
 	r.m.write(groups)
 	r.Ask = outbound.Karmax{APIURL: s.URL}.RecallFor
+	r.Session = func(_ context.Context, n string) (fleetapi.DeskSession, bool) {
+		return fleetapi.DeskSession{Name: n}, true
+	}
 	chats := ChatMemory{Groups: r.m.g, Ask: r.Ask}
 	for _, x := range []struct{ login, session, hook, search, chat string }{
 		{"op@example.net", "mine", "PRIVATE SHARED OP", "PRIVATE SHARED OP", "PRIVATE SHARED OP"},
@@ -71,7 +77,11 @@ profiles:
 		{"bob@example.com", "team-1", "SHARED", "SHARED", "SHARED BOB"},
 		{"ada@example.com", "mine", "", "", "SHARED ADA"},
 		{"eve@example.org", "team-1", "", "", ""},
-		{"lea@example.com", "team-1", "", "", ""},
+		{"ada@example.com", "solo", "SHARED", "SHARED", "SHARED ADA"}, // only operators read along, whose reach is all
+		// lea reads along, who has no right to memory: nobody gets any.
+		{"op@example.net", "lea", "", "", "PRIVATE SHARED OP"},
+		{"ada@example.com", "lea", "", "", "SHARED ADA"},
+		{"lea@example.com", "lea", "", "", ""},
 	} {
 		r.writes(r.by(x.login), x.session, "What is Kestrel?")
 		if got := sees(r.hook(x.session, "What is Kestrel?", false)); got != x.hook {
@@ -85,6 +95,10 @@ profiles:
 		if sees(got) != x.chat {
 			t.Errorf("%s in a chat: %q, want %q", x.login, sees(got), x.chat)
 		}
+	}
+	c := agentchat.Chat{Profile: "read", Owner: "ada@example.com"}
+	if got, err := chats.Notes(t.Context(), c, who.Person{Login: "ada@example.com"}, "Kestrel", true); err != nil || strings.TrimSpace(got) != noneHere {
+		t.Errorf("in a chat that lea reads: %q, %v", got, err)
 	}
 	// Words that only a private note has read as words that nothing has.
 	r.writes(r.by("ada@example.com"), "team-1", "one")

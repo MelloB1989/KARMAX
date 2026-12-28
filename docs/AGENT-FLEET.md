@@ -592,14 +592,22 @@ wrote that message, by the right `memory.recall` ([FLEET-ACCESS.md](FLEET-ACCESS
 
 - **Who asks** is what fleetd knows: the caller whose message it typed in, or whose Enter came through it. A `From:` line in a text
   proves nothing. When it is not sure, no memory is read and the session is told so. That is so for two people's words in one message, for
-  words typed on fleetd's host itself, while somebody else's message waits, and after somebody else typed at the session's terminal.
+  words typed on fleetd's host itself, while somebody else's message waits, one of an agent's or of fleetd's too, and after somebody else typed
+  at the session's terminal. After a start of fleetd the first Enter in an older session is not sure either: what stood in its box is not known.
   A login with characters that are not plain ASCII is nobody's.
 - **What they are told**: `own` is their member namespace in KARMAX, `organisation` that and their company's shared section, `all` that and the
   operator's memory. The directory must map their login (`karmax directory map tailnet <login> <member>`), and their person needs the company.
-- **Where others may read the session**, `all` is cut to `organisation`, and what is the writer's alone never comes into it. A search says that it
-  was left out, and that a chat of their own is the place to ask. Others are: the session's owner when somebody else writes, the people whose
-  groups may read it, and the owners of other sessions of the same OS user, whose programs can read its files. For that last reason
-  `memory keep` is refused there too. When it cannot be told who they are, it counts as read by others.
+- **Where others may read the session**, what is the writer's alone never comes into it, whatever those others have. A search says that it was left
+  out, and that a chat of their own is the place to ask. On the rest the reader with the fewest rights decides: `all` is cut to `organisation` where
+  one has only that, and where one has no right to memory the session gets none, and says so once and at each search.
+- **Others are** the session's owner when somebody else writes, the people whose groups may read it, and those who can read the files of its OS
+  user: whoever has a session there, or may start one by `user:` or `as_operator`. Somebody who once had one there counts too, but only for what
+  is the writer's alone; `desk.json` remembers them. Where an OS user is shared like that, `memory keep` is refused. While it cannot be told who
+  shares it, the session gets no memory.
+- **An admin of the fleet reads every session**, with what its writer was told of their own in it. They do not count as others. The notes say so
+  where a person's own can be among them.
+- **Readers added later** can read what the session was told before, its answers too. From then on nothing of the writer's own is added. To keep
+  the earlier ones from them, end the session before you give the right.
 - **Beside a message** stand at most 5 notes of 1,500 characters, within 300 ms. In a session: `fleetctl memory recall`, `memory keep` (the
   writer's own memory) and `memory suggest` (for all, after a yes). In a chat: the tools `recall` and `remember`.
 - **The app** shows only "Looked into memory".

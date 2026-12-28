@@ -54,10 +54,18 @@ type DeskMemory struct {
 	// Session is a session of the desk, as it is now.
 	Session func(ctx context.Context, name string) (fleetapi.DeskSession, bool)
 	// Sessions are all of them, for who shares an OS user. While it cannot be
-	// told, a session counts as shared.
+	// told, a session gets no memory.
 	Sessions func(ctx context.Context) ([]fleetapi.DeskSession, error)
-	// Operator says a session's owner is an admin of the fleet now.
+	// Owners are the logins that ever had a session as an OS user, "" for the
+	// desk's own sessions.
+	Owners func(user string) []string
+	// Operator says a session's owner is an admin of the fleet now, and Admin
+	// that a login has an admin's device.
 	Operator func(fleetapi.DeskSession) bool
+	Admin    func(login string) bool
+	// Began is when this fleetd did. What stood in the box of a session from
+	// before is not known.
+	Began time.Time
 	// Secret makes the keys that the hooks show (desk.MemoryKey).
 	Secret []byte
 	Log    func(format string, args ...any)
@@ -71,6 +79,7 @@ type deskWriter struct {
 	login string
 	again func() (*Caller, error)
 	sum   [32]byte
+	told  string // the letters of a message told to the session, which reads it in words around it
 	at    time.Time
 }
 
@@ -83,6 +92,8 @@ type deskWriters struct {
 	// Enter can also be a new line in it.
 	keys, later []string
 	entered     bool
+	clean       bool        // its box was empty once since this fleetd began
+	saidNone    bool        // it was told that it gets no memory
 	enter       *deskWriter // whose Enter was the last, when all before it was theirs too
 	now         *deskWriter // whose message is being answered; nil when that is not sure
 }
@@ -90,6 +101,16 @@ type deskWriters struct {
 // saidSum knows a message again however its white space was changed on its way.
 func saidSum(text string) [32]byte {
 	return sha256.Sum256([]byte(strings.Join(strings.FieldsFunc(text, unicode.IsSpace), " ")))
+}
+
+// lettersOf is a text without all that a way in may change or put around it.
+func lettersOf(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
+		}
+		return -1
+	}, text)
 }
 
 // heard is the desk whose messages memory knows the writers of.
@@ -178,7 +199,7 @@ func (d *DeskMemory) is(now fleetapi.DeskSession) {
 	s := d.of(now.Name)
 	before := func(w *deskWriter) bool { return w != nil && w.at.Before(now.Created) }
 	if !s.made.IsZero() && !s.made.Equal(now.Created) || before(s.now) {
-		s.now = nil
+		s.now, s.clean, s.saidNone = nil, false, false
 	}
 	if before(s.enter) {
 		s.enter = nil
@@ -192,8 +213,17 @@ func (d *DeskMemory) is(now fleetapi.DeskSession) {
 func (d *DeskMemory) writes(ctx context.Context, session, text string) {
 	w := writerOf(ctx)
 	if w == nil {
-		w = &deskWriter{again: func() (*Caller, error) { return nil, outbound.ErrNoAsker }}
+		w = nobody()
 	}
+	d.waits(session, text, w)
+}
+
+// nobody is the writer of what no person wrote.
+func nobody() *deskWriter {
+	return &deskWriter{again: func() (*Caller, error) { return nil, outbound.ErrNoAsker }}
+}
+
+func (d *DeskMemory) waits(session, text string, w *deskWriter) {
 	w.sum, w.at = saidSum(desk.Plain(text)), time.Now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -201,6 +231,45 @@ func (d *DeskMemory) writes(ctx context.Context, session, text string) {
 	if s.waits = append(s.waits, *w); len(s.waits) > writtenMost {
 		s.waits = s.waits[1:]
 	}
+}
+
+// told notes that a message of an agent, another session or fleetd goes to a
+// session: it is nobody's. A session is named as desk.Manager.Tell takes it.
+func (d *DeskMemory) told(ctx context.Context, name, text string) {
+	names := []string{name}
+	if d.Sessions != nil {
+		all, _ := d.Sessions(ctx)
+		for _, s := range all {
+			if s.Label != "" && s.Owner == "" && s.Name != name && strings.EqualFold(s.Label, name) {
+				names = append(names, s.Name)
+			}
+		}
+	}
+	for _, n := range names {
+		w := nobody()
+		w.told = lettersOf(text)
+		d.waits(n, text, w)
+	}
+}
+
+// LeadDesk is the desk that fleetd tells its leads through.
+type LeadDesk interface {
+	Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.DeskSession, error)
+	List(ctx context.Context, lines int) (fleetapi.DeskList, error)
+	Tell(ctx context.Context, name, from, text string) error
+}
+
+// Leads is desk, with what is told through it noted.
+func (d *DeskMemory) Leads(desk LeadDesk) LeadDesk { return notedDesk{desk, d} }
+
+type notedDesk struct {
+	LeadDesk
+	m *DeskMemory
+}
+
+func (t notedDesk) Tell(ctx context.Context, name, from, text string) error {
+	t.m.told(ctx, name, text)
+	return t.LeadDesk.Tell(ctx, name, from, text)
 }
 
 // answers notes that the caller of ctx answered a question of the session: from
@@ -260,12 +329,21 @@ func (d *DeskMemory) reads(session, text string) *deskWriter {
 			return s.now
 		}
 	}
-	if s.enter != nil && time.Since(s.enter.at) < enterFor {
-		s.now = s.enter
+	if letters := lettersOf(text); letters != "" {
+		for i, w := range s.waits {
+			if w.told != "" && strings.Contains(letters, w.told) {
+				s.waits = s.waits[i+1:]
+				return nil
+			}
+		}
+	}
+	if by := s.enter; by != nil && time.Since(by.at) < enterFor && (s.clean || !s.made.Before(d.Began)) {
+		s.now = by
+		s.waits = slices.DeleteFunc(s.waits, func(w deskWriter) bool { return w.at.Before(by.at) }) // read before it
 	}
 	s.enter = nil
 	if s.entered { // else no Enter of theirs sent it, and their words stand there still
-		s.keys, s.later, s.entered = s.later, nil, false
+		s.keys, s.later, s.entered, s.clean = s.later, nil, false, true
 	}
 	return s.now
 }
@@ -285,28 +363,65 @@ func (d *DeskMemory) writer(session string) *deskWriter {
 }
 
 var (
-	errNoReach = errors.New("this person's groups give no memory in this session")
-	errShared  = errors.New("this session's OS user has sessions of other people too, who could reach your own memory. Say it in a chat of your own")
+	errNoRight  = errors.New("somebody who may read this session has no right to memory")
+	errNotKnown = errors.New("it cannot be told now who else can read this session")
+	errNoReach  = errors.New("this person's groups give no memory in this session")
+	errShared   = errors.New("this session's OS user has sessions of other people too, who could reach your own memory. Say it in a chat of your own")
 )
 
-// shared says whether somebody else's session runs as the OS user of s: its
-// programs can read what s reads. The desk's own sessions are the operators'.
-func (d *DeskMemory) shared(ctx context.Context, s fleetapi.DeskSession) bool {
+// sharedBy cuts is by whoever else has or may start sessions as the OS user of
+// s: their programs can read what s reads. The desk's own sessions are the
+// operators'. Of one who had a session there once, all that is known is that
+// they are somebody else.
+func (d *DeskMemory) sharedBy(ctx context.Context, is memoryReach, s fleetapi.DeskSession, login string) (memoryReach, error) {
 	if d.Sessions == nil {
-		return true
+		return is, errNotKnown
 	}
 	all, err := d.Sessions(ctx)
-	return err != nil || slices.ContainsFunc(all, func(o fleetapi.DeskSession) bool {
+	if err != nil {
+		return is, errNotKnown
+	}
+	another := func(o fleetapi.DeskSession, operates bool) bool {
 		switch {
-		case o.User != s.User || o.Name == s.Name || o.Owner == s.Owner:
+		case o.Owner == s.Owner:
 			return false
 		case o.Owner == "":
 			return !d.operates(s)
 		case s.Owner == "":
-			return !d.operates(o)
+			return !operates
 		}
 		return !sameLogin(o.Owner, s.Owner)
-	})
+	}
+	for _, o := range all {
+		if o.User == s.User && o.Name != s.Name && another(o, d.operates(o)) {
+			is.Shared = true
+			is = is.readBy(d.ownerReach(o, s))
+		}
+	}
+	if d.Owners != nil {
+		for _, l := range d.Owners(s.User) {
+			if another(fleetapi.DeskSession{Owner: l}, d.admin(l)) {
+				is.Shared, is.Along = true, true
+			}
+		}
+	}
+	owner := s.Owner
+	if owner == "" {
+		owner = login
+	}
+	is, more := d.Groups.actsAs(is, s, owner, d.Admin)
+	is.Shared = is.Shared || more
+	return is, nil
+}
+
+func (d *DeskMemory) admin(login string) bool { return d.Admin != nil && d.Admin(login) }
+
+// ownerReach is what the owner of session o has in session s.
+func (d *DeskMemory) ownerReach(o, s fleetapi.DeskSession) string {
+	if o.Owner == "" || d.operates(o) {
+		return reachAll
+	}
+	return d.Groups.ownerReach(o, s)
 }
 
 func (d *DeskMemory) operates(s fleetapi.DeskSession) bool { return d.Operator != nil && d.Operator(s) }
@@ -324,11 +439,14 @@ func (d *DeskMemory) who(ctx context.Context, w *deskWriter, session string) (c 
 	if !ok {
 		return nil, is, outbound.ErrNoAsker
 	}
-	if is = d.Groups.DeskReach(c.Groups, c.Role == string(fleetapi.RoleAdmin) && !c.Own, s); is.Reach == "" {
+	if is = d.Groups.DeskReach(c.Groups, c.Login, c.Role == string(fleetapi.RoleAdmin) && !c.Own, d.Admin, s); is.Reach == "" {
 		return nil, is, errNoReach
 	}
-	is.Shared = d.shared(ctx, s)
-	return c, is.readBy(is.Shared || s.Owner != "" && !sameLogin(s.Owner, c.Login)), nil
+	if s.Owner != "" && !sameLogin(s.Owner, c.Login) {
+		is = is.readBy(d.ownerReach(s, s))
+	}
+	is, err = d.sharedBy(ctx, is, s, c.Login)
+	return c, is, err
 }
 
 // files keeps a text for the writer alone, or proposes it for all.
@@ -364,6 +482,9 @@ func fileMemory(ctx context.Context, keep keepFunc, suggest suggestFunc, by who.
 // recall also says whether what is the writer's alone was left out.
 func (d *DeskMemory) recall(ctx context.Context, w *deskWriter, session, query string, asked bool) (notes []outbound.PersonNote, without bool, err error) {
 	c, is, err := d.who(ctx, w, session)
+	if err == nil && is.None {
+		err = errNoRight
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -420,10 +541,12 @@ func memoryNotes(notes []outbound.PersonNote, asked bool) string {
 // foundNotes is what a session is told of a look into memory. Only a search is
 // told that something was left out: it is what a person asked for.
 func foundNotes(notes string, asked, without bool) string {
-	if !asked {
+	switch {
+	case notes != "" && !without:
+		return notes + ownToo + "\n"
+	case !asked:
 		return notes
-	}
-	if notes == "" {
+	case notes == "":
 		notes = "Nothing in memory fits.\n"
 	}
 	if without {
@@ -434,13 +557,25 @@ func foundNotes(notes string, asked, without bool) string {
 
 const (
 	fleetdsUser  = "This session has no memory: it runs as fleetd's own OS user, and its owner is no operator of the fleet. It needs an OS user of its own."
-	leftOut      = "What is yours alone was left out, because others can read this session: ask for it in a chat of your own."
+	leftOut      = "What is yours alone was left out, because others can read this session, its earlier answers too: ask for it in a chat of your own."
+	ownToo       = "What is yours alone can be among these notes; besides you, the admins of the fleet can read this session."
+	noneHere     = "This session gets nothing from memory, because somebody who may read it has no right to memory. A chat of your own has it."
 	unsureWriter = "Memory was not read for this message: it is not sure who wrote it."
 	headSession  = "X-Fleet-Desk-Session"
 	headDo       = "X-Fleet-Desk-Do" // one of these; without it, it is the hook
 
 	doSearch, doKeep, doSuggest = "search", "keep", "suggest"
 )
+
+// sayNone says whether a session has yet to be told that it gets no memory.
+func (d *DeskMemory) sayNone(session string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	s := d.of(session)
+	first := !s.saidNone
+	s.saidNone = true
+	return first
+}
 
 // serve is POST /v1/desk/memory: the hook's own JSON, or a search of the
 // session's. Its key is of that session alone.
@@ -488,6 +623,10 @@ func (d *DeskMemory) serve(w http.ResponseWriter, r *http.Request) {
 	switch text := memoryNotes(notes, asked); {
 	case errors.Is(err, outbound.ErrNoAsker):
 		fmt.Fprintln(w, unsureWriter)
+	case errors.Is(err, errNoRight):
+		if d.sayNone(name) || asked {
+			fmt.Fprintln(w, noneHere)
+		}
 	case err != nil && asked:
 		fmt.Fprintf(w, "Memory was not read: %v.\n", err)
 	case err != nil: // the message goes on without
