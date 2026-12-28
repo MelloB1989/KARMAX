@@ -20,6 +20,8 @@ func TestADialogRightAfterTheEnter(t *testing.T) {
 		switch kind {
 		case "queue":
 			return `{"type":"queue-operation","operation":"enqueue",` + stamp + `"content":"` + text + `"}` + "\n"
+		case "next":
+			return `{"type":"queue-operation","operation":"dequeue",` + stamp + `"sessionId":"x"}` + "\n"
 		case "copy":
 			return `{"type":"api-request-blob","content":"` + text + `"}` + "\n"
 		case "answer":
@@ -39,7 +41,7 @@ func TestADialogRightAfterTheEnter(t *testing.T) {
 		"no transcript":                       {nil, false},
 		"another's is in":                     {func() string { return line("user", text+" too", 0) }, false},
 		"only Claude's own words":             {func() string { return line("answer", text, 0) }, false},
-		"the same words from before are read": {func() string { return line("queue", text, time.Minute) + line("user", text, 0) }, false},
+		"the same words from before are read": {func() string { return line("queue", text, time.Minute) + line("next", "", 0) + line("user", text, 0) }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -163,9 +165,9 @@ func TestArrivedLines(t *testing.T) {
 	}{
 		"said before, and now":              {line("user", old) + line("user", now), true},
 		"only before":                       {line("user", old), false},
-		"it waited before, and is read":     {line("queue enqueue", old) + line("user", now), false},
+		"it waited before, and is read":     {line("queue enqueue", old) + line("queue dequeue", now) + line("user", now), false},
 		"and this one waits now":            {line("queue enqueue", old) + line("queue enqueue", now), true},
-		"that one was read, this one too":   {line("queue enqueue", old) + line("user", now) + line("user", now), true},
+		"that one was read, this one too":   {line("queue enqueue", old) + line("queue dequeue", now) + line("user", now) + line("user", now), true},
 		"both before":                       {line("queue enqueue", old) + line("user", old) + line("user", now), true},
 		"it waited, and was taken back":     {line("queue enqueue", now) + line("queue popAll", now), false},
 		"it waited, and was removed":        {line("queue enqueue", now) + line("queue remove", now), false},
@@ -198,10 +200,47 @@ func TestATranscriptThatCannotBeRead(t *testing.T) {
 	start := time.Now()
 	go func() {
 		time.Sleep(sayProof + time.Second)
-		os.Remove(f)
-		_ = os.WriteFile(f, fmt.Appendf(nil, `{"type":"user","timestamp":%q,"message":{"content":"hello"}}`+"\n", start.Add(time.Second).UTC().Format(time.RFC3339Nano)), 0o600)
+		_ = os.WriteFile(f+".new", fmt.Appendf(nil, `{"type":"user","timestamp":%q,"message":{"content":"hello"}}`+"\n", start.Add(time.Second).UTC().Format(time.RFC3339Nano)), 0o600)
+		_ = os.Rename(f+".new", f)
 	}()
 	if is, err := d.taken(ctx, "chat-1", "hello", "", start); !is || err != nil {
 		t.Errorf("after %s: %v, %v", time.Since(start), is, err)
+	}
+}
+
+// Only what was surely taken out unread is told as that.
+func TestFateTaken(t *testing.T) {
+	t.Parallel()
+	since := time.Now()
+	line := func(op, text string, at time.Duration) string {
+		return fmt.Sprintf(`{"type":"queue-operation","operation":%q,"timestamp":%q,"content":%q}`+"\n", op, since.Add(at).UTC().Format(time.RFC3339Nano), text)
+	}
+	attached := fmt.Sprintf(`{"type":"attachment","timestamp":%q,"attachment":{"type":"queued_command","prompt":"yes"}}`+"\n", since.Add(time.Second).UTC().Format(time.RFC3339Nano))
+	const old, now = -time.Minute, time.Second
+	long := strings.Repeat(line("enqueue", strings.Repeat("x", 1<<20), old), 2)
+	for name, x := range map[string]struct {
+		lines string
+		is    Fate
+	}{
+		"taken back":                           {line("enqueue", "yes", now) + line("popAll", "", now), FateTaken},
+		"taken back, in a long one":            {long + line("enqueue", "yes", now) + line("popAll", "", now), FateTaken},
+		"taken back, and sent again":           {line("enqueue", "yes", now) + line("popAll", "", now) + line("enqueue", "yes", now), FateWaits},
+		"removed":                              {line("enqueue", "yes", now) + line("remove", "yes", now), FateTaken},
+		"removed, maybe the one far back":      {long + line("enqueue", "yes", now) + line("remove", "yes", now), FateWaits},
+		"removed, maybe the one before":        {line("enqueue", "yes", old) + line("enqueue", "yes", now) + line("remove", "yes", now), FateWaits},
+		"removed to be read":                   {line("enqueue", "yes", now) + line("remove", "yes", now) + attached, FateRead},
+		"the one before is removed to be read": {line("enqueue", "yes", old) + line("remove", "yes", now) + attached, FateNone},
+		"nothing":                              {"", FateNone},
+	} {
+		fate, err := FateOf(func(to int64, limit int) ([]byte, int64, error) {
+			if to < 0 {
+				to = int64(len(x.lines))
+			}
+			from := max(0, to-int64(limit))
+			return []byte(x.lines[from:to]), from, nil
+		}, func(s string) bool { return s == "yes" }, since)
+		if err != nil || fate != x.is {
+			t.Errorf("%s: %v %v, not %v", name, fate, err, x.is)
+		}
 	}
 }

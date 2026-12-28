@@ -49,7 +49,7 @@ const (
 // Said are the texts that a line of a transcript has of what was sent to its
 // Claude Code, waiting in Claude Code's own queue too, and when; none for any other line.
 func Said(line []byte) (texts []string, at time.Time) {
-	texts, at, op := said(line)
+	texts, at, op, _ := said(line)
 	if op != opQueued && op != "" {
 		return nil, time.Time{}
 	}
@@ -58,8 +58,9 @@ func Said(line []byte) (texts []string, at time.Time) {
 
 // said is Said, and what the line did with Claude Code's own queue: opQueued
 // put the texts there, and another line has them once they are read; opTaken
-// took all that was there back into somebody's input box; opRemoved took the texts out.
-func said(line []byte) (texts []string, at time.Time, op string) {
+// took all that was there back into somebody's input box; opRemoved took the
+// texts out. kind is the line's own type.
+func said(line []byte) (texts []string, at time.Time, op, kind string) {
 	var l struct {
 		Operation string    `json:"operation"` // of a queue-operation
 		Type      string    `json:"type"`
@@ -73,7 +74,7 @@ func said(line []byte) (texts []string, at time.Time, op string) {
 		} `json:"attachment"`
 	}
 	if json.Unmarshal(line, &l) != nil || l.Type == fleetapi.TurnAssistant || l.Timestamp.IsZero() { // what has no time is Claude Code's own copy
-		return nil, time.Time{}, ""
+		return nil, time.Time{}, "", ""
 	}
 	op = l.Operation
 	add := func(t string) {
@@ -93,7 +94,7 @@ func said(line []byte) (texts []string, at time.Time, op string) {
 			}
 		}
 	}
-	return texts, l.Timestamp, op
+	return texts, l.Timestamp, op, l.Type
 }
 
 // taken says what became of text, on which Enter was pressed, the first time
@@ -165,11 +166,9 @@ func (m *Manager) arrived(ctx context.Context, name, text string, since time.Tim
 }
 
 // A transcript is read from its end back to a line from before a time, in
-// pieces, and no further than sinceMost; and in larger ones to where Claude
-// Code's queue was empty.
+// pieces, and no further than sinceMost.
 const (
 	sincePiece = 1 << 20
-	emptyPiece = 8 << 20
 	sinceMost  = 64 << 20
 )
 
@@ -177,22 +176,20 @@ const (
 type Fate int
 
 const (
-	FateNone  Fate = iota // it does not have it, or the same words from before may be what it has
+	FateNone  Fate = iota // nothing is known: it does not have it, or has only the same words from before
 	FateWaits             // it waits in Claude Code's own queue
-	FateTaken             // it waited there, and was taken out unread
+	FateTaken             // it waited there, and was taken out unread: that is proved
 	FateRead              // Claude Code has read it
 )
 
 // FateOf is the fate since then of the text that same knows, in the transcript
-// that before reads as TranscriptBefore does. The same words from before that
-// still waited in Claude Code's queue prove nothing when they are read, so it
-// is read back to where that queue was empty. No transcript yet is FateNone; an
+// that before reads as TranscriptBefore does. No transcript yet is FateNone; an
 // error is one that cannot be read.
 func FateOf(before func(to int64, limit int) ([]byte, int64, error), same func(text string) bool, since time.Time) (Fate, error) {
 	since = since.Truncate(time.Millisecond) // a transcript's times have no more
 	var b []byte
-	for from, piece := int64(-1), sincePiece; ; {
-		more, at, err := before(from, piece)
+	for from := int64(-1); ; {
+		more, at, err := before(from, sincePiece)
 		if errors.Is(err, os.ErrNotExist) {
 			return FateNone, nil
 		}
@@ -200,63 +197,47 @@ func FateOf(before func(to int64, limit int) ([]byte, int64, error), same func(t
 			return FateNone, err
 		}
 		b, from = append(more, b...), at
-		all := from <= 0 || len(b) >= sinceMost
-		if !all && !beginsBefore(b, since) {
-			continue
+		if from <= 0 || len(b) >= sinceMost || beginsBefore(b, since) {
+			return fateIn(b, same, since, from <= 0), nil
 		}
-		fate, sure, direct := fateIn(b, same, since)
-		switch {
-		case fate != FateRead || sure || from <= 0:
-			return fate, nil
-		case all && direct:
-			return fate, nil
-		case all:
-			return FateNone, nil
-		}
-		piece = emptyPiece
 	}
 }
 
-// fateIn is FateOf in lines alone. A FateRead is sure when that queue was
-// emptied before it, and direct when nothing came out of the queue since.
-func fateIn(b []byte, same func(text string) bool, since time.Time) (fate Fate, sure, direct bool) {
-	before := 0 // how many from before wait
-	direct = true
+// fateIn is FateOf in lines, which are the whole transcript or its end. What
+// is read out of Claude Code's queue and was not put there since is the same
+// words from before. Those may also be what is removed, so that proves
+// something only when the whole transcript has none of them.
+func fateIn(b []byte, same func(text string) bool, since time.Time, whole bool) (fate Fate) {
+	next := false // a line out of the queue comes: the next user line
 	for line := range bytes.Lines(b) {
-		texts, at, op := said(line)
-		old := at.Before(since)
-		switch op {
-		case opTaken:
-			before, sure = 0, true
-			if fate == FateWaits {
-				fate = FateTaken
-			}
-			continue
-		case opNext:
-			direct = direct && old
-			continue
-		}
-		if !slices.ContainsFunc(texts, same) {
-			direct = direct && (old || op != opRemoved)
-			continue
+		texts, at, op, kind := said(line)
+		is, old := slices.ContainsFunc(texts, same), at.Before(since)
+		queued := kind == "attachment" || kind == fleetapi.TurnUser && next
+		switch {
+		case op == opNext:
+			next = !old
+		case kind == fleetapi.TurnUser:
+			next = false
 		}
 		switch {
-		case op == opRemoved:
-			direct = direct && old
-			if fate == FateWaits && before == 0 {
-				fate = FateTaken // until the line that has it read
-			}
+		case op == opTaken && fate == FateWaits:
+			fate = FateTaken
+		case op == opTaken:
+			whole = true // none from before waits any more
+		case !is:
 		case op == opQueued && old:
-			before++
+			whole = false
 		case op == opQueued:
 			fate = FateWaits
-		case before > 0:
-			before--
-		case !old:
-			return FateRead, sure, direct
+		case op == opRemoved:
+			if fate == FateWaits && whole {
+				fate = FateTaken // until the line that has it read
+			}
+		case !old && op == "" && (fate != FateNone || !queued):
+			return FateRead
 		}
 	}
-	return fate, sure, direct
+	return fate
 }
 
 // inTranscript says that session name's transcript has text since then, and
@@ -276,13 +257,6 @@ func (m *Manager) inTranscript(ctx context.Context, name, text string, since tim
 		return m.TranscriptBefore(ctx, r.User, r.Claude, to, limit)
 	}, func(t string) bool { return loose(norm.NFC.String(t)) == want }, since)
 	return fate == FateWaits || fate == FateRead, err == nil
-}
-
-// Queues says that session name's screen shows messages in Claude Code's own
-// queue: while it compacts, its transcript does not have them yet.
-func (m *Manager) Queues(ctx context.Context, name string) (bool, error) {
-	screen, err := m.screen(ctx, name)
-	return err == nil && slices.ContainsFunc(strings.Split(screen, "\n"), queuedNote.MatchString), err
 }
 
 // beginsBefore says that b, the end of a transcript, has a line from before since.

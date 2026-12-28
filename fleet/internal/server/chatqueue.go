@@ -721,6 +721,9 @@ func (q *ChatQueue) say(ctx context.Context, r *http.Request, s fleetapi.DeskSes
 				}
 				return errQueueOut
 			}
+			if err := q.DB.QueueInto(x.ID, s.Claude); err != nil {
+				return err
+			}
 			switch is, err := q.DB.QueueGo(x.ID, queueSum(text), time.Now()); {
 			case err != nil:
 				return err
@@ -861,15 +864,12 @@ func (q *ChatQueue) fate(ctx context.Context, s fleetapi.DeskSession, x ledger.Q
 	}, func(t string) bool { return queueSum(t) == x.Sum }, x.Went)
 }
 
-// deskQueues is a desk that sees Claude Code's own queue on its screen.
-type deskQueues interface {
-	Queues(ctx context.Context, name string) (bool, error)
-}
-
 // lose looks at the messages that Claude Code had, and that no transcript is
-// known to have: one that was taken out of Claude Code's own queue again, or
-// that is nowhere while Claude Code does nothing, is unsure from then on. had
-// are those that are known to be read, and gone since when others are nowhere.
+// known to have read: one that was taken out of Claude Code's own queue unread
+// is unsure from then on. Nothing less than that proof makes it so: one that is
+// not found stays sent, and so does one whose session has another transcript
+// by now. had are those that are known to be read, and gone since when others
+// are taken out.
 func (q *ChatQueue) lose(ctx context.Context, had map[string]bool, gone map[string]time.Time) error {
 	now := time.Now()
 	all, err := q.DB.QueueHad(now.Add(-queueKeeps), now.Add(-queueProof))
@@ -886,7 +886,7 @@ func (q *ChatQueue) lose(ctx context.Context, had map[string]bool, gone map[stri
 			continue
 		}
 		s, there, err := q.session(ctx, x.Session)
-		if err != nil || !there || s.Unseen || s.Claude == "" || deskAt(s).Of != x.Of {
+		if err != nil || !there || x.Claude == "" || s.Claude != x.Claude || deskAt(s).Of != x.Of {
 			continue
 		}
 		fate, err := q.fate(ctx, s, x)
@@ -894,22 +894,8 @@ func (q *ChatQueue) lose(ctx context.Context, had map[string]bool, gone map[stri
 			delete(gone, x.ID)
 			continue
 		}
-		status := chatStatus(s)
-		rests := status == fleetapi.ChatEnded
-		if status == fleetapi.ChatIdle {
-			rests = true
-			if look, ok := q.d.(deskQueues); ok {
-				waits, err := look.Queues(ctx, s.Name)
-				rests = err == nil && !waits
-			}
-		}
-		switch {
-		case fate == desk.FateRead:
-			had[x.ID] = true
-			continue
-		case fate == desk.FateTaken:
-		case fate == desk.FateNone && rests, status == fleetapi.ChatEnded:
-		default:
+		had[x.ID] = fate == desk.FateRead
+		if fate != desk.FateTaken {
 			delete(gone, x.ID)
 			continue
 		}
@@ -924,7 +910,7 @@ func (q *ChatQueue) lose(ctx context.Context, had map[string]bool, gone map[stri
 			return err
 		}
 		if is {
-			q.logf("a message of %q to session %s was sent, and its Claude Code does not have it any more", x.Login, x.Session)
+			q.logf("a message of %q to session %s was taken out of its Claude Code's queue unread", x.Login, x.Session)
 			q.moved()
 		}
 	}

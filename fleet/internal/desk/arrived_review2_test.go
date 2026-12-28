@@ -31,6 +31,7 @@ func TestReviewOldWordsFarBackAreNotTheNewOnes(t *testing.T) {
 		lines := line(map[string]any{"type": "queue-operation", "operation": "enqueue", "content": "yes"}, -time.Minute) +
 			line(said(strings.Repeat("x", between)), -30*time.Second) +
 			line(said("short"), -20*time.Second) +
+			line(map[string]any{"type": "queue-operation", "operation": "dequeue"}, time.Second) + // as Claude Code writes before each that it reads
 			line(said("yes"), time.Second)
 		f := filepath.Join(d.ClaudeDir, "projects", "x", d.list(0)[0].Claude+".jsonl")
 		if err := os.WriteFile(f, []byte(lines), 0o600); err != nil {
