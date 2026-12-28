@@ -245,17 +245,22 @@ func aboutProfile(profile string) func(allow.Rule) bool {
 	return func(r allow.Rule) bool { return r.Profiles != nil && allow.Has(r.Profiles, profile) }
 }
 
-// ownerReach is what the owner of session o has in session s. A group that
-// takes them in by their domain counts when they started o by it: only then is
-// it known that the device was their own.
+// ownerReach is what the owner of session o has in session s.
 func (g *Groups) ownerReach(o, s fleetapi.DeskSession) string {
+	return reachOf(g.ownerGroups(o), aboutSession(s))
+}
+
+// ownerGroups are the groups of the owner of session o as they are now. One
+// that takes them in by their domain counts when they started o by it: only
+// then is it known that the device was their own.
+func (g *Groups) ownerGroups(o fleetapi.DeskSession) []Grant {
 	by := g.Of(tailnet.Who{Login: o.Owner, StableID: o.OwnerDevice, Shared: true})
 	for _, gr := range g.Of(tailnet.Who{Login: o.Owner, StableID: o.OwnerDevice}) {
 		if slices.Contains(o.Groups, gr.Name) {
 			by = append(by, gr)
 		}
 	}
-	return reachOf(by, aboutSession(s))
+	return by
 }
 
 // actsAs cuts is by the groups whose people may start sessions as the OS user

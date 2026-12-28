@@ -157,10 +157,7 @@ func TestEveryRightCountsOnTheOperatorsTasksOrDoesNot(t *testing.T) {
 	}
 	p := newPeopleRig(t, peopleGroups)
 	p.InPlace = true
-	reaches, err := p.reaches(ledger.Task{ID: "T", Agent: "agent-07", Assigner: "operator", AdminWork: true}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	reaches := p.reaches(ledger.Task{ID: "T", Agent: "agent-07", Assigner: "operator", AdminWork: true}, "", nil)
 	for _, a := range allow.Table {
 		if a.Access || slices.ContainsFunc(a.Routes, func(r string) bool { return strings.Contains(r, " /v1/x/") }) {
 			// access:, which readsSession knows, or an extension's, which says itself what it shows
@@ -235,6 +232,41 @@ func TestTheOperatorsSideAsksTheSharedMemoryInPlace(t *testing.T) {
 			}
 			if from := strings.Join(p.suggested, "|"); c.as == "" && from != "" || c.device && c.as != "" && !strings.HasPrefix(from, login+": ") {
 				t.Errorf("suggested %q", from)
+			}
+		})
+	}
+}
+
+// Who started a session that runs as the operator counts by what their groups
+// give them now, whether or not a group of theirs still may start one.
+func TestTheStarterOfAnOperatorsSessionCounts(t *testing.T) {
+	const right = "    allow: [{api: memory.recall, projects: [shop], reach: shared}]\n"
+	const bySite = "  w:\n    domain: example.com\n" + right
+	for name, c := range map[string]struct {
+		yaml  string
+		s     fleetapi.DeskSession
+		admin bool
+		want  bool
+	}{
+		"no group at all":                   {s: fleetapi.DeskSession{Owner: "eve@example.com"}},
+		"an admin":                          {s: fleetapi.DeskSession{Owner: "eve@example.com"}, admin: true, want: true},
+		"as an OS user of their own":        {s: fleetapi.DeskSession{Owner: "eve@example.com", User: "builder"}, want: true},
+		"one of the desk's own":             {want: true},
+		"the right, by login":               {yaml: "  w:\n    logins: [eve@example.com]\n" + right, s: fleetapi.DeskSession{Owner: "eve@example.com"}, want: true},
+		"the right, by the domain it knew":  {yaml: bySite, s: fleetapi.DeskSession{Owner: "eve@example.com", Groups: []string{"w"}}, want: true},
+		"the right, by a domain since then": {yaml: bySite, s: fleetapi.DeskSession{Owner: "eve@example.com"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPeopleRig(t, peopleGroups+c.yaml)
+			c.s.Name = "chat-1"
+			p.InPlace, p.Admin = true, func(string) bool { return c.admin }
+			p.Sessions = func(context.Context) ([]fleetapi.DeskSession, error) { return []fleetapi.DeskSession{c.s}, nil }
+			_, err := p.worker(ledger.Task{ID: "T", Agent: "agent-07", Assigner: "operator", AdminWork: true})
+			if (err == nil) != c.want {
+				t.Errorf("%v, want the shared memory: %v", err, c.want)
+			}
+			if err != nil && (!strings.Contains(err.Error(), "chat-1") || strings.Contains(err.Error(), "@")) {
+				t.Errorf("it does not name the session, or names a person: %v", err)
 			}
 		})
 	}

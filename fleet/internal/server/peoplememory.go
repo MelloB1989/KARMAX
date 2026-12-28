@@ -114,18 +114,55 @@ func (m *PeopleMemory) worker(t ledger.Task) (outbound.MemoryAsker, error) {
 		by.Email = by.Login
 		theirs = m.Groups.Of(tailnet.Who{Login: by.Login, StableID: device, Shared: shared})
 	}
-	reaches, err := m.reaches(t, project)
+	shown, err := m.shownIn(t, project)
 	if err != nil {
 		return none, err
 	}
-	return m.Groups.SharedAsker(by, theirs, t.AdminWork, m.Admin, anywhere, reaches)
+	asker, err := m.Groups.SharedAsker(by, theirs, t.AdminWork, m.Admin, anywhere, m.reaches(t, project, shown))
+	if err != nil {
+		return none, err
+	}
+	// Who started a session keeps it after their group lost the right to start
+	// one like it, so no group that reaches says that they do.
+	for _, s := range shown {
+		if s.Owner == "" || m.Admin != nil && m.Admin(s.Owner) {
+			continue
+		}
+		if lesser(allow.ReachShared, reachOf(m.Groups.ownerGroups(s), anywhere)) == "" {
+			return none, fmt.Errorf("the session %s of the desk runs as the operator, and %s has no right to the shared memory", s.Name, ownerOf)
+		}
+	}
+	return asker, nil
+}
+
+// shownIn are the sessions of the desk that show something of a task: that of
+// the lead who gave it, and for one of the operator's side each that runs as
+// the operator, and every lead's.
+func (m *PeopleMemory) shownIn(t ledger.Task, project string) ([]fleetapi.DeskSession, error) {
+	if !t.AdminWork {
+		if project == "" {
+			return nil, nil
+		}
+		return []fleetapi.DeskSession{{Name: t.Assigner, Label: "lead " + project}}, nil // one of the desk's own
+	}
+	if m.Sessions == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), briefWait)
+	defer cancel()
+	all, err := m.Sessions(ctx)
+	if err != nil {
+		return nil, errors.New("the sessions of the desk cannot be read now, so it is not known who may read them: try again")
+	}
+	return slices.DeleteFunc(slices.Clone(all), func(s fleetapi.DeskSession) bool { return s.User != "" && ledProject(s) == "" }), nil
 }
 
 // reaches says of a group whether its people may see anything of a task, or
 // have a hand in it: read the agent's session, give it work or write to it in
 // its container, or write or answer in any lead's session, for a lead of
 // another project can put work into a slot of the same container. project is
-// that of the lead who gave the task, whose session is read along too.
+// that of the lead who gave the task, shown are the sessions that show
+// something of it (shownIn).
 //
 // A task of the operator's side is seen by more. It can be filed under any
 // project after it was given, whose lead and watchers then see it; its results
@@ -136,26 +173,10 @@ func (m *PeopleMemory) worker(t ledger.Task) (outbound.MemoryAsker, error) {
 // This is not sight.go's to say: that decides on one request by its token, and
 // knows no groups. It must follow the rights of allow.Table; a test wants a
 // word on each of them.
-func (m *PeopleMemory) reaches(t ledger.Task, project string) (func(Grant) bool, error) {
+func (m *PeopleMemory) reaches(t ledger.Task, project string, shown []fleetapi.DeskSession) func(Grant) bool {
 	base, own := identity.Base(t.Agent), t.AdminWork
-	var read []func(Grant) bool // the sessions of the desk that show something of it
-	if own && m.Sessions != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), briefWait)
-		defer cancel()
-		all, err := m.Sessions(ctx)
-		if err != nil {
-			return nil, errors.New("the sessions of the desk cannot be read now, so it is not known who may read them: try again")
-		}
-		for _, o := range all {
-			if o.User == "" || ledProject(o) != "" {
-				read = append(read, readsSession(o))
-			}
-		}
-	} else if !own && project != "" {
-		read = append(read, readsSession(fleetapi.DeskSession{Name: t.Assigner, Label: "lead " + project})) // one of the desk's own
-	}
 	return func(gr Grant) bool {
-		return own && gr.AsOperator || slices.ContainsFunc(read, func(reads func(Grant) bool) bool { return reads(gr) }) || slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
+		return own && gr.AsOperator || slices.ContainsFunc(shown, func(s fleetapi.DeskSession) bool { return readsSession(s)(gr) }) || slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
 			switch r.API {
 			case allow.AgentsSteer: // on any project: its other slots are in the same container
 				return r.Agents != nil && allow.Has(r.Agents, base)
@@ -173,7 +194,7 @@ func (m *PeopleMemory) reaches(t ledger.Task, project string) (func(Grant) bool,
 			}
 			return false
 		})
-	}, nil
+	}
 }
 
 // someLead says that a desk.* entry can name the lead of some project, one

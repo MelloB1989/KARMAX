@@ -679,7 +679,9 @@ is started again.
   above: 5 notes beside the brief, none in a sandbox, and none when somebody without the right reaches the agent. More people count here:
   who may watch the agent on any project, whoever runs commands as the operator (`as_operator`), whoever may read, write or answer in a
   session of the desk that runs as the operator or in any lead's (`desk.view` too: a task can be filed under a project later), and whoever
-  sees the agent's calls for the operator's accounts (`approvals.view`, unless its `agents` or `kinds` leave them out).
+  sees the agent's calls for the operator's accounts (`approvals.view`, unless its `agents` or `kinds` leave them out). Whoever started a
+  session that runs as the operator counts by their rights now, also when their group has lost `as_operator` since.
+- **Rights are checked when notes are fetched.** What already stands in a transcript stays there: whoever may read that session later reads it too.
 - **The operator's side itself** has the shared memory there too. An admin at their own device is a person like any other: by their login, and
   only when a group of theirs has `memory.recall`; else the answer says why not. The full token and the operator's name nobody: they are
   answered as a task of the operator's is that no agent has, so not while somebody without the right may read one of the operator's sessions.
