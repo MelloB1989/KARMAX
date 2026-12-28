@@ -47,9 +47,17 @@ type Session struct {
 	// headless launches with no visible window. Only NewHeadless sets it —
 	// production always wants the operator's own window.
 	headless bool
+	// bin finds the browser to launch: hostpaths.Browser, except in tests.
+	bin func() string
 
-	mu       sync.Mutex
-	cmd      *exec.Cmd
+	// starting holds one token while a Start is under way, so that Starts at
+	// the same time end in one browser, not one each.
+	starting chan struct{}
+
+	mu  sync.Mutex
+	cmd *exec.Cmd
+	// exited is closed once cmd's process has ended.
+	exited   chan struct{}
 	port     int
 	onChange func(running bool)
 
@@ -111,6 +119,8 @@ func New(dir string) *Session {
 	}
 	return &Session{
 		dir:      filepath.Join(dir, "browser"),
+		bin:      hostpaths.Browser,
+		starting: make(chan struct{}, 1),
 		netStore: newRequestStore(maxCapturedRequests, maxTotalBodyBytes),
 	}
 }
@@ -141,7 +151,19 @@ func (s *Session) Running(ctx context.Context) bool { return s.Endpoint(ctx) != 
 // the process exists: a caller that immediately tries to open a tab would
 // otherwise race the browser's startup and get a connection refused it cannot
 // explain.
+//
+// A browser that does not answer is not necessarily gone: on a busy machine it
+// may only be slow. While its process lives, Start waits for it, because a
+// second browser on the same profile never answers on its own port and is left
+// running with nobody to stop it.
 func (s *Session) Start(ctx context.Context) error {
+	select {
+	case s.starting <- struct{}{}:
+		defer func() { <-s.starting }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
 	if s.Running(ctx) {
 		// Already up — found again via the state file, most likely, after a
 		// daemon restart. startNetworkCapture is idempotent, so this is the
@@ -150,7 +172,24 @@ func (s *Session) Start(ctx context.Context) error {
 		return nil
 	}
 
-	bin := hostpaths.Browser()
+	if port := s.knownPort(); port != 0 && s.processLives(port) {
+		up, err := waitAnswer(ctx, port, func() bool { return s.processLives(port) })
+		if err != nil {
+			return err
+		}
+		if s.knownPort() != port {
+			return ErrNotRunning // Stop was called meanwhile
+		}
+		if up {
+			s.startNetworkCapture()
+			return nil
+		}
+		if s.processLives(port) {
+			return errors.New("the browser is running but does not answer on its DevTools port — close it and try again")
+		}
+	}
+
+	bin := s.bin()
 	if bin == "" {
 		return errors.New("no Chrome, Chromium or Edge on this machine — install one and try again")
 	}
@@ -187,25 +226,79 @@ func (s *Session) Start(ctx context.Context) error {
 		return fmt.Errorf("start browser: %w", err)
 	}
 
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+
 	s.mu.Lock()
-	s.cmd, s.port = cmd, port
+	s.cmd, s.exited, s.port = cmd, exited, port
 	s.mu.Unlock()
 	s.saveState(state{Port: port, PID: cmd.Process.Pid})
 
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if alive(ctx, port) {
-			s.startNetworkCapture()
-			s.notify(true)
-			return nil
+	up, err := waitAnswer(ctx, port, func() bool { return true })
+	if err != nil {
+		return err
+	}
+	if !up {
+		return errors.New("the browser started but never answered on its DevTools port")
+	}
+	s.startNetworkCapture()
+	s.notify(true)
+	return nil
+}
+
+// waitAnswer waits up to 30 seconds for DevTools to answer on port, giving up
+// early once lives reports false. A probe may take all the time that is left:
+// a starved browser can need longer than alive allows for every single answer.
+func waitAnswer(ctx context.Context, port int, lives func() bool) (bool, error) {
+	limit, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for {
+		if answers(limit, port) {
+			return true, nil
+		}
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if limit.Err() != nil || !lives() {
+			return false, nil
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-limit.Done():
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	return errors.New("the browser started but never answered on its DevTools port")
+}
+
+// processLives reports whether the browser last known on port still has its
+// process, whether or not it answers.
+func (s *Session) processLives(port int) bool {
+	s.mu.Lock()
+	cmd, exited := s.cmd, s.exited
+	s.mu.Unlock()
+	if cmd != nil {
+		select {
+		case <-exited:
+			return false
+		default:
+			return true
+		}
+	}
+	// Known only from the state file, whose pid may since have gone to another
+	// program. The browser's port must be open too: the system accepts
+	// connections for a listening process however little it gets to run.
+	st, ok := s.loadState()
+	if !ok || st.Port != port || !pidExists(st.PID) {
+		return false
+	}
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 // Tab is one open page.
@@ -254,7 +347,13 @@ func (s *Session) Open(ctx context.Context, url string) (Tab, error) {
 	if err := s.Start(ctx); err != nil {
 		return Tab{}, err
 	}
-	endpoint := s.Endpoint(ctx)
+	// Not Endpoint: Start has just heard from the browser, and probing it
+	// again could time out on a busy machine.
+	port := s.knownPort()
+	if port == 0 {
+		return Tab{}, ErrNotRunning
+	}
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d", port)
 
 	if tabs, err := s.Tabs(ctx); err == nil {
 		for _, t := range tabs {
@@ -464,6 +563,11 @@ func (s *Session) clearState() {
 func alive(ctx context.Context, port int) bool {
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
+	return answers(ctx, port)
+}
+
+// answers is alive for as long as ctx allows.
+func answers(ctx context.Context, port int) bool {
 	var v struct {
 		Browser string `json:"Browser"`
 	}
