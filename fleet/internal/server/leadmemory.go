@@ -269,13 +269,13 @@ type stepOps interface {
 	LearnedDone(task, by string, facts []string, now time.Time)
 }
 
-// learnedDone wants of a lead that closes a plan task as done what it learned, as with a merge, and gives what files it
+// learnedDone wants of a lead that closes a plan task as done or merged what it learned, as with a merge, and gives what files it
 // once the task is closed.
 func learnedDone(r *http.Request, ops Ops, task, outcome string, facts []string) (file func(), err error) {
 	file = func() {}
 	project, ok := leadOf(r)
 	steps, has := innerOps(ops).(stepOps)
-	if !ok || !has || outcome != "" && outcome != "done" {
+	if !ok || !has || outcome != "" && !daemon.StepDone(outcome) {
 		return file, nil
 	}
 	if step, err := steps.EndsStep(task); err != nil {
