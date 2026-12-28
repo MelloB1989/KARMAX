@@ -113,6 +113,11 @@ type Config struct {
 	// SessionEnv adds to Env what only one session is told, such as its name.
 	// run names this one start of it; see TurnContext.
 	SessionEnv func(key, kind, run string) []string
+	// KeepApart reports that what a turn may be told depends on whom it is for.
+	// A process in which somebody else's turn may have left something running is
+	// then not used for the next one: it is closed, and the conversation resumed
+	// in a new run. Nil is never.
+	KeepApart func() bool
 	// CheapModel is the tier every session drops to once KARMAX is past its
 	// share of the account's window. It is not a lesser engine to fall out to
 	// — it is the same one, thinking less hard, which is what keeps the agent
@@ -358,6 +363,10 @@ func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt O
 		return Turn{}, err
 	}
 
+	if n := sess.endedJobs; n > 0 {
+		sess.endedJobs = 0
+		text = fmt.Sprintf("[KARMAX started this session's process over before this turn. %d background command(s) that an earlier turn started ended with it, unless they were done.]\n\n%s", n, text)
+	}
 	turn, err := sess.send(ctx, text, pol.TurnTimeout, opt.OnEvent, opt.OnLate, opt.OnWrite)
 	if conversationGone(sess, err) {
 		// The CLI cleans old transcripts up; resuming one it no longer has failed on every turn after.
@@ -513,9 +522,14 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	// is closed and falls through to the resume path below — the CLI session id
 	// and its transcript survive, only the process restarts with new flags. A
 	// session mid-turn is never closed for this; its next turn switches.
+	//
+	// Nor does it hold when somebody else's turn may have left something running
+	// in the process (leftovers): that would be answered as this turn is.
+	endedJobs := 0
 	s.mu.Lock()
 	if sess, ok := s.live[key]; ok && sess.Alive() {
-		if sess.Busy() || !needsRespawn(sess, requested, wantEffort, opt.SystemPrompt) && sess.Confine.sameTools(opt.Confine) {
+		apart := sess.leftovers(ctx)
+		if sess.Busy() || !apart && !needsRespawn(sess, requested, wantEffort, opt.SystemPrompt) && sess.Confine.sameTools(opt.Confine) {
 			// Claimed here, under the same lock CloseIfIdle checks Busy() under —
 			// not left for Send to set once it starts. The caller unlocks and
 			// returns this pointer to whoever asked, who then calls Send in its
@@ -527,6 +541,11 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		}
 		delete(s.live, key)
 		s.mu.Unlock()
+		if apart {
+			endedJobs = sess.jobsLeft()
+			s.log.Info("harness: starting a session's process over, as an earlier turn for somebody else may have left something running in it; that ends now",
+				"key", key, "background_commands", endedJobs)
+		}
 		sess.Close()
 	} else {
 		dead := s.live[key]
@@ -604,6 +623,7 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 			sess.Settings, sess.PluginDirs, sess.SkillsDir = "", nil, ""
 			sess.InheritMCP, sess.InheritUserConfig, sess.Launch = false, false, nil
 		}
+		sess.keepsApart = s.cfg.KeepApart
 		sess.onBackground = func(t Turn, claim func(Turn)) { s.background(key, kind, t, claim) }
 		return sess
 	}
@@ -682,6 +702,7 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 
 	s.mu.Lock()
 	sess.claim() // same reasoning as the reuse path above
+	sess.endedJobs = endedJobs
 	maps.DeleteFunc(s.runs, func(_ string, old *Session) bool { return old.hasExited() })
 	s.runs[run] = sess
 	s.live[key] = sess

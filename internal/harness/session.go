@@ -120,9 +120,16 @@ type Session struct {
 	route   sync.Mutex
 	waiting bool            // a Send is reading events
 	asked   context.Context // that Send's; see turnContext
-	bg      *bgTurn         // an unsolicited (or abandoned) turn in progress
-	after   aftermath
-	prelude []event // housekeeping lines seen between turns
+	// keepsApart reports that what a turn may be told depends on whom it is for,
+	// and left is who the turns were for that may have left something running in
+	// this process. See leftovers.
+	keepsApart func() bool
+	left       []memory.Asker
+	endedJobs  int     // background commands of the run before that ended with it, until the next turn is told
+	leftJobs   int     // of what they left, the shell commands started in the background
+	bg         *bgTurn // an unsolicited (or abandoned) turn in progress
+	after      aftermath
+	prelude    []event // housekeeping lines seen between turns
 	// onBackground hears a finished background turn, with the OnLate of the
 	// caller that gave up on it when it is the rest of one (nil otherwise).
 	// Set before spawn; nil drops background turns.
@@ -466,6 +473,7 @@ func opensTurn(ev event) bool {
 // turn. It reports false once the session is closed.
 func (s *Session) dispatch(ev event) bool {
 	s.noteReads(ev)
+	s.noteLeft(ev)
 	s.route.Lock()
 	if s.waiting {
 		s.route.Unlock()
@@ -865,6 +873,10 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 		s.route.Lock()
 		if s.bg == nil {
 			s.waiting, s.asked = true, ctx
+			if s.leftoversLocked(ctx) {
+				// Too late to start the process over: this turn is nobody's.
+				s.asked = memory.WithSource(ctx, memory.Source{})
+			}
 			for _, p := range s.prelude {
 				turn.absorb(p)
 			}
@@ -1177,6 +1189,69 @@ func (s *Session) notesItself(tool string) bool {
 
 // notInToolName is what Claude Code writes as _ when it names a server's tools.
 var notInToolName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+
+// endsWithItsCall are the CLI's tools that leave nothing running which could
+// call KARMAX later.
+var endsWithItsCall = map[string]bool{"Read": true, "Glob": true, "Grep": true, "LS": true, "WebFetch": true, "WebSearch": true,
+	"BashOutput": true, "TaskOutput": true, "AskUserQuestion": true, "EnterPlanMode": true}
+
+// noteLeft notes whom the turn is for that uses a tool which may leave something
+// running: a shell, a sub-agent, another server's. All of it has this process's
+// token, so what it asks in a later turn looks like that turn's.
+func (s *Session) noteLeft(ev event) {
+	if ev.Type != "assistant" || s.keepsApart == nil {
+		return
+	}
+	for _, c := range ev.Message.Content {
+		if c.Type != "tool_use" || readsNothing[c.Name] || endsWithItsCall[c.Name] || s.notesItself(c.Name) {
+			continue
+		}
+		var who memory.Asker
+		if ctx := s.turnContext(); ctx != nil {
+			who = memory.SourceFrom(ctx).Asker()
+		}
+		var in struct {
+			Background bool `json:"run_in_background"`
+		}
+		_ = json.Unmarshal(c.Input, &in)
+		s.route.Lock()
+		if !slices.ContainsFunc(s.left, func(a memory.Asker) bool { return sameRights(a, who) }) {
+			s.left = append(s.left, who)
+		}
+		if in.Background {
+			s.leftJobs++
+		}
+		s.route.Unlock()
+	}
+}
+
+func sameRights(a, b memory.Asker) bool {
+	return a.Operator == b.Operator && a.Conversation == b.Conversation && a.Boundary == b.Boundary
+}
+
+// leftovers reports that somebody else's turn may have left something running
+// here that would be told, in a turn of ctx, what only this one may be told. The
+// operator's own leftovers, and a turn of nobody known, lose nothing by it.
+func (s *Session) leftovers(ctx context.Context) bool {
+	s.route.Lock()
+	defer s.route.Unlock()
+	return s.leftoversLocked(ctx)
+}
+
+// jobsLeft is how many background commands turns of this process started.
+func (s *Session) jobsLeft() int {
+	s.route.Lock()
+	defer s.route.Unlock()
+	return s.leftJobs
+}
+
+func (s *Session) leftoversLocked(ctx context.Context) bool {
+	who := memory.SourceFrom(ctx).Asker()
+	if s.keepsApart == nil || len(s.left) == 0 || !who.Operator && who.Conversation == "" || !s.keepsApart() {
+		return false
+	}
+	return slices.ContainsFunc(s.left, func(a memory.Asker) bool { return !a.Operator && !sameRights(a, who) })
+}
 
 // noteReads notes for the turn that the session uses a tool which can read
 // something of somebody's and does not say what: a shell, a file, the web,

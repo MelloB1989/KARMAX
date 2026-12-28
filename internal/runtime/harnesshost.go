@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/selfcare"
@@ -126,9 +127,12 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		FallbackModel: strings.TrimSpace(hc.FallbackModel),
 		OnlyMCPConfig: rt.harnessMCPConfig(),
 		MemoryServer:  rt.standsInFor(),
-		Plugins:       harnessPluginRefs(hc.Plugins),
-		Skills:        harnessSkillDirs(hc.Skills),
-		Settings:      hc.Settings,
+		KeepApart: func() bool {
+			return rt.scopes() == memory.ScopesOn || rt.people.Mode() == identity.ModeOn
+		},
+		Plugins:  harnessPluginRefs(hc.Plugins),
+		Skills:   harnessSkillDirs(hc.Skills),
+		Settings: hc.Settings,
 		// Every session is told where heavy work goes, and held to limits.
 		Guard:  rt.sessionGuard(),
 		Limits: harness.Limits{CPUQuota: hc.Limits.CPUQuota, MemoryMax: hc.Limits.MemoryMax},
