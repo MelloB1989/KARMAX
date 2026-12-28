@@ -27,6 +27,11 @@ const (
 	// closeRetry is how long after work that did not come back from the agent's
 	// host a close is tried again.
 	closeRetry = 10 * time.Minute
+	// closesPerTick is how many finished tasks one look closes at most.
+	closesPerTick = 5
+	// saidStanding marks in the ledger that the operators were told once that
+	// finished tasks close by themselves.
+	saidStanding = "finished tasks close by themselves"
 )
 
 // standState is what the looks at the open tasks remember.
@@ -36,8 +41,13 @@ type standState struct {
 	since time.Time
 	// open is why a task reported done was not closed at the last look, and
 	// retry when one whose work did not come back is tried again.
-	open  map[string]string
+	open  map[string]ledger.Kept
 	retry map[string]time.Time
+	// reopening is the workers whose session is being replaced by the one of a
+	// task that is opened again, and turns the follow-ups to a task, in the order
+	// they came: the first is on its way (reopen_task.go).
+	reopening map[string]string
+	turns     map[string][]chan struct{}
 
 	// following counts the follow-ups on their way to a task: it is not closed
 	// under them. closing guards it, and is held over a close; it is taken
@@ -170,18 +180,46 @@ func readReport(text string) (needs, done bool) {
 	return false, (none || ends) && !unsure && !strings.HasSuffix(last, "?")
 }
 
-// waits is a standing for people and clients.
+// toGiver says a message went to whoever gave the task, or to the person whose
+// session did.
+func toGiver(t *ledger.Task, m *ledger.Relay) bool {
+	return m.To == t.Assigner || ledger.IsPerson(m.To) && ledger.OwnedBy(t.Assigner, ledger.OwnerOf(m.To))
+}
+
+// asked is who an agent's last word went to: the one it waits for.
+func (s *standing) asked() string {
+	if toGiver(s.task, s.Last) {
+		return s.task.Assigner
+	}
+	return s.Last.To
+}
+
+// reader is what a name may know of why an agent waits (fleetapi.Waits.For):
+// the operator's side everything, a guest what is their own.
+func (f *Fleet) reader(name string) fleetapi.WaitsReader {
+	return fleetapi.WaitsReader{All: !f.guest(name), Task: true, Own: func(who string) bool { return ledger.OwnedBy(who, ledger.OwnerOf(name)) }}
+}
+
+// waits is a standing for people and clients: what the task's giver may know
+// of it.
 func (f *Fleet) waits(s *standing) *fleetapi.Waits {
 	if s == nil {
 		return nil
 	}
+	return f.waitsOf(s).For(f.reader(s.task.Assigner))
+}
+
+// waitsOf is all there is to know of a standing. Nobody is given it but as
+// fleetapi.Waits.For cuts it.
+func (f *Fleet) waitsOf(s *standing) *fleetapi.Waits {
 	w := &fleetapi.Waits{Why: s.why, Since: s.at.UTC()}
 	switch {
 	case s.why == fleetapi.WaitSilent:
 		w.Text = "stopped without a report"
 	case s.why == fleetapi.WaitAsks:
-		w.Of, w.Text = s.task.Assigner, "asks "+s.task.Assigner
-		if s.task.Assigner == ledger.Operator {
+		w.Of = s.asked()
+		w.Text = "asks " + w.Of
+		if w.Of == ledger.Operator {
 			w.Text = "asks you"
 		}
 	case !s.done:
@@ -190,7 +228,8 @@ func (f *Fleet) waits(s *standing) *fleetapi.Waits {
 		w.Text = "done, report not closed yet"
 		f.stand.mu.Lock()
 		defer f.stand.mu.Unlock()
-		if w.Open = f.stand.open[s.task.ID]; w.Open == "" && f.cfg.Tasks.CloseAfter() > 0 && !f.stand.since.IsZero() {
+		open := f.stand.open[s.task.ID]
+		if w.Open, w.OpenBare = open.Why, open.Bare; w.Open == "" && f.cfg.Tasks.CloseAfter() > 0 && !f.stand.since.IsZero() {
 			w.Closes = later(s.quiet, f.stand.since).Add(f.cfg.Tasks.CloseAfter()).UTC()
 		}
 	}
@@ -202,7 +241,8 @@ func (f *Fleet) waits(s *standing) *fleetapi.Waits {
 func (f *Fleet) tendStanding(ctx context.Context, now time.Time) {
 	after := f.cfg.Tasks.CloseAfter()
 	f.stand.mu.Lock()
-	if f.stand.since.IsZero() {
+	first := f.stand.since.IsZero()
+	if first {
 		f.stand.since = now
 	}
 	since := f.stand.since
@@ -210,7 +250,11 @@ func (f *Fleet) tendStanding(ctx context.Context, now time.Time) {
 	if after <= 0 {
 		return
 	}
-	open := map[string]string{}
+	if first {
+		f.sayTasksClose(ctx, after, now)
+	}
+	closed := 0
+	open := map[string]ledger.Kept{}
 	for _, name := range f.cfg.WorkerNames() {
 		st := f.State(name)
 		if !f.standsStill(st, now) {
@@ -225,7 +269,11 @@ func (f *Fleet) tendStanding(ctx context.Context, now time.Time) {
 		case s.why == fleetapi.WaitAsks:
 			f.remind(ctx, name, s, later(s.at, since), after, now)
 		case s.done:
-			if why := f.closeStanding(ctx, name, s, due, now); why != "" {
+			why, did := f.closeStanding(ctx, name, s, due && closed < closesPerTick, now)
+			if did {
+				closed++
+			}
+			if why.Why != "" {
 				open[s.task.ID] = why
 			}
 		}
@@ -233,7 +281,7 @@ func (f *Fleet) tendStanding(ctx context.Context, now time.Time) {
 	f.stand.mu.Lock()
 	f.stand.open = open
 	for task := range f.stand.retry {
-		if open[task] == "" {
+		if open[task].Why == "" {
 			delete(f.stand.retry, task)
 		}
 	}
@@ -248,50 +296,75 @@ func (f *Fleet) standsStill(st reconcile.State, now time.Time) bool {
 		st.Taken == "" && st.DraftSince.IsZero() && (st.AttachedAt.IsZero() || st.AttachedAt.Before(st.RecordedAt))
 }
 
-// closeStanding closes a task reported done once it is due. It returns why it
-// stays open, "" when it was closed or is only not due yet.
-func (f *Fleet) closeStanding(ctx context.Context, name string, s *standing, due bool, now time.Time) string {
-	t, last := s.task, s.Last
-	switch {
-	case last.To != t.Assigner && !(ledger.IsPerson(last.To) && ledger.OwnedBy(t.Assigner, ledger.OwnerOf(last.To))):
-		return "its report went to " + last.To + ", not to " + t.Assigner
-	case !last.Delivered:
-		return "its report has not reached " + t.Assigner + " yet"
+// sayTasksClose tells the operators, once in a ledger's life, that finished
+// tasks close by themselves, at the first start that finds some: a fleet that
+// was just updated can have many old ones.
+func (f *Fleet) sayTasksClose(ctx context.Context, after time.Duration, now time.Time) {
+	if said, err := f.db.SaidOnce(saidStanding); err != nil || said {
+		f.logErr("said once", err)
+		return
 	}
-	for _, r := range s.After {
-		if r.Kind == ledger.KindQuestion {
-			return r.From + " asked it something"
+	n := 0
+	for _, name := range f.cfg.WorkerNames() {
+		if s := f.standingOf(name, f.State(name), now); s != nil && s.why == fleetapi.WaitReported && s.done && s.task.Assigner != fleetdAgent {
+			n++
 		}
 	}
-	if why, err := f.db.TaskKeptOpen(t.ID); err != nil {
-		return "the ledger: " + err.Error()
-	} else if why != "" {
-		return why
+	if n == 0 {
+		return
+	}
+	what := fmt.Sprintf("%d finished tasks close", n)
+	if n == 1 {
+		what = "1 finished task closes"
+	}
+	f.alert(ctx, "", fmt.Sprintf("%s in %s, at most %d at a time, and from now on every task does, %s after its final report. To keep one open, send its agent a follow-up: fleetctl followup <task> \"<text>\", which also opens a closed one again. To switch it off, set tasks: {close_reported_after: 0} in fleet.yaml.",
+		what, Dur(after), closesPerTick, Dur(after)))
+	f.logErr("said once", f.db.MarkSaid(saidStanding, now))
+}
+
+// closeStanding closes a task reported done once it is due, and says whether
+// it did. It returns why it stays open, nothing when it is only not due yet.
+func (f *Fleet) closeStanding(ctx context.Context, name string, s *standing, due bool, now time.Time) (ledger.Kept, bool) {
+	kept := func(why, bare string) (ledger.Kept, bool) { return ledger.Kept{Why: why, Bare: bare}, false }
+	unread := func(err error) (ledger.Kept, bool) {
+		return kept("the ledger: "+err.Error(), "the fleet's ledger cannot be read now")
+	}
+	t, last := s.task, s.Last
+	switch {
+	case !toGiver(t, last):
+		return kept("its report went to "+last.To+", not to "+t.Assigner, "its report went to somebody else")
+	case !last.Delivered:
+		return kept("its report has not reached "+t.Assigner+" yet", "its report is still on its way")
+	}
+	if why, err := f.db.TaskKeptOpen(t.ID, name); err != nil {
+		return unread(err)
+	} else if why.Why != "" {
+		return why, false
 	}
 	if pt, err := f.db.PlanTaskOf(t.ID); err != nil {
-		return "the ledger: " + err.Error()
+		return unread(err)
 	} else if pt != nil && pt.Task == t.ID && pt.State == ledger.PlanBlocked {
-		return "its plan task is blocked"
+		return kept("its plan task is blocked", "its plan task is blocked")
 	}
 	f.askMu.Lock()
 	_, blocked := f.asks[t.ID]
 	f.askMu.Unlock()
 	if blocked {
-		return "it asks something"
+		return kept("it asks something", "it asks something")
 	}
 	if !due {
-		return ""
+		return ledger.Kept{}, false
 	}
 	if read, err := f.leadHasRead(ctx, s); err != nil {
-		return "its lead cannot be looked at: " + err.Error()
+		return kept("its lead cannot be looked at: "+err.Error(), "its lead has not read the report yet")
 	} else if !read {
-		return t.Assigner + " has had no turn since the report"
+		return kept(t.Assigner+" has had no turn since the report", "its lead has not read the report yet")
 	}
 	f.stand.mu.Lock()
 	wait, why := f.stand.retry[t.ID], f.stand.open[t.ID]
 	f.stand.mu.Unlock()
 	if now.Before(wait) {
-		return why
+		return why, false
 	}
 	if why := f.stillAway(ctx, name, s); why != "" {
 		f.stand.mu.Lock()
@@ -300,13 +373,12 @@ func (f *Fleet) closeStanding(ctx context.Context, name string, s *standing, due
 		}
 		f.stand.retry[t.ID] = now.Add(closeRetry)
 		f.stand.mu.Unlock()
-		return why
+		return kept(why, "its work is not all in the fleet's repository yet")
 	}
 	if f.beforeStandingClose != nil {
 		f.beforeStandingClose()
 	}
-	f.closeReported(name, s, now)
-	return ""
+	return ledger.Kept{}, f.closeReported(name, s, now)
 }
 
 // leadHasRead says that a project's lead who gave the task has dealt with the
@@ -393,18 +465,23 @@ func (f *Fleet) closeReported(name string, s *standing, now time.Time) bool {
 	return true
 }
 
-// remind tells whoever gave a task, once, that its agent waits for an answer,
-// and, as long again without one, the orchestrator, once. A guest's question
-// is theirs alone. What escalate tells of a question (ask.go) is not told again.
+// remind tells whom a task's agent asked, once, that it waits for an answer,
+// and, as long again without one, the orchestrator, once. That is who gave the
+// task, unless its last word went to somebody else: then the giver is not told
+// of it. A guest's question is theirs alone. What escalate tells of a question
+// (ask.go) is not told again.
 func (f *Fleet) remind(ctx context.Context, name string, s *standing, asked time.Time, after time.Duration, now time.Time) {
 	t, q, orch := s.task, s.Last, f.cfg.Orchestrator.Name
 	up := !s.Reminded.IsZero()
 	question := q.Kind == ledger.KindQuestion
-	to, skip := t.Assigner, question && f.guest(t.Assigner)
+	whom := s.asked()
+	to, skip := whom, question && f.guest(whom)
 	if up {
 		to, asked = orch, s.Reminded
-		skip = orch == "" || orch == t.Assigner || f.guest(t.Assigner) || question && f.escalates(t.Assigner)
+		skip = orch == "" || orch == whom || f.guest(whom) || f.guest(t.Assigner) || question && f.escalates(t.Assigner)
 	}
+	w := f.waitsOf(s).For(f.reader(to))
+	skip = skip || w.Of == "" // not theirs to know
 	if !s.RemindedUp.IsZero() || now.Before(asked.Add(after)) {
 		return
 	}
@@ -415,7 +492,7 @@ func (f *Fleet) remind(ctx context.Context, name string, s *standing, asked time
 			ctx = aboutQuestion(ctx, q.ID)
 		}
 		text := fmt.Sprintf("Task %s: %s has waited %s for an answer from %s. It wrote: %s\n\nAnswer with: %s, or close the task with: fleetctl done --task %s",
-			t.ID, name, Dur(now.Sub(s.at)), t.Assigner, clip(q.Text, 600), how, t.ID)
+			t.ID, name, Dur(now.Sub(s.at)), w.Of, clip(q.Text, 600), how, t.ID)
 		if err := f.sendReminder(ctx, to, text, now); err != nil {
 			f.Log("remind %s of %s: %v; trying again next tick", to, t.ID, err)
 			return

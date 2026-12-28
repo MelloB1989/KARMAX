@@ -96,7 +96,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
@@ -129,6 +129,7 @@ func migrate(db *sql.DB) error {
 		{"tasks", "admin_work", "INTEGER"},
 		{"tasks", "given", "TEXT"},
 		{"tasks", "auto_closed", "INTEGER"},
+		{"tasks", "ended_grants", "TEXT"},
 		{"relays", "reminded", "INTEGER"},
 		{"relays", "reminded_up", "INTEGER"},
 		{"secret_grants_v2", "ahead", "INTEGER"},
@@ -1035,6 +1036,7 @@ type Question struct {
 	Task     string
 	Agent    string
 	Assigner string
+	To       string // who was asked (Unanswered only)
 	Text     string
 	At       time.Time
 	// Escalated and Alerted are when it went to the orchestrator and when you
@@ -1049,7 +1051,7 @@ type Question struct {
 // has been asked, so its wait has not begun. A question that was held counts
 // from when it was delivered (StampDelivered).
 func (db *DB) Unanswered() ([]Question, error) {
-	rows, err := db.sql.Query(`SELECT r.id, r.task, COALESCE(t.agent,''), COALESCE(t.assigner,''), COALESCE(r.text,''), COALESCE(r.delivered_at, r.at),
+	rows, err := db.sql.Query(`SELECT r.id, r.task, COALESCE(t.agent,''), COALESCE(t.assigner,''), COALESCE(r.recipient,''), COALESCE(r.text,''), COALESCE(r.delivered_at, r.at),
 		r.escalated, r.alerted FROM relays r JOIN tasks t ON t.id = r.task
 		WHERE r.kind=? AND r.sender = t.agent AND t.closed IS NULL
 		AND (COALESCE(r.delivered,0) OR COALESCE(r.error,'') NOT IN (?, ?, ?))
@@ -1064,7 +1066,7 @@ func (db *DB) Unanswered() ([]Question, error) {
 		var q Question
 		var at int64
 		var esc, al sql.NullInt64
-		if err := rows.Scan(&q.ID, &q.Task, &q.Agent, &q.Assigner, &q.Text, &at, &esc, &al); err != nil {
+		if err := rows.Scan(&q.ID, &q.Task, &q.Agent, &q.Assigner, &q.To, &q.Text, &at, &esc, &al); err != nil {
 			return nil, err
 		}
 		q.At, q.Escalated, q.Alerted = time.Unix(at, 0), fromUnix(esc), fromUnix(al)

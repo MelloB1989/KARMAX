@@ -779,7 +779,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		asLead(r, &in.From)
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
-		return ok, ops.Followup(ctx, r.PathValue("id"), in.From, in.Text, time.Now())
+		return followup(ctx, ops, r.PathValue("id"), in.From, in.Text)
 	}, and(fullOnly, guest)...)
 	route("POST /v1/tasks/{id}/cancel", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct{ From, Reason string }
