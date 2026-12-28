@@ -62,7 +62,7 @@ type RequestChoice struct {
 	Danger      bool   `json:"danger,omitempty"` // it cannot be undone: refused in a question
 }
 
-// Deciding are the ids of choices that decide something. A question may not offer them: clients take a question's answer
+// Deciding are the ids of choices that decide something. A question, or who is blocked, may not offer them: clients take a question's answer
 // without asking who holds the phone, and a chat takes a plain word.
 var Deciding = []string{"approve", "reject", "deny", "pass", "fail", "override", "sign_off", "deploy", "merge", "delete", "pay", "send"}
 
@@ -73,12 +73,12 @@ func Decides(id string) bool {
 	return slices.ContainsFunc(Deciding, func(d string) bool { return plain.Replace(d) == id })
 }
 
-// DecidingWords are what a choice's label may not say in a question, in any form of the word: whoever answers reads the
+// DecidingWords are what a choice's label may not say in a question or of who is blocked, in any form of the word: whoever answers reads the
 // label, whatever its id is.
-var DecidingWords = []string{"approve", "sign off", "pass", "override", "deploy", "release", "merge", "delete", "reject"}
+var DecidingWords = []string{"approve", "sign off", "pass", "override", "deploy", "release", "merge", "delete", "reject", "pay", "send"}
 
-// decidingWord is a form of one of DecidingWords, among words with one space between them. "password" and "emerge" are none.
-var decidingWord = regexp.MustCompile(`(^| )((re|un|dis|pre|auto)?(approv|overrid|overrode|deploy|releas|merge|merging|delet|reject)[a-z]*|pass(es|ed|ing)?|sign(s|ed|ing)? ?offs?)( |$)`)
+// decidingWord is a form of one of DecidingWords, among words with one space between them. "password", "emerge", "payload" and "sender" are none.
+var decidingWord = regexp.MustCompile(`(^| )((re|un|dis|pre|auto)?(approv|overrid|overrode|deploy|releas|merge|merging|delet|reject)[a-z]*|pass(es|ed|ing)?|(re)?(pay(s|ing|ments?)?|paid|send(s|ing)?|sent)|sign(s|ed|ing)? ?offs?)( |$)`)
 
 // SaysDecision says a choice's label has one of DecidingWords.
 func SaysDecision(label string) bool {

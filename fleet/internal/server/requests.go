@@ -155,6 +155,7 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 	if len(in.Choices) > maxChoices {
 		return bad("%d choices: at most %d", len(in.Choices), maxChoices)
 	}
+	harmless := in.Kind == fleetapi.RequestQuestion || in.Kind == fleetapi.RequestBlocked // who is blocked asks for help, not for a decision
 	seen := map[string]bool{}
 	for _, c := range in.Choices {
 		if c.ID = strings.TrimSpace(c.ID); c.ID == "" || len(c.ID) > 60 || !who.OneLine(c.ID) || seen[c.ID] {
@@ -164,12 +165,12 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 		if c.Label = notify.Line(q.clean(c.Label)); len(c.Label) > 100 {
 			return bad("choice %s: a label of %d bytes: at most 100", c.ID, len(c.Label))
 		}
-		if in.Kind == fleetapi.RequestQuestion && (c.Danger || fleetapi.Decides(c.ID)) {
-			return bad("choice %s decides something, or cannot be undone: ask for it with the kind approval (fleetctl request --kind approval), not as a question", c.ID)
+		if harmless && (c.Danger || fleetapi.Decides(c.ID)) {
+			return bad("choice %s decides something, or cannot be undone: ask for it with the kind approval (fleetctl request --kind approval), not as a %s", c.ID, in.Kind)
 		}
 		c.Label = cmp.Or(c.Label, c.ID)
-		if in.Kind == fleetapi.RequestQuestion && fleetapi.SaysDecision(c.Label) {
-			return bad("choice %s reads %q, which decides something: ask for it with the kind approval (fleetctl request --kind approval), and with danger when it cannot be undone, not as a question", c.ID, c.Label)
+		if harmless && fleetapi.SaysDecision(c.Label) {
+			return bad("choice %s reads %q, which decides something: ask for it with the kind approval (fleetctl request --kind approval), and with danger when it cannot be undone, not as a %s", c.ID, c.Label, in.Kind)
 		}
 		r.Choices = append(r.Choices, ledger.RequestChoice(c))
 	}
