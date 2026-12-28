@@ -1651,7 +1651,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		//
 		// Bounded because a model that keeps asking instead of acting would
 		// otherwise loop; after the last round it continues with what it has.
-		sameTurn := memory.WithSource(run(), a.memorySource(evt)) // it answers whom the first call did
+		sameTurn := memory.WithSource(run(), a.memorySource(evt)) // every further call answers whom the first did
 		response, toolCalls = a.loadRequestedTools(in.work.watch(a.laneContext(sameTurn, in.batch)), set, response, toolCalls, nil)
 		if in.work.cut() && stillAsksForTools(toolCalls) {
 			return cutShort(toolCalls, errTurnCut)
@@ -1668,7 +1668,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 				"1. ACTUALLY DO IT — call the correct tool this turn (comms.send / reminder.add / scheduler.add / claude_code.call / etc.). Delegate to claude_code if it needs the shell, files, or research.\n" +
 				"2. If you literally CANNOT (you're missing information — e.g. you don't have the credentials/file/detail it needs), say so plainly in ONE sentence and ask the one specific thing you need. Never a vague \"standing by\".\n" +
 				"Do not just acknowledge again. Act or state the blocker."
-			rctx, rcancel := context.WithTimeout(in.work.watch(a.laneContext(run(), in.batch)), turnBudget(brain))
+			rctx, rcancel := context.WithTimeout(in.work.watch(a.laneContext(sameTurn, in.batch)), turnBudget(brain))
 			resp2, tc2, err2 := brain.ProcessMessageWithheld(rctx, nudge, nil, nil)
 			rcancel()
 			if err2 != nil && in.work.cut() {

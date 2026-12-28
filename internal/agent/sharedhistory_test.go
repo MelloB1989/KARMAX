@@ -78,7 +78,7 @@ func ofChat(chat, message string) context.Context {
 
 func said(t *testing.T, s *store.Store, chat, id, text string) {
 	t.Helper()
-	if err := s.SaveChannelMessage(store.StoredChannelMessage{ID: id, ChannelID: chat, ChannelType: "whatsapp", SenderID: "dana",
+	if err := s.SaveChannelMessage(store.StoredChannelMessage{ID: "main/" + id, ChannelID: chat, ChannelType: "whatsapp", SenderID: "dana",
 		SenderName: "Dana", Direction: "inbound", Content: text, CreatedAt: time.Now().Add(-time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
