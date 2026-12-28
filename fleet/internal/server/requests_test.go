@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -511,13 +512,59 @@ func TestQuietHoursAndKindsOfRequests(t *testing.T) {
 	for body, want := range map[string]int{
 		`{"to":"owner","kind":"question","title":"a"}`:               0,
 		`{"to":"owner","kind":"question","title":"b","urgent":true}`: 1,
-		`{"to":"owner","kind":"blocked","title":"c"}`:                1,
+		`{"to":"owner","kind":"blocked","title":"c"}`:                0,
+		`{"to":"owner","kind":"blocked","title":"c2","urgent":true}`: 1,
 		`{"to":"owner","kind":"uat","title":"d","urgent":true}`:      0,
 	} {
 		if n := pushed(body); n != want {
 			t.Errorf("%s: %d pushes, want %d", body, n, want)
 		}
 	}
+}
+
+// At night only what is urgent goes to a chat. Who is blocked waits for the morning, and is first then.
+func TestBlockedWaitsForTheMorningAndIsFirst(t *testing.T) {
+	m := newRequestRig(t)
+	m.contacts(ledger.Contact{Role: "owner", Name: "Ada", Login: "ada@example.com", Email: "ada@example.com"})
+	m.q.Clock = config.Requests{QuietFrom: "21:00", QuietTo: "08:00", Zone: "UTC"}
+	day := time.Now().UTC().AddDate(0, 0, 1)
+	clock := func(days, hour, minute int) {
+		m.at = time.Date(day.Year(), day.Month(), day.Day()+days, hour, minute, 0, 0, time.UTC)
+	}
+	sent := func() (out []string) {
+		m.chat.Lock()
+		defer m.chat.Unlock()
+		for _, x := range m.chat.sent {
+			out = append(out, x.Text)
+		}
+		m.chat.sent = nil
+		return out
+	}
+	want := func(when string, texts ...string) {
+		t.Helper()
+		m.step()
+		if got := sent(); !slices.Equal(got, texts) {
+			t.Errorf("%s: sent %q, want %q", when, got, texts)
+		}
+	}
+	clock(0, 20, 59) // one that does not get through before the night, and is tried again in the morning
+	m.chat.fail = errors.New("away")
+	m.ask(`{"to":"owner","project":"shop","kind":"blocked","title":"early"}`)
+	want("before the night", "shop: early")
+	m.chat.fail = nil
+	clock(0, 23, 30)
+	m.ask(`{"to":"owner","project":"shop","kind":"question","title":"which"}`)
+	m.ask(`{"to":"owner","project":"shop","kind":"blocked","title":"stuck"}`)
+	m.ask(`{"to":"owner","project":"shop","kind":"blocked","title":"down","urgent":true}`)
+	want("at 23:30", "shop: down")
+	was := m.q // fleetd starts again
+	m.q = &Requests{N: was.N, Clock: was.Clock, Tell: was.Tell, Chat: was.Chat, Callback: was.Callback, Log: was.Log, Now: was.Now}
+	m.notes.SetRequests(m.q)
+	want("after a restart")
+	clock(1, 7, 59)
+	want("before the morning", "shop: down") // the admins, after four hours: an urgent one's clock runs at night
+	clock(1, 8, 0)
+	want("in the morning", "shop: early", "shop: stuck", "shop: which")
 }
 
 func TestAnExtensionAsksAProjectsContacts(t *testing.T) {

@@ -253,6 +253,39 @@ func TestTheSameKeyIsToldOnceAndSeveralInOnePush(t *testing.T) {
 	}
 }
 
+// Of the requests only an urgent one passes the quiet hours; the morning's push names who is blocked.
+func TestOnlyAnUrgentRequestPassesTheQuietHours(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.now = time.Date(2030, 1, 2, 23, 30, 0, 0, time.UTC)
+	ask := func(kind, title string, urgent bool) {
+		t.Helper()
+		x := ledger.Request{Asker: "agent-01", Kind: kind, Title: title, Urgent: urgent, Authority: fleetapi.AuthorityFleet, State: ledger.RequestOpen,
+			Created: r.now, Deadline: r.now.Add(48 * time.Hour), People: []ledger.RequestPerson{{Login: ada, At: r.now}}}
+		if _, _, err := r.DB.AddRequest(x, 0, fleetapi.NotifyQuestion, r.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask(fleetapi.RequestBlocked, "stuck", false)
+	ask(fleetapi.RequestQuestion, "which", false)
+	if got := r.step(time.Minute); len(got) != 0 {
+		t.Fatalf("told in the night: %+v", got)
+	}
+	ask(fleetapi.RequestBlocked, "down", true)
+	if got := r.step(time.Minute); len(got) != 1 || got[0].Title != "down" {
+		t.Fatalf("an urgent one: %+v", got)
+	}
+	was := r.Service // fleetd starts again
+	r.Service = &Service{DB: was.DB, Push: was.Push, Now: was.Now, Log: was.Log, Clean: was.Clean}
+	r.now = time.Date(2030, 1, 3, 6, 59, 0, 0, time.UTC)
+	if got := r.step(0); len(got) != 0 {
+		t.Fatalf("told before the morning: %+v", got)
+	}
+	if got := r.step(time.Minute); len(got) != 1 || got[0].Title != "stuck, and 1 more" {
+		t.Fatalf("the morning's push: %+v", got)
+	}
+}
+
 func TestQuietHours(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

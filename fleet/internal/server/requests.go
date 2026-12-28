@@ -272,7 +272,7 @@ func (q *Requests) asking(r ledger.Request, people []ledger.RequestPerson, all m
 			p.Due = q.Clock.Digest(now)
 			continue
 		}
-		p.Due = q.Clock.After(now, 0, r.Urgent || r.Kind == fleetapi.RequestBlocked)
+		p.Due = q.Clock.After(now, 0, r.Urgent)
 		if waits(r.Kind) && r.Authority == fleetapi.AuthorityFleet && q.Callback != "" {
 			p.Token = newToken()
 		}
@@ -297,7 +297,7 @@ func (q *Requests) file(r ledger.Request, replaces int64, people []ledger.Reques
 		r.Tell = ledger.TellUnheard
 	}
 	if waits(r.Kind) {
-		first := q.Clock.After(now, 0, r.Urgent || r.Kind == fleetapi.RequestBlocked)
+		first := q.Clock.After(now, 0, r.Urgent)
 		if !r.Deadline.After(first) {
 			return nil, false, badRequest{fmt.Errorf("deadline %s: nobody is asked before %s: want a later one, or make it urgent", r.Deadline.Format(time.RFC3339), first.Format(time.RFC3339))}
 		}
@@ -795,6 +795,12 @@ func (q *Requests) chats(ctx context.Context) error {
 			}
 			if r.Kind == fleetapi.RequestUpdate && !r.Urgent {
 				digests[p.Login] = append(digests[p.Login], p)
+				continue
+			}
+			if open := q.Clock.After(now, 0, r.Urgent); open.After(now) { // e.g. one that did not get through before the night
+				p.Due = open
+				_, e := q.db().SetChat(p, p.Chat)
+				err = errors.Join(err, e)
 				continue
 			}
 		}

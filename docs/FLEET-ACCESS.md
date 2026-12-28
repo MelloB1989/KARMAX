@@ -505,14 +505,15 @@ a token. The first valid answer is everybody's: the others see who gave it and w
 | `PUT /v1/projects/{id}/contacts` | `[{role, name, login, github, email, ask_about, order}]`, all of them anew: the full token and admins |
 
 In the inbox such an item has the request's `kind`, and `request`, `version`, `urgent`, `choices`, `about`, `authority`, `state` (`open`, `answered`, `withdrawn`, `expired`, or `told` for what waits for no answer), `answerable` (whether who reads it may answer it now; always there), `answer` and `next` (who is
-asked too, and when). The item of an approval has `about` too: `{type: "approval", ref: <its number>}`. Each kind can be switched off by its name; `blocked` and
-what is `urgent` pass a person's quiet hours.
+asked too, and when). The item of an approval has `about` too: `{type: "approval", ref: <its number>}`. Each kind can be switched off by its name; only
+what is `urgent` passes a person's quiet hours, and an `approval` for whoever lets approvals through. A push for several names the `blocked` one.
 Who is no contact any more reads and answers nothing of the project's.
 
 fleetd asks the first contact of the role; after `next_after` the next one: of the same role, its `_backup`, then whoever is asked about the
 topic or the kind; after `operators_after` every admin. Somebody who has no way into the
 fleet, nor a chat, is passed over at once, and whoever asked is told; so they are when there is no admin to ask. A deadline before anybody is
-asked is refused. At night the clock stands still, and nothing goes to a chat, but for `urgent` ones.
+asked is refused. At night the clock stands still, and no request goes to a chat, but for `urgent` ones: keep `urgent` for
+problems in production. `blocked` waits for the morning like the rest, and is then the first to go out.
 Updates are in the inbox at once, and go to phones and chats once a day, all in one.
 
 ```yaml
