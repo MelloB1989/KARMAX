@@ -217,7 +217,8 @@ func TestAChatSessionKeepsItsOwner(t *testing.T) {
 // takes a paste, C-u and Enter as Claude Code's; what was sent is in got, a
 // line each. While refuse is there, tmux refuses Enter, or if it says "lost"
 // presses it and fails; while a file got+".hangs" is there, Claude Code hangs at the next Enter.
-// With got+".small" its box has three rows, and with got+".misses" it does not take the next Enter.
+// With got+".small" its box has three rows, and with got+".misses" it does not take the next Enter;
+// with got+".asks" too, a dialog is up from then until that file is gone.
 func leftDesk(t *testing.T) (d *testDesk, got, refuse string) {
 	t.Helper()
 	d, got, refuse = newTestDesk(t), filepath.Join(t.TempDir(), "sent"), filepath.Join(t.TempDir(), "refuse")
@@ -300,6 +301,10 @@ func TestFakeBox(t *testing.T) {
 				time.Sleep(20 * time.Millisecond)
 			}
 			if text == "" || os.Remove(got+".misses") == nil {
+				for _, err := os.Stat(got + ".asks"); err == nil; _, err = os.Stat(got + ".asks") {
+					fmt.Print("\x1b[H\x1b[2JDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n\r\nEsc to cancel\r\n")
+					time.Sleep(50 * time.Millisecond)
+				}
 				break
 			}
 			f, _ := os.OpenFile(got, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
