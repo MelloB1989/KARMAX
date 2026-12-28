@@ -497,7 +497,9 @@ func (rt *KarmaxRuntime) resumeInterruptedRuns() {
 			rt.log.Warn("could not release an interrupted run's lease", zap.String("loop", r.Loop), zap.Error(err))
 		}
 		// One that had sent something is not begun again, whatever began it.
-		if n, ok := readNotes(r.Sent); ok && rt.wouldRepeat(n.Execution, n.Entries) {
+		n, ok := readNotes(r.Sent)
+		n.Entries = rt.withAsked(n.Entries)
+		if ok && rt.wouldRepeat(n.Execution, n.Entries) {
 			rt.closeSentRun(r, n, "was cut off", "interrupted", "the daemon stopped mid-run")
 			continue
 		}

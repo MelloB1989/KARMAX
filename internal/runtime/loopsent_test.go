@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,10 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
@@ -155,7 +161,220 @@ func TestSentChild(t *testing.T) {
 		rt.resumeInterruptedRuns()
 		return
 	}
-	rt.runLoopDurable(context.Background(), sentLoop(rt, os.Getenv("KARMAX_SENT_KIND")), onSchedule, 1)
+	l := sentLoop(rt, os.Getenv("KARMAX_SENT_KIND"))
+	if strings.HasPrefix(os.Getenv("KARMAX_SENT_KIND"), "ask") {
+		l = askingEveryone(t, rt, os.Getenv("KARMAX_SENT_KIND"))
+	}
+	rt.runLoopDurable(context.Background(), l, onSchedule, 1)
+}
+
+// askingEveryone has the agent write to each person: a question for each
+// ("ask"), or each in a step of its own ("ask-steps").
+func askingEveryone(t *testing.T, rt *KarmaxRuntime, kind string) loopkit.Loop {
+	t.Helper()
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	next := ""
+	s := &circleSession{end: func(ctx context.Context) (agent.HarnessTurn, error) {
+		if err := rt.comms.SendContext(ctx, "wa", next, "The office is closed on Friday"); err != nil {
+			return agent.HarnessTurn{}, err
+		}
+		queueStep("agent sent")
+		return agent.HarnessTurn{Text: "ok", Available: true}, nil
+	}}
+	startAsker(t, t.Context(), rt, s)
+	return loopkit.Loop{Name: "tell-all", Run: func(ctx context.Context, k loopkit.Kit) error {
+		for i, to := range sentPeople {
+			ask := func() (string, error) {
+				next = to
+				return k.Ask(ctx, "tell them")
+			}
+			var err error
+			if kind == "ask-steps" {
+				_, err = k.Step(fmt.Sprintf("%d-tool", i), ask)
+			} else {
+				_, err = ask()
+			}
+			if err != nil {
+				return err
+			}
+			queueStep("between")
+		}
+		return nil
+	}}
+}
+
+// What the agent sends for a workflow's question counts as sent by the run:
+// killed while the agent was at it, or after.
+func TestARunKilledAfterTheAgentSentIsNotRunAgain(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	for _, c := range []struct {
+		kind, at string
+		again    bool
+	}{
+		{"ask", "agent sent:2", false},
+		{"ask", "between:2", false},
+		{"ask-steps", "agent sent:2", false},
+		{"ask-steps", "between:2", true},
+	} {
+		t.Run(c.kind+" "+c.at, func(t *testing.T) {
+			dir := t.TempDir()
+			sentChild(t, dir, "KARMAX_SENT_KIND="+c.kind, "KARMAX_SENT_AT="+c.at)
+			rt, _ := sentRuntime(t, dir)
+			rt.resumeInterruptedRuns()
+			notes := sentNotices(t, rt)
+			if again := retryDue(t, rt); again != c.again || (len(notes) == 0) != c.again {
+				t.Fatalf("run again: %v, told %q", again, notes)
+			}
+			if c.again {
+				rt.runLoopDurable(context.Background(), askingEveryone(t, rt, c.kind), onSchedule, 2)
+				if got := strings.Join(sentTo(t, dir), " "); got != strings.Join(sentPeople, " ") {
+					t.Errorf("sent to %s", got)
+				}
+				return
+			}
+			for _, want := range []string{"2 had gone out", sentPeople[0], sentPeople[1], "The office is closed on Friday"} {
+				if !strings.Contains(notes[0], want) {
+					t.Errorf("the notice does not say %q:\n%s", want, notes[0])
+				}
+			}
+			if open := strings.Contains(notes[0], "may still go on with"); open != (c.at == "agent sent:2") {
+				t.Errorf("a task may go on with it: %v\n%s", open, notes[0])
+			}
+		})
+	}
+}
+
+// A run whose question made the agent send nothing is retried as before.
+func TestAQuestionThatSentNothingIsAskedAgain(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	rt, _ := sentRuntime(t, t.TempDir())
+	startAsker(t, t.Context(), rt, &circleSession{end: func(context.Context) (agent.HarnessTurn, error) {
+		return agent.HarnessTurn{Text: "ok", Available: true}, nil
+	}})
+	rt.runLoopDurable(context.Background(), loopkit.Loop{Name: "tell-all", Run: func(ctx context.Context, k loopkit.Kit) error {
+		if _, err := k.Ask(ctx, "is it Friday?"); err != nil {
+			return err
+		}
+		return errors.New("broken")
+	}}, onSchedule, 1)
+	if notes := sentNotices(t, rt); !retryDue(t, rt) || len(notes) != 0 {
+		t.Errorf("not run again, told %q", notes)
+	}
+}
+
+// gatewaySend is comms.send as an agent's tool.
+type gatewaySend struct{ rt *KarmaxRuntime }
+
+func (gatewaySend) Manifest() tools.ToolManifest {
+	return tools.ToolManifest{Name: "comms.send", Parameters: []byte(`{"type":"object","properties":{"channel_id":{"type":"string"},"target":{"type":"string"},"content":{"type":"string"}}}`)}
+}
+
+func (g gatewaySend) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
+	str := func(k string) string { s, _ := in[k].(string); return s }
+	if err := g.rt.comms.SendContext(ctx, str("channel_id"), str("target"), str("content")); err != nil {
+		return tools.ErrorResult(err), nil
+	}
+	return tools.SuccessResult("ok"), nil
+}
+
+// A Claude session sends through the API, in a call that has nothing of the
+// question's context but what its token leads to.
+func TestASendThroughTheAPIIsTheQuestions(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	dir := t.TempDir()
+	rt, _ := sentRuntime(t, dir)
+	var turn context.Context
+	url := ""
+	startAsker(t, t.Context(), rt, &circleSession{end: func(ctx context.Context) (agent.HarnessTurn, error) {
+		turn = ctx
+		req, _ := http.NewRequest("POST", url+"/api/tools/comms.send?agent=b",
+			strings.NewReader(`{"channel_id":"wa","target":"15550100001","content":"hello"}`))
+		req.Header.Set("Authorization", "Bearer "+sessiontoken.ForSession(madeUpWorker, "run-1"))
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return agent.HarnessTurn{}, err
+		}
+		defer res.Body.Close()
+		if body, _ := io.ReadAll(res.Body); res.StatusCode != http.StatusOK {
+			t.Errorf("%d %s", res.StatusCode, body)
+		}
+		return agent.HarnessTurn{Text: "ok", Available: true}, nil
+	}})
+	b, err := rt.agents.Register(agent.AgentDef{ID: "b", Provider: "none", Model: "none"}, rt.memory.For("b", ""), []tools.Tool{gatewaySend{rt}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Stop() })
+	srv := api.New("127.0.0.1", 0, madeUpFull, madeUpSession, rt.agents, rt.store, nil, rt.memory, rt.cfg, zap.NewNop())
+	srv.SetWorkerToken(madeUpWorker)
+	srv.SetSessionTurn(func(sessiontoken.Bearer) context.Context { return turn })
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	url = ts.URL
+	rt.runLoopDurable(context.Background(), loopkit.Loop{Name: "tell-all", Run: func(ctx context.Context, k loopkit.Kit) error {
+		if _, err := k.Ask(ctx, "tell them"); err != nil {
+			return err
+		}
+		return errors.New("broken")
+	}}, onSchedule, 1)
+	if got := sentTo(t, dir); len(got) != 1 {
+		t.Fatalf("sent to %v", got)
+	}
+	if notes := sentNotices(t, rt); retryDue(t, rt) || len(notes) != 1 || !strings.Contains(notes[0], "1 had gone out") {
+		t.Errorf("run again: %v, told %q", retryDue(t, rt), notes)
+	}
+}
+
+// A workflow's own tool that the agent used is noted by the workflow alone.
+func TestALentToolsSendIsCountedOnce(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	rt, _ := sentRuntime(t, t.TempDir())
+	rt.tools.Register(gatewaySend{rt})
+	w := &wasmKit{rt: rt, loop: "tell-all"}
+	startAsker(t, t.Context(), rt, &circleSession{end: func(ctx context.Context) (agent.HarnessTurn, error) {
+		_, err := w.Tool(ctx, "comms.send", map[string]any{"channel_id": "wa", "target": "15550100001", "content": "hello"})
+		return agent.HarnessTurn{Text: "ok", Available: true}, err
+	}})
+	rt.runLoopDurable(context.Background(), loopkit.Loop{Name: "tell-all", Run: func(ctx context.Context, k loopkit.Kit) error {
+		return w.runGuest(ctx, k, func(ctx context.Context, _ time.Duration, _ string, _ map[string]any) error {
+			if _, err := w.Ask(ctx, "tell them"); err != nil {
+				return err
+			}
+			return errors.New("broken")
+		})
+	}}, onSchedule, 1)
+	if notes := sentNotices(t, rt); len(notes) != 1 || !strings.Contains(notes[0], "1 had gone out") {
+		t.Errorf("told %q", notes)
+	}
+}
+
+// Everyone holding a role is written to, so a proposal to a role is a send.
+func TestAProposalToARoleCountsAsSent(t *testing.T) {
+	rt, ch := sentRuntime(t, t.TempDir())
+	for _, who := range sentPeople[:2] {
+		if err := rt.store.SaveOrgMember(store.OrgMember{Org: "acme", Member: who, Role: "lead"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ch.fail = func(to string) error {
+		if to == sentPeople[1] {
+			return comms.NotSent(errors.New("no such chat"))
+		}
+		return nil
+	}
+	rt.runLoopDurable(context.Background(), loopkit.Loop{Name: "tell-all", Run: func(ctx context.Context, k loopkit.Kit) error {
+		if _, err := k.ProposeTo("lead", "Leave on Friday", "one day", "approve"); err != nil {
+			return err
+		}
+		return errors.New("broken")
+	}}, onSchedule, 1)
+	notes := sentNotices(t, rt)
+	if retryDue(t, rt) || len(notes) != 1 || !strings.Contains(notes[0], "1 had gone out before it stopped: a request for approval to "+sentPeople[0]+" (“Leave on Friday”)") {
+		t.Errorf("run again: %v, told %q", retryDue(t, rt), notes)
+	}
 }
 
 func sentChild(t *testing.T, dir string, env ...string) {

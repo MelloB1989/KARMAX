@@ -1,16 +1,19 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/withheld"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -33,8 +36,11 @@ const (
 	sendUnsure sendState = "unsure" // it failed, and the message may have gone
 )
 
-// runEntry is one send of a run, or one call of the harness.
+// runEntry is one send of a run, one call of the harness, or one question to
+// the agent whose own sends are still to be looked up (withAsked).
 type runEntry struct {
+	Asked   string    `json:"asked,omitempty"` // the question's turn in the ledger of sends
+	Open    bool      `json:"open,omitempty"`  // the agent may still be working on the question
 	Harness bool      `json:"harness,omitempty"`
 	Kind    string    `json:"kind,omitempty"` // "a message to", "a call to"
 	To      []string  `json:"to,omitempty"`
@@ -99,6 +105,60 @@ func (s *runSends) calling() func(error) {
 	})
 }
 
+// asking puts a question to the agent under a turn of its own, so that the
+// ledger of sends (comms.SendRecord) says what the agent sent for it. The
+// returned func takes how it ended, and whether a task goes on with it.
+func (s *runSends) asking(ctx context.Context) (context.Context, func(err error, goesOn bool)) {
+	if s == nil {
+		return ctx, func(error, bool) {}
+	}
+	turn := agent.WorkflowTurn + uuid.New().String()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at := len(s.notes.Entries)
+	s.notes.Entries = append(s.notes.Entries, runEntry{Asked: turn, Open: true, Steps: slices.Clone(s.steps)})
+	s.save()
+	return comms.WithTurn(ctx, turn), func(err error, goesOn bool) {
+		if err != nil {
+			return // its session may still be at work: looked up when it matters
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		// Copied now, for the ledger forgets a send after a while.
+		s.notes.Entries[at].Open = goesOn
+		sent := s.rt.withAsked(s.notes.Entries[at : at+1])
+		s.notes.Entries[at] = runEntry{}
+		s.notes.Entries = append(s.notes.Entries, sent...)
+		s.save()
+	}
+}
+
+// withAsked puts what the agent sent for each question in the question's place.
+func (rt *KarmaxRuntime) withAsked(entries []runEntry) []runEntry {
+	var out []runEntry
+	for _, e := range entries {
+		if e.Asked == "" {
+			out = append(out, e)
+			continue
+		}
+		if rt.comms == nil {
+			continue
+		}
+		for _, r := range rt.comms.SendsOfTurn(e.Asked) {
+			one := runEntry{Kind: "a message to", To: []string{r.Target}, Text: beginning(withheld.Mask(r.Text)),
+				Open: e.Open, Steps: e.Steps, State: sendUnsure}
+			switch {
+			case r.State == comms.SendSent:
+				one.State = sendWent
+			case r.State == comms.SendPending && !r.Wire:
+				continue // it never reached the provider
+			}
+			out = append(out, one)
+		}
+	}
+	return out
+}
+
 func (s *runSends) note(e runEntry, never func(error) bool) func(error) {
 	if s == nil {
 		return func(error) {}
@@ -147,7 +207,7 @@ func (s *runSends) entries() []runEntry {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.notes.Entries)
+	return s.rt.withAsked(s.notes.Entries)
 }
 
 // began reports whether an earlier attempt at this work had already begun the
@@ -231,7 +291,7 @@ func (rt *KarmaxRuntime) closeSentRun(r store.LoopRun, n runNotes, how, status, 
 	if n.Execution != "" {
 		for _, before := range rt.sentRuns(r.Loop, n.Execution) {
 			if before.id != r.ID {
-				all = append(all, before.notes.Entries...)
+				all = append(all, rt.withAsked(before.notes.Entries)...)
 			}
 		}
 	}
@@ -281,6 +341,9 @@ func (rt *KarmaxRuntime) sentWords(entries []runEntry) string {
 	}
 	b.WriteString(" It is not run again from the start, because that would repeat these. " +
 		"What is left is yours to finish. If it has a schedule, its next turn comes as usual.")
+	if slices.ContainsFunc(entries, func(e runEntry) bool { return e.Open }) {
+		b.WriteString(" The agent sent some of these for a request that it may still go on with as a task: look there first.")
+	}
 	return b.String()
 }
 

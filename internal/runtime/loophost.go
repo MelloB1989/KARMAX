@@ -608,9 +608,11 @@ func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.
 	if _, other := circleOf(ctx); other {
 		ctx, answered = k.asking(ctx)
 	}
-	out, calls, err := ag.ChatDetailed(ctx, k.howtoNote(ctx, task)+prompt, lent)
+	asked, ended := k.sends.asking(ctx)
+	out, calls, err := ag.ChatDetailed(asked, k.howtoNote(ctx, task)+prompt, lent)
 	answered(ag.MayHaveActed(calls, err))
 	k.noteOwner(req)
+	ended(err, req != nil && req.TaskID() != "")
 	if err != nil && req != nil && errors.Is(err, agent.ErrUnfinished) {
 		// The agent worked on it and could not finish, and no task could take
 		// it over. A lighter, shorter model will not do what it could not, so

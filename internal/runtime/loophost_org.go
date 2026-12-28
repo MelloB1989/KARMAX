@@ -221,7 +221,7 @@ func (k *loopKit) ProposeTo(role, title, summary, action string) (string, error)
 	}); err != nil {
 		return "", err
 	}
-	k.rt.askRole(context.Background(), role, members, id, title, summary)
+	k.rt.askRole(context.Background(), role, members, id, title, summary, k.sends)
 	return id, k.Audit("propose", "role:"+role, "pending", title)
 }
 

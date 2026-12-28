@@ -12,8 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/broker"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/loopinstall"
 	"github.com/MelloB1989/karmax/internal/safety"
@@ -412,7 +414,12 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 		// Durable too: a crash after this must not replay the message into a
 		// second, differently worded send (looptrigger.go).
 		w.rt.markTriggerActed(w.loop, trig)
-		came = w.sends.Load().sending(toolSend(name, input))
+		if sends := w.sends.Load(); sends != nil {
+			came = sends.sending(toolSend(name, input))
+			if strings.HasPrefix(comms.TurnOf(ctx), agent.WorkflowTurn) {
+				ctx = comms.WithTurn(ctx, "") // noted here, so not again as the agent's
+			}
+		}
 	}
 	if input == nil {
 		input = map[string]any{}
