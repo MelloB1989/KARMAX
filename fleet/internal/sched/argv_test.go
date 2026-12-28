@@ -170,11 +170,11 @@ func exitCode(err error) int {
 func TestRsync(t *testing.T) {
 	h := host("build-1", 8, 8000, 1000)
 	h.Exec = []string{"docker", "--context", "build 1"}
-	to, err := cfg.RsyncTo(h, "j1", "/work/wt/repo/", "/var/lib/fleetd/jobs/j1.filter")
+	to, err := cfg.RsyncTo(h, "j1", "/work/wt/repo/")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "rsync -rlpt --compress --delete --exclude=.git --exclude=node_modules/ --exclude=.venv/ --filter=merge /var/lib/fleetd/jobs/j1.filter" +
+	want := "rsync -rlpt --compress --delete" +
 		" --rsh=docker --context 'build 1' run --rm -i --network none --user 1000:1000 --mount type=bind,src=/var/lib/fleet/jobs,dst=/var/lib/fleet/jobs --entrypoint= fleet-agent:1 sh -c 'mkdir -p \"$0\" && exec \"$@\"' /var/lib/fleet/jobs/j1/src" +
 		" /work/wt/repo/ env:/var/lib/fleet/jobs/j1/src/"
 	if s := strings.Join(to, " "); s != want {
@@ -194,13 +194,13 @@ func TestRsync(t *testing.T) {
 	if slices.ContainsFunc(to, func(a string) bool { return strings.Contains(a, ".gitignore") }) {
 		t.Error("rsync reads a rule from the tree")
 	}
-	if _, err := cfg.RsyncTo(h, "j1", "", ""); err == nil {
+	if _, err := cfg.RsyncTo(h, "j1", ""); err == nil {
 		t.Error("no worktree accepted")
 	}
 	if _, err := cfg.RsyncFrom(h, "j1", ""); err == nil {
 		t.Error("no dest accepted")
 	}
-	if _, err := (Config{}).RsyncTo(h, "j1", "/w", ""); err == nil {
+	if _, err := (Config{}).RsyncTo(h, "j1", "/w"); err == nil {
 		t.Error("no helper image accepted")
 	}
 	if _, err := cfg.RsyncFrom(h, "", "/w"); err == nil {
@@ -208,9 +208,9 @@ func TestRsync(t *testing.T) {
 	}
 }
 
-// TestRsyncFilters runs RsyncTo's filters, and RsyncFrom's missing-source
-// handling, with a local rsync: the rules are the filter file's, never the tree's.
-func TestRsyncFilters(t *testing.T) {
+// TestRsyncHere runs RsyncTo, and RsyncFrom's missing-source handling, with a
+// local rsync: all of the tree goes, and no file in it is a rule.
+func TestRsyncHere(t *testing.T) {
 	rsync, err := exec.LookPath("rsync")
 	if err != nil {
 		t.Skip("no rsync")
@@ -240,10 +240,9 @@ func TestRsyncFilters(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "rules")
 	os.WriteFile(outside, []byte("*.go\n"), 0o644)
 	os.Symlink(outside, filepath.Join(src, "sub", ".gitignore"))
-	filter := filepath.Join(t.TempDir(), "j1.filter")
-	os.WriteFile(filter, []byte("- .git\n- .env*\n"), 0o600)
+	os.WriteFile(filepath.Join(src, ".rsync-filter"), []byte("- *.go\n"), 0o644)
 	os.WriteFile(filepath.Join(src, "sub", ".env.local"), []byte("x"), 0o644)
-	argv, err := cfg.RsyncTo(host("build-1", 1, 1, 1), "j1", src, filter)
+	argv, err := cfg.RsyncTo(host("build-1", 1, 1, 1), "j1", src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,8 +264,8 @@ func TestRsyncFilters(t *testing.T) {
 		return nil
 	})
 	slices.Sort(got)
-	// The pack already left out what git ignores; rsync reads no .gitignore, linked or not.
-	if s := strings.Join(got, " "); s != ".gitignore a.log build/out keep.log main.go sub/.gitignore sub/lib/x.go" {
+	if s := strings.Join(got, " "); s != ".git/HEAD .gitignore .rsync-filter a.log build/out keep.log main.go node_modules/a/i.js "+
+		"sub/.env.local sub/.git sub/.gitignore sub/lib/.git/HEAD sub/lib/x.go web/node_modules/b.js" {
 		t.Errorf("shipped %s", s)
 	}
 
@@ -290,7 +289,7 @@ func TestRsyncFilters(t *testing.T) {
 		t.Errorf("a missing artifacts dir failed: %v %s", err, out)
 	}
 	// RsyncTo's remote shell makes the job's src dir, as --mkpath did.
-	to, err := c.RsyncTo(host("build-1", 1, 1, 1), "j2", src, filter)
+	to, err := c.RsyncTo(host("build-1", 1, 1, 1), "j2", src)
 	if err != nil {
 		t.Fatal(err)
 	}

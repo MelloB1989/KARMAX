@@ -29,11 +29,10 @@ rc=$?
 echo "$rc" > ` + JobExit + `.tmp && mv -f ` + JobExit + `.tmp ` + JobExit + `
 exit "$rc"`
 
-// depDirs come from the dependency cache, never from the worktree; being
-// excluded also keeps rsync --delete off them.
+// depDirs come from the dependency cache, never from the worktree.
 var depDirs = []string{"node_modules/", ".venv/"}
 
-// InDepDir reports whether a file of a worktree is in a dependency directory, which RsyncTo leaves out.
+// InDepDir reports whether a file of a worktree is in a dependency directory, which is never shipped.
 func InDepDir(name string) bool {
 	return slices.ContainsFunc(depDirs, func(d string) bool { return strings.Contains("/"+name, "/"+d) })
 }
@@ -167,10 +166,9 @@ func (c Config) ExitArgs(h Host, jobID string) ([]string, error) {
 }
 
 // RsyncTo is the argv that ships a worktree, uncommitted files included, to
-// the job's src dir on the host. filter, when set, is a file of rsync rules
-// the caller wrote; no rule is ever read from the tree, so a link in it is
-// never followed for one.
-func (c Config) RsyncTo(h Host, jobID, worktree, filter string) ([]string, error) {
+// the job's src dir on the host: all of it and nothing else, for what may
+// ship was decided when the caller filled it. rsync gets no rule of any kind.
+func (c Config) RsyncTo(h Host, jobID, worktree string) ([]string, error) {
 	if err := c.checkHelper(h, jobID); err != nil {
 		return nil, err
 	}
@@ -179,16 +177,18 @@ func (c Config) RsyncTo(h Host, jobID, worktree, filter string) ([]string, error
 	}
 	// No --mkpath: macOS's rsync lacks it, so the remote shell makes the dir.
 	src := path.Join(c.JobDir(jobID), "src")
-	a := []string{"rsync", "-rlpt", "--compress", "--delete", "--exclude=.git"}
-	for _, d := range depDirs {
-		a = append(a, "--exclude="+d)
+	return []string{"rsync", "-rlpt", "--compress", "--delete",
+		"--rsh=" + c.rsh(h, []string{"sh", "-c", `mkdir -p "$0" && exec "$@"`, src}, bind(c.jobRoot(), c.jobRoot(), false)),
+		strings.TrimSuffix(worktree, "/") + "/", "env:" + src + "/"}, nil
+}
+
+// CountArgs is the argv that prints how many files and links, dirs aside, the job's src dir on the host holds.
+func (c Config) CountArgs(h Host, jobID string) ([]string, error) {
+	if err := c.checkHelper(h, jobID); err != nil {
+		return nil, err
 	}
-	if filter != "" {
-		a = append(a, "--filter=merge "+filter)
-	}
-	a = append(a, "--rsh="+c.rsh(h, []string{"sh", "-c", `mkdir -p "$0" && exec "$@"`, src}, bind(c.jobRoot(), c.jobRoot(), false)),
-		strings.TrimSuffix(worktree, "/")+"/", "env:"+src+"/")
-	return a, nil
+	dir := c.JobDir(jobID)
+	return append(c.helper(h, false, bind(dir, dir, true)), "sh", "-c", `find "$0" ! -type d -print0 | tr -dc '\000' | wc -c`, path.Join(dir, "src")), nil
 }
 
 // RsyncFrom is the argv that pulls the job's artifacts/ back into dest; a
