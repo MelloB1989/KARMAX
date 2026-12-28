@@ -13,6 +13,7 @@ import (
 
 // ChatMemory is agentchat.Memory: KARMAX's, by the right memory.recall.
 type ChatMemory struct {
+	Admins func(login string) bool // a login has an admin's device
 	Groups *Groups
 	// Admin says the device a chat was started from is still an admin's, and its owner's.
 	Admin func(agentchat.Chat) bool
@@ -38,7 +39,7 @@ func (m ChatMemory) reach(c agentchat.Chat, by who.Person) memoryReach {
 		w = tailnet.Who{Login: c.Owner, StableID: c.Device, Shared: c.Shared}
 		admin = c.Admin && m.Admin != nil && m.Admin(c)
 	}
-	is := m.Groups.ChatReach(m.Groups.Of(w), by.Login, admin, c)
+	is := m.Groups.ChatReach(m.Groups.Of(w), by.Login, admin, m.Admins, c)
 	if owns {
 		return is
 	}

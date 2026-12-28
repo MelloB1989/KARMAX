@@ -68,7 +68,7 @@ func TestHowFarMemoryReaches(t *testing.T) {
 		{"ada@example.com", "help", "organisation"}, {"ada@example.com", "open", ""},
 		{"bob@example.com", "open", ""}, {"eve@example.org", "help", ""},
 	} {
-		if got := told(m.g.ChatReach(m.g.Of(who(x.login)), x.login, false, agentchat.Chat{Profile: x.profile})); got != x.want {
+		if got := told(m.g.ChatReach(m.g.Of(who(x.login)), x.login, false, nil, agentchat.Chat{Profile: x.profile})); got != x.want {
 			t.Errorf("%s in a chat of %s: %q, want %q", x.login, x.profile, got, x.want)
 		}
 	}

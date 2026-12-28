@@ -604,7 +604,7 @@ wrote that message, by the right `memory.recall` ([FLEET-ACCESS.md](FLEET-ACCESS
   user: whoever has a session there, or may start one by `user:` or `as_operator`. Somebody who once had one there counts too, but only for what
   is the writer's alone; `desk.json` remembers them. Where an OS user is shared like that, `memory keep` is refused. While it cannot be told who
   shares it, the session gets no memory.
-- **An admin of the fleet reads every session**, with what its writer was told of their own in it. They do not count as others. The notes say so
+- **An admin of the fleet reads every session**, with what its writer was told of their own in it. They count as others only where a group names them too, and then have `all`. The notes say so
   where a person's own can be among them.
 - **Readers added later** can read what the session was told before, its answers too. From then on nothing of the writer's own is added. To keep
   the earlier ones from them, end the session before you give the right.

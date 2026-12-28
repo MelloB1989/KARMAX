@@ -156,8 +156,8 @@ func (g *Groups) DeskReach(theirs []Grant, login string, admin bool, admins func
 
 // ChatReach is the reach of somebody in these groups in a chat with an agent,
 // before its owner is counted among its readers (ChatMemory.reach).
-func (g *Groups) ChatReach(theirs []Grant, login string, admin bool, x agentchat.Chat) memoryReach {
-	return g.reach(theirs, login, admin, nil, aboutProfile(x.Profile), func(gr Grant) bool {
+func (g *Groups) ChatReach(theirs []Grant, login string, admin bool, admins func(string) bool, x agentchat.Chat) memoryReach {
+	return g.reach(theirs, login, admin, admins, aboutProfile(x.Profile), func(gr Grant) bool {
 		return slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
 			return r.API == allow.AgentsChat && allow.Has(r.Profiles, x.Profile) && r.All()
 		})

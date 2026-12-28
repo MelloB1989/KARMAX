@@ -49,3 +49,15 @@ func TestAChatsMemoryGoesByTheWritersRight(t *testing.T) {
 		}
 	}
 }
+
+// An admin who may read along has all of memory: only what is the writer's alone is left out.
+func TestAnAdminWhoReadsAChat(t *testing.T) {
+	r := newMemoryRig(t)
+	for admin, none := range map[bool]bool{false: true, true: false} {
+		m := ChatMemory{Groups: r.m.g, Admins: func(l string) bool { return admin && l == "bob@example.com" }}
+		is := m.reach(agentchat.Chat{Profile: "open", Owner: "op@example.net"}, who.Person{Login: "op@example.net"})
+		if is.None != none || !is.Along || is.Reach != reachAll {
+			t.Errorf("bob an admin %v: %+v", admin, is)
+		}
+	}
+}

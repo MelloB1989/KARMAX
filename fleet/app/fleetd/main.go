@@ -379,6 +379,12 @@ func run(cfgPath string, once bool) error {
 					}()
 				}
 			}}
+		isAdmin := func(login string) bool {
+			l, err := f.AccessList()
+			return err == nil && slices.ContainsFunc(l.Devices, func(d fleetapi.Device) bool {
+				return d.Role == fleetapi.RoleAdmin && strings.EqualFold(d.Login, login)
+			})
+		}
 		ownAdmin := func(c agentchat.Chat) func(device string) bool {
 			return func(device string) bool {
 				l, err := f.AccessList()
@@ -390,7 +396,7 @@ func run(cfgPath string, once bool) error {
 		chats := &agentchat.Manager{Persona: cfg.Persona.Read, Dir: filepath.Dir(cfgPath), Config: groups.Config, MaySet: groups.ChatMaySet, Turns: groups.ChatTurns, Wake: groups.ChatWake,
 			May: func(c agentchat.Chat) bool { return groups.MayChat(c, ownAdmin(c)) }}
 		if cfg.Karmax.APIURL != "" {
-			chats.Memory = server.ChatMemory{Groups: groups, Ask: karmax.RecallFor, KeepOwn: karmax.KeepFor, Suggest: f.Suggest, Admin: func(c agentchat.Chat) bool { return ownAdmin(c)(c.Device) }}
+			chats.Memory = server.ChatMemory{Admins: isAdmin, Groups: groups, Ask: karmax.RecallFor, KeepOwn: karmax.KeepFor, Suggest: f.Suggest, Admin: func(c agentchat.Chat) bool { return ownAdmin(c)(c.Device) }}
 		}
 		rights = &server.RepoRights{Groups: groups, Log: log.Printf, Ask: func(ctx context.Context, name string, who ext.Person, repos []string) (map[string]bool, error) {
 			return hosts.Load().MayRead(ctx, name, who, repos)
@@ -420,12 +426,7 @@ func run(cfgPath string, once bool) error {
 					l, err := dk.List(ctx, 0)
 					return l.Sessions, err
 				},
-				Admin: func(login string) bool {
-					l, err := f.AccessList()
-					return err == nil && slices.ContainsFunc(l.Devices, func(d fleetapi.Device) bool {
-						return d.Role == fleetapi.RoleAdmin && strings.EqualFold(d.Login, login)
-					})
-				},
+				Admin:    isAdmin,
 				Operator: func(s fleetapi.DeskSession) bool { return ownAdmin(agentchat.Chat{Owner: s.Owner})(s.OwnerDevice) },
 				Session: func(ctx context.Context, name string) (fleetapi.DeskSession, bool) {
 					l, err := dk.List(ctx, 0)
