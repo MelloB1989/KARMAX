@@ -495,7 +495,7 @@ claim:
 	for try := 0; ; try++ {
 		won, _, err := m.store.KVClaim(sendsGroup, key, string(raw), unsettledKept)
 		if err != nil {
-			return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
+			return refuse(NotSent(fmt.Errorf("the send could not be written down, so it was not made: %w", err)))
 		}
 		if won {
 			break
@@ -512,7 +512,7 @@ claim:
 			// past the door's answer check): nothing went, whether the run left
 			// it pending or its Done wrote it unknown, so it is ours to send.
 			if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(raw), unsettledKept); err != nil {
-				return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
+				return refuse(NotSent(fmt.Errorf("the send could not be written down, so it was not made: %w", err)))
 			} else if ok {
 				break
 			}
@@ -538,7 +538,7 @@ claim:
 				p.record.Before = prev.State
 				raw, _ = json.Marshal(p.record)
 				if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(raw), unsettledKept); err != nil {
-					return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
+					return refuse(NotSent(fmt.Errorf("the send could not be written down, so it was not made: %w", err)))
 				} else if ok {
 					break claim
 				}
@@ -588,7 +588,7 @@ claim:
 		// The provider does not have it, or the operator wants it all the
 		// same: this send takes the earlier one's place.
 		if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(raw), unsettledKept); err != nil {
-			return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
+			return refuse(NotSent(fmt.Errorf("the send could not be written down, so it was not made: %w", err)))
 		} else if ok {
 			break
 		}

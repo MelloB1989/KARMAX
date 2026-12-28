@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/comms"
@@ -46,7 +48,8 @@ type runEntry struct {
 	To      []string  `json:"to,omitempty"`
 	Text    string    `json:"text,omitempty"` // how it begins
 	State   sendState `json:"state,omitempty"`
-	// Steps are the recipe steps it happened in, outermost first.
+	Task    bool      `json:"task,omitempty"` // a task has taken a question's work over
+	// Steps are the recipe steps that were open when it happened.
 	Steps []string `json:"steps,omitempty"`
 }
 
@@ -54,6 +57,7 @@ type runEntry struct {
 type runNotes struct {
 	Execution string     `json:"execution,omitempty"`
 	Entries   []runEntry `json:"entries"`
+	Done      bool       `json:"done,omitempty"` // the run came to its end
 }
 
 // runSends notes one run's sends and harness calls. A nil one notes nothing: a
@@ -119,7 +123,7 @@ func (s *runSends) asking(ctx context.Context) (context.Context, func(err error,
 	s.notes.Entries = append(s.notes.Entries, runEntry{Asked: turn, Open: true, Steps: slices.Clone(s.steps)})
 	s.save()
 	return comms.WithTurn(ctx, turn), func(err error, goesOn bool) {
-		if err != nil {
+		if err != nil && !goesOn {
 			return // its session may still be at work: looked up when it matters
 		}
 		s.mu.Lock()
@@ -127,6 +131,9 @@ func (s *runSends) asking(ctx context.Context) (context.Context, func(err error,
 		// Copied now, for the ledger forgets a send after a while.
 		s.notes.Entries[at].Open = goesOn
 		sent := s.rt.withAsked(s.notes.Entries[at : at+1])
+		if goesOn {
+			sent = append(sent, runEntry{Task: true, Steps: s.notes.Entries[at].Steps})
+		}
 		s.notes.Entries[at] = runEntry{}
 		s.notes.Entries = append(s.notes.Entries, sent...)
 		s.save()
@@ -147,6 +154,9 @@ func (rt *KarmaxRuntime) withAsked(entries []runEntry) []runEntry {
 		for _, r := range rt.comms.SendsOfTurn(e.Asked) {
 			one := runEntry{Kind: "a message to", To: []string{r.Target}, Text: beginning(withheld.Mask(r.Text)),
 				Open: e.Open, Steps: e.Steps, State: sendUnsure}
+			if strings.HasPrefix(r.Service, "voice:") {
+				one.Kind = "a call to"
+			}
 			switch {
 			case r.State == comms.SendSent:
 				one.State = sendWent
@@ -198,6 +208,17 @@ func (s *runSends) save() {
 	if err != nil {
 		s.rt.log.Error("could not note what a loop run sends; a crash now would repeat it",
 			zap.String("loop", s.loop), zap.Error(err))
+	}
+}
+
+// finished notes that the run came to its end, so that a run whose end could
+// not be recorded is not told as one that was cut off.
+func (s *runSends) finished() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.ContainsFunc(s.notes.Entries, runEntry.counts) {
+		s.notes.Done = true
+		s.save()
 	}
 }
 
@@ -267,19 +288,45 @@ func readNotes(raw string) (n runNotes, ok bool) {
 	return n, raw != "" && json.Unmarshal([]byte(raw), &n) == nil
 }
 
+// counts reports whether e is a send, or work a task has taken over.
+func (e runEntry) counts() bool { return e.Kind != "" || e.Asked != "" || e.Task }
+
 // wouldRepeat reports whether running the work again would make one of these
-// sends again: any that is not inside a step that finished.
+// sends again, or ask again for what a task is doing: any that is not inside
+// a step that finished. Steps side by side are all noted for a send made in
+// one of them, so all of them must have finished.
 func (rt *KarmaxRuntime) wouldRepeat(execution string, entries []runEntry) bool {
 	return slices.ContainsFunc(entries, func(e runEntry) bool {
-		if e.Kind == "" {
+		if e.Kind == "" && !e.Task {
 			return false
 		}
 		for _, step := range e.Steps {
-			if _, done, err := rt.store.LoopStep(execution, step); err == nil && done {
-				return false
+			if _, done, err := rt.store.LoopStep(execution, step); err != nil || !done {
+				return true
 			}
 		}
-		return true
+		return len(e.Steps) == 0
+	})
+}
+
+// failedAgain is how long a loop that fails at every turn, each time after it
+// sent something, is told of once.
+const failedAgain = 4 * time.Hour
+
+// phoneNumber is a telephone number as people or a chat address write it.
+var phoneNumber = regexp.MustCompile(`\+?\d(?:[ ().-]{0,2}\d){6,}`)
+
+// withoutNumbers leaves the last four digits of each telephone number, for a
+// log that others read.
+func withoutNumbers(s string) string {
+	return phoneNumber.ReplaceAllStringFunc(s, func(n string) string {
+		digits := strings.Map(func(r rune) rune {
+			if r < '0' || r > '9' {
+				return -1
+			}
+			return r
+		}, n)
+		return "…" + digits[len(digits)-4:]
 	})
 }
 
@@ -298,15 +345,45 @@ func (rt *KarmaxRuntime) closeSentRun(r store.LoopRun, n runNotes, how, status, 
 	all = append(all, n.Entries...)
 	var to []string // all of them, where the notice names the first
 	for _, e := range all {
-		to = append(to, e.To...)
+		for _, one := range e.To {
+			to = append(to, withoutNumbers(one))
+		}
 	}
 	rt.log.Error("a loop run ended after it had sent something; NOT run again",
-		zap.String("loop", r.Loop), zap.String("run", r.ID), zap.Strings("to", to), zap.String("error", msg))
-	rt.notifyOnce("loop-sent:"+r.ID, rt.loopDefaultAgent, "abandoned",
-		fmt.Sprintf("Loop %q %s mid-way", r.Loop, how), rt.sentWords(all)+" Error: "+truncErr(msg, 220))
+		zap.String("loop", r.Loop), zap.String("run", r.ID), zap.Strings("to", to), zap.String("error", withoutNumbers(msg)))
+	title, body := fmt.Sprintf("Loop %q %s mid-way", r.Loop, how), rt.sentWords(all)+" Error: "+truncErr(msg, 220)
+	told := false
+	if how == "failed" {
+		told, _ = rt.store.NotifiedRecently(rt.loopDefaultAgent, "abandoned", title, failedAgain)
+	}
+	if !told {
+		rt.notifyOnce("loop-sent:"+r.ID, rt.loopDefaultAgent, "abandoned", title, body)
+	}
 	queueStep("told")
 	if err := rt.store.FinishLoopRun(r.ID, r.Loop, status, msg, r.Attempt, nil); err != nil {
 		rt.log.Warn("could not close a run that had sent something", zap.String("loop", r.Loop), zap.Error(err))
+	}
+	rt.finishExecution(r.Loop, n.Execution)
+}
+
+// closeFinishedRun closes a run that came to its end and whose end could not
+// be recorded then.
+func (rt *KarmaxRuntime) closeFinishedRun(r store.LoopRun, n runNotes) {
+	rt.log.Warn("a loop run had finished, and its end could not be written down then; written now",
+		zap.String("loop", r.Loop), zap.String("run", r.ID))
+	if went, unsure := sureOrNot(n.Entries); len(went)+len(unsure) > 0 {
+		names := sentNames
+		body := "Everything had gone out; only the end could not be written down. Nothing is left to do, and it is not run again."
+		if len(went) > 0 {
+			body += " Sent: " + rt.sentGroups(went, &names) + "."
+		}
+		if len(unsure) > 0 {
+			body += " Not certain, so check whether it arrived: " + rt.sentGroups(unsure, &names) + "."
+		}
+		rt.notifyOnce("loop-sent:"+r.ID, rt.loopDefaultAgent, "abandoned", fmt.Sprintf("Loop %q had finished", r.Loop), body)
+	}
+	if err := rt.store.FinishLoopRun(r.ID, r.Loop, "ok", "", r.Attempt, nil); err != nil {
+		rt.log.Warn("could not record loop success", zap.String("loop", r.Loop), zap.Error(err))
 	}
 	rt.finishExecution(r.Loop, n.Execution)
 }
@@ -319,15 +396,12 @@ const (
 
 // sentWords says what went out and to whom, so that a person can do the rest.
 func (rt *KarmaxRuntime) sentWords(entries []runEntry) string {
-	var went, unsure []runEntry
-	for _, e := range entries {
-		switch {
-		case e.Kind == "":
-		case e.State == sendWent:
-			went = append(went, e)
-		default:
-			unsure = append(unsure, e)
-		}
+	const task = "A task has taken over what the agent was asked here and goes on with it"
+	went, unsure := sureOrNot(entries)
+	taken := slices.ContainsFunc(entries, func(e runEntry) bool { return e.Task })
+	if len(went)+len(unsure) == 0 && taken {
+		return task + ": look there first. Nothing had gone out before this run stopped. It is not run again from the start, " +
+			"because that would ask for the same work twice. If it has a schedule, its next turn comes as usual."
 	}
 	names := sentNames
 	var b strings.Builder
@@ -341,10 +415,26 @@ func (rt *KarmaxRuntime) sentWords(entries []runEntry) string {
 	}
 	b.WriteString(" It is not run again from the start, because that would repeat these. " +
 		"What is left is yours to finish. If it has a schedule, its next turn comes as usual.")
-	if slices.ContainsFunc(entries, func(e runEntry) bool { return e.Open }) {
+	if taken {
+		b.WriteString(" " + task + ": look there first.")
+	} else if slices.ContainsFunc(entries, func(e runEntry) bool { return e.Open }) {
 		b.WriteString(" The agent sent some of these for a request that it may still go on with as a task: look there first.")
 	}
 	return b.String()
+}
+
+// sureOrNot parts the sends that went from those nobody can be sure of.
+func sureOrNot(entries []runEntry) (went, unsure []runEntry) {
+	for _, e := range entries {
+		switch {
+		case e.Kind == "":
+		case e.State == sendWent:
+			went = append(went, e)
+		default:
+			unsure = append(unsure, e)
+		}
+	}
+	return went, unsure
 }
 
 // reached counts the people or places sends went to.

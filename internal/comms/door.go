@@ -78,7 +78,26 @@ func OutcomeOf(err error) Outcome {
 var ErrNoEvent = errors.New("comms: a send in a turn that answers an event carries no event")
 
 // Door lets one send out: send is the provider call, made with ctx.
+//
+// A call is written down in the once-only ledger here, for no path of its own
+// does it: nobody is rung twice for the same words, and what a turn did
+// (SendsOfTurn) names its calls too.
 func Door(ctx context.Context, e Exit, send func(context.Context) error) error {
+	if e.Way != WayCall {
+		return throughDoor(ctx, e, send)
+	}
+	// A key of its own keeps it apart from a message with the same words.
+	p, err := Begin(ctx, Outgoing{Service: e.Service, Account: e.Account, Target: e.Target, Thread: e.Thread,
+		Text: e.Text, Producer: e.Producer, Key: "call:" + SendKeyOf(ctx)})
+	if err != nil {
+		return err
+	}
+	err = throughDoor(p.Wire(ctx), e, send)
+	p.Done(err)
+	return err
+}
+
+func throughDoor(ctx context.Context, e Exit, send func(context.Context) error) error {
 	ctx, slot, err := doorIn(ctx, e)
 	if err != nil {
 		return err

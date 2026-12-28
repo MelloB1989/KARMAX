@@ -27,6 +27,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // sentChannel is a chat service that writes down what reaches it, in a file
@@ -633,5 +634,103 @@ func TestARetriedHarnessCallIsToldOfTheEarlierAttempt(t *testing.T) {
 	want := "TIDY false, TIDY true, REPORT false, TIDY false, REPORT false"
 	if s := strings.Join(got, ", "); s != want {
 		t.Errorf("Claude was told: %s\nwant: %s\n%s", s, want, raw)
+	}
+}
+
+// A run that reached everyone, and whose end the store would not take, is told
+// as finished, not as cut off, and is not run again.
+func TestAFinishedRunWhoseEndWasNotRecorded(t *testing.T) {
+	for _, kind := range []string{"loop", "steps", "signed"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			rt, _ := sentRuntime(t, dir)
+			if _, err := rt.store.DB().Exec(`CREATE TRIGGER no_ok BEFORE UPDATE OF status ON loop_runs
+				WHEN NEW.status = 'ok' BEGIN SELECT RAISE(ABORT, 'database is locked'); END`); err != nil {
+				t.Fatal(err)
+			}
+			rt.runLoopDurable(context.Background(), sentLoop(rt, kind), onSchedule, 1)
+			if _, err := rt.store.DB().Exec(`DROP TRIGGER no_ok`); err != nil {
+				t.Fatal(err)
+			}
+			next, _ := sentRuntime(t, dir)
+			next.resumeInterruptedRuns()
+			notes := sentNotices(t, next)
+			if retryDue(t, next) || len(notes) != 1 || !strings.Contains(notes[0], "Everything had gone out; only the end could not be written down") ||
+				strings.Contains(notes[0], "cut off") || strings.Contains(notes[0], "yours to finish") {
+				t.Errorf("run again: %v, told %q", retryDue(t, next), notes)
+			}
+			runs, err := next.store.RecentLoopRuns("tell-all", 5)
+			if err != nil || len(runs) != 1 || runs[0].Status != "ok" {
+				t.Errorf("runs %+v %v", runs, err)
+			}
+		})
+	}
+}
+
+// Killed after the end was noted and before it was recorded: likewise.
+func TestARunKilledAfterItsEndIsToldAsFinished(t *testing.T) {
+	dir := t.TempDir()
+	sentChild(t, dir, "KARMAX_SENT_KIND=loop", "KARMAX_SENT_AT=finished:1")
+	rt, _ := sentRuntime(t, dir)
+	rt.resumeInterruptedRuns()
+	if notes := sentNotices(t, rt); retryDue(t, rt) || len(notes) != 1 || !strings.Contains(notes[0], "Everything had gone out") {
+		t.Errorf("run again: %v, told %q", retryDue(t, rt), notes)
+	}
+}
+
+// One notice in four hours is for a loop that fails; each one cut off is told.
+func TestEveryRunCutOffIsTold(t *testing.T) {
+	rt, _ := sentRuntime(t, t.TempDir())
+	n := runNotes{Entries: []runEntry{{Kind: "a message to", To: sentPeople[:1], Text: "hello", State: sendWent}}}
+	for _, id := range []string{"run-1", "run-2"} {
+		rt.closeSentRun(store.LoopRun{ID: id, Loop: "daily"}, n, "was cut off", "interrupted", "stopped")
+	}
+	for _, id := range []string{"run-3", "run-4"} {
+		rt.closeSentRun(store.LoopRun{ID: id, Loop: "daily"}, n, "failed", "failed", "broken")
+	}
+	rt.closeSentRun(store.LoopRun{ID: "run-5", Loop: "weekly"}, n, "failed", "failed", "broken")
+	if notes := sentNotices(t, rt); len(notes) != 4 {
+		t.Errorf("told %d times, want each cut-off and one failure for each loop: %q", len(notes), notes)
+	}
+}
+
+// The log names nobody's number in full, not in the error either.
+func TestTheLogOfAClosedRunHasNoNumbers(t *testing.T) {
+	rt, _ := sentRuntime(t, t.TempDir())
+	core, logs := observer.New(zap.InfoLevel)
+	rt.log = zap.New(core)
+	n := runNotes{Entries: []runEntry{{Kind: "a message to", To: []string{"15550100001@s.example", "+1 (555) 010-0002", "Asha"}, State: sendWent}}}
+	rt.closeSentRun(store.LoopRun{ID: "run-1", Loop: "daily"}, n, "failed", "failed", "no answer from 15550100003")
+	got := fmt.Sprint(logs.All()[0].ContextMap())
+	for _, want := range []string{"…0001@s.example", "…0002", "Asha", "…0003"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the log does not say %q: %s", want, got)
+		}
+	}
+	if strings.Contains(got, "555") {
+		t.Errorf("a number is in the log: %s", got)
+	}
+	if notes := sentNotices(t, rt); len(notes) != 1 || !strings.Contains(notes[0], "+1 (555) 010-0002") {
+		t.Errorf("the operator is not told whom: %q", notes)
+	}
+}
+
+// The person the agent rang is named in the notice as called, once.
+func TestACallTheAgentPlacedIsToldAsACall(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	rt, _ := sentRuntime(t, t.TempDir())
+	startAsker(t, t.Context(), rt, &circleSession{end: func(ctx context.Context) (agent.HarnessTurn, error) {
+		err := comms.Door(ctx, comms.Exit{Way: comms.WayCall, Service: "voice:test", Target: sentPeople[0], Text: "ask about Friday"},
+			func(context.Context) error { return nil })
+		return agent.HarnessTurn{Text: "ok", Available: true}, err
+	}})
+	rt.runLoopDurable(context.Background(), loopkit.Loop{Name: "tell-all", Run: func(ctx context.Context, k loopkit.Kit) error {
+		if _, err := k.Ask(ctx, "call them"); err != nil {
+			return err
+		}
+		return errors.New("broken")
+	}}, onSchedule, 1)
+	if notes := sentNotices(t, rt); len(notes) != 1 || !strings.Contains(notes[0], "1 had gone out before it stopped: a call to "+sentPeople[0]) {
+		t.Errorf("told %q", notes)
 	}
 }

@@ -33,8 +33,9 @@ var guardedPaths = map[string][]string{
 	"internal/sources/slack/send.go":           {"slack.send_as_operator"},
 	"internal/tools/builtin/email.go":          {"email.send"},
 	"internal/tools/builtin/whatsapp_route.go": {"whatsapp_send_message"},
-	"internal/connectors/slack/notify.go":      nil, // a loop's notice, not a tool
-	"internal/runtime/brainmonitor.go":         nil, // the word that the brain is down, to the operator
+	"internal/tools/builtin/voicecall.go":      {"call.start"}, // written down by the door
+	"internal/connectors/slack/notify.go":      nil,            // a loop's notice, not a tool
+	"internal/runtime/brainmonitor.go":         nil,            // the word that the brain is down, to the operator
 }
 
 // notGuarded are tools whose names read like a send but whose words do not go
@@ -99,7 +100,7 @@ func TestTheRepeatFlagIsInEveryManifest(t *testing.T) {
 	all := func() map[string]json.RawMessage {
 		out := map[string]json.RawMessage{}
 		var ts []tools.Tool
-		ts = append(ts, &builtin.CommsSendTool{}, &builtin.EmailTool{}, &slackSendTool{})
+		ts = append(ts, &builtin.CommsSendTool{}, &builtin.EmailTool{}, &builtin.VoiceCallTool{}, &slackSendTool{})
 		ts = append(ts, googleacct.Tools(nil, nil, "", nil)...)
 		for _, ct := range [][]connectorkit.Tool{(&ghconn.Actor{}).Tools(), (&ghconn.Connector{}).Tools(), (&googleconn.Connector{}).Tools(), (&slackconn.Connector{}).Tools()} {
 			for _, c := range ct {

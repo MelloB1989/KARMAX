@@ -432,6 +432,10 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 	out := renderToolOutput(res.Output)
 	if res.IsError {
 		err = fmt.Errorf("%s", res.Error)
+		if cause := res.Cause(); cause != nil {
+			came(cause) // it says whether anything went; the words alone do not
+			return out, err
+		}
 	}
 	came(err)
 	return out, err

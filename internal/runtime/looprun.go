@@ -255,6 +255,8 @@ func (rt *KarmaxRuntime) finishRun(parent context.Context, l loopkit.Loop, r que
 	if runErr == nil {
 		rt.finishTrigger(l.Name, trigger)
 		queueStep("closed")
+		sends.finished()
+		queueStep("finished")
 		if err := rt.store.FinishLoopRun(runID, l.Name, "ok", "", attempt, nil); err != nil {
 			rt.log.Warn("could not record loop success", zap.String("loop", l.Name), zap.Error(err))
 		}
@@ -499,6 +501,10 @@ func (rt *KarmaxRuntime) resumeInterruptedRuns() {
 		// One that had sent something is not begun again, whatever began it.
 		n, ok := readNotes(r.Sent)
 		n.Entries = rt.withAsked(n.Entries)
+		if ok && n.Done {
+			rt.closeFinishedRun(r, n)
+			continue
+		}
 		if ok && rt.wouldRepeat(n.Execution, n.Entries) {
 			rt.closeSentRun(r, n, "was cut off", "interrupted", "the daemon stopped mid-run")
 			continue
