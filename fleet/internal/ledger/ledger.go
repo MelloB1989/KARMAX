@@ -152,6 +152,8 @@ func migrate(db *sql.DB) error {
 		{"relays", "why", "TEXT"},
 		{"relays", "about", "INTEGER"},
 		{"plan_tasks", "tries", "INTEGER"},
+		{"plan_tasks", "undelivered", "INTEGER"},
+		{"plan_tasks", "retry_at", "INTEGER"},
 		{"approvals", "kind", "TEXT"},
 		{"approvals", "project", "TEXT"},
 		{"approvals", "ref", "TEXT"},

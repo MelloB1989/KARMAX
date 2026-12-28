@@ -60,7 +60,10 @@ func TestImportPlanReaddedTaskStartsCleanAndNewDependsReplan(t *testing.T) {
 	api := PlanTask{ID: "api", Milestone: "m1", Title: "API"}
 	web := PlanTask{ID: "web", Milestone: "m1", Title: "Web"}
 	db := shopDB(t, api, web)
-	_ = db.UpdatePlanTask("shop", "api", PlanTaskUpdate{State: sp(PlanReady), Task: sp("T1"), Session: sp("s1"), Handoff: sp("h"), Note: sp("n"), Tries: new(3)}, t0)
+	_ = db.UpdatePlanTask("shop", "api", PlanTaskUpdate{State: sp(PlanReady), Task: sp("T1"), Session: sp("s1"), Handoff: sp("h"), Note: sp("n"), Tries: new(3), Undelivered: new(4), RetryAt: &t0}, t0)
+	if pt := planTaskOf(t, db, "api"); pt.Undelivered != 4 || !pt.RetryAt.Equal(t0) {
+		t.Fatalf("%+v", pt)
+	}
 	_ = db.UpdatePlanTask("shop", "web", PlanTaskUpdate{State: sp(PlanReady)}, t0)
 	plan := Plan{Milestones: []Milestone{{ID: "m1", Ord: 1, Title: "M"}}, Tasks: []PlanTask{web}}
 	if err := db.ImportPlan("shop", plan, t0.Add(time.Minute)); err != nil {
@@ -74,7 +77,7 @@ func TestImportPlanReaddedTaskStartsCleanAndNewDependsReplan(t *testing.T) {
 	if err := db.ImportPlan("shop", plan, t0.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if pt := planTaskOf(t, db, "api"); pt.State != PlanPlanned || pt.Task != "" || pt.Session != "" || pt.Handoff != "" || pt.Note != "" || pt.Tries != 0 {
+	if pt := planTaskOf(t, db, "api"); pt.State != PlanPlanned || pt.Task != "" || pt.Session != "" || pt.Handoff != "" || pt.Note != "" || pt.Tries != 0 || pt.Undelivered != 0 || !pt.RetryAt.IsZero() {
 		t.Fatalf("re-added: %+v", pt)
 	}
 	if pt := planTaskOf(t, db, "web"); pt.State != PlanPlanned {
