@@ -154,7 +154,8 @@ func TestEverySwitchOfThePageIsReadHere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notSwitches := []string{"KARMAX_SESSION", "KARMAX_WORK_ACTOR", "KARMAX_WORK_MODEL", "KARMAX_CONTEXTBENCH_GITLOOM", "KARMAX_CONTEXTBENCH_GITLOOM_TOKEN"}
+	notSwitches := []string{"KARMAX_SESSION", "KARMAX_WORK_ACTOR", "KARMAX_WORK_MODEL", "KARMAX_CONTEXTBENCH_GITLOOM", "KARMAX_CONTEXTBENCH_GITLOOM_TOKEN",
+		"KARMAX_FLEET_APPROVALS_TOKEN"}
 	listed := map[string]bool{}
 	for _, m := range regexp.MustCompile(`(?m)^### (KARMAX_[A-Z0-9_]+)$`).FindAllStringSubmatch(string(page), -1) {
 		listed[m[1]] = true

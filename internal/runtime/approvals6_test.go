@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/approvalwords"
 	"github.com/MelloB1989/karmax/internal/store"
 )
 
@@ -160,7 +161,7 @@ func TestTheListAfterARestartTellsItsLinesApart(t *testing.T) {
 			lines = append(lines, title)
 		}
 	}
-	if len(lines) != 2 || lines[0] == lines[1] || !strings.Contains(lines[0], scriptMark) {
+	if len(lines) != 2 || lines[0] == lines[1] || !strings.Contains(lines[0], approvalwords.OddMark) {
 		t.Errorf("the list: %q", c.sent[0])
 	}
 }

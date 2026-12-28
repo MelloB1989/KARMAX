@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MelloB1989/karmax/internal/api"
+	"github.com/MelloB1989/karmax/internal/approvalwords"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/policy"
@@ -28,7 +29,6 @@ import (
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/withheld"
-	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
 )
@@ -56,6 +56,10 @@ const (
 // app's inbox. approve carries it out through the operator's own approval
 // path, and what it sends is reported after, like any turn's.
 type operatorMirror struct {
+	// fleetAsks are the approvals that a fleetd has shown in the chat right now.
+	fleetMu   sync.Mutex
+	fleetAsks map[string]bool
+
 	log  *zap.Logger
 	send func(text string) error
 	// post sends what is about an approval and returns the message's id. An
@@ -123,6 +127,29 @@ const (
 	sendsGroup = "approval-sends"
 )
 
+// sendShare is a share of what may be sent about approvals in an hour: one slot
+// of group for each message.
+type sendShare struct {
+	group string
+	most  int
+}
+
+// sendFrom is what a message about an approval is counted in: a slot in every
+// share, and the message goes only with all of them.
+type sendFrom struct {
+	shares []sendShare
+	// apart is that these are not the mirror's own messages: one that fails
+	// starts no wait of the looks, and voids no code.
+	apart bool
+}
+
+var ofTheChat = sendFrom{shares: []sendShare{{sendsGroup, mostAnHour}}}
+
+var (
+	errNoRoom   = errors.New("the most messages of the hour were sent")
+	errDidNotGo = errors.New("it was not sent")
+)
+
 var chatWaits = []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute, chatWaitsMax}
 
 func (m *operatorMirror) clock() time.Time {
@@ -170,14 +197,41 @@ func (m *operatorMirror) waitingLocked() bool {
 // within mostAnHour.
 func (m *operatorMirror) roomFor(n int) bool {
 	if m.db != nil {
-		taken, err := m.db.KVList(sendsGroup)
-		return err == nil && len(m.dropFarSlots(taken))+n <= mostAnHour
+		until, err := m.freeAt(n, ofTheChat)
+		return err == nil && until.IsZero()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	hourAgo := m.clock().Add(-time.Hour)
 	m.sentAt = slices.DeleteFunc(m.sentAt, func(at time.Time) bool { return !at.After(hourAgo) })
 	return len(m.sentAt)+n <= mostAnHour
+}
+
+// freeAt is when n more messages have room in every share of from, zero for now.
+func (m *operatorMirror) freeAt(n int, from sendFrom) (until time.Time, err error) {
+	for _, share := range from.shares {
+		taken, err := m.db.KVList(share.group)
+		if err != nil {
+			return until, err
+		}
+		taken = m.dropFarSlots(taken)
+		over := len(taken) + min(n, share.most) - share.most
+		if over <= 0 {
+			continue
+		}
+		slices.SortFunc(taken, func(a, b store.KVEntry) int { return slotEnd(a).Compare(slotEnd(b)) })
+		if at := slotEnd(taken[over-1]); at.After(until) {
+			until = at
+		}
+	}
+	return until, nil
+}
+
+func slotEnd(e store.KVEntry) time.Time {
+	if e.ExpiresAt == nil {
+		return time.Now().Add(time.Hour)
+	}
+	return *e.ExpiresAt
 }
 
 // dropFarSlots frees the slots that end more than an hour from now, as kept
@@ -191,7 +245,7 @@ func (m *operatorMirror) dropFarSlots(taken []store.KVEntry) []store.KVEntry {
 		}
 		var held struct{ Claim string }
 		if json.Unmarshal([]byte(e.Value), &held) == nil {
-			_, _ = m.db.KVDeleteIf(sendsGroup, e.Key, held.Claim)
+			_, _ = m.db.KVDeleteIf(e.Group, e.Key, held.Claim)
 		}
 		return true
 	})
@@ -216,18 +270,44 @@ func (m *operatorMirror) takeSlot() (free func(), ok bool) {
 			}
 		}, true
 	}
-	if taken, err := m.db.KVList(sendsGroup); err == nil {
+	return m.takeSlotOf(ofTheChat.shares[0])
+}
+
+func (m *operatorMirror) takeSlotOf(share sendShare) (free func(), ok bool) {
+	if taken, err := m.db.KVList(share.group); err == nil {
 		m.dropFarSlots(taken)
 	}
 	claim := uuid.NewString()
 	held := fmt.Sprintf(`{"Claim":%q}`, claim) // as KVDeleteIf reads it
-	for i := range mostAnHour {
+	for i := range share.most {
 		key := fmt.Sprint("slot:", i)
-		if won, _, err := m.db.KVClaim(sendsGroup, key, held, time.Hour); err == nil && won {
-			return func() { _, _ = m.db.KVDeleteIf(sendsGroup, key, claim) }, true
+		if won, _, err := m.db.KVClaim(share.group, key, held, time.Hour); err == nil && won {
+			return func() { _, _ = m.db.KVDeleteIf(share.group, key, claim) }, true
 		}
 	}
 	return nil, false
+}
+
+// takeSlots is takeSlot in every share of from, or in none.
+func (m *operatorMirror) takeSlots(from sendFrom) (free func(), ok bool) {
+	if m.db == nil {
+		return m.takeSlot() // nothing but the chat's own share is kept without a db
+	}
+	var held []func()
+	free = func() {
+		for _, f := range held {
+			f()
+		}
+	}
+	for _, share := range from.shares {
+		f, ok := m.takeSlotOf(share)
+		if !ok {
+			free()
+			return nil, false
+		}
+		held = append(held, f)
+	}
+	return free, true
 }
 
 func newOperatorMirror(log *zap.Logger, send func(string) error,
@@ -309,6 +389,12 @@ func (m *operatorMirror) isInHand(id string) bool {
 // showApproval sends the operator an approval, with why under it when an answer
 // to it was not accepted. It reports whether it went.
 func (m *operatorMirror) showApproval(ev builtin.MirrorEvent, why string) bool {
+	return m.showFrom(ofTheChat, ev, why) == nil
+}
+
+// showFrom is showApproval counted in from. It returns errNoRoom when that has
+// no room for it, errDidNotGo when it did not go.
+func (m *operatorMirror) showFrom(from sendFrom, ev builtin.MirrorEvent, why string) error {
 	ev.Title = m.named(ev.Title)
 	how := byCode
 	if why == "" && m.plainYesWillDo(ev) { // a refused plain yes is shown its code
@@ -318,12 +404,12 @@ func (m *operatorMirror) showApproval(ev builtin.MirrorEvent, why string) bool {
 		why = "Not approved yet: " + why + ".\n\n"
 	}
 	limit := mirrorApprovalLimit - len(why)
-	if oddScript(ev.Title + "\n" + ev.Summary + "\n" + ev.Action) {
+	if approvalwords.Odd(ev.Title + "\n" + ev.Summary + "\n" + ev.Action) {
 		how = byChange
 	}
 	text, cut := approvalText(ev, limit, how)
 	if cut && how != byChange {
-		return m.showLong(ev, why)
+		return m.showLong(from, ev, why)
 	}
 	text = m.clean(why+text, ev.ProposalID)
 	if !cut && how != byChange && !verbatim(ev, approvalCodes.Mask(text)) {
@@ -333,13 +419,15 @@ func (m *operatorMirror) showApproval(ev builtin.MirrorEvent, why string) bool {
 	}
 	approvalCodes.asks(ev.ProposalID, text)
 	sent := sentApproval{At: time.Now(), Text: textKey(approvalCodes.Mask(text))}
-	id, ok := m.deliverAs(comms.ProducerNotice, ev.Source, text)
+	id, err := m.deliverFrom(from, comms.ProducerNotice, ev.Source, text)
 	approvalCodes.sentAs(id)
-	if sent.ID = id; !ok {
+	if sent.ID = id; err != nil {
 		sent = sentApproval{}
+	} else if how != byYes {
+		approvalCodes.stands(ev.ProposalID)
 	}
 	m.showed(ev, sent, !cut && how != byChange, cut || how != byYes)
-	return ok
+	return err
 }
 
 // longParts is how many messages a request too long for one may take. Its code
@@ -351,7 +439,7 @@ const longParts = 3
 // that cannot be shown word for word, has no code in the chat: it is answered
 // in the app, where the whole text stands above the button. A code must not
 // stand for what the operator was not shown.
-func (m *operatorMirror) showLong(ev builtin.MirrorEvent, why string) bool {
+func (m *operatorMirror) showLong(from sendFrom, ev builtin.MirrorEvent, why string) error {
 	full, cut := approvalText(ev, math.MaxInt32, byCode)
 	full = m.clean(why+full, ev.ProposalID)
 	var parts []string
@@ -361,26 +449,30 @@ func (m *operatorMirror) showLong(ev builtin.MirrorEvent, why string) bool {
 	if parts == nil {
 		text, _ := approvalText(ev, mirrorApprovalLimit-len(why), byApp)
 		text = m.clean(why+text, ev.ProposalID)
-		id, ok := m.deliverAs(comms.ProducerNotice, ev.Source, text)
+		id, err := m.deliverFrom(from, comms.ProducerNotice, ev.Source, text)
 		approvalCodes.sentAs(id)
-		if ok {
+		if err == nil {
 			m.showed(ev, sentApproval{At: time.Now(), ID: id, Text: textKey(approvalCodes.Mask(text)), App: true}, false, false)
 		}
-		return ok
+		return err
 	}
-	if !m.roomFor(len(parts)) {
-		return false // all of it in the next hour, or none
+	if !m.roomIn(from, len(parts)) {
+		return errNoRoom // all of it in the next hour, or none
 	}
 	last := parts[len(parts)-1]
 	approvalCodes.asks(ev.ProposalID, last)
 	sent := sentApproval{At: time.Now()}
 	for i, part := range parts {
-		id, ok := m.deliverAs(comms.ProducerNotice, ev.Source, part)
+		id, err := m.deliverFrom(from, comms.ProducerNotice, ev.Source, part)
 		approvalCodes.sentAs(id)
-		if !ok {
-			// A code stands for all of it or for nothing.
-			approvalCodes.void(ev.ProposalID)
-			return false
+		if err != nil {
+			// A code stands for all of it or for nothing. One that did not go
+			// from elsewhere stands under nothing yet, or under what the chat
+			// was shown itself.
+			if !from.apart {
+				approvalCodes.void(ev.ProposalID)
+			}
+			return err
 		}
 		if i < len(parts)-1 {
 			sent.Parts = append(sent.Parts, textKey(part))
@@ -388,8 +480,18 @@ func (m *operatorMirror) showLong(ev builtin.MirrorEvent, why string) bool {
 		}
 		sent.ID, sent.Text = id, textKey(approvalCodes.Mask(part))
 	}
+	approvalCodes.stands(ev.ProposalID)
 	m.showed(ev, sent, false, true)
-	return true
+	return nil
+}
+
+// roomIn is roomFor in every share of from.
+func (m *operatorMirror) roomIn(from sendFrom, n int) bool {
+	if m.db == nil {
+		return m.roomFor(n)
+	}
+	until, err := m.freeAt(n, from)
+	return err == nil && until.IsZero()
 }
 
 // inParts is text in at most most messages of at most limit bytes each, cut
@@ -459,7 +561,7 @@ func (m *operatorMirror) plainYesWillDo(ev builtin.MirrorEvent) bool {
 // and with no password in it. A code of another approval in it is masked as it
 // is sent (withheld.Out).
 func (m *operatorMirror) clean(text, _ string) string {
-	return karmahelper.CleanContent(comms.Plain(safety.MaskCommands(comms.Plain(text))))
+	return approvalwords.Clean(text)
 }
 
 // verbatim reports whether text has every word of an approval byte for byte.
@@ -468,7 +570,7 @@ func verbatim(ev builtin.MirrorEvent, text string) bool {
 	if keep := strings.TrimSpace(ev.Keep); keep != "" {
 		parts = []string{ev.Title, keep, strings.TrimPrefix(strings.TrimSpace(ev.Body), keep)}
 	}
-	return !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(text, strings.TrimSpace(part)) })
+	return approvalwords.Verbatim(text, parts...)
 }
 
 const (
@@ -944,7 +1046,7 @@ func (m *operatorMirror) showNumber(n int) error {
 func (m *operatorMirror) listLines(ps []store.StoredProposal) []string {
 	full := make([]string, len(ps))
 	for i, p := range ps {
-		full[i] = markScripts(comms.Plain(safety.MaskCommands(m.named(p.Title))))
+		full[i] = approvalwords.MarkOdd(comms.Plain(safety.MaskCommands(m.named(p.Title))))
 	}
 	lines := make([]string, len(ps))
 	for i := range ps {
@@ -1097,11 +1199,17 @@ func (m *operatorMirror) deliver(source, text string) bool {
 // deliverAs is deliver for a message whose id matters; producer "" is the
 // mirror's own.
 func (m *operatorMirror) deliverAs(producer, source, text string) (id string, ok bool) {
+	id, err := m.deliverFrom(ofTheChat, producer, source, text)
+	return id, err == nil
+}
+
+// deliverFrom is deliverAs with a message about an approval counted in from.
+func (m *operatorMirror) deliverFrom(from sendFrom, producer, source, text string) (id string, _ error) {
 	text, _ = withheld.Out(text) // only a message that asks for a code carries it
 	send := func() (string, error) { return m.post(producer, text) }
 	if producer == "" || m.post == nil {
 		if m.send == nil {
-			return "", false
+			return "", errDidNotGo
 		}
 		send = func() (string, error) { return "", m.send(text) }
 	}
@@ -1109,9 +1217,9 @@ func (m *operatorMirror) deliverAs(producer, source, text string) (id string, ok
 	free := func() {}
 	if approval {
 		var ok bool
-		if free, ok = m.takeSlot(); !ok {
+		if free, ok = m.takeSlots(from); !ok {
 			m.log.Warn("not mirrored: the operator's chat had its most messages about approvals this hour", zap.String("source", source))
-			return "", false
+			return "", errNoRoom
 		}
 	}
 	m.mu.Lock()
@@ -1129,21 +1237,23 @@ func (m *operatorMirror) deliverAs(producer, source, text string) (id string, ok
 	switch comms.OutcomeOf(err) {
 	case comms.Sent:
 		m.went()
-		return id, true
+		return id, nil
 	case comms.Unknown:
 		m.went()
 		if approval {
 			// It may have gone: never sent again on a guess, as a second
 			// copy with a new code would void the first.
 			m.log.Warn("an approval message to the operator may not have gone; it is not sent again", zap.String("source", source), zap.Error(err))
-			return id, true
+			return id, nil
 		}
 	default:
-		m.failed()
+		if !from.apart {
+			m.failed()
+		}
 	}
 	free()
 	m.log.Warn("could not mirror to the operator's WhatsApp", zap.String("source", source), zap.Error(err))
-	return "", false
+	return "", errDidNotGo
 }
 
 // waitsForOperator applies the operating policy to a proposal: under "ask
@@ -1379,16 +1489,16 @@ func approvalText(ev builtin.MirrorEvent, limit int, how answerBy) (text string,
 	// line to write in its text: only the last line names a code.
 	body, keep = withoutOldCode(body), withoutOldCode(keep)
 	ev.Action, ev.Summary = withoutOldCode(ev.Action), withoutOldCode(ev.Summary)
-	if how == byChange && oddScript(ev.Title+"\n"+ev.Summary+"\n"+ev.Action) {
-		title, body = markScripts(title), markScripts(body)
-		ev.Action, ev.Summary = markScripts(ev.Action), markScripts(ev.Summary)
+	if how == byChange && approvalwords.Odd(ev.Title+"\n"+ev.Summary+"\n"+ev.Action) {
+		title, body = approvalwords.MarkOdd(title), approvalwords.MarkOdd(body)
+		ev.Action, ev.Summary = approvalwords.MarkOdd(ev.Action), approvalwords.MarkOdd(ev.Summary)
 	}
 	if whole := strings.TrimSpace(head(title, false) + "\n\n" + body); how != byChange && how != byApp && utf8.RuneCountInString(title) <= approvalTitleMost && len(whole) <= limit {
 		return whole, false
 	}
 	if how == byChange {
-		if note = changeNote; oddScript(ev.Title + "\n" + ev.Summary + "\n" + ev.Action) {
-			note = scriptNote
+		if note = changeNote; approvalwords.Odd(ev.Title + "\n" + ev.Summary + "\n" + ev.Action) {
+			note = approvalwords.OddNote
 		}
 		if utf8.RuneCountInString(title) <= approvalTitleMost && len(head(title, true)+"\n\n"+body) <= limit {
 			return head(title, true) + "\n\n" + body, true
@@ -1429,6 +1539,7 @@ func clip(s string, n int) string {
 func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, send func(string) error) {
 	m := newOperatorMirror(rt.log.Named("opmirror"), send, rt.decide, rt.policy)
 	m.attention, m.db, m.post = rt.attention, s, rt.postOperator
+	approvalCodes.lists(s.ListedTexts)
 	rt.mirror = m
 	// A proposal the policy clears goes through the operator's own approval
 	// path: decided once (whoever is first), carried out as a turn of the
@@ -1443,6 +1554,9 @@ func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, s
 			_ = m.tell(p, text) // logged
 			builtin.PushAppNotificationQuiet(s, agentID, "alert", "Not known whether it was done", safety.MaskCommands(text))
 		})
+	}
+	if rt.api != nil {
+		rt.api.OnFleetApprovals(func(p store.StoredProposal, code, by string) error { return m.fleetCode(p, code, by) }, m.fleetElsewhere)
 	}
 	m.recordFloor = func(id string, onFloor bool) {
 		if id == "" {

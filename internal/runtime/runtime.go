@@ -1218,6 +1218,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		apiAddr := fmt.Sprintf("%s:%d", cfg.API.Host, cfg.API.Port)
 		apiSrv = api.New(apiAddr, cfg.API.Port, os.Getenv("KARMAX_API_TOKEN"), apiBrowserToken, agentReg, s, sched, memFactory, cfg, log)
 		apiSrv.SetWorkerToken(apiWorkerToken)
+		if err := apiSrv.SetFleetToken(os.Getenv("KARMAX_FLEET_APPROVALS_TOKEN")); err != nil {
+			log.Error("a fleetd can neither read nor decide the approvals", zap.Error(err))
+		}
 	}
 
 	// Wire bus events to agent inboxes (webhooks, scheduled jobs, user-defined,

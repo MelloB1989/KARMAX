@@ -27,6 +27,11 @@ func init() {
 		return "", fmt.Errorf("this tool is broken on purpose")
 	})
 
+	loopwasm.Provide("says.so", func(struct{}) (string, error) {
+		loopwasm.Log("said by a tool")
+		return "said", nil
+	})
+
 	// Proves the fresh instance really is fresh: run() sets this, and a tool
 	// call must never see it set.
 	loopwasm.Provide("saw.run", func(struct{}) (string, error) {

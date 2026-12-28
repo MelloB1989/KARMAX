@@ -163,7 +163,7 @@ func TestAPolicyApprovalIsNotPresentedAsTheOperators(t *testing.T) {
 // all of its text.
 func TestTheAppGetsEveryPendingApprovalWhole(t *testing.T) {
 	s := newTaskTestServer(t)
-	long := strings.Repeat("Grüße 🙂 ", 5000)
+	long := strings.Repeat("Grüße 🙂 ", 1200) // with the action near store.ProposalTextMost
 	for i := range 120 {
 		if err := s.store.CreateProposal(store.StoredProposal{ID: fmt.Sprint("p", i), AgentID: "nexus", Title: "t", Summary: long, ProposedAction: long + "end"}); err != nil {
 			t.Fatal(err)

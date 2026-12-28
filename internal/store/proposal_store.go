@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/MelloB1989/karmax/internal/withheld"
 )
 
 // StoredProposal is a human-in-the-loop action KARMAX wants approval for.
@@ -29,6 +32,7 @@ type StoredProposal struct {
 	// See approvalMigrations.
 	RaisedHash string
 	RaisedBy   string
+	RaisedIn   string // RaisedOwn, RaisedChat, or "" when it is not known
 	AgreedHash string
 	RunAction  string
 	RunState   string // one of the Run constants, "" when nothing was to be run
@@ -37,7 +41,7 @@ type StoredProposal struct {
 const proposalCols = `id, agent_id, COALESCE(kind,''), title, COALESCE(summary,''), ` +
 	`COALESCE(context,''), COALESCE(proposed_action,''), status, COALESCE(decision_note,''), ` +
 	`COALESCE(result,''), COALESCE(decided_by,''), COALESCE(floor,''), created_at, decided_at, ` +
-	`raised_hash, raised_by, agreed_hash, COALESCE(run_action,''), run_state`
+	`raised_hash, raised_by, agreed_hash, COALESCE(run_action,''), run_state, raised_in`
 
 // Proposal floor values. "" means unknown — no one has classified it — and a
 // paired phone may approve only a proposal recorded as FloorOff. A rule a
@@ -90,16 +94,83 @@ func (s *Store) HasSimilarProposal(title string, within time.Duration) (bool, er
 	return n > 0, err
 }
 
+const (
+	// ProposalTextMost is how many characters the title, the summary and the
+	// action of a proposal have together.
+	ProposalTextMost = 20000
+	// ProposalCut ends a text that was longer.
+	ProposalCut = "[cut here: an approval has at most 20,000 characters]"
+
+	proposalTitleMost    = 1000
+	proposalSummaryLeast = 2000 // left to a summary beside a long action
+)
+
+// CutProposal is p with its text within ProposalTextMost. What is stored, told
+// and agreed to is this text, so whoever tells of p tells of this one.
+func CutProposal(p StoredProposal) StoredProposal {
+	size := utf8.RuneCountInString
+	if size(p.Title)+size(p.Summary)+size(p.ProposedAction) <= ProposalTextMost {
+		return p
+	}
+	p.Title = cutText(p.Title, proposalTitleMost)
+	room := ProposalTextMost - size(p.Title)
+	p.ProposedAction = cutText(p.ProposedAction, room-min(size(p.Summary), proposalSummaryLeast))
+	p.Summary = cutText(p.Summary, room-size(p.ProposedAction))
+	return p
+}
+
+// cutText is text in at most most characters. It is cut at a gap, or beside a
+// letter that is in no secret: half of a secret would not be known for one.
+func cutText(text string, most int) string {
+	r := []rune(text)
+	if len(r) <= most {
+		return text
+	}
+	n := most - len(ProposalCut) - 1
+	for n > 0 && r[n-1] > ' ' && r[n-1] < utf8.RuneSelf {
+		n--
+	}
+	return strings.TrimSpace(string(r[:n]) + " " + ProposalCut)
+}
+
+// ListedTexts are the words of every proposal that waits or was decided in the
+// last days: all that a list of approvals shows of them now or once they are
+// decided.
+func (s *Store) ListedTexts() ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT title, COALESCE(summary,''), COALESCE(proposed_action,''), COALESCE(floor,''), COALESCE(decision_note,''), COALESCE(decided_by,'')
+FROM proposals WHERE status = 'pending' OR decided_at >= datetime('now', ?)`, fmt.Sprintf("-%d seconds", int((8*24*time.Hour).Seconds())))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var t [6]string
+		if err := rows.Scan(&t[0], &t[1], &t[2], &t[3], &t[4], &t[5]); err != nil {
+			return nil, err
+		}
+		out = append(out, t[:]...)
+	}
+	return out, rows.Err()
+}
+
+// CreateProposal stores p, cut to its limit. A code in its text is void then.
 func (s *Store) CreateProposal(p StoredProposal) error {
 	if p.Status == "" {
 		p.Status = "pending"
 	}
+	p = CutProposal(p)
 	p.Floor = floorRule(p.Floor)
 	_, err := s.exec(
-		`INSERT INTO proposals (id, agent_id, kind, title, summary, context, proposed_action, status, floor, raised_hash, raised_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.AgentID, p.Kind, p.Title, p.Summary, p.Context, p.ProposedAction, p.Status, p.Floor, p.Hash(), p.RaisedBy,
+		`INSERT INTO proposals (id, agent_id, kind, title, summary, context, proposed_action, status, floor, raised_hash, raised_by, raised_in)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.AgentID, p.Kind, p.Title, p.Summary, p.Context, p.ProposedAction, p.Status, p.Floor, p.Hash(), p.RaisedBy, p.RaisedIn,
 	)
+	if err == nil {
+		withheld.Listed(p.Title, p.Summary, p.ProposedAction, p.Floor)
+	}
 	return err
 }
 
@@ -158,7 +229,7 @@ func scanProposals(rows *sql.Rows) ([]StoredProposal, error) {
 		var decided sql.NullTime
 		if err := rows.Scan(&p.ID, &p.AgentID, &p.Kind, &p.Title, &p.Summary, &p.Context,
 			&p.ProposedAction, &p.Status, &p.DecisionNote, &p.Result, &p.DecidedBy, &p.Floor, &p.CreatedAt, &decided,
-			&p.RaisedHash, &p.RaisedBy, &p.AgreedHash, &p.RunAction, &p.RunState); err != nil {
+			&p.RaisedHash, &p.RaisedBy, &p.AgreedHash, &p.RunAction, &p.RunState, &p.RaisedIn); err != nil {
 			return nil, err
 		}
 		if decided.Valid {

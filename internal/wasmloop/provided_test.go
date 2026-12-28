@@ -214,3 +214,33 @@ func TestACallWaitingForTheToolLockHonoursItsOwnDeadline(t *testing.T) {
 		t.Fatalf("err = %v, want the caller's deadline to end the wait", err)
 	}
 }
+
+// watched is a kit that is told of its calls, and has another for a tool.
+type watched struct {
+	nullKit
+	calls int
+	tool  *watched
+}
+
+func (w *watched) Calls(string)                { w.calls++ }
+func (w *watched) ForTool(context.Context) Kit { w.tool = &watched{}; return w.tool }
+
+// What a tool calls is not of the run that may go on meanwhile.
+func TestAToolCallHasAKitOfItsOwn(t *testing.T) {
+	r := providerRunner(t, []ToolSpec{{Name: "says.so"}})
+	kit := &watched{}
+	r.kit = kit
+	ctx := context.Background()
+	if _, err := r.InvokeTool(ctx, "says.so", nil, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if kit.calls != 0 || kit.tool == nil || kit.tool.calls != 1 {
+		t.Errorf("%d calls of the run, the tool's kit %+v", kit.calls, kit.tool)
+	}
+	if err := r.Run(ctx, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if kit.calls == 0 || kit.tool.calls != 1 {
+		t.Errorf("a run after it: %d, %d", kit.calls, kit.tool.calls)
+	}
+}

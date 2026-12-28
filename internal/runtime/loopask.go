@@ -11,6 +11,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/identity"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
@@ -40,6 +41,25 @@ type loopRunState struct {
 	taskID string // a task owns the request now
 	failed string // the full agent worked on it and could not finish
 	asking int    // questions put for another circle, and not answered yet
+	// read is what the run was shown, a question's answer with it. Nil when
+	// that is not known: a loop that is part of this program, and a recipe, can
+	// read what no note is made of.
+	read *memory.Turn
+	// of is the run in which a tool's call has this state of its own. The person
+	// who wrote gets one answer, so what settles the one settles the other.
+	of *loopRunState
+}
+
+func (s *loopRunState) turn() *memory.Turn {
+	if s == nil {
+		return nil
+	}
+	return s.read
+}
+
+// saw notes that the run was shown something, and nothing says whose.
+func (s *loopRunState) saw() {
+	memory.Saw(memory.InTurn(context.Background(), s.turn()), memory.Source{})
 }
 
 func (s *loopRunState) handedTo(taskID string) {
@@ -49,6 +69,7 @@ func (s *loopRunState) handedTo(taskID string) {
 	s.mu.Lock()
 	s.taskID = taskID
 	s.mu.Unlock()
+	s.of.handedTo(taskID)
 }
 
 func (s *loopRunState) gaveUp(why string) {
@@ -60,6 +81,7 @@ func (s *loopRunState) gaveUp(why string) {
 		s.failed = why
 	}
 	s.mu.Unlock()
+	s.of.gaveUp(why)
 }
 
 // refusal is the error for an attempt (what) to answer the run's request
