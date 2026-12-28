@@ -89,7 +89,7 @@ func AskerFrom(ctx context.Context) Asker {
 // Asker is who an answer to work from this source goes to.
 func (s Source) Asker() Asker {
 	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary,
-		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Person: s.Person, Direct: s.Direct}}
+		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Person: s.Person, Direct: s.Direct, Group: s.Group}}
 }
 
 // Source is where work comes from whose answer goes to this asker.
@@ -144,6 +144,11 @@ const overfetch = 3
 func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, error) {
 	got, err := m.recall(ctx, q, who)
 	got.Results = withoutRules(got.Results, who)
+	if !who.Operator && who.at.several() {
+		for i := range got.Results {
+			got.Results[i].ownOnly()
+		}
+	}
 	for i, r := range got.Results {
 		// GitLoom's metadata lines are for GitLoom, not for whoever reads.
 		got.Results[i].Entry.Content, got.Results[i].Excerpt = WithoutFactMeta(r.Entry.Content), WithoutFactMeta(r.Excerpt)
@@ -351,6 +356,22 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 
 // relationMark starts each line a hit carries about a related memory.
 const relationMark = "\n  ↳ "
+
+// OwnText is what a hit's note itself says, without the lines it carries about
+// related ones: those are notes of their own, from wherever, and no check of
+// the hit's source has looked at them.
+func OwnText(content string) string {
+	own, _, _ := strings.Cut(content, relationMark)
+	return own
+}
+
+// ownOnly leaves a result what its own note says.
+func (r *SearchResult) ownOnly() {
+	if own := OwnText(r.Entry.Content); own != r.Entry.Content {
+		r.set(own, "", false) // the store's excerpt may quote more as well
+		r.related = nil
+	}
+}
 
 // label is the source of a whole result, for the operator.
 func label(content string, sources map[string][]Source) Source {

@@ -53,6 +53,8 @@ type Source struct {
 	Group bool `json:"-"`
 	// whole is MemoryEntry.Whole, for saidWithin.
 	whole bool
+	// said is saidInAll, on what SourceOfFacts gives alone.
+	said []string
 	// Operator says the work is the operator's own: a message in their own chat,
 	// KARMAX's upkeep, or a job they set. Only code that knows may set it.
 	Operator bool `json:"operator,omitempty"`
@@ -142,7 +144,7 @@ func CarrySource(ctx context.Context, payload map[string]any) map[string]any {
 	if out == nil {
 		out = map[string]any{}
 	}
-	raw, _ := json.Marshal(SourceFrom(ctx))
+	raw, _ := json.Marshal(SourceFrom(ctx).AfterTurn(ctx)) // it may tell the later turn what this one read
 	out[PayloadSource] = string(raw)
 	return out
 }
@@ -243,6 +245,7 @@ func Narrowest(of ...Source) Source {
 		return Source{Audience: AudienceOperator}
 	}
 	out := of[0]
+	out.said = nil
 	out.Audience = out.audience()
 	for _, s := range of[1:] {
 		x, y := out.origin(), s.origin() // before what they differ in is dropped

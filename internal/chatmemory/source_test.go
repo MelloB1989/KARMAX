@@ -155,6 +155,10 @@ func TestAGroupsExtractionIsShownNoDirectNote(t *testing.T) {
 	group := memory.ChatSource("whatsapp", "", "1@g.us", "", "", time.Now())
 	group.Group = true
 	direct := memory.ChatSource("slack", "work", "D1", "U1", "m", time.Now())
+	other := memory.ChatSource("whatsapp", "", "2@g.us", "", "", time.Now())
+	forAll := other
+	forAll.Audience = memory.AudienceBoundary
+	forAll.Boundary, group.Boundary = "acme", "acme"
 	for name, x := range map[string]struct {
 		from  memory.Source
 		group bool
@@ -162,8 +166,10 @@ func TestAGroupsExtractionIsShownNoDirectNote(t *testing.T) {
 	}{
 		"a direct chat's, to a group":       {direct, true, 1},
 		"the app's, to a group":             {memory.Internal("app"), true, 1},
-		"not recorded, to a group":          {memory.Source{Audience: memory.AudienceOperator}, true, 2},
+		"not recorded, to a group":          {memory.Source{Audience: memory.AudienceOperator}, true, 1},
 		"the group's own":                   {group, true, 2},
+		"another group's, to a group":       {other, true, 1},
+		"for all of its company":            {forAll, true, 2},
 		"a direct chat's, to a direct chat": {direct, false, 2},
 	} {
 		_, m, s := realMemory(t)

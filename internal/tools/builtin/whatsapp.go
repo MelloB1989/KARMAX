@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/hostpaths"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
@@ -32,7 +33,7 @@ type WhatsAppReadTool struct {
 
 func (t *WhatsAppReadTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "whatsapp.read", StartsNothing: true,
+		Name: "whatsapp.read", StartsNothing: true, NotesReads: true,
 		Description: "Read recent WhatsApp messages via wacli for real-time context. " +
 			"Omit 'chat' to get the latest messages across all unlocked chats, or pass 'chat' (a contact name, phone number, or chat name) to read one conversation. " +
 			"Set 'list_chats' to true to enumerate available chats instead of messages.",
@@ -62,6 +63,7 @@ func (t *WhatsAppReadTool) Execute(ctx context.Context, input map[string]any) (t
 		if err != nil {
 			return tools.ErrorResult(fmt.Errorf("wacli chats: %w (%s)", err, strings.TrimSpace(string(out)))), nil
 		}
+		memory.Saw(ctx, memory.Source{}) // of any chat
 		return tools.SuccessResult(map[string]any{
 			"chats": t.enrichChats(parseWacliJSON(out)),
 		}), nil
@@ -83,6 +85,7 @@ func (t *WhatsAppReadTool) Execute(ctx context.Context, input map[string]any) (t
 		return tools.ErrorResult(fmt.Errorf("wacli messages: %w (%s)", err, strings.TrimSpace(string(out)))), nil
 	}
 
+	sawChats(ctx, parseWacliJSON(out))
 	return tools.SuccessResult(map[string]any{
 		"chat":  chat,
 		"limit": limit,
@@ -93,6 +96,31 @@ func (t *WhatsAppReadTool) Execute(ctx context.Context, input map[string]any) (t
 		"messages": safety.Fence("WhatsApp messages in "+chat,
 			asText(t.enrichMessages(parseWacliJSON(out)))),
 	}), nil
+}
+
+// sawChats notes for the turn which chats these messages are of. One that does
+// not say it may be of any.
+func sawChats(ctx context.Context, v any) {
+	switch x := v.(type) {
+	case []any:
+		for _, m := range x {
+			sawChats(ctx, m)
+		}
+	case map[string]any:
+		if in, ok := x["messages"]; ok {
+			sawChats(ctx, in)
+			return
+		}
+		jid, _ := x["chat_jid"].(string)
+		if jid == "" {
+			memory.Saw(ctx, memory.Source{})
+			return
+		}
+		memory.SawChat(ctx, "whatsapp", "", jid)
+	case nil:
+	default:
+		memory.Saw(ctx, memory.Source{})
+	}
 }
 
 // asText renders an enriched wacli payload for a model.

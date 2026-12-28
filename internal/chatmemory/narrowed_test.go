@@ -1,6 +1,7 @@
 package chatmemory
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -12,7 +13,9 @@ type factFrom struct {
 	from memory.Source
 }
 
-func (f factFrom) SourceOfFacts([]string) memory.Source { return f.from }
+func (f factFrom) SourceOfFactsIn(context.Context, []string) (memory.Source, error) {
+	return f.from, nil
+}
 
 // What a group's extraction makes of a fact is no better known, and no less
 // apart, than that fact.
@@ -28,7 +31,7 @@ func TestAGroupDoesNotWashAFact(t *testing.T) {
 		"a scheduled run's": {memory.Internal("digest"), false, true},
 		"the group's own":   {group, false, false},
 	} {
-		got := (&Syncer{mem: factFrom{from: x.from}}).narrowed("id", group)
+		got := (&Syncer{mem: factFrom{from: x.from}}).narrowed(context.Background(), "id", group)
 		if got.Apart != x.apart || got.Unsure != x.unsure || got.Chat != group.Chat {
 			t.Errorf("%s: %+v", name, got)
 		}
