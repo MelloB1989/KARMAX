@@ -278,6 +278,21 @@ type Fleet interface {
 	SandboxAgent(name string) (known, sandbox bool)
 }
 
+// OnlySharedMemory is what of c gives more of memory than what a company
+// shares, where fleet.yaml does not allow that.
+func (c Config) OnlySharedMemory() error {
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(c.Groups)) {
+		for _, r := range c.Groups[name].Allow {
+			if r.API == allow.MemoryRecall && r.Reach != allow.ReachShared {
+				at := "groups." + name
+				errs = append(errs, fmt.Errorf("%s%s: memory.recall: reach %q is not switched on in this fleet, only %s is; fleet.yaml's memory: {wide: true} switches on the others", c.line(at+".allow"), at, r.Reach, allow.ReachShared))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Fits is what of c does not fit the fleet: an agent it has not, or one that
 // is no sandbox where the file does not say trusted: true.
 func (c Config) Fits(f Fleet) error {

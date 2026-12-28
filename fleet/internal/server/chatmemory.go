@@ -24,6 +24,9 @@ type ChatMemory struct {
 }
 
 func (m ChatMemory) Keep(ctx context.Context, c agentchat.Chat, by who.Person, text string, all bool) string {
+	if !all && m.reach(c, by).only() {
+		return "It was not kept: " + errOnlyAll.Error() + "."
+	}
 	return fileMemory(ctx, m.KeepOwn, m.Suggest, by, "chat "+c.ID, all, text)
 }
 
@@ -41,18 +44,21 @@ func (m ChatMemory) reach(c agentchat.Chat, by who.Person) memoryReach {
 	}
 	is := m.Groups.ChatReach(m.Groups.Of(w), by.Login, admin, m.Admins, c)
 	if owns {
-		return is
+		return m.Groups.known(is)
 	}
 	if c.Admin && m.Admin != nil && m.Admin(c) {
-		return is.readBy(reachAll)
+		return m.Groups.known(is.readByOne(c.Owner, reachAll, ownerOf))
 	}
-	return is.readBy(reachOf(m.Groups.Of(tailnet.Who{Login: c.Owner, StableID: c.Device, Shared: c.Shared}), aboutProfile(c.Profile)))
+	return m.Groups.known(is.readByOne(c.Owner, reachOf(m.Groups.Of(tailnet.Who{Login: c.Owner, StableID: c.Device, Shared: c.Shared}), aboutProfile(c.Profile)), ownerOf))
 }
 
 func (m ChatMemory) Reach(c agentchat.Chat, by who.Person) string {
 	is := m.reach(c, by)
 	if is.Reach == "" {
 		return ""
+	}
+	if is.only() && m.Groups.Boundary != "" { // the same for everybody
+		return fmt.Sprintf("%s %q %v", is.Reach, m.Groups.Boundary, is.None)
 	}
 	return fmt.Sprintf("%s %s %v %v", strings.ToLower(by.Login), is.Reach, is.Along, is.None)
 }
@@ -66,7 +72,7 @@ func (m ChatMemory) Notes(ctx context.Context, c agentchat.Chat, by who.Person, 
 		if !asked && c.Told == m.Reach(c, by) { // it has been said
 			return "", nil
 		}
-		return noneHere + "\n", nil
+		return noneOf(is) + "\n", nil
 	}
 	wait, few := memoryWait, memoryFew
 	if asked {
@@ -74,9 +80,9 @@ func (m ChatMemory) Notes(ctx context.Context, c agentchat.Chat, by who.Person, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	got, err := m.Ask(ctx, text, few, outbound.MemoryAsker{Login: by.Login, Email: by.Email, Reach: is.Reach, WithoutOwn: is.Along})
+	got, err := m.Ask(ctx, text, few, m.Groups.asker(by, is))
 	if err != nil {
 		return "", err
 	}
-	return foundNotes(memoryNotes(got.Notes, asked), asked, is.Along), nil
+	return foundNotes(memoryNotes(got.Notes, asked), asked, is), nil
 }

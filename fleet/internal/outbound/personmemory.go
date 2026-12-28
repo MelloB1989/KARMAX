@@ -19,6 +19,10 @@ type MemoryAsker struct {
 	Reach string `json:"reach"`
 	// WithoutOwn leaves out what is theirs alone.
 	WithoutOwn bool `json:"without_own,omitempty"`
+	// Boundary is the company whose section reach shared is. Without one it is
+	// that of the companies that they and all Readers belong to.
+	Boundary string   `json:"boundary,omitempty"`
+	Readers  []string `json:"readers,omitempty"`
 }
 
 // PersonNote is one memory that a person may be told.

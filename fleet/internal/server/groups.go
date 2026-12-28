@@ -40,6 +40,10 @@ const BrokenGrace = 10 * time.Minute
 type Groups struct {
 	Path string
 	Log  func(format string, args ...any)
+	// WideMemory and Boundary are fleet.yaml's memory.wide and memory.boundary:
+	// without the first a file that gives more of memory than what is shared is broken.
+	WideMemory bool
+	Boundary   string
 	// Fits, when set, is what of a file that parses does not fit the fleet.
 	Fits func(custom.Config) error
 	// Tell, when set, is called with what Log says of a file that broke, or is good again.
@@ -166,6 +170,11 @@ func (g *Groups) now() map[string]custom.Group {
 // parse is a file's text, with every check that there is.
 func (g *Groups) parse(b []byte) (custom.Config, error) {
 	c, err := custom.Parse(g.Path, b)
+	if err == nil && !g.WideMemory {
+		if err = c.OnlySharedMemory(); err != nil {
+			err = fmt.Errorf("%s: %w", g.Path, err)
+		}
+	}
 	if err == nil && g.Fits != nil {
 		if err = g.Fits(c); err != nil {
 			err = fmt.Errorf("%s: %w", g.Path, err)

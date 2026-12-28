@@ -308,6 +308,8 @@ func (d *DeskMemory) writer(session string) *deskWriter {
 var (
 	errNoRight  = errors.New("somebody who may read this session has no right to memory")
 	errNotKnown = errors.New("it cannot be told now who else can read this session")
+	errFleetds  = errors.New("it runs as fleetd's own OS user, and its owner is no operator of the fleet")
+	errOnlyAll  = errors.New("the memory here is what the company shares, and nothing is kept in it for one person. It can be proposed for everybody instead")
 	errNoReach  = errors.New("this person's groups give no memory in this session")
 	errShared   = errors.New("other people can use this session's OS user too, and could reach your own memory. Say it in a chat of your own")
 )
@@ -387,7 +389,13 @@ func (d *DeskMemory) who(ctx context.Context, w *deskWriter, session string) (c 
 		return nil, is, errNoReach
 	}
 	if s.Owner != "" && !sameLogin(s.Owner, c.Login) {
-		is = is.readBy(d.ownerReach(s, s))
+		is = is.readByOne(s.Owner, d.ownerReach(s, s), ownerOf)
+	}
+	if is.only() { // nobody's own, so it does not matter who else could reach its files
+		return c, d.Groups.known(is), nil
+	}
+	if s.User == "" && s.Owner != "" && !d.operates(s) { // it can read the tokens of fleetd, and the operator's files
+		return nil, is, errFleetds
 	}
 	is, err = d.sharedBy(ctx, is, s, c.Login)
 	return c, is, err
@@ -396,8 +404,12 @@ func (d *DeskMemory) who(ctx context.Context, w *deskWriter, session string) (c 
 // files keeps a text for the writer alone, or proposes it for all.
 func (d *DeskMemory) files(ctx context.Context, session, do, text string) string {
 	c, is, err := d.who(ctx, d.writer(session), session)
-	if err == nil && is.Shared && do == doKeep {
-		err = errShared
+	if err == nil && do == doKeep {
+		if is.only() {
+			err = errOnlyAll
+		} else if is.Shared {
+			err = errShared
+		}
 	}
 	if err != nil {
 		return "It was not kept: " + err.Error() + "."
@@ -412,7 +424,11 @@ type (
 
 func fileMemory(ctx context.Context, keep keepFunc, suggest suggestFunc, by who.Person, where string, all bool, text string) string {
 	if all {
-		if _, err := suggest(ctx, noteLine(by.Login+", in "+where, 300), text, "", time.Now()); err != nil {
+		from := by.Login
+		if by.Name != "" && by.Name != by.Login {
+			from = by.Name + " (" + by.Login + ")"
+		}
+		if _, err := suggest(ctx, noteLine(from+", in "+where, 300), text, "", time.Now()); err != nil {
 			return "It was not proposed: " + err.Error() + "."
 		}
 		return "Proposed for everybody's memory. It is not there before somebody has said yes."
@@ -423,14 +439,14 @@ func fileMemory(ctx context.Context, keep keepFunc, suggest suggestFunc, by who.
 	return "Kept in the own memory of " + by.Login + "."
 }
 
-// recall also says whether what is the writer's alone was left out.
-func (d *DeskMemory) recall(ctx context.Context, w *deskWriter, session, query string, asked bool) (notes []outbound.PersonNote, without bool, err error) {
+// recall also says how far it reached.
+func (d *DeskMemory) recall(ctx context.Context, w *deskWriter, session, query string, asked bool) (notes []outbound.PersonNote, is memoryReach, err error) {
 	c, is, err := d.who(ctx, w, session)
 	if err == nil && is.None {
 		err = errNoRight
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, is, err
 	}
 	wait, few := memoryWait, memoryFew
 	if asked {
@@ -438,8 +454,8 @@ func (d *DeskMemory) recall(ctx context.Context, w *deskWriter, session, query s
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	got, err := d.Ask(ctx, query, few, outbound.MemoryAsker{Login: c.Login, Email: c.Person.Email, Reach: is.Reach, WithoutOwn: is.Along})
-	return got.Notes, is.Along, err
+	got, err := d.Ask(ctx, query, few, d.Groups.asker(who.Person{Login: c.Login, Email: c.Person.Email}, is))
+	return got.Notes, is, err
 }
 
 // noteLine is a memory as one line, so that it cannot look like a line of its
@@ -484,8 +500,14 @@ func memoryNotes(notes []outbound.PersonNote, asked bool) string {
 
 // foundNotes is what a session is told of a look into memory. Only a search is
 // told that something was left out: it is what a person asked for.
-func foundNotes(notes string, asked, without bool) string {
+func foundNotes(notes string, asked bool, is memoryReach) string {
+	without := is.Along
 	switch {
+	case is.only(): // that there could be more is not said
+		if notes == "" && asked {
+			return "Nothing in memory fits.\n"
+		}
+		return notes
 	case notes != "" && !without:
 		return notes + ownToo + "\n"
 	case !asked:
@@ -510,6 +532,14 @@ const (
 
 	doSearch, doKeep, doSuggest = "search", "keep", "suggest"
 )
+
+// noneOf is why a session gets nothing from memory.
+func noneOf(is memoryReach) string {
+	if is.only() {
+		return noneShared(is)
+	}
+	return noneHere
+}
 
 // sayNone says whether a session has yet to be told that it gets no memory.
 func (d *DeskMemory) sayNone(session string) bool {
@@ -541,10 +571,6 @@ func (d *DeskMemory) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	if s.User == "" && s.Owner != "" && !d.operates(s) { // it can read the tokens of fleetd, and the operator's files
-		fmt.Fprintln(w, fleetdsUser)
-		return
-	}
 	d.is(s)
 	do := r.Header.Get(headDo)
 	switch do {
@@ -563,13 +589,15 @@ func (d *DeskMemory) serve(w http.ResponseWriter, r *http.Request) {
 	} else {
 		by = d.reads(name, in.Prompt)
 	}
-	notes, without, err := d.recall(r.Context(), by, name, in.Prompt, asked)
+	notes, is, err := d.recall(r.Context(), by, name, in.Prompt, asked)
 	switch text := memoryNotes(notes, asked); {
 	case errors.Is(err, outbound.ErrNoAsker):
 		fmt.Fprintln(w, unsureWriter)
+	case errors.Is(err, errFleetds):
+		fmt.Fprintln(w, fleetdsUser)
 	case errors.Is(err, errNoRight):
 		if d.sayNone(name) || asked {
-			fmt.Fprintln(w, noneHere)
+			fmt.Fprintln(w, noneOf(is))
 		}
 	case err != nil && asked:
 		fmt.Fprintf(w, "Memory was not read: %v.\n", err)
@@ -578,6 +606,6 @@ func (d *DeskMemory) serve(w http.ResponseWriter, r *http.Request) {
 			d.Log("desk: session %s: memory was not read: %v", name, err)
 		}
 	default:
-		io.WriteString(w, foundNotes(text, asked, without))
+		io.WriteString(w, foundNotes(text, asked, is))
 	}
 }
