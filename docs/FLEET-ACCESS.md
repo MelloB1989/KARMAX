@@ -238,6 +238,11 @@ minutes at most. To take all access away at once, write `groups: {}`, or delete 
 A change counts once the file has stayed as it is for 0.2 seconds. While it is being saved it can be empty, gone or cut short, and what is cut
 off can be a limit.
 
+**Nobody has memory while the file is bad**, an admin neither: broken, emptied, gone, unreadable, or with a memory right that fleet.yaml does not
+allow. Such a file does not say who else may read a session. All else goes on as above, `fleetctl access check` says so, and memory is back by itself
+once the file is good. A message sent while a change settles waits for it, 0.3 seconds at most, and then goes without notes. `groups: {}` is a good
+file, so an admin keeps memory with it; deleting the file takes it from them too, until there is one again or fleetd starts anew.
+
 ## Profiles: chats that belong to no agent, and commands with lent access
 
 ```yaml
