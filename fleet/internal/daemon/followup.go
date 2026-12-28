@@ -37,6 +37,9 @@ func (f *Fleet) openTask(id string) (*ledger.Task, error) {
 // instead: the output of its ask, not a new message. Follow-ups to one task go
 // one after another, in the order they came (followTurn).
 func (f *Fleet) Followup(ctx context.Context, task, from, text string, now time.Time) error {
+	if f.cfg.Tasks.CloseAfter() <= 0 { // nothing closes by itself, and nothing opens again
+		return f.followup(ctx, task, from, text, now)
+	}
 	defer f.followStart(task)() // standing.go: it is not closed meanwhile
 	next, err := f.followTurn(ctx, task)
 	if err != nil {
@@ -50,6 +53,11 @@ func (f *Fleet) Followup(ctx context.Context, task, from, text string, now time.
 	}
 	// From here the follow-up is on the ledger, or its sender gets an error.
 	defer func() { f.logErr("reopening of "+task, f.db.EndReopening(task, false)) }()
+	return f.followup(ctx, task, from, text, now)
+}
+
+// followup is Followup to a task that is open.
+func (f *Fleet) followup(ctx context.Context, task, from, text string, now time.Time) error {
 	t, err := f.openTask(task)
 	if err != nil {
 		return err

@@ -244,6 +244,9 @@ func (f *Fleet) waitsOf(s *standing) *fleetapi.Waits {
 // reported done long enough ago, and reminds of what waits for an answer.
 func (f *Fleet) tendStanding(ctx context.Context, now time.Time) {
 	after := f.cfg.Tasks.CloseAfter()
+	if after <= 0 {
+		return
+	}
 	f.stand.mu.Lock()
 	first := f.stand.since.IsZero()
 	if first {
@@ -254,9 +257,6 @@ func (f *Fleet) tendStanding(ctx context.Context, now time.Time) {
 	f.stand.mu.Unlock()
 	for _, r := range toLeads {
 		f.logErr("telling "+r.To, f.sendReminder(ctx, r.To, r.Text, now))
-	}
-	if after <= 0 {
-		return
 	}
 	if first {
 		f.sayTasksClose(ctx, after, now)

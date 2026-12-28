@@ -275,8 +275,10 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		_ = db.UpsertAgent(ledger.Agent{Name: w.Name, Host: w.Host, Account: w.Account, Models: w.Models,
 			Container: w.Container, Image: cfg.Image, Enabled: st.Phase != reconcile.Disabled, Reason: st.DisabledReason})
 	}
-	if err := f.settleTasks(time.Now()); err != nil { // reopen_task.go
-		return nil, err
+	if cfg.Tasks.CloseAfter() > 0 {
+		if err := f.settleTasks(time.Now()); err != nil { // reopen_task.go
+			return nil, err
+		}
 	}
 	return f, nil
 }
@@ -1911,7 +1913,7 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 		// after; restoring would overwrite that with the older copy.
 		return fmt.Errorf("%s is already running session %s; nothing to restore", name, cur)
 	}
-	if task != "" && st.Task != task {
+	if on := f.reopeningOn(name); on != "" && on == task && st.Task != task {
 		return fmt.Errorf("%w: %s was given other work meanwhile", ErrConflict, name)
 	}
 	if st.Phase == reconcile.Working {
