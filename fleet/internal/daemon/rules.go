@@ -97,15 +97,16 @@ type change struct {
 	report        check.Report
 }
 
-// owed is what a change lacks of what the rules of its repo, its kind and the paths it touched require.
-func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) ([]string, error) {
+// owed is what a change lacks of what the rules of its repo, its kind and the paths it touched require; unchecked are
+// the rules it holds by a job whose command nobody named.
+func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) (out, unchecked []string, _ error) {
 	files, err := check.Changed(ctx, c.git, c.base, c.head)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	touched := later.Touched(check.Paths(files), globMatch)
-	var out []string
-	for _, k := range slices.Concat(now, touched).Checks() {
+	in := slices.Concat(now, touched)
+	for _, k := range in.Checks() {
 		var bad []string
 		switch k {
 		case rules.CheckTests:
@@ -113,23 +114,28 @@ func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) ([]str
 		case rules.CheckReport:
 			bad = c.report.Missing()
 		case rules.CheckJob:
-			bad, err = f.jobProof(c)
+			bad, err = f.jobProof(c, in.Requiring(k))
 		case rules.CheckBrowser:
-			bad, err = f.browserProof(c)
+			bad, err = f.browserProof(c, in.Requiring(k))
 		default:
 			err = fmt.Errorf("no check %q", k)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("check %s: %w", k, err)
+			return nil, nil, fmt.Errorf("check %s: %w", k, err)
 		}
 		for _, b := range bad {
 			out = append(out, k+": "+b)
 		}
 	}
+	for _, r := range in {
+		if !r.NamesCommands() && (slices.Contains(r.Checks, rules.CheckJob) || slices.Contains(r.Checks, rules.CheckBrowser)) {
+			unchecked = append(unchecked, r.Name)
+		}
+	}
 	if s := touched.Skills(); len(out) > 0 && len(s) > 0 {
 		out = append(out, "the change touches paths with skills of their own; read them (~/.claude/skills/<name>/SKILL.md): "+strings.Join(s, ", "))
 	}
-	return out, nil
+	return out, unchecked, nil
 }
 
 // doneJobs are the jobs of the change's task (its project's, when it has one) that ended 0 on its head, newest first.
@@ -145,8 +151,9 @@ func (f *Fleet) doneJobs(c change) ([]ledger.Job, error) {
 	}), err
 }
 
-// jobProof says why no job proves the change: every job its report names must be one of doneJobs, and it names one.
-func (f *Fleet) jobProof(c change) ([]string, error) {
+// jobProof says why no job proves the change: every job its report names must be one of doneJobs, it names one, and
+// for each rule that names commands one of them ran such a command.
+func (f *Fleet) jobProof(c change, in rules.Set) ([]string, error) {
 	done, err := f.doneJobs(c)
 	if err != nil {
 		return nil, err
@@ -154,9 +161,10 @@ func (f *Fleet) jobProof(c change) ([]string, error) {
 	if len(c.report.Jobs) == 0 {
 		return []string{fmt.Sprintf("the report's tests line names no job that ended 0 on %s", shortSHA(c.head))}, nil
 	}
+	named := slices.DeleteFunc(slices.Clone(done), func(j ledger.Job) bool { return !slices.Contains(c.report.Jobs, j.ID) })
 	var bad []string
 	for _, id := range c.report.Jobs {
-		if slices.ContainsFunc(done, func(j ledger.Job) bool { return j.ID == id }) {
+		if slices.ContainsFunc(named, func(j ledger.Job) bool { return j.ID == id }) {
 			continue
 		}
 		why := "is not a job of this task"
@@ -174,23 +182,49 @@ func (f *Fleet) jobProof(c change) ([]string, error) {
 		}
 		bad = append(bad, "job "+id+" "+why)
 	}
+	for _, r := range in {
+		if r.NamesCommands() && !slices.ContainsFunc(named, func(j ledger.Job) bool { return r.Counts(j.Cmd) }) {
+			bad = append(bad, fmt.Sprintf("no job the report names ran a command that counts for rule %s on %s: run %s", r.Name, shortSHA(c.head), r.Counted()))
+		}
+	}
 	return bad, nil
 }
 
 // maxBrowserFile is the most of a browser run's results that is read.
 const maxBrowserFile = 32 << 20
 
-// browserProof says why no browser run proves the change: a job on its head brought back results that count.
-func (f *Fleet) browserProof(c change) ([]string, error) {
+// browserProof says why no browser run proves the change: for each rule, a job on its head whose command counts
+// brought back results that count.
+func (f *Fleet) browserProof(c change, in rules.Set) ([]string, error) {
 	done, err := f.doneJobs(c)
 	if err != nil {
 		return nil, err
 	}
-	why := fmt.Sprintf("no job that ended 0 on %s left the artifact %s", shortSHA(c.head), check.BrowserFile)
-	for _, j := range done {
-		as, err := f.db.JobArtifacts(j.ID)
+	var bad []string
+	for _, r := range in {
+		why, err := f.browserRun(c, r, done)
 		if err != nil {
 			return nil, err
+		}
+		if why != "" && !slices.Contains(bad, why) {
+			bad = append(bad, why)
+		}
+	}
+	return bad, nil
+}
+
+func (f *Fleet) browserRun(c change, r rules.Rule, done []ledger.Job) (string, error) {
+	why := fmt.Sprintf("no job that ended 0 on %s left the artifact %s", shortSHA(c.head), check.BrowserFile)
+	if r.NamesCommands() {
+		why = fmt.Sprintf("no job that ran a command that counts for rule %s, and ended 0 on %s, left the artifact %s: run %s", r.Name, shortSHA(c.head), check.BrowserFile, r.Counted())
+	}
+	for _, j := range done {
+		if r.NamesCommands() && !r.Counts(j.Cmd) {
+			continue
+		}
+		as, err := f.db.JobArtifacts(j.ID)
+		if err != nil {
+			return "", err
 		}
 		for _, a := range as {
 			if path.Base(a.Name) != check.BrowserFile {
@@ -201,12 +235,12 @@ func (f *Fleet) browserProof(c change) ([]string, error) {
 				err = check.Browser(b)
 			}
 			if err == nil {
-				return nil, nil
+				return "", nil
 			}
 			why = fmt.Sprintf("job %s: %v", j.ID, err)
 		}
 	}
-	return []string{why}, nil
+	return why, nil
 }
 
 func readCapped(file string, most int64) ([]byte, error) {
@@ -253,19 +287,23 @@ func (f *Fleet) checkReport(ctx context.Context, from, to, text string, back boo
 	}
 	cctx, cancel := context.WithTimeout(ctx, reportCheckTimeout)
 	defer cancel()
-	bad, err := f.reportOwes(cctx, t, kind, rep)
+	bad, unchecked, err := f.reportOwes(cctx, t, kind, rep)
 	if err != nil {
 		f.Log("task %s: its report was not checked: %v", task, err)
 		return "\n[fleetd] This report was not checked against the fleet's rules: " + oneLine(err.Error()), nil
+	}
+	note := ""
+	if len(unchecked) > 0 {
+		note = "\n[fleetd] command not checked: a job ended 0, but no command that counts is named by rule " + strings.Join(unchecked, ", ")
 	}
 	f.ruling.mu.Lock()
 	defer f.ruling.mu.Unlock()
 	if len(bad) == 0 {
 		delete(f.ruling.back, task)
-		return "", nil
+		return note, nil
 	}
 	if !back || f.ruling.back[task] >= maxSentBack {
-		return "\n[fleetd] This report does not hold what the fleet's rules ask: " + oneLine(strings.Join(bad, "; ")), nil
+		return "\n[fleetd] This report does not hold what the fleet's rules ask: " + oneLine(strings.Join(bad, "; ")) + note, nil
 	}
 	if f.ruling.back == nil {
 		f.ruling.back = map[string]int{}
@@ -277,30 +315,30 @@ func (f *Fleet) checkReport(ctx context.Context, from, to, text string, back boo
 }
 
 // reportOwes is what a report's change lacks, read in the canonical repo, where its agent's branch is by now.
-func (f *Fleet) reportOwes(ctx context.Context, t *ledger.Task, kind string, rep check.Report) ([]string, error) {
+func (f *Fleet) reportOwes(ctx context.Context, t *ledger.Task, kind string, rep check.Report) (bad, unchecked []string, _ error) {
 	set, err := f.ruleSet()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	now, later := set.For(t.Repo, kind)
 	if rep.Branch == "" {
 		if len(now.Checks()) == 0 {
-			return nil, nil // work that only read: no change, nothing owed
+			return nil, nil, nil // work that only read: no change, nothing owed
 		}
-		return rep.Missing(), nil
+		return rep.Missing(), nil, nil
 	}
 	if len(now.Checks()) == 0 && len(later.Checks()) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if t.Repo == "" {
-		return nil, errors.New("the task names no repo")
+		return nil, nil, errors.New("the task names no repo")
 	}
 	if err := safegit.CheckBranch(rep.Branch); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	project, err := f.db.TaskFiled(t.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	base := cmp.Or(slices.Concat(now, later).Base(), "main")
 	if project != "" {
@@ -318,14 +356,14 @@ func (f *Fleet) reportOwes(ctx context.Context, t *ledger.Task, kind string, rep
 	}
 	head, err := commit("refs/heads/"+rep.Branch, "refs/remotes/origin/"+rep.Branch)
 	if err != nil {
-		return nil, fmt.Errorf("branch %s: %w", rep.Branch, err)
+		return nil, nil, fmt.Errorf("branch %s: %w", rep.Branch, err)
 	}
 	if !strings.HasPrefix(head, rep.SHA) {
-		return []string{fmt.Sprintf("branch %s is at %s, not at the %s you report", rep.Branch, shortSHA(head), rep.SHA)}, nil
+		return []string{fmt.Sprintf("branch %s is at %s, not at the %s you report", rep.Branch, shortSHA(head), rep.SHA)}, nil, nil
 	}
 	from, err := commit("refs/remotes/origin/"+base, "refs/heads/"+base)
 	if err != nil {
-		return nil, fmt.Errorf("base %s: %w", base, err)
+		return nil, nil, fmt.Errorf("base %s: %w", base, err)
 	}
 	return f.owed(ctx, now, later, change{git: git, base: from, head: head, task: t.ID, project: project, report: rep})
 }
@@ -367,7 +405,8 @@ func (f *Fleet) mergeRules(ctx context.Context, m *ledger.Merge) string {
 				break
 			}
 		}
-		return f.owed(gctx, now, later, c)
+		bad, _, err := f.owed(gctx, now, later, c)
+		return bad, err
 	}()
 	if err != nil {
 		return "the fleet's rules could not be checked: " + err.Error()
@@ -380,8 +419,9 @@ func (f *Fleet) mergeRules(ctx context.Context, m *ledger.Merge) string {
 
 var commitID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 
-// cleanCommitScript prints the commit of the worktree $1 is in, when nothing in it is uncommitted.
-const cleanCommitScript = `cd "$1" && s=$(git status --porcelain) && [ -z "$s" ] && git rev-parse --verify 'HEAD^{commit}'`
+// cleanCommitScript prints the commit of the worktree $1 is at the top of, when nothing in it is uncommitted:
+// from below its top the same command would do less.
+const cleanCommitScript = `cd "$1" && p=$(git rev-parse --show-prefix) && [ -z "$p" ] && s=$(git status --porcelain) && [ -z "$s" ] && git rev-parse --verify 'HEAD^{commit}'`
 
 // cleanCommit is the commit an agent's job is about to ship, "" when its worktree holds anything else or cannot say.
 func (f *Fleet) cleanCommit(ctx context.Context, j ledger.Job) string {

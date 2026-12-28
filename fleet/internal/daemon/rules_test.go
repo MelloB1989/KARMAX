@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,7 +107,12 @@ func ruled(t *testing.T, plan, text string) (r *mergeRig, agent, task, branch st
 
 func (r *mergeRig) proofJob(t *testing.T, id, agent, task, commit string, exit int, results string) {
 	t.Helper()
-	if err := r.f.db.AddJob(ledger.Job{ID: id, Agent: agent, Task: task, Project: "shop", Kind: ledger.JobTest, Cmd: "go test ./...", Dir: "/work/wt/cart", State: ledger.JobQueued, Queued: r.now}); err != nil {
+	r.proofCmd(t, id, agent, task, commit, "go test ./...", exit, results)
+}
+
+func (r *mergeRig) proofCmd(t *testing.T, id, agent, task, commit, cmd string, exit int, results string) {
+	t.Helper()
+	if err := r.f.db.AddJob(ledger.Job{ID: id, Agent: agent, Task: task, Project: "shop", Kind: ledger.JobTest, Cmd: cmd, Dir: "/work/wt/cart", State: ledger.JobQueued, Queued: r.now}); err != nil {
 		t.Fatal(err)
 	}
 	st := ledger.JobDone
@@ -187,8 +193,78 @@ func TestAReportThatDoesNotHoldIsSentBackAndAGoodOneDelivered(t *testing.T) {
 	if err := tell(reportOf(branch, head, good)); err != nil {
 		t.Fatal(err)
 	}
-	if filed() != n+1 {
-		t.Fatal("the good report was not filed")
+	rs, err := r.f.db.TaskReports(task, 0)
+	if err != nil || len(rs) != n+1 || !strings.Contains(rs[n].Text, "command not checked") || !strings.Contains(rs[n].Text, "rule code") {
+		t.Fatalf("the good report, whose rule names no command: %+v %v", rs, err)
+	}
+}
+
+func TestAJobProvesAChangeOnlyWithACommandTheRuleNames(t *testing.T) {
+	t.Parallel()
+	named := strings.Replace(testRules, "checks: [tests, report, job]", `checks: [tests, report, job]
+    commands: ["go test ./..."]`, 1)
+	named = strings.Replace(named, "checks: [browser]", `checks: [browser]
+    command_patterns: ['npx playwright test( --reporter=json)?']`, 1)
+	r, agent, task, branch := ruled(t, mergePlan, named)
+	r.work(t, branch, "cart.go", "package cart\n")
+	head := r.work(t, branch, "cart_test.go", "package cart\n")
+	n := 0
+	id := func() string { n++; return fmt.Sprintf("j-20261228-101112-%06x", n) }
+	tell := func(jobs string) error {
+		r.f.ruling.back = nil
+		return r.f.Tell(context.Background(), agent, "lead-shop", reportOf(branch, head, jobs), r.tick())
+	}
+	for _, cmd := range []string{"true", "go test ./... || true", "go test ./...; true", "go test ./cart", "cd cart && go test ./..."} {
+		j := id()
+		r.proofCmd(t, j, agent, task, head, cmd, 0, "")
+		if err := tell(j); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "counts for rule code") || !strings.Contains(err.Error(), "`go test ./...`") {
+			t.Errorf("%s: %v", cmd, err)
+		}
+	}
+	// The right command does not count when it failed, or beside the report's own job.
+	failed := id()
+	r.proofCmd(t, failed, agent, task, head, "go test ./...", 1, "")
+	if err := tell(failed); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "did not end 0") {
+		t.Errorf("failed: %v", err)
+	}
+	right := id()
+	r.proofCmd(t, right, agent, task, head, "go test ./...", 0, "")
+	if err := tell("j-20261228-101112-000001"); !errors.Is(err, ErrRefused) {
+		t.Errorf("the right job is not the one named: %v", err)
+	}
+	if err := tell(right); err != nil {
+		t.Fatal(err)
+	}
+	if rs, err := r.f.db.TaskReports(task, 0); err != nil || strings.Contains(rs[len(rs)-1].Text, "command not checked") {
+		t.Fatalf("%+v %v", rs, err)
+	}
+	// The browser's results count only from a command that runs the browser.
+	const passed = `{"stats":{"expected":3,"unexpected":0}}`
+	r.work(t, branch, "web/cart.tsx", "export {}\n")
+	head = r.work(t, branch, "web/cart.test.tsx", "it('x')\n")
+	right, written := id(), id()
+	r.proofCmd(t, right, agent, task, head, "go test ./...", 0, "")
+	r.proofCmd(t, written, agent, task, head, "cp old.json browser-results.json", 0, passed)
+	if err := tell(right); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "counts for rule screen") {
+		t.Fatalf("a written result: %v", err)
+	}
+	r.proofCmd(t, id(), agent, task, head, "npx playwright test --reporter=json", 0, passed)
+	if err := tell(right); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheMergeGateTakesNoOtherCommandEither(t *testing.T) {
+	t.Parallel()
+	r, agent, task, _ := ruled(t, mergePlan, strings.Replace(testRules, "checks: [tests, report, job]", `checks: [job]
+    commands: ["go test ./..."]`, 1))
+	head := r.reported(t, "cart_test.go", "package cart\n")
+	r.proofCmd(t, job1, agent, task, head, "true", 0, "")
+	if err := r.f.db.AddRelay(ledger.Relay{From: agent, To: "lead-shop", Task: task, Text: reportOf("fleet/"+agent+"/cart", head, job1), Kind: ledger.KindReport, At: r.now, Delivered: true}); err != nil {
+		t.Fatal(err)
+	}
+	if m := r.queue(t); m.CI != ledger.GateFailed || !strings.Contains(m.Error, "counts for rule code") {
+		t.Fatalf("%+v", m)
 	}
 }
 
@@ -322,8 +398,8 @@ func TestAJobRecordsItsCommitOnlyFromACleanWorktree(t *testing.T) {
 		}
 		return inner(name)
 	}
-	commit := func() string {
-		j, err := r.f.SubmitJob(ctx, fleetapi.JobRequest{From: agent, Cmd: "go test ./...", Dir: wt}, r.tick())
+	commit := func(dir string) string {
+		j, err := r.f.SubmitJob(ctx, fleetapi.JobRequest{From: agent, Cmd: "go test ./...", Dir: dir}, r.tick())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -334,11 +410,18 @@ func TestAJobRecordsItsCommitOnlyFromACleanWorktree(t *testing.T) {
 		}
 		return got.Commit
 	}
-	if got := commit(); got != head {
+	if got := commit(wt); got != head {
 		t.Fatalf("clean: %q, want %q", got, head)
 	}
+	sub := filepath.Join(wt, "sub")
+	writeFile(t, filepath.Join(sub, "a.go"), "package sub\n")
+	gitIn(t, wt, "add", "-A")
+	gitIn(t, wt, "commit", "--quiet", "-m", "sub")
+	if got := commit(sub); got != "" {
+		t.Fatalf("from below the top: %q", got)
+	}
 	writeFile(t, filepath.Join(wt, "new.go"), "package cart\n")
-	if got := commit(); got != "" {
+	if got := commit(wt); got != "" {
 		t.Fatalf("with an uncommitted file: %q", got)
 	}
 }

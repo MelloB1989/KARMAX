@@ -1660,6 +1660,24 @@ gives `skills`, up to five `core` lines and `checks`.
 | `job` | the jobs the report names are the task's, ended 0, and ran on the reported commit from a clean worktree; it names at least one |
 | `browser` | such a job left `browser-results.json` (Playwright's json report) with a test passed and none failed |
 
+A job that ended 0 proves only what its command does: `true` ends 0 too. So a
+rule names the commands that count for its `job` and `browser` checks:
+
+```yaml
+    checks: [job]
+    commands: ["go test -race ./...", "cd web && npm test"]   # the exact text
+    command_patterns: ['go test( -race)? \./\.\.\.']           # a regular expression for the whole command
+```
+
+The command is the one fleetd recorded; run below the worktree's top it begins
+with `cd <dir> && `. What a pattern matches must be a single command: one with
+`;`, `|`, `&`, a redirection, `$`, a bracket or `#` in it never counts by a
+pattern, only as exact text. One of the rule's commands is enough; two that
+must both run are two rules. The brief tells the agent which count. Without
+either, any command counts and the report is delivered with the note "command
+not checked". What the command runs is in the repository (a `Makefile`, a
+script), so a change to that is the reviewer's to see.
+
 The first also runs in a repository's CI, with the whole history checked out:
 
     go build -o fleet-check ./cmd/fleet-check          # in fleet/

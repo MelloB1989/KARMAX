@@ -43,4 +43,6 @@ The tests line of your report names the job:
 
     tests: `<command>` → 214 passed, 0 failed, j-20260102-101112-a1b2c3
 
+When your brief says which command counts, run exactly that one, with nothing before or after it (`|| true`, `; echo`, a narrower path): another command is no proof.
+
 fleetd looks the job up: it must be one of your task, have ended 0, and have run on exactly the commit you report. A commit after it, even a small one, needs a new run.

@@ -70,6 +70,57 @@ func TestRulesAreChosenByRepoKindAndPath(t *testing.T) {
 	}
 }
 
+func TestOnlyTheCommandsARuleNamesCount(t *testing.T) {
+	s, err := Parse([]byte(`rules:
+  - name: exact
+    kinds: [k]
+    checks: [job]
+    commands: ["go test -race ./...", "cd web && npm test"]
+  - name: pattern
+    kinds: [k]
+    checks: [job]
+    command_patterns: ['go test( -race)? \./\.\.\.', 'npm (run )?test', '(cd web && )?make .*']
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cmd, want := range map[string][2]bool{
+		"go test -race ./...":                {true, true},
+		"  go test -race ./...\n":            {true, true},
+		"go test ./...":                      {false, true},
+		"cd web && npm test":                 {true, false},
+		"cd web && make check":               {false, true},
+		"cd other && make check":             {false, false},
+		"make check || true":                 {false, false},
+		"make check; true":                   {false, false},
+		"make check\ntrue":                   {false, false},
+		"make check & true":                  {false, false},
+		"make $(true)":                       {false, false},
+		"make `true`":                        {false, false},
+		"cd web && make check && true":       {false, false},
+		"true":                               {false, false},
+		"true # go test -race ./...":         {false, false},
+		"go test -race ./... || true":        {false, false},
+		"go test -race ./...; true":          {false, false},
+		"go test -race ./cart":               {false, false},
+		"go test -race -run Nothing ./...":   {false, false},
+		"echo go test -race ./...":           {false, false},
+		"cd other && go test -race ./...":    {false, false},
+		"go test -race ./... -skip Anything": {false, false},
+		"":                                   {false, false},
+	} {
+		if got := [2]bool{s[0].Counts(cmd), s[1].Counts(cmd)}; got != want {
+			t.Errorf("%q: exact, pattern = %v, want %v", cmd, got, want)
+		}
+	}
+	if b := Brief(s, nil); !strings.Contains(b, "For rule exact only a job counts whose command is `go test -race ./...`, or `cd web && npm test`.") {
+		t.Errorf("the brief does not name them:\n%s", b)
+	}
+	if (Rule{Patterns: []string{"a)|(?:.*"}}).Counts("true") {
+		t.Error("a pattern broke out of its anchors")
+	}
+}
+
 func TestARuleThatWouldNotWorkIsRefused(t *testing.T) {
 	for name, in := range map[string]string{
 		"unknown field":  "rules: [{name: a, skill: [x]}]",
@@ -81,6 +132,10 @@ func TestARuleThatWouldNotWorkIsRefused(t *testing.T) {
 		"bad glob":       "rules: [{name: a, paths: ['db/[x'], skills: [x]}]",
 		"half stars":     "rules: [{name: a, paths: ['db/**.sql'], skills: [x]}]",
 		"skill's name":   "rules: [{name: a, skills: ['../x']}]",
+		"no job check":   "rules: [{name: a, kinds: [k], checks: [tests], commands: [make]}]",
+		"empty command":  "rules: [{name: a, kinds: [k], checks: [job], commands: ['']}]",
+		"bad pattern":    "rules: [{name: a, kinds: [k], checks: [job], command_patterns: ['a)|(b']}]",
+		"any command":    "rules: [{name: a, kinds: [k], checks: [job], command_patterns: ['.+']}]",
 		"a long core":    "rules: [{name: a, core: [a, b, c, d, e, f]}]",
 	} {
 		if _, err := Parse([]byte(in)); err == nil {

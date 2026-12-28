@@ -9,6 +9,12 @@
 # `fleetctl run --kind` or a plan task's `kind:` says) or paths (what the
 # change touches). A rule with checks needs one of the two. Checks: tests,
 # report, job, browser.
+#
+# `commands` names what counts as proof for a rule's job and browser checks:
+# the exact text of the job's command, or, under `command_patterns`, a regular
+# expression for the whole of it. Any one of them is enough, so a second
+# command that must run too needs a rule of its own. Without them a job of any
+# command counts, and the report is marked "command not checked".
 rules:
   - name: every-task
     skills: [repo-map, done-evidence]
@@ -23,7 +29,21 @@ rules:
     core:
       - Write the test first and see it fail; never skip or loosen one.
       - Commit, then run the full tests as a job (fleetctl job run) and name its id in the report.
-    checks: [tests, report, job]
+    checks: [tests, report]
+
+  - name: orchard-api-tests
+    repos: ["orchard-api"]
+    kinds: [backend, migration]
+    paths: ["**/*.go"]
+    checks: [job]
+    commands: ["go test -race ./..."]
+
+  - name: orchard-web-tests
+    repos: ["orchard-web", "orchard-admin"]
+    kinds: [frontend]
+    paths: ["src/**"]
+    checks: [job]
+    commands: ["npm test", "npm ci && npm test"]
 
   - name: screens
     repos: ["orchard-web", "orchard-admin"]
@@ -33,6 +53,7 @@ rules:
     core:
       - Prove it in a real browser, and look at the screenshot yourself.
     checks: [browser]
+    command_patterns: ['PLAYWRIGHT_JSON_OUTPUT_NAME=browser-results\.json npx playwright test( e2e/[a-z-]+\.spec\.ts)* --reporter=json']
 
   - name: rights-and-data
     repos: ["orchard-*"]

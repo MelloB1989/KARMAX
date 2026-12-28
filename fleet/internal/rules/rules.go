@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -44,6 +45,10 @@ type Rule struct {
 	Skills []string `yaml:"skills"`
 	Core   []string `yaml:"core"`
 	Checks []string `yaml:"checks"`
+	// Commands and Patterns are the commands whose job counts as proof for the rule's job and browser checks: the
+	// exact text, or a regular expression that must match the whole of it (Counts). With neither, any command does.
+	Commands []string `yaml:"commands"`
+	Patterns []string `yaml:"command_patterns"`
 	// Base is the branch a change in the repo is compared with, for a task of no project; default main.
 	Base string `yaml:"base"`
 }
@@ -117,6 +122,21 @@ func Parse(b []byte) (Set, error) {
 				bad("check %q: want one of %s", c, strings.Join(Checks, ", "))
 			}
 		}
+		if r.NamesCommands() && !slices.Contains(r.Checks, CheckJob) && !slices.Contains(r.Checks, CheckBrowser) {
+			bad("commands count for the checks %s and %s, and it requires neither", CheckJob, CheckBrowser)
+		}
+		for _, c := range r.Commands {
+			if strings.TrimSpace(c) == "" {
+				bad("an empty command")
+			}
+		}
+		for _, p := range r.Patterns {
+			if re, err := regexp.Compile(p); err != nil {
+				bad("command pattern %q: %v", p, err)
+			} else if re = regexp.MustCompile("^(?:" + p + ")$"); re.MatchString("") || re.MatchString("true") {
+				bad("command pattern %q would take the command true", p)
+			}
+		}
 		for _, s := range r.Skills {
 			if !skills.Name.MatchString(s) {
 				bad("%q is not a skill's name", s)
@@ -150,6 +170,49 @@ func Parse(b []byte) (Set, error) {
 		}
 	}
 	return f.Rules, errors.Join(errs...)
+}
+
+// NamesCommands says the rule names the commands that count.
+func (r Rule) NamesCommands() bool { return len(r.Commands)+len(r.Patterns) > 0 }
+
+// cdPrefix is what fleetctl job run puts before a command given in a directory below the worktree's top.
+var cdPrefix = regexp.MustCompile(`^cd [A-Za-z0-9_./@+-]+ && `)
+
+// Counts says a job's command, as it was recorded, is one the rule names: one of Commands to the letter, or matched
+// from end to end by one of Patterns. A command a pattern matches is a single one: with anything in it that chains,
+// hides an exit code, redirects or comments out (cmd || true; cmd # x), it does not count, however loose the pattern.
+func (r Rule) Counts(cmd string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if slices.ContainsFunc(r.Commands, func(c string) bool { return strings.TrimSpace(c) == cmd }) {
+		return true
+	}
+	if strings.ContainsAny(cdPrefix.ReplaceAllString(cmd, ""), ";|&<>()`$#\\\r\n") {
+		return false
+	}
+	return slices.ContainsFunc(r.Patterns, func(p string) bool {
+		if _, err := regexp.Compile(p); err != nil { // alone first: "a)|(b" is one only between our brackets
+			return false
+		}
+		re, err := regexp.Compile("^(?:" + p + ")$")
+		return err == nil && re.MatchString(cmd)
+	})
+}
+
+// Counted is the commands the rule names, to be read by an agent.
+func (r Rule) Counted() string {
+	var out []string
+	for _, c := range r.Commands {
+		out = append(out, "`"+strings.TrimSpace(c)+"`")
+	}
+	for _, p := range r.Patterns {
+		out = append(out, "one command that matches ^(?:"+p+")$")
+	}
+	return strings.Join(out, ", or ")
+}
+
+// Requiring are the rules with a check.
+func (s Set) Requiring(c string) Set {
+	return slices.DeleteFunc(slices.Clone(s), func(r Rule) bool { return !slices.Contains(r.Checks, c) })
 }
 
 // Kinds is every kind a rule names, sorted.
@@ -266,6 +329,11 @@ func Brief(now, later Set) string {
 	}
 	for _, c := range slices.Concat(now, later).Checks() {
 		b.WriteString("Check " + c + ": " + proof[c] + ".\n")
+	}
+	for _, r := range slices.Concat(now, later) {
+		if r.NamesCommands() {
+			b.WriteString("For rule " + r.Name + " only a job counts whose command is " + r.Counted() + ".\n")
+		}
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
