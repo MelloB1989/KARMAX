@@ -1683,6 +1683,11 @@ The first also runs in a repository's CI, with the whole history checked out:
     go build -o fleet-check ./cmd/fleet-check          # in fleet/
     fleet-check tests --base origin/main --head HEAD   # 0 holds, 1 does not, 2 could not tell
 
+It runs git as fleetd does, and answers 2 for a repository whose own
+`.git/config` includes another file or names a program. In GitHub Actions give
+`actions/checkout` `persist-credentials: false`, as some versions keep the
+token in an included file.
+
 A plan without `checks` passes the gate's CI step unchecked. `require_checks:
 true` in `plan.yaml` makes that a failure.
 

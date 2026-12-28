@@ -120,7 +120,8 @@ func Tests(ctx context.Context, git Git, from, to string, files []File) ([]strin
 		}
 	}
 	if len(tests) > 0 {
-		out, err := git(ctx, append([]string{"diff", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--end-of-options", from + "..." + to, "--"}, specs...)...)
+		// --text: a .gitattributes of the change's own could call its tests binary, and the patch would not show them.
+		out, err := git(ctx, append([]string{"diff", "--text", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--end-of-options", from + "..." + to, "--"}, specs...)...)
 		if err != nil {
 			return nil, err
 		}
