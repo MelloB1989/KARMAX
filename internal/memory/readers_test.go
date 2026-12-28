@@ -27,6 +27,7 @@ var unmarkedReads = map[string]string{
 	"Manager.FactsFrom":           "the facts of one source, to be forgotten",
 	"Manager.FindDuplicates":      "compares notes; nothing outside this package calls it",
 	"Manager.Save":                "what became of a write",
+	"Manager.SaveAsSaid":          "what became of a write",
 	"Manager.ReplaceFact":         "what became of a write",
 	"Manager.SaveInPlaceOf":       "what became of a write",
 	"Reader.Sees":                 "yes or no, without a word of the memory",
