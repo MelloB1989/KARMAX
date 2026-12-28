@@ -301,15 +301,27 @@ A report is read as finished only when it has `needs: none` or ends in `done`, a
 - The time runs from the report, from any later message to the agent, or from the start of this fleetd, whichever is
   last. A restart therefore closes nothing early.
 - The task stays open while the agent works or asks (a background command counts as work), while a job, a merge or an
-  approval of it is not finished, while a peer's question to the agent is unanswered, while its commits are not in
-  canonical, and until its report has reached whoever gave it. A lead's task also waits for a turn of the lead after
-  the report. `waits.open` says which.
-- The giver finds one line in the task's thread. It starts no turn.
+  approval of it is not finished, while its commits are not in canonical, and until its report has reached whoever gave
+  it. A lead's task also waits for a turn of the lead after the report.
+- It also stays open while any message for the agent is not delivered, and while anybody waits for its answer: a
+  `question` or a `blocker` sent to it, before or after the report. A progress note, a question back or a reply to an
+  earlier message is no answer. `waits.open` says what keeps it open.
+- At most five tasks close per tick. The first start that finds finished tasks alerts the operators once: how many
+  close in an hour, how to keep one, and how to switch it off.
+- The giver finds one line in the task's thread. It starts no turn. The task's secret grants end, and the line names them.
 - `fleetctl followup <id>` opens such a task again, in the session that worked on it, on a free slot of the same agent.
   With no free slot, or no kept session, it says so and what to do. A task closed with `fleetctl done` stays closed.
+  The reply names the secret grants that ended, for they do not come back by themselves.
+- Bringing the session back takes a while. Follow-ups that come meanwhile wait for it, in order; other messages to that
+  slot are held and go to the session that is brought back. The ledger records the reopening, so a fleetd that starts
+  after a stop in between finishes it, or closes the task as it was and says so in the thread.
 
-**One that asks** is reminded of once to whoever gave the task after the same time, and once more to the orchestrator
-after as long again. A guest's question is never told to the orchestrator.
+**One that asks** is reminded of once to the one it asked after the same time, and once more to the orchestrator
+after as long again. That is whoever gave the task, unless the agent wrote to somebody else: then the giver is told
+nothing of it. Nothing about a guest's task is told to the orchestrator.
+
+Whom an agent asks, and whose message keeps its task open, only the operator's side sees, and the one it asks. Others who
+may see the task see that it waits and why, without names (`fleetapi.Waits.For`).
 
 
 **Messages are not lost to a restart or an outage.** Every relay is written to the ledger *before* it is sent

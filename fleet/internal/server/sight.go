@@ -454,6 +454,16 @@ func (s *sight) history(agent string, n int) ([]ledger.Session, error) {
 	}
 }
 
+// waitsReader is what the caller may know of why an agent waits whose task they
+// see, or do not. A lead is the operator's side in what it sees.
+func (s *sight) waitsReader(sees bool) fleetapi.WaitsReader {
+	_, lead := leadOf(s.r)
+	return fleetapi.WaitsReader{All: s.all() || lead && sees, Task: sees, Own: func(who string) bool {
+		c := callerOf(s.r)
+		return c != nil && ledger.OwnedBy(who, c.Login)
+	}}
+}
+
 // blank is the workers' rows with nothing of a task the caller may not see:
 // that a worker is busy shows (whom to pick), what it does there does not.
 func (s *sight) blank(rows []daemon.Row) []daemon.Row {
@@ -462,8 +472,10 @@ func (s *sight) blank(rows []daemon.Row) []daemon.Row {
 	}
 	out := slices.Clone(rows)
 	for i := range out {
-		if !s.seesWork(out[i]) {
-			out[i].Task, out[i].Session, out[i].Alerts, out[i].Waits = "", "", []string{}, out[i].Waits.Bare()
+		sees := s.seesWork(out[i])
+		out[i].Waits = out[i].Waits.For(s.waitsReader(sees))
+		if !sees {
+			out[i].Task, out[i].Session, out[i].Alerts = "", "", []string{}
 		}
 	}
 	return out

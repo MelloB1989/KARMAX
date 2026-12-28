@@ -192,6 +192,9 @@ func (f *Fleet) escalate(ctx context.Context, now time.Time) {
 	orch := f.cfg.Orchestrator.Name
 	for _, q := range qs {
 		if f.guest(q.Assigner) {
+			if !ledger.OwnedBy(q.To, ledger.OwnerOf(q.Assigner)) {
+				continue // it asked somebody else, who alone is reminded (standing.go)
+			}
 			f.retell(ctx, q, window, now)
 			continue
 		}

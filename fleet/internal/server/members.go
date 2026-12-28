@@ -475,7 +475,21 @@ func (m members) followup(_ http.ResponseWriter, r *http.Request, _ *Caller) (an
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
-	return map[string]bool{"ok": true}, m.ops.Followup(ctx, r.PathValue("id"), from, text, time.Now())
+	return followup(ctx, m.ops, r.PathValue("id"), from, text)
+}
+
+// followup sends one, and answers with what its sender is told besides.
+func followup(ctx context.Context, ops Ops, task, from, text string) (any, error) {
+	var rep daemon.FollowReply
+	err := ops.Followup(daemon.WithFollowReply(ctx, &rep), task, from, text, time.Now())
+	out := map[string]any{"ok": true}
+	if rep.Warning != "" {
+		out["warning"] = rep.Warning
+		if h := (*daemon.Held)(nil); errors.As(err, &h) {
+			h.Note = rep.Warning
+		}
+	}
+	return out, err
 }
 
 func (m members) answer(_ http.ResponseWriter, r *http.Request, _ *Caller) (any, error) {
@@ -608,7 +622,7 @@ func memberErr(r *http.Request, err error) error {
 	}
 	if h := (*daemon.Held)(nil); errors.As(err, &h) { // it is delivered when the agent is back; why it is away is the log's
 		chatLog("groups: %s %q: %v", r.Method, r.URL.Path, err)
-		return &daemon.Held{To: h.To, Cause: errors.New("it does not answer")}
+		return &daemon.Held{To: h.To, Cause: errors.New("it does not answer"), Note: h.Note}
 	}
 	if errors.Is(err, errDraining) || r.Context().Err() != nil {
 		return err

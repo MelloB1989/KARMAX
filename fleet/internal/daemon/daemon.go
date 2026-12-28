@@ -271,6 +271,9 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		_ = db.UpsertAgent(ledger.Agent{Name: w.Name, Host: w.Host, Account: w.Account, Models: w.Models,
 			Container: w.Container, Image: cfg.Image, Enabled: st.Phase != reconcile.Disabled, Reason: st.DisabledReason})
 	}
+	if err := f.settleReopenings(time.Now()); err != nil { // reopen_task.go
+		return nil, err
+	}
 	return f, nil
 }
 
@@ -861,6 +864,9 @@ func (f *Fleet) resend(ctx context.Context, name string, b Box, now time.Time) {
 		return // a send to it is under way, and sends what is pending first
 	}
 	defer mu.Unlock()
+	if f.reopeningOn(name) != "" {
+		return // its session is about to be replaced (reopen_task.go)
+	}
 	f.mu.Lock()
 	failed, fails := f.resendFailed[name], f.resendFails[name]
 	f.mu.Unlock()
@@ -1540,10 +1546,15 @@ func (f *Fleet) reportTask(agent string, now time.Time) string {
 type Held struct {
 	To    string
 	Cause error
+	Note  string // what else its sender is told, "" for nothing
 }
 
 func (h *Held) Error() string {
-	return fmt.Sprintf("queued: %s cannot take it now (%v); fleetd delivers it when %s is back. Do not send it again.", h.To, h.Cause, h.To)
+	s := fmt.Sprintf("queued: %s cannot take it now (%v); fleetd delivers it when %s is back. Do not send it again.", h.To, h.Cause, h.To)
+	if h.Note != "" {
+		s += " Note: " + h.Note
+	}
+	return s
 }
 
 func (h *Held) Unwrap() error { return h.Cause }
@@ -1576,6 +1587,9 @@ func (f *Fleet) unable(to string) error {
 		return fmt.Errorf("its host %s does not answer", a.Host)
 	case st.Phase == reconcile.Down:
 		return fmt.Errorf("its container is down")
+	}
+	if t := f.reopeningOn(to); t != "" {
+		return fmt.Errorf("its session of task %s is being brought back", t)
 	}
 	return nil
 }

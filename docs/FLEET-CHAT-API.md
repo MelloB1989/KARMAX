@@ -472,7 +472,7 @@ An agent in `GET /v1/board` and `GET /v1/status` whose `state` is `waiting` is i
 
 - `why` is `asks` (it wants an answer), `reported` (its report is in, and nothing was sent after it) or `silent` (it
   stopped without a report). Show a word you do not know as you show `waiting`.
-- `text` is the same in plain English. It never says whom the agent asks to somebody who may not see its task.
+- `text` is the same in plain English. It never says whom the agent asks, but to the one it asks and to the operators.
 - `state` has no new value, so an older app shows what it did. `waits` is absent from an older fleet, and for the first
   two minutes after an agent was given something. A finished task closes by itself, by default an hour after its
   report, and its agent is then `standby`.
