@@ -51,7 +51,7 @@ func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 		return
 	}
 	named := p.Lead != ""
-	p.Lead = firstNonEmpty(p.Lead, leadName(id))
+	p.Lead = firstNonEmpty(p.Lead, leadSession(id))
 	s, foreign, err := f.leadSession(ctx, *p)
 	if err != nil || foreign != "" {
 		return // not known to be missing
@@ -145,7 +145,7 @@ func (f *Fleet) restartLead(ctx context.Context, id string, now time.Time) (stri
 	if !ok {
 		return "", fmt.Errorf("%w: this fleetd has no desk to run the lead on", ErrConflict)
 	}
-	p.Lead = firstNonEmpty(p.Lead, leadName(id))
+	p.Lead = firstNonEmpty(p.Lead, leadSession(id))
 	s, foreign, err := f.leadSession(ctx, *p)
 	switch {
 	case err != nil:
@@ -196,9 +196,13 @@ func (f *Fleet) bringLeadBack(ctx context.Context, p ledger.Project, s *fleetapi
 	if err != nil {
 		return "", err
 	}
+	was := cur.Lead
 	cur.Lead, cur.Updated = lead, now
 	if err := f.db.PutProject(*cur); err != nil {
 		return "", err
+	}
+	if err := f.oneLeadName(*cur, was); err != nil {
+		f.Log("ledger: the names of %s: %v", lead, err)
 	}
 	f.event(lead, "fleet.lead_restarted", "", map[string]string{"project": p.ID, "how": note})
 	return note, nil

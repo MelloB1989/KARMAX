@@ -415,3 +415,26 @@ func TestAnExtensionTakesOverTheQuestionOfAnEndedLead(t *testing.T) {
 		t.Fatal("a lost lead was not resumed")
 	}
 }
+
+// A lead that comes back under another session name keeps its tasks: its old name's are filed under the new one.
+func TestARestartedLeadKeepsItsTasksUnderItsNewName(t *testing.T) {
+	t.Parallel()
+	f, d := openShop(t)
+	p := projectNow(t, f)
+	p.Lead = "lead-shop-old"
+	if err := f.db.PutProject(*p); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.OpenTask("T-1", "agent-03", "lead-shop-old", t0); err != nil {
+		t.Fatal(err)
+	}
+	d.lose()
+	s, err := f.RestartLead(context.Background(), "shop", t1)
+	f.Settle()
+	if err != nil || s.Lead != "lead-shop" {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if task, err := f.db.Task("T-1"); err != nil || task.Assigner != "lead-shop" {
+		t.Fatalf("%+v %v", task, err)
+	}
+}
