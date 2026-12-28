@@ -34,6 +34,9 @@ const BrokenGrace = 10 * time.Minute
 // GroupsSettle is how long a changed file must stay as it is before it counts.
 const GroupsSettle = 200 * time.Millisecond
 
+// settleMost is how many times that a file may go on changing: then it counts as it is, 2 s for GroupsSettle.
+const settleMost = 10
+
 // errEmpty is what is wrong with a file that says nothing: an editor that was
 // stopped leaves one, so whoever means it has to write it.
 var errEmpty = errors.New("the file is empty; to take all access away write groups: {}")
@@ -66,6 +69,7 @@ type Groups struct {
 	last    string // the file as last read, or why it could not be
 	next    string // a change of it that has not settled
 	nextAt  time.Time
+	since   time.Time // when the file was first seen to be another than last
 	bad     bool
 	broke   time.Time               // when it broke
 	why     string                  // what is wrong with it
@@ -137,8 +141,8 @@ func (g *Groups) now() map[string]custom.Group {
 	default:
 		var c custom.Config
 		c, broken = g.parse(b)
-		if broken == nil && is != "absent" && c.Empty() && len(g.good.Groups) > 0 {
-			broken = fmt.Errorf("%s: %w", g.Path, errEmpty)
+		if broken == nil && is != "absent" {
+			broken = g.emptied(c)
 		}
 		if broken == nil {
 			g.good, g.file, g.bad, g.over, g.why = c, c.Groups, false, false, ""
@@ -184,18 +188,25 @@ func (g *Groups) now() map[string]custom.Group {
 	return groups
 }
 
-// settled says whether the file has been what it is now for long enough. It is
-// looked at again when it could be. g.mu is held.
+// settled says whether the file has been what it is now for long enough, or has
+// gone on changing for too long. It is looked at again when it could be. g.mu is held.
 func (g *Groups) settled(is string, now time.Time) bool {
 	if is == g.last || g.Settle == 0 {
-		g.next, g.nextAt = "", time.Time{}
+		g.next, g.nextAt, g.since = "", time.Time{}, time.Time{}
 		return true
+	}
+	if g.since.IsZero() {
+		g.since = now
 	}
 	if g.nextAt.IsZero() || g.next != is {
 		g.next, g.nextAt = is, now
 		time.AfterFunc(g.Settle, func() { g.now() })
 	}
-	return now.Sub(g.nextAt) >= g.Settle
+	if now.Sub(g.nextAt) < g.Settle && now.Sub(g.since) < settleMost*g.Settle {
+		return false
+	}
+	g.since = time.Time{} // the next change begins its own
+	return true
 }
 
 // parse is a file's text, with every check that there is.
@@ -209,6 +220,14 @@ func (g *Groups) parse(b []byte) (custom.Config, error) {
 	return c, err
 }
 
+// emptied refuses a file that says nothing where the last good one has groups. g.mu is held.
+func (g *Groups) emptied(c custom.Config) error {
+	if c.Empty() && len(g.good.Groups) > 0 {
+		return fmt.Errorf("%s: %w", g.Path, errEmpty)
+	}
+	return nil
+}
+
 // check is what is wrong with a text, were it the file's.
 func (g *Groups) check(text string) (warnings []string, err error) {
 	c, err := g.parse([]byte(text))
@@ -216,6 +235,12 @@ func (g *Groups) check(text string) (warnings []string, err error) {
 		if err = exthost.Check(c); err != nil {
 			err = fmt.Errorf("%s: %w", g.Path, err)
 		}
+	}
+	if err == nil {
+		g.now()
+		g.mu.Lock()
+		err = g.emptied(c)
+		g.mu.Unlock()
 	}
 	return c.Warnings(), err
 }
