@@ -1450,6 +1450,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	boardRoute(route, ops)
 	approvalRoutes(route, long, ops)
 	notifyRoutes(route, long, ops)
+	requestRoutes(route, ops)
 	extensionRoutes(route, ops, long)
 	hostRoute("up", ops.Up)
 	hostRoute("down", ops.Down)
@@ -1841,6 +1842,7 @@ var leadWrites = map[string]bool{
 	"POST " + fleetapi.PathMerges: true, "POST " + fleetapi.PathProject + "{id}/import": true,
 	"POST " + fleetapi.PathProject + "{id}/dispatch": true, "POST " + fleetapi.PathThreads: true,
 	"POST " + fleetapi.PathBlock: true, "POST " + fleetapi.PathPark: true,
+	"POST " + fleetapi.PathRequests: true, "POST " + fleetapi.PathRequest + "{id}/withdraw": true,
 	"POST " + fleetapi.PathJobs: true, "POST " + fleetapi.PathJob + "{id}/cancel": true,
 }
 

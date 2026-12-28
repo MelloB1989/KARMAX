@@ -91,7 +91,9 @@ type Service struct {
 	Known func(Device) (bool, error)
 	// Shows is Shows for a device, asked as a push goes out. nil: it may read all.
 	Shows func(context.Context, Device, []ledger.Notification) (may, unsure []ledger.Notification, err error)
-	Now   func() time.Time // a test's own
+	// Requests fills in what an inbox's items are as requests.
+	Requests func(login string, items []fleetapi.Notification, of []ledger.Notification) error
+	Now      func() time.Time // a test's own
 
 	mu   sync.Mutex
 	busy map[string]*sync.Mutex // by login: one push to a person at a time
@@ -184,10 +186,16 @@ func (s *Service) Tell(ctx context.Context, to []string, n Note) (map[string]Tol
 	return out, nil
 }
 
+// Ready is a note as an inbox takes it: without secrets, and checked.
+func (s *Service) Ready(n Note) (Note, error) {
+	n.Title, n.Body = oneLine(s.clean(n.Title)), strings.TrimSpace(s.clean(n.Body))
+	return n, n.Check()
+}
+
 // file puts a note into each login's inbox and says its id there, 0 when its key was told before.
 func (s *Service) file(to []string, n Note, due time.Time) (map[string]int64, error) {
-	n.Title, n.Body = oneLine(s.clean(n.Title)), strings.TrimSpace(s.clean(n.Body))
-	if err := n.Check(); err != nil {
+	n, err := s.Ready(n)
+	if err != nil {
 		return nil, err
 	}
 	out := map[string]int64{}
@@ -704,7 +712,10 @@ func (s *Service) Inbox(login string, before int64, name func(login string) stri
 		}
 		out.Items = append(out.Items, x)
 	}
-	return out, nil
+	if s.Requests != nil {
+		err = s.Requests(login, out.Items, l)
+	}
+	return out, err
 }
 
 // Read marks these of a login's as read, or all up to upto, as far as shows shows them: what a device may not read

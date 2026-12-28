@@ -95,6 +95,8 @@ type Config struct {
 	// Notifications pushes people's notifications to their phones; without it
 	// they are in the app's inbox alone.
 	Notifications Notifications `yaml:"notifications"`
+	// Requests is how long people have to answer what the fleet asks them.
+	Requests Requests `yaml:"requests"`
 	// HideFromAgents are names at the top of Code the agents do not see: each
 	// is covered by an empty read-only tmpfs in their containers.
 	HideFromAgents []string `yaml:"hide_from_agents"`
@@ -878,6 +880,12 @@ func (c *Config) validate() error {
 	}
 	if err := c.Notifications.check(); err != nil {
 		return err
+	}
+	if err := c.Requests.check(); err != nil {
+		return err
+	}
+	if c.Requests.Chat && c.Karmax.Asks == nil {
+		return fmt.Errorf("requests.chat needs karmax.asks: its url, token and callback_url reach KARMAX")
 	}
 	if c.Desk.AlertAfter() < 0 {
 		return fmt.Errorf("desk.question_alert must not be negative (0 turns it off)")

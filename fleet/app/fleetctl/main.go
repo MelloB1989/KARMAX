@@ -102,6 +102,7 @@ Work (fleetd):
                       task's latest instruction (brief, follow-up), to whomever it was sent, and ends
                       with the exact command that waits for what comes next. --new returns only the
                       messages NAME (this session) has not been handed yet, however often you call it
+  request <role|person> --kind K "<text>"  ask a person of a project; request ls, request answer, request withdraw (request --help);
   answer <task> <text…> [--from NAME]  answer the question the agent is blocked on (its ask returns the text);
                                       with nothing blocked it is sent as a follow-up
   result <task> [--json]   the task's conversation (brief, reports, follow-ups) and its branch's commits
@@ -1096,6 +1097,8 @@ func run(cmd string, args []string) error {
 		return askCmd(args)
 	case "answer":
 		return answerCmd(args)
+	case "request":
+		return requestCmd(args)
 	case "secret":
 		return secretCmd(args)
 	case "repo":
