@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/MelloB1989/karmax/fleet/internal/skills"
 )
 
 const file = `rules:
@@ -83,6 +85,36 @@ func TestARuleThatWouldNotWorkIsRefused(t *testing.T) {
 	} {
 		if _, err := Parse([]byte(in)); err == nil {
 			t.Errorf("%s was taken", name)
+		}
+	}
+}
+
+// The library KARMAX ships: its example's rules name only skills it has, each small enough to be read whole.
+func TestTheShippedLibraryHoldsWhatItsExampleNames(t *testing.T) {
+	lib := filepath.Join("..", "..", "..", "packaging", "fleet", "library")
+	b, err := os.ReadFile(filepath.Join(lib, "rules.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var have []string
+	for _, k := range (&skills.Registry{Dirs: []string{lib}}).List() {
+		have = append(have, k.Name)
+		if fi, err := os.Stat(filepath.Join(lib, k.Name, "SKILL.md")); err != nil || fi.Size() > 6<<10 {
+			t.Errorf("%s: over 6 KB, or %v", k.Name, err)
+		}
+	}
+	named := s.Skills()
+	slices.Sort(named)
+	if !slices.Equal(have, named) || len(have) != 7 {
+		t.Fatalf("the library has %v, its example names %v", have, named)
+	}
+	for _, c := range Checks {
+		if !slices.Contains(s.Checks(), c) {
+			t.Errorf("the example shows no %s check", c)
 		}
 	}
 }

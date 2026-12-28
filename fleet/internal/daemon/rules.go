@@ -223,9 +223,9 @@ func readCapped(file string, most int64) ([]byte, error) {
 }
 
 // checkReport holds an agent's report to what its task owes by the rules. One that lacks something goes back to the
-// agent as the error of its tell; what could not be checked, or was sent back maxSentBack times, goes through with a
-// note. It looks at a report that says the work is done, and at a task's first; not at a question or a stop word.
-func (f *Fleet) checkReport(ctx context.Context, from, to, text string, now time.Time) (string, error) {
+// agent as the error of its tell; what could not be checked, was sent back maxSentBack times or may not go back (back
+// is false) goes through with a note. It looks at a report that says the work is done, and at a task's first; not at a question or a stop word.
+func (f *Fleet) checkReport(ctx context.Context, from, to, text string, back bool, now time.Time) (string, error) {
 	task := f.reportTask(from, now)
 	if task == "" {
 		return "", nil
@@ -264,7 +264,7 @@ func (f *Fleet) checkReport(ctx context.Context, from, to, text string, now time
 		delete(f.ruling.back, task)
 		return "", nil
 	}
-	if f.ruling.back[task] >= maxSentBack {
+	if !back || f.ruling.back[task] >= maxSentBack {
 		return "\n[fleetd] This report does not hold what the fleet's rules ask: " + oneLine(strings.Join(bad, "; ")), nil
 	}
 	if f.ruling.back == nil {

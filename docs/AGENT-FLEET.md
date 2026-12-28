@@ -1606,6 +1606,54 @@ with them and the command that installs them, so the agent has the skill
 before it reads the task. Skills an agent installs live in its own
 `~/.claude/skills` volume and outlast its sessions.
 
+## Skills and checks by rule
+
+fleetd can choose a task's skills itself, and hold the work to checks that are
+code. A library is a directory of skills with a `rules.yaml` beside them:
+
+```yaml
+skills:
+  library: [~/.karmax/fleet/library, ~/KARMAX/packaging/fleet/library]   # default: none, and no rules
+```
+
+`packaging/fleet/library` has seven general skills and `rules.example.yaml`,
+with made-up repositories. Copy the example as `rules.yaml` into a directory
+of your own, and list both. The files are read each time they are needed; one
+that does not parse stops the dispatch with its error instead of passing for
+no rules.
+
+A rule matches on `repos` (globs of the path under the code directory),
+`kinds` (`fleetctl run --kind K`, or `kind:` on a plan task) and `paths`. It
+gives `skills`, up to five `core` lines and `checks`.
+
+- **At dispatch** (a run of the operator's side or a lead, and every plan
+  task) the skills are installed, and the core lines go into the brief itself.
+  A rule for paths is announced with its paths, for it is not known yet what
+  the task will touch. A running session lists a new skill only some 20
+  seconds later, so the brief names the files to read.
+- **On the report** fleetd compares the rules with the real diff. A report
+  that lacks something fails in the agent's `tell` with the reasons. After
+  three times, or when it was queued while fleetd was away, it is delivered
+  with a note of what it lacks: a report is never lost.
+- **At the merge gate** the same checks run again before the plan's own, and
+  what cannot be checked does not pass. Merges that people make on the forge
+  are outside it: require `fleet-check` and the forge's own checks there.
+
+| Check | Holds when |
+|---|---|
+| `tests` | a source change brings a test, or a commit has the trailer `No-Tests: <reason>`; no new `.skip` or `.only` |
+| `report` | the report has its branch and commit, a tests line and the proof |
+| `job` | the jobs the report names are the task's, ended 0, and ran on the reported commit from a clean worktree; it names at least one |
+| `browser` | such a job left `browser-results.json` (Playwright's json report) with a test passed and none failed |
+
+The first also runs in a repository's CI, with the whole history checked out:
+
+    go build -o fleet-check ./cmd/fleet-check          # in fleet/
+    fleet-check tests --base origin/main --head HEAD   # 0 holds, 1 does not, 2 could not tell
+
+A plan without `checks` passes the gate's CI step unchecked. `require_checks:
+true` in `plan.yaml` makes that a failure.
+
 ## Every session knows KARMAX — the `karmax` skill and `fleetctl karmax ask`
 
 A Claude Code session on any machine with fleetctl is one of the operator's

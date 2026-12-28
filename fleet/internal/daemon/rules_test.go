@@ -11,6 +11,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/check"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 	"github.com/MelloB1989/karmax/fleet/internal/rules"
 )
 
@@ -208,6 +209,42 @@ func TestAReportIsNeverHeldForGood(t *testing.T) {
 	writeFile(t, filepath.Join(r.f.cfg.Skills.Library[0], rules.FileName), "rules: 1")
 	if err := r.f.Tell(context.Background(), agent, "lead-shop", "It works.\n\ndone", r.tick()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAReportQueuedWhileFleetdWasAwayIsDeliveredWithWhatItLacks(t *testing.T) {
+	t.Parallel()
+	r, agent, task, _ := ruled(t, mergePlan, testRules)
+	r.f.deliverOutbox(context.Background(), agent, r.boxes[agent], []reconcile.Outboxed{{File: "1-1.json", To: "lead-shop", Text: "It works.\n\ndone", At: r.now}}, r.tick())
+	rs, err := r.f.db.TaskReports(task, 0)
+	if err != nil || len(rs) != 1 || !strings.Contains(rs[0].Text, "does not hold") {
+		t.Fatalf("%+v %v", rs, err)
+	}
+}
+
+func TestAPlanTasksKindReachesItsRulesOnDispatch(t *testing.T) {
+	t.Parallel()
+	f, boxes, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart, kind: backend}, {id: docs}]}]`)
+	homes := withSkills(t, f)
+	withRules(t, f, testRules)
+	if _, err := f.AddProject(context.Background(), fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	for item, core := range map[string]bool{"cart": true, "docs": false} {
+		pt := planTask(t, f, item)
+		ft, err := f.db.Task(pt.Task)
+		if err != nil {
+			t.Fatalf("%s: %+v %v", item, pt, err)
+		}
+		if _, ruled, err := f.db.TaskKind(pt.Task); err != nil || !ruled {
+			t.Errorf("%s: ruled %v %v", item, ruled, err)
+		}
+		if got := relayed(boxes[ft.Agent], "- Take the test command from CI."); got != core {
+			t.Errorf("%s: core rules in its brief: %v", item, got)
+		}
+		if got := strings.Join(installed(t, homes[ft.Agent]), " "); strings.Contains(got, "write-tests") != core || !strings.Contains(got, "browser-tests") {
+			t.Errorf("%s: skills %s", item, got)
+		}
 	}
 }
 
