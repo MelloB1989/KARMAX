@@ -41,6 +41,7 @@ type fakeKarmax struct {
 	status int           // answers every request with it when set
 	wait   time.Duration // before each answer
 	got    []outbound.AssistantDecision
+	asked  []string // the requests for a code alone
 	refuse func(in outbound.AssistantDecision, a *outbound.AssistantApproval) (int, string, string)
 }
 
@@ -77,7 +78,14 @@ func (k *fakeKarmax) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		var in outbound.AssistantDecision
 		_ = json.Unmarshal(b, &in)
-		k.got = append(k.got, in)
+		var only struct {
+			CodeOnly bool `json:"code_only"`
+		}
+		if _ = json.Unmarshal(b, &only); only.CodeOnly {
+			k.asked = append(k.asked, string(b))
+		} else {
+			k.got = append(k.got, in)
+		}
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/fleet/approvals/"), "/decision")
 		i := slices.IndexFunc(k.all, func(a outbound.AssistantApproval) bool { return a.ID == id })
 		if i < 0 {
@@ -90,6 +98,14 @@ func (k *fakeKarmax) serve(w http.ResponseWriter, r *http.Request) {
 				answer(code, map[string]any{"error": text, "reason": why, "approval": *a})
 				return
 			}
+		}
+		if only.CodeOnly {
+			code := "not_needed"
+			if a.NeedsCode {
+				code = "sent"
+			}
+			answer(200, map[string]any{"code": code, "approval": *a})
+			return
 		}
 		a.State, a.Decided, a.DecidedBy = "approved", time.Now().UTC(), &in.By
 		if !in.Approve {
@@ -476,5 +492,86 @@ func TestTheBoardSaysHowManyOfTheAssistantsAreLeftOut(t *testing.T) {
 	m.write("groups:\n  lookers:\n    logins: [bob@example.org]\n    allow:\n      - {api: approvals.view}\n")
 	if b := m.board(bobIP); len(b.More) != 0 {
 		t.Errorf("told to who may not see them: %+v", b)
+	}
+}
+
+// A press for the code is no yes, whatever KARMAX has found out meanwhile, and KARMAX is not sent one.
+func TestAskingForTheAssistantsCodeIsNeverTheYes(t *testing.T) {
+	t.Parallel()
+	m, k := assistantRig(t, assistantGroups, askedByIt("a", func(a *outbound.AssistantApproval) { a.NeedsCode, a.CodeOnly = true, true }), askedByIt("b", nil))
+	rows := m.board(adaIP).Open
+	if len(rows) != 2 || !rows[0].CodeOnly || rows[1].CodeOnly {
+		t.Fatalf("who knows the request: %+v", rows)
+	}
+	one, old := rows[0], rows[1]
+	say := func(id int64, body string) (int, string) { return m.say(adaIP, id, body) }
+
+	if code, out := say(one.ID, `{"code_only":true,"seen":"seen-a"}`); code != 200 || strings.TrimSpace(out) != `{"code":"sent"}` {
+		t.Errorf("%d %s", code, out)
+	}
+	k.set(func() { k.all[0].NeedsCode = false })
+	for _, body := range []string{`{"code_only":true,"seen":"seen-a"}`, `{"code_only":true,"approve":true,"seen":"seen-a"}`} {
+		if code, out := say(one.ID, body); code != 200 || strings.TrimSpace(out) != `{"code":"not_needed"}` {
+			t.Errorf("%s: %d %s", body, code, out)
+		}
+	}
+	if now := m.board(adaIP).Open; len(now) != 2 || now[0].NeedsCode || now[0].State != "pending" {
+		t.Errorf("the board has not what the answer said: %+v", now)
+	}
+	const sent = `{"code_only":true,"seen":"seen-a","by":{"login":"ada@example.com","name":"Ada"}}`
+	k.set(func() {
+		if len(k.got) != 0 || !slices.Equal(k.asked, []string{sent, sent, sent}) {
+			t.Errorf("KARMAX was sent %q, and the decisions %+v", k.asked, k.got)
+		}
+	})
+	for body, want := range map[string]int{
+		`{"code_only":true}`: 400,
+		`{"code_only":true,"approve":false,"reason":"no","seen":"seen-a"}`: 400,
+		`{"code_only":true,"code":"K7M2P","seen":"seen-a"}`:                400,
+		`{"code_only":true,"reason":"why","seen":"seen-a"}`:                400,
+	} {
+		if code, out := say(one.ID, body); code != want {
+			t.Errorf("%s: %d %s", body, code, out)
+		}
+	}
+	// A KARMAX that does not know the request is not asked.
+	if code, out := say(old.ID, `{"code_only":true,"seen":"seen-b"}`); code != 403 || !strings.Contains(out, "too old") {
+		t.Errorf("%d %s", code, out)
+	}
+	if code, _ := m.say(bobIP, one.ID, `{"code_only":true,"seen":"seen-a"}`); code != 403 {
+		t.Errorf("who only looks: %d", code)
+	}
+	k.set(func() {
+		if len(k.got) != 0 || len(k.asked) != 3 {
+			t.Errorf("more was sent on: %q %+v", k.asked[3:], k.got)
+		}
+		k.refuse = func(outbound.AssistantDecision, *outbound.AssistantApproval) (int, string, string) {
+			return 403, "code", "it takes a code, and none can be sent now"
+		}
+	})
+	if code, out := say(one.ID, `{"code_only":true,"seen":"seen-a"}`); code != 403 || !strings.Contains(out, "none can be sent now") {
+		t.Errorf("%d %s", code, out)
+	}
+}
+
+// The fleet's own have codes of another kind: the request is not for them.
+func TestACodeAloneIsAskedOfTheAssistantOnly(t *testing.T) {
+	t.Parallel()
+	m, _ := assistantRig(t, assistantGroups)
+	id := m.gate(ledger.ApprovalMerge, "shop")
+	if code, out := m.say(opIP, id, `{"code_only":true,"approve":true,"seen":"`+m.seen(id)+`"}`); code != 400 {
+		t.Errorf("%d %s", code, out)
+	}
+}
+
+func TestTheReasonOfANoToTheAssistantHasALimit(t *testing.T) {
+	t.Parallel()
+	m, k := assistantRig(t, assistantGroups, askedByIt("a", nil))
+	id := m.board(adaIP).Open[0].ID
+	if code, out := m.say(adaIP, id, `{"approve":false,"seen":"seen-a","reason":"`+strings.Repeat("é", 1001)+`"}`); code != 400 || !strings.Contains(out, "1,000 characters") || len(k.got) != 0 {
+		t.Errorf("%d %s", code, out)
+	}
+	if code, out := m.say(adaIP, id, `{"approve":false,"seen":"seen-a","reason":"`+strings.Repeat("é", 1000)+`"}`); code != 200 {
+		t.Errorf("%d %s", code, out)
 	}
 }

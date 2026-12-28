@@ -89,6 +89,8 @@ type ApprovalItem struct {
 	NeedsCode bool `json:"needs_code,omitempty"`
 	// YesElsewhere is where alone a yes can be given; a no can be given here.
 	YesElsewhere string `json:"yes_elsewhere,omitempty"`
+	// CodeOnly: its code can be asked for alone (ApprovalDecide.CodeOnly).
+	CodeOnly bool `json:"code_only,omitempty"`
 }
 
 // Person is somebody by login, and by name where fleetd knows it.
@@ -103,4 +105,12 @@ type ApprovalDecide struct {
 	Seen    string `json:"seen"`
 	Reason  string `json:"reason,omitempty"`
 	Code    string `json:"code,omitempty"`
+	// CodeOnly asks for the code of one of the assistant's and decides nothing, whatever Approve says: the answer is an
+	// ApprovalCode.
+	CodeOnly bool `json:"code_only,omitempty"`
+}
+
+// ApprovalCode is what became of a request for a code alone.
+type ApprovalCode struct {
+	Code string `json:"code"` // sent, not_needed
 }

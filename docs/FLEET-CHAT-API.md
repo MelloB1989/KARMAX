@@ -525,7 +525,7 @@ What waits for a person's yes or no, on one list: what the fleet's agents and pr
 |---|---|
 | `GET /v1/approvals/board` | `open`, the oldest first; `decided`, those of the last 7 days, the newest first; `unread`, the sources that cannot be read now; `more`, how many wait that are not shown. It has an `ETag`; with `If-None-Match` and `?wait=50s` it is held until something changes (304 if nothing does) |
 | `GET /v1/approvals/{id}/detail` | one of them |
-| `POST /v1/approvals/{id}/decide` | `{approve, seen, reason, code}`; the answer is the approval as it is then |
+| `POST /v1/approvals/{id}/decide` | `{approve, seen, reason, code}`; the answer is the approval as it is then. With `code_only` it asks for a code and decides nothing, see below |
 
 ```sh
 curl $F/v1/approvals/board
@@ -548,7 +548,7 @@ curl $F/v1/approvals/board
       "effect": "The assistant does this once, with the operator's accounts.",
       "floor": {"state": "on", "rule": "payments or spending money"},
       "agent": "assistant", "args": {}, "at": "2026-01-02T03:04:05Z", "state": "pending",
-      "seen": "4be0c9a1772d3f58", "may_decide": true, "needs_code": true
+      "seen": "4be0c9a1772d3f58", "may_decide": true, "needs_code": true, "code_only": true
     }
   ],
   "decided": [
@@ -578,6 +578,7 @@ on an open one, `why_not` says why. `id` is a whole number below 2^53, and the s
 - `floor`: whether it falls under a rule that always needs a person. `state` is `on`, `off`, or `unknown` when nothing
   has judged it yet; `rule` names the rule when the one that asked did.
 - `yes_elsewhere`: when it is there, a yes cannot be given here, and it says where. A no can: show only that button.
+- `code_only`: `true` when the code can be asked for alone, see **Decide**. It is missing while KARMAX is too old for it.
 - `agent` is always `assistant`; there is no `project`, `task`, `tool` or `expires`, and `args` is `{}`.
 - `state` is `pending`, `approved` (agreed to; it is about to be done, or being done), `ran`, `failed`, `denied` or
   `withdrawn` (the one that asked took it back). `note` says in fixed words how it stands where that is not plain, for
@@ -591,8 +592,8 @@ assistant's own words, and these can quote one.
 **Decide:**
 
 ```sh
-curl -d '{"approve":true,"seen":"4be0c9a1772d3f58"}' $F/v1/approvals/1099511627783/decide
-# 403 {"error":"… needs its code: it is in the operator's chat"}
+curl -d '{"code_only":true,"seen":"4be0c9a1772d3f58"}' $F/v1/approvals/1099511627783/decide
+# {"code":"sent"}, or {"code":"not_needed"}
 curl -d '{"approve":true,"seen":"4be0c9a1772d3f58","code":"K7M2P"}' $F/v1/approvals/1099511627783/decide
 # {"id":1099511627783,"source":"assistant","state":"approved","decided_by":{"login":"asha@example.com",…},…}
 curl -d '{"approve":false,"seen":"4be0c9a1772d3f58","reason":"Already paid"}' $F/v1/approvals/1099511627783/decide
@@ -601,15 +602,23 @@ curl -d '{"approve":false,"seen":"4be0c9a1772d3f58","reason":"Already paid"}' $F
 - `seen` is that of the entry you show. When the text has changed since, the answer is 409 and nothing is decided: get
   the entry again, show it anew, and ask again. Never send a new `seen` for the person without showing it.
 - `needs_code`: a yes also takes the code that is in the operator's own chat, under the same request. Ask for the code
-  in a field; a first yes without one has it sent there when it was not yet. One person may have three
-  messages sent in an hour, all together six (a long request takes more than one); then the 403 says so and when the
-  next can be asked for: show its text. After ten wrong codes for one request, from whomever, a yes to it counts only in
-  the operator's own chat or app. Neither takes anything from the operator: their code stays good, and their chat has
-  its own share of messages. A no needs no code.
+  in a field, and have it sent with `code_only`. One person may have three messages sent in an hour, all together six (a
+  long request takes more than one); then the 403 says so and when the next can be asked for: show its text. After four
+  wrong codes for one request a person can give no yes to it here any more; after ten, from whomever, nobody can, and
+  `yes_elsewhere` says so. Neither takes anything from the operator: their code stays good, and their chat has its own
+  share of messages. A no needs no code.
+- `code_only: true` asks for the code of one of the assistant's, and **is never the yes**. Send it with `seen` alone.
+  200 `{"code":"sent"}`: the code is under the request in the operator's chat, or on its way there. 200
+  `{"code":"not_needed"}`: a yes takes no code now. Nothing was decided and no code sent: have the person press yes
+  anew. Everything else is refused as a yes would be: 403 with why, 409 when it was decided or its text is another, 503
+  when KARMAX does not answer. With `approve: false`, a `reason` or a `code` it is 400; `approve: true` beside it counts
+  for nothing. Send it only where the entry has `code_only: true`: a fleetd from before does not know it. A yes without
+  the code still has it sent (403), but is a whole yes when none is needed any more: do not use it to ask.
 - `yes_elsewhere` is set too when a word is masked, or can be read as another than it is (turned round, letters of two
   alphabets): nobody can agree here to what they cannot see. A no is taken.
-- A no needs a `reason`. For the assistant's it is kept with the decision and is not given to the assistant as an
-  instruction. A yes to one of the assistant's takes no `reason`: 400.
+- A no needs a `reason`. For the assistant's it has at most 1,000 characters (400 when it is longer), is kept with the
+  decision and is not given to the assistant as an instruction. It is shown as it was written, but for secrets. A yes to
+  one of the assistant's takes no `reason`: 400.
 - The first decision counts, wherever it is made; after that it is 409. The same one by the same person again changes
   nothing and is 200. What was begun is not begun again, not after a restart either.
 - Nobody decides on what they asked for themselves. When it was asked for in another person's chat, or it is not known

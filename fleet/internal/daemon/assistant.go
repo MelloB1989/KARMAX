@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -25,6 +26,8 @@ const (
 	assistantRead  = 10 * time.Second
 	// assistantDecide has room for KARMAX to send a code to the operator's chat first.
 	assistantDecide = 45 * time.Second
+	// assistantReason is how many characters KARMAX takes for the reason of a no.
+	assistantReason = 1000
 )
 
 // ErrAssistantAway: KARMAX does not answer about its own approvals.
@@ -34,6 +37,7 @@ var ErrAssistantAway = errors.New("the assistant's approvals cannot be read now"
 type Assistant interface {
 	List(ctx context.Context) (l []outbound.AssistantApproval, more int, err error)
 	Decide(ctx context.Context, id string, in outbound.AssistantDecision) (outbound.AssistantApproval, error)
+	AskCode(ctx context.Context, id, seen string, by outbound.AssistantPerson) (code string, now outbound.AssistantApproval, err error)
 }
 
 // assistantDesk is what was read last. Each approval is a ledger.Approval of kind assistant, with KARMAX's own as its
@@ -262,7 +266,7 @@ func (f *Fleet) assistantView(a ledger.Approval, who Decider) fleetapi.ApprovalI
 	x := ofAssistant(a)
 	out := fleetapi.ApprovalItem{ID: a.ID, Source: fleetapi.SourceAssistant, Kind: a.Kind, Agent: fleetapi.SourceAssistant, Args: json.RawMessage(`{}`),
 		Effect: "The assistant does this once, with the operator's accounts.", Masked: x.Masked,
-		At: x.At, State: x.State, Decided: x.Decided, Seen: x.Seen}
+		At: x.At, State: x.State, Decided: x.Decided, Seen: x.Seen, CodeOnly: x.CodeOnly}
 	clean := func(text string) string {
 		got := f.Clean(text)
 		out.Masked = out.Masked || got != text
@@ -307,6 +311,9 @@ func (f *Fleet) decideAssistant(ctx context.Context, id int64, who Decider, in f
 	if *in.Approve && reason != "" {
 		return ledger.Approval{}, fmt.Errorf("%w: a yes to the assistant is to the text as it stands and takes no reason", ErrBadInput)
 	}
+	if utf8.RuneCountInString(reason) > assistantReason {
+		return ledger.Approval{}, fmt.Errorf("%w: a reason has at most 1,000 characters", ErrBadInput)
+	}
 	a, err := f.assist.one(id)
 	if err != nil {
 		return a, err
@@ -323,25 +330,8 @@ func (f *Fleet) decideAssistant(ctx context.Context, id int64, who Decider, in f
 	defer cancel()
 	now, err := of.Decide(dctx, x.ID, outbound.AssistantDecision{Approve: *in.Approve, Seen: in.Seen, Reason: reason, Code: strings.TrimSpace(in.Code),
 		By: outbound.AssistantPerson{Login: who.Login, Name: who.Name}})
-	var no *outbound.AssistantRefused
-	if errors.As(err, &no) {
-		if no.Now != nil && no.Now.ID == x.ID {
-			if b, err := f.assistantRow(*no.Now); err == nil {
-				f.assist.keep(b)
-				f.db.ApprovalsMoved()
-			}
-		}
-		switch no.Status {
-		case http.StatusForbidden:
-			return a, fmt.Errorf("%w: %s", ErrRefused, no.Text)
-		case http.StatusConflict:
-			return a, fmt.Errorf("%w: %s", ErrConflict, no.Text)
-		case http.StatusBadRequest:
-			return a, fmt.Errorf("%w: %s", ErrBadInput, no.Text)
-		case http.StatusNotFound:
-			return a, fmt.Errorf("%w: no approval %d", ErrNoTask, id)
-		}
-		return a, fmt.Errorf("%w: %s", ErrAssistantAway, no.Text)
+	if no := f.assistantRefused(id, x, err); no != nil {
+		return a, no
 	}
 	if err != nil {
 		f.Log("a decision on approval %d of the assistant got no answer: %v", id, err)
@@ -355,4 +345,76 @@ func (f *Fleet) decideAssistant(ctx context.Context, id int64, who Decider, in f
 	f.event(f.cfg.Orchestrator.Name, "assistant.decision", "", map[string]any{"approval": id, "approve": *in.Approve, "by": who.Login})
 	f.db.ApprovalsMoved()
 	return b, nil
+}
+
+// AskCode has the code for a yes to one of the assistant's sent to the operator's chat. It is never the yes: when none is
+// needed any more it says so, and who asked is to say yes anew.
+func (f *Fleet) AskCode(ctx context.Context, id int64, who Decider, in fleetapi.ApprovalDecide) (fleetapi.ApprovalCode, error) {
+	var none fleetapi.ApprovalCode
+	switch {
+	case !in.CodeOnly:
+		return none, fmt.Errorf("%w: this asks for a code alone", ErrBadInput)
+	case !ledger.OfAssistant(id):
+		return none, fmt.Errorf("%w: only the code of one of the assistant's is asked for with code_only", ErrBadInput)
+	case in.Seen == "":
+		return none, fmt.Errorf("%w: a request for a code needs seen, the version it is for", ErrBadInput)
+	case in.Approve != nil && !*in.Approve || strings.TrimSpace(in.Reason) != "" || strings.TrimSpace(in.Code) != "":
+		return none, fmt.Errorf("%w: code_only asks for the code and decides nothing: it takes no no, no reason and no code", ErrBadInput)
+	}
+	who = f.decides(who)
+	a, err := f.assist.one(id)
+	if err != nil {
+		return none, err
+	}
+	x := ofAssistant(a)
+	if err := mayDecideAssistant(x, who); err != nil {
+		return none, err
+	}
+	if !x.CodeOnly {
+		return none, fmt.Errorf("%w: KARMAX is too old to send a code without a yes", ErrRefused)
+	}
+	f.assist.mu.Lock()
+	of := f.assist.of
+	f.assist.mu.Unlock()
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantDecide)
+	defer cancel()
+	code, now, err := of.AskCode(dctx, x.ID, in.Seen, outbound.AssistantPerson{Login: who.Login, Name: who.Name})
+	if no := f.assistantRefused(id, x, err); no != nil {
+		return none, no
+	}
+	if err != nil {
+		f.Log("a request for the code of approval %d of the assistant got no answer: %v", id, err)
+		return none, fmt.Errorf("%w: %s. It is not known whether a code was sent: look in the operator's chat", ErrAssistantAway, assistantWhy(err))
+	}
+	if b, err := f.assistantRow(now); err == nil && now.ID == x.ID {
+		f.assist.keep(b)
+		f.db.ApprovalsMoved()
+	}
+	return fleetapi.ApprovalCode{Code: code}, nil
+}
+
+// assistantRefused is err for whoever asked when KARMAX refused x with it, and nil when it is none of its refusals. What
+// it says of x as it is now is kept.
+func (f *Fleet) assistantRefused(id int64, x outbound.AssistantApproval, err error) error {
+	var no *outbound.AssistantRefused
+	if !errors.As(err, &no) {
+		return nil
+	}
+	if no.Now != nil && no.Now.ID == x.ID {
+		if b, err := f.assistantRow(*no.Now); err == nil {
+			f.assist.keep(b)
+			f.db.ApprovalsMoved()
+		}
+	}
+	switch no.Status {
+	case http.StatusForbidden:
+		return fmt.Errorf("%w: %s", ErrRefused, no.Text)
+	case http.StatusConflict:
+		return fmt.Errorf("%w: %s", ErrConflict, no.Text)
+	case http.StatusBadRequest:
+		return fmt.Errorf("%w: %s", ErrBadInput, no.Text)
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: no approval %d", ErrNoTask, id)
+	}
+	return fmt.Errorf("%w: %s", ErrAssistantAway, no.Text)
 }

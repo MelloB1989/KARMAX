@@ -41,6 +41,8 @@ type AssistantApproval struct {
 	YesElsewhere string           `json:"yes_elsewhere"`
 	Decided      time.Time        `json:"decided"`
 	DecidedBy    *AssistantPerson `json:"decided_by"`
+	// CodeOnly: this KARMAX knows the request for the code alone, AskCode.
+	CodeOnly bool `json:"code_only"`
 }
 
 // AssistantPerson is who decided.
@@ -96,6 +98,33 @@ func (k AssistantApprovals) Decide(ctx context.Context, id string, in AssistantD
 		return AssistantApproval{}, errors.New("KARMAX did not say what became of it")
 	}
 	return *out.Approval, nil
+}
+
+// What became of a request for the code alone.
+const (
+	AssistantCodeSent      = "sent"       // it is in the operator's chat, or on its way
+	AssistantCodeNotNeeded = "not_needed" // a yes takes none now
+)
+
+// AskCode has the code for a yes to one text of an approval sent to the operator's chat. It decides nothing, and says no
+// approve, so that a KARMAX that does not know it refuses it.
+func (k AssistantApprovals) AskCode(ctx context.Context, id, seen string, by AssistantPerson) (code string, now AssistantApproval, err error) {
+	in := struct {
+		CodeOnly bool            `json:"code_only"`
+		Seen     string          `json:"seen"`
+		By       AssistantPerson `json:"by"`
+	}{true, seen, by}
+	var out struct {
+		Code     string             `json:"code"`
+		Approval *AssistantApproval `json:"approval"`
+	}
+	if err := k.do(ctx, http.MethodPost, "/api/fleet/approvals/"+url.PathEscape(id)+"/decision", in, &out); err != nil {
+		return "", now, err
+	}
+	if out.Approval == nil || out.Code != AssistantCodeSent && out.Code != AssistantCodeNotNeeded {
+		return "", now, errors.New("KARMAX did not say what became of the code")
+	}
+	return out.Code, *out.Approval, nil
 }
 
 func (k AssistantApprovals) do(ctx context.Context, method, path string, in, out any) error {

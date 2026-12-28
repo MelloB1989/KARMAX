@@ -241,6 +241,9 @@ func (f *Fleet) noted(l []ledger.Approval) []ledger.Approval {
 // DecideSeen decides an approval as who saw it: in.Seen is the version they looked at. The same decision by the same
 // person once more changes nothing and is no error; anything else on one already decided is ErrConflict.
 func (f *Fleet) DecideSeen(ctx context.Context, id int64, who Decider, in fleetapi.ApprovalDecide, now time.Time) (ledger.Approval, error) {
+	if in.CodeOnly {
+		return ledger.Approval{}, fmt.Errorf("%w: code_only decides nothing", ErrBadInput)
+	}
 	if in.Approve == nil {
 		return ledger.Approval{}, fmt.Errorf("%w: say approve: true or false", ErrBadInput)
 	}

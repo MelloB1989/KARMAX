@@ -31,6 +31,8 @@ type ApprovalOps interface {
 	AssistantMore() int
 	ApprovalView(a ledger.Approval, who daemon.Decider) fleetapi.ApprovalItem
 	DecideSeen(ctx context.Context, id int64, who daemon.Decider, in fleetapi.ApprovalDecide, now time.Time) (ledger.Approval, error)
+	// AskCode has a code sent and decides nothing.
+	AskCode(ctx context.Context, id int64, who daemon.Decider, in fleetapi.ApprovalDecide) (fleetapi.ApprovalCode, error)
 }
 
 // anyOfAssistant stands for all of the assistant's: a right to them is by kind alone.
@@ -200,12 +202,21 @@ func (a *approvals) decide(_ http.ResponseWriter, r *http.Request, member *Calle
 	if member != nil && !who.Vouched {
 		return nil, member.refuses(allow.ApprovalsDecide, "no entry of theirs covers this approval")
 	}
-	now, err := s.desk.DecideSeen(r.Context(), one.ID, who, in, time.Now())
+	var now ledger.Approval
+	var code fleetapi.ApprovalCode
+	if in.CodeOnly {
+		code, err = s.desk.AskCode(r.Context(), one.ID, who, in)
+	} else {
+		now, err = s.desk.DecideSeen(r.Context(), one.ID, who, in, time.Now())
+	}
 	if errors.Is(err, daemon.ErrBadInput) || errors.Is(err, daemon.ErrRefused) || errors.Is(err, daemon.ErrConflict) || errors.Is(err, daemon.ErrAssistantAway) {
 		err = told{err} // these say why in words for whoever decides
 	}
-	if err != nil {
+	switch {
+	case err != nil:
 		return nil, err
+	case in.CodeOnly:
+		return code, nil
 	}
 	return s.item(now), nil
 }
