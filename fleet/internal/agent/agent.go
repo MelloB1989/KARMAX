@@ -803,6 +803,10 @@ var ErrUnsent = errors.New("the relay ended before its model sent the message")
 
 type asFileKey struct{}
 
+// ErrSignedOut is a relay whose claude the API refused for its login: nothing
+// gets through on this account until it is logged in again.
+var ErrSignedOut = errors.New("its Claude login was refused")
+
 // AsFile is ctx for a Relay that lays the message down as a file at once,
 // where it can, as its model did not get to sending the whole of it.
 func AsFile(ctx context.Context) context.Context { return context.WithValue(ctx, asFileKey{}, true) }
@@ -1036,7 +1040,7 @@ func (a *Agent) relayWords(ctx context.Context, to, from, message string) error 
 	}
 	out, err := a.C.RunInEnv(ctx, env, strings.NewReader(prompt), argv...)
 	said := sent(out, to, message)
-	if err == nil || said == nil || errors.Is(said, ErrWrongSession) || errors.Is(said, ErrOtherWords) || errors.Is(said, ErrUnsent) {
+	if err == nil || said == nil || errors.Is(said, ErrWrongSession) || errors.Is(said, ErrOtherWords) || errors.Is(said, ErrUnsent) || errors.Is(said, ErrSignedOut) {
 		return said // also when the relay was cut short, or gave up, after that
 	}
 	if errors.Is(said, errNothing) && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
@@ -1132,6 +1136,7 @@ func sent(out []byte, to, message string) error {
 	astray := ""                  // one of those that went through
 	// arrived: the right words; wrong: others did; refused: others were kept back; away: nobody took the right ones.
 	arrived, wrong, refused, away := false, false, false, false
+	signedOut := false                           // the API refused the login
 	ended, notTaken, down := false, false, false // the model did; the API refused the request; the API or the receiver could not be reached
 	why := "the relay sent nothing"
 	sc := bufio.NewScanner(bytes.NewReader(out))
@@ -1149,9 +1154,13 @@ func sent(out []byte, to, message string) error {
 			down = true
 		case line.Type == "assistant" && string(line.Error) == `"billing_error"`:
 			down = true // no credit left: a 400 too, but not the message's fault
+		case line.Type == "assistant" && string(line.Error) == `"authentication_failed"`:
+			signedOut = true
 		case line.Type == "result":
 			ended = !line.IsError || line.Subtype == "error_max_turns" || line.StopReason == "refusal" || line.TerminalReason == "prompt_too_long"
 			notTaken = string(line.APIErrorStatus) == "400" && !down
+			signedOut = line.IsError && (signedOut || string(line.APIErrorStatus) == "401" || string(line.APIErrorStatus) == "403" ||
+				strings.Contains(line.Result, "Not logged in") || strings.Contains(line.Result, "Please run /login"))
 		}
 		for _, b := range line.Message.Content {
 			switch b.Type {
@@ -1210,6 +1219,8 @@ func sent(out []byte, to, message string) error {
 		return fmt.Errorf("relay to %s: not delivered: %w: %s", to, ErrOtherWords, clip(why, 300))
 	}
 	switch {
+	case signedOut && len(calls) == 0:
+		return fmt.Errorf("relay to %s: not delivered: %w: %s", to, ErrSignedOut, clip(why, 300))
 	case ended && len(calls) == 0:
 		return fmt.Errorf("relay to %s: not delivered: %w: %s", to, ErrOtherWords, clip(why, 300))
 	case notTaken && len(calls) == 0:

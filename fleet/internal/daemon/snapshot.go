@@ -251,7 +251,7 @@ func (f *Fleet) buildSnapshot(now time.Time, seq uint64) *fullSnapshot {
 			Container: cw.Container, Account: r.Account, State: r.State, Task: r.Task, Idle: r.Idle, IdleS: r.IdleS,
 			Model: r.Model, Alerts: r.Alerts, RecordedAt: r.RecordedAt, FiveHour: r.FiveHour, SevenDay: r.SevenDay,
 			FiveResets: r.FiveResets, SevenResets: r.SevenResets, QuotaAt: r.QuotaAt, WeekRoom: r.WeekRoom, Context: r.Context, Low: r.Low,
-			Reserved: r.Reserved, Models: r.Models, Session: r.Session, Reason: r.Reason, Cooling: r.Cooling,
+			Reserved: r.Reserved, Models: r.Models, Session: r.Session, Reason: r.Reason, Cooling: r.Cooling, SignedOut: r.SignedOut,
 			Unreachable: r.Unreachable, Rotating: r.Rotating, Sandbox: cw.Sandbox, Waits: r.Waits, Activity: Activity(r, f.lastTool(r), now)})
 	}
 	if lines, err := f.db.TaskLines(now.Add(-24 * time.Hour)); err != nil {
@@ -462,7 +462,7 @@ func (f *Fleet) accounts(now time.Time) []fleetapi.Account {
 	for _, n := range names {
 		q := latest[n].Aged(now)
 		a := fleetapi.Account{Name: n, Agents: byAccount[n], Orchestrator: n == orch, FiveHour: q.FiveHour,
-			SevenDay: q.SevenDay, FiveResets: q.FiveResets, SevenResets: q.SevenResets, At: q.At, History: []fleetapi.Point{}}
+			SevenDay: q.SevenDay, FiveResets: q.FiveResets, SevenResets: q.SevenResets, At: q.At, SignedOut: f.signedOutSince(n), History: []fleetapi.Point{}}
 		if a.Agents == nil {
 			a.Agents = []string{}
 		}
@@ -477,6 +477,9 @@ func (f *Fleet) accounts(now time.Time) []fleetapi.Account {
 		}
 		a.BurnPerHour = burn(h, q, now)
 		a.RunOut = runOut(q, a.BurnPerHour, now)
+		if !a.SignedOut.IsZero() { // nothing burns on it
+			a.BurnPerHour, a.RunOut = 0, time.Time{}
+		}
 		a.WeekRoom = WeekRoom(q.SevenDay, q.SevenResets, now)
 		out = append(out, a)
 	}

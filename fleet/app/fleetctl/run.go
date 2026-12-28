@@ -1,6 +1,7 @@
 package fleetctl
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -117,7 +118,7 @@ func runCmd(args []string) error {
 		return err
 	}
 	if len(attach) > 0 {
-		if err := attachAndBrief(c, rep, attach, brief, repo, from); err != nil {
+		if err := attachAndBrief(c, &rep, attach, brief, repo, from); err != nil {
 			return err
 		}
 	}
@@ -160,11 +161,15 @@ func runCmd(args []string) error {
 // attachAndBrief copies the files into the task's inbox, then has fleetd
 // deliver the brief. When the files fail to arrive the task is closed as
 // undelivered: the agent was never told of it.
-func attachAndBrief(c *client, rep daemon.RunReply, paths []string, brief, repo, from string) error {
+func attachAndBrief(c *client, rep *daemon.RunReply, paths []string, brief, repo, from string) error {
+	var got daemon.RunReply
 	_, err := upload(context.Background(), c, rep.Agent, strings.TrimSuffix(daemon.Inbox(rep.Task), "/"), paths)
 	if err == nil {
-		err = c.do("POST", "/v1/tasks/"+url.PathEscape(rep.Task)+"/brief", map[string]string{"brief": brief, "repo": repo, "from": from}, nil)
+		err = c.do("POST", "/v1/tasks/"+url.PathEscape(rep.Task)+"/brief", map[string]string{"brief": brief, "repo": repo, "from": from}, &got)
 		if err == nil {
+			if got.Agent != "" { // where the brief is, and why there
+				rep.Agent, rep.Why = got.Agent, cmp.Or(got.Why, rep.Why)
+			}
 			return nil
 		}
 	}

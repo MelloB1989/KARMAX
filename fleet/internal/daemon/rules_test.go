@@ -268,6 +268,67 @@ func TestTheMergeGateTakesNoOtherCommandEither(t *testing.T) {
 	}
 }
 
+func TestARunPassedOnFromADeadLoginKeepsItsRules(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newMergeRig(t, mergePlan)
+	r.reported(t, "cart.go", "package cart\n") // its agent is free again: the rig has two
+	for _, n := range r.f.cfg.WorkerNames() {
+		set(r.f, n, func(s *reconcile.State) { s.Phase, s.Task, s.Done = reconcile.Standby, "", false })
+	}
+	homes := withLibs(t, r.f)
+	withRules(t, r.f, strings.Replace(testRules, "checks: [tests, report, job]", `checks: [tests, report, job]
+    commands: ["go test ./..."]`, 1))
+	dead := r.f.PickFor("shop", "operator", "", r.tick()).Agent
+	if dead == "" {
+		t.Fatal("no agent is free")
+	}
+	r.boxes[dead].relayErr = loginRefused
+	skill := func(name string) string {
+		return filepath.Join(homes[name].home, ".claude", "skills", "write-tests", "SKILL.md")
+	}
+	early := map[string]bool{} // agents whose brief came before their skill
+	for name := range homes {
+		if b := r.boxes[name]; b != nil {
+			b.onRelay = func() {
+				if _, err := os.Stat(skill(name)); err != nil {
+					early[name] = true
+				}
+			}
+		}
+	}
+	rep, err := r.f.Run(ctx, RunRequest{Brief: "add the till", Task: "T-till", Repo: "shop", Kind: "backend", AdminWork: true}, r.tick())
+	if err != nil || rep.Agent == dead || !strings.Contains(rep.Why, dead+" was passed over") {
+		t.Fatalf("%+v, %v; dead is %s", rep, err, dead)
+	}
+	if !relayed(r.boxes[dead], "add the till") {
+		t.Fatal("the dead login was never tried, so nothing was passed on")
+	}
+	if early[dead] || early[rep.Agent] {
+		t.Errorf("a brief came before its skills: %v", early)
+	}
+	for _, want := range []string{"add the till", "Take the test command from CI.", "~/.claude/skills/write-tests/SKILL.md", "only a job counts whose command is `go test ./...`"} {
+		if !relayed(r.boxes[rep.Agent], want) {
+			t.Errorf("no %q in the new agent's brief", want)
+		}
+	}
+	if kind, ruled, err := r.f.db.TaskKind("T-till"); kind != "backend" || !ruled || err != nil {
+		t.Errorf("kind %q, ruled %v, %v", kind, ruled, err)
+	}
+	// The new agent's report is held to the same command.
+	branch := "fleet/" + rep.Agent + "/till"
+	r.work(t, branch, "till.go", "package till\n")
+	head := r.work(t, branch, "till_test.go", "package till\n")
+	r.proofCmd(t, job1, rep.Agent, "T-till", head, "true", 0, "")
+	r.proofCmd(t, job2, rep.Agent, "T-till", head, "go test ./...", 0, "")
+	if err := r.f.Tell(ctx, rep.Agent, "operator", reportOf(branch, head, job1), r.tick()); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "counts for rule code") {
+		t.Errorf("another command: %v", err)
+	}
+	if err := r.f.Tell(ctx, rep.Agent, "operator", reportOf(branch, head, job2), r.tick()); err != nil {
+		t.Errorf("the right one: %v", err)
+	}
+}
+
 func TestAReportIsNeverHeldForGood(t *testing.T) {
 	t.Parallel()
 	r, agent, task, _ := ruled(t, mergePlan, testRules)

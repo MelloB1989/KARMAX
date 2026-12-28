@@ -558,6 +558,12 @@ func (db *DB) SetTaskKind(task, kind string) error {
 	return err
 }
 
+// ClearTaskKind says the fleet's rules do not apply to a task.
+func (db *DB) ClearTaskKind(task string) error {
+	_, err := db.sql.Exec(`UPDATE tasks SET kind=NULL WHERE id=?`, task)
+	return err
+}
+
 // TaskKind is a task's kind, and whether the fleet's rules apply to it.
 func (db *DB) TaskKind(task string) (kind string, ruled bool, err error) {
 	var k sql.NullString

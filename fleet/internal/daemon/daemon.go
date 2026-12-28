@@ -232,6 +232,12 @@ type Fleet struct {
 	// task reported done and its close.
 	beforeStandingClose func()
 
+	dead     map[string]reconcile.DeadLogin // signedout.go: account → its login that does not work; under mu
+	logins   map[string]*loginWatch         // signedout.go: account → what was heard of its login lately; under mu
+	loginWG  sync.WaitGroup                 // the tries of logins under way (checkLogins)
+	outage   outage                         // signedout.go; under mu
+	attached sync.Map                       // task → its RunRequest, while its brief waits for its files (Brief)
+
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
 
@@ -252,7 +258,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		return box(name)
 	}
 	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
-		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, Log: func(string, ...any) {}, startLog: log.Printf,
+		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, dead: map[string]reconcile.DeadLogin{}, logins: map[string]*loginWatch{}, Log: func(string, ...any) {}, startLog: log.Printf,
 		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
@@ -283,6 +289,9 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		}
 		if _, ok := quotas[w.Account]; ok {
 			st = f.withQuota(st, f.learnQuota(w.Account, st.Quota, time.Now()))
+		}
+		if st.DeadLogin != (reconcile.DeadLogin{}) {
+			f.dead[w.Account] = st.DeadLogin
 		}
 		f.states[w.Name] = st
 		f.locks[w.Name] = &sync.Mutex{}
@@ -352,6 +361,9 @@ func (f *Fleet) setState(st reconcile.State) {
 	kept := st
 	kept.Alerted = maps.Clone(st.Alerted) // st stays the caller's to change
 	f.mu.Lock()
+	st.DeadLogin = f.dead[f.worker(st.Name).Account]
+	st.SignedOut = st.DeadLogin.Since()
+	kept.DeadLogin, kept.SignedOut = st.DeadLogin, st.SignedOut
 	f.states[st.Name] = kept
 	f.mu.Unlock()
 	if err := f.db.SaveState(st); err != nil {
@@ -385,6 +397,7 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	}
 	defer func() { f.tickEnded(now, max(time.Since(began)-last, 0)) }() // the waiting is no work
 	f.probeDue(now)
+	f.checkLogins(now) // signedout.go
 	var wg sync.WaitGroup
 	for i, name := range names {
 		wg.Add(1)
@@ -516,7 +529,13 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 			f.Log("ack events %s: %v", name, err)
 		}
 	}
-	old := f.State(name)
+	old := f.tickLogin(ctx, name, b, o, now)
+	if old.Task == "" && !old.DialogSince.IsZero() { // is anyone waiting for it? (reconcile: deaf)
+		if o.Asking, err = f.db.OpenQuestion(name, now.Add(-openQuestionFor)); err != nil {
+			f.Log("ledger: questions of %s: %v", name, err)
+			o.Asking = true
+		}
+	}
 	if old.Task != "" {
 		if o.Owes, err = f.db.Owes(old.Task); err != nil {
 			f.Log("ledger: owes %s: %v", old.Task, err)
@@ -702,7 +721,7 @@ func (f *Fleet) recordQuota(now time.Time) {
 		f.mu.Lock()
 		q := f.quotas[acct].Aged(now)
 		f.mu.Unlock()
-		if q.Source() == reconcile.SourceProbe && now.Sub(q.At) > ProbeLive {
+		if q.Source() == reconcile.SourceProbe && now.Sub(q.At) > ProbeLive || !f.signedOutSince(acct).IsZero() {
 			continue
 		}
 		if err := f.db.AddQuota(ledger.Quota{Account: acct, At: now, FiveHour: q.FiveHour, FiveResets: q.FiveHourResets,
@@ -919,6 +938,9 @@ func (f *Fleet) resend(ctx context.Context, name string, b Box, now time.Time) {
 		return // a send to it is under way, and sends what is pending first
 	}
 	defer mu.Unlock()
+	if !f.signedOutSince(f.worker(name).Account).IsZero() {
+		return // nothing gets through: kept until its login works
+	}
 	if f.reopeningOn(name) != "" {
 		return // its session is about to be replaced (reopen_task.go)
 	}
@@ -987,6 +1009,7 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 		}
 		err := hand(rctx, b, name, r.From, line, sealed(note)+text)
 		cancel()
+		f.relayLogin(ctx, name, err, now)
 		if errors.Is(err, agent.ErrUnsent) {
 			f.logErr("relay to "+name, f.db.CountUnsent(r.ID))
 			if n := r.Unsent + 1; n >= unsentTries {
@@ -1351,6 +1374,9 @@ func (f *Fleet) assign(name, task, from string, now time.Time) error {
 	defer f.locks[name].Unlock()
 	defer f.heldChanged(name) // held.go: once the ledger has it
 	st := f.State(name)
+	if !st.SignedOut.IsZero() {
+		return fmt.Errorf("%w: %s is %s", ErrConflict, name, fleetapi.SignedOutNote(st.SignedOut))
+	}
 	if st.Phase == reconcile.Disabled {
 		return fmt.Errorf("%s is disabled (%s)", name, st.DisabledReason)
 	}
@@ -1493,6 +1519,7 @@ func (f *Fleet) closeTask(name, task, outcome, branch, pr string, goesOn bool, n
 	if goesOn {
 		return f.db.PassTask(task, now)
 	}
+	f.attached.Delete(task)
 	f.event(name, "fleet.close", st.SessionID, map[string]string{"task": task, "outcome": outcome})
 	if err := f.db.CloseTask(task, now, outcome, branch, pr); err != nil {
 		return err
@@ -1507,6 +1534,7 @@ func (f *Fleet) Enable(name string) error {
 	if err := f.known(name); err != nil {
 		return err
 	}
+	f.liftLogin(f.worker(name).Account)
 	for _, n := range append([]string{name}, f.cfg.Siblings(name)...) {
 		f.enable(n)
 	}
@@ -1648,6 +1676,8 @@ func (f *Fleet) unable(to string) error {
 		return fmt.Errorf("its host %s does not answer", a.Host)
 	case st.Phase == reconcile.Down:
 		return fmt.Errorf("its container is down")
+	case !st.SignedOut.IsZero():
+		return errors.New(fleetapi.SignedOutNote(st.SignedOut))
 	}
 	if t := f.reopeningOn(to); t != "" {
 		return fmt.Errorf("its session of task %s is being brought back", t)
@@ -1805,7 +1835,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, line string, text se
 	}
 	err := try()
 	for _, d := range f.relayBackoff {
-		if errors.Is(err, ErrRefused) || errors.Is(err, errOvertaken) || errors.Is(err, errNoBox) || lost(err) {
+		if errors.Is(err, ErrRefused) || errors.Is(err, errOvertaken) || errors.Is(err, errNoBox) || errors.Is(err, agent.ErrSignedOut) || lost(err) {
 			break
 		}
 		if err == nil || ctx.Err() != nil {
@@ -1822,6 +1852,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, line string, text se
 		}
 		err = try()
 	}
+	f.relayLogin(ctx, to, err, time.Now())
 	return err
 }
 
@@ -2040,6 +2071,8 @@ type Row struct {
 	Session  string    `json:"session,omitempty"`
 	Reason   string    `json:"disabled_reason,omitempty"`
 	Cooling  time.Time `json:"cooling_until,omitzero"`
+	// SignedOut is since when its account's login does not work (signedout.go).
+	SignedOut time.Time `json:"signed_out,omitzero"`
 	// Unreachable: its host did not answer the last tick.
 	Unreachable bool `json:"unreachable,omitempty"`
 	// Rotating: its task is done, and its fresh session is not up yet.
@@ -2096,7 +2129,7 @@ func (f *Fleet) Status(now time.Time) []Row {
 		rows = append(rows, Row{Agent: name, SlotOf: a.Agent, Slot: a.Slot, Host: a.Host, Account: a.Account, State: string(phase), Task: task,
 			Idle: idle, IdleS: idleS, Model: st.Model, Alerts: activeAlerts(st), RecordedAt: st.RecordedAt, FiveHour: q.FiveHour, SevenDay: q.SevenDay, FiveResets: q.FiveHourResets,
 			SevenResets: q.SevenDayResets, QuotaAt: q.At, WeekRoom: WeekRoom(q.SevenDay, q.SevenDayResets, now), Context: st.ContextPct, Low: low,
-			Reserved: reserved, Models: a.Models, Session: st.SessionID, Reason: st.DisabledReason, Cooling: st.CoolingUntil,
+			Reserved: reserved, Models: a.Models, Session: st.SessionID, Reason: st.DisabledReason, Cooling: st.CoolingUntil, SignedOut: st.SignedOut,
 			Unreachable: !st.UnreachableSince.IsZero(), Rotating: st.Done, Waits: waits})
 	}
 	return rows

@@ -675,10 +675,7 @@ func writeDashboard(d outbound.Dashboard, f *daemon.Fleet, db *ledger.DB, orch *
 	if d.ID == "" {
 		return nil
 	}
-	quota, _ := db.LatestQuota()
-	for k, q := range quota {
-		quota[k] = q.Aged(now)
-	}
+	quota, _ := f.Quota()
 	usage, _ := db.UsageBy("agent", now.Add(-7*24*time.Hour))
 	all, _ := db.Events("", now.Add(-24*time.Hour))
 	var events []ledger.Event

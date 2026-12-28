@@ -164,8 +164,8 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 		if c.Label = notify.Line(q.clean(c.Label)); len(c.Label) > 100 {
 			return bad("choice %s: a label of %d bytes: at most 100", c.ID, len(c.Label))
 		}
-		if c.Danger && in.Kind == fleetapi.RequestQuestion {
-			return bad("choice %s cannot be undone (danger): ask for it with the kind approval, not as a question", c.ID)
+		if in.Kind == fleetapi.RequestQuestion && (c.Danger || fleetapi.Decides(c.ID)) {
+			return bad("choice %s decides something, or cannot be undone: ask for it with the kind approval (fleetctl request --kind approval), not as a question", c.ID)
 		}
 		c.Label = cmp.Or(c.Label, c.ID)
 		r.Choices = append(r.Choices, ledger.RequestChoice(c))
@@ -1055,7 +1055,7 @@ func (n *Notifier) SetRequests(q *Requests) {
 		}
 		for i, x := range of {
 			if r, ok := l[ledger.RequestOf(x.Key)]; ok {
-				info := q.info(r, all)
+				info := q.info(r, all, login)
 				items[i].Kind, items[i].RequestInfo = r.Kind, &info
 			}
 		}
@@ -1063,11 +1063,15 @@ func (n *Notifier) SetRequests(q *Requests) {
 	}
 }
 
-func (q *Requests) info(r ledger.Request, all map[string]known) fleetapi.RequestInfo {
-	out := fleetapi.RequestInfo{Request: r.ID, Version: r.Version(), Urgent: r.Urgent, Authority: r.Authority}
-	if r.State != ledger.RequestTold {
-		out.State = r.State
+// info is what an item says of a request to me, "" for who is nobody it was sent to.
+func (q *Requests) info(r ledger.Request, all map[string]known, me string) fleetapi.RequestInfo {
+	out := fleetapi.RequestInfo{Request: r.ID, Version: r.Version(), Urgent: r.Urgent, Authority: r.Authority, State: r.State}
+	may := waits(r.Kind) && r.State == ledger.RequestOpen && r.Authority == fleetapi.AuthorityFleet && r.Deadline.After(q.now()) && me != "" && !strings.EqualFold(r.Asker, me)
+	if may { // as answer has it
+		asked, err := q.still(r, me, all)
+		may = asked && err == nil
 	}
+	out.Answerable = &may
 	for _, c := range r.Choices {
 		out.Choices = append(out.Choices, fleetapi.RequestChoice(c))
 	}
@@ -1090,7 +1094,7 @@ func (q *Requests) info(r ledger.Request, all map[string]known) fleetapi.Request
 
 // shown is a request as me sees it, "" for who is nobody it was sent to.
 func (q *Requests) shown(r ledger.Request, all map[string]known, me string) (fleetapi.Request, error) {
-	info := q.info(r, all)
+	info := q.info(r, all, me)
 	out := fleetapi.Request{Notification: fleetapi.Notification{Kind: r.Kind, Title: r.Title, Body: r.Body, Link: r.Link, At: r.Created, RequestInfo: &info},
 		Project: r.Project, Asker: r.Asker, People: []fleetapi.RequestAsked{}, Created: r.Created, Deadline: r.Deadline}
 	if me != "" {

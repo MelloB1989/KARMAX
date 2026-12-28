@@ -32,6 +32,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -1585,12 +1586,17 @@ func table(rows []daemon.Row, orch *outbound.Quota) error {
 		if r.Reason != "" {
 			state += " (" + r.Reason + ")"
 		}
+		five, seven, room := fmt.Sprintf("%.0f", r.FiveHour), fmt.Sprintf("%.0f", r.SevenDay), fmt.Sprintf("%.0f%%/day", r.WeekRoom)
+		if !r.SignedOut.IsZero() { // its quota is from before
+			state = r.State + ": " + fleetapi.SignedOutNote(r.SignedOut)
+			five, seven, room, r.FiveResets = "-", "-", "-", time.Time{}
+		}
 		name := r.Agent
 		if r.Slot > 1 {
 			name = "  " + name // under its agent's slot 1
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%.0f\t%s\t%.0f\t%.0f%%/day\t%.0f\t%s\n", name, r.Host, state, dash(r.Task), dash(r.Idle),
-			r.FiveHour, clock(r.FiveResets), r.SevenDay, r.WeekRoom, r.Context, strings.Join(r.Models, ","))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.0f\t%s\n", name, r.Host, state, dash(r.Task), dash(r.Idle),
+			five, clock(r.FiveResets), seven, room, r.Context, strings.Join(r.Models, ","))
 	}
 	if orch != nil {
 		now := time.Now()

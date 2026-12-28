@@ -453,7 +453,7 @@ func card(c *Ctx, g group, boxes map[string]fleetapi.Container, w int, bars, gap
 		head += " " + t.Danger.Render("▲ "+strings.Join(ld.Alerts, ", "))
 	}
 	var right []string
-	if ld.State != "down" {
+	if ld.State != "down" && ld.SignedOut.IsZero() {
 		right = append(right, t.Muted.Render("5h ")+paint(quotaColor(t, ld.FiveHour), fmt.Sprintf("%.0f%%", ld.FiveHour))+
 			t.Muted.Render(" 7d ")+paint(quotaColor(t, ld.SevenDay), fmt.Sprintf("%.0f%%", ld.SevenDay)))
 	}
@@ -501,7 +501,7 @@ func slotLine(c *Ctx, s fleetapi.Worker, w int, dense bool) string {
 		tool = paint(t.Activity(s.Activity.Kind), Fit(s.Activity.Tool+" "+Since(c.Now, s.Activity.Since), 10))
 	}
 	cols := []col{{t.Muted.Render(Fit(s.Model, 7)), 1}, {t.Muted.Render(fmt.Sprintf("ctx %3.0f%%", s.Context)), 2}}
-	if !dense {
+	if !dense && s.SignedOut.IsZero() {
 		cols = append(cols, col{t.Muted.Render("5h ") + Bar(t, s.FiveHour, 8) + lipgloss.NewStyle().Foreground(t.Text).Render(fmt.Sprintf("%4.0f%%", s.FiveHour)), 3})
 	}
 	cols = append(cols, col{tool, 4})
@@ -532,6 +532,8 @@ func slotLine(c *Ctx, s fleetapi.Worker, w int, dense bool) string {
 func doing(c *Ctx, s fleetapi.Worker) string {
 	t := c.Theme
 	switch {
+	case !s.SignedOut.IsZero(): // short: the detail pane has it in full
+		return paint(t.Alert, "signed out "+s.SignedOut.Local().Format("2 Jan 15:04"))
 	case s.Task != "":
 		return lipgloss.NewStyle().Foreground(t.Text).Render(taskSlug(s.Task))
 	case s.State == "cooling" && !s.Cooling.IsZero():
@@ -573,6 +575,12 @@ func detailPane(c *Ctx, s fleetapi.Worker, w, h int, rule bool) string {
 		reset7 = resets(s.SevenResets.Local().Format("Mon 15:04"), Age(s.SevenResets.Sub(c.Now)))
 	}
 	bw := max(4, min(16, w-24))
+	used := func(pct float64) string {
+		if !s.SignedOut.IsZero() { // from before its login stopped working
+			return t.Muted.Render("—")
+		}
+		return Bar(t, pct, bw) + lipgloss.NewStyle().Foreground(t.Text).Render(fmt.Sprintf(" %.0f%%", pct))
+	}
 	act := string(s.Activity.Kind)
 	if s.Activity.Tool != "" {
 		act += " · " + s.Activity.Tool
@@ -594,11 +602,14 @@ func detailPane(c *Ctx, s fleetapi.Worker, w, h int, rule bool) string {
 		kv("account", or(s.Account)),
 		kv("session", or(shortID(s.Session))),
 		kv("ctx", Bar(t, s.Context, bw)+text.Render(fmt.Sprintf(" %.0f%%", s.Context))),
-		kv("5h", Bar(t, s.FiveHour, bw)+text.Render(fmt.Sprintf(" %.0f%%", s.FiveHour))),
+		kv("5h", used(s.FiveHour)),
 		kv("", reset5),
-		kv("7d", Bar(t, s.SevenDay, bw)+text.Render(fmt.Sprintf(" %.0f%%", s.SevenDay))),
+		kv("7d", used(s.SevenDay)),
 		kv("", reset7),
 		kv("alerts", alerts),
+	}
+	if !s.SignedOut.IsZero() {
+		lines = append(lines, kv("login", paint(t.Alert, fleetapi.SignedOutNote(s.SignedOut))))
 	}
 	if s.Reason != "" {
 		lines = append(lines, kv("why", text.Render(s.Reason)))

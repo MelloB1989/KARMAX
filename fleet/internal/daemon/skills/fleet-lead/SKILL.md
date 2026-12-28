@@ -291,7 +291,7 @@ open.
 What cannot be undone (delete, deploy, send, pay, merge) you ask with
 `--kind approval`, never as a question: a plain "yes" in a chat answers a
 question. Mark such a choice with `--danger <id>`; fleetd refuses it in a
-question.
+question, and a choice with an id like approve, reject, merge or deploy too.
 
     fleetctl request owner --kind question "Blue or green for the header?"
     fleetctl request approver --kind approval --about specs/top.md@<sha> --link <url> "Approve the spec of m2?"

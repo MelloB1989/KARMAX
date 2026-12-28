@@ -15,9 +15,9 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
-func (f *fake) Brief(_ context.Context, task, from, repo, brief string, _ time.Time) error {
+func (f *fake) Brief(_ context.Context, task, from, repo, brief string, _ time.Time) (daemon.RunReply, error) {
 	f.calls = append(f.calls, fmt.Sprintf("brief %s from=%q repo=%q %s", task, from, repo, brief))
-	return nil
+	return daemon.RunReply{Task: task}, nil
 }
 
 func (f *fake) PutFiles(_ context.Context, agent, dir string, body io.Reader) (int64, error) {

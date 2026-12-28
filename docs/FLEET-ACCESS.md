@@ -474,7 +474,7 @@ a token. The first valid answer is everybody's: the others see who gave it and w
 
 | Route | |
 |---|---|
-| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason, danger}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent}`. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for all admins. The same `key` of the same asker is one request. When it says something else while the first waits, or has another `about.version` after it ended, it takes the first one's place under a new id, and people are asked again. What cannot be undone (delete, deploy, send, pay, merge) is asked with the kind `approval`, never as a `question`, which a plain "yes" in a chat answers: a question with a choice that has `danger: true` is a 400 |
+| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason, danger}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent}`. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for all admins. The same `key` of the same asker is one request. When it says something else while the first waits, or has another `about.version` after it ended, it takes the first one's place under a new id, and people are asked again. What cannot be undone (delete, deploy, send, pay, merge) is asked with the kind `approval`, never as a `question`, which a plain "yes" in a chat answers: a question is a 400 when a choice has `danger: true`, or an id that decides something: `approve`, `reject`, `deny`, `pass`, `fail`, `override`, `sign_off`, `deploy`, `merge`, `delete`, `pay` or `send`, in any case, with `-` or `_` |
 | `GET /v1/requests` | `{items}`: `state=open` or `closed`, `project`; the 200 newest. A person sees those they were asked, a lead its project's, a token of the operator's side all |
 | `GET /v1/requests/{id}` | one; 404 for somebody else's too |
 | `POST /v1/requests/{id}/answer` | `{choice, text, surface, version}`: the item. 409 with `{error, item}` when somebody was first or `version` is not the item's any more; the same answer again is 200. 403 for who is not asked, and for all with the `authority` `github` or `karmax`: that is decided there |
@@ -482,7 +482,7 @@ a token. The first valid answer is everybody's: the others see who gave it and w
 | `POST /v1/requests/{id}/chat` | KARMAX's, on `karmax.asks.callback_listen`: an answer from one person's own chat, with the token of that message |
 | `PUT /v1/projects/{id}/contacts` | `[{role, name, login, github, email, ask_about, order}]`, all of them anew: the full token and admins |
 
-In the inbox such an item has the request's `kind`, and `request`, `version`, `urgent`, `choices`, `about`, `authority`, `state`, `answer` and `next` (who is
+In the inbox such an item has the request's `kind`, and `request`, `version`, `urgent`, `choices`, `about`, `authority`, `state` (`open`, `answered`, `withdrawn`, `expired`, or `told` for what waits for no answer), `answerable` (whether who reads it may answer it now; always there), `answer` and `next` (who is
 asked too, and when). The item of an approval has `about` too: `{type: "approval", ref: <its number>}`. Each kind can be switched off by its name; `blocked` and
 what is `urgent` pass a person's quiet hours.
 Who is no contact any more reads and answers nothing of the project's.

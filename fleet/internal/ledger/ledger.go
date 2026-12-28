@@ -335,6 +335,8 @@ type Quota struct {
 	FiveHour, SevenDay      float64
 	FiveResets, SevenResets time.Time
 	Source                  string // statusline | stopfailure | harness | probe
+	// SignedOut is since when the account's login does not work: its windows are from before. fleetd sets it; it is no column.
+	SignedOut time.Time `json:"signed_out,omitzero"`
 }
 
 // Aged is q as of now: a window whose reset has passed is a new one that no
@@ -1148,6 +1150,15 @@ func (db *DB) Asking(task string) (asking bool, answeredAt time.Time, err error)
 		return true, time.Time{}, nil
 	}
 	return false, fromUnix(at), err
+}
+
+// OpenQuestion reports whether a question to or from an agent, asked since
+// then, got no word back from the one who was asked.
+func (db *DB) OpenQuestion(agent string, since time.Time) (open bool, err error) {
+	err = db.sql.QueryRow(`SELECT EXISTS (SELECT 1 FROM relays q WHERE q.kind=? AND q.at>=? AND (q.sender=? OR q.recipient=?)
+		AND NOT EXISTS (SELECT 1 FROM relays a WHERE a.id>q.id AND a.sender=q.recipient AND a.recipient=q.sender))`,
+		KindQuestion, since.Unix(), agent, agent).Scan(&open)
+	return open, err
 }
 
 // MarkEscalated records when a question went to the orchestrator.

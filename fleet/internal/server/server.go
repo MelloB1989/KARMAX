@@ -71,7 +71,7 @@ type Ops interface {
 	Holding(worker string) string
 	SessionTasks(worker, session string) ([]string, error)
 	Followup(ctx context.Context, task, from, text string, now time.Time) error
-	Brief(ctx context.Context, task, from, repo, brief string, now time.Time) error
+	Brief(ctx context.Context, task, from, repo, brief string, now time.Time) (daemon.RunReply, error)
 	Cancel(ctx context.Context, task, from, reason string, now time.Time) error
 	Pick(repo string, now time.Time) daemon.PickReply
 	Run(ctx context.Context, in daemon.RunRequest, now time.Time) (daemon.RunReply, error)
@@ -869,7 +869,14 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		asLead(r, &in.From)
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
-		return ok, ops.Brief(ctx, r.PathValue("id"), in.From, in.Repo, in.Brief, time.Now())
+		rep, err := ops.Brief(ctx, r.PathValue("id"), in.From, in.Repo, in.Brief, time.Now())
+		if err != nil {
+			return nil, newSight(r, ops).refusal(err)
+		}
+		return struct {
+			OK bool `json:"ok"`
+			daemon.RunReply
+		}{true, rep}, nil
 	}, and(fullOnly, guest)...)
 	route("PUT /v1/agents/{agent}/files", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		agent := r.PathValue("agent")
