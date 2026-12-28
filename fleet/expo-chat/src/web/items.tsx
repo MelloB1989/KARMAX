@@ -24,7 +24,7 @@ export function Mine({ item, calls }: { item: MineItem; calls: Calls }) {
   }, [state]);
   const below = state === 'waiting' ? words.waiting : state === 'failed' ? words.failed : slow ? words.sending : '';
   return (
-    <div className="kc-mine">
+    <div className="kc-mine" data-theirs={item.theirs || undefined}>
       {item.author ? <div className="kc-fact" style={{ padding: '0 .375rem .25rem' }}>{item.author}</div> : null}
       <Bubble id={item.id} text={item.text} files={item.files} onFold={calls.onFold} />
       {below ? (

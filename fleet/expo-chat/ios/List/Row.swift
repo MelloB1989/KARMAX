@@ -179,7 +179,8 @@ class Row: NSObject, UIContextMenuInteractionDelegate {
   func gap(after previous: Row?) -> CGFloat {
     guard let previous else { return 0 }
     let base = style.space(style.itemGap)
-    if previous is MineRow, self is MineRow { return 6 }
+    // The two sides of a conversation stand a little further apart than several of one person.
+    if let before = previous as? MineRow, let mine = self as? MineRow { return before.isTheirs == mine.isTheirs ? 6 : (base * 0.5).rounded() }
     if let work = self as? WorkRow, !work.runs { return (base * 0.75).rounded() }
     if previous is WorkRow, self is AnswerRow { return (base * 0.5).rounded() }
     return base

@@ -38,6 +38,9 @@ const [items, setItems] = useState<Item[]>([]);
   `{ kind: 'answer', text: '', done: false }`, call `append(id, delta)` for every piece,
   and give the item once more with the whole text and `done: true`. `append(id, text, true)`
   begins the text again.
+- **Several people.** `theirs` on a `mine` item puts it on the left on `surface`, for the words of
+  somebody else than the reader; `author` is the name above it. The app says whose they are, the
+  view never guesses it from the name. Android shows such an item as one's own for now.
 - **`onSend` gives the id.** The bubble is already there; put a `mine` item with this id
   into `items`, or it goes away again.
 - `resolveLink` turns links into live chips: `{ title, progress, tone }`.

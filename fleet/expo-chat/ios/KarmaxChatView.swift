@@ -219,6 +219,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     aurora.apply(style)
     if composerShown != nil { pane.apply(composer, style: style, words: words) }
     greetingShown = nil
+    // The rows are made anew: marked words that nobody sees marked must not be copied.
+    selection.clear()
     let writing = list.rows.lazy.compactMap { ($0 as? QuestionRow)?.focused }.first
     (list.rows + waits).forEach { $0.restyle() }
     list.remeasure()
@@ -330,7 +332,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       guard !early.isEmpty, let answer = row as? AnswerRow, let waiting = early.removeValue(forKey: row.item.id) else { continue }
       for one in waiting { answer.patch(from: one.from, blocks: one.blocks, done: one.done) }
     }
-    if changed.contains(where: { if case .mine(_, _, .failed, _) = $0.1.content { return true } else { return false } }) { eager = false }
+    if changed.contains(where: { if case .mine(_, _, .failed, _, _) = $0.1.content { return true } else { return false } }) { eager = false }
     if !order.isEmpty { opened = true }
     // Above a message of one's own nothing may move any more.
     if pushes { finishAll() } else { release() }
@@ -454,6 +456,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       widens = true
       style.fit(bounds.width)
       list.frame = bounds
+      selection.clear()
       (list.rows + waits).forEach { $0.restyle() }
       sizePane()
       // The pane has its new height at once, and with it the end of the page.
@@ -811,6 +814,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   private func note(draft text: String) {
     draft = text
+    // Beside a list another chat, or the same one over the window, can be there with the next tap.
+    // An event of a view that is being taken down may come too late, so nothing waits here.
+    if traitCollection.userInterfaceIdiom == .pad { return tellDraft() }
     guard draftWait == nil || draftWait?.isCancelled == true else { return }
     let work = DispatchWorkItem { [weak self] in self?.tellDraft() }
     draftWait = work

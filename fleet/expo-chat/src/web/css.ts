@@ -26,6 +26,9 @@ export const css = `
 .kc-mine{display:flex;flex-direction:column;align-items:flex-end;padding-left:18%}
 .kc-bubble{position:relative;max-width:100%;padding:.625rem 1rem;color:var(--onMine);white-space:pre-wrap;line-height:1.4}
 .kc-bubble::before{content:"";position:absolute;inset:0;border-radius:var(--r-bubble);background:var(--mine);z-index:0}
+.kc-mine[data-theirs]{align-items:flex-start;padding:0 18% 0 0}
+.kc-mine[data-theirs] .kc-bubble{color:var(--text)}
+.kc-mine[data-theirs] .kc-bubble::before{background:var(--surface)}
 .kc-bubble::after{content:"";position:absolute;inset:0;border-radius:var(--r-bubble);opacity:0;pointer-events:none;background:radial-gradient(120% 160% at 0 0,color-mix(in srgb,var(--aurora3) 55%,transparent),transparent 75%)}
 .kc-prompt{position:relative;z-index:1}
 .kc-prompt>span{display:block}

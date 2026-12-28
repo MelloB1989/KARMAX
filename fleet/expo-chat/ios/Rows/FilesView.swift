@@ -115,9 +115,8 @@ final class FilesView: UIView {
   private(set) var tiles: [FileTile] = []
   static let inset: CGFloat = 6
 
-  init(_ files: [ChatFile], box: FilesBox, style: Style, words: JSON) {
+  init(_ files: [ChatFile], box: FilesBox, style: Style, words: JSON, ink: UIColor) {
     super.init(frame: CGRect(x: FilesView.inset, y: FilesView.inset, width: box.width, height: box.height))
-    let ink = style.palette.onMine
     for (file, frame) in zip(files, box.frames) {
       let tile = FileTile(
         file, style: style, words: words, ink: ink, ground: ink.withAlphaComponent(0.12), radius: max(style.radius.bubble - FilesView.inset, 4))

@@ -76,6 +76,17 @@ check(h.finished, "kind change")
 let j = Reader.parse(#"{"kind":"answer","id":"a","done":true,"blocks":[{"type":"list","ordered":true,"items":[{"spans":[{"text":"x"}],"depth":0,"marker":"1."},{"spans":[{"text":"y"}],"depth":1,"marker":"•"}]}]}"#) as! JSON
 if case .answer(let b, let d, _)? = Reader.item(j)?.content { check(d, "done"); check(b.plain == "1. x\n  • y", b.plain) } else { check(false, "answer") }
 check(Reader.item(["kind": "new", "id": "b"]) == nil, "unknown left out")
+// Whose words they are is said, and never guessed from the name above them.
+func theirs(_ more: JSON) -> Bool? {
+  let said: JSON = ["kind": "mine", "id": "m", "text": "Hello", "state": "waiting"]
+  guard case .mine(_, _, _, _, let theirs)? = Reader.item(said.merging(more) { $1 })?.content else { return nil }
+  return theirs
+}
+check(theirs(["theirs": true, "author": "Ravi"]) == true, "another person's words")
+check(theirs(["theirs": true]) == true, "another person's words without a name above")
+check(theirs(["author": "Ravi"]) == false, "a name alone moves nothing")
+check(theirs([:]) == false, "one's own words")
+check(Reader.item(["kind": "mine", "id": "m", "theirs": true]) != Reader.item(["kind": "mine", "id": "m"]), "another side is another item")
 let ch = Choice.read([["id": "m", "label": "Model", "value": "a", "options": [["id": "a", "label": "First"]]], ["id": "e", "label": "Effort", "value": "h", "options": [["id": "h", "label": "high", "note": "n"]]], ["id": "x", "label": "X", "options": []]] as [Any])
 check(Choice.summary(ch) == "First, high" && ch.count == 2, "choices"); check(Choice.read(nil).isEmpty, "no choices")
 do { let f = Fold(lines: 10)

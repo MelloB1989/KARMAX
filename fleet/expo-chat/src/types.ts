@@ -84,6 +84,11 @@ export type MineItem = {
   files?: ChatFile[];
   /** Shown above it, when somebody else than the reader wrote it. */
   author?: string;
+  /**
+   * Another person wrote it: it stands on the left, on `surface`, and not on the right in the
+   * colour of one's own words. Android does not know it yet and shows it as one's own.
+   */
+  theirs?: boolean;
   at?: number;
   /** `waiting`: it is with the server, which is still busy with something else. */
   state: 'sending' | 'waiting' | 'sent' | 'failed';

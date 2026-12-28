@@ -1,6 +1,7 @@
 import UIKit
 
-/// The person's own words: a compact bubble on the right.
+/// A person's words: a compact bubble, on the right in its own colour for the reader's, on the
+/// left on a quiet ground for another person's.
 @MainActor
 final class MineRow: Row {
   private var box: TextBox?
@@ -26,13 +27,28 @@ final class MineRow: Row {
   private var isCut: Bool { cut != nil && !isOpen }
 
   private var parts: (text: String, author: String?, state: Item.SendState) {
-    guard case .mine(let text, let author, let state, _) = item.content else { return ("", nil, .sent) }
+    guard case .mine(let text, let author, let state, _, _) = item.content else { return ("", nil, .sent) }
     return (text, author, state)
   }
 
   private var files: [ChatFile] {
-    guard case .mine(_, _, _, let files) = item.content else { return [] }
+    guard case .mine(_, _, _, let files, _) = item.content else { return [] }
     return files
+  }
+
+  var isTheirs: Bool { MineRow.isOthers(item) }
+
+  private static func isOthers(_ item: Item) -> Bool {
+    guard case .mine(_, _, _, _, let theirs) = item.content else { return false }
+    return theirs
+  }
+
+  private var ink: UIColor { isTheirs ? style.palette.text : style.palette.onMine }
+  private var ground: [UIColor] { isTheirs ? [style.palette.surface] : style.palette.mine }
+
+  /// Where something of this width begins, `inset` in from the edge of the row's own side.
+  private func left(_ wide: CGFloat, _ inset: CGFloat = 0) -> CGFloat {
+    isTheirs ? gutter + inset : width - gutter - inset - wide
   }
 
   override init(_ item: Item, host: RowHost) {
@@ -83,9 +99,9 @@ final class MineRow: Row {
 
   override func changed(from old: Item) {
     watch()
-    guard case .mine(let text, let author, _, let before) = old.content else { return }
+    guard case .mine(let text, let author, _, let before, _) = old.content else { return }
     // Other names for the same files move nothing.
-    if text != parts.text || author != parts.author || before.map(\.isPicture) != files.map(\.isPicture) {
+    if text != parts.text || author != parts.author || MineRow.isOthers(old) != isTheirs || before.map(\.isPicture) != files.map(\.isPicture) {
       restyle()
       resize(animated: false)
       return
@@ -185,7 +201,7 @@ final class MineRow: Row {
       size.width = max(size.width, CGFloat(shelf.width) + FilesView.inset * 2)
       size.height = parts.text.isEmpty ? lead + FilesView.inset : size.height + lead
     }
-    bubble = CGRect(x: width - gutter - size.width, y: y, width: size.width, height: size.height)
+    bubble = CGRect(x: isTheirs ? gutter : width - gutter - size.width, y: y, width: size.width, height: size.height)
     y = bubble.maxY
     if noteText != nil { y += 6 + style.line(.small) }
     return y
@@ -195,7 +211,7 @@ final class MineRow: Row {
   /// whether it is cut, and all of it only when somebody opens it.
   private func measured(_ width: CGFloat) -> TextBox {
     func box(_ text: String) -> TextBox {
-      TextBox(Typeset.plain(text, .tight, colour: style.palette.onMine, style: style), width: width)
+      TextBox(Typeset.plain(text, .tight, colour: ink, style: style), width: width)
     }
     cut = nil
     let fold = Fold(lines: host.promptLines)
@@ -238,25 +254,25 @@ final class MineRow: Row {
       text.addAttribute(.foregroundColor, value: colour, range: NSRange(location: 0, length: text.length))
       return TextBox(text, width: bubble.width - pad.width * 2 + 1)
     }
-    let view = BubbleView(copy(style.palette.onMine), style: style, size: bubble.size, folds: cut != nil, files: makeFiles())
+    let view = BubbleView(copy(ink), style: style, size: bubble.size, folds: cut != nil, ground: ground, files: makeFiles())
     _ = view.files?.fill(host.pictures)
     if let cut {
       view.fold(at: isOpen ? nil : cut)
-      view.add(FoldButton(style: style, words: words), open: isOpen)
+      view.add(FoldButton(style: style, words: words, ink: ink), open: isOpen)
     }
     let before = copy(style.palette.text).put(in: view.page, x: view.text.frame.minX, y: view.text.frame.minY)
     return (view, before)
   }
 
   private func makeFiles() -> FilesView? {
-    filesBox.map { FilesView(files, box: $0, style: style, words: words) }
+    filesBox.map { FilesView(files, box: $0, style: style, words: words, ink: ink) }
   }
 
   override func makeView() -> UIView {
     let made = UIView(frame: CGRect(x: 0, y: 0, width: width, height: height ?? 0))
-    if let author { author.put(in: made, x: width - gutter - 6 - author.size.width, y: 0) }
+    if let author { author.put(in: made, x: left(author.size.width, 6), y: 0) }
     let shelf = makeFiles()
-    let bubbleView = BubbleView(box!, style: style, size: bubble.size, folds: cut != nil, files: shelf)
+    let bubbleView = BubbleView(box!, style: style, size: bubble.size, folds: cut != nil, ground: ground, files: shelf)
     for tile in shelf?.tiles ?? [] {
       tile.onTap = { [weak self, weak tile] in
         guard let tile else { return }
@@ -271,7 +287,7 @@ final class MineRow: Row {
     fill()
     if let cut {
       bubbleView.fold(at: isOpen ? nil : cut)
-      let strip = FoldButton(style: style, words: words)
+      let strip = FoldButton(style: style, words: words, ink: ink)
       strip.onTap = { [weak self] in
         guard let self else { return }
         self.host.turn(self)
@@ -280,7 +296,7 @@ final class MineRow: Row {
     }
     speak()
     let label = UILabel()
-    label.textAlignment = .right
+    label.textAlignment = isTheirs ? .left : .right
     made.addSubview(label)
     note = label
     let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
@@ -333,7 +349,7 @@ final class MineRow: Row {
 
   private func placeNote() {
     guard let note else { return }
-    note.frame = CGRect(x: gutter, y: bubble.maxY + 6, width: width - gutter * 2 - 6, height: style.line(.small))
+    note.frame = CGRect(x: isTheirs ? gutter + 6 : gutter, y: bubble.maxY + 6, width: width - gutter * 2 - 6, height: style.line(.small))
     note.attributedText = noteText?.1
     note.alpha = noteText == nil ? 0 : 1
   }
@@ -411,7 +427,7 @@ final class BubbleView: UIView {
   /// Of VoiceOver's double tap; without it the tap is a tap.
   var onActivate: (() -> Bool)?
 
-  init(_ box: TextBox, style: Style, size: CGSize, folds: Bool, files: FilesView? = nil) {
+  init(_ box: TextBox, style: Style, size: CGSize, folds: Bool, ground colours: [UIColor], files: FilesView? = nil) {
     self.box = box
     self.files = files
     lead = files?.frame.maxY ?? 0
@@ -424,7 +440,7 @@ final class BubbleView: UIView {
     super.init(frame: CGRect(origin: .zero, size: size))
     ground.frame = bounds
     ground.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    ground.fill(style.palette.mine)
+    ground.fill(colours)
     ground.layer.cornerRadius = min(style.radius.bubble, size.height / 2)
     ground.layer.cornerCurve = .continuous
     ground.clipsToBounds = true
@@ -532,7 +548,7 @@ final class FoldButton: PressControl {
   /// A whole finger, or more with large letters.
   static func height(_ style: Style) -> CGFloat { max(44, style.line(.small) + 22) }
 
-  init(style: Style, words: JSON) {
+  init(style: Style, words: JSON, ink: UIColor) {
     self.words = (Reader.string(words["showAll"]), Reader.string(words["showLess"]))
     wanted = FoldButton.height(style)
     inset = MineRow.pad(style).width
@@ -541,9 +557,9 @@ final class FoldButton: PressControl {
     isAccessibilityElement = false
     pressScale = 1
     label.font = style.font(.medium).withSize(style.font(.small).pointSize)
-    label.textColor = style.palette.onMine
+    label.textColor = ink
     arrow.contentMode = .center
-    arrow.tintColor = style.palette.onMine
+    arrow.tintColor = ink
     arrow.image = UIImage(
       systemName: "chevron.down",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: style.font(.small).pointSize * 0.75, weight: .semibold))
