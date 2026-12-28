@@ -372,9 +372,9 @@ func TestOrphans(t *testing.T) {
 	if !slices.Contains(scan, "label=fleet.job") || scan[len(scan)-1] != scanFormat {
 		t.Errorf("scan %q", scan)
 	}
-	out := "c1\tfleet-job-a\ta\ttask-1\tagent-01\trunning\n\nc2\tfleet-job-b\tb\ttask-2\tagent-02\texited\r\n"
+	out := "c1\tfleet-job-a\ta\ttask-1\tagent-01\trunning\t\n\nc2\tfleet-job-b\tb\ttask-2\tagent-02\texited\tf1/build-1\r\n"
 	all, err := ParseContainers(out)
-	if err != nil || len(all) != 2 || all[1] != (Container{ID: "c2", Name: "fleet-job-b", Job: "b", Task: "task-2", Agent: "agent-02", State: "exited"}) {
+	if err != nil || len(all) != 2 || all[1] != (Container{ID: "c2", Name: "fleet-job-b", Job: "b", Task: "task-2", Agent: "agent-02", State: "exited", Owner: "f1/build-1"}) {
 		t.Fatalf("parse %+v %v", all, err)
 	}
 	orph, err := ParseOrphans(out, map[string]bool{"a": true})

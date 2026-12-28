@@ -9,10 +9,11 @@ import (
 // Routes for big projects (docs/superpowers/specs/2026-12-21-fleet-projects-design.md).
 const (
 	PathProjects  = "/v1/projects"  // GET: []ProjectSummary; POST ProjectAdd: ProjectSummary
-	PathProject   = "/v1/projects/" // GET /v1/projects/{id}: ProjectDetail; POST /v1/projects/{id}/import: re-read plan.yaml; POST /v1/projects/{id}/dispatch ProjectDispatch: PlanTask; POST {id}/close ProjectClose, POST {id}/reopen, GET {id}/conversation: LeadConversation
+	PathProject   = "/v1/projects/" // GET /v1/projects/{id}: ProjectDetail; POST /v1/projects/{id}/import: re-read plan.yaml; POST /v1/projects/{id}/dispatch ProjectDispatch: PlanTask; POST {id}/close ProjectClose, POST {id}/reopen, POST {id}/lead (its missing lead brought back), GET {id}/conversation: LeadConversation
 	PathThreads   = "/v1/threads"   // GET ?project=&task=&agent=&kind=&thread=&after=: []ThreadMessage; POST ThreadSend
 	PathJobs      = "/v1/jobs"      // GET ?project=&task=&state=: JobBoard; POST JobRequest: Job
 	PathJob       = "/v1/jobs/"     // GET /v1/jobs/{id}: Job; GET /v1/jobs/{id}/log?after=; POST /v1/jobs/{id}/cancel
+	PathHosts     = "/v1/hosts"     // GET: []BuildHost; POST HostRequest: BuildHost; DELETE /v1/hosts/{name}?drain=60m
 	PathArtifacts = "/v1/artifacts" // GET ?project=&task=: []Artifact; POST (multipart, from a job or agent)
 	PathMerges    = "/v1/merges"    // GET ?project=&open=: []Merge; POST MergeRequest: Merge
 	PathViews     = "/v1/views"     // GET ?project=: []ViewSpec; GET /v1/views/{project}/{name}/data: []ViewData
@@ -40,27 +41,29 @@ type ProjectsClient interface {
 
 // ProjectSummary is one project on the project list.
 type ProjectSummary struct {
-	ID         string             `json:"id"`
-	Repo       string             `json:"repo"`
-	Base       string             `json:"base"`
-	Lead       string             `json:"lead,omitempty"`
-	LeadState  string             `json:"lead_state,omitempty"` // the lead desk session's status
-	State      string             `json:"state"`
-	PlanCommit string             `json:"plan_commit,omitempty"`
-	Milestones []MilestoneSummary `json:"milestones"`
-	Counts     map[string]int     `json:"counts"` // plan tasks by state
-	Blocked    int                `json:"blocked"`
-	Parked     int                `json:"parked"`
-	Queue      int                `json:"queue"`     // open merges
-	Approvals  int                `json:"approvals"` // pending
-	Jobs       int                `json:"jobs"`      // running
-	JobsQueued int                `json:"jobs_queued"`
-	Agents     []string           `json:"agents"` // workers on its tasks now
-	Updated    time.Time          `json:"updated"`
-	Note       string             `json:"note,omitempty"`      // what went wrong adding it: no lead, no plan yet
-	CloseAt    time.Time          `json:"close_at,omitzero"`   // when fleetd closes this done project
-	ClosedAt   time.Time          `json:"closed_at,omitzero"`  // when it was closed
-	LastLine   string             `json:"last_line,omitempty"` // a closed project's lead's last words
+	ID          string             `json:"id"`
+	Repo        string             `json:"repo"`
+	Base        string             `json:"base"`
+	Lead        string             `json:"lead,omitempty"`
+	LeadState   string             `json:"lead_state,omitempty"` // the lead desk session's status
+	State       string             `json:"state"`
+	PlanCommit  string             `json:"plan_commit,omitempty"`
+	Milestones  []MilestoneSummary `json:"milestones"`
+	Counts      map[string]int     `json:"counts"` // plan tasks by state
+	Blocked     int                `json:"blocked"`
+	Parked      int                `json:"parked"`
+	Queue       int                `json:"queue"`     // open merges
+	Approvals   int                `json:"approvals"` // pending
+	Jobs        int                `json:"jobs"`      // running
+	JobsQueued  int                `json:"jobs_queued"`
+	Agents      []string           `json:"agents"` // workers on its tasks now
+	Updated     time.Time          `json:"updated"`
+	Note        string             `json:"note,omitempty"`     // what went wrong adding it (no lead, no plan yet), or closing it: nothing of its lead to keep
+	CloseAt     time.Time          `json:"close_at,omitzero"`  // when fleetd closes this done project
+	ClosedAt    time.Time          `json:"closed_at,omitzero"` // when it was closed
+	Outcome     string             `json:"outcome,omitempty"`  // how it was closed: shipped, dropped, "" when not said
+	CloseReason string             `json:"close_reason,omitempty"`
+	LastLine    string             `json:"last_line,omitempty"` // a closed project's lead's last words
 }
 
 // A closed project's state, and its lead's.
@@ -70,8 +73,15 @@ const (
 )
 
 // ProjectClose closes a done project (POST /v1/projects/{id}/close): after the grace, or with Now at once.
+// With Outcome, "shipped" or "dropped", the operator says it is over: the plan tasks in Merged become merged, the other
+// unfinished ones cancelled, and it closes at once: 409 while tasks, merges, approvals or jobs are open or, without Now,
+// its lead is in a turn. Shipped without Merged (absent, not []) takes what is in review as merged, and is 409 while
+// other plan tasks are unfinished.
 type ProjectClose struct {
-	Now bool `json:"now,omitempty"`
+	Now     bool     `json:"now,omitempty"`
+	Outcome string   `json:"outcome,omitempty"`
+	Merged  []string `json:"merged,omitzero"`
+	Reason  string   `json:"reason,omitempty"`
 }
 
 // ProjectAdd registers a project (POST /v1/projects); fleetd starts its lead and reads its plan.
@@ -278,6 +288,17 @@ type Job struct {
 	CacheHit  bool      `json:"cache_hit,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	Artifacts []int64   `json:"artifacts,omitempty"`
+	// What fleetd shipped, by its own look: the worktree's repo and commit, and whether the files were exactly that
+	// commit's (Held aside). Each is absent until then, and when fleetd cannot tell.
+	Repo   string `json:"repo,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	Clean  *bool  `json:"clean,omitempty"`
+	// Files the commit has and the job did not get, for compute.ship_deny lists their names: the first 20, and how many.
+	Held      []string `json:"held,omitempty"`
+	HeldCount int      `json:"held_count,omitempty"`
+	// The stored secrets the job ran with, by name and never by value; empty until it runs. Always
+	// there, so that a job without it is an older fleetd's.
+	Secrets []string `json:"secrets"`
 }
 
 // Artifact is a file a task or job made, kept on fleetd's machine; open Path with the Files API.

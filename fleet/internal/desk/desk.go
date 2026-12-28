@@ -141,6 +141,7 @@ type Manager struct {
 	branches branchCache           // cwd → git branch
 	held     heldCache             // what each tree holds open, where that is slow (run.go)
 	swept    time.Time             // pastes were last swept
+	server   string                // the tmux server panes last saw, as "pid.start", "" for none (m.mu)
 	optsSet  bool                  // the server's options are set (serverOptions)
 	models   modelList
 	saying   sayLocks // one message at a time into a session (say.go)
@@ -156,7 +157,9 @@ type Manager struct {
 
 // state is desk.json.
 type state struct {
-	Boot       string      `json:"boot_id"`
+	Boot string `json:"boot_id"`
+	// Server is the tmux server the sessions run on, once it is set to outlive its last session (ServerOptions).
+	Server     string      `json:"tmux_server,omitempty"`
 	Workspaces []workspace `json:"workspaces"` // in their order
 	Sessions   []record    `json:"sessions"`   // in their order
 	// Owners are the logins that ever had a session as an OS user, "" for the
@@ -303,9 +306,9 @@ func (m *Manager) Sync(ctx context.Context) error {
 }
 
 // sync brings the record and tmux in line, and returns what runs. On a new
-// boot, every session not running is made again, in order. On the same
-// boot, one not running was closed, and is forgotten. Each running session's
-// Claude Code session is followed. m.mu is held.
+// boot, or when the tmux server died, every session not running is made
+// again, in order. Otherwise one not running was closed, and is forgotten.
+// Each running session's Claude Code session is followed. m.mu is held.
 func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 	m.loadAll()
 	scanProcs()
@@ -314,7 +317,15 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 		return nil, err
 	}
 	changed := false
-	if boot := m.BootID(); m.st.Boot != boot {
+	boot := m.BootID()
+	died := m.st.Server != "" && m.server != m.st.Server
+	if died && m.st.Boot == boot {
+		if pid := m.livingServer(ctx); pid != "" { // its sessions run on: made again, each would run twice
+			return nil, fmt.Errorf("the tmux server %s still runs, but its socket is gone or another server's: kill -USR1 %s makes it again", pid, pid)
+		}
+		m.logf("the tmux server %s is gone: its sessions are made again", m.st.Server)
+	}
+	if died || m.st.Boot != boot {
 		waiting := false
 		for i := range m.st.Sessions {
 			r := &m.st.Sessions[i]
@@ -343,7 +354,7 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			m.logf("%s: restored in %s: %s", r.Name, dir, cliOf(r.current()))
 		}
 		if !waiting {
-			m.st.Boot, m.asked = boot, nil
+			m.st.Boot, m.st.Server, m.asked = boot, "", nil
 		}
 		changed = true
 		if live, err = m.panes(ctx); err != nil {
@@ -367,6 +378,10 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 		}
 		m.st.Sessions = keep
 		m.renumber()
+	}
+	// While some still wait to be made again, the server that died stays the one on record.
+	if m.st.Server == "" && m.optsSet && m.server != "" {
+		m.st.Server, changed = m.server, true
 	}
 	for i := range m.st.Sessions {
 		r := &m.st.Sessions[i]

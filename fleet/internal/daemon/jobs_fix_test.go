@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -311,13 +312,107 @@ func TestAFollowedJobWhoseContainerVanishedIsLostAfterTheGrace(t *testing.T) {
 	}
 }
 
+// The reaper counts a followed job's grace from the first tick that sees it running without a container, however long
+// the runner takes to open the log: here it never does.
+func TestARunningJobIsFollowedFromTheStart(t *testing.T) {
+	t.Parallel()
+	f, _, _ := jobFleet(t, nil)
+	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
+	p := f.jobLogPath(j.ID)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("mkfifo", p).CombinedOutput(); err != nil {
+		t.Skipf("mkfifo: %v: %s", err, out)
+	}
+	f.tickJobs(context.Background(), t0.Add(time.Second))
+	waitFor(t, func() bool { return jobState(t, f, j.ID).State == ledger.JobRunning })
+	f.sched.mu.Lock()
+	following := f.sched.follow[j.ID]
+	f.sched.mu.Unlock()
+	r, err := os.Open(p) // lets the runner go on
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	f.sched.wg.Wait()
+	if !following {
+		t.Error("running, and not followed yet")
+	}
+	f.sched.mu.Lock()
+	defer f.sched.mu.Unlock()
+	if len(f.sched.follow) != 0 {
+		t.Errorf("still followed after its end: %v", f.sched.follow)
+	}
+}
+
+// A docker that is a script, or one that leaves a connection behind, has children that keep its output open.
+func TestFollowAndRunEndWhateverHoldsTheOutput(t *testing.T) {
+	t.Parallel()
+	f, _, _ := jobFleet(t, nil)
+	f.logsTail = 100 * time.Millisecond
+	docker := func(t *testing.T, logs, wait string) sched.Host {
+		p := filepath.Join(t.TempDir(), "docker")
+		body := "#!/bin/sh\ncase $1 in\nlogs) echo line; " + logs + " ;;\nwait) " + wait + " ;;\nesac\n"
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return sched.Host{Name: "build-1", Exec: []string{p}}
+	}
+	within := func(t *testing.T, do func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { defer close(done); do() }()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Fatal("it does not end")
+		}
+	}
+	t.Run("a cancelled job", func(t *testing.T) {
+		t.Parallel()
+		h := docker(t, "sleep 60", "exec sleep 60")
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		within(t, func() {
+			if _, err := (&dockerHosts{f}).Follow(ctx, h, f.schedConfig(), "j-1", io.Discard, io.Discard); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v", err)
+			}
+		})
+	})
+	t.Run("a log that goes on after the job", func(t *testing.T) {
+		t.Parallel()
+		h := docker(t, "exec sleep 60", "echo 3")
+		within(t, func() {
+			if code, err := (&dockerHosts{f}).Follow(context.Background(), h, f.schedConfig(), "j-1", io.Discard, io.Discard); code != 3 || err != nil {
+				t.Errorf("exit %d, %v", code, err)
+			}
+		})
+	})
+	t.Run("a command that leaves a child", func(t *testing.T) {
+		t.Parallel()
+		within(t, func() {
+			if out, err := run(context.Background(), []string{"sh", "-c", "echo hi; sleep 60 &"}, nil); string(out) != "hi\n" || err != nil {
+				t.Errorf("%q, %v", out, err)
+			}
+		})
+	})
+}
+
 func TestReapingAndTheStartSweepCleanUpEverything(t *testing.T) {
 	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.hold = make(chan struct{})
 	live := submit(t, f, fleetapi.JobRequest{Cmd: "sleep 100"}, t0)
-	hosts.containers["build-1"] = []sched.Container{{ID: "c-ghost", Job: "j-ghost", State: "exited"}}
-	hosts.jobFiles = []string{"j-old", live.ID}
+	hosts.containers["build-1"] = []sched.Container{{ID: "c-ghost", Job: "j-ghost", State: "exited", Owner: f.schedConfig().OwnerOn("build-1")}}
+	if err := f.db.AddJob(ledger.Job{ID: "j-old", Agent: "agent-03", Kind: "build", Cmd: "make", Queued: t0}); err != nil {
+		t.Fatal(err)
+	}
+	st, host := ledger.JobDone, "build-1"
+	if err := f.db.UpdateJob("j-old", ledger.JobUpdate{State: &st, Host: &host, Ended: &t0}); err != nil {
+		t.Fatal(err)
+	}
+	hosts.jobFiles = []string{"j-old", "j-of-another-fleet", live.ID}
 	f.tickJobs(context.Background(), t0.Add(time.Second))
 	for _, step := range []string{"kill c-ghost", "cleanup j-ghost", "cleanup j-old"} {
 		if hosts.did(step) != 1 {
@@ -326,6 +421,9 @@ func TestReapingAndTheStartSweepCleanUpEverything(t *testing.T) {
 	}
 	if hosts.did("cleanup "+live.ID) != 0 {
 		t.Errorf("the sweep removed an open job's files: %v", hosts.calls)
+	}
+	if hosts.did("cleanup j-of-another-fleet") != 0 {
+		t.Errorf("the sweep removed what this fleetd did not start: %v", hosts.calls)
 	}
 	f.tickJobs(context.Background(), t0.Add(time.Minute))
 	if hosts.did("cleanup j-old") != 1 {

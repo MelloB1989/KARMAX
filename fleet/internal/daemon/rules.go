@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -245,7 +244,7 @@ func (f *Fleet) doneJobs(c change) ([]ledger.Job, error) {
 	}
 	js, err := f.db.Jobs(q)
 	return slices.DeleteFunc(js, func(j ledger.Job) bool {
-		return j.Agent == fleetdAgent || j.Commit != c.head || j.ExitCode == nil || *j.ExitCode != 0
+		return j.Agent == fleetdAgent || j.CleanCommit != c.head || j.ExitCode == nil || *j.ExitCode != 0
 	}), err
 }
 
@@ -270,10 +269,10 @@ func (f *Fleet) jobProof(c change, in rules.Set) ([]string, error) {
 			switch {
 			case j.State != ledger.JobDone || j.ExitCode == nil || *j.ExitCode != 0:
 				why = "did not end 0 (" + j.State + ")"
-			case j.Commit == "":
+			case j.CleanCommit == "":
 				why = "ran on a worktree with uncommitted changes: commit, then run it again"
 			default:
-				why = "ran on " + shortSHA(j.Commit) + ", not on " + shortSHA(c.head)
+				why = "ran on " + shortSHA(j.CleanCommit) + ", not on " + shortSHA(c.head)
 			}
 		} else if err != nil && !errors.Is(err, ledger.ErrNoJob) {
 			return nil, err
@@ -534,8 +533,6 @@ func (f *Fleet) reportedAgain(m *ledger.Merge, now time.Time) bool {
 	first, err := f.db.Told(m.Project, reportKey(m, r), now)
 	return err == nil && first
 }
-
-var commitID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 
 // cleanCommitScript prints the commit of the worktree $1 is at the top of, when nothing in it is uncommitted:
 // from below its top the same command would do less.

@@ -535,6 +535,7 @@ var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1/karmax/tools":                {no, no, noTasks}, // operatorWork decides
 	"GET /v1/approvals/{id}":              {no, no, noTasks}, // operatorWork decides
 	"GET /v1/karmax/notes":                {no, no, no},
+	"GET /v1/hosts":                       {no, no, no},
 	"GET /v1/archives/{id...}":            {no, no, no},
 	"GET /v1/approvals":                   {no, no, no},
 	"GET /v1/approvals/board":             {no, no, no}, // an admin's, or approvals.view: approvals_test.go
@@ -996,6 +997,8 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/quota/refresh":                             {no, no, no, ""},
 	"POST /v1/prompt":                                    {no, no, no, ""},
 	"DELETE /v1/archives":                                {no, no, no, ""},
+	"POST /v1/hosts":                                     {no, no, no, ""},
+	"DELETE /v1/hosts/{name}":                            {no, no, no, ""},
 	"POST /v1/cleanup":                                   {no, no, no, ""},
 	"POST /v1/cleanup/release":                           {no, no, no, ""},
 	"POST /v1/secrets":                                   {no, no, no, ""},
@@ -1039,6 +1042,7 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/projects":                                  {no, no, no, ""},
 	"POST /v1/projects/{id}/close":                       {no, no, no, ""},
 	"POST /v1/projects/{id}/reopen":                      {no, no, no, ""},
+	"POST /v1/projects/{id}/lead":                        {no, no, no, ""},
 	"POST /v1/chat/sessions":                             {no, no, no, ""},
 	"POST /v1/files":                                     {no, no, no, ""}, // chatfiles_test.go
 	"POST /v1/files/{id}/done":                           {no, no, no, ""},

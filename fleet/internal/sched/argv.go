@@ -33,6 +33,11 @@ exit "$rc"`
 // excluded also keeps rsync --delete off them.
 var depDirs = []string{"node_modules/", ".venv/"}
 
+// InDepDir reports whether a file of a worktree is in a dependency directory, which RsyncTo leaves out.
+func InDepDir(name string) bool {
+	return slices.ContainsFunc(depDirs, func(d string) bool { return strings.Contains("/"+name, "/"+d) })
+}
+
 // Mount binds a host path into a job container.
 type Mount struct {
 	Source   string
@@ -49,6 +54,7 @@ type Container struct {
 	Task  string
 	Agent string
 	State string
+	Owner string // Config.OwnerOn of the fleetd that started it; empty from one that did not say
 }
 
 var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -80,6 +86,9 @@ func (c Config) RunArgs(h Host, j Job, image, jobDir string, mounts []Mount) ([]
 	}
 	a := append(slices.Clone(h.Exec), "run", "-d", "--init", "--name", ContainerName(j.ID),
 		"--label", LabelJob+"="+j.ID, "--label", LabelTask+"="+j.Task, "--label", LabelAgent+"="+j.Agent)
+	if c.Owner != "" {
+		a = append(a, "--label", LabelOwner+"="+c.OwnerOn(h.Name))
+	}
 	if j.Ask.CPU > 0 {
 		a = append(a, "--cpus", strconv.FormatFloat(j.Ask.CPU, 'f', -1, 64))
 	}
@@ -283,7 +292,7 @@ func WaitArgs(h Host, jobID string) []string {
 	return append(slices.Clone(h.Exec), "wait", ContainerName(jobID))
 }
 
-const scanFormat = `{{.ID}}\t{{.Names}}\t{{.Label "fleet.job"}}\t{{.Label "fleet.task"}}\t{{.Label "fleet.agent"}}\t{{.State}}`
+const scanFormat = `{{.ID}}\t{{.Names}}\t{{.Label "fleet.job"}}\t{{.Label "fleet.task"}}\t{{.Label "fleet.agent"}}\t{{.State}}\t{{.Label "fleet.owner"}}`
 
 // OrphanScanArgs is the argv that lists every job container on a host, in
 // the format ParseContainers reads.
@@ -300,10 +309,10 @@ func ParseContainers(out string) ([]Container, error) {
 			continue
 		}
 		f := strings.Split(line, "\t")
-		if len(f) != 6 || f[0] == "" {
-			return nil, fmt.Errorf("sched: container list line %d: want 6 fields, got %d", n+1, len(f))
+		if len(f) != 7 || f[0] == "" {
+			return nil, fmt.Errorf("sched: container list line %d: want 7 fields, got %d", n+1, len(f))
 		}
-		cs = append(cs, Container{ID: f[0], Name: f[1], Job: f[2], Task: f[3], Agent: f[4], State: f[5]})
+		cs = append(cs, Container{ID: f[0], Name: f[1], Job: f[2], Task: f[3], Agent: f[4], State: f[5], Owner: f[6]})
 	}
 	return cs, nil
 }

@@ -1,6 +1,8 @@
 package ledger
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -101,5 +103,64 @@ func TestNewestJobsComeFirstWithinTheLimit(t *testing.T) {
 	js, err := db.Jobs(JobQuery{Newest: true, Limit: 2})
 	if err != nil || len(js) != 2 || js[0].ID != "j3" || js[1].ID != "j2" {
 		t.Fatalf("jobs: %+v %v", js, err)
+	}
+}
+
+// A ledger of either older fleetd opens: one before both looks at a job's commit, and one with only the agent's.
+func TestAnOlderLedgerOpensAndKeepsBothLooksAtAJobsCommitApart(t *testing.T) {
+	t.Parallel()
+	for name, drop := range map[string][]string{
+		"before both":   {"jobs commit_sha", "jobs clean", "jobs held", "jobs held_count", "jobs public", "jobs reruns", "job_specs commit_sha"},
+		"the agent's":   {"jobs commit_sha", "jobs clean", "jobs held", "jobs held_count", "jobs public", "jobs reruns"},
+		"fleetd's only": {"job_specs commit_sha"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "fleet.db")
+			db, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"j1", "j2"} {
+				if err := db.AddJob(Job{ID: id, Agent: "agent-01", Kind: JobTest, Cmd: "make", Queued: t0, Dir: "/work/wt/shop"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "the agent's" {
+				if err := db.SetJobCommit("j1", "aaa"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, c := range drop {
+				table, col, _ := strings.Cut(c, " ")
+				if _, err := db.sql.Exec(`ALTER TABLE ` + table + ` DROP COLUMN ` + col); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db.Close()
+			if db, err = Open(path); err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if j, err := db.GetJob("j1"); err != nil || j.Commit != "" || j.Clean != nil || j.Public || (j.CleanCommit == "aaa") != (name == "the agent's") {
+				t.Fatalf("opened: %+v, %v", j, err)
+			}
+			commit, clean := "bbb", false
+			if err := db.UpdateJob("j1", JobUpdate{Commit: &commit, Clean: &clean, Held: []string{".npmrc"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SetJobCommit("j2", "ccc"); err != nil {
+				t.Fatal(err)
+			}
+			js, err := db.Jobs(JobQuery{Agent: "agent-01"})
+			if err != nil || len(js) != 2 {
+				t.Fatalf("%+v, %v", js, err)
+			}
+			for _, j := range js {
+				if j.ID == "j1" && (j.Commit != "bbb" || j.Clean == nil || *j.Clean || len(j.Held) != 1) || j.ID == "j2" && (j.Commit != "" || j.CleanCommit != "ccc") {
+					t.Errorf("%+v", j)
+				}
+			}
+		})
 	}
 }
