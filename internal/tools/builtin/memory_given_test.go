@@ -58,6 +58,7 @@ func TestAFactIsFiledWithItsDateAndSource(t *testing.T) {
 		"not text":           {"date": 20260302},
 		"two dates":          {"date": "2026-03-02", "occurred_at": "2026-03-02"},
 		"no channel":         {"source_chat": "C1"},
+		"the review page's":  {"source_channel": " Correction "},
 		"a chat's directory": {"source_channel": "slack", "source_dir": "/home/op/code"},
 		"a relative path":    {"source_channel": "claude-code", "source_dir": "code"},
 	} {
@@ -149,5 +150,39 @@ func TestAGivenChatSaysWhoItIsWith(t *testing.T) {
 		if string(is) != string(was) || !reflect.DeepEqual(src.Asker(), before.Asker()) {
 			t.Errorf("%s: stored as %s, was %s", chat, is, was)
 		}
+	}
+}
+
+// A turn in a group that saves again what it was shown of a direct chat.
+func TestIngestFollowsWhatTheTurnWasShown(t *testing.T) {
+	r := writesOn(t, false)
+	direct := memory.ChatSource("slack", "work", "D1", "U1", "m", time.Now())
+	if err := r.m.Write(memory.MemoryEntry{Role: "system", Content: "Kestrel ships on Friday.", Category: "project", Source: direct}); err != nil {
+		t.Fatal(err)
+	}
+	group := memory.ChatSource("whatsapp", "work", "1@g.us", "U1", "m", time.Now())
+	saved := func(ctx context.Context, content string) memory.Source {
+		r.save(t, ctx, map[string]any{"content": content, "category": "project"})
+		all, err := r.m.As(memory.TheOperator).Survey(context.Background(), 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range all {
+			if strings.Contains(e.Content, content) {
+				return r.m.SourceOfFacts([]string{e.ID})
+			}
+		}
+		t.Fatalf("%q was not saved", content)
+		return memory.Source{}
+	}
+	ctx := memory.WithSource(memory.InTurn(context.Background(), new(memory.Turn)), group)
+	if s := saved(ctx, "Heron is written in Go."); s.Apart || s.Unsure {
+		t.Errorf("nothing was shown yet: %+v", s)
+	}
+	if got, err := r.m.As(memory.TheOperator).Search(ctx, memory.Query{Text: "Kestrel", TopK: 5, Exact: true}); err != nil || len(got) == 0 {
+		t.Fatal(got, err)
+	}
+	if s := saved(ctx, "The release of Kestrel is at the end of the week."); !s.Apart {
+		t.Errorf("what a direct chat said is a group's now: %+v", s)
 	}
 }

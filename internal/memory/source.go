@@ -40,6 +40,9 @@ type Source struct {
 	// Conversation is the chat's key; Chat is the provider's own id for it.
 	Conversation string `json:"conversation,omitempty"`
 	Chat         string `json:"chat,omitempty"`
+	// Wider is the key of the chat this conversation is a part of, such as a
+	// thread's space: the same people read both. Empty for a whole chat.
+	Wider string `json:"wider,omitempty"`
 	// Person is who wrote the message.
 	Person string `json:"person,omitempty"`
 	// Writer is the other person of a direct chat a note was extracted from,
@@ -51,8 +54,17 @@ type Source struct {
 	// Group says the chat is known to be of several people. Like Writer it only
 	// helps tell whom a name means, and is never stored.
 	Group bool `json:"-"`
+	// InGroup is what a record keeps of it, for the list of 'memory open' alone:
+	// the chat's service said that it is of several people. Without it nobody
+	// knows, as with every older record. It is never set for a guess, and nobody
+	// is told more by it before a person has opened the note.
+	InGroup bool `json:"group,omitempty"`
+	// grouped is InGroup before there is a record: the event said it.
+	grouped bool
 	// whole is MemoryEntry.Whole, for saidWithin.
 	whole bool
+	// said is saidInAll, on what SourceOfFacts gives alone.
+	said []string
 	// Operator says the work is the operator's own: a message in their own chat,
 	// KARMAX's upkeep, or a job they set. Only code that knows may set it.
 	Operator bool `json:"operator,omitempty"`
@@ -73,6 +85,16 @@ type Source struct {
 	// "pr:owner/repo#12". Both are set by whoever placed the event.
 	Item string   `json:"item,omitempty"`
 	Refs []string `json:"refs,omitempty"`
+	// Mixed says the fact was made from several sources that are all known, which
+	// is why Channel may be empty, and Apart that one of them was a direct chat.
+	Mixed bool `json:"mixed,omitempty"`
+	Apart bool `json:"apart,omitempty"`
+	// Unsure says that where some of the fact is from is not known, whatever
+	// the other fields say of the rest.
+	Unsure bool `json:"unsure,omitempty"`
+	// Typed says the operator typed the fact on the review page. Only Correction
+	// sets it: no event, no loop and no argument of a tool can.
+	Typed bool `json:"typed,omitempty"`
 	// At is when the triggering message was sent, which is when what the agent
 	// learns from it happened.
 	At time.Time `json:"at,omitzero"`
@@ -86,6 +108,29 @@ func (s Source) Known() bool {
 // several reports a chat known to be of several people.
 func (s Source) several() bool {
 	return s.Group || strings.HasSuffix(strings.ToLower(s.Chat), "@g.us")
+}
+
+// own is a recorded source as the chat s knows it. That a chat is of several
+// people decides nothing in a record (InGroup), and only WhatsApp's ids tell it,
+// so what a group said reads as a direct chat's. When s is a group and the record is of the same chat, it is that
+// group's. Nothing else is changed: what the record says of another chat (Apart,
+// Unsure) or of a person alone stays.
+func (s Source) own(recorded Source) Source {
+	if s.several() && s.Conversation != "" && recorded.WholeChat() == s.WholeChat() && !recorded.Direct {
+		recorded.Group = true
+	}
+	return recorded
+}
+
+// inGroup reports a chat whose service said that it is of several people.
+func (s Source) inGroup() bool {
+	return s.Conversation != "" && !s.Direct && (s.Group || s.InGroup || s.grouped)
+}
+
+// recorded is s as a record keeps it.
+func (s Source) recorded() Source {
+	s.InGroup = s.inGroup()
+	return s
 }
 
 func (s Source) audience() string {
@@ -112,6 +157,7 @@ func ChatSource(channel, account, chat, person, messageID string, at time.Time) 
 }
 
 func (s Source) in(c bus.Conversation) Source {
+	s.Wider = bus.Conversation{Channel: c.Channel, ID: c.Wider}.Key()
 	if s.Conversation = c.Key(); s.Conversation != "" {
 		s.Audience = s.Conversation
 	} else {
@@ -132,7 +178,7 @@ func CarrySource(ctx context.Context, payload map[string]any) map[string]any {
 	if out == nil {
 		out = map[string]any{}
 	}
-	raw, _ := json.Marshal(SourceFrom(ctx))
+	raw, _ := json.Marshal(SourceFrom(ctx).AfterTurn(ctx)) // it may tell the later turn what this one read
 	out[PayloadSource] = string(raw)
 	return out
 }
@@ -176,6 +222,7 @@ func SenderUnverified(payload map[string]any) bool {
 // and Refs are otherwise for whoever placed the event.
 func SourceOf(evt bus.Event) Source {
 	if s, ok := carried(evt); ok {
+		s.Typed, s.InGroup = false, false // a payload may say anything
 		return s
 	}
 	str := func(k string) string { v, _ := evt.Payload[k].(string); return strings.TrimSpace(v) }
@@ -208,7 +255,16 @@ func SourceOf(evt bus.Event) Source {
 	if s.Person == "" {
 		s.Person = c.Person
 	}
+	switch str("audience") {
+	case "group", "public":
+		s.grouped = evt.Kind == bus.EventCommsMessage || evt.Kind == bus.EventWebhookFired && str("source") != "" && !fromOutside(evt)
+	}
 	return s.in(c)
+}
+
+// fromOutside reports an event whose payload somebody else wrote.
+func fromOutside(evt bus.Event) bool {
+	return slices.ContainsFunc([]string{"_webhook", "connector", "webhook_id"}, func(k string) bool { _, ok := evt.Payload[k]; return ok })
 }
 
 // sameChat reports two sources of one chat of which at most one says through
@@ -232,8 +288,13 @@ func Narrowest(of ...Source) Source {
 		return Source{Audience: AudienceOperator}
 	}
 	out := of[0]
+	out.said = nil
 	out.Audience = out.audience()
 	for _, s := range of[1:] {
+		x, y := out.origin(), s.origin() // before what they differ in is dropped
+		out.Apart = x == originDirect || y == originDirect
+		out.Unsure = out.Unsure || s.Unsure || x == originUnknown || y == originUnknown
+		out.Mixed = x == originKnown && y == originKnown
 		a := s.audience()
 		switch {
 		case sameAudience(out, s) && s.Boundary == out.Boundary:
@@ -246,7 +307,7 @@ func Narrowest(of ...Source) Source {
 			out.Audience = AudienceOperator
 		}
 		for _, f := range []struct{ a, b *string }{
-			{&out.Channel, &s.Channel}, {&out.Account, &s.Account}, {&out.Conversation, &s.Conversation}, {&out.Chat, &s.Chat},
+			{&out.Channel, &s.Channel}, {&out.Account, &s.Account}, {&out.Conversation, &s.Conversation}, {&out.Wider, &s.Wider}, {&out.Chat, &s.Chat},
 			{&out.Person, &s.Person}, {&out.Writer, &s.Writer}, {&out.Boundary, &s.Boundary}, {&out.MessageID, &s.MessageID}, {&out.Item, &s.Item},
 		} {
 			if *f.a != *f.b {
@@ -256,7 +317,9 @@ func Narrowest(of ...Source) Source {
 		out.Refs = slices.DeleteFunc(slices.Clone(out.Refs), func(r string) bool { return !slices.Contains(s.Refs, r) })
 		out.Operator = out.Operator && s.Operator
 		out.WriterOperator = out.WriterOperator && s.WriterOperator
+		out.Typed = out.Typed && s.Typed
 		out.Group = out.Group && s.Group
+		out.InGroup, out.grouped = out.inGroup() && s.inGroup(), false
 		out.Direct = out.Direct && s.Direct
 		out.At = laterOf(out.At, s.At)
 	}

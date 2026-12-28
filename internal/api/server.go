@@ -530,6 +530,9 @@ func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.C
 	if s.sessionTurn != nil {
 		if turn := s.sessionTurn(b); turn != nil {
 			ctx = agent.FromSession(ctx, turn)
+			if t := memory.TurnFrom(turn); t != nil {
+				ctx = memory.InTurn(ctx, t)
+			}
 		}
 	}
 	return ctx
@@ -1498,7 +1501,7 @@ func (s *Server) handleAnswerReview(w http.ResponseWriter, r *http.Request) {
 	if about && req.Resolution == "updated" && strings.TrimSpace(req.NewContent) != "" {
 		// Correct, not Update — see ForgetFact for why a handle that names a
 		// subject must not be replaced wholesale.
-		if _, err := mgr.Correct(r.Context(), rv.TargetID, strings.TrimSpace(req.NewContent)); err != nil {
+		if _, err := mgr.Correct(memory.WithSource(r.Context(), memory.Correction()), rv.TargetID, strings.TrimSpace(req.NewContent)); err != nil {
 			kept = "the memory could not be updated: " + err.Error()
 		}
 	}

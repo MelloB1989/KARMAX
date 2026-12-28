@@ -178,6 +178,7 @@ func (m *Manager) saveNoted(c *store.NoteChange) error {
 	err := m.db.SaveNoteChange(*c)
 	if err == nil {
 		m.noted++
+		m.followMarks(c)
 	}
 	return err
 }
@@ -866,6 +867,7 @@ func endingOf(ended map[sentence]ending, doc, fact, s string) (e ending, words s
 // saidLeft drops the notes that a document holds no more, so that what they
 // marked holds no more either.
 func (m *Manager) saidLeft(ctx context.Context, handle string) {
+	m.follow(ctx, handle)
 	f := m.rules()
 	if !f.on() || f.Mode != FactsMark {
 		return

@@ -65,6 +65,25 @@ func TestATurnThatAlreadyRepliedIsNotResumed(t *testing.T) {
 	}
 }
 
+// The chat's history breaks off at an older row: the answer that was read before
+// it still counts.
+func TestAnAnswerCountsInAHistoryThatBreaksOff(t *testing.T) {
+	rt := runtimeWithStore(t)
+	chat, started := "919999999999@s.whatsapp.net", time.Now().Add(-2*time.Minute)
+	turn := turnFor(t, chat, started)
+	if _, err := rt.store.DB().Exec(`INSERT INTO channel_messages (id, channel_id, channel_type, direction, content, reply_to_id, created_at)
+VALUES ('spoilt', ?, 'whatsapp', 'inbound', 'x', NULL, datetime('now', '-1 hour'))`, chat); err != nil {
+		t.Fatal(err)
+	}
+	if rt.turnAlreadySpoke(turn) {
+		t.Error("nothing shows that it spoke, and it would never be answered")
+	}
+	saidAt(t, rt.store, "m1", chat, "done, it is set", started.Add(20*time.Second))
+	if !rt.turnAlreadySpoke(turn) {
+		t.Error("its answer was read before the history broke off, and it would be answered twice")
+	}
+}
+
 // A turn interrupted before it said anything is exactly what resuming is for.
 func TestASilentTurnIsStillResumed(t *testing.T) {
 	rt := runtimeWithStore(t)

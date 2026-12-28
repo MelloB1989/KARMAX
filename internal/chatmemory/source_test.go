@@ -148,3 +148,69 @@ func TestALiveTurnIsToldWhatTheSyncFiled(t *testing.T) {
 		t.Errorf("the chat is told %q", got)
 	}
 }
+
+// A group's extraction could say a direct chat's note in other words, which
+// nothing would tell from what the group said.
+func TestAGroupsExtractionIsShownNoDirectNote(t *testing.T) {
+	group := memory.ChatSource("whatsapp", "", "1@g.us", "", "", time.Now())
+	group.Group = true
+	direct := memory.ChatSource("slack", "work", "D1", "U1", "m", time.Now())
+	other := memory.ChatSource("whatsapp", "", "2@g.us", "", "", time.Now())
+	forAll := other
+	forAll.Audience = memory.AudienceBoundary
+	forAll.Boundary, group.Boundary = "acme", "acme"
+	for name, x := range map[string]struct {
+		from  memory.Source
+		group bool
+		shown int
+	}{
+		"a direct chat's, to a group":       {direct, true, 1},
+		"the app's, to a group":             {memory.Internal("app"), true, 1},
+		"not recorded, to a group":          {memory.Source{Audience: memory.AudienceOperator}, true, 1},
+		"the group's own":                   {group, true, 2},
+		"another group's, to a group":       {other, true, 1},
+		"for all of its company":            {forAll, true, 2},
+		"a direct chat's, to a direct chat": {direct, false, 2},
+	} {
+		_, m, s := realMemory(t)
+		keep(t, m, paid, x.from)
+		keep(t, m, "Priya arrives by train.", group)
+		src := group
+		if !x.group {
+			src = direct
+		}
+		shown := s.recall(context.Background(), Chat{ID: "c", IsGroup: x.group}, []string{"Priya"}, src)
+		if len(shown) != x.shown {
+			t.Errorf("%s: shown %+v", name, shown)
+		}
+	}
+}
+
+// Only WhatsApp's ids say that a chat is a group. Another's own notes are read
+// back from the store without it, and still are its own.
+func TestASpacesExtractionIsShownItsOwnNotes(t *testing.T) {
+	for channel, id := range map[string]string{"gchat": "spaces/A", "mail": "thread-1"} {
+		space := memory.ChatSource(channel, "ops@example.com", id, "", "", time.Now())
+		space.Group = true
+		other := memory.ChatSource(channel, "ops@example.com", "another", "", "", time.Now())
+		other.Group = true
+		direct := memory.ChatSource("slack", "work", "D1", "U1", "m", time.Now())
+		for name, x := range map[string]struct {
+			from  memory.Source
+			shown int
+		}{"its own": {space, 1}, "another space's": {other, 0}, "a direct chat's": {direct, 0}, "not recorded": {memory.Source{Audience: memory.AudienceOperator}, 0}} {
+			_, m, s := realMemory(t)
+			keep(t, m, "Priya arrives by train.\n\n## Then\n\nPriya stays until Monday.", x.from)
+			shown := s.recall(context.Background(), Chat{ID: id, IsGroup: true}, []string{"Priya"}, space)
+			if len(shown) != x.shown {
+				t.Errorf("%s, %s: shown %+v", channel, name, shown)
+				continue
+			}
+			if x.shown == 1 {
+				if as := s.narrowed(context.Background(), shown[0].Entry.ID, space); as.Apart || as.Unsure || as.Audience != space.Audience {
+					t.Errorf("%s: what it corrects in it is not its own: %+v", channel, as)
+				}
+			}
+		}
+	}
+}

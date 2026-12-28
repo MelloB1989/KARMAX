@@ -943,11 +943,11 @@ func firstNonEmpty(vals ...string) string {
 // Conversation is the conversation a Slack message belongs to: the DM or
 // channel on its workspace, and within a channel the thread when there is one.
 func Conversation(workspace, channel, threadTS, person string) bus.Conversation {
-	id := strings.ToLower(workspace) + "/" + channel
+	c := bus.Conversation{Channel: Name, ID: strings.ToLower(workspace) + "/" + channel, Person: person}
 	if threadTS != "" {
-		id += "/" + threadTS
+		c.ID, c.Wider = c.ID+"/"+threadTS, c.ID
 	}
-	return bus.Conversation{Channel: Name, ID: id, Person: person}
+	return c
 }
 
 // threadReply is the thread a message replies in: none for a thread's first

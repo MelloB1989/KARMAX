@@ -172,6 +172,25 @@ func hasOddSign(own string) bool {
 	})
 }
 
+// fillers say nothing beside a code. "reply" is the start of the last line of
+// the request, copied whole.
+var fillers = wordList("i", "it", "to", "reply")
+
+// withoutFillers drops the fillers from words, but none that is part of a phrase
+// of list, as in "do it".
+func withoutFillers(words []string, list map[string]bool) []string {
+	var out []string
+	for len(words) > 0 {
+		n := max(phrase(words, list), phrase(words, courtesies))
+		if n > 0 || !fillers[words[0]] {
+			n = max(n, 1)
+			out = append(out, words[:n]...)
+		}
+		words = words[max(n, 1):]
+	}
+	return out
+}
+
 // names reports a message that is word (yes or no) and the code, with nothing
 // else but what the grammar of a plain answer holds: courtesies and thanks do
 // not take it back, but a condition, a question, a name or a number does.
@@ -187,11 +206,10 @@ func names(word, code, text string) bool {
 	if _, _, again := codeSpan(rest, map[string]bool{strings.ToLower(code): true}); again {
 		return false
 	}
-	// "reply" is the start of the last line of the request, copied whole.
-	words := slices.DeleteFunc(spoken(rest), func(w string) bool { return w == "i" || w == "it" || w == "to" || w == "reply" })
 	if word == "yes" {
-		return plainYes(rest, words)
+		return plainYes(rest, withoutFillers(spoken(rest), yesWords))
 	}
+	words := withoutFillers(spoken(rest), refusals)
 	no := false
 	for i := 0; i < len(words); {
 		n := phrase(words[i:], refusals)
@@ -268,14 +286,15 @@ func codeSpan(text string, codes map[string]bool) (from, to int, ok bool) {
 	return codeSpanIn(text, codes, false)
 }
 
-// codeSpanIn is codeSpan; anywhere finds a code also inside a longer word.
-func codeSpanIn(text string, codes map[string]bool, anywhere bool) (from, to int, ok bool) {
-	type letter struct {
-		r        rune
-		from, to int
-		starts   bool // a word
-	}
-	var letters []letter
+// codeLetter is a letter or digit of a text as a code is read.
+type codeLetter struct {
+	r        rune
+	from, to int
+	starts   bool // a word
+}
+
+func lettersOf(text string) []codeLetter {
+	var letters []codeLetter
 	gap := true
 	for i, r := range text {
 		if unicode.IsMark(r) {
@@ -283,10 +302,16 @@ func codeSpanIn(text string, codes map[string]bool, anywhere bool) (from, to int
 		}
 		l := looksLike(r)
 		if l != 0 {
-			letters = append(letters, letter{l, i, i + utf8.RuneLen(r), gap})
+			letters = append(letters, codeLetter{l, i, i + utf8.RuneLen(r), gap})
 		}
 		gap = l == 0
 	}
+	return letters
+}
+
+// codeSpanIn is codeSpan; anywhere finds a code also inside a longer word.
+func codeSpanIn(text string, codes map[string]bool, anywhere bool) (from, to int, ok bool) {
+	letters := lettersOf(text)
 	for i, first := range letters {
 		if !first.starts && !anywhere {
 			continue

@@ -45,7 +45,7 @@ func (t *MemoryIngestTool) managerFor(ctx context.Context, input map[string]any)
 
 func (t *MemoryIngestTool) Manifest() tools.ToolManifest {
 	m := tools.ToolManifest{
-		Name: "memory.ingest", StartsNothing: true,
+		Name: "memory.ingest", StartsNothing: true, NotesReads: true,
 		Description: "Save durable information to long-term memory: facts about the operator, decisions, project state, preferences, people, commitments — anything worth recalling across conversations. Duplicates are detected automatically. Set 'importance' so it ranks correctly, 'pinned' for facts that must never be forgotten, and 'ttl_days' for facts that expire (e.g. a temporary plan).",
 		Parameters: json.RawMessage(`{
 			"type": "object",
@@ -187,6 +187,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 			if len(excerpt) > 120 {
 				excerpt = excerpt[:120] + "..."
 			}
+			sawMemory(ctx, mgr, e.ID)
 			return tools.SuccessResult(fmt.Sprintf("Similar memory already exists: %q. Skipping.", excerpt)), nil
 		}
 		if sim > 0.7 && replaces == nil && e.ID != "" {
@@ -207,6 +208,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 			if len(excerpt) > 120 {
 				excerpt = excerpt[:120] + "..."
 			}
+			memory.Saw(ctx, memory.Source{})
 			return tools.SuccessResult(fmt.Sprintf("Similar memory already exists: %q. Skipping.", excerpt)), nil
 		}
 	}
@@ -220,6 +222,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 			if len(excerpt) > 80 {
 				excerpt = excerpt[:80] + "..."
 			}
+			sawMemory(ctx, mgr, e.ID)
 			partialWarning = fmt.Sprintf(" (Note: partial match found with existing memory: %q, similarity=%.0f%%)", excerpt, sim*100)
 			break
 		}
@@ -287,8 +290,10 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 	became := "saved"
 	switch saved.State {
 	case memory.SaveSame:
+		memory.Saw(ctx, memory.Source{}) // the words of the older one
 		return tools.SuccessResult(fmt.Sprintf("Memory already says this: %q. Nothing was added.%s", truncateStr(saved.Was, 120), extra)), nil
 	case memory.SaveReplaced:
+		memory.Saw(ctx, memory.Source{})
 		extra += fmt.Sprintf(" It replaced: %q.", truncateStr(saved.Was, 120))
 		replaces = nil
 	case memory.SaveQueued:
@@ -296,6 +301,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		extra += fmt.Sprintf(" (id %s; it can already be recalled)", saved.ID)
 	}
 	if replaces != nil {
+		sawMemory(ctx, mgr, replaces.ID)
 		extra += fmt.Sprintf(" It is close to an existing memory %s: %q. If this replaces it, call memory.forget id=%s (next time, give replaces=<id> with the new fact: the old one then goes only once the new one is stored).",
 			replaces.ID, truncateStr(stripTagPrefix(replaces.Content), 100), replaces.ID)
 	}
@@ -395,6 +401,7 @@ func existingMemories(ctx context.Context, mgr *memory.Manager, query string) []
 	if mgr == nil {
 		return nil
 	}
+	ctx = memory.InTurn(ctx, nil) // compared here, not shown to the turn
 	found, err := mgr.Recall(ctx, memory.Query{Text: query, TopK: 20, Exact: true}, memory.AskerFrom(ctx))
 	if err != nil {
 		return nil
@@ -407,4 +414,10 @@ func existingMemories(ctx context.Context, mgr *memory.Manager, query string) []
 		out = append(out, r.Entry)
 	}
 	return out
+}
+
+// sawMemory notes for the turn that it was told what the note at id says.
+func sawMemory(ctx context.Context, mgr *memory.Manager, id string) {
+	from, _ := mgr.SourceOfFactsIn(ctx, []string{id}) // unknown when it cannot be told
+	memory.Saw(ctx, from)
 }

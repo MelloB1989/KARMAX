@@ -206,8 +206,10 @@ func (a *Agent) reportOf(in turnInput, evt bus.Event, since time.Time, response,
 	}
 	p := a.operatingPolicy()
 	var sent []string
+	var unread bool
 	if p.ToWhatsApp(policy.Sent) {
-		recorded, dests, _ := a.listSentBy(in, since)
+		recorded, dests, err := a.listSentBy(in, since)
+		unread = errors.Is(err, errSentUnread)
 		sent = append(recorded, newDeclarations(declaredSends(response), dests)...)
 	}
 	var b strings.Builder
@@ -239,6 +241,9 @@ func (a *Agent) reportOf(in turnInput, evt bus.Event, since time.Time, response,
 				b.WriteString("• " + s + "\n")
 			}
 		}
+	}
+	if unread && !in.idle {
+		b.WriteString("\n" + sentUnreadLine)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -414,16 +419,22 @@ func (a *Agent) listSent(since time.Time, older map[string]bool) (out, dests []s
 	return a.listSentBy(turnInput{older: older}, since)
 }
 
+// errSentUnread is a list of sends that could not be read at all.
+var errSentUnread = errors.New("what was sent could not be read")
+
+// sentUnreadLine stands in a turn's report for the sends nobody could list.
+const sentUnreadLine = "I couldn't read what was sent as you just now, so something may have gone out that I haven't listed."
+
 // listSentBy is listSent for a turn: what is shown to be another turn's is left
 // to that one (whosesend.go), and an error may come with sends that are good.
 func (a *Agent) listSentBy(in turnInput, since time.Time) (out, dests []string, err error) {
 	if a.store == nil {
 		return nil, nil, nil
 	}
-	rows, err := a.store.ListOutboundSince(since, 50)
+	rows, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return a.store.ListOutboundSince(since, 50) })
 	if err != nil {
 		a.log.Warn("could not list what this turn sent", zap.Error(err))
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", errSentUnread, err)
 	}
 	rows = slices.DeleteFunc(rows, func(r store.StoredChannelMessage) bool { return in.older[r.ID] || !a.reportable(r) })
 	rows, err = a.ownSends(in.batch, since, rows)
@@ -439,8 +450,12 @@ func (a *Agent) reportable(r store.StoredChannelMessage) bool {
 	// A send seen only by its echo cannot be told apart from a workflow's own
 	// send in the same minutes, so it is not reported as this turn's: it is
 	// recorded so nothing says it twice, not so a turn takes credit for it.
-	return comms.IsAnswerProducer(r.SenderID) && strings.TrimSpace(r.Content) != ackMessage && r.SenderID != comms.ProducerWacli &&
-		!a.IsOperatorChat("", r.ChannelType, r.ChannelID)
+	return agentsSend(r) && !a.IsOperatorChat("", r.ChannelType, r.ChannelID)
+}
+
+// agentsSend reports whether a send may be a turn's own, whoever it went to.
+func agentsSend(r store.StoredChannelMessage) bool {
+	return comms.IsAnswerProducer(r.SenderID) && strings.TrimSpace(r.Content) != ackMessage && r.SenderID != comms.ProducerWacli
 }
 
 // reportRows words the rows nobody was told of yet, and marks them as told: the
@@ -461,22 +476,27 @@ func (a *Agent) reportRows(rows []store.StoredChannelMessage) (out, dests []stri
 			continue
 		}
 		a.ops.reported[r.ID] = time.Now()
-		label := channelLabel(r.ChannelType)
-		// A send recorded with the login it was made as (every acting tool
-		// records theirs, tools.SentAs) says which of the operator's accounts
-		// spoke.
-		if as := strings.TrimSpace(r.SenderName); as != "" {
-			label += " as " + as
-		}
 		to := a.recipientName(r.ChannelID)
-		out = append(out, fmt.Sprintf("%s → %s: “%s”", label, to,
-			truncateStr(strings.Join(strings.Fields(r.Content), " "), 90)))
+		out = append(out, a.sendLine(r))
 		// The bare name too: a name a paired phone supplied carries a marker
 		// for the model to read (store.DeviceNameMarker); the model writes
 		// the name without it, and the dedupe must still see one send.
 		dests = append(dests, r.ChannelID, to, strings.TrimSuffix(to, store.DeviceNameMarker))
 	}
 	return out, dests
+}
+
+// sendLine words one send.
+func (a *Agent) sendLine(r store.StoredChannelMessage) string {
+	label := channelLabel(r.ChannelType)
+	// A send recorded with the login it was made as (every acting tool
+	// records theirs, tools.SentAs) says which of the operator's accounts
+	// spoke.
+	if as := strings.TrimSpace(r.SenderName); as != "" {
+		label += " as " + as
+	}
+	return fmt.Sprintf("%s → %s: “%s”", label, a.recipientName(r.ChannelID),
+		truncateStr(strings.Join(strings.Fields(r.Content), " "), 90))
 }
 
 // olderUnread stands among the ids of sentInSecond, where no message has it, when
@@ -491,7 +511,7 @@ func (a *Agent) sentInSecond(at time.Time) map[string]bool {
 	if a.store == nil {
 		return ids
 	}
-	rows, err := a.store.ListOutboundSince(at, 200)
+	rows, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return a.store.ListOutboundSince(at, 200) })
 	if err != nil {
 		a.log.Warn("could not list what was sent as a turn began", zap.Error(err))
 		ids[olderUnread] = true

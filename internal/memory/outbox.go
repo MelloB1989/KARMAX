@@ -383,6 +383,7 @@ func (o *outbox) row(namespace, agentID, kind, path string, e MemoryEntry, was [
 			e.TagHashes = append(e.TagHashes, shortHash("tag", t))
 		}
 	}
+	e.Source = e.Source.recorded()
 	entry, err := json.Marshal(e)
 	if err != nil {
 		return r, nil, err

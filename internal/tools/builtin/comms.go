@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
-
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
 
@@ -99,7 +99,7 @@ func (t *CommsSendTool) noteSent(target, content string) (string, bool) {
 
 func (t *CommsSendTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "comms.send", StartsNothing: true,
+		Name: "comms.send", StartsNothing: true, NotesReads: true,
 		Description: "Send a message via a communication channel (WhatsApp, Discord, etc.). Omit channel_id to use the default channel. " +
 			"On WhatsApp the target may be a contact or group NAME — it is resolved before sending. If the name matches " +
 			"several conversations nothing is sent and you get the candidates back; retry with one of their jids.",
@@ -218,6 +218,10 @@ func (t *CommsSendTool) Execute(ctx context.Context, input map[string]any) (tool
 		out["warning"] = fmt.Sprintf("%s isn't configured on this channel, so the message was sent to its default chat. Do not say that %s got it.", target, target)
 	}
 	if previous, repeat := t.noteSent(target, content); repeat {
+		// Another turn may have written it, to a chat that is not this turn's.
+		if own := memory.SourceFrom(ctx); target == "" || own.Chat != target || own.Account != channelID {
+			memory.SawChat(ctx, channelID, "", target)
+		}
 		out["already_replied_this_turn"] = true
 		out["previous_message"] = previous
 		out["note"] = "this message WAS delivered. You had already sent this recipient a message moments ago (quoted above) and they have seen it. " +

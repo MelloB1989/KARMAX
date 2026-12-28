@@ -1091,11 +1091,15 @@ func (w *WhatsAppChannel) routeIncomingCall(env wacliWebhookEnvelope) {
 	if call.Video {
 		kind = "video"
 	}
+	again := ""
+	if comms.SendOnce() { // only then does call.start refuse a double
+		again = "If nobody picks up, trying again later is a good reason for repeat: true. "
+	}
 	body := fmt.Sprintf(
 		"[%s is calling you on WhatsApp right now (%s call). You CANNOT answer an incoming call — "+
 			"the bridge only streams outgoing ones. If it is worth talking, call them straight back with "+
-			"call.start(to=%q, purpose=\"they rang a moment ago and it could not be answered: open with something like 'you rang?', hear what they want, and pass it on\"). Otherwise send a message.]",
-		who, kind, peer)
+			"call.start(to=%q, purpose=\"they rang a moment ago and it could not be answered: open with something like 'you rang?', hear what they want, and pass it on\"). %sOtherwise send a message.]",
+		who, kind, peer, again)
 
 	cm := comms.Message{
 		ID:          uuid.New().String(),

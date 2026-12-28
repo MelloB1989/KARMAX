@@ -14,23 +14,28 @@ import (
 type sourceTool struct {
 	ccFakeTool
 	source memory.Source
+	turn   *memory.Turn
 	actor  string
 }
 
 func (s *sourceTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
-	s.source, s.actor = memory.SourceFrom(ctx), connectorkit.ActorFrom(ctx)
+	s.source, s.actor, s.turn = memory.SourceFrom(ctx), connectorkit.ActorFrom(ctx), memory.TurnFrom(ctx)
 	return s.ccFakeTool.Execute(ctx, in)
 }
 
 func TestATurnsSourceIsNotTheCallersToChoose(t *testing.T) {
 	from := memory.ChatSource("slack", "work", "C1", "U1", "m1", time.Unix(1700000000, 0))
-	turn := connectorkit.WithActor(memory.WithSource(context.Background(), from), "asker")
+	shown := new(memory.Turn)
+	turn := connectorkit.WithActor(memory.WithSource(memory.InTurn(context.Background(), shown), from), "asker")
 	// What a caller of the API can bring along: ?as=, and whatever is in ctx.
 	forged := connectorkit.WithActor(memory.WithSource(context.Background(), memory.Internal("me")), "somebody else")
 	check := func(t *testing.T, tool *sourceTool) {
 		t.Helper()
 		if tool.source.Conversation != from.Conversation || tool.source.Person != "U1" || tool.source.Operator || tool.actor != "asker" {
 			t.Errorf("source = %+v, actor = %q", tool.source, tool.actor)
+		}
+		if tool.turn != shown {
+			t.Error("what the turn was shown of memory is not known to its tool")
 		}
 	}
 	t.Run("in a session", func(t *testing.T) {

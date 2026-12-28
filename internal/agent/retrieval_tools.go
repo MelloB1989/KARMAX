@@ -62,7 +62,7 @@ func (t *memSearchTool) searchIn(ctx context.Context) []*memory.Manager {
 
 func (t *memSearchTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "mem_search", StartsNothing: true,
+		Name: "mem_search", StartsNothing: true, NotesReads: true,
 		Description: "Semantic search over the operator's long-term memory (facts, decisions, projects, people, tasks, preferences). " +
 			"Run several focused queries with different keywords to be thorough.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","description":"default 12"},"since":{"type":"string","description":"Only memories whose subject happened on or after this date or RFC 3339 time."},"until":{"type":"string","description":"Only memories whose subject happened on or before this date or RFC 3339 time."},"chat":{"type":"string","description":"Only memories learned in this chat id."},"person":{"type":"string","description":"Only memories learned from this person id."}},"required":["query"]}`),
@@ -165,7 +165,7 @@ type memRecentTool struct{ mem *memory.Manager }
 
 func (t *memRecentTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "mem_recent", StartsNothing: true,
+		Name: "mem_recent", StartsNothing: true, NotesReads: true,
 		Description: "Return the most recently stored memory entries — the freshest 'hot' context about what's currently going on.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer","description":"default 15"}}}`),
 	}

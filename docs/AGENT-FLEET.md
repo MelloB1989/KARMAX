@@ -726,12 +726,57 @@ In karmax.yaml:
 
     memory:
       shared: {acme: acme-shared}            # what each boundary shares: a namespace of its own
+      people: false                          # true: sessions also read and keep a person's own memory, and read the operator's
       sources: [{boundary: acme, repo: acme/web}, {boundary: acme, channel: slack, chat: C0123}]   # their facts may be shared; never a direct chat
 
     karmax memory open propose --boundary acme --dry-run          # how many calls of the model it would take
     karmax memory open propose --boundary acme --out list.json    # sorts the notes, opens nothing
     karmax memory open --boundary acme --list list.json           # after you have read and cut the list: it has each note whole
-    karmax memory close --boundary acme --list list.json          # all of it back; or close <id>...
+    karmax memory close --boundary acme --list list.json          # all of it back; or close <id>..., or --unknown, or --all
+
+- **What no list holds:** a person's page, a rule, a how-to, a secret, what was said in a direct chat, a note of which any part has no recorded
+  source, and one that another note outdates. `propose` says how many of the last two there are, the dry run too.
+- **Notes of which it is not known where they are from.** Older notes have no recorded source, and a scheduled run may have written down
+  what it read in a direct chat. They are left out and counted. `propose --with-unknown` makes a list of those alone, each with a
+  warning: any may come from a direct chat, and that the model sorted it to the organisation is no reason to open it. Only a person at a
+  terminal who has read every one opens that list, with `open --unknown-read`; no agent, loop or script may. What is private or outdated
+  stays out with the flag as well. `close --unknown` takes back all that were opened so.
+- **Chats that you know to be groups.** Older notes do not say that a chat space or a Slack channel has several people in it, so they count
+  as a direct chat's and are in no list. `open propose --groups FILE` takes your word for it: one conversation on a line, as a note's source
+  has it (`conv:gchat:<account>/spaces/<id>`). Open the list with the same `--groups FILE`. A thread counts as its space. An older note of a
+  thread may have a shortened key without the space's id; name that key itself. New notes store what the chat's service said, and that makes
+  the older notes of the same chat known too. Each line says in `group` where that is from. The word of the file is kept with the copy
+  alone, not with the note. **A direct chat's id looks the same as a space's**, so look up each one: only a chat whose notes already say
+  that it is a direct one is refused.
+- **Notes that are only partly for all.** The list judges each fact. Of a note that also has a fact of a direct chat, the others are listed
+  one on a line, with `fact`, and only that fact is copied, without the heading it stood under.
+- **The full token can go round both checks.** That a person has read the list is asked by the command alone. The daemon cannot see it:
+  `/api/memory/open` believes whoever sends the operator's full token, whatever name is in the call, and a program can answer the
+  command's question too. The same is so of a correction on the review page, which counts as typed by the operator and may be on the
+  usual list: the daemon cannot tell it from one that a program posted with that token. So "no agent may" is a rule here and not a
+  barrier. Give the full token to no agent, loop or script.
+- **What a turn was shown of memory counts.** A note that a turn saves is no better known than what it recalled: after a direct chat's
+  note it stays private, and after one with no recorded source it is not known where it is from, whatever it says itself. A group's
+  extraction is shown only what this same group said and what is for all of its company, whatever `KARMAX_MEMORY_SCOPES` says, so what a group corrects in one is a note of its own beside it.
+- **What a turn read elsewhere counts too:** another chat, mail, a document, a file, a shell, the web. A note it saves after that is
+  no longer its own chat's: it is on no usual list, and that chat is not told it. A tool that does not say what it read counts as one of
+  which it is not known (`ToolManifest.NotesReads`).
+- **These reads are not noted yet**, so a turn can still save in other words what it read there, as if it were its own: the index tools
+  (`tree_search`, `tree_navigate`), `chat_summaries` and `profile_read`, the memory a voice call is given or looks up, the how-to put
+  before a turn, the HTTP API and the `karmax` command used from inside a session, what an earlier turn of a session that is still open
+  was shown, answers kept or shared between loops, and a loop's own reads while circles are off.
+- **`From` says where a note was written**, not that it was never said in a direct chat: judge each line by what it says. The list says so
+  at its top, and `open --unknown-read` when it asks.
+- **A list from an older version** is made anew for the same notes: `propose --from-list old.json --out new.json`, with `--with-unknown`
+  where they have no recorded source. The model judges them again.
+- **Closing.** `close --boundary acme --all` takes back everything. A list or an id by which nothing is open is an error that names what is
+  shared still.
+- **Whole notes only.** Take whole entries out of the list. One whose text was changed in the list is not opened.
+- **`--max-calls`.** What the model said of a note is remembered by its text, so the next run goes on with the rest.
+- **A copy follows its note.** When the note is forgotten, corrected or outdated, the copy is taken back at once, and what the note says now
+  is listed again by the next `propose`. What is only added to a note leaves the copy open.
+- **A list is known by what is in it.** `open` prints its name, `<file>@<sum>`. `close` takes the file, that name, or the file name alone if
+  only one list was opened by it.
 
 ## From anyone's machine — the tailnet
 

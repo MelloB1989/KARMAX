@@ -78,6 +78,7 @@ type Request struct {
 	turnCtx string
 	settled chan struct{}
 	older   map[string]bool // what was on record as sent when it started
+	work    *turnWork       // its turn without lanes, while that is at work
 	once    sync.Once
 }
 
@@ -318,6 +319,10 @@ func (a *Agent) finishRequest(req *Request, err error) {
 // elsewhere rather than be reported as a failure.
 func unfinished(err error) bool { return errors.Is(err, ErrUnfinished) }
 
+// SentUnread is what a task is told was done when the record of sends could not
+// be read.
+const SentUnread = "perhaps something else: what was sent could not be read, so look before repeating a send"
+
 // handOff passes a request whose turn cannot finish it to the task owner.
 // ok is false when there is no owner or it refused; the turn then fails as
 // it would have. said is what the task must know was sent besides.
@@ -334,10 +339,14 @@ func (a *Agent) handOff(ctx context.Context, req *Request, turnCtx string, calls
 	if cause == nil {
 		cause = errors.New(why)
 	}
-	done, known := a.doneDuring(req.Started, &turnFailure{calls: calls, err: cause}, req.older)
+	in := turnInput{older: req.older, work: req.work}
+	done, known := a.doneBy(in, req.Started, &turnFailure{calls: calls, err: cause})
 	done = append(said, done...)
+	for _, s := range a.maybeDone(in, req.Started) {
+		done = append(done, "perhaps this, which went out meanwhile; nothing shows whether this turn or something else sent it: "+s)
+	}
 	if !known {
-		done = append(done, "perhaps something else: what was sent could not be read, so look before repeating a send")
+		done = append(done, SentUnread)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()

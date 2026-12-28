@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/voice"
 )
 
@@ -211,6 +212,9 @@ func TestPlaceReportsTheLinesRefusal(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "call already in progress") {
 		t.Errorf("Place = %v", err)
 	}
+	if !comms.DidNotSend(err) {
+		t.Error("a refused call reads as one that may have rung")
+	}
 }
 
 func TestALineDaemonThatIsDownSaysSo(t *testing.T) {
@@ -220,6 +224,9 @@ func TestALineDaemonThatIsDownSaysSo(t *testing.T) {
 	err := p.Place(context.Background(), "+15550100123", voice.CallOptions{})
 	if err == nil || !strings.Contains(err.Error(), "not reachable") {
 		t.Errorf("Place = %v", err)
+	}
+	if !comms.DidNotSend(err) {
+		t.Error("a line that was never reached reads as one that may have rung")
 	}
 }
 

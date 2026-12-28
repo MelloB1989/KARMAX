@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/withheld"
 )
 
@@ -22,11 +23,17 @@ import (
 //     be a withheld word (withheld.Lures);
 //   - what t gives back, its error too, has every withheld word masked, and a
 //     search answers as if the masked text were what is stored.
+//
+// It is also where the turn learns that it read something: see
+// ToolManifest.NotesReads.
 func Run(ctx context.Context, t Tool, input map[string]any) (ToolResult, error) {
 	if why := refusesInput(t.Manifest(), input); why != nil {
 		return ErrorResult(fmt.Errorf("%s: nothing was done: %w", t.Manifest().Name, why)), nil
 	}
 	res, err := t.Execute(ctx, input)
+	if !t.Manifest().NotesReads {
+		memory.Saw(ctx, memory.Source{})
+	}
 	return masked(res, input), maskedErr(err)
 }
 

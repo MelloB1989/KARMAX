@@ -3,9 +3,11 @@ package builtin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/voice"
 )
@@ -45,7 +47,7 @@ func (t *VoiceCallTool) Manifest() tools.ToolManifest {
 			"operator asked you to call. A phone call interrupts, so prefer comms.send otherwise. " +
 			"The voice on the call is a separate, fast model that knows nothing of this conversation: " +
 			"everything it should say, ask and bring back goes in `purpose`.",
-		Parameters: json.RawMessage(strings.Replace(`{
+		Parameters: comms.RepeatParam("call.start", json.RawMessage(strings.Replace(`{
 			"type": "object",
 			"properties": {
 				"to": {"type": "string", "description": "Who to call: phone number, JID, or contact name."},
@@ -56,11 +58,12 @@ func (t *VoiceCallTool) Manifest() tools.ToolManifest {
 				"ring_for_seconds": {"type": "integer", "description": "How long to ring before giving up."}
 			},
 			"required": ["to", "purpose"]
-		}`, "PROVIDER_HELP", string(providerHelp), 1)),
+		}`, "PROVIDER_HELP", string(providerHelp), 1))),
 	}
 }
 
 func (t *VoiceCallTool) Execute(ctx context.Context, input map[string]any) (tools.ToolResult, error) {
+	ctx, input = comms.AskedAgain(ctx, "call.start", input)
 	to, _ := input["to"].(string)
 	if strings.TrimSpace(to) == "" {
 		return tools.ErrorResult(fmt.Errorf("say who to call")), nil
@@ -85,8 +88,9 @@ func (t *VoiceCallTool) Execute(ctx context.Context, input map[string]any) (tool
 		opts.RingFor = int(n)
 	}
 	if err := t.Voice.Place(ctx, provider, strings.TrimSpace(to), opts); err != nil {
-		// A call one integration cannot carry may be one another can.
-		if names := t.Voice.Names(); len(names) > 1 {
+		// A call one integration cannot carry may be one another can. One that
+		// rang, or may have, is not to be tried on another line.
+		if names := t.Voice.Names(); len(names) > 1 && comms.DidNotSend(err) && !errors.Is(err, comms.ErrDuplicateSend) {
 			tried := strings.ToLower(strings.TrimSpace(provider))
 			if tried == "" {
 				tried = names[0]

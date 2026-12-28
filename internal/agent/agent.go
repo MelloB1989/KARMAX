@@ -1028,6 +1028,7 @@ func (a *Agent) Send(e bus.Event) error {
 		shadow.refused(e)
 		return fmt.Errorf("agent %s is too far behind on %s", a.def.ID, conversationKey(e))
 	}
+	a.noteIfStopped(e)
 	return nil
 }
 
@@ -1052,6 +1053,7 @@ func (a *Agent) SendResumed(e bus.Event, open func() bool) error {
 	}
 	shadow.arrived(e)
 	boxes.deliverResumed(e, open)
+	a.noteIfStopped(e)
 	return nil
 }
 
@@ -1130,6 +1132,7 @@ func (a *Agent) handleOne(run context.Context, w letter) (back *letter) {
 	if w.cut && !a.takeUpAgain(run, evt) {
 		return nil
 	}
+	a.noteBegins(evt)
 
 	a.mu.Lock()
 	a.lastEvent = time.Now()
@@ -1374,11 +1377,13 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// Every call below is made on this context, the second ones too: it carries
 	// whom the turn answers.
 	// The run is read at each call, since a Start may replace it meanwhile.
+	shown := new(memory.Turn) // of memory, by any of the calls
 	run := func() context.Context {
 		ctx := a.runCtx()
 		if in.batch != nil && in.set.ctx != nil {
 			ctx = in.set.ctx // a lane's batch keeps to the run it was taken up in
 		}
+		ctx = memory.InTurn(ctx, shown)
 		if on {
 			return circle.With(ctx, who)
 		}
@@ -1524,7 +1529,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// knows the message landed and isn't dropped (high-effort turns take a
 		// while). Cancelled the moment the turn finishes.
 		if req != nil {
-			req.Text, req.Started, req.older = userPrompt, turnStart, before
+			req.Text, req.Started, req.older, req.work = userPrompt, turnStart, before, in.work
 			defer a.working(req)()
 			req.setTurnContext(dynamicCtx)
 			dynamicCtx += told(who, on, "requestContext", func() string { return a.requestContext(req) })
@@ -1637,6 +1642,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			return &turnFailure{calls: toolCalls, err: fmt.Errorf("main model: %w", err)}
 		}
 		response = cleanOutboundResponse(response)
+		ranNone := len(toolCalls) == 0
 
 		// The model asked for a tool it was only told about. Hand it over and let
 		// it finish — the turn is not done, it is waiting on a capability.
@@ -1756,6 +1762,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		if has {
 			// Tell the operator what the policy says they hear about: an urgent
 			// event and what was done, and what was sent as them — one message.
+			in.idle = ranNone && len(toolCalls) == 0
 			a.deliverReport(in, evt, turnStart, response)
 		}
 
@@ -1867,14 +1874,16 @@ func (a *Agent) repliedDuringTurn(target string, since time.Time) bool {
 	return a.repliedSince(target, since, nil)
 }
 
-// sentTo is the ids of the last messages sent to a chat.
+// sentTo is the ids of the last messages sent to a chat, or olderUnread when they
+// could not be read.
 func (a *Agent) sentTo(chat string) map[string]bool {
 	if a.store == nil || chat == "" {
 		return nil
 	}
-	rows, err := a.store.ListChannelMessages(chat, 20)
+	rows, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return a.store.ListChannelMessages(chat, 20) })
 	if err != nil {
-		return nil
+		a.log.Warn("could not list what had gone to a chat as a turn began", zap.String("chat", chat), zap.Error(err))
+		return map[string]bool{olderUnread: true}
 	}
 	ids := map[string]bool{}
 	for _, r := range rows {
@@ -1930,6 +1939,15 @@ func (a *Agent) answeredSince(b *turnBatch, target string, since time.Time, olde
 // sending to target. known is false when there may be more than it says, for
 // something could not be read.
 func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older map[string]bool) (said []string, known bool) {
+	rows, known := a.replyRows(b, target, since, older)
+	for _, r := range rows {
+		said = append(said, r.Content)
+	}
+	return said, known
+}
+
+// replyRows is repliesOf with each message as it is on record.
+func (a *Agent) replyRows(b *turnBatch, target string, since time.Time, older map[string]bool) (said []store.StoredChannelMessage, known bool) {
 	if a.store == nil || target == "" {
 		return nil, true
 	}
@@ -1943,7 +1961,7 @@ func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older ma
 		return nil, false
 	}
 	ours := a.ownSent(b, target)
-	rows, err := a.store.ListChannelMessages(target, 10)
+	rows, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return a.store.ListChannelMessages(target, 10) })
 	if err != nil {
 		// An unreadable history is not evidence of an answer: ghosting the
 		// operator is worse than repeating KARMAX.
@@ -1984,7 +2002,7 @@ func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older ma
 		case b != nil && l != nil && l.mayBeAnothers(b, r):
 			continue // nothing shows it to be b's
 		}
-		said = append(said, r.Content)
+		said = append(said, r)
 	}
 	return said, known
 }
@@ -1995,7 +2013,7 @@ func (a *Agent) ownSent(b *turnBatch, chat string) map[string]int {
 	if b == nil || l == nil {
 		return nil
 	}
-	own, err := l.st.TurnSends(b.id)
+	own, err := store.ReadTwice(func() ([]store.TurnSend, error) { return l.st.TurnSends(b.id) })
 	if err != nil {
 		a.log.Warn("could not read what a turn is on record as sending", zap.String("turn", b.id), zap.Error(err))
 		return nil
@@ -2025,7 +2043,9 @@ func (a *Agent) othersSent(b *turnBatch, chat string, since time.Time) (o sendsO
 	if b == nil || l == nil {
 		return o, nil
 	}
-	sends, err := l.st.OtherSendsTried(b.id, since.Truncate(time.Second).Add(-time.Second))
+	sends, err := store.ReadTwice(func() ([]store.TurnSend, error) {
+		return l.st.OtherSendsTried(b.id, since.Truncate(time.Second).Add(-time.Second))
+	})
 	if err != nil {
 		return o, err
 	}

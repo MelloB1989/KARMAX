@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -83,6 +84,7 @@ func (t *harnessSendTool) Execute(ctx context.Context, in map[string]any) (tools
 	workdir, _ := in["workdir"].(string)
 	instructions, _ := in["instructions"].(string)
 
+	defer agent.SessionAtWork(ctx, rt.store)()
 	turn, err := sup.SendWith(ctx, key, kind, text, harness.Options{
 		Model:        strings.TrimSpace(model),
 		Workdir:      strings.TrimSpace(workdir),

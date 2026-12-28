@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -53,7 +54,7 @@ type CapabilitiesTool struct {
 
 func (t *CapabilitiesTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "karmax.capabilities", StartsNothing: true,
+		Name: "karmax.capabilities", StartsNothing: true, NotesReads: true,
 		Description: "List what you can actually do: your tools (which you hold and which you must load first), " +
 			"the loops and recipes running on this instance, and any that have gone quiet. " +
 			"Check here before telling the operator you cannot do something — you may have the tool and not be holding it.",
@@ -125,6 +126,9 @@ func (t *CapabilitiesTool) Execute(ctx context.Context, input map[string]any) (t
 			out["loops"] = loops
 			var dark []string
 			for _, l := range loops {
+				if l.LastErr != "" {
+					memory.Saw(ctx, memory.Source{}) // it may quote anything the loop read
+				}
 				if l.Dark {
 					dark = append(dark, l.Name)
 				}
@@ -144,6 +148,7 @@ func (t *CapabilitiesTool) Execute(ctx context.Context, input map[string]any) (t
 					"task": truncate(r.Task, 100), "status": r.Status,
 				})
 			}
+			memory.Saw(ctx, memory.Source{}) // the tasks may be any chat's
 			out["recent_subagents"] = recent
 		}
 		if n, err := t.Store.RunningSubagents(t.AgentID); err == nil {

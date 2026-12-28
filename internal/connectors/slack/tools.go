@@ -22,7 +22,7 @@ import (
 func (c *Connector) Tools() []connectorkit.Tool {
 	return []connectorkit.Tool{
 		{
-			Name: "slack.post", StartsNothing: true,
+			Name: "slack.post", StartsNothing: true, NotesReads: true,
 			Description: "Post a message to a Slack channel the agent was NOT spoken to in. " +
 				"To reply where you were addressed, answer normally instead — that goes back to " +
 				"the right thread on its own.",

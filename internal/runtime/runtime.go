@@ -227,7 +227,7 @@ type KarmaxRuntime struct {
 	// busy loop delays a message instead of destroying it.
 	pending *pendingTriggers
 	// loopsInFlight holds the name of every loop with a run of this process in
-	// flight; see beginRun.
+	// flight, and when that run began; see beginRun and LoopsRunning.
 	loopsInFlight sync.Map
 	// runLogs holds, per loop, the log lines of its run in flight; see looplog.go.
 	runLogs sync.Map
@@ -1523,7 +1523,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 
 	// Register declarative loops: each fires its prompt to the target agent.
 	for _, loop := range rt.cfg.Loops {
-		if loop.Enabled != nil && !*loop.Enabled {
+		if loop.Enabled != nil && !*loop.Enabled || rt.reservedLoop(loop.Name) {
 			continue
 		}
 		payload := map[string]any{
@@ -1923,12 +1923,14 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 			}
 			rt.log.Warn("not resuming a turn that had begun to act", zap.String("event", t.EventID), zap.String("acted", t.Acted))
 			cut[t.AgentID] = append(cut[t.AgentID], "• "+where+head+" (turn "+t.EventID+", it had begun: "+t.Acted+")")
+			_ = rt.store.ForgetTurnNote(t.EventID)
 			continue
 		}
 		if t.Status == store.TurnDead {
 			if rt.turnAlreadySpoke(t) || t.EventKind == string(bus.EventScheduledJob) {
 				rt.leftShort(t)
 			}
+			_ = rt.store.ForgetTurnNote(t.EventID)
 			rt.log.Error("giving up on a turn that keeps dying",
 				zap.String("event", t.EventID), zap.String("kind", t.EventKind),
 				zap.Int("attempts", t.Attempt))
@@ -2377,8 +2379,8 @@ func (rt *KarmaxRuntime) tellCutShort() {
 // answering before the daemon died.
 //
 // The comms store is the evidence: every outbound message is recorded there
-// with its target and time, so an outbound message to the triggering chat
-// timestamped after the turn began can only have come from this turn.
+// with its target and time. Whose one to the triggering chat is, after the turn
+// began, is judged as a stop judges it (agent.SpokeBeforeStart).
 //
 // Only chat-shaped turns can be judged this way. A scheduled job or a timer
 // has no chat to check, and those are safe to retry — nobody has heard them.
@@ -2409,22 +2411,21 @@ func (rt *KarmaxRuntime) turnAlreadySpoke(t store.AgentTurn) bool {
 			since = end
 		}
 	}
-	msgs, err := rt.store.ListChannelMessages(chatID, 20)
-	if err != nil {
-		// Unreadable history is not evidence of silence, but it is not evidence
-		// of speech either. Resuming is the behaviour that loses nothing.
-		return false
-	}
+	// Unreadable history is not evidence of silence, but it is not evidence
+	// of speech either. Resuming is the behaviour that loses nothing. A list
+	// that broke off may still hold the answer.
+	msgs, _ := rt.store.ListChannelMessages(chatID, 20)
+	var said []store.StoredChannelMessage
 	for _, m := range msgs {
 		// Only an answer counts. The slow-turn "on it" goes out six seconds
 		// into every long turn, and counting it as the reply left a request
 		// the daemon died during unanswered for good.
 		if m.Direction == string(comms.Outbound) && !m.CreatedAt.Before(since) &&
 			comms.IsAnswerProducer(m.SenderID) {
-			return true
+			said = append(said, m)
 		}
 	}
-	return false
+	return agent.SpokeBeforeStart(rt.store, rt.log, t, said)
 }
 
 // chatOfTurn is the chat a journalled message came from.

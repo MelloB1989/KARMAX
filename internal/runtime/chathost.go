@@ -60,6 +60,7 @@ func (rt *KarmaxRuntime) chatTurn(ctx context.Context, id, message string, opts 
 			closing.Hear(agentTurn(t))
 		}
 	}
+	defer agent.SessionAtWork(ctx, rt.store)()
 	turn, err := rt.harness.SendWith(ctx, "chat:"+id, "chat", message, harness.Options{
 		OnLate:  onLate,
 		ToldEnd: closing != nil,
