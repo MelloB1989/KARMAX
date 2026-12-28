@@ -674,7 +674,15 @@ func (h *realShip) Ship(ctx context.Context, agent, dir string, _ sched.Host, _ 
 	if _, err := unpack(stage, untarLimits{MaxBytes: 1 << 20, MaxFiles: 100, Deny: config.DefaultShipDeny}, packLocal(ctx, packArgs(dir, nil))); err != nil {
 		return shipped{}, err
 	}
-	return shipped{From: h.r.f.shippedFrom(ctx, agent, dir, "", stage, config.DefaultShipDeny)}, nil
+	repo := ""
+	if agent == fleetdAgent {
+		j, err := h.r.f.db.GetJob(id)
+		if err != nil {
+			return shipped{}, err
+		}
+		repo = j.Repo
+	}
+	return shipped{From: h.r.f.shippedFrom(ctx, agent, dir, repo, stage, config.DefaultShipDeny)}, nil
 }
 
 // The ways a job ran the right command on less than the commit it was reported for, each through the job, the report and
