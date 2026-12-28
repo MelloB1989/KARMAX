@@ -241,6 +241,10 @@ type OpsAskConfig struct {
 	Enabled       bool     `yaml:"enabled"`
 	FleetdURL     string   `yaml:"fleetd_url"`
 	CallbackHosts []string `yaml:"callback_hosts"`
+	// PeopleAccount is the signed-in Google account that writes to people in
+	// one-to-one Google Chats (POST /api/people/send). Empty is off. It stands
+	// apart from Enabled, which is the operator's own asks.
+	PeopleAccount string `yaml:"people_account"`
 }
 
 // AllowedCallbackHosts is FleetdURL's host:port and CallbackHosts.

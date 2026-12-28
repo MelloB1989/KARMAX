@@ -29,6 +29,7 @@ var guardedPaths = map[string][]string{
 	"internal/connectors/slack/tools.go":       {"slack.post"},
 	"internal/sources/googleacct/calendar.go":  {"gcal.create"},
 	"internal/sources/googleacct/chat.go":      {"gchat.send"},
+	"internal/sources/googleacct/direct.go":    nil, // a request put to one person through the API, not a tool
 	"internal/sources/googleacct/mail.go":      {"gmail.send", "gmail.reply"},
 	"internal/sources/slack/send.go":           {"slack.send_as_operator"},
 	"internal/tools/builtin/voicecall.go":      {"call.start"}, // the door itself writes a call down
