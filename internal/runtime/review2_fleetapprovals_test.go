@@ -158,3 +158,31 @@ func TestReview2WhatLongReasonsCost(t *testing.T) {
 		t.Logf("status %d, %d bytes in %s; one reason tries %d codes", w.Code, w.Body.Len(), time.Since(from), len(tried))
 	}
 }
+
+// One person's guesses do not end the yes of everybody else on the fleet.
+func TestOnePersonsGuessesLeaveTheYesToOthers(t *testing.T) {
+	c := newChat(t)
+	p := c.pending("rev2-e", "pay 5", time.Hour)
+	code := shownCode(c, p)
+	for i, guess := range wrongOnes(code, fleetRounds*wrongCodesMost+2) {
+		login := "asha@example.com"
+		if i%2 == 1 {
+			login = "Asha@Example.com"
+		}
+		if err := c.m.fleetCode(p, guess, login); err == nil {
+			t.Fatal("a wrong code is taken")
+		}
+	}
+	n := len(c.sent)
+	for _, try := range []string{"", code} {
+		if err := c.m.fleetCode(p, try, "asha@example.com"); err == nil || !strings.Contains(err.Error(), "too many wrong codes were tried") {
+			t.Errorf("%q: they go on: %v", try, err)
+		}
+	}
+	if len(c.sent) != n {
+		t.Error("a code was sent for somebody who has no try left")
+	}
+	if err := c.m.fleetCode(p, code, "admin@example.com"); err != nil {
+		t.Errorf("an admin's right code is refused: %v", err)
+	}
+}
