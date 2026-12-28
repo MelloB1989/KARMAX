@@ -514,3 +514,114 @@ The first answer counts, whoever gives it, the lead with `fleetctl answer` too: 
 
 The desk's sessions have their place in `GET /v1/chat/sessions`: `workspace`, `{id, name, order}`, of those of kind `lead`
 and `desk`.
+
+## Approvals
+
+What waits for a person's yes or no, on one list: what the fleet's agents and projects ask for, and what the assistant
+(the KARMAX daemon) wants to do and waits for. Who sees and decides which is in
+[FLEET-ACCESS.md](FLEET-ACCESS.md#approvals): `approvals.view` and `approvals.decide`.
+
+| Route | |
+|---|---|
+| `GET /v1/approvals/board` | `open`, the oldest first; `decided`, those of the last 7 days, the newest first; `unread`, the sources that cannot be read now. It has an `ETag`; with `If-None-Match` and `?wait=50s` it is held until something changes (304 if nothing does) |
+| `GET /v1/approvals/{id}/detail` | one of them |
+| `POST /v1/approvals/{id}/decide` | `{approve, seen, reason, code}`; the answer is the approval as it is then |
+
+```sh
+curl $F/v1/approvals/board
+```
+
+```json
+{
+  "open": [
+    {
+      "id": 41, "source": "fleet", "kind": "merge", "title": "shop: merge the new footer", "agent": "lead-shop",
+      "project": "shop", "effect": "Opens this gate for commit 1a2b3c4 alone. …", "args": {},
+      "at": "2026-01-02T03:00:00Z", "expires": "2026-01-03T03:00:00Z", "state": "pending",
+      "seen": "9f2c51d07be3a846", "may_decide": true
+    },
+    {
+      "id": 1099511627783, "source": "assistant", "kind": "assistant",
+      "title": "Pay the invoice of the print shop",
+      "reason": "It is due on Friday and was checked against the order.",
+      "action": "Pay invoice 1042, 120.00 EUR, to Example Print from the main account.",
+      "effect": "The assistant does this once, with the operator's accounts.",
+      "floor": {"state": "on", "rule": "payments or spending money"},
+      "agent": "assistant", "args": {}, "at": "2026-01-02T03:04:05Z", "state": "pending",
+      "seen": "4be0c9a1772d3f58", "may_decide": true, "needs_code": true
+    }
+  ],
+  "decided": [
+    {
+      "id": 1099511627780, "source": "assistant", "kind": "assistant", "title": "Move the weekly review to Tuesday",
+      "action": "Move the calendar entry \"Weekly review\" to Tuesday, 10:00.",
+      "effect": "The assistant does this once, with the operator's accounts.",
+      "floor": {"state": "off"}, "agent": "assistant", "args": {}, "at": "2026-01-01T09:00:00Z", "state": "ran",
+      "decided": "2026-01-01T09:20:00Z", "decided_by": {"login": "asha@example.com", "name": "Asha Example"},
+      "seen": "c07714fe90ab2d31", "may_decide": false
+    }
+  ],
+  "unread": []
+}
+```
+
+**Every entry** has `source` (`fleet` or `assistant`), `kind` (`karmax`, `merge`, `plan`, `spec`, `view`, `assistant`),
+`title`, `effect` (what a yes does), `at` (since when it waits), `state`, `seen` and `may_decide`; when that is false
+on an open one, `why_not` says why. `id` is a whole number below 2^53, and the same approval keeps it. Show a `kind`,
+`state` or `source` you do not know by its `title`, without buttons.
+
+**An entry of the assistant** has besides:
+
+- `action`: what will be done, in the exact words that a yes is to. It is never shortened: show all of it before the
+  buttons, as plain text. `masked: true` says that a secret in the words is shown as `[secret]`.
+- `reason`: why, as the assistant put it. It may be missing.
+- `floor`: whether it falls under a rule that always needs a person. `state` is `on`, `off`, or `unknown` when nothing
+  has judged it yet; `rule` names the rule when the one that asked did.
+- `yes_elsewhere`: when it is there, a yes cannot be given here, and it says where. A no can: show only that button.
+- `agent` is always `assistant`; there is no `project`, `task`, `tool` or `expires`, and `args` is `{}`.
+- `state` is `pending`, `approved` (agreed to; it is about to be done, or being done), `ran`, `failed`, `denied` or
+  `withdrawn` (the one that asked took it back). `note` says in fixed words how it stands where that is not plain, for
+  example that nobody knows whether it was done. What the assistant answered is not in it.
+- `decided_by` is the person who decided through fleetd. Decided elsewhere, `login` is `operator` (their own chat or
+  app) or `policy` (the operator's standing rules let it pass).
+
+What an approval was asked for in, a chat or a mail, is not given. The title, the reason and the action are the
+assistant's own words, and these can quote one.
+
+**Decide:**
+
+```sh
+curl -d '{"approve":true,"seen":"4be0c9a1772d3f58"}' $F/v1/approvals/1099511627783/decide
+# 403 {"error":"… needs its code: it is in the operator's chat"}
+curl -d '{"approve":true,"seen":"4be0c9a1772d3f58","code":"K7M2P"}' $F/v1/approvals/1099511627783/decide
+# {"id":1099511627783,"source":"assistant","state":"approved","decided_by":{"login":"asha@example.com",…},…}
+curl -d '{"approve":false,"seen":"4be0c9a1772d3f58","reason":"Already paid"}' $F/v1/approvals/1099511627783/decide
+```
+
+- `seen` is that of the entry you show. When the text has changed since, the answer is 409 and nothing is decided: get
+  the entry again, show it anew, and ask again. Never send a new `seen` for the person without showing it.
+- `needs_code`: a yes also takes the code that is in the operator's own chat, under the same request. Ask for the code
+  in a field; a first yes without one has it sent there when it was not yet. After five wrong ones the code is void,
+  and the request is shown there again with a new one. A no needs no code.
+- A no needs a `reason`. For the assistant's it is kept with the decision and is not given to the assistant as an
+  instruction. A yes to one of the assistant's takes no `reason`: 400.
+- The first decision counts, wherever it is made; after that it is 409. The same one by the same person again changes
+  nothing and is 200. What was begun is not begun again, not after a restart either.
+- Nobody decides on what they asked for themselves. When it was asked for in another person's chat, or it is not known
+  where, only the operator's side (an admin device) decides, and `why_not` says so. The full token is the assistant's
+  own, and decides none of them.
+- 502: the daemon does not answer. Nothing is known to be decided: read the entry again before you offer it anew.
+
+**When the assistant's cannot be read** (the daemon is off, slow or too old), the board still comes at once with the
+fleet's own, and says so to whoever may see the assistant's:
+
+```json
+{"open": [], "decided": [], "unread": [{"source": "assistant", "why": "the assistant's approvals cannot be read now: KARMAX does not answer"}]}
+```
+
+Show that line; an empty list alone would say that nothing waits. `unread` is `[]` for everybody else, and also when
+fleetd is not set up to read the assistant's.
+
+**Notifications:** a new one is told once to each person who may decide it, as an `approval` with the link
+`/approvals/{id}` (see [Notifications](FLEET-ACCESS.md#notifications)). For one of the assistant's the text is only "The
+assistant waits for an approval", with nothing of what it is about.
