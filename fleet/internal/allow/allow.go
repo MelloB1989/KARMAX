@@ -580,14 +580,21 @@ func orNone(l []string) string {
 }
 
 // ApprovalKinds are the kinds of approvals that kinds: names, as the ledger has them.
-var ApprovalKinds = []string{"karmax", "merge", "plan", "spec", ApprovalOfView}
+var ApprovalKinds = []string{"karmax", "merge", "plan", "spec", ApprovalOfView, ApprovalOfAssistant}
 
 // ApprovalOfView is the approval of a view's command, a shell on fleetd's host: a decide entry must name it, no
 // pattern covers it.
 const ApprovalOfView = "view"
 
+// ApprovalOfAssistant is what the assistant (KARMAX) asks for itself. Its words can quote the operator's private chats:
+// an entry must name it, to see as to decide, and no pattern covers it, nor an entry without kinds.
+const ApprovalOfAssistant = "assistant"
+
 // Approval says an entry covers an approval of a kind, by an agent, in a project ("" is none).
 func (r Rule) Approval(kind, agent, project string) bool {
+	if kind == ApprovalOfAssistant && !slices.Contains(r.Kinds, kind) {
+		return false
+	}
 	if r.API == ApprovalsDecide && kind == ApprovalOfView && !slices.Contains(r.Kinds, kind) {
 		return false
 	}

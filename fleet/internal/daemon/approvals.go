@@ -33,11 +33,17 @@ func (f *Fleet) ApprovalsChanged() <-chan struct{} { return f.db.ApprovalsChange
 func (f *Fleet) ApprovalsSince(since time.Time) ([]ledger.Approval, error) {
 	f.expire(time.Now())
 	l, err := f.db.ApprovalsSince(since)
-	return f.noted(l), err
+	if err != nil {
+		return nil, err
+	}
+	return append(f.noted(l), f.assist.list(since)...), nil
 }
 
 // ApprovalByID is one approval, ErrNoTask when there is none.
 func (f *Fleet) ApprovalByID(id int64) (ledger.Approval, error) {
+	if ledger.OfAssistant(id) {
+		return f.assist.one(id)
+	}
 	f.expire(time.Now())
 	return f.approval(id)
 }
@@ -54,9 +60,12 @@ func (f *Fleet) ApprovalProject(a ledger.Approval) string {
 // ApprovalView is an approval as who sees it.
 func (f *Fleet) ApprovalView(a ledger.Approval, who Decider) fleetapi.ApprovalItem {
 	who = f.decides(who)
+	if a.Kind == ledger.ApprovalAssistant {
+		return f.assistantView(a, who)
+	}
 	seen := approvalSeen(a) // of what was asked, not of what is shown
 	a.Reason, a.Note = f.Clean(a.Reason), f.Clean(a.Note)
-	out := fleetapi.ApprovalItem{ID: a.ID, Kind: a.Kind, Agent: a.Agent, Task: a.Task, Project: f.ApprovalProject(a), Tool: a.Tool,
+	out := fleetapi.ApprovalItem{ID: a.ID, Source: fleetapi.SourceFleet, Kind: a.Kind, Agent: a.Agent, Task: a.Task, Project: f.ApprovalProject(a), Tool: a.Tool,
 		Reason: a.Reason, At: a.At, Expires: a.Expires, State: a.State, Decided: a.Decided, Note: a.Note, Seen: seen}
 	out.Args, out.Masked = f.maskArgs(a.Args)
 	out.Title, out.Effect = approvalWords(a, out.Args)
@@ -238,6 +247,9 @@ func (f *Fleet) noted(l []ledger.Approval) []ledger.Approval {
 // DecideSeen decides an approval as who saw it: in.Seen is the version they looked at. The same decision by the same
 // person once more changes nothing and is no error; anything else on one already decided is ErrConflict.
 func (f *Fleet) DecideSeen(ctx context.Context, id int64, who Decider, in fleetapi.ApprovalDecide, now time.Time) (ledger.Approval, error) {
+	if in.CodeOnly {
+		return ledger.Approval{}, fmt.Errorf("%w: code_only decides nothing", ErrBadInput)
+	}
 	if in.Approve == nil {
 		return ledger.Approval{}, fmt.Errorf("%w: say approve: true or false", ErrBadInput)
 	}
@@ -247,6 +259,9 @@ func (f *Fleet) DecideSeen(ctx context.Context, id int64, who Decider, in fleeta
 		return ledger.Approval{}, fmt.Errorf("%w: a decision needs seen, the version it was made on", ErrBadInput)
 	case !*in.Approve && reason == "":
 		return ledger.Approval{}, fmt.Errorf("%w: a no needs a reason: the agent is told it", ErrBadInput)
+	}
+	if ledger.OfAssistant(id) {
+		return f.decideAssistant(ctx, id, f.decides(who), in)
 	}
 	f.expire(now)
 	a, err := f.approval(id)

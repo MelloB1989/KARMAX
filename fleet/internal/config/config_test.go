@@ -641,6 +641,20 @@ func TestASandboxDefaultsToOneSlotAndASmallContainer(t *testing.T) {
 	}
 }
 
+func TestTheAssistantsApprovalsAreOffUntilSet(t *testing.T) {
+	c, err := Parse([]byte(example))
+	if err != nil || c.Karmax.Approvals != nil {
+		t.Fatalf("default = %+v, %v", c.Karmax.Approvals, err)
+	}
+	c, err = Parse([]byte(example + "karmax: {api_url: \"http://192.0.2.7:9091\", approvals: {}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := c.Karmax.Approvals; a == nil || a.URL != "http://192.0.2.7:9091" || a.TokenEnv != "KARMAX_FLEET_APPROVALS_TOKEN" {
+		t.Fatalf("approvals = %+v", a)
+	}
+}
+
 func TestKarmaxAsksAreOffUntilSetAndDefaultToTheAPI(t *testing.T) {
 	c, err := Parse([]byte(example))
 	if err != nil || c.Karmax.Asks != nil || c.Merge.PushRemote != nil {
