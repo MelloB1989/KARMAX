@@ -505,7 +505,9 @@ func (f *Fleet) projectDecided(a ledger.Approval, closeAsk bool, now time.Time) 
 		}
 		cancel()
 	}
-	f.approvalGate(a, now) // merges.go
+	f.noteDecision(a, now)  // projectnotes.go
+	f.memoryDecided(a, now) // projectnotes.go
+	f.approvalGate(a, now)  // merges.go
 }
 
 // ApprovalCallback takes KARMAX's answer to an approval's ask. The bearer must be the approval's own token; only a

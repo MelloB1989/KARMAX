@@ -175,7 +175,9 @@ func (f *Fleet) RequestMerge(ctx context.Context, r fleetapi.MergeRequest, now t
 	case m == nil:
 		return nil, fmt.Errorf("%w: %s is not in the merge queue: fleetctl merge %s --queue", ErrConflict, r.Task, r.Task)
 	default:
-		err = f.runMerge(ctx, p, m, now)
+		if err = f.runMerge(ctx, p, m, now); err == nil {
+			f.noteLearned(m, r.From, r.Learned, now) // projectnotes.go
+		}
 	}
 	if m != nil {
 		if cur, gerr := f.db.GetMerge(m.ID); gerr == nil {
@@ -980,7 +982,7 @@ func (f *Fleet) settleMerge(ctx context.Context, p *ledger.Project, id int64, no
 		}
 	}
 	if state == ledger.MergeReady {
-		f.tellLeadOnce(ctx, *p, fmt.Sprintf("merge:%d:ready:%s", m.ID, m.Head), fmt.Sprintf("merge %d (%s, branch %s) is ready: every gate is green. Merge it with fleetctl merge %s --project %s.",
+		f.tellLeadOnce(ctx, *p, fmt.Sprintf("merge:%d:ready:%s", m.ID, m.Head), fmt.Sprintf("merge %d (%s, branch %s) is ready: every gate is green. Merge it with fleetctl merge %s --project %s --learned \"<a fact worth keeping, or none>\".",
 			m.ID, firstNonEmpty(m.Item, m.Task), m.Branch, firstNonEmpty(m.Item, m.Task), p.ID), now)
 		return
 	}
@@ -1356,6 +1358,7 @@ func (f *Fleet) merged(ctx context.Context, p *ledger.Project, m *ledger.Merge, 
 		}
 		f.milestoneDone(p.ID, m.Item, now)
 	}
+	f.noteMerged(p, m, now) // projectnotes.go
 	f.tellLead(ctx, *p, fmt.Sprintf("merge %d (%s, branch %s) merged into %s at %s%s.", m.ID, firstNonEmpty(m.Item, m.Task), m.Branch, m.Base, shortSHA(m.MergeCommit), released), now)
 }
 

@@ -54,7 +54,15 @@ func (f *Fleet) Followup(ctx context.Context, task, from, text string, now time.
 		return nil
 	}
 	f.modelWhenIdle(ctx, t.Agent)
-	return f.send(ctx, from, t.Agent, own(fmt.Sprintf("Task %s follow-up from %s. ", task, from))+text, task, now)
+	q, qerr := f.OpenQuestion(task) // read before this answers it
+	if qerr != nil {
+		f.Log("ledger: the question on %s: %v", task, qerr)
+	}
+	err = f.send(ctx, from, t.Agent, own(fmt.Sprintf("Task %s follow-up from %s. ", task, from))+text, task, now)
+	if held := (*Held)(nil); err == nil || errors.As(err, &held) {
+		f.noteAnswer(q, from, text, now) // projectnotes.go
+	}
+	return err
 }
 
 // Cancel stops an agent's work on a task: it presses Escape in the agent's

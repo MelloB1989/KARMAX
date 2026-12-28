@@ -1663,6 +1663,9 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		f.Log("ledger: relay to %s: %v", to, berr)
 	} else {
 		msg = f.threadStarted(id, r, peer) // threads.go
+		if peer {
+			f.notePeerAnswer(id, r, now) // projectnotes.go
+		}
 	}
 	var err error
 	if hold && berr == nil {

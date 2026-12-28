@@ -68,6 +68,13 @@ func gatewayRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
+		if memoryTool(in.Tool) { // the operator's own, as fleetctl memory recall
+			if t, err := watchedTask(r, ops); err != nil {
+				return nil, err
+			} else if t != nil {
+				return nil, forbidden{fmt.Errorf("%w: fleetctl memory recall has what is for it", errWatched)}
+			}
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 13*time.Minute)
 		defer cancel()
 		return ops.KarmaxCall(ctx, who, in.Tool, in.Args, in.Reason, timeout, time.Now())

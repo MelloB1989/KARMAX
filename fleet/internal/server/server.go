@@ -1248,24 +1248,43 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		return wo.ReleaseWorktrees(r.Context(), in.Target, in.Drop, time.Now())
 	}), fullOnly...)
 	route("GET /v1/memory/recall", func(w http.ResponseWriter, r *http.Request) (any, error) {
-		shared, err := sharedFor(r, ops)
-		if err != nil {
-			return nil, err
-		}
+		shared, none := sharedFor(r, ops)
 		q := r.URL.Query().Get("q")
+		limit, err := intParam(r, "limit")
+		var own []memory.Memory
+		if err == nil {
+			var ok bool
+			if own, ok, err = agentNotes(r, ops, q, int(limit)); err != nil { // leadmemory.go
+				return nil, err
+			}
+			if none != nil && ok && strings.TrimSpace(q) != "" { // its project's notes, and nothing else
+				return &memory.Result{Query: q, Namespace: memory.AskedProject, Asked: memory.AskedProject, Memories: append([]memory.Memory{}, own...)}, nil
+			}
+		}
+		if none != nil {
+			return nil, none
+		}
 		if strings.TrimSpace(q) == "" {
 			return nil, badRequest{fmt.Errorf("recall needs q, what to search for")}
 		}
-		limit, err := intParam(r, "limit")
 		if err != nil {
 			return nil, err
 		}
+		var res *memory.Result
 		if shared != nil {
-			return peopleMemoryOf(ops).recall(r.Context(), *shared, q, int(limit))
+			res, err = peopleMemoryOf(ops).recall(r.Context(), *shared, q, int(limit))
+		} else {
+			ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+			defer cancel()
+			res, err = ops.Recall(ctx, q, int(limit))
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
-		defer cancel()
-		return ops.Recall(ctx, q, int(limit))
+		if err != nil && len(own) > 0 {
+			return &memory.Result{Query: q, Namespace: memory.AskedProject, Asked: memory.AskedProject, Memories: own}, nil
+		}
+		if err == nil && res != nil {
+			res.Memories = append(own, res.Memories...)
+		}
+		return res, err
 	}, full, relay)
 	route("POST /v1/memory/suggest", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		shared, err := sharedFor(r, ops)

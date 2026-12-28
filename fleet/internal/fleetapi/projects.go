@@ -311,6 +311,8 @@ type MergeRequest struct {
 	Task    string `json:"task"` // a fleet task or plan task id
 	From    string `json:"from,omitempty"`
 	Queue   bool   `json:"queue,omitempty"` // only queue it: run the gates, merge on the lead's next ask
+	// Learned is what the lead says is worth keeping of the step it merges, or none; a lead's merge needs it.
+	Learned []string `json:"learned,omitempty"`
 }
 
 // Merge is one branch in a project's merge queue.

@@ -116,6 +116,8 @@ func printRecall(w io.Writer, res *memory.Result) {
 	of := "memory"
 	if res.Asked == memory.AskedShared {
 		of = "the shared memory"
+	} else if res.Asked == memory.AskedProject {
+		of = "the project's notes"
 	}
 	if len(res.Memories) == 0 {
 		fmt.Fprintf(w, "nothing in %s for %q\n", of, res.Query)
