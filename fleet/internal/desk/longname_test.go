@@ -1,6 +1,7 @@
 package desk
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
@@ -30,12 +32,31 @@ func TestTheLongestNameInTmux(t *testing.T) {
 		}
 	}
 	for _, n := range []string{a, b} { // -C: a client that needs no terminal
-		c := exec.Command("tmux", "-L", d.Socket, "-C", "attach-session", "-t", "="+n)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		c := exec.CommandContext(ctx, "tmux", "-L", d.Socket, "-C", "attach-session", "-t", "="+n)
 		c.Env = append(os.Environ(), "TMUX_TMPDIR="+d.tmp)
-		c.Stdin = strings.NewReader("display-message -p 'on #{client_session}'\n")
-		// tmux says itself where the client went; #{client_session} may still be empty when the command is read.
-		if out, err := c.CombinedOutput(); err != nil || !strings.Contains(string(out), " "+n+"\n") {
-			t.Errorf("attached to %q: %v\n%s", n, err, out)
+		in, err := c.StdinPipe() // held open: tmux drops a client whose input has ended, at times before it says where it is
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		var said []string
+		on := false
+		for sc := bufio.NewScanner(out); !on && sc.Scan(); {
+			said = append(said, sc.Text())
+			on = strings.HasPrefix(sc.Text(), "%session-changed ") && strings.HasSuffix(sc.Text(), " "+n)
+		}
+		_ = in.Close()
+		cancel()
+		_ = c.Wait()
+		if !on {
+			t.Errorf("attached to %q: tmux said\n%s", n, strings.Join(said, "\n"))
 		}
 	}
 	d.tmux("rename-session", "-t", "="+b, long+"c")
