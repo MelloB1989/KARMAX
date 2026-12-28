@@ -140,11 +140,15 @@ type TaskLink struct {
 }
 
 // PutProject adds a project or changes its repo, plan path, base, lead and state.
-func (db *DB) PutProject(p Project) error {
+func (db *DB) PutProject(p Project) error { return putProject(db.sql, p) }
+
+func putProject(on interface {
+	Exec(string, ...any) (sql.Result, error)
+}, p Project) error {
 	if p.State == "" {
 		p.State = ProjectActive
 	}
-	_, err := db.sql.Exec(`INSERT INTO projects(id, repo, plan_path, base, lead, state, plan_commit, settings, created, updated)
+	_, err := on.Exec(`INSERT INTO projects(id, repo, plan_path, base, lead, state, plan_commit, settings, created, updated)
 		VALUES(?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET repo=excluded.repo, plan_path=excluded.plan_path, base=excluded.base,
 		lead=excluded.lead, state=excluded.state, plan_commit=COALESCE(excluded.plan_commit, projects.plan_commit),

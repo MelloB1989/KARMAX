@@ -542,6 +542,8 @@ var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1/devices":                     {no, noTasks, no}, // one's own alone: notifications_test.go
 	"GET /v1/notifications":               {no, noTasks, no},
 	"GET /v1/notifications/settings":      {no, noTasks, no},
+	"GET /v1/requests":                    {noTasks, noTasks, no}, // requests_test.go: a lead its project's, a person their own
+	"GET /v1/requests/{id}":               {noTasks, noTasks, no},
 	"GET /v1/secrets":                     {no, no, no},
 	"GET /v1/secrets/audit":               {no, no, no},
 	"GET /v1/access":                      {no, no, no},
@@ -1010,6 +1012,11 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/notifications/read":                        {no, itself, no, ""},
 	"PUT /v1/notifications/settings":                     {no, itself, no, ""},
 	"POST /v1/approvals/{id}/callback":                   {no, no, no, ""},
+	"POST /v1/requests":                                  {itself, no, no, ""}, // requests_test.go: for its own project alone
+	"POST /v1/requests/{id}/answer":                      {no, itself, no, ""},
+	"POST /v1/requests/{id}/withdraw":                    {itself, no, no, ""},
+	"POST /v1/requests/{id}/chat":                        {no, no, no, ""},
+	"PUT /v1/projects/{id}/contacts":                     {no, no, no, "project"},
 	"POST /v1/access":                                    {no, no, no, ""},
 	"POST /v1/access/check":                              {no, no, no, ""},
 	"POST /v1/up":                                        {no, no, no, ""},
@@ -1103,7 +1110,7 @@ func TestEveryWriteIsDecidedForALeadAGuestAndAnAgent(t *testing.T) {
 			switch c.rule {
 			case no:
 				for _, a := range append(c.far, c.mine) {
-					if rec, calls := ask(a); rec.Code != 403 && rt.Route != "POST /v1/approvals/{id}/callback" || rec.Code == 200 || len(calls) > 0 { // the callback is a 404 off its listener
+					if rec, calls := ask(a); rec.Code != 403 && rt.Route != "POST /v1/approvals/{id}/callback" && rt.Route != "POST /v1/requests/{id}/chat" || rec.Code == 200 || len(calls) > 0 { // the callbacks are a 404 off their listener
 						t.Errorf("%s as the %s: %d, did %q, want 403", rt.Route, c.who, rec.Code, calls)
 					}
 				}

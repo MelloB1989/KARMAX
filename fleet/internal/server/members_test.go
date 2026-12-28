@@ -275,6 +275,10 @@ GET /v1/approvals
 POST /v1/approvals/{id}/approve
 POST /v1/approvals/{id}/deny
 POST /v1/approvals/{id}/callback
+POST /v1/requests
+POST /v1/requests/{id}/withdraw
+POST /v1/requests/{id}/chat
+PUT /v1/projects/{id}/contacts
 GET /v1/watch
 GET /v1/access
 POST /v1/access

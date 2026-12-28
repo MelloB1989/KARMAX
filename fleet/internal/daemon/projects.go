@@ -104,6 +104,7 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 				f.importFailed(ctx, p, err, now)
 			}
 		}
+		f.tellContacts(ctx, p)
 		f.advanceWith(ctx, p.ID, now, &room)
 		f.watchLead(ctx, p.ID, now)
 		f.closeCheck(ctx, p.ID, now)
@@ -166,6 +167,14 @@ func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time
 	if err := f.checkBase(ctx, f.cfg.Code+"/"+in.Repo, base); err != nil {
 		return nil, err
 	}
+	contacts, err := f.contacts(in.Contacts)
+	if err != nil {
+		return nil, err
+	}
+	brief := strings.TrimSpace(in.Brief)
+	if len(brief) > maxLeadBrief {
+		return nil, fmt.Errorf("%w: a brief of %d bytes: at most %d", ErrBadInput, len(brief), maxLeadBrief)
+	}
 	if _, err := f.db.Project(in.ID); err == nil {
 		return nil, fmt.Errorf("%w: project %s exists", ErrConflict, in.ID)
 	}
@@ -174,7 +183,7 @@ func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time
 	}
 	p := ledger.Project{ID: in.ID, Repo: in.Repo, PlanPath: planPath, Base: base,
 		State: ledger.ProjectActive, Created: now, Updated: now}
-	note, err := f.addWithLead(ctx, &p)
+	note, err := f.addWithLead(ctx, &p, contacts, brief)
 	if err != nil {
 		return nil, err
 	}
@@ -192,11 +201,11 @@ func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time
 
 // addWithLead records a new project and starts its lead under the project's lock, so that a plans pass meanwhile does
 // not take the lead for a missing one.
-func (f *Fleet) addWithLead(ctx context.Context, p *ledger.Project) (note []string, _ error) {
+func (f *Fleet) addWithLead(ctx context.Context, p *ledger.Project, contacts []ledger.Contact, brief string) (note []string, _ error) {
 	mu := f.projLock(p.ID)
 	mu.Lock()
 	defer mu.Unlock()
-	if err := f.db.PutProject(*p); err != nil {
+	if err := f.db.AddProject(*p, contacts, brief); err != nil {
 		return nil, err
 	}
 	f.event("", "fleet.project_add", "", map[string]string{"project": p.ID, "repo": p.Repo})
@@ -1291,7 +1300,11 @@ func (f *Fleet) projectDetail(ctx context.Context, id string) (*fleetapi.Project
 			s.LastLine = a.LastLine
 		}
 	}
-	d := &fleetapi.ProjectDetail{Milestones: []fleetapi.Milestone{}, Tasks: []fleetapi.PlanTask{}, Links: []fleetapi.TaskLink{}, Merges: []fleetapi.Merge{}}
+	people, err := f.db.ProjectPeople(id)
+	if err != nil {
+		return nil, err
+	}
+	d := &fleetapi.ProjectDetail{Contacts: shownContacts(people.Contacts), Milestones: []fleetapi.Milestone{}, Tasks: []fleetapi.PlanTask{}, Links: []fleetapi.TaskLink{}, Merges: []fleetapi.Merge{}}
 	mi := map[string]int{}
 	for _, m := range ms {
 		mi[m.ID] = len(s.Milestones)

@@ -15,7 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
-const projectUsage = `project add <id> --repo R [--plan P] [--base B] | project ls [--all] | project show <id> | project import <id> | project dispatch <id> <plan-task> | project close <id> [--now] [--outcome shipped|dropped [--merged a,b] [--reason R]] | project reopen <id> | project lead <id> --restart`
+const projectUsage = `project add <id> --repo R [--plan P] [--base B] [--contacts FILE] [--brief FILE] | project contacts <id> <file.json> | project ls [--all] | project show <id> | project import <id> | project dispatch <id> <plan-task> | project close <id> [--now] [--outcome shipped|dropped [--merged a,b] [--reason R]] | project reopen <id> | project lead <id> --restart`
 
 // projectCmd is project, threads, block and park: big projects, their links and their agents' threads.
 func projectCmd(cmd string, args []string) error {
@@ -34,18 +34,33 @@ func projectCmd(cmd string, args []string) error {
 	switch sub {
 	case "add":
 		var in fleetapi.ProjectAdd
+		var contacts, brief string
 		_, pos, err := flags("project add", args, func(fs *flag.FlagSet) {
 			fs.StringVar(&in.Repo, "repo", "", "")
 			fs.StringVar(&in.Plan, "plan", "", "")
 			fs.StringVar(&in.Base, "base", "", "")
+			fs.StringVar(&contacts, "contacts", "", "")
+			fs.StringVar(&brief, "brief", "", "")
 		})
 		if err != nil {
 			return err
 		}
 		if len(pos) < 1 || in.Repo == "" {
-			return errors.New("usage: fleetctl project add <id> --repo R [--plan P] [--base B]")
+			return errors.New("usage: fleetctl project add <id> --repo R [--plan P] [--base B] [--contacts FILE] [--brief FILE]")
 		}
 		in.ID = pos[0]
+		if contacts != "" {
+			if in.Contacts, err = contactsFile(contacts); err != nil {
+				return err
+			}
+		}
+		if brief != "" {
+			b, err := os.ReadFile(brief)
+			if err != nil {
+				return err
+			}
+			in.Brief = string(b)
+		}
 		c, err := newClient()
 		if err != nil {
 			return err
@@ -58,6 +73,23 @@ func projectCmd(cmd string, args []string) error {
 		if s.Note != "" {
 			fmt.Println("note: " + s.Note)
 		}
+		return nil
+	case "contacts":
+		if len(args) != 2 {
+			return errors.New("usage: fleetctl project contacts <id> <file.json>")
+		}
+		l, err := contactsFile(args[1])
+		if err != nil {
+			return err
+		}
+		c, err := newClient()
+		if err != nil {
+			return err
+		}
+		if err := c.do("PUT", fleetapi.PathProject+url.PathEscape(args[0])+"/contacts", l, &l); err != nil {
+			return err
+		}
+		fmt.Printf("%s has %d contacts\n", args[0], len(l))
 		return nil
 	case "ls":
 		var all, asJSON bool
@@ -246,6 +278,13 @@ func printProject(out io.Writer, d fleetapi.ProjectDetail) error {
 	fmt.Fprintf(out, "%s  %s  repo %s  base %s  plan %s  lead %s\n", s.ID, stateLine(s), s.Repo, s.Base, dash(shortSHA(s.PlanCommit)), leadLine(s))
 	fmt.Fprintf(out, "%d/%d merged, %d blocked, %d parked, %d in the merge queue, %d approvals, %d jobs running, %d queued\n",
 		s.Counts["merged"], total(s.Counts), s.Blocked, s.Parked, s.Queue, s.Approvals, s.Jobs, s.JobsQueued)
+	for _, c := range d.Contacts {
+		fmt.Fprintf(out, "%s: %s", c.Role, firstOf(c.Name, c.Login, c.Email))
+		if len(c.AskAbout) > 0 {
+			fmt.Fprintf(out, " (ask about %s)", strings.Join(c.AskAbout, ", "))
+		}
+		fmt.Fprintln(out)
+	}
 	for _, m := range s.Milestones {
 		fmt.Fprintf(out, "\n%s  %s  %s  %d/%d merged\n", m.ID, m.Title, m.State, m.Done, m.Total)
 		w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)

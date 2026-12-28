@@ -493,3 +493,33 @@ func TestEndingAnUnkeptLeadByHandFinishesTheClose(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 }
+
+// A lead started anew gets the project's own brief and contacts from the ledger, as the first one did.
+func TestALeadStartedAnewGetsTheStoredBrief(t *testing.T) {
+	t.Parallel()
+	f, _, fd, _ := projectFleet(t, shopPlan)
+	withSkills(t, f)
+	d := &closeDesk{fakeDesk: fd, f: f, session: sid}
+	f.SetLeadDesk(d)
+	if _, err := f.AddProject(context.Background(), fleetapi.ProjectAdd{ID: "shop", Repo: "shop", Brief: "Sell three kinds of tea."}, t0); err != nil {
+		t.Fatal(err)
+	}
+	f.Settle()
+	d.lose()
+	s, err := f.RestartLead(context.Background(), "shop", t1)
+	f.Settle()
+	if err != nil || !strings.HasPrefix(s.Note, "fresh lead") {
+		t.Fatalf("%+v %v", s, err)
+	}
+	fd.mu.Lock()
+	defer fd.mu.Unlock()
+	n := 0
+	for _, m := range fd.told {
+		if strings.HasPrefix(m, "lead-shop: You are lead-shop") && strings.Contains(m, "Sell three kinds of tea.") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("the brief was sent %d times: %q", n, fd.told)
+	}
+}

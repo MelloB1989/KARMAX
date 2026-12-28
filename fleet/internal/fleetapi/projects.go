@@ -89,6 +89,10 @@ type ProjectAdd struct {
 	Repo string `json:"repo"`           // under the code directory
 	Plan string `json:"plan,omitempty"` // the plan's path in the repo; default projects.plan_path
 	Base string `json:"base,omitempty"` // default projects.base
+	// Contacts are whom its lead may ask; projects.require_contacts wants an owner.
+	Contacts []Contact `json:"contacts,omitempty"`
+	// Brief is the lead's work in your words: its first message ends with it, and one started anew gets it again.
+	Brief string `json:"brief,omitempty"`
 }
 
 // ProjectDispatch runs a ready or parked plan task now (POST /v1/projects/{id}/dispatch), its tries started over.
@@ -108,6 +112,7 @@ type MilestoneSummary struct {
 // ProjectDetail is one project, whole.
 type ProjectDetail struct {
 	Summary    ProjectSummary `json:"summary"`
+	Contacts   []Contact      `json:"contacts,omitempty"`
 	Milestones []Milestone    `json:"milestones"`
 	Tasks      []PlanTask     `json:"tasks"`
 	Links      []TaskLink     `json:"links"`
