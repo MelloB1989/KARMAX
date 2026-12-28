@@ -804,6 +804,58 @@ func TestCommittedFilesHeldBackByNameAreNamedAndClean(t *testing.T) {
 	}
 }
 
+// What git status can be told to hide, clean still sees: it goes by the files shipped, not by what git says of them.
+func TestWhatGitStatusHidesIsNotClean(t *testing.T) {
+	t.Parallel()
+	const passes = "package cmd // passes\n"
+	for name, hide := range map[string]func(t *testing.T, f *shipFleet) (file string){
+		"skip-worktree": func(t *testing.T, f *shipFleet) string {
+			f.git(t, f.shop, "update-index", "--skip-worktree", "bad_test.go")
+			putFile(t, f.shop, "bad_test.go", passes)
+			return "bad_test.go"
+		},
+		"assume-unchanged": func(t *testing.T, f *shipFleet) string {
+			f.git(t, f.shop, "update-index", "--assume-unchanged", "bad_test.go")
+			putFile(t, f.shop, "bad_test.go", passes)
+			return "bad_test.go"
+		},
+		"showUntrackedFiles=no": func(t *testing.T, f *shipFleet) string {
+			f.git(t, f.shop, "config", "status.showUntrackedFiles", "no")
+			putFile(t, f.shop, "extra_test.go", passes)
+			return "extra_test.go"
+		},
+		"skip-worktree, and the file taken away": func(t *testing.T, f *shipFleet) string {
+			f.git(t, f.shop, "update-index", "--skip-worktree", "bad_test.go")
+			if err := os.Remove(filepath.Join(f.shop, "bad_test.go")); err != nil {
+				t.Fatal(err)
+			}
+			return ""
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newShipFleet(t)
+			addSpot(t, f.Fleet, "spot-1", private, t0.Add(8*time.Hour), t0)
+			file := hide(t, f)
+			if out, err := exec.Command("git", "-C", f.shop, "status", "--porcelain").Output(); err != nil || len(out) != 0 {
+				t.Fatalf("git status sees it, so this proves nothing: %q, %v", out, err)
+			}
+			sh, src, err := f.ship(t, "j-1", f.shop)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if file != "" {
+				if b, err := os.ReadFile(filepath.Join(src, file)); err != nil || string(b) != passes {
+					t.Fatalf("on the host: %q, %v", b, err)
+				}
+			}
+			if sh.From.Commit != f.head || sh.From.Clean == nil || *sh.From.Clean {
+				t.Errorf("shipped %+v", sh.From)
+			}
+		})
+	}
+}
+
 // saysHeld is a host whose Ship kept back files of the commit.
 type saysHeld struct {
 	*comeAndGo
