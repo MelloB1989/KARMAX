@@ -395,21 +395,22 @@ func (f *Fleet) closeReported(name string, s *standing, now time.Time) bool {
 
 // remind tells whoever gave a task, once, that its agent waits for an answer,
 // and, as long again without one, the orchestrator, once. A guest's question
-// is theirs alone; one escalate took up already is not told again.
+// is theirs alone. What escalate tells of a question (ask.go) is not told again.
 func (f *Fleet) remind(ctx context.Context, name string, s *standing, asked time.Time, after time.Duration, now time.Time) {
 	t, q, orch := s.task, s.Last, f.cfg.Orchestrator.Name
 	up := !s.Reminded.IsZero()
-	to, skip := t.Assigner, f.guest(t.Assigner) && !s.Escalated.IsZero()
+	question := q.Kind == ledger.KindQuestion
+	to, skip := t.Assigner, question && f.guest(t.Assigner)
 	if up {
 		to, asked = orch, s.Reminded
-		skip = orch == "" || orch == t.Assigner || f.guest(t.Assigner) || !s.Escalated.IsZero()
+		skip = orch == "" || orch == t.Assigner || f.guest(t.Assigner) || question && f.escalates(t.Assigner)
 	}
 	if !s.RemindedUp.IsZero() || now.Before(asked.Add(after)) {
 		return
 	}
 	if !skip {
 		how := fmt.Sprintf("fleetctl followup %s \"<text>\"", t.ID)
-		if q.Kind == ledger.KindQuestion {
+		if question {
 			how = fmt.Sprintf("fleetctl answer %s \"<text>\"", t.ID)
 			ctx = aboutQuestion(ctx, q.ID)
 		}

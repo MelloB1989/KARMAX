@@ -630,3 +630,31 @@ func TestAFollowupOnAnotherSlotKeepsTheReports(t *testing.T) {
 		t.Fatalf("reports = %+v, %v", rs, err)
 	}
 }
+
+func TestALateEscalationIsTheOrchestratorsOnlyWord(t *testing.T) {
+	t.Parallel()
+	f, boxes := given(t, "review-1")
+	f.cfg.Thresholds.QuestionEscalate = 5 * time.Hour
+	says(t, f, "review-1", "a or b?", ledger.KindQuestion, t0.Add(time.Minute))
+	about := func() (n int) {
+		for _, c := range boxes["karmax"].snapshotCalls() {
+			if strings.Contains(c, "a or b?") {
+				n++
+			}
+		}
+		return n
+	}
+	for m := time.Duration(61); m < 290; m += 30 {
+		tick(f, m*time.Minute)
+	}
+	if about() != 0 {
+		t.Fatalf("told %d times before the escalation", about())
+	}
+	tick(f, 302*time.Minute)
+	if tick(f, 500*time.Minute); about() != 1 {
+		t.Fatalf("told %d times", about())
+	}
+	if in, _ := f.InboxOf("review-1", 0); len(in) != 2 {
+		t.Fatalf("inbox = %+v", in)
+	}
+}

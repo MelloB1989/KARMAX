@@ -12,9 +12,8 @@ type Standing struct {
 	// Last is the agent's last word under the task, nil for none.
 	Last *Relay
 	// Reminded and RemindedUp are when whoever gave the task, and then the
-	// orchestrator, were reminded of Last; Escalated is when a question went to
-	// the orchestrator, or again to a guest (escalate). Zero before.
-	Reminded, RemindedUp, Escalated time.Time
+	// orchestrator, were reminded of Last. Zero before.
+	Reminded, RemindedUp time.Time
 	// After is what was sent to the agent after Last, under any task or none,
 	// oldest first; with no Last, what was sent to it under the task. A peer's
 	// question it has replied to is left out.
@@ -34,17 +33,17 @@ func (db *DB) Standing(task, agent string) (Standing, error) {
 	}
 	var l Relay
 	var at int64
-	var delivered, reminded, up, escalated sql.NullInt64
+	var delivered, reminded, up sql.NullInt64
 	err = db.sql.QueryRow(`SELECT id, COALESCE(recipient,''), at, COALESCE(text,''), COALESCE(delivered,0), COALESCE(kind,'report'),
-		delivered_at, reminded, reminded_up, escalated FROM relays WHERE task=? AND sender=? ORDER BY id DESC LIMIT 1`, task, agent).
-		Scan(&l.ID, &l.To, &at, &l.Text, &l.Delivered, &l.Kind, &delivered, &reminded, &up, &escalated)
+		delivered_at, reminded, reminded_up FROM relays WHERE task=? AND sender=? ORDER BY id DESC LIMIT 1`, task, agent).
+		Scan(&l.ID, &l.To, &at, &l.Text, &l.Delivered, &l.Kind, &delivered, &reminded, &up)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return s, err
 	default:
 		l.From, l.Task, l.At, l.DeliveredAt = agent, task, time.Unix(at, 0), fromUnix(delivered)
-		s.Last, s.Reminded, s.RemindedUp, s.Escalated = &l, fromUnix(reminded), fromUnix(up), fromUnix(escalated)
+		s.Last, s.Reminded, s.RemindedUp = &l, fromUnix(reminded), fromUnix(up)
 	}
 	rows, err := db.sql.Query(`SELECT r.id, COALESCE(r.sender,''), r.at, COALESCE(r.delivered,0), COALESCE(r.kind,'report'), COALESCE(r.task,''), r.delivered_at
 		FROM relays r WHERE r.recipient=? AND r.id>? AND (r.task=? OR ?>0)
