@@ -466,6 +466,43 @@ what one may read no more is gone from both.
 | `answer` | whose chat or session has answered, when they have not looked at it for 30 seconds |
 | `change` | whom an extension names ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md)); who wrote a message that waited for a session and did not go in |
 
+<a id="requests"></a>
+**Requests** are items of the same inbox that ask for an answer, or tell something of a project. A project's lead (for its own project), the
+full token, an admin and an extension make them; only a person who was asked, or an admin, answers, and never with a lead's, an agent's or
+the full token. The first valid answer is everybody's: the others see who gave it and where. The kinds are `question`, `approval`, `uat`,
+`review` and `blocked`, which wait, and `update`, `deploy` and `live`, which only tell.
+
+| Route | |
+|---|---|
+| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent}`. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for all admins. The same `key` of the same asker is one request |
+| `GET /v1/requests` | `state=open`, `project`; the 200 newest. A person sees those they were asked, a lead its project's |
+| `POST /v1/requests/{id}/answer` | `{choice, text, surface}`; 409 with who and where when it is done. What has the `authority` `github` or `karmax` is decided there and takes no answer here |
+| `POST /v1/requests/{id}/withdraw` | nobody has to answer any more: whoever may ask |
+| `POST /v1/requests/{id}/chat` | KARMAX's, on `karmax.asks.callback_listen`: an answer from one person's own chat, with the token of that message |
+| `PUT /v1/projects/{id}/contacts` | `[{role, name, login, github, email, ask_about, order}]`, all of them anew: the full token and admins |
+
+In the inbox such an item has the request's `kind`, and `request`, `choices`, `about`, `authority`, `state`, `answer` and `next` (who is
+asked too, and when). People switch them off by the kinds below: an `approval` as approval, what waits as `question`, the rest as `change`.
+Who is no contact any more reads and answers nothing of the project's.
+
+fleetd asks the first contact of the role; after `next_after` the next one: of the same role, its `_backup`, then whoever is asked about the
+topic or the kind; after `operators_after` every admin. At night the clock stands still, and nothing goes to a chat, but for `urgent` ones.
+Updates are in the inbox at once, and go to phones and chats once a day, all in one.
+
+```yaml
+requests:                   # all optional
+  next_after: 1h
+  operators_after: 4h
+  quiet_from: "21:00"
+  quiet_to: "08:00"
+  zone: Asia/Kolkata        # fleetd's own unless set
+  digest_at: "09:00"
+  expire: 336h              # of a request that names no deadline; at most 696h
+  chat: true                # to people's own chats too, through KARMAX (needs karmax.asks); off unless set
+projects:
+  require_contacts: true    # no project without a contact with the role owner; off unless set
+```
+
 Phones are reached only when `fleet.yaml` says so:
 
 ```yaml

@@ -260,6 +260,12 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/notifications/read` | full, guest, group | your own client | mark `ids`, or all up to `upto`, as read |
 | `GET /v1/notifications/settings` | full, guest, group | your own client | the kinds the caller switched off, and their quiet hours |
 | `PUT /v1/notifications/settings` | full, guest, group | your own client | set them |
+| `GET /v1/requests` | full, console, guest, group | `fleetctl request ls` | what people are asked ([FLEET-ACCESS.md](FLEET-ACCESS.md#requests)): all of it for the operator's side, else the caller's own |
+| `POST /v1/requests` | full | `fleetctl request` | ask a contact of a project, or a person; a lead for its own project |
+| `POST /v1/requests/{id}/answer` | full, guest, group | `fleetctl request answer`, your own client | answer one: only who was asked, or an admin |
+| `POST /v1/requests/{id}/withdraw` | full | `fleetctl request withdraw` | nobody has to answer it any more |
+| `POST /v1/requests/{id}/chat` | callback | KARMAX | an answer from a person's own chat |
+| `PUT /v1/projects/{id}/contacts` | full | `fleetctl project contacts` | who is asked about a project |
 | `POST /v1/notifications/send` | full, group | `app.notify` of KARMAX | send a message to a person (`to`: login, email or name) or a `group`; says for each whether it went to devices or is in the inbox alone, and sends nothing when nobody or several people fit |
 | `POST /v1/approvals/{id}/callback` | callback | KARMAX | KARMAX's answer to an approval's ask, with no fleet token: the approval's own callback token (401 with none, 403 when wrong or the approval is not there). Only on the listener `karmax.asks.callback_listen` names (default `api`), 10 a minute per address |
 | `POST /v1/secrets` | full | `fleetctl secret put` | store a secret (`name`, base64 `value`), sealed with fleetd's key; replaces one of that name |
@@ -331,7 +337,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/repos/config` | full | `fleetctl repo trust` | every key (`?repo=`) of a repo's git config as the trust prompt shows it, url and credential values hashed, and the `digest` of those lines and the files' bytes; (400) when the config has a key trust never covers |
 | `POST /v1/repos/trust` | full | `fleetctl repo trust` | the operator trusts a repo's git config as they were shown it (`repo`, `from`, `digest`); refused (403) with an agent identity or a session other than the operator's, and (400) when the config changed since it was shown or has a key trust never covers |
 | `GET /v1/projects` | full, console, group | `fleetctl project ls`, `fleetctl tui` (project view) | the projects with milestone progress (`all=1`: archived too); 501 until projects land |
-| `POST /v1/projects` | full | `fleetctl project add` | register a project: fleetd starts its lead on the desk and reads its plan |
+| `POST /v1/projects` | full | `fleetctl project add` | register a project: fleetd starts its lead on the desk and reads its plan. `contacts` are the people its lead may ask, and `brief` ends the lead's first message, also of a lead started anew |
 | `GET /v1/projects/{id}` | full, console, group | `fleetctl project show` | one project: milestones, plan tasks, task links |
 | `POST /v1/projects/{id}/import` | full | `fleetctl project import` | read the plan file from the base branch now |
 | `GET /v1/diff` | full, console | `fleetctl diff`, `fleetctl tui` (task detail) | a task's diff (a project lead's: its project's tasks only), parsed: its branch against its base, a snapshot (`snapshot=N`) or a commit (`commit=H`: one on the branch past its base, or a snapshot's; any other is 404), `path=` and `stat=1`, with its commits and snapshots. A guest gets 403, even for its own task: a diff is the shared repo's code. Snapshots leave out `snapshots.deny` (secrets: `.env*`, keys, `.ssh/`, ...) and files over `max_file_bytes` |
