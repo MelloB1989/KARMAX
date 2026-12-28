@@ -133,8 +133,32 @@ func NewHeadless(dir string) *Session {
 	return s
 }
 
-// Endpoint is the DevTools base URL, or "" when nothing is listening.
+// statusWait is how long Endpoint, Running and Tabs wait for a browser whose
+// process lives but which does not answer. Much shorter than Start's wait: a
+// person may be looking at a status page meanwhile.
+const statusWait = 4 * time.Second
+
+// Endpoint is the DevTools base URL, or "" when nothing is listening. A
+// browser whose process lives gets statusWait to answer.
 func (s *Session) Endpoint(ctx context.Context) string {
+	port := s.knownPort()
+	if port == 0 {
+		return ""
+	}
+	if !s.processLives(port) {
+		return s.probe(ctx)
+	}
+	up, _ := waitAnswer(ctx, statusWait, port, func() bool {
+		return s.knownPort() == port && s.processLives(port)
+	})
+	if !up || s.knownPort() != port { // Stop may have been called meanwhile
+		return ""
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d", port)
+}
+
+// probe is Endpoint with a single short try.
+func (s *Session) probe(ctx context.Context) string {
 	port := s.knownPort()
 	if port == 0 || !alive(ctx, port) {
 		return ""
@@ -164,7 +188,7 @@ func (s *Session) Start(ctx context.Context) error {
 		return ctx.Err()
 	}
 
-	if s.Running(ctx) {
+	if s.probe(ctx) != "" {
 		// Already up — found again via the state file, most likely, after a
 		// daemon restart. startNetworkCapture is idempotent, so this is the
 		// only place that needs to cover both that case and a fresh launch.
@@ -173,7 +197,7 @@ func (s *Session) Start(ctx context.Context) error {
 	}
 
 	if port := s.knownPort(); port != 0 && s.processLives(port) {
-		up, err := waitAnswer(ctx, port, func() bool { return s.processLives(port) })
+		up, err := waitAnswer(ctx, startWait, port, func() bool { return s.processLives(port) })
 		if err != nil {
 			return err
 		}
@@ -237,7 +261,7 @@ func (s *Session) Start(ctx context.Context) error {
 	s.mu.Unlock()
 	s.saveState(state{Port: port, PID: cmd.Process.Pid})
 
-	up, err := waitAnswer(ctx, port, func() bool { return true })
+	up, err := waitAnswer(ctx, startWait, port, func() bool { return true })
 	if err != nil {
 		return err
 	}
@@ -249,11 +273,14 @@ func (s *Session) Start(ctx context.Context) error {
 	return nil
 }
 
-// waitAnswer waits up to 30 seconds for DevTools to answer on port, giving up
+// startWait is how long Start waits for a browser to answer.
+const startWait = 30 * time.Second
+
+// waitAnswer waits up to wait for DevTools to answer on port, giving up
 // early once lives reports false. A probe may take all the time that is left:
 // a starved browser can need longer than alive allows for every single answer.
-func waitAnswer(ctx context.Context, port int, lives func() bool) (bool, error) {
-	limit, cancel := context.WithTimeout(ctx, 30*time.Second)
+func waitAnswer(ctx context.Context, wait time.Duration, port int, lives func() bool) (bool, error) {
+	limit, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	for {
 		if answers(limit, port) {
@@ -314,6 +341,9 @@ type Tab struct {
 
 // Tabs lists the pages currently open.
 func (s *Session) Tabs(ctx context.Context) ([]Tab, error) {
+	// One limit for the probe and the listing together.
+	ctx, cancel := context.WithTimeout(ctx, statusWait)
+	defer cancel()
 	endpoint := s.Endpoint(ctx)
 	if endpoint == "" {
 		return nil, ErrNotRunning
@@ -452,7 +482,7 @@ func (s *Session) closeBlanks(ctx context.Context, endpoint, keep string) {
 // SECOND, and only then does the slow part — asking nicely, then SIGINT —
 // run against the values captured up front.
 func (s *Session) Stop(ctx context.Context) error {
-	endpoint := s.Endpoint(ctx)
+	endpoint := s.probe(ctx) // not Endpoint, whose wait would delay the above
 	s.mu.Lock()
 	cmd := s.cmd
 	s.cmd = nil

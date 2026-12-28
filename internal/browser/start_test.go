@@ -57,6 +57,9 @@ func lateDevTools(t *testing.T, delay time.Duration) int {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"Browser": "fake/1.0"})
 	})
+	mux.HandleFunc("/json/list", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]Tab{{ID: "one", Type: "page"}})
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv.Listener.Addr().(*net.TCPAddr).Port
@@ -184,4 +187,40 @@ func TestStartReplacesADeadBrowser(t *testing.T) {
 			<-exited
 		}
 	})
+}
+
+// A live browser that needs longer than one ordinary probe is running, and
+// its tabs can be listed.
+func TestRunningAndTabsWaitForALiveBrowserThatAnswersLate(t *testing.T) {
+	s := New(t.TempDir())
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.saveState(state{Port: lateDevTools(t, 2*time.Second), PID: sleeper(t).Process.Pid})
+	if !s.Running(context.Background()) {
+		t.Error("Running = false for a live browser that answers late")
+	}
+	if tabs, err := s.Tabs(context.Background()); err != nil || len(tabs) != 1 {
+		t.Errorf("Tabs = %v, %v, want one tab", tabs, err)
+	}
+}
+
+// A browser that lives but never answers must not hold up a caller that shows
+// its status, nor delay the moment Stop takes effect.
+func TestRunningGivesUpOnALiveBrowserThatNeverAnswers(t *testing.T) {
+	s := New(t.TempDir())
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.saveState(state{Port: lateDevTools(t, time.Minute), PID: sleeper(t).Process.Pid})
+	begun := time.Now()
+	if s.Running(context.Background()) {
+		t.Error("Running = true for a browser that never answered")
+	}
+	if _, err := s.Tabs(context.Background()); err != ErrNotRunning {
+		t.Errorf("Tabs error = %v, want ErrNotRunning", err)
+	}
+	if d := time.Since(begun); d > 20*time.Second {
+		t.Errorf("Running and Tabs took %v together", d)
+	}
 }

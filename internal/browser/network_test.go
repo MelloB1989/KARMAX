@@ -17,6 +17,51 @@ import (
 	"github.com/coder/websocket"
 )
 
+// browserTestDir is a folder for a real browser's profile, removed when the
+// test ends. Stop the browser in a Cleanup registered after this call, so that
+// it runs before the removal.
+func browserTestDir(t *testing.T) string {
+	t.Helper()
+	// Not t.TempDir: Chrome's helpers can still be writing the profile after Stop, which fails its strict cleanup.
+	dir, err := os.MkdirTemp("", "karmax-browser-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for i := 0; i < 50 && os.RemoveAll(dir) != nil; i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	return dir
+}
+
+// stopAndWait stops the browser s launched and waits for its process to end:
+// Stop returns before that, and Chrome writes its profile again on the way out.
+func stopAndWait(s *Session) {
+	s.mu.Lock()
+	exited := s.exited
+	s.mu.Unlock()
+	_ = s.Stop(context.Background())
+	if exited == nil {
+		return
+	}
+	select {
+	case <-exited:
+	case <-time.After(30 * time.Second):
+	}
+}
+
+// firstTab waits for the one about:blank tab a fresh launch starts with.
+func firstTab(t *testing.T, s *Session) Tab {
+	t.Helper()
+	var tabs []Tab
+	waitFor(t, 30*time.Second, func() bool {
+		tabs, _ = s.Tabs(context.Background())
+		return len(tabs) == 1
+	})
+	return tabs[0]
+}
+
 // testBrowser launches a headless Chromium for a network-capture test, or
 // skips when none is on the machine — hermetic and offline either way, but
 // this needs a real browser process, not the fake DevTools HTTP servers the
@@ -26,18 +71,8 @@ func testBrowser(t *testing.T) *Session {
 	if hostpaths.Browser() == "" {
 		t.Skip("no Chrome, Chromium or Edge on this machine")
 	}
-	// Not t.TempDir: Chrome's helpers can still be writing the profile after Stop, which fails its strict cleanup.
-	dir, err := os.MkdirTemp("", "karmax-browser-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := NewHeadless(dir)
-	t.Cleanup(func() {
-		_ = s.Stop(context.Background())
-		for i := 0; i < 50 && os.RemoveAll(dir) != nil; i++ {
-			time.Sleep(100 * time.Millisecond)
-		}
-	})
+	s := NewHeadless(browserTestDir(t))
+	t.Cleanup(func() { stopAndWait(s) })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := s.Start(ctx); err != nil {
@@ -99,11 +134,7 @@ func TestNetworkCaptureAndReplay(t *testing.T) {
 	srv := newCaptureTestServer(t)
 	ctx := context.Background()
 
-	tabs, err := s.Tabs(ctx)
-	if err != nil || len(tabs) != 1 {
-		t.Fatalf("Tabs: %v, %v (want the one about:blank tab a fresh launch starts with)", tabs, err)
-	}
-	tabID := tabs[0].ID
+	tabID := firstTab(t, s).ID
 
 	// Wait for capture to actually attach before navigating: this test's
 	// whole point is that requests fired after attach are captured, so
@@ -229,7 +260,7 @@ func TestNetworkCaptureAttachesToAlreadyRunningBrowser(t *testing.T) {
 	if hostpaths.Browser() == "" {
 		t.Skip("no Chrome, Chromium or Edge on this machine")
 	}
-	dir := t.TempDir()
+	dir := browserTestDir(t)
 	ctx := context.Background()
 
 	sessionA := NewHeadless(dir)
@@ -238,13 +269,10 @@ func TestNetworkCaptureAttachesToAlreadyRunningBrowser(t *testing.T) {
 	if err := sessionA.Start(startCtx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	t.Cleanup(func() { _ = sessionA.Stop(context.Background()) })
+	t.Cleanup(func() { stopAndWait(sessionA) })
 
-	tabs, err := sessionA.Tabs(ctx)
-	if err != nil || len(tabs) != 1 {
-		t.Fatalf("Tabs: %v, %v (want the one about:blank tab a fresh launch starts with)", tabs, err)
-	}
-	tabID, wsURL := tabs[0].ID, tabs[0].WebSocketDebuggerURL
+	tab := firstTab(t, sessionA)
+	tabID, wsURL := tab.ID, tab.WebSocketDebuggerURL
 
 	devtools, err := dialCDP(ctx, wsURL)
 	if err != nil {
