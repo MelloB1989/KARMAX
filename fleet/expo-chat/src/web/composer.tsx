@@ -54,7 +54,9 @@ export function Composer({ ref, composer, onSend, onStop, onDraft, onAttach, onP
   const [, again] = useState(0);
   useImperativeHandle(ref, () => ({
     focus: () => field.current?.focus(),
+    // What waited for its files does not go with other words: nobody pressed for that.
     set: (next) => {
+      setAsked(false);
       gone.current.clear();
       again((n) => n + 1);
       change(next);

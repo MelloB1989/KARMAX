@@ -69,7 +69,7 @@ tray.serve(session, await files.offer()); // '' for a chat that is not there yet
 tray.add(picked);                          // what a picker gave
 const sent = tray.take(id, text, ids);     // they leave the field, for `send(id, text, seen, sent)`
 tray.sent(id, 'arrived');                  // or 'back' to the field, or 'failed' and sent `again(id)`
-const { again, back } = await tray.settle(idsInTheChat); // once a chat is open: what was on its way when the app was ended
+for (const { id, text, files } of await tray.settle(idsInTheChat)) unsent(id, text, files); // `unsent` of useChat
 files.close();                             // somebody else is there now: their own `whose`, another FleetFiles
 files.clear();                             // signed out
 ```
@@ -80,10 +80,14 @@ files.clear();                             // signed out
   as action cameras write one, and other kinds of files go as they are. No file is ever in memory as a whole.
 - The bytes go to the store with the signed address the fleet gives. A lost network, a store that is away and a link
   that ended are tried again by themselves, then the file says what is wrong. Nothing is uploaded twice: after a
-  restart the server is asked first whether it has the file, and whether a message that was on its way arrived. If
-  not, it is said again with the id it had, never a new one: the server may be at it still. While nobody answers, it stays in `tray.unsettled`: call `settle` again later.
+  restart the server is asked first whether it has the file, and whether a message that was on its way arrived
+  (`tray.settle`, whenever a chat is open and connected and `tray.unsettled` is not empty). Nothing is sent by itself
+  after a restart: a message that did not arrive stands in its chat as failed. At the person's press it goes with what
+  `again(id)` gives and the id it had, never a new one: the server may be at it still. While nobody can say whether
+  it arrived, it stays in `tray.unsettled`.
 - A file is tied to its chat, and for a watched agent to its task (`serve(slot, offer, task)`). For another one it is
-  uploaded again.
+  uploaded again. A message that failed goes only to the task it was written for (`tray.taskOf(id)`): `again` says
+  `'moved'` when that is over, and `sent(id, 'back')` puts its files back at the field.
 - `canCarryFiles()` is false in a build from before this, which an update over the air may reach.
 
 `expo-file-system` is needed for it. The app brings its pickers and their permissions.

@@ -67,7 +67,7 @@ test('somebody else on this phone does not get the words of the one before', asy
   // Another login at the same fleet, without a sign-out in between: a device folder of their own, the same store.
   const second = new FleetFiles({ whose: 'sita', ask, device: device(), store, newId }).tray('chat');
   second.serve('chat', OFFER);
-  assert.deepEqual(await second.settle([]), { again: [] });
+  assert.deepEqual(await second.settle([]), []);
 });
 
 test('two taps on "send again" while the files are checked give one message, not two', async () => {
