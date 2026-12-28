@@ -18,6 +18,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
+import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.widget.AppCompatEditText
 import androidx.core.view.ContentInfoCompat
@@ -79,7 +80,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
   val box = RectF()
 
   /** AppCompat's: below Android 12 a plain one does not hand over the pictures that are pasted. */
-  val field = AppCompatEditText(context).apply {
+  val field: EditText = AppCompatEditText(context).apply {
     dress(style.field)
     setHintTextColor(style.colors.muted)
     background = null
