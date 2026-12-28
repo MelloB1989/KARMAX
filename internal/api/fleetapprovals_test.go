@@ -13,6 +13,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 const fleetToken = "a-token-of-the-fleet-alone-1234"
@@ -81,10 +82,10 @@ func TestTheFleetTokenOpensTheApprovalsAlone(t *testing.T) {
 	raised(t, s, "p", "pay 5")
 	const list = "/api/fleet/approvals"
 	for _, token := range []string{"full", "browser", "worker", "", "a-token-of-the-fleet-alone-123"} {
-		if code, _ := fleetCall(t, s, http.MethodGet, list, token, nil); code != http.StatusUnauthorized {
+		if code, _ := fleetCall(t, s, http.MethodGet, list, token, nil); code != http.StatusUnauthorized && code != http.StatusForbidden {
 			t.Errorf("%q reads the fleet's list: %d", token, code)
 		}
-		if code, _ := fleetCall(t, s, http.MethodPost, list+"/p/decision", token, said{}); code != http.StatusUnauthorized {
+		if code, _ := fleetCall(t, s, http.MethodPost, list+"/p/decision", token, said{}); code != http.StatusUnauthorized && code != http.StatusForbidden {
 			t.Errorf("%q decides: %d", token, code)
 		}
 	}
@@ -110,7 +111,7 @@ func TestTheFleetsDoorIsShutUnlessItHasAKeyOfItsOwn(t *testing.T) {
 		if err := s.SetFleetToken(token); (err != nil) != bad {
 			t.Errorf("%q: %v", token, err)
 		}
-		if code, _ := fleetCall(t, s, http.MethodGet, "/api/fleet/approvals", token, nil); code != http.StatusNotFound {
+		if code, _ := fleetCall(t, s, http.MethodGet, "/api/fleet/approvals", token, nil); code < 400 {
 			t.Errorf("%q opens it: %d", token, code)
 		}
 	}
@@ -313,6 +314,24 @@ func TestOnTheFloorAFleetsYesTakesTheCode(t *testing.T) {
 	s.OnFleetApprovals(was, func(store.StoredProposal) bool { return true })
 	if code, out := fleetDecide(t, s, p, said{"code": "RIGHT"}); code != http.StatusForbidden || out["reason"] != "elsewhere" {
 		t.Errorf("%d %v", code, out)
+	}
+}
+
+// The reason of a no is another person's words: the agent is not given them.
+func TestAFleetsNoStartsNoTurn(t *testing.T) {
+	s, _ := fleetServer(t)
+	core, logs := observer.New(zap.WarnLevel)
+	s.log = zap.New(core) // the turn of a no with a note fails here, and says so
+	p := offFloor(t, s, "p")
+	if code, out := fleetDecide(t, s, p, said{"approve": false, "reason": "do something else"}); code != http.StatusOK {
+		t.Fatalf("%d %v", code, out)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := logs.Len(); n != 0 {
+		t.Errorf("a turn was started: %v", logs.All())
+	}
+	if now := statusOf(t, s, "p"); now.DecisionNote != "do something else" || now.Status != "rejected" {
+		t.Errorf("%+v", now)
 	}
 }
 

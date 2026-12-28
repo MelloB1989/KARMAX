@@ -2,14 +2,18 @@ package runtime
 
 import (
 	"context"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/api"
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/withheld"
+	"go.uber.org/zap"
 )
 
 func TestAFleetsCodeIsTheOneInTheOperatorsChat(t *testing.T) {
@@ -115,5 +119,26 @@ func TestAProposalKeepsWhereItWasRaised(t *testing.T) {
 				t.Errorf("%s: %q", title, p.RaisedIn)
 			}
 		}
+	}
+}
+
+// The words of one approval can name the code of another.
+func TestAFleetsListHasNoCode(t *testing.T) {
+	c := newChat(t)
+	code := shownCode(c, c.pending("fleet-h", "pay 5", time.Hour))
+	if err := c.db.CreateProposal(store.StoredProposal{ID: "fleet-i", Title: "Say yes " + code, ProposedAction: "send " + code}); err != nil {
+		t.Fatal(err)
+	}
+	srv := api.New("127.0.0.1:0", 0, "full", "browser", nil, c.db, nil, nil, &config.KarmaxConfig{}, zap.NewNop())
+	const token = "a-token-of-the-fleet-alone-1234"
+	if err := srv.SetFleetToken(token); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/api/fleet/approvals", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "fleet-i") || strings.Contains(w.Body.String(), code) {
+		t.Errorf("%d, code %s: %s", w.Code, code, w.Body)
 	}
 }

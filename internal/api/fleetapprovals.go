@@ -64,16 +64,20 @@ func (s *Server) OnFleetApprovals(code func(p store.StoredProposal, code string)
 }
 
 // fleetAuth lets in the fleet token and no other, the operator's own included:
-// a decision here is in the name of a person whom only fleetd knows.
+// a decision here is in the name of a person whom only fleetd knows. Every
+// other caller hears what auth has to say to them.
 func (s *Server) fleetAuth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	others := s.auth(func(w http.ResponseWriter, _ *http.Request) {
 		if s.fleet.token == "" {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "the approvals are not open to a fleetd: KARMAX_FLEET_APPROVALS_TOKEN is not set"})
 			return
 		}
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "only a fleetd's own token opens this"})
+	})
+	return func(w http.ResponseWriter, r *http.Request) {
 		got, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !bearer || subtle.ConstantTimeCompare([]byte(got), []byte(s.fleet.token)) != 1 {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		if s.fleet.token == "" || !bearer || subtle.ConstantTimeCompare([]byte(got), []byte(s.fleet.token)) != 1 {
+			others(w, r)
 			return
 		}
 		next(w, r)
