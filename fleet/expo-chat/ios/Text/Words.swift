@@ -102,16 +102,31 @@ enum Typeset {
 @MainActor
 final class ChipAttachment: NSTextAttachment {
   private let key: String
+  private let moonPicture: String?
+  private var again: (() -> UIImage)?
 
   init(chip: Span.Chip, style: Style, maxWidth: CGFloat) {
     let font = style.font(.body)
     key = "\(chip.title)|\(chip.progress ?? -1)|\(chip.tone)|\(style.isDark)|\(font.pointSize)|\(Int(maxWidth))"
+    moonPicture = style.moonPicture
     super.init(data: nil, ofType: nil)
     let picture = ChipAttachment.draw(chip, style: style, maxWidth: maxWidth)
     image = picture
     bounds = CGRect(
       x: 0, y: ((font.capHeight - picture.size.height) / 2).rounded(), width: picture.size.width, height: picture.size.height)
     accessibilityLabel = chip.title
+    if chip.progress != nil, style.moonPicture != nil, style.surface == nil {
+      again = { ChipAttachment.draw(chip, style: style, maxWidth: maxWidth) }
+      NotificationCenter.default.addObserver(self, selector: #selector(surfaceCame), name: MoonSurface.came, object: nil)
+    }
+  }
+
+  /// The same chip with the app's moon in it; whoever shows it draws it again.
+  @objc private func surfaceCame() {
+    guard let again else { return }
+    image = again()
+    // It may still come after the computed moon was drawn.
+    if MoonSurface.at(moonPicture) != nil { self.again = nil }
   }
 
   required init?(coder: NSCoder) { nil }
@@ -136,8 +151,9 @@ final class ChipAttachment: NSTextAttachment {
       style.palette.raised.setFill()
       UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: height / 2).fill()
       let disc = CGRect(x: side, y: (height - moon) / 2, width: moon, height: moon)
-      if let progress = chip.progress { MoonImage.make(diameter: moon, progress: progress, style: style).draw(in: disc) }
-      if chip.tone != .plain, chip.progress != nil {
+      let comes = style.awaitsSurface
+      if let progress = chip.progress, !comes { MoonImage.make(diameter: moon, progress: progress, style: style).draw(in: disc) }
+      if chip.tone != .plain, chip.progress != nil, !comes {
         let rim = UIBezierPath(ovalIn: disc.insetBy(dx: 0.75, dy: 0.75))
         rim.lineWidth = 1.5
         (chip.tone == .waiting ? style.palette.waiting : style.palette.broken).setStroke()

@@ -57,7 +57,7 @@ class Picks(count: Int) {
 
 /** What all rows share. A new look or new words make a new one. */
 class Stage(val context: Context, val style: Style, val words: Words, val host: Host) {
-  val moon = MoonPainter(style.colors.moon, style.dp(1f))
+  val moon = MoonPainter(style.colors.moon, style.dp(1f), style.theme.moon)
   val mine = MineGround(style.colors)
 
   /** The width of a page: a tablet does not get lines nobody can follow. */
@@ -85,7 +85,7 @@ class Stage(val context: Context, val style: Style, val words: Words, val host: 
     if (texts.isEmpty()) return
     on.execute {
       // Its own painter: the one on the screen is in use.
-      val own = MoonPainter(style.colors.moon, style.dp(1f))
+      val own = MoonPainter(style.colors.moon, style.dp(1f), style.theme.moon)
       for (row in texts.asReversed()) {
         if (layouts.get(row.key) != null) continue
         val inner = width - 2 * side(width) - inset(row)
