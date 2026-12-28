@@ -107,6 +107,41 @@ func TestASendToldOfBeforeIsNotForgottenWithoutLanes(t *testing.T) {
 	}
 }
 
+// A send is not left for long to a turn that goes on and on.
+func TestASendIsNotLeftForLong(t *testing.T) {
+	var h heard
+	r := laneAgent(t, "1ns", h.listen)
+	l := r.a.laneSet()
+	began := time.Now()
+	first, next := &turnBatch{id: "first"}, &turnBatch{id: "next"}
+	l.tookSession(first, began, r.a.sentInSecond(began))
+	l.tookSession(next, began, r.a.sentInSecond(began))
+	_ = r.a.commsSend("wa", "a-client", quoteSent)
+	if out, _, err := r.a.listSentBy(turnInput{batch: first}, began); len(out) != 0 || err == nil {
+		t.Fatalf("the first turn lists %q (%v), want it left to the next", out, err)
+	}
+	if got := toldOf(&h, quoteSent); len(got) != 0 {
+		t.Fatalf("told of at once: %q", got)
+	}
+	r.clock.advance(leftFor)
+	eventually(t, "it is told of", func() bool { return len(toldOf(&h, quoteSent)) == 1 })
+}
+
+// A turn that ended with nothing to say lists what it sent, and that marks it as
+// told: the notice names it all the same.
+func TestWhatWasListedOnceIsStillNamed(t *testing.T) {
+	r := laneAgent(t, "1ns", nil)
+	began := time.Now()
+	_ = r.a.commsSend("wa", "a-client", quoteSent)
+	cause := &turnFailure{calls: []karmahelper.ToolCallRecord{{Name: "do.it"}}, err: errors.New("down")}
+	in := turnInput{events: []bus.Event{says(operatorChat, "one")}, batch: &turnBatch{id: "b"}}
+	in.done, _ = r.a.doneBy(in, began, cause)
+	text := r.a.laneSet().actedText(in, began, &turnDid{}, cause)
+	if strings.Count(text, quoteSent) != 1 || strings.Count(text, "do.it") != 1 {
+		t.Errorf("it says %q, want the send and the call once each", text)
+	}
+}
+
 // onlyTurn is the one turn at work.
 func (r *laneRig) onlyTurn() *turnBatch {
 	l := r.a.laneSet()

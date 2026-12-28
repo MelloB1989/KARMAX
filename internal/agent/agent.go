@@ -960,6 +960,7 @@ func (a *Agent) Stop() error {
 	cancel()
 	if l != nil {
 		l.close()
+		l.tellAllLeft(nil)
 	}
 
 	// Wait briefly for goroutine to exit
@@ -1910,7 +1911,8 @@ func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older ma
 	if a.store == nil || target == "" {
 		return nil
 	}
-	theirs := a.othersSent(b, target, since)
+	l := a.laneSet()
+	theirs, ours := a.othersSent(b, target, since), a.ownSent(b, target)
 	rows, err := a.store.ListChannelMessages(target, 10)
 	if err != nil {
 		// An unreadable history is not evidence of an answer: ghosting the
@@ -1934,13 +1936,41 @@ func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older ma
 		if !comms.IsAnswerProducer(r.SenderID) {
 			continue
 		}
-		if k := truncateStr(r.Content, laneSendLength); theirs[k] > 0 {
+		k := truncateStr(r.Content, laneSendLength)
+		if theirs[k] > 0 {
 			theirs[k]--
+			continue
+		}
+		if ours[k] > 0 {
+			ours[k]--
+		} else if b != nil && l != nil && l.cameToAnother(b, r) {
+			// Nobody has it on record and the next turn had the session by then,
+			// so nothing shows it to be b's. A second answer is better than none.
 			continue
 		}
 		said = append(said, r.Content)
 	}
 	return said
+}
+
+// ownSent counts, by their recorded text, what b is on record as sending to chat.
+func (a *Agent) ownSent(b *turnBatch, chat string) map[string]int {
+	l := a.laneSet()
+	if b == nil || l == nil {
+		return nil
+	}
+	own, err := l.st.TurnSends(b.id)
+	if err != nil {
+		a.log.Warn("could not read what a turn is on record as sending", zap.String("turn", b.id), zap.Error(err))
+		return nil
+	}
+	ours := map[string]int{}
+	for _, s := range own {
+		if s.Chat == chat && s.Status != store.SendFailed {
+			ours[s.Content]++
+		}
+	}
+	return ours
 }
 
 // othersSent counts, by their recorded text, what turns other than b are on

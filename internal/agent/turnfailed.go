@@ -78,11 +78,6 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	// Named also when an earlier word told of it: only a turn that is known to
 	// have sent nothing may be called safe to send again.
 	done, known := a.doneBy(in, started, cause)
-	for _, d := range in.done {
-		if !slices.Contains(done, d) {
-			done = append(done, d)
-		}
-	}
 	done = a.withSent(done, in.did)
 	in.unsure = in.unsure || !known || (in.did != nil && in.did.Unread)
 	// What was done as the operator is told whatever the message was; only a
@@ -150,7 +145,12 @@ func (a *Agent) doneDuring(started time.Time, cause error, older map[string]bool
 // doneBy is doneDuring for a turn, which may be one of several at work.
 func (a *Agent) doneBy(in turnInput, started time.Time, cause error) (done []string, known bool) {
 	sent, _, err := a.listSentBy(in, started)
-	done = append([]string(nil), sent...)
+	done = append([]string(nil), in.done...)
+	for _, s := range sent {
+		if !slices.Contains(done, s) {
+			done = append(done, s)
+		}
+	}
 	if errors.Is(err, errToldBefore) && len(sent)+len(in.done) > 0 {
 		err = nil // that something was sent is said anyway
 	}
@@ -158,6 +158,9 @@ func (a *Agent) doneBy(in turnInput, started time.Time, cause error) (done []str
 	var f *turnFailure
 	if !errors.As(cause, &f) {
 		return done, err == nil
+	}
+	if len(in.done) > 0 {
+		return done, err == nil // its calls are in the caller's list
 	}
 	return append(done, describeCalls(f.calls, maxDoneLines-len(done))...), err == nil
 }

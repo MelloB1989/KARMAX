@@ -351,6 +351,7 @@ type lanes struct {
 	lost      bool                // another process took them while this one had them
 	atWork    map[*turnBatch]bool // turns begun and not yet returned
 	holds     []*sessionHold      // who had the session, oldest first (whosesend.go)
+	leftMu    sync.Mutex          // tellAllLeft; taken before mu
 	heldUntil time.Time           // how long the hold lasts at least, by this process's own clock
 	leaseTime func() (time.Time, error)
 	refused   bool

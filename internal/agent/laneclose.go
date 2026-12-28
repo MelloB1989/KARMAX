@@ -276,7 +276,7 @@ func (l *lanes) closeEnded(b *turnBatch, in turnInput, lead bus.Event, started t
 		l.tellActed(in, lead, "I have no answer to this, and nothing was done for it:\n• "+strings.Join(left, "\n• ")+
 			"\nSay \"do it\" and I'll try it again.")
 	} else {
-		in.unsure = in.unsure || !known
+		in.unsure, in.done = in.unsure || !known, done // listing them marked them as told
 		l.tellActed(in, lead, l.actedText(in, started, did, failed))
 	}
 	return cause

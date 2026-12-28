@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -20,8 +21,8 @@ import (
 // session go long before it reports, so that it came late proves nothing.
 //
 // What a turn leaves to another is told by that other one, at the latest when it
-// ends (over). Only a turn that has ended can leave a send to nobody, and then
-// whoever sees it tells of it.
+// ends (over), when it is still at work after leftFor, or when the lanes stop:
+// what is left is in memory only. A turn that has ended is left nothing.
 
 // sessionHold is a turn that took the session, and what was on record as sent then.
 type sessionHold struct {
@@ -32,6 +33,9 @@ type sessionHold struct {
 	// left is what an earlier turn did not tell of because it is this one's.
 	left []store.StoredChannelMessage
 }
+
+// leftFor is how long a send is left to a turn that has yet to end.
+const leftFor = 2 * time.Second
 
 // errLeftToAnother is a list of sends that leaves out one which another turn
 // tells of, and which nothing proves was not this turn's.
@@ -78,10 +82,13 @@ func (l *lanes) leaveTo(b *turnBatch, r store.StoredChannelMessage) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	h := l.holdOf(r)
-	if h == nil || h.b == b || !h.over.IsZero() {
+	if h == nil || h.b == b || !h.over.IsZero() || l.closed || l.ctx.Err() != nil {
 		return false
 	}
-	h.left = append(h.left, r)
+	if h.left = append(h.left, r); len(h.left) == 1 {
+		l.clock.AfterFunc(leftFor, func() { l.tellAllLeft(h) })
+		context.AfterFunc(l.ctx, func() { l.tellAllLeft(h) })
+	}
 	return true
 }
 
@@ -108,6 +115,22 @@ func (l *lanes) endHolds(b *turnBatch) (left []store.StoredChannelMessage) {
 		return true
 	})
 	return left
+}
+
+// tellAllLeft tells of what was left to one turn, or with nil to any. One call at
+// a time, so that a stop waits for what is being told.
+func (l *lanes) tellAllLeft(only *sessionHold) {
+	l.leftMu.Lock()
+	defer l.leftMu.Unlock()
+	l.mu.Lock()
+	var left []store.StoredChannelMessage
+	for _, h := range l.holds {
+		if only == nil || h == only {
+			left, h.left = append(left, h.left...), nil
+		}
+	}
+	l.mu.Unlock()
+	l.a.tellLeft(left)
 }
 
 // tellLeft tells of what was left to a turn and it did not name, as the turn of
