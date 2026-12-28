@@ -63,6 +63,8 @@ type Asker struct {
 	// own says a fact came from this person themselves. Only a read of their
 	// own namespace sets it (person.go).
 	own func(Source) bool
+	// shape is Source.shape, for the numbers of KARMAX_MEMORY_SCOPES=count.
+	shape chatShape
 }
 
 type (
@@ -97,7 +99,7 @@ func AskerFrom(ctx context.Context) Asker {
 // Asker is who an answer to work from this source goes to.
 func (s Source) Asker() Asker {
 	several := s.Group || s.Conversation != "" && !s.Direct && !s.Operator
-	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary, group: s.Group,
+	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary, group: s.Group, shape: s.shape,
 		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Wider: s.Wider, Person: s.Person, Direct: s.Direct, Group: several}}
 }
 
@@ -152,8 +154,11 @@ const overfetch = 3
 // Recall reads memory for an asker. A how-to the operator did not tell says so.
 func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, error) {
 	got, err := m.recall(ctx, q, who)
-	got.Results = withoutRules(got.Results, who)
-	if !who.Operator && !who.at.Direct { // a chat not known to be one person's may be several's
+	whole := m.countsOnly(ctx, who)
+	if !whole {
+		got.Results = withoutRules(got.Results, who)
+	}
+	if !whole && !who.Operator && !who.at.Direct { // a chat not known to be one person's may be several's
 		for i := range got.Results {
 			got.Results[i].ownOnly()
 		}
@@ -205,7 +210,8 @@ func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	k := q.TopK
 	f := m.rules()
 	// Others' how-tos are kept from an asker even with scopes off.
-	closed := scopes != ScopesOn && m.howtosClosed(who)
+	whole := m.countsOnly(ctx, who) // it is counted then, in scoped
+	closed := scopes != ScopesOn && m.howtosClosed(who) && !whole
 	// More than asked for whenever a rule may drop some: a question has a
 	// document for each of its values, and what an asker may not read is cut
 	// before the top ones are taken.
@@ -227,7 +233,9 @@ func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	}
 	// Rights first, every one of them, then the cut to the top results: a cut
 	// before a filter would leave a reader fewer than there are.
-	found = withoutRules(found, who)
+	if !whole {
+		found = withoutRules(found, who)
+	}
 	var kept []string
 	if err == nil && closed {
 		found, kept = m.withoutOthersHowtos(ctx, found, who)
@@ -259,13 +267,11 @@ func (m *Manager) scoped(ctx context.Context, q Query, who Asker, scopes Scoping
 	if scopes == ScopesOff && !who.Operator {
 		return Recalled{Results: found, DegradedSince: since}, nil // facts have their own rule, and bring no other
 	}
-	allowed, withheld, err := m.allowed(ctx, found, who)
 	if scopes == ScopesCount {
-		if err == nil {
-			m.countRule(ctx, who, len(found), len(allowed), len(withheld))
-		}
+		m.countFound(ctx, who, found)
 		return Recalled{Results: found, DegradedSince: since}, nil
 	}
+	allowed, withheld, err := m.allowed(ctx, found, who)
 	if scopes == ScopesShadow {
 		if err != nil {
 			m.log.Warn("memory: scopes: could not judge a recall", zap.Error(err))
@@ -292,6 +298,14 @@ func (m *Manager) scoped(ctx context.Context, q Query, who Asker, scopes Scoping
 // allowed are the results, each cut to the facts who may be told, and the ids
 // that lost some.
 func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) (out []SearchResult, withheld []string, err error) {
+	return m.allowedBy(found, who, func(handle string, f docFact, _ []docFact, sources map[string][]Source) []Source {
+		return m.cutFact(ctx, handle, f, sources)
+	})
+}
+
+// allowedBy is allowed with a way to find the sources of a fact that the store
+// cut short: the last of facts, in the document of handle.
+func (m *Manager) allowedBy(found []SearchResult, who Asker, cut func(handle string, f docFact, facts []docFact, sources map[string][]Source) []Source) (out []SearchResult, withheld []string, err error) {
 	handles := make([]string, len(found))
 	for i, r := range found {
 		handles[i] = r.Entry.ID
@@ -341,7 +355,7 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 		for i, f := range facts {
 			got := sources[factHash(f.text())]
 			if len(got) == 0 && len(sources) > 0 && i == len(facts)-1 {
-				got = m.cutFact(ctx, r.Entry.ID, f, sources)
+				got = cut(r.Entry.ID, f, facts, sources)
 			}
 			marked, ok := rules.shown(docKey(m.namespace, r.Entry.ID), f, got)
 			if !ok {

@@ -98,9 +98,7 @@ func (r Reader) Ask(ctx context.Context, question string, topK int) (Answered, e
 	counts := r.m.scopes == ScopesCount
 	r.m.mu.Unlock()
 	if counts { // with scopes on they would be told none of it, and the caller searches
-		if told, cut, err := r.m.allowed(ctx, got.Sources, r.who); err == nil {
-			r.m.countRule(ctx, r.who, len(got.Sources), len(told), len(cut))
-		}
+		r.m.countFound(ctx, r.who, got.Sources)
 	}
 	r.m.shown(ctx, entriesOf(got.Sources))
 	got.Sources = r.m.withLive(ctx, r.who, got.Sources)
@@ -226,13 +224,11 @@ func (r Reader) within(ctx context.Context, what string, scopes Scoping, all []M
 	for i, e := range all {
 		found[i].Entry = e
 	}
-	allowed, withheld, err := r.m.allowed(ctx, found, r.who)
 	if scopes == ScopesCount {
-		if err == nil {
-			r.m.countRule(ctx, r.who, len(all), len(allowed), len(withheld))
-		}
+		r.m.countFound(ctx, r.who, found)
 		return all, nil
 	}
+	allowed, withheld, err := r.m.allowed(ctx, found, r.who)
 	if scopes == ScopesShadow {
 		if err != nil {
 			r.m.log.Warn("memory: scopes: could not judge a list", zap.Error(err))

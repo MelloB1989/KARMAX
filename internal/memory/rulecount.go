@@ -2,7 +2,7 @@ package memory
 
 import (
 	"context"
-	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +27,65 @@ type ruleCounter struct {
 	mu    sync.Mutex
 	kinds map[string]*ruleCount
 	timer *time.Timer
+}
+
+type rawStoreKey struct{}
+
+// InPlaceOfRaw marks a read that KARMAX answers for a server which read the
+// store by itself. While the rule only counts, it is given all that server gave:
+// also the operator's rules and others' how-tos, which every other reader is
+// refused whatever the scopes.
+func InPlaceOfRaw(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rawStoreKey{}, true)
+}
+
+// countsOnly reports a read that nothing at all is held back from.
+func (m *Manager) countsOnly(ctx context.Context, who Asker) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.scopes == ScopesCount && !who.Strict && ctx.Value(rawStoreKey{}) != nil
+}
+
+// countFound counts what the rule would make of what a read found. It asks the
+// store nothing.
+func (m *Manager) countFound(ctx context.Context, who Asker, found []SearchResult) {
+	judged := withoutRules(found, who)
+	told, withheld, err := m.allowedBy(judged, who, func(_ string, f docFact, facts []docFact, sources map[string][]Source) []Source {
+		return who.cutFrom(f, facts, sources)
+	})
+	if err == nil {
+		m.countRule(ctx, who, len(found), len(told), len(withheld)+len(found)-len(judged))
+	}
+}
+
+// cutFrom is the sources of a fact the store cut short, by what is recorded in
+// its document alone: those of one that is not among the other facts, when all
+// of these would be told. When they differ it is counted as held back.
+func (a Asker) cutFrom(f docFact, facts []docFact, sources map[string][]Source) (from []Source) {
+	text := strings.TrimSpace(f.text())
+	if !strings.HasSuffix(text, "…") && !strings.HasSuffix(text, "...") || len(strings.TrimRight(text, ".… ")) < minCut {
+		return nil
+	}
+	whole := map[string]bool{}
+	for _, x := range facts {
+		whole[factHash(x.text())] = true
+	}
+	for hash, of := range sources {
+		if whole[hash] {
+			continue
+		}
+		var told []Source
+		for _, s := range of {
+			if a.may(s) {
+				told = append(told, s)
+			}
+		}
+		if len(told) == 0 {
+			return nil
+		}
+		from = append(from, told...)
+	}
+	return from
 }
 
 // countRule counts one read: found notes, of which told would have been told in
@@ -88,7 +147,10 @@ func (c *ruleCounter) log(log *zap.Logger) {
 	c.kinds = nil
 }
 
-var channelName = regexp.MustCompile(`^[a-z][a-z_-]{0,19}$`)
+// countedChannels are the channels a line may name. Any other word is one of an
+// event's payload, which may be somebody's name.
+var countedChannels = map[string]bool{"app": true, "voice": true, "whatsapp": true, "slack": true, "gchat": true, "gmail": true,
+	"gcal": true, "github": true, "telegram": true, "linkedin": true}
 
 // kind is what sort of turn an asker's is, with nothing that names it.
 func (a Asker) kind() string {
@@ -99,13 +161,13 @@ func (a Asker) kind() string {
 		return "nobody known"
 	}
 	channel := a.at.Channel
-	if !channelName.MatchString(channel) {
+	if !countedChannels[channel] {
 		channel = "other"
 	}
 	switch {
-	case a.Source().several(), a.at.Wider != "":
+	case a.Source().several(), a.at.Wider != "", a.shape == shapeGroup:
 		return channel + " group"
-	case a.at.Direct:
+	case a.at.Direct, a.shape == shapeDirect:
 		return channel + " direct"
 	}
 	return channel + " chat"

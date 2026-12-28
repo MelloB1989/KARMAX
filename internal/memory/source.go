@@ -97,7 +97,8 @@ type Source struct {
 	Typed bool `json:"typed,omitempty"`
 	// At is when the triggering message was sent, which is when what the agent
 	// learns from it happened.
-	At time.Time `json:"at,omitzero"`
+	At    time.Time `json:"at,omitzero"`
+	shape chatShape
 }
 
 // Known reports a source that says anything about where a fact came from.
@@ -259,7 +260,33 @@ func SourceOf(evt bus.Event) Source {
 	case "group", "public":
 		s.grouped = evt.Kind == bus.EventCommsMessage || evt.Kind == bus.EventWebhookFired && str("source") != "" && !fromOutside(evt)
 	}
+	s.shape = shapeOf(evt)
 	return s.in(c)
+}
+
+// chatShape is whether a chat is one person's or several's, as its service calls
+// it. It is for counting alone and gives no rights.
+type chatShape int
+
+const (
+	shapeUnknown chatShape = iota
+	shapeDirect
+	shapeGroup
+)
+
+func shapeOf(evt bus.Event) chatShape {
+	if fromOutside(evt) {
+		return shapeUnknown
+	}
+	data, _ := evt.Payload["data"].(map[string]any)
+	kind, _ := data["space_type"].(string)
+	switch kind {
+	case "DIRECT_MESSAGE":
+		return shapeDirect
+	case "GROUP_CHAT", "SPACE":
+		return shapeGroup
+	}
+	return shapeUnknown
 }
 
 // fromOutside reports an event whose payload somebody else wrote.
