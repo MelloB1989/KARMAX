@@ -31,8 +31,16 @@ type Grant struct {
 // BrokenGrace is how long the last good groups hold once the file broke.
 const BrokenGrace = 10 * time.Minute
 
+// GroupsSettle is how long a changed file must stay as it is before it counts.
+const GroupsSettle = 200 * time.Millisecond
+
+// errEmpty is what is wrong with a file that says nothing: an editor that was
+// stopped leaves one, so whoever means it has to write it.
+var errEmpty = errors.New("the file is empty; to take all access away write groups: {}")
+
 // Groups are customize.yaml's groups, as the file says now. A file that is
-// gone, empty or cannot be read is no groups. One that is broken (it does not
+// gone or cannot be read is no groups, and so is an empty one at the start.
+// One that was emptied, or is broken (it does not
 // parse, or fails a check) is refused and the last good one stays, for a typo
 // must not lock everybody out; but a right taken away must not live on through
 // that typo either: who no longer stands in the broken text has none at once,
@@ -46,6 +54,9 @@ type Groups struct {
 	Tell func(text string)
 	// Moved is called when the groups changed, once what they are now can be read.
 	Moved func()
+	// Settle, when set, is GroupsSettle. A file that is saved in place is empty
+	// or cut short for a moment, and what is cut off can be a limit.
+	Settle time.Duration
 	// CheckUser, when set, is why no session may run as an OS user. A group has
 	// no rights until its user passed, and none once it does not.
 	CheckUser func(ctx context.Context, user string) error
@@ -53,6 +64,8 @@ type Groups struct {
 	mu      sync.Mutex
 	seen    bool
 	last    string // the file as last read, or why it could not be
+	next    string // a change of it that has not settled
+	nextAt  time.Time
 	bad     bool
 	broke   time.Time               // when it broke
 	why     string                  // what is wrong with it
@@ -104,6 +117,9 @@ func (g *Groups) now() map[string]custom.Group {
 		clock = time.Now
 	}
 	ends := g.bad && !g.over && clock().Sub(g.broke) >= BrokenGrace
+	if g.seen && !g.settled(is, clock()) {
+		is = g.last
+	}
 	if g.seen && g.last == is && !ends {
 		defer g.mu.Unlock()
 		return g.groups
@@ -121,6 +137,9 @@ func (g *Groups) now() map[string]custom.Group {
 	default:
 		var c custom.Config
 		c, broken = g.parse(b)
+		if broken == nil && is != "absent" && c.Empty() && len(g.good.Groups) > 0 {
+			broken = fmt.Errorf("%s: %w", g.Path, errEmpty)
+		}
 		if broken == nil {
 			g.good, g.file, g.bad, g.over, g.why = c, c.Groups, false, false, ""
 			if was {
@@ -140,7 +159,9 @@ func (g *Groups) now() map[string]custom.Group {
 			g.file = nil
 			said = "no group has access until this is fixed (fleetctl access check): " + g.why
 		} else {
-			g.file = stillNamed(g.good.Groups, string(b))
+			if !errors.Is(broken, errEmpty) { // an empty one names nobody, and gives nobody back what a broken one took
+				g.file = stillNamed(g.good.Groups, string(b))
+			}
 			said = fmt.Sprintf("this change is refused, and the last good groups hold until %s, but for whoever is no longer named in it; then no group has access until it is fixed (fleetctl access check): %s",
 				g.broke.Add(BrokenGrace).Format("15:04:05"), g.why)
 		}
@@ -161,6 +182,20 @@ func (g *Groups) now() map[string]custom.Group {
 		g.Moved()
 	}
 	return groups
+}
+
+// settled says whether the file has been what it is now for long enough. It is
+// looked at again when it could be. g.mu is held.
+func (g *Groups) settled(is string, now time.Time) bool {
+	if is == g.last || g.Settle == 0 {
+		g.next, g.nextAt = "", time.Time{}
+		return true
+	}
+	if g.nextAt.IsZero() || g.next != is {
+		g.next, g.nextAt = is, now
+		time.AfterFunc(g.Settle, func() { g.now() })
+	}
+	return now.Sub(g.nextAt) >= g.Settle
 }
 
 // parse is a file's text, with every check that there is.
