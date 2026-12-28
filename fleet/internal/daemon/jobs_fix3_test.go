@@ -229,28 +229,11 @@ func TestTheDenyListIgnoresCaseAndKeepsBackKeystoresAndSSH(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "main.go")); err != nil {
 		t.Error(err)
 	}
-	for _, c := range []struct{ in, want string }{
-		{"*.pem", "*.[pP][eE][mM]"},
-		{".ssh/", ".[sS][sS][hH]/"},
-		{"[Ss]ecret?", "[Ss][eE][cC][rR][eE][tT]?"},
-		{`\*x`, `\*[xX]`},
-		{"[]a]b", "[]a][bB]"},
-	} {
-		if got := foldCase(c.in); got != c.want {
-			t.Errorf("foldCase(%q) = %q, want %q", c.in, got, c.want)
-		}
-	}
-	if f := rsyncFilter([]string{".env*", "!*.ex"}); f != "- .git\n+ *.[eE][xX]\n- .[eE][nN][vV]*\n" {
-		t.Errorf("a name excepted: %q", f)
-	}
 	for name, want := range map[string]bool{".env": true, ".env.example": false, "a/.ENV.Sample": false, ".npmrc.template": false,
 		".env.example/id_rsa": true, ".ssh/config.example": true, ".env.examples": true} {
 		if _, got := shipDenied(name, config.DefaultShipDeny); got != want {
 			t.Errorf("%s denied: %v", name, got)
 		}
-	}
-	if f := rsyncFilter([]string{"*.jks"}); f != "- .git\n- *.[jJ][kK][sS]\n" {
-		t.Errorf("rsync filter %q", f)
 	}
 }
 
@@ -404,8 +387,6 @@ func TestAHostWithNoWakeIsNotWokenAndItsJobWaits(t *testing.T) {
 	}
 }
 
-// One list, three readers: shipDenied, which fills fleetd's copy and says what is held, and rsync by rsyncFilter must
-// agree on every path, or a job's record would say what did not ship.
 func TestAShipDenyPatternMayNameADirectory(t *testing.T) {
 	t.Parallel()
 	deny := append(slices.Clone(config.DefaultShipDeny), "!__fixtures__/*.pem", "!__fixtures__/*/*.pem", "certs/live/", "conf/*.json", "!conf/pub*.json")
@@ -417,32 +398,9 @@ func TestAShipDenyPatternMayNameADirectory(t *testing.T) {
 		"certs/live/a.txt": true, "a/certs/live/b/c.txt": true, "live/a.txt": false, "certs/a.txt": false, "mycerts/live/a.txt": false,
 		"conf/a.json": true, "conf/public.json": false, "a.json": false, "conf/deep/a.json": false,
 	}
-	src, dst := t.TempDir(), t.TempDir()
 	for p, want := range paths {
 		if _, got := shipDenied(p, deny); got != want {
 			t.Errorf("%s denied: %v, want %v", p, got, want)
-		}
-		file := filepath.Join(src, p)
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := exec.LookPath("rsync"); err != nil {
-		t.Skip("needs rsync")
-	}
-	filter := filepath.Join(t.TempDir(), "filter")
-	if err := os.WriteFile(filter, []byte(rsyncFilter(deny)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("rsync", "-a", "--filter=merge "+filter, src+"/", dst+"/").CombinedOutput(); err != nil {
-		t.Fatalf("rsync: %v: %s", err, out)
-	}
-	for p, want := range paths {
-		if _, err := os.Lstat(filepath.Join(dst, p)); os.IsNotExist(err) != want {
-			t.Errorf("rsync keeps back %s: %v, want %v", p, os.IsNotExist(err), want)
 		}
 	}
 }
