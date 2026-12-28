@@ -86,7 +86,7 @@ type Source interface {
 type Memory interface {
 	Recall(ctx context.Context, q memory.Query, who memory.Asker) (memory.Recalled, error)
 	// SourceOfFacts is who may be told what these memories say.
-	SourceOfFacts(handles []string) memory.Source
+	SourceOfFactsIn(ctx context.Context, handles []string) (memory.Source, error)
 	Write(entry memory.MemoryEntry) error
 	// ForgetFact removes one fact, and refuses (false, nil) a handle naming a
 	// document of several.

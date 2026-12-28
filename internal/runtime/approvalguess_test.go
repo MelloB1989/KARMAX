@@ -233,7 +233,7 @@ func TestAWrongCodeCountsOrIsToldAsTheRightOne(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return fmt.Sprintf("%s%+v", chat, res), c.status(p)
+				return fmt.Sprintf("%s%v %s %v", chat, res.Output, res.Error, res.IsError), c.status(p)
 			}
 			wrong, _ := say(wrongOnes(code, 1)[0])
 			n := wrongSoFar(p.ID)

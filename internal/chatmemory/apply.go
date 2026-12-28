@@ -31,7 +31,7 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 			}
 			for _, r := range shown {
 				if saysMostOf(r.Entry.Content, e.Content) {
-					e.Source = s.narrowed(r.Entry.ID, e.Source)
+					e.Source = s.narrowed(ctx, r.Entry.ID, e.Source)
 				}
 			}
 			if err := s.mem.Write(e); err != nil {
@@ -48,7 +48,7 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 				res.Refused++
 				continue
 			}
-			e.Source = s.narrowed(h, e.Source)
+			e.Source = s.narrowed(ctx, h, e.Source)
 			// The correction first: a fact retired before its replacement is
 			// stored is a fact lost when the write fails.
 			_, kept, err := s.mem.SaveInPlaceOf(memory.WithShown(ctx, shown[o.Memory-1].Entry.Content), e, h)
@@ -85,8 +85,8 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 
 // narrowed is src for a fact that also says what the memory at handle says: it
 // may be told only to those who may be told both.
-func (s *Syncer) narrowed(handle string, src memory.Source) memory.Source {
-	old := s.mem.SourceOfFacts([]string{handle})
+func (s *Syncer) narrowed(ctx context.Context, handle string, src memory.Source) memory.Source {
+	old, _ := s.mem.SourceOfFactsIn(ctx, []string{handle}) // unknown when it cannot be told
 	if src.SaysNoMore(old) {
 		return src
 	}

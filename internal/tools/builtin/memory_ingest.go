@@ -187,7 +187,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 			if len(excerpt) > 120 {
 				excerpt = excerpt[:120] + "..."
 			}
-			memory.Saw(ctx, mgr.SourceOfFacts([]string{e.ID}))
+			sawMemory(ctx, mgr, e.ID)
 			return tools.SuccessResult(fmt.Sprintf("Similar memory already exists: %q. Skipping.", excerpt)), nil
 		}
 		if sim > 0.7 && replaces == nil && e.ID != "" {
@@ -222,7 +222,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 			if len(excerpt) > 80 {
 				excerpt = excerpt[:80] + "..."
 			}
-			memory.Saw(ctx, mgr.SourceOfFacts([]string{e.ID}))
+			sawMemory(ctx, mgr, e.ID)
 			partialWarning = fmt.Sprintf(" (Note: partial match found with existing memory: %q, similarity=%.0f%%)", excerpt, sim*100)
 			break
 		}
@@ -301,7 +301,7 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		extra += fmt.Sprintf(" (id %s; it can already be recalled)", saved.ID)
 	}
 	if replaces != nil {
-		memory.Saw(ctx, mgr.SourceOfFacts([]string{replaces.ID}))
+		sawMemory(ctx, mgr, replaces.ID)
 		extra += fmt.Sprintf(" It is close to an existing memory %s: %q. If this replaces it, call memory.forget id=%s (next time, give replaces=<id> with the new fact: the old one then goes only once the new one is stored).",
 			replaces.ID, truncateStr(stripTagPrefix(replaces.Content), 100), replaces.ID)
 	}
@@ -414,4 +414,10 @@ func existingMemories(ctx context.Context, mgr *memory.Manager, query string) []
 		out = append(out, r.Entry)
 	}
 	return out
+}
+
+// sawMemory notes for the turn that it was told what the note at id says.
+func sawMemory(ctx context.Context, mgr *memory.Manager, id string) {
+	from, _ := mgr.SourceOfFactsIn(ctx, []string{id}) // unknown when it cannot be told
+	memory.Saw(ctx, from)
 }

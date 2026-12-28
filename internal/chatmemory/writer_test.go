@@ -73,6 +73,7 @@ func TestAnExtractedNoteSaysWhoWroteIt(t *testing.T) {
 				if string(is) != string(was) {
 					t.Errorf("stored as %s, was %s", is, was)
 				}
+				before.Group = got.Group // checked above; an asker knows it, see memory.OwnText
 				if !reflect.DeepEqual(got.Asker(), before.Asker()) {
 					t.Errorf("recalls as %+v, was %+v", got.Asker(), before.Asker())
 				}
