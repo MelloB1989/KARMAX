@@ -415,8 +415,10 @@ func TestARestartWhileALateAnswerIsSaidDoesNotRunItAgain(t *testing.T) {
 				defer close(goOn)
 			}
 			s.works()
+			// Both before its turns start: one may be taken up at once.
+			r.noEngine = true
+			r.prepare = func(a *Agent) { a.SetCommsSend(func(_, _, _ string) error { sends.Add(1); return nil }) }
 			r.boot()
-			r.a.SetCommsSend(func(_, _, _ string) error { sends.Add(1); return nil })
 			r.a.SetHarnessBrain(NewHarnessBrain(s, "k", "agent", nil))
 			for range 5 {
 				r.clock.advance(laneProbeMax)
