@@ -167,6 +167,9 @@ func TestArrivedLines(t *testing.T) {
 		"and this one waits now":            {line("queue enqueue", old) + line("queue enqueue", now), true},
 		"that one was read, this one too":   {line("queue enqueue", old) + line("user", now) + line("user", now), true},
 		"both before":                       {line("queue enqueue", old) + line("user", old) + line("user", now), true},
+		"it waited, and was taken back":     {line("queue enqueue", now) + line("queue popAll", now), false},
+		"it waited, and was removed":        {line("queue enqueue", now) + line("queue remove", now), false},
+		"removed to be read between steps":  {line("queue enqueue", now) + line("queue remove", now) + line("user", now), true},
 		"a person takes it back to edit it": {line("queue remove", now) + line("queue popAll", now), false},
 	} {
 		dir := filepath.Join(d.ClaudeDir, "projects", "x")
