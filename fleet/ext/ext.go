@@ -152,6 +152,9 @@ type Request struct {
 	// Who may not use the extension is left out, and with nobody left the
 	// operators are asked. Logins in To, which may be empty then, come first.
 	Project, Role, Topic string
+	// Except are logins or emails of those who are never asked, whoever is asked later too: who may not decide it, as
+	// the author of a change its approval. With nobody else to ask it is ErrNobodyAsked.
+	Except []string
 
 	Choices []Choice
 	About   About

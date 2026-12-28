@@ -64,6 +64,8 @@ type ProjectSummary struct {
 	Outcome     string             `json:"outcome,omitempty"`  // how it was closed: shipped, dropped, "" when not said
 	CloseReason string             `json:"close_reason,omitempty"`
 	LastLine    string             `json:"last_line,omitempty"` // a closed project's lead's last words
+	// LeadSession is the lead's Claude Code session as last seen; "" when fleetd never saw one: ProjectClose can name it.
+	LeadSession string `json:"lead_session,omitempty"`
 }
 
 // A closed project's state, and its lead's.
@@ -82,6 +84,9 @@ type ProjectClose struct {
 	Outcome string   `json:"outcome,omitempty"`
 	Merged  []string `json:"merged,omitzero"`
 	Reason  string   `json:"reason,omitempty"`
+	// LeadSession, with Outcome, names the lead's Claude Code session where fleetd never saw it, so that its conversation
+	// is kept: 409 when fleetd knows another, 400 when it has no transcript. Nothing is closed then.
+	LeadSession string `json:"lead_session,omitempty"`
 }
 
 // ProjectAdd registers a project (POST /v1/projects); fleetd starts its lead and reads its plan.

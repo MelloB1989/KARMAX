@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS requests (
   topic TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, link TEXT NOT NULL, choices TEXT NOT NULL,
   about TEXT NOT NULL, authority TEXT NOT NULL, urgent INTEGER NOT NULL, created INTEGER NOT NULL, deadline INTEGER NOT NULL,
   step INTEGER NOT NULL, next INTEGER NOT NULL, state TEXT NOT NULL, choice TEXT NOT NULL DEFAULT '', words TEXT NOT NULL DEFAULT '',
-  by TEXT NOT NULL DEFAULT '', surface TEXT NOT NULL DEFAULT '', closed INTEGER NOT NULL DEFAULT 0, tell INTEGER NOT NULL DEFAULT 0);
+  by TEXT NOT NULL DEFAULT '', surface TEXT NOT NULL DEFAULT '', closed INTEGER NOT NULL DEFAULT 0, tell INTEGER NOT NULL DEFAULT 0,
+  except_people TEXT NOT NULL DEFAULT '');
 CREATE UNIQUE INDEX IF NOT EXISTS requests_key ON requests(key) WHERE key <> '';
 CREATE INDEX IF NOT EXISTS requests_state ON requests(state);
 CREATE TABLE IF NOT EXISTS request_people (
@@ -107,6 +108,7 @@ type Request struct {
 	Answer                             RequestAnswer
 	Tell                               int // what its asker is still to be told: TellEnd, TellUnheard or nothing
 	People                             []RequestPerson
+	Except                             []string // logins or emails, in lower case, of those who are never asked
 }
 
 // RequestPerson is somebody who was asked.
@@ -205,9 +207,9 @@ func (db *DB) AddRequest(r Request, replaces int64, class string, push time.Time
 				}
 			}
 		}
-		res, err := tx.Exec(`INSERT INTO requests(key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, tell)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) WHERE key <> '' DO NOTHING`, r.Key, r.Asker, r.Project, r.Role, r.Topic, r.Kind, r.Title, r.Body, r.Link,
-			string(choices), string(about), r.Authority, r.Urgent, r.Created.Unix(), unixOr0(r.Deadline), r.Step, unixOr0(r.Next), r.State, r.Tell)
+		res, err := tx.Exec(`INSERT INTO requests(key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, tell, except_people)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) WHERE key <> '' DO NOTHING`, r.Key, r.Asker, r.Project, r.Role, r.Topic, r.Kind, r.Title, r.Body, r.Link,
+			string(choices), string(about), r.Authority, r.Urgent, r.Created.Unix(), unixOr0(r.Deadline), r.Step, unixOr0(r.Next), r.State, r.Tell, strings.Join(r.Except, "\n"))
 		if err != nil {
 			return err
 		}
@@ -322,7 +324,7 @@ func closeRequest(tx *sql.Tx, id int64, state string, a RequestAnswer, tell bool
 	return err == nil, err
 }
 
-const requestCols = `id, key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, choice, words, by, surface, closed, tell`
+const requestCols = `id, key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, choice, words, by, surface, closed, tell, except_people`
 
 func (db *DB) requests(where string, args ...any) ([]Request, error) {
 	rows, err := db.sql.Query(`SELECT `+requestCols+` FROM requests WHERE `+where, args...)
@@ -334,16 +336,19 @@ func (db *DB) requests(where string, args ...any) ([]Request, error) {
 	at := map[int64]int{}
 	for rows.Next() {
 		var r Request
-		var choices, about string
+		var choices, about, except string
 		var created, deadline, next, closed int64
 		if err := rows.Scan(&r.ID, &r.Key, &r.Asker, &r.Project, &r.Role, &r.Topic, &r.Kind, &r.Title, &r.Body, &r.Link, &choices, &about, &r.Authority, &r.Urgent,
-			&created, &deadline, &r.Step, &next, &r.State, &r.Answer.Choice, &r.Answer.Words, &r.Answer.By, &r.Answer.Surface, &closed, &r.Tell); err != nil {
+			&created, &deadline, &r.Step, &next, &r.State, &r.Answer.Choice, &r.Answer.Words, &r.Answer.By, &r.Answer.Surface, &closed, &r.Tell, &except); err != nil {
 			return nil, err
 		}
 		if err := errors.Join(json.Unmarshal([]byte(choices), &r.Choices), json.Unmarshal([]byte(about), &r.About)); err != nil {
 			return nil, fmt.Errorf("request %d: %w", r.ID, err)
 		}
 		r.Created, r.Deadline, r.Next, r.Answer.At = time.Unix(created, 0), timeOr0(deadline), timeOr0(next), timeOr0(closed)
+		if except != "" {
+			r.Except = strings.Split(except, "\n")
+		}
 		at[r.ID] = len(out)
 		out = append(out, r)
 	}
