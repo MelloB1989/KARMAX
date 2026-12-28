@@ -82,7 +82,8 @@ Tailscale, the same errors.
 
 - `chat` is the id by which you write to the session: a chat's or a session's id, or an agent's slot (`agent-03:2`).
   It is `""` for the first message of a chat that is not there yet; the file is then yours alone, until the chat is
-  created with it. A file for one chat goes to no other: 403.
+  created with it. A file for one chat goes to no other: 403. A start that goes on in the chat on its subject
+  (`per_subject: 1`) takes files of that chat too, if it is of the same profile.
 - `sha256` is 64 hex digits. S3 checks it and the size; `done` looks at both again.
 - Then `files: ["<id>", …]` beside `text`, wherever you write: `POST /v1/chat/sessions`,
   `POST /v1/chat/sessions/{id}/messages`, `POST /v1/agents/{slot}/chat/messages`. `text` may be empty when there is a
