@@ -47,7 +47,7 @@ By the rules of the task, fleetd reads the report and compares it with the branc
 
 - there is no commit, no tests line, or no proof
 - the branch is not at the commit you name
-- a job you name does not exist, is not your task's, did not end 0, or ran on another commit
+- a job you name does not exist, is not your task's, did not end 0, ran on another commit, or on other files than the commit's
 - the change itself lacks something: no test for changed source, a new `.skip` or `.only`, no browser result
 
 The report was then **not delivered**: put it right and send it again. The same checks run once more when the change is merged.

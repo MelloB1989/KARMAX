@@ -36,6 +36,7 @@ For a bug: first a test that reproduces it, with the input from the report.
 fleetd reads the real diff, and `fleet-check tests` does the same in CI:
 
 - source changed and no test changed: red. When there truly is nothing to test, give the reason as a trailer of a commit: `No-Tests: only a log line moved`. Two words at least. The reviewer reads it.
-- a new `.skip` or `.only`, `xit`, `fit`, `xdescribe`: red, and no reason helps.
+- a new `.skip` or `.only`, `xit`, `fit`, `xdescribe`, `@pytest.mark.skip`, `@unittest.skip`: red, and no reason helps.
+- a new skip that can depend on the machine (Go's `t.Skip`, `pytest.mark.skipif`, `skipTest`): red without a `No-Tests:` trailer that says why.
 
 It cannot see whether a test is any good. The reviewer does, by asking: which line of the change could I break without a test turning red?

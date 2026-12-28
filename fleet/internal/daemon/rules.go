@@ -270,11 +270,11 @@ func noProof(j ledger.Job, head string) string {
 	case j.State != ledger.JobDone || j.ExitCode == nil || *j.ExitCode != 0:
 		return "did not end 0 (" + j.State + ")"
 	case j.Commit == "" || j.Clean == nil:
-		return "ran on files fleetd could not compare with a commit: run it from the top of your worktree, committed"
+		return "ran on files fleetd could not compare with a commit: run it with fleetctl job run in your worktree, committed"
 	case j.Commit != head:
 		return "ran on " + shortSHA(j.Commit) + ", not on " + shortSHA(head)
 	case !*j.Clean:
-		return "ran on files that are not those of " + shortSHA(head) + ", whatever git status says: commit or remove the others, undo skip-worktree and assume-unchanged, then run it again from the top of the worktree"
+		return "ran on files that are not those of " + shortSHA(head) + ", whatever git status says: commit or remove the others, undo skip-worktree and assume-unchanged, then run it again"
 	}
 	if i := slices.IndexFunc(j.Held, check.IsTest); i >= 0 {
 		return "ran without the test " + j.Held[i] + ", which the host holds back for its name (compute.ship_deny): rename it"

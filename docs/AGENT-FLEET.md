@@ -1636,9 +1636,16 @@ skills:
 
 `packaging/fleet/library` has seven general skills and `rules.example.yaml`,
 with made-up repositories. Copy the example as `rules.yaml` into a directory
-of your own, and list both. The files are read each time they are needed; one
-that does not parse stops the dispatch with its error instead of passing for
-no rules.
+of your own, and list both. The files are read each time they are needed.
+
+Rules that check nothing are loud. A file that does not parse, a second YAML
+document in one, a `rules.yml` with no `rules.yaml` beside it, or a library
+without a single rule is an error: the last good rules stay in force and the
+operator is alerted once. With none read since fleetd started, nothing is
+dispatched and no merge passes until they are. A pattern with `.*` or `.+` in
+it is a warning, as it also matches a run that tests less. When no rule is
+about a task or a merge, or it has no kind in a repo whose rules go by kind,
+the lead is told and the merge notes "no rule applies: nothing was checked".
 
 A rule matches on `repos` (globs of the path under the code directory),
 `kinds` (`fleetctl run --kind K`, or `kind:` on a plan task) and `paths`. It
@@ -1648,21 +1655,37 @@ gives `skills`, up to five `core` lines and `checks`.
   task) the skills are installed, and the core lines go into the brief itself.
   A rule for paths is announced with its paths, for it is not known yet what
   the task will touch. A running session lists a new skill only some 20
-  seconds later, so the brief names the files to read.
+  seconds later, so the brief names the files to read. A skill a rule names
+  comes from the library, also when the project has one of that name. A plan
+  task that cannot start (a missing skill, broken rules, a kind no rule knows)
+  stays ready with the reason in its note, is tried again, and its lead is
+  told once.
 - **On the report** fleetd compares the rules with the real diff. A report
   that lacks something fails in the agent's `tell` with the reasons. After
   three times, or when it was queued while fleetd was away, it is delivered
   with a note of what it lacks: a report is never lost.
-- **At the merge gate** the same checks run again before the plan's own, and
-  what cannot be checked does not pass. Merges that people make on the forge
+- **At the merge gate** the same checks run again before the plan's own. What
+  cannot be checked (rules that do not read, a git that fails) is nobody's
+  failed work: the merge stays pending with the reason, is tried again, and
+  the lead is told once. A corrected report on the same commit runs the gate
+  again. Merges that people make on the forge
   are outside it: require `fleet-check` and the forge's own checks there.
 
 | Check | Holds when |
 |---|---|
-| `tests` | a source change brings a test, or a commit has the trailer `No-Tests: <reason>`; no new `.skip` or `.only` |
+| `tests` | a source change brings a test, or a commit has the trailer `No-Tests: <reason>`; no new skip or `.only` |
 | `report` | the report has its branch and commit, a tests line and the proof |
-| `job` | the jobs the report names are the task's, ended 0, and ran on the reported commit from a clean worktree; it names at least one |
+| `job` | the jobs the report names are the task's, ended 0, and ran on exactly the files of the reported commit; it names at least one |
 | `browser` | such a job left `browser-results.json` (Playwright's json report) with a test passed and none failed |
+
+`report` alone proves nothing: it reads what the agent wrote. A rule that wants
+the tests to have run has `job` too.
+
+A job counts by what fleetd shipped, not by what git in the agent's container
+says: every file is compared with the commit's own, so a change hidden by
+skip-worktree, assume-unchanged or `status.showUntrackedFiles=no` shows.
+Files that `compute.ship_deny` holds back by their own names are allowed and
+stand in the note, unless one looks like a test or there are too many to name.
 
 A job that ended 0 proves only what its command does: `true` ends 0 too. So a
 rule names the commands that count for its `job` and `browser` checks:
@@ -1692,8 +1715,23 @@ It runs git as fleetd does, and answers 2 for a repository whose own
 `actions/checkout` `persist-credentials: false`, as some versions keep the
 token in an included file.
 
-A plan without `checks` passes the gate's CI step unchecked. `require_checks:
-true` in `plan.yaml` makes that a failure.
+Of skips, `.skip`, `.only`, `it['skip']`, `xit`, `@pytest.mark.skip` and
+`@unittest.skip` are always red. One that can depend on the machine (Go's
+`t.Skip`, `pytest.mark.skipif`, `skipTest`) is red unless a commit has a
+`No-Tests: <reason>` trailer. Words in strings and comments do not count.
+
+What the `tests` check does not see yet, and a reviewer must:
+
+- a test file deleted with no source changed
+- assertions removed from a test, or a test changed only in a comment
+- source put into a directory that is named like one for tests, as `spec/`
+- a change of only `.sql` or `.sh` files
+
+It is also red for a generated file ("Code generated … DO NOT EDIT") whose name
+does not say so; `No-Tests:` is the way past.
+
+A plan without `checks` passes the gate's CI step unchecked. With
+`require_checks: true` in `plan.yaml` such a merge waits, and the lead is told.
 
 ## Every session knows KARMAX — the `karmax` skill and `fleetctl karmax ask`
 
