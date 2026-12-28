@@ -81,7 +81,7 @@ func TestTwoWriteWhileOneTypes(t *testing.T) {
 	for ip, name := range map[string]string{ada: "ada", bob: "bob"} {
 		wg.Go(func() {
 			for i := range 2 {
-				if code, body := do(ip, "POST", fmt.Sprintf(`{"text":"%s says %d","id":"%s-message-%d","queue":true}`, name, i, name, i)); code != 200 || !strings.Contains(body, `"queued":true`) || !strings.Contains(body, `"why":"box"`) {
+				if code, body := do(ip, "POST", fmt.Sprintf(`{"text":"%s says %d","id":"%s-message-%d","queue":true}`, name, i, name, i)); code != 200 || !strings.Contains(body, `"queued":true`) || !strings.Contains(body, `"why":"box","place":1`) && !strings.Contains(body, `"why":"behind"`) {
 					t.Errorf("%d %s", code, body)
 				}
 			}

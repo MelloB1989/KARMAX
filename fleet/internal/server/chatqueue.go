@@ -181,7 +181,7 @@ func (q *ChatQueue) run(ctx context.Context, session string, woken <-chan struct
 			again, err = q.next(ctx, session)
 			return err
 		})
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			q.logf("session %s: %v", session, err)
 		}
 		if again && err == nil {
@@ -598,7 +598,9 @@ func (q *ChatQueue) answer(r *http.Request, x ledger.Queued, stays bool) (any, e
 		left := time.Until(end)
 		if left <= 0 && stays {
 			out.Queued, out.Why = true, now.Why
-			out.Place = q.place(now)
+			if out.Place = q.place(now); out.Place > 1 {
+				out.Why = fleetapi.WhyBehind
+			}
 			return out, nil
 		}
 		if left <= 0 {

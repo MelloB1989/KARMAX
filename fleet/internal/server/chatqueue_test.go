@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ import (
 )
 
 func init() {
-	queueLook, queueQuick, queueHeld, queueProof, queueGrace = 10*time.Millisecond, 200*time.Millisecond, 3*time.Second, 300*time.Millisecond, 300*time.Millisecond
+	queueLook, queueQuick, queueHeld, queueProof, queueGrace = 10*time.Millisecond, 200*time.Millisecond, 10*time.Second, 300*time.Millisecond, 300*time.Millisecond
 	queueSettle = 10 * time.Millisecond
 }
 
@@ -119,6 +120,20 @@ type queueRig struct {
 	path string
 	q    *ChatQueue
 	stop func()
+	dev  *flakyDevices
+}
+
+// flakyDevices is an access list that cannot be read at times.
+type flakyDevices struct {
+	Devices
+	fails atomic.Bool
+}
+
+func (d *flakyDevices) ResolveDevice(w tailnet.Who, now time.Time) (fleetapi.Device, error) {
+	if d.fails.Load() {
+		return fleetapi.Device{}, errors.New("database is locked")
+	}
+	return d.Devices.ResolveDevice(w, now)
 }
 
 const queueChat = chats + "/chat-mate"
@@ -133,6 +148,7 @@ func newQueueRig(t *testing.T) *queueRig {
 	t.Helper()
 	c := &queueRig{chatRig: newChatRig(t), path: filepath.Join(t.TempDir(), "fleet.db")}
 	c.desk = &queueDesk{chatFake: c.f}
+	c.dev = &flakyDevices{Devices: c.d}
 	c.f.transcript["claude-mate"] = ""
 	for n := range 5 {
 		c.who[writerIP(n+1)] = tailnet.Who{Login: fmt.Sprintf("w%d@example.com", n+1), Name: fmt.Sprintf("Writer %d", n+1), Node: "phone.tail1234.ts.net", StableID: fmt.Sprintf("nW%d", n+1)}
@@ -156,7 +172,7 @@ func (c *queueRig) start() {
 		*queueDesk
 	}{c.f, c.desk}), c.q), Tokens{Full: "full"}, nil)
 	c.cfg = &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: c.t.TempDir()}
-	c.h = Tailnet(c.api, c.who, c.d, c.cfg, WithGroups(c.g), WithHost(c.self), WithQueue(c.q))
+	c.h = Tailnet(c.api, c.who, c.dev, c.cfg, WithGroups(c.g), WithHost(c.self), WithQueue(c.q))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); c.q.Run(ctx) }()
@@ -648,4 +664,23 @@ func (w *queueStream) text() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.Body.String()
+}
+
+// The access list cannot be read: that is no answer about anybody's rights, so the message waits, and goes when it can be.
+func TestQueueRightsUnreadable(t *testing.T) {
+	t.Parallel()
+	c := newQueueRig(t)
+	c.desk.blocks(fleetapi.WhyBox)
+	_, one := c.send(writerIP(1), "message-one", "one", true)
+	c.dev.fails.Store(true)
+	c.desk.blocks("")
+	c.until("it waits for that", func() bool {
+		x, _ := c.db.QueuedByID(one.Message)
+		return x.State == ledger.QueueWaiting && x.Why == fleetapi.WhyRights
+	})
+	if got := c.desk.got(); len(got) != 0 {
+		t.Fatalf("%q", got)
+	}
+	c.dev.fails.Store(false)
+	c.until("it is in", func() bool { return len(c.desk.got()) == 1 })
 }

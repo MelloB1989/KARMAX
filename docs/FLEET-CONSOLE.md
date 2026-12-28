@@ -305,6 +305,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/chat/sessions/{id}/messages` | tailscale | your own client | its messages after a cursor; a long poll with `wait` |
 | `GET /v1/chat/sessions/{id}/stream` | tailscale | your own client | it as it goes, `text/event-stream` |
 | `POST /v1/chat/sessions/{id}/messages` | tailscale | your own client | write to it |
+| `DELETE /v1/chat/sessions/{id}/messages/{message}` | tailscale | your own client | take back a message of yours that waits |
 | `POST /v1/chat/sessions/{id}/answer` | tailscale | your own client | answer the question it asks |
 | `POST /v1/chat/sessions/{id}/settings` | tailscale | your own client | switch its model or effort, from its next turn on |
 | `GET /v1/agents/{slot}/chat` | tailscale | your own client | what a slot is at, for `agents.watch` |
