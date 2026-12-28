@@ -317,8 +317,8 @@ func (m *Manager) Sync(ctx context.Context) error {
 
 // sync brings the record and tmux in line, and returns what runs. On a new
 // boot, or when the tmux server died, every session not running is made
-// again, in order. Otherwise one not running was closed, and is forgotten. Each running session's
-// Claude Code session is followed. m.mu is held.
+// again, in order. Otherwise one not running was closed, and is forgotten.
+// Each running session's Claude Code session is followed. m.mu is held.
 func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 	m.loadAll()
 	scanProcs()

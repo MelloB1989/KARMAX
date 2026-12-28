@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -348,5 +350,40 @@ func TestCloseWithAnOutcome(t *testing.T) {
 	s, err = f.CloseProject(ctx, "shop", fleetapi.ProjectClose{Outcome: "dropped"}, t1)
 	if err != nil || s.Outcome != "dropped" || s.Milestones[0].State != ledger.MilestoneCancelled || planTask(t, f, "cart").State != ledger.PlanCancelled {
 		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+// Restarts and plans passes at the same time bring back one lead.
+func TestRestartsAtOnceStartOneLead(t *testing.T) {
+	t.Parallel()
+	f, d := openShop(t)
+	d.lose()
+	var wg sync.WaitGroup
+	var ok atomic.Int32
+	for i := range 8 {
+		wg.Go(func() {
+			if i%2 == 0 {
+				f.watchLead(context.Background(), "shop", t1)
+			} else if _, err := f.RestartLead(context.Background(), "shop", t1); err == nil {
+				ok.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	f.Settle()
+	if d.starts() != 2 || ok.Load() > 1 {
+		t.Fatalf("%d starts, %d restarts went through", d.starts(), ok.Load())
+	}
+}
+
+// The plans pass itself looks after the lead: nobody calls watchLead by hand.
+func TestTheTickBringsAMissingLeadBack(t *testing.T) {
+	t.Parallel()
+	f, d := openShop(t)
+	d.lose()
+	f.tickPlans(context.Background(), t1)
+	f.Settle()
+	if d.starts() != 2 {
+		t.Fatalf("%d starts", d.starts())
 	}
 }
