@@ -127,8 +127,11 @@ func (m *Manager) move(ctx context.Context, from, to string, only []string, was 
 		}
 		if len(only) == 0 && len(stray) < len(textsOf(dst.Content)) {
 			// All moved: the old path reads the new one from now on.
-			return Moved{Step: MoveDone}, m.aliasMove(from, file, to)
+			if err := m.aliasMove(from, file, to); err != nil {
+				return Moved{Step: MoveDone}, err
+			}
 		}
+		m.follow(ctx, file) // only now: the old path may read the new one
 		return Moved{Step: MoveDone}, nil
 	}
 	known, err := m.factSources([]string{file})

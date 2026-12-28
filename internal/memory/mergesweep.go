@@ -518,7 +518,9 @@ func (m *Manager) giveWay(ctx context.Context, n MergeNote, saved Saved) error {
 		return fmt.Errorf("%w: nothing on its way takes the place of %s", ErrKept, n.Handle)
 	}
 	e := MemoryEntry{ID: n.File, Urgency: asked(ctx), After: saved.ID, AfterAt: by.Path, AfterSays: hashedFacts(says)}
-	_, err = out.queue(m.namespace, m.agentID, rowFact, n.File, e, []string{n.Text}, nil)
+	if _, err = out.queue(m.namespace, m.agentID, rowFact, n.File, e, []string{n.Text}, nil); err == nil {
+		m.follow(ctx, n.File)
+	}
 	return err
 }
 
@@ -573,7 +575,8 @@ func (m *Manager) changedSince(ctx context.Context, into mergedInto) (string, er
 
 // toldSince reports a merged note that somebody else has said since. It goes by
 // where the note is recorded to come from: a telling for the same readers as
-// the merged note's leaves no record of its own.
+// the merged note's leaves no record of its own. A merge made before a direct
+// chat's record had a name of its own (sourceRows) has the older name.
 func (m *Manager) toldSince(into mergedInto) (bool, error) {
 	if into.Source == nil {
 		return false, nil
@@ -582,8 +585,12 @@ func (m *Manager) toldSince(into mergedInto) (bool, error) {
 	for _, r := range sourceRows(m.namespace, m.mergedAt(into), into.Text, *into.Source, time.Now()) {
 		own[r.ID] = true
 	}
-	rows, err := m.db.MemorySources([]string{docKey(m.namespace, m.mergedAt(into))})
-	return slices.ContainsFunc(rows, func(r store.MemorySourceRow) bool { return r.Fact == factHash(into.Text) && !own[r.ID] }), err
+	doc := docKey(m.namespace, m.mergedAt(into))
+	older := sourceID(doc, factHash(into.Text), into.Source.audience(), into.Source.Boundary, "")
+	rows, err := m.db.MemorySources([]string{doc})
+	return slices.ContainsFunc(rows, func(r store.MemorySourceRow) bool {
+		return r.Fact == factHash(into.Text) && !own[r.ID] && !(r.ID == older && isDirect(r) && into.Source.origin() == originDirect)
+	}), err
 }
 
 // FinishMerges takes back the merges that were cut off, and goes on with the
@@ -752,7 +759,7 @@ func (m *Manager) undoMerge(ctx context.Context, r store.MergeUndo) error {
 		if err := m.db.DropSaid([]string{saidID(docKey(m.namespace, m.mergedAt(into)), factHash(into.Text))}); err != nil {
 			return err
 		}
-		m.follow(ctx, at)
+		m.follow(ctx, m.mergedAt(into))
 	}
 	m.log.Info("memory: a merge was undone", zap.String("run", r.Run), zap.Int("notes", len(notes)))
 	return m.db.SetMergeUndo(r.ID, store.MergeUndone)
