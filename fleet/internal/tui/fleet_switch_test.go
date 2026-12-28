@@ -296,6 +296,7 @@ func (changedClient) DeskTerm(context.Context, string, int, int, bool) (fleetapi
 }
 
 // goroutinesOf is the stacks of m's goroutines: the package's other tests run beside this one.
+// One that has not run yet is missing, for its stack does not name m.
 func goroutinesOf(m *termMgr) []string {
 	b := make([]byte, 8<<20)
 	b = b[:runtime.Stack(b, true)]
@@ -330,12 +331,17 @@ func TestAFleetChangeEndsTheOldTerminals(t *testing.T) {
 		tm.mu.Unlock()
 		m.connect(tm, false)
 	}
-	// Each terminal has a drain and a send until it is dropped. A goroutine that has not run yet does not show whose it is.
+	// Each terminal has a drain and a send, which end only with it: all four are seen first, or none left would prove nothing.
 	if !waitFor(10*time.Second, func() bool {
-		all := strings.Join(goroutinesOf(m), "\n\n")
-		return strings.Count(all, "(*termMgr).drain(") == 2 && strings.Count(all, "(*termMgr).send(") == 2
+		n := 0
+		for _, g := range goroutinesOf(m) {
+			if strings.Contains(g, "(*termMgr).drain(") || strings.Contains(g, "(*termMgr).send(") {
+				n++
+			}
+		}
+		return n == 4
 	}) {
-		t.Fatalf("not the manager's four goroutines:\n%s", strings.Join(goroutinesOf(m), "\n\n"))
+		t.Fatalf("the manager's four goroutines are not recognized:\n%s", strings.Join(goroutinesOf(m), "\n\n"))
 	}
 	a.Update(FleetChangedMsg{})
 	if !waitFor(10*time.Second, func() bool { return len(goroutinesOf(m)) == 0 }) {

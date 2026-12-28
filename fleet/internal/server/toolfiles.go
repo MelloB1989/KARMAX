@@ -144,7 +144,6 @@ func (g *Groups) serveFolder(url string) func(http.ResponseWriter, *http.Request
 		h.Set("Content-Type", kind)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
-		h.Set("Cache-Control", "no-cache")
 		http.ServeContent(w, r, file, fi.ModTime(), body)
 		return streamed{}, nil
 	}

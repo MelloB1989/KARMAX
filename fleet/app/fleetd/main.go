@@ -28,6 +28,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/ext"
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/awsdash"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
@@ -39,6 +40,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
+	notes "github.com/MelloB1989/karmax/fleet/internal/notify"
 	"github.com/MelloB1989/karmax/fleet/internal/otlp"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/quotaprobe"
@@ -268,12 +270,12 @@ func run(cfgPath string, once bool) error {
 		// host) must not use up the time the orchestrator's quota needs.
 		qctx, qcancel := context.WithTimeout(ctx, 15*time.Second)
 		defer qcancel()
-		if q, err := karmax.Quota(qctx); err == nil {
+		if p, live := f.Probed(o.Name, now, daemon.ProbeLive); live { // the tick has recorded it
+			orchQuota.Store(&outbound.Quota{FiveHour: p.FiveHour, FiveHourResets: p.FiveHourResets, SevenDay: p.SevenDay, SevenDayResets: p.SevenDayResets})
+		} else if q, err := karmax.Quota(qctx); err == nil {
 			orchQuota.Store(q)
-			if _, live := f.Probed(o.Name, now, 3*cfg.QuotaProbe); !live {
-				_ = db.AddQuota(ledger.Quota{Account: o.Name, At: now, FiveHour: q.FiveHour, FiveResets: q.FiveHourResets,
-					SevenDay: q.SevenDay, SevenResets: q.SevenDayResets, Source: "harness"})
-			}
+			_ = db.AddQuota(ledger.Quota{Account: o.Name, At: now, FiveHour: q.FiveHour, FiveResets: q.FiveHourResets,
+				SevenDay: q.SevenDay, SevenResets: q.SevenDayResets, Source: "harness"})
 		}
 		if err := writeDashboard(dash, f, db, orchQuota.Load(), now); err != nil {
 			log.Printf("dashboard: %v", err)
@@ -315,6 +317,17 @@ func run(cfgPath string, once bool) error {
 	if cfg.Skills.On() {
 		ops = server.WithSkills(ops, &skills.Registry{Dirs: cfg.Skills.SkillDirs(cfg.Home), Except: cfg.Skills.Unpublished()})
 	}
+	// The files people attach to what they write to a session (fleet.yaml files.store).
+	var attached *attach.Manager
+	if dk != nil {
+		attached = f.Attach(dk)
+	} else {
+		attached = f.Attach(nil)
+	}
+	if attached != nil {
+		attached.Over = server.ChatFilesOver(ops)
+		ops = server.WithChatFiles(ops, attached)
+	}
 	// The operator's own notes for the karmax skill: private, on this
 	// machine, read by their side only.
 	ops = server.WithKarmaxNotes(ops, cfg.Karmax.SkillNotes)
@@ -335,14 +348,15 @@ func run(cfgPath string, once bool) error {
 		ops = server.WithFiles(ops, server.HostFiles(fm), lan)
 	}
 	var groups *server.Groups
+	var hosts atomic.Pointer[exthost.Hosts] // the extensions, once they are started
+	var rights *server.RepoRights
+	var notices *server.Notices
 	f.SetPeople(func() map[string]who.Entry {
 		if groups == nil {
 			return nil
 		}
 		return groups.Config().People
 	})
-	var hosts atomic.Pointer[exthost.Hosts] // the extensions, once they are started
-	var rights *server.RepoRights
 	if cfg.Tailnet != nil {
 		fits := daemon.AgentsOf(cfg)
 		groups = &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
@@ -391,6 +405,9 @@ func run(cfgPath string, once bool) error {
 		}); err != nil {
 			return err
 		}
+		if attached != nil {
+			f.AttachToChats(chats, attached)
+		}
 		ops = server.WithAccess(ops, groups)
 		if dk != nil && cfg.Karmax.APIURL != "" {
 			secret, err := deskMemorySecret(cfg.StateDir)
@@ -413,6 +430,23 @@ func run(cfgPath string, once bool) error {
 					return l.Sessions[i], true
 				}})
 		}
+		sender := &notes.Service{DB: db, Content: cfg.Notifications.Content, Clean: f.Clean, Log: log.Printf}
+		if cfg.Notifications.Expo {
+			sender.Push = &notes.Expo{Token: env[cfg.Notifications.ExpoTokenEnv]}
+		}
+		notifier := server.WithNotify(ops, sender, groups)
+		ops = notifier
+		notices = &server.Notices{N: notifier, Of: f, Log: log.Printf, Chats: func() []server.ChatAnswers {
+			var out []server.ChatAnswers
+			for _, c := range chats.All() {
+				out = append(out, server.ChatAnswers{ID: c.ID, Owner: c.Owner, Title: c.Title, Profile: c.Profile, Answered: c.Answered})
+			}
+			return out
+		}}
+		if dk != nil {
+			notices.Desk = dk
+		}
+		go sender.Run(ctx)
 	}
 	tokens.Leads = f.LeadProject // each project lead's own token (lead.go)
 	tokens.RightsChanged = f.RightsChanged
@@ -422,8 +456,15 @@ func run(cfgPath string, once bool) error {
 	if err != nil {
 		log.Printf("extensions: none runs until fleetd starts with a good file: %v", err)
 	} else {
-		hosts.Store(exthost.Start(ctx, conf, f, cfg.StateDir, log.Printf))
-		ops = server.WithExtensions(ops, hosts.Load())
+		started := exthost.Start(ctx, conf, f, cfg.StateDir, log.Printf)
+		hosts.Store(started)
+		if notices != nil {
+			notices.N.AskExtensions(started.NoticesRead)
+			started.Tell(func(from string, n ext.Notice) error {
+				return notices.N.NotifyChange(from, n.To, n.Title, n.Body, n.Link, n.Key)
+			})
+		}
+		ops = server.WithExtensions(ops, started)
 	}
 	if rights != nil {
 		rights.Started(conf.RepoRights, err == nil)
@@ -519,6 +560,12 @@ func run(cfgPath string, once bool) error {
 	tick(ctx)
 	if m := f.AgentChats(); m != nil {
 		go m.Run(ctx) // once the first look has said which agents are up
+	}
+	if notices != nil {
+		go notices.Run(ctx)
+	}
+	if attached != nil {
+		go attached.Run(ctx) // folders of sessions that ended while fleetd was away go first
 	}
 	t := time.NewTicker(cfg.Thresholds.Tick)
 	defer t.Stop()

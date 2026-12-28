@@ -32,16 +32,21 @@ const (
 	TasksCancel = "tasks.cancel"
 	Projects    = "projects.view"
 	FilesGet    = "files.get"
-	DeskView    = "desk.view"
-	DeskSend    = "desk.send"
-	DeskAnswer  = "desk.answer"
-	DeskCreate  = "desk.create"
-	DeskEnd     = "desk.end"
-	FleetBoard  = "fleet.board"
 	// MemoryRecall has no route: it is about what fleetd adds to a session.
 	MemoryRecall = "memory.recall"
-	AgentsWatch  = "agents.watch"
-	AgentsSteer  = "agents.steer"
+	// ApprovalsView and ApprovalsDecide are the fleet's approvals: ApprovalView names the kind that is a command on
+	// fleetd's host.
+	ApprovalsView   = "approvals.view"
+	ApprovalsDecide = "approvals.decide"
+	NotifySend      = "notify.send"
+	DeskView        = "desk.view"
+	DeskSend        = "desk.send"
+	DeskAnswer      = "desk.answer"
+	DeskCreate      = "desk.create"
+	DeskEnd         = "desk.end"
+	FleetBoard      = "fleet.board"
+	AgentsWatch     = "agents.watch"
+	AgentsSteer     = "agents.steer"
 )
 
 // The limits an entry can set.
@@ -62,6 +67,8 @@ const (
 	// PerSubject is how many chats on one subject that are not ended, per login; not set, no limit.
 	PerSubject = "per_subject"
 	Reach      = "reach"   // of memory: own | organisation | all
+	Kinds      = "kinds"   // kinds of approvals
+	Groups     = "groups"  // of customize.yaml
 	Detail     = "detail"  // all | words: how much of an agent's tools is shown
 	Trusted    = "trusted" // true: the agents need not be sandboxes
 )
@@ -103,15 +110,34 @@ const (
 	watched  = "/v1/agents/{slot}/chat"
 )
 
+// Attached files go with the right to the chat they are for: who may write to
+// it, or start it, attaches; who may read it opens them.
+var (
+	about       = []string{"GET /v1/about"}
+	filesAttach = append([]string{"POST /v1/files", "POST /v1/files/{id}/done"}, about...)
+	filesOpen   = append([]string{"GET /v1/files/{id}", "GET /v1/chat/files"}, about...)
+)
+
+func with(routes []string, more ...[]string) []string {
+	for _, m := range more {
+		for _, r := range m {
+			if !slices.Contains(routes, r) {
+				routes = append(routes, r)
+			}
+		}
+	}
+	return routes
+}
+
 // Table is every API a group can be given.
 var Table = []API{
 	{Name: ChatView, Access: true, About: "list and read chat sessions on fleetd's host",
-		Routes: []string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}},
-	{Name: ChatCreate, Access: true, About: "start a chat session on fleetd's host", Routes: []string{"POST " + chats}},
-	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: []string{"POST " + chatMsgs, "POST " + chatAnsw}},
+		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, filesOpen)},
+	{Name: ChatCreate, Access: true, About: "start a chat session on fleetd's host", Routes: with([]string{"POST " + chats}, filesAttach)},
+	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: with([]string{"POST " + chatMsgs, "POST " + chatAnsw}, filesAttach)},
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
-		Routes: []string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs, "POST " + chatSets},
+		Routes: with([]string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs, "POST " + chatSets}, filesAttach, filesOpen),
 		Limits: []string{Profiles, Repos, Sessions, Models, Efforts, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
 	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
 		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},
@@ -126,23 +152,29 @@ var Table = []API{
 	{Name: Projects, About: "projects and their plans' progress, without briefs",
 		Routes: []string{"GET /v1/projects", "GET /v1/projects/{id}"}, Limits: []string{ProjectN}, Needs: []string{ProjectN}},
 	{Name: DeskView, Named: true, About: "list and read the named sessions of the desk, a project's lead among them",
-		Routes: []string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, Limits: []string{Sessions, ProjectN}},
+		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, filesOpen), Limits: []string{Sessions, ProjectN}},
 	{Name: DeskSend, Named: true, About: "write to the named sessions of the desk: a shell as the OS user each runs as",
-		Routes: []string{"POST " + chatMsgs, "POST " + chatSets}, Limits: []string{Sessions, ProjectN, Models, Efforts}},
+		Routes: with([]string{"POST " + chatMsgs, "POST " + chatSets}, filesAttach), Limits: []string{Sessions, ProjectN, Models, Efforts}},
 	{Name: DeskAnswer, Named: true, About: "answer the questions of the named sessions of the desk, in one's own words too",
 		Routes: []string{"POST " + chatAnsw}, Limits: []string{Sessions, ProjectN}},
 	{Name: DeskCreate, Named: true, About: "start a session of the desk by one of these names: a shell as the group's OS user, or as fleetd's own with as_operator",
-		Routes: []string{"GET /v1/chat/folders", "POST " + chats}, Limits: []string{Sessions, Dirs, Models, Efforts, Open}, Needs: []string{Dirs}},
+		Routes: with([]string{"GET /v1/chat/folders", "POST " + chats}, filesAttach), Limits: []string{Sessions, Dirs, Models, Efforts, Open}, Needs: []string{Dirs}},
 	{Name: DeskEnd, Named: true, About: "end the named sessions of the desk",
 		Routes: []string{"DELETE " + chatOne}, Limits: []string{Sessions, ProjectN}},
 	{Name: FleetBoard, About: "the board: each agent, its state and the title, project and repo of its task, never a brief",
 		Routes: []string{"GET /v1/board"}, Limits: []string{Agents, ProjectN}},
 	{Name: MemoryRecall, Named: true, About: "what memory tells the person in the named sessions of the desk, and in their chats with an agent by these profiles",
 		Limits: []string{Sessions, ProjectN, Profiles, Reach}, Needs: []string{Reach}},
+	{Name: ApprovalsView, About: "the approvals that wait and the ones decided in the last 7 days, with their arguments: what an agent wants to send too",
+		Routes: []string{"GET /v1/approvals/board", "GET /v1/approvals/{id}/detail"}, Limits: []string{Agents, ProjectN, Kinds}},
+	{Name: ApprovalsDecide, About: "say yes or no to an approval one sees, for the operator: a karmax call runs in the operator's accounts, a view's command on fleetd's host",
+		Routes: []string{"POST /v1/approvals/{id}/decide"}, Limits: []string{Agents, ProjectN, Kinds}, Needs: []string{Kinds}},
+	{Name: NotifySend, About: "send a notification to people of the fleet, in one's own name",
+		Routes: []string{"POST /v1/notifications/send"}, Limits: []string{Groups, Day}},
 	{Name: AgentsWatch, Named: true, About: "watch the named agents at their work, read only: who has it reads their briefs, code and tool output",
-		Routes: []string{"GET " + watched, "GET " + watched + "/messages", "GET " + watched + "/stream"}, Limits: []string{Agents, ProjectN, Detail}, Needs: []string{Agents}},
+		Routes: with([]string{"GET " + watched, "GET " + watched + "/messages", "GET " + watched + "/stream"}, filesOpen), Limits: []string{Agents, ProjectN, Detail}, Needs: []string{Agents}},
 	{Name: AgentsSteer, Named: true, About: "write to the named agents about their open task, beside agents.watch: who has it makes an agent do things with the agent's rights",
-		Routes: []string{"POST " + watched + "/messages", "POST " + watched + "/answer"}, Limits: []string{Agents, ProjectN}, Needs: []string{Agents}},
+		Routes: with([]string{"POST " + watched + "/messages", "POST " + watched + "/answer"}, filesAttach), Limits: []string{Agents, ProjectN}, Needs: []string{Agents}},
 	{Name: FilesGet, About: "download from a folder of files:", Limits: []string{Files}, Needs: []string{Files}},
 }
 
@@ -155,6 +187,13 @@ const (
 
 // Always says a route's pattern is one of those.
 func Always(pattern string) bool { return pattern == Whoami || pattern == Extensions }
+
+// Own says a route's pattern is about the caller's own notifications: everybody in a group may ask it, within the
+// limits of a member's requests.
+func Own(pattern string) bool { return slices.Contains(own, pattern) }
+
+var own = []string{"GET /v1/devices", "POST /v1/devices", "DELETE /v1/devices/{id}", "GET /v1/notifications", "POST /v1/notifications/read",
+	"GET /v1/notifications/settings", "PUT /v1/notifications/settings"}
 
 // Add puts an extension's APIs into the table. It is for a program's start
 // alone, before anything reads the table.
@@ -228,6 +267,9 @@ func muxOf(table []API) (mux *http.ServeMux, err error) {
 	seen := map[string]bool{Whoami: true, Extensions: true}
 	mux.Handle(Whoami, http.NotFoundHandler())
 	mux.Handle(Extensions, http.NotFoundHandler())
+	for _, r := range own {
+		mux.Handle(r, http.NotFoundHandler())
+	}
 	for _, a := range table {
 		for _, r := range a.Routes {
 			if !seen[r] {
@@ -269,6 +311,8 @@ type Rule struct {
 	Turns    int      `yaml:"turns,omitempty"`
 	Trusted  bool     `yaml:"trusted,omitempty"`
 	Reach    string   `yaml:"reach,omitempty"`
+	Kinds    []string `yaml:"kinds,omitempty"`
+	Groups   []string `yaml:"groups,omitempty"`
 	// PerSubject has no default: 0 is no limit.
 	PerSubject int    `yaml:"per_subject,omitempty"`
 	Detail     string `yaml:"detail,omitempty"`
@@ -417,6 +461,10 @@ func (r Rule) list(limit string) []string {
 		return r.Files
 	case Dirs:
 		return r.Dirs
+	case Kinds:
+		return r.Kinds
+	case Groups:
+		return r.Groups
 	}
 	return nil
 }
@@ -522,4 +570,19 @@ func orNone(l []string) string {
 		return "no limits"
 	}
 	return strings.Join(l, ", ")
+}
+
+// ApprovalKinds are the kinds of approvals that kinds: names, as the ledger has them.
+var ApprovalKinds = []string{"karmax", "merge", "plan", "spec", ApprovalOfView}
+
+// ApprovalOfView is the approval of a view's command, a shell on fleetd's host: a decide entry must name it, no
+// pattern covers it.
+const ApprovalOfView = "view"
+
+// Approval says an entry covers an approval of a kind, by an agent, in a project ("" is none).
+func (r Rule) Approval(kind, agent, project string) bool {
+	if r.API == ApprovalsDecide && kind == ApprovalOfView && !slices.Contains(r.Kinds, kind) {
+		return false
+	}
+	return Has(r.Kinds, kind) && Has(r.Agents, agent) && Has(r.Projects, project)
 }

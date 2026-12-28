@@ -116,7 +116,7 @@ func (f *Fleet) answerHeld(ctx context.Context, task, from, agent, text string, 
 	if a == nil || a.done {
 		return false
 	}
-	if err := f.db.AddRelay(ledger.Relay{From: from, To: agent, Task: task, Text: text, Kind: ledger.KindAnswer, At: now, Delivered: true}); err != nil {
+	if err := f.db.AddRelay(ledger.Relay{From: from, To: agent, Task: task, Text: text, Kind: ledger.KindAnswer, At: now, Delivered: true, Writer: f.Writer(ctx, from, now)}); err != nil {
 		f.Log("ledger: answer on %s: %v", task, err)
 	}
 	a.done = true

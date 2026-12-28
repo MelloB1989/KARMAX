@@ -32,6 +32,18 @@ const maxAbout = 200
 // aRepo is a repo right in the code folder: a slash or a dot first would lead elsewhere.
 var aRepo = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$`)
 
+// attachedFolder is where a chat's attached files lie, beside its repos: one
+// laid out there or put away would take them with it.
+const attachedFolder = "files"
+
+// overAttached says that a repo would lie in the folder of the attached files.
+func overAttached(repo string) bool {
+	first, _, _ := strings.Cut(path.Clean(repo), "/")
+	return first == attachedFolder
+}
+
+const noFilesRepo = "%s: a repo called %q cannot be in a chat: the folder of that name holds the files that people attach. Rename the repo's folder, or leave it out"
+
 // PlainRepo says a name is one plain folder's.
 func PlainRepo(name string) bool { return aRepo.MatchString(name) && !strings.Contains(name, "..") }
 
@@ -64,7 +76,7 @@ func (p Profile) More(here []string) []string {
 }
 
 func (p Profile) opens(name string) bool {
-	return PlainRepo(name) && !slices.ContainsFunc(p.Repos, func(r string) bool { return r == name || strings.HasPrefix(r, name+"/") }) &&
+	return PlainRepo(name) && name != attachedFolder && !slices.ContainsFunc(p.Repos, func(r string) bool { return r == name || strings.HasPrefix(r, name+"/") }) &&
 		!slices.ContainsFunc(p.MoreRepos.Except, func(x string) bool { return fold(x, name) })
 }
 
@@ -85,6 +97,8 @@ func (c Config) checkMore(p Profile, at string, bad func(key, format string, a .
 	for _, n := range p.MoreRepos.Names {
 		if n != "*" && !PlainRepo(n) {
 			bad("more_repos.names", "more_repos: %q: want the plain name of a folder right under the code directory, or \"*\"", n)
+		} else if overAttached(n) {
+			bad("more_repos.names", noFilesRepo, "more_repos", n)
 		}
 	}
 	for _, x := range p.MoreRepos.Except {

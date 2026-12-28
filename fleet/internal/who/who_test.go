@@ -103,3 +103,26 @@ func TestEntries(t *testing.T) {
 		}
 	}
 }
+
+// Wrote reads back what Line and SessionLine write, and nothing else.
+func TestWroteReadsTheLine(t *testing.T) {
+	for _, p := range []Person{
+		{Name: "Ada Example", Email: "ada@example.com", Role: Admin, Way: App},
+		{Name: "Ram Example", Login: "ram", Role: Group("shop"), Way: CLI},
+	} {
+		if got, s := Wrote(p.Line()); got == nil || s != "" || got.Name != p.Name || got.Email != p.Email || got.Login != p.Login {
+			t.Errorf("%s: %+v %q", p.Line(), got, s)
+		}
+		if got, s := Wrote(SessionLine("karmax", &p)); got == nil || s != "karmax" || got.Name != p.Name || got.Email != p.Email || got.Login != p.Login {
+			t.Errorf("%s: %+v %q", SessionLine("karmax", &p), got, s)
+		}
+	}
+	if p, s := Wrote(SessionLine("karmax", nil)); p != nil || s != "karmax" {
+		t.Errorf("a session of nobody's: %+v %q", p, s)
+	}
+	for _, l := range []string{"", "go on", "From: ada"} {
+		if p, s := Wrote(l); p != nil || s != "" {
+			t.Errorf("%q: %+v %q", l, p, s)
+		}
+	}
+}

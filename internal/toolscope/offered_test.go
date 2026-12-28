@@ -54,3 +54,9 @@ func TestAToolThatDoesNotSayItStartsNothingIsTheOperators(t *testing.T) {
 		t.Errorf("with people off: %s", why)
 	}
 }
+
+func TestOnlyTheOperatorNotifiesPeopleOfTheFleet(t *testing.T) {
+	if ClassOf("app.notify") != OperatorData || OfferedTool(tools.ToolManifest{Name: "app.notify"}) {
+		t.Error("app.notify sends with the fleet's full token, and somebody else is offered it")
+	}
+}

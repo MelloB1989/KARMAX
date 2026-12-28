@@ -105,7 +105,7 @@ func (c chatRights) switches(s fleetapi.DeskSession) (rules []allow.Rule) {
 // maySet is what c may switch a session of the desk to, nil for nothing, and
 // while Claude Code's models are not known. It never waits.
 func (c chatRights) maySet(d ChatDesk, s fleetapi.DeskSession) *fleetapi.ChatMay {
-	w, ok := d.(chatSwitcher)
+	w, ok := deskAs[chatSwitcher](d)
 	if !ok || !s.Running {
 		return nil
 	}
@@ -139,7 +139,7 @@ func chatSettingsRoute(handle func(string, func(http.ResponseWriter, *http.Reque
 		if err != nil {
 			return nil, err
 		}
-		sw, ok := d.(chatSwitcher)
+		sw, ok := deskAs[chatSwitcher](d)
 		if !ok {
 			return nil, conflict{errors.New("this desk switches no models")}
 		}

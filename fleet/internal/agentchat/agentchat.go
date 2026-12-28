@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -61,15 +62,8 @@ type Writer struct {
 	Device string `json:"device,omitempty"`
 	Shared bool   `json:"shared,omitempty"`
 	Admin  bool   `json:"admin,omitempty"`
-	// Person is them by name: it is filed with the message, not here.
-	Person who.Person `json:"-"`
-}
 
-// by is the person a message is filed under.
-func (w Writer) by() *who.Person {
-	p := w.Person
-	p.Login = cmp.Or(p.Login, w.Login)
-	return &p
+	Person who.Person `json:"-"` // as the session and the readers are told; the rights go by the login and the device
 }
 
 // written is a message of somebody other than the chat's owner.
@@ -124,7 +118,6 @@ type Chat struct {
 
 	Set *Choice `json:"set,omitempty"` // what its owner switched it to (settings.go)
 
-	By who.Person `json:"-"` // for Create: who writes the first message
 	// Of a chat whose owner may not read every repo, or that opens some (repos.go).
 	Open []string `json:"open,omitempty"` // the repos it opened
 	// Others wrote those messages that had no answer yet when they came: a
@@ -133,7 +126,8 @@ type Chat struct {
 	Had    []string  `json:"had"`           // the repos that its session may have read; nil is not known
 	Gen    int       `json:"gen,omitempty"` // how often all of it was dropped, for a repo its owner may not read any more
 
-	Existing bool `json:"-"` // of Create's answer: a start was answered with a chat that was there
+	By       who.Person `json:"-"` // for Create: who writes the first message
+	Existing bool       `json:"-"` // of Create's answer: a start was answered with a chat that was there
 }
 
 type running struct {
@@ -207,11 +201,16 @@ type Manager struct {
 	Stale func(repo string) time.Time
 	// Floor is how many bytes stay free on an agent's disk; DefaultFloor.
 	Floor int64
-	Log   func(format string, args ...any)
+	// File brings an attached file, checked, as a tar with files/<id>/<name>; nil when there is no store.
+	File func(ctx context.Context, id string) (io.ReadCloser, error)
+	// FilesMost is how many bytes of files one chat has in its container at most.
+	FilesMost int64
+	Log       func(format string, args ...any)
 
 	mu      sync.Mutex
 	chats   map[string]*Chat
 	busy    map[string]bool
+	noFiles map[string]string    // chat → why its message's files are not with its agent
 	limited map[string]time.Time // agent → when it is tried again
 	cleanAt map[string]time.Time // chat → when its files are asked away again
 	served  map[string]time.Time // login → when it last had a turn
@@ -337,7 +336,7 @@ var ErrOtherAsk = errors.New("this id was used for another request: make a new o
 // not ended and those of the last day, as it is filed; mine, of a chat made before.
 //
 // A login's answers of the day bound a new chat with a first message too.
-func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(held, day []Chat) error, mine func(Chat) error) (Chat, error) {
+func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(held, day []Chat) error, mine func(Chat) error, files ...fleetapi.ChatFile) (Chat, error) {
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)
 	c.ID, c.Created, c.Last = "agent-"+hex.EncodeToString(b), now.UTC(), now.UTC()
@@ -347,6 +346,7 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(h
 	if c.Subject != "" {
 		what = append(what, c.Subject)
 	}
+	what = append(what, idsOf(files)...)
 	filed, had, err := m.asked(c.Owner, "", ask, what...)
 	if err != nil {
 		return Chat{}, err
@@ -375,17 +375,17 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(h
 	}
 	err = allowed(held, day)
 	if there := (*TakenError)(nil); errors.As(err, &there) && there.Join {
-		return m.join(there.Chats[0].ID, text, Writer{Login: c.Owner, Device: c.Device, Shared: c.Shared, Admin: c.Admin, Person: c.By}, filed, now, mine)
+		return m.join(there.Chats[0].ID, text, files, Writer{c.Owner, c.Device, c.Shared, c.Admin, c.By}, filed, now, mine)
 	}
 	if err != nil {
 		return Chat{}, err
 	}
 	var add *ledger.ChatMessage
-	if strings.TrimSpace(text) != "" {
+	if strings.TrimSpace(text) != "" || len(files) > 0 {
 		if err := m.spent(c, now); err != nil {
 			return Chat{}, err
 		}
-		add, c.Since = &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now, By: &c.By}, now.UTC()
+		add, c.Since = &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now, By: &c.By, Files: files}, now.UTC()
 	}
 	if c.N, err = m.DB.AddChat(c.ID, c.Owner, func(id int64) any { c.Said = id; return c }, add, filed); err != nil {
 		return Chat{}, err
@@ -412,7 +412,7 @@ func (m *Manager) asked(login, scope, id string, what ...string) (filed, had *le
 
 // Send adds a person's message and answers its id: it is kept from here on,
 // and answered in its turn. ask is as Create's, of the login that writes.
-func (m *Manager) Send(id, text string, by Writer, ask string, now time.Time, still func() error) (int64, error) {
+func (m *Manager) Send(id, text string, by Writer, ask string, now time.Time, still func() error, files ...fleetapi.ChatFile) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.chats[id]
@@ -422,7 +422,7 @@ func (m *Manager) Send(id, text string, by Writer, ask string, now time.Time, st
 	if err := still(); err != nil {
 		return 0, err
 	}
-	filed, had, err := m.asked(by.Login, id, ask, text)
+	filed, had, err := m.asked(by.Login, id, ask, append([]string{text}, idsOf(files)...)...)
 	switch {
 	case err != nil:
 		return 0, err
@@ -431,10 +431,18 @@ func (m *Manager) Send(id, text string, by Writer, ask string, now time.Time, st
 	case !c.Ended.IsZero():
 		return 0, ErrEnded
 	}
-	if err := m.say(c, text, by, filed, now); err != nil {
+	if err := m.say(c, text, files, by, filed, now); err != nil {
 		return 0, err
 	}
 	return m.chats[id].Said, nil
+}
+
+// idsOf tells one request from another that came with other files.
+func idsOf(files []fleetapi.ChatFile) (out []string) {
+	for _, f := range files {
+		out = append(out, "file "+f.ID)
+	}
+	return out
 }
 
 // spent is an ErrTooMany when a chat's owner has had all the answers of a day
@@ -555,6 +563,21 @@ func (m *Manager) Messages(id string, after int64) ([]ledger.ChatMessage, bool, 
 	return ms, false, err
 }
 
+// MessagesUpTo are a chat's last ones up to one, that one too (0: its end), and
+// the id of the one before them, 0 when there is none.
+func (m *Manager) MessagesUpTo(id string, upto int64, last int) (ms []ledger.ChatMessage, rest int64, err error) {
+	ms, err = m.DB.ChatMessagesUpTo(id, upto, last+1)
+	if len(ms) > last {
+		return ms[1:], ms[0].ID, err
+	}
+	return ms, 0, err
+}
+
+// HasMessage says whether a message is one of a chat's.
+func (m *Manager) HasMessage(id string, message int64) (bool, error) {
+	return m.DB.HasChatMessage(id, message)
+}
+
 // Status is a chat's, with its place in the queue and why it is paused, or tried again.
 func (m *Manager) Status(id string) (status string, place int, why string) {
 	m.mu.Lock()
@@ -567,6 +590,9 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 		status = fleetapi.ChatWorking
 		if !c.Turn.Live {
 			status = fleetapi.ChatStarting
+		}
+		if held := m.noFiles[id]; held != "" && !c.Turn.Live {
+			return fleetapi.ChatPaused, 0, "a file could not be brought to the agent, it is tried again: " + held
 		}
 		if why = c.again(); why == "" {
 			why, _ = m.free(c.Turn.Agent, time.Now())
@@ -814,6 +840,14 @@ func (m *Manager) turnNow(c Chat, change func(*Chat) []ledger.ChatMessage) {
 	m.save(x, add...)
 }
 
+// at says that a chat is still at the turn that c has.
+func (m *Manager) at(c Chat) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	is := m.chats[c.ID]
+	return is != nil && is.Turn != nil && is.Turn.ID == c.Turn.ID && is.Turn.Agent == c.Turn.Agent
+}
+
 // start gives a turn to its container; it is safe to do again.
 func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 	run := ctx
@@ -847,19 +881,35 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 	if set := c.Turn.Set; set != nil {
 		t.Model, t.Effort = set.Model.ID, set.Effort
 	}
+	begin := func() error { // files take the time that their size gives them, beside that of the rest
+		waited, err := m.layFiles(run, h, c)
+		if err != nil {
+			return err
+		}
+		if waited { // it may have taken long: what was asked before it may not be so any more
+			if now := m.reads(run, c, all); slices.ContainsFunc(slices.Collect(maps.Keys(r.may)), func(n string) bool { return r.one(n) && !now.one(n) }) {
+				return errors.New("while its files were on their way, who asks lost the right to read a repo, or nobody could say")
+			}
+		}
+		if !m.at(c) {
+			return errors.New("the chat ended, or went on, while its files were on their way")
+		}
+		ctx, cancel := context.WithTimeout(run, 5*time.Minute)
+		defer cancel()
+		return h.Start(ctx, t)
+	}
 	brief, err := custom.ReadBrief(m.Dir, p.Brief)
 	brief = m.withPersona(&t, c, p, brief)
-	notes := m.withMemory(ctx, &t, c)
+	t.notes = m.withMemory(ctx, &t, c)
 	t.Files = ofGen(filesSum(brief, p), c.Gen)
 	if err == nil {
 		err = m.prompt(&t, c)
-		t.Prompt += notes
 	}
 	if err == nil && c.Turn.Bring && t.Prev != "" {
 		err = m.bring(ctx, h, &t, c)
 	}
 	if err == nil {
-		err = h.Start(ctx, t)
+		err = begin()
 	}
 	if errors.Is(err, ErrUnready) { // a new chat, one that moved, or a container made anew
 		if !m.stored(c.ID, t.Prev) {
@@ -868,7 +918,6 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 		done := m.anew(c.ID)
 		defer done()
 		if err = m.prompt(&t, c); err == nil {
-			t.Prompt += notes
 			err = m.prepare(ctx, h, t, p, brief)
 			if taken := (ErrTaken{}); errors.As(err, &taken) {
 				m.Log("chat %s: on %s %v: it takes the next", c.ID, c.Turn.Agent, taken)
@@ -883,7 +932,7 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 				err = m.bring(ctx, h, &t, c)
 			}
 			if err == nil {
-				err = h.Start(ctx, t)
+				err = begin()
 			}
 		}
 	}
@@ -891,8 +940,17 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 		m.passOver(c, open)
 		return
 	}
+	if held := (errFiles{}); errors.As(err, &held) {
+		if held.never {
+			m.turnNow(c, func(x *Chat) []ledger.ChatMessage { return m.withoutFiles(x, held.Error(), time.Now()) })
+			return
+		}
+		m.waitsForFiles(c.ID, held.Error())
+		return // follow asks again
+	}
+	m.waitsForFiles(c.ID, "")
 	if err != nil {
-		if ctx.Err() == nil {
+		if run.Err() == nil {
 			m.Log("chat %s: its turn did not start on %s: %v", c.ID, c.Turn.Agent, err)
 		}
 		return // follow asks again
@@ -924,9 +982,9 @@ func lettered(p string) string {
 // begins anew.
 func signed(x ledger.ChatMessage) string {
 	if x.By == nil {
-		return plain(who.Quote(x.Text))
+		return plain(who.Quote(said(x)))
 	}
-	return x.By.Line() + "\n" + plain(who.Quote(x.Text))
+	return x.By.Line() + "\n" + plain(who.Quote(said(x)))
 }
 
 // prompt is what the person said since the last answer; without a session to go on from, all that was said before it.
@@ -955,7 +1013,12 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 		}
 	}
 	t.Prompt = strings.Join(news, "\n\n")
-	defer func() { t.Prompt = lettered(t.Prompt) }()
+	defer func() {
+		if t.notes != "" { // before everything that anybody wrote, where no message can put its own
+			t.Prompt = t.notes + "\n\n" + t.Prompt
+		}
+		t.Prompt = lettered(t.Prompt)
+	}()
 	if t.Prev != "" || len(before) == 0 {
 		return nil
 	}
@@ -1084,7 +1147,12 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 		}
 	case s.State == "none":
 		if now.Sub(c.Turn.Seen) >= lostAfter { // it cannot be started there
-			m.turnNow(c, func(x *Chat) []ledger.ChatMessage { return m.failed(x, now) })
+			m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
+				if why := m.noFiles[c.ID]; why != "" {
+					return m.withoutFiles(x, why, now)
+				}
+				return m.failed(x, now)
+			})
 			return
 		}
 		m.start(ctx, c, m.Config())

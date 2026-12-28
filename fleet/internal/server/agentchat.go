@@ -16,6 +16,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
+	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -35,6 +36,7 @@ type agentChats struct {
 	ops     Ops
 	last    *lastSaid
 	streams *held // of both kinds of chat, by login
+	files   *chatFiles
 }
 
 const agentChatID = "agent-"
@@ -254,6 +256,18 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 		x.Title = in.Profile
 	}
 	// Each entry is asked on its own: its counts are over its own profiles.
+	at := attach.At{Kind: attach.KindChat}
+	if in.ID != "" && a.files.m != nil && len(in.Files) > 0 { // asked again, its files are that chat's already
+		if had, err := a.files.m.DB.ChatAsked(c.Login, "", in.ID); err != nil {
+			return nil, err
+		} else if had != nil {
+			at.Chat = had.Chat
+		}
+	}
+	with, facts, err := a.files.forChat(r, m, in.Profile, at, in.Text, in.Files)
+	if err != nil {
+		return nil, err
+	}
 	x, err = m.Create(x, in.Text, in.ID, time.Now(), func(held, day []agentchat.Chat) error {
 		open, ps := awake(held), a.starts(c, m, in.Profile)
 		if t := taken(ps, in.Profile, x.About(), held); t != nil {
@@ -285,9 +299,13 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 			return noChat(x.ID)
 		}
 		return nil
-	})
+	}, facts...)
 	if err != nil {
 		return nil, err
+	}
+	// Its id is new, so only now: a file that a stop leaves unmarked here is found by its message (ledger.DropUnsentFiles).
+	if err := a.files.going(attach.At{Chat: x.ID, Kind: attach.KindChat}, with, func() error { return nil }); err != nil {
+		chatLog("files: %s has its first message, and the ledger does not have its files: %v", x.ID, err)
 	}
 	did := "started"
 	if x.Existing {
@@ -375,7 +393,7 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	if err := chatText(in.Text); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(in.Text) == "" {
+	if strings.TrimSpace(in.Text) == "" && len(in.Files) == 0 {
 		return nil, badRequest{errors.New("text is required")}
 	}
 	if err := askID(in.ID); err != nil {
@@ -389,11 +407,68 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 		}
 		return err
 	}
-	id, err := m.Send(x.ID, in.Text, writer(r, c), in.ID, time.Now(), still)
+	at := attach.At{Chat: x.ID, Kind: attach.KindChat}
+	with, facts, err := a.files.forChat(r, m, x.Profile, at, in.Text, in.Files)
+	if err != nil {
+		return nil, err
+	}
+	var id int64
+	err = a.files.going(at, with, func() (err error) {
+		id, err = m.Send(x.ID, in.Text, writer(r, c), in.ID, time.Now(), still, facts...)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true, "message": strconv.FormatInt(id, 10)}, nil
+}
+
+// messages puts ms into an answer, with the cursor after them.
+func (a agentChats) messages(m *agentchat.Manager, x agentchat.Chat, ms []ledger.ChatMessage, out fleetapi.ChatMessages) fleetapi.ChatMessages {
+	out.Status, _, _ = m.Status(x.ID)
+	out.Messages = []fleetapi.ChatMessage{}
+	for _, y := range ms {
+		out.Cursor = strconv.FormatInt(y.ID, 10)
+		out.Messages = append(out.Messages, agentMessage(x, y))
+	}
+	return out
+}
+
+// pageBack is a page from a chat's end, or before a cursor: up to the message it names.
+func (a agentChats) pageBack(r *http.Request, m *agentchat.Manager, page chatPage) (any, error) {
+	var before int64
+	if page.before != "" {
+		var err error
+		if before, err = strconv.ParseInt(page.before, 10, 64); err != nil || before <= 0 {
+			return nil, badPage("before", page.before)
+		}
+	}
+	_, x, err := a.find(r, m)
+	if err != nil {
+		return nil, err
+	}
+	older := ""
+	if before > 0 {
+		there, err := m.HasMessage(x.ID, before)
+		if err != nil {
+			return nil, err
+		}
+		if !there {
+			return a.messages(m, x, nil, fleetapi.ChatMessages{Older: &older, Anew: true}), nil
+		}
+	}
+	ms, rest, err := m.MessagesUpTo(x.ID, before, page.last)
+	if err != nil {
+		return nil, err
+	}
+	if rest > 0 {
+		older = strconv.FormatInt(rest, 10)
+	}
+	out := a.messages(m, x, ms, fleetapi.ChatMessages{Older: &older, Cursor: page.before})
+	for i := range out.Messages {
+		out.Messages[i].Cursor = out.Messages[i].ID
+	}
+	return out, nil
 }
 
 // writer is who a request's message is from.
@@ -414,6 +489,30 @@ func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 			return nil, badRequest{fmt.Errorf("after %q: want the cursor of an earlier answer", cursor)}
 		}
 	}
+	page, err := pageOf(r)
+	if err != nil {
+		return nil, err
+	}
+	if page.back() {
+		return a.pageBack(r, m, page)
+	}
+	if after > 0 {
+		_, x, err := a.find(r, m)
+		if err != nil {
+			return nil, err
+		}
+		there, err := m.HasMessage(x.ID, after)
+		if err != nil {
+			return nil, err
+		}
+		if !there { // from its beginning, at once
+			ms, more, err := m.Messages(x.ID, 0)
+			if err != nil {
+				return nil, err
+			}
+			return a.messages(m, x, ms, fleetapi.ChatMessages{More: more, Anew: true}), nil
+		}
+	}
 	end := time.NewTimer(time.Duration(min(max(wait, 0), fleetapi.ChatMaxWait)) * time.Second)
 	defer end.Stop()
 	for last := wait <= 0; ; {
@@ -428,12 +527,7 @@ func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 		}
 		status, _, _ := m.Status(x.ID)
 		if len(ms) > 0 || status == fleetapi.ChatEnded || last {
-			out := fleetapi.ChatMessages{Messages: []fleetapi.ChatMessage{}, Cursor: cursor, More: more, Status: status}
-			for _, y := range ms {
-				out.Cursor = strconv.FormatInt(y.ID, 10)
-				out.Messages = append(out.Messages, agentMessage(x, y))
-			}
-			return out, nil
+			return a.messages(m, x, ms, fleetapi.ChatMessages{Cursor: cursor, More: more}), nil
 		}
 		select {
 		case <-changed:

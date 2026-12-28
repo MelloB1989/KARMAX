@@ -51,7 +51,6 @@ type events struct {
 func newEvents(w http.ResponseWriter, may func() error) *events {
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
 	h.Set("Connection", "close") // the deadlines set below are the connection's
 	w.WriteHeader(http.StatusOK)
@@ -202,6 +201,20 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 	if err != nil {
 		return nil, err
 	}
+	most, err := streamLast(r)
+	if err != nil {
+		return nil, err
+	}
+	anew := false
+	if pos.after > 0 {
+		there, err := m.HasMessage(x.ID, pos.after)
+		if err != nil {
+			return nil, err
+		}
+		if !there {
+			anew, pos = true, agentPos{}
+		}
+	}
 	answers, err := m.Answers(x.ID, pos.after)
 	if err != nil {
 		return nil, err
@@ -224,6 +237,20 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 	}
 	e := newEvents(w, may)
 	var set streamSettings
+	if most > 0 && !anew {
+		since, more, err := m.Messages(x.ID, pos.after)
+		if err != nil {
+			return streamed{}, nil
+		}
+		if more || len(since) > most {
+			_ = e.send(fleetapi.EventAnew, "", struct{}{})
+			_ = e.flush()
+			return streamed{}, nil
+		}
+	}
+	if anew && e.send(fleetapi.EventAnew, "", struct{}{}) != nil {
+		return streamed{}, nil
+	}
 	thinks := false // as last told
 	look := time.NewTicker(streamLook)
 	defer look.Stop()
@@ -341,7 +368,7 @@ type deskEvent struct {
 
 // events are what the whole lines of b say, b being what comes at p, which is
 // moved behind them. tools are those that run, by Claude Code's own ids.
-func (p *deskPos) events(b []byte, tools map[string]fleetapi.ChatTool, show chatShow, wrote wroteBy) (out []deskEvent) {
+func (p *deskPos) events(b []byte, tools map[string]fleetapi.ChatTool, seen chatReader) (out []deskEvent) {
 	for {
 		end := bytes.IndexByte(b, '\n')
 		if end < 0 {
@@ -349,7 +376,7 @@ func (p *deskPos) events(b []byte, tools map[string]fleetapi.ChatTool, show chat
 		}
 		line := b[:end+1]
 		b = b[end+1:]
-		evs := deskLine(line, p.at, tools, show, wrote)
+		evs := deskLine(line, p.at, tools, seen)
 		next := deskPos{claude: p.claude, at: p.at + int64(len(line))}
 		for i := range evs {
 			if evs[i].pos = next; i < len(evs)-1 {
@@ -371,7 +398,7 @@ func (p deskPos) after(b []byte, ms []fleetapi.ChatMessage) []fleetapi.ChatMessa
 	return ms[min(p.had, len(first), len(ms)):]
 }
 
-func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, show chatShow, wrote wroteBy) (out []deskEvent) {
+func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, seen chatReader) (out []deskEvent) {
 	var blocks []struct {
 		Type, ID string
 		Of       string `json:"tool_use_id"`
@@ -380,7 +407,7 @@ func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, show ch
 	if json.Unmarshal(line, &l) == nil && l.Message != nil {
 		_ = json.Unmarshal(l.Message.Content, &blocks)
 	}
-	ms, _ := chatMessagesAs(line, at, show, wrote)
+	ms, _ := chatMessagesAs(line, at, seen)
 	for _, m := range ms {
 		if m.Role != fleetapi.TurnTool {
 			out = append(out, deskEvent{msg: &m})
@@ -408,19 +435,49 @@ func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, show ch
 	return out
 }
 
+// manyShown is how many messages evs are, a tool counted once.
+func manyShown(evs []deskEvent) (n int) {
+	for _, v := range evs {
+		if v.msg != nil || v.tool != nil && v.tool.State == fleetapi.ToolRunning {
+			n++
+		}
+	}
+	return n
+}
+
 // deskRead is what a transcript has from a byte on, once that is more than have bytes; nothing after a while.
-func deskRead(ctx context.Context, d ChatDesk, user, claude string, from int64, have int) ([]byte, error) {
+// cut: that byte is no place in it any more (isPlace).
+func deskRead(ctx context.Context, d ChatDesk, user, claude string, from int64, have int) (b []byte, cut bool, err error) {
+	before := min(from, 1) // the end of the line before is read too: it is there as long as the place is
 	for range 40 {
-		b, err := d.TranscriptFrom(ctx, user, claude, from, chatPiece)
+		b, err := d.TranscriptFrom(ctx, user, claude, from-before, chatPiece+int(before))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
+			return nil, false, err
 		}
-		if len(b) > have || ctx.Err() != nil {
-			return b, nil
+		if ctx.Err() != nil {
+			return nil, false, nil
 		}
-		if g, ok := d.(chatGrower); ok {
+		if err == nil && before > 0 {
+			if len(b) == 0 {
+				return nil, true, nil
+			}
+			if b[0] != '\n' { // else only in a line longer than a piece
+				good, err := isPlace(transcriptOf(ctx, d, fleetapi.DeskSession{User: user, Claude: claude}), from)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return nil, false, err
+				}
+				if err == nil && !good {
+					return nil, true, nil
+				}
+			}
+			b = b[1:]
+		}
+		if len(b) > have {
+			return b, false, nil
+		}
+		if g, ok := deskAs[chatGrower](d); ok {
 			if err := g.TranscriptGrown(ctx, user, claude, from+int64(len(b))); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			continue
 		}
@@ -429,17 +486,22 @@ func deskRead(ctx context.Context, d ChatDesk, user, claude string, from int64, 
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	return nil, nil
+	return nil, false, nil
 }
 
 type deskPiece struct {
 	b   []byte
+	cut bool // the transcript is no longer the one it was
 	err error
 }
 
 // chatStream is a session on fleetd's machine as it goes.
 func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights, open *held, last *lastSaid) (any, error) {
 	pos, err := parseDeskPos(streamFrom(r))
+	if err != nil {
+		return nil, err
+	}
+	most, err := streamLast(r)
 	if err != nil {
 		return nil, err
 	}
@@ -460,13 +522,21 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 	}
 	defer leave()
 	tools := map[string]fleetapi.ChatTool{}
-	if pos.at > 0 && pos.claude == s.Claude { // what began before the cursor may end after it
+	moved := false // the cursor is of a transcript that was cut, or written anew
+	if pos.at > 0 && pos.claude == s.Claude {
+		good, err := isPlace(transcriptOf(r.Context(), d, s), pos.at)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		moved = err == nil && !good
+	}
+	if pos.at > 0 && pos.claude == s.Claude && !moved { // what began before the cursor may end after it
 		back := deskPos{claude: pos.claude, at: max(0, pos.at-streamBack)}
 		b, err := d.TranscriptFrom(r.Context(), s.User, s.Claude, back.at, int(pos.at-back.at))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		back.events(b, tools, nil, wroteIn(d))
+		back.events(b, tools, deskSeen(r.Context(), d, s))
 	}
 	e := newEvents(w, func() error { _, err := find(); return err })
 	ctx, stop := context.WithCancel(r.Context())
@@ -485,7 +555,11 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 				return streamed{}, nil
 			}
 		}
-		if s.Claude != "" && s.Claude != pos.claude { // a new one, or a /clear: from its beginning; what still reads the old one ends by itself
+		if s.Claude != "" && (s.Claude != pos.claude || moved) { // a new one, or a /clear: from its beginning; what still reads the old one ends by itself
+			if pos.claude != "" && e.send(fleetapi.EventAnew, "", struct{}{}) != nil {
+				return streamed{}, nil
+			}
+			moved, most = false, 0
 			if q.tell(e, true) != nil {
 				return streamed{}, nil
 			}
@@ -496,13 +570,21 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 		if got != nil && got.err == nil {
 			fails = 0
 			at := pos.at
-			evs := pos.events(got.b, tools, nil, wroteIn(d))
+			evs := pos.events(got.b, tools, deskSeen(ctx, d, s))
 			if len(got.b) > 0 {
 				q.stale = true
 				have = len(got.b) - int(pos.at-at)
 			}
 			if have == chatPiece { // one line longer than a piece (an image): passed over
 				pos.at, have = pos.at+chatPiece, 0
+			}
+			if len(got.b) > 0 {
+				if most > 0 && (len(got.b) == chatPiece || manyShown(evs) > most) {
+					_ = e.send(fleetapi.EventAnew, "", struct{}{})
+					_ = e.flush()
+					return streamed{}, nil
+				}
+				most = 0
 			}
 			for _, v := range evs {
 				switch {
@@ -539,6 +621,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 			reading = make(chan deskPiece, 1)
 			go func(ctx context.Context, to chan<- deskPiece, user string, p deskPos, have int, wait bool) {
 				var b []byte
+				var cut bool
 				err := panics.Caught("chat: reading "+p.claude, chatLog, func() (err error) {
 					if wait {
 						select {
@@ -547,16 +630,16 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 						case <-time.After(time.Second):
 						}
 					}
-					b, err = deskRead(ctx, d, user, p.claude, p.at, have)
+					b, cut, err = deskRead(ctx, d, user, p.claude, p.at, have)
 					return err
 				})
-				to <- deskPiece{b, err}
+				to <- deskPiece{b, cut, err}
 			}(ctx, reading, s.User, pos, have, fails > 0)
 		}
 		got = nil
 		select {
 		case p := <-reading:
-			got, reading = &p, nil
+			got, reading, moved = &p, nil, p.cut
 			if p.err != nil {
 				if fails++; fails == 1 {
 					chatLog("chat: stream of %s: %v", s.Name, p.err)
@@ -587,7 +670,7 @@ func (c chatRights) can(s fleetapi.DeskSession) (out []string) {
 }
 
 func lastWords(m fleetapi.ChatMessage) *fleetapi.ChatLast {
-	t := []rune(strings.Join(strings.Fields(m.Text), " "))
+	t := []rune(strings.Join(strings.Fields(cmp.Or(strings.TrimSpace(m.Text), fileNames(m.Files))), " "))
 	if len(t) > 160 {
 		t = append(t[:159], '…')
 	}
@@ -596,7 +679,7 @@ func lastWords(m fleetapi.ChatMessage) *fleetapi.ChatLast {
 
 // agentMessage is a message of a chat with an agent as the API gives it.
 func agentMessage(x agentchat.Chat, y ledger.ChatMessage) fleetapi.ChatMessage {
-	msg := fleetapi.ChatMessage{ID: strconv.FormatInt(y.ID, 10), Role: y.Role, Text: y.Text, Time: y.At, By: chatBy(y.By)}
+	msg := fleetapi.ChatMessage{ID: strconv.FormatInt(y.ID, 10), Role: y.Role, Text: y.Text, Time: y.At, By: chatBy(y.By), Files: y.Files}
 	if x.Waiting(y) {
 		msg.State = fleetapi.ChatWaiting
 	}

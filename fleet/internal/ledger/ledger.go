@@ -25,7 +25,11 @@ import (
 )
 
 // DB is the ledger.
-type DB struct{ sql *sql.DB }
+type DB struct {
+	sql       *sql.DB
+	approvals signal // approvals.go
+	notes     signal // notifications.go
+}
 
 const schema = `
 CREATE TABLE IF NOT EXISTS state (
@@ -92,7 +96,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
@@ -135,6 +139,7 @@ func migrate(db *sql.DB) error {
 		{"relays", "read_at", "INTEGER"},
 		{"relays", "from_task", "TEXT"},
 		{"relays", "writer", "TEXT"},
+		{"relays", "unsent", "INTEGER"},
 		{"relays", "why", "TEXT"},
 		{"relays", "about", "INTEGER"},
 		{"plan_tasks", "tries", "INTEGER"},
@@ -144,11 +149,13 @@ func migrate(db *sql.DB) error {
 		{"approvals", "ask_id", "TEXT"},
 		{"approvals", "ask_token", "TEXT"},
 		{"approvals", "head", "TEXT"},
+		{"approvals", "decided_name", "TEXT"},
 		{"merges", "head", "TEXT"},
 		{"merges", "checked", "TEXT"},
 		{"merges", "nonce", "TEXT"},
 		{"projects", "close_at", "INTEGER"},
 		{"projects", "closed_at", "INTEGER"},
+		{"agent_chat_messages", "files", "TEXT"},
 		{"agent_chat_messages", "writer", "TEXT"},
 	}
 	for _, a := range adds {
@@ -332,11 +339,12 @@ func (db *DB) AddQuota(q Quota) error {
 	return err
 }
 
-// LatestQuota is the newest sample per account.
+// LatestQuota is the newest sample per account, but none dated after now: a
+// clock that was wrong wrote those.
 func (db *DB) LatestQuota() (map[string]Quota, error) {
 	rows, err := db.sql.Query(`SELECT q.account, q.at, q.five_hour, q.five_resets, q.seven_day, q.seven_resets, COALESCE(q.source,'')
-		FROM quota q JOIN (SELECT account, MAX(at) at FROM quota GROUP BY account) m
-		ON q.account=m.account AND q.at=m.at`)
+		FROM quota q JOIN (SELECT account, MAX(at) at FROM quota WHERE at <= ? GROUP BY account) m
+		ON q.account=m.account AND q.at=m.at`, time.Now().Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -866,6 +874,8 @@ type Relay struct {
 	About int64 `json:"-"`
 	// Why is why a held message last did not go; "" when that was not recorded.
 	Why string `json:"-"`
+	// Unsent is how many relays ended before their model sent it (CountUnsent).
+	Unsent int `json:"-"`
 	// Alerted: you were told it has been held a long time (HeldBefore).
 	Alerted bool `json:"-"`
 	// Thread metadata of a message between agents (threads.go).
@@ -914,8 +924,11 @@ func OwnerOf(assigner string) string {
 	return owner
 }
 
-// OwnedBy reports whether a task's assigner is login or one of their sessions.
-func OwnedBy(assigner, login string) bool { return login != "" && OwnerOf(assigner) == login }
+// OwnedBy reports whether a task's assigner is login or one of their sessions,
+// in capitals or not: the same login comes from Tailscale and from files.
+func OwnedBy(assigner, login string) bool {
+	return login != "" && strings.EqualFold(OwnerOf(assigner), login)
+}
 
 // IsSession reports whether a name is a session that assigned a task: a
 // Claude session that ran fleetctl run under a name of its own. Like a
@@ -1036,6 +1049,34 @@ func (db *DB) Unanswered() ([]Question, error) {
 		}
 		q.At, q.Escalated, q.Alerted = time.Unix(at, 0), fromUnix(esc), fromUnix(al)
 		out = append(out, q)
+	}
+	return out, rows.Err()
+}
+
+// QuestionByID is a question an agent asked under a task, answered or not; sql.ErrNoRows when there is none.
+func (db *DB) QuestionByID(id int64) (q Question, err error) {
+	var at int64
+	err = db.sql.QueryRow(`SELECT r.id, r.task, COALESCE(t.agent,''), COALESCE(t.assigner,''), COALESCE(r.text,''), r.at
+		FROM relays r JOIN tasks t ON t.id = r.task WHERE r.id=? AND r.kind=?`, id, KindQuestion).Scan(&q.ID, &q.Task, &q.Agent, &q.Assigner, &q.Text, &at)
+	q.At = time.Unix(at, 0)
+	return q, err
+}
+
+// WroteTo is who wrote to an agent, about a task or at all since then: the name each wrote under (From) and the
+// line of who it was (Writer, "" where none was kept), each pair once.
+func (db *DB) WroteTo(agent, task string, since time.Time) ([]Relay, error) {
+	rows, err := db.sql.Query(`SELECT DISTINCT COALESCE(sender,''), COALESCE(writer,'') FROM relays WHERE recipient=? AND (task=? OR at>=?)`, agent, task, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Relay
+	for rows.Next() {
+		r := Relay{To: agent}
+		if err := rows.Scan(&r.From, &r.Writer); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }
@@ -1186,6 +1227,12 @@ func (db *DB) HoldRelayWhy(id int64, why error) error {
 	return err
 }
 
+// CountUnsent counts a relay that ended before its model sent the message.
+func (db *DB) CountUnsent(id int64) error {
+	_, err := db.sql.Exec(`UPDATE relays SET unsent=COALESCE(unsent,0)+1 WHERE id=?`, id)
+	return err
+}
+
 // InterruptRelays marks the relays a previous fleetd left on their way as
 // interrupted, and counts them. fleetd calls it once, when it starts.
 func (db *DB) InterruptRelays() (int, error) {
@@ -1208,12 +1255,35 @@ const pendingWhere = `r.error IN (?, ?) AND (r.task IS NULL OR (
 		AND (r.about IS NULL OR EXISTS (SELECT 1 FROM relays q JOIN tasks t ON t.id=q.task WHERE q.id=r.about AND t.closed IS NULL
 			AND NOT EXISTS (SELECT 1 FROM relays l WHERE l.task=q.task AND l.id > q.id)))`
 
+// Written is the relays from one to another that have a writer and can have
+// reached the receiver between two times, the newest first. One on its way
+// counts: the receiver has it before the ledger says so.
+func (db *DB) Written(to, from string, since, until time.Time) ([]Relay, error) {
+	rows, err := db.sql.Query(`SELECT id, at, COALESCE(text,''), writer FROM relays WHERE recipient=? AND sender=? AND writer IS NOT NULL
+		AND at <= ? AND (COALESCE(delivered_at, at) >= ? OR NOT COALESCE(delivered,0)) ORDER BY id DESC LIMIT 500`, to, from, until.Unix(), since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Relay
+	for rows.Next() {
+		r := Relay{From: from, To: to}
+		var at int64
+		if err := rows.Scan(&r.ID, &at, &r.Text, &r.Writer); err != nil {
+			return nil, err
+		}
+		r.At = time.Unix(at, 0)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // Pending is the relays to the receiver since a time that are still to be
 // sent — interrupted or held — and still matter (pendingWhere), oldest
 // first. A zero since is all of them: a held message has no age limit.
 func (db *DB) Pending(agent string, since time.Time) ([]Relay, error) {
 	rows, err := db.sql.Query(`SELECT r.id, COALESCE(r.sender,''), r.at, COALESCE(r.text,''), COALESCE(r.task,''), r.error,
-		COALESCE(r.alerted,0), COALESCE(r.writer,''), COALESCE(r.why,'') FROM relays r WHERE r.recipient=? AND r.at >= ? AND `+pendingWhere+` ORDER BY r.id`,
+		COALESCE(r.alerted,0), COALESCE(r.writer,''), COALESCE(r.why,''), COALESCE(r.unsent,0) FROM relays r WHERE r.recipient=? AND r.at >= ? AND `+pendingWhere+` ORDER BY r.id`,
 		agent, since.Unix(), Interrupted, Held)
 	if err != nil {
 		return nil, err
@@ -1223,7 +1293,7 @@ func (db *DB) Pending(agent string, since time.Time) ([]Relay, error) {
 	for rows.Next() {
 		r := Relay{To: agent, Held: true}
 		var at int64
-		if err := rows.Scan(&r.ID, &r.From, &at, &r.Text, &r.Task, &r.Error, &r.Alerted, &r.Writer, &r.Why); err != nil {
+		if err := rows.Scan(&r.ID, &r.From, &at, &r.Text, &r.Task, &r.Error, &r.Alerted, &r.Writer, &r.Why, &r.Unsent); err != nil {
 			return nil, err
 		}
 		r.At = time.Unix(at, 0)

@@ -125,6 +125,15 @@ func (h heard) End(ctx context.Context, name string) error {
 	return err
 }
 
+// deskAs is what else the desk can do, which a desk that memory listens to can too.
+func deskAs[T any](d any) (T, bool) {
+	if h, ok := d.(heard); ok {
+		d = h.ChatDesk
+	}
+	t, ok := d.(T)
+	return t, ok
+}
+
 // WithDeskMemory is ops with memory for the desk's sessions.
 func WithDeskMemory(ops Ops, m *DeskMemory) Ops { return withDeskMemory{layer{ops}, m} }
 

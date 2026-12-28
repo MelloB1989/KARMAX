@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/who"
@@ -156,4 +158,57 @@ func asks(from string) error {
 		return fmt.Errorf("%w: nobody writes as %q", ErrBadInput, from)
 	}
 	return nil
+}
+
+// wroteWait is how long a message may lie before its receiver takes it in.
+const wroteWait = 6 * time.Hour
+
+// relayWrap is what a relay may have left around a message it passed on.
+var relayWrap = regexp.MustCompile(`</?message[^>\n]*>`)
+
+// bare is a message as it is looked for: its spaces may have changed on the way.
+func bare(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, relayWrap.ReplaceAllString(s, ""))
+}
+
+// WroteTo is who wrote what stands in an agent's transcript as a message from
+// a name, and its text without their line; nil when fleetd sent no such
+// message then. A session can be given a line that looks like fleetd's by
+// others, so only the ledger counts.
+func (f *Fleet) WroteTo(to, from, words string, at time.Time) (*who.Person, string) {
+	rs, err := f.db.Written(to, from, at.Add(-wroteWait), at.Add(5*time.Second))
+	if err != nil {
+		f.Log("ledger: who wrote to %s: %v", to, err)
+		return nil, words
+	}
+	want := bare(words)
+	for _, r := range rs {
+		if whole := lined(r.Writer, r.Text); bare(whole) == want {
+			return who.Read(whole)
+		}
+	}
+	return nil, words
+}
+
+// wroteLine says the line of who wrote a message (Writer) is a person's, or of a session that they wrote as,
+// whatever name the message was sent under. An agent's line names whose task it works on: that is not who wrote.
+func (f *Fleet) wroteLine(line, login string) bool {
+	p, session := who.Wrote(line)
+	if p == nil || login == "" {
+		return false
+	}
+	if _, agent := f.cfg.Worker(session); agent {
+		return false
+	}
+	is := func(s string) bool { return s != "" && strings.EqualFold(s, login) }
+	if is(p.Login) || is(p.Email) || p.Login == "" && p.Email == "" && is(p.Name) {
+		return true
+	}
+	at := f.person(login).Email // customize.yaml's people: may give a login another one
+	return at != "" && strings.EqualFold(p.Email, at)
 }

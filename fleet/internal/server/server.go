@@ -309,6 +309,12 @@ func answer(w http.ResponseWriter, v any, err error) {
 		if ue, ok := err.(unauthorized); ok {
 			code, err = http.StatusUnauthorized, ue.error
 		}
+		if ue, ok := err.(unavailable); ok {
+			code, err = http.StatusServiceUnavailable, ue.error
+		}
+		if ue, ok := err.(unsupported); ok {
+			code, err = http.StatusUnsupportedMediaType, ue.error
+		}
 		if te, ok := err.(tooMany); ok {
 			code, err = http.StatusTooManyRequests, te.error
 		}
@@ -335,6 +341,10 @@ func answer(w http.ResponseWriter, v any, err error) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if c, ok := v.(created); ok {
+		w.WriteHeader(http.StatusCreated)
+		v = c.v
+	}
 	_ = json.NewEncoder(w).Encode(v)
 }
 
@@ -382,6 +392,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				writeErr(w, http.StatusForbidden, fmt.Errorf("a request from a web page (%s): fleetd's API takes none", cmp.Or(r.Header.Get("Origin"), r.Header.Get("Sec-Fetch-Site"))))
 				return
 			}
+			defer notifierOf(ops).looks(r)()
 			s := tok.scope(r)
 			r = r.WithContext(asked(r, s))
 			isOperator, leadOfToken := s == operator, ""
@@ -1381,6 +1392,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	accessRoutes(route, ops)
 	explainRoutes(route, ops)
 	boardRoute(route, ops)
+	approvalRoutes(route, long, ops)
+	notifyRoutes(route, long, ops)
 	extensionRoutes(route, ops, long)
 	hostRoute("up", ops.Up)
 	hostRoute("down", ops.Down)
@@ -1392,7 +1405,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	awsRoutes(route, ops)
 	repoRoutes(route, ops) // aws.go
 	deskRoutes(route, long, ops)
-	chatRoutes(route, long, ops) // chat.go
+	chatRoutes(route, long, ops)          // chat.go
+	chatFileRoutes(route, long, ops, tok) // chatfiles.go
 	fileRoutes(route, ops)
 	skillRoutes(route, ops)
 	skillLibRoutes(route, ops) // skilllib.go
@@ -1402,7 +1416,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	diffRoutes(route, ops)     // diff.go
 	viewFileRoutes(route, ops) // viewfile.go
 
-	return recovered(withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, mux)))
+	return recovered(withSandbox(tok, ops.IsWorker, withAgent(tok, ops.IsWorker, chatFilesList(attachOf(ops), mux))))
 }
 
 type agentKey struct{}
@@ -1520,6 +1534,8 @@ type Caller struct {
 	MaxOpen int
 	// Device is the tailnet name, shown; StableID is what the tag binds.
 	Device, StableID string
+	// Shared: the device is another tailnet's.
+	Shared bool
 	// Lent is a guest device's agents.
 	Lent []string
 	// Groups are the groups of customize.yaml the caller is in: the chat API's rights.

@@ -87,7 +87,7 @@ var classes = func() map[string]Class {
 		OneChat: `whatsapp.read whatsapp.view_media gchat.messages slack.history`,
 		// Shell, files, the browser and http.request are the operator's machine and
 		// sign-ins, and mail can be read through them.
-		OperatorData: `activity.recent aws.read browser calendar.add contact.add contact.update cost.report email.send
+		OperatorData: `activity.recent app.notify aws.read browser calendar.add contact.add contact.update cost.report email.send
 			file.list file.read file.write gcal.create gcal.read gcal.reschedule gcal.respond
 			github.accounts github.comment github.issue github.issues github.merge github.read github.reply github.review
 			gmail.label gmail.read gmail.reply gmail.send google google.accounts

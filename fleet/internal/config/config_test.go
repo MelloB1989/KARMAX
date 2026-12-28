@@ -71,6 +71,7 @@ func TestParseRejectsWhatWouldGoWrongLater(t *testing.T) {
 	cases := map[string]string{
 		"unknown host":        "agents: {agent-01: {host: nope, token_env: T}}",
 		"no token env":        "agents: {agent-01: {host: kali}}",
+		"push content":        "notifications: {content: all}\nagents: {agent-01: {host: kali, token_env: T}}",
 		"bad name":            "agents: {'Agent 1': {host: kali, token_env: T}}",
 		"token inline":        "agents: {agent-01: {host: kali, token_env: sk-ant-oat01-abc}}",
 		"shared token":        "agents: {agent-01: {host: kali, token_env: T}, agent-02: {host: kali, token_env: T}}",

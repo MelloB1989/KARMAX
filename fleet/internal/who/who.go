@@ -346,13 +346,36 @@ func Read(message string) (*Person, string) {
 	if m == nil {
 		return nil, message
 	}
-	p := &Person{Name: m[1], Role: m[3], Way: m[4]}
-	if at, ok := strings.CutPrefix(m[2], noEmail); !ok {
-		p.Email = m[2]
-	} else {
-		p.Login = strings.TrimPrefix(at, ", login ")
-	}
+	p := reads(m[1], m[2])
+	p.Role, p.Way = m[3], m[4]
 	return p, unquote(text)
+}
+
+// Wrote is the person that a line of fleetd's names, and the session they wrote as, "" for none; nil when it names nobody.
+func Wrote(line string) (*Person, string) {
+	if m := sessionLine.FindStringSubmatch(line); m != nil {
+		if m[2] == "" {
+			return nil, m[1]
+		}
+		return reads(m[2], m[3]), m[1]
+	}
+	if m := personLine.FindStringSubmatch(line); m != nil {
+		p := reads(m[1], m[2])
+		p.Role, p.Way = m[3], m[4]
+		return p, ""
+	}
+	return nil, ""
+}
+
+// reads is what full wrote.
+func reads(name, at string) *Person {
+	p := &Person{Name: name}
+	if none, ok := strings.CutPrefix(at, noEmail); ok {
+		p.Login = strings.TrimPrefix(none, ", login ")
+	} else {
+		p.Email = at
+	}
+	return p
 }
 
 // Asker is who made the request that a context belongs to. fleetd's own work has none.

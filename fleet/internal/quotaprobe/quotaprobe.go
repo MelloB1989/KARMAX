@@ -18,6 +18,9 @@ import (
 type Reading struct {
 	FiveHour, SevenDay      float64   // used, percent
 	FiveResets, SevenResets time.Time // zero when no window is open
+	// NoFive and NoSeven: the answer did not say this window, so its use is
+	// not known, rather than 0.
+	NoFive, NoSeven bool
 }
 
 // Prober asks the API.
@@ -62,13 +65,13 @@ func (p Prober) Read(ctx context.Context, token string) (Reading, error) {
 func parse(h http.Header, status int) (Reading, error) {
 	var r Reading
 	var got int
-	pct := func(k string) float64 {
+	pct := func(k string) (float64, bool) {
 		v, err := strconv.ParseFloat(h.Get("anthropic-ratelimit-unified-"+k+"-utilization"), 64)
 		if err != nil {
-			return 0
+			return 0, true
 		}
 		got++
-		return v * 100
+		return v * 100, false
 	}
 	at := func(k string) time.Time {
 		n, err := strconv.ParseInt(h.Get("anthropic-ratelimit-unified-"+k+"-reset"), 10, 64)
@@ -77,7 +80,8 @@ func parse(h http.Header, status int) (Reading, error) {
 		}
 		return time.Unix(n, 0)
 	}
-	r.FiveHour, r.SevenDay = pct("5h"), pct("7d")
+	r.FiveHour, r.NoFive = pct("5h")
+	r.SevenDay, r.NoSeven = pct("7d")
 	r.FiveResets, r.SevenResets = at("5h"), at("7d")
 	if got == 0 {
 		return Reading{}, fmt.Errorf("no rate limits in the answer (HTTP %d)", status)

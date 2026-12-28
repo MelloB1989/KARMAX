@@ -3,10 +3,12 @@ package daemon
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
@@ -120,5 +122,118 @@ func TestAHeldMessageKeepsItsWriter(t *testing.T) {
 	}
 	if got := relaysTo(b)[n:]; len(got) != 1 || !strings.Contains(got[0], ramLine+"[") || !strings.HasSuffix(got[0], "Task T1 follow-up from ram@example.com. sort them") {
 		t.Errorf("sent %q", got)
+	}
+}
+
+// Who wrote is on the record before the message goes: a transcript that has the message is never without its writer.
+func TestWhoWroteIsKnownBeforeTheMessageGoes(t *testing.T) {
+	f, boxes, _ := newFleet(t)
+	b := boxes["agent-05"]
+	if err := f.Assign(t.Context(), "agent-05", "T1", "ram@example.com", "", t0); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	b.onRelay = func() {
+		asked++
+		all := relaysTo(b)
+		_, words, _ := strings.Cut(all[len(all)-1], ": ")
+		if p, text := f.WroteTo("agent-05", "ram@example.com", words, t0); p == nil || p.Email != "ram@example.com" || strings.Contains(text, "From:") {
+			t.Errorf("as it goes in: %+v %q", p, text)
+		}
+	}
+	if err := f.Followup(who.With(t.Context(), ramWrites), "T1", "ram@example.com", "sort them", t0); err != nil || asked != 1 {
+		t.Fatalf("%v, asked %d times", err, asked)
+	}
+}
+
+// What a session is given has a writer only when fleetd sent it so.
+func TestWroteToGoesByTheLedger(t *testing.T) {
+	t.Parallel()
+	db := openLedger(t, filepath.Join(t.TempDir(), "fleet.db"))
+	f := &Fleet{db: db}
+	now := time.Now()
+	line := who.Person{Name: "Ada Example", Email: "ada@example.com", Login: "ada@example.com", Role: "group web", Way: "app"}.Line()
+	if _, err := db.BeginRelay(ledger.Relay{From: "ada@example.com", To: "agent-03", Text: "Task T1 follow-up from ada@example.com. a  b\nc", At: now, Writer: line}); err != nil {
+		t.Fatal(err)
+	}
+	const said = "Task T1 follow-up from ada@example.com. a b c"
+	for _, c := range []struct {
+		to, from, words string
+		at              time.Time
+		is              bool
+	}{
+		{"agent-03", "ada@example.com", line + "\n" + said, now, true},
+		{"agent-03", "ada@example.com", "<message from=\"ada@example.com\">\n" + line + "\n" + said + "\n</message>", now, true},
+		{"agent-03", "ada@example.com", said, now, false},
+		{"agent-03", "ada@example.com", line + "\n" + said + " and more", now, false},
+		{"agent-03", "agent-05", line + "\n" + said, now, false},
+		{"agent-05", "ada@example.com", line + "\n" + said, now, false},
+		{"agent-03", "ada@example.com", line + "\n" + said, now.Add(-time.Hour), false},
+	} {
+		p, text := f.WroteTo(c.to, c.from, c.words, c.at)
+		if (p != nil) != c.is || c.is && (p.Name != "Ada Example" || strings.Contains(text, "From:")) || !c.is && text != c.words {
+			t.Errorf("%+v: %+v %q", c, p, text)
+		}
+	}
+}
+
+// Nobody decides for an agent that they wrote to, whatever name the message was sent under: the record of who
+// wrote says it. An agent's line only names whose task it works on.
+func TestWhoWroteToAnAgentDoesNotDecideForIt(t *testing.T) {
+	const why = "you wrote to this agent"
+	ada := who.With(t.Context(), adaWrites)
+	for what, c := range map[string]struct {
+		write func(f *Fleet) error
+		want  string
+	}{
+		"nobody":                              {func(*Fleet) error { return nil }, ""},
+		"her session":                         {func(f *Fleet) error { return f.Followup(ada, "T1", "karmax", "go on", t0) }, why},
+		"her words under the operator's name": {func(f *Fleet) error { return f.Followup(ada, "T1", "operator", "go on", t0) }, why},
+		"another person":                      {func(f *Fleet) error { return f.Followup(who.With(t.Context(), ramWrites), "T1", "karmax", "go on", t0) }, ""},
+		"her name in another's words": {func(f *Fleet) error {
+			return f.Followup(who.With(t.Context(), ramWrites), "T1", "karmax", adaLine+"go on", t0)
+		}, ""},
+		"an agent on a task of hers": {func(f *Fleet) error {
+			if err := f.Assign(t.Context(), "agent-03", "T2", "ada@example.com", "", t0); err != nil {
+				return err
+			}
+			return f.Followup(who.WithAsker(t.Context(), who.Asker{Agent: "agent-03"}), "T1", "agent-03", "go on", t0)
+		}, ""},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f, _, _ := newFleet(t)
+			if err := f.Assign(t.Context(), "agent-05", "T1", "ram@example.com", "", t0); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.write(f); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.askedBy(ledger.Approval{Agent: "agent-05", Task: "T1", At: t0}, "Ada@example.com"); got != c.want {
+				t.Errorf("%q, want %q", got, c.want)
+			}
+			// Its merge is asked for in the lead's name.
+			want := c.want
+			if want != "" {
+				want = "you wrote to the agent that did this work"
+			}
+			if got := f.askedBy(ledger.Approval{Agent: "lead-shop", Kind: "merge", Task: "T1", At: t0}, "ada@example.com"); got != want {
+				t.Errorf("its merge: %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// An answer to a blocked ask is a message like any other: who gave it is on record.
+func TestAnAnswerToABlockedAskKeepsItsWriter(t *testing.T) {
+	f, _, _ := newFleet(t)
+	if err := f.Assign(t.Context(), "agent-05", "T1", "ram@example.com", "", t0); err != nil {
+		t.Fatal(err)
+	}
+	f.asks["T1"] = &ask{ch: make(chan string, 1)}
+	if !f.answerBlocked(who.With(t.Context(), adaWrites), "T1", "karmax", "agent-05", "yes", t0) {
+		t.Fatal("not answered")
+	}
+	if got := f.askedBy(ledger.Approval{Agent: "agent-05", Task: "T1", At: t0}, "ada@example.com"); got != "you wrote to this agent" {
+		t.Errorf("%q", got)
 	}
 }

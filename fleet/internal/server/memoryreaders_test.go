@@ -202,3 +202,18 @@ func TestALoginThatLooksLikeAnother(t *testing.T) {
 		t.Errorf("in a chat: %+v", is)
 	}
 }
+
+// A desk that memory listens to still switches models and still knows who wrote.
+func TestMemoryHidesNothingOfTheDesk(t *testing.T) {
+	_, f := switchRig(t)
+	d := ChatDesk(heard{f, &DeskMemory{}})
+	if _, ok := deskAs[chatSwitcher](d); !ok {
+		t.Error("no models to switch to")
+	}
+	if _, ok := deskAs[chatEnder](d); !ok {
+		t.Error("no last words")
+	}
+	if wroteIn(d) == nil {
+		t.Error("nobody wrote anything")
+	}
+}

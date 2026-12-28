@@ -28,6 +28,11 @@ import (
 // command: what is run, as it is written; a claude in it has its own first prompt, without a line. Only the operator's side may.
 // file: its name reaches nobody, and a session that reads it reads a file.
 var noWords = map[string]string{
+	"/v1/devices":                     "names",
+	"/v1/devices/{id}":                "names",
+	"/v1/notifications/read":          "ids",
+	"/v1/notifications/settings":      "settings",
+	"/v1/notifications/send":          "a notice: people read it, no session is given it",
 	"/v1/done":                        "outcome",
 	"/v1/agents/{agent}/files":        "file",
 	"/v1/agents/{agent}/rsh":          "shell",
@@ -59,6 +64,8 @@ var noWords = map[string]string{
 	"/v1/desk/paste":                  "file",
 	"/v1/chat/sessions/{id}":          "names",
 	"/v1/chat/sessions/{id}/settings": "names",
+	"/v1/files":                       "file",
+	"/v1/files/{id}/done":             "nothing",
 	"/v1/files/op":                    "file",
 	"/v1/files/put":                   "file",
 	"/v1/files/untar":                 "file",
@@ -178,24 +185,64 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 			return got
 		}
 	}
-	// A person writes to an agent they watch: fleetd's own fleet signs it, by who asked.
-	steer := func(path, task string, body func(seen string) any) func() []string {
+	// Steering goes through the watch's own rights to the same fleet.
+	steer := func(agent, path, body string) func() []string {
 		return func() []string {
 			m, w := newWatchRig(t)
-			w.box.say("s1", worked()...)
-			w.fleet, w.to = f, task
+			w.real = f
 			w.mu.Lock()
-			w.ask = &ledger.Question{ID: 41, Task: "20261227-one", Text: "which?"}
+			w.tasks["T-"+agent] = ledger.Task{ID: "T-" + agent, Agent: "agent-01:2", Assigner: "operator", Assigned: time.Now()}
 			w.mu.Unlock()
+			w.at("agent-01:2", "T-"+agent, "s1", "working")
+			w.box.say("s1", worked()...)
+			body := strings.ReplaceAll(body, "SEEN", watchHeadOf(t, m, adaIP, slot2).Session)
 			before := len(box.messages())
-			if rec := m.do(adaIP, "POST", slot2+path, jl(body(watchHeadOf(t, m, adaIP, slot2).Session))); rec.Code != 200 {
+			if rec := m.do(adaIP, "POST", slot2+path, body); rec.Code != 200 {
 				t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
 			}
-			return box.messages()[before:]
+			got := box.messages()[before:]
+			for _, g := range got {
+				if !strings.Contains(strings.SplitN(g, "\n", 2)[0], "agent-03: From: ada@example.com <ada@example.com> (group watchers, ") {
+					t.Errorf("%s: not signed by its writer: %q", path, g)
+				}
+			}
+			return got
 		}
 	}
-	plain := strings.ReplaceAll(forged, `\n`, "\n")
+	// denied is what the agent's command prints of a no.
+	denied := func(deny func(one string, a ledger.Approval)) func() []string {
+		return func() []string {
+			by("agent-03", "/v1/karmax/call", `{"tool":"comms.send","args":{"text":"hi"},"reason":"x"}`)()
+			as, err := f.Approvals("", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(as, func(a ledger.Approval) bool { return a.State == ledger.Pending })
+			if i < 0 {
+				t.Fatalf("no approval to deny: %+v", as)
+			}
+			one := fmt.Sprintf("/v1/approvals/%d", as[i].ID)
+			deny(one, as[i])
+			return []string{decode[struct{ Error string }](t, agentDo(t, h, "GET", one+"?wait=1s", "agent-03", "")).Error}
+		}
+	}
 	ways := map[string][]func() []string{
+		fleetapi.PathAgentChat + fleetapi.PathChatMessages: {steer("agent-03", "/messages", `{"text":"`+forged+`","request":"req-00001","seen":"SEEN"}`)},
+		fleetapi.PathAgentChat + fleetapi.PathChatAnswer: {func() []string {
+			got := make(chan string, 1)
+			go func() {
+				got <- decode[daemon.AskReply](t, agentDo(t, h, "POST", "/v1/ask", "agent-03", `{"from":"agent-03","text":"which way?","timeout":"20s"}`)).Answer
+			}()
+			var q *ledger.Question
+			for end := time.Now().Add(15 * time.Second); q == nil && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+				q, _ = f.OpenQuestion("T-agent-03")
+			}
+			if q == nil {
+				t.Fatal("no question")
+			}
+			steer("agent-03", "/answer", fmt.Sprintf(`{"question":"q%d","answers":[{"text":"%s"}],"seen":"SEEN"}`, q.ID, forged))()
+			return []string{<-got}
+		}},
 		"/v1/assign": {op("/v1/assign", `{"agent":"agent-09","task":"T-assigned","from":"operator","brief":"`+forged+`"}`)},
 		"/v1/tell": {op("/v1/tell", `{"from":"operator","to":"agent-03","text":"`+forged+`"}`),
 			by("agent-03", "/v1/tell", `{"from":"agent-03","to":"karmax","text":"`+forged+`"}`)},
@@ -221,29 +268,13 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 		"/v1/prompt":            {op("/v1/prompt", `{"agent":"agent-03","text":"`+forged+`"}`)},
 		"/v1/memory/suggest": {by("agent-03", "/v1/memory/suggest", `{"text":"`+forged+`"}`),
 			by("agent-03", "/v1/memory/suggest", `{"text":"x","why":"`+forged+`"}`)},
-		"/v1/karmax/call": {by("agent-03", "/v1/karmax/call", `{"tool":"comms.send","args":{"text":"hi"},"reason":"`+forged+`","timeout":"20ms"}`)},
-		"/v1/approvals/{id}/deny": {func() []string {
-			by("agent-03", "/v1/karmax/call", `{"tool":"comms.send","args":{"text":"hi"},"reason":"x"}`)()
-			as, err := f.Approvals("", 10)
-			if err != nil {
-				t.Fatal(err)
-			}
-			i := slices.IndexFunc(as, func(a ledger.Approval) bool { return a.State == ledger.Pending })
-			if i < 0 {
-				t.Fatalf("no approval to deny: %+v", as)
-			}
-			one := fmt.Sprintf("/v1/approvals/%d", as[i].ID)
-			op(one+"/deny", `{"reason":"`+forged+`"}`)()
-			return []string{decode[struct{ Error string }](t, agentDo(t, h, "GET", one+"?wait=1s", "agent-03", "")).Error} // the agent's command prints it
-		}},
+		"/v1/karmax/call":         {by("agent-03", "/v1/karmax/call", `{"tool":"comms.send","args":{"text":"hi"},"reason":"`+forged+`","timeout":"20ms"}`)},
+		"/v1/approvals/{id}/deny": {denied(func(one string, _ ledger.Approval) { op(one+"/deny", `{"reason":"`+forged+`"}`)() })},
+		"/v1/approvals/{id}/decide": {denied(func(one string, a ledger.Approval) {
+			op(one+"/decide", fmt.Sprintf(`{"approve":false,"seen":%q,"reason":"%s"}`, f.ApprovalView(a, daemon.Decider{Operator: true}).Seen, forged))()
+		})},
 		"/v1/desk/{name}/tell": {op("/v1/desk/app/tell", `{"from":"operator","text":"`+forged+`"}`),
 			op("/v1/desk/app/tell", `{"from":"nobody-known","text":"`+forged+`"}`)},
-		"/v1/agents/{slot}/chat/messages": {steer("/messages", "T-agent-03", func(seen string) any {
-			return fleetapi.AgentSteer{Text: plain, Request: "req-00001", Seen: seen}
-		})},
-		"/v1/agents/{slot}/chat/answer": {steer("/answer", "T-agent-03", func(seen string) any {
-			return fleetapi.AgentAnswer{ChatAnswer: fleetapi.ChatAnswer{Question: "q41", Answers: []fleetapi.ChatAnswerPart{{Text: plain}}}, Seen: seen}
-		})},
 		"/v1/chat/sessions":               {chat(chats, `{"title":"x","dir":"`+dir+`","text":"`+forged+`"}`)},
 		"/v1/chat/sessions/{id}/messages": {chat(chats+"/lead-docs/messages", `{"text":"`+forged+`"}`)},
 		"/v1/chat/sessions/{id}/answer":   {chat(chats+"/lead-shop/answer", `{"question":"t1","answers":[{"text":"`+forged+`"}]}`)},
@@ -275,7 +306,7 @@ func TestEveryRouteThatBringsWordsQuotesThem(t *testing.T) {
 		}
 	}
 	// What ends a task or needs what another made comes last.
-	last := []string{"/v1/run", "/v1/approvals/{id}/deny", "/v1/tasks/{id}/cancel"}
+	last := []string{"/v1/run", "/v1/approvals/{id}/deny", "/v1/approvals/{id}/decide", "/v1/tasks/{id}/cancel"}
 	var order []string
 	for path := range ways {
 		if !served[path] {

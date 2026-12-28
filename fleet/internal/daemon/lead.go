@@ -152,10 +152,19 @@ var (
 func (f *Fleet) briefLeadSoon(ctx context.Context, p ledger.Project, note string) {
 	briefed := false
 	for i := 0; i < f.leadBriefTries; i++ {
-		if !briefed && f.briefLead(ctx, p) == nil {
-			briefed = true
+		var err error
+		if !briefed {
+			err = f.briefLead(ctx, p)
+			briefed = err == nil
 		}
-		if briefed && (note == "" || f.tellLeadDesk(ctx, f.leadDesk(), p.Lead, note) == nil) {
+		if briefed && note != "" {
+			err = f.tellLeadDesk(ctx, f.leadDesk(), p.Lead, note)
+		}
+		if err == nil {
+			return
+		}
+		if lost(err) { // it would go wrong the next time too, and may have arrived wrong
+			f.wentAstray(ctx, fleetdAgent, p.Lead, err)
 			return
 		}
 		select {

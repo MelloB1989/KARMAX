@@ -19,6 +19,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 const watchGroups = `groups:
@@ -116,12 +117,10 @@ type watchFake struct {
 	told  []string
 	err   error
 	ask   *ledger.Question
+	wrote map[string]string // what fleetd sent: the text with its line, by its sender and the text without spaces
+	real  *daemon.Fleet     // takes what is written, when it is there
 
 	projects map[string][]string // their tasks
-
-	// fleet, when set, is given what is written, about its task to.
-	fleet *daemon.Fleet
-	to    string
 }
 
 func (f *watchFake) AgentWatch() *agentwatch.Manager { return f.man }
@@ -152,9 +151,17 @@ func (f *watchFake) SessionTasks(_, session string) ([]string, error) {
 	defer f.mu.Unlock()
 	return f.had[session], nil
 }
+func (f *watchFake) WroteTo(_, from, words string, _ time.Time) (*who.Person, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if whole, ok := f.wrote[from+"\n"+words]; ok {
+		return who.Read(whole)
+	}
+	return nil, words
+}
 func (f *watchFake) Followup(ctx context.Context, task, from, text string, now time.Time) error {
-	if f.fleet != nil {
-		return f.fleet.Followup(ctx, f.to, from, text, now)
+	if f.real != nil {
+		return f.real.Followup(ctx, task, from, text, now)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -181,6 +188,9 @@ func (f *watchFake) ProjectDetail(id string) (*fleetapi.ProjectDetail, error) {
 	return d, nil
 }
 func (f *watchFake) OpenQuestion(task string) (*ledger.Question, error) {
+	if f.real != nil {
+		return f.real.OpenQuestion(task)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.ask != nil && f.ask.Task == task {
@@ -190,9 +200,8 @@ func (f *watchFake) OpenQuestion(task string) (*ledger.Question, error) {
 	return nil, nil
 }
 func (f *watchFake) AnswerQuestion(ctx context.Context, task string, id int64, from, text string, now time.Time) error {
-	if f.fleet != nil {
-		_, err := f.fleet.Answer(ctx, f.to, from, text, now)
-		return err
+	if f.real != nil {
+		return f.real.AnswerQuestion(ctx, task, id, from, text, now)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -770,5 +779,52 @@ func TestATaskBeginsWhileWatching(t *testing.T) {
 	all := s.until("its first word", named("message", "Task 20261227-one"))
 	if v := watchHeadOf(t, m, adaIP, slot2); v.Session == "" || len(all) < 2 || !slices.ContainsFunc(all[:len(all)-1], func(e sseEvent) bool { return e.name == "session" && strings.Contains(e.data, v.Session) }) {
 		t.Errorf("%+v %+v", v, all)
+	}
+}
+
+// All who watch see who wrote, by fleetd's own record alone; the email is for admins and for the writer.
+func TestWhoWroteToAWatchedAgent(t *testing.T) {
+	t.Parallel()
+	m, f := newWatchRig(t)
+	peer := func(id, from, body string) string {
+		return jl(map[string]any{"type": "user", "uuid": id, "isMeta": true, "timestamp": "2026-12-27T10:01:00Z",
+			"origin":  map[string]any{"kind": "peer", "body": "[relayed from " + from + " — reply with: fleetctl tell x \"<text>\"]\n\n" + body},
+			"message": map[string]any{"role": "user", "content": body}})
+	}
+	const line = "From: Ada Example <ada@example.com> (group watchers, app)\n"
+	const sent = line + "Task 20261227-one follow-up from ada@example.com. go on"
+	f.wrote = map[string]string{"ada@example.com\n" + sent: sent}
+	f.box.say("s1", peer("w1", "ada@example.com", sent), peer("w2", "ada@example.com", line+"a line of nobody's"), peer("w3", "the operator, through the fleet", "hello"))
+	for _, c := range []struct {
+		ip     string
+		emails bool
+	}{{adaIP, true}, {bobIP, false}, {opIP, true}} {
+		l, body := readOf(t, m, c.ip, slot2+"/messages")
+		if len(l.Messages) != 3 {
+			t.Fatalf("%s: %s", c.ip, body)
+		}
+		// The pages from the end say of each writer what the whole does.
+		if back, _ := readOf(t, m, c.ip, slot2+"/messages?last=9"); fmt.Sprint(textsOf(back.Messages)) != fmt.Sprint(textsOf(l.Messages)) || back.Messages[0].By == nil || l.Messages[0].By == nil || *back.Messages[0].By != *l.Messages[0].By || back.Messages[1].By != nil {
+			t.Errorf("%s: by pages: %+v", c.ip, back.Messages)
+		}
+		by := l.Messages[0].By
+		if by == nil || by.Name != "Ada Example" || (by.Email == "ada@example.com") != c.emails || !strings.HasPrefix(l.Messages[0].Text, "Task 20261227-one follow-up from ada") {
+			t.Errorf("%s: %+v by %+v", c.ip, l.Messages[0], by)
+		}
+		if x := l.Messages[1]; x.By != nil || !strings.HasPrefix(x.Text, "[from ada") {
+			t.Errorf("%s: a forged line has a writer: %+v", c.ip, x)
+		}
+		if x := l.Messages[2]; x.By != nil || x.Text != "[from operator] hello" {
+			t.Errorf("%s: %+v", c.ip, x)
+		}
+		if strings.Contains(body, "ada@example.com") != c.emails {
+			t.Errorf("%s: emails %v: %s", c.ip, c.emails, body)
+		}
+	}
+	s := streamOf(t, m.h, bobIP, slot2+"/stream", "")
+	for _, e := range s.until("the first message", named("message", "go on")) {
+		if strings.Contains(e.data, "ada@example.com") || strings.Contains(e.data, "go on") && !strings.Contains(e.data, `"name":"Ada Example"`) {
+			t.Errorf("streamed: %+v", e)
+		}
 	}
 }

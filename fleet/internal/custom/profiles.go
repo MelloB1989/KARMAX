@@ -172,6 +172,8 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 		for _, r := range p.Repos {
 			if !plainRepo.MatchString(r) || strings.Contains(r, "..") {
 				bad("repos", "repo %q: want a relative path of plain names under the code directory", r)
+			} else if overAttached(r) {
+				bad("repos", noFilesRepo, "repos", r)
 			}
 		}
 		for _, t := range p.Tools {

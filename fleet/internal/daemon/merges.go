@@ -827,7 +827,7 @@ func (f *Fleet) readGates(m *ledger.Merge, now time.Time) gates {
 		case a.Head != m.Head || a.Project != m.Project || a.Ref != strconv.FormatInt(m.ID, 10) || a.Kind == ledger.ApprovalKarmax:
 			g.pending = true // an approval for another commit, or not this merge's, is none
 		case a.State == ledger.Denied:
-			fail(fmt.Sprintf("%s denied approval %d: %s", a.DecidedBy, a.ID, firstNonEmpty(a.Note, "no reason given")), "agent")
+			fail(fmt.Sprintf("%s denied approval %d: %s", decider(a), a.ID, firstNonEmpty(a.Note, "no reason given")), "agent")
 		case a.State == ledger.Expired:
 			fail(fmt.Sprintf("approval %d expired with no decision; queue it again to ask again", a.ID), "lead")
 		case a.State != ledger.Approved:

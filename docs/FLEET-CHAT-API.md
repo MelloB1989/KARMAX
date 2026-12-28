@@ -3,7 +3,8 @@
 fleetd's HTTP API to chat with Claude Code sessions on fleetd's machine: list, start, read, write, end. Build a
 CLI or an app on it. Who a caller is comes from Tailscale alone, and what they may do from `customize.yaml`.
 The same routes chat with a fleet agent instead, when a session is started with a `profile`: see
-[Chat with a fleet agent](#chat-with-a-fleet-agent). All that a group can be given is in [FLEET-ACCESS.md](FLEET-ACCESS.md).
+[Chat with a fleet agent](#chat-with-a-fleet-agent). Files go with a message by `files`: see
+[FLEET-FILES.md](FLEET-FILES.md). All that a group can be given is in [FLEET-ACCESS.md](FLEET-ACCESS.md).
 
 > **Whoever may chat with a session on the host can run commands there.** Claude Code runs shell commands without asking
 > (`--dangerously-skip-permissions`), so `chat.create` or `chat.send` is a shell as the group's OS user, with all
@@ -190,6 +191,30 @@ curl "$F/v1/chat/sessions/chat-0123456789abcdef/messages?after=$CURSOR&wait=50"
 #   {"id":"…-0","role":"assistant","text":"A test needs …","time":"…"}],"cursor":"….4096","status":"working"}
 ```
 
+**The end first, and only what is new**, for a client that keeps what it has read. The same for a session here, a chat
+with a fleet agent and an agent that is watched:
+
+```sh
+curl "$F/v1/chat/sessions/chat-0123456789abcdef/messages?last=100"
+# {"messages":[{"id":"…","role":"user","text":"…","time":"…","cursor":"….51200"}, …],"cursor":"….98304","older":"….40960","status":"idle"}
+curl "$F/v1/chat/sessions/chat-0123456789abcdef/messages?last=100&before=$OLDER"
+curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR&last=100"
+```
+
+- `last` (at most 500) is how many, a few more where one line has several. `older` is the `before` of the page in front of
+  it, `""` when there is none. Such a page comes at once, whatever `wait` is.
+- Each of its messages has a `cursor` of its own, good for `after` (what comes behind it) and for `before` (it, and what
+  is in front of it).
+- Go on from the page's `cursor` with `after`, in `/messages` or `/stream`. Nothing new is an answer without messages, or
+  a stream that says the status and no more.
+- `"anew":true`, and the stream's event `anew`, say that the cursor is no longer a place in this session: it was cleared,
+  has another transcript, or its transcript was cut. Drop what you have and read the end again. After `after` the messages
+  with it are the new ones from their beginning (of a watched agent, their end); after `before` there are none.
+- With `last` on `/stream`, `anew` also comes when more than that many messages came since the cursor, and the stream ends:
+  the end is read quicker than all of it. Without `last` everything since is sent.
+- A cursor's form is fleetd's own: compare it, keep it, do not read it. One that fleetd cannot read is a 400.
+- A compacted session goes on in the same transcript: its cursors stay good.
+
 A tool's `text` is its input, cut at 2000 characters; its output is not shown.
 
 **As it goes**: `text/event-stream`, for both kinds of session.
@@ -207,6 +232,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 | `thinking` | `{on}`: `true` when a fleet agent thinks, after its tools or before its words, `false` when it goes on or is done. What it thinks is not told |
 | `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over |
 | `settings` | `{model: {id, label}, effort, may}`, at the start and when it changes, for whoever may switch them only |
+| `anew` | `{}`: what you have is no longer this session's, or too much came since (above) |
 | `ping` | `{}`, every 15 s |
 
 - After a cut send the last event's `id` as `Last-Event-ID` (a browser does) or `after`: nothing is lost or comes twice.
@@ -224,6 +250,10 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 ```sh
 curl -d '{"text":"Fix it, and add a test."}' $F/v1/chat/sessions/chat-0123456789abcdef/messages
 ```
+
+A message may have an `id` of your own (8 to 64 of `a-z`, `0-9` and `-`): sent again after a lost answer it is not said twice, and the
+same `id` with another text or other files is a 409. After an error it is tried anew. fleetd forgets these when it restarts.
+Messages to one session go in one after another, in the order they came.
 
 The text is pasted into the session as plain words. Control characters go, and tabs become spaces. The line of who
 writes stands before it, so no text (`/clear`, `!ls`, `exit`) is ever a command.
@@ -386,7 +416,9 @@ curl -N $F/v1/agents/agent-02%3A2/chat/stream
 `messages` and `stream` are as those of a session above, with these differences:
 
 - Without `after` they begin with about the last 200 messages, not at the start. A brief and what other agents write to
-  this one are messages of role `user` that begin with `[from <name>]`.
+  this one are messages of role `user`. One that fleetd sent says who wrote it in `by`, as fleetd's own record has it, and
+  its text is without the line; all who watch see the name, and only admins and the writer the `email` (for others the
+  text has the name before the `@` too). One without `by` begins with `[from <name>]`, and a `From:` line in it proves nothing.
 - `why` says why nothing is shown: `idle` (it has no task), `private` (another person's; no title then) or `offline` (its
   host or container does not answer). It is in the answer of the first, of `messages`, and in the event `status`. An
   empty answer with a `why` comes at once, whatever `wait` is.

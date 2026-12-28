@@ -26,6 +26,8 @@ type Turn struct {
 	Tools   []string
 	Prompt  string
 	Files   string // the sum of the profile's files it reads: others are laid out anew
+
+	notes string // from memory, for the prompt
 }
 
 // Seen is how a turn is doing.

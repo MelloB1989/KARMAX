@@ -155,12 +155,12 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			if folder != "" {
 				return grants, (&Caller{Groups: grants, Named: named}).getsFiles(folder)
 			}
-			return grants, len(grants) > 0 && (chatPath(r) || allow.Always(pattern) || (&Caller{Groups: grants}).given(pattern))
+			return grants, len(grants) > 0 && (chatPath(r) || allow.Always(pattern) || allow.Own(pattern) || (&Caller{Groups: grants}).given(pattern))
 		}
 		inAny := len(grantsOf(groups, wh)) > 0
 		grants, member := lets()
 		if inAny && d.Role != fleetapi.RoleAdmin && !allow.Always(pattern) {
-			use := Use{Login: wh.Login, Device: wh.Node, API: strings.Join(allow.For(pattern), " or "), Route: cmp.Or(pattern, "(closed)"), Path: clip(r.URL.Path)}
+			use := Use{Login: wh.Login, Device: wh.Node, API: cmp.Or(strings.Join(allow.For(pattern), " or "), "one's own"), Route: cmp.Or(pattern, "(closed)"), Path: clip(r.URL.Path)}
 			if folder != "" {
 				use.API, use.Route = allow.FilesGet, served
 			}
@@ -200,7 +200,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		}
 		caller := func(d fleetapi.Device, grants []Grant) *Caller {
 			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
-				Device: wh.Node, StableID: wh.StableID, Groups: grants, Own: own, Named: named, Person: whoOf(r, groups, wh, d, grants)}
+				Device: wh.Node, StableID: wh.StableID, Shared: wh.Shared, Groups: grants, Own: own, Named: named, Person: whoOf(r, groups, wh, d, grants)}
 			if d.Role == fleetapi.RoleGuest {
 				c.Lent = d.Agents
 			}

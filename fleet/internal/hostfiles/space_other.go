@@ -2,4 +2,4 @@
 
 package hostfiles
 
-func freeSpace(string) int64 { return -1 }
+func FreeSpace(string) int64 { return -1 }

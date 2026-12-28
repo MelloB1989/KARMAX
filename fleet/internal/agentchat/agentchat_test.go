@@ -181,7 +181,7 @@ func (r *rig) open(owner, text string) string {
 
 func (r *rig) send(id, text string) {
 	r.t.Helper()
-	if _, err := r.Send(id, text, Writer{Login: "ada"}, "", r.now, func() error { return nil }); err != nil {
+	if _, err := r.Send(id, text, Writer{Login: "ada", Person: who.Person{Login: "ada"}}, "", r.now, func() error { return nil }); err != nil {
 		r.t.Fatal(err)
 	}
 }

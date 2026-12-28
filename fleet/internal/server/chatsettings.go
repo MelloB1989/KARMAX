@@ -48,7 +48,7 @@ func (a agentChats) settings(c *Caller, m *agentchat.Manager, x agentchat.Chat) 
 
 // deskSettings is what a session of the desk's runs with, nil when that is not known.
 func deskSettings(ctx context.Context, d ChatDesk, s fleetapi.DeskSession) (*fleetapi.ChatSettings, error) {
-	from, ok := d.(chatSetter)
+	from, ok := deskAs[chatSetter](d)
 	if !ok || s.Claude == "" {
 		return nil, nil
 	}
@@ -93,7 +93,7 @@ func (t *streamSettings) look(ctx context.Context, d ChatDesk, s fleetapi.DeskSe
 		t.bad = got.err != nil
 	default:
 	}
-	if _, ok := d.(chatSetter); !ok || t.read != nil || time.Now().Before(t.next) {
+	if _, ok := deskAs[chatSetter](d); !ok || t.read != nil || time.Now().Before(t.next) {
 		return
 	}
 	t.next, t.read = time.Now().Add(settingsEvery), make(chan settingsRead, 1)

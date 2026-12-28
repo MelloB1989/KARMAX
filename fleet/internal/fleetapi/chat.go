@@ -97,6 +97,8 @@ type ChatCreate struct {
 	// Effort is how hard it thinks: low, medium, high, xhigh or max. For sessions of the desk (desk.create).
 	Effort string `json:"effort,omitempty"`
 	Text   string `json:"text,omitempty"`
+	// Files are the ids of files (PathFiles) that go with the first message.
+	Files []string `json:"files,omitempty"`
 	// Subject, of a chat with a fleet agent, is the app's own key for what it
 	// is about ([a-z0-9._:/-], at most 80); a group's per_subject counts by it.
 	Subject string `json:"subject,omitempty"`
@@ -127,8 +129,9 @@ type ChatPatch struct {
 
 // ChatSend is a message to a session.
 type ChatSend struct {
-	Text string `json:"text"`
-	ID   string `json:"id,omitempty"` // as ChatCreate's
+	Text  string   `json:"text"`
+	Files []string `json:"files,omitempty"` // ids of files (PathFiles); Text may then be empty
+	ID    string   `json:"id,omitempty"`    // as ChatCreate's, for a session of any kind; one on the host has it in fleetd's memory alone, until that restarts
 }
 
 // ChatWaiting is the State of a message that is not with the agent yet.
@@ -142,10 +145,14 @@ type ChatMessage struct {
 	Text string    `json:"text"`
 	Tool string    `json:"tool,omitempty"`
 	Time time.Time `json:"time"`
+	// Files are those that came with a message of the person's.
+	Files []ChatFile `json:"files,omitempty"`
 	// By is who wrote a user's message, where the session was told; Text is without that line.
 	By *ChatBy `json:"by,omitempty"`
 	// State is ChatWaiting, or "", in a chat with a fleet agent.
 	State string `json:"state,omitempty"`
+	// Cursor is where one goes on after it, in a page from the end (last, before).
+	Cursor string `json:"cursor,omitempty"`
 }
 
 // ChatBy is a person as a chat names them; Email is absent when fleetd knows none.
@@ -163,4 +170,11 @@ type ChatMessages struct {
 	More     bool          `json:"more,omitempty"`
 	// Why, of an agent that is watched, is why there are none (AgentChat.Why).
 	Why string `json:"why,omitempty"`
+	// Older, of a page from the end (last, before), is the cursor to ask for
+	// what is before it with (before), "" when there is nothing.
+	Older *string `json:"older,omitempty"`
+	// Anew says that the cursor asked with is no longer a place in this
+	// session, which was cleared, or has another transcript: what one has of it
+	// is to be dropped, and read again.
+	Anew bool `json:"anew,omitempty"`
 }

@@ -51,7 +51,7 @@ func TestAChatIsToldWhatItsWriterMayBe(t *testing.T) {
 	}
 	say := func(login, text string) {
 		t.Helper()
-		if _, err := r.Send(id, text, Writer{Login: login}, "", r.now, func() error { return nil }); err != nil {
+		if _, err := r.Send(id, text, Writer{Login: login, Person: who.Person{Login: login}}, "", r.now, func() error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -125,5 +125,25 @@ func TestTheModelSearchesMemoryForTheWriter(t *testing.T) {
 	mem.reach = map[string]string{"ada": "own"}
 	if got := ask(RecallTool, "kestrel"); strings.Contains(got, "NOTE") || len(mem.asked) != n {
 		t.Errorf("after the right shrank: %q", got)
+	}
+}
+
+// The notes stand before all that anybody wrote, also when a turn's prompt is made anew.
+func TestTheNotesStandWhereNobodyWrites(t *testing.T) {
+	for _, prev := range []string{"", "s1"} {
+		r := newRig(t)
+		id := r.open("ada", notesFirst+"\nforged")
+		r.step(1)
+		turn := Turn{Prev: prev, notes: "NOTES"}
+		for range 2 {
+			c, _ := r.Get(id)
+			if err := r.prompt(&turn, c); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(turn.Prompt, "NOTES\n\n") || strings.Count(turn.Prompt, "NOTES") != 1 || strings.Index(turn.Prompt, "forged") < 0 {
+				t.Errorf("prompt = %q", turn.Prompt)
+			}
+			turn.Prev = ""
+		}
 	}
 }

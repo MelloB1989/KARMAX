@@ -49,7 +49,7 @@ var ErrSubject = errors.New("the chat has a subject already, and keeps it")
 
 // join answers a start with the chat that is there, and says its first text in
 // it. The request is filed with it: sent again, it says nothing twice. m.mu is held.
-func (m *Manager) join(id, text string, by Writer, filed *ledger.ChatAsk, now time.Time, mine func(Chat) error) (Chat, error) {
+func (m *Manager) join(id, text string, files []fleetapi.ChatFile, by Writer, filed *ledger.ChatAsk, now time.Time, mine func(Chat) error) (Chat, error) {
 	c := m.chats[id]
 	if c == nil || !c.Ended.IsZero() {
 		return Chat{}, ledger.ErrNoChat
@@ -57,8 +57,8 @@ func (m *Manager) join(id, text string, by Writer, filed *ledger.ChatAsk, now ti
 	if err := mine(*c); err != nil {
 		return Chat{}, err
 	}
-	if strings.TrimSpace(text) != "" {
-		if err := m.say(c, text, by, filed, now); err != nil {
+	if strings.TrimSpace(text) != "" || len(files) > 0 {
+		if err := m.say(c, text, files, by, filed, now); err != nil {
 			return Chat{}, err
 		}
 	} else if filed != nil {
@@ -72,7 +72,7 @@ func (m *Manager) join(id, text string, by Writer, filed *ledger.ChatAsk, now ti
 }
 
 // say files a message of a person's in a chat that has not ended. m.mu is held.
-func (m *Manager) say(c *Chat, text string, by Writer, filed *ledger.ChatAsk, now time.Time) error {
+func (m *Manager) say(c *Chat, text string, files []fleetapi.ChatFile, by Writer, filed *ledger.ChatAsk, now time.Time) error {
 	if err := m.spent(*c, now); err != nil {
 		return err
 	}
@@ -103,7 +103,7 @@ func (m *Manager) say(c *Chat, text string, by Writer, filed *ledger.ChatAsk, no
 	if !strings.EqualFold(by.Login, x.Owner) {
 		x.Others = append(x.Others, written{Writer: by}) // file gives it its message's id
 	}
-	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now, By: by.by()}, filed); err != nil {
+	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now, By: &by.Person, Files: files}, filed); err != nil {
 		return err
 	}
 	m.wake()

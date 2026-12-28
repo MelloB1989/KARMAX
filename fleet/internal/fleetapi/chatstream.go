@@ -15,6 +15,7 @@ const (
 	EventTool     = "tool"     // ChatTool
 	EventQuestion = "question" // ChatQuestion when it opens, ChatQuestionOver when it ends
 	EventThinking = "thinking" // ChatThinking, when it changes
+	EventAnew     = "anew"     // {}: ChatMessages.Anew, or more came since the cursor than the client asked for (last)
 	EventPing     = "ping"     // {}
 )
 

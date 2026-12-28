@@ -249,6 +249,17 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/approvals` | full | `fleetctl approvals` | approval requests (`state`: pending by default in fleetctl, or all; `n` newest) |
 | `POST /v1/approvals/{id}/approve` | full | `fleetctl approve` | approve a pending request (409 when it is not pending or past its time; 403 on one's own). A project's approval (merge, plan, spec, milestone) only with the operator's token or from an admin device; a `by` in the body is ignored, the caller's verified identity is recorded |
 | `POST /v1/approvals/{id}/deny` | full | `fleetctl deny` | deny a pending request; `reason` is required and the agent is told it; same rule as approve |
+| `GET /v1/approvals/board` | full, group | your own client | the approvals the caller may see: what waits, and what was decided in the last 7 days; with an ETag and `wait`, held until it changes ([FLEET-ACCESS.md](FLEET-ACCESS.md)) |
+| `GET /v1/approvals/{id}/detail` | full, group | your own client | one of them, with its exact arguments (secrets masked); 404 for one the caller may not see |
+| `POST /v1/approvals/{id}/decide` | full, group | your own client | yes or no to one by a person (`seen`: the version they looked at, 409 when it is another by now; a no wants a `reason`) |
+| `GET /v1/devices` | full, guest, group | your own client | the caller's devices that take notifications; like the next six, a person's own alone, from their device on the tailnet: a token has none ([FLEET-ACCESS.md](FLEET-ACCESS.md#notifications)) |
+| `POST /v1/devices` | full, guest, group | your own client | have this device (`token`, `platform`, `version`) take the caller's notifications, or say that it is still there |
+| `DELETE /v1/devices/{id}` | full, guest, group | your own client | it takes none any more: on signing out |
+| `GET /v1/notifications` | full, guest, group | your own client | the caller's inbox of the last 30 days, 100 at a time (`before`: go on from this id), and how many are unread; with an ETag and `wait`, held until it changes |
+| `POST /v1/notifications/read` | full, guest, group | your own client | mark `ids`, or all up to `upto`, as read |
+| `GET /v1/notifications/settings` | full, guest, group | your own client | the kinds the caller switched off, and their quiet hours |
+| `PUT /v1/notifications/settings` | full, guest, group | your own client | set them |
+| `POST /v1/notifications/send` | full, group | `app.notify` of KARMAX | send a message to a person (`to`: login, email or name) or a `group`; says for each whether it went to devices or is in the inbox alone, and sends nothing when nobody or several people fit |
 | `POST /v1/approvals/{id}/callback` | callback | KARMAX | KARMAX's answer to an approval's ask, with no fleet token: the approval's own callback token (401 with none, 403 when wrong or the approval is not there). Only on the listener `karmax.asks.callback_listen` names (default `api`), 10 a minute per address |
 | `POST /v1/secrets` | full | `fleetctl secret put` | store a secret (`name`, base64 `value`), sealed with fleetd's key; replaces one of that name |
 | `GET /v1/secrets` | full | `fleetctl secret ls` | each secret's name, grants and last read; never a value |
@@ -283,6 +294,11 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/desk/file` | full | `fleetctl tui` (Sessions) | the regular file at `path` on fleetd's machine, as a download |
 | `GET /v1/chat/profiles` | tailscale | your own client | the kinds of chat with a fleet agent the caller may start (`FLEET-CHAT-API.md`) |
 | `GET /v1/chat/folders` | tailscale | your own client | the folders `desk.create` lets the caller start a session in, by name |
+| `GET /v1/about` | tailscale | your own client | fleetd's version, and what may be attached, `files`, when it has a store (`FLEET-FILES.md`) |
+| `POST /v1/files` | tailscale | your own client | announce a file for a chat; answers a signed upload to the store |
+| `POST /v1/files/{id}/done` | tailscale | your own client | it is uploaded: fleetd looks whether the store has it as announced |
+| `GET /v1/files/{id}` | tailscale | your own client, `fleetctl files get` | a file's facts and a signed download, for who may read its chat; an agent (`FLEET_AGENT_KEY`) or a desk session (`X-Fleet-Session`): its own |
+| `GET /v1/chat/files` | tailscale | your own client, `fleetctl files ls` | the files of `chat`, newest first; also as `GET /v1/files?chat=` |
 | `GET /v1/chat/sessions` | tailscale | your own client | the chat sessions the caller may see. No token opens the chat routes: admin devices and `customize.yaml`'s groups (`FLEET-CHAT-API.md`) |
 | `GET /v1/chat/sessions/{id}` | tailscale | your own client | one chat session |
 | `POST /v1/chat/sessions` | tailscale | your own client | start Claude Code in a folder, with a first message |
