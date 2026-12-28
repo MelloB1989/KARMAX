@@ -37,8 +37,9 @@ func TestTheBriefSpeaksTheAgentsVoice(t *testing.T) {
 		}
 	}
 	flat := strings.Join(strings.Fields(b), " ")
-	for _, want := range []string{"short plain English", "at most two lines", "no recap",
-		"What leaves the session is in English too, in full: `fleetctl tell`, `ask`, `block`, reports and findings",
+	for _, want := range []string{"English in the voice of the caveman skill", "at most two lines", "no recap",
+		"This limit wins over the skill's", "never in Chinese", "a second person at the screen",
+		"What leaves the session is in full English, not in that voice: `fleetctl tell`, `ask`, `block`, reports and findings",
 		"A harness reminder to keep the user updated is answered with `fleetctl tell`, or not at all",
 		"No text between routine tool calls", "Never drop not, never or only",
 		"report, question and review-findings formats win over caveman's or cavecrew's own"} {
@@ -87,7 +88,7 @@ func TestASandboxsBriefHasAVoiceOnlyInEnglish(t *testing.T) {
 	}
 	a.Voice = config.VoiceEnglish
 	c.Agents["agent-01"] = a
-	if b, err := Brief(c, "agent-01"); err != nil || !strings.Contains(b, "short plain English") {
+	if b, err := Brief(c, "agent-01"); err != nil || !strings.Contains(strings.Join(strings.Fields(b), " "), "English in the voice of the caveman skill") {
 		t.Fatalf("an english sandbox is not told so: %v", err)
 	}
 }

@@ -94,8 +94,8 @@ orchestrator:
 slots: 2
 
 # What agents write in their own terminal: megacave (the default: classical Chinese) or
-# english (short plain English, at most two lines at the end of a turn). What leaves a
-# session is in English either way. agents.<name>.voice overrides it for one agent. To
+# english (terse English, the caveman skill's caveman mode, at most two lines at the end of
+# a turn). What leaves a session is in full English either way. agents.<name>.voice overrides it for one agent. To
 # change it on a running fleet: docs/AGENT-FLEET.md, "The agents' voice".
 # voice: english
 

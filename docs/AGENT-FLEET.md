@@ -191,9 +191,12 @@ walled off from the host.
 | | the brief's Voice paragraph | the caveman plugin (`CAVEMAN_DEFAULT_MODE`) |
 |---|---|---|
 | `megacave` (the default) | classical Chinese, at most two lines | `megacave` |
-| `english` | short plain English, at most two lines at the end of a turn, no recap | `off` |
+| `english` | English in the voice of the caveman skill, at most two lines at the end of a turn, no recap | `caveman` |
 
-What leaves a session (messages, reports, files, commits) is in English in both. Any other value is
+`caveman` is the plugin's English mode whose sentences still read in one pass; its terser
+`ultracave` leaves fragments that a second person at the screen has to puzzle out.
+
+What leaves a session (messages, reports, files, commits) is in full English in both. Any other value is
 an error. Leads and the orchestrator have no voice: the setting does not reach them.
 
 **Changing it on a running fleet** recreates no container and interrupts no turn:
@@ -206,11 +209,14 @@ an error. Leads and the orchestrator have no voice: the setting does not reach t
 From then on, each time fleetd starts a **new session** in a slot, it first writes the brief and the
 plugin's mode into that container. That new session is the step that makes the voice true:
 
-- A session on a task keeps its voice until the task ends. The next task's session has the new one.
+- A session on a task keeps the brief it read until the task ends. The next task's session has the
+  new one.
 - A standby session with no task is archived and replaced within a few ticks (reason `voice` in the
   event log), unless a person is at its pane.
-- A slot's open session is not touched when its sibling switches, though they share the files: the
-  plugin keeps its mode per session. Only a session that compacts in between may read the new brief.
+- A slot's open session is not touched when its sibling switches, though they share the files. But
+  the plugin notes its mode per session and goes by that note on a compaction or a resume, so a
+  switch to `english` changes every noted `megacave` in the container to `caveman`: the sibling's
+  next prompt, compaction or resume asks for English. A switch to `megacave` leaves the notes alone.
 
 Do not run `fleetctl up` for this. The brief is also in each container's environment, so `fleetctl up
 --plan` and the live check's `plan` row show a pending "brief changed" once `fleetctl render` has

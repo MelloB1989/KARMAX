@@ -430,7 +430,7 @@ type Agent struct {
 // reports, files, commits) is in English in both.
 const (
 	VoiceMegacave = "megacave" // classical Chinese, the caveman plugin's megacave mode
-	VoiceEnglish  = "english"  // short plain English, the plugin off
+	VoiceEnglish  = "english"  // terse English, the plugin's caveman mode
 )
 
 // checkVoice refuses a voice that is neither.

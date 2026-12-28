@@ -341,7 +341,7 @@ JSON object.
 | `fleetd` | `fleetctl status --json` answers; the version is from `/healthz`; each status warning is a WARN line |
 | `engine <agent>` | `fleetctl engine status` in the container is up, and `/work/.caveman` is mode 0700. SKIP when turned off (`FLEET_ENGINE=off` or `/work/.engine-off`) |
 | `pane <agent>/main-k` | each slot's claude has `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` while the engine is up, and none while it is down or off. Only that variable is printed. A FAIL with the engine down means the pane started before it went down: restart the pane |
-| `caveman <agent>` | the `caveman@fleet-tools` plugin is installed, the megacave skill is in `/opt/fleet/plugins`, and the settings env has `CAVEMAN_DEFAULT_MODE=megacave`, or `off` for an agent whose `voice:` in fleet.yaml is `english`. WARN while a changed voice waits for the agent's next new session |
+| `caveman <agent>` | the `caveman@fleet-tools` plugin is installed, the skill of its mode is in `/opt/fleet/plugins`, and the settings env has that mode: `CAVEMAN_DEFAULT_MODE=megacave`, or `caveman` for an agent whose `voice:` in fleet.yaml is `english`. WARN while a changed voice waits for the agent's next new session |
 | `slots <agent>` | `fleetctl ls` shows as many workers as the configured slots |
 | `memory <agent>` | the container's memory limit. WARN under slots × 1.25 GiB (`fleetctl render` and `up` warn of it too) |
 | `plan <host>` | `fleetctl up --plan` would recreate or create nothing |
