@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -296,17 +295,36 @@ func TestQueueSumOfWhatClaudeCodeWrites(t *testing.T) {
 	}
 }
 
+// hangsUpWhenAsked is the context of a request whose client hangs up right
+// after the queue asked whether it had, and was told that it had not.
+type hangsUpWhenAsked struct {
+	context.Context
+	hangUp func()
+}
+
+func (c hangsUpWhenAsked) Err() error {
+	defer c.hangUp()
+	return c.Context.Err()
+}
+
 // The client hangs up at the moment at which the box is free: its message goes
 // in, or is taken out and the next try goes in, and nothing is typed for a
-// request that was over before its turn.
+// request that was over before its turn. The desk makes the moment, so that a
+// slow machine does not move it.
 func TestQueueHungUpAsTheBoxIsFree(t *testing.T) {
 	t.Parallel()
 	c := newQueueRig(t)
+	hooks := func(mayAt func(string), goes func()) {
+		c.desk.mu.Lock()
+		defer c.desk.mu.Unlock()
+		c.desk.mayAt, c.desk.goes = mayAt, goes
+	}
 	in, out := 0, 0
-	for i := range 200 {
+	for i := range 100 {
 		c.desk.blocks(fleetapi.WhyBox)
 		text, ip := fmt.Sprintf("message %d", i), writerIP(i%5+1) // each may ask only so often in a minute
 		ctx, hangUp := context.WithCancel(context.Background())
+		t.Cleanup(hangUp)
 		first := make(chan struct{})
 		go func() {
 			defer close(first)
@@ -322,19 +340,34 @@ func TestQueueHungUpAsTheBoxIsFree(t *testing.T) {
 			}
 			return len(all) == 1
 		})
-		var both sync.WaitGroup
-		both.Go(func() {
-			time.Sleep(time.Duration(i%20) * time.Millisecond / 2) // before, while and after its turn comes
+		want := "" // either
+		switch i % 4 {
+		case 0: // before its turn
+			want = ledger.QueueBack
 			hangUp()
-		})
-		both.Go(func() {
-			c.desk.blocks("")
-			c.q.wake("chat-mate")
-		})
-		both.Wait()
+		case 1: // as its turn comes
+			want = ledger.QueueBack
+			hooks(func(string) { hangUp() }, nil)
+		case 2: // right after the queue saw that it had not: who is first in the ledger has it
+			c.q.mu.Lock()
+			c.q.asking[id] = hangsUpWhenAsked{c.q.asking[id], hangUp}
+			c.q.mu.Unlock()
+		case 3: // while it is typed in
+			want = ledger.QueueSent
+			hooks(nil, hangUp)
+		}
+		c.desk.blocks("")
+		c.q.wake("chat-mate")
 		<-first
 		var x ledger.Queued
 		c.until("it is over", func() bool { x, _ = c.db.QueuedByID(id); return x.Over() })
+		hooks(nil, nil)
+		if ctx.Err() == nil {
+			t.Fatalf("message %d (%s): nobody hung up", i, x.State)
+		}
+		if want != "" && x.State != want {
+			t.Fatalf("message %d is %s, want %s", i, x.State, want)
+		}
 		switch x.State {
 		case ledger.QueueSent:
 			in++
@@ -350,9 +383,7 @@ func TestQueueHungUpAsTheBoxIsFree(t *testing.T) {
 			t.Fatalf("message %d (%s): typed in %q", i, x.State, got[min(i, len(got)):])
 		}
 	}
-	if t.Logf("%d went in, %d were taken out", in, out); in == 0 || out == 0 {
-		t.Error("never the same moment")
-	}
+	t.Logf("%d went in, %d were taken out", in, out)
 }
 
 // Its turn comes, and its client has hung up already, before anything else noticed that.
