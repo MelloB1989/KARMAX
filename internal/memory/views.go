@@ -331,7 +331,7 @@ func edit(handle, content string, src Source, about Date) MemoryEntry {
 // whoever is changing it, for the narrower of their audiences. The operator who
 // tidies up with their own token says nothing new, so there it stays.
 func (m *Manager) sourceOfEdit(ctx context.Context, handle string) Source {
-	of := m.SourceOfFacts([]string{handle})
+	of, _ := m.SourceOfFactsIn(ctx, []string{handle})
 	if OwnToken(ctx) {
 		return of
 	}
