@@ -602,8 +602,11 @@ fleet.yaml says `wide: true`.
 - **A memory right that does not fit fleet.yaml** (there is no `boundary`, or the reach is not switched on) is refused by `fleetd -check` and
   `fleetctl access check`. With one, or any other fault in customize.yaml, nobody has memory until it is put right, an admin neither; fleetd says so
   to the operator. A memory right that does not fit takes nothing else of the file away.
-- **Everybody who may read the session needs the right**, its owner too. Else it gets nothing, and says so once, by the group's name. Who shares the
-  OS user, who wrote there before, and the admins of the fleet are not asked about: do not put into the section what one of them may not know.
+- **Everybody who may read the session needs the right**, its owner too. Else it gets nothing, and says so once, by the group's name.
+- **People who only share its OS user do not count here.** Whoever has, starts or writes in another session of the same OS user can read this
+  session's files, and in them what it was told from the section, without having the right. That is so by design: the operator has read each note in
+  the section and allowed it for all groups. The same goes for those who wrote in the session before, and for the admins of the fleet. So do not
+  put into the section what one of them may not know.
 - **`memory keep` is refused.** `memory suggest` hands the text to the orchestrator with the writer's name; nothing is shared before a yes.
 - **A session's rules** say how to search, once a group has the right. The persona (`persona:` in fleet.yaml) needs none of this, and this needs no persona.
 
@@ -666,6 +669,10 @@ is started again.
 - **Whoever can read the agent's work counts**: when somebody whom a group lets watch that agent on that project, steer it on any
   project (its sessions share a container), or give it `trusted` tasks, has no right to the shared memory, the agent gets none. On a
   task of a lead, whoever may read or write in the lead's session counts too.
+- **Whoever may write or answer in any lead's session counts for every agent** (`desk.send` or `desk.answer` with `projects`, or with
+  `sessions` that can name a lead: `lead-shop`, `lead-*`, `*`), because that lead can give work to an agent beside this one in its container. One
+  such person without the right, and no agent has the shared memory on these tasks: give them `memory.recall` with `reach: shared`, or narrow
+  the entry. Where all of them have it, nothing changes.
 - **While customize.yaml is bad or is being changed, nobody has it**, from the first moment.
 
 In karmax.yaml:
