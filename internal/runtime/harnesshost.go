@@ -1026,10 +1026,12 @@ func (rt *KarmaxRuntime) harnessAnswer(ctx context.Context, key, prompt string) 
 // inConversation makes a turn part of its session's conversation: what an
 // earlier turn was shown of memory is still before the session.
 func (rt *KarmaxRuntime) inConversation(ctx context.Context, key string) context.Context {
-	if memory.TurnFrom(ctx) == nil {
-		ctx = memory.InTurn(ctx, new(memory.Turn))
+	t := memory.TurnFrom(ctx)
+	if t == nil {
+		t = new(memory.Turn)
 	}
-	memory.TurnFrom(ctx).In(rt.conversation(key))
+	ctx = memory.InTurn(ctx, t) // again: its source may have been set since
+	t.In(rt.conversation(key))
 	return ctx
 }
 

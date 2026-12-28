@@ -131,12 +131,35 @@ func (t *Turn) tell() {
 
 type turnKey struct{}
 
-// InTurn is ctx for the work of one turn: what is read from memory under it is
-// noted in t. A nil t notes nothing.
+// heard notes whose turn it is: the words it answers are before its session from
+// then on, though no tool read them. What KARMAX itself starts, such as a job of
+// the config or a loop, says nothing of a chat; what it reads is noted when read.
+func (t *Turn) heard(s Source) {
+	from, none := s.origin(), s.Channel == "" && s.Chat == "" && s.Conversation == "" && !s.Operator && !s.Mixed && !s.Typed
+	if t == nil || none && !s.Apart && !s.Unsure {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.seen.Apart, t.seen.Unsure = t.seen.Apart || s.Apart, t.seen.Unsure || s.Unsure
+	switch {
+	case s.Conversation != "":
+		t.chats = withChat(t.chats, s)
+	case from == originDirect:
+		t.seen.Apart = true
+	case from != originScheduled || !s.Operator: // a timer from before sources were carried may be anybody's
+		t.seen.Unsure = true
+	}
+	t.tell()
+}
+
+// InTurn is ctx for the work of one turn: whose it is (SourceFrom), and what is
+// read from memory under it, is noted in t. A nil t notes nothing.
 func InTurn(ctx context.Context, t *Turn) context.Context {
 	if ctx == nil {
 		return nil
 	}
+	t.heard(SourceFrom(ctx))
 	return context.WithValue(ctx, turnKey{}, t)
 }
 

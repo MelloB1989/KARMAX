@@ -199,6 +199,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 		m.session.SetContext(dyn)
 	}
 
+	ctx = memory.InTurn(ctx, memory.TurnFrom(ctx)) // again: its source may have been set since
 	memory.TurnFrom(ctx).In(m.shown.Of("main/"+m.agentID, "", len(m.session.GetHistory().Messages) > 0))
 	userMessage = karmahelper.CleanContent(userMessage)
 	m.log.Info("calling main model",
