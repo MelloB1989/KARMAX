@@ -40,7 +40,7 @@ type memoryRetrieveTool struct {
 
 func (t *memoryRetrieveTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "memory.retrieve", StartsNothing: true,
+		Name: "memory.retrieve", StartsNothing: true, NotesReads: true,
 		ReadOnly: true,
 		Description: "Search long-term memory: past conversations, decisions, facts, people and project context. " +
 			"By default this is a direct search: about a second, no model, and it returns the matching memories with their dates. Use it that way for almost everything, and search again with other words if the first try is thin. " +

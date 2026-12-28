@@ -26,7 +26,7 @@ type MemoryCorrectTool struct {
 
 func (t *MemoryCorrectTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "memory.correct", StartsNothing: true,
+		Name: "memory.correct", StartsNothing: true, NotesReads: true,
 		Description: "Replace a long-term memory that is wrong or out of date with its correction, in one step. Pass the memory's 'id' as memory.retrieve shows it (a section id, file.md#..., names one fact) and the full corrected fact as 'content', standalone and dated. Use it whenever the operator says a remembered fact is wrong or has changed. The memory stays about the date it was about, with its tags and where it came from; give 'date' only if that date itself was wrong, or if what changed is a new event.",
 		Parameters: json.RawMessage(`{
 			"type": "object",

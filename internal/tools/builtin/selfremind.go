@@ -36,7 +36,7 @@ type SelfRemindTool struct {
 
 func (t *SelfRemindTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "self.remind", StartsNothing: true,
+		Name: "self.remind", StartsNothing: true, NotesReads: true,
 		Description: "Wake YOURSELF later with an instruction — the note comes back to you, not to the operator's phone. " +
 			"Use it to follow up on something you are waiting for: 'in 2h, check whether Omer replied about the APK'. " +
 			"It survives a restart and fires once. For a reminder the OPERATOR should see on their phone, use reminder.add instead; " +

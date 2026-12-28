@@ -23,6 +23,12 @@ type ToolManifest struct {
 	// may be used for somebody other than the operator (internal/toolscope): one
 	// that does not say it is the operator's alone. Not part of the API.
 	StartsNothing bool `json:"-"`
+	// NotesReads says that the tool itself notes for the turn (memory.Saw, or a
+	// memory.Reader) where all that it gives back was said or written, or that
+	// it gives back nothing of anybody's. After any other tool the turn has read
+	// something of which it is not known where it is from (Run), so that no note
+	// it saves passes for its own chat's. Not part of the API.
+	NotesReads bool `json:"-"`
 }
 
 type ToolResult struct {
