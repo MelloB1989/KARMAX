@@ -14,8 +14,10 @@ import type {
   OpenStream,
   Outcome,
   Refusal,
+  QueuedMessage,
   SessionStatus,
   Watched,
+  Writer,
 } from './types';
 
 /** fleetd pings every 15 s; a line that is silent for longer than this is dead. */
@@ -40,12 +42,18 @@ const REFUSED_MS = 3_000;
 /** What is older is fetched only to be kept: a little at a time, and while nobody does anything. */
 const FILL_MS = 600;
 const QUIET_MS = 1_500;
+/** How long a message that went in may take to be in the chat, after the queue does not have it any more. */
+const LINGER_MS = 3_000;
 
 /** So far may the clocks of the phone and the server be apart. */
 const CLOCKS_MS = 10_000;
 
 /** `at` is when it was first sent. */
 export const unsentEntry = (id: string, text: string, files: FleetFile[], at = Date.now()): Entry => ({ id, role: 'user', text, at, done: true, sent: 'failed', files });
+
+/** An older fleet says this of a message with an id to a session on the host, before it does anything. */
+const isNoId = (outcome: Outcome) =>
+  !outcome.ok && outcome.why === 'server' && Boolean(outcome.text?.startsWith('id is for chats with a fleet agent'));
 
 export type LineOptions = {
   /** The id of a session, or with `watch` the name of an agent's slot. */
@@ -55,8 +63,10 @@ export type LineOptions = {
   ask: Ask;
   open: OpenStream;
   /**
-   * Whether this server takes a client's own `id` for a message (`ids` of
-   * /v1/chat/profiles, for a chat with a profile). Only then may a lost message be sent again.
+   * Whether a message goes with the client's own `id`. Only then may a lost one be sent again
+   * by itself, and words alone to a session on the host not even then (`triesOf`).
+   * True for every chat: a fleet takes one for a session on the host as well. An older one that
+   * refuses it there gets words alone once more without it. False for one that knows no ids.
    */
   ids: boolean;
   /** What was said before the session was there: the message that started it. */
@@ -116,12 +126,16 @@ export class ChatLine {
   private caught = true;
   /** What `unsent` found in the list, by the name there: which message it is. */
   private readonly found = new Map<string, string>();
+  /** Messages of one's own that were asked back or put away, by the client's id, and what the server said. */
+  private readonly askedBack = new Map<string, Promise<Outcome>>();
   /** Goes up when the list begins anew: what was asked for before that is void. */
   private round = 0;
   /** What is shown is no longer what the server has: all of it is read again. */
   private stale = false;
   private staleAt = 0;
   private looksBack = false;
+  /** Whether the stream that is open has told the queue: it does so before its first status, if anything waits. */
+  private toldQueue = false;
   private shelf: Place | undefined;
   private keeping: Timer | undefined;
   /** While it is above 0, changes are told together at the end. */
@@ -205,7 +219,8 @@ export class ChatLine {
   }
 
   /**
-   * Sends once. The id is the client's own: 8 to 64 of a-z, 0-9 and "-". To a watched agent
+   * Sends once. 'taken-back': its writer took it back meanwhile, so it leaves the list, and its
+   * words are the caller's to keep; to go after all they need a new id. The id is the client's own: 8 to 64 of a-z, 0-9 and "-". To a watched agent
    * it is meant for what one looked at when one sent it, however long it takes to arrive.
    */
   async send(id: string, text: string, seen = this.state.watched?.session, given?: FleetFile[]): Promise<Outcome> {
@@ -215,11 +230,18 @@ export class ChatLine {
     if (old) this.edit(id, { sent: 'sending' });
     else this.add({ id, role: 'user', text, at: Date.now(), done: true, sent: 'sending', ...(files?.length ? { files } : {}) });
 
-    const tries = this.takesIds(files) ? 3 : 1;
+    // Whoever presses again wants it to go after all.
+    this.askedBack.delete(id);
+    const tries = this.triesOf(files);
+    let ended: Outcome | undefined;
     let outcome: Outcome = { ok: false, why: 'lost' };
     let queued = false;
     for (let n = 0; n < tries; n++) {
-      if (n > 0) await wait(FIRST_WAIT_MS * 2 ** n);
+      if (n > 0) {
+        await wait(FIRST_WAIT_MS * 2 ** n);
+        ended = await this.endOf(id);
+        if (ended) break;
+      }
       outcome = await this.post('/messages', this.words(id, text, seen, files), (body) => {
         const { message: server, queued: waits } = body as { message?: unknown; queued?: unknown };
         queued = Boolean(waits);
@@ -227,14 +249,19 @@ export class ChatLine {
       });
       if (outcome.ok || outcome.why !== 'lost') break;
     }
+    // Refused at its only try, so it is not there. After one that was lost it could be.
+    if (tries === 1 && isNoId(outcome)) outcome = await this.post('/messages', { text });
     // Without ids nobody may send it twice, but it can be there: the stream shows it.
-    if (!outcome.ok && outcome.why === 'lost') {
+    if (!ended && !outcome.ok && outcome.why === 'lost') {
       await wait(DOUBT_MS);
-      if (this.sentOf(id) !== 'sending') return { ok: true };
+      ended = await this.endOf(id);
+      if (!ended && this.sentOf(id) !== 'sending') return { ok: true };
     }
+    if (ended) outcome = ended;
     if (outcome.ok) {
       if (this.sentOf(id) === 'sending') this.edit(id, { sent: queued ? 'waiting' : 'sent' });
-    } else this.edit(id, { sent: 'failed' });
+    } else if (outcome.why === 'taken-back') this.drop(id);
+    else this.edit(id, { sent: 'failed' });
     if (this.options.watch && !outcome.ok && outcome.why === 'closed') void this.about().catch(() => {});
     return outcome;
   }
@@ -245,6 +272,7 @@ export class ChatLine {
    * of what is in the list nothing is it, however new, and only what arrives from now on can be.
    */
   unsent(id: string, text: string, files: FleetFile[], at?: number) {
+    if (this.state.queue?.some(({ client }) => client === id)) return;
     const mine = unsentEntry(id, text, files, at);
     // One that was sent in this run has an id of its own, and is another.
     const own = new Set([...this.names].flatMap(([server, name]) => (server === name ? [] : [name])));
@@ -264,6 +292,45 @@ export class ChatLine {
     this.set({ entries: this.state.entries.filter((entry) => entry.id !== id) });
   }
 
+  /**
+   * How the sending of a message ends that was asked back or put away meanwhile: it does not go
+   * once more by itself, also when nobody knows whether the server let go of it. Undefined when
+   * nobody asked, or when the server said that it has it still.
+   */
+  private async endOf(id: string): Promise<Outcome | undefined> {
+    const said = await this.askedBack.get(id);
+    if (!said) return undefined;
+    if (said.ok) return { ok: false, why: 'taken-back' };
+    return said.why === 'closed' ? undefined : { ok: false, why: 'lost' };
+  }
+
+  /** Asks the server to let go of a message in `queue`. */
+  private async letGo(id: string, ask: () => Promise<Outcome>): Promise<Outcome> {
+    const { mine, client = this.names.get(id) } = this.state.queue?.find((one) => one.id === id) ?? {};
+    const asked = ask();
+    if (mine && client) this.askedBack.set(client, asked);
+    const outcome = await asked;
+    if (outcome.ok) this.waits((this.state.queue ?? []).filter((one) => one.id !== id));
+    return outcome;
+  }
+
+  /**
+   * Takes back a message of one's own that waits in `queue`, by the id it has there, or puts away
+   * one that did not go. 'closed': it is on its way in already. If it is still being sent, no
+   * further try of it is made, and `send` answers 'taken-back'.
+   */
+  async takeBack(id: string): Promise<Outcome> {
+    return this.letGo(id, () => this.post(`/messages/${encodeURIComponent(id)}`, undefined, undefined, 'DELETE'));
+  }
+
+  /**
+   * Takes a message with `out` out of the session's input box, where it stands unsent. When it
+   * cannot be, `text` says why: somebody is at the terminal, or something stands beside it.
+   */
+  async takeOut(id: string): Promise<Outcome> {
+    return this.letGo(id, () => this.post(`/messages/${encodeURIComponent(id)}/out`, {}));
+  }
+
   async answer(question: string, answers: FleetAnswer[]): Promise<Outcome> {
     const outcome = await this.post('/answer', {
       question,
@@ -281,6 +348,7 @@ export class ChatLine {
     while (!this.stopped) {
       const control = new AbortController();
       this.running = control;
+      this.toldQueue = false;
       try {
         const { signal } = control;
         const whole = !this.state.loaded || this.stale;
@@ -304,7 +372,7 @@ export class ChatLine {
           const once = error.over && this.shelf?.refuse() === false;
           if (error.over && !once) this.forget();
           const entries = error.over ? this.state.entries.filter(({ id, sent }) => sent && !this.marks.has(id)) : this.state.entries;
-          this.set({ connection: error.connection, entries, asksAgain: once || undefined, ...(error.over ? { older: undefined, question: undefined, settings: undefined } : {}) });
+          this.set({ connection: error.connection, entries, asksAgain: once || undefined, ...(error.over ? { older: undefined, question: undefined, answered: undefined, queue: own(this.state.queue), settings: undefined } : {}) });
           if (!once) return;
           this.hidden();
           await this.rest(REFUSED_MS);
@@ -357,11 +425,23 @@ export class ChatLine {
   private words(id: string, text: string, seen?: string, files?: FleetFile[]) {
     const said = { text, ...(files?.length ? { files: files.map((file) => file.id) } : {}) };
     if (this.options.watch) return { ...said, request: id, seen };
-    return this.takesIds(files) ? { ...said, id } : said;
+    return { ...said, ...(this.takesIds(files) ? { id } : {}), queue: true };
   }
 
-  /** An older fleet refuses a message with an id for a session on the host. One that takes files takes it. */
+  /** One that takes files takes an id with them, for a session on the host too. */
   private takesIds = (files?: FleetFile[]) => this.options.ids || Boolean(files?.length);
+
+  /**
+   * How often a message goes by itself while its answer is lost. Words alone to a session on the
+   * host go once: fleetd has the ids of those in memory only, so after a restart between two tries
+   * it would paste them twice. Whoever presses again sends them with the same id.
+   */
+  private triesOf(files?: FleetFile[]) {
+    const { session, watch } = this.options;
+    // fleetd itself tells a chat with an agent by this start of its id.
+    const host = !watch && !session.startsWith('agent-');
+    return this.takesIds(files) && (!host || files?.length) ? 3 : 1;
+  }
 
   /** The agent began something else: nothing of the last thing stays. */
   private begin(next: Partial<Watched>) {
@@ -378,6 +458,7 @@ export class ChatLine {
       entries: [],
       older: undefined,
       question: undefined,
+      answered: undefined,
       thinking: undefined,
       watched: { agent: this.options.session, can: watched?.can, ...next, why: next.why ?? '' },
     });
@@ -553,6 +634,8 @@ export class ChatLine {
     const page = (await response.json()) as Partial<Page>;
     // Not every `ask` ends when it is told to.
     if (signal?.aborted) throw new Error('aborted');
+    // It is all that waits now, whichever messages were asked for. A stream that told it is newer.
+    if (!this.options.watch && !this.toldQueue) this.waits(page.queue ?? []);
     return { ...page, messages: page.messages ?? [] };
   }
 
@@ -822,7 +905,14 @@ export class ChatLine {
         }
         return;
       }
+      case 'queue':
+        this.toldQueue = true;
+        this.waits((body.messages as QueuedMessage[] | undefined) ?? []);
+        return;
       case 'status':
+        // What waited when the line was cut does not any more.
+        if (!this.toldQueue && !this.options.watch) this.waits([]);
+        this.toldQueue = true;
         this.status(body as Parameters<ChatLine['status']>[0]);
         return;
       case 'settings':
@@ -837,8 +927,14 @@ export class ChatLine {
         return;
       case 'question': {
         const question = body as unknown as FleetQuestion;
-        if (question.questions?.length) this.set({ question });
-        else if (this.state.question?.id === question.id) this.set({ question: undefined });
+        if (question.questions?.length) {
+          this.set({ question, answered: undefined });
+          return;
+        }
+        if (this.state.question?.id === question.id) this.set({ question: undefined });
+        // Who it was may come a moment later, for the same question.
+        const { id: over, answered, by, answer } = body as { id: string; answered?: boolean; by?: Writer; answer?: string };
+        if (answered && !this.state.question) this.set({ answered: { question: over, ...(by ? { by } : {}), ...(answer ? { answer } : {}) } });
       }
     }
   }
@@ -868,6 +964,49 @@ export class ChatLine {
 
   private thinks(on: boolean) {
     if (on !== !!this.state.thinking) this.set({ thinking: on || undefined });
+  }
+
+  /**
+   * All that waits, as the server has it now. One's own is there and no longer among the entries,
+   * where it only stood until the server had it; it comes back under the same id once it is in.
+   */
+  private waits(all: QueuedMessage[]) {
+    const there = ({ id }: QueuedMessage) => this.marks.has(this.names.get(id) ?? id);
+    // One that did not go, and is just being sent again under the same id, is an entry again.
+    const again = ({ client, state }: QueuedMessage) =>
+      !!client && !['waiting', 'going', 'sent'].includes(state) && this.sentOf(client) === 'sending';
+    const queue = all.filter((one) => !there(one) && !again(one));
+    // It went in, and its message is a moment behind. Of one that stood in the box nobody knows: it may have been taken out.
+    for (const [n, one] of (this.state.queue ?? []).entries())
+      if (['going', 'sent'].includes(one.state) && one.why !== 'stands' && !there(one) && !all.some(({ id }) => id === one.id)) {
+        queue.splice(n, 0, { ...one, state: 'sent', why: undefined, place: undefined });
+        setTimeout(() => this.gone(one.id), LINGER_MS);
+      }
+    if (queue.length === 0 && !this.state.queue) return;
+    const mine = new Set<string>();
+    for (const { id, client, mine: own, text } of queue) {
+      // Without an id of one's own it is the text that says which one it is.
+      const entry =
+        client ??
+        (own
+          ? this.state.entries.find((one) => one.sent && !this.marks.has(one.id) && !mine.has(one.id) && this.same(one.text, text))?.id
+          : undefined);
+      if (!entry) continue;
+      mine.add(entry);
+      this.names.set(id, entry);
+    }
+    const entries = this.state.entries.filter(({ id }) => !mine.has(id) || this.marks.has(id));
+    this.set({
+      queue: queue.length > 0 ? queue : undefined,
+      ...(entries.length < this.state.entries.length ? { entries } : {}),
+    });
+  }
+
+  /** It is in the chat now, or nothing more is known of it. */
+  private gone(id: string) {
+    const queue = this.state.queue?.filter((one) => one.id !== id);
+    if (!queue || queue.length === this.state.queue?.length || this.stopped) return;
+    this.set({ queue: queue.length > 0 ? queue : undefined });
   }
 
   private waitedFor() {
@@ -916,6 +1055,7 @@ export class ChatLine {
     const called = role === 'assistant' && cursor && /^answer-\d+$/.test(server) ? cursor : server;
     this.names.set(server, entry.id).set(called, entry.id);
     this.mark(entry.id, called, cursor);
+    this.gone(server);
     if (old && this.state.loaded) this.edit(old.id, entry);
     else {
       // The history comes in order.
@@ -1098,22 +1238,24 @@ export class ChatLine {
     rest: string,
     body: unknown,
     read?: (body: object) => void,
+    method: 'POST' | 'DELETE' = 'POST',
   ): Promise<Outcome> {
     let response: Response;
     try {
       // A message to a session on the host is answered when it is in: up to a minute.
-      response = await this.options.ask(this.path(rest), { method: 'POST', body, timeoutMs: 75_000 });
+      response = await this.options.ask(this.path(rest), { method, body, timeoutMs: 75_000 });
     } catch {
       return { ok: false, why: 'lost' };
     }
-    const said = (await response.json().catch(() => ({}))) as { error?: string };
+    const said = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
     if (response.ok) {
       read?.(said);
       return { ok: true };
     }
     const { status } = response;
     const why: Refusal =
-      status === 409 || status === 404 ? 'closed'
+      status === 409 && said.code === 'taken_back' ? 'taken-back'
+      : status === 409 || status === 404 ? 'closed'
       : status === 429 ? 'limit'
       : status === 401 || status === 403 ? 'denied'
       : 'server';
@@ -1207,6 +1349,13 @@ type Page = {
   older?: string;
   /** The place that was asked for is no longer good. */
   anew?: boolean;
+  queue?: QueuedMessage[];
+};
+
+/** Of a chat one may not see any more, or that is gone, only what one wrote oneself stays. */
+const own = (queue?: QueuedMessage[]) => {
+  const mine = queue?.filter((one) => one.mine);
+  return mine?.length ? mine : undefined;
 };
 
 /** The place is gone: the session was cleared, or has another transcript. */

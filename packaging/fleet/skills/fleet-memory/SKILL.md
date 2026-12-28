@@ -40,8 +40,13 @@ operator did not ask to keep. The memory is read by every session the operator r
 ## Who may
 
 The operator, their Claude sessions and the orchestrator always may. An agent may only while its current task was
-given by the operator, one of their sessions or the orchestrator; on a task a colleague gave, both commands answer
-403. Colleagues on the tailnet never may. fleetd decides this from its ledger; there is nothing to configure.
+given by the operator, one of their sessions or the orchestrator. fleetd decides this from its ledger.
+
+On a task that a colleague or a project's lead gave, the same commands reach the fleet's **shared** memory instead,
+never the operator's: only when that colleague's groups, or a group that names the project, give it
+(`memory.recall`), and nobody without that right can read the agent's work. Else they answer 403. `fleetctl whoami`
+says which it is: `memory: operator`, `memory: shared`, or nothing. On a guest's task and in a sandbox there is none.
+Colleagues reach the shared memory from their own machine by the same right.
 
 ## From any Claude Code session
 

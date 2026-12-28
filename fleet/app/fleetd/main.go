@@ -71,7 +71,7 @@ func Main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("fleetd: ")
 	if *check {
-		cfg, _, _, err := configure(*cfgPath, false)
+		cfg, env, _, err := configure(*cfgPath, false)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -105,6 +105,7 @@ func Main() {
 		} else if says != "" {
 			fmt.Println(says)
 		}
+		fmt.Println(cfg.KarmaxSays(env["KARMAX_API_TOKEN"] != ""))
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
 	}
@@ -276,7 +277,7 @@ func run(cfgPath string, once bool) error {
 		defer qcancel()
 		if p, live := f.Probed(o.Name, now, daemon.ProbeLive); live { // the tick has recorded it
 			orchQuota.Store(&outbound.Quota{FiveHour: p.FiveHour, FiveHourResets: p.FiveHourResets, SevenDay: p.SevenDay, SevenDayResets: p.SevenDayResets})
-		} else if q, err := karmax.Quota(qctx); err == nil {
+		} else if q := harnessQuota(qctx, cfg.Karmax, karmax); q != nil {
 			orchQuota.Store(q)
 			_ = db.AddQuota(ledger.Quota{Account: o.Name, At: now, FiveHour: q.FiveHour, FiveResets: q.FiveHourResets,
 				SevenDay: q.SevenDay, SevenResets: q.SevenDayResets, Source: "harness"})
@@ -331,6 +332,11 @@ func run(cfgPath string, once bool) error {
 	if attached != nil {
 		attached.Over = server.ChatFilesOver(ops)
 		ops = server.WithChatFiles(ops, attached)
+	}
+	// What people write to a session waits in the ledger while the session takes nothing.
+	queue := &server.ChatQueue{DB: f.DB(), Log: log.Printf}
+	if dk != nil && cfg.Tailnet != nil {
+		ops = server.WithChatQueue(ops, queue)
 	}
 	// The operator's own notes for the karmax skill: private, on this
 	// machine, read by their side only.
@@ -420,6 +426,11 @@ func run(cfgPath string, once bool) error {
 			f.AttachToChats(chats, attached)
 		}
 		ops = server.WithAccess(ops, groups)
+		if cfg.Karmax.APIURL != "" {
+			people := &server.PeopleMemory{Groups: groups, Ask: karmax.RecallFor, Suggest: f.SuggestShared, Admin: isAdmin, Lead: f.LeadWork, Sandbox: f.Sandbox, Log: log.Printf}
+			ops = server.WithPeopleMemory(ops, people)
+			f.BriefNotes = people.BriefNotes
+		}
 		if dk != nil && cfg.Karmax.APIURL != "" {
 			secret, err := deskMemorySecret(cfg.StateDir)
 			if err != nil {
@@ -466,7 +477,7 @@ func run(cfgPath string, once bool) error {
 			return out
 		}}
 		if dk != nil {
-			notices.Desk = dk
+			notices.Desk, notices.Queue = dk, f.DB()
 		}
 		go sender.Run(ctx)
 	}
@@ -547,8 +558,9 @@ func run(cfgPath string, once bool) error {
 			c, err := custom.Load(customFile(cfgPath))
 			return c.Client, err
 		}
-		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self), server.WithLog(f.AccessUsed)), "tailnet api",
+		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self), server.WithLog(f.AccessUsed), server.WithQueue(queue)), "tailnet api",
 			net.ListenConfig{Control: tailnetBind(t.Socket)})
+		go queue.Run(ctx)
 	}
 
 	if lan != nil {
@@ -614,6 +626,19 @@ func run(cfgPath string, once bool) error {
 			}
 		}
 	}
+}
+
+// harnessQuota is the orchestrator's windows as KARMAX has them, nil when it
+// does not say or is not to be asked.
+func harnessQuota(ctx context.Context, c config.Karmax, k outbound.Karmax) *outbound.Quota {
+	if !c.QuotaOn() {
+		return nil
+	}
+	q, err := k.Quota(ctx)
+	if err != nil {
+		return nil
+	}
+	return q
 }
 
 // writeDashboard rewrites the Fleet dashboard's data files.

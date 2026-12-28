@@ -71,7 +71,9 @@ const sent = tray.take(id, text, ids);     // they leave the field, for `send(id
 tray.sent(id, 'arrived');                  // or 'back' to the field, or 'failed' and sent `again(id)`
 for (const { id, text, files, at } of await tray.settle(idsInTheChat)) unsent(id, text, files, at); // `unsent` of useChat
 files.close();                             // somebody else is there now: their own `whose`, another FleetFiles
-files.clear();                             // signed out
+files.clearShelf();                        // one may not read any more: what came with messages goes, one's own stays
+files.clearDrafts();                       // one's own that have not arrived go
+files.clear();                             // signed out: both
 ```
 
 - A photo is made smaller (2,400 on its longer side, JPEG), and loses what the camera wrote into it, the place among it.
@@ -91,6 +93,23 @@ files.clear();                             // signed out
 - `canCarryFiles()` is false in a build from before this, which an update over the air may reach.
 
 `expo-file-system` is needed for it. The app brings its pickers and their permissions.
+
+## Messages that wait
+
+Several people can write to one session. What waits for it is `state.queue`, everybody's, in the order in which it
+goes in ([docs/FLEET-CHAT-API.md](../../docs/FLEET-CHAT-API.md), "Messages that wait"). `ItemMaker` puts it after the
+chat's messages, with who wrote it; one that is `expired`, `refused` or `unsure` is shown as failed.
+
+- Say `why` one waits, and `place`. With `holds` it waits for that person's message, which stands in the input box. A state or a reason that you do not know is a newer server's: show it plainly.
+- `takeBack(id)` takes back one's own (`mine`) while it is `waiting`, and puts away one that did not go.
+  `'closed'`: it is on its way in already.
+  No further try of it is made then: `send`, if it is still at it, answers `taken-back`, or `lost` when nobody knows.
+  `taken-back` also comes when it was taken back on another phone. It leaves the list then, and to go it needs a new id.
+- `takeOut(id)` takes one with `out` out of the session's input box, where it stands unsent and holds up the others: the
+  writer's own, or for an admin another's. Refused, `text` says why; show that, and the terminal is the way then.
+  With `no_out` in place of `out` it cannot be now: show that reason, and no button.
+- One that is `unsure` may have arrived. Do not offer to send it again with one press: its writer has to look first.
+- `state.answered` is the last question that was answered, `by` whom, and the `answer` in short, when that is known.
 
 ## No answer stays in the HTTP cache
 

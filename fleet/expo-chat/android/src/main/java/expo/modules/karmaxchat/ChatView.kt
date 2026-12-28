@@ -84,6 +84,14 @@ class ChatView(
   }
 
   private val main = Handler(Looper.getMainLooper())
+
+  /** The app's picture of the moon is there, or is not waited for any more: all moons are drawn again, and nothing changes its place. */
+  private val surfaced = { if (setup?.theme?.moon != null) again(this) }
+
+  private fun again(view: View) {
+    view.invalidate()
+    if (view is ViewGroup) for (i in 0 until view.childCount) again(view.getChildAt(i))
+  }
   private var setup: Setup? = null
   private var stage: Stage? = null
   private var flat: Flattener? = null
@@ -195,6 +203,7 @@ class ChatView(
     val setup = setup ?: return
     val old = stage
     val style = Style(context, setup.theme, font)
+    setup.theme.moon?.let { MoonSurface.read(context, it, style.dp(EmptyView.FIGURE).roundToInt()) }
     val stage = Stage(context, style, setup.words, this)
     if (old != null) {
       stage.takeOver(old)
@@ -796,11 +805,14 @@ class ChatView(
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     viewTreeObserver.addOnPreDrawListener(before)
+    MoonSurface.listeners.add(surfaced)
+    surfaced()
     wake()
   }
 
   override fun onDetachedFromWindow() {
     viewTreeObserver.removeOnPreDrawListener(before)
+    MoonSurface.listeners.remove(surfaced)
     removeCallbacks(frame)
     awake = false
     super.onDetachedFromWindow()

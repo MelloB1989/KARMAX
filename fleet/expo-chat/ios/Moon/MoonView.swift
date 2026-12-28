@@ -13,9 +13,10 @@ enum MoonImage {
     // At rest a small one is two clean shapes.
     let soft = diameter >= 28
     let look = style.moon(at: tint ?? progress)
-    let key = "\(side)|\(step)|\(soft)|\(look)" as NSString
+    let surface = style.surface
+    let key = "\(side)|\(step)|\(soft)|\(look)|\(surface == nil ? "" : style.moonPicture ?? "")" as NSString
     if let image = cache.object(forKey: key) { return image }
-    let bytes = MoonMath.pixels(size: side, phase: step, soft: soft, look: look)
+    let bytes = MoonMath.pixels(size: side, phase: step, soft: soft, look: look, map: surface?.map, falloff: MoonMath.terminator(diameter: Double(diameter)))
     guard let provider = CGDataProvider(data: Data(bytes) as CFData),
       let picture = CGImage(
         width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
@@ -77,6 +78,12 @@ final class MoonView: UIView {
   private weak var circling: CALayer?
   /// `far` as it is drawn: it follows, so that a colour never jumps.
   private var hue = 1.0
+  /// How much of the app's picture is seen: when it comes late it fades in over the computed moon.
+  private var share = 0.0
+  /// Half the width of the terminator under the picture. It follows the size, so that it never jumps.
+  private var edge = MoonMath.falloff
+  /// Something of this moon is on the screen.
+  private var shown = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -158,6 +165,16 @@ final class MoonView: UIView {
     wake()
   }
 
+  /// The app's picture of the surface is there now, or is not waited for any more.
+  func surfaceCame() {
+    drawStill()
+    wake()
+  }
+
+  /// The orb has no surface, and does not wait for one.
+  private var waits: Bool { presence.figure == .moon && (style?.awaitsSurface ?? false) }
+  private var texture: MTLTexture? { presence.figure == .moon ? style?.surface?.texture : nil }
+
   /// Words came out: a little more light.
   func brighten() {
     if presence.state == .writing { flash = min(flash + 0.5, 1) }
@@ -165,7 +182,7 @@ final class MoonView: UIView {
   }
 
   private func drawStill() {
-    guard !still.isHidden, let style, diameter > 2 else { return }
+    guard !still.isHidden, !waits, let style, diameter > 2 else { return }
     still.image = MoonImage.make(diameter: diameter, progress: MoonMath.phase(home), tint: far, style: style)
   }
 
@@ -258,14 +275,19 @@ final class MoonView: UIView {
     glow += (wanted - glow) * min(1, dt * 9)
     let toned: Double = presence.state == .asking ? 1 : 0
     tone += (toned - tone) * min(1, dt * 7)
+    let soft = MoonMath.terminator(diameter: Double(diameter))
+    edge += (soft - edge) * min(1, dt * 5)
+    if share < 1, texture != nil { share = min(share + dt / 0.3, 1) }
     if let at = ring { ring = at + dt / 0.9 >= 1 ? nil : at + dt / 0.9 }
     setPace()
     render()
-    if calm, abs(wanted - glow) < 0.004, flash < 0.004, abs(toned - tone) < 0.01, abs(far - hue) < 0.002, ring == nil { pause() }
+    if calm, abs(soft - edge) < 0.002, abs(wanted - glow) < 0.004, flash < 0.004, abs(toned - tone) < 0.01, abs(far - hue) < 0.002, ring == nil, texture == nil || share == 1 {
+      pause()
+    }
   }
 
   private func render() {
-    guard let pipeline, let style, bounds.width >= 1, UIApplication.shared.applicationState != .background,
+    guard !waits, let pipeline, let style, bounds.width >= 1, UIApplication.shared.applicationState != .background,
       let drawable = metal.nextDrawable(), let buffer = MoonShader.queue?.makeCommandBuffer()
     else { return }
     let pass = MTLRenderPassDescriptor()
@@ -283,19 +305,27 @@ final class MoonView: UIView {
     let radius = Double(diameter / 2 * metal.contentsScale)
     // Quick at first, then slower: 1 - (1 - t)^4.
     let out = ring.map { 1 - pow(1 - $0, 4) } ?? 0
+    let texture = self.texture
+    if texture == nil { share = 0 } else if !shown { share = 1 }
+    if !shown || link == nil { edge = MoonMath.terminator(diameter: Double(diameter)) }
     var frame = MoonFrame(
       night: four(look.night), shine: four(look.shine), light: four(look.light), limb: four(look.limb),
       relief: four(look.relief), halo: four(look.halo), tone: four(style.palette.waiting.tint, tone),
       state: SIMD4(Float(MoonMath.phase(turned)), turned > .pi ? -1 : 1, Float(glow), diameter >= 56 ? 1 : 0),
       shape: SIMD4(presence.figure == .orb ? 1 : 0, Float(MoonView.room), Float(1 / max(radius, 1)), Float(time)),
-      ring: SIMD4(Float(1 + 0.7 * out), Float(ring == nil ? 0 : 0.5 * (1 - out)), 0, 0))
+      ring: SIMD4(Float(1 + 0.7 * out), Float(ring == nil ? 0 : 0.5 * (1 - out)), Float(edge), 0),
+      surface: SIMD4(
+        Float(share), Float(look.veil), Float(Double(metal.contentsScale) / max(radius, 1)),
+        Float(Double(texture?.width ?? 1) / 2 / max(radius, 1))))
     encoder.setRenderPipelineState(pipeline)
     encoder.setVertexBytes(&frame, length: MemoryLayout<MoonFrame>.stride, index: 0)
     encoder.setFragmentBytes(&frame, length: MemoryLayout<MoonFrame>.stride, index: 0)
+    encoder.setFragmentTexture(texture ?? MoonShader.blank, index: 0)
     encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     encoder.endEncoding()
     buffer.present(drawable)
     buffer.commit()
+    shown = true
   }
 
   /// A display link holds its target; this keeps it from holding the view.

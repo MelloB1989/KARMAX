@@ -486,7 +486,7 @@ Plus the archives (transcripts and manifests) and fleetd's own log in journald.
   something, so fleetd keeps the last known value per account, ages it out at `resets_at`, and shows
   "as of HH:MM". No probing — a probe would spend the quota it measures.
 - **The orchestrator's own windows** already reach KARMAX's breaker from every harness turn, and the
-  existing `harness.list` tool returns them as `rate_limits`. fleetd reads that for the `karmax` row,
+  existing `harness.list` tool returns them as `rate_limits`. fleetd reads that for the `karmax` row (not with `karmax: {quota: false}`),
   so the roster covers all nine subscriptions.
 - `cost.total_cost_usd` is a list-price estimate. On subscriptions nothing is billed per token; it's
   kept to compare tasks and agents, labelled as such.
@@ -602,8 +602,11 @@ fleet.yaml says `wide: true`.
 - **A memory right that does not fit fleet.yaml** (there is no `boundary`, or the reach is not switched on) is refused by `fleetd -check` and
   `fleetctl access check`. With one, or any other fault in customize.yaml, nobody has memory until it is put right, an admin neither; fleetd says so
   to the operator. A memory right that does not fit takes nothing else of the file away.
-- **Everybody who may read the session needs the right**, its owner too. Else it gets nothing, and says so once, by the group's name. Who shares the
-  OS user, who wrote there before, and the admins of the fleet are not asked about: do not put into the section what one of them may not know.
+- **Everybody who may read the session needs the right**, its owner too. Else it gets nothing, and says so once, by the group's name.
+- **People who only share its OS user do not count here.** Whoever has, starts or writes in another session of the same OS user can read this
+  session's files, and in them what it was told from the section, without having the right. That is so by design: the operator has read each note in
+  the section and allowed it for all groups. The same goes for those who wrote in the session before, and for the admins of the fleet. So do not
+  put into the section what one of them may not know.
 - **`memory keep` is refused.** `memory suggest` hands the text to the orchestrator with the writer's name; nothing is shared before a yes.
 - **A session's rules** say how to search, once a group has the right. The persona (`persona:` in fleet.yaml) needs none of this, and this needs no persona.
 
@@ -654,6 +657,23 @@ a group may write in one session of an OS user, give it `memory.recall` for all 
 
 Each session has a key of its own, in its environment (`FLEET_DESK_MEMORY`). It ends with the session. A session that ran before gets one when it
 is started again.
+
+**Outside the desk** the same right gives the shared memory alone: never anybody's own notes, and never the operator's memory.
+
+- **A person at their own machine**, on the tailnet: `fleetctl memory recall` and `suggest`, by their login. The entry may name any
+  session, project or profile. `fleetctl whoami` says `memory: shared`, and only then do `fleetctl mcp` and `fleetctl skill install`
+  offer it. `suggest` goes to the orchestrator with their login on it.
+- **An agent**, while it works on a task that such a person gave from a device of their own, or that the lead of a project gave which an
+  entry names (`projects`). Asked anew each time, by the groups as they are now. At most 5 notes stand beside the brief, too; a brief
+  waits 2 s for them at most and goes out without them. Never on a guest's task, and never in a sandbox.
+- **Whoever can read the agent's work counts**: when somebody whom a group lets watch that agent on that project, steer it on any
+  project (its sessions share a container), or give it `trusted` tasks, has no right to the shared memory, the agent gets none. On a
+  task of a lead, whoever may read or write in the lead's session counts too.
+- **Whoever may write or answer in any lead's session counts for every agent** (`desk.send` or `desk.answer` with `projects`, or with
+  `sessions` that can name a lead: `lead-shop`, `lead-*`, `*`), because that lead can give work to an agent beside this one in its container. One
+  such person without the right, and no agent has the shared memory on these tasks: give them `memory.recall` with `reach: shared`, or narrow
+  the entry. Where all of them have it, nothing changes.
+- **While customize.yaml is bad or is being changed, nobody has it**, from the first moment.
 
 In karmax.yaml:
 
@@ -841,7 +861,7 @@ the tools for them, under the operator's rules:
     fleetctl karmax call <tool> k=v … --reason "<why>"   # k:=<json> for numbers and lists; --json-args '{}'
 
 - **A read runs at once.** A tool is a read when fleet.yaml's `karmax.tools` says so, else when a word
-  of its name after the first (words split on dots and underscores) is a read verb (`list`, `get`,
+  of its name after the first (words split on dots, underscores and hyphens) is a read verb (`list`, `get`,
   `read`, `search`, `view`, `show`, `find`, `recall`, `retrieve`, `monitored`, `lookup`, `query`,
   `history`, `status`, …) and none is a write verb (`send`, `set`, `delete`, `create`, `edit`, `add`,
   `update`, `sync`, …): `google.mail.search`, `notion.query_database`, `whatsapp.monitored`,
@@ -862,12 +882,24 @@ the tools for them, under the operator's rules:
   for what is pending. The agent's `call` blocks until then (`--timeout`, 30m by default; a request
   nobody decides expires), runs the tool once, and prints the result — or exits 1 with the refusal.
   Nobody decides on their own request, and an agent cannot decide at all (the routes are full scope).
+- **A tool nobody listed is classed by its name, and may run at once.** When no entry of `karmax.tools` fits a name, fleetd looks at its
+  words (split at dots, underscores and hyphens, in any case, the first one left out): a read verb such as `list`, `get` or `status` and no
+  write verb it knows make it a read, which runs without an approval. That is a guess from a word, not knowledge of the tool: `crm.wipe_list`
+  is a read today, because `wipe` is not a verb fleetd knows. A new integration in KARMAX is therefore open to agents as soon as it is there.
+  To close it, give `karmax.tools` a bare star, which is the class of everything not listed: `'*': write` makes each such tool wait for an
+  approval, `'*': deny` refuses it. Quote the star, or YAML does not read it. Listed names and longer prefixes win over it, also over a tool
+  fleetd knows to only read, so list the reads you want free (`google.mail.search: read`). `'*': read` would let every unlisted write run
+  unasked. Case never matters in an entry; of two that differ only in case the stricter one holds.
 - **Some tools are always denied**, whatever `karmax.tools` says: `shell.exec`, `file.*`,
   `http.request`, `harness.*`, `task.*`, `scheduler.*`, `proposal.*`, `memory.ingest` and
   `memory.forget` (the orchestrator alone writes memory), anything named for credentials or secrets,
   anything fleet-related, and anything that runs code or starts an agent: `claude_code.call`,
-  `subagent.spawn`, `orchestrator.send`, and every `*.exec`, `*.run` and `*.spawn`. They are left out
+  `codex.call`, `sandbox.start`, `subagent.spawn`, `orchestrator.send`, and every `*.exec`, `*.run` and `*.spawn`. They are left out
   of `karmax tools` and refused with nothing filed.
+- **All of it off**: `karmax: {gateway: false}` in fleet.yaml, for a fleet that uses KARMAX only for memory. `karmax tools` and `karmax call` are
+  refused for everybody before KARMAX is asked, nothing is filed, a write that still waits does not run, and `fleetctl mcp` does not offer them.
+  Memory, `karmax ask`, notify and the quota read go on. `quota: false` ends that read (`harness.list`, once each tick) where nobody looks at the
+  orchestrator's quota. `fleetd -check` says in one line what is on.
 - **From an MCP client.** `fleetctl mcp` serves the same two calls as tools, `karmax_tools` and
   `karmax_call` (`tool`, `args`, `reason`, `timeout`); a write's call waits for its approval like the
   CLI's, while the session's other calls go on.

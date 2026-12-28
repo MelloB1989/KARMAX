@@ -64,6 +64,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private var known: [String: (json: String, row: Row)] = [:]
   /// Sent from here and not yet among the rows.
   private var mine: [Row] = []
+  /// They came after an answer that is still being written, and are not in the list yet.
+  private var waits: [Row] = []
   private var early: [String: [(from: Int, blocks: [Block], done: Bool)]] = [:]
   private var opened = false
   private var askedAt: String?
@@ -74,6 +76,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private var greetingShown: (String?, [[String: String]])?
   private var isEmpty = true
   private var lastWidth: CGFloat = 0
+  /// It has stood in the window as it is: from now on a change of size is a movement.
+  private var settled = false
 
   // The figure
   static let small: CGFloat = 26
@@ -152,6 +156,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     for name in [UIAccessibility.reduceMotionStatusDidChangeNotification, UIAccessibility.reduceTransparencyStatusDidChangeNotification] {
       centre.addObserver(self, selector: #selector(looksChanged), name: name, object: nil)
     }
+    centre.addObserver(self, selector: #selector(surfaceCame), name: MoonSurface.came, object: nil)
     centre.addObserver(self, selector: #selector(wentAway), name: UIApplication.didEnterBackgroundNotification, object: nil)
     centre.addObserver(self, selector: #selector(keyboardComes), name: UIResponder.keyboardWillShowNotification, object: nil)
   }
@@ -197,6 +202,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     looks = wantedLooks()
     style = Style(theme: theme, traits: looks)
     if lastWidth > 0 { style.fit(lastWidth) }
+    if let picture = style.moonPicture {
+      MoonSurface.read(picture, side: Int((KarmaxChatView.large * UIScreen.main.scale).rounded()))
+    }
     backgroundColor = style.palette.background
     list.indicatorStyle = style.isDark ? .white : .black
     veil.apply(style.palette.background)
@@ -209,7 +217,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     if composerShown != nil { pane.apply(composer, style: style, words: words) }
     greetingShown = nil
     let writing = list.rows.lazy.compactMap { ($0 as? QuestionRow)?.focused }.first
-    list.rows.forEach { $0.restyle() }
+    (list.rows + waits).forEach { $0.restyle() }
     list.remeasure()
     // Whoever is writing an answer of their own goes on writing it.
     writing?()
@@ -248,6 +256,17 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   @objc private func looksChanged() { takeStyle(force: true) }
 
+  /// The app's picture of the moon is there, or is not waited for any more. Nothing changes its place for it.
+  @objc private func surfaceCame() {
+    guard style.moonPicture != nil else { return }
+    moon.surfaceCame()
+    var views: [UIView] = [list]
+    while let view = views.popLast() {
+      if let text = view as? TextCanvas { text.redraw() }
+      views += view.subviews
+    }
+  }
+
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
     guard styledWith != nil else { return }
@@ -264,6 +283,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     var order: [Row] = []
     var changed: [(Row, Item)] = []
     var added: [Row] = []
+    var fresh = Set(waits.map(ObjectIdentifier.init))
     // Only what comes after what is there comes now. Older ones, and another
     // conversation, stand there from the beginning.
     var after = !mine.isEmpty
@@ -285,6 +305,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       } else {
         row = Row.make(item, host: self, live: opened && after)
         if after { added.append(row) }
+        // Of another kind now, one that waits goes on waiting, and one that is seen stays.
+        if after, present.map({ fresh.contains(ObjectIdentifier($0)) }) ?? true { fresh.insert(ObjectIdentifier(row)) }
       }
       next[id] = (json, row)
       order.append(row)
@@ -292,8 +314,13 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     mine.removeAll { next[$0.item.id] != nil }
     order += mine
     known = next
-    let same = order.count == list.rows.count && zip(order, list.rows).allSatisfy { $0 === $1 }
-    if !same { show(order, added: added) }
+    // Words may be on their way to an answer that are taken in further down.
+    let more = Set(changed.map { ObjectIdentifier($0.0) })
+    let (standing, waiting, pushes) = part(order, fresh: fresh) { more.contains(ObjectIdentifier($0)) || self.early[$0.item.id] != nil }
+    let came = waits.filter { row in standing.contains { $0 === row } }
+    waits = waiting
+    let same = standing.count == list.rows.count && zip(standing, list.rows).allSatisfy { $0 === $1 }
+    if !same { show(standing, added: came + added.filter { row in !waiting.contains { $0 === row } }) }
     // Only now: a row that changes its height must know its place.
     for (row, item) in changed { row.become(item) }
     for row in order {
@@ -302,6 +329,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     }
     if changed.contains(where: { if case .mine(_, _, .failed, _) = $0.1.content { return true } else { return false } }) { eager = false }
     if !order.isEmpty { opened = true }
+    // Above a message of one's own nothing may move any more.
+    if pushes { finishAll() } else { release() }
     placeFigure()
     // What stands beside the figure depends on the last row as well.
     showPresence()
@@ -328,6 +357,45 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     }
     if more { below.news = true }
     for row in added where !((row as? AnswerRow)?.isStreaming ?? false) && !row.hidden { row.arrive() }
+  }
+
+  /// The rows that stand on the page and those that wait; `pushes` as in `Waiting`. `more` says that an answer
+  /// gets words in a moment.
+  private func part(_ rows: [Row], fresh: Set<ObjectIdentifier>, more: (Row) -> Bool = { _ in false }) -> (standing: [Row], waiting: [Row], pushes: Bool) {
+    guard !fresh.isEmpty, !style.reduceMotion else { return (rows, [], false) }
+    let all = rows.map { row in
+      let answer = row as? AnswerRow
+      return Waiting(
+        writes: answer.map { $0.isWriting || more($0) } ?? false, isNew: fresh.contains(ObjectIdentifier(row)), isMine: row is MineRow)
+    }
+    let count = Waiting.standing(all)
+    return (Array(rows[..<count]), Array(rows[count...]), Waiting.pushes(all))
+  }
+
+  /// The words are out: what waited for them comes, up to the next answer that is written.
+  private func release() {
+    guard !waits.isEmpty else { return }
+    let (standing, waiting, _) = part(list.rows + waits, fresh: Set(waits.map(ObjectIdentifier.init)))
+    guard waiting.count < waits.count else { return }
+    let came = Array(waits.prefix(waits.count - waiting.count))
+    waits = waiting
+    show(standing, added: came)
+    placeFigure()
+    showPresence()
+    wake()
+  }
+
+  /// All words at once, and all that waited for them.
+  private func finishAll() {
+    list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
+    showPresence()
+    while !waits.isEmpty {
+      let count = waits.count
+      release()
+      list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
+      showPresence()
+      if waits.count == count { break }
+    }
   }
 
   func patch(id: String, from: Int, blocks: String, done: Bool) {
@@ -397,6 +465,13 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     below.bounds.size = size
     below.center = CGPoint(x: bounds.midX, y: top - 14 - size.height / 2)
     if isEmpty { showOpening() }
+    // Only after this turn: the pane may still find its height in it.
+    if !settled, window != nil, bounds.width > 0 {
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.window != nil else { return }
+        self.settled = true
+      }
+    }
   }
 
   private func sizePane() {
@@ -405,7 +480,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     guard abs(height - paneHeight.constant) > 0.5 else { return }
     paneHeight.constant = height
     pane.setNeedsLayout()
-    if window == nil { setNeedsLayout() } else { Motion.move(style, 0.3) { self.layoutIfNeeded() } }
+    // The first time, and after a change that nobody saw, it stands in its place at once.
+    guard window != nil, settled, UIApplication.shared.applicationState != .background else { return setNeedsLayout() }
+    Motion.move(style, 0.3) { self.layoutIfNeeded() }
   }
 
   /// The page ends above the composer, wherever the keyboard carries it.
@@ -437,12 +514,21 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     }
     let room = bounds.height - list.contentInset.top - list.contentInset.bottom
     let figure = min(KarmaxChatView.large, max(room * 0.24, 56))
-    let (middle, height) = opening.arrange(height: room, figure: figure, style: style, width: bounds.width)
+    var (middle, height) = (CGPoint.zero, CGFloat(0))
+    let place = {
+      (middle, height) = self.opening.arrange(height: room, figure: figure, style: self.style, width: self.bounds.width)
+    }
+    // What is new has no place to come from.
+    if same, settled { place() } else { UIView.performWithoutAnimation(place) }
     list.contentSize = CGSize(width: bounds.width, height: height)
     moonGoal = middle
     moonSize = figure
     aurora.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(room, 1))
-    setMoon(at: middle, size: figure)
+    if settled {
+      setMoon(at: middle, size: figure)
+    } else {
+      UIView.performWithoutAnimation { setMoon(at: middle, size: figure) }
+    }
     moonPlaced = true
     label.alpha = 0
     comeIn()
@@ -656,6 +742,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       content: .mine(text: text, author: nil, state: .sending, files: FilesBox.sorted(files)))
     let row = MineRow(item, host: self)
     flight?.end()
+    // What waits belongs above this message, and nothing comes in there later.
+    if !waits.isEmpty { finishAll() }
     opened = true
     mine.append(row)
     let flies = !style.reduceMotion && window != nil
@@ -689,15 +777,12 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   /// Whoever taps the page or reads back does not wait for the words either.
   private func hurry() {
-    guard wrote else { return }
-    list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
-    showPresence()
+    if wrote { finishAll() }
   }
 
   /// What is here at once; and if there is somebody to stop, stop them.
   private func stopNow() {
-    list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
-    showPresence()
+    finishAll()
     if pane.canStop { onStop([:]) }
   }
 
@@ -738,6 +823,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    settled = false
     guard window != nil else { return }
     wake()
     setNeedsLayout()
@@ -747,7 +833,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     tellDraft()
     flight?.end()
     flight = nil
-    list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
+    finishAll()
   }
 
   // MARK: - The clock
@@ -780,6 +866,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       if let answer = row as? AnswerRow, answer.isWriting { writes = true }
     }
     if writes != wrote { showPresence() }
+    // Not under a message on its way: its place would move.
+    if !writes, flight == nil, !waits.isEmpty { release() }
+    if !waits.isEmpty { busy = true }
     if let flight, !list.isTracking {
       // The bubble, the page and the figure move on one curve.
       busy = true

@@ -131,7 +131,7 @@ curl -d '{"question":"toolu_0123","answers":[{"choices":["Blue"]},{"choices":["C
 
 It takes `chat.send` for a chat session and `desk.answer` for a named one of the desk. fleetd presses the keys of that
 question's dialog, only while that very dialog is on the screen, and answers 200 once the session's transcript has the
-answer. 409: the question is not open any more, its dialog is not on the screen as fleetd knows it (another dialog,
+answer. The first answer counts. 409: the question is not open any more (the error says who answered it, when that is known), its dialog is not on the screen as fleetd knows it (another dialog,
 somebody at its keyboard), it does not fit its window with these words in it (use fewer), or two of its questions read
 alike. fleetd then takes back the ticks and words it had put in, and sends nothing. A chat with a fleet agent has no
 such questions: 409. Other dialogs, a permission or a folder's trust, are never answered.
@@ -230,7 +230,8 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 | `tool` | `{id, tool, text, state}`: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
 | `status` | `{status, since?, why?, place?}`, at the start and when it changes |
 | `thinking` | `{on}`: `true` when a fleet agent thinks, after its tools or before its words, `false` when it goes on or is done. What it thinks is not told |
-| `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over |
+| `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over. With `by`, who answered over this API, and `answer`, their words in short (200 characters): at once, or in a second event for the same `id`; none for an answer at the terminal |
+| `queue` | `{messages: [...]}`: all that waits for a session on fleetd's host (**Messages that wait**), at the start when there is any, and whenever it changes |
 | `settings` | `{model: {id, label}, effort, may}`, at the start and when it changes, for whoever may switch them only |
 | `anew` | `{}`: what you have is no longer this session's, or too much came since (above) |
 | `ping` | `{}`, every 15 s |
@@ -252,15 +253,74 @@ curl -d '{"text":"Fix it, and add a test."}' $F/v1/chat/sessions/chat-0123456789
 ```
 
 A message may have an `id` of your own (8 to 64 of `a-z`, `0-9` and `-`): sent again after a lost answer it is not said twice, and the
-same `id` with another text or other files is a 409. After an error it is tried anew. fleetd forgets these when it restarts.
-Messages to one session go in one after another, in the order they came.
+same `id` with another text or other files is a 409, over a restart of fleetd too. After an error it is tried anew, at the end of
+the line; one that may have arrived (`unsure`, below) is not. The answer is `{"ok":true,"message":"w-…"}`: the message
+has that id in `/messages` and in the stream as well.
 
 The text is pasted into the session as plain words. Control characters go, and tabs become spaces. The line of who
 writes stands before it, so no text (`/clear`, `!ls`, `exit`) is ever a command.
-While Claude Code works, the message waits for a pause in its turn. 409 says the session cannot take one now: a
-dialog is up, or somebody is typing at its terminal, whose half line would go with it.
+While Claude Code works, the message is given to it at once and waits there for a pause in its turn.
 
-**End.** Its transcript stays on the host, in its OS user's `~/.claude/projects`.
+**Messages that wait.** Anybody who may write can write at any moment. A session has one line: the messages of all go in
+one after another, each alone and once, in the order in which fleetd took them. While the session takes none (a dialog
+is up, or somebody's words stand in the input box at its terminal, which are never sent, changed or removed), they wait
+in fleetd's ledger, over a restart too.
+
+- Send `"queue": true` when your client shows messages that wait. What is not in within 2 s is then answered with
+  `{"ok":true,"message":"w-…","queued":true,"why":"box","place":2}`, and goes by itself later.
+- Without it the request is held for up to 30 s. A message that is not in by then is taken out and will not go: 409, with why.
+  One without an `id` is taken out as soon as its client hangs up: nothing would know the next try as the same message.
+  If it stands in the input box by then, a notification tells its writer what came of it, also that it went in after all.
+  The same `id` asked again with `"queue": true` waits on.
+- `queue` in `/messages`, and the event `queue`, are all that waits, in its order, for everybody who may see the session:
+  `[{"id":"w-…","session":"chat-…","text":"…","files":["a.png"],"time":"…","by":{"name":"…","email":"…"},"state":"waiting","why":"box","place":1}]`.
+  Your own have `"mine":true` and the `client` id you sent. A `GET` with `wait` answers when it changes while it is held.
+- Your own that did not go stay in it, and in `undone` of the list of sessions, also when the session is gone: until you
+  put them away, or for a day after fleetd first gave them to a client of yours. You get one notification of each, which
+  names neither the session nor the words.
+
+| `state` | |
+|---|---|
+| `waiting` | it can be taken back. `why`: `behind` others, words in the `box` (with `holds`, who wrote it: a message of the queue that stands there and was not sent; the operators who may write there get a notification, and after 10 minutes also when they are anybody else's words), the session `asks` something, is `starting`, has no input box on its `screen`; `files`: one cannot be fetched, which is tried for 10 minutes; `rights` or `fleet`: they cannot be read, or fleetd failed, and it is tried again |
+| `going` | it is being typed in. `stands`: it is in the box, and was not sent yet: Enter did nothing, or something may stand beside it. After 3 minutes of that it is `unsure`, and those behind it go on waiting |
+| `sent` | Claude Code has it, and will read it when its turn allows |
+| `expired` | it waited for 6 hours |
+| `refused` | `rights`: you may not write there any more, which is read again right before it goes in; `device`: for a minute the tailnet has not known the device you wrote it on (one that is only switched off is known); `over`: the session ended; `files`: a file is gone, or could not be fetched for 10 minutes; `out`: an admin took it out of the input box |
+| `unsure` | `stands`: it is still in the box, to be sent at the terminal or taken out (below), and the others wait for the box. Else fleetd stopped, or tmux failed, while it was typed in, or it stood in the box and somebody at the terminal took it out, and neither the box nor the transcript shows it. It is never sent again by itself: look, and write it anew under another `id` |
+
+```sh
+curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef/messages/w-0123456789abcdef
+```
+
+takes back your own message while it waits, and puts away one that did not go. Nobody else can, no admin either (404).
+409: it is on its way in already.
+
+Its `id` stays taken back: the same message sent again under it, as by a client that got no answer to the first try, does not
+go in, and is answered with 409 and `{"error":"…","code":"taken_back"}`. To send it after all, give it a new `id`.
+
+```sh
+curl -X POST $F/v1/chat/sessions/chat-0123456789abcdef/messages/w-0123456789abcdef/out
+```
+
+takes a message that stands in the input box out of it, unsent, so that the others go on. Its writer may, and an admin who
+may write there; such a message has `"out":true` for them in `queue`, which shows it to these admins even once it is
+`unsure`. Your own is gone then, as if taken back; another's is `refused` with `out`, and its writer gets a notification.
+409, with why, and nothing is changed: somebody is at the terminal who may type, or the box does not show the message
+whole and alone (a long one in a small terminal shows only its end), or it is not there any more, or it has files and
+fleetd was started anew since. Its files stay in the session: attach them anew to a new message.
+
+While it cannot be, it has `no_out` instead of `out`, looked at every 3 s: `terminal`, somebody is at the terminal; `part`,
+the box shows only a part of it, or something beside it; `screen`, the box cannot be seen or has it no more; `words`, fleetd
+was started anew. Show that, and no button.
+
+Five of one person's may wait for a session, and 20 of all (429).
+
+The line is this API's alone. What `fleetctl` and agents tell a session of the desk comes by Claude Code's own socket
+between sessions, not through the input box: it arrives at once, ahead of messages that wait, and never between a
+message's paste and its Enter. A session's first message, sent with its start, is not in the line: it goes in or fails with the start.
+
+**End.** Its transcript stays on the host, in its OS user's `~/.claude/projects`. fleetd forgets the words
+that it kept of its queue and of the answers to its questions, but for messages that did not go: their writers still get those.
 
 ```sh
 curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef
