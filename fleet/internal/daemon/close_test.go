@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,8 +25,15 @@ type closeDesk struct {
 	mu                          sync.Mutex
 	calls, ended                []string // calls: "screen lead-shop closed token=gone", "transcript <sid> closed token=gone", "end lead-shop"
 	busy, resumable             bool
-	endErr                      error // End fails with it while set
-	orphan                      bool  // List leaves the sessions out, as a desk.json that lost them; tmux still runs them
+	endErr                      error             // End fails with it while set
+	copyErr                     error             // CopyTranscript fails with it while set, after writing
+	lookErr                     error             // Resumable cannot look while set
+	unseen                      bool              // List cannot see what runs
+	createErr                   error             // Create fails with it while set
+	dead                        bool              // the desk has lead-shop's record but could not bring it back
+	atList                      func()            // called at each List, before it answers
+	transcripts                 map[string]string // by session, before transcript
+	orphan                      bool              // List leaves the sessions out, as a desk.json that lost them; tmux still runs them
 	session, transcript, screen string
 }
 
@@ -33,15 +41,24 @@ type closeDesk struct {
 var _ leadCloser = (*desk.Manager)(nil)
 
 func (d *closeDesk) List(context.Context, int) (fleetapi.DeskList, error) {
+	d.mu.Lock()
+	at := d.atList
+	d.mu.Unlock()
+	if at != nil {
+		at()
+	}
 	d.fakeDesk.mu.Lock()
 	defer d.fakeDesk.mu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var l fleetapi.DeskList
-	for _, c := range d.created {
+	for i, c := range d.created {
 		if !d.orphan && !slices.Contains(d.ended, c.Name) {
 			l.Sessions = slices.DeleteFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == c.Name })
-			l.Sessions = append(l.Sessions, fleetapi.DeskSession{Name: c.Name, Running: true, Claude: d.session, Busy: d.busy, Dir: c.Dir, Label: c.Label})
+			l.Sessions = append(l.Sessions, fleetapi.DeskSession{Name: c.Name, Running: true, Created: t0.Add(time.Duration(i) * time.Second), Claude: d.session, Busy: d.busy, Unseen: d.unseen, Dir: c.Dir, Label: c.Label})
+			if s := &l.Sessions[len(l.Sessions)-1]; d.dead && c.Name == "lead-shop" {
+				s.Running, s.Error = false, "not restored: no pty"
+			}
 		}
 	}
 	return l, nil
@@ -49,7 +66,12 @@ func (d *closeDesk) List(context.Context, int) (fleetapi.DeskList, error) {
 
 func (d *closeDesk) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.DeskSession, error) {
 	d.mu.Lock()
+	if err := d.createErr; err != nil {
+		d.mu.Unlock()
+		return fleetapi.DeskSession{}, err
+	}
 	d.ended = slices.DeleteFunc(d.ended, func(n string) bool { return n == c.Name })
+	d.dead = d.dead && c.Name != "lead-shop"
 	d.mu.Unlock()
 	return d.fakeDesk.Create(ctx, c)
 }
@@ -72,21 +94,27 @@ func (d *closeDesk) Screen(_ context.Context, name string, _ int) (string, error
 	return d.screen, nil
 }
 
-func (d *closeDesk) Transcript(_ context.Context, _, id string) ([]byte, error) {
+func (d *closeDesk) CopyTranscript(_ context.Context, _, id string, w io.Writer) error {
 	st := d.state()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.calls = append(d.calls, "transcript "+id+" "+st)
-	if d.transcript == "" {
-		return nil, os.ErrNotExist
+	if t, ok := d.transcripts[id]; ok && t != "" {
+		_, err := io.WriteString(w, t)
+		return err
+	} else if ok || d.transcript == "" {
+		return os.ErrNotExist
 	}
-	return []byte(d.transcript), nil
+	if _, err := io.WriteString(w, d.transcript); err != nil {
+		return err
+	}
+	return d.copyErr // after a part of it, as a full disk
 }
 
-func (d *closeDesk) Resumable(_, id string) bool {
+func (d *closeDesk) Resumable(_, id string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.resumable && id == d.session
+	return d.resumable && id == d.session, d.lookErr
 }
 
 func (d *closeDesk) End(_ context.Context, name string) error {
@@ -108,7 +136,7 @@ func (d *closeDesk) Running(_ context.Context, name string) bool {
 	defer d.fakeDesk.mu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return slices.ContainsFunc(d.created, func(c fleetapi.DeskCreate) bool { return c.Name == name }) && !slices.Contains(d.ended, name)
+	return slices.ContainsFunc(d.created, func(c fleetapi.DeskCreate) bool { return c.Name == name }) && !slices.Contains(d.ended, name) && !(d.dead && name == "lead-shop")
 }
 
 func (d *closeDesk) endedNames() []string {
@@ -208,7 +236,7 @@ func TestClosingRunsItsStepsInOrder(t *testing.T) {
 func TestAnInterruptedCloseIsFinishedByTheNextTick(t *testing.T) {
 	t.Parallel()
 	f, d, _ := doneShop(t)
-	d.session = sid
+	d.session, d.transcript = sid, doneTranscript
 	if ok, err := f.db.CloseProject("shop", t1); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
@@ -241,7 +269,7 @@ func TestClosingWithNoDeskStillClosesAndSaysWhy(t *testing.T) {
 	}
 	p, _ = f.db.Project("shop")
 	a, _ := f.db.LeadArchiveOf("shop")
-	if p.State != ledger.ProjectClosed || a.Error != "this fleetd has no desk" || a.Ended.IsZero() {
+	if p.State != ledger.ProjectClosed || a.Error != "this fleetd has no desk" || !a.Ended.IsZero() {
 		t.Fatalf("%+v %+v", p, a)
 	}
 }
@@ -268,7 +296,7 @@ func TestTheKeptConversationReadsBack(t *testing.T) {
 }
 
 // Review: the desk also hosts the operator's sessions; a session named like the lead but not labelled as this
-// project's lead is neither read nor ended, and the operator is told.
+// project's lead is neither read nor ended, and the operator is told. The close is not stamped ended while it runs.
 func TestCloseNeverEndsASessionItCannotProveIsTheLead(t *testing.T) {
 	t.Parallel()
 	f, d, _ := doneShop(t)
@@ -287,14 +315,17 @@ func TestCloseNeverEndsASessionItCannotProveIsTheLead(t *testing.T) {
 		t.Fatalf("read a foreign session: %q", calls)
 	}
 	a, _ := f.db.LeadArchiveOf("shop")
-	if a == nil || a.Ended.IsZero() || !strings.Contains(a.Error, `labelled "my notes", not "lead shop"`) || strings.Count(a.Error, "labelled") != 1 {
+	if a == nil || !a.Ended.IsZero() || !strings.Contains(a.Error, `labelled "my notes", not "lead shop"`) || strings.Count(a.Error, "labelled") != 1 {
 		t.Fatalf("%+v", a)
 	}
-	o := f.notify.(*outbox)
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if len(o.alerts) != 1 || !strings.Contains(o.alerts[0], "left desk session lead-shop running") {
-		t.Fatalf("%q", o.alerts)
+	f.finishClose(context.Background(), *projectNow(t, f), t1.Add(time.Hour))
+	if n := leadAlerts(f, "left desk session lead-shop running"); n != 1 {
+		t.Fatalf("%d alerts", n)
+	}
+	d.lose()
+	f.finishClose(context.Background(), *projectNow(t, f), t1.Add(2*time.Hour))
+	if archiveNow(t, f).Ended.IsZero() {
+		t.Fatal("the close was not finished once the session was gone")
 	}
 }
 

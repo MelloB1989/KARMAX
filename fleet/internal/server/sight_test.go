@@ -1039,6 +1039,7 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/projects":                                  {no, no, no, ""},
 	"POST /v1/projects/{id}/close":                       {no, no, no, ""},
 	"POST /v1/projects/{id}/reopen":                      {no, no, no, ""},
+	"POST /v1/projects/{id}/lead":                        {no, no, no, ""},
 	"POST /v1/chat/sessions":                             {no, no, no, ""},
 	"POST /v1/files":                                     {no, no, no, ""}, // chatfiles_test.go
 	"POST /v1/files/{id}/done":                           {no, no, no, ""},

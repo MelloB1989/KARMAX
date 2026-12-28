@@ -12,7 +12,8 @@ const projectsSchema = `
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY, repo TEXT NOT NULL, plan_path TEXT NOT NULL, base TEXT NOT NULL,
   lead TEXT, state TEXT NOT NULL, plan_commit TEXT, settings TEXT,
-  created INTEGER NOT NULL, updated INTEGER NOT NULL, close_at INTEGER, closed_at INTEGER);
+  created INTEGER NOT NULL, updated INTEGER NOT NULL, close_at INTEGER, closed_at INTEGER,
+  lead_session TEXT, outcome TEXT, close_reason TEXT);
 CREATE TABLE IF NOT EXISTS milestones (
   project TEXT NOT NULL, id TEXT NOT NULL, ord INTEGER NOT NULL, title TEXT NOT NULL,
   goal TEXT, contract TEXT, state TEXT NOT NULL, updated INTEGER NOT NULL,
@@ -37,6 +38,9 @@ const (
 	ProjectPaused   = "paused"
 	ProjectArchived = "archived"
 	ProjectClosed   = "closed" // done and closed; listed, read-only, its lead's conversation kept
+	// fleetd writes neither of these: a tool that ended projects in the database did. A close with an outcome takes them.
+	ProjectDone      = "done"
+	ProjectCancelled = "cancelled"
 )
 
 // Milestone states.
@@ -86,6 +90,11 @@ type Project struct {
 	Updated    time.Time `json:"updated"`
 	CloseAt    time.Time `json:"close_at,omitzero"`  // when fleetd closes this done project; PutProject never writes it
 	ClosedAt   time.Time `json:"closed_at,omitzero"` // when it was closed; PutProject never writes it
+	// LeadSession is the lead's Claude Code session as last seen on its desk; only SetLeadSession writes it.
+	LeadSession string `json:"lead_session,omitempty"`
+	// Outcome and CloseReason are how the operator closed it (OutcomeShipped, OutcomeDropped); only a close writes them.
+	Outcome     string `json:"outcome,omitempty"`
+	CloseReason string `json:"close_reason,omitempty"`
 }
 
 // Milestone groups tasks that share one goal and ship together.
@@ -153,13 +162,15 @@ func putProject(on interface {
 	return err
 }
 
-const projectCols = `id, repo, plan_path, base, COALESCE(lead,''), state, COALESCE(plan_commit,''), COALESCE(settings,''), created, updated, close_at, closed_at`
+const projectCols = `id, repo, plan_path, base, COALESCE(lead,''), state, COALESCE(plan_commit,''), COALESCE(settings,''), created, updated, close_at, closed_at,
+	COALESCE(lead_session,''), COALESCE(outcome,''), COALESCE(close_reason,'')`
 
 func scanProject(row interface{ Scan(...any) error }) (Project, error) {
 	var p Project
 	var created, updated int64
 	var closeAt, closedAt sql.NullInt64
-	err := row.Scan(&p.ID, &p.Repo, &p.PlanPath, &p.Base, &p.Lead, &p.State, &p.PlanCommit, &p.Settings, &created, &updated, &closeAt, &closedAt)
+	err := row.Scan(&p.ID, &p.Repo, &p.PlanPath, &p.Base, &p.Lead, &p.State, &p.PlanCommit, &p.Settings, &created, &updated, &closeAt, &closedAt,
+		&p.LeadSession, &p.Outcome, &p.CloseReason)
 	p.Created, p.Updated = time.Unix(created, 0), time.Unix(updated, 0)
 	p.CloseAt, p.ClosedAt = fromUnix(closeAt), fromUnix(closedAt)
 	return p, err
@@ -429,6 +440,13 @@ func (db *DB) Told(project, key string, now time.Time) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// ToldAt is when Told recorded a key; zero when it did not.
+func (db *DB) ToldAt(project, key string) (time.Time, error) {
+	var at sql.NullInt64
+	err := db.sql.QueryRow(`SELECT max(at) FROM project_told WHERE project=? AND key=?`, project, key).Scan(&at)
+	return fromUnix(at), err
 }
 
 // ForgetTold drops a project's told keys with a prefix except those kept, so what comes back is told again.

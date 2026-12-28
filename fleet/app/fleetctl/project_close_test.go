@@ -83,3 +83,22 @@ func TestTheTUIClientReadsTheArchive(t *testing.T) {
 		t.Fatal(f.reqs)
 	}
 }
+
+func TestCloseWithAnOutcomeAndRestartALead(t *testing.T) {
+	f := &fakeFleetd{reply: map[string]string{
+		"/v1/projects/shop/close": mustJSON(t, fleetapi.ProjectSummary{ID: "shop", State: "closed", Outcome: "shipped", Note: "there was no conversation of its lead to keep: x"}),
+		"/v1/projects/shop/lead":  mustJSON(t, fleetapi.ProjectSummary{ID: "shop", State: "active", Lead: "lead-shop", Note: "conversation resumed"}),
+	}}
+	if out, err := fleetctl(t, f, "project", "close", "shop", "--outcome", "shipped", "--merged", "cart, checkout", "--reason", "live"); err != nil || out != "closed shop: there was no conversation of its lead to keep: x\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+	if out, err := fleetctl(t, f, "project", "lead", "shop", "--restart"); err != nil || !strings.Contains(out, "lead-shop, conversation resumed") {
+		t.Fatalf("%q %v", out, err)
+	}
+	if _, err := fleetctl(t, f, "project", "lead", "shop"); err == nil {
+		t.Fatal("a restart nobody asked for")
+	}
+	if len(f.reqs) != 2 || !strings.Contains(f.reqs[0], `"outcome":"shipped","merged":["cart","checkout"],"reason":"live"`) || !strings.HasPrefix(f.reqs[1], "POST /v1/projects/shop/lead") {
+		t.Fatal(f.reqs)
+	}
+}
