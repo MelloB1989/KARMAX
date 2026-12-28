@@ -474,3 +474,99 @@ func clearClean(t *testing.T, r *mergeRig, id string) {
 		t.Fatal(err)
 	}
 }
+
+// shippedAs ends the open check with 0 on files that were not all the commit's, with those held back for their names.
+func (r *mergeRig) shippedAs(t *testing.T, held ...string) string {
+	t.Helper()
+	m := r.merge(t)
+	if err := r.f.db.UpdateJob(m.CIJob, ledger.JobUpdate{State: ptr(ledger.JobDone), ExitCode: ptr(0), Commit: ptr(m.Checked), Clean: ptr(false), Held: held, LogPath: ptr("x.log")}); err != nil {
+		t.Fatal(err)
+	}
+	return m.CIJob
+}
+
+func TestACheckThatPassedWithoutATestOfTheCommitHoldsTheMerge(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newMergeRig(t, mergePlan)
+	r.reported(t, "cart.go", "package cart\n")
+	r.queue(t)
+	tasks := r.taskCount(t)
+	id := r.shippedAs(t, ".env", "web/.env.test.ts")
+	for range 4 {
+		r.f.tickMerges(ctx, r.tick())
+	}
+	m := r.merge(t)
+	if m.State != ledger.MergeWaiting || m.CI != ledger.GatePending || m.CIJob != id || !strings.Contains(m.Error, "without the test web/.env.test.ts") {
+		t.Fatalf("%+v", m)
+	}
+	if n := r.toldTimes("web/.env.test.ts"); n != 1 || r.taskCount(t) != tasks || planTask(t, r.f, "cart").State != ledger.PlanQueued {
+		t.Fatalf("told %d times, %d tasks, was %d: %v", n, r.taskCount(t), tasks, r.desk.toldLead())
+	}
+	if m = r.queue(t); m.CIJob == id || m.CIJob == "" || m.Error != "" {
+		t.Fatalf("queued again: %+v", m)
+	}
+	r.runChecks()
+	r.f.tickMerges(ctx, r.tick())
+	if m = r.merge(t); m.CI != ledger.GatePassed || m.Note != "" {
+		t.Fatalf("with the test: %+v", m)
+	}
+}
+
+func TestACheckThatRanOnOtherFilesIsNotedAndPasses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newMergeRig(t, mergePlan)
+	r.reported(t, "cart.go", "package cart\n")
+	r.queue(t)
+	r.shippedAs(t, "deploy.pem")
+	for range 3 {
+		r.f.tickMerges(ctx, r.tick())
+	}
+	m := r.merge(t)
+	if m.CI != ledger.GatePassed || strings.Count(m.Note, "not all those of "+shortSHA(m.Head)) != 1 || !strings.Contains(m.Note, "deploy.pem") {
+		t.Fatalf("%+v", m)
+	}
+	r.review(t, "VERDICT: pass")
+	r.f.tickMerges(ctx, r.tick())
+	if m = r.merge(t); m.State != ledger.MergeReady || r.toldTimes("could not be checked") != 0 {
+		t.Fatalf("%+v: %v", m, r.desk.toldLead())
+	}
+	// On a moved base the check of a running merge is looked at in the same way.
+	r.landElsewhere(t, "docs.md", "docs\n")
+	if _, err := r.mergeNow(); err != nil {
+		t.Fatal(err)
+	}
+	if m = r.merge(t); m.State != ledger.MergeRunning {
+		t.Fatalf("%+v", m)
+	}
+	r.shippedAs(t, "cart_test.go")
+	r.f.tickMerges(ctx, r.tick())
+	if m = r.merge(t); m.State != ledger.MergeWaiting || m.CI != ledger.GatePending || !strings.Contains(m.Error, "without the test cart_test.go") {
+		t.Fatalf("%+v", m)
+	}
+}
+
+// The same through the real packing and the real comparison of a merge's worktree.
+func TestAMergeWhoseTestTheHostHoldsBackWaits(t *testing.T) {
+	t.Parallel()
+	for file, state := range map[string]string{".env.test.ts": ledger.GatePending, "node_modules/x/x.test.js": ledger.GatePassed, "env.test.ts": ledger.GatePassed} {
+		t.Run(file, func(t *testing.T) {
+			t.Parallel()
+			r := newMergeRig(t, mergePlan)
+			hosts, _ := r.f.sched.hosts.(*fakeHosts)
+			r.f.sched.hosts = &realShip{hosts, r, t}
+			r.reported(t, file, "test('x', () => {})\n")
+			r.queue(t)
+			r.runChecks()
+			r.f.tickMerges(context.Background(), r.tick())
+			m := r.merge(t)
+			if j, err := r.f.db.GetJob(m.CIJob); err != nil || j.State != ledger.JobDone || j.Clean == nil || *j.Clean != (file == "env.test.ts") {
+				t.Fatalf("the check: %+v %v", j, err)
+			}
+			if m.CI != state || (state == ledger.GatePending) != strings.Contains(m.Error, "without the test "+file) || (m.Note != "") != (file == "node_modules/x/x.test.js") {
+				t.Fatalf("%+v", m)
+			}
+		})
+	}
+}
