@@ -31,11 +31,12 @@ var guardedPaths = map[string][]string{
 	"internal/sources/googleacct/chat.go":      {"gchat.send"},
 	"internal/sources/googleacct/mail.go":      {"gmail.send", "gmail.reply"},
 	"internal/sources/slack/send.go":           {"slack.send_as_operator"},
+	// The door itself writes a call down.
+	"internal/tools/builtin/voicecall.go":      {"call.start"},
 	"internal/tools/builtin/email.go":          {"email.send"},
 	"internal/tools/builtin/whatsapp_route.go": {"whatsapp_send_message"},
-	"internal/tools/builtin/voicecall.go":      {"call.start"}, // written down by the door
-	"internal/connectors/slack/notify.go":      nil,            // a loop's notice, not a tool
-	"internal/runtime/brainmonitor.go":         nil,            // the word that the brain is down, to the operator
+	"internal/connectors/slack/notify.go":      nil, // a loop's notice, not a tool
+	"internal/runtime/brainmonitor.go":         nil, // the word that the brain is down, to the operator
 }
 
 // notGuarded are tools whose names read like a send but whose words do not go
