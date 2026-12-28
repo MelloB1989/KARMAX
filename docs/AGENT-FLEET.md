@@ -700,6 +700,17 @@ fleet.yaml says `wide: true`.
 - **`memory keep` is refused.** `memory suggest` hands the text to the orchestrator with the writer's name; nothing is shared before a yes.
 - **A session's rules** say how to search, once a group has the right. The persona (`persona:` in fleet.yaml) needs none of this, and this needs no persona.
 
+**A project's lead** is nobody's session, so it is not read for who wrote: in each turn it has the shared section, when everybody who may read it has
+the right to that, and the notes of its own project, always. `fleetd -check` warns of each group whose missing right takes the shared part from a lead.
+
+- **A project's notes** are fleetd's own: each merged or finished step with its agent's last report, each decided gate, each answer to a question, and
+  what the lead gives a merge with `--learned`, which a lead's merge needs (`--learned none` for nothing). They are in fleet.db, stay when the project
+  is closed, and are told to that project's lead, and to its agents by `fleetctl memory recall` while everybody who may watch them sees the project.
+  What an agent says on a task of the operator's side is left out: it may come from the operator's memory.
+- **`memory suggest` in a lead's session** writes to nobody. It waits 30 days in the list of approvals (`memory.share`) for an operator, whose yes goes
+  to the orchestrator that saves it.
+- **An agent on an operator's task** has the operator's memory only while nobody else may watch that agent. Else it has the shared one, or none.
+
 What follows on people's own notes, and the tables, is for `wide: true`.
 
 - **Who asks** is what fleetd knows: the caller whose message it typed in, or whose Enter came through it. A `From:` line in a text
