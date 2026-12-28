@@ -57,7 +57,7 @@ var guestAllowed = []string{
 	"GET /v1/events", "GET /v1/status", "GET /v1/quota", "GET /v1/usage", "GET /v1/activity", "GET /v1/today",
 	"GET /v1/views/file", "POST /v1/views/run",
 	// The caller's own notifications, by login: nothing of anybody else's.
-	"GET /v1/devices", "POST /v1/devices", "DELETE /v1/devices/{id}", "GET /v1/notifications", "POST /v1/notifications/read",
+	"GET /v1/devices", "POST /v1/devices", "DELETE /v1/devices", "DELETE /v1/devices/{id}", "GET /v1/notifications", "POST /v1/notifications/read",
 	"GET /v1/notifications/settings", "PUT /v1/notifications/settings",
 }
 

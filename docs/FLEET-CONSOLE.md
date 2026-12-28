@@ -252,8 +252,9 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/approvals/board` | full, group | your own client | the approvals the caller may see: what waits, and what was decided in the last 7 days; with an ETag and `wait`, held until it changes ([FLEET-ACCESS.md](FLEET-ACCESS.md)) |
 | `GET /v1/approvals/{id}/detail` | full, group | your own client | one of them, with its exact arguments (secrets masked); 404 for one the caller may not see |
 | `POST /v1/approvals/{id}/decide` | full, group | your own client | yes or no to one by a person (`seen`: the version they looked at, 409 when it is another by now; a no wants a `reason`) |
-| `GET /v1/devices` | full, guest, group | your own client | the caller's devices that take notifications; like the next six, a person's own alone, from their device on the tailnet: a token has none ([FLEET-ACCESS.md](FLEET-ACCESS.md#notifications)) |
+| `GET /v1/devices` | full, guest, group | your own client | the caller's devices that take notifications; like the next seven, a person's own alone, from their device on the tailnet: a token has none ([FLEET-ACCESS.md](FLEET-ACCESS.md#notifications)) |
 | `POST /v1/devices` | full, guest, group | your own client | have this device (`token`, `platform`, `version`) take the caller's notifications, or say that it is still there |
+| `DELETE /v1/devices` | full, guest, group | your own client | the phone with this `token` takes none any more, whoever registered it; the answer is the same for a token fleetd does not know |
 | `DELETE /v1/devices/{id}` | full, guest, group | your own client | it takes none any more: on signing out |
 | `GET /v1/notifications` | full, guest, group | your own client | the caller's inbox of the last 30 days, 100 at a time (`before`: go on from this id), and how many are unread; with an ETag and `wait`, held until it changes |
 | `POST /v1/notifications/read` | full, guest, group | your own client | mark `ids`, or all up to `upto`, as read |

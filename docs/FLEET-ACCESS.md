@@ -433,7 +433,8 @@ what one may read no more is gone from both.
 
 | Route | |
 |---|---|
-| `POST /v1/devices` | `{token, platform, version}`: this phone (its Expo push token) takes my notifications. The app sends it at each start. It belongs to the tailnet device that sent it and is forgotten when that device has had no access for a minute, or somebody else signs in on it |
+| `POST /v1/devices` | `{token, platform, version}`: this phone (its Expo push token) takes my notifications. The app sends it at each start. It belongs to the tailnet device that sent it and is forgotten when that device has had no access for a minute, or somebody else signs in on it. A token that another login or tailnet device had registered is this one's at once |
+| `DELETE /v1/devices` | `{token}`: this phone takes no notifications any more, whoever registered it and from whichever tailnet device: only the phone itself knows its token. The answer is the same whether or not fleetd had it |
 | `GET /v1/devices`, `DELETE /v1/devices/{id}` | my phones; signing out deletes one. fleetd does not see that a phone was removed from the tailnet: drop it with `DELETE /v1/devices/{id}` from another device of yours |
 | `GET /v1/notifications` | my inbox, the newest first, with `unread`; `before` for older ones, `ETag` and `wait=50s` as on the approvals' board |
 | `POST /v1/notifications/read` | `{ids}` or `{upto}`; only what this device may read |
