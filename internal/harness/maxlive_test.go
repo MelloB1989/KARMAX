@@ -53,15 +53,18 @@ func limited(t *testing.T, maxLive int, turn time.Duration) (*Supervisor, *warni
 	return sup, log
 }
 
-// burst has the operator write, and then so many chats at the same moment.
+// burst has the operator and so many chats write at the same moment.
 func burst(t *testing.T, sup *Supervisor, chats int) (peak int) {
 	t.Helper()
-	mustSend(t, sup, "agent:a", "agent")
 	var wg sync.WaitGroup
-	errs := make(chan error, chats)
-	for i := range chats {
+	errs := make(chan error, chats+1)
+	for i := range chats + 1 {
+		key := "agent:a"
+		if i > 0 {
+			key = chatsKey(i)
+		}
 		wg.Go(func() {
-			_, err := sup.Send(context.Background(), chatsKey(i), "agent", "hello")
+			_, err := sup.Send(context.Background(), key, "agent", "hello")
 			errs <- err
 		})
 	}
@@ -88,7 +91,7 @@ func burst(t *testing.T, sup *Supervisor, chats int) (peak int) {
 // limit. The operator's own is the last to go, however long it has been quiet.
 func TestTheReaperBringsABurstBackUnderTheLimit(t *testing.T) {
 	sup, log := limited(t, 2, 500*time.Millisecond)
-	if peak := burst(t, sup, 6); peak < 6 {
+	if peak := burst(t, sup, 6); peak < 7 {
 		t.Fatalf("only %d sessions at the peak, so the limit was not passed", peak)
 	}
 	if n := log.overLimit(); n != 1 {

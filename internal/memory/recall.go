@@ -193,6 +193,13 @@ func entriesOf(found []SearchResult) []MemoryEntry {
 	return out
 }
 
+// Scopes is ManagerFactory.Scopes.
+func (m *Manager) Scopes() Scoping {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.told
+}
+
 func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, error) {
 	m.mu.Lock()
 	scopes, remote := m.scopes, m.remote

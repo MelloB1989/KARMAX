@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"go.uber.org/zap"
 )
@@ -43,8 +44,13 @@ func (rt *KarmaxRuntime) wireClaudeCodeInference() {
 		return
 	}
 	sup := rt.harness
+	karmahelper.SetClaudeCodeKeys(rt.sessionFor)
 	karmahelper.SetClaudeCodeRunner(func(ctx context.Context, turn karmahelper.ClaudeCodeTurn) (string, error) {
-		t, err := sup.Send(ctx, turn.Key, harnessKindFor(turn.Kind), turn.Prompt)
+		var opt harness.Options
+		if turn.Kind == "main" { // the others are asked one thing, not talked to
+			opt.Past = rt.pastFor(ctx)
+		}
+		t, err := sup.SendWith(ctx, turn.Key, harnessKindFor(turn.Kind), turn.Prompt, opt)
 		if err != nil {
 			return "", err
 		}

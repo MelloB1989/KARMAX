@@ -61,6 +61,7 @@ type Manager struct {
 	noted        int64        // the NoteChanges of this manager; deciding is held
 	others       int64        // and those of others, when it last looked
 	scopes       Scoping
+	told         Scoping // ManagerFactory.Scopes: what was set, whatever facts make of scopes
 	// facts, when on, keeps what people said and what is so. See facts.go.
 	facts *facts
 	// people, when on, files a note about a person in their folder. See

@@ -193,6 +193,10 @@ type Supervisor struct {
 
 	mu   sync.Mutex
 	live map[string]*Session
+	// starting counts the sessions on their way into live that count in MaxLive.
+	starting int
+	// over is set while more sessions are up than MaxLive, so it is said once.
+	over bool
 	// runs is every process started that may still work, by its run; one that
 	// was let go of is no longer live but may be finishing a turn.
 	runs map[string]*Session
@@ -687,7 +691,8 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		return nil, err
 	}
 
-	s.evictIfFull()
+	arrived := s.makeWay(pol)
+	defer arrived()
 
 	// Written before the spawn, because the harness reads it as it starts.
 	if opt.Confine != nil {
@@ -749,13 +754,51 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	s.runs[run] = sess
 	s.live[key] = sess
 	s.mu.Unlock()
+	arrived()
 
 	s.log.Info("harness: session open", "key", key, "kind", kind,
 		"model", wantModel, "resumed", resume, "pid", sess.PID())
 	return sess, nil
 }
 
-// evictIfFull makes room by closing the least recently used session.
+// makeWay counts a session that is about to start in MaxLive, and closes what is
+// over the limit with it. Sessions that start at the same moment see each other
+// so. arrived takes it out again, once the session is up or has failed to start.
+func (s *Supervisor) makeWay(pol Policy) (arrived func()) {
+	n := 1
+	if pol.Resident {
+		n = 0
+	}
+	s.mu.Lock()
+	s.starting += n
+	s.mu.Unlock()
+	s.evictOver()
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		s.starting -= n
+		s.mu.Unlock()
+	})
+}
+
+// overLimit is how many sessions are up or starting beyond MaxLive.
+func (s *Supervisor) overLimit() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.starting - s.cfg.MaxLive
+	for _, sess := range s.live {
+		if !s.policyOf(sess.Key, sess.Kind).Resident {
+			n++
+		}
+	}
+	if n <= 0 {
+		s.over = false
+	}
+	return n
+}
+
+// evictOver closes idle sessions until no more than MaxLive are up: other
+// people's first, the operator's chat with an agent last, and of each the least
+// recently used first.
 //
 // Without a cap, one busy chat spawns processes until the machine gives out.
 //
@@ -766,44 +809,67 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 // different conversation's in-flight turn. CloseIfIdle closes the TOCTOU
 // gap by checking Busy and removing the session from the live table in one
 // critical section, so there is nothing for a concurrent open() to land in
-// between. A candidate that loses that race (goes busy first) is simply
-// skipped, exactly as if it had looked busy from the start — the next LRU
-// candidate is tried instead.
-func (s *Supervisor) evictIfFull() {
-	s.mu.Lock()
-	n := 0
-	for _, sess := range s.live {
-		if !s.policyOf(sess.Key, sess.Kind).Resident {
-			n++
-		}
-	}
-	s.mu.Unlock()
-	if n < s.cfg.MaxLive {
+// between. A candidate that turns out busy by the time it is checked is
+// skipped, exactly as if it had looked busy from the start — the next
+// candidate is tried instead. A turn in line for a session counts as busy.
+func (s *Supervisor) evictOver() {
+	if s.overLimit() <= 0 {
 		return
 	}
 	recs, err := s.store.ListHarnessSessions(HarnessLive, HarnessIdle)
-	if err != nil || len(recs) == 0 {
+	if err != nil {
+		s.log.Warn("harness: could not read which sessions to close at the session cap", "err", err.Error())
 		return
 	}
-	sort.Slice(recs, func(i, j int) bool { return recs[i].LastActivityAt.Before(recs[j].LastActivityAt) })
+	sort.Slice(recs, func(i, j int) bool {
+		if a, b := lastToGo(recs[i].Key), lastToGo(recs[j].Key); a != b {
+			return a < b
+		}
+		return recs[i].LastActivityAt.Before(recs[j].LastActivityAt)
+	})
+	s.mu.Lock()
+	up := maps.Clone(s.live)
+	s.mu.Unlock()
 	for _, r := range recs {
-		if s.policyOf(r.Key, r.Kind).Resident {
-			continue
+		if s.policyOf(r.Key, r.Kind).Resident || up[r.Key] == nil {
+			continue // a row nothing runs for makes no room
 		}
 		if s.CloseIfIdle(r.Key) {
-			s.log.Info("harness: at the session cap, evicted the least recently used", "key", r.Key)
-			return
+			s.log.Info("harness: over the session cap, closed an idle session", "key", r.Key)
+			if s.overLimit() <= 0 {
+				return
+			}
 		}
 	}
-	// Every live-or-idle session is genuinely busy right now, not merely
-	// idle-looking. Decision: exceed MaxLive rather than force a close —
-	// closing any of them here would either race the exact TOCTOU this
-	// function exists to avoid (if picked before it finishes its own turn)
-	// or kill a turn outright (if picked correctly, while busy). A session
-	// finishing its turn naturally, a moment later, is a far cheaper fix
-	// than a killed turn, and the cap is a soft resource limit, not a
-	// correctness one.
-	s.log.Warn("harness: at the session cap and every session is busy; not evicting")
+	// Every session left is genuinely busy right now, not merely idle-looking.
+	// Decision: exceed MaxLive rather than force a close — closing any of them
+	// here would either race the exact TOCTOU this function exists to avoid (if
+	// picked before it finishes its own turn) or kill a turn outright (if picked
+	// correctly, while busy). A session finishing its turn naturally, a moment
+	// later, is a far cheaper fix than a killed turn, and the cap is a soft
+	// resource limit, not a correctness one. The reaper closes what is over once
+	// it is idle.
+	n := s.overLimit()
+	s.mu.Lock()
+	say := n > 0 && !s.over
+	s.over = n > 0
+	s.mu.Unlock()
+	if say {
+		s.log.Warn("harness: more sessions than max_live, as every one is busy; no turn waits for it, and the reaper closes them when they are idle",
+			"max_live", s.cfg.MaxLive)
+	}
+}
+
+// lastToGo orders sessions for closing at the cap: another person's or group's,
+// then what KARMAX runs for the operator, then the operator's chat with an agent.
+func lastToGo(key string) int {
+	if _, others := circle.SessionKeyOf(key); others || IsConfinedKey(key) {
+		return 0
+	}
+	if strings.HasPrefix(key, "agent:") {
+		return 2
+	}
+	return 1
 }
 
 // Close ends a session unconditionally. Ephemeral kinds forget it entirely.
@@ -837,7 +903,7 @@ func (s *Supervisor) closeKey(key string, retire bool) {
 //
 // A key not present in the live table at all (ok is false) is not a reason
 // to refuse: nothing is running, so there is no turn to protect and no
-// TOCTOU to have — Reap and evictIfFull both iterate the STORE's Live/Idle
+// TOCTOU to have — Reap and evictOver both iterate the STORE's Live/Idle
 // rows, which can name a key the live table no longer has an entry for
 // (already dead, never re-added). Treating that as "safe to close" runs
 // teardown with a nil session, which only reconciles the store's state; the
@@ -910,7 +976,7 @@ func (s *Supervisor) kill(key, state, reason string) {
 // Runs every minute, against every session (startHarnessReaper), so this is
 // the call site F1 called the most dangerous of the two: closes via
 // CloseIfIdle, not a bare Busy check followed by Close, for the same reason
-// evictIfFull does — a session that was idle when LastActivityAt was read
+// evictOver does — a session that was idle when LastActivityAt was read
 // can start a fresh turn before the close actually happens, and a plain
 // Busy-then-Close has no way to notice that in between. A session that
 // loses that race is simply left alone; being a minute past its idle
@@ -933,6 +999,7 @@ func (s *Supervisor) Reap(now time.Time) {
 		// turn does not update LastActivityAt until it finishes, so without
 		// this the reaper would go after the session doing the most work.
 	}
+	s.evictOver() // what a burst of turns left up beyond MaxLive
 }
 
 // ReviveResident restarts every resident session that is not running, so its

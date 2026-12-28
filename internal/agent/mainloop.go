@@ -10,6 +10,7 @@ import (
 
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -45,6 +46,9 @@ type MainModelConfig struct {
 	CompactionThreshold  int
 	CompactionKeepRecent int
 	FallbackModels       []karmahelper.FallbackModel
+	// Scopes is how memory is told by who asks, now. With it on, only the
+	// operator's turns share the conversation (apart). Nil is off.
+	Scopes func() memory.Scoping
 }
 
 // NewMainModelSession creates a new MainModelSession, loading any persisted
@@ -190,6 +194,10 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 	defer m.mu.Unlock()
 
 	m.refresh() // before the context, which it clears
+	userMessage, leave := m.apart(ctx, userMessage)
+	if leave != nil {
+		defer leave()
+	}
 	// Installed under the lock the whole turn holds, so no other
 	// conversation's context can land between setting it and using it.
 	if dyn, ok := turnContextFrom(ctx); ok && dyn != "" {
@@ -230,6 +238,10 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 			zap.Int("input_length", len(userMessage)),
 		)
 		return "", toolCalls, fmt.Errorf("main model returned empty response after retries and fallback")
+	}
+
+	if leave != nil {
+		return response, toolCalls, nil // kept, it would be told to everybody
 	}
 
 	// Use actual token counts from the provider when available,

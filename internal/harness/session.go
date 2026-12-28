@@ -147,6 +147,9 @@ type Session struct {
 	// one in the table, and both the eviction and the idle reaper would close
 	// it — which is exactly what "harness exited mid-turn" was.
 	busy atomic.Bool
+	// claims counts the callers that were handed this session and whose turn on
+	// it is not over: the one that runs, and those in line behind it.
+	claims atomic.Int32
 
 	// reportedCost is the process's running total_cost_usd as of its last
 	// result. The CLI reports that total, not the turn's own cost, so each
@@ -353,19 +356,6 @@ var ErrTurnNotSent = errors.New("harness: the caller's time ran out before its t
 // ErrTurnTimedOut is a turn that was written and ran past its kind's turn
 // timeout: the work is longer than a turn, not broken.
 var ErrTurnTimedOut = errors.New("harness turn timed out")
-
-// dropClaimIfIdle clears the claim open() made for a caller leaving without a
-// turn — only when no turn is running, since a running turn owns the flag and
-// clears it when it ends. Leaving it set would make an idle session look busy
-// to the reaper for good.
-func (s *Session) dropClaimIfIdle() {
-	select {
-	case s.slot <- struct{}{}:
-		s.busy.Store(false)
-		<-s.slot
-	default:
-	}
-}
 
 // bgTurn is an unsolicited turn being assembled by the reader.
 type bgTurn struct {
@@ -840,6 +830,7 @@ func unwritten(n int, err error) error {
 // send is Send, with onLate to hear the rest of the turn if the caller stops
 // waiting for it once it has been written (see giveUp).
 func (s *Session) send(ctx context.Context, text string, timeout time.Duration, sink func(Event), onLate func(Turn), onWrite func()) (Turn, error) {
+	defer s.release() // open()'s claim, only once nothing of this turn is left
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 
@@ -852,17 +843,14 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 	select {
 	case s.slot <- struct{}{}:
 	case <-ctx.Done():
-		s.dropClaimIfIdle()
 		return Turn{}, fmt.Errorf("%w: %w", ErrSessionBusy, ctx.Err())
 	case <-deadline.C:
-		s.dropClaimIfIdle()
 		return Turn{}, fmt.Errorf("%w (another caller's turn still running after %s)", ErrSessionBusy, timeout)
 	}
 	defer func() { <-s.slot }()
 	s.busy.Store(true)
 	defer s.busy.Store(false)
 
-	// Inside the slot, so this return clears open()'s claim like every other.
 	line, err := userEvent(text)
 	if err != nil {
 		return Turn{}, err
@@ -1120,22 +1108,30 @@ const killGrace = 3 * time.Second
 //
 // A turn the session started by itself counts: closing it mid-turn would lose
 // whatever another session asked of it.
-func (s *Session) Busy() bool { return s != nil && (s.busy.Load() || s.inBackground()) }
+func (s *Session) Busy() bool {
+	return s != nil && (s.busy.Load() || s.claims.Load() > 0 || s.inBackground())
+}
 
 // claim marks the session busy before Send has actually been called on it.
 // Supervisor.open uses this the moment it decides to hand a session back
 // for reuse (or hands back a freshly spawned one), while it still holds its
 // own lock — so a concurrent CloseIfIdle, which checks Busy under that same
 // lock, can never see the session as idle in the gap between open returning
-// it and the caller's own call to Send actually starting. Send's own
-// busy.Store(true) is then a harmless, idempotent confirmation once the turn
-// is genuinely under way; its defer busy.Store(false) is still what clears
-// the claim when the turn ends.
-func (s *Session) claim() { s.busy.Store(true) }
+// it and the caller's own call to Send actually starting. Each caller has a
+// claim of its own, which its Send gives back when it returns: the turn that
+// ends does not take the claim of the one in line behind it.
+func (s *Session) claim() { s.claims.Add(1) }
 
-// release undoes a claim for a session opened with no turn to run, such as a
-// revived resident one.
-func (s *Session) release() { s.busy.Store(false) }
+// release gives one claim back, for a session opened with no turn to run, such
+// as a revived resident one, and at the end of every Send. A Send on a session
+// nobody claimed has none to give back.
+func (s *Session) release() {
+	for n := s.claims.Load(); n > 0; n = s.claims.Load() {
+		if s.claims.CompareAndSwap(n, n-1) {
+			return
+		}
+	}
+}
 
 // Alive reports whether the process is still running.
 func (s *Session) Alive() bool {

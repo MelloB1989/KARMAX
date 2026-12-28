@@ -22,7 +22,7 @@ func TestALoopsWarmSessionIsForOneChat(t *testing.T) {
 			t.Helper()
 			k := &loopKit{rt: rt, loopName: "watch", agentID: "a", mem: rt.memory.For("a", ""), trigger: loopkit.Trigger{Kind: loopkit.TriggerSchedule}}
 			if chat != "" {
-				k.trigger = loopkit.Trigger{Kind: string(bus.EventCommsMessage), Payload: map[string]any{
+				k.trigger = loopkit.Trigger{Kind: loopkit.TriggerEvent, Payload: map[string]any{"event_kind": string(bus.EventCommsMessage),
 					"channel_id": chat, "channel_type": "whatsapp", "karmax_channel_id": "main", "sender_id": "dana", "message_id": "m", "is_group": true}}
 			}
 			if _, err := k.warm(context.Background(), "loop-summarize/watch", kind, "sum it up"); err != nil {
@@ -46,8 +46,8 @@ func TestAModelSessionOnClaudeCodeIsForOneChat(t *testing.T) {
 	for scopes, want := range map[memory.Scoping]int{memory.ScopesOn: 3, memory.ScopesOff: 1} {
 		rt, heard := rightsRig(t, scopes)
 		rt.wireClaudeCodeInference()
-		t.Cleanup(func() { karmahelper.SetClaudeCodeRunner(nil) })
-		sess := karmahelper.NewSession(karmahelper.SessionConfig{Kind: "main", SessionKey: "main/" + t.Name()+fmt.Sprint(scopes),
+		t.Cleanup(func() { karmahelper.SetClaudeCodeRunner(nil); karmahelper.SetClaudeCodeKeys(nil) })
+		sess := karmahelper.NewSession(karmahelper.SessionConfig{Kind: "main", SessionKey: "main/" + t.Name() + fmt.Sprint(scopes),
 			Provider: karmahelper.ProviderClaudeCode, SystemPrompt: "BE KIND"}, nil)
 		for _, ctx := range []context.Context{chatTurnOf("1@g.us", "m1"), operatorsTurn, chatTurnOf("2@g.us", "m2"), operatorsTurn} {
 			if _, _, _, err := sess.Chat(ctx, "hello"); err != nil {

@@ -161,14 +161,15 @@ func (rt *KarmaxRuntime) tellLoopActed(loop, key, conversation string, unsure bo
 // warm answers a loop's classification or summary from a warm session. What it
 // reads may be any chat's, so with KARMAX_PEOPLE on it is a session without a
 // tool, and one for each circle: a run about a chat uses that chat's, and a run
-// about nobody's message the loop's own, whose result is the operator's.
+// about nobody's message the loop's own, whose result is the operator's. With
+// KARMAX_MEMORY_SCOPES=on it is one for each of them too (sessionFor).
 func (k *loopKit) warm(ctx context.Context, key, kind, prompt string) (string, error) {
 	ctx = k.whose(memory.WithSource(k.ofTurn(ctx), k.source()))
 	if k.rt.circles != nil {
 		turn, err := k.rt.circles.cut(ctx, key, kind, prompt)
 		return turn.Text, err
 	}
-	turn, err := k.rt.harness.Send(ctx, key, kind, prompt)
+	turn, err := k.rt.harness.Send(ctx, k.rt.sessionFor(ctx, key), kind, prompt)
 	return turn.Text, err
 }
 
