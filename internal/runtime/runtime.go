@@ -2377,8 +2377,8 @@ func (rt *KarmaxRuntime) tellCutShort() {
 // answering before the daemon died.
 //
 // The comms store is the evidence: every outbound message is recorded there
-// with its target and time, so an outbound message to the triggering chat
-// timestamped after the turn began can only have come from this turn.
+// with its target and time. Whose one to the triggering chat is, after the turn
+// began, is judged as a stop judges it (agent.SpokeBeforeStart).
 //
 // Only chat-shaped turns can be judged this way. A scheduled job or a timer
 // has no chat to check, and those are safe to retry — nobody has heard them.
@@ -2413,16 +2413,17 @@ func (rt *KarmaxRuntime) turnAlreadySpoke(t store.AgentTurn) bool {
 	// of speech either. Resuming is the behaviour that loses nothing. A list
 	// that broke off may still hold the answer.
 	msgs, _ := rt.store.ListChannelMessages(chatID, 20)
+	var said []store.StoredChannelMessage
 	for _, m := range msgs {
 		// Only an answer counts. The slow-turn "on it" goes out six seconds
 		// into every long turn, and counting it as the reply left a request
 		// the daemon died during unanswered for good.
 		if m.Direction == string(comms.Outbound) && !m.CreatedAt.Before(since) &&
 			comms.IsAnswerProducer(m.SenderID) {
-			return true
+			said = append(said, m)
 		}
 	}
-	return false
+	return agent.SpokeBeforeStart(rt.store, rt.log, t, said)
 }
 
 // chatOfTurn is the chat a journalled message came from.

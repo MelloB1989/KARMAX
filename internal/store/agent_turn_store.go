@@ -266,6 +266,35 @@ WHERE agent_id = ? AND event_kind = ? AND event_id <> ? AND started_at < ? AND f
 	return out, rows.Err()
 }
 
+// TurnsBeside returns the turns of every agent, other than t, that were not over
+// at a time, whichever of them the process then really had at work. One that is
+// not over has no FinishedAt.
+func (s *Store) TurnsBeside(t AgentTurn, at time.Time) ([]AgentTurn, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.query(`
+SELECT agent_id, event_id, event_kind, event_json, started_at, finished_at FROM agent_turns
+WHERE event_id <> ? AND (finished_at IS NULL OR finished_at >= ?)`, t.EventID, at.Truncate(time.Second))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentTurn
+	for rows.Next() {
+		var o AgentTurn
+		var fin sql.NullTime
+		if err := rows.Scan(&o.AgentID, &o.EventID, &o.EventKind, &o.EventJSON, &o.StartedAt, &fin); err != nil {
+			return out, err
+		}
+		if fin.Valid {
+			o.FinishedAt = &fin.Time
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
 // RecentTurns returns the most recent turns for an agent.
 func (s *Store) RecentTurns(agentID string, limit int) ([]AgentTurn, error) {
 	s.mu.RLock()

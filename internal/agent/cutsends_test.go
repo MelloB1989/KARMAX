@@ -399,3 +399,31 @@ func TestARoundThatBeginsDuringATurnIsBesideIt(t *testing.T) {
 		}
 	}
 }
+
+// A session of nobody's turn is beside the turns while it lasts. One that a turn
+// asks is part of that turn.
+func TestASessionIsAtWorkBesideTheTurns(t *testing.T) {
+	for name, c := range map[string]struct {
+		ctx    context.Context
+		over   bool
+		counts bool
+	}{
+		"a loop's":         {ctx: context.Background()},
+		"one that is over": {ctx: context.Background(), over: true, counts: true},
+		"a turn's own":     {ctx: comms.WithTurn(context.Background(), "mine"), counts: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newR10(t, "openai", saysFine)
+			ended := SessionAtWork(c.ctx, r.st)
+			t.Cleanup(ended)
+			if c.over {
+				ended()
+			}
+			w := r.cutWork(says("op-1", "one"))
+			r.wentOut("o", "client-1", "the invoice", time.Now().Add(2*time.Second))
+			if got := r.a.cutAfterActing(w, nil, errors.New("cut")); got != c.counts {
+				t.Errorf("the send counts as the turn's: %v, want %v", got, c.counts)
+			}
+		})
+	}
+}

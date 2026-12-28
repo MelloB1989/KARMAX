@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -91,7 +92,7 @@ var workHere struct {
 
 type workAt struct {
 	st   *store.Store
-	turn *turnWork // nil for a task's round
+	turn *turnWork // nil for a task's round and a session
 }
 
 // joinWork lists work as at work until the returned func is called, and tells
@@ -130,6 +131,17 @@ func TaskRoundAtWork(st *store.Store) (began, ended func()) {
 	return s.begin, joinWork(st, s, nil)
 }
 
+// SessionAtWork lists a session that is neither a turn's nor a task's as at work
+// until the returned func is called. One that a turn itself asks is part of it.
+func SessionAtWork(ctx context.Context, st *store.Store) (ended func()) {
+	if comms.TurnOf(ctx) != "" {
+		return func() {}
+	}
+	began, ended := TaskRoundAtWork(st)
+	began()
+	return ended
+}
+
 // tasksInHand is each task that is in hand and waits for no later time: its round
 // is about to begin, or its session may still be at one that this process did not
 // start.
@@ -155,18 +167,24 @@ func (a *Agent) whoseSends(w *turnWork, rows []store.StoredChannelMessage) []who
 	if len(rows) == 0 {
 		return nil
 	}
-	ledger, err := store.ReadTwice(func() ([]comms.SendRecord, error) { return comms.Sends(a.store) })
+	tasks := a.tasksInHand()
+	return judgeSends(a.store, a.log, []string{w.evt.ID}, rows, func(at time.Time) bool {
+		return w.besideAnother(at) || slices.ContainsFunc(tasks, func(t store.Task) bool { return !at.Before(t.CreatedAt.Truncate(time.Second)) })
+	})
+}
+
+// judgeSends says of each row whose it is, for the turn that the ledger knows by
+// ids. beside says whether something else was at work at a time. A stop and the
+// start after it both judge by this.
+func judgeSends(st *store.Store, log *zap.Logger, ids []string, rows []store.StoredChannelMessage, beside func(time.Time) bool) []whoseSend {
+	ledger, err := store.ReadTwice(func() ([]comms.SendRecord, error) { return comms.Sends(st) })
 	if err != nil {
-		a.log.Warn("could not read whose the sends beside a turn are", zap.String("event", w.evt.ID), zap.Error(err))
+		log.Warn("could not read whose the sends beside a turn are", zap.Strings("turn", ids), zap.Error(err))
 	}
 	key := func(chat, text string) string { return chat + "\x00" + strings.TrimSpace(text) }
 	alike := map[string]int{}
 	for _, r := range rows {
 		alike[key(r.ChannelID, r.Content)]++
-	}
-	tasks := a.tasksInHand()
-	beside := func(at time.Time) bool {
-		return w.besideAnother(at) || slices.ContainsFunc(tasks, func(t store.Task) bool { return !at.Before(t.CreatedAt.Truncate(time.Second)) })
 	}
 	out := make([]whoseSend, len(rows))
 	for i, r := range rows {
@@ -175,12 +193,13 @@ func (a *Agent) whoseSends(w *turnWork, rows []store.StoredChannelMessage) []who
 			if key(s.Target, s.Text) != k || s.At.Before(r.CreatedAt.Add(-ledgerReach)) || s.At.After(r.CreatedAt.Add(time.Second)) {
 				continue
 			}
-			mine = mine || s.Turn == w.evt.ID
+			own := slices.Contains(ids, s.Turn)
+			mine = mine || own
 			whose := anotherTurns
 			switch {
 			case s.Turn == "" || s.Repeat != "" || alike[k] > 1: // one entry stands for all sends of the same words
 				whose = nobodySays
-			case s.Turn == w.evt.ID:
+			case own:
 				whose = itsOwn
 			}
 			if found && out[i] != whose {

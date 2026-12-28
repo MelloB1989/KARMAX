@@ -476,6 +476,30 @@ func (s *Store) OtherSendsTried(batchID string, since time.Time) ([]TurnSend, er
 	return out, rows.Err()
 }
 
+// BatchesOf is the lane turns an event was in.
+func (s *Store) BatchesOf(eventID string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	id, _ := json.Marshal(eventID)
+	rows, err := s.query(`SELECT id, event_ids FROM turn_batches WHERE event_ids LIKE ?`, "%"+string(id)+"%")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var batch, events string
+		if err := rows.Scan(&batch, &events); err != nil {
+			return out, err
+		}
+		var ids []string
+		if json.Unmarshal([]byte(events), &ids) == nil && slices.Contains(ids, eventID) {
+			out = append(out, batch)
+		}
+	}
+	return out, rows.Err()
+}
+
 // TurnSends is what a turn sent, in order.
 func (s *Store) TurnSends(batchID string) ([]TurnSend, error) {
 	s.mu.RLock()

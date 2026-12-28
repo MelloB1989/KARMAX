@@ -1453,6 +1453,7 @@ func (s *loopSession) Send(ctx context.Context, text string) (string, bool, erro
 		}
 		return turn.Text, true, nil
 	}
+	defer agent.SessionAtWork(ctx, s.rt.store)()
 	turn, err := s.rt.harness.SendWith(ctx, key, s.kind, text, harness.Options{
 		Workdir: s.workdir, Instructions: s.instructions,
 	})

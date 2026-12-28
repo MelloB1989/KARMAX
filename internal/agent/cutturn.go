@@ -222,6 +222,7 @@ func (a *Agent) cutTurn(in turnInput, cause error) *letter {
 	if known && !a.cutAfterActing(w, f.calls, cause) {
 		a.log.Info("a turn was cut off by a stop before it did anything; it will be taken up again",
 			zap.String("event", evt.ID), zap.String("kind", string(evt.Kind)))
+		a.noteNotAnswers(w)
 		return &letter{evt: evt, cut: true}
 	}
 	var calls []karmahelper.ToolCallRecord
@@ -332,6 +333,9 @@ func (a *Agent) endTurns(until time.Time) {
 		}
 		spoke := a.spokeInChat(w)
 		if !w.acted.Load() && !w.asked.Load() && !spoke || spoke && w.replied.Load() {
+			if !spoke {
+				a.noteNotAnswers(w)
+			}
 			continue
 		}
 		if row, found, err := a.store.AgentTurnByEvent(w.evt.ID); err == nil && found && row.Status != store.TurnRunning {
