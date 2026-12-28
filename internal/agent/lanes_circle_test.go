@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/circle"
@@ -273,6 +274,11 @@ func TestATurnOfTwoCirclesIsTakenApart(t *testing.T) {
 	}
 	if err := r.a.Stop(); err != nil {
 		t.Fatal(err)
+	}
+	// Cut before it may answer: a turn that reaches its session late would
+	// otherwise find both open and may finish, with nothing left to take apart.
+	if !r.a.laneSet().wait(20 * time.Second) {
+		t.Fatal("the stopped turn did not end")
 	}
 	r.a.SetCircles(true)
 	open()
