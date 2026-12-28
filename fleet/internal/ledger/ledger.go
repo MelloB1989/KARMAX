@@ -161,6 +161,8 @@ func migrate(db *sql.DB) error {
 		{"jobs", "reruns", "INTEGER"},
 		{"jobs", "commit_sha", "TEXT"},
 		{"jobs", "clean", "INTEGER"},
+		{"jobs", "held", "TEXT"},
+		{"jobs", "held_count", "INTEGER"},
 		{"merges", "head", "TEXT"},
 		{"merges", "checked", "TEXT"},
 		{"merges", "nonce", "TEXT"},

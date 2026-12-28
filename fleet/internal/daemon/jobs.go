@@ -404,10 +404,14 @@ func apiJob(j ledger.Job, red *redactor) fleetapi.Job {
 	if j.Commit == "" { // not shipped yet, or from what fleetd cannot tell: a repo alone is only what someone said
 		j.Repo = ""
 	}
+	held := make([]string, 0, len(j.Held))
+	for _, n := range j.Held {
+		held = append(held, red.Redact(n))
+	}
 	return fleetapi.Job{ID: j.ID, Task: j.Task, Project: j.Project, Agent: j.Agent, Kind: j.Kind, Cmd: red.Redact(j.Cmd),
 		CPU: j.CPU, MemGB: j.MemGB, DiskGB: j.DiskGB, Host: j.Host, State: j.State, ExitCode: j.ExitCode,
 		Queued: j.Queued, Started: j.Started, Ended: j.Ended, CacheHit: j.CacheHit, Error: red.Redact(j.Error),
-		Repo: j.Repo, Commit: j.Commit, Clean: j.Clean}
+		Repo: j.Repo, Commit: j.Commit, Clean: j.Clean, Held: held, HeldCount: j.HeldCount}
 }
 
 // JobBoard is the build hosts' load and the jobs a query picks.
@@ -1256,7 +1260,7 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		s.follow[j.ID] = true
 		s.mu.Unlock()
 		err = f.db.UpdateJob(j.ID, ledger.JobUpdate{State: &st, Started: &now, LogPath: &logPath, CacheHit: &hit,
-			Repo: &sh.From.Repo, Commit: &sh.From.Commit, Clean: sh.From.Clean, If: []string{ledger.JobStarting}})
+			Repo: &sh.From.Repo, Commit: &sh.From.Commit, Clean: sh.From.Clean, Held: sh.From.Held, If: []string{ledger.JobStarting}})
 		if errors.Is(err, ledger.ErrJobMoved) { // ended meanwhile: its container must not run on
 			bg, done := context.WithTimeout(context.Background(), 2*time.Minute)
 			cleanup(bg)

@@ -22,11 +22,12 @@ import (
 )
 
 // shippedFrom is what a job's code was: a commit of a repo under code, and whether the files shipped were that
-// commit's, neither more nor fewer nor other. What is not known is zero.
+// commit's, neither more nor fewer nor other, but for Held. What is not known is zero.
 type shippedFrom struct {
 	Repo, Commit string
 	Clean        *bool
-	Only         bool // every file shipped is the commit's, though some may be missing
+	Only         bool     // every file shipped is the commit's, though some may be missing
+	Held         []string // the commit's files that compute.ship_deny keeps back by their own names
 }
 
 var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -54,9 +55,9 @@ func (f *Fleet) worktreeOf(ctx context.Context, agent, dir string) (repo, commit
 
 // shippedFrom checks the files in stage, about to be shipped, against the commit the worktree is on. The container only
 // names the commit: fleetd reads its tree from the repo itself and hashes the files it ships, so a wrong name is not
-// clean. repo is the repo of fleetd's own tree. A file of the commit that compute.ship_deny keeps back is missing like
-// any other: the job does not run on that commit.
-func (f *Fleet) shippedFrom(ctx context.Context, agent, dir, repo, stage string) shippedFrom {
+// clean. repo is the repo of fleetd's own tree. deny is compute.ship_deny: a file the commit has under a denied
+// name is held, and named. One missing for any other reason, as a hard link to a denied file, is not clean.
+func (f *Fleet) shippedFrom(ctx context.Context, agent, dir, repo, stage string, deny []string) shippedFrom {
 	at, commit := dir, ""
 	if agent == fleetdAgent {
 		out, err := f.git(ctx, dir, "rev-parse", "HEAD")
@@ -74,16 +75,17 @@ func (f *Fleet) shippedFrom(ctx context.Context, agent, dir, repo, stage string)
 		f.Log("job of %s: the tree of %s in %s is not read: %v", agent, shortSHA(commit), repo, err)
 		return shippedFrom{}
 	}
-	same, only, err := sameTree(ctx, stage, tree)
+	same, only, held, err := sameTree(ctx, stage, tree, deny)
 	if err != nil {
 		f.Log("job of %s: its files are not checked against %s: %v", agent, shortSHA(commit), err)
 		return shippedFrom{Repo: repo, Commit: commit}
 	}
-	return shippedFrom{Repo: repo, Commit: commit, Clean: &same, Only: only}
+	return shippedFrom{Repo: repo, Commit: commit, Clean: &same, Only: only, Held: held}
 }
 
-// sameTree reports whether dir holds exactly the files of tree (git ls-tree -r -z), and whether it holds only such.
-func sameTree(ctx context.Context, dir, tree string) (same, only bool, err error) {
+// sameTree reports whether dir holds exactly the files of tree (git ls-tree -r -z), but for the held, whose
+// own names deny lists, and whether it holds only such.
+func sameTree(ctx context.Context, dir, tree string, deny []string) (same, only bool, held []string, err error) {
 	committedDeps := false // committed dependency directories are never shipped: the job runs on less than the commit
 	type entry struct{ mode, id string }
 	want := map[string]entry{}
@@ -94,16 +96,20 @@ func sameTree(ctx context.Context, dir, tree string) (same, only bool, err error
 		meta, name, ok := strings.Cut(line, "\t")
 		m := strings.Fields(meta)
 		if !ok || len(m) != 3 {
-			return false, false, fmt.Errorf("git ls-tree said %q", clip(line, 100))
+			return false, false, nil, fmt.Errorf("git ls-tree said %q", clip(line, 100))
 		}
 		if m[1] == "blob" { // a submodule's files are not in the tree: shipped, they make it another
 			committedDeps = committedDeps || sched.InDepDir(name)
+			if _, no := shipDenied(name, deny); no {
+				held = append(held, name)
+				continue
+			}
 			want[name] = entry{m[0], m[2]}
 		}
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return false, false, err
+		return false, false, nil, err
 	}
 	defer root.Close()
 	errOther := errors.New("not the commit's")
@@ -129,9 +135,9 @@ func sameTree(ctx context.Context, dir, tree string) (same, only bool, err error
 		return nil
 	})
 	if errors.Is(err, errOther) {
-		return false, false, nil
+		return false, false, held, nil
 	}
-	return err == nil && len(want) == 0 && !committedDeps, err == nil, err
+	return err == nil && len(want) == 0 && !committedDeps, err == nil, held, err
 }
 
 // blobOf is a file's mode and id as git has them, unfiltered; idLen says which hash the repo uses.

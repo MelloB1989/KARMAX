@@ -92,7 +92,8 @@ type Compute struct {
 	MaxShipBytes int64 `yaml:"max_ship_bytes"`
 	MaxShipFiles int   `yaml:"max_ship_files"`
 	// ShipDeny are file names (globs) never shipped, tracked or not, matched on each path element and
-	// ignoring case; one ending in / names a directory. Default DefaultShipDeny.
+	// ignoring case; one ending in / names a directory. One that starts with ! is a name shipped although
+	// another entry matches it. Default DefaultShipDeny.
 	ShipDeny []string `yaml:"ship_deny"`
 	// ShipTimeout bounds packing a worktree; copying it to the host gets this plus a second per ShipMBps MB; default 10m and 10.
 	ShipTimeout time.Duration `yaml:"ship_timeout"`
@@ -107,16 +108,16 @@ type Compute struct {
 	OrphanGrace time.Duration `yaml:"orphan_grace"`
 }
 
-// DefaultShipDeny is what ShipDeny is when unset.
+// DefaultShipDeny is what ShipDeny is when unset. A template of a secret file, as .env.example, holds no secret.
 var DefaultShipDeny = []string{".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*", ".secrets",
 	".npmrc", ".netrc", ".pypirc", "*.p12", "*.pfx", ".aws", "credentials*.json", ".dev.vars", "*.tfstate*",
-	".ssh/", "*service-account*.json", "*.keystore", "*.jks"}
+	".ssh/", "*service-account*.json", "*.keystore", "*.jks", "!*.example", "!*.sample", "!*.template"}
 
 // checkShipDeny refuses a ship_deny glob that is empty, a path rather than
 // a name, or not a valid pattern.
 func checkShipDeny(pats []string) error {
 	for _, p := range pats {
-		name := strings.TrimSuffix(p, "/")
+		name := strings.TrimSuffix(strings.TrimPrefix(p, "!"), "/")
 		if name == "" || strings.ContainsAny(name, "/\n\r") {
 			return fmt.Errorf("compute: ship_deny %q: want a file or directory name (a glob), not a path", p)
 		}

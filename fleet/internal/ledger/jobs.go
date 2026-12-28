@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -80,8 +81,10 @@ type Job struct {
 	Dir       string        `json:"dir,omitempty"`       // the worktree shipped, in the agent's container
 	Artifacts []string      `json:"artifacts,omitempty"` // globs under Dir brought back
 	Commit    string        `json:"commit,omitempty"`    // what fleetd shipped was on this commit of Repo
-	Clean     *bool         `json:"clean,omitempty"`     // and whether it was exactly its files; nil is not known
-	Public    bool          `json:"public,omitempty"`    // may run on a host not marked private
+	Clean     *bool         `json:"clean,omitempty"`     // and whether it was exactly its files, Held aside; nil is not known
+	Held      []string      `json:"held,omitempty"`      // the commit's files kept back by name, the first maxHeld
+	HeldCount int           `json:"held_count,omitempty"`
+	Public    bool          `json:"public,omitempty"` // may run on a host not marked private
 }
 
 // Done reports whether a job has ended, however.
@@ -114,12 +117,16 @@ type JobUpdate struct {
 	State, Host, Container, LogPath, Error *string
 	ExitCode                               *int
 	CacheHit, Clean                        *bool
-	Repo, Commit                           *string // as fleetd shipped them
+	Held                                   []string // all of them; the row keeps maxHeld and the count
+	Repo, Commit                           *string  // as fleetd shipped them
 	Started, Ended                         *time.Time
 	// If, when set, applies u only while the job is in one of these states;
 	// otherwise UpdateJob changes nothing and returns ErrJobMoved.
 	If []string
 }
+
+// maxHeld is how many names of files kept back a job's row has.
+const maxHeld = 20
 
 // ErrJobMoved is an UpdateJob whose If no longer holds: someone else moved the job first.
 var ErrJobMoved = errors.New("the job moved on meanwhile")
@@ -145,6 +152,14 @@ func (db *DB) UpdateJob(id string, u JobUpdate) error {
 	}
 	if u.Commit != nil {
 		add("commit_sha", nullStr(*u.Commit))
+	}
+	if len(u.Held) > 0 {
+		b, err := json.Marshal(u.Held[:min(len(u.Held), maxHeld)])
+		if err != nil {
+			return err
+		}
+		add("held", string(b))
+		add("held_count", len(u.Held))
 	}
 	if u.Clean != nil {
 		add("clean", *u.Clean)
@@ -197,7 +212,7 @@ func (db *DB) KeepPrivate(id, host string) (bool, error) {
 // RerunJob puts a job placed on host back in the queue, once in its life: false when it is no longer placed there or
 // was put back before. Its wait starts again, so the queue timeout counts from now.
 func (db *DB) RerunJob(id, host string, now time.Time) (bool, error) {
-	res, err := db.sql.Exec(`UPDATE jobs SET state=?, host=NULL, container=NULL, started=NULL, queued=?, reruns=1, commit_sha=NULL, clean=NULL
+	res, err := db.sql.Exec(`UPDATE jobs SET state=?, host=NULL, container=NULL, started=NULL, queued=?, reruns=1, commit_sha=NULL, clean=NULL, held=NULL, held_count=NULL
 		WHERE id=? AND host=? AND state IN (?,?) AND COALESCE(reruns,0)=0`, JobQueued, now.Unix(), id, host, JobStarting, JobRunning)
 	if err != nil {
 		return false, err
@@ -210,20 +225,25 @@ const jobCols = `id, COALESCE(task,''), COALESCE(project,''), agent, kind, cmd, 
 	COALESCE(secrets,''), COALESCE(host,''), COALESCE(container,''), state, exit_code, queued, started, ended,
 	COALESCE(cache_key,''), COALESCE(cache_hit,0), COALESCE(log_path,''), COALESCE(error,''),
 	COALESCE(dir,''), COALESCE(artifacts,''), COALESCE(public,0),
-	COALESCE(commit_sha,''), clean`
+	COALESCE(commit_sha,''), clean, COALESCE(held,''), COALESCE(held_count,0)`
 
 const jobFrom = ` FROM jobs LEFT JOIN job_specs USING(id)`
 
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var j Job
 	var timeout, queued int64
-	var secrets, globs string
+	var secrets, globs, held string
 	var exit, started, ended sql.NullInt64
 	err := row.Scan(&j.ID, &j.Task, &j.Project, &j.Agent, &j.Kind, &j.Cmd, &j.Repo, &j.CPU, &j.MemGB, &j.DiskGB, &timeout,
-		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error, &j.Dir, &globs, &j.Public, &j.Commit, &j.Clean)
+		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error, &j.Dir, &globs, &j.Public, &j.Commit, &j.Clean, &held, &j.HeldCount)
 	j.Timeout = time.Duration(timeout) * time.Second
 	if secrets != "" {
 		j.Secrets = strings.Split(secrets, ",")
+	}
+	if held != "" {
+		if err := json.Unmarshal([]byte(held), &j.Held); err != nil {
+			return j, err
+		}
 	}
 	if globs != "" {
 		j.Artifacts = strings.Split(globs, "\n")

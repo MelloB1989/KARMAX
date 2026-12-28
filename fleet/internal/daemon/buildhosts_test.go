@@ -610,7 +610,7 @@ func TestSameTree(t *testing.T) {
 		dir := t.TempDir()
 		fill(dir)
 		tc.edit(dir)
-		got, only, err := sameTree(context.Background(), dir, tree)
+		got, only, _, err := sameTree(context.Background(), dir, tree, nil)
 		if missing := name == "held back" || name == "one less"; err != nil || got != tc.want || only != (tc.want || missing) {
 			t.Errorf("%s: same %v, only %v, %v", name, got, only, err)
 		}
@@ -630,7 +630,7 @@ func TestACommittedDependencyDirIsNeverClean(t *testing.T) {
 		}
 		sum := sha1.Sum([]byte("blob 2\x00hi"))
 		tree := "100644 blob " + hex.EncodeToString(sum[:]) + "\t" + name + "\x00"
-		if got, _, err := sameTree(context.Background(), dir, tree); err != nil || got != want {
+		if got, _, _, err := sameTree(context.Background(), dir, tree, nil); err != nil || got != want {
 			t.Errorf("%s: %v, %v", name, got, err)
 		}
 	}
@@ -758,12 +758,85 @@ func TestShipSaysWhatItSent(t *testing.T) {
 		}
 		return sh.From
 	}
-	if got := ship("j-1"); !reflect.DeepEqual(got, shippedFrom{"shop", f.head, ptr(true), true}) {
+	if got := ship("j-1"); !reflect.DeepEqual(got, shippedFrom{"shop", f.head, ptr(true), true, nil}) {
 		t.Errorf("a clean worktree: %+v", got)
 	}
 	putFile(t, f.shop, "new.go", "package shop\n")
-	if got := ship("j-2"); !reflect.DeepEqual(got, shippedFrom{"shop", f.head, ptr(false), false}) {
+	if got := ship("j-2"); !reflect.DeepEqual(got, shippedFrom{"shop", f.head, ptr(false), false, nil}) {
 		t.Errorf("with a file more: %+v", got)
+	}
+}
+
+// Most repos commit a file or two whose names are denied. The job is of that commit all the same, and says what it lacks.
+func TestCommittedFilesHeldBackByNameAreNamedAndClean(t *testing.T) {
+	t.Parallel()
+	f := newShipFleet(t)
+	addSpot(t, f.Fleet, "spot-1", "", t0.Add(8*time.Hour), t0)
+	putFile(t, f.shop, ".npmrc", "engine-strict=true\n")
+	putFile(t, f.shop, ".env.example", "TOKEN=\n")
+	putFile(t, f.shop, "testdata/server.pem", "not a real key\n")
+	f.git(t, f.shop, "add", "-f", ".npmrc", ".env.example", "testdata/server.pem")
+	head := linkCommit(t, f.shop, "two")
+	putFile(t, f.shop, ".env", "TOKEN=x\n") // never committed: kept back, and none of the commit's
+	held := []string{".npmrc", "testdata/server.pem"}
+	sh, src, err := f.ship(t, "j-1", f.shop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (shippedFrom{"shop", head, ptr(true), true, held}); !reflect.DeepEqual(sh.From, want) {
+		t.Errorf("shipped %+v, want %+v", sh.From, want)
+	}
+	for name, there := range map[string]bool{".env.example": true, ".npmrc": false, "testdata/server.pem": false, ".env": false} {
+		if _, err := os.Lstat(filepath.Join(src, name)); (err == nil) != there {
+			t.Errorf("%s on the host: %v", name, err)
+		}
+	}
+	// The other files still count.
+	if err := os.Remove(filepath.Join(f.shop, "bad_test.go")); err != nil {
+		t.Fatal(err)
+	}
+	sh, _, err = f.ship(t, "j-2", f.shop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (shippedFrom{"shop", head, ptr(false), true, held}); !reflect.DeepEqual(sh.From, want) {
+		t.Errorf("without a test: %+v, want %+v", sh.From, want)
+	}
+}
+
+// saysHeld is a host whose Ship kept back files of the commit.
+type saysHeld struct {
+	*comeAndGo
+	from shippedFrom
+}
+
+func (h *saysHeld) Ship(ctx context.Context, agent, dir string, host sched.Host, sc sched.Config, id, image string) (shipped, error) {
+	sh, err := h.comeAndGo.Ship(ctx, agent, dir, host, sc, id, image)
+	sh.From = h.from
+	return sh, err
+}
+
+func TestAJobsRecordNamesWhatWasHeldBack(t *testing.T) {
+	t.Parallel()
+	f, h := spotFleet(t)
+	var held []string
+	for i := range 23 {
+		held = append(held, fmt.Sprintf("testdata/%02d\n.pem", i))
+	}
+	head := strings.Repeat("a", 40)
+	f.sched.hosts = &saysHeld{h, shippedFrom{"shop", head, ptr(true), true, held}}
+	addSpot(t, f, "spot-1", private, t0.Add(8*time.Hour), t0)
+	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
+	f.tickJobs(context.Background(), t0.Add(time.Second))
+	f.sched.wg.Wait()
+	b, err := f.JobBoard(fleetapi.JobQuery{})
+	if err != nil || len(b.Jobs) != 1 {
+		t.Fatalf("%+v, %v", b, err)
+	}
+	for _, got := range []*fleetapi.Job{jobState(t, f, j.ID), &b.Jobs[0]} {
+		if got.Commit != head || got.Clean == nil || !*got.Clean || got.HeldCount != 23 || !slices.Equal(got.Held, held[:20]) {
+			t.Errorf("%+v", got)
+		}
 	}
 }
 
@@ -787,7 +860,7 @@ func TestAFileHeldBackByAHardLinkIsNotClean(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(src, "bad_test.go")); !os.IsNotExist(err) {
 		t.Fatalf("the test is there: %v", err)
 	}
-	if sh.From.Commit != f.head || sh.From.Clean == nil || *sh.From.Clean {
+	if sh.From.Commit != f.head || sh.From.Clean == nil || *sh.From.Clean || !slices.Contains(sh.Skipped, "bad_test.go") {
 		t.Errorf("shipped %+v", sh.From)
 	}
 }
@@ -1055,15 +1128,15 @@ func TestShippedFromIsCheckedByFleetd(t *testing.T) {
 	}
 	box := f.box
 	for said, want := range map[string]shippedFrom{
-		"/code/shop/.git\n" + good:                    {"shop", good, ptr(true), true},
-		"/code/shop/.git\n" + other:                   {"shop", other, ptr(false), false},
+		"/code/shop/.git\n" + good:                    {"shop", good, ptr(true), true, nil},
+		"/code/shop/.git\n" + other:                   {"shop", other, ptr(false), false, nil},
 		"/code/shop/.git\n" + strings.Repeat("c", 40): {},
 		"/code/shop/.git\n--output=/x":                {},
 		"/work/shop/.git\n" + good:                    {},
 		"":                                            {},
 	} {
 		f.box = func(n string) Box { return gitBox{box(n), said} }
-		if got := f.shippedFrom(context.Background(), "agent-03", "/work/wt/shop", "", stage); !reflect.DeepEqual(got, want) {
+		if got := f.shippedFrom(context.Background(), "agent-03", "/work/wt/shop", "", stage, nil); !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: %+v, want %+v", said, got, want)
 		}
 	}

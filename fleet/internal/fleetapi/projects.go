@@ -280,10 +280,13 @@ type Job struct {
 	Error     string    `json:"error,omitempty"`
 	Artifacts []int64   `json:"artifacts,omitempty"`
 	// What fleetd shipped, by its own look: the worktree's repo and commit, and whether the files were exactly that
-	// commit's (those compute.ship_deny holds back aside). Each is absent until then, and when fleetd cannot tell.
+	// commit's (Held aside). Each is absent until then, and when fleetd cannot tell.
 	Repo   string `json:"repo,omitempty"`
 	Commit string `json:"commit,omitempty"`
 	Clean  *bool  `json:"clean,omitempty"`
+	// Files the commit has and the job did not get, for compute.ship_deny lists their names: the first 20, and how many.
+	Held      []string `json:"held,omitempty"`
+	HeldCount int      `json:"held_count,omitempty"`
 }
 
 // Artifact is a file a task or job made, kept on fleetd's machine; open Path with the Files API.
