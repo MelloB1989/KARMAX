@@ -62,6 +62,8 @@ func TestTyped(t *testing.T) {
 		"another text was typed":    {"", mark("another"), TypedNot},
 		"it stands there":           {`From: Ada Example <ada@example.com> (operator, app)\r\n  hello there`, mark(text), TypedStands},
 		"it stands there, as paste": {"[Pasted text #1 +2 lines]", mark(text), TypedStands},
+		"another's paste":           {"[Pasted text #2 +2 lines]", mark(text), TypedGone},
+		"words beside it":           {`From: Ada Example <ada@example.com> (operator, app)\r\n  hello there or not`, mark(text), TypedStands},
 		"the box is empty":          {"", mark(text), TypedGone},
 		"somebody else's words":     {"what I was about to say", mark(text), TypedGone},
 	} {
@@ -70,6 +72,7 @@ func TestTyped(t *testing.T) {
 			d, s, _ := draftDesk(t, k.box)
 			if k.mark != "" {
 				d.tmux("set-option", "-p", "-t", "="+s+":", "@fleet_typed", k.mark)
+				d.tmux("set-option", "-p", "-t", "="+s+":", "@fleet_paste", "[Pastedtext#1+2lines]")
 			}
 			if got, err := d.Typed(context.Background(), s, text); err != nil || got != k.want {
 				t.Errorf("%v %v, want %v", got, err, k.want)

@@ -135,3 +135,61 @@ func TestQueueUndoneIsTold(t *testing.T) {
 		t.Errorf("put away, and still told: %q", k)
 	}
 }
+
+// A message left standing in the box: the operators who may write there hear of it once, until the next one is in; and
+// the writer whose client hung up hears that theirs went in.
+func TestQueueStuckIsTold(t *testing.T) {
+	m := newNotifyRig(t)
+	s := fleetapi.DeskSession{Name: "lead-x", Label: "the shop", Claude: "c1", Running: true}
+	d := &fakeSessions{l: fleetapi.DeskList{Sessions: []fleetapi.DeskSession{s}}}
+	x := &Notices{N: m.notes, Of: m.fleet, Desk: d, Queue: m.db, Log: t.Logf}
+	look := func() {
+		t.Helper()
+		if err := x.Look(context.Background(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Now().Add(-time.Minute)
+	put := func(id, state, why string, stays, hung bool) {
+		t.Helper()
+		if _, err := m.db.Enqueue(ledger.Queued{ID: id, Session: s.Name, Of: deskAt(s).Of, Login: "bob@example.org", Text: "the words", Stays: stays, At: at}, 5, 20); err != nil {
+			t.Fatal(err)
+		}
+		at = at.Add(time.Second)
+		if is, err := m.db.QueueGo(id, id, at); !is || err != nil {
+			t.Fatal(is, err)
+		}
+		if is, err := m.db.QueueHung(id); is != hung || err != nil {
+			t.Fatal(is, err)
+		}
+		at = at.Add(time.Second)
+		if is, err := m.db.QueueMove(id, state, why, at, ledger.QueueGoing); !is || err != nil {
+			t.Fatal(is, err)
+		}
+	}
+	titles := func(ip string) (out string) {
+		for _, n := range m.inbox(ip).Items {
+			out += n.Title + "; "
+		}
+		return out
+	}
+	const needs, bobs = "The input box of a session needs a look", "A message of yours may not have arrived"
+	put("w-1", ledger.QueueUnsure, fleetapi.WhyStands, true, false)
+	look()
+	look()
+	if a, b := titles(opIP), titles(bobIP); strings.Count(a, needs) != 1 || strings.Contains(b, needs) || strings.Count(b, bobs) != 1 {
+		t.Fatalf("the operator: %q; Bob: %q", a, b)
+	}
+	if strings.Contains(fmt.Sprint(m.inbox(opIP).Items), "the words") {
+		t.Error("the words are in it")
+	}
+	put("w-2", ledger.QueueSent, "", false, true)
+	look()
+	look()
+	if k := m.kinds(opIP); !strings.HasSuffix(k, "(read)") {
+		t.Errorf("the box is free, and still told: %q", k)
+	}
+	if b := titles(bobIP); strings.Count(b, "went in after all") != 1 {
+		t.Errorf("Bob: %q", b)
+	}
+}

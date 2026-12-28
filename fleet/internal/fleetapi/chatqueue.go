@@ -28,6 +28,8 @@ type QueuedMessage struct {
 	Why   string `json:"why,omitempty"`
 	// Place is 1 for the next one to go in, and absent for one that waits no more.
 	Place int `json:"place,omitempty"`
+	// Holds is who wrote the message that stands in the input box and was not sent, so that this one waits.
+	Holds *ChatBy `json:"holds,omitempty"`
 }
 
 // QueuedMessage.State.
@@ -43,7 +45,7 @@ const (
 // QueuedMessage.Why.
 const (
 	WhyBehind   = "behind"   // others are before it
-	WhyBox      = "box"      // somebody's words stand in the input box at the terminal
+	WhyBox      = "box"      // words stand in the input box at the terminal: somebody's there, or the message of Holds
 	WhyAsks     = "asks"     // a question or a dialog is open
 	WhyStarting = "starting" // the session is still starting
 	WhyScreen   = "screen"   // no input box of Claude Code's is on the screen

@@ -48,7 +48,9 @@ type ChatQueue struct {
 	mu      sync.Mutex
 	ctx     context.Context          // nil until Run
 	typing  map[string]chan struct{} // by answerKey: an answer that is being typed, closed once it is noted whose
-	lacks   map[string]time.Time     // by a message's id and what it lacks: since when
+	lacks   map[string]lack          // by a message's id and what it lacks
+	stood   map[string]string        // by a message's id: what stands in the box of one that was left there
+	holds   map[string]ledger.Queued // by session: the message that was left standing in its input box, while others wait for that
 	work    map[string]chan struct{}
 	ended   map[string]time.Time // since when a session with messages waiting has no Claude Code
 	changed chan struct{}
@@ -63,7 +65,7 @@ var (
 	queueKeeps  = 6 * time.Hour          // how long a message waits at most
 	queueFiles  = 10 * time.Minute       // and for a file of it that cannot be fetched, with all the others behind it
 	queueAway   = time.Minute            // and for its writer's device, once the tailnet does not know it any more
-	queueDoubt  = 2 * time.Minute        // and in the box, where it cannot be told apart, or Enter does nothing
+	queueStands = 3 * time.Minute        // and stands in the box, not sent, before those behind it are told whose it is
 	queueProof  = 10 * time.Second       // how long a transcript has to show a message after fleetd was stopped
 	queueTells  = 24 * time.Hour         // how long a message that did not go is shown to its writer after they first saw it
 	queueLate   = 5 * time.Second        // how far a transcript's clock may be off
@@ -309,10 +311,49 @@ type deskLooker interface {
 // errQueueOut is a message that was taken out before its paste.
 var errQueueOut = errors.New("taken back")
 
+// held notes whose message, that was left standing there, keeps session's input box from what waits, for as long as it does.
+func (q *ChatQueue) held(ctx context.Context, look deskLooker, session, why string) {
+	var holder ledger.Queued
+	if why == fleetapi.WhyBox {
+		all, err := q.DB.QueueStuck(session, time.Now().Add(-queueTells))
+		if err != nil {
+			q.logf("%v", err)
+		}
+		if len(all) > 0 {
+			x := all[0]
+			q.mu.Lock()
+			text, known := q.stood[x.ID]
+			q.mu.Unlock()
+			if !known { // before a restart: with files its words were others
+				text = x.By.Sign(x.Text)
+			}
+			if queueSum(text) == x.Sum {
+				if typed, err := look.Typed(ctx, session, text); err == nil && typed == desk.TypedStands {
+					holder = x
+				}
+			}
+		}
+	}
+	q.mu.Lock()
+	was := q.holds[session].ID
+	if q.holds == nil {
+		q.holds = map[string]ledger.Queued{}
+	}
+	if q.holds[session] = holder; holder.ID == "" {
+		delete(q.holds, session)
+	}
+	q.mu.Unlock()
+	if was != holder.ID {
+		q.moved()
+	}
+}
+
 // give types x into s, when s takes it now.
 func (q *ChatQueue) give(ctx context.Context, s fleetapi.DeskSession, x ledger.Queued) (again bool, err error) {
 	if look, ok := q.d.(deskLooker); ok {
-		switch why, err := look.Taking(ctx, s.Name); {
+		why, err := look.Taking(ctx, s.Name)
+		q.held(ctx, look, s.Name, why)
+		switch {
 		case errors.Is(err, desk.ErrNoSession):
 			return q.end(x, ledger.QueueRefused, fleetapi.WhyOver)
 		case err != nil:
@@ -344,19 +385,26 @@ func (q *ChatQueue) give(ctx context.Context, s fleetapi.DeskSession, x ledger.Q
 	return q.say(ctx, r, s, x, c.who.Sign(text), with)
 }
 
-// lacking is for how long x lacks something by now, that why says; has says that it does not any more.
-func (q *ChatQueue) lacking(x ledger.Queued, why string) time.Duration {
+// lack is since when something was missing at every look, and the last of them.
+type lack struct{ since, last time.Time }
+
+// lacking is for how long x lacks something by now, that why says; has says
+// that it does not any more. Two looks count as one time when no more than
+// apart is between them: what was in between nobody saw.
+func (q *ChatQueue) lacking(x ledger.Queued, why string, apart time.Duration) time.Duration {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.lacks == nil {
-		q.lacks = map[string]time.Time{}
+		q.lacks = map[string]lack{}
 	}
-	since, was := q.lacks[x.ID+why]
-	if !was {
-		since = time.Now()
-		q.lacks[x.ID+why] = since
+	now := time.Now()
+	l := q.lacks[x.ID+why]
+	if now.Sub(l.last) > apart {
+		l.since = now
 	}
-	return time.Since(since)
+	l.last = now
+	q.lacks[x.ID+why] = l
+	return now.Sub(l.since)
 }
 
 func (q *ChatQueue) has(x ledger.Queued, why string) {
@@ -379,7 +427,7 @@ func (q *ChatQueue) deviceThere(ctx context.Context, x ledger.Queued) error {
 	case err == nil && wh.StableID == x.Who.StableID && strings.EqualFold(wh.Login, x.Who.Login):
 		q.has(x, fleetapi.WhyDevice)
 		return nil
-	case q.lacking(x, fleetapi.WhyDevice) < queueAway:
+	case q.lacking(x, fleetapi.WhyDevice, queueAway/2) < queueAway:
 		return unreadable{errDeviceGone}
 	}
 	return errDeviceGone
@@ -422,7 +470,7 @@ func (q *ChatQueue) unlet(x ledger.Queued, err error) (bool, error) {
 		return false, err
 	}
 	// A store that does not answer may do so soon. All the others wait behind this one, so not for long.
-	if q.lacking(x, fleetapi.WhyFiles) >= queueFiles {
+	if q.lacking(x, fleetapi.WhyFiles, queueFiles/2) >= queueFiles {
 		q.logf("%s: %v", x.ID, err)
 		return q.end(x, ledger.QueueRefused, fleetapi.WhyFiles)
 	}
@@ -466,7 +514,13 @@ func (q *ChatQueue) enter(ctx context.Context, r *http.Request, look deskLooker,
 		return false, nil
 	}
 	if typed, e := look.Typed(ctx, s.Name, text); e == nil && typed == desk.TypedStands {
-		if (errors.Is(err, desk.ErrDoubt) || errors.Is(err, desk.ErrUnsure)) && q.lacking(x, fleetapi.WhyStands) >= queueDoubt {
+		if q.lacking(x, fleetapi.WhyStands, queueStands/2) >= queueStands {
+			q.mu.Lock()
+			if q.stood == nil || len(q.stood) > 1000 {
+				q.stood = map[string]string{}
+			}
+			q.stood[x.ID] = text
+			q.mu.Unlock()
 			return q.end(x, ledger.QueueUnsure, fleetapi.WhyStands)
 		}
 		_, _ = q.waits(x, fleetapi.WhyStands)
@@ -705,6 +759,11 @@ func (q *ChatQueue) answer(r *http.Request, x ledger.Queued, stays bool) (any, e
 		default:
 			return nil, queueNo(now)
 		}
+		if gone == nil && x.Client == "" && now.State == ledger.QueueGoing { // its writer is told by a notification what becomes of it
+			if is, err := q.DB.QueueHung(x.ID); err != nil || is {
+				return nil, cmp.Or(err, because(r.Context(), context.Cause(r.Context())))
+			}
+		}
 		left := time.Until(end)
 		if left <= 0 && stays {
 			out.Queued, out.Why = true, now.Why
@@ -847,6 +906,20 @@ func (q *ChatQueue) undone(login string) ([]fleetapi.QueuedMessage, error) {
 
 func (q *ChatQueue) view(all []ledger.Queued, login string) (out []fleetapi.QueuedMessage) {
 	place := 0
+	var holds *ledger.Queued // whose message stands in the box, so that the others wait
+	for _, x := range all {
+		if !x.Over() {
+			q.mu.Lock()
+			if h, ok := q.holds[x.Session]; ok {
+				holds = &h
+			}
+			q.mu.Unlock()
+			if x.State == ledger.QueueGoing && x.Why == fleetapi.WhyStands {
+				holds = &x
+			}
+			break
+		}
+	}
 	for _, x := range all {
 		m := fleetapi.QueuedMessage{ID: x.ID, Session: x.Session, Text: x.Text, Time: x.At, By: chatBy(&x.By), State: x.State, Why: x.Why, Mine: strings.EqualFold(x.Login, login)}
 		if m.Mine {
@@ -855,6 +928,9 @@ func (q *ChatQueue) view(all []ledger.Queued, login string) (out []fleetapi.Queu
 		if !x.Over() {
 			if place++; place > 1 {
 				m.Why = fleetapi.WhyBehind
+			}
+			if holds != nil && holds.ID != x.ID {
+				m.Why, m.Holds = fleetapi.WhyBox, chatBy(&holds.By)
 			}
 			m.Place = place
 		}

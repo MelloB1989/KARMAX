@@ -28,7 +28,13 @@ func scrolled(box string) (hidden, cols int, shown string, is bool) {
 const (
 	boxSides  = 2  // the columns before a box's text
 	leastTail = 20 // letters: fewer may be anybody's
+	leastRows = 3  // the same, where nothing says that there is more above them
 )
+
+// isEnd says that tail, without its spaces, is the end of text, and long enough to be known.
+func isEnd(text, tail string) bool {
+	return utf8.RuneCountInString(tail) >= leastTail && strings.HasSuffix(loose(text), tail)
+}
 
 // endsIn says that text, in a box of a screen of cols columns, shows shown as
 // its end with hidden rows above it. Where Claude Code breaks a line is its
@@ -37,7 +43,7 @@ const (
 // letters are not as wide there as here.
 func endsIn(text, shown string, hidden, cols int) bool {
 	tail, wide := loose(shown), cols-boxSides
-	if wide < 10 || utf8.RuneCountInString(tail) < leastTail || !strings.HasSuffix(loose(text), tail) {
+	if wide < 10 || !isEnd(text, tail) {
 		return false
 	}
 	rest := []rune(text)

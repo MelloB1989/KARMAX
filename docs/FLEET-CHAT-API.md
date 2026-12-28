@@ -270,6 +270,7 @@ in fleetd's ledger, over a restart too.
   `{"ok":true,"message":"w-…","queued":true,"why":"box","place":2}`, and goes by itself later.
 - Without it the request is held for up to 30 s. A message that is not in by then is taken out and will not go: 409, with why.
   One without an `id` is taken out as soon as its client hangs up: nothing would know the next try as the same message.
+  If it stands in the input box by then, a notification tells its writer what came of it, also that it went in after all.
   The same `id` asked again with `"queue": true` waits on.
 - `queue` in `/messages`, and the event `queue`, are all that waits, in its order, for everybody who may see the session:
   `[{"id":"w-…","session":"chat-…","text":"…","files":["a.png"],"time":"…","by":{"name":"…","email":"…"},"state":"waiting","why":"box","place":1}]`.
@@ -280,8 +281,8 @@ in fleetd's ledger, over a restart too.
 
 | `state` | |
 |---|---|
-| `waiting` | it can be taken back. `why`: `behind` others, somebody's words in the `box`, the session `asks` something, is `starting`, has no input box on its `screen`; `files`: one cannot be fetched, which is tried for 10 minutes; `rights` or `fleet`: they cannot be read, or fleetd failed, and it is tried again |
-| `going` | it is being typed in. `stands`: it is in the box, and was not sent yet: Enter did nothing, or something may stand beside it. After 2 minutes of that it is `unsure` |
+| `waiting` | it can be taken back. `why`: `behind` others, words in the `box` (with `holds`, who wrote it: a message of the queue that stands there and was not sent; the operators who may write there get a notification), the session `asks` something, is `starting`, has no input box on its `screen`; `files`: one cannot be fetched, which is tried for 10 minutes; `rights` or `fleet`: they cannot be read, or fleetd failed, and it is tried again |
+| `going` | it is being typed in. `stands`: it is in the box, and was not sent yet: Enter did nothing, or something may stand beside it. After 3 minutes of that it is `unsure`, and those behind it go on waiting |
 | `sent` | Claude Code has it, and will read it when its turn allows |
 | `expired` | it waited for 6 hours |
 | `refused` | `rights`: you may not write there any more, which is read again right before it goes in; `device`: for a minute the tailnet has not known the device you wrote it on (one that is only switched off is known); `over`: the session ended; `files`: a file is gone, or could not be fetched for 10 minutes |

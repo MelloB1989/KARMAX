@@ -234,10 +234,31 @@ func (db *DB) QueueSeen(id string, at time.Time) error {
 	return err
 }
 
-// QueueUntold are the messages that did not go, whose writers nobody told yet:
-// neither a notification, nor the request itself, which is held for held at most.
+// QueueUntold are the messages that did not go, and those of QueueHung that did,
+// whose writers nobody told yet: neither a notification, nor the request
+// itself, which is held for held at most.
 func (db *DB) QueueUntold(held time.Duration) ([]Queued, error) {
-	return db.queued(queueUndone+` AND told=0 AND (stays=1 OR ended-at>=?) ORDER BY ended, session, ord`, held.Milliseconds())
+	return db.queued(`(`+queueUndone+` AND (told=0 AND (stays=1 OR ended-at>=?) OR told=?) OR state=? AND told=?) ORDER BY ended, session, ord`,
+		held.Milliseconds(), queueHung, QueueSent, queueHung)
+}
+
+// queueHung is told of a message whose client hung up while it stood in the
+// input box, and nobody knows it by an id: its writer hears how it ended,
+// also that it went in after all.
+const queueHung = -1
+
+// QueueHung notes that; not when the message is over.
+func (db *DB) QueueHung(id string) (bool, error) {
+	return moved(db.sql.Exec(`UPDATE chat_queue SET told=? WHERE id=? AND stays=0 AND state=?`, queueHung, id, QueueGoing))
+}
+
+// QueueStuck are the messages that were left standing in the input box of a
+// session, or of all with "", since then, the last first: until one that went
+// after it is in, or its own transcript has it.
+func (db *DB) QueueStuck(session string, since time.Time) ([]Queued, error) {
+	return db.queued(`state=? AND why='stands' AND ended>=? AND (?='' OR session=?)
+		AND NOT EXISTS(SELECT 1 FROM chat_queue y WHERE y.session=chat_queue.session AND y.state=? AND y.went>chat_queue.ended) ORDER BY ended DESC, ord DESC`,
+		QueueUnsure, since.UnixMilli(), session, session, QueueSent)
 }
 
 // QueueTold notes that the writer of a message that did not go was told.
@@ -300,8 +321,9 @@ func (db *DB) QueueAway(id, login string) (bool, error) {
 }
 
 // QueueClaim is the id here of a transcript's message whose text has sum, ""
-// when it did not come through the queue. It is the last
-// that went by at and is no other message's; one that is unsure only when
+// when it did not come through the queue. It is the
+// first that went by at and is no other message's: that is the order in which
+// they come into the transcript; one that is unsure only when
 // there is no other, since its writer may have written it anew. That one is
 // sent, now that it is found; one that is going is only marked, and whoever
 // types it in says the rest. All who read the message at once get the same.
@@ -316,7 +338,7 @@ func (db *DB) QueueClaim(session, msg, sum string, at time.Time) (string, error)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return q.ID, err
 	}
-	q, err = scanQueued(tx.QueryRow(`SELECT `+queueCols+` FROM chat_queue WHERE session=? AND sum=? AND msg='' AND state IN (?, ?, ?) AND went<=? ORDER BY state=?, ord DESC LIMIT 1`,
+	q, err = scanQueued(tx.QueryRow(`SELECT `+queueCols+` FROM chat_queue WHERE session=? AND sum=? AND msg='' AND state IN (?, ?, ?) AND went<=? ORDER BY state=?, ord LIMIT 1`,
 		session, sum, QueueGoing, QueueSent, QueueUnsure, at.UnixMilli(), QueueUnsure))
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil

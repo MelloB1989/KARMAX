@@ -23,7 +23,7 @@ import (
 
 func init() {
 	queueLook, queueQuick, queueHeld, queueProof, queueGrace = 10*time.Millisecond, 200*time.Millisecond, 10*time.Second, 300*time.Millisecond, 300*time.Millisecond
-	queueSettle, queueFiles, queueAway, queueDoubt = 10*time.Millisecond, 4*time.Second, 2*time.Second, 2*time.Second
+	queueSettle, queueFiles, queueAway, queueStands = 10*time.Millisecond, 4*time.Second, 2*time.Second, 2*time.Second
 }
 
 // queueDesk is a desk with an input box: Say puts what it is given into the transcript.
@@ -471,15 +471,14 @@ func TestQueueEnterNotKnown(t *testing.T) {
 			c.desk.typed = k.typed
 			c.desk.mu.Unlock()
 			b, _ := json.Marshal(fleetapi.ChatSend{Text: "one", Files: []string{id}, ID: "message-one", Queue: true})
-			c.do(writerIP(1), "POST", queueChat+"/messages", string(b))
+			var sent fleetapi.ChatSent
+			if rec := c.do(writerIP(1), "POST", queueChat+"/messages", string(b)); json.Unmarshal(rec.Body.Bytes(), &sent) != nil || sent.Message == "" {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
 			c.send(writerIP(2), "message-two", "two", true)
 			c.until("the second is in", func() bool { return slices.Contains(words(c.desk.got()), "two") })
-			all, err := c.db.QueueShown("chat-mate", deskAt(c.f.sessions[4]).Of, "w1@example.com", time.Now().Add(-time.Hour), time.Now().Add(-time.Hour))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if k.state == ledger.QueueSent && len(all) != 0 || k.state == ledger.QueueUnsure && (len(all) != 1 || all[0].State != k.state) {
-				t.Errorf("%+v", all)
+			if x, err := c.db.QueuedByID(sent.Message); err != nil || x.State != k.state {
+				t.Errorf("%s %s, %v", x.State, x.Why, err)
 			}
 			want := 1
 			if k.state == ledger.QueueSent {
@@ -734,6 +733,15 @@ func TestQueueDoubtIsTold(t *testing.T) {
 	c.desk.stuck = true
 	_, one := c.send(writerIP(1), "message-one", "one", true)
 	_, two := c.send(writerIP(2), "message-two", "two", true)
+	holds := func(when string) {
+		t.Helper()
+		c.until(when, func() bool {
+			q := c.read(writerIP(2)).Queue
+			i := slices.IndexFunc(q, func(m fleetapi.QueuedMessage) bool { return m.ID == two.Message })
+			return i >= 0 && q[i].Why == fleetapi.WhyBox && q[i].Holds != nil && q[i].Holds.Name == "Writer 1"
+		})
+	}
+	holds("the one behind it sees whose it is")
 	c.until("its writer is told", func() bool {
 		x, _ := c.db.QueuedByID(one.Message)
 		return x.State == ledger.QueueUnsure && x.Why == fleetapi.WhyStands
@@ -743,11 +751,48 @@ func TestQueueDoubtIsTold(t *testing.T) {
 		x, _ := c.db.QueuedByID(two.Message)
 		return x.State == ledger.QueueWaiting && x.Why == fleetapi.WhyBox
 	})
+	holds("it still does, once that one is over")
+	c.desk.mu.Lock()
+	c.desk.typed = desk.TypedGone // somebody took it out, and writes something else
+	c.desk.mu.Unlock()
+	c.until("nobody is named for another's words", func() bool {
+		q := c.read(writerIP(2)).Queue
+		return len(q) == 1 && q[0].Why == fleetapi.WhyBox && q[0].Holds == nil
+	})
 	c.desk.mu.Lock()
 	c.desk.stuck = false
 	c.desk.mu.Unlock()
 	c.desk.blocks("")
 	c.until("the next is in", func() bool { return len(c.desk.got()) == 1 })
+}
+
+// A client without an id hangs up while its message stands in the box: its app may say that it failed, so its writer is told what came of it.
+func TestQueueHungUpWhileItStands(t *testing.T) {
+	t.Parallel()
+	c := newQueueRig(t)
+	c.desk.stuck = true
+	ctx, hangUp := context.WithCancel(context.Background())
+	req := httptest.NewRequest("POST", queueChat+"/messages", strings.NewReader(`{"text":"one"}`)).WithContext(ctx)
+	req.RemoteAddr, req.Host = writerIP(1)+":40001", "kali.tailnet-example.ts.net:7878"
+	done := make(chan struct{})
+	go func() { defer close(done); c.h.ServeHTTP(httptest.NewRecorder(), req) }()
+	c.until("it stands", func() bool {
+		all, _ := c.db.QueueOpen("chat-mate")
+		return len(all) == 1 && all[0].Why == fleetapi.WhyStands
+	})
+	hangUp()
+	<-done
+	if l, err := c.db.QueueUntold(time.Hour); err != nil || len(l) != 0 {
+		t.Errorf("told before it is over: %+v %v", l, err)
+	}
+	c.desk.mu.Lock()
+	c.desk.stuck = false
+	c.desk.mu.Unlock()
+	c.until("it is in", func() bool { return len(c.desk.got()) == 1 })
+	c.until("it is to be told", func() bool {
+		l, err := c.db.QueueUntold(time.Hour)
+		return err == nil && len(l) == 1 && l[0].State == ledger.QueueSent
+	})
 }
 
 // A stream shows everybody's waiting messages, and the same id when the transcript has them; who may not see the session sees nothing.

@@ -163,7 +163,7 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 	if err != nil {
 		return err
 	}
-	if stood && !isOf(box, text) { // somebody at its terminal pressed Enter just now, or took it out
+	if stood && !m.standsIn(ctx, name, box, text) { // somebody at its terminal pressed Enter just now, or took it out
 		return errNotThere
 	}
 	typed, paste := m.marks(ctx, name)

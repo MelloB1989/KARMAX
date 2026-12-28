@@ -50,6 +50,8 @@ export type QueuedMessage = {
   /** `waiting` can be taken back; `expired`, `refused` and `unsure` are over, and one's own alone. */
   state: 'waiting' | 'going' | 'sent' | 'expired' | 'refused' | 'unsure' | (string & {});
   why?: 'behind' | 'box' | 'asks' | 'starting' | 'screen' | 'stands' | 'rights' | 'device' | 'over' | 'files' | 'fleet' | (string & {});
+  /** Whose message stands in the input box and was not sent: this one waits for that. Its `why` is `box`. */
+  holds?: Writer;
   /** 1 goes in next. */
   place?: number;
 };

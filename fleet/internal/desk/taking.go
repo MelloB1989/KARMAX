@@ -62,7 +62,7 @@ func (m *Manager) Typed(ctx context.Context, name, text string) (Typed, error) {
 	switch {
 	case err != nil:
 		return 0, err
-	case box != "" && (isOf(box, text) || besides(box, text)):
+	case m.standsIn(ctx, name, box, text) || beside(box, text):
 		return TypedStands, nil
 	}
 	return TypedGone, nil
@@ -81,17 +81,30 @@ func (m *Manager) stands(ctx context.Context, name, mark, text string) (bool, er
 		return false, nil
 	}
 	box, _, err := m.inputBox(ctx, name)
-	return err == nil && isOf(box, text), err
+	return err == nil && m.standsIn(ctx, name, box, text), err
 }
 
 // wholeOf says that a box holds text and nothing else, so that Enter may be
 // pressed on it: the words, the end of a text taller than the box, or the very
 // placeholder, paste, that Claude Code showed for this one.
 func wholeOf(box, text, paste string) bool {
-	if _, _, _, is := scrolled(box); is {
-		return isOf(box, text)
+	if hidden, cols, shown, is := scrolled(box); is {
+		return endsIn(text, shown, hidden, cols)
 	}
-	return loose(box) == loose(text) || paste != "" && loose(box) == paste
+	b := loose(box)
+	return b != "" && (b == loose(text) || b == paste || strings.Count(box, "\n") >= leastRows-1 && isEnd(text, b))
+}
+
+// standsIn is the one rule for a message that stands in the box, for Typed, Enter and Say.
+func (m *Manager) standsIn(ctx context.Context, name, box, text string) bool {
+	_, paste := m.marks(ctx, name)
+	return wholeOf(box, text, paste)
+}
+
+// beside says that text stands in the box with something else, or may: Enter does not send that.
+func beside(box, text string) bool {
+	_, _, _, is := scrolled(box)
+	return is || strings.Contains(loose(box), loose(text))
 }
 
 // Enter sends text that stands in session name's input box since a Say that
