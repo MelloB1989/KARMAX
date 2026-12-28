@@ -2,6 +2,7 @@ package expo.modules.karmaxchat
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -20,6 +21,7 @@ import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlin.math.sin
 
 /** Whether the reader's phone wants movement at all. */
@@ -168,7 +170,7 @@ class MoonPainter(
     if (surface != null) {
       val seen = share * alpha
       if (seen < 1f) canvas.saveLayerAlpha(-1.1f, -1.1f, 1.1f, 1.1f, (255 * seen).roundToInt()) else canvas.save()
-      pictured(canvas, surface, tint, at)
+      pictured(canvas, surface, tint, at, round = !alive && radius * 2 <= 28 * density)
       if (alive && tone != 0) {
         ring.color = tone or (0xFF shl 24)
         ring.strokeWidth = 1.5f * density / radius
@@ -194,7 +196,7 @@ class MoonPainter(
    * The app's picture, lit: its light on the ground of the night, and the shadow over it in
    * that same colour. The night takes 86 % of the light, the rest is the earth's.
    */
-  private fun pictured(canvas: Canvas, surface: MoonSurface, tint: Toned, at: Float) {
+  private fun pictured(canvas: Canvas, surface: MoonSurface, tint: Toned, at: Float, round: Boolean) {
     fill.shader = null
     fill.color = tint.ground or (0xFF shl 24)
     canvas.drawCircle(0f, 0f, 1f, fill)
@@ -203,6 +205,11 @@ class MoonPainter(
     val equator = cos(at)
     // The thinnest line of shadow is none: a full moon is full.
     if ((1 + equator) / 2 < 0.004f) return
+    if (round) {
+      light.color = tint.ground or (0xFF shl 24)
+      canvas.drawBitmap(night((1 - equator) / 2), null, disc, light)
+      return
+    }
     // While it waxes the shadow lies on the left.
     if (at <= PI) canvas.scale(-1f, 1f)
     val slope = SLOPE * (10 * (1 - abs(equator))).coerceAtMost(1f)
@@ -211,6 +218,26 @@ class MoonPainter(
       fill.alpha = (255 * (1 - (1 - shade(i)) / (1 - shade(i - 1)))).roundToInt()
       canvas.drawPath(shape, fill)
     }
+  }
+
+  private val nights = HashMap<Int, Bitmap>()
+
+  /** The shadow of a small still moon: a ball's, where the light falls off softly on the day's side. */
+  private fun night(phase: Float): Bitmap = nights.getOrPut((phase * 50).roundToInt()) {
+    val side = 84
+    val away = 1 - 2 * phase
+    val across = sqrt((1 - away * away).coerceAtLeast(0f))
+    val wide = 0.3f * (0.25f + 2 * phase).coerceAtMost(1f) + 0.48f * (phase - 0.5f).coerceAtLeast(0f)
+    val points = IntArray(side * side) { i ->
+      val x = (i % side + 0.5f) * 2 / side - 1
+      val y = (i / side + 0.5f) * 2 / side - 1
+      val r = sqrt(x * x + y * y)
+      val fall = x * across - sqrt((1 - r * r).coerceAtLeast(0f)) * away
+      val t = if (phase < 0.004f) 0f else ((fall + 0.02f) / (wide + 0.02f)).coerceIn(0f, 1f)
+      val cover = ((1 - r) * side / 2 + 0.5f).coerceIn(0f, 1f)
+      (255 * 0.86f * (1 - t * t * (3 - 2 * t)) * cover).roundToInt() shl 24
+    }
+    Bitmap.createBitmap(points, side, side, Bitmap.Config.ARGB_8888).extractAlpha()
   }
 
   private fun computed(canvas: Canvas, tint: Toned, at: Float, alpha: Float, small: Boolean, large: Boolean) {

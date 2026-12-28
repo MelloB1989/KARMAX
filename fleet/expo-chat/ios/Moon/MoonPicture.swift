@@ -79,12 +79,21 @@ enum MoonMath {
     return t * t * (3 - 2 * t)
   }
 
+  /// How much sunlight reaches (x, y) of a ball: it falls off softly on the day's side.
+  static func ball(_ x: Double, _ y: Double, phase: Double) -> Double {
+    if phase < 0.004 || phase > 0.996 { return phase.rounded() }
+    let z = max(1 - x * x - y * y, 0).squareRoot(), away = 1 - 2 * phase
+    let wide = 0.3 * min(1, 0.25 + 2 * phase) + 0.48 * max(0, phase - 0.5)
+    return smooth(-0.02, wide, x * max(1 - away * away, 0).squareRoot() - z * away)
+  }
+
   static func phase(_ angle: Double) -> Double { (1 - cos(angle)) / 2 }
   static func angle(_ phase: Double) -> Double { acos(1 - 2 * min(max(phase, 0), 1)) }
 
   /// Colour (premultiplied) at (x, y), in units of the radius, y downwards.
   /// `soft`: with falloff and depth; below 28 pt two clean shapes.
-  static func colour(x: Double, y: Double, phase: Double, pixel: Double, soft: Bool, look: MoonLook, map: MoonMap? = nil)
+  /// `round`: a picture is lit as a ball, for a small moon that stands still.
+  static func colour(x: Double, y: Double, phase: Double, pixel: Double, soft: Bool, look: MoonLook, map: MoonMap? = nil, round: Bool = false)
     -> (Double, Double, Double, Double)
   {
     let r = (x * x + y * y).squareRoot()
@@ -98,7 +107,7 @@ enum MoonMath {
     let lit = phase < 0.004 ? 0 : phase > 0.996 ? 1 : 1 - smooth(phase - max(shift, least), phase + max(shift, least), reached)
     func mix(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * min(max(t, 0), 1) }
     if let map {
-      let share = map.at(x, y, pixel: pixel) * (1 - dark * (1 - lit))
+      let share = map.at(x, y, pixel: pixel) * (1 - dark * (1 - (round ? ball(x, y, phase: phase) : lit)))
       let c = look.ground.mixed(look.sun, share)
       return (c.r * cover, c.g * cover, c.b * cover, cover)
     }
@@ -113,14 +122,16 @@ enum MoonMath {
   }
 
   /// A square picture, RGBA with premultiplied alpha.
-  static func pixels(size: Int, phase: Double, soft: Bool, look: MoonLook, map: MoonMap? = nil) -> [UInt8] {
+  static func pixels(size: Int, phase: Double, soft: Bool, look: MoonLook, map: MoonMap? = nil, round: Bool = false)
+    -> [UInt8]
+  {
     var out = [UInt8](repeating: 0, count: size * size * 4)
     let half = Double(size) / 2
     for row in 0..<size {
       for column in 0..<size {
         let c = colour(
           x: (Double(column) + 0.5) / half - 1, y: (Double(row) + 0.5) / half - 1, phase: phase, pixel: 1 / half,
-          soft: soft, look: look, map: map)
+          soft: soft, look: look, map: map, round: round)
         let i = (row * size + column) * 4
         out[i] = UInt8(min(max(c.0, 0), 1) * 255 + 0.5)
         out[i + 1] = UInt8(min(max(c.1, 0), 1) * 255 + 0.5)

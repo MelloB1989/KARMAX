@@ -6,7 +6,8 @@ import UIKit
 enum MoonImage {
   private static let cache = NSCache<NSString, UIImage>()
 
-  static func make(diameter: CGFloat, progress: Double, tint: Double? = nil, style: Style) -> UIImage {
+  /// `round`: small, and never followed by the living moon, whose edge is a sharper one.
+  static func make(diameter: CGFloat, progress: Double, tint: Double? = nil, round: Bool = false, style: Style) -> UIImage {
     let scale = UIScreen.main.scale
     let side = max(Int((diameter * scale).rounded()), 4)
     let step = (min(max(progress, 0), 1) * 50).rounded() / 50
@@ -14,9 +15,9 @@ enum MoonImage {
     let soft = diameter >= 28
     let look = style.moon(at: tint ?? progress)
     let surface = style.surface
-    let key = "\(side)|\(step)|\(soft)|\(look)|\(surface == nil ? "" : style.moonPicture ?? "")" as NSString
+    let key = "\(side)|\(step)|\(soft)|\(round)|\(look)|\(surface == nil ? "" : style.moonPicture ?? "")" as NSString
     if let image = cache.object(forKey: key) { return image }
-    let bytes = MoonMath.pixels(size: side, phase: step, soft: soft, look: look, map: surface?.map)
+    let bytes = MoonMath.pixels(size: side, phase: step, soft: soft, look: look, map: surface?.map, round: round)
     guard let provider = CGDataProvider(data: Data(bytes) as CFData),
       let picture = CGImage(
         width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,

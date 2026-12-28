@@ -118,6 +118,11 @@ do {
   check(near(at(-0.5, 0, 0.5).0, 0.14 * 0.275) && near(at(0.5, 0, 0.5).0, 0.6 * 0.275), "half: lit from the right")
   check(near(at(-0.0001, 0.3, 0.5).0, 0.57 * 0.8 * 0.275), "half: the middle of the terminator")
   check(at(0.8, 0.8, 1).3 == 0, "nothing outside of the disc")
+  func ball(_ x: Double, _ phase: Double) -> Double { MoonMath.ball(x, 0, phase: phase) }
+  check(ball(0.5, 0) == 0 && ball(-0.5, 1) == 1, "a ball: new and full are whole")
+  check(ball(-0.1, 0.5) == 0 && ball(0.1, 0.5) < 0.5 && ball(0.5, 0.5) == 1, "a ball: the light falls off on the day's side")
+  let round = MoonMath.colour(x: 0.1, y: 0, phase: 0.5, pixel: 0.02, soft: false, look: look, map: map, round: true)
+  check(round.0 < at(0.1, 0, 0.5).0, "a small still moon is lit as a ball")
   let without = MoonMath.pixels(size: 48, phase: 0.62, soft: true, look: look)
   let with = MoonMath.pixels(size: 48, phase: 0.62, soft: true, look: look, map: map)
   let same = stride(from: 3, to: without.count, by: 4).allSatisfy { without[$0] == with[$0] }

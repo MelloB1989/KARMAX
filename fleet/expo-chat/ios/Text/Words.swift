@@ -148,7 +148,7 @@ final class ChipAttachment: NSTextAttachment {
       style.palette.raised.setFill()
       UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: height / 2).fill()
       let disc = CGRect(x: side, y: (height - moon) / 2, width: moon, height: moon)
-      if let progress = chip.progress { MoonImage.make(diameter: moon, progress: progress, style: style).draw(in: disc) }
+      if let progress = chip.progress { MoonImage.make(diameter: moon, progress: progress, round: moon <= 28, style: style).draw(in: disc) }
       if chip.tone != .plain, chip.progress != nil {
         let rim = UIBezierPath(ovalIn: disc.insetBy(dx: 0.75, dy: 0.75))
         rim.lineWidth = 1.5
