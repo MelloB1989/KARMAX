@@ -18,6 +18,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/notify"
@@ -309,6 +310,18 @@ func (n *Notifier) showsQuestion(c *Caller, key string, now time.Time) (bool, er
 		}
 		s, there := n.sessions[name]
 		return there && frees(c, s), nil
+	}
+	if rest, ok := strings.CutPrefix(key, lostKeys); ok {
+		name := rest[:max(0, strings.LastIndex(rest, ":"))]
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if n.sessions == nil {
+			return false, errNotLooked
+		}
+		if s, there := n.sessions[name]; there {
+			return frees(c, s), nil
+		}
+		return ofAdmin(c), nil
 	}
 	if rest, ok := strings.CutPrefix(key, "asked:"); ok {
 		name := rest[:max(0, strings.LastIndex(rest, ":"))]
@@ -964,7 +977,7 @@ func (x *Notices) questions(ctx context.Context, all map[string]known, now time.
 	if x.Desk == nil || lerr != nil {
 		return errors.Join(err, lerr)
 	}
-	err = errors.Join(err, x.stuck(all, sessions, now))
+	err = errors.Join(err, x.stuck(all, sessions, now), x.lost(all, sessions))
 	open = map[string]bool{}
 	for _, s := range l.Sessions {
 		if !s.AskedAt.IsZero() {
@@ -1051,6 +1064,42 @@ func (x *Notices) queued() error {
 			err = errors.Join(err, e)
 		} else if !is {
 			err = errors.Join(err, x.N.svc.Settle(k))
+		}
+	}
+	return err
+}
+
+// lostKeys are the keys of what is told of words that were lost: "lost:<session>:<when, in ms>".
+const lostKeys = "lost:"
+
+// lost tells the operators once that words which somebody had typed at a
+// session's terminal went with its Claude Code. What they were is not known.
+func (x *Notices) lost(all map[string]known, sessions map[string]fleetapi.DeskSession) (err error) {
+	d, ok := x.Desk.(interface {
+		LostWords() []desk.LostWords
+		ToldLost(desk.LostWords)
+	})
+	if !ok {
+		return nil
+	}
+	for _, l := range d.LostWords() {
+		s, link := l.Session, ""
+		if _, there := sessions[s.Name]; there {
+			link = "/chat/" + s.Name
+		}
+		told, failed := false, false
+		for login, p := range all {
+			if !p.any(func(c *Caller) bool { return frees(c, s) }) {
+				continue
+			}
+			told = true
+			if e := x.tell(login, short(notify.Note{Kind: fleetapi.NotifyQuestion, Key: fmt.Sprintf("%s%s:%d", lostKeys, s.Name, l.At.UnixMilli()), Title: "Unsent words in a session were lost",
+				Body: "Words that somebody had typed in the session " + sessionTitle(s) + ", and had not sent, were lost when its Claude Code ended.", Link: link})); e != nil {
+				err, failed = errors.Join(err, e), true
+			}
+		}
+		if told && !failed {
+			d.ToldLost(l)
 		}
 	}
 	return err

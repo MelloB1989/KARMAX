@@ -110,7 +110,8 @@ func (l *sayLocks) enter(ctx context.Context, name string) (leave func(), err er
 // keyboard would, as plain words (plainMessage). It is one paste from a tmux
 // buffer (send-keys takes no more than 16 KB), then Enter, each only while
 // Claude Code's input box is on the screen, empty, and no dialog is: what
-// somebody is typing there would be sent with it (ErrNotTaking). ErrUnsure is
+// somebody is typing there would be sent with it (ErrNotTaking). Words that
+// somebody left there are put away for it, and brought back (stash.go). ErrUnsure is
 // the one error after which it may have arrived. A session still
 // starting is waited for, up to SayWait. may, when given, is asked right
 // before the paste whether the message may still be said; one that is pasted
@@ -150,6 +151,7 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sayAct)
 	defer cancel()
 	drop, unsend := m.saidBy(ctx, name, text), m.sends(text)
+	away := false              // somebody's words were put away to make room
 	stands, shown := false, "" // fleetd pasted the text; the placeholder it stands there as
 	defer func() {
 		if err == nil || errors.Is(err, ErrUnsure) {
@@ -158,12 +160,21 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 		if stands { // left there, the words would keep everybody else's out
 			m.unsay(ctx, name, func(box string) bool { return loose(box) == loose(text) || shown != "" && loose(box) == shown })
 		}
+		if away {
+			m.back(ctx, name)
+		}
 		drop()
 		unsend()
 	}()
 	box, _, err := m.inputBox(ctx, name)
 	if err != nil {
 		return err
+	}
+	if away = m.stash(ctx, name) != ""; away && box == "" { // from before, when a dialog was in the way
+		m.back(ctx, name)
+		if box, _, err = m.inputBox(ctx, name); err != nil {
+			return err
+		}
 	}
 	if stood && !m.standsIn(ctx, name, box, text) { // somebody at its terminal pressed Enter just now, or took it out
 		return errNotThere
@@ -175,7 +186,9 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 		stands = true
 	} else {
 		if box != "" && !m.unsay(ctx, name, func(box string) bool { return isLeft(box, typed, paste) }) {
-			return errTyping
+			if away = m.aside(ctx, name, box, text); !away {
+				return errTyping
+			}
 		}
 		buf := "say-" + randHex(6)
 		if err := m.loadBuffer(ctx, buf, text); err != nil {
@@ -201,6 +214,9 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 		return err
 	}
 	if shown != "" {
+		if away && m.isBack(ctx, name, shown) { // it could not be told from theirs
+			return errTyping
+		}
 		_ = m.setMarks(ctx, name, mark, shown)
 	}
 	for try, sent := 1, false; !sent; try++ {
@@ -224,6 +240,9 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 		}
 	}
 	_ = m.setMarks(ctx, name, "", "")
+	if away {
+		m.back(ctx, name)
+	}
 	m.touch()
 	return nil
 }
@@ -657,7 +676,7 @@ func (m *Manager) press(ctx context.Context, name, buf, text, paste string, agai
 		case buf != "":
 		case !inBox(box, text, paste):
 			return false, errNotThere
-		case again && !wholeOf(box, text, paste) || besides(box, text, paste):
+		case again && !wholeOf(box, text, paste) || besides(box, text, paste) || m.isBack(ctx, name, box): // what is back is a person's, however it begins
 			return false, errTyping
 		}
 		out, err := m.runIn(ctx, from, append([]string{"/bin/sh", "-c", pressScript, "sh", "=" + name + ":", buf, m.Tmux}, m.tmuxArgs()...))

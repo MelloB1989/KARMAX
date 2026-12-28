@@ -264,8 +264,9 @@ While Claude Code works, the message is given to it at once and waits there for 
 
 **Messages that wait.** Anybody who may write can write at any moment. A session has one line: the messages of all go in
 one after another, each alone and once, in the order in which fleetd took them. While the session takes none (a dialog
-is up, or somebody's words stand in the input box at its terminal, which are never sent, changed or removed), they wait
-in fleetd's ledger, over a restart too.
+is up, or somebody's words stand in the input box at its terminal, which are never sent or changed), they wait
+in fleetd's ledger, over a restart too. Words there that nobody touched for a minute make room for a message, and stand
+there again after it; if Claude Code ends in between they are lost, and the operators are told so, without the words.
 
 - Send `"queue": true` when your client shows messages that wait. What is not in within 2 s is then answered with
   `{"ok":true,"message":"w-…","queued":true,"why":"box","place":2}`, and goes by itself later.
@@ -282,7 +283,7 @@ in fleetd's ledger, over a restart too.
 
 | `state` | |
 |---|---|
-| `waiting` | it can be taken back. `why`: `behind` others, words in the `box` (with `holds`, who wrote it: a message of the queue that stands there and was not sent; the operators who may write there get a notification, and after 10 minutes also when they are anybody else's words), the session `asks` something, is `starting`, has no input box on its `screen`; `files`: one cannot be fetched, which is tried for 10 minutes; `rights` or `fleet`: they cannot be read, or fleetd failed, and it is tried again |
+| `waiting` | it can be taken back. `why`: `behind` others, words in the `box` (with `holds`, who wrote it: a message of the queue that stands there and was not sent; the operators who may write there get a notification, and after 10 minutes also when they are anybody else's words; words that nobody touched for a minute are put away for a message, and are back after it), the session `asks` something, is `starting`, has no input box on its `screen`; `files`: one cannot be fetched, which is tried for 10 minutes; `rights` or `fleet`: they cannot be read, or fleetd failed, and it is tried again |
 | `going` | it is being typed in. `stands`: it is in the box, and was not sent yet: Enter did nothing, or something may stand beside it. After 3 minutes of that it is `unsure`, and those behind it go on waiting |
 | `sent` | Claude Code has it, and will read it when its turn allows |
 | `expired` | it waited for 6 hours |

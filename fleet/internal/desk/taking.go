@@ -34,7 +34,7 @@ func (m *Manager) Taking(ctx context.Context, name string) (why string, err erro
 		return fleetapi.WhyScreen, nil
 	case err != nil:
 		return "", err
-	case box != "":
+	case box != "" && !m.mayAside(ctx, name, box):
 		return fleetapi.WhyBox, nil
 	}
 	return "", nil
@@ -65,6 +65,8 @@ func (m *Manager) Typed(ctx context.Context, name, text string) (Typed, error) {
 	switch {
 	case err != nil:
 		return 0, err
+	case m.isBack(ctx, name, box):
+		return TypedGone, nil
 	case wholeOf(box, text, paste) || beside(box, text, paste):
 		return TypedStands, nil
 	}
@@ -265,6 +267,7 @@ func (m *Manager) TakeOut(ctx context.Context, name, text string, may func() err
 	if !seen {
 		return errNotThere
 	}
+	m.back(ctx, name)
 	m.touch()
 	return nil
 }

@@ -159,6 +159,7 @@ func migrate(db *sql.DB) error {
 		{"agent_chat_messages", "files", "TEXT"},
 		{"agent_chat_messages", "writer", "TEXT"},
 		{"chat_queue", "whysince", "INTEGER NOT NULL DEFAULT 0"},
+		{"chat_queue", "claude", "TEXT NOT NULL DEFAULT ''"},
 		{"chat_answers", "words", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, a := range adds {

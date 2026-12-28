@@ -142,7 +142,10 @@ type Manager struct {
 	swept    time.Time             // pastes were last swept
 	optsSet  bool                  // the server's options are set (serverOptions)
 	models   modelList
-	saying   sayLocks             // one message at a time into a session (say.go)
+	saying   sayLocks // one message at a time into a session (say.go)
+	draftMu  sync.Mutex
+	drafts   map[string]draft     // what stands in input boxes, by session (stash.go)
+	stashAt  map[string]time.Time // when a ctrl+s was last pressed there, or was to be (stash.go)
 	gates    userGates            // calls as sessions' own users (bounded.go)
 	laying   userGates            // those with files, which may take long (files.go)
 	files    userFiles            // their Claude Code session files, as last read (bounded.go)
@@ -158,6 +161,8 @@ type state struct {
 	// Owners are the logins that ever had a session as an OS user, "" for the
 	// desk's own: the files of theirs outlive the sessions.
 	Owners map[string][]string `json:"owners,omitempty"`
+	// Lost are the lost words that nobody was told of yet (stash.go).
+	Lost []LostWords `json:"lost_words,omitempty"`
 }
 
 // owned notes whose a session is.
@@ -215,6 +220,8 @@ type record struct {
 	// Device is the StableID that request came from, and Groups the groups of customize.yaml that let it in, none for an admin's.
 	Device string   `json:"device,omitempty"`
 	Groups []string `json:"groups,omitempty"`
+	// Aside is what is put away of the words in its input box (stash.go).
+	Aside *aside `json:"aside,omitempty"`
 }
 
 // hookSettingsFile is new with each change of hooks: a running session keeps the file it was started with.
@@ -273,6 +280,7 @@ func (m *Manager) Run(ctx context.Context) {
 		m.serverOptions(ctx)
 		m.sweep()
 		m.mu.Unlock()
+		m.allBack(ctx)
 		if why != last && why != "" { // once per new failure, not every tick
 			m.logf("%s", why)
 		}
@@ -312,6 +320,10 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			if _, up := live[r.Name]; up {
 				continue
 			}
+			if r.Aside != nil {
+				m.lose(r)
+				changed = true
+			}
 			if !m.mayComeBack(*r) {
 				waiting = true // at a later sync: the others do not wait for its user
 				continue
@@ -344,6 +356,9 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 				keep = append(keep, r)
 				continue
 			}
+			if r.Aside != nil {
+				m.lose(&r)
+			}
 			m.logf("%s: closed", r.Name)
 			m.forgetNote(r.Name)
 			delete(m.pending, r.Name)
@@ -358,6 +373,10 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 		if !up {
 			continue
 		}
+		if r.Aside != nil && r.Aside.gone() {
+			m.lose(r)
+			changed = true
+		}
 		look := m.sessionOf
 		if r.User != "" {
 			user := r.User // the function runs later, when r may be another session's
@@ -368,7 +387,7 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			if c.ID != r.Claude {
 				r.Claude, changed = c.ID, true
 			}
-			p.claude = true
+			p.claude, p.proc = true, c.PID
 			p.busy = c.Status == "busy"
 			p.status = claudeStatus(c.Status)
 			p.dialog = p.status == fleetapi.StatusWaiting && c.WaitingFor == "dialog open"

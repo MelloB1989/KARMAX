@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
@@ -240,6 +242,43 @@ func TestQueueBoxedIsTold(t *testing.T) {
 	}
 }
 
+type lossyDesk struct {
+	fakeSessions
+	lost []desk.LostWords
+}
+
+func (d *lossyDesk) LostWords() []desk.LostWords { return slices.Clone(d.lost) }
+func (d *lossyDesk) ToldLost(l desk.LostWords) {
+	d.lost = slices.DeleteFunc(d.lost, func(o desk.LostWords) bool { return o.At.Equal(l.At) })
+}
+
+// Words that went with a Claude Code are told to the operators once, by the session's name, also when that is gone.
+func TestLostWordsAreTold(t *testing.T) {
+	for _, there := range []bool{true, false} {
+		m := newNotifyRig(t)
+		s := fleetapi.DeskSession{Name: "lead-x", Label: "the shop", Claude: "c1"}
+		d := &lossyDesk{lost: []desk.LostWords{{Session: s, At: time.Now()}}}
+		if there {
+			d.l.Sessions = []fleetapi.DeskSession{s}
+		}
+		x := &Notices{N: m.notes, Of: m.fleet, Desk: d, Log: t.Logf}
+		for range 2 {
+			if err := x.Look(context.Background(), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := m.kinds(opIP); strings.Count(got, fleetapi.NotifyQuestion) != 1 || len(d.lost) != 0 {
+			t.Errorf("there %v: told %q, left %+v", there, got, d.lost)
+		}
+		if all := fmt.Sprint(m.inbox(opIP).Items); !strings.Contains(all, "in the session the shop, and had not sent, were lost") {
+			t.Errorf("it says %s", all)
+		}
+		if all := fmt.Sprint(m.inbox(bobIP).Items); strings.Contains(all, "were lost") {
+			t.Errorf("Bob is told: %s", all)
+		}
+	}
+}
+
 func TestQueueSumOfWhatClaudeCodeWrites(t *testing.T) {
 	t.Parallel()
 	for sent, has := range map[string]string{
@@ -334,5 +373,83 @@ func TestQueueNothingIsTypedForARequestThatIsOver(t *testing.T) {
 	})
 	if got := c.desk.got(); len(got) != 0 {
 		t.Errorf("typed in: %q", got)
+	}
+}
+
+// What Claude Code had stays sent, unless it was surely taken out unread.
+func TestQueueSentUntilItIsTakenOut(t *testing.T) {
+	t.Parallel()
+	c := newQueueRig(t)
+	c.stop() // its own looks would be in between
+	db, err := ledger.Open(c.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c.q.DB = db
+	went := time.Now().Add(-time.Minute)
+	line := func(op string, at time.Time) string {
+		if op == "user" {
+			return fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"yes"}}`+"\n", at.UTC().Format(time.RFC3339Nano))
+		}
+		return fmt.Sprintf(`{"type":"queue-operation","operation":%q,"timestamp":%q,"content":"yes"}`+"\n", op, at.UTC().Format(time.RFC3339Nano))
+	}
+	before, after := went.Add(-2*time.Second), went.Add(time.Second)
+	for i, x := range []struct {
+		name, lines, claude string
+		fate                desk.Fate
+		state               string
+	}{
+		{"nowhere", "", "claude-mate", desk.FateNone, ledger.QueueSent},
+		{"read", line("user", after), "claude-mate", desk.FateRead, ledger.QueueSent},
+		{"waits", line("enqueue", after), "claude-mate", desk.FateWaits, ledger.QueueSent},
+		{"taken back", line("enqueue", after) + line("popAll", after), "claude-mate", desk.FateTaken, ledger.QueueUnsure},
+		{"taken back in another transcript", line("enqueue", after) + line("popAll", after), "claude-before", desk.FateTaken, ledger.QueueSent},
+		{"it went where that was not noted", line("enqueue", after) + line("popAll", after), "", desk.FateTaken, ledger.QueueSent},
+		{"the same words from just before are read", line("enqueue", before) + line("dequeue", after) + line("user", after), "claude-mate", desk.FateNone, ledger.QueueSent},
+		{"and these too", line("enqueue", before) + line("dequeue", after) + line("user", after) + line("user", after), "claude-mate", desk.FateRead, ledger.QueueSent},
+	} {
+		c.f.mu.Lock()
+		c.f.transcript["claude-mate"] = x.lines
+		s := c.f.sessions[4]
+		c.f.mu.Unlock()
+		q, err := db.Enqueue(ledger.Queued{ID: fmt.Sprintf("w-%d", i), Session: "chat-mate", Of: deskAt(s).Of, Login: "w1@example.com", Stays: true, Text: "yes", At: went}, 50, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueueInto(q.ID, x.claude); err != nil {
+			t.Fatal(err)
+		}
+		if is, err := db.QueueGo(q.ID, queueSum("yes"), went); !is || err != nil {
+			t.Fatal(is, err)
+		}
+		if q, err = db.QueuedByID(q.ID); err != nil {
+			t.Fatal(err)
+		}
+		if fate, err := c.q.fate(t.Context(), s, q); err != nil || fate != x.fate {
+			t.Errorf("%s: fate %v %v", x.name, fate, err)
+		}
+		if is, err := db.QueueMove(q.ID, ledger.QueueSent, "", went, ledger.QueueGoing); !is || err != nil {
+			t.Fatal(is, err)
+		}
+		had, gone := map[string]bool{}, map[string]time.Time{}
+		if err := c.q.lose(t.Context(), had, gone); err != nil {
+			t.Fatal(err)
+		}
+		if q, _ = db.QueuedByID(q.ID); q.State != ledger.QueueSent {
+			t.Errorf("%s: %s at the first look", x.name, q.State)
+		}
+		for id := range gone {
+			gone[id] = time.Now().Add(-queueProof)
+		}
+		if err := c.q.lose(t.Context(), had, gone); err != nil {
+			t.Fatal(err)
+		}
+		if q, _ = db.QueuedByID(q.ID); q.State != x.state {
+			t.Errorf("%s: %s, not %s", x.name, q.State, x.state)
+		}
+		if _, err := db.QueueMove(q.ID, ledger.QueueBack, "", time.Now(), ledger.QueueSent, ledger.QueueUnsure); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

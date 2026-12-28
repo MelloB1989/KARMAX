@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,18 +15,6 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
-
-const (
-	stashShow = 2 * time.Second
-	stashNote = "draft stashed"
-)
-
-func touchFile(t *testing.T, f string) {
-	t.Helper()
-	if err := os.WriteFile(f, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
 
 // TestFakeStashReview is no test but a Claude Code whose box has ctrl+s, and
 // Up and Down for what was sent before, as 2.1.356 was seen to do it. What it
@@ -157,6 +146,67 @@ func sentWithout(t *testing.T, got, words string) {
 	}
 }
 
+// A person wrote something, and looks with Up at what was sent before. The box
+// shows that, and their own words come back with Down. ctrl+s puts the old
+// message away instead, and the message that is sent then ends their words.
+func TestReviewWordsBehindTheHistoryAreNotLost(t *testing.T) {
+	t.Parallel()
+	d, got, keys := reviewDesk(t)
+	keys("-l", theirs)
+	keys("Up")
+	d.boxIs(t, "sent before")
+	d.taking(t, 3*stashAfter)
+	_ = d.Say(context.Background(), "chat-1", "hello", nil)
+	has(t, got, theirs)
+}
+
+// ctrl+s is another key where a person's keybindings.json says so: chat:sendNow sends the box.
+func TestReviewAnotherKeymapSendsNothing(t *testing.T) {
+	t.Parallel()
+	d, got, keys := reviewDesk(t)
+	if err := os.WriteFile(filepath.Join(d.ClaudeDir, "keybindings.json"), []byte(`{"bindings":[{"context":"Chat","bindings":{"ctrl+s":"chat:sendNow"}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	touchFile(t, got+".sends")
+	keys("-l", theirs)
+	d.boxIs(t, theirs)
+	d.taking(t, 3*stashAfter)
+	_ = d.Say(context.Background(), "chat-1", "hello", nil)
+	sentWithout(t, got, theirs)
+}
+
+// A Claude Code that has another note for words put away: a person's first ones are under the second.
+func TestReviewWordsPutAwayUnderAnotherNoteAreNotLost(t *testing.T) {
+	t.Parallel()
+	d, got, keys := reviewDesk(t)
+	touchFile(t, got+".note")
+	keys("-l", theirs)
+	keys("C-s")
+	keys("-l", "second")
+	d.boxIs(t, "second")
+	d.taking(t, 3*stashAfter)
+	_ = d.Say(context.Background(), "chat-1", "hello", nil)
+	has(t, got, theirs)
+}
+
+// Claude Code hangs for some seconds at the ctrl+s, and does it then. The words must come back all the same.
+func TestReviewALateStashIsBroughtBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d, got, keys := reviewDesk(t)
+	touchFile(t, got+".hangs")
+	keys("-l", theirs)
+	d.taking(t, 3*stashAfter)
+	if err := d.Say(ctx, "chat-1", "hello", nil); !errors.Is(err, ErrNotTaking) {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * time.Second)
+	d.allBack(ctx)
+	if box, _, err := d.inputBox(ctx, "chat-1"); box != theirs || err != nil {
+		t.Errorf("the box holds %q (%v), and the pane's mark is %q: nobody brings the words back", box, err, d.stash(ctx, "chat-1"))
+	}
+}
+
 // A person put a long paste away by hand. It comes back with our message, which must not be taken for unsent.
 func TestReviewAPasteThatAPersonPutAwayIsNotSent(t *testing.T) {
 	t.Parallel()
@@ -171,15 +221,56 @@ func TestReviewAPasteThatAPersonPutAwayIsNotSent(t *testing.T) {
 	sentWithout(t, got, "Pasted text")
 }
 
+// Somebody types a letter between the last look at the empty box and the ctrl+s that brings the words back.
+func TestReviewALetterBeforeTheWayBackLosesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d, got, keys := reviewDesk(t)
+	keys("-l", theirs)
+	d.taking(t, 3*stashAfter)
+	if !d.aside(ctx, "chat-1", theirs, "hello") {
+		t.Fatal("not put away")
+	}
+	real, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	touchFile(t, got+".types")
+	wrap := filepath.Join(t.TempDir(), "tmux")
+	testexec.WriteScript(t, wrap, `#!/bin/sh
+case " $* " in *" send-keys "*" C-s "*)
+	if rm '`+got+`.types' 2>/dev/null; then '`+real+`' -L '`+d.Socket+`' send-keys -t '=chat-1:' -l x; sleep 0.1; fi ;;
+esac
+exec '`+real+`' "$@"
+`)
+	d.Tmux = wrap
+	d.back(ctx, "chat-1")
+	if _, err := os.Stat(got + ".types"); err == nil {
+		t.Fatal("no ctrl+s was pressed")
+	}
+	has(t, got, theirs)
+}
+
+// The cursor is in the first rows of a tall text: the rule below the box says that there is more.
+func TestReviewATextOfWhichTheStartShowsStays(t *testing.T) {
+	t.Parallel()
+	d, _, keys := reviewDesk(t)
+	for i := range 9 {
+		keys("-l", fmt.Sprintf("line %d", i))
+		keys("C-j")
+	}
+	if after, ok := d.taking(t, 3*stashAfter); ok {
+		t.Errorf("a box that shows only a part of the words takes a message after %s", after)
+	}
+}
+
 // Enter emptied the box, and no transcript has the message: that is not known to be sent.
 func TestReviewSentIsWhatTheTranscriptHas(t *testing.T) {
 	t.Parallel()
 	d, got, keys := reviewDesk(t)
 	touchFile(t, got+".drops")
 	keys("-l", theirs)
-	d.boxIs(t, theirs)
-	keys("C-s") // here a person puts them away
-	d.boxIs(t, "")
+	d.taking(t, 3*stashAfter)
 	if err := d.Say(context.Background(), "chat-1", "hello", nil); !errors.Is(err, ErrUnsure) {
 		t.Errorf("Say: %v, and nothing was sent", err)
 	}
@@ -192,9 +283,10 @@ func TestReviewALongMessageStandsAfterARestart(t *testing.T) {
 	ctx, long := context.Background(), "1\n2\n3\n4\n5"
 	d, got, keys := reviewDesk(t)
 	keys("-l", theirs)
-	d.boxIs(t, theirs)
-	keys("C-s") // here a person puts them away
-	d.boxIs(t, "")
+	d.taking(t, 3*stashAfter)
+	if !d.aside(ctx, "chat-1", theirs, long) {
+		t.Fatal("not put away")
+	}
 	if err := d.setMarks(ctx, "chat-1", markOf(plainMessage(long)), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -202,6 +294,7 @@ func TestReviewALongMessageStandsAfterARestart(t *testing.T) {
 	d.tmux("paste-buffer", "-d", "-p", "-r", "-b", "p", "-t", "=chat-1:")
 	d.boxIs(t, "[Pasted text #1 +4 lines]")
 	d.restart()
+	d.allBack(ctx)
 	if typed, err := d.Typed(ctx, "chat-1", long); typed != TypedStands || err != nil {
 		t.Errorf("it stands in the box, and Typed says %v, %v", typed, err)
 	}
