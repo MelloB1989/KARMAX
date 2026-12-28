@@ -185,3 +185,32 @@ func TestAGroupsExtractionIsShownNoDirectNote(t *testing.T) {
 		}
 	}
 }
+
+// Only WhatsApp's ids say that a chat is a group. Another's own notes are read
+// back from the store without it, and still are its own.
+func TestASpacesExtractionIsShownItsOwnNotes(t *testing.T) {
+	for channel, id := range map[string]string{"gchat": "spaces/A", "mail": "thread-1"} {
+		space := memory.ChatSource(channel, "ops@example.com", id, "", "", time.Now())
+		space.Group = true
+		other := memory.ChatSource(channel, "ops@example.com", "another", "", "", time.Now())
+		other.Group = true
+		direct := memory.ChatSource("slack", "work", "D1", "U1", "m", time.Now())
+		for name, x := range map[string]struct {
+			from  memory.Source
+			shown int
+		}{"its own": {space, 1}, "another space's": {other, 0}, "a direct chat's": {direct, 0}, "not recorded": {memory.Source{Audience: memory.AudienceOperator}, 0}} {
+			_, m, s := realMemory(t)
+			keep(t, m, "Priya arrives by train.\n\n## Then\n\nPriya stays until Monday.", x.from)
+			shown := s.recall(context.Background(), Chat{ID: id, IsGroup: true}, []string{"Priya"}, space)
+			if len(shown) != x.shown {
+				t.Errorf("%s, %s: shown %+v", channel, name, shown)
+				continue
+			}
+			if x.shown == 1 {
+				if as := s.narrowed(context.Background(), shown[0].Entry.ID, space); as.Apart || as.Unsure || as.Audience != space.Audience {
+					t.Errorf("%s: what it corrects in it is not its own: %+v", channel, as)
+				}
+			}
+		}
+	}
+}

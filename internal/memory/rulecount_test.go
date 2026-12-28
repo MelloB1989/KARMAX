@@ -26,7 +26,7 @@ func TestAThreadReadsAsItsSpace(t *testing.T) {
 	}{
 		{"its space's", one, space, true}, {"its own", one, one, true}, {"a sibling's", two, one, true}, {"the space, a thread's", space, one, true},
 		{"another space's", one, other, false}, {"another space, a thread's", other, one, false},
-		{"a thread that names no space", of("work/spaces/A/threads/1", ""), space, false},
+		{"a thread of an older record, by its key", of("work/spaces/A/threads/1", ""), space, true},
 	} {
 		if got := c.asks.Asker().may(c.from); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)

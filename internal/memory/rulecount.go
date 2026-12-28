@@ -103,7 +103,7 @@ func (a Asker) kind() string {
 		channel = "other"
 	}
 	switch {
-	case a.at.several(), a.at.Wider != "":
+	case a.Source().several(), a.at.Wider != "":
 		return channel + " group"
 	case a.at.Direct:
 		return channel + " direct"

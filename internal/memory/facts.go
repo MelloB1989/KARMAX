@@ -190,7 +190,9 @@ type Said struct {
 	Claims []Claim
 
 	deleted bool
-	forget  string // a question to drop
+	// narrowed: Source.Audience is all who may be told, whoever is in its chat.
+	narrowed bool
+	forget   string // a question to drop
 }
 
 // ErrFactsOff is a call of Learn or Unsay without the switch.
@@ -392,9 +394,11 @@ func (m *Manager) learnOnce(ctx context.Context, f *facts, s Said, again bool) (
 			return out, err
 		}
 	}
-	src, err := f.told(s.Source, s.To)
-	if err != nil {
-		return out, err
+	src := s.Source
+	if !s.narrowed {
+		if src, err = f.told(s.Source, s.To); err != nil {
+			return out, err
+		}
 	}
 	by, known := f.who(src.Channel, src.Account, src.Person)
 	if src.Operator && !known {

@@ -40,6 +40,9 @@ type Chat struct {
 	Name string
 	// IsGroup is a conversation of more than the operator and one other.
 	IsGroup bool
+	// MaybeDirect says that nobody told whether it is one, and that IsGroup is a
+	// guess: what is learnt from it is not known to be said before several.
+	MaybeDirect bool
 	// Kind is what the service calls this conversation — "group", "space",
 	// "direct message" — for the prompt. Empty is "group" or "direct chat".
 	Kind string

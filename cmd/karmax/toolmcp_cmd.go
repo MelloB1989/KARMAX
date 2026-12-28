@@ -63,7 +63,7 @@ func (h *httpToolAPI) memory(ctx context.Context, route string, body map[string]
 	if err != nil {
 		return "", true, err
 	}
-	if code >= 300 {
+	if code >= 300 && asStr(out["text"]) == "" {
 		return "refused or failed: " + asStr(out["error"]), true, nil
 	}
 	failed, _ := out["failed"].(bool)

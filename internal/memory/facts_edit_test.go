@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -421,5 +422,54 @@ func TestANoteOfNobodySettlesNothing(t *testing.T) {
 	}
 	if err := hasAll(r.ask(), "The staging host of Kite is alder. [since"); err != nil {
 		t.Error(err)
+	}
+}
+
+// A correction says again some of what it corrects, and what its turn was shown.
+func TestACorrectionIsNoBetterKnownThanWhatItCorrects(t *testing.T) {
+	team := func(b *factsBench) Source { return ChatSource("chat", "acct", "team", "ana", "c1", b.now) }
+	for name, x := range map[string]struct {
+		said          string // where the old value was said
+		read          bool   // the turn read a direct chat
+		apart, unsure bool
+	}{
+		"said in the same chat":            {"team", false, false, false},
+		"said in another chat":             {"dm-ana", false, true, false},
+		"after a direct chat was read too": {"team", true, true, false},
+	} {
+		b := newFacts(t, FactsTold, 0)
+		b.say("ana", x.said, host("alder", KindStated))
+		got, err := b.m.Recall(context.Background(), Query{Text: which, TopK: 3}, TheOperator)
+		if err != nil || len(got.Results) != 1 {
+			t.Fatalf("%+v, %v", got, err)
+		}
+		b.later(day)
+		from := team(b)
+		from.Group = true
+		ctx := InTurn(WithSource(context.Background(), from), new(Turn))
+		if x.read {
+			SawChat(ctx, "slack", "w", "D1")
+		}
+		if _, err := b.m.Correct(ctx, got.Results[0].Entry.ID, "The staging host of Kite is cedar."); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := b.db.Tellings("ns")
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, r := range rows {
+			var v telling
+			if json.Unmarshal([]byte(r.Telling), &v) != nil || !strings.Contains(v.Text, "cedar") {
+				continue
+			}
+			found = true
+			if v.Source.Apart != x.apart || v.Source.Unsure != x.unsure {
+				t.Errorf("%s: %+v", name, v.Source)
+			}
+		}
+		if !found {
+			t.Errorf("%s: the correction is not kept", name)
+		}
 	}
 }

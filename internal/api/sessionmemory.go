@@ -26,6 +26,12 @@ func said(w http.ResponseWriter, text string, failed bool) {
 	writeJSON(w, http.StatusOK, map[string]any{"text": text, "failed": failed})
 }
 
+// misasked is an answer to a request that asks nothing or cannot be read. The
+// model is told as with every other failed call (httpToolAPI.memory).
+func misasked(w http.ResponseWriter, text string) {
+	writeJSON(w, http.StatusBadRequest, map[string]any{"text": text, "failed": true, "error": text})
+}
+
 func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Query     string   `json:"query"`
@@ -38,7 +44,7 @@ func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 		Paths     []string `json:"paths"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
-		said(w, "The arguments could not be read: "+err.Error(), true)
+		misasked(w, "The arguments could not be read: "+err.Error())
 		return
 	}
 	if s.mem == nil {
@@ -60,7 +66,7 @@ func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 		}
 		at, ok := memory.ParseWhen(t.given, memory.OperatorLocation(), t.name == "until")
 		if !ok {
-			said(w, fmt.Sprintf("%s %q is not a date YYYY-MM-DD or an RFC 3339 time.", t.name, t.given), true)
+			misasked(w, fmt.Sprintf("%s %q is not a date YYYY-MM-DD or an RFC 3339 time.", t.name, t.given))
 			return
 		}
 		*t.to = at
@@ -68,12 +74,12 @@ func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 	switch in.TimeField {
 	case "", "occurred", "created", "updated":
 	default:
-		said(w, fmt.Sprintf("time_field %q is none of occurred, created and updated.", in.TimeField), true)
+		misasked(w, fmt.Sprintf("time_field %q is none of occurred, created and updated.", in.TimeField))
 		return
 	}
 	listing := len(q.Tags)+len(q.Tiers)+len(q.Paths) > 0 || !q.Since.IsZero() || !q.Until.IsZero()
 	if q.Text == "" && !listing {
-		said(w, "No query or filter was provided.", true)
+		misasked(w, "No query or filter was provided.")
 		return
 	}
 
@@ -114,11 +120,11 @@ func (s *Server) handleSessionSave(w http.ResponseWriter, r *http.Request) {
 		OccurredAt string   `json:"occurred_at"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
-		said(w, "The arguments could not be read: "+err.Error(), true)
+		misasked(w, "The arguments could not be read: "+err.Error())
 		return
 	}
 	if strings.TrimSpace(in.Fact) == "" {
-		said(w, "No fact was provided.", true)
+		misasked(w, "No fact was provided.")
 		return
 	}
 	ag := s.resolveAgent("")

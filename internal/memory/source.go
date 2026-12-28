@@ -54,6 +54,13 @@ type Source struct {
 	// Group says the chat is known to be of several people. Like Writer it only
 	// helps tell whom a name means, and is never stored.
 	Group bool `json:"-"`
+	// InGroup is what a record keeps of it, for the list of 'memory open' alone:
+	// the chat's service said that it is of several people. Without it nobody
+	// knows, as with every older record. It is never set for a guess, and nobody
+	// is told more by it before a person has opened the note.
+	InGroup bool `json:"group,omitempty"`
+	// grouped is InGroup before there is a record: the event said it.
+	grouped bool
 	// whole is MemoryEntry.Whole, for saidWithin.
 	whole bool
 	// said is saidInAll, on what SourceOfFacts gives alone.
@@ -101,6 +108,29 @@ func (s Source) Known() bool {
 // several reports a chat known to be of several people.
 func (s Source) several() bool {
 	return s.Group || strings.HasSuffix(strings.ToLower(s.Chat), "@g.us")
+}
+
+// own is a recorded source as the chat s knows it. That a chat is of several
+// people decides nothing in a record (InGroup), and only WhatsApp's ids tell it,
+// so what a group said reads as a direct chat's. When s is a group and the record is of the same chat, it is that
+// group's. Nothing else is changed: what the record says of another chat (Apart,
+// Unsure) or of a person alone stays.
+func (s Source) own(recorded Source) Source {
+	if s.several() && s.Conversation != "" && recorded.WholeChat() == s.WholeChat() && !recorded.Direct {
+		recorded.Group = true
+	}
+	return recorded
+}
+
+// inGroup reports a chat whose service said that it is of several people.
+func (s Source) inGroup() bool {
+	return s.Conversation != "" && !s.Direct && (s.Group || s.InGroup || s.grouped)
+}
+
+// recorded is s as a record keeps it.
+func (s Source) recorded() Source {
+	s.InGroup = s.inGroup()
+	return s
 }
 
 func (s Source) audience() string {
@@ -192,7 +222,7 @@ func SenderUnverified(payload map[string]any) bool {
 // and Refs are otherwise for whoever placed the event.
 func SourceOf(evt bus.Event) Source {
 	if s, ok := carried(evt); ok {
-		s.Typed = false // a payload may say anything
+		s.Typed, s.InGroup = false, false // a payload may say anything
 		return s
 	}
 	str := func(k string) string { v, _ := evt.Payload[k].(string); return strings.TrimSpace(v) }
@@ -225,7 +255,16 @@ func SourceOf(evt bus.Event) Source {
 	if s.Person == "" {
 		s.Person = c.Person
 	}
+	switch str("audience") {
+	case "group", "public":
+		s.grouped = evt.Kind == bus.EventCommsMessage || evt.Kind == bus.EventWebhookFired && str("source") != "" && !fromOutside(evt)
+	}
 	return s.in(c)
+}
+
+// fromOutside reports an event whose payload somebody else wrote.
+func fromOutside(evt bus.Event) bool {
+	return slices.ContainsFunc([]string{"_webhook", "connector", "webhook_id"}, func(k string) bool { _, ok := evt.Payload[k]; return ok })
 }
 
 // sameChat reports two sources of one chat of which at most one says through
@@ -237,13 +276,7 @@ func sameChat(a, b Source) bool {
 
 // sameWhole reports two sources of one chat, or of parts of one.
 func sameWhole(a, b Source) bool {
-	whole := func(s Source) string {
-		if s.Wider != "" {
-			return s.Wider
-		}
-		return s.Conversation
-	}
-	return whole(a) != "" && whole(a) == whole(b)
+	return a.WholeChat() != "" && a.WholeChat() == b.WholeChat()
 }
 
 // sameAudience reports two sources whose facts may be told to the same people.
@@ -291,6 +324,7 @@ func Narrowest(of ...Source) Source {
 		out.WriterOperator = out.WriterOperator && s.WriterOperator
 		out.Typed = out.Typed && s.Typed
 		out.Group = out.Group && s.Group
+		out.InGroup, out.grouped = out.inGroup() && s.inGroup(), false
 		out.Direct = out.Direct && s.Direct
 		out.At = laterOf(out.At, s.At)
 	}

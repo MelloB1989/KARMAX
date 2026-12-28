@@ -92,7 +92,7 @@ func ofChat(src memory.Source, audience string, fromOperator bool) Circle {
 	}
 	c := Circle{Kind: Person, Conversation: src.Conversation, ByOperator: fromOperator,
 		Source: memory.Source{Channel: src.Channel, Account: src.Account, Chat: src.Chat,
-			Conversation: src.Conversation, Boundary: src.Boundary, Direct: src.Direct}}
+			Conversation: src.Conversation, Boundary: src.Boundary, Direct: src.Direct, Group: src.Group}}
 	// Nobody saying who reads the chat means that more than one may.
 	if shared(audience) || strings.TrimSpace(audience) == "" && !src.Direct {
 		c.Kind = Group

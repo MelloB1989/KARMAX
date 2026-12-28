@@ -565,6 +565,8 @@ type loopKit struct {
 	run *loopRunState
 	// sends notes what this run puts in front of people (loopsent.go).
 	sends *runSends
+	// shown notes what the run was shown (ofTurn). Nil for a kit outside a run.
+	shown *memory.Turn
 }
 
 // var _ loopkit.Kit = (*loopKit)(nil) catches a missing/mismatched method at
@@ -851,7 +853,8 @@ func (k *loopKit) Recall(query string, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 8
 	}
-	res, err := k.mem.As(k.source().Asker()).Search(context.Background(), memory.Query{Text: query, TopK: limit})
+	ctx := memory.WithSource(k.ofTurn(context.Background()), k.source())
+	res, err := k.mem.As(k.source().Asker()).Search(ctx, memory.Query{Text: query, TopK: limit})
 	if err != nil {
 		return nil, err
 	}
@@ -934,7 +937,7 @@ func (k *loopKit) ReadWhatsApp(ctx context.Context, chat string, limit int) (str
 	if limit > 0 {
 		in["limit"] = limit
 	}
-	res, err := tool.Execute(ctx, in)
+	res, err := tool.Execute(memory.WithSource(k.ofTurn(ctx), k.source()), in)
 	if err != nil {
 		return "", err
 	}
@@ -1181,6 +1184,7 @@ func (k *loopKit) ChatSummary(jid string) (*loopkit.ChatSummaryRecord, error) {
 	if err != nil || cs == nil {
 		return nil, err
 	}
+	memory.SawChat(memory.WithSource(k.ofTurn(context.Background()), k.source()), "whatsapp", "", jid)
 	return &loopkit.ChatSummaryRecord{
 		ChatJID: cs.ChatJID, ChatName: cs.ChatName, IsGroup: cs.IsGroup,
 		Summary: cs.Summary, MessageCount: cs.MessageCount, OwnMessageCount: cs.OwnMessageCount,
@@ -1266,7 +1270,7 @@ func (k *loopKit) After(id string, d time.Duration, payload map[string]any) erro
 		Kind:    string(bus.EventTimerFired),
 		AgentID: k.agentID,
 		Loop:    k.loopName,
-		Payload: circle.Carry(k.whose(context.Background()), memory.CarrySource(memory.WithSource(context.Background(), k.source()), payload)),
+		Payload: circle.Carry(k.whose(context.Background()), memory.CarrySource(memory.WithSource(k.ofTurn(context.Background()), k.source()), payload)),
 	}, d)
 }
 

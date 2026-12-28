@@ -323,7 +323,7 @@ func sourceRows(namespace, handle, text string, s Source, now time.Time) []store
 		return nil
 	}
 	s.Audience = s.audience()
-	raw, _ := json.Marshal(s)
+	raw, _ := json.Marshal(s.recorded())
 	doc := docKey(namespace, handle)
 	// A record is named by its audience, and an older one of the same name stays.
 	// So one of a direct chat has a name of its own: else the same words from
@@ -582,7 +582,10 @@ func (m *Manager) SourceOfFactsIn(ctx context.Context, handles []string) (Source
 			continue
 		}
 		for _, f := range splitFacts(e.Content) {
-			got := recorded[factHash(f.text())]
+			got := slices.Clone(recorded[factHash(f.text())])
+			for i := range got {
+				got[i] = SourceFrom(ctx).own(got[i])
+			}
 			if len(got) == 0 {
 				// Its words may have been changed in the store itself, so it may
 				// be any fact of the document that a direct chat said.
@@ -613,7 +616,7 @@ func saidInAll(each [][]Source) (all []string) {
 	for i, of := range each {
 		var in []string
 		for _, s := range of {
-			if a := s.audience(); s.origin() == originKnown && a != AudienceOperator && a != AudienceBoundary && (i == 0 || slices.Contains(all, a)) {
+			if a := s.audience(); (Source{Conversation: a, Group: true}).own(s).origin() == originKnown && a != AudienceOperator && a != AudienceBoundary && (i == 0 || slices.Contains(all, a)) {
 				in = append(in, a)
 			}
 		}
@@ -626,4 +629,6 @@ func saidInAll(each [][]Source) (all []string) {
 
 // SaysNoMore reports that a fact of the source old was said, all of it, where s
 // is from: to say it again tells nothing that was said elsewhere.
-func (s Source) SaysNoMore(old Source) bool { return slices.Contains(old.said, s.audience()) }
+func (s Source) SaysNoMore(old Source) bool {
+	return (s.several() || !s.apart()) && slices.Contains(old.said, s.audience())
+}

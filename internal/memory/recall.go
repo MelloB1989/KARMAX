@@ -57,6 +57,9 @@ type Asker struct {
 	// at is the chat itself, for a source that names the chat and not the
 	// account it was read through.
 	at Source
+	// group is at.Group as the source said it. at.Group is also set for a chat
+	// that is only not known to be one person's.
+	group bool
 	// own says a fact came from this person themselves. Only a read of their
 	// own namespace sets it (person.go).
 	own func(Source) bool
@@ -93,14 +96,15 @@ func AskerFrom(ctx context.Context) Asker {
 
 // Asker is who an answer to work from this source goes to.
 func (s Source) Asker() Asker {
-	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary,
-		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Wider: s.Wider, Person: s.Person, Direct: s.Direct, Group: s.Group}}
+	several := s.Group || s.Conversation != "" && !s.Direct && !s.Operator
+	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary, group: s.Group,
+		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Wider: s.Wider, Person: s.Person, Direct: s.Direct, Group: several}}
 }
 
 // Source is where work comes from whose answer goes to this asker.
 func (a Asker) Source() Source {
 	s := a.at
-	s.Operator, s.Conversation, s.Boundary = a.Operator, a.Conversation, a.Boundary
+	s.Operator, s.Conversation, s.Boundary, s.Group = a.Operator, a.Conversation, a.Boundary, a.group
 	return s
 }
 
@@ -149,7 +153,7 @@ const overfetch = 3
 func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, error) {
 	got, err := m.recall(ctx, q, who)
 	got.Results = withoutRules(got.Results, who)
-	if !who.Operator && who.at.several() {
+	if !who.Operator && !who.at.Direct { // a chat not known to be one person's may be several's
 		for i := range got.Results {
 			got.Results[i].ownOnly()
 		}
@@ -346,7 +350,7 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 			changed = changed || marked != f
 			for _, s := range got {
 				if who.may(s) {
-					told, from = append(told, marked), append(from, s)
+					told, from = append(told, marked), append(from, who.Source().own(s))
 					break
 				}
 			}

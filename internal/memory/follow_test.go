@@ -206,7 +206,7 @@ func TestANoteOfWhichAPartHasNoSourceIsCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dry := range []bool{true, false} {
-		if got := p.propose(&wordJudge{}, 0, dry); got.Unknown != 2 || len(got.Lines) != 0 {
+		if got := p.propose(&wordJudge{}, 0, dry); got.Unknown != 2 || got.Parted != 1 || !dry && (len(got.Lines) != 1 || got.Lines[0].Fact == "") {
 			t.Errorf("dry %v: %+v", dry, got)
 		}
 	}

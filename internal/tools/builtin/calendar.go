@@ -74,6 +74,7 @@ type ReminderAddTool struct {
 func (t *ReminderAddTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
 		Name:        "reminder.add",
+		NotesReads:  true,
 		Description: "Add a reminder to the operator's phone (iOS Reminders). Optional due date as ISO-8601 with timezone. Direct, low-risk — no approval needed.",
 		Parameters: json.RawMessage(`{
 			"type": "object",

@@ -23,7 +23,7 @@ func overMCP(t *testing.T, srv *Server, cred, tool string, args map[string]any) 
 	t.Helper()
 	post := func(_ context.Context, route string, body map[string]any) (string, bool, error) {
 		w, out := do(t, srv, "POST", "/api/memory/"+route, cred, body)
-		if w.Code != http.StatusOK {
+		if w.Code != http.StatusOK && out["text"] == nil {
 			return w.Body.String(), true, nil
 		}
 		text, _ := out["text"].(string)
