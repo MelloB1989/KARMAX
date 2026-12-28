@@ -150,7 +150,7 @@ curl -d '{"folder":"shop","title":"Fix the build","model":"opus"}' $F/v1/chat/se
 ```
 
 The name, which is its id, is the prefix that `desk.create` gives you and the title in small letters, with a number when
-it is taken. To choose it, give `name` (letters, digits, `-` and `_`, at most 40; `chat-`, `agent-` and `lead-` are
+it is taken. To choose it, give `name` (letters, digits, `-` and `_`, at most 64; `chat-`, `agent-` and `lead-` are
 fleetd's); 409: there is a session by that name. `dir`, a path, may stand for `folder` when there is a `name`. Without
 `text` the answer comes at once, and the session can be read right away: send the first message with **Write**, which waits
 until Claude Code takes it.

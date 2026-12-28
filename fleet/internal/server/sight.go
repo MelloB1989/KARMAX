@@ -115,7 +115,7 @@ func (s *sight) task(id string) error {
 		if err != nil {
 			return err
 		}
-		if in == p || in == "" && t.Assigner == "lead-"+p {
+		if in == p || in == "" && t.Assigner == leadName(s.r) {
 			return nil
 		}
 		return notYours("task", id)
@@ -321,7 +321,7 @@ func (s *sight) seesEvent(e ledger.Event) bool {
 	if s.all() {
 		return true
 	}
-	p, lead := leadOf(s.r)
+	_, lead := leadOf(s.r)
 	if !lead && (e.Agent == "" || !mayUseAgent(s.r, e.Agent)) {
 		return false
 	}
@@ -337,7 +337,7 @@ func (s *sight) seesEvent(e ledger.Event) bool {
 		return s.seesTask(d.Task) && (e.Kind != "fleet.superseded" || d.By == "" || s.seesTask(d.By))
 	case d.Project != "":
 		return s.see(subject{Project: d.Project}) == nil
-	case lead && e.Agent == "lead-"+p:
+	case lead && e.Agent == leadName(s.r):
 		return true
 	case e.Agent == "":
 		return false

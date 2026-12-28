@@ -11,7 +11,8 @@ import (
 type Tasks struct {
 	// CloseReportedAfter is how long after its agent reported a task done,
 	// with nothing sent since, fleetd closes it by itself; and how long one
-	// that asks may go unanswered before a reminder. Default 1h; 0 is off.
+	// that asks may go unanswered before a reminder. Default 1h; 0 is off: then
+	// a follow-up opens no closed task again either.
 	CloseReportedAfter *OffDuration `yaml:"close_reported_after"`
 }
 

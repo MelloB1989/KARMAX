@@ -341,7 +341,7 @@ A report is read as finished only when it has `needs: none` or ends in `done`, a
 
 **fleetd closes a finished task by itself** after `close_reported_after`:
 
-    tasks: {close_reported_after: 1h}     # in fleet.yaml; the default. 0 turns this and the reminders off
+    tasks: {close_reported_after: 1h}     # in fleet.yaml; the default. 0 turns this, the reminders and opening again off
 
 - The time runs from the report, from any later message to the agent, or from the start of this fleetd, whichever is
   last. A restart therefore closes nothing early.

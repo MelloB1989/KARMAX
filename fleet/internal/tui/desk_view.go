@@ -323,7 +323,7 @@ func (d *deskTab) drawSidebar(c *Ctx, put func(x, y, w int, s string), side box)
 					mark = "▸ "
 				}
 				segs := []seg{{s: mark, fg: accent}, {s: statusGlyph(s, c.Frame) + " ", fg: glyphColor(th, pal, s, true)},
-					{s: shownName(s), fg: text, bold: s.Name == d.focused()}}
+					{s: leadFit(s, shownName(s), cw-5), fg: text, bold: s.Name == d.focused()}}
 				if r := runNote(s); r != "" {
 					segs = append(segs, seg{s: " · " + r, fg: muted})
 				}
@@ -767,6 +767,17 @@ func (d *deskTab) footer(c *Ctx, w int) string {
 
 // projBadge marks a lead's session, before its project.
 const projBadge = "▣ "
+
+// leadFit is a lead's name in w cells, cut in its middle: two leads' names may differ in their last letters only.
+// Any other session's is as it is.
+func leadFit(s fleetapi.DeskSession, name string, w int) string {
+	n := lipgloss.Width(name)
+	if n <= w || w < 12 || !strings.HasPrefix(s.Name, fleetapi.LeadPrefix) {
+		return name
+	}
+	tail := (w - 1) / 2
+	return ansi.Truncate(name, w-1-tail, "") + "…" + ansi.TruncateLeft(name, n-tail, "")
+}
 
 func shownNameOf(d *deskTab, name string) string {
 	if s, ok := d.session(name); ok {

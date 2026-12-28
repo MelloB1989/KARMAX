@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -123,6 +125,9 @@ type Fleet struct {
 	// holdAfter is how long a message that must not be lost (send) is tried
 	// before it is held for later.
 	holdAfter time.Duration
+	// quietWait is how long a follow-up that opens a task again waits for a
+	// session that was just written to (reserveReopened).
+	quietWait time.Duration
 	// rights is RightsChanged's (access.go).
 	rights struct {
 		mu      sync.Mutex
@@ -184,6 +189,8 @@ type Fleet struct {
 	quotas map[string]reconcile.Quota
 	// Log receives fleetd's own diagnostics.
 	Log func(format string, args ...any)
+	// startLog is Log for what New itself has to say, before Log is set.
+	startLog func(format string, args ...any)
 	// vault seals the secrets the operator hands agents (secrets.go).
 	vault *vault.Vault
 
@@ -238,7 +245,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		return box(name)
 	}
 	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
-		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, Log: func(string, ...any) {},
+		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, Log: func(string, ...any) {}, startLog: log.Printf,
 		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
@@ -246,6 +253,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		modelPoll: modelPoll, modelWait: modelWait, sessionWait: sessionWait, orchestratorAskPoll: orchestratorAskPoll,
 		leadBriefTries: leadBriefTries, leadBriefEvery: leadBriefEvery, jobBoardLimit: jobBoardLimit,
 		sudoCheck: sudoCheck, rescueHere: rescueHere, hostRun: HostRun, hostDocker: HostDocker}
+	f.quietWait = f.holdAfter + 2*cfg.Thresholds.Tick
 	configureGit(f.gitOptions())
 	f.hostExec = f.readHost
 	f.cleanLock = cleanLock
@@ -255,6 +263,9 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 	}
 	// What the last fleetd was sending when it stopped is sent again, once
 	// its receiver is up (resend).
+	if err := f.oneLeadNames(); err != nil { // leadname.go
+		return nil, err
+	}
 	if _, err := db.InterruptRelays(); err != nil {
 		return nil, err
 	}
@@ -271,8 +282,10 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		_ = db.UpsertAgent(ledger.Agent{Name: w.Name, Host: w.Host, Account: w.Account, Models: w.Models,
 			Container: w.Container, Image: cfg.Image, Enabled: st.Phase != reconcile.Disabled, Reason: st.DisabledReason})
 	}
-	if err := f.settleReopenings(time.Now()); err != nil { // reopen_task.go
-		return nil, err
+	if cfg.Tasks.CloseAfter() > 0 {
+		if err := f.settleTasks(time.Now()); err != nil { // reopen_task.go
+			return nil, err
+		}
 	}
 	return f, nil
 }
@@ -317,16 +330,22 @@ func clip(s string, n int) string {
 
 func (f *Fleet) archiveRoot() string { return f.cfg.StateDir + "/archive" }
 
-// State is a worker's current state.
+// State is a worker's current state. Its map is the caller's own: a tick
+// changes one while others read theirs. (Its slices are replaced, never
+// written to in place.)
 func (f *Fleet) State(name string) reconcile.State {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.states[name]
+	st := f.states[name]
+	st.Alerted = maps.Clone(st.Alerted)
+	return st
 }
 
 func (f *Fleet) setState(st reconcile.State) {
+	kept := st
+	kept.Alerted = maps.Clone(st.Alerted) // st stays the caller's to change
 	f.mu.Lock()
-	f.states[st.Name] = st
+	f.states[st.Name] = kept
 	f.mu.Unlock()
 	if err := f.db.SaveState(st); err != nil {
 		f.Log("ledger: save state of %s: %v", st.Name, err)
@@ -1510,7 +1529,7 @@ func (f *Fleet) inbox(name string) bool {
 	if _, ok := f.cfg.Worker(name); ok || name == f.cfg.Orchestrator.Name {
 		return false
 	}
-	return f.db.IsSession(name)
+	return f.db.IsSession(f.addressee(name))
 }
 
 // CanAnswer says a reply can reach a name: an agent, the orchestrator, a person or a session with an inbox.
@@ -1604,6 +1623,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	if !who.OneLine(from) {
 		return 0, fmt.Errorf("%w: nobody writes as %q", ErrBadInput, from)
 	}
+	to = f.addressee(to)
 	msg := f.seal(text)
 	if from != fleetdAgent && from != ledger.Operator {
 		if rt := f.reviewing(to); rt != "" {
@@ -1766,7 +1786,7 @@ func (f *Fleet) Inbox(after int64) ([]ledger.Relay, error) { return f.db.Inbox(a
 
 // InboxOf is Inbox of a session's, or a person's: what was sent to them.
 func (f *Fleet) InboxOf(to string, after int64) ([]ledger.Relay, error) {
-	return f.db.InboxOf(to, after)
+	return f.db.InboxOf(f.addressee(to), after)
 }
 
 // WaitResult is why a Wait returned: "message" (the agent wrote to the
@@ -1907,6 +1927,9 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 		// after; restoring would overwrite that with the older copy.
 		return fmt.Errorf("%s is already running session %s; nothing to restore", name, cur)
 	}
+	if on := f.reopeningOn(name); on != "" && on == task && st.Task != task {
+		return fmt.Errorf("%w: %s was given other work meanwhile", ErrConflict, name)
+	}
 	if st.Phase == reconcile.Working {
 		return fmt.Errorf("%s is mid-turn; restore when it is idle", name)
 	}
@@ -1929,7 +1952,10 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 	if curM != nil {
 		_ = b.DeleteTranscript(ctx, cur)
 	}
-	st.SessionID, st.Task, st.Done, st.Phase = m.SessionID, task, false, reconcile.Standby
+	if task == "" || st.Phase == reconcile.Waiting {
+		st.Phase = reconcile.Standby
+	} // else a look changed it since the worker was reserved (rate-limited, refused): it stays
+	st.SessionID, st.Task, st.Done = m.SessionID, task, false
 	st.LastBusy, st.NudgedAt, st.CompactedAt = now, time.Time{}, 0
 	st.TurnOpen = false           // that turn was the replaced session's
 	st.Model, st.ModelID = "", "" // and so was that model

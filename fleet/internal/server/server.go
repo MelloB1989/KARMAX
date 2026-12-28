@@ -465,6 +465,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			ctx = context.WithValue(ctx, operatorKey{}, isOperator)
 			if leadOfToken != "" {
 				ctx = context.WithValue(ctx, leadKey{}, leadOfToken)
+				if n, err := opsAs[leadNamer](ops); err == nil {
+					ctx = context.WithValue(ctx, leadNameKey{}, n.LeadName(leadOfToken))
+				}
 			}
 			v, err := h(w, r.WithContext(ctx))
 			answer(w, v, err)
@@ -494,8 +497,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if isOperator(r) && callerOf(r) == nil {
 			s = operator
 		}
-		if p, ok := leadOf(r); ok {
-			s, name = lead, "lead-"+p
+		if _, ok := leadOf(r); ok {
+			s, name = lead, leadName(r)
 		}
 		out := map[string]string{"scope": string(s), "name": name}
 		if (s == full || s == relay || s == operator) && karmaxOff(ops) != nil {
@@ -975,8 +978,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if to == "" {
 			to = ledger.Operator
 		}
-		if p, ok := leadOf(r); ok {
-			to = "lead-" + p // a lead reads its own inbox only
+		if _, ok := leadOf(r); ok {
+			to = leadName(r) // a lead reads its own inbox only
 		}
 		msgs, err := ops.InboxOf(to, after)
 		if msgs == nil {
@@ -1115,8 +1118,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if c := callerOf(r); c != nil && scopeOf(r) == guest {
 			by = c.Login // a guest's own
 		}
-		if p, ok := leadOf(r); ok {
-			by = "lead-" + p // a lead's own
+		if _, ok := leadOf(r); ok {
+			by = leadName(r) // a lead's own
 		}
 		ts, err := ops.Tasks(q.Get("open") == "1" || q.Get("open") == "true", q.Get("agent"), by, int(n))
 		return newSight(r, ops).tasksSeen(ts), err
@@ -1713,10 +1716,24 @@ func leadOf(r *http.Request) (string, bool) {
 	return p, ok && p != ""
 }
 
-// asLead makes a lead's request its own: it speaks as lead-<project>, never as a name it gives.
+type leadNameKey struct{}
+
+// leadNamer is fleetd's name of a project's lead (*daemon.Fleet).
+type leadNamer interface{ LeadName(project string) string }
+
+// leadName is the name of the lead whose token the caller holds: its session's, as the ledger has it.
+func leadName(r *http.Request) string {
+	if n, ok := r.Context().Value(leadNameKey{}).(string); ok && n != "" {
+		return n
+	}
+	p, _ := leadOf(r)
+	return fleetapi.LeadPrefix + p
+}
+
+// asLead makes a lead's request its own: it speaks as its session (leadName), never as a name it gives.
 func asLead(r *http.Request, from *string) {
-	if p, ok := leadOf(r); ok {
-		*from = "lead-" + p
+	if _, ok := leadOf(r); ok {
+		*from = leadName(r)
 	}
 }
 
@@ -1749,7 +1766,7 @@ func leadOwns(r *http.Request, ops Ops, task string) error {
 	if err != nil {
 		return hidden(err, "task", task)
 	}
-	if t.Assigner != "lead-"+p { // its project's, so it may know of it
+	if t.Assigner != leadName(r) { // its project's, so it may know of it
 		return forbidden{fmt.Errorf("task %s was not given by project %s's lead", task, p)}
 	}
 	return nil
@@ -1781,7 +1798,7 @@ func leadCloses(r *http.Request, ops Ops, task string) error {
 // leadProject refuses a project lead's token a project that is not its own; "" is no project.
 func leadProject(r *http.Request, project string) error {
 	if p, ok := leadOf(r); ok && project != "" && project != p {
-		return forbidden{fmt.Errorf("project %s is not %s's: a lead reaches its own project only", project, "lead-"+p)}
+		return forbidden{fmt.Errorf("project %s is not %s's: a lead reaches its own project only", project, leadName(r))}
 	}
 	return nil
 }

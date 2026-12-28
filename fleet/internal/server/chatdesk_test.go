@@ -507,8 +507,8 @@ func TestOperatorsStartAndEnterSessions(t *testing.T) {
 		{"Fix the build", base, "op-fix-the-build-3"},
 		{"", "docs", "op-docs"},
 		{"見積もり", "docs", "op-docs-2"},
-		{strings.Repeat("long ", 30), "docs", "op-long-long-long-long-long-long-long-lo"},
-		{strings.Repeat("long ", 30), "docs", "op-long-long-long-long-long-long-long-2"},
+		{strings.Repeat("long ", 30), "docs", "op-" + strings.Repeat("long-", 12) + "l"},
+		{strings.Repeat("long ", 30), "docs", "op-" + strings.Repeat("long-", 12) + "2"},
 		{"../../etc; rm -rf", "docs", "op-etc-rm-rf"},
 	} {
 		b, _ := json.Marshal(fleetapi.ChatCreate{Title: k.title, Folder: k.folder})

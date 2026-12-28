@@ -38,7 +38,7 @@ type projState struct {
 	wg         sync.WaitGroup
 }
 
-var projectID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
+var projectID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`) // and at most fleetapi.MaxProjectID
 
 // Retries and deadlines of plan tasks.
 const (
@@ -147,6 +147,9 @@ func (f *Fleet) importFailed(ctx context.Context, p ledger.Project, err error, n
 
 // AddProject registers a project and starts its lead on fleetd's machine; a lead that cannot start leaves the project without one.
 func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time.Time) (*fleetapi.ProjectSummary, error) {
+	if n := len(in.ID); n > fleetapi.MaxProjectID {
+		return nil, fmt.Errorf("%w: project id %q has %d characters: at most %d are allowed", ErrBadInput, in.ID, n, fleetapi.MaxProjectID)
+	}
 	if !projectID.MatchString(in.ID) {
 		return nil, fmt.Errorf("%w: project id %q: want lowercase letters, digits, . _ -", ErrBadInput, in.ID)
 	}
@@ -163,6 +166,9 @@ func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time
 	}
 	if _, err := f.db.Project(in.ID); err == nil {
 		return nil, fmt.Errorf("%w: project %s exists", ErrConflict, in.ID)
+	}
+	if err := f.leadNameFree(ctx, in.ID); err != nil { // leadname.go
+		return nil, err
 	}
 	p := ledger.Project{ID: in.ID, Repo: in.Repo, PlanPath: planPath, Base: base,
 		State: ledger.ProjectActive, Created: now, Updated: now}
