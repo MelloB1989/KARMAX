@@ -161,7 +161,7 @@ func (rt *KarmaxRuntime) beginRun(l loopkit.Loop, r queuedRun) (loopRun, began) 
 	// while the run is still in flight, and the next trigger would take it and
 	// start a second copy beside the first. This process knows its own runs,
 	// so it never starts one while another of the same loop can still act.
-	if _, busy := rt.loopsInFlight.LoadOrStore(l.Name, struct{}{}); busy {
+	if _, busy := rt.loopsInFlight.LoadOrStore(l.Name, time.Now()); busy {
 		return loopRun{}, loopBusy
 	}
 	run, b := rt.takeLoop(l, r)
@@ -169,6 +169,20 @@ func (rt *KarmaxRuntime) beginRun(l loopkit.Loop, r queuedRun) (loopRun, began) 
 		rt.loopsInFlight.Delete(l.Name)
 	}
 	return run, b
+}
+
+// LoopsRunning is how many loop runs a stop of the daemon would cut off now:
+// workflows, compiled-in loops and recipes alike. A run past loopRunTimeout is
+// left out: it was told to end and did not, so nobody should wait for it.
+func (rt *KarmaxRuntime) LoopsRunning() int {
+	n := 0
+	rt.loopsInFlight.Range(func(_, began any) bool {
+		if time.Since(began.(time.Time)) <= loopRunTimeout {
+			n++
+		}
+		return true
+	})
+	return n
 }
 
 // takeLoop is beginRun once no other run of this process has the loop.
@@ -226,6 +240,14 @@ func (rt *KarmaxRuntime) finishRun(parent context.Context, l loopkit.Loop, r que
 	// One write to the loop's log for the whole run, made however it ends.
 	runLog := rt.beginRunLog(l.Name)
 	runErr := rt.executeLoop(runCtx, l, trigger, executionID)
+	if runErr != nil && !loopkit.Suspended(runErr) && runCtx.Err() != nil {
+		// Not the loop's own failure, and the record must not read as one.
+		why := "another process took the loop"
+		if parent.Err() != nil {
+			why = "the daemon stopped"
+		}
+		runErr = fmt.Errorf("cut off, %s: %w", why, runErr)
+	}
 	rt.endRunLog(runLog, runErr != nil)
 	queueStep("ran")
 

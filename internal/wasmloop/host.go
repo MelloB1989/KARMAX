@@ -3,6 +3,7 @@ package wasmloop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"os"
@@ -307,6 +308,9 @@ func (r *Runner) run(ctx context.Context, timeout time.Duration) error {
 		return fmt.Errorf("wasmloop: %s exports no run function", r.name)
 	}
 	if _, err := fn.Call(runCtx); err != nil {
+		if errors.Is(runCtx.Err(), context.Canceled) {
+			return fmt.Errorf("wasmloop: %s was stopped before it ended: %w", r.name, context.Canceled)
+		}
 		if runCtx.Err() != nil {
 			return fmt.Errorf("wasmloop: %s ran past its %s limit and was stopped", r.name, timeout)
 		}

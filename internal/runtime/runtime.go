@@ -227,7 +227,7 @@ type KarmaxRuntime struct {
 	// busy loop delays a message instead of destroying it.
 	pending *pendingTriggers
 	// loopsInFlight holds the name of every loop with a run of this process in
-	// flight; see beginRun.
+	// flight, and when that run began; see beginRun and LoopsRunning.
 	loopsInFlight sync.Map
 	// runLogs holds, per loop, the log lines of its run in flight; see looplog.go.
 	runLogs sync.Map
