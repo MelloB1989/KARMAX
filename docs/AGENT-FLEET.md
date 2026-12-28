@@ -885,7 +885,7 @@ the tools for them, under the operator's rules:
   `http.request`, `harness.*`, `task.*`, `scheduler.*`, `proposal.*`, `memory.ingest` and
   `memory.forget` (the orchestrator alone writes memory), anything named for credentials or secrets,
   anything fleet-related, and anything that runs code or starts an agent: `claude_code.call`,
-  `subagent.spawn`, `orchestrator.send`, and every `*.exec`, `*.run` and `*.spawn`. They are left out
+  `codex.call`, `sandbox.start`, `subagent.spawn`, `orchestrator.send`, and every `*.exec`, `*.run` and `*.spawn`. They are left out
   of `karmax tools` and refused with nothing filed.
 - **All of it off**: `karmax: {gateway: false}` in fleet.yaml, for a fleet that uses KARMAX only for memory. `karmax tools` and `karmax call` are
   refused for everybody before KARMAX is asked, nothing is filed, a write that still waits does not run, and `fleetctl mcp` does not offer them.

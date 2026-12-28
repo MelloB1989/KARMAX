@@ -453,8 +453,8 @@ func TestAHyphenSplitsAToolsWords(t *testing.T) {
 }
 
 func TestToolsThatRunCodeOrStartAgentsAreAlwaysDenied(t *testing.T) {
-	k := Karmax{Tools: map[string]string{"build.*": "read", "saw.*": "write"}}
-	for _, name := range []string{"claude_code.call", "subagent.spawn", "orchestrator.send",
+	k := Karmax{Tools: map[string]string{"build.*": "read", "saw.*": "write", "codex.*": "read", "sandbox.*": "write"}}
+	for _, name := range []string{"claude_code.call", "codex.call", "sandbox.start", "Codex.Call", "subagent.spawn", "orchestrator.send",
 		"saw.run", "job.run", "docker.exec", "worker.spawn"} {
 		if got := k.ToolClass(name); got != ToolDeny {
 			t.Errorf("%s = %s, want deny", name, got)
@@ -467,8 +467,14 @@ func TestToolsThatRunCodeOrStartAgentsAreAlwaysDenied(t *testing.T) {
 			t.Errorf("%s = %s, want %s", name, got, want)
 		}
 	}
-	if _, err := Parse([]byte(example + "karmax:\n  tools: {claude_code.call: write}\n")); err == nil {
-		t.Error("an entry opened claude_code.call")
+	for _, name := range []string{"claude_code.call", "codex.call", "sandbox.start"} {
+		if _, err := Parse([]byte(example + "karmax:\n  tools: {" + name + ": write}\n")); err == nil {
+			t.Errorf("an entry opened %s", name)
+		}
+	}
+	// People's data: not a read fleetd lets through unasked.
+	if got := k.ToolClass("keka.employees"); got != ToolWrite {
+		t.Errorf("keka.employees = %s, want write", got)
 	}
 }
 
