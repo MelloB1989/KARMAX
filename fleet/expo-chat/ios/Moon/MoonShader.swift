@@ -52,14 +52,19 @@ enum MoonShader {
   private static var pipelines: Pipelines?
   private static var waiting: [(Pipelines?) -> Void] = []
   private static var started = false
+  private static var told = false
 
   static func whenReady(_ use: @escaping (Pipelines?) -> Void) {
     if let pipelines { return use(pipelines) }
-    guard let device else { return use(nil) }
+    // Without a queue nothing would ever be drawn over the still moon.
+    guard let device, queue != nil else {
+      tell("there is no Metal here")
+      return use(nil)
+    }
     waiting.append(use)
     guard !started else { return }
     started = true
-    device.makeLibrary(source: source, options: nil) { library, _ in
+    device.makeLibrary(source: source, options: nil) { library, problem in
       func make(_ point: String) -> MTLRenderPipelineState? {
         guard let library else { return nil }
         let description = MTLRenderPipelineDescriptor()
@@ -72,11 +77,19 @@ enum MoonShader {
       DispatchQueue.main.async {
         pipelines = made
         started = made != nil
+        if made == nil { tell(problem?.localizedDescription ?? "no pipeline") }
         let all = waiting
         waiting = []
         all.forEach { $0(made) }
       }
     }
+  }
+
+  /// Once: every moon asks.
+  private static func tell(_ why: String) {
+    guard !told else { return }
+    told = true
+    NSLog("[KarmaxChat] the moon stands still, its shader cannot be used: %@", why)
   }
 
   private static let source = """
