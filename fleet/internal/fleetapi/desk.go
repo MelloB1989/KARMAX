@@ -130,6 +130,8 @@ type DeskSession struct {
 	Groups      []string `json:"-"`
 	// Run is what has its terminal now, in a word ("claude", "agy", RunShell): what a restart brings back.
 	Run string `json:"run,omitempty"`
+	// Unseen: tmux did not answer, so whether it runs is not known (Error says why).
+	Unseen bool `json:"unseen,omitempty"`
 	// Note is what its Claude Code last said it needs (its hooks), nil when
 	// nothing: the operator answered, or no hook has run.
 	Note *DeskNote `json:"note,omitempty"`

@@ -174,6 +174,34 @@ func isPlace(read transcript, at int64) (bool, error) {
 	return err == nil && from+int64(len(b)) == at && len(b) == chatPiece && bytes.IndexByte(b, '\n') < 0, err
 }
 
+// wrongOnce are in a transcript whose reader was once given a message as a person's that Claude Code wrote.
+var wrongOnce = [][]byte{[]byte(`"isCompactSummary":true`), []byte("<local-command-std"), []byte("<bash-std"), []byte("<command-name>"), []byte("[Request interrupted by user")}
+
+// gaveWrong says that a client has such a message, maybe: its place is from
+// before they were left out, and there is one before it. It begins anew then,
+// once, as it goes on from a marked place after that.
+func gaveWrong(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, pos deskPos) (bool, error) {
+	if pos.marked || pos.at == 0 {
+		return false, nil
+	}
+	const over = 64 // what is looked for may lie across two pieces
+	for at := int64(0); at < pos.at; at += chatPiece - over {
+		b, err := d.TranscriptFrom(ctx, s.User, s.Claude, at, int(min(chatPiece, pos.at-at)))
+		if errors.Is(err, os.ErrNotExist) || err == nil && len(b) == 0 {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		for _, w := range wrongOnce {
+			if bytes.Contains(b, w) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // transcriptOf is a desk session's.
 func transcriptOf(ctx context.Context, d ChatDesk, s fleetapi.DeskSession) transcript {
 	return func(to int64, limit int) ([]byte, int64, error) {

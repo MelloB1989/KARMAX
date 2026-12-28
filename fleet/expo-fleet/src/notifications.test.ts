@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Ask } from './approvals';
 import type { AskOptions } from './client';
-import { forgetDevice, markRead, openedBy, readInbox, registerDevice, saveNotifySettings } from './notifications';
+import { forgetDevice, forgetToken, markRead, openedBy, readInbox, registerDevice, saveNotifySettings } from './notifications';
 
 const NOTE = { id: 9, kind: 'message', title: 'hi', from: { login: 'asha@example.com', name: 'Asha' }, at: '2026-01-01T10:00:00Z' };
 
@@ -48,6 +48,15 @@ test('registers a phone and signs it out, once or twice', async () => {
   assert.deepEqual(await forgetDevice(off.ask, 'd1'), { kind: 'done' });
   assert.deepEqual([off.asked[0]?.path, off.asked[0]?.options?.method], ['/v1/devices/d1', 'DELETE']);
   assert.deepEqual(await forgetDevice(fleet(503, { error: 'why' }).ask, 'd1'), { kind: 'failed', status: 503, why: 'why' });
+});
+
+test('ends the token of this phone, and says so when the fleet could not', async () => {
+  const token = 'ExponentPushToken[fake-12345678]';
+  const { ask, asked } = fleet(200, { ok: true });
+  assert.deepEqual(await forgetToken(ask, token), { kind: 'done' });
+  assert.deepEqual([asked[0]?.path, asked[0]?.options], ['/v1/devices', { method: 'DELETE', body: { token } }]);
+  assert.equal((await forgetToken(fleet(405, {}).ask, token)).kind, 'failed');
+  assert.equal((await forgetToken(fleet(404, {}).ask, token)).kind !== 'done', true);
 });
 
 test('saves the settings, and says why they are refused', async () => {

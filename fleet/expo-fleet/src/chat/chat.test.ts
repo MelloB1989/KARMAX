@@ -197,6 +197,130 @@ test('refusals say why, and keep what was written', async () => {
   await gone.until('gone', (s) => s.connection === 'gone');
 });
 
+test('one that failed is not taken for an earlier one with the same words', async (t) => {
+  const own = createFleet({ pace: 0.02, sessions: [{ id: 'same', kind: 'lead', messages: [{ role: 'user', text: 'Go on' }, { role: 'assistant', text: 'Done.' }] }] as never });
+  const failed: Entry = { id: 'client-id-0040', role: 'user', text: 'Go on', at: Date.now(), done: true, sent: 'failed' };
+  const { line, until } = open('same', true, [failed], await own.listen());
+  t.after(() => (line.stop(), own.close()));
+  const mine = (s: ChatState) => s.entries.filter(({ role }) => role === 'user').map(({ id, sent }) => [id === failed.id, sent]);
+  const state = await until('open', (s) => s.loaded && s.connection === 'live');
+  assert.deepEqual(mine(state), [[false, 'sent'], [true, 'failed']]);
+  // What comes now can be it: its answer was lost, and it did arrive.
+  own.say('same', { role: 'user', text: 'Go on' });
+  const now = await until('it is there', (s) => s.entries.every(({ sent }) => sent !== 'failed'));
+  assert.deepEqual(mine(now), [[false, 'sent'], [true, 'sent']]);
+});
+
+for (const late of [false, true])
+  test(`one that arrived while the app was dead is there once, told ${late ? 'after' : 'before'} the list is read`, async (t) => {
+    const own = createFleet({ pace: 0.02, sessions: [{ id: 'dead', kind: 'lead' }] as never });
+    const at = Date.now() - 3_600_000;
+    const say = (text: string, when: number) => own.say('dead', { role: 'user', text, time: new Date(when).toISOString() });
+    say('Deploy it', at - 60_000);
+    say('Deploy it', at + 1_000);
+    say('Go on', at - 60_000);
+    const { line, until } = open('dead', true, undefined, await own.listen());
+    t.after(() => (line.stop(), own.close()));
+    const tell = () => {
+      line.unsent('client-id-0041', 'Deploy it', [], at);
+      line.unsent('client-id-0042', 'Go on', [], at);
+      // The same words once more, and that one did not arrive.
+      line.unsent('client-id-0043', 'Deploy it', [], at + 500);
+      line.unsent('client-id-0041', 'Deploy it', [], at);
+    };
+    if (!late) tell();
+    await until('open', (s) => s.loaded && s.connection === 'live');
+    if (late) tell();
+    const state = await until('told', (s) => s.entries.some(({ id }) => id === 'client-id-0043'));
+    assert.deepEqual(state.entries.map(({ text, sent }) => [text, sent]), [['Deploy it', 'sent'], ['Deploy it', 'sent'], ['Go on', 'sent'], ['Go on', 'failed'], ['Deploy it', 'failed']]);
+  });
+
+// Of agent-12's review: the app dies while it sends.
+test('one that was sent and arrived does not stand there as failed too', async (t) => {
+  const own = createFleet({ pace: 0.02, sessions: [{ id: 'dead', kind: 'agent', messages: [{ role: 'user', text: 'Hi' }, { role: 'assistant', text: 'Done.' }] }] as never });
+  const at = await own.listen();
+  const first = open('dead', true, undefined, at);
+  await first.until('open', (s) => s.loaded && s.connection === 'live');
+  assert.ok((await first.line.send('client-id-0041', 'Deploy it')).ok);
+  first.line.stop();
+  const next = open('dead', true, undefined, at);
+  t.after(() => (next.line.stop(), own.close()));
+  next.line.unsent('client-id-0041', 'Deploy it', []);
+  const state = await next.until('open again', (s) => s.loaded && s.connection === 'live');
+  assert.deepEqual(state.entries.filter(({ role }) => role === 'user').map(({ text, sent }) => [text, sent]), [['Hi', 'sent'], ['Deploy it', 'sent']]);
+});
+
+const failedOf = (state: ChatState) => state.entries.filter(({ sent }) => sent === 'failed').map(({ id }) => id);
+const quietChat = async (t: { after: (end: () => void) => void }) => {
+  const own = createFleet({ pace: 0.02, sessions: [{ id: 'dead', kind: 'lead' }] as never });
+  const at = await own.listen();
+  t.after(() => own.close());
+  const say = (text: string, when: number, files?: string[]) =>
+    own.say('dead', {
+      ...{ role: 'user', text, time: new Date(when).toISOString() },
+      ...(files ? { files: files.map(file) } : {}),
+    });
+  const enter = async () => {
+    const chat = open('dead', true, undefined, at);
+    t.after(() => chat.line.stop());
+    await chat.until('open', (s) => s.loaded && s.connection === 'live');
+    return chat;
+  };
+  return { say, enter };
+};
+const file = (id: string) => ({ id, name: `${id}.jpg`, type: 'image/jpeg', size: 1 });
+
+test('one that the caller did not find in the list is not taken for one that just came', async (t) => {
+  const { say, enter } = await quietChat(t);
+  say('Yes', Date.now());
+  const { line, until } = await enter();
+  line.unsent('client-id-0061', 'Yes', []);
+  line.unsent('client-id-0062', 'Yes', []);
+  assert.deepEqual(failedOf(line.state), ['client-id-0061', 'client-id-0062']);
+  // What comes from now on is the oldest of them, and only that.
+  say('Yes', Date.now());
+  await until('one is there', (s) => failedOf(s).length < 2);
+  assert.deepEqual(failedOf(line.state), ['client-id-0062']);
+});
+
+test('of three with the same words two arrived: the oldest two are there, the third failed', async (t) => {
+  const { say, enter } = await quietChat(t);
+  const at = Date.now() - 3_600_000;
+  for (const n of [1, 2]) say('Yes', at + n * 1_000);
+  const { line } = await enter();
+  for (const n of [1, 2, 3]) line.unsent(`client-id-007${n}`, 'Yes', [], at + n * 100);
+  assert.deepEqual(failedOf(line.state), ['client-id-0073']);
+});
+
+test('one written after the other one arrived is not that one', async (t) => {
+  const { say, enter } = await quietChat(t);
+  const at = Date.now() - 3_600_000;
+  say('Yes', at);
+  const { line } = await enter();
+  line.unsent('client-id-0081', 'Yes', [], at + 60_000);
+  assert.deepEqual(failedOf(line.state), ['client-id-0081']);
+});
+
+for (const late of [false, true])
+  test(`with files the same words are not enough, ${late ? 'as it comes' : 'in the list'}`, async (t) => {
+    const { say, enter } = await quietChat(t);
+    const at = Date.now() - 3_600_000;
+    const come = () => {
+      say('Look', at + 1_000);
+      say('Look', at + 2_000, ['f2']);
+      say('Here', at + 3_000, ['f9']);
+    };
+    if (!late) come();
+    const { line, until } = await enter();
+    line.unsent('client-id-0091', 'Look', [file('f1')], at);
+    line.unsent('client-id-0092', 'Look', [file('f2')], at);
+    line.unsent('client-id-0093', 'Look', [file('f3')], at);
+    line.unsent('client-id-0094', 'Here', [], at);
+    if (late) come();
+    const state = await until('all', (s) => s.entries.filter(({ sent }) => sent === 'sent').length === 3);
+    assert.deepEqual(failedOf(state), ['client-id-0091', 'client-id-0093', 'client-id-0094']);
+  });
+
 test('a chat that has ended is removed, one that goes on is not', async () => {
   const made = await startChat(ask, { profile: 'helper', id: 'client-id-0030', text: 'Begin' });
   assert.ok(made.ok);

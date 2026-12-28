@@ -245,6 +245,25 @@ func TestNoConsoleSectionIsNil(t *testing.T) {
 	}
 }
 
+func TestTheMemoryOfPeopleNeedsNoNamespace(t *testing.T) {
+	base := "home: /h\nhosts: {pc2: {exec: [docker]}}\norchestrator: {host: pc2, token_env: O}\nagents: {agent-01: {host: pc2, token_env: T}}\n"
+	c, err := Parse([]byte(base + "memory: {boundary: acme}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, wide := c.Memory.People(); b != "acme" || wide || c.Memory.Reads() {
+		t.Errorf("memory = %+v", c.Memory)
+	}
+	if b, wide := (*Memory)(nil).People(); b != "" || wide || (*Memory)(nil).Reads() {
+		t.Error("no section is some")
+	}
+	for _, bad := range []string{"memory: {}\n", "memory: {boundary: ' acme'}\n", "memory: {boundary: acme, namespace: mira}\n"} {
+		if _, err := Parse([]byte(base + bad)); err == nil {
+			t.Errorf("%s is taken", bad)
+		}
+	}
+}
+
 func TestTheMemorySectionIsOffWhenAbsent(t *testing.T) {
 	base := "home: /h\nhosts: {pc2: {exec: [docker]}}\norchestrator: {host: pc2, token_env: O}\nagents: {agent-01: {host: pc2, token_env: T}}\n"
 	c, err := Parse([]byte(base))

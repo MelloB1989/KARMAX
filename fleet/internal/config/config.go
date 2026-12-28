@@ -273,6 +273,24 @@ type Memory struct {
 	// KeyEnv names gitloom's key in the env file.
 	KeyEnv    string `yaml:"key_env"`
 	Namespace string `yaml:"namespace"`
+	// Boundary is the company whose fleet this is, by its name in karmax.yaml's
+	// memory.shared: reach shared is that one's section then, for everybody
+	// whom a group gives the right.
+	Boundary string `yaml:"boundary"`
+	// Wide allows memory.recall more than reach shared: people's own notes, and
+	// the operator's memory.
+	Wide bool `yaml:"wide"`
+}
+
+// Reads says that fleetd itself reads a namespace, and not only what KARMAX gives people.
+func (m *Memory) Reads() bool { return m != nil && m.Namespace != "" }
+
+// People is what is said of the memory of people's sessions.
+func (m *Memory) People() (boundary string, wide bool) {
+	if m == nil {
+		return "", false
+	}
+	return m.Boundary, m.Wide
 }
 
 // Files is fleetctl cp: files to and from an agent's container.
@@ -974,7 +992,10 @@ func (c *Config) validate() error {
 			return fmt.Errorf("tailnet: listen %q: want the tailnet address and a port, e.g. 100.64.0.1:7878", t.Listen)
 		}
 	}
-	if m := c.Memory; m != nil {
+	if m := c.Memory; m != nil && m.Boundary != strings.TrimSpace(m.Boundary) {
+		return fmt.Errorf("memory: boundary %q has spaces around it", m.Boundary)
+	}
+	if m := c.Memory; m != nil && (m.URL+m.KeyEnv+m.Namespace != "" || m.Boundary == "" && !m.Wide) {
 		if !strings.HasPrefix(m.URL, "http://") && !strings.HasPrefix(m.URL, "https://") {
 			return fmt.Errorf("memory: url %q is not an http(s) URL", m.URL)
 		}

@@ -21,6 +21,7 @@ import (
 	"github.com/clipperhouse/displaywidth"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/tmuxkeys"
 )
 
 // ErrNotAsked is an answer to a question that is not, or no longer, open.
@@ -441,13 +442,13 @@ func (m *Manager) askMoved(ctx context.Context, name, from string) error {
 
 // askScript presses key $2 in pane $1, or pastes tmux buffer $3 there, only if
 // its screen still ends in what is on stdin; else it prints "moved". From $4 on it is tmux.
-const askScript = `want=$(cat); pane=$1; key=$2; buf=$3; shift 3
+const askScript = tmuxkeys.Sh + `want=$(cat); pane=$1; key=$2; buf=$3; shift 3
 now=$("$@" capture-pane -p -t "$pane") || exit 1
 case "$now" in "$want"|*"
 $want") ;; *) echo moved; exit 0 ;; esac
-[ "$("$@" display-message -p -t "$pane" '#{pane_in_mode}')" = 0 ] || "$@" send-keys -t "$pane" -X cancel
+[ "$("$@" display-message -p -t "$pane" '#{pane_in_mode}')" = 0 ] || keys "$@" send-keys -t "$pane" -X cancel
 if [ -n "$buf" ]; then exec "$@" paste-buffer -d -p -r -b "$buf" -t "$pane"; fi
-exec "$@" send-keys -t "$pane" "$key"`
+keys "$@" send-keys -t "$pane" "$key"`
 
 func (m *Manager) askPress(ctx context.Context, name, from string, k askKey) error {
 	buf := ""

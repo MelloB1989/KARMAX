@@ -52,3 +52,39 @@ func TestADeskSessionIsGivenThePersona(t *testing.T) {
 		}
 	}
 }
+
+// The persona needs no memory, and how to search memory needs no persona.
+func TestAPersonaAndMemoryNeedNotEachOther(t *testing.T) {
+	t.Parallel()
+	for _, x := range []struct {
+		name                 string
+		persona, memory, may bool
+		want                 string
+	}{
+		{"neither", false, false, false, ""},
+		{"a persona alone", true, false, true, "Speak as Robin."},
+		{"memory alone", false, true, true, memoryRule},
+		{"both", true, true, true, "Speak as Robin.\n" + memoryRule},
+		{"nobody has a right to memory", true, true, false, "Speak as Robin."},
+	} {
+		state := t.TempDir()
+		m := &Manager{State: filepath.Join(state, "desk.json"), HookSettings: filepath.Join(state, hookSettingsFile), MayRecall: func() bool { return x.may }}
+		if x.persona {
+			m.Persona = func() (string, error) { return "Speak as Robin.", nil }
+		}
+		if x.memory {
+			m.MemoryURL, m.MemorySecret = "http://192.0.2.1:7878", []byte("test")
+		}
+		got := ""
+		if file := m.ownPersona(); file != "" {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = string(b)
+		}
+		if got != x.want {
+			t.Errorf("%s: %q, want %q", x.name, got, x.want)
+		}
+	}
+}

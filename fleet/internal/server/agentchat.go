@@ -257,17 +257,25 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 	}
 	// Each entry is asked on its own: its counts are over its own profiles.
 	at := attach.At{Kind: attach.KindChat}
-	if in.ID != "" && a.files.m != nil && len(in.Files) > 0 { // asked again, its files are that chat's already
-		if had, err := a.files.m.DB.ChatAsked(c.Login, "", in.ID); err != nil {
-			return nil, err
-		} else if had != nil {
+	if a.files.m != nil && len(in.Files) > 0 {
+		var had *ledger.ChatAsk
+		if in.ID != "" {
+			if had, err = a.files.m.DB.ChatAsked(c.Login, "", in.ID); err != nil {
+				return nil, err
+			}
+		}
+		if had != nil { // asked again, its files are that chat's already
 			at.Chat = had.Chat
+		} else {
+			at.Chat = a.joins(c, m, x)
 		}
 	}
 	with, facts, err := a.files.forChat(r, m, in.Profile, at, in.Text, in.Files)
 	if err != nil {
 		return nil, err
 	}
+	// Another request may have come first: a file of a chat goes to that one or nowhere.
+	bound := slices.ContainsFunc(with, func(f ledger.File) bool { return f.Chat != "" })
 	x, err = m.Create(x, in.Text, in.ID, time.Now(), func(held, day []agentchat.Chat) error {
 		open, ps := awake(held), a.starts(c, m, in.Profile)
 		if t := taken(ps, in.Profile, x.About(), held); t != nil {
@@ -289,6 +297,8 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 				why = tooMany{fmt.Errorf("%s has %d chats open, the most there may be: end one first", c.Login, of(open))}
 			case of(day) >= p.MaxDay():
 				why = tooMany{fmt.Errorf("%s started %d chats in the last 24 hours, the most there may be", c.Login, of(day))}
+			case bound:
+				return attachErr(attach.ErrElsewhere)
 			default:
 				return nil
 			}
@@ -297,6 +307,9 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 	}, func(x agentchat.Chat) error {
 		if !a.may(c, m, x) {
 			return noChat(x.ID)
+		}
+		if bound && x.ID != at.Chat {
+			return attachErr(attach.ErrElsewhere)
 		}
 		return nil
 	}, facts...)

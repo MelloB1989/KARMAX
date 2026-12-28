@@ -67,7 +67,9 @@ type Manager struct {
 	// what their keys are made with; without them no session asks for memory.
 	MemoryURL    string
 	MemorySecret []byte
-	personaFile  sync.Map // by OS user, the file of another user's sessions
+	// MayRecall says that somebody has a right to memory, so that sessions are told how to search it.
+	MayRecall   func() bool
+	personaFile sync.Map // by OS user, the file of another user's sessions
 
 	Socket string // tmux -L
 	State  string // desk.json
@@ -617,7 +619,7 @@ func (m *Manager) list(ctx context.Context, lines int) (fleetapi.DeskList, error
 	if err != nil { // tmux did not answer: what is recorded, and why no more
 		for _, r := range m.st.Sessions {
 			s := r.view()
-			s.Error = err.Error()
+			s.Error, s.Unseen = err.Error(), true
 			out.Sessions = append(out.Sessions, s)
 		}
 		return out, nil

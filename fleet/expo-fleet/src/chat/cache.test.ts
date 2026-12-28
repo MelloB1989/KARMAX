@@ -39,6 +39,8 @@ before(async () => {
       ...plain.map((id) => ({ id: `${id}-today`, kind: 'lead', forward: true, messages: many(301) })),
       { id: 'agent', kind: 'agent', profile: 'helper', messages: many(301).filter(({ role }) => role !== 'tool') },
       { id: 'poll', kind: 'lead', old: true, messages: many(301) },
+      ...[1, 120].flatMap((n) => [`failed-${n}`, `arrived-${n}`]).map((id) => ({ id, kind: 'lead', messages: many(301) })),
+      { id: 'taken-120', kind: 'lead', messages: many(301) },
       { id: 'over', kind: 'agent', profile: 'helper', status: 'ended', can: ['remove'], messages: many(3) },
     ] as never,
     watched: [{ agent: 'agent-02:2', title: 'The report', messages: many(9) }],
@@ -275,6 +277,59 @@ test('while the screen moves in nothing that is fetched is shown', async () => {
   settle();
   await one.until('open', live);
   one.line.stop();
+});
+
+for (const n of [1, 120])
+  test(`one that failed stays when the same words came while the chat was closed, with ${n} more`, async () => {
+    const id = `failed-${n}`;
+    const { cache } = device();
+    const one = open(id, cache);
+    await one.until('open', live);
+    one.line.stop();
+    const at = Date.now();
+    fleet.say(id, { role: 'user', text: 'Go on', time: new Date(at - 60_000).toISOString() });
+    for (const message of many(n, 500)) fleet.say(id, message);
+    const two = open(id, cache);
+    two.line.unsent('client-id-0050', 'Go on', [], at);
+    const state = await two.until('all of it', (s) => live(s) && texts(s).includes(String(499 + n)));
+    assert.deepEqual(state.entries.filter(({ sent }) => sent === 'failed').map((e) => e.id), ['client-id-0050']);
+    two.line.stop();
+  });
+
+for (const n of [1, 120])
+  test(`one that failed and did arrive while the chat was closed is there once, with ${n} more`, async () => {
+    const id = `arrived-${n}`;
+    const { cache } = device();
+    const one = open(id, cache);
+    await one.until('open', live);
+    one.line.stop();
+    const at = Date.now() - 3_600_000;
+    fleet.say(id, { role: 'user', text: 'Go on', time: new Date(at + 2_000).toISOString() });
+    for (const message of many(n, 500)) fleet.say(id, message);
+    const two = open(id, cache);
+    // Two with the same words, and one of them is there.
+    two.line.unsent('client-id-0051', 'Go on', [], at);
+    two.line.unsent('client-id-0052', 'Go on', [], at + 60_000);
+    const state = await two.until('all of it', (s) => live(s) && texts(s).includes(String(499 + n)));
+    assert.deepEqual(state.entries.filter(({ sent }) => sent === 'failed').map((e) => e.id), ['client-id-0052']);
+    two.line.stop();
+  });
+
+test('one that arrived while the chat was closed stays taken once a lot has come after it', async () => {
+  const id = 'taken-120';
+  const { cache } = device();
+  const one = open(id, cache);
+  await one.until('open', live);
+  one.line.stop();
+  const at = Date.now() - 3_600_000;
+  for (const message of many(120, 500)) fleet.say(id, message);
+  fleet.say(id, { role: 'user', text: 'Go on', time: new Date(at + 2_000).toISOString() });
+  const two = open(id, cache);
+  two.line.unsent('client-id-0053', 'Go on', [], at);
+  await two.until('all of it', (s) => live(s) && texts(s).includes('Go on') && s.entries.every(({ sent }) => sent !== 'failed'));
+  two.line.unsent('client-id-0054', 'Go on', [], at + 100);
+  assert.deepEqual(two.line.state.entries.filter(({ sent }) => sent === 'failed').map((e) => e.id), ['client-id-0054']);
+  two.line.stop();
 });
 
 test('nothing half written, nothing unconfirmed and no question is on the device', async () => {

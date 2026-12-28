@@ -159,9 +159,12 @@ type Manager struct {
 	Persona func() (string, error)
 	// Memory, when set, is read for who writes (memory.go).
 	Memory Memory
-	DB     *ledger.DB
-	Dir    string // where the briefs are: customize.yaml's folder
-	Config func() custom.Config
+	// SharedMemory says that memory is only what is shared, so the model is not
+	// offered to keep something for one person.
+	SharedMemory bool
+	DB           *ledger.DB
+	Dir          string // where the briefs are: customize.yaml's folder
+	Config       func() custom.Config
 	// May says the chat's owner still has the right to it, asked before every turn.
 	May func(Chat) bool
 	// Turns is how many answers the chat's owner may have in a day: one of the counts must have room; none is no limit.

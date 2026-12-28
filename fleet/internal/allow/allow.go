@@ -66,7 +66,7 @@ const (
 	TurnsDay = "turns"    // how many answers of an agent in 24 hours, per login
 	// PerSubject is how many chats on one subject that are not ended, per login; not set, no limit.
 	PerSubject = "per_subject"
-	Reach      = "reach"   // of memory: own | organisation | all
+	Reach      = "reach"   // of memory: shared | own | organisation | all
 	Kinds      = "kinds"   // kinds of approvals
 	Groups     = "groups"  // of customize.yaml
 	Detail     = "detail"  // all | words: how much of an agent's tools is shown
@@ -192,7 +192,7 @@ func Always(pattern string) bool { return pattern == Whoami || pattern == Extens
 // limits of a member's requests.
 func Own(pattern string) bool { return slices.Contains(own, pattern) }
 
-var own = []string{"GET /v1/devices", "POST /v1/devices", "DELETE /v1/devices/{id}", "GET /v1/notifications", "POST /v1/notifications/read",
+var own = []string{"GET /v1/devices", "POST /v1/devices", "DELETE /v1/devices", "DELETE /v1/devices/{id}", "GET /v1/notifications", "POST /v1/notifications/read",
 	"GET /v1/notifications/settings", "PUT /v1/notifications/settings"}
 
 // Add puts an extension's APIs into the table. It is for a program's start
@@ -376,10 +376,14 @@ func orDefault(n, def int) int {
 	return n
 }
 
-// Reaches are what reach: can be, the least first: what a person told
-// themselves, that with what their company shares, and that with everything
-// that is no other person's, which is for operators.
-var Reaches = []string{"own", "organisation", "all"}
+// ReachShared is what a company shares and nothing else.
+const ReachShared = "shared"
+
+// Reaches are what reach: can be: what a company shares, what a person told
+// themselves, both, and that with everything that is no other person's, which
+// is for operators. All but the first need fleet.yaml's memory.wide. shared is
+// not less than own: neither has what the other has.
+var Reaches = []string{ReachShared, "own", "organisation", "all"}
 
 // Has says a list limit takes a name: by one of its globs, or because the
 // entry does not set it. A * takes a / too.

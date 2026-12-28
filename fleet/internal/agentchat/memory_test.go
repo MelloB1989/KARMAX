@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
@@ -125,6 +126,15 @@ func TestTheModelSearchesMemoryForTheWriter(t *testing.T) {
 	mem.reach = map[string]string{"ada": "own"}
 	if got := ask(RecallTool, "kestrel"); strings.Contains(got, "NOTE") || len(mem.asked) != n {
 		t.Errorf("after the right shrank: %q", got)
+	}
+}
+
+func TestTheModelIsOfferedOnlyWhatIsShared(t *testing.T) {
+	for shared, args := range map[bool]string{true: "everybody .+", false: "(me|everybody) .+"} {
+		m := &Manager{Memory: &someMemory{}, SharedMemory: shared}
+		if c := m.withRecall(custom.Profile{}).Commands[RememberTool]; c.Args != args || shared && strings.Contains(c.About, "alone") {
+			t.Errorf("shared %v: %+v", shared, c)
+		}
 	}
 }
 

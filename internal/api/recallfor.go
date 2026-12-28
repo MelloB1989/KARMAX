@@ -40,6 +40,9 @@ func (s *Server) handleRecallFor(w http.ResponseWriter, r *http.Request) {
 			Reach memory.Reach `json:"reach"`
 			// WithoutOwn: others read along, so what is theirs alone stays out.
 			WithoutOwn bool `json:"without_own"`
+			// For reach shared: whose section, or else who else reads the answer.
+			Boundary string   `json:"boundary"`
+			Readers  []string `json:"readers"`
 		} `json:"asker"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
@@ -66,8 +69,9 @@ func (s *Server) handleRecallFor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	got, err := scopes.RecallFor(r.Context(), memory.Query{Text: in.Query, TopK: in.Limit},
-		memory.PersonAsker{Login: in.Asker.Login, Email: in.Asker.Email, Reach: in.Asker.Reach, WithoutOwn: in.Asker.WithoutOwn})
-	if errors.Is(err, memory.ErrBadAsker) {
+		memory.PersonAsker{Login: in.Asker.Login, Email: in.Asker.Email, Reach: in.Asker.Reach, WithoutOwn: in.Asker.WithoutOwn,
+			Boundary: in.Asker.Boundary, Readers: in.Asker.Readers})
+	if errors.Is(err, memory.ErrBadAsker) || errors.Is(err, memory.ErrNoSection) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}

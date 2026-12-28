@@ -1005,6 +1005,7 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/approvals/{id}/decide":         {no, no, no, ""}, // an admin's, or approvals.decide: approvals_test.go
 	"POST /v1/notifications/send":            {no, no, no, ""}, // an admin's, or notify.send: notifications_test.go
 	"POST /v1/devices":                       {no, itself, no, ""},
+	"DELETE /v1/devices":                     {no, itself, no, ""}, // by the token, which only its phone knows: notifications_test.go
 	"DELETE /v1/devices/{id}":                {no, itself, no, ""},
 	"POST /v1/notifications/read":            {no, itself, no, ""},
 	"PUT /v1/notifications/settings":         {no, itself, no, ""},

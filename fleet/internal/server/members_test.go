@@ -168,7 +168,7 @@ func newMemberRig(t *testing.T, yaml string) *memberRig {
 		{ID: "T-bob", Agent: "agent-07", Assigner: "bob@example.org", Repo: "web", Assigned: day},
 	}}
 	m.write(yaml)
-	m.g = &Groups{Path: m.file, Moved: m.d.moved.fire, clock: func() time.Time { m.mu.Lock(); defer m.mu.Unlock(); return m.now },
+	m.g = &Groups{WideMemory: true, Boundary: "acme", Path: m.file, Moved: m.d.moved.fire, clock: func() time.Time { m.mu.Lock(); defer m.mu.Unlock(); return m.now },
 		Log: func(f string, a ...any) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -195,9 +195,13 @@ func rigListener(m *memberRig) http.Handler {
 		WithLog(func(u fleetapi.AccessUse) { m.mu.Lock(); defer m.mu.Unlock(); m.f.uses = append(m.f.uses, u) }))
 }
 
+// write saves the file in one step: written in place it is empty for a moment, and an open stream that looks then ends.
 func (m *memberRig) write(text string) {
 	m.t.Helper()
-	if err := os.WriteFile(m.file, []byte(text), 0o600); err != nil {
+	if err := os.WriteFile(m.file+".new", []byte(text), 0o600); err != nil {
+		m.t.Fatal(err)
+	}
+	if err := os.Rename(m.file+".new", m.file); err != nil {
 		m.t.Fatal(err)
 	}
 }

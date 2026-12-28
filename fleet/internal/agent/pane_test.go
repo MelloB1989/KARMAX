@@ -34,7 +34,7 @@ capture-pane) cat "$d/screen" ;;
 show-options) cat "$d/option" 2>/dev/null; exit 0 ;;
 set-option) printf '%s\n' "$last" >"$d/option" ;;
 send-keys)
-	shift 3 # send-keys -t target
+	shift 5 # send-keys -c nobody -t target
 	{ printf '%s\037' "$@"; printf '\036'; } >>"$d/keys"
 	if [ "$1" = -l ]; then
 		# what is typed lands in the input box, or on whatever is up
