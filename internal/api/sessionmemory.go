@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"go.uber.org/zap"
 )
@@ -35,8 +37,10 @@ func misasked(w http.ResponseWriter, text string) {
 
 // fellBack logs, once, that sessions' memory calls did not reach this server and
 // were answered by the server it stands in for: those are in no count.
-func (s *Server) fellBack(n int) {
+func (s *Server) fellBack(ctx context.Context, n int) {
 	if n > 0 {
+		// What that server told the session is known to nobody.
+		memory.Saw(ctx, memory.Source{})
 		s.toldFellBack.Do(func() {
 			s.log.Warn("memory: calls of a session did not reach KARMAX and were answered by harness.memory_server itself; they are not counted, and this is said once",
 				zap.Int("calls", n))
@@ -46,21 +50,21 @@ func (s *Server) fellBack(n int) {
 
 func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Query     string   `json:"query"`
-		SkillFor  string   `json:"skill_for"`
-		Tags      []string `json:"tags"`
-		Since     string   `json:"since"`
-		Until     string   `json:"until"`
-		TimeField string   `json:"time_field"`
-		Tiers     []string `json:"tiers"`
-		Paths     []string `json:"paths"`
-		FellBack  int      `json:"fell_back"`
+		Query     string `json:"query"`
+		SkillFor  string `json:"skill_for"`
+		Tags      words  `json:"tags"`
+		Since     string `json:"since"`
+		Until     string `json:"until"`
+		TimeField string `json:"time_field"`
+		Tiers     words  `json:"tiers"`
+		Paths     words  `json:"paths"`
+		FellBack  int    `json:"fell_back"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
 		misasked(w, "The arguments could not be read: "+err.Error())
 		return
 	}
-	s.fellBack(in.FellBack)
+	s.fellBack(r.Context(), in.FellBack)
 	if s.mem == nil {
 		said(w, "The memory service failed: there is no memory here.", true)
 		return
@@ -97,10 +101,10 @@ func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	found, err := s.mem.For("", s.defaultNamespace()).As(asker(r.Context())).Search(memory.WithLiveRead(r.Context()), q)
+	found, err := s.mem.For("", s.defaultNamespace()).As(asker(r.Context())).Search(memory.InPlaceOfRaw(memory.WithLiveRead(r.Context())), q)
 	switch {
 	case err != nil:
-		said(w, "The memory service failed: "+err.Error(), true)
+		s.failed(w, "a session's recall", err.Error())
 	case len(found) == 0 && skill:
 		said(w, "No stored skill applies to this task.", false)
 	case len(found) == 0 && q.Text == "":
@@ -110,7 +114,11 @@ func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 	default:
 		var lines []string
 		for _, f := range found {
-			switch day := f.Entry.OccurredAt; {
+			day := f.Entry.OccurredAt
+			if day.IsZero() { // it is then of the day it was written
+				day = f.Entry.CreatedAt
+			}
+			switch {
 			case skill:
 				lines = append(lines, "## "+f.Entry.ID+"\n"+f.Entry.Content+"\n")
 			case day.IsZero():
@@ -123,22 +131,75 @@ func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const savedText = "Saved. It will be searchable shortly."
+
+// saveAsSaid keeps a fact while the rule only counts: as the server that
+// KARMAX's stands in for keeps it, and with where it came from beside it.
+func (s *Server) saveAsSaid(w http.ResponseWriter, ctx context.Context, fact string, tags []string, occurred string) {
+	from := memory.SourceFrom(ctx).AfterTurn(ctx)
+	at := from.At
+	if strings.TrimSpace(occurred) != "" {
+		var ok bool
+		if at, ok = memory.ParseWhen(occurred, memory.OperatorLocation(), false); !ok {
+			misasked(w, fmt.Sprintf("occurred_at %q is not a date YYYY-MM-DD or an RFC 3339 time.", occurred))
+			return
+		}
+	}
+	_, err := s.mem.For("", s.defaultNamespace()).SaveAsSaid(ctx, memory.MemoryEntry{Role: "system", Content: strings.TrimSpace(fact), Tags: tags,
+		Category: "context", Importance: 2, OccurredAt: at, Source: from})
+	if err != nil {
+		s.failed(w, "a session's save", err.Error())
+		return
+	}
+	said(w, savedText, false)
+}
+
+// diskPath is an absolute path, or the address of the store, in an error.
+var diskPath = regexp.MustCompile(`(^|[^\w.])(/[\w.~]|~/)|[A-Za-z]:\\`)
+
+// failed tells the model that memory failed. An error that names a place on the
+// disk is only logged: the path names the operator's home directory.
+func (s *Server) failed(w http.ResponseWriter, what, why string) {
+	s.log.Warn("memory: "+what+" failed", zap.String("error", why))
+	if diskPath.MatchString(why) {
+		why = "KARMAX's log says why"
+	}
+	said(w, circle.ServiceFailed+": "+why, true)
+}
+
+// words are the entries of a list of a tool's arguments. Anything but a list is
+// left out, as GitLoom's own server does, and so is an entry that is no word.
+type words []string
+
+func (l *words) UnmarshalJSON(b []byte) error {
+	var all []any
+	if json.Unmarshal(b, &all) != nil {
+		return nil
+	}
+	for _, v := range all {
+		if w, ok := v.(string); ok {
+			*l = append(*l, w)
+		}
+	}
+	return nil
+}
+
 // handleSessionSave files a fact as memory.ingest does, and says that it is from
 // the turn the session is on, so that the chat it was said in can recall it.
 // What else the turn was shown is noted in the turn (memory.Turn); without one
 // nobody can say what a fact may repeat, and it is saved with no source.
 func (s *Server) handleSessionSave(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Fact       string   `json:"fact"`
-		Tags       []string `json:"tags"`
-		OccurredAt string   `json:"occurred_at"`
-		FellBack   int      `json:"fell_back"`
+		Fact       string `json:"fact"`
+		Tags       words  `json:"tags"`
+		OccurredAt string `json:"occurred_at"`
+		FellBack   int    `json:"fell_back"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
 		misasked(w, "The arguments could not be read: "+err.Error())
 		return
 	}
-	s.fellBack(in.FellBack)
+	s.fellBack(r.Context(), in.FellBack)
 	if strings.TrimSpace(in.Fact) == "" {
 		misasked(w, "No fact was provided.")
 		return
@@ -153,6 +214,10 @@ func (s *Server) handleSessionSave(w http.ResponseWriter, r *http.Request) {
 	if from := sessionOf(ctx).from; memory.TurnFrom(ctx) != nil && from.Known() {
 		ctx = memory.WithSource(ctx, from)
 	}
+	if s.mem != nil && s.mem.Scopes() == memory.ScopesCount && !s.strictSessions {
+		s.saveAsSaid(w, ctx, in.Fact, in.Tags, in.OccurredAt)
+		return
+	}
 	input := map[string]any{"content": in.Fact, "category": "context", "tags": strings.Join(in.Tags, ",")}
 	if strings.TrimSpace(in.OccurredAt) != "" {
 		input["occurred_at"] = in.OccurredAt
@@ -160,13 +225,15 @@ func (s *Server) handleSessionSave(w http.ResponseWriter, r *http.Request) {
 	res, err := executeAgentTool(ctx, ag, "memory.ingest", input)
 	switch {
 	case err != nil:
-		said(w, "The memory service failed: "+err.Error(), true)
+		s.failed(w, "a session's save", err.Error())
+	case res.IsError && diskPath.MatchString(res.Error):
+		s.failed(w, "a session's save", res.Error)
 	case res.IsError:
 		said(w, "The memory service refused this: "+res.Error, true)
 	default:
 		text, _ := res.Output.(string)
 		if text == "" {
-			text = "Saved. It will be searchable shortly."
+			text = savedText
 		}
 		said(w, text, false)
 	}
