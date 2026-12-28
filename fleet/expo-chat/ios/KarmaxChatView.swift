@@ -475,9 +475,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     head.isHidden = above <= 0
     head.frame = CGRect(x: 0, y: 0, width: bounds.width, height: above + 12)
     head.fade = 22
-    let size = below.wanted
-    below.bounds.size = size
-    below.center = CGPoint(x: bounds.midX, y: top - 14 - size.height / 2)
+    below.bounds.size = below.wanted
+    placeBelow()
     if isEmpty { showOpening() }
     // Only after this turn: the pane may still find its height in it.
     if !settled, window != nil, bounds.width > 0 {
@@ -485,6 +484,24 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
         guard let self, self.window != nil else { return }
         self.settled = true
       }
+    }
+  }
+
+  /// Above the field, and above the buttons of a card that stand there.
+  private func placeBelow() {
+    let size = below.bounds.size
+    let spans = list.rows.compactMap { row -> ClosedRange<Double>? in
+      guard row.view != nil, let span = (row as? CardRow)?.buttonsSpan, let frame = list.frame(of: row) else { return nil }
+      let from = frame.minY - list.contentOffset.y
+      return Double(from + span.lowerBound)...Double(from + span.upperBound)
+    }
+    let top = Clear.top(pane.frame.minY - 14 - size.height, height: size.height, gap: 14, buttons: spans)
+    let place = CGPoint(x: bounds.midX, y: top + size.height / 2)
+    // It goes along with the page, and only a leap over the buttons is a movement of its own.
+    if below.shown, abs(place.y - below.center.y) > size.height {
+      Motion.spring(style, 0.34, damping: 0.8) { self.below.center = place }
+    } else {
+      below.center = place
     }
   }
 
@@ -945,6 +962,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     }
     if list.isDragging, !list.pinned, list.panGestureRecognizer.translation(in: list).y > 0 { hurry() }
     list.fill()
+    placeBelow()
     below.show(!list.pinned && list.distanceToEnd > 160)
     askOlder()
   }
@@ -1048,6 +1066,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     }
     list.pinned = list.distanceToEnd < 24
     if list.pinned { below.news = false }
+    placeBelow()
     below.show(!list.pinned && list.distanceToEnd > 160)
     wake()
     if UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .layoutChanged, argument: row.lifted) }

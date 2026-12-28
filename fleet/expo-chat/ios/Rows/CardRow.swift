@@ -77,6 +77,12 @@ final class CardRow: BoxRow {
     ground.clipsToBounds = true
   }
 
+  /// From where to where its buttons stand within the row.
+  var buttonsSpan: ClosedRange<CGFloat>? {
+    guard let top = buttonsAt?.y, let end = height, end - pad > top else { return nil }
+    return top...(end - pad)
+  }
+
   private var showsActions: Bool { !parts.actions.isEmpty && parts.state != .done }
 
   private func buttons() -> [WordButton] {

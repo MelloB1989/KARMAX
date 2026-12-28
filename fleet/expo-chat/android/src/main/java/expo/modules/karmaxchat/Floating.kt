@@ -194,6 +194,15 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
   }
 }
 
+/**
+ * The top of what floats over the page and has its place at `top`: above the `buttons` in the page
+ * that stand there, not on them.
+ */
+fun clearOf(top: Float, high: Float, gap: Float, buttons: List<ClosedFloatingPointRange<Float>>): Float =
+  buttons.sortedByDescending { it.endInclusive }.fold(top) { now, at ->
+    if (now < at.endInclusive && now + high > at.start) at.start - gap - high else now
+  }
+
 /** The way back to the end; with a word when something new stands there. */
 @SuppressLint("ViewConstructor")
 class BelowButton(private val stage: Stage, go: () -> Unit) : View(stage.context) {
