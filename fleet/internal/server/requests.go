@@ -48,12 +48,15 @@ type Requests struct {
 	Log      func(format string, a ...any)
 	Now      func() time.Time // a test's own
 
+	stepFor time.Duration // a test's own chatsFor
+
 	mu    sync.Mutex
 	again map[int64]time.Time // when an asker who could not be told is tried again
 }
 
 const (
 	requestsEvery  = 5 * time.Second
+	chatsFor       = 20 * time.Second // how long one step brings things to chats, or tells askers: the clock waits for it
 	operatorRole   = "operator"
 	maxChoices     = 10
 	maxAnswer      = 4000
@@ -114,7 +117,7 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 	if !slices.Contains(kinds, in.Kind) {
 		return bad("kind %q: want one of %s", in.Kind, strings.Join(kinds, ", "))
 	}
-	r := ledger.Request{Asker: asker, Project: in.Project, Kind: in.Kind, Topic: strings.TrimSpace(in.Topic), Link: in.Link, Urgent: in.Urgent,
+	r := ledger.Request{Asker: asker, Project: in.Project, Kind: in.Kind, Topic: notify.Line(in.Topic), Link: in.Link, Urgent: in.Urgent,
 		Authority: cmp.Or(in.Authority, fleetapi.AuthorityFleet), Created: now, State: ledger.RequestTold}
 	if !slices.Contains([]string{fleetapi.AuthorityFleet, fleetapi.AuthorityKarmax, fleetapi.AuthorityGitHub}, r.Authority) {
 		return bad("authority %q: want fleet, karmax or github", in.Authority)
@@ -122,17 +125,25 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 	if len(key) > 300 {
 		return bad("a key of %d bytes: at most 300", len(key))
 	}
-	if strings.ContainsAny(key, "\r\n") {
-		return bad("a key is one line")
+	if !who.OneLine(key) {
+		return bad("a key is one line, without control characters")
 	}
 	r.Key = key
-	note, err := q.N.svc.Ready(notify.Note{Kind: classOf(in.Kind), Title: in.Title, Body: in.Body, Link: in.Link})
+	note, err := q.N.svc.Ready(notify.Note{Kind: classOf(in.Kind), Title: in.Title, Body: notify.Text(in.Body), Link: in.Link})
 	if err != nil {
 		return ledger.Request{}, badRequest{err}
 	}
 	r.Title, r.Body = note.Title, note.Body
 	if in.About != nil {
-		r.About = ledger.RequestAbout(*in.About)
+		r.About = ledger.RequestAbout{Type: notify.Line(in.About.Type), Ref: notify.Line(in.About.Ref), Version: notify.Line(in.About.Version)}
+	}
+	for _, x := range []struct {
+		name, s string
+		most    int
+	}{{"topic", r.Topic, 200}, {"about.type", r.About.Type, 60}, {"about.ref", r.About.Ref, 300}, {"about.version", r.About.Version, 1000}} {
+		if len(x.s) > x.most {
+			return bad("%s of %d bytes: at most %d", x.name, len(x.s), x.most)
+		}
 	}
 	if !waits(in.Kind) {
 		if len(in.Choices) > 0 || !in.Deadline.IsZero() {
@@ -145,11 +156,11 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 	}
 	seen := map[string]bool{}
 	for _, c := range in.Choices {
-		if c.ID = strings.TrimSpace(c.ID); c.ID == "" || len(c.ID) > 60 || strings.ContainsAny(c.ID, "\r\n") || seen[c.ID] {
-			return bad("choice %q: every choice needs a short id of its own", c.ID)
+		if c.ID = strings.TrimSpace(c.ID); c.ID == "" || len(c.ID) > 60 || !who.OneLine(c.ID) || seen[c.ID] {
+			return bad("choice %q: every choice needs a short id of its own, in one line", cut(c.ID, 60))
 		}
 		seen[c.ID] = true
-		if c.Label = strings.Join(strings.Fields(c.Label), " "); len(c.Label) > 100 {
+		if c.Label = notify.Line(q.clean(c.Label)); len(c.Label) > 100 {
 			return bad("choice %s: a label of %d bytes: at most 100", c.ID, len(c.Label))
 		}
 		c.Label = cmp.Or(c.Label, c.ID)
@@ -224,14 +235,29 @@ func mailable(s string) bool {
 	return strings.Contains(host, ".")
 }
 
+// noAccess says somebody has no way into the fleet now: what is in their inbox reaches nobody.
+func noAccess(all map[string]known, login string) bool {
+	return len(all[strings.ToLower(login)].as) == 0
+}
+
+// unreached says a request went to nobody who can see it: neither here nor, as far as is known, in a chat.
+func unreached(people []ledger.RequestPerson, all map[string]known) bool {
+	return !slices.ContainsFunc(people, func(p ledger.RequestPerson) bool {
+		return !noAccess(all, p.Login) || p.Chat != ledger.ChatNone && (p.Chat != ledger.ChatDone || p.Error == "")
+	})
+}
+
 // asking is people as a request asks them now: with what goes to their chats.
-func (q *Requests) asking(r ledger.Request, people []ledger.RequestPerson, now time.Time) []ledger.RequestPerson {
+func (q *Requests) asking(r ledger.Request, people []ledger.RequestPerson, all map[string]known, now time.Time) []ledger.RequestPerson {
 	out := slices.Clone(people)
 	for i := range out {
 		p := &out[i]
 		p.At = now
 		switch {
 		case q.Chat == nil:
+			if noAccess(all, p.Login) {
+				p.Error = "the fleet does not know them, and requests go to no chats"
+			}
 			continue
 		case !mailable(p.Email):
 			p.Error = "no email of theirs is known"
@@ -256,12 +282,26 @@ func newToken() string {
 	return hex.EncodeToString(b)
 }
 
+// errOtherWords is a request whose key somebody else took meanwhile, for something else.
+var errOtherWords = errors.New("somebody asks something else under this key at the same time: try again")
+
 // file asks a request's first people.
-func (q *Requests) file(r ledger.Request, replaces int64, people []ledger.RequestPerson, now time.Time) (*ledger.Request, bool, error) {
-	if waits(r.Kind) {
-		r.Next = q.Clock.After(now, q.Clock.Filled().NextAfter, r.Urgent)
+func (q *Requests) file(r ledger.Request, replaces int64, people []ledger.RequestPerson, all map[string]known, now time.Time) (*ledger.Request, bool, error) {
+	r.People = q.asking(r, people, all, now)
+	lost := unreached(r.People, all)
+	if lost {
+		r.Tell = ledger.TellUnheard
 	}
-	r.People = q.asking(r, people, now)
+	if waits(r.Kind) {
+		first := q.Clock.After(now, 0, r.Urgent || r.Kind == fleetapi.RequestBlocked)
+		if !r.Deadline.After(first) {
+			return nil, false, badRequest{fmt.Errorf("deadline %s: nobody is asked before %s: want a later one, or make it urgent", r.Deadline.Format(time.RFC3339), first.Format(time.RFC3339))}
+		}
+		r.Next = q.Clock.After(now, q.Clock.Filled().NextAfter, r.Urgent)
+		if lost {
+			r.Next = q.Clock.After(now, 0, r.Urgent)
+		}
+	}
 	push := now
 	if r.Kind == fleetapi.RequestUpdate && !r.Urgent {
 		push = q.Clock.Digest(now)
@@ -271,7 +311,20 @@ func (q *Requests) file(r ledger.Request, replaces int64, people []ledger.Reques
 		return nil, false, err
 	}
 	out, err := q.db().Request(id)
+	if err == nil && !added && out.Version() != r.Version() {
+		err = errOtherWords
+	}
 	return out, added, err
+}
+
+// filed does what files a request until nobody else takes its key meanwhile.
+func filed(try func() (*ledger.Request, bool, error)) (r *ledger.Request, added bool, err error) {
+	for range 20 {
+		if r, added, err = try(); !errors.Is(err, errOtherWords) {
+			return r, added, err
+		}
+	}
+	return nil, false, conflict{err}
 }
 
 // before is the request that has r's key, if any; replaced says that r takes its place: it says something else, and the
@@ -292,6 +345,10 @@ func (q *Requests) before(r ledger.Request) (was *ledger.Request, replaced bool,
 
 // Add asks what a request says, for asker.
 func (q *Requests) Add(in fleetapi.RequestAdd, asker string) (*ledger.Request, bool, error) {
+	return filed(func() (*ledger.Request, bool, error) { return q.add(in, asker) })
+}
+
+func (q *Requests) add(in fleetapi.RequestAdd, asker string) (*ledger.Request, bool, error) {
 	now := q.now()
 	key := ""
 	if in.Key != "" {
@@ -366,7 +423,7 @@ func (q *Requests) Add(in fleetapi.RequestAdd, asker string) (*ledger.Request, b
 		return nil, false, badRequest{errors.New("the fleet knows no operator to ask")}
 	}
 	r.Role = role
-	return q.file(r, replaces, people, now)
+	return q.file(r, replaces, people, all, now)
 }
 
 // askNext asks the next people of an open request that waited long enough.
@@ -375,8 +432,26 @@ func (q *Requests) askNext(r ledger.Request, all map[string]known, now time.Time
 	if err != nil {
 		return err
 	}
-	_, err = q.db().AskMore(r, q.asking(r, people, now), next, classOf(r.Kind), now)
+	people = q.asking(r, people, all, now)
+	switch {
+	case len(people) > 0 && unreached(people, all):
+		r.Tell, next = ledger.TellUnheard, q.Clock.After(now, 0, r.Urgent)
+	case next.IsZero() && !q.hasOperator(r, all):
+		r.Tell = ledger.TellUnheard
+		if from, _, isExt := extKey(r.KeyOf()); isExt {
+			q.Log("request %d of extension %s: no operator may use it: nobody more is asked", r.ID, from)
+		}
+	default:
+		r.Tell = 0 // as it is
+	}
+	_, err = q.db().AskMore(r, people, next, classOf(r.Kind), now)
 	return err
+}
+
+// hasOperator says there is an operator to ask in the end.
+func (q *Requests) hasOperator(r ledger.Request, all map[string]known) bool {
+	from, _, isExt := extKey(r.KeyOf())
+	return slices.ContainsFunc(operators(all), func(p ledger.RequestPerson) bool { return !isExt || usesExt(all, p.Login, from) })
 }
 
 // after is who is asked next of a request, what they are together, and when the ones after them are.
@@ -402,7 +477,7 @@ func (q *Requests) after(r ledger.Request, all map[string]known, now time.Time) 
 			return []ledger.RequestPerson{x}, cmp.Or(x.Name, x.Login), next, nil
 		}
 	}
-	if now.Before(last) {
+	if now.Before(last) && !unreached(r.People, all) { // with nobody reached there is nobody to wait for
 		return nil, "", last, nil
 	}
 	from, _, isExt := extKey(r.KeyOf())
@@ -500,7 +575,7 @@ func (q *Requests) answer(id int64, by, surface, choice, text, version string) (
 		return nil, noRequest(err)
 	}
 	now := q.now()
-	choice, text = strings.TrimSpace(choice), strings.TrimSpace(q.clean(text))
+	choice, text = strings.TrimSpace(choice), notify.Text(q.clean(text))
 	over := func(r *ledger.Request) (*ledger.Request, error) {
 		// The same answer again is a client that did not hear the first time.
 		if r.State == ledger.RequestAnswered && r.Answer.By == by && r.Answer.Choice == choice && r.Answer.Words == text {
@@ -526,7 +601,7 @@ func (q *Requests) answer(id int64, by, surface, choice, text, version string) (
 	}
 	if len(r.Choices) == 0 {
 		if choice != "" {
-			return nil, badRequest{fmt.Errorf("choice %q: it offers none; answer in words", choice)}
+			return nil, badRequest{fmt.Errorf("choice %q: it offers none; answer in words", cut(choice, 60))}
 		}
 		if text == "" {
 			return nil, badRequest{errors.New("an answer needs words")}
@@ -538,7 +613,7 @@ func (q *Requests) answer(id int64, by, surface, choice, text, version string) (
 			for _, c := range r.Choices {
 				ids = append(ids, c.ID)
 			}
-			return nil, badRequest{fmt.Errorf("choice %q: want one of %s", choice, strings.Join(ids, ", "))}
+			return nil, badRequest{fmt.Errorf("choice %q: want one of %s", cut(choice, 60), strings.Join(ids, ", "))}
 		}
 		if r.Choices[i].NeedsReason && text == "" {
 			return nil, badRequest{fmt.Errorf("%s needs a reason", r.Choices[i].Label)}
@@ -606,26 +681,41 @@ func (q *Requests) clock() error {
 	return err
 }
 
-// askers tells whoever asked how it ended.
+// askers tells whoever asked how it ended, or that somebody was not reached.
 func (q *Requests) askers(ctx context.Context) error {
 	l, err := q.db().UntoldRequests()
-	now := q.now()
+	if err != nil || len(l) == 0 {
+		return err
+	}
+	all, err := q.N.people()
+	if err != nil {
+		return err
+	}
+	now, start := q.now(), time.Now()
 	for _, r := range l {
+		if ctx.Err() != nil || time.Since(start) > cmp.Or(q.stepFor, chatsFor) {
+			break // the rest is the next step's
+		}
 		q.mu.Lock()
 		wait := now.Before(q.again[r.ID])
 		q.mu.Unlock()
-		if wait {
+		if wait || r.Tell == ledger.TellUnheard && !r.Next.IsZero() && !r.Next.After(now) { // the next are asked first
 			continue
 		}
 		if _, _, isExt := extKey(r.KeyOf()); !isExt {
-			text := fmt.Sprintf("Your request %d (%s) %q: %s.", r.ID, r.Kind, r.Title, strings.TrimSuffix(howEnded(r, q.N.nameOf), "."))
+			text := fmt.Sprintf("Your request %d (%s) %q: ", r.ID, r.Kind, r.Title)
+			if r.Tell == ledger.TellUnheard {
+				text += q.unheard(r, all)
+			} else {
+				text += strings.TrimSuffix(howEnded(r, q.N.nameOf), ".") + "."
+			}
 			if r.About.Ref != "" {
 				text += fmt.Sprintf(" It was about %s.", strings.TrimSuffix(r.About.Ref+"@"+r.About.Version, "@"))
 			}
 			if r.Answer.Words != "" {
 				text += "\nIn their words:\n" + r.Answer.Words
 			}
-			if e := q.Tell.TellAsker(ctx, r.Asker, r.Project, text, now.Sub(r.Answer.At) > tellAskerFor, now); e != nil {
+			if e := q.Tell.TellAsker(ctx, r.Asker, r.Project, text, r.Tell == ledger.TellEnd && now.Sub(r.Answer.At) > tellAskerFor, now); e != nil {
 				q.mu.Lock()
 				if q.again == nil {
 					q.again = map[int64]time.Time{}
@@ -639,9 +729,31 @@ func (q *Requests) askers(ctx context.Context) error {
 		q.mu.Lock()
 		delete(q.again, r.ID)
 		q.mu.Unlock()
-		err = errors.Join(err, q.db().RequestWasTold(r.ID))
+		err = errors.Join(err, q.db().RequestWasTold(r.ID, r.Tell))
 	}
 	return err
+}
+
+// unheard says whom a request did not reach, and who is asked instead.
+func (q *Requests) unheard(r ledger.Request, all map[string]known) string {
+	var out []string
+	for _, p := range r.People {
+		if unreached([]ledger.RequestPerson{p}, all) {
+			out = append(out, fmt.Sprintf("it did not reach %s (%s).", cmp.Or(p.Name, p.Login), cmp.Or(strings.TrimSuffix(p.Error, "."), "the fleet does not know them")))
+		}
+	}
+	switch {
+	case !waits(r.Kind):
+	case !r.Next.IsZero():
+		_, name, _, err := q.after(r, all, r.Next)
+		if err != nil || name == "" {
+			name = "the operators"
+		}
+		out = append(out, fmt.Sprintf("Next: %s, at %s.", name, r.Next.Format("2006-01-02 15:04 MST")))
+	case !q.hasOperator(r, all):
+		out = append(out, "The fleet knows no operator to ask: nobody more is asked, and it stays open until "+r.Deadline.Format("2006-01-02 15:04 MST")+".")
+	}
+	return strings.Join(out, " ")
 }
 
 // chats brings what is due to people's chats. A person's updates of a day are one message.
@@ -666,8 +778,13 @@ func (q *Requests) chats(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(q.stepFor, chatsFor))
+	defer cancel()
 	digests := map[string][]ledger.RequestPerson{}
 	for _, p := range due {
+		if ctx.Err() != nil { // the rest is due yet, and comes first in the next step
+			return err
+		}
 		r, ok := of[p.Request]
 		if !ok {
 			continue
@@ -675,7 +792,7 @@ func (q *Requests) chats(ctx context.Context) error {
 		if p.Chat == ledger.ChatWaits {
 			may, e := q.mayRead(ctx, r, p.Login, all)
 			if e != nil { // it cannot be said now
-				err = errors.Join(err, q.later(p, e, now))
+				err = errors.Join(err, q.later(p, e, all, now))
 				continue
 			}
 			if !may {
@@ -691,19 +808,22 @@ func (q *Requests) chats(ctx context.Context) error {
 				continue
 			}
 		}
-		err = errors.Join(err, q.chat(ctx, r, p, now))
+		err = errors.Join(err, q.chat(ctx, r, p, all, now))
 	}
 	for _, l := range digests {
-		err = errors.Join(err, q.digest(ctx, of, l, now))
+		if ctx.Err() != nil {
+			return err
+		}
+		err = errors.Join(err, q.digest(ctx, of, l, all, now))
 	}
 	return err
 }
 
 // chat brings one request to one chat, or says there that it is done.
-func (q *Requests) chat(ctx context.Context, r ledger.Request, p ledger.RequestPerson, now time.Time) error {
+func (q *Requests) chat(ctx context.Context, r ledger.Request, p ledger.RequestPerson, all map[string]known, now time.Time) error {
 	if p.Chat == ledger.ChatClosing {
 		if err := q.Chat.Close(ctx, p.ChatKey, howEnded(r, q.N.nameOf)); err != nil && !errors.Is(err, outbound.ErrNoChat) {
-			return q.later(p, err, now)
+			return q.later(p, err, all, now)
 		}
 		return q.stands(p, ledger.ChatDone, "")
 	}
@@ -726,10 +846,10 @@ func (q *Requests) chat(ctx context.Context, r ledger.Request, p ledger.RequestP
 	}
 	err := q.Chat.Send(ctx, m)
 	if errors.Is(err, outbound.ErrNoChat) {
-		return errors.Join(q.stands(p, ledger.ChatDone, err.Error()), q.unreached(r, p, now))
+		return errors.Join(q.stands(p, ledger.ChatDone, cut(err.Error(), 300)), q.noChat(r, p, all, now))
 	}
 	if err != nil {
-		return q.later(p, err, now)
+		return q.later(p, err, all, now)
 	}
 	return q.stands(p, ledger.ChatSent, "")
 }
@@ -757,7 +877,7 @@ func cut(s string, n int) string {
 }
 
 // digest brings a person's updates to their chat in one message.
-func (q *Requests) digest(ctx context.Context, of map[int64]ledger.Request, l []ledger.RequestPerson, now time.Time) error {
+func (q *Requests) digest(ctx context.Context, of map[int64]ledger.Request, l []ledger.RequestPerson, all map[string]known, now time.Time) error {
 	// What was tried before goes out again as it was: under its key, and with nothing new in it.
 	key := l[0].ChatKey
 	for _, p := range l {
@@ -794,9 +914,9 @@ func (q *Requests) digest(ctx context.Context, of map[int64]ledger.Request, l []
 	for _, p := range l {
 		switch {
 		case errors.Is(err, outbound.ErrNoChat):
-			out = errors.Join(out, q.stands(p, ledger.ChatDone, err.Error()))
+			out = errors.Join(out, q.stands(p, ledger.ChatDone, cut(err.Error(), 300)), q.noChat(of[p.Request], p, all, now))
 		case err != nil:
-			out = errors.Join(out, q.later(p, err, now))
+			out = errors.Join(out, q.later(p, err, all, now))
 		default:
 			out = errors.Join(out, q.stands(p, ledger.ChatDone, ""))
 		}
@@ -813,7 +933,7 @@ func (q *Requests) stands(p ledger.RequestPerson, chat, why string) error {
 }
 
 // later tries a chat again, in growing steps; what KARMAX holds is asked after every few minutes.
-func (q *Requests) later(p ledger.RequestPerson, why error, now time.Time) error {
+func (q *Requests) later(p ledger.RequestPerson, why error, all map[string]known, now time.Time) error {
 	if p.Chat == ledger.ChatClosing {
 		p.Tries++
 	}
@@ -827,16 +947,27 @@ func (q *Requests) later(p ledger.RequestPerson, why error, now time.Time) error
 		p.Chat = ledger.ChatDone
 	}
 	_, err := q.db().SetChat(p, was)
+	if p.Chat == ledger.ChatDone && was == ledger.ChatWaits && noAccess(all, p.Login) {
+		err = errors.Join(err, q.db().RequestUnheard(p.Request))
+	}
 	if errors.Is(why, outbound.ErrQueued) {
 		return err
 	}
 	return errors.Join(err, fmt.Errorf("request %d: the chat of %s: %w", p.Request, p.Login, why))
 }
 
-// unreached asks the next people now when somebody has neither a chat nor a phone here.
-func (q *Requests) unreached(r ledger.Request, p ledger.RequestPerson, now time.Time) error {
-	if l, err := q.db().NotifyDevices(p.Login); err != nil || len(l) > 0 || !waits(r.Kind) {
+// noChat asks the next people now when somebody has neither a chat nor a phone here; whoever asked is told when they
+// have no way into the fleet either.
+func (q *Requests) noChat(r ledger.Request, p ledger.RequestPerson, all map[string]known, now time.Time) error {
+	if noAccess(all, p.Login) {
+		if err := q.db().RequestUnheard(r.ID); err != nil {
+			return err
+		}
+	} else if l, err := q.db().NotifyDevices(p.Login); err != nil || len(l) > 0 {
 		return err
+	}
+	if !waits(r.Kind) {
+		return nil
 	}
 	return q.db().HurryRequest(r.ID, q.Clock.After(now, 0, r.Urgent))
 }
@@ -844,8 +975,8 @@ func (q *Requests) unreached(r ledger.Request, p ledger.RequestPerson, now time.
 // mayRead says a person may read a request now, on any device of theirs.
 func (q *Requests) mayRead(ctx context.Context, r ledger.Request, login string, all map[string]known) (bool, error) {
 	from, key, isExt := extKey(r.KeyOf())
-	if !isExt {
-		return q.still(r, login, all)
+	if ok, err := q.still(r, login, all); err != nil || !ok || !isExt {
+		return ok, err
 	}
 	var bad error
 	for _, c := range all[strings.ToLower(login)].as {
@@ -890,18 +1021,22 @@ func (n *Notifier) showsRequest(ctx context.Context, c *Caller, id int64, all fu
 	if !slices.ContainsFunc(r.People, func(p ledger.RequestPerson) bool { return strings.EqualFold(p.Login, c.Login) }) {
 		return false, nil
 	}
-	if from, key, isExt := extKey(r.KeyOf()); isExt {
-		ok, err := n.extShows(ctx, c, from, key)
-		if err != nil {
-			err = errNotLooked
-		}
-		return ok, err
-	}
 	l, err := all()
 	if err != nil {
 		return false, err
 	}
-	return q.still(*r, c.Login, l)
+	if ok, err := q.still(*r, c.Login, l); err != nil || !ok {
+		return false, err
+	}
+	from, key, isExt := extKey(r.KeyOf())
+	if !isExt {
+		return true, nil
+	}
+	ok, err := n.extShows(ctx, c, from, key)
+	if err != nil {
+		err = errNotLooked
+	}
+	return ok, err
 }
 
 // SetRequests gives a notifier its requests, and fills in what its inboxes show of them.
@@ -989,6 +1124,11 @@ func (q *Requests) shown(r ledger.Request, all map[string]known, me string) (fle
 
 // ExtRequest is an extension's Request: to those of its people who may use it, as NotifyChange has it.
 func (q *Requests) ExtRequest(from string, x ext.Request) error {
+	_, _, err := filed(func() (*ledger.Request, bool, error) { return nil, false, q.extRequest(from, x) })
+	return err
+}
+
+func (q *Requests) extRequest(from string, x ext.Request) error {
 	if x.Key == "" {
 		return errors.New("a request needs a key")
 	}
@@ -1031,7 +1171,12 @@ func (q *Requests) ExtRequest(from string, x ext.Request) error {
 		if err != nil {
 			return fmt.Errorf("project %s: %w", x.Project, err)
 		}
-		r.Role = strings.ToLower(strings.TrimSpace(x.Role))
+		r.Role = strings.ToLower(notify.Line(x.Role))
+		for i := range people { // a contact who was named is asked as one: no contact any more, not asked any more
+			if j := slices.IndexFunc(p.Contacts, func(c ledger.Contact) bool { return c.ID() == people[i].Login }); j >= 0 {
+				people[i].Role = p.Contacts[j].Role
+			}
+		}
 		if len(people) == 0 {
 			for _, c := range lineOf(p.Contacts, r.Role, r.Topic, r.Kind) {
 				if usesExt(all, c.ID(), from) {
@@ -1045,9 +1190,9 @@ func (q *Requests) ExtRequest(from string, x ext.Request) error {
 		}
 	}
 	if len(people) == 0 {
-		return errors.New("nobody of these uses this extension: nobody was asked")
+		return fmt.Errorf("%w: nobody of these uses this extension, and no operator does", ext.ErrNobodyAsked)
 	}
-	_, _, err = q.file(r, replaces, people, now)
+	_, _, err = q.file(r, replaces, people, all, now)
 	return err
 }
 
@@ -1057,9 +1202,16 @@ func (q *Requests) ExtSettle(from, key string, a ext.Answer) error {
 		return errors.New("settle needs a key")
 	}
 	key = "x:" + from + ":" + key
-	err := q.N.svc.Settle(key) // a notice's
+	told, err := q.db().HasNotification(key) // a notice's
+	if err != nil {
+		return err
+	}
+	err = q.N.svc.Settle(key)
 	r, e := q.db().RequestByKey(key)
 	if errors.Is(e, ledger.ErrNoRequest) {
+		if err == nil && !told {
+			err = fmt.Errorf("%w: nothing was told under it", ext.ErrUnknownKey)
+		}
 		return err
 	} else if e != nil {
 		return errors.Join(err, e)
@@ -1068,8 +1220,8 @@ func (q *Requests) ExtSettle(from, key string, a ext.Answer) error {
 	if a.Withdrawn {
 		state = ledger.RequestWithdrawn
 	}
-	one := func(s string) string { return cut(strings.Join(strings.Fields(s), " "), 200) }
-	_, e = q.db().CloseRequest(r.ID, state, ledger.RequestAnswer{Choice: one(a.Choice), Words: cut(strings.TrimSpace(q.clean(a.Text)), maxAnswer),
+	one := func(s string) string { return cut(notify.Line(s), 200) }
+	_, e = q.db().CloseRequest(r.ID, state, ledger.RequestAnswer{Choice: one(a.Choice), Words: cut(notify.Text(q.clean(a.Text)), maxAnswer),
 		By: one(a.By), Surface: one(a.Surface)}, false, q.now())
 	return errors.Join(err, e)
 }
@@ -1156,30 +1308,40 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			return nil, badRequest{fmt.Errorf("state %q: want open or closed", state)}
 		}
 		me := loginOf(r)
-		l, err := q.db().Requests(state, project, me, mostRequests)
-		if err != nil {
-			return nil, err
-		}
 		all, err := q.N.people()
 		if err != nil {
 			return nil, err
 		}
 		out := fleetapi.RequestList{Items: []fleetapi.Request{}}
-		for i := range l {
-			ok, err := mine(r, q, &l[i])
-			if err != nil && !errors.Is(err, errNotLooked) {
-				return nil, err
-			}
-			if !ok {
-				continue
-			}
-			x, err := q.shown(l[i], all, me)
+		for below := int64(0); ; { // as many as it takes: some are not the caller's to read
+			l, err := q.db().Requests(state, project, me, below, mostRequests)
 			if err != nil {
 				return nil, err
 			}
-			out.Items = append(out.Items, x)
+			for i := range l {
+				below = l[i].ID
+				ok, err := mine(r, q, &l[i])
+				if err != nil && !errors.Is(err, errNotLooked) {
+					return nil, err
+				}
+				if !ok {
+					continue
+				}
+				x, err := q.shown(l[i], all, me)
+				if err != nil {
+					return nil, err
+				}
+				if out.Items = append(out.Items, x); len(out.Items) == mostRequests {
+					return out, nil
+				}
+			}
+			if len(l) < mostRequests {
+				return out, nil
+			}
+			if err := r.Context().Err(); err != nil {
+				return nil, err
+			}
 		}
-		return out, nil
 	}, full, console, guest, member)
 
 	route("GET "+fleetapi.PathRequest+"{id}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -1206,7 +1368,7 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
-		asker := strings.TrimSpace(in.From)
+		asker := cut(notify.Line(in.From), 200)
 		if lead, is := leadOf(r); is {
 			if in.Project != "" && in.Project != lead {
 				return nil, forbidden{fmt.Errorf("this is the lead of %s: it asks for its own project only", lead)}

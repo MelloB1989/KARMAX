@@ -224,13 +224,17 @@ func (f *Fleet) briefLead(ctx context.Context, p ledger.Project) error {
 	if b, err := os.ReadFile(file); err == nil && string(b) == key {
 		return nil
 	}
-	if _, err := f.db.ProjectPeople(p.ID); err != nil { // it goes out once: whole, or later
+	people, err := f.db.ProjectPeople(p.ID)
+	if err != nil { // it goes out once: whole, or later
 		return err
 	}
 	if err := f.tellLeadDesk(ctx, d, p.Lead, f.leadBrief(p)); err != nil {
 		return err
 	}
 	f.event(p.Lead, "fleet.lead_briefed", "", map[string]string{"project": p.ID})
+	if err := f.db.ContactsHeard(p.ID, people); err != nil {
+		f.Log("contacts of %s: %v", p.ID, err)
+	}
 	return os.WriteFile(file, []byte(key), 0o600)
 }
 

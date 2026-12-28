@@ -74,6 +74,32 @@ func (f *Fleet) SetContacts(id string, in []fleetapi.Contact, now time.Time) ([]
 	return shownContacts(l), nil
 }
 
+// tellContacts tells a running lead once that its project's contacts are others, when it is idle.
+func (f *Fleet) tellContacts(ctx context.Context, p ledger.Project) {
+	people, err := f.db.ProjectPeople(p.ID)
+	if err != nil || people.New == 0 || f.leadState(ctx, p.Lead) != "idle" {
+		return
+	}
+	if err := f.briefLead(ctx, p); err != nil { // a brief that was still to come has them
+		return
+	}
+	if people, err = f.db.ProjectPeople(p.ID); err != nil || people.New == 0 {
+		return
+	}
+	names := make([]string, len(people.Contacts))
+	for i, c := range people.Contacts {
+		names[i] = c.Role + " " + firstNonEmpty(c.Name, c.ID())
+	}
+	text := fmt.Sprintf("The people of project %s whom you may ask are others now: %s. See: fleetctl project show %s", p.ID, clip(firstNonEmpty(strings.Join(names, ", "), "nobody"), 500), p.ID)
+	if err := f.tellLeadDesk(ctx, f.leadDesk(), p.Lead, text); err != nil && !lost(err) {
+		f.Log("contacts of %s: its lead was not told: %v", p.ID, err)
+		return
+	}
+	if err := f.db.ContactsHeard(p.ID, people); err != nil {
+		f.Log("contacts of %s: %v", p.ID, err)
+	}
+}
+
 func shownContacts(l []ledger.Contact) []fleetapi.Contact {
 	out := make([]fleetapi.Contact, len(l))
 	for i, c := range l {

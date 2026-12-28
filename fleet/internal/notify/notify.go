@@ -843,6 +843,20 @@ func pushText(s string, most int) string {
 }
 
 // oneLine is s on one line, without what would hide or turn text round.
+// Line is s as one line, without what is not seen: control characters, and those that turn its direction.
+func Line(s string) string { return oneLine(s) }
+
+// Text is Line of each line of s.
+func Text(s string) string {
+	s = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n").Replace(s)
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || r == '\u200d' || !unicode.Is(unicode.C, r) {
+			return r
+		}
+		return -1
+	}, s))
+}
+
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
 		switch {

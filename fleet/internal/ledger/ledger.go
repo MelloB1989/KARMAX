@@ -162,6 +162,7 @@ func migrate(db *sql.DB) error {
 		{"projects", "closed_at", "INTEGER"},
 		{"projects", "contacts", "TEXT"},
 		{"projects", "brief", "TEXT"},
+		{"projects", "contacts_new", "INTEGER"},
 		{"agent_chat_messages", "files", "TEXT"},
 		{"agent_chat_messages", "writer", "TEXT"},
 		{"chat_queue", "whysince", "INTEGER NOT NULL DEFAULT 0"},

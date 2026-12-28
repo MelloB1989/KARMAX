@@ -80,3 +80,60 @@ func TestAProjectNeedsAnOwnerWhenItIsSaid(t *testing.T) {
 		t.Error("contacts of no project")
 	}
 }
+
+func TestARunningLeadHearsOnceOfOtherContacts(t *testing.T) {
+	t.Parallel()
+	f, _, d, repo := leadFleet(t, 0)
+	repo.set("c1", "plan.yaml", sampleFile(t, "plan.yaml"))
+	ctx := context.Background()
+	ada := fleetapi.Contact{Role: "owner", Name: "Ada", Login: "ada@example.com"}
+	if _, err := f.AddProject(ctx, fleetapi.ProjectAdd{ID: "wordcount", Repo: "wordcount", Plan: "plan.yaml", Contacts: []fleetapi.Contact{ada}}, t0); err != nil {
+		t.Fatal(err)
+	}
+	f.Settle()
+	p, err := f.db.Project("wordcount")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(l ...fleetapi.Contact) {
+		t.Helper()
+		if _, err := f.SetContacts(p.ID, l, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told := func() (out []string) {
+		for _, s := range d.toldLead() {
+			if strings.Contains(s, "whom you may ask are others now") {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	set(ada) // the same ones
+	f.tellContacts(ctx, *p)
+	if l := told(); len(l) != 0 {
+		t.Fatalf("told of nothing new: %q", l)
+	}
+	set(ada, fleetapi.Contact{Role: "uat", Name: "Cy", Email: "cy@example.net"})
+	d.setBusy(true)
+	f.tellContacts(ctx, *p)
+	if l := told(); len(l) != 0 {
+		t.Fatalf("told while it was busy: %q", l)
+	}
+	d.setBusy(false)
+	for range 3 {
+		f.tellContacts(ctx, *p)
+	}
+	if l := told(); len(l) != 1 || !strings.Contains(l[0], "owner Ada, uat Cy") {
+		t.Errorf("told %q", l)
+	}
+	// One started anew has them in its brief.
+	set(ada)
+	d.mu.Lock()
+	d.created = t0.Add(time.Hour)
+	d.mu.Unlock()
+	f.tellContacts(ctx, *p)
+	if l := told(); len(l) != 1 || len(d.briefs()) != 2 {
+		t.Errorf("told %q, %d briefs", l, len(d.briefs()))
+	}
+}

@@ -89,10 +89,11 @@ type Host interface {
 	// Request asks people something, or tells them, as Notify does and under the
 	// same rules, Reads too. It stays open until somebody answers it in the
 	// fleet, or Settle says how it ended elsewhere. A Key that was used is not
-	// sent again. fleetd does not tell the extension of an answer in the fleet.
+	// sent again. With nobody to ask it is ErrNobodyAsked. fleetd does not tell the extension of an answer in the fleet.
 	Request(r Request) error
 	// Settle ends what Request or Notify told under a key, for everybody: it is
-	// read, and a request shows who decided and where. No such key is no error.
+	// read, and a request shows who decided and where. Doing it
+	// again is no error; a key that nothing was told under is ErrUnknownKey.
 	Settle(key string, a Answer) error
 	// Reads sets what says which notices somebody may still read, by their
 	// keys: f returns those of keys that p may. fleetd asks when it pushes and
@@ -116,6 +117,21 @@ type Notice struct {
 	// person once.
 	Key string
 }
+
+// Error is a code of what Request and Settle refuse, for errors.Is: the words
+// around it may change, the code does not.
+type Error string
+
+func (e Error) Error() string { return string(e) }
+
+const (
+	// ErrNobodyAsked is a request that nobody may read who was to be asked, nor
+	// an operator: nothing was filed.
+	ErrNobodyAsked Error = "nobody_asked"
+	// ErrUnknownKey is a key to settle under which nothing was told, or so long
+	// ago that it is forgotten. A Request that comes later is not settled by it.
+	ErrUnknownKey Error = "unknown_key"
+)
 
 // Request is one thing to ask people.
 type Request struct {
