@@ -56,7 +56,8 @@ const (
 	ApprovalMilestone = "milestone" // a milestone's sign-off
 	ApprovalView      = "view"      // a view's command, run by fleetd (Ref: its hash)
 	// ApprovalMemory is a fact that a lead proposes for the memory all share. It waits in the list: nobody is written to.
-	ApprovalMemory = "memory"
+	ApprovalMemory    = "memory"
+	ApprovalAssistant = "assistant" // what KARMAX itself asks for: kept there, and never a row here (assistant.go)
 )
 
 // AddApproval files a pending request and returns its id.

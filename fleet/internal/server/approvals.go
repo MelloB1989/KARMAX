@@ -17,7 +17,8 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
-// The approvals as people see and decide them: the operator's side all of them, a member what its entries name.
+// The approvals as people see and decide them: the operator's side all of the fleet's, a member what its entries name.
+// The assistant's own are for the people whose group names that kind and for nobody else, an admin device neither.
 
 // ApprovalOps is fleetd's side of them.
 type ApprovalOps interface {
@@ -25,9 +26,18 @@ type ApprovalOps interface {
 	ApprovalByID(id int64) (ledger.Approval, error)
 	ApprovalProject(a ledger.Approval) string
 	ApprovalsChanged() <-chan struct{}
+	// AssistantUnread is why the assistant's own approvals cannot be read now, "" when they can or are not to be.
+	AssistantUnread() string
+	// AssistantMore is how many more of the assistant's wait than are on the list.
+	AssistantMore() int
 	ApprovalView(a ledger.Approval, who daemon.Decider) fleetapi.ApprovalItem
 	DecideSeen(ctx context.Context, id int64, who daemon.Decider, in fleetapi.ApprovalDecide, now time.Time) (ledger.Approval, error)
+	// AskCode has a code sent and decides nothing.
+	AskCode(ctx context.Context, id int64, who daemon.Decider, in fleetapi.ApprovalDecide) (fleetapi.ApprovalCode, error)
 }
+
+// anyOfAssistant stands for all of the assistant's: a right to them is by kind alone.
+var anyOfAssistant = ledger.Approval{Kind: ledger.ApprovalAssistant}
 
 type approvals struct {
 	ops   Ops
@@ -49,6 +59,10 @@ func approvalRoutes(route func(string, func(http.ResponseWriter, *http.Request) 
 type approvalSight struct {
 	desk   ApprovalOps
 	member *Caller
+	// person is whose groups count for the assistant's: the member, or who is at an admin device. host is the operator's
+	// token on fleetd's own machine, which needs none. The full token is neither.
+	person *Caller
+	host   bool
 	who    daemon.Decider
 }
 
@@ -61,7 +75,9 @@ func (a *approvals) sight(r *http.Request, member *Caller) (approvalSight, error
 	if s.who.Operator = member == nil && isOperator(r); s.who.Operator {
 		s.who.Login = ledger.Operator
 	}
-	if c := cmp.Or(member, callerOf(r)); c != nil {
+	s.person = cmp.Or(member, callerOf(r))
+	s.host = s.who.Operator && s.person == nil
+	if c := s.person; c != nil {
 		s.who.Login, s.who.Name = c.Login, shownName(c.Person, c.Name)
 	}
 	return s, nil
@@ -69,23 +85,29 @@ func (a *approvals) sight(r *http.Request, member *Caller) (approvalSight, error
 
 // sightOf is what a person's device sees of the approvals, asked by nobody's request.
 func sightOf(desk ApprovalOps, c *Caller) approvalSight {
-	s := approvalSight{desk: desk, member: c, who: daemon.Decider{Login: c.Login, Name: c.Name}}
+	s := approvalSight{desk: desk, member: c, person: c, who: daemon.Decider{Login: c.Login, Name: c.Name}}
 	if c.Role == string(fleetapi.RoleAdmin) && !c.Own {
 		s.member, s.who.Operator = nil, true
 	}
 	return s
 }
 
-// given says an entry of the member's covers an approval.
+// given says who asks has a right to an approval: by an entry that covers it, or as the operator's side.
 func (s approvalSight) given(api string, a ledger.Approval) bool {
-	if s.member == nil {
+	c := s.member
+	if a.Kind == ledger.ApprovalAssistant {
+		if s.host {
+			return true
+		}
+		c = s.person // nil has no rules
+	} else if c == nil {
 		return true
 	}
 	if a.Kind == ledger.ApprovalMemory { // an operator's alone, to see and to decide
 		return false
 	}
 	project := s.desk.ApprovalProject(a)
-	return slices.ContainsFunc(s.member.rules(api), func(r ruled) bool {
+	return slices.ContainsFunc(c.rules(api), func(r ruled) bool {
 		return r.Approval(a.Kind, identity.Base(a.Agent), project)
 	})
 }
@@ -93,14 +115,15 @@ func (s approvalSight) given(api string, a ledger.Approval) bool {
 // as is who the caller is to one approval; decide counts with view alone.
 func (s approvalSight) as(a ledger.Approval) daemon.Decider {
 	who := s.who
-	who.Vouched = s.member != nil && s.given(allow.ApprovalsView, a) && s.given(allow.ApprovalsDecide, a)
+	given := s.given(allow.ApprovalsView, a) && s.given(allow.ApprovalsDecide, a)
+	who.Vouched, who.Operator = s.member != nil && given, who.Operator && given
 	return who
 }
 
 func (s approvalSight) item(a ledger.Approval) fleetapi.ApprovalItem {
 	who := s.as(a)
 	out := s.desk.ApprovalView(a, who)
-	if s.member != nil && !who.Vouched && a.State == ledger.Pending {
+	if s.person != nil && !who.Vouched && !who.Operator && a.State == ledger.Pending {
 		out.MayDecide = false
 		out.WhyNot = "no group of yours may decide on this one"
 	}
@@ -108,7 +131,7 @@ func (s approvalSight) item(a ledger.Approval) fleetapi.ApprovalItem {
 }
 
 func (s approvalSight) board(now time.Time) (fleetapi.ApprovalBoard, error) {
-	out := fleetapi.ApprovalBoard{Open: []fleetapi.ApprovalItem{}, Decided: []fleetapi.ApprovalItem{}}
+	out := fleetapi.ApprovalBoard{Open: []fleetapi.ApprovalItem{}, Decided: []fleetapi.ApprovalItem{}, Unread: []fleetapi.UnreadSource{}, More: []fleetapi.MoreOpen{}}
 	l, err := s.desk.ApprovalsSince(now.Add(-fleetapi.ApprovalsKept))
 	if err != nil {
 		return out, err
@@ -123,6 +146,13 @@ func (s approvalSight) board(now time.Time) (fleetapi.ApprovalBoard, error) {
 			out.Decided = append(out.Decided, s.item(a))
 		}
 	}
+	if why := s.desk.AssistantUnread(); why != "" && s.given(allow.ApprovalsView, anyOfAssistant) {
+		out.Unread = append(out.Unread, fleetapi.UnreadSource{Source: fleetapi.SourceAssistant, Why: why})
+	}
+	if n := s.desk.AssistantMore(); n > 0 && s.given(allow.ApprovalsView, anyOfAssistant) {
+		out.More = append(out.More, fleetapi.MoreOpen{Source: fleetapi.SourceAssistant, Open: n})
+	}
+	slices.SortStableFunc(out.Open, func(a, b fleetapi.ApprovalItem) int { return a.At.Compare(b.At) })
 	slices.SortStableFunc(out.Decided, func(a, b fleetapi.ApprovalItem) int { return b.Decided.Compare(a.Decided) })
 	return out, nil
 }
@@ -132,7 +162,13 @@ func (a *approvals) board(w http.ResponseWriter, r *http.Request, member *Caller
 	if err != nil {
 		return nil, err
 	}
-	return heldUntilNew(w, r, &a.holds, s.who.Login, "boards", s.desk.ApprovalsChanged, func() (any, error) { return s.board(time.Now()) })
+	return heldUntilNew(w, r, &a.holds, s.who.Login, "boards", s.desk.ApprovalsChanged, func() (any, error) {
+		s, err := a.sight(r, member) // anew: an admin's groups may have changed while it was held
+		if err != nil {
+			return nil, err
+		}
+		return s.board(time.Now())
+	})
 }
 
 // one is the approval a request names, when its caller sees it: one that is not there is refused the same way.
@@ -141,7 +177,13 @@ func (s approvalSight) one(r *http.Request) (ledger.Approval, error) {
 	if err != nil {
 		return ledger.Approval{}, badRequest{fmt.Errorf("approval %q: want its number", r.PathValue("id"))}
 	}
+	if ledger.OfAssistant(id) && !s.given(allow.ApprovalsView, anyOfAssistant) {
+		return ledger.Approval{}, notYours("approval", r.PathValue("id"))
+	}
 	a, err := s.desk.ApprovalByID(id)
+	if errors.Is(err, daemon.ErrAssistantAway) {
+		return a, told{err}
+	}
 	if s.member == nil {
 		return a, err
 	}
@@ -180,15 +222,24 @@ func (a *approvals) decide(_ http.ResponseWriter, r *http.Request, member *Calle
 		return nil, err
 	}
 	who := s.as(one)
-	if member != nil && !who.Vouched {
-		return nil, member.refuses(allow.ApprovalsDecide, "no entry of theirs covers this approval")
+	if s.person != nil && !who.Vouched && !who.Operator {
+		return nil, s.person.refuses(allow.ApprovalsDecide, "no entry of theirs covers this approval")
 	}
-	now, err := s.desk.DecideSeen(r.Context(), one.ID, who, in, time.Now())
-	if errors.Is(err, daemon.ErrBadInput) || errors.Is(err, daemon.ErrRefused) || errors.Is(err, daemon.ErrConflict) {
+	var now ledger.Approval
+	var code fleetapi.ApprovalCode
+	if in.CodeOnly {
+		code, err = s.desk.AskCode(r.Context(), one.ID, who, in)
+	} else {
+		now, err = s.desk.DecideSeen(r.Context(), one.ID, who, in, time.Now())
+	}
+	if errors.Is(err, daemon.ErrBadInput) || errors.Is(err, daemon.ErrRefused) || errors.Is(err, daemon.ErrConflict) || errors.Is(err, daemon.ErrAssistantAway) {
 		err = told{err} // these say why in words for whoever decides
 	}
-	if err != nil {
+	switch {
+	case err != nil:
 		return nil, err
+	case in.CodeOnly:
+		return code, nil
 	}
 	return s.item(now), nil
 }

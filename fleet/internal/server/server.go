@@ -303,7 +303,7 @@ func answer(w http.ResponseWriter, v any, err error) {
 		if errors.Is(err, daemon.ErrGone) {
 			code = http.StatusGone
 		}
-		if errors.Is(err, errDraining) {
+		if errors.Is(err, errDraining) || errors.Is(err, daemon.ErrAssistantAway) {
 			code = http.StatusServiceUnavailable
 		}
 		if ue, ok := err.(unauthorized); ok {
