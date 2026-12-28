@@ -354,20 +354,26 @@ func undim(styled string) (screen string, lines []dimLine) {
 var sgr = regexp.MustCompile(`^\x1b\[([0-9;]*)m`)
 
 // aPaste is how the input box shows a long paste.
-var aPaste = regexp.MustCompile(`\[Pasted text #\d+(?: \+\d+ lines)?\]`)
+var aPaste = regexp.MustCompile(`\[Pasted text #\d+(?: \+\d+ lines?)?\]`)
 
 // isOf says an input box holds text, or a part of it, and nothing else.
 func isOf(box, text string) bool {
+	if hidden, cols, shown, is := scrolled(box); is {
+		return endsIn(text, shown, hidden, cols)
+	}
 	box = loose(box)
 	return box != "" && (strings.Contains(loose(text), box) || pasteAlone.MatchString(box))
 }
 
-var pasteAlone = regexp.MustCompile(`^\[Pastedtext#\d+(?:\+\d+lines)?\]$`)
+var pasteAlone = regexp.MustCompile(`^\[Pastedtext#\d+(?:\+(\d+)lines?)?\]$`)
 
 // besides says an input box holds text and something beside it.
 func besides(box, text string) bool {
 	if isOf(box, text) {
 		return false
+	}
+	if _, _, _, is := scrolled(box); is { // most of it is not to be seen
+		return true
 	}
 	return strings.Contains(loose(box), loose(text)) || aPaste.MatchString(box)
 }
@@ -381,7 +387,8 @@ func (m *Manager) screen(ctx context.Context, name string) (string, error) {
 }
 
 // readBox is the input box of a Claude Code screen (between its last two
-// rules, after its ❯), and the screen from the box on.
+// rules, after its ❯), and the screen from the box on. Of a text taller than
+// the box it is what shows, after the rule that says how many rows do not: see scrolled.
 func readBox(screen string) (box, from string, err error) {
 	if d := reconcile.Blocking(screen); d != "" {
 		return "", "", fmt.Errorf("%w: it shows %s, to be answered at its terminal", ErrNotTaking, d)
@@ -395,6 +402,9 @@ func readBox(screen string) (box, from string, err error) {
 	}
 	if top < 0 || top+1 >= bottom {
 		return "", "", fmt.Errorf("%w: its input box is not on its screen", ErrNotTaking)
+	}
+	if above.MatchString(strings.TrimSpace(lines[top])) {
+		return strings.TrimSpace(lines[top]) + "\n" + strings.TrimSpace(strings.Join(lines[top+1:bottom], "\n")), strings.Join(lines[top:], "\n"), nil
 	}
 	box, ok := strings.CutPrefix(strings.TrimSpace(strings.Join(lines[top+1:bottom], "\n")), "❯")
 	if !ok {
@@ -411,6 +421,9 @@ func holdsText(box, text string) bool {
 	first, _, _ := strings.Cut(text, "\n")
 	if r := []rune(first); len(r) > 30 {
 		first = string(r[:30])
+	}
+	if _, _, _, is := scrolled(box); is {
+		return isOf(box, text)
 	}
 	return strings.Contains(box, "[Pasted text") || strings.Contains(box, strings.TrimSpace(first))
 }

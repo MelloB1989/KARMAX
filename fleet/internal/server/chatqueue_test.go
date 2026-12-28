@@ -23,7 +23,7 @@ import (
 
 func init() {
 	queueLook, queueQuick, queueHeld, queueProof, queueGrace = 10*time.Millisecond, 200*time.Millisecond, 10*time.Second, 300*time.Millisecond, 300*time.Millisecond
-	queueSettle, queueFiles, queueAway = 10*time.Millisecond, 4*time.Second, 2*time.Second
+	queueSettle, queueFiles, queueAway, queueDoubt = 10*time.Millisecond, 4*time.Second, 2*time.Second, 2*time.Second
 }
 
 // queueDesk is a desk with an input box: Say puts what it is given into the transcript.
@@ -71,7 +71,7 @@ func (d *queueDesk) Enter(ctx context.Context, name, text string, may func() err
 	stands, stuck := d.typed == desk.TypedStands, d.stuck
 	d.mu.Unlock()
 	if !stands || stuck {
-		return fmt.Errorf("%w: it was not sent", desk.ErrNotTaking)
+		return desk.ErrDoubt
 	}
 	return d.Say(ctx, name, text, func() error { return nil })
 }
@@ -670,6 +670,29 @@ func TestQueueStandsInTheBox(t *testing.T) {
 	if got := words(c.desk.got()); !slices.Equal(got, []string{"one", "two"}) {
 		t.Errorf("%q", got)
 	}
+}
+
+// It stands there and cannot be sent: its writer is told soon, and nobody waits behind it any longer than for the box.
+func TestQueueDoubtIsTold(t *testing.T) {
+	t.Parallel()
+	c := newQueueRig(t)
+	c.desk.stuck = true
+	_, one := c.send(writerIP(1), "message-one", "one", true)
+	_, two := c.send(writerIP(2), "message-two", "two", true)
+	c.until("its writer is told", func() bool {
+		x, _ := c.db.QueuedByID(one.Message)
+		return x.State == ledger.QueueUnsure && x.Why == fleetapi.WhyStands
+	})
+	c.desk.blocks(fleetapi.WhyBox)
+	c.until("the next waits for the box", func() bool {
+		x, _ := c.db.QueuedByID(two.Message)
+		return x.State == ledger.QueueWaiting && x.Why == fleetapi.WhyBox
+	})
+	c.desk.mu.Lock()
+	c.desk.stuck = false
+	c.desk.mu.Unlock()
+	c.desk.blocks("")
+	c.until("the next is in", func() bool { return len(c.desk.got()) == 1 })
 }
 
 // A stream shows everybody's waiting messages, and the same id when the transcript has them; who may not see the session sees nothing.

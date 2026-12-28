@@ -1,10 +1,12 @@
 package desk
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -69,6 +71,10 @@ func (m *Manager) Typed(ctx context.Context, name, text string) (Typed, error) {
 	return TypedGone, nil
 }
 
+// ErrDoubt, an ErrNotTaking too, is a text that Enter does not send: something
+// may stand beside it in the input box, or it is not to be told apart there.
+var ErrDoubt = fmt.Errorf("%w: it is not sure that the message stands alone in its input box", ErrNotTaking)
+
 // errNotThere is a text that does not stand in the input box any more: sent there, or taken out.
 var errNotThere = fmt.Errorf("%w: the message does not stand in its input box any more", ErrNotTaking)
 
@@ -86,22 +92,23 @@ func (m *Manager) stands(ctx context.Context, name, mark, text string) (bool, er
 }
 
 // wholeOf is isOf for a text that Enter is to be pressed on: a box that shows
-// a few letters of it may hold what somebody types there after it was sent.
-// Only a text taller than the box is shown in part.
+// a few letters of it may hold what somebody types there after it was sent, and
+// a paste of another number of lines is another's.
 func wholeOf(box, text string) bool {
-	b, t := loose(box), loose(text)
-	return b == t || isOf(box, text) && (pasteAlone.MatchString(b) || strings.Count(strings.TrimSpace(box), "\n") >= tallBox && len(b) >= tallText)
+	if _, _, _, is := scrolled(box); is {
+		return isOf(box, text)
+	}
+	b := loose(box)
+	if m := pasteAlone.FindStringSubmatch(b); m != nil {
+		return cmp.Or(m[1], "0") == strconv.Itoa(strings.Count(text, "\n"))
+	}
+	return b == loose(text)
 }
-
-const (
-	tallBox  = 4
-	tallText = 100
-)
 
 // Enter sends text that stands in session name's input box since a Say that
 // failed (TypedStands): it presses Enter on it, and never pastes anything. may
 // is as Say's. ErrNotTaking says that Enter was not pressed, or did nothing:
-// the text is not there, not alone, or a dialog is up; Typed and the
+// a dialog is up, or, ErrDoubt, the text is not there, or not alone; Typed and the
 // transcript say what became of it.
 func (m *Manager) Enter(ctx context.Context, name, text string, may func() error) (err error) {
 	text = plainMessage(text)
@@ -117,7 +124,7 @@ func (m *Manager) Enter(ctx context.Context, name, text string, may func() error
 	if stood, err := m.stands(ctx, name, mark, text); err != nil {
 		return err
 	} else if !stood {
-		return errNotThere
+		return ErrDoubt // or it is gone: Typed says which
 	}
 	if may != nil {
 		if err := may(); err != nil {
@@ -144,9 +151,9 @@ func (m *Manager) Enter(ctx context.Context, name, text string, may func() error
 		case err != nil:
 			return err
 		case !isOf(box, text) && besides(box, text):
-			return errTyping
+			return ErrDoubt
 		case !wholeOf(box, text):
-			return errNotThere
+			return ErrDoubt
 		}
 		// Only while the screen is still the one that was just read, with the text in it.
 		out, err := m.runIn(ctx, from, append([]string{"/bin/sh", "-c", pressScript, "sh", "=" + name + ":", "", m.Tmux}, m.tmuxArgs()...))
@@ -166,5 +173,5 @@ func (m *Manager) Enter(ctx context.Context, name, text string, may func() error
 		m.touch()
 		return nil
 	}
-	return fmt.Errorf("%w: the text stands in its input box, not sent", ErrNotTaking)
+	return fmt.Errorf("%w: the text stands in its input box, not sent", ErrDoubt)
 }

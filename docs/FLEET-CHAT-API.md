@@ -281,11 +281,11 @@ in fleetd's ledger, over a restart too.
 | `state` | |
 |---|---|
 | `waiting` | it can be taken back. `why`: `behind` others, somebody's words in the `box`, the session `asks` something, is `starting`, has no input box on its `screen`; `files`: one cannot be fetched, which is tried for 10 minutes; `rights` or `fleet`: they cannot be read, or fleetd failed, and it is tried again |
-| `going` | it is being typed in. `stands`: it is in the box, and Enter did nothing yet |
+| `going` | it is being typed in. `stands`: it is in the box, and was not sent yet: Enter did nothing, or something may stand beside it. After 2 minutes of that it is `unsure` |
 | `sent` | Claude Code has it, and will read it when its turn allows |
 | `expired` | it waited for 6 hours |
 | `refused` | `rights`: you may not write there any more, which is read again right before it goes in; `device`: for a minute the tailnet has not known the device you wrote it on (one that is only switched off is known); `over`: the session ended; `files`: a file is gone, or could not be fetched for 10 minutes |
-| `unsure` | fleetd stopped, or tmux failed, while it was typed in, or it stood in the box and somebody at the terminal took it out, and neither the box nor the transcript shows it. It is never sent again by itself: look, and write it anew under another `id` |
+| `unsure` | `stands`: it is still in the box, to be sent or taken out at the terminal, and the others wait for the box. Else fleetd stopped, or tmux failed, while it was typed in, or it stood in the box and somebody at the terminal took it out, and neither the box nor the transcript shows it. It is never sent again by itself: look, and write it anew under another `id` |
 
 ```sh
 curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef/messages/w-0123456789abcdef

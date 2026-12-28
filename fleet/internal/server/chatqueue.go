@@ -63,6 +63,7 @@ var (
 	queueKeeps  = 6 * time.Hour          // how long a message waits at most
 	queueFiles  = 10 * time.Minute       // and for a file of it that cannot be fetched, with all the others behind it
 	queueAway   = time.Minute            // and for its writer's device, once the tailnet does not know it any more
+	queueDoubt  = 2 * time.Minute        // and in the box, where it cannot be told apart, or Enter does nothing
 	queueProof  = 10 * time.Second       // how long a transcript has to show a message after fleetd was stopped
 	queueTells  = 24 * time.Hour         // how long a message that did not go is shown to its writer after they first saw it
 	queueLate   = 5 * time.Second        // how far a transcript's clock may be off
@@ -465,6 +466,9 @@ func (q *ChatQueue) enter(ctx context.Context, r *http.Request, look deskLooker,
 		return false, nil
 	}
 	if typed, e := look.Typed(ctx, s.Name, text); e == nil && typed == desk.TypedStands {
+		if errors.Is(err, desk.ErrDoubt) && q.lacking(x, fleetapi.WhyStands) >= queueDoubt {
+			return q.end(x, ledger.QueueUnsure, fleetapi.WhyStands)
+		}
 		_, _ = q.waits(x, fleetapi.WhyStands)
 	}
 	if errors.Is(err, desk.ErrNotTaking) {
