@@ -204,6 +204,7 @@ type Fleet struct {
 	merges mergeState
 	bg     bgState // the passes running beside the tick (big.go)
 
+	ruling   rulingState  // rules.go
 	refusals refusalState // gitrefusals.go: refused repos not told yet
 
 	chats       *agentchat.Manager // agentchats.go; nil without a tailnet
@@ -1493,10 +1494,16 @@ func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now t
 			return err
 		}
 	}
-	if _, ok := f.cfg.Worker(from); ok && kind == "" {
+	if _, ok := f.cfg.Worker(from); ok && (kind == "" || kind == ledger.KindReport) {
+		said := text
 		for note := range strings.Lines(withSyncNotes("", f.syncBack(ctx, from, f.reportTask(from, now), branchesIn(text, from)...))) { // syncback.go: the agent's commits reach canonical first
 			text += own(note)
 		}
+		note, err := f.checkReport(ctx, from, to, said, now) // rules.go: one that lacks what its task owes goes back
+		if err != nil {
+			return err
+		}
+		text += own(note)
 	}
 	return f.deliverMsg(ctx, from, to, text, "", kind, now, true)
 }

@@ -323,12 +323,16 @@ type RunRequest struct {
 	// task's are cleared.
 	Skills  []string
 	Project string
+	// Kind is what the fleet's rules know the work as (rules.go).
+	Kind string
 	// Milestone and Item are the plan task a dispatch runs, filed with Project in place.
 	Milestone, Item string
 
 	// next: a pane taken before the brief sends the run to the next agent;
 	// otherwise it waits for the pane.
 	next bool
+	// ruled: the fleet's rules apply to it (rules.go).
+	ruled bool
 }
 
 // RunReply is where a run went.
@@ -385,7 +389,11 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	// Checked before anything is placed; again once the agent is known, as
 	// the operator's published skills never go to a sandbox.
 	admin := in.AdminWork && f.OperatorAssigner(in.From)
-	want, err := f.taskSkills(in.Project, in.From, in.Skills, f.givesSkills(in, admin), admin && (in.Agent == "" || !f.Sandbox(in.Agent)))
+	names, err := f.ruledSkills(&in, f.givesSkills(in, admin), in.Agent != "" && f.Sandbox(in.Agent)) // rules.go
+	if err != nil {
+		return RunReply{}, err
+	}
+	want, err := f.taskSkills(in.Project, in.From, names, f.givesSkills(in, admin), admin && (in.Agent == "" || !f.Sandbox(in.Agent)))
 	if err != nil {
 		return RunReply{}, err
 	}
@@ -470,7 +478,11 @@ func (f *Fleet) start(ctx context.Context, in RunRequest, rep RunReply, admin bo
 		}
 		return rep, err
 	}
-	want, err := f.taskSkills(in.Project, in.From, in.Skills, f.givesSkills(in, admin), admin && !f.Sandbox(rep.Agent))
+	names, err := f.ruledSkills(&in, f.givesSkills(in, admin), f.Sandbox(rep.Agent))
+	var want []taskSkill
+	if err == nil {
+		want, err = f.taskSkills(in.Project, in.From, names, f.givesSkills(in, admin), admin && !f.Sandbox(rep.Agent))
+	}
 	if err == nil {
 		err = f.giveSkills(ctx, rep.Agent, rep.Task, want)
 	}
@@ -589,6 +601,11 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 	if err := f.db.SetTaskModel(rep.Task, in.Model); err != nil {
 		return RunReply{}, err
 	}
+	if in.ruled && !f.Sandbox(rep.Agent) {
+		if err := f.db.SetTaskKind(rep.Task, in.Kind); err != nil {
+			return RunReply{}, err
+		}
+	}
 	// Filed before the brief, so the task's first secret exec sees its project.
 	if in.Project != "" {
 		if err := f.db.SetTaskPlan(rep.Task, in.Project, in.Milestone, in.Item); err != nil {
@@ -623,6 +640,12 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver 
 	note, err := f.syncOut(ctx, rep.Agent, in.Repo) // links.go: the host's mirror is current before the brief
 	if err == nil && note != "" {
 		text += own("\n\n[fleetd] " + note)
+	}
+	if err == nil {
+		var rules string
+		if rules, err = f.rulesBrief(rep.Task); rules != "" {
+			text += own("\n\n" + rules)
+		}
 	}
 	if err == nil {
 		if n := f.briefNotes(ctx, rep.Task, in.Brief); n != "" {

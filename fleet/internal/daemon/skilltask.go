@@ -97,7 +97,7 @@ func (f *Fleet) mayUseLibrary(project, from string) error {
 }
 
 // taskSkills finds each named skill in the project's library, then, with
-// operator, in the operator's published skills. admin is a run of the
+// operator, in the operator's published skills, then in the fleet's library. admin is a run of the
 // operator's side with the full scope: no one else gives skills. A name found
 // in neither is the caller's error.
 func (f *Fleet) taskSkills(project, from string, names []string, admin, operator bool) ([]taskSkill, error) {
@@ -129,6 +129,9 @@ func (f *Fleet) taskSkills(project, from string, names []string, admin, operator
 	}
 	if operator && f.cfg.Skills.On() {
 		libs = append(libs, lib{"operator", &skills.Registry{Dirs: f.cfg.Skills.SkillDirs(f.cfg.Home), Except: append(f.cfg.Skills.Unpublished(), reserved...)}})
+	}
+	if dirs := f.cfg.Skills.LibraryDirs(f.cfg.Home); len(dirs) > 0 {
+		libs = append(libs, lib{"library", f.sourceReg("library")})
 	}
 	var out []taskSkill
 	for _, n := range want {
@@ -237,13 +240,16 @@ func (f *Fleet) siblingSkills(worker, task string, want []taskSkill) (held map[s
 }
 
 // sourceReg is the registry a task's skill came from: operator or
-// project/<id>; nil when that source is no more.
+// project/<id> or library; nil when that source is no more.
 func (f *Fleet) sourceReg(source string) *skills.Registry {
 	if source == "operator" {
 		if !f.cfg.Skills.On() {
 			return nil
 		}
 		return &skills.Registry{Dirs: f.cfg.Skills.SkillDirs(f.cfg.Home), Except: append(f.cfg.Skills.Unpublished(), f.reservedSkills()...)}
+	}
+	if dirs := f.cfg.Skills.LibraryDirs(f.cfg.Home); source == "library" && len(dirs) > 0 {
+		return &skills.Registry{Dirs: dirs, Except: append(f.cfg.Skills.Unpublished(), f.reservedSkills()...)}
 	}
 	if p, ok := strings.CutPrefix(source, "project/"); ok && skills.Name.MatchString(p) {
 		return &skills.Registry{Dirs: []string{f.libDir(p)}, Except: f.reservedSkills()}

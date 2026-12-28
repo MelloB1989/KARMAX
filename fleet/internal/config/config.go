@@ -178,6 +178,17 @@ type Skills struct {
 	// Except are names never published; default the three fleetctl writes
 	// itself (`skill install`) and Claude Code's own synced folder.
 	Except []string `yaml:"except"`
+	// Library are directories of skills with a rules.yaml that says which work
+	// gets which (internal/rules); fleetd gives them itself. Default none.
+	Library []string `yaml:"library"`
+}
+
+// LibraryDirs are the library's directories, ~ and all.
+func (s Skills) LibraryDirs(home string) []string {
+	if len(s.Library) == 0 {
+		return nil
+	}
+	return Skills{Dirs: s.Library}.SkillDirs(home)
 }
 
 // On reports whether fleetd publishes skills.
