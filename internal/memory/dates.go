@@ -76,6 +76,20 @@ func OwnToken(ctx context.Context) bool {
 	return own
 }
 
+type operatorsEditKey struct{}
+
+// WithOperatorsEdit marks a call from a turn that is the operator's: a fact it
+// corrects stays with whoever could be told it. Unlike WithOwnToken it does not
+// let the call say where a fact came from.
+func WithOperatorsEdit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, operatorsEditKey{}, true)
+}
+
+func operatorsEdit(ctx context.Context) bool {
+	is, _ := ctx.Value(operatorsEditKey{}).(bool)
+	return is || OwnToken(ctx)
+}
+
 // hasEdit reports rows that reword or remove facts, which is no new event.
 func hasEdit(rows []row) bool {
 	return slices.ContainsFunc(rows, func(r row) bool { return r.entry.Role == roleEdit || !r.adds() })

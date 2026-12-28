@@ -329,10 +329,11 @@ func edit(handle, content string, src Source, about Date) MemoryEntry {
 
 // sourceOfEdit is where a reworded fact comes from: the fact it replaces and
 // whoever is changing it, for the narrower of their audiences. The operator who
-// tidies up with their own token says nothing new, so there it stays.
+// tidies up, with their own token or in a turn of theirs, says nothing new, so
+// there it stays.
 func (m *Manager) sourceOfEdit(ctx context.Context, handle string) Source {
 	of, _ := m.SourceOfFactsIn(ctx, []string{handle})
-	if OwnToken(ctx) {
+	if operatorsEdit(ctx) {
 		return of
 	}
 	return Narrowest(of, SourceFrom(ctx).AfterTurn(ctx))

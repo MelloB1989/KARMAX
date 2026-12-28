@@ -2090,8 +2090,14 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 	// same way an inbound message's sender would.
 	if member := strings.TrimSpace(r.URL.Query().Get("as")); member != "" {
 		ctx = connectorkit.WithActor(ctx, member)
-	} else if s.ownToken(r) && ownTokenTools[tools.CanonicalName(name)] {
+	} else if s.ownToken(r) && savingTools[tools.CanonicalName(name)] {
 		ctx = memory.WithOwnToken(ctx)
+	}
+	if savingTools[tools.CanonicalName(name)] {
+		ctx = writingFor(ctx)
+		if sessionOf(ctx).from.Operator {
+			ctx = memory.WithOperatorsEdit(ctx)
+		}
 	}
 	// A caller that sends in bulk (a clean-up, a backfill) says so, and what
 	// it changes in memory goes after what anyone asks for now.
@@ -2115,10 +2121,12 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tool": name, "ok": true, "output": res.Output})
 }
 
-// ownTokenTools are the tools that do more for the operator's own token: they
+// savingTools are the tools that do more for the operator's own token: they
 // may be told where a fact came from, and keep where a corrected one did. No
-// other is told of it, as some start a turn that would answer with it.
-var ownTokenTools = map[string]bool{tools.CanonicalName("memory.ingest"): true, tools.CanonicalName("memory.correct"): true}
+// other is told of it, as some start a turn that would answer with it. A
+// session's token saves with them for its turn (writingFor), and of these rights
+// has the second alone, in the operator's turn.
+var savingTools = map[string]bool{tools.CanonicalName("memory.ingest"): true, tools.CanonicalName("memory.correct"): true}
 
 // ownToken reports a request that shows the operator's own token. With no token
 // configured everybody has every right, and nobody has shown whose they are.

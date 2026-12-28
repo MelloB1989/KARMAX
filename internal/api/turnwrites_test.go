@@ -1,0 +1,123 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/MelloB1989/karmax/internal/sessiontoken"
+	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
+)
+
+// What a session saves or corrects with its own token is filed for the turn it
+// is on: a chat's as said in that chat, and corrected only where that chat may
+// see it. In the operator's turn and in a loop's, a correction leaves a fact
+// with those who could be told it, as the operator's own token does.
+func TestATurnWritesMemoryAsWhoeverItAnswers(t *testing.T) {
+	srv := newWorkerServer(t)
+	srv.mem.UseScopes(memory.ScopesOn)
+	mgr := srv.mem.For("a", "a")
+	orig := executeAgentTool
+	t.Cleanup(func() { executeAgentTool = orig; srv.mem.StopAll() })
+	executeAgentTool = func(ctx context.Context, _ *agent.Agent, name string, input map[string]any) (tools.ToolResult, error) {
+		if name == "memory.correct" {
+			return (&builtin.MemoryCorrectTool{MemoryMgr: mgr}).Execute(ctx, input)
+		}
+		return (&builtin.MemoryIngestTool{Store: srv.store, MemoryMgr: mgr, AgentID: "a"}).Execute(ctx, input)
+	}
+
+	at := func(chat, who string) memory.Source {
+		return memory.ChatSource("slack", "", chat, who, "m1", time.Now())
+	}
+	team := at("C1", "ana")
+	team.Group = true
+	dm := at("D1", "op")
+	dm.Operator, dm.Direct, dm.Audience = true, true, memory.AudienceOperator
+	member := at("D2", "bo")
+	member.Direct = true
+	turns := map[string]memory.Source{"operator": dm, "loop": memory.Internal("loop:digest"), "operator in the group": func() memory.Source {
+		s := team
+		s.Person = "op"
+		return s
+	}(), "member": member}
+	notes := map[string]*memory.Turn{}
+	srv.SetSessionSource(func(run string) memory.Source { return turns[run] }, false)
+	srv.SetSessionNotes(func(run string) *memory.Turn { return notes[run] })
+
+	call := func(run, tool string, in map[string]any) (ok bool, said string) {
+		t.Helper()
+		w, out := do(t, srv, http.MethodPost, "/api/tools/"+tool, sessiontoken.ForSession(workerTok, run), in)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s, %s: %d %s", run, tool, w.Code, w.Body)
+		}
+		ok, _ = out["ok"].(bool)
+		return ok, fmt.Sprint(out)
+	}
+	sees := func(who memory.Source, id string) bool {
+		t.Helper()
+		ok, err := mgr.As(who.Asker()).Sees(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	n := 0
+	fact := func(from memory.Source) string {
+		t.Helper()
+		n++
+		id := fmt.Sprintf("fact-%d", n)
+		if _, err := mgr.Save(context.Background(), memory.MemoryEntry{ID: id, Role: "memory", Content: fmt.Sprintf("Gate %d opens at nine.", n), Source: from}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	for run, src := range turns {
+		notes[run] = new(memory.Turn)
+		may := src.Operator || src.Conversation == team.Conversation
+		id := fact(team)
+		if ok, said := call(run, "memory.correct", map[string]any{"id": id, "content": "The gate opens at ten."}); ok != may {
+			t.Errorf("%s corrects the group's fact: %v, want %v: %s", run, ok, may, said)
+		}
+		if !sees(team, id) {
+			t.Errorf("%s: the group lost its fact", run)
+		}
+		if sees(member, id) {
+			t.Errorf("%s: another chat is told the group's fact", run)
+		}
+		private := fact(dm)
+		if ok, _ := call(run, "memory.correct", map[string]any{"id": private, "content": "The gate opens at ten."}); ok != src.Operator {
+			t.Errorf("%s corrects the operator's fact: %v", run, ok)
+		}
+		if sees(team, private) || sees(member, private) {
+			t.Errorf("%s: a chat is told the operator's fact", run)
+		}
+
+		text := "The " + strings.ReplaceAll(run, " ", "-") + " shed holds the spare keys of the boat."
+		if ok, said := call(run, "memory.ingest", map[string]any{"content": text, "category": "context"}); !ok {
+			t.Errorf("%s saves nothing: %s", run, said)
+		}
+		for name, who := range map[string]memory.Source{"operator": dm, "group": team, "member": member} {
+			got, err := mgr.As(who.Asker()).Search(context.Background(), memory.Query{Text: text, TopK: 20})
+			if err != nil {
+				t.Fatal(err)
+			}
+			told := false
+			for _, r := range got {
+				told = told || strings.Contains(r.Entry.Content, text)
+			}
+			if want := who.Operator || who.Conversation == src.Conversation; told != want {
+				t.Errorf("what %s saves is told to the %s: %v, want %v", run, name, told, want)
+			}
+		}
+		if ok, _ := call(run, "memory.ingest", map[string]any{"content": "Kites fly on Sunday, " + run, "category": "context", "source_channel": "slack", "source_chat": "C9"}); ok {
+			t.Errorf("%s says where a fact is from", run)
+		}
+	}
+}
