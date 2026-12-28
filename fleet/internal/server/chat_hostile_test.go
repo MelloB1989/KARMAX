@@ -383,3 +383,28 @@ func TestASessionEndsAfterItsPersonsRight(t *testing.T) {
 }
 
 var _ ChatDesk = (*desk.Manager)(nil)
+
+// That tmux, or fleetd's own database, does not answer now is no end of a chat: neither its status nor 409 says so.
+func TestAChatNobodyCouldLookAtHasNotEnded(t *testing.T) {
+	t.Parallel()
+	for want, s := range map[string]fleetapi.DeskSession{
+		fleetapi.ChatIdle:  {Claude: "x", Error: "tmux: server exited unexpectedly", Unseen: true},
+		fleetapi.ChatEnded: {Claude: "x", Error: "it was not started again"},
+	} {
+		if got := chatStatus(s); got != want {
+			t.Errorf("%+v is %s, want %s", s, got, want)
+		}
+	}
+	guest := &Caller{Role: "guest"}
+	next := make(chan struct{})
+	st := newStanding(guest, next, func() <-chan struct{} { return next }, func() (*Caller, error) { return nil, unreadable{errors.New("database is locked")} })
+	st.readFor = time.Minute
+	close(next)
+	r := httptest.NewRequest("POST", chats+"/chat-out/messages", nil)
+	_, err := chatNow(r.WithContext(context.WithValue(r.Context(), standingKey{}, st)))
+	rec := httptest.NewRecorder()
+	answer(rec, nil, chatErr(r, err))
+	if rec.Code != 503 {
+		t.Errorf("an access list that cannot be read now: %d %s", rec.Code, rec.Body)
+	}
+}

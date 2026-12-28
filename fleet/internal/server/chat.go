@@ -244,7 +244,7 @@ func chatCaller(r *http.Request) (chatRights, error) {
 func chatNow(r *http.Request) (chatRights, error) {
 	switch err := standingOf(r).now(); {
 	case isUnreadable(err) && !isAdmin(r):
-		return chatRights{}, conflict{errors.New("fleetd cannot read its access list now: try again")}
+		return chatRights{}, unavailable{errors.New("fleetd cannot read its access list now: try again")}
 	case err != nil && !isUnreadable(err):
 		return chatRights{}, forbidden{err}
 	}
@@ -603,6 +603,8 @@ func chatView(s fleetapi.DeskSession) fleetapi.ChatSession {
 
 func chatStatus(s fleetapi.DeskSession) string {
 	switch {
+	case s.Unseen: // a session nobody could look at has not ended
+		return fleetapi.ChatIdle
 	case !s.Running:
 		return fleetapi.ChatEnded
 	case s.Status == fleetapi.StatusWorking:
