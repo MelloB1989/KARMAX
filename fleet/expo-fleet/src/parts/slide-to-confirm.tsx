@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { AccessibilityInfo, Platform, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   useAnimatedStyle,
@@ -32,7 +32,9 @@ export type SlideLook = {
  * Slide to say yes. The app draws the knob, from how far it has gone (0 to 1).
  * Letting go early takes it back.
  *
- * With a screen reader it is a plain button: a double tap confirms.
+ * With a screen reader it is a plain button: a double tap confirms. On an iPad and a Mac the keys
+ * of the system's full keyboard access press a button the same way, and one Space would be the
+ * yes: there only a tap with the screen reader on counts.
  */
 export function SlideToConfirm({
   label,
@@ -91,7 +93,20 @@ export function SlideToConfirm({
       near.set(false);
     });
 
+  const latest = useRef<(() => void) | undefined>(undefined);
   const confirm = busy || locked ? undefined : () => onConfirm();
+  useEffect(() => {
+    latest.current = confirm;
+    return () => void (latest.current = undefined);
+  });
+  const tapped =
+    confirm && Platform.OS === 'ios' && Platform.isPad
+      ? () =>
+          void AccessibilityInfo.isScreenReaderEnabled().then(
+            (isOn) => isOn && latest.current?.(),
+            () => undefined,
+          )
+      : confirm;
 
   const knobStyle = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() }] }));
   const labelStyle = useAnimatedStyle(() => ({ opacity: 1 - Math.min(1, (x.get() / way) * 2) }));
@@ -112,7 +127,7 @@ export function SlideToConfirm({
         accessibilityRole="button"
         accessibilityLabel={locked ?? label}
         accessibilityState={{ busy, disabled: busy || Boolean(locked) }}
-        onAccessibilityTap={confirm}
+        onAccessibilityTap={tapped}
         // Android knows no onAccessibilityTap: there TalkBack's double tap is this action.
         accessibilityActions={
           Platform.OS === 'android' && confirm ? [{ name: 'activate', label }] : undefined
