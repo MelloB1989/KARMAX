@@ -135,19 +135,19 @@ var remoteReads = map[string]probe{
 }
 
 var localReads = map[string]probe{
-	"Reader.Rows": func(_ context.Context, m *Manager, _ []string) (string, error) {
-		got, err := plainOf(m).Rows(5)
+	"Reader.Rows": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).Rows(ctx, 5)
 		return shownOf(got, err, rowText)
 	},
-	"Reader.FindRows": func(_ context.Context, m *Manager, _ []string) (string, error) {
-		got, err := plainOf(m).FindRows("alder", 5)
+	"Reader.FindRows": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).FindRows(ctx, "alder", 5)
 		return shownOf(got, err, rowText)
 	},
-	"Reader.Nodes": func(_ context.Context, m *Manager, _ []string) (string, error) {
-		got, err := plainOf(m).Nodes("alder", 5)
+	"Reader.Nodes": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).Nodes(ctx, "alder", 5)
 		return shownOf(got, err, nodeText)
 	},
-	"Reader.NodesUnder": func(_ context.Context, m *Manager, _ []string) (string, error) {
+	"Reader.NodesUnder": func(ctx context.Context, m *Manager, _ []string) (string, error) {
 		var out string
 		seen := map[string]bool{}
 		var walk func(id string) error
@@ -156,7 +156,7 @@ var localReads = map[string]probe{
 				return nil
 			}
 			seen[id] = true
-			got, err := plainOf(m).NodesUnder(id)
+			got, err := plainOf(m).NodesUnder(ctx, id)
 			for _, n := range got {
 				out += nodeText(n) + "\n"
 				if err := walk(n.NodeID); err != nil {
@@ -168,10 +168,10 @@ var localReads = map[string]probe{
 		err := walk("root")
 		return out, err
 	},
-	"Reader.Node": func(_ context.Context, m *Manager, handles []string) (string, error) {
+	"Reader.Node": func(ctx context.Context, m *Manager, handles []string) (string, error) {
 		out := ""
 		for _, h := range handles {
-			n, _, err := plainOf(m).Node(h)
+			n, _, err := plainOf(m).Node(ctx, h)
 			if err != nil {
 				return "", err
 			}

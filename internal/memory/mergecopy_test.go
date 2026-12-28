@@ -158,7 +158,7 @@ func TestAMergeWithADirectChatsNoteIsNotOpened(t *testing.T) {
 		p.write(g, text, s)
 	}
 	handles := make([]string, 2)
-	rows, err := g.As(TheOperator).FindRows("heron", 5)
+	rows, err := g.As(TheOperator).FindRows(context.Background(), "heron", 5)
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("%+v %v", rows, err)
 	}
@@ -192,12 +192,12 @@ func TestAnUndoKnowsTheOlderNameOfADirectRecord(t *testing.T) {
 			for _, text := range []string{openOne, openTwo} {
 				p.write(g, text, directChat())
 			}
-			rows, err := g.As(TheOperator).FindRows("heron", 5)
+			rows, err := g.As(TheOperator).FindRows(context.Background(), "heron", 5)
 			if err != nil || len(rows) != 2 {
 				t.Fatalf("%+v %v", rows, err)
 			}
 			notes := p.mergeHeron("run-1", []string{rows[0].ID, rows[1].ID})
-			rows, err = g.As(TheOperator).FindRows("heron", 5)
+			rows, err = g.As(TheOperator).FindRows(context.Background(), "heron", 5)
 			if err != nil || len(rows) != 1 {
 				t.Fatalf("%+v %v", rows, err)
 			}
@@ -215,7 +215,7 @@ func TestAnUndoKnowsTheOlderNameOfADirectRecord(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.undoHeron("run-1")
-			rows, err = g.As(TheOperator).FindRows("heron", 5)
+			rows, err = g.As(TheOperator).FindRows(context.Background(), "heron", 5)
 			if err != nil || len(rows) != 2 && !x.left || len(rows) != 3 && x.left {
 				t.Errorf("%d notes: %+v %v", len(rows), rows, err)
 			}

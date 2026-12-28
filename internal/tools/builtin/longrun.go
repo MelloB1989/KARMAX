@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/circle"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -61,6 +62,7 @@ func (t *TaskStartTool) Execute(ctx context.Context, input map[string]any) (tool
 		Goal:     goal,
 		Status:   store.TaskRunning,
 		Circle:   circle.Stored(ctx),
+		Source:   memory.Told(ctx),
 		Target:   target,
 		Workdir:  workdir,
 		Progress: store.EncodeProgress(store.TaskProgress{Total: total}),

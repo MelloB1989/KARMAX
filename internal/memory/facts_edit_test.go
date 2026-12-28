@@ -106,7 +106,7 @@ func TestAFactIsForgottenByItsHandle(t *testing.T) {
 		if got := b.ask(which, TheOperator); strings.Contains(got, "birch") || strings.Contains(got, "alder") {
 			t.Errorf("%s: %q", name, got)
 		}
-		if rows, err := b.db.FactValues("ns"); err != nil || len(rows) != 0 {
+		if rows, err := b.db.Tellings("ns"); err != nil || len(rows) != 0 {
 			t.Errorf("%s: %d documents stay, %v", name, len(rows), err)
 		}
 		if err := forget(b.m, h); !errors.Is(err, ErrNotStored) {

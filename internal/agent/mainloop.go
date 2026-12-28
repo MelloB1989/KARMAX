@@ -10,6 +10,7 @@ import (
 
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -23,6 +24,7 @@ type MainModelSession struct {
 	cfg              MainModelConfig
 	session          *karmahelper.Session
 	history          models.AIChatHistory
+	shown            *memory.Conversations
 	totalTokens      int64
 	store            *store.Store
 	agentID          string
@@ -101,6 +103,7 @@ func NewMainModelSession(cfg MainModelConfig, agentTools []tools.Tool, s *store.
 		log:              log,
 		compactThreshold: compactThreshold,
 		keepRecent:       keepRecent,
+		shown:            memory.NewConversations(s),
 	}, nil
 }
 
@@ -196,6 +199,8 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 		m.session.SetContext(dyn)
 	}
 
+	ctx = memory.InTurn(ctx, memory.TurnFrom(ctx)) // again: its source may have been set since
+	memory.TurnFrom(ctx).In(m.shown.Of(memory.APISession(m.agentID), "", len(m.session.GetHistory().Messages) > 0))
 	userMessage = karmahelper.CleanContent(userMessage)
 	m.log.Info("calling main model",
 		zap.Int("message_len", len(userMessage)),
@@ -272,6 +277,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 		m.log.Error("failed to persist assistant message", zap.Error(persistErr))
 	}
 
+	m.shown.Went(memory.APISession(m.agentID))
 	m.totalTokens += int64(userTokens + assistantTokens)
 	m.history = m.session.GetHistory()
 
@@ -375,6 +381,7 @@ func (m *MainModelSession) GetHistory() *models.AIChatHistory {
 func (m *MainModelSession) SetHistory(h models.AIChatHistory) {
 	m.history = h
 	m.session.SetHistory(h)
+	m.shown.Went(memory.APISession(m.agentID)) // a compaction writes every message anew
 }
 
 // ResetTokenCount zeroes the accumulated token count (typically after compaction).

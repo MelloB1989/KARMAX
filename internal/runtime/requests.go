@@ -12,6 +12,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/google/uuid"
@@ -71,7 +72,7 @@ func (rt *KarmaxRuntime) handOff(h agent.Handoff) (agent.HandoffResult, error) {
 		Title:     requestTitle(req),
 		Goal:      requestGoal(req),
 		Context:   clip(strings.TrimSpace(h.Context), maxTaskContext),
-		ChannelID: req.ChannelID, Target: req.Target, Circle: h.Circle,
+		ChannelID: req.ChannelID, Target: req.Target, Circle: h.Circle, Source: h.Source,
 		Progress: handoffProgress(h) + delegationsNote(rt.delegationsFor(req.ID)),
 	}, h.Why)
 	if err != nil {
@@ -172,6 +173,8 @@ func (rt *KarmaxRuntime) appendTaskProgress(taskID, note string) error {
 		return fmt.Errorf("no task %s", taskID)
 	}
 	return rt.store.UpdateTask(taskID, store.TaskUpdate{
+		// Neither a late turn nor a delegation says what it read.
+		Source:   memory.AddTold(task.Source, memory.WithSource(context.Background(), memory.Source{Unsure: true})),
 		Progress: strings.TrimSpace(task.Progress + note), KeepLastError: true, KeepNextActionAt: true,
 	})
 }

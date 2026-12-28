@@ -323,7 +323,7 @@ func sourceRows(namespace, handle, text string, s Source, now time.Time) []store
 		return nil
 	}
 	s.Audience = s.audience()
-	raw, _ := json.Marshal(s.recorded())
+	raw, _ := json.Marshal(s.Recorded())
 	doc := docKey(namespace, handle)
 	// A record is named by its audience, and an older one of the same name stays.
 	// So one of a direct chat has a name of its own: else the same words from

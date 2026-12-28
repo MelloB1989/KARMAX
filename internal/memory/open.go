@@ -603,7 +603,7 @@ func (s *Scopes) OpenWith(ctx context.Context, boundary, list, by string, lines 
 		if l.Fact != "" {
 			of = l.Fact // without its header, which is not told
 		}
-		if _, err := s.Put(ctx, MemoryEntry{Role: "system", Content: text, Category: e.Category, OccurredAt: at, Source: Internal("open")},
+		if _, err := s.Put(ctx, MemoryEntry{Role: "system", Content: text, Category: e.Category, OccurredAt: at, Source: Internal(openChannel)},
 			For{Shared: boundary}, Trail{ID: trail, Origin: l.ID, List: out.List, By: "person:" + by, Basis: basis, Fact: l.Fact}); err != nil {
 			not(l, err.Error())
 			continue
