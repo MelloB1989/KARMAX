@@ -1660,6 +1660,11 @@ gives `skills`, up to five `core` lines and `checks`.
   task that cannot start (a missing skill, broken rules, a kind no rule knows)
   stays ready with the reason in its note, is tried again, and its lead is
   told once.
+- **A plan task that reaches no agent** (its skills do not install, its brief
+  does not get through) is told to its lead once, after three runs in a row,
+  with the error. fleetd goes on trying, less and less often, up to every 30
+  minutes, and the task goes on by itself once a run gets through. `fleetctl
+  project dispatch` runs it at once.
 - **On the report** fleetd compares the rules with the real diff. A report
   that lacks something fails in the agent's `tell` with the reasons. After
   three times, or when it was queued while fleetd was away, it is delivered
@@ -1667,7 +1672,13 @@ gives `skills`, up to five `core` lines and `checks`.
 - **At the merge gate** the same checks run again before the plan's own. What
   cannot be checked (rules that do not read, a git that fails) is nobody's
   failed work: the merge stays pending with the reason, is tried again, and
-  the lead is told once. A corrected report on the same commit runs the gate
+  the lead is told once of each kind of trouble. A check job that ended
+  without testing anything (lost, cancelled, never placed within
+  `compute.queue_timeout`), or whose files could not be compared with the
+  commit (`not_compared`), is queued again, three times in all; then the merge
+  waits until its lead queues it again with `fleetctl merge <task> --queue`. A
+  check that ran into its timeout is the change's own failure, and the message
+  says that it was the timeout. A corrected report on the same commit runs the gate
   again. Merges that people make on the forge
   are outside it: require `fleet-check` and the forge's own checks there.
 
@@ -1686,6 +1697,14 @@ says: every file is compared with the commit's own, so a change hidden by
 skip-worktree, assume-unchanged or `status.showUntrackedFiles=no` shows.
 Files that `compute.ship_deny` holds back by their own names are allowed and
 stand in the note, unless one looks like a test or there are too many to name.
+
+A job whose files could not be compared (`not_compared` says which and why) is
+nobody's failed work. A report that names one is delivered with a note. At the
+merge gate fleetd runs its command itself on the commit, three runs in all
+with the agent's; when none proves the commit, the merge waits and the lead is
+told once. A job that ran with secrets is not run so, for they were granted to
+the agent's task and not to fleetd: the lead is told at once to have it run
+once more and reported.
 
 A job that ended 0 proves only what its command does: `true` ends 0 too. So a
 rule names the commands that count for its `job` and `browser` checks:

@@ -237,7 +237,12 @@ func (f *Fleet) requeue(ctx context.Context, p *ledger.Project, m *ledger.Merge,
 	if m.Review == ledger.GateFailed {
 		f.startReview(ctx, p, m, now)
 	}
-	if m.CI == ledger.GateFailed {
+	if m.CI == ledger.GateFailed || m.CI == ledger.GatePending && (m.CIJob == "" || f.untestedState(m).spent) {
+		for _, k := range []string{untestedKey(m), holdKey(m, holdJobs)} {
+			if err := f.db.ForgetTold(p.ID, k, nil); err != nil {
+				return err
+			}
+		}
 		f.startChecks(ctx, p, m, m.Head, now)
 	}
 	if m.Approval != 0 {
@@ -550,27 +555,21 @@ func (f *Fleet) startChecks(ctx context.Context, p *ledger.Project, m *ledger.Me
 	f.cancelChecks(m, now)
 	set, err := plan.ReadSettings(p.Settings)
 	if err != nil {
-		why := "settings: " + err.Error() // fail closed: the merge waits until the plan reads again
-		f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GatePending), CIJob: ptr(""), Checked: &commit, Error: &why}, now)
+		f.holdMerge(ctx, p, m, commit, "settings", "settings: "+err.Error(), now) // fail closed: it waits until the plan reads again
 		return
 	}
 	fail := func(why string) {
 		f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GateFailed), CIJob: ptr(""), Checked: &commit, Error: &why}, now)
 		f.removeTrees(m)
 	}
-	// hold leaves the gate pending for what is not the change's fault: nothing goes back to its agent, the lead is told
-	// once, and advanceMerges tries again.
-	holdKey := fmt.Sprintf("merge:%d:unchecked:%s", m.ID, m.Head)
-	hold := func(why string) {
-		f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GatePending), CIJob: ptr(""), Checked: &commit, Error: &why}, now)
-		f.removeTrees(m)
-		f.tellLeadOnce(ctx, *p, holdKey, fmt.Sprintf("merge %d (%s, branch %s) waits, it could not be checked: %s. fleetd tries again by itself; nothing was sent back.",
-			m.ID, firstNonEmpty(m.Item, m.Task), m.Branch, why), now)
-	}
 	if commit == m.Head && len(f.cfg.Skills.Library) > 0 { // what the task made; a merge with the moved base is the jobs' to check
 		v, missed, err := f.mergeRules(ctx, m, now) // rules.go
 		if err != nil {
-			hold("the fleet's rules could not be checked: " + err.Error())
+			kind := "git"
+			if errors.Is(err, errRules) {
+				kind = "rules"
+			}
+			f.holdMerge(ctx, p, m, commit, kind, "the fleet's rules could not be checked: "+err.Error(), now)
 			return
 		}
 		note := v.note(missed)
@@ -581,12 +580,16 @@ func (f *Fleet) startChecks(ctx context.Context, p *ledger.Project, m *ledger.Me
 			fail("the change does not hold what the fleet's rules ask:\n- " + strings.Join(v.bad, "\n- "))
 			return
 		}
+		if len(v.unsure) > 0 {
+			f.proveAgain(ctx, p, m, v.unsure, now)
+			return
+		}
 		if note != "" {
 			f.tellLeadOnce(ctx, *p, fmt.Sprintf("merge:%d:note:%s", m.ID, m.Head), fmt.Sprintf("merge %d (%s, branch %s): %s.", m.ID, firstNonEmpty(m.Item, m.Task), m.Branch, note), now)
 		}
 	}
 	if len(set.Checks) == 0 && set.RequireChecks {
-		hold("the plan names no checks and says require_checks: add checks to the plan")
+		f.holdMerge(ctx, p, m, commit, "plan", "the plan names no checks and says require_checks: add checks to the plan", now)
 		return
 	}
 	if len(set.Checks) == 0 {
@@ -597,7 +600,7 @@ func (f *Fleet) startChecks(ctx context.Context, p *ledger.Project, m *ledger.Me
 	defer cancel()
 	wt, err := f.mergeTree(gctx, m, commit)
 	if err != nil {
-		hold("checks: " + err.Error())
+		f.holdMerge(ctx, p, m, commit, "tree", "checks: "+err.Error(), now)
 		return
 	}
 	var ids []string
@@ -613,6 +616,206 @@ func (f *Fleet) startChecks(ctx context.Context, p *ledger.Project, m *ledger.Me
 		ids = append(ids, j.ID)
 	}
 	f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GatePending), CIJob: ptr(strings.Join(ids, ",")), Checked: &commit, Error: ptr("")}, now)
+}
+
+// holdMerge leaves the checks' gate pending for what is not the change's fault: nothing goes back to its agent, the lead is
+// told once of each kind of trouble, and advanceMerges tries again.
+func (f *Fleet) holdMerge(ctx context.Context, p *ledger.Project, m *ledger.Merge, commit, kind, why string, now time.Time) {
+	f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GatePending), CIJob: ptr(""), Checked: &commit, Error: &why}, now)
+	f.removeTrees(m)
+	f.tellLeadOnce(ctx, *p, holdKey(m, kind), fmt.Sprintf("merge %d (%s, branch %s) waits, it could not be checked: %s. fleetd tries again by itself; nothing was sent back.",
+		m.ID, firstNonEmpty(m.Item, m.Task), m.Branch, why), now)
+}
+
+func holdKey(m *ledger.Merge, kind string) string {
+	return fmt.Sprintf("merge:%d:unchecked:%s:%s", m.ID, m.Head, kind)
+}
+
+const (
+	holdJobs    = "jobs" // the kind of trouble of a check whose job never tested anything
+	checkRounds = 3      // how often such a check is queued in all
+)
+
+// untested says why an ended check job says nothing about the change: it was lost or cancelled, or it ended with no exit
+// code, as after compute.queue_timeout, or its files could not be compared with the commit. "" when it does say something. A timeout does if its command ran: a job has its
+// log from then on.
+func untested(j *ledger.Job) string {
+	if why := notCompared(*j); why != "" && j.Done() {
+		return why // rules.go
+	}
+	if j.Done() && j.NotCompared != "" { // a timeout on files that were not the commit's, say
+		return j.State + ", and its files could not be compared (" + oneLine(j.NotCompared) + ")"
+	}
+	if !j.Done() || j.ExitCode != nil && (j.State == ledger.JobDone || j.State == ledger.JobFailed) || j.State == ledger.JobTimeout && j.LogPath != "" {
+		return ""
+	}
+	if j.Error == "" || j.Error == j.State {
+		return j.State
+	}
+	return j.State + ": " + j.Error
+}
+
+func untestedKey(m *ledger.Merge) string { return fmt.Sprintf("merge:%d:again:", m.ID) }
+
+// untestedJobs is a merge's check jobs that ended without testing anything, by their place in CIJob.
+type untestedJobs struct {
+	jobs  map[int]*ledger.Job
+	spent bool   // one of them has had all its rounds
+	why   string // of that one
+}
+
+func (f *Fleet) untestedState(m *ledger.Merge) untestedJobs {
+	u := untestedJobs{jobs: map[int]*ledger.Job{}}
+	for i, id := range jobIDs(m.CIJob) {
+		j, err := f.db.GetJob(id)
+		if errors.Is(err, ledger.ErrNoJob) {
+			u.spent, u.why = true, "check job "+id+" is not in the ledger any more"
+			continue
+		}
+		if err != nil {
+			f.Log("merge %d: check job %s: %v", m.ID, id, err)
+			continue // the next tick looks again
+		}
+		why := untested(j)
+		if why == "" {
+			continue
+		}
+		u.jobs[i] = j
+		if f.rounds(m, m.Checked, strconv.Itoa(i)) >= checkRounds && !u.spent {
+			u.spent, u.why = true, fmt.Sprintf("check %q was queued %d times and tested nothing, the last time: %s (fleetctl job log %s)", j.Cmd, checkRounds, why, j.ID)
+		}
+	}
+	return u
+}
+
+// roundKey is the ledger's mark that what (a check's place, or a job of the report) had its nth round on a commit.
+func roundKey(m *ledger.Merge, commit, what string, n int) string {
+	return fmt.Sprintf("%s%s:%s:%d", untestedKey(m), commit, what, n)
+}
+
+// rounds is how often what was queued on a commit, the first time included.
+func (f *Fleet) rounds(m *ledger.Merge, commit, what string) int {
+	n := 1
+	for ; n < checkRounds; n++ {
+		at, err := f.db.ToldAt(m.Project, roundKey(m, commit, what, n+1))
+		if err != nil {
+			f.Log("ledger: merge %d: %v", m.ID, err)
+		}
+		if err != nil || at.IsZero() {
+			break
+		}
+	}
+	return n
+}
+
+// holdForLead has a merge wait with the reason until its lead queues it again, or something new comes for it.
+func (f *Fleet) holdForLead(ctx context.Context, p *ledger.Project, m *ledger.Merge, kind, why string, now time.Time) {
+	if m.Error != why {
+		f.setMerge(m, ledger.MergeUpdate{Error: &why}, now)
+	}
+	f.tellLeadOnce(ctx, *p, holdKey(m, kind), fmt.Sprintf("merge %d (%s, branch %s) waits, it could not be checked: %s. Nothing was sent back. Once the cause is gone, queue it again: fleetctl merge %s --project %s --queue.",
+		m.ID, firstNonEmpty(m.Item, m.Task), m.Branch, why, firstNonEmpty(m.Item, m.Task), p.ID), now)
+}
+
+// proveAgain has fleetd run jobs of the report again on the merge's head, each checkRounds times with the agent's own run,
+// for nobody could tell on which files they ran. The gate waits for them; doneJobs counts one that proves the head. When
+// none does, the merge waits for its lead: never is the work sent back for it.
+func (f *Fleet) proveAgain(ctx context.Context, p *ledger.Project, m *ledger.Merge, js []ledger.Job, now time.Time) {
+	f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GatePending), CIJob: ptr(""), Checked: ptr(m.Head)}, now)
+	gctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	defer cancel()
+	wt, err := f.mergeTree(gctx, m, m.Head)
+	if err != nil {
+		f.holdMerge(ctx, p, m, m.Head, "tree", "checks: "+err.Error(), now)
+		return
+	}
+	own, err := f.db.Jobs(ledger.JobQuery{Project: p.ID, Agent: fleetdAgent, Newest: true, Limit: 2000})
+	if err != nil {
+		f.Log("ledger: merge %d: %v", m.ID, err)
+		return // the next tick looks again
+	}
+	for _, j := range js {
+		said := notCompared(j)
+		i := slices.IndexFunc(own, func(o ledger.Job) bool { return o.Kind != ledger.JobCheck && o.Dir == wt && o.Cmd == j.Cmd })
+		if i >= 0 && !own[i].Done() {
+			if why := "job " + j.ID + " of the report proves nothing yet: fleetd runs it again as " + own[i].ID; m.Error != why {
+				f.setMerge(m, ledger.MergeUpdate{Error: &why}, now)
+			}
+			continue
+		}
+		n := f.rounds(m, m.Head, j.ID)
+		end := n >= checkRounds
+		if i >= 0 && n > 1 {
+			if said = untested(&own[i]); said == "" { // it ran on the commit itself, and does not prove it
+				said, end = noProof(own[i], m.Head), true
+			}
+			said = "job " + own[i].ID + " " + said
+		}
+		if len(j.Secrets) > 0 { // granted to the agent's task, never fleetd's to use; without them the run would fail for that
+			f.holdForLead(ctx, p, m, holdJobs+":"+j.ID, fmt.Sprintf("job %s, which the report names, proves nothing: %s. It ran with secrets (%s), so fleetd does not run it itself. Have an agent run it once more on %s and report that job: %s",
+				j.ID, said, strings.Join(secretNames(j.Secrets), ", "), shortSHA(m.Head), f.redactSecrets(j.Cmd)), now)
+			return
+		}
+		if end {
+			f.holdForLead(ctx, p, m, holdJobs+":"+j.ID, fmt.Sprintf("job %s (%q), which the report names, proves nothing after %d runs: %s", j.ID, f.redactSecrets(j.Cmd), n, said), now)
+			return
+		}
+		again, err := f.submitFleetdJob(ctx, fleetapi.JobRequest{Kind: ledger.JobCustom, Cmd: j.Cmd, Repo: m.Repo, Dir: wt, CPU: j.CPU, MemGB: j.MemGB,
+			DiskGB: j.DiskGB, TimeoutS: int64(j.Timeout / time.Second), Artifacts: j.Artifacts}, m.Task, p.ID, now)
+		if err != nil {
+			f.holdMerge(ctx, p, m, m.Head, holdJobs, fmt.Sprintf("job %s could not be run again: %v", j.ID, err), now)
+			return
+		}
+		if _, err := f.db.Told(p.ID, roundKey(m, m.Head, j.ID, n+1), now); err != nil {
+			f.Log("ledger: merge %d: %v", m.ID, err)
+		}
+		f.Log("merge %d: job %s proves nothing (%s): run again as %s, %d of %d", m.ID, j.ID, said, again.ID, n+1, checkRounds)
+	}
+}
+
+// checkAgain queues a merge's checks again that ended without testing anything, checkRounds times in all; then the merge
+// waits with the reason until its lead queues it again. It reports whether it waits so.
+func (f *Fleet) checkAgain(ctx context.Context, p *ledger.Project, m *ledger.Merge, now time.Time) bool {
+	if m.CI != ledger.GatePending || m.CIJob == "" {
+		return false
+	}
+	if state, _ := f.checksState(m); state != ledger.GatePending {
+		return false // another check has answered for the change
+	}
+	u := f.untestedState(m)
+	if u.spent {
+		f.holdForLead(ctx, p, m, holdJobs, u.why, now)
+		return true
+	}
+	if len(u.jobs) == 0 {
+		return false
+	}
+	gctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	defer cancel()
+	wt, err := f.mergeTree(gctx, m, m.Checked)
+	if err != nil {
+		f.cancelChecks(m, now)
+		f.holdMerge(ctx, p, m, m.Checked, "tree", "checks: "+err.Error(), now)
+		return false
+	}
+	ids := jobIDs(m.CIJob)
+	for i, j := range u.jobs {
+		round := f.rounds(m, m.Checked, strconv.Itoa(i)) + 1
+		if _, err := f.db.Told(p.ID, roundKey(m, m.Checked, strconv.Itoa(i), round), now); err != nil {
+			f.Log("ledger: merge %d: %v", m.ID, err)
+			continue // the next tick looks again
+		}
+		again, err := f.submitFleetdJob(ctx, fleetapi.JobRequest{Kind: ledger.JobCheck, Cmd: j.Cmd, Repo: m.Repo, Dir: wt, CPU: j.CPU, MemGB: j.MemGB,
+			DiskGB: j.DiskGB, TimeoutS: int64(j.Timeout / time.Second)}, m.Task, p.ID, now)
+		if err != nil {
+			f.Log("merge %d: check %q again: %v", m.ID, j.Cmd, err)
+			continue
+		}
+		f.Log("merge %d: check %q tested nothing (%s): queued again as %s, %d of %d", m.ID, j.Cmd, untested(j), again.ID, round, checkRounds)
+		ids[i] = again.ID
+		f.setMerge(m, ledger.MergeUpdate{CIJob: ptr(strings.Join(ids, ","))}, now) // at once: none runs that the merge does not name
+	}
+	return false
 }
 
 // checkNotStarted begins the error of a check fleetd could not queue: the plan's trouble or fleetd's, so the lead's to
@@ -738,6 +941,7 @@ func (f *Fleet) advanceMerges(ctx context.Context, project string, wait bool, no
 			f.startReview(ctx, p, m, now) // nobody was free when it was queued
 		}
 		f.collectReview(ctx, m, now)
+		f.checkAgain(ctx, p, m, now)
 		f.settleMerge(ctx, p, m.ID, now)
 	}
 }
@@ -989,7 +1193,8 @@ func (f *Fleet) askedVerdict(task string) time.Time {
 	return time.Time{}
 }
 
-// checksState is the CI gate from its jobs: passed when every one exited 0, failed at the first that did not.
+// checksState is the CI gate from its jobs: passed when every one exited 0, failed at the first that did not. One that
+// ended without testing anything leaves it pending: checkAgain queues it again.
 func (f *Fleet) checksState(m *ledger.Merge) (string, string) {
 	ids := jobIDs(m.CIJob)
 	if len(ids) == 0 {
@@ -999,11 +1204,15 @@ func (f *Fleet) checksState(m *ledger.Merge) (string, string) {
 	for _, id := range ids {
 		j, err := f.db.GetJob(id)
 		if err != nil {
-			return ledger.GateFailed, fmt.Sprintf("check job %s: %v", id, err)
+			f.Log("merge %d: check job %s: %v", m.ID, id, err)
+			state = ledger.GatePending
+			continue
 		}
 		switch {
-		case !j.Done():
+		case !j.Done() || untested(j) != "":
 			state = ledger.GatePending
+		case j.State == ledger.JobTimeout:
+			return ledger.GateFailed, fmt.Sprintf("check %q did not end in time on %s: it was stopped by its timeout (%s); its log: fleetctl job log %s", j.Cmd, shortSHA(m.Checked), firstNonEmpty(j.Error, j.State), j.ID)
 		case j.State != ledger.JobDone || j.ExitCode == nil || *j.ExitCode != 0:
 			why := firstNonEmpty(j.Error, j.State)
 			return ledger.GateFailed, fmt.Sprintf("check %q failed on %s (%s); its log: fleetctl job log %s", j.Cmd, shortSHA(m.Checked), why, j.ID)
@@ -1175,9 +1384,14 @@ func (f *Fleet) gateSummary(m *ledger.Merge) string {
 
 // recheckDone finishes a running merge whose checks on the rebased commit have answered.
 func (f *Fleet) recheckDone(ctx context.Context, p *ledger.Project, m *ledger.Merge, now time.Time) {
-	ci, why := m.CI, ""
+	ci, why := m.CI, m.Error
 	if ci == ledger.GatePending && m.CIJob == "" { // it could not be checked last time
 		f.startChecks(ctx, p, m, m.Checked, now)
+		return
+	}
+	if f.checkAgain(ctx, p, m, now) {
+		f.backToReady(m, m.Error, now) // settleMerge has it wait; the repo's other merges go on
+		f.settleMerge(ctx, p, m.ID, now)
 		return
 	}
 	if ci == ledger.GatePending {
@@ -1530,10 +1744,21 @@ func (f *Fleet) CancelMerge(ctx context.Context, project, task, by string, now t
 	return &out, nil
 }
 
-// removeTrees removes a merge's worktrees once nothing will ship them.
+// removeTrees removes a merge's worktrees once nothing will ship them: what proveAgain runs from them ends first.
 func (f *Fleet) removeTrees(m *ledger.Merge) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+	open, err := f.db.Jobs(ledger.JobQuery{Project: m.Project, Agent: fleetdAgent, States: openJobStates, Limit: 2000})
+	if err != nil {
+		f.Log("ledger: merge %d: %v", m.ID, err)
+	}
+	for _, j := range open {
+		if j.Kind == ledger.JobCustom && strings.HasPrefix(j.Dir, filepath.Join(f.mergesDir(), fmt.Sprintf("%d-", m.ID))) {
+			if err := f.CancelJob(ctx, j.ID, fleetdAgent, time.Now()); err != nil {
+				f.Log("merge %d: cancel %s: %v", m.ID, j.ID, err)
+			}
+		}
+	}
 	ws, _ := filepath.Glob(filepath.Join(f.mergesDir(), fmt.Sprintf("%d-*", m.ID)))
 	for _, wt := range ws {
 		f.dropTree(ctx, f.cloneDir(m.Repo), wt)

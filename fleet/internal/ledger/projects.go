@@ -111,23 +111,26 @@ type Milestone struct {
 
 // PlanTask is one task of a plan; Task is the fleet task working it now, if any.
 type PlanTask struct {
-	Project   string    `json:"project"`
-	ID        string    `json:"id"`
-	Milestone string    `json:"milestone"`
-	Ord       int       `json:"ord"`
-	Title     string    `json:"title"`
-	Brief     string    `json:"brief,omitempty"`
-	Repo      string    `json:"repo,omitempty"`
-	Compute   string    `json:"compute,omitempty"` // JSON: the compute its jobs ask for by default
-	State     string    `json:"state"`
-	Task      string    `json:"task,omitempty"`
-	Session   string    `json:"session,omitempty"` // the parked session to resume
-	Handoff   string    `json:"handoff,omitempty"`
-	Note      string    `json:"note,omitempty"`
-	Skills    []string  `json:"skills,omitempty"` // from the project's skills library, besides fleet
-	Kind      string    `json:"kind,omitempty"`   // what the fleet's rules know the work as
-	Tries     int       `json:"tries,omitempty"`  // runs that ended without a report since the last one that did
-	Updated   time.Time `json:"updated"`
+	Project   string   `json:"project"`
+	ID        string   `json:"id"`
+	Milestone string   `json:"milestone"`
+	Ord       int      `json:"ord"`
+	Title     string   `json:"title"`
+	Brief     string   `json:"brief,omitempty"`
+	Repo      string   `json:"repo,omitempty"`
+	Compute   string   `json:"compute,omitempty"` // JSON: the compute its jobs ask for by default
+	State     string   `json:"state"`
+	Task      string   `json:"task,omitempty"`
+	Session   string   `json:"session,omitempty"` // the parked session to resume
+	Handoff   string   `json:"handoff,omitempty"`
+	Note      string   `json:"note,omitempty"`
+	Skills    []string `json:"skills,omitempty"` // from the project's skills library, besides fleet
+	Kind      string   `json:"kind,omitempty"`   // what the fleet's rules know the work as
+	Tries     int      `json:"tries,omitempty"`  // runs that ended without a report since the last one that did
+	// Undelivered counts the runs in a row whose brief or skills did not get to an agent; none is tried before RetryAt.
+	Undelivered int       `json:"undelivered,omitempty"`
+	RetryAt     time.Time `json:"retry_at,omitzero"`
+	Updated     time.Time `json:"updated"`
 }
 
 // TaskLink is src waiting on dst, both plan task ids of one project.
@@ -254,7 +257,7 @@ func (db *DB) ImportPlan(project string, p Plan, now time.Time) error {
 		return err
 	}
 	// A task dropped and added again starts clean: no run, session, handoff, note or tries of its last life.
-	if _, err := tx.Exec(`UPDATE plan_tasks SET task=NULL, session=NULL, handoff=NULL, note=NULL, tries=NULL WHERE project=? AND state=? AND id IN (`+placeholders(len(p.Tasks))+`)`,
+	if _, err := tx.Exec(`UPDATE plan_tasks SET task=NULL, session=NULL, handoff=NULL, note=NULL, tries=NULL, undelivered=NULL, retry_at=NULL WHERE project=? AND state=? AND id IN (`+placeholders(len(p.Tasks))+`)`,
 		append([]any{project, PlanCancelled}, idsOf(p.Tasks, func(t PlanTask) string { return t.ID })...)...); err != nil {
 		return err
 	}
@@ -333,15 +336,16 @@ func (db *DB) SetMilestoneState(project, id, state string, now time.Time) error 
 }
 
 const planTaskCols = `project, id, milestone, ord, title, COALESCE(brief,''), COALESCE(repo,''), COALESCE(compute,''), state,
-	COALESCE(task,''), COALESCE(session,''), COALESCE(handoff,''), COALESCE(note,''), COALESCE(skills,''), COALESCE(kind,''), COALESCE(tries,0), updated`
+	COALESCE(task,''), COALESCE(session,''), COALESCE(handoff,''), COALESCE(note,''), COALESCE(skills,''), COALESCE(kind,''), COALESCE(tries,0), COALESCE(undelivered,0), retry_at, updated`
 
 func scanPlanTask(row interface{ Scan(...any) error }) (PlanTask, error) {
 	var t PlanTask
 	var up int64
+	var retry sql.NullInt64
 	var skills string
 	err := row.Scan(&t.Project, &t.ID, &t.Milestone, &t.Ord, &t.Title, &t.Brief, &t.Repo, &t.Compute, &t.State,
-		&t.Task, &t.Session, &t.Handoff, &t.Note, &skills, &t.Kind, &t.Tries, &up)
-	t.Updated = time.Unix(up, 0)
+		&t.Task, &t.Session, &t.Handoff, &t.Note, &skills, &t.Kind, &t.Tries, &t.Undelivered, &retry, &up)
+	t.Updated, t.RetryAt = time.Unix(up, 0), fromUnix(retry)
 	if skills != "" {
 		t.Skills = strings.Split(skills, ",")
 	}
@@ -383,7 +387,8 @@ func (db *DB) PlanTaskOf(task string) (*PlanTask, error) {
 // PlanTaskUpdate changes a plan task's live state; a nil field is left as it is.
 type PlanTaskUpdate struct {
 	State, Task, Session, Handoff, Note *string
-	Tries                               *int
+	Tries, Undelivered                  *int
+	RetryAt                             *time.Time
 }
 
 // UpdatePlanTask applies u to one plan task.
@@ -418,6 +423,14 @@ func (db *DB) updatePlanTask(project, id string, u PlanTaskUpdate, was *PlanTask
 	if u.Tries != nil {
 		sets = append(sets, "tries=?")
 		args = append(args, nullInt(int64(*u.Tries)))
+	}
+	if u.Undelivered != nil {
+		sets = append(sets, "undelivered=?")
+		args = append(args, nullInt(int64(*u.Undelivered)))
+	}
+	if u.RetryAt != nil {
+		sets = append(sets, "retry_at=?")
+		args = append(args, unix(*u.RetryAt))
 	}
 	q := `UPDATE plan_tasks SET ` + strings.Join(sets, ", ") + ` WHERE project=? AND id=?`
 	args = append(args, project, id)
