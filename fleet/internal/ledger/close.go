@@ -48,9 +48,14 @@ func (db *DB) CloseProject(project string, at time.Time, leads ...string) (bool,
 
 // CloseProjectAs is CloseProject with an outcome, which settles the plan in the same step: the plan tasks in merged are
 // merged, every other unfinished one is cancelled, and a milestone is done when one of its tasks is merged, else cancelled.
-// It also takes a project another tool left done or cancelled.
-func (db *DB) CloseProjectAs(project, outcome, reason string, merged, leads []string, at time.Time) (bool, error) {
+// It also takes a project another tool left done or cancelled. A session is noted as the lead's where none is.
+func (db *DB) CloseProjectAs(project, outcome, reason, session string, merged, leads []string, at time.Time) (bool, error) {
 	return db.closeProject(project, at, outcome, reason, leads, []any{ProjectActive, ProjectDone, ProjectCancelled}, func(tx *sql.Tx) error {
+		if session != "" {
+			if _, err := tx.Exec(`UPDATE projects SET lead_session=? WHERE id=? AND COALESCE(lead_session,'')=''`, session, project); err != nil {
+				return err
+			}
+		}
 		for _, id := range merged {
 			if _, err := tx.Exec(`UPDATE plan_tasks SET state=?, updated=? WHERE project=? AND id=? AND state<>?`,
 				PlanMerged, at.Unix(), project, id, PlanMerged); err != nil {
