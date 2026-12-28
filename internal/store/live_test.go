@@ -53,6 +53,7 @@ func TestLiveBackends(t *testing.T) {
 			t.Run("searchCaseInsensitive", func(t *testing.T) { liveSearchCaseInsensitive(t, s) })
 			t.Run("pageIndexTree", func(t *testing.T) { livePageIndexTree(t, s) })
 			t.Run("kv", func(t *testing.T) { liveKV(t, s) })
+			t.Run("peopleAsks", func(t *testing.T) { livePeopleAsks(t, s) })
 			t.Run("eventLog", func(t *testing.T) { liveEventLog(t, s) })
 			t.Run("usageByDay", func(t *testing.T) { liveUsageByDay(t, s) })
 			t.Run("agentTurn", func(t *testing.T) { liveStartAgentTurn(t, s) })

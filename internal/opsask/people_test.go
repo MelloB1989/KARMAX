@@ -229,7 +229,9 @@ func TestOnlyTheVerifiedPersonAnswers(t *testing.T) {
 	r.chat.says("spaces/2", gchat.Message{Sender: me, Text: a.Code + " approve"})
 	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", SenderType: "BOT", Text: a.Code + " approve"})
 	r.chat.says("spaces/3", gchat.Message{Sender: "users/3", Text: a.Code + " approve"}) // another person's code
-	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "approve"})           // names nothing
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/9", Text: "yes", QuotedMessage: a.Message})
+	r.chat.says("spaces/2", gchat.Message{Sender: me, Text: "yes", Thread: a.Thread, ThreadReply: true})
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "approve"}) // names nothing
 	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "yes", Thread: a.Thread})
 	r.sweep()
 	if len(r.got) != 0 || r.row("k1").AnswerState != "" || r.row("k2").AnswerState != "" {
