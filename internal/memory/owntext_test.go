@@ -14,7 +14,9 @@ func TestOwnTextLeavesOutTheRelatedNotes(t *testing.T) {
 	}
 	group := aGroup()
 	group.Group, group.Chat = true, "C1" // told by the event alone, as Slack's are
-	if !group.Asker().at.several() || directChat().Asker().at.several() {
+	alone := directChat()
+	alone.Direct = true
+	if !group.Asker().at.several() || alone.Asker().at.several() {
 		t.Error("an asker does not know its group")
 	}
 }
