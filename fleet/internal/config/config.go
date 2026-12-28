@@ -619,6 +619,17 @@ type Karmax struct {
 	SkillNotes string `yaml:"skill_notes"`
 	// Asks, when set, carries project approvals (merge, plan, spec) to the operator's chats as KARMAX asks.
 	Asks *KarmaxAsks `yaml:"asks"`
+	// Approvals, when set, has KARMAX's own approvals on the list of approvals: for admins, and for the groups that
+	// name the kind assistant.
+	Approvals *KarmaxApprovals `yaml:"approvals"`
+}
+
+// KarmaxApprovals is where fleetd reads and decides KARMAX's own approvals.
+type KarmaxApprovals struct {
+	// URL is KARMAX's API; default api_url.
+	URL string `yaml:"url"`
+	// TokenEnv names the env var with the token that KARMAX has for this alone; default KARMAX_FLEET_APPROVALS_TOKEN.
+	TokenEnv string `yaml:"token_env"`
 }
 
 // KarmaxAsks is KARMAX's asks API as fleetd uses it: the first answer, in a chat or in fleetd, wins.
@@ -789,6 +800,10 @@ func (c *Config) defaults() {
 		or(&a.URL, c.Karmax.APIURL)
 		or(&a.TokenEnv, "KARMAX_API_TOKEN")
 		or(&a.CallbackListen, "api")
+	}
+	if a := c.Karmax.Approvals; a != nil {
+		or(&a.URL, c.Karmax.APIURL)
+		or(&a.TokenEnv, "KARMAX_FLEET_APPROVALS_TOKEN")
 	}
 	if c.Orchestrator.Name == "" {
 		c.Orchestrator.Name = "karmax"

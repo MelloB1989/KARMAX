@@ -218,6 +218,8 @@ compute:
   # ship_deny: [".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*", .secrets, .npmrc, .netrc, .pypirc,
   #   "*.p12", "*.pfx", .aws, "credentials*.json", .dev.vars, "*.tfstate*", .ssh/, "*service-account*.json", "*.keystore",
   #   "*.jks", "!*.example", "!*.sample", "!*.template", "!__fixtures__/*.pem", "!__fixtures__/*/*.pem"]
+  # A job's record calls its files `clean` when they were exactly its commit but for what is held back here. In a repository
+  # with a submodule they never are: a submodule's files are not shipped.
 
 projects:
   plan_path: .fleet/plan.yaml

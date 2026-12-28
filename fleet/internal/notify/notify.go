@@ -366,7 +366,7 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 	loud := map[int64]bool{} // no quiet hours hold it back
 	for i, n := range due {
 		if r, ok := requests[ledger.RequestOf(n.Key)]; ok {
-			due[i].Kind, loud[n.ID] = r.Kind, r.Urgent || r.Kind == fleetapi.RequestBlocked
+			due[i].Kind, loud[n.ID] = r.Kind, r.Urgent
 		}
 	}
 	quiet, full := set.quietUntil(now), map[string]time.Time{}
@@ -602,6 +602,9 @@ func (s *Service) push(due []ledger.Notification) Message {
 		}
 	default:
 		m.Title = fmt.Sprintf("%d new notifications", len(due))
+	}
+	if i := slices.IndexFunc(due, func(n ledger.Notification) bool { return n.Kind == fleetapi.RequestBlocked }); i >= 0 && len(due) > 1 && s.Content != ContentNone {
+		m.Title = fmt.Sprintf("%s, and %d more", one(due[i]), len(due)-1) // who is blocked comes first
 	}
 	if len(due) > 1 {
 		m.Data = map[string]any{"count": len(due)}

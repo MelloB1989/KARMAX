@@ -24,7 +24,9 @@ On a build host (skill `build-hosts`), with your work committed:
 
     fleetctl job run --kind test --cpu 4 --mem 8 --timeout 20m \
       --artifact browser-results.json --artifact 'test-results/**' -- \
-      'PLAYWRIGHT_JSON_OUTPUT_NAME=browser-results.json npx playwright test <files> --reporter=json'
+      'PLAYWRIGHT_JSON_OUTPUT_NAME=browser-results.json npx playwright test --reporter=json'
+
+Name single spec files after `test` while you work. The run your report names is the whole suite, or the command your brief says counts.
 
 Set in the Playwright config, if the repo does not already: `trace: 'retain-on-failure'`, `screenshot: 'only-on-failure'`. Use the repo's own config, base URL and sign-in helper. Never put a password in a test or a command.
 
@@ -40,7 +42,7 @@ Take a screenshot of the finished state, and **look at it yourself** before you 
 
 When the diff touches a path that a rule calls a screen, there must be a job of your task that
 
-- ran on your final commit, with nothing uncommitted, and ended 0, and
+- ran on your final commit, on exactly its files, and ended 0, and
 - left `browser-results.json`, Playwright's own json report: at least one test passed, none failed, no error outside the tests.
 
 A new commit needs a new run. Skipped and flaky tests do not count as passed.

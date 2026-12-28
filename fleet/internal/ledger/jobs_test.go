@@ -2,7 +2,6 @@ package ledger
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -106,14 +105,11 @@ func TestNewestJobsComeFirstWithinTheLimit(t *testing.T) {
 	}
 }
 
-// A ledger of either older fleetd opens: one before both looks at a job's commit, and one with only the agent's.
-func TestAnOlderLedgerOpensAndKeepsBothLooksAtAJobsCommitApart(t *testing.T) {
+// A ledger of an older fleetd opens: one before a job's commit was kept, and one that kept only what the agent's git
+// said of it, which counts for nothing now.
+func TestAnOlderLedgerOpensWithNoCommitOfItsJobs(t *testing.T) {
 	t.Parallel()
-	for name, drop := range map[string][]string{
-		"before both":   {"jobs shipped_commit", "jobs clean", "jobs held", "jobs held_count", "jobs public", "jobs reruns", "job_specs commit_sha"},
-		"the agent's":   {"jobs shipped_commit", "jobs clean", "jobs held", "jobs held_count", "jobs public", "jobs reruns"},
-		"fleetd's only": {"job_specs commit_sha"},
-	} {
+	for name, said := range map[string]string{"before": "", "the agent's": "aaa"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "fleet.db")
@@ -126,14 +122,13 @@ func TestAnOlderLedgerOpensAndKeepsBothLooksAtAJobsCommitApart(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if name == "the agent's" {
-				if err := db.SetJobCommit("j1", "aaa"); err != nil {
+			for _, col := range []string{"shipped_commit", "clean", "held", "held_count", "public", "reruns"} {
+				if _, err := db.sql.Exec(`ALTER TABLE jobs DROP COLUMN ` + col); err != nil {
 					t.Fatal(err)
 				}
 			}
-			for _, c := range drop {
-				table, col, _ := strings.Cut(c, " ")
-				if _, err := db.sql.Exec(`ALTER TABLE ` + table + ` DROP COLUMN ` + col); err != nil {
+			if said != "" {
+				if _, err := db.sql.Exec(`ALTER TABLE job_specs ADD COLUMN commit_sha TEXT; UPDATE job_specs SET commit_sha=?`, said); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -142,14 +137,11 @@ func TestAnOlderLedgerOpensAndKeepsBothLooksAtAJobsCommitApart(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			if j, err := db.GetJob("j1"); err != nil || j.Commit != "" || j.Clean != nil || j.Public || (j.CleanCommit == "aaa") != (name == "the agent's") {
+			if j, err := db.GetJob("j1"); err != nil || j.Commit != "" || j.Clean != nil || j.Public {
 				t.Fatalf("opened: %+v, %v", j, err)
 			}
 			commit, clean := "bbb", false
 			if err := db.UpdateJob("j1", JobUpdate{Commit: &commit, Clean: &clean, Held: []string{".npmrc"}}); err != nil {
-				t.Fatal(err)
-			}
-			if err := db.SetJobCommit("j2", "ccc"); err != nil {
 				t.Fatal(err)
 			}
 			js, err := db.Jobs(JobQuery{Agent: "agent-01"})
@@ -157,7 +149,7 @@ func TestAnOlderLedgerOpensAndKeepsBothLooksAtAJobsCommitApart(t *testing.T) {
 				t.Fatalf("%+v, %v", js, err)
 			}
 			for _, j := range js {
-				if j.ID == "j1" && (j.Commit != "bbb" || j.Clean == nil || *j.Clean || len(j.Held) != 1) || j.ID == "j2" && (j.Commit != "" || j.CleanCommit != "ccc") {
+				if j.ID == "j1" && (j.Commit != "bbb" || j.Clean == nil || *j.Clean || len(j.Held) != 1) || j.ID == "j2" && (j.Commit != "" || j.Clean != nil) {
 					t.Errorf("%+v", j)
 				}
 			}
@@ -212,9 +204,9 @@ func TestAnOlderBuildReadsJobsAfterThisOne(t *testing.T) {
 			t.Errorf("the older build reads %s at %v, %v; want %s", id, got[25], err, want)
 		}
 	}
-	newReads := func(id, commit, clean string) {
+	newReads := func(id, commit string) {
 		t.Helper()
-		if j, err := db.GetJob(id); err != nil || j.Commit != commit || j.CleanCommit != clean {
+		if j, err := db.GetJob(id); err != nil || j.Commit != commit {
 			t.Errorf("%s: %+v, %v", id, j, err)
 		}
 	}
@@ -223,11 +215,11 @@ func TestAnOlderBuildReadsJobsAfterThisOne(t *testing.T) {
 	if err := db.UpdateJob("j1", JobUpdate{Commit: &shipped}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetJobCommit("j1", "bbb"); err != nil {
+	// The older build adds its own column as it opens the ledger, and runs a job; then this one is back.
+	if _, err := db.sql.Exec(`ALTER TABLE job_specs ADD COLUMN commit_sha TEXT`); err != nil {
 		t.Fatal(err)
 	}
-	oldReads("j1", "bbb")
-	// The older build runs a job, then this one is back.
+	oldReads("j1", "")
 	if _, err := db.sql.Exec(`INSERT INTO jobs(id, agent, kind, cmd, cpu, mem_gb, disk_gb, timeout, state, queued) VALUES('j2','agent-01','test','make',1,1,1,60,'done',1)`); err != nil {
 		t.Fatal(err)
 	}
@@ -235,8 +227,8 @@ func TestAnOlderBuildReadsJobsAfterThisOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	db = reopen(db)
-	newReads("j1", "aaa", "bbb")
-	newReads("j2", "", "ccc")
+	newReads("j1", "aaa")
+	newReads("j2", "")
 	// A build between puts its column there and records a job in it.
 	add("j3")
 	for _, q := range []string{`ALTER TABLE jobs ADD COLUMN commit_sha TEXT`, `UPDATE jobs SET commit_sha='ddd' WHERE id='j3'`} {
@@ -250,9 +242,10 @@ func TestAnOlderBuildReadsJobsAfterThisOne(t *testing.T) {
 	}
 	for range 2 {
 		db = reopen(db)
-		newReads("j1", "aaa", "bbb")
-		newReads("j3", "ddd", "")
-		oldReads("j1", "bbb")
+		newReads("j1", "aaa")
+		newReads("j3", "ddd")
+		oldReads("j1", "")
+		oldReads("j2", "ccc")
 		oldReads("j3", "")
 	}
 }

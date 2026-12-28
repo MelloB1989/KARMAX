@@ -20,7 +20,8 @@ The job gets a copy of your worktree, runs on a build host, streams its log and 
 
 ## Rules
 
-- **Commit before you run.** fleetd records a job's commit only when the worktree holds nothing else. A run of uncommitted work proves nothing and is not taken as proof.
+- **Commit before you run.** fleetd compares the files it ships with the commit's own, whatever `git status` says: with one changed, extra or missing file the job proves nothing.
+- Files with a secret's name (`.env`, `*.pem`) are held back. A test must not have such a name: a job that ran without a test proves nothing.
 - **Queued is not hung.** One waits behind others. Never start the same job twice, and never cancel one you did not start.
 - Ask for what it needs. Too much waits longer; too little is killed (often exit 137: out of memory).
 - One full run at the end, targeted runs while you work.

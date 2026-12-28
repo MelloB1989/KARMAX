@@ -474,6 +474,9 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 		} else if err == nil {
 			task := rep.Task
 			if rep, err = f.start(ctx, in, rep, admin, now); err == nil {
+				if why := f.noRule(in.Repo, in.Kind); why != "" && in.ruled {
+					rep.Why += "; " + why + ": what no rule covers is not checked by rule"
+				}
 				return rep, nil
 			}
 			in.Task = task // waited for, it is the same run

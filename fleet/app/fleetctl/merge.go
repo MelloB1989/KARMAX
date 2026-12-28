@@ -142,6 +142,8 @@ func mergeTable(w io.Writer, ms []fleetapi.Merge, now time.Time) error {
 		note := m.Error
 		if m.State == "merged" {
 			note = "at " + clipLine(m.MergeCommit, 12)
+		} else if note == "" && m.Note != "" {
+			note = m.Note
 		} else if note == "" && m.ReviewNote != "" {
 			note = "review: " + m.ReviewNote
 		}

@@ -96,7 +96,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + buildHostsSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + assistantSchema + buildHostsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
@@ -141,7 +141,6 @@ func migrate(db *sql.DB) error {
 		{"tasks", "skills", "TEXT"},
 		{"tasks", "kind", "TEXT"},
 		{"plan_tasks", "kind", "TEXT"},
-		{"job_specs", "commit_sha", "TEXT"},
 		{"relays", "project", "TEXT"},
 		{"relays", "to_task", "TEXT"},
 		{"relays", "reply_to", "INTEGER"},
@@ -170,6 +169,7 @@ func migrate(db *sql.DB) error {
 		{"merges", "checked", "TEXT"},
 		{"merges", "nonce", "TEXT"},
 		{"merges", "learned", "TEXT"},
+		{"merges", "note", "TEXT"},
 		{"projects", "close_at", "INTEGER"},
 		{"projects", "closed_at", "INTEGER"},
 		{"projects", "lead_session", "TEXT"},

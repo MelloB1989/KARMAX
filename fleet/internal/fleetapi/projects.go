@@ -362,6 +362,7 @@ type Merge struct {
 	Updated     time.Time `json:"updated"`
 	MergeCommit string    `json:"merge_commit,omitempty"`
 	Error       string    `json:"error,omitempty"`
+	Note        string    `json:"note,omitempty"` // what no rule of the fleet checked of it
 }
 
 // ViewSpec is one custom tab a lead wrote for a project's view, read from its YAML file.

@@ -14,7 +14,9 @@
 # the exact text of the job's command, or, under `command_patterns`, a regular
 # expression for the whole of it. Any one of them is enough, so a second
 # command that must run too needs a rule of its own. Without them a job of any
-# command counts, and the report is marked "command not checked".
+# command counts, and the report is marked "command not checked". Leave no
+# choice in a pattern that lets a run test less: one with an optional list of
+# spec files also matches a run of the easiest one.
 rules:
   - name: every-task
     skills: [repo-map, done-evidence]
@@ -53,7 +55,7 @@ rules:
     core:
       - Prove it in a real browser, and look at the screenshot yourself.
     checks: [browser]
-    command_patterns: ['PLAYWRIGHT_JSON_OUTPUT_NAME=browser-results\.json npx playwright test( e2e/[a-z-]+\.spec\.ts)* --reporter=json']
+    commands: ["PLAYWRIGHT_JSON_OUTPUT_NAME=browser-results.json npx playwright test --reporter=json"]
 
   - name: rights-and-data
     repos: ["orchard-*"]
