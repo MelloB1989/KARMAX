@@ -99,19 +99,25 @@ func sentTo(t *testing.T, dir string) []string {
 // sentLoop writes to everyone in turn, as kind says: a compiled-in loop, a
 // recipe with a step for each, or a signed workflow.
 func sentLoop(rt *KarmaxRuntime, kind string) loopkit.Loop {
+	if kind == "signed" {
+		w := &wasmKit{rt: rt, loop: "tell-all"}
+		return loopkit.Loop{Name: "tell-all", Run: func(ctx context.Context, k loopkit.Kit) error {
+			return w.runGuest(ctx, k, func(ctx context.Context, _ time.Duration, _ string, _ map[string]any) error {
+				for _, to := range sentPeople {
+					if _, err := w.Tool(ctx, "whatsapp_send_message", map[string]any{"to": to, "message": "The office is closed on Friday"}); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}}
+	}
 	return loopkit.Loop{Name: "tell-all", Run: func(ctx context.Context, k loopkit.Kit) error {
 		for i, to := range sentPeople {
 			send := func() error { return k.SendWhatsApp(ctx, to, "The office is closed on Friday") }
 			switch kind {
 			case "steps":
 				if err := k.Once(fmt.Sprintf("%d-send", i), send); err != nil {
-					return err
-				}
-			case "signed":
-				w := &wasmKit{rt: rt, loop: "tell-all"}
-				w.sends.Store(k.(*loopKit).sends)
-				w.setTrigger(k.Trigger())
-				if _, err := w.Tool(ctx, "whatsapp_send_message", map[string]any{"to": to, "message": "The office is closed on Friday"}); err != nil {
 					return err
 				}
 			default:

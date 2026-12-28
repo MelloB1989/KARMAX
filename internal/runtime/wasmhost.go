@@ -107,42 +107,7 @@ func (rt *KarmaxRuntime) startWasmLoops(ctx context.Context) map[bus.EventKind][
 			Webhook: a.Manifest.Webhook,
 			Events:  a.Manifest.Events,
 			Run: func(c context.Context, kit loopkit.Kit) error {
-				// The kit carries WHY this run happened. Dropping it and calling
-				// Run() meant every signed loop read its trigger as "manual"
-				// with an empty payload — so an event-driven loop, which starts
-				// by checking for "event", returned immediately on every real
-				// message and logged nothing. It looked like a loop choosing
-				// silence; it was a loop that never saw the message.
-				t := kit.Trigger()
-				kind := t.Kind
-				if kind == "" {
-					kind = loopkit.TriggerManual
-				}
-				wk.outbound.Store(0)
-				wk.run.Store(&loopRunState{})
-				if k, ok := kit.(*loopKit); ok {
-					wk.sends.Store(k.sends)
-				}
-				wk.setTrigger(loopkit.Trigger{Kind: kind, Payload: t.Payload})
-				err := runner.RunTriggered(c, loopRunTimeout, kind, t.Payload)
-				// What this run settled about its request ends with it: a host
-				// call outside a run (a provided tool the agent invokes) is not
-				// bound by it.
-				wk.run.Store(nil)
-				wk.sends.Store(nil)
-				// A failure after the run has already messaged somebody is not
-				// retryable: the retry re-composes and re-sends. Observed as
-				// "call Quinn until he responds" being carried out three
-				// times across the retry ladder, each attempt worded
-				// differently — the caller got three calls and the group three
-				// progress reports, because a timeout at minute twelve threw
-				// away the knowledge that minute one had already acted.
-				if err != nil {
-					if n := wk.outbound.Load(); n > 0 {
-						err = &partialWorkFailure{err: err, sends: int(n)}
-					}
-				}
-				return err
+				return wk.runGuest(c, kit, runner.RunTriggered)
 			},
 		}
 		if a.Manifest.Schedule != "" {
@@ -255,6 +220,46 @@ type wasmKit struct {
 
 	// sends notes what the current run puts in front of people (loopsent.go).
 	sends atomic.Pointer[runSends]
+}
+
+// runGuest is one run of the workflow: guest runs its module.
+func (w *wasmKit) runGuest(c context.Context, kit loopkit.Kit, guest func(ctx context.Context, timeout time.Duration, kind string, payload map[string]any) error) error {
+	// The kit carries WHY this run happened. Dropping it and calling
+	// Run() meant every signed loop read its trigger as "manual"
+	// with an empty payload — so an event-driven loop, which starts
+	// by checking for "event", returned immediately on every real
+	// message and logged nothing. It looked like a loop choosing
+	// silence; it was a loop that never saw the message.
+	t := kit.Trigger()
+	kind := t.Kind
+	if kind == "" {
+		kind = loopkit.TriggerManual
+	}
+	w.outbound.Store(0)
+	w.run.Store(&loopRunState{})
+	if k, ok := kit.(*loopKit); ok {
+		w.sends.Store(k.sends)
+	}
+	w.setTrigger(loopkit.Trigger{Kind: kind, Payload: t.Payload})
+	err := guest(c, loopRunTimeout, kind, t.Payload)
+	// What this run settled about its request ends with it: a host
+	// call outside a run (a provided tool the agent invokes) is not
+	// bound by it.
+	w.run.Store(nil)
+	w.sends.Store(nil)
+	// A failure after the run has already messaged somebody is not
+	// retryable: the retry re-composes and re-sends. Observed as
+	// "call Quinn until he responds" being carried out three
+	// times across the retry ladder, each attempt worded
+	// differently — the caller got three calls and the group three
+	// progress reports, because a timeout at minute twelve threw
+	// away the knowledge that minute one had already acted.
+	if err != nil {
+		if n := w.outbound.Load(); n > 0 {
+			err = &partialWorkFailure{err: err, sends: int(n)}
+		}
+	}
+	return err
 }
 
 func (w *wasmKit) setTrigger(t loopkit.Trigger) {
