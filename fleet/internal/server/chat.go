@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -312,6 +313,10 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops) {
 	d, _ := deskOf(ops).(ChatDesk)
 	files := newChatFiles(ops)
+	queue := queueOf(ops)
+	if queue != nil {
+		queue.d, queue.files = d, files
+	}
 	ac := agentChats{ops: ops, last: &lastSaid{}, streams: &held{}, files: files}
 	handle := func(pattern string, h func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error)) {
 		route(pattern, long(live(func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -320,6 +325,9 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 				return nil, err
 			}
 			usedAPI(r, chatAPI(r))
+			if queue != nil {
+				r = r.WithContext(context.WithValue(r.Context(), queueKey{}, queue))
+			}
 			if v, done, err := ac.serve(w, r, c); done {
 				return v, chatErr(r, err)
 			}
@@ -348,7 +356,8 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		return fleetapi.ChatList{Sessions: ac.sessions(r.Context(), d, c, chatSeen(c, l.Sessions)...)}, nil
+		undone, err := queue.undone(c.login)
+		return fleetapi.ChatList{Sessions: ac.sessions(r.Context(), d, c, chatSeen(c, l.Sessions)...), Undone: undone}, err
 	})
 	handle("GET "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatView)
@@ -505,6 +514,9 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		if queue != nil {
+			return queue.post(r, c, s, in)
+		}
 		return files.onces.once(r, c.login, in.ID, s.Name, []any{in.Text, in.Files}, func(r *http.Request) (any, error) {
 			still := func() error {
 				c, err := chatNow(r)
@@ -527,6 +539,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	chatAnswerRoute(handle, d, &writes)
 	chatSettingsRoute(handle, d, &writes, ac.last.forget)
 	chatSubjectRoute(handle)
+	chatQueueRoute(route, queue)
 	watchedRoutes(route, long, ops)
 	handle("DELETE "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatDelete)
@@ -619,14 +632,16 @@ func chatStatus(s fleetapi.DeskSession) string {
 // every look: one taken away ends it.
 func chatRead(r *http.Request, d ChatDesk, after string, page chatPage, wait time.Duration) (any, error) {
 	ctx, deadline := r.Context(), time.Now().Add(wait)
+	var queued []fleetapi.QueuedMessage
 	for first := true; ; first = false {
 		renewed := standingOf(r).renewal() // before the rights are read
+		var c chatRights
 		look := func() (fleetapi.DeskSession, error) {
 			if err := standingOf(r).check(); err != nil {
 				return fleetapi.DeskSession{}, forbidden{err}
 			}
-			c, err := chatCaller(r)
-			if err != nil {
+			var err error
+			if c, err = chatCaller(r); err != nil {
 				return fleetapi.DeskSession{}, err
 			}
 			return chatFind(r, d, c, custom.ChatView)
@@ -647,9 +662,17 @@ func chatRead(r *http.Request, d ChatDesk, after string, page chatPage, wait tim
 		if _, err := look(); err != nil { // the read took a while
 			return nil, err
 		}
+		q := queueIn(ctx)
+		moves := q.moves()
+		if out.Queue, err = q.shown(s, c.login); err != nil {
+			return nil, err
+		}
 		after = out.Cursor
 		left := time.Until(deadline)
-		if page.back() || out.Anew || len(out.Messages) > 0 || out.More || out.Status == fleetapi.ChatEnded || left <= 0 || ctx.Err() != nil {
+		if first {
+			queued = out.Queue
+		}
+		if !reflect.DeepEqual(queued, out.Queue) || page.back() || out.Anew || len(out.Messages) > 0 || out.More || out.Status == fleetapi.ChatEnded || left <= 0 || ctx.Err() != nil {
 			return out, nil
 		}
 		every := chatPoll
@@ -660,6 +683,7 @@ func chatRead(r *http.Request, d ChatDesk, after string, page chatPage, wait tim
 		select {
 		case <-ctx.Done():
 		case <-renewed:
+		case <-moves:
 		case <-t.C:
 		}
 		t.Stop()
@@ -802,12 +826,17 @@ type chatReader struct {
 	show  chatShow
 	wrote wroteBy
 	files chatFileOf
+	named func(id, text string, at time.Time) string // the id that a message had while it waited
 	// peer is a message of the fleet's to an agent, as the viewer may see it. cut takes the note of files off its whole text.
 	peer func(from, words string, at time.Time, m *fleetapi.ChatMessage, cut func(string) string) (*fleetapi.ChatBy, string)
 }
 
 func deskSeen(ctx context.Context, d ChatDesk, s fleetapi.DeskSession) chatReader {
-	return chatReader{wrote: wroteIn(d), files: filesIn(ctx, s.Name)}
+	seen := chatReader{wrote: wroteIn(d), files: filesIn(ctx, s.Name)}
+	if q := queueIn(ctx); q != nil {
+		seen.named = func(id, text string, at time.Time) string { return q.named(s.Name, id, text, at) }
+	}
+	return seen
 }
 
 func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessage, int) {
@@ -854,6 +883,7 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 		}
 		id := cmp.Or(l.UUID, strconv.FormatInt(at, 10))
 		add := func(n int, m fleetapi.ChatMessage) {
+			was := ""
 			if m.Role == fleetapi.TurnUser {
 				m.Text = pastedTag.ReplaceAllString(m.Text, "")
 			}
@@ -862,6 +892,9 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 			}
 			if m.Text = strings.TrimSpace(m.Text); m.Role == fleetapi.TurnUser {
 				if by := seen.wrote.of(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp); by != nil {
+					if seen.named != nil {
+						was = seen.named(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp)
+					}
 					_, m.Text = who.Read(m.Text)
 					m.By = chatBy(by)
 				}
@@ -877,7 +910,7 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 			if m.Text = strings.TrimSpace(m.Text); m.Text == "" && m.Tool == "" && len(m.Files) == 0 {
 				return
 			}
-			m.ID, m.Time = id+"-"+strconv.Itoa(n), l.Timestamp
+			m.ID, m.Time = cmp.Or(was, id+"-"+strconv.Itoa(n)), l.Timestamp
 			out = append(out, m)
 		}
 		var s string

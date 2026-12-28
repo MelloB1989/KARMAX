@@ -1,0 +1,870 @@
+package server
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/panics"
+	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
+)
+
+// ChatQueue has what people write to a session on fleetd's host wait in the
+// ledger until its Claude Code takes it: in one order for everybody, one
+// after the other, each once, over a restart of fleetd too. A session has one
+// worker while anything waits for it, and only the first message is tried.
+//
+// A message is waiting, then going from right before its paste, then sent. What
+// fails before the paste leaves it waiting. After it, the input box and the
+// transcript say what became of it; when they do not, it is unsure and is
+// never typed in again by itself.
+type ChatQueue struct {
+	DB  *ledger.DB
+	Log func(format string, args ...any)
+
+	d     ChatDesk
+	files *chatFiles
+	// ask is a request of who, with the rights they have now: Tailnet's.
+	ask func(ctx context.Context, who tailnet.Who, way, path string) (*http.Request, error)
+
+	mu      sync.Mutex
+	ctx     context.Context // nil until Run
+	work    map[string]chan struct{}
+	ended   map[string]time.Time // since when a session with messages waiting has no Claude Code
+	changed chan struct{}
+	all     sync.WaitGroup
+}
+
+// The queue's times.
+var (
+	queueLook   = time.Second            // how often a session that takes nothing is looked at
+	queueQuick  = 2 * time.Second        // how long a client that knows the queue is held for a message that goes at once
+	queueHeld   = 30 * time.Second       // and one that does not, until its message is taken out
+	queueKeeps  = 6 * time.Hour          // how long a message waits at most
+	queueProof  = 10 * time.Second       // how long a transcript has to show a message after fleetd was stopped
+	queueTells  = 24 * time.Hour         // how long a message that did not go is shown to its writer
+	queueLate   = 5 * time.Second        // how far a transcript's clock may be off
+	queueGrace  = 2 * time.Minute        // how long a session may have ended before what waits for it is told so: one restored after a boot ends for a moment
+	queueSettle = 100 * time.Millisecond // between two looks for a request's end
+)
+
+// queueRows is how many messages are remembered, for the ids of a transcript's.
+const queueRows = 50_000
+
+// WithChatQueue is ops whose chat API lets messages wait in q. Run starts it.
+func WithChatQueue(ops Ops, q *ChatQueue) Ops { return withChatQueue{layer: layer{ops}, q: q} }
+
+type withChatQueue struct {
+	layer
+	q *ChatQueue
+}
+
+func queueOf(ops Ops) *ChatQueue {
+	w, _ := layerOf[withChatQueue](ops)
+	return w.q
+}
+
+// WithQueue has q ask for its writers' rights as they are when a message goes in.
+func WithQueue(q *ChatQueue) TailnetOption {
+	return func(c *tailnetCustom) { c.queue = q }
+}
+
+func (q *ChatQueue) logf(format string, args ...any) {
+	if q.Log != nil {
+		q.Log("chat queue: "+format, args...)
+	}
+}
+
+// Run goes on with what waited when fleetd stopped, and works until ctx ends.
+// The API and Tailnet must have been made with q before.
+func (q *ChatQueue) Run(ctx context.Context) {
+	if q.d == nil || q.ask == nil {
+		return
+	}
+	if n, err := q.DB.QueueLeft(time.Now()); err != nil {
+		q.logf("%v", err)
+	} else if n > 0 {
+		q.logf("%d messages of clients that were waiting for an answer when fleetd stopped were taken out", n)
+	}
+	q.mu.Lock()
+	q.ctx = ctx
+	q.mu.Unlock()
+	ss, err := q.DB.QueueSessions()
+	if err != nil {
+		q.logf("%v", err)
+	}
+	for _, s := range ss {
+		q.wake(s)
+	}
+	for {
+		if err := q.DB.DropQueued(time.Now().Add(-queueTells), queueRows); err != nil {
+			q.logf("%v", err)
+		}
+		select {
+		case <-ctx.Done():
+			q.all.Wait()
+			return
+		case <-time.After(time.Hour):
+		}
+	}
+}
+
+// moves is closed at the next change of any session's queue.
+func (q *ChatQueue) moves() <-chan struct{} {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.changed == nil {
+		q.changed = make(chan struct{})
+	}
+	return q.changed
+}
+
+func (q *ChatQueue) moved() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.changed != nil {
+		close(q.changed)
+		q.changed = nil
+	}
+}
+
+// wake has session's worker look now, and starts it when there is none.
+func (q *ChatQueue) wake(session string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.ctx == nil || q.ctx.Err() != nil {
+		return
+	}
+	if c := q.work[session]; c != nil {
+		select {
+		case c <- struct{}{}:
+		default:
+		}
+		return
+	}
+	if q.work == nil {
+		q.work = map[string]chan struct{}{}
+	}
+	c, ctx := make(chan struct{}, 1), q.ctx
+	q.work[session] = c
+	q.all.Add(1)
+	go func() {
+		defer q.all.Done()
+		q.run(ctx, session, c)
+	}()
+}
+
+// run gives session its messages until none waits.
+func (q *ChatQueue) run(ctx context.Context, session string, woken <-chan struct{}) {
+	for {
+		again := false
+		err := panics.Caught("chat queue: "+session, q.logf, func() (err error) {
+			again, err = q.next(ctx, session)
+			return err
+		})
+		if err != nil {
+			q.logf("session %s: %v", session, err)
+		}
+		if again && err == nil {
+			continue
+		}
+		q.mu.Lock()
+		if left, err := q.DB.QueueOpen(session); ctx.Err() != nil || err == nil && len(left) == 0 { // under mu: what is put in now finds no worker, and starts one
+			delete(q.work, session)
+			delete(q.ended, session)
+			q.mu.Unlock()
+			return
+		}
+		q.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-woken:
+		case <-time.After(queueLook):
+		}
+	}
+}
+
+// next looks at session and tries its first message; again when that one is over and the next can be tried.
+func (q *ChatQueue) next(ctx context.Context, session string) (again bool, err error) {
+	s, there, err := q.session(ctx, session)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now()
+	of := ""
+	if there && !q.isOver(s, now) {
+		of = deskAt(s).Of
+	}
+	over, err := q.DB.QueueEnd(session, of, ledger.QueueRefused, fleetapi.WhyOver, now)
+	if err != nil {
+		return false, err
+	}
+	late, err := q.DB.QueueExpire(session, now.Add(-queueKeeps), now)
+	if err != nil {
+		return false, err
+	}
+	if over+late > 0 {
+		q.moved()
+	}
+	all, err := q.DB.QueueOpen(session)
+	if err != nil || len(all) == 0 {
+		return false, err
+	}
+	x := all[0]
+	switch {
+	case x.State == ledger.QueueGoing: // a try that did not end, or the one before a restart
+		return q.settle(ctx, s, x.Of == of, x)
+	default:
+		return q.give(ctx, s, x)
+	}
+}
+
+func (q *ChatQueue) session(ctx context.Context, name string) (s fleetapi.DeskSession, there bool, err error) {
+	l, err := q.d.Changes(ctx, "", 0)
+	if err != nil {
+		return s, false, err
+	}
+	i := slices.IndexFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == name })
+	if i < 0 {
+		return s, false, nil
+	}
+	return l.Sessions[i], true, nil
+}
+
+// isOver says that s has had no Claude Code for a while.
+func (q *ChatQueue) isOver(s fleetapi.DeskSession, now time.Time) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if chatStatus(s) != fleetapi.ChatEnded {
+		delete(q.ended, s.Name)
+		return false
+	}
+	since, ok := q.ended[s.Name]
+	if !ok {
+		if q.ended == nil {
+			q.ended = map[string]time.Time{}
+		}
+		q.ended[s.Name], since = now, now
+	}
+	return now.Sub(since) >= queueGrace
+}
+
+// end has x be over, or waiting again, and says so.
+func (q *ChatQueue) end(x ledger.Queued, state, why string) (bool, error) {
+	is, err := q.DB.QueueMove(x.ID, state, why, time.Now(), ledger.QueueWaiting, ledger.QueueGoing)
+	if is {
+		q.moved()
+		if state == ledger.QueueSent {
+			chatLog("chat: %q sent a message to session %s", x.Login, x.Session)
+		} else if state != ledger.QueueWaiting {
+			q.logf("a message of %q to session %s did not go: %s %s", x.Login, x.Session, state, why)
+		}
+	}
+	return err == nil && state != ledger.QueueWaiting, err
+}
+
+// waits has x wait on, and say why.
+func (q *ChatQueue) waits(x ledger.Queued, why string) (bool, error) {
+	is, err := q.DB.QueueWhy(x.ID, why)
+	if is {
+		q.moved()
+	}
+	return false, err
+}
+
+// deskLooker is what the desk says of a session without typing; a desk that cannot is just tried.
+type deskLooker interface {
+	Taking(ctx context.Context, name string) (why string, err error)
+	Typed(ctx context.Context, name, text string) (desk.Typed, error)
+}
+
+// errQueueOut is a message that was taken out before its paste.
+var errQueueOut = errors.New("taken back")
+
+// give types x into s, when s takes it now.
+func (q *ChatQueue) give(ctx context.Context, s fleetapi.DeskSession, x ledger.Queued) (again bool, err error) {
+	if look, ok := q.d.(deskLooker); ok {
+		switch why, err := look.Taking(ctx, s.Name); {
+		case errors.Is(err, desk.ErrNoSession):
+			return q.end(x, ledger.QueueRefused, fleetapi.WhyOver)
+		case err != nil:
+			_, _ = q.waits(x, fleetapi.WhyFleet)
+			return false, err
+		case why != "":
+			return q.waits(x, why)
+		}
+	}
+	r, c, err := q.writer(ctx, s, x)
+	if err != nil {
+		return q.unlet(x, err)
+	}
+	at := deskAt(s)
+	with, err := q.files.take(r, at, x.Files)
+	if err != nil {
+		return q.unlet(x, err)
+	}
+	leave, err := q.files.turns.enter(ctx, s.Name) // a new session's first message is given without the queue
+	if err != nil {
+		return false, err
+	}
+	defer leave()
+	text, err := q.files.lay(r, at, x.Text, with)
+	if err != nil {
+		return q.unlet(x, err)
+	}
+	return q.say(ctx, r, s, x, c.who.Sign(text), with)
+}
+
+// writer is a request of x's writer as they are now, when they may still write to s.
+func (q *ChatQueue) writer(ctx context.Context, s fleetapi.DeskSession, x ledger.Queued) (*http.Request, chatRights, error) {
+	r, err := q.ask(ctx, x.Who, x.Way, fleetapi.PathChat+"/"+s.Name+fleetapi.PathChatMessages)
+	if err != nil {
+		return nil, chatRights{}, err
+	}
+	r.SetPathValue("id", s.Name)
+	c, err := chatNow(r)
+	if err == nil {
+		err = c.may(custom.ChatSend, s)
+	}
+	return r, c, err
+}
+
+// unlet has x wait when what it needs cannot be read now, and ends it when it is refused.
+func (q *ChatQueue) unlet(x ledger.Queued, err error) (bool, error) {
+	var no forbidden
+	var none notFound
+	var other conflict
+	switch {
+	case isUnreadable(err):
+		return q.waits(x, fleetapi.WhyRights)
+	case errors.As(err, &no), errors.As(err, &none) && !errors.Is(err, ledger.ErrNoFile) && len(x.Files) == 0:
+		return q.end(x, ledger.QueueRefused, fleetapi.WhyRights)
+	case errors.As(err, &none), errors.Is(err, ledger.ErrNoFile), len(x.Files) > 0 && errors.As(err, &other):
+		return q.end(x, ledger.QueueRefused, fleetapi.WhyFiles)
+	}
+	_, _ = q.waits(x, fleetapi.WhyFleet)
+	return false, err
+}
+
+// say types text, x as it is signed, into s. Right before the paste x is going, unless it was taken back or its writer lost the right.
+func (q *ChatQueue) say(ctx context.Context, r *http.Request, s fleetapi.DeskSession, x ledger.Queued, text string, with []ledger.File) (bool, error) {
+	var refused error
+	went := false
+	err := q.files.going(deskAt(s), with, func() error {
+		return q.d.Say(ctx, s.Name, text, func() error {
+			c, err := chatNow(r)
+			if err == nil {
+				err = c.may(custom.ChatSend, s)
+			}
+			if err == nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				refused = err
+				return err
+			}
+			switch is, err := q.DB.QueueGo(x.ID, queueSum(text), time.Now()); {
+			case err != nil:
+				return err
+			case !is:
+				return errQueueOut
+			}
+			went = true
+			q.moved()
+			return nil
+		})
+	})
+	switch {
+	case err == nil:
+		return q.end(x, ledger.QueueSent, "")
+	case errors.Is(err, errQueueOut):
+		return true, nil
+	case refused != nil:
+		return q.unlet(x, refused)
+	case ctx.Err() != nil && !went:
+		return false, nil
+	case !went && errors.Is(err, desk.ErrNoSession):
+		return q.end(x, ledger.QueueRefused, fleetapi.WhyOver)
+	case !went && errors.Is(err, desk.ErrNotTaking):
+		return q.waits(x, fleetapi.WhyScreen)
+	case !went:
+		_, _ = q.waits(x, fleetapi.WhyFleet)
+		return false, err
+	}
+	// It may have been pasted. What is not known now, the next look settles.
+	typed := desk.TypedNot
+	if look, ok := q.d.(deskLooker); ok {
+		var e error
+		if typed, e = look.Typed(context.WithoutCancel(ctx), s.Name, text); e != nil {
+			typed = desk.TypedGone
+		}
+	}
+	if errors.Is(err, desk.ErrNotTaking) {
+		err = nil
+	}
+	switch typed {
+	case desk.TypedNot:
+		_, e := q.end(x, ledger.QueueWaiting, fleetapi.WhyScreen)
+		return false, errors.Join(err, e)
+	case desk.TypedStands:
+		_, e := q.waits(x, fleetapi.WhyStands)
+		return false, errors.Join(err, e)
+	}
+	return false, err
+}
+
+// settle finds out what became of x, whose paste had begun.
+func (q *ChatQueue) settle(ctx context.Context, s fleetapi.DeskSession, there bool, x ledger.Queued) (bool, error) {
+	if x.Msg != "" { // somebody read it in the transcript
+		return q.end(x, ledger.QueueSent, "")
+	}
+	if !there {
+		return q.end(x, ledger.QueueUnsure, fleetapi.WhyOver)
+	}
+	text, found, err := q.inTranscript(ctx, s, x)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		return q.end(x, ledger.QueueSent, "")
+	}
+	r, c, err := q.writer(ctx, s, x)
+	if err != nil && !isUnreadable(err) {
+		return q.end(x, ledger.QueueUnsure, fleetapi.WhyRights) // it may stand in the box: nobody presses Enter for them
+	}
+	if err != nil {
+		return q.waits(x, fleetapi.WhyRights)
+	}
+	long := time.Since(x.Went)
+	with, err := q.files.take(r, deskAt(s), x.Files)
+	if err == nil {
+		text, err = q.files.lay(r, deskAt(s), x.Text, with)
+	}
+	if err != nil {
+		if long > queueProof {
+			return q.end(x, ledger.QueueUnsure, fleetapi.WhyFiles)
+		}
+		return false, err
+	}
+	text = c.who.Sign(text)
+	if look, ok := q.d.(deskLooker); ok && queueSum(text) == x.Sum { // else the writer has another name now, and Say would paste it anew
+		typed, err := look.Typed(ctx, s.Name, text)
+		stands := err == nil && typed == desk.TypedStands
+		switch {
+		case err != nil && long < queueKeeps: // it cannot be seen now
+			return false, nil
+		case stands && long < queueKeeps:
+			return q.say(ctx, r, s, x, text, with)
+		case stands:
+			return q.end(x, ledger.QueueUnsure, fleetapi.WhyStands)
+		}
+	}
+	if long < queueProof {
+		return false, nil
+	}
+	return q.end(x, ledger.QueueUnsure, "")
+}
+
+// queueSum is a sum of a message as a transcript is searched for it: neither its spaces nor what is no letter counts.
+func queueSum(text string) string {
+	sum := sha256.Sum256([]byte(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(text, ""))))
+	return hex.EncodeToString(sum[:])
+}
+
+// inTranscript says that s's transcript has x since it went, in Claude Code's
+// own queue too. The same words sent twice prove nothing.
+func (q *ChatQueue) inTranscript(ctx context.Context, s fleetapi.DeskSession, x ledger.Queued) (_ string, found bool, err error) {
+	if twin, err := q.DB.QueueTwin(x, x.Went.Add(-queueKeeps)); err != nil || twin || s.Claude == "" {
+		return "", false, err
+	}
+	b, _, err := q.d.TranscriptBefore(ctx, s.User, s.Claude, -1, chatPiece)
+	if err != nil {
+		return "", false, nil // there is none yet, or it cannot be read: no proof
+	}
+	for line := range bytes.Lines(b) {
+		var l struct {
+			Type      string    `json:"type"`
+			Timestamp time.Time `json:"timestamp"`
+			Content   string    `json:"content"` // of a queue-operation
+			Message   struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+			Attachment struct {
+				Prompt json.RawMessage `json:"prompt"`
+			} `json:"attachment"`
+		}
+		if json.Unmarshal(line, &l) != nil || l.Timestamp.Before(x.Went.Add(-queueLate)) || l.Type == fleetapi.TurnAssistant {
+			continue
+		}
+		said := []string{l.Content}
+		for _, raw := range []json.RawMessage{l.Message.Content, l.Attachment.Prompt} {
+			var one string
+			var blocks []struct{ Text string }
+			if json.Unmarshal(raw, &one) == nil {
+				said = append(said, one)
+			} else if json.Unmarshal(raw, &blocks) == nil {
+				for _, bl := range blocks {
+					said = append(said, bl.Text)
+				}
+			}
+		}
+		if slices.ContainsFunc(said, func(t string) bool { return queueSum(pastedTag.ReplaceAllString(t, "")) == x.Sum }) {
+			return "", true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// post puts a message in and answers it: that it is in, or that it waits.
+func (q *ChatQueue) post(r *http.Request, c chatRights, s fleetapi.DeskSession, in fleetapi.ChatSend) (any, error) {
+	if chatStatus(s) == fleetapi.ChatEnded {
+		return nil, fmt.Errorf("%w: no Claude Code runs in it", desk.ErrNotTaking)
+	}
+	at := deskAt(s)
+	if _, err := q.files.take(r, at, in.Files); err != nil { // they are bound to the chat when the message goes
+		return nil, err
+	}
+	wh, ok := r.Context().Value(whoKey{}).(tailnet.Who)
+	if !ok {
+		return nil, forbidden{errOwnHost}
+	}
+	asked, err := json.Marshal([]any{in.Text, in.Files})
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(asked)
+	x, err := q.DB.Enqueue(ledger.Queued{ID: "w-" + chatID(), Session: s.Name, Of: at.Of, Login: c.login, Client: in.ID, Who: wh, Way: wayOf(r), By: c.who,
+		Asked: hex.EncodeToString(sum[:]), Text: in.Text, Files: in.Files, Stays: in.Queue, At: time.Now()}, fleetapi.ChatQueueMine, fleetapi.ChatQueueAll)
+	switch {
+	case errors.Is(err, ledger.ErrQueueOther):
+		return nil, conflict{err}
+	case errors.Is(err, ledger.ErrQueueMine):
+		return nil, tooMany{fmt.Errorf("%d of your messages wait for this session, the most there may be: take one back, or wait", fleetapi.ChatQueueMine)}
+	case errors.Is(err, ledger.ErrQueueFull):
+		return nil, tooMany{fmt.Errorf("%d messages wait for this session, the most there may be", fleetapi.ChatQueueAll)}
+	case err != nil:
+		return nil, err
+	}
+	q.moved()
+	q.wake(s.Name)
+	return q.answer(r, x, in.Queue)
+}
+
+// answer waits for what becomes of x, as long as its client is held for it.
+func (q *ChatQueue) answer(r *http.Request, x ledger.Queued, stays bool) (any, error) {
+	held := queueHeld
+	if stays {
+		held = queueQuick
+	}
+	gone := r.Context().Done()
+	for end := time.Now().Add(held); ; {
+		moves := q.moves()
+		now, err := q.DB.QueuedByID(x.ID)
+		if err != nil {
+			return nil, err
+		}
+		out := fleetapi.ChatSent{OK: true, Message: x.ID}
+		switch now.State {
+		case ledger.QueueSent:
+			return out, nil
+		case ledger.QueueWaiting, ledger.QueueGoing:
+		default:
+			return nil, queueNo(now)
+		}
+		left := time.Until(end)
+		if left <= 0 && stays {
+			out.Queued, out.Why = true, now.Why
+			out.Place = q.place(now)
+			return out, nil
+		}
+		if left <= 0 {
+			place := q.place(now)
+			back, err := q.DB.QueueMove(x.ID, ledger.QueueBack, now.Why, time.Now(), ledger.QueueWaiting)
+			if err != nil {
+				return nil, err
+			}
+			if back {
+				q.moved()
+				q.wake(x.Session)
+				why := now.Why
+				if place > 1 {
+					why = fleetapi.WhyBehind
+				}
+				return nil, queueNo(ledger.Queued{State: ledger.QueueBack, Why: why})
+			}
+			if left < -queueHeld { // it stands in the box, and may still go: nothing more is known now
+				return nil, queueNo(ledger.Queued{State: ledger.QueueUnsure, Why: now.Why})
+			}
+			left = queueSettle
+		}
+		t := time.NewTimer(min(left, time.Second))
+		select {
+		case <-moves:
+		case <-t.C:
+		case <-gone:
+			gone = nil
+			if stays {
+				return nil, because(r.Context(), context.Cause(r.Context()))
+			}
+			if errors.Is(context.Cause(r.Context()), errDraining) {
+				end = time.Now()
+			}
+		}
+		t.Stop()
+	}
+}
+
+func (q *ChatQueue) place(x ledger.Queued) int {
+	all, err := q.DB.QueueOpen(x.Session)
+	if err != nil {
+		return 0
+	}
+	return 1 + slices.IndexFunc(all, func(y ledger.Queued) bool { return y.ID == x.ID })
+}
+
+// queueNo is why a message did not go, as its request is told.
+func queueNo(x ledger.Queued) error {
+	why := map[string]string{
+		fleetapi.WhyBehind:   "others were before it",
+		fleetapi.WhyBox:      "somebody's words stand in the input box at the terminal",
+		fleetapi.WhyAsks:     "it asks something, to be answered first",
+		fleetapi.WhyStarting: "it is still starting",
+		fleetapi.WhyScreen:   "its input box is not on its screen",
+		fleetapi.WhyStands:   "it stands in the input box at the terminal",
+		fleetapi.WhyRights:   "you may not write to this session any more",
+		fleetapi.WhyOver:     "the session is over",
+		fleetapi.WhyFiles:    "a file of it cannot be had",
+		"restart":            "fleetd was restarted",
+	}[x.Why]
+	switch {
+	case x.State == ledger.QueueRefused && x.Why == fleetapi.WhyRights:
+		return forbidden{errors.New(why)}
+	case x.State == ledger.QueueUnsure:
+		return conflict{fmt.Errorf("nobody can tell whether this message arrived: look at the session before you write it again")}
+	case x.State == ledger.QueueExpired:
+		return conflict{errors.New("the message waited too long, and was not sent")}
+	}
+	return conflict{fmt.Errorf("%w, and the message was not sent: %s", desk.ErrNotTaking, cmp.Or(why, "it could not go in in time"))}
+}
+
+// back takes message id of the caller's back, or puts away one that did not go.
+func (q *ChatQueue) back(c chatRights, session, id string) (any, error) {
+	x, err := q.DB.QueuedByID(id)
+	if errors.Is(err, ledger.ErrNoQueued) || err == nil && (x.Session != session || !strings.EqualFold(x.Login, c.login)) {
+		return nil, notFound{fmt.Errorf("no message %q of yours waits for this session", clip(id))} // of another's not a word
+	}
+	if err != nil {
+		return nil, err
+	}
+	is, err := q.DB.QueueMove(id, ledger.QueueBack, "", time.Now(), ledger.QueueWaiting)
+	if err == nil && !is {
+		is, err = q.DB.QueueAway(id, c.login)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !is {
+		return nil, conflict{errors.New("the message is on its way in, or in: it cannot be taken back")}
+	}
+	q.moved()
+	q.wake(session)
+	return map[string]bool{"ok": true}, nil
+}
+
+// shown is s's queue as login sees it.
+func (q *ChatQueue) shown(s fleetapi.DeskSession, login string) ([]fleetapi.QueuedMessage, error) {
+	if q == nil {
+		return nil, nil
+	}
+	now := time.Now()
+	all, err := q.DB.QueueShown(s.Name, deskAt(s).Of, login, now.Add(-queueKeeps), now.Add(-queueTells))
+	return q.view(all, login), err
+}
+
+// undone are login's messages that went nowhere, of any session.
+func (q *ChatQueue) undone(login string) ([]fleetapi.QueuedMessage, error) {
+	if q == nil {
+		return nil, nil
+	}
+	all, err := q.DB.QueueUndone(login, time.Now().Add(-queueTells))
+	return q.view(all, login), err
+}
+
+func (q *ChatQueue) view(all []ledger.Queued, login string) (out []fleetapi.QueuedMessage) {
+	place := 0
+	for _, x := range all {
+		m := fleetapi.QueuedMessage{ID: x.ID, Session: x.Session, Text: x.Text, Time: x.At, By: chatBy(&x.By), State: x.State, Why: x.Why, Mine: strings.EqualFold(x.Login, login)}
+		if m.Mine {
+			m.Client = x.Client
+		}
+		if !x.Over() {
+			if place++; place > 1 {
+				m.Why = fleetapi.WhyBehind
+			}
+			m.Place = place
+		}
+		for _, id := range x.Files {
+			name := "a file"
+			if q.files.m != nil {
+				if f, err := q.files.m.DB.File(id); err == nil {
+					name = f.Name
+				}
+			}
+			m.Files = append(m.Files, name)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// named is the queue's id of a message that a transcript has, "" when it did not come through it.
+func (q *ChatQueue) named(session, msg, text string, at time.Time) string {
+	if q == nil {
+		return ""
+	}
+	id, err := q.DB.QueueClaim(session, msg, queueSum(text), at.Add(queueLate))
+	if err != nil {
+		q.logf("%v", err)
+	}
+	return id
+}
+
+type queueKey struct{}
+
+// queueIn is the queue that the chat API's handlers put into their requests.
+func queueIn(ctx context.Context) *ChatQueue {
+	q, _ := ctx.Value(queueKey{}).(*ChatQueue)
+	return q
+}
+
+// streamQueue is what a stream told of the queue.
+type streamQueue struct{ last []byte }
+
+func (t *streamQueue) tell(e *events, q *ChatQueue, s fleetapi.DeskSession, login string) error {
+	if q == nil {
+		return nil
+	}
+	ms, err := q.shown(s, login)
+	if err != nil {
+		q.logf("%v", err)
+		return nil
+	}
+	if ms == nil {
+		ms = []fleetapi.QueuedMessage{}
+	}
+	b, err := json.Marshal(ms)
+	if err != nil || bytes.Equal(b, t.last) || t.last == nil && len(ms) == 0 {
+		return err
+	}
+	t.last = b
+	return e.send(fleetapi.EventQueue, "", fleetapi.ChatQueue{Messages: ms})
+}
+
+// over tells the end of a session that is gone: the caller's own messages that did not go in, and nothing of others'.
+func (t *streamQueue) over(e *events, q *ChatQueue, s fleetapi.DeskSession, login string) {
+	if q == nil {
+		return
+	}
+	if _, there, err := q.session(context.Background(), s.Name); err != nil || there {
+		return
+	}
+	if n, err := q.DB.QueueEnd(s.Name, "", ledger.QueueRefused, fleetapi.WhyOver, time.Now()); err != nil {
+		q.logf("%v", err)
+	} else if n > 0 {
+		q.moved()
+	}
+	ms, err := q.shown(s, login)
+	ms = slices.DeleteFunc(ms, func(m fleetapi.QueuedMessage) bool { return !m.Mine })
+	if err != nil || len(ms) == 0 {
+		return
+	}
+	_ = e.send(fleetapi.EventQueue, "", fleetapi.ChatQueue{Messages: ms})
+	_ = e.flush()
+}
+
+// chatQueueRoute takes a message back.
+func chatQueueRoute(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope), q *ChatQueue) {
+	route("DELETE "+fleetapi.PathChat+"/{id}"+fleetapi.PathChatMessages+"/{message}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		c, err := chatNow(r)
+		if err != nil {
+			return nil, err
+		}
+		if q == nil || strings.HasPrefix(r.PathValue("id"), agentChatID) {
+			return nil, notFound{errors.New("no messages wait here that could be taken back")}
+		}
+		v, err := q.back(c, r.PathValue("id"), r.PathValue("message"))
+		return v, chatErr(r, err)
+	}, tailscale)
+}
+
+// again is a request of who's as Tailnet would let it in now, without one: for a message that waited.
+func (o *tailnetCustom) again(devices Devices, guestOpen int) func(context.Context, tailnet.Who, string, string) (*http.Request, error) {
+	return func(ctx context.Context, wh tailnet.Who, way, path string) (*http.Request, error) {
+		r, err := http.NewRequestWithContext(ctx, http.MethodPost, path, http.NoBody)
+		if err != nil {
+			return nil, err
+		}
+		if way == who.CLI {
+			r.Header.Set("User-Agent", "Go-http-client/1.1") // as wayOf reads it
+		}
+		notice := func() {
+			for _, g := range o.groups {
+				g.now()
+			}
+		}
+		read := func() (*Caller, error) {
+			d, err := devices.ResolveDevice(wh, time.Now())
+			if err != nil {
+				return nil, unreadable{fmt.Errorf("fleetd cannot read its access list: %v", err)}
+			}
+			grants := grantsOf(o.groups, wh)
+			if d.Role == "" && len(grants) > 0 {
+				d.Role = fleetapi.RoleGroup
+			}
+			if d.Role == "" {
+				return nil, forbidden{errors.New("this device's access to the fleet was taken away")}
+			}
+			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: guestOpen, Device: wh.Node, StableID: wh.StableID, Shared: wh.Shared,
+				Groups: grants, Named: true, Person: whoOf(r, o.groups, wh, d, grants)}
+			if d.Role == fleetapi.RoleGuest {
+				c.Lent = d.Agents
+			}
+			return c, nil
+		}
+		next := devices.RightsChanged() // before the tag is read
+		notice()
+		c, err := read()
+		if err != nil {
+			return nil, err
+		}
+		st := newStanding(c, next, devices.RightsChanged, read)
+		st.notice = notice
+		ctx = context.WithValue(ctx, whoKey{}, wh)
+		ctx = context.WithValue(ctx, standingKey{}, st)
+		return r.WithContext(ctx), nil
+	}
+}

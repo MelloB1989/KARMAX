@@ -36,6 +36,7 @@ type tailnetCustom struct {
 	groups []*Groups
 	self   func(context.Context) (tailnet.Peer, error)
 	record func(Use)
+	queue  *ChatQueue
 }
 
 // WithLog has every request made with a group's rights recorded, allowed or refused.
@@ -70,6 +71,9 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		o(&opts)
 	}
 	client, groups, self := opts.client, opts.groups, newHost(cfg.Listen, opts.self)
+	if opts.queue != nil {
+		opts.queue.ask = opts.again(devices, cfg.GuestOpen)
+	}
 	used := &uses{record: opts.record}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {

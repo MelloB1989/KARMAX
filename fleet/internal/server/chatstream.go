@@ -549,9 +549,12 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 	var q streamAsks
 	var set streamSettings
 	var forgot uint64
+	queue, waiting := queueIn(r.Context()), streamQueue{}
 	for first := true; ; first = false {
 		if !first {
+			was := s
 			if s, err = find(); err != nil {
+				waiting.over(e, queue, was, c.login)
 				return streamed{}, nil
 			}
 		}
@@ -610,6 +613,10 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 		case !first && e.status.Status != now.Status:
 			now.Since = time.Now().UTC()
 		}
+		moves := queue.moves()
+		if waiting.tell(e, queue, s, c.login) != nil {
+			return streamed{}, nil
+		}
 		q.look(r.Context(), d, s)
 		n := last.forgot.Load() // somebody switched a session over the API
 		set.look(r.Context(), d, s, n != forgot || got != nil && len(got.b) > 0 || e.status.Status != now.Status)
@@ -649,6 +656,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 				}
 			}
 		case <-look.C:
+		case <-moves:
 		case <-r.Context().Done():
 			return streamed{}, nil
 		}

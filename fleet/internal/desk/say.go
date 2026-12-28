@@ -157,6 +157,9 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 		}
 		if err := m.press(ctx, name, buf, text); err != nil {
 			_, _ = m.tmux(context.WithoutCancel(ctx), "delete-buffer", "-b", buf)
+			if errors.Is(err, ErrNotTaking) { // nothing was pasted: what stands in the box is somebody else's
+				_, _ = m.tmux(context.WithoutCancel(ctx), "set-option", "-p", "-u", "-t", "="+name+":", "@fleet_typed")
+			}
 			return err
 		}
 	}
