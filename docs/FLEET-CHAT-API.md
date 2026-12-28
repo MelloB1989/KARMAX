@@ -295,6 +295,9 @@ curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef/messages/w-0123456789ab
 takes back your own message while it waits, and puts away one that did not go. Nobody else can, no admin either (404).
 409: it is on its way in already.
 
+Its `id` stays taken back: the same message sent again under it, as by a client that got no answer to the first try, does not
+go in, and is answered with 409 and `{"error":"…","code":"taken_back"}`. To send it after all, give it a new `id`.
+
 ```sh
 curl -X POST $F/v1/chat/sessions/chat-0123456789abcdef/messages/w-0123456789abcdef/out
 ```
@@ -316,7 +319,8 @@ The line is this API's alone. What `fleetctl` and agents tell a session of the d
 between sessions, not through the input box: it arrives at once, ahead of messages that wait, and never between a
 message's paste and its Enter. A session's first message, sent with its start, is not in the line: it goes in or fails with the start.
 
-**End.** Its transcript stays on the host, in its OS user's `~/.claude/projects`.
+**End.** Its transcript stays on the host, in its OS user's `~/.claude/projects`. fleetd forgets the words
+that it kept of its queue and of the answers to its questions, but for messages that did not go: their writers still get those.
 
 ```sh
 curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef
