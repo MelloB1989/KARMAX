@@ -53,11 +53,14 @@ The chat shows files and asks for them; it uploads nothing, fetches nothing and 
   for it and then goes by itself; one that `failed` holds the message until `onFileRetry` or `onFileRemove`. `onSend`
   names the files that went along. Take them out of `composer.files` then; `ref.setDraft` puts back those still there.
   A message that did not go at all is named with it, `setDraft(text, id)`: its bubble goes away.
+  Words put back end the waiting, and a field that is not `enabled` sends nothing.
 - `item.files` of a message: pictures (`type` begins with `image/`) are thumbnails, the others cards with name and size.
   The bubble has its height before a picture is there. `onPictures` asks for those that come into sight, once each, and
   `pictures` says where they are on the device; an empty string is one that could not be had.
 - `onFile` is a tap on one. `ref.openFile` shows a file that is on the device: on iOS with the system's viewer, which
   can pinch and share; on Android with the app the phone has for it, and without one it is offered for sharing.
+
+Files on Android are built and reviewed, but have not run on a device yet.
 
 ## Rules for the ones who draw it
 
