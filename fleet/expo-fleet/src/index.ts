@@ -48,6 +48,7 @@ export {
 } from './approvals';
 export {
   forgetDevice,
+  forgetToken,
   isAppPath,
   markRead,
   openedBy,
