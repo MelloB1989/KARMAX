@@ -332,6 +332,11 @@ func run(cfgPath string, once bool) error {
 		attached.Over = server.ChatFilesOver(ops)
 		ops = server.WithChatFiles(ops, attached)
 	}
+	// What people write to a session waits in the ledger while the session takes nothing.
+	queue := &server.ChatQueue{DB: f.DB(), Log: log.Printf}
+	if dk != nil && cfg.Tailnet != nil {
+		ops = server.WithChatQueue(ops, queue)
+	}
 	// The operator's own notes for the karmax skill: private, on this
 	// machine, read by their side only.
 	ops = server.WithKarmaxNotes(ops, cfg.Karmax.SkillNotes)
@@ -466,7 +471,7 @@ func run(cfgPath string, once bool) error {
 			return out
 		}}
 		if dk != nil {
-			notices.Desk = dk
+			notices.Desk, notices.Queue = dk, f.DB()
 		}
 		go sender.Run(ctx)
 	}
@@ -547,8 +552,9 @@ func run(cfgPath string, once bool) error {
 			c, err := custom.Load(customFile(cfgPath))
 			return c.Client, err
 		}
-		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self), server.WithLog(f.AccessUsed)), "tailnet api",
+		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self), server.WithLog(f.AccessUsed), server.WithQueue(queue)), "tailnet api",
 			net.ListenConfig{Control: tailnetBind(t.Socket)})
+		go queue.Run(ctx)
 	}
 
 	if lan != nil {

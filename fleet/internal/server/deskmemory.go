@@ -81,6 +81,7 @@ type deskWriter struct {
 	sum   [32]byte
 	told  string // the letters of a message told to the session, which reads it in words around it
 	at    time.Time
+	id    string // the queue's, of a message that waited there
 }
 
 type deskWriters struct {
@@ -169,6 +170,12 @@ func (d *DeskMemory) is(now fleetapi.DeskSession) {
 // writes notes that the caller of ctx is about to have text typed into a
 // session. It stays when that fails: the text may have got there all the same.
 func (d *DeskMemory) writes(ctx context.Context, session, text string) {
+	d.writesOf(ctx, session, text, "")
+}
+
+// writesOf is writes for the queue's message id, which can be typed again, or
+// sent long after it was typed: it is noted once, as of now.
+func (d *DeskMemory) writesOf(ctx context.Context, session, text, id string) {
 	if d == nil {
 		return
 	}
@@ -176,7 +183,22 @@ func (d *DeskMemory) writes(ctx context.Context, session, text string) {
 	if w == nil {
 		w = nobody()
 	}
+	w.id = id
 	d.waits(session, text, w)
+}
+
+// unwritten forgets the queue's message id, which is surely not in the session.
+func (d *DeskMemory) unwritten(session, id string) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.of(session).without(id)
+}
+
+func (s *deskWriters) without(id string) {
+	s.waits = slices.DeleteFunc(s.waits, func(w deskWriter) bool { return w.id == id })
 }
 
 // nobody is the writer of what no person wrote.
@@ -189,6 +211,9 @@ func (d *DeskMemory) waits(session, text string, w *deskWriter) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	s := d.of(session)
+	if w.id != "" {
+		s.without(w.id)
+	}
 	if s.waits = append(s.waits, *w); len(s.waits) > writtenMost {
 		s.waits = s.waits[1:]
 	}

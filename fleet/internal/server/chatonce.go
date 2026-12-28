@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
 )
 
 // onces are requests that their clients gave an id: one that is asked again,
@@ -53,7 +55,7 @@ func (o *onces) once(r *http.Request, login, id, scope string, what any, do func
 		o.asked[key], o.order = x, append(o.order, key)
 		o.mu.Unlock()
 		defer func() {
-			if x.err != nil {
+			if x.err != nil && !errors.Is(x.err, desk.ErrUnsure) { // that one may be there: never twice under one id
 				o.mu.Lock()
 				if o.asked[key] == x {
 					delete(o.asked, key)

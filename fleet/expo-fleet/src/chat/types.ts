@@ -32,6 +32,34 @@ export type FleetMessage = {
 
 export type Writer = { name?: string; email?: string };
 
+/**
+ * A message that waits in fleetd for a session on its host, or one of one's own that did not go
+ * in: docs/FLEET-CHAT-API.md, "Messages that wait". `state` and `why` can have words of a newer server.
+ */
+export type QueuedMessage = {
+  /** The server's; the message has it in the chat too. */
+  id: string;
+  text: string;
+  /** Their names. */
+  files?: string[];
+  time: string;
+  by?: Writer;
+  /** One's own, and `client` the id it was sent with. Only these can be taken back. */
+  mine?: boolean;
+  client?: string;
+  /** `waiting` can be taken back; `expired`, `refused` and `unsure` are over, and one's own, or with `out` another's. */
+  state: 'waiting' | 'going' | 'sent' | 'expired' | 'refused' | 'unsure' | (string & {});
+  why?: 'behind' | 'box' | 'asks' | 'starting' | 'screen' | 'stands' | 'rights' | 'device' | 'out' | 'over' | 'files' | 'fleet' | (string & {});
+  /** It stands in the session's input box, unsent, and one may take it out: `takeOut`. An admin sees another's too. */
+  out?: boolean;
+  /** Why it stands there and one cannot take it out now, only at the terminal: instead of `out`. */
+  no_out?: 'terminal' | 'part' | 'screen' | 'words' | (string & {});
+  /** Whose message stands in the input box and was not sent: this one waits for that. Its `why` is `box`. */
+  holds?: Writer;
+  /** 1 goes in next. */
+  place?: number;
+};
+
 export type FleetQuestion = {
   id: string;
   questions: {
@@ -170,6 +198,13 @@ export type ChatState = {
   /** Only while an agent is watched. */
   watched?: Watched;
   question?: FleetQuestion;
+  /** The question that was answered last, and by whom: nobody is named when it was at the terminal. */
+  answered?: { question: string; by?: Writer };
+  /**
+   * What waits for a session on fleetd's host, everybody's, in the order in which it goes in. It
+   * stands after `entries`, and is in there only once the session has it. Absent: nothing waits.
+   */
+  queue?: QueuedMessage[];
 };
 
 /** Why a message or an answer did not arrive. */

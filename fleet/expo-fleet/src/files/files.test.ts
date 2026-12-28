@@ -424,3 +424,16 @@ test('one that fails after its screen was left is told to the screen that is the
   assert.deepEqual(told.at(-1), ['m']);
   assert.deepEqual((await tray.settle([])).map(({ id }) => id), ['m']);
 });
+
+test('a message that waits in fleetd has arrived: its files are not sent yet, and it is not offered again', async () => {
+  for (const state of ['waiting', 'going', 'expired', 'unsure']) {
+    const asks: Ask = async (path) =>
+      path.startsWith('/v1/files/')
+        ? Response.json({ id: 'f-1', sent: false })
+        : Response.json({ messages: [], queue: [{ id: 'w-1', client: 'client-id-0001', mine: true, text: '', time: '', state }] });
+    const files = [{ id: 'f1', server: 'f-1' }] as unknown as Parameters<typeof arrivedAt>[1]['files'];
+    const waits = state === 'waiting' || state === 'going';
+    assert.equal((await arrivedAt(asks, { chat: 'one', watch: false, when: 1, id: 'client-id-0001', files })) === true, waits, state);
+    assert.notEqual(await arrivedAt(asks, { chat: 'one', watch: false, when: 1, id: 'client-id-0002', files }), true, 'another one');
+  }
+});

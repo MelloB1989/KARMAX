@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,6 +75,7 @@ func TestFakeChat(t *testing.T) {
 	if err != nil {
 		return
 	}
+	fmt.Print("\x1b[H\x1b[2J" + rule + "\r\n❯ " + strings.ReplaceAll(strings.TrimSuffix(text, "\x1b"), "\n", "\r\n  ") + "\r\n" + rule + "\r\n")
 	in.ReadString('\r')
 	b, _ := json.Marshal(text[:len(text)-1])
 	is(`"status":"busy"`)

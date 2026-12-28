@@ -80,6 +80,8 @@ type ChatWorkspace struct {
 // ChatList is GET PathChat.
 type ChatList struct {
 	Sessions []ChatSession `json:"sessions"`
+	// Undone are the caller's messages to any session that did not go, of the last day.
+	Undone []QueuedMessage `json:"undone,omitempty"`
 }
 
 // ChatCreate is POST PathChat's body; Text, when set, is the first message.
@@ -132,6 +134,9 @@ type ChatSend struct {
 	Text  string   `json:"text"`
 	Files []string `json:"files,omitempty"` // ids of files (PathFiles); Text may then be empty
 	ID    string   `json:"id,omitempty"`    // as ChatCreate's, for a session of any kind; one on the host has it in fleetd's memory alone, until that restarts
+	// Queue says that the client knows of messages that wait (ChatSent.Queued). Without it the request
+	// is held for a while, and refused when the message could not go in by then: it goes no more.
+	Queue bool `json:"queue,omitempty"`
 }
 
 // ChatWaiting is the State of a message that is not with the agent yet.
@@ -177,4 +182,6 @@ type ChatMessages struct {
 	// session, which was cleared, or has another transcript: what one has of it
 	// is to be dropped, and read again.
 	Anew bool `json:"anew,omitempty"`
+	// Queue is what waits for a session on fleetd's host, as it is now.
+	Queue []QueuedMessage `json:"queue,omitempty"`
 }

@@ -14,8 +14,10 @@ import type {
   OpenStream,
   Outcome,
   Refusal,
+  QueuedMessage,
   SessionStatus,
   Watched,
+  Writer,
 } from './types';
 
 /** fleetd pings every 15 s; a line that is silent for longer than this is dead. */
@@ -40,6 +42,8 @@ const REFUSED_MS = 3_000;
 /** What is older is fetched only to be kept: a little at a time, and while nobody does anything. */
 const FILL_MS = 600;
 const QUIET_MS = 1_500;
+/** How long a message that went in may take to be in the chat, after the queue does not have it any more. */
+const LINGER_MS = 3_000;
 
 /** So far may the clocks of the phone and the server be apart. */
 const CLOCKS_MS = 10_000;
@@ -122,6 +126,8 @@ export class ChatLine {
   private stale = false;
   private staleAt = 0;
   private looksBack = false;
+  /** Whether the stream that is open has told the queue: it does so before its first status, if anything waits. */
+  private toldQueue = false;
   private shelf: Place | undefined;
   private keeping: Timer | undefined;
   /** While it is above 0, changes are told together at the end. */
@@ -245,6 +251,7 @@ export class ChatLine {
    * of what is in the list nothing is it, however new, and only what arrives from now on can be.
    */
   unsent(id: string, text: string, files: FleetFile[], at?: number) {
+    if (this.state.queue?.some(({ client }) => client === id)) return;
     const mine = unsentEntry(id, text, files, at);
     // One that was sent in this run has an id of its own, and is another.
     const own = new Set([...this.names].flatMap(([server, name]) => (server === name ? [] : [name])));
@@ -264,6 +271,26 @@ export class ChatLine {
     this.set({ entries: this.state.entries.filter((entry) => entry.id !== id) });
   }
 
+  /**
+   * Takes back a message of one's own that waits in `queue`, by the id it has there, or puts away
+   * one that did not go. 'closed': it is on its way in already.
+   */
+  async takeBack(id: string): Promise<Outcome> {
+    const outcome = await this.post(`/messages/${encodeURIComponent(id)}`, undefined, undefined, 'DELETE');
+    if (outcome.ok) this.waits((this.state.queue ?? []).filter((one) => one.id !== id));
+    return outcome;
+  }
+
+  /**
+   * Takes a message with `out` out of the session's input box, where it stands unsent. When it
+   * cannot be, `text` says why: somebody is at the terminal, or something stands beside it.
+   */
+  async takeOut(id: string): Promise<Outcome> {
+    const outcome = await this.post(`/messages/${encodeURIComponent(id)}/out`, {});
+    if (outcome.ok) this.waits((this.state.queue ?? []).filter((one) => one.id !== id));
+    return outcome;
+  }
+
   async answer(question: string, answers: FleetAnswer[]): Promise<Outcome> {
     const outcome = await this.post('/answer', {
       question,
@@ -281,6 +308,7 @@ export class ChatLine {
     while (!this.stopped) {
       const control = new AbortController();
       this.running = control;
+      this.toldQueue = false;
       try {
         const { signal } = control;
         const whole = !this.state.loaded || this.stale;
@@ -304,7 +332,7 @@ export class ChatLine {
           const once = error.over && this.shelf?.refuse() === false;
           if (error.over && !once) this.forget();
           const entries = error.over ? this.state.entries.filter(({ id, sent }) => sent && !this.marks.has(id)) : this.state.entries;
-          this.set({ connection: error.connection, entries, asksAgain: once || undefined, ...(error.over ? { older: undefined, question: undefined, settings: undefined } : {}) });
+          this.set({ connection: error.connection, entries, asksAgain: once || undefined, ...(error.over ? { older: undefined, question: undefined, answered: undefined, queue: own(this.state.queue), settings: undefined } : {}) });
           if (!once) return;
           this.hidden();
           await this.rest(REFUSED_MS);
@@ -357,7 +385,7 @@ export class ChatLine {
   private words(id: string, text: string, seen?: string, files?: FleetFile[]) {
     const said = { text, ...(files?.length ? { files: files.map((file) => file.id) } : {}) };
     if (this.options.watch) return { ...said, request: id, seen };
-    return this.takesIds(files) ? { ...said, id } : said;
+    return { ...said, ...(this.takesIds(files) ? { id } : {}), queue: true };
   }
 
   /** An older fleet refuses a message with an id for a session on the host. One that takes files takes it. */
@@ -378,6 +406,7 @@ export class ChatLine {
       entries: [],
       older: undefined,
       question: undefined,
+      answered: undefined,
       thinking: undefined,
       watched: { agent: this.options.session, can: watched?.can, ...next, why: next.why ?? '' },
     });
@@ -553,6 +582,8 @@ export class ChatLine {
     const page = (await response.json()) as Partial<Page>;
     // Not every `ask` ends when it is told to.
     if (signal?.aborted) throw new Error('aborted');
+    // It is all that waits now, whichever messages were asked for. A stream that told it is newer.
+    if (!this.options.watch && !this.toldQueue) this.waits(page.queue ?? []);
     return { ...page, messages: page.messages ?? [] };
   }
 
@@ -822,7 +853,14 @@ export class ChatLine {
         }
         return;
       }
+      case 'queue':
+        this.toldQueue = true;
+        this.waits((body.messages as QueuedMessage[] | undefined) ?? []);
+        return;
       case 'status':
+        // What waited when the line was cut does not any more.
+        if (!this.toldQueue && !this.options.watch) this.waits([]);
+        this.toldQueue = true;
         this.status(body as Parameters<ChatLine['status']>[0]);
         return;
       case 'settings':
@@ -837,8 +875,14 @@ export class ChatLine {
         return;
       case 'question': {
         const question = body as unknown as FleetQuestion;
-        if (question.questions?.length) this.set({ question });
-        else if (this.state.question?.id === question.id) this.set({ question: undefined });
+        if (question.questions?.length) {
+          this.set({ question, answered: undefined });
+          return;
+        }
+        if (this.state.question?.id === question.id) this.set({ question: undefined });
+        // Who it was may come a moment later, for the same question.
+        const { id: over, answered, by } = body as { id: string; answered?: boolean; by?: Writer };
+        if (answered && !this.state.question) this.set({ answered: { question: over, ...(by ? { by } : {}) } });
       }
     }
   }
@@ -868,6 +912,49 @@ export class ChatLine {
 
   private thinks(on: boolean) {
     if (on !== !!this.state.thinking) this.set({ thinking: on || undefined });
+  }
+
+  /**
+   * All that waits, as the server has it now. One's own is there and no longer among the entries,
+   * where it only stood until the server had it; it comes back under the same id once it is in.
+   */
+  private waits(all: QueuedMessage[]) {
+    const there = ({ id }: QueuedMessage) => this.marks.has(this.names.get(id) ?? id);
+    // One that did not go, and is just being sent again under the same id, is an entry again.
+    const again = ({ client, state }: QueuedMessage) =>
+      !!client && !['waiting', 'going', 'sent'].includes(state) && this.sentOf(client) === 'sending';
+    const queue = all.filter((one) => !there(one) && !again(one));
+    // It went in, and its message is a moment behind. Of one that stood in the box nobody knows: it may have been taken out.
+    for (const [n, one] of (this.state.queue ?? []).entries())
+      if (['going', 'sent'].includes(one.state) && one.why !== 'stands' && !there(one) && !all.some(({ id }) => id === one.id)) {
+        queue.splice(n, 0, { ...one, state: 'sent', why: undefined, place: undefined });
+        setTimeout(() => this.gone(one.id), LINGER_MS);
+      }
+    if (queue.length === 0 && !this.state.queue) return;
+    const mine = new Set<string>();
+    for (const { id, client, mine: own, text } of queue) {
+      // Without an id of one's own it is the text that says which one it is.
+      const entry =
+        client ??
+        (own
+          ? this.state.entries.find((one) => one.sent && !this.marks.has(one.id) && !mine.has(one.id) && this.same(one.text, text))?.id
+          : undefined);
+      if (!entry) continue;
+      mine.add(entry);
+      this.names.set(id, entry);
+    }
+    const entries = this.state.entries.filter(({ id }) => !mine.has(id) || this.marks.has(id));
+    this.set({
+      queue: queue.length > 0 ? queue : undefined,
+      ...(entries.length < this.state.entries.length ? { entries } : {}),
+    });
+  }
+
+  /** It is in the chat now, or nothing more is known of it. */
+  private gone(id: string) {
+    const queue = this.state.queue?.filter((one) => one.id !== id);
+    if (!queue || queue.length === this.state.queue?.length || this.stopped) return;
+    this.set({ queue: queue.length > 0 ? queue : undefined });
   }
 
   private waitedFor() {
@@ -916,6 +1003,7 @@ export class ChatLine {
     const called = role === 'assistant' && cursor && /^answer-\d+$/.test(server) ? cursor : server;
     this.names.set(server, entry.id).set(called, entry.id);
     this.mark(entry.id, called, cursor);
+    this.gone(server);
     if (old && this.state.loaded) this.edit(old.id, entry);
     else {
       // The history comes in order.
@@ -1098,11 +1186,12 @@ export class ChatLine {
     rest: string,
     body: unknown,
     read?: (body: object) => void,
+    method: 'POST' | 'DELETE' = 'POST',
   ): Promise<Outcome> {
     let response: Response;
     try {
       // A message to a session on the host is answered when it is in: up to a minute.
-      response = await this.options.ask(this.path(rest), { method: 'POST', body, timeoutMs: 75_000 });
+      response = await this.options.ask(this.path(rest), { method, body, timeoutMs: 75_000 });
     } catch {
       return { ok: false, why: 'lost' };
     }
@@ -1207,6 +1296,13 @@ type Page = {
   older?: string;
   /** The place that was asked for is no longer good. */
   anew?: boolean;
+  queue?: QueuedMessage[];
+};
+
+/** Of a chat one may not see any more, or that is gone, only what one wrote oneself stays. */
+const own = (queue?: QueuedMessage[]) => {
+  const mine = queue?.filter((one) => one.mine);
+  return mine?.length ? mine : undefined;
 };
 
 /** The place is gone: the session was cleared, or has another transcript. */
