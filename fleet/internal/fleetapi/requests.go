@@ -1,9 +1,11 @@
 package fleetapi
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Requests (docs/FLEET-ACCESS.md#requests): what the fleet asks people, on the inbox of notifications.go.
@@ -69,6 +71,19 @@ func Decides(id string) bool {
 	plain := strings.NewReplacer("-", "", "_", "", " ", "")
 	id = plain.Replace(strings.ToLower(id))
 	return slices.ContainsFunc(Deciding, func(d string) bool { return plain.Replace(d) == id })
+}
+
+// DecidingWords are what a choice's label may not say in a question, in any form of the word: whoever answers reads the
+// label, whatever its id is.
+var DecidingWords = []string{"approve", "sign off", "pass", "override", "deploy", "release", "merge", "delete", "reject"}
+
+// decidingWord is a form of one of DecidingWords, among words with one space between them. "password" and "emerge" are none.
+var decidingWord = regexp.MustCompile(`(^| )((re|un|dis|pre|auto)?(approv|overrid|overrode|deploy|releas|merge|merging|delet|reject)[a-z]*|pass(es|ed|ing)?|sign(s|ed|ing)? ?offs?)( |$)`)
+
+// SaysDecision says a choice's label has one of DecidingWords.
+func SaysDecision(label string) bool {
+	words := strings.FieldsFunc(strings.ToLower(label), func(r rune) bool { return !unicode.IsLetter(r) })
+	return decidingWord.MatchString(strings.Join(words, " "))
 }
 
 // RequestAbout is what a request is about; Version is e.g. a head commit.

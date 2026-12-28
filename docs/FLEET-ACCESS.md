@@ -496,7 +496,7 @@ a token. The first valid answer is everybody's: the others see who gave it and w
 
 | Route | |
 |---|---|
-| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason, danger}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent}`. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for all admins. The same `key` of the same asker is one request. When it says something else while the first waits, or has another `about.version` after it ended, it takes the first one's place under a new id, and people are asked again. What cannot be undone (delete, deploy, send, pay, merge) is asked with the kind `approval`, never as a `question`, which a plain "yes" in a chat answers: a question is a 400 when a choice has `danger: true`, or an id that decides something: `approve`, `reject`, `deny`, `pass`, `fail`, `override`, `sign_off`, `deploy`, `merge`, `delete`, `pay` or `send`, in any case, with `-` or `_` |
+| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason, danger}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent}`. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for all admins. The same `key` of the same asker is one request. When it says something else while the first waits, or has another `about.version` after it ended, it takes the first one's place under a new id, and people are asked again. What cannot be undone (delete, deploy, send, pay, merge) is asked with the kind `approval`, never as a `question`, which a plain "yes" in a chat answers: a question is a 400 when a choice has `danger: true`, or an id that decides something: `approve`, `reject`, `deny`, `pass`, `fail`, `override`, `sign_off`, `deploy`, `merge`, `delete`, `pay` or `send`, in any case, with `-` or `_`; or a label (the id, when it has none) that says so in any form of the words approve, sign off, pass, override, deploy, release, merge, delete or reject ("Deploy now", "Approved"). The title and the body may have these words |
 | `GET /v1/requests` | `{items}`: `state=open` or `closed`, `project`; the 200 newest. A person sees those they were asked, a lead its project's, a token of the operator's side all |
 | `GET /v1/requests/{id}` | one; 404 for somebody else's too |
 | `POST /v1/requests/{id}/answer` | `{choice, text, surface, version}`: the item. 409 with `{error, item}` when somebody was first or `version` is not the item's any more; the same answer again is 200. 403 for who is not asked, and for all with the `authority` `github` or `karmax`: that is decided there |
@@ -505,14 +505,15 @@ a token. The first valid answer is everybody's: the others see who gave it and w
 | `PUT /v1/projects/{id}/contacts` | `[{role, name, login, github, email, ask_about, order}]`, all of them anew: the full token and admins |
 
 In the inbox such an item has the request's `kind`, and `request`, `version`, `urgent`, `choices`, `about`, `authority`, `state` (`open`, `answered`, `withdrawn`, `expired`, or `told` for what waits for no answer), `answerable` (whether who reads it may answer it now; always there), `answer` and `next` (who is
-asked too, and when). The item of an approval has `about` too: `{type: "approval", ref: <its number>}`. Each kind can be switched off by its name; `blocked` and
-what is `urgent` pass a person's quiet hours.
+asked too, and when). The item of an approval has `about` too: `{type: "approval", ref: <its number>}`. Each kind can be switched off by its name; only
+what is `urgent` passes a person's quiet hours, and an `approval` for whoever lets approvals through. A push for several names the `blocked` one.
 Who is no contact any more reads and answers nothing of the project's.
 
 fleetd asks the first contact of the role; after `next_after` the next one: of the same role, its `_backup`, then whoever is asked about the
 topic or the kind; after `operators_after` every admin. Somebody who has no way into the
 fleet, nor a chat, is passed over at once, and whoever asked is told; so they are when there is no admin to ask. A deadline before anybody is
-asked is refused. At night the clock stands still, and nothing goes to a chat, but for `urgent` ones.
+asked is refused. At night the clock stands still, and no request goes to a chat, but for `urgent` ones: keep `urgent` for
+problems in production. `blocked` waits for the morning like the rest, and is then the first to go out.
 Updates are in the inbox at once, and go to phones and chats once a day, all in one.
 
 ```yaml

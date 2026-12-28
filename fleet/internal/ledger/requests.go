@@ -469,9 +469,9 @@ func (db *DB) RequestUnheard(id int64) error {
 }
 
 // DueChats are what is to go to people's chats by now, what is due longest first: one that hangs is due later after each
-// try, and holds up nobody.
+// try, and holds up nobody. Of what is due at the same time, as after a night, who is blocked comes first.
 func (db *DB) DueChats(now time.Time) ([]RequestPerson, error) {
-	return db.requestPeople(`chat IN ('waits','closing') AND due<=? ORDER BY due, request, rowid`, now.Unix())
+	return db.requestPeople(`chat IN ('waits','closing') AND due<=? ORDER BY due, (SELECT kind FROM requests WHERE id=request)='blocked' DESC, request, rowid`, now.Unix())
 }
 
 // SetChat writes where p stands in the chat, unless that moved since it was read.
