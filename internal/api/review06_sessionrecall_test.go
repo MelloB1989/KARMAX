@@ -147,3 +147,27 @@ func TestReview06AFilterThatIsNoList(t *testing.T) {
 		t.Errorf("refused: %q", text)
 	}
 }
+
+// While KARMAX only counts, a saved fact is to read as the raw server keeps it:
+// its own words. Here it goes through memory.ingest.
+func TestReview06CountingChangesWhatIsSaved(t *testing.T) {
+	srv := newWorkerServer(t)
+	srv.mem.UseScopes(memory.ScopesCount)
+	ns := srv.defaultNamespace()
+	orig := executeAgentTool
+	t.Cleanup(func() { executeAgentTool = orig })
+	executeAgentTool = func(ctx context.Context, _ *agent.Agent, _ string, input map[string]any) (tools.ToolResult, error) {
+		return (&builtin.MemoryIngestTool{Store: srv.store, MemoryMgr: srv.mem.For("", ns), AgentID: ns}).Execute(ctx, input)
+	}
+	cred := sessiontoken.ForSession(workerTok, "run")
+	saved, failed := overMCP(t, srv, cred, "save_memory", map[string]any{"fact": "The zebra pump is blue."})
+	if failed {
+		t.Fatal(saved)
+	}
+	if saved != "Saved. It will be searchable shortly." {
+		t.Errorf("save_memory answers %q", saved)
+	}
+	if text, _ := overMCP(t, srv, cred, "recall_memory", map[string]any{"query": "zebra pump"}); !strings.HasSuffix(text, "] The zebra pump is blue.") || strings.Contains(text, "[context]") {
+		t.Errorf("recall_memory answers %q", text)
+	}
+}
