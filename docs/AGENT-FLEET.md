@@ -590,6 +590,24 @@ Desk and lead sessions, and chats with agents, are told what KARMAX's memory has
 wrote that message, by the right `memory.recall` ([FLEET-ACCESS.md](FLEET-ACCESS.md)), and asked of KARMAX
 (`karmax.api_url`), not of gitloom. The fleet's workers are not part of it.
 
+**Reach `shared`** is what a company shares, and nothing else: KARMAX reads that section alone, whatever fleetd asks. It is the only reach unless
+fleet.yaml says `wide: true`; a customize.yaml that names another one is then refused, and the last good one stays.
+
+    memory:                # in fleet.yaml; both work without the url, key_env and namespace of the operator's memory
+      boundary: acme       # whose fleet this is: a name of memory.shared in karmax.yaml
+      wide: false          # true allows reach own, organisation and all
+
+- **With `boundary`** the right `memory.recall` **is the permission to read that company's section**. No login is looked up, so give it to nobody of
+  another company, by a login, a domain or a device. An admin of the fleet has it too.
+- **Without it**, only the companies count that the writer and everybody else who may read the session belong to, by KARMAX's directory. Where a
+  group lets people read by a domain or a device, that is not known, and there is nothing.
+- **Everybody who may read the session needs the right**, its owner too. Else it gets nothing, and says so once, by the group's name. Who shares the
+  OS user, who wrote there before, and the admins of the fleet are not asked about: do not put into the section what one of them may not know.
+- **`memory keep` is refused.** `memory suggest` hands the text to the orchestrator with the writer's name; nothing is shared before a yes.
+- **A session's rules** say how to search, once a group has the right. The persona (`persona:` in fleet.yaml) needs none of this, and this needs no persona.
+
+What follows on people's own notes, and the tables, is for `wide: true`.
+
 - **Who asks** is what fleetd knows: the caller whose message it typed in, or whose Enter came through it. A `From:` line in a text
   proves nothing. When it is not sure, no memory is read and the session is told so. That is so for two people's words in one message, for
   words typed on fleetd's host itself, while somebody else's message waits, one of an agent's or of fleetd's too, and after somebody else typed

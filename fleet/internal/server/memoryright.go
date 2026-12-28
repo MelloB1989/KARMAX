@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"slices"
 	"strings"
 
@@ -8,7 +9,9 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // memoryReach is how far memory reaches for the person who writes a message:
@@ -24,21 +27,116 @@ type memoryReach struct {
 	None bool
 	// Shared: somebody else can use the session's OS user too.
 	Shared bool
+	// Without are the groups of those with no right to it, Unknown the groups
+	// that name people by a domain or a device, and Readers the others by login.
+	Without, Unknown, Readers []string
+}
+
+// only says that it is what a company shares, and nothing else.
+func (is memoryReach) only() bool { return is.Reach == allow.ReachShared }
+
+// ownerOf is who has a session or a chat, as Without names them.
+const ownerOf = "its owner"
+
+// readByOne is readBy for one person, whom Without names as as.
+func (is memoryReach) readByOne(login, theirs, as string) memoryReach {
+	if is.Reach != "" && lesser(is.Reach, theirs) == "" {
+		is.Without = append(is.Without, as)
+	}
+	is = is.readBy(theirs)
+	is.Readers = append(is.Readers, strings.ToLower(login))
+	return is
+}
+
+// known cuts what a company shares where it cannot be told of which companies
+// the readers are. In a fleet of one company that is not asked.
+func (g *Groups) known(is memoryReach) memoryReach {
+	if is.only() && g.Boundary == "" && len(is.Unknown) > 0 {
+		is.None = true
+	}
+	return is
+}
+
+// noneShared says why a session gets nothing of what is shared, by group.
+func noneShared(is memoryReach) string {
+	named := func(all []string) string {
+		all = slices.Clone(all)
+		slices.Sort(all)
+		for i, n := range all {
+			if n != ownerOf {
+				all[i] = "the group " + n
+			}
+		}
+		return strings.Join(slices.Compact(all), ", ")
+	}
+	if len(is.Without) == 0 {
+		return "There is nothing from the shared memory here, because it is not known of which company everybody is who may read it: " + named(is.Unknown) + "."
+	}
+	return "There is nothing from the shared memory here, because not everybody who may read it has a right to that memory: " + named(is.Without) + "."
+}
+
+// asker is for whom KARMAX is asked. What is shared is asked for without a
+// word of anything else.
+func (g *Groups) asker(by who.Person, is memoryReach) outbound.MemoryAsker {
+	a := outbound.MemoryAsker{Login: by.Login, Email: by.Email, Reach: is.Reach, WithoutOwn: is.Along || is.only()}
+	if is.only() {
+		if a.Boundary = g.Boundary; a.Boundary == "" {
+			a.Readers = is.Readers
+		}
+	}
+	return a
+}
+
+// SharedAsker is for whom KARMAX is asked for what is shared, outside of the
+// desk and the chats: theirs are the asker's groups, admin says that they have
+// an admin's device, admins who else is one, about which entries of
+// memory.recall count, and reads (nil for nobody) whose people may read the
+// answer. The error is why there is none, in words for people. Login is never
+// empty: an asker that is no person gives a name of its own, which reaches
+// something only in a fleet with a Boundary.
+func (g *Groups) SharedAsker(by who.Person, theirs []Grant, admin bool, admins func(string) bool, about func(allow.Rule) bool, reads func(Grant) bool) (outbound.MemoryAsker, error) {
+	if by.Login == "" {
+		return outbound.MemoryAsker{}, outbound.ErrNoAsker
+	}
+	if !admin && lesser(allow.ReachShared, reachOf(theirs, about)) == "" {
+		return outbound.MemoryAsker{}, errNoReach
+	}
+	if reads == nil {
+		reads = func(Grant) bool { return false }
+	}
+	is := g.known(g.readAlong(memoryReach{Reach: allow.ReachShared}, by.Login, admins, about, reads))
+	if is.None {
+		return outbound.MemoryAsker{}, errors.New(noneShared(is))
+	}
+	return g.asker(by, is), nil
+}
+
+// most is what an admin has.
+func (g *Groups) most() string {
+	if g.WideMemory {
+		return reachAll
+	}
+	return allow.ReachShared
 }
 
 // readBy cuts it to what somebody else has who may read the session.
 func (is memoryReach) readBy(theirs string) memoryReach {
 	is.Along = true
-	if theirs == "" {
+	if is.Reach == "" {
+		is.None = is.None || theirs == ""
+	} else if least := lesser(is.Reach, theirs); least == "" {
 		is.None = true
-	} else if is.Reach != "" {
-		is.Reach = lesser(is.Reach, theirs)
+	} else {
+		is.Reach = least
 	}
 	return is
 }
 
-// lesser is the smaller of two reaches, "" the least.
+// lesser is what two reaches both have, "" for nothing.
 func lesser(a, b string) string {
+	if a+b == "own"+allow.ReachShared || a+b == allow.ReachShared+"own" {
+		return ""
+	}
 	if slices.Index(allow.Reaches, b) < slices.Index(allow.Reaches, a) {
 		return b
 	}
@@ -57,7 +155,12 @@ const reachAll = "all"
 func reachOf(groups []Grant, about func(allow.Rule) bool) (reach string) {
 	for _, g := range groups {
 		for _, r := range g.Allow {
-			if r.API == allow.MemoryRecall && about(r) && slices.Index(allow.Reaches, r.Reach) > slices.Index(allow.Reaches, reach) {
+			if r.API != allow.MemoryRecall || !about(r) {
+				continue
+			}
+			if reach != "" && lesser(reach, r.Reach) == "" {
+				reach = "organisation" // own and shared
+			} else if slices.Index(allow.Reaches, r.Reach) > slices.Index(allow.Reaches, reach) {
 				reach = r.Reach
 			}
 		}
@@ -87,17 +190,37 @@ func (g *Groups) others(gr Grant, login string, admin func(login string) bool, a
 
 // reach goes by the groups whose people may read along.
 func (g *Groups) reach(theirs []Grant, login string, isAdmin bool, admin func(string) bool, about func(allow.Rule) bool, reads func(Grant) bool) memoryReach {
-	is := memoryReach{Reach: reachAll}
+	is := memoryReach{Reach: g.most()}
 	if !isAdmin {
 		is.Reach = reachOf(theirs, about)
 	}
+	return g.readAlong(is, login, admin, about, reads)
+}
+
+// readAlong cuts is by the groups whose people may read along.
+func (g *Groups) readAlong(is memoryReach, login string, admin func(string) bool, about func(allow.Rule) bool, reads func(Grant) bool) memoryReach {
 	for name, gr := range g.now() {
 		if one := (Grant{name, gr}); reads(one) {
-			if some, least := g.others(one, login, admin, about); some {
-				is = is.readBy(least)
+			some, least := g.others(one, login, admin, about)
+			if !some {
+				continue
+			}
+			if is.Reach != "" && lesser(is.Reach, least) == "" {
+				is.Without = append(is.Without, name)
+			}
+			is = is.readBy(least)
+			for _, l := range gr.Logins {
+				if !sameLogin(l, login) {
+					is.Readers = append(is.Readers, strings.ToLower(l))
+				}
+			}
+			if gr.Domain != "" || len(gr.Devices) > 0 {
+				is.Unknown = append(is.Unknown, name)
 			}
 		}
 	}
+	slices.Sort(is.Readers)
+	is.Readers = slices.Compact(is.Readers)
 	return is
 }
 

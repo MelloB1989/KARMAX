@@ -168,7 +168,7 @@ func newMemberRig(t *testing.T, yaml string) *memberRig {
 		{ID: "T-bob", Agent: "agent-07", Assigner: "bob@example.org", Repo: "web", Assigned: day},
 	}}
 	m.write(yaml)
-	m.g = &Groups{Path: m.file, Moved: m.d.moved.fire, clock: func() time.Time { m.mu.Lock(); defer m.mu.Unlock(); return m.now },
+	m.g = &Groups{WideMemory: true, Path: m.file, Moved: m.d.moved.fire, clock: func() time.Time { m.mu.Lock(); defer m.mu.Unlock(); return m.now },
 		Log: func(f string, a ...any) {
 			m.mu.Lock()
 			defer m.mu.Unlock()

@@ -28,6 +28,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/ext"
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/awsdash"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
@@ -85,6 +86,11 @@ func Main() {
 		}
 		if err := c.Fits(daemon.AgentsOf(cfg)); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
+		}
+		if _, wide := cfg.Memory.People(); !wide {
+			if err := c.OnlySharedMemory(); err != nil {
+				log.Fatalf("%s: %v", customFile(*cfgPath), err)
+			}
 		}
 		if err := exthost.Check(c); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
@@ -221,7 +227,7 @@ func run(cfgPath string, once bool) error {
 			log.Printf("karmax.asks: %s is not set in %s; approvals go out through notify", a.TokenEnv, cfg.EnvFile)
 		}
 	}
-	if m := cfg.Memory; m != nil {
+	if m := cfg.Memory; m.Reads() {
 		if key := env[m.KeyEnv]; key != "" {
 			f.Memory = &memory.Client{URL: m.URL, Key: key, Namespace: m.Namespace}
 		} else {
@@ -359,7 +365,8 @@ func run(cfgPath string, once bool) error {
 	})
 	if cfg.Tailnet != nil {
 		fits := daemon.AgentsOf(cfg)
-		groups = &server.Groups{Path: customFile(cfgPath), Settle: server.GroupsSettle, Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
+		boundary, wide := cfg.Memory.People()
+		groups = &server.Groups{WideMemory: wide, Boundary: boundary, Path: customFile(cfgPath), Settle: server.GroupsSettle, Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
 			Fits: func(c custom.Config) error {
 				for name, g := range c.Groups {
 					if err := daemon.GroupUserIsNoLead(cfg, g.User); err != nil {
@@ -393,10 +400,10 @@ func run(cfgPath string, once bool) error {
 				})
 			}
 		}
-		chats := &agentchat.Manager{Persona: cfg.Persona.Read, Dir: filepath.Dir(cfgPath), Config: groups.Config, MaySet: groups.ChatMaySet, Turns: groups.ChatTurns, Wake: groups.ChatWake,
+		chats := &agentchat.Manager{SharedMemory: !wide, Persona: cfg.Persona.Read, Dir: filepath.Dir(cfgPath), Config: groups.Config, MaySet: groups.ChatMaySet, Turns: groups.ChatTurns, Wake: groups.ChatWake,
 			May: func(c agentchat.Chat) bool { return groups.MayChat(c, ownAdmin(c)) }}
 		if cfg.Karmax.APIURL != "" {
-			chats.Memory = server.ChatMemory{Admins: isAdmin, Groups: groups, Ask: karmax.RecallFor, KeepOwn: karmax.KeepFor, Suggest: f.Suggest, Admin: func(c agentchat.Chat) bool { return ownAdmin(c)(c.Device) }}
+			chats.Memory = server.ChatMemory{Admins: isAdmin, Groups: groups, Ask: karmax.RecallFor, KeepOwn: karmax.KeepFor, Suggest: f.SuggestShared, Admin: func(c agentchat.Chat) bool { return ownAdmin(c)(c.Device) }}
 		}
 		rights = &server.RepoRights{Groups: groups, Log: log.Printf, Ask: func(ctx context.Context, name string, who ext.Person, repos []string) (map[string]bool, error) {
 			return hosts.Load().MayRead(ctx, name, who, repos)
@@ -421,7 +428,7 @@ func run(cfgPath string, once bool) error {
 				return err
 			}
 			dk.MemoryURL, dk.MemorySecret = "http://"+cfg.Listen, secret
-			memory := &server.DeskMemory{Began: time.Now(), Owners: dk.Owners, Groups: groups, Ask: karmax.RecallFor, Keep: karmax.KeepFor, Suggest: f.Suggest, Secret: secret, Log: log.Printf,
+			memory := &server.DeskMemory{Began: time.Now(), Owners: dk.Owners, Groups: groups, Ask: karmax.RecallFor, Keep: karmax.KeepFor, Suggest: f.SuggestShared, Secret: secret, Log: log.Printf,
 				Sessions: func(ctx context.Context) ([]fleetapi.DeskSession, error) {
 					l, err := dk.List(ctx, 0)
 					return l.Sessions, err
@@ -438,6 +445,14 @@ func run(cfgPath string, once bool) error {
 				}}
 			ops = server.WithDeskMemory(ops, memory)
 			dk.Told = memory.Told
+			dk.MayRecall = func() bool {
+				for _, g := range groups.Config().Groups {
+					if slices.ContainsFunc(g.Allow, func(r allow.Rule) bool { return r.API == allow.MemoryRecall }) {
+						return true
+					}
+				}
+				return false
+			}
 		}
 		sender := &notes.Service{DB: db, Content: cfg.Notifications.Content, Clean: f.Clean, Log: log.Printf}
 		if cfg.Notifications.Expo {
