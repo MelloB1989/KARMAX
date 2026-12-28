@@ -44,10 +44,10 @@ func (d *closeDesk) List(context.Context, int) (fleetapi.DeskList, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var l fleetapi.DeskList
-	for _, c := range d.created {
+	for i, c := range d.created {
 		if !d.orphan && !slices.Contains(d.ended, c.Name) {
 			l.Sessions = slices.DeleteFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == c.Name })
-			l.Sessions = append(l.Sessions, fleetapi.DeskSession{Name: c.Name, Running: true, Claude: d.session, Busy: d.busy, Unseen: d.unseen, Dir: c.Dir, Label: c.Label})
+			l.Sessions = append(l.Sessions, fleetapi.DeskSession{Name: c.Name, Running: true, Created: t0.Add(time.Duration(i) * time.Second), Claude: d.session, Busy: d.busy, Unseen: d.unseen, Dir: c.Dir, Label: c.Label})
 		}
 	}
 	return l, nil
