@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.drawable.ColorDrawable
+import android.graphics.text.LineBreaker
 import android.os.SystemClock
 import android.text.TextPaint
 import android.view.Gravity
@@ -28,7 +29,7 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
   private val greeting = stage.label("", style.greeting).apply {
     gravity = Gravity.CENTER
     textAlignment = View.TEXT_ALIGNMENT_CENTER
-    breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
+    breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
     ViewCompat.setAccessibilityHeading(this, true)
   }
   private val starters = stage.column()

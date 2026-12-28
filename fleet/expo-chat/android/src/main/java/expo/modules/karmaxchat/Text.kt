@@ -3,6 +3,7 @@ package expo.modules.karmaxchat
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.text.LineBreaker
 import android.os.Build
 import android.text.Layout
 import android.text.SpannableStringBuilder
@@ -303,7 +304,7 @@ class GrowingText(
     val builder = StaticLayout.Builder.obtain(text, 0, text.length, base.paint, if (wrap) width else ENDLESS)
       .setIncludePad(false)
       .setAlignment(align)
-      .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+      .setBreakStrategy(LineBreaker.BREAK_STRATEGY_SIMPLE)
       .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
       .setTextDirection(
         if (rtl == true) TextDirectionHeuristics.RTL else TextDirectionHeuristics.LTR
