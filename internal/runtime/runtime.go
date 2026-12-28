@@ -1453,6 +1453,8 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 		}
 	}
 
+	rt.startPeopleAsks(ctx)
+
 	if err := rt.comms.StartAll(ctx); err != nil {
 		rt.log.Error("comms start error", zap.Error(err))
 		rt.publishCritical("", "comms start error", map[string]any{"error": err.Error()})

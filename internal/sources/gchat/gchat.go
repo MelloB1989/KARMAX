@@ -39,14 +39,16 @@ type Space struct {
 
 // Message is one message.
 type Message struct {
-	Name       string // spaces/AAAA/messages/BBBB
-	Space      string
-	Thread     string // spaces/AAAA/threads/CCCC
-	Text       string
-	Sender     string // users/123, when the path gives it
-	SenderName string
-	SenderType string // HUMAN or BOT; empty when unknown
-	Created    time.Time
+	Name   string // spaces/AAAA/messages/BBBB
+	Space  string
+	Thread string // spaces/AAAA/threads/CCCC
+	// ThreadReply is a message written as a reply in its thread, when the path says it.
+	ThreadReply bool
+	Text        string
+	Sender      string // users/123, when the path gives it
+	SenderName  string
+	SenderType  string // HUMAN or BOT; empty when unknown
+	Created     time.Time
 	// Mentions are the users the message @-mentions. Nil when the path cannot
 	// say, in which case a mention is recognised by the operator's name.
 	Mentions []string

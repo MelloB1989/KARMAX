@@ -61,6 +61,10 @@ func (e *cliError) Error() string {
 // (googleapi: Error 403) print it.
 var refusedRE = regexp.MustCompile(`(?i)(?:"code"\s*:\s*|googleapi: error )4(?:0[0-79]|[1-9]\d)\b`)
 
+// noSuchPersonRE is Google refusing to open a chat with an address: not
+// valid, not allowed, or not there.
+var noSuchPersonRE = regexp.MustCompile(`"code"\s*:\s*(?:400|403|404)\b`)
+
 // NotSent is comms' word for a clear refusal: the sign-in was refused, the
 // thing written to is not there, or Google answered a 4xx.
 func (e *cliError) NotSent() bool {

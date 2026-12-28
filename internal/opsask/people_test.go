@@ -1,0 +1,451 @@
+package opsask
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/internal/sources/gchat"
+	"github.com/MelloB1989/karmax/internal/store"
+	"go.uber.org/zap"
+)
+
+const me = "users/1"
+
+// fakeDirect is Google Chat in memory: a one-to-one chat per known address.
+type fakeDirect struct {
+	mu       sync.Mutex
+	now      func() time.Time
+	users    map[string]string // address -> user
+	msgs     map[string][]gchat.Message
+	byReq    map[string]string
+	findErr  error
+	failPost int  // posts to fail before they are made
+	lose     int  // posts to make and then report as failed
+	forget   bool // take a repeated request ID for a new message, as another path would
+	posts    int
+	onPost   func()
+}
+
+func (f *fakeDirect) Find(_ context.Context, email string) (string, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.findErr != nil {
+		return "", "", f.findErr
+	}
+	u, ok := f.users[email]
+	if !ok {
+		return "", "", ErrNoChat
+	}
+	return "spaces/" + strings.TrimPrefix(u, "users/"), u, nil
+}
+
+func (f *fakeDirect) add(space string, m gchat.Message) gchat.Message {
+	n := len(f.msgs[space]) + 1
+	m.Name, m.Space = fmt.Sprintf("%s/messages/%d", space, n), space
+	if m.Thread == "" {
+		m.Thread = fmt.Sprintf("%s/threads/%d", space, n)
+	}
+	m.Created = f.now().Add(time.Duration(n) * time.Millisecond)
+	f.msgs[space] = append(f.msgs[space], m)
+	return m
+}
+
+func (f *fakeDirect) Post(_ context.Context, space, thread, text, requestID string) (string, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failPost > 0 {
+		f.failPost--
+		return "", "", errors.New("503")
+	}
+	if id, ok := f.byReq[requestID]; ok && !f.forget {
+		return "", id, nil
+	}
+	f.posts++
+	m := f.add(space, gchat.Message{Text: text, Sender: me, SenderType: "HUMAN"})
+	f.byReq[requestID] = m.Name
+	if f.onPost != nil {
+		f.onPost()
+	}
+	if f.lose > 0 {
+		f.lose--
+		return "", "", errors.New("connection reset")
+	}
+	return m.Thread, m.Name, nil
+}
+
+func (f *fakeDirect) Messages(_ context.Context, space string, after time.Time, max int) ([]gchat.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []gchat.Message
+	for _, m := range f.msgs[space] {
+		if m.Created.After(after) && len(out) < max {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// says is somebody writing in a space.
+func (f *fakeDirect) says(space string, m gchat.Message) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if m.SenderType == "" {
+		m.SenderType = "HUMAN"
+	}
+	f.add(space, m)
+}
+
+func (f *fakeDirect) texts(space string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, m := range f.msgs[space] {
+		if m.Sender == me {
+			out = append(out, m.Text)
+		}
+	}
+	return out
+}
+
+type peopleRig struct {
+	t      *testing.T
+	p      *People
+	chat   *fakeDirect
+	db     *store.Store
+	clock  time.Time
+	mu     sync.Mutex
+	got    []map[string]string // callback bodies
+	auth   []string
+	status int
+	reply  string
+	url    string
+}
+
+func newPeopleRig(t *testing.T) *peopleRig {
+	t.Helper()
+	db, err := store.New(filepath.Join(t.TempDir(), "people.db"), zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	r := &peopleRig{t: t, db: db, clock: time.Now(), status: 200}
+	r.chat = &fakeDirect{now: r.now, users: map[string]string{"asha@example.com": "users/2", "lee@example.com": "users/3"},
+		msgs: map[string][]gchat.Message{}, byReq: map[string]string{}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		var b map[string]string
+		_ = json.NewDecoder(q.Body).Decode(&b)
+		r.got, r.auth = append(r.got, b), append(r.auth, q.Header.Get("Authorization"))
+		w.WriteHeader(r.status)
+		_, _ = w.Write([]byte(r.reply))
+	}))
+	t.Cleanup(srv.Close)
+	r.url = srv.URL + "/v1/requests/7/chat"
+	r.restart()
+	return r
+}
+
+func (r *peopleRig) now() time.Time { return r.clock }
+
+// restart is a new process over the same store.
+func (r *peopleRig) restart() {
+	r.p = NewPeople(r.db, r.chat, PeopleConfig{Now: r.now, Wait: time.Nanosecond}, nil)
+}
+
+func (r *peopleRig) sweep() {
+	r.clock = r.clock.Add(time.Second)
+	r.p.Sweep(context.Background())
+}
+
+func (r *peopleRig) message(key, email string) PersonMessage {
+	return PersonMessage{Email: email, Text: "Ship it?", Link: "https://example.com/7", Key: key, Request: "7", CallbackURL: r.url, CallbackToken: "tok-" + key,
+		Choices: []Choice{{ID: "approve", Label: "Approve"}, {ID: "changes", Label: "Ask for changes", NeedsReason: true}}}
+}
+
+func (r *peopleRig) send(m PersonMessage) store.PeopleAsk {
+	r.t.Helper()
+	if _, err := r.p.Send(context.Background(), m); err != nil {
+		r.t.Fatal(err)
+	}
+	r.sweep()
+	return r.row(m.Key)
+}
+
+func (r *peopleRig) row(key string) store.PeopleAsk {
+	r.t.Helper()
+	a, err := r.db.PeopleAskByKey(key)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return a
+}
+
+func (r *peopleRig) last(space string) string {
+	ts := r.chat.texts(space)
+	if len(ts) == 0 {
+		return ""
+	}
+	return ts[len(ts)-1]
+}
+
+func TestPersonAnswersAndTheAskerGetsIt(t *testing.T) {
+	r := newPeopleRig(t)
+	a := r.send(r.message("k1", "Asha@example.com"))
+	if a.State != "sent" || !strings.Contains(r.last("spaces/2"), a.Code) || !strings.Contains(r.last("spaces/2"), "https://example.com/7") {
+		t.Fatalf("not posted: %+v %q", a, r.last("spaces/2"))
+	}
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: strings.ToLower(a.Code) + " ask for changes: the title is wrong"})
+	r.sweep()
+	if len(r.got) != 1 || r.got[0]["choice"] != "changes" || r.got[0]["text"] != "the title is wrong" || r.auth[0] != "Bearer tok-k1" {
+		t.Fatalf("callback %v %v", r.got, r.auth)
+	}
+	if !strings.Contains(r.last("spaces/2"), "Recorded: Ask for changes") {
+		t.Errorf("the person was told %q", r.last("spaces/2"))
+	}
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: a.Code + " approve"})
+	r.sweep()
+	r.sweep()
+	if len(r.got) != 1 || !strings.Contains(r.last("spaces/2"), "first answer counts") {
+		t.Errorf("a second answer went through: %v, %q", r.got, r.last("spaces/2"))
+	}
+}
+
+func TestOnlyTheVerifiedPersonAnswers(t *testing.T) {
+	r := newPeopleRig(t)
+	a := r.send(r.message("k1", "asha@example.com"))
+	b := r.send(r.message("k2", "lee@example.com"))
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/9", Text: a.Code + " approve"})
+	r.chat.says("spaces/2", gchat.Message{Text: a.Code + " approve"})
+	r.chat.says("spaces/2", gchat.Message{Sender: me, Text: a.Code + " approve"})
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", SenderType: "BOT", Text: a.Code + " approve"})
+	r.chat.says("spaces/3", gchat.Message{Sender: "users/3", Text: a.Code + " approve"}) // another person's code
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "approve"})           // names nothing
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "yes", Thread: a.Thread})
+	r.sweep()
+	if len(r.got) != 0 || r.row("k1").AnswerState != "" || r.row("k2").AnswerState != "" {
+		t.Fatalf("decided by somebody else: %v", r.got)
+	}
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "yes", QuotedMessage: a.Message})
+	r.chat.says("spaces/3", gchat.Message{Sender: "users/3", Text: "Approved!", Thread: b.Thread, ThreadReply: true})
+	r.sweep()
+	if len(r.got) != 2 || r.got[0]["choice"] != "approve" || r.got[1]["choice"] != "approve" {
+		t.Fatalf("a quoted answer did not count: %v", r.got)
+	}
+}
+
+func TestSameKeyIsOneMessageAcrossARestart(t *testing.T) {
+	r := newPeopleRig(t)
+	m := r.message("k1", "asha@example.com")
+	r.send(m)
+	r.restart()
+	st, err := r.p.Send(context.Background(), m)
+	r.sweep()
+	if err != nil || st.State != "sent" || r.chat.posts != 1 {
+		t.Fatalf("%+v %v, %d posts", st, err, r.chat.posts)
+	}
+	m.Email = "lee@example.com"
+	if _, err := r.p.Send(context.Background(), m); !errors.Is(err, ErrKeyTaken) {
+		t.Errorf("the key served another person: %v", err)
+	}
+}
+
+func TestAFailedPostIsTriedAgain(t *testing.T) {
+	r := newPeopleRig(t)
+	r.chat.failPost = 2
+	if a := r.send(r.message("k1", "asha@example.com")); a.State != "queued" || a.Error == "" {
+		t.Fatalf("%+v", a)
+	}
+	r.restart()
+	r.sweep() // too early
+	if r.chat.failPost != 1 {
+		t.Fatal("tried again at once")
+	}
+	for i := 0; i < 2; i++ {
+		r.clock = r.clock.Add(2 * time.Minute)
+		r.sweep()
+	}
+	if a := r.row("k1"); a.State != "sent" || r.chat.posts != 1 {
+		t.Fatalf("%+v, %d posts", a, r.chat.posts)
+	}
+}
+
+func TestAPostWhoseOutcomeWasLostIsNotRepeated(t *testing.T) {
+	r := newPeopleRig(t)
+	r.chat.lose, r.chat.forget = 1, true
+	r.send(r.message("k1", "asha@example.com"))
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: r.row("k1").Code + " approve"}) // answered already
+	r.restart()
+	r.clock = r.clock.Add(time.Minute)
+	r.sweep()
+	a := r.row("k1")
+	if a.State != "sent" || a.Message != "spaces/2/messages/1" || strings.Count(strings.Join(r.chat.texts("spaces/2"), "\n"), "Ship it?") != 1 {
+		t.Fatalf("%+v %q", a, r.chat.texts("spaces/2"))
+	}
+	if len(r.got) != 1 {
+		t.Errorf("the answer given meanwhile was lost: %v", r.got)
+	}
+}
+
+func TestNoChatIsReportedAndTriedAfresh(t *testing.T) {
+	r := newPeopleRig(t)
+	m := r.message("k1", "new@example.com")
+	if a := r.send(m); a.State != "no_chat" {
+		t.Fatalf("%+v", a)
+	}
+	r.chat.users["new@example.com"] = "users/4"
+	if a := r.send(m); a.State != "sent" || a.Space != "spaces/4" {
+		t.Fatalf("%+v", a)
+	}
+}
+
+func TestClosedElsewhere(t *testing.T) {
+	r := newPeopleRig(t)
+	a := r.send(r.message("k1", "asha@example.com"))
+	r.chat.failPost = 1
+	for i := 0; i < 3; i++ {
+		if st, err := r.p.Close("k1", "Done by Lee in the app"); err != nil || st.State != "closed" {
+			t.Fatalf("%+v %v", st, err)
+		}
+		r.sweep()
+	}
+	all := strings.Join(r.chat.texts("spaces/2"), "\n")
+	if strings.Count(all, "Done by Lee in the app") != 1 {
+		t.Fatalf("told %q", all)
+	}
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: a.Code + " approve"})
+	r.sweep()
+	if len(r.got) != 0 || !strings.Contains(r.last("spaces/2"), "Already done. Done by Lee in the app") {
+		t.Errorf("%v, %q", r.got, r.last("spaces/2"))
+	}
+	if st, err := r.p.Close("never", "x"); err != nil || st.State != "unknown" {
+		t.Errorf("%+v %v", st, err)
+	}
+	// Closed before it went out: nothing is ever posted.
+	if _, err := r.p.Send(context.Background(), r.message("k2", "lee@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = r.p.Close("k2", "Withdrawn")
+	r.sweep()
+	if len(r.chat.texts("spaces/3")) != 0 {
+		t.Errorf("posted %q", r.chat.texts("spaces/3"))
+	}
+	// Closed while it was going out: the person gets the closing line too.
+	r.chat.onPost = func() { r.chat.onPost = nil; _, _ = r.p.Close("k3", "Withdrawn") }
+	r.send(r.message("k3", "lee@example.com"))
+	r.sweep()
+	if !strings.Contains(r.last("spaces/3"), "Withdrawn") {
+		t.Errorf("posted %q", r.chat.texts("spaces/3"))
+	}
+}
+
+func TestWhatTheAskerSaysToAnAnswer(t *testing.T) {
+	r := newPeopleRig(t)
+	a := r.send(r.message("k1", "asha@example.com"))
+	answer := func(a store.PeopleAsk, text string) {
+		r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: a.Code + " " + text})
+		r.sweep()
+	}
+	answer(a, "changes")
+	if len(r.got) != 0 || !strings.Contains(r.last("spaces/2"), "needs a reason") {
+		t.Fatalf("%v %q", r.got, r.last("spaces/2"))
+	}
+	answer(a, "not approved")
+	if len(r.got) != 0 || !strings.Contains(r.last("spaces/2"), "Not recorded") {
+		t.Fatalf("%v %q", r.got, r.last("spaces/2"))
+	}
+
+	// Down: the answer is kept, across a restart, until it is taken.
+	r.status = 502
+	answer(a, "approve")
+	r.restart()
+	r.status, r.reply = 400, `{"error":"say more"}`
+	r.clock = r.clock.Add(time.Minute)
+	r.sweep()
+	if len(r.got) != 2 || !strings.Contains(r.last("spaces/2"), "Not recorded. say more") {
+		t.Fatalf("%v %q", r.got, r.last("spaces/2"))
+	}
+	r.status, r.reply = 409, `{"error":"Done by Lee in the app"}`
+	answer(a, "approve")
+	_, _ = r.p.Close("k1", "Done by Lee in the app")
+	r.sweep()
+	if n := strings.Count(strings.Join(r.chat.texts("spaces/2"), "\n"), "Done by Lee"); len(r.got) != 3 || n != 1 {
+		t.Fatalf("told %d times; %v", n, r.got)
+	}
+	r.status, r.reply = 403, ""
+	b := r.send(r.message("k2", "asha@example.com"))
+	answer(b, "approve")
+	r.clock = r.clock.Add(time.Hour)
+	r.sweep()
+	if len(r.got) != 4 {
+		t.Errorf("a refused answer was offered again: %v", r.got)
+	}
+}
+
+func TestUpdatesTakeNoAnswerAndQuestionsTakeWords(t *testing.T) {
+	r := newPeopleRig(t)
+	up := r.message("up", "asha@example.com")
+	up.Choices, up.CallbackURL = nil, ""
+	a := r.send(up)
+	q := r.message("q", "asha@example.com")
+	q.Choices, q.Reply = nil, true
+	b := r.send(q)
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: a.Code + " approve"})
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: b.Code + ": Use Postgres, not MySQL."})
+	r.sweep()
+	if len(r.got) != 1 || r.got[0]["choice"] != "" || r.got[0]["text"] != "Use Postgres, not MySQL." {
+		t.Fatalf("%v", r.got)
+	}
+}
+
+func TestSendRefusesWhatItCannotDo(t *testing.T) {
+	r := newPeopleRig(t)
+	for name, change := range map[string]func(*PersonMessage){
+		"no address":    func(m *PersonMessage) { m.Email = "asha" },
+		"two addresses": func(m *PersonMessage) { m.Email = "a@example.com,b@example.com" },
+		"a path":        func(m *PersonMessage) { m.Email = "a/b@example.com" },
+		"no key":        func(m *PersonMessage) { m.Key = " " },
+		"no text":       func(m *PersonMessage) { m.Text = "" },
+		"foreign host":  func(m *PersonMessage) { m.CallbackURL = "https://evil.example.com/x" },
+		"same choice":   func(m *PersonMessage) { m.Choices[1].Label = "approve" },
+	} {
+		m := r.message("k", "asha@example.com")
+		change(&m)
+		if _, err := r.p.Send(context.Background(), m); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// The running service: Send returns once the message is posted.
+func TestSendWaitsForThePost(t *testing.T) {
+	r := newPeopleRig(t)
+	r.p = NewPeople(r.db, r.chat, PeopleConfig{Tick: time.Hour, Wait: 10 * time.Second}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.p.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	st, err := r.p.Send(ctx, r.message("k1", "asha@example.com"))
+	if err != nil || st.State != "sent" {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+// The operator's own asks and a person's never meet.
+func TestAPersonsAskIsNoOperatorAsk(t *testing.T) {
+	r := newPeopleRig(t)
+	a := r.send(r.message("k1", "asha@example.com"))
+	s := New(r.db, nil, Config{}, nil)
+	if _, err := s.Get(a.Code); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the operator's service sees it: %v", err)
+	}
+}

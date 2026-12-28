@@ -39,6 +39,7 @@ type apiMessage struct {
 		} `json:"userMention"`
 	} `json:"annotations"`
 	DeletionMetadata json.RawMessage `json:"deletionMetadata"`
+	ThreadReply      bool            `json:"threadReply"`
 
 	// What a message carries beside its text, as the Chat API documents it.
 	FormattedText string    `json:"formattedText"`
@@ -108,7 +109,7 @@ func (c apiCard) words() []string {
 }
 
 func (m apiMessage) toMessage(space string) gchat.Message {
-	out := gchat.Message{Name: m.Name, Space: space, Thread: m.Thread.Name, Text: m.Text,
+	out := gchat.Message{Name: m.Name, Space: space, Thread: m.Thread.Name, ThreadReply: m.ThreadReply, Text: m.Text,
 		Sender: m.Sender.Name, SenderName: m.Sender.DisplayName, SenderType: m.Sender.Type,
 		Created: parseStamp(m.CreateTime), Mentions: []string{}}
 	if out.Text == "" {
@@ -458,8 +459,13 @@ func sentOf(m apiMessage, space string) Sent {
 	return Sent{Name: m.Name, Space: space, Thread: m.Thread.Name}
 }
 
-func (c *Client) gwsSend(ctx context.Context, l Login, space, thread, text string) (apiMessage, error) {
+// gwsSend posts text. Google answers a requestID it has seen with the message
+// it made then, so a send repeated under one is made once; "" sends none.
+func (c *Client) gwsSend(ctx context.Context, l Login, space, thread, text, requestID string) (apiMessage, error) {
 	params := map[string]any{"parent": space}
+	if requestID != "" {
+		params["requestId"] = requestID
+	}
 	body := map[string]any{"text": text}
 	if thread != "" {
 		params["messageReplyOption"] = "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
@@ -485,7 +491,7 @@ func (c *Client) Send(ctx context.Context, account, space, thread, text string) 
 		func(ctx context.Context) error {
 			return c.with(ctx, account, "chat", func(l Login) error {
 				if l.Path == Gws {
-					m, err := c.gwsSend(ctx, l, space, thread, text)
+					m, err := c.gwsSend(ctx, l, space, thread, text, "")
 					out = sentOf(m, space)
 					return err
 				}
@@ -569,7 +575,7 @@ func (c *Client) SendDirect(ctx context.Context, account, to, text string) (Sent
 				if err != nil {
 					return comms.NotSent(err) // the DM was not found: nothing was written yet
 				}
-				m, err := c.gwsSend(ctx, l, sp.Name, "", text)
+				m, err := c.gwsSend(ctx, l, sp.Name, "", text, "")
 				out = sentOf(m, sp.Name)
 				return err
 			})

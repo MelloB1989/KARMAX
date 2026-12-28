@@ -101,7 +101,9 @@ type Server struct {
 	startedAt time.Time
 	// asks is the operator ask service — see asks.go.
 	asks *opsask.Service
-	work workRoutes // see work.go
+	// people writes to one person at a time — see peopleasks.go.
+	people *opsask.People
+	work   workRoutes // see work.go
 }
 
 // ChatTurnOptions is one turn's own request to override the chat kind's
