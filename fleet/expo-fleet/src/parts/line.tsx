@@ -17,6 +17,7 @@ export function Line({
   act,
   mark,
   still = false,
+  selected = false,
   testID,
 }: {
   name: string;
@@ -36,6 +37,8 @@ export function Line({
   mark?: (text: string) => ReactNode;
   /** In a virtualized list, where a row is used again for another thing: nothing rolls in. */
   still?: boolean;
+  /** Its page is open beside the list. */
+  selected?: boolean;
   testID?: string;
 }) {
   const theme = useFleetTheme();
@@ -49,6 +52,7 @@ export function Line({
       accessible
       accessibilityRole={onPress ? 'button' : undefined}
       accessibilityLabel={label}
+      accessibilityState={selected ? { selected } : undefined}
       accessibilityActions={act ? [{ name: 'act', label: act.label }] : undefined}
       onAccessibilityAction={act ? act.run : undefined}
       testID={testID}
@@ -61,7 +65,7 @@ export function Line({
         marginHorizontal: theme.gutter - 12,
         paddingVertical: 12,
         borderRadius: theme.radius,
-        backgroundColor: pressed ? theme.pressed : undefined,
+        backgroundColor: pressed || selected ? theme.pressed : undefined,
       })}
     >
       <View style={{ flex: stacked ? undefined : 1, gap: 2 }}>

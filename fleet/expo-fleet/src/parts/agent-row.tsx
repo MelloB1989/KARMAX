@@ -9,12 +9,15 @@ export function AgentRow({
   words,
   onOpen,
   still,
+  selected,
 }: {
   agent: Agent;
   words: AgentWords;
   /** Without it the row is only read. */
   onOpen?: (agent: Agent) => void;
   still?: boolean;
+  /** Its page is open beside the list. */
+  selected?: boolean;
 }) {
   const place = placeOfAgent(agent);
   const task = place === 'working' || place === 'waiting' ? agent.title : undefined;
@@ -28,6 +31,7 @@ export function AgentRow({
       dot={place === 'waiting' ? 'waits' : place === 'offline' ? 'broken' : place === 'working' ? 'live' : undefined}
       onPress={onOpen && (() => onOpen(agent))}
       still={still}
+      selected={selected}
       testID={`agent-${agent.name}`}
     />
   );

@@ -44,12 +44,15 @@ export function SessionRow({
   onRemove,
   search,
   still,
+  selected,
 }: RowProps & {
   session: Session;
   /** What was searched for: the row then shows the place where it was found. */
   search?: { words: readonly string[]; mark: (text: string) => ReactNode };
   /** For a virtualized list, see `Line`. */
   still?: boolean;
+  /** Its page is open beside the list. */
+  selected?: boolean;
 }) {
   const at = session.last?.time;
   const mayEnd = onEnd && words.end && session.can.includes('end');
@@ -79,6 +82,7 @@ export function SessionRow({
       act={act}
       mark={search?.mark}
       still={still}
+      selected={selected}
       testID={`session-${session.id}`}
     />
   );
