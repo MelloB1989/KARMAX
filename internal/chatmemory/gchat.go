@@ -30,6 +30,9 @@ type GChat struct {
 	accounts func(ctx context.Context) []string
 	log      *zap.Logger
 	now      func() time.Time
+	// LeftOut, when set, says that the operator has an account that accounts
+	// does not list, so that Own cannot name all of their users.
+	LeftOut func(ctx context.Context) bool
 
 	mu    sync.Mutex
 	me    map[string]gchat.Me
@@ -86,6 +89,9 @@ func kind(spaceType string) string {
 // Own are the operator's Chat users, one for each account. ok is false when
 // one of them cannot be told: that user would pass for somebody else.
 func (g *GChat) Own(ctx context.Context) (users []string, ok bool) {
+	if g.LeftOut != nil && g.LeftOut(ctx) {
+		return nil, false
+	}
 	for _, a := range g.accounts(ctx) {
 		me, err := g.who(ctx, a)
 		if err != nil || me.User == "" {

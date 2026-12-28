@@ -10,6 +10,7 @@ import (
 	"github.com/MelloB1989/karma/ai/jev"
 	"github.com/MelloB1989/karmax/internal/chatmemory"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/memsuggest"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -176,6 +177,7 @@ func TestTheSuggesterKnowsThePersonsInAChat(t *testing.T) {
 	if src := m.withRoster("gchat", noChats{}); src != (noChats{}) {
 		t.Errorf("a roster nobody has: %T", src)
 	}
+	place(t, m, "gchat", "users/1", "one", "", "users/2", "two", "", "users/app", "app", "")
 	m.setRoster("gchat", func(chatmemory.Chat) comms.Roster {
 		return membersOf{People: []string{"users/1", "users/2", "users/app"}, Apps: []string{"users/app"}}
 	})
@@ -222,14 +224,81 @@ func (o ownChats) Own(context.Context) ([]string, bool) { return o.users, o.know
 func TestTheOperatorsLoginsAreOnePerson(t *testing.T) {
 	var fail error
 	m, _, _ := suggester(t, &fail)
+	place(t, m, "gchat", "users/100", "quinn", "", "users/300", "asha", "")
 	m.setRoster("gchat", func(chatmemory.Chat) comms.Roster {
 		return membersOf{People: []string{"users/100", "users/200", "users/300"}}
 	})
 	r := m.withRoster("gchat", ownChats{users: []string{"users/100", "users/200"}, known: true}).(chatmemory.Roster)
-	if room, ok := r.Readers(context.Background(), chatmemory.Chat{}); !ok || strings.Join(room.Members, " ") != "users/100 users/300" {
+	if room, ok := r.Readers(context.Background(), chatmemory.Chat{}); !ok || strings.Join(room.Members, " ") != "users/300 users/200" {
 		t.Errorf("%+v %v", room, ok)
 	}
 	r = m.withRoster("gchat", ownChats{users: []string{"users/100"}}).(chatmemory.Roster)
+	if room, ok := r.Readers(context.Background(), chatmemory.Chat{}); ok {
+		t.Errorf("a login nobody can place, and yet %+v", room)
+	}
+}
+
+// place maps accounts of a service to members: account, member, name, ...
+func place(t *testing.T, m *memorySuggester, service string, rows ...string) {
+	t.Helper()
+	for i := 0; i+2 < len(rows); i += 3 {
+		if err := m.store.MapMember(store.Member{ExternalKind: service, ExternalID: rows[i], Member: rows[i+1], Name: rows[i+2]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Who is in a chat are different persons only where that is known.
+func TestOnlyKnownAndDifferentPersonsCount(t *testing.T) {
+	const op, op2, linked, asha, asha2, ravi, bot, guest = "15550001111", "15550001112", "15550002222", "15550003333", "15550003334", "15550004444", "15550005555", "15550006666"
+	everybody := []string{
+		op + "@s.whatsapp.net", "quinn", "Quinn Example",
+		linked, "line", "",
+		asha + "@s.whatsapp.net", "asha", "Asha Example",
+		asha2, "asha", "Asha Example",
+		ravi, "ravi", "Ravi Example",
+		bot, "ci", "CI",
+	}
+	for name, c := range map[string]struct {
+		rows, room []string
+		want       int
+	}{
+		"three persons":                          {everybody, []string{op, asha, ravi}, 3},
+		"KARMAX's own number":                    {everybody, []string{op, linked, asha}, 2},
+		"one person with two numbers":            {everybody, []string{op, asha, asha2}, 2},
+		"a bot of the people list":               {everybody, []string{op, asha, bot}, 2},
+		"a guest nobody has placed":              {everybody, []string{op, asha, guest}, 2},
+		"the operator's other number":            {append([]string{op2, "quinn", "Quinn Example"}, everybody...), []string{op, op2, asha}, 2},
+		"the operator's number under a new name": {append([]string{op2, "q2", "Quinn Example"}, everybody...), []string{op, op2, asha}, 2},
+		"one name twice":                         {append([]string{guest, "asha-2", "Asha  example"}, everybody...), []string{op, asha, guest}, 2},
+		"the assistant as a member":              {append([]string{guest, "pip", "Pip"}, everybody...), []string{op, asha, guest}, 2},
+		"an operator nobody has placed":          {everybody[3:], []string{op, asha, ravi}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var fail error
+			m, s, _ := suggester(t, &fail)
+			who := identity.New("Quinn", []string{op + "@s.whatsapp.net"})
+			who.SetLinked(linked + "@s.whatsapp.net")
+			m.setIdentity(who)
+			place(t, m, "whatsapp", c.rows...)
+			if _, err := s.CreatePerson(store.Person{ID: "ci", Name: "CI", Role: string(identity.RoleBot), Member: "ci"}); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := m.persons(context.Background(), "whatsapp", noChats{}, comms.Members{People: c.room})
+			if !ok || len(got) != c.want {
+				t.Errorf("%v %v, want %d", got, ok, c.want)
+			}
+		})
+	}
+}
+
+// With KARMAX_COMMS_REVISIONS the source is wrapped once more; the operator's
+// logins are known all the same.
+func TestTheOperatorsLoginsAreKnownBehindAnotherRoster(t *testing.T) {
+	var fail error
+	m, _, _ := suggester(t, &fail)
+	m.setRoster("gchat", func(chatmemory.Chat) comms.Roster { return membersOf{People: []string{"users/100"}} })
+	r := m.withRoster("gchat", rosterSource{Source: ownChats{}}).(chatmemory.Roster)
 	if room, ok := r.Readers(context.Background(), chatmemory.Chat{}); ok {
 		t.Errorf("a login nobody can place, and yet %+v", room)
 	}

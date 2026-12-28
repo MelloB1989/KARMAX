@@ -235,9 +235,14 @@ func chatAccounts(d googleacct.Discovery) []string {
 // chatMemorySource reads Google Chat for memory through the same client, and
 // so the same logins, as the Chat event source.
 func (g *googleSources) chatMemorySource(log *zap.Logger) chatmemory.Source {
-	return chatmemory.NewGChat(g.client, func(ctx context.Context) []string {
+	src := chatmemory.NewGChat(g.client, func(ctx context.Context) []string {
 		return chatAccounts(g.client.Host().Accounts(ctx))
 	}, log)
+	src.LeftOut = func(ctx context.Context) bool {
+		d := g.client.Host().Accounts(ctx)
+		return len(d.Errors) > 0 || len(chatAccounts(d)) < len(d.Accounts)
+	}
+	return src
 }
 
 // kvCursors keeps a syncer's per-chat cursors in one KV group.

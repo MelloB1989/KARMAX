@@ -1001,6 +1001,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 				return harnessRT.get().harnessExtract(ctx, key, prompt)
 			}, log)}
 		chatMem.Suggest = newMemorySuggester(s, ns, []string{"KARMAX", a0.Name}, cfg.Memory.Shared, harnessRT.get, log)
+		chatMem.Suggest.setIdentity(who)
 		// The configured accounts, and the directory's answer, which includes
 		// the LIDs it has learned.
 		operatorIs := func(c *chatmemory.Config) { c.OperatorIDs, c.IsOperator = operatorChats, who.IsOperator }

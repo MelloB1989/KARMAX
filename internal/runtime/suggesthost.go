@@ -11,6 +11,7 @@ import (
 	"github.com/MelloB1989/karma/ai/jev"
 	"github.com/MelloB1989/karmax/internal/chatmemory"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/memsuggest"
@@ -39,7 +40,9 @@ type memorySuggester struct {
 	ask func() memsuggest.Asker
 	// rosters say who is in a service's chats.
 	rosters map[string]func(chatmemory.Chat) comms.Roster
-	log     *zap.Logger
+	// who knows the operator's accounts and the one KARMAX is linked to.
+	who *identity.Directory
+	log *zap.Logger
 
 	mu   sync.Mutex
 	rest time.Time // until when the decision model is not asked
@@ -62,6 +65,13 @@ func newMemorySuggester(s *store.Store, namespace string, assistant []string, sh
 		}}
 }
 
+// setIdentity says which accounts are the operator's and KARMAX's own.
+func (m *memorySuggester) setIdentity(who *identity.Directory) {
+	if m != nil {
+		m.who = who
+	}
+}
+
 // setRoster says who is in a service's chats, before its loop starts.
 func (m *memorySuggester) setRoster(service string, of func(chatmemory.Chat) comms.Roster) {
 	if m == nil || of == nil {
@@ -79,7 +89,110 @@ func (m *memorySuggester) withRoster(service string, src chatmemory.Source) chat
 	if m == nil || src == nil || m.rosters[service] == nil {
 		return src
 	}
-	return rosterSource{Source: src, For: m.rosters[service], Persons: true}
+	return rosterSource{Source: src, For: m.rosters[service],
+		Persons: func(ctx context.Context, src chatmemory.Source, room comms.Members) ([]string, bool) {
+			return m.persons(ctx, service, src, room)
+		}}
+}
+
+// persons are a chat's members with one id for each different person. A member
+// counts only when the directory says who it is: a number or a user nobody has
+// placed may be an app, a guest, or the second account of somebody who is
+// there already. The operator counts once, and only when the directory or the
+// people list says which member they are; otherwise one of the others may be
+// the operator under another account. False when it cannot be told.
+func (m *memorySuggester) persons(ctx context.Context, service string, src chatmemory.Source, room comms.Members) ([]string, bool) {
+	for {
+		r, ok := src.(rosterSource)
+		if !ok {
+			break
+		}
+		src = r.Source
+	}
+	var own []string
+	if o, ok := src.(interface {
+		Own(ctx context.Context) ([]string, bool)
+	}); ok {
+		if own, ok = o.Own(ctx); !ok {
+			return nil, false
+		}
+	}
+	all, err := m.store.Directory()
+	if err != nil {
+		m.log.Warn("memory suggestions: the directory could not be read", zap.Error(err))
+		return nil, false
+	}
+	listed, err := m.store.ListPeople()
+	if err != nil {
+		m.log.Warn("memory suggestions: the people list could not be read", zap.Error(err))
+		return nil, false
+	}
+	key := func(id string) string {
+		if service == "whatsapp" { // its roster gives ids without their server
+			return identity.Bare(id)
+		}
+		return id
+	}
+	isOwn := func(id string) bool { return slices.Contains(own, id) || m.who.IsOperator(id) }
+	memberOf, names := map[string]string{}, map[string][]string{}
+	operator, nobody := map[string]bool{}, map[string]bool{}
+	for _, d := range all {
+		if d.Member == "" {
+			continue
+		}
+		if n := spaced(d.Name); n != "" {
+			names[d.Member] = append(names[d.Member], n)
+			if slices.ContainsFunc(m.assistant, func(a string) bool { return spaced(a) == n }) {
+				nobody[d.Member] = true
+			}
+		}
+		if d.ExternalKind == service {
+			memberOf[key(d.ExternalID)] = d.Member
+			if isOwn(d.ExternalID) {
+				operator[d.Member] = true
+			}
+		}
+	}
+	for _, p := range listed {
+		switch {
+		case p.Member == "":
+		case p.Role == string(identity.RoleOperator):
+			operator[p.Member] = true
+		case p.Role == string(identity.RoleBot):
+			nobody[p.Member] = true
+		}
+	}
+	// Two members of one name are taken for one person.
+	counted, called := map[string]bool{}, map[string]bool{spaced(m.who.Name()): true}
+	for o := range operator {
+		for _, n := range names[o] {
+			called[n] = true
+		}
+	}
+	var people []string
+	operatorAs := ""
+	for _, id := range room.People {
+		member := memberOf[key(id)]
+		switch {
+		case slices.Contains(room.Apps, id), m.who.RoleOf(id) == identity.RoleLinked:
+		case isOwn(id), operator[member]:
+			operatorAs = id
+		case member == "", nobody[member], counted[member]:
+		default:
+			counted[member] = true
+			again := slices.ContainsFunc(names[member], func(n string) bool { return called[n] })
+			for _, n := range names[member] {
+				called[n] = true
+			}
+			if !again {
+				people = append(people, id)
+			}
+		}
+	}
+	if operatorAs != "" && len(operator) > 0 {
+		people = append(people, operatorAs)
+	}
+	return people, true
 }
 
 // tune has a chat loop ask who each fact is for; boundary says whose a chat is.
