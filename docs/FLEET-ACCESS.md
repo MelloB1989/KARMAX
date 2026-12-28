@@ -228,8 +228,14 @@ fleetctl access log --login ada@example.com -n 50
 
 **A broken file is refused, and the last good one holds for ten minutes at most.** A login, device or domain that no longer
 stands in the broken text loses its rights at once. fleetd's log says so when it breaks and again when the time is
-over, the operator is notified, and an admin's `whoami` and `access explain` warn with the time left. A file that is gone, empty or
-unreadable gives nobody anything, and so does a broken one when fleetd starts.
+over, the operator is notified, and an admin's `whoami` and `access explain` warn with the time left. A file that is gone or
+unreadable gives nobody anything, and so does a broken or empty one when fleetd starts.
+
+**An emptied file is a broken one too**, for an editor that was stopped leaves one: everybody keeps what they had, for the same ten
+minutes at most. To take all access away at once, write `groups: {}`, or delete the file.
+
+A change counts once the file has stayed as it is for 0.2 seconds. While it is being saved it can be empty, gone or cut short, and what is cut
+off can be a limit.
 
 ## Profiles: chats that belong to no agent, and commands with lent access
 

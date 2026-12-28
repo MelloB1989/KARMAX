@@ -352,7 +352,7 @@ func run(cfgPath string, once bool) error {
 	})
 	if cfg.Tailnet != nil {
 		fits := daemon.AgentsOf(cfg)
-		groups = &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
+		groups = &server.Groups{Path: customFile(cfgPath), Settle: server.GroupsSettle, Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
 			Fits: func(c custom.Config) error {
 				for name, g := range c.Groups {
 					if err := daemon.GroupUserIsNoLead(cfg, g.User); err != nil {

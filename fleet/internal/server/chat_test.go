@@ -440,10 +440,10 @@ func TestTheGroupsFollowTheirFile(t *testing.T) {
 		t.Fatal("a builder is refused")
 	}
 	good := c.groups()
-	for name, text := range map[string]string{"broken": "groups: [", "an unknown key": good + "  x: {login: [a@b.c]}\n", "emptied": ""} {
+	for name, text := range map[string]string{"broken": "groups: [", "an unknown key": good + "  x: {login: [a@b.c]}\n", "emptied": "", "no groups": "groups: {}\n"} {
 		c.yaml(text)
 		want := 403
-		if name == "an unknown key" { // broken, and the builder still stands in it
+		if name == "an unknown key" || name == "emptied" { // broken, and the builder still stands in it, or nothing does
 			want = 200
 		}
 		for range 3 {
@@ -459,8 +459,8 @@ func TestTheGroupsFollowTheirFile(t *testing.T) {
 			t.Errorf("after %s: a builder is refused", name)
 		}
 	}
-	if n := len(slices.DeleteFunc(slices.Clone(c.logged), func(s string) bool { return !strings.Contains(s, "no group has access") })); n != 2 {
-		t.Errorf("told of 2 broken files %d times: %q", n, c.logged)
+	if n := len(slices.DeleteFunc(slices.Clone(c.logged), func(s string) bool { return !strings.Contains(s, "no group has access") })); n != 3 {
+		t.Errorf("told of 3 broken files %d times: %q", n, c.logged)
 	}
 	if err := os.Remove(c.file); err != nil {
 		t.Fatal(err)

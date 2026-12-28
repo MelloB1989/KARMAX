@@ -228,6 +228,9 @@ func (c Config) keys(at string) (out []string) {
 // written says a key is there, whatever its value.
 func (c Config) written(at string) bool { _, ok := c.lines[at]; return ok }
 
+// Empty says the file has no key at all.
+func (c Config) Empty() bool { return len(c.lines) == 0 }
+
 // check is what is wrong with c, all of it; dir is where the file is.
 func (c Config) check(dir string) error {
 	var errs []error
