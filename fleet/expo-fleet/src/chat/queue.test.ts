@@ -225,3 +225,24 @@ test('a question that another person answered says who, also when the name comes
   assert.equal(state.question?.id, 't2');
   c.line.stop();
 });
+
+test('one\'s own words that the fleet has not told yet stand below all that waits', async () => {
+  const c = open([{ id: 'm-1', role: 'user', text: 'before', time, cursor: 'c0' }], [others]);
+  await c.ready();
+  await c.until('one waits', (s) => s.queue?.length === 1);
+  const items = new ItemMaker({ step: (label) => ({ label }), day: () => 'today' });
+  const rows = () => items.of(c.line.state).flatMap((item) => (item.kind === 'mine' ? [`${item.id} ${item.state}`] : []));
+
+  c.answers.push({ status: 200, body: { ok: true, message: 'w-1', queued: true, why: 'behind', place: 2 } });
+  const sending = c.line.send('client-id-0001', 'mine');
+  assert.deepEqual(rows(), ['m-1 sent', 'w-2 waiting', 'client-id-0001 sending']);
+  await sending;
+  assert.deepEqual(rows(), ['m-1 sent', 'w-2 waiting', 'client-id-0001 waiting'], 'the fleet has it, and has not told the queue');
+  c.tell('queue', { messages: [others, own({ why: 'behind', place: 2 })] });
+  await c.until('both wait', (s) => s.queue?.length === 2);
+  assert.deepEqual(rows(), ['m-1 sent', 'w-2 waiting', 'client-id-0001 waiting']);
+
+  c.line.unsent('client-id-0002', 'not sent', []);
+  assert.deepEqual(rows().at(-1), 'client-id-0002 failed');
+  c.line.stop();
+});

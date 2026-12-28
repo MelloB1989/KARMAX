@@ -41,7 +41,10 @@ export class ItemMaker {
   of(state: ChatState, options: ItemOptions = this.options): Item[] {
     this.options = options;
     const out: Item[] = [];
-    const { entries } = state;
+    const { queue = [] } = state;
+    // What the fleet has not told yet comes after all that it says is waiting.
+    const isLate = ({ role, sent }: Entry) => queue.length > 0 && role === 'user' && !!sent && sent !== 'sent';
+    const entries = state.entries.filter((entry) => !isLate(entry));
     let day = '';
     for (let at = 0; at < entries.length; at++) {
       const entry = entries[at];
@@ -57,7 +60,8 @@ export class ItemMaker {
         out.push(this.work(run, entries[at + 1], state));
       } else out.push(...this.said(entry));
     }
-    for (const one of state.queue ?? []) out.push(this.queued(one));
+    for (const one of queue) out.push(this.queued(one));
+    for (const entry of state.entries) if (isLate(entry)) out.push(...this.said(entry));
     return out;
   }
 
@@ -80,7 +84,7 @@ export class ItemMaker {
     }));
   }
 
-  /** What waits for the session stands last; why it waits, or did not go, is in `state.queue`. */
+  /** What waits for the session stands after what was said; why it waits, or did not go, is in `state.queue`. */
   private queued({ id, client, text, files, time, by, mine, state }: QueuedMessage): Item {
     const author = !mine && by && this.options.author?.(by);
     const at = Date.parse(time) || 0;
