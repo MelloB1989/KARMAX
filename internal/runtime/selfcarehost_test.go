@@ -38,6 +38,7 @@ func selfcareRuntime(t *testing.T) *KarmaxRuntime {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	listedIn(t, db)
 	cfg := &config.KarmaxConfig{}
 	cfg.Karmax.DataDir = dir
 	return &KarmaxRuntime{cfg: cfg, store: db, bus: bus.NewLog(db, store.DefaultWorkspace, zap.NewNop()),
