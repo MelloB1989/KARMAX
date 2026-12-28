@@ -489,6 +489,7 @@ func (a *Agent) buildModels() (set runSet, err error) {
 		CompactionThreshold:  a.def.CompactionThreshold,
 		CompactionKeepRecent: a.def.CompactionKeepRecent,
 		FallbackModels:       fallbackModels,
+		Scopes:               a.toldBy,
 	}
 
 	mainSession, err := NewMainModelSession(mainCfg, sessionTools, a.store, a.def.ID, a.log)
@@ -1378,12 +1379,13 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// whom the turn answers.
 	// The run is read at each call, since a Start may replace it meanwhile.
 	shown := new(memory.Turn) // of memory, by any of the calls
+	talk := new(turnTalk)
 	run := func() context.Context {
 		ctx := a.runCtx()
 		if in.batch != nil && in.set.ctx != nil {
 			ctx = in.set.ctx // a lane's batch keeps to the run it was taken up in
 		}
-		ctx = memory.InTurn(ctx, shown)
+		ctx = withTurnTalk(memory.InTurn(ctx, shown), talk)
 		if on {
 			return circle.With(ctx, who)
 		}
@@ -1649,7 +1651,8 @@ func (a *Agent) handleTurn(in turnInput) error {
 		//
 		// Bounded because a model that keeps asking instead of acting would
 		// otherwise loop; after the last round it continues with what it has.
-		response, toolCalls = a.loadRequestedTools(in.work.watch(a.laneContext(run(), in.batch)), set, response, toolCalls, nil)
+		sameTurn := memory.WithSource(run(), a.memorySource(evt)) // it answers whom the first call did
+		response, toolCalls = a.loadRequestedTools(in.work.watch(a.laneContext(sameTurn, in.batch)), set, response, toolCalls, nil)
 		if in.work.cut() && stillAsksForTools(toolCalls) {
 			return cutShort(toolCalls, errTurnCut)
 		}
@@ -2165,6 +2168,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	if colleague(ctx) {
 		return a.chatForAnother(ctx, text)
 	}
+	ctx = withTurnTalk(ctx, new(turnTalk))
 
 	if err := a.awaitReady(ctx); err != nil {
 		return "", nil, fmt.Errorf("agent %s is not ready: %w", a.def.ID, err)

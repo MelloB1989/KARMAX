@@ -59,6 +59,7 @@ type ClaudeCodeRunner func(ctx context.Context, turn ClaudeCodeTurn) (string, er
 var (
 	ccMu     sync.RWMutex
 	ccRunner ClaudeCodeRunner
+	ccKeyFor func(ctx context.Context, key string) string
 	ccSeq    atomic.Int64
 
 	// ccPrimed records which session keys have been given their system
@@ -73,6 +74,26 @@ func SetClaudeCodeRunner(fn ClaudeCodeRunner) {
 	ccMu.Lock()
 	ccRunner = fn
 	ccMu.Unlock()
+}
+
+// SetClaudeCodeKeys installs which session a turn for a configured SessionKey
+// goes to, by whom the turn answers. Nil leaves every turn at that key.
+func SetClaudeCodeKeys(fn func(ctx context.Context, key string) string) {
+	ccMu.Lock()
+	ccKeyFor = fn
+	ccMu.Unlock()
+}
+
+// keyFor is the session one turn goes to. A Session without a configured key
+// has one nobody else uses, such as a call's, and keeps to it.
+func (s *Session) keyFor(ctx context.Context) string {
+	key := s.sessionKey()
+	ccMu.RLock()
+	defer ccMu.RUnlock()
+	if ccKeyFor == nil || strings.TrimSpace(s.cfg.SessionKey) == "" {
+		return key
+	}
+	return ccKeyFor(ctx, key)
 }
 
 func claudeCodeRunner() ClaudeCodeRunner {
@@ -122,7 +143,7 @@ func (s *Session) chatViaClaudeCode(ctx context.Context, userMessage string, tur
 		defer unregisterTurnTools(token)
 	}
 
-	key := s.sessionKey()
+	key := s.keyFor(ctx)
 	prompt := s.composeClaudeCodePrompt(key, userMessage, token, turnTools)
 
 	text, err := run(ctx, ClaudeCodeTurn{Key: key, Kind: s.cfg.Kind, Prompt: prompt})

@@ -296,6 +296,9 @@ loops:
 #   # session also starts the servers in your own Claude config and plugins.
 #   mcp_servers:
 #     fleet: { type: stdio, command: fleetctl, args: [mcp] }
+#   # One of them that reads the same memory store by itself: with
+#   # KARMAX_MEMORY_SCOPES on or count KARMAX's memory server takes its place.
+#   memory_server: ""
 #   # Sessions load none of your own Claude Code plugins, skills, hooks or
 #   # settings (~/.claude); only these. A plugin is its installed id
 #   # (name@marketplace) or a directory; a skill is one of your skills by name

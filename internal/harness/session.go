@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -50,6 +51,8 @@ type Session struct {
 	// OnlyMCPConfig is Config.OnlyMCPConfig, fixed at spawn: when set, the
 	// session runs these MCP servers (plus MCPConfig's) and no others.
 	OnlyMCPConfig string
+	// MemoryServer is Config.MemoryServer, fixed at spawn like OnlyMCPConfig.
+	MemoryServer string
 	// SystemPrompt is passed as --append-system-prompt, fixed at spawn like
 	// the rest. It is part of the process, so a changed value needs a respawn
 	// (needsRespawn); --resume keeps the transcript, not the old prompt.
@@ -117,9 +120,18 @@ type Session struct {
 	route   sync.Mutex
 	waiting bool            // a Send is reading events
 	asked   context.Context // that Send's; see turnContext
-	bg      *bgTurn         // an unsolicited (or abandoned) turn in progress
-	after   aftermath
-	prelude []event // housekeeping lines seen between turns
+	// keepsApart reports that what a turn may be told depends on whom it is for,
+	// and left is who the turns were for that may have left something running in
+	// this process. See leftovers.
+	keepsApart func() bool
+	left       []memory.Asker
+	endedJobs  int // background commands of the run before that ended with it, until the next turn is told
+	// fresh: it has no transcript, and no turn was told Options.Past yet.
+	fresh    atomic.Bool
+	leftJobs int     // of what they left, the shell commands started in the background
+	bg       *bgTurn // an unsolicited (or abandoned) turn in progress
+	after    aftermath
+	prelude  []event // housekeeping lines seen between turns
 	// onBackground hears a finished background turn, with the OnLate of the
 	// caller that gave up on it when it is the rest of one (nil otherwise).
 	// Set before spawn; nil drops background turns.
@@ -135,6 +147,9 @@ type Session struct {
 	// one in the table, and both the eviction and the idle reaper would close
 	// it — which is exactly what "harness exited mid-turn" was.
 	busy atomic.Bool
+	// claims counts the callers that were handed this session and whose turn on
+	// it is not over: the one that runs, and those in line behind it.
+	claims atomic.Int32
 
 	// reportedCost is the process's running total_cost_usd as of its last
 	// result. The CLI reports that total, not the turn's own cost, so each
@@ -342,19 +357,6 @@ var ErrTurnNotSent = errors.New("harness: the caller's time ran out before its t
 // timeout: the work is longer than a turn, not broken.
 var ErrTurnTimedOut = errors.New("harness turn timed out")
 
-// dropClaimIfIdle clears the claim open() made for a caller leaving without a
-// turn — only when no turn is running, since a running turn owns the flag and
-// clears it when it ends. Leaving it set would make an idle session look busy
-// to the reaper for good.
-func (s *Session) dropClaimIfIdle() {
-	select {
-	case s.slot <- struct{}{}:
-		s.busy.Store(false)
-		<-s.slot
-	default:
-	}
-}
-
 // bgTurn is an unsolicited turn being assembled by the reader.
 type bgTurn struct {
 	turn Turn
@@ -463,6 +465,7 @@ func opensTurn(ev event) bool {
 // turn. It reports false once the session is closed.
 func (s *Session) dispatch(ev event) bool {
 	s.noteReads(ev)
+	s.noteLeft(ev)
 	s.route.Lock()
 	if s.waiting {
 		s.route.Unlock()
@@ -827,6 +830,7 @@ func unwritten(n int, err error) error {
 // send is Send, with onLate to hear the rest of the turn if the caller stops
 // waiting for it once it has been written (see giveUp).
 func (s *Session) send(ctx context.Context, text string, timeout time.Duration, sink func(Event), onLate func(Turn), onWrite func()) (Turn, error) {
+	defer s.release() // open()'s claim, only once nothing of this turn is left
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 
@@ -839,17 +843,14 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 	select {
 	case s.slot <- struct{}{}:
 	case <-ctx.Done():
-		s.dropClaimIfIdle()
 		return Turn{}, fmt.Errorf("%w: %w", ErrSessionBusy, ctx.Err())
 	case <-deadline.C:
-		s.dropClaimIfIdle()
 		return Turn{}, fmt.Errorf("%w (another caller's turn still running after %s)", ErrSessionBusy, timeout)
 	}
 	defer func() { <-s.slot }()
 	s.busy.Store(true)
 	defer s.busy.Store(false)
 
-	// Inside the slot, so this return clears open()'s claim like every other.
 	line, err := userEvent(text)
 	if err != nil {
 		return Turn{}, err
@@ -862,6 +863,10 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 		s.route.Lock()
 		if s.bg == nil {
 			s.waiting, s.asked = true, ctx
+			if s.leftoversLocked(ctx) {
+				// Too late to start the process over: this turn is nobody's.
+				s.asked = memory.WithSource(ctx, memory.Source{})
+			}
 			for _, p := range s.prelude {
 				turn.absorb(p)
 			}
@@ -1103,22 +1108,30 @@ const killGrace = 3 * time.Second
 //
 // A turn the session started by itself counts: closing it mid-turn would lose
 // whatever another session asked of it.
-func (s *Session) Busy() bool { return s != nil && (s.busy.Load() || s.inBackground()) }
+func (s *Session) Busy() bool {
+	return s != nil && (s.busy.Load() || s.claims.Load() > 0 || s.inBackground())
+}
 
 // claim marks the session busy before Send has actually been called on it.
 // Supervisor.open uses this the moment it decides to hand a session back
 // for reuse (or hands back a freshly spawned one), while it still holds its
 // own lock — so a concurrent CloseIfIdle, which checks Busy under that same
 // lock, can never see the session as idle in the gap between open returning
-// it and the caller's own call to Send actually starting. Send's own
-// busy.Store(true) is then a harmless, idempotent confirmation once the turn
-// is genuinely under way; its defer busy.Store(false) is still what clears
-// the claim when the turn ends.
-func (s *Session) claim() { s.busy.Store(true) }
+// it and the caller's own call to Send actually starting. Each caller has a
+// claim of its own, which its Send gives back when it returns: the turn that
+// ends does not take the claim of the one in line behind it.
+func (s *Session) claim() { s.claims.Add(1) }
 
-// release undoes a claim for a session opened with no turn to run, such as a
-// revived resident one.
-func (s *Session) release() { s.busy.Store(false) }
+// release gives one claim back, for a session opened with no turn to run, such
+// as a revived resident one, and at the end of every Send. A Send on a session
+// nobody claimed has none to give back.
+func (s *Session) release() {
+	for n := s.claims.Load(); n > 0; n = s.claims.Load() {
+		if s.claims.CompareAndSwap(n, n-1) {
+			return
+		}
+	}
+}
 
 // Alive reports whether the process is still running.
 func (s *Session) Alive() bool {
@@ -1162,15 +1175,92 @@ func firstNonEmpty(vals ...string) string {
 var readsNothing = map[string]bool{"TodoWrite": true, "ToolSearch": true, "Write": true, "Edit": true, "MultiEdit": true,
 	"NotebookEdit": true, "ExitPlanMode": true, "KillShell": true, "KillBash": true}
 
+// notesItself reports a tool of KARMAX's own servers, and any server's
+// save_memory: that one shows a session nothing but that it saved.
+func (s *Session) notesItself(tool string) bool {
+	server, name, ok := strings.Cut(strings.TrimPrefix(tool, "mcp__"), "__")
+	if !ok || !strings.HasPrefix(tool, "mcp__") {
+		return false
+	}
+	return server == circle.ServerName || s.MemoryServer != "" && server == notInToolName.ReplaceAllString(s.MemoryServer, "_") || name == "save_memory"
+}
+
+// notInToolName is what Claude Code writes as _ when it names a server's tools.
+var notInToolName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+
+// endsWithItsCall are the CLI's tools that leave nothing running which could
+// call KARMAX later.
+var endsWithItsCall = map[string]bool{"Read": true, "Glob": true, "Grep": true, "LS": true, "WebFetch": true, "WebSearch": true,
+	"BashOutput": true, "TaskOutput": true, "AskUserQuestion": true, "EnterPlanMode": true}
+
+// noteLeft notes whom the turn is for that uses a tool which may leave something
+// running: a shell, a sub-agent, another server's. All of it has this process's
+// token, so what it asks in a later turn looks like that turn's.
+func (s *Session) noteLeft(ev event) {
+	if ev.Type != "assistant" || s.keepsApart == nil {
+		return
+	}
+	for _, c := range ev.Message.Content {
+		if c.Type != "tool_use" || readsNothing[c.Name] || endsWithItsCall[c.Name] || s.notesItself(c.Name) {
+			continue
+		}
+		var who memory.Asker
+		if ctx := s.turnContext(); ctx != nil {
+			who = memory.SourceFrom(ctx).Asker()
+		}
+		var in struct {
+			Background bool `json:"run_in_background"`
+		}
+		_ = json.Unmarshal(c.Input, &in)
+		s.route.Lock()
+		if !slices.ContainsFunc(s.left, func(a memory.Asker) bool { return sameRights(a, who) }) {
+			s.left = append(s.left, who)
+		}
+		if in.Background {
+			s.leftJobs++
+		}
+		s.route.Unlock()
+	}
+}
+
+func sameRights(a, b memory.Asker) bool {
+	return a.Operator == b.Operator && a.Conversation == b.Conversation && a.Boundary == b.Boundary
+}
+
+// leftovers reports that somebody else's turn may have left something running
+// here that would be told, in a turn of ctx, what only this one may be told. The
+// operator's own leftovers, and a turn of nobody known, lose nothing by it.
+func (s *Session) leftovers(ctx context.Context) bool {
+	s.route.Lock()
+	defer s.route.Unlock()
+	return s.leftoversLocked(ctx)
+}
+
+// jobsLeft is how many background commands turns of this process started.
+func (s *Session) jobsLeft() int {
+	s.route.Lock()
+	defer s.route.Unlock()
+	return s.leftJobs
+}
+
+func (s *Session) leftoversLocked(ctx context.Context) bool {
+	who := memory.SourceFrom(ctx).Asker()
+	if s.keepsApart == nil || len(s.left) == 0 || !who.Operator && who.Conversation == "" || !s.keepsApart() {
+		return false
+	}
+	return slices.ContainsFunc(s.left, func(a memory.Asker) bool { return !a.Operator && !sameRights(a, who) })
+}
+
 // noteReads notes for the turn that the session uses a tool which can read
 // something of somebody's and does not say what: a shell, a file, the web,
-// another server's. KARMAX's own go through tools.Run, which asks them.
+// another server's. KARMAX's own note themselves what they show, also under the
+// name of the server they stand in for.
 func (s *Session) noteReads(ev event) {
 	if ev.Type != "assistant" {
 		return
 	}
 	for _, c := range ev.Message.Content {
-		if c.Type == "tool_use" && !readsNothing[c.Name] && !strings.HasPrefix(c.Name, "mcp__"+circle.ServerName+"__") {
+		if c.Type == "tool_use" && !readsNothing[c.Name] && !s.notesItself(c.Name) {
 			if ctx := s.turnContext(); ctx != nil {
 				memory.Saw(ctx, memory.Source{})
 			}

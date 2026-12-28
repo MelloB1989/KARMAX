@@ -25,7 +25,7 @@ func TestPacksLeaveTheMemoryRuleAsItIsSet(t *testing.T) {
 		for _, packs := range []string{"", "1"} {
 			t.Setenv("KARMAX_MEMORY_SCOPES", c.scopes)
 			t.Setenv("KARMAX_MEMORY_PACK", packs)
-			if strict, uncut := memoryRules(c.people); strict != c.strict || uncut != c.uncut {
+			if strict, uncut := memoryRules(c.people, memory.ScopesFromEnv()); strict != c.strict || uncut != c.uncut {
 				t.Errorf("%+v, packs %q: strict %v, uncut %v", c, packs, strict, uncut)
 			}
 		}

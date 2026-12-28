@@ -107,10 +107,9 @@ func (t *ClaudeCodeTool) runDelegation(jobID string, input map[string]any, promp
 	if c, ok := circle.Carried(input); ok {
 		ctx = circle.With(ctx, c)
 	}
-	if memory.HowtosFromEnv() {
-		if _, ok := input[memory.PayloadSource]; ok {
-			ctx = memory.WithSource(ctx, memory.SourceOf(bus.Event{Kind: bus.EventTimerFired, Payload: input}))
-		}
+	_, whose := input[memory.PayloadSource]
+	if whose {
+		ctx = memory.WithSource(ctx, memory.SourceOf(bus.Event{Kind: bus.EventTimerFired, Payload: input}))
 	}
 	res, err := t.run(ctx, input, prompt)
 
@@ -145,6 +144,9 @@ func (t *ClaudeCodeTool) runDelegation(jobID string, input map[string]any, promp
 	}
 	payload["status"] = status
 	payload = circle.Carry(ctx, payload)
+	if whose { // the turn that hears the result is the asker's too
+		payload = memory.CarrySource(ctx, payload)
+	}
 	if t.Publish == nil {
 		return
 	}

@@ -114,8 +114,8 @@ func TestOperatorChatsAreReadPerChannel(t *testing.T) {
 		{ID: "wa", Type: "WhatsApp"}, {ID: "wa-2", Type: "whatsapp", Settings: map[string]string{"operator_chats": "ignored"}},
 		{ID: "team", Type: "slack", Settings: map[string]string{"operator_chats": "D0RAM, D1RAM"}}, {ID: "hook", Type: "webhook"},
 	}, []string{testOperatorDM})
-	want := []operatorChannel{{"wa", "whatsapp", []string{testOperatorDM}}, {"wa-2", "whatsapp", []string{testOperatorDM}},
-		{"team", "slack", []string{"D0RAM", "D1RAM"}}}
+	want := []operatorChannel{{channel: "wa", kind: "whatsapp", chats: []string{testOperatorDM}}, {channel: "wa-2", kind: "whatsapp", chats: []string{testOperatorDM}},
+		{channel: "team", kind: "slack", chats: []string{"D0RAM", "D1RAM"}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}

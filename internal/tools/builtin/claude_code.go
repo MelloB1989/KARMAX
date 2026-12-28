@@ -248,14 +248,22 @@ func (t *ClaudeCodeTool) Execute(ctx context.Context, input map[string]any) (too
 	// inline, it holds the agent's session for ten minutes and every other chat
 	// waits. Backgrounding it is what keeps the agent answering meanwhile.
 	if bg, _ := input["background"].(bool); bg && t.Publish != nil {
-		if memory.HowtosFromEnv() {
-			// The run outlives this context, and what it may be told of how
-			// things were done depends on whose work it is.
-			input = memory.CarrySource(ctx, input)
-		}
+		// The run outlives this context, and what it may be told of memory
+		// depends on whose work it is.
+		input = memory.CarrySource(asAsked(ctx), input)
 		return t.startBackground(circle.Carry(ctx, input), prompt), nil
 	}
 	return t.run(ctx, input, prompt)
+}
+
+// asAsked is ctx with whoever it answers as its source, where the two differ: a
+// call over the API names its asker beside the source.
+func asAsked(ctx context.Context) context.Context {
+	who, from := memory.AskerFrom(ctx), memory.SourceFrom(ctx)
+	if is := from.Asker(); is.Operator == who.Operator && is.Conversation == who.Conversation {
+		return ctx
+	}
+	return memory.WithSource(ctx, who.Source())
 }
 
 // startBackground hands the work to a goroutine and returns a handle.

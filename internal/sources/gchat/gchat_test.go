@@ -414,6 +414,10 @@ func TestConversation(t *testing.T) {
 			t.Errorf("%s: from an old payload %q, want %q", name, got, tc.want)
 		}
 	}
+	thread := Conversation("Me@example.com", Space{Name: "spaces/A", Type: "SPACE"}, Message{Thread: "spaces/A/threads/T"}, "")
+	if whole := Conversation("me@example.com", Space{Name: "spaces/A", Type: "SPACE"}, Message{}, ""); thread.Wider != whole.ID || whole.Wider != "" {
+		t.Errorf("a thread is a part of %q, its space is %q and a part of %q", thread.Wider, whole.ID, whole.Wider)
+	}
 	if PayloadConversation(map[string]any{"account": "me@example.com"}).Valid() {
 		t.Error("a payload with no space has a conversation")
 	}

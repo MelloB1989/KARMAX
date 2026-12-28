@@ -94,6 +94,12 @@ func (r Reader) Ask(ctx context.Context, question string, topK int) (Answered, e
 	} else if old { // the caller searches itself, which tells what is outdated
 		return Answered{}, fmt.Errorf("%w that knows what is outdated", ErrNoAgent)
 	}
+	r.m.mu.Lock()
+	counts := r.m.scopes == ScopesCount
+	r.m.mu.Unlock()
+	if counts { // with scopes on they would be told none of it, and the caller searches
+		r.m.countFound(ctx, r.who, got.Sources)
+	}
 	r.m.shown(ctx, entriesOf(got.Sources))
 	got.Sources = r.m.withLive(ctx, r.who, got.Sources)
 	return got, nil
@@ -217,6 +223,10 @@ func (r Reader) within(ctx context.Context, what string, scopes Scoping, all []M
 	found := make([]SearchResult, len(all))
 	for i, e := range all {
 		found[i].Entry = e
+	}
+	if scopes == ScopesCount {
+		r.m.countFound(ctx, r.who, found)
+		return all, nil
 	}
 	allowed, withheld, err := r.m.allowed(ctx, found, r.who)
 	if scopes == ScopesShadow {

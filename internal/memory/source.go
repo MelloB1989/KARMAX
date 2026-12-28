@@ -97,7 +97,8 @@ type Source struct {
 	Typed bool `json:"typed,omitempty"`
 	// At is when the triggering message was sent, which is when what the agent
 	// learns from it happened.
-	At time.Time `json:"at,omitzero"`
+	At    time.Time `json:"at,omitzero"`
+	shape chatShape
 }
 
 // Known reports a source that says anything about where a fact came from.
@@ -191,11 +192,18 @@ func CarrySource(ctx context.Context, payload map[string]any) map[string]any {
 	return out
 }
 
-// carried is the source of whoever set the job or timer that fired. A job that
+// carried is the source of whoever set the job or timer that fired, or gave the
+// work of a delegation that ended. A job that
 // carries none was set by code or the config, which is the operator's, unless
 // its id is one that the tools give: those are from before sources were carried.
 func carried(evt bus.Event) (Source, bool) {
-	if evt.Kind != bus.EventScheduledJob && evt.Kind != bus.EventTimerFired {
+	switch evt.Kind {
+	case bus.EventScheduledJob, bus.EventTimerFired:
+	case bus.EventDelegationDone:
+		if fromOutside(evt) {
+			return Source{}, false
+		}
+	default:
 		return Source{}, false
 	}
 	raw, ok := evt.Payload[PayloadSource].(string)
@@ -267,19 +275,48 @@ func SourceOf(evt bus.Event) Source {
 	case "group", "public":
 		s.grouped = evt.Kind == bus.EventCommsMessage || evt.Kind == bus.EventWebhookFired && str("source") != "" && !fromOutside(evt)
 	}
+	s.shape = shapeOf(evt)
 	return s.in(c)
 }
 
-// fromOutside reports an event whose payload somebody else wrote.
-func fromOutside(evt bus.Event) bool {
-	return slices.ContainsFunc([]string{"_webhook", "connector", "webhook_id"}, func(k string) bool { _, ok := evt.Payload[k]; return ok })
+// chatShape is whether a chat is one person's or several's, as its service calls
+// it. It is for counting alone and gives no rights.
+type chatShape int
+
+const (
+	shapeUnknown chatShape = iota
+	shapeDirect
+	shapeGroup
+)
+
+func shapeOf(evt bus.Event) chatShape {
+	if fromOutside(evt) {
+		return shapeUnknown
+	}
+	data, _ := evt.Payload["data"].(map[string]any)
+	kind, _ := data["space_type"].(string)
+	switch kind {
+	case "DIRECT_MESSAGE":
+		return shapeDirect
+	case "GROUP_CHAT", "SPACE":
+		return shapeGroup
+	}
+	return shapeUnknown
 }
+
+// fromOutside reports an event whose payload somebody else wrote.
+func fromOutside(evt bus.Event) bool { return bus.Posted(evt) }
 
 // sameChat reports two sources of one chat of which at most one says through
 // which account it was read, so that their keys differ.
 func sameChat(a, b Source) bool {
 	return a.Chat != "" && a.Chat == b.Chat && a.Channel != "" && strings.EqualFold(a.Channel, b.Channel) &&
 		(a.Conversation == b.Conversation || a.Account == "" || b.Account == "")
+}
+
+// sameWhole reports two sources of one chat, or of parts of one.
+func sameWhole(a, b Source) bool {
+	return a.WholeChat() != "" && a.WholeChat() == b.WholeChat()
 }
 
 // sameAudience reports two sources whose facts may be told to the same people.
