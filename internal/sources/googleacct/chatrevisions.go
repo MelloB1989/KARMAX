@@ -101,6 +101,7 @@ func (r chatRoster) Members(ctx context.Context, space string) (comms.Members, b
 					State  string `json:"state"`
 					Member struct {
 						Name string `json:"name"`
+						Type string `json:"type"`
 					} `json:"member"`
 				} `json:"memberships"`
 				NextPageToken string `json:"nextPageToken"`
@@ -114,6 +115,9 @@ func (r chatRoster) Members(ctx context.Context, space string) (comms.Members, b
 					continue
 				}
 				m.People = append(m.People, ms.Member.Name)
+				if ms.Member.Type == "BOT" {
+					m.Apps = append(m.Apps, ms.Member.Name)
+				}
 				if ms.Role == "ROLE_MANAGER" {
 					m.Admins = append(m.Admins, ms.Member.Name)
 				}

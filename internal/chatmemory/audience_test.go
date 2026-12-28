@@ -42,6 +42,7 @@ func (h *harness) says(t *testing.T, group bool, replies ...string) string {
 
 func TestTheReaderIsAskedWhoAFactIsForInTheSameCall(t *testing.T) {
 	h, got := asksAudience(t)
+	h.s.src = rosterSource{h.src, &memory.Room{Members: []string{"me", "asha", "ravi"}}}
 	p := h.says(t, true, `{"ops":[{"op":"add","fact":"The Fennel project ships on Monday 2026-10-05.","subject":"Fennel","category":"project","importance":"high",
 		"lines":["m1"],"audience":"Shared","for":[],"private":false,"confided":"no","when":"2026-10-05"}]}`)
 	for _, want := range []string{"Who may know it.", `"audience":"…"`, "\nm1 ", "\nm2 ", "\nm3 "} {
@@ -117,5 +118,32 @@ func TestNothingIsAskedOrKeptDifferentlyWithoutIt(t *testing.T) {
 	}
 	if len(h.mem.writes) != 1 || h.mem.writes[0].Source.Several {
 		t.Errorf("%+v", h.mem.writes)
+	}
+}
+
+func TestSeveralNeedsThreeKnownPeople(t *testing.T) {
+	three := &memory.Room{Members: []string{"me", "asha", "ravi"}}
+	for name, c := range map[string]struct {
+		chat Chat
+		room *memory.Room
+		want bool
+	}{
+		"three":                       {Chat{IsGroup: true}, three, true},
+		"no roster's answer":          {Chat{IsGroup: true}, nil, false},
+		"a type nobody knows":         {Chat{IsGroup: true, Untyped: true}, three, false},
+		"a direct chat":               {Chat{}, three, false},
+		"one of them twice":           {Chat{IsGroup: true}, &memory.Room{Members: []string{"me", "asha", "asha", ""}}, false},
+		"the operator's two logins":   {Chat{IsGroup: true}, &memory.Room{Members: []string{"me", "me2", "asha"}}, false},
+		"three beside a second login": {Chat{IsGroup: true}, &memory.Room{Members: []string{"me", "me2", "asha", "ravi"}}, true},
+	} {
+		h := newHarness(t, Config{IsOperator: func(id string) bool { return id == "me" || id == "me2" }})
+		h.s.src = rosterSource{h.src, c.room}
+		if got := h.s.several(context.Background(), c.chat); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	h := newHarness(t, Config{})
+	if h.s.several(context.Background(), Chat{IsGroup: true}) {
+		t.Error("a source without a roster knows who is there")
 	}
 }

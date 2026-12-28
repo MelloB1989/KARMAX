@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -50,9 +52,23 @@ func printSuggestions(w io.Writer, all []memsuggest.Suggestion) {
 		if !s.Date.IsZero() {
 			date = ", " + s.Date.Format(time.DateOnly)
 		}
-		fmt.Fprintf(w, "%d. %s\n   for:    everybody at %s\n   from:   %s%s\n   reason: %s\n", s.Number, s.Text, s.Boundary, s.From, date, s.Reason)
+		fmt.Fprintf(w, "%d. %s\n   for:    everybody at %s\n   from:   %s%s\n   reason: %s\n", s.Number, visible(s.Text), visible(s.Boundary), visible(s.From), date, visible(s.Reason))
 	}
 	fmt.Fprintln(w, "\nkarmax memory suggestions yes <number>... | no <number>...")
+}
+
+// visible is a text with every character that a terminal would act on, or not
+// show, written out: whoever says yes has to see all of it.
+func visible(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsPrint(r) {
+			b.WriteRune(r)
+			continue
+		}
+		b.WriteString(strings.Trim(strconv.QuoteRuneToASCII(r), "'"))
+	}
+	return b.String()
 }
 
 func suggestionAnswerCmd(do, short string) *cobra.Command {
@@ -72,7 +88,7 @@ func suggestionAnswerCmd(do, short string) *cobra.Command {
 				switch list, _ := res["list"].(string); {
 				case err != nil:
 					failed++
-					fmt.Fprintf(c.ErrOrStderr(), "%d: %v\n", n, err)
+					fmt.Fprintf(c.ErrOrStderr(), "%d: %s\n", n, visible(err.Error()))
 				case list != "":
 					fmt.Fprintf(c.OutOrStdout(), "%d is shared. Take it back with: karmax memory close --boundary <name> --list %s\n", n, list)
 				default:

@@ -91,8 +91,8 @@ func (s *Syncer) extract(ctx context.Context, chat Chat, ms []Message, lines []s
 	ask := extractInstructions()
 	var said *batchSaid
 	if s.cfg.Audience != nil {
-		src.Several = chat.IsGroup
-		ask, said = askAudience(ask), &batchSaid{src, s.said(chat, ms)}
+		src.Several = s.several(ctx, chat)
+		ask, said = askAudience(ask), &batchSaid{src: src, said: s.said(chat, ms)}
 	}
 	fmt.Fprintf(&b, ask, s.cfg.Operator, service)
 	if chat.Name != "" {
@@ -126,6 +126,7 @@ func (s *Syncer) extract(ctx context.Context, chat Chat, ms []Message, lines []s
 		return nil
 	}
 	s.apply(ctx, ops, shown, src, said, res)
+	s.tellAudience(ctx, said)
 	return nil
 }
 

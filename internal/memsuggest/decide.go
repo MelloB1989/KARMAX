@@ -37,6 +37,9 @@ type Person struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Present bool   `json:"present,omitempty"`
+	// Unsaid is somebody neither present nor named in the fact: only the reader
+	// of the chat named them, and no other model is told.
+	Unsaid bool `json:"unsaid,omitempty"`
 }
 
 // MaxCandidates is how many people one fact asks about.

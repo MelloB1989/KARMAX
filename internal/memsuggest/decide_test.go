@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/MelloB1989/karma/ai/jev"
@@ -90,5 +91,20 @@ func TestWithoutAnAnswerThereIsNoVerdict(t *testing.T) {
 		if v, _, err := Ask(context.Background(), ask, s, a); !errors.Is(err, ErrNoAnswer) || v.Audience != "" {
 			t.Errorf("%s: %+v %v", name, v, err)
 		}
+	}
+}
+
+func TestAPersonOnlyTheReaderNamedIsNotAskedAbout(t *testing.T) {
+	s := Setting{Open: true, Candidates: []Person{{ID: "asha", Name: "Asha Lind", Present: true}, {ID: "ravi", Name: "Ravi Holm", Unsaid: true}}}
+	ask := func(_ context.Context, state any, qs jev.Questions) (*jev.Result, error) {
+		b, err := json.Marshal(state)
+		if _, asked := qs["who_2"]; asked || strings.Contains(string(b), "Ravi") || !strings.Contains(string(b), "Asha Lind") {
+			t.Errorf("sent %s with %v", b, qs)
+		}
+		return jevSays(.97, .02), err
+	}
+	v, _, err := Ask(context.Background(), ask, s, Asked{Fields: "Fennel ships on Monday.", Reader: &Claim{Audience: ForPeople, For: []int{2}}})
+	if err != nil || v.Audience != ForPeople || !slices.Equal(v.People, []string{"ravi"}) {
+		t.Errorf("%+v %v", v, err)
 	}
 }

@@ -83,6 +83,11 @@ func kind(spaceType string) string {
 	return strings.ToLower(strings.ReplaceAll(spaceType, "_", " "))
 }
 
+// untyped says that a type is none that Google Chat is known to give a space.
+func untyped(spaceType string) bool {
+	return spaceType != "DIRECT_MESSAGE" && spaceType != "GROUP_CHAT" && spaceType != "SPACE"
+}
+
 // Chats lists every account's spaces, with when each was last active, so the
 // syncer reads only the ones with something new. An account that cannot be
 // read is left out of this tick; only when none can is it an error.
@@ -117,7 +122,7 @@ func (g *GChat) Chats(ctx context.Context) ([]Chat, error) {
 				last = g.now()
 			}
 			out = append(out, Chat{ID: sp.Name, Account: account, Name: strings.TrimSpace(sp.DisplayName),
-				IsGroup: sp.Type != "DIRECT_MESSAGE", Kind: kind(sp.Type), LastMessageAt: last})
+				IsGroup: sp.Type != "DIRECT_MESSAGE", Untyped: untyped(sp.Type), Kind: kind(sp.Type), LastMessageAt: last})
 		}
 	}
 	if !read && len(failed) > 0 {

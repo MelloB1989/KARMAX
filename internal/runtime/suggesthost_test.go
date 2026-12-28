@@ -9,6 +9,7 @@ import (
 
 	"github.com/MelloB1989/karma/ai/jev"
 	"github.com/MelloB1989/karmax/internal/chatmemory"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/memsuggest"
 	"github.com/MelloB1989/karmax/internal/store"
@@ -104,13 +105,16 @@ func TestWhatIsNotForEverybodyCostsNoCall(t *testing.T) {
 	narrowed := saidBy("ram@example.com", text)
 	narrowed.Narrowed = true
 	m.filed(ctx, direct, saidBy("ram@example.com", text), "acme")
+	few := spaceFact(text)
+	few.Source.Several = false
+	m.filed(ctx, few, saidBy("ram@example.com", text), "acme")
 	m.filed(ctx, spaceFact(text), narrowed, "acme")
 	m.filed(ctx, spaceFact(text), saidBy("ram@example.com", text), "")      // nobody said whose the chat is
 	m.filed(ctx, spaceFact(text), saidBy("ram@example.com", text), "other") // no shared section
 	m.filed(ctx, spaceFact(text), saidBy("ram@example.com", "Between us: "+text), "acme")
 	m.filed(ctx, spaceFact("Pip keeps the Fennel invoices for a year."), saidBy("ram@example.com", ""), "acme")
 	rows := routes(t, s)
-	if len(rows) != 6 || *calls != 0 {
+	if len(rows) != 7 || *calls != 0 {
 		t.Fatalf("%d rows, %d calls", len(rows), *calls)
 	}
 	for _, r := range rows {
@@ -154,5 +158,54 @@ func TestWithoutTheDecisionModelNothingIsRecordedAndItIsLeftAlone(t *testing.T) 
 	m.filed(context.Background(), spaceFact(text), saidBy("ram@example.com", text), "acme")
 	if n := len(routes(t, s)); n != 1 {
 		t.Errorf("%d rows once it answers again", n)
+	}
+}
+
+type membersOf comms.Members
+
+func (m membersOf) Members(context.Context, string) (comms.Members, bool, error) {
+	return comms.Members(m), true, nil
+}
+
+type noChats struct{ chatmemory.Source }
+
+func TestTheSuggesterKnowsThePersonsInAChat(t *testing.T) {
+	var fail error
+	m, _, _ := suggester(t, &fail)
+	m.setRoster("gchat", nil)
+	if src := m.withRoster("gchat", noChats{}); src != (noChats{}) {
+		t.Errorf("a roster nobody has: %T", src)
+	}
+	m.setRoster("gchat", func(chatmemory.Chat) comms.Roster {
+		return membersOf{People: []string{"users/1", "users/2", "users/app"}, Apps: []string{"users/app"}}
+	})
+	r, ok := m.withRoster("gchat", noChats{}).(chatmemory.Roster)
+	if !ok {
+		t.Fatal("no roster")
+	}
+	room, ok := r.Readers(context.Background(), chatmemory.Chat{ID: "spaces/x"})
+	if !ok || strings.Join(room.Members, " ") != "users/1 users/2" {
+		t.Errorf("%+v %v", room, ok)
+	}
+	var off *memorySuggester
+	off.setRoster("gchat", nil)
+	if src := off.withRoster("gchat", noChats{}); src != (noChats{}) {
+		t.Errorf("wrapped while off: %T", src)
+	}
+}
+
+// Whom only the reader of the chat named is not told to the decision model.
+func TestWhoIsOnlyInTheMessagesIsNotSent(t *testing.T) {
+	var fail error
+	m, _, _ := suggester(t, &fail)
+	c := saidBy("ram@example.com", "Tell Sita: Fennel ships on Monday.")
+	c.Audience, c.For = "people", []string{"Sita Example"}
+	set, asked, err := m.asked(spaceFact("Fennel ships on Monday."), c, "acme")
+	if err != nil || len(set.Candidates) != 2 || set.Candidates[0].Unsaid || !set.Candidates[1].Unsaid || len(asked.Reader.For) != 1 {
+		t.Fatalf("%+v %+v %v", set, asked, err)
+	}
+	set, _, err = m.asked(spaceFact("Sita Example ships Fennel on Monday."), c, "acme")
+	if err != nil || len(set.Candidates) != 2 || set.Candidates[1].Unsaid {
+		t.Errorf("%+v %v", set, err)
 	}
 }

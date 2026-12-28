@@ -167,7 +167,10 @@ func (m chatMemory) start(d chatMemoryDeps, src chatmemory.Source, tune func(*ch
 	if memory.FactsFromEnv().Learns() { // else what is said is kept in notes
 		cfg.Facts, cfg.Boundary = true, chatBoundary(d.Store, m.Tag, d.Log)
 	}
-	if d.Suggest != nil {
+	if d.Suggest != nil && !cfg.Facts {
+		if m.Revises != "" { // the account that the rosters are read through
+			src = d.Suggest.withRoster(m.Revises, src)
+		}
 		d.Suggest.tune(&cfg, chatBoundary(d.Store, m.Tag, d.Log))
 	}
 	syncer := chatmemory.New(cfg, src, d.Memory, m.cursors(d.Store), sent,

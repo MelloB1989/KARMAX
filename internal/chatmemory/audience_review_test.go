@@ -23,7 +23,7 @@ func TestReviewASpaceThatDoesNotSayIsNotOfSeveral(t *testing.T) {
 		h := newHarness(t, Config{})
 		h.ask.replies = []string{addFennel}
 		s := New(Config{Name: "gchat-memory", Service: "Google Chat", Tag: "gchat", Operator: "Quinn", Since: t0.Add(-time.Hour), Location: time.UTC,
-			Audience: func(context.Context, memory.MemoryEntry, AudienceClaim) {}}, NewGChat(api, accounts(work), zap.NewNop()), h.mem, memCursors{},
+			Audience: func(context.Context, memory.MemoryEntry, AudienceClaim) {}}, gchatRoom{NewGChat(api, accounts(work), zap.NewNop())}, h.mem, memCursors{},
 			func(Chat, string, time.Time) bool { return false }, h.ask.ask, zap.NewNop())
 		if _, err := s.Tick(context.Background()); err != nil {
 			t.Fatal(err)
@@ -68,4 +68,12 @@ func TestReviewASpaceOfTwoIsNotOfSeveral(t *testing.T) {
 			t.Errorf("%s: %+v, want several %v", name, h.mem.writes, room.want)
 		}
 	}
+}
+
+// gchatRoom says that three people are in every space: without a roster no
+// space is of several.
+type gchatRoom struct{ Source }
+
+func (gchatRoom) Readers(context.Context, Chat) (memory.Room, bool) {
+	return memory.Room{Members: []string{"users/100", "users/300", "users/400"}}, true
 }

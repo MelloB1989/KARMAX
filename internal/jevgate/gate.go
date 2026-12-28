@@ -60,8 +60,8 @@ var shares = map[Use]share{
 	Screening: {.90, .90},
 	Decision:  {.50, .80},
 	Routing:   {.25, .60},
-	Placing:   {.20, .55},
 	Capture:   {.15, .50},
+	Placing:   {.20, .35}, // leaves capture all of its own
 }
 
 // Limits are what a day (UTC) may come to; 0 is no limit.

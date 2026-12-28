@@ -10,6 +10,7 @@ import (
 
 	"github.com/MelloB1989/karma/ai/jev"
 	"github.com/MelloB1989/karmax/internal/chatmemory"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/jevgate"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/memsuggest"
@@ -36,7 +37,9 @@ type memorySuggester struct {
 	shared    map[string]string // the boundaries that have a shared section
 	// ask is the decision model, nil while there is none.
 	ask func() memsuggest.Asker
-	log *zap.Logger
+	// rosters say who is in a service's chats.
+	rosters map[string]func(chatmemory.Chat) comms.Roster
+	log     *zap.Logger
 
 	mu   sync.Mutex
 	rest time.Time // until when the decision model is not asked
@@ -57,6 +60,26 @@ func newMemorySuggester(s *store.Store, namespace string, assistant []string, sh
 				return rt.reflex.Ask(jevgate.For(ctx, jevgate.Placing, 0), state, qs)
 			}
 		}}
+}
+
+// setRoster says who is in a service's chats, before its loop starts.
+func (m *memorySuggester) setRoster(service string, of func(chatmemory.Chat) comms.Roster) {
+	if m == nil || of == nil {
+		return
+	}
+	if m.rosters == nil {
+		m.rosters = map[string]func(chatmemory.Chat) comms.Roster{}
+	}
+	m.rosters[service] = of
+}
+
+// withRoster gives src the persons in a service's chats: a fact is suggested
+// only from a chat that is known to be of several.
+func (m *memorySuggester) withRoster(service string, src chatmemory.Source) chatmemory.Source {
+	if m == nil || src == nil || m.rosters[service] == nil {
+		return src
+	}
+	return rosterSource{Source: src, For: m.rosters[service], Persons: true}
 }
 
 // tune has a chat loop ask who each fact is for; boundary says whose a chat is.
@@ -143,7 +166,7 @@ func (m *memorySuggester) asked(e memory.MemoryEntry, c chatmemory.AudienceClaim
 		}
 	}
 	set := memsuggest.Setting{Assistant: m.assistant,
-		Open: e.Source.Group && !e.Source.Direct && !c.Narrowed && boundary != "" && m.shared[boundary] != ""}
+		Open: e.Source.Group && e.Source.Several && !e.Source.Direct && !c.Narrowed && boundary != "" && m.shared[boundary] != ""}
 	number := map[string]int{}
 	add := func(member string, present bool) {
 		if member == "" || number[member] > 0 || len(set.Candidates) >= memsuggest.MaxCandidates {
@@ -166,6 +189,7 @@ func (m *memorySuggester) asked(e memory.MemoryEntry, c chatmemory.AudienceClaim
 	for _, p := range named {
 		add(p, false)
 	}
+	inFact := len(set.Candidates)
 	a := memsuggest.Asked{Fields: fields}
 	for _, s := range c.Said {
 		a.Said = append(a.Said, memsuggest.Said{Writer: byID[s.Writer], Text: s.Text})
@@ -180,6 +204,9 @@ func (m *memorySuggester) asked(e memory.MemoryEntry, c chatmemory.AudienceClaim
 				}
 			}
 		}
+	}
+	for i := inFact; i < len(set.Candidates); i++ {
+		set.Candidates[i].Unsaid = true
 	}
 	return set, a, nil
 }

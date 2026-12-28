@@ -36,15 +36,17 @@ func TestChatRevisionsComeFromTheAPI(t *testing.T) {
 	}
 }
 
-// A space's members and managers; only joined members count.
+// A space's members and managers; only joined members count, and
+// apps are told apart.
 func TestChatRosterFromTheAPI(t *testing.T) {
 	f, c := gwsOnly()
 	f.on("gws", "", "chat spaces members list", reply{out: `{"memberships":[
  {"role":"ROLE_MEMBER","state":"JOINED","member":{"name":"users/300"}},
  {"role":"ROLE_MANAGER","state":"JOINED","member":{"name":"users/400"}},
+ {"role":"ROLE_MEMBER","state":"JOINED","member":{"name":"users/600","type":"BOT"}},
  {"role":"ROLE_MEMBER","state":"INVITED","member":{"name":"users/500"}}]}`})
 	m, known, err := c.ChatRoster(acctAddr).Members(context.Background(), "spaces/S1")
-	if err != nil || !known || len(m.People) != 2 || len(m.Admins) != 1 || m.Admins[0] != "users/400" {
+	if err != nil || !known || len(m.People) != 3 || len(m.Apps) != 1 || m.Apps[0] != "users/600" || len(m.Admins) != 1 || m.Admins[0] != "users/400" {
 		t.Fatalf("members %+v known %v err %v", m, known, err)
 	}
 }

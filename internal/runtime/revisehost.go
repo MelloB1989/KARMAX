@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -625,6 +626,8 @@ func (m *memoryReviser) holdAgain(h *heldChat) {
 type rosterSource struct {
 	chatmemory.Source
 	For func(chat chatmemory.Chat) comms.Roster
+	// Persons leaves out members that are apps.
+	Persons bool
 }
 
 func (r rosterSource) Readers(ctx context.Context, chat chatmemory.Chat) (memory.Room, bool) {
@@ -642,7 +645,11 @@ func (r rosterSource) Readers(ctx context.Context, chat chatmemory.Chat) (memory
 	if err != nil || !known || len(m.People) == 0 {
 		return memory.Room{}, false
 	}
-	return memory.Room{Members: append([]string(nil), m.People...)}, true
+	people := append([]string(nil), m.People...)
+	if r.Persons {
+		people = slices.DeleteFunc(people, func(p string) bool { return slices.Contains(m.Apps, p) })
+	}
+	return memory.Room{Members: people}, true
 }
 
 // withRoster gives src the roster of a service's chats when edits and
@@ -742,14 +749,21 @@ func (m *memoryReviser) google(g *googleSources) {
 	if m == nil || g == nil || g.client == nil {
 		return
 	}
-	rosters := &accountRosters{New: func(account string) comms.Roster {
+	m.SetRoster("gchat", g.rosters())
+	if g.chat != nil {
+		g.chat.Recheck(&gchat.Rechecker{API: &limitedRevisions{API: g.client, PerHour: recheckPerHour}, Seen: g.seen, Reviser: m})
+	}
+}
+
+// rosters are who is in each account's Google Chat spaces; nil without a login.
+func (g *googleSources) rosters() func(chatmemory.Chat) comms.Roster {
+	if g == nil || g.client == nil {
+		return nil
+	}
+	return (&accountRosters{New: func(account string) comms.Roster {
 		if r := g.client.ChatRoster(account); r != nil {
 			return r
 		}
 		return nil
-	}}
-	m.SetRoster("gchat", rosters.For)
-	if g.chat != nil {
-		g.chat.Recheck(&gchat.Rechecker{API: &limitedRevisions{API: g.client, PerHour: recheckPerHour}, Seen: g.seen, Reviser: m})
-	}
+	}}).For
 }

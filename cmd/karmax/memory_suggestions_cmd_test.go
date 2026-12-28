@@ -67,3 +67,15 @@ func TestSuggestionsAreListedAndAnsweredByNumber(t *testing.T) {
 		t.Errorf("a word was taken for a number: %v", err)
 	}
 }
+
+func TestWhatATerminalWouldHideIsWrittenOut(t *testing.T) {
+	for in, want := range map[string]string{
+		"Größe 9% – प्रिय 🙂": "Größe 9% – प्रिय 🙂",
+		"a\x1b[2K\rb\u202ec": `a\x1b[2K\rb\u202ec`,
+		"a\u200bb\nc'd":      `a\u200bb\nc'd`,
+	} {
+		if got := visible(in); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}

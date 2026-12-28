@@ -55,6 +55,7 @@ func (m *Manager) SetReviser(r Reviser) {
 type Members struct {
 	People []string
 	Admins []string
+	Apps   []string // those of People that are no persons, where the service says so
 }
 
 // Roster is a channel that can say who is in a room.

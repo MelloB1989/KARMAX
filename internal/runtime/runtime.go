@@ -1005,6 +1005,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		// the LIDs it has learned.
 		operatorIs := func(c *chatmemory.Config) { c.OperatorIDs, c.IsOperator = operatorChats, who.IsOperator }
 		chatMem.Revisions = startRevisions(commsMgr, s, log) // edits and deletions → memory; see revisehost.go
+		if commsMgr != nil {
+			chatMem.Suggest.setRoster("whatsapp", func(chatmemory.Chat) comms.Roster { return commsMgr.RosterOf("whatsapp") })
+		}
 		waMemory.start(chatMem, waNames, operatorIs,
 			func(c chatmemory.Chat, text string, at time.Time) bool { return s.SentWhatsApp(c.ID, text, at) })
 		// The operator's other WhatsApp accounts, which KARMAX reads into
@@ -1021,6 +1024,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		// primary agent, and the actions to answer them. See googlesource.go.
 		googleSrc = startGoogleSources(s, b, toolReg, integrationReg, a0.ID, log)
 		chatMem.Revisions.google(googleSrc)
+		chatMem.Suggest.setRoster("gchat", googleSrc.rosters())
 		// Google Chat → memory, through the same logins. While it runs, Chat
 		// events are acted on but not filed again (sources.MemorySync).
 		gchatMemory.start(chatMem, googleSrc.chatMemorySource(log), nil, gchatSentAs(s))

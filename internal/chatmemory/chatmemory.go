@@ -40,6 +40,9 @@ type Chat struct {
 	Name string
 	// IsGroup is a conversation of more than the operator and one other.
 	IsGroup bool
+	// Untyped is a group only because the service does not call it a direct
+	// chat: it may be one all the same.
+	Untyped bool
 	// Kind is what the service calls this conversation — "group", "space",
 	// "direct message" — for the prompt. Empty is "group" or "direct chat".
 	Kind string

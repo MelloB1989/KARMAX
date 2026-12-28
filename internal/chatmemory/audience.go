@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/memory"
 )
@@ -173,17 +174,52 @@ func (s *Syncer) said(chat Chat, ms []Message) []AudienceSaid {
 	return out
 }
 
-// batchSaid is what apply needs to say who each fact of a batch is for; nil
-// when nobody asks.
-type batchSaid struct {
-	src  memory.Source
-	said []AudienceSaid
+// rosterWait is how long a service may take to say who is in a chat.
+const rosterWait = 10 * time.Second
+
+// several says that a chat is known to be of three people or more, the
+// operator among them counted once. What the service does not say is no.
+func (s *Syncer) several(ctx context.Context, chat Chat) bool {
+	r, ok := s.src.(Roster)
+	if !ok || !chat.IsGroup || chat.Untyped {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, rosterWait)
+	defer cancel()
+	room, ok := r.Readers(ctx, chat)
+	if !ok {
+		return false
+	}
+	people := map[string]bool{}
+	for _, m := range room.Members {
+		switch {
+		case m == "":
+		case s.operators[bare(m)], s.cfg.IsOperator != nil && s.cfg.IsOperator(m):
+			people["the operator"] = true
+		default:
+			people[m] = true
+		}
+	}
+	return len(people) >= 3
 }
 
-// placed hands a stored fact on with what the model said of its audience. was
-// is the memory it took the place of.
-func (s *Syncer) placed(ctx context.Context, b *batchSaid, e memory.MemoryEntry, o op, was string) {
-	if b == nil || s.cfg.Audience == nil {
+// batchSaid is what is needed to say who each fact of a batch is for; nil
+// when nobody asks.
+type batchSaid struct {
+	src    memory.Source
+	said   []AudienceSaid
+	stored []storedFact
+}
+
+type storedFact struct {
+	e memory.MemoryEntry
+	c AudienceClaim
+}
+
+// placed notes a stored fact with what the model said of its audience. was is
+// the memory it took the place of.
+func (b *batchSaid) placed(e memory.MemoryEntry, o op, was string) {
+	if b == nil {
 		return
 	}
 	c := o.claim(b.said, e.Content)
@@ -191,5 +227,16 @@ func (s *Syncer) placed(ctx context.Context, b *batchSaid, e memory.MemoryEntry,
 	if was != "" {
 		c.Said = append(slices.Clone(c.Said), AudienceSaid{Text: was})
 	}
-	s.cfg.Audience(ctx, e, c)
+	b.stored = append(b.stored, storedFact{e, c})
+}
+
+// tellAudience hands a batch's facts on once all of them are stored, for
+// whoever takes them may be slow.
+func (s *Syncer) tellAudience(ctx context.Context, b *batchSaid) {
+	if b == nil {
+		return
+	}
+	for _, f := range b.stored {
+		s.cfg.Audience(ctx, f.e, f.c)
+	}
 }
