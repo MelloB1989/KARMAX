@@ -18,4 +18,11 @@ struct Waiting {
     while count > first + 1, rows[count - 1].isNew, !rows[count - 1].isMine { count -= 1 }
     return count
   }
+
+  /// A new row came in between an answer that is being written and a message of one's own. That
+  /// message does not wait, so the row stands as well, and each new line would push it down.
+  static func pushes(_ rows: [Waiting]) -> Bool {
+    guard let first = rows.firstIndex(where: { $0.writes }), let mine = rows.lastIndex(where: { $0.isMine }) else { return false }
+    return first < mine && rows[first..<mine].dropFirst().contains { $0.isNew && !$0.isMine }
+  }
 }

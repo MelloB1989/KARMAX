@@ -299,7 +299,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     known = next
     // Words may be on their way to an answer that are taken in further down.
     let more = Set(changed.map { ObjectIdentifier($0.0) })
-    let (standing, waiting) = part(order, fresh: fresh) { more.contains(ObjectIdentifier($0)) || self.early[$0.item.id] != nil }
+    let (standing, waiting, pushes) = part(order, fresh: fresh) { more.contains(ObjectIdentifier($0)) || self.early[$0.item.id] != nil }
     let came = waits.filter { row in standing.contains { $0 === row } }
     waits = waiting
     let same = standing.count == list.rows.count && zip(standing, list.rows).allSatisfy { $0 === $1 }
@@ -312,8 +312,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     }
     if changed.contains(where: { if case .mine(_, _, .failed, _) = $0.1.content { return true } else { return false } }) { eager = false }
     if !order.isEmpty { opened = true }
-    // Somebody wrote meanwhile: what waited stands above that message now, and must not move any more.
-    if !came.isEmpty, standing.last is MineRow { finishAll() } else { release() }
+    // Above a message of one's own nothing may move any more.
+    if pushes { finishAll() } else { release() }
     placeFigure()
     // What stands beside the figure depends on the last row as well.
     showPresence()
@@ -342,21 +342,23 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     for row in added where !((row as? AnswerRow)?.isStreaming ?? false) && !row.hidden { row.arrive() }
   }
 
-  /// The rows that stand on the page and those that wait. `more` says that an answer gets words in a moment.
-  private func part(_ rows: [Row], fresh: Set<ObjectIdentifier>, more: (Row) -> Bool = { _ in false }) -> (standing: [Row], waiting: [Row]) {
-    guard !fresh.isEmpty, !style.reduceMotion else { return (rows, []) }
-    let count = Waiting.standing(rows.map { row in
+  /// The rows that stand on the page and those that wait; `pushes` as in `Waiting`. `more` says that an answer
+  /// gets words in a moment.
+  private func part(_ rows: [Row], fresh: Set<ObjectIdentifier>, more: (Row) -> Bool = { _ in false }) -> (standing: [Row], waiting: [Row], pushes: Bool) {
+    guard !fresh.isEmpty, !style.reduceMotion else { return (rows, [], false) }
+    let all = rows.map { row in
       let answer = row as? AnswerRow
       return Waiting(
         writes: answer.map { $0.isWriting || more($0) } ?? false, isNew: fresh.contains(ObjectIdentifier(row)), isMine: row is MineRow)
-    })
-    return (Array(rows[..<count]), Array(rows[count...]))
+    }
+    let count = Waiting.standing(all)
+    return (Array(rows[..<count]), Array(rows[count...]), Waiting.pushes(all))
   }
 
   /// The words are out: what waited for them comes, up to the next answer that is written.
   private func release() {
     guard !waits.isEmpty else { return }
-    let (standing, waiting) = part(list.rows + waits, fresh: Set(waits.map(ObjectIdentifier.init)))
+    let (standing, waiting, _) = part(list.rows + waits, fresh: Set(waits.map(ObjectIdentifier.init)))
     guard waiting.count < waits.count else { return }
     let came = Array(waits.prefix(waits.count - waiting.count))
     waits = waiting

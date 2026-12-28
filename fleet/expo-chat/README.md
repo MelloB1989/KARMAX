@@ -178,6 +178,7 @@ It only ever turns forward. With Reduce Motion it stands still.
 
 ```sh
 npm install && npm run typecheck && npm test
+npm run test:ios                            # what iOS works out without UIKit; needs swiftc, on Linux too
 cd example && npm install && npm run web    # or: npx expo run:ios / run:android
 ```
 
