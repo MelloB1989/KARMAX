@@ -241,7 +241,8 @@ export class ChatLine {
 
   /**
    * A message of an earlier run that did not go: it stands there as one that failed, unless it
-   * is in the list after all. `at` is when it was first sent: without it only what arrives from now on can be it.
+   * is in the list after all. `at` is when it was first sent. Without it the caller has looked:
+   * of what is in the list nothing is it, however new, and only what arrives from now on can be.
    */
   unsent(id: string, text: string, files: FleetFile[], at?: number) {
     const mine = unsentEntry(id, text, files, at);
@@ -249,9 +250,10 @@ export class ChatLine {
     const own = new Set([...this.names].flatMap(([server, name]) => (server === name ? [] : [name])));
     const { entries } = this.state;
     if (entries.some((entry) => entry.id === id || this.found.get(entry.id) === id)) return;
+    const looked = at === undefined && this.state.loaded;
     const there = entries.find(
       (entry) =>
-        entry.role === 'user' && entry.sent === 'sent' && !own.has(entry.id) && !this.found.has(entry.id) && this.arrived(mine, entry, entry.at),
+        !looked && entry.role === 'user' && entry.sent === 'sent' && !own.has(entry.id) && !this.found.has(entry.id) && this.arrived(mine, entry, entry.at),
     );
     if (there) this.found.set(there.id, id);
     else this.add(mine);
@@ -480,14 +482,16 @@ export class ChatLine {
     const found = new Set<string>();
     const there = new Set<FleetMessage>();
     for (const mine of open.filter(({ sent }) => sent !== 'failed'))
-      for (const one of came) if (one.role === 'user' && this.isOne(mine, one)) found.add(mine.id) && there.add(one);
+      for (const one of came) if (one.role === 'user' && this.isOne(mine, one)) this.found.set(one.id, mine.id) && found.add(mine.id) && there.add(one);
     // Each message is one that failed at most once: the other one with these words did not arrive.
     for (const mine of open.filter(({ sent }) => sent === 'failed')) {
       const one = came.find((it) => it.role === 'user' && !there.has(it) && !this.names.has(it.id) && this.arrived(mine, it, Date.parse(it.time)));
-      if (one) found.add(mine.id) && there.add(one);
+      if (one) this.found.set(one.id, mine.id) && found.add(mine.id) && there.add(one);
     }
     const waits = open.filter(({ id }) => !found.has(id));
     this.anew();
+    // What was said in this run stays taken: another one with the same words is not it.
+    for (const [server, name] of this.names) if (server !== name) this.found.set(server, name);
     this.names.clear();
     this.unmark();
     this.cursor = cursor;
@@ -895,7 +899,7 @@ export class ChatLine {
           entry.sent &&
           !taken.has(entry.id) &&
           (news || entry.sent !== 'failed'
-            ? this.isOne(entry, { ...message, text })
+            ? this.isOne(entry, { ...message, text }) && (entry.sent !== 'failed' || this.alike(entry, message))
             : !this.names.has(server) && this.arrived(entry, { ...message, text }, at)),
       );
     }
@@ -1070,7 +1074,12 @@ export class ChatLine {
 
   /** Whether one that failed is this one of the server's all the same: not one from before it was sent. */
   private arrived(mine: Entry, theirs: Pick<FleetMessage, 'text' | 'files'>, at: number) {
-    return this.isOne(mine, theirs) && (Boolean(mine.files?.length && theirs.files?.length) || at >= mine.at - CLOCKS_MS);
+    return this.isOne(mine, theirs) && this.alike(mine, theirs) && (Boolean(mine.files?.length) || at >= mine.at - CLOCKS_MS);
+  }
+
+  /** One that failed with files is not the same words alone, nor the other way round: it would be lost. */
+  private alike(mine: Entry, theirs: Pick<FleetMessage, 'files'>) {
+    return Boolean(mine.files?.length) === Boolean(theirs.files?.length);
   }
 
   private same(mine: string, theirs: string) {

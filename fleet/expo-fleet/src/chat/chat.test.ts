@@ -250,6 +250,77 @@ test('one that was sent and arrived does not stand there as failed too', async (
   assert.deepEqual(state.entries.filter(({ role }) => role === 'user').map(({ text, sent }) => [text, sent]), [['Hi', 'sent'], ['Deploy it', 'sent']]);
 });
 
+const failedOf = (state: ChatState) => state.entries.filter(({ sent }) => sent === 'failed').map(({ id }) => id);
+const quietChat = async (t: { after: (end: () => void) => void }) => {
+  const own = createFleet({ pace: 0.02, sessions: [{ id: 'dead', kind: 'lead' }] as never });
+  const at = await own.listen();
+  t.after(() => own.close());
+  const say = (text: string, when: number, files?: string[]) =>
+    own.say('dead', {
+      ...{ role: 'user', text, time: new Date(when).toISOString() },
+      ...(files ? { files: files.map(file) } : {}),
+    });
+  const enter = async () => {
+    const chat = open('dead', true, undefined, at);
+    t.after(() => chat.line.stop());
+    await chat.until('open', (s) => s.loaded && s.connection === 'live');
+    return chat;
+  };
+  return { say, enter };
+};
+const file = (id: string) => ({ id, name: `${id}.jpg`, type: 'image/jpeg', size: 1 });
+
+test('one that the caller did not find in the list is not taken for one that just came', async (t) => {
+  const { say, enter } = await quietChat(t);
+  say('Yes', Date.now());
+  const { line, until } = await enter();
+  line.unsent('client-id-0061', 'Yes', []);
+  line.unsent('client-id-0062', 'Yes', []);
+  assert.deepEqual(failedOf(line.state), ['client-id-0061', 'client-id-0062']);
+  // What comes from now on is the oldest of them, and only that.
+  say('Yes', Date.now());
+  await until('one is there', (s) => failedOf(s).length < 2);
+  assert.deepEqual(failedOf(line.state), ['client-id-0062']);
+});
+
+test('of three with the same words two arrived: the oldest two are there, the third failed', async (t) => {
+  const { say, enter } = await quietChat(t);
+  const at = Date.now() - 3_600_000;
+  for (const n of [1, 2]) say('Yes', at + n * 1_000);
+  const { line } = await enter();
+  for (const n of [1, 2, 3]) line.unsent(`client-id-007${n}`, 'Yes', [], at + n * 100);
+  assert.deepEqual(failedOf(line.state), ['client-id-0073']);
+});
+
+test('one written after the other one arrived is not that one', async (t) => {
+  const { say, enter } = await quietChat(t);
+  const at = Date.now() - 3_600_000;
+  say('Yes', at);
+  const { line } = await enter();
+  line.unsent('client-id-0081', 'Yes', [], at + 60_000);
+  assert.deepEqual(failedOf(line.state), ['client-id-0081']);
+});
+
+for (const late of [false, true])
+  test(`with files the same words are not enough, ${late ? 'as it comes' : 'in the list'}`, async (t) => {
+    const { say, enter } = await quietChat(t);
+    const at = Date.now() - 3_600_000;
+    const come = () => {
+      say('Look', at + 1_000);
+      say('Look', at + 2_000, ['f2']);
+      say('Here', at + 3_000, ['f9']);
+    };
+    if (!late) come();
+    const { line, until } = await enter();
+    line.unsent('client-id-0091', 'Look', [file('f1')], at);
+    line.unsent('client-id-0092', 'Look', [file('f2')], at);
+    line.unsent('client-id-0093', 'Look', [file('f3')], at);
+    line.unsent('client-id-0094', 'Here', [], at);
+    if (late) come();
+    const state = await until('all', (s) => s.entries.filter(({ sent }) => sent === 'sent').length === 3);
+    assert.deepEqual(failedOf(state), ['client-id-0091', 'client-id-0093', 'client-id-0094']);
+  });
+
 test('a chat that has ended is removed, one that goes on is not', async () => {
   const made = await startChat(ask, { profile: 'helper', id: 'client-id-0030', text: 'Begin' });
   assert.ok(made.ok);
