@@ -1,5 +1,5 @@
 // Pure helpers that turn snapshot fields into what the panel shows.
-import type { Source } from "../model";
+import type { Source, Waits } from "../model";
 
 export const palette = {
   ground: "#05080C",
@@ -41,7 +41,7 @@ export interface Look {
 }
 
 /** The phase table from the spec; an alert of "stuck" wins over the phase. */
-export function phaseLook(phase: string, alerts: string[] | null = []): Look {
+export function phaseLook(phase: string, alerts: string[] | null = [], waits?: Waits): Look {
   if ((alerts ?? []).some((a) => a === "stuck" || a.startsWith("stuck"))) {
     return { color: palette.alert, label: "stuck", pulse: true };
   }
@@ -49,7 +49,9 @@ export function phaseLook(phase: string, alerts: string[] | null = []): Look {
     case "working":
       return { color: palette.amber, label: "working", pulse: false };
     case "waiting":
-      return { color: palette.cyan, label: "task open, idle", pulse: true };
+      if (waits?.why === "silent") return { color: palette.alert, label: waits.text, pulse: true };
+      if (waits?.why === "reported") return { color: palette.dim, label: waits.text, pulse: false };
+      return { color: palette.cyan, label: waits?.text || "task open, idle", pulse: true };
     case "standby":
       return { color: palette.dim, label: "standby", pulse: false };
     case "cooling":

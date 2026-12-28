@@ -252,7 +252,7 @@ func (f *Fleet) buildSnapshot(now time.Time, seq uint64) *fullSnapshot {
 			Model: r.Model, Alerts: r.Alerts, RecordedAt: r.RecordedAt, FiveHour: r.FiveHour, SevenDay: r.SevenDay,
 			FiveResets: r.FiveResets, SevenResets: r.SevenResets, QuotaAt: r.QuotaAt, WeekRoom: r.WeekRoom, Context: r.Context, Low: r.Low,
 			Reserved: r.Reserved, Models: r.Models, Session: r.Session, Reason: r.Reason, Cooling: r.Cooling,
-			Unreachable: r.Unreachable, Rotating: r.Rotating, Sandbox: cw.Sandbox, Activity: Activity(r, f.lastTool(r), now)})
+			Unreachable: r.Unreachable, Rotating: r.Rotating, Sandbox: cw.Sandbox, Waits: r.Waits, Activity: Activity(r, f.lastTool(r), now)})
 	}
 	if lines, err := f.db.TaskLines(now.Add(-24 * time.Hour)); err != nil {
 		f.Log("snapshot: tasks: %v", err)

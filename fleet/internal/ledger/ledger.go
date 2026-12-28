@@ -128,6 +128,9 @@ func migrate(db *sql.DB) error {
 		{"relays", "delivered_at", "INTEGER"},
 		{"tasks", "admin_work", "INTEGER"},
 		{"tasks", "given", "TEXT"},
+		{"tasks", "auto_closed", "INTEGER"},
+		{"relays", "reminded", "INTEGER"},
+		{"relays", "reminded_up", "INTEGER"},
 		{"secret_grants_v2", "ahead", "INTEGER"},
 		{"tasks", "project", "TEXT"},
 		{"tasks", "milestone", "TEXT"},
@@ -675,13 +678,16 @@ type Task struct {
 	// Given is the device from which a member of a group gave the task, "" for
 	// anybody else's, a guest's too. By it their groups are known later.
 	Given string `json:"-"`
+	// AutoClosed: fleetd closed it by itself, its agent having reported it done
+	// (CloseReported). A follow-up opens it again.
+	AutoClosed bool `json:"-"`
 }
 
 // OpenTask records an assignment.
 func (db *DB) OpenTask(id, agent, assigner string, at time.Time) error {
 	_, err := db.sql.Exec(`INSERT INTO tasks(id, agent, assigned, assigner) VALUES(?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET agent=excluded.agent, assigned=excluded.assigned,
-		assigner=excluded.assigner, closed=NULL, outcome=NULL, admin_work=NULL, given=NULL`,
+		assigner=excluded.assigner, closed=NULL, outcome=NULL, admin_work=NULL, given=NULL, auto_closed=NULL`,
 		id, agent, at.Unix(), nullStr(assigner))
 	return err
 }
@@ -797,8 +803,8 @@ func (db *DB) Task(id string) (*Task, error) {
 	var t Task
 	var as, cl sql.NullInt64
 	err := db.sql.QueryRow(`SELECT id, COALESCE(agent,''), COALESCE(assigner,''), assigned, closed, COALESCE(outcome,''),
-		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0), COALESCE(given,'') FROM tasks WHERE id=?`, id).Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl,
-		&t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork, &t.Given)
+		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0), COALESCE(given,''), COALESCE(auto_closed,0) FROM tasks WHERE id=?`, id).Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl,
+		&t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork, &t.Given, &t.AutoClosed)
 	if err != nil {
 		return nil, err
 	}
@@ -816,7 +822,7 @@ func (db *DB) Tasks(open bool, agent string, limit int) ([]Task, error) {
 // on the tailnet asked for, from any of their sessions (OwnerOf).
 func (db *DB) TasksBy(open bool, agent, assigner string, limit int) ([]Task, error) {
 	q := `SELECT id, COALESCE(agent,''), COALESCE(assigner,''), assigned, closed, COALESCE(outcome,''),
-		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0), COALESCE(given,'') FROM tasks WHERE agent IS NOT NULL AND (?='' OR agent=?)
+		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0), COALESCE(given,''), COALESCE(auto_closed,0) FROM tasks WHERE agent IS NOT NULL AND (?='' OR agent=?)
 		AND (?='' OR assigner=? OR assigner LIKE ? ESCAPE '\')`
 	if open {
 		q += ` AND closed IS NULL`
@@ -836,7 +842,7 @@ func (db *DB) TasksBy(open bool, agent, assigner string, limit int) ([]Task, err
 	for rows.Next() {
 		var t Task
 		var as, cl sql.NullInt64
-		if err := rows.Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl, &t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork, &t.Given); err != nil {
+		if err := rows.Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl, &t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork, &t.Given, &t.AutoClosed); err != nil {
 			return nil, err
 		}
 		t.Assigned, t.Closed = fromUnix(as), fromUnix(cl)
@@ -992,7 +998,9 @@ func (db *DB) InboxOf(to string, after int64) ([]Relay, error) {
 // TaskReports is what a task's agent wrote under it, to whomever, with an id
 // above after, oldest first.
 func (db *DB) TaskReports(task string, after int64) ([]Relay, error) {
-	return db.taskRelays(`AND sender = (SELECT agent FROM tasks WHERE id=relays.task)`, task, after)
+	// Any slot of its agent: a follow-up may have opened it again on another.
+	return db.taskRelays(`AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=relays.task AND (sender=t.agent OR (sender IS NOT t.assigner
+		AND substr(sender||':', 1, instr(sender||':', ':')) = substr(t.agent||':', 1, instr(t.agent||':', ':')))))`, task, after)
 }
 
 // TaskThread is the whole conversation filed under a task, both directions,
@@ -1179,11 +1187,18 @@ func (db *DB) AddRelay(r Relay) error {
 	return err
 }
 
-func (db *DB) addRelay(r Relay) (int64, error) {
+func (db *DB) addRelay(r Relay) (int64, error) { return addRelay(db.sql, r) }
+
+// execer is the ledger, or a transaction on it.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func addRelay(e execer, r Relay) (int64, error) {
 	if r.Kind == "" {
 		r.Kind = KindReport
 	}
-	res, err := db.sql.Exec(`INSERT INTO relays(sender, recipient, at, size, delivered, text, error, task, kind, project, from_task, to_task, reply_to, thread, writer, about)
+	res, err := e.Exec(`INSERT INTO relays(sender, recipient, at, size, delivered, text, error, task, kind, project, from_task, to_task, reply_to, thread, writer, about)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.From, r.To, r.At.Unix(), len(r.Text), r.Delivered, r.Text, nullStr(r.Error), nullStr(r.Task), r.Kind,
 		nullStr(r.Project), nullStr(r.FromTask), nullStr(r.ToTask), nullInt(r.ReplyTo), nullInt(r.Thread), nullStr(r.Writer), nullInt(r.About))

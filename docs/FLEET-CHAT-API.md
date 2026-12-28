@@ -462,6 +462,21 @@ more from an earlier one.
 An answer that cannot be had after three tries is a message that says so. 429 is a limit, and says which: chats open, chats in a day, answers in a day (its text has the time until the next), messages that wait, or requests
 a minute; 409 a session that has ended.
 
+## Why an agent waits
+
+An agent in `GET /v1/board` and `GET /v1/status` whose `state` is `waiting` is idle with a task open. `waits` says why:
+
+```json
+{"name":"agent-02:2","state":"waiting","waits":{"why":"reported","since":"2026-01-02T03:04:05Z","text":"done, report not closed yet"}}
+```
+
+- `why` is `asks` (it wants an answer), `reported` (its report is in, and nothing was sent after it) or `silent` (it
+  stopped without a report). Show a word you do not know as you show `waiting`.
+- `text` is the same in plain English. It never says whom the agent asks to somebody who may not see its task.
+- `state` has no new value, so an older app shows what it did. `waits` is absent from an older fleet, and for the first
+  two minutes after an agent was given something. A finished task closes by itself, by default an hour after its
+  report, and its agent is then `standby`.
+
 ## Watching an agent
 
 With `agents.watch`. `{slot}` is a name as `GET /v1/board` has it; escape its colon: `agent-02%3A2`.

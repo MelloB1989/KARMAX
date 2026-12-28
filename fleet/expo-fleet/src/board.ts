@@ -1,6 +1,15 @@
 import { z } from 'zod';
 import { rowsOf, text, time } from './rows';
 
+const waitsSchema = z.object({
+  /** `asks`, `reported`, `silent`; a newer fleet may know more. */
+  why: z.string(),
+  since: time,
+  /** The fleet's own words for it, in English. */
+  text,
+});
+export type Waits = z.output<typeof waitsSchema>;
+
 const agentSchema = z.object({
   name: z.string(),
   /** `working`, `waiting`, `standby`, `cooling`, `down`; a newer fleet may know more. */
@@ -9,6 +18,8 @@ const agentSchema = z.object({
   title: text,
   project: text,
   repo: text,
+  /** Why it is idle with a task open, when its state is `waiting`. Absent from an older fleet. */
+  waits: waitsSchema.optional().catch(undefined),
 });
 export type Agent = z.output<typeof agentSchema>;
 

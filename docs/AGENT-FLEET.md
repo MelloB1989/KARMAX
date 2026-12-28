@@ -280,6 +280,38 @@ Code runs carries the session's id in `CLAUDE_CODE_SESSION_ID`, and claude itsel
 
 All thresholds live in `fleet.yaml`.
 
+### An idle agent with a task open
+
+Its state is `waiting`, and `waits` says which of three it is, since when, and in plain words
+(`fleetctl ls`, the TUI, the console, `/v1/status`, `/v1/snapshot` and `/v1/board`):
+
+| `why` | Words | Means |
+|---|---|---|
+| `asks` | asks you / asks `<giver>` | its last word is a question, or its report says it needs something |
+| `reported` | done, report not closed yet | its last word is a final report, and nothing was sent after it |
+| `reported` | reported, but does not say it is done | a report fleetd cannot read as finished; it is never closed by itself |
+| `silent` | stopped without a report | it owes a word on the last message to it |
+
+A report is read as finished only when it has `needs: none` or ends in `done`, and nothing in it says otherwise.
+
+**fleetd closes a finished task by itself** after `close_reported_after`:
+
+    tasks: {close_reported_after: 1h}     # in fleet.yaml; the default. 0 turns this and the reminders off
+
+- The time runs from the report, from any later message to the agent, or from the start of this fleetd, whichever is
+  last. A restart therefore closes nothing early.
+- The task stays open while the agent works or asks (a background command counts as work), while a job, a merge or an
+  approval of it is not finished, while a peer's question to the agent is unanswered, while its commits are not in
+  canonical, and until its report has reached whoever gave it. A lead's task also waits for a turn of the lead after
+  the report. `waits.open` says which.
+- The giver finds one line in the task's thread. It starts no turn.
+- `fleetctl followup <id>` opens such a task again, in the session that worked on it, on a free slot of the same agent.
+  With no free slot, or no kept session, it says so and what to do. A task closed with `fleetctl done` stays closed.
+
+**One that asks** is reminded of once to whoever gave the task after the same time, and once more to the orchestrator
+after as long again. A guest's question is never told to the orchestrator.
+
+
 **Messages are not lost to a restart or an outage.** Every relay is written to the ledger *before* it is sent
 and marked delivered after, so a brief fleetd was typing when it stopped (a power cut, a deploy)
 is found by the next fleetd and sent again, once its receiver's session is up, with a note that it
@@ -536,7 +568,7 @@ fleet and read it back by task id, without knowing which agent is free:
     fleetctl wait --task <id>                 # blocks until the agent reports
     fleetctl result <id>                      # reports, branch commits, state
     fleetctl followup <id> "<fix this>"       # or: fleetctl cancel <id>
-    fleetctl done --task <id>                 # after reviewing and merging
+    fleetctl done --task <id>                 # after reviewing and merging; a forgotten one closes by itself
 
 The skill carries the whole loop (briefs, fan-out, review rules, exit codes), so a fresh session that
 sees a task it can delegate knows how.

@@ -441,7 +441,7 @@ func lead(slots []fleetapi.Worker) fleetapi.Worker {
 func card(c *Ctx, g group, boxes map[string]fleetapi.Container, w int, bars, gap bool) []string {
 	t := c.Theme
 	ld := lead(g.slots)
-	edgeColor, _ := t.Phase(ld.State, ld.Alerts)
+	edgeColor, _ := t.Worker(ld)
 	edge := paint(edgeColor, "┃")
 	iw := w - 2
 
@@ -482,7 +482,7 @@ func card(c *Ctx, g group, boxes map[string]fleetapi.Container, w int, bars, gap
 // model, context, the 5-hour bar (not dense) and its tool.
 func slotLine(c *Ctx, s fleetapi.Worker, w int, dense bool) string {
 	t := c.Theme
-	pc, label := t.Phase(s.State, s.Alerts)
+	pc, label := t.Worker(s)
 	mark, name := " ", lipgloss.NewStyle().Foreground(t.Text)
 	if s.Agent == c.Selected {
 		mark, name = lipgloss.NewStyle().Foreground(t.Amber).Bold(true).Render("▸"), name.Foreground(t.Amber).Bold(true)
@@ -550,7 +550,7 @@ func doing(c *Ctx, s fleetapi.Worker) string {
 // left when it sits beside the cards.
 func detailPane(c *Ctx, s fleetapi.Worker, w, h int, rule bool) string {
 	t := c.Theme
-	pc, label := t.Phase(s.State, s.Alerts)
+	pc, label := t.Worker(s)
 	kv := func(k, v string) string { return t.Muted.Render(Fit(k, 9)) + v }
 	text := lipgloss.NewStyle().Foreground(t.Text)
 	or := func(s string) string {
@@ -602,6 +602,14 @@ func detailPane(c *Ctx, s fleetapi.Worker, w, h int, rule bool) string {
 	}
 	if s.Reason != "" {
 		lines = append(lines, kv("why", text.Render(s.Reason)))
+	}
+	if ws := s.Waits; ws != nil {
+		lines = append(lines, kv("waits", text.Render(ws.Text)+t.Muted.Render(" · "+Since(c.Now, ws.Since))))
+		if ws.Open != "" {
+			lines = append(lines, kv("", t.Muted.Render("stays open: "+ws.Open)))
+		} else if !ws.Closes.IsZero() {
+			lines = append(lines, kv("", t.Muted.Render("closes by itself "+ws.Closes.Local().Format("15:04"))))
+		}
 	}
 	if s.Idle != "" && s.State == "standby" {
 		lines = append(lines, kv("idle", text.Render(s.Idle)))

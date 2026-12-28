@@ -32,9 +32,14 @@ func (f *Fleet) openTask(id string) (*ledger.Task, error) {
 }
 
 // Followup relays more instructions to the agent working a task. The task
-// must be open. When the agent is blocked on a question (fleetctl ask) the
-// text is its answer instead: the output of its ask, not a new message.
+// must be open, or one fleetd closed by itself, which opens again. When the
+// agent is blocked on a question (fleetctl ask) the text is its answer
+// instead: the output of its ask, not a new message.
 func (f *Fleet) Followup(ctx context.Context, task, from, text string, now time.Time) error {
+	defer f.followStart(task)()                              // standing.go: it is not closed meanwhile
+	if err := f.reopenReported(ctx, task, now); err != nil { // reopen_task.go
+		return err
+	}
 	t, err := f.openTask(task)
 	if err != nil {
 		return err
