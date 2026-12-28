@@ -146,7 +146,8 @@ func TestWhoAChatIsWithChangesNothingWhenOff(t *testing.T) {
 	}
 }
 
-func TestAGroupIsSaidByTheEventAndNeverStored(t *testing.T) {
+// The record keeps it for the list of 'memory open' alone; read back, it is no Group.
+func TestAGroupIsSaidByTheEventAndStoredForTheListAlone(t *testing.T) {
 	for audience, want := range map[string]bool{"group": true, "dm": false, "": false} {
 		s := SourceOf(bus.Event{Kind: bus.EventCommsMessage, Payload: map[string]any{
 			"channel_type": "slack", "channel_id": "C1", "sender_id": "U1", "audience": audience}})
@@ -154,8 +155,12 @@ func TestAGroupIsSaidByTheEventAndNeverStored(t *testing.T) {
 			t.Errorf("audience %q: group %v", audience, s.Group)
 		}
 		raw, err := json.Marshal(s)
-		if err != nil || strings.Contains(strings.ToLower(string(raw)), "group") {
+		if err != nil || strings.Contains(string(raw), `"group":true`) != want {
 			t.Errorf("stored as %s, %v", raw, err)
+		}
+		var back Source
+		if err := json.Unmarshal(raw, &back); err != nil || back.Group || back.InGroup != want {
+			t.Errorf("read back as %+v, %v", back, err)
 		}
 	}
 }

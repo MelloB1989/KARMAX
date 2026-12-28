@@ -93,7 +93,7 @@ func AskerFrom(ctx context.Context) Asker {
 func (s Source) Asker() Asker {
 	several := s.Group || s.Conversation != "" && !s.Direct && !s.Operator
 	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary, group: s.Group,
-		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Person: s.Person, Direct: s.Direct, Group: several}}
+		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Wider: s.Wider, Person: s.Person, Direct: s.Direct, Group: several}}
 }
 
 // Source is where work comes from whose answer goes to this asker.

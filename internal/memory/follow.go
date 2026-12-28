@@ -116,7 +116,7 @@ func (m *Manager) stillStands(ctx context.Context, c store.MemoryCopy) (*MemoryE
 	}
 	as := *e
 	as.ID, as.Content = c.Origin, m.asWritten(e.Content)
-	if why, _, err := m.closedToAll(ctx, as, facts, c.Basis == store.CopyByReading); err != nil || why != "" {
+	if why, _, err := m.closedToAll(withGroups(ctx, basisGroups(c.Basis)), as, facts, byReading(c.Basis)); err != nil || why != "" {
 		return nil, err
 	}
 	return e, nil
