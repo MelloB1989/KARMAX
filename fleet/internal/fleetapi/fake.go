@@ -160,6 +160,7 @@ func (f *Fake) snapshot() *Snapshot {
 				w.Task = open[name]
 				if strings.HasPrefix(w.Task, "20261025-access") {
 					w.State, w.Activity = "waiting", Activity{Kind: ActWaiting, Since: now.Add(-time.Minute)}
+					w.Waits = &Waits{Why: WaitAsks, Since: now.Add(-time.Minute), Of: "operator", Text: "asks you"}
 				} else {
 					act := fakeActs[(i+f.step)%len(fakeActs)]
 					w.State, w.Activity = "working", Activity{Kind: act, Tool: fakeTools[act], Since: now.Add(-time.Duration(5+i) * time.Second)}

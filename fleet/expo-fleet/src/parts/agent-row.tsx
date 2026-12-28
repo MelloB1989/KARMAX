@@ -1,5 +1,5 @@
 import type { Agent } from '../board';
-import { placeOfAgent } from '../agent-groups';
+import { placeOfAgent, wantsAnswer } from '../agent-groups';
 import type { AgentWords } from './agent-list';
 import { Line } from './line';
 
@@ -18,14 +18,14 @@ export function AgentRow({
 }) {
   const place = placeOfAgent(agent);
   const task = place === 'working' || place === 'waiting' ? agent.title : undefined;
-  const state = words.state(agent.state);
+  const state = words.state(agent.state, agent.waits);
   return (
     <Line
       name={task || agent.name}
       about={task ? [agent.project || agent.repo, agent.name].filter(Boolean).join(', ') : state}
       note={task && place === 'waiting' ? state : undefined}
       fact={agent.since ? words.ago(agent.since) : undefined}
-      dot={place === 'waiting' ? 'waits' : place === 'offline' ? 'broken' : place === 'working' ? 'live' : undefined}
+      dot={wantsAnswer(agent) ? 'waits' : place === 'offline' ? 'broken' : place === 'working' ? 'live' : undefined}
       onPress={onOpen && (() => onOpen(agent))}
       still={still}
       testID={`agent-${agent.name}`}

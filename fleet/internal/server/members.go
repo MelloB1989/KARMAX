@@ -137,7 +137,7 @@ func (m members) roster(_ http.ResponseWriter, r *http.Request, c *Caller) (any,
 			continue
 		}
 		rows = append(rows, fleetapi.RosterRow{Agent: row.Agent, SlotOf: row.SlotOf, Slot: row.Slot, State: row.State,
-			Busy: row.Task != "", Models: row.Models, Unreachable: row.Unreachable, Rotating: row.Rotating})
+			Busy: row.Task != "", Models: row.Models, Unreachable: row.Unreachable, Rotating: row.Rotating, Waits: row.Waits.Bare()})
 	}
 	return map[string]any{"agents": rows}, nil
 }

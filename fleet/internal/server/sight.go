@@ -463,7 +463,7 @@ func (s *sight) blank(rows []daemon.Row) []daemon.Row {
 	out := slices.Clone(rows)
 	for i := range out {
 		if !s.seesWork(out[i]) {
-			out[i].Task, out[i].Session, out[i].Alerts = "", "", []string{}
+			out[i].Task, out[i].Session, out[i].Alerts, out[i].Waits = "", "", []string{}, out[i].Waits.Bare()
 		}
 	}
 	return out

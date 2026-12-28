@@ -118,6 +118,7 @@ type Config struct {
 	Compute    Compute              `yaml:"compute"`
 	Cache      Cache                `yaml:"cache"`
 	Projects   Projects             `yaml:"projects"`
+	Tasks      Tasks                `yaml:"tasks"`
 	Merge      Merge                `yaml:"merge"`
 	Leads      Leads                `yaml:"leads"`
 	Snapshots  Snapshots            `yaml:"snapshots"`
@@ -839,6 +840,9 @@ func (c *Config) validate() error {
 		return err
 	}
 	if err := c.ChatFetch.validate(); err != nil {
+		return err
+	}
+	if err := c.Tasks.validate(); err != nil {
 		return err
 	}
 	if err := c.Notifications.check(); err != nil {

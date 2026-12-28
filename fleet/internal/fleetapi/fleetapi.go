@@ -90,6 +90,7 @@ type Worker struct {
 	Cooling     time.Time `json:"cooling_until,omitzero"`
 	Unreachable bool      `json:"unreachable,omitempty"`
 	Rotating    bool      `json:"rotating,omitempty"`
+	Waits       *Waits    `json:"waits,omitempty"` // why it is idle with a task open
 
 	Sandbox  bool     `json:"sandbox,omitempty"`
 	Activity Activity `json:"activity"`

@@ -54,6 +54,13 @@ export interface Task {
 export const PHASES = ["standby", "working", "waiting", "cooling", "disabled", "down"] as const;
 export type Phase = (typeof PHASES)[number];
 
+/** What stands between an idle agent and the end of its task. */
+export interface Waits {
+  why: "asks" | "reported" | "silent" | string;
+  since?: string;
+  text: string;
+}
+
 export interface Agent {
   /** The worker: an agent's session slot, agent-03 or agent-03:2. */
   id: string;
@@ -70,6 +77,8 @@ export interface Agent {
   models: string[] | null;
   session?: string;
   recorded_at: string;
+  /** Why it is idle with a task open. Absent from an older fleetd. */
+  waits?: Waits;
 
   model?: string;
   context_pct: number;

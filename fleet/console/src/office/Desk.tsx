@@ -46,7 +46,7 @@ function useScreenTexture(id: string, agent: Agent | undefined, orch: DeskProps[
 export function Desk({ id, x, z, rotY, agent, orchestrator, onSelect }: DeskProps) {
   const tex = useScreenTexture(id, agent, orchestrator);
   const phase = orchestrator ? "working" : (agent?.phase ?? "standby");
-  const look = phaseLook(phase, agent?.alerts ?? []);
+  const look = phaseLook(phase, agent?.alerts ?? [], agent?.waits);
   const down = phase === "down";
   const off = down || phase === "disabled";
   const dim = phase === "standby" || phase === "cooling" || off;

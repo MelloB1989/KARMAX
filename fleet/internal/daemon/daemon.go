@@ -26,6 +26,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
@@ -212,6 +213,11 @@ type Fleet struct {
 	watchOnce sync.Once // agentwatch.go
 	watching  *agentwatch.Manager
 
+	stand standState // standing.go: idle agents' open tasks
+	// beforeStandingClose, when set by a test, runs between the last look at a
+	// task reported done and its close.
+	beforeStandingClose func()
+
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
 
@@ -389,6 +395,7 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	f.recordQuota(now)
 	f.forgetTools(now)
 	f.escalate(ctx, now)
+	f.tendStanding(ctx, now) // standing.go
 	f.alertHeld(ctx, now)
 	f.probeSandboxes(ctx, now)
 	if now.Sub(f.lastRetain) > 24*time.Hour {
@@ -473,6 +480,10 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 		_, blocked := f.asks[old.Task]
 		f.askMu.Unlock()
 		o.Asking = o.Asking || blocked
+		if !o.Asking && f.cfg.Tasks.CloseAfter() > 0 { // a report that needs something is reminded of (standing.go)
+			s := f.standingOf(name, old, now)
+			o.Asking = s != nil && s.why == fleetapi.WaitAsks
+		}
 	}
 	o.Sibling = w.Slot > 1
 	next, acts := reconcile.Decide(f.cfg.Thresholds, f.sharedQuota(f.sharedCooling(old, now), now), o)
@@ -1320,6 +1331,15 @@ func (f *Fleet) Done(name, task, outcome, branch, pr string, now time.Time) erro
 	if err := f.parkedErr(name, task); err != nil { // projects.go
 		return err
 	}
+	if t, err := f.db.Task(task); err == nil && t.AutoClosed && !t.Closed.IsZero() {
+		// Closed by itself already (standing.go): its agent has been let go, and
+		// what it does now is not this task's to end. Only the record changes.
+		if err := f.db.CloseTask(task, t.Closed, cmp.Or(outcome, "done"), branch, pr); err != nil {
+			return err
+		}
+		f.planTaskClosed(task, cmp.Or(outcome, "done"), now)
+		return nil
+	}
 	for _, n := range f.syncBack(context.Background(), name, cmp.Or(task, f.State(name).Task), branch) { // syncback.go
 		f.Log("done %s: %s", name, n)
 	}
@@ -1939,6 +1959,8 @@ type Row struct {
 	Unreachable bool `json:"unreachable,omitempty"`
 	// Rotating: its task is done, and its fresh session is not up yet.
 	Rotating bool `json:"rotating,omitempty"`
+	// Waits is why it is idle with a task open (state waiting).
+	Waits *fleetapi.Waits `json:"waits,omitempty"`
 }
 
 // activeAlerts is the alerts fired and not yet cleared: reconcile keeps a
@@ -1974,6 +1996,10 @@ func (f *Fleet) Status(now time.Time) []Row {
 		if task != "" && phase == reconcile.Standby {
 			phase = reconcile.Waiting // assigned since the last tick
 		}
+		var waits *fleetapi.Waits
+		if phase == reconcile.Waiting && st.UnreachableSince.IsZero() {
+			waits = f.waits(f.standingOf(name, st, now))
+		}
 		if st.OutOfReach(now) {
 			phase = reconcile.Unreachable // shown, not stored: the phase is kept for its return
 		}
@@ -1986,7 +2012,7 @@ func (f *Fleet) Status(now time.Time) []Row {
 			Idle: idle, IdleS: idleS, Model: st.Model, Alerts: activeAlerts(st), RecordedAt: st.RecordedAt, FiveHour: q.FiveHour, SevenDay: q.SevenDay, FiveResets: q.FiveHourResets,
 			SevenResets: q.SevenDayResets, QuotaAt: q.At, WeekRoom: WeekRoom(q.SevenDay, q.SevenDayResets, now), Context: st.ContextPct, Low: low,
 			Reserved: reserved, Models: a.Models, Session: st.SessionID, Reason: st.DisabledReason, Cooling: st.CoolingUntil,
-			Unreachable: !st.UnreachableSince.IsZero(), Rotating: st.Done})
+			Unreachable: !st.UnreachableSince.IsZero(), Rotating: st.Done, Waits: waits})
 	}
 	return rows
 }

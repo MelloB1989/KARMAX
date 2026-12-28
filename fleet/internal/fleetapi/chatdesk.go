@@ -83,4 +83,5 @@ type BoardRow struct {
 	Title   string    `json:"title,omitempty"`
 	Project string    `json:"project,omitempty"`
 	Repo    string    `json:"repo,omitempty"`
+	Waits   *Waits    `json:"waits,omitempty"` // why it is idle with a task open; Bare
 }

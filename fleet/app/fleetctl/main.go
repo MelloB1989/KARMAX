@@ -109,7 +109,7 @@ Work (fleetd):
                                       (exit 0; 3 down/cooling/disabled; 4 timeout)
   done <agent> | --task <id> [--task <id>] [--outcome done] [--branch b] [--pr url] [--keep-session]
                                       --keep-session closes the task without archiving or rotating the session
-  followup <task> <text…> [--from <name>] more instructions for the agent on an open task
+  followup <task> <text…> [--from <name>] more instructions for the agent on an open task, or one fleetd closed by itself
   cancel <task> [--from <name>] [--reason <text>] interrupt the agent and close the task as cancelled
   tell <name> <text…> [--from <name>] [--kind report|question|progress]  message a session on another host
   ask <question…> [--timeout 30m]     for agents: ask whoever gave you the task, and block until the answer
@@ -1558,6 +1558,12 @@ func table(rows []daemon.Row, orch *outbound.Quota) error {
 	fmt.Fprintln(w, "AGENT\tHOST\tSTATE\tTASK\tIDLE\t5H%\tRESET\t7D%\tWEEK ROOM\tCTX%\tMODELS")
 	for _, r := range rows {
 		state := r.State
+		if w := r.Waits; w != nil {
+			state += ": " + w.Text
+			if !w.Since.IsZero() {
+				state += " " + daemon.Dur(time.Since(w.Since))
+			}
+		}
 		if r.Low {
 			state += ",low"
 		}
