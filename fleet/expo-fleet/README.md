@@ -103,7 +103,8 @@ chat's messages, with who wrote it; one that is `expired`, `refused` or `unsure`
 - Say `why` one waits, and `place`. With `holds` it waits for that person's message, which stands in the input box. A state or a reason that you do not know is a newer server's: show it plainly.
 - `takeBack(id)` takes back one's own (`mine`) while it is `waiting`, and puts away one that did not go.
   `'closed'`: it is on its way in already.
-  No further try of it is made then: `send`, if it is still at it, answers `closed`, or `lost` when nobody knows.
+  No further try of it is made then: `send`, if it is still at it, answers `taken-back`, or `lost` when nobody knows.
+  `taken-back` also comes when it was taken back on another phone. It leaves the list then, and to go it needs a new id.
 - `takeOut(id)` takes one with `out` out of the session's input box, where it stands unsent and holds up the others: the
   writer's own, or for an admin another's. Refused, `text` says why; show that, and the terminal is the way then.
   With `no_out` in place of `out` it cannot be now: show that reason, and no button.

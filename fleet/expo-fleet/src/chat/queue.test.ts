@@ -98,7 +98,7 @@ test('one\'s own is taken back; one that goes in already is not', async () => {
 
 const LOST = { status: 0, body: {} };
 for (const [what, said, sent] of [
-  ['the server did it', { status: 200, body: { ok: true } }, { ok: false, why: 'closed' }],
+  ['the server did it', { status: 200, body: { ok: true } }, { ok: false, why: 'taken-back' }],
   ['nobody knows whether the server did it', LOST, { ok: false, why: 'lost' }],
   ['the server has it still', { status: 409, body: { error: 'on its way' } }, { ok: true }],
 ] as const)
@@ -120,6 +120,17 @@ for (const [what, said, sent] of [
     c.line.stop();
   });
 
+test('one that was taken back on another phone is not tried again, and stands nowhere as failed', async () => {
+  const c = open();
+  await c.ready();
+  c.answers.push(LOST, { status: 409, body: { error: 'it was taken back', code: 'taken_back' } });
+  const file = { id: 'f1', name: 'a.txt', type: 'text/plain', size: 1 };
+  assert.deepEqual(await c.line.send('client-id-0001', 'mine', undefined, [file] as never), { ok: false, why: 'taken-back', text: 'it was taken back' });
+  assert.equal(c.asked.filter(({ method }) => method === 'POST').length, 2);
+  assert.deepEqual(c.line.state.entries, []);
+  c.line.stop();
+});
+
 test('words alone that are asked back while their answer is in doubt do not count as arrived', async () => {
   const c = open();
   await c.ready();
@@ -128,7 +139,7 @@ test('words alone that are asked back while their answer is in doubt do not coun
   c.tell('queue', { messages: [own()] });
   await c.until('it waits', (s) => s.queue?.length === 1);
   await c.line.takeBack('w-1');
-  assert.deepEqual(await sending, { ok: false, why: 'closed' });
+  assert.deepEqual(await sending, { ok: false, why: 'taken-back' });
   c.line.stop();
 });
 

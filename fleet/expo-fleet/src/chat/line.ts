@@ -219,7 +219,8 @@ export class ChatLine {
   }
 
   /**
-   * Sends once. The id is the client's own: 8 to 64 of a-z, 0-9 and "-". To a watched agent
+   * Sends once. 'taken-back': its writer took it back meanwhile, so it leaves the list, and its
+   * words are the caller's to keep; to go after all they need a new id. The id is the client's own: 8 to 64 of a-z, 0-9 and "-". To a watched agent
    * it is meant for what one looked at when one sent it, however long it takes to arrive.
    */
   async send(id: string, text: string, seen = this.state.watched?.session, given?: FleetFile[]): Promise<Outcome> {
@@ -259,7 +260,8 @@ export class ChatLine {
     if (ended) outcome = ended;
     if (outcome.ok) {
       if (this.sentOf(id) === 'sending') this.edit(id, { sent: queued ? 'waiting' : 'sent' });
-    } else this.edit(id, { sent: 'failed' });
+    } else if (outcome.why === 'taken-back') this.drop(id);
+    else this.edit(id, { sent: 'failed' });
     if (this.options.watch && !outcome.ok && outcome.why === 'closed') void this.about().catch(() => {});
     return outcome;
   }
@@ -298,7 +300,7 @@ export class ChatLine {
   private async endOf(id: string): Promise<Outcome | undefined> {
     const said = await this.askedBack.get(id);
     if (!said) return undefined;
-    if (said.ok) return { ok: false, why: 'closed' };
+    if (said.ok) return { ok: false, why: 'taken-back' };
     return said.why === 'closed' ? undefined : { ok: false, why: 'lost' };
   }
 
@@ -315,7 +317,7 @@ export class ChatLine {
   /**
    * Takes back a message of one's own that waits in `queue`, by the id it has there, or puts away
    * one that did not go. 'closed': it is on its way in already. If it is still being sent, no
-   * further try of it is made, and `send` answers 'closed' once it is taken back.
+   * further try of it is made, and `send` answers 'taken-back'.
    */
   async takeBack(id: string): Promise<Outcome> {
     return this.letGo(id, () => this.post(`/messages/${encodeURIComponent(id)}`, undefined, undefined, 'DELETE'));
@@ -1245,14 +1247,15 @@ export class ChatLine {
     } catch {
       return { ok: false, why: 'lost' };
     }
-    const said = (await response.json().catch(() => ({}))) as { error?: string };
+    const said = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
     if (response.ok) {
       read?.(said);
       return { ok: true };
     }
     const { status } = response;
     const why: Refusal =
-      status === 409 || status === 404 ? 'closed'
+      status === 409 && said.code === 'taken_back' ? 'taken-back'
+      : status === 409 || status === 404 ? 'closed'
       : status === 429 ? 'limit'
       : status === 401 || status === 403 ? 'denied'
       : 'server';
