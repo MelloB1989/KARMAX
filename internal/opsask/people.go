@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/sources/gchat"
@@ -676,7 +678,7 @@ func only(a store.PeopleAsk, text string) (Choice, bool) {
 	if len(choices) == 0 {
 		choices = []Choice{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}}
 	}
-	c, comment, v := readChoice(choices, a.Code, text)
+	c, comment, v := readChoice(choices, a.Code, text, a.Harmless)
 	return c, v == taken && comment == ""
 }
 
@@ -706,7 +708,7 @@ func (p *People) bareAnswer(ctx context.Context, a store.PeopleAsk, m gchat.Mess
 	}
 	about := fmt.Sprintf("%q", clip(strings.SplitN(a.Text, "\n", 2)[0], 120))
 	if len(choicesOf(a)) > 0 {
-		return p.note(a, m, fmt.Sprintf("Not recorded yet. To answer %s with %s, please send: %s", about, c.Label, exactly(a, c)))
+		return p.note(a, m, fmt.Sprintf("Not recorded yet. To answer %s with %s, please %s", about, c.Label, sendLine(a, c)))
 	}
 	words := strings.TrimSpace(m.Text)
 	if strings.Contains(words, "\n") || len([]rune(words)) > 80 {
@@ -745,14 +747,21 @@ func (p *People) answer(a store.PeopleAsk, m gchat.Message) error {
 	}
 	choice, text := "", withoutCode(m.Text, a.Code)
 	if choices := choicesOf(a); len(choices) > 0 {
-		c, comment, v := readChoice(choices, a.Code, m.Text)
+		c, comment, v := readChoice(choices, a.Code, m.Text, a.Harmless)
 		switch {
 		case v == noChoice:
 			return p.note(a, m, "Not recorded. "+howToAnswer(a))
+		case !takesReason(a, c) && (v == inDoubt || c.NeedsReason):
+			first, size := utf8.DecodeRuneInString(c.Label)
+			to := string(unicode.ToLower(first)) + c.Label[size:]
+			if c.NeedsReason {
+				return p.note(a, m, fmt.Sprintf("To %s, please %s. Your words were not recorded.", to, sendLine(a, c)))
+			}
+			return p.note(a, m, fmt.Sprintf("To %s, send only: %s. Your words were not recorded.", to, exactly(a, c)))
 		case v == inDoubt:
-			return p.note(a, m, fmt.Sprintf("Not recorded, to be sure. To answer with %s, please send: %s", c.Label, exactly(a, c)))
+			return p.note(a, m, fmt.Sprintf("Not recorded, to be sure. To answer with %s, please %s", c.Label, sendLine(a, c)))
 		case c.NeedsReason && (comment == "" || fold(comment) == yourReason):
-			return p.note(a, m, fmt.Sprintf("Not recorded: %s needs a reason. Please send: %s", c.Label, exactly(a, c)))
+			return p.note(a, m, fmt.Sprintf("Not recorded: %s needs a reason. Please %s", c.Label, sendLine(a, c)))
 		}
 		choice, text = c.ID, comment
 	} else if len(nameWords(text)) == 0 {
@@ -773,6 +782,18 @@ func exactly(a store.PeopleAsk, c Choice) string {
 		return c.Label + " " + a.Code + ": " + yourReason
 	}
 	return c.Label + " " + a.Code
+}
+
+// takesReason reports whether a choice can be given here together with words.
+func takesReason(a store.PeopleAsk, c Choice) bool { return a.Harmless || refuses(c) }
+
+// sendLine tells how to give a choice: by its line, or elsewhere when it needs
+// a reason and may carry no words here.
+func sendLine(a store.PeopleAsk, c Choice) string {
+	if c.NeedsReason && !takesReason(a, c) {
+		return "answer in the app: it needs a reason"
+	}
+	return "send: " + exactly(a, c)
 }
 
 // handOver gives a stored answer to the asker, whose word on it is final.
@@ -871,7 +892,7 @@ func personText(in PersonMessage, code string) string {
 		return out + "\nRef " + code
 	}
 	choices, _ := json.Marshal(in.Choices)
-	return out + "\n" + howToAnswer(store.PeopleAsk{Code: code, ChoicesJSON: string(choices)})
+	return out + "\n" + howToAnswer(store.PeopleAsk{Code: code, ChoicesJSON: string(choices), Harmless: in.Harmless})
 }
 
 // howToAnswer gives every answer as the very line to send.
@@ -882,6 +903,10 @@ func howToAnswer(a store.PeopleAsk) string {
 	}
 	out := "To answer, please send one of these lines, or quote the message with your choice:"
 	for _, c := range choices {
+		if c.NeedsReason && !takesReason(a, c) {
+			out += "\n(" + c.Label + ": only in the app, it needs a reason)"
+			continue
+		}
 		out += "\n" + exactly(a, c)
 	}
 	return out

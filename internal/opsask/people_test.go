@@ -772,6 +772,42 @@ func TestADangerousChoiceNeedsTheCode(t *testing.T) {
 	}
 }
 
+// A yes with more words, by code, quote or thread: one line back, nothing more.
+func TestAYesWithWordsIsNotRecorded(t *testing.T) {
+	r := newPeopleRig(t)
+	m := r.message("k1", "asha@example.com")
+	m.Choices = append(m.Choices, Choice{ID: "override", Label: "Override", NeedsReason: true})
+	a := r.send(m)
+	if text := r.last("spaces/2"); strings.Contains(text, "Override "+a.Code) || !strings.Contains(text, "Override: only in the app") {
+		t.Errorf("the ask offers a line it will not take: %q", text)
+	}
+	for _, m := range []gchat.Message{
+		{Text: "ok " + a.Code + ", let me check"},
+		{Text: "yes, provided the tests pass", QuotedMessage: a.Message},
+		{Text: "ok, need more info", Thread: a.Thread, ThreadReply: true},
+	} {
+		n := len(r.chat.texts("spaces/2"))
+		m.Sender = "users/2"
+		r.chat.says("spaces/2", m)
+		r.sweep()
+		r.sweep()
+		told := r.chat.texts("spaces/2")[n:]
+		if want := "To approve, send only: Approve " + a.Code + ". Your words were not recorded."; len(r.got) != 0 || len(told) != 1 || !strings.Contains(told[0], want) {
+			t.Fatalf("%q: %v, told %q", m.Text, r.got, told)
+		}
+	}
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "override " + a.Code + ": the customer waits"})
+	r.sweep()
+	if len(r.got) != 0 || !strings.Contains(r.last("spaces/2"), "answer in the app") {
+		t.Fatalf("%v %q", r.got, r.last("spaces/2"))
+	}
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "Approve " + a.Code + "."})
+	r.sweep()
+	if len(r.got) != 1 || r.got[0]["choice"] != "approve" {
+		t.Fatalf("%v", r.got)
+	}
+}
+
 func TestTextCannotHideOrForge(t *testing.T) {
 	r := newPeopleRig(t)
 	m := r.message("k1", "asha@example.com")
