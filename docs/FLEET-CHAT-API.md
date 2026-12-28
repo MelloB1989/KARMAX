@@ -105,7 +105,8 @@ curl $F/v1/chat/sessions
 ```
 
 Each also has `kind` (`lead`, `desk`, `chat`, `agent`), `project` (a lead's), `last` (`role`, `text` of at most 160
-characters, `time`), `question` when it asks one (see **Answer**; a permission dialog is none), and `can`: what you may do now, of `send`, `answer`, `end`.
+characters, `time`), `question` when it asks one (see **Answer**; a permission dialog is none), and `can`: what you may do now, of `send`, `answer`, `end`,
+and `[]` for nothing. Only an older fleetd leaves `can` out.
 `settings`, once known, is what it answers with: `model` (`id`, `label`), `effort` (`low`, `medium`, `high`, `xhigh`, `max`) and, for
 whoever may switch, `may` (`models`, each `id`, `label`, `efforts`). The older `model` beside it is the one asked for at the start.
 

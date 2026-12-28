@@ -169,11 +169,6 @@ func (a agentChats) sessions(ctx context.Context, d ChatDesk, c chatRights, ss .
 func (a agentChats) kind(c *Caller, m *agentchat.Manager, x agentchat.Chat) fleetapi.ChatSession {
 	v := a.view(m, x)
 	v.Kind, v.Settings = fleetapi.KindAgent, a.settings(c, m, x)
-	if v.Status != fleetapi.ChatEnded {
-		v.Can = []string{fleetapi.CanSend, fleetapi.CanEnd}
-	} else {
-		v.Can = []string{fleetapi.CanRemove}
-	}
 	if y, err := m.LastMessage(v.ID); err == nil && y.Role != "" {
 		v.Last = lastWords(fleetapi.ChatMessage{Role: y.Role, Text: y.Text, Time: y.At})
 	}

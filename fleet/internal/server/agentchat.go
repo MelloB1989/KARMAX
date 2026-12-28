@@ -104,6 +104,9 @@ func (a agentChats) may(c *Caller, m *agentchat.Manager, x agentchat.Chat) bool 
 func (a agentChats) view(m *agentchat.Manager, x agentchat.Chat) fleetapi.ChatSession {
 	s := fleetapi.ChatSession{ID: x.ID, Title: x.Title, Profile: x.Profile, Subject: x.Subject, Created: x.Created, Owner: x.Owner}
 	s.Status, s.Place, s.Why = m.Status(x.ID)
+	if s.Can = []string{fleetapi.CanSend, fleetapi.CanEnd}; s.Status == fleetapi.ChatEnded {
+		s.Can = []string{fleetapi.CanRemove}
+	}
 	return s
 }
 

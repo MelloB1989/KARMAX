@@ -393,6 +393,7 @@ func deskStart(r *http.Request, d ChatDesk, in fleetapi.ChatCreate, files *chatF
 	}
 	chatLog("chat: %q started desk session %s", c.login, s.Name)
 	out := chatView(s)
+	out.Can = c.can(s)
 	if strings.TrimSpace(in.Text) != "" || len(with) > 0 {
 		if err := files.give(r, d, s, c.who, in.Text, with, still); err != nil {
 			chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)

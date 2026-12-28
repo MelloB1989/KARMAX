@@ -472,6 +472,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		chatLog("chat: %q started session %s", c.login, s.Name)
 		s.Owner = c.login
 		out := chatView(s)
+		out.Can = c.can(s)
 		if strings.TrimSpace(in.Text) != "" || len(with) > 0 {
 			if err := files.give(r, d, s, c.who, in.Text, with, still); err != nil {
 				chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
@@ -615,7 +616,7 @@ func chatFind(r *http.Request, d ChatDesk, c chatRights, a custom.Access) (fleet
 }
 
 func chatView(s fleetapi.DeskSession) fleetapi.ChatSession {
-	out := fleetapi.ChatSession{ID: s.Name, Title: cmp.Or(s.Label, s.Title, s.Name), Dir: s.Dir, Status: chatStatus(s), Created: s.Created, Owner: cmp.Or(s.Owner, "operator")}
+	out := fleetapi.ChatSession{ID: s.Name, Title: cmp.Or(s.Label, s.Title, s.Name), Dir: s.Dir, Status: chatStatus(s), Created: s.Created, Owner: cmp.Or(s.Owner, "operator"), Can: []string{}}
 	f := strings.Fields(s.Command)
 	for i, w := range f {
 		if m, ok := strings.CutPrefix(w, "--model="); ok {

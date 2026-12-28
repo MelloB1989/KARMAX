@@ -67,7 +67,8 @@ type ChatSession struct {
 	Workspace *ChatWorkspace `json:"workspace,omitempty"`
 	Last      *ChatLast      `json:"last,omitempty"`     // the last thing said, by either side
 	Question  bool           `json:"question,omitempty"` // it asks something
-	Can       []string       `json:"can,omitempty"`      // Can*: what the caller may do now
+	// Can is what the caller may do now (Can*), [] for nothing: a client reads a missing one as an older fleetd's.
+	Can []string `json:"can"`
 }
 
 // ChatWorkspace is a workspace of the desk; Order is its place there.

@@ -680,12 +680,14 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 	}
 }
 
-// chatCan is what a caller may do with a session now.
-func (c chatRights) can(s fleetapi.DeskSession) (out []string) {
-	if s.Running && c.may(custom.ChatSend, s) == nil {
+// can is what a caller may do with a session now, never nil. One nobody could
+// look at has not ended: a client asks once, and would keep the answer.
+func (c chatRights) can(s fleetapi.DeskSession) []string {
+	out, open := []string{}, s.Running || s.Unseen
+	if open && c.may(custom.ChatSend, s) == nil {
 		out = append(out, fleetapi.CanSend)
 	}
-	if s.Running && c.may(chatAnswer, s) == nil {
+	if open && c.may(chatAnswer, s) == nil {
 		out = append(out, fleetapi.CanAnswer)
 	}
 	if c.may(custom.ChatDelete, s) == nil {
