@@ -663,8 +663,10 @@ is started again.
 - **An agent**, while it works on a task that such a person gave from a device of their own, or that the lead of a project gave which an
   entry names (`projects`). Asked anew each time, by the groups as they are now. At most 5 notes stand beside the brief, too; a brief
   waits 2 s for them at most and goes out without them. Never on a guest's task, and never in a sandbox.
-- **Whoever can read the agent's work counts**: when somebody whom a group lets watch or steer that agent, or give it `trusted` tasks,
-  has no right to the shared memory, the agent gets none.
+- **Whoever can read the agent's work counts**: when somebody whom a group lets watch that agent on that project, steer it on any
+  project (its sessions share a container), or give it `trusted` tasks, has no right to the shared memory, the agent gets none. On a
+  task of a lead, whoever may read or write in the lead's session counts too.
+- **While customize.yaml is bad or is being changed, nobody has it**, from the first moment.
 
 In karmax.yaml:
 

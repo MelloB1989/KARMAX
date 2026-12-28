@@ -12,6 +12,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
@@ -80,8 +81,9 @@ func (m *PeopleMemory) person(c *Caller) (outbound.MemoryAsker, error) {
 }
 
 // worker is for whom memory is asked on an agent's task: whoever gave it, as
-// their groups are now, and only while everybody who may read the agent's
-// session or give it work in its container has the shared memory too.
+// their groups are now, and only while everybody has the shared memory too who
+// may read the agent's session, or give it work or write to it in its
+// container, or, when a lead gave it, may read or write in the lead's session.
 func (m *PeopleMemory) worker(t ledger.Task) (outbound.MemoryAsker, error) {
 	none, base := outbound.MemoryAsker{}, identity.Base(t.Agent)
 	if m.Sandbox(base) || t.AdminWork {
@@ -89,7 +91,9 @@ func (m *PeopleMemory) worker(t ledger.Task) (outbound.MemoryAsker, error) {
 	}
 	by, project := who.Person{Login: ledger.OwnerOf(t.Assigner)}, m.Lead(t)
 	var theirs []Grant
+	leads := func(Grant) bool { return false }
 	if project != "" {
+		leads = readsSession(fleetapi.DeskSession{Name: t.Assigner, Label: "lead " + project}) // one of the desk's own
 		names := func(r allow.Rule) bool { return r.Projects != nil && allow.Has(r.Projects, project) }
 		for name, gr := range m.Groups.now() {
 			if one := (Grant{name, gr}); lesser(allow.ReachShared, reachOf([]Grant{one}, names)) != "" {
@@ -105,9 +109,11 @@ func (m *PeopleMemory) worker(t ledger.Task) (outbound.MemoryAsker, error) {
 		theirs = m.Groups.Of(tailnet.Who{Login: by.Login, StableID: device, Shared: shared})
 	}
 	return m.Groups.SharedAsker(by, theirs, false, m.Admin, anywhere, func(gr Grant) bool {
-		return slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
+		return leads(gr) || slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
 			switch r.API {
-			case allow.AgentsWatch, allow.AgentsSteer:
+			case allow.AgentsSteer: // on any project: its other slots are in the same container
+				return r.Agents != nil && allow.Has(r.Agents, base)
+			case allow.AgentsWatch:
 				return r.Agents != nil && allow.Has(r.Agents, base) && allow.Has(r.Projects, project)
 			case allow.TasksRun:
 				return allow.Has(r.Agents, base) && r.Trusted
