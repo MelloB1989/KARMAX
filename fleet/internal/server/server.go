@@ -491,6 +491,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			s, name = lead, "lead-"+p
 		}
 		out := map[string]string{"scope": string(s), "name": name}
+		if k := memoryKind(r, ops); k != "" {
+			out["memory"] = k
+		}
 		if c := callerOf(r); c != nil {
 			out["name"], out["device"], out["role"] = c.Login, c.Device, c.Role
 			if s == guest {
@@ -1235,8 +1238,14 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		return wo.ReleaseWorktrees(r.Context(), in.Target, in.Drop, time.Now())
 	}), fullOnly...)
 	route("GET /v1/memory/recall", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var shared *outbound.MemoryAsker
+		people := peopleMemoryOf(ops)
 		if err := operatorWork(r, ops); err != nil {
-			return nil, err
+			who, err := people.forAgent(r, ops, err)
+			if err != nil {
+				return nil, err
+			}
+			shared = &who
 		}
 		q := r.URL.Query().Get("q")
 		if strings.TrimSpace(q) == "" {
@@ -1246,13 +1255,20 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if err != nil {
 			return nil, err
 		}
+		if shared != nil {
+			return people.recall(r.Context(), *shared, q, int(limit))
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		defer cancel()
 		return ops.Recall(ctx, q, int(limit))
 	}, full, relay)
 	route("POST /v1/memory/suggest", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		shared, people := false, peopleMemoryOf(ops)
 		if err := operatorWork(r, ops); err != nil {
-			return nil, err
+			if _, err := people.forAgent(r, ops, err); err != nil {
+				return nil, err
+			}
+			shared = true
 		}
 		var in struct{ From, Text, Why string }
 		if err := body(r, &in); err != nil {
@@ -1269,6 +1285,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
+		if shared {
+			return people.suggest(ctx, in.From, in.Text, in.Why)
+		}
 		to, err := ops.Suggest(ctx, in.From, in.Text, in.Why, time.Now())
 		return map[string]any{"ok": err == nil, "to": to}, err
 	}, full, relay)

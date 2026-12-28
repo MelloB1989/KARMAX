@@ -77,6 +77,11 @@ func (w wireTime) MarshalJSON() ([]byte, error) { return json.Marshal(time.Time(
 // IsZero lets omitzero leave out a time gitloom did not give.
 func (w wireTime) IsZero() bool { return time.Time(w).IsZero() }
 
+// At is a memory that was not read from gitloom by this client.
+func At(path, content string, score float64, updated time.Time) Memory {
+	return Memory{Path: path, Content: content, Score: score, Updated: wireTime(updated)}
+}
+
 // Result is a search's answer.
 type Result struct {
 	Namespace string   `json:"namespace"`
