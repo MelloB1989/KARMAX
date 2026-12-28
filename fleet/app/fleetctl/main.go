@@ -987,9 +987,12 @@ func run(cmd string, args []string) error {
 
 	case "whoami":
 		return getAndPrint(args, "/v1/whoami", func(raw json.RawMessage) error {
-			var w struct{ Scope, Name string }
+			var w struct{ Scope, Name, Memory string }
 			_ = json.Unmarshal(raw, &w)
 			fmt.Printf("%s (scope %s)\n", w.Name, w.Scope)
+			if w.Memory != "" {
+				fmt.Printf("memory: %s\n", w.Memory)
+			}
 			return nil
 		})
 

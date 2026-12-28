@@ -27,12 +27,14 @@ export const canCarryFiles = (): boolean =>
  * sent is with the app's documents, what came with messages is in the cache, where the
  * system may take it away; it is fetched again then.
  */
-export function phoneFiles(whose: string): FileDevice & { /** Of everybody: one signed out. */ clear: () => void } {
+export function phoneFiles(whose: string): Required<FileDevice> {
   // Read with the first file, not with the module: an older build has neither.
+  const files = () => require('expo-file-system') as Disk;
+  let cleared = 0;
   let parts: { native: Native; disk: Disk; drafts: Directory; shelf: Directory } | undefined;
   const at = () => {
     if (parts) return parts;
-    const disk = require('expo-file-system') as Disk;
+    const disk = files();
     const { Directory, Paths } = disk;
     const folder = (root: Directory) => {
       const made = new Directory(root, 'karmax-files', safe(whose));
@@ -56,6 +58,13 @@ export function phoneFiles(whose: string): FileDevice & { /** Of everybody: one 
   };
   const drop = (file: File) => {
     if (file.exists) file.delete();
+  };
+
+  const wipe = (root: Directory, name: string) => {
+    const all = new (files().Directory)(root, name);
+    // The folders are made again with the next file.
+    parts = undefined;
+    if (all.exists) all.delete();
   };
 
   /** What a picker left behind; ours is the copy. */
@@ -149,12 +158,14 @@ export function phoneFiles(whose: string): FileDevice & { /** Of everybody: one 
     },
     async fetch(url, file) {
       const { folder, file: to } = place(file);
+      const before = cleared;
       folder.create({ intermediates: true, idempotent: true });
       // Under another name until all of it is there.
       const part = new (at().disk.File)(folder, `${Date.now()}.part`);
       try {
         // Not `downloadFileAsync`: on iOS that one uses the cache the whole app shares.
         await at().disk.File.createDownloadTask(url, part, { sessionType: 'foreground' }).downloadAsync();
+        if (cleared !== before) throw new Error('cleared');
         drop(to);
         await part.move(to);
       } catch (error) {
@@ -163,16 +174,15 @@ export function phoneFiles(whose: string): FileDevice & { /** Of everybody: one 
       }
       return { uri: place(file).file.uri };
     },
-    clear() {
-      const { Directory, Paths } = at().disk;
-      parts = undefined;
-      for (const root of [Paths.document, Paths.cache]) {
-        const all = new Directory(root, 'karmax-files');
-        if (all.exists) all.delete();
-      }
+    clearShelf() {
+      cleared += 1;
+      wipe(files().Paths.cache, 'karmax-files');
+    },
+    clearDrafts() {
+      const { Paths } = files();
+      wipe(Paths.document, 'karmax-files');
       // What was pasted into the chat's field, before it was ours.
-      const pasted = new Directory(Paths.cache, 'karmax-chat');
-      if (pasted.exists) pasted.delete();
+      wipe(Paths.cache, 'karmax-chat');
     },
   };
 }

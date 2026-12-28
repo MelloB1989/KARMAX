@@ -160,7 +160,7 @@ test('one turn right after another takes the message that waited', async () => {
 });
 
 test('a question comes, is answered once, and is closed after that', async () => {
-  const { line, until } = open('lead-weather', false);
+  const { line, until } = open('lead-weather');
   await until('open', (s) => s.loaded);
   void line.send('client-id-0004', 'Which format do we take?');
   const { question } = await until('the question', (s) => s.question !== undefined);
@@ -175,7 +175,7 @@ test('a question comes, is answered once, and is closed after that', async () =>
 });
 
 test('an older server without a stream is read by the long poll', async () => {
-  const { line, until } = open('chat-old-server', false);
+  const { line, until } = open('chat-old-server');
   await until('open', (s) => s.loaded);
   await line.send('client-id-0005', 'Is it ready?');
   const state = await until('the answer', (s) => s.entries.filter((e) => e.role === 'assistant').length === 2);
@@ -183,8 +183,117 @@ test('an older server without a stream is read by the long poll', async () => {
   line.stop();
 });
 
+/** What is sent to a session on the host, and what becomes of each answer: `lose` it, or `never` let it go. */
+const hostChat = async (t: { after: (end: () => void) => void }, more: object = {}, session = 'host') => {
+  const own = createFleet({ pace: 0.02, sessions: [{ id: session, kind: 'lead', ...more }] as never });
+  const at = await own.listen();
+  t.after(() => own.close());
+  const posts: { id?: string; text: string }[] = [];
+  const net: { next: ('lose' | 'never')[]; always?: 'lose' } = { next: [] };
+  const enter = async () => {
+    let state: ChatState | undefined;
+    const line = new ChatLine({
+      ...{ session, ids: true, open: (path: string, init: object) => fetch(at + path, init), onText: () => {}, onChange: (now: ChatState) => (state = now) },
+      ask: async (path, init) => {
+        if (init?.method !== 'POST') return askAt(at)(path, init);
+        posts.push(init.body as { id?: string; text: string });
+        const how = net.next.shift() ?? net.always;
+        if (how === 'never') throw new TypeError('Network request failed');
+        const response = await askAt(at)(path, init);
+        if (how === 'lose') throw new TypeError('Network request failed');
+        return response;
+      },
+    });
+    line.start();
+    t.after(() => line.stop());
+    for (let n = 0; n < 200 && !state?.loaded; n++) await new Promise((done) => setTimeout(done, 20));
+    assert.ok(state?.loaded);
+    return line;
+  };
+  const there = async (text: string) => {
+    const read = (await (await askAt(at)(`/v1/chat/sessions/${session}/messages`)).json()) as { messages: { role: string; text: string }[] };
+    return read.messages.filter((one) => one.role === 'user' && one.text === text).length;
+  };
+  return { posts, net, enter, there };
+};
+
+test('a session on the host: the answer is lost, and pressed again later it is there once', async (t) => {
+  const { posts, net, enter, there } = await hostChat(t);
+  net.always = 'lose';
+  const one = await enter();
+  void one.send('client-id-0101', 'Deploy it');
+  for (let n = 0; n < 200 && !(await there('Deploy it')); n++) await new Promise((done) => setTimeout(done, 20));
+  one.stop();
+  net.always = undefined;
+  // The phone is 20 s ahead, so its app did not find it in the list and shows it as failed.
+  const two = await enter();
+  two.unsent('client-id-0101', 'Deploy it', []);
+  assert.deepEqual(failedOf(two.state), ['client-id-0101']);
+  assert.deepEqual(await two.send('client-id-0101', 'Deploy it'), { ok: true });
+  assert.deepEqual(failedOf(two.state), []);
+  assert.deepEqual(posts.map(({ id }) => id), ['client-id-0101', 'client-id-0101'], 'once for each press');
+  assert.equal(await there('Deploy it'), 1);
+});
+
+test('an older fleet that refuses the id gets the words once more without it', async (t) => {
+  const { posts, enter, there } = await hostChat(t, { old: true });
+  const line = await enter();
+  assert.deepEqual(await line.send('client-id-0102', 'Deploy it'), { ok: true });
+  assert.deepEqual(posts, [{ text: 'Deploy it', id: 'client-id-0102', queue: true }, { text: 'Deploy it' }]);
+  assert.equal(await there('Deploy it'), 1);
+});
+
+test('without the id it goes once, also when that answer is lost', async (t) => {
+  const { posts, net, enter, there } = await hostChat(t, { old: true });
+  const line = await enter();
+  net.next = [undefined as never, 'lose'];
+  await line.send('client-id-0103', 'Deploy it');
+  assert.deepEqual(posts.map(({ id }) => id), ['client-id-0103', undefined]);
+  assert.equal(await there('Deploy it'), 1);
+});
+
+test('after an answer that was lost it never goes without the id', async (t) => {
+  const { posts, net, enter } = await hostChat(t, { old: true });
+  const line = await enter();
+  net.next = ['never'];
+  assert.equal((await line.send('client-id-0104', 'Deploy it')).ok, false);
+  assert.deepEqual(posts.map(({ id }) => id), ['client-id-0104']);
+  assert.deepEqual(failedOf(line.state), ['client-id-0104']);
+});
+
+test('words alone to a session on the host go once by themselves', async (t) => {
+  const { posts, net, enter, there } = await hostChat(t);
+  const line = await enter();
+  net.always = 'lose';
+  assert.deepEqual(await line.send('client-id-0106', 'Deploy it'), { ok: true }, 'the stream shows it');
+  assert.equal(posts.length, 1);
+  assert.equal(await there('Deploy it'), 1);
+});
+
+test('files to a session on the host, and words to an agent, go up to three times', async (t) => {
+  const file = { id: 'f1', name: 'a.txt', type: 'text/plain', size: 1 } as never;
+  for (const [session, more, files] of [
+    ['host', {}, [file]],
+    ['agent-helper-09', { kind: 'agent', profile: 'helper' }, undefined],
+  ] as const) {
+    const { posts, net, enter } = await hostChat(t, more, session);
+    const line = await enter();
+    net.always = 'lose';
+    net.next = ['never', 'never', 'never'];
+    assert.equal((await line.send('client-id-0107', 'Deploy it', undefined, files as never)).ok, false);
+    assert.deepEqual(posts.map(({ id }) => id), Array(3).fill('client-id-0107'), session);
+  }
+});
+
+test('another refusal does not send it without the id', async (t) => {
+  const { posts, enter } = await hostChat(t, { refuse: { status: 400, error: 'id: want 8 to 64 of a-z, 0-9 and -' } });
+  const line = await enter();
+  assert.equal((await line.send('client-id-0105', 'Deploy it')).ok, false);
+  assert.equal(posts.length, 1);
+});
+
 test('refusals say why, and keep what was written', async () => {
-  const ended = open('chat-ended', false);
+  const ended = open('chat-ended');
   await ended.until('open', (s) => s.loaded && s.status === 'ended');
   assert.deepEqual(await ended.line.send('client-id-0006', 'Hello?'), { ok: false, why: 'closed', text: 'the session has ended' });
   assert.equal(ended.line.state.entries.at(-1)?.sent, 'failed');
@@ -250,6 +359,77 @@ test('one that was sent and arrived does not stand there as failed too', async (
   assert.deepEqual(state.entries.filter(({ role }) => role === 'user').map(({ text, sent }) => [text, sent]), [['Hi', 'sent'], ['Deploy it', 'sent']]);
 });
 
+const failedOf = (state: ChatState) => state.entries.filter(({ sent }) => sent === 'failed').map(({ id }) => id);
+const quietChat = async (t: { after: (end: () => void) => void }) => {
+  const own = createFleet({ pace: 0.02, sessions: [{ id: 'dead', kind: 'lead' }] as never });
+  const at = await own.listen();
+  t.after(() => own.close());
+  const say = (text: string, when: number, files?: string[]) =>
+    own.say('dead', {
+      ...{ role: 'user', text, time: new Date(when).toISOString() },
+      ...(files ? { files: files.map(file) } : {}),
+    });
+  const enter = async () => {
+    const chat = open('dead', true, undefined, at);
+    t.after(() => chat.line.stop());
+    await chat.until('open', (s) => s.loaded && s.connection === 'live');
+    return chat;
+  };
+  return { say, enter };
+};
+const file = (id: string) => ({ id, name: `${id}.jpg`, type: 'image/jpeg', size: 1 });
+
+test('one that the caller did not find in the list is not taken for one that just came', async (t) => {
+  const { say, enter } = await quietChat(t);
+  say('Yes', Date.now());
+  const { line, until } = await enter();
+  line.unsent('client-id-0061', 'Yes', []);
+  line.unsent('client-id-0062', 'Yes', []);
+  assert.deepEqual(failedOf(line.state), ['client-id-0061', 'client-id-0062']);
+  // What comes from now on is the oldest of them, and only that.
+  say('Yes', Date.now());
+  await until('one is there', (s) => failedOf(s).length < 2);
+  assert.deepEqual(failedOf(line.state), ['client-id-0062']);
+});
+
+test('of three with the same words two arrived: the oldest two are there, the third failed', async (t) => {
+  const { say, enter } = await quietChat(t);
+  const at = Date.now() - 3_600_000;
+  for (const n of [1, 2]) say('Yes', at + n * 1_000);
+  const { line } = await enter();
+  for (const n of [1, 2, 3]) line.unsent(`client-id-007${n}`, 'Yes', [], at + n * 100);
+  assert.deepEqual(failedOf(line.state), ['client-id-0073']);
+});
+
+test('one written after the other one arrived is not that one', async (t) => {
+  const { say, enter } = await quietChat(t);
+  const at = Date.now() - 3_600_000;
+  say('Yes', at);
+  const { line } = await enter();
+  line.unsent('client-id-0081', 'Yes', [], at + 60_000);
+  assert.deepEqual(failedOf(line.state), ['client-id-0081']);
+});
+
+for (const late of [false, true])
+  test(`with files the same words are not enough, ${late ? 'as it comes' : 'in the list'}`, async (t) => {
+    const { say, enter } = await quietChat(t);
+    const at = Date.now() - 3_600_000;
+    const come = () => {
+      say('Look', at + 1_000);
+      say('Look', at + 2_000, ['f2']);
+      say('Here', at + 3_000, ['f9']);
+    };
+    if (!late) come();
+    const { line, until } = await enter();
+    line.unsent('client-id-0091', 'Look', [file('f1')], at);
+    line.unsent('client-id-0092', 'Look', [file('f2')], at);
+    line.unsent('client-id-0093', 'Look', [file('f3')], at);
+    line.unsent('client-id-0094', 'Here', [], at);
+    if (late) come();
+    const state = await until('all', (s) => s.entries.filter(({ sent }) => sent === 'sent').length === 3);
+    assert.deepEqual(failedOf(state), ['client-id-0091', 'client-id-0093', 'client-id-0094']);
+  });
+
 test('a chat that has ended is removed, one that goes on is not', async () => {
   const made = await startChat(ask, { profile: 'helper', id: 'client-id-0030', text: 'Begin' });
   assert.ok(made.ok);
@@ -297,7 +477,7 @@ test('one chat on a subject: a start finds it, and the first message is there on
 });
 
 test('who may switch the model does, and the stream says so', async () => {
-  const { line, until } = open('lead-weather', false);
+  const { line, until } = open('lead-weather');
   const { session } = await until('its settings', (s) => s.session?.settings?.may !== undefined);
   const other = session?.settings?.may?.models.find(({ id }) => id !== session.settings?.model?.id);
   assert.ok(other);

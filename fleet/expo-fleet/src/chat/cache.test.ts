@@ -40,6 +40,7 @@ before(async () => {
       { id: 'agent', kind: 'agent', profile: 'helper', messages: many(301).filter(({ role }) => role !== 'tool') },
       { id: 'poll', kind: 'lead', old: true, messages: many(301) },
       ...[1, 120].flatMap((n) => [`failed-${n}`, `arrived-${n}`]).map((id) => ({ id, kind: 'lead', messages: many(301) })),
+      { id: 'taken-120', kind: 'lead', messages: many(301) },
       { id: 'over', kind: 'agent', profile: 'helper', status: 'ended', can: ['remove'], messages: many(3) },
     ] as never,
     watched: [{ agent: 'agent-02:2', title: 'The report', messages: many(9) }],
@@ -313,6 +314,23 @@ for (const n of [1, 120])
     assert.deepEqual(state.entries.filter(({ sent }) => sent === 'failed').map((e) => e.id), ['client-id-0052']);
     two.line.stop();
   });
+
+test('one that arrived while the chat was closed stays taken once a lot has come after it', async () => {
+  const id = 'taken-120';
+  const { cache } = device();
+  const one = open(id, cache);
+  await one.until('open', live);
+  one.line.stop();
+  const at = Date.now() - 3_600_000;
+  for (const message of many(120, 500)) fleet.say(id, message);
+  fleet.say(id, { role: 'user', text: 'Go on', time: new Date(at + 2_000).toISOString() });
+  const two = open(id, cache);
+  two.line.unsent('client-id-0053', 'Go on', [], at);
+  await two.until('all of it', (s) => live(s) && texts(s).includes('Go on') && s.entries.every(({ sent }) => sent !== 'failed'));
+  two.line.unsent('client-id-0054', 'Go on', [], at + 100);
+  assert.deepEqual(two.line.state.entries.filter(({ sent }) => sent === 'failed').map((e) => e.id), ['client-id-0054']);
+  two.line.stop();
+});
 
 test('nothing half written, nothing unconfirmed and no question is on the device', async () => {
   const { cache, map } = device();

@@ -425,6 +425,11 @@ func run(cfgPath string, once bool) error {
 			f.AttachToChats(chats, attached)
 		}
 		ops = server.WithAccess(ops, groups)
+		if cfg.Karmax.APIURL != "" {
+			people := &server.PeopleMemory{Groups: groups, Ask: karmax.RecallFor, Suggest: f.SuggestShared, Admin: isAdmin, Lead: f.LeadWork, Sandbox: f.Sandbox, Log: log.Printf}
+			ops = server.WithPeopleMemory(ops, people)
+			f.BriefNotes = people.BriefNotes
+		}
 		if dk != nil && cfg.Karmax.APIURL != "" {
 			secret, err := deskMemorySecret(cfg.StateDir)
 			if err != nil {

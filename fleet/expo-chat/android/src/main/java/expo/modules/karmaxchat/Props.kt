@@ -13,6 +13,7 @@ object Props {
       scheme = map["scheme"] as? String ?: "system",
       light = colors(map.map("light")),
       dark = colors(map.map("dark")),
+      moon = map.map("moon")["picture"] as? String,
       fonts = map.map("font").mapNotNull { (name, font) -> (font as? String)?.let { name to it } }.toMap(),
       display = size.number("display", 34f),
       title = size.number("title", 24f),
@@ -46,7 +47,7 @@ object Props {
       of("background"), of("surface"), of("raised"), of("glass"), of("text"), of("muted"), of("line"),
       of("accent"), of("onAccent"), of("live"), several("mine"), of("onMine"), of("waiting"), of("broken"), of("done"),
       of("added"), of("onAdded"), several("aurora"),
-      MoonColors(moon("night"), moon("light"), moon("relief"), stages)
+      MoonColors(moon("night"), moon("light"), moon("relief"), moon.number("veil", 0f).coerceIn(0f, 1f), stages)
     )
   }
 

@@ -81,7 +81,8 @@ type deskWriter struct {
 	sum   [32]byte
 	told  string // the letters of a message told to the session, which reads it in words around it
 	at    time.Time
-	id    string // the queue's, of a message that waited there
+	id    string       // the queue's, of a message that waited there
+	with  []deskWriter // whose messages may stand before the words that this one typed at the terminal
 }
 
 type deskWriters struct {
@@ -307,7 +308,15 @@ func (d *DeskMemory) reads(session, text string) *deskWriter {
 	}
 	if by := s.enter; by != nil && time.Since(by.at) < enterFor && (s.clean || !s.made.Before(d.Began)) {
 		s.now = by
-		s.waits = slices.DeleteFunc(s.waits, func(w deskWriter) bool { return w.at.Before(by.at) }) // read before it
+		s.waits = slices.DeleteFunc(s.waits, func(w deskWriter) bool {
+			if !w.at.Before(by.at) {
+				return false
+			}
+			if w.told == "" && (w.login == "" || w.login != by.login) { // it may stand in the box still, and went with this Enter
+				by.with = append(by.with, w)
+			}
+			return true // read by now
+		})
 	}
 	s.enter = nil
 	if s.entered { // else no Enter of theirs sent it, and their words stand there still
@@ -403,6 +412,9 @@ func (d *DeskMemory) who(ctx context.Context, w *deskWriter, session string) (c 
 	if w == nil {
 		return nil, is, outbound.ErrNoAsker
 	}
+	if d.Groups != nil {
+		d.Groups.memoryCalm()
+	}
 	c, err = w.again()
 	if err != nil || c == nil || !sameLogin(c.Login, w.login) {
 		return nil, is, outbound.ErrNoAsker
@@ -412,10 +424,18 @@ func (d *DeskMemory) who(ctx context.Context, w *deskWriter, session string) (c 
 		return nil, is, outbound.ErrNoAsker
 	}
 	if is = d.Groups.DeskReach(c.Groups, c.Login, c.Role == string(fleetapi.RoleAdmin) && !c.Own, d.Admin, s); is.Reach == "" {
-		return nil, is, errNoReach
+		return nil, is, is.none()
 	}
 	if s.Owner != "" && !sameLogin(s.Owner, c.Login) {
 		is = is.readByOne(s.Owner, d.ownerReach(s, s), ownerOf)
+	}
+	for _, o := range w.with {
+		_, theirs, err := d.who(ctx, &o, session)
+		if err != nil {
+			return nil, is, err
+		}
+		is.None = is.None || theirs.None
+		is = is.readByOne(o.login, theirs.Reach, "the writer of what stood in the input box before it")
 	}
 	if is.only() { // nobody's own, so it does not matter who else could reach its files
 		return c, is, nil
@@ -480,7 +500,11 @@ func (d *DeskMemory) recall(ctx context.Context, w *deskWriter, session, query s
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	got, err := d.Ask(ctx, query, few, d.Groups.asker(who.Person{Login: c.Login, Email: c.Person.Email}, is))
+	by, err := d.Groups.asker(who.Person{Login: c.Login, Email: c.Person.Email}, is)
+	if err != nil {
+		return nil, is, err
+	}
+	got, err := d.Ask(ctx, query, few, by)
 	return got.Notes, is, err
 }
 
@@ -631,7 +655,7 @@ func (d *DeskMemory) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprintf(w, "Memory was not read: %v.\n", err)
 	case err != nil: // the message goes on without
-		if !errors.Is(err, errNoReach) {
+		if !errors.Is(err, errNoReach) && !errors.Is(err, errMemoryOff) && !errors.Is(err, errSettles) {
 			d.Log("desk: session %s: memory was not read: %s", name, outbound.Detail(err))
 		}
 	default:

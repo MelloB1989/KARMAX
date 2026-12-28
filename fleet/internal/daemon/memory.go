@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
 )
 
@@ -71,6 +72,21 @@ func (f *Fleet) SuggestShared(ctx context.Context, from, text, _ string, now tim
 		"\nIt is a proposal, not an order. Nothing is shared before the operator says yes: ask them, or let it go."
 	to := f.cfg.Orchestrator.Name
 	return to, f.send(ctx, from, to, msg, "", now)
+}
+
+// LeadWork is the project of a task its project's lead gave, "" for any other task.
+func (f *Fleet) LeadWork(t ledger.Task) string { return f.leadWork(&t) }
+
+// briefNotes are what memory has beside a task's brief, "" for none.
+func (f *Fleet) briefNotes(ctx context.Context, task, brief string) string {
+	if f.BriefNotes == nil {
+		return ""
+	}
+	t, err := f.db.Task(task)
+	if err != nil {
+		return ""
+	}
+	return f.BriefNotes(ctx, *t, brief)
 }
 
 // OperatorAssigner reports whether a task's assigner is the operator's side

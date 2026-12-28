@@ -23,6 +23,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/*.test.ts",
+    "test:ios": "test/ios/run.sh",
     "build": "rm -rf build && tsc -p tsconfig.build.json",
     "prepack": "npm run build"
   },

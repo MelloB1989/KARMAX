@@ -52,7 +52,7 @@ func chatAnswerRoute(handle func(string, func(http.ResponseWriter, *http.Request
 			memory.answers(r.Context(), s.Name) // now it is really theirs
 			return nil
 		}
-		err = queue.answers(r.Context(), c, s, in.Question, func(typing func()) error {
+		err = queue.answers(r.Context(), c, s, in.Question, answerWords(in.Answers), func(typing func()) error {
 			return d.Answer(r.Context(), s.Name, in.Question, c.signedAnswers(in.Answers), func() error {
 				err := still()
 				if err == nil {

@@ -165,7 +165,7 @@ func TestTheOtherReachesAreRefusedUnlessSwitchedOn(t *testing.T) {
 		if _, err := g.check(strings.ReplaceAll(sharedGroups(""), "reach: shared", "reach: "+reach)); err == nil {
 			t.Errorf("%s: a check takes it", reach)
 		}
-		if !strings.Contains(g.Warning(), "no group has memory") {
+		if !strings.Contains(g.Warning(), "nobody has memory") {
 			t.Errorf("%s: warning %q", reach, g.Warning())
 		}
 		if last := said[len(said)-1]; !strings.Contains(last, `reach "`+reach+`" is not switched on`) || !strings.Contains(last, "wide: true") {

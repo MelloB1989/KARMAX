@@ -166,9 +166,9 @@ OPENAI_API_KEY=openai -- <cmd>`, the only way to a value (no file, no print), on
     fleetctl memory suggest "<fact>" --why "<where it came from>"   # the orchestrator decides whether to save it
 
 Recall before work on a person, project or decision the operator has history with. Suggest durable facts,
-never secrets. An agent may use these only on a task the operator's side gave it; a guest never may.
-`fleetctl mcp` serves both as MCP tools (`claude mcp add --scope user fleet -- fleetctl mcp`), and `fleetctl
-skill install` adds the fleet-memory skill that says when to use them; a guest gets neither.
+never secrets. An agent may use these only on a task the operator's side gave it; people with `memory.recall`, and
+agents on their tasks or a lead's, get the fleet's shared memory instead, and a guest none. `fleetctl mcp` serves both
+as MCP tools (`claude mcp add --scope user fleet -- fleetctl mcp`); `fleetctl skill install` adds the skill for them.
 
 ## From another machine (the tailnet)
 

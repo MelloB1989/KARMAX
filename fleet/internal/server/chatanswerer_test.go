@@ -74,8 +74,10 @@ func TestTheFirstAnswerCounts(t *testing.T) {
 			t.Errorf("writer %d: %d %s, want that %s did", i+1, r.Code, r.Body, name)
 		}
 	}
-	c.until("the stream says who", func() bool {
-		return strings.Contains(w.text(), `{"id":"t1","answered":true,"by":{"name":"`+name+`"`)
+	c.until("the stream says who, and what", func() bool {
+		_, over, _ := strings.Cut(w.text(), `{"id":"t1","answered":true,"by":{"name":"`+name+`"`)
+		over, _, _ = strings.Cut(over, "\n")
+		return strings.HasSuffix(over, `,"answer":"A"}`)
 	})
 
 	// It is known after a restart too.
@@ -169,5 +171,18 @@ func TestQueueWithFiles(t *testing.T) {
 				t.Errorf("%q has %q, %v", in[1], b, err)
 			}
 		})
+	}
+}
+
+func TestAnswerWords(t *testing.T) {
+	t.Parallel()
+	for want, in := range map[string][]fleetapi.ChatAnswerPart{
+		"":                      nil,
+		"A, B, my own words; C": {{Choices: []string{"A", "B"}, Text: "my own\n\x1b  words"}, {Choices: []string{"C"}}},
+		strings.Repeat("ü", answerShort) + "…": {{Text: strings.Repeat("ü", answerShort+1)}},
+	} {
+		if got := answerWords(in); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
 	}
 }

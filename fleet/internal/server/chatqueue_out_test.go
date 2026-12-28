@@ -140,6 +140,9 @@ func TestQueueTakeOutRightsAtTheKey(t *testing.T) {
 		ip       string
 		withdraw func(t *testing.T, c *queueRig)
 	}{
+		"its writer may only read now": {writerIP(1), func(_ *testing.T, c *queueRig) {
+			c.yaml(strings.Replace(queueWriters, "w1@example.com, ", "", 1) + "  w1:\n    logins: [w1@example.com]\n    allow: [{api: desk.view, sessions: [\"*\"]}]\n" + queueProfiles)
+		}},
 		"its writer writes no more": {writerIP(1), func(_ *testing.T, c *queueRig) { c.writers("w2@example.com") }},
 		"an admin is none any more": {opIP, func(t *testing.T, c *queueRig) {
 			c.d.tag(t, opIP, "")

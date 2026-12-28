@@ -164,9 +164,9 @@ test('a question that another person answered says who, also when the name comes
   c.tell('question', { id: 't1', answered: true });
   let state = await c.until('it is over', (s) => !s.question);
   assert.deepEqual(state.answered, { question: 't1' });
-  c.tell('question', { id: 't1', answered: true, by: ram });
+  c.tell('question', { id: 't1', answered: true, by: ram, answer: 'A' });
   state = await c.until('the name', (s) => !!s.answered?.by);
-  assert.deepEqual(state.answered, { question: 't1', by: ram });
+  assert.deepEqual(state.answered, { question: 't1', by: ram, answer: 'A' });
   c.tell('question', question('t2'));
   state = await c.until('the next', (s) => s.question?.id === 't2');
   assert.equal(state.answered, undefined);
