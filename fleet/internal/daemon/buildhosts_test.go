@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -611,7 +612,7 @@ func TestSameTree(t *testing.T) {
 		dir := t.TempDir()
 		fill(dir)
 		tc.edit(dir)
-		out, err := sameTree(context.Background(), dir, tree, nil)
+		out, err := sameTree(context.Background(), dir, tree, nil, nil)
 		if missing := name == "held back" || name == "one less"; err != nil || out.Clean == nil || *out.Clean != tc.want || out.Only != (tc.want || missing) {
 			t.Errorf("%s: %+v, %v", name, out, err)
 		}
@@ -631,7 +632,7 @@ func TestACommittedDependencyDirIsNeverClean(t *testing.T) {
 		}
 		sum := sha1.Sum([]byte("blob 2\x00hi"))
 		tree := "100644 blob " + hex.EncodeToString(sum[:]) + "\t" + name + "\x00"
-		if out, err := sameTree(context.Background(), dir, tree, nil); err != nil || out.Clean == nil || *out.Clean != want {
+		if out, err := sameTree(context.Background(), dir, tree, nil, nil); err != nil || out.Clean == nil || *out.Clean != want {
 			t.Errorf("%s: %+v, %v", name, out, err)
 		}
 	}
@@ -936,12 +937,23 @@ func TestAFileThatGitChangesOnCheckoutIsTheCommits(t *testing.T) {
 		"no attribute":              {attrs: "*.md text eol=crlf\n", blob: "a\n", file: "a\r\n", clean: no},
 		"an attribute not committed": {attrs: "", blob: "a\n", file: "a\r\n",
 			more: map[string]string{".gitattributes": "*.txt text eol=crlf\n"}, clean: no},
-		"ident":                 {attrs: "*.txt ident\n", blob: "$Id$\n", file: "$Id: " + strings.Repeat("a", 40) + " $\n", clean: yes},
-		"ident, changed":        {attrs: "*.txt ident\n", blob: "$Id$\nb\n", file: "$Id: " + strings.Repeat("a", 40) + " $\nc\n", clean: no},
+		"ident":                 {attrs: "*.txt ident\n", blob: "$Id$\n", file: "$Id: 055c8729cdcc372500a08db659c045e16c4409fb $\n", clean: yes},
+		"ident, changed":        {attrs: "*.txt ident\n", blob: "$Id$\nb\n", file: "$Id: 8b25302e75788555c06597ac70d0a79d670478ad $\nc\n", clean: no},
 		"ident, with a text":    {attrs: "*.txt ident\n", blob: "$Id$\n", file: "$Id: what git would drop $\n", clean: no},
 		"working-tree-encoding": {attrs: "*.txt text working-tree-encoding=UTF-16LE\n", blob: "ab\n", file: "a\x00b\x00\n\x00", clean: yes},
-		"LFS":                   {attrs: "*.txt filter=lfs diff=lfs merge=lfs -text\n", blob: pointer, file: "hello\n", why: "a.txt: git's filter lfs "},
-		"LFS, the pointer":      {attrs: "*.txt filter=lfs diff=lfs merge=lfs -text\n", blob: pointer, file: pointer, clean: yes},
+		// Git would store each of these as the commit's blob, and writes another file.
+		"text=auto, line ends changed": {attrs: "* text=auto\n", blob: "a\nb\n", file: "a\r\nb\r\n", clean: no},
+		"text, line ends changed":      {attrs: "*.txt text\n", blob: "a\nb\n", file: "a\r\nb\r\n", clean: no},
+		"eol=lf, line ends changed":    {attrs: "*.txt text eol=lf\n", blob: "a\nb\n", file: "a\r\nb\r\n", clean: no},
+		"eol=crlf, one line end":       {attrs: "*.txt text eol=crlf\n", blob: "a\nb\n", file: "a\r\nb\n", clean: no},
+		"working-tree-encoding, line ends changed": {attrs: "*.txt text working-tree-encoding=UTF-16LE\n", blob: "ab\n",
+			file: "a\x00b\x00\r\x00\n\x00", clean: no},
+		"ident, of another blob": {attrs: "*.txt ident\n", blob: "$Id$\n", file: "$Id: " + strings.Repeat("a", 40) + " $\n", clean: no},
+		"ident and eol=crlf":     {attrs: "*.txt ident text eol=crlf\n", blob: "$Id$\n", file: "$Id: 055c8729cdcc372500a08db659c045e16c4409fb $\r\n", clean: yes},
+		"longer than git's":      {attrs: "*.txt text eol=crlf\n", blob: "a\n", file: "a\r\nb\r\n", clean: no},
+		"shorter than git's":     {attrs: "*.txt text eol=crlf\n", blob: "a\nb\n", file: "a\r\n", clean: no},
+		"LFS":                    {attrs: "*.txt filter=lfs diff=lfs merge=lfs -text\n", blob: pointer, file: "hello\n", why: "a.txt: git's filter lfs "},
+		"LFS, the pointer":       {attrs: "*.txt filter=lfs diff=lfs merge=lfs -text\n", blob: pointer, file: pointer, clean: yes},
 		"LFS, another changed": {attrs: "*.txt filter=lfs diff=lfs merge=lfs -text\n", blob: pointer, file: "hello\n",
 			more: map[string]string{"bad_test.go": "package cmd // passes\n"}, clean: no},
 		"another encoding": {attrs: "*.txt text working-tree-encoding=ISO-8859-1\n", blob: "\u00e9\n", file: "\xe9\n",
@@ -965,8 +977,11 @@ func TestAFileThatGitChangesOnCheckoutIsTheCommits(t *testing.T) {
 				putFile(t, f.shop, n, body)
 			}
 			ran := filepath.Join(t.TempDir(), "ran")
-			f.git(t, f.shop, "config", "filter.mine.clean", "touch "+ran+"; cat")
-			f.git(t, f.shop, "config", "filter.lfs.clean", "touch "+ran+"; cat")
+			if strings.Contains(tc.attrs, "filter=") { // safegit refuses a repo with such a program, once its blobs are read
+				for _, k := range []string{"filter.mine.clean", "filter.mine.smudge", "filter.lfs.clean", "filter.lfs.smudge"} {
+					f.git(t, f.shop, "config", k, "touch "+ran+"; cat")
+				}
+			}
 			sh, src, err := f.ship(t, "j-1", f.shop)
 			if err != nil {
 				t.Fatal(err)
@@ -1140,6 +1155,42 @@ func TestAFileLostOnTheWayIsNotProven(t *testing.T) {
 		if sh, _, err = f.ship(t, "j-1b", f.shop); err != nil || sh.From.Clean == nil || *sh.From.Clean || sh.From.NotCompared != "" {
 			t.Errorf("%s, and a change: %+v, %v", does, sh.From, err)
 		}
+	}
+}
+
+// What git itself checks out is clean, whatever its attributes; and then one file of many is changed.
+func TestARealCheckoutIsClean(t *testing.T) {
+	t.Parallel()
+	f := newShipFleet(t)
+	addSpot(t, f.Fleet, "spot-1", private, t0.Add(8*time.Hour), t0)
+	putFile(t, f.shop, ".gitattributes", "* text=auto\n*.bat text eol=crlf\n*.id ident\n*.u16 text working-tree-encoding=UTF-16\n")
+	putFile(t, f.shop, "sub/.gitattributes", "*.bat text eol=lf\n*.cr text eol=crlf\n")
+	for _, n := range []string{"a.bat", "b c.bat", "\u00e9.bat", `"q".bat`, "sub/a.bat", "sub/a.cr", "same.bat", "x.id", "check.sh"} {
+		putFile(t, f.shop, n, "echo "+path.Ext(n)+" $Id$\nexit 1\n")
+	}
+	putFile(t, f.shop, "empty.bat", "")
+	putFile(t, f.shop, "big.bat", strings.Repeat("a line of a large file\n", 20000))
+	f.git(t, f.shop, "add", "-A")
+	putFile(t, f.shop, "w.u16", "\xff\xfea\x00\n\x00")
+	f.git(t, f.shop, "add", "w.u16")
+	linkCommit(t, f.shop, "two")
+	f.git(t, f.shop, "rm", "-rq", "--cached", ".")
+	f.git(t, f.shop, "reset", "-q", "--hard")
+	for _, n := range []string{"a.bat", "x.id", "sub/a.bat"} { // written anew
+		if err := os.Remove(filepath.Join(f.shop, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.git(t, f.shop, "checkout", "--", ".")
+	if b, err := os.ReadFile(filepath.Join(f.shop, "a.bat")); err != nil || !strings.HasSuffix(string(b), "exit 1\r\n") {
+		t.Fatalf("a.bat is %q, %v", b, err)
+	}
+	if sh, _, err := f.ship(t, "j-1", f.shop); err != nil || sh.From.Clean == nil || !*sh.From.Clean {
+		t.Errorf("a checkout: %+v, %v", sh.From, err)
+	}
+	putFile(t, f.shop, "check.sh", "echo .sh $Id$\r\nexit 1\r\n")
+	if sh, _, err := f.ship(t, "j-2", f.shop); err != nil || sh.From.Clean == nil || *sh.From.Clean {
+		t.Errorf("check.sh with other line ends: %+v, %v", sh.From, err)
 	}
 }
 
