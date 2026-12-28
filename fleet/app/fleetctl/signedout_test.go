@@ -25,3 +25,21 @@ func TestLsAndQuotaShowASignedOutAgent(t *testing.T) {
 		}
 	}
 }
+
+// A run with files says when its brief waits for a login, or went on to another agent.
+func TestRunAttachSaysWhereTheBriefIs(t *testing.T) {
+	for reply, want := range map[string]string{
+		`{"ok":true,"queued":true,"why":"queued: agent-03 is signed out"}`: "T-att → agent-03 (free; queued: agent-03 is signed out)",
+		`{"ok":true,"agent":"agent-02"}`:                                   "T-att → agent-02 (agent-03 is signed out",
+	} {
+		s := &serve{out: map[string]string{
+			"/v1/run":                   `{"task":"T-att","agent":"agent-03","why":"free"}`,
+			"/v1/agents/agent-03/files": `{"ok":true,"bytes":10}`,
+			"/v1/tasks/T-att/brief":     reply,
+		}}
+		out, err := ctl(t, s, "", "run", "--attach", localProj(t), "--task", "T-att", "read it")
+		if err != nil || !strings.Contains(out, want) {
+			t.Errorf("%s: %q, %v", reply, out, err)
+		}
+	}
+}
