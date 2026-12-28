@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -399,7 +400,7 @@ func TestUpdatesAreOneMessageADay(t *testing.T) {
 		m.ask(fmt.Sprintf(`{"to":"owner","kind":"update","title":"Part %d is done"}`, i))
 	}
 	m.step()
-	if in := m.inbox(adaIP); len(in.Items) != 3 || in.Items[0].State != "" || len(m.chat.sent) != 0 {
+	if in := m.inbox(adaIP); len(in.Items) != 3 || in.Items[0].State != "told" || len(m.chat.sent) != 0 {
 		t.Errorf("before the time: %+v, chat %+v", in, m.chat.sent)
 	}
 	m.notes.svc.Step(context.Background(), m.at)
@@ -870,5 +871,106 @@ func TestAQuestionOffersNothingThatCannotBeUndone(t *testing.T) {
 	x := ext.Request{Notice: ext.Notice{To: []string{"bob@example.org"}, Title: "x", Key: "k"}, Kind: "question", Choices: []ext.Choice{{ID: "yes", Danger: true}}}
 	if err := m.q.ExtRequest("releases", x); err == nil {
 		t.Error("an extension's question")
+	}
+}
+
+func TestAQuestionDecidesNothing(t *testing.T) {
+	m := newRequestRig(t)
+	ids := append([]string{"Approve", "SIGN-OFF", "sign_off", "signoff", "Sign Off", "DELETE"}, fleetapi.Deciding...)
+	for _, id := range ids {
+		body := func(kind string) string {
+			return fmt.Sprintf(`{"to":"owner","kind":%q,"title":"x","choices":[{"id":"later"},{"id":%q}]}`, kind, id)
+		}
+		if rec := m.api("POST", fleetapi.PathRequests, "lead-token-shop", body("question")); rec.Code != 400 || !strings.Contains(rec.Body.String(), "--kind approval") {
+			t.Errorf("a question with %q: %d %s", id, rec.Code, rec.Body)
+		}
+		m.ask(body("approval"))
+	}
+	m.ask(`{"to":"owner","kind":"question","title":"x","choices":[{"id":"blue"},{"id":"yes"},{"id":"sender"},{"id":"no-merge-yet"}]}`)
+	doc, err := os.ReadFile("../../../docs/FLEET-ACCESS.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range fleetapi.Deciding {
+		if !strings.Contains(string(doc), "`"+id+"`") {
+			t.Errorf("docs/FLEET-ACCESS.md does not name %s", id)
+		}
+	}
+}
+
+func TestAnItemSaysWhetherItsReaderMayAnswer(t *testing.T) {
+	m := newRequestRig(t)
+	// said is an item's state and answerable as they are sent.
+	said := func(ip string, id int64) string {
+		t.Helper()
+		var x map[string]any
+		m.ok(ip, "GET", fmt.Sprintf("%s%d", fleetapi.PathRequest, id), "", &x)
+		return fmt.Sprint(x["state"], " ", x["answerable"])
+	}
+	for _, kind := range []string{"update", "deploy", "live"} {
+		if got := said(adaIP, m.ask(fmt.Sprintf(`{"to":"owner","kind":%q,"title":"x"}`, kind)).Request); got != "told false" {
+			t.Errorf("%s: %s", kind, got)
+		}
+	}
+	if got := said(adaIP, m.ask(`{"to":"owner","kind":"review","title":"x","authority":"github"}`).Request); got != "open false" {
+		t.Errorf("decided in GitHub: %s", got)
+	}
+	r := m.ask(approve)
+	if r.Answerable == nil || *r.Answerable {
+		t.Errorf("the lead who asks: %+v", r.RequestInfo)
+	}
+	if got := said(adaIP, r.Request); got != "open true" {
+		t.Errorf("Ada: %s", got)
+	}
+	if x := m.inbox(adaIP).Items[0]; x.State != "open" || x.Answerable == nil || !*x.Answerable {
+		t.Errorf("her inbox: %+v", x.RequestInfo)
+	}
+	m.at = r.Deadline.Add(time.Second)
+	if got := said(adaIP, r.Request); got != "open false" {
+		t.Errorf("past its deadline: %s", got)
+	}
+	m.at = r.Created.Add(time.Minute)
+	m.ok(adaIP, "POST", answerPath(r.Request), `{"choice":"approve"}`, nil)
+	if got := said(adaIP, r.Request); got != "answered false" {
+		t.Errorf("answered: %s", got)
+	}
+	// An operator who asks, and is asked in turn, does not answer themselves.
+	var own fleetapi.Request
+	m.ok(opIP, "POST", fleetapi.PathRequests, `{"to":"operator","kind":"question","title":"x"}`, &own)
+	if got := said(opIP, own.Request); got != "open false" {
+		t.Errorf("their own: %s", got)
+	}
+}
+
+// adasChat hangs for Ada alone.
+type adasChat struct{ sent []string }
+
+func (c *adasChat) Send(ctx context.Context, m outbound.PersonMessage) error {
+	if m.Email == "ada@example.com" {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	c.sent = append(c.sent, m.Email)
+	return nil
+}
+func (c *adasChat) Close(context.Context, string, string) error { return nil }
+
+func TestAHangingChatDoesNotDelayAnothers(t *testing.T) {
+	m := newRequestRig(t)
+	c := &adasChat{}
+	m.q.Chat, m.q.stepFor = c, 20*time.Millisecond
+	const hanging = 5
+	for i := range hanging {
+		m.ask(fmt.Sprintf(`{"to":"owner","kind":"question","title":"q%d"}`, i))
+	}
+	m.at = m.at.Add(time.Second)
+	m.ask(`{"to":"bob@example.org","kind":"question","title":"for Bob"}`)
+	steps := 0
+	for ; len(c.sent) == 0 && steps < 50; steps++ {
+		m.step()
+		m.at = m.at.Add(time.Minute) // Ada's are due again soon after each try
+	}
+	if steps > hanging+1 {
+		t.Errorf("Bob's went out after %d steps, behind %d that hang", steps, hanging)
 	}
 }
