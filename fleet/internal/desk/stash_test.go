@@ -3,6 +3,7 @@ package desk
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,7 +17,10 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/testexec"
 )
 
-func init() { stashAfter = 2 * time.Second }
+func init() {
+	stashAfter = 2 * time.Second
+	stashVersions = append(stashVersions, "") // the fakes that say none
+}
 
 // TestFakeStash is no test but a Claude Code whose box has ctrl+s, as the real
 // one of 2.1.356 has it: words are put away, over others that were; an empty
@@ -29,7 +33,7 @@ func TestFakeStash(t *testing.T) {
 		t.Skip("the fake claude's, not a test")
 	}
 	is := func(f string) bool { _, err := os.Stat(got + f); return err == nil }
-	box, away, note, pastes := "", "", "", 0
+	box, away, note, pastes, whole := "", "", "", 0, map[string]string{}
 	in := bufio.NewReader(os.Stdin)
 	for {
 		fmt.Print("\x1b[?2004h\x1b[H\x1b[2J" + strings.Repeat(" ", 40) + note + "\r\n" + rule + "\r\n❯ " + strings.ReplaceAll(box, "\n", "\r\n  ") + "\r\n" + rule + "\r\n")
@@ -45,7 +49,8 @@ func TestFakeStash(t *testing.T) {
 			p = strings.ReplaceAll(strings.TrimSuffix(p, "\x1b"), "\r", "\n")
 			if n := strings.Count(p, "\n"); n > 2 {
 				pastes++
-				p = fmt.Sprintf("[Pasted text #%d +%d lines]", pastes, n)
+				short := fmt.Sprintf("[Pasted text #%d +%d lines]", pastes, n)
+				whole[short], p = p, short
 			}
 			box += p
 		case '\x13':
@@ -64,6 +69,14 @@ func TestFakeStash(t *testing.T) {
 			}
 			f, _ := os.OpenFile(got, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 			fmt.Fprintf(f, "%q\n", box)
+			f.Close()
+			said := box
+			for short, p := range whole {
+				said = strings.ReplaceAll(said, short, p)
+			}
+			line, _ := json.Marshal(map[string]any{"type": "user", "timestamp": time.Now().UTC(), "message": map[string]any{"content": said}})
+			f, _ = os.OpenFile(os.Getenv("FAKE_STASH_SAID"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			f.Write(append(line, '\n'))
 			f.Close()
 			if box = ""; away != "" && !is(".keeps") {
 				box, away, note = away, "", "draft restored"
@@ -89,9 +102,9 @@ func stashDesk(t *testing.T) (d *testDesk, got string, keys func(...string)) {
 	cdir := filepath.Join(d.home, ".claude")
 	testexec.WriteScript(t, d.Claude, `#!/bin/sh
 stty raw -echo
-mkdir -p '`+cdir+`/sessions'
-printf '{"pid":%d,"sessionId":"%s","status":"idle","name":"x"}\n' $$ "$2" > '`+cdir+`/sessions/'$$.json
-FAKE_STASH='`+got+`' '`+bin+`' -test.run '^TestFakeStash$'
+mkdir -p '`+cdir+`/sessions' '`+cdir+`/projects/x'
+printf '{"pid":%d,"sessionId":"%s","status":"idle","name":"x","version":"'"$(cat '`+got+`.version' 2>/dev/null || echo 2.1.356)"'"}\n' $$ "$2" > '`+cdir+`/sessions/'$$.json
+FAKE_STASH_SAID='`+cdir+`/projects/x/'$2.jsonl FAKE_STASH='`+got+`' '`+bin+`' -test.run '^TestFakeStash$'
 `)
 	d.create(fleetapi.DeskCreate{Name: "chat-1", Dir: "~/code"})
 	d.boxIs(t, "")
@@ -226,8 +239,8 @@ func TestLeftWordsStay(t *testing.T) {
 			t.Errorf("%v", err)
 		}
 		d.boxIs(t, "words")
-		if why, err := d.Taking(context.Background(), "chat-1"); why != fleetapi.WhyBox || err != nil || d.stash(context.Background(), "chat-1") != "" {
-			t.Errorf("%q, %v: tried again at once, or marked", why, err)
+		if why, err := d.Taking(context.Background(), "chat-1"); why != fleetapi.WhyBox || err != nil {
+			t.Errorf("%q, %v: tried again at once", why, err)
 		}
 	})
 }
@@ -328,7 +341,7 @@ func TestLeftWordsUnderADialog(t *testing.T) {
 			for _, f := range []string{".keeps", ".asks"} {
 				touchFile(t, got+f)
 			}
-			if err := d.Say(ctx, "chat-1", "hello", nil); !errors.Is(err, ErrUnsure) { // the fake has no transcript
+			if err := d.Say(ctx, "chat-1", "hello", nil); err != nil {
 				t.Error(err)
 			}
 			if d.stash(ctx, "chat-1") == "" {
@@ -337,13 +350,6 @@ func TestLeftWordsUnderADialog(t *testing.T) {
 			os.Remove(got + ".asks")
 			eventually(t, "the box", func() bool { _, _, err := d.inputBox(ctx, "chat-1"); return err == nil })
 			if next {
-				if err := d.Say(ctx, "chat-1", "another", nil); !errors.Is(err, errTyping) { // of the first it is not known yet
-					t.Error(err)
-				}
-				d.boxIs(t, "words of a person")
-				if err := d.setMarks(ctx, "chat-1", "", ""); err != nil {
-					t.Fatal(err)
-				}
 				if err := d.Say(ctx, "chat-1", "another", nil); err != nil {
 					t.Error(err)
 				}
@@ -422,5 +428,73 @@ func TestLeftWordsLost(t *testing.T) {
 				t.Errorf("told, and still there: %+v", l)
 			}
 		})
+	}
+}
+
+// A Claude Code that was not tried, or a keymap with something on ctrl+s or that cannot be read: the words stay.
+func TestLeftWordsStayInWhatIsNotKnown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d, _, keys := stashDesk(t)
+	keys("-l", "words")
+	d.boxIs(t, "words")
+	if _, ok := d.taking(t, 10*time.Second); !ok {
+		t.Fatal("they do not make room as it is")
+	}
+	keymap := filepath.Join(d.ClaudeDir, "keybindings.json")
+	for text, plain := range map[string]bool{
+		`{"bindings":[{"context":"Chat","bindings":{"ctrl+t":"chat:sendNow"}}]}`:        true,
+		`{"bindings":[{"context":"Chat","bindings":{"ctrl+s":null}}]}`:                  false,
+		`{"bindings":[{"context":"Chat","bindings":{"Control+S":"chat:undo"}}]}`:        false,
+		`{"bindings":[{"context":"Chat","bindings":{"ctrl+x ctrl+s":"chat:undo"}}]}`:    false,
+		`{"bindings":[{"context":"Chat","bindings":{"ctrl+s x":"chat:undo"}}]}`:         false,
+		`{"bindings":[{"context":"Chat","bindings":{"ctrl\u002b\u0073":"chat:undo"}}]}`: false,
+		`{"bindings":`: false,
+		"":             false,
+	} {
+		if err := os.WriteFile(keymap, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if why, err := d.Taking(ctx, "chat-1"); err != nil || (why == "") != plain {
+			t.Errorf("%s: %q, %v", text, why, err)
+		}
+	}
+	os.Remove(keymap)
+	if err := os.Symlink("nowhere", keymap); err != nil {
+		t.Fatal(err)
+	}
+	if d.keymapIsPlain(ctx, "") {
+		t.Error("a link to nothing is plain")
+	}
+	os.Remove(keymap)
+	files, _ := filepath.Glob(filepath.Join(d.ClaudeDir, "sessions", "*.json"))
+	b, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(files[0], []byte(strings.Replace(string(b), "2.1.356", "2.1.357", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if why, err := d.Taking(ctx, "chat-1"); why != fleetapi.WhyBox || err != nil {
+		t.Errorf("another version: %q, %v", why, err)
+	}
+}
+
+func TestPlainBox(t *testing.T) {
+	t.Parallel()
+	for screen, want := range map[string]bool{
+		"\n" + rule + "\n❯ x\n" + rule: true,
+		"      ◐ medium · /effort\n" + rule + "\n❯ x\n" + rule + "\n  auto mode on": true,
+		"ctrl+r to search history\n" + rule + "\n❯ x\n" + rule:                      true,
+		"esc again to clear · draft stashed\n" + rule + "\n❯ x\n" + rule:            false,
+		"1 draft kept\n" + rule + "\n❯ x\n" + rule:                                  false,
+		"\n─── History 1/1 ─────\n❯ x\n" + rule:                                     false,
+		"\n" + rule + "\n❯ x\n──── ↓ 10 more ────":                                  false,
+		rule + "\n❯ x\n" + rule:                                                     false,
+		"❯ x":                                                                       false,
+	} {
+		if got := plainBox(screen); got != want {
+			t.Errorf("%v for\n%s", got, screen)
+		}
 	}
 }

@@ -177,6 +177,7 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 	if stood && !m.standsIn(ctx, name, box, text) { // somebody at its terminal pressed Enter just now, or took it out
 		return errNotThere
 	}
+	since := time.Now()
 	typed, paste := m.marks(ctx, name)
 	// A dialog may have come between an earlier try's paste and its Enter: the text is still there, whole.
 	if typed == mark && box != "" && (loose(box) == loose(text) || isWhole(box, text) && loose(box) == paste && !m.writers(ctx, name)) {
@@ -193,7 +194,7 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 		}
 		did := false
 		if err = m.setMarks(ctx, name, mark, ""); err == nil {
-			did, err = m.press(ctx, name, buf, text)
+			did, err = m.press(ctx, name, buf, text, "", false)
 		}
 		if err != nil {
 			_, _ = m.tmux(context.WithoutCancel(ctx), "delete-buffer", "-b", buf)
@@ -216,14 +217,14 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 		}
 		_ = m.setMarks(ctx, name, mark, shown)
 	}
-	since := time.Now()
 	for try, sent := 1, false; !sent; try++ {
 		if try > sayTries {
 			return notKnown(errors.New("the text still stands in its input box"))
 		}
-		did, err := m.press(ctx, name, "", text)
+		did, err := m.press(ctx, name, "", text, shown, try > 1)
 		switch {
 		case err == nil:
+		case errors.Is(err, errNotThere): // somebody at its terminal pressed Enter, or took it out
 		case !did && try == 1:
 			return err
 		case did || !errors.Is(err, ErrNotTaking) || errors.Is(err, errTyping):
@@ -232,7 +233,7 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 		if err := pause(ctx, saySettle); err != nil {
 			return notKnown(err)
 		}
-		if sent, err = m.taken(ctx, name, text, since); err != nil {
+		if sent, err = m.taken(ctx, name, text, shown, since); err != nil {
 			return err
 		}
 	}
@@ -255,7 +256,7 @@ func (m *Manager) showing(ctx context.Context, name, text string) (placeholder s
 		switch {
 		case err != nil:
 			return "", err
-		case pasteAlone.MatchString(loose(box)) && isWhole(box, text):
+		case pasteAlone.MatchString(loose(box)) && (isWhole(box, text) || isLong(text)): // the box was empty before it
 			return loose(box), nil
 		case box != "":
 			return "", nil
@@ -341,6 +342,11 @@ func (m *Manager) writers(ctx context.Context, name string) bool {
 // markOf is how a pane remembers what was pasted there, until it is sent.
 func markOf(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
 
+// isLong says that Claude Code shows a paste of text as a placeholder.
+func isLong(text string) bool {
+	return strings.Count(strings.TrimSpace(text), "\n") > 2 || len(utf16.Encode([]rune(text))) > 800
+}
+
 // isWhole says an input box holds all of text and nothing else: the words, or
 // the placeholder that Claude Code shows for a paste as long.
 func isWhole(box, text string) bool {
@@ -348,10 +354,10 @@ func isWhole(box, text string) bool {
 	if !pasteAlone.MatchString(box) {
 		return box == loose(text)
 	}
-	n := strings.Count(strings.TrimSpace(text), "\n")
-	if n <= 2 && len(utf16.Encode([]rune(text))) <= 800 {
+	if !isLong(text) {
 		return false // it shows such a text itself
 	}
+	n := strings.Count(strings.TrimSpace(text), "\n")
 	return n == 0 && !strings.Contains(box, "+") || n > 0 && strings.Contains(box, fmt.Sprintf("+%dline", n))
 }
 
@@ -551,14 +557,15 @@ func isOf(box, text string) bool {
 		return endsIn(text, shown, hidden, cols)
 	}
 	box = loose(box)
-	return box != "" && (strings.Contains(loose(text), box) || pasteAlone.MatchString(box))
+	return box != "" && strings.Contains(loose(text), box)
 }
 
 var pasteAlone = regexp.MustCompile(`^\[Pastedtext#\d+(?:\+\d+lines?)?\]$`)
 
-// besides says an input box holds text and something beside it.
-func besides(box, text string) bool {
-	if isOf(box, text) {
+// besides says an input box holds text, or its placeholder paste, and
+// something beside it, or something that is not known to be it.
+func besides(box, text, paste string) bool {
+	if isOf(box, text) || paste != "" && loose(box) == paste {
 		return false
 	}
 	if _, _, _, is := scrolled(box); is { // most of it is not to be seen
@@ -605,7 +612,12 @@ func readBox(screen string) (box, from string, err error) {
 	return box, strings.Join(lines[top:], "\n"), nil
 }
 
-// holdsText says an input box holds text: its start, or a paste's placeholder.
+// inBox says an input box holds text, or the placeholder paste that stands for it, alone or not.
+func inBox(box, text, paste string) bool {
+	return wholeOf(box, text, paste) || isOf(box, text) || holdsText(box, text) || paste != "" && strings.Contains(loose(box), paste)
+}
+
+// holdsText says an input box holds the start of text.
 func holdsText(box, text string) bool {
 	first, _, _ := strings.Cut(text, "\n") // the box may break it anywhere
 	if r := []rune(first); len(r) > 30 {
@@ -614,7 +626,7 @@ func holdsText(box, text string) bool {
 	if _, _, _, is := scrolled(box); is {
 		return isOf(box, text)
 	}
-	return strings.Contains(box, "[Pasted text") || strings.Contains(loose(box), loose(first))
+	return strings.Contains(loose(box), loose(first))
 }
 
 // loadBuffer puts text in tmux buffer buf, from stdin: it is in no command line.
@@ -643,16 +655,26 @@ keys "$@" send-keys -t "$pane" Enter`
 const pressTries = 5
 
 // press pastes buffer buf, which holds text, into session name, or with ""
-// presses Enter, looking at the screen in the very command that does it: a
-// dialog gets nothing, nor does a box where somebody typed something else. did
-// says that it did so, or that it may have though there is an error.
-func (m *Manager) press(ctx context.Context, name, buf, text string) (did bool, err error) {
+// presses Enter on text, which stands there as paste if that is not "", looking
+// at the screen in the very command that does it: a dialog gets nothing, nor
+// does a box where somebody typed something else (errTyping), or that does not
+// have it any more (errNotThere). An Enter pressed again is only for a box
+// with all of it: the one before may have been taken, and have brought a
+// person's own words back. did says that it did so, or that it may have though
+// there is an error.
+func (m *Manager) press(ctx context.Context, name, buf, text, paste string, again bool) (did bool, err error) {
 	for range pressTries {
 		box, from, err := m.inputBox(ctx, name)
 		if err != nil {
 			return false, err
 		}
-		if buf != "" && box != "" || buf == "" && (besides(box, text) || m.isBack(ctx, name, box)) { // what is back is a person's, however it begins
+		switch {
+		case buf != "" && box != "":
+			return false, errTyping
+		case buf != "":
+		case !inBox(box, text, paste):
+			return false, errNotThere
+		case again && !wholeOf(box, text, paste) || besides(box, text, paste) || m.isBack(ctx, name, box): // what is back is a person's, however it begins
 			return false, errTyping
 		}
 		out, err := m.runIn(ctx, from, append([]string{"/bin/sh", "-c", pressScript, "sh", "=" + name + ":", buf, m.Tmux}, m.tmuxArgs()...))

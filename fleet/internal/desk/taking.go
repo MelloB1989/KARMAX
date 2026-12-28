@@ -60,13 +60,14 @@ func (m *Manager) Typed(ctx context.Context, name, text string) (Typed, error) {
 	if strings.TrimSpace(string(mark)) != markOf(text) {
 		return TypedNot, nil
 	}
+	_, paste := m.marks(ctx, name)
 	box, _, err := m.inputBox(ctx, name)
 	switch {
 	case err != nil:
 		return 0, err
 	case m.isBack(ctx, name, box):
 		return TypedGone, nil
-	case m.standsIn(ctx, name, box, text) || beside(box, text):
+	case wholeOf(box, text, paste) || beside(box, text, paste):
 		return TypedStands, nil
 	}
 	return TypedGone, nil
@@ -106,9 +107,10 @@ func (m *Manager) standsIn(ctx context.Context, name, box, text string) bool {
 }
 
 // beside says that text stands in the box with something else, or may: Enter does not send that.
-func beside(box, text string) bool {
+// fleetd may have been stopped before it noted the placeholder paste of a long one: any may be it then.
+func beside(box, text, paste string) bool {
 	_, _, _, is := scrolled(box)
-	return is || strings.Contains(loose(box), loose(text))
+	return is || strings.Contains(loose(box), loose(text)) || paste != "" && strings.Contains(loose(box), paste) || paste == "" && isLong(text) && aPaste.MatchString(box)
 }
 
 // Enter sends text that stands in session name's input box since a Say that
@@ -153,7 +155,7 @@ func (m *Manager) Enter(ctx context.Context, name, text string, may func() error
 			if err := pause(ctx, saySettle); err != nil {
 				return notKnown(err)
 			}
-			if sent, err := m.taken(ctx, name, text, since); err != nil {
+			if sent, err := m.taken(ctx, name, text, paste, since); err != nil {
 				return err
 			} else if sent {
 				_ = m.setMarks(ctx, name, "", "")
@@ -189,7 +191,7 @@ func (m *Manager) Enter(ctx context.Context, name, text string, may func() error
 	if err := pause(ctx, saySettle); err != nil {
 		return notKnown(err)
 	}
-	sent, err := m.taken(ctx, name, text, since)
+	sent, err := m.taken(ctx, name, text, paste, since)
 	if err == nil && !sent {
 		err = notKnown(errors.New("the text still stands in its input box"))
 	}

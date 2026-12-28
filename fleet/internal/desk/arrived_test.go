@@ -97,3 +97,84 @@ func TestADialogRightAfterTheEnter(t *testing.T) {
 		})
 	}
 }
+
+// While Claude Code compacts, only its screen says that it has a message in its own queue: 2.1.356's.
+func TestQueuedOnTheScreen(t *testing.T) {
+	t.Parallel()
+	const from = "From: Ada Example <ada@example.com> (operator, app)\n"
+	long := from + "line 0\nline 1\n" + strings.Repeat("and so on\n", 28)
+	all := `
+❯ /compact
+
+❯ From: Ada Example <ada@example.com> (operator, app)
+  one short
+
+❯ From: Ada Example <ada@example.com> (operator, app)
+  line 0
+  line 1
+  … +28 lines
+  ⎿  Queued · ctrl+x ctrl+s to send now
+
+✽ Compacting conversation… (2s)
+  ⎿  Tip: something
+
+` + rule + `
+❯ Press up to edit queued messages
+` + rule
+	one := strings.Replace(all, `❯ From: Ada Example <ada@example.com> (operator, app)
+  line 0
+  line 1
+  … +28 lines
+`, "", 1)
+	for _, x := range []struct {
+		what, screen, text string
+		is                 bool
+	}{
+		{"its beginning", all, long, true},
+		{"whole", one, from + "one short", true},
+		{"another's stands last", all, from + "one short", false},
+		{"other words", one, from + "one", false},
+		{"more words", one, from + "one short of it", false},
+		{"it was sent, not queued", strings.ReplaceAll(one, "Queued", "Done"), from + "one short", false},
+		{"its beginning is not on the screen", one[strings.Index(one, "  one short"):], from + "one short", false},
+	} {
+		if got := queued(x.screen, x.text); got != x.is {
+			t.Errorf("%s: %v", x.what, got)
+		}
+	}
+}
+
+// What proves that a message is in, by the lines of the transcript with its words.
+func TestArrivedLines(t *testing.T) {
+	t.Parallel()
+	d, _, _ := leftDesk(t)
+	since := time.Now()
+	line := func(kind string, at time.Duration) string {
+		stamp := since.Add(at).UTC().Format("2006-01-02T15:04:05.000Z")
+		if op, ok := strings.CutPrefix(kind, "queue "); ok {
+			return fmt.Sprintf(`{"type":"queue-operation","operation":%q,"timestamp":%q,"content":"yes"}`, op, stamp) + "\n"
+		}
+		return fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"yes"}}`, stamp) + "\n"
+	}
+	const old, now = -time.Minute, time.Second
+	for name, x := range map[string]struct {
+		lines string
+		is    bool
+	}{
+		"said before, and now":              {line("user", old) + line("user", now), true},
+		"only before":                       {line("user", old), false},
+		"it waited before, and is read":     {line("queue enqueue", old) + line("user", now), false},
+		"and this one waits now":            {line("queue enqueue", old) + line("queue enqueue", now), true},
+		"that one was read, this one too":   {line("queue enqueue", old) + line("user", now) + line("user", now), true},
+		"both before":                       {line("queue enqueue", old) + line("user", old) + line("user", now), true},
+		"a person takes it back to edit it": {line("queue remove", now) + line("queue popAll", now), false},
+	} {
+		dir := filepath.Join(d.ClaudeDir, "projects", "x")
+		if err := os.WriteFile(filepath.Join(dir, d.list(0)[0].Claude+".jsonl"), []byte(x.lines), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := d.arrived(context.Background(), "chat-1", "yes", since); got != x.is {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
