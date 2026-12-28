@@ -4,9 +4,9 @@ import "time"
 
 // Requests (docs/FLEET-ACCESS.md#requests): what the fleet asks people, on the inbox of notifications.go.
 const (
-	PathRequests = "/v1/requests" // GET [?state=open&project=<id>]: []Request; POST RequestAdd: Request
+	PathRequests = "/v1/requests" // GET [?state=open|closed&project=<id>]: RequestList; POST RequestAdd: Request
 	PathRequest  = "/v1/requests/"
-	// {id}/answer: POST RequestAnswer; {id}/withdraw: POST; {id}/chat: POST RequestReply, KARMAX's, with the token of one
+	// {id}: GET Request; {id}/answer: POST RequestReply: Request, or 409 with RequestConflict; {id}/withdraw: POST; {id}/chat: POST RequestReply, KARMAX's, with the token of one
 	// person's message
 )
 
@@ -81,19 +81,32 @@ type RequestAdd struct {
 	Urgent    bool            `json:"urgent,omitempty"` // its clock runs at night too
 }
 
-// RequestAnswer is an answer, and how a request ended.
+// RequestAnswer is how a request ended.
 type RequestAnswer struct {
 	Choice  string    `json:"choice,omitempty"`
 	Text    string    `json:"text,omitempty"`
-	By      string    `json:"by,omitempty"` // fleetd's to say
+	By      Person    `json:"by"` // Login is as the surface knows them: GitHub's for github
 	Surface string    `json:"surface,omitempty"`
 	At      time.Time `json:"at,omitzero"`
 }
 
-// RequestReply is an answer that KARMAX brings from a person's chat; the token it comes with says whose.
+// RequestReply is an answer. One that KARMAX brings from a person's chat has Choice and Text alone; its token says whose.
 type RequestReply struct {
-	Choice string `json:"choice"`
-	Text   string `json:"text"`
+	Choice  string `json:"choice"`
+	Text    string `json:"text"`
+	Surface string `json:"surface,omitempty"` // app, nyx or cli
+	Version string `json:"version,omitempty"` // of the item that was answered: 409 when it is another now
+}
+
+// RequestList is GET /v1/requests.
+type RequestList struct {
+	Items []Request `json:"items"`
+}
+
+// RequestConflict is a 409 to an answer: somebody was first, or the request is another now.
+type RequestConflict struct {
+	Error string  `json:"error"`
+	Item  Request `json:"item"`
 }
 
 // RequestNext is who is asked too when nobody answers, and when.
@@ -103,12 +116,14 @@ type RequestNext struct {
 }
 
 // RequestInfo is what an inbox item has beside a notification's fields when it is a request; State is "" for one that
-// only tells.
+// only tells. The notification of an approval has About alone: its number.
 type RequestInfo struct {
-	Request   int64           `json:"request"`
+	Request   int64           `json:"request,omitempty"`
+	Version   string          `json:"version,omitempty"` // changes with the text, the choices and About
+	Urgent    bool            `json:"urgent,omitempty"`
 	Choices   []RequestChoice `json:"choices,omitempty"`
 	About     *RequestAbout   `json:"about,omitempty"`
-	Authority string          `json:"authority"`
+	Authority string          `json:"authority,omitempty"`
 	State     string          `json:"state,omitempty"` // open, answered, withdrawn, expired
 	Answer    *RequestAnswer  `json:"answer,omitempty"`
 	Next      *RequestNext    `json:"next,omitempty"`
@@ -124,13 +139,9 @@ type RequestAsked struct {
 	Error string `json:"error,omitempty"`
 }
 
-// Request is one, whole.
+// Request is one, whole: the caller's inbox item, with more. ID, At and Read are the item's; ID is 0 for who was not asked.
 type Request struct {
-	RequestInfo
-	Kind     string         `json:"kind"`
-	Title    string         `json:"title"`
-	Body     string         `json:"body,omitempty"`
-	Link     string         `json:"link,omitempty"`
+	Notification
 	Project  string         `json:"project,omitempty"`
 	Asker    string         `json:"asker,omitempty"`
 	People   []RequestAsked `json:"people"`

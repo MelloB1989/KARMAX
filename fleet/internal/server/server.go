@@ -321,6 +321,12 @@ func answer(w http.ResponseWriter, v any, err error) {
 		if _, big := err.(tooLarge); big || errors.Is(err, filexfer.ErrTooLarge) {
 			code = http.StatusRequestEntityTooLarge
 		}
+		if rc, ok := err.(requestConflict); ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(rc.with)
+			return
+		}
 		if errors.Is(err, daemon.ErrConflict) {
 			code = http.StatusConflict
 			var known namedConflict

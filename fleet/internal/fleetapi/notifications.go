@@ -21,7 +21,8 @@ const (
 )
 
 // NotifyKinds are all of them.
-var NotifyKinds = []string{NotifyMessage, NotifyApproval, NotifyQuestion, NotifyAnswer, NotifyChange}
+var NotifyKinds = []string{NotifyMessage, NotifyApproval, NotifyQuestion, NotifyAnswer, NotifyChange,
+	RequestUAT, RequestReview, RequestBlocked, RequestUpdate, RequestDeploy, RequestLive}
 
 // NotifyRegister is a device that is to get the caller's notifications. The same token again is the same device, seen again.
 type NotifyRegister struct {

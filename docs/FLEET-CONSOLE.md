@@ -261,8 +261,9 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/notifications/settings` | full, guest, group | your own client | the kinds the caller switched off, and their quiet hours |
 | `PUT /v1/notifications/settings` | full, guest, group | your own client | set them |
 | `GET /v1/requests` | full, console, guest, group | `fleetctl request ls` | what people are asked ([FLEET-ACCESS.md](FLEET-ACCESS.md#requests)): all of it for the operator's side, else the caller's own |
+| `GET /v1/requests/{id}` | full, console, guest, group | your own client | one of them |
 | `POST /v1/requests` | full | `fleetctl request` | ask a contact of a project, or a person; a lead for its own project |
-| `POST /v1/requests/{id}/answer` | full, guest, group | `fleetctl request answer`, your own client | answer one: only who was asked, or an admin |
+| `POST /v1/requests/{id}/answer` | full, guest, group | `fleetctl request answer`, your own client | answer one: only who was asked |
 | `POST /v1/requests/{id}/withdraw` | full | `fleetctl request withdraw` | nobody has to answer it any more |
 | `POST /v1/requests/{id}/chat` | callback | KARMAX | an answer from a person's own chat |
 | `PUT /v1/projects/{id}/contacts` | full | `fleetctl project contacts` | who is asked about a project |

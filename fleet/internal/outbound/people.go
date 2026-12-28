@@ -35,6 +35,9 @@ type PersonChoice struct {
 // ErrNoChat is a message that this person's chat never takes; any other error may pass.
 var ErrNoChat = errors.New("it cannot go to their chat")
 
+// ErrQueued is a message that KARMAX has and Google does not yet: the same Send again says how it went, and sends it once.
+var ErrQueued = errors.New("it waits in KARMAX for their chat")
+
 // KarmaxPeople is KARMAX's messages to people, called with the operator's token.
 type KarmaxPeople struct {
 	URL, Token string
@@ -72,6 +75,9 @@ func (k KarmaxPeople) post(ctx context.Context, path string, in any) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusAccepted {
+		return ErrQueued
+	}
 	if resp.StatusCode < 300 {
 		return nil
 	}

@@ -60,7 +60,8 @@ const (
 	mostRequests   = 200              // in one list
 	tellAgainAfter = time.Minute      // an asker who could not be told
 	tellAskerFor   = 15 * time.Minute // then the operator is told instead
-	chatGivesUp    = 24 * time.Hour
+	chatTries      = 300              // of a message that does not get through: at least 15 hours
+	queuedAgain    = 3 * time.Minute
 	mostChatText   = 3000
 )
 
@@ -120,6 +121,9 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 	}
 	if len(key) > 300 {
 		return bad("a key of %d bytes: at most 300", len(key))
+	}
+	if strings.ContainsAny(key, "\r\n") {
+		return bad("a key is one line")
 	}
 	r.Key = key
 	note, err := q.N.svc.Ready(notify.Note{Kind: classOf(in.Kind), Title: in.Title, Body: in.Body, Link: in.Link})
@@ -238,7 +242,7 @@ func (q *Requests) asking(r ledger.Request, people []ledger.RequestPerson, now t
 			p.Due = q.Clock.Digest(now)
 			continue
 		}
-		p.Due = q.Clock.After(now, 0, r.Urgent)
+		p.Due = q.Clock.After(now, 0, r.Urgent || r.Kind == fleetapi.RequestBlocked)
 		if waits(r.Kind) && r.Authority == fleetapi.AuthorityFleet && q.Callback != "" {
 			p.Token = newToken()
 		}
@@ -253,7 +257,7 @@ func newToken() string {
 }
 
 // file asks a request's first people.
-func (q *Requests) file(r ledger.Request, people []ledger.RequestPerson, now time.Time) (*ledger.Request, bool, error) {
+func (q *Requests) file(r ledger.Request, replaces int64, people []ledger.RequestPerson, now time.Time) (*ledger.Request, bool, error) {
 	if waits(r.Kind) {
 		r.Next = q.Clock.After(now, q.Clock.Filled().NextAfter, r.Urgent)
 	}
@@ -262,12 +266,28 @@ func (q *Requests) file(r ledger.Request, people []ledger.RequestPerson, now tim
 	if r.Kind == fleetapi.RequestUpdate && !r.Urgent {
 		push = q.Clock.Digest(now)
 	}
-	id, added, err := q.db().AddRequest(r, classOf(r.Kind), push)
+	id, added, err := q.db().AddRequest(r, replaces, classOf(r.Kind), push)
 	if err != nil {
 		return nil, false, err
 	}
 	out, err := q.db().Request(id)
 	return out, added, err
+}
+
+// before is the request that has r's key, if any; replaced says that r takes its place: it says something else, and the
+// one before waits yet, or was about another version.
+func (q *Requests) before(r ledger.Request) (was *ledger.Request, replaced bool, err error) {
+	if r.Key == "" {
+		return nil, false, nil
+	}
+	was, err = q.db().RequestByKey(r.Key)
+	if errors.Is(err, ledger.ErrNoRequest) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
+	}
+	over := was.State != ledger.RequestOpen && was.State != ledger.RequestTold
+	return was, was.Version() != r.Version() && (!over || was.About.Version != r.About.Version), nil
 }
 
 // Add asks what a request says, for asker.
@@ -281,10 +301,15 @@ func (q *Requests) Add(in fleetapi.RequestAdd, asker string) (*ledger.Request, b
 	if err != nil {
 		return nil, false, err
 	}
-	if key != "" { // asked before: whoever its people are now
-		if was, err := q.db().RequestByKey(key); !errors.Is(err, ledger.ErrNoRequest) {
-			return was, false, err
-		}
+	was, replaced, err := q.before(r)
+	if err != nil {
+		return nil, false, err
+	}
+	var replaces int64
+	if replaced {
+		replaces = was.ID
+	} else if was != nil { // asked before: whoever its people are now
+		return was, false, nil
 	}
 	all, err := q.N.people()
 	if err != nil {
@@ -341,7 +366,7 @@ func (q *Requests) Add(in fleetapi.RequestAdd, asker string) (*ledger.Request, b
 		return nil, false, badRequest{errors.New("the fleet knows no operator to ask")}
 	}
 	r.Role = role
-	return q.file(r, people, now)
+	return q.file(r, replaces, people, now)
 }
 
 // askNext asks the next people of an open request that waited long enough.
@@ -365,8 +390,9 @@ func (q *Requests) after(r ledger.Request, all map[string]known, now time.Time) 
 		if err != nil && !errors.Is(err, ledger.ErrNoProject) {
 			return nil, "", next, err
 		}
+		from, _, isExt := extKey(r.KeyOf())
 		for _, c := range lineOf(p.Contacts, r.Role, r.Topic, r.Kind) {
-			if asked(c.ID()) {
+			if asked(c.ID()) || isExt && !usesExt(all, c.ID(), from) {
 				continue
 			}
 			if next = q.Clock.After(now, q.Clock.Filled().NextAfter, r.Urgent); next.After(last) {
@@ -379,13 +405,18 @@ func (q *Requests) after(r ledger.Request, all map[string]known, now time.Time) 
 	if now.Before(last) {
 		return nil, "", last, nil
 	}
-	from, _, isExt := extKey(r.Key)
+	from, _, isExt := extKey(r.KeyOf())
 	for _, p := range operators(all) {
-		if !asked(p.Login) && (!isExt || all[p.Login].any(func(c *Caller) bool { return c.uses(from) })) {
+		if !asked(p.Login) && (!isExt || usesExt(all, p.Login, from)) {
 			people = append(people, p)
 		}
 	}
 	return people, "the operators", time.Time{}, nil
+}
+
+// usesExt says a login may use an extension, on any device of theirs.
+func usesExt(all map[string]known, login, extension string) bool {
+	return all[strings.ToLower(login)].any(func(c *Caller) bool { return c.uses(extension) })
 }
 
 // extKey takes the key of an extension's request apart.
@@ -462,8 +493,8 @@ func labelOf(r ledger.Request, choice string) string {
 	return choice
 }
 
-// answer takes one person's answer: by is their login, or operator for the operator's own token.
-func (q *Requests) answer(id int64, by, surface, choice, text string) (*ledger.Request, error) {
+// answer takes one person's answer; by is their login. A version is that of the item they saw, "" for any.
+func (q *Requests) answer(id int64, by, surface, choice, text, version string) (*ledger.Request, error) {
 	r, err := q.db().Request(id)
 	if err != nil {
 		return nil, noRequest(err)
@@ -480,13 +511,15 @@ func (q *Requests) answer(id int64, by, surface, choice, text string) (*ledger.R
 	switch {
 	case !waits(r.Kind):
 		return nil, badRequest{errors.New("it only tells something: there is nothing to answer")}
+	case r.Authority != fleetapi.AuthorityFleet:
+		return nil, forbidden{fmt.Errorf("this is decided in %s, not here: %s", surfaceName(r.Authority), r.Link)}
 	case r.State != ledger.RequestOpen:
 		return over(r)
-	case r.Authority != fleetapi.AuthorityFleet:
-		return nil, badRequest{fmt.Errorf("this is decided in %s, not here: %s", surfaceName(r.Authority), r.Link)}
+	case version != "" && version != r.Version():
+		return nil, conflict{errors.New("this has changed since you saw it: look again")}
 	case !r.Deadline.After(now):
 		return nil, conflict{errors.New("Nobody answered in time")}
-	case strings.EqualFold(r.Asker, by) && by != ledger.Operator:
+	case strings.EqualFold(r.Asker, by):
 		return nil, forbidden{errors.New("nobody answers what they asked themselves")}
 	case len(text) > maxAnswer:
 		return nil, badRequest{fmt.Errorf("an answer of %d bytes: at most %d", len(text), maxAnswer)}
@@ -584,7 +617,7 @@ func (q *Requests) askers(ctx context.Context) error {
 		if wait {
 			continue
 		}
-		if _, _, isExt := extKey(r.Key); !isExt {
+		if _, _, isExt := extKey(r.KeyOf()); !isExt {
 			text := fmt.Sprintf("Your request %d (%s) %q: %s.", r.ID, r.Kind, r.Title, strings.TrimSuffix(howEnded(r, q.N.nameOf), "."))
 			if r.About.Ref != "" {
 				text += fmt.Sprintf(" It was about %s.", strings.TrimSuffix(r.About.Ref+"@"+r.About.Version, "@"))
@@ -646,6 +679,10 @@ func (q *Requests) chats(ctx context.Context) error {
 				continue
 			}
 			if !may {
+				if p.Tries > 0 && p.ChatKey == chatKey(r, p) { // it may be out
+					err = errors.Join(err, q.stands(p, ledger.ChatClosing, "they may not read it any more"))
+					continue
+				}
 				err = errors.Join(err, q.stands(p, ledger.ChatDone, "they may not read it any more"))
 				continue
 			}
@@ -671,7 +708,7 @@ func (q *Requests) chat(ctx context.Context, r ledger.Request, p ledger.RequestP
 		return q.stands(p, ledger.ChatDone, "")
 	}
 	// The key is on the ledger, with a try, before anything goes out: what may have gone out is closed later, too.
-	p.ChatKey = fmt.Sprintf("%s:%s", ledger.RequestKey(r.ID), p.Login)
+	p.ChatKey = chatKey(r, p)
 	p.Tries++
 	if ok, err := q.db().SetChat(p, ledger.ChatWaits); err != nil || !ok {
 		return err
@@ -695,6 +732,10 @@ func (q *Requests) chat(ctx context.Context, r ledger.Request, p ledger.RequestP
 		return q.later(p, err, now)
 	}
 	return q.stands(p, ledger.ChatSent, "")
+}
+
+func chatKey(r ledger.Request, p ledger.RequestPerson) string {
+	return ledger.RequestKey(r.ID) + ":" + p.Login
 }
 
 func chatWords(r ledger.Request) string {
@@ -771,18 +812,24 @@ func (q *Requests) stands(p ledger.RequestPerson, chat, why string) error {
 	return err
 }
 
-// later tries a chat again, in growing steps, for a day.
+// later tries a chat again, in growing steps; what KARMAX holds is asked after every few minutes.
 func (q *Requests) later(p ledger.RequestPerson, why error, now time.Time) error {
 	if p.Chat == ledger.ChatClosing {
 		p.Tries++
 	}
 	was := p.Chat
 	p.Error = cut(why.Error(), 300)
-	p.Due = now.Add(min(time.Minute<<min(p.Tries, 5), 30*time.Minute))
-	if p.Tries > int(chatGivesUp/(30*time.Minute)) {
+	p.Due = now.Add(queuedAgain)
+	if !errors.Is(why, outbound.ErrQueued) {
+		p.Due = now.Add(min(time.Minute<<min(p.Tries, 5), 30*time.Minute))
+	}
+	if p.Tries > chatTries {
 		p.Chat = ledger.ChatDone
 	}
 	_, err := q.db().SetChat(p, was)
+	if errors.Is(why, outbound.ErrQueued) {
+		return err
+	}
 	return errors.Join(err, fmt.Errorf("request %d: the chat of %s: %w", p.Request, p.Login, why))
 }
 
@@ -796,7 +843,7 @@ func (q *Requests) unreached(r ledger.Request, p ledger.RequestPerson, now time.
 
 // mayRead says a person may read a request now, on any device of theirs.
 func (q *Requests) mayRead(ctx context.Context, r ledger.Request, login string, all map[string]known) (bool, error) {
-	from, key, isExt := extKey(r.Key)
+	from, key, isExt := extKey(r.KeyOf())
 	if !isExt {
 		return q.still(r, login, all)
 	}
@@ -843,7 +890,7 @@ func (n *Notifier) showsRequest(ctx context.Context, c *Caller, id int64, all fu
 	if !slices.ContainsFunc(r.People, func(p ledger.RequestPerson) bool { return strings.EqualFold(p.Login, c.Login) }) {
 		return false, nil
 	}
-	if from, key, isExt := extKey(r.Key); isExt {
+	if from, key, isExt := extKey(r.KeyOf()); isExt {
 		ok, err := n.extShows(ctx, c, from, key)
 		if err != nil {
 			err = errNotLooked
@@ -864,7 +911,10 @@ func (n *Notifier) SetRequests(q *Requests) {
 	n.mu.Unlock()
 	n.svc.Requests = func(login string, items []fleetapi.Notification, of []ledger.Notification) error {
 		var ids []int64
-		for _, x := range of {
+		for i, x := range of {
+			if ref, ok := strings.CutPrefix(x.Link, "/approvals/"); ok && x.Kind == fleetapi.NotifyApproval && ledger.RequestOf(x.Key) == 0 {
+				items[i].RequestInfo = &fleetapi.RequestInfo{About: &fleetapi.RequestAbout{Type: "approval", Ref: ref}}
+			}
 			if id := ledger.RequestOf(x.Key); id != 0 {
 				ids = append(ids, id)
 			}
@@ -888,7 +938,7 @@ func (n *Notifier) SetRequests(q *Requests) {
 }
 
 func (q *Requests) info(r ledger.Request, all map[string]known) fleetapi.RequestInfo {
-	out := fleetapi.RequestInfo{Request: r.ID, Authority: r.Authority}
+	out := fleetapi.RequestInfo{Request: r.ID, Version: r.Version(), Urgent: r.Urgent, Authority: r.Authority}
 	if r.State != ledger.RequestTold {
 		out.State = r.State
 	}
@@ -900,7 +950,7 @@ func (q *Requests) info(r ledger.Request, all map[string]known) fleetapi.Request
 		out.About = &a
 	}
 	if r.State == ledger.RequestAnswered {
-		out.Answer = &fleetapi.RequestAnswer{Choice: r.Answer.Choice, Text: r.Answer.Words, By: cmp.Or(q.N.nameOf(r.Answer.By), r.Answer.By), Surface: r.Answer.Surface, At: r.Answer.At}
+		out.Answer = &fleetapi.RequestAnswer{Choice: r.Answer.Choice, Text: r.Answer.Words, By: fleetapi.Person{Login: r.Answer.By, Name: q.N.nameOf(r.Answer.By)}, Surface: r.Answer.Surface, At: r.Answer.At}
 	}
 	if r.State == ledger.RequestOpen && !r.Next.IsZero() {
 		if _, name, _, err := q.after(r, all, r.Next); err == nil && name != "" {
@@ -912,9 +962,20 @@ func (q *Requests) info(r ledger.Request, all map[string]known) fleetapi.Request
 	return out
 }
 
-func (q *Requests) shown(r ledger.Request, all map[string]known, me string) fleetapi.Request {
-	out := fleetapi.Request{RequestInfo: q.info(r, all), Kind: r.Kind, Title: r.Title, Body: r.Body, Link: r.Link, Project: r.Project, Asker: r.Asker,
-		People: []fleetapi.RequestAsked{}, Created: r.Created, Deadline: r.Deadline}
+// shown is a request as me sees it, "" for who is nobody it was sent to.
+func (q *Requests) shown(r ledger.Request, all map[string]known, me string) (fleetapi.Request, error) {
+	info := q.info(r, all)
+	out := fleetapi.Request{Notification: fleetapi.Notification{Kind: r.Kind, Title: r.Title, Body: r.Body, Link: r.Link, At: r.Created, RequestInfo: &info},
+		Project: r.Project, Asker: r.Asker, People: []fleetapi.RequestAsked{}, Created: r.Created, Deadline: r.Deadline}
+	if me != "" {
+		id, at, read, err := q.db().RequestItem(r.ID, me)
+		if err != nil {
+			return out, err
+		}
+		if id != 0 {
+			out.ID, out.At, out.Read = id, at, read
+		}
+	}
 	for _, p := range r.People {
 		x := fleetapi.RequestAsked{Person: fleetapi.Person{Login: p.Login, Name: cmp.Or(p.Name, q.N.nameOf(p.Login))}, Role: p.Role, At: p.At, Chat: p.Chat, Error: p.Error}
 		if p.Error != "" && p.Chat == ledger.ChatDone {
@@ -923,7 +984,7 @@ func (q *Requests) shown(r ledger.Request, all map[string]known, me string) flee
 		out.People = append(out.People, x)
 		out.Mine = out.Mine || me != "" && strings.EqualFold(p.Login, me)
 	}
-	return out
+	return out, nil
 }
 
 // ExtRequest is an extension's Request: to those of its people who may use it, as NotifyChange has it.
@@ -931,7 +992,7 @@ func (q *Requests) ExtRequest(from string, x ext.Request) error {
 	if x.Key == "" {
 		return errors.New("a request needs a key")
 	}
-	in := fleetapi.RequestAdd{Kind: x.Kind, Title: x.Title, Body: x.Body, Link: x.Link, Authority: x.Authority, Deadline: x.Deadline, Urgent: x.Urgent}
+	in := fleetapi.RequestAdd{Project: x.Project, Topic: x.Topic, Kind: x.Kind, Title: x.Title, Body: x.Body, Link: x.Link, Authority: x.Authority, Deadline: x.Deadline, Urgent: x.Urgent}
 	for _, c := range x.Choices {
 		in.Choices = append(in.Choices, fleetapi.RequestChoice(c))
 	}
@@ -944,6 +1005,16 @@ func (q *Requests) ExtRequest(from string, x ext.Request) error {
 	if err != nil {
 		return err
 	}
+	was, replaced, err := q.before(r)
+	if err != nil {
+		return err
+	}
+	var replaces int64
+	if replaced {
+		replaces = was.ID
+	} else if was != nil {
+		return nil
+	}
 	all, err := q.N.people()
 	if err != nil {
 		return err
@@ -951,14 +1022,32 @@ func (q *Requests) ExtRequest(from string, x ext.Request) error {
 	var people []ledger.RequestPerson
 	for _, login := range x.To {
 		login = strings.ToLower(login)
-		if k := all[login]; k.any(func(c *Caller) bool { return c.uses(from) }) {
+		if k := all[login]; usesExt(all, login, from) {
 			people = append(people, ledger.RequestPerson{Login: login, Email: cmp.Or(k.Email, login), Name: k.Name})
+		}
+	}
+	if x.Project != "" {
+		p, err := q.db().ProjectPeople(x.Project)
+		if err != nil {
+			return fmt.Errorf("project %s: %w", x.Project, err)
+		}
+		r.Role = strings.ToLower(strings.TrimSpace(x.Role))
+		if len(people) == 0 {
+			for _, c := range lineOf(p.Contacts, r.Role, r.Topic, r.Kind) {
+				if usesExt(all, c.ID(), from) {
+					people = append(people, askedAs(c, all))
+					break
+				}
+			}
+		}
+		if len(people) == 0 { // nobody of the project is left
+			people = slices.DeleteFunc(operators(all), func(p ledger.RequestPerson) bool { return !usesExt(all, p.Login, from) })
 		}
 	}
 	if len(people) == 0 {
 		return errors.New("nobody of these uses this extension: nobody was asked")
 	}
-	_, _, err = q.file(r, people, now)
+	_, _, err = q.file(r, replaces, people, now)
 	return err
 }
 
@@ -999,6 +1088,11 @@ func surfaceOf(r *http.Request, said string) (string, error) {
 	return "", badRequest{fmt.Errorf("surface %q: want app, nyx or cli", said)}
 }
 
+// requestConflict is a 409 with the request as it is now.
+type requestConflict struct{ with fleetapi.RequestConflict }
+
+func (c requestConflict) Error() string { return c.with.Error }
+
 func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope), ops Ops) {
 	of := func() (*Requests, error) {
 		if n := notifierOf(ops); n != nil {
@@ -1027,7 +1121,7 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		return q.shown(*x, all, me), nil
+		return q.shown(*x, all, me)
 	}
 	loginOf := func(r *http.Request) string {
 		if c := callerOf(r); c != nil {
@@ -1035,10 +1129,18 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		}
 		return ""
 	}
-	// whole says the caller reads every request, as the operator's side does.
-	whole := func(r *http.Request) bool {
+	// mine says a request is the caller's to read: a person's when they are asked, a lead's when it is its project's, and
+	// a token's of the operator's side.
+	mine := func(r *http.Request, q *Requests, x *ledger.Request) (bool, error) {
+		if lead, is := leadOf(r); is {
+			_, _, isExt := extKey(x.KeyOf()) // who reads an extension's is the extension's to say
+			return x.Project == lead && !isExt, nil
+		}
+		if c := callerOf(r); c != nil && c.Login != "" {
+			return q.N.showsRequest(r.Context(), c, x.ID, q.N.people)
+		}
 		s := scopeOf(r)
-		return s == full || s == console || s == operator
+		return s == full || s == console, nil
 	}
 
 	route("GET "+fleetapi.PathRequests, func(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -1050,11 +1152,11 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if lead, is := leadOf(r); is {
 			project = lead
 		}
-		me := loginOf(r)
-		if !whole(r) && me == "" {
-			return nil, forbidden{errors.New("requests are a person's own: ask from their device on the tailnet")}
+		if !slices.Contains([]string{"", ledger.RequestOpen, ledger.RequestsClosed}, state) {
+			return nil, badRequest{fmt.Errorf("state %q: want open or closed", state)}
 		}
-		l, err := q.db().Requests(state, project, mostRequests)
+		me := loginOf(r)
+		l, err := q.db().Requests(state, project, me, mostRequests)
 		if err != nil {
 			return nil, err
 		}
@@ -1062,20 +1164,37 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		out := []fleetapi.Request{}
-		for _, x := range l {
-			if !whole(r) {
-				ok, err := q.N.showsRequest(r.Context(), callerOf(r), x.ID, func() (map[string]known, error) { return all, nil })
-				if err != nil && !errors.Is(err, errNotLooked) {
-					return nil, err
-				}
-				if !ok {
-					continue
-				}
+		out := fleetapi.RequestList{Items: []fleetapi.Request{}}
+		for i := range l {
+			ok, err := mine(r, q, &l[i])
+			if err != nil && !errors.Is(err, errNotLooked) {
+				return nil, err
 			}
-			out = append(out, q.shown(x, all, me))
+			if !ok {
+				continue
+			}
+			x, err := q.shown(l[i], all, me)
+			if err != nil {
+				return nil, err
+			}
+			out.Items = append(out.Items, x)
 		}
 		return out, nil
+	}, full, console, guest, member)
+
+	route("GET "+fleetapi.PathRequest+"{id}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		q, x, err := one(r)
+		if err != nil {
+			return nil, err
+		}
+		if ok, err := mine(r, q, x); errors.Is(err, errNotLooked) {
+			return nil, unavailable{err}
+		} else if err != nil {
+			return nil, err
+		} else if !ok { // never say which requests there are
+			return nil, notFound{ledger.ErrNoRequest}
+		}
+		return answered(q, x, loginOf(r))
 	}, full, console, guest, member)
 
 	route("POST "+fleetapi.PathRequests, func(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -1107,7 +1226,10 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		out := q.shown(*x, all, loginOf(r))
+		out, err := q.shown(*x, all, loginOf(r))
+		if err != nil {
+			return nil, err
+		}
 		out.Existing = !added
 		return out, nil
 	}, fullOnly...)
@@ -1117,31 +1239,43 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		var in fleetapi.RequestAnswer
+		var in fleetapi.RequestReply
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
 		me := loginOf(r)
-		by := me
-		if isOperator(r) {
-			by = cmp.Or(by, ledger.Operator)
-		} else {
-			if me == "" {
-				return nil, forbidden{errors.New("a person answers, from their own device: not a token")}
-			}
-			ok, err := q.N.showsRequest(r.Context(), callerOf(r), x.ID, q.N.people)
-			if err != nil {
-				return nil, err
-			}
-			if !ok { // never say which requests there are
-				return nil, notFound{ledger.ErrNoRequest}
-			}
+		if _, is := leadOf(r); is || me == "" {
+			return nil, forbidden{errors.New("a person answers, from their own device: not a token")}
+		}
+		if ok, err := mine(r, q, x); errors.Is(err, errNotLooked) {
+			return nil, unavailable{err}
+		} else if err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, forbidden{errors.New("you are not asked this")}
 		}
 		surface, err := surfaceOf(r, in.Surface)
 		if err != nil {
 			return nil, err
 		}
-		if x, err = q.answer(x.ID, by, surface, in.Choice, in.Text); err != nil {
+		id := x.ID
+		x, err = q.answer(id, me, surface, in.Choice, in.Text, in.Version)
+		var c conflict
+		if errors.As(err, &c) {
+			now, e := q.db().Request(id)
+			if e != nil {
+				return nil, noRequest(e)
+			}
+			all, e := q.N.people()
+			if e != nil {
+				return nil, e
+			}
+			item, e := q.shown(*now, all, me)
+			if e != nil {
+				return nil, e
+			}
+			return nil, requestConflict{fleetapi.RequestConflict{Error: err.Error(), Item: item}}
+		} else if err != nil {
 			return nil, err
 		}
 		return answered(q, x, me)
@@ -1152,10 +1286,11 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
-		if lead, is := leadOf(r); is && x.Project != lead {
+		lead, is := leadOf(r)
+		if is && x.Asker != "lead-"+lead {
 			return nil, notFound{ledger.ErrNoRequest}
 		}
-		ok, err := q.db().CloseRequest(x.ID, ledger.RequestWithdrawn, ledger.RequestAnswer{}, false, q.now())
+		ok, err := q.db().CloseRequest(x.ID, ledger.RequestWithdrawn, ledger.RequestAnswer{}, !is && waits(x.Kind), q.now()) // a lead knows that it did
 		if err != nil {
 			return nil, err
 		}
@@ -1221,7 +1356,7 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 				return nil, forbidden{errors.New("they are not asked any more")}
 			}
 		}
-		if _, err := q.answer(x.ID, login, fleetapi.SurfaceChat, in.Choice, in.Text); err != nil {
+		if _, err := q.answer(x.ID, login, fleetapi.SurfaceChat, in.Choice, in.Text, ""); err != nil {
 			return nil, err
 		}
 		return map[string]bool{"ok": true}, nil

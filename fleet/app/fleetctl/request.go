@@ -155,20 +155,20 @@ func requestLs(args []string) error {
 		q.Set("state", "open")
 	}
 	return getAndPrint(jsonFlag(asJSON), fleetapi.PathRequests+"?"+q.Encode(), func(raw json.RawMessage) error {
-		var l []fleetapi.Request
+		var l fleetapi.RequestList
 		if err := json.Unmarshal(raw, &l); err != nil {
 			return err
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(w, "ID\tKIND\tSTATE\tPROJECT\tASKED\tTITLE\tANSWER")
-		for _, x := range l {
+		for _, x := range l.Items {
 			var to []string
 			for _, p := range x.People {
 				to = append(to, firstOf(p.Name, p.Login))
 			}
 			answer := ""
 			if a := x.Answer; a != nil {
-				answer = strings.TrimSpace(fmt.Sprintf("%s %s (%s, %s)", a.Choice, strings.Join(strings.Fields(a.Text), " "), a.By, a.Surface))
+				answer = strings.TrimSpace(fmt.Sprintf("%s %s (%s, %s)", a.Choice, strings.Join(strings.Fields(a.Text), " "), firstOf(a.By.Name, a.By.Login), a.Surface))
 			} else if x.Next != nil {
 				answer = fmt.Sprintf("next: %s at %s", x.Next.Who, x.Next.At.Local().Format("Mon 15:04"))
 			}
@@ -179,7 +179,7 @@ func requestLs(args []string) error {
 }
 
 func requestEnd(verb string, args []string) error {
-	in := fleetapi.RequestAnswer{Surface: fleetapi.SurfaceCLI}
+	in := fleetapi.RequestReply{Surface: fleetapi.SurfaceCLI}
 	_, pos, err := flags("request "+verb, args, func(fs *flag.FlagSet) {
 		if verb == "answer" {
 			fs.StringVar(&in.Choice, "choice", "", "")

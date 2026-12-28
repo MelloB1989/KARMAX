@@ -468,21 +468,23 @@ what one may read no more is gone from both.
 
 <a id="requests"></a>
 **Requests** are items of the same inbox that ask for an answer, or tell something of a project. A project's lead (for its own project), the
-full token, an admin and an extension make them; only a person who was asked, or an admin, answers, and never with a lead's, an agent's or
-the full token. The first valid answer is everybody's: the others see who gave it and where. The kinds are `question`, `approval`, `uat`,
+full token, an admin and an extension make them; only a person who was asked answers, from their own device, an admin too, and never with
+a token. The first valid answer is everybody's: the others see who gave it and where. The kinds are `question`, `approval`, `uat`,
 `review` and `blocked`, which wait, and `update`, `deploy` and `live`, which only tell.
 
 | Route | |
 |---|---|
-| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent}`. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for all admins. The same `key` of the same asker is one request |
-| `GET /v1/requests` | `state=open`, `project`; the 200 newest. A person sees those they were asked, a lead its project's |
-| `POST /v1/requests/{id}/answer` | `{choice, text, surface}`; 409 with who and where when it is done. What has the `authority` `github` or `karmax` is decided there and takes no answer here |
+| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent}`. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for all admins. The same `key` of the same asker is one request. When it says something else while the first waits, or has another `about.version` after it ended, it takes the first one's place under a new id, and people are asked again |
+| `GET /v1/requests` | `{items}`: `state=open` or `closed`, `project`; the 200 newest. A person sees those they were asked, a lead its project's, a token of the operator's side all |
+| `GET /v1/requests/{id}` | one; 404 for somebody else's too |
+| `POST /v1/requests/{id}/answer` | `{choice, text, surface, version}`: the item. 409 with `{error, item}` when somebody was first or `version` is not the item's any more; the same answer again is 200. 403 for who is not asked, and for all with the `authority` `github` or `karmax`: that is decided there |
 | `POST /v1/requests/{id}/withdraw` | nobody has to answer any more: whoever may ask |
 | `POST /v1/requests/{id}/chat` | KARMAX's, on `karmax.asks.callback_listen`: an answer from one person's own chat, with the token of that message |
 | `PUT /v1/projects/{id}/contacts` | `[{role, name, login, github, email, ask_about, order}]`, all of them anew: the full token and admins |
 
-In the inbox such an item has the request's `kind`, and `request`, `choices`, `about`, `authority`, `state`, `answer` and `next` (who is
-asked too, and when). People switch them off by the kinds below: an `approval` as approval, what waits as `question`, the rest as `change`.
+In the inbox such an item has the request's `kind`, and `request`, `version`, `urgent`, `choices`, `about`, `authority`, `state`, `answer` and `next` (who is
+asked too, and when). The item of an approval has `about` too: `{type: "approval", ref: <its number>}`. Each kind can be switched off by its name; `blocked` and
+what is `urgent` pass a person's quiet hours.
 Who is no contact any more reads and answers nothing of the project's.
 
 fleetd asks the first contact of the role; after `next_after` the next one: of the same role, its `_backup`, then whoever is asked about the
