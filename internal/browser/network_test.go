@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/hostpaths"
+	"github.com/coder/websocket"
 )
 
 // testBrowser launches a headless Chromium for a network-capture test, or
@@ -371,5 +373,96 @@ func TestNetworkCaptureOnFirstOpen(t *testing.T) {
 	if dataReq.Status != 200 {
 		t.Errorf("no load-time fetch('/api/data') captured (status=%d) — the page's own on-load request was missed",
 			dataReq.Status)
+	}
+}
+
+// newStaleListingDevTools fakes a DevTools endpoint whose /json/list answer
+// predates a tab: the listing is taken when the request arrives (no tabs
+// yet), listed is closed, and the answer is held back until release is
+// closed. The tab's own socket acknowledges every command, so an attach to it
+// succeeds in the meantime.
+func newStaleListingDevTools(t *testing.T, listed, release chan struct{}) (port int, tabWS string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"Browser": "fake/1.0"})
+	})
+	mux.HandleFunc("/json/list", func(w http.ResponseWriter, r *http.Request) {
+		close(listed)
+		<-release
+		fmt.Fprint(w, `[]`)
+	})
+	mux.HandleFunc("/devtools/page/new", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			_, data, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var req cdpEnvelope
+			if json.Unmarshal(data, &req) != nil {
+				continue
+			}
+			b, _ := json.Marshal(map[string]any{"id": req.ID, "result": map[string]any{}})
+			if conn.Write(r.Context(), websocket.MessageText, b) != nil {
+				return
+			}
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv.Listener.Addr().(*net.TCPAddr).Port,
+		"ws" + strings.TrimPrefix(srv.URL, "http") + "/devtools/page/new"
+}
+
+// TestSyncKeepsATabAttachedAfterItsListing pins the order that lost a first
+// open's requests on a busy machine: the discovery loop asks for the tab
+// list, Open creates a tab and attaches to it, and only then does the loop
+// act on its now outdated list. The new tab is missing from that list because
+// it is newer, not because it closed, so its capture must stay up.
+func TestSyncKeepsATabAttachedAfterItsListing(t *testing.T) {
+	listed, release := make(chan struct{}), make(chan struct{})
+	port, tabWS := newStaleListingDevTools(t, listed, release)
+
+	s := New(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	s.port = port
+	s.mu.Unlock()
+	s.netMu.Lock()
+	s.netCtx = ctx
+	s.attached = map[string]*tabCapture{}
+	s.netMu.Unlock()
+	t.Cleanup(func() {
+		s.detachAllTabs()
+		cancel()
+		s.netWG.Wait()
+	})
+
+	synced := make(chan struct{})
+	go func() {
+		defer close(synced)
+		s.syncNetworkTargets(ctx)
+	}()
+	<-listed
+	tc, err := s.attachTabIfNeeded(ctx, "new", tabWS)
+	close(release)
+	<-synced
+	if err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+
+	s.netMu.Lock()
+	kept := s.attached["new"] == tc
+	s.netMu.Unlock()
+	if !kept {
+		t.Fatal("the sync detached a tab that was attached after its listing was taken")
+	}
+	if err := tc.conn.call(ctx, "Page.navigate", map[string]any{"url": "about:blank"}, nil); err != nil {
+		t.Fatalf("the tab's capture connection no longer works: %v", err)
 	}
 }

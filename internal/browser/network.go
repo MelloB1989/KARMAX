@@ -399,6 +399,18 @@ func (s *Session) syncNetworkTargets(ctx context.Context) {
 	if endpoint == "" {
 		return
 	}
+	// Only a tab attached before the listing was asked for can be judged
+	// closed by its absence from it. Open attaches to the tab it creates from
+	// its own goroutine, and one it adds while this sync is under way is
+	// missing from the listing because it is newer, not because it is gone:
+	// detaching it would drop the requests of its first navigation.
+	s.netMu.Lock()
+	before := make(map[string]*tabCapture, len(s.attached))
+	for id, tc := range s.attached {
+		before[id] = tc
+	}
+	s.netMu.Unlock()
+
 	var all []Tab
 	if err := getJSON(ctx, endpoint+"/json/list", &all); err != nil {
 		return
@@ -425,8 +437,8 @@ func (s *Session) syncNetworkTargets(ctx context.Context) {
 
 	s.netMu.Lock()
 	var stale []*tabCapture
-	for id, tc := range s.attached {
-		if !seen[id] {
+	for id, tc := range before {
+		if !seen[id] && s.attached[id] == tc {
 			stale = append(stale, tc)
 			delete(s.attached, id)
 		}
