@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityViewCommand
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -569,6 +570,15 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
 
   /** The bubble in this view. */
   val bubble = RectF()
+
+  /** What stands above the text: the files. */
+  var lead = 0f
+    private set
+  private var shelf: FilesBox? = null
+  private var thumbs: List<Thumb> = emptyList()
+  private val inset = style.dp(6f)
+  private val frame = RectF()
+  private val opens = ArrayList<Int>()
   val padX = style.dp(16f)
   val padY = style.dp(10f)
 
@@ -582,9 +592,15 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
   init {
     Taps(
       this,
-      { _, y ->
+      { x, y ->
         val mine = row?.mine
-        if (mine?.state == Item.Mine.State.FAILED && y > bubble.top) {
+        val file = thumbs.getOrNull(
+          shelf?.frames?.indexOfFirst { it.contains(x - bubble.left - inset, y - bubble.top - inset) } ?: -1
+        )
+        if (mine != null && file != null) {
+          stage.host.open(mine.id, file.file)
+          true
+        } else if (mine?.state == Item.Mine.State.FAILED && y > bubble.top) {
           stage.host.retry(mine.id)
           true
         } else {
@@ -599,11 +615,58 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
     val old = this.row
     this.row = row
     if (old?.mine?.text != row.mine.text) text = null
+    if (old?.mine?.files != row.mine.files) files(row.mine)
     contentDescription = listOfNotNull(
-      (row.mine.author ?: stage.words["you"]).ifEmpty { null }, row.mine.text, state(row)
+      (row.mine.author ?: stage.words["you"]).ifEmpty { null }, row.mine.text.ifEmpty { null },
+      row.mine.files.joinToString(", ") { it.name + " " + stage.words.size(it.size) }.ifEmpty { null }, state(row)
     ).joinToString(". ")
+    // A double tap of TalkBack touches the middle, and there may be a picture.
+    ViewCompat.replaceAccessibilityAction(
+      this,
+      androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
+      null,
+      if (row.mine.state != Item.Mine.State.FAILED) {
+        null
+      } else {
+        AccessibilityViewCommand { _, _ ->
+          stage.host.retry(row.mine.id)
+          true
+        }
+      }
+    )
     requestLayout()
     invalidate()
+  }
+
+  private fun files(mine: Item.Mine) {
+    // The host's item has the same files as the bubble that was sent: their pictures stay.
+    val before = thumbs.associateBy { it.file.id }
+    thumbs = mine.files.map { file ->
+      before[file.id]?.also { it.file = file } ?: Thumb(stage, file) { postInvalidateOnAnimation() }
+    }
+    laidFor = 0
+    for (id in opens) ViewCompat.removeAccessibilityAction(this, id)
+    opens.clear()
+    for (file in mine.files) {
+      opens.add(
+        ViewCompat.addAccessibilityAction(this, stage.words.named("openFile", file)) { _, _ ->
+          stage.host.open(mine.id, file)
+          true
+        }
+      )
+    }
+  }
+
+  /** Draws the files of a bubble whose upper left corner is there. */
+  fun files(canvas: Canvas, x: Float, y: Float) {
+    val shelf = shelf ?: return
+    val radius = (style.dp(style.theme.bubble) - inset).coerceAtLeast(style.dp(8f))
+    thumbs.forEachIndexed { i, thumb ->
+      frame.set(shelf.frames[i])
+      frame.offset(x + inset, y + inset)
+      val uri = if (thumb.file.picture) stage.host.picture(thumb.file) else null
+      thumb.draw(canvas, frame, radius, style.colors.onMine, uri)
+    }
   }
 
   private fun state(row: Row.Mine): String? = when (row.mine.state) {
@@ -620,13 +683,19 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
     if (text == null || laidFor != width) {
       val most = ((width - 2 * side) * 0.82f - 2 * padX).toInt()
       text = GrowingText(style, style.mine, most, stage.moon).also { it.set(words(row.mine.text.ifEmpty { " " })) }
+      shelf = if (row.mine.files.isEmpty()) null
+        else FilesBox(row.mine.files, (width - 2 * side) * 0.82f - 2 * inset, style)
+      lead = shelf?.let { it.height + inset } ?: 0f
       laidFor = width
     }
     val text = text!!
     var top = row.place.gap.toFloat()
     if (row.mine.author != null) top += style.fact.lineHeight + style.dp(4f)
     val right = (width - side).toFloat()
-    bubble.set(right - ceil(text.used) - 2 * padX, top, right, top + text.height + 2 * padY)
+    val shelf = shelf
+    val wide = maxOf(ceil(text.used) + 2 * padX, if (shelf == null) 0f else shelf.width + 2 * inset)
+    val high = if (shelf != null && row.mine.text.isEmpty()) inset else text.height + 2 * padY
+    bubble.set(right - wide, top, right, top + lead + high)
     var bottom = bubble.bottom
     if (state(row) != null) bottom += style.fact.lineHeight + style.dp(6f)
     setMeasuredDimension(width, bottom.toInt())
@@ -645,7 +714,8 @@ class MineRowView(private val stage: Stage) : View(stage.context), RowView {
     }
     if (!hidden) {
       stage.mine.draw(canvas, bubble, minOf(style.dp(style.theme.bubble), bubble.height() / 2))
-      text.draw(canvas, bubble.left + padX, bubble.top + padY, 0, paint)
+      files(canvas, bubble.left, bubble.top)
+      text.draw(canvas, bubble.left + padX, bubble.top + lead + padY, 0, paint)
     }
     val words = state(row) ?: return
     val baseline = bubble.bottom + style.dp(6f) - caption.ascent()
@@ -1039,7 +1109,7 @@ class WorkRowView(private val stage: Stage, private val lead: Int = 0) : View(st
     val size = style.body.paint.textSize
     row.work.steps.forEachIndexed { i, step ->
       val high = stepHeight(i)
-      if (!canvas.quickReject(0f, y, width.toFloat(), y + high)) {
+      if (!canvas.isOutside(0f, y, width.toFloat(), y + high)) {
         val middle = y + this.step.lineHeight / 2f
         box.set(left, middle - size / 2, left + size, middle + size / 2)
         if (step.state == Step.State.FAILED) {

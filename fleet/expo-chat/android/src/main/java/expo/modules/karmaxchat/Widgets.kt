@@ -425,3 +425,12 @@ class RollLabel(private val stage: Stage, private val look: TextStyle) : View(st
     if (more) postInvalidateOnAnimation()
   }
 }
+
+/** Nothing of it can be seen. The short way to ask is only there since Android 11. */
+fun Canvas.isOutside(left: Float, top: Float, right: Float, bottom: Float): Boolean =
+  if (android.os.Build.VERSION.SDK_INT >= 30) {
+    quickReject(left, top, right, bottom)
+  } else {
+    @Suppress("DEPRECATION")
+    quickReject(left, top, right, bottom, Canvas.EdgeType.AA)
+  }

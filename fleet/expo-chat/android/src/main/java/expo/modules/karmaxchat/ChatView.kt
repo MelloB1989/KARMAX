@@ -62,9 +62,18 @@ class ChatView(
   private val font: (String) -> Typeface? = { null }
 ) : ViewGroup(context), Host, ComposerView.Events {
   interface Out {
-    fun send(id: String, text: String)
+    fun send(id: String, text: String, files: List<String>)
     fun stop()
-    fun attach()
+    fun attach(id: String?)
+    fun paste(files: List<Map<String, String>>)
+
+    /** A tap on a file, in the message `item` or at the field. */
+    fun file(file: String, item: String?)
+    fun fileRemove(file: String)
+    fun fileRetry(file: String)
+
+    /** These pictures come into sight and are not on the device yet. */
+    fun missing(files: List<String>)
     fun choice(id: String, value: String)
     fun answer(question: String, answers: List<Answer>)
     fun action(item: String, action: String)
@@ -212,7 +221,7 @@ class ChatView(
       if (before != null) it.take(before) else it.set(setup.composer)
     }
     empty?.let(::removeView)
-    empty = EmptyView(stage) { starter -> send(starter.send ?: starter.text, null) }.also {
+    empty = EmptyView(stage) { starter -> send(starter.send ?: starter.text, emptyList(), null) }.also {
       it.set(setup.greeting, setup.starters)
       it.visibility = GONE
       addView(it)
@@ -899,9 +908,9 @@ class ChatView(
   private var flight: Flight? = null
   private val box = RectF()
 
-  override fun send(text: String) = send(text, composer)
+  override fun send(text: String, files: List<ChatFile>) = send(text, files, composer)
 
-  private fun send(text: String, from: ComposerView?) {
+  private fun send(text: String, files: List<ChatFile>, from: ComposerView?) {
     val id = UUID.randomUUID().toString()
     if (from != null && motionAllowed()) {
       val y = from.top + from.translationY
@@ -918,7 +927,7 @@ class ChatView(
       )
     }
     from?.clear()
-    local[id] = Item.Mine(id, text, null, Item.Mine.State.SENDING)
+    local[id] = Item.Mine(id, text, null, Item.Mine.State.SENDING, inOrder(files))
     lateSoon(id)
     confirmed()
     eager = SystemClock.uptimeMillis()
@@ -935,7 +944,7 @@ class ChatView(
     presence()
     showBelow()
     wake()
-    out.send(id, text)
+    out.send(id, text, files.map { it.id })
   }
 
   /** "Sending" is worth a word only when it takes long. */
@@ -996,9 +1005,14 @@ class ChatView(
     stage.mine.draw(canvas, box, r, (t * 3f).coerceAtMost(1f))
     glint(canvas, style, r, (t * FLIGHT - 230f) / 480f)
     val x = lerp(flight.textX, bx + row.padX, across)
-    val y = lerp(flight.textY, by + row.padY, up)
+    val y = lerp(flight.textY, by + row.lead + row.padY, up)
     canvas.save()
     canvas.clipRect(box)
+    if (row.lead > 0) {
+      canvas.saveLayerAlpha(box, (255 * (t * 2f).coerceAtMost(1f)).roundToInt())
+      row.files(canvas, box.left, box.top)
+      canvas.restore()
+    }
     val swap = (t * 4f).coerceAtMost(1f)
     if (swap < 1f && flight.old != null) {
       canvas.saveLayerAlpha(box, (255 * (1 - swap)).roundToInt())
@@ -1044,12 +1058,25 @@ class ChatView(
     canvas.drawRoundRect(box, radius, radius, light)
   }
 
-  override fun attach() = out.attach()
+  override fun attach(id: String?) = out.attach(id)
+  override fun paste(files: List<Map<String, String>>) = out.paste(files)
+  override fun open(file: ChatFile) = out.file(file.id, null)
+  override fun remove(file: ChatFile) = out.fileRemove(file.id)
+  override fun retry(file: ChatFile) = out.fileRetry(file.id)
   override fun choose(id: String, value: String) = out.choice(id, value)
   override fun draft(text: String) = out.draft(text)
 
-  fun setDraft(text: String) {
-    composer?.write(text)
+  /** [notSent]: the message that did not go. Its bubble was drawn here, and the host never had it. */
+  fun setDraft(text: String, notSent: String) {
+    if (local.remove(notSent) != null) {
+      late.remove(notSent)
+      if (flight?.id == notSent) flight = null
+      eager = 0L
+      show()
+      presence()
+      wake()
+    }
+    composer?.restore(text)
   }
 
   fun focusField() {
@@ -1059,6 +1086,35 @@ class ChatView(
   // ---------------------------------------------------------------- what rows ask for
 
   override fun link(url: String) = out.link(url)
+  override fun open(item: String, file: ChatFile) = out.file(file.id, item)
+
+  private var pictures: Map<String, String> = emptyMap()
+  private val wanted = HashSet<String>()
+  private val missing = LinkedHashSet<String>()
+
+  fun pictures(next: Map<String, String>) {
+    if (next == pictures) return
+    pictures = next
+    // One that is there, or could not be had, may be asked for again when it is gone from the list.
+    wanted.removeAll(next.keys)
+    for (i in 0 until list.childCount) (list.getChildAt(i) as? MineRowView)?.invalidate()
+  }
+
+  /** What comes into sight in one turn of the loop is asked for together, and once. */
+  override fun picture(file: ChatFile): String? {
+    (file.uri ?: pictures[file.id])?.let { return it }
+    if (wanted.add(file.id)) {
+      if (missing.isEmpty()) {
+        main.post {
+          val all = missing.toList()
+          missing.clear()
+          out.missing(all)
+        }
+      }
+      missing.add(file.id)
+    }
+    return null
+  }
   override fun action(item: String, action: String) = out.action(item, action)
   override fun answer(question: String, answers: List<Answer>) {
     composer?.let { context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0) }
