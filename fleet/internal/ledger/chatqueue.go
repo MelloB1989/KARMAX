@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS chat_queue (
   who TEXT NOT NULL, way TEXT NOT NULL, by TEXT NOT NULL, asked TEXT NOT NULL, text TEXT NOT NULL, files TEXT NOT NULL, stays INTEGER NOT NULL,
   at INTEGER NOT NULL, state TEXT NOT NULL, why TEXT NOT NULL DEFAULT '', went INTEGER NOT NULL DEFAULT 0, ended INTEGER NOT NULL DEFAULT 0,
   sum TEXT NOT NULL DEFAULT '', msg TEXT NOT NULL DEFAULT '', away INTEGER NOT NULL DEFAULT 0,
-  addr TEXT NOT NULL DEFAULT '', seen INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0, whysince INTEGER NOT NULL DEFAULT 0);
+  addr TEXT NOT NULL DEFAULT '', seen INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0, whysince INTEGER NOT NULL DEFAULT 0, claude TEXT NOT NULL DEFAULT '');
 CREATE UNIQUE INDEX IF NOT EXISTS chat_queue_ord ON chat_queue(session, ord);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_queue_client ON chat_queue(session, of, login, client) WHERE client<>'';
 CREATE INDEX IF NOT EXISTS chat_queue_state ON chat_queue(state, session);
@@ -71,6 +71,7 @@ type Queued struct {
 	State, Why  string
 	Went, Ended time.Time
 	Sum, Msg    string
+	Claude      string    // the id of the Claude Code session that it went into, "" when that was not known
 	Addr        string    // of the writer's device in the tailnet
 	Away        bool      // its writer took it back, or put it away: it never goes under this id
 	Seen        time.Time // when its writer was first shown that it did not go
@@ -79,7 +80,7 @@ type Queued struct {
 // Over says that nothing more happens to it by itself.
 func (q Queued) Over() bool { return q.State != QueueWaiting && q.State != QueueGoing }
 
-const queueCols = `id, ord, session, of, login, client, who, way, by, asked, text, files, stays, at, state, why, went, ended, sum, msg, addr, seen, away`
+const queueCols = `id, ord, session, of, login, client, who, way, by, asked, text, files, stays, at, state, why, went, ended, sum, msg, addr, seen, away, claude`
 
 // queueUndone are the messages that did not go, and that their writer has not put away.
 const queueUndone = `state IN ('expired', 'refused', 'unsure') AND away=0`
@@ -88,7 +89,7 @@ func scanQueued(row interface{ Scan(...any) error }) (q Queued, err error) {
 	var wh, by, files string
 	var at, went, ended, seen int64
 	if err = row.Scan(&q.ID, &q.Ord, &q.Session, &q.Of, &q.Login, &q.Client, &wh, &q.Way, &by, &q.Asked, &q.Text, &files, &q.Stays,
-		&at, &q.State, &q.Why, &went, &ended, &q.Sum, &q.Msg, &q.Addr, &seen, &q.Away); err != nil {
+		&at, &q.State, &q.Why, &went, &ended, &q.Sum, &q.Msg, &q.Addr, &seen, &q.Away, &q.Claude); err != nil {
 		return q, err
 	}
 	when := func(ms int64) time.Time {
@@ -301,6 +302,12 @@ func (db *DB) QueueMove(id, state, why string, at time.Time, from ...string) (bo
 		args = append(args, f)
 	}
 	return moved(db.sql.Exec(`UPDATE chat_queue SET state=?, why=?, ended=CASE WHEN ?=? OR ?=? THEN 0 ELSE ? END WHERE id=? AND state IN (`+in+`)`, args...))
+}
+
+// QueueInto notes the Claude Code session that a message is about to go into.
+func (db *DB) QueueInto(id, claude string) error {
+	_, err := db.sql.Exec(`UPDATE chat_queue SET claude=? WHERE id=? AND state=?`, claude, id, QueueWaiting)
+	return err
 }
 
 // QueueGo has a message be going, with the sum of what is typed in, and says

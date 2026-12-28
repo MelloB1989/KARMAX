@@ -338,8 +338,8 @@ func TestQueueNothingIsTypedForARequestThatIsOver(t *testing.T) {
 	}
 }
 
-// What Claude Code had is told as sent only for as long as it is somewhere.
-func TestQueueSentAndGoneEnds(t *testing.T) {
+// What Claude Code had stays sent, unless it was surely taken out unread.
+func TestQueueSentUntilItIsTakenOut(t *testing.T) {
 	t.Parallel()
 	c := newQueueRig(t)
 	c.stop() // its own looks would be in between
@@ -358,23 +358,28 @@ func TestQueueSentAndGoneEnds(t *testing.T) {
 	}
 	before, after := went.Add(-2*time.Second), went.Add(time.Second)
 	for i, x := range []struct {
-		name, lines, status, state string
+		name, lines, claude string
+		fate                desk.Fate
+		state               string
 	}{
-		{"nowhere, and it rests", "", fleetapi.StatusIdle, ledger.QueueUnsure},
-		{"nowhere yet, while it works", "", fleetapi.StatusWorking, ledger.QueueSent},
-		{"read", line("user", after), fleetapi.StatusIdle, ledger.QueueSent},
-		{"waits", line("enqueue", after), fleetapi.StatusWorking, ledger.QueueSent},
-		{"taken back while it works", line("enqueue", after) + line("popAll", after), fleetapi.StatusWorking, ledger.QueueUnsure},
-		{"the same words from just before are read", line("enqueue", before) + line("user", after), fleetapi.StatusIdle, ledger.QueueUnsure},
-		{"and these too", line("enqueue", before) + line("user", after) + line("user", after), fleetapi.StatusIdle, ledger.QueueSent},
+		{"nowhere", "", "claude-mate", desk.FateNone, ledger.QueueSent},
+		{"read", line("user", after), "claude-mate", desk.FateRead, ledger.QueueSent},
+		{"waits", line("enqueue", after), "claude-mate", desk.FateWaits, ledger.QueueSent},
+		{"taken back", line("enqueue", after) + line("popAll", after), "claude-mate", desk.FateTaken, ledger.QueueUnsure},
+		{"taken back in another transcript", line("enqueue", after) + line("popAll", after), "claude-before", desk.FateTaken, ledger.QueueSent},
+		{"it went where that was not noted", line("enqueue", after) + line("popAll", after), "", desk.FateTaken, ledger.QueueSent},
+		{"the same words from just before are read", line("enqueue", before) + line("dequeue", after) + line("user", after), "claude-mate", desk.FateNone, ledger.QueueSent},
+		{"and these too", line("enqueue", before) + line("dequeue", after) + line("user", after) + line("user", after), "claude-mate", desk.FateRead, ledger.QueueSent},
 	} {
 		c.f.mu.Lock()
 		c.f.transcript["claude-mate"] = x.lines
-		c.f.sessions[4].Status = x.status
 		s := c.f.sessions[4]
 		c.f.mu.Unlock()
 		q, err := db.Enqueue(ledger.Queued{ID: fmt.Sprintf("w-%d", i), Session: "chat-mate", Of: deskAt(s).Of, Login: "w1@example.com", Stays: true, Text: "yes", At: went}, 50, 50)
 		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueueInto(q.ID, x.claude); err != nil {
 			t.Fatal(err)
 		}
 		if is, err := db.QueueGo(q.ID, queueSum("yes"), went); !is || err != nil {
@@ -383,7 +388,7 @@ func TestQueueSentAndGoneEnds(t *testing.T) {
 		if q, err = db.QueuedByID(q.ID); err != nil {
 			t.Fatal(err)
 		}
-		if fate, err := c.q.fate(t.Context(), s, q); err != nil || x.state == ledger.QueueSent && x.lines != "" && fate != desk.FateRead && fate != desk.FateWaits {
+		if fate, err := c.q.fate(t.Context(), s, q); err != nil || fate != x.fate {
 			t.Errorf("%s: fate %v %v", x.name, fate, err)
 		}
 		if is, err := db.QueueMove(q.ID, ledger.QueueSent, "", went, ledger.QueueGoing); !is || err != nil {
