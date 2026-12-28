@@ -399,20 +399,27 @@ func TestAnExtensionTakesOverTheQuestionOfAnEndedLead(t *testing.T) {
 	f, d := openShop(t)
 	var asks atomic.Bool
 	asks.Store(true)
-	f.SetAsksOfLead(func(_ context.Context, project string) bool { return project == "shop" && asks.Load() })
+	f.SetAsksOfLead(func(_ context.Context, project string) (bool, bool) {
+		yes := project == "shop" && asks.Load()
+		return yes, !yes
+	})
 	_ = d.End(context.Background(), "lead-shop")
 	watch(f, t0.Add(time.Minute), 5)
 	if n := leadAlerts(f, "has no lead"); n != 0 || d.starts() != 1 {
 		t.Fatalf("%d alerts, %d starts", n, d.starts())
 	}
 	asks.Store(false)
-	watch(f, t0.Add(2*time.Hour), 5)
+	watch(f, t0.Add(2*time.Hour), 20)
+	if n := leadAlerts(f, "has no lead"); n != 0 {
+		t.Fatalf("%d alerts before it was asked for 20 minutes", n)
+	}
+	watch(f, t0.Add(2*time.Hour+leadAskAgain), 5)
 	if n := leadAlerts(f, "has no lead"); n != 1 || d.starts() != 1 {
 		t.Fatalf("%d alerts, %d starts", n, d.starts())
 	}
 
 	g, e := openShop(t)
-	g.SetAsksOfLead(func(context.Context, string) bool { return true })
+	g.SetAsksOfLead(func(context.Context, string) (bool, bool) { return true, false })
 	e.fail()
 	watch(g, t0.Add(time.Minute), 1)
 	if e.starts() != 2 {
@@ -621,7 +628,7 @@ func TestALeadWhosePaneEndedStaysEnded(t *testing.T) {
 func TestAnExtensionsYesDoesNotHideAnEndedLeadForEver(t *testing.T) {
 	t.Parallel()
 	f, d := openShop(t)
-	f.SetAsksOfLead(func(context.Context, string) bool { return true })
+	f.SetAsksOfLead(func(context.Context, string) (bool, bool) { return true, false })
 	d.lose()
 	watch(f, t0, 1)
 	watch(f, t0.Add(leadAskedFor-time.Minute), 1)
@@ -764,4 +771,46 @@ func TestAReopenedLeadHearsWhatStaysCancelled(t *testing.T) {
 	if !strings.Contains(strings.Join(d.told, "\n"), "Still cancelled: milestones m1; plan tasks cart, checkout.") {
 		t.Fatalf("%q", d.told)
 	}
+}
+
+// After an extension's no fleetd asks again for twenty minutes before its own alert; a yes in that time takes the
+// question over, and an error or a hang is told at once.
+func TestAnExtensionsNoIsAskedAgainBeforeTheAlert(t *testing.T) {
+	t.Parallel()
+	setup := func(answer func(calls int) (bool, bool)) (*Fleet, *int) {
+		f, d := openShop(t)
+		calls := new(int)
+		f.SetAsksOfLead(func(context.Context, string) (bool, bool) { *calls++; return answer(*calls) })
+		d.lose()
+		return f, calls
+	}
+	alerts := func(f *Fleet, want int, when string) {
+		t.Helper()
+		if n := leadAlerts(f, "has no lead"); n != want {
+			t.Fatalf("%s: %d alerts, not %d", when, n, want)
+		}
+	}
+
+	f, calls := setup(func(int) (bool, bool) { return false, true }) // files nothing, as at night
+	watch(f, t0, 20)
+	alerts(f, 0, "in the first 20 minutes")
+	if *calls != 20 {
+		t.Fatalf("asked %d times", *calls)
+	}
+	watch(f, t0.Add(leadAskAgain), 5)
+	alerts(f, 1, "after 20 minutes")
+
+	f, _ = setup(func(n int) (bool, bool) { return n > 15, n <= 15 }) // filed after 15 minutes
+	watch(f, t0, 60)
+	alerts(f, 0, "with the question filed late")
+
+	f, _ = setup(func(int) (bool, bool) { return false, false })
+	watch(f, t0, 1)
+	alerts(f, 1, "with an error")
+
+	f, _ = setup(func(n int) (bool, bool) { return false, n == 1 }) // an error while it waits
+	watch(f, t0, 1)
+	alerts(f, 0, "after a no")
+	watch(f, t0.Add(time.Minute), 1)
+	alerts(f, 1, "with an error after a no")
 }

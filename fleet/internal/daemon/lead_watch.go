@@ -14,15 +14,19 @@ import (
 // The told keys of a project's lead: leadResumed once fleetd brought a missing lead back, leadGone once the operator
 // was told of one. A restart by the operator forgets both.
 const (
-	leadTold    = "lead:"
-	leadResumed = leadTold + "resumed"
-	leadGone    = leadTold + "gone"
-	leadAsked   = leadTold + "asked"   // since when an extension asks people about it
-	leadForeign = leadTold + "foreign" // the session by its name is not known as the lead
+	leadTold     = "lead:"
+	leadResumed  = leadTold + "resumed"
+	leadGone     = leadTold + "gone"
+	leadAsked    = leadTold + "asked"     // since when an extension asks people about it
+	leadNotAsked = leadTold + "not-asked" // since when it says that it does not
+	leadForeign  = leadTold + "foreign"   // the session by its name is not known as the lead
 )
 
 // leadAskedFor is how long an extension's word that it asks people about an ended lead keeps fleetd silent.
 const leadAskedFor = 6 * time.Hour
+
+// leadAskAgain is how long fleetd waits after an extension's no: its question may take a while to be filed.
+const leadAskAgain = 20 * time.Minute
 
 // sawLead records the Claude Code session a project's lead runs, so that its conversation is found once the desk has
 // no record of the lead any more.
@@ -140,27 +144,38 @@ func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 	f.alert(ctx, p.Lead, fmt.Sprintf("the desk could not bring project %s's lead back: fleetd resumed its conversation in %s. It does so once", id, p.Lead))
 }
 
-// othersAsk says that an extension asks people about an ended lead itself, and has not for longer than leadAskedFor.
+// othersAsk says that an extension asks people about an ended lead itself, and has not for longer than leadAskedFor,
+// or that it said no less than leadAskAgain ago: its question may still be on the way.
 func (f *Fleet) othersAsk(ctx context.Context, project string, now time.Time) bool {
 	f.proj.mu.Lock()
-	asks := f.proj.asksOfLead
+	ask := f.proj.asksOfLead
 	f.proj.mu.Unlock()
-	if asks == nil {
+	if ask == nil {
 		return false
 	}
-	since, err := f.db.ToldAt(project, leadAsked)
-	if err != nil {
-		f.Log("ledger: project %s: %v", project, err)
-		return false
+	// within says that key was first told less than d ago, or now.
+	within := func(key string, d time.Duration) bool {
+		if _, err := f.db.Told(project, key, now); err != nil {
+			f.Log("ledger: project %s: %v", project, err)
+			return false
+		}
+		since, err := f.db.ToldAt(project, key)
+		if err != nil {
+			f.Log("ledger: project %s: %v", project, err)
+			return false
+		}
+		return now.Sub(since) < d
 	}
-	if !since.IsZero() && now.Sub(since) >= leadAskedFor || !asks(ctx, project) {
-		return false
+	switch asks, notYet := ask(ctx, project); {
+	case asks:
+		if err := f.db.ForgetTold(project, leadNotAsked, nil); err != nil {
+			f.Log("ledger: project %s: %v", project, err)
+		}
+		return within(leadAsked, leadAskedFor)
+	case notYet:
+		return within(leadNotAsked, leadAskAgain)
 	}
-	if _, err := f.db.Told(project, leadAsked, now); err != nil {
-		f.Log("ledger: project %s: %v", project, err)
-		return false
-	}
-	return true
+	return false
 }
 
 // RestartLead gives an active project whose lead is gone its lead back, in its conversation when that can be resumed.

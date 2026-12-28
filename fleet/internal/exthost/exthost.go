@@ -299,8 +299,10 @@ func (hs *Hosts) MayRead(ctx context.Context, name string, who ext.Person, repos
 	})
 }
 
-// AsksOfLead says whether an extension asks people itself what becomes of a project whose lead was ended.
-func (hs *Hosts) AsksOfLead(ctx context.Context, project string) bool {
+// AsksOfLead says whether an extension asks people itself what becomes of a project whose lead was ended. notYet is a
+// plain no of those that could: with an error, a hang or no such extension both are false.
+func (hs *Hosts) AsksOfLead(ctx context.Context, project string) (asks, notYet bool) {
+	failed := false
 	for _, name := range slices.Sorted(maps.Keys(hs.by)) {
 		h := hs.by[name]
 		if h.ext.AsksOfLead == nil {
@@ -313,11 +315,16 @@ func (hs *Hosts) AsksOfLead(ctx context.Context, project string) bool {
 			defer h.asking.Unlock()
 			return h.ext.AsksOfLead(ctx, h, project)
 		})
-		if err == nil && yes {
-			return true
+		switch {
+		case err != nil:
+			failed = true
+		case yes:
+			return true, false
+		default:
+			notYet = true
 		}
 	}
-	return false
+	return false, notYet && !failed
 }
 
 // asked runs one of an extension's functions, named what, once it has started and for askTime at most.

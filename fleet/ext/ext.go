@@ -58,8 +58,10 @@ type Extension struct {
 	// AsksOfLead, when there is one, says that the extension itself asks people
 	// what becomes of an open project whose lead was ended by somebody: fleetd
 	// then does not tell the operator of it. It is asked again and
-	// again while the lead is gone, and has five seconds. An error and no
-	// answer are a no, and after six hours fleetd tells the operator anyway.
+	// again while the lead is gone, and has five seconds. After a
+	// no fleetd asks again for twenty minutes before it tells the operator;
+	// with an error or no answer it tells at once, and after six hours of yes
+	// anyway.
 	AsksOfLead func(ctx context.Context, h Host, project string) (bool, error)
 }
 

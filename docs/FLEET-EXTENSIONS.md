@@ -198,8 +198,9 @@ MayRead: func(ctx context.Context, h ext.Host, who ext.Person, repos []string) (
 ## Ask about a lead that was ended
 
 When somebody ends the lead of an open project, fleetd tells the operator once. An extension that asks people itself
-what becomes of the project says so with `AsksOfLead`, and fleetd is silent while the answer is yes. An error or no answer
-within five seconds is a no, and after six hours the operator is told anyway. A lead that went with a dead tmux server or a
+what becomes of the project says so with `AsksOfLead`, and fleetd is silent while the answer is yes. After a no
+fleetd asks again for 20 minutes before it tells the operator, so that a question may be filed late. With an error or no
+answer within five seconds it tells at once, and after six hours of yes anyway. A lead that went with a dead tmux server or a
 reboot is not asked about: the desk brings it back.
 
 ```go

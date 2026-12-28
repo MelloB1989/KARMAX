@@ -60,7 +60,7 @@ func (f *Fleet) leadDesk() LeadDesk {
 }
 
 // SetAsksOfLead sets what says that somebody else asks people about a project whose lead was ended (exthost.Hosts).
-func (f *Fleet) SetAsksOfLead(ask func(ctx context.Context, project string) bool) {
+func (f *Fleet) SetAsksOfLead(ask func(ctx context.Context, project string) (asks, notYet bool)) {
 	f.proj.mu.Lock()
 	defer f.proj.mu.Unlock()
 	f.proj.asksOfLead = ask

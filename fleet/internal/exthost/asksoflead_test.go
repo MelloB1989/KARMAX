@@ -19,17 +19,17 @@ func TestOnlyAYesTakesTheQuestionOfALeadOver(t *testing.T) {
 		}}
 	}
 	for name, c := range map[string]struct {
-		f    func(context.Context, ext.Host, string) (bool, error)
-		want bool
+		f            func(context.Context, ext.Host, string) (bool, error)
+		want, notYet bool
 	}{
-		"none":  {nil, false},
-		"yes":   {func(_ context.Context, _ ext.Host, p string) (bool, error) { return p == "shop", nil }, true},
-		"no":    {func(context.Context, ext.Host, string) (bool, error) { return false, nil }, false},
-		"error": {func(context.Context, ext.Host, string) (bool, error) { return true, errors.New("x") }, false},
-		"panic": {func(context.Context, ext.Host, string) (bool, error) { panic("x") }, false},
+		"none":  {nil, false, false},
+		"yes":   {func(_ context.Context, _ ext.Host, p string) (bool, error) { return p == "shop", nil }, true, false},
+		"no":    {func(context.Context, ext.Host, string) (bool, error) { return false, nil }, false, true},
+		"error": {func(context.Context, ext.Host, string) (bool, error) { return true, errors.New("x") }, false, false},
+		"panic": {func(context.Context, ext.Host, string) (bool, error) { panic("x") }, false, false},
 	} {
-		if got := with(c.f).AsksOfLead(t.Context(), "shop"); got != c.want {
-			t.Errorf("%s: %v", name, got)
+		if got, notYet := with(c.f).AsksOfLead(t.Context(), "shop"); got != c.want || notYet != c.notYet {
+			t.Errorf("%s: %v %v", name, got, notYet)
 		}
 	}
 }
