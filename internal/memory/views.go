@@ -14,6 +14,7 @@ import (
 	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/work"
 )
 
 // ErrNoRemote means the store has no relationship graph of its own to read.
@@ -394,6 +395,31 @@ func asTheNote(ctx context.Context, remote *gitloomBackend, path string, e *Memo
 		e.ExpiresAt = &end
 	}
 	e.Tags, e.NoteAt = userTags(doc), doc.OccurredAt
+}
+
+// MayTakeAway reports whether a call may have the fact at a handle forgotten.
+// Under WithOwnChatOnly that is a fact said in the chat of the call's source
+// and nowhere else: what a whole company may read is not one chat's to remove,
+// and what nobody knows the origin of is no chat's.
+func (m *Manager) MayTakeAway(ctx context.Context, handle string) (bool, error) {
+	if only, _ := ctx.Value(ownChatOnlyKey{}).(bool); !only {
+		return true, nil
+	}
+	own := SourceFrom(ctx)
+	if own.Conversation == "" {
+		return false, nil
+	}
+	if isNote(handle) {
+		if m.noteStore() == nil {
+			return false, nil
+		}
+		notes, err := m.liveNotes(ctx)
+		i := slices.IndexFunc(notes, func(n work.Note) bool { return n.ID == handle })
+		// Of its chat a note keeps only whom it is for.
+		return i >= 0 && notes[i].Audience == own.Conversation, err
+	}
+	of, err := m.SourceOfFactsIn(ctx, []string{handle})
+	return err == nil && (own.Conversation == of.Conversation || sameChat(own, of) || sameWhole(own, of)), err
 }
 
 // mayForget is ErrReplaced when what a handle names was just replaced.

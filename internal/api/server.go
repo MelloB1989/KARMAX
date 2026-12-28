@@ -2099,6 +2099,12 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 			ctx = memory.WithOperatorsEdit(ctx)
 		}
 	}
+	if scopeFromContext(r.Context()) != scopeFull && tools.CanonicalName(name) == tools.CanonicalName("memory.forget") {
+		ctx = writingFor(ctx)
+		if !sessionOf(ctx).from.Operator {
+			ctx = memory.WithOwnChatOnly(ctx)
+		}
+	}
 	// A caller that sends in bulk (a clean-up, a backfill) says so, and what
 	// it changes in memory goes after what anyone asks for now.
 	if r.URL.Query().Get("priority") == "low" {

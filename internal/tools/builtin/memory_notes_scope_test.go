@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,31 @@ func TestNoteOfAnotherStays(t *testing.T) {
 			t.Logf("scopes=%s %s %s: %.160s; the note is there: %v", scopes, how, id, out, there)
 			if !there {
 				t.Errorf("scopes=%s %s: another person's note went", scopes, how)
+			}
+		}
+	}
+}
+
+// A turn that is not the operator's has a note forgotten in the chat that left
+// it, and in no other, whatever the scopes.
+func TestANoteGoesOnlyInItsOwnChatsTurn(t *testing.T) {
+	for _, scopes := range []string{"count", "on"} {
+		t.Setenv("KARMAX_MEMORY_SCOPES", scopes)
+		r := writesOn(t, false)
+		notes, clock := worktest.New(t)
+		clock.Add(time.Since(clock.Now()))
+		r.f.UseNotes(notes)
+		r.save(t, fromChat("D1", "U1"), map[string]any{"content": "Kestrel is frozen this week.", "category": "context", "ttl_days": 5})
+		live, err := r.m.As(memory.TheOperator).Search(context.Background(), memory.Query{Text: "Kestrel is frozen this week.", TopK: 5})
+		if err != nil || len(live) != 1 || !strings.HasPrefix(live[0].Entry.ID, "n_") {
+			t.Fatal(live, err)
+		}
+		for _, turn := range []struct {
+			ctx context.Context
+			may bool
+		}{{fromChat("D2", "U2"), false}, {context.Background(), false}, {fromChat("D1", "U1"), true}} {
+			if may, err := r.m.MayTakeAway(memory.WithOwnChatOnly(turn.ctx), live[0].Entry.ID); err != nil || may != turn.may {
+				t.Errorf("scopes %s: %+v may have it forgotten: %v (%v), want %v", scopes, memory.SourceFrom(turn.ctx).Conversation, may, err, turn.may)
 			}
 		}
 	}

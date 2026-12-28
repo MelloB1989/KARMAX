@@ -76,6 +76,14 @@ func OwnToken(ctx context.Context) bool {
 	return own
 }
 
+type ownChatOnlyKey struct{}
+
+// WithOwnChatOnly marks a call from a turn that is not the operator's: it has
+// forgotten only what was said in its own chat (Manager.MayTakeAway).
+func WithOwnChatOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ownChatOnlyKey{}, true)
+}
+
 type operatorsEditKey struct{}
 
 // WithOperatorsEdit marks a call from a turn that is the operator's: a fact it

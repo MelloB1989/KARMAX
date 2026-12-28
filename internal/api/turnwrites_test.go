@@ -121,3 +121,60 @@ func TestATurnWritesMemoryAsWhoeverItAnswers(t *testing.T) {
 		}
 	}
 }
+
+// A session's token forgets for the turn it is on: in a chat's turn only what
+// that chat said, whether or not scopes hold, and not what all of a company may
+// read. The operator's turn and a loop's forget anything.
+func TestAChatsTurnForgetsOnlyWhatThatChatSaid(t *testing.T) {
+	for _, scopes := range []memory.Scoping{memory.ScopesOn, memory.ScopesCount} {
+		t.Run(fmt.Sprint(scopes), func(t *testing.T) {
+			srv := newWorkerServer(t)
+			srv.mem.UseScopes(scopes)
+			mgr := srv.mem.For("a", "a")
+			orig := executeAgentTool
+			t.Cleanup(func() { executeAgentTool = orig; srv.mem.StopAll() })
+			executeAgentTool = func(ctx context.Context, _ *agent.Agent, _ string, input map[string]any) (tools.ToolResult, error) {
+				return (&builtin.MemoryForgetTool{Store: srv.store, MemoryMgr: mgr, AgentID: "a"}).Execute(ctx, input)
+			}
+			at := func(chat, who string) memory.Source {
+				s := memory.ChatSource("slack", "", chat, who, "m1", time.Now())
+				s.Boundary = "acme"
+				return s
+			}
+			dm := at("D1", "op")
+			dm.Operator, dm.Direct, dm.Audience = true, true, memory.AudienceOperator
+			everyone := at("C2", "cy")
+			everyone.Audience = memory.AudienceBoundary
+			turns := map[string]memory.Source{"operator": dm, "loop": memory.Internal("loop:digest"), "member": at("C1", "ana")}
+			srv.SetSessionSource(func(run string) memory.Source { return turns[run] }, false)
+			notes := new(memory.Turn)
+			srv.SetSessionNotes(func(string) *memory.Turn { return notes })
+			facts := map[string]memory.Source{"its own chat's": at("C1", "bo"), "another chat's": at("C2", "cy"), "the company's": everyone, "the operator's": dm}
+
+			n := 0
+			for run, src := range turns {
+				for whose, from := range facts {
+					for _, by := range []string{"id", "query"} {
+						n++
+						id, text := fmt.Sprintf("fact-%d", n), strings.Repeat(string(rune('a'+n%26)), 5+n/26)+" "+strings.Repeat(string(rune('b'+n%25)), 7+n/25)
+						if _, err := mgr.Save(context.Background(), memory.MemoryEntry{ID: id, Role: "fact", Content: text, Source: from}); err != nil {
+							t.Fatal(err)
+						}
+						in := map[string]any{"id": id}
+						if by == "query" {
+							in = map[string]any{"query": text}
+						}
+						w, _ := do(t, srv, http.MethodPost, "/api/tools/memory.forget", sessiontoken.ForSession(workerTok, run), in)
+						there, err := mgr.As(dm.Asker()).Sees(context.Background(), id)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if want := src.Operator || whose == "its own chat's"; there == want {
+							t.Errorf("%s forgets %s by its %s: %v, want %v (%s)", run, whose, by, !there, want, w.Body)
+						}
+					}
+				}
+			}
+		})
+	}
+}
