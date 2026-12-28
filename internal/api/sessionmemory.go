@@ -103,6 +103,8 @@ func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 
 	found, err := s.mem.For("", s.defaultNamespace()).As(asker(r.Context())).Search(memory.InPlaceOfRaw(memory.WithLiveRead(r.Context())), q)
 	switch {
+	case turnOver(r.Context()):
+		said(w, turnOverText, true)
 	case err != nil:
 		s.failed(w, "a session's recall", err.Error())
 	case len(found) == 0 && skill:
@@ -120,7 +122,11 @@ func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 			}
 			switch {
 			case skill:
-				lines = append(lines, "## "+f.Entry.ID+"\n"+f.Entry.Content+"\n")
+				// A document's name may come from a part of it that is held back.
+				if name := f.Entry.ID; s.mem.Scopes() == memory.ScopesCount || asker(r.Context()).Operator {
+					lines = append(lines, "## "+name)
+				}
+				lines = append(lines, f.Entry.Content+"\n")
 			case day.IsZero():
 				lines = append(lines, "- "+f.Entry.Content)
 			default:
@@ -207,6 +213,10 @@ func (s *Server) handleSessionSave(w http.ResponseWriter, r *http.Request) {
 	ag := s.resolveAgent("")
 	if ag == nil {
 		said(w, "The memory service failed: no agent is available.", true)
+		return
+	}
+	if turnOver(r.Context()) {
+		said(w, turnOverText, true)
 		return
 	}
 	ctx, cancel := context.WithTimeout(memory.WithAsker(r.Context(), asker(r.Context())), 3*time.Minute)

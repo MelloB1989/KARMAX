@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"reflect"
 	"runtime/pprof"
 	"strconv"
 	"strings"
@@ -478,6 +479,8 @@ type sessionCtxKey struct{}
 // and its name in the record of live work, zero where the token names no run
 // that still goes on.
 type apiSession struct {
+	// same reports that the session is still on the turn of the request.
+	same func() bool
 	who  memory.Asker
 	from memory.Source
 	by   work.Actor
@@ -510,7 +513,60 @@ func (s *Server) SetSessionTurn(fn func(sessiontoken.Bearer) context.Context) { 
 func (s *Server) SetSessionNotes(fn func(run string) *memory.Turn) { s.sessionNotes = fn }
 
 // asSession keeps with a request who the session that makes it works for.
+//
+// Source, context and notes are asked for one after the other. When the turn
+// changes meanwhile they are of two turns, and the request is then nobody's.
 func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.Context {
+	before := s.turnOf(b)
+	as := s.asSessionNow(ctx, b)
+	is := sessionOf(as)
+	is.same = func() bool { return before.same(s.turnOf(b)) }
+	if !is.same() {
+		is.who, is.from = memory.Asker{Strict: s.strictSessions}, memory.Source{}
+		return context.WithValue(memory.InTurn(ctx, new(memory.Turn)), sessionCtxKey{}, is)
+	}
+	return context.WithValue(as, sessionCtxKey{}, is)
+}
+
+// sessionTurnMark tells one turn of a session from the next.
+type sessionTurnMark struct {
+	notes  *memory.Turn
+	agents *memory.Turn // of SetSessionTurn
+	from   memory.Source
+}
+
+func (a sessionTurnMark) same(b sessionTurnMark) bool {
+	return a.notes == b.notes && a.agents == b.agents && reflect.DeepEqual(a.from, b.from)
+}
+
+func (s *Server) turnOf(b sessiontoken.Bearer) (m sessionTurnMark) {
+	if s.sessionTurn != nil {
+		if turn := s.sessionTurn(b); turn != nil {
+			m.agents, m.from = memory.TurnFrom(turn), memory.SourceFrom(turn)
+		}
+	}
+	if b.Session == "" {
+		return m
+	}
+	if s.sessionNotes != nil {
+		m.notes = s.sessionNotes(b.Session)
+	}
+	if s.sessionSource != nil {
+		m.from = s.sessionSource(b.Session)
+	}
+	return m
+}
+
+// turnOver reports that the session a request is from is no longer on the turn
+// it was judged for, and so must not be handed what that turn may be told.
+func turnOver(ctx context.Context) bool {
+	is := sessionOf(ctx)
+	return is.same != nil && !is.same()
+}
+
+const turnOverText = "The turn this was asked in is over, so it is not answered. Ask again if you still need it."
+
+func (s *Server) asSessionNow(ctx context.Context, b sessiontoken.Bearer) context.Context {
 	var from memory.Source
 	switch {
 	case b.Source != nil:
@@ -1581,6 +1637,10 @@ func (s *Server) handleMemoryEntries(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	if turnOver(r.Context()) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": turnOverText})
+		return
+	}
 	for _, r := range results {
 		recent = append(recent, r.Entry)
 	}
@@ -2029,6 +2089,10 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 	}
 	if res.IsError {
 		writeJSON(w, http.StatusOK, map[string]any{"tool": name, "ok": false, "error": res.Error})
+		return
+	}
+	if strings.HasPrefix(tools.CanonicalName(name), "memory") && turnOver(r.Context()) {
+		writeJSON(w, http.StatusOK, map[string]any{"tool": name, "ok": false, "error": "it ran, but the turn it was asked in is over, so its answer is not given"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tool": name, "ok": true, "output": res.Output})
