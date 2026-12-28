@@ -500,6 +500,7 @@ func (c *Client) Send(ctx context.Context, account, space, thread, text string) 
 				if l.Path == Gws {
 					m, err := c.gwsSend(ctx, l, space, thread, text, "")
 					out = sentOf(m, space)
+					comms.SentMessage(ctx, out.Name)
 					return err
 				}
 				args := []string{"chat", "messages", "send", space, "--text", text}
@@ -511,6 +512,7 @@ func (c *Client) Send(ctx context.Context, account, space, thread, text string) 
 				}
 				err := c.gog(ctx, l, "chat messages send", &wrapped, args...)
 				out = sentOf(wrapped.Message, space)
+				comms.SentMessage(ctx, out.Name)
 				return err
 			})
 		})
@@ -565,6 +567,7 @@ func (c *Client) SendDirect(ctx context.Context, account, to, text string) (Sent
 					}
 					err := c.gog(ctx, l, "chat dm send", &wrapped, "chat", "dm", "send", to, "--text", text)
 					out = sentOf(wrapped.Message, "")
+					comms.SentMessage(ctx, out.Name)
 					return err
 				}
 				var sp struct {
@@ -584,6 +587,7 @@ func (c *Client) SendDirect(ctx context.Context, account, to, text string) (Sent
 				}
 				m, err := c.gwsSend(ctx, l, sp.Name, "", text, "")
 				out = sentOf(m, sp.Name)
+				comms.SentMessage(ctx, out.Name)
 				return err
 			})
 		})

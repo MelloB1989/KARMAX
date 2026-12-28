@@ -127,6 +127,7 @@ func (c *Client) SendOnce(ctx context.Context, account, space, thread, text, req
 				}
 				m, err := c.gwsSend(ctx, l, space, thread, text, requestID)
 				out = sentOf(m, space)
+				comms.SentMessage(ctx, out.Name)
 				return err
 			})
 		})

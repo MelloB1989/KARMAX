@@ -63,8 +63,33 @@ func livePeopleAsks(t *testing.T, s *Store) {
 			}
 		}
 	}
-	if err := s.NotePeopleAsk("p1", "spaces/2/messages/a1", "x", at, now); !errors.Is(err, ErrPeopleMessageTaken) {
+	if err := s.NotePeopleAsks("spaces/2/messages/a1", map[string]string{"p1": "x"}, at, now); !errors.Is(err, ErrPeopleMessageTaken) {
 		t.Errorf("a message the agents have was taken: %v", err)
+	}
+	// What KARMAX wrote: by its words until the send names its message.
+	own := func(message, text string, at time.Time) bool {
+		t.Helper()
+		producer, own, err := s.OwnSend("gchat", message, text, at)
+		must("own", err)
+		if own && producer != "notice" {
+			t.Errorf("producer %q", producer)
+		}
+		return own
+	}
+	id, err := s.SendStarts("gchat", "Me@example.com", "notice", "Ship  it?", now)
+	must("starts", err)
+	if !own("m1", "Ship it?", now) || own("m1", "Ship it", now) || own("m1", "Ship it?", now.Add(time.Hour)) {
+		t.Error("an unnamed send is told by its words and time")
+	}
+	must("ends", s.SendEnds(id, "m1", true))
+	if !own("m1", "edited", now.Add(time.Hour)) || own("m2", "Ship it?", now) {
+		t.Error("a named send is told by its message")
+	}
+	id, err = s.SendStarts("gchat", "", "notice", "never", now)
+	must("starts", err)
+	must("ends", s.SendEnds(id, "", false))
+	if own("m3", "never", now) {
+		t.Error("a send that did not go out is kept")
 	}
 	must("retry", s.RetryPeopleAnswer("p1", now))
 	must("settle", s.SettlePeopleAnswer("p1", PeopleAnswerTaken, "Recorded"))

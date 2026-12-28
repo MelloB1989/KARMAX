@@ -165,6 +165,9 @@ func parseReply(text string) (reply, bool) {
 var synonyms = map[string][]string{
 	"approve": {"approve", "approved", "yes", "y", "ok", "okay", "accept", "lgtm", "go", "👍", "✅"},
 	"deny":    {"deny", "denied", "no", "n", "reject", "rejected", "nope", "👎", "❌"},
+	"reject":  {"reject", "rejected", "deny", "denied", "no", "n", "nope", "👎", "❌"},
+	"pass":    {"pass", "passed", "yes", "y", "ok", "okay", "👍", "✅"},
+	"fail":    {"fail", "failed", "no", "n", "nope", "👎", "❌"},
 }
 
 // matchOption maps a word to one of the ask's options.

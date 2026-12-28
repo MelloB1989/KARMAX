@@ -702,7 +702,9 @@ func chatPost(ctx context.Context, cr connectorkit.Credentials, in map[string]an
 	}
 	if err := comms.Guarded(ctx, comms.Outgoing{Service: "gchat", Account: cr.Account, Target: space, Text: text},
 		func(ctx context.Context) error {
-			return do(ctx, cr, http.MethodPost, chatAPI+"/v1/spaces/"+url.PathEscape(id)+"/messages", map[string]any{"text": text}, &res)
+			err := do(ctx, cr, http.MethodPost, chatAPI+"/v1/spaces/"+url.PathEscape(id)+"/messages", map[string]any{"text": text}, &res)
+			comms.SentMessage(ctx, res.Name)
+			return err
 		}); err != nil {
 		return nil, err
 	}

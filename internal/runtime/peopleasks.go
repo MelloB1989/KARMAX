@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/opsask"
 	"github.com/MelloB1989/karmax/internal/sources/gchat"
 	"github.com/MelloB1989/karmax/internal/sources/googleacct"
@@ -26,6 +27,7 @@ func (rt *KarmaxRuntime) startPeopleAsks(ctx context.Context) {
 	}
 	people := opsask.NewPeople(rt.store, directChat{c: rt.google.client, account: account, sent: rt.google.sent},
 		opsask.PeopleConfig{CallbackHosts: rt.cfg.OpsAsk.AllowedCallbackHosts()}, rt.log.Named("people"))
+	comms.KeepSends(rt.store)
 	if rt.google.chat != nil {
 		rt.google.chat.Claims(people.Claim) // before the loops start
 	}
