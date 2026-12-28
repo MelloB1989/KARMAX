@@ -33,7 +33,8 @@ func TestTheLongestNameInTmux(t *testing.T) {
 		c := exec.Command("tmux", "-L", d.Socket, "-C", "attach-session", "-t", "="+n)
 		c.Env = append(os.Environ(), "TMUX_TMPDIR="+d.tmp)
 		c.Stdin = strings.NewReader("display-message -p 'on #{client_session}'\n")
-		if out, err := c.CombinedOutput(); err != nil || !strings.Contains(string(out), "on "+n+"\n") {
+		// tmux says itself where the client went; #{client_session} may still be empty when the command is read.
+		if out, err := c.CombinedOutput(); err != nil || !strings.Contains(string(out), " "+n+"\n") {
 			t.Errorf("attached to %q: %v\n%s", n, err, out)
 		}
 	}
