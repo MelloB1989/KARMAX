@@ -77,6 +77,15 @@ func (f *Fleet) Quota() (map[string]ledger.Quota, error) {
 	for k, q := range qs {
 		qs[k] = q.Aged(now)
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k, d := range f.dead {
+		if since := d.Since(); qs != nil && !since.IsZero() {
+			q := qs[k]
+			q.Account, q.SignedOut = k, since
+			qs[k] = q
+		}
+	}
 	return qs, err
 }
 

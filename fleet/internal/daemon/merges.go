@@ -333,7 +333,10 @@ func (f *Fleet) startReview(ctx context.Context, p *ledger.Project, m *ledger.Me
 		_, err = f.PutFiles(rctx, rep.Agent, strings.TrimSuffix(Inbox(rep.Task), "/"), tarFile(reviewFile, diff))
 	}
 	if err == nil {
-		err = f.Brief(rctx, rep.Task, fleetdAgent, m.Repo, brief, now)
+		var to RunReply
+		if to, err = f.Brief(rctx, rep.Task, fleetdAgent, m.Repo, brief, now); err == nil && to.held != nil {
+			err = to.held // a review does not wait for its reviewer's login
+		}
 	}
 	if err != nil {
 		f.Log("merge %d: reviewer %s: %v", m.ID, rep.Agent, err)

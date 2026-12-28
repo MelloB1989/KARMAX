@@ -351,7 +351,7 @@ func (db *DB) requests(where string, args ...any) ([]Request, error) {
 		return out, err
 	}
 	rows.Close() // before the next query: there may be one connection only
-	people, err := db.requestPeople(`request IN (SELECT id FROM requests WHERE `+where+`)`, args...)
+	people, err := db.requestPeople(`request IN (SELECT id FROM requests WHERE `+where+`) ORDER BY request, at, rowid`, args...)
 	for _, p := range people {
 		if i, ok := at[p.Request]; ok {
 			out[i].People = append(out[i].People, p)
@@ -361,7 +361,7 @@ func (db *DB) requests(where string, args ...any) ([]Request, error) {
 }
 
 func (db *DB) requestPeople(where string, args ...any) ([]RequestPerson, error) {
-	rows, err := db.sql.Query(`SELECT request, login, email, name, role, at, chat, chat_key, token, due, tries, error FROM request_people WHERE `+where+` ORDER BY request, at, rowid`, args...)
+	rows, err := db.sql.Query(`SELECT request, login, email, name, role, at, chat, chat_key, token, due, tries, error FROM request_people WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -468,9 +468,10 @@ func (db *DB) RequestUnheard(id int64) error {
 	return err
 }
 
-// DueChats are what is to go to people's chats by now, the oldest first.
+// DueChats are what is to go to people's chats by now, what is due longest first: one that hangs is due later after each
+// try, and holds up nobody.
 func (db *DB) DueChats(now time.Time) ([]RequestPerson, error) {
-	return db.requestPeople(`chat IN ('waits','closing') AND due<=?`, now.Unix())
+	return db.requestPeople(`chat IN ('waits','closing') AND due<=? ORDER BY due, request, rowid`, now.Unix())
 }
 
 // SetChat writes where p stands in the chat, unless that moved since it was read.
