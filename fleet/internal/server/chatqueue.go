@@ -466,12 +466,12 @@ func (q *ChatQueue) enter(ctx context.Context, r *http.Request, look deskLooker,
 		return false, nil
 	}
 	if typed, e := look.Typed(ctx, s.Name, text); e == nil && typed == desk.TypedStands {
-		if errors.Is(err, desk.ErrDoubt) && q.lacking(x, fleetapi.WhyStands) >= queueDoubt {
+		if (errors.Is(err, desk.ErrDoubt) || errors.Is(err, desk.ErrUnsure)) && q.lacking(x, fleetapi.WhyStands) >= queueDoubt {
 			return q.end(x, ledger.QueueUnsure, fleetapi.WhyStands)
 		}
 		_, _ = q.waits(x, fleetapi.WhyStands)
 	}
-	if errors.Is(err, desk.ErrNotTaking) {
+	if errors.Is(err, desk.ErrNotTaking) || errors.Is(err, desk.ErrUnsure) { // the next look says more
 		err = nil
 	}
 	return false, err
@@ -524,6 +524,9 @@ func (q *ChatQueue) say(ctx context.Context, r *http.Request, s fleetapi.DeskSes
 		if typed, e = look.Typed(context.WithoutCancel(ctx), s.Name, text); e != nil {
 			typed = desk.TypedGone
 		}
+	}
+	if errors.Is(err, desk.ErrUnsure) && typed == desk.TypedNot { // Enter was pressed, and the pane has another's mark by now: never back into the line
+		typed = desk.TypedGone
 	}
 	if errors.Is(err, desk.ErrNotTaking) {
 		err = nil

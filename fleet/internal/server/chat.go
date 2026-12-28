@@ -244,7 +244,7 @@ func chatCaller(r *http.Request) (chatRights, error) {
 func chatNow(r *http.Request) (chatRights, error) {
 	switch err := standingOf(r).now(); {
 	case isUnreadable(err) && !isAdmin(r):
-		return chatRights{}, conflict{errors.New("fleetd cannot read its access list now: try again")}
+		return chatRights{}, unavailable{errors.New("fleetd cannot read its access list now: try again")}
 	case err != nil && !isUnreadable(err):
 		return chatRights{}, forbidden{err}
 	}
@@ -298,6 +298,10 @@ func chatErr(r *http.Request, err error) error {
 	if errors.Is(err, desk.ErrNotTaking) || errors.Is(err, desk.ErrNotAsked) {
 		err = conflict{err}
 	}
+	if errors.Is(err, desk.ErrUnsure) {
+		chatLog("chat: %s %q: %v", r.Method, r.URL.Path, err)
+		return unavailable{desk.ErrUnsure}
+	}
 	switch err = deskErr(attachErr(err)); err.(type) {
 	case nil, badRequest, forbidden, notFound, conflict, tooMany, tooLarge, unavailable, unsupported:
 		return err
@@ -306,6 +310,14 @@ func chatErr(r *http.Request, err error) error {
 		chatLog("chat: %s %q: %v", r.Method, r.URL.Path, err)
 	}
 	return errChatFailed
+}
+
+// firstUnsaid is the warning of a session that runs, and whose first message did not go for certain.
+func firstUnsaid(r *http.Request, err error) string {
+	if errors.Is(err, desk.ErrUnsure) {
+		return "the session runs, but of its first message " + desk.ErrUnsure.Error()
+	}
+	return "the session runs, but its first message was not delivered: " + chatErr(r, err).Error()
 }
 
 // chatRoutes registers the chat API.
@@ -461,7 +473,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if strings.TrimSpace(in.Text) != "" || len(with) > 0 {
 			if err := files.give(r, d, s, c.who, in.Text, with, still); err != nil {
 				chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
-				out.Warning = "the session runs, but its first message was not delivered: " + chatErr(r, err).Error()
+				out.Warning = firstUnsaid(r, err)
 			} else {
 				out.Status = fleetapi.ChatWorking
 			}
@@ -613,6 +625,8 @@ func chatView(s fleetapi.DeskSession) fleetapi.ChatSession {
 
 func chatStatus(s fleetapi.DeskSession) string {
 	switch {
+	case s.Unseen: // a session nobody could look at has not ended
+		return fleetapi.ChatIdle
 	case !s.Running:
 		return fleetapi.ChatEnded
 	case s.Status == fleetapi.StatusWorking:

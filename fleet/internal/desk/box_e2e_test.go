@@ -29,15 +29,15 @@ func BoxDesk(t *testing.T) (m *Manager, keys func(...string), screen func() stri
 stty raw -echo
 mkdir -p '`+cdir+`/sessions' '`+cdir+`/projects/x'
 printf '{"pid":%d,"sessionId":"%s","status":"idle","name":"x"}\n' $$ "$2" > '`+cdir+`/sessions/'$$.json
-FAKE_BOX_LOG='`+cdir+`/projects/x/'$2.jsonl '`+bin+`' -test.run '^TestFakeBox$'
+FAKE_BOX_LOG='`+cdir+`/projects/x/'$2.jsonl '`+bin+`' -test.run '^TestFakeTerminalBox$'
 `)
 	name := d.create(fleetapi.DeskCreate{Name: "lead-shop", Label: "lead shop", Dir: "~/code", Command: "claude"}).Name
 	return d.Manager, func(k ...string) { d.tmux(append([]string{"send-keys", "-t", "=" + name + ":"}, k...)...) },
 		func() string { return d.tmux("capture-pane", "-p", "-t", "="+name+":") }
 }
 
-// TestFakeBox is no test: it is BoxDesk's claude. Ctrl+U empties its box.
-func TestFakeBox(t *testing.T) {
+// TestFakeTerminalBox is no test: it is BoxDesk's claude. Ctrl+U empties its box.
+func TestFakeTerminalBox(t *testing.T) {
 	log := os.Getenv("FAKE_BOX_LOG")
 	if log == "" {
 		t.Skip("the fake claude's, not a test")

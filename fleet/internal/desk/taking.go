@@ -1,12 +1,9 @@
 package desk
 
 import (
-	"cmp"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -58,7 +55,7 @@ func (m *Manager) Typed(ctx context.Context, name, text string) (Typed, error) {
 	if err != nil {
 		return 0, fmt.Errorf("tmux: %w", err)
 	}
-	if strings.TrimSpace(string(mark)) != fmt.Sprintf("%x", sha256.Sum256([]byte(text))) {
+	if strings.TrimSpace(string(mark)) != markOf(text) {
 		return TypedNot, nil
 	}
 	box, _, err := m.inputBox(ctx, name)
@@ -80,36 +77,28 @@ var errNotThere = fmt.Errorf("%w: the message does not stand in its input box an
 
 // stands says that text, pasted by an earlier try with mark, stands in session name's input box alone.
 func (m *Manager) stands(ctx context.Context, name, mark, text string) (bool, error) {
-	typed, err := m.tmux(ctx, "show-options", "-pqv", "-t", "="+name+":", "@fleet_typed")
-	if err != nil {
-		return false, fmt.Errorf("tmux: %w", err)
-	}
-	if strings.TrimSpace(string(typed)) != mark {
+	if typed, _ := m.marks(ctx, name); typed != mark {
 		return false, nil
 	}
 	box, _, err := m.inputBox(ctx, name)
 	return err == nil && isOf(box, text), err
 }
 
-// wholeOf is isOf for a text that Enter is to be pressed on: a box that shows
-// a few letters of it may hold what somebody types there after it was sent, and
-// a paste of another number of lines is another's.
-func wholeOf(box, text string) bool {
+// wholeOf says that a box holds text and nothing else, so that Enter may be
+// pressed on it: the words, the end of a text taller than the box, or the very
+// placeholder, paste, that Claude Code showed for this one.
+func wholeOf(box, text, paste string) bool {
 	if _, _, _, is := scrolled(box); is {
 		return isOf(box, text)
 	}
-	b := loose(box)
-	if m := pasteAlone.FindStringSubmatch(b); m != nil {
-		return cmp.Or(m[1], "0") == strconv.Itoa(strings.Count(text, "\n"))
-	}
-	return b == loose(text)
+	return loose(box) == loose(text) || paste != "" && loose(box) == paste
 }
 
 // Enter sends text that stands in session name's input box since a Say that
 // failed (TypedStands): it presses Enter on it, and never pastes anything. may
-// is as Say's. ErrNotTaking says that Enter was not pressed, or did nothing:
-// a dialog is up, or, ErrDoubt, the text is not there, or not alone; Typed and the
-// transcript say what became of it.
+// is as Say's. ErrNotTaking says that Enter was not pressed: a dialog is up,
+// or, ErrDoubt, the text is not there, or not alone. ErrUnsure is as Say's.
+// Typed and the transcript say what became of it.
 func (m *Manager) Enter(ctx context.Context, name, text string, may func() error) (err error) {
 	text = plainMessage(text)
 	leave, err := m.saying.enter(ctx, name)
@@ -120,7 +109,7 @@ func (m *Manager) Enter(ctx context.Context, name, text string, may func() error
 	if _, err := m.takes(ctx, name); err != nil {
 		return err
 	}
-	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	mark := markOf(text)
 	if stood, err := m.stands(ctx, name, mark, text); err != nil {
 		return err
 	} else if !stood {
@@ -135,29 +124,35 @@ func (m *Manager) Enter(ctx context.Context, name, text string, may func() error
 	defer cancel()
 	drop, unsend := m.saidBy(ctx, name, text), m.sends(text)
 	defer func() {
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrUnsure) {
 			drop()
 			unsend()
 		}
 	}()
+	_, paste := m.marks(ctx, name)
 	pressed := false
 	for range sayTries {
 		box, from, err := m.inputBox(ctx, name)
 		switch {
+		case pressed && err != nil && !errors.Is(err, ErrNotTaking):
+			return notKnown(err)
 		case pressed && (err != nil || !holdsText(box, text)): // sent: its turn may ask something already
-			_, _ = m.tmux(ctx, "set-option", "-p", "-u", "-t", "="+name+":", "@fleet_typed")
+			_ = m.setMarks(ctx, name, "", "")
 			m.touch()
 			return nil
+		case pressed && !wholeOf(box, text, paste): // it was not taken at once, and somebody types there now
+			return notKnown(ErrDoubt)
 		case err != nil:
 			return err
-		case !isOf(box, text) && besides(box, text):
-			return ErrDoubt
-		case !wholeOf(box, text):
+		case !wholeOf(box, text, paste):
 			return ErrDoubt
 		}
 		// Only while the screen is still the one that was just read, with the text in it.
 		out, err := m.runIn(ctx, from, append([]string{"/bin/sh", "-c", pressScript, "sh", "=" + name + ":", "", m.Tmux}, m.tmuxArgs()...))
 		if err != nil {
+			if pressed || !refused(err) {
+				return notKnown(err)
+			}
 			return fmt.Errorf("tmux: %w", err)
 		}
 		if strings.TrimSpace(string(out)) == "moved" {
@@ -165,13 +160,16 @@ func (m *Manager) Enter(ctx context.Context, name, text string, may func() error
 		}
 		pressed = true
 		if err := pause(ctx, saySettle); err != nil {
-			return err
+			return notKnown(err)
 		}
 	}
-	if box, _, err := m.inputBox(ctx, name); pressed && (err != nil || !holdsText(box, text)) {
-		_, _ = m.tmux(ctx, "set-option", "-p", "-u", "-t", "="+name+":", "@fleet_typed")
+	if box, _, err := m.inputBox(ctx, name); pressed && (errors.Is(err, ErrNotTaking) || err == nil && !holdsText(box, text)) {
+		_ = m.setMarks(ctx, name, "", "")
 		m.touch()
 		return nil
 	}
-	return fmt.Errorf("%w: the text stands in its input box, not sent", ErrDoubt)
+	if pressed {
+		return notKnown(errors.New("the text still stands in its input box"))
+	}
+	return fmt.Errorf("%w: its screen keeps changing", ErrNotTaking)
 }

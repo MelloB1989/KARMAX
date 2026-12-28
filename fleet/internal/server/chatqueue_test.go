@@ -40,6 +40,7 @@ type queueDesk struct {
 	died   chan struct{}    // closed when Say was cut off
 	hold   context.Context  // a Say that was cut off returns when it ends
 	mayAt  func(who string) // right before the paste
+	unsure string           // the next Enter's outcome is not known: "lost", or it "went" all the same
 
 	answering sync.Mutex
 }
@@ -88,7 +89,7 @@ func (d *queueDesk) got() []string {
 	return slices.Clone(d.in)
 }
 
-func (d *queueDesk) Say(ctx context.Context, name, text string, may func() error) error {
+func (d *queueDesk) Say(ctx context.Context, name, text string, may func() error) (err error) {
 	d.mu.Lock()
 	d.typing++
 	d.twice = d.twice || d.typing > 1
@@ -103,9 +104,15 @@ func (d *queueDesk) Say(ctx context.Context, name, text string, may func() error
 	}
 	time.Sleep(time.Millisecond)
 	d.mu.Lock()
-	dies := d.dies
-	d.dies = ""
+	dies, unsure := d.dies, d.unsure
+	d.dies, d.unsure = "", ""
 	d.mu.Unlock()
+	if unsure == "lost" {
+		return fmt.Errorf("%w (made up)", desk.ErrUnsure)
+	}
+	if unsure == "went" {
+		defer func() { err = fmt.Errorf("%w (made up)", desk.ErrUnsure) }()
+	}
 	if dies != "before" {
 		d.mu.Lock()
 		if d.stuck {
@@ -436,6 +443,54 @@ func TestQueueKilledWhileTyping(t *testing.T) {
 			}
 			release()
 			stop()
+		})
+	}
+}
+
+// Enter was pressed and nobody knows what came of it: the message is never typed in again, and its files stay its own.
+func TestQueueEnterNotKnown(t *testing.T) {
+	t.Parallel()
+	for how, k := range map[string]struct {
+		typed desk.Typed
+		state string
+	}{
+		"went": {desk.TypedNot, ledger.QueueSent},
+		"lost": {desk.TypedGone, ledger.QueueUnsure},
+		// The pane has no mark of it any more: that is no sign that it was not pasted.
+		"lost, no mark": {desk.TypedNot, ledger.QueueUnsure},
+	} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			c := newQueueRig(t)
+			c.stop()
+			c.att = newAttachRig(t, c.do)
+			c.start()
+			id := c.att.attach(writerIP(1), "chat-mate", "the notes")
+			c.desk.mu.Lock()
+			c.desk.unsure, _, _ = strings.Cut(how, ",")
+			c.desk.typed = k.typed
+			c.desk.mu.Unlock()
+			b, _ := json.Marshal(fleetapi.ChatSend{Text: "one", Files: []string{id}, ID: "message-one", Queue: true})
+			c.do(writerIP(1), "POST", queueChat+"/messages", string(b))
+			c.send(writerIP(2), "message-two", "two", true)
+			c.until("the second is in", func() bool { return slices.Contains(words(c.desk.got()), "two") })
+			all, err := c.db.QueueShown("chat-mate", deskAt(c.f.sessions[4]).Of, "w1@example.com", time.Now().Add(-time.Hour), time.Now().Add(-time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if k.state == ledger.QueueSent && len(all) != 0 || k.state == ledger.QueueUnsure && (len(all) != 1 || all[0].State != k.state) {
+				t.Errorf("%+v", all)
+			}
+			want := 1
+			if k.state == ledger.QueueSent {
+				want = 2
+			}
+			if got := c.desk.got(); len(got) != want {
+				t.Errorf("in: %q", got)
+			}
+			if f, err := c.att.DB.File(id); err != nil || !f.Sent {
+				t.Errorf("its file is not its own any more: %+v %v", f, err)
+			}
 		})
 	}
 }

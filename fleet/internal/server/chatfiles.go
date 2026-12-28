@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/who"
@@ -329,7 +330,7 @@ func (x *chatFiles) going(at attach.At, files []ledger.File, send func() error) 
 	if err != nil {
 		return err
 	}
-	if err = send(); err != nil {
+	if err = send(); err != nil && !errors.Is(err, desk.ErrUnsure) {
 		back()
 	}
 	return err
