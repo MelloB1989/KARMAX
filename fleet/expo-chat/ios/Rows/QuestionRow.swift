@@ -132,15 +132,20 @@ final class QuestionRow: BoxRow {
   }
 
   override func dress(_ ground: UIView) {
-    ground.layer.cornerRadius = style.radius.card
+    // Folded it has no ground, and its words begin at the edge: a round corner would cut them.
+    let radius = folded ? 0 : style.radius.card
     ground.layer.cornerCurve = .continuous
     // While it grows, what is new at its end comes out from behind the edge.
     ground.clipsToBounds = true
     let colour = folded ? style.palette.raised.withAlphaComponent(0) : style.palette.raised
     if ground.window == nil {
       ground.backgroundColor = colour
+      ground.layer.cornerRadius = radius
     } else {
-      UIView.animate(withDuration: 0.3, delay: 0, options: [.allowUserInteraction]) { ground.backgroundColor = colour }
+      UIView.animate(withDuration: 0.3, delay: 0, options: [.allowUserInteraction]) {
+        ground.backgroundColor = colour
+        ground.layer.cornerRadius = radius
+      }
     }
   }
 
