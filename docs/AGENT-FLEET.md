@@ -667,7 +667,7 @@ In karmax.yaml:
     karmax memory open --boundary acme --list list.json           # after you have read and cut the list: it has each note whole
     karmax memory close --boundary acme --list list.json          # all of it back; or close <id>..., or --unknown, or --all
 
-- **What no list holds:** a person's page, a rule, a secret, what was said in a direct chat, a note of which any part has no recorded
+- **What no list holds:** a person's page, a rule, a how-to, a secret, what was said in a direct chat, a note of which any part has no recorded
   source, and one that another note outdates. `propose` says how many of the last two there are, the dry run too.
 - **Notes of which it is not known where they are from.** Older notes have no recorded source, and a scheduled run may have written down
   what it read in a direct chat. They are left out and counted. `propose --with-unknown` makes a list of those alone, each with a
@@ -680,7 +680,14 @@ In karmax.yaml:
   usual list: the daemon cannot tell it from one that a program posted with that token. So "no agent may" is a rule here and not a
   barrier. Give the full token to no agent, loop or script.
 - **What a turn was shown of memory counts.** A note that a turn saves is no better known than what it recalled: after a direct chat's
-  note it stays private, and after one with no recorded source it is not known where it is from, whatever it says itself.
+  note it stays private, and after one with no recorded source it is not known where it is from, whatever it says itself. A group's
+  extraction is shown no note of a direct chat, so what a group corrects in one is a note of its own beside it.
+- **These reads are not noted yet**, so a turn can still save in other words what it read there, as if it were its own: the index tools
+  (`tree_search`, `tree_navigate`), `chat_summaries` and `profile_read`, the memory a voice call is given or looks up, the how-to put
+  before a turn, the HTTP API and the `karmax` command used from inside a session, what an earlier turn of a session that is still open
+  was shown, answers kept or shared between loops, and a loop's own reads while circles are off.
+- **`From` says where a note was written**, not that it was never said in a direct chat: judge each line by what it says. The list says so
+  at its top, and `open --unknown-read` when it asks.
 - **A list from an older version** is made anew for the same notes: `propose --from-list old.json --out new.json`, with `--with-unknown`
   where they have no recorded source. The model judges them again.
 - **Closing.** `close --boundary acme --all` takes back everything. A list or an id by which nothing is open is an error that names what is

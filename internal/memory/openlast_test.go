@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -186,6 +187,62 @@ func TestADirectRecordIsKeptBesideAnother(t *testing.T) {
 		rows, err := db.MemorySources([]string{docKey("ns", doc)})
 		if err != nil || len(rows) != 2 {
 			t.Errorf("%s: %+v %v", name, rows, err)
+		}
+	}
+}
+
+// When a note's words were changed in the store itself, its record is under the
+// words from before.
+func TestWhatWasRewordedInTheStoreIsStillADirectChats(t *testing.T) {
+	for name, x := range map[string]struct {
+		from  Source
+		apart bool
+	}{"a direct chat's": {directChat(), true}, "a group's": {aGroup(), false}} {
+		p := somePeople(t)
+		g := p.Global()
+		p.write(g, "Merlin deploys on Friday.", x.from)
+		all, err := g.As(TheOperator).Survey(context.Background(), 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := ""
+		for _, e := range all {
+			if strings.Contains(e.Content, "Merlin") {
+				id = e.ID
+			}
+		}
+		if err := p.db.UpdateMemoryEntry(id, "Merlin ships at the end of the week."); err != nil {
+			t.Fatal(err)
+		}
+		if s := g.SourceOfFacts([]string{id}); s.Apart != x.apart || !s.Unsure || s.audience() != AudienceOperator {
+			t.Errorf("%s: %+v", name, s)
+		}
+	}
+}
+
+func TestAHowtoIsOnNoList(t *testing.T) {
+	r := howtoRig(t, recordedJudge{})
+	r.howto(deployHowto(), Correction())
+	r.join()
+	id := r.skillOr("")
+	if id == "" {
+		t.Fatal("no how-to was saved")
+	}
+	for _, read := range []bool{false, true} {
+		why, _, err := r.m.closedToAll(context.Background(), MemoryEntry{ID: id, Content: "Deploy with the script."}, nil, read)
+		if err != nil || !strings.Contains(string(why), "a how-to") {
+			t.Errorf("read %v: %q %v", read, why, err)
+		}
+	}
+}
+
+func TestAListSaysAtItsTopWhatFromMeans(t *testing.T) {
+	p := somePeople(t)
+	const want = "From says where a note was written, not that it was never said in a direct chat: judge each line by what it says."
+	for name, got := range map[string]Proposal{"the usual list": p.propose(&wordJudge{}, 0, false), "of the unknown": p.withUnknown()} {
+		b, err := json.Marshal(got)
+		if err != nil || !strings.HasPrefix(string(b), `{"read":"`+want+`"`) {
+			t.Errorf("%s: %s %v", name, b, err)
 		}
 	}
 }

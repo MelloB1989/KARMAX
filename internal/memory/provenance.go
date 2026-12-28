@@ -547,7 +547,12 @@ func (m *Manager) SourceOfFacts(handles []string) Source {
 		for _, f := range splitFacts(e.Content) {
 			got := recorded[factHash(f.text())]
 			if len(got) == 0 {
+				// Its words may have been changed in the store itself, so it may
+				// be any fact of the document that a direct chat said.
 				missing = true
+				for _, all := range recorded {
+					of = append(of, all...)
+				}
 				continue
 			}
 			// Said in several places, it was given to each of them; what is made

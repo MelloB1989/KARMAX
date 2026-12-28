@@ -143,7 +143,7 @@ func (s *Syncer) writer(chat Chat, ms []Message) (peer string, operator bool) {
 
 // recall is what memory holds that a batch may bear on: its chat's name and
 // what was said, one handle per memory. It asks as the chat, which is who may
-// be told what comes of it.
+// be told what comes of it. A group's is shown nothing that a direct chat said.
 func (s *Syncer) recall(ctx context.Context, chat Chat, lines []string, src memory.Source) []memory.SearchResult {
 	q := strings.TrimSpace(chat.Name + " " + strings.Join(lines, " "))
 	if len(q) > 1500 {
@@ -164,6 +164,9 @@ func (s *Syncer) recall(ctx context.Context, chat Chat, lines []string, src memo
 			continue
 		}
 		seen[h.Entry.ID] = true
+		if chat.IsGroup && src.AfterFact(s.mem.SourceOfFacts([]string{h.Entry.ID})).Apart {
+			continue // said in a direct chat: in other words it would pass for the group's
+		}
 		out = append(out, h)
 	}
 	return out
