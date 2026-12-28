@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -194,6 +195,11 @@ const urgentHeader = "⚠️ Urgent — "
 // reportFor is turnReport with the words that open an urgent event's line:
 // the page itself, or a follow-up to one already sent.
 func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header string, older map[string]bool) string {
+	return a.reportOf(turnInput{older: older}, evt, since, response, header)
+}
+
+// reportOf is reportFor for a turn, which reports only what is its own.
+func (a *Agent) reportOf(in turnInput, evt bus.Event, since time.Time, response, header string) string {
 	// The operator's own conversation reports itself: they are in it.
 	if evt.Kind == bus.EventCommsMessage && a.FromOperator(evt) {
 		return ""
@@ -201,7 +207,7 @@ func (a *Agent) reportFor(evt bus.Event, since time.Time, response, header strin
 	p := a.operatingPolicy()
 	var sent []string
 	if p.ToWhatsApp(policy.Sent) {
-		recorded, dests := a.sentSince(since, older)
+		recorded, dests, _ := a.listSentBy(in, since)
 		sent = append(recorded, newDeclarations(declaredSends(response), dests)...)
 	}
 	var b strings.Builder
@@ -405,6 +411,12 @@ func (a *Agent) sentSince(since time.Time, older map[string]bool) (out, dests []
 // listSent is sentSince for a caller that must know when the record could not
 // be read: nothing listed is then not the same as nothing sent.
 func (a *Agent) listSent(since time.Time, older map[string]bool) (out, dests []string, err error) {
+	return a.listSentBy(turnInput{older: older}, since)
+}
+
+// listSentBy is listSent for a turn: what is shown to be another turn's is left
+// to that one (whosesend.go), and an error may come with sends that are good.
+func (a *Agent) listSentBy(in turnInput, since time.Time) (out, dests []string, err error) {
 	if a.store == nil {
 		return nil, nil, nil
 	}
@@ -413,6 +425,27 @@ func (a *Agent) listSent(since time.Time, older map[string]bool) (out, dests []s
 		a.log.Warn("could not list what this turn sent", zap.Error(err))
 		return nil, nil, err
 	}
+	rows = slices.DeleteFunc(rows, func(r store.StoredChannelMessage) bool { return in.older[r.ID] || !a.reportable(r) })
+	rows, err = a.ownSends(in.batch, since, rows)
+	out, dests = a.reportRows(rows)
+	if err == nil && len(out) < len(rows) {
+		err = errToldBefore
+	}
+	return out, dests, err
+}
+
+// reportable reports whether a send is one a turn tells the operator of.
+func (a *Agent) reportable(r store.StoredChannelMessage) bool {
+	// A send seen only by its echo cannot be told apart from a workflow's own
+	// send in the same minutes, so it is not reported as this turn's: it is
+	// recorded so nothing says it twice, not so a turn takes credit for it.
+	return comms.IsAnswerProducer(r.SenderID) && strings.TrimSpace(r.Content) != ackMessage && r.SenderID != comms.ProducerWacli &&
+		!a.IsOperatorChat("", r.ChannelType, r.ChannelID)
+}
+
+// reportRows words the rows nobody was told of yet, and marks them as told: the
+// caller tells of them.
+func (a *Agent) reportRows(rows []store.StoredChannelMessage) (out, dests []string) {
 	a.ops.mu.Lock()
 	defer a.ops.mu.Unlock()
 	if a.ops.reported == nil {
@@ -424,17 +457,7 @@ func (a *Agent) listSent(since time.Time, older map[string]bool) (out, dests []s
 		}
 	}
 	for _, r := range rows {
-		if !comms.IsAnswerProducer(r.SenderID) || strings.TrimSpace(r.Content) == ackMessage {
-			continue
-		}
-		// A send seen only by its echo cannot be told apart from a
-		// workflow's own send in the same minutes, so it is not reported as
-		// this turn's: it is recorded so nothing says it twice, not so a
-		// turn takes credit for it.
-		if r.SenderID == comms.ProducerWacli {
-			continue
-		}
-		if older[r.ID] || a.IsOperatorChat("", r.ChannelType, r.ChannelID) || a.ops.reported[r.ID] != (time.Time{}) {
+		if a.ops.reported[r.ID] != (time.Time{}) {
 			continue
 		}
 		a.ops.reported[r.ID] = time.Now()
@@ -453,11 +476,12 @@ func (a *Agent) listSent(since time.Time, older map[string]bool) (out, dests []s
 		// the name without it, and the dedupe must still see one send.
 		dests = append(dests, r.ChannelID, to, strings.TrimSuffix(to, store.DeviceNameMarker))
 	}
-	return out, dests, nil
+	return out, dests
 }
 
 // sentInSecond is the ids of what is on record as sent in the second at falls
-// in, or since: at a turn's start, what is not that turn's.
+// in, or since: at a turn's start, what is not that turn's. It is nil when that
+// could not be read.
 func (a *Agent) sentInSecond(at time.Time) map[string]bool {
 	ids := map[string]bool{}
 	if a.store == nil {
@@ -466,6 +490,7 @@ func (a *Agent) sentInSecond(at time.Time) map[string]bool {
 	rows, err := a.store.ListOutboundSince(at, 200)
 	if err != nil {
 		a.log.Warn("could not list what was sent as a turn began", zap.Error(err))
+		return nil
 	}
 	for _, r := range rows {
 		ids[r.ID] = true

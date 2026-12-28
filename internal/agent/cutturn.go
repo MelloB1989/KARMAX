@@ -199,8 +199,8 @@ func (a *Agent) takeUpAgain(run context.Context, evt bus.Event) bool {
 func (a *Agent) tellCut(w *turnWork, calls []karmahelper.ToolCallRecord, acted bool) {
 	older := w.olderSends()
 	cause := &turnFailure{calls: calls, err: errTurnCut}
-	done, _ := a.doneDuring(w.started, cause, older)
-	in := turnInput{events: []bus.Event{w.evt}, older: older, unsure: acted && len(done) == 0, work: w}
+	done, known := a.doneDuring(w.started, cause, older)
+	in := turnInput{events: []bus.Event{w.evt}, older: older, unsure: !known || (acted && len(done) == 0), work: w, done: done}
 	a.log.Warn("a turn was cut off by a stop and is not run again",
 		zap.String("event", w.evt.ID), zap.String("kind", string(w.evt.Kind)), zap.Strings("done", done))
 	if !a.processStopping() {
