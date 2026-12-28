@@ -70,6 +70,9 @@ func (r *Runner) InvokeTool(ctx context.Context, name string, input map[string]a
 		return "", fmt.Errorf("wasmloop: %s is busy with another call to its tools and %s waited too long: %w", r.name, name, err)
 	}
 	defer r.unlockTool()
+	if k, ok := r.kit.(ToolKit); ok {
+		callCtx = context.WithValue(callCtx, toolKitKey{r}, k.ForTool())
+	}
 
 	cfg := wazero.NewModuleConfig().
 		WithName("").

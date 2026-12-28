@@ -223,6 +223,29 @@ type wasmKit struct {
 
 	// sends notes what the current run puts in front of people (loopsent.go).
 	sends atomic.Pointer[runSends]
+
+	// of is the workflow's own kit, when this one is of a call of a tool that
+	// the workflow provides.
+	of *wasmKit
+}
+
+// ForTool is wasmloop.ToolKit.ForTool. What the tool was called with is
+// somebody's, and the run that goes on meanwhile may have read nothing: the call
+// has a state of its own. What it sends counts with that run's still.
+func (w *wasmKit) ForTool() wasmloop.Kit {
+	k := &wasmKit{rt: w.rt, loop: w.loop, of: w}
+	run := &loopRunState{read: new(memory.Turn)}
+	run.saw()
+	k.run.Store(run)
+	return k
+}
+
+// whole is the kit that has the trigger and the sends of the current run.
+func (w *wasmKit) whole() *wasmKit {
+	if w.of != nil {
+		return w.of
+	}
+	return w
 }
 
 // runGuest is one run of the workflow: guest runs its module.
@@ -290,6 +313,7 @@ func (w *wasmKit) setTrigger(t loopkit.Trigger) {
 }
 
 func (w *wasmKit) currentTrigger() loopkit.Trigger {
+	w = w.whole()
 	w.trigMu.Lock()
 	defer w.trigMu.Unlock()
 	return w.trigger
@@ -302,7 +326,7 @@ func (w *wasmKit) base() *loopKit {
 		namespace: w.rt.loopNamespace(), rt: w.rt,
 		trigger: w.currentTrigger(),
 		run:     w.run.Load(),
-		sends:   w.sends.Load(),
+		sends:   w.whole().sends.Load(),
 	}
 }
 
@@ -412,7 +436,7 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 		// "they're away" note to the person who asked.
 		trig := w.currentTrigger()
 		if sendsTo(input, triggerChat(trig)) {
-			if err := w.run.Load().refusal("sending into this chat"); err != nil {
+			if err := w.whole().run.Load().refusal("sending into this chat"); err != nil {
 				return "", err
 			}
 			// The operator's own message is never answered as if they were
@@ -429,11 +453,11 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 				}
 			}
 		}
-		w.outbound.Add(1)
+		w.whole().outbound.Add(1)
 		// Durable too: a crash after this must not replay the message into a
 		// second, differently worded send (looptrigger.go).
 		w.rt.markTriggerActed(w.loop, trig)
-		if sends := w.sends.Load(); sends != nil {
+		if sends := w.whole().sends.Load(); sends != nil {
 			came = sends.sending(toolSend(name, input))
 			if strings.HasPrefix(comms.TurnOf(ctx), agent.WorkflowTurn) {
 				ctx = comms.WithTurn(ctx, "") // noted here, so not again as the agent's

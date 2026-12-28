@@ -49,7 +49,7 @@ func TestWrongCodesOfAFleetCloseItsListAlone(t *testing.T) {
 	code, others := shownCode(c, p), shownCode(c, other)
 	n := len(c.sent)
 	for i, guess := range wrongOnes(code, fleetRounds*wrongCodesMost) {
-		if err := c.m.fleetCode(p, guess, "asha@example.com"); err == nil {
+		if err := c.m.fleetCode(p, guess, fmt.Sprintf("person%d@example.com", i/fleetGuessesEach)); err == nil {
 			t.Fatalf("%q is taken", guess)
 		}
 		if i == wrongCodesMost && c.m.fleetCode(p, "") == nil {

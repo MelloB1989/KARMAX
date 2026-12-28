@@ -1555,7 +1555,7 @@ func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, s
 		})
 	}
 	if rt.api != nil {
-		rt.api.OnFleetApprovals(func(p store.StoredProposal, code, login string) error { return m.fleetCode(p, code, login) }, func(p store.StoredProposal) bool { return onlyInApp(s, p) })
+		rt.api.OnFleetApprovals(func(p store.StoredProposal, code, login string) error { return m.fleetCode(p, code, login) }, m.fleetElsewhere)
 	}
 	m.recordFloor = func(id string, onFloor bool) {
 		if id == "" {

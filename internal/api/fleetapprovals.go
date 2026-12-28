@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/approvalwords"
 	"github.com/MelloB1989/karmax/internal/safety"
@@ -30,6 +31,8 @@ const (
 	fleetTokenLeast  = 24
 	// fleetOpenMost is how many of those that wait are given out, newest first.
 	fleetOpenMost = 200
+	// fleetReasonMost is how many characters the reason of a no may have.
+	fleetReasonMost = 1000
 	// byFleet begins DecidedBy of a decision that came through a fleetd.
 	byFleet = "fleet: "
 )
@@ -38,11 +41,12 @@ const (
 type fleetDoor struct {
 	token string
 	// code takes the code that the person with that login gave for a yes to p,
-	// or says why it is not taken; "" has it asked for in the operator's chat.
-	// Nil when they have no such chat.
+	// or says why it is not taken; "" has it asked for in the operator's chat,
+	// and that is a FleetCodeAsked when it is there. Nil when they have no such
+	// chat.
 	code func(p store.StoredProposal, code, login string) error
-	// inApp says that p is answered in the operator's app alone.
-	inApp func(p store.StoredProposal) bool
+	// elsewhere is where alone the code of p is taken, "" when it is here too.
+	elsewhere func(p store.StoredProposal) string
 	// words are those of the approvals given out last, by their hash.
 	mu    sync.Mutex
 	words map[string]fleetWords
@@ -78,11 +82,41 @@ func (d *fleetDoor) wordsOf(p store.StoredProposal) fleetWords {
 	return w
 }
 
+// noteOf is the reason of a no as whoever gave it wrote it, without secrets. The
+// codes in it are not looked for: which word is hidden would say which one is a
+// code, to somebody who may only have guessed.
+func (d *fleetDoor) noteOf(p store.StoredProposal) fleetWords {
+	key := noteKey(p)
+	d.mu.Lock()
+	w, ok := d.words[key]
+	d.mu.Unlock()
+	if ok {
+		return w
+	}
+	note := p.DecisionNote
+	if r := []rune(note); len(r) > fleetReasonMost { // not from here: a longer one is not taken
+		note = string(r[:fleetReasonMost])
+		// Not half of a secret, which would not be known for one.
+		note = note[:strings.LastIndexFunc(note, unicode.IsSpace)+1] + "…"
+	}
+	w.reason = safety.MaskCommands(note)
+	w.masked = w.reason != note
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.words == nil {
+		d.words = map[string]fleetWords{}
+	}
+	d.words[key] = w
+	return w
+}
+
+func noteKey(p store.StoredProposal) string { return "note " + p.Hash() }
+
 // keepOnly forgets the words of all but those in l.
 func (d *fleetDoor) keepOnly(l []store.StoredProposal) {
 	on := make(map[string]bool, len(l))
 	for _, p := range l {
-		on[p.Hash()] = true
+		on[p.Hash()], on[noteKey(p)] = true, true
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -107,11 +141,17 @@ func (s *Server) SetFleetToken(token string) error {
 	return nil
 }
 
-// OnFleetApprovals sets who checks a code, and which approvals are answered in
-// the app alone.
-func (s *Server) OnFleetApprovals(code func(p store.StoredProposal, code, login string) error, inApp func(store.StoredProposal) bool) {
-	s.fleet.code, s.fleet.inApp = code, inApp
+// OnFleetApprovals sets who checks a code, and who says where alone the code of
+// an approval is taken.
+func (s *Server) OnFleetApprovals(code func(p store.StoredProposal, code, login string) error, elsewhere func(store.StoredProposal) string) {
+	s.fleet.code, s.fleet.elsewhere = code, elsewhere
 }
+
+// FleetCodeAsked says that the code of an approval is in the operator's chat, or
+// on its way there. It is why a yes without the code is not taken.
+type FleetCodeAsked string
+
+func (e FleetCodeAsked) Error() string { return string(e) }
 
 // fleetAuth lets in the fleet token and no other, the operator's own included:
 // a decision here is in the name of a person whom only fleetd knows. Every
@@ -165,6 +205,9 @@ type FleetApproval struct {
 	YesElsewhere string       `json:"yes_elsewhere,omitempty"`
 	Decided      *time.Time   `json:"decided,omitempty"`
 	DecidedBy    *FleetPerson `json:"decided_by,omitempty"`
+	// CodeOnly: a decision on it may be a request for the code alone, which is
+	// never a yes. A KARMAX that does not say so does not know that request.
+	CodeOnly bool `json:"code_only"`
 }
 
 // needsCode: only what is known to be off the hard floor, and says what it said
@@ -185,8 +228,8 @@ func (s *Server) yesElsewhere(p store.StoredProposal) string {
 		return ""
 	case s.fleet.code == nil:
 		return "It takes a code, and the operator has no chat to get one in: a yes counts only in their app."
-	case s.fleet.inApp != nil && s.fleet.inApp(p):
-		return "It cannot be shown word for word in the operator's chat, so it has no code: a yes counts only in their app."
+	case s.fleet.elsewhere != nil:
+		return s.fleet.elsewhere(p)
 	}
 	return ""
 }
@@ -198,18 +241,13 @@ func (s *Server) asSeen(p store.StoredProposal) bool {
 }
 
 func (s *Server) forFleet(p store.StoredProposal) FleetApproval {
-	out := FleetApproval{ID: p.ID, Seen: p.Hash(), Raised: p.RaisedIn, At: p.CreatedAt.UTC()}
+	out := FleetApproval{ID: p.ID, Seen: p.Hash(), Raised: p.RaisedIn, At: p.CreatedAt.UTC(), CodeOnly: true}
 	hide := func(text string) string {
 		// A code in here would be another approval's. The codes change, so
 		// this is not kept.
 		got := withheld.Mask(text)
 		out.Masked = out.Masked || got != text
 		return got
-	}
-	clean := func(text string) string {
-		got := safety.MaskCommands(text)
-		out.Masked = out.Masked || got != text
-		return hide(got)
 	}
 	w := s.fleet.wordsOf(p)
 	out.Masked = w.masked
@@ -220,7 +258,9 @@ func (s *Server) forFleet(p store.StoredProposal) FleetApproval {
 	case "":
 		out.Floor.State = "unknown"
 	default:
-		out.Floor.State, out.Floor.Rule = "on", clean(p.NamedFloor())
+		rule := safety.MaskCommands(p.NamedFloor())
+		out.Masked = out.Masked || rule != p.NamedFloor()
+		out.Floor.State, out.Floor.Rule = "on", hide(rule)
 	}
 	if p.Status == "pending" {
 		out.State = "pending"
@@ -236,7 +276,8 @@ func (s *Server) forFleet(p store.StoredProposal) FleetApproval {
 	}
 	out.DecidedBy = decidedBy(p)
 	if out.State == "denied" && strings.HasPrefix(p.DecidedBy, byFleet) {
-		out.Note = clean(p.DecisionNote)
+		note := s.fleet.noteOf(p)
+		out.Note, out.Masked = note.reason, out.Masked || note.masked
 	}
 	return out
 }
@@ -319,6 +360,8 @@ func (s *Server) handleFleetDecision(w http.ResponseWriter, r *http.Request) {
 		Reason  string      `json:"reason"`
 		Code    string      `json:"code"`
 		By      FleetPerson `json:"by"`
+		// CodeOnly asks for the code and decides nothing, whatever Approve says.
+		CodeOnly bool `json:"code_only"`
 	}
 	refuse := func(status int, reason, text string, p *store.StoredProposal) {
 		out := map[string]any{"error": text, "reason": reason}
@@ -333,17 +376,24 @@ func (s *Server) handleFleetDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	by, reason := fleetPerson(in.By), strings.TrimSpace(in.Reason)
 	switch {
-	case in.Approve == nil || in.Seen == "":
+	case in.CodeOnly && (in.Approve != nil && !*in.Approve || reason != "" || strings.TrimSpace(in.Code) != ""):
+		refuse(http.StatusBadRequest, "", "code_only asks for the code and decides nothing: it takes no no, no reason and no code", nil)
+		return
+	case in.Approve == nil && !in.CodeOnly || in.Seen == "":
 		refuse(http.StatusBadRequest, "", "a decision needs approve, true or false, and seen, the text it is on", nil)
 		return
 	case by == "":
 		refuse(http.StatusBadRequest, "", "a decision needs by.login: who decided", nil)
 		return
+	case in.CodeOnly: // what follows is of a decision
 	case *in.Approve && reason != "":
 		refuse(http.StatusBadRequest, "", "a yes is to the text as it stands and takes no reason", nil)
 		return
 	case !*in.Approve && reason == "":
 		refuse(http.StatusBadRequest, "", "a no needs a reason", nil)
+		return
+	case utf8.RuneCountInString(reason) > fleetReasonMost:
+		refuse(http.StatusBadRequest, "", "a reason has at most 1,000 characters", nil)
 		return
 	}
 	id := r.PathValue("id")
@@ -364,7 +414,7 @@ func (s *Server) handleFleetDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.Status != "pending" {
-		if p.DecidedBy == by && p.Hash() == in.Seen && *in.Approve == (p.Status != "rejected") {
+		if !in.CodeOnly && p.DecidedBy == by && p.Hash() == in.Seen && *in.Approve == (p.Status != "rejected") {
 			writeJSON(w, http.StatusOK, map[string]any{"approval": s.forFleet(*p)})
 			return
 		}
@@ -373,6 +423,10 @@ func (s *Server) handleFleetDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Hash() != in.Seen {
 		refuse(http.StatusConflict, fleetChanged, "its text is not what was seen: look again", p)
+		return
+	}
+	if in.CodeOnly {
+		s.askFleetCode(w, *p, in.By.Login, refuse)
 		return
 	}
 	decision := "reject"
@@ -419,4 +473,37 @@ func (s *Server) handleFleetDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("an approval was decided through a fleetd", zap.String("proposal", id), zap.String("decision", decision), zap.String("by", by))
 	writeJSON(w, http.StatusOK, map[string]any{"approval": s.forFleet(*now)})
+}
+
+// What became of a request for the code alone.
+const (
+	fleetCodeSent      = "sent"       // it is in the operator's chat, or on its way
+	fleetCodeNotNeeded = "not_needed" // a yes is taken without one now; none was given
+)
+
+// askFleetCode answers a request for the code of p. It never decides: when no
+// code is needed any more, whoever asked is to say yes anew.
+func (s *Server) askFleetCode(w http.ResponseWriter, p store.StoredProposal, login string, refuse func(status int, reason, text string, p *store.StoredProposal)) {
+	if where := s.yesElsewhere(p); where != "" {
+		refuse(http.StatusForbidden, fleetElsewhere, where, &p)
+		return
+	}
+	if !s.canRunApproval() {
+		refuse(http.StatusServiceUnavailable, "", "KARMAX has no agent to do it with now", &p)
+		return
+	}
+	code := fleetCodeNotNeeded
+	if needsCode(p) {
+		err := s.fleet.code(p, "", login)
+		if asked := FleetCodeAsked(""); !errors.As(err, &asked) {
+			why := "the code could not be asked for"
+			if err != nil {
+				why = err.Error()
+			}
+			refuse(http.StatusForbidden, fleetCode, why, &p)
+			return
+		}
+		code = fleetCodeSent
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"code": code, "approval": s.forFleet(p)})
 }

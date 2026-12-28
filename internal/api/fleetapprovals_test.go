@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +28,7 @@ func fleetServer(t *testing.T) (*Server, *runs) {
 	}
 	s.OnFleetApprovals(func(_ store.StoredProposal, code, _ string) error {
 		if code != "RIGHT" {
-			return errors.New("it takes its code")
+			return FleetCodeAsked("it takes its code")
 		}
 		return nil
 	}, nil)
@@ -312,7 +311,7 @@ func TestOnTheFloorAFleetsYesTakesTheCode(t *testing.T) {
 	if code, out := fleetDecide(t, s, p, said{"code": "RIGHT"}); code != http.StatusForbidden || out["reason"] != "elsewhere" {
 		t.Errorf("%d %v", code, out)
 	}
-	s.OnFleetApprovals(was, func(store.StoredProposal) bool { return true })
+	s.OnFleetApprovals(was, func(store.StoredProposal) string { return "only in the app" })
 	if code, out := fleetDecide(t, s, p, said{"code": "RIGHT"}); code != http.StatusForbidden || out["reason"] != "elsewhere" {
 		t.Errorf("%d %v", code, out)
 	}

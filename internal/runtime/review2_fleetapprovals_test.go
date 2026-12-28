@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http/httptest"
@@ -79,8 +80,9 @@ func TestReview2AToolCalledDuringARunIsNotThatRun(t *testing.T) {
 	}()
 	<-started
 	// What dispatch does for the propose of a provided tool (InvokeTool).
-	w.Calls(wasmloop.FnPropose)
-	err := w.base().Propose("Access", "", "give asha@example.com access")
+	tool := w.ForTool().(*wasmKit)
+	tool.Calls(wasmloop.FnPropose)
+	err := tool.base().Propose("Access", "", "give asha@example.com access")
 	close(end)
 	if err := <-over; err != nil {
 		t.Fatal(err)
@@ -97,14 +99,19 @@ func TestReview2AToolCalledDuringARunIsNotThatRun(t *testing.T) {
 	}
 }
 
-// For the report: once the fleet's tries are used up the list still says that a
-// code will do.
+// Once the fleet's tries are used up, the list says where alone a yes counts.
 func TestReview2AClosedListSaysSo(t *testing.T) {
 	c := newChat(t)
 	p := c.pending("rev2-c", "pay 5", time.Hour)
 	code := shownCode(c, p)
-	for _, guess := range wrongOnes(code, fleetRounds*wrongCodesMost) {
-		_ = c.m.fleetCode(p, guess, "asha@example.com")
+	for i, guess := range wrongOnes(code, fleetRounds*wrongCodesMost) {
+		if why := c.m.fleetElsewhere(p); why != "" {
+			t.Fatalf("closed after %d: %s", i, why)
+		}
+		_ = c.m.fleetCode(p, guess, fmt.Sprintf("person%d@example.com", i/fleetGuessesEach))
+	}
+	if why := c.m.fleetElsewhere(p); !strings.Contains(why, "too many wrong codes were tried") {
+		t.Errorf("the list still says that a code will do: %q", why)
 	}
 	if err := c.m.fleetCode(p, code, "admin@example.com"); err == nil {
 		t.Error("the right code is taken after ten wrong ones")
@@ -184,5 +191,67 @@ func TestOnePersonsGuessesLeaveTheYesToOthers(t *testing.T) {
 	}
 	if err := c.m.fleetCode(p, code, "admin@example.com"); err != nil {
 		t.Errorf("an admin's right code is refused: %v", err)
+	}
+}
+
+// A tool's call reads and settles nothing for the run that goes on, but what it
+// sends is still that run's.
+func TestAToolsCallSharesOnlyTheSendsOfTheRun(t *testing.T) {
+	w := &wasmKit{rt: &KarmaxRuntime{log: zap.NewNop(), cfg: &config.KarmaxConfig{}}, loop: "nightly"}
+	run := &loopRunState{}
+	w.run.Store(run)
+	w.setTrigger(loopkit.Trigger{Kind: loopkit.TriggerSchedule})
+	tool := w.ForTool().(*wasmKit)
+	if k := tool.base(); k.run == run || k.run == nil || k.trigger.Kind != loopkit.TriggerSchedule {
+		t.Errorf("%+v", k)
+	}
+	if other := w.ForTool().(*wasmKit); other.run.Load() == tool.run.Load() {
+		t.Error("two calls share a state")
+	}
+	if tool.whole() != w {
+		t.Error("the sends are not the run's")
+	}
+}
+
+// The door tells a code that is in the chat from one that could not be sent, and
+// its list says when nobody can give one any more.
+func TestTheDoorKnowsWhetherTheCodeWasSent(t *testing.T) {
+	c := newChat(t)
+	p := c.pending("rev2-f", "pay 5", time.Hour)
+	c.down = true
+	if asked := api.FleetCodeAsked(""); errors.As(c.m.fleetCode(p, "", "asha@example.com"), &asked) {
+		t.Errorf("no message went: %q", asked)
+	}
+	c.down = false
+	for range 2 {
+		if asked := api.FleetCodeAsked(""); !errors.As(c.m.fleetCode(p, "", "asha@example.com"), &asked) || len(c.sent) != 1 {
+			t.Fatalf("%q, %d messages", asked, len(c.sent))
+		}
+	}
+	srv := api.New("127.0.0.1:0", 0, "full", "browser", nil, c.db, nil, nil, &config.KarmaxConfig{}, zap.NewNop())
+	srv.OnFleetApprovals(func(p store.StoredProposal, code, login string) error { return c.m.fleetCode(p, code, login) }, c.m.fleetElsewhere)
+	const token = "a-token-of-the-fleet-alone-1234"
+	if err := srv.SetFleetToken(token); err != nil {
+		t.Fatal(err)
+	}
+	listed := func() api.FleetApproval {
+		req := httptest.NewRequest("GET", "/api/fleet/approvals", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		var out struct{ Approvals []api.FleetApproval }
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Approvals) != 1 {
+			t.Fatal(w.Code, err, w.Body)
+		}
+		return out.Approvals[0]
+	}
+	if a := listed(); !a.NeedsCode || a.YesElsewhere != "" || !a.CodeOnly {
+		t.Errorf("%+v", a)
+	}
+	for i, guess := range wrongOnes(approvalCodes.given(p.ID), fleetRounds*wrongCodesMost) {
+		_ = c.m.fleetCode(p, guess, fmt.Sprintf("person%d@example.com", i/fleetGuessesEach))
+	}
+	if a := listed(); a.NeedsCode || !strings.Contains(a.YesElsewhere, "too many wrong codes were tried") {
+		t.Errorf("%+v", a)
 	}
 }

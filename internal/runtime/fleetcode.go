@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/google/uuid"
 )
@@ -18,7 +19,11 @@ const (
 	// fleetRounds times wrongCodesMost wrong codes for one approval, ever, are
 	// taken through a fleetd; after them it is answered elsewhere alone.
 	fleetRounds = 2
-	// fleetGuessGroup holds one entry for each of those.
+	// fleetGuessesEach of them are one person's, so that nobody ends the yes of
+	// everybody else.
+	fleetGuessesEach = 4
+	// fleetGuessGroup holds one entry for each of those; with ":" and a login,
+	// one for each of that person's.
 	fleetGuessGroup = "approval-fleet-guesses"
 	fleetGuessesFor = approvalShownFor
 	// What a fleetd's people may have sent to the operator's chat in an hour,
@@ -28,25 +33,29 @@ const (
 	fleetSendsGroup = "approval-fleet-sends"
 )
 
-var errFleetClosed = errors.New("too many wrong codes were tried: a yes counts only in the operator's own chat or app now")
+var (
+	errFleetClosed    = errors.New("too many wrong codes were tried: a yes counts only in the operator's own chat or app now")
+	errFleetClosedFor = errors.New("too many wrong codes were tried by you for this one: somebody else may still say yes to it here, or the operator in their own chat or app")
+)
 
 // fleetCode takes the code that somebody gave a fleetd for a yes to p, nil when
 // it is the one under p in the operator's chat. That is where the code is asked
 // for when there is none yet: whoever can read it there was given it by the
 // operator, or is them. by is the login of who asks.
 func (m *operatorMirror) fleetCode(p store.StoredProposal, code string, by ...string) error {
+	login := strings.ToLower(strings.TrimSpace(strings.Join(by, " ")))
 	if m.db == nil {
 		return errors.New("it takes a code, and what was tried cannot be counted here")
 	}
 	// Held before the code is looked at, so that no crash and no second try at
 	// the same moment is one that was not counted.
-	release, err := m.fleetGuess(p.ID)
+	release, err := m.fleetGuess(p.ID, login)
 	if err != nil {
 		return err
 	}
 	if code == "" || !approvalCodes.open(p) {
 		release()
-		return m.askFleetCode(p, strings.Join(by, " "))
+		return m.askFleetCode(p, login)
 	}
 	switch approvalCodes.takeAlone(p, code) {
 	case codeRight:
@@ -59,20 +68,61 @@ func (m *operatorMirror) fleetCode(p store.StoredProposal, code string, by ...st
 	return errors.New("that is not the code under it in the operator's chat")
 }
 
-// fleetGuess counts one more wrong code for an approval; release takes it back.
-func (m *operatorMirror) fleetGuess(id string) (release func(), err error) {
+// fleetGuess counts one more wrong code for an approval, of the person with that
+// login when it is given; release takes it back.
+func (m *operatorMirror) fleetGuess(id, login string) (release func(), err error) {
+	all, err := m.fleetGuessIn(fleetGuessGroup, id, fleetRounds*wrongCodesMost, errFleetClosed)
+	if err != nil || login == "" {
+		return all, err
+	}
+	own, err := m.fleetGuessIn(fleetGuessGroup+":"+login, id, fleetGuessesEach, errFleetClosedFor)
+	if err != nil {
+		all()
+		return nil, err
+	}
+	return func() { own(); all() }, nil
+}
+
+// fleetGuessIn takes one of the most places that an approval has in group, or
+// says full.
+func (m *operatorMirror) fleetGuessIn(group, id string, most int, full error) (release func(), err error) {
 	claim := uuid.NewString()
-	for i := range fleetRounds * wrongCodesMost {
+	for i := range most {
 		key := fmt.Sprint(id, ":", i)
-		won, _, err := m.db.KVClaim(fleetGuessGroup, key, fmt.Sprintf(`{"Claim":%q}`, claim), fleetGuessesFor)
+		won, _, err := m.db.KVClaim(group, key, fmt.Sprintf(`{"Claim":%q}`, claim), fleetGuessesFor)
 		if err != nil {
 			return nil, errors.New("it takes a code, and what was tried could not be counted now")
 		}
 		if won {
-			return func() { _, _ = m.db.KVDeleteIf(fleetGuessGroup, key, claim) }, nil
+			return func() { _, _ = m.db.KVDeleteIf(group, key, claim) }, nil
 		}
 	}
-	return nil, errFleetClosed
+	return nil, full
+}
+
+// fleetElsewhere is where alone the code of p is taken, "" when a fleetd's
+// people may give it too.
+func (m *operatorMirror) fleetElsewhere(p store.StoredProposal) string {
+	switch {
+	case m.db == nil: // fleetCode says so
+		return ""
+	case m.fleetClosed(p.ID):
+		return "It takes a code, and too many wrong codes were tried: a yes counts only in the operator's own chat or app now."
+	case onlyInApp(m.db, p):
+		return "It cannot be shown word for word in the operator's chat, so it has no code: a yes counts only in their app."
+	}
+	return ""
+}
+
+// fleetClosed reports that every wrong code an approval may have was tried.
+func (m *operatorMirror) fleetClosed(id string) bool {
+	for i := range fleetRounds * wrongCodesMost {
+		// The last place first: it is the last to be taken.
+		if _, found, err := m.db.KVGet(fleetGuessGroup, fmt.Sprint(id, ":", fleetRounds*wrongCodesMost-1-i)); err != nil || !found {
+			return false
+		}
+	}
+	return true
 }
 
 // askFleetCode has p in the operator's chat with a code, and says so. Nothing
@@ -80,12 +130,12 @@ func (m *operatorMirror) fleetGuess(id string) (release func(), err error) {
 func (m *operatorMirror) askFleetCode(p store.StoredProposal, by string) error {
 	const there = "it takes its code: that is under it in the operator's chat"
 	if approvalCodes.open(p) {
-		return errors.New(there)
+		return api.FleetCodeAsked(there)
 	}
 	m.fleetMu.Lock()
 	if m.fleetAsks[p.ID] {
 		m.fleetMu.Unlock()
-		return errors.New("it takes its code: that is on its way to the operator's chat")
+		return api.FleetCodeAsked("it takes its code: that is on its way to the operator's chat")
 	}
 	if m.fleetAsks == nil {
 		m.fleetAsks = map[string]bool{}
@@ -108,7 +158,7 @@ func (m *operatorMirror) askFleetCode(p store.StoredProposal, by string) error {
 	case onlyInApp(m.db, p) || !approvalCodes.open(p):
 		return errors.New("it cannot be shown word for word in the operator's chat, so it has no code: a yes counts only in their app")
 	}
-	return errors.New(there + " now")
+	return api.FleetCodeAsked(there + " now")
 }
 
 // fleetSends is what a message that somebody asked for through a fleetd is
