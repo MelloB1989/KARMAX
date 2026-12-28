@@ -90,7 +90,7 @@ func (l *lanes) whatItDid(b *turnBatch, started time.Time, older map[string]bool
 		if confirmed, _ := made.confirm(r); confirmed {
 			continue
 		}
-		if l.cameToAnother(b, r) {
+		if l.mayBeAnothers(b, r) {
 			did.Unread = true // the other turn names it; nothing proves this one did not send it
 			continue
 		}

@@ -479,9 +479,13 @@ func (a *Agent) reportRows(rows []store.StoredChannelMessage) (out, dests []stri
 	return out, dests
 }
 
+// olderUnread stands among the ids of sentInSecond, where no message has it, when
+// the record could not be read: a send of that second may be older then.
+const olderUnread = ""
+
 // sentInSecond is the ids of what is on record as sent in the second at falls
-// in, or since: at a turn's start, what is not that turn's. It is nil when that
-// could not be read.
+// in, or since: at a turn's start, what is not that turn's. When that could not
+// be read it holds olderUnread, and it is never nil: callers add to it.
 func (a *Agent) sentInSecond(at time.Time) map[string]bool {
 	ids := map[string]bool{}
 	if a.store == nil {
@@ -490,7 +494,8 @@ func (a *Agent) sentInSecond(at time.Time) map[string]bool {
 	rows, err := a.store.ListOutboundSince(at, 200)
 	if err != nil {
 		a.log.Warn("could not list what was sent as a turn began", zap.Error(err))
-		return nil
+		ids[olderUnread] = true
+		return ids
 	}
 	for _, r := range rows {
 		ids[r.ID] = true

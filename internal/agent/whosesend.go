@@ -45,26 +45,23 @@ var errLeftToAnother = errors.New("another turn tells of a send that nobody has 
 var errToldBefore = errors.New("a send was told of before")
 
 // tookSession notes that a turn has the session from now on. before is
-// sentInSecond(from), and nil when that could not be read: then nothing can be
-// shown to have come after it, and nothing is taken for this turn's.
+// sentInSecond(from).
 func (l *lanes) tookSession(b *turnBatch, from time.Time, before map[string]bool) {
-	if before == nil {
-		return
-	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holds = append(l.holds, &sessionHold{b: b, from: from.Truncate(time.Second), before: before})
 }
 
 // holdOf is the hold a send came in: the last one begun before it. It is nil
-// when none had. Held under mu.
-func (l *lanes) holdOf(r store.StoredChannelMessage) *sessionHold {
+// when none had. It is not sure when the send came in the second that hold began
+// and what was on record then could not be read. Held under mu.
+func (l *lanes) holdOf(r store.StoredChannelMessage) (h *sessionHold, sure bool) {
 	for _, h := range slices.Backward(l.holds) {
 		if !h.before[r.ID] && !r.CreatedAt.Before(h.from) {
-			return h
+			return h, !h.before[olderUnread] || r.CreatedAt.Unix() > h.from.Unix()
 		}
 	}
-	return nil
+	return nil, true
 }
 
 // cameToAnother reports whether a send nobody has on record is, by the session,
@@ -72,17 +69,26 @@ func (l *lanes) holdOf(r store.StoredChannelMessage) *sessionHold {
 func (l *lanes) cameToAnother(b *turnBatch, r store.StoredChannelMessage) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	h := l.holdOf(r)
-	return h != nil && h.b != b
+	h, sure := l.holdOf(r)
+	return h != nil && h.b != b && sure
+}
+
+// mayBeAnothers is cameToAnother for a caller that must not take another turn's
+// send for b's: it is also true when nobody can say.
+func (l *lanes) mayBeAnothers(b *turnBatch, r store.StoredChannelMessage) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	h, sure := l.holdOf(r)
+	return !sure || h != nil && h.b != b
 }
 
 // leaveTo leaves a send nobody has on record to the turn it came to, which tells
-// of it. It reports false when it is b's, or that turn has ended.
+// of it. It reports false when it is b's or may be, or that turn has ended.
 func (l *lanes) leaveTo(b *turnBatch, r store.StoredChannelMessage) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	h := l.holdOf(r)
-	if h == nil || h.b == b || !h.over.IsZero() || l.closed || l.ctx.Err() != nil {
+	h, sure := l.holdOf(r)
+	if h == nil || h.b == b || !sure || !h.over.IsZero() || l.closed || l.ctx.Err() != nil {
 		return false
 	}
 	if h.left = append(h.left, r); len(h.left) == 1 {

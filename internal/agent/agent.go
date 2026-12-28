@@ -1893,7 +1893,8 @@ func (a *Agent) repliedSince(target string, since time.Time, older map[string]bo
 
 // repliesSince is the text of each message repliedSince counts, newest first.
 func (a *Agent) repliesSince(target string, since time.Time, older map[string]bool) (said []string) {
-	return a.repliesOf(nil, target, since, older)
+	said, _ = a.repliesOf(nil, target, since, older)
+	return said
 }
 
 // answeredSince is repliedSince for lane turn b: whether a send to the chat is
@@ -1915,26 +1916,31 @@ func (a *Agent) repliesSince(target string, since time.Time, older map[string]bo
 //
 // Each record stands for one message of the same words: another turn's first,
 // then b's, then nobody's, and another's failed ones last. When what others sent
-// cannot be read, or the chat's history cannot, nothing counts as the answer.
+// cannot be read, or the chat's history cannot, nothing counts as the answer. When
+// what was on record as the turn began could not be read, a send of that second
+// counts only if it is on record as b's: it may be the turn before's.
 // Where it is in doubt the chat may hear an answer twice, but never none. With no
-// turn to ask for (b is nil) every send counts.
+// turn to ask for (b is nil) every other send counts.
 func (a *Agent) answeredSince(b *turnBatch, target string, since time.Time, older map[string]bool) bool {
-	return len(a.repliesOf(b, target, since, older)) > 0
+	said, _ := a.repliesOf(b, target, since, older)
+	return len(said) > 0
 }
 
 // repliesOf is repliesSince, less what other turns than b are on record as
-// sending to target.
-func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older map[string]bool) (said []string) {
+// sending to target. known is false when there may be more than it says, for
+// something could not be read.
+func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older map[string]bool) (said []string, known bool) {
 	if a.store == nil || target == "" {
-		return nil
+		return nil, true
 	}
+	known = true
 	l := a.laneSet()
 	others, err := a.othersSent(b, target, since)
 	if err != nil {
 		// What another turn sent would pass for the answer, and b's own would
 		// not go out.
 		a.log.Warn("could not read what other turns sent", zap.String("chat", target), zap.Error(err))
-		return nil
+		return nil, false
 	}
 	ours := a.ownSent(b, target)
 	rows, err := a.store.ListChannelMessages(target, 10)
@@ -1942,7 +1948,7 @@ func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older ma
 		// An unreadable history is not evidence of an answer: ghosting the
 		// operator is worse than repeating KARMAX.
 		a.log.Warn("could not check what already went to this chat", zap.Error(err))
-		return nil
+		return nil, false
 	}
 	for _, r := range rows {
 		if !strings.EqualFold(r.Direction, "outbound") {
@@ -1967,17 +1973,20 @@ func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older ma
 			continue
 		case ours[k] > 0:
 			ours[k]--
+		case older[olderUnread] && r.CreatedAt.Unix() <= since.Unix():
+			known = false
+			continue
 		case others.nobodys[k] > 0:
 			others.nobodys[k]--
 		case others.failed[k] > 0:
 			others.failed[k]--
 			continue
-		case b != nil && l != nil && l.cameToAnother(b, r):
+		case b != nil && l != nil && l.mayBeAnothers(b, r):
 			continue // nothing shows it to be b's
 		}
 		said = append(said, r.Content)
 	}
-	return said
+	return said, known
 }
 
 // ownSent counts, by their recorded text, what b is on record as sending to chat.
