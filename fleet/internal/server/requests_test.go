@@ -928,8 +928,10 @@ func TestAQuestionDecidesNothing(t *testing.T) {
 		body := func(kind string) string {
 			return fmt.Sprintf(`{"to":"owner","kind":%q,"title":"x","choices":[{"id":"later"},{"id":%q}]}`, kind, id)
 		}
-		if rec := m.api("POST", fleetapi.PathRequests, "lead-token-shop", body("question")); rec.Code != 400 || !strings.Contains(rec.Body.String(), "--kind approval") {
-			t.Errorf("a question with %q: %d %s", id, rec.Code, rec.Body)
+		for _, kind := range []string{"question", "blocked"} {
+			if rec := m.api("POST", fleetapi.PathRequests, "lead-token-shop", body(kind)); rec.Code != 400 || !strings.Contains(rec.Body.String(), "--kind approval") {
+				t.Errorf("a %s with %q: %d %s", kind, id, rec.Code, rec.Body)
+			}
 		}
 		m.ask(body("approval"))
 	}
@@ -953,14 +955,18 @@ func TestAQuestionsLabelsDecideNothing(t *testing.T) {
 	}
 	for _, x := range [][2]string{{"x1", "Approve"}, {"yes", "Deploy now"}, {"a", "I approved it"}, {"a", "Sign off"}, {"a", "sign-off"}, {"a", "Signed off"},
 		{"a", "SIGNOFF"}, {"a", "Pass"}, {"a", "It passed"}, {"a", "Override the check"}, {"a", "Overriding"}, {"a", "Yes, redeploy"}, {"a", "Deployment"},
-		{"a", "Release 1.2"}, {"a", "Merge it"}, {"a", "merging"}, {"a", "Delete."}, {"a", "undelete"}, {"a", "\u2705 Rejected"}, {"a", "yes_merge"}, {"deploy-now", ""}} {
-		rec := m.api("POST", fleetapi.PathRequests, "lead-token-shop", body("question", "x", x[0], x[1]))
-		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "--kind approval") || !strings.Contains(rec.Body.String(), "danger") {
-			t.Errorf("a question with %q: %d %s", x, rec.Code, rec.Body)
+		{"a", "Release 1.2"}, {"a", "Merge it"}, {"a", "merging"}, {"a", "Delete."}, {"a", "undelete"}, {"a", "\u2705 Rejected"}, {"a", "yes_merge"}, {"deploy-now", ""},
+		{"a", "Pay now"}, {"a", "It is paid"}, {"a", "Payment"}, {"a", "Send it"}, {"a", "resend"}, {"a", "Sent"}} {
+		for _, kind := range []string{"question", "blocked"} {
+			rec := m.api("POST", fleetapi.PathRequests, "lead-token-shop", body(kind, "x", x[0], x[1]))
+			if rec.Code != 400 || !strings.Contains(rec.Body.String(), "--kind approval") || !strings.Contains(rec.Body.String(), "danger") {
+				t.Errorf("a %s with %q: %d %s", kind, x, rec.Code, rec.Body)
+			}
 		}
 		m.ask(body("approval", "x", x[0], x[1]))
 	}
-	for _, label := range []string{"Blue", "Yes", "Keep the password", "Passport", "Let it emerge", "Submerged", "Sign in", "Turn it off", "Design off-white", "Compass"} {
+	for _, label := range []string{"Blue", "Yes", "Keep the password", "Passport", "Let it emerge", "Submerged", "Sign in", "Turn it off", "Design off-white", "Compass", "The payload", "PayPal", "Ask the sender", "At present", "Deny", "It failed"} {
+		m.ask(body("blocked", "Who can approve the release?", "yes", label))
 		m.ask(body("question", "Should the deploy page be blue?", "yes", label))
 	}
 	x := ext.Request{Notice: ext.Notice{To: []string{"bob@example.org"}, Title: "x", Key: "label"}, Kind: "question", Choices: []ext.Choice{{ID: "yes", Label: "Deploy now"}}}
