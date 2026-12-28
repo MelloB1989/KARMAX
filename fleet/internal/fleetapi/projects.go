@@ -294,6 +294,7 @@ type Job struct {
 	Commit string `json:"commit,omitempty"`
 	Clean  *bool  `json:"clean,omitempty"`
 	// Files the commit has and the job did not get, for compute.ship_deny lists their names: the first 20, and how many.
+	// Clean is false with more than 20, or with source code among them.
 	Held      []string `json:"held,omitempty"`
 	HeldCount int      `json:"held_count,omitempty"`
 	// The stored secrets the job ran with, by name and never by value; empty until it runs. Always

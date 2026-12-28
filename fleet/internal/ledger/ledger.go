@@ -161,7 +161,7 @@ func migrate(db *sql.DB) error {
 		{"approvals", "decided_name", "TEXT"},
 		{"jobs", "public", "INTEGER"},
 		{"jobs", "reruns", "INTEGER"},
-		{"jobs", "commit_sha", "TEXT"},
+		{"jobs", "shipped_commit", "TEXT"}, // not commit_sha: older builds read job_specs' by that name alone
 		{"jobs", "clean", "INTEGER"},
 		{"jobs", "held", "TEXT"},
 		{"jobs", "held_count", "INTEGER"},
@@ -200,7 +200,27 @@ func migrate(db *sql.DB) error {
 			}
 		}
 	}
-	return nil
+	return moveShippedCommit(db)
+}
+
+// moveShippedCommit takes jobs.commit_sha, as a few builds called shipped_commit, out of the way: with it, a build that
+// knows only job_specs.commit_sha cannot read a job.
+func moveShippedCommit(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('jobs') WHERE name='commit_sha'`).Scan(&n); err != nil || n == 0 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{`UPDATE jobs SET shipped_commit=commit_sha WHERE commit_sha IS NOT NULL`, `ALTER TABLE jobs DROP COLUMN commit_sha`} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Close closes the ledger.

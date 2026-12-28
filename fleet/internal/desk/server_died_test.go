@@ -103,6 +103,7 @@ func TestALivingServerWithoutItsSocketIsNoRestart(t *testing.T) {
 	lead := d.create(fleetapi.DeskCreate{Name: "lead-shop", Dir: "~/code", Command: "claude --model opus"})
 	d.used(lead.Claude)
 	d.list(0)
+	eventually(t, "the lead's first start", func() bool { return len(d.starts()) > 0 }) // it writes it once it runs
 	starts := len(d.starts())
 	socket := strings.TrimSpace(d.tmux("display-message", "-p", "#{socket_path}"))
 	pid, _, _ := strings.Cut(d.st.Server, ".")
