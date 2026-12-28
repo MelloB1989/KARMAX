@@ -130,6 +130,8 @@ func migrate(db *sql.DB) error {
 		{"tasks", "given", "TEXT"},
 		{"tasks", "auto_closed", "INTEGER"},
 		{"tasks", "ended_grants", "TEXT"},
+		{"reopenings", "sender", "TEXT"},
+		{"reopenings", "seen", "INTEGER"},
 		{"relays", "reminded", "INTEGER"},
 		{"relays", "reminded_up", "INTEGER"},
 		{"secret_grants_v2", "ahead", "INTEGER"},

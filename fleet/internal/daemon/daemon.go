@@ -123,6 +123,9 @@ type Fleet struct {
 	// holdAfter is how long a message that must not be lost (send) is tried
 	// before it is held for later.
 	holdAfter time.Duration
+	// quietWait is how long a follow-up that opens a task again waits for a
+	// session that was just written to (reserveReopened).
+	quietWait time.Duration
 	// rights is RightsChanged's (access.go).
 	rights struct {
 		mu      sync.Mutex
@@ -246,6 +249,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		modelPoll: modelPoll, modelWait: modelWait, sessionWait: sessionWait, orchestratorAskPoll: orchestratorAskPoll,
 		leadBriefTries: leadBriefTries, leadBriefEvery: leadBriefEvery, jobBoardLimit: jobBoardLimit,
 		sudoCheck: sudoCheck, rescueHere: rescueHere, hostRun: HostRun, hostDocker: HostDocker}
+	f.quietWait = f.holdAfter + 2*cfg.Thresholds.Tick
 	configureGit(f.gitOptions())
 	f.hostExec = f.readHost
 	f.cleanLock = cleanLock
@@ -271,8 +275,10 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		_ = db.UpsertAgent(ledger.Agent{Name: w.Name, Host: w.Host, Account: w.Account, Models: w.Models,
 			Container: w.Container, Image: cfg.Image, Enabled: st.Phase != reconcile.Disabled, Reason: st.DisabledReason})
 	}
-	if err := f.settleReopenings(time.Now()); err != nil { // reopen_task.go
-		return nil, err
+	if cfg.Tasks.CloseAfter() > 0 {
+		if err := f.settleTasks(time.Now()); err != nil { // reopen_task.go
+			return nil, err
+		}
 	}
 	return f, nil
 }
@@ -1906,6 +1912,9 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 		// Its transcript in the container is this archive plus whatever came
 		// after; restoring would overwrite that with the older copy.
 		return fmt.Errorf("%s is already running session %s; nothing to restore", name, cur)
+	}
+	if on := f.reopeningOn(name); on != "" && on == task && st.Task != task {
+		return fmt.Errorf("%w: %s was given other work meanwhile", ErrConflict, name)
 	}
 	if st.Phase == reconcile.Working {
 		return fmt.Errorf("%s is mid-turn; restore when it is idle", name)
