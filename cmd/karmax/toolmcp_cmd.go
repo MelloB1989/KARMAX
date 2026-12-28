@@ -21,6 +21,7 @@ import (
 // starts it (circle.MCPConfig), and it is that session's only way to KARMAX.
 func newToolMCPCmd() *cobra.Command {
 	var tokenFile, api, only string
+	var memory bool
 	cmd := &cobra.Command{
 		Use:    "mcp",
 		Short:  "Serve one circle's KARMAX tools over MCP on stdin and stdout (started by KARMAX for a confined session)",
@@ -39,13 +40,34 @@ func newToolMCPCmd() *cobra.Command {
 			if strings.TrimSpace(api) == "" {
 				return fmt.Errorf("--api is required")
 			}
+			if memory {
+				h := &httpToolAPI{base: strings.TrimRight(api, "/"), token: token}
+				return circle.ServeMemory(c.Context(), c.InOrStdin(), c.OutOrStdout(), h.memory)
+			}
 			return circle.Serve(c.Context(), os.Stdin, os.Stdout, &httpToolAPI{base: strings.TrimRight(api, "/"), token: token}, strings.Split(only, ","))
 		},
 	}
 	cmd.Flags().StringVar(&tokenFile, "token-file", "", "file holding the circle's token, readable by this user only")
 	cmd.Flags().StringVar(&api, "api", "", "the daemon's API URL")
 	cmd.Flags().StringVar(&only, "only", "", "comma-separated tools this circle may see and call")
+	cmd.Flags().BoolVar(&memory, "memory", false, "serve recall_memory, save_memory and find_skill, for the turn the session is on")
 	return cmd
+}
+
+// memory is circle.MemoryPost over the daemon's routes.
+func (h *httpToolAPI) memory(ctx context.Context, route string, body map[string]any) (string, bool, error) {
+	if body == nil {
+		body = map[string]any{}
+	}
+	out, code, err := h.do(ctx, http.MethodPost, "/api/memory/"+route, body, 3*time.Minute)
+	if err != nil {
+		return "", true, err
+	}
+	if code >= 300 {
+		return "refused or failed: " + asStr(out["error"]), true, nil
+	}
+	failed, _ := out["failed"].(bool)
+	return asStr(out["text"]), failed, nil
 }
 
 // circleToken reads the circle's token from its file, which must be this

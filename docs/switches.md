@@ -319,10 +319,10 @@ Each switch below has the same lines: what it does when on, what must be true fi
 
 ### KARMAX_MEMORY_SCOPES
 
-- **On:** `on`: anyone but you sees only memories said in their own chat or marked for everyone in their boundary. `shadow`: nothing is held back, but the log shows what would be. `1`, `true` and `yes` are `on` too. Unset or the off words are off; any other value is off, with the start warning. Restart.
-- **First:** For `on`, every reader in the code must say who asks; otherwise `on` stays shadow and logs `memory: scopes stay in shadow: some code still reads memory without saying who asks`. Run `shadow` first.
-- **With:** Filters what `KARMAX_MEMORY_FIND` adds. `KARMAX_PEOPLE=on` makes the rule strict whatever this says; `KARMAX_MEMORY_PACK` does not. With `KARMAX_WORK=on`, any value but off turns on notes.
-- **Check:** Log `memory: scopes: would withhold` with the memory ids.
+- **On:** `on`: anyone but you sees only memories said in their own chat or marked for everyone in their boundary. A session's `recall_memory`, `save_memory` and `find_skill`, and its `karmax memory search`, answer for the turn it is on at that moment. `shadow`: nothing is held back, but the log shows what would be. `count`: nothing is held back, and only numbers are logged, for each kind of turn. `1`, `true` and `yes` are `on` too. Unset or the off words are off; any other value is off, with the start warning. Restart.
+- **First:** For `on`, every reader in the code must say who asks; otherwise `on` stays shadow and logs `memory: scopes stay in shadow: some code still reads memory without saying who asks`. An operator: with no chat known as yours and `KARMAX_PEOPLE` not on, `on` is not in force, memory is read as before, and the log and the app say why. Take a server that reads the same store by itself out of `harness.mcp_servers`: this rule does not reach it. Run `count` or `shadow` first.
+- **With:** Filters what `KARMAX_MEMORY_FIND` adds. `KARMAX_PEOPLE=on` makes the rule strict whatever this says; `KARMAX_MEMORY_PACK` does not. With `KARMAX_WORK=on`, any value but off and `count` turns on notes.
+- **Check:** Log `memory: scopes: would withhold` with the memory ids; with `count`, `memory: scopes: counted, nothing held back`, at most every 10 minutes.
 - **Open rows:** No state; it only filters reads.
 - **Back:** Unset and restart. Nothing is left behind.
 

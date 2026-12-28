@@ -63,6 +63,7 @@ type Server struct {
 	sessionCircle  func(run string) (circle.Circle, bool)
 	sessionActor   func(run string) (work.Actor, bool)
 	sessionTurn    func(sessiontoken.Bearer) context.Context
+	sessionNotes   func(run string) *memory.Turn
 	strictSessions bool
 	onPaired       func(store.Device)
 	agents         *agent.Registry
@@ -297,6 +298,8 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("DELETE /api/loops/registry/{name}", srv.auth(srv.handleLoopsRegistryUninstall))
 	mux.HandleFunc("GET /api/memory/tree", srv.appAuth(srv.handleMemoryTree))
 	mux.HandleFunc("GET /api/memory/entries", srv.appAuth(srv.handleMemoryEntries))
+	mux.HandleFunc("POST /api/memory/recall", srv.auth(srv.handleSessionRecall))
+	mux.HandleFunc("POST /api/memory/save", srv.auth(srv.handleSessionSave))
 	mux.HandleFunc("POST /api/memory/recall-for", srv.auth(srv.handleRecallFor))
 	mux.HandleFunc("POST /api/memory/keep-for", srv.auth(srv.handleKeepFor))
 	mux.HandleFunc("POST /api/memory/open", srv.auth(srv.handleOpenMemory))
@@ -397,6 +400,7 @@ var browserScopedRoutes = map[string]func(*http.Request) bool{
 	"GET /api/tools":          func(*http.Request) bool { return true },
 	"POST /api/tools/{name}":  func(*http.Request) bool { return true },
 	"GET /api/memory/entries": isMemorySearch,
+	"POST /api/memory/recall": func(*http.Request) bool { return true },
 }
 
 // sessionSearchLimit is how many memories one search from a session returns:
@@ -472,8 +476,9 @@ type sessionCtxKey struct{}
 // and its name in the record of live work, zero where the token names no run
 // that still goes on.
 type apiSession struct {
-	who memory.Asker
-	by  work.Actor
+	who  memory.Asker
+	from memory.Source
+	by   work.Actor
 }
 
 // SetSessionSource gives the server where the work of one of the supervisor's
@@ -497,6 +502,11 @@ func (s *Server) SetSessionActor(fn func(run string) (work.Actor, bool)) { s.ses
 // changes no rights. Call it before the server starts.
 func (s *Server) SetSessionTurn(fn func(sessiontoken.Bearer) context.Context) { s.sessionTurn = fn }
 
+// SetSessionNotes gives the server where one run of a session notes what its
+// turn was shown of memory, nil between turns: for the sessions SetSessionTurn
+// says nothing of. Call it before the server starts.
+func (s *Server) SetSessionNotes(fn func(run string) *memory.Turn) { s.sessionNotes = fn }
+
 // asSession keeps with a request who the session that makes it works for.
 func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.Context {
 	var from memory.Source
@@ -506,7 +516,7 @@ func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.C
 	case b.Session != "" && s.sessionSource != nil:
 		from = s.sessionSource(b.Session)
 	}
-	is := apiSession{who: from.Asker()}
+	is := apiSession{who: from.Asker(), from: from}
 	is.who.Strict = s.strictSessions
 	if b.Session != "" && s.sessionActor != nil {
 		if by, ok := s.sessionActor(b.Session); ok {
@@ -534,6 +544,9 @@ func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.C
 				ctx = memory.InTurn(ctx, t)
 			}
 		}
+	}
+	if b.Session != "" && s.sessionNotes != nil && memory.TurnFrom(ctx) == nil {
+		ctx = memory.InTurn(ctx, s.sessionNotes(b.Session))
 	}
 	return ctx
 }

@@ -38,6 +38,9 @@ var workerRoutes = map[string]func(*http.Request) bool{
 	"GET /api/memory/entries": func(r *http.Request) bool {
 		return isMemorySearch(r) || r.Method == http.MethodGet && r.URL.RawQuery == url.Values{"limit": {"10000"}}.Encode()
 	},
+	// recall_memory, save_memory and find_skill.
+	"POST /api/memory/recall": anyRequest,
+	"POST /api/memory/save":   anyRequest,
 	// karmax status, scheduler list and scheduler run.
 	"GET /api/loops/health":   anyRequest,
 	"GET /api/activity":       anyRequest,

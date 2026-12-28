@@ -28,7 +28,8 @@ const workerTok = "work-secret"
 
 // routesForWorker is every route the worker token may use when asked for nothing
 // in particular. Memory is not in it, as in routesForASession.
-var routesForWorker = []string{"GET /api/tools", "POST /api/tools/{name}", "GET /api/loops/health", "GET /api/activity", "POST /api/jobs/{id}/run"}
+var routesForWorker = []string{"GET /api/tools", "POST /api/tools/{name}", "GET /api/loops/health", "GET /api/activity", "POST /api/jobs/{id}/run",
+	"POST /api/memory/recall", "POST /api/memory/save"}
 
 func newWorkerServer(t *testing.T) *Server {
 	t.Helper()

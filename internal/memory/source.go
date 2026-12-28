@@ -40,6 +40,9 @@ type Source struct {
 	// Conversation is the chat's key; Chat is the provider's own id for it.
 	Conversation string `json:"conversation,omitempty"`
 	Chat         string `json:"chat,omitempty"`
+	// Wider is the key of the chat this conversation is a part of, such as a
+	// thread's space: the same people read both. Empty for a whole chat.
+	Wider string `json:"wider,omitempty"`
 	// Person is who wrote the message.
 	Person string `json:"person,omitempty"`
 	// Writer is the other person of a direct chat a note was extracted from,
@@ -124,6 +127,7 @@ func ChatSource(channel, account, chat, person, messageID string, at time.Time) 
 }
 
 func (s Source) in(c bus.Conversation) Source {
+	s.Wider = bus.Conversation{Channel: c.Channel, ID: c.Wider}.Key()
 	if s.Conversation = c.Key(); s.Conversation != "" {
 		s.Audience = s.Conversation
 	} else {
@@ -231,6 +235,17 @@ func sameChat(a, b Source) bool {
 		(a.Conversation == b.Conversation || a.Account == "" || b.Account == "")
 }
 
+// sameWhole reports two sources of one chat, or of parts of one.
+func sameWhole(a, b Source) bool {
+	whole := func(s Source) string {
+		if s.Wider != "" {
+			return s.Wider
+		}
+		return s.Conversation
+	}
+	return whole(a) != "" && whole(a) == whole(b)
+}
+
 // sameAudience reports two sources whose facts may be told to the same people.
 func sameAudience(a, b Source) bool {
 	return a.audience() == b.audience() ||
@@ -264,7 +279,7 @@ func Narrowest(of ...Source) Source {
 			out.Audience = AudienceOperator
 		}
 		for _, f := range []struct{ a, b *string }{
-			{&out.Channel, &s.Channel}, {&out.Account, &s.Account}, {&out.Conversation, &s.Conversation}, {&out.Chat, &s.Chat},
+			{&out.Channel, &s.Channel}, {&out.Account, &s.Account}, {&out.Conversation, &s.Conversation}, {&out.Wider, &s.Wider}, {&out.Chat, &s.Chat},
 			{&out.Person, &s.Person}, {&out.Writer, &s.Writer}, {&out.Boundary, &s.Boundary}, {&out.MessageID, &s.MessageID}, {&out.Item, &s.Item},
 		} {
 			if *f.a != *f.b {

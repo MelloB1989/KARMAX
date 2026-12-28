@@ -86,6 +86,10 @@ type Turn struct {
 	mu    sync.Mutex
 	seen  Source   // Apart and Unsure alone
 	chats []Source // the chats it read, or documents of somebody in one
+
+	// What its reads found, and what the rule would have told (rulecount.go).
+	counted     bool
+	found, told int
 }
 
 // Saw notes for the turn of ctx what it was shown that no Reader gave it, and
@@ -143,7 +147,7 @@ func (s Source) AfterTurn(ctx context.Context) Source {
 	was := s
 	s.Apart, s.Unsure = s.Apart || t.seen.Apart, s.Unsure || t.seen.Unsure
 	for _, c := range t.chats {
-		if c.Conversation != s.Conversation { // what is said in its own chat is its own
+		if !sameWhole(c, s) { // what is said in its own chat is its own
 			s.Apart, s.Unsure = s.Apart || !c.several(), s.Unsure || c.several()
 		}
 	}

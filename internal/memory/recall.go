@@ -25,11 +25,16 @@ const (
 	ScopesShadow
 	// ScopesOn: the rule holds.
 	ScopesOn
+	// ScopesCount: a plain search that only counts what the rule would
+	// withhold (rulecount.go).
+	ScopesCount
 )
 
-// ScopesFromEnv is KARMAX_MEMORY_SCOPES: shadow or on, anything else is off.
+// ScopesFromEnv is KARMAX_MEMORY_SCOPES: count, shadow or on, anything else is off.
 func ScopesFromEnv() Scoping {
 	switch switches.Level("KARMAX_MEMORY_SCOPES") {
+	case "count":
+		return ScopesCount
 	case "shadow":
 		return ScopesShadow
 	case "on":
@@ -89,7 +94,7 @@ func AskerFrom(ctx context.Context) Asker {
 // Asker is who an answer to work from this source goes to.
 func (s Source) Asker() Asker {
 	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary,
-		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Person: s.Person, Direct: s.Direct, Group: s.Group}}
+		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Wider: s.Wider, Person: s.Person, Direct: s.Direct, Group: s.Group}}
 }
 
 // Source is where work comes from whose answer goes to this asker.
@@ -113,7 +118,7 @@ func (a Asker) may(s Source) bool {
 		if a.own != nil {
 			return a.own(s)
 		}
-		return a.Conversation == audience || audience == s.Conversation && sameChat(a.at, s)
+		return a.Conversation == audience || audience == s.Conversation && (sameChat(a.at, s) || sameWhole(a.at, s))
 	}
 }
 
@@ -186,6 +191,9 @@ func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, err
 	if who.Strict {
 		scopes = ScopesOn
 	}
+	if scopes == ScopesCount && TurnFrom(ctx) == nil {
+		ctx = InTurn(ctx, new(Turn)) // a read of no turn is counted as one
+	}
 	find := m.semantic
 	if q.Exact {
 		find = m.phrase
@@ -248,6 +256,12 @@ func (m *Manager) scoped(ctx context.Context, q Query, who Asker, scopes Scoping
 		return Recalled{Results: found, DegradedSince: since}, nil // facts have their own rule, and bring no other
 	}
 	allowed, withheld, err := m.allowed(ctx, found, who)
+	if scopes == ScopesCount {
+		if err == nil {
+			m.countRule(ctx, who, len(found), len(allowed), len(withheld))
+		}
+		return Recalled{Results: found, DegradedSince: since}, nil
+	}
 	if scopes == ScopesShadow {
 		if err != nil {
 			m.log.Warn("memory: scopes: could not judge a recall", zap.Error(err))

@@ -818,6 +818,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 
 	memFactory := memory.NewFactory(filepath.Join(dataDir, "memory"), s, log)
 	forbidden.attach(memFactory)
+	if holdScopes(memFactory, chatsOn, people, log) {
+		alertNotices = append(alertNotices, noOperatorForScopes)
+	}
 	memFactory.TellOperator(func(title, body string) { builtin.PushAppNotification(s, "", "alert", title, body) })
 
 	// Long-term memory IS GitLoom when a key is configured. Without one KARMAX
@@ -1364,12 +1367,13 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		log.Warn("a group is listed among the operator's chats: with KARMAX_PEOPLE=on it is answered as a group, "+
 			"also when the operator writes there, and gets nothing of the operator's", zap.Int("groups", len(groups)))
 	}
-	strict, uncut := memoryRules(peopleOn)
+	strict, uncut := memoryRules(peopleOn, rt.scopes())
 	toolscope.Set(toolscope.Rules{Config: cfg.ForOthers, Memory: uncut, People: peopleOn})
 	if apiSrv != nil {
 		apiSrv.SetSessionSource(rt.turnSource, strict)
 		apiSrv.SetSessionActor(rt.runActor)
 		apiSrv.SetSessionTurn(rt.sessionTurn)
+		apiSrv.SetSessionNotes(rt.sessionNotes)
 		apiSrv.SetSessionCircle(rt.sessionCircle)
 		apiSrv.SetOnPaired(rt.tellPaired)
 	}

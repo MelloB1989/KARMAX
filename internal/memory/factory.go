@@ -33,6 +33,7 @@ type ManagerFactory struct {
 	reconcile    Reconciler
 	reconcileCfg ReconcileConfig
 	scopes       Scoping
+	counter      ruleCounter
 	facts        *facts
 	people       *peopleDirs
 	subjects     SubjectRegister
@@ -94,6 +95,13 @@ func (f *ManagerFactory) UseHowtos(j HowtoJudge) {
 // UseScopes sets how Recall applies its rule. It starts as ScopesFromEnv.
 func (f *ManagerFactory) UseScopes(s Scoping) {
 	f.each(func() { f.scopes = allowedScopes(s, f.log) })
+}
+
+// Scopes is how the rule holds in this process.
+func (f *ManagerFactory) Scopes() Scoping {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.scopes
 }
 
 // each changes a setting and gives it to every manager.
@@ -294,6 +302,7 @@ func (f *ManagerFactory) StopAll() {
 	stops := []func(){f.stopSettling, f.stopOut}
 	f.stopOut, f.stopSettling = nil, nil
 	f.mu.Unlock()
+	f.counter.log(f.log)
 	for _, stop := range stops {
 		if stop != nil {
 			stop() // not under the lock: they take it
