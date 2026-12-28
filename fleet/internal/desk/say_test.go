@@ -3,6 +3,7 @@ package desk
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -101,9 +102,9 @@ echo "$*" >> '`+log+`'
 id=$2
 stty raw -echo
 printf '\033[?2004h\033[H\033[2J`+rule+`\r\n❯ \r\n`+rule+`\r\n'
-mkdir -p '`+cdir+`/sessions'
+mkdir -p '`+cdir+`/sessions' '`+cdir+`/projects/x'
 printf '{"pid":%d,"sessionId":"%s","status":"idle","name":"x"}\n' $$ "$id" > '`+cdir+`/sessions/'$$.json
-FAKE_BOX=/dev/null FAKE_BOX_RAW='`+got+`' '`+bin+`' -test.run '^TestFakeBox$'
+FAKE_BOX_SAID='`+cdir+`/projects/x/'$id.jsonl FAKE_BOX=/dev/null FAKE_BOX_RAW='`+got+`' '`+bin+`' -test.run '^TestFakeBox$'
 `)
 }
 
@@ -229,9 +230,9 @@ func leftDesk(t *testing.T) (d *testDesk, got, refuse string) {
 	cdir := filepath.Join(d.home, ".claude")
 	testexec.WriteScript(t, d.Claude, `#!/bin/sh
 stty raw -echo
-mkdir -p '`+cdir+`/sessions'
+mkdir -p '`+cdir+`/sessions' '`+cdir+`/projects/x'
 printf '{"pid":%d,"sessionId":"%s","status":"idle","name":"x"}\n' $$ "$2" > '`+cdir+`/sessions/'$$.json
-FAKE_BOX='`+got+`' '`+bin+`' -test.run '^TestFakeBox$'
+FAKE_BOX_SAID='`+cdir+`/projects/x/'$2.jsonl FAKE_BOX='`+got+`' '`+bin+`' -test.run '^TestFakeBox$'
 `)
 	tmux := filepath.Join(t.TempDir(), "tmux")
 	testexec.WriteScript(t, tmux, `#!/bin/sh
@@ -310,6 +311,12 @@ func TestFakeBox(t *testing.T) {
 			f, _ := os.OpenFile(got, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 			fmt.Fprintf(f, "%q\n", text)
 			f.Close()
+			if log := os.Getenv("FAKE_BOX_SAID"); log != "" {
+				line, _ := json.Marshal(map[string]any{"type": "user", "timestamp": time.Now().UTC(), "message": map[string]any{"content": text}})
+				f, _ := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+				f.Write(append(line, '\n'))
+				f.Close()
+			}
 			text, paste = "", ""
 		case 0x15:
 			r := rows()

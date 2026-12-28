@@ -50,7 +50,7 @@ func TestReviewEnterOnAPartShown(t *testing.T) {
 	if typed, err := d.Typed(ctx, "lead-shop", text); err != nil || typed != TypedStands {
 		t.Fatal(typed, err)
 	}
-	if err := d.Enter(ctx, "lead-shop", text, func() error { return nil }); err != nil || box() != "" {
+	if err := d.Enter(ctx, "lead-shop", text, func() error { return nil }); err != nil && !errors.Is(err, ErrUnsure) || box() != "" { // the transcript has only the part that this box held
 		typed, _ := d.Typed(ctx, "lead-shop", text)
 		t.Errorf("%v; Typed still says stands: %v", err, typed == TypedStands)
 	}
