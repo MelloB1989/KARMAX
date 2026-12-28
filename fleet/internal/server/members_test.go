@@ -195,9 +195,13 @@ func rigListener(m *memberRig) http.Handler {
 		WithLog(func(u fleetapi.AccessUse) { m.mu.Lock(); defer m.mu.Unlock(); m.f.uses = append(m.f.uses, u) }))
 }
 
+// write saves the file in one step: written in place it is empty for a moment, and an open stream that looks then ends.
 func (m *memberRig) write(text string) {
 	m.t.Helper()
-	if err := os.WriteFile(m.file, []byte(text), 0o600); err != nil {
+	if err := os.WriteFile(m.file+".new", []byte(text), 0o600); err != nil {
+		m.t.Fatal(err)
+	}
+	if err := os.Rename(m.file+".new", m.file); err != nil {
 		m.t.Fatal(err)
 	}
 }
