@@ -3,10 +3,13 @@ package desk
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
@@ -141,6 +144,40 @@ func TestABigTranscriptIsCopiedAsAStream(t *testing.T) {
 	var b bytes.Buffer
 	if _, err := (&atMost{w: &b, left: 3}).Write([]byte("four")); err == nil || b.Len() != 0 {
 		t.Fatal("no limit")
+	}
+}
+
+// A lead's transcript in its own user's home is copied through sudo, the newest one of its id; one that is not there
+// or that this fleetd may not read says so.
+func TestATranscriptOfAnotherUserIsCopiedThroughSudo(t *testing.T) {
+	t.Parallel()
+	d := newTestDesk(t)
+	home := t.TempDir()
+	d.Sudo = sudoShim(t, home, t.TempDir(), filepath.Join(t.TempDir(), "sudo.log"))
+	id := "0b5e7c1a-1111-4222-8333-944455556666"
+	for dir, body := range map[string]string{"-old": "old", "-code": strings.Repeat("x", 3<<20)} {
+		p := filepath.Join(home, ".claude", "projects", dir)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, id+".jsonl"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(home, ".claude", "projects", "-old", id+".jsonl"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	var n counter
+	if err := d.CopyTranscript(ctx, leadUser, id, &n); err != nil || n != 3<<20 {
+		t.Fatalf("%d bytes, %v", n, err)
+	}
+	if err := d.CopyTranscript(ctx, leadUser, "1c2d3e4f-0000-4000-8000-000000000000", &n); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := d.CopyTranscript(ctx, "other", id, &n); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused sudo is not a missing transcript: %v", err)
 	}
 }
 
