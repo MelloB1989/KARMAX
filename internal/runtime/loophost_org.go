@@ -9,6 +9,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -217,7 +218,7 @@ func (k *loopKit) ProposeTo(role, title, summary, action string) (string, error)
 	id := uuid.New().String()
 	if err := k.rt.store.CreateProposal(store.StoredProposal{
 		ID: id, AgentID: k.loopName, Kind: "role:" + role,
-		Title: title, Summary: summary, ProposedAction: action, Status: "pending",
+		Title: title, Summary: summary, ProposedAction: action, Status: "pending", RaisedIn: builtin.RaisedIn(k.source()),
 	}); err != nil {
 		return "", err
 	}

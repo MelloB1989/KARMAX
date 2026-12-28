@@ -29,6 +29,7 @@ type StoredProposal struct {
 	// See approvalMigrations.
 	RaisedHash string
 	RaisedBy   string
+	RaisedIn   string // RaisedOwn, RaisedChat, or "" when it is not known
 	AgreedHash string
 	RunAction  string
 	RunState   string // one of the Run constants, "" when nothing was to be run
@@ -37,7 +38,7 @@ type StoredProposal struct {
 const proposalCols = `id, agent_id, COALESCE(kind,''), title, COALESCE(summary,''), ` +
 	`COALESCE(context,''), COALESCE(proposed_action,''), status, COALESCE(decision_note,''), ` +
 	`COALESCE(result,''), COALESCE(decided_by,''), COALESCE(floor,''), created_at, decided_at, ` +
-	`raised_hash, raised_by, agreed_hash, COALESCE(run_action,''), run_state`
+	`raised_hash, raised_by, agreed_hash, COALESCE(run_action,''), run_state, raised_in`
 
 // Proposal floor values. "" means unknown — no one has classified it — and a
 // paired phone may approve only a proposal recorded as FloorOff. A rule a
@@ -96,9 +97,9 @@ func (s *Store) CreateProposal(p StoredProposal) error {
 	}
 	p.Floor = floorRule(p.Floor)
 	_, err := s.exec(
-		`INSERT INTO proposals (id, agent_id, kind, title, summary, context, proposed_action, status, floor, raised_hash, raised_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.AgentID, p.Kind, p.Title, p.Summary, p.Context, p.ProposedAction, p.Status, p.Floor, p.Hash(), p.RaisedBy,
+		`INSERT INTO proposals (id, agent_id, kind, title, summary, context, proposed_action, status, floor, raised_hash, raised_by, raised_in)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.AgentID, p.Kind, p.Title, p.Summary, p.Context, p.ProposedAction, p.Status, p.Floor, p.Hash(), p.RaisedBy, p.RaisedIn,
 	)
 	return err
 }
@@ -158,7 +159,7 @@ func scanProposals(rows *sql.Rows) ([]StoredProposal, error) {
 		var decided sql.NullTime
 		if err := rows.Scan(&p.ID, &p.AgentID, &p.Kind, &p.Title, &p.Summary, &p.Context,
 			&p.ProposedAction, &p.Status, &p.DecisionNote, &p.Result, &p.DecidedBy, &p.Floor, &p.CreatedAt, &decided,
-			&p.RaisedHash, &p.RaisedBy, &p.AgreedHash, &p.RunAction, &p.RunState); err != nil {
+			&p.RaisedHash, &p.RaisedBy, &p.AgreedHash, &p.RunAction, &p.RunState, &p.RaisedIn); err != nil {
 			return nil, err
 		}
 		if decided.Valid {

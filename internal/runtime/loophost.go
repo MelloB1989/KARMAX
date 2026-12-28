@@ -878,7 +878,7 @@ func (k *loopKit) Propose(title, summary, action string) error {
 	if strings.TrimSpace(title) == "" || strings.TrimSpace(action) == "" {
 		return fmt.Errorf("propose: title and action are required")
 	}
-	_, err := builtin.CreateProposal(k.rt.store, k.agentID, "task", title, summary, action, "normal")
+	_, err := builtin.CreateProposalFrom(k.rt.store, k.source(), k.agentID, "task", title, summary, action, "normal")
 	return err
 }
 

@@ -91,7 +91,7 @@ func (t *ProposeTool) Execute(ctx context.Context, input map[string]any) (tools.
 		}), nil
 	}
 
-	id, err := raise(t.Store, store.StoredProposal{AgentID: t.AgentID, Kind: kind, Title: title, Summary: summary, ProposedAction: action, Floor: floor, RaisedBy: raiser}, urgency)
+	id, err := raise(t.Store, store.StoredProposal{AgentID: t.AgentID, Kind: kind, Title: title, Summary: summary, ProposedAction: action, Floor: floor, RaisedBy: raiser, RaisedIn: RaisedIn(memory.SourceFrom(ctx))}, urgency)
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("create proposal: %w", err)), nil
 	}
@@ -123,6 +123,11 @@ func CreateProposalOnFloor(s *store.Store, agentID, kind, title, summary, action
 	return raise(s, store.StoredProposal{AgentID: agentID, Kind: kind, Title: title, Summary: summary, ProposedAction: action, Floor: floor}, urgency)
 }
 
+// CreateProposalFrom is CreateProposal with the source of the work that raises it.
+func CreateProposalFrom(s *store.Store, from memory.Source, agentID, kind, title, summary, action, urgency string) (string, error) {
+	return raise(s, store.StoredProposal{AgentID: agentID, Kind: kind, Title: title, Summary: summary, ProposedAction: action, RaisedIn: RaisedIn(from)}, urgency)
+}
+
 // raisedBy is the conversation a turn is in, "" when it is in none.
 func raisedBy(ctx context.Context) string {
 	from := memory.SourceFrom(ctx)
@@ -130,6 +135,18 @@ func raisedBy(ctx context.Context) string {
 		return ""
 	}
 	return strings.Join([]string{from.Channel, from.Account, from.Conversation, from.Chat}, "|")
+}
+
+// RaisedIn is whose the place is that a proposal comes from, as far as its
+// source says.
+func RaisedIn(from memory.Source) string {
+	switch {
+	case from.Operator:
+		return store.RaisedOwn
+	case from.Conversation != "" || from.Chat != "":
+		return store.RaisedChat
+	}
+	return ""
 }
 
 func raise(s *store.Store, p store.StoredProposal, urgency string) (string, error) {

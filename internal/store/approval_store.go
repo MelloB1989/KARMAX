@@ -47,6 +47,25 @@ const (
 	RunUnknown = "unknown" // KARMAX stopped meanwhile: it is not begun again
 )
 
+// Where a proposal was raised.
+const (
+	RaisedOwn  = "own"  // by KARMAX by itself, or in the operator's own chat
+	RaisedChat = "chat" // in a chat with somebody else in it
+)
+
+// ProposalsDecidedWithin are the approvals decided within that time, newest
+// first.
+func (s *Store) ProposalsDecidedWithin(within time.Duration, limit int) ([]StoredProposal, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT `+proposalCols+` FROM proposals WHERE status <> 'pending' AND decided_at >= datetime('now', ?) ORDER BY decided_at DESC LIMIT ?`,
+		fmt.Sprintf("-%d seconds", int(within.Seconds())), limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanProposals(rows)
+}
+
 // Hash stands for the exact text of a proposal.
 func (p StoredProposal) Hash() string { return p.hashWith(p.ProposedAction) }
 

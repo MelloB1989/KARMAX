@@ -56,6 +56,10 @@ const (
 // app's inbox. approve carries it out through the operator's own approval
 // path, and what it sends is reported after, like any turn's.
 type operatorMirror struct {
+	// fleetVoid counts the codes voided through a fleetd, by proposal: fleetcode.go.
+	fleetMu   sync.Mutex
+	fleetVoid map[string]int
+
 	log  *zap.Logger
 	send func(text string) error
 	// post sends what is about an approval and returns the message's id. An
@@ -1443,6 +1447,9 @@ func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, s
 			_ = m.tell(p, text) // logged
 			builtin.PushAppNotificationQuiet(s, agentID, "alert", "Not known whether it was done", safety.MaskCommands(text))
 		})
+	}
+	if rt.api != nil {
+		rt.api.OnFleetApprovals(m.fleetCode, func(p store.StoredProposal) bool { return onlyInApp(s, p) })
 	}
 	m.recordFloor = func(id string, onFloor bool) {
 		if id == "" {
