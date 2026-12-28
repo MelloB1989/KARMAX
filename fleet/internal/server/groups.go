@@ -51,8 +51,9 @@ var errEmpty = errors.New("the file is empty; to take all access away write grou
 type Groups struct {
 	Path string
 	Log  func(format string, args ...any)
-	// WideMemory and Boundary are fleet.yaml's memory.wide and memory.boundary:
-	// without the first a file that gives more of memory than what is shared is broken.
+	// WideMemory and Boundary are fleet.yaml's memory.wide and memory.boundary.
+	// A file whose memory rights do not fit them counts without those rights
+	// (custom.Config.MemoryFault): nothing else of it is lost.
 	WideMemory bool
 	Boundary   string
 	// Fits, when set, is what of a file that parses does not fit the fleet.
@@ -77,6 +78,7 @@ type Groups struct {
 	bad     bool
 	broke   time.Time               // when it broke
 	why     string                  // what is wrong with it
+	noMem   string                  // why the good one's memory rights do not count
 	over    bool                    // BrokenGrace is over
 	good    custom.Config           // the last good file
 	file    map[string]custom.Group // what counts of it
@@ -149,8 +151,15 @@ func (g *Groups) now() map[string]custom.Group {
 			broken = g.emptied(c)
 		}
 		if broken == nil {
+			had := g.noMem
+			g.noMem = ""
+			if fault := c.MemoryFault(g.Boundary, g.WideMemory); fault != nil {
+				g.noMem, c = fault.Error(), c.WithoutMemory()
+			}
 			g.good, g.file, g.bad, g.over, g.why = c, c.Groups, false, false, ""
-			if was {
+			if g.noMem != "" {
+				said = g.memoryOff()
+			} else if was || had != "" {
 				said = g.Path + " is good again: its groups have their access"
 			}
 			if w := c.Warnings(); len(w) > 0 && g.Log != nil {
@@ -213,14 +222,14 @@ func (g *Groups) settled(is string, now time.Time) bool {
 	return true
 }
 
-// parse is a file's text, with every check that there is.
+// memoryOff says that the memory rights of the file do not count.
+func (g *Groups) memoryOff() string {
+	return "customize.yaml: no group has memory until this is fixed, and all else of the file counts (fleetctl access check): " + g.noMem
+}
+
+// parse is a file's text, with every check that takes all rights away.
 func (g *Groups) parse(b []byte) (custom.Config, error) {
 	c, err := custom.Parse(g.Path, b)
-	if err == nil && !g.WideMemory {
-		if err = c.OnlySharedMemory(); err != nil {
-			err = fmt.Errorf("%s: %w", g.Path, err)
-		}
-	}
 	if err == nil && g.Fits != nil {
 		if err = g.Fits(c); err != nil {
 			err = fmt.Errorf("%s: %w", g.Path, err)
@@ -240,6 +249,11 @@ func (g *Groups) emptied(c custom.Config) error {
 // check is what is wrong with a text, were it the file's.
 func (g *Groups) check(text string) (warnings []string, err error) {
 	c, err := g.parse([]byte(text))
+	if err == nil {
+		if err = c.MemoryFault(g.Boundary, g.WideMemory); err != nil {
+			err = fmt.Errorf("%s: %w", g.Path, err)
+		}
+	}
 	if err == nil { // no reason for the groups to lose their rights, so not in parse
 		if err = exthost.Check(c); err != nil {
 			err = fmt.Errorf("%s: %w", g.Path, err)
@@ -267,6 +281,8 @@ func (g *Groups) Warning() string {
 		clock = time.Now
 	}
 	switch {
+	case !g.bad && g.noMem != "":
+		return g.memoryOff()
 	case !g.bad:
 		return ""
 	case g.over:

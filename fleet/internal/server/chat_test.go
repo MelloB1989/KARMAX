@@ -236,7 +236,7 @@ func newChatRig(t *testing.T) *chatRig {
 	}}
 	c.yaml(c.groups())
 	var mu sync.Mutex
-	c.g = &Groups{WideMemory: true, Path: c.file, Moved: c.d.moved.fire, Log: func(f string, a ...any) {
+	c.g = &Groups{WideMemory: true, Boundary: "acme", Path: c.file, Moved: c.d.moved.fire, Log: func(f string, a ...any) {
 		mu.Lock()
 		defer mu.Unlock()
 		c.logged = append(c.logged, fmt.Sprintf(f, a...))

@@ -9,6 +9,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
@@ -139,7 +140,7 @@ func (m *Manager) withMemory(ctx context.Context, t *Turn, c Chat) (notes string
 	}
 	notes, err := m.Memory.Notes(ctx, c, by, text, false)
 	if err != nil {
-		m.Log("chat %s: memory was not read: %v", c.ID, err)
+		m.Log("chat %s: memory was not read: %s", c.ID, outbound.Detail(err))
 		return ""
 	}
 	if notes == "" {
@@ -165,7 +166,7 @@ func (m *Manager) recall(ctx context.Context, c Chat, args []string) string {
 	}
 	notes, err := m.Memory.Notes(ctx, c, by, words, true)
 	if err != nil {
-		m.Log("chat %s: memory was not read: %v", c.ID, err)
+		m.Log("chat %s: memory was not read: %s", c.ID, outbound.Detail(err))
 		return "Memory was not read. The operator can see why in the log."
 	}
 	if notes == "" {
