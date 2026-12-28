@@ -102,7 +102,7 @@ func TestARequestForACodeSaysWhatBecameOfIt(t *testing.T) {
 	if code != http.StatusOK || out["code"] != "sent" || a["needs_code"] != true || a["code_only"] != true || a["state"] != "pending" {
 		t.Errorf("%d %v", code, out)
 	}
-	if len(asked) != 1 || asked[0] != "|asha@example.com" {
+	if len(asked) != 1 || asked[0] != "|asha@example.com Asha Example" {
 		t.Errorf("%q", asked)
 	}
 

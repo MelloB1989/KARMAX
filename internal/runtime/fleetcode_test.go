@@ -315,7 +315,8 @@ func TestAProposalKeepsWhereItWasRaised(t *testing.T) {
 // The words of one approval can name the code of another.
 func TestAFleetsListHasNoCode(t *testing.T) {
 	c := newChat(t)
-	code := shownCode(c, c.pending("fleet-h", "pay 5", time.Hour))
+	p := c.pending("fleet-h", "pay 5", time.Hour)
+	code := shownCode(c, p)
 	if err := c.db.CreateProposal(store.StoredProposal{ID: "fleet-i", Title: "Say yes " + code, ProposedAction: "send " + code}); err != nil {
 		t.Fatal(err)
 	}
@@ -328,8 +329,11 @@ func TestAFleetsListHasNoCode(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	w := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w, req)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "fleet-i") || strings.Contains(w.Body.String(), code) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "fleet-i") || !strings.Contains(w.Body.String(), "Say yes "+code) || strings.Contains(w.Body.String(), "masked") {
 		t.Errorf("%d, code %s: %s", w.Code, code, w.Body)
+	}
+	if approvalCodes.open(p) {
+		t.Error("the list has a code that is taken")
 	}
 }
 
