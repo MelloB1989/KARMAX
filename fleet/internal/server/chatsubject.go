@@ -84,6 +84,19 @@ func taken(ps []profileRight, profile, subject string, held []agentchat.Chat) *a
 	return &agentchat.TakenError{Subject: subject, Chats: there, Join: ps[most].PerSubject == 1}
 }
 
+// joins is the chat of the same profile that a start goes on in as things are
+// now, "" for none: files that were uploaded for that chat may come with it.
+func (a agentChats) joins(c *Caller, m *agentchat.Manager, start agentchat.Chat) string {
+	held := slices.DeleteFunc(m.All(), func(x agentchat.Chat) bool {
+		return !x.Ended.IsZero() || !strings.EqualFold(x.Owner, start.Owner)
+	})
+	t := taken(a.starts(c, m, start.Profile), start.Profile, start.About(), held)
+	if t == nil || !t.Join || t.Chats[0].Profile != start.Profile {
+		return ""
+	}
+	return t.Chats[0].ID
+}
+
 // withSubject is the list of the chats on one subject.
 func (a agentChats) withSubject(r *http.Request, m *agentchat.Manager) (any, error) {
 	subject := r.URL.Query().Get("subject")
