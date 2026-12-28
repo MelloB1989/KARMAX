@@ -941,3 +941,36 @@ func TestAnItemSaysWhetherItsReaderMayAnswer(t *testing.T) {
 		t.Errorf("their own: %s", got)
 	}
 }
+
+// adasChat hangs for Ada alone.
+type adasChat struct{ sent []string }
+
+func (c *adasChat) Send(ctx context.Context, m outbound.PersonMessage) error {
+	if m.Email == "ada@example.com" {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	c.sent = append(c.sent, m.Email)
+	return nil
+}
+func (c *adasChat) Close(context.Context, string, string) error { return nil }
+
+func TestAHangingChatDoesNotDelayAnothers(t *testing.T) {
+	m := newRequestRig(t)
+	c := &adasChat{}
+	m.q.Chat, m.q.stepFor = c, 20*time.Millisecond
+	const hanging = 5
+	for i := range hanging {
+		m.ask(fmt.Sprintf(`{"to":"owner","kind":"question","title":"q%d"}`, i))
+	}
+	m.at = m.at.Add(time.Second)
+	m.ask(`{"to":"bob@example.org","kind":"question","title":"for Bob"}`)
+	steps := 0
+	for ; len(c.sent) == 0 && steps < 50; steps++ {
+		m.step()
+		m.at = m.at.Add(time.Minute) // Ada's are due again soon after each try
+	}
+	if steps > hanging+1 {
+		t.Errorf("Bob's went out after %d steps, behind %d that hang", steps, hanging)
+	}
+}
