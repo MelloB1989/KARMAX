@@ -374,6 +374,9 @@ func (rt *KarmaxRuntime) closeFinishedRun(r store.LoopRun, n runNotes) {
 	if went, unsure := sureOrNot(n.Entries); len(went)+len(unsure) > 0 {
 		names := sentNames
 		body := "Everything had gone out; only the end could not be written down. Nothing is left to do, and it is not run again."
+		if len(unsure) > 0 {
+			body = "It came to its end; only that could not be written down. It is not run again."
+		}
 		if len(went) > 0 {
 			body += " Sent: " + rt.sentGroups(went, &names) + "."
 		}

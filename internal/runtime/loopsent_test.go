@@ -734,3 +734,16 @@ func TestACallTheAgentPlacedIsToldAsACall(t *testing.T) {
 		t.Errorf("told %q", notes)
 	}
 }
+
+// One that went on after a send nobody can be sure of does not say that
+// everything went.
+func TestAFinishedRunWithAnUnsureSendSaysSo(t *testing.T) {
+	rt, _ := sentRuntime(t, t.TempDir())
+	rt.closeFinishedRun(store.LoopRun{ID: "run-1", Loop: "daily"}, runNotes{Done: true, Entries: []runEntry{
+		{Kind: "a message to", To: sentPeople[:1], Text: "hello", State: sendWent},
+		{Kind: "a message to", To: sentPeople[1:2], Text: "hello", State: sendUnsure}}})
+	notes := sentNotices(t, rt)
+	if len(notes) != 1 || strings.Contains(notes[0], "Everything had gone out") || !strings.Contains(notes[0], "check whether it arrived: a message to "+sentPeople[1]) {
+		t.Errorf("told %q", notes)
+	}
+}
