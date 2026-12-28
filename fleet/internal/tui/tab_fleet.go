@@ -532,8 +532,8 @@ func slotLine(c *Ctx, s fleetapi.Worker, w int, dense bool) string {
 func doing(c *Ctx, s fleetapi.Worker) string {
 	t := c.Theme
 	switch {
-	case !s.SignedOut.IsZero():
-		return paint(t.Alert, fleetapi.SignedOutNote(s.SignedOut))
+	case !s.SignedOut.IsZero(): // short: the detail pane has it in full
+		return paint(t.Alert, "signed out "+s.SignedOut.Local().Format("2 Jan 15:04"))
 	case s.Task != "":
 		return lipgloss.NewStyle().Foreground(t.Text).Render(taskSlug(s.Task))
 	case s.State == "cooling" && !s.Cooling.IsZero():
