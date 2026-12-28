@@ -268,14 +268,15 @@ func codeSpan(text string, codes map[string]bool) (from, to int, ok bool) {
 	return codeSpanIn(text, codes, false)
 }
 
-// codeSpanIn is codeSpan; anywhere finds a code also inside a longer word.
-func codeSpanIn(text string, codes map[string]bool, anywhere bool) (from, to int, ok bool) {
-	type letter struct {
-		r        rune
-		from, to int
-		starts   bool // a word
-	}
-	var letters []letter
+// codeLetter is a letter or digit of a text as a code is read.
+type codeLetter struct {
+	r        rune
+	from, to int
+	starts   bool // a word
+}
+
+func lettersOf(text string) []codeLetter {
+	var letters []codeLetter
 	gap := true
 	for i, r := range text {
 		if unicode.IsMark(r) {
@@ -283,10 +284,16 @@ func codeSpanIn(text string, codes map[string]bool, anywhere bool) (from, to int
 		}
 		l := looksLike(r)
 		if l != 0 {
-			letters = append(letters, letter{l, i, i + utf8.RuneLen(r), gap})
+			letters = append(letters, codeLetter{l, i, i + utf8.RuneLen(r), gap})
 		}
 		gap = l == 0
 	}
+	return letters
+}
+
+// codeSpanIn is codeSpan; anywhere finds a code also inside a longer word.
+func codeSpanIn(text string, codes map[string]bool, anywhere bool) (from, to int, ok bool) {
+	letters := lettersOf(text)
 	for i, first := range letters {
 		if !first.starts && !anywhere {
 			continue
