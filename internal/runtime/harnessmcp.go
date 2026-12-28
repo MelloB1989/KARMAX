@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"maps"
+	"os"
+	"slices"
 
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
@@ -103,13 +105,20 @@ func (rt *KarmaxRuntime) sessionNotes(run string) *memory.Turn {
 
 // noOperatorForScopes is told when KARMAX_MEMORY_SCOPES=on would cut everybody.
 var noOperatorForScopes = setupNotice{key: "memory-scopes:no-operator", title: "KARMAX_MEMORY_SCOPES=on is not in force",
-	body: "No chat is known as yours, so the rule would keep your own memory from you too. Memory is read as before. " +
-		"Set your chat (WHATSAPP_OPERATOR_CHATS, or operator_chats in a channel's settings) or KARMAX_PEOPLE=on with an operator, and restart."}
+	body: "No chat is known as yours, or nothing proves that a message in it is yours, so the rule would keep your own memory from you too. Memory is read as before. " +
+		"Set your chat (WHATSAPP_OPERATOR_CHATS with WHATSAPP_WEBHOOK_SECRET, or operator_chats in a channel's settings) or KARMAX_PEOPLE=on with an operator, and restart."}
+
+// provesOperator reports a channel whose messages can be the operator's: those of
+// WhatsApp only are when the bridge signs them, and those of a webhook when it has
+// a token (operatorNotices).
+func provesOperator(c operatorChannel) bool {
+	return !c.open && (c.kind != "whatsapp" || os.Getenv("WHATSAPP_WEBHOOK_SECRET") != "")
+}
 
 // holdScopes leaves KARMAX_MEMORY_SCOPES=on out of force while no operator is
 // known: everybody would be told as little as a stranger. It reports whether it did.
 func holdScopes(f *memory.ManagerFactory, chats []operatorChannel, people *identity.People, log *zap.Logger) bool {
-	if f.Scopes() != memory.ScopesOn || len(chats) > 0 || people.Mode() == identity.ModeOn {
+	if f.Scopes() != memory.ScopesOn || people.Mode() == identity.ModeOn || slices.ContainsFunc(chats, provesOperator) {
 		return false
 	}
 	f.UseScopes(memory.ScopesOff)

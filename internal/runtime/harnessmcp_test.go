@@ -47,6 +47,8 @@ func TestScopesAreNotInForceWithoutAnOperator(t *testing.T) {
 		want   memory.Scoping
 	}{
 		{memory.ScopesOn, nil, memory.ScopesOff}, {memory.ScopesOn, []operatorChannel{{channel: "wa"}}, memory.ScopesOn},
+		{memory.ScopesOn, []operatorChannel{{channel: "hook", kind: "webhook", open: true}}, memory.ScopesOff},
+		{memory.ScopesOn, []operatorChannel{{channel: "hook", kind: "webhook", open: true}, {channel: "slack", kind: "slack"}}, memory.ScopesOn},
 		{memory.ScopesCount, nil, memory.ScopesCount}, {memory.ScopesShadow, nil, memory.ScopesShadow}, {memory.ScopesOff, nil, memory.ScopesOff},
 	} {
 		rt := sessionRuntime(t)
