@@ -126,6 +126,8 @@ export class ChatLine {
   private caught = true;
   /** What `unsent` found in the list, by the name there: which message it is. */
   private readonly found = new Map<string, string>();
+  /** Messages of one's own that were asked back or put away, by the client's id, and what the server said. */
+  private readonly askedBack = new Map<string, Promise<Outcome>>();
   /** Goes up when the list begins anew: what was asked for before that is void. */
   private round = 0;
   /** What is shown is no longer what the server has: all of it is read again. */
@@ -227,11 +229,18 @@ export class ChatLine {
     if (old) this.edit(id, { sent: 'sending' });
     else this.add({ id, role: 'user', text, at: Date.now(), done: true, sent: 'sending', ...(files?.length ? { files } : {}) });
 
+    // Whoever presses again wants it to go after all.
+    this.askedBack.delete(id);
     const tries = this.triesOf(files);
+    let ended: Outcome | undefined;
     let outcome: Outcome = { ok: false, why: 'lost' };
     let queued = false;
     for (let n = 0; n < tries; n++) {
-      if (n > 0) await wait(FIRST_WAIT_MS * 2 ** n);
+      if (n > 0) {
+        await wait(FIRST_WAIT_MS * 2 ** n);
+        ended = await this.endOf(id);
+        if (ended) break;
+      }
       outcome = await this.post('/messages', this.words(id, text, seen, files), (body) => {
         const { message: server, queued: waits } = body as { message?: unknown; queued?: unknown };
         queued = Boolean(waits);
@@ -242,10 +251,12 @@ export class ChatLine {
     // Refused at its only try, so it is not there. After one that was lost it could be.
     if (tries === 1 && isNoId(outcome)) outcome = await this.post('/messages', { text });
     // Without ids nobody may send it twice, but it can be there: the stream shows it.
-    if (!outcome.ok && outcome.why === 'lost') {
+    if (!ended && !outcome.ok && outcome.why === 'lost') {
       await wait(DOUBT_MS);
-      if (this.sentOf(id) !== 'sending') return { ok: true };
+      ended = await this.endOf(id);
+      if (!ended && this.sentOf(id) !== 'sending') return { ok: true };
     }
+    if (ended) outcome = ended;
     if (outcome.ok) {
       if (this.sentOf(id) === 'sending') this.edit(id, { sent: queued ? 'waiting' : 'sent' });
     } else this.edit(id, { sent: 'failed' });
@@ -280,13 +291,34 @@ export class ChatLine {
   }
 
   /**
-   * Takes back a message of one's own that waits in `queue`, by the id it has there, or puts away
-   * one that did not go. 'closed': it is on its way in already.
+   * How the sending of a message ends that was asked back or put away meanwhile: it does not go
+   * once more by itself, also when nobody knows whether the server let go of it. Undefined when
+   * nobody asked, or when the server said that it has it still.
    */
-  async takeBack(id: string): Promise<Outcome> {
-    const outcome = await this.post(`/messages/${encodeURIComponent(id)}`, undefined, undefined, 'DELETE');
+  private async endOf(id: string): Promise<Outcome | undefined> {
+    const said = await this.askedBack.get(id);
+    if (!said) return undefined;
+    if (said.ok) return { ok: false, why: 'closed' };
+    return said.why === 'closed' ? undefined : { ok: false, why: 'lost' };
+  }
+
+  /** Asks the server to let go of a message in `queue`. */
+  private async letGo(id: string, ask: () => Promise<Outcome>): Promise<Outcome> {
+    const { mine, client = this.names.get(id) } = this.state.queue?.find((one) => one.id === id) ?? {};
+    const asked = ask();
+    if (mine && client) this.askedBack.set(client, asked);
+    const outcome = await asked;
     if (outcome.ok) this.waits((this.state.queue ?? []).filter((one) => one.id !== id));
     return outcome;
+  }
+
+  /**
+   * Takes back a message of one's own that waits in `queue`, by the id it has there, or puts away
+   * one that did not go. 'closed': it is on its way in already. If it is still being sent, no
+   * further try of it is made, and `send` answers 'closed' once it is taken back.
+   */
+  async takeBack(id: string): Promise<Outcome> {
+    return this.letGo(id, () => this.post(`/messages/${encodeURIComponent(id)}`, undefined, undefined, 'DELETE'));
   }
 
   /**
@@ -294,9 +326,7 @@ export class ChatLine {
    * cannot be, `text` says why: somebody is at the terminal, or something stands beside it.
    */
   async takeOut(id: string): Promise<Outcome> {
-    const outcome = await this.post(`/messages/${encodeURIComponent(id)}/out`, {});
-    if (outcome.ok) this.waits((this.state.queue ?? []).filter((one) => one.id !== id));
-    return outcome;
+    return this.letGo(id, () => this.post(`/messages/${encodeURIComponent(id)}/out`, {}));
   }
 
   async answer(question: string, answers: FleetAnswer[]): Promise<Outcome> {
