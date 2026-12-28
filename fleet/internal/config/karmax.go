@@ -25,7 +25,7 @@ const (
 var alwaysDenied = []string{
 	"shell.exec", "file.*", "http.request", "harness.*", "task.*", "scheduler.*",
 	"proposal.*", "memory.ingest", "memory.forget",
-	"claude_code.call", "subagent.spawn", "orchestrator.send",
+	"claude_code.call", "codex.call", "sandbox.start", "subagent.spawn", "orchestrator.send",
 	"*.exec", "*.run", "*.spawn",
 }
 
