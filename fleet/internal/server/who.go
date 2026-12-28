@@ -80,7 +80,12 @@ func typist(r *http.Request, ops Ops, worker string) func(keys []byte) {
 	if !isDesk || m == nil || say == nil {
 		return say
 	}
+	var noted time.Time
 	return func(keys []byte) {
+		if typed(keys) && time.Since(noted) > time.Second { // not each key: it can wait for the desk
+			m.wrote(r.Context(), name)
+			noted = time.Now()
+		}
 		m.types(r.Context(), name, keys)
 		say(keys)
 	}

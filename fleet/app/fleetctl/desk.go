@@ -1,12 +1,14 @@
 package fleetctl
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,17 +16,30 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/MelloB1989/karmax/fleet/internal/claudehooks"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
-const deskUsage = `usage: fleetctl desk hooks --print | --install | --uninstall`
+const deskUsage = `usage: fleetctl desk hooks --print | --install | --uninstall
+       fleetctl desk writers [<OS user>] [--json]
+       fleetctl desk clear-writers <OS user> [--yes]`
 
 // deskCmd is `fleetctl desk`:
 //
 //	fleetctl desk hooks --print      the desk's hooks that keep Claude Code from waiting, as a settings fragment
 //	fleetctl desk hooks --install    merge them into this machine's ~/.claude/settings.json
 //	fleetctl desk hooks --uninstall  take out what --install added, and nothing else
+//	fleetctl desk writers [U]        who wrote in the sessions of each OS user, for memory
+//	fleetctl desk clear-writers U    nothing of earlier writers runs as OS user U: memory may count them no more
 func deskCmd(args []string) error {
+	if len(args) > 0 && args[0] == "clear-writers" {
+		return clearWriters(args[1:])
+	}
+	if len(args) > 0 && args[0] == "writers" {
+		return deskWriters(args[1:])
+	}
 	if len(args) == 0 || args[0] != "hooks" {
 		return errors.New(deskUsage)
 	}
@@ -72,6 +87,143 @@ func deskCmd(args []string) error {
 		return uninstallHooks(os.Stdout, dir, time.Now())
 	}
 	return installHooks(os.Stdout, dir, time.Now())
+}
+
+// deskWriters prints who wrote in the sessions of each OS user, and changes nothing.
+func deskWriters(args []string) error {
+	var asJSON bool
+	_, pos, err := flags("desk writers", args, func(fs *flag.FlagSet) { fs.BoolVar(&asJSON, "json", false, "") })
+	if err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return errors.New(deskUsage)
+	}
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	all, err := writersOf(c, strings.Join(pos, ""))
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return json.NewEncoder(os.Stdout).Encode(all)
+	}
+	for _, w := range all {
+		printWriters(os.Stdout, w)
+	}
+	return nil
+}
+
+func writersOf(c *client, user string) (all []fleetapi.DeskWriters, err error) {
+	path := fleetapi.PathDeskWriters
+	if user != "" {
+		path += "?user=" + url.QueryEscape(user)
+	}
+	return all, c.do("GET", path, nil, &all)
+}
+
+// programsMost is how many programs of an OS user are printed.
+const programsMost = 40
+
+func printWriters(w io.Writer, u fleetapi.DeskWriters) {
+	names := func(logins []string) string {
+		if len(logins) == 0 {
+			return "nobody"
+		}
+		out := make([]string, len(logins))
+		for i, l := range logins {
+			switch l {
+			case "":
+				l = "somebody at the host"
+			case "?":
+				l = "somebody without a login"
+			}
+			out[i] = printable(l)
+		}
+		return strings.Join(out, ", ")
+	}
+	fmt.Fprintf(w, "%s\n", printable(u.User))
+	if u.Known {
+		fmt.Fprintf(w, "  wrote there: %s\n", names(u.Writers))
+	} else {
+		fmt.Fprintf(w, "  wrote there: UNKNOWN, others than these may have: %s. Sessions there get no memory\n", names(u.Writers))
+	}
+	fmt.Fprintf(w, "  has or had a session there: %s\n", names(u.Owners))
+	for _, c := range u.Cleared {
+		fmt.Fprintf(w, "  cleared by %s, %s\n", printable(c.By), c.At.Local().Format("2006-01-02 15:04"))
+	}
+	if len(u.Sessions) > 0 {
+		fmt.Fprintf(w, "  sessions now: %s\n", printable(strings.Join(u.Sessions, ", ")))
+	}
+	for i, p := range u.Programs {
+		if i == programsMost {
+			fmt.Fprintf(w, "  … and %d more programs\n", len(u.Programs)-i)
+			break
+		}
+		fmt.Fprintf(w, "  runs now: %s\n", printable(p))
+	}
+	if u.Unseen != "" {
+		fmt.Fprintf(w, "  its programs cannot be seen: %s\n", printable(u.Unseen))
+	}
+}
+
+// clearWriters has fleetd forget who had a session or wrote in one as an OS
+// user, once whoever asks has seen what is there and said so.
+func clearWriters(args []string) error {
+	var yes bool
+	_, pos, err := flags("desk clear-writers", args, func(fs *flag.FlagSet) { fs.BoolVar(&yes, "yes", false, "") })
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || pos[0] == "" {
+		return errors.New(deskUsage)
+	}
+	if name := sessionName(); name != "operator" || os.Getenv("FLEET_DESK_SESSION") != "" {
+		return errors.New("an admin clears this, and no agent or session: run it yourself, in a terminal outside of them")
+	}
+	if !yes && !term.IsTerminal(int(os.Stdin.Fd())) {
+		return errors.New("it asks at a terminal: run it in one, or give --yes")
+	}
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	all, err := writersOf(c, pos[0])
+	if err != nil {
+		return err
+	}
+	if len(all) != 1 {
+		return fmt.Errorf("fleetd knows nothing of OS user %s", pos[0])
+	}
+	if err := confirmClear(all[0], yes, os.Stdin, os.Stdout); err != nil {
+		return err
+	}
+	if err := c.do("POST", fleetapi.PathDeskWriters, fleetapi.DeskClearWriters{User: pos[0]}, nil); err != nil {
+		return err
+	}
+	fmt.Printf("cleared: who wrote as %s until now counts no more\n", pos[0])
+	return nil
+}
+
+func confirmClear(u fleetapi.DeskWriters, yes bool, in io.Reader, out io.Writer) error {
+	printWriters(out, u)
+	fmt.Fprintf(out, `
+Clearing means: whoever wrote as %[1]s before is taken as gone, with everything they started. A person's own
+memory can then be told in sessions of %[1]s. If a program of somebody else still runs there, it can read that.
+fleetd sees only the sessions and programs above. Look yourself at what starts later: its crontab, its services,
+its shell's files. A session above that somebody else wrote in is best ended first.
+`, printable(u.User))
+	if yes {
+		return nil
+	}
+	fmt.Fprint(out, "Type the OS user's name to clear it: ")
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	if strings.TrimSpace(line) != u.User {
+		return fmt.Errorf("not cleared: the name typed was not %s", u.User)
+	}
+	return nil
 }
 
 // continuePath is the StopFailure hook's script in a Claude Code config directory.

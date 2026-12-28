@@ -128,9 +128,10 @@ type Manager struct {
 	// Sudo runs a session's work as its own user (record.User); "" is sudo.
 	Sudo string
 
-	mu     sync.Mutex
-	st     state
-	loaded bool
+	mu      sync.Mutex
+	st      state
+	loaded  bool
+	unsaved bool // desk.json could not be written since the last change
 
 	notes    noteCache             // each session's note (notes.go)
 	pending  map[string]pendingRun // what runs, until it has held (run.go)
@@ -156,6 +157,12 @@ type state struct {
 	// Owners are the logins that ever had a session as an OS user, "" for the
 	// desk's own: the files of theirs outlive the sessions.
 	Owners map[string][]string `json:"owners,omitempty"`
+	// Writers are the logins that ever wrote or answered in a session as an OS
+	// user (writers.go). All of them are there when Noted, for this record began
+	// with them, and for the users in Cleared.
+	Writers map[string][]string `json:"writers,omitempty"`
+	Noted   bool                `json:"writers_noted,omitempty"`
+	Cleared []cleared           `json:"writers_cleared,omitempty"`
 }
 
 // owned notes whose a session is.
@@ -751,6 +758,7 @@ func (m *Manager) load() {
 		if !errors.Is(err, os.ErrNotExist) {
 			m.logf("read %s: %v", m.State, err)
 		}
+		m.st.Noted = errors.Is(err, os.ErrNotExist) && m.isNew()
 		return
 	}
 	var st state
@@ -785,7 +793,8 @@ func (m *Manager) save() {
 	}
 }
 
-func (m *Manager) write() error {
+func (m *Manager) write() (err error) {
+	defer func() { m.unsaved = err != nil }()
 	if m.st.Sessions == nil {
 		m.st.Sessions = []record{}
 	}

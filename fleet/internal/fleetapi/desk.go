@@ -36,7 +36,38 @@ const (
 	// PathDeskFile: GET ?path=P is the regular file at P on fleetd's
 	// machine, as a download.
 	PathDeskFile = "/v1/desk/file"
+	// PathDeskWriters: GET answers []DeskWriters, who wrote in the sessions of
+	// each OS user (?user=U: of that one, with its programs). POST
+	// DeskClearWriters forgets them: for an admin at the host or by fleetctl.
+	PathDeskWriters = "/v1/desk/writers"
 )
+
+// DeskWriters is what is known of who wrote in the sessions of an OS user.
+type DeskWriters struct {
+	User string `json:"user"`
+	// Known is false when others may have written there: nobody has memory there then.
+	Known bool `json:"known"`
+	// Writers wrote or answered there, and Owners had a session there, by
+	// login: "" is somebody at the host, "?" a person without a login.
+	Writers  []string      `json:"writers,omitempty"`
+	Owners   []string      `json:"owners,omitempty"`
+	Cleared  []DeskCleared `json:"cleared,omitempty"`
+	Sessions []string      `json:"sessions,omitempty"`
+	// Programs run as it now, each "pid name"; Unseen is why they cannot be told.
+	Programs []string `json:"programs,omitempty"`
+	Unseen   string   `json:"unseen,omitempty"`
+}
+
+// DeskCleared is one clearing: who did it, and when.
+type DeskCleared struct {
+	By string    `json:"by"`
+	At time.Time `json:"at"`
+}
+
+// DeskClearWriters names an OS user of fleetd's machine.
+type DeskClearWriters struct {
+	User string `json:"user"`
+}
 
 // DeskMaxWait is the longest a GET PathDesk waits for a change, in seconds.
 const DeskMaxWait = 50

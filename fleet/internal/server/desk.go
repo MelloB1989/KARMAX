@@ -51,6 +51,12 @@ type answerable interface {
 	CanAnswer(name string) bool
 }
 
+// deskWriterNotes is a desk that remembers who wrote in its sessions (desk.Manager).
+type deskWriterNotes interface {
+	WritersOf(ctx context.Context, user string) ([]fleetapi.DeskWriters, error)
+	ClearWriters(user, by string) error
+}
+
 // writes says who writes, as a session is told (daemon.Fleet).
 type writes interface {
 	Writer(ctx context.Context, from string, now time.Time) string
@@ -150,11 +156,47 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if w, err := opsAs[writes](ops); err == nil && strings.TrimSpace(in.Text) != "" {
 			in.Text = w.Writer(r.Context(), in.From, time.Now()) + "\n" + who.Quote(in.Text)
 		}
+		if callerOf(r) != nil { // a person's words, whoever they are from
+			deskMemoryOf(ops).wrote(r.Context(), r.PathValue("name"))
+		}
 		if err := d.Tell(r.Context(), r.PathValue("name"), in.From, in.Text); err != nil {
 			return nil, err
 		}
 		out.OK = true
 		return out, nil
+	})
+	noted := func() (deskWriterNotes, error) {
+		if n, ok := d.(deskWriterNotes); ok {
+			return n, nil
+		}
+		return nil, notFound{errors.New("this desk notes no writers")}
+	}
+	handle("GET "+fleetapi.PathDeskWriters, func(r *http.Request) (any, error) {
+		n, err := noted()
+		if err != nil {
+			return nil, err
+		}
+		return n.WritersOf(r.Context(), r.URL.Query().Get("user"))
+	})
+	handle("POST "+fleetapi.PathDeskWriters, func(r *http.Request) (any, error) {
+		n, err := noted()
+		if err != nil {
+			return nil, err
+		}
+		if _, agent := verifiedAgent(r); agent || wayOf(r) != who.CLI {
+			return nil, forbidden{errors.New("only an admin clears this, with fleetctl desk clear-writers: no app, agent or session")}
+		}
+		by := who.Host
+		if c := callerOf(r); c != nil {
+			if by = c.Login; by == "" {
+				return nil, forbidden{errors.New("only an admin with a login clears this")}
+			}
+		}
+		var in fleetapi.DeskClearWriters
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, n.ClearWriters(in.User, by)
 	})
 	handle("GET "+fleetapi.PathDeskDirs, func(r *http.Request) (any, error) {
 		dirs := d.Dirs(r.URL.Query().Get("prefix"))

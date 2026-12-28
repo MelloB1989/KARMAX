@@ -59,6 +59,12 @@ type DeskMemory struct {
 	// Owners are the logins that ever had a session as an OS user, "" for the
 	// desk's own sessions.
 	Owners func(user string) []string
+	// Wrote has it written down that a login writes or answers in a session, ""
+	// for somebody at the host, before the text goes there. Writers are those
+	// who ever did as an OS user; known is false when that cannot be told, and
+	// then nobody has memory there.
+	Wrote   func(session, login string)
+	Writers func(user string) (logins []string, known bool)
 	// Operator says a session's owner is an admin of the fleet now, and Admin
 	// that a login has an admin's device.
 	Operator func(fleetapi.DeskSession) bool
@@ -172,11 +178,31 @@ func (d *DeskMemory) writes(ctx context.Context, session, text string) {
 	if d == nil {
 		return
 	}
+	d.wrote(ctx, session)
 	w := writerOf(ctx)
 	if w == nil {
 		w = nobody()
 	}
 	d.waits(session, text, w)
+}
+
+// noLogin is a writer who has a request of their own, and no login.
+const noLogin = "?"
+
+// wrote has the caller of ctx written down as a writer of the session. The
+// right may be taken away and the session end: what its Claude Code began for
+// them can run on.
+func (d *DeskMemory) wrote(ctx context.Context, session string) {
+	if d == nil || d.Wrote == nil {
+		return
+	}
+	login := ""
+	if c := callerOf((&http.Request{}).WithContext(ctx)); c != nil {
+		if login = strings.ToLower(c.Login); login == "" {
+			login = noLogin
+		}
+	}
+	d.Wrote(session, login)
 }
 
 // nobody is the writer of what no person wrote.
@@ -218,6 +244,7 @@ func (d *DeskMemory) answers(ctx context.Context, session string) {
 	if d == nil {
 		return
 	}
+	d.wrote(ctx, session)
 	w := writerOf(ctx)
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -227,6 +254,11 @@ func (d *DeskMemory) answers(ctx context.Context, session string) {
 // terminalSays is what a terminal sends by itself, and keys that are no text: an
 // answer to a question of the program's, the focus, the mouse, an arrow.
 var terminalSays = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-tv-~]|\x1b[P\]][^\x1b\x07]*(?:\x1b\\|\x07)|\x1bO[A-Z]`)
+
+// typed says whether somebody typed these, and not the terminal alone.
+func typed(keys []byte) bool {
+	return bytes.ContainsAny(keys, "\r\n") || bytes.Contains(keys, []byte("\x1b[13")) || len(terminalSays.ReplaceAll(keys, nil)) > 0
+}
 
 // types notes what the caller of ctx types at the session's terminal. Words
 // that two people typed are nobody's. What somebody else than the writer types
@@ -241,7 +273,7 @@ func (d *DeskMemory) types(ctx context.Context, session string, keys []byte) {
 	defer d.mu.Unlock()
 	s := d.of(session)
 	enter := bytes.ContainsAny(keys, "\r\n") || bytes.Contains(keys, []byte("\x1b[13")) // as desk.Typist knows one
-	if s.now != nil && (login == "" || s.now.login != login) && (enter || len(terminalSays.ReplaceAll(keys, nil)) > 0) {
+	if s.now != nil && (login == "" || s.now.login != login) && typed(keys) {
 		s.now = nil
 	}
 	for _, to := range []*[]string{&s.keys, &s.later} {
@@ -308,16 +340,17 @@ func (d *DeskMemory) writer(session string) *deskWriter {
 var (
 	errNoRight  = errors.New("somebody who may read this session has no right to memory")
 	errNotKnown = errors.New("it cannot be told now who else can read this session")
+	errBefore   = errors.New("it is not known who wrote in the sessions of this OS user before. An admin of the fleet can clear that: fleetctl desk clear-writers")
 	errNoReach  = errors.New("this person's groups give no memory in this session")
 	errShared   = errors.New("other people can use this session's OS user too, and could reach your own memory. Say it in a chat of your own")
 )
 
 // sharedBy cuts is by whoever else has, may start or may write in sessions of
 // the OS user of s: the programs there can read what s reads. The desk's own sessions are the
-// operators'. Of one who had a session there once, all that is known is that
-// they are somebody else.
+// operators'. Of one who had a session there once, or wrote in one, s too, all
+// that is known is that they are somebody else.
 func (d *DeskMemory) sharedBy(ctx context.Context, is memoryReach, s fleetapi.DeskSession, login string) (memoryReach, error) {
-	if d.Sessions == nil {
+	if d.Sessions == nil || d.Writers == nil {
 		return is, errNotKnown
 	}
 	all, err := d.Sessions(ctx)
@@ -351,6 +384,15 @@ func (d *DeskMemory) sharedBy(ctx context.Context, is memoryReach, s fleetapi.De
 	owner := s.Owner
 	if owner == "" {
 		owner = login
+	}
+	wrote, known := d.Writers(s.User)
+	if !known {
+		return is, errBefore
+	}
+	for _, l := range wrote {
+		if l == "" && another(fleetapi.DeskSession{}, true) || l != "" && !sameLogin(l, owner) {
+			is.Shared, is.Along = true, true
+		}
 	}
 	is, more := d.Groups.actsAs(is, s, owner, d.Admin)
 	is, write := d.Groups.writeAs(is, s, all, owner, d.Admin)
@@ -503,6 +545,7 @@ const (
 	fleetdsUser  = "This session has no memory: it runs as fleetd's own OS user, and its owner is no operator of the fleet. It needs an OS user of its own."
 	leftOut      = "What is yours alone was left out, because others can read this session, its earlier answers too: ask for it in a chat of your own."
 	ownToo       = "What is yours alone can be among these notes; besides you, the admins of the fleet can read this session."
+	notKnownHere = "This session gets nothing from memory: " // and errBefore
 	noneHere     = "This session gets nothing from memory, because somebody who may read it has no right to memory. A chat of your own has it."
 	unsureWriter = "Memory was not read for this message: it is not sure who wrote it."
 	headSession  = "X-Fleet-Desk-Session"
@@ -570,6 +613,10 @@ func (d *DeskMemory) serve(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errNoRight):
 		if d.sayNone(name) || asked {
 			fmt.Fprintln(w, noneHere)
+		}
+	case errors.Is(err, errBefore):
+		if d.sayNone(name) || asked {
+			fmt.Fprintf(w, "%s%v.\n", notKnownHere, err)
 		}
 	case err != nil && asked:
 		fmt.Fprintf(w, "Memory was not read: %v.\n", err)

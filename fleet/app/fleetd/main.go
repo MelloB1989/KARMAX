@@ -421,7 +421,7 @@ func run(cfgPath string, once bool) error {
 				return err
 			}
 			dk.MemoryURL, dk.MemorySecret = "http://"+cfg.Listen, secret
-			memory := &server.DeskMemory{Began: time.Now(), Owners: dk.Owners, Groups: groups, Ask: karmax.RecallFor, Keep: karmax.KeepFor, Suggest: f.Suggest, Secret: secret, Log: log.Printf,
+			memory := &server.DeskMemory{Began: time.Now(), Owners: dk.Owners, Wrote: dk.Writes, Writers: dk.Writers, Groups: groups, Ask: karmax.RecallFor, Keep: karmax.KeepFor, Suggest: f.Suggest, Secret: secret, Log: log.Printf,
 				Sessions: func(ctx context.Context) ([]fleetapi.DeskSession, error) {
 					l, err := dk.List(ctx, 0)
 					return l.Sessions, err
