@@ -82,7 +82,7 @@ type Job struct {
 	Artifacts []string      `json:"artifacts,omitempty"` // globs under Dir brought back
 	Commit    string        `json:"commit,omitempty"`    // what fleetd shipped was on this commit of Repo
 	Clean     *bool         `json:"clean,omitempty"`     // and whether it was exactly its files, Held aside; nil is not known
-	Held      []string      `json:"held,omitempty"`      // the commit's files kept back by name, the first maxHeld
+	Held      []string      `json:"held,omitempty"`      // the commit's files kept back by name, the first MaxHeld
 	HeldCount int           `json:"held_count,omitempty"`
 	// CleanCommit is what Dir was at when shipped, by git in the agent's container, with nothing uncommitted; "" when
 	// something was. Commit and Clean are fleetd's own look at the files.
@@ -126,7 +126,7 @@ type JobUpdate struct {
 	State, Host, Container, LogPath, Error *string
 	ExitCode                               *int
 	CacheHit, Clean                        *bool
-	Held                                   []string // all of them; the row keeps maxHeld and the count
+	Held                                   []string // all of them; the row keeps MaxHeld and the count
 	Repo, Commit                           *string  // as fleetd shipped them
 	Started, Ended                         *time.Time
 	// If, when set, applies u only while the job is in one of these states;
@@ -134,8 +134,8 @@ type JobUpdate struct {
 	If []string
 }
 
-// maxHeld is how many names of files kept back a job's row has.
-const maxHeld = 20
+// MaxHeld is how many names of files kept back a job's row has.
+const MaxHeld = 20
 
 // ErrJobMoved is an UpdateJob whose If no longer holds: someone else moved the job first.
 var ErrJobMoved = errors.New("the job moved on meanwhile")
@@ -163,7 +163,7 @@ func (db *DB) UpdateJob(id string, u JobUpdate) error {
 		add("commit_sha", nullStr(*u.Commit))
 	}
 	if len(u.Held) > 0 {
-		b, err := json.Marshal(u.Held[:min(len(u.Held), maxHeld)])
+		b, err := json.Marshal(u.Held[:min(len(u.Held), MaxHeld)])
 		if err != nil {
 			return err
 		}

@@ -15,9 +15,11 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/sched"
 )
 
@@ -29,6 +31,15 @@ type shippedFrom struct {
 	Only         bool     // every file shipped is the commit's, though some may be missing
 	Held         []string // the commit's files that compute.ship_deny keeps back by their own names
 }
+
+// codeExts are the extensions of source code. A key or a settings file held back is no surprise to a job; code is, for a
+// test, or what a test needs, may be in it.
+var codeExts = strings.Fields(".go .py .pyi .ipynb .js .jsx .mjs .cjs .ts .tsx .mts .cts .vue .svelte .sh .bash .zsh .fish .ps1 .bat .cmd" +
+	" .rb .rs .java .kt .kts .groovy .gradle .scala .clj .c .h .cc .cpp .cxx .hh .hpp .m .mm .cs .fs .vb .php .swift .dart .lua .pl .pm" +
+	" .ex .exs .erl .hs .ml .r .jl .zig .nix .tf .sql .proto .graphql .feature")
+
+// isCode reports whether a file is source code by its extension.
+func isCode(name string) bool { return slices.Contains(codeExts, strings.ToLower(path.Ext(name))) }
 
 var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
@@ -56,7 +67,8 @@ func (f *Fleet) worktreeOf(ctx context.Context, agent, dir string) (repo, commit
 // shippedFrom checks the files in stage, about to be shipped, against the commit the worktree is on. The container only
 // names the commit: fleetd reads its tree from the repo itself and hashes the files it ships, so a wrong name is not
 // clean. repo is the repo of fleetd's own tree. deny is compute.ship_deny: a file the commit has under a denied
-// name is held, and named. One missing for any other reason, as a hard link to a denied file, is not clean.
+// name is held, and named; held code, or more held than a job's record can name, is not clean. Nor is a file missing
+// for any other reason, as a hard link to a denied file, or a submodule, whose files never ship.
 func (f *Fleet) shippedFrom(ctx context.Context, agent, dir, repo, stage string, deny []string) shippedFrom {
 	at, commit := dir, ""
 	if agent == fleetdAgent {
@@ -86,7 +98,7 @@ func (f *Fleet) shippedFrom(ctx context.Context, agent, dir, repo, stage string,
 // sameTree reports whether dir holds exactly the files of tree (git ls-tree -r -z), but for the held, whose
 // own names deny lists, and whether it holds only such.
 func sameTree(ctx context.Context, dir, tree string, deny []string) (same, only bool, held []string, err error) {
-	committedDeps := false // committed dependency directories are never shipped: the job runs on less than the commit
+	less := false // the job runs on less than the commit, and Held does not say so, or not enough
 	type entry struct{ mode, id string }
 	want := map[string]entry{}
 	for line := range strings.SplitSeq(tree, "\x00") {
@@ -98,10 +110,13 @@ func sameTree(ctx context.Context, dir, tree string, deny []string) (same, only 
 		if !ok || len(m) != 3 {
 			return false, false, nil, fmt.Errorf("git ls-tree said %q", clip(line, 100))
 		}
-		if m[1] == "blob" { // a submodule's files are not in the tree: shipped, they make it another
-			committedDeps = committedDeps || sched.InDepDir(name)
+		if m[1] != "blob" { // a submodule
+			less = true
+		} else {
+			less = less || sched.InDepDir(name) // never shipped
 			if _, no := shipDenied(name, deny); no {
 				held = append(held, name)
+				less = less || isCode(name) || len(held) > ledger.MaxHeld
 				continue
 			}
 			want[name] = entry{m[0], m[2]}
@@ -137,7 +152,7 @@ func sameTree(ctx context.Context, dir, tree string, deny []string) (same, only 
 	if errors.Is(err, errOther) {
 		return false, false, held, nil
 	}
-	return err == nil && len(want) == 0 && !committedDeps, err == nil, held, err
+	return err == nil && len(want) == 0 && !less, err == nil, held, err
 }
 
 // blobOf is a file's mode and id as git has them, unfiltered; idLen says which hash the repo uses.

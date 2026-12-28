@@ -804,6 +804,65 @@ func TestCommittedFilesHeldBackByNameAreNamedAndClean(t *testing.T) {
 	}
 }
 
+// What the commit has and the job lacks may hide a failing test: clean holds only when Held names all of it and none is code.
+func TestATestCannotHideInWhatIsHeldBack(t *testing.T) {
+	t.Parallel()
+	const fails = "package cmd // fails\n"
+	env := func(n int) (names []string) {
+		for i := range n {
+			names = append(names, fmt.Sprintf(".env%02d", i))
+		}
+		return names
+	}
+	for name, tc := range map[string]struct {
+		files []string
+		sub   bool // the commit has a submodule
+		clean bool
+	}{
+		"as many as are named":      {files: env(20), clean: true},
+		"one more than are named":   {files: env(21)},
+		"a test after 30 others":    {files: append(env(30), "id_rsa_test.go")},
+		"a test of a denied name":   {files: []string{"id_rsa_test.go"}},
+		"a test in a denied folder": {files: []string{"x.key/bad_test.py"}},
+		"a helper, in capitals":     {files: []string{".env.TS"}},
+		"a key and its settings":    {files: []string{"testdata/server.pem", ".npmrc", "credentials.json"}, clean: true},
+		"a submodule":               {sub: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newShipFleet(t)
+			addSpot(t, f.Fleet, "spot-1", private, t0.Add(8*time.Hour), t0)
+			for _, n := range tc.files {
+				putFile(t, f.shop, n, fails)
+				f.git(t, f.shop, "add", "-f", n)
+			}
+			if tc.sub {
+				lib := filepath.Join(f.shop, "lib")
+				putFile(t, lib, "bad_test.go", fails)
+				f.git(t, lib, "init", "-q")
+				f.git(t, lib, "config", "user.name", "ram")
+				f.git(t, lib, "config", "user.email", "ram@example.com")
+				f.git(t, lib, "add", "-A")
+				linkCommit(t, lib, "lib")
+				f.git(t, f.shop, "add", "lib")
+			}
+			head := linkCommit(t, f.shop, "two")
+			sh, src, err := f.ship(t, "j-1", f.shop)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sh.From.Commit != head || sh.From.Clean == nil || *sh.From.Clean != tc.clean || !sh.From.Only || len(sh.From.Held) != len(tc.files) {
+				t.Errorf("shipped %+v, clean %v", sh.From, sh.From.Clean != nil && *sh.From.Clean)
+			}
+			for _, n := range append(tc.files, "lib/bad_test.go") {
+				if _, err := os.Lstat(filepath.Join(src, n)); !os.IsNotExist(err) {
+					t.Errorf("%s is on the host: %v", n, err)
+				}
+			}
+		})
+	}
+}
+
 // What git status can be told to hide, clean still sees: it goes by the files shipped, not by what git says of them.
 func TestWhatGitStatusHidesIsNotClean(t *testing.T) {
 	t.Parallel()
@@ -876,7 +935,7 @@ func TestAJobsRecordNamesWhatWasHeldBack(t *testing.T) {
 		held = append(held, fmt.Sprintf("testdata/%02d\n.pem", i))
 	}
 	head := strings.Repeat("a", 40)
-	f.sched.hosts = &saysHeld{h, shippedFrom{"shop", head, ptr(true), true, held}}
+	f.sched.hosts = &saysHeld{h, shippedFrom{"shop", head, ptr(false), true, held}}
 	addSpot(t, f, "spot-1", private, t0.Add(8*time.Hour), t0)
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
 	f.tickJobs(context.Background(), t0.Add(time.Second))
@@ -886,7 +945,7 @@ func TestAJobsRecordNamesWhatWasHeldBack(t *testing.T) {
 		t.Fatalf("%+v, %v", b, err)
 	}
 	for _, got := range []*fleetapi.Job{jobState(t, f, j.ID), &b.Jobs[0]} {
-		if got.Commit != head || got.Clean == nil || !*got.Clean || got.HeldCount != 23 || !slices.Equal(got.Held, held[:20]) {
+		if got.Commit != head || got.Clean == nil || *got.Clean || got.HeldCount != 23 || !slices.Equal(got.Held, held[:20]) {
 			t.Errorf("%+v", got)
 		}
 	}
