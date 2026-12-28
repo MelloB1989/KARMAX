@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/observe"
@@ -179,7 +180,7 @@ func TestAReportedTaskIsClosedAfterItsTimeWithOneLineAndNoTurn(t *testing.T) {
 func TestZeroClosesAndRemindsNothing(t *testing.T) {
 	t.Parallel()
 	f, boxes := given(t, "karmax")
-	zero := time.Duration(0)
+	var zero config.OffDuration
 	f.cfg.Tasks.CloseReportedAfter = &zero
 	says(t, f, "karmax", finalReport, "", t0.Add(time.Minute))
 	n := len(boxes["karmax"].snapshotCalls())
