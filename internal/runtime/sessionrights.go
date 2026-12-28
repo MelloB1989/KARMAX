@@ -33,6 +33,17 @@ func (rt *KarmaxRuntime) namedSession(ctx context.Context, key string) (string, 
 	return rt.sessionFor(ctx, key), nil
 }
 
+// maySeeSession reports whether the turn of ctx may be told of the session of
+// key, whose name says which chat it answers: the operator's of all, another
+// only of its own.
+func (rt *KarmaxRuntime) maySeeSession(ctx context.Context, key string) bool {
+	if rt.scopes() != memory.ScopesOn || memory.AskerFrom(ctx).Operator {
+		return true
+	}
+	base, _ := circle.SessionKeyOf(key)
+	return rt.sessionFor(ctx, base) == key
+}
+
 // answering is ctx with whom it answers as its source too, for a call over the
 // API, which names them beside it: a session's turn is judged by its source.
 func (rt *KarmaxRuntime) answering(ctx context.Context) context.Context {

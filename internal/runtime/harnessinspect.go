@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 // was visible. That is enough to know a conversation exists and nothing about
 // what it did — which is the wrong side of the line for something running with
 // a real shell on the operator's machine.
+
+var errNotYourSession = errors.New("this session does not answer the operator now, so it may be told of its own session only")
 
 type harnessShowTool struct{ ref *harnessRef }
 
@@ -37,12 +40,15 @@ func (t *harnessShowTool) Manifest() tools.ToolManifest {
 	}
 }
 
-func (t *harnessShowTool) Execute(_ context.Context, in map[string]any) (tools.ToolResult, error) {
+func (t *harnessShowTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
 	rt := t.ref.get()
 	if rt == nil {
 		return tools.ErrorResult(fmt.Errorf("the runtime is not ready")), nil
 	}
 	key, _ := in["key"].(string)
+	if !rt.maySeeSession(ctx, strings.TrimSpace(key)) {
+		return tools.ErrorResult(errNotYourSession), nil
+	}
 	rec, err := rt.store.GetHarnessSession(strings.TrimSpace(key))
 	if err != nil {
 		return tools.ErrorResult(err), nil
@@ -158,12 +164,15 @@ func (t *harnessTranscriptTool) Manifest() tools.ToolManifest {
 	}
 }
 
-func (t *harnessTranscriptTool) Execute(_ context.Context, in map[string]any) (tools.ToolResult, error) {
+func (t *harnessTranscriptTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
 	rt := t.ref.get()
 	if rt == nil {
 		return tools.ErrorResult(fmt.Errorf("the runtime is not ready")), nil
 	}
 	key, _ := in["key"].(string)
+	if !rt.maySeeSession(ctx, strings.TrimSpace(key)) {
+		return tools.ErrorResult(errNotYourSession), nil
+	}
 	rec, err := rt.store.GetHarnessSession(strings.TrimSpace(key))
 	if err != nil {
 		return tools.ErrorResult(err), nil
