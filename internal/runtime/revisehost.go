@@ -322,7 +322,7 @@ func (m *memoryReviser) Revise(ctx context.Context, r comms.Revised) error {
 			return nil
 		}
 	}
-	chat := chatmemory.Chat{ID: r.Chat, Account: account, IsGroup: route.Group == nil || route.Group(r.Chat)}
+	chat := chatmemory.Chat{ID: r.Chat, Account: account, IsGroup: route.Group == nil || route.Group(r.Chat), MaybeDirect: route.Group == nil}
 	switch r.Kind {
 	case comms.RevisionDeleted:
 		m.drop(r.Service, chat, r.MessageID)

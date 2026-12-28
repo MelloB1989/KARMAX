@@ -540,6 +540,9 @@ func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.C
 	if s.sessionTurn != nil {
 		if turn := s.sessionTurn(b); turn != nil {
 			ctx = agent.FromSession(ctx, turn)
+			if t := memory.TurnFrom(turn); t != nil {
+				ctx = memory.InTurn(ctx, t)
+			}
 		}
 	}
 	return ctx

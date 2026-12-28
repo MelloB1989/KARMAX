@@ -681,7 +681,10 @@ In karmax.yaml:
   barrier. Give the full token to no agent, loop or script.
 - **What a turn was shown of memory counts.** A note that a turn saves is no better known than what it recalled: after a direct chat's
   note it stays private, and after one with no recorded source it is not known where it is from, whatever it says itself. A group's
-  extraction is shown no note of a direct chat, so what a group corrects in one is a note of its own beside it.
+  extraction is shown no note of a direct chat, nor one that may be from one, so what a group corrects in one is a note of its own beside it.
+- **What a turn read elsewhere counts too:** another chat, mail, a document, a file, a shell, the web. A note it saves after that is
+  no longer its own chat's: it is on no usual list, and that chat is not told it. A tool that does not say what it read counts as one of
+  which it is not known (`ToolManifest.NotesReads`).
 - **A session remembers it.** What one turn was shown counts for every later turn of the same session, after a restart of the daemon too,
   until the session starts over with an empty conversation. A session that was open before this was kept counts as shown something of
   which it is not known where it is from. What a session reads with the `karmax` command or the HTTP API counts as well.

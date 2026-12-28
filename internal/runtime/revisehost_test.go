@@ -467,3 +467,26 @@ func TestGoogleChatRereadsAreBoundedPerAccount(t *testing.T) {
 		t.Error("the budget is not renewed after an hour")
 	}
 }
+
+// Google Chat's edits do not say whether their chat is a direct one.
+func TestAnEditSaysWhenItsChatMayBeDirect(t *testing.T) {
+	bothOn(t)
+	now := time.Now()
+	m, log, pending := testReviser(t, &now)
+	in := waEdit
+	in.Service, in.Account, in.Chat = "gchat", "ops@acme.example", "spaces/A"
+	for _, r := range []comms.Revised{waEdit, in} {
+		if err := m.Revise(context.Background(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runPending(pending)
+	if len(log.chats) != 2 {
+		t.Fatalf("read again in %+v", log.chats)
+	}
+	for _, c := range log.chats {
+		if c.MaybeDirect != (c.ID == "spaces/A") {
+			t.Errorf("%+v", c)
+		}
+	}
+}

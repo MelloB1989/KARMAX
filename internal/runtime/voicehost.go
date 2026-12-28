@@ -946,7 +946,7 @@ type voiceHangupTool struct{ brain *voiceBrain }
 
 func (t *voiceHangupTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "call.hangup", StartsNothing: true,
+		Name: "call.hangup", StartsNothing: true, NotesReads: true,
 		Description: "End this call once your current reply has been spoken. Call it in the same " +
 			"turn as your goodbye, when the caller has said bye, that's all, hang up, or is clearly done.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{}}`),
@@ -1460,7 +1460,7 @@ type voiceMemoryLookup struct {
 
 func (t *voiceMemoryLookup) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "memory.lookup", StartsNothing: true,
+		Name: "memory.lookup", StartsNothing: true, NotesReads: true,
 		Description: "Search the operator's memory by keyword — fast enough for a phone call. " +
 			"Use a couple of distinctive words (a name, a project), not a sentence.",
 		Parameters: json.RawMessage(`{

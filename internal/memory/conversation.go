@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -11,27 +12,31 @@ import (
 // Conversation is what the turns of one conversation were shown of memory. A
 // session that stays open, or is taken up again, still has it all before it.
 type Conversation struct {
-	id   string
-	mu   sync.Mutex
-	seen Source // Apart and Unsure alone
-	keep func(Source)
+	id    string
+	mu    sync.Mutex
+	seen  Source   // Apart and Unsure alone
+	chats []Source // see Turn.chats
+	keep  func(*Conversation)
 }
 
 // also adds what was shown, and keeps it when that changes anything.
-func (c *Conversation) also(s Source) {
+func (c *Conversation) also(seen Source, chats []Source) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	was := c.seen
-	c.seen.Apart, c.seen.Unsure = was.Apart || s.Apart, was.Unsure || s.Unsure
-	if c.keep != nil && (c.seen.Apart != was.Apart || c.seen.Unsure != was.Unsure) {
-		c.keep(c.seen)
+	was, had := c.seen, len(c.chats)
+	c.seen.Apart, c.seen.Unsure = was.Apart || seen.Apart, was.Unsure || seen.Unsure
+	for _, one := range chats {
+		c.chats = withChat(c.chats, one)
+	}
+	if c.keep != nil && (c.seen.Apart != was.Apart || c.seen.Unsure != was.Unsure || len(c.chats) != had) {
+		c.keep(c)
 	}
 }
 
-func (c *Conversation) was() Source {
+func (c *Conversation) was() (Source, []Source) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.seen
+	return c.seen, c.chats
 }
 
 // In says that the turn is part of a conversation: it is shown what that was
@@ -43,7 +48,7 @@ func (t *Turn) In(c *Conversation) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.of = append(t.of, c)
-	c.also(t.seen)
+	c.also(t.seen, t.chats)
 }
 
 const (
@@ -75,7 +80,9 @@ func (c *Conversations) Of(key, id string, begun bool) *Conversation {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if held := c.open[key]; held != nil && (begun || held.id == id) {
-		c.save(key, held.id, held.was()) // for as long again
+		held.mu.Lock()
+		defer held.mu.Unlock()
+		c.save(key, held) // for as long again
 		return held
 	}
 	value, found, err := c.db.KVGet(conversationGroup, key)
@@ -87,26 +94,49 @@ func (c *Conversations) Of(key, id string, begun bool) *Conversation {
 	switch {
 	case found && (begun || was == id):
 		conv.id = was
-		conv.seen.Apart, conv.seen.Unsure = strings.Contains(marks, "apart"), strings.Contains(marks, "unsure")
+		conv.read(marks)
 	case begun:
 		conv.seen.Unsure = true
 	}
-	conv.keep = func(s Source) { c.save(key, conv.id, s) }
-	conv.keep(conv.seen)
+	conv.keep = func(conv *Conversation) { c.save(key, conv) }
+	conv.keep(conv)
 	c.open[key] = conv
 	return conv
 }
 
-func (c *Conversations) save(key, id string, seen Source) {
-	value := id + " "
-	if seen.Apart {
-		value += "apart "
+// save writes the row of a conversation whose mu is held, or that nobody else has.
+func (c *Conversations) save(key string, conv *Conversation) {
+	marks := []string{conv.id}
+	if conv.seen.Apart {
+		marks = append(marks, "apart")
 	}
-	if seen.Unsure {
-		value += "unsure"
+	if conv.seen.Unsure {
+		marks = append(marks, "unsure")
+	}
+	for _, one := range conv.chats {
+		kind := "one:"
+		if one.several() {
+			kind = "several:"
+		}
+		marks = append(marks, kind+url.QueryEscape(one.Conversation))
 	}
 	// A row that cannot be written is one that is not found: unknown.
-	if err := c.db.KVSet(conversationGroup, key, value, conversationKept); err != nil {
+	if err := c.db.KVSet(conversationGroup, key, strings.Join(marks, " "), conversationKept); err != nil {
 		_ = c.db.KVDelete(conversationGroup, key)
+	}
+}
+
+// read is what save wrote after the id.
+func (c *Conversation) read(marks string) {
+	for _, m := range strings.Fields(marks) {
+		kind, chat, named := strings.Cut(m, ":")
+		switch key, err := url.QueryUnescape(chat); {
+		case m == "apart":
+			c.seen.Apart = true
+		case named && err == nil:
+			c.chats = append(c.chats, Source{Conversation: key, Group: kind == "several"})
+		default: // "unsure", or not to be read
+			c.seen.Unsure = true
+		}
 	}
 }

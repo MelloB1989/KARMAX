@@ -253,7 +253,7 @@ func TestTheNightlyMergeSeesARewordedDirectNote(t *testing.T) {
 	p := somePeople(t)
 	g := p.Global()
 	p.write(g, "Merlin deploys on Friday.", directChat())
-	rows, err := g.As(TheOperator).FindRows("Merlin", 5)
+	rows, err := g.As(TheOperator).FindRows(context.Background(), "Merlin", 5)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("%+v %v", rows, err)
 	}
@@ -275,7 +275,7 @@ func TestWhatAGroupSaidItselfIsItsOwnToCorrect(t *testing.T) {
 	g := p.Global()
 	const said = "Merlin deploys on Friday."
 	p.write(g, said, aGroup())
-	rows, err := g.As(TheOperator).FindRows("Merlin", 5)
+	rows, err := g.As(TheOperator).FindRows(context.Background(), "Merlin", 5)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("%+v %v", rows, err)
 	}
@@ -289,7 +289,7 @@ func TestWhatAGroupSaidItselfIsItsOwnToCorrect(t *testing.T) {
 		t.Errorf("another group: %+v", s)
 	}
 	p.write(g, "Kestrel sleeps.", directChat())
-	other, err := g.As(TheOperator).FindRows("sleeps", 5)
+	other, err := g.As(TheOperator).FindRows(context.Background(), "sleeps", 5)
 	if err != nil || len(other) != 1 {
 		t.Fatalf("%+v %v", other, err)
 	}

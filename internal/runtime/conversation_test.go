@@ -9,7 +9,9 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/api"
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/sessiontoken"
@@ -23,11 +25,16 @@ func groupAfter(ctx context.Context) memory.Source {
 // from then on: in the turns after, and not in another session's.
 func TestWhatASessionReadsByTheAPIStaysBeforeIt(t *testing.T) {
 	rt := sessionRuntime(t)
-	mgr := rt.memory.For("", defaultNamespace(rt.cfg))
-	if _, err := mgr.Save(t.Context(), memory.MemoryEntry{Content: "zebra is told in private", Source: memory.ChatSource("slack", "w", "D1", "u", "m", time.Now())}); err != nil {
+	mgr := rt.memory.For("a", "a")
+	if _, err := mgr.Save(t.Context(), memory.MemoryEntry{Content: "zebra is told in private", Importance: 5, Source: memory.ChatSource("slack", "w", "D1", "u", "m", time.Now())}); err != nil {
 		t.Fatal(err)
 	}
-	srv := api.New("127.0.0.1:0", 0, madeUpFull, madeUpSession, nil, rt.store, nil, rt.memory, rt.cfg, zap.NewNop())
+	b := bus.NewLog(rt.store, "test", zap.NewNop())
+	rt.bus, rt.agents = b, agent.NewRegistry(b, rt.store, zap.NewNop())
+	if _, err := rt.agents.Register(agent.AgentDef{ID: "a", Name: "A", Provider: "none", Model: "none"}, rt.memory.For("a", "a"), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	srv := api.New("127.0.0.1:0", 0, madeUpFull, madeUpSession, rt.agents, rt.store, nil, rt.memory, rt.cfg, zap.NewNop())
 	srv.SetWorkerToken(madeUpWorker)
 	srv.SetSessionSource(func(string) memory.Source { return memory.Internal("app") }, false)
 	srv.SetSessionShown(rt.sessionShown)
@@ -66,8 +73,8 @@ func TestWhatASessionReadsByTheAPIStaysBeforeIt(t *testing.T) {
 
 func TestWhatACallLooksUpCountsAsShown(t *testing.T) {
 	rt := sessionRuntime(t)
-	mgr := rt.memory.For("", defaultNamespace(rt.cfg))
-	if _, err := mgr.Save(t.Context(), memory.MemoryEntry{Content: "zebra is told in private", Source: memory.ChatSource("slack", "w", "D1", "u", "m", time.Now())}); err != nil {
+	mgr := rt.memory.For("a", "a")
+	if _, err := mgr.Save(t.Context(), memory.MemoryEntry{Content: "zebra is told in private", Importance: 5, Source: memory.ChatSource("slack", "w", "D1", "u", "m", time.Now())}); err != nil {
 		t.Fatal(err)
 	}
 	for name, read := range map[string]func(*voiceBrain) bool{

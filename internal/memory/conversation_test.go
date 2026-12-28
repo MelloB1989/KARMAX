@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -120,6 +121,13 @@ func TestATurnIsShownWhatItsConversationWas(t *testing.T) {
 	is("after a restart", in(again, "agent:a", "one", true), "apart")
 	is("under a new name of the session's own", in(again, "agent:a", "two", true), "apart")
 	Saw(in(again, "agent:a", "one", true), Source{})
+	own := in(again, "agent:d", "x", false)
+	Saw(own, aGroup())
+	is("its own chat, read by a tool", in(NewConversations(db), "agent:d", "x", true), "")
+	Saw(own, ChatSource("whatsapp", "", "2@g.us", "", "", time.Now()))
+	is("another group", in(NewConversations(db), "agent:d", "x", true), "unsure")
+	Saw(own, directChat())
+	is("a direct chat, read by a tool", in(NewConversations(db), "agent:d", "x", true), "apart unsure")
 	is("both", in(NewConversations(db), "agent:a", "one", true), "apart unsure")
 	is("started over", in(again, "agent:a", "three", false), "")
 	is("started over, after a restart", in(NewConversations(db), "agent:a", "three", true), "")

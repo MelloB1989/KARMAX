@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // origin is what the record of a fact says of where it is from, as far as it
@@ -82,26 +83,49 @@ func (s Source) AfterFact(old Source) Source {
 // Turn is what one turn was shown of memory, as far as it matters for what the
 // turn writes down: a fact it saves may repeat any of it.
 type Turn struct {
-	mu   sync.Mutex
-	seen Source // Apart and Unsure alone
-	of   []*Conversation
+	mu    sync.Mutex
+	seen  Source   // Apart and Unsure alone
+	chats []Source // the chats it read, or documents of somebody in one
+	of    []*Conversation
 }
 
-// Saw notes something the turn of ctx was shown that no Reader gave it.
+// Saw notes for the turn of ctx what it was shown that no Reader gave it, and
+// from where: a chat (ChatSource), or the zero Source when that is not known.
 func Saw(ctx context.Context, from Source) {
-	if t := TurnFrom(ctx); t != nil {
+	t := TurnFrom(ctx)
+	switch {
+	case t == nil:
+	case from.Conversation == "":
 		t.saw(from)
+	default:
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.chats = withChat(t.chats, from)
+		t.tell()
 	}
 }
 
+func withChat(all []Source, one Source) []Source {
+	if slices.ContainsFunc(all, func(c Source) bool { return c.Conversation == one.Conversation }) {
+		return all
+	}
+	return append(slices.Clip(all), one)
+}
+
+// saw notes the sources of facts that the turn was shown.
 func (t *Turn) saw(from ...Source) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, s := range from {
 		t.seen = t.seen.AfterFact(s)
 	}
+	t.tell()
+}
+
+// tell keeps what the turn was shown for its conversations. t.mu is held.
+func (t *Turn) tell() {
 	for _, c := range t.of {
-		c.also(t.seen)
+		c.also(t.seen, t.chats)
 	}
 }
 
@@ -122,8 +146,18 @@ func TurnFrom(ctx context.Context) *Turn {
 	return t
 }
 
+// SawChat is Saw for a chat that a tool read. The turn's own is told by its id
+// alone: a tool may name the account another way than the event did.
+func SawChat(ctx context.Context, channel, account, chat string) {
+	from := ChatSource(channel, account, chat, "", "", time.Now())
+	if own := SourceFrom(ctx); own.Channel == channel && own.Chat == chat && chat != "" {
+		from = own
+	}
+	Saw(ctx, from)
+}
+
 // AfterTurn is s, the source of what the turn of ctx writes down: no better
-// known, and no less apart, than what memory showed the turn.
+// known, and no less apart, than what the turn was shown.
 func (s Source) AfterTurn(ctx context.Context) Source {
 	t := TurnFrom(ctx)
 	if t == nil {
@@ -131,10 +165,24 @@ func (s Source) AfterTurn(ctx context.Context) Source {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	s.Apart, s.Unsure = s.Apart || t.seen.Apart, s.Unsure || t.seen.Unsure
+	was := s
+	s = s.after(t.seen, t.chats)
 	for _, c := range t.of {
-		was := c.was()
-		s.Apart, s.Unsure = s.Apart || was.Apart, s.Unsure || was.Unsure
+		s = s.after(c.was())
+	}
+	if s.Apart != was.Apart || s.Unsure != was.Unsure {
+		s.Audience, s.Told, s.OpenTo = AudienceOperator, nil, "" // nor is its chat told it
+	}
+	return s
+}
+
+// after is s once these were shown: seen, and what was said in these chats.
+func (s Source) after(seen Source, chats []Source) Source {
+	s.Apart, s.Unsure = s.Apart || seen.Apart, s.Unsure || seen.Unsure
+	for _, c := range chats {
+		if c.Conversation != s.Conversation { // what is said in its own chat is its own
+			s.Apart, s.Unsure = s.Apart || !c.several(), s.Unsure || c.several()
+		}
 	}
 	return s
 }

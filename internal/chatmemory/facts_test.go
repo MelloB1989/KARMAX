@@ -378,3 +378,18 @@ func TestUntilADayIsThroughThatDay(t *testing.T) {
 		}
 	}
 }
+
+// An edited message of a chat of which nobody told how many are in it.
+func TestAnEditInAChatThatMayBeDirectIsNoGroups(t *testing.T) {
+	for maybe, group := range map[bool]bool{true: false, false: true} {
+		h, l := factsHarness(t, Config{})
+		h.ask.replies = []string{reads(claim{Line: 1, Fact: "Kestrel's host is cedar.", About: "Kestrel", Matter: "host", Value: "cedar"})}
+		chat := Chat{ID: "spaces/A", IsGroup: true, MaybeDirect: maybe}
+		if err := h.s.Again(context.Background(), chat, msg("m1", "spaces/A", omar, "Kestrel is on cedar", t0, false)); err != nil {
+			t.Fatal(err)
+		}
+		if len(l.said) == 0 || l.said[len(l.said)-1].Source.Group != group {
+			t.Errorf("maybe direct %v: said %+v", maybe, l.said)
+		}
+	}
+}

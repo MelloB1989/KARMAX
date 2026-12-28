@@ -144,7 +144,7 @@ func CarrySource(ctx context.Context, payload map[string]any) map[string]any {
 	if out == nil {
 		out = map[string]any{}
 	}
-	raw, _ := json.Marshal(SourceFrom(ctx))
+	raw, _ := json.Marshal(SourceFrom(ctx).AfterTurn(ctx)) // it may tell the later turn what this one read
 	out[PayloadSource] = string(raw)
 	return out
 }

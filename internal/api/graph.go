@@ -305,7 +305,7 @@ func (s *Server) startGraphMaintainer(ctx context.Context) {
 	lastCount := -1
 	rebuild := func(reason string) {
 		ns := s.defaultNamespace()
-		entries, err := s.mem.For("", ns).As(memory.TheOperator).Rows(r.Context(), graphNodeLimit)
+		entries, err := s.mem.For("", ns).As(memory.TheOperator).Rows(ctx, graphNodeLimit)
 		if err != nil || len(entries) < 2 {
 			return
 		}

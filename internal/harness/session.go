@@ -15,6 +15,9 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/MelloB1989/karmax/internal/circle"
+	"github.com/MelloB1989/karmax/internal/memory"
 )
 
 // Session is one live conversation with a harness process.
@@ -459,6 +462,7 @@ func opensTurn(ev event) bool {
 // dispatch hands one event to a waiting Send, or folds it into a background
 // turn. It reports false once the session is closed.
 func (s *Session) dispatch(ev event) bool {
+	s.noteReads(ev)
 	s.route.Lock()
 	if s.waiting {
 		s.route.Unlock()
@@ -1151,4 +1155,26 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return "unknown"
+}
+
+// readsNothing are the CLI's own tools that show a session nothing it did not
+// write itself.
+var readsNothing = map[string]bool{"TodoWrite": true, "ToolSearch": true, "Write": true, "Edit": true, "MultiEdit": true,
+	"NotebookEdit": true, "ExitPlanMode": true, "KillShell": true, "KillBash": true}
+
+// noteReads notes for the turn that the session uses a tool which can read
+// something of somebody's and does not say what: a shell, a file, the web,
+// another server's. KARMAX's own go through tools.Run, which asks them.
+func (s *Session) noteReads(ev event) {
+	if ev.Type != "assistant" {
+		return
+	}
+	for _, c := range ev.Message.Content {
+		if c.Type == "tool_use" && !readsNothing[c.Name] && !strings.HasPrefix(c.Name, "mcp__"+circle.ServerName+"__") {
+			if ctx := s.turnContext(); ctx != nil {
+				memory.Saw(ctx, memory.Source{})
+			}
+			return
+		}
+	}
 }
