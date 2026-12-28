@@ -162,7 +162,7 @@ func TestAGroupsExtractionIsShownNoDirectNote(t *testing.T) {
 	}{
 		"a direct chat's, to a group":       {direct, true, 1},
 		"the app's, to a group":             {memory.Internal("app"), true, 1},
-		"not recorded, to a group":          {memory.Source{Audience: memory.AudienceOperator}, true, 2},
+		"not recorded, to a group":          {memory.Source{Audience: memory.AudienceOperator}, true, 1},
 		"the group's own":                   {group, true, 2},
 		"a direct chat's, to a direct chat": {direct, false, 2},
 	} {

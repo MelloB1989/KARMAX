@@ -13,6 +13,10 @@ import (
 // recallK is how many existing memories one batch is set beside.
 const recallK = 12
 
+// recallMost is how many a group's batch looks through for as many as it may
+// be shown.
+const recallMost = 8 * recallK
+
 const instructions = `You keep %[1]s's long-term memory in step with %[1]s's %[2]s. Below are new messages from one conversation, and what memory already holds that may be related to them.
 
 Decide what in these messages is worth knowing months from now, and what it changes in memory:
@@ -143,33 +147,47 @@ func (s *Syncer) writer(chat Chat, ms []Message) (peer string, operator bool) {
 
 // recall is what memory holds that a batch may bear on: its chat's name and
 // what was said, one handle per memory. It asks as the chat, which is who may
-// be told what comes of it. A group's is shown nothing that a direct chat said.
+// be told what comes of it. A group's is shown nothing that a direct
+// chat said, or that may be from one, and others in its place.
 func (s *Syncer) recall(ctx context.Context, chat Chat, lines []string, src memory.Source) []memory.SearchResult {
 	q := strings.TrimSpace(chat.Name + " " + strings.Join(lines, " "))
 	if len(q) > 1500 {
 		q = q[:1500]
 	}
-	got, err := s.mem.Recall(ctx, memory.Query{Text: q, TopK: recallK, Exact: true}, src.Asker())
-	if err != nil {
-		s.log.Warn(s.cfg.Name+": recall failed; extracting without it", zapChat(chat), zapErr(err))
-		return nil
-	}
 	seen := map[string]bool{}
 	var out []memory.SearchResult
-	for _, h := range got.Results {
-		if memory.IsHowto(h.Entry) {
-			continue // what is said in a chat never changes or forgets one
+	left := false
+	for k, last := recallK, -1; ; k = min(4*k, recallMost) {
+		// By the words themselves once some were left out: the local store looks
+		// for an exact text as one phrase.
+		got, err := s.mem.Recall(ctx, memory.Query{Text: q, TopK: k, Exact: !left}, src.Asker())
+		if err != nil {
+			s.log.Warn(s.cfg.Name+": recall failed; extracting without it", zapChat(chat), zapErr(err))
+			return out
 		}
-		if h.Entry.ID == "" || seen[h.Entry.ID] || strings.TrimSpace(h.Entry.Content) == "" {
-			continue
+		for _, h := range got.Results {
+			if memory.IsHowto(h.Entry) {
+				continue // what is said in a chat never changes or forgets one
+			}
+			if h.Entry.ID == "" || seen[h.Entry.ID] || strings.TrimSpace(h.Entry.Content) == "" {
+				continue
+			}
+			seen[h.Entry.ID] = true
+			if chat.IsGroup {
+				if as := src.AfterFact(s.mem.SourceOfFacts([]string{h.Entry.ID})); as.Apart || as.Unsure {
+					left = true
+					continue // in other words it would pass for the group's own
+				}
+			}
+			if out = append(out, h); len(out) == recallK {
+				return out
+			}
 		}
-		seen[h.Entry.ID] = true
-		if chat.IsGroup && src.AfterFact(s.mem.SourceOfFacts([]string{h.Entry.ID})).Apart {
-			continue // said in a direct chat: in other words it would pass for the group's
+		if !left || k == recallMost || len(got.Results) <= last {
+			return out
 		}
-		out = append(out, h)
+		last = len(got.Results)
 	}
-	return out
 }
 
 // where is what kind of conversation a chat is, on which service: "a

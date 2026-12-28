@@ -246,3 +246,54 @@ func TestAListSaysAtItsTopWhatFromMeans(t *testing.T) {
 		}
 	}
 }
+
+// The nightly merge reads the records of one note, and a reworded note has none
+// under its words.
+func TestTheNightlyMergeSeesARewordedDirectNote(t *testing.T) {
+	p := somePeople(t)
+	g := p.Global()
+	p.write(g, "Merlin deploys on Friday.", directChat())
+	rows, err := g.As(TheOperator).FindRows("Merlin", 5)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("%+v %v", rows, err)
+	}
+	for text, apart := range map[string]bool{"Merlin deploys on Friday.": true, "Merlin ships at the end of the week.": true} {
+		n := MergeNote{File: rows[0].ID, Handle: rows[0].ID, Text: text}
+		if err := g.mergeRecords(&n); err != nil {
+			t.Fatal(err)
+		}
+		if s := Narrowest(n.Source, aGroup()); s.Apart != apart {
+			t.Errorf("%q: %+v", text, s)
+		}
+	}
+}
+
+// A group that corrects what it said itself stays the one that is told it, though
+// a direct chat said it too; a fact it said only half of is not its own.
+func TestWhatAGroupSaidItselfIsItsOwnToCorrect(t *testing.T) {
+	p := somePeople(t)
+	g := p.Global()
+	const said = "Merlin deploys on Friday."
+	p.write(g, said, aGroup())
+	rows, err := g.As(TheOperator).FindRows("Merlin", 5)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("%+v %v", rows, err)
+	}
+	id := rows[0].ID
+	g.recordSource(id, said, directChat())
+	old := g.SourceOfFacts([]string{id})
+	if s := aGroup().AfterFact(old); s.Apart || s.Unsure {
+		t.Errorf("its own: %+v", s)
+	}
+	if s := ChatSource("whatsapp", "work", "2@g.us", "U1", "m", time.Now()).AfterFact(old); !s.Apart {
+		t.Errorf("another group: %+v", s)
+	}
+	p.write(g, "Kestrel sleeps.", directChat())
+	other, err := g.As(TheOperator).FindRows("sleeps", 5)
+	if err != nil || len(other) != 1 {
+		t.Fatalf("%+v %v", other, err)
+	}
+	if s := aGroup().AfterFact(g.SourceOfFacts([]string{id, other[0].ID})); !s.Apart {
+		t.Errorf("with one it never said: %+v", s)
+	}
+}
