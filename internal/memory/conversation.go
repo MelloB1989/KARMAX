@@ -124,7 +124,10 @@ func (c *Conversations) save(key string, conv *Conversation) {
 	}
 	for _, one := range conv.chats {
 		kind := "one:"
-		if one.several() {
+		switch _, open := one.openTo(); {
+		case open:
+			kind = "open:"
+		case one.several():
 			kind = "several:"
 		}
 		marks = append(marks, kind+url.QueryEscape(one.Conversation))
@@ -143,7 +146,11 @@ func (c *Conversation) read(marks string) {
 		case m == "apart":
 			c.seen.Apart = true
 		case named && err == nil:
-			c.chats = append(c.chats, Source{Conversation: key, Group: kind == "several"})
+			one := Source{Conversation: key, Group: kind == "several"}
+			if kind == "open" {
+				one = openCopy(key)
+			}
+			c.chats = append(c.chats, one)
 		default: // "unsure", or not to be read
 			c.seen.Unsure = true
 		}

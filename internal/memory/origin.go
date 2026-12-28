@@ -40,13 +40,16 @@ func ReservedChannel(name string) bool {
 	return strings.EqualFold(strings.TrimSpace(name), CorrectionChannel)
 }
 
+// openChannel is that of a copy that a person opened for a boundary.
+const openChannel = "open"
+
 // The channels that say something without a chat. Any other says too little: two
 // chats that were made one kept their channel only, and what moved or was
 // imported without a record has a channel too.
 var (
 	directAlone = map[string]bool{"app": true, "voice": true} // the operator alone with KARMAX
 	timed       = map[string]bool{"timer.fired": true, "scheduler.job": true}
-	noOrigin    = map[string]bool{"memory-move": true, "memingest": true, "forget": true, "open": true}
+	noOrigin    = map[string]bool{"memory-move": true, "memingest": true, "forget": true, openChannel: true}
 )
 
 func (s Source) origin() origin {
@@ -86,7 +89,7 @@ func (s Source) AfterFact(old Source) Source {
 type Turn struct {
 	mu    sync.Mutex
 	seen  Source   // Apart and Unsure alone
-	chats []Source // the chats it read, or documents of somebody in one
+	chats []Source // the chats it read, or documents of somebody in one, and for whom an open copy was (openTo)
 	of    []*Conversation
 }
 
@@ -118,9 +121,26 @@ func (t *Turn) saw(from ...Source) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, s := range from {
+		if _, open := s.openTo(); open {
+			t.chats = withChat(t.chats, openCopy(s.Audience))
+			continue
+		}
 		t.seen = t.seen.AfterFact(s)
 	}
 	t.tell()
+}
+
+// openCopy stands among the chats of a turn for copies that were opened to one
+// boundary, by the audience that Put gave them.
+func openCopy(audience string) Source {
+	return Source{Channel: openChannel, Conversation: audience, Audience: audience}
+}
+
+// openTo is the boundary for all of which a person opened the copy that s is the
+// source of (Scopes.Open).
+func (s Source) openTo() (boundary string, open bool) {
+	boundary, open = strings.CutPrefix(s.Audience, sharedAudience(""))
+	return boundary, open && s.Channel == openChannel && !s.Apart && !s.Unsure
 }
 
 // tell keeps what the turn was shown for its conversations. t.mu is held.
@@ -249,6 +269,10 @@ func (s Source) AfterTurn(ctx context.Context) Source {
 func (s Source) after(seen Source, chats []Source) Source {
 	s.Apart, s.Unsure = s.Apart || seen.Apart, s.Unsure || seen.Unsure
 	for _, c := range chats {
+		if boundary, open := c.openTo(); open {
+			s.Unsure = s.Unsure || s.Boundary != boundary // to its own company it was opened by a person
+			continue
+		}
 		if c.Conversation != s.Conversation { // what is said in its own chat is its own
 			s.Apart, s.Unsure = s.Apart || !c.several(), s.Unsure || c.several()
 		}
