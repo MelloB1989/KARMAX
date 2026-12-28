@@ -92,6 +92,10 @@ func sayDesk(t *testing.T) (d *testDesk, got string) {
 // boxClaude writes sayDesk's claude to path, its session files in cdir.
 func boxClaude(t *testing.T, path, cdir, log, got string) {
 	t.Helper()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	testexec.WriteScript(t, path, `#!/bin/sh
 echo "$*" >> '`+log+`'
 id=$2
@@ -99,7 +103,7 @@ stty raw -echo
 printf '\033[?2004h\033[H\033[2J`+rule+`\r\n❯ \r\n`+rule+`\r\n'
 mkdir -p '`+cdir+`/sessions'
 printf '{"pid":%d,"sessionId":"%s","status":"idle","name":"x"}\n' $$ "$id" > '`+cdir+`/sessions/'$$.json
-cat > '`+got+`'
+FAKE_BOX=/dev/null FAKE_BOX_RAW='`+got+`' '`+bin+`' -test.run '^TestFakeBox$'
 `)
 }
 
@@ -211,7 +215,8 @@ func TestAChatSessionKeepsItsOwner(t *testing.T) {
 
 // leftDesk is a desk whose claude, in session chat-1, has an input box that
 // takes a paste, C-u and Enter as Claude Code's; what was sent is in got, a
-// line each. While refuse is there, tmux refuses Enter.
+// line each. While refuse is there, tmux refuses Enter, or if it says "lost"
+// presses it and fails; while a file got+".hangs" is there, Claude Code hangs at the next Enter.
 func leftDesk(t *testing.T) (d *testDesk, got, refuse string) {
 	t.Helper()
 	d, got, refuse = newTestDesk(t), filepath.Join(t.TempDir(), "sent"), filepath.Join(t.TempDir(), "refuse")
@@ -229,7 +234,7 @@ FAKE_BOX='`+got+`' '`+bin+`' -test.run '^TestFakeBox$'
 	tmux := filepath.Join(t.TempDir(), "tmux")
 	testexec.WriteScript(t, tmux, `#!/bin/sh
 for a; do :; done
-[ "$a" != Enter ] || [ ! -e '`+refuse+`' ] || { echo "client is read-only" >&2; exit 1; }
+[ "$a" != Enter ] || [ ! -e '`+refuse+`' ] || { ! grep -q lost '`+refuse+`' || { tmux "$@"; echo "lost server" >&2; exit 1; }; echo "client is read-only" >&2; exit 1; }
 exec tmux "$@"
 `)
 	d.create(fleetapi.DeskCreate{Name: "chat-1", Dir: "~/code"})
@@ -238,13 +243,21 @@ exec tmux "$@"
 	return d, got, refuse
 }
 
-// TestFakeBox is no test: it is leftDesk's claude.
+// TestFakeBox is no test: it is leftDesk's claude, and boxClaude's, which keeps every byte.
 func TestFakeBox(t *testing.T) {
 	got := os.Getenv("FAKE_BOX")
 	if got == "" {
 		t.Skip("the fake claude's, not a test")
 	}
-	in, text, paste := bufio.NewReader(os.Stdin), "", ""
+	var from io.Reader = os.Stdin
+	if raw := os.Getenv("FAKE_BOX_RAW"); raw != "" {
+		f, err := os.Create(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		from = io.TeeReader(from, f)
+	}
+	in, text, paste, pastes := bufio.NewReader(from), "", "", 0
 	rows := func() (out []string) { // wrapped at a space, 60 wide
 		for _, l := range strings.Split(text, "\n") {
 			for len(l) > 60 {
@@ -271,10 +284,18 @@ func TestFakeBox(t *testing.T) {
 			p, _ := in.ReadString('\x1b')
 			in.ReadString('~')
 			text += strings.ReplaceAll(strings.TrimSuffix(p, "\x1b"), "\r", "\n")
-			if n := strings.Count(text, "\n"); n > 2 {
-				paste = fmt.Sprintf("[Pasted text #1 +%d lines]", n)
+			if n := strings.Count(text, "\n"); n > 2 || len(text) > 800 {
+				pastes++
+				paste = fmt.Sprintf("[Pasted text #%d +%d lines]", pastes, n)
+				paste = strings.NewReplacer(" +0 lines", "", "+1 lines", "+1 line").Replace(paste)
 			}
 		case '\r':
+			for _, err := os.Stat(got + ".hangs"); err == nil; _, err = os.Stat(got + ".hangs") {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if text == "" {
+				break
+			}
 			f, _ := os.OpenFile(got, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 			fmt.Fprintf(f, "%q\n", text)
 			f.Close()
@@ -291,6 +312,20 @@ func TestFakeBox(t *testing.T) {
 			text += string(c)
 		}
 	}
+}
+
+// writer attaches a client that may type to chat-1.
+func (d *testDesk) writer(t *testing.T) {
+	t.Helper()
+	cmd := exec.Command("tmux", d.tmuxArgs("attach", "-t", "=chat-1")...)
+	cmd.Env = append(d.env(), "TERM=xterm-256color")
+	tty, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 50, Cols: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tty.Close(); cmd.Process.Kill(); cmd.Wait() })
+	go io.Copy(io.Discard, tty)
+	eventually(t, "a writer", func() bool { return d.writers(context.Background(), "chat-1") })
 }
 
 func (d *testDesk) boxIs(t *testing.T, want string) {
@@ -352,7 +387,7 @@ func TestWordsLeftEarlierMakeWay(t *testing.T) {
 	t.Parallel()
 	head := "From: Ram <ram@example.com>\n\nHi, there "
 	for name, c := range map[string][2]string{
-		"now": {aLongLine, markOf(loose(aLongLine))}, "before": {aLongLine, markOf(aLongLine)}, "before, with its head": {head, markOf(head)},
+		"now": {"a rest", markOf(loose("a rest"))}, "before": {aLongLine, markOf(aLongLine)}, "before, with its head": {head, markOf(head)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -383,15 +418,7 @@ func TestAPersonsWordsStay(t *testing.T) {
 			t.Parallel()
 			d, got, _ := leftDesk(t)
 			if name == "a writer is there" {
-				cmd := exec.Command("tmux", d.tmuxArgs("attach", "-t", "=chat-1")...)
-				cmd.Env = append(d.env(), "TERM=xterm-256color")
-				tty, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 50, Cols: 200})
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { tty.Close(); cmd.Process.Kill(); cmd.Wait() })
-				go io.Copy(io.Discard, tty)
-				eventually(t, "a writer", func() bool { return d.writers(context.Background(), "chat-1") })
+				d.writer(t)
 			}
 			d.left(t, c.text, c.mark)
 			if c.more != "" {
@@ -411,22 +438,99 @@ func TestAPersonsWordsStay(t *testing.T) {
 	}
 }
 
-// A tmux that does not answer leaves open whether a session runs.
-func TestASessionUnseenIsSaidSo(t *testing.T) {
+// An Enter of which nobody knows what became: the message may arrive, so it is
+// not called unsent, and no key follows that would meet what stands there next.
+func TestAnEnterNotKnownIsUnsure(t *testing.T) {
 	t.Parallel()
-	d, _, _ := leftDesk(t)
-	if s := d.list(0)[0]; !s.Running || s.Unseen {
-		t.Fatalf("%+v", s)
+	ctx := context.Background()
+	t.Run("Claude Code hangs", func(t *testing.T) {
+		t.Parallel()
+		d, got, _ := leftDesk(t)
+		if err := os.WriteFile(got+".hangs", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Say(ctx, "chat-1", "hello", nil); !errors.Is(err, ErrUnsure) || errors.Is(err, ErrNotTaking) {
+			t.Errorf("%v", err)
+		}
+		if typed, _ := d.marks(ctx, "chat-1"); typed != markOf("hello ") {
+			t.Error("its mark is gone")
+		}
+		if _, err := d.Manager.tmux(ctx, "send-keys", "-t", "=chat-1:", "-l", "my own"); err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(got + ".hangs")
+		d.boxIs(t, "my own")
+		if s := typed(got); s != "\"hello \"\n" {
+			t.Errorf("sent %s", s)
+		}
+	})
+	t.Run("the answer is lost", func(t *testing.T) {
+		t.Parallel()
+		d, got, refuse := leftDesk(t)
+		if err := os.WriteFile(refuse, []byte("lost"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Say(ctx, "chat-1", "hello", nil); !errors.Is(err, ErrUnsure) {
+			t.Errorf("%v", err)
+		}
+		eventually(t, "the message", func() bool { return typed(got) == "\"hello \"\n" })
+	})
+}
+
+// A long text left in the box is known by the very placeholder it got, and by no other.
+func TestAPlaceholderIsKnownByItsNumber(t *testing.T) {
+	t.Parallel()
+	const long = "one\ntwo\nthree\nfour\nfive "
+	for paste, want := range map[string]string{"[Pastedtext#1+4lines]": "\"Hi \"\n", "[Pastedtext#2+4lines]": "", "": ""} {
+		d, got, _ := leftDesk(t)
+		d.left(t, long, "")
+		d.boxIs(t, "[Pasted text #1 +4 lines]")
+		if err := d.setMarks(context.Background(), "chat-1", markOf(long), paste); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Say(context.Background(), "chat-1", "Hi", nil); (err == nil) != (want != "") {
+			t.Errorf("%q: %v", paste, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if s := typed(got); s != want {
+			t.Errorf("%q: sent %s", paste, s)
+		}
 	}
-	real := d.Manager.Tmux
-	d.Manager.Tmux = filepath.Join(t.TempDir(), "tmux")
-	testexec.WriteScript(t, d.Manager.Tmux, "#!/bin/sh\necho 'something is wrong' >&2; exit 1\n")
-	l, err := d.List(context.Background(), 0)
-	if err != nil || len(l.Sessions) != 1 || !l.Sessions[0].Unseen {
-		t.Errorf("%+v %v", l, err)
+}
+
+// Enter is refused while somebody who may type is attached: nothing is taken out, and what stands there goes with the next try.
+func TestNothingIsTakenOutUnderAWriter(t *testing.T) {
+	t.Parallel()
+	d, got, refuse := leftDesk(t)
+	d.writer(t)
+	if err := os.WriteFile(refuse, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	d.Manager.Tmux = real
-	if s := d.list(0)[0]; !s.Running || s.Unseen {
-		t.Errorf("%+v", s)
+	if err := d.Say(context.Background(), "chat-1", "hello", nil); err == nil || errors.Is(err, ErrUnsure) {
+		t.Errorf("a refused Enter: %v", err)
+	}
+	d.boxIs(t, "hello")
+	os.Remove(refuse)
+	if err := d.Say(context.Background(), "chat-1", "hello", nil); err != nil {
+		t.Error(err)
+	}
+	eventually(t, "it, once", func() bool { return typed(got) == "\"hello \"\n" })
+}
+
+func TestIsWhole(t *testing.T) {
+	long := strings.Repeat("word ", 200)
+	for _, c := range []struct {
+		box, text string
+		want      bool
+	}{
+		{"hello", "hello ", true}, {"hel", "hello ", false}, {"hello you", "hello ", false},
+		{"[Pasted text #1]", "hello ", false}, {"[Pasted text #1]", long, true}, {"[Pasted text #1 +1 line]", long, false},
+		{"[Pasted text #3 +1 line]", long + "\n" + long, true}, {"[Pasted text #3]", long + "\n" + long, false},
+		{"[Pasted text #2 +11\n  lines]", strings.Repeat("a\n", 11) + "a ", true}, {"[Pasted text #2 +1 line]", strings.Repeat("a\n", 11) + "a ", false},
+		{"[Pasted text #2 +2 lines]", "a\nb\nc ", false}, {"[Pasted text #2 +3 lines] and", "a\nb\nc\nd ", false},
+	} {
+		if got := isWhole(c.box, c.text); got != c.want {
+			t.Errorf("isWhole(%q, %.20q) = %v", c.box, c.text, got)
+		}
 	}
 }

@@ -408,3 +408,23 @@ func TestAChatNobodyCouldLookAtHasNotEnded(t *testing.T) {
 		t.Errorf("an access list that cannot be read now: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// A message that may have arrived is said to be that, and never sent twice under its id.
+func TestAMessageThatMayHaveArrived(t *testing.T) {
+	t.Parallel()
+	c := newChatRig(t)
+	c.f.sayErr = fmt.Errorf("%w (exit 1 in /home/op)", desk.ErrUnsure)
+	for range 2 {
+		rec := c.do(outIP, "POST", chats+"/chat-out/messages", `{"text":"x","id":"request-1"}`)
+		if rec.Code != 503 || !strings.Contains(rec.Body.String(), "not known whether") || strings.Contains(rec.Body.String(), "/home") {
+			t.Errorf("%d %s", rec.Code, rec.Body)
+		}
+	}
+	if said := c.f.did(); len(said) != 1 {
+		t.Errorf("%q", said)
+	}
+	rec := c.do(outIP, "POST", chats, `{"dir":"`+c.root+`","text":"x"}`)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "not delivered") || !strings.Contains(rec.Body.String(), "not known whether") {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+}
