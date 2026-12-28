@@ -38,8 +38,9 @@ import (
 // stop cut and that did nothing else is put back, which is the fourth row.
 //
 // As a noted message's turn begins, its note becomes the list of what the chat
-// had by then: only what comes later can be its answer (noteBegins). What closes
-// the row deletes the note (store.NoteOpenTurn).
+// had by then: only what comes later can be its answer (noteBegins). A lane's
+// turn deletes the notes of its events as it begins, and what closes the row
+// deletes the note (store.NoteOpenTurn).
 //
 // A process that was killed wrote no note. Then the rows say whose a send may
 // have been (besideBeforeStart).

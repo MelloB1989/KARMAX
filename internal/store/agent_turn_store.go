@@ -109,29 +109,33 @@ WHERE agent_turns.status IN ('interrupted', 'failed') AND agent_turns.acted = ''
 // FinishAgentTurn closes a turn. A turn whose request was handed to a task
 // keeps saying so: the turn ending afterwards does not make it its own again.
 func (s *Store) FinishAgentTurn(eventID, status, errMsg string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	now := time.Now()
-	_, err := s.exec(`
+	return s.laneTx(func(tx *Tx) error {
+		_, err := tx.Exec(`
 UPDATE agent_turns SET status = ?, finished_at = ?, error = ? WHERE event_id = ? AND status != 'handed_off'`,
-		status, now, errMsg, eventID)
-	if err == nil {
-		_, err = s.exec(`DELETE FROM kv_memory WHERE grp = ? AND key = ?`, turnNotesGroup, eventID)
-	}
-	return err
+			status, time.Now(), errMsg, eventID)
+		if err == nil {
+			_, err = tx.Exec(`DELETE FROM kv_memory WHERE grp = ? AND key = ?`, turnNotesGroup, eventID)
+		}
+		return err
+	})
 }
 
 // RefuseAgentTurn closes a turn its agent did not take, as failed, and takes
 // back the attempt opening it counted: it never began.
 func (s *Store) RefuseAgentTurn(eventID, errMsg string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	_, err := s.exec(`
+	return s.laneTx(func(tx *Tx) error {
+		res, err := tx.Exec(`
 UPDATE agent_turns SET status = ?, finished_at = ?, error = ?, attempt = MAX(attempt - 1, 0)
 WHERE event_id = ? AND status = 'running'`, TurnFailed, time.Now(), errMsg, eventID)
-	return err
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err // one that stays open for the next start keeps its note
+		}
+		_, err = tx.Exec(`DELETE FROM kv_memory WHERE grp = ? AND key = ?`, turnNotesGroup, eventID)
+		return err
+	})
 }
 
 // HoldAgentTurn hands on a turn a restart found: it stays interrupted, so

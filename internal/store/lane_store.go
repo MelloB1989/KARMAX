@@ -184,6 +184,10 @@ UPDATE agent_turns SET status = 'running', started_at = ?, finished_at = NULL, e
 	attempt = (SELECT attempts FROM lane_events WHERE lane_events.event_id = agent_turns.event_id)
 WHERE status IN ('running', 'interrupted') AND event_id IN (`+in+`)
   AND event_id IN (SELECT event_id FROM lane_events WHERE status = 'open')`, append([]any{now}, args...)...)
+		if err == nil {
+			// What a stop noted of them is of before this turn, which may answer them.
+			_, err = tx.Exec(`DELETE FROM kv_memory WHERE grp = ? AND key IN (`+in+`)`, append([]any{turnNotesGroup}, args...)...)
+		}
 		return err
 	})
 }

@@ -14,6 +14,7 @@ func TestAClosedTurnHasNoNote(t *testing.T) {
 			_, _, err := s.TakeOverRequest(Task{RequestID: "e1", AgentID: "a", Title: "x", Goal: "y"}, "long")
 			return err
 		},
+		"refused":   func(s *Store) error { return s.RefuseAgentTurn("e1", "too far behind") },
 		"forgotten": func(s *Store) error { return s.ForgetTurnNote("e1") },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -39,6 +40,31 @@ func TestAClosedTurnHasNoNote(t *testing.T) {
 			}
 			if ok, err := s.NoteOpenTurn("e1", "n", time.Hour); err != nil || ok {
 				t.Errorf("a closed turn was noted: %v %v", ok, err)
+			}
+		})
+	}
+}
+
+// A row and its note close together or not at all.
+func TestATurnAndItsNoteCloseTogether(t *testing.T) {
+	for name, end := range map[string]func(*Store) error{
+		"finished": func(s *Store) error { return s.FinishAgentTurn("e1", TurnOK, "") },
+		"refused":  func(s *Store) error { return s.RefuseAgentTurn("e1", "too far behind") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := laneStore(t)
+			addLane(t, s, "e1", "l", 1)
+			if ok, err := s.NoteOpenTurn("e1", "n", time.Hour); err != nil || !ok {
+				t.Fatalf("noting: %v %v", ok, err)
+			}
+			if _, err := s.DB().Exec(`CREATE TRIGGER keep BEFORE DELETE ON kv_memory BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+				t.Fatal(err)
+			}
+			if err := end(s); err == nil {
+				t.Fatal("no error")
+			}
+			if got := rowStatus(t, s, "e1"); got != TurnRunning {
+				t.Errorf("its row is %s and its note is still there", got)
 			}
 		})
 	}
