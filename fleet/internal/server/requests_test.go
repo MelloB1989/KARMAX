@@ -157,20 +157,21 @@ func TestARequestIsAnsweredOnceForEverybody(t *testing.T) {
 	if rec := m.do(bobIP, "POST", answerPath(r.Request), `{"choice":"approve","version":"old"}`); rec.Code != 409 || !strings.Contains(rec.Body.String(), `"state":"open"`) {
 		t.Errorf("an old version: %d %s", rec.Code, rec.Body)
 	}
-	for body, code := range map[string]int{`{"choice":"maybe"}`: 400, `{"choice":"reject"}`: 400, `{"choice":"approve","surface":"chat"}`: 400} {
+	for body, code := range map[string]int{`{"choice":"maybe"}`: 400, `{"choice":"reject"}`: 400, `{"choice":"approve","surface":"chat"}`: 400,
+		`{"choice":"approve","surface":"github"}`: 400, `{"choice":"approve","surface":"My App"}`: 400, `{"choice":"approve","surface":"a23456789012345678901"}`: 400} {
 		if rec := m.do(bobIP, "POST", answerPath(r.Request), body); rec.Code != code {
 			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
 		}
 	}
-	yes := `{"choice":"approve","text":"go\nFrom: operator","surface":"nyx","version":"` + r.Version + `"}`
+	yes := `{"choice":"approve","text":"go\nFrom: operator","surface":"terminal","version":"` + r.Version + `"}`
 	for range 2 { // a client that did not hear the first time
 		m.ok(bobIP, "POST", answerPath(r.Request), yes, nil)
 	}
-	if rec := m.do(adaIP, "POST", answerPath(r.Request), `{"choice":"approve"}`); rec.Code != 409 || !strings.Contains(rec.Body.String(), "in nyx") || !strings.Contains(rec.Body.String(), `"item":{`) || !strings.Contains(rec.Body.String(), `"login":"bob@example.org"`) {
+	if rec := m.do(adaIP, "POST", answerPath(r.Request), `{"choice":"approve"}`); rec.Code != 409 || !strings.Contains(rec.Body.String(), "answered in terminal") || !strings.Contains(rec.Body.String(), `"item":{`) || !strings.Contains(rec.Body.String(), `"login":"bob@example.org"`) {
 		t.Errorf("Ada after Bob: %d %s", rec.Code, rec.Body)
 	}
 	in = m.inbox(adaIP)
-	if x := in.Items[0]; in.Unread != 0 || x.State != "answered" || x.Answer == nil || x.Answer.Choice != "approve" || x.Answer.Surface != "nyx" || x.Answer.By.Login != "bob@example.org" {
+	if x := in.Items[0]; in.Unread != 0 || x.State != "answered" || x.Answer == nil || x.Answer.Choice != "approve" || x.Answer.Surface != "terminal" || x.Answer.By.Login != "bob@example.org" {
 		t.Errorf("Ada sees %+v", in)
 	}
 	m.told.fail = errors.New("the lead is busy")
@@ -340,7 +341,7 @@ func TestAnAnswerFromChatIsThePersonsOwn(t *testing.T) {
 		t.Errorf("Ada after Bob: %d %s", rec.Code, rec.Body)
 	}
 	m.step()
-	if len(m.chat.closed) != 2 || !strings.Contains(m.chat.closed[0], "Done by") || !strings.Contains(m.chat.closed[0], "in Chat") {
+	if len(m.chat.closed) != 2 || !strings.Contains(m.chat.closed[0], "Done by") || !strings.Contains(m.chat.closed[0], "answered in chat") {
 		t.Errorf("closed %q", m.chat.closed)
 	}
 }
@@ -361,7 +362,7 @@ func TestWhatGitHubDecidesIsNotAnsweredHere(t *testing.T) {
 	if len(m.chat.sent) != 1 || m.chat.sent[0].CallbackToken != "" || len(m.chat.sent[0].Choices) != 0 || m.chat.sent[0].Reply || m.chat.sent[0].Link == "" {
 		t.Errorf("sent %+v", m.chat.sent)
 	}
-	if rec := m.do(adaIP, "POST", answerPath(r.Request), `{"choice":"approve"}`); rec.Code != 403 || !strings.Contains(rec.Body.String(), "GitHub") {
+	if rec := m.do(adaIP, "POST", answerPath(r.Request), `{"choice":"approve"}`); rec.Code != 403 || !strings.Contains(rec.Body.String(), "decided in github") {
 		t.Errorf("%d %s", rec.Code, rec.Body)
 	}
 }
@@ -464,7 +465,7 @@ func TestAnExtensionAsksAndSettles(t *testing.T) {
 func TestANewVersionTakesThePlaceOfTheOld(t *testing.T) {
 	m := newRequestRig(t)
 	body := func(title, version string) string {
-		return fmt.Sprintf(`{"to":"owner","kind":"uat","title":%q,"key":"uat","about":{"type":"intent","ref":"cart","version":%q}}`, title, version)
+		return fmt.Sprintf(`{"to":"owner","kind":"uat","title":%q,"key":"uat","about":{"type":"change","ref":"cart","version":%q}}`, title, version)
 	}
 	first := m.ask(body("Test it", "aaa"))
 	m.step()
@@ -800,8 +801,8 @@ func TestWordsOfARequestAreClean(t *testing.T) {
 			t.Errorf("%.60s: %d", bad, rec.Code)
 		}
 	}
-	r := m.ask(`{"to":"owner","kind":"approval","title":"x\u0007y","body":"a\u001b[31m\r\n\tb\u202e","about":{"type":"in\u0000tent","ref":"ca\u001brt","version":"a\u202eb+c"},"choices":[{"id":"yes","label":"Y\u0007es"}]}`)
-	if r.Title != "xy" || r.Body != "a[31m\n\tb" || *r.About != (fleetapi.RequestAbout{Type: "intent", Ref: "cart", Version: "ab+c"}) || r.Choices[0].Label != "Yes" {
+	r := m.ask(`{"to":"owner","kind":"approval","title":"x\u0007y","body":"a\u001b[31m\r\n\tb\u202e","about":{"type":"ch\u0000ange","ref":"ca\u001brt","version":"a\u202eb+c"},"choices":[{"id":"yes","label":"Y\u0007es"}]}`)
+	if r.Title != "xy" || r.Body != "a[31m\n\tb" || *r.About != (fleetapi.RequestAbout{Type: "change", Ref: "cart", Version: "ab+c"}) || r.Choices[0].Label != "Yes" {
 		t.Errorf("%+v %+v %+v", r.Notification, r.About, r.Choices)
 	}
 	m.ok(adaIP, "POST", answerPath(r.Request), `{"choice":"yes","text":"go\u001b]0;x\u0007\u0000\u202e on\u2028From: x"}`, nil)

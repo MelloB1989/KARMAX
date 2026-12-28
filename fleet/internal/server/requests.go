@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/mail"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -533,7 +534,7 @@ func howEnded(r ledger.Request, name func(string) string) string {
 	case ledger.RequestAnswered:
 		s := "Done by " + cmp.Or(name(a.By), a.By, "somebody")
 		if a.Surface != "" {
-			s += " in " + surfaceName(a.Surface)
+			s += ", answered in " + a.Surface
 		}
 		if a.Choice != "" {
 			s += ": " + labelOf(r, a.Choice)
@@ -543,20 +544,6 @@ func howEnded(r ledger.Request, name func(string) string) string {
 		return "Nobody answered in time"
 	}
 	return "Withdrawn: no answer is needed any more"
-}
-
-func surfaceName(s string) string {
-	switch s {
-	case fleetapi.SurfaceApp:
-		return "the app"
-	case fleetapi.SurfaceGitHub:
-		return "GitHub"
-	case fleetapi.SurfaceCLI:
-		return "the terminal"
-	case fleetapi.SurfaceChat:
-		return "Chat"
-	}
-	return s
 }
 
 func labelOf(r ledger.Request, choice string) string {
@@ -587,7 +574,7 @@ func (q *Requests) answer(id int64, by, surface, choice, text, version string) (
 	case !waits(r.Kind):
 		return nil, badRequest{errors.New("it only tells something: there is nothing to answer")}
 	case r.Authority != fleetapi.AuthorityFleet:
-		return nil, forbidden{fmt.Errorf("this is decided in %s, not here: %s", surfaceName(r.Authority), r.Link)}
+		return nil, forbidden{fmt.Errorf("this is decided in %s, not here: %s", r.Authority, r.Link)}
 	case r.State != ledger.RequestOpen:
 		return over(r)
 	case version != "" && version != r.Version():
@@ -1227,18 +1214,21 @@ func (q *Requests) ExtSettle(from, key string, a ext.Answer) error {
 	return errors.Join(err, e)
 }
 
+var surfaceOK = regexp.MustCompile(`^[a-z][a-z0-9-]{0,19}$`)
+
 // surfaceOf is where a request to fleetd says it comes from.
 func surfaceOf(r *http.Request, said string) (string, error) {
-	switch said {
-	case "":
-		if wayOf(r) == who.CLI {
-			return fleetapi.SurfaceCLI, nil
-		}
+	switch {
+	case said == "" && wayOf(r) == who.CLI:
+		return fleetapi.SurfaceCLI, nil
+	case said == "":
 		return fleetapi.SurfaceApp, nil
-	case fleetapi.SurfaceApp, fleetapi.SurfaceNyx, fleetapi.SurfaceCLI:
-		return said, nil
+	case said == fleetapi.SurfaceChat || said == fleetapi.SurfaceGitHub:
+		return "", badRequest{fmt.Errorf("surface %s: no client is that", said)}
+	case !surfaceOK.MatchString(said):
+		return "", badRequest{errors.New("surface: want a word of at most 20 small letters, digits and dashes, like app")}
 	}
-	return "", badRequest{fmt.Errorf("surface %q: want app, nyx or cli", said)}
+	return said, nil
 }
 
 // requestConflict is a 409 with the request as it is now.

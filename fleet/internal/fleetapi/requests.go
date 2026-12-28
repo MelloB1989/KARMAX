@@ -29,13 +29,12 @@ const (
 	AuthorityGitHub = "github"
 )
 
-// Surfaces of an answer.
+// Surfaces of an answer. A client of its own says any other short word of small letters, digits and dashes.
 const (
 	SurfaceApp    = "app"
-	SurfaceNyx    = "nyx"
 	SurfaceCLI    = "cli"
-	SurfaceChat   = "chat"
-	SurfaceGitHub = "github"
+	SurfaceChat   = "chat"   // fleetd's to say
+	SurfaceGitHub = "github" // an extension's to say
 )
 
 // Contact is somebody of a project, and what they are asked about (PUT /v1/projects/{id}/contacts: []Contact).
@@ -94,7 +93,7 @@ type RequestAnswer struct {
 type RequestReply struct {
 	Choice  string `json:"choice"`
 	Text    string `json:"text"`
-	Surface string `json:"surface,omitempty"` // app, nyx or cli
+	Surface string `json:"surface,omitempty"` // where it was given: app, cli, or a short word of your client's own
 	Version string `json:"version,omitempty"` // of the item that was answered: 409 when it is another now
 }
 
