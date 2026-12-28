@@ -81,7 +81,8 @@ func TestASwitchOfAChatInTheStream(t *testing.T) {
 	man.Host, man.MaySet = func(string) agentchat.Host { return modelsHost{} }, m.g.ChatMaySet
 	hers, his := chats+"/"+m.chat(adaIP, `{"profile":"helpdesk"}`).ID, chats+"/"+m.chat(bobIP, `{"profile":"helpdesk"}`).ID
 	s, other := streamOf(t, m.h, adaIP, hers+"/stream", ""), streamOf(t, m.h, bobIP, his+"/stream", "")
-	s.until("what she may switch to", named("settings", `"may":{"models":[{"id":"big","label":"Big","efforts":["low","high"]}]}`))
+	// With the model too: when the agent says its models between the stream's two looks, a first event has only what she may switch to.
+	s.until("what it runs with and what she may switch to", named("settings", `{"model":{"id":"big","label":"Big"},"may":{"models":[{"id":"big","label":"Big","efforts":["low","high"]}]}}`))
 	for _, x := range []struct{ body, want string }{
 		{`{"model":"big","effort":"high"}`, `{"model":{"id":"big","label":"Big"},"effort":"high","may":`},
 		{`{"effort":"low"}`, `{"model":{"id":"big","label":"Big"},"effort":"low","may":`},
