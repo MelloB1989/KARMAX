@@ -134,6 +134,7 @@ func (f *Fleet) settleReopenings(now time.Time) error {
 			}
 			f.planTaskReopened(r.Task, true, now)
 			f.event(r.Worker, "fleet.reopen", st.SessionID, map[string]string{"task": r.Task})
+			f.sayUnsent(r.Task, "is open again", now)
 			continue
 		}
 		if on {
@@ -147,12 +148,20 @@ func (f *Fleet) settleReopenings(now time.Time) error {
 			return err
 		}
 		f.event(r.Worker, "fleet.reopen_undone", "", map[string]string{"task": r.Task})
-		if t, err := f.db.Task(r.Task); err == nil {
-			f.logErr("ledger", f.db.AddRelay(ledger.Relay{From: fleetdAgent, To: t.Assigner, Task: r.Task, Kind: ledger.KindProgress, At: now, Delivered: true,
-				Text: fmt.Sprintf("fleetd stopped while a follow-up was opening this task again. The task is closed as before, and the follow-up did not reach the agent: send it again with fleetctl followup %s \"<text>\".", r.Task)}))
-		}
+		f.sayUnsent(r.Task, "is closed as before", now)
 	}
 	return nil
+}
+
+// sayUnsent files a line in a task's thread: the follow-up that was opening it
+// again when fleetd stopped was not sent, and how the task is now.
+func (f *Fleet) sayUnsent(task, how string, now time.Time) {
+	t, err := f.db.Task(task)
+	if err == nil {
+		err = f.db.AddRelay(ledger.Relay{From: fleetdAgent, To: t.Assigner, Task: task, Kind: ledger.KindProgress, At: now, Delivered: true,
+			Text: fmt.Sprintf("fleetd stopped while a follow-up was opening this task again. The task %s, and the follow-up did not reach the agent: send it again with fleetctl followup %s \"<text>\".", how, task)})
+	}
+	f.logErr("reopening of "+task, err)
 }
 
 // setReopening marks a worker whose session a reopening replaces; "" ends it.

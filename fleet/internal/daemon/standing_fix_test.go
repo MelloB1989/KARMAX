@@ -118,6 +118,10 @@ func TestTheNextFleetdSettlesAReopening(t *testing.T) {
 		if rs, _ := g.db.Reopenings(); len(rs) != 0 || !taskOpen(t, g, "T1") || g.State("agent-03").Task != "T1" {
 			t.Fatalf("reopenings %+v, state %+v", rs, g.State("agent-03"))
 		}
+		th, _ := g.db.TaskThread("T1")
+		if last := th[len(th)-1]; !strings.Contains(last.Text, "is open again, and the follow-up did not reach the agent") {
+			t.Fatalf("last = %+v", last)
+		}
 	})
 	t.Run("the ledger does not know that it is back", func(t *testing.T) {
 		t.Parallel()
