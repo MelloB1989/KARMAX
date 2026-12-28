@@ -2,6 +2,7 @@ package memory
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,15 +41,23 @@ func (c *Conversation) was() (Source, []Source) {
 }
 
 // In says that the turn is part of a conversation: it is shown what that was
-// shown before, and the conversation keeps what the turn is shown.
+// shown before, and the conversation keeps what the turn is shown, by the
+// conversations it was part of before too: it may repeat what they answered.
 func (t *Turn) In(c *Conversation) {
 	if t == nil || c == nil {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.of = append(t.of, c)
+	if !slices.Contains(t.of, c) {
+		t.of = append(t.of, c)
+	}
 	c.also(t.seen, t.chats)
+	for _, before := range t.of {
+		if before != c {
+			c.also(before.was())
+		}
+	}
 }
 
 const (
