@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -192,5 +193,60 @@ func TestAReachOfBeforeAChangeIsNotUsed(t *testing.T) {
 	r.m.write(sharedGroups(viewsAlone))
 	if a, err := r.m.g.asker(ada, is); !errors.Is(err, errSettles) {
 		t.Errorf("%+v, %v", a, err)
+	}
+}
+
+// A group whose OS user fails its check reads the notes once it passes again.
+func TestAGroupWhoseUserFailsStillReads(t *testing.T) {
+	r := newSharedRig(t, "acme", "  runners:\n    logins: [bob@example.com]\n    user: runner\n    allow: [{api: desk.view, sessions: [\"team-*\"]}]\n")
+	var mu sync.Mutex
+	fails := errors.New("sudo: a password is required")
+	g := &Groups{Path: r.m.file, Boundary: "acme", CheckUser: func(context.Context, string) error { mu.Lock(); defer mu.Unlock(); return fails }}
+	r.Groups = g
+	bob := func() int { return len(g.Of(tailnet.Who{Login: "bob@example.com"})) }
+	wait := func(what string, done func() bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal(what)
+			}
+		}
+	}
+	wait("the user is not checked", func() bool { _, err := g.memory(); return err == nil })
+	look := func(when string) {
+		t.Helper()
+		for session, told := range map[string]bool{"team-1": false, "mine": true} {
+			n := len(r.asked)
+			r.writes(r.by("ada@example.com"), session, when)
+			got := r.hook(session, when, false)
+			if (len(r.asked) > n) != told || strings.Contains(got, "Kestrel.") != told {
+				t.Errorf("%s, %s: want told %v, said %q", when, session, told, got)
+			}
+		}
+		if is, some := g.actsAs(memoryReach{Reach: "all"}, fleetapi.DeskSession{Name: "x", User: "runner"}, "ada@example.com", nil); !some || !is.None {
+			t.Errorf("%s: whoever starts sessions as the OS user is not counted: %+v", when, is)
+		}
+	}
+	if bob() != 0 {
+		t.Fatal("bob has rights though the user failed")
+	}
+	look("while it fails")
+	mu.Lock()
+	fails = nil
+	mu.Unlock()
+	g.mu.Lock()
+	g.checkUsers()
+	g.mu.Unlock()
+	wait("bob has no rights again", func() bool { return bob() == 1 })
+	look("once it passes")
+}
+
+// The same for whoever may write in another session of the OS user.
+func TestAWriterWhoseGroupsUserFailsIsCounted(t *testing.T) {
+	r := newSharedRig(t, "acme", "  runners:\n    logins: [bob@example.com]\n    user: runner\n    allow: [{api: desk.send, sessions: [\"team-*\"]}]\n")
+	g := &Groups{Path: r.m.file, Boundary: "acme", CheckUser: func(context.Context, string) error { return errors.New("no") }}
+	mine, team := fleetapi.DeskSession{Name: "mine", User: "ada"}, fleetapi.DeskSession{Name: "team-1", User: "ada"}
+	if is, some := g.writeAs(memoryReach{Reach: "all"}, mine, []fleetapi.DeskSession{mine, team}, "ada@example.com", nil); !some || !is.None {
+		t.Errorf("not counted: %+v", is)
 	}
 }

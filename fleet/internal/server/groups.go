@@ -270,6 +270,16 @@ func (g *Groups) memory() (turn int, err error) {
 	return g.turn, nil
 }
 
+// named are all groups of the file, those too whose OS user did not pass its
+// check: they have no right now, and read what is there once it passes. So
+// whoever asks who reads something goes by these.
+func (g *Groups) named() map[string]custom.Group {
+	g.now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return maps.Clone(g.file)
+}
+
 // memoryCalm waits a moment for a change of the file to settle. It goes before
 // anything is read of the groups: what was read before a change is not used.
 func (g *Groups) memoryCalm() {
