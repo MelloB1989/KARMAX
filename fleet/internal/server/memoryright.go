@@ -27,12 +27,23 @@ type memoryReach struct {
 	None bool
 	// Shared: somebody else can use the session's OS user too.
 	Shared bool
+	// Off is why nobody has memory now; turn is of the groups it was told by.
+	Off  error
+	turn int
 	// Without are the groups of those with no right to it.
 	Without []string
 }
 
 // only says that it is what a company shares, and nothing else.
 func (is memoryReach) only() bool { return is.Reach == allow.ReachShared }
+
+// none is why there is no reach at all.
+func (is memoryReach) none() error {
+	if is.Off != nil {
+		return is.Off
+	}
+	return errNoReach
+}
 
 // ownerOf is who has a session or a chat, as Without names them.
 const ownerOf = "its owner"
@@ -65,12 +76,18 @@ func noneShared(is memoryReach) string {
 
 // asker is for whom KARMAX is asked. What is shared is asked for without a
 // word of anything else.
-func (g *Groups) asker(by who.Person, is memoryReach) outbound.MemoryAsker {
+// The groups must still be those that is was told by.
+func (g *Groups) asker(by who.Person, is memoryReach) (outbound.MemoryAsker, error) {
+	if turn, err := g.memory(); err != nil {
+		return outbound.MemoryAsker{}, err
+	} else if turn != is.turn {
+		return outbound.MemoryAsker{}, errSettles
+	}
 	a := outbound.MemoryAsker{Login: by.Login, Email: by.Email, Reach: is.Reach, WithoutOwn: is.Along || is.only()}
 	if is.only() {
 		a.Boundary = g.Boundary
 	}
-	return a
+	return a, nil
 }
 
 // SharedAsker is for whom KARMAX is asked for what is shared, outside of the
@@ -86,17 +103,21 @@ func (g *Groups) SharedAsker(by who.Person, theirs []Grant, admin bool, admins f
 	if g.Boundary == "" {
 		return outbound.MemoryAsker{}, errNoBoundary
 	}
+	turn, err := g.memory()
+	if err != nil {
+		return outbound.MemoryAsker{}, err
+	}
 	if !admin && lesser(allow.ReachShared, reachOf(theirs, about)) == "" {
 		return outbound.MemoryAsker{}, errNoReach
 	}
 	if reads == nil {
 		reads = func(Grant) bool { return false }
 	}
-	is := g.readAlong(memoryReach{Reach: allow.ReachShared}, by.Login, admins, about, reads)
+	is := g.readAlong(memoryReach{Reach: allow.ReachShared, turn: turn}, by.Login, admins, about, reads)
 	if is.None {
 		return outbound.MemoryAsker{}, errors.New(noneShared(is))
 	}
-	return g.asker(by, is), nil
+	return g.asker(by, is)
 }
 
 // most is what an admin has: nothing in a fleet that does not say whose it is.
@@ -188,7 +209,11 @@ func (g *Groups) others(gr Grant, login string, admin func(login string) bool, a
 
 // reach goes by the groups whose people may read along.
 func (g *Groups) reach(theirs []Grant, login string, isAdmin bool, admin func(string) bool, about func(allow.Rule) bool, reads func(Grant) bool) memoryReach {
-	is := memoryReach{Reach: g.most()}
+	turn, err := g.memory()
+	if err != nil {
+		return memoryReach{Off: err}
+	}
+	is := memoryReach{Reach: g.most(), turn: turn}
 	if !isAdmin {
 		is.Reach = reachOf(theirs, about)
 	}

@@ -378,6 +378,9 @@ func (d *DeskMemory) who(ctx context.Context, w *deskWriter, session string) (c 
 	if w == nil {
 		return nil, is, outbound.ErrNoAsker
 	}
+	if d.Groups != nil {
+		d.Groups.memoryCalm()
+	}
 	c, err = w.again()
 	if err != nil || c == nil || !sameLogin(c.Login, w.login) {
 		return nil, is, outbound.ErrNoAsker
@@ -387,7 +390,7 @@ func (d *DeskMemory) who(ctx context.Context, w *deskWriter, session string) (c 
 		return nil, is, outbound.ErrNoAsker
 	}
 	if is = d.Groups.DeskReach(c.Groups, c.Login, c.Role == string(fleetapi.RoleAdmin) && !c.Own, d.Admin, s); is.Reach == "" {
-		return nil, is, errNoReach
+		return nil, is, is.none()
 	}
 	if s.Owner != "" && !sameLogin(s.Owner, c.Login) {
 		is = is.readByOne(s.Owner, d.ownerReach(s, s), ownerOf)
@@ -455,7 +458,11 @@ func (d *DeskMemory) recall(ctx context.Context, w *deskWriter, session, query s
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	got, err := d.Ask(ctx, query, few, d.Groups.asker(who.Person{Login: c.Login, Email: c.Person.Email}, is))
+	by, err := d.Groups.asker(who.Person{Login: c.Login, Email: c.Person.Email}, is)
+	if err != nil {
+		return nil, is, err
+	}
+	got, err := d.Ask(ctx, query, few, by)
 	return got.Notes, is, err
 }
 
@@ -606,7 +613,7 @@ func (d *DeskMemory) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprintf(w, "Memory was not read: %v.\n", err)
 	case err != nil: // the message goes on without
-		if !errors.Is(err, errNoReach) {
+		if !errors.Is(err, errNoReach) && !errors.Is(err, errMemoryOff) && !errors.Is(err, errSettles) {
 			d.Log("desk: session %s: memory was not read: %s", name, outbound.Detail(err))
 		}
 	default:
