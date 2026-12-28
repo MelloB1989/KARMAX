@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -72,8 +74,12 @@ func (h *httpToolAPI) memory(ctx context.Context, route string, body map[string]
 	if err != nil {
 		return "", true, err
 	}
-	if code >= 300 && asStr(out["text"]) == "" {
-		return "", true, fmt.Errorf("it answered %d: %s", code, asStr(out["error"]))
+	if asStr(out["text"]) == "" {
+		err := fmt.Errorf("it answered %d: %s", code, asStr(out["error"]))
+		if code >= 400 && code < 500 { // turned away before anything was done
+			err = circle.NotTaken{Err: err}
+		}
+		return "", true, err
 	}
 	failed, _ := out["failed"].(bool)
 	return asStr(out["text"]), failed, nil
@@ -127,7 +133,11 @@ func (h *httpToolAPI) do(ctx context.Context, method, path string, body any, tim
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("KARMAX is not reachable")
+		away := fmt.Errorf("KARMAX is not reachable")
+		if op := (*net.OpError)(nil); errors.As(err, &op) && op.Op == "dial" {
+			return nil, 0, circle.NotTaken{Err: away} // nothing was sent
+		}
+		return nil, 0, away
 	}
 	defer resp.Body.Close()
 	var out map[string]any

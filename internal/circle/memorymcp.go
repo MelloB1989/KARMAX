@@ -19,7 +19,8 @@ import (
 // the daemon answers for the turn the session is on.
 
 // MemoryPost asks one of the daemon's memory routes: "recall" or "save". An
-// error is that the daemon gave no answer.
+// error is that the daemon gave no answer; one that is a NotTaken says that it
+// surely did not do what it was asked.
 type MemoryPost func(ctx context.Context, route string, body map[string]any) (text string, failed bool, err error)
 
 const recallSchema = `{"type":"object","properties":{
@@ -63,7 +64,9 @@ func ServeMemory(ctx context.Context, in io.Reader, out io.Writer, post MemoryPo
 	return Serve(ctx, in, out, withFallback{raw: *raw, fell: &fell, memoryAPI: memoryAPI{func(ctx context.Context, route string, body map[string]any) (string, bool, error) {
 		n := fell.Load()
 		if n > 0 {
-			body = maps.Clone(body)
+			if body = maps.Clone(body); body == nil { // a call without arguments
+				body = map[string]any{}
+			}
 			body["fell_back"] = n
 		}
 		text, failed, err := post(ctx, route, body)

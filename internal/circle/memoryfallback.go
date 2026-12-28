@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -15,6 +16,10 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+// ServiceFailed begins what KARMAX says when memory itself failed, and not what
+// it was asked.
+const ServiceFailed = "The memory service failed"
 
 // RawServer is an MCP server of harness.mcp_servers that reads the same store
 // by itself, as it is started. While KARMAX only counts what its rule would
@@ -55,10 +60,18 @@ func ParseRawServer(s string) (r RawServer, err error) {
 	return r, err
 }
 
-var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-[^}]*)?\}`)
 
+// expand puts in the variables as Claude Code does in its config: ${NAME}, and
+// ${NAME:-default} for one that may not be set.
 func expand(s string) string {
-	return envRef.ReplaceAllStringFunc(s, func(v string) string { return os.Getenv(v[2 : len(v)-1]) })
+	return envRef.ReplaceAllStringFunc(s, func(v string) string {
+		name, or, _ := strings.Cut(v[2:len(v)-1], ":-")
+		if val, ok := os.LookupEnv(name); ok {
+			return val
+		}
+		return or
+	})
 }
 
 const rawTimeout = 90 * time.Second
@@ -139,8 +152,26 @@ func (r RawServer) Call(ctx context.Context, tool string, args map[string]any) (
 	return strings.Join(text, "\n"), got.IsError, nil
 }
 
-// withFallback asks KARMAX, and the raw server when KARMAX gives no answer. The
-// next question that reaches KARMAX says how often that was, for its log.
+// NotTaken is a MemoryPost's error for a request that KARMAX surely did not act
+// on: it could not be reached at all, or turned the request away.
+type NotTaken struct{ Err error }
+
+func (e NotTaken) Error() string { return e.Err.Error() }
+func (e NotTaken) Unwrap() error { return e.Err }
+
+// recallTimeout is how long KARMAX has to answer a read before the raw server is
+// asked: longer than one call of the store may take, and no longer than a turn
+// can wait.
+const recallTimeout = 32 * time.Second
+
+// maySaved is told of a save whose answer did not come. Asking the raw server
+// would write the fact a second time if KARMAX has it.
+const maySaved = "KARMAX gave no answer, so this may or may not have been saved. Do not save it again before recall_memory shows that it is missing."
+
+// withFallback asks KARMAX, and the raw server when KARMAX gives no answer to a
+// read or says that it failed. A save goes to the raw server only when KARMAX
+// surely did not take it. The next question that reaches KARMAX says how often
+// the raw server answered, for its log.
 type withFallback struct {
 	memoryAPI
 	raw  RawServer
@@ -148,13 +179,25 @@ type withFallback struct {
 }
 
 func (f withFallback) Call(ctx context.Context, name string, input map[string]any) (string, bool, error) {
-	text, failed, err := f.memoryAPI.Call(ctx, name, input)
-	if err == nil || ctx.Err() != nil {
+	saves := name == "save_memory"
+	asking, stop := ctx, context.CancelFunc(func() {})
+	if !saves {
+		asking, stop = context.WithTimeout(ctx, recallTimeout)
+	}
+	text, failed, err := f.memoryAPI.Call(asking, name, input)
+	stop()
+	if ctx.Err() != nil || err == nil && !(failed && strings.HasPrefix(text, ServiceFailed)) {
 		return text, failed, err
+	}
+	if none := (NotTaken{}); saves && !errors.As(err, &none) {
+		if err == nil {
+			return text, failed, nil
+		}
+		return maySaved, true, nil
 	}
 	f.fell.Add(1)
 	if text, failed, rawErr := f.raw.Call(ctx, name, input); rawErr == nil {
 		return text, failed, nil
 	}
-	return "", true, err
+	return text, true, err
 }
