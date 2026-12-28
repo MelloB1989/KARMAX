@@ -219,15 +219,8 @@ func (s *Scopes) Propose(ctx context.Context, boundary string, judge ShareJudge,
 			out.Open++
 			continue
 		}
-		folder, title := "", e.ID
-		if i := strings.LastIndexByte(e.ID, '/'); i >= 0 {
-			folder, title = e.ID[:i], e.ID[i+1:]
-		}
-		at := e.OccurredAt
-		if at.IsZero() {
-			at = e.CreatedAt
-		}
-		l := OpenLine{ID: e.ID, Sum: textSum(e.Content), Folder: folder, Title: title, Date: at, From: from, Text: onOneLine(e.Content), Older: open}
+		l := lineOf(*e, from)
+		l.Older = open
 		if k, ok := judged[l.Sum]; ok {
 			out.Known++
 			put(l, k)
