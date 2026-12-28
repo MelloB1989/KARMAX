@@ -28,8 +28,13 @@ func closedShop(t *testing.T) (*Fleet, *fakeDesk, ledger.PlanTask) {
 	if cart.State != ledger.PlanWorking || cart.Task == "" {
 		t.Fatalf("cart is not working: %+v", cart)
 	}
-	if ok, err := f.db.CloseProject("shop", t0.Add(30*time.Minute)); !ok || err != nil {
-		t.Fatalf("close: %v %v", ok, err)
+	p, err := f.db.Project("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.State = ledger.ProjectClosed // CloseProject refuses it over open work: a ledger from before that rule has such rows
+	if err := f.db.PutProject(*p); err != nil {
+		t.Fatal(err)
 	}
 	return f, d, cart
 }

@@ -85,7 +85,7 @@ func Place(cfg Config, hosts []Host, active, queue []Job, now time.Time) Plan {
 		ever = ever[:0]
 		anyEver := false
 		for i, h := range hosts {
-			if fitsEver(h, j.Ask, oc) {
+			if fitsEver(h, j.Ask, oc) && (h.Until.IsZero() || !now.Add(j.Ask.Timeout).After(h.Until)) {
 				anyEver = true
 				if !h.Disabled {
 					ever = append(ever, i)

@@ -761,6 +761,8 @@ func TestAnInvalidShipDenyGlobFailsTheLoad(t *testing.T) {
 		{`["keys/id_rsa"]`, false},
 		{`[""]`, false},
 		{`["/"]`, false},
+		{`[".env*", "!*.example"]`, true},
+		{`["!"]`, false},
 	} {
 		_, err := Parse([]byte(example + "compute: {ship_deny: " + c.deny + "}\n"))
 		if (err == nil) != c.ok {

@@ -96,7 +96,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + assistantSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + assistantSchema + buildHostsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
@@ -139,6 +139,9 @@ func migrate(db *sql.DB) error {
 		{"tasks", "milestone", "TEXT"},
 		{"tasks", "item", "TEXT"},
 		{"tasks", "skills", "TEXT"},
+		{"tasks", "kind", "TEXT"},
+		{"plan_tasks", "kind", "TEXT"},
+		{"job_specs", "commit_sha", "TEXT"},
 		{"relays", "project", "TEXT"},
 		{"relays", "to_task", "TEXT"},
 		{"relays", "reply_to", "INTEGER"},
@@ -157,12 +160,21 @@ func migrate(db *sql.DB) error {
 		{"approvals", "ask_token", "TEXT"},
 		{"approvals", "head", "TEXT"},
 		{"approvals", "decided_name", "TEXT"},
+		{"jobs", "public", "INTEGER"},
+		{"jobs", "reruns", "INTEGER"},
+		{"jobs", "commit_sha", "TEXT"},
+		{"jobs", "clean", "INTEGER"},
+		{"jobs", "held", "TEXT"},
+		{"jobs", "held_count", "INTEGER"},
 		{"merges", "head", "TEXT"},
 		{"merges", "checked", "TEXT"},
 		{"merges", "nonce", "TEXT"},
 		{"merges", "learned", "TEXT"},
 		{"projects", "close_at", "INTEGER"},
 		{"projects", "closed_at", "INTEGER"},
+		{"projects", "lead_session", "TEXT"},
+		{"projects", "outcome", "TEXT"},
+		{"projects", "close_reason", "TEXT"},
 		{"projects", "contacts", "TEXT"},
 		{"projects", "brief", "TEXT"},
 		{"projects", "contacts_new", "INTEGER"},

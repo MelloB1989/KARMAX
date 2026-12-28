@@ -56,6 +56,7 @@ type jobHosts interface {
 type shipped struct {
 	Mounts  []sched.CacheMount
 	Skipped []string // kept back by compute.ship_deny, as paths in the worktree
+	From    shippedFrom
 }
 
 // schedState is the scheduler wiring's state (jobs.go, jobhosts.go, artifacts.go).
@@ -73,6 +74,9 @@ type schedState struct {
 	live    map[string]context.CancelCauseFunc
 	follow  map[string]bool      // live runners following their container
 	orphan  map[string]time.Time // when a followed job's container was first found gone
+	moving  map[string]bool      // live runners told that their build host leaves
+	probing map[string]bool      // build hosts with a probe out
+	failing map[string]time.Time // since when each build host has failed its probes
 	swept   map[string]bool      // build hosts swept of leftovers since fleetd started
 	prev    sched.Episodes
 	misses  sched.Misses
@@ -90,6 +94,9 @@ var (
 // openJobStates are jobs not yet ended.
 var openJobStates = []string{ledger.JobQueued, ledger.JobStarting, ledger.JobRunning}
 
+// placedJobStates are the open states of a job that is on a build host.
+var placedJobStates = []string{ledger.JobStarting, ledger.JobRunning}
+
 func (f *Fleet) schedInit() *schedState {
 	s := &f.sched
 	s.mu.Lock()
@@ -106,6 +113,7 @@ func (f *Fleet) schedInit() *schedState {
 	}
 	if s.down == nil {
 		s.down, s.stopped = map[string]bool{}, map[string]bool{}
+		s.moving, s.probing, s.failing = map[string]bool{}, map[string]bool{}, map[string]time.Time{}
 	}
 	if s.probe == nil {
 		s.probe, s.sweep = map[string]hostNote{}, map[string]hostNote{}
@@ -115,15 +123,21 @@ func (f *Fleet) schedInit() *schedState {
 
 // buildHost is a configured build host as sched sees it, and its sched config.
 func (f *Fleet) buildHost(name string) (sched.Host, sched.Config, bool) {
-	bh, ok := f.cfg.BuildHosts[name]
+	bh, ok := f.buildHostCfg(name)
 	if !ok {
 		return sched.Host{}, sched.Config{}, false
 	}
-	cp := f.cfg.Compute
-	return sched.Host{Name: name, Exec: bh.Exec, CPU: bh.Capacity.CPU, MemMB: gbToMB(bh.Capacity.MemGB),
-			DiskMB: gbToMB(bh.Capacity.DiskGB), Disabled: bh.Disabled},
-		sched.Config{MaxPerAgent: cp.PerAgent, StuckAfter: cp.AlertAfter, Image: cp.Image,
-			JobRoot: bh.JobRoot, CacheRoot: bh.CacheDir}, true
+	h := sched.Host{Name: name, Exec: bh.Exec, CPU: bh.Capacity.CPU, MemMB: gbToMB(bh.Capacity.MemGB),
+		DiskMB: gbToMB(bh.Capacity.DiskGB), Disabled: bh.Disabled}
+	if t, ok := f.temps.get(name); ok {
+		h.Until = t.until
+	}
+	if f.takesPrivate(name) {
+		h.Labels = map[string]string{privateLabel: "yes"}
+	}
+	sc := f.schedConfig()
+	sc.JobRoot, sc.CacheRoot = bh.JobRoot, bh.CacheDir
+	return h, sc, true
 }
 
 func gbToMB(gb float64) int64 { return int64(gb * 1024) }
@@ -137,8 +151,12 @@ func toSched(j ledger.Job) sched.Job {
 	case ledger.JobLost:
 		st = sched.Orphaned
 	}
+	var labels map[string]string
+	if !j.Public {
+		labels = map[string]string{privateLabel: "yes"}
+	}
 	return sched.Job{ID: j.ID, Task: j.Task, Agent: j.Agent, Kind: j.Kind,
-		Ask:     sched.Ask{CPU: j.CPU, MemMB: gbToMB(j.MemGB), DiskMB: gbToMB(j.DiskGB), Timeout: j.Timeout},
+		Ask:     sched.Ask{CPU: j.CPU, MemMB: gbToMB(j.MemGB), DiskMB: gbToMB(j.DiskGB), Timeout: j.Timeout, Labels: labels},
 		Cmd:     jobArgv(j.Cmd, j.Artifacts),
 		Secrets: secretNames(j.Secrets), Queued: j.Queued, Started: j.Started, Finished: j.Ended, Host: j.Host, State: st}
 }
@@ -180,7 +198,7 @@ func newJobID(now time.Time) string {
 // refused past max_job and max_timeout.
 func (f *Fleet) SubmitJob(ctx context.Context, r fleetapi.JobRequest, now time.Time) (*fleetapi.Job, error) {
 	cp := f.cfg.Compute
-	if !cp.On() || len(f.cfg.BuildHosts) == 0 {
+	if !cp.On() || len(f.buildHostNames()) == 0 {
 		return nil, fmt.Errorf("%w: compute is off: no build hosts are configured", ErrRefused)
 	}
 	if err := f.known(r.From); err != nil {
@@ -198,23 +216,24 @@ func (f *Fleet) SubmitJob(ctx context.Context, r fleetapi.JobRequest, now time.T
 		return nil, fmt.Errorf("%w: dir %q is not inside one of %s's worktrees (%s)", ErrBadInput, r.Dir, r.From,
 			strings.Join(f.worktreeRoots(r.From), ", "))
 	}
-	return f.queueJob(r, task, project, now)
+	r.Repo = "" // fleetd finds it itself when it ships the worktree
+	return f.queueJob(ctx, r, task, project, now)
 }
 
 // fleetdAgent is the agent of a job fleetd runs itself (a merge's checks), shipped from a directory on fleetd's machine.
 const fleetdAgent = "fleetd"
 
 // submitFleetdJob queues a job of fleetd's own for a task and project, with an agent's caps and placement.
-func (f *Fleet) submitFleetdJob(r fleetapi.JobRequest, task, project string, now time.Time) (*fleetapi.Job, error) {
-	if !f.cfg.Compute.On() || len(f.cfg.BuildHosts) == 0 {
+func (f *Fleet) submitFleetdJob(ctx context.Context, r fleetapi.JobRequest, task, project string, now time.Time) (*fleetapi.Job, error) {
+	if !f.cfg.Compute.On() || len(f.buildHostNames()) == 0 {
 		return nil, fmt.Errorf("%w: compute is off: no build hosts are configured", ErrRefused)
 	}
 	r.From = fleetdAgent
-	return f.queueJob(r, task, project, now)
+	return f.queueJob(ctx, r, task, project, now)
 }
 
 // queueJob checks a job's ask against the caps and queues it for placement.
-func (f *Fleet) queueJob(r fleetapi.JobRequest, task, project string, now time.Time) (*fleetapi.Job, error) {
+func (f *Fleet) queueJob(ctx context.Context, r fleetapi.JobRequest, task, project string, now time.Time) (*fleetapi.Job, error) {
 	cp := f.cfg.Compute
 	kind := r.Kind
 	if kind == "" {
@@ -266,7 +285,7 @@ func (f *Fleet) queueJob(r fleetapi.JobRequest, task, project string, now time.T
 	}
 	j := ledger.Job{ID: newJobID(now), Task: task, Project: project, Agent: r.From, Kind: kind, Cmd: r.Cmd, Repo: r.Repo,
 		CPU: ask.CPU, MemGB: ask.MemGB, DiskGB: ask.DiskGB, Timeout: timeout, Secrets: r.Secrets, State: ledger.JobQueued,
-		Queued: now, Dir: r.Dir, Artifacts: r.Artifacts}
+		Queued: now, Dir: r.Dir, Artifacts: r.Artifacts, Public: f.jobIsPublic(ctx, r.From, r.Dir, r.Repo, r.Secrets)}
 	if err := f.db.AddJob(j); err != nil {
 		return nil, err
 	}
@@ -382,9 +401,25 @@ func (f *Fleet) JobInfo(id string) (*fleetapi.Job, error) {
 // apiJob is a job as the API shows it, its command and error redacted: an
 // error can quote output, and a secret put after the job ended.
 func apiJob(j ledger.Job, red *redactor) fleetapi.Job {
+	if j.Commit == "" { // not shipped yet, or from what fleetd cannot tell: a repo alone is only what someone said
+		j.Repo = ""
+	}
+	held := make([]string, 0, len(j.Held))
+	for _, n := range j.Held {
+		held = append(held, red.Redact(n))
+	}
+	secrets := []string{}
+	if j.LogPath != "" && j.State != ledger.JobQueued && j.State != ledger.JobStarting { // it ran, so it was given them
+		for _, p := range j.Secrets {
+			if _, secret, ok := strings.Cut(p, "="); ok && !slices.Contains(secrets, secret) {
+				secrets = append(secrets, secret)
+			}
+		}
+	}
 	return fleetapi.Job{ID: j.ID, Task: j.Task, Project: j.Project, Agent: j.Agent, Kind: j.Kind, Cmd: red.Redact(j.Cmd),
 		CPU: j.CPU, MemGB: j.MemGB, DiskGB: j.DiskGB, Host: j.Host, State: j.State, ExitCode: j.ExitCode,
-		Queued: j.Queued, Started: j.Started, Ended: j.Ended, CacheHit: j.CacheHit, Error: red.Redact(j.Error)}
+		Queued: j.Queued, Started: j.Started, Ended: j.Ended, CacheHit: j.CacheHit, Error: red.Redact(j.Error),
+		Repo: j.Repo, Commit: j.Commit, Clean: j.Clean, Held: held, HeldCount: j.HeldCount, Secrets: secrets}
 }
 
 // JobBoard is the build hosts' load and the jobs a query picks.
@@ -412,8 +447,8 @@ func (f *Fleet) JobBoard(q fleetapi.JobQuery) (*fleetapi.JobBoard, error) {
 	}
 	board := &fleetapi.JobBoard{Jobs: []fleetapi.Job{}}
 	now := s.clock()
-	for _, name := range f.cfg.BuildHostNames() {
-		bh := f.cfg.BuildHosts[name]
+	for _, name := range f.buildHostNames() {
+		bh, _ := f.buildHostCfg(name)
 		l := fleetapi.BuildHostLoad{Name: name, Disabled: bh.Disabled, CPU: bh.Capacity.CPU, MemGB: bh.Capacity.MemGB,
 			DiskGB: bh.Capacity.DiskGB, MaxJobs: bh.Capacity.MaxJobs}
 		st := f.buildHostState(name, now)
@@ -481,9 +516,15 @@ func (f *Fleet) CancelJob(ctx context.Context, id, by string, now time.Time) err
 	for {
 		s.mu.Lock()
 		cancel, live := s.live[id]
-		s.mu.Unlock()
-		if live {
+		moving := s.moving[id]
+		if live && !moving {
 			cancel(errJobCancelled)
+		}
+		s.mu.Unlock()
+		if live && moving { // its runner is putting it back in the queue: ended here, it is not run again
+			return f.endJob(id, ledger.JobCancelled, nil, "cancelled by "+by, now)
+		}
+		if live {
 			return nil
 		}
 		if j.State == ledger.JobQueued {
@@ -534,7 +575,7 @@ func (f *Fleet) endJobIf(id string, from []string, state string, exit *int, msg 
 // the operator once when a job waits for capacity.
 func (f *Fleet) tickJobs(ctx context.Context, now time.Time) {
 	cp := f.cfg.Compute
-	if !cp.On() || len(f.cfg.BuildHosts) == 0 {
+	if !cp.On() || len(f.buildHostNames()) == 0 && !f.anyJobOpen() {
 		return
 	}
 	s := f.schedInit()
@@ -548,6 +589,7 @@ func (f *Fleet) tickJobs(ctx context.Context, now time.Time) {
 	s.mu.Unlock()
 
 	observed := f.observeBuildHosts(ctx, now)
+	f.tickTempHosts(now)
 	f.sweepBuildHosts(ctx, observed)
 	// Read after the probes, so a job queued while they ran is placed this tick.
 	jobs, err := f.db.Jobs(ledger.JobQuery{States: openJobStates, Limit: 1000})
@@ -597,20 +639,37 @@ func (f *Fleet) observeBuildHosts(ctx context.Context, now time.Time) map[string
 	s := &f.sched
 	out := map[string][]sched.Container{}
 	var mu sync.Mutex
-	var wg sync.WaitGroup
+	over := false         // the tick went on: what comes later is only noted
+	var wg sync.WaitGroup // the probes the tick waits for
+	var slow []chan struct{}
 	busy := f.busyHosts()
-	for _, name := range f.cfg.BuildHostNames() {
-		h, _, _ := f.buildHost(name)
-		s.mu.Lock()
-		was := s.down[name]
-		s.mu.Unlock()
-		timeout := probeTimeout
-		if was && len(f.cfg.BuildHosts[name].Wake) > 0 {
-			timeout = downProbeTimeout
+	for _, name := range f.buildHostNames() {
+		h, _, ok := f.buildHost(name)
+		if !ok {
+			continue
 		}
-		wg.Add(1)
+		s.mu.Lock()
+		was, probing := s.down[name], s.probing[name]
+		if !probing {
+			s.probing[name] = true
+		}
+		s.mu.Unlock()
+		if probing {
+			continue // an earlier tick's is still out
+		}
+		timeout, ctx := probeTimeout, ctx
+		done := wg.Done
+		if bh, _ := f.buildHostCfg(name); was && len(bh.Wake) > 0 {
+			timeout = downProbeTimeout
+			wg.Add(1)
+		} else if was { // it hung before: the tick gives all such hosts one short wait; if it answers later, the next waits for it
+			ch := make(chan struct{})
+			slow, done, ctx = append(slow, ch), func() { close(ch) }, f.bgCtx() // it outlives the tick
+		} else {
+			wg.Add(1)
+		}
 		go func() {
-			defer wg.Done()
+			defer done()
 			c, cancel := context.WithTimeout(ctx, timeout)
 			cs, err := s.hosts.Containers(c, h)
 			if err != nil && errors.Is(c.Err(), context.DeadlineExceeded) {
@@ -618,11 +677,15 @@ func (f *Fleet) observeBuildHosts(ctx context.Context, now time.Time) map[string
 			}
 			cancel()
 			s.mu.Lock()
+			delete(s.probing, name)
 			s.down[name] = err != nil
 			// Down at two probes in a row: EnsureHost wakes it without a ping.
 			s.stopped[name] = err != nil && was
 			if err == nil {
 				s.seen[name] = now
+				delete(s.failing, name)
+			} else if s.failing[name].IsZero() && ctx.Err() == nil {
+				s.failing[name] = now
 			}
 			s.mu.Unlock()
 			if err != nil {
@@ -646,11 +709,28 @@ func (f *Fleet) observeBuildHosts(ctx context.Context, now time.Time) map[string
 				f.Log("build host %s answers again", name)
 			}
 			mu.Lock()
-			out[name] = cs
+			if !over {
+				out[name] = cs
+			}
 			mu.Unlock()
 		}()
 	}
+	limit := time.NewTimer(f.downWait)
+	defer limit.Stop()
+wait:
+	for _, ch := range slow {
+		select {
+		case <-ch:
+		case <-limit.C:
+			break wait
+		case <-ctx.Done():
+			break wait
+		}
+	}
 	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	over = true
 	return out
 }
 
@@ -658,14 +738,17 @@ func (f *Fleet) observeBuildHosts(ctx context.Context, now time.Time) map[string
 // and env files of jobs no longer open: what a crash left behind.
 func (f *Fleet) sweepBuildHosts(ctx context.Context, observed map[string][]sched.Container) {
 	s := &f.sched
-	for _, name := range f.cfg.BuildHostNames() {
+	for _, name := range f.buildHostNames() {
 		s.mu.Lock()
 		done := s.swept[name]
 		s.mu.Unlock()
 		if _, reached := observed[name]; !reached || done {
 			continue
 		}
-		h, sc, _ := f.buildHost(name)
+		h, sc, ok := f.buildHost(name)
+		if !ok {
+			continue
+		}
 		c, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		ids, err := s.hosts.JobFiles(c, h, sc)
 		if err != nil {
@@ -680,7 +763,8 @@ func (f *Fleet) sweepBuildHosts(ctx context.Context, observed map[string][]sched
 		}
 		s.noteHost(s.sweep, name, hostNote{})
 		for _, id := range ids {
-			if f.jobOpen(id) {
+			// Only what this fleetd left here: the machine may be another fleetd's too.
+			if j, err := f.db.GetJob(id); err != nil || !j.Done() || j.Host != name {
 				continue
 			}
 			if err := s.hosts.Cleanup(c, h, sc, id); err != nil {
@@ -708,7 +792,7 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 		byID[j.ID] = j
 	}
 	ended := map[string]bool{}
-	_, sc0, _ := f.buildHost(f.cfg.BuildHostNames()[0])
+	sc0 := f.schedConfig()
 	s.mu.Lock()
 	acts, misses := sched.Reconcile(sc0, sj, observed, now, s.misses)
 	s.misses = misses
@@ -729,8 +813,8 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 		s.mu.Lock()
 		cancel, live := s.live[a.Job]
 		s.mu.Unlock()
-		if a.Kind != sched.ActKill && !live && !f.jobOpen(a.Job) {
-			continue // its runner ended it meanwhile
+		if a.Kind != sched.ActKill && !live && !f.jobStill(byID[a.Job]) {
+			continue // its runner ended it or put it back meanwhile
 		}
 		switch a.Kind {
 		case sched.ActKill:
@@ -793,8 +877,16 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 		if live {
 			continue
 		}
-		if !f.jobOpen(j.ID) {
+		if !f.jobStill(j) {
 			keep = keep[:len(keep)-1]
+			continue
+		}
+		if _, ok := f.buildHostCfg(j.Host); !ok && j.Host != "" { // it left while no runner had the job, as over a restart
+			keep = keep[:len(keep)-1]
+			if f.rerunJob(j, now) {
+				j.State, j.Host, j.Started, j.Queued = ledger.JobQueued, "", time.Time{}, now
+				keep = append(keep, j)
+			}
 			continue
 		}
 		cs, reached := observed[j.Host]
@@ -803,6 +895,14 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 		}
 		if slices.ContainsFunc(cs, func(c sched.Container) bool { return c.Job == j.ID }) && j.State == ledger.JobRunning {
 			f.runJob(j, true)
+			continue
+		}
+		if t, ok := f.temps.get(j.Host); ok && t.draining { // stopped with its host, by a fleetd that stopped before it said so
+			keep = keep[:len(keep)-1]
+			if h, sc, ok := f.buildHost(j.Host); ok {
+				_ = s.hosts.Cleanup(ctx, h, sc, j.ID)
+			}
+			f.rerunJob(j, now) // placed again at the next tick
 			continue
 		}
 		// Placed by an earlier fleetd that stopped before its container ran.
@@ -815,10 +915,16 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 	return keep
 }
 
-// jobOpen reports whether the ledger still has a job open.
-func (f *Fleet) jobOpen(id string) bool {
-	j, err := f.db.GetJob(id)
-	return err == nil && !j.Done()
+// jobStill reports whether a job is as the tick read it: a runner may have ended it or put it back in the queue since.
+func (f *Fleet) jobStill(j ledger.Job) bool {
+	cur, err := f.db.GetJob(j.ID)
+	return err == nil && cur.State == j.State && cur.Host == j.Host
+}
+
+// anyJobOpen reports whether a job is queued or placed.
+func (f *Fleet) anyJobOpen() bool {
+	js, err := f.db.Jobs(ledger.JobQuery{States: openJobStates, Limit: 1})
+	return err != nil || len(js) > 0
 }
 
 // placeJobs puts each queued job that fits on a host and starts its runner.
@@ -838,7 +944,7 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 	if len(queue) == 0 {
 		return
 	}
-	_, sc, _ := f.buildHost(f.cfg.BuildHostNames()[0])
+	sc := f.schedConfig()
 	hosts := f.placeHosts(now)
 	plan := sched.Place(sc, hosts, active, queue, now)
 	placed := map[string]bool{}
@@ -854,7 +960,7 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 	// can be woken: placed there once EnsureHost says it answers, else queued.
 	asleep := map[string]bool{}
 	for i, h := range hosts {
-		if bh := f.cfg.BuildHosts[h.Name]; h.Disabled && !bh.Disabled && len(bh.Wake) > 0 {
+		if bh, _ := f.buildHostCfg(h.Name); h.Disabled && !bh.Disabled && len(bh.Wake) > 0 {
 			hosts[i].Disabled, asleep[h.Name] = false, true
 		}
 	}
@@ -905,7 +1011,22 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 // or the job has moved on; it reports whether it did.
 func (f *Fleet) placeJob(j ledger.Job, host string, perHost map[string]int, now time.Time) bool {
 	// sched has no per-host job cap; a placement past capacity.max_jobs waits.
-	if mj := f.cfg.BuildHosts[host].Capacity.MaxJobs; mj > 0 && perHost[host] >= mj {
+	f.temps.mu.RLock() // a host that starts to drain waits for this placement, or this one sees it drain
+	defer f.temps.mu.RUnlock()
+	bh, ok := f.cfg.BuildHosts[host]
+	if t, temp := f.temps.m[host]; temp {
+		bh, ok = t.BuildHost, !t.draining
+	}
+	if !ok {
+		return false
+	}
+	if mj := bh.Capacity.MaxJobs; mj > 0 && perHost[host] >= mj {
+		return false
+	}
+	f.sched.mu.Lock()
+	_, live := f.sched.live[j.ID]
+	f.sched.mu.Unlock()
+	if live { // put back in the queue by a runner that is not done yet
 		return false
 	}
 	// Registered first, so a cancel from now on reaches the runner.
@@ -933,9 +1054,11 @@ func (f *Fleet) placeHosts(now time.Time) []sched.Host {
 	seen, down := copyMap(s.seen), copyMap(s.down)
 	s.mu.Unlock()
 	var hosts []sched.Host
-	for _, name := range f.cfg.BuildHostNames() {
+	for _, name := range f.buildHostNames() {
 		h, _, _ := f.buildHost(name)
-		if at, ok := seen[name]; !ok || down[name] && len(f.cfg.BuildHosts[name].Wake) > 0 || now.Sub(at) > f.cfg.Compute.Every*3+time.Minute {
+		bh, _ := f.buildHostCfg(name)
+		_, temp := f.temps.get(name)
+		if at, ok := seen[name]; !ok || down[name] && (temp || len(bh.Wake) > 0) || now.Sub(at) > f.cfg.Compute.Every*3+time.Minute {
 			h.Disabled = true
 		}
 		hosts = append(hosts, h)
@@ -962,7 +1085,7 @@ func (f *Fleet) capacityAlerts(ctx context.Context, jobs []ledger.Job, now time.
 			active = append(active, toSched(j))
 		}
 	}
-	_, sc, _ := f.buildHost(f.cfg.BuildHostNames()[0])
+	sc := f.schedConfig()
 	hosts := f.placeHosts(now)
 	s.mu.Lock()
 	alerts, next := sched.Pressure(sc, hosts, active, queue, now, s.prev)
@@ -1035,6 +1158,7 @@ func (f *Fleet) dropRunner(id string, cancel context.CancelCauseFunc) {
 	delete(s.live, id)
 	delete(s.follow, id)
 	delete(s.orphan, id)
+	delete(s.moving, id)
 	s.mu.Unlock()
 	cancel(nil)
 }
@@ -1065,9 +1189,21 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		}
 	}
 	fail := func(state, msg string) {
-		bg, done := context.WithTimeout(context.Background(), 2*time.Minute)
+		left := state != ledger.JobCancelled && state != ledger.JobTimeout && f.hostLeft(ctx, j.ID, h, 0)
+		limit := 2 * time.Minute
+		if left {
+			limit = hostGoneStop
+		}
+		bg, done := context.WithTimeout(context.Background(), limit)
 		defer done()
 		cleanup(bg)
+		if left {
+			f.rerunJob(j, s.clock())
+			return
+		}
+		if context.Cause(ctx) == errJobCancelled { // told so while its host was looked at
+			state, msg = ledger.JobCancelled, "cancelled"
+		}
 		if err := f.endJob(j.ID, state, nil, msg, s.clock()); err == nil {
 			f.event(j.Agent, "fleet.job."+state, "", map[string]string{"job": j.ID, "error": clip(f.redactSecrets(msg), 300)})
 		}
@@ -1080,6 +1216,8 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 			return ledger.JobTimeout, fmt.Sprintf("ran past its %s timeout", j.Timeout), true
 		case errJobLost:
 			return ledger.JobLost, "its container went away while fleetd followed it", true
+		case errHostGone:
+			return ledger.JobLost, errHostGone.Error(), true
 		}
 		return "", "", false
 	}
@@ -1101,12 +1239,24 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		}
 		image := f.cfg.Compute.Image
 		var sh shipped
+		at := f.cleanCommit(ctx, j) // rules.go
 		sh, err = s.hosts.Ship(ctx, j.Agent, j.Dir, h, sc, j.ID, image)
+		if at != "" && (err != nil || f.cleanCommit(ctx, j) != at) { // it changed while it was packed
+			at = ""
+		}
+		if at != j.CleanCommit { // a job run again may have an earlier run's
+			if err := f.db.SetJobCommit(j.ID, at); err != nil {
+				f.Log("ledger: job %s: %v", j.ID, err)
+			}
+		}
 		mounts, skipped = sh.Mounts, sh.Skipped
 		if err == nil {
 			err = s.hosts.Start(ctx, h, sc, toSched(j), image, mounts, env)
 		}
 		clear(env)
+		if errors.Is(err, errPrivateCode) && f.keepPrivate(ctx, j) {
+			return
+		}
 		if err != nil {
 			if st, msg, ok := stopped(); ok {
 				fail(st, msg)
@@ -1122,7 +1272,12 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 				hit = false
 			}
 		}
-		err = f.db.UpdateJob(j.ID, ledger.JobUpdate{State: &st, Started: &now, LogPath: &logPath, CacheHit: &hit, If: []string{ledger.JobStarting}})
+		// Followed from before the ledger says it runs: the reaper that reads it as running counts from its first look.
+		s.mu.Lock()
+		s.follow[j.ID] = true
+		s.mu.Unlock()
+		err = f.db.UpdateJob(j.ID, ledger.JobUpdate{State: &st, Started: &now, LogPath: &logPath, CacheHit: &hit,
+			Repo: &sh.From.Repo, Commit: &sh.From.Commit, Clean: sh.From.Clean, Held: sh.From.Held, If: []string{ledger.JobStarting}})
 		if errors.Is(err, ledger.ErrJobMoved) { // ended meanwhile: its container must not run on
 			bg, done := context.WithTimeout(context.Background(), 2*time.Minute)
 			cleanup(bg)
@@ -1171,11 +1326,22 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 	stderr.Flush()
 	lf.Close()
 
+	// A job that ended by itself has its result, whatever became of the host since.
+	if cause := context.Cause(ctx); !timedOut && cause != errJobCancelled && cause != errJobLost && (ferr != nil || exit != 0) && f.hostLeft(ctx, j.ID, h, exit) {
+		bg, done := context.WithTimeout(context.Background(), hostGoneStop)
+		defer done()
+		if err := s.hosts.Kill(bg, h, sched.ContainerName(j.ID)); err != nil {
+			f.Log("job %s: kill on %s: %v", j.ID, j.Host, err)
+		}
+		cleanup(bg)
+		f.rerunJob(j, s.clock())
+		return
+	}
+	cause := context.Cause(ctx)
 	bg, done := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer done()
 	state, msg := ledger.JobDone, ""
 	var code *int
-	cause := context.Cause(ctx)
 	switch {
 	case timedOut:
 		state, msg = ledger.JobTimeout, fmt.Sprintf("ran past its %s timeout", j.Timeout)

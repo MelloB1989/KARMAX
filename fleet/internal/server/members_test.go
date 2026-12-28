@@ -259,6 +259,9 @@ POST /v1/prompt
 GET /v1/archives
 GET /v1/archives/{id...}
 DELETE /v1/archives
+GET /v1/hosts
+POST /v1/hosts
+DELETE /v1/hosts/{name}
 POST /v1/cleanup
 POST /v1/cleanup/release
 POST /v1/secrets
@@ -326,6 +329,7 @@ POST /v1/projects/{id}/import
 POST /v1/projects/{id}/dispatch
 POST /v1/projects/{id}/close
 POST /v1/projects/{id}/reopen
+POST /v1/projects/{id}/lead
 GET /v1/projects/{id}/conversation
 GET /v1/threads
 POST /v1/threads

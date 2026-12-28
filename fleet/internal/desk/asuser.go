@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"time"
@@ -83,11 +84,21 @@ func sessionIn(files map[int]claudeSession, pid int) (claudeSession, bool) {
 
 // resumableAs is resumable for a session of user's, whose transcripts are in their own ~/.claude.
 func (m *Manager) resumableAs(user, id string) bool {
+	ok, _ := m.lookResumableAs(user, id)
+	return ok
+}
+
+// lookResumableAs is resumableAs that tells no transcript from one it could not look for.
+func (m *Manager) lookResumableAs(user, id string) (bool, error) {
 	if !sessionID.MatchString(id) {
-		return false
+		return false, nil
 	}
-	_, err := m.runAs(context.Background(), user, nil, `set -- "$HOME"/.claude/projects/*/"$1".jsonl; [ -f "$1" ]`, id)
-	return err == nil
+	_, err := m.runAs(context.Background(), user, nil, `set -- "$HOME"/.claude/projects/*/"$1".jsonl; [ -f "$1" ] || exit 3`, id)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 3 {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 var skillName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)

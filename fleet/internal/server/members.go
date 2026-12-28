@@ -360,9 +360,9 @@ func cmpErr(was, is error) error {
 
 func (m members) run(w http.ResponseWriter, r *http.Request, c *Caller) (any, error) {
 	var in struct {
-		Brief, Repo, Agent, From, Task, Queue, Model, Project string
-		Attach                                                bool
-		Skills                                                []string
+		Brief, Repo, Agent, From, Task, Queue, Model, Project, Kind string
+		Attach                                                      bool
+		Skills                                                      []string
 	}
 	if err := body(r, &in); err != nil {
 		return nil, err
@@ -372,7 +372,7 @@ func (m members) run(w http.ResponseWriter, r *http.Request, c *Caller) (any, er
 		return nil, badRequest{fmt.Errorf("run needs a brief")}
 	case in.Repo != "" && !repoPath.MatchString(in.Repo):
 		return nil, badRequest{fmt.Errorf("repo %q: want a relative path of plain names under the code directory", in.Repo)}
-	case in.Project != "" || len(in.Skills) > 0:
+	case in.Project != "" || in.Kind != "" || len(in.Skills) > 0:
 		return nil, forbidden{fmt.Errorf("a task's skills and a project's library are the operator's side's to give")}
 	case in.Attach:
 		return nil, forbidden{fmt.Errorf("a group's member cannot attach files to a task")}

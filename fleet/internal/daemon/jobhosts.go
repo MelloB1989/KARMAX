@@ -34,7 +34,7 @@ func packLocal(ctx context.Context, argv []string) packer {
 	return func(w io.Writer) (target.Result, error) {
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		var stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = w, &stderr
+		cmd.Stdout, cmd.Stderr, cmd.WaitDelay = w, &stderr, target.WaitDelay
 		err := cmd.Run()
 		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
 			return target.Result{Exit: ee.ExitCode(), Stderr: stderr.String()}, nil
@@ -221,6 +221,15 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 		return shipped{}, fmt.Errorf("pack %s in %s: %w", dir, agent, err)
 	}
 	out := shipped{Skipped: u.Skipped}
+	j, err := d.f.db.GetJob(jobID)
+	if err != nil {
+		return out, err
+	}
+	// From here on only stage counts, fleetd's own copy: what becomes of the worktree meanwhile changes nothing.
+	out.From = d.f.shippedFrom(pctx, agent, dir, j.Repo, stage, cp.ShipDeny)
+	if !d.f.takesPrivate(h.Name) && (len(j.Secrets) > 0 || !out.From.Only || !slices.Contains(cp.PublicRepos, out.From.Repo)) {
+		return out, errPrivateCode
+	}
 	// rsync's rules are fleetd's own, never a file of the tree's.
 	filter := stage + ".filter"
 	if err := os.WriteFile(filter, []byte(rsyncFilter(cp.ShipDeny)), 0o600); err != nil {
@@ -258,14 +267,18 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 
 // rsyncFilter is the rsync rules a ship goes by: no .git and nothing the deny-list names, at any depth, in any case.
 func rsyncFilter(deny []string) string {
-	var b strings.Builder
-	b.WriteString("- .git\n")
+	var but, not strings.Builder // rsync goes by the first rule that matches
 	for _, p := range deny {
-		if p != "" && !strings.ContainsAny(p, "\n\r") {
-			b.WriteString("- " + foldCase(p) + "\n")
+		if p == "" || strings.ContainsAny(p, "\n\r") {
+			continue
+		}
+		if p, ok := strings.CutPrefix(p, "!"); ok {
+			but.WriteString("+ " + foldCase(p) + "\n")
+		} else {
+			not.WriteString("- " + foldCase(p) + "\n")
 		}
 	}
-	return b.String()
+	return "- .git\n" + but.String() + not.String()
 }
 
 // foldCase makes a glob match either case: each letter outside a [class] becomes [xX].
@@ -330,18 +343,21 @@ type untarred struct {
 }
 
 // shipDenied reports whether a clean relative path has a .git or a denied name
-// in it, ignoring case; a pattern's trailing / is dropped.
+// in it, ignoring case; a pattern's trailing / is dropped, and a name one with ! matches is not denied.
 func shipDenied(name string, pats []string) (git, deny bool) {
 	for _, e := range strings.Split(name, "/") {
 		if e == ".git" {
 			return true, false
 		}
 		e = strings.ToLower(e)
+		hit, but := false, false
 		for _, p := range pats {
+			p, not := strings.CutPrefix(p, "!")
 			if ok, _ := path.Match(strings.ToLower(strings.TrimSuffix(p, "/")), e); ok {
-				deny = true
+				hit, but = hit || !not, but || not
 			}
 		}
+		deny = deny || hit && !but
 	}
 	return false, deny
 }
@@ -545,12 +561,17 @@ func (d *dockerHosts) Start(ctx context.Context, h sched.Host, sc sched.Config, 
 var followBackoff = [2]time.Duration{time.Second, 30 * time.Second}
 
 func (d *dockerHosts) Follow(ctx context.Context, h sched.Host, sc sched.Config, jobID string, stdout, stderr io.Writer) (int, error) {
-	logs := exec.CommandContext(ctx, h.Exec[0], append(slices.Clone(h.Exec[1:]), "logs", "-f", sched.ContainerName(jobID))...)
-	logs.Stdout, logs.Stderr = stdout, stderr
+	lctx, stop := context.WithCancel(ctx)
+	defer stop()
+	logs := exec.CommandContext(lctx, h.Exec[0], append(slices.Clone(h.Exec[1:]), "logs", "-f", sched.ContainerName(jobID))...)
+	logs.Stdout, logs.Stderr, logs.WaitDelay = stdout, stderr, target.WaitDelay // a child of it may keep the output open
 	if err := logs.Start(); err != nil {
 		return 0, err
 	}
-	defer logs.Wait()
+	defer func() {
+		defer time.AfterFunc(d.f.logsTail, stop).Stop() // the exit code is known: a log that does not end must not hold it
+		_ = logs.Wait()
+	}()
 	return waitExit(ctx, followBackoff, func(ctx context.Context) ([]byte, error) { return run(ctx, sched.WaitArgs(h, jobID), nil) },
 		func(ctx context.Context) ([]byte, error) { return run(ctx, sched.InspectArgs(h, jobID), nil) },
 		func(ctx context.Context) ([]byte, error) {
@@ -683,9 +704,10 @@ func run(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 	}
 	var out, stderr bytes.Buffer
 	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	c.Stdin, c.Stdout, c.Stderr = stdin, &out, &stderr
+	c.Stdin, c.Stdout, c.Stderr, c.WaitDelay = stdin, &out, &stderr, target.WaitDelay
 	start := time.Now()
-	if err := c.Run(); err != nil {
+	// ErrWaitDelay: it succeeded, and something it left (a shared ssh connection) still holds its output.
+	if err := c.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = noAnswer{time.Since(start)}
 		}

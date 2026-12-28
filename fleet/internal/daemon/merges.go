@@ -544,7 +544,8 @@ func newNonce() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// startChecks runs the plan's checks as jobs on commit, from a worktree of fleetd's own; no checks skip the gate.
+// startChecks runs the plan's checks as jobs on commit, from a worktree of fleetd's own, once the fleet's rules hold; no checks
+// skip the gate, unless the plan requires some.
 func (f *Fleet) startChecks(ctx context.Context, p *ledger.Project, m *ledger.Merge, commit string, now time.Time) {
 	f.cancelChecks(m, now)
 	set, err := plan.ReadSettings(p.Settings)
@@ -553,13 +554,23 @@ func (f *Fleet) startChecks(ctx context.Context, p *ledger.Project, m *ledger.Me
 		f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GatePending), CIJob: ptr(""), Checked: &commit, Error: &why}, now)
 		return
 	}
-	if len(set.Checks) == 0 {
-		f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GateSkipped), CIJob: ptr(""), Checked: &commit}, now)
-		return
-	}
 	fail := func(why string) {
 		f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GateFailed), CIJob: ptr(""), Checked: &commit, Error: &why}, now)
 		f.removeTrees(m)
+	}
+	if commit == m.Head { // what the task made; a merge with the moved base is the jobs' to check
+		if why := f.mergeRules(ctx, m); why != "" { // rules.go
+			fail(why)
+			return
+		}
+	}
+	if len(set.Checks) == 0 && set.RequireChecks {
+		fail("the plan names no checks and says require_checks: add checks to the plan")
+		return
+	}
+	if len(set.Checks) == 0 {
+		f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GateSkipped), CIJob: ptr(""), Checked: &commit}, now)
+		return
 	}
 	gctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
@@ -570,7 +581,7 @@ func (f *Fleet) startChecks(ctx context.Context, p *ledger.Project, m *ledger.Me
 	}
 	var ids []string
 	for _, c := range set.Checks {
-		j, err := f.submitFleetdJob(fleetapi.JobRequest{Kind: ledger.JobCheck, Cmd: c.Run, Repo: m.Repo, Dir: wt, CPU: c.CPU, MemGB: c.MemGB,
+		j, err := f.submitFleetdJob(ctx, fleetapi.JobRequest{Kind: ledger.JobCheck, Cmd: c.Run, Repo: m.Repo, Dir: wt, CPU: c.CPU, MemGB: c.MemGB,
 			DiskGB: c.DiskGB, TimeoutS: int64(c.Timeout / time.Second)}, m.Task, p.ID, now)
 		if err != nil {
 			f.setMerge(m, ledger.MergeUpdate{CIJob: ptr(strings.Join(ids, ","))}, now)
@@ -1103,7 +1114,7 @@ func (f *Fleet) runMerge(ctx context.Context, p *ledger.Project, m *ledger.Merge
 		return err
 	}
 	if !f.sameTree(gctx, f.cloneDir(m.Repo), result, m.Checked) {
-		if len(set.Checks) > 0 {
+		if len(set.Checks) > 0 || set.RequireChecks {
 			f.startChecks(ctx, p, m, result, now)
 			f.event(m.RequestedBy, "fleet.merge.recheck", "", map[string]any{"merge": m.ID, "commit": result})
 			return nil // the tick finishes it when the checks pass (recheckDone)

@@ -79,6 +79,15 @@ Roster and records (fleetd):
   activity [--since 24h] [--bucket 15m] [--json]
   today [--json]                      tasks closed and spend since local midnight
   archive ls [--since 7d] [--json] | archive show <id> | archive prune --older 180d
+  host ls [--json]                    the build hosts: fleet.yaml's and the temporary ones
+  host add <name> --spec FILE|- --until TIME
+                                      a build host while fleetd runs, until TIME (RFC 3339); the spec is JSON with
+                                      the keys of a build_hosts entry. Without "private": true it gets only the jobs
+                                      of repos in compute.public_repos that carry no secret and no change not
+                                      committed. Kept over a restart. A machine of its own: one that fleetd or
+                                      another host uses already is refused
+  host rm <name> [--drain 60m]        no new job there from now, wait for those that run, then forget it (exit 0;
+                                      4: some still run). --drain 0s stops them and queues them again, once each
   cleanup [--dry-run] [--json]        delete what finished work left unused for cleanup.stale (7d): agents'
                                       checkouts, scratch and caches, the shared code's .worktrees/<agent>, old
                                       archives; never work found nowhere else. fleetd also runs it daily.
@@ -87,7 +96,7 @@ Roster and records (fleetd):
                                       each a last time, then removes it
 
 Work (fleetd):
-  run <brief…|-> [--repo R] [--project P] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]
+  run <brief…|-> [--repo R] [--project P] [--kind K] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]
                                       pick a free agent, record the task, deliver the brief; prints the
                                       task id and agent. Brief "-" reads stdin. --wait then waits for the
                                       report (exit 0; 3 down/cooling/disabled; 4 timeout); no free agent: exit 5.
@@ -135,6 +144,11 @@ Projects (fleetd):
   project import <id>                 read the plan from its base now
   project dispatch <id> <plan-task>   start a plan task now
   project close <id> [--now]          close a done project after its grace (--now: at once); its lead's conversation is kept
+  project close <id> --outcome shipped|dropped [--merged a,b] [--reason R] [--now]
+                                      close a project that is over: the named plan tasks are merged, the others cancelled
+                                      (shipped without --merged: those in review are merged); open tasks, merges,
+                                      approvals or jobs refuse it, and so does a lead in a turn (--now: not)
+  project lead <id> --restart         give an active project its missing lead back, in its conversation
   project reopen <id>                 reopen a closed project: a new lead token, its conversation resumed
   threads [--project P] [--task T] [--agent A] [--kind K] [--thread N] [--follow] [--json]
                                       messages between agents; --follow keeps printing new ones
@@ -1295,6 +1309,8 @@ func run(cmd string, args []string) error {
 		return projectCmd(cmd, args) // project.go
 	case "job", "jobs", "artifacts":
 		return jobCmd(cmd, args) // job.go
+	case "host":
+		return buildHostCmd(args) // host.go
 	case "diff":
 		return diffCmd(args) // diff.go
 	case "merge":

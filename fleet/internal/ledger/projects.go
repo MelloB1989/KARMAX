@@ -12,7 +12,8 @@ const projectsSchema = `
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY, repo TEXT NOT NULL, plan_path TEXT NOT NULL, base TEXT NOT NULL,
   lead TEXT, state TEXT NOT NULL, plan_commit TEXT, settings TEXT,
-  created INTEGER NOT NULL, updated INTEGER NOT NULL, close_at INTEGER, closed_at INTEGER);
+  created INTEGER NOT NULL, updated INTEGER NOT NULL, close_at INTEGER, closed_at INTEGER,
+  lead_session TEXT, outcome TEXT, close_reason TEXT);
 CREATE TABLE IF NOT EXISTS milestones (
   project TEXT NOT NULL, id TEXT NOT NULL, ord INTEGER NOT NULL, title TEXT NOT NULL,
   goal TEXT, contract TEXT, state TEXT NOT NULL, updated INTEGER NOT NULL,
@@ -37,6 +38,9 @@ const (
 	ProjectPaused   = "paused"
 	ProjectArchived = "archived"
 	ProjectClosed   = "closed" // done and closed; listed, read-only, its lead's conversation kept
+	// fleetd writes neither of these: a tool that ended projects in the database did. A close with an outcome takes them.
+	ProjectDone      = "done"
+	ProjectCancelled = "cancelled"
 )
 
 // Milestone states.
@@ -86,6 +90,11 @@ type Project struct {
 	Updated    time.Time `json:"updated"`
 	CloseAt    time.Time `json:"close_at,omitzero"`  // when fleetd closes this done project; PutProject never writes it
 	ClosedAt   time.Time `json:"closed_at,omitzero"` // when it was closed; PutProject never writes it
+	// LeadSession is the lead's Claude Code session as last seen on its desk; only SetLeadSession writes it.
+	LeadSession string `json:"lead_session,omitempty"`
+	// Outcome and CloseReason are how the operator closed it (OutcomeShipped, OutcomeDropped); only a close writes them.
+	Outcome     string `json:"outcome,omitempty"`
+	CloseReason string `json:"close_reason,omitempty"`
 }
 
 // Milestone groups tasks that share one goal and ship together.
@@ -116,6 +125,7 @@ type PlanTask struct {
 	Handoff   string    `json:"handoff,omitempty"`
 	Note      string    `json:"note,omitempty"`
 	Skills    []string  `json:"skills,omitempty"` // from the project's skills library, besides fleet
+	Kind      string    `json:"kind,omitempty"`   // what the fleet's rules know the work as
 	Tries     int       `json:"tries,omitempty"`  // runs that ended without a report since the last one that did
 	Updated   time.Time `json:"updated"`
 }
@@ -152,13 +162,15 @@ func putProject(on interface {
 	return err
 }
 
-const projectCols = `id, repo, plan_path, base, COALESCE(lead,''), state, COALESCE(plan_commit,''), COALESCE(settings,''), created, updated, close_at, closed_at`
+const projectCols = `id, repo, plan_path, base, COALESCE(lead,''), state, COALESCE(plan_commit,''), COALESCE(settings,''), created, updated, close_at, closed_at,
+	COALESCE(lead_session,''), COALESCE(outcome,''), COALESCE(close_reason,'')`
 
 func scanProject(row interface{ Scan(...any) error }) (Project, error) {
 	var p Project
 	var created, updated int64
 	var closeAt, closedAt sql.NullInt64
-	err := row.Scan(&p.ID, &p.Repo, &p.PlanPath, &p.Base, &p.Lead, &p.State, &p.PlanCommit, &p.Settings, &created, &updated, &closeAt, &closedAt)
+	err := row.Scan(&p.ID, &p.Repo, &p.PlanPath, &p.Base, &p.Lead, &p.State, &p.PlanCommit, &p.Settings, &created, &updated, &closeAt, &closedAt,
+		&p.LeadSession, &p.Outcome, &p.CloseReason)
 	p.Created, p.Updated = time.Unix(created, 0), time.Unix(updated, 0)
 	p.CloseAt, p.ClosedAt = fromUnix(closeAt), fromUnix(closedAt)
 	return p, err
@@ -250,11 +262,11 @@ func (db *DB) ImportPlan(project string, p Plan, now time.Time) error {
 		if t.State == "" {
 			t.State = PlanPlanned
 		}
-		if _, err := tx.Exec(`INSERT INTO plan_tasks(project, id, milestone, ord, title, brief, repo, compute, skills, state, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+		if _, err := tx.Exec(`INSERT INTO plan_tasks(project, id, milestone, ord, title, brief, repo, compute, skills, kind, state, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(project, id) DO UPDATE SET milestone=excluded.milestone, ord=excluded.ord, title=excluded.title,
-			brief=excluded.brief, repo=excluded.repo, compute=excluded.compute, skills=excluded.skills,
+			brief=excluded.brief, repo=excluded.repo, compute=excluded.compute, skills=excluded.skills, kind=excluded.kind,
 			state=CASE WHEN plan_tasks.state=? THEN ? ELSE plan_tasks.state END, updated=excluded.updated`,
-			project, t.ID, t.Milestone, t.Ord, t.Title, nullStr(t.Brief), nullStr(t.Repo), nullStr(t.Compute), nullStr(strings.Join(t.Skills, ",")), t.State, now.Unix(),
+			project, t.ID, t.Milestone, t.Ord, t.Title, nullStr(t.Brief), nullStr(t.Repo), nullStr(t.Compute), nullStr(strings.Join(t.Skills, ",")), nullStr(t.Kind), t.State, now.Unix(),
 			PlanCancelled, PlanPlanned); err != nil {
 			return err
 		}
@@ -321,14 +333,14 @@ func (db *DB) SetMilestoneState(project, id, state string, now time.Time) error 
 }
 
 const planTaskCols = `project, id, milestone, ord, title, COALESCE(brief,''), COALESCE(repo,''), COALESCE(compute,''), state,
-	COALESCE(task,''), COALESCE(session,''), COALESCE(handoff,''), COALESCE(note,''), COALESCE(skills,''), COALESCE(tries,0), updated`
+	COALESCE(task,''), COALESCE(session,''), COALESCE(handoff,''), COALESCE(note,''), COALESCE(skills,''), COALESCE(kind,''), COALESCE(tries,0), updated`
 
 func scanPlanTask(row interface{ Scan(...any) error }) (PlanTask, error) {
 	var t PlanTask
 	var up int64
 	var skills string
 	err := row.Scan(&t.Project, &t.ID, &t.Milestone, &t.Ord, &t.Title, &t.Brief, &t.Repo, &t.Compute, &t.State,
-		&t.Task, &t.Session, &t.Handoff, &t.Note, &skills, &t.Tries, &up)
+		&t.Task, &t.Session, &t.Handoff, &t.Note, &skills, &t.Kind, &t.Tries, &up)
 	t.Updated = time.Unix(up, 0)
 	if skills != "" {
 		t.Skills = strings.Split(skills, ",")
@@ -428,6 +440,13 @@ func (db *DB) Told(project, key string, now time.Time) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// ToldAt is when Told recorded a key; zero when it did not.
+func (db *DB) ToldAt(project, key string) (time.Time, error) {
+	var at sql.NullInt64
+	err := db.sql.QueryRow(`SELECT max(at) FROM project_told WHERE project=? AND key=?`, project, key).Scan(&at)
+	return fromUnix(at), err
 }
 
 // ForgetTold drops a project's told keys with a prefix except those kept, so what comes back is told again.
@@ -549,6 +568,28 @@ func (db *DB) TaskSkills(task string) ([]string, error) {
 		return nil, nil
 	}
 	return strings.Split(s, ","), err
+}
+
+// SetTaskKind marks a task as one the fleet's rules apply to, of a kind; "" is none in particular.
+func (db *DB) SetTaskKind(task, kind string) error {
+	_, err := db.sql.Exec(`UPDATE tasks SET kind=? WHERE id=?`, kind, task)
+	return err
+}
+
+// ClearTaskKind says the fleet's rules do not apply to a task.
+func (db *DB) ClearTaskKind(task string) error {
+	_, err := db.sql.Exec(`UPDATE tasks SET kind=NULL WHERE id=?`, task)
+	return err
+}
+
+// TaskKind is a task's kind, and whether the fleet's rules apply to it.
+func (db *DB) TaskKind(task string) (kind string, ruled bool, err error) {
+	var k sql.NullString
+	err = db.sql.QueryRow(`SELECT kind FROM tasks WHERE id=?`, task).Scan(&k)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return k.String, k.Valid, err
 }
 
 // SessionArchive is the archive a session ended in, "" if it has none.

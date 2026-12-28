@@ -233,6 +233,24 @@ type BuildHostState struct {
 	SeenAt    time.Time `json:"seen_at,omitzero"`
 }
 
+// HostRequest adds a temporary build host.
+type HostRequest struct {
+	Name  string          `json:"name"`
+	Spec  json.RawMessage `json:"spec"` // the keys of a build_hosts entry of fleet.yaml
+	Until time.Time       `json:"until"`
+}
+
+// BuildHost is one build host as fleetctl host ls lists it.
+type BuildHost struct {
+	Name      string     `json:"name"`
+	Temporary bool       `json:"temporary"` // added while fleetd runs, not fleet.yaml's
+	Until     *time.Time `json:"until"`     // when a temporary one is taken away
+	Disabled  bool       `json:"disabled"`  // takes no new jobs
+	Reachable bool       `json:"reachable"`
+	Jobs      int        `json:"jobs"`
+	IdleSince *time.Time `json:"idle_since"` // null while a job runs
+}
+
 // AsleepNote is how a build host that is Asleep reads.
 const AsleepNote = "asleep · wakes on demand"
 

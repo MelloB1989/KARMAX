@@ -285,7 +285,7 @@ func (f *Fleet) buildSnapshot(now time.Time, seq uint64) *fullSnapshot {
 	}
 	s.Hosts = f.hostsView(now)
 	if f.cfg.Compute.On() {
-		for _, name := range f.cfg.BuildHostNames() {
+		for _, name := range f.buildHostNames() {
 			s.BuildHosts = append(s.BuildHosts, f.buildHostState(name, now))
 		}
 	}

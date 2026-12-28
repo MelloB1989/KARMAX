@@ -31,3 +31,9 @@ fi`
 func packArgs(dir string, roots []string) []string {
 	return append([]string{"sh", "-c", packScript, "sh", dir, strconv.Itoa(len(roots))}, roots...)
 }
+
+// headScript prints the git dir a worktree belongs to, and the commit it is on.
+const headScript = `cd -P -- "$1" && git -c core.hooksPath=/dev/null -c core.fsmonitor=false rev-parse --path-format=absolute --git-common-dir HEAD`
+
+// headArgs is headScript's argv for a dir, run in an agent's container.
+func headArgs(dir string) []string { return []string{"sh", "-c", headScript, "sh", dir} }

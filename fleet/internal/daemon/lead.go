@@ -59,6 +59,13 @@ func (f *Fleet) leadDesk() LeadDesk {
 	return f.proj.desk
 }
 
+// SetAsksOfLead sets what says that somebody else asks people about a project whose lead was ended (exthost.Hosts).
+func (f *Fleet) SetAsksOfLead(ask func(ctx context.Context, project string) (asks, notYet bool)) {
+	f.proj.mu.Lock()
+	defer f.proj.mu.Unlock()
+	f.proj.asksOfLead = ask
+}
+
 // leadName is the desk session a project's lead runs in.
 func leadName(project string) string { return fleetapi.LeadPrefix + project }
 
@@ -119,6 +126,7 @@ func (f *Fleet) startLeadWith(ctx context.Context, p ledger.Project, how leadSta
 		f.Log("lead %s: the %s skill: %v", p.ID, leadSkillName, err)
 	}
 	p.Lead = s.Name
+	f.sawLead(p, firstNonEmpty(how.Resume, s.Claude))
 	f.goPass(&f.proj.wg, func(ctx context.Context) { f.briefLeadSoon(ctx, p, how.Note) })
 	return s.Name, nil
 }
