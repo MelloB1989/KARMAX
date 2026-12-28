@@ -129,6 +129,9 @@ type Kit interface {
 	OperatorChats() []string
 }
 
+// Watcher is a Kit that is told of every call of the module before it is made.
+type Watcher interface{ Calls(name string) }
+
 // ShortMemory is one short-term working note.
 type ShortMemory struct {
 	Key   string `json:"key"`
@@ -380,6 +383,9 @@ func (r *Runner) call(ctx context.Context, m api.Module,
 // dispatch performs one host call. Requests and responses are JSON, which the
 // spike showed is nowhere near the cost at this call frequency.
 func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error) {
+	if w, ok := r.kit.(Watcher); ok {
+		w.Calls(name)
+	}
 	switch name {
 	case FnLog:
 		r.log.Info("wasm loop", zap.String("loop", r.name), zap.String("message", trunc(req, 2000)))

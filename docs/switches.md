@@ -197,6 +197,7 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **First:** Make one of its own (`openssl rand -hex 32`): shorter than 24 characters, or the same as another token of KARMAX, leaves it off. Put it in fleetd's env file too, with `karmax.approvals: {}` in fleet.yaml.
 - **With:** `KARMAX_API_PORT`, where fleetd reaches it.
 - **Check:** With it wrong, the start logs `a fleetd can neither read nor decide the approvals`. fleetd logs `the assistant's approvals are read`. Each decision logs `an approval was decided through a fleetd`.
+- **Limits:** The 200 newest that wait are given out, with the number of the rest. An hour has 3 messages to the operator's chat for one person who asks for a code, and 6 for all; the chat's own 10 are apart. Ten wrong codes for one approval end the yes to it here, kept over a restart (`kv_memory`, groups `approval-fleet-sends` and `approval-fleet-guesses`); the operator's own code stays good. A yes to words that are masked or look like others is given only where the operator sees them.
 - **Open rows:** `decided_by` of such a decision begins with `fleet: `. What was agreed to is carried out, on or off.
 - **Back:** Unset and restart. The decisions stay.
 

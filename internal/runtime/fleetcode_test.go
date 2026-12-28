@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -12,7 +13,9 @@ import (
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/internal/wasmloop"
 	"github.com/MelloB1989/karmax/internal/withheld"
+	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
 )
 
@@ -40,28 +43,209 @@ func TestAFleetsCodeIsTheOneInTheOperatorsChat(t *testing.T) {
 	}
 }
 
-func TestWrongCodesOfAFleetCloseThatOneAlone(t *testing.T) {
+func TestWrongCodesOfAFleetCloseItsListAlone(t *testing.T) {
 	c := newChat(t)
 	p, other := c.pending("fleet-c", "pay 5", time.Hour), c.pending("fleet-d", "pay 6", time.Hour)
-	shownCode(c, other)
-	for round := range fleetRounds {
-		_ = c.m.fleetCode(p, "")
-		code := approvalCodes.given(p.ID)
-		for _, guess := range wrongOnes(code, wrongCodesMost) {
-			if err := c.m.fleetCode(p, guess); err == nil {
-				t.Fatalf("%q is taken", guess)
+	code, others := shownCode(c, p), shownCode(c, other)
+	n := len(c.sent)
+	for i, guess := range wrongOnes(code, fleetRounds*wrongCodesMost) {
+		if err := c.m.fleetCode(p, guess, "asha@example.com"); err == nil {
+			t.Fatalf("%q is taken", guess)
+		}
+		if i == wrongCodesMost && c.m.fleetCode(p, "") == nil {
+			t.Fatal("no code is one")
+		}
+	}
+	for _, try := range []string{"", code} {
+		if err := c.m.fleetCode(p, try, "omar@example.com"); err == nil || !strings.Contains(err.Error(), "own chat") {
+			t.Errorf("%q: it goes on: %v", try, err)
+		}
+	}
+	if len(c.sent) != n || wrongSoFar(p.ID) != 0 || approvalCodes.given(p.ID) != code {
+		t.Errorf("the operator's chat has it otherwise now: %q, %d wrong", c.sent[n:], wrongSoFar(p.ID))
+	}
+	if ok, told := c.says(p, "yes "+code); !ok {
+		t.Errorf("their own yes is refused: %s", told)
+	}
+	if err := c.m.fleetCode(other, others); err != nil {
+		t.Errorf("the guesses count against another one: %v", err)
+	}
+}
+
+// The right code uses up none of the wrong ones it may still have.
+func TestARightCodeIsNoGuess(t *testing.T) {
+	c := newChat(t)
+	p := c.pending("fleet-j", "pay 5", time.Hour)
+	code := shownCode(c, p)
+	_ = c.m.fleetCode(p, "")
+	if err := c.m.fleetCode(p, code); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := c.db.KVList(fleetGuessGroup); err != nil || len(l) != 0 {
+		t.Errorf("%v %v", l, err)
+	}
+}
+
+func TestAFleetAsksForCodesOutOfAShareOfItsOwn(t *testing.T) {
+	c := newChat(t)
+	asked, wait := 0, ""
+	ask := func(login string) {
+		t.Helper()
+		asked++
+		n := len(c.sent)
+		if wait = c.m.fleetCode(c.pending(fmt.Sprint("fleet-s", asked), "pay 5", time.Hour), "", login).Error(); len(c.sent) == n {
+			return
+		}
+		wait = ""
+	}
+	for range fleetSendsEach {
+		if ask("asha@example.com"); wait != "" {
+			t.Fatal(wait)
+		}
+	}
+	if ask("Asha@example.com"); !strings.Contains(wait, "can be asked for in 6") {
+		t.Errorf("one person has more than their share: %q", wait)
+	}
+	for range fleetSendsMost - fleetSendsEach {
+		if ask("omar@example.com"); wait != "" {
+			t.Fatal(wait)
+		}
+	}
+	if ask("priya@example.com"); wait == "" {
+		t.Error("together they have more than the fleet's share")
+	}
+	if !c.m.roomFor(mostAnHour) {
+		t.Error("the chat's own messages of the hour are fewer by it")
+	}
+	// An hour later there is room again.
+	if _, err := c.db.DB().Exec("UPDATE kv_memory SET expires_at = '2026-01-01 00:00:00'"); err != nil {
+		t.Fatal(err)
+	}
+	if ask("asha@example.com"); wait != "" {
+		t.Error(wait)
+	}
+}
+
+// One that does not go takes nothing from the chat: no wait, no slot, no code.
+func TestAFleetsFailedSendLeavesTheChatAsItWas(t *testing.T) {
+	c := newChat(t)
+	c.down = true
+	for range 3 {
+		if err := c.m.fleetCode(c.pending(fmt.Sprint("fleet-w", time.Now().UnixNano()), "pay 5", time.Hour), "", "asha@example.com"); err == nil {
+			t.Fatal("no code is one")
+		}
+	}
+	if c.m.chatWaiting() || !c.m.roomFor(mostAnHour) {
+		t.Error("the chat waits for it")
+	}
+	if until, err := c.m.freeAt(fleetSendsEach, fleetSends("asha@example.com")); err != nil || !until.IsZero() {
+		t.Errorf("it is counted: %v %v", until, err)
+	}
+}
+
+// One too long for one message takes a slot for each of its parts, or none.
+func TestALongOneIsAskedForWholeOrNotAtAll(t *testing.T) {
+	c := newChat(t)
+	_ = c.m.fleetCode(c.pending("fleet-k", "pay 5", time.Hour), "", "asha@example.com")
+	n := len(c.sent)
+	long := c.pending("fleet-l", strings.Repeat("ask ram@example.com for the report of the week. ", 80), time.Hour)
+	if err := c.m.fleetCode(long, "", "asha@example.com"); err == nil || !strings.Contains(err.Error(), "can be asked for in") || len(c.sent) != n {
+		t.Errorf("%v, %d messages", err, len(c.sent)-n)
+	}
+	if err := c.m.fleetCode(long, "", "omar@example.com"); err == nil || !strings.HasSuffix(c.lastSent(), "yes "+approvalCodes.given(long.ID)) {
+		t.Errorf("%v %q", err, c.lastSent())
+	}
+	if err := c.m.fleetCode(long, approvalCodes.given(long.ID), "omar@example.com"); err != nil {
+		t.Error(err)
+	}
+}
+
+// Two who ask for the code of one at once get one message.
+func TestACodeOnItsWayIsNotSentTwice(t *testing.T) {
+	c := newChat(t)
+	p := c.pending("fleet-m", "pay 5", time.Hour)
+	post, began, gate, done := c.m.post, make(chan struct{}), make(chan struct{}), make(chan struct{})
+	c.m.post = func(producer, text string) (string, error) {
+		close(began)
+		<-gate
+		return post(producer, text)
+	}
+	go func() { _ = c.m.fleetCode(p, ""); close(done) }()
+	<-began
+	if err := c.m.fleetCode(p, ""); err == nil || !strings.Contains(err.Error(), "on its way") {
+		t.Errorf("%v", err)
+	}
+	if err := c.m.fleetCode(p, approvalCodes.given(p.ID)); err == nil {
+		t.Error("a code is taken that nobody was shown")
+	}
+	close(gate)
+	<-done
+	if len(c.sent) != 1 {
+		t.Errorf("%d messages", len(c.sent))
+	}
+}
+
+// What a run asks for by itself is KARMAX's own only when it is known to have
+// read nothing of anybody's.
+func TestWhereARunByItselfAsks(t *testing.T) {
+	c := newChat(t)
+	rt := &KarmaxRuntime{log: zap.NewNop(), store: c.db, cfg: &config.KarmaxConfig{}}
+	raised := func(kind string, do func(w *wasmKit)) string {
+		t.Helper()
+		w := &wasmKit{rt: rt, loop: "chat-sweep"}
+		title := fmt.Sprint("q", time.Now().UnixNano())
+		err := w.runGuest(context.Background(), &loopKit{rt: rt, trigger: loopkit.Trigger{Kind: kind}}, func(context.Context, time.Duration, string, map[string]any) error {
+			do(w)
+			w.Calls(wasmloop.FnPropose)
+			return w.base().Propose(title, "", "do it")
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := c.db.ListProposals("pending", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range all {
+			if p.Title == title {
+				return p.RaisedIn
 			}
 		}
-		if err := c.m.fleetCode(p, code); err == nil {
-			t.Fatalf("round %d: the code counts after %d wrong ones", round, wrongCodesMost)
+		t.Fatal("not raised")
+		return ""
+	}
+	in := func(from ...memory.Source) context.Context {
+		ctx := memory.InTurn(context.Background(), new(memory.Turn))
+		for _, s := range from {
+			memory.Saw(ctx, s)
+		}
+		return ctx
+	}
+	chat := memory.ChatSource("whatsapp", "1", "15550101", "15550101", "m1", time.Now())
+	for name, tc := range map[string]struct {
+		do   func(w *wasmKit)
+		want string
+	}{
+		"nothing read":           {func(w *wasmKit) { w.Calls(wasmloop.FnLog); w.Calls(wasmloop.FnTrigger) }, store.RaisedOwn},
+		"a question, none read":  {func(w *wasmKit) { w.Calls(wasmloop.FnAsk); w.base().run.asked(in()) }, store.RaisedOwn},
+		"a question read a chat": {func(w *wasmKit) { w.Calls(wasmloop.FnAsk); w.base().run.asked(in(chat)) }, ""},
+		"it read a mail":         {func(w *wasmKit) { w.base().run.asked(in(memory.Source{})) }, ""},
+		"a question of no turn":  {func(w *wasmKit) { w.base().run.asked(context.Background()) }, ""},
+		"a tool":                 {func(w *wasmKit) { w.Calls(wasmloop.FnTool) }, ""},
+		"a summary of a chat":    {func(w *wasmKit) { w.Calls(wasmloop.FnChatGet) }, ""},
+		"a call that is new":     {func(w *wasmKit) { w.Calls("read_everything") }, ""},
+	} {
+		if got := raised(loopkit.TriggerSchedule, tc.do); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
-	n := len(c.sent)
-	if err := c.m.fleetCode(p, ""); err == nil || !strings.Contains(err.Error(), "own chat") || len(c.sent) != n {
-		t.Errorf("it goes on: %v", err)
+	if got := raised(loopkit.TriggerTimer, func(*wasmKit) {}); got != "" {
+		t.Errorf("what an earlier run left for this one: %q", got)
 	}
-	if wrongSoFar(other.ID) != 0 || c.m.fleetCode(other, approvalCodes.given(other.ID)) != nil {
-		t.Error("the guesses count against another one")
+	// A loop of this program's own can read without a word.
+	k := &loopKit{rt: rt, loopName: "l", run: &loopRunState{}, trigger: loopkit.Trigger{Kind: loopkit.TriggerSchedule}}
+	if got := builtin.RaisedIn(k.raising()); got != "" {
+		t.Errorf("a loop that is part of this program: %q", got)
 	}
 }
 
@@ -98,15 +282,29 @@ func TestACodeIsForTheTextItStoodUnder(t *testing.T) {
 func TestAProposalKeepsWhereItWasRaised(t *testing.T) {
 	c := newChat(t)
 	tool := &builtin.ProposeTool{Store: c.db, AgentID: "main"}
+	chat := memory.ChatSource("whatsapp", "1", "15550101", "15550101", "m1", time.Now())
+	own := chat
+	own.Operator = true
 	for title, tc := range map[string]struct {
 		from memory.Source
+		turn *memory.Turn
+		read []memory.Source
 		want string
 	}{
-		"by itself":    {memory.Internal("nightly"), store.RaisedOwn},
-		"in a chat":    {memory.ChatSource("whatsapp", "1", "15550101", "15550101", "m1", time.Now()), store.RaisedChat},
-		"nobody knows": {memory.Source{}, ""},
+		"by itself":               {memory.Internal("nightly"), new(memory.Turn), nil, store.RaisedOwn},
+		"by itself, of a chat":    {memory.Internal("nightly"), new(memory.Turn), []memory.Source{chat}, ""},
+		"by itself, of a mail":    {memory.Internal("nightly"), new(memory.Turn), []memory.Source{{}}, ""},
+		"by itself, nobody noted": {memory.Internal("nightly"), nil, nil, ""},
+		"in the operator's app":   {memory.Internal("app"), nil, []memory.Source{chat}, store.RaisedOwn},
+		"in the operator's chat":  {own, new(memory.Turn), []memory.Source{{}}, store.RaisedOwn},
+		"in a chat":               {chat, nil, nil, store.RaisedChat},
+		"nobody knows":            {memory.Source{}, nil, nil, ""},
 	} {
-		res, err := tool.Execute(memory.WithSource(context.Background(), tc.from), map[string]any{"title": title, "action": "do it", "floor": "payments"})
+		ctx := memory.WithSource(memory.InTurn(context.Background(), tc.turn), tc.from)
+		for _, s := range tc.read {
+			memory.Saw(ctx, s)
+		}
+		res, err := tool.Execute(ctx, map[string]any{"title": title, "action": "do it", "floor": "payments"})
 		if err != nil || res.IsError {
 			t.Fatal(err, res.Error)
 		}

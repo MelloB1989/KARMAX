@@ -18,6 +18,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/loopinstall"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/scheduler"
 	"github.com/MelloB1989/karmax/internal/tools"
@@ -238,7 +239,11 @@ func (w *wasmKit) runGuest(c context.Context, kit loopkit.Kit, guest func(ctx co
 		kind = loopkit.TriggerManual
 	}
 	w.outbound.Store(0)
-	w.run.Store(&loopRunState{})
+	run := &loopRunState{read: new(memory.Turn)}
+	if kind != loopkit.TriggerSchedule && kind != loopkit.TriggerManual || len(t.Payload) > 0 {
+		run.saw() // what started it, say a run before it that read a chat, may have put it in the payload
+	}
+	w.run.Store(run)
 	if k, ok := kit.(*loopKit); ok {
 		w.sends.Store(k.sends)
 	}
@@ -262,6 +267,21 @@ func (w *wasmKit) runGuest(c context.Context, kit loopkit.Kit, guest func(ctx co
 		}
 	}
 	return err
+}
+
+// showsNothing are the calls of a module that show it nothing somebody wrote.
+// ask is one of them because it notes what its turn read itself.
+var showsNothing = map[string]bool{wasmloop.FnLog: true, wasmloop.FnRemember: true, wasmloop.FnNotify: true,
+	wasmloop.FnTrigger: true, wasmloop.FnConfig: true, wasmloop.FnHostTool: true, wasmloop.FnPropose: true,
+	wasmloop.FnRemind: true, wasmloop.FnShortSet: true, wasmloop.FnChatSave: true, wasmloop.FnRunLoop: true,
+	wasmloop.FnShortForget: true, wasmloop.FnOperators: true, wasmloop.FnDecide: true, wasmloop.FnAsk: true}
+
+// Calls is wasmloop.Watcher.Calls: any call but those may have shown the run
+// something of somebody's.
+func (w *wasmKit) Calls(name string) {
+	if !showsNothing[name] {
+		w.run.Load().saw()
+	}
 }
 
 func (w *wasmKit) setTrigger(t loopkit.Trigger) {

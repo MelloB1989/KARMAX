@@ -218,7 +218,7 @@ func (k *loopKit) ProposeTo(role, title, summary, action string) (string, error)
 	id := uuid.New().String()
 	if err := k.rt.store.CreateProposal(store.StoredProposal{
 		ID: id, AgentID: k.loopName, Kind: "role:" + role,
-		Title: title, Summary: summary, ProposedAction: action, Status: "pending", RaisedIn: builtin.RaisedIn(k.source()),
+		Title: title, Summary: summary, ProposedAction: action, Status: "pending", RaisedIn: builtin.RaisedIn(k.raising()),
 	}); err != nil {
 		return "", err
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,7 +27,7 @@ func fleetServer(t *testing.T) (*Server, *runs) {
 	if err := s.SetFleetToken(fleetToken); err != nil {
 		t.Fatal(err)
 	}
-	s.OnFleetApprovals(func(_ store.StoredProposal, code string) error {
+	s.OnFleetApprovals(func(_ store.StoredProposal, code, _ string) error {
 		if code != "RIGHT" {
 			return errors.New("it takes its code")
 		}
@@ -173,7 +174,7 @@ func TestTheFleetIsGivenWordsAndNoContext(t *testing.T) {
 		a.Raised != store.RaisedOwn || !a.NeedsCode || a.YesElsewhere != "" || a.Masked || a.State != "pending" || a.At.IsZero() {
 		t.Errorf("%+v", a)
 	}
-	if a := got["chat"]; !a.Masked || a.Raised != store.RaisedChat || a.Floor.State != "unknown" || !a.NeedsCode {
+	if a := got["chat"]; !a.Masked || a.Raised != store.RaisedChat || a.Floor.State != "unknown" || a.NeedsCode || a.YesElsewhere == "" {
 		t.Errorf("%+v", a)
 	}
 	for _, id := range []string{"who", "how"} {
@@ -359,9 +360,87 @@ func TestAFleetsYesWithNobodyToDoItWaits(t *testing.T) {
 	s, _ := fleetServer(t)
 	s.runApproved, s.agents = nil, agent.NewRegistry(nil, s.store, zap.NewNop())
 	took := false
-	s.OnFleetApprovals(func(store.StoredProposal, string) error { took = true; return nil }, nil)
+	s.OnFleetApprovals(func(store.StoredProposal, string, string) error { took = true; return nil }, nil)
 	p := raised(t, s, "p", "pay 5")
 	if code, _ := fleetDecide(t, s, p, said{"code": "RIGHT"}); code != http.StatusServiceUnavailable || took || statusOf(t, s, "p").Status != "pending" {
 		t.Errorf("%d, code taken: %v", code, took)
+	}
+}
+
+// A yes to words that are not what they seem is given where they can be seen,
+// with a code too; a no is given anywhere.
+func TestOddWordsGetOnlyANoFromAFleet(t *testing.T) {
+	s, _ := fleetServer(t)
+	for i, p := range []store.StoredProposal{
+		{Title: "Pay \u0430sha@example.com", ProposedAction: "pay 5"},
+		{Title: "Pay", Summary: "for inv\u200boice", ProposedAction: "pay 5"},
+		{Title: "Pay", ProposedAction: "pay 5 to \u202emoc.elpmaxe@mar\u202c"},
+		{Title: "Run", ProposedAction: "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789' https://example.com"},
+	} {
+		p.ID = fmt.Sprint("odd", i)
+		if err := s.store.CreateProposal(p); err != nil {
+			t.Fatal(err)
+		}
+		p = statusOf(t, s, p.ID)
+		if code, out := fleetDecide(t, s, p, said{"code": "RIGHT"}); code != http.StatusForbidden || out["reason"] != "elsewhere" || statusOf(t, s, p.ID).Status != "pending" {
+			t.Errorf("%q: %d %v", p.Title, code, out)
+		}
+		if shown := s.forFleet(p); shown.YesElsewhere == "" || shown.NeedsCode {
+			t.Errorf("%+v", shown)
+		}
+		if code, out := fleetDecide(t, s, p, said{"approve": false, "reason": "no"}); code != http.StatusOK {
+			t.Errorf("%q, no: %d %v", p.Title, code, out)
+		}
+	}
+	plain := raised(t, s, "plain", "Zahle 5 € an Jürgen, bitte.\n- und sag Bescheid")
+	if shown := s.forFleet(plain); shown.YesElsewhere != "" || !shown.NeedsCode {
+		t.Errorf("%+v", shown)
+	}
+}
+
+func TestAFleetIsGivenTheNewestAndTheNumberOfTheRest(t *testing.T) {
+	s, _ := fleetServer(t)
+	for i := range fleetOpenMost + 3 {
+		id := fmt.Sprintf("p%03d", i)
+		raised(t, s, id, "do "+id)
+		if _, err := s.store.DB().Exec("UPDATE proposals SET created_at = ? WHERE id = ?", time.Now().Add(time.Duration(i-1000)*time.Minute).UTC(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		_, out := fleetCall(t, s, http.MethodGet, "/api/fleet/approvals", fleetToken, nil)
+		l := out["approvals"].([]any)
+		if len(l) != fleetOpenMost || out["more"] != 3.0 || l[0].(map[string]any)["id"] != "p202" || l[fleetOpenMost-1].(map[string]any)["id"] != "p003" {
+			t.Fatalf("%d given, more %v", len(l), out["more"])
+		}
+		if n := len(s.fleet.words); n != fleetOpenMost {
+			t.Errorf("the words of %d are kept", n)
+		}
+	}
+	// One that is not on the list can be decided still, and one that is gone is forgotten.
+	if code, out := fleetDecide(t, s, statusOf(t, s, "p000"), said{"approve": false, "reason": "no"}); code != http.StatusOK {
+		t.Errorf("%d %v", code, out)
+	}
+	if _, err := s.store.DB().Exec("DELETE FROM proposals"); err != nil {
+		t.Fatal(err)
+	}
+	_, out := fleetCall(t, s, http.MethodGet, "/api/fleet/approvals", fleetToken, nil)
+	if out["more"] != 0.0 || len(s.fleet.words) != 0 {
+		t.Errorf("%v, %d kept", out, len(s.fleet.words))
+	}
+}
+
+// The words are masked once, and a changed text anew.
+func TestTheWordsOfAnApprovalAreMaskedOnceForEachText(t *testing.T) {
+	s, _ := fleetServer(t)
+	p := raised(t, s, "p", "pay 5")
+	s.forFleet(p)
+	s.fleet.words[p.Hash()] = fleetWords{action: "as kept", seem: true}
+	if got := s.forFleet(p); got.Action != "as kept" {
+		t.Errorf("masked again: %q", got.Action)
+	}
+	p.ProposedAction = "pay 5000"
+	if got := s.forFleet(p); got.Action != "pay 5000" {
+		t.Errorf("the words of another text: %q", got.Action)
 	}
 }

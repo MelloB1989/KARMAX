@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
+	"github.com/MelloB1989/karmax/internal/approvalwords"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/withheld"
@@ -25,6 +28,8 @@ const (
 	fleetDecidedFor  = 7 * 24 * time.Hour
 	fleetDecidedMost = 200
 	fleetTokenLeast  = 24
+	// fleetOpenMost is how many of those that wait are given out, newest first.
+	fleetOpenMost = 200
 	// byFleet begins DecidedBy of a decision that came through a fleetd.
 	byFleet = "fleet: "
 )
@@ -32,11 +37,56 @@ const (
 // fleetDoor is what opens the approvals to a fleetd; the zero one is shut.
 type fleetDoor struct {
 	token string
-	// code takes the code for a yes to p, or says why it is not taken; "" has
-	// it asked for in the operator's chat. Nil when they have no such chat.
-	code func(p store.StoredProposal, code string) error
+	// code takes the code that the person with that login gave for a yes to p,
+	// or says why it is not taken; "" has it asked for in the operator's chat.
+	// Nil when they have no such chat.
+	code func(p store.StoredProposal, code, login string) error
 	// inApp says that p is answered in the operator's app alone.
 	inApp func(p store.StoredProposal) bool
+	// words are those of the approvals given out last, by their hash.
+	mu    sync.Mutex
+	words map[string]fleetWords
+}
+
+// fleetWords is what an approval says, without its secrets.
+type fleetWords struct {
+	title, reason, action string
+	masked                bool
+	// seem is that they are what they seem to a reader, whole.
+	seem bool
+}
+
+// wordsOf masks p's words once for each text of it: that is slow, and a fleetd
+// asks for the list every few seconds.
+func (d *fleetDoor) wordsOf(p store.StoredProposal) fleetWords {
+	key := p.Hash()
+	d.mu.Lock()
+	w, ok := d.words[key]
+	d.mu.Unlock()
+	if ok {
+		return w
+	}
+	w = fleetWords{title: safety.MaskCommands(p.Title), reason: safety.MaskCommands(p.Summary), action: safety.MaskCommands(p.ProposedAction)}
+	w.masked = w.title != p.Title || w.reason != p.Summary || w.action != p.ProposedAction
+	w.seem = !w.masked && approvalwords.AsTheySeem(p.Title, p.Summary, p.ProposedAction)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.words == nil {
+		d.words = map[string]fleetWords{}
+	}
+	d.words[key] = w
+	return w
+}
+
+// keepOnly forgets the words of all but those in l.
+func (d *fleetDoor) keepOnly(l []store.StoredProposal) {
+	on := make(map[string]bool, len(l))
+	for _, p := range l {
+		on[p.Hash()] = true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	maps.DeleteFunc(d.words, func(key string, _ fleetWords) bool { return !on[key] })
 }
 
 // SetFleetToken opens the approvals to the holder of token, and nothing else
@@ -59,7 +109,7 @@ func (s *Server) SetFleetToken(token string) error {
 
 // OnFleetApprovals sets who checks a code, and which approvals are answered in
 // the app alone.
-func (s *Server) OnFleetApprovals(code func(p store.StoredProposal, code string) error, inApp func(store.StoredProposal) bool) {
+func (s *Server) OnFleetApprovals(code func(p store.StoredProposal, code, login string) error, inApp func(store.StoredProposal) bool) {
 	s.fleet.code, s.fleet.inApp = code, inApp
 }
 
@@ -129,6 +179,8 @@ func (s *Server) yesElsewhere(p store.StoredProposal) string {
 		return "It changes who work belongs to: a yes counts only in the operator's own chat."
 	case p.Kind == HowtoProposal:
 		return "It is kept as a how-to: a yes counts only in the operator's own chat or on their paired phone."
+	case !s.asSeen(p):
+		return "Some of its words are masked here, or can be read as others than they are: a yes counts only where the operator sees the exact text."
 	case !needsCode(p):
 		return ""
 	case s.fleet.code == nil:
@@ -139,15 +191,29 @@ func (s *Server) yesElsewhere(p store.StoredProposal) string {
 	return ""
 }
 
+// asSeen reports that whoever reads p in a fleetd's list reads what it says.
+func (s *Server) asSeen(p store.StoredProposal) bool {
+	w := s.fleet.wordsOf(p)
+	return w.seem && !slices.ContainsFunc([]string{w.title, w.reason, w.action}, func(text string) bool { return withheld.Mask(text) != text })
+}
+
 func (s *Server) forFleet(p store.StoredProposal) FleetApproval {
 	out := FleetApproval{ID: p.ID, Seen: p.Hash(), Raised: p.RaisedIn, At: p.CreatedAt.UTC()}
-	clean := func(text string) string {
-		// A code in here would be another approval's.
-		got := withheld.Mask(safety.MaskCommands(text))
+	hide := func(text string) string {
+		// A code in here would be another approval's. The codes change, so
+		// this is not kept.
+		got := withheld.Mask(text)
 		out.Masked = out.Masked || got != text
 		return got
 	}
-	out.Title, out.Reason, out.Action = clean(p.Title), clean(p.Summary), clean(p.ProposedAction)
+	clean := func(text string) string {
+		got := safety.MaskCommands(text)
+		out.Masked = out.Masked || got != text
+		return hide(got)
+	}
+	w := s.fleet.wordsOf(p)
+	out.Masked = w.masked
+	out.Title, out.Reason, out.Action = hide(w.title), hide(w.reason), hide(w.action)
 	switch p.Floor {
 	case store.FloorOff:
 		out.Floor.State = "off"
@@ -223,11 +289,14 @@ func (s *Server) handleFleetApprovals(w http.ResponseWriter, _ *http.Request) {
 	if err == nil {
 		var done []store.StoredProposal
 		if done, err = s.store.ProposalsDecidedWithin(fleetDecidedFor, fleetDecidedMost); err == nil {
-			out := make([]FleetApproval, 0, len(open)+len(done))
-			for _, p := range append(open, done...) {
+			more := max(0, len(open)-fleetOpenMost)
+			all := slices.Concat(open[:len(open)-more], done)
+			out := make([]FleetApproval, 0, len(all))
+			for _, p := range all {
 				out = append(out, s.forFleet(p))
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
+			s.fleet.keepOnly(all)
+			writeJSON(w, http.StatusOK, map[string]any{"approvals": out, "more": more})
 			return
 		}
 	}
@@ -319,7 +388,7 @@ func (s *Server) handleFleetDecision(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if needsCode(*p) {
-			if err := s.fleet.code(*p, strings.TrimSpace(in.Code)); err != nil {
+			if err := s.fleet.code(*p, strings.TrimSpace(in.Code), in.By.Login); err != nil {
 				refuse(http.StatusForbidden, fleetCode, err.Error(), p)
 				return
 			}

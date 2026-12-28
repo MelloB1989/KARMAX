@@ -153,6 +153,23 @@ func (s Source) AfterTurn(ctx context.Context) Source {
 	return s
 }
 
+// WithTheOperator reports a source that is the operator's own: a chat of theirs,
+// or the operator alone with KARMAX. What KARMAX does by itself is the
+// operator's too, but nobody asked for it there.
+func (s Source) WithTheOperator() bool {
+	return s.Operator && (s.Chat != "" || s.Conversation != "" || directAlone[s.Channel])
+}
+
+// ReadNobodys reports that the turn of ctx is known to have read nothing of
+// anybody's, nor of a place that is not known. Without a turn that is not known.
+func ReadNobodys(ctx context.Context) bool {
+	if TurnFrom(ctx) == nil {
+		return false
+	}
+	s := Source{}.AfterTurn(ctx)
+	return !s.Apart && !s.Unsure
+}
+
 // shown notes what the turn of ctx was shown.
 func (m *Manager) shown(ctx context.Context, all []MemoryEntry) {
 	t := TurnFrom(ctx)
