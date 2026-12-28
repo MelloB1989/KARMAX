@@ -44,6 +44,8 @@ var noWords = map[string]string{
 	"/v1/restore":                                   "names",
 	"/v1/quota/refresh":                             "nothing",
 	"/v1/archives":                                  "dates",
+	"/v1/hosts":                                     "names",
+	"/v1/hosts/{name}":                              "names",
 	"/v1/cleanup":                                   "names",
 	"/v1/cleanup/release":                           "names",
 	"/v1/up":                                        "names",

@@ -39,7 +39,7 @@ func (f *Fleet) worktreeOf(ctx context.Context, agent, dir string) (repo, commit
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	res, err := f.box(agent).Rsh(ctx, []string{"git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD"}, nil, &out)
+	res, err := f.box(agent).Rsh(ctx, headArgs(dir), nil, &out)
 	if err != nil || res.Exit != 0 {
 		return "", ""
 	}

@@ -259,6 +259,9 @@ POST /v1/prompt
 GET /v1/archives
 GET /v1/archives/{id...}
 DELETE /v1/archives
+GET /v1/hosts
+POST /v1/hosts
+DELETE /v1/hosts/{name}
 POST /v1/cleanup
 POST /v1/cleanup/release
 POST /v1/secrets
