@@ -23,7 +23,7 @@ import (
 
 func init() {
 	queueLook, queueQuick, queueHeld, queueProof, queueGrace = 10*time.Millisecond, 200*time.Millisecond, 10*time.Second, 300*time.Millisecond, 300*time.Millisecond
-	queueSettle = 10 * time.Millisecond
+	queueSettle, queueFiles = 10*time.Millisecond, 4*time.Second
 }
 
 // queueDesk is a desk with an input box: Say puts what it is given into the transcript.
@@ -40,6 +40,8 @@ type queueDesk struct {
 	died   chan struct{}    // closed when Say was cut off
 	hold   context.Context  // a Say that was cut off returns when it ends
 	mayAt  func(who string) // right before the paste
+
+	answering sync.Mutex
 }
 
 func (d *queueDesk) Taking(context.Context, string) (string, error) {
@@ -121,6 +123,7 @@ type queueRig struct {
 	q    *ChatQueue
 	stop func()
 	dev  *flakyDevices
+	att  *attachRig // nil: nothing can be attached
 }
 
 // flakyDevices is an access list that cannot be read at times.
@@ -167,10 +170,15 @@ func (c *queueRig) start() {
 		c.t.Fatal(err)
 	}
 	c.db, c.q = db, &ChatQueue{DB: db}
-	c.api = Handler(WithChatQueue(WithDesk(&fake{}, struct {
+	ops := WithDesk(&fake{}, struct {
 		DeskOps
 		*queueDesk
-	}{c.f, c.desk}), c.q), Tokens{Full: "full"}, nil)
+	}{c.f, c.desk})
+	if c.att != nil {
+		ops = WithChatFiles(ops, c.att.Manager)
+		c.att.Over = ChatFilesOver(ops)
+	}
+	c.api = Handler(WithChatQueue(ops, c.q), Tokens{Full: "full"}, nil)
 	c.cfg = &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: c.t.TempDir()}
 	c.h = Tailnet(c.api, c.who, c.dev, c.cfg, WithGroups(c.g), WithHost(c.self), WithQueue(c.q))
 	ctx, cancel := context.WithCancel(context.Background())

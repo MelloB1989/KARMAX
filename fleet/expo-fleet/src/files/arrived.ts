@@ -1,4 +1,4 @@
-import type { Ask, FleetMessage } from '../chat/types';
+import type { Ask, FleetMessage, QueuedMessage } from '../chat/types';
 
 /** The clocks of the phone and of the server are not the same. */
 const APART_MS = 10 * 60_000;
@@ -10,6 +10,8 @@ type Sent = {
   watch: boolean;
   /** When the message was sent, by the phone's clock. */
   when?: number;
+  /** The id the message was sent with: it may wait in fleetd, and its files are not sent yet. */
+  id?: string;
   /** `at` begins with the chat they were uploaded for. */
   files: { server?: string; at?: string }[];
 };
@@ -19,7 +21,7 @@ type Sent = {
  * A server that knows it says `sent` with the file, and false may mean "not yet"; of another one the messages are read
  * back to the time when it was sent.
  */
-export async function arrivedAt(ask: Ask, { chat, watch, when = 0, files }: Sent): Promise<boolean | undefined> {
+export async function arrivedAt(ask: Ask, { chat, watch, when = 0, id, files }: Sent): Promise<boolean | undefined> {
   const file = files.find(({ server }) => server);
   if (!file?.server) return false;
   try {
@@ -29,6 +31,12 @@ export async function arrivedAt(ask: Ask, { chat, watch, when = 0, files }: Sent
     if (!response.ok) return undefined;
     const facts = (await response.json()) as { chat?: string; sent?: boolean };
     if (facts.sent) return true;
+    if (facts.sent === false && id && chat && !watch) {
+      const page = await ask(`/v1/chat/sessions/${encodeURIComponent(chat)}/messages?last=1`);
+      if (!page.ok) return undefined;
+      const { queue = [] } = (await page.json()) as { queue?: QueuedMessage[] };
+      if (queue.some(({ client, state }) => client === id && ['waiting', 'going', 'sent'].includes(state))) return true;
+    }
     // Its chat is there and the message not yet: it is just being laid down. In that chat
     // its id would be a new one, so it is waited for, but not for ever.
     if (facts.sent === false) return !file.at && facts.chat && Date.now() - when < APART_MS ? undefined : false;

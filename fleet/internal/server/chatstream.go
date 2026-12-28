@@ -547,6 +547,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 	var got *deskPiece
 	have, fails := 0, 0
 	var q streamAsks
+	var names streamNames
 	var set streamSettings
 	var forgot uint64
 	queue, waiting := queueIn(r.Context()), streamQueue{}
@@ -566,7 +567,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 			if q.tell(e, true) != nil {
 				return streamed{}, nil
 			}
-			q, set = streamAsks{}, streamSettings{}
+			q, set, names = streamAsks{}, streamSettings{}, streamNames{}
 			pos, have, reading, got = deskPos{claude: s.Claude}, 0, nil, nil
 			clear(tools)
 		}
@@ -595,6 +596,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 					err = e.send(fleetapi.EventTool, v.pos.String(), v.tool)
 				case v.over != nil:
 					q.ended(v.over.ID)
+					names.over(queue, s, v.over)
 					err = e.send(fleetapi.EventQuestion, v.pos.String(), v.over)
 				default:
 					err = e.send(fleetapi.EventMessage, v.pos.String(), fleetapi.ChatStreamMessage{ChatMessage: *v.msg, Cursor: v.pos.String()})
@@ -615,6 +617,9 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 		}
 		moves := queue.moves()
 		if waiting.tell(e, queue, s, c.login) != nil {
+			return streamed{}, nil
+		}
+		if names.tell(e, queue, s) != nil {
 			return streamed{}, nil
 		}
 		q.look(r.Context(), d, s)

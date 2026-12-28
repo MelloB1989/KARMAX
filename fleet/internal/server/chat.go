@@ -536,7 +536,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return map[string]bool{"ok": true}, nil
 		})
 	})
-	chatAnswerRoute(handle, d, &writes)
+	chatAnswerRoute(handle, d, &writes, queue)
 	chatSettingsRoute(handle, d, &writes, ac.last.forget)
 	chatSubjectRoute(handle)
 	chatQueueRoute(route, queue)

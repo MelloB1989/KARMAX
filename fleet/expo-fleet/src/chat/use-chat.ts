@@ -145,6 +145,10 @@ export function useChat(options: ChatOptions) {
       line.current?.choose(change) ?? { ok: false, why: 'closed' },
     [],
   );
+  const takeBack = useCallback(
+    async (id: string): Promise<Outcome> => line.current?.takeBack(id) ?? { ok: false, why: 'closed' },
+    [],
+  );
   const drop = useCallback((id: string) => {
     if (line.current) return line.current.drop(id);
     said.current = said.current.filter((old) => old.id !== id);
@@ -164,5 +168,5 @@ export function useChat(options: ChatOptions) {
   const hold = useCallback(() => line.current?.hold(), []);
   // The session is known one render before its line is: nothing may be sent in between.
   const settled = session === shown ? state : (kept ?? { ...state, loaded: false });
-  return { session, state: settled, send, answer, choose, drop, unsent, wake, older, hold };
+  return { session, state: settled, send, answer, choose, drop, takeBack, unsent, wake, older, hold };
 }

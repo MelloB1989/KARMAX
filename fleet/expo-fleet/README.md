@@ -92,6 +92,18 @@ files.clear();                             // signed out
 
 `expo-file-system` is needed for it. The app brings its pickers and their permissions.
 
+## Messages that wait
+
+Several people can write to one session. What waits for it is `state.queue`, everybody's, in the order in which it
+goes in ([docs/FLEET-CHAT-API.md](../../docs/FLEET-CHAT-API.md), "Messages that wait"). `ItemMaker` puts it after the
+chat's messages, with who wrote it; one that is `expired`, `refused` or `unsure` is shown as failed.
+
+- Say `why` one waits, and `place`. A state or a reason that you do not know is a newer server's: show it plainly.
+- `takeBack(id)` takes back one's own (`mine`) while it is `waiting`, and puts away one that did not go.
+  `'closed'`: it is on its way in already.
+- One that is `unsure` may have arrived. Do not offer to send it again with one press: its writer has to look first.
+- `state.answered` is the last question that was answered, and `by` whom, when that is known.
+
 ## No answer stays in the HTTP cache
 
 Expo's `fetch` keeps answers in a cache of the whole app and does not honour `cache: 'no-store'`. With this package in

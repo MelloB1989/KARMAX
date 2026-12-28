@@ -275,7 +275,7 @@ export class FileTray {
       const { chat = '' } = this;
       const arrived =
         one.files.some(({ server }) => server && there.has(server)) ||
-        (await arrivedAt(this.options.ask, { chat, watch: one.task !== undefined, when: one.when, files: one.files }));
+        (await arrivedAt(this.options.ask, { chat, watch: one.task !== undefined, when: one.when, id: one.id, files: one.files }));
       if (signal?.aborted || this.over.signal.aborted) return [];
       // Meanwhile it may have been sent again from its bubble.
       if (!this.left.has(one.id)) continue;

@@ -41,10 +41,13 @@ type ChatThinking struct {
 }
 
 // ChatQuestionOver is a question's end: Answered, or Closed without an answer.
+// By is who answered over this API; it may come a moment later, in a second
+// event for the same ID, and not at all for an answer at the terminal.
 type ChatQuestionOver struct {
-	ID       string `json:"id"`
-	Answered bool   `json:"answered,omitempty"`
-	Closed   bool   `json:"closed,omitempty"`
+	ID       string  `json:"id"`
+	Answered bool    `json:"answered,omitempty"`
+	Closed   bool    `json:"closed,omitempty"`
+	By       *ChatBy `json:"by,omitempty"`
 }
 
 // ChatStatus is a session's status when it changes. Since is left out when fleetd did not see it begin.

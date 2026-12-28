@@ -11,7 +11,7 @@ import (
 // chatAnswerRoute answers what a session's Claude Code asks with
 // AskUserQuestion. No other dialog is ever answered: a permission or a
 // folder's trust is only told of, as the status "asking".
-func chatAnswerRoute(handle func(string, func(http.ResponseWriter, *http.Request, chatRights) (any, error)), d ChatDesk, writes *held) {
+func chatAnswerRoute(handle func(string, func(http.ResponseWriter, *http.Request, chatRights) (any, error)), d ChatDesk, writes *held, queue *ChatQueue) {
 	handle("POST "+fleetapi.PathChat+"/{id}"+fleetapi.PathChatAnswer, func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		if _, err := chatFind(r, d, c, chatAnswer); err != nil { // before anything is read
 			return nil, err
@@ -48,7 +48,16 @@ func chatAnswerRoute(handle func(string, func(http.ResponseWriter, *http.Request
 			}
 			return c.may(chatAnswer, s)
 		}
-		if err := d.Answer(r.Context(), s.Name, in.Question, c.signedAnswers(in.Answers), still); err != nil {
+		err = queue.answers(r.Context(), c, s, in.Question, func(typing func()) error {
+			return d.Answer(r.Context(), s.Name, in.Question, c.signedAnswers(in.Answers), func() error {
+				err := still()
+				if err == nil {
+					typing()
+				}
+				return err
+			})
+		})
+		if err != nil {
 			return nil, err
 		}
 		chatLog("chat: %q answered question %q of session %s", c.login, in.Question, s.Name)

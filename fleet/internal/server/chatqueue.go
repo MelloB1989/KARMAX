@@ -44,7 +44,9 @@ type ChatQueue struct {
 	ask func(ctx context.Context, who tailnet.Who, way, path string) (*http.Request, error)
 
 	mu      sync.Mutex
-	ctx     context.Context // nil until Run
+	ctx     context.Context          // nil until Run
+	typing  map[string]chan struct{} // by answerKey: an answer that is being typed, closed once it is noted whose
+	noFile  map[string]time.Time     // by a message's id: since when a file of it cannot be fetched
 	work    map[string]chan struct{}
 	ended   map[string]time.Time // since when a session with messages waiting has no Claude Code
 	changed chan struct{}
@@ -57,6 +59,7 @@ var (
 	queueQuick  = 2 * time.Second        // how long a client that knows the queue is held for a message that goes at once
 	queueHeld   = 30 * time.Second       // and one that does not, until its message is taken out
 	queueKeeps  = 6 * time.Hour          // how long a message waits at most
+	queueFiles  = 10 * time.Minute       // and for a file of it that cannot be fetched, with all the others behind it
 	queueProof  = 10 * time.Second       // how long a transcript has to show a message after fleetd was stopped
 	queueTells  = 24 * time.Hour         // how long a message that did not go is shown to its writer
 	queueLate   = 5 * time.Second        // how far a transcript's clock may be off
@@ -113,7 +116,7 @@ func (q *ChatQueue) Run(ctx context.Context) {
 		q.wake(s)
 	}
 	for {
-		if err := q.DB.DropQueued(time.Now().Add(-queueTells), queueRows); err != nil {
+		if err := errors.Join(q.DB.DropQueued(time.Now().Add(-queueTells), queueRows), q.DB.DropAnswers(time.Now().Add(-answerKept))); err != nil {
 			q.logf("%v", err)
 		}
 		select {
@@ -331,6 +334,9 @@ func (q *ChatQueue) give(ctx context.Context, s fleetapi.DeskSession, x ledger.Q
 	if err != nil {
 		return q.unlet(x, err)
 	}
+	q.mu.Lock()
+	delete(q.noFile, x.ID)
+	q.mu.Unlock()
 	return q.say(ctx, r, s, x, c.who.Sign(text), with)
 }
 
@@ -361,7 +367,30 @@ func (q *ChatQueue) unlet(x ledger.Queued, err error) (bool, error) {
 	case errors.As(err, &none), errors.Is(err, ledger.ErrNoFile), len(x.Files) > 0 && errors.As(err, &other):
 		return q.end(x, ledger.QueueRefused, fleetapi.WhyFiles)
 	}
-	_, _ = q.waits(x, fleetapi.WhyFleet)
+	if len(x.Files) == 0 {
+		_, _ = q.waits(x, fleetapi.WhyFleet)
+		return false, err
+	}
+	// A store that does not answer may do so soon. All the others wait behind this one, so not for long.
+	q.mu.Lock()
+	if q.noFile == nil {
+		q.noFile = map[string]time.Time{}
+	}
+	since, was := q.noFile[x.ID]
+	if !was {
+		since = time.Now()
+		q.noFile[x.ID] = since
+	}
+	late := time.Since(since) >= queueFiles
+	if late {
+		delete(q.noFile, x.ID)
+	}
+	q.mu.Unlock()
+	if late {
+		q.logf("%s: %v", x.ID, err)
+		return q.end(x, ledger.QueueRefused, fleetapi.WhyFiles)
+	}
+	_, _ = q.waits(x, fleetapi.WhyFiles)
 	return false, err
 }
 
