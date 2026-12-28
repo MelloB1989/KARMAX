@@ -616,7 +616,7 @@ curl -d '{"approve":false,"seen":"4be0c9a1772d3f58","reason":"Already paid"}' $F
   the code still has it sent (403), but is a whole yes when none is needed any more: do not use it to ask.
 - `yes_elsewhere` is set too when a word is masked, or can be read as another than it is (turned round, letters of two
   alphabets): nobody can agree here to what they cannot see. A no is taken.
-- A no needs a `reason`. For the assistant's it has at most 1,000 characters (400 when it is longer), is kept with the
+- A no needs a `reason`. For the assistant's it has at most 1,000 characters, counted in UTF-16 units (400 when it is longer), is kept with the
   decision and is not given to the assistant as an instruction. It is shown as it was written, but for secrets. A yes to
   one of the assistant's takes no `reason`: 400.
 - The first decision counts, wherever it is made; after that it is 409. The same one by the same person again changes

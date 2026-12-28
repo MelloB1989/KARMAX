@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
+	"unicode/utf16"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -26,7 +26,8 @@ const (
 	assistantRead  = 10 * time.Second
 	// assistantDecide has room for KARMAX to send a code to the operator's chat first.
 	assistantDecide = 45 * time.Second
-	// assistantReason is how many characters KARMAX takes for the reason of a no.
+	// assistantReason is how many characters KARMAX takes for the reason of a no, in UTF-16 units, as the app
+	// counts them.
 	assistantReason = 1000
 )
 
@@ -311,7 +312,7 @@ func (f *Fleet) decideAssistant(ctx context.Context, id int64, who Decider, in f
 	if *in.Approve && reason != "" {
 		return ledger.Approval{}, fmt.Errorf("%w: a yes to the assistant is to the text as it stands and takes no reason", ErrBadInput)
 	}
-	if utf8.RuneCountInString(reason) > assistantReason {
+	if len(utf16.Encode([]rune(reason))) > assistantReason {
 		return ledger.Approval{}, fmt.Errorf("%w: a reason has at most 1,000 characters", ErrBadInput)
 	}
 	a, err := f.assist.one(id)

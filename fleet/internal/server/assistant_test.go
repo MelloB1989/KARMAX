@@ -534,6 +534,15 @@ func TestAskingForTheAssistantsCodeIsNeverTheYes(t *testing.T) {
 			t.Errorf("%s: %d %s", body, code, out)
 		}
 	}
+	k.set(func() {
+		k.refuse = func(outbound.AssistantDecision, *outbound.AssistantApproval) (int, string, string) {
+			return 409, "decided", "it is decided"
+		}
+	})
+	if code, out := say(one.ID, `{"code_only":true,"seen":"seen-a"}`); code != 409 {
+		t.Errorf("one that is decided: %d %s", code, out)
+	}
+	k.set(func() { k.refuse, k.asked = nil, k.asked[:3] })
 	// A KARMAX that does not know the request is not asked.
 	if code, out := say(old.ID, `{"code_only":true,"seen":"seen-b"}`); code != 403 || !strings.Contains(out, "too old") {
 		t.Errorf("%d %s", code, out)
@@ -568,10 +577,15 @@ func TestTheReasonOfANoToTheAssistantHasALimit(t *testing.T) {
 	t.Parallel()
 	m, k := assistantRig(t, assistantGroups, askedByIt("a", nil))
 	id := m.board(adaIP).Open[0].ID
-	if code, out := m.say(adaIP, id, `{"approve":false,"seen":"seen-a","reason":"`+strings.Repeat("é", 1001)+`"}`); code != 400 || !strings.Contains(out, "1,000 characters") || len(k.got) != 0 {
+	if code, out := m.say(adaIP, id, `{"approve":false,"seen":"seen-a","reason":"`+strings.Repeat("😀", 500)+"a"+`"}`); code != 400 || !strings.Contains(out, "1,000 characters") || len(k.got) != 0 {
 		t.Errorf("%d %s", code, out)
 	}
-	if code, out := m.say(adaIP, id, `{"approve":false,"seen":"seen-a","reason":"`+strings.Repeat("é", 1000)+`"}`); code != 200 {
+	if code, out := m.say(adaIP, id, `{"approve":false,"seen":"seen-a","reason":"`+strings.Repeat("😀", 500)+`"}`); code != 200 {
+		t.Errorf("%d %s", code, out)
+	}
+	// The fleet's own have no such limit.
+	own := m.gate(ledger.ApprovalMerge, "shop")
+	if code, out := m.say(opIP, own, `{"approve":false,"seen":"`+m.seen(own)+`","reason":"`+strings.Repeat("a", 1500)+`"}`); code != 200 {
 		t.Errorf("%d %s", code, out)
 	}
 }
