@@ -134,6 +134,16 @@ do {
   let same = stride(from: 3, to: without.count, by: 4).allSatisfy { without[$0] == with[$0] }
   check(same && without != with, "the same disc, another surface")
 }
+// The button that leads to the end stands above the buttons of a card, not on them.
+do {
+  func top(_ buttons: [ClosedRange<Double>]) -> Double { Clear.top(500, height: 40, gap: 14, buttons: buttons) }
+  check(top([]) == 500 && top([100...150]) == 500 && top([540...590]) == 500, "nothing in its place")
+  check(top([510...560]) == 456, "above the buttons")
+  check(top([480...501]) == 426, "also when they only touch it")
+  check(top([430...480, 510...560]) == 376, "and above those of the card before, when there is no room between")
+  check(top([510...560, 300...350]) == 456, "the order does not matter, nor one further up")
+}
+
 // Another width: the same words are at the top of the window again.
 do {
   let (narrow, wide) = ([0.0, 200, 1000], [0.0, 150, 550])

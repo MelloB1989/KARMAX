@@ -492,6 +492,9 @@ class ProposalRowView(stage: Stage) : CardRowView(stage) {
   }
 
   private var actions: ActionsView? = null
+
+  /** Its buttons, while it has any. */
+  val foot: View? get() = actions?.takeIf { it.isAttachedToWindow && it.height > 0 }
   private var buttons: List<ButtonPlace>? = null
 
   private var arrived: String? = null

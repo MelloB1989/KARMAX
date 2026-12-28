@@ -1,5 +1,6 @@
 package expo.modules.karmaxchat
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -9,6 +10,7 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -238,6 +240,8 @@ class ChatView(
     val stood = old != null && greeting
     greeting = false
     below?.let(::removeView)
+    leap?.cancel()
+    off = 0f
     below = BelowButton(stage) { scrollToEnd(true) }.also { addView(it) }
     addView(composer)
     // The new field first has the focus, then the old one goes: so the keyboard stays.
@@ -677,9 +681,48 @@ class ChatView(
     showBelow()
   }
 
+  /** So far from the lower edge the button has its place, above the field. */
+  private var rest = 0f
+  private var leap: ValueAnimator? = null
+  private var off = 0f
+
+  /** Above the field, and above the buttons of a card that stand there. */
+  private fun placeBelow() {
+    val button = below ?: return
+    val style = stage?.style ?: return
+    if (button.height == 0) return
+    val spans = (0 until list.childCount).mapNotNull { n ->
+      val view = (list.getChildAt(n) as? ProposalRowView)?.foot ?: return@mapNotNull null
+      val box = Rect(0, 0, view.width, view.height)
+      offsetDescendantRectToMyCoords(view, box)
+      box.top.toFloat()..box.bottom.toFloat()
+    }
+    val top = clearOf(button.top - rest, button.height.toFloat(), style.dp(8f), spans)
+    val old = button.translationY - off
+    val new = top - button.top
+    // It goes along with the page, and only a leap over the buttons is a movement of its own.
+    if (button.visibility == VISIBLE && abs(new - old) > button.height && motionAllowed()) {
+      leap?.cancel()
+      val from = button.translationY - new
+      leap = ValueAnimator.ofFloat(from, 0f).apply {
+        duration = 220
+        interpolator = EASE
+        addUpdateListener {
+          val now = it.animatedValue as Float
+          button.translationY += now - off
+          off = now
+        }
+        start()
+      }
+      off = from
+    }
+    button.translationY = new + off
+  }
+
   private fun showBelow() {
     val button = below ?: return
     if (pinned) fresh = false
+    placeBelow()
     button.set(!pinned && distance() > if (fresh) near else height, fresh)
   }
 
@@ -772,7 +815,8 @@ class ChatView(
         if (pinned) distance().let { if (it > 0 || by < 0) list.scrollBy(0, it) } else list.scrollBy(0, by)
       }
     }
-    below?.translationY = -(foot + composer.height + style.dp(12f))
+    rest = foot + composer.height + style.dp(12f)
+    placeBelow()
     empty?.let { it.foot = bottom }
     invalidate()
   }
@@ -841,6 +885,7 @@ class ChatView(
     below?.let {
       val x = (width - it.measuredWidth) / 2
       it.layout(x, height - it.measuredHeight, x + it.measuredWidth, height)
+      placeBelow()
     }
     if (jump) {
       // The first picture is already the end of the conversation.
