@@ -182,6 +182,18 @@ func (db *DB) UpdateJob(id string, u JobUpdate) error {
 	return nil
 }
 
+// KeepPrivate puts a job about to start on host back in the queue as one for private hosts only; false when it is no
+// longer starting there. It has not run, so this is not its one rerun, and its wait goes on.
+func (db *DB) KeepPrivate(id, host string) (bool, error) {
+	res, err := db.sql.Exec(`UPDATE jobs SET state=?, host=NULL, container=NULL, started=NULL, public=0
+		WHERE id=? AND host=? AND state=?`, JobQueued, id, host, JobStarting)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // RerunJob puts a job placed on host back in the queue, once in its life: false when it is no longer placed there or
 // was put back before. Its wait starts again, so the queue timeout counts from now.
 func (db *DB) RerunJob(id, host string, now time.Time) (bool, error) {
