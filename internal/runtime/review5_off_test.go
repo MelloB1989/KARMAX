@@ -80,9 +80,9 @@ var review5Meant = []struct{ was, is string }{
 		`Use this OR delay_minutes, not both. A cron that names one day of one month comes back every year: for a single run use at."},"yearly":{"type":"boolean","description":"Required with a cron that names one day of one month: true says that it is meant to come back every year (a birthday, a renewal)."},"payload":`},
 	// A task keeps where its words are from (memory.Told), as a job does.
 	{`title=mine | goal=mine | status=open | session_key=task:~ | attempts=0 | created_at=~ | updated_at=~`,
-		`title=mine | goal=mine | status=open | session_key=task:~ | attempts=0 | created_at=~ | updated_at=~ | source=[{"channel":"app","operator":true,"audience":"operator"}]`},
+		`title=mine | goal=mine | status=open | session_key=task:~ | attempts=0 | created_at=~ | updated_at=~ | source=e3b0c44298fc1c14 [{"channel":"app","operator":true,"audience":"operator"}]`},
 	{`title=theirs | goal=theirs | status=open | session_key=task:~ | attempts=0 | created_at=~ | updated_at=~`,
-		`title=theirs | goal=theirs | status=open | session_key=task:~ | attempts=0 | created_at=~ | updated_at=~ | source=[{"channel":"slack","account":"T1","conversation":"conv:slack:t1/D1","chat":"D1","person":"U1","audience":"conv:slack:t1/D1","message_id":"m1","at":"~"}]`},
+		`title=theirs | goal=theirs | status=open | session_key=task:~ | attempts=0 | created_at=~ | updated_at=~ | source=e3b0c44298fc1c14 [{"channel":"slack","account":"T1","conversation":"conv:slack:t1/D1","chat":"D1","person":"U1","audience":"conv:slack:t1/D1","message_id":"m1","at":"~"}]`},
 }
 
 func review5Dump(t *testing.T) string {

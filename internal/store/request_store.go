@@ -142,6 +142,9 @@ type Delivery struct {
 func (s *Store) CompleteTaskRound(id string, u TaskUpdate, owed []Delivery) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.withProgress(id, &u); err != nil {
+		return err
+	}
 	tx, err := s.begin()
 	if err != nil {
 		return err
