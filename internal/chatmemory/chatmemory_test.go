@@ -57,7 +57,9 @@ func (f *fakeMemory) Recall(context.Context, memory.Query, memory.Asker) (memory
 	return memory.Recalled{Results: f.hits}, nil
 }
 
-func (f *fakeMemory) SourceOfFacts([]string) memory.Source { return memory.Correction() }
+func (f *fakeMemory) SourceOfFactsIn(context.Context, []string) (memory.Source, error) {
+	return memory.Correction(), nil
+}
 
 func (f *fakeMemory) Write(e memory.MemoryEntry) error {
 	f.mu.Lock()

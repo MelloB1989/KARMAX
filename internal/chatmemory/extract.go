@@ -174,7 +174,12 @@ func (s *Syncer) recall(ctx context.Context, chat Chat, lines []string, src memo
 			}
 			seen[h.Entry.ID] = true
 			if chat.IsGroup {
-				if as := src.AfterFact(s.mem.SourceOfFacts([]string{h.Entry.ID})); as.Apart || as.Unsure {
+				from, err := s.mem.SourceOfFactsIn(ctx, []string{h.Entry.ID})
+				if err != nil {
+					s.log.Warn(s.cfg.Name+": the store hands out no notes; extracting with those so far", zapChat(chat), zapErr(err))
+					return out
+				}
+				if as := src.AfterFact(from); as.Apart || as.Unsure {
 					left = true
 					continue // in other words it would pass for the group's own
 				}
