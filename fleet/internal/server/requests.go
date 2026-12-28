@@ -168,6 +168,9 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 			return bad("choice %s decides something, or cannot be undone: ask for it with the kind approval (fleetctl request --kind approval), not as a question", c.ID)
 		}
 		c.Label = cmp.Or(c.Label, c.ID)
+		if in.Kind == fleetapi.RequestQuestion && fleetapi.SaysDecision(c.Label) {
+			return bad("choice %s reads %q, which decides something: ask for it with the kind approval (fleetctl request --kind approval), and with danger when it cannot be undone, not as a question", c.ID, c.Label)
+		}
 		r.Choices = append(r.Choices, ledger.RequestChoice(c))
 	}
 	if len(r.Choices) == 0 {

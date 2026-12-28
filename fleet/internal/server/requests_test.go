@@ -933,7 +933,7 @@ func TestAQuestionDecidesNothing(t *testing.T) {
 		}
 		m.ask(body("approval"))
 	}
-	m.ask(`{"to":"owner","kind":"question","title":"x","choices":[{"id":"blue"},{"id":"yes"},{"id":"sender"},{"id":"no-merge-yet"}]}`)
+	m.ask(`{"to":"owner","kind":"question","title":"x","choices":[{"id":"blue"},{"id":"yes"},{"id":"sender"},{"id":"not-yet"}]}`)
 	doc, err := os.ReadFile("../../../docs/FLEET-ACCESS.md")
 	if err != nil {
 		t.Fatal(err)
@@ -941,6 +941,39 @@ func TestAQuestionDecidesNothing(t *testing.T) {
 	for _, id := range fleetapi.Deciding {
 		if !strings.Contains(string(doc), "`"+id+"`") {
 			t.Errorf("docs/FLEET-ACCESS.md does not name %s", id)
+		}
+	}
+}
+
+// What people read is the label, so a harmless id does not make a decision a question.
+func TestAQuestionsLabelsDecideNothing(t *testing.T) {
+	m := newRequestRig(t)
+	body := func(kind, title, id, label string) string {
+		return fmt.Sprintf(`{"to":"owner","kind":%q,"title":%q,"choices":[{"id":"later"},{"id":%q,"label":%q}]}`, kind, title, id, label)
+	}
+	for _, x := range [][2]string{{"x1", "Approve"}, {"yes", "Deploy now"}, {"a", "I approved it"}, {"a", "Sign off"}, {"a", "sign-off"}, {"a", "Signed off"},
+		{"a", "SIGNOFF"}, {"a", "Pass"}, {"a", "It passed"}, {"a", "Override the check"}, {"a", "Overriding"}, {"a", "Yes, redeploy"}, {"a", "Deployment"},
+		{"a", "Release 1.2"}, {"a", "Merge it"}, {"a", "merging"}, {"a", "Delete."}, {"a", "undelete"}, {"a", "\u2705 Rejected"}, {"a", "yes_merge"}, {"deploy-now", ""}} {
+		rec := m.api("POST", fleetapi.PathRequests, "lead-token-shop", body("question", "x", x[0], x[1]))
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "--kind approval") || !strings.Contains(rec.Body.String(), "danger") {
+			t.Errorf("a question with %q: %d %s", x, rec.Code, rec.Body)
+		}
+		m.ask(body("approval", "x", x[0], x[1]))
+	}
+	for _, label := range []string{"Blue", "Yes", "Keep the password", "Passport", "Let it emerge", "Submerged", "Sign in", "Turn it off", "Design off-white", "Compass"} {
+		m.ask(body("question", "Should the deploy page be blue?", "yes", label))
+	}
+	x := ext.Request{Notice: ext.Notice{To: []string{"bob@example.org"}, Title: "x", Key: "label"}, Kind: "question", Choices: []ext.Choice{{ID: "yes", Label: "Deploy now"}}}
+	if err := m.q.ExtRequest("releases", x); err == nil {
+		t.Error("an extension's question")
+	}
+	doc, err := os.ReadFile("../../../docs/FLEET-ACCESS.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range fleetapi.DecidingWords {
+		if !fleetapi.SaysDecision(w) || !strings.Contains(string(doc), w) {
+			t.Errorf("%q is not refused, or not in docs/FLEET-ACCESS.md", w)
 		}
 	}
 }
