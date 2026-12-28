@@ -368,7 +368,7 @@ type deskEvent struct {
 
 // events are what the whole lines of b say, b being what comes at p, which is
 // moved behind them. tools are those that run, by Claude Code's own ids.
-func (p *deskPos) events(b []byte, tools map[string]fleetapi.ChatTool, show chatShow) (out []deskEvent) {
+func (p *deskPos) events(b []byte, tools map[string]fleetapi.ChatTool, seen chatReader) (out []deskEvent) {
 	for {
 		end := bytes.IndexByte(b, '\n')
 		if end < 0 {
@@ -376,7 +376,7 @@ func (p *deskPos) events(b []byte, tools map[string]fleetapi.ChatTool, show chat
 		}
 		line := b[:end+1]
 		b = b[end+1:]
-		evs := deskLine(line, p.at, tools, show)
+		evs := deskLine(line, p.at, tools, seen)
 		next := deskPos{claude: p.claude, at: p.at + int64(len(line))}
 		for i := range evs {
 			if evs[i].pos = next; i < len(evs)-1 {
@@ -394,11 +394,11 @@ func (p deskPos) after(b []byte, ms []fleetapi.ChatMessage) []fleetapi.ChatMessa
 		return ms
 	}
 	line, _, _ := bytes.Cut(b, []byte{'\n'})
-	first, _ := chatMessages(append(bytes.Clone(line), '\n'), p.at)
+	first, _ := chatMessages(append(bytes.Clone(line), '\n'), p.at, nil)
 	return ms[min(p.had, len(first), len(ms)):]
 }
 
-func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, show chatShow) (out []deskEvent) {
+func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, seen chatReader) (out []deskEvent) {
 	var blocks []struct {
 		Type, ID string
 		Of       string `json:"tool_use_id"`
@@ -407,7 +407,7 @@ func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, show ch
 	if json.Unmarshal(line, &l) == nil && l.Message != nil {
 		_ = json.Unmarshal(l.Message.Content, &blocks)
 	}
-	ms, _ := chatMessagesAs(line, at, show)
+	ms, _ := chatMessagesAs(line, at, seen)
 	for _, m := range ms {
 		if m.Role != fleetapi.TurnTool {
 			out = append(out, deskEvent{msg: &m})
@@ -536,7 +536,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		back.events(b, tools, nil)
+		back.events(b, tools, deskSeen(r.Context(), d, s))
 	}
 	e := newEvents(w, func() error { _, err := find(); return err })
 	ctx, stop := context.WithCancel(r.Context())
@@ -570,7 +570,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 		if got != nil && got.err == nil {
 			fails = 0
 			at := pos.at
-			evs := pos.events(got.b, tools, nil)
+			evs := pos.events(got.b, tools, deskSeen(ctx, d, s))
 			if len(got.b) > 0 {
 				q.stale = true
 				have = len(got.b) - int(pos.at-at)
@@ -670,7 +670,7 @@ func (c chatRights) can(s fleetapi.DeskSession) (out []string) {
 }
 
 func lastWords(m fleetapi.ChatMessage) *fleetapi.ChatLast {
-	t := []rune(strings.Join(strings.Fields(m.Text), " "))
+	t := []rune(strings.Join(strings.Fields(cmp.Or(strings.TrimSpace(m.Text), fileNames(m.Files))), " "))
 	if len(t) > 160 {
 		t = append(t[:159], '…')
 	}
@@ -679,7 +679,7 @@ func lastWords(m fleetapi.ChatMessage) *fleetapi.ChatLast {
 
 // agentMessage is a message of a chat with an agent as the API gives it.
 func agentMessage(x agentchat.Chat, y ledger.ChatMessage) fleetapi.ChatMessage {
-	msg := fleetapi.ChatMessage{ID: strconv.FormatInt(y.ID, 10), Role: y.Role, Text: y.Text, Time: y.At}
+	msg := fleetapi.ChatMessage{ID: strconv.FormatInt(y.ID, 10), Role: y.Role, Text: y.Text, Time: y.At, By: chatBy(y.By), Files: y.Files}
 	if x.Waiting(y) {
 		msg.State = fleetapi.ChatWaiting
 	}

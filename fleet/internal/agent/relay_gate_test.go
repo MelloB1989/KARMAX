@@ -25,7 +25,7 @@ func TestTheRelaysGateLetsOnlyTheExactNameThrough(t *testing.T) {
 		{`it's "a" <b> \ é`, `it's "a" <b> \ é`, true},
 		{`it's "a" <b> \ é`, `it's "a" <b> \ e`, false},
 	} {
-		s, err := relaySettings(tc.to)
+		s, err := relaySettings(tc.to, `"to":"`+tc.to+`"`)
 		if err != nil {
 			t.Fatal(err)
 		}

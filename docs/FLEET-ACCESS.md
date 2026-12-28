@@ -7,6 +7,9 @@ that, has what the groups of `customize.yaml` give. The file lies beside `fleet.
 What a group can be given is one table in the code (`fleet/internal/allow`). A route that is not in it is closed to
 groups, and a test over all of fleetd's routes fails for a new one that nobody decided about.
 
+A login that is no email, or has no name at Tailscale, gets both under `people:`, which gives no right:
+[Who writes](FLEET-CHAT-API.md#who-writes).
+
 ## A full example
 
 ```yaml
@@ -163,10 +166,8 @@ Claude Code session of the desk, other people's chat sessions too. `projects: [s
 fleetd started it, and `projects: ["*"]` is every lead. Prefer it for leads: `sessions: ["lead-*"]` goes by the name alone,
 and takes any session called so, one the operator made by hand too. Each right is given by itself: who has only `desk.send` cannot read. A session that runs a
 plain shell is not Claude Code's, and in none of these. A session that no `desk.*`
-entry of the caller's names is not there for them (404), and one that is named, but not for this, refuses it (403). A
-message by way of `desk.send`, and one's own words in an answer by `desk.answer`, reach the session with the sender's
-login in front, `[ram@example.com] …`; an admin's do not. A line in them that begins with `[` gets `> ` before it, so that
-nobody writes in another's name. The log has the login, the API and the session of each.
+entry of the caller's names is not there for them (404), and one that is named, but not for this, refuses it (403). Every
+message says who wrote it, an admin's too: see [Who writes](FLEET-CHAT-API.md#who-writes). The log has the login, the API and the session of each.
 
 `desk.create` never makes a lead: names that begin with `lead-`, `chat-` or `agent-` are refused, and so is a title that
 begins with the word "lead". A session of `desk.create` belongs to the desk: `access:` gives nobody anything of it, not its starter either, so give
@@ -192,7 +193,7 @@ while a stream is open. Two things are never shown:
 
 **`agents.steer`: who has it makes these agents do things, with the agents' rights**, whatever those are: their
 repositories, accounts and hosts. It takes `agents.watch` of the same agent and project. A message is a follow-up to the
-agent's open task, in the writer's name, filed under the task for whoever gave it. It goes only while that task is open
+agent's open task, signed with [who writes](FLEET-CHAT-API.md#who-writes) as every message is, filed under the task for whoever gave it. It goes only while that task is open
 and that agent's: when it is over by the time the message can go out, it is not sent.
 
 ```yaml
@@ -286,6 +287,8 @@ profiles:
   At most 8 are open at once beside `repos`, each of at most 200 MB and 30,000 files, and laying one out may take 60 seconds. A ninth is
   opened in the place of one that the model names. A chat that wakes, or moves to another agent, gets back what it had open, behind its first
   answer.
+- A repo called `files` cannot be in a chat, for the folder of that name holds the files that people attach: `customize.yaml` with one in
+  `repos` or `more_repos` is refused, and `"*"` leaves it out.
 - **Who may read what.** Without `repo_rights`, the `repos` of the group's `agents.chat` entry say it, for `repos` of the profile too; an entry
   that gives a profile with `more_repos` must have them, and `"*"` is all. With `repo_rights` the extension is asked
   ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md#say-who-may-read-a-repo)), for the profiles without `more_repos` as well, and where the entry has
@@ -440,7 +443,7 @@ what one may read no more is gone from both.
 | Kind | Who is told, and when |
 |---|---|
 | `message` | whom somebody wrote to. One sent with a token is from "The fleet's assistant", never from a person |
-| `approval` | who may decide on it (admins and `approvals.decide`): a gate at once, an agent's tool call when it has waited 30 seconds. It counts as read once it is decided. A push names the agent or the project, never the call or a command, with `content: full` too |
+| `approval` | who may decide on it (admins and `approvals.decide`): a gate at once, an agent's tool call when it has waited 30 seconds. It counts as read once it is decided. A push names the agent or the project, and for the usual tools what the agent wants to do ("agent-02 wants to send an email"); never the tool, a receiver, what is sent or a command, with `content: full` too |
 | `question` | an agent's: who gave the task, admins when that was the operator, and who may write to the agent about that task (`agents.steer` with `agents.watch`). A desk session's: who started it, else admins and who may answer it |
 | `answer` | whose chat or session has answered, when they have not looked at it for 30 seconds |
 | `change` | whom an extension names ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md)) |

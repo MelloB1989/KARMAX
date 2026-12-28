@@ -56,7 +56,9 @@ func relayHere(t *testing.T, list string, extra string) (a *Agent, file string) 
 			t.Fatal(err)
 		}
 	}
-	script := "#!/bin/sh\nif [ \"$1\" = agents ]; then " + extra + " cat " + file + "; exit; fi\ncat " + stream + "\n"
+	script := "#!/bin/sh\nif [ \"$1\" = agents ]; then " + extra + " cat " + file + "; exit; fi\n" + `
+words=$(sed -n '/^<message-[A-Z2-7]*>$/,/^<\/message-/p' | sed -e '1d;$d' -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/$/\\n/' | tr -d '\n')
+while IFS= read -r l; do case $l in *'"@given"'*) l="${l%%'"@given"'*}\"$words\"${l#*'"@given"'}" ;; esac; printf '%s\n' "$l"; done <` + stream + "\n" // it sends what it was given
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

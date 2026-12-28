@@ -109,7 +109,7 @@ func (l *lastSaid) read(ctx context.Context, d ChatDesk, ss []fleetapi.DeskSessi
 				}
 				var last *fleetapi.ChatLast
 				for len(b) > 0 {
-					ms, used := chatMessages(b, 0)
+					ms, used := chatMessagesAs(b, 0, deskSeen(ctx, d, s))
 					for _, m := range ms {
 						if m.Role != fleetapi.TurnTool {
 							last = lastWords(m)

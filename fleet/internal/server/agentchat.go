@@ -16,6 +16,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
+	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -35,6 +36,7 @@ type agentChats struct {
 	ops     Ops
 	last    *lastSaid
 	streams *held // of both kinds of chat, by login
+	files   *chatFiles
 }
 
 const agentChatID = "agent-"
@@ -249,11 +251,23 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 		return nil, err
 	}
 	who, _ := r.Context().Value(whoKey{}).(tailnet.Who)
-	x := agentchat.Chat{Profile: in.Profile, Title: in.Title, Subject: in.Subject, Owner: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin)}
+	x := agentchat.Chat{Profile: in.Profile, Title: in.Title, Subject: in.Subject, Owner: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin), By: c.Person}
 	if x.Title == "" {
 		x.Title = in.Profile
 	}
 	// Each entry is asked on its own: its counts are over its own profiles.
+	at := attach.At{Kind: attach.KindChat}
+	if in.ID != "" && a.files.m != nil && len(in.Files) > 0 { // asked again, its files are that chat's already
+		if had, err := a.files.m.DB.ChatAsked(c.Login, "", in.ID); err != nil {
+			return nil, err
+		} else if had != nil {
+			at.Chat = had.Chat
+		}
+	}
+	with, facts, err := a.files.forChat(r, m, in.Profile, at, in.Text, in.Files)
+	if err != nil {
+		return nil, err
+	}
 	x, err = m.Create(x, in.Text, in.ID, time.Now(), func(held, day []agentchat.Chat) error {
 		open, ps := awake(held), a.starts(c, m, in.Profile)
 		if t := taken(ps, in.Profile, x.About(), held); t != nil {
@@ -285,9 +299,13 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 			return noChat(x.ID)
 		}
 		return nil
-	})
+	}, facts...)
 	if err != nil {
 		return nil, err
+	}
+	// Its id is new, so only now: a file that a stop leaves unmarked here is found by its message (ledger.DropUnsentFiles).
+	if err := a.files.going(attach.At{Chat: x.ID, Kind: attach.KindChat}, with, func() error { return nil }); err != nil {
+		chatLog("files: %s has its first message, and the ledger does not have its files: %v", x.ID, err)
 	}
 	did := "started"
 	if x.Existing {
@@ -375,7 +393,7 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	if err := chatText(in.Text); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(in.Text) == "" {
+	if strings.TrimSpace(in.Text) == "" && len(in.Files) == 0 {
 		return nil, badRequest{errors.New("text is required")}
 	}
 	if err := askID(in.ID); err != nil {
@@ -389,7 +407,16 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 		}
 		return err
 	}
-	id, err := m.Send(x.ID, in.Text, writer(r, c), in.ID, time.Now(), still)
+	at := attach.At{Chat: x.ID, Kind: attach.KindChat}
+	with, facts, err := a.files.forChat(r, m, x.Profile, at, in.Text, in.Files)
+	if err != nil {
+		return nil, err
+	}
+	var id int64
+	err = a.files.going(at, with, func() (err error) {
+		id, err = m.Send(x.ID, in.Text, writer(r, c), in.ID, time.Now(), still, facts...)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -447,7 +474,7 @@ func (a agentChats) pageBack(r *http.Request, m *agentchat.Manager, page chatPag
 // writer is who a request's message is from.
 func writer(r *http.Request, c *Caller) agentchat.Writer {
 	who, _ := r.Context().Value(whoKey{}).(tailnet.Who)
-	return agentchat.Writer{Login: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin)}
+	return agentchat.Writer{Login: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin), Person: c.Person}
 }
 
 func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {

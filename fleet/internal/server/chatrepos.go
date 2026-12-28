@@ -38,7 +38,7 @@ type RepoRights struct {
 
 	clock func() time.Time // time.Now but in tests
 	mu    sync.Mutex
-	asked map[string]*asked
+	asked map[string]*repoAsk
 }
 
 // Started has the rights be asked for as the file said when fleetd started:
@@ -87,8 +87,8 @@ func (r *RepoRights) waits(now string) {
 	r.told = now
 }
 
-// asked is one question, for all who have it at once.
-type asked struct {
+// repoAsk is one question, for all who have it at once.
+type repoAsk struct {
 	mu    sync.Mutex
 	until time.Time
 	may   map[string]bool
@@ -139,14 +139,14 @@ func (r *RepoRights) ask(ctx context.Context, by string, who ext.Person, repos [
 	key := strings.Join([]string{by, strings.ToLower(who.Login), map[bool]string{true: "admin"}[who.Admin], strings.Join(who.Groups, ","), strings.Join(repos, "\n")}, "\x00")
 	r.mu.Lock()
 	if r.asked == nil {
-		r.asked = map[string]*asked{}
+		r.asked = map[string]*repoAsk{}
 	}
 	a := r.asked[key]
 	if a == nil {
 		if len(r.asked) >= maxAsked {
 			clear(r.asked) // they are asked again
 		}
-		a = &asked{}
+		a = &repoAsk{}
 		r.asked[key] = a
 	}
 	r.mu.Unlock()

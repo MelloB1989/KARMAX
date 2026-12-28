@@ -27,6 +27,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/ext"
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/awsdash"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
@@ -47,6 +48,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 func defaultConfig() string {
@@ -301,11 +303,23 @@ func run(cfgPath string, once bool) error {
 		dk.RelayAs = func(ctx context.Context, user, to, from, text string) error {
 			return (&agent.Agent{Name: "desk", C: target.Container{}, User: user}).Relay(ctx, to, from, text)
 		}
+		dk.AtHost = f.AtHost
 		ops = server.WithDesk(f, dk)
 		f.SetLeadDesk(dk) // project leads run on the desk
 	}
 	if cfg.Skills.On() {
 		ops = server.WithSkills(ops, &skills.Registry{Dirs: cfg.Skills.SkillDirs(cfg.Home), Except: cfg.Skills.Unpublished()})
+	}
+	// The files people attach to what they write to a session (fleet.yaml files.store).
+	var attached *attach.Manager
+	if dk != nil {
+		attached = f.Attach(dk)
+	} else {
+		attached = f.Attach(nil)
+	}
+	if attached != nil {
+		attached.Over = server.ChatFilesOver(ops)
+		ops = server.WithChatFiles(ops, attached)
 	}
 	// The operator's own notes for the karmax skill: private, on this
 	// machine, read by their side only.
@@ -330,6 +344,12 @@ func run(cfgPath string, once bool) error {
 	var hosts atomic.Pointer[exthost.Hosts] // the extensions, once they are started
 	var rights *server.RepoRights
 	var notices *server.Notices
+	f.SetPeople(func() map[string]who.Entry {
+		if groups == nil {
+			return nil
+		}
+		return groups.Config().People
+	})
 	if cfg.Tailnet != nil {
 		fits := daemon.AgentsOf(cfg)
 		groups = &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
@@ -372,6 +392,9 @@ func run(cfgPath string, once bool) error {
 			return agentchat.Container{C: target.Container{Exec: cfg.Hosts[a.Host].Exec, Name: a.Container}}
 		}); err != nil {
 			return err
+		}
+		if attached != nil {
+			f.AttachToChats(chats, attached)
 		}
 		ops = server.WithAccess(ops, groups)
 		sender := &notes.Service{DB: db, Content: cfg.Notifications.Content, Clean: f.Clean, Log: log.Printf}
@@ -507,6 +530,9 @@ func run(cfgPath string, once bool) error {
 	}
 	if notices != nil {
 		go notices.Run(ctx)
+	}
+	if attached != nil {
+		go attached.Run(ctx) // folders of sessions that ended while fleetd was away go first
 	}
 	t := time.NewTicker(cfg.Thresholds.Tick)
 	defer t.Stop()

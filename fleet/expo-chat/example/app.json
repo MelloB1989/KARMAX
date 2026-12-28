@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "Agent chat",
+    "slug": "expo-chat-example",
+    "version": "1.0.0",
+    "scheme": "agentchat",
+    "orientation": "default",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "dev.karmax.chat.example",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "dev.karmax.chat.example"
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "plugins": [
+      [
+        "expo-font",
+        {
+          "fonts": [
+            "./assets/fonts/Geist-Regular.ttf",
+            "./assets/fonts/Geist-Medium.ttf",
+            "./assets/fonts/Geist-SemiBold.ttf",
+            "./assets/fonts/Geist-Italic.ttf",
+            "./assets/fonts/GeistMono-Regular.ttf"
+          ]
+        }
+      ]
+    ]
+  }
+}

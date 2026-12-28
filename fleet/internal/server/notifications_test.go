@@ -262,6 +262,25 @@ type fakeSessions struct{ l fleetapi.DeskList }
 
 func (d *fakeSessions) List(context.Context, int) (fleetapi.DeskList, error) { return d.l, nil }
 
+func TestACallIsToldInPlainWords(t *testing.T) {
+	m := newNotifyRig(t)
+	x := &Notices{N: m.notes, Of: m.fleet, Log: t.Logf}
+	args := json.RawMessage(`{"to":"x@example.com","subject":"The invoice"}`)
+	for _, c := range []struct{ tool, title, body string }{
+		{"google.mail.send", "agent-03 wants to send an email", ""},
+		// The title goes to a locked phone: without words for a tool it does not name it.
+		{"google.drive.delete", "agent-03 waits for an approval", "agent-03 wants to call google.drive.delete"},
+	} {
+		m.add(ledger.Approval{Agent: "agent-03", Task: "T-op", Tool: c.tool, Args: args, Reason: "The invoice is due"})
+		if err := x.Look(context.Background(), time.Now().Add(callPatience)); err != nil {
+			t.Fatal(err)
+		}
+		if n := m.inbox(adaIP).Items[0]; n.Title != c.title || n.Body != c.body {
+			t.Errorf("%s: %q, %q", c.tool, n.Title, n.Body)
+		}
+	}
+}
+
 func TestNoticesTellWhoItConcerns(t *testing.T) {
 	m := newNotifyRig(t)
 	d, chats := &fakeSessions{}, []ChatAnswers{{ID: "c1", Owner: "bob@example.org", Title: "The till", Profile: "helpdesk", Answered: 1}}
@@ -279,7 +298,7 @@ func TestNoticesTellWhoItConcerns(t *testing.T) {
 	}
 	look(callPatience)
 	look(callPatience)
-	want := "approval: agent-03 waits for an approval"
+	want := "approval: agent-03 wants to send an email"
 	if a, o, b := m.kinds(adaIP), m.kinds(opIP), m.kinds(bobIP); a != want || o != want || b != "" {
 		t.Fatalf("Ada %q, the operator %q, Bob, who may only look, %q", a, o, b)
 	}
@@ -564,5 +583,23 @@ func TestWhatCannotBeSaidNowHoldsBackNothingElse(t *testing.T) {
 	}
 	if due, err := m.db.DueNotifications("bob@example.org", later.Add(time.Hour)); err != nil || len(due) != 1 {
 		t.Errorf("the question waits: %+v %v", due, err)
+	}
+}
+
+// Who sent a notice and who decided have the name that a session is told: customize.yaml's people: before Tailscale's.
+func TestANoticeNamesItsSenderAsPeopleDoes(t *testing.T) {
+	m := newNotifyRig(t)
+	m.write("people:\n  Ada@example.com: {name: Ada Example}\n" + notifyGroups)
+	m.sent(adaIP, `{"to":"bob@example.org","title":"for Bob","body":"x"}`)
+	in := m.inbox(bobIP)
+	if len(in.Items) != 1 || in.Items[0].From == nil || in.Items[0].From.Name != "Ada Example" || in.Items[0].From.Login != "ada@example.com" {
+		t.Fatalf("%+v", in.Items)
+	}
+	id := m.call("T-op", `{"to":"ram@example.com"}`)
+	if code, body := m.decide(adaIP, id, true, ""); code != 200 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if a, err := m.fleet.ApprovalByID(id); err != nil || a.DecidedName != "Ada Example" || a.DecidedBy != "ada@example.com" {
+		t.Errorf("%v %+v", err, a)
 	}
 }

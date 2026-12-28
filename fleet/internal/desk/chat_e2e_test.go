@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/testexec"
@@ -76,7 +77,7 @@ func TestFakeChat(t *testing.T) {
 	in.ReadString('\r')
 	b, _ := json.Marshal(text[:len(text)-1])
 	is(`"status":"busy"`)
-	log(`{"type":"user","uuid":"u1","message":{"content":` + string(b) + `}}`)
+	log(`{"type":"user","uuid":"u1","timestamp":"` + time.Now().UTC().Format(time.RFC3339Nano) + `","message":{"content":` + string(b) + `}}`)
 	log(`{"type":"assistant","uuid":"a1","message":{"content":"One thing first."}}`)
 	is(`"status":"waiting","waitingFor":"input needed"`)
 	TestFakeAsk(t)

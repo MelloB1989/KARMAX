@@ -62,7 +62,7 @@ func (a *approvals) sight(r *http.Request, member *Caller) (approvalSight, error
 		s.who.Login = ledger.Operator
 	}
 	if c := cmp.Or(member, callerOf(r)); c != nil {
-		s.who.Login, s.who.Name = c.Login, c.Name
+		s.who.Login, s.who.Name = c.Login, shownName(c.Person, c.Name)
 	}
 	return s, nil
 }

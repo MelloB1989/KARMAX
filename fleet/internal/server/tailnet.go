@@ -200,7 +200,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		}
 		caller := func(d fleetapi.Device, grants []Grant) *Caller {
 			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
-				Device: wh.Node, StableID: wh.StableID, Shared: wh.Shared, Groups: grants, Own: own, Named: named}
+				Device: wh.Node, StableID: wh.StableID, Shared: wh.Shared, Groups: grants, Own: own, Named: named, Person: whoOf(r, groups, wh, d, grants)}
 			if d.Role == fleetapi.RoleGuest {
 				c.Lent = d.Agents
 			}

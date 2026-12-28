@@ -29,6 +29,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/term"
+	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
 // ErrNoSession is a name the desk has no session by.
@@ -102,6 +103,11 @@ type Manager struct {
 	// written by fleetd; "" runs Claude Code without them. Notes is where
 	// the hooks leave their notes; "" is desk-notes beside State.
 	HookScript, HookSettings, Notes string
+	// AtHost is who works at this machine itself (customize.yaml's people: host); nil: nobody is known.
+	AtHost        func() who.Person
+	whoMu, saidMu sync.Mutex
+	enters        map[string]enter // under saidMu
+	sent          sentLog
 	// Relay sends a message to the Claude Code session named to on this
 	// machine, from another session (Tell); nil and nobody can.
 	Relay func(ctx context.Context, to, from, text string) error
@@ -124,6 +130,7 @@ type Manager struct {
 	models   modelList
 	saying   sayLocks             // one message at a time into a session (say.go)
 	gates    userGates            // calls as sessions' own users (bounded.go)
+	laying   userGates            // those with files, which may take long (files.go)
 	files    userFiles            // their Claude Code session files, as last read (bounded.go)
 	hookFile map[string]string    // each user's hooks' settings file, written before a start (m.mu)
 	asked    map[string]*comeback // chat sessions on their way back after a boot, by name (m.mu)
@@ -176,7 +183,7 @@ type record struct {
 }
 
 // hookSettingsFile is new with each change of hooks: a running session keeps the file it was started with.
-const hookSettingsFile = "desk-hooks-v3.json"
+const hookSettingsFile = "desk-hooks-v4.json"
 
 // New is the desk on tmux socket, its record in stateDir.
 func New(socket, stateDir string) *Manager {

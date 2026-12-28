@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -60,7 +61,16 @@ func (f *fakeRunner) Run(_ context.Context, argv []string, stdin io.Reader) ([]b
 		return nil, nil
 	}
 	out, err := f.answer(argv)
-	return []byte(out), err
+	return []byte(strings.ReplaceAll(out, `"@given"`, relayGiven(in))), err
+}
+
+// relayGiven is the message in a relay's prompt, as JSON.
+func relayGiven(prompt string) string {
+	_, rest, _ := strings.Cut(prompt, "\n\n<message-")
+	mark, rest, _ := strings.Cut(rest, ">\n")
+	given, _, _ := strings.Cut(rest, "\n</message-"+mark+">")
+	b, _ := json.Marshal(given)
+	return string(b)
 }
 
 // keys is each send-keys, from tmux on.
@@ -324,10 +334,10 @@ func TestParseWorktrees(t *testing.T) {
 // with nothing but the messaging tools: the text comes from another host and
 // is untrusted, so it must not be able to steer a session that can run code.
 // relayStream is what a relay's claude prints (stream-json): a SendMessage
-// to `to` and the tool's result.
+// to `to`, of the message in the relay's prompt, and the tool's result.
 func relayStream(to string, success bool, msg string) string {
 	return `{"type":"system","subtype":"init"}
-{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"SendMessage","input":{"to":"` + to + `","message":"hi"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"SendMessage","input":{"to":"` + to + `","message":"@given"}}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"text","text":"{\"success\":` + map[bool]string{true: "true", false: "false"}[success] + `,\"message\":\"` + msg + `\"}"}]}]}}
 {"type":"result","subtype":"success","is_error":false,"result":"done"}
 `

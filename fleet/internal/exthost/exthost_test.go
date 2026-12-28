@@ -211,13 +211,16 @@ func TestAnExtensionNeverHarmsFleetd(t *testing.T) {
 	if a, b := <-loops, <-loops; a != 1 || b != 2 {
 		t.Errorf("the loop ran %d, %d", a, b)
 	}
-	// Requests that never return have a bound.
-	for range maxOpen {
-		h := hs.by["good"]
-		select {
-		case h.open <- struct{}{}:
-		default:
+	// Requests that never return have a bound. One that was answered gives its place back a moment after its answer:
+	// only the one that hangs still has its own.
+	h := hs.by["good"]
+	for end := time.Now().Add(10 * time.Second); len(h.open) != 1; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d places are taken, want the hanging request's alone", len(h.open))
 		}
+	}
+	for range maxOpen - 1 {
+		h.open <- struct{}{}
 	}
 	if _, err := get(hs, "good", ""); !errors.Is(err, ErrBusy) {
 		t.Errorf("full: %v", err)

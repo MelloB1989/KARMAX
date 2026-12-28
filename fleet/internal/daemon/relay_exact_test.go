@@ -31,7 +31,10 @@ type machine struct {
 	got      []string // "receiver: prompt", in the order they landed
 }
 
-var askedFor = regexp.MustCompile(`session named "([^"]*)"`)
+var (
+	askedFor = regexp.MustCompile(`session named "([^"]*)"`)
+	givenTo  = regexp.MustCompile(`(?s)\n\n<message-[A-Z2-7]+>\n(.*)\n</message-`)
+)
 
 func (m *machine) Run(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 	m.mu.Lock()
@@ -50,9 +53,10 @@ func (m *machine) Run(_ context.Context, argv []string, stdin io.Reader) ([]byte
 		to = m.sessions[0]
 	}
 	m.got = append(m.got, to+": "+string(b))
-	return []byte(fmt.Sprintf(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"SendMessage","input":{"to":%q}}]}}
+	words, _ := json.Marshal(givenTo.FindStringSubmatch(string(b))[1]) // it sends what it was given
+	return []byte(fmt.Sprintf(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"SendMessage","input":{"to":%q,"message":%s}}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"{\"success\":true}"}]}}
-`, to)), nil
+`, to, words)), nil
 }
 
 func (m *machine) set(sessions ...string) {

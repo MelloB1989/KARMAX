@@ -88,7 +88,8 @@ func approvalWords(a ledger.Approval, args json.RawMessage) (title, effect strin
 	gate := fmt.Sprintf("Opens this gate for commit %s alone. fleetd merges it once the review and the checks have passed too; a newer commit asks again.", shortSHA(a.Head))
 	switch a.Kind {
 	case ledger.ApprovalKarmax:
-		return fmt.Sprintf("%s wants to call %s", a.Agent, a.Tool),
+		does, _ := Deed(a.Tool, args)
+		return a.Agent + " wants to " + does,
 			"The call runs once, with exactly these arguments, in the operator's accounts."
 	case ledger.ApprovalMerge, ledger.ApprovalPlan, ledger.ApprovalSpec:
 		return a.Reason, gate
@@ -195,7 +196,7 @@ func (f *Fleet) askedBy(a ledger.Approval, login string) string {
 		if err != nil {
 			return unread
 		}
-		if slices.ContainsFunc(wrote, func(from string) bool { return ledger.OwnedBy(from, login) }) {
+		if slices.ContainsFunc(wrote, func(r ledger.Relay) bool { return ledger.OwnedBy(r.From, login) || f.wroteLine(r.Writer, login) }) {
 			if agent != a.Agent {
 				return "you wrote to the agent that did this work"
 			}
