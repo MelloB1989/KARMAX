@@ -78,6 +78,13 @@ Roster and records (fleetd):
   activity [--since 24h] [--bucket 15m] [--json]
   today [--json]                      tasks closed and spend since local midnight
   archive ls [--since 7d] [--json] | archive show <id> | archive prune --older 180d
+  host ls [--json]                    the build hosts: fleet.yaml's and the temporary ones
+  host add <name> --spec FILE|- --until TIME
+                                      a build host while fleetd runs, until TIME (RFC 3339); the spec is JSON with
+                                      the keys of a build_hosts entry. Without "private": true it gets only the jobs
+                                      of repos in compute.public_repos that carry no secret. Kept over a restart
+  host rm <name> [--drain 60m]        no new job there from now, wait for those that run, then forget it (exit 0;
+                                      4: some still run). --drain 0s stops them and queues them again, once each
   cleanup [--dry-run] [--json]        delete what finished work left unused for cleanup.stale (7d): agents'
                                       checkouts, scratch and caches, the shared code's .worktrees/<agent>, old
                                       archives; never work found nowhere else. fleetd also runs it daily.
@@ -1294,6 +1301,8 @@ func run(cmd string, args []string) error {
 		return projectCmd(cmd, args) // project.go
 	case "job", "jobs", "artifacts":
 		return jobCmd(cmd, args) // job.go
+	case "host":
+		return buildHostCmd(args) // host.go
 	case "diff":
 		return diffCmd(args) // diff.go
 	case "merge":

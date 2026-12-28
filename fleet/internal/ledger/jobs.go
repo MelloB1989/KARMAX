@@ -79,6 +79,9 @@ type Job struct {
 	Error     string        `json:"error,omitempty"`
 	Dir       string        `json:"dir,omitempty"`       // the worktree shipped, in the agent's container
 	Artifacts []string      `json:"artifacts,omitempty"` // globs under Dir brought back
+	Commit    string        `json:"commit,omitempty"`    // what fleetd shipped was on this commit of Repo
+	Clean     *bool         `json:"clean,omitempty"`     // and whether it was exactly its files; nil is not known
+	Public    bool          `json:"public,omitempty"`    // may run on a host not marked private
 }
 
 // Done reports whether a job has ended, however.
@@ -95,10 +98,10 @@ func (db *DB) AddJob(j Job) error {
 	if j.State == "" {
 		j.State = JobQueued
 	}
-	_, err := db.sql.Exec(`INSERT INTO jobs(id, task, project, agent, kind, cmd, repo, cpu, mem_gb, disk_gb, timeout, secrets, state, queued, cache_key)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := db.sql.Exec(`INSERT INTO jobs(id, task, project, agent, kind, cmd, repo, cpu, mem_gb, disk_gb, timeout, secrets, state, queued, cache_key, public)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		j.ID, nullStr(j.Task), nullStr(j.Project), j.Agent, j.Kind, j.Cmd, nullStr(j.Repo), j.CPU, j.MemGB, j.DiskGB,
-		int64(j.Timeout/time.Second), nullStr(strings.Join(j.Secrets, ",")), j.State, j.Queued.Unix(), nullStr(j.CacheKey))
+		int64(j.Timeout/time.Second), nullStr(strings.Join(j.Secrets, ",")), j.State, j.Queued.Unix(), nullStr(j.CacheKey), j.Public)
 	if err != nil || (j.Dir == "" && len(j.Artifacts) == 0) {
 		return err
 	}
@@ -110,7 +113,8 @@ func (db *DB) AddJob(j Job) error {
 type JobUpdate struct {
 	State, Host, Container, LogPath, Error *string
 	ExitCode                               *int
-	CacheHit                               *bool
+	CacheHit, Clean                        *bool
+	Repo, Commit                           *string // as fleetd shipped them
 	Started, Ended                         *time.Time
 	// If, when set, applies u only while the job is in one of these states;
 	// otherwise UpdateJob changes nothing and returns ErrJobMoved.
@@ -135,6 +139,15 @@ func (db *DB) UpdateJob(id string, u JobUpdate) error {
 	}
 	if u.ExitCode != nil {
 		add("exit_code", *u.ExitCode)
+	}
+	if u.Repo != nil {
+		add("repo", nullStr(*u.Repo))
+	}
+	if u.Commit != nil {
+		add("commit_sha", nullStr(*u.Commit))
+	}
+	if u.Clean != nil {
+		add("clean", *u.Clean)
 	}
 	if u.CacheHit != nil {
 		add("cache_hit", *u.CacheHit)
@@ -169,10 +182,23 @@ func (db *DB) UpdateJob(id string, u JobUpdate) error {
 	return nil
 }
 
+// RerunJob puts a job placed on host back in the queue, once in its life: false when it is no longer placed there or
+// was put back before. Its wait starts again, so the queue timeout counts from now.
+func (db *DB) RerunJob(id, host string, now time.Time) (bool, error) {
+	res, err := db.sql.Exec(`UPDATE jobs SET state=?, host=NULL, container=NULL, started=NULL, queued=?, reruns=1, commit_sha=NULL, clean=NULL
+		WHERE id=? AND host=? AND state IN (?,?) AND COALESCE(reruns,0)=0`, JobQueued, now.Unix(), id, host, JobStarting, JobRunning)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 const jobCols = `id, COALESCE(task,''), COALESCE(project,''), agent, kind, cmd, COALESCE(repo,''), cpu, mem_gb, disk_gb, timeout,
 	COALESCE(secrets,''), COALESCE(host,''), COALESCE(container,''), state, exit_code, queued, started, ended,
 	COALESCE(cache_key,''), COALESCE(cache_hit,0), COALESCE(log_path,''), COALESCE(error,''),
-	COALESCE(dir,''), COALESCE(artifacts,'')`
+	COALESCE(dir,''), COALESCE(artifacts,''), COALESCE(public,0),
+	COALESCE(commit_sha,''), clean`
 
 const jobFrom = ` FROM jobs LEFT JOIN job_specs USING(id)`
 
@@ -182,7 +208,7 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var secrets, globs string
 	var exit, started, ended sql.NullInt64
 	err := row.Scan(&j.ID, &j.Task, &j.Project, &j.Agent, &j.Kind, &j.Cmd, &j.Repo, &j.CPU, &j.MemGB, &j.DiskGB, &timeout,
-		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error, &j.Dir, &globs)
+		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error, &j.Dir, &globs, &j.Public, &j.Commit, &j.Clean)
 	j.Timeout = time.Duration(timeout) * time.Second
 	if secrets != "" {
 		j.Secrets = strings.Split(secrets, ",")

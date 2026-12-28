@@ -28,8 +28,9 @@ type hostNote struct {
 
 // probeNote reads a build host's failed probe. busy is whether a job runs there.
 func (f *Fleet) probeNote(name string, err error, busy bool) hostNote {
+	bh, _ := f.buildHostCfg(name)
 	n := f.hostError(name, err)
-	if n.kind != "no answer" || len(f.cfg.BuildHosts[name].Wake) == 0 || busy {
+	if n.kind != "no answer" || len(bh.Wake) == 0 || busy {
 		return n
 	}
 	if failed, _ := f.wakeFailed(name); failed {
@@ -105,7 +106,8 @@ func (f *Fleet) buildHostState(name string, now time.Time) fleetapi.BuildHostSta
 	s.mu.Lock()
 	seen, probe, sweep := s.seen[name], s.probe[name], s.sweep[name]
 	s.mu.Unlock()
-	st := fleetapi.BuildHostState{Name: name, Disabled: f.cfg.BuildHosts[name].Disabled, SeenAt: seen, Waking: f.WakeNote(name) != ""}
+	bh, _ := f.buildHostCfg(name)
+	st := fleetapi.BuildHostState{Name: name, Disabled: bh.Disabled, SeenAt: seen, Waking: f.WakeNote(name) != ""}
 	st.Asleep = probe.asleep && !st.Waking
 	st.Reachable = !probe.asleep && !seen.IsZero() && now.Sub(seen) < 3*f.cfg.Compute.Every+time.Minute
 	if !probe.asleep {
@@ -116,7 +118,7 @@ func (f *Fleet) buildHostState(name string, now time.Time) fleetapi.BuildHostSta
 
 // tickHostErrs puts the build hosts' errors among the tick's; one asleep has none.
 func (f *Fleet) tickHostErrs(now time.Time) {
-	for _, name := range f.cfg.BuildHostNames() {
+	for _, name := range f.buildHostNames() {
 		if st := f.buildHostState(name, now); st.Error != "" && !st.Waking && !st.Disabled {
 			f.tickErr("build host " + name + ": " + st.Error)
 		}
@@ -128,11 +130,11 @@ func (f *Fleet) buildHostOf(host string) (string, config.BuildHost, bool) {
 	if !f.cfg.Compute.On() {
 		return "", config.BuildHost{}, false
 	}
-	if bh, ok := f.cfg.BuildHosts[host]; ok {
+	if bh, ok := f.buildHostCfg(host); ok {
 		return host, bh, true
 	}
-	for _, n := range f.cfg.BuildHostNames() {
-		if bh := f.cfg.BuildHosts[n]; slices.Equal(bh.Exec, f.cfg.Hosts[host].Exec) {
+	for _, n := range f.buildHostNames() {
+		if bh, _ := f.buildHostCfg(n); slices.Equal(bh.Exec, f.cfg.Hosts[host].Exec) {
 			return n, bh, true
 		}
 	}

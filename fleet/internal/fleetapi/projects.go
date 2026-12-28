@@ -13,6 +13,7 @@ const (
 	PathThreads   = "/v1/threads"   // GET ?project=&task=&agent=&kind=&thread=&after=: []ThreadMessage; POST ThreadSend
 	PathJobs      = "/v1/jobs"      // GET ?project=&task=&state=: JobBoard; POST JobRequest: Job
 	PathJob       = "/v1/jobs/"     // GET /v1/jobs/{id}: Job; GET /v1/jobs/{id}/log?after=; POST /v1/jobs/{id}/cancel
+	PathHosts     = "/v1/hosts"     // GET: []BuildHost; POST HostRequest: BuildHost; DELETE /v1/hosts/{name}?drain=60m
 	PathArtifacts = "/v1/artifacts" // GET ?project=&task=: []Artifact; POST (multipart, from a job or agent)
 	PathMerges    = "/v1/merges"    // GET ?project=&open=: []Merge; POST MergeRequest: Merge
 	PathViews     = "/v1/views"     // GET ?project=: []ViewSpec; GET /v1/views/{project}/{name}/data: []ViewData
@@ -278,6 +279,11 @@ type Job struct {
 	CacheHit  bool      `json:"cache_hit,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	Artifacts []int64   `json:"artifacts,omitempty"`
+	// What fleetd shipped, by its own look: the worktree's repo and commit, and whether the files were exactly that
+	// commit's (those compute.ship_deny holds back aside). Each is absent until then, and when fleetd cannot tell.
+	Repo   string `json:"repo,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	Clean  *bool  `json:"clean,omitempty"`
 }
 
 // Artifact is a file a task or job made, kept on fleetd's machine; open Path with the Files API.

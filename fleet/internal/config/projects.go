@@ -40,6 +40,9 @@ type BuildHost struct {
 	Wake []string `yaml:"wake"`
 	// WakeTimeout is how long fleetd waits for a woken host to answer; default 5m.
 	WakeTimeout time.Duration `yaml:"wake_timeout"`
+	// Private is whether the code of a private repo may go here (Compute.PublicRepos says which are public).
+	// Unset, a host of fleet.yaml takes it and one added while fleetd runs (fleetctl host add) does not.
+	Private *bool `yaml:"private"`
 }
 
 // Capacity is what a build host may give jobs at once.
@@ -96,6 +99,9 @@ type Compute struct {
 	ShipMBps    float64       `yaml:"ship_mbps"`
 	// StartTimeout bounds writing a job's env file and starting its container; default 15m.
 	StartTimeout time.Duration `yaml:"start_timeout"`
+	// PublicRepos are the repos (their directory under code) whose jobs may run on a host not marked private.
+	// Every other repo's jobs, and every job that carries a secret, run only where private code may go.
+	PublicRepos []string `yaml:"public_repos"`
 	// OrphanGrace is how long a running job's container may be missing while fleetd still follows it; default 2m.
 	OrphanGrace time.Duration `yaml:"orphan_grace"`
 }
@@ -364,9 +370,7 @@ func (c *Config) projectDefaults() {
 	}
 	var largest Capacity
 	for name, h := range c.BuildHosts {
-		or(&h.JobRoot, "/var/tmp/fleet-jobs")
-		or(&h.CacheDir, "/var/cache/fleet-deps")
-		dur(&h.WakeTimeout, 5*time.Minute)
+		h.defaults()
 		if h.Capacity.CPU > largest.CPU {
 			largest.CPU = h.Capacity.CPU
 		}
@@ -494,30 +498,8 @@ func (c *Config) projectValidate() error {
 		if _, clash := c.Hosts[name]; clash {
 			return fmt.Errorf("build_hosts: %q is also an agent host: give the build role its own name", name)
 		}
-		if len(h.Exec) == 0 {
-			return fmt.Errorf("build_hosts: %s: exec is empty (want e.g. [docker, --context, %s])", name, name)
-		}
-		if h.SSH == "" {
-			return fmt.Errorf("build_hosts: %s: ssh is empty (the rsync target, e.g. fleetbuild@%s)", name, name)
-		}
-		if h.HostKey != "" {
-			if err := checkHostKey(h.HostKey); err != nil {
-				return fmt.Errorf("build_hosts: %s: host_key: %w", name, err)
-			}
-		} else if !h.TrustFirstUse {
-			return fmt.Errorf("build_hosts: %s: host_key is empty: pin it (fleet-gcp hostkey prints it) or set trust_first_use: true", name)
-		}
-		if h.Capacity.CPU <= 0 || h.Capacity.MemGB <= 0 {
-			return fmt.Errorf("build_hosts: %s: capacity needs cpu and mem_gb", name)
-		}
-		if len(h.Wake) > 0 && strings.TrimSpace(h.Wake[0]) == "" {
-			return fmt.Errorf("build_hosts: %s: wake is an argv: its first word is empty", name)
-		}
-		if h.WakeTimeout < 0 {
-			return fmt.Errorf("build_hosts: %s: wake_timeout is negative", name)
-		}
-		if !filepath.IsAbs(h.JobRoot) || !filepath.IsAbs(h.CacheDir) {
-			return fmt.Errorf("build_hosts: %s: job_root and cache_dir must be absolute", name)
+		if err := h.check(name); err != nil {
+			return fmt.Errorf("build_hosts: %w", err)
 		}
 	}
 	cp := c.Compute
