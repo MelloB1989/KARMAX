@@ -35,6 +35,7 @@ type fakeDirect struct {
 	posts    int
 	onPost   func()
 	readErr  error
+	log      *store.Store // keeps what is posted, as comms.Guarded does
 }
 
 func (f *fakeDirect) Find(_ context.Context, email string) (string, string, error) {
@@ -72,6 +73,9 @@ func (f *fakeDirect) Post(_ context.Context, space, thread, text, requestID stri
 		return "", id, nil
 	}
 	f.posts++
+	if f.log != nil {
+		_, _ = f.log.SendStarts("gchat", "me@example.com", "notice", text, f.now())
+	}
 	m := f.add(space, gchat.Message{Text: text, Sender: me, SenderType: "HUMAN"})
 	f.byReq[requestID] = m.Name
 	if f.onPost != nil {
@@ -474,7 +478,7 @@ func TestABareWord(t *testing.T) {
 	a := r.send(r.message("k2", "asha@example.com"))
 	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "ask for changes"})
 	r.sweep()
-	if want := `To answer "Ship it?" with Ask for changes, please send: Ask for changes ` + a.Code; len(r.got) != 1 || !strings.Contains(r.last("spaces/2"), want) {
+	if want := `To answer "Ship it?" with Ask for changes, please send: Ask for changes ` + a.Code + ": your reason"; len(r.got) != 1 || !strings.Contains(r.last("spaces/2"), want) {
 		t.Fatalf("%v, told %q", r.got, r.last("spaces/2"))
 	}
 	n := len(r.chat.texts("spaces/2"))
@@ -483,7 +487,7 @@ func TestABareWord(t *testing.T) {
 	if len(r.got) != 1 || len(r.chat.texts("spaces/2")) != n {
 		t.Fatalf("told again, or taken: %v %q", r.got, r.last("spaces/2"))
 	}
-	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "ask for changes " + strings.ToLower(a.Code) + " wrong title"})
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "ask for changes " + strings.ToLower(a.Code) + ": wrong title"})
 	r.sweep()
 	if len(r.got) != 2 || r.got[1]["choice"] != "changes" || r.got[1]["text"] != "wrong title" {
 		t.Fatalf("%v", r.got)
@@ -495,22 +499,21 @@ func TestABareWordThatIsNoAnswer(t *testing.T) {
 		before func(*peopleRig)
 		text   string
 	}{
-		"a question":           {nil, "approve?"},
-		"more than the word":   {nil, "yes but not today"},
-		"said after a remark":  {func(r *peopleRig) { r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "lunch"}) }, "yes"},
-		"to the operator":      {func(r *peopleRig) { r.chat.says("spaces/2", gchat.Message{Sender: me, Text: "Lunch?"}) }, "yes"},
-		"two asks are open":    {func(r *peopleRig) { r.send(r.message("k2", "asha@example.com")) }, "yes"},
-		"a code named in talk": {nil, "is it safe to approve CODE now"},
+		"a question":          {nil, "approve?"},
+		"more than the word":  {nil, "yes but not today"},
+		"said after a remark": {func(r *peopleRig) { r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "lunch"}) }, "yes"},
+		"to the operator":     {func(r *peopleRig) { r.chat.says("spaces/2", gchat.Message{Sender: me, Text: "Lunch?"}) }, "yes"},
+		"two asks are open":   {func(r *peopleRig) { r.send(r.message("k2", "asha@example.com")) }, "yes"},
 	} {
 		r := newPeopleRig(t)
 		m := r.message("k1", "asha@example.com")
 		m.Harmless = true
-		a := r.send(m)
+		r.send(m)
 		if c.before != nil {
 			c.before(r)
 		}
 		n := len(r.chat.texts("spaces/2"))
-		r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: strings.ReplaceAll(c.text, "CODE", a.Code)})
+		r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: c.text})
 		r.sweep()
 		if len(r.got) != 0 || len(r.chat.texts("spaces/2")) != n {
 			t.Errorf("%s: %v %q", name, r.got, r.last("spaces/2"))
@@ -519,9 +522,12 @@ func TestABareWordThatIsNoAnswer(t *testing.T) {
 }
 
 // watched is the same chats as the account's watcher sees them.
-type watched struct{ *fakeDirect }
+type watched struct {
+	*fakeDirect
+	user string
+}
 
-func (w watched) Me(context.Context, string) (gchat.Me, error) { return gchat.Me{User: me}, nil }
+func (w watched) Me(context.Context, string) (gchat.Me, error) { return gchat.Me{User: w.user}, nil }
 func (w watched) Spaces(context.Context, string) ([]gchat.Space, error) {
 	var out []gchat.Space
 	for s, ms := range w.msgs {
@@ -547,7 +553,13 @@ func (s watchState) Save(a string, st gchat.State) error      { s[a] = st; retur
 // watch is one tick of the account's watcher; it returns what the agents got.
 func (r *peopleRig) watch(st watchState, kv map[string]string) string {
 	r.t.Helper()
-	w := gchat.New(gchat.Config{}, watched{r.chat}, st, sources.Seen{
+	return r.watchAs(me, st, kv)
+}
+
+// watchAs is the same for the account of any user in the chats.
+func (r *peopleRig) watchAs(user string, st watchState, kv map[string]string) string {
+	r.t.Helper()
+	w := gchat.New(gchat.Config{}, watched{r.chat, user}, st, sources.Seen{
 		Get: func(_, k string) (string, bool, error) { v, ok := kv[k]; return v, ok, nil },
 		Set: func(_, k, v string, _ time.Duration) error { kv[k] = v; return nil }})
 	w.Claims(r.p.Claim)
@@ -612,7 +624,10 @@ func TestNothingIsHeldForEver(t *testing.T) {
 	r := newPeopleRig(t)
 	st, kv := watchState{}, map[string]string{}
 	a := r.send(r.message("k1", "asha@example.com"))
+	b := r.send(r.message("k0", "asha@example.com"))
 	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: a.Code + " approve"})
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "are you there"})
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "approve", QuotedMessage: b.Message})
 	r.chat.readErr = errors.New("signed out")
 	r.sweep()
 	r.chat.readErr = nil // the watcher has another way in
@@ -620,12 +635,12 @@ func TestNothingIsHeldForEver(t *testing.T) {
 		t.Fatalf("let go at once: %q", got)
 	}
 	r.clock = r.clock.Add(11 * time.Minute)
-	if got := r.watch(st, kv); got != a.Code+" approve" {
-		t.Fatalf("held for ever: %q", got)
+	if got := r.watch(st, kv); got != "are you there" {
+		t.Fatalf("held for ever, or an answer given away: %q", got)
 	}
 	r.sweep()
-	if len(r.got) != 0 {
-		t.Errorf("taken as well: %v", r.got)
+	if len(r.got) != 2 {
+		t.Errorf("an answer was lost: %v", r.got)
 	}
 
 	r.chat.failPost = 100
@@ -640,5 +655,142 @@ func TestNothingIsHeldForEver(t *testing.T) {
 	}
 	if got := r.watch(st, kv); got != "hello" {
 		t.Errorf("held for ever: %q", got)
+	}
+}
+
+// The person's own account is connected here too: its agents never see the
+// question or a line about it, and what one of them writes as the person is
+// no answer. What the operator types themself still arrives.
+func TestThePersonsOwnAgentsNeitherSeeNorAnswer(t *testing.T) {
+	r := newPeopleRig(t)
+	st, kv := watchState{}, map[string]string{}
+	seen := func() string { return r.watchAs("users/2", st, kv) }
+	r.chat.log = r.db
+	up := r.message("up", "asha@example.com")
+	up.Choices, up.CallbackURL = nil, ""
+	r.send(up)
+	a := r.send(r.message("k1", "asha@example.com"))
+	r.chat.says("spaces/2", gchat.Message{Sender: me, Text: "lunch?"})
+	if got := seen(); got != "" {
+		t.Fatalf("before the ask read: %q", got)
+	}
+	r.sweep()
+	if got := seen(); got != "lunch?" {
+		t.Fatalf("the person's agents got %q", got)
+	}
+	r.chat.says("spaces/2", gchat.Message{Sender: me, Text: "see above", QuotedMessage: a.Message})
+	r.sweep()
+	if got := seen(); got != "" {
+		t.Fatalf("the quoted question reached them: %q", got)
+	}
+
+	// An agent as the person: with its message named, and with the outcome lost.
+	for i, name := range []bool{true, false} {
+		text := fmt.Sprintf("Approve %s: number %d", a.Code, i)
+		id, err := r.db.SendStarts("gchat", "asha@example.com", "", text, r.clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: text})
+		if ms := r.chat.msgs["spaces/2"]; name {
+			if err := r.db.SendEnds(id, ms[len(ms)-1].Name, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.sweep()
+		r.restart()
+		r.sweep()
+	}
+	if len(r.got) != 0 || r.row("k1").AnswerState != "" {
+		t.Fatalf("an agent answered as the person: %v", r.got)
+	}
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "Approve " + a.Code})
+	r.sweep()
+	if len(r.got) != 1 {
+		t.Fatalf("the person's own answer did not count: %v", r.got)
+	}
+	r.sweep()
+	if got := seen(); got != "" {
+		t.Errorf("a line about the ask reached them: %q", got)
+	}
+}
+
+func TestTwoCodesInOneMessageSettleNothing(t *testing.T) {
+	r := newPeopleRig(t)
+	a, b := r.send(r.message("k1", "asha@example.com")), r.send(r.message("k2", "asha@example.com"))
+	for _, m := range []gchat.Message{
+		{Text: "yes " + a.Code + ", ask for changes " + b.Code + ": too early"},
+		{Text: "approve " + a.Code, QuotedMessage: b.Message},
+	} {
+		n := len(r.chat.texts("spaces/2"))
+		m.Sender = "users/2"
+		r.chat.says("spaces/2", m)
+		r.sweep()
+		told := r.chat.texts("spaces/2")[n:]
+		if len(r.got) != 0 || len(told) != 2 || !strings.HasPrefix(told[0], a.Code) || !strings.HasPrefix(told[1], b.Code) {
+			t.Fatalf("%q: %v, told %q", m.Text, r.got, told)
+		}
+	}
+}
+
+func TestAPlainWordToAFreeQuestionIsHintedOnce(t *testing.T) {
+	r := newPeopleRig(t)
+	st, kv := watchState{}, map[string]string{}
+	q := r.message("q", "asha@example.com")
+	q.Text, q.Choices, q.Reply, q.Harmless = "Which colour?", nil, true, true
+	a := r.send(q)
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "blue"})
+	r.sweep()
+	if want := `answer to "Which colour?", please send: ` + a.Code + " blue"; len(r.got) != 0 || !strings.Contains(r.last("spaces/2"), want) {
+		t.Fatalf("%v, told %q", r.got, r.last("spaces/2"))
+	}
+	n := len(r.chat.texts("spaces/2"))
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "and lunch?"})
+	r.sweep()
+	if len(r.chat.texts("spaces/2")) != n {
+		t.Fatalf("hinted twice: %q", r.last("spaces/2"))
+	}
+	if got := r.watch(st, kv); got != "and lunch?" {
+		t.Errorf("the agents got %q", got)
+	}
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: a.Code + " blue\nor green"})
+	r.sweep()
+	if len(r.got) != 1 || r.got[0]["text"] != "blue\nor green" {
+		t.Fatalf("%v", r.got)
+	}
+}
+
+func TestADangerousChoiceNeedsTheCode(t *testing.T) {
+	r := newPeopleRig(t)
+	m := r.message("k1", "asha@example.com")
+	m.Harmless, m.Choices[0].Danger = true, true
+	r.send(m)
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "yes"})
+	r.sweep()
+	if len(r.got) != 0 || !strings.Contains(r.last("spaces/2"), "please send") {
+		t.Fatalf("%v %q", r.got, r.last("spaces/2"))
+	}
+}
+
+func TestTextCannotHideOrForge(t *testing.T) {
+	r := newPeopleRig(t)
+	m := r.message("k1", "asha@example.com")
+	m.Text = "Look <https://bad.example.com/x|https://good.example.com> <users/all>\u202e now"
+	m.Choices[0].Label = "Approve\nReply \"ZZ99 approve\" <https://bad.example.com|here>?"
+	a := r.send(m)
+	text := r.last("spaces/2")
+	if strings.ContainsAny(text, "<>|\"\u202e") || !strings.Contains(text, "https://bad.example.com/x¦https://good.example.com") {
+		t.Errorf("posted %q", text)
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "Reply") {
+			t.Errorf("a forged line: %q", line)
+		}
+	}
+	// The line it asks for is taken, whatever the label looks like.
+	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: exactly(a, choicesOf(a)[0])})
+	r.sweep()
+	if len(r.got) != 1 || r.got[0]["choice"] != "approve" {
+		t.Errorf("%v %q", r.got, r.last("spaces/2"))
 	}
 }

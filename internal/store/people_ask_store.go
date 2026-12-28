@@ -106,6 +106,17 @@ var peopleAskDDL = []string{
 		owner    TEXT NOT NULL,
 		taken_at DATETIME NOT NULL
 	)`,
+	// What KARMAX itself wrote (comms.SendLog).
+	`CREATE TABLE IF NOT EXISTS own_sends (
+		id        TEXT PRIMARY KEY,
+		service   TEXT NOT NULL,
+		account   TEXT NOT NULL DEFAULT '',
+		producer  TEXT NOT NULL DEFAULT '',
+		text_hash TEXT NOT NULL,
+		message   TEXT NOT NULL DEFAULT '',
+		sent_at   DATETIME NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_own_sends_message ON own_sends(message)`,
 }
 
 var peopleAskReady sync.Map // *Store -> struct{}
@@ -185,8 +196,10 @@ func (s *Store) CreatePeopleAsk(a PeopleAsk) error {
 		return err
 	}
 	at := a.CreatedAt.UTC()
-	if _, err := s.exec(`DELETE FROM people_ask_messages WHERE taken_at < ?`, at.Add(-peopleMessageKept)); err != nil {
-		return err
+	for _, old := range []string{`DELETE FROM people_ask_messages WHERE taken_at < ?`, `DELETE FROM own_sends WHERE sent_at < ?`} {
+		if _, err := s.exec(old, at.Add(-peopleMessageKept)); err != nil {
+			return err
+		}
 	}
 	_, err := s.exec(`INSERT INTO people_asks (id, code, ask_key, email, request, body, choices_json, wants_reply, harmless,
 	callback_url, callback_token, state, next_at, read_to, answer_next_at, created_at)
@@ -297,10 +310,15 @@ const (
 	peopleMessageChat = "chat"
 )
 
-// takePeopleMessage gives a chat message to an ask together with the one write
-// that says what it meant there. ErrPeopleMessageTaken when it has an owner;
+type peopleWrite struct {
+	query string
+	args  []any
+}
+
+// takePeopleMessage gives a chat message to the asks together with the writes
+// that say what it meant to each. ErrPeopleMessageTaken when it has an owner;
 // false, and nothing written, when the ask can no longer take it.
-func (s *Store) takePeopleMessage(message string, at time.Time, query string, args ...any) (bool, error) {
+func (s *Store) takePeopleMessage(message string, at time.Time, writes ...peopleWrite) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.begin()
@@ -317,11 +335,13 @@ func (s *Store) takePeopleMessage(message string, at time.Time, query string, ar
 	} else if n == 0 {
 		return false, ErrPeopleMessageTaken
 	}
-	if res, err = tx.Exec(query, args...); err != nil {
-		return false, err
-	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return false, err
+	for _, w := range writes {
+		if res, err = tx.Exec(w.query, w.args...); err != nil {
+			return false, err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return false, err
+		}
 	}
 	return true, tx.Commit()
 }
@@ -330,13 +350,18 @@ func (s *Store) takePeopleMessage(message string, at time.Time, query string, ar
 // moves the reading on in the same write. The first answer wins; false is one
 // too late.
 func (s *Store) AnswerPeopleAsk(id, message, choice, answer string, at, now time.Time) (bool, error) {
-	return s.takePeopleMessage(message, now, `UPDATE people_asks SET answer_state = 'pending', choice = ?, answer = ?, answer_tries = 0, answer_next_at = ?, read_to = ?
-WHERE id = ? AND answer_state = '' AND closed_at IS NULL`, choice, answer, now.UTC(), at.UTC(), id)
+	return s.takePeopleMessage(message, now, peopleWrite{`UPDATE people_asks SET answer_state = 'pending', choice = ?, answer = ?, answer_tries = 0, answer_next_at = ?, read_to = ?
+WHERE id = ? AND answer_state = '' AND closed_at IS NULL`, []any{choice, answer, now.UTC(), at.UTC(), id}})
 }
 
-// NotePeopleAsk owes the person a line about their message, written at at.
-func (s *Store) NotePeopleAsk(id, message, note string, at, now time.Time) error {
-	_, err := s.takePeopleMessage(message, now, `UPDATE people_asks SET note = ?, note_seq = note_seq + 1, read_to = ? WHERE id = ?`, note, at.UTC(), id)
+// NotePeopleAsks owes the person a line, by ask id, about their one message,
+// written at at.
+func (s *Store) NotePeopleAsks(message string, notes map[string]string, at, now time.Time) error {
+	var writes []peopleWrite
+	for id, note := range notes {
+		writes = append(writes, peopleWrite{`UPDATE people_asks SET note = ?, note_seq = note_seq + 1, read_to = ? WHERE id = ?`, []any{note, at.UTC(), id}})
+	}
+	_, err := s.takePeopleMessage(message, now, writes...)
 	return err
 }
 

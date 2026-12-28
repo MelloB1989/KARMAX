@@ -981,7 +981,7 @@ func Guarded(ctx context.Context, o Outgoing, send func(ctx context.Context) err
 	}
 	// Sending (the claim at the provider) is marked inside Door, past the
 	// answer check; AtWire re-checks it there for a paced channel.
-	err = Door(p.Wire(ctx), Exit{Way: WayTool, Service: o.Service, Account: o.Account, Target: o.Target, Thread: o.Thread, Text: o.Text, Producer: o.Producer}, send) // door.go
+	err = Door(p.Wire(ctx), Exit{Way: WayTool, Service: o.Service, Account: o.Account, Target: o.Target, Thread: o.Thread, Text: o.Text, Producer: o.Producer}, writtenDown(o, send)) // door.go
 	p.Done(err)
 	return err
 }
