@@ -14,7 +14,8 @@ of them off and turn them on one at a time.
   - A switch with levels also takes its level names: `shadow` for
     `KARMAX_WORK`, `KARMAX_PEOPLE`, `KARMAX_MEMORY_SCOPES` and
     `KARMAX_MEMORY_FACTCHECK`, which also takes `fields`; `told` and
-    `mark` for `KARMAX_MEMORY_FACTS`; `merge` for `KARMAX_MEMORY_RECONCILE`.
+    `mark` for `KARMAX_MEMORY_FACTS`; `merge` for `KARMAX_MEMORY_RECONCILE`;
+    `suggest`, its only level, for `KARMAX_MEMORY_ROUTING`.
     `on` (or `1`, `true`, `yes`) is the full `on` level.
   - A switch that holds a time takes a positive Go duration such as `30s` or
     `5m`. If it can be off, `0`, `0s` and the off words turn it off, and the on
@@ -316,6 +317,15 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **Check:** Log `memory: people dir (shadow)` with the path and where it would have gone. While it is `on`, only you read a `rules.md`, and the store's own agent (`Ask`) answers only you.
 - **Open rows:** `subject_slugs`, `subject_aliases` and `subject_unresolved` (type `person`), `memory_path_aliases`, `memory_moved_facts` and `memory_moves`. Notes already in a folder stay there when it is turned off.
 - **Back:** Unset and restart. New notes are filed as before; folders stay readable.
+
+### KARMAX_MEMORY_ROUTING
+
+- **On:** `suggest`: for each fact the chat memory loops store as a note, KARMAX records whether everybody in its boundary could be told it. `karmax memory suggestions` lists those notes with their text, source and reason; `karmax memory suggestions yes <number>` shares one the way `karmax memory open` does, and `no <number>` is remembered. Nothing is shared, moved or withheld without your yes. `on`, `1`, `true` and `yes` are `suggest` too. Unset or the off words are off; any other value is off, with the start warning. Restart.
+- **First:** The decision model (`reflex:`), a shared section for the boundary (`memory: shared:`), and the chats' boundary, which is only known with `KARMAX_WORK` set. A chat whose boundary is not known, a direct chat and a boundary without a shared section never lead to a suggestion.
+- **With:** The model that reads the chats is asked who may know each fact in the same call, so its prompt and answer are a little longer; it can only narrow what the decision model says. Each fact that no rule keeps back costs one call of the decision model, counted as `memory-routing` in `KARMAX_JEV_DAILY`. When that model is away, slow or over its limit, facts are stored as always and nothing is recorded about them. Facts learned as claims (`KARMAX_MEMORY_FACTS` set to `on` or `told`) are not looked at.
+- **Check:** `karmax memory suggestions`. A note is listed only when every fact in it was found fit to share, so one that also holds older facts is not listed.
+- **Open rows:** `memory_routes` holds ids, hashes and probabilities; `kv_memory`, groups `memory-suggestion-answers` and `memory-suggestion-numbers`, holds your answers and, for each number, the note's path and the sum of its text. None holds a memory's text. New notes from a group chat also carry `several` in their source.
+- **Back:** Unset and restart. What you said yes to stays shared until `karmax memory close`.
 
 ### KARMAX_MEMORY_SCOPES
 

@@ -14,6 +14,7 @@ import (
 // notScrubbed are the tables a deletion does not look in, and why. A new
 // table fails the test below until it is here or in scrubTables.
 var notScrubbed = map[string]string{
+	"memory_routes":              "ids, a hash and probabilities: never a memory's words",
 	"notifications":              "what KARMAX told or sent somebody: a record of what it did",
 	"attention_items":            "what KARMAX told or sent somebody: a record of what it did",
 	"ops_asks":                   "what KARMAX told or sent somebody: a record of what it did",

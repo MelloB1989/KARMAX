@@ -1,0 +1,92 @@
+package memsuggest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/MelloB1989/karma/ai/jev"
+)
+
+type cases struct {
+	Assistant  string   `json:"assistant"`
+	Candidates []Person `json:"candidates"`
+	Cases      []struct {
+		Name  string `json:"name"`
+		Open  bool   `json:"open"`
+		Asked Asked  `json:"asked"`
+		Want  struct {
+			Audience string   `json:"audience"`
+			People   []string `json:"people"`
+		} `json:"want"`
+	} `json:"cases"`
+}
+
+func readCases(t *testing.T) cases {
+	t.Helper()
+	b, err := os.ReadFile("testdata/audience-cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c cases
+	if err := json.Unmarshal(b, &c); err != nil || len(c.Cases) == 0 {
+		t.Fatalf("%d cases, %v", len(c.Cases), err)
+	}
+	return c
+}
+
+func TestTheCases(t *testing.T) {
+	all := readCases(t)
+	for _, c := range all.Cases {
+		s := Setting{Assistant: []string{all.Assistant}, Open: c.Open, Candidates: all.Candidates}
+		v := Decide(s, c.Asked)
+		if v.Audience != c.Want.Audience || !slices.Equal(v.People, c.Want.People) {
+			t.Errorf("%s: %+v, want %+v", c.Name, v, c.Want)
+		}
+		if early, ok := Settled(s, c.Asked); ok && (early.Audience == ForShared || v.Audience == ForShared) {
+			t.Errorf("%s: settled without a model as %+v, decided as %+v", c.Name, early, v)
+		}
+	}
+}
+
+func jevSays(shared, private float64) *jev.Result {
+	return &jev.Result{Answers: jev.Answers{
+		"aud":     {Type: jev.TypeChoice, Choice: ForShared, Probabilities: map[string]float64{ForShared: shared}},
+		"private": {Type: jev.TypeNoul, Noul: private},
+	}}
+}
+
+func TestTheDecisionModelIsAskedOnceAndOnlyWhenItCouldShare(t *testing.T) {
+	calls := 0
+	ask := func(_ context.Context, state any, qs jev.Questions) (*jev.Result, error) {
+		calls++
+		return jevSays(.97, .02), nil
+	}
+	ctx, open := context.Background(), Setting{Open: true}
+	v, p, err := Ask(ctx, ask, open, Asked{Fields: "Fennel ships on Monday."})
+	if err != nil || v.Audience != ForShared || calls != 1 || p[ForShared] != .97 || p["private"] != .02 {
+		t.Fatalf("%+v %v %v, %d calls", v, p, err, calls)
+	}
+	for text, s := range map[string]Setting{"The staging password: hunter2hunter2": open, "Ravi has surgery.": open, "Fennel ships on Monday.": {}} {
+		if v, _, err := Ask(ctx, ask, s, Asked{Fields: text}); err != nil || v.Audience == ForShared || calls != 1 {
+			t.Errorf("%q: %+v %v, %d calls", text, v, err, calls)
+		}
+	}
+}
+
+func TestWithoutAnAnswerThereIsNoVerdict(t *testing.T) {
+	a, s := Asked{Fields: "Fennel ships on Monday."}, Setting{Open: true}
+	for name, ask := range map[string]Asker{
+		"none":   nil,
+		"failed": func(context.Context, any, jev.Questions) (*jev.Result, error) { return nil, errors.New("away") },
+		"empty":  func(context.Context, any, jev.Questions) (*jev.Result, error) { return &jev.Result{}, nil },
+		"no":     func(context.Context, any, jev.Questions) (*jev.Result, error) { return nil, nil },
+	} {
+		if v, _, err := Ask(context.Background(), ask, s, a); !errors.Is(err, ErrNoAnswer) || v.Audience != "" {
+			t.Errorf("%s: %+v %v", name, v, err)
+		}
+	}
+}

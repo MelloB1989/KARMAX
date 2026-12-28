@@ -72,6 +72,7 @@ type op struct {
 	Importance string `json:"importance"`
 	Kind       string `json:"kind"`
 	memory.RecordHints
+	opAudience
 	When string `json:"when"`
 }
 
@@ -87,7 +88,13 @@ func (s *Syncer) extract(ctx context.Context, chat Chat, ms []Message, lines []s
 	if service == "" {
 		service = "chats"
 	}
-	fmt.Fprintf(&b, extractInstructions(), s.cfg.Operator, service)
+	ask := extractInstructions()
+	var said *batchSaid
+	if s.cfg.Audience != nil {
+		src.Several = chat.IsGroup
+		ask, said = askAudience(ask), &batchSaid{src, s.said(chat, ms)}
+	}
+	fmt.Fprintf(&b, ask, s.cfg.Operator, service)
 	if chat.Name != "" {
 		fmt.Fprintf(&b, "\nCHAT: %s (%s)\n\nMEMORY:\n", chat.Name, s.where(chat))
 	} else {
@@ -100,7 +107,10 @@ func (s *Syncer) extract(ctx context.Context, chat Chat, ms []Message, lines []s
 		fmt.Fprintf(&b, "[%d] %s\n", i+1, oneLine(r.Entry.Content, 300))
 	}
 	b.WriteString("\nMESSAGES:\n")
-	for _, l := range lines {
+	for i, l := range lines {
+		if said != nil {
+			fmt.Fprintf(&b, "m%d ", i+1)
+		}
 		b.WriteString(l + "\n")
 	}
 
@@ -115,7 +125,7 @@ func (s *Syncer) extract(ctx context.Context, chat Chat, ms []Message, lines []s
 		s.log.Warn(s.cfg.Name+": unreadable extraction; batch skipped", zapChat(chat), zapErr(err))
 		return nil
 	}
-	s.apply(ctx, ops, shown, src, res)
+	s.apply(ctx, ops, shown, src, said, res)
 	return nil
 }
 

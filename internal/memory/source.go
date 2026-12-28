@@ -51,6 +51,10 @@ type Source struct {
 	// Group says the chat is known to be of several people. Like Writer it only
 	// helps tell whom a name means, and is never stored.
 	Group bool `json:"-"`
+	// Several is Group for a note whose record keeps it, so that the note can be
+	// opened later (Scopes.Open): of a Google Chat space nothing else tells it
+	// from a direct chat. Set with KARMAX_MEMORY_ROUTING=suggest.
+	Several bool `json:"several,omitempty"`
 	// whole is MemoryEntry.Whole, for saidWithin.
 	whole bool
 	// Operator says the work is the operator's own: a message in their own chat,
@@ -85,7 +89,7 @@ func (s Source) Known() bool {
 
 // several reports a chat known to be of several people.
 func (s Source) several() bool {
-	return s.Group || strings.HasSuffix(strings.ToLower(s.Chat), "@g.us")
+	return s.Group || s.Several || strings.HasSuffix(strings.ToLower(s.Chat), "@g.us")
 }
 
 func (s Source) audience() string {
@@ -257,6 +261,7 @@ func Narrowest(of ...Source) Source {
 		out.Operator = out.Operator && s.Operator
 		out.WriterOperator = out.WriterOperator && s.WriterOperator
 		out.Group = out.Group && s.Group
+		out.Several = out.Several && s.Several
 		out.Direct = out.Direct && s.Direct
 		out.At = laterOf(out.At, s.At)
 	}

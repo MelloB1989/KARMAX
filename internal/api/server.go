@@ -300,6 +300,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("POST /api/memory/recall-for", srv.auth(srv.handleRecallFor))
 	mux.HandleFunc("POST /api/memory/keep-for", srv.auth(srv.handleKeepFor))
 	mux.HandleFunc("POST /api/memory/open", srv.auth(srv.handleOpenMemory))
+	mux.HandleFunc("POST /api/memory/suggestions", srv.auth(srv.handleMemorySuggestions))
 	mux.HandleFunc("GET /api/memory/cleanup/question", srv.auth(srv.handleCleanupQuestion))
 	mux.HandleFunc("POST /api/memory/cleanup/answer", srv.auth(srv.handleCleanupAnswer))
 	mux.HandleFunc("GET /api/memory/marks", srv.auth(srv.handleMemoryMarks))

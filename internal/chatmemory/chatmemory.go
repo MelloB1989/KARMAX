@@ -185,6 +185,10 @@ type Config struct {
 	Facts bool
 	// Boundary is the company a chat belongs to, "" for none; nil is none.
 	Boundary func(Chat) string
+	// Audience, when set, has the model also say who may know each fact, and
+	// is given every fact that was stored with the answer. It is not asked of
+	// claims (Facts). See audience.go.
+	Audience func(ctx context.Context, e memory.MemoryEntry, c AudienceClaim)
 }
 
 // Result is what one tick did.

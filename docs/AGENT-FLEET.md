@@ -646,6 +646,8 @@ In karmax.yaml:
     karmax memory open propose --boundary acme --out list.json    # sorts the notes, opens nothing
     karmax memory open --boundary acme --list list.json           # after you have read and cut the list: it has each note whole
     karmax memory close --boundary acme --list list.json          # all of it back; or close <id>...
+    karmax memory suggestions                                     # new notes that could be shared (KARMAX_MEMORY_ROUTING=suggest)
+    karmax memory suggestions yes 3                               # shares number 3 as open does; no 3 is remembered
 
 ## From anyone's machine — the tailnet
 

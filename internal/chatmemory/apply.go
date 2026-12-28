@@ -14,7 +14,7 @@ import (
 // apply carries out what the model proposed, refusing anything it may not do:
 // touch a memory it was not shown, forget a whole document to retire one fact
 // in it, or store a secret.
-func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResult, src memory.Source, res *Result) {
+func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResult, src memory.Source, said *batchSaid, res *Result) {
 	handle := func(n int) (string, bool) {
 		if n < 1 || n > len(shown) {
 			return "", false
@@ -40,6 +40,7 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 				continue
 			}
 			res.Added++
+			s.placed(ctx, said, e, o, "")
 
 		case "update":
 			h, ok := handle(o.Memory)
@@ -58,6 +59,7 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 				continue
 			}
 			res.Updated++
+			s.placed(ctx, said, e, o, shown[o.Memory-1].Entry.Content)
 			if kept[0] != nil {
 				// Kept beside its correction, which is newer and so wins.
 				s.log.Info(s.cfg.Name+": corrected fact kept beside its correction", zap.String("memory", h), zapErr(kept[0]))

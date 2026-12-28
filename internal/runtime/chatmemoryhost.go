@@ -140,6 +140,9 @@ type chatMemoryDeps struct {
 	// Revisions takes edits and deletions to the loops; nil when they do
 	// not reach memory.
 	Revisions *memoryReviser
+	// Suggest records which facts could be told to everybody; nil when
+	// KARMAX_MEMORY_ROUTING is off.
+	Suggest *memorySuggester
 }
 
 // start registers the loop when it is on, reading src. tune sets what only
@@ -163,6 +166,9 @@ func (m chatMemory) start(d chatMemoryDeps, src chatmemory.Source, tune func(*ch
 	}
 	if memory.FactsFromEnv().Learns() { // else what is said is kept in notes
 		cfg.Facts, cfg.Boundary = true, chatBoundary(d.Store, m.Tag, d.Log)
+	}
+	if d.Suggest != nil {
+		d.Suggest.tune(&cfg, chatBoundary(d.Store, m.Tag, d.Log))
 	}
 	syncer := chatmemory.New(cfg, src, d.Memory, m.cursors(d.Store), sent,
 		func(ctx context.Context, prompt string) (string, error) { return d.Extract(ctx, m.Loop, prompt) }, d.Log)
