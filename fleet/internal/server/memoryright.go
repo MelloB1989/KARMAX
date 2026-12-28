@@ -222,7 +222,7 @@ func (g *Groups) reach(theirs []Grant, login string, isAdmin bool, admin func(st
 
 // readAlong cuts is by the groups whose people may read along.
 func (g *Groups) readAlong(is memoryReach, login string, admin func(string) bool, about func(allow.Rule) bool, reads func(Grant) bool) memoryReach {
-	for name, gr := range g.now() {
+	for name, gr := range g.named() {
 		if one := (Grant{name, gr}); reads(one) {
 			some, least := g.others(one, login, admin, about)
 			if !some {
@@ -261,7 +261,7 @@ func (g *Groups) ownerReach(o, s fleetapi.DeskSession) string {
 // actsAs cuts is by the groups whose people may start sessions as the OS user
 // of s, and so read its files; shared says that there are such people.
 func (g *Groups) actsAs(is memoryReach, s fleetapi.DeskSession, login string, admin func(string) bool) (_ memoryReach, shared bool) {
-	for name, gr := range g.now() {
+	for name, gr := range g.named() {
 		if gr.User != s.User || s.User == "" && !gr.AsOperator {
 			continue
 		}
@@ -279,7 +279,7 @@ func (g *Groups) actsAs(is memoryReach, s fleetapi.DeskSession, login string, ad
 // session of the OS user of s: its Claude Code runs commands for them, which
 // read the files of s. some says that there are such people.
 func (g *Groups) writeAs(is memoryReach, s fleetapi.DeskSession, all []fleetapi.DeskSession, login string, admin func(string) bool) (_ memoryReach, some bool) {
-	for name, gr := range g.now() {
+	for name, gr := range g.named() {
 		if !slices.ContainsFunc(all, func(o fleetapi.DeskSession) bool {
 			if o.User != s.User || o.Name == s.Name {
 				return false
