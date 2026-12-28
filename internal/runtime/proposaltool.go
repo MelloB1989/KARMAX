@@ -466,6 +466,8 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 			}
 			switch out := decision(byOperator, sayingOf(own, code), true, false, 1); {
 			case out == approve && word == "yes", out == reject && word == "no":
+			case out == leaveOpen && word == "yes" && conditional(own, code) && approvalCodes.anotherIn(own, p.ID):
+				return "", errTwoCodes // a yes to two is no condition on the first
 			case out == leaveOpen && word == "yes" && conditional(own, code):
 				return "", errCondition{clipRunes(own, 1000)}
 			default:
@@ -579,6 +581,9 @@ const (
 	// inMindFor is how long an approval stays what a plain yes is to.
 	inMindFor = 24 * time.Hour
 )
+
+// errTwoCodes is a yes to more than one approval. It decides none of them.
+var errTwoCodes = errors.New("one code in one message: answer each approval in a message of its own")
 
 // errMisused is a code void because a message misused it.
 var errMisused = errNeedsCode{"a message other than the request misused its code, or the request's message was changed, so that code is void"}
