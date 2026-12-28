@@ -72,7 +72,11 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	if group, _ := evt.Payload["is_group"].(bool); target == "" || (group && !a.InOperatorChat(evt)) {
 		return false
 	}
-	if a.answeredSince(in.batch, target, started.Truncate(time.Second), in.older) {
+	if in.work.cut() {
+		if a.spokeInChat(in.work) {
+			return false
+		}
+	} else if a.answeredSince(in.batch, target, started.Truncate(time.Second), in.older) {
 		return false
 	}
 	// Named also when an earlier word told of it: only a turn that is known to

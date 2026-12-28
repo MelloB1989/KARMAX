@@ -1934,6 +1934,15 @@ func (a *Agent) answeredSince(b *turnBatch, target string, since time.Time, olde
 // sending to target. known is false when there may be more than it says, for
 // something could not be read.
 func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older map[string]bool) (said []string, known bool) {
+	rows, known := a.replyRows(b, target, since, older)
+	for _, r := range rows {
+		said = append(said, r.Content)
+	}
+	return said, known
+}
+
+// replyRows is repliesOf with each message as it is on record.
+func (a *Agent) replyRows(b *turnBatch, target string, since time.Time, older map[string]bool) (said []store.StoredChannelMessage, known bool) {
 	if a.store == nil || target == "" {
 		return nil, true
 	}
@@ -1988,7 +1997,7 @@ func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older ma
 		case b != nil && l != nil && l.mayBeAnothers(b, r):
 			continue // nothing shows it to be b's
 		}
-		said = append(said, r.Content)
+		said = append(said, r)
 	}
 	return said, known
 }

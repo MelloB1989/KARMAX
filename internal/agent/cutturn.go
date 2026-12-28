@@ -157,12 +157,7 @@ func (a *Agent) mayHaveSent(w *turnWork) bool {
 	}
 	older := w.olderSends()
 	rows = slices.DeleteFunc(rows, func(r store.StoredChannelMessage) bool { return older[r.ID] || !agentsSend(r) })
-	for _, whose := range a.whoseSends(w, rows) {
-		if whose == itsOwn || whose == nobodySays {
-			return true
-		}
-	}
-	return false
+	return a.anyCounts(w, rows)
 }
 
 // mayHaveSpoken is spokeInChat for a turn whose model was asked, and also true when
@@ -171,15 +166,25 @@ func (a *Agent) mayHaveSpoken(w *turnWork) bool {
 	if w.evt.Kind != bus.EventCommsMessage {
 		return false
 	}
-	said, known := a.repliesOf(nil, chatOf(w.evt), w.since().Truncate(time.Second), w.olderSends())
-	return len(said) > 0 || !known && w.asked.Load()
+	said, known := a.saidInChat(w)
+	return said || !known && w.asked.Load()
 }
 
-// spokeInChat reports whether something went to the message's own chat since
-// its turn began, by whatever route. Only for a turn whose model had finished
-// is that its answer.
+// spokeInChat reports whether the turn sent something to the message's own chat,
+// by whatever route. Only for a turn whose model had finished is that its answer.
 func (a *Agent) spokeInChat(w *turnWork) bool {
-	return w.evt.Kind == bus.EventCommsMessage && a.repliedSince(chatOf(w.evt), w.since().Truncate(time.Second), w.olderSends())
+	if w.evt.Kind != bus.EventCommsMessage {
+		return false
+	}
+	said, _ := a.saidInChat(w)
+	return said
+}
+
+// saidInChat is spokeInChat, and whether the chat could be read. What is
+// another's there does not count, as in mayHaveSent.
+func (a *Agent) saidInChat(w *turnWork) (said, known bool) {
+	rows, known := a.replyRows(nil, chatOf(w.evt), w.since().Truncate(time.Second), w.olderSends())
+	return a.anyCounts(w, rows), known
 }
 
 // goOnAsTask hands a cut turn's request to a task. The task is also told what
@@ -285,13 +290,10 @@ func (a *Agent) atWork(w *turnWork) func() {
 	if a.turnsAtWork == nil {
 		a.turnsAtWork = map[*turnWork]bool{}
 	}
-	for other := range a.turnsAtWork {
-		other.besideOf(&w.sends)
-		w.besideOf(&other.sends)
-	}
 	a.turnsAtWork[w] = true
+	leave := joinWork(a.store, &w.sends, w)
 	return func() {
-		w.sends.end()
+		leave()
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		delete(a.turnsAtWork, w)

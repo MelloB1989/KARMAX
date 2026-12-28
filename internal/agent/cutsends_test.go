@@ -64,7 +64,9 @@ func TestWhoseASendIsWhenAStopCutsATurn(t *testing.T) {
 		"another turn's":                    {turn: "other", at: now},
 		"another turn's, beside it":         {turn: "other", at: now, beside: true},
 		"a shell's":                         {turn: "", at: now, counts: true, inDoubt: true},
-		"a shell's, beside another":         {turn: "", at: now, beside: true, counts: true, inDoubt: true},
+		"a shell's, beside another":         {turn: "", at: now, beside: true, inDoubt: true},
+		"said again, beside another":        {turn: "other", repeat: "asked for", at: now, beside: true, inDoubt: true},
+		"its own said again, beside one":    {turn: "mine", repeat: "asked for", at: now, beside: true, counts: true, inDoubt: true},
 		"said again":                        {turn: "other", repeat: "asked for", at: now, counts: true, inDoubt: true},
 		"the same words long ago":           {turn: "other", at: now.Add(-time.Hour), counts: true, done: true},
 		"on no record, alone":               {turn: "-", counts: true, done: true},
@@ -268,5 +270,132 @@ func TestAnIdleTurnOverSeveralEventsDoesNotReportUnreadSends(t *testing.T) {
 	a.deliverReport(in, in.events[0], time.Now(), "Noted.")
 	if len(got) != 0 {
 		t.Errorf("it ran no tool, and reports %q", got)
+	}
+}
+
+// The same goes for what went to the question's own chat, in the decision, in the
+// notice and when the process gives up waiting for the turn.
+func TestWhoseASendToTheQuestionsOwnChatIs(t *testing.T) {
+	for name, c := range map[string]struct {
+		turn   string // the ledger's; "-" is not in the ledger
+		beside bool
+		counts bool
+	}{
+		"its own":                           {turn: "mine", beside: true, counts: true},
+		"another turn's":                    {turn: "other"},
+		"a shell's":                         {turn: "", counts: true},
+		"a shell's, beside another":         {turn: "", beside: true},
+		"on no record, alone":               {turn: "-", counts: true},
+		"on no record, with another beside": {turn: "-", beside: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newR10(t, "openai", saysFine)
+			if c.beside {
+				other := &turnWork{run: context.Background(), evt: accountEvent(false), started: time.Now()}
+				t.Cleanup(r.a.atWork(other))
+				other.modelAsked()
+			}
+			e := says("op-1", "one")
+			e.ID = "mine"
+			w := r.cutWork(e)
+			r.wentOut("o", "op-1", "Dana wants a review.", time.Now())
+			if c.turn != "-" {
+				r.inLedger("k", comms.SendRecord{Target: "op-1", Text: "Dana wants a review.", Turn: c.turn, State: comms.SendSent, At: time.Now()})
+			}
+			if got := r.a.mayHaveSpoken(w); got != c.counts {
+				t.Errorf("it counts as having spoken: %v, want %v", got, c.counts)
+			}
+			if got := r.a.spokeInChat(w); got != c.counts {
+				t.Errorf("it counts as its answer: %v, want %v", got, c.counts)
+			}
+			r.a.tellCut(w, nil, true)
+			if told := len(r.told) > 0; told == c.counts {
+				t.Errorf("told in the chat: %v, though its own send is there: %v", told, c.counts)
+			}
+		})
+	}
+}
+
+// Who else was at work: only while it could send, only in this store, and for a
+// task by its round, or by its row while that waits for no later time.
+func TestWhoElseWasAtWorkWhenASendCame(t *testing.T) {
+	later, now := time.Now().Add(time.Hour), time.Now()
+	task := func(status string, next *time.Time) func(*r10Rig) {
+		return func(r *r10Rig) {
+			if _, err := r.st.CreateTask(store.Task{AgentID: "a", Goal: "send it", Status: status, NextActionAt: next}); err != nil {
+				r.t.Fatal(err)
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		before func(*r10Rig)
+		counts bool
+	}{
+		"nobody": {func(*r10Rig) {}, true},
+		"a round": {func(r *r10Rig) {
+			began, ended := TaskRoundAtWork(r.st)
+			began()
+			r.t.Cleanup(ended)
+		}, false},
+		"a round not given to its session": {func(r *r10Rig) {
+			_, ended := TaskRoundAtWork(r.st)
+			r.t.Cleanup(ended)
+		}, true},
+		"a round of another store": {func(r *r10Rig) {
+			began, ended := TaskRoundAtWork(newR10(r.t, "openai", saysFine).st)
+			began()
+			r.t.Cleanup(ended)
+		}, true},
+		"a round that ended": {func(r *r10Rig) {
+			began, ended := TaskRoundAtWork(r.st)
+			began()
+			ended()
+		}, true},
+		"a task in hand":              {task(store.TaskWorking, nil), false},
+		"a task that is due":          {task(store.TaskWorking, &now), false},
+		"a task between two rounds":   {task(store.TaskWorking, &later), true},
+		"a task that waits its first": {task(store.TaskOpen, nil), true},
+	} {
+		for _, ledger := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, ledger %v", name, ledger), func(t *testing.T) {
+				r := newR10(t, "openai", saysFine)
+				c.before(r)
+				w := r.cutWork(says("op-1", "one"))
+				at := time.Now().Add(2 * time.Second)
+				r.wentOut("o", "client-1", "the invoice", at)
+				if ledger {
+					r.inLedger("k", comms.SendRecord{Target: "client-1", Text: "the invoice", State: comms.SendSent, At: at})
+				}
+				if got := r.a.cutAfterActing(w, nil, errors.New("cut")); got != c.counts {
+					t.Errorf("it counts as the turn's: %v, want %v", got, c.counts)
+				}
+				r.a.tellCut(w, nil, true)
+				if told := strings.Join(r.told, "\n"); !strings.Contains(told, "the invoice") || !c.counts && strings.Contains(told, "Already done") {
+					t.Errorf("told %q", told)
+				}
+			})
+		}
+	}
+}
+
+// A round that begins while the turn is at work is beside it too, and leaves
+// nothing behind when it is over.
+func TestARoundThatBeginsDuringATurnIsBesideIt(t *testing.T) {
+	r := newR10(t, "openai", saysFine)
+	w := r.cutWork(says("op-1", "one"))
+	began, ended := TaskRoundAtWork(r.st)
+	began()
+	r.wentOut("o", "client-1", "the invoice", time.Now())
+	ended()
+	ended()
+	if r.a.cutAfterActing(w, nil, errors.New("cut")) {
+		t.Error("the round may have sent it, and the question is given up")
+	}
+	workHere.mu.Lock()
+	defer workHere.mu.Unlock()
+	for _, at := range workHere.at {
+		if at.st == r.st && at.turn == nil {
+			t.Error("the round is still listed")
+		}
 	}
 }
