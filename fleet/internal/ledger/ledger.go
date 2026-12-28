@@ -164,6 +164,7 @@ func migrate(db *sql.DB) error {
 		{"merges", "checked", "TEXT"},
 		{"merges", "nonce", "TEXT"},
 		{"merges", "learned", "TEXT"},
+		{"merges", "note", "TEXT"},
 		{"projects", "close_at", "INTEGER"},
 		{"projects", "closed_at", "INTEGER"},
 		{"projects", "contacts", "TEXT"},

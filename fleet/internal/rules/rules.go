@@ -62,7 +62,7 @@ const (
 	maxLine = 300 // bytes of one line
 )
 
-// Load reads each directory's rules file, in order; a directory without one has none.
+// Load reads each directory's rules file, in order. A directory may have none, but not all of them.
 func Load(dirs []string) (Set, error) {
 	var out Set
 	for _, d := range dirs {
@@ -71,6 +71,9 @@ func Load(dirs []string) (Set, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			if _, derr := os.Stat(d); derr != nil {
 				return nil, fmt.Errorf("skills library: %w", derr) // a library that went away is not one without rules
+			}
+			if _, derr := os.Lstat(filepath.Join(d, "rules.yml")); derr == nil {
+				return nil, fmt.Errorf("%s: it is not read: name it %s", filepath.Join(d, "rules.yml"), FileName)
 			}
 			continue
 		}
@@ -83,7 +86,44 @@ func Load(dirs []string) (Set, error) {
 		}
 		out = append(out, s...)
 	}
+	if len(dirs) > 0 && len(out) == 0 {
+		return nil, fmt.Errorf("no rule in %s: nothing would be checked", strings.Join(dirs, ", "))
+	}
 	return out, nil
+}
+
+// Warnings are what the rules allow and probably do not mean to.
+func (s Set) Warnings() []string {
+	var out []string
+	for _, r := range s {
+		for _, p := range r.Patterns {
+			if strings.Contains(p, ".*") || strings.Contains(p, ".+") {
+				out = append(out, fmt.Sprintf("rule %s: the command pattern %q takes anything in one place, also a flag that tests less", r.Name, p))
+			}
+		}
+	}
+	return out
+}
+
+// Missed says which of the rules for a repo a task of a kind may have missed, "" when none: no rule applies to it, or
+// it has no kind and the repo has rules by kind.
+func (s Set) Missed(repo, kind string) string {
+	now, later := s.For(repo, kind)
+	if kind == "" {
+		var kinds []string
+		for _, r := range s {
+			if r.inRepo(repo) {
+				kinds = append(kinds, r.Kinds...)
+			}
+		}
+		if slices.Sort(kinds); len(kinds) > 0 {
+			return fmt.Sprintf("the task has no kind, and there are rules by kind (%s)", strings.Join(slices.Compact(kinds), ", "))
+		}
+	}
+	if len(now)+len(later) == 0 {
+		return fmt.Sprintf("no rule is about the repo %q", repo)
+	}
+	return ""
 }
 
 // Parse reads a rules file. An unknown field, check or a rule that would do nothing is an error: a rule that does not
@@ -99,6 +139,9 @@ func Parse(b []byte) (Set, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(&f); err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
+	}
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return nil, errors.New("a second YAML document (after ---) would not be read: keep every rule in the first")
 	}
 	var errs []error
 	seen := map[string]bool{}

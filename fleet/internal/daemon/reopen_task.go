@@ -402,7 +402,10 @@ func (f *Fleet) reserveReopened(ctx context.Context, t *ledger.Task, session str
 		return "", nil, err
 	}
 	for i, e := range names {
-		names[i] = parseEntry(e).name
+		s := parseEntry(e)
+		if names[i] = s.name; s.source == "library" {
+			names[i] = fromLibrary + s.name
+		}
 	}
 	project, _ := f.db.TaskProject(t.ID)
 	var skills []taskSkill

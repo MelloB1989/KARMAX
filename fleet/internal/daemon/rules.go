@@ -20,11 +20,18 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
-// rulingState counts the reports sent back, by task.
+// rulingState counts the reports sent back, by task, and keeps the last rules that could be read.
 type rulingState struct {
 	mu   sync.Mutex
 	back map[string]int
+
+	setMu sync.Mutex
+	good  rules.Set
+	told  string // the trouble with the rules files that was last told
 }
+
+// errRules is what every trouble with the rules files wraps.
+var errRules = errors.New("the fleet's rules")
 
 // maxSentBack is how often a task's report is sent back. The next one goes through with what it lacks noted on it: a
 // report is never lost to a check its agent cannot meet, and the merge gate checks the change again.
@@ -33,13 +40,78 @@ const maxSentBack = 3
 // reportCheckTimeout bounds the checks of one report, whose agent waits for the answer.
 const reportCheckTimeout = 30 * time.Second
 
-// ruleSet is the fleet's rules, read as they are now.
+// ruleSet is the fleet's rules, read as they are now. When they cannot be read, the last good ones stay in force; with
+// none since fleetd started it is an error. Either way you are told, once for each trouble.
 func (f *Fleet) ruleSet() (rules.Set, error) {
+	r := &f.ruling
+	r.setMu.Lock()
+	defer r.setMu.Unlock()
 	s, err := rules.Load(f.cfg.Skills.LibraryDirs(f.cfg.Home))
-	if err != nil {
-		return nil, fmt.Errorf("the fleet's rules: %w", err)
+	trouble := ""
+	switch {
+	case err != nil && r.good != nil:
+		trouble = fmt.Sprintf("the fleet's rules cannot be read, the last good ones stay in force until fleetd restarts: %v", err)
+	case err != nil:
+		trouble = fmt.Sprintf("the fleet's rules cannot be read, so no ruled task starts and no merge passes: %v", err)
+	default:
+		r.good = s
+		if w := s.Warnings(); len(w) > 0 {
+			trouble = "the fleet's rules: " + strings.Join(w, "; ")
+		}
 	}
-	return s, nil
+	if trouble != "" && trouble != r.told {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		f.alert(ctx, fleetdAgent, trouble)
+		cancel()
+	}
+	r.told = trouble
+	if err != nil && r.good == nil {
+		return nil, fmt.Errorf("%w: %w", errRules, err)
+	}
+	return r.good, nil
+}
+
+// noRule says, for people, that a task of a kind in a repo is not checked by rule, or perhaps not by all it should be.
+func (f *Fleet) noRule(repo, kind string) string {
+	if len(f.cfg.Skills.Library) == 0 {
+		return ""
+	}
+	set, err := f.ruleSet()
+	if err != nil {
+		return ""
+	}
+	return set.Missed(repo, kind)
+}
+
+// unstartable tells the lead once of a plan task that cannot start until somebody changes its skills, its kind or the
+// rules, and notes it on the task; false when err is of another sort. It is tried again each tick.
+func (f *Fleet) unstartable(ctx context.Context, p ledger.Project, t *ledger.PlanTask, err error, now time.Time) bool {
+	if !errors.Is(err, ErrBadInput) && !errors.Is(err, errRules) {
+		return false
+	}
+	note := cannotStartNote + oneLine(err.Error())
+	if t.Note != note {
+		f.casPlan(t, ledger.PlanTaskUpdate{Note: &note}, now)
+	}
+	f.tellLeadOnce(ctx, p, unstartableKey(t.ID)+note, fmt.Sprintf("plan task %s cannot start: %s. fleetd tries again by itself once that is put right.", t.ID, oneLine(err.Error())), now)
+	return true
+}
+
+const cannotStartNote = "cannot start: "
+
+func unstartableKey(item string) string { return "unstartable:" + item + ":" }
+
+// startedByRule clears what unstartable noted, and tells the lead when no rule looks at the plan task that started.
+func (f *Fleet) startedByRule(ctx context.Context, p ledger.Project, t *ledger.PlanTask, now time.Time) {
+	if strings.HasPrefix(t.Note, cannotStartNote) {
+		f.casPlan(t, ledger.PlanTaskUpdate{Note: ptr("")}, now)
+		if err := f.db.ForgetTold(p.ID, unstartableKey(t.ID), nil); err != nil {
+			f.Log("ledger: told %s: %v", p.ID, err)
+		}
+	}
+	if why := f.noRule(firstNonEmpty(t.Repo, p.Repo), t.Kind); why != "" {
+		f.tellLeadOnce(ctx, p, "norule:"+t.ID+":"+why, fmt.Sprintf("plan task %s started, but %s: what no rule covers is not checked by rule.", t.ID, why), now)
+	}
 }
 
 // ruledSkills is a run's skills with those the rules add, and notes on the run whether the rules apply to it: they do
@@ -69,7 +141,11 @@ func (f *Fleet) withRules(names []string, repo, kind string) ([]string, error) {
 		return nil, fmt.Errorf("%w: no rule knows the kind %q: want one of %s", ErrBadInput, kind, cmp.Or(strings.Join(kinds, ", "), "none"))
 	}
 	now, later := set.For(repo, kind)
-	return slices.Concat(names, now.Skills(), later.Skills()), nil // taskSkills takes each once
+	names = slices.Clone(names)
+	for _, n := range slices.Concat(now, later).Skills() {
+		names = append(names, fromLibrary+n) // taskSkills takes each once
+	}
+	return names, nil
 }
 
 // rulesBrief is what a task's brief says of the rules that apply to it.
@@ -97,12 +173,34 @@ type change struct {
 	report        check.Report
 }
 
-// owed is what a change lacks of what the rules of its repo, its kind and the paths it touched require; unchecked are
-// the rules it holds by a job whose command nobody named.
-func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) (out, unchecked []string, _ error) {
+// verdict is what the rules say of a change.
+type verdict struct {
+	bad       []string // what it lacks
+	unchecked []string // the rules it holds by a job whose command nobody named
+	checked   bool     // whether any check applied to it
+}
+
+// note is what a verdict leaves open, for people; missed is what Missed says of its task.
+func (v verdict) note(missed string) string {
+	var out []string
+	if !v.checked {
+		out = append(out, "no rule applies: nothing was checked")
+	}
+	if missed != "" {
+		out = append(out, missed)
+	}
+	if len(v.unchecked) > 0 {
+		out = append(out, "command not checked: a job ended 0, but no command that counts is named by rule "+strings.Join(v.unchecked, ", "))
+	}
+	return strings.Join(out, "; ")
+}
+
+// owed is what the rules of a change's repo, its kind and the paths it touched say of it.
+func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) (verdict, error) {
+	var out, unchecked []string
 	files, err := check.Changed(ctx, c.git, c.base, c.head)
 	if err != nil {
-		return nil, nil, err
+		return verdict{}, err
 	}
 	touched := later.Touched(check.Paths(files), globMatch)
 	in := slices.Concat(now, touched)
@@ -121,7 +219,7 @@ func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) (out, 
 			err = fmt.Errorf("no check %q", k)
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("check %s: %w", k, err)
+			return verdict{}, fmt.Errorf("check %s: %w", k, err)
 		}
 		for _, b := range bad {
 			out = append(out, k+": "+b)
@@ -135,7 +233,7 @@ func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) (out, 
 	if s := touched.Skills(); len(out) > 0 && len(s) > 0 {
 		out = append(out, "the change touches paths with skills of their own; read them (~/.claude/skills/<name>/SKILL.md): "+strings.Join(s, ", "))
 	}
-	return out, unchecked, nil
+	return verdict{bad: out, unchecked: unchecked, checked: len(in.Checks()) > 0}, nil
 }
 
 // doneJobs are the jobs of the change's task (its project's, when it has one) that ended 0 on its head, newest first.
@@ -287,14 +385,16 @@ func (f *Fleet) checkReport(ctx context.Context, from, to, text string, back boo
 	}
 	cctx, cancel := context.WithTimeout(ctx, reportCheckTimeout)
 	defer cancel()
-	bad, unchecked, err := f.reportOwes(cctx, t, kind, rep)
+	v, err := f.reportOwes(cctx, t, kind, rep)
 	if err != nil {
 		f.Log("task %s: its report was not checked: %v", task, err)
 		return "\n[fleetd] This report was not checked against the fleet's rules: " + oneLine(err.Error()), nil
 	}
-	note := ""
-	if len(unchecked) > 0 {
-		note = "\n[fleetd] command not checked: a job ended 0, but no command that counts is named by rule " + strings.Join(unchecked, ", ")
+	bad, note := v.bad, ""
+	if rep.Branch != "" {
+		if note = v.note(f.noRule(t.Repo, kind)); note != "" {
+			note = "\n[fleetd] " + note
+		}
 	}
 	f.ruling.mu.Lock()
 	defer f.ruling.mu.Unlock()
@@ -315,30 +415,30 @@ func (f *Fleet) checkReport(ctx context.Context, from, to, text string, back boo
 }
 
 // reportOwes is what a report's change lacks, read in the canonical repo, where its agent's branch is by now.
-func (f *Fleet) reportOwes(ctx context.Context, t *ledger.Task, kind string, rep check.Report) (bad, unchecked []string, _ error) {
+func (f *Fleet) reportOwes(ctx context.Context, t *ledger.Task, kind string, rep check.Report) (verdict, error) {
 	set, err := f.ruleSet()
 	if err != nil {
-		return nil, nil, err
+		return verdict{}, err
 	}
 	now, later := set.For(t.Repo, kind)
 	if rep.Branch == "" {
 		if len(now.Checks()) == 0 {
-			return nil, nil, nil // work that only read: no change, nothing owed
+			return verdict{}, nil // work that only read: no change, nothing owed
 		}
-		return rep.Missing(), nil, nil
+		return verdict{bad: rep.Missing(), checked: true}, nil
 	}
 	if len(now.Checks()) == 0 && len(later.Checks()) == 0 {
-		return nil, nil, nil
+		return verdict{}, nil
 	}
 	if t.Repo == "" {
-		return nil, nil, errors.New("the task names no repo")
+		return verdict{}, errors.New("the task names no repo")
 	}
 	if err := safegit.CheckBranch(rep.Branch); err != nil {
-		return nil, nil, err
+		return verdict{}, err
 	}
 	project, err := f.db.TaskFiled(t.ID)
 	if err != nil {
-		return nil, nil, err
+		return verdict{}, err
 	}
 	base := cmp.Or(slices.Concat(now, later).Base(), "main")
 	if project != "" {
@@ -356,65 +456,83 @@ func (f *Fleet) reportOwes(ctx context.Context, t *ledger.Task, kind string, rep
 	}
 	head, err := commit("refs/heads/"+rep.Branch, "refs/remotes/origin/"+rep.Branch)
 	if err != nil {
-		return nil, nil, fmt.Errorf("branch %s: %w", rep.Branch, err)
+		return verdict{}, fmt.Errorf("branch %s: %w", rep.Branch, err)
 	}
 	if !strings.HasPrefix(head, rep.SHA) {
-		return []string{fmt.Sprintf("branch %s is at %s, not at the %s you report", rep.Branch, shortSHA(head), rep.SHA)}, nil, nil
+		return verdict{bad: []string{fmt.Sprintf("branch %s is at %s, not at the %s you report", rep.Branch, shortSHA(head), rep.SHA)}, checked: true}, nil
 	}
 	from, err := commit("refs/remotes/origin/"+base, "refs/heads/"+base)
 	if err != nil {
-		return nil, nil, fmt.Errorf("base %s: %w", base, err)
+		return verdict{}, fmt.Errorf("base %s: %w", base, err)
 	}
 	return f.owed(ctx, now, later, change{git: git, base: from, head: head, task: t.ID, project: project, report: rep})
 }
 
-// mergeRules says why a merge's change does not hold what the rules ask, "" when it does. What cannot be checked
-// does not pass.
-func (f *Fleet) mergeRules(ctx context.Context, m *ledger.Merge) string {
-	if len(f.cfg.Skills.Library) == 0 {
-		return ""
-	}
-	bad, err := func() ([]string, error) {
-		set, err := f.ruleSet()
-		if err != nil {
-			return nil, err
-		}
-		kind, _, err := f.db.TaskKind(m.Task)
-		if err != nil {
-			return nil, err
-		}
-		now, later := set.For(m.Repo, kind)
-		if len(now.Checks()) == 0 && len(later.Checks()) == 0 {
-			return nil, nil
-		}
-		gctx, cancel := context.WithTimeout(ctx, gitTimeout)
-		defer cancel()
-		dir, base, err := f.fetchBase(gctx, m.Repo, m.Base)
-		if err != nil {
-			return nil, err
-		}
-		git := func(ctx context.Context, args ...string) (string, error) { return f.git(ctx, dir, args...) }
-		c := change{git: git, base: base, head: m.Head, task: m.Task, project: m.Project}
-		rs, err := f.db.TaskReports(m.Task, 0)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range slices.Backward(rs) { // its last report on this very commit
-			if rep := check.ReadReport(agentText(r.Text)); rep.SHA != "" && strings.HasPrefix(m.Head, rep.SHA) {
-				c.report = rep
-				break
-			}
-		}
-		bad, _, err := f.owed(gctx, now, later, c)
-		return bad, err
-	}()
+// mergeRules is what the rules say of a merge's change. An error says that could not be told, which is no fault of the
+// change.
+func (f *Fleet) mergeRules(ctx context.Context, m *ledger.Merge, now time.Time) (v verdict, missed string, _ error) {
+	set, err := f.ruleSet()
 	if err != nil {
-		return "the fleet's rules could not be checked: " + err.Error()
+		return v, "", err
 	}
-	if len(bad) == 0 {
-		return ""
+	kind, _, err := f.db.TaskKind(m.Task)
+	if err != nil {
+		return v, "", err
 	}
-	return "the change does not hold what the fleet's rules ask:\n- " + strings.Join(bad, "\n- ")
+	missed = set.Missed(m.Repo, kind)
+	rnow, later := set.For(m.Repo, kind)
+	if len(rnow.Checks()) == 0 && len(later.Checks()) == 0 {
+		return v, missed, nil
+	}
+	gctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	defer cancel()
+	dir, base, err := f.fetchBase(gctx, m.Repo, m.Base)
+	if err != nil {
+		return v, missed, err
+	}
+	git := func(ctx context.Context, args ...string) (string, error) { return f.git(ctx, dir, args...) }
+	c := change{git: git, base: base, head: m.Head, task: m.Task, project: m.Project}
+	r, rep, err := f.headReport(m)
+	if err != nil {
+		return v, missed, err
+	}
+	c.report = rep
+	if v, err = f.owed(gctx, rnow, later, c); err == nil && r != nil {
+		_, err = f.db.Told(m.Project, reportKey(m, r), now) // reportedAgain looks for a later one
+	}
+	return v, missed, err
+}
+
+// headReport is the last report of a merge's task on the very commit its gates are for; nil is none.
+func (f *Fleet) headReport(m *ledger.Merge) (*ledger.Relay, check.Report, error) {
+	rs, err := f.db.TaskReports(m.Task, 0)
+	if err != nil {
+		return nil, check.Report{}, err
+	}
+	for i := range slices.Backward(rs) {
+		if rep := check.ReadReport(agentText(rs[i].Text)); rep.SHA != "" && strings.HasPrefix(m.Head, rep.SHA) {
+			return &rs[i], rep, nil
+		}
+	}
+	return nil, check.Report{}, nil
+}
+
+func reportKey(m *ledger.Merge, r *ledger.Relay) string {
+	return fmt.Sprintf("merge:%d:report:%d", m.ID, r.ID)
+}
+
+// reportedAgain says a merge that the rules hold has a report on the same commit that they have not seen: it may name
+// the job that was missing.
+func (f *Fleet) reportedAgain(m *ledger.Merge, now time.Time) bool {
+	if m.CI != ledger.GateFailed || m.CIJob != "" || len(f.cfg.Skills.Library) == 0 {
+		return false
+	}
+	r, _, err := f.headReport(m)
+	if err != nil || r == nil {
+		return false
+	}
+	first, err := f.db.Told(m.Project, reportKey(m, r), now)
+	return err == nil && first
 }
 
 var commitID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)

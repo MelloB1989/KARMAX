@@ -121,8 +121,22 @@ func TestOnlyTheCommandsARuleNamesCount(t *testing.T) {
 	}
 }
 
+func TestWhatTheRulesMayHaveMissedIsSaid(t *testing.T) {
+	s := Set{{Name: "a", Repos: []string{"shop"}, Kinds: []string{"backend"}, Paths: []string{"x/**"}, Checks: []string{CheckJob}, Patterns: []string{"go test .*"}},
+		{Name: "b", Repos: []string{"docs"}, Paths: []string{"**"}}}
+	for in, want := range map[[2]string]string{{"shop", "backend"}: "", {"shop", ""}: "no kind", {"Shop", ""}: "no rule is about", {"Shop", "backend"}: "no rule is about", {"docs", ""}: ""} {
+		if got := s.Missed(in[0], in[1]); (got == "") != (want == "") || !strings.Contains(got, want) {
+			t.Errorf("%v: %q, want %q", in, got, want)
+		}
+	}
+	if w := s.Warnings(); len(w) != 1 || !strings.Contains(w[0], "go test .*") {
+		t.Errorf("warnings: %v", w)
+	}
+}
+
 func TestARuleThatWouldNotWorkIsRefused(t *testing.T) {
 	for name, in := range map[string]string{
+		"two documents":  "rules: []\n---\nrules: [{name: a, skills: [x]}]",
 		"unknown field":  "rules: [{name: a, skill: [x]}]",
 		"unknown check":  "rules: [{name: a, kinds: [k], checks: [test]}]",
 		"checks for all": "rules: [{name: a, checks: [tests]}]",
@@ -152,8 +166,8 @@ func TestTheShippedLibraryHoldsWhatItsExampleNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, err := Parse(b)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(s.Warnings()) > 0 {
+		t.Fatal(err, s.Warnings())
 	}
 	var have []string
 	for _, k := range (&skills.Registry{Dirs: []string{lib}}).List() {
@@ -176,8 +190,19 @@ func TestTheShippedLibraryHoldsWhatItsExampleNames(t *testing.T) {
 
 func TestALibraryThatWentAwayIsNotOneWithoutRules(t *testing.T) {
 	d := t.TempDir()
-	if s, err := Load([]string{d}); err != nil || len(s) != 0 {
-		t.Fatalf("%v %v", s, err)
+	for name, text := range map[string]string{"": "", "rules.yaml": "# later\n", "rules.yml": file, "rules.yaml ": "rules:\n"} {
+		d := t.TempDir()
+		if name = strings.TrimSpace(name); name != "" {
+			if err := os.WriteFile(filepath.Join(d, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if s, err := Load([]string{d}); err == nil {
+			t.Errorf("%q with %q: %v and no error", name, text, s)
+		}
+	}
+	if s, err := Load(nil); err != nil || len(s) != 0 {
+		t.Fatalf("no library: %v %v", s, err)
 	}
 	if _, err := Load([]string{filepath.Join(d, "gone")}); err == nil {
 		t.Fatal("a missing library went unnoticed")

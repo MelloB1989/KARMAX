@@ -116,6 +116,8 @@ func TestANewSkipOrOnlyIsRedWhateverTheReason(t *testing.T) {
 		"xit":             {"app/new.test.js", "xit('x', () => {})\n", true},
 		"an old one kept": {"app/cart.test.ts", old + "it('new', () => {})\n", false},
 		"moved":           {"app/cart.test.ts", "  it.skip('old one', () => {})\nit('adds', () => {})\n", false},
+		"index":           {"app/new.test.ts", "it['skip']('x', () => {})\n", true},
+		"in a string":     {"app/new.test.ts", "it('says it.only( and it.skip(', () => {})\n", false},
 		"a word":          {"app/new.test.ts", "it('can skip', () => list.skip(1))\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -134,6 +136,61 @@ func TestANewSkipOrOnlyIsRedWhateverTheReason(t *testing.T) {
 	r.commit("x")
 	if got := r.tests(); got != "" {
 		t.Fatalf("a renamed file's old skip: %q", got)
+	}
+}
+
+func TestWhatIsASkipAndWhatOnlySaysSo(t *testing.T) {
+	for in, want := range map[string]string{ // file: text -> off, may
+		"a.test.ts: it['skip']('x', f)":                                    "off",
+		"a.test.ts: test[ \"only\" ]('x', f)":                              "off",
+		"a.test.ts: test\n  .skip('x', f)":                                 "off",
+		"a.test.ts: it('never .skip or it.only(this)', f)":                 "",
+		"a.test.ts: // it.only('x', f)":                                    "",
+		"a.test.ts: /* it.only('x')\n it.skip('y') */ it('x', f)":          "",
+		"a.test.ts: const s = `\n it.only('x')\n`":                         "",
+		"a.test.ts: const r = /['\"`]/; it.only('x', f)":                   "off",
+		"a.test.ts: const n = a / b; it.only('x', f) // c / d":             "off",
+		"a.test.ts: const s = 'it\\'s'; it.only('x', f)":                   "off",
+		"a.test.tsx: <p>Don't</p>\nit.only('x', f)":                        "off",
+		"a.test.ts: `${a ? `b` : 'c'}`; it.skip('x', f)":                   "off",
+		"a.test.ts: const m = { it: list.skip(1) }":                        "",
+		"a_test.go: t.Skip(\"later\")":                                     "may",
+		"a_test.go: if testing.Short() { t.SkipNow() }":                    "may",
+		"a_test.go: s := `it.only('x') t.Skip()`":                          "",
+		"a_test.go: s := \"t.Skip()\"; r := '\"'; tb.Skipf(\"x\")":         "may",
+		"test_a.py: @pytest.mark.skip(reason='x')":                         "off",
+		"test_a.py: @pytest.mark.skipif(sys.platform == 'x')":              "may",
+		"test_a.py: pytest.skip('no db')":                                  "may",
+		"test_a.py: # pytest.skip('no db')":                                "",
+		"test_a.py: \"\"\"\n@pytest.mark.skip\n\"\"\"\nself.skipTest('x')": "may",
+	} {
+		name, text, _ := strings.Cut(in, ": ")
+		off, may := skips(name, text)
+		got := ""
+		if len(off) > 0 {
+			got = "off"
+		}
+		if len(may) > 0 {
+			got += "may"
+		}
+		if got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestATestThatMaySkipItselfNeedsAReason(t *testing.T) {
+	const body = "package a\n\nfunc TestA(t *testing.T) {\n\tt.Skip(\"needs a database\")\n}\n"
+	r := newRepo(t)
+	r.write("a_test.go", body)
+	r.commit("x")
+	if got := r.tests(); !strings.Contains(got, "skip itself") {
+		t.Fatalf("no reason: %q", got)
+	}
+	r.write("b_test.go", "package a\n")
+	r.commit("y\n\nNo-Tests: it runs where there is a database")
+	if got := r.tests(); got != "" {
+		t.Fatalf("with a reason: %q", got)
 	}
 }
 
