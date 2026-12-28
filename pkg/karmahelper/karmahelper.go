@@ -245,6 +245,8 @@ type callRecorder struct {
 	once bool // see SessionConfig.Once
 	// source is where the current turn came from.
 	source memory.Source
+	// turn notes what the current turn is shown.
+	turn   *memory.Turn
 	circle *circle.Circle
 	// guard is asked before each of the current turn's tools (WithGuard).
 	guard Guard
@@ -327,12 +329,13 @@ func (c *callRecorder) from(ctx context.Context) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.source, c.guard, c.around, c.circle = memory.SourceFrom(ctx), guardFrom(ctx), aroundFrom(ctx), nil
+	c.turn = memory.TurnFrom(ctx)
 	if who, ok := circle.From(ctx); ok {
 		c.circle = &who
 	}
 }
 
-// sourced is a tool's context with the turn's source put back.
+// sourced is a tool's context with the turn and its source put back.
 func (c *callRecorder) sourced(ctx context.Context) context.Context {
 	if c == nil {
 		return ctx
@@ -342,7 +345,7 @@ func (c *callRecorder) sourced(ctx context.Context) context.Context {
 	if c.circle != nil {
 		ctx = circle.With(ctx, *c.circle)
 	}
-	return memory.WithSource(ctx, c.source)
+	return memory.InTurn(memory.WithSource(ctx, c.source), c.turn)
 }
 
 func (c *callRecorder) reset() {
