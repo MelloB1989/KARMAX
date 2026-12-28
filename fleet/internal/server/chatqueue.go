@@ -42,11 +42,13 @@ type ChatQueue struct {
 	files *chatFiles
 	// ask is a request of who, with the rights they have now: Tailnet's.
 	ask func(ctx context.Context, who tailnet.Who, way, path string) (*http.Request, error)
+	// here says who is at an address of the tailnet now: Tailnet's too.
+	here WhoIs
 
 	mu      sync.Mutex
 	ctx     context.Context          // nil until Run
 	typing  map[string]chan struct{} // by answerKey: an answer that is being typed, closed once it is noted whose
-	noFile  map[string]time.Time     // by a message's id: since when a file of it cannot be fetched
+	lacks   map[string]time.Time     // by a message's id and what it lacks: since when
 	work    map[string]chan struct{}
 	ended   map[string]time.Time // since when a session with messages waiting has no Claude Code
 	changed chan struct{}
@@ -60,8 +62,9 @@ var (
 	queueHeld   = 30 * time.Second       // and one that does not, until its message is taken out
 	queueKeeps  = 6 * time.Hour          // how long a message waits at most
 	queueFiles  = 10 * time.Minute       // and for a file of it that cannot be fetched, with all the others behind it
+	queueAway   = time.Minute            // and for its writer's device, once the tailnet does not know it any more
 	queueProof  = 10 * time.Second       // how long a transcript has to show a message after fleetd was stopped
-	queueTells  = 24 * time.Hour         // how long a message that did not go is shown to its writer
+	queueTells  = 24 * time.Hour         // how long a message that did not go is shown to its writer after they first saw it
 	queueLate   = 5 * time.Second        // how far a transcript's clock may be off
 	queueGrace  = 2 * time.Minute        // how long a session may have ended before what waits for it is told so: one restored after a boot ends for a moment
 	queueSettle = 100 * time.Millisecond // between two looks for a request's end
@@ -298,6 +301,8 @@ func (q *ChatQueue) waits(x ledger.Queued, why string) (bool, error) {
 type deskLooker interface {
 	Taking(ctx context.Context, name string) (why string, err error)
 	Typed(ctx context.Context, name, text string) (desk.Typed, error)
+	// Enter sends a text that stands in the input box, and never pastes it.
+	Enter(ctx context.Context, name, text string, may func() error) error
 }
 
 // errQueueOut is a message that was taken out before its paste.
@@ -334,14 +339,56 @@ func (q *ChatQueue) give(ctx context.Context, s fleetapi.DeskSession, x ledger.Q
 	if err != nil {
 		return q.unlet(x, err)
 	}
-	q.mu.Lock()
-	delete(q.noFile, x.ID)
-	q.mu.Unlock()
+	q.has(x, fleetapi.WhyFiles)
 	return q.say(ctx, r, s, x, c.who.Sign(text), with)
+}
+
+// lacking is for how long x lacks something by now, that why says; has says that it does not any more.
+func (q *ChatQueue) lacking(x ledger.Queued, why string) time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.lacks == nil {
+		q.lacks = map[string]time.Time{}
+	}
+	since, was := q.lacks[x.ID+why]
+	if !was {
+		since = time.Now()
+		q.lacks[x.ID+why] = since
+	}
+	return time.Since(since)
+}
+
+func (q *ChatQueue) has(x ledger.Queued, why string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	delete(q.lacks, x.ID+why)
+}
+
+// errDeviceGone is a writer whose device the tailnet does not know any more.
+var errDeviceGone = errors.New("the device it was written on is not in the tailnet any more")
+
+// deviceThere says that the tailnet still knows the device that x was written
+// on, as the same person's: what fleetd asks of every request as it comes in.
+// One that is only switched off is known.
+func (q *ChatQueue) deviceThere(ctx context.Context, x ledger.Queued) error {
+	wh, err := q.here.WhoIs(ctx, x.Addr)
+	switch {
+	case err != nil && !errors.Is(err, tailnet.ErrNotPeer):
+		return unreadable{err}
+	case err == nil && wh.StableID == x.Who.StableID && strings.EqualFold(wh.Login, x.Who.Login):
+		q.has(x, fleetapi.WhyDevice)
+		return nil
+	case q.lacking(x, fleetapi.WhyDevice) < queueAway:
+		return unreadable{errDeviceGone}
+	}
+	return errDeviceGone
 }
 
 // writer is a request of x's writer as they are now, when they may still write to s.
 func (q *ChatQueue) writer(ctx context.Context, s fleetapi.DeskSession, x ledger.Queued) (*http.Request, chatRights, error) {
+	if err := q.deviceThere(ctx, x); err != nil {
+		return nil, chatRights{}, err
+	}
 	r, err := q.ask(ctx, x.Who, x.Way, fleetapi.PathChat+"/"+s.Name+fleetapi.PathChatMessages)
 	if err != nil {
 		return nil, chatRights{}, err
@@ -362,6 +409,8 @@ func (q *ChatQueue) unlet(x ledger.Queued, err error) (bool, error) {
 	switch {
 	case isUnreadable(err):
 		return q.waits(x, fleetapi.WhyRights)
+	case errors.Is(err, errDeviceGone):
+		return q.end(x, ledger.QueueRefused, fleetapi.WhyDevice)
 	case errors.As(err, &no), errors.As(err, &none) && !errors.Is(err, ledger.ErrNoFile) && len(x.Files) == 0:
 		return q.end(x, ledger.QueueRefused, fleetapi.WhyRights)
 	case errors.As(err, &none), errors.Is(err, ledger.ErrNoFile), len(x.Files) > 0 && errors.As(err, &other):
@@ -372,25 +421,55 @@ func (q *ChatQueue) unlet(x ledger.Queued, err error) (bool, error) {
 		return false, err
 	}
 	// A store that does not answer may do so soon. All the others wait behind this one, so not for long.
-	q.mu.Lock()
-	if q.noFile == nil {
-		q.noFile = map[string]time.Time{}
-	}
-	since, was := q.noFile[x.ID]
-	if !was {
-		since = time.Now()
-		q.noFile[x.ID] = since
-	}
-	late := time.Since(since) >= queueFiles
-	if late {
-		delete(q.noFile, x.ID)
-	}
-	q.mu.Unlock()
-	if late {
+	if q.lacking(x, fleetapi.WhyFiles) >= queueFiles {
 		q.logf("%s: %v", x.ID, err)
 		return q.end(x, ledger.QueueRefused, fleetapi.WhyFiles)
 	}
 	_, _ = q.waits(x, fleetapi.WhyFiles)
+	return false, err
+}
+
+// lets says right before x is typed in, or sent, that its writer still may, and that x is going now.
+func (q *ChatQueue) lets(ctx context.Context, r *http.Request, s fleetapi.DeskSession, x ledger.Queued) error {
+	if err := q.deviceThere(ctx, x); err != nil {
+		return err
+	}
+	c, err := chatNow(r)
+	if err == nil {
+		err = c.may(custom.ChatSend, s)
+	}
+	return err
+}
+
+// enter presses Enter on text, x as it is signed, which stands in s's input
+// box. It is never pasted again: when it stands there no more, somebody at the
+// terminal sent it or took it out, and the next look finds it in the transcript or does not.
+func (q *ChatQueue) enter(ctx context.Context, r *http.Request, look deskLooker, s fleetapi.DeskSession, x ledger.Queued, text string, with []ledger.File) (bool, error) {
+	var refused error
+	err := q.files.going(deskAt(s), with, func() error {
+		return look.Enter(ctx, s.Name, text, func() error {
+			if refused = q.lets(ctx, r, s, x); refused != nil {
+				return refused
+			}
+			return ctx.Err()
+		})
+	})
+	switch {
+	case err == nil:
+		return q.end(x, ledger.QueueSent, "")
+	case refused != nil && !isUnreadable(refused):
+		return q.end(x, ledger.QueueUnsure, fleetapi.WhyRights)
+	case refused != nil:
+		return q.waits(x, fleetapi.WhyRights)
+	case ctx.Err() != nil:
+		return false, nil
+	}
+	if typed, e := look.Typed(ctx, s.Name, text); e == nil && typed == desk.TypedStands {
+		_, _ = q.waits(x, fleetapi.WhyStands)
+	}
+	if errors.Is(err, desk.ErrNotTaking) {
+		err = nil
+	}
 	return false, err
 }
 
@@ -400,16 +479,11 @@ func (q *ChatQueue) say(ctx context.Context, r *http.Request, s fleetapi.DeskSes
 	went := false
 	err := q.files.going(deskAt(s), with, func() error {
 		return q.d.Say(ctx, s.Name, text, func() error {
-			c, err := chatNow(r)
-			if err == nil {
-				err = c.may(custom.ChatSend, s)
+			if refused = q.lets(ctx, r, s, x); refused != nil {
+				return refused
 			}
-			if err == nil && ctx.Err() != nil {
+			if ctx.Err() != nil {
 				return ctx.Err()
-			}
-			if err != nil {
-				refused = err
-				return err
 			}
 			switch is, err := q.DB.QueueGo(x.ID, queueSum(text), time.Now()); {
 			case err != nil:
@@ -495,14 +569,14 @@ func (q *ChatQueue) settle(ctx context.Context, s fleetapi.DeskSession, there bo
 		return false, err
 	}
 	text = c.who.Sign(text)
-	if look, ok := q.d.(deskLooker); ok && queueSum(text) == x.Sum { // else the writer has another name now, and Say would paste it anew
+	if look, ok := q.d.(deskLooker); ok && queueSum(text) == x.Sum { // else the writer has another name now, and it is not this text that stands there
 		typed, err := look.Typed(ctx, s.Name, text)
 		stands := err == nil && typed == desk.TypedStands
 		switch {
 		case err != nil && long < queueKeeps: // it cannot be seen now
 			return false, nil
 		case stands && long < queueKeeps:
-			return q.say(ctx, r, s, x, text, with)
+			return q.enter(ctx, r, look, s, x, text, with)
 		case stands:
 			return q.end(x, ledger.QueueUnsure, fleetapi.WhyStands)
 		}
@@ -587,7 +661,7 @@ func (q *ChatQueue) post(r *http.Request, c chatRights, s fleetapi.DeskSession, 
 	}
 	sum := sha256.Sum256(asked)
 	x, err := q.DB.Enqueue(ledger.Queued{ID: "w-" + chatID(), Session: s.Name, Of: at.Of, Login: c.login, Client: in.ID, Who: wh, Way: wayOf(r), By: c.who,
-		Asked: hex.EncodeToString(sum[:]), Text: in.Text, Files: in.Files, Stays: in.Queue, At: time.Now()}, fleetapi.ChatQueueMine, fleetapi.ChatQueueAll)
+		Asked: hex.EncodeToString(sum[:]), Text: in.Text, Files: in.Files, Stays: in.Queue, At: time.Now(), Addr: r.RemoteAddr}, fleetapi.ChatQueueMine, fleetapi.ChatQueueAll)
 	switch {
 	case errors.Is(err, ledger.ErrQueueOther):
 		return nil, conflict{err}
@@ -634,7 +708,11 @@ func (q *ChatQueue) answer(r *http.Request, x ledger.Queued, stays bool) (any, e
 		}
 		if left <= 0 {
 			place := q.place(now)
-			back, err := q.DB.QueueMove(x.ID, ledger.QueueBack, now.Why, time.Now(), ledger.QueueWaiting)
+			if now.Stays { // asked again meanwhile, by a client that was told that it waits
+				out.Queued, out.Why, out.Place = true, now.Why, place
+				return out, nil
+			}
+			back, err := q.DB.QueueGiveUp(x.ID, now.Why, time.Now())
 			if err != nil {
 				return nil, err
 			}
@@ -661,7 +739,8 @@ func (q *ChatQueue) answer(r *http.Request, x ledger.Queued, stays bool) (any, e
 			if stays {
 				return nil, because(r.Context(), context.Cause(r.Context()))
 			}
-			if errors.Is(context.Cause(r.Context()), errDraining) {
+			// Without an id nothing knows the next try of a client that hung up as the same message.
+			if x.Client == "" || errors.Is(context.Cause(r.Context()), errDraining) {
 				end = time.Now()
 			}
 		}
@@ -687,6 +766,7 @@ func queueNo(x ledger.Queued) error {
 		fleetapi.WhyScreen:   "its input box is not on its screen",
 		fleetapi.WhyStands:   "it stands in the input box at the terminal",
 		fleetapi.WhyRights:   "you may not write to this session any more",
+		fleetapi.WhyDevice:   errDeviceGone.Error(),
 		fleetapi.WhyOver:     "the session is over",
 		fleetapi.WhyFiles:    "a file of it cannot be had",
 		"restart":            "fleetd was restarted",
@@ -733,7 +813,19 @@ func (q *ChatQueue) shown(s fleetapi.DeskSession, login string) ([]fleetapi.Queu
 	}
 	now := time.Now()
 	all, err := q.DB.QueueShown(s.Name, deskAt(s).Of, login, now.Add(-queueKeeps), now.Add(-queueTells))
+	q.saw(all)
 	return q.view(all, login), err
+}
+
+// saw notes that login is shown now which of their messages did not go.
+func (q *ChatQueue) saw(all []ledger.Queued) {
+	for _, x := range all {
+		if x.Over() && x.State != ledger.QueueSent && x.Seen.IsZero() {
+			if err := q.DB.QueueSeen(x.ID, time.Now()); err != nil {
+				q.logf("%v", err)
+			}
+		}
+	}
 }
 
 // undone are login's messages that went nowhere, of any session.
@@ -742,6 +834,7 @@ func (q *ChatQueue) undone(login string) ([]fleetapi.QueuedMessage, error) {
 		return nil, nil
 	}
 	all, err := q.DB.QueueUndone(login, time.Now().Add(-queueTells))
+	q.saw(all)
 	return q.view(all, login), err
 }
 
@@ -772,16 +865,19 @@ func (q *ChatQueue) view(all []ledger.Queued, login string) (out []fleetapi.Queu
 	return out
 }
 
-// named is the queue's id of a message that a transcript has, "" when it did not come through it.
-func (q *ChatQueue) named(session, msg, text string, at time.Time) string {
-	if q == nil {
-		return ""
-	}
+// named is the queue's id of a message that a transcript has, and its writer; "" when it did not come through it.
+func (q *ChatQueue) named(session, msg, text string, at time.Time) (id string, by *who.Person) {
 	id, err := q.DB.QueueClaim(session, msg, queueSum(text), at.Add(queueLate))
+	if err == nil && id != "" {
+		var x ledger.Queued
+		if x, err = q.DB.QueuedByID(id); err == nil {
+			return id, &x.By
+		}
+	}
 	if err != nil {
 		q.logf("%v", err)
 	}
-	return id
+	return "", nil
 }
 
 type queueKey struct{}

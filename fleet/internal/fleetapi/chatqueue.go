@@ -50,6 +50,7 @@ const (
 	WhyStands   = "stands"   // it is in the input box itself, and not sent yet
 	WhyRights   = "rights"   // waiting: they cannot be read now; refused: the writer has none here any more
 	WhyOver     = "over"     // refused: the session is over
+	WhyDevice   = "device"   // refused: the tailnet does not know the device it was written on any more
 	WhyFiles    = "files"    // waits, for 10 minutes at most, then refused: a file of it cannot be had
 	WhyFleet    = "fleet"    // fleetd could not do it, and tries again
 )

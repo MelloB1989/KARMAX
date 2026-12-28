@@ -49,7 +49,7 @@ export type QueuedMessage = {
   client?: string;
   /** `waiting` can be taken back; `expired`, `refused` and `unsure` are over, and one's own alone. */
   state: 'waiting' | 'going' | 'sent' | 'expired' | 'refused' | 'unsure' | (string & {});
-  why?: 'behind' | 'box' | 'asks' | 'starting' | 'screen' | 'stands' | 'rights' | 'over' | 'files' | 'fleet' | (string & {});
+  why?: 'behind' | 'box' | 'asks' | 'starting' | 'screen' | 'stands' | 'rights' | 'device' | 'over' | 'files' | 'fleet' | (string & {});
   /** 1 goes in next. */
   place?: number;
 };

@@ -826,7 +826,7 @@ type chatReader struct {
 	show  chatShow
 	wrote wroteBy
 	files chatFileOf
-	named func(id, text string, at time.Time) string // the id that a message had while it waited
+	named func(id, text string, at time.Time) (string, *who.Person) // the id that a message had while it waited, and its writer
 	// peer is a message of the fleet's to an agent, as the viewer may see it. cut takes the note of files off its whole text.
 	peer func(from, words string, at time.Time, m *fleetapi.ChatMessage, cut func(string) string) (*fleetapi.ChatBy, string)
 }
@@ -834,7 +834,7 @@ type chatReader struct {
 func deskSeen(ctx context.Context, d ChatDesk, s fleetapi.DeskSession) chatReader {
 	seen := chatReader{wrote: wroteIn(d), files: filesIn(ctx, s.Name)}
 	if q := queueIn(ctx); q != nil {
-		seen.named = func(id, text string, at time.Time) string { return q.named(s.Name, id, text, at) }
+		seen.named = func(id, text string, at time.Time) (string, *who.Person) { return q.named(s.Name, id, text, at) }
 	}
 	return seen
 }
@@ -891,10 +891,13 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 				return
 			}
 			if m.Text = strings.TrimSpace(m.Text); m.Role == fleetapi.TurnUser {
-				if by := seen.wrote.of(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp); by != nil {
-					if seen.named != nil {
-						was = seen.named(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp)
-					}
+				by := seen.wrote.of(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp)
+				if seen.named != nil { // the desk may not know one that was sent at the terminal
+					var writer *who.Person
+					was, writer = seen.named(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp)
+					by = cmp.Or(by, writer)
+				}
+				if by != nil {
 					_, m.Text = who.Read(m.Text)
 					m.By = chatBy(by)
 				}

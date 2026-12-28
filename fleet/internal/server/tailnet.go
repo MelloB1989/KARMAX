@@ -72,7 +72,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 	}
 	client, groups, self := opts.client, opts.groups, newHost(cfg.Listen, opts.self)
 	if opts.queue != nil {
-		opts.queue.ask = opts.again(devices, cfg.GuestOpen)
+		opts.queue.ask, opts.queue.here = opts.again(devices, cfg.GuestOpen), who
 	}
 	used := &uses{record: opts.record}
 	mux := http.NewServeMux()

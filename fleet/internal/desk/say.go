@@ -122,6 +122,11 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 			return err
 		}
 	}
+	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	stood, err := m.stands(ctx, name, mark, text)
+	if err != nil {
+		return err
+	}
 	if may != nil {
 		if err := may(); err != nil {
 			return err
@@ -137,10 +142,12 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 			unsend()
 		}
 	}()
-	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 	box, _, err := m.inputBox(ctx, name)
 	if err != nil {
 		return err
+	}
+	if stood && !isOf(box, text) { // somebody at its terminal pressed Enter just now, or took it out
+		return errNotThere
 	}
 	// A dialog may have come between an earlier try's paste and its Enter: the text is still there.
 	typed, _ := m.tmux(ctx, "show-options", "-pqv", "-t", "="+name+":", "@fleet_typed")

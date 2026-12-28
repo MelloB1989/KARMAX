@@ -23,7 +23,7 @@ import (
 
 func init() {
 	queueLook, queueQuick, queueHeld, queueProof, queueGrace = 10*time.Millisecond, 200*time.Millisecond, 10*time.Second, 300*time.Millisecond, 300*time.Millisecond
-	queueSettle, queueFiles = 10*time.Millisecond, 4*time.Second
+	queueSettle, queueFiles, queueAway = 10*time.Millisecond, 4*time.Second, 2*time.Second
 }
 
 // queueDesk is a desk with an input box: Say puts what it is given into the transcript.
@@ -54,6 +54,26 @@ func (d *queueDesk) Typed(context.Context, string, string) (desk.Typed, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.typed, nil
+}
+
+// Enter sends what is stuck, unless somebody at the terminal did.
+func (d *queueDesk) Enter(ctx context.Context, name, text string, may func() error) error {
+	d.mu.Lock()
+	mayAt := d.mayAt
+	d.mu.Unlock()
+	if mayAt != nil {
+		mayAt(text)
+	}
+	if err := may(); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	stands, stuck := d.typed == desk.TypedStands, d.stuck
+	d.mu.Unlock()
+	if !stands || stuck {
+		return fmt.Errorf("%w: it was not sent", desk.ErrNotTaking)
+	}
+	return d.Say(ctx, name, text, func() error { return nil })
 }
 
 func (d *queueDesk) blocks(why string) {
@@ -124,6 +144,26 @@ type queueRig struct {
 	stop func()
 	dev  *flakyDevices
 	att  *attachRig // nil: nothing can be attached
+	at   WhoIs      // nil: chatRig's who
+}
+
+// whoNow is tailscaled, with somebody else, or nobody, at ip.
+type whoNow struct {
+	fakeWho
+	ip  string
+	now atomic.Pointer[tailnet.Who]
+}
+
+func (w *whoNow) set(now *tailnet.Who) { w.now.Store(now) }
+
+func (w *whoNow) WhoIs(ctx context.Context, addr string) (tailnet.Who, error) {
+	if now := w.now.Load(); now != nil && strings.HasPrefix(addr, w.ip+":") {
+		if now.Login == "" {
+			return *now, tailnet.ErrNotPeer
+		}
+		return *now, nil
+	}
+	return w.fakeWho.WhoIs(ctx, addr)
 }
 
 // flakyDevices is an access list that cannot be read at times.
@@ -162,6 +202,13 @@ func newQueueRig(t *testing.T) *queueRig {
 	return c
 }
 
+func (c *queueRig) whoIs() WhoIs { // fakeWho is a map: not to be compared
+	if c.at != nil {
+		return c.at
+	}
+	return c.who
+}
+
 // start is a fleetd on the rig's ledger.
 func (c *queueRig) start() {
 	c.t.Helper()
@@ -180,7 +227,7 @@ func (c *queueRig) start() {
 	}
 	c.api = Handler(WithChatQueue(ops, c.q), Tokens{Full: "full"}, nil)
 	c.cfg = &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: c.t.TempDir()}
-	c.h = Tailnet(c.api, c.who, c.dev, c.cfg, WithGroups(c.g), WithHost(c.self), WithQueue(c.q))
+	c.h = Tailnet(c.api, c.whoIs(), c.dev, c.cfg, WithGroups(c.g), WithHost(c.self), WithQueue(c.q))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); c.q.Run(ctx) }()

@@ -416,7 +416,7 @@ func run(cfgPath string, once bool) error {
 			return out
 		}}
 		if dk != nil {
-			notices.Desk = dk
+			notices.Desk, notices.Queue = dk, f.DB()
 		}
 		go sender.Run(ctx)
 	}

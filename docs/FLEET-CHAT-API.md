@@ -269,10 +269,14 @@ in fleetd's ledger, over a restart too.
 - Send `"queue": true` when your client shows messages that wait. What is not in within 2 s is then answered with
   `{"ok":true,"message":"w-…","queued":true,"why":"box","place":2}`, and goes by itself later.
 - Without it the request is held for up to 30 s. A message that is not in by then is taken out and will not go: 409, with why.
+  One without an `id` is taken out as soon as its client hangs up: nothing would know the next try as the same message.
+  The same `id` asked again with `"queue": true` waits on.
 - `queue` in `/messages`, and the event `queue`, are all that waits, in its order, for everybody who may see the session:
   `[{"id":"w-…","session":"chat-…","text":"…","files":["a.png"],"time":"…","by":{"name":"…","email":"…"},"state":"waiting","why":"box","place":1}]`.
   Your own have `"mine":true` and the `client` id you sent. A `GET` with `wait` answers when it changes while it is held.
-- Your own that did not go stay in it for a day, and in `undone` of the list of sessions, also when the session is gone.
+- Your own that did not go stay in it, and in `undone` of the list of sessions, also when the session is gone: until you
+  put them away, or for a day after fleetd first gave them to a client of yours. You get one notification of each, which
+  names neither the session nor the words.
 
 | `state` | |
 |---|---|
@@ -280,8 +284,8 @@ in fleetd's ledger, over a restart too.
 | `going` | it is being typed in. `stands`: it is in the box, and Enter did nothing yet |
 | `sent` | Claude Code has it, and will read it when its turn allows |
 | `expired` | it waited for 6 hours |
-| `refused` | `rights`: you may not write there any more, which is read again right before it goes in; `over`: the session ended; `files`: a file is gone, or could not be fetched for 10 minutes |
-| `unsure` | fleetd stopped, or tmux failed, while it was typed in, and neither the box nor the transcript shows it. It is never sent again by itself: look, and write it anew under another `id` |
+| `refused` | `rights`: you may not write there any more, which is read again right before it goes in; `device`: for a minute the tailnet has not known the device you wrote it on (one that is only switched off is known); `over`: the session ended; `files`: a file is gone, or could not be fetched for 10 minutes |
+| `unsure` | fleetd stopped, or tmux failed, while it was typed in, or it stood in the box and somebody at the terminal took it out, and neither the box nor the transcript shows it. It is never sent again by itself: look, and write it anew under another `id` |
 
 ```sh
 curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef/messages/w-0123456789abcdef

@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS chat_queue (
   id TEXT PRIMARY KEY, ord INTEGER NOT NULL, session TEXT NOT NULL, of TEXT NOT NULL, login TEXT NOT NULL, client TEXT NOT NULL,
   who TEXT NOT NULL, way TEXT NOT NULL, by TEXT NOT NULL, asked TEXT NOT NULL, text TEXT NOT NULL, files TEXT NOT NULL, stays INTEGER NOT NULL,
   at INTEGER NOT NULL, state TEXT NOT NULL, why TEXT NOT NULL DEFAULT '', went INTEGER NOT NULL DEFAULT 0, ended INTEGER NOT NULL DEFAULT 0,
-  sum TEXT NOT NULL DEFAULT '', msg TEXT NOT NULL DEFAULT '', away INTEGER NOT NULL DEFAULT 0);
+  sum TEXT NOT NULL DEFAULT '', msg TEXT NOT NULL DEFAULT '', away INTEGER NOT NULL DEFAULT 0,
+  addr TEXT NOT NULL DEFAULT '', seen INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_queue_ord ON chat_queue(session, ord);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_queue_client ON chat_queue(session, of, login, client) WHERE client<>'';
 CREATE INDEX IF NOT EXISTS chat_queue_state ON chat_queue(state, session);
@@ -69,18 +70,23 @@ type Queued struct {
 	State, Why  string
 	Went, Ended time.Time
 	Sum, Msg    string
+	Addr        string    // of the writer's device in the tailnet
+	Seen        time.Time // when its writer was first shown that it did not go
 }
 
 // Over says that nothing more happens to it by itself.
 func (q Queued) Over() bool { return q.State != QueueWaiting && q.State != QueueGoing }
 
-const queueCols = `id, ord, session, of, login, client, who, way, by, asked, text, files, stays, at, state, why, went, ended, sum, msg`
+const queueCols = `id, ord, session, of, login, client, who, way, by, asked, text, files, stays, at, state, why, went, ended, sum, msg, addr, seen`
+
+// queueUndone are the messages that did not go, and that their writer has not put away.
+const queueUndone = `state IN ('expired', 'refused', 'unsure') AND away=0`
 
 func scanQueued(row interface{ Scan(...any) error }) (q Queued, err error) {
 	var wh, by, files string
-	var at, went, ended int64
+	var at, went, ended, seen int64
 	if err = row.Scan(&q.ID, &q.Ord, &q.Session, &q.Of, &q.Login, &q.Client, &wh, &q.Way, &by, &q.Asked, &q.Text, &files, &q.Stays,
-		&at, &q.State, &q.Why, &went, &ended, &q.Sum, &q.Msg); err != nil {
+		&at, &q.State, &q.Why, &went, &ended, &q.Sum, &q.Msg, &q.Addr, &seen); err != nil {
 		return q, err
 	}
 	when := func(ms int64) time.Time {
@@ -89,7 +95,7 @@ func scanQueued(row interface{ Scan(...any) error }) (q Queued, err error) {
 		}
 		return time.UnixMilli(ms).UTC()
 	}
-	q.At, q.Went, q.Ended = when(at), when(went), when(ended)
+	q.At, q.Went, q.Ended, q.Seen = when(at), when(went), when(ended), when(seen)
 	return q, errors.Join(json.Unmarshal([]byte(wh), &q.Who), json.Unmarshal([]byte(by), &q.By), json.Unmarshal([]byte(files), &q.Files))
 }
 
@@ -144,6 +150,13 @@ func (db *DB) Enqueue(q Queued, mine, all int) (Queued, error) {
 	case old.Asked != q.Asked:
 		return old, ErrQueueOther
 	case !slices.Contains([]string{QueueBack, QueueExpired, QueueRefused}, old.State):
+		if q.Stays && !old.Stays { // whoever asks now is told that it waits, so nobody takes it out for the one before
+			if _, err := tx.Exec(`UPDATE chat_queue SET stays=1 WHERE id=?`, old.ID); err != nil {
+				return old, err
+			}
+			old.Stays = true
+			return old, tx.Commit()
+		}
 		return old, nil
 	default:
 		q.ID = old.ID
@@ -163,9 +176,9 @@ func (db *DB) Enqueue(q Queued, mine, all int) (Queued, error) {
 		return q, err
 	}
 	q.State, q.Why, q.Went, q.Ended, q.Sum, q.Msg = QueueWaiting, "", time.Time{}, time.Time{}, "", ""
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO chat_queue(id, ord, session, of, login, client, who, way, by, asked, text, files, stays, at, state)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.ID, q.Ord, q.Session, q.Of, q.Login, q.Client, string(wh), q.Way, string(by), q.Asked, q.Text, string(files),
-		q.Stays, q.At.UnixMilli(), q.State); err != nil {
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO chat_queue(id, ord, session, of, login, client, who, way, by, asked, text, files, stays, at, state, addr)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.ID, q.Ord, q.Session, q.Of, q.Login, q.Client, string(wh), q.Way, string(by), q.Asked, q.Text, string(files),
+		q.Stays, q.At.UnixMilli(), q.State, q.Addr); err != nil {
 		return q, err
 	}
 	return q, tx.Commit()
@@ -204,16 +217,44 @@ func (db *DB) QueueSessions() (out []string, err error) {
 
 // QueueShown are what login is to see of a session's queue, in its order: what
 // is not over, what went since sent and is in no transcript yet, and of their
-// own what did not go since ended.
+// own what did not go, for as long as they have not seen it, or saw it since ended.
 func (db *DB) QueueShown(session, of, login string, sent, ended time.Time) ([]Queued, error) {
-	return db.queued(`session=? AND of=? AND (state IN (?, ?) OR state=? AND msg='' AND went>=? OR state IN (?, ?, ?) AND away=0 AND login=lower(?) AND ended>=?) ORDER BY ord`,
-		session, of, QueueWaiting, QueueGoing, QueueSent, sent.UnixMilli(), QueueExpired, QueueRefused, QueueUnsure, login, ended.UnixMilli())
+	return db.queued(`session=? AND of=? AND (state IN (?, ?) OR state=? AND msg='' AND went>=? OR `+queueUndone+` AND login=lower(?) AND (seen=0 OR seen>=?)) ORDER BY ord`,
+		session, of, QueueWaiting, QueueGoing, QueueSent, sent.UnixMilli(), login, ended.UnixMilli())
 }
 
-// QueueUndone are login's messages to any session that did not go since ended.
+// QueueUndone are login's messages to any session that did not go, and that they have not seen, or saw since ended.
 func (db *DB) QueueUndone(login string, ended time.Time) ([]Queued, error) {
-	return db.queued(`state IN (?, ?, ?) AND away=0 AND login=lower(?) AND ended>=? ORDER BY ended, session, ord`,
-		QueueExpired, QueueRefused, QueueUnsure, login, ended.UnixMilli())
+	return db.queued(queueUndone+` AND login=lower(?) AND (seen=0 OR seen>=?) ORDER BY ended, session, ord`, login, ended.UnixMilli())
+}
+
+// QueueSeen notes that a message that did not go was shown to its writer.
+func (db *DB) QueueSeen(id string, at time.Time) error {
+	_, err := db.sql.Exec(`UPDATE chat_queue SET seen=? WHERE id=? AND seen=0 AND `+queueUndone, at.UnixMilli(), id)
+	return err
+}
+
+// QueueUntold are the messages that did not go, whose writers nobody told yet:
+// neither a notification, nor the request itself, which is held for held at most.
+func (db *DB) QueueUntold(held time.Duration) ([]Queued, error) {
+	return db.queued(queueUndone+` AND told=0 AND (stays=1 OR ended-at>=?) ORDER BY ended, session, ord`, held.Milliseconds())
+}
+
+// QueueTold notes that the writer of a message that did not go was told.
+func (db *DB) QueueTold(id string) error {
+	_, err := db.sql.Exec(`UPDATE chat_queue SET told=1 WHERE id=?`, id)
+	return err
+}
+
+// QueueIsUndone says that a message did not go and is not put away.
+func (db *DB) QueueIsUndone(id string) (is bool, err error) {
+	err = db.sql.QueryRow(`SELECT EXISTS(SELECT 1 FROM chat_queue WHERE id=? AND `+queueUndone+`)`, id).Scan(&is)
+	return is, err
+}
+
+// QueueGiveUp takes out a message that waits, whose request ends, unless another request was told that it stays.
+func (db *DB) QueueGiveUp(id, why string, at time.Time) (bool, error) {
+	return moved(db.sql.Exec(`UPDATE chat_queue SET state=?, why=?, ended=? WHERE id=? AND stays=0 AND state=?`, QueueBack, why, at.UnixMilli(), id, QueueWaiting))
 }
 
 // QueueMove takes a message from one of the states from to state, false when it is in none of them.
@@ -259,25 +300,37 @@ func (db *DB) QueueAway(id, login string) (bool, error) {
 }
 
 // QueueClaim is the id here of a transcript's message whose text has sum, ""
-// when it did not come through the queue: the first that went by at and is no
-// other message's. One that was unsure is sent, now that it is found; one
-// that is going is only marked, and whoever types it in says the rest.
-func (db *DB) QueueClaim(session, msg, sum string, at time.Time) (id string, err error) {
-	err = db.sql.QueryRow(`SELECT id FROM chat_queue WHERE session=? AND sum=? AND msg=?`, session, sum, msg).Scan(&id)
-	if !errors.Is(err, sql.ErrNoRows) {
-		return id, err
+// when it did not come through the queue. It is the last
+// that went by at and is no other message's; one that is unsure only when
+// there is no other, since its writer may have written it anew. That one is
+// sent, now that it is found; one that is going is only marked, and whoever
+// types it in says the rest. All who read the message at once get the same.
+func (db *DB) QueueClaim(session, msg, sum string, at time.Time) (string, error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return "", err
 	}
+	defer tx.Rollback()
 	// Most messages of a transcript are none of the queue's, and are read again and again: looked up before anything is written.
-	const it = `SELECT id FROM chat_queue WHERE session=? AND sum=? AND msg='' AND state IN (?, ?, ?) AND went<=? ORDER BY ord LIMIT 1`
-	args := []any{session, sum, QueueGoing, QueueSent, QueueUnsure, at.UnixMilli()}
-	if err = db.sql.QueryRow(it, args...).Scan(&id); err == nil {
-		err = db.sql.QueryRow(`UPDATE chat_queue SET msg=?, text='', state=CASE WHEN state=? THEN ? ELSE state END, why=CASE WHEN state=? THEN '' ELSE why END
-			WHERE id=(`+it+`) RETURNING id`, append([]any{msg, QueueUnsure, QueueSent, QueueUnsure}, args...)...).Scan(&id)
+	q, err := scanQueued(tx.QueryRow(`SELECT `+queueCols+` FROM chat_queue WHERE session=? AND sum=? AND msg=?`, session, sum, msg))
+	if !errors.Is(err, sql.ErrNoRows) {
+		return q.ID, err
 	}
+	q, err = scanQueued(tx.QueryRow(`SELECT `+queueCols+` FROM chat_queue WHERE session=? AND sum=? AND msg='' AND state IN (?, ?, ?) AND went<=? ORDER BY state=?, ord DESC LIMIT 1`,
+		session, sum, QueueGoing, QueueSent, QueueUnsure, at.UnixMilli(), QueueUnsure))
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
-	return id, err
+	if err != nil {
+		return "", err
+	}
+	if q.State == QueueUnsure {
+		q.State, q.Why = QueueSent, ""
+	}
+	if _, err := tx.Exec(`UPDATE chat_queue SET msg=?, text='', state=?, why=? WHERE id=?`, msg, q.State, q.Why, q.ID); err != nil {
+		return "", err
+	}
+	return q.ID, tx.Commit()
 }
 
 // QueueTwin says that another message of the same words went into session since then.
@@ -288,13 +341,14 @@ func (db *DB) QueueTwin(q Queued, since time.Time) (is bool, err error) {
 }
 
 // DropQueued forgets the words of what was over before words, and all of it
-// but the last kept: their ids are what a transcript's messages are called by.
+// but the last kept, except what its writer has yet to see: their ids are what a transcript's messages are called by.
 func (db *DB) DropQueued(words time.Time, kept int) error {
-	_, err := db.sql.Exec(`UPDATE chat_queue SET text='' WHERE text<>'' AND state NOT IN (?, ?) AND max(ended, went)<?`, QueueWaiting, QueueGoing, words.UnixMilli())
+	_, err := db.sql.Exec(`UPDATE chat_queue SET text='' WHERE text<>'' AND state NOT IN (?, ?) AND max(ended, went)<? AND NOT (`+queueUndone+` AND (seen=0 OR seen>=?))`,
+		QueueWaiting, QueueGoing, words.UnixMilli(), words.UnixMilli())
 	if err != nil {
 		return err
 	}
-	_, err = db.sql.Exec(`DELETE FROM chat_queue WHERE state NOT IN (?, ?) AND rowid NOT IN (SELECT rowid FROM chat_queue ORDER BY at DESC LIMIT ?)`, QueueWaiting, QueueGoing, kept)
+	_, err = db.sql.Exec(`DELETE FROM chat_queue WHERE state NOT IN (?, ?) AND NOT (`+queueUndone+` AND seen=0) AND rowid NOT IN (SELECT rowid FROM chat_queue ORDER BY at DESC LIMIT ?)`, QueueWaiting, QueueGoing, kept)
 	return err
 }
 

@@ -250,7 +250,9 @@ func (n *Notifier) shows(ctx context.Context, c *Caller, l []ledger.Notification
 		case fleetapi.NotifyAnswer:
 			ok, err = n.showsAnswer(c, x.Key)
 		case fleetapi.NotifyChange:
-			if from, _, is := changeKey(x); is && c.uses(from) {
+			if strings.HasPrefix(x.Key, queueKeys) { // of their own message, and it names nothing
+				ok = true
+			} else if from, _, is := changeKey(x); is && c.uses(from) {
 				if ok = may[x.Key]; !asked[from] {
 					ok, x.Title, x.Body, x.Link = true, changedAlone, "", ""
 				}
@@ -792,6 +794,7 @@ type Notices struct {
 		List(ctx context.Context, lines int) (fleetapi.DeskList, error)
 	}
 	Chats func() []ChatAnswers // nil: none
+	Queue *ledger.DB           // nil: no messages wait for sessions
 	Log   func(format string, args ...any)
 
 	answered map[string]int64     // by chat
@@ -841,7 +844,7 @@ func (x *Notices) Look(ctx context.Context, now time.Time) error {
 	x.N.mu.Lock()
 	x.N.chats = chats
 	x.N.mu.Unlock()
-	return errors.Join(x.approvals(all, now), x.questions(ctx, all, now), x.answers(all, chats))
+	return errors.Join(x.approvals(all, now), x.questions(ctx, all, now), x.answers(all, chats), x.queued())
 }
 
 func (x *Notices) tell(login string, note notify.Note) error {
@@ -991,6 +994,58 @@ func (x *Notices) answers(all map[string]known, chats map[string]ChatAnswers) er
 		}
 	}
 	return errors.Join(err, kerr)
+}
+
+// queueKeys are the keys of what is told of messages that waited for a session: "queue:<id>:<when it ended>".
+const queueKeys = "queue:"
+
+// queued tells once who wrote a message that waited and did not go in.
+func (x *Notices) queued() error {
+	if x.Queue == nil {
+		return nil
+	}
+	l, err := x.Queue.QueueUntold(2 * queueHeld)
+	for _, m := range l {
+		note := notify.Note{Kind: fleetapi.NotifyChange, Key: fmt.Sprintf("%s%s:%d", queueKeys, m.ID, m.Ended.UnixMilli()),
+			Title: "A message of yours was not sent", Body: "It waited for a session. " + queueEnd(m), Link: "/chat/" + m.Session}
+		if m.State == ledger.QueueUnsure {
+			note.Title = "A message of yours may not have arrived"
+		}
+		if e := x.N.svc.Notify([]string{m.Login}, short(note)); e != nil {
+			err = errors.Join(err, e)
+			continue
+		}
+		err = errors.Join(err, x.Queue.QueueTold(m.ID))
+	}
+	// Put away, or found in the transcript, or sent again: it is over.
+	keys, kerr := x.N.svc.DB.WaitingKeys(queueKeys)
+	err = errors.Join(err, kerr)
+	for _, k := range keys {
+		id, _, _ := strings.Cut(strings.TrimPrefix(k, queueKeys), ":")
+		if is, e := x.Queue.QueueIsUndone(id); e != nil {
+			err = errors.Join(err, e)
+		} else if !is {
+			err = errors.Join(err, x.N.svc.Settle(k))
+		}
+	}
+	return err
+}
+
+// queueEnd is what a notification says of a message that did not go: it goes to a locked phone, and names no session.
+func queueEnd(m ledger.Queued) string {
+	switch {
+	case m.State == ledger.QueueUnsure:
+		return "Look at the session before you write it again."
+	case m.State == ledger.QueueExpired:
+		return "The session took none for 6 hours."
+	case m.Why == fleetapi.WhyRights:
+		return "You may not write to that session any more."
+	case m.Why == fleetapi.WhyDevice:
+		return "The device you wrote it on is not in the tailnet any more."
+	case m.Why == fleetapi.WhyFiles:
+		return "A file of it cannot be had."
+	}
+	return "The session is over."
 }
 
 // answer tells a chat's person of its answer, when they are not looking at it.
