@@ -25,6 +25,7 @@ func somePeople(t *testing.T) people {
 	if err := s.UseShared(map[string]string{"acme": "acme-shared", "other": "other-shared"}); err != nil {
 		t.Fatal(err)
 	}
+	s.UsePeople(true)
 	p := people{s, t, db}
 	p.person("ada", "ada@example.com", "acme")
 	p.person("bob", "bob@example.com", "acme")

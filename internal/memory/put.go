@@ -24,8 +24,8 @@ type For struct {
 }
 
 // Trail says how a note came to be put. ID takes it back again. Origin is the
-// handle of the note it is a copy of, List the list it came by, and By who or
-// what decided it: "person:<login>" for a person.
+// handle of the note of the global namespace it is a copy of, List the list it
+// came by, and By who or what decided it: "person:<login>" for a person.
 type Trail struct{ ID, Origin, List, By string }
 
 var (
@@ -53,7 +53,7 @@ func (t Trail) byPerson() bool {
 
 // apart reports what was said in a chat that is not known to be of several people.
 func (s Source) apart() bool {
-	return s.Direct || (s.Chat != "" || s.Conversation != "" || s.Channel == FleetChannel) && !s.several() && s.OpenTo == ""
+	return s.Apart || s.Direct || (s.Chat != "" || s.Conversation != "" || s.Channel == FleetChannel) && !s.several() && s.OpenTo == ""
 }
 
 type place struct {
@@ -112,8 +112,8 @@ func (s *Scopes) Put(ctx context.Context, e MemoryEntry, to For, t Trail) ([]Sav
 	if err != nil {
 		return nil, err
 	}
-	s.putting.Lock()
-	defer s.putting.Unlock()
+	s.factory.putting.Lock()
+	defer s.factory.putting.Unlock()
 	had, err := s.store.MemoryCopies(t.ID)
 	if err != nil {
 		return nil, err
@@ -134,7 +134,7 @@ func (s *Scopes) Put(ctx context.Context, e MemoryEntry, to For, t Trail) ([]Sav
 			}
 		}
 		saved, err := m.putCopy(e, p.audience, "put-"+id, func(handle string, state string) error {
-			return s.store.SaveMemoryCopy(store.MemoryCopy{ID: id, Trail: t.ID, Namespace: p.ns, Handle: handle, Origin: t.Origin,
+			return s.store.SaveMemoryCopy(store.MemoryCopy{ID: id, Trail: t.ID, Namespace: p.ns, Handle: handle, Origin: t.Origin, From: s.global, Facts: strings.Join(factsIn(e.Content), " "),
 				Said: factHash(e.Content), List: t.List, By: t.By, State: state, At: time.Now().UnixMilli()})
 		})
 		if err != nil {
@@ -185,9 +185,13 @@ func (s *Scopes) TakeBack(ctx context.Context, trail string) (n int, err error) 
 	if strings.TrimSpace(trail) == "" {
 		return 0, ErrBadPut
 	}
-	s.putting.Lock()
-	defer s.putting.Unlock()
-	all, err := s.store.MemoryCopies(trail)
+	return s.factory.takeBack(ctx, s.agentID, trail)
+}
+
+func (f *ManagerFactory) takeBack(ctx context.Context, agentID, trail string) (n int, err error) {
+	f.putting.Lock()
+	defer f.putting.Unlock()
+	all, err := f.db.MemoryCopies(trail)
 	if err != nil {
 		return 0, err
 	}
@@ -196,12 +200,12 @@ func (s *Scopes) TakeBack(ctx context.Context, trail string) (n int, err error) 
 		if c.State == store.CopyTaken {
 			continue
 		}
-		if err := s.factory.For(s.agentID, c.Namespace).takeCopy(ctx, c.Handle); err != nil {
+		if err := f.For(agentID, c.Namespace).takeCopy(ctx, c.Handle); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", c.Namespace, err))
 			continue
 		}
 		c.State, c.At = store.CopyTaken, time.Now().UnixMilli()
-		if err := s.store.SaveMemoryCopy(c); err != nil {
+		if err := f.db.SaveMemoryCopy(c); err != nil {
 			errs = append(errs, err)
 			continue
 		}

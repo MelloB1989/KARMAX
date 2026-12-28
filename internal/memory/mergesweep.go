@@ -474,6 +474,7 @@ func (m *Manager) undoMerge(ctx context.Context, r store.MergeUndo) error {
 		if err := m.db.DropSaid([]string{saidID(docKey(m.namespace, at), factHash(into.Text))}); err != nil {
 			return err
 		}
+		m.follow(ctx, at)
 	}
 	m.log.Info("memory: a merge was undone", zap.String("run", r.Run), zap.Int("notes", len(notes)))
 	return m.db.SetMergeUndo(r.ID, store.MergeUndone)

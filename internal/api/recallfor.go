@@ -59,6 +59,7 @@ func (s *Server) handleRecallFor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scopes := memory.NewScopes(s.mem, s.store, ag.Def().ID, s.defaultNamespace(), s.log)
+	scopes.UsePeople(s.cfg.Memory.People)
 	if err := scopes.UseShared(s.cfg.Memory.Shared); err != nil {
 		s.log.Error("api: memory for people is off", zap.Error(err))
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
@@ -110,6 +111,7 @@ func (s *Server) handleKeepFor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scopes := memory.NewScopes(s.mem, s.store, ag.Def().ID, s.defaultNamespace(), s.log)
+	scopes.UsePeople(s.cfg.Memory.People)
 	err := scopes.UseShared(s.cfg.Memory.Shared)
 	if err == nil {
 		err = scopes.KeepFor(r.Context(), memory.PersonAsker{Login: in.Asker.Login, Email: in.Asker.Email}, in.Text, in.Session)

@@ -55,7 +55,7 @@ func TestNotesAreOpenedByAListSomebodyRead(t *testing.T) {
 		t.Errorf("ada: %+v", r.Results)
 	}
 	c, err := p.db.MemoryCopies(openTrail("acme", l.ID))
-	if err != nil || len(c) != 1 || c[0].By != "person:op@example.com" || c[0].List != "list-1" || c[0].Origin != l.ID {
+	if err != nil || len(c) != 1 || c[0].By != "person:op@example.com" || c[0].List != ListID("list-1", got.Lines) || c[0].Origin != l.ID {
 		t.Errorf("the record: %+v %v", c, err)
 	}
 	if got, err := p.Propose(ctx, "acme", j, 0, false); err != nil || got.Open != 1 || len(got.Lines) != 0 {

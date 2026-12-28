@@ -34,21 +34,40 @@ func openBy() string {
 	return ""
 }
 
+// readList reads a file that 'open propose' made.
+func readList(file string) (p memory.Proposal, err error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return p, err
+	}
+	if err := json.Unmarshal(b, &p); err != nil {
+		return p, fmt.Errorf("%s: %w", file, err)
+	}
+	return p, nil
+}
+
+// leftOut says how many notes no list can hold, and why.
+func leftOut(p memory.Proposal) (out string) {
+	if p.Unknown > 0 {
+		out += fmt.Sprintf("%d notes were left out: where they are from, or some of what is in them, was never recorded, so they may be from a direct chat\n", p.Unknown)
+	}
+	if p.Outdated > 0 {
+		out += fmt.Sprintf("%d notes were left out: another note says that some of what is in them is so no more\n", p.Outdated)
+	}
+	return out
+}
+
 func memoryOpenCmd() *cobra.Command {
 	var boundary, list string
 	cmd := &cobra.Command{
 		Use:   "open --list <file> --boundary <name>",
 		Short: "Copy the notes of a list that you have read into what a boundary shares",
-		Long:  "Copy notes into the shared section of a boundary (memory.shared in karmax.yaml). The list is a file made by 'open propose', which you have read and cut. A note that changed since, a person's page, and what was said in a direct chat are not opened. The notes themselves stay as they are.",
+		Long:  "Copy notes into the shared section of a boundary (memory.shared in karmax.yaml). The list is a file made by 'open propose', which you have read and cut. Take out whole notes only: one whose words were changed in the list is not opened. Neither is a note that changed since, a person's page, what was said in a direct chat, or a note of which it was never recorded where it is from. The notes themselves stay as they are. When one is corrected, forgotten or outdated later, its copy is taken back by itself.",
 		Args:  cobra.NoArgs, SilenceUsage: true,
 		RunE: func(c *cobra.Command, _ []string) error {
-			b, err := os.ReadFile(list)
+			p, err := readList(list)
 			if err != nil {
 				return err
-			}
-			var p memory.Proposal
-			if err := json.Unmarshal(b, &p); err != nil {
-				return fmt.Errorf("%s: %w", list, err)
 			}
 			if len(p.Lines) == 0 {
 				return errors.New("the list has no notes")
@@ -57,7 +76,7 @@ func memoryOpenCmd() *cobra.Command {
 			if err := openCall(map[string]any{"do": "open", "boundary": boundary, "list": filepath.Base(list), "by": openBy(), "lines": p.Lines}, &o); err != nil {
 				return err
 			}
-			fmt.Fprintf(c.OutOrStdout(), "%d opened. Take the list back with: karmax memory close --boundary %s --list %s\n", o.Opened, boundary, filepath.Base(list))
+			fmt.Fprintf(c.OutOrStdout(), "%d opened. Take the list back with: karmax memory close --boundary %s --list %s\n", o.Opened, boundary, o.List)
 			for _, n := range o.Not {
 				fmt.Fprintln(c.OutOrStdout(), "not opened:", n)
 			}
@@ -86,7 +105,7 @@ func memoryProposeCmd() *cobra.Command {
 				return err
 			}
 			if dry {
-				fmt.Fprintf(c.OutOrStdout(), "it would take %d calls of the model; %d notes would be left out by --max-calls\n", p.Calls, p.Left)
+				fmt.Fprintf(c.OutOrStdout(), "it would take %d calls of the model; %d notes would be left out by --max-calls, %d were judged by an earlier run\n%s", p.Calls, p.Left, p.Known, leftOut(p))
 				return nil
 			}
 			b, err := json.MarshalIndent(p, "", "  ")
@@ -101,8 +120,8 @@ func memoryProposeCmd() *cobra.Command {
 				f.Close()
 				return err
 			}
-			fmt.Fprintf(c.OutOrStdout(), "%d for the organisation are in %s; %d private, %d unsure, %d open already, %d not judged; %d calls. Read the file and take out what is not for all.\n",
-				len(p.Lines), out, p.Private, p.Unsure, p.Open, p.Left, p.Calls)
+			fmt.Fprintf(c.OutOrStdout(), "%d for the organisation are in %s; %d private, %d unsure, %d open already, %d not judged; %d calls. Read the file and take out what is not for all, whole notes only.\n%s",
+				len(p.Lines), out, p.Private, p.Unsure, p.Open, p.Left, p.Calls, leftOut(p))
 			return f.Close()
 		},
 	}
@@ -119,6 +138,13 @@ func memoryCloseCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "close [id...]", Short: "Take notes, or a whole list, out of what a boundary shares", SilenceUsage: true,
 		RunE: func(c *cobra.Command, ids []string) error {
+			if _, err := os.Stat(list); list != "" && err == nil {
+				p, err := readList(list)
+				if err != nil {
+					return err
+				}
+				list = memory.ListID(filepath.Base(list), p.Lines)
+			}
 			var o struct {
 				Closed int `json:"closed"`
 			}
@@ -130,7 +156,7 @@ func memoryCloseCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&boundary, "boundary", "", "whose shared section")
-	cmd.Flags().StringVar(&list, "list", "", "the list's file name")
+	cmd.Flags().StringVar(&list, "list", "", "the list's file, as it was opened, or the name that 'open' printed")
 	_ = cmd.MarkFlagRequired("boundary")
 	return cmd
 }

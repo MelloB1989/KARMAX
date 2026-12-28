@@ -1498,7 +1498,7 @@ func (s *Server) handleAnswerReview(w http.ResponseWriter, r *http.Request) {
 	if about && req.Resolution == "updated" && strings.TrimSpace(req.NewContent) != "" {
 		// Correct, not Update — see ForgetFact for why a handle that names a
 		// subject must not be replaced wholesale.
-		if _, err := mgr.Correct(r.Context(), rv.TargetID, strings.TrimSpace(req.NewContent)); err != nil {
+		if _, err := mgr.Correct(memory.WithSource(r.Context(), memory.Internal("app")), rv.TargetID, strings.TrimSpace(req.NewContent)); err != nil {
 			kept = "the memory could not be updated: " + err.Error()
 		}
 	}

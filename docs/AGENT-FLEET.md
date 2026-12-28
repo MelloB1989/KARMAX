@@ -640,12 +640,22 @@ In karmax.yaml:
 
     memory:
       shared: {acme: acme-shared}            # what each boundary shares: a namespace of its own
+      people: false                          # true: sessions also read and keep a person's own memory, and read the operator's
       sources: [{boundary: acme, repo: acme/web}, {boundary: acme, channel: slack, chat: C0123}]   # their facts may be shared; never a direct chat
 
     karmax memory open propose --boundary acme --dry-run          # how many calls of the model it would take
     karmax memory open propose --boundary acme --out list.json    # sorts the notes, opens nothing
     karmax memory open --boundary acme --list list.json           # after you have read and cut the list: it has each note whole
     karmax memory close --boundary acme --list list.json          # all of it back; or close <id>...
+
+- **What no list holds:** a person's page, a rule, a secret, what was said in a direct chat, a note of which any part has no recorded
+  source, and one that another note outdates. `propose` says how many of the last two there are, the dry run too.
+- **Whole notes only.** Take whole entries out of the list. One whose text was changed in the list is not opened.
+- **`--max-calls`.** What the model said of a note is remembered by its text, so the next run goes on with the rest.
+- **A copy follows its note.** When the note is forgotten, corrected or outdated, the copy is taken back at once, and what the note says now
+  is listed again by the next `propose`. What is only added to a note leaves the copy open.
+- **A list is known by what is in it.** `open` prints its name, `<file>@<sum>`. `close` takes the file, that name, or the file name alone if
+  only one list was opened by it.
 
 ## From anyone's machine — the tailnet
 

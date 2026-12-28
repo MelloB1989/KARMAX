@@ -73,6 +73,10 @@ type Source struct {
 	// "pr:owner/repo#12". Both are set by whoever placed the event.
 	Item string   `json:"item,omitempty"`
 	Refs []string `json:"refs,omitempty"`
+	// Mixed says the fact was made from several sources that are all known, which
+	// is why Channel may be empty, and Apart that one of them was a direct chat.
+	Mixed bool `json:"mixed,omitempty"`
+	Apart bool `json:"apart,omitempty"`
 	// At is when the triggering message was sent, which is when what the agent
 	// learns from it happened.
 	At time.Time `json:"at,omitzero"`
@@ -234,6 +238,8 @@ func Narrowest(of ...Source) Source {
 	out := of[0]
 	out.Audience = out.audience()
 	for _, s := range of[1:] {
+		out.Apart = out.apart() || s.apart() // before what they differ in is dropped
+		out.Mixed = (out.Mixed || out.Channel != "") && (s.Mixed || s.Channel != "")
 		a := s.audience()
 		switch {
 		case sameAudience(out, s) && s.Boundary == out.Boundary:

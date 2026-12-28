@@ -38,6 +38,10 @@ type ManagerFactory struct {
 	subjects     SubjectRegister
 	howtos       HowtoJudge
 	stopSettling func()
+
+	// putting is held by one Put or TakeBack at a time, whichever Scopes it
+	// is of: every request makes one of its own.
+	putting sync.Mutex
 }
 
 // UseFacts turns the memory rules on. Not called, or FactsOff, is off.
@@ -271,6 +275,7 @@ func (f *ManagerFactory) For(agentID, namespace string) *Manager {
 	}
 
 	m := NewManager(agentID, namespace, f.baseDir, f.db, f.log)
+	m.factory = f
 	if f.gitloom != nil {
 		cfg := *f.gitloom
 		cfg.Namespace = f.namespaceFor(namespace)
