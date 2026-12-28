@@ -145,6 +145,7 @@ type Manager struct {
 	saying   sayLocks // one message at a time into a session (say.go)
 	draftMu  sync.Mutex
 	drafts   map[string]draft     // what stands in input boxes, by session (stash.go)
+	stashAt  map[string]time.Time // when a ctrl+s was last pressed there, or was to be (stash.go)
 	gates    userGates            // calls as sessions' own users (bounded.go)
 	laying   userGates            // those with files, which may take long (files.go)
 	files    userFiles            // their Claude Code session files, as last read (bounded.go)

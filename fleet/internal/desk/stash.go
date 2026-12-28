@@ -38,6 +38,7 @@ var stashAfter = time.Minute
 const (
 	stashShow = 2 * time.Second  // how long Claude Code may take to show what a ctrl+s did
 	stashBack = 10 * time.Second // bounds the way back
+	stashHeld = 3 * time.Second  // after which tmux lets keys in again by itself (stashScript)
 	stashNote = "draft stashed"  // Claude Code's, right above its input box
 )
 
@@ -190,7 +191,22 @@ if [ -z "$ok" ]; then "$@" select-pane -e -t "$pane"; echo moved; exit 0; fi
 keys "$@" select-pane -e -t "$pane" ';' send-keys -t "$pane" C-s || { "$@" select-pane -e -t "$pane"; exit 1; }`
 
 // pressStash presses ctrl+s on a screen that ends in from. ErrNotTaking when it was not pressed.
+// It waits until tmux has let keys in for the one before: else it would do so in the middle of this one.
 func (m *Manager) pressStash(ctx context.Context, name, from string) error {
+	m.draftMu.Lock()
+	last := m.stashAt[name]
+	m.draftMu.Unlock()
+	if wait := time.Until(last.Add(stashHeld)); wait > 0 && pause(ctx, wait) != nil {
+		return fmt.Errorf("%w: there was no time to wait for the ctrl+s before", ErrNotTaking)
+	}
+	defer func() {
+		m.draftMu.Lock()
+		defer m.draftMu.Unlock()
+		if m.stashAt == nil {
+			m.stashAt = map[string]time.Time{}
+		}
+		m.stashAt[name] = time.Now() // tmux began to count before
+	}()
 	out, err := m.runIn(ctx, from, append([]string{"/bin/sh", "-c", stashScript, "sh", "=" + name + ":", strconv.Itoa(int(stashAfter / time.Second)), m.Tmux}, m.tmuxArgs()...))
 	if err != nil {
 		return fmt.Errorf("tmux: %w", err)

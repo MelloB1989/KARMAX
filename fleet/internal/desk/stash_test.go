@@ -328,6 +328,33 @@ func TestLeftWordsWhenTheMessageDoesNotGo(t *testing.T) {
 	}
 }
 
+// tmux lets keys in again by itself some seconds after a ctrl+s. That of the first must not come during the second.
+func TestTheSecondCtrlSWaitsForTheFirst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d, _, keys := stashDesk(t)
+	keys("-l", "words of a person")
+	d.taking(t, 10*time.Second)
+	if !d.aside(ctx, "chat-1", "words of a person", "hello") {
+		t.Fatal("not put away")
+	}
+	first := d.stashAt["chat-1"]
+	_, from, err := d.inputBox(ctx, "chat-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	if err := d.pressStash(short, "chat-1", from); !errors.Is(err, ErrNotTaking) {
+		t.Errorf("pressed with no time to wait: %v", err)
+	}
+	d.back(ctx, "chat-1")
+	if after := time.Since(first); after < stashHeld {
+		t.Errorf("the second one came %s after the first", after)
+	}
+	d.boxIs(t, "words of a person")
+}
+
 // Claude Code asks something right after the message: it was sent, and the words are back once that is answered.
 func TestLeftWordsUnderADialog(t *testing.T) {
 	t.Parallel()
