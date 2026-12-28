@@ -205,6 +205,8 @@ export type ChatState = {
    * stands after `entries`, and is in there only once the session has it. Absent: nothing waits.
    */
   queue?: QueuedMessage[];
+  /** Milliseconds: the server's clock is ahead of the phone's by so much. Absent until an answer has told it. */
+  ahead?: number;
 };
 
 /** Why a message or an answer did not arrive. */

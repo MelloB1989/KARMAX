@@ -1,4 +1,5 @@
 import type { ChatCache, Kept, KeptEntry, Place, Stock } from './cache';
+import { ServerClock } from './clock';
 import { EventReader, type ServerEvent } from './sse';
 import type {
   Ask,
@@ -45,7 +46,7 @@ const QUIET_MS = 1_500;
 /** How long a message that went in may take to be in the chat, after the queue does not have it any more. */
 const LINGER_MS = 3_000;
 
-/** So far may the clocks of the phone and the server be apart. */
+/** So far may a time of the server and one of the phone be apart, once the difference of their clocks is taken off. */
 const CLOCKS_MS = 10_000;
 
 /** `at` is when it was first sent. */
@@ -142,6 +143,7 @@ export class ChatLine {
   private quiet = 0;
   private changed = false;
   private stopped = true;
+  private readonly clock = new ServerClock();
 
   constructor(private options: LineOptions) {
     const { cache, session, watch, said = [] } = options;
@@ -400,7 +402,7 @@ export class ChatLine {
 
   private async about(signal?: AbortSignal): Promise<void> {
     const was = this.state.watched?.session;
-    const response = await this.options.ask(this.path(''), { signal });
+    const response = await this.ask(this.path(''), { signal });
     this.check(response.status);
     const body: unknown = await response.json();
     if (!this.options.watch) {
@@ -623,7 +625,7 @@ export class ChatLine {
     if (before) query.set('before', before);
     if (last && !after) query.set('last', String(last));
     if (hold) query.set('wait', String(hold));
-    const response = await this.options.ask(`${this.path('/messages')}?${query}`, {
+    const response = await this.ask(`${this.path('/messages')}?${query}`, {
       signal,
       timeoutMs: (hold + 15) * 1000,
     });
@@ -822,10 +824,12 @@ export class ChatLine {
       // With `last` it says so when much more than that came since: then the end of it is read.
       const query = new URLSearchParams({ last: String(LAST) });
       if (after) query.set('after', after);
+      const asked = Date.now();
       const response = await this.options.open(`${this.path('/stream')}?${query}`, {
         headers: { accept: 'text/event-stream' },
         signal,
       });
+      this.timed(response.headers, asked);
       const kind = response.headers.get('content-type') ?? '';
       if (response.status === 404 || (response.ok && !kind.includes('text/event-stream'))) {
         // No such session, or a server that has no stream yet: /messages knows which.
@@ -1212,9 +1216,9 @@ export class ChatLine {
     return this.same(mine.text, theirs.text);
   }
 
-  /** Whether one that failed is this one of the server's all the same: not one from before it was sent. */
+  /** Whether one that failed is this one of the server's all the same: not one from before it was sent. `at` is by the server's clock. */
   private arrived(mine: Entry, theirs: Pick<FleetMessage, 'text' | 'files'>, at: number) {
-    return this.isOne(mine, theirs) && this.alike(mine, theirs) && (Boolean(mine.files?.length) || at >= mine.at - CLOCKS_MS);
+    return this.isOne(mine, theirs) && this.alike(mine, theirs) && (Boolean(mine.files?.length) || at >= mine.at + (this.clock.ahead ?? 0) - CLOCKS_MS);
   }
 
   /** One that failed with files is not the same words alone, nor the other way round: it would be lost. */
@@ -1234,6 +1238,17 @@ export class ChatLine {
       ? `/v1/agents/${encodeURIComponent(this.options.session)}/chat${rest}`
       : `/v1/chat/sessions/${encodeURIComponent(this.options.session)}${rest}`;
 
+  private async ask(...[path, more]: Parameters<Ask>): Promise<Response> {
+    const asked = Date.now();
+    const response = await this.options.ask(path, more);
+    this.timed(response.headers, asked);
+    return response;
+  }
+
+  private timed(headers: Parameters<ServerClock['hear']>[0], asked: number) {
+    if (this.clock.hear(headers, asked)) this.set({ ahead: this.clock.ahead });
+  }
+
   private async post(
     rest: string,
     body: unknown,
@@ -1243,7 +1258,7 @@ export class ChatLine {
     let response: Response;
     try {
       // A message to a session on the host is answered when it is in: up to a minute.
-      response = await this.options.ask(this.path(rest), { method, body, timeoutMs: 75_000 });
+      response = await this.ask(this.path(rest), { method, body, timeoutMs: 75_000 });
     } catch {
       return { ok: false, why: 'lost' };
     }
