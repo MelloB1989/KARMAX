@@ -7,6 +7,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
@@ -16,8 +18,8 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
-import android.widget.EditText
 import android.widget.TextView
+import androidx.appcompat.widget.AppCompatEditText
 import androidx.core.view.ContentInfoCompat
 import androidx.core.view.ViewCompat
 import java.io.File
@@ -76,7 +78,8 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
   /** The ground of the field in this view. */
   val box = RectF()
 
-  val field = EditText(context).apply {
+  /** AppCompat's: below Android 12 a plain one does not hand over the pictures that are pasted. */
+  val field = AppCompatEditText(context).apply {
     dress(style.field)
     setHintTextColor(style.colors.muted)
     background = null
@@ -186,7 +189,7 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     )
     showFiles()
     invalidate()
-    if (waits && sendingOf(files) == Upload.READY) post { if (waits) press() }
+    if (waits && next.enabled && sendingOf(files) == Upload.READY) post { if (waits) press() }
   }
 
   private fun showFiles() {
@@ -198,8 +201,12 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     refresh()
   }
 
-  /** The words of a message that did not go, and what it took along. */
+  /**
+   * The words of a message that did not go, and what it took along. What waited for its files
+   * here does not go with them: nobody pressed for that.
+   */
   fun restore(text: String) {
+    waits = false
     gone.clear()
     write(text)
     showFiles()
@@ -226,7 +233,8 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
           mapOf("uri" to Uri.fromFile(file).toString(), "name" to "image.$end", "type" to type)
         }.getOrNull()
       }
-      if (made.isNotEmpty()) post { events.paste(made) }
+      // Not this view's own `post`: with another look there is another view by then.
+      if (made.isNotEmpty()) Handler(Looper.getMainLooper()).post { events.paste(made) }
     }
     return parts.second
   }
@@ -275,9 +283,10 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
     if (empty) waits = false
     button.set(stops = empty && stops, on = if (empty) stops else max == null || length <= max)
     val said = when {
+      !state.note.isNullOrEmpty() || !state.enabled -> state.note
       waits -> stage.words["filesWait"]
       sendingOf(files) == Upload.FAILED -> stage.words["filesFailed"]
-      else -> state.note
+      else -> null
     }
     if (note.text.toString() != (said ?: "")) note.text = said ?: ""
     note.visibility = if (said != null) VISIBLE else GONE
@@ -285,6 +294,8 @@ class ComposerView(private val stage: Stage, private val events: Events) : ViewG
   }
 
   private fun press() {
+    // The chat may have closed since: what waited goes when it is open again.
+    if (!state.enabled) return
     val text = text
     when {
       text.isEmpty() && files.isEmpty() -> if (stops) events.stop()

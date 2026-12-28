@@ -1073,6 +1073,7 @@ class ChatView(
       if (flight?.id == notSent) flight = null
       eager = 0L
       show()
+      presence()
       wake()
     }
     composer?.restore(text)
