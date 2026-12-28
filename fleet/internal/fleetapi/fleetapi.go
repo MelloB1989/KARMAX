@@ -80,14 +80,16 @@ type Worker struct {
 	QuotaAt     time.Time `json:"quota_as_of,omitzero"`
 	// WeekRoom is the account's weekly room: points a day of its weekly
 	// limit left until its 7-day window resets.
-	WeekRoom    float64   `json:"week_room_per_day"`
-	Context     float64   `json:"context_pct"`
-	Low         bool      `json:"low,omitempty"`
-	Reserved    bool      `json:"reserved,omitempty"`
-	Models      []string  `json:"models"`
-	Session     string    `json:"session,omitempty"`
-	Reason      string    `json:"disabled_reason,omitempty"`
-	Cooling     time.Time `json:"cooling_until,omitzero"`
+	WeekRoom float64   `json:"week_room_per_day"`
+	Context  float64   `json:"context_pct"`
+	Low      bool      `json:"low,omitempty"`
+	Reserved bool      `json:"reserved,omitempty"`
+	Models   []string  `json:"models"`
+	Session  string    `json:"session,omitempty"`
+	Reason   string    `json:"disabled_reason,omitempty"`
+	Cooling  time.Time `json:"cooling_until,omitzero"`
+	// SignedOut is since when its account's login does not work: it gets no tasks, and its quota is from before.
+	SignedOut   time.Time `json:"signed_out,omitzero"`
 	Unreachable bool      `json:"unreachable,omitempty"`
 	Rotating    bool      `json:"rotating,omitempty"`
 	Waits       *Waits    `json:"waits,omitempty"` // why it is idle with a task open
@@ -167,6 +169,8 @@ type Account struct {
 	FiveResets   time.Time `json:"five_hour_resets,omitzero"`
 	SevenResets  time.Time `json:"seven_day_resets,omitzero"`
 	At           time.Time `json:"at,omitzero"`
+	// SignedOut is since when its login does not work: its windows are from before.
+	SignedOut time.Time `json:"signed_out,omitzero"`
 	// BurnPerHour is the 5-hour window's growth in percentage points per
 	// hour, a least-squares fit of the last hour's samples.
 	BurnPerHour float64 `json:"burn_per_hour"`
@@ -177,6 +181,15 @@ type Account struct {
 	// window resets: what fleetd's picks weigh first.
 	WeekRoom float64 `json:"week_room_per_day"`
 	History  []Point `json:"history"` // the 5-hour window's %, last 5 h
+}
+
+// SignedOutNote says for people that a login has not worked since then.
+func SignedOutNote(since time.Time) string {
+	f := "15:04"
+	if time.Since(since) > 20*time.Hour {
+		f = "2 Jan 15:04"
+	}
+	return "signed out, needs a login (since " + since.Local().Format(f) + ")"
 }
 
 // Point is one sample of a series.

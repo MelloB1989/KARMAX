@@ -315,7 +315,7 @@ func TestAuthFailureDisablesAndAlertsOnce(t *testing.T) {
 		o := obs("idle")
 		o.Events = []observe.Event{stopFailure(kind)}
 		st, acts := Decide(th(), State{Name: "agent-03"}, o)
-		if st.Phase != Disabled || st.DisabledReason != kind || has(acts, Alert) == nil {
+		if st.Phase != Disabled || st.DisabledReason != kind || (has(acts, Alert) == nil) != (kind == ReasonAuth) || !st.Alerted["disabled"] { // fleetd tells of a login, once for its account
 			t.Fatalf("%s: phase=%s acts=%v", kind, st.Phase, kinds(acts))
 		}
 		// Disabled is left alone: no restarts fighting a dead token.

@@ -48,6 +48,10 @@ func quotaCmd(args []string) error {
 		fmt.Fprintln(w, "ACCOUNT\t5H%\tRESETS\t7D%\tRESETS\tWEEK ROOM\tAS OF\tSOURCE")
 		for _, acct := range accts {
 			x := q[acct].Aged(now)
+			if !x.SignedOut.IsZero() {
+				fmt.Fprintf(w, "%s\t-\t-\t-\t-\t-\t%s\t%s\n", acct, clock(x.At), fleetapi.SignedOutNote(x.SignedOut))
+				continue
+			}
 			fmt.Fprintf(w, "%s\t%.0f\t%s\t%.0f\t%s\t%.0f%%/day\t%s\t%s\n", acct, x.FiveHour, clock(x.FiveResets), x.SevenDay,
 				clock(x.SevenResets), fleetapi.WeekRoom(x.SevenDay, x.SevenResets, now), clock(x.At), x.Source)
 		}
@@ -78,7 +82,9 @@ func quotaCmd(args []string) error {
 		fmt.Fprintln(w, "HELD BACK\tACCOUNT\tWHY\tLIFTS")
 		for _, h := range held {
 			lifts := "not known yet"
-			if !h.Until.IsZero() {
+			if !h.SignedOut.IsZero() {
+				lifts = h.Lifts(now)
+			} else if !h.Until.IsZero() {
 				lifts = daemon.When(h.Until, now)
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", h.Agent, h.Account, strings.Join(h.Why, ", "), lifts)
@@ -116,6 +122,9 @@ func agentHolds(rows []daemon.Row) []agentHold {
 			continue
 		}
 		a := &out[i]
+		if !h.SignedOut.IsZero() {
+			a.SignedOut = h.SignedOut
+		}
 		for _, why := range h.Why {
 			if !slices.Contains(a.Why, why) {
 				a.Why = append(a.Why, why)

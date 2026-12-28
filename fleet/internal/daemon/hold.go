@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
@@ -18,6 +19,8 @@ type Hold struct {
 	// Until is when the last of them lifts; zero when a window's reset is
 	// not known (no turn has reported it).
 	Until time.Time `json:"until,omitzero"`
+	// SignedOut is since when the account's login does not work; the hold ends when it does.
+	SignedOut time.Time `json:"signed_out,omitzero"`
 }
 
 // Held reports whether anything holds the worker back.
@@ -25,6 +28,9 @@ func (h Hold) Held() bool { return len(h.Why) > 0 }
 
 // Lifts says when h lifts, for people: "at 04:10 (in 2h13m)".
 func (h Hold) Lifts(now time.Time) string {
+	if !h.SignedOut.IsZero() {
+		return "when its login works again"
+	}
 	if h.Until.IsZero() {
 		return "when a turn reports its new window (the reset is not known)"
 	}
@@ -81,6 +87,9 @@ func hold(phase reconcile.Phase, cooling time.Time, low, reserved bool, five, se
 // Hold is the row's quota hold, as of the row: a window that has reset
 // since the last tick no longer holds it.
 func (r Row) Hold() Hold {
+	if !r.SignedOut.IsZero() { // its windows are old, and say nothing
+		return Hold{Why: []string{fleetapi.SignedOutNote(r.SignedOut)}, SignedOut: r.SignedOut}
+	}
 	return hold(reconcile.Phase(r.State), r.Cooling, r.Low, r.Reserved, r.FiveHour, r.SevenDay, r.FiveResets, r.SevenResets)
 }
 
@@ -117,7 +126,7 @@ func quotaNews(agent string, old, next reconcile.State, now time.Time) (reconcil
 		default:
 			return next, nil // down, disabled, starting: told when it is back
 		}
-		if !next.UnreachableSince.IsZero() {
+		if !next.UnreachableSince.IsZero() || !next.SignedOut.IsZero() {
 			return next, nil
 		}
 		next.QuotaHeld = false

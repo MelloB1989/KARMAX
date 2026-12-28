@@ -2,6 +2,7 @@ package quotaprobe
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,5 +44,21 @@ func TestAnAnswerWithoutLimitsIsAnErrorThatNamesNoSecret(t *testing.T) {
 	_, err := Prober{URL: srv.URL}.Read(context.Background(), "tok-fake")
 	if err == nil || strings.Contains(err.Error(), "tok-fake") || !strings.Contains(err.Error(), "401") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestOnlyARefusedTokenIsDenied(t *testing.T) {
+	for status, want := range map[int]bool{401: true, 403: true, 429: false, 500: false, 529: false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		_, err := Prober{URL: srv.URL}.Read(context.Background(), "tok-fake")
+		srv.Close()
+		if err == nil || errors.Is(err, ErrDenied) != want {
+			t.Errorf("HTTP %d: %v", status, err)
+		}
+	}
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	if _, err := (Prober{URL: srv.URL}).Read(context.Background(), "tok-fake"); err == nil || errors.Is(err, ErrDenied) {
+		t.Errorf("no connection: %v", err)
 	}
 }

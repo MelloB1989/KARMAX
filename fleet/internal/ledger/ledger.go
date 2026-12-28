@@ -326,6 +326,8 @@ type Quota struct {
 	FiveHour, SevenDay      float64
 	FiveResets, SevenResets time.Time
 	Source                  string // statusline | stopfailure | harness | probe
+	// SignedOut is since when the account's login does not work: its windows are from before. fleetd sets it; it is no column.
+	SignedOut time.Time `json:"signed_out,omitzero"`
 }
 
 // Aged is q as of now: a window whose reset has passed is a new one that no

@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
@@ -248,6 +250,9 @@ func (f *Fleet) lastRepo(agent string) string {
 // of a task it still holds, so an open task — in its state or in the ledger —
 // excludes it too.
 func (f *Fleet) ineligible(r Row) string {
+	if !r.SignedOut.IsZero() {
+		return fleetapi.SignedOutNote(r.SignedOut)
+	}
 	switch reconcile.Phase(r.State) {
 	case reconcile.Disabled:
 		return "disabled (" + r.Reason + ")"
@@ -329,6 +334,8 @@ type RunRequest struct {
 	// next: a pane taken before the brief sends the run to the next agent;
 	// otherwise it waits for the pane.
 	next bool
+	// again: an agent whose login refuses the brief sends the run to another one, once.
+	again bool
 }
 
 // RunReply is where a run went.
@@ -391,6 +398,7 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	}
 	start := time.Now()
 	deadline := start.Add(in.Queue)
+	rerouted := false         // its brief met a dead login once, and went to another agent
 	passed, passedBy := 0, "" // the agent the task was last passed over by, while it has no other
 	defer func() {
 		if passedBy != "" {
@@ -400,13 +408,14 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	for {
 		// The count is for panes taken and left again and again.
 		in.next = in.Agent == "" && passed < len(f.cfg.Workers())
+		in.again = in.Agent == "" && !rerouted
 		if in.Project != "" { // a project may close while the run waits
 			if err := f.ProjectWritable(in.Project); err != nil {
 				return RunReply{}, err
 			}
 		}
 		rep, err := f.place(in, want, now.Add(time.Since(start)))
-		agent := rep.Agent
+		name := rep.Agent
 		if err == nil {
 			passedBy = ""
 		}
@@ -414,7 +423,7 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 			if rep, err = f.retried(ctx, in, rep, admin, now); err == nil {
 				return rep, nil
 			}
-			if !errors.As(err, new(*paneTaken)) {
+			if !errors.As(err, new(*paneTaken)) && !(in.again && errors.Is(err, agent.ErrSignedOut)) {
 				return RunReply{}, err
 			}
 		} else if err == nil {
@@ -426,8 +435,12 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 		}
 		if errors.As(err, new(*paneTaken)) && in.next {
 			passed++
-			passedBy = agent
+			passedBy = name
 			continue // place passes over it now
+		}
+		if in.again && errors.Is(err, agent.ErrSignedOut) {
+			rerouted, passedBy = true, name
+			continue
 		}
 		if !errors.Is(err, ErrConflict) || errors.Is(err, errOvertaken) || !time.Now().Add(f.waitEvery).Before(deadline) {
 			return RunReply{}, err
@@ -629,6 +642,10 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver 
 			text += "\n\n" + n // memory's words, not fleetd's: quoted like the brief
 		}
 		err = f.tell(asBrief(ctx, giver), in.From, rep.Agent, text, rep.Task, now)
+	}
+	if err != nil && in.again && errors.Is(err, agent.ErrSignedOut) {
+		f.passOver(rep.Agent, rep.Task, giver, now)
+		return RunReply{}, err
 	}
 	if err != nil {
 		f.closeUndelivered(rep.Agent, rep.Task, giver, now)

@@ -65,6 +65,8 @@ type State struct {
 	// registered for it: starting, or wedged.
 	PaneOrphanSince time.Time `json:"pane_orphan_since,omitzero"`
 	DisabledReason  string    `json:"disabled_reason,omitempty"`
+	// SignedOut is since when its account's login does not work; fleetd sets it (daemon/signedout.go).
+	SignedOut time.Time `json:"signed_out,omitzero"`
 	// APIError is the temporary API error that ended the session's last turn, and APIErrorAt when: its StopFailure
 	// hook wakes it. Alerted shows it ("api_error") until a turn gets somewhere.
 	APIError   string    `json:"api_error,omitempty"`
@@ -546,6 +548,11 @@ func resumeText(task string) string {
 // carry on: fleetd adds what it knows (resumeNote) to its Text.
 const PromptResume = "resume"
 
+// ReasonAuth is the DisabledReason of a session whose login was refused. It is
+// its account's trouble: fleetd tells you once for all its workers, and lets
+// them go on when the login works again.
+const ReasonAuth = "authentication_failed"
+
 // Reasons a session ends.
 const (
 	ReasonTaskDone = "task_done"
@@ -646,7 +653,7 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 			continue
 		}
 		switch kind := e.ErrorType(); kind {
-		case "authentication_failed", "billing_error", "account_on_hold":
+		case ReasonAuth, "billing_error", "account_on_hold":
 			// Only the agent's own session speaks for its subscription: a
 			// claude it runs in a tool call has no login there, and fails.
 			if st.SessionID != "" && e.Session != "" && e.Session != st.SessionID {
@@ -654,7 +661,11 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 			}
 			st.Phase, st.DisabledReason = Disabled, kind
 			push("disabled", st.Name+" disabled: "+kind)
-			alertOnce("disabled", fmt.Sprintf("%s disabled: %s — its subscription needs you", st.Name, kind))
+			if kind == ReasonAuth {
+				st.Alerted["disabled"] = true
+			} else {
+				alertOnce("disabled", fmt.Sprintf("%s disabled: %s — its subscription needs you", st.Name, kind))
+			}
 			return st, acts
 		case "rate_limit":
 			until := st.Quota.FiveHourResets

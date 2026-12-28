@@ -218,6 +218,8 @@ type Fleet struct {
 	// task reported done and its close.
 	beforeStandingClose func()
 
+	signedOut map[string]time.Time // signedout.go: account → since when its login does not work; under mu
+
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
 
@@ -238,7 +240,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		return box(name)
 	}
 	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
-		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, Log: func(string, ...any) {},
+		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, signedOut: map[string]time.Time{}, Log: func(string, ...any) {},
 		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
@@ -265,6 +267,9 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		}
 		if _, ok := quotas[w.Account]; ok {
 			st = f.withQuota(st, f.learnQuota(w.Account, st.Quota, time.Now()))
+		}
+		if !st.SignedOut.IsZero() {
+			f.signedOut[w.Account] = st.SignedOut
 		}
 		f.states[w.Name] = st
 		f.locks[w.Name] = &sync.Mutex{}
@@ -326,6 +331,7 @@ func (f *Fleet) State(name string) reconcile.State {
 
 func (f *Fleet) setState(st reconcile.State) {
 	f.mu.Lock()
+	st.SignedOut = f.signedOut[f.worker(st.Name).Account]
 	f.states[st.Name] = st
 	f.mu.Unlock()
 	if err := f.db.SaveState(st); err != nil {
@@ -491,6 +497,9 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	o.Sibling = w.Slot > 1
 	next, acts := reconcile.Decide(f.cfg.Thresholds, f.sharedQuota(f.sharedCooling(old, now), now), o)
 	next = f.sharedQuota(next, now)
+	if next.Phase == reconcile.Disabled && next.DisabledReason == reconcile.ReasonAuth && old.Phase != reconcile.Disabled {
+		f.signOut(ctx, w.Account, now)
+	}
 	if o.Sibling && o.Unreachable == "" && !o.ContainerUp {
 		next = followContainer(next, f.State(w.Agent))
 	}
@@ -655,7 +664,7 @@ func (f *Fleet) recordQuota(now time.Time) {
 		f.mu.Lock()
 		q := f.quotas[acct].Aged(now)
 		f.mu.Unlock()
-		if q.Source() == reconcile.SourceProbe && now.Sub(q.At) > ProbeLive {
+		if q.Source() == reconcile.SourceProbe && now.Sub(q.At) > ProbeLive || !f.signedOutSince(acct).IsZero() {
 			continue
 		}
 		if err := f.db.AddQuota(ledger.Quota{Account: acct, At: now, FiveHour: q.FiveHour, FiveResets: q.FiveHourResets,
@@ -864,6 +873,9 @@ func (f *Fleet) resend(ctx context.Context, name string, b Box, now time.Time) {
 		return // a send to it is under way, and sends what is pending first
 	}
 	defer mu.Unlock()
+	if !f.signedOutSince(f.worker(name).Account).IsZero() {
+		return // nothing gets through: kept until its login works
+	}
 	if f.reopeningOn(name) != "" {
 		return // its session is about to be replaced (reopen_task.go)
 	}
@@ -932,6 +944,7 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 		}
 		err := hand(rctx, b, name, r.From, line, sealed(note)+text)
 		cancel()
+		f.relaySignedOut(ctx, name, err, now)
 		if errors.Is(err, agent.ErrUnsent) {
 			f.logErr("relay to "+name, f.db.CountUnsent(r.ID))
 			if n := r.Unsent + 1; n >= unsentTries {
@@ -1296,6 +1309,9 @@ func (f *Fleet) assign(name, task, from string, now time.Time) error {
 	defer f.locks[name].Unlock()
 	defer f.heldChanged(name) // held.go: once the ledger has it
 	st := f.State(name)
+	if !st.SignedOut.IsZero() {
+		return fmt.Errorf("%w: %s is %s", ErrConflict, name, fleetapi.SignedOutNote(st.SignedOut))
+	}
 	if st.Phase == reconcile.Disabled {
 		return fmt.Errorf("%s is disabled (%s)", name, st.DisabledReason)
 	}
@@ -1452,6 +1468,9 @@ func (f *Fleet) Enable(name string) error {
 	if err := f.known(name); err != nil {
 		return err
 	}
+	f.mu.Lock()
+	f.setSignedOut(f.worker(name).Account, time.Time{})
+	f.mu.Unlock()
 	for _, n := range append([]string{name}, f.cfg.Siblings(name)...) {
 		f.enable(n)
 	}
@@ -1587,6 +1606,8 @@ func (f *Fleet) unable(to string) error {
 		return fmt.Errorf("its host %s does not answer", a.Host)
 	case st.Phase == reconcile.Down:
 		return fmt.Errorf("its container is down")
+	case !st.SignedOut.IsZero():
+		return errors.New(fleetapi.SignedOutNote(st.SignedOut))
 	}
 	if t := f.reopeningOn(to); t != "" {
 		return fmt.Errorf("its session of task %s is being brought back", t)
@@ -1740,7 +1761,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, line string, text se
 	}
 	err := try()
 	for _, d := range f.relayBackoff {
-		if errors.Is(err, ErrRefused) || errors.Is(err, errOvertaken) || errors.Is(err, errNoBox) || lost(err) {
+		if errors.Is(err, ErrRefused) || errors.Is(err, errOvertaken) || errors.Is(err, errNoBox) || errors.Is(err, agent.ErrSignedOut) || lost(err) {
 			break
 		}
 		if err == nil || ctx.Err() != nil {
@@ -1757,6 +1778,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, line string, text se
 		}
 		err = try()
 	}
+	f.relaySignedOut(ctx, to, err, time.Now())
 	return err
 }
 
@@ -1969,6 +1991,8 @@ type Row struct {
 	Session  string    `json:"session,omitempty"`
 	Reason   string    `json:"disabled_reason,omitempty"`
 	Cooling  time.Time `json:"cooling_until,omitzero"`
+	// SignedOut is since when its account's login does not work (signedout.go).
+	SignedOut time.Time `json:"signed_out,omitzero"`
 	// Unreachable: its host did not answer the last tick.
 	Unreachable bool `json:"unreachable,omitempty"`
 	// Rotating: its task is done, and its fresh session is not up yet.
@@ -2025,7 +2049,7 @@ func (f *Fleet) Status(now time.Time) []Row {
 		rows = append(rows, Row{Agent: name, SlotOf: a.Agent, Slot: a.Slot, Host: a.Host, Account: a.Account, State: string(phase), Task: task,
 			Idle: idle, IdleS: idleS, Model: st.Model, Alerts: activeAlerts(st), RecordedAt: st.RecordedAt, FiveHour: q.FiveHour, SevenDay: q.SevenDay, FiveResets: q.FiveHourResets,
 			SevenResets: q.SevenDayResets, QuotaAt: q.At, WeekRoom: WeekRoom(q.SevenDay, q.SevenDayResets, now), Context: st.ContextPct, Low: low,
-			Reserved: reserved, Models: a.Models, Session: st.SessionID, Reason: st.DisabledReason, Cooling: st.CoolingUntil,
+			Reserved: reserved, Models: a.Models, Session: st.SessionID, Reason: st.DisabledReason, Cooling: st.CoolingUntil, SignedOut: st.SignedOut,
 			Unreachable: !st.UnreachableSince.IsZero(), Rotating: st.Done, Waits: waits})
 	}
 	return rows
