@@ -582,6 +582,7 @@ func TestAnotherModuleBuildsIt(t *testing.T) {
 	}
 	for _, sys := range []string{"linux/amd64", "darwin/arm64", "windows/amd64"} {
 		t.Run(strings.ReplaceAll(sys, "/", "-"), func(t *testing.T) {
+			t.Parallel()
 			goos, arch, _ := strings.Cut(sys, "/")
 			c := exec.Command("go", "build", "-o", filepath.Join(t.TempDir(), "ship"), ".")
 			c.Dir = dir
