@@ -46,6 +46,14 @@ func TestModelSwitchFailedClosesTheTaskUndelivered(t *testing.T) {
 	}
 }
 
+const live2356 = `  Switch model?
+  Your next response will be slower and use more tokens
+  This conversation is cached for the current model. Switching to Opus 5.6 means the full history gets re-read.
+  ❯ 1. Yes, switch to Opus 5.6
+    2. No, go back
+  enter to confirm · esc to cancel
+`
+
 // switchYes presses "1" only for Claude Code's own dialog at the foot of the screen.
 func TestModelSwitchDialogAnsweredOnlyWhenItsLayoutIsExact(t *testing.T) {
 	t.Parallel()
@@ -62,8 +70,13 @@ func TestModelSwitchDialogAnsweredOnlyWhenItsLayoutIsExact(t *testing.T) {
 		{"third option", "Switch model?\n ❯ 1. Yes, switch to opus\n   2. No\n   3. Yes, and more\n", false},
 		{"text after", "Switch model?\n ❯ 1. Yes, switch to opus\n   2. No\n$ cat notes\n", false},
 		{"no dialog", "screen\n", false},
+		{"live, 2.1.356", live2356, true},
+		{"live, another model", strings.ReplaceAll(live2356, "Opus 5.6", "Sonnet 5.6"), false},
+		{"live, another version", strings.ReplaceAll(live2356, "Opus 5.6", "Opus 5.5"), false},
+		{"live, not selected", strings.Replace(live2356, "❯ 1.", "  1.", 1), false},
+		{"live, text after", live2356 + "$ cat notes\n", false},
 	} {
-		if key, ok := switchYes(c.screen); ok != c.ok || (ok && key != "1") {
+		if key, ok := switchYes(c.screen, "opus"); ok != c.ok || (ok && key != "1") {
 			t.Errorf("%s: key=%q ok=%v, want ok=%v", c.name, key, ok, c.ok)
 		}
 	}
@@ -109,8 +122,8 @@ func TestModelSwitchFakeDialogPressesNothing(t *testing.T) {
 		t.Fatalf("switchModel pressed %q", sb.keys)
 	}
 	sb2 := &screenBox{Box: boxes["agent-03"], screen: "Switch model?\n  9. Yes\n"}
-	f.answerSwitch(ctx, "agent-03", sb2)
-	f.answerSwitch(ctx, "agent-03", sb2)
+	f.answerSwitch(ctx, "agent-03", sb2, "opus")
+	f.answerSwitch(ctx, "agent-03", sb2, "opus")
 	if len(sb2.keys) != 0 {
 		t.Fatalf("answerSwitch pressed %q", sb2.keys)
 	}
@@ -121,7 +134,7 @@ func TestModelSwitchFakeDialogPressesNothing(t *testing.T) {
 		t.Fatalf("%d alerts, want 1", n)
 	}
 	sb3 := &screenBox{Box: boxes["agent-03"], screen: "Switch model?\n ❯ 1. Yes, switch to opus\n   2. No, keep the current model\n"}
-	f.answerSwitch(ctx, "agent-03", sb3)
+	f.answerSwitch(ctx, "agent-03", sb3, "opus")
 	if len(sb3.keys) != 1 || sb3.keys[0] != "1" {
 		t.Fatalf("answerSwitch on the real dialog pressed %q", sb3.keys)
 	}
