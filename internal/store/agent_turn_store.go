@@ -116,6 +116,9 @@ func (s *Store) FinishAgentTurn(eventID, status, errMsg string) error {
 	_, err := s.exec(`
 UPDATE agent_turns SET status = ?, finished_at = ?, error = ? WHERE event_id = ? AND status != 'handed_off'`,
 		status, now, errMsg, eventID)
+	if err == nil {
+		_, err = s.exec(`DELETE FROM kv_memory WHERE grp = ? AND key = ?`, turnNotesGroup, eventID)
+	}
 	return err
 }
 

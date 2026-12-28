@@ -160,14 +160,13 @@ func (a *Agent) mayHaveSent(w *turnWork) bool {
 	return a.anyCounts(w, rows)
 }
 
-// mayHaveSpoken is spokeInChat for a turn whose model was asked, and also true when
-// the record cannot say.
+// mayHaveSpoken is spokeInChat, and also true when the record cannot say.
 func (a *Agent) mayHaveSpoken(w *turnWork) bool {
 	if w.evt.Kind != bus.EventCommsMessage {
 		return false
 	}
 	said, known := a.saidInChat(w)
-	return said || !known && w.asked.Load()
+	return said || !known
 }
 
 // spokeInChat reports whether the turn sent something to the message's own chat,
@@ -181,8 +180,12 @@ func (a *Agent) spokeInChat(w *turnWork) bool {
 }
 
 // saidInChat is spokeInChat, and whether the chat could be read. What is
-// another's there does not count, as in mayHaveSent.
+// another's there does not count, as in mayHaveSent, and a turn whose model was
+// never asked has said nothing.
 func (a *Agent) saidInChat(w *turnWork) (said, known bool) {
+	if !w.asked.Load() {
+		return false, true // nobody was there to send anything
+	}
 	rows, known := a.replyRows(nil, chatOf(w.evt), w.since().Truncate(time.Second), w.olderSends())
 	return a.anyCounts(w, rows), known
 }
@@ -222,7 +225,7 @@ func (a *Agent) cutTurn(in turnInput, cause error) *letter {
 	if known && !a.cutAfterActing(w, f.calls, cause) {
 		a.log.Info("a turn was cut off by a stop before it did anything; it will be taken up again",
 			zap.String("event", evt.ID), zap.String("kind", string(evt.Kind)))
-		a.noteNotAnswers(w)
+		a.noteAnswer(evt, answerNone)
 		return &letter{evt: evt, cut: true}
 	}
 	var calls []karmahelper.ToolCallRecord
@@ -314,7 +317,8 @@ func (a *Agent) openTurns() []*turnWork {
 // endTurns waits for the turns a stop cut off to end. What has not ended by
 // then and may have done something, as any whose model was given the message
 // may, is handed over or closed here, or the next start would run it again;
-// the rest stays open for that start.
+// the rest stays open for that start, with a note of what is its answer
+// (startsends.go).
 func (a *Agent) endTurns(until time.Time) {
 	for len(a.openTurns()) > 0 && time.Now().Before(until) {
 		time.Sleep(10 * time.Millisecond)
@@ -327,14 +331,25 @@ func (a *Agent) endTurns(until time.Time) {
 			l.stillAtWork()
 		}
 	}
-	for _, w := range a.openTurns() {
-		if a.store == nil {
-			continue
+	if a.store == nil {
+		return
+	}
+	a.mu.RLock()
+	boxes := a.boxes
+	a.mu.RUnlock()
+	waiting, open := boxes.unfinished(), a.openTurns() // in this order: one may begin in between
+	for _, e := range waiting {
+		if !slices.ContainsFunc(open, func(w *turnWork) bool { return w.evt.ID == e.ID }) {
+			a.noteAnswer(e, answerNone)
 		}
+	}
+	for _, w := range open {
 		spoke := a.spokeInChat(w)
-		if !w.acted.Load() && !w.asked.Load() && !spoke || spoke && w.replied.Load() {
-			if !spoke {
-				a.noteNotAnswers(w)
+		if !w.acted.Load() && !w.asked.Load() || spoke && w.replied.Load() {
+			if spoke {
+				a.noteAnswer(w.evt, answerGiven)
+			} else {
+				a.noteAnswer(w.evt, answerNone)
 			}
 			continue
 		}

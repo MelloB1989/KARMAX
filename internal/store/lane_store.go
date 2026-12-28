@@ -570,6 +570,9 @@ func closeLaneEvents(tx *Tx, ids []string, status, why string) error {
 	}
 	_, err := tx.Exec(`UPDATE agent_turns SET status = ?, finished_at = ?, error = ? WHERE status IN ('running', 'interrupted') AND event_id IN (`+in+`)`,
 		append([]any{turn, time.Now(), why}, args...)...)
+	if err == nil {
+		_, err = tx.Exec(`DELETE FROM kv_memory WHERE grp = ? AND key IN (`+in+`)`, append([]any{turnNotesGroup}, args...)...)
+	}
 	return err
 }
 

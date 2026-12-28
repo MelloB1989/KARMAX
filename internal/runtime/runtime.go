@@ -1923,12 +1923,14 @@ func (rt *KarmaxRuntime) resumeInterruptedTurns() {
 			}
 			rt.log.Warn("not resuming a turn that had begun to act", zap.String("event", t.EventID), zap.String("acted", t.Acted))
 			cut[t.AgentID] = append(cut[t.AgentID], "• "+where+head+" (turn "+t.EventID+", it had begun: "+t.Acted+")")
+			_ = rt.store.ForgetTurnNote(t.EventID)
 			continue
 		}
 		if t.Status == store.TurnDead {
 			if rt.turnAlreadySpoke(t) || t.EventKind == string(bus.EventScheduledJob) {
 				rt.leftShort(t)
 			}
+			_ = rt.store.ForgetTurnNote(t.EventID)
 			rt.log.Error("giving up on a turn that keeps dying",
 				zap.String("event", t.EventID), zap.String("kind", t.EventKind),
 				zap.Int("attempts", t.Attempt))

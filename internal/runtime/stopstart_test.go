@@ -22,16 +22,19 @@ const (
 	theQuestion = "When does the ferry leave?"
 	theAnswer   = "At ten past nine."
 	theMail     = "Dana wants a review."
+	theSecond   = "And when tomorrow?"
+	thatAnswer  = "Tomorrow at ten."
 )
 
 // stopStartWorld is what outlives a process: its store, and what the chat got.
 type stopStartWorld struct {
-	t    *testing.T
-	rt   *KarmaxRuntime // only for its directories and store
-	mu   sync.Mutex
-	got  []string
-	hold bool // the question's turn is at work until it is cut
-	send func(ctx context.Context, text string) error
+	t     *testing.T
+	rt    *KarmaxRuntime // only for its directories and store
+	mu    sync.Mutex
+	got   []string
+	mails int
+	hold  bool // the question's turn is at work until it is cut
+	send  func(ctx context.Context, text string) error
 	// asked is told when the question's session has been asked.
 	asked chan struct{}
 	// first is what the question's session does before it waits to be cut.
@@ -68,8 +71,13 @@ func (w *stopStartWorld) Send(ctx context.Context, _, _, text string) (agent.Har
 	if from := strings.Index(text, "## Current Task"); from >= 0 {
 		text = text[from:]
 	}
-	if !strings.Contains(text, theQuestion) {
-		if err := w.send(w.mailCtx(ctx), theMail); err != nil {
+	first, second := strings.Contains(text, theQuestion), strings.Contains(text, theSecond)
+	if !first && !second {
+		w.mu.Lock()
+		w.mails++
+		mail := theMail + strings.Repeat(" Again.", w.mails-1)
+		w.mu.Unlock()
+		if err := w.send(w.mailCtx(ctx), mail); err != nil {
 			w.t.Error(err)
 		}
 		return agent.HarnessTurn{Available: true, Text: "Told them."}, nil
@@ -83,7 +91,14 @@ func (w *stopStartWorld) Send(ctx context.Context, _, _, text string) (agent.Har
 		<-ctx.Done()
 		return agent.HarnessTurn{}, ctx.Err()
 	}
-	return agent.HarnessTurn{Available: true, Text: theAnswer}, nil
+	var answers []string
+	if first {
+		answers = append(answers, theAnswer)
+	}
+	if second {
+		answers = append(answers, thatAnswer)
+	}
+	return agent.HarnessTurn{Available: true, Text: strings.Join(answers, " ")}, nil
 }
 
 // start is a process on the world's store: its agent, and what it finds left.
@@ -275,8 +290,10 @@ func TestWhoseASendWasWhenTheProcessDied(t *testing.T) {
 		"a task done since":           {"", task(store.TaskDone, began, at.Add(time.Minute)), false, true},
 		"a task done before it":       {"", task(store.TaskDone, began, at.Add(-10*time.Second)), true, true},
 		"a task made after it":        {"", task(store.TaskWorking, at.Add(10*time.Second), at.Add(20*time.Second)), true, true},
-		"the stop found it another's": {"", note(`["m1"]`), false, false},
-		"the stop found others":       {"", note(`["m0"]`), true, true},
+		"the stop found it another's": {"", note(`{"not":["m1"]}`), false, false},
+		"the stop found no answer":    {"own", note(`{"answer":"none"}`), false, false},
+		"the stop found its answer":   {"other", note(`{"answer":"given"}`), true, true},
+		"the stop found others":       {"", note(`{"not":["m0"]}`), true, true},
 	} {
 		for _, on := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, ledger %v", name, on), func(t *testing.T) {
@@ -307,5 +324,112 @@ func TestWhoseASendWasWhenTheProcessDied(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Whole stops and starts for what waits, with lanes and without: a mail writes
+// to the chat each time, and each question is answered once.
+func TestWhatWaitedAtAStopIsAnsweredOnce(t *testing.T) {
+	for name, c := range map[string]struct {
+		lanes string
+		stops int  // how often the process stops while the second question waits
+		late  bool // the second question comes after the stop
+	}{
+		"waiting":                {stops: 1},
+		"resumed, waiting again": {stops: 2},
+		"arrived after the stop": {stops: 1, late: true},
+		"batched":                {lanes: "1", stops: 1},
+	} {
+		for _, ledger := range []string{"1", ""} {
+			t.Run(name+", ledger "+ledger, func(t *testing.T) {
+				w := newStopStart(t)
+				t.Setenv("KARMAX_COALESCE", c.lanes)
+				t.Setenv("KARMAX_COMMS_SEND_ONCE", ledger)
+				second := func(rt *KarmaxRuntime, a *agent.Agent) {
+					q := bus.NewEvent(bus.EventCommsMessage, "a", map[string]any{"channel_id": "op", "karmax_channel_id": "wa", "channel_type": "whatsapp", "content": theSecond})
+					q.ID = "second"
+					must(t, rt.handTo(a, q))
+				}
+				rt, a, stop := w.start()
+				w.ask(rt, a)
+				if !c.late {
+					second(rt, a)
+				}
+				for i := range c.stops {
+					if i > 0 {
+						rt, a, stop = w.start()
+						<-w.asked
+					}
+					if c.lanes != "" {
+						// A lane keeps a mail for longer than a test waits, so its
+						// turn's send is made and put on record here.
+						must(t, w.rt.store.BeginTurnSend(store.TurnSend{ID: "s", BatchID: "mails", ChannelID: "wa", Chat: "op", Content: theMail, CreatedAt: time.Now()}))
+						must(t, w.rt.store.EndTurnSend("s", true))
+						must(t, w.send(comms.WithTurn(context.Background(), "mail"), theMail))
+						stop()
+						continue
+					}
+					id := fmt.Sprintf("mail-%d", i)
+					mail := bus.NewEvent(bus.EventWebhookFired, "a", map[string]any{"route": "mail", "body": theMail})
+					mail.ID = id
+					must(t, rt.handTo(a, mail))
+					waitUntil(t, "the mail's turn", func() bool { return w.status(id) == store.TurnOK })
+					stop()
+				}
+				if c.late {
+					second(rt, a)
+				}
+				_, noted, err := w.rt.store.TurnNote("second")
+				must(t, err)
+				if noted != (c.lanes == "") {
+					t.Errorf("a note is there: %v", noted)
+				}
+				w.mu.Lock()
+				w.hold = false
+				w.mu.Unlock()
+				_, _, stop = w.start()
+				waitUntil(t, "the questions' end", func() bool {
+					return w.status("question") == store.TurnOK && w.status("second") == store.TurnOK
+				})
+				stop()
+				all := strings.Join(w.got, "\n") // one turn of a lane may answer both
+				for _, text := range []string{theAnswer, thatAnswer} {
+					if n := strings.Count(all, text); n != 1 {
+						t.Errorf("%q was said %d times: %q", text, n, w.got)
+					}
+				}
+				if _, found, _ := w.rt.store.TurnNote("second"); found {
+					t.Error("the question is closed and its note is still there")
+				}
+			})
+		}
+	}
+}
+
+// A start that gives a turn up for good leaves no note of it.
+func TestADeadTurnHasNoNote(t *testing.T) {
+	for name, set := range map[string]string{
+		"too many attempts": `attempt = 99`,
+		"it had acted":      `acted = 'comms_send'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newStopStart(t)
+			rt, a, stop := w.start()
+			w.ask(rt, a)
+			stop()
+			if _, found, err := w.rt.store.TurnNote("question"); err != nil || !found {
+				t.Fatalf("the stop wrote no note: %v", err)
+			}
+			_, err := w.rt.store.DB().Exec(`UPDATE agent_turns SET ` + set + ` WHERE event_id = 'question'`)
+			must(t, err)
+			_, _, stop = w.start()
+			stop()
+			if got := w.status("question"); got != store.TurnDead {
+				t.Fatalf("its row is %s", got)
+			}
+			if _, found, _ := w.rt.store.TurnNote("question"); found {
+				t.Error("its note is still there")
+			}
+		})
 	}
 }

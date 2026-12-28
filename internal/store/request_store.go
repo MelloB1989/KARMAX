@@ -64,6 +64,9 @@ UPDATE agent_turns SET status = 'handed_off', finished_at = ?, error = ? WHERE e
 		time.Now(), note, t.RequestID); err != nil {
 		return Task{}, false, err
 	}
+	if _, err = tx.Exec(`DELETE FROM kv_memory WHERE grp = ? AND key = ?`, turnNotesGroup, t.RequestID); err != nil {
+		return Task{}, false, err
+	}
 	if err = tx.Commit(); err != nil {
 		return Task{}, false, err
 	}

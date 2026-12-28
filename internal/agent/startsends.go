@@ -13,52 +13,110 @@ import (
 )
 
 // Whose a send was, asked by the process that starts after the one it was made
-// in. A stop that leaves a message's turn open writes down what is in its chat
-// and is not its answer, and the start keeps to that: who was at work is known
-// only while the process lives. After a crash there is no such note, and the
-// journal of turns and the tasks say who may have been at work.
+// in. A stop knows who was at work and the rows do not, so what a stop leaves
+// open it leaves with a note, and the start believes the note before it judges
+// anything. This is every state a chat's message can be in at a stop:
+//
+//	state                                  its row            the note
+//	waiting in its chat's mailbox          open               none
+//	taken out of it, its turn not begun    open               none
+//	resumed by a start, waiting again      open, interrupted  none
+//	put back after a stop cut it           open               none
+//	arrived after the stop                 open               none
+//	at work, its model not asked           open               none
+//	at work, asked, its model not finished closed, or a task  no note
+//	at work, finished, no answer           closed, or a task  no note
+//	at work, finished, answer in doubt     closed, or a task  no note
+//	at work, finished, answer counted      open               given
+//	batched: in a lane, waiting or at work open               no note: the lane judges it by
+//	                                                          its own record of sends
+//	                                                          (lanes.readOutcome)
+//
+// "none" says that nothing in the chat is its answer, whatever went there or
+// still will: no turn of its own can have sent it. "given" says that it has its
+// answer. "The answer in doubt" (eitherOnes) counts for nothing: a turn that a
+// stop cut and that did nothing else is put back, which is the fourth row.
+//
+// As a noted message's turn begins, its note becomes the list of what the chat
+// had by then: only what comes later can be its answer (noteBegins). What closes
+// the row deletes the note (store.NoteOpenTurn).
+//
+// A process that was killed wrote no note. Then the rows say whose a send may
+// have been (besideBeforeStart).
 
-// notAnswersGroup has, by event, the ids of those messages.
-const notAnswersGroup = "agent.not_answers"
+const (
+	answerNone  = "none"
+	answerGiven = "given"
+)
 
-// notAnswersKept is longer than anybody waits for an answer.
-const notAnswersKept = 30 * 24 * time.Hour
+// answerNote is what is written down of an open message.
+type answerNote struct {
+	Answer string   `json:"answer,omitempty"` // answerNone or answerGiven; empty once its turn has begun again
+	Not    []string `json:"not,omitempty"`    // messages in the chat that are not its answer
+}
 
-// noteNotAnswers writes down what the turn's chat has that is not its answer, as
-// the turn is left open for the next start.
-func (a *Agent) noteNotAnswers(w *turnWork) {
-	chat := chatOf(w.evt)
-	if a.store == nil || w.evt.Kind != bus.EventCommsMessage || chat == "" {
-		return
-	}
-	// As many as the start looks at. A list that broke off is still of use.
-	rows, _ := a.store.ListChannelMessages(chat, 20)
-	own, _ := a.replyRows(nil, chat, w.since().Truncate(time.Second), w.olderSends())
-	counts := map[string]bool{}
-	for i, whose := range a.whoseSends(w, own) {
-		counts[own[i].ID] = whose == itsOwn || whose == nobodySays
-	}
-	ids := []string{}
-	for _, r := range rows {
-		if strings.EqualFold(r.Direction, "outbound") && !counts[r.ID] {
-			ids = append(ids, r.ID)
-		}
-	}
-	raw, _ := json.Marshal(ids)
-	if err := a.store.KVSet(notAnswersGroup, w.evt.ID, string(raw), notAnswersKept); err != nil {
-		a.log.Warn("could not write down what is not a turn's answer; the next start judges it anew", zap.String("event", w.evt.ID), zap.Error(err))
+// answerNoteKept is longer than anybody waits for an answer.
+const answerNoteKept = 30 * 24 * time.Hour
+
+// noteAnswer writes down what a stop knows of the answer of a message it leaves
+// open.
+func (a *Agent) noteAnswer(e bus.Event, answer string) { a.writeNote(e, answerNote{Answer: answer}) }
+
+// noteIfStopped notes a message that comes after the stop: it waits for the next
+// run. The caller holds a.mu.
+func (a *Agent) noteIfStopped(e bus.Event) {
+	if a.ctx != nil && a.ctx.Err() != nil {
+		a.noteAnswer(e, answerNone)
 	}
 }
 
-// SpokeBeforeStart reports whether one of the messages that went to a turn's chat
-// after it began, in a process that is gone, counts as the turn's own.
+// noteBegins is called as a message's turn begins. Without a note there is
+// nothing to do: its row says from when a send may be its answer.
+func (a *Agent) noteBegins(e bus.Event) {
+	if a.store == nil || !answersInChat(e) {
+		return
+	}
+	if _, found, err := a.store.TurnNote(e.ID); err == nil && !found {
+		return
+	}
+	// As many as the start looks at. A list that broke off is still of use.
+	rows, _ := a.store.ListChannelMessages(chatOf(e), 20)
+	var n answerNote
+	for _, r := range rows {
+		if strings.EqualFold(r.Direction, "outbound") {
+			n.Not = append(n.Not, r.ID)
+		}
+	}
+	a.writeNote(e, n)
+}
+
+func (a *Agent) writeNote(e bus.Event, n answerNote) {
+	if a.store == nil || !answersInChat(e) {
+		return
+	}
+	raw, _ := json.Marshal(n)
+	if _, err := a.store.NoteOpenTurn(e.ID, string(raw), answerNoteKept); err != nil {
+		a.log.Warn("could not write down whether a message has its answer; the next start judges it by the rows", zap.String("event", e.ID), zap.Error(err))
+	}
+}
+
+// answersInChat: only a chat's message is answered by what is sent to its chat.
+func answersInChat(e bus.Event) bool {
+	return e.Kind == bus.EventCommsMessage && e.ID != "" && chatOf(e) != ""
+}
+
+// SpokeBeforeStart reports whether a turn that a process which is gone left open
+// had given its answer. said is what went to its chat after it began.
 func SpokeBeforeStart(st *store.Store, log *zap.Logger, t store.AgentTurn, said []store.StoredChannelMessage) bool {
-	if raw, found, err := st.KVGet(notAnswersGroup, t.EventID); err != nil {
-		log.Warn("could not read what a stop found not to be a turn's answer", zap.String("event", t.EventID), zap.Error(err))
+	if raw, found, err := st.TurnNote(t.EventID); err != nil {
+		log.Warn("could not read what a stop wrote down of a turn's answer", zap.String("event", t.EventID), zap.Error(err))
 	} else if found {
-		var ids []string
-		_ = json.Unmarshal([]byte(raw), &ids)
-		said = slices.DeleteFunc(said, func(r store.StoredChannelMessage) bool { return slices.Contains(ids, r.ID) })
+		var n answerNote
+		_ = json.Unmarshal([]byte(raw), &n)
+		if n.Answer != "" {
+			return n.Answer == answerGiven
+		}
+		said = slices.DeleteFunc(said, func(r store.StoredChannelMessage) bool { return slices.Contains(n.Not, r.ID) })
 	}
 	if len(said) == 0 {
 		return false

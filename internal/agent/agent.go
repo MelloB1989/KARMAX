@@ -1028,6 +1028,7 @@ func (a *Agent) Send(e bus.Event) error {
 		shadow.refused(e)
 		return fmt.Errorf("agent %s is too far behind on %s", a.def.ID, conversationKey(e))
 	}
+	a.noteIfStopped(e)
 	return nil
 }
 
@@ -1052,6 +1053,7 @@ func (a *Agent) SendResumed(e bus.Event, open func() bool) error {
 	}
 	shadow.arrived(e)
 	boxes.deliverResumed(e, open)
+	a.noteIfStopped(e)
 	return nil
 }
 
@@ -1130,6 +1132,7 @@ func (a *Agent) handleOne(run context.Context, w letter) (back *letter) {
 	if w.cut && !a.takeUpAgain(run, evt) {
 		return nil
 	}
+	a.noteBegins(evt)
 
 	a.mu.Lock()
 	a.lastEvent = time.Now()
