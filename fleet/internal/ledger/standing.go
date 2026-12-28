@@ -48,9 +48,10 @@ func (db *DB) Standing(task, agent string) (Standing, error) {
 	}
 	rows, err := db.sql.Query(`SELECT r.id, COALESCE(r.sender,''), r.at, COALESCE(r.delivered,0), COALESCE(r.kind,'report'), COALESCE(r.task,''), r.delivered_at
 		FROM relays r WHERE r.recipient=? AND (r.task=? OR ?>0)
-		AND (r.id>? OR COALESCE(r.delivered,0) AND r.delivered_at>?)
+		AND (r.id>? OR COALESCE(r.delivered,0) AND r.delivered_at>=?)
+		AND (COALESCE(r.delivered,0) OR r.error IN (?,?,?))
 		AND NOT (r.kind=? AND r.task IS NOT ? AND EXISTS (SELECT 1 FROM relays a WHERE a.sender=r.recipient AND a.recipient=r.sender AND a.id>r.id))
-		ORDER BY r.id`, agent, task, l.ID, l.ID, l.At.Unix(), KindQuestion, task)
+		ORDER BY r.id`, agent, task, l.ID, l.ID, l.At.Unix(), Sending, Interrupted, Held, KindQuestion, task)
 	if err != nil {
 		return s, err
 	}
@@ -142,7 +143,7 @@ func (db *DB) TaskKeptOpen(task, agent string) (Kept, error) {
 // files line in its thread. It does nothing, and says so, when the task is
 // closed already or another's, when a message of the task or the agent is
 // newer than seen, or when something keeps it open (TaskKeptOpen). The task's
-// secret grants end with it: line names them, and EndedGrants after it.
+// secret grants end with it: EndingGrants names them before, EndedGrants after.
 func (db *DB) CloseReported(task, agent string, seen int64, line Relay, at time.Time) (bool, error) {
 	tx, err := db.sql.Begin()
 	if err != nil {
@@ -163,24 +164,27 @@ func (db *DB) CloseReported(task, agent string, seen int64, line Relay, at time.
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return false, err
 	}
-	var ended string
-	if err := tx.QueryRow(`SELECT COALESCE(group_concat(secret, ', '),'') FROM (SELECT DISTINCT secret FROM secret_grants_v2
-		WHERE task=? AND (expires IS NULL OR expires>?) ORDER BY secret)`, task, at.Unix()).Scan(&ended); err != nil {
-		return false, err
-	}
-	if ended != "" {
-		line.Text += " Its secret grants ended with it: " + ended + "."
-	}
 	if _, err := addRelay(tx, line); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(`UPDATE tasks SET ended_grants=? WHERE id=?`, nullStr(ended), task); err != nil {
+	if _, err := tx.Exec(`UPDATE tasks SET ended_grants=(`+endingGrants+`) WHERE id=?`, task, at.Unix(), task); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(`DELETE FROM secret_grants_v2 WHERE task=?`, task); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
+}
+
+const endingGrants = `SELECT group_concat(secret, ', ') FROM (SELECT DISTINCT secret FROM secret_grants_v2
+	WHERE task=? AND (expires IS NULL OR expires>?) ORDER BY secret)`
+
+// EndingGrants names the secrets whose grants to a task end when it is closed
+// now, "" for none.
+func (db *DB) EndingGrants(task string, now time.Time) (string, error) {
+	var names sql.NullString
+	err := db.sql.QueryRow(endingGrants, task, now.Unix()).Scan(&names)
+	return names.String, err
 }
 
 // EndedGrants names the secrets whose grants to a task ended as fleetd closed
@@ -204,20 +208,26 @@ CREATE TABLE IF NOT EXISTS said_once (name TEXT PRIMARY KEY, at INTEGER NOT NULL
 `
 
 // Reopening is a task closed by itself on its way back to work: Session, the
-// one that worked on it, is being resumed on Worker.
-type Reopening struct{ Task, Worker, Session string }
+// one that worked on it, goes on on Worker, for the follow-up of Sender ("" in
+// a row of an older fleetd). Seen is the newest message before it.
+type Reopening struct {
+	Task, Worker, Session, Sender string
+	Seen                          int64
+}
 
 // BeginReopening records a reopening, and the task as it is, before anything
 // is changed for it. EndReopening ends it.
 func (db *DB) BeginReopening(r Reopening, at time.Time) error {
-	_, err := db.sql.Exec(`INSERT OR REPLACE INTO reopenings(task, worker, session, at, agent, assigned, given, admin_work, closed, outcome, auto_closed)
-		SELECT id, ?, ?, ?, agent, assigned, given, admin_work, closed, outcome, auto_closed FROM tasks WHERE id=?`, r.Worker, r.Session, at.Unix(), r.Task)
+	_, err := db.sql.Exec(`INSERT OR REPLACE INTO reopenings(task, worker, session, sender, seen, at, agent, assigned, given, admin_work, closed, outcome, auto_closed)
+		SELECT id, ?, ?, ?, (SELECT COALESCE(MAX(id),0) FROM relays), ?, agent, assigned, given, admin_work, closed, outcome, auto_closed FROM tasks WHERE id=?`,
+		r.Worker, r.Session, nullStr(r.Sender), at.Unix(), r.Task)
 	return err
 }
 
 // Reopenings is the ones begun and not ended.
 func (db *DB) Reopenings() ([]Reopening, error) {
-	rows, err := db.sql.Query(`SELECT task, worker, session FROM reopenings ORDER BY at, task`)
+	rows, err := db.sql.Query(`SELECT task, worker, session, COALESCE(sender,''),
+		COALESCE(seen, (SELECT MAX(id) FROM relays WHERE relays.at<=reopenings.at), 0) FROM reopenings ORDER BY at, task`)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +235,7 @@ func (db *DB) Reopenings() ([]Reopening, error) {
 	var out []Reopening
 	for rows.Next() {
 		var r Reopening
-		if err := rows.Scan(&r.Task, &r.Worker, &r.Session); err != nil {
+		if err := rows.Scan(&r.Task, &r.Worker, &r.Session, &r.Sender, &r.Seen); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -233,9 +243,19 @@ func (db *DB) Reopenings() ([]Reopening, error) {
 	return out, rows.Err()
 }
 
+// WentOn says that a reopening is over though its row is still there: a
+// message on the task that is newer reached its worker, or, when its session
+// is back, is on the ledger for it and so will.
+func (db *DB) WentOn(r Reopening, back bool) (bool, error) {
+	var on bool
+	err := db.sql.QueryRow(`SELECT EXISTS (SELECT 1 FROM relays WHERE task=? AND recipient=? AND id>? AND (COALESCE(delivered,0) OR ?))`,
+		r.Task, r.Worker, r.Seen, back).Scan(&on)
+	return on, err
+}
+
 // EndReopening ends a reopening. Undone, the task is closed again as it was,
-// unless somebody closed it meanwhile.
-func (db *DB) EndReopening(task string, undo bool) error {
+// unless somebody closed it meanwhile. lines are filed in the same step.
+func (db *DB) EndReopening(task string, undo bool, lines ...Relay) error {
 	tx, err := db.sql.Begin()
 	if err != nil {
 		return err
@@ -251,15 +271,12 @@ func (db *DB) EndReopening(task string, undo bool) error {
 	if _, err := tx.Exec(`DELETE FROM reopenings WHERE task=?`, task); err != nil {
 		return err
 	}
+	for _, r := range lines {
+		if _, err := addRelay(tx, r); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
-}
-
-// RestoreTask puts back what giving a task anew (OpenTask) changed of it: its
-// agent, when it was given and from where, and whether it is admin work.
-func (db *DB) RestoreTask(t Task) error {
-	_, err := db.sql.Exec(`UPDATE tasks SET agent=?, assigned=?, given=?, admin_work=? WHERE id=?`,
-		t.Agent, t.Assigned.Unix(), nullStr(t.Given), t.AdminWork, t.ID)
-	return err
 }
 
 // WrittenTo reports whether a message to a name got through that was written,

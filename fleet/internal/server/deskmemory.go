@@ -53,6 +53,9 @@ type DeskMemory struct {
 	Suggest func(ctx context.Context, from, text, why string, now time.Time) (string, error)
 	// Session is a session of the desk, as it is now.
 	Session func(ctx context.Context, name string) (fleetapi.DeskSession, bool)
+	// Notes finds the notes of a lead's project, Propose puts what a lead wants all to know before an operator.
+	Notes   projectNotesFunc
+	Propose proposeFunc
 	// Sessions are all of them, for who shares an OS user. While it cannot be
 	// told, a session gets no memory.
 	Sessions func(ctx context.Context) ([]fleetapi.DeskSession, error)
@@ -623,6 +626,10 @@ func (d *DeskMemory) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	d.is(s)
 	do := r.Header.Get(headDo)
+	if project := ledProject(s); project != "" && slices.Contains([]string{"", doSearch, doKeep, doSuggest}, do) {
+		d.lead(r.Context(), w, s, project, do, in.Prompt) // leadmemory.go
+		return
+	}
 	switch do {
 	case "", doSearch:
 	case doKeep, doSuggest:

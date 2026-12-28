@@ -3,6 +3,7 @@ package ledger
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 )
@@ -54,6 +55,8 @@ const (
 	ApprovalPlan      = "plan"      // a plan breakdown, or a change to it
 	ApprovalMilestone = "milestone" // a milestone's sign-off
 	ApprovalView      = "view"      // a view's command, run by fleetd (Ref: its hash)
+	// ApprovalMemory is a fact that a lead proposes for the memory all share. It waits in the list: nobody is written to.
+	ApprovalMemory = "memory"
 )
 
 // AddApproval files a pending request and returns its id.
@@ -108,6 +111,35 @@ func (db *DB) Approvals(state string, limit int) ([]Approval, error) {
 	}
 	defer rows.Close()
 	out := []Approval{}
+	for rows.Next() {
+		a, err := scanApproval(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// LastRelayOf is the last message of from to to since then whose text starts with head, 0 for none, and whether it was
+// delivered.
+func (db *DB) LastRelayOf(from, to, head string, since time.Time) (id int64, delivered bool, err error) {
+	err = db.sql.QueryRow(`SELECT id, COALESCE(delivered,0) FROM relays WHERE sender=? AND recipient=? AND at>=? AND substr(text,1,length(?))=?
+		ORDER BY id DESC LIMIT 1`, from, to, since.Unix(), head, head).Scan(&id, &delivered)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	return id, delivered, err
+}
+
+// ApprovalsOf is every request of a kind in a state, oldest first.
+func (db *DB) ApprovalsOf(kind, state string) ([]Approval, error) {
+	rows, err := db.sql.Query(`SELECT `+approvalCols+` FROM approvals WHERE kind=? AND state=? ORDER BY id`, kind, state)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Approval
 	for rows.Next() {
 		a, err := scanApproval(rows)
 		if err != nil {

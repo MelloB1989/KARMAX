@@ -60,6 +60,7 @@ type Notifier struct {
 	// What the desk and the agents had at the last look, by session and by chat: nil before the first.
 	sessions map[string]fleetapi.DeskSession
 	chats    map[string]ChatAnswers
+	requests *Requests
 	reads    ExtensionReads
 
 	watchOnce sync.Once
@@ -239,18 +240,24 @@ func (n *Notifier) shows(ctx context.Context, c *Caller, l []ledger.Notification
 			may["x:"+from+":"+k] = true
 		}
 	}
+	people := sync.OnceValues(n.people)
 	for _, x := range l {
 		ok, err := false, error(nil)
-		switch x.Kind {
-		case fleetapi.NotifyMessage:
+		id := ledger.RequestOf(x.Key)
+		if id != 0 {
+			ok, err = n.showsRequest(ctx, c, id, people)
+		}
+		switch kind := x.Kind; {
+		case id != 0:
+		case kind == fleetapi.NotifyMessage:
 			ok = true
-		case fleetapi.NotifyApproval:
+		case kind == fleetapi.NotifyApproval:
 			ok, err = n.showsApproval(c, x.Key)
-		case fleetapi.NotifyQuestion:
+		case kind == fleetapi.NotifyQuestion:
 			ok, err = n.showsQuestion(c, x.Key, now)
-		case fleetapi.NotifyAnswer:
+		case kind == fleetapi.NotifyAnswer:
 			ok, err = n.showsAnswer(c, x.Key)
-		case fleetapi.NotifyChange:
+		case kind == fleetapi.NotifyChange:
 			if strings.HasPrefix(x.Key, queueKeys) || strings.HasPrefix(x.Key, hungKeys) { // of their own message, and it names nothing
 				ok = true
 			} else if from, _, is := changeKey(x); is && c.uses(from) {
@@ -910,7 +917,7 @@ func (x *Notices) approvals(all map[string]known, now time.Time) error {
 	}
 	open := map[string]bool{}
 	for _, a := range l {
-		if a.State != ledger.Pending {
+		if a.State != ledger.Pending || a.Kind == ledger.ApprovalMemory { // which waits in the list and calls nobody
 			continue
 		}
 		key := fmt.Sprintf("approval:%d", a.ID)

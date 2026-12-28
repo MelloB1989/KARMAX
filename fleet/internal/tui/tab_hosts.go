@@ -135,14 +135,27 @@ func buildHostLine(t *Theme, b fleetapi.BuildHostState) string {
 	return paint(t.Green, "✓ ") + t.Strong.Render(name) + t.Muted.Render("up")
 }
 
+// cpuText is a container's cpu in per cent of one core and, with cores, how
+// many of its cores that is.
+func cpuText(ct fleetapi.Container, cores bool) string {
+	if ct.CPUUnknown {
+		return "–"
+	}
+	s := fmt.Sprintf("%.0f%%", ct.CPU)
+	if cores && ct.Cores > 0 {
+		s += fmt.Sprintf(" · %.2f of %g cores", ct.CPU/100, ct.Cores)
+	}
+	return s
+}
+
 func containerLine(t *Theme, s *fleetapi.Snapshot, hs fleetapi.Host, ct fleetapi.Container, now time.Time, sparkW int) string {
 	l := "  " + Fit(ct.Name, 10) + " "
 	if !ct.Running {
 		l += t.Danger.Render(Fit("stopped", 9))
 	} else {
-		l += "cpu " + Fit(fmt.Sprintf("%.0f%%", ct.CPU), 4)
+		l += "cpu " + Fit(cpuText(ct, true), 24)
 		if sparkW > 0 {
-			l += " " + Spark(t, ct.CPUHist, sparkW, 100, t.Amber)
+			l += " " + Spark(t, ct.CPUHist, sparkW, 100*max(ct.Cores, 1), t.Amber)
 		}
 		l += "  mem " + usageBar(t, ct.Mem, ct.MemLimit, 6)
 	}

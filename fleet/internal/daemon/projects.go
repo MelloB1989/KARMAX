@@ -38,7 +38,7 @@ type projState struct {
 	wg         sync.WaitGroup
 }
 
-var projectID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
+var projectID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`) // and at most fleetapi.MaxProjectID
 
 // Retries and deadlines of plan tasks.
 const (
@@ -103,6 +103,7 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 				f.importFailed(ctx, p, err, now)
 			}
 		}
+		f.tellContacts(ctx, p)
 		f.advanceWith(ctx, p.ID, now, &room)
 		f.closeCheck(ctx, p.ID, now)
 	}
@@ -147,6 +148,9 @@ func (f *Fleet) importFailed(ctx context.Context, p ledger.Project, err error, n
 
 // AddProject registers a project and starts its lead on fleetd's machine; a lead that cannot start leaves the project without one.
 func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time.Time) (*fleetapi.ProjectSummary, error) {
+	if n := len(in.ID); n > fleetapi.MaxProjectID {
+		return nil, fmt.Errorf("%w: project id %q has %d characters: at most %d are allowed", ErrBadInput, in.ID, n, fleetapi.MaxProjectID)
+	}
 	if !projectID.MatchString(in.ID) {
 		return nil, fmt.Errorf("%w: project id %q: want lowercase letters, digits, . _ -", ErrBadInput, in.ID)
 	}
@@ -161,12 +165,23 @@ func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time
 	if err := f.checkBase(ctx, f.cfg.Code+"/"+in.Repo, base); err != nil {
 		return nil, err
 	}
+	contacts, err := f.contacts(in.Contacts)
+	if err != nil {
+		return nil, err
+	}
+	brief := strings.TrimSpace(in.Brief)
+	if len(brief) > maxLeadBrief {
+		return nil, fmt.Errorf("%w: a brief of %d bytes: at most %d", ErrBadInput, len(brief), maxLeadBrief)
+	}
 	if _, err := f.db.Project(in.ID); err == nil {
 		return nil, fmt.Errorf("%w: project %s exists", ErrConflict, in.ID)
 	}
+	if err := f.leadNameFree(ctx, in.ID); err != nil { // leadname.go
+		return nil, err
+	}
 	p := ledger.Project{ID: in.ID, Repo: in.Repo, PlanPath: planPath, Base: base,
 		State: ledger.ProjectActive, Created: now, Updated: now}
-	if err := f.db.PutProject(p); err != nil {
+	if err := f.db.AddProject(p, contacts, brief); err != nil {
 		return nil, err
 	}
 	f.event("", "fleet.project_add", "", map[string]string{"project": p.ID, "repo": p.Repo})
@@ -751,6 +766,7 @@ func (f *Fleet) planBrief(ctx context.Context, p ledger.Project, t *ledger.PlanT
 // goes back to ready, counted; an undelivered brief stays named until undelivered knows whether it landed.
 // It runs under the agent's lock, so it takes no project lock: every move is conditional on the plan task being as it was read.
 func (f *Fleet) planTaskClosed(task, outcome string, now time.Time) {
+	f.noteDone(task, outcome, now) // projectnotes.go
 	pt, err := f.db.PlanTaskOf(task)
 	if err != nil || pt == nil || pt.Task != task {
 		return
@@ -1283,7 +1299,11 @@ func (f *Fleet) projectDetail(ctx context.Context, id string) (*fleetapi.Project
 			s.LastLine = a.LastLine
 		}
 	}
-	d := &fleetapi.ProjectDetail{Milestones: []fleetapi.Milestone{}, Tasks: []fleetapi.PlanTask{}, Links: []fleetapi.TaskLink{}, Merges: []fleetapi.Merge{}}
+	people, err := f.db.ProjectPeople(id)
+	if err != nil {
+		return nil, err
+	}
+	d := &fleetapi.ProjectDetail{Contacts: shownContacts(people.Contacts), Milestones: []fleetapi.Milestone{}, Tasks: []fleetapi.PlanTask{}, Links: []fleetapi.TaskLink{}, Merges: []fleetapi.Merge{}}
 	mi := map[string]int{}
 	for _, m := range ms {
 		mi[m.ID] = len(s.Milestones)
@@ -1335,7 +1355,7 @@ func (f *Fleet) projectDetail(ctx context.Context, id string) (*fleetapi.Project
 	}
 	if as, err := f.db.Approvals(ledger.Pending, 0); err == nil {
 		for _, a := range as {
-			if a.Project == id {
+			if a.Project == id && a.Kind != ledger.ApprovalMemory {
 				s.Approvals++
 			}
 		}

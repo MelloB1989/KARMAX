@@ -116,6 +116,11 @@ func (f *Fleet) answerHeld(ctx context.Context, task, from, agent, text string, 
 	if a == nil || a.done {
 		return false
 	}
+	q, err := f.OpenQuestion(task) // read before the answer is there
+	if err != nil {
+		f.Log("ledger: the question on %s: %v", task, err)
+	}
+	f.noteAnswer(q, from, text, now) // projectnotes.go
 	if err := f.db.AddRelay(ledger.Relay{From: from, To: agent, Task: task, Text: text, Kind: ledger.KindAnswer, At: now, Delivered: true, Writer: f.Writer(ctx, from, now)}); err != nil {
 		f.Log("ledger: answer on %s: %v", task, err)
 	}
@@ -192,7 +197,7 @@ func (f *Fleet) escalate(ctx context.Context, now time.Time) {
 	orch := f.cfg.Orchestrator.Name
 	for _, q := range qs {
 		if f.guest(q.Assigner) {
-			if !ledger.OwnedBy(q.To, ledger.OwnerOf(q.Assigner)) {
+			if f.cfg.Tasks.CloseAfter() > 0 && !ledger.OwnedBy(q.To, ledger.OwnerOf(q.Assigner)) {
 				continue // it asked somebody else, who alone is reminded (standing.go)
 			}
 			f.retell(ctx, q, window, now)

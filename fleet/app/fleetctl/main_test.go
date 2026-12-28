@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -772,6 +773,25 @@ func TestDoneClosesEveryRepeatedTask(t *testing.T) {
 		if _, err := fleetctl(t, f, args...); err == nil || len(f.reqs) != 0 {
 			t.Errorf("%q: err = %v, %d requests; want a refusal before any request", args, err, len(f.reqs))
 		}
+	}
+}
+
+func TestDoneSendsWhatTheLeadLearned(t *testing.T) {
+	f := &fakeFleetd{}
+	if _, err := fleetctl(t, f, "done", "--task", "T1", "--learned", "Prices are in cents.", "--learned", "Carts expire."); err != nil {
+		t.Fatal(err)
+	}
+	in := reqBody(t, f.reqs[0])
+	if got := fmt.Sprint(in["learned"]); got != "[Prices are in cents. Carts expire.]" || in["task"] != "T1" || in["outcome"] != "done" {
+		t.Fatalf("request = %s", f.reqs[0])
+	}
+	f = &fakeFleetd{}
+	if _, err := fleetctl(t, f, "done", "--task", "T1"); err != nil || strings.Contains(f.reqs[0], "learned") {
+		t.Fatalf("without --learned: %v, %s", err, f.reqs[0])
+	}
+	f = &fakeFleetd{}
+	if _, err := fleetctl(t, f, "done", "--task", "T1", "--task", "T2", "--learned", "none"); err == nil || len(f.reqs) != 0 {
+		t.Fatalf("two tasks: err = %v, %d requests; want a refusal before any request", err, len(f.reqs))
 	}
 }
 

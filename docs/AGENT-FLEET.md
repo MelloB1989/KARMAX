@@ -341,7 +341,7 @@ A report is read as finished only when it has `needs: none` or ends in `done`, a
 
 **fleetd closes a finished task by itself** after `close_reported_after`:
 
-    tasks: {close_reported_after: 1h}     # in fleet.yaml; the default. 0 turns this and the reminders off
+    tasks: {close_reported_after: 1h}     # in fleet.yaml; the default. 0 turns this, the reminders and opening again off
 
 - The time runs from the report, from any later message to the agent, or from the start of this fleetd, whichever is
   last. A restart therefore closes nothing early.
@@ -544,7 +544,7 @@ Three documented Claude Code taps, configured in the image, plus what fleetd obs
 | **Status line** | Per account: `rate_limits.five_hour` / `seven_day` → `used_percentage`, `resets_at`. Per session: `context_window.used_percentage`, `cost.total_cost_usd` (list-price estimate), model, `session_id`, cwd. | `statusLine` command = a 5-line script that writes the stdin JSON atomically to `~/.claude/fleet/status.json` and prints a short line. `refreshInterval: 30` keeps idle sessions reporting. Claude Code also refreshes it when a window passes `resets_at`. |
 | **Hooks** | Activity timeline: `SessionStart`, `UserPromptSubmit`, `PostToolUse` (name + success only), `Stop`, `StopFailure` (+ error type), `Notification`, `SessionEnd`. | One hook script appends one JSON line per event to `~/.claude/fleet/events.jsonl` — session id, event, time, a few fields. |
 | **OpenTelemetry** | Authoritative accounting: `api_request` (model, input/output/cache tokens, cost, duration), `api_error`, `tool_result`, plus counters for sessions, lines changed, commits, PRs, active time. | `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_{METRICS,LOGS}_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, endpoint = fleetd's OTLP receiver, `OTEL_RESOURCE_ATTRIBUTES=fleet.agent=agent-03,fleet.host=kali`. Prompts, responses and tool parameters stay **redacted** (the default) — the transcript is the full record, and it is archived. |
-| fleetd, from outside | Liveness, busy/idle (`claude agents --json`), pane alive, container CPU/RAM (`docker stats`), restarts, OOM kills, image and Claude Code version, disk use of `/work` and `~/.claude`. | Polled every 30 s through the exec prefix. |
+| fleetd, from outside | Liveness, busy/idle (`claude agents --json`), pane alive, container CPU (the cgroup counter, averaged between two looks; 100 % is one core) and RAM (`docker stats`), restarts, OOM kills, image and Claude Code version, disk use of `/work` and `~/.claude`. | Polled every 30 s through the exec prefix. |
 
 Files inside the container are only a buffer: fleetd ingests them each tick and truncates
 what it has stored.
@@ -699,6 +699,19 @@ fleet.yaml says `wide: true`.
   put into the section what one of them may not know.
 - **`memory keep` is refused.** `memory suggest` hands the text to the orchestrator with the writer's name; nothing is shared before a yes.
 - **A session's rules** say how to search, once a group has the right. The persona (`persona:` in fleet.yaml) needs none of this, and this needs no persona.
+
+**A project's lead** is nobody's session, so it is not read for who wrote: in each turn it has the shared section, when everybody who may read it has
+the right to that, and the notes of its own project, always. `fleetd -check` warns of each group whose missing right takes the shared part from a lead.
+
+- **A project's notes** are fleetd's own: each merged or finished step with its agent's last report, each decided gate, each answer to a question, and
+  what the lead says with `--learned` (`--learned none` for nothing), which its merge and its `done` of a plan task need. What an operator writes is not
+  filed, only that a gate was approved or denied. They are in fleet.db, stay when the project
+  is closed, and are told to that project's lead, and to its agents by `fleetctl memory recall` while everybody who may watch them sees the project.
+  What an agent says on a task of the operator's side is left out: it may come from the operator's memory.
+- **`memory suggest` in a lead's session** writes to nobody. It waits 30 days, at most 50 of one project at once, in the list of approvals (`memory.share`) for an operator, whose yes goes
+  to the orchestrator that saves it.
+- **An agent on an operator's task** has the operator's memory only while nobody else may watch that agent. Else it has the shared one, or none, and of KARMAX's
+  tools only those that `karmax.watched_tools` names.
 
 What follows on people's own notes, and the tables, is for `wide: true`.
 
@@ -1067,6 +1080,7 @@ the tools for them, under the operator's rules:
         linkedin.post: deny
         github.*: write
         x.post: deny
+      watched_tools: []                  # the default; full names of the tools open on an operator's task that others may watch
 
 ## Project approvals — the operator's alone
 

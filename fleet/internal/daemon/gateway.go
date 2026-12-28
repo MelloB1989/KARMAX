@@ -41,6 +41,22 @@ var ErrRefused = errors.New("refused")
 // current task, or a full-scope caller by the name it gives.
 type Requester struct {
 	Name, Task string
+	// Watched says whether somebody who is no operator can watch the task now, so that only what fleet.yaml names is
+	// open (watched_tools); nil is nobody. It is asked again after a wait.
+	Watched func() (bool, error)
+}
+
+// mayCall refuses a watched task every tool that is not named for it.
+func (f *Fleet) mayCall(who Requester, tool string) error {
+	if who.Watched == nil || f.cfg.Karmax.OnWatched(tool) {
+		return nil
+	}
+	if watched, err := who.Watched(); err != nil {
+		return err
+	} else if watched {
+		return fmt.Errorf("%w: people who are not operators can watch this task; ask the operator's own session for this", ErrRefused)
+	}
+	return nil
 }
 
 // GatewayTool is a KARMAX tool an agent may call, with its class.
@@ -131,6 +147,10 @@ func (f *Fleet) KarmaxCall(ctx context.Context, who Requester, tool string, args
 			d[k] = v
 		}
 		f.event(who.Name, "karmax.call", "", d)
+	}
+	if err := f.mayCall(who, tool); err != nil {
+		audit("refused", map[string]any{"watched": true})
+		return reply, err
 	}
 	switch class {
 	case config.ToolDeny:
@@ -238,6 +258,9 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 	if err != nil || a.Kind != ledger.ApprovalKarmax || a.Agent != who.Name || a.Task != who.Task {
 		return CallReply{}, fmt.Errorf("%w: approval %d is no KARMAX call of yours on this task", ErrRefused, id)
 	}
+	if err := f.mayCall(who, a.Tool); err != nil { // asked for before anybody could watch
+		return CallReply{}, err
+	}
 	every := f.waitEvery
 	for {
 		if a.State == ledger.Pending && !time.Now().Before(a.Expires) {
@@ -253,6 +276,9 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 		case ledger.Approved:
 			if time.Now().After(a.Expires) { // approved, but nobody came for it in time
 				return reply, fmt.Errorf("%w: approval %d was approved after its wait ended; ask again", ErrRefused, id)
+			}
+			if err := f.mayCall(who, a.Tool); err != nil { // somebody may have begun to watch during the wait
+				return CallReply{}, err
 			}
 			f.calls.Store(id, true) // before the mark, so that nobody finds one without the other
 			won, err := f.db.MoveApproval(id, ledger.Approved, ledger.Ran, "", "", time.Now())
@@ -504,6 +530,10 @@ func (f *Fleet) projectDecided(a ledger.Approval, closeAsk bool, now time.Time) 
 			f.Log("approval %d: close karmax ask %s: %v", a.ID, a.AskID, err)
 		}
 		cancel()
+	}
+	f.noteDecision(a, now) // projectnotes.go
+	if a.Kind == ledger.ApprovalMemory && a.State == ledger.Approved {
+		f.shareApproved(f.bgCtx(), now) // projectnotes.go
 	}
 	f.approvalGate(a, now) // merges.go
 }

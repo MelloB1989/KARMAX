@@ -21,7 +21,8 @@ const (
 )
 
 // NotifyKinds are all of them.
-var NotifyKinds = []string{NotifyMessage, NotifyApproval, NotifyQuestion, NotifyAnswer, NotifyChange}
+var NotifyKinds = []string{NotifyMessage, NotifyApproval, NotifyQuestion, NotifyAnswer, NotifyChange,
+	RequestUAT, RequestReview, RequestBlocked, RequestUpdate, RequestDeploy, RequestLive}
 
 // NotifyRegister is a device that is to get the caller's notifications. The same token again is the same device, seen again.
 type NotifyRegister struct {
@@ -54,14 +55,15 @@ type Inbox struct {
 
 // Notification is one of the inbox.
 type Notification struct {
-	ID    int64     `json:"id"`
-	Kind  string    `json:"kind"`
-	Title string    `json:"title"`
-	Body  string    `json:"body,omitempty"`
-	Link  string    `json:"link,omitempty"` // a path of the app, or an https address
-	From  *Person   `json:"from,omitempty"` // who sent a message; none is the fleet itself
-	At    time.Time `json:"at"`
-	Read  time.Time `json:"read,omitzero"`
+	ID           int64     `json:"id"`
+	Kind         string    `json:"kind"`
+	Title        string    `json:"title"`
+	Body         string    `json:"body,omitempty"`
+	Link         string    `json:"link,omitempty"` // a path of the app, or an https address
+	From         *Person   `json:"from,omitempty"` // who sent a message; none is the fleet itself
+	At           time.Time `json:"at"`
+	Read         time.Time `json:"read,omitzero"`
+	*RequestInfo           // of a request; Kind is then the request's (requests.go)
 }
 
 // NotifyRead marks notifications as read: IDs, or all of them up to Upto.

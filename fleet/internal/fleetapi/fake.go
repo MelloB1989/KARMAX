@@ -179,7 +179,7 @@ func (f *Fake) snapshot() *Snapshot {
 			hosts[a.host] = h
 		}
 		c := Container{Name: cont, Agent: a.agent, Running: a.state != "down", CPU: float64((i*17+f.step*5)%90) + 3,
-			Mem: int64(900+i*60) << 20, MemLimit: 2560 << 20, At: now}
+			Cores: 2, Mem: int64(900+i*60) << 20, MemLimit: 2560 << 20, At: now}
 		if a.sandbox {
 			c.MemLimit = 1536 << 20
 			c.Mem = min(c.Mem, c.MemLimit*7/10)

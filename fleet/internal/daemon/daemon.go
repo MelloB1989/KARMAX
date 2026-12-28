@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -102,6 +104,9 @@ type Fleet struct {
 	held map[string]heldWork
 
 	lastRetain time.Time
+	// Facts for the memory all share (projectnotes.go): one is proposed, and one pass hands them on, at a time.
+	proposing, sharing sync.Mutex
+	sharedAt           time.Time // the tick's last pass
 	// The cleanup pass (cleanup.go): one at a time, the scheduled one's
 	// last start, and where its script runs (tests replace both).
 	cleanMu     sync.Mutex
@@ -123,6 +128,9 @@ type Fleet struct {
 	// holdAfter is how long a message that must not be lost (send) is tried
 	// before it is held for later.
 	holdAfter time.Duration
+	// quietWait is how long a follow-up that opens a task again waits for a
+	// session that was just written to (reserveReopened).
+	quietWait time.Duration
 	// rights is RightsChanged's (access.go).
 	rights struct {
 		mu      sync.Mutex
@@ -172,6 +180,9 @@ type Fleet struct {
 	// BriefNotes, when set, is what the shared memory has beside the brief of a
 	// task that a person or a project's lead gave.
 	BriefNotes func(ctx context.Context, t ledger.Task, brief string) string
+	// Spread is the time a tick starts its looks over, evenly; 0 is all at
+	// once. Set it between ticks only.
+	Spread time.Duration
 	// HostStats, when set, samples container resource use per host.
 	HostStats func(ctx context.Context, host string) ([]ledger.HostSample, error)
 	// Karmax, when set, is the KARMAX gateway's door to KARMAX's tools.
@@ -184,6 +195,8 @@ type Fleet struct {
 	quotas map[string]reconcile.Quota
 	// Log receives fleetd's own diagnostics.
 	Log func(format string, args ...any)
+	// startLog is Log for what New itself has to say, before Log is set.
+	startLog func(format string, args ...any)
 	// vault seals the secrets the operator hands agents (secrets.go).
 	vault *vault.Vault
 
@@ -239,7 +252,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		return box(name)
 	}
 	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
-		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, Log: func(string, ...any) {},
+		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, Log: func(string, ...any) {}, startLog: log.Printf,
 		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
@@ -247,6 +260,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		modelPoll: modelPoll, modelWait: modelWait, sessionWait: sessionWait, orchestratorAskPoll: orchestratorAskPoll,
 		leadBriefTries: leadBriefTries, leadBriefEvery: leadBriefEvery, jobBoardLimit: jobBoardLimit,
 		sudoCheck: sudoCheck, rescueHere: rescueHere, hostRun: HostRun, hostDocker: HostDocker}
+	f.quietWait = f.holdAfter + 2*cfg.Thresholds.Tick
 	configureGit(f.gitOptions())
 	f.hostExec = f.readHost
 	f.cleanLock = cleanLock
@@ -256,6 +270,9 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 	}
 	// What the last fleetd was sending when it stopped is sent again, once
 	// its receiver is up (resend).
+	if err := f.oneLeadNames(); err != nil { // leadname.go
+		return nil, err
+	}
 	if _, err := db.InterruptRelays(); err != nil {
 		return nil, err
 	}
@@ -272,8 +289,10 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		_ = db.UpsertAgent(ledger.Agent{Name: w.Name, Host: w.Host, Account: w.Account, Models: w.Models,
 			Container: w.Container, Image: cfg.Image, Enabled: st.Phase != reconcile.Disabled, Reason: st.DisabledReason})
 	}
-	if err := f.settleReopenings(time.Now()); err != nil { // reopen_task.go
-		return nil, err
+	if cfg.Tasks.CloseAfter() > 0 {
+		if err := f.settleTasks(time.Now()); err != nil { // reopen_task.go
+			return nil, err
+		}
 	}
 	return f, nil
 }
@@ -318,16 +337,22 @@ func clip(s string, n int) string {
 
 func (f *Fleet) archiveRoot() string { return f.cfg.StateDir + "/archive" }
 
-// State is a worker's current state.
+// State is a worker's current state. Its map is the caller's own: a tick
+// changes one while others read theirs. (Its slices are replaced, never
+// written to in place.)
 func (f *Fleet) State(name string) reconcile.State {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.states[name]
+	st := f.states[name]
+	st.Alerted = maps.Clone(st.Alerted)
+	return st
 }
 
 func (f *Fleet) setState(st reconcile.State) {
+	kept := st
+	kept.Alerted = maps.Clone(st.Alerted) // st stays the caller's to change
 	f.mu.Lock()
-	f.states[st.Name] = st
+	f.states[st.Name] = kept
 	f.mu.Unlock()
 	if err := f.db.SaveState(st); err != nil {
 		f.Log("ledger: save state of %s: %v", st.Name, err)
@@ -353,15 +378,27 @@ func (f *Fleet) event(name, kind, session string, detail any) {
 func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	began := time.Now()
 	f.tickStarted()
-	defer func() { f.tickEnded(now, time.Since(began)) }()
+	names := f.cfg.WorkerNames()
+	var last time.Duration // when the last look starts
+	if n := len(names); n > 0 {
+		last = f.Spread * time.Duration(n-1) / time.Duration(n)
+	}
+	defer func() { f.tickEnded(now, max(time.Since(began)-last, 0)) }() // the waiting is no work
 	f.probeDue(now)
 	var wg sync.WaitGroup
-	for _, name := range f.cfg.WorkerNames() {
+	for i, name := range names {
 		wg.Add(1)
-		go func(name string) {
+		go func(name string, wait time.Duration, now time.Time) {
 			defer wg.Done()
-			f.tickOne(ctx, name, now)
-		}(name)
+			if wait > 0 {
+				select {
+				case <-time.After(wait):
+				case <-ctx.Done():
+					return
+				}
+			}
+			f.tickOne(ctx, name, now.Add(wait))
+		}(name, f.Spread*time.Duration(i)/time.Duration(len(names)), now)
 	}
 	if o := f.cfg.Orchestrator.Name; o != "" {
 		wg.Add(1)
@@ -371,6 +408,8 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 			f.resend(ctx, o, f.box(o), now)            // agents' reports cut short on their way
 		}()
 	}
+	var statsMu sync.Mutex
+	var stats []ledger.HostSample
 	if f.HostStats != nil {
 		for _, h := range f.cfg.HostNames() {
 			wg.Add(1)
@@ -381,10 +420,9 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 					f.tickErr(fmt.Sprintf("docker stats on %s: %v", h, err))
 					return
 				}
-				for _, s := range samples {
-					_ = f.db.AddHostSample(s)
-				}
-				f.containerSamples(samples)
+				statsMu.Lock()
+				stats = append(stats, samples...)
+				statsMu.Unlock()
 			}(h)
 		}
 	}
@@ -396,9 +434,16 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 		}(h)
 	}
 	wg.Wait()
+	now = now.Add(last)       // what follows is never earlier than what the looks found
+	for i, s := range stats { // once every agent's counter has been read
+		stats[i] = f.hosts.withCPU(s, now, 2*f.cfg.Thresholds.Tick)
+		_ = f.db.AddHostSample(stats[i])
+	}
+	f.containerSamples(stats)
 	f.recordQuota(now)
 	f.forgetTools(now)
 	f.escalate(ctx, now)
+	f.tendShared(now)        // projectnotes.go
 	f.tendStanding(ctx, now) // standing.go
 	f.alertHeld(ctx, now)
 	f.probeSandboxes(ctx, now)
@@ -422,6 +467,7 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	b := f.box(name)
 	w := f.worker(name)
 	o, err := b.Observe(ctx, now)
+	f.hosts.readCPU(f.cfg.Agents[w.Agent].Container, o.CPU, now)
 	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
 		return // fleetd is stopping: the look was cut short, nothing failed
 	}
@@ -1525,7 +1571,7 @@ func (f *Fleet) inbox(name string) bool {
 	if _, ok := f.cfg.Worker(name); ok || name == f.cfg.Orchestrator.Name {
 		return false
 	}
-	return f.db.IsSession(name)
+	return f.db.IsSession(f.addressee(name))
 }
 
 // CanAnswer says a reply can reach a name: an agent, the orchestrator, a person or a session with an inbox.
@@ -1619,6 +1665,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	if !who.OneLine(from) {
 		return 0, fmt.Errorf("%w: nobody writes as %q", ErrBadInput, from)
 	}
+	to = f.addressee(to)
 	msg := f.seal(text)
 	if from != fleetdAgent && from != ledger.Operator {
 		if rt := f.reviewing(to); rt != "" {
@@ -1678,6 +1725,9 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		f.Log("ledger: relay to %s: %v", to, berr)
 	} else {
 		msg = f.threadStarted(id, r, peer) // threads.go
+		if peer {
+			f.notePeerAnswer(id, r, now) // projectnotes.go
+		}
 	}
 	var err error
 	if hold && berr == nil {
@@ -1781,7 +1831,7 @@ func (f *Fleet) Inbox(after int64) ([]ledger.Relay, error) { return f.db.Inbox(a
 
 // InboxOf is Inbox of a session's, or a person's: what was sent to them.
 func (f *Fleet) InboxOf(to string, after int64) ([]ledger.Relay, error) {
-	return f.db.InboxOf(to, after)
+	return f.db.InboxOf(f.addressee(to), after)
 }
 
 // WaitResult is why a Wait returned: "message" (the agent wrote to the
@@ -1922,6 +1972,9 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 		// after; restoring would overwrite that with the older copy.
 		return fmt.Errorf("%s is already running session %s; nothing to restore", name, cur)
 	}
+	if on := f.reopeningOn(name); on != "" && on == task && st.Task != task {
+		return fmt.Errorf("%w: %s was given other work meanwhile", ErrConflict, name)
+	}
 	if st.Phase == reconcile.Working {
 		return fmt.Errorf("%s is mid-turn; restore when it is idle", name)
 	}
@@ -1944,7 +1997,10 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 	if curM != nil {
 		_ = b.DeleteTranscript(ctx, cur)
 	}
-	st.SessionID, st.Task, st.Done, st.Phase = m.SessionID, task, false, reconcile.Standby
+	if task == "" || st.Phase == reconcile.Waiting {
+		st.Phase = reconcile.Standby
+	} // else a look changed it since the worker was reserved (rate-limited, refused): it stays
+	st.SessionID, st.Task, st.Done = m.SessionID, task, false
 	st.LastBusy, st.NudgedAt, st.CompactedAt = now, time.Time{}, 0
 	st.TurnOpen = false           // that turn was the replaced session's
 	st.Model, st.ModelID = "", "" // and so was that model

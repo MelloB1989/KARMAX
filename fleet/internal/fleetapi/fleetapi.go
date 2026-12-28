@@ -225,16 +225,20 @@ const AsleepNote = "asleep · wakes on demand"
 
 // Container is one agent container's resources.
 type Container struct {
-	Name     string    `json:"name"`
-	Agent    string    `json:"agent"`
-	Running  bool      `json:"running"`
-	CPU      float64   `json:"cpu_pct"`
-	Mem      int64     `json:"mem"`
-	MemLimit int64     `json:"mem_limit"`
-	Restarts int       `json:"restarts"` // in the last 24 h
-	At       time.Time `json:"at,omitzero"`
-	CPUHist  []Point   `json:"cpu_hist"` // last 60 samples
-	MemHist  []Point   `json:"mem_hist"`
+	Name    string `json:"name"`
+	Agent   string `json:"agent"`
+	Running bool   `json:"running"`
+	// CPU is per cent of one core, on average between fleetd's last two looks
+	// (100 is one core busy all that time), so CPU/100 of Cores are in use.
+	CPU        float64   `json:"cpu_pct"`
+	CPUUnknown bool      `json:"cpu_unknown,omitempty"` // CPU says nothing: no two looks yet
+	Cores      float64   `json:"cores,omitempty"`       // what it may use at once; 0 when not known
+	Mem        int64     `json:"mem"`
+	MemLimit   int64     `json:"mem_limit"`
+	Restarts   int       `json:"restarts"` // in the last 24 h
+	At         time.Time `json:"at,omitzero"`
+	CPUHist    []Point   `json:"cpu_hist"` // last 60 samples
+	MemHist    []Point   `json:"mem_hist"`
 }
 
 // Fleetd is fleetd itself.

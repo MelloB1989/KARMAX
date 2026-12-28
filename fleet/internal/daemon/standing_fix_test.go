@@ -85,6 +85,7 @@ func TestAFollowupThatCannotWaitSaysItWasNotSent(t *testing.T) {
 func TestAReopeningDoesNotReplaceASessionJustWrittenTo(t *testing.T) {
 	t.Parallel()
 	f, boxes, _ := closedAndRotated(t)
+	f.quietWait = 0
 	if err := f.Tell(context.Background(), "agent-05", "agent-03", "which port?", t0.Add(179*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -142,8 +143,14 @@ func TestTheNextFleetdSettlesAReopening(t *testing.T) {
 		b := boxes["agent-03"]
 		b.mu.Lock()
 		b.obs.Sessions[0].SessionID = "s-agent-03" // it was running all the same
+		b.onStop = func(b *box) {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			b.obs.Sessions[0].SessionID, b.transcript["s-fresh-2"] = "s-fresh-2", "{}\n"
+		}
 		b.mu.Unlock()
-		tick(g, 181*time.Minute)
+		tick(g, 181*time.Minute) // it is rotated away first
+		tick(g, 182*time.Minute)
 		if err := g.Followup(ctx, "T1", "operator", "AGAIN", t0.Add(185*time.Minute)); err != nil {
 			t.Fatal(err)
 		}

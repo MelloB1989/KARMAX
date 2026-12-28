@@ -458,7 +458,7 @@ func card(c *Ctx, g group, boxes map[string]fleetapi.Container, w int, bars, gap
 			t.Muted.Render(" 7d ")+paint(quotaColor(t, ld.SevenDay), fmt.Sprintf("%.0f%%", ld.SevenDay)))
 	}
 	if box, ok := boxes[ld.Container]; ok && box.Running {
-		r := fmt.Sprintf("cpu %.0f%% · %s", box.CPU, Bytes(box.Mem))
+		r := fmt.Sprintf("cpu %s · %s", cpuText(box, iw >= 60), Bytes(box.Mem))
 		if box.MemLimit > 0 && iw >= 60 {
 			r += " / " + Bytes(box.MemLimit)
 		}

@@ -321,6 +321,12 @@ func answer(w http.ResponseWriter, v any, err error) {
 		if _, big := err.(tooLarge); big || errors.Is(err, filexfer.ErrTooLarge) {
 			code = http.StatusRequestEntityTooLarge
 		}
+		if rc, ok := err.(requestConflict); ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(rc.with)
+			return
+		}
 		if errors.Is(err, daemon.ErrConflict) {
 			code = http.StatusConflict
 			var known namedConflict
@@ -465,6 +471,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			ctx = context.WithValue(ctx, operatorKey{}, isOperator)
 			if leadOfToken != "" {
 				ctx = context.WithValue(ctx, leadKey{}, leadOfToken)
+				if n, err := opsAs[leadNamer](ops); err == nil {
+					ctx = context.WithValue(ctx, leadNameKey{}, n.LeadName(leadOfToken))
+				}
 			}
 			v, err := h(w, r.WithContext(ctx))
 			answer(w, v, err)
@@ -494,8 +503,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if isOperator(r) && callerOf(r) == nil {
 			s = operator
 		}
-		if p, ok := leadOf(r); ok {
-			s, name = lead, "lead-"+p
+		if _, ok := leadOf(r); ok {
+			s, name = lead, leadName(r)
 		}
 		out := map[string]string{"scope": string(s), "name": name}
 		if (s == full || s == relay || s == operator) && karmaxOff(ops) != nil {
@@ -741,6 +750,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		var in struct {
 			Agent, Task, Outcome, Branch, PR string
 			KeepSession                      bool `json:"keep_session"`
+			Learned                          []string
 		}
 		if err := body(r, &in); err != nil {
 			return nil, err
@@ -754,10 +764,19 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if !adminScope(r) {
 			in.Agent = "" // the task's own agent, not one a lead or a guest names
 		}
-		if in.KeepSession {
-			return ok, ops.Close(in.Agent, in.Task, in.Outcome, in.Branch, in.PR, time.Now())
+		learned, err := learnedDone(r, ops, in.Task, in.Outcome, in.Learned) // leadmemory.go
+		if err != nil {
+			return nil, err
 		}
-		return ok, ops.Done(in.Agent, in.Task, in.Outcome, in.Branch, in.PR, time.Now())
+		end := ops.Done
+		if in.KeepSession {
+			end = ops.Close
+		}
+		if err := end(in.Agent, in.Task, in.Outcome, in.Branch, in.PR, time.Now()); err != nil {
+			return nil, err
+		}
+		learned()
+		return ok, nil
 	}, and(fullOnly, guest)...)
 	route("POST /v1/tasks/{id}/followup", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct{ From, Text string }
@@ -975,8 +994,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if to == "" {
 			to = ledger.Operator
 		}
-		if p, ok := leadOf(r); ok {
-			to = "lead-" + p // a lead reads its own inbox only
+		if _, ok := leadOf(r); ok {
+			to = leadName(r) // a lead reads its own inbox only
 		}
 		msgs, err := ops.InboxOf(to, after)
 		if msgs == nil {
@@ -1115,8 +1134,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if c := callerOf(r); c != nil && scopeOf(r) == guest {
 			by = c.Login // a guest's own
 		}
-		if p, ok := leadOf(r); ok {
-			by = "lead-" + p // a lead's own
+		if _, ok := leadOf(r); ok {
+			by = leadName(r) // a lead's own
 		}
 		ts, err := ops.Tasks(q.Get("open") == "1" || q.Get("open") == "true", q.Get("agent"), by, int(n))
 		return newSight(r, ops).tasksSeen(ts), err
@@ -1248,24 +1267,43 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		return wo.ReleaseWorktrees(r.Context(), in.Target, in.Drop, time.Now())
 	}), fullOnly...)
 	route("GET /v1/memory/recall", func(w http.ResponseWriter, r *http.Request) (any, error) {
-		shared, err := sharedFor(r, ops)
-		if err != nil {
-			return nil, err
-		}
+		shared, none := sharedFor(r, ops)
 		q := r.URL.Query().Get("q")
+		limit, err := intParam(r, "limit")
+		var own []memory.Memory
+		if err == nil {
+			var ok bool
+			if own, ok, err = agentNotes(r, ops, q, int(limit)); err != nil { // leadmemory.go
+				return nil, err
+			}
+			if none != nil && ok && strings.TrimSpace(q) != "" { // its project's notes, and nothing else
+				return &memory.Result{Query: q, Namespace: memory.AskedProject, Asked: memory.AskedProject, Memories: append([]memory.Memory{}, own...)}, nil
+			}
+		}
+		if none != nil {
+			return nil, none
+		}
 		if strings.TrimSpace(q) == "" {
 			return nil, badRequest{fmt.Errorf("recall needs q, what to search for")}
 		}
-		limit, err := intParam(r, "limit")
 		if err != nil {
 			return nil, err
 		}
+		var res *memory.Result
 		if shared != nil {
-			return peopleMemoryOf(ops).recall(r.Context(), *shared, q, int(limit))
+			res, err = peopleMemoryOf(ops).recall(r.Context(), *shared, q, int(limit))
+		} else {
+			ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+			defer cancel()
+			res, err = ops.Recall(ctx, q, int(limit))
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
-		defer cancel()
-		return ops.Recall(ctx, q, int(limit))
+		if err != nil && len(own) > 0 {
+			return &memory.Result{Query: q, Namespace: memory.AskedProject, Asked: memory.AskedProject, Memories: own}, nil
+		}
+		if err == nil && res != nil {
+			res.Memories = append(own, res.Memories...)
+		}
+		return res, err
 	}, full, relay)
 	route("POST /v1/memory/suggest", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		shared, err := sharedFor(r, ops)
@@ -1418,6 +1456,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	boardRoute(route, ops)
 	approvalRoutes(route, long, ops)
 	notifyRoutes(route, long, ops)
+	requestRoutes(route, ops)
 	extensionRoutes(route, ops, long)
 	hostRoute("up", ops.Up)
 	hostRoute("down", ops.Down)
@@ -1713,10 +1752,24 @@ func leadOf(r *http.Request) (string, bool) {
 	return p, ok && p != ""
 }
 
-// asLead makes a lead's request its own: it speaks as lead-<project>, never as a name it gives.
+type leadNameKey struct{}
+
+// leadNamer is fleetd's name of a project's lead (*daemon.Fleet).
+type leadNamer interface{ LeadName(project string) string }
+
+// leadName is the name of the lead whose token the caller holds: its session's, as the ledger has it.
+func leadName(r *http.Request) string {
+	if n, ok := r.Context().Value(leadNameKey{}).(string); ok && n != "" {
+		return n
+	}
+	p, _ := leadOf(r)
+	return fleetapi.LeadPrefix + p
+}
+
+// asLead makes a lead's request its own: it speaks as its session (leadName), never as a name it gives.
 func asLead(r *http.Request, from *string) {
-	if p, ok := leadOf(r); ok {
-		*from = "lead-" + p
+	if _, ok := leadOf(r); ok {
+		*from = leadName(r)
 	}
 }
 
@@ -1749,7 +1802,7 @@ func leadOwns(r *http.Request, ops Ops, task string) error {
 	if err != nil {
 		return hidden(err, "task", task)
 	}
-	if t.Assigner != "lead-"+p { // its project's, so it may know of it
+	if t.Assigner != leadName(r) { // its project's, so it may know of it
 		return forbidden{fmt.Errorf("task %s was not given by project %s's lead", task, p)}
 	}
 	return nil
@@ -1781,7 +1834,7 @@ func leadCloses(r *http.Request, ops Ops, task string) error {
 // leadProject refuses a project lead's token a project that is not its own; "" is no project.
 func leadProject(r *http.Request, project string) error {
 	if p, ok := leadOf(r); ok && project != "" && project != p {
-		return forbidden{fmt.Errorf("project %s is not %s's: a lead reaches its own project only", project, "lead-"+p)}
+		return forbidden{fmt.Errorf("project %s is not %s's: a lead reaches its own project only", project, leadName(r))}
 	}
 	return nil
 }
@@ -1795,6 +1848,7 @@ var leadWrites = map[string]bool{
 	"POST " + fleetapi.PathMerges: true, "POST " + fleetapi.PathProject + "{id}/import": true,
 	"POST " + fleetapi.PathProject + "{id}/dispatch": true, "POST " + fleetapi.PathThreads: true,
 	"POST " + fleetapi.PathBlock: true, "POST " + fleetapi.PathPark: true,
+	"POST " + fleetapi.PathRequests: true, "POST " + fleetapi.PathRequest + "{id}/withdraw": true,
 	"POST " + fleetapi.PathJobs: true, "POST " + fleetapi.PathJob + "{id}/cancel": true,
 }
 

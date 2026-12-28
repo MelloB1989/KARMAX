@@ -371,6 +371,10 @@ func (ps *projState) pickerView(c *Ctx, w, h int) string {
 	t := c.Theme
 	lines := []string{t.Title.Render("Pick a project"), ""}
 	ps.pick = max(0, min(ps.pick, len(ps.list)-1))
+	wide := 16 // the longest id whole: two projects may differ in their last letters only
+	for _, p := range ps.list {
+		wide = max(wide, lipgloss.Width(p.ID))
+	}
 	for i, p := range ps.list {
 		done, total := 0, 0
 		for _, m := range p.Milestones {
@@ -381,7 +385,7 @@ func (ps *projState) pickerView(c *Ctx, w, h int) string {
 			mark, name = t.Selected.Render("▸ "), t.Selected.Render(p.ID)
 		}
 		bar := ""
-		if w >= 60 {
+		if w >= 44+wide {
 			bar = slidingBar(c, "project/"+p.ID, progressColor(t, p.State, p.Counts), pct(done, total), 12) + " "
 		}
 		info := fmt.Sprintf("%d/%d merged · %d agents · lead %s", done, total, len(p.Agents), cmpStr(p.LeadState, "—"))
@@ -391,7 +395,7 @@ func (ps *projState) pickerView(c *Ctx, w, h int) string {
 		if n := closeNote(p, c.Now); n != "" {
 			info += " · " + n
 		}
-		lines = append(lines, mark+Fit(name, 16)+" "+bar+t.Muted.Render(info))
+		lines = append(lines, mark+Fit(name, wide)+" "+bar+t.Muted.Render(info))
 	}
 	glide(c, "picker", lines[2:], ps.pick, "  ", "▸ ")
 	return fillBody(lines, w, h)
@@ -532,6 +536,9 @@ func (ps *projState) header(c *Ctx, w int) string {
 	}
 	if ps.err != nil {
 		right = t.Danger.Render("▲ ") + t.Muted.Render(oneLine(ps.err.Error()))
+	}
+	if ps.err == nil && lipgloss.Width(s.ID)+1+lipgloss.Width(right) > w {
+		right = "" // a long id whole comes before how old it is
 	}
 	return spread(left, right, w)
 }

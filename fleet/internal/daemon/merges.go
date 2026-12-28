@@ -175,7 +175,7 @@ func (f *Fleet) RequestMerge(ctx context.Context, r fleetapi.MergeRequest, now t
 	case m == nil:
 		return nil, fmt.Errorf("%w: %s is not in the merge queue: fleetctl merge %s --queue", ErrConflict, r.Task, r.Task)
 	default:
-		err = f.runMerge(ctx, p, m, now)
+		err = f.runMerge(ctx, p, m, learnedWith(r), now)
 	}
 	if m != nil {
 		if cur, gerr := f.db.GetMerge(m.ID); gerr == nil {
@@ -991,7 +991,7 @@ func (f *Fleet) settleMerge(ctx context.Context, p *ledger.Project, id int64, no
 		}
 	}
 	if state == ledger.MergeReady {
-		f.tellLeadOnce(ctx, *p, fmt.Sprintf("merge:%d:ready:%s", m.ID, m.Head), fmt.Sprintf("merge %d (%s, branch %s) is ready: every gate is green. Merge it with fleetctl merge %s --project %s.",
+		f.tellLeadOnce(ctx, *p, fmt.Sprintf("merge:%d:ready:%s", m.ID, m.Head), fmt.Sprintf("merge %d (%s, branch %s) is ready: every gate is green. Merge it with fleetctl merge %s --project %s --learned \"<a fact worth keeping, or none>\".",
 			m.ID, firstNonEmpty(m.Item, m.Task), m.Branch, firstNonEmpty(m.Item, m.Task), p.ID), now)
 		return
 	}
@@ -1056,7 +1056,7 @@ func (f *Fleet) sendBack(ctx context.Context, p *ledger.Project, m *ledger.Merge
 
 // runMerge merges a ready merge: rebase (or merge) onto the base in a worktree of fleetd's own, re-check if the base
 // moved, then fast-forward the base and push. One merge of a repo at a time.
-func (f *Fleet) runMerge(ctx context.Context, p *ledger.Project, m *ledger.Merge, now time.Time) error {
+func (f *Fleet) runMerge(ctx context.Context, p *ledger.Project, m *ledger.Merge, learned string, now time.Time) error {
 	f.settleMerge(ctx, p, m.ID, now)
 	cur, err := f.db.GetMerge(m.ID)
 	if err != nil {
@@ -1083,7 +1083,7 @@ func (f *Fleet) runMerge(ctx context.Context, p *ledger.Project, m *ledger.Merge
 	}) {
 		return fmt.Errorf("%w: another merge of %s is running", ErrConflict, cur.Repo)
 	}
-	if ok, err := f.db.UpdateMergeIf(cur.ID, ledger.MergeReady, ledger.MergeUpdate{State: ptr(ledger.MergeRunning), Error: ptr("")}, now); err != nil || !ok {
+	if ok, err := f.db.UpdateMergeIf(cur.ID, ledger.MergeReady, ledger.MergeUpdate{State: ptr(ledger.MergeRunning), Error: ptr(""), Learned: &learned}, now); err != nil || !ok {
 		return fmt.Errorf("%w: merge %d moved meanwhile", ErrConflict, cur.ID)
 	}
 	*m = *cur
@@ -1367,6 +1367,7 @@ func (f *Fleet) merged(ctx context.Context, p *ledger.Project, m *ledger.Merge, 
 		}
 		f.milestoneDone(p.ID, m.Item, now)
 	}
+	f.noteMerged(p, m, now) // projectnotes.go
 	f.tellLead(ctx, *p, fmt.Sprintf("merge %d (%s, branch %s) merged into %s at %s%s.", m.ID, firstNonEmpty(m.Item, m.Task), m.Branch, m.Base, shortSHA(m.MergeCommit), released), now)
 }
 

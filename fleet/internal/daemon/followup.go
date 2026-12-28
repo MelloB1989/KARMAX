@@ -37,15 +37,27 @@ func (f *Fleet) openTask(id string) (*ledger.Task, error) {
 // instead: the output of its ask, not a new message. Follow-ups to one task go
 // one after another, in the order they came (followTurn).
 func (f *Fleet) Followup(ctx context.Context, task, from, text string, now time.Time) error {
+	if f.cfg.Tasks.CloseAfter() <= 0 { // nothing closes by itself, and nothing opens again
+		return f.followup(ctx, task, from, text, now)
+	}
 	defer f.followStart(task)() // standing.go: it is not closed meanwhile
 	next, err := f.followTurn(ctx, task)
 	if err != nil {
 		return err
 	}
 	defer next()
+	f.sentBy(task, from)
+	defer f.sentBy(task, "")
 	if err := f.reopenReported(ctx, task, now); err != nil { // reopen_task.go
 		return err
 	}
+	// From here the follow-up is on the ledger, or its sender gets an error.
+	defer func() { f.logErr("reopening of "+task, f.db.EndReopening(task, false)) }()
+	return f.followup(ctx, task, from, text, now)
+}
+
+// followup is Followup to a task that is open.
+func (f *Fleet) followup(ctx context.Context, task, from, text string, now time.Time) error {
 	t, err := f.openTask(task)
 	if err != nil {
 		return err
@@ -54,7 +66,15 @@ func (f *Fleet) Followup(ctx context.Context, task, from, text string, now time.
 		return nil
 	}
 	f.modelWhenIdle(ctx, t.Agent)
-	return f.send(ctx, from, t.Agent, own(fmt.Sprintf("Task %s follow-up from %s. ", task, from))+text, task, now)
+	q, qerr := f.OpenQuestion(task) // read before this answers it
+	if qerr != nil {
+		f.Log("ledger: the question on %s: %v", task, qerr)
+	}
+	err = f.send(ctx, from, t.Agent, own(fmt.Sprintf("Task %s follow-up from %s. ", task, from))+text, task, now)
+	if held := (*Held)(nil); err == nil || errors.As(err, &held) {
+		f.noteAnswer(q, from, text, now) // projectnotes.go
+	}
+	return err
 }
 
 // Cancel stops an agent's work on a task: it presses Escape in the agent's

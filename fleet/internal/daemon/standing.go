@@ -48,6 +48,10 @@ type standState struct {
 	// they came: the first is on its way (reopen_task.go).
 	reopening map[string]string
 	turns     map[string][]chan struct{}
+	// sender is who sent the follow-up to a task whose turn it is, and toLeads
+	// what settleTasks has to say to leads at the first look.
+	sender  map[string]string
+	toLeads []ledger.Relay
 
 	// following counts the follow-ups on their way to a task: it is not closed
 	// under them. closing guards it, and is held over a close; it is taken
@@ -104,7 +108,7 @@ func (f *Fleet) standingOf(worker string, st reconcile.State, now time.Time) *st
 		return silent(t.Assigned)
 	}
 	s.at = relayAt(*ls.Last)
-	s.quiet = later(s.at, st.LastBusy)
+	s.quiet = later(later(s.at, st.LastBusy), st.AttachedAt)
 	for _, r := range ls.After {
 		s.quiet = later(s.quiet, relayAt(r))
 	}
@@ -240,15 +244,19 @@ func (f *Fleet) waitsOf(s *standing) *fleetapi.Waits {
 // reported done long enough ago, and reminds of what waits for an answer.
 func (f *Fleet) tendStanding(ctx context.Context, now time.Time) {
 	after := f.cfg.Tasks.CloseAfter()
+	if after <= 0 {
+		return
+	}
 	f.stand.mu.Lock()
 	first := f.stand.since.IsZero()
 	if first {
 		f.stand.since = now
 	}
-	since := f.stand.since
+	since, toLeads := f.stand.since, f.stand.toLeads
+	f.stand.toLeads = nil
 	f.stand.mu.Unlock()
-	if after <= 0 {
-		return
+	for _, r := range toLeads {
+		f.logErr("telling "+r.To, f.sendReminder(ctx, r.To, r.Text, now))
 	}
 	if first {
 		f.sayTasksClose(ctx, after, now)
@@ -448,6 +456,14 @@ func (f *Fleet) closeReported(name string, s *standing, now time.Time) bool {
 	}
 	line := ledger.Relay{From: fleetdAgent, To: t.Assigner, Task: t.ID, Kind: ledger.KindProgress, At: now, Delivered: true,
 		Text: fmt.Sprintf("closed by itself: reported done %s ago, and nothing since. fleetctl followup %s \"<text>\" opens it again.", Dur(now.Sub(s.at)), t.ID)}
+	// A project's lead reads the threads of its tasks, whoever gave them.
+	if project, _ := f.db.TaskProject(t.ID); project == "" && f.namesSecrets(t.Assigner) {
+		if names, err := f.db.EndingGrants(t.ID, now); err != nil {
+			f.Log("ledger: grants of %s: %v", t.ID, err)
+		} else if names != "" {
+			line.Text += " Its secret grants ended with it: " + names + "."
+		}
+	}
 	ok, err := f.db.CloseReported(t.ID, name, s.Seen, line, now)
 	if err != nil {
 		f.Log("ledger: close reported %s: %v", t.ID, err)
@@ -455,8 +471,7 @@ func (f *Fleet) closeReported(name string, s *standing, now time.Time) bool {
 	if err != nil || !ok {
 		return false
 	}
-	st.Done, st.DoneAt, st.Phase = true, now, reconcile.Standby
-	f.setState(st)
+	f.setState(asDone(st, now)) // a stop before it: settleTasks
 	f.event(name, "fleet.done", st.SessionID, map[string]string{"task": t.ID, "outcome": "done", "by": fleetdAgent})
 	f.planTaskClosed(t.ID, "done", now) // projects.go
 	if f.soonEvery > 0 {

@@ -95,6 +95,8 @@ type Config struct {
 	// Notifications pushes people's notifications to their phones; without it
 	// they are in the app's inbox alone.
 	Notifications Notifications `yaml:"notifications"`
+	// Requests is how long people have to answer what the fleet asks them.
+	Requests Requests `yaml:"requests"`
 	// HideFromAgents are names at the top of Code the agents do not see: each
 	// is covered by an empty read-only tmpfs in their containers.
 	HideFromAgents []string `yaml:"hide_from_agents"`
@@ -605,6 +607,10 @@ type Karmax struct {
 	// approval, a deny is refused. Unlisted tools are classed by name
 	// (ToolClass); a few are always denied, whatever this says.
 	Tools map[string]string `yaml:"tools"`
+	// WatchedTools are the names of the only tools an agent may call on a task of the operator's side that anybody
+	// but an operator may watch: what a tool answers there, others can read. None by
+	// default: a tool uses the operator's own accounts, and one that reads a code host shows their private repositories.
+	WatchedTools []string `yaml:"watched_tools"`
 	// SkillNotes is a markdown file of the operator's own that the karmax
 	// skill carries on their side: their machines and what each is for,
 	// their accounts, their rules. It is private and never part of
@@ -885,6 +891,12 @@ func (c *Config) validate() error {
 	}
 	if err := c.Notifications.check(); err != nil {
 		return err
+	}
+	if err := c.Requests.check(); err != nil {
+		return err
+	}
+	if c.Requests.Chat && c.Karmax.Asks == nil {
+		return fmt.Errorf("requests.chat needs karmax.asks: its url, token and callback_url reach KARMAX")
 	}
 	if c.Desk.AlertAfter() < 0 {
 		return fmt.Errorf("desk.question_alert must not be negative (0 turns it off)")

@@ -73,9 +73,13 @@ func (f *Fleet) reopenProject(ctx context.Context, id string, now time.Time) (st
 		f.Log("project %s: reopening its lead: %v", id, err)
 		return "no lead: " + err.Error(), nil
 	}
+	was := cur.Lead
 	cur.Lead, cur.Updated = lead, now
 	if err := f.db.PutProject(*cur); err != nil {
 		return "", err
+	}
+	if err := f.oneLeadName(*cur, was); err != nil {
+		f.Log("ledger: the names of %s: %v", lead, err)
 	}
 	if a != nil {
 		if err := f.db.SetLeadArchiveReopened(a.ID, now); err != nil {

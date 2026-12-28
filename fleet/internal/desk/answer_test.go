@@ -488,7 +488,7 @@ func TestCreateExactly(t *testing.T) {
 	if _, err := d.Create(context.Background(), c); !errors.Is(err, ErrTaken) {
 		t.Errorf("taken: %v", err)
 	}
-	for _, name := range []string{"job.2", "   ", "", "job--2", "-job", "job-2\n", strings.Repeat("a", 41)} {
+	for _, name := range []string{"job.2", "   ", "", "job--2", "-job", "job-2\n", strings.Repeat("a", 65)} {
 		c.Name = name
 		if s, err := d.Create(context.Background(), c); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%q: %q %v", name, s.Name, err)

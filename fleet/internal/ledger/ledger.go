@@ -96,7 +96,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
@@ -130,6 +130,8 @@ func migrate(db *sql.DB) error {
 		{"tasks", "given", "TEXT"},
 		{"tasks", "auto_closed", "INTEGER"},
 		{"tasks", "ended_grants", "TEXT"},
+		{"reopenings", "sender", "TEXT"},
+		{"reopenings", "seen", "INTEGER"},
 		{"relays", "reminded", "INTEGER"},
 		{"relays", "reminded_up", "INTEGER"},
 		{"secret_grants_v2", "ahead", "INTEGER"},
@@ -161,8 +163,12 @@ func migrate(db *sql.DB) error {
 		{"merges", "head", "TEXT"},
 		{"merges", "checked", "TEXT"},
 		{"merges", "nonce", "TEXT"},
+		{"merges", "learned", "TEXT"},
 		{"projects", "close_at", "INTEGER"},
 		{"projects", "closed_at", "INTEGER"},
+		{"projects", "contacts", "TEXT"},
+		{"projects", "brief", "TEXT"},
+		{"projects", "contacts_new", "INTEGER"},
 		{"agent_chat_messages", "files", "TEXT"},
 		{"agent_chat_messages", "writer", "TEXT"},
 		{"chat_queue", "whysince", "INTEGER NOT NULL DEFAULT 0"},
@@ -1377,7 +1383,9 @@ func (db *DB) AlertedRelay(id int64) error {
 type HostSample struct {
 	Container string
 	At        time.Time
-	CPU       float64 // percent
+	CPU       float64 // percent of one core
+	NoCPU     bool    // CPU is not known
+	Cores     float64 // what the container may use at once; 0 when not known
 	MemBytes  int64
 	MemPct    float64
 	// From the streaming reader only; zero when docker did not say.
@@ -1389,7 +1397,7 @@ type HostSample struct {
 // AddHostSample records a sample.
 func (db *DB) AddHostSample(h HostSample) error {
 	_, err := db.sql.Exec(`INSERT INTO host(container, at, cpu, mem_bytes, mem_pct) VALUES(?,?,?,?,?)`,
-		h.Container, h.At.Unix(), h.CPU, h.MemBytes, h.MemPct)
+		h.Container, h.At.Unix(), sql.NullFloat64{Float64: h.CPU, Valid: !h.NoCPU}, h.MemBytes, h.MemPct)
 	return err
 }
 

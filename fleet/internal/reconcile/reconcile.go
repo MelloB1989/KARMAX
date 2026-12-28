@@ -61,6 +61,9 @@ type State struct {
 	// WaitingSince is when the session started waiting on something only a
 	// person at its terminal can answer (a dialog).
 	WaitingSince time.Time `json:"waiting_since,omitzero"`
+	// DialogSince is when a session without a task was first seen on a dialog
+	// fleetd does not get past, with nobody at its pane.
+	DialogSince time.Time `json:"dialog_since,omitzero"`
 	// PaneOrphanSince is when the pane was first seen alive with no session
 	// registered for it: starting, or wedged.
 	PaneOrphanSince time.Time `json:"pane_orphan_since,omitzero"`
@@ -302,9 +305,17 @@ func (q Quota) Aged(now time.Time) Quota {
 	return q
 }
 
+// CPUCounter is a container's CPU counter as one look found it.
+type CPUCounter struct {
+	Usage  time.Duration // CPU time used since the container started
+	Uptime time.Duration // the host's uptime at the reading
+	Cores  float64       // what it may use at once; 0 is no limit
+}
+
 // Obs is one tick's observation of an agent.
 type Obs struct {
 	Now         time.Time
+	CPU         *CPUCounter // nil when it could not be read
 	ContainerUp bool
 	// ContainerFailed is Docker's error when the container is stopped because
 	// Docker could not start it, which its restart policy never retries.
@@ -405,6 +416,13 @@ func Dialog(screen string) string {
 // SwitchDialog is Blocking's name for the dialog a /model opens, the one fleetd answers itself.
 const SwitchDialog = "the model switch dialog"
 
+// otherDialog is Blocking's name for a dialog fleetd has no name for.
+const otherDialog = "a dialog"
+
+// dialogWait is how long a session without a task may show a dialog fleetd does not get past before a fresh one takes
+// its place.
+const dialogWait = 2 * time.Minute
+
 // pickedOption is a dialog's selected numbered option.
 var pickedOption = regexp.MustCompile(`^❯ \d+\. `)
 
@@ -471,7 +489,7 @@ func Blocking(screen string) string {
 	case strings.Contains(foot, "enter to select"):
 		return "a question"
 	}
-	return "a dialog"
+	return otherDialog
 }
 
 // turnEvents are the hooks of a turn that gets somewhere.
@@ -553,7 +571,8 @@ const (
 	ReasonCrashed  = "crashed"
 	ReasonStray    = "stray"
 	ReasonRestored = "restored"
-	ReasonVoice    = "voice" // a standby session in the voice before the one in fleet.yaml
+	ReasonDialog   = "dialog" // no task, and a dialog on its screen that fleetd does not get past
+	ReasonVoice    = "voice"  // a standby session in the voice before the one in fleet.yaml
 )
 
 // Action is one thing for fleetd to do.
@@ -906,7 +925,18 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 	// command it left keeps the session busy (one that never ends would keep
 	// the agent out of the pool for good) — and after doneGrace, regardless.
 	doneNow := st.Done && (st.HookIdle || (!st.DoneAt.IsZero() && o.Now.Sub(st.DoneAt) >= doneGrace))
-	if busy && !doneNow {
+	if st.Task != "" {
+		delete(st.Alerted, "dialog")
+	}
+	blocked := Blocking(o.Screen)
+	if st.Task != "" || o.Attached || o.Taken != "" || blocked != otherDialog && blocked != SwitchDialog {
+		st.DialogSince = time.Time{}
+	} else if st.DialogSince.IsZero() {
+		st.DialogSince = o.Now
+	}
+	// A dialog can leave the session busy for ever, so this comes first.
+	deaf := !st.DialogSince.IsZero() && o.Now.Sub(st.DialogSince) >= dialogWait
+	if busy && !doneNow && !deaf {
 		st.NudgedAt = time.Time{}
 		return st, acts
 	}
@@ -919,10 +949,15 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		st.NudgedAt, st.CompactedAt, st.LastBusy = time.Time{}, 0, o.Now
 		st.Model, st.ModelID = "", "" // the last session's, not the fresh one's
 		st.IdleBase, st.IdleAway = time.Time{}, 0
+		st.DialogSince = time.Time{}
 	}
 	switch {
 	case st.Done:
 		rotate(ReasonTaskDone)
+		return st, acts
+	case deaf:
+		rotate(ReasonDialog)
+		alertOnce("dialog", fmt.Sprintf("%s had no task and stood at %s fleetd does not know for %s: its session was archived and a fresh one started", st.Name, blocked, round(dialogWait)))
 		return st, acts
 	case st.Task == "" && idle > th.StandbyIdle && o.TranscriptSize >= th.StandbyMinTranscript:
 		rotate(ReasonStale)

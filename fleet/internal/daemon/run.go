@@ -333,6 +333,13 @@ type RunRequest struct {
 	next bool
 	// ruled: the fleet's rules apply to it (rules.go).
 	ruled bool
+	// not is the agent that could not be put on the run's model; the run goes to one other, once.
+	not string
+}
+
+// goesOn says a run whose brief did not go in for err goes to another agent.
+func (in RunRequest) goesOn(err error) bool {
+	return in.next && (errors.As(err, new(*paneTaken)) || in.not == "" && errors.As(err, new(*notSwitched)))
 }
 
 // RunReply is where a run went.
@@ -399,6 +406,7 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	}
 	start := time.Now()
 	deadline := start.Add(in.Queue)
+	var unswitched error      // why in.not was passed over
 	passed, passedBy := 0, "" // the agent the task was last passed over by, while it has no other
 	defer func() {
 		if passedBy != "" {
@@ -418,11 +426,17 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 		if err == nil {
 			passedBy = ""
 		}
+		if in.not != "" {
+			if err != nil {
+				err = fmt.Errorf("%w; %s was passed over: %v", err, in.not, unswitched)
+			}
+			rep.Why += fmt.Sprintf("; %s was passed over: %v", in.not, unswitched)
+		}
 		if err == nil && rep.placed {
 			if rep, err = f.retried(ctx, in, rep, admin, now); err == nil {
 				return rep, nil
 			}
-			if !errors.As(err, new(*paneTaken)) {
+			if !errors.As(err, new(*paneTaken)) && !in.goesOn(err) {
 				return RunReply{}, err
 			}
 		} else if err == nil {
@@ -432,9 +446,12 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 			}
 			in.Task = task // waited for, it is the same run
 		}
-		if errors.As(err, new(*paneTaken)) && in.next {
+		if in.goesOn(err) {
 			passed++
 			passedBy = agent
+			if errors.As(err, new(*notSwitched)) {
+				in.not, unswitched = agent, err
+			}
 			continue // place passes over it now
 		}
 		if !errors.Is(err, ErrConflict) || errors.Is(err, errOvertaken) || !time.Now().Add(f.waitEvery).Before(deadline) {
@@ -471,7 +488,7 @@ func (f *Fleet) start(ctx context.Context, in RunRequest, rep RunReply, admin bo
 	defer starting.CompareAndDelete(skillKey{f, rep.Task}, rep.token)
 	// The brief never goes in on another model. Before the skills and the files: until then another agent can take it.
 	if err := f.briefModel(ctx, rep.Agent, in.Model, !in.next); err != nil {
-		if errors.As(err, new(*paneTaken)) && in.next {
+		if in.goesOn(err) {
 			f.passOver(rep.Agent, rep.Task, in.From, now)
 		} else {
 			f.closeUndelivered(rep.Agent, rep.Task, in.From, now)
@@ -570,6 +587,16 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 			return RunReply{}, fmt.Errorf("%w: %s is not one of your agents", ErrForbidden, in.Agent)
 		}
 		p = among1(p, in.Among)
+	}
+	if in.not != "" {
+		p.Agent, p.Why = "", ""
+		for i, c := range p.Candidates { // in the order they were ranked
+			if c.Agent == in.not {
+				p.Candidates[i].Eligible, p.Candidates[i].Why = false, "could not be put on the run's model"
+			} else if c.Eligible && p.Agent == "" {
+				p.Agent, p.Why = c.Agent, "next in line"
+			}
+		}
 	}
 	rep := RunReply{Agent: p.Agent, Why: p.Why}
 	if in.Agent != "" {

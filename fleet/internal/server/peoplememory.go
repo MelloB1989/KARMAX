@@ -38,6 +38,8 @@ type PeopleMemory struct {
 	Admin func(login string) bool
 	// Lead is the project of a task that its project's lead gave, else "".
 	Lead func(ledger.Task) string
+	// Notes finds the notes of a project.
+	Notes projectNotesFunc
 	// InPlace: fleetd reads no memory of the operator's own, so the
 	// operator's side and its tasks have what is shared in its place.
 	InPlace bool
@@ -91,8 +93,16 @@ func (m *PeopleMemory) person(c *Caller) (outbound.MemoryAsker, error) {
 // reaches the task (reaches). A task of the operator's side is asked for as an
 // admin's, and only InPlace.
 func (m *PeopleMemory) worker(t ledger.Task) (outbound.MemoryAsker, error) {
+	if t.AdminWork && !m.InPlace {
+		return outbound.MemoryAsker{}, errUnknownWork
+	}
+	return m.sharedOn(t)
+}
+
+// sharedOn is worker for a task that has what is shared, whatever else fleetd reads.
+func (m *PeopleMemory) sharedOn(t ledger.Task) (outbound.MemoryAsker, error) {
 	none, base := outbound.MemoryAsker{}, identity.Base(t.Agent)
-	if m.Sandbox(base) || t.AdminWork && !m.InPlace {
+	if m.Sandbox(base) {
 		return none, errUnknownWork
 	}
 	by, project := who.Person{Login: ledger.OwnerOf(t.Assigner)}, m.Lead(t)
@@ -349,7 +359,18 @@ func sharedFor(r *http.Request, ops Ops) (*outbound.MemoryAsker, error) {
 	m, not := peopleMemoryOf(ops), operatorWork(r, ops)
 	if not == nil {
 		if m == nil || !m.InPlace || scopeOf(r) != relay && !adminScope(r) {
-			return nil, nil
+			t, err := watchedTask(r, ops) // leadmemory.go
+			if err != nil || t == nil {
+				return nil, err
+			}
+			if m == nil {
+				return nil, forbidden{errWatched}
+			}
+			who, err := m.sharedOn(*t)
+			if err != nil {
+				return nil, forbidden{fmt.Errorf("%w, and there is no shared memory for it: %w", errWatched, err)}
+			}
+			return &who, nil
 		}
 		if adminScope(r) {
 			who, err := m.operatorSide(r)
