@@ -240,7 +240,7 @@ func TestWhoSaysThatAChatIsAGroup(t *testing.T) {
 		"a connector's":        {chat(bus.EventWebhookFired, map[string]any{"connector": "x"}), false},
 		"a job that a group's": {chat(bus.EventScheduledJob, map[string]any{PayloadSource: `{"channel":"gchat","conversation":"` + aSpace + `","group":true}`}), false},
 	} {
-		if got := SourceOf(c.evt); got.InGroup != c.want {
+		if got := SourceOf(c.evt); got.recorded().InGroup != c.want {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
