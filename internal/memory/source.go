@@ -184,11 +184,18 @@ func CarrySource(ctx context.Context, payload map[string]any) map[string]any {
 	return out
 }
 
-// carried is the source of whoever set the job or timer that fired. A job that
+// carried is the source of whoever set the job or timer that fired, or gave the
+// work of a delegation that ended. A job that
 // carries none was set by code or the config, which is the operator's, unless
 // its id is one that the tools give: those are from before sources were carried.
 func carried(evt bus.Event) (Source, bool) {
-	if evt.Kind != bus.EventScheduledJob && evt.Kind != bus.EventTimerFired {
+	switch evt.Kind {
+	case bus.EventScheduledJob, bus.EventTimerFired:
+	case bus.EventDelegationDone:
+		if fromOutside(evt) {
+			return Source{}, false
+		}
+	default:
 		return Source{}, false
 	}
 	raw, ok := evt.Payload[PayloadSource].(string)

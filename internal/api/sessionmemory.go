@@ -137,6 +137,8 @@ func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const oneShotSaves = "Not saved: a session started for one task saves to memory only when the task is the operator's."
+
 const savedText = "Saved. It will be searchable shortly."
 
 // saveAsSaid keeps a fact while the rule only counts: as the server that
@@ -210,6 +212,11 @@ func (s *Server) handleSessionSave(w http.ResponseWriter, r *http.Request) {
 		misasked(w, "No fact was provided.")
 		return
 	}
+	if scopeFromContext(r.Context()) == scopeBrowserOnly && !asker(r.Context()).Operator {
+		// With a text, so that no other server saves it instead.
+		writeJSON(w, http.StatusForbidden, map[string]any{"text": oneShotSaves, "failed": true, "error": oneShotSaves})
+		return
+	}
 	ag := s.resolveAgent("")
 	if ag == nil {
 		said(w, "The memory service failed: no agent is available.", true)
@@ -221,7 +228,10 @@ func (s *Server) handleSessionSave(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(memory.WithAsker(r.Context(), asker(r.Context())), 3*time.Minute)
 	defer cancel()
-	if from := sessionOf(ctx).from; memory.TurnFrom(ctx) != nil && from.Known() {
+	if from := sessionOf(ctx).from; from.Known() && (from.Operator || memory.TurnFrom(ctx) != nil) {
+		if from.Operator && from.Audience == "" { // a token says who asks, not for whom a fact is
+			from.Audience = memory.AudienceOperator
+		}
 		ctx = memory.WithSource(ctx, from)
 	}
 	if s.mem != nil && s.mem.Scopes() == memory.ScopesCount && !s.strictSessions {

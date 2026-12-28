@@ -72,6 +72,10 @@ func (rt *KarmaxRuntime) memoryServer() (string, map[string]any) {
 		if named {
 			return h.MemoryServer, circle.MemoryMCPServer(bin, rt.apiBaseURL, nil)
 		}
+		if h.MemoryServer == "" && len(h.MCPServers) > 0 {
+			rt.log.Warn("harness: sessions keep every server of mcp_servers beside KARMAX's memory server; one that reads KARMAX's memory store by itself tells anybody everything in it. Name that one in memory_server, and KARMAX's takes its place",
+				zap.Strings("mcp_servers", slices.Sorted(maps.Keys(h.MCPServers))))
+		}
 		return circle.ServerName, circle.MemoryMCPServer(bin, rt.apiBaseURL, nil)
 	case memory.ScopesCount:
 		if raw, ok := circle.RawServerOf(theirs); named && ok {

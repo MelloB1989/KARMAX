@@ -127,6 +127,24 @@ func TestASessionsMemoryToolsRefuseWhatSaysNothing(t *testing.T) {
 	if w, _ := do(t, srv, "POST", "/api/memory/save", sessiontoken.ForSession(sessionTok, "run"), map[string]any{"fact": "x"}); w.Code != http.StatusForbidden {
 		t.Errorf("a one-shot session saves: %d", w.Code)
 	}
+	member := memory.ChatSource("whatsapp", "main", "dana@example", "dana", "m3", time.Now())
+	for name, c := range map[string]struct {
+		from memory.Source
+		code int
+	}{"a member's": {member, http.StatusForbidden}, "nobody's": {memory.Source{}, http.StatusForbidden},
+		"the operator's": {memory.Internal("app"), http.StatusOK}, "a loop's": {memory.Internal("loop:digest"), http.StatusOK}} {
+		var from memory.Source
+		orig := executeAgentTool
+		executeAgentTool = func(ctx context.Context, _ *agent.Agent, _ string, _ map[string]any) (tools.ToolResult, error) {
+			from = memory.SourceFrom(ctx)
+			return tools.SuccessResult("Saved."), nil
+		}
+		w, _ := do(t, srv, "POST", "/api/memory/save", sessiontoken.ForSource(sessionTok, c.from.Asker().Source()), map[string]any{"fact": "x"})
+		executeAgentTool = orig
+		if w.Code != c.code || c.code == http.StatusOK && (!from.Operator || from.Channel != c.from.Channel || from.Audience != memory.AudienceOperator) {
+			t.Errorf("%s one-shot: %d, saved from %+v", name, w.Code, from)
+		}
+	}
 }
 
 // What a session saves is from the turn it is on, when that turn notes what it

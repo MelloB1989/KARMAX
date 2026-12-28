@@ -404,6 +404,7 @@ var browserScopedRoutes = map[string]func(*http.Request) bool{
 	"POST /api/tools/{name}":  func(*http.Request) bool { return true },
 	"GET /api/memory/entries": isMemorySearch,
 	"POST /api/memory/recall": func(*http.Request) bool { return true },
+	"POST /api/memory/save":   func(*http.Request) bool { return true }, // the operator's work alone: handleSessionSave
 }
 
 // sessionSearchLimit is how many memories one search from a session returns:
