@@ -945,6 +945,31 @@ func (s *Supervisor) teardown(key string, sess *Session, retire bool) {
 	if sess != nil {
 		sess.Close()
 	}
+	s.ifNotReopened(key, func() { s.recordClosed(key, retire) })
+}
+
+// ifNotReopened runs record, which writes down that the session of key is over,
+// unless the key was opened again while its process ended: the row and the
+// directory are the new session's then. It never waits for the key's lock, as
+// a session that is opening closes others for room while it holds its own.
+// Whoever holds this one is opening the key and writes the row; if that comes
+// to nothing, the reaper closes the row.
+func (s *Supervisor) ifNotReopened(key string, record func()) {
+	l := s.keyLock(key)
+	if !l.TryLock() {
+		return
+	}
+	defer l.Unlock()
+	s.mu.Lock()
+	_, reopened := s.live[key]
+	s.mu.Unlock()
+	if !reopened {
+		record()
+	}
+}
+
+// recordClosed records or forgets a session whose process has ended.
+func (s *Supervisor) recordClosed(key string, retire bool) {
 	rec, _ := s.store.GetHarnessSession(key)
 	if rec != nil && s.policyOf(rec.Key, rec.Kind).Ephemeral {
 		_ = s.store.DeleteHarnessSession(key)
@@ -979,7 +1004,7 @@ func (s *Supervisor) kill(key, state, reason string) {
 	if sess != nil {
 		sess.Close()
 	}
-	_ = s.store.SetHarnessState(key, state, reason, time.Now())
+	s.ifNotReopened(key, func() { _ = s.store.SetHarnessState(key, state, reason, time.Now()) })
 }
 
 // Reap closes sessions that have gone quiet past their kind's idle window.
