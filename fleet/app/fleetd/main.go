@@ -503,6 +503,7 @@ func run(cfgPath string, once bool) error {
 		log.Printf("extensions: none runs until fleetd starts with a good file: %v", err)
 	} else {
 		started := exthost.Start(ctx, conf, f, cfg.StateDir, log.Printf)
+		f.SetAsksOfLead(started.AsksOfLead)
 		hosts.Store(started)
 		if notices != nil {
 			notices.N.AskExtensions(started.NoticesRead)

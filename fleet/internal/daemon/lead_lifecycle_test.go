@@ -387,3 +387,31 @@ func TestTheTickBringsAMissingLeadBack(t *testing.T) {
 		t.Fatalf("%d starts", d.starts())
 	}
 }
+
+// While an extension asks people about an ended lead, fleetd is silent; once it does not, fleetd tells the operator.
+// A lead that was lost is resumed whatever the extension says.
+func TestAnExtensionTakesOverTheQuestionOfAnEndedLead(t *testing.T) {
+	t.Parallel()
+	f, d := openShop(t)
+	var asks atomic.Bool
+	asks.Store(true)
+	f.SetAsksOfLead(func(_ context.Context, project string) bool { return project == "shop" && asks.Load() })
+	_ = d.End(context.Background(), "lead-shop")
+	watch(f, t0.Add(time.Minute), 5)
+	if n := leadAlerts(f, "has no lead"); n != 0 || d.starts() != 1 {
+		t.Fatalf("%d alerts, %d starts", n, d.starts())
+	}
+	asks.Store(false)
+	watch(f, t1, 5)
+	if n := leadAlerts(f, "has no lead"); n != 1 || d.starts() != 1 {
+		t.Fatalf("%d alerts, %d starts", n, d.starts())
+	}
+
+	g, e := openShop(t)
+	g.SetAsksOfLead(func(context.Context, string) bool { return true })
+	e.lose()
+	watch(g, t0.Add(time.Minute), 1)
+	if e.starts() != 2 {
+		t.Fatal("a lost lead was not resumed")
+	}
+}

@@ -193,6 +193,18 @@ MayRead: func(ctx context.Context, h ext.Host, who ext.Person, repos []string) (
   answer for the rights.
 - A yes or no is kept for 5 minutes for the person, a failure for 20 seconds.
 
+## Ask about a lead that was ended
+
+When somebody ends the lead of an open project, fleetd tells the operator once. An extension that asks people itself
+what becomes of the project says so with `AsksOfLead`, and fleetd is silent while the answer is yes. An error or no answer
+within five seconds is a no. A lead that was lost, not ended, is fleetd's: it resumes it once, whatever the extension says.
+
+```go
+AsksOfLead: func(ctx context.Context, h ext.Host, project string) (bool, error) {
+	return isMine(project), nil
+},
+```
+
 ## The screen
 
 The tab shows while the followed fleet has the extension for the person who looks. It goes when the right is taken or
