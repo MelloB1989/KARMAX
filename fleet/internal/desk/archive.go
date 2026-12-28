@@ -111,17 +111,19 @@ func (m *Manager) transcriptPath(id string) string {
 }
 
 // Resumable is whether a Claude Code session has a transcript to resume: the desk's own, or with user that user's.
-func (m *Manager) Resumable(user, id string) bool {
+// An error is not a no: the desk could not look.
+func (m *Manager) Resumable(user, id string) (bool, error) {
 	if user == "" {
-		return m.resumable(id)
+		return m.resumable(id), nil
 	}
-	return m.resumableAs(user, id)
+	return m.lookResumableAs(user, id)
 }
 
-// Running says tmux runs a session by this name, whether or not desk.json still has its record.
+// Running says tmux runs a session by this name, whether or not desk.json still has its record. A tmux that does not
+// say is a yes: nothing is taken for ended on a guess.
 func (m *Manager) Running(ctx context.Context, name string) bool {
 	_, err := m.tmux(ctx, "has-session", "-t", "="+name)
-	return err == nil
+	return err == nil || !gone(err)
 }
 
 // EndedByHand says a session by this name was ended through the desk (End, or with its workspace) and none was made

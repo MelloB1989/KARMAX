@@ -70,7 +70,14 @@ func (f *Fleet) reopenProject(ctx context.Context, id string, now time.Time) (st
 		return "no lead: this fleetd has no desk", nil
 	}
 	how, note := leadStart{}, "fresh lead: the conversation could not be resumed"
-	if lc, ok := d.(leadCloser); ok && a != nil && a.Session != "" && resumeID.MatchString(a.Session) && lc.Resumable(f.cfg.Leads.User, a.Session) {
+	resumable := false
+	if lc, ok := d.(leadCloser); ok && a != nil && a.Session != "" && resumeID.MatchString(a.Session) {
+		var err error
+		if resumable, err = lc.Resumable(f.cfg.Leads.User, a.Session); err != nil {
+			return fmt.Sprintf("no lead: whether its conversation can be resumed is not known (%v); fleetctl project lead %s --restart tries again", err, id), nil
+		}
+	}
+	if resumable {
 		how.Resume, note = a.Session, "conversation resumed"
 		how.Note = fmt.Sprintf("Project %s was reopened at %s: this is your conversation from before it closed, resumed. Your fleetctl token is new. It closes again %s after it is done unless you add work: a milestone in plan.yaml keeps it open.",
 			id, closeAt(now), Dur(f.cfg.Projects.CloseGrace))

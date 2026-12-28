@@ -438,3 +438,58 @@ func TestARestartedLeadKeepsItsTasksUnderItsNewName(t *testing.T) {
 		t.Fatalf("%+v %v", task, err)
 	}
 }
+
+// What fleetd cannot see is not taken for gone, idle or lost.
+func TestWhatTheDeskCannotSayChangesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f, d := openShop(t)
+	d.lose()
+	d.set(func() { d.lookErr = errors.New("sudo timed out") })
+	watch(f, t1, 3)
+	if _, err := f.RestartLead(ctx, "shop", t1); !errors.Is(err, ErrConflict) || d.starts() != 1 || projectNow(t, f).LeadSession != sid {
+		t.Fatalf("%v, %d starts", err, d.starts())
+	}
+	d.set(func() { d.lookErr = nil })
+	watch(f, t1.Add(time.Minute), 1)
+	if d.starts() != 2 {
+		t.Fatal("not resumed once the desk could look")
+	}
+
+	g, e, _ := doneShop(t)
+	e.set(func() { e.session, e.transcript, e.unseen = sid, doneTranscript, true })
+	in := fleetapi.ProjectClose{Outcome: "shipped"}
+	if _, err := g.CloseProject(ctx, "shop", in, t1); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	e.set(func() { e.unseen = false })
+	// A fleetd without its desk leaves the close to one that has it.
+	g.SetLeadDesk(nil)
+	if _, err := g.CloseProject(ctx, "shop", in, t1); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := g.db.LeadArchiveOf("shop"); err != nil || a != nil && !a.Ended.IsZero() {
+		t.Fatalf("stamped without a desk: %+v %v", a, err)
+	}
+	g.SetLeadDesk(e)
+	g.finishClose(ctx, *projectNow(t, g), t1.Add(time.Minute))
+	if a := archiveNow(t, g); a.Ended.IsZero() || a.LastLine != "Done here." || len(e.endedNames()) != 1 {
+		t.Fatalf("%+v", a)
+	}
+}
+
+// A lead that could not be kept and that the operator then ended finishes the close, as the alert says.
+func TestEndingAnUnkeptLeadByHandFinishesTheClose(t *testing.T) {
+	t.Parallel()
+	f, d, _ := doneShop(t)
+	d.set(func() { d.session, d.transcript, d.copyErr = sid, doneTranscript, errors.New("over the limit") })
+	ctx := context.Background()
+	if err := f.closeNow(ctx, *projectNow(t, f), t1); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.End(ctx, "lead-shop")
+	f.finishClose(ctx, *projectNow(t, f), t1.Add(time.Minute))
+	if a := archiveNow(t, f); a.Ended.IsZero() || !strings.Contains(a.Error, "over the limit") {
+		t.Fatalf("%+v", a)
+	}
+}

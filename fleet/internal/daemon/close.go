@@ -23,7 +23,7 @@ import (
 type leadCloser interface {
 	Screen(ctx context.Context, name string, lines int) (string, error)
 	CopyTranscript(ctx context.Context, user, id string, w io.Writer) error
-	Resumable(user, id string) bool
+	Resumable(user, id string) (bool, error)
 	End(ctx context.Context, name string) error
 	Running(ctx context.Context, name string) bool
 	EndedByHand(name string) bool
@@ -90,7 +90,10 @@ func (f *Fleet) finishCloseLocked(ctx context.Context, p ledger.Project, now tim
 	lc, _ := f.leadDesk().(leadCloser)
 	var s *fleetapi.DeskSession
 	kind, why := "", "" // what keeps the lead from being ended
-	if lc != nil && p.Lead != "" {
+	if lc == nil && p.Lead != "" {
+		return // no desk to look at (yet): nothing says the lead is gone
+	}
+	if p.Lead != "" {
 		var foreign string
 		if s, foreign, err = f.leadSession(ctx, p); err != nil {
 			f.Log("project %s: the desk: %v", p.ID, err)
@@ -110,7 +113,7 @@ func (f *Fleet) finishCloseLocked(ctx context.Context, p ledger.Project, now tim
 		f.Log("project %s: keeping its lead: %v", p.ID, err)
 		return
 	}
-	if why == "" && lost != nil && (s != nil || !errors.Is(lost, os.ErrNotExist)) {
+	if why == "" && lost != nil && s != nil { // with the lead gone the archive says what is missing
 		kind, why = "unkept", fmt.Sprintf("its lead's conversation could not be kept (%v), so fleetd did not end %s", lost, p.Lead)
 	}
 	if why != "" {
@@ -542,11 +545,16 @@ func (f *Fleet) closeWithOutcome(ctx context.Context, p ledger.Project, in fleet
 			}
 		}
 	}
-	if !in.Now && f.leadState(ctx, p.Lead) == "busy" {
-		return fmt.Errorf("%w: project %s's lead is in a turn: try again when it is idle, or close it with --now", ErrConflict, p.ID)
+	if f.leadDesk() != nil && !in.Now {
+		switch s, _, err := f.leadSession(ctx, p); {
+		case err != nil || s != nil && s.Unseen:
+			return fmt.Errorf("%w: whether project %s's lead is in a turn is not known now: try again, or close it with --now", ErrConflict, p.ID)
+		case s != nil && s.Running && s.Busy:
+			return fmt.Errorf("%w: project %s's lead is in a turn: try again when it is idle, or close it with --now", ErrConflict, p.ID)
+		}
 	}
 	ok, err := f.db.CloseProjectAs(p.ID, in.Outcome, reason, merged, now)
-	if ok {
+	if ok && err == nil {
 		f.event(p.Lead, "fleet.project_outcome", "", map[string]string{"project": p.ID, "outcome": in.Outcome, "reason": reason, "merged": strings.Join(merged, ",")})
 	}
 	return f.closed(ctx, p, ok, err, now)

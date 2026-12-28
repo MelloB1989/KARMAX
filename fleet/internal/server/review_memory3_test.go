@@ -42,7 +42,7 @@ func TestReview3TheLeadsDeskCanDoWhatItCould(t *testing.T) {
 		Screen(ctx context.Context, name string, lines int) (string, error)
 		CopyTranscript(ctx context.Context, user, id string, w io.Writer) error
 		EndedByHand(name string) bool
-		Resumable(user, id string) bool
+		Resumable(user, id string) (bool, error)
 		End(ctx context.Context, name string) error
 		Running(ctx context.Context, name string) bool
 	}

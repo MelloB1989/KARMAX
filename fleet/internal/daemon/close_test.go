@@ -27,6 +27,8 @@ type closeDesk struct {
 	busy, resumable             bool
 	endErr                      error    // End fails with it while set
 	copyErr                     error    // CopyTranscript fails with it while set, after writing
+	lookErr                     error    // Resumable cannot look while set
+	unseen                      bool     // List cannot see what runs
 	createErr                   error    // Create fails with it while set
 	byHand                      []string // ended through the desk, as state.Ended
 	orphan                      bool     // List leaves the sessions out, as a desk.json that lost them; tmux still runs them
@@ -45,7 +47,7 @@ func (d *closeDesk) List(context.Context, int) (fleetapi.DeskList, error) {
 	for _, c := range d.created {
 		if !d.orphan && !slices.Contains(d.ended, c.Name) {
 			l.Sessions = slices.DeleteFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == c.Name })
-			l.Sessions = append(l.Sessions, fleetapi.DeskSession{Name: c.Name, Running: true, Claude: d.session, Busy: d.busy, Dir: c.Dir, Label: c.Label})
+			l.Sessions = append(l.Sessions, fleetapi.DeskSession{Name: c.Name, Running: true, Claude: d.session, Busy: d.busy, Unseen: d.unseen, Dir: c.Dir, Label: c.Label})
 		}
 	}
 	return l, nil
@@ -101,10 +103,10 @@ func (d *closeDesk) EndedByHand(name string) bool {
 	return slices.Contains(d.byHand, name)
 }
 
-func (d *closeDesk) Resumable(_, id string) bool {
+func (d *closeDesk) Resumable(_, id string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.resumable && id == d.session
+	return d.resumable && id == d.session, d.lookErr
 }
 
 func (d *closeDesk) End(_ context.Context, name string) error {

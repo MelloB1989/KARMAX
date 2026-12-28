@@ -78,6 +78,12 @@ func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 			f.alert(ctx, p.Lead, fmt.Sprintf("project %s has no lead: %s. fleetctl project lead %s --restart brings it back", id, why, id))
 		}
 	}
+	resumable, err := false, error(nil)
+	if p.LeadSession != "" {
+		if resumable, err = lc.Resumable(f.cfg.Leads.User, p.LeadSession); err != nil {
+			f.Log("project %s: whether its lead can be resumed: %v", id, err)
+		}
+	}
 	switch {
 	case s == nil && lc.Running(ctx, p.Lead):
 		gone(fmt.Sprintf("the desk has no record of %s, but tmux still runs it: end that tmux session by hand first", p.Lead))
@@ -94,7 +100,9 @@ func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 	case p.LeadSession == "":
 		gone("fleetd knows no conversation of it to resume")
 		return
-	case !lc.Resumable(f.cfg.Leads.User, p.LeadSession):
+	case err != nil:
+		return // the next pass looks again
+	case !resumable:
 		gone(fmt.Sprintf("its conversation %s cannot be resumed", p.LeadSession))
 		return
 	}
@@ -106,7 +114,13 @@ func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 		gone(fmt.Sprintf("its desk session %s is gone again, after fleetd brought it back once", p.Lead))
 		return
 	}
-	if _, err := f.bringLeadBack(ctx, *p, s, now); err != nil {
+	if _, err := f.bringLeadBack(ctx, *p, s, now); err != nil && ctx.Err() != nil {
+		// fleetd stops, or the pass ran out of time: that was no try.
+		if err := f.db.ForgetTold(id, leadResumed, nil); err != nil {
+			f.Log("ledger: project %s: %v", id, err)
+		}
+		return
+	} else if err != nil {
 		gone("fleetd could not bring it back: " + err.Error())
 		return
 	}
@@ -177,6 +191,13 @@ func (f *Fleet) bringLeadBack(ctx context.Context, p ledger.Project, s *fleetapi
 	if err := f.conversationFree(ctx, p.LeadSession, p.Lead); err != nil {
 		return "", err
 	}
+	resumable := false
+	if p.LeadSession != "" {
+		var err error
+		if resumable, err = lc.Resumable(f.cfg.Leads.User, p.LeadSession); err != nil { // a fresh lead would lose the way to it
+			return "", fmt.Errorf("%w: whether conversation %s can be resumed is not known now, try again: %v", ErrConflict, p.LeadSession, err)
+		}
+	}
 	if s != nil { // a record that does not run would keep the name
 		if err := lc.End(ctx, p.Lead); err != nil && !errors.Is(err, desk.ErrNoSession) {
 			return "", err
@@ -184,7 +205,7 @@ func (f *Fleet) bringLeadBack(ctx context.Context, p ledger.Project, s *fleetapi
 	}
 	how, note := leadStart{}, "fresh lead: the conversation could not be resumed"
 	how.Note = fmt.Sprintf("Your desk session was gone and fleetd could not resume its conversation: you are a fresh lead of project %s, which has been running. Read where it stands before you act: fleetctl project show %s, and fleetctl threads --project %s", p.ID, p.ID, p.ID)
-	if p.LeadSession != "" && lc.Resumable(f.cfg.Leads.User, p.LeadSession) {
+	if resumable {
 		how.Resume, note = p.LeadSession, "conversation resumed"
 		how.Note = fmt.Sprintf("Your desk session was gone: this is your conversation, resumed at %s. Look at what happened meanwhile: fleetctl project show %s", closeAt(now), p.ID)
 	}

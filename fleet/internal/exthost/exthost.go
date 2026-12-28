@@ -58,14 +58,15 @@ type Hosts struct {
 }
 
 type host struct {
-	ext  ext.Extension
-	conf custom.Config
-	dir  string
-	log  func(format string, a ...any)
-	of   Fleet
-	all  *Hosts
-	ctx  context.Context
-	open chan struct{} // a place for each request that is running
+	ext    ext.Extension
+	conf   custom.Config
+	dir    string
+	log    func(format string, a ...any)
+	of     Fleet
+	all    *Hosts
+	ctx    context.Context
+	open   chan struct{} // a place for each request that is running
+	asking sync.Mutex    // held while AsksOfLead runs
 
 	mu       sync.Mutex
 	handlers map[string]http.Handler // by route; nil until it has started
@@ -304,7 +305,13 @@ func (hs *Hosts) AsksOfLead(ctx context.Context, project string) bool {
 		if h.ext.AsksOfLead == nil {
 			continue
 		}
-		yes, err := asked(ctx, hs, h, "AsksOfLead", func(ctx context.Context) (bool, error) { return h.ext.AsksOfLead(ctx, h, project) })
+		yes, err := asked(ctx, hs, h, "AsksOfLead", func(ctx context.Context) (bool, error) {
+			if !h.asking.TryLock() { // one that never returns takes one place, not one more each time
+				return false, ErrBusy
+			}
+			defer h.asking.Unlock()
+			return h.ext.AsksOfLead(ctx, h, project)
+		})
 		if err == nil && yes {
 			return true
 		}

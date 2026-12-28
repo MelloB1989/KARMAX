@@ -40,7 +40,8 @@ func TestTranscriptIsTheSessionsJSONL(t *testing.T) {
 	if err := d.CopyTranscript(context.Background(), "", "../../etc", &b); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
 	}
-	if !d.Resumable("", id) || d.Resumable("", "1c2d3e4f-0000-4000-8000-000000000000") {
+	yes, _ := d.Resumable("", id)
+	if no, err := d.Resumable("", "1c2d3e4f-0000-4000-8000-000000000000"); !yes || no || err != nil {
 		t.Fatal("resumable")
 	}
 }
