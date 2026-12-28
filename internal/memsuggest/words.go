@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/internal/safety"
 )
@@ -43,13 +46,45 @@ var access = regexp.MustCompile(`(?im)(\b|_)(tokens?|credentials?|passwords?|pas
 // What the assistant logs, filters, keeps and how it is set up is for those
 // who run it. A message that only speaks to the assistant is not about it.
 var (
-	machinery = regexp.MustCompile(`(?i)\b(logs?|logged|logging|filter(s|ed|ing)?|settings?|config\w*|prompts?|memor(y|ies)|sav(e|es|ed|ing)|stor(e|es|ed|ing|age)|remembers?|keeps?|kept|records?|recorded|recording|retention|retains?|permissions?|(turn|switch)(ed|es|s)? (it )?(on|off))\b`)
+	machinery = regexp.MustCompile(`(?i)\b(logs?|logged|logging|filter(s|ed|ing)?|settings?|config\w*|prompts?|memor(y|ies)|sav(e|es|ed|ing)|stor(e|es|ed|ing|age)|remembers?|keeps?|kept|records?|recorded|recording|delet(e|es|ed|ing)|eras(e|es|ed|ing)|reads?|reading|listen(s|ed|ing)?|hears?|heard|sees?|seen|watch(es|ed|ing)?|retention|retains?|permissions?|(turn|switch)(ed|es|s)? (it )?(on|off))\b`)
 	// jobTitle is an assistant who is a person.
 	jobTitle      = regexp.MustCompile(`(?i)\b(assistant (manager|director|editor|professor|cook|chef|buyer|accountant)|(sales|shop|office|personal|dental|legal|teaching|research) assistant)\b`)
 	theAssistant  = regexp.MustCompile(`(?i)\b((the|our|your|this|ai) (assistant|bot|chatbot)|(assistant|bot|chatbot)'s)\b`)
 	assistantActs = actsOf(`(assistant|bot|chatbot)`)
 )
 
+// actsOf finds somebody of this name doing something. The verbs are only in
+// forms that do not follow "will" or "may", which are names too.
 func actsOf(name string) *regexp.Regexp {
-	return regexp.MustCompile(fmt.Sprintf(`(?i)\b%s('s\b| (is|was|has|had|keeps?|kept|saves?|saved|stores?|stored|logs?|logged|records?|recorded|remembers?|filters?|filtered)\b)`, name))
+	return regexp.MustCompile(fmt.Sprintf(`(?i)\b%s('s\b| (is|was|has|had|keeps|kept|saves|saved|stores|stored|logs|logged|records|recorded|remembers|filters|filtered|deletes|deleted|erases|erased|reads|listens|listened|hears|heard|sees|saw|watches|watched)\b)`, name))
+}
+
+// aPerson is an assistant with a name of their own.
+var aPerson = regexp.MustCompile(`\b[Aa]ssistant (\p{Lu}\p{L}+)`)
+
+// withoutPeople is a text without the assistants who are people. Only where
+// the assistant's own names are known can the others be told from it.
+func withoutPeople(text string, names []string) string {
+	text = jobTitle.ReplaceAllString(text, "")
+	if len(names) == 0 {
+		return text
+	}
+	return aPerson.ReplaceAllStringFunc(text, func(m string) string {
+		who := aPerson.FindStringSubmatch(m)[1]
+		if slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(strings.TrimSpace(n), who) }) {
+			return m
+		}
+		return ""
+	})
+}
+
+// named finds a name. One with a capital letter is found only with it: it may
+// be a word as well.
+func named(name string) *regexp.Regexp {
+	first, n := utf8.DecodeRuneInString(name)
+	start := regexp.QuoteMeta(name[:n])
+	if !unicode.IsUpper(first) {
+		start = "(?i:" + start + ")"
+	}
+	return regexp.MustCompile(`(^|[^\pL\pN])` + start + `(?i:` + regexp.QuoteMeta(name[n:]) + `)($|[^\pL\pN])`)
 }

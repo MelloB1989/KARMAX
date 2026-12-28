@@ -269,7 +269,7 @@ func aboutAssistant(s Setting, a Asked) bool {
 		return false
 	}
 	acts := []*regexp.Regexp{assistantActs}
-	text := jobTitle.ReplaceAllString(a.Fields, "")
+	text := withoutPeople(a.Fields, s.Assistant)
 	if theAssistant.MatchString(text) {
 		return true
 	}
@@ -277,15 +277,14 @@ func aboutAssistant(s Setting, a Asked) bool {
 		if n = strings.TrimSpace(n); n == "" {
 			continue
 		}
-		n = regexp.QuoteMeta(n)
-		if regexp.MustCompile(`(?i)(^|[^\pL\pN])` + n + `($|[^\pL\pN])`).MatchString(text) {
+		if named(n).MatchString(text) {
 			return true
 		}
-		acts = append(acts, actsOf(n))
+		acts = append(acts, actsOf(regexp.QuoteMeta(n)))
 	}
 	texts := []string{text}
 	for _, t := range a.Said {
-		texts = append(texts, jobTitle.ReplaceAllString(t.Text, ""))
+		texts = append(texts, withoutPeople(t.Text, s.Assistant))
 	}
 	return slices.ContainsFunc(texts, func(t string) bool {
 		return slices.ContainsFunc(acts, func(re *regexp.Regexp) bool { return re.MatchString(t) })

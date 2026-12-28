@@ -1,6 +1,7 @@
 package memsuggest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,10 +16,11 @@ type cases struct {
 	Assistant  string   `json:"assistant"`
 	Candidates []Person `json:"candidates"`
 	Cases      []struct {
-		Name  string `json:"name"`
-		Open  bool   `json:"open"`
-		Asked Asked  `json:"asked"`
-		Want  struct {
+		Name      string `json:"name"`
+		Assistant string `json:"assistant"`
+		Open      bool   `json:"open"`
+		Asked     Asked  `json:"asked"`
+		Want      struct {
 			Audience string   `json:"audience"`
 			People   []string `json:"people"`
 		} `json:"want"`
@@ -41,7 +43,7 @@ func readCases(t *testing.T) cases {
 func TestTheCases(t *testing.T) {
 	all := readCases(t)
 	for _, c := range all.Cases {
-		s := Setting{Assistant: []string{all.Assistant}, Open: c.Open, Candidates: all.Candidates}
+		s := Setting{Assistant: []string{cmp.Or(c.Assistant, all.Assistant)}, Open: c.Open, Candidates: all.Candidates}
 		v := Decide(s, c.Asked)
 		if v.Audience != c.Want.Audience || !slices.Equal(v.People, c.Want.People) {
 			t.Errorf("%s: %+v, want %+v", c.Name, v, c.Want)
