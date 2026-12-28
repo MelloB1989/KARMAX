@@ -30,13 +30,15 @@ func TestAskingForACodeIsNeverTheYes(t *testing.T) {
 func TestTheReasonOfANoHasALimit(t *testing.T) {
 	s, _ := fleetServer(t)
 	p := offFloor(t, s, "p")
-	if code, out := fleetDecide(t, s, p, said{"approve": false, "reason": strings.Repeat("é", 1001)}); code != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "1,000") {
-		t.Fatalf("%d %v", code, out)
+	for _, long := range []string{strings.Repeat("é", 1001), strings.Repeat("😀", 500) + "a"} { // counted as the app does
+		if code, out := fleetDecide(t, s, p, said{"approve": false, "reason": long}); code != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "1,000") {
+			t.Fatalf("%d %v", code, out)
+		}
 	}
 	if now := statusOf(t, s, "p"); now.Status != "pending" {
 		t.Fatal(now.Status)
 	}
-	reason := strings.Repeat("é", 1000)
+	reason := strings.Repeat("é", 500) + strings.Repeat("😀", 250)
 	code, out := fleetDecide(t, s, p, said{"approve": false, "reason": reason})
 	if a, _ := out["approval"].(map[string]any); code != http.StatusOK || a["note"] != reason {
 		t.Errorf("%d %v", code, out)
@@ -67,7 +69,8 @@ func TestManyLongReasonsAreListedFast(t *testing.T) {
 		}
 		took := time.Since(from)
 		t.Logf("reading %d: %s", i+1, took)
-		if took > time.Second {
+		// A third of a second; with -race on a busy machine some 4. Uncached and uncapped it was 19 without.
+		if took > 10*time.Second {
 			t.Errorf("reading %d took %s", i+1, took)
 		}
 	}

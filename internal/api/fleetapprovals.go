@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
+	"unicode/utf16"
 
 	"github.com/MelloB1989/karmax/internal/approvalwords"
 	"github.com/MelloB1989/karmax/internal/safety"
@@ -31,7 +31,8 @@ const (
 	fleetTokenLeast  = 24
 	// fleetOpenMost is how many of those that wait are given out, newest first.
 	fleetOpenMost = 200
-	// fleetReasonMost is how many characters the reason of a no may have.
+	// fleetReasonMost is how many characters the reason of a no may have, in
+	// UTF-16 units, as the app counts them.
 	fleetReasonMost = 1000
 	// byFleet begins DecidedBy of a decision that came through a fleetd.
 	byFleet = "fleet: "
@@ -392,7 +393,7 @@ func (s *Server) handleFleetDecision(w http.ResponseWriter, r *http.Request) {
 	case !*in.Approve && reason == "":
 		refuse(http.StatusBadRequest, "", "a no needs a reason", nil)
 		return
-	case utf8.RuneCountInString(reason) > fleetReasonMost:
+	case len(utf16.Encode([]rune(reason))) > fleetReasonMost:
 		refuse(http.StatusBadRequest, "", "a reason has at most 1,000 characters", nil)
 		return
 	}
