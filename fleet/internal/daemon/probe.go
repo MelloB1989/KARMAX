@@ -121,7 +121,7 @@ func (f *Fleet) probeAll(ctx context.Context, now time.Time) {
 				}
 				p.mu.Unlock()
 				if dead {
-					f.signOut(ctx, acct, now)
+					f.signOut(ctx, acct, "", now)
 				}
 				return
 			}
@@ -136,7 +136,7 @@ func (f *Fleet) probeAll(ctx context.Context, now time.Time) {
 			}
 			p.got[acct] = q
 			p.mu.Unlock()
-			f.signIn(ctx, acct)
+			f.probeWorked(ctx, acct)
 			f.learnQuota(acct, q, now) // the tick writes it to the ledger (recordQuota)
 		}()
 	}

@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,14 +19,22 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/observe"
 	"github.com/MelloB1989/karmax/fleet/internal/quotaprobe"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
+	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
-// answers is a reader that gives the next answer at each read; nil is a good one.
-type answers struct{ errs []error }
+// answers is a reader that gives the next answer at each read; nil, and any after the last, is a good one.
+type answers struct {
+	mu   sync.Mutex
+	errs []error
+}
 
 func (a *answers) Read(context.Context, string) (quotaprobe.Reading, error) {
-	err := a.errs[0]
-	a.errs = a.errs[1:]
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var err error
+	if len(a.errs) > 0 {
+		err, a.errs = a.errs[0], a.errs[1:]
+	}
 	return quotaprobe.Reading{FiveHour: 5, SevenDay: 6}, err
 }
 
@@ -41,7 +53,9 @@ func probes(f *Fleet, errs ...error) {
 		f.qprobe.read = r
 	}
 	for i, err := range errs {
+		r.mu.Lock()
 		r.errs = []error{err}
+		r.mu.Unlock()
 		f.probeAll(context.Background(), t0.Add(time.Duration(i)*time.Minute))
 	}
 }
@@ -129,15 +143,24 @@ func TestASessionsAuthErrorHoldsAllItsAccount(t *testing.T) {
 		t.Errorf("told %q, want once", a)
 	}
 	probes(f, nil)
+	f.Tick(context.Background(), t0.Add(time.Minute))
+	if st := f.State("agent-01"); st.Phase != reconcile.Disabled || st.SignedOut.IsZero() {
+		t.Fatalf("a good probe let it go: %+v", st)
+	}
+	boxes["agent-01"].obs.Events = []observe.Event{{T: t0.Add(2 * time.Minute).Unix(), Event: "Stop", Session: "s-agent-01"}}
+	f.Tick(context.Background(), t0.Add(2*time.Minute))
 	if st := f.State("agent-01"); st.Phase == reconcile.Disabled || !st.SignedOut.IsZero() {
-		t.Errorf("not let go: %+v", st)
+		t.Errorf("not let go after a good turn: %+v", st)
+	}
+	if a := alertsOf(f); len(a) != 2 || !strings.Contains(a[1], "works again") {
+		t.Errorf("told %q, want its end once", a)
 	}
 }
 
 func TestTheHoldOutlivesFleetdAndEnableEndsIt(t *testing.T) {
 	t.Parallel()
 	f, _ := newPool(t)
-	f.signOut(context.Background(), f.worker("agent-01").Account, t0)
+	f.signOut(context.Background(), f.worker("agent-01").Account, "agent-01", t0)
 	f.setState(f.State("agent-01"))
 	g, err := New(f.cfg, f.db, f.box, f.push, f.notify)
 	if err != nil {
@@ -204,7 +227,7 @@ func TestAReroutedRunWaitsInTheQueue(t *testing.T) {
 func TestAMessageToASignedOutAgentWaits(t *testing.T) {
 	t.Parallel()
 	f, boxes := newPool(t)
-	f.signOut(context.Background(), f.worker("agent-01").Account, t0)
+	f.signOut(context.Background(), f.worker("agent-01").Account, "agent-01", t0)
 	var held *Held
 	if err := f.Tell(context.Background(), "operator", "agent-01", "hello", t0); !errors.As(err, &held) {
 		t.Fatalf("err %v, want held", err)
@@ -213,9 +236,157 @@ func TestAMessageToASignedOutAgentWaits(t *testing.T) {
 	if c := boxes["agent-01"].calls; len(c) != 0 {
 		t.Fatalf("tried while signed out: %q", c)
 	}
-	probes(f, nil)
+	if err := f.Enable("agent-01"); err != nil {
+		t.Fatal(err)
+	}
 	f.resend(context.Background(), "agent-01", boxes["agent-01"], t0.Add(2*time.Hour))
 	if c := boxes["agent-01"].calls; len(c) != 1 || !strings.Contains(c[0], "hello") {
 		t.Errorf("calls %q", c)
+	}
+}
+
+// loginBox is a box whose container has a login to hash.
+type loginBox struct {
+	*box
+	print *string
+}
+
+func (b loginBox) Rsh(_ context.Context, _ []string, _ io.Reader, w io.Writer) (target.Result, error) {
+	_, err := io.WriteString(w, *b.print+"  -\n")
+	return target.Result{}, err
+}
+
+// Whatever ends and starts the hold of one dead login, you are told once, and
+// again only once it has worked.
+func TestOneDeadLoginIsToldOnceUntilItWorked(t *testing.T) {
+	t.Parallel()
+	f, boxes := newPool(t)
+	print, inner := "aa", f.box
+	f.box = func(n string) Box {
+		if n == "agent-01" {
+			return loginBox{boxes[n], &print}
+		}
+		return inner(n)
+	}
+	ctx, account := context.Background(), f.worker("agent-01").Account
+	held := func(want bool, when string) {
+		t.Helper()
+		if got := !signedRow(t, f, "agent-01").SignedOut.IsZero(); got != want {
+			t.Fatalf("%s: held %v, want %v", when, got, want)
+		}
+	}
+	refuse := func() { f.relayLogin(ctx, "agent-01", loginRefused, t0) }
+	refuse()
+	f.tickOne(ctx, "agent-01", t0)
+	f.tickOne(ctx, "agent-01", t0.Add(time.Minute))
+	probes(f, nil)
+	held(true, "the same login, and a good probe")
+	print = "bb"
+	f.tickOne(ctx, "agent-01", t0.Add(2*time.Minute))
+	held(false, "another login")
+	refuse()
+	held(true, "refused again")
+	if err := f.Enable("agent-01"); err != nil {
+		t.Fatal(err)
+	}
+	held(false, "enabled")
+	refuse()
+	probes(f, loginDenied, loginDenied, nil)
+	held(true, "the probe's own trouble came and went")
+	if a := alertsOf(f); len(a) != 1 {
+		t.Fatalf("told %q, want once", a)
+	}
+	f.relayLogin(ctx, "agent-02", nil, t0)
+	held(true, "another agent's relay got through")
+	f.relayLogin(ctx, "agent-01", nil, t0)
+	held(false, "a relay got through")
+	refuse()
+	if a := alertsOf(f); len(a) != 3 || !strings.Contains(a[1], "works again") || !strings.Contains(a[2], "is signed out") {
+		t.Errorf("told %q", a)
+	}
+	if d := f.deadLogin(account); d.On != "agent-01" {
+		t.Errorf("%+v", d)
+	}
+}
+
+func TestANamedAgentsBriefWaitsForItsLoginAndTheGiverIsTold(t *testing.T) {
+	t.Parallel()
+	f, boxes := newPool(t)
+	boxes["agent-01"].relayErr = loginRefused
+	rep, err := f.Run(context.Background(), RunRequest{Brief: "do it", Agent: "agent-01", Task: "T1"}, t0)
+	if err != nil || rep.Agent != "agent-01" || !strings.Contains(rep.Why, "signed out, needs a login") {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	if tk, err := f.db.Task("T1"); err != nil || !tk.Closed.IsZero() || f.State("agent-01").Task != "T1" {
+		t.Fatalf("task %+v, %v", tk, err)
+	}
+	boxes["agent-01"].relayErr = nil
+	if err := f.Enable("agent-01"); err != nil {
+		t.Fatal(err)
+	}
+	f.resend(context.Background(), "agent-01", boxes["agent-01"], t0.Add(time.Hour))
+	if c := boxes["agent-01"].calls; len(c) != 2 || !strings.Contains(c[1], "Task T1 from operator. do it") {
+		t.Errorf("calls %q", c)
+	}
+}
+
+func TestATaskWithFilesGoesOnWithThemOnce(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		agent     string // the run's --agent
+		alsoDead  bool
+		wantAgent string
+		wantOpen  bool
+	}{
+		"to another agent": {wantAgent: "agent-02", wantOpen: true},
+		"once":             {alsoDead: true, wantAgent: "agent-02"},
+		"named, it stays":  {agent: "agent-01", wantAgent: "agent-01", wantOpen: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, boxes := newPool(t)
+			set(f, "agent-02", func(s *reconcile.State) { s.Quota.FiveHour = 10 })
+			set(f, "agent-03", func(s *reconcile.State) { s.Quota.FiveHour = 20 })
+			roots, inner := map[string]*fakeExec{}, f.box
+			for _, n := range []string{"agent-01", "agent-02"} {
+				roots[n] = &fakeExec{root: t.TempDir()}
+				if err := os.Mkdir(filepath.Join(roots[n].root, "work"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.box = func(n string) Box {
+				if x := roots[n]; x != nil {
+					return &fileBox{box: boxes[n], a: &agent.Agent{Name: n, C: target.Container{Exec: []string{"docker"}, Name: n, Runner: x}}}
+				}
+				return inner(n)
+			}
+			boxes["agent-01"].relayErr = loginRefused
+			if tc.alsoDead {
+				boxes["agent-02"].relayErr = loginRefused
+			}
+			ctx := context.Background()
+			rep, err := f.Run(ctx, RunRequest{Brief: "read them", Agent: tc.agent, Task: "T-f", Attach: true}, t0)
+			if err != nil || rep.Agent != "agent-01" {
+				t.Fatalf("%+v, %v", rep, err)
+			}
+			if _, err := f.PutFiles(ctx, "agent-01", "/work/inbox/T-f", packTar(t, tree(t, t.TempDir()))); err != nil {
+				t.Fatal(err)
+			}
+			err = f.Brief(ctx, "T-f", "", "", "read them", t0)
+			switch {
+			case tc.agent != "" && !errors.As(err, new(*Held)), tc.alsoDead && !errors.Is(err, agent.ErrSignedOut),
+				tc.agent == "" && !tc.alsoDead && err != nil:
+				t.Fatalf("brief: %v", err)
+			}
+			tk, err := f.db.Task("T-f")
+			if err != nil || tk.Agent != tc.wantAgent || tk.Closed.IsZero() != tc.wantOpen {
+				t.Fatalf("task %+v, %v", tk, err)
+			}
+			if b, err := os.ReadFile(filepath.Join(roots[tc.wantAgent].root, "work/inbox/T-f/proj/keep.txt")); err != nil || string(b) != "body keep.txt" {
+				t.Errorf("its files: %q, %v", b, err)
+			}
+			if n := len(boxes["agent-03"].calls); n != 0 {
+				t.Errorf("a third agent was tried: %q", boxes["agent-03"].calls)
+			}
+		})
 	}
 }

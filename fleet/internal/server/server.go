@@ -850,7 +850,13 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		asLead(r, &in.From)
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
-		return ok, ops.Brief(ctx, r.PathValue("id"), in.From, in.Repo, in.Brief, time.Now())
+		if err := ops.Brief(ctx, r.PathValue("id"), in.From, in.Repo, in.Brief, time.Now()); err != nil {
+			return nil, err
+		}
+		if t, err := ops.TaskAgent(r.PathValue("id")); err == nil && t != nil { // its agent may be another one now
+			return map[string]any{"ok": true, "agent": t.Agent}, nil
+		}
+		return ok, nil
 	}, and(fullOnly, guest)...)
 	route("PUT /v1/agents/{agent}/files", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		agent := r.PathValue("agent")

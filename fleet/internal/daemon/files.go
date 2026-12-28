@@ -148,6 +148,9 @@ func (f *Fleet) Rsh(ctx context.Context, name string, argv []string, stdin io.Re
 // in: like run's own delivery, naming the inbox they are in. A brief that
 // cannot be delivered closes the task as undelivered. A task that has its
 // brief already is left as it is, so that a retried run briefs once.
+//
+// A brief the agent's dead login refuses goes to another agent with the files,
+// once. When the run named its agent it stays there: *Held says that it waits.
 func (f *Fleet) Brief(ctx context.Context, task, from, repo, brief string, now time.Time) error {
 	if strings.TrimSpace(brief) == "" {
 		return fmt.Errorf("%w: a brief needs text", ErrBadInput)
@@ -170,6 +173,21 @@ func (f *Fleet) Brief(ctx context.Context, task, from, repo, brief string, now t
 		f.closeUndelivered(t.Agent, t.ID, t.Assigner, now)
 		return err
 	}
-	_, err = f.deliver(ctx, RunRequest{Brief: brief, Repo: repo, From: from, Attach: true}, RunReply{Task: t.ID, Agent: t.Agent}, t.Assigner, now)
-	return err
+	in := RunRequest{Brief: brief, Repo: repo, From: from, Attach: true}
+	run, known := f.attached.LoadAndDelete(task)
+	if known && run.(RunRequest).Agent == "" {
+		in.again = true
+	} else { // a fleetd started since does not know: the task stays where its files are
+		in.Agent = t.Agent
+	}
+	rep, err := f.deliver(ctx, in, RunReply{Task: t.ID, Agent: t.Agent}, t.Assigner, now)
+	switch {
+	case in.again && errors.Is(err, agent.ErrSignedOut):
+		return f.briefElsewhere(ctx, run.(RunRequest), t, from, repo, brief, now)
+	case err != nil:
+		return err
+	case rep.held != nil:
+		return rep.held
+	}
+	return nil
 }

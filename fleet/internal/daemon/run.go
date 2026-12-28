@@ -346,6 +346,7 @@ type RunReply struct {
 	// placed: the task was already open on Agent — this run is a retry of
 	// one whose answer was lost — and nothing was assigned or sent.
 	placed bool
+	held   *Held  // the brief waits for its named agent's login
 	token  uint64 // this run's entry in starting
 }
 
@@ -492,6 +493,7 @@ func (f *Fleet) start(ctx context.Context, in RunRequest, rep RunReply, admin bo
 		return rep, err
 	}
 	if in.Attach {
+		f.attached.Store(rep.Task, in)
 		return rep, nil
 	}
 	return f.deliver(ctx, in, rep, in.From, now)
@@ -646,6 +648,13 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver 
 	if err != nil && in.again && errors.Is(err, agent.ErrSignedOut) {
 		f.passOver(rep.Agent, rep.Task, giver, now)
 		return RunReply{}, err
+	}
+	if err != nil && in.Agent != "" && errors.Is(err, agent.ErrSignedOut) {
+		// Meant for this agent: it stays its task, and the brief waits for the login.
+		held := (*Held)(nil)
+		if err = f.send(asBrief(ctx, giver), in.From, rep.Agent, text, rep.Task, now); errors.As(err, &held) {
+			rep.Why, rep.held, err = strings.TrimPrefix(rep.Why+"; ", "; ")+held.Error(), held, nil
+		}
 	}
 	if err != nil {
 		f.closeUndelivered(rep.Agent, rep.Task, giver, now)

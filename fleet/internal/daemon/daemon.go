@@ -218,7 +218,8 @@ type Fleet struct {
 	// task reported done and its close.
 	beforeStandingClose func()
 
-	signedOut map[string]time.Time // signedout.go: account → since when its login does not work; under mu
+	dead     map[string]reconcile.DeadLogin // signedout.go: account → its login that does not work; under mu
+	attached sync.Map                       // task → its RunRequest, while its brief waits for its files (Brief)
 
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
@@ -240,7 +241,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		return box(name)
 	}
 	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
-		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, signedOut: map[string]time.Time{}, Log: func(string, ...any) {},
+		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, dead: map[string]reconcile.DeadLogin{}, Log: func(string, ...any) {},
 		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
@@ -268,8 +269,8 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		if _, ok := quotas[w.Account]; ok {
 			st = f.withQuota(st, f.learnQuota(w.Account, st.Quota, time.Now()))
 		}
-		if !st.SignedOut.IsZero() {
-			f.signedOut[w.Account] = st.SignedOut
+		if st.DeadLogin != (reconcile.DeadLogin{}) {
+			f.dead[w.Account] = st.DeadLogin
 		}
 		f.states[w.Name] = st
 		f.locks[w.Name] = &sync.Mutex{}
@@ -331,7 +332,8 @@ func (f *Fleet) State(name string) reconcile.State {
 
 func (f *Fleet) setState(st reconcile.State) {
 	f.mu.Lock()
-	st.SignedOut = f.signedOut[f.worker(st.Name).Account]
+	st.DeadLogin = f.dead[f.worker(st.Name).Account]
+	st.SignedOut = st.DeadLogin.Since()
 	f.states[st.Name] = st
 	f.mu.Unlock()
 	if err := f.db.SaveState(st); err != nil {
@@ -475,7 +477,7 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 			f.Log("ack events %s: %v", name, err)
 		}
 	}
-	old := f.State(name)
+	old := f.tickLogin(ctx, name, b, o)
 	if old.Task != "" {
 		if o.Owes, err = f.db.Owes(old.Task); err != nil {
 			f.Log("ledger: owes %s: %v", old.Task, err)
@@ -498,7 +500,7 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	next, acts := reconcile.Decide(f.cfg.Thresholds, f.sharedQuota(f.sharedCooling(old, now), now), o)
 	next = f.sharedQuota(next, now)
 	if next.Phase == reconcile.Disabled && next.DisabledReason == reconcile.ReasonAuth && old.Phase != reconcile.Disabled {
-		f.signOut(ctx, w.Account, now)
+		f.signOut(ctx, w.Account, name, now)
 	}
 	if o.Sibling && o.Unreachable == "" && !o.ContainerUp {
 		next = followContainer(next, f.State(w.Agent))
@@ -944,7 +946,7 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 		}
 		err := hand(rctx, b, name, r.From, line, sealed(note)+text)
 		cancel()
-		f.relaySignedOut(ctx, name, err, now)
+		f.relayLogin(ctx, name, err, now)
 		if errors.Is(err, agent.ErrUnsent) {
 			f.logErr("relay to "+name, f.db.CountUnsent(r.ID))
 			if n := r.Unsent + 1; n >= unsentTries {
@@ -1454,6 +1456,7 @@ func (f *Fleet) closeTask(name, task, outcome, branch, pr string, goesOn bool, n
 	if goesOn {
 		return f.db.PassTask(task, now)
 	}
+	f.attached.Delete(task)
 	f.event(name, "fleet.close", st.SessionID, map[string]string{"task": task, "outcome": outcome})
 	if err := f.db.CloseTask(task, now, outcome, branch, pr); err != nil {
 		return err
@@ -1468,9 +1471,7 @@ func (f *Fleet) Enable(name string) error {
 	if err := f.known(name); err != nil {
 		return err
 	}
-	f.mu.Lock()
-	f.setSignedOut(f.worker(name).Account, time.Time{})
-	f.mu.Unlock()
+	f.liftLogin(f.worker(name).Account)
 	for _, n := range append([]string{name}, f.cfg.Siblings(name)...) {
 		f.enable(n)
 	}
@@ -1778,7 +1779,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, line string, text se
 		}
 		err = try()
 	}
-	f.relaySignedOut(ctx, to, err, time.Now())
+	f.relayLogin(ctx, to, err, time.Now())
 	return err
 }
 
