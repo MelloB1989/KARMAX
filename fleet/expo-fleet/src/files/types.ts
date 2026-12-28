@@ -58,6 +58,10 @@ export type FileDevice = {
   shelved(file: FleetFile): { uri: string; picture?: string } | undefined;
   /** Throws when it could not be had. */
   fetch(url: string, file: FleetFile): Promise<{ uri: string; picture?: string }>;
+  /** Of everybody: what came with messages. What one is fetching meanwhile does not stay. */
+  clearShelf?(): void;
+  /** Of everybody: what was chosen here and waits to be sent. */
+  clearDrafts?(): void;
 };
 
 /** Text by key, at once: MMKV does it. */

@@ -71,7 +71,9 @@ const sent = tray.take(id, text, ids);     // they leave the field, for `send(id
 tray.sent(id, 'arrived');                  // or 'back' to the field, or 'failed' and sent `again(id)`
 for (const { id, text, files } of await tray.settle(idsInTheChat)) unsent(id, text, files); // `unsent` of useChat
 files.close();                             // somebody else is there now: their own `whose`, another FleetFiles
-files.clear();                             // signed out
+files.clearShelf();                        // one may not read any more: what came with messages goes, one's own stays
+files.clearDrafts();                       // one's own that have not arrived go
+files.clear();                             // signed out: both
 ```
 
 - A photo is made smaller (2,400 on its longer side, JPEG), and loses what the camera wrote into it, the place among it.
