@@ -902,10 +902,10 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 		SystemPrompt: prompt,
 		Past:         past,
 		OnLate:       lateReplyTo(agent.LateReplyFrom(ctx)),
-		// Without lanes nothing changes. And a request's late answer waits for
-		// this call's outcome (LateForRequest), unless the brain keeps it until
-		// then: waited for, each would wait for the other.
-		ToldEnd: lanes != nil && (agent.RequestFrom(ctx) == nil || agent.KeepsLateReply(ctx)),
+		// A request's late answer waits for this call's outcome (LateForRequest),
+		// unless the brain keeps it until then: waited for, each would wait for
+		// the other.
+		ToldEnd: agent.KeepsLateReply(ctx) || lanes != nil && agent.RequestFrom(ctx) == nil,
 	})
 	return harnessTurnOf(turn, err)
 }
