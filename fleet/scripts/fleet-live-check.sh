@@ -37,7 +37,7 @@ cfg=${FLEET_CONFIG:-$HOME/.karmax/fleet/fleet.yaml}
 [ -r "$cfg" ] || { echo "no fleet.yaml at $cfg (set FLEET_CONFIG); run this on fleetd's host" >&2; exit 2; }
 
 engine_url=http://127.0.0.1:8787
-megacave=/opt/fleet/plugins/fleet-tools/caveman/skills/megacave/SKILL.md
+skills=/opt/fleet/plugins/fleet-tools/caveman/skills
 slot_mib=1280 # 1.25 GiB a slot
 proc=${FLEET_LIVE_PROC:-/proc}
 
@@ -219,16 +219,16 @@ for a in $agents; do
   # d. caveman
   miss=""
   grep -q 'caveman@fleet-tools' < <("${DK[@]}" exec "$ctr" claude plugin list 2>/dev/null) || miss="$miss plugin caveman@fleet-tools not installed;"
-  "${DK[@]}" exec "$ctr" test -f "$megacave" >/dev/null 2>&1 || miss="$miss no $megacave;"
   cm=$("${DK[@]}" exec "$ctr" sh -c 'cat "$HOME/.claude/settings.json"' live-check-settings 2>/dev/null | jq -r '.env.CAVEMAN_DEFAULT_MODE // empty' 2>/dev/null)
   voice=$(yfield voice "$ab"); voice=${voice:-$defvoice}
-  want=megacave other=off note=""
-  [ "$voice" != english ] || { want=off; other=megacave; note=" (voice: english)"; }
+  want=megacave other=caveman note=""
+  [ "$voice" != english ] || { want=caveman; other=megacave; note=" (voice: english)"; }
+  "${DK[@]}" exec "$ctr" test -f "$skills/$want/SKILL.md" >/dev/null 2>&1 || miss="$miss no $skills/$want/SKILL.md;"
   waits=""
   if [ "$cm" = "$other" ]; then
     # Being switched: fleetd sets the mode when a slot next starts a new session.
     [ "$want" = megacave ] || waits=1
-    [ "$want" = off ] || ! "${DK[@]}" exec "$ctr" sh -c 'cat /work/.fleet/voice /work/.fleet/slot-*/voice' live-check-voice 2>/dev/null | grep -qx english || waits=1
+    [ "$want" = caveman ] || ! "${DK[@]}" exec "$ctr" sh -c 'cat /work/.fleet/voice /work/.fleet/slot-*/voice' live-check-voice 2>/dev/null | grep -qx english || waits=1
   fi
   [ "$cm" = "$want" ] || [ -n "$waits" ] || miss="$miss settings env CAVEMAN_DEFAULT_MODE=${cm:-unset}, want $want$note;"
   if [ -n "$miss" ]; then
@@ -236,7 +236,7 @@ for a in $agents; do
   elif [ -n "$waits" ]; then
     row WARN "caveman $a" "CAVEMAN_DEFAULT_MODE=$cm, want $want (voice: $voice): its next new session switches it"
   else
-    row PASS "caveman $a" "plugin, megacave skill, CAVEMAN_DEFAULT_MODE=$want$note"
+    row PASS "caveman $a" "plugin, $want skill, CAVEMAN_DEFAULT_MODE=$want$note"
   fi
 
   # e. slots, and the memory they need

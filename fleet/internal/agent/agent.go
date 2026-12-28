@@ -339,10 +339,18 @@ for f in "$@"; do case "$f" in */*|.*) ;; *) rm -f -- "$f" ;; esac; done`, a.slo
 // the container's, not its image's or its environment's, so nothing is
 // recreated; they are written only when the mode is not already the one
 // wanted. Slots share them: a sibling's open session keeps the brief it read
-// and the mode the plugin noted for it. The settings go last: they say the
-// brief is in place.
+// and the mode the plugin noted for it. But a noted megacave (or its old name,
+// wenyan) becomes the new mode when that is another: the plugin reads the note,
+// not the settings, when a session compacts or resumes, and would bring the
+// Chinese back. The settings go last: they say the rest is in place.
 const voiceScript = `if [ "$3" = fresh ] && [ -n "${5:-}" ]; then
   C="$HOME/.claude"
+  if [ "$6" != megacave ]; then
+    for f in "$C/.caveman-active" "$C/.caveman-active.prev" "$C"/.caveman-sessions/*.mode "$C"/.caveman-sessions/*.prev; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      case $(cat "$f") in megacave | wenyan*) (umask 077; printf '%s' "$6" > "$f.$$") && mv "$f.$$" "$f" || exit 1 ;; esac
+    done
+  fi
   if [ -f "$C/settings.json" ] && [ "$(jq -r '.env.CAVEMAN_DEFAULT_MODE // ""' "$C/settings.json")" != "$6" ]; then
     printf '%s' "$7" > "$C/CLAUDE.md.$$" && mv "$C/CLAUDE.md.$$" "$C/CLAUDE.md" &&
       jq --arg m "$6" '.env.CAVEMAN_DEFAULT_MODE = $m' "$C/settings.json" > "$C/settings.json.$$" &&
@@ -355,7 +363,7 @@ fi
 // pluginMode is the caveman plugin's CAVEMAN_DEFAULT_MODE in a voice.
 func pluginMode(voice string) string {
 	if voice == config.VoiceEnglish {
-		return "off"
+		return "caveman"
 	}
 	return "megacave"
 }

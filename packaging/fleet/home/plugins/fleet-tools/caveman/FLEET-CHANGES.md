@@ -22,9 +22,16 @@ UserPromptSubmit (`caveman-mode-tracker.js`), SessionEnd
 (`caveman-stats.js --record`).
 
 Safety is by configuration, not by patching (`settings.json` `env`):
-- `CAVEMAN_DEFAULT_MODE=megacave` (operator, 2026-12-22; `off` where fleet.yaml says
+- `CAVEMAN_DEFAULT_MODE=megacave` (operator, 2026-12-22; `caveman` where fleet.yaml says
   `voice: english`), `CAVEMAN_REINFORCE=1`: env is read before any
   config file, so no repo or user config file is read.
+- `voice: english` is the `caveman` mode, not `ultracave`: `ultracave` strips
+  the grammar to fragments, while `caveman` is the tersest mode whose sentences
+  must still read in one pass. `skills/ultracave` stays left out.
+- On a resume or a compaction the plugin goes by the mode it noted for the
+  session (`~/.claude/.caveman-sessions`, `.caveman-active`), not by the env. A
+  switch to english therefore changes a noted `megacave` to `caveman`
+  (`agent-run`, and fleetd in a running container).
 - `CAVEMAN_*_MODEL` variables are never set, so the model-override code, the
   only thing that writes plugin files, does nothing.
 - The statusline nudge fires only when `settings.json` has no `statusLine`; the
